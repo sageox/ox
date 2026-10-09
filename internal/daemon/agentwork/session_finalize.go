@@ -360,23 +360,37 @@ func NewSessionFinalizeHandlerForTest(logger *slog.Logger) *SessionFinalizeHandl
 	return h
 }
 
-// pauseSummarization starts the shared quota pause and announces it once.
-func (h *SessionFinalizeHandler) pauseSummarization(output string) {
+// pauseSummarization starts the shared pause for a global agent failure
+// (quota or auth) and announces it once.
+func (h *SessionFinalizeHandler) pauseSummarization(reason, output string) {
 	now := h.now()
-	until := quotaPauseUntil(output, now)
-	if h.quota.start(until, now) {
-		h.logger.Warn("summarization paused: claude quota exhausted", "until", until.Format(time.RFC3339))
+	var until time.Time
+	var msg string
+	switch reason {
+	case failureReasonAuthRequired:
+		until = now.Add(authPauseDuration)
+		msg = "summarization paused: claude not logged in"
+	default:
+		until = quotaPauseUntil(output, now)
+		msg = "summarization paused: claude quota exhausted"
+	}
+	if h.quota.start(until, now, reason) {
+		h.logger.Warn(msg, "until", until.Format(time.RFC3339))
 	}
 }
 
-// summarizationPaused reports whether the quota pause is active, logging once
+// summarizationPaused reports whether a pause is active and why, logging once
 // when it ends.
-func (h *SessionFinalizeHandler) summarizationPaused() bool {
-	_, paused, ended := h.quota.check(h.now())
+func (h *SessionFinalizeHandler) summarizationPaused() (reason string, paused bool) {
+	reason, paused, ended := h.quota.check(h.now())
 	if ended {
-		h.logger.Info("summarization resumed: quota pause ended")
+		if reason == failureReasonAuthRequired {
+			h.logger.Info("summarization resumed: auth pause ended")
+		} else {
+			h.logger.Info("summarization resumed: quota pause ended")
+		}
 	}
-	return paused
+	return reason, paused
 }
 
 // Type implements WorkHandler.
@@ -1502,12 +1516,17 @@ func (h *SessionFinalizeHandler) BuildPrompt(item *WorkItem) (RunRequest, error)
 		return RunRequest{SkipLLM: true}, nil
 	}
 
-	// A quota exit is global, so while the pause is active no session may spawn
-	// the agent. ProcessResult drops the item; a later scan re-offers it.
-	if h.summarizationPaused() {
+	// A quota or auth exit is global, so while the pause is active no session
+	// may spawn the agent. ProcessResult drops the item; a later scan re-offers it.
+	if reason, paused := h.summarizationPaused(); paused {
 		payload.llmPaused = true
-		h.logger.Debug("summarization paused, skipping session until quota resets",
-			"session", filepath.Base(payload.SessionDir))
+		if reason == failureReasonAuthRequired {
+			h.logger.Debug("summarization paused, skipping session until claude login is retried",
+				"session", filepath.Base(payload.SessionDir))
+		} else {
+			h.logger.Debug("summarization paused, skipping session until quota resets",
+				"session", filepath.Base(payload.SessionDir))
+		}
 		return RunRequest{SkipLLM: true}, nil
 	}
 
@@ -1660,8 +1679,8 @@ func (h *SessionFinalizeHandler) ProcessResult(item *WorkItem, result *RunResult
 				"output_len", len(llmOutput),
 				"output", failureDetail("", llmOutput),
 			)
-			if reason == failureReasonQuotaExhausted {
-				h.pauseSummarization(llmOutput)
+			if reason == failureReasonQuotaExhausted || reason == failureReasonAuthRequired {
+				h.pauseSummarization(reason, llmOutput)
 			}
 			return nil
 		}

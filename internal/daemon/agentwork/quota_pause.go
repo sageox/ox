@@ -10,6 +10,7 @@ import (
 
 const (
 	failureReasonQuotaExhausted = "quota_exhausted"
+	failureReasonAuthRequired   = "auth_required"
 	failureReasonUnknown        = "unknown"
 
 	// quotaPauseFallback applies when the reset time is missing or unparsable.
@@ -17,6 +18,9 @@ const (
 	// quotaPauseMax bounds a parsed reset so a misparse cannot disable
 	// summarization indefinitely.
 	quotaPauseMax = 7 * 24 * time.Hour
+	// authPauseDuration is fixed because a logged-out CLI prints no reset time;
+	// the next attempt after it re-probes and pauses again if still logged out.
+	authPauseDuration = 15 * time.Minute
 )
 
 // quotaMarkers are lowercase substrings the claude CLI prints when the account
@@ -26,6 +30,16 @@ var quotaMarkers = []string{
 	"hit your limit",
 	"usage limit",
 	"rate limit",
+}
+
+// authMarkers are lowercase substrings the claude CLI prints when it is not
+// logged in or its credentials were rejected. Like quota, this is global.
+var authMarkers = []string{
+	"not logged in",
+	"please run /login",
+	"authentication",
+	"unauthorized",
+	"invalid api key",
 }
 
 // quotaResetPattern matches "resets Oct 12 at 7am (America/Los_Angeles)" and
@@ -49,6 +63,11 @@ func classifyAgentFailure(output string) string {
 	for _, marker := range quotaMarkers {
 		if strings.Contains(lower, marker) {
 			return failureReasonQuotaExhausted
+		}
+	}
+	for _, marker := range authMarkers {
+		if strings.Contains(lower, marker) {
+			return failureReasonAuthRequired
 		}
 	}
 	return failureReasonUnknown
@@ -135,18 +154,23 @@ func quotaPauseUntil(output string, now time.Time) time.Time {
 	return until
 }
 
-// quotaPause is the handler-wide pause shared by every session.
+// quotaPause is the handler-wide pause shared by every session. reason is the
+// failure reason that started it, so logs name the right cause.
 type quotaPause struct {
-	mu    sync.Mutex
-	until time.Time
+	mu     sync.Mutex
+	until  time.Time
+	reason string
 }
 
 // start records the pause and reports whether it began a new pause (false when
 // one was already active), so the caller announces it once.
-func (p *quotaPause) start(until, now time.Time) bool {
+func (p *quotaPause) start(until, now time.Time, reason string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	active := now.Before(p.until)
+	if !active {
+		p.reason = reason
+	}
 	if until.After(p.until) {
 		p.until = until
 	}
@@ -155,15 +179,17 @@ func (p *quotaPause) start(until, now time.Time) bool {
 
 // check reports the active pause end. ended is true exactly once, on the first
 // check after a pause expired, so the caller logs the resume once.
-func (p *quotaPause) check(now time.Time) (until time.Time, paused, ended bool) {
+func (p *quotaPause) check(now time.Time) (reason string, paused, ended bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.until.IsZero() {
-		return time.Time{}, false, false
+		return "", false, false
 	}
 	if now.Before(p.until) {
-		return p.until, true, false
+		return p.reason, true, false
 	}
+	reason = p.reason
 	p.until = time.Time{}
-	return time.Time{}, false, true
+	p.reason = ""
+	return reason, false, true
 }
