@@ -1859,8 +1859,9 @@ type initTracker struct {
 	isFreshInit   bool              // true if .sageox/ didn't exist before
 
 	// indexEntries records each touched path's git INDEX entry as it was
-	// before init ran, keyed by repo-relative path. A recorded "" means
-	// the path was not in the index at all.
+	// before init ran, keyed by repo-relative path, as NUL-terminated
+	// `git ls-files -z --stage` records. A recorded "" means the path was
+	// not in the index at all.
 	//
 	// The working-tree snapshot in modifiedFiles is not sufficient: a user
 	// may have already `git add`ed their own edits to a file ox is about
@@ -2009,13 +2010,16 @@ func (t *initTracker) snapshotIndexEntry(absPath string) {
 	if !isGitRepo(t.gitRoot) {
 		return
 	}
-	cmd := exec.Command("git", "ls-files", "--stage", "--", rel)
+	// The path can come from the repository (a config symlink's target), so
+	// it is matched literally, never as pathspec magic like ":(exclude)", and
+	// read NUL-terminated, since a file name may hold a newline.
+	cmd := exec.Command("git", "--literal-pathspecs", "ls-files", "-z", "--stage", "--", rel)
 	cmd.Dir = t.gitRoot
 	out, err := cmd.Output()
 	if err != nil {
 		return // can't read the index; leave the path unrecorded
 	}
-	t.indexEntries[rel] = strings.TrimRight(string(out), "\n")
+	t.indexEntries[rel] = string(out)
 }
 
 // stageAll stages all tracked files in git.
@@ -2165,9 +2169,11 @@ func (t *initTracker) unstageAll(quiet bool) {
 			// stage 0 leaves BOTH in the index, so a previously-conflicted
 			// path comes back as unmerged (`git status` shows UU) instead of
 			// restored. A zero-mode line is update-index's delete directive.
-			input := fmt.Sprintf("0 %s\t%s\n", zeroObjectID(entry), rel) + entry + "\n"
+			// NUL-terminated like the recorded entry, so a newline in the
+			// path can't start another record.
+			input := fmt.Sprintf("0 %s\t%s\x00", zeroObjectID(entry), filepath.ToSlash(rel)) + entry
 
-			restore := exec.Command("git", "update-index", "--index-info")
+			restore := exec.Command("git", "update-index", "-z", "--index-info")
 			restore.Dir = t.gitRoot
 			restore.Stdin = strings.NewReader(input)
 			if err := restore.Run(); err == nil {
@@ -2185,7 +2191,7 @@ func (t *initTracker) unstageAll(quiet bool) {
 		// snapshot shows it was absent, init's staged copy can differ from both
 		// HEAD and the restored file, which a plain rm --cached refuses, so
 		// force it. -f with --cached only touches the index.
-		args := []string{"rm", "-q", "--cached", "--ignore-unmatch"}
+		args := []string{"--literal-pathspecs", "rm", "-q", "--cached", "--ignore-unmatch"}
 		if recorded {
 			args = append(args, "-f")
 		}
@@ -2198,7 +2204,7 @@ func (t *initTracker) unstageAll(quiet bool) {
 }
 
 // zeroObjectID returns an all-zero object ID as wide as the one in a recorded
-// `git ls-files --stage` entry: 40 digits for SHA-1, 64 for SHA-256.
+// `git ls-files -z --stage` entry: 40 digits for SHA-1, 64 for SHA-256.
 func zeroObjectID(entry string) string {
 	if fields := strings.Fields(entry); len(fields) >= 2 {
 		return strings.Repeat("0", len(fields[1]))

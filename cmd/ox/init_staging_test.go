@@ -518,6 +518,41 @@ func TestUnstageAll_RestoresRecordedEntryInSHA256Repo(t *testing.T) {
 	assert.Equal(t, "M  AGENTS.md\n", git("status", "--porcelain", "--", "AGENTS.md"))
 }
 
+// TestUnstageAll_TreatsTrackedPathsLiterally covers a path the repository
+// controls, such as a config symlink's target. Its name was read as a
+// pathspec, so ":(exclude)x" matched every other index entry, and written into
+// newline-separated update-index input, so a newline in it added a record.
+func TestUnstageAll_TreatsTrackedPathsLiterally(t *testing.T) {
+	repo := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git %v: %s", args, out)
+		return string(out)
+	}
+	git("init", "-q")
+	git("config", "user.name", "Test User")
+	git("config", "user.email", "test@example.com")
+	writeFileAt(t, repo, "README.md", "# committed\n")
+	git("add", "README.md")
+	git("commit", "-qm", "baseline")
+	before := git("ls-files", "--stage")
+
+	blob := strings.TrimSpace(git("hash-object", "-w", "--", "README.md"))
+	name := ":(exclude)x\n100644 " + blob + " 0\tinjected.txt"
+	abs := writeFileAt(t, repo, name, "written by init\n")
+
+	tracker := newInitTracker(repo)
+	tracker.trackCreatedFile(abs)
+	tracker.rollback(true)
+
+	assert.Equal(t, before, git("ls-files", "--stage"),
+		"rollback must leave the index as it was, with no record added from the path's name")
+	assert.NoFileExists(t, abs)
+}
+
 // TestUnstageAll_DropsStagedEditOfUntrackedFile covers a file that existed
 // but was not in the index when init ran. Rollback puts the old bytes back,
 // and the copy stageAll added then matches neither HEAD nor the file, so a
