@@ -1,6 +1,16 @@
-// Failures-only reporter for `node --test` (Node's default prints a TAP block per passing test in CI).
-// Prints the output of files that failed, each failure's stack, then the run summary.
-// Selected by `make plan-review-check` unless V=1; RUNNER_DEBUG=1 prints Node's full spec output.
+// Failures-only reporter for `node --test`, the analogue of gotestsum's pkgname-and-test-fails.
+//
+// Node's default reporter prints a line per passing test (a TAP block each in CI) plus everything a test file logs, so
+// one failure hides in hundreds or thousands of lines. This prints, in order:
+//   1. the stdout/stderr of files that had a failure (passing files' chatter is dropped),
+//   2. each failure with its error's stack, minus Node-internal frames,
+//   3. Node's run summary (`ℹ tests N`, `ℹ pass N`, ...), last, where run-quiet's tail and --ok-grep 'ℹ pass' look.
+// A run killed part way (job timeout, Ctrl-C) still names the tests that were running and the failures so far.
+//
+//   node --test --test-reporter=./path/to/node-test-reporter.mjs ...
+//
+// RUNNER_DEBUG=1 (GitHub's "Enable debug logging" rerun) prints Node's full spec output instead.
+// Vendored from sageox/tooling js/node-test-reporter.mjs; actions/vendor-check keeps the copy identical.
 import { realpathSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -45,6 +55,7 @@ export default async function* failuresOnly(source) {
   }
   const outputByFile = new Map();
   const failures = [];
+  const failedEntries = new Set();
   const summary = [];
   // tests that started and have not completed: the suspects when a run is cut short
   const running = new Map();
@@ -77,13 +88,16 @@ export default async function* failuresOnly(source) {
     } else if (type === 'test:fail') {
       // a suite failing only because a child failed repeats that child's failure
       if (data.details?.error?.failureType !== 'subtestsFailed') failures.push(data);
+    } else if (type === 'test:summary' && data.file && !data.success) {
+      // output is tagged with the entry file, a failure with the file that defined the test (maybe a helper)
+      failedEntries.add(relative(data.file));
     } else if (type === 'test:diagnostic' && data.nesting === 0) {
       summary.push(`ℹ ${data.message}\n`);
     }
   }
 
   finished = true;
-  const files = new Set(failures.map((failure) => relative(failure.file)));
+  const files = new Set([...failedEntries, ...failures.map((failure) => relative(failure.file))]);
   const report = formatFailures(files, outputByFile, failures);
   if (report) yield report;
   yield* summary;
