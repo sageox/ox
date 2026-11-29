@@ -1,16 +1,7 @@
-// Failures-only reporter for `node --test`, the analogue of gotestsum's pkgname-and-test-fails.
-//
-// Node's default reporter prints a line per passing test (a TAP block each in CI) plus everything a test file logs, so
-// one failure hides in hundreds or thousands of lines. This prints, in order:
-//   1. the stdout/stderr of files that had a failure (passing files' chatter is dropped),
-//   2. each failure with its error's stack, minus Node-internal frames,
-//   3. Node's run summary (`ℹ tests N`, `ℹ pass N`, ...), last, where run-quiet's tail and --ok-grep 'ℹ pass' look.
-// A run killed part way (job timeout, Ctrl-C) still names the tests that were running and the failures so far.
-//
-//   node --test --test-reporter=./path/to/node-test-reporter.mjs ...
-//
-// RUNNER_DEBUG=1 (GitHub's "Enable debug logging" rerun) prints Node's full spec output instead.
-// Vendored from sageox/tooling js/node-test-reporter.mjs; actions/vendor-check keeps the copy identical.
+// Failures-only reporter for `node --test` (Node's default prints a TAP block per passing test in CI).
+// Prints the output of files that failed, each failure's stack, then the run summary.
+// A failure in a test defined in a helper module still prints the entry file's output, which Node tags it with.
+// Selected by `make plan-review-check` unless V=1; RUNNER_DEBUG=1 prints Node's full spec output.
 import { realpathSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
