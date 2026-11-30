@@ -211,3 +211,94 @@ func TestMainView_CompactFooterWithLongSaveErrorAndLongValue(t *testing.T) {
 		})
 	}
 }
+
+// The main view must fit whatever terminal it is given, at every height and
+// with the cursor on every setting. Failure prevented: a height nobody tried
+// (a split pane, a tiny tmux window) where the list slices out of range, or
+// where the frame grows past the terminal and scrolls the cursor away.
+func TestMainView_FitsEveryHeightAndCursor(t *testing.T) {
+	dir := setupIsolatedUserConfig(t)
+	m, err := newConfigModel(dir)
+	require.NoError(t, err)
+
+	// below this the frame, one list row and the help bar cannot all fit
+	const usableHeight = 7
+
+	for h := 1; h <= 40; h++ {
+		for cursor := range m.displayOrder {
+			m.width, m.height, m.cursor = 80, h, cursor
+			key := m.items[m.displayOrder[cursor]].setting.Key
+
+			view := m.mainView(80)
+			lines := strings.Split(view, "\n")
+
+			require.LessOrEqual(t, len(lines), h, "height=%d cursor=%s: the view must not outgrow the terminal", h, key)
+			require.True(t, strings.HasPrefix(lines[len(lines)-1], "╰"), "height=%d cursor=%s: the bottom border must be the last line", h, key)
+			if h < usableHeight {
+				continue
+			}
+			require.Contains(t, view, "q quit", "height=%d cursor=%s: the help bar must stay visible", h, key)
+			selected := false
+			for _, line := range lines {
+				if strings.Contains(line, "> ") && strings.Contains(line, key) {
+					selected = true
+					break
+				}
+			}
+			require.True(t, selected, "height=%d cursor=%s: the selected row must stay visible", h, key)
+		}
+	}
+}
+
+// Before the first window-size message the height is unknown (0). Nothing may
+// be windowed or truncated then, or a slow terminal would open on a clipped
+// screen. Failure prevented: an unknown size treated as a zero-row terminal.
+func TestConfigViews_UnknownHeightShowsEverything(t *testing.T) {
+	dir := setupIsolatedUserConfig(t)
+	m, err := newConfigModel(dir)
+	require.NoError(t, err)
+	m.width, m.height = 80, 0
+
+	maxRows, showDetail := m.maxSettingsListRows(76, m.buildDetailPanel(76), 1)
+	assert.Zero(t, maxRows, "no row limit without a known height")
+	assert.True(t, showDetail, "the detail panel shows without a known height")
+
+	list := m.buildSettingsList(76)
+	assert.NotContains(t, list, "more", "the full list has no scroll indicator")
+	for _, idx := range m.displayOrder {
+		assert.Contains(t, list, m.items[idx].setting.Key)
+	}
+
+	// the edit view keeps the whole long description too
+	for pos, idx := range m.displayOrder {
+		if m.items[idx].setting.Key == "telemetry" {
+			m.cursor = pos
+		}
+	}
+	m.editing = true
+	item := m.items[m.displayOrder[m.cursor]]
+	require.NotEmpty(t, item.setting.LongDescription)
+	wrapped := strings.Split(m.wrapText(item.setting.LongDescription, 74), "\n")
+	lastLine := strings.TrimSpace(wrapped[len(wrapped)-1])
+	require.NotEmpty(t, lastLine)
+	assert.Contains(t, m.editView(80), lastLine, "the last line of the long description is shown")
+}
+
+// With a known height the list is windowed to the rows the terminal has left,
+// and a help bar measured as empty still counts as one row.
+func TestBuildSettingsList_WindowsToTheKnownHeight(t *testing.T) {
+	dir := setupIsolatedUserConfig(t)
+	m, err := newConfigModel(dir)
+	require.NoError(t, err)
+	m.width, m.height, m.cursor = 80, 24, 0
+
+	all, _ := m.allSettingsLines(76)
+	list := strings.Split(m.buildSettingsList(76), "\n")
+	assert.Less(t, len(list), len(all), "a 24-row terminal cannot show every setting")
+	assert.Contains(t, list[len(list)-1], "↓ more")
+
+	detail := m.buildDetailPanel(76)
+	withOne, _ := m.maxSettingsListRows(76, detail, 1)
+	withNone, _ := m.maxSettingsListRows(76, detail, 0)
+	assert.Equal(t, withOne, withNone, "a zero-height help bar is budgeted as one row")
+}
