@@ -7,9 +7,11 @@ import (
 
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/ui"
 )
 
@@ -50,7 +52,7 @@ func TestRootHelpHeader(t *testing.T) {
 
 func TestRootHeaderArt_NotForPipes(t *testing.T) {
 	// a bytes.Buffer is not a terminal: a pipe, a redirect, an AI coworker
-	if art := rootHeaderArt(&bytes.Buffer{}, 200); art != nil {
+	if art := rootHeaderArt(rootCmd, &bytes.Buffer{}); art != nil {
 		t.Fatalf("got art for a non-terminal writer")
 	}
 }
@@ -79,4 +81,52 @@ func TestRootHeaderArtFor_FollowsTheNewLogoRollout(t *testing.T) {
 	agent := person
 	agent.AgentContext = true
 	assert.Nil(t, rootHeaderArtFor(agent, 80), "an AI coworker gets the plain header even with the rollout on")
+}
+
+// TestHelpArtEnv_FollowsTheOutputOptions verifies help reads --quiet, --json,
+// --no-input and --no-interactive itself, since Cobra renders help before the
+// pre-run hook that normally applies them.
+// Failure prevented: `ox --quiet --help` or `ox --json --help` drawing the
+// mark at a color terminal with the rollout on.
+func TestHelpArtEnv_FollowsTheOutputOptions(t *testing.T) {
+	person := loginArtEnv{StdoutTerminal: true, Interactive: true, Profile: colorprofile.TrueColor, NewLogo: true}
+
+	tests := []struct {
+		name    string
+		base    config.Config
+		args    []string
+		wantArt bool
+	}{
+		{name: "plain help keeps the mark", wantArt: true},
+		{name: "--quiet", args: []string{"--quiet"}},
+		{name: "-q", args: []string{"-q"}},
+		{name: "--json", args: []string{"--json"}},
+		{name: "--no-input", args: []string{"--no-input"}},
+		{name: "--no-interactive", args: []string{"--no-interactive"}},
+		{name: "quiet from the environment", base: config.Config{Quiet: true}},
+		{name: "CI from the environment", base: config.Config{NoInteractive: true}},
+		{name: "a flag set to false overrides the environment", base: config.Config{Quiet: true}, args: []string{"--quiet=false"}, wantArt: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fs := pflag.NewFlagSet("ox", pflag.ContinueOnError)
+			fs.BoolP("quiet", "q", false, "")
+			fs.Bool("json", false, "")
+			fs.Bool("no-interactive", false, "")
+			fs.Bool("no-input", false, "")
+			require.NoError(t, fs.Parse(tt.args))
+
+			art := rootHeaderArtFor(helpArtEnv(person, &tt.base, fs), 80)
+			assert.Equal(t, tt.wantArt, art != nil)
+		})
+	}
+}
+
+// TestRootPersistentFlags_CarryTheHelpArtOptions verifies the real root flag
+// set has every option helpArtEnv reads, so a renamed flag cannot silently
+// stop reaching the help header.
+func TestRootPersistentFlags_CarryTheHelpArtOptions(t *testing.T) {
+	for _, name := range []string{"quiet", "json", "no-interactive", "no-input"} {
+		assert.NotNil(t, rootCmd.PersistentFlags().Lookup(name), "root flag --%s", name)
+	}
 }

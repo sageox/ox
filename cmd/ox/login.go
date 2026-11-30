@@ -455,7 +455,7 @@ func runLoginFlow(cmd *cobra.Command, currentEndpoint string) error {
 	// three lines: who, where, what's next, with the SageOx mark beside them on a color terminal
 	fmt.Fprintln(out)
 	arrival := cli.NewLoginArrival(token.UserInfo.Name, token.UserInfo.Email, endpoint.NormalizeSlug(authClient.Endpoint()), isReturningLogin(priorLogin, token.UserInfo))
-	fmt.Fprint(out, arrival.Render(loginArt(out, arrival, terminalWidth())))
+	fmt.Fprint(out, arrival.Render(loginArt(out, arrival, artTerminalWidth(out))))
 	fmt.Fprintln(out)
 
 	// fetch git credentials from /api/v1/cli/repos (source of truth for team context URLs)

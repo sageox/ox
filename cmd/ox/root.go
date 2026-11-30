@@ -351,7 +351,7 @@ func brandedHelp(cmd *cobra.Command, args []string) {
 
 	if isRoot {
 		// root command header, with the SageOx mark beside it for a person at a color terminal
-		fmt.Print(rootHelpHeader(rootHeaderArt(os.Stdout, terminalWidth())))
+		fmt.Print(rootHelpHeader(rootHeaderArt(cmd, os.Stdout)))
 		fmt.Println()
 	} else {
 		// subcommand header

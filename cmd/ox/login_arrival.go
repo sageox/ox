@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/colorprofile"
 	"github.com/sageox/agentx"
+	"golang.org/x/term"
 
 	"github.com/sageox/ox/internal/auth"
 	"github.com/sageox/ox/internal/cli"
@@ -113,6 +116,34 @@ func currentLoginArtEnv(out io.Writer) loginArtEnv {
 		env.Quiet, env.JSON = cfg.Quiet, cfg.JSON
 	}
 	return env
+}
+
+// artTerminalWidth is the width art must fit in on out: an explicit COLUMNS,
+// else the measured width of the terminal out is, else 80.
+//
+// terminalWidth is not enough here: it never measures, so a 60-column window
+// with COLUMNS unset reads as 80 and the art wraps.
+func artTerminalWidth(out io.Writer) int {
+	return artWidthFrom(os.Getenv("COLUMNS"), func() (int, bool) {
+		f, ok := out.(*os.File)
+		if !ok {
+			return 0, false
+		}
+		w, _, err := term.GetSize(int(f.Fd()))
+		return w, err == nil
+	})
+}
+
+// artWidthFrom is artTerminalWidth for a given COLUMNS value and measurement.
+// Any positive COLUMNS wins, so a narrow override still turns the art off.
+func artWidthFrom(columns string, measure func() (int, bool)) int {
+	if n, err := strconv.Atoi(strings.TrimSpace(columns)); err == nil && n > 0 {
+		return n
+	}
+	if w, ok := measure(); ok && w > 0 {
+		return w
+	}
+	return 80
 }
 
 // loginArt is the art for the success block, one string per terminal row, or

@@ -407,3 +407,37 @@ func TestRunLoginFlow_ArrivalNamesTheEndpointAfterAFallback(t *testing.T) {
 	assert.Contains(t, out, "  Endpoint: "+endpoint.NormalizeSlug(live.URL)+"\n")
 	assert.NotContains(t, out, "Endpoint: "+endpoint.NormalizeSlug(unreachable))
 }
+
+// TestArtWidthFrom verifies the art's width guard uses the real terminal
+// width when COLUMNS does not give one.
+// Failure prevented: the mark wrapping in a 60-column window with COLUMNS
+// unset, because the width was assumed to be 80 instead of measured.
+func TestArtWidthFrom(t *testing.T) {
+	measured := func(w int) func() (int, bool) { return func() (int, bool) { return w, true } }
+	unmeasurable := func() (int, bool) { return 0, false }
+
+	tests := []struct {
+		name    string
+		columns string
+		measure func() (int, bool)
+		want    int
+	}{
+		{"COLUMNS unset: the measured width", "", measured(60), 60},
+		{"COLUMNS wins over the measurement", "120", measured(60), 120},
+		{"a narrow COLUMNS is still honored", "30", measured(200), 30},
+		{"whitespace padded COLUMNS", "  100  ", measured(60), 100},
+		{"non-numeric COLUMNS: the measured width", "wide", measured(60), 60},
+		{"zero COLUMNS: the measured width", "0", measured(60), 60},
+		{"not a terminal: 80", "", unmeasurable, 80},
+		{"a zero measurement: 80", "", measured(0), 80},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, artWidthFrom(tt.columns, tt.measure))
+		})
+	}
+
+	person := loginArtEnv{StdoutTerminal: true, Interactive: true, Profile: colorprofile.TrueColor, NewLogo: true}
+	narrow := artWidthFrom("", measured(60))
+	assert.Nil(t, rootHeaderArtFor(person, narrow), "60 columns, COLUMNS unset: the plain header")
+}

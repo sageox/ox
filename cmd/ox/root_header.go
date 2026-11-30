@@ -5,8 +5,11 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/sageox/ox/internal/cli"
+	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/ui"
 )
 
@@ -22,9 +25,36 @@ func rootHeaderLines() []string {
 }
 
 // rootHeaderArt is the SageOx mark for the root help header, or nil when it
-// may not be drawn.
-func rootHeaderArt(out io.Writer, width int) []string {
-	return rootHeaderArtFor(currentLoginArtEnv(out), width)
+// may not be drawn. The width is measured from out, the terminal it is drawn on.
+func rootHeaderArt(cmd *cobra.Command, out io.Writer) []string {
+	base := cfg
+	if base == nil {
+		base = config.Load()
+	}
+	env := helpArtEnv(currentLoginArtEnv(out), base, cmd.Root().PersistentFlags())
+	return rootHeaderArtFor(env, artTerminalWidth(out))
+}
+
+// helpArtEnv is env with the output options applied the way a command run
+// applies them: base (the environment), overridden by any flag given.
+//
+// Help needs this because Cobra renders it before PersistentPreRunE, so the
+// global config and the interactive switches are still unset when the header
+// is drawn: `ox --quiet --help` would otherwise get the mark.
+func helpArtEnv(env loginArtEnv, base *config.Config, flags *pflag.FlagSet) loginArtEnv {
+	quiet, jsonOut, noInteractive, noInput := base.Quiet, base.JSON, base.NoInteractive, base.NoInput
+	for name, dst := range map[string]*bool{
+		"quiet": &quiet, "json": &jsonOut, "no-interactive": &noInteractive, "no-input": &noInput,
+	} {
+		if flags.Changed(name) {
+			*dst, _ = flags.GetBool(name)
+		}
+	}
+	env.Quiet, env.JSON = quiet, jsonOut
+	if noInteractive || noInput {
+		env.Interactive = false
+	}
+	return env
 }
 
 // rootHeaderArtFor is rootHeaderArt for a given audience: only under the
