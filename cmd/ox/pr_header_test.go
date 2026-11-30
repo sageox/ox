@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/sageox/ox/internal/flags"
 	"github.com/sageox/ox/internal/session"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
@@ -97,6 +99,41 @@ func TestPRHeaderCommand_JSONContract(t *testing.T) {
 	require.Equal(t, []string{"https://sageox.ai/c/cnv_019ff2f5"}, resp.Discussions)
 	require.NotEmpty(t, resp.Guidance, "guidance must reach non-Claude coworkers via the payload")
 	require.Contains(t, resp.Guidance, "VERBATIM", "carries the paste-verbatim rule")
+}
+
+// TestPRHeaderCommand_LogoFollowsNewLogoRollout drives the real command with the
+// brand rollout resolved the way startup resolves it, and reads the logo off the
+// line a coworker would paste.
+// Failure prevented: the rollout flips the terminal mark but PR credit lines keep
+// the old wordmark forever, or the v5 logo shows up in PR bodies before the
+// rollout is on.
+func TestPRHeaderCommand_LogoFollowsNewLogoRollout(t *testing.T) {
+	tests := []struct {
+		name   string
+		env    string
+		want   string
+		absent string
+	}{
+		{name: "rollout off", env: "", want: "sageox.ai/sageox-wordmark-light.png", absent: "sageox-wordmark-v5"},
+		{name: "rollout on", env: "1", want: "sageox-wordmark-v5-green-on-light-", absent: "sageox.ai/sageox-wordmark"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			prHeaderProject(t, true)
+			t.Setenv("FEATURE_NEW_LOGO", tt.env)
+			prev := flagsSnapshot{flags.Get()}
+			flags.Init(context.Background(), flags.EnvProvider{})
+			t.Cleanup(func() { flags.Init(context.Background(), prev) })
+
+			c, out, _ := buildPRHeaderCmd()
+			require.NoError(t, c.Flags().Set("plan", "pln_4d8e2f"))
+			require.NoError(t, c.Flags().Set("allow-unconfirmed", "true"))
+			require.NoError(t, runPRHeader(c, nil))
+
+			require.Contains(t, out.String(), tt.want)
+			require.NotContains(t, out.String(), tt.absent)
+		})
+	}
 }
 
 // TestPRHeaderCommand_OptOutNoOp proves the team/user opt-out: with
