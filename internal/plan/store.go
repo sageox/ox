@@ -665,13 +665,6 @@ func resolveSaveDir(ledger string, meta Meta) (string, Meta, error) {
 			return dir, meta, nil
 		}
 		matches := livePlanDirsForSlug(plansDir, meta.Slug)
-		// A pinned slug that already carries a date ("2026-11-30-topic") would
-		// mint "<date>-<date>-topic". Strip it only after the exact slug missed,
-		// so plans already saved under a dated slug keep resolving to their dir.
-		if bare := slugFromDirName(meta.Slug); len(matches) == 0 && bare != meta.Slug && bare != "" {
-			meta.Slug = bare
-			matches = livePlanDirsForSlug(plansDir, meta.Slug)
-		}
 		switch len(matches) {
 		case 0:
 			// first save under this slug: fall through to a fresh dated dir.
@@ -706,7 +699,16 @@ func resolveSaveDir(ledger string, meta Meta) (string, Meta, error) {
 		}
 		meta.Slug = Slugify(meta.Topic)
 	}
-	return freshPlanDir(plansDir, meta.CreatedAt.UTC().Format("2006-01-02")+"-", meta.Slug), meta, nil
+	datePrefix := meta.CreatedAt.UTC().Format("2006-01-02") + "-"
+	// A slug that already starts with this save's date ("2026-11-30-topic") is
+	// the dated directory name itself; prefixing again minted
+	// "<date>-<date>-topic". Only the directory name changes: the slug is kept
+	// as given and never stripped, because a stripped slug would match, and
+	// overwrite, an older unrelated plan saved under the bare name.
+	if strings.HasPrefix(meta.Slug, datePrefix) {
+		datePrefix = ""
+	}
+	return freshPlanDir(plansDir, datePrefix, meta.Slug), meta, nil
 }
 
 // withoutVizParams drops each hint's Param before annotations.json is written.

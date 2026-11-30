@@ -47,18 +47,40 @@ func TestSaveDatedSlugDoesNotDoubleTheDate(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, EventCreated, kind)
 	require.Equal(t, "2026-11-30-replay-talks", filepath.Base(dir))
+	saved, err := readMeta(dir)
+	require.NoError(t, err)
+	require.Equal(t, "2026-11-30-replay-talks", saved.Slug, "the pinned slug is kept as given")
 
 	// re-saving with the same pinned slug revises the same plan
 	again, kind, err := Save("/fake/root", in, Result{}, nil, Meta{Topic: "Replay talks", Slug: "2026-11-30-replay-talks"})
 	require.NoError(t, err)
 	require.Equal(t, EventRevised, kind)
 	require.Equal(t, dir, again)
+}
 
-	// a pinned slug dated another day still resolves to the plan, not a second one
-	later, kind, err := Save("/fake/root", in, Result{}, nil, Meta{Topic: "Replay talks", Slug: "2026-11-29-replay-talks"})
+// A dated pin must never resolve to an older, unrelated plan saved under the
+// bare slug: that would overwrite its page under its existing plan ID.
+func TestSaveDatedSlugNeverRevisesBareSlugPlan(t *testing.T) {
+	ledger := t.TempDir()
+	withLedger(t, ledger)
+	in := Parse("# Replay talks\n")
+
+	older, _, err := Save("/fake/root", in, Result{}, nil, Meta{Topic: "Replay talks", Slug: "replay-talks", CreatedAt: time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)})
 	require.NoError(t, err)
-	require.Equal(t, EventRevised, kind)
-	require.Equal(t, dir, later)
+	require.Equal(t, "2026-11-15-replay-talks", filepath.Base(older))
+
+	for _, pin := range []string{"2026-11-30-replay-talks", "2026-11-29-other-day"} {
+		dir, kind, err := Save("/fake/root", in, Result{}, nil, Meta{Topic: "Replay talks", Slug: pin, CreatedAt: time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)})
+		require.NoError(t, err)
+		require.Equal(t, EventCreated, kind, pin)
+		require.NotEqual(t, older, dir, pin)
+	}
+	kept, err := readMeta(older)
+	require.NoError(t, err)
+	require.Equal(t, "replay-talks", kept.Slug)
+	events, err := LoadEvents(older)
+	require.NoError(t, err)
+	require.Len(t, events, 1, "the older plan was never revised")
 }
 
 // Plans already saved under a doubled-date directory keep revising in place.
