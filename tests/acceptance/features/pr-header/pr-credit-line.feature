@@ -93,12 +93,15 @@ Feature: A SageOx Credit Line on a Pull Request
     reader's light or dark theme. A PR body is a snapshot, so a line pasted
     earlier keeps the logo it was pasted with.
 
-    # Executable proof for the first two scenarios:
-    # TestPRHeaderCommand_LogoFollowsNewLogoRollout in the ox CLI's PR header
-    # command tests, and TestRender_logoFollowsNewLogoRollout in the credit line
-    # renderer's unit tests, which also pins which shade goes to which theme. The
-    # third scenario is a specification: no test pastes a line and flips the
-    # rollout afterwards.
+    # What is proven, and what is not. Two tests cover which logo ox WRITES into
+    # the line: TestPRHeaderCommand_LogoFollowsNewLogoRollout in the ox CLI's PR
+    # header command tests, and TestRender_logoFollowsNewLogoRollout in the credit
+    # line renderer's unit tests, which also pins which shade is offered to which
+    # theme. That is the whole of Devon's scenario. Neither test opens a PR, loads
+    # an image or observes a theme, so Avery's scenario is covered only as far as
+    # the line ox emits; what Avery sees is a specification pending end-to-end
+    # proof. The third scenario is a specification too: no test pastes a line and
+    # flips the rollout afterwards.
 
     Scenario: Devon pastes the credit line before the new logo rolls out
       Given the new SageOx logo has not rolled out to Devon's team
