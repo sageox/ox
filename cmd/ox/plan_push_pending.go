@@ -19,6 +19,7 @@ import (
 	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/ledger"
+	"github.com/sageox/ox/internal/plan"
 	"github.com/sageox/ox/internal/proc"
 	"github.com/sageox/ox/internal/selfexec"
 	"github.com/spf13/cobra"
@@ -374,6 +375,17 @@ func readPlanPushMarker(path string) (planPushPending, error) {
 // (stage + snapshot commit + pushLedger) and clears each marker that lands.
 // Returns how many succeeded and failed.
 func flushPendingPlanPushes(ctx context.Context, ledgerPath string) (succeeded, failed int, err error) {
+	return flushPendingPlanPushesFor(ctx, "", ledgerPath)
+}
+
+// notifyPlanActivityFn is the activity ping, a var so tests can observe it.
+var notifyPlanActivityFn = postPlanActivityBestEffort
+
+// flushPendingPlanPushesFor is flushPendingPlanPushes plus the activity ping:
+// a plan whose first push failed was never indexed by the server (the ping
+// from the original save found nothing to index), so each retry that lands
+// re-sends it. An empty projectRoot skips the ping.
+func flushPendingPlanPushesFor(ctx context.Context, projectRoot, ledgerPath string) (succeeded, failed int, err error) {
 	pending, err := listPlanPushPending(ledgerPath)
 	if err != nil {
 		return 0, 0, err
@@ -399,12 +411,28 @@ func flushPendingPlanPushes(ctx context.Context, ledgerPath string) (succeeded, 
 		succeeded++
 		slog.InfoContext(ctx, "plan push retry succeeded", "plan_dir", m.PlanDir,
 			"pending_since", m.FirstFailedAt)
+		pingPlanAfterRetry(ctx, projectRoot, planDir)
 	}
 	slog.InfoContext(ctx, "plan push retry pass",
 		"operation", "plan_push_retry", "total", len(pending),
 		"succeeded", succeeded, "failed", failed,
 		"elapsed_ms", time.Since(start).Milliseconds())
 	return succeeded, failed, nil
+}
+
+// pingPlanAfterRetry sends the best-effort activity ping for a plan whose
+// retry push just landed, using the kind of its latest event.
+func pingPlanAfterRetry(ctx context.Context, projectRoot, planDir string) {
+	if projectRoot == "" {
+		slog.DebugContext(ctx, "plan activity ping skipped after retry: no project root", "plan_dir", planDir)
+		return
+	}
+	events, err := plan.LoadEvents(planDir)
+	if err != nil || len(events) == 0 {
+		slog.DebugContext(ctx, "plan activity ping skipped after retry: no events", "plan_dir", planDir, "error", err)
+		return
+	}
+	notifyPlanActivityFn(projectRoot, planDir, events[len(events)-1].Kind)
 }
 
 // kickPendingPlanPushes is the retry trigger, called from `ox agent prime`.
@@ -462,7 +490,7 @@ var planFlushPendingCmd = &cobra.Command{
 		ctx, cancel := context.WithTimeout(cmd.Context(), planPushFlushTimeout)
 		defer cancel()
 
-		ok, failed, err := flushPlanRetries(ctx, ledgerPath)
+		ok, failed, err := flushPlanRetriesFor(ctx, gitRoot, ledgerPath)
 		if errors.Is(err, errPlanFlushBusy) {
 			slog.InfoContext(ctx, "plan push retry skipped: another flush is running")
 			return nil
@@ -494,15 +522,17 @@ func planRetriesPending(ledgerPath string) int {
 // retried nothing.
 var errPlanFlushBusy = errors.New("another plan retry is already running")
 
-// flushPlanRetries runs one pass over a Ledger's retry queues, review records
+// flushPlanRetriesFor runs one pass over a Ledger's retry queues, review records
 // first, and reports how many landed and how many are still pending. It is
 // single-flight across processes: two primes in quick succession, or a prime
-// and `ox doctor --fix`, must not run two flushes against one clone.
-func flushPlanRetries(ctx context.Context, ledgerPath string) (ok, failed int, err error) {
+// and `ox doctor --fix`, must not run two flushes against one clone. Each plan
+// whose retry push lands re-sends the activity ping; an empty projectRoot skips
+// the ping.
+func flushPlanRetriesFor(ctx context.Context, projectRoot, ledgerPath string) (ok, failed int, err error) {
 	lockTarget := filepath.Join(ledgerPath, filepath.FromSlash(planPushPendingDir), ".flush")
 	err = fileutil.WithFileLockTimeout(ctx, lockTarget, time.Second, func() error {
 		rok, rfailed, rerr := flushPendingReviewRecords(ctx, ledgerPath)
-		pok, pfailed, perr := flushPendingPlanPushes(ctx, ledgerPath)
+		pok, pfailed, perr := flushPendingPlanPushesFor(ctx, projectRoot, ledgerPath)
 		ok, failed = rok+pok, rfailed+pfailed
 		return errors.Join(rerr, perr)
 	})

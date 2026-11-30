@@ -67,7 +67,10 @@ func postPlanActivityBestEffort(gitRoot, planDir string, kind plan.EventKind) {
 	// synchronously on the plan-save path, which an AI coworker's turn blocks
 	// on — and that path already does a network git push. Stalling a coworker
 	// for 10s to deliver an advisory index hint is strictly worse than not
-	// delivering it; the server's periodic ledger sweep is the backstop.
+	// delivering it. This ping is the primary way a new plan reaches the team
+	// gallery (the server runs no periodic sweep for private teams); a share-link
+	// open or the server's stale-index walk are only partial fallbacks. A failed
+	// push is re-pinged by flushPendingPlanPushesFor once its retry lands.
 	client := api.NewRepoClientWithEndpoint(ep).
 		WithAuthToken(token.AccessToken).
 		WithTimeout(planActivityTimeout)
