@@ -699,16 +699,7 @@ func resolveSaveDir(ledger string, meta Meta) (string, Meta, error) {
 		}
 		meta.Slug = Slugify(meta.Topic)
 	}
-	datePrefix := meta.CreatedAt.UTC().Format("2006-01-02") + "-"
-	// A slug that already starts with this save's date ("2026-11-30-topic") is
-	// the dated directory name itself; prefixing again minted
-	// "<date>-<date>-topic". Only the directory name changes: the slug is kept
-	// as given and never stripped, because a stripped slug would match, and
-	// overwrite, an older unrelated plan saved under the bare name.
-	if strings.HasPrefix(meta.Slug, datePrefix) {
-		datePrefix = ""
-	}
-	return freshPlanDir(plansDir, datePrefix, meta.Slug), meta, nil
+	return freshPlanDir(plansDir, meta.CreatedAt.UTC().Format("2006-01-02")+"-", meta.Slug), meta, nil
 }
 
 // withoutVizParams drops each hint's Param before annotations.json is written.
