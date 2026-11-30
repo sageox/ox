@@ -80,8 +80,8 @@ func TestRender_logoFollowsNewLogoRollout(t *testing.T) {
 	const (
 		v4Dark  = `srcset="https://sageox.ai/sageox-wordmark-dark.png"`
 		v4Light = `src="https://sageox.ai/sageox-wordmark-light.png"`
-		v5Dark  = `<source media="(prefers-color-scheme: dark)" srcset="https://i.sageoxcontent.com/brand/sageox-wordmark-v5-green-on-dark-0715582da181e82d.svg">`
-		v5Light = `<img alt="SageOx" height="14" src="https://i.sageoxcontent.com/brand/sageox-wordmark-v5-green-on-light-c424e7d9baea43e6.svg">`
+		v5Dark  = `<source media="(prefers-color-scheme: dark)" srcset="https://i.sageoxcontent.com/brand/sageox-wordmark-v5-inline-green-on-dark-a0c628b08b27860e.svg">`
+		v5Light = `<img alt="SageOx" height="21" align="middle" src="https://i.sageoxcontent.com/brand/sageox-wordmark-v5-inline-green-on-light-bac62693983d1ca0.svg">`
 	)
 	tests := []struct {
 		name    string
@@ -99,9 +99,13 @@ func TestRender_logoFollowsNewLogoRollout(t *testing.T) {
 			got := Render(in)
 			mustContain(t, got, tt.want...)
 			mustNotContain(t, got, tt.absent...)
-			// The logo still links to the team page and still carries no align attribute.
+			// The logo still links to the team page.
 			mustContain(t, got, `<a href="https://sageox.ai/t/acme"><picture>`)
-			mustNotContain(t, got, "align=")
+			// Alignment belongs to the canvas: the v5 files are cut for
+			// align="middle" and sit high without it; the v4 PNGs sink with it.
+			if got := strings.Count(got, `align="middle"`); (got == 1) != tt.newLogo {
+				t.Errorf(`align="middle" appears %d time(s) with newLogo=%v; want it on the v5 <img> only`, got, tt.newLogo)
+			}
 		})
 	}
 }
@@ -121,7 +125,8 @@ func TestRender_kickerIsUnwrappedPlainText(t *testing.T) {
 }
 
 // TestRender_wordmarkHasNoAlignAttribute is the other half of the alignment
-// guard. align="middle" — what shipped before — sinks the mark 4.5px below the
+// guard, for the v4 wordmark (the v5 one is cut for align="middle"; see
+// TestRender_logoFollowsNewLogoRollout). align="middle" — what shipped before — sinks the mark 4.5px below the
 // text baseline; the default (no attribute) leaves it 3.5px high, the closest of
 // the spec-defined, text-relative options.
 // Failure prevented: an align attribute is added back "to center it" and the mark
