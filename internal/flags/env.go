@@ -21,7 +21,8 @@ func (EnvProvider) Patch(_ context.Context) (*Patch, Source, error) {
 		AttestEnabled:  envBoolPtr("FEATURE_ATTEST"),
 		TraceEnabled:   envBoolPtr("FEATURE_TRACE"),
 		// NewLogoEnabled previews the brand rollout before the server turns it
-		// on: it only changes which mark the terminal draws.
+		// on: it only changes which SageOx logo ox shows (the terminal mark and
+		// the PR credit line).
 		NewLogoEnabled: envBoolPtr("FEATURE_NEW_LOGO"),
 		// BulletinEnabled and GitHubMirrorEnabled are deliberately absent: they are
 		// server-evaluated rollouts, and a local env var must not be able to turn

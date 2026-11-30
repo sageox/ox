@@ -132,5 +132,6 @@ func (s flagsSnapshot) Patch(context.Context) (*flags.Patch, flags.Source, error
 		DisableFileDeleteTools: &s.DisableFileDeleteTools,
 		DisableShellExecTools:  &s.DisableShellExecTools,
 		PrimeAppend:            &s.PrimeAppend,
+		NewLogoEnabled:         &s.NewLogoEnabled,
 	}, flags.SourceDefault, nil
 }

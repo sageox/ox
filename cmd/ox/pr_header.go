@@ -8,6 +8,7 @@ import (
 	"github.com/sageox/ox/internal/cli"
 	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/endpoint"
+	"github.com/sageox/ox/internal/flags"
 	"github.com/sageox/ox/internal/prheader"
 	"github.com/sageox/ox/internal/weblink"
 	"github.com/spf13/cobra"
@@ -48,6 +49,9 @@ silence the warning.
 
 The markup is built from the primitives that survive GitHub's PR-body sanitizer
 (a theme-adaptive ` + "`<picture>`" + ` wordmark and real ` + "`<a>`" + ` links) and fits on one line.
+The logo follows the new_logo brand rollout: the current wordmark until it is
+on, then the green SageOx wordmark, in the shade built for the reader's light or
+dark theme.
 
 Examples:
   # Auto-link the current session
@@ -117,7 +121,9 @@ func runPRHeader(cmd *cobra.Command, _ []string) error {
 	cfg, _ := config.LoadProjectConfig(gitRoot)
 	ep := prResolveEndpoint(cfg)
 
-	var in prheader.Input
+	// The logo follows the `new_logo` brand rollout, the same flag as the
+	// terminal mark: v4 wordmark until it is on, then the v5 green wordmark.
+	in := prheader.Input{NewLogo: flags.Get().NewLogoEnabled}
 	if cfg != nil {
 		in.TeamName = cfg.TeamName
 		if slug := strings.TrimSpace(cfg.Team); slug != "" {

@@ -69,6 +69,43 @@ func TestRender_full(t *testing.T) {
 	}
 }
 
+// TestRender_logoFollowsNewLogoRollout pins which artwork the credit line shows.
+// Off (the default) it is the v4 wordmark; under the `new_logo` rollout it is the
+// v5 green wordmark, with the on-dark file in the dark <source> and the on-light
+// file as the default <img>.
+// Failure prevented: the new logo reaches PR bodies before the rollout, or the
+// pair is wired backwards — each green is built for one background and fades
+// into the other, a mistake that renders clean in whichever theme the author uses.
+func TestRender_logoFollowsNewLogoRollout(t *testing.T) {
+	const (
+		v4Dark  = `srcset="https://sageox.ai/sageox-wordmark-dark.png"`
+		v4Light = `src="https://sageox.ai/sageox-wordmark-light.png"`
+		v5Dark  = `<source media="(prefers-color-scheme: dark)" srcset="https://i.sageoxcontent.com/brand/sageox-wordmark-v5-green-on-dark-0715582da181e82d.svg">`
+		v5Light = `<img alt="SageOx" height="14" src="https://i.sageoxcontent.com/brand/sageox-wordmark-v5-green-on-light-c424e7d9baea43e6.svg">`
+	)
+	tests := []struct {
+		name    string
+		newLogo bool
+		want    []string
+		absent  []string
+	}{
+		{name: "rollout off keeps the v4 wordmark", newLogo: false, want: []string{v4Dark, v4Light}, absent: []string{"sageox-wordmark-v5", "sageoxcontent"}},
+		{name: "rollout on shows the v5 green wordmark", newLogo: true, want: []string{v5Dark, v5Light}, absent: []string{"sageox.ai/sageox-wordmark"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := baseInput()
+			in.NewLogo = tt.newLogo
+			got := Render(in)
+			mustContain(t, got, tt.want...)
+			mustNotContain(t, got, tt.absent...)
+			// The logo still links to the team page and still carries no align attribute.
+			mustContain(t, got, `<a href="https://sageox.ai/t/acme"><picture>`)
+			mustNotContain(t, got, "align=")
+		})
+	}
+}
+
 // TestRender_kickerIsUnwrappedPlainText is the alignment regression guard.
 // <sub>/<sup> are the only size-reducing elements GitHub's PR sanitizer keeps,
 // and both carry a vertical-align that lifts the kicker off the baseline the rest

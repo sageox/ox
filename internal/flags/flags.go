@@ -49,7 +49,8 @@ type Flags struct {
 	// nothing local can start sending live session content to the cloud.
 	SessionStreamingEnabled bool
 	// NewLogoEnabled draws the v5 SageOx mark in the terminal (bare `ox`, the
-	// `ox login` success block). It is the same server-evaluated `new_logo`
+	// `ox login` success block) and puts the v5 green logo on the `ox pr header`
+	// credit line. It is the same server-evaluated `new_logo`
 	// rollout the web and desktop apps follow, so every surface flips at once.
 	// Default off; FEATURE_NEW_LOGO overrides it locally for previewing.
 	NewLogoEnabled bool

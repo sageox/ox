@@ -47,7 +47,8 @@ type CLIFeatures struct {
 	// evaluated, default off, no env override.
 	SessionStreaming *bool `json:"session_streaming,omitempty"`
 	// NewLogo is the brand rollout flag shared with the web and desktop apps:
-	// on, the terminal draws the v5 SageOx mark. Absent or null is no opinion.
+	// on, ox shows the v5 SageOx logo (the terminal mark and the PR credit
+	// line). Absent or null is no opinion.
 	NewLogo *bool `json:"new_logo,omitempty"`
 }
 

@@ -65,9 +65,16 @@
 //
 // The residual 3.5px is an ASSET defect, not one this package can fix: the
 // wordmark PNG's own ink baseline sits ~77% down its canvas, so no vertical-align
-// keyword can land it on the text baseline. The cause-fix is a re-export from
-// sageox-design with the baseline at a known fraction; leaning on a browser quirk
-// here would be a backstop hiding that, and would teach the next author nothing.
+// keyword can land it on the text baseline. The v5 wordmark has the same property
+// for an honest reason: the "g" descender puts its baseline 76.1% down the
+// ink-cropped viewBox, so at 14px it rides ~3.35px high.
+//
+// # Two logos during the brand rollout
+//
+// The v4 wordmark is the default. Under the `new_logo` rollout (Input.NewLogo,
+// resolved by the command from the server flag) the mark is the v5 wordmark
+// in green instead. A PR body is a snapshot:
+// a header pasted before the flip keeps the logo it was rendered with.
 package prheader
 
 import (
@@ -101,6 +108,32 @@ const (
 	brandName = "SageOx"
 )
 
+// The v5 wordmark: the word "SageOx" in the new typeface, green colourway, shown
+// under the `new_logo` rollout. These are the design system's flat files, byte
+// for byte: the on-light green (sage-700, for a light canvas, the default <img>)
+// and the on-dark green (sage-400, for
+// <source media="(prefers-color-scheme: dark)">). Neither green holds on the
+// other's background, so the pairing direction matters as much as it does for v4.
+//
+// The word alone, not the lockup with the mark: a product call for this one
+// inline row, where the logo sits mid-sentence after "guided by" at text size.
+// Everywhere else the bare wordmark is a part of the lockup, not a logo. The
+// tight (ink-cropped) cut, because the padded file's clear space would shrink
+// the ink to under half the image height; the &nbsp; either side supplies the
+// margin instead.
+//
+// The URLs are content-addressed on the asset CDN: the 16-hex suffix is the
+// SHA-256 prefix of the file's bytes, so re-exported art is a new URL and a
+// stale one can never serve the wrong logo. Both files share one viewBox
+// (2899 x 794), which ends v4's width change on a theme switch.
+const (
+	wordmarkV5LightURL = "https://i.sageoxcontent.com/brand/sageox-wordmark-v5-green-on-light-c424e7d9baea43e6.svg"
+	wordmarkV5DarkURL  = "https://i.sageoxcontent.com/brand/sageox-wordmark-v5-green-on-dark-0715582da181e82d.svg"
+	// 14px puts the cap height at ~10.5px (594/794 of the image) against the
+	// 14px body text's ~10.0px, and stays inside a plain text row's 21px.
+	wordmarkV5Height = "14"
+)
+
 // Idempotency markers so a future server-side reconciler (see
 // docs/specs/session-pr-issue-linkage.md) can find and replace the block in
 // place rather than appending duplicates. Bumped to v2 for the single-line
@@ -130,6 +163,7 @@ type Input struct {
 	Sessions    []Session    // 0..N; ordered as displayed
 	Plans       []Plan       // 0..N; ordered as displayed
 	Discussions []Discussion // 0..N; ordered as displayed
+	NewLogo     bool         // the `new_logo` brand rollout: the v5 green wordmark instead of the v4 one
 }
 
 // HasLinks reports whether the header carries at least one artifact link a
@@ -167,7 +201,7 @@ func Render(in Input) string {
 
 	// Anchor: the theme-adaptive wordmark <picture>, linked (as an image, so it
 	// keeps its brand color) to the team page.
-	row.WriteString(wordmark(in.TeamURL))
+	row.WriteString(wordmark(in.TeamURL, in.NewLogo))
 
 	// Team name as plain muted <b> text, not a link: a reviewer reads it as chrome
 	// and the wordmark already routes to the team page. Non-breaking so it never
@@ -209,12 +243,17 @@ func hierSep() string { return "&nbsp;/&nbsp;" }
 
 // wordmark builds the theme-adaptive <picture>, wrapped in an <a> to the team
 // page when one is known. An unlinked wordmark (teamURL == "") still renders.
+// newLogo picks the v5 green wordmark over the v4 one.
 // No align attribute: the default baseline alignment measured closest among the
 // spec-defined, text-relative options. See the package doc.
-func wordmark(teamURL string) string {
+func wordmark(teamURL string, newLogo bool) string {
+	light, dark, height := wordmarkLightURL, wordmarkDarkURL, wordmarkHeight
+	if newLogo {
+		light, dark, height = wordmarkV5LightURL, wordmarkV5DarkURL, wordmarkV5Height
+	}
 	pic := "<picture>" +
-		`<source media="(prefers-color-scheme: dark)" srcset="` + escapeHTML(wordmarkDarkURL) + `">` +
-		`<img alt="` + escapeHTML(brandName) + `" height="` + wordmarkHeight + `" src="` + escapeHTML(wordmarkLightURL) + `">` +
+		`<source media="(prefers-color-scheme: dark)" srcset="` + escapeHTML(dark) + `">` +
+		`<img alt="` + escapeHTML(brandName) + `" height="` + height + `" src="` + escapeHTML(light) + `">` +
 		"</picture>"
 	if strings.TrimSpace(teamURL) == "" {
 		return pic
