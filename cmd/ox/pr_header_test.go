@@ -115,7 +115,7 @@ func TestPRHeaderCommand_LogoFollowsNewLogoRollout(t *testing.T) {
 		absent string
 	}{
 		{name: "rollout off", env: "", want: "sageox.ai/sageox-wordmark-light.png", absent: "sageox-wordmark-v5"},
-		{name: "rollout on", env: "1", want: "sageox-wordmark-v5-green-on-light-", absent: "sageox.ai/sageox-wordmark"},
+		{name: "rollout on", env: "1", want: "sageox-wordmark-v5-inline-green-on-light-", absent: "sageox.ai/sageox-wordmark"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
