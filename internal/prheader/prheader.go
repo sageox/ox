@@ -37,7 +37,7 @@
 // color — a text <a> cannot, since GitHub forces every link to its own blue, so
 // the team name stays plain <b> text and the artifact links are the only blue.
 //
-// # Vertical alignment: why <small> and no align attribute
+// # Vertical alignment: why no <small>, and which align attribute
 //
 // Everything sits on ONE line, and every glyph on that line must share a
 // baseline. Two measured findings drive the markup:
@@ -53,7 +53,7 @@
 //     aligned cannot both be had, and aligned wins. Do not "fix" this by reaching
 //     for <small> — GitHub deletes it, and the code would be claiming a hierarchy
 //     the reader never sees.
-//   - The wordmark carries NO align attribute (i.e. vertical-align:baseline).
+//   - The v4 wordmark carries NO align attribute (i.e. vertical-align:baseline).
 //     Measured against a 14px system-font line with the mark at 16px:
 //     align="middle" sinks the mark 4.5px below the text baseline; the default
 //     baseline alignment leaves it 3.5px high. Two legacy values (absmiddle,
@@ -65,9 +65,17 @@
 //
 // The residual 3.5px is an ASSET defect, not one this package can fix: the
 // wordmark PNG's own ink baseline sits ~77% down its canvas, so no vertical-align
-// keyword can land it on the text baseline. The v5 wordmark has the same property
-// for an honest reason: the "g" descender puts its baseline 76.1% down the
-// ink-cropped viewBox, so at 14px it rides ~3.35px high.
+// keyword can land it on the text baseline.
+//
+// The v5 wordmark fixes it in the asset, which is the only place it can be
+// fixed. align="middle" puts an image's vertical MIDPOINT on the text baseline,
+// so the v5 files are cut with the word's baseline exactly at mid-height (empty
+// canvas below the word balances the cap height above it) and the v5 <img>
+// carries align="middle". Measured in headless Chrome, the word then sits on the
+// baseline of the text beside it. The price is a row about 5px taller than a
+// plain text row (26px against 21px), because the image now extends as far
+// below the baseline as above it. The v4 wordmark keeps no align attribute: its
+// canvas is not cut this way, and middle would sink it.
 //
 // # Two logos during the brand rollout
 //
@@ -109,29 +117,32 @@ const (
 )
 
 // The v5 wordmark: the word "SageOx" in the new typeface, green colourway, shown
-// under the `new_logo` rollout. These are the design system's flat files, byte
-// for byte: the on-light green (sage-700, for a light canvas, the default <img>)
-// and the on-dark green (sage-400, for
-// <source media="(prefers-color-scheme: dark)">). Neither green holds on the
-// other's background, so the pairing direction matters as much as it does for v4.
+// under the `new_logo` rollout. The artwork is the design system's flat green
+// wordmark, unchanged; only the canvas is recut for this row, so that the word's
+// baseline sits at mid-height (see "Vertical alignment" in the package doc). The
+// on-light green (sage-700) is the default <img>; the on-dark green (sage-400)
+// goes in <source media="(prefers-color-scheme: dark)">. Neither green holds on
+// the other's background, so the pairing direction matters as much as it does
+// for v4.
 //
 // The word alone, not the lockup with the mark: a product call for this one
 // inline row, where the logo sits mid-sentence after "guided by" at text size.
-// Everywhere else the bare wordmark is a part of the lockup, not a logo. The
-// tight (ink-cropped) cut, because the padded file's clear space would shrink
-// the ink to under half the image height; the &nbsp; either side supplies the
-// margin instead.
+// Everywhere else the bare wordmark is a part of the lockup, not a logo. No
+// clear space is built in on the sides; the &nbsp; either side supplies it.
 //
 // The URLs are content-addressed on the asset CDN: the 16-hex suffix is the
 // SHA-256 prefix of the file's bytes, so re-exported art is a new URL and a
 // stale one can never serve the wrong logo. Both files share one viewBox
-// (2899 x 794), which ends v4's width change on a theme switch.
+// (2899 x 1208), which ends v4's width change on a theme switch.
 const (
-	wordmarkV5LightURL = "https://i.sageoxcontent.com/brand/sageox-wordmark-v5-green-on-light-c424e7d9baea43e6.svg"
-	wordmarkV5DarkURL  = "https://i.sageoxcontent.com/brand/sageox-wordmark-v5-green-on-dark-0715582da181e82d.svg"
-	// 14px puts the cap height at ~10.5px (594/794 of the image) against the
-	// 14px body text's ~10.0px, and stays inside a plain text row's 21px.
-	wordmarkV5Height = "14"
+	wordmarkV5LightURL = "https://i.sageoxcontent.com/brand/sageox-wordmark-v5-inline-green-on-light-bac62693983d1ca0.svg"
+	wordmarkV5DarkURL  = "https://i.sageoxcontent.com/brand/sageox-wordmark-v5-inline-green-on-dark-a0c628b08b27860e.svg"
+	// 21px of canvas, half above the baseline and half below: the cap height
+	// comes out at ~10.3px (594/1208 of the image) against the 14px body text's
+	// ~10.0px.
+	wordmarkV5Height = "21"
+	// The v5 canvas is cut for middle alignment; see the package doc.
+	wordmarkV5Align = ` align="middle"`
 )
 
 // Idempotency markers so a future server-side reconciler (see
@@ -244,16 +255,17 @@ func hierSep() string { return "&nbsp;/&nbsp;" }
 // wordmark builds the theme-adaptive <picture>, wrapped in an <a> to the team
 // page when one is known. An unlinked wordmark (teamURL == "") still renders.
 // newLogo picks the v5 green wordmark over the v4 one.
-// No align attribute: the default baseline alignment measured closest among the
-// spec-defined, text-relative options. See the package doc.
+// The v4 wordmark takes no align attribute (baseline alignment measured closest
+// for its canvas); the v5 one takes align="middle", which its canvas is cut for.
+// See the package doc.
 func wordmark(teamURL string, newLogo bool) string {
-	light, dark, height := wordmarkLightURL, wordmarkDarkURL, wordmarkHeight
+	light, dark, height, align := wordmarkLightURL, wordmarkDarkURL, wordmarkHeight, ""
 	if newLogo {
-		light, dark, height = wordmarkV5LightURL, wordmarkV5DarkURL, wordmarkV5Height
+		light, dark, height, align = wordmarkV5LightURL, wordmarkV5DarkURL, wordmarkV5Height, wordmarkV5Align
 	}
 	pic := "<picture>" +
 		`<source media="(prefers-color-scheme: dark)" srcset="` + escapeHTML(dark) + `">` +
-		`<img alt="` + escapeHTML(brandName) + `" height="` + height + `" src="` + escapeHTML(light) + `">` +
+		`<img alt="` + escapeHTML(brandName) + `" height="` + height + `"` + align + ` src="` + escapeHTML(light) + `">` +
 		"</picture>"
 	if strings.TrimSpace(teamURL) == "" {
 		return pic
