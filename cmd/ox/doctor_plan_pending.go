@@ -147,7 +147,7 @@ func publishPlanDirs(ledgerPath string, dirs []string) checkResult {
 			errors.New("queued to publish as is by ox doctor --fix-slug="+CheckSlugPlanUnsavedEdits))
 	}
 	// the outcome is read back per dir below, whatever the retry pass returns
-	_, _, _ = flushPlanRetries(ctx, ledgerPath)
+	_, _, _ = flushPlanRetriesFor(ctx, findGitRoot(), ledgerPath)
 	var left []string
 	for _, dir := range dirs {
 		if planRetryPending(ledgerPath, dir) || planDirDirty(ledgerPath, dir) {
@@ -268,7 +268,7 @@ func checkPlanPendingWrites(ledgerPath string, fix bool) checkResult {
 	var retryNote string
 	if fix && planRetriesPending(ledgerPath) > 0 {
 		rctx, rcancel := context.WithTimeout(context.Background(), planPushFlushTimeout)
-		ok, _, err := flushPlanRetries(rctx, ledgerPath)
+		ok, _, err := flushPlanRetriesFor(rctx, findGitRoot(), ledgerPath)
 		rcancel()
 		landed = ok
 		if err != nil {

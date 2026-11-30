@@ -340,6 +340,7 @@ func Save(gitRoot string, in Input, res Result, html []byte, meta Meta) (string,
 	meta.Kind = KindOrDefault(meta.Kind)
 	meta.SchemaVersion = SchemaVersion
 	res.SchemaVersion = SchemaVersion
+	res.VizHints = withoutVizParams(res.VizHints)
 	annotations, err := json.MarshalIndent(res, "", "  ")
 	if err != nil {
 		return "", "", fmt.Errorf("marshal annotations: %w", err)
@@ -664,6 +665,13 @@ func resolveSaveDir(ledger string, meta Meta) (string, Meta, error) {
 			return dir, meta, nil
 		}
 		matches := livePlanDirsForSlug(plansDir, meta.Slug)
+		// A pinned slug that already carries a date ("2026-11-30-topic") would
+		// mint "<date>-<date>-topic". Strip it only after the exact slug missed,
+		// so plans already saved under a dated slug keep resolving to their dir.
+		if bare := slugFromDirName(meta.Slug); len(matches) == 0 && bare != meta.Slug && bare != "" {
+			meta.Slug = bare
+			matches = livePlanDirsForSlug(plansDir, meta.Slug)
+		}
 		switch len(matches) {
 		case 0:
 			// first save under this slug: fall through to a fresh dated dir.
@@ -699,6 +707,23 @@ func resolveSaveDir(ledger string, meta Meta) (string, Meta, error) {
 		meta.Slug = Slugify(meta.Topic)
 	}
 	return freshPlanDir(plansDir, meta.CreatedAt.UTC().Format("2006-01-02")+"-", meta.Slug), meta, nil
+}
+
+// withoutVizParams drops each hint's Param before annotations.json is written.
+// Param is the catalog pattern's static JSON skeleton, recomputed by every
+// `ox plan enrich`, so persisting it adds nothing. Persisting it also broke
+// saves: the waterfall skeleton's phases[].key reads to the secret guard as a
+// credential field, refusing every plan with a section that names a timeline.
+func withoutVizParams(hints []VizHint) []VizHint {
+	if len(hints) == 0 {
+		return hints
+	}
+	out := make([]VizHint, len(hints))
+	for i, h := range hints {
+		h.Param = ""
+		out[i] = h
+	}
+	return out
 }
 
 // freshPlanDir returns <datePrefix><slug>, or the first free -2, -3, ...

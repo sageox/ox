@@ -18,6 +18,7 @@ import (
 	"github.com/sageox/ox/internal/daemon"
 	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/gitserver"
+	"github.com/sageox/ox/internal/plan"
 	"github.com/sageox/ox/pkg/planreview"
 )
 
@@ -558,4 +559,53 @@ func TestKickPendingPlanPushes_EarlyReturnsLeaveMarkers(t *testing.T) {
 	}
 	planLedgerPathFor = func(string) (string, error) { return broken, nil }
 	kickPendingPlanPushes(t.TempDir())
+}
+
+type planPingCall struct {
+	root, dir string
+	kind      plan.EventKind
+}
+
+// A retry push that lands must re-send the activity ping (the original save's
+// ping found nothing to index); a retry that fails again must not.
+func TestFlushPendingPlanPushes_PingsOnlyAfterSuccessfulRetry(t *testing.T) {
+	f := newDurableReviewFixture(t)
+	for _, k := range []plan.EventKind{plan.EventCreated, plan.EventRevised} {
+		if err := plan.AppendEvent(context.Background(), f.planDir, plan.Event{PlanID: "plan-a", Kind: k, Timestamp: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var calls []planPingCall
+	prev := notifyPlanActivityFn
+	notifyPlanActivityFn = func(root, dir string, kind plan.EventKind) {
+		calls = append(calls, planPingCall{root, dir, kind})
+	}
+	t.Cleanup(func() { notifyPlanActivityFn = prev })
+
+	goodRemote := strings.TrimSpace(runGitInDir(t, f.ledger, "remote", "get-url", "origin"))
+	runGitInDir(t, f.ledger, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone.git"))
+	started := time.Now()
+	saveErr := commitAndPushPlanDir(context.Background(), f.ledger, f.planDir)
+	if saveErr == nil {
+		t.Fatal("push to a missing remote must fail")
+	}
+	recordPlanPushOutcome(context.Background(), f.ledger, f.planDir, started, saveErr)
+
+	ok, failed, err := flushPendingPlanPushesFor(context.Background(), "/proj", f.ledger)
+	if err != nil || ok != 0 || failed != 1 {
+		t.Fatalf("failing flush: ok=%d failed=%d err=%v", ok, failed, err)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("failed retry must not ping, got %+v", calls)
+	}
+
+	runGitInDir(t, f.ledger, "remote", "set-url", "origin", goodRemote)
+	ok, failed, err = flushPendingPlanPushesFor(context.Background(), "/proj", f.ledger)
+	if err != nil || ok != 1 || failed != 0 {
+		t.Fatalf("landing flush: ok=%d failed=%d err=%v", ok, failed, err)
+	}
+	want := planPingCall{"/proj", f.planDir, plan.EventRevised}
+	if len(calls) != 1 || calls[0] != want {
+		t.Fatalf("want exactly one ping %+v, got %+v", want, calls)
+	}
 }
