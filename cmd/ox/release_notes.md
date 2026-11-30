@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Plans with a timeline section save again** — `ox plan save` refused any plan with a section heading such as "Timeline" with "content contains credentials". ox's own suggested chart for that section carried a field named `key`, which the secret check read as a password. ox no longer stores that suggestion with the plan.
+- **A plan whose first push failed now reaches your team's plan list** — when the push at save time failed and a later retry landed, ox never told SageOx about the plan, so it stayed out of the team's plan list. The retry from `ox agent prime` and `ox doctor --fix` now does.
+- **No more doubled dates in plan folder names** — a plan saved with a dated slug such as `2026-11-30-topic` was filed under `2026-11-30-2026-11-30-topic`. New plans use one date. Plans already saved under a doubled name keep updating in place.
 - **MongoDB SRV passwords are redacted in captured sessions** — a `mongodb+srv://user:pass@host` connection string kept its password when the scheme was in capitals (`MONGODB+SRV://`) or the host was not on `mongodb.net`. ox now redacts both, as it already did for lowercase Atlas links, and also redacts a database password that ends in a backslash. A password with a raw double quote and a username made only of commas are redacted too. A database link with a port and no password can still be redacted together with a later `@` on the same line, even past a quote, because ox can't tell the port from a password.
 - **Recover a quarantined recording after its AI coworker has gone** — `ox doctor` now names each held session, and `ox agent <id> session recover --release-quarantine <session>` or `session abort <session>` works even after the AI coworker's instance has expired, instead of failing with "instance not found" (#2029).
 
