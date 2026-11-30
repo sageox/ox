@@ -1869,6 +1869,12 @@ type initTracker struct {
 	// throw their staged work away — the exact class of "ox touched
 	// something it wasn't asked to" this PR exists to stop.
 	indexEntries map[string]string
+
+	// intentToAdd holds the repo-relative paths the user had marked with
+	// `git add -N` before init ran. An index entry cannot carry that mark
+	// through update-index, so rollback marks these paths again instead of
+	// replaying their entry.
+	intentToAdd map[string]bool
 }
 
 // trackScopedIgnoreFilesForInit records rollback ownership and staging for the
@@ -1942,6 +1948,7 @@ func newInitTracker(gitRoot string) *initTracker {
 	return &initTracker{
 		gitRoot:       gitRoot,
 		indexEntries:  make(map[string]string),
+		intentToAdd:   make(map[string]bool),
 		modifiedFiles: make(map[string][]byte),
 	}
 }
@@ -2013,13 +2020,45 @@ func (t *initTracker) snapshotIndexEntry(absPath string) {
 	// The path can come from the repository (a config symlink's target), so
 	// it is matched literally, never as pathspec magic like ":(exclude)", and
 	// read NUL-terminated, since a file name may hold a newline.
-	cmd := exec.Command("git", "--literal-pathspecs", "ls-files", "-z", "--stage", "--", rel)
-	cmd.Dir = t.gitRoot
-	out, err := cmd.Output()
+	out, err := t.literalGit("ls-files", "-z", "--stage", "--", rel).Output()
 	if err != nil {
 		return // can't read the index; leave the path unrecorded
 	}
 	t.indexEntries[rel] = string(out)
+	if len(out) > 0 && t.markedIntentToAdd(rel) {
+		t.intentToAdd[rel] = true
+	}
+}
+
+// literalGit builds a git command, run at the repo root, whose pathspecs are
+// matched literally. Git refuses --literal-pathspecs when the environment asks
+// for glob or case-insensitive pathspecs, so those two settings are dropped for
+// this one command: init has to snapshot and roll back in such a shell too.
+func (t *initTracker) literalGit(args ...string) *exec.Cmd {
+	cmd := exec.Command("git", append([]string{"--literal-pathspecs"}, args...)...)
+	cmd.Dir = t.gitRoot
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		return strings.HasPrefix(kv, "GIT_GLOB_PATHSPECS=") || strings.HasPrefix(kv, "GIT_ICASE_PATHSPECS=")
+	})
+	return cmd
+}
+
+// markedIntentToAdd reports whether rel is in the index only as `git add -N`
+// left it: a path the user means to add, with nothing staged yet. `ls-files
+// --stage` shows such an entry like a staged empty file; only status tells them
+// apart, with "A" in the worktree column. --no-optional-locks keeps this read
+// from refreshing the index under the user.
+func (t *initTracker) markedIntentToAdd(rel string) bool {
+	out, err := t.literalGit("--no-optional-locks", "status", "--porcelain=v2", "-z", "--", rel).Output()
+	if err != nil {
+		return false
+	}
+	for _, record := range strings.Split(string(out), "\x00") {
+		if fields := strings.Fields(record); len(fields) > 1 && fields[0] == "1" && strings.HasSuffix(fields[1], "A") {
+			return true
+		}
+	}
+	return false
 }
 
 // stageAll stages all tracked files in git.
@@ -2162,6 +2201,18 @@ func (t *initTracker) unstageAll(quiet bool) {
 		// `git reset HEAD` would be wrong: if the user had already staged
 		// their own edits to this path, resetting to HEAD silently discards
 		// that staged work while leaving the working tree alone.
+		if recorded && entry != "" && t.intentToAdd[rel] {
+			// Replaying the entry would drop the intent-to-add mark and stage
+			// an empty file, or a symlink with no target. Drop init's entry
+			// and mark the path again. -f on both: init's staged copy differs
+			// from HEAD, and the path may be ignored.
+			rmErr := t.literalGit("rm", "-q", "--cached", "-f", "--ignore-unmatch", "--", rel).Run()
+			addErr := t.literalGit("add", "-N", "-f", "--", rel).Run()
+			if (rmErr != nil || addErr != nil) && !quiet {
+				cli.PrintWarning(fmt.Sprintf("Could not restore the intent-to-add mark for %s", rel))
+			}
+			continue
+		}
 		if recorded && entry != "" {
 			// Clear the current entry BEFORE replaying the recorded one.
 			// stageAll's `git add --force` collapses a path to a single
@@ -2191,13 +2242,11 @@ func (t *initTracker) unstageAll(quiet bool) {
 		// snapshot shows it was absent, init's staged copy can differ from both
 		// HEAD and the restored file, which a plain rm --cached refuses, so
 		// force it. -f with --cached only touches the index.
-		args := []string{"--literal-pathspecs", "rm", "-q", "--cached", "--ignore-unmatch"}
+		args := []string{"rm", "-q", "--cached", "--ignore-unmatch"}
 		if recorded {
 			args = append(args, "-f")
 		}
-		rm := exec.Command("git", append(args, "--", rel)...)
-		rm.Dir = t.gitRoot
-		if err := rm.Run(); err != nil && !quiet {
+		if err := t.literalGit(append(args, "--", rel)...).Run(); err != nil && !quiet {
 			cli.PrintWarning(fmt.Sprintf("Could not unstage %s: %v", rel, err))
 		}
 	}
