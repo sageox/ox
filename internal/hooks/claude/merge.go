@@ -64,13 +64,24 @@ func MergeHookEntries(existing, new []HookEntry) []HookEntry {
 			// matcher exists in new - merge hooks
 			mergedHooks := make([]Hook, 0)
 			// add non-ox hooks from existing (strip both old and new ox commands)
+			// A coworker's own fields on an ox hook (a longer timeout, say)
+			// stay with that command: dropping them would rewrite a tracked
+			// settings file on every run that merges hooks.
+			keptFields := make(map[string]string)
 			for _, hook := range entry.Hooks {
 				if !IsAnyOxCommand(hook.Command) {
 					mergedHooks = append(mergedHooks, hook)
+				} else if hook.extra != "" {
+					keptFields[hook.Command] = hook.extra
 				}
 			}
 			// add ox hooks from new
-			mergedHooks = append(mergedHooks, newEntry.Hooks...)
+			for _, hook := range newEntry.Hooks {
+				if hook.extra == "" {
+					hook.extra = keptFields[hook.Command]
+				}
+				mergedHooks = append(mergedHooks, hook)
+			}
 			result = append(result, HookEntry{
 				Matcher: entry.Matcher,
 				Hooks:   mergedHooks,
