@@ -489,3 +489,13 @@ func TestHookJSON_ReadsKeysWithoutRegardToCase(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"command":"./x.sh","type":"command","timeout":5}`, string(out))
 }
+
+// When two spellings of a key disagree, the later one in the file wins, every
+// time. Failure prevented: a hook's command changing between two installs.
+func TestHookJSON_LaterSpellingOfAKeyWins(t *testing.T) {
+	for range 50 {
+		var h Hook
+		require.NoError(t, json.Unmarshal([]byte(`{"command":"./first.sh","Command":"./second.sh","Type":"prompt","type":"command"}`), &h))
+		require.Equal(t, Hook{Command: "./second.sh", Type: HookType}, h)
+	}
+}

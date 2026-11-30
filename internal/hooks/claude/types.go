@@ -28,23 +28,22 @@ func (h *Hook) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
 	}
-	var hook Hook
-	// encoding/json matches a struct's keys without regard to case, and Hook
-	// was read that way before it kept other fields, so "Command" still counts
-	for key, raw := range fields {
-		var into *string
-		switch {
-		case strings.EqualFold(key, "command"):
-			into = &hook.Command
-		case strings.EqualFold(key, "type"):
-			into = &hook.Type
-		default:
-			continue
+	// command and type go through the struct decoder, as they did before Hook
+	// kept other fields: it matches keys without regard to case and, when two
+	// spellings disagree, the later one in the file wins. Picking from the map
+	// instead would choose by map order and could change a hook between runs.
+	var known struct {
+		Command string `json:"command"`
+		Type    string `json:"type"`
+	}
+	if err := json.Unmarshal(data, &known); err != nil {
+		return fmt.Errorf("hook: %w", err)
+	}
+	hook := Hook{Command: known.Command, Type: known.Type}
+	for key := range fields {
+		if strings.EqualFold(key, "command") || strings.EqualFold(key, "type") {
+			delete(fields, key)
 		}
-		if err := json.Unmarshal(raw, into); err != nil {
-			return fmt.Errorf("hook %s: %w", key, err)
-		}
-		delete(fields, key)
 	}
 	if len(fields) > 0 {
 		// every value was just parsed out of data, so encoding them cannot fail
