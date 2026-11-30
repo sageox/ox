@@ -366,3 +366,136 @@ func TestMarshalSettingsRaw(t *testing.T) {
 		})
 	}
 }
+
+// TestMarshalSettings_KeepsHookFieldsOxDoesNotModel: installing ox's hooks
+// rewrites the whole hooks block, and a coworker's own hook must come back out
+// with every field Claude Code supports, not only type and command.
+// Failure prevented: ox init, doctor and prime stripping timeout,
+// statusMessage, args or onFailure from a project's existing hooks (#1454).
+func TestMarshalSettings_KeepsHookFieldsOxDoesNotModel(t *testing.T) {
+	input := []byte(`{"hooks":{
+  "SessionStart":[{"matcher":"","hooks":[{"type":"command","command":"./scripts/bootstrap.sh","timeout":900,"statusMessage":"Bootstrapping <deps> & tools"}]}],
+  "PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"node","args":["guard.js"],"onFailure":"block"}]}]
+}}`)
+
+	settings, rawMap, err := ParseSettingsRaw(input)
+	require.NoError(t, err)
+	settings.Hooks["SessionStart"] = MergeHookEntries(settings.Hooks["SessionStart"], []HookEntry{{
+		Matcher: "",
+		Hooks:   []Hook{{Command: "ox agent hook SessionStart", Type: HookType}},
+	}})
+
+	data, err := MarshalSettings(settings, rawMap)
+	require.NoError(t, err)
+
+	var got struct {
+		Hooks map[string][]struct {
+			Matcher string           `json:"matcher"`
+			Hooks   []map[string]any `json:"hooks"`
+		} `json:"hooks"`
+	}
+	require.NoError(t, json.Unmarshal(data, &got))
+
+	require.Len(t, got.Hooks["SessionStart"], 1)
+	start := got.Hooks["SessionStart"][0].Hooks
+	require.Len(t, start, 2, "the coworker's hook and ox's hook")
+	assert.Equal(t, map[string]any{
+		"type":          "command",
+		"command":       "./scripts/bootstrap.sh",
+		"timeout":       float64(900),
+		"statusMessage": "Bootstrapping <deps> & tools",
+	}, start[0])
+	assert.Equal(t, map[string]any{"type": "command", "command": "ox agent hook SessionStart"}, start[1],
+		"ox's own hook gains no fields")
+
+	require.Len(t, got.Hooks["PreToolUse"], 1)
+	assert.Equal(t, map[string]any{
+		"type":      "command",
+		"command":   "node",
+		"args":      []any{"guard.js"},
+		"onFailure": "block",
+	}, got.Hooks["PreToolUse"][0].Hooks[0])
+	assert.Contains(t, string(data), "Bootstrapping <deps> & tools", "kept fields are not HTML-escaped")
+}
+
+// A coworker may tune ox's own hook, for example with a longer timeout. ox
+// replaces that hook on every install, so the fields must ride along with the
+// command. Failure prevented: ox doctor and prime rewriting a tracked
+// settings.json on each run to strip a field the coworker added (#1454).
+func TestMergeHookEntries_KeepsFieldsOnOxsOwnHook(t *testing.T) {
+	input := []byte(`{"hooks":{"SessionStart":[{"matcher":"","hooks":[
+  {"type":"command","command":"ox agent hook SessionStart","timeout":120},
+  {"type":"command","command":"ox agent prime","statusMessage":"old"}
+]}]}}`)
+	settings, rawMap, err := ParseSettingsRaw(input)
+	require.NoError(t, err)
+
+	settings.Hooks["SessionStart"] = MergeHookEntries(settings.Hooks["SessionStart"], []HookEntry{{
+		Matcher: "",
+		Hooks:   []Hook{{Command: "ox agent hook SessionStart", Type: HookType}},
+	}})
+	data, err := MarshalSettings(settings, rawMap)
+	require.NoError(t, err)
+
+	var got struct {
+		Hooks map[string][]struct {
+			Hooks []map[string]any `json:"hooks"`
+		} `json:"hooks"`
+	}
+	require.NoError(t, json.Unmarshal(data, &got))
+	require.Len(t, got.Hooks["SessionStart"], 1)
+	assert.Equal(t, []map[string]any{{
+		"type": "command", "command": "ox agent hook SessionStart", "timeout": float64(120),
+	}}, got.Hooks["SessionStart"][0].Hooks, "the timeout stays; the superseded ox command and its fields go")
+
+	// with nothing to change, a second install must not look like a change
+	settings.Hooks["SessionStart"] = MergeHookEntries(settings.Hooks["SessionStart"], []HookEntry{{
+		Matcher: "",
+		Hooks:   []Hook{{Command: "ox agent hook SessionStart", Type: HookType}},
+	}})
+	again, err := MarshalSettings(settings, rawMap)
+	require.NoError(t, err)
+	equal, err := SettingsSemanticallyEqual(data, again)
+	require.NoError(t, err)
+	assert.True(t, equal, "a repeat install leaves the settings file alone")
+}
+
+// A hook ox cannot read is refused, never written back as an empty one.
+func TestHookJSON_RefusesWhatItCannotRead(t *testing.T) {
+	for _, tt := range []struct{ name, in string }{
+		{"not an object", `"ox agent prime"`},
+		{"command is not a string", `{"command":5,"type":"command"}`},
+		{"type is not a string", `{"command":"x","type":["command"]}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var h Hook
+			require.Error(t, json.Unmarshal([]byte(tt.in), &h))
+		})
+	}
+
+	_, err := json.Marshal(Hook{Command: "x", Type: HookType, extra: `{"timeout":`})
+	require.Error(t, err, "kept fields that are not JSON must not be written out")
+}
+
+// Hook keys were always matched without regard to case. A hook written with
+// "Command" must keep its command, not come back with an empty one beside it.
+func TestHookJSON_ReadsKeysWithoutRegardToCase(t *testing.T) {
+	var h Hook
+	require.NoError(t, json.Unmarshal([]byte(`{"Command":"./x.sh","TYPE":"command","timeout":5}`), &h))
+	assert.Equal(t, "./x.sh", h.Command)
+	assert.Equal(t, HookType, h.Type)
+
+	out, err := json.Marshal(h)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"command":"./x.sh","type":"command","timeout":5}`, string(out))
+}
+
+// When two spellings of a key disagree, the later one in the file wins, every
+// time. Failure prevented: a hook's command changing between two installs.
+func TestHookJSON_LaterSpellingOfAKeyWins(t *testing.T) {
+	for range 50 {
+		var h Hook
+		require.NoError(t, json.Unmarshal([]byte(`{"command":"./first.sh","Command":"./second.sh","Type":"prompt","type":"command"}`), &h))
+		require.Equal(t, Hook{Command: "./second.sh", Type: HookType}, h)
+	}
+}
