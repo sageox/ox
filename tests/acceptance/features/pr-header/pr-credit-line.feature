@@ -84,3 +84,39 @@ Feature: A SageOx Credit Line on a Pull Request
       When Devon asks ox for the PR header
       Then ox emits no line
       And ox tells Devon how to turn it back on
+
+  Rule: The credit line carries the SageOx logo of the moment
+
+    The logo is part of the brand rollout every SageOx surface follows at once.
+    Until the new logo is on, the line shows the current SageOx wordmark; once it
+    is on, the line shows the new green SageOx logo, in the shade made for the
+    reader's light or dark theme. A PR body is a snapshot, so a line pasted
+    earlier keeps the logo it was pasted with.
+
+    # Executable proof for the first two scenarios:
+    # TestPRHeaderCommand_LogoFollowsNewLogoRollout in the ox CLI's PR header
+    # command tests, and TestRender_logoFollowsNewLogoRollout in the credit line
+    # renderer's unit tests, which also pins which shade goes to which theme. The
+    # third scenario is a specification: no test pastes a line and flips the
+    # rollout afterwards.
+
+    Scenario: Devon pastes the credit line before the new logo rolls out
+      Given the new SageOx logo has not rolled out to Devon's team
+      When Devon asks ox for the PR header
+      Then the line shows the current SageOx wordmark
+      And the line does not show the new logo
+
+    Scenario: Avery reads a credit line pasted after the new logo rolled out
+      Given the new SageOx logo has rolled out to Devon's team
+      And Devon pasted the PR header into his PR
+      When Avery reads the PR
+      Then the line shows the new green SageOx logo
+      And in a light theme the logo is in the shade made for a light page
+      And in a dark theme the logo is in the shade made for a dark page
+      And the line no longer shows the old wordmark
+
+    Scenario: A credit line pasted before the rollout keeps its logo
+      Given Devon pasted the PR header into a PR before the new logo rolled out
+      When the new SageOx logo rolls out to Devon's team
+      Then the line already in that PR still shows the logo it was pasted with
+      And only credit lines Devon asks ox for from then on show the new logo
