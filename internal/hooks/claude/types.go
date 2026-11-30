@@ -3,6 +3,7 @@ package claude
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // HookType is the standard hook type for command-based hooks.
@@ -28,9 +29,16 @@ func (h *Hook) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	var hook Hook
-	for key, into := range map[string]*string{"command": &hook.Command, "type": &hook.Type} {
-		raw, ok := fields[key]
-		if !ok {
+	// encoding/json matches a struct's keys without regard to case, and Hook
+	// was read that way before it kept other fields, so "Command" still counts
+	for key, raw := range fields {
+		var into *string
+		switch {
+		case strings.EqualFold(key, "command"):
+			into = &hook.Command
+		case strings.EqualFold(key, "type"):
+			into = &hook.Type
+		default:
 			continue
 		}
 		if err := json.Unmarshal(raw, into); err != nil {

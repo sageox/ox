@@ -476,3 +476,16 @@ func TestHookJSON_RefusesWhatItCannotRead(t *testing.T) {
 	_, err := json.Marshal(Hook{Command: "x", Type: HookType, extra: `{"timeout":`})
 	require.Error(t, err, "kept fields that are not JSON must not be written out")
 }
+
+// Hook keys were always matched without regard to case. A hook written with
+// "Command" must keep its command, not come back with an empty one beside it.
+func TestHookJSON_ReadsKeysWithoutRegardToCase(t *testing.T) {
+	var h Hook
+	require.NoError(t, json.Unmarshal([]byte(`{"Command":"./x.sh","TYPE":"command","timeout":5}`), &h))
+	assert.Equal(t, "./x.sh", h.Command)
+	assert.Equal(t, HookType, h.Type)
+
+	out, err := json.Marshal(h)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"command":"./x.sh","type":"command","timeout":5}`, string(out))
+}
