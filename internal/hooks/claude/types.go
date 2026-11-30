@@ -1,6 +1,9 @@
 package claude
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"fmt"
+)
 
 // HookType is the standard hook type for command-based hooks.
 const HookType = "command"
@@ -20,50 +23,45 @@ type Hook struct {
 
 // UnmarshalJSON reads command and type and keeps all other fields.
 func (h *Hook) UnmarshalJSON(data []byte) error {
-	var known struct {
-		Command string `json:"command"`
-		Type    string `json:"type"`
-	}
-	if err := json.Unmarshal(data, &known); err != nil {
-		return err
-	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
 	}
-	delete(fields, "command")
-	delete(fields, "type")
-	extra := ""
-	if len(fields) > 0 {
-		b, err := marshalNoHTMLEscape(fields)
-		if err != nil {
-			return err
+	var hook Hook
+	for key, into := range map[string]*string{"command": &hook.Command, "type": &hook.Type} {
+		raw, ok := fields[key]
+		if !ok {
+			continue
 		}
-		extra = string(b)
+		if err := json.Unmarshal(raw, into); err != nil {
+			return fmt.Errorf("hook %s: %w", key, err)
+		}
+		delete(fields, key)
 	}
-	*h = Hook{Command: known.Command, Type: known.Type, extra: extra}
+	if len(fields) > 0 {
+		// every value was just parsed out of data, so encoding them cannot fail
+		extra, _ := marshalNoHTMLEscape(fields)
+		hook.extra = string(extra)
+	}
+	*h = hook
 	return nil
 }
 
 // MarshalJSON writes command and type together with the fields UnmarshalJSON
 // kept.
 func (h Hook) MarshalJSON() ([]byte, error) {
-	fields := make(map[string]json.RawMessage)
+	fields := map[string]any{}
 	if h.extra != "" {
-		if err := json.Unmarshal([]byte(h.extra), &fields); err != nil {
-			return nil, err
+		var kept map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(h.extra), &kept); err != nil {
+			return nil, fmt.Errorf("hook fields kept for %q: %w", h.Command, err)
+		}
+		for key, value := range kept {
+			fields[key] = value
 		}
 	}
-	command, err := marshalNoHTMLEscape(h.Command)
-	if err != nil {
-		return nil, err
-	}
-	hookType, err := marshalNoHTMLEscape(h.Type)
-	if err != nil {
-		return nil, err
-	}
-	fields["command"] = command
-	fields["type"] = hookType
+	fields["command"] = h.Command
+	fields["type"] = h.Type
 	return marshalNoHTMLEscape(fields)
 }
 
