@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/codedb"
+	"github.com/sageox/ox/internal/codedb/store"
+	"github.com/sageox/ox/internal/paths"
 )
 
 // TestSelfNames_MatchEachNameOnlyAgainstItsOwnKind verifies a murmur principal
@@ -254,18 +256,10 @@ func rewriteSlug(t *testing.T, ledger, dirName, slug string) {
 	}
 }
 
-// TestRouteExperts_FromTheIndexLeavesOutTheAuthor reads authorship from a real
-// code index for a plan citing a file the author owns and one a teammate owns.
-// Failure prevented: Detect wires the filter in front of the ranking or not at
-// all, and the plan gets an expert-routing badge naming the author.
-func TestRouteExperts_FromTheIndexLeavesOutTheAuthor(t *testing.T) {
-	db, err := codedb.OpenSQLOnly(t.TempDir())
-	if err != nil {
-		t.Fatalf("OpenSQLOnly: %v", err)
-	}
-	defer func() { _ = db.Close() }()
-	s := db.Store()
-
+// seedAuthorshipIndex fills an empty code index with the author's git name on
+// four commits to internal/a.go and alice on three to internal/b.go.
+func seedAuthorshipIndex(t *testing.T, s *store.Store) {
+	t.Helper()
 	now := time.Now().Unix()
 	exec := func(q string, args ...any) {
 		t.Helper()
@@ -274,7 +268,6 @@ func TestRouteExperts_FromTheIndexLeavesOutTheAuthor(t *testing.T) {
 		}
 	}
 	exec(`INSERT INTO repos(id, name, path) VALUES (1,'ws','/tmp/ws')`)
-	// the author's git name on four commits to a.go; alice on three to b.go
 	for i, c := range []struct{ author, path string }{
 		{"Sam Solo", "internal/a.go"}, {"Sam Solo", "internal/a.go"}, {"Sam Solo", "internal/a.go"}, {"Sam Solo", "internal/a.go"},
 		{"alice", "internal/b.go"}, {"alice", "internal/b.go"}, {"alice", "internal/b.go"},
@@ -284,6 +277,20 @@ func TestRouteExperts_FromTheIndexLeavesOutTheAuthor(t *testing.T) {
 			id, "hash"+string(rune('a'+i)), c.author, now)
 		exec(`INSERT INTO diffs(id, commit_id, path) VALUES (?,?,?)`, id, id, c.path)
 	}
+}
+
+// TestRouteExperts_FromTheIndexLeavesOutTheAuthor reads authorship from a real
+// code index for a plan citing a file the author owns and one a teammate owns.
+// Failure prevented: the filter runs in front of the ranking, and the plan gets
+// an expert-routing badge naming the author.
+func TestRouteExperts_FromTheIndexLeavesOutTheAuthor(t *testing.T) {
+	db, err := codedb.OpenSQLOnly(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenSQLOnly: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	s := db.Store()
+	seedAuthorshipIndex(t, s)
 
 	files := []string{"internal/a.go", "internal/b.go"}
 	var all []string
@@ -301,6 +308,48 @@ func TestRouteExperts_FromTheIndexLeavesOutTheAuthor(t *testing.T) {
 		got = append(got, a.Expert)
 	}
 	if !equalStrings(got, []string{"alice"}) {
+		t.Errorf("experts = %v, want only alice", got)
+	}
+}
+
+// TestExpertDetect_RoutesAroundTheResolvedAuthor drives the registered detector
+// against an on-disk index, with the coworker named through selfResolver.
+// Failure prevented: Detect stops handing the resolved identity to the routing
+// (or hands it nothing), every unit test of the pieces still passes, and plans
+// on a team of one get expert-routing badges naming their author.
+func TestExpertDetect_RoutesAroundTheResolvedAuthor(t *testing.T) {
+	root := t.TempDir()
+	db, err := codedb.OpenSQLOnly(paths.CodeDBDataDir(root))
+	if err != nil {
+		t.Fatalf("OpenSQLOnly: %v", err)
+	}
+	seedAuthorshipIndex(t, db.Store())
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	prev := selfResolver
+	t.Cleanup(func() { selfResolver = prev })
+	experts := func(self selfNames) []string {
+		selfResolver = func(string) selfNames { return self }
+		in := Input{Sections: []Section{{Files: []string{"internal/a.go", "internal/b.go"}}}}
+		anns, err := (&expertDetector{}).Detect(context.Background(), in, root)
+		if err != nil {
+			t.Fatalf("Detect: %v", err)
+		}
+		var got []string
+		for _, a := range anns {
+			got = append(got, a.Expert)
+		}
+		return got
+	}
+
+	if got := experts(selfNames{}); !equalStrings(got, []string{"Sam Solo", "alice"}) {
+		t.Fatalf("with nobody named Detect routes %v, want both owners (the fixture is not reaching Detect)", got)
+	}
+	var self selfNames
+	self.addAuthor("Sam Solo")
+	if got := experts(self); !equalStrings(got, []string{"alice"}) {
 		t.Errorf("experts = %v, want only alice", got)
 	}
 }
