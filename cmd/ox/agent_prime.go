@@ -22,10 +22,8 @@ import (
 	"github.com/sageox/agentx"
 	"github.com/sageox/ox/internal/agentinstance"
 	"github.com/sageox/ox/internal/auth"
-	"github.com/sageox/ox/internal/claude"
 	"github.com/sageox/ox/internal/cli"
 	"github.com/sageox/ox/internal/config"
-	"github.com/sageox/ox/internal/constants"
 	"github.com/sageox/ox/internal/daemon"
 	"github.com/sageox/ox/internal/doctor"
 	"github.com/sageox/ox/internal/endpoint"
@@ -2752,6 +2750,11 @@ func discoverTeamContextWithFallback(projectRoot, repoSlug string, enableEphemer
 	// if no source carries the team yet, return partial info
 	// so agents still see the "team context available" section
 	if !sources.anyExists() {
+		// nothing to read, so only "off" can be said truthfully; "no memory yet"
+		// would claim a look that never happened
+		if !auth.IsMemoryEnabled() {
+			info.MemoryStatus = memoryStatusNotEnabled
+		}
 		return info
 	}
 
@@ -2880,7 +2883,7 @@ func loadTeamMemory(info *teamContextInfo, teamDir string) {
 	// MEMORY.md — load first N lines to cap context bloat. The blank template
 	// a new team starts with says nothing, so it is not inlined; prime reports
 	// the memory status instead.
-	if content := claude.ReadFirstLines(filepath.Join(teamDir, "MEMORY.md"), constants.MaxInlineContextLines); content != "" && !isBlankMemoryTemplate(content) {
+	if content := readTeamMemoryMD(filepath.Join(teamDir, "MEMORY.md")); content != "" {
 		info.MemoryContent = content
 	}
 

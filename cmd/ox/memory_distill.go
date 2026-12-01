@@ -20,6 +20,7 @@ import (
 	"github.com/sageox/ox/internal/endpoint"
 	"github.com/sageox/ox/internal/errkind"
 	"github.com/sageox/ox/internal/facts"
+	"github.com/sageox/ox/internal/secretguard"
 	"github.com/spf13/cobra"
 )
 
@@ -162,6 +163,14 @@ func runAgentDistill(inst *agentinstance.Instance, cmd *cobra.Command) error {
 		Summary:      distillSummaryFlag(cmd),
 	}
 
+	// the summary is text the caller wrote, and it leaves this machine. Refuse
+	// a possible credential before any request, so the since marker stays put.
+	if req.Summary != "" {
+		if err := secretguard.ValidateContent("distill-summary.md", []byte(req.Summary)); err != nil {
+			return errors.New("the summary contains a possible secret; remove credentials and retry")
+		}
+	}
+
 	// call distill API. Any error returns before the state save below, so a
 	// failed or refused distill never moves the since marker.
 	client := api.NewRepoClientForProject(projectRoot).WithAuthToken(token.AccessToken)
@@ -203,7 +212,12 @@ func distillSummaryFlag(cmd *cobra.Command) string {
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(val)
+	// keep the text as given: leading indentation can be Markdown. Only a
+	// summary of nothing but whitespace counts as "no summary".
+	if strings.TrimSpace(val) == "" {
+		return ""
+	}
+	return val
 }
 
 // distillAPIError turns a refused distill into the server's words plus what the
@@ -219,11 +233,12 @@ func distillAPIError(err error, sentSummary bool) error {
 		// another distill is running; nothing was recorded, so the next run
 		// sends the same observations again
 		return fmt.Errorf("distill API: %w\nNothing was marked as distilled. Run this again shortly", err)
-	case statusErr.StatusCode == http.StatusBadRequest && !sentSummary &&
-		strings.Contains(strings.ToLower(statusErr.Message), "summary is required"):
-		// a server from before the daily digest: it wants the summary in the request
-		return fmt.Errorf("distill API: %w\nThis server needs a summary with the request. "+
-			"Write one from the observations and pass it with --summary \"<text>\"", err)
+	case statusErr.StatusCode == http.StatusBadRequest && !sentSummary:
+		// a server from before the daily digest answers 400 until the request
+		// carries a summary. The hint is conditional because the status is all
+		// the CLI can rely on: the server's wording is shown, never matched.
+		return fmt.Errorf("distill API: %w\nIf the server needs a summary, write one from the observations "+
+			"and pass it with --summary \"<text>\"", err)
 	default:
 		return fmt.Errorf("distill API: %w", err)
 	}

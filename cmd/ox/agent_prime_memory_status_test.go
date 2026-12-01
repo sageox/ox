@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/runtime"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -39,6 +41,7 @@ func TestIsBlankMemoryTemplate(t *testing.T) {
 		{"no heading, plain text", "We use slog.\n", false},
 		// a leading # is a heading only when a space follows it
 		{"issue reference is not a heading", "#1937 distill fixed\n", false},
+		{"numbered rule", "#1 rule: ship small PRs\n", false},
 		{"hash tag is not a heading", "# Team Memory\n#decision use slog\n", false},
 		{"deep heading", "###### Notes\n", true},
 		// an unterminated comment must never hide the text after it
@@ -169,4 +172,75 @@ func TestMountedBlankTemplateIsNotInlined(t *testing.T) {
 
 	assert.Empty(t, info.MemoryContent)
 	assert.Zero(t, added, "a blank template is not a contribution")
+}
+
+// ReadFirstLines caps the read. A header of comments longer than the cap must
+// not make the file look blank when memory follows it.
+func TestLongHeaderDoesNotHideMemory(t *testing.T) {
+	long := "# Team Memory\n" + strings.Repeat("<!-- scaffold -->\n", 300) + "- Ship small PRs.\n"
+
+	t.Run("checkout", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "MEMORY.md"), []byte(long), 0o644))
+		info := &teamContextInfo{}
+		loadTeamMemory(info, dir)
+		assert.NotEmpty(t, info.MemoryContent, "memory after a long header is still memory")
+	})
+	t.Run("mounted drive", func(t *testing.T) {
+		sources, _, mount := twoSources(t)
+		writeTeamFile(t, mount, "MEMORY.md", long)
+		info := &teamContextInfo{}
+		assert.NotZero(t, fillTeamMemoryGapsFromMount(info, sources))
+		assert.NotEmpty(t, info.MemoryContent)
+	})
+	t.Run("a long blank file is still blank", func(t *testing.T) {
+		dir := t.TempDir()
+		blank := "# Team Memory\n" + strings.Repeat("<!-- scaffold -->\n", 300)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "MEMORY.md"), []byte(blank), 0o644))
+		info := &teamContextInfo{}
+		loadTeamMemory(info, dir)
+		assert.Empty(t, info.MemoryContent)
+	})
+}
+
+// A team is configured but neither the checkout nor a mount exists yet. Off is
+// still true there; "empty" is not, because nothing was read.
+func TestMissingSourcesStillSayMemoryIsOff(t *testing.T) {
+	tests := []struct {
+		name    string
+		feature string
+		want    string
+	}{
+		{"off", "", memoryStatusNotEnabled},
+		{"on: nothing was read, so nothing is claimed", "true", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("OX_PERSIST_DISK", "1")
+			t.Setenv("XDG_DATA_HOME", t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			t.Setenv("FEATURE_MEMORY", tt.feature)
+			t.Setenv(filesMountEnv, "")
+			runtime.Reset()
+			t.Cleanup(runtime.Reset)
+
+			projectRoot := createInitializedProjectWithConfig(t, &config.ProjectConfig{
+				ProjectID: "test_project",
+				TeamID:    "team_missing",
+				TeamName:  "Team Missing",
+				Endpoint:  filesMountTestEndpoint,
+			})
+
+			require.NoError(t, config.SaveLocalConfig(projectRoot, &config.LocalConfig{
+				TeamContexts: []config.TeamContext{{
+					TeamID: "team_missing", TeamName: "Team Missing",
+					Path: filepath.Join(t.TempDir(), "never-cloned"),
+				}},
+			}))
+
+			info := discoverTeamContextWithFallback(projectRoot, "", false)
+			require.NotNil(t, info)
+			assert.Equal(t, tt.want, info.MemoryStatus)
+		})
+	}
 }

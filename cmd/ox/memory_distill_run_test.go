@@ -158,6 +158,46 @@ func TestRunAgentDistill_SummaryRequiredPointsAtFlag(t *testing.T) {
 	assert.False(t, h.stateExists())
 }
 
+// The hint hangs on the 400 status, not on the server's wording: a reworded
+// message must still point at --summary, and a summary already sent must not
+// be told to send one.
+func TestRunAgentDistill_BadRequestHintDoesNotDependOnWording(t *testing.T) {
+	answer := func(_ int, w http.ResponseWriter) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"code":"BAD_REQUEST","message":"a digest needs text from the client"}}`))
+	}
+
+	t.Run("no summary sent", func(t *testing.T) {
+		err := newDistillHarness(t, answer).run("")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "a digest needs text from the client")
+		assert.Contains(t, err.Error(), "--summary")
+	})
+	t.Run("summary already sent", func(t *testing.T) {
+		err := newDistillHarness(t, answer).run("We chose the daily digest.")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "a digest needs text from the client")
+		assert.NotContains(t, err.Error(), "--summary")
+	})
+}
+
+// A summary is Markdown the caller wrote. It goes to the server as given, with
+// its leading indentation; only a blank one counts as no summary.
+func TestRunAgentDistill_SummaryKeepsItsText(t *testing.T) {
+	answer := func(_ int, w http.ResponseWriter) { w.WriteHeader(http.StatusAccepted) }
+	indented := "    code block first\n\nthen prose"
+
+	h := newDistillHarness(t, answer)
+	require.NoError(t, h.run(indented))
+	require.Len(t, h.requests, 1)
+	assert.JSONEq(t, `"    code block first\n\nthen prose"`, string(h.requests[0]["summary"]))
+
+	blank := newDistillHarness(t, answer)
+	require.NoError(t, blank.run("  \n\t "))
+	require.Len(t, blank.requests, 1)
+	assert.NotContains(t, blank.requests[0], "summary", "a blank summary is no summary")
+}
+
 // Other failures show the server's message, not a bare failure.
 func TestRunAgentDistill_ServerErrorTextIsShown(t *testing.T) {
 	h := newDistillHarness(t, func(_ int, w http.ResponseWriter) {
@@ -171,4 +211,21 @@ func TestRunAgentDistill_ServerErrorTextIsShown(t *testing.T) {
 	assert.Contains(t, err.Error(), "500")
 	assert.NotContains(t, err.Error(), `{"error"`)
 	assert.False(t, h.stateExists())
+}
+
+// A summary leaves the machine, so a possible credential in it is refused
+// before any request, and the since marker stays where it was.
+func TestRunAgentDistill_SummaryWithSecretIsRefused(t *testing.T) {
+	h := newDistillHarness(t, func(_ int, w http.ResponseWriter) { w.WriteHeader(http.StatusAccepted) })
+	// synthetic GitHub token, assembled at run time so no scanner sees a literal
+	secret := "ghp_" + "x7Qm2LpR9vTkW4nZ8aYc1HdB5fJeG3sUoXiN"
+
+	err := h.run("Rotated the deploy token " + secret + " today.")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "possible secret")
+	assert.NotContains(t, err.Error(), secret, "the refusal never echoes the value")
+	assert.Empty(t, h.requests, "nothing is sent")
+	assert.False(t, h.stateExists(), "the since marker does not move")
+
+	require.NoError(t, h.run("Rotated the deploy token today."), "a clean summary goes through")
 }

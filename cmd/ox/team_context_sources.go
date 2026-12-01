@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/claude"
-	"github.com/sageox/ox/internal/constants"
 	"github.com/sageox/ox/internal/prime"
 	"github.com/sageox/ox/internal/teamdocs"
 )
@@ -344,8 +343,7 @@ type mountMemory struct {
 func fillTeamMemoryGapsFromMount(info *teamContextInfo, sources teamReadSources) int {
 	found, ok := readMounted(sources, func(root string) mountMemory {
 		return mountMemory{
-			content: nonBlankMemory(claude.ReadFirstLines(
-				filepath.Join(root, "MEMORY.md"), constants.MaxInlineContextLines)),
+			content: readTeamMemoryMD(filepath.Join(root, "MEMORY.md")),
 			soul:    existingPath(filepath.Join(root, "SOUL.md")),
 			team:    existingPath(filepath.Join(root, "TEAM.md")),
 			guide:   existingPath(filepath.Join(root, "memory", "GUIDE.md")),

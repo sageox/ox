@@ -1,10 +1,13 @@
 package main
 
 import (
+	"os"
 	"regexp"
 	"strings"
 
 	"github.com/sageox/ox/internal/auth"
+	"github.com/sageox/ox/internal/claude"
+	"github.com/sageox/ox/internal/constants"
 )
 
 // Values of teamContextInfo.MemoryStatus, set only when there is no team memory
@@ -57,10 +60,17 @@ func teamMemoryStatus(info *teamContextInfo) string {
 	return memoryStatusEmpty
 }
 
-// nonBlankMemory returns content, or "" when it is only the blank template.
-func nonBlankMemory(content string) string {
-	if isBlankMemoryTemplate(content) {
-		return ""
+// readTeamMemoryMD reads the inline prefix of a MEMORY.md, or "" when the whole
+// file is only the blank template. The prefix is capped, so a prefix that looks
+// blank is checked against the full file: memory written after a long header
+// must not be hidden. An unreadable file is shown, never hidden.
+func readTeamMemoryMD(path string) string {
+	content := claude.ReadFirstLines(path, constants.MaxInlineContextLines)
+	if content == "" || !isBlankMemoryTemplate(content) {
+		return content
 	}
-	return content
+	if full, err := os.ReadFile(path); err != nil || !isBlankMemoryTemplate(string(full)) {
+		return content
+	}
+	return ""
 }
