@@ -185,6 +185,12 @@ read summary.has_failed for the result and the process exit code for scripting.`
 			return runGC(cmd)
 		}
 
+		// machine-level repairs (the PATH fix) need no repository, login or
+		// initialized project
+		if named, _ := cmd.Flags().GetStringSlice("fix-slug"); machineLevelFixOnly(named) {
+			return runMachineLevelDoctor(cmd, named)
+		}
+
 		gitRoot := findGitRoot()
 
 		// ensure daemon is running so anti-entropy detection can execute.

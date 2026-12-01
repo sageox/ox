@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -96,5 +97,54 @@ func TestRunOxInPathCheck_FixSlugReachesTheFix(t *testing.T) {
 				assert.NoFileExists(t, zshenv)
 			}
 		})
+	}
+}
+
+// The repair edits a machine-level file, so it must run from anywhere: outside
+// a git repository, and before login. The setup gate used to answer first.
+// Failure prevented: the install script and README point at
+// `ox doctor --fix-slug ox-in-path`, and it prints "Not inside a git repository".
+func TestDoctorFixSlugOxInPath_RunsOutsideAnyRepository(t *testing.T) {
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skip("zsh is required: the check probes the hook shell")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SHELL", zsh)
+	t.Setenv("ZDOTDIR", "")
+	t.Setenv("SAGEOX_NO_MODIFY_PATH", "")
+	t.Chdir(t.TempDir()) // not a git repository
+
+	var out bytes.Buffer
+	doctorCmd.SetOut(&out)
+	t.Cleanup(func() {
+		doctorCmd.SetOut(nil)
+		_ = doctorCmd.Flags().Set("fix-slug", "")
+		doctorCmd.Flags().Lookup("fix-slug").Changed = false
+	})
+	require.NoError(t, doctorCmd.Flags().Set("fix-slug", CheckSlugOxInPath))
+
+	_ = doctorCmd.RunE(doctorCmd, nil)
+
+	assert.NotContains(t, out.String(), "Not inside a git repository")
+	data, readErr := os.ReadFile(filepath.Join(home, ".zshenv"))
+	require.NoError(t, readErr, out.String())
+	assert.Contains(t, string(data), "# >>> ox >>>")
+}
+
+func TestMachineLevelFixOnly(t *testing.T) {
+	tests := []struct {
+		slugs []string
+		want  bool
+	}{
+		{nil, false},
+		{[]string{CheckSlugOxInPath}, true},
+		{[]string{CheckSlugOxInPath, CheckSlugOxInPath}, true},
+		{[]string{CheckSlugOxInPath, "ledger-path"}, false}, // the other slug needs a project
+		{[]string{"ledger-path"}, false},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.want, machineLevelFixOnly(tt.slugs), "%v", tt.slugs)
 	}
 }

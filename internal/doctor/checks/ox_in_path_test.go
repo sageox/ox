@@ -594,25 +594,53 @@ func TestOxInPathCheck_NoShadowWhenSageOxWinsOrIsTheSameFile(t *testing.T) {
 
 // --- fix: write the PATH line to ~/.zshenv ------------------------------
 
-func TestOxInPathCheck_FixWritesZshenvAndTellsTheUserToRestart(t *testing.T) {
+// isolateHome points every home lookup at a temp directory, on Windows too
+// (os.UserHomeDir reads USERPROFILE there), so a fix test never touches the
+// real ~/.zshenv. The writer is for zsh, so Windows skips.
+func isolateHome(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the ~/.zshenv fix is for zsh; skipped on Windows")
+	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("SHELL", "/bin/zsh")
 	t.Setenv("ZDOTDIR", "")
 	t.Setenv(NoModifyPathEnv, "")
+	return home
+}
 
-	check := NewOxInPathCheckForTest(nil,
-		func(context.Context, string, string) (string, error) { return "", ErrNotFoundInShell },
-		func() (string, error) { return "/opt/ox/bin/ox", nil },
-	)
+// probeSequence answers each probe call in turn, then repeats the last answer.
+// A fix is judged by asking the hook shell again after the write.
+func probeSequence(answers ...func() (string, error)) ShellProbeFunc {
+	calls := 0
+	return func(context.Context, string, string) (string, error) {
+		i := calls
+		if i >= len(answers) {
+			i = len(answers) - 1
+		}
+		calls++
+		return answers[i]()
+	}
+}
+
+func notFound() (string, error)             { return "", ErrNotFoundInShell }
+func found(p string) func() (string, error) { return func() (string, error) { return p, nil } }
+
+func TestOxInPathCheck_FixWritesZshenvAndTellsTheUserToRestart(t *testing.T) {
+	home := isolateHome(t)
+	exe := func() (string, error) { return "/opt/ox/bin/ox", nil }
 
 	// without --fix-slug the check only reports
-	assert.Equal(t, doctor.StatusWarn, check.Run(context.Background(), false).Status)
+	report := NewOxInPathCheckForTest(nil, probeSequence(notFound), exe)
+	assert.Equal(t, doctor.StatusWarn, report.Run(context.Background(), false).Status)
 	assert.NoFileExists(t, filepath.Join(home, ".zshenv"))
 
-	result := check.Run(context.Background(), true)
+	result := NewOxInPathCheckForTest(nil, probeSequence(notFound, found("/opt/ox/bin/ox")), exe).
+		Run(context.Background(), true)
 
-	assert.Equal(t, doctor.StatusPass, result.Status)
+	assert.Equal(t, doctor.StatusPass, result.Status, result.Message)
 	assert.Contains(t, result.Message, ".zshenv")
 	assert.Contains(t, result.Message, "restart your AI coding tool")
 	data, err := os.ReadFile(filepath.Join(home, ".zshenv"))
@@ -620,13 +648,90 @@ func TestOxInPathCheck_FixWritesZshenvAndTellsTheUserToRestart(t *testing.T) {
 	assert.Contains(t, string(data), `export PATH="$PATH:/opt/ox/bin"`)
 }
 
+// A write is not a repair until the hook shell finds ox. A guard such as
+// `[[ -o interactive ]] || return` above the block makes it a no-op.
+// Failure prevented: doctor says "fixed", the user restarts, hooks still fail.
+func TestOxInPathCheck_FixDoesNotClaimSuccessWhenTheHookShellStillCannotFindOx(t *testing.T) {
+	isolateHome(t)
+	check := NewOxInPathCheckForTest(nil,
+		probeSequence(notFound), // before and after the write
+		func() (string, error) { return "/opt/ox/bin/ox", nil },
+	)
+
+	result := check.Run(context.Background(), true)
+
+	assert.Equal(t, doctor.StatusWarn, result.Status)
+	assert.Contains(t, result.Message, "still cannot find ox")
+}
+
+// Appending to PATH cannot beat an ox that comes first, so a repair that
+// writes the file must still report who wins.
+func TestOxInPathCheck_FixKeepsTheShadowWarning(t *testing.T) {
+	isolateHome(t)
+	editor := fakeExecutable(t, "ox")
+	check := NewOxInPathCheckForTest(nil,
+		probeSequence(notFound, found("/opt/ox/bin/ox")),
+		func() (string, error) { return "/opt/ox/bin/ox", nil },
+	).WithCallerPath(filepath.Dir(editor))
+
+	result := check.Run(context.Background(), true)
+
+	assert.Equal(t, doctor.StatusWarn, result.Status)
+	assert.Contains(t, result.Message, editor)
+}
+
+// The installer tells a user with an old block to run the named fix. The old
+// directory still holds a working ox, so the hook probe succeeds with it and
+// the mismatch branch used to return before the writer ran.
+func TestOxInPathCheck_FixMovesAStaleBlockToTheRunningOx(t *testing.T) {
+	home := isolateHome(t)
+	old := fakeExecutable(t, "ox")
+	current := fakeExecutable(t, "ox")
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".zshenv"),
+		[]byte("# >>> ox >>>\nexport PATH=\"$PATH:"+filepath.Dir(old)+"\"\n# <<< ox <<<\n"), 0o644))
+	check := NewOxInPathCheckForTest(nil,
+		probeSequence(found(old), found(current)),
+		func() (string, error) { return current, nil },
+	)
+
+	// report only: the file stays as it is and the mismatch is reported
+	report := check.Run(context.Background(), false)
+	assert.Equal(t, doctor.StatusWarn, report.Status)
+	data, err := os.ReadFile(filepath.Join(home, ".zshenv"))
+	require.NoError(t, err)
+	assert.Contains(t, string(data), filepath.Dir(old))
+
+	fixed := NewOxInPathCheckForTest(nil,
+		probeSequence(found(old), found(current)),
+		func() (string, error) { return current, nil },
+	).Run(context.Background(), true)
+
+	assert.Equal(t, doctor.StatusPass, fixed.Status, fixed.Message)
+	data, err = os.ReadFile(filepath.Join(home, ".zshenv"))
+	require.NoError(t, err)
+	assert.Contains(t, string(data), filepath.Dir(current))
+	assert.NotContains(t, string(data), filepath.Dir(old))
+}
+
+// With no ox block in ~/.zshenv, a different ox earlier on the hook PATH is
+// not something an appended line can fix; the file must stay untouched.
+func TestOxInPathCheck_FixLeavesZshenvAloneForAMismatchWithoutOurBlock(t *testing.T) {
+	home := isolateHome(t)
+	check := NewOxInPathCheckForTest(nil,
+		probeSequence(found("/usr/local/bin/ox")),
+		func() (string, error) { return "/opt/ox/bin/ox", nil },
+	)
+
+	result := check.Run(context.Background(), true)
+
+	assert.Equal(t, doctor.StatusWarn, result.Status)
+	assert.NoFileExists(t, filepath.Join(home, ".zshenv"))
+}
+
 // A symlinked or opted-out ~/.zshenv must degrade to the printed line: the fix
 // never edits a file it should not, and never fails the run.
 func TestOxInPathCheck_FixFallsBackToAdviceWhenItMustNotWrite(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("SHELL", "/bin/zsh")
-	t.Setenv("ZDOTDIR", "")
+	home := isolateHome(t)
 	t.Setenv(NoModifyPathEnv, "1")
 
 	check := NewOxInPathCheckForTest(nil,
@@ -645,8 +750,7 @@ func TestOxInPathCheck_FixFallsBackToAdviceWhenItMustNotWrite(t *testing.T) {
 // Only zsh has a file every non-interactive shell reads. bash and fish keep
 // the advice-plus-restart wording; --fix must not touch their files.
 func TestOxInPathCheck_FixDoesNotWriteForNonZshShells(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	home := isolateHome(t)
 	t.Setenv("SHELL", "/bin/bash")
 
 	check := NewOxInPathCheckForTest(nil,
@@ -695,4 +799,38 @@ func TestOxInPathCheck_OffPathResultAlsoNamesAShadowingOx(t *testing.T) {
 	assert.Equal(t, doctor.StatusWarn, result.Status)
 	assert.Contains(t, result.Message, "not on PATH for non-interactive shells")
 	assert.Contains(t, result.Fix, editor)
+}
+
+// An empty PATH entry is the current directory, and a shell searches it. An
+// ox in the working directory can therefore win over SageOx.
+func TestOxInPathCheck_EmptyPathEntryMeansTheCurrentDirectory(t *testing.T) {
+	t.Setenv("SHELL", "/bin/zsh")
+	sageox := fakeExecutable(t, "ox")
+	here := fakeExecutable(t, "ox")
+	t.Chdir(filepath.Dir(here))
+	check := NewOxInPathCheckForTest(nil,
+		func(context.Context, string, string) (string, error) { return sageox, nil },
+		func() (string, error) { return sageox, nil },
+	).WithCallerPath(":" + filepath.Dir(sageox))
+
+	result := check.Run(context.Background(), false)
+
+	assert.Equal(t, doctor.StatusWarn, result.Status)
+	assert.Contains(t, result.Message, here)
+}
+
+// When ZDOTDIR is set zsh reads $ZDOTDIR/.zshenv, so advice naming ~/.zshenv
+// would send the user to a file that never runs.
+func TestOxInPathCheck_AdviceNamesZdotdirWhenSet(t *testing.T) {
+	isolateHome(t)
+	t.Setenv("ZDOTDIR", "/somewhere/zdot")
+	check := NewOxInPathCheckForTest(nil,
+		probeSequence(notFound),
+		func() (string, error) { return "/opt/ox/bin/ox", nil },
+	)
+
+	result := check.Run(context.Background(), false)
+
+	assert.Contains(t, result.Fix, "$ZDOTDIR/.zshenv")
+	assert.NotContains(t, result.Fix, " ~/.zshenv")
 }

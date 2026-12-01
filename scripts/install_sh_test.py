@@ -21,7 +21,7 @@ PLATFORM = "linux_amd64"
 ARCHIVE = f"ox_{VERSION[1:]}_{PLATFORM}.tar.gz"
 RELEASES = "https://github.com/sageox/ox/releases"
 SYSTEM_TOOLS = ["bash", "cat", "chmod", "cut", "dirname", "basename", "grep",
-                "gzip", "head", "mkdir", "mktemp", "mv", "rm", "sed", "sha256sum",
+                "env", "gzip", "head", "mkdir", "mktemp", "mv", "rm", "sed", "sha256sum",
                 "tail", "tar", "tr", "uname"]
 
 # Stands in for curl or wget. api.github.com always answers like an IP that has
@@ -243,7 +243,7 @@ class ZshenvPathTest(unittest.TestCase):
         result = self.warn(ZDOTDIR=str(self.home / "zdot"))
         self.assertFalse(self.zshenv.exists())
         self.assertIn("ZDOTDIR", result.stdout)
-        self.assertIn("Add this line to ~/.zshenv", result.stdout)
+        self.assertIn(f"Add this line to {self.home}/zdot/.zshenv", result.stdout)
 
     def test_a_block_naming_another_directory_is_not_edited_by_the_installer(self):
         old = self.block(self.home / "old" / "bin")
@@ -307,11 +307,54 @@ class ZshenvPathTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.zshenv.read_text(), self.block())
 
-    def test_a_system_directory_on_path_needs_no_zshenv_block(self):
-        system_dir = Path(self.temp.name).resolve() / "usr-local-bin"
-        result = self.finish(on_path=True, install_dir=system_dir)
+    def test_a_directory_outside_home_on_path_still_gets_the_block(self):
+        # /usr/local/bin is on the terminal PATH, not on the default PATH a hook shell starts with
+        other = Path(self.temp.name).resolve() / "usr-local-bin"
+        result = self.finish(on_path=True, install_dir=other)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.zshenv.read_text(), self.block(other))
+
+    def test_the_default_hook_path_needs_no_block(self):
+        for directory, expected in (("/usr/bin", 0), ("/bin", 0), ("/usr/sbin", 0),
+                                    ("/sbin", 0), ("/usr/local/bin", 1), (str(self.install_dir), 1)):
+            script = f'source "{INSTALL_SH}"\nin_default_hook_path "{directory}"\n'
+            result = subprocess.run([str(self.bin / "bash"), "-c", script],
+                                    env={"PATH": str(self.bin)}, capture_output=True, text=True)
+            self.assertEqual(result.returncode, expected, directory)
+
+    def test_a_matching_line_outside_the_block_is_not_a_match(self):
+        old = self.block(self.home / "old" / "bin")
+        line = f'export PATH="$PATH:{self.install_dir}"\n'
+        self.zshenv.write_text(old + "f() {\n" + line + "}\n")
+        result = self.warn()
+        self.assertEqual(self.zshenv.read_text(), old + "f() {\n" + line + "}\n")
+        self.assertIn("ox doctor --fix-slug ox-in-path", result.stdout)
+
+    def test_zdotdir_advice_names_the_file_zsh_reads(self):
+        zdot = self.home / "zdot"
+        result = self.warn(ZDOTDIR=str(zdot))
+        self.assertIn(f"Add this line to {zdot}/.zshenv", result.stdout)
+        self.assertIn(f">> '{zdot}/.zshenv'", result.stdout)
+        self.assertNotIn("Add this line to ~/.zshenv", result.stdout)
         self.assertFalse(self.zshenv.exists())
+
+    def fake_zsh(self, prints):
+        zsh = self.bin / "zsh"
+        zsh.write_text("#!/bin/sh\n" + (f"echo {prints}\n" if prints else "exit 0\n"))
+        zsh.chmod(0o755)
+
+    def test_a_write_that_a_hook_shell_cannot_see_is_reported(self):
+        self.fake_zsh("")  # a non-interactive zsh finds no ox, e.g. a guard above the block
+        result = self.warn()
+        self.assertEqual(self.zshenv.read_text(), self.block())
+        self.assertIn("still cannot find", result.stdout)
+
+    def test_a_write_that_a_hook_shell_can_see_is_not_second_guessed(self):
+        self.fake_zsh(f"{self.install_dir}/ox")
+        self.install_dir.mkdir(parents=True)
+        (self.install_dir / "ox").write_text("#!/bin/sh\n")
+        result = self.warn()
+        self.assertNotIn("still cannot find", result.stdout)
 
     def test_on_path_and_opted_out_stays_quiet_about_zshenv(self):
         result = self.finish(on_path=True, SAGEOX_NO_MODIFY_PATH="1")

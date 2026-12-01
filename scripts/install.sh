@@ -150,7 +150,8 @@ add_zshenv_path() {
             return 1
         fi
         if grep -qxF "$ZSHENV_BLOCK_START" "$target"; then
-            if grep -qxF "$path_line" "$target"; then
+            # the line must sit inside the block, not merely appear in the file
+            if sed -n "/^$ZSHENV_BLOCK_START\$/,/^$ZSHENV_BLOCK_END\$/p" "$target" | grep -qxF "$path_line"; then
                 return 0
             fi
             ZSHENV_SKIP_REASON="~/.zshenv already has an ox block naming another directory; run: $BINARY doctor --fix-slug ox-in-path"
@@ -173,6 +174,30 @@ add_zshenv_path() {
     return 0
 }
 
+# 0 when dir is on the PATH a non-interactive shell starts with, before any
+# startup file adds to it. Nothing needs writing for those.
+in_default_hook_path() {
+    case ":/usr/bin:/bin:/usr/sbin:/sbin:" in
+        *":$1:"*) return 0 ;;
+    esac
+    return 1
+}
+
+# A write is not a repair until a non-interactive zsh finds ox. A guard above
+# the block, such as `[[ -o interactive ]] || return`, makes it a no-op, so
+# ask a zsh with the scrubbed environment hooks start with. Quiet when zsh is
+# missing or finds the ox just installed.
+warn_if_hook_shell_cannot_find_ox() {
+    local zsh_bin found
+    zsh_bin=$(command -v zsh 2>/dev/null) || return 0
+    found=$(env -i HOME="${HOME:-}" PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$zsh_bin" -c 'command -v ox' 2>/dev/null | tail -n 1) || true
+    if [[ -z "$found" ]]; then
+        log_warning "Wrote ~/.zshenv, but a non-interactive zsh still cannot find $BINARY."
+        echo "Look in ~/.zshenv above the $BINARY block for a line that stops zsh early, such as [[ -o interactive ]] || return, and move the block above it."
+        echo ""
+    fi
+}
+
 # Tell the user what add_zshenv_path wrote and how to undo it.
 print_zshenv_added() {
     echo ""
@@ -182,6 +207,7 @@ print_zshenv_added() {
     echo "To undo, delete the lines from '$ZSHENV_BLOCK_START' to '$ZSHENV_BLOCK_END' in ~/.zshenv."
     echo "To skip this step next time, set SAGEOX_NO_MODIFY_PATH=1."
     echo ""
+    warn_if_hook_shell_cannot_find_ox
 }
 
 # Print PATH guidance for AI coding tool hooks, naming the shell startup
@@ -217,7 +243,7 @@ print_path_warning() {
         return 0
     fi
 
-    local shell_name rc_file path_line restart_line explanation one_liner posix_dir fish_dir skip_note
+    local shell_name rc_file path_line restart_line explanation one_liner posix_dir fish_dir skip_note zshenv_target
     posix_dir=$(dq_escape_posix "$install_dir")
     fish_dir=$(dq_escape_fish "$install_dir")
     shell_name=$(basename "${SHELL:-}")
@@ -243,9 +269,15 @@ print_path_warning() {
     case "$shell_name" in
         zsh)
             rc_file="~/.zshenv"
+            zshenv_target="~/.zshenv"
+            if [[ -n "${ZDOTDIR:-}" ]]; then
+                # zsh reads $ZDOTDIR/.zshenv, not ~/.zshenv, when ZDOTDIR is set
+                rc_file="${ZDOTDIR}/.zshenv"
+                zshenv_target=$(shell_quote "${ZDOTDIR}/.zshenv")
+            fi
             path_line="export PATH=\"\$PATH:$posix_dir\""
-            explanation="AI coding tools run hooks in a non-interactive shell, which reads ~/.zshenv but not ~/.zshrc."
-            one_liner="printf '\\n%s\\n' $(shell_quote "$path_line") >> ~/.zshenv"
+            explanation="AI coding tools run hooks in a non-interactive shell, which reads $rc_file but not ~/.zshrc."
+            one_liner="printf '\\n%s\\n' $(shell_quote "$path_line") >> $zshenv_target"
             ;;
         bash)
             rc_file=$(bash_startup_file)
@@ -724,10 +756,12 @@ finish_install() {
         log_error "Running '$BINARY' starts $on_path, not the $BINARY just installed at $LAST_INSTALL_PATH"
         echo "Remove that other $BINARY, or put $(dirname "$LAST_INSTALL_PATH") ahead of $(dirname "$on_path") on PATH."
         exit 1
-    elif [[ $is_zsh -eq 1 && "$install_dir" == "$HOME"/* ]]; then
+    elif [[ $is_zsh -eq 1 ]] && ! in_default_hook_path "$install_dir"; then
         # The terminal finds ox, which proves nothing about hooks: a PATH set
-        # only in ~/.zshrc is invisible to them (issue #1280). Keep quiet when
-        # the file is off limits; the terminal works and doctor reports it.
+        # only in ~/.zshrc, or a directory like /usr/local/bin that a hook
+        # shell does not start with, is invisible to them (issue #1280). Keep
+        # quiet when the file is off limits; the terminal works and doctor
+        # reports it.
         add_zshenv_path "$install_dir" || true
         if [[ $ZSHENV_WROTE -eq 1 ]]; then
             print_zshenv_added "$install_dir"

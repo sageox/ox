@@ -69,7 +69,7 @@ This puts `ox` on PATH and logs you in. It changes no repository; run `ox init` 
 curl -sSL https://raw.githubusercontent.com/sageox/ox/main/scripts/install.sh | bash
 ```
 
-The script installs to `~/.local/bin`. On zsh it also adds that directory to PATH in `~/.zshenv`, the one startup file that the shells running AI coding tool hooks always read. Set `SAGEOX_NO_MODIFY_PATH=1` to skip that edit; the script prints the line to add instead. `ox doctor --fix-slug ox-in-path` makes the same edit for an existing install.
+The script installs to `/usr/local/bin` when you can write there and to `~/.local/bin` otherwise. On zsh it also adds that directory to PATH in `~/.zshenv`, the one startup file that the shells running AI coding tool hooks always read. Set `SAGEOX_NO_MODIFY_PATH=1` to skip that edit; the script prints the line to add instead. `ox doctor --fix-slug ox-in-path` makes the same edit for an existing install, from any directory.
 
 **From source (contributor / developer path):**
 

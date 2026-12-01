@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"strings"
+
+	"github.com/spf13/cobra"
 
 	"github.com/sageox/ox/internal/doctor/checks"
 )
@@ -35,4 +38,32 @@ func init() {
 // plain --fix does not (NamedFixOnly).
 func runOxInPathCheck(opts doctorOptions) checkResult {
 	return GetDoctorCheck(CheckSlugOxInPath).Run(opts.shouldFix(CheckSlugOxInPath))
+}
+
+// machineLevelFixOnly reports whether every named --fix-slug repairs something
+// on the machine rather than in a project. Those run without a git repository,
+// a login or an initialized project, which the setup gate would otherwise
+// demand: the PATH repair is what a user runs right after installing.
+func machineLevelFixOnly(slugs []string) bool {
+	if len(slugs) == 0 {
+		return false
+	}
+	for _, slug := range slugs {
+		if got := canonicalFixSlugs([]string{slug}); got[0] != CheckSlugOxInPath {
+			return false
+		}
+	}
+	return true
+}
+
+// runMachineLevelDoctor runs only the machine-level check, with its fix.
+func runMachineLevelDoctor(cmd *cobra.Command, slugs []string) error {
+	opts := doctorOptions{fix: true, fixSlugs: canonicalFixSlugs(slugs)}
+	jsonOut := cfg != nil && cfg.JSON
+	if !jsonOut {
+		renderDoctorHeader(cmd.OutOrStdout(), true)
+	}
+	categories := []checkCategory{{name: "Ecosystem", checks: []checkResult{runOxInPathCheck(opts)}}}
+	hasFailed := displayDoctorResults(cmd, categories, opts)
+	return doctorExitError(hasFailed, strings.Join(failedCheckCategories(categories), ","))
 }

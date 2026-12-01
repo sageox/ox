@@ -144,6 +144,15 @@ func (c *OxInPathCheck) Run(ctx context.Context, fix bool) doctor.CheckResult {
 
 	case probeErr == nil:
 		if exeErr == nil && !samePath(resolved, exePath) {
+			// A stale ox block in ~/.zshenv puts the old directory on the hook
+			// PATH. The named fix moves that block to the running ox. Without
+			// a block of ours there is nothing to move: an appended line
+			// cannot beat an ox that comes earlier.
+			if fix && kind == shellZsh && zshenvHasBlock(homeDir()) {
+				if outcome := EnsureZshenvPath(homeDir(), filepath.Dir(exePath)); outcome.Changed {
+					return c.afterZshenvWrite(ctx, shellPath, exePath, outcome)
+				}
+			}
 			return doctor.CheckResult{
 				Name:   c.Name(),
 				Status: doctor.StatusWarn,
@@ -174,14 +183,13 @@ func (c *OxInPathCheck) Run(ctx context.Context, fix bool) doctor.CheckResult {
 				if fix {
 					outcome := EnsureZshenvPath(homeDir(), dir)
 					if outcome.Changed {
-						return doctor.CheckResult{
-							Name:   c.Name(),
-							Status: doctor.StatusPass,
-							Message: fmt.Sprintf("added %s to %s; restart your AI coding tool so it picks up the change. To undo, delete the lines from %q to %q.",
-								dir, outcome.Path, zshenvBlockStart, zshenvBlockEnd),
-						}
+						return c.afterZshenvWrite(ctx, shellPath, exePath, outcome)
 					}
 					fixText += "\nox did not edit ~/.zshenv: " + zshenvSkipReason(outcome)
+				}
+				// zsh reads $ZDOTDIR/.zshenv when it is set
+				if os.Getenv("ZDOTDIR") != "" {
+					fixText = strings.ReplaceAll(fixText, "~/.zshenv", "$ZDOTDIR/.zshenv")
 				}
 			}
 			if winner := c.shadowingOx(exePath); winner != "" {
@@ -215,6 +223,63 @@ func (c *OxInPathCheck) Run(ctx context.Context, fix bool) doctor.CheckResult {
 	}
 }
 
+// afterZshenvWrite judges a ~/.zshenv write by asking the hook shell again. A
+// write is not a repair until a non-interactive zsh finds the running ox: a
+// guard above the block (for example `[[ -o interactive ]] || return`) makes
+// it a no-op, and an ox that comes earlier on the caller's PATH still wins.
+func (c *OxInPathCheck) afterZshenvWrite(ctx context.Context, shellPath, exePath string, outcome ZshenvOutcome) doctor.CheckResult {
+	added := fmt.Sprintf("added %s to %s", filepath.Dir(exePath), outcome.Path)
+	undo := fmt.Sprintf("To undo, delete the lines from %q to %q.", zshenvBlockStart, zshenvBlockEnd)
+
+	probeCtx, cancel := context.WithTimeout(ctx, shellProbeTimeout)
+	defer cancel()
+	resolved, err := c.shellProbe(probeCtx, shellPath, "ox")
+	switch {
+	case errors.Is(err, ErrShellProbeInconclusive):
+		return doctor.CheckResult{
+			Name:   c.Name(),
+			Status: doctor.StatusWarn,
+			Message: added + ", but the check could not confirm that a non-interactive zsh now finds ox. " +
+				"Restart your AI coding tool and run `ox doctor` again. " + undo,
+		}
+	case err != nil:
+		return doctor.CheckResult{
+			Name:    c.Name(),
+			Status:  doctor.StatusWarn,
+			Message: added + ", but a non-interactive zsh still cannot find ox.",
+			Fix: "Look in ~/.zshenv above the ox block for a line that stops zsh early, such as " +
+				"`[[ -o interactive ]] || return`, and move the block above it. " + undo,
+		}
+	case !samePath(resolved, exePath):
+		return doctor.CheckResult{
+			Name:   c.Name(),
+			Status: doctor.StatusWarn,
+			Message: fmt.Sprintf("%s, but a non-interactive zsh still resolves ox to %s, not the running %s.",
+				added, resolved, exePath),
+			Fix: "Remove the other ox, or put " + filepath.Dir(exePath) + " ahead of " + filepath.Dir(resolved) + " on PATH. " + undo,
+		}
+	}
+	if winner := c.shadowingOx(exePath); winner != "" {
+		shadow := shadowedResult(c.Name(), winner, exePath)
+		shadow.Message = added + ", but " + shadow.Message
+		return shadow
+	}
+	return doctor.CheckResult{
+		Name:    c.Name(),
+		Status:  doctor.StatusPass,
+		Message: added + "; restart your AI coding tool so it picks up the change. " + undo,
+	}
+}
+
+// zshenvHasBlock reports whether ~/.zshenv already holds an ox block.
+func zshenvHasBlock(home string) bool {
+	if home == "" {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".zshenv"))
+	return err == nil && strings.Contains(string(data), zshenvBlockStart)
+}
+
 // homeDir returns the user's home directory, or "" when it is unknown.
 func homeDir() string {
 	home, _ := os.UserHomeDir()
@@ -233,8 +298,9 @@ func zshenvSkipReason(o ZshenvOutcome) string {
 
 // shadowingOx returns the first `ox` on the caller's PATH when it is a
 // different file than the running ox, or "" when the running ox wins, no ox is
-// on PATH, or the check could not read PATH. Entries that are empty, missing
-// or not executable are skipped, as the shell skips them.
+// on PATH, or the check could not read PATH. Entries that are missing
+// or not executable are skipped, as the shell skips them. An empty entry is the
+// current directory.
 func (c *OxInPathCheck) shadowingOx(exePath string) string {
 	name := "ox"
 	if runtime.GOOS == "windows" {
@@ -242,7 +308,12 @@ func (c *OxInPathCheck) shadowingOx(exePath string) string {
 	}
 	for _, dir := range filepath.SplitList(c.callerPath()) {
 		if dir == "" {
-			continue
+			// an empty entry is the current directory, and shells search it
+			wd, err := os.Getwd()
+			if err != nil {
+				continue
+			}
+			dir = wd
 		}
 		candidate := filepath.Join(dir, name)
 		info, err := os.Stat(candidate)
