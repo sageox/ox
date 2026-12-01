@@ -12,21 +12,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestCommitGitHubMigration_WaitsForTheLedgerLock: the migration staged and
-// committed on the Ledger branch with no lock, so it could move main under a
-// daemon pull's rebase. It must queue behind the repo lock like every other
-// Ledger writer, and make no commit while it cannot get it.
-func TestCommitGitHubMigration_WaitsForTheLedgerLock(t *testing.T) {
+// TestFixGitHubDataMigration_BusyLockLeavesFilesForTheRetry: the migration
+// renamed and deleted files first and asked for the lock second, so a lock
+// timeout left the changes uncommitted and the next `ox doctor --fix` found
+// nothing to migrate. Blocked, it must touch nothing; once the lock frees, the
+// same fix must still find the work and commit it.
+func TestFixGitHubDataMigration_BusyLockLeavesFilesForTheRetry(t *testing.T) {
 	skipIntegration(t)
 	repo := t.TempDir()
 	mustRunGit(t, repo, "init", "--initial-branch=main")
 	mustRunGit(t, repo, "config", "user.email", "person@test.sageox.ai")
 	mustRunGit(t, repo, "config", "user.name", "Person A")
-	require.NoError(t, os.WriteFile(filepath.Join(repo, "README.md"), []byte("x\n"), 0o644))
-	mustRunGit(t, repo, "add", "README.md")
+	corrupt := filepath.Join(repo, "data", "github", "2026", "11", "30", "pr", "1.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(corrupt), 0o755))
+	require.NoError(t, os.WriteFile(corrupt, []byte("<<<<<<< HEAD\n{}\n=======\n{}\n>>>>>>> theirs\n"), 0o644))
+	mustRunGit(t, repo, "add", "-A")
 	mustRunGit(t, repo, "commit", "-m", "base")
-	require.NoError(t, os.MkdirAll(filepath.Join(repo, "data", "github"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(repo, "data", "github", "pr-1.json"), []byte("{}\n"), 0o644))
 	head := func() string {
 		out, err := runIsolatedGit(t, repo, "rev-parse", "HEAD")
 		require.NoError(t, err)
@@ -40,19 +41,16 @@ func TestCommitGitHubMigration_WaitsForTheLedgerLock(t *testing.T) {
 	}()
 	<-held
 
-	done := make(chan error, 1)
-	go func() { done <- commitGitHubMigration(context.Background(), repo, 1, 0) }()
-
-	// unlocked, add+commit finish in well under this; locked, nothing may land
-	assert.Never(t, func() bool { return head() != before }, 3*time.Second, 50*time.Millisecond,
-		"a commit landed on the branch while another writer held the repo lock")
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	blocked := fixGitHubDataMigration(ctx, repo)
+	cancel()
+	assert.False(t, blocked.passed, "a busy lock must not report success")
+	assert.FileExists(t, corrupt, "nothing may be changed before the lock is held")
+	assert.Equal(t, before, head())
 
 	close(release)
-	select {
-	case err := <-done:
-		require.NoError(t, err)
-	case <-time.After(30 * time.Second):
-		t.Fatal("migration commit never ran after the lock was released")
-	}
-	assert.NotEqual(t, before, head(), "once the lock is free the migration commits")
+	retried := fixGitHubDataMigration(context.Background(), repo)
+	assert.True(t, retried.passed, "retry after the lock frees: %s %s", retried.message, retried.detail)
+	assert.NoFileExists(t, corrupt)
+	assert.NotEqual(t, before, head(), "the retry must commit the deletion")
 }

@@ -44,8 +44,16 @@ const RepoLockTimeout = 2 * time.Minute
 // deadline would then surface it as ErrRepoLockBusy). Keep read-only
 // plumbing (status, rev-parse, log, ls-files, show) outside the lock.
 func WithRepoLock(ctx context.Context, repoPath string, fn func() error) error {
+	return withRepoLockTimeout(ctx, repoPath, RepoLockTimeout, fn)
+}
+
+func withRepoLockTimeout(ctx context.Context, repoPath string, timeout time.Duration, fn func() error) error {
+	deadline := time.Now().Add(timeout)
 	legacy := func() error {
-		return fileutil.WithFileLockTimeout(ctx, RepoLockTarget(repoPath), RepoLockTimeout, fn)
+		// the second lock gets only what the first left of the one acquisition
+		// budget; fn itself runs with no budget of its own
+		remaining := max(time.Until(deadline), time.Millisecond)
+		return fileutil.WithFileLockTimeout(ctx, RepoLockTarget(repoPath), remaining, fn)
 	}
 	inodeLock, ok := repoInodeLockFile(repoPath)
 	if !ok {
@@ -59,14 +67,16 @@ func WithRepoLock(ctx context.Context, repoPath string, fn func() error) error {
 	// between them. The path-keyed lock is kept because it survives a
 	// blue-green swap of .git (a new inode under the same path) and still
 	// excludes binaries that predate the inode lock.
-	return fileutil.WithLockFileTimeout(ctx, inodeLock, RepoLockTimeout, legacy)
+	return fileutil.WithLockFileTimeout(ctx, inodeLock, timeout, legacy)
 }
 
 // repoInodeLockFile returns the lock file inside the clone's real git dir, or
 // false when the clone has no git dir to hold one (not cloned yet, a gitlink
 // worktree, or a read-only fs), in which case only the path-keyed lock applies.
 // The file lives under .git, so it is never tracked, listed or swept into a
-// commit.
+// commit. Its name must not end in ".lock": RemoveAllLockFiles deletes every
+// such file under .git (startup cleanup does it while holding this very lock),
+// and a deleted lock file splits the lock between old and new inodes.
 func repoInodeLockFile(repoPath string) (string, bool) {
 	gitDir := filepath.Join(repoPath, ".git")
 	info, err := os.Stat(gitDir)
@@ -77,7 +87,7 @@ func repoInodeLockFile(repoPath string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	return filepath.Join(realGitDir, "ox-sync.lock"), true
+	return filepath.Join(realGitDir, "ox-sync.flock"), true
 }
 
 // RepoLockTarget is the path the clone's advisory lock is keyed on. Exposed

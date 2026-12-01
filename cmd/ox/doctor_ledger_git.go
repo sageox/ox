@@ -1554,12 +1554,18 @@ func checkLedgerStrandedAutostashAt(ledgerPath string) checkResult {
 		return r(PassedCheck(name, "no stranded autostash entries"))
 	}
 
-	// newest and oldest are enough to find the rest; the list is one command away
+	// newest and oldest are enough to find the rest; the list is one command away.
+	// A stash holds two snapshots: the worktree (the stash itself) and the index
+	// (its second parent). A staged add, such as a murmur, exists only in the
+	// second, so both must be read before anything is dropped.
+	gitC := "git -C " + shellQuote(ledgerPath)
 	detail := fmt.Sprintf(
 		"git parked %d change set(s) it could not re-apply after a pull or rebase abort. They may exist nowhere else.\n       "+
-			"Inspect: git -C %s stash show --name-only %s   (oldest: %s)\n       "+
-			"Compare with what is committed: git -C %s diff HEAD %s -- <path>\n       "+
-			"ox never applies or drops these; drop one only after you confirm its content is in HEAD.",
-		len(stranded), ledgerPath, stranded[0].Ref, stranded[len(stranded)-1].Ref, ledgerPath, stranded[0].Ref)
+			"Worktree changes: %s stash show --name-only %s   (oldest: %s)\n       "+
+			"Staged changes (the saved index): %s diff --name-only %s^1 %s^2\n       "+
+			"Compare with what is committed: %s diff HEAD %s -- <path>\n       "+
+			"ox never applies or drops these; check both snapshots, and drop one only after you confirm its content is in HEAD.",
+		len(stranded), gitC, stranded[0].Ref, stranded[len(stranded)-1].Ref,
+		gitC, stranded[0].Ref, stranded[0].Ref, gitC, stranded[0].Ref)
 	return r(WarningCheck(name, fmt.Sprintf("%d autostash entries in the stash list", len(stranded)), detail))
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/fileutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -103,4 +104,60 @@ func TestWithRepoLock_DifferentTMPDIRContends(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.True(t, IsRepoLockBusy(err), "must report busy, got %v", err)
+}
+
+// TestWithRepoLock_LockFileSurvivesLockSweep: startup cleanup removes every
+// *.lock under .git while holding the repo lock. If the persistent lock file
+// matched, a queued writer would keep the deleted inode and the next holder
+// would lock a fresh file, so both would run at once.
+func TestWithRepoLock_LockFileSurvivesLockSweep(t *testing.T) {
+	repo := newLockableClone(t)
+	var lockFile string
+	require.NoError(t, WithRepoLock(context.Background(), repo, func() error {
+		var ok bool
+		lockFile, ok = repoInodeLockFile(repo)
+		require.True(t, ok)
+		require.FileExists(t, lockFile)
+		_, errs := RemoveAllLockFiles(filepath.Join(repo, ".git"))
+		require.Empty(t, errs)
+		return nil
+	}))
+	assert.FileExists(t, lockFile, "the sweeper must not remove the repo lock file")
+}
+
+// TestWithRepoLock_OneDeadlineAcrossBothLocks: the 2-minute bound covers the
+// whole acquisition, not each of the two locks in turn.
+func TestWithRepoLock_OneDeadlineAcrossBothLocks(t *testing.T) {
+	repo := newLockableClone(t)
+	inodeLock, ok := repoInodeLockFile(repo)
+	require.True(t, ok)
+
+	// the legacy lock stays held for the whole test; the inode lock is
+	// released after 600ms, so the legacy wait begins late
+	legacyHeld, releaseLegacy := make(chan struct{}), make(chan struct{})
+	go func() {
+		_ = fileutil.WithFileLockTimeout(context.Background(), RepoLockTarget(repo), time.Minute, func() error {
+			close(legacyHeld)
+			<-releaseLegacy
+			return nil
+		})
+	}()
+	<-legacyHeld
+	defer close(releaseLegacy)
+	inodeHeld := make(chan struct{})
+	go func() {
+		_ = fileutil.WithLockFileTimeout(context.Background(), inodeLock, time.Minute, func() error {
+			close(inodeHeld)
+			time.Sleep(600 * time.Millisecond)
+			return nil
+		})
+	}()
+	<-inodeHeld
+
+	start := time.Now()
+	err := withRepoLockTimeout(context.Background(), repo, time.Second, func() error { return nil })
+	elapsed := time.Since(start)
+	require.Error(t, err)
+	assert.True(t, IsRepoLockBusy(err), "got %v", err)
+	assert.Less(t, elapsed, 1400*time.Millisecond, "acquisition waited %s against a 1s bound", elapsed)
 }

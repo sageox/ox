@@ -44,7 +44,10 @@ func TestCheckLedgerStrandedAutostash(t *testing.T) {
 	assert.Equal(t, CheckSlugLedgerStrandedAutostash, got.slug)
 	assert.Contains(t, got.message, "2 autostash entries")
 	assert.Contains(t, got.detail, "stash show --name-only stash@{0}")
-	assert.Contains(t, got.detail, repo)
+	assert.Contains(t, got.detail, "git -C "+shellQuote(repo)+" ", "the ledger path must be shell-quoted")
+	// a stash keeps the staged state as its second parent; a staged add lives only there
+	assert.Contains(t, got.detail, "stash@{0}^2", "recovery guidance must cover the saved index")
+	assert.Contains(t, got.detail, "both")
 
 	// detection only: the stashes are all still there
 	out, err := runIsolatedGit(t, repo, "stash", "list")

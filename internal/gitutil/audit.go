@@ -50,8 +50,8 @@ func AuditAndAbort(ctx context.Context, repoPath string, op AuditableOp, reason 
 	stashCount := captureStashCount(ctx, repoPath)
 	// an abort that cannot re-apply the rebase's autostash parks it in the
 	// stash list, and git says nothing the daemon would log
-	stashesBefore, _ := ListStashes(ctx, repoPath)
-	defer ReportStrandedAutostash(ctx, repoPath, stashesBefore, string(op)+"_abort", logger)
+	stashes := WatchStashes(ctx, repoPath)
+	defer stashes.Report(ctx, string(op)+"_abort", logger)
 
 	logger.Info("git_abort_pre",
 		"op", string(op)+"_abort_pre",

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"os/exec"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -70,10 +71,10 @@ func TestAbortReportsStrandedAutostash(t *testing.T) {
 	}
 }
 
-// TestReportStrandedAutostash_IgnoresPreexistingAndOtherStashes: only an
-// autostash that appeared during the operation is news. A user's own stash and
-// last week's autostash are not re-reported on every pull.
-func TestReportStrandedAutostash_IgnoresPreexistingAndOtherStashes(t *testing.T) {
+// TestStashWatch_ReportsLaterEntriesOnceAndIgnoresOthers: only an autostash
+// that appeared after the baseline is news, whichever exit of a multi-step flow
+// notices it, and it is news once.
+func TestStashWatch_ReportsLaterEntriesOnceAndIgnoresOthers(t *testing.T) {
 	t.Parallel()
 	f := newLedgerFixture(t)
 	ctx := context.Background()
@@ -86,22 +87,44 @@ func TestReportStrandedAutostash_IgnoresPreexistingAndOtherStashes(t *testing.T)
 	f.write(f.local, "notes.txt", "three")
 	f.git(f.local, "stash", "push", "-m", "my own work")
 
-	before, err := ListStashes(ctx, f.local)
-	require.NoError(t, err)
-	require.Len(t, before, 2)
-
+	watch := WatchStashes(ctx, f.local)
 	var buf bytes.Buffer
-	assert.Empty(t, ReportStrandedAutostash(ctx, f.local, before, "test", captureLogger(&buf)))
+	assert.Empty(t, watch.Report(ctx, "test", captureLogger(&buf)))
 	assert.Empty(t, buf.String(), "nothing new, nothing logged")
 
-	// a new autostash after the snapshot is reported, a new plain stash is not
+	// first exit sees nothing; a later step strands one; a plain stash is not news
 	f.write(f.local, "notes.txt", "four")
 	oid = f.git(f.local, "stash", "create")
 	f.git(f.local, "stash", "store", "-m", "autostash", oid)
 	f.write(f.local, "notes.txt", "five")
 	f.git(f.local, "stash", "push", "-m", "more of my own work")
 
-	reported := ReportStrandedAutostash(ctx, f.local, before, "test", captureLogger(&buf))
+	reported := watch.Report(ctx, "test", captureLogger(&buf))
 	require.Len(t, reported, 1)
 	assert.Equal(t, oid, reported[0].SHA)
+	assert.Empty(t, watch.Report(ctx, "test", captureLogger(&buf)), "an entry already reported is not reported again")
+}
+
+// TestStashWatch_FailedBaselineReportsNothing: if the baseline listing failed,
+// every autostash that already existed would look new. A false alarm on each
+// pre-existing entry is worse than a missed report the doctor check backstops.
+func TestStashWatch_FailedBaselineReportsNothing(t *testing.T) {
+	t.Parallel()
+	f := newLedgerFixture(t)
+	ctx := context.Background()
+	notARepo := t.TempDir()
+
+	watch := WatchStashes(ctx, notARepo)
+	require.NoError(t, exec.Command("git", "init", "-q", notARepo).Run())
+	f.git(notARepo, "config", "user.email", "person@test.sageox.ai")
+	f.git(notARepo, "config", "user.name", "Person A")
+	f.write(notARepo, "a.txt", "one")
+	f.commitAll(notARepo, "base")
+	f.write(notARepo, "a.txt", "two")
+	oid := f.git(notARepo, "stash", "create")
+	f.git(notARepo, "stash", "store", "-m", "autostash", oid)
+
+	var buf bytes.Buffer
+	assert.Empty(t, watch.Report(ctx, "test", captureLogger(&buf)))
+	assert.Empty(t, buf.String())
 }

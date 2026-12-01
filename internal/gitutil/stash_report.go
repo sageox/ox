@@ -46,35 +46,59 @@ func (e StashEntry) IsAutostash() bool {
 	return e.Subject == "autostash" || e.Subject == leftoverAutostashMessage
 }
 
-// ReportStrandedAutostash logs a WARN for every autostash that is in the stash
-// list now but was not in before, and returns them. git stores an autostash
-// there only when it could not re-apply it, so each one is changes that exist
-// nowhere else. Detection only: nothing is applied, dropped or moved, so the
-// stash stays recoverable with `git stash show --name-only <stash_ref>`.
-//
-// Take before with ListStashes ahead of the operation that may strand one
-// (a pull, a rebase abort or quit). A failed list on either side reports
-// nothing rather than guessing; the doctor check is the backstop.
-func ReportStrandedAutostash(ctx context.Context, repoPath string, before []StashEntry, op string, logger *slog.Logger) []StashEntry {
-	after, err := ListStashes(ctx, repoPath)
+// StashWatch reports autostashes that appear in the stash list after it was
+// created. Create it before the whole operation that may strand one and call
+// Report at every exit: an entry is reported once, however many times Report
+// runs, so a flow with several exits (a pull, then conflict resolution, then
+// an autostash restore) can report on each without repeating itself.
+type StashWatch struct {
+	repoPath string
+	known    map[string]struct{}
+	// baselineOK is false when the first listing failed. Every existing
+	// autostash would then look new, so nothing is reported rather than
+	// raising a false alarm; the doctor check is the backstop.
+	baselineOK bool
+}
+
+// WatchStashes snapshots the stash list as the baseline.
+func WatchStashes(ctx context.Context, repoPath string) *StashWatch {
+	w := &StashWatch{repoPath: repoPath, known: map[string]struct{}{}}
+	entries, err := ListStashes(ctx, repoPath)
+	if err != nil {
+		return w
+	}
+	w.baselineOK = true
+	for _, e := range entries {
+		w.known[e.SHA] = struct{}{}
+	}
+	return w
+}
+
+// Report logs a WARN for every autostash in the stash list that was not in the
+// baseline and was not reported before, and returns them. git stores an
+// autostash there only when it could not re-apply it, so each one is changes
+// that exist nowhere else. Detection only: nothing is applied, dropped or
+// moved, so the stash stays recoverable with `git stash show`.
+func (w *StashWatch) Report(ctx context.Context, op string, logger *slog.Logger) []StashEntry {
+	if w == nil || !w.baselineOK {
+		return nil
+	}
+	after, err := ListStashes(ctx, w.repoPath)
 	if err != nil {
 		return nil
 	}
-	known := make(map[string]struct{}, len(before))
-	for _, e := range before {
-		known[e.SHA] = struct{}{}
-	}
 	var stranded []StashEntry
 	for _, e := range after {
-		if _, seen := known[e.SHA]; seen || !e.IsAutostash() {
+		if _, seen := w.known[e.SHA]; seen || !e.IsAutostash() {
 			continue
 		}
+		w.known[e.SHA] = struct{}{}
 		stranded = append(stranded, e)
 		if logger != nil {
 			logger.Warn("autostash left in the stash list; its changes are not in the working tree",
-				"op", "autostash_stranded", "repo", repoPath, "during", op,
+				"op", "autostash_stranded", "repo", w.repoPath, "during", op,
 				"stash_ref", e.Ref, "stash_sha", e.SHA,
-				"recover", "git -C "+repoPath+" stash show --name-only "+e.Ref)
+				"recover", "git -C "+w.repoPath+" stash show --name-only "+e.Ref)
 		}
 	}
 	return stranded
