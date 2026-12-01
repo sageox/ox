@@ -74,6 +74,12 @@ func fingerprintTranscript(path string, at, from int64) (*TranscriptFingerprint,
 	return &TranscriptFingerprint{From: from, SHA256: hex.EncodeToString(sum.Sum(nil))}, nil
 }
 
+// ErrCaptureDeferred is a capture that placed nothing because the transcript
+// could not be trusted as read: it changed during the read, or could not be
+// read to check. Nothing was written and the cursor did not move, so it is
+// retried, never counted as a write failure.
+var ErrCaptureDeferred = errors.New("capture deferred until the transcript reads settled")
+
 // markVerdict is what checking one recorded position against the transcript
 // found.
 type markVerdict uint8
@@ -85,18 +91,80 @@ const (
 	markUnreadable                    // the transcript could not be read to tell
 )
 
-// TranscriptCheck is what a capture found its recorded positions to be just
-// before it read the transcript (CheckTranscript). They are checked again when
-// what was read is placed, and must agree: a verdict that changed in between
-// means the transcript changed around the read, and the entries may come from
-// a version the positions no longer describe, so nothing is placed until a
-// capture reads it settled. The zero value was never taken: any position
-// found untrusted when placing counts as changed. A rewrite restored
-// byte-identical between the two checks (ABA) is not seen, and is out of
-// scope: the read saw bytes the positions still name.
+// TranscriptCheck is what a capture found just before it read the transcript
+// (CheckTranscript), checked again when what was read is placed:
+//
+//   - each recorded position's verdict. One that changed in between means the
+//     positions now describe another version than the one read.
+//   - the transcript itself: its size, and a fingerprint of the bytes just
+//     before that size (transcriptMarkWindow). A transcript rewritten again
+//     during the read keeps a rewritten position rewritten, but not these
+//     bytes; a read that pages through it could mix offsets from two
+//     versions, and a title's neighbors (BoundTitleTimes) or a turn's
+//     position would then place it against the wrong one. Growth past the
+//     size is an append and changes nothing read before it.
+//
+// Either change means the transcript changed around the read, so nothing is
+// placed until a capture reads it settled. The zero value was never taken: any
+// position found untrusted when placing counts as changed. Out of scope: a
+// rewrite restored byte-identical between the two checks (ABA), and an edit
+// that keeps lengths and falls before the pinned window, neither of which
+// moves a position the read relied on.
 type TranscriptCheck struct {
 	verdicts []markVerdict
+	pin      transcriptPin
 	taken    bool
+}
+
+// transcriptPin is the transcript as it was just before a read.
+type transcriptPin struct {
+	path        string
+	size        int64                  // 0: none yet, or empty, so anything now is an append
+	fingerprint *TranscriptFingerprint // of the window before size; nil when size is 0
+	err         error                  // the transcript could not be read to pin
+}
+
+// pinTranscript pins the transcript at path as it is now.
+func pinTranscript(path string) transcriptPin {
+	pin := transcriptPin{path: path}
+	if path == "" {
+		return pin
+	}
+	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return pin
+	}
+	if err != nil {
+		pin.err = fmt.Errorf("pin transcript: %w", err)
+		return pin
+	}
+	if info.Size() == 0 {
+		return pin
+	}
+	pin.size = info.Size()
+	pin.fingerprint, pin.err = fingerprintTranscript(path, pin.size, max(pin.size-transcriptMarkWindow, 0))
+	return pin
+}
+
+// held reports whether the transcript still holds the bytes it was pinned on:
+// grown since is an append; shorter, or other bytes, is a change. The error is
+// a transcript that cannot be read to tell.
+func (p transcriptPin) held() (bool, error) {
+	if p.err != nil {
+		return false, p.err
+	}
+	if p.fingerprint == nil {
+		return true, nil
+	}
+	now, err := fingerprintTranscript(p.path, p.size, p.fingerprint.From)
+	switch {
+	case err == nil:
+		return *now == *p.fingerprint, nil
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return false, nil
+	default:
+		return false, err
+	}
 }
 
 // CheckTranscript takes a TranscriptCheck of state's recorded positions
@@ -112,6 +180,7 @@ func CheckTranscript(state *RecordingState) TranscriptCheck {
 	for i, ev := range state.Lifecycle {
 		check.verdicts[i], _ = checkMark(state, ev)
 	}
+	check.pin = pinTranscript(state.SessionFile)
 	return check
 }
 
@@ -180,8 +249,22 @@ func checkTranscriptMarks(state *RecordingState, before TranscriptCheck) error {
 		}
 		slog.Warn("session_transcript_mark_untrusted", "session_id", state.SessionID, "agent_id", state.AgentID, "action", string(ev.Action), "reason", reason, "fallback", "deferred")
 		if deferred == nil {
-			deferred = fmt.Errorf("check the transcript at a %s: %w", ev.Action, err)
+			deferred = fmt.Errorf("check the transcript at a %s: %w: %w", ev.Action, ErrCaptureDeferred, err)
 		}
 	}
-	return deferred
+	if deferred != nil || !before.taken {
+		return deferred
+	}
+	held, err := before.pin.held()
+	reason := "changed_during_read"
+	switch {
+	case err != nil:
+		reason = "unreadable"
+	case !held:
+		err = fmt.Errorf("the transcript changed while it was read")
+	default:
+		return nil
+	}
+	slog.Warn("session_transcript_mark_untrusted", "session_id", state.SessionID, "agent_id", state.AgentID, "action", "read", "reason", reason, "fallback", "deferred")
+	return fmt.Errorf("check the transcript read: %w: %w", ErrCaptureDeferred, err)
 }

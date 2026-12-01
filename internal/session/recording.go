@@ -235,6 +235,15 @@ type RecordingState struct {
 
 	WatchMode string     `json:"watch_mode,omitempty"` // how entries are captured: "hook" (CLI-driven) or "tail" (daemon-driven)
 	StoppedAt *time.Time `json:"stopped_at,omitempty"` // set by ox session stop to signal daemon to finalize
+	// FinalDrainPending says the transcript's tail past the last capture is
+	// still owed a read. A hook that persists StoppedAt sets it with StoppedAt
+	// unless its own final drain finished (SessionEnd marks it before the
+	// drain, so a hook that dies mid-drain leaves it set; /clear drains
+	// nothing and always sets it). Recovery skips the tail only for StoppedAt
+	// without it; otherwise the tail is drained, up to the stop, before the
+	// marker is cleared. A CLI stop persists no StoppedAt and needs no flag:
+	// recovery never skips a recording it alone stopped.
+	FinalDrainPending bool `json:"final_drain_pending,omitempty"`
 	// CursorFinalDrainPending keeps an ended native recording recoverable until
 	// its exported final turn is complete. It never permits automatic restart.
 	CursorFinalDrainPending bool `json:"cursor_final_drain_pending,omitempty"`

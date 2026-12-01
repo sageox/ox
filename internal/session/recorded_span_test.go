@@ -744,6 +744,59 @@ func TestATranscriptRewrittenDuringTheReadPlacesNothing(t *testing.T) {
 		require.ErrorContains(t, err, "changed while it was read")
 		require.Equal(t, int64(100), after.SourceOffset)
 	})
+	// already rewritten, its positions stay rewritten whatever happens next:
+	// only the transcript pinned at the read shows a second rewrite
+	rewriteAgain := func(t *testing.T, transcript string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(transcript, append(bytes.Repeat([]byte("y"), 20), bytes.Repeat([]byte("a"), 500)...), 0o600))
+	}
+	t.Run("rewritten before the read and again during it: the live batch defers", func(t *testing.T) {
+		t.Parallel()
+		state := fingerprintedRecording(t, pausedAt)
+		rewriteInPlace(t, state.SessionFile)
+		atRead := CheckTranscript(&state)
+		rewriteAgain(t, state.SessionFile)
+		batch, after, err := commit(t, state, atRead)
+		require.ErrorContains(t, err, "changed while it was read")
+		require.Empty(t, batch.Bytes)
+		require.Equal(t, int64(100), after.SourceOffset, "the cursor stays for the next capture")
+	})
+	t.Run("rewritten before the read and again during it: a replay refuses", func(t *testing.T) {
+		t.Parallel()
+		state := fingerprintedRecording(t, pausedAt)
+		rewriteInPlace(t, state.SessionFile)
+		atRead := CheckTranscript(&state)
+		rewriteAgain(t, state.SessionFile)
+		path := filepath.Join(t.TempDir(), "raw.jsonl")
+		w, err := NewRawWriter(path, "")
+		require.NoError(t, err)
+		read := []Entry{paused}
+		require.ErrorContains(t, w.DecideEntriesFor(&state, "", read, atRead), "changed while it was read")
+		require.NoError(t, w.Close())
+	})
+	t.Run("rewritten before the read, shrunk below its size during it: defers", func(t *testing.T) {
+		t.Parallel()
+		state := fingerprintedRecording(t, pausedAt)
+		rewriteInPlace(t, state.SessionFile) // 410 bytes
+		atRead := CheckTranscript(&state)
+		require.NoError(t, os.Truncate(state.SessionFile, 350))
+		_, after, err := commit(t, state, atRead)
+		require.ErrorContains(t, err, "changed while it was read")
+		require.Equal(t, int64(100), after.SourceOffset)
+	})
+	t.Run("appended to during the read: placed as before", func(t *testing.T) {
+		t.Parallel()
+		state := fingerprintedRecording(t, pausedAt)
+		atRead := CheckTranscript(&state)
+		f, err := os.OpenFile(state.SessionFile, os.O_APPEND|os.O_WRONLY, 0)
+		require.NoError(t, err)
+		_, err = f.Write(bytes.Repeat([]byte("c"), 100))
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		batch, _, err := commit(t, state, atRead)
+		require.NoError(t, err)
+		require.NotContains(t, string(batch.Bytes), "PAUSED", "by position, as before")
+	})
 	t.Run("no check taken, an intact transcript: placed by position", func(t *testing.T) {
 		t.Parallel()
 		state := fingerprintedRecording(t, pausedAt)
@@ -751,4 +804,89 @@ func TestATranscriptRewrittenDuringTheReadPlacesNothing(t *testing.T) {
 		require.NoError(t, err)
 		require.NotContains(t, string(batch.Bytes), "PAUSED")
 	})
+}
+
+// A pin holds while the transcript keeps the bytes it was taken on: growing is
+// an append. Other bytes, or a shorter file, mean it changed; one that cannot
+// be read, then or now, is an error. No transcript, or an empty one, pins
+// nothing, so anything later is an append.
+func TestTranscriptPin(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	file := func(name string, content []byte) string {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, content, 0o600))
+		return path
+	}
+	for name, path := range map[string]string{"no path": "", "not created": filepath.Join(dir, "missing.jsonl"), "empty": file("empty.jsonl", nil)} {
+		held, err := pinTranscript(path).held()
+		require.NoError(t, err, name)
+		require.True(t, held, name)
+	}
+	unreadable := filepath.Join(dir, "a-directory")
+	require.NoError(t, os.Mkdir(unreadable, 0o700))
+	_, err := pinTranscript(unreadable).held()
+	require.Error(t, err, "a transcript that cannot be read to pin")
+
+	grows := file("grows.jsonl", bytes.Repeat([]byte("a"), 100))
+	pin := pinTranscript(grows)
+	f, err := os.OpenFile(grows, os.O_APPEND|os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = f.Write([]byte("more"))
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	held, err := pin.held()
+	require.NoError(t, err)
+	require.True(t, held, "an append")
+
+	for name, change := range map[string]func(path string){
+		"rewritten": func(path string) { require.NoError(t, os.WriteFile(path, bytes.Repeat([]byte("b"), 100), 0o600)) },
+		"shrunk":    func(path string) { require.NoError(t, os.Truncate(path, 50)) },
+	} {
+		path := file(name+".jsonl", bytes.Repeat([]byte("a"), 100))
+		pin := pinTranscript(path)
+		change(path)
+		held, err := pin.held()
+		require.NoError(t, err, name)
+		require.False(t, held, name)
+	}
+
+	replaced := file("replaced.jsonl", bytes.Repeat([]byte("a"), 100))
+	pin = pinTranscript(replaced)
+	require.NoError(t, os.Remove(replaced))
+	require.NoError(t, os.Mkdir(replaced, 0o700))
+	_, err = pin.held()
+	require.Error(t, err, "a transcript that cannot be read now")
+}
+
+// A capture drained the transcript when it read to the end, or had nothing to
+// read; one that stopped short did not, and its tail is owed.
+func TestHookCaptureDrained(t *testing.T) {
+	t.Parallel()
+	for status, drained := range map[string]bool{
+		HookStatusOK: true, "no-new-entries": true, "no-entries-after-filter": true, HookStatusSpoolLost: true,
+		"session-file-not-found": true, "": true,
+		HookStatusDeferred: false, HookStatusUnsettled: false, "read-error": false, "append-failed": false,
+		"checkpoint-failed": false, "header-write-failed": false,
+	} {
+		require.Equal(t, drained, HookCapture{Status: status}.Drained(), status)
+	}
+}
+
+// A transcript that cannot be read when its pin is checked says nothing about
+// whether it changed during the read: the batch defers, whatever its marks.
+func TestATranscriptUnreadableAfterTheReadDefers(t *testing.T) {
+	t.Parallel()
+	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+	require.NoError(t, os.WriteFile(transcript, bytes.Repeat([]byte("a"), 300), 0o600))
+	state := RecordingState{AdapterName: "claude-code", SessionFile: transcript, CommandRedactionVersion: 1, SourceOffset: 100}
+	atRead := CheckTranscript(&state)
+	require.NoError(t, os.Remove(transcript))
+	require.NoError(t, os.Mkdir(transcript, 0o700))
+	raw, statePath := writeAppendFixture(t, state)
+	w, err := NewRawWriter(raw, "")
+	require.NoError(t, err)
+	_, err = w.AppendRecordingBatch(statePath, []Entry{{Type: EntryTypeUser, Content: "turn", Timestamp: time.Now()}}, 800, atRead)
+	require.ErrorIs(t, err, ErrCaptureDeferred)
+	require.NoError(t, w.Close())
 }

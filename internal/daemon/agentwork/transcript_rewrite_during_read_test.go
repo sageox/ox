@@ -48,12 +48,13 @@ func pausedByPosition(pausedAt time.Time) adapters.RawEntry {
 	return adapters.RawEntry{Timestamp: pausedAt.Add(time.Hour), Role: adapterprotocol.RoleAssistant, Content: "PAUSED by position", Start: &start, End: 250}
 }
 
-// rewritingReader returns one paused turn on its first read, rewriting the
-// transcript while it reads, and nothing after.
+// rewritingReader returns one paused turn on every read of its first range,
+// rewriting the transcript while it reads it the first time.
 type rewritingReader struct {
 	mu         sync.Mutex
 	transcript string
 	entry      adapters.RawEntry
+	from       int64 // the range's start: the cursor the turn is read at
 	reads      int
 	t          *testing.T
 }
@@ -62,18 +63,29 @@ func (r *rewritingReader) ReadFromOffset(_ string, offset int64) ([]adapters.Raw
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.reads++
-	if r.reads > 1 {
-		return nil, offset, nil
+	if r.reads == 1 {
+		rewriteTranscript(r.t, r.transcript)
 	}
-	rewriteTranscript(r.t, r.transcript)
-	return []adapters.RawEntry{r.entry}, offset + 1, nil
+	if offset > r.from {
+		return nil, offset, nil // past the turn: nothing new
+	}
+	return []adapters.RawEntry{r.entry}, r.from + 1, nil
+}
+
+func (r *rewritingReader) readCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.reads
 }
 
 // The daemon's poll loop checks the recording's positions before each read
 // and again at commit. A transcript rewritten in place while it reads leaves
-// the entries from a version those positions may still describe: nothing is
-// committed, not even by time, and the cursor stays where it was.
-func TestPollSessionCommitsNothingReadWhileTheTranscriptWasRewritten(t *testing.T) {
+// the entries from a version those positions may still describe: that batch
+// commits nothing, not even by time, and the cursor stays. The watcher keeps
+// running and reads the same range on a later tick, once the transcript reads
+// settled; the rewrite left the turn's position naming moved content, so its
+// time places it.
+func TestPollSessionRetriesWhatItReadWhileTheTranscriptWasRewritten(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: drives the polling loop across wait intervals")
 	}
@@ -92,13 +104,21 @@ func TestPollSessionCommitsNothingReadWhileTheTranscriptWasRewritten(t *testing.
 	m := NewSessionWatcherManager(slog.New(slog.DiscardHandler))
 	aw := &activeWatcher{sessionName: "s", adapterName: "opencode", sessionFile: "opencode:ses_x", cachePath: cache}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*pollInterval)
-	defer cancel()
-	m.pollSession(ctx, aw, reader, rw, 0)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.pollSession(ctx, aw, reader, rw, 0)
+	}()
+	defer func() { cancel(); <-done }()
 
+	waitFor(t, "the first read", func() bool { return reader.readCount() >= 1 })
 	require.Zero(t, countOccurrences(t, rawPath, "PAUSED"), "nothing read during the rewrite is committed")
 	require.Zero(t, persistedOffset(t, recPath), "the cursor stays")
-	require.Equal(t, 1, reader.reads)
+	waitFor(t, "a later tick to commit the settled read", func() bool {
+		return countOccurrences(t, rawPath, "PAUSED") == 1 && persistedOffset(t, recPath) == 1
+	})
+	require.GreaterOrEqual(t, reader.readCount(), 2, "the same range was read again")
 }
 
 // rewritingCatchUpAdapter is the daemon's catch-up read: it rewrites the
@@ -114,8 +134,12 @@ func (a rewritingCatchUpAdapter) ReadFromOffset(path string, offset int64) ([]ad
 
 // Catch-up runs before polling, and checks the recording's positions around
 // its read the same way: a transcript rewritten in place while it reads
-// commits nothing, and the cursor stays.
-func TestCatchUpCommitsNothingReadWhileTheTranscriptWasRewritten(t *testing.T) {
+// commits nothing, and the cursor stays. The watcher goes on to poll from
+// that cursor, and commits the range once the transcript reads settled.
+func TestCatchUpRetriesWhatItReadWhileTheTranscriptWasRewritten(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: waits for a poll tick after catch-up")
+	}
 	pausedAt := time.Now().Add(-10 * time.Minute)
 	transcript, lifecycle := pausedTranscript(t, pausedAt)
 	dir := t.TempDir()
@@ -124,21 +148,131 @@ func TestCatchUpCommitsNothingReadWhileTheTranscriptWasRewritten(t *testing.T) {
 	raw := filepath.Join(dir, "raw.jsonl")
 	prefix := []byte("{\"type\":\"header\"}\n")
 	require.NoError(t, os.WriteFile(raw, prefix, 0o600))
-	reader := &rewritingReader{transcript: transcript, entry: pausedByPosition(pausedAt), t: t}
+	reader := &rewritingReader{transcript: transcript, entry: pausedByPosition(pausedAt), from: 1, t: t}
 	adapter := rewritingCatchUpAdapter{testAdapter: &testAdapter{name: "codex"}, reader: reader}
 	mgr := newTestWatcherManager(t)
-	aw := &activeWatcher{cachePath: dir, sessionName: "catch-up", done: make(chan struct{})}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
+	aw := &activeWatcher{cachePath: dir, sessionName: "catch-up", done: make(chan struct{}), startOffset: 1}
+	ctx, cancel := context.WithCancel(context.Background())
 	mgr.wg.Add(1)
-	mgr.runWatcher(ctx, aw, adapter, raw)
+	go mgr.runWatcher(ctx, aw, adapter, raw)
+	defer func() { cancel(); <-aw.done }()
 
-	data, err := os.ReadFile(raw)
-	require.NoError(t, err)
-	require.Equal(t, prefix, data, "nothing read during the rewrite is committed")
+	waitFor(t, "catch-up's read", func() bool { return reader.readCount() >= 1 })
 	stored, err := session.ReadRecordingStateFile(dir)
 	require.NoError(t, err)
-	require.EqualValues(t, 1, stored.SourceOffset, "the cursor stays")
-	require.Zero(t, stored.EntryCount)
-	require.Equal(t, 1, reader.reads, "catch-up read once")
+	if reader.readCount() == 1 {
+		require.EqualValues(t, 1, stored.SourceOffset, "the cursor stays")
+		require.Equal(t, 0, countOccurrences(t, raw, "PAUSED"), "nothing read during the rewrite is committed")
+	}
+	waitFor(t, "a poll tick to commit the settled read", func() bool {
+		stored, err := session.ReadRecordingStateFile(dir)
+		return err == nil && stored.SourceOffset == 2 && countOccurrences(t, raw, "PAUSED") == 1
+	})
+	require.GreaterOrEqual(t, reader.readCount(), 2, "the same range was read again")
+}
+
+// tailAdapter stands in for the codex adapter in recovery: its read after the
+// capture checkpoint returns the transcript's unread tail.
+type tailAdapter struct {
+	adapters.Adapter
+	entries []adapters.RawEntry
+	during  func(path string) // runs while the read is in progress, as the agent writing on
+}
+
+func (a *tailAdapter) ReadFromOffset(path string, _ int64) ([]adapters.RawEntry, int64, error) {
+	if a.during != nil {
+		a.during(path)
+	}
+	return a.entries, 400, nil
+}
+
+// stoppedWithPendingDrain is a codex recording a hook stopped (StoppedAt
+// persisted) while its stop's final drain was still pending, with one captured
+// turn, a fingerprinted pause and resume, and adapter in place of codex.
+func stoppedWithPendingDrain(t *testing.T, adapter *tailAdapter) (recPath, rawPath string, stoppedAt time.Time) {
+	t.Helper()
+	original, err := adapters.GetAdapter("codex")
+	require.NoError(t, err)
+	adapter.Adapter = original
+	adapters.Unregister("codex")
+	adapters.Register(adapter)
+	t.Cleanup(func() {
+		adapters.Unregister("codex")
+		adapters.Register(original)
+	})
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	sessionDir := filepath.Join(t.TempDir(), ".sageox", "cache", "sessions", "recovery-OxPendingDrain")
+	require.NoError(t, os.MkdirAll(sessionDir, 0o700))
+	sourceDir := filepath.Join(home, ".codex", "sessions")
+	require.NoError(t, os.MkdirAll(sourceDir, 0o700))
+	source := filepath.Join(sourceDir, "native.jsonl")
+	now := time.Now()
+	stoppedAt = now.Add(-time.Minute)
+	measure := session.RecordingState{AdapterName: "codex", SessionFile: source}
+	require.NoError(t, os.WriteFile(source, bytes.Repeat([]byte("a"), 200), 0o600))
+	pause, pauseMark, err := session.MeasureTranscript(&measure)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(source, bytes.Repeat([]byte("a"), 300), 0o600))
+	resume, resumeMark, err := session.MeasureTranscript(&measure)
+	require.NoError(t, err)
+	pausedAt := now.Add(-40 * time.Minute)
+	recPath, rawPath = filepath.Join(sessionDir, recordingMarker), filepath.Join(sessionDir, artifactRaw)
+	writeRecordingState(t, recPath, session.RecordingState{
+		AgentID: "OxPendingDrain", AdapterName: "codex", WatchMode: "tail",
+		SessionFile: source, SessionPath: sessionDir, ParentPID: 99999999,
+		StartedAt: now.Add(-time.Hour), SourceOffset: 300, EntryCount: 1, CommandRedactionVersion: 1,
+		StoppedAt: &stoppedAt, FinalDrainPending: true,
+		Lifecycle: []session.LifecycleEvent{
+			{Action: session.LifecycleActionPause, At: pausedAt, Seq: 1, Offset: pause, Fingerprint: pauseMark},
+			{Action: session.LifecycleActionResume, At: pausedAt.Add(time.Minute), Seq: 1, Offset: resume, Fingerprint: resumeMark},
+		},
+	})
+	require.NoError(t, os.WriteFile(rawPath, []byte("{\"_meta\":{\"agent_type\":\"codex\"}}\n{\"type\":\"assistant\",\"content\":\"captured turn\"}\n"), 0o600))
+	return recPath, rawPath, stoppedAt
+}
+
+// A hook persisted StoppedAt, then the stop's final drain could not read the
+// transcript settled. Recovery does not take StoppedAt as proof the tail was
+// read: it drains the tail itself, never what the agent wrote after the stop,
+// and only then reports the recording recovered, so its marker is cleared.
+func TestRecoveryDrainsTheTailAStopsFinalDrainLeft(t *testing.T) {
+	adapter := &tailAdapter{}
+	recPath, rawPath, stoppedAt := stoppedWithPendingDrain(t, adapter)
+	adapter.entries = []adapters.RawEntry{
+		{Timestamp: stoppedAt.Add(-10 * time.Second), Role: adapterprotocol.RoleUser, Content: "the unread tail"},
+		{Timestamp: stoppedAt.Add(10 * time.Second), Role: adapterprotocol.RoleUser, Content: "written after the stop"},
+	}
+	recovered, err := recoverRawFromSessionFile(NewSessionFinalizeHandlerForTest(nil).logger, recPath, filepath.Dir(rawPath), rawPath)
+	require.NoError(t, err)
+	require.True(t, recovered, "recovered: its marker may now be cleared")
+	data, err := os.ReadFile(rawPath)
+	require.NoError(t, err)
+	require.Contains(t, string(data), "captured turn")
+	require.Contains(t, string(data), "the unread tail")
+	require.NotContains(t, string(data), "written after the stop")
+}
+
+// Recovery that cannot drain the pending tail either (the transcript still
+// changes as it is read) fails: nothing is written, and the marker stays for a
+// later pass. A stuck recording loses nothing.
+func TestRecoveryKeepsTheMarkerWhileThePendingTailWillNotReadSettled(t *testing.T) {
+	reads := 0
+	adapter := &tailAdapter{during: func(path string) {
+		reads++
+		require.NoError(t, os.WriteFile(path, append(bytes.Repeat([]byte{byte('m' + reads)}, 10+reads), bytes.Repeat([]byte("a"), 400)...), 0o600))
+	}}
+	recPath, rawPath, stoppedAt := stoppedWithPendingDrain(t, adapter)
+	adapter.entries = []adapters.RawEntry{{Timestamp: stoppedAt.Add(-10 * time.Second), Role: adapterprotocol.RoleUser, Content: "the unread tail"}}
+	before, err := os.ReadFile(rawPath)
+	require.NoError(t, err)
+
+	recovered, err := recoverRawFromSessionFile(NewSessionFinalizeHandlerForTest(nil).logger, recPath, filepath.Dir(rawPath), rawPath)
+	require.ErrorIs(t, err, session.ErrCaptureDeferred)
+	require.False(t, recovered)
+	after, err := os.ReadFile(rawPath)
+	require.NoError(t, err)
+	require.Equal(t, before, after, "nothing is written")
+	require.FileExists(t, recPath, "the marker stays for a later pass")
 }

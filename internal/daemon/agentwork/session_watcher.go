@@ -552,7 +552,16 @@ func (m *SessionWatcherManager) runWatcher(
 					return fmt.Errorf("catch-up entries do not advance source cursor: %d <= %d", newOffset, cursor)
 				}
 				converted := session.ConvertRawEntries(entries)
-				if writeErr := m.appendBatch(aw, rw, converted, newOffset, atRead); writeErr != nil {
+				writeErr := m.appendBatch(aw, rw, converted, newOffset, atRead)
+				if errors.Is(writeErr, session.ErrCaptureDeferred) {
+					// the transcript changed while catch-up read it: nothing was
+					// written and the cursor stays, so the poll loop below reads
+					// the same range again once it settles
+					m.logger.Warn("catch-up deferred: the transcript changed while it was read; retrying from the same cursor",
+						"session", aw.sessionName, "offset", cursor, "error", writeErr)
+					break
+				}
+				if writeErr != nil {
 					// the cursor must NOT advance past entries that never reached
 					// the ledger: doing so marks them consumed and they are gone
 					// for good. Leaving it where it is costs a re-read.
@@ -712,6 +721,7 @@ func (m *SessionWatcherManager) pollSession(
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 	var lastDeferred string // dedupes the log of a source that stays uncheckable
+	deferring := false      // a batch is waiting for the transcript to read settled
 
 	for {
 		select {
@@ -780,7 +790,19 @@ func (m *SessionWatcherManager) pollSession(
 		}
 
 		converted := session.ConvertRawEntries(entries)
-		if writeErr := m.appendBatch(aw, rw, converted, newOffset, atRead); writeErr != nil {
+		writeErr := m.appendBatch(aw, rw, converted, newOffset, atRead)
+		if errors.Is(writeErr, session.ErrCaptureDeferred) {
+			// The transcript changed while it was read: nothing was written and
+			// the cursor stays, so the next tick reads the same range again.
+			// Logged once when deferral starts, not every tick it lasts.
+			if !deferring {
+				deferring = true
+				m.logger.Warn("capture deferred: the transcript changed while it was read; retrying from the same cursor",
+					"session", aw.sessionName, "adapter", aw.adapterName, "offset", offset, "error", writeErr)
+			}
+			continue
+		}
+		if writeErr != nil {
 			// Advancing here would mark entries consumed that never reached
 			// the ledger, and the adapter would resume past them — they are
 			// unrecoverable. Stop with the cursor where it is so a restart
@@ -791,6 +813,11 @@ func (m *SessionWatcherManager) pollSession(
 			return
 		}
 
+		if deferring {
+			deferring = false
+			m.logger.Info("capture resumed: the transcript read settled",
+				"session", aw.sessionName, "adapter", aw.adapterName, "offset", offset, "to_offset", newOffset)
+		}
 		offset = newOffset
 	}
 }

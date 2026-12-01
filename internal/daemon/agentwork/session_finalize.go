@@ -3742,7 +3742,12 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	}
 
 	hasRaw := session.HasSubstantiveEntries(rawPath)
-	if state.StoppedAt != nil || (hasRaw && state.WatchMode != "tail" && state.AdapterName != "claude-code") {
+	// A stop's final drain that never finished (FinalDrainPending) leaves the
+	// native tail unread, even when a hook persisted StoppedAt first: drain it
+	// here, or it is never read. Recovery that cannot drain it (the transcript
+	// will not read settled) fails, and the marker stays for a later pass.
+	stopped := state.StoppedAt != nil && !state.FinalDrainPending
+	if stopped || (hasRaw && state.WatchMode != "tail" && state.AdapterName != "claude-code") {
 		if hasRaw {
 			stampCarrierBeforeReclaim(logger, sessionDir, rawPath, &state)
 		}
@@ -3928,6 +3933,11 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	for _, e := range rawEntries {
 		byPosition := titlesByPosition && e.Role == adapterprotocol.RoleTitle
 		if !byPosition && !startsAtPrompt && !e.Timestamp.IsZero() && e.Timestamp.Before(state.StartedAt) {
+			continue
+		}
+		// a pending final drain reads past a stop: what the agent wrote after
+		// the person stopped recording is never captured
+		if state.StoppedAt != nil && !e.Timestamp.IsZero() && e.Timestamp.After(*state.StoppedAt) {
 			continue
 		}
 		filtered = append(filtered, e)

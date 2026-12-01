@@ -105,19 +105,17 @@ func TestStopAfterPauseWithARepeatedTitleInTheFinalDrainPublishes(t *testing.T) 
 	require.NoError(t, pipeline.CopySessionToLedger(pipeline.OSFileSystem{}, result, t.TempDir(), result.SessionName))
 }
 
-// The final drain checks the recording's positions before it reads and again
-// at commit. A transcript rewritten in place during that read leaves its
-// entries from a version the positions may still describe: the stop commits
-// nothing, not even by time, the cursor stays, and the stop fails for a retry.
-func TestFinalDrainCommitsNothingReadWhileTheTranscriptWasRewritten(t *testing.T) {
-	root := setupIncrementalTest(t)
-	state := startTestRecording(t, root, "OxDrainRw", "generic")
-	rawPath := filepath.Join(state.SessionPath, ledgerFileRaw)
+// pausedDrainRecording is a recording paused at byte 200 of its transcript and
+// resumed at byte 300, both fingerprinted, with its raw.jsonl started.
+func pausedDrainRecording(t *testing.T, agentID string) (root string, current *session.RecordingState, rawPath string, transcript string, pausedAt time.Time) {
+	t.Helper()
+	root = setupIncrementalTest(t)
+	state := startTestRecording(t, root, agentID, "generic")
+	rawPath = filepath.Join(state.SessionPath, ledgerFileRaw)
 	statePath := filepath.Join(state.SessionPath, ".recording.json")
-	require.NoError(t, os.WriteFile(rawPath, []byte(`{"type":"header","metadata":{"agent_id":"OxDrainRw"}}`+"\n"), 0o600))
-
-	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
-	pausedAt := state.StartedAt.Add(time.Minute)
+	require.NoError(t, os.WriteFile(rawPath, []byte(`{"type":"header","metadata":{"agent_id":"`+agentID+`"}}`+"\n"), 0o600))
+	transcript = filepath.Join(t.TempDir(), "transcript.jsonl")
+	pausedAt = state.StartedAt.Add(time.Minute)
 	require.NoError(t, session.MutateRecordingStateFile(statePath, func(s *session.RecordingState) error {
 		s.SessionFile = transcript
 		require.NoError(t, os.WriteFile(transcript, bytes.Repeat([]byte("a"), 200), 0o600))
@@ -131,22 +129,63 @@ func TestFinalDrainCommitsNothingReadWhileTheTranscriptWasRewritten(t *testing.T
 			session.LifecycleEvent{Action: session.LifecycleActionResume, At: pausedAt.Add(time.Minute), Offset: resume, Fingerprint: resumeMark})
 		return nil
 	}))
-	current, err := session.LoadRecordingStateForAgent(root, "OxDrainRw")
+	current, err := session.LoadRecordingStateForAgent(root, agentID)
 	require.NoError(t, err)
+	return root, current, rawPath, transcript, pausedAt
+}
+
+// rewriteDuring rewrites transcript in place on each of the drain's first n
+// reads, with other content each time, and counts every read.
+func rewriteDuring(t *testing.T, transcript string, n int, reads *int) func() {
+	return func() {
+		*reads++
+		if *reads <= n {
+			require.NoError(t, os.WriteFile(transcript, append(bytes.Repeat([]byte{byte('m' + *reads)}, 10+*reads), bytes.Repeat([]byte("a"), 400)...), 0o600))
+		}
+	}
+}
+
+// A transcript rewritten while the final drain reads it commits nothing from
+// that read, but an agent's last writes settle in moments: the drain reads
+// again, and once the transcript reads settled it commits what it read.
+func TestFinalDrainReadsAgainAfterATransientRewrite(t *testing.T) {
+	root, current, rawPath, transcript, pausedAt := pausedDrainRecording(t, "OxDrainRetry")
+	var reads int
+	start := int64(340)
+	drain := &finalDrainAdapter{offset: 400, entries: []adapters.RawEntry{
+		{Timestamp: pausedAt.Add(time.Hour), Role: adapterprotocol.RoleUser, Content: "written after the resume", Start: &start, End: 350},
+	}, during: rewriteDuring(t, transcript, 1, &reads)}
+
+	_, err := finalizeIncrementalSession(root, current, rawPath, drain, &agentSessionResult{})
+	require.NoError(t, err)
+	require.Equal(t, 2, reads, "read again once")
+	data, err := os.ReadFile(rawPath)
+	require.NoError(t, err)
+	require.Contains(t, string(data), "written after the resume")
+}
+
+// The final drain checks the recording's positions before it reads and again
+// at commit. A transcript rewritten in place during every read leaves its
+// entries from a version the positions may still describe: the stop reads
+// again a few times, commits nothing, keeps the cursor, and fails. The
+// recording stays with no StoppedAt of the stop's, so recovery drains the tail.
+func TestFinalDrainCommitsNothingReadWhileTheTranscriptWasRewritten(t *testing.T) {
+	root, current, rawPath, transcript, pausedAt := pausedDrainRecording(t, "OxDrainRw")
+	var reads int
 	start := int64(240)
 	drain := &finalDrainAdapter{offset: 400, entries: []adapters.RawEntry{
 		// written while paused, stamped after the resume
 		{Timestamp: pausedAt.Add(time.Hour), Role: adapterprotocol.RoleAssistant, Content: "PAUSED by position", Start: &start, End: 250},
-	}, during: func() {
-		require.NoError(t, os.WriteFile(transcript, append(bytes.Repeat([]byte("z"), 10), bytes.Repeat([]byte("a"), 400)...), 0o600))
-	}}
+	}, during: rewriteDuring(t, transcript, finalDrainAttempts, &reads)}
 
-	_, err = finalizeIncrementalSession(root, current, rawPath, drain, &agentSessionResult{})
-	require.ErrorContains(t, err, "changed while it was read")
+	_, err := finalizeIncrementalSession(root, current, rawPath, drain, &agentSessionResult{})
+	require.ErrorIs(t, err, session.ErrCaptureDeferred)
+	require.Equal(t, finalDrainAttempts, reads)
 	data, err := os.ReadFile(rawPath)
 	require.NoError(t, err)
-	require.NotContains(t, string(data), "PAUSED", "nothing read during the rewrite is committed")
+	require.NotContains(t, string(data), "PAUSED", "nothing read during a rewrite is committed")
 	after, err := session.LoadRecordingStateForAgent(root, "OxDrainRw")
 	require.NoError(t, err)
 	require.Equal(t, current.SourceOffset, after.SourceOffset, "the cursor stays")
+	require.Nil(t, after.StoppedAt, "a stop persists no StoppedAt: recovery never skips the tail it left")
 }

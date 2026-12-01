@@ -26,6 +26,10 @@ const (
 	// HookStatusUnsettled: the transcript changed after the caller saw it
 	// settle (HookCaptureOptions.Settled), so nothing was committed.
 	HookStatusUnsettled = "source-unsettled"
+	// HookStatusDeferred: the transcript changed while it was read, or could
+	// not be read to check (ErrCaptureDeferred), so nothing was committed and
+	// the cursor stays for the next capture.
+	HookStatusDeferred = "capture-deferred"
 	// HookStatusSourceRefused: the transcript is outside its adapter's allowed
 	// roots (HookCaptureOptions.SourceHome), so nothing was read.
 	HookStatusSourceRefused = "source-not-allowed"
@@ -129,6 +133,19 @@ type HookCapture struct {
 	FromOffset, ToOffset int64
 	// Entries is how many entries reached raw.jsonl.
 	Entries int
+}
+
+// Drained reports whether the capture left nothing of the transcript unread
+// that it could have read: it read to the end, or there was no transcript to
+// read. A capture that stopped short (deferred, a read, append, checkpoint or
+// header failure, an unsettled source) did not, and a stop must leave its
+// tail for recovery to drain (RecordingState.FinalDrainPending).
+func (c HookCapture) Drained() bool {
+	switch c.Status {
+	case HookStatusDeferred, HookStatusUnsettled, "read-error", "append-failed", "checkpoint-failed", "header-write-failed":
+		return false
+	}
+	return true
 }
 
 // Failed reports a capture that could not read the transcript or append what
@@ -492,6 +509,11 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 	closeErr := writer.Close()
 	if appendErr == nil {
 		appendErr = closeErr
+	}
+	if errors.Is(appendErr, ErrCaptureDeferred) {
+		slog.Info("hook: capture deferred, the transcript changed while it was read", "agentID", agentID, "path", rawPath, "error", appendErr)
+		markStatus(HookStatusDeferred)
+		return result, nil // non-fatal: the next capture reads the same range
 	}
 	if appendErr != nil {
 		slog.Info("hook: append entries failed", "agentID", agentID, "path", rawPath, "error", appendErr)
