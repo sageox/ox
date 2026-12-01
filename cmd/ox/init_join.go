@@ -21,15 +21,16 @@ import (
 //
 // All three must hold: git tracks .sageox/config.json (it arrived by a push and
 // a pull, not from a local init that never finished), the file is still on
-// disk, and it names a repo_id (a config with no ID has nothing to join).
-// Anything else keeps the first-run path, which still registers the repo.
+// disk, and it names both a repo_id and a team_id (without them nothing was
+// registered, so there is nothing to join). Anything else keeps the first-run
+// path, which still registers the repo.
 func joinableInitializedRepo(gitRoot string) bool {
 	tracked, err := gitTracksPath(gitRoot, ".sageox/config.json")
 	if err != nil || !tracked || !config.IsInitialized(gitRoot) {
 		return false
 	}
 	projectCfg, err := config.LoadProjectConfig(gitRoot)
-	return err == nil && projectCfg != nil && projectCfg.RepoID != ""
+	return err == nil && projectCfg != nil && projectCfg.RepoID != "" && projectCfg.TeamID != ""
 }
 
 // runInitJoin sets up THIS machine for a repository that is already
@@ -146,13 +147,16 @@ func restoreCommittedSkills(gitRoot string, quiet bool) {
 		cli.PrintWarning(fmt.Sprintf("Could not restore AI coworker assets: %v. Run `ox doctor --fix` to see why.", err))
 		return
 	}
+	// A conflict is a warning, so it prints even under --quiet.
+	if len(plan.Conflicts) > 0 {
+		cli.PrintWarning(fmt.Sprintf("Restored AI coworker assets with %d preserved conflict(s); run `ox doctor` for the files", len(plan.Conflicts)))
+		return
+	}
 	if quiet {
 		return
 	}
 	written := plan.WrittenPaths()
 	switch {
-	case len(plan.Conflicts) > 0:
-		cli.PrintWarning(fmt.Sprintf("Restored AI coworker assets with %d preserved conflict(s); run `ox doctor` for the files", len(plan.Conflicts)))
 	case len(written) > 0:
 		cli.PrintSuccess(fmt.Sprintf("Installed %d AI coworker asset file(s)", len(written)))
 	default:

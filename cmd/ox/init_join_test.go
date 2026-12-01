@@ -51,6 +51,11 @@ func TestJoinableInitializedRepo(t *testing.T) {
 			want:  false,
 		},
 		{
+			name:  "config committed without a team id: registration never finished",
+			setup: func(t *testing.T, repo string) { commitSageoxConfig(t, repo, `{"repo_id":"repo_abc"}`+"\n", true) },
+			want:  false,
+		},
+		{
 			name:  "config committed without a repo id: nothing to join",
 			setup: func(t *testing.T, repo string) { commitSageoxConfig(t, repo, "{}\n", true) },
 			want:  false,
