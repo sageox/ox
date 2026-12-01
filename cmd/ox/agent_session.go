@@ -687,7 +687,7 @@ func runAgentSessionStop(inst *agentinstance.Instance) error {
 		timing["process_ms"] = time.Since(processStart).Milliseconds()
 		if err != nil {
 			if errors.Is(err, claudesource.ErrUntrustedSource) {
-				if markErr := session.SetSourceRejectedAt(state.SessionPath, state.SessionID, true); markErr != nil {
+				if markErr := session.QuarantineSourceAt(state.SessionPath, state.SessionID, err.Error()); markErr != nil {
 					return fmt.Errorf("quarantine untrusted source: %w", errors.Join(err, markErr))
 				}
 				return fmt.Errorf("claude source has untrusted repository ownership; recording preserved for manual review: %w", err)

@@ -4085,7 +4085,7 @@ func validateClaudeRecoverySource(state *session.RecordingState, repoRoot, sessi
 		state.SessionPath = sessionDir
 		// under the state lock and keyed to this recording: a whole-file save of
 		// the copy read earlier would revert a cursor a live capture committed
-		if markErr := session.SetSourceRejectedAt(sessionDir, state.SessionID, true); markErr != nil {
+		if markErr := session.QuarantineSourceAt(sessionDir, state.SessionID, err.Error()); markErr != nil {
 			return fmt.Errorf("quarantine untrusted native source: %w", errors.Join(err, markErr))
 		}
 	}

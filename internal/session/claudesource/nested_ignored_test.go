@@ -42,10 +42,12 @@ func TestValidateTreatsAnIgnoredNestedCheckoutAsPartOfTheRepo(t *testing.T) {
 		}
 	}
 	for name, tt := range map[string]struct {
-		gitignore string
-		oxProject bool   // the nested checkout is an initialized Ox project of its own
-		cwd       string // relative to the repo root
-		owned     bool
+		gitignore     string
+		globalExclude string // the user's core.excludesFile, outside the repo
+		infoExclude   string // .git/info/exclude, local to this clone
+		oxProject     bool   // the nested checkout is an initialized Ox project of its own
+		cwd           string // relative to the repo root
+		owned         bool
 	}{
 		"ignored by the repo": {
 			gitignore: ".runtime/\n", cwd: ".runtime/site/.sites-checkout", owned: true,
@@ -58,6 +60,15 @@ func TestValidateTreatsAnIgnoredNestedCheckoutAsPartOfTheRepo(t *testing.T) {
 		},
 		"another folder is the one ignored": {
 			gitignore: "build/\n", cwd: ".runtime/site/.sites-checkout", owned: false,
+		},
+		"ignored only by the user's global excludes": {
+			globalExclude: ".runtime/\n", cwd: ".runtime/site/.sites-checkout", owned: false,
+		},
+		"ignored only by .git/info/exclude": {
+			infoExclude: ".runtime/\n", cwd: ".runtime/site/.sites-checkout", owned: false,
+		},
+		"ignored by .gitignore and also by the user's global excludes": {
+			gitignore: ".runtime/\n", globalExclude: ".runtime/\n", cwd: ".runtime/site/.sites-checkout", owned: true,
 		},
 		"ignored, but an Ox project of its own": {
 			gitignore: ".runtime/\n", oxProject: true, cwd: ".runtime/site/.sites-checkout", owned: false,
@@ -73,6 +84,15 @@ func TestValidateTreatsAnIgnoredNestedCheckoutAsPartOfTheRepo(t *testing.T) {
 			write(t, filepath.Join(root, ".sageox", "config.json"), "{}")
 			if tt.gitignore != "" {
 				write(t, filepath.Join(root, ".gitignore"), tt.gitignore)
+			}
+			if tt.infoExclude != "" {
+				write(t, filepath.Join(root, ".git", "info", "exclude"), tt.infoExclude)
+			}
+			if tt.globalExclude != "" {
+				excludes := filepath.Join(outer, "global-excludes")
+				write(t, excludes, tt.globalExclude)
+				write(t, filepath.Join(outer, "gitconfig"), "[core]\n\texcludesFile = "+excludes+"\n")
+				t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(outer, "gitconfig"))
 			}
 			nested := filepath.Join(root, ".runtime", "site", ".sites-checkout")
 			gitInit(t, nested)

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,5 +56,19 @@ func TestStore_ListSessions_SaysWhyASessionStaysLocal(t *testing.T) {
 	assert.NotContains(t, byName[rejected].LocalReason, "untrusted ownership:", "the internal error prefix is not part of the reason")
 	assert.Contains(t, byName[rejectedOld].LocalReason, "ownership review")
 	assert.Contains(t, byName[heldManual].LocalReason, "session_publishing")
+	assert.Contains(t, byName[heldManual].LocalReason, "ox session upload "+heldManual, "the hint is a command that runs: it names the session")
 	assert.Empty(t, byName[healthy].LocalReason, "negative control: a session that is not held back has no reason")
+}
+
+// Failure prevented: a Ledger writer plants a marker whose reason carries
+// terminal escapes, and every coworker's `ox session list` renders them.
+func TestQuarantineReasonText_IsOneCleanBoundedLine(t *testing.T) {
+	got := QuarantineReasonText("claude source has untrusted ownership: cwd outside repo: \"/x\x1b]0;pwned\x07\"\n\u202eforged")
+	assert.NotContains(t, got, "\x1b")
+	assert.NotContains(t, got, "\a")
+	assert.NotContains(t, got, "\n")
+	assert.NotContains(t, got, "\u202e")
+	assert.Contains(t, got, "cwd outside repo")
+	assert.LessOrEqual(t, len([]rune(QuarantineReasonText(strings.Repeat("x", 1000)))), 303)
+	assert.Contains(t, QuarantineReasonText(""), "ownership review", "no stored reason still says why")
 }

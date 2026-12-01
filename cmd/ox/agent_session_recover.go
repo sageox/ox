@@ -409,7 +409,7 @@ func recoverViaNormalStopWithRelease(inst *agentinstance.Instance, projectRoot s
 	}
 	if err != nil {
 		if errors.Is(err, claudesource.ErrUntrustedSource) {
-			if markErr := session.SetSourceRejectedAt(state.SessionPath, state.SessionID, true); markErr != nil {
+			if markErr := session.QuarantineSourceAt(state.SessionPath, state.SessionID, err.Error()); markErr != nil {
 				return fmt.Errorf("quarantine untrusted recovery source: %w", errors.Join(err, markErr))
 			}
 		}

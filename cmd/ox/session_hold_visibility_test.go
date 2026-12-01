@@ -225,3 +225,31 @@ func TestSessionList_MergeKeepsTheReasonOfAHeldCopy(t *testing.T) {
 		assert.Equal(t, "held because session_publishing is manual", merged[0].LocalReason)
 	}
 }
+
+// Failure prevented: the merge keeps one reason and drops the other. A hold
+// says why the session is held, so it wins over another row's reason; and a
+// draft placeholder replaced by a real row must not take its reason with it.
+func TestSessionList_MergeReasonPrecedence(t *testing.T) {
+	const name = "2026-10-05T10-00-devon-OxRsn2"
+	const hold, quarantine = "held because session_publishing is manual", "cwd outside repo"
+	now := time.Now()
+	t.Run("a hold beats the other row's reason", func(t *testing.T) {
+		ledger := session.SessionInfo{SessionName: name, CreatedAt: now, LocalReason: quarantine}
+		cache := session.SessionInfo{SessionName: name, CreatedAt: now, Held: true, LocalReason: hold}
+		for _, merged := range [][]session.SessionInfo{
+			mergeSessionSources([]session.SessionInfo{ledger}, []session.SessionInfo{cache}),
+			mergeSessionSources([]session.SessionInfo{ledger, cache}, nil),
+		} {
+			require.Len(t, merged, 1)
+			assert.Equal(t, hold, merged[0].LocalReason)
+		}
+	})
+	t.Run("a draft replaced by a real row keeps the reason", func(t *testing.T) {
+		draft := session.SessionInfo{SessionName: name, CreatedAt: now, Draft: true, LocalReason: quarantine}
+		real := session.SessionInfo{SessionName: name, CreatedAt: now}
+		merged := mergeSessionSources([]session.SessionInfo{draft}, []session.SessionInfo{real})
+		require.Len(t, merged, 1)
+		assert.False(t, merged[0].Draft, "the real row replaced the draft")
+		assert.Equal(t, quarantine, merged[0].LocalReason)
+	})
+}

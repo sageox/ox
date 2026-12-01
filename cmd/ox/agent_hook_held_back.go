@@ -4,7 +4,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sort"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/claudesource"
@@ -21,48 +24,86 @@ import (
 // of its own to the person. The notice is marked as given before it is written,
 // so a state that cannot be saved stays silent rather than repeating on every
 // prompt. Fail-open: any error leaves the prompt untouched.
+//
+// Only a recording ox on this machine started is announced. A marker in the
+// Ledger's cache folder is writable by anyone with push access, and this text
+// goes to the model as a system reminder; a planted marker must never reach it.
+// For the same reason the notice is built from a fixed template: the stored
+// reason supplies only the folder, quoted and bounded, never free text.
 func emitHeldBackNotice(w io.Writer, projectRoot, agentID string) {
 	if projectRoot == "" || agentID == "" {
 		return
 	}
-	held, err := session.LoadQuarantinedRecordingsForAgent(projectRoot, agentID)
+	markers, err := session.LoadRecordingMarkers(projectRoot)
 	if err != nil {
-		slog.Debug("hook: held-back notice skipped, quarantine unreadable", "agent_id", agentID, "error", err)
+		slog.Debug("hook: held-back notice skipped, recordings unreadable", "agent_id", agentID, "error", err)
 		return
 	}
-	for _, state := range held {
-		if state.SourceRejectedNoticed || state.SourceRejectedReason == "" {
-			continue
+	var held []*session.RecordingState
+	for _, m := range markers {
+		if m.Started && m.State.SourceRejected && m.State.AgentID == agentID && !m.State.SourceRejectedNoticed {
+			held = append(held, m.State)
 		}
-		if err := session.MarkSourceRejectedNoticed(state.SessionPath, state.SessionID); err != nil {
-			slog.Warn("hook: held-back notice not given, could not mark it as given", "agent_id", agentID, "error", err)
-			return
-		}
-		fmt.Fprintf(w, "<system-reminder>%s</system-reminder>\n", heldBackNotice(agentID, state.SourceRejectedReason))
+	}
+	if len(held) == 0 {
 		return
 	}
+	// newest first, the order `ox agent <id> session recover` picks from
+	sort.SliceStable(held, func(i, j int) bool { return held[i].StartedAt.After(held[j].StartedAt) })
+	state := held[0]
+	if err := session.MarkSourceRejectedNoticed(state.SessionPath, state.SessionID); err != nil {
+		slog.Warn("hook: held-back notice not given, could not mark it as given", "agent_id", agentID, "error", err)
+		return
+	}
+	fmt.Fprintf(w, "<system-reminder>%s</system-reminder>\n", heldBackNotice(agentID, session.GetSessionName(state.SessionPath), state.SourceRejectedReason))
+}
+
+// heldBackNotice words the notice for one held-back recording. A reason that
+// names a folder (ForeignCwdReason) gets the way out for that folder; any other
+// ownership failure, or none stored, points at `ox doctor`.
+func heldBackNotice(agentID, sessionName, reason string) string {
+	var sb strings.Builder
+	sb.WriteString("[ox] This session is held back: it stays on this machine and is not uploaded to the team Ledger. Tell the user now. ")
+	cwd, ok := foreignCwdOf(reason)
+	if !ok {
+		sb.WriteString("Why: ox could not show that its transcript belongs only to this repo. Run 'ox doctor' to see why and how to release or discard it.")
+		return sb.String()
+	}
+	fmt.Fprintf(&sb, "Why: its transcript shows work in %s, which is not part of this repo. ", cwd)
+	fmt.Fprintf(&sb, "If that folder is a git clone inside this repo, add it to the repo's .gitignore (a clone that is an Ox project of its own stays separate), then run: ox agent %s session recover --release-quarantine %s. ", agentID, sessionName)
+	fmt.Fprintf(&sb, "If it is another project, the session stays on this machine: keep it, or discard it with: ox agent %s session abort %s.", agentID, sessionName)
+	return sb.String()
 }
 
 // tagSafe keeps a folder name from closing the system-reminder the notice rides
-// in; quotes stay readable.
-var tagSafe = strings.NewReplacer("<", "&lt;", ">", "&gt;")
+// in. The ampersand goes first, so a name that already spells an entity stays
+// distinguishable from the character it would stand for.
+var tagSafe = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
-// heldBackNotice words the notice for one quarantine reason. A reason that
-// names a folder (ForeignCwdReason) gets the fix for that folder; any other
-// ownership failure points at `ox doctor`.
-func heldBackNotice(agentID, reason string) string {
-	reason = strings.TrimPrefix(reason, claudesource.ErrUntrustedSource.Error()+": ")
-	var sb strings.Builder
-	sb.WriteString("[ox] This session is held back: it stays on this machine and is not uploaded to the team Ledger. ")
-	// the reason carries a folder name from the transcript; it must not close the
-	// system-reminder it is written into
-	fmt.Fprintf(&sb, "Why: %s. Tell the user now. ", tagSafe.Replace(reason))
-	if strings.HasPrefix(reason, claudesource.ForeignCwdReason) {
-		sb.WriteString("A git checkout or project outside this repo counts as another project. " +
-			"To keep this session, add that folder to the repo's .gitignore if it is a clone inside the repo, otherwise move the work out of it. Then run: ")
-		fmt.Fprintf(&sb, "ox agent %s session recover --release-quarantine", agentID)
-		return sb.String()
+// foreignCwdOf returns the folder a ForeignCwdReason quarantine names, quoted
+// and made safe to print. ok is false for any other reason, including text that
+// does not parse as the reason ox writes.
+func foreignCwdOf(reason string) (string, bool) {
+	rest, found := strings.CutPrefix(strings.TrimPrefix(reason, claudesource.ErrUntrustedSource.Error()+": "), claudesource.ForeignCwdReason+": ")
+	if !found {
+		return "", false
 	}
-	sb.WriteString("Run 'ox doctor' for the fix.")
-	return sb.String()
+	quoted, err := strconv.QuotedPrefix(rest)
+	if err != nil {
+		return "", false
+	}
+	cwd, err := strconv.Unquote(quoted)
+	if err != nil || cwd == "" {
+		return "", false
+	}
+	cwd = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, cwd)
+	if runes := []rune(cwd); len(runes) > 200 {
+		cwd = string(runes[:200]) + "..."
+	}
+	return tagSafe.Replace(strconv.Quote(cwd)), true
 }

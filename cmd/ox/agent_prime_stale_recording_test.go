@@ -52,8 +52,10 @@ func TestPrimeStartsARecordingWhenTheEarlierOwnerHasExited(t *testing.T) {
 	old, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
 	require.NoError(t, err)
 	require.NotNil(t, old)
+	gone := time.Now().Add(-time.Hour)
 	require.NoError(t, session.UpdateRecordingStateAt(old.SessionPath, old.SessionID, func(s *session.RecordingState) {
 		s.ParentPID = 999999999 // the agent process is gone
+		s.StartedAt, s.LastHookAt = gone, &gone
 	}))
 
 	// negative control: the same conversation primed again is the same recording
@@ -82,6 +84,8 @@ func TestPrimeSaysWhyItIsNotRecordingWhenTheStartFails(t *testing.T) {
 	projectRoot := primeLedgerFixture(t)
 	const agentID = "OxPrimeFail"
 
+	minute := func() string { return time.Now().Format("2006-01-02T15-04") }
+	before := minute() // folder names have minute precision
 	first := startSessionRecording(projectRoot, agentID, "claude-code", inheritedParent{}, "", "")
 	require.NotNil(t, first)
 	require.True(t, first.Recording)
@@ -90,11 +94,13 @@ func TestPrimeSaysWhyItIsNotRecordingWhenTheStartFails(t *testing.T) {
 	require.NoError(t, session.MarkSourceRejected(projectRoot, agentID))
 
 	// the quarantined recording holds this minute's folder, so the start fails
+	// (unless the clock crossed a minute between the two starts: then it cannot)
 	status := startSessionRecording(projectRoot, agentID, "claude-code", inheritedParent{}, "", "")
-	if status != nil && status.Recording {
+	if after := minute(); before != after {
 		t.Skip("the minute rolled over between the two starts, so no folder was shared")
 	}
 	require.NotNil(t, status, "a failed start must still tell prime why")
+	require.False(t, status.Recording, "both starts were in one minute, so the held folder must refuse the second")
 	assert.False(t, status.Recording)
 	assert.Contains(t, status.UserNotification, "Not recording")
 	assert.Contains(t, status.UserNotification, "ox doctor", "the notice names the fix")

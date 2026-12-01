@@ -581,11 +581,17 @@ func hasOxConfig(dir string) (bool, error) {
 	return false, nil
 }
 
-// ignoredByCheckout reports whether root's own ignore rules cover dir. Git
-// answers it, so a pattern, a negation and a parent folder's pattern all count
-// the way they do for `git status`. Anything git cannot answer (not installed,
-// timed out, root unreadable) reads as "not ignored", which keeps dir foreign:
-// the failure that withholds a session, never one that publishes it.
+// ignoredByCheckout reports whether a .gitignore file inside root's own tree
+// covers dir. Git answers it, so a pattern, a negation and a parent folder's
+// pattern all count the way they do for `git status`; its verbose output names
+// the file whose rule won, and only a .gitignore in the tree counts. A rule from
+// .git/info/exclude or a user's global excludes file is this machine's own
+// choice, not the repository's: if it counted, a personal exclusion could send an
+// unrelated project's turns into the repository's shared Ledger.
+//
+// Anything git cannot answer (not installed, timed out, root unreadable) reads
+// as "not ignored", which keeps dir foreign: the failure that withholds a
+// session, never one that publishes it.
 func ignoredByCheckout(root, dir string) bool {
 	rel, err := filepath.Rel(root, dir)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
@@ -593,7 +599,8 @@ func ignoredByCheckout(root, dir string) bool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), ignoreProbeTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", root, "check-ignore", "-q", "--", filepath.ToSlash(rel))
+	cmd := exec.CommandContext(ctx, "git", "-C", root, "check-ignore", "-v", "-z", "--stdin")
+	cmd.Stdin = strings.NewReader(filepath.ToSlash(rel) + "\x00")
 	// a hook inherits the repo git is running for; the question is about root
 	for _, kv := range os.Environ() {
 		switch name, _, _ := strings.Cut(kv, "="); name {
@@ -602,7 +609,14 @@ func ignoredByCheckout(root, dir string) bool {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
-	return cmd.Run() == nil
+	out, err := cmd.Output()
+	if err != nil {
+		return false // exit 1 is "not ignored"; anything else is "could not tell"
+	}
+	// -z: <source> NUL <line> NUL <pattern> NUL <path> NUL
+	source, _, _ := strings.Cut(string(out), "\x00")
+	return !filepath.IsAbs(source) && filepath.Base(source) == ".gitignore" &&
+		source != ".." && !strings.HasPrefix(source, ".."+string(os.PathSeparator))
 }
 
 type gitlinkOwner int

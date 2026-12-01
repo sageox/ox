@@ -586,7 +586,8 @@ func printSessionRow(t session.SessionInfo, uploaded bool, localUser string) {
 
 	// a session left on this machine says why, under its row
 	if t.LocalReason != "" {
-		fmt.Println("    " + sessionHydrationStyle.Render("stays local: "+t.LocalReason))
+		// the reason can come from a marker a Ledger writer also controls
+		fmt.Println("    " + sessionHydrationStyle.Render("stays local: "+oneLine(t.LocalReason)))
 	}
 
 	// emit a second line with the session's title (or summary snippet) so agents
@@ -760,6 +761,16 @@ func sessionMergeKey(s session.SessionInfo) string {
 	return s.Filename
 }
 
+// mergedLocalReason is the reason the merged row of a and b carries. A hold
+// names why the session is held, so the held copy's reason wins; otherwise the
+// first one there is.
+func mergedLocalReason(a, b session.SessionInfo) string {
+	if b.Held && b.LocalReason != "" {
+		return b.LocalReason
+	}
+	return firstNonEmpty(a.LocalReason, b.LocalReason)
+}
+
 // mergeSessionSources deduplicates sessions by merge key.
 // Primary sessions take precedence over additional sessions, except that a
 // hold on any copy holds the session by name: the kept row carries it, or a
@@ -779,7 +790,7 @@ func mergeSessionSources(primary, additional []session.SessionInfo) []session.Se
 		k := sessionMergeKey(s)
 		if at, dup := index[k]; dup {
 			result[at].Held = result[at].Held || s.Held
-			result[at].LocalReason = firstNonEmpty(result[at].LocalReason, s.LocalReason)
+			result[at].LocalReason = mergedLocalReason(result[at], s)
 			continue
 		}
 		index[k] = len(result)
@@ -794,7 +805,7 @@ func mergeSessionSources(primary, additional []session.SessionInfo) []session.Se
 			continue
 		}
 		held := result[at].Held || s.Held
-		reason := firstNonEmpty(result[at].LocalReason, s.LocalReason)
+		reason := mergedLocalReason(result[at], s)
 		if result[at].Draft && !s.Draft {
 			result[at] = s
 		}
@@ -845,7 +856,7 @@ func sessionListEntries(sessions []session.SessionInfo, uploaded map[string]bool
 			HydrationStatus: string(t.HydrationStatus),
 			StopReason:      t.StopReason,
 			HasRawData:      t.HasRawData,
-			LocalReason:     t.LocalReason,
+			LocalReason:     oneLine(t.LocalReason),
 		})
 	}
 	return entries

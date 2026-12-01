@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/lfs"
@@ -517,7 +518,7 @@ func (s *Store) listSessionSessions(since time.Time) ([]SessionInfo, error) {
 				parentStartTime = recState.ParentStartTime
 				origin = recState.Origin
 				if recState.SourceRejected {
-					quarantine = quarantineReason(recState.SourceRejectedReason)
+					quarantine = QuarantineReasonText(recState.SourceRejectedReason)
 				}
 				// ADR-020: ClassifySession branches on SessionInfo.SuspendedAt to
 				// return StatusSuspended; without this propagation, suspended
@@ -633,12 +634,23 @@ func (s *Store) listSessionSessions(since time.Time) ([]SessionInfo, error) {
 	return sessions, nil
 }
 
-// quarantineReason is a quarantined recording's reason as a coworker reads it:
-// without the internal error prefix, and with a fallback for a quarantine
-// written before the reason was kept.
-func quarantineReason(stored string) string {
+// QuarantineReasonText is a quarantined recording's stored reason as a coworker
+// reads it: without the internal error prefix, on one line with control and
+// format characters removed, capped, and with a fallback for a quarantine
+// written before the reason was kept. The stored text comes from a marker file
+// a Ledger writer could also have written, so it never reaches a terminal raw.
+func QuarantineReasonText(stored string) string {
 	reason := strings.TrimPrefix(stored, "claude source has untrusted ownership: ")
-	if reason == "" {
+	reason = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, reason)
+	if runes := []rune(reason); len(runes) > 300 {
+		reason = string(runes[:300]) + "..."
+	}
+	if reason = strings.TrimSpace(reason); reason == "" {
 		return "held back for ownership review (see 'ox doctor')"
 	}
 	return reason
@@ -659,7 +671,7 @@ func localReasonFor(sessionPath, quarantine string, held bool) string {
 	}
 	switch hold.Reason {
 	case HoldManualPublishing:
-		return "held because session_publishing is manual; publish with 'ox session upload'"
+		return "held because session_publishing is manual; publish with 'ox session upload " + filepath.Base(sessionPath) + "'"
 	case HoldDeletedOnServer:
 		return "held because it was deleted on SageOx while it streamed"
 	default:

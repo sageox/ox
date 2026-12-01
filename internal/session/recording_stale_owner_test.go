@@ -3,6 +3,7 @@ package session
 import (
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,16 +18,20 @@ func TestStartRecording_ChecksTheOwnerIsAliveBeforeRefusing(t *testing.T) {
 	const agentID = "OxStale1"
 	for _, tt := range []struct {
 		name        string
-		ownerPID    int    // the first recording's owner
-		firstNative string // native conversation of the first recording
-		nextNative  string // native conversation asking to record now
+		ownerPID    int           // the first recording's owner
+		firstNative string        // native conversation of the first recording
+		nextNative  string        // native conversation asking to record now
+		quietFor    time.Duration // how long ago the first recording started and last saw a hook
 		refused     bool
 	}{
-		{name: "owner exited, a different conversation asks", ownerPID: deadPID, firstNative: "claude-1", nextNative: "codex-1", refused: false},
-		{name: "owner still running", ownerPID: os.Getpid(), firstNative: "claude-1", nextNative: "codex-1", refused: true},
-		{name: "owner exited, the same conversation returns", ownerPID: deadPID, firstNative: "claude-1", nextNative: "claude-1", refused: true},
-		{name: "owner exited, the asker has no native id to compare", ownerPID: deadPID, firstNative: "claude-1", nextNative: "", refused: true},
-		{name: "owner unknown (no PID recorded)", ownerPID: 0, firstNative: "claude-1", nextNative: "codex-1", refused: true},
+		{name: "owner exited, a different conversation asks", ownerPID: deadPID, firstNative: "claude-1", nextNative: "codex-1", quietFor: time.Hour, refused: false},
+		{name: "owner still running", ownerPID: os.Getpid(), firstNative: "claude-1", nextNative: "codex-1", quietFor: time.Hour, refused: true},
+		{name: "owner exited, the same conversation returns", ownerPID: deadPID, firstNative: "claude-1", nextNative: "claude-1", quietFor: time.Hour, refused: true},
+		{name: "owner exited, the asker has no native id to compare", ownerPID: deadPID, firstNative: "claude-1", nextNative: "", quietFor: time.Hour, refused: true},
+		{name: "owner unknown (no PID recorded)", ownerPID: 0, firstNative: "claude-1", nextNative: "codex-1", quietFor: time.Hour, refused: true},
+		// the recorded PID can be a hook shell that is already gone while the
+		// agent it ran under keeps working: only a quiet recording is abandoned
+		{name: "owner looks exited but a hook ran a minute ago", ownerPID: deadPID, firstNative: "claude-1", nextNative: "codex-1", quietFor: time.Minute, refused: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			project := setupRecordingTest(t, t.TempDir())
@@ -35,6 +40,10 @@ func TestStartRecording_ChecksTheOwnerIsAliveBeforeRefusing(t *testing.T) {
 				AgentSessionID: tt.firstNative, ParentPID: tt.ownerPID,
 			})
 			require.NoError(t, err)
+			seen := time.Now().Add(-tt.quietFor)
+			require.NoError(t, UpdateRecordingStateAt(first.SessionPath, first.SessionID, func(s *RecordingState) {
+				s.StartedAt, s.LastHookAt = seen, &seen
+			}))
 
 			next, err := StartRecording(project, StartRecordingOptions{
 				AgentID: agentID, AdapterName: "codex", Username: "testuser",
@@ -53,8 +62,12 @@ func TestStartRecording_ChecksTheOwnerIsAliveBeforeRefusing(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, first.SessionID, kept.SessionID)
 			assert.Equal(t, "claude-1", kept.AgentSessionID)
+			assert.True(t, kept.Superseded, "and it is marked, so it can never take the agent's slot back")
 
-			// and the agent's active recording is the new one
+			// the agent's active recording is the new one, even when the
+			// started-here registry knows the old recording and not the new
+			// one (its registry write can fail)
+			require.NoError(t, forgetStartedRecording(next.SessionPath, next.SessionID))
 			active, err := LoadRecordingStateForAgent(project, agentID)
 			require.NoError(t, err)
 			require.NotNil(t, active)

@@ -185,6 +185,11 @@ type RecordingState struct {
 	// is set once the agent has been told, so the warning is given once.
 	SourceRejectedReason  string `json:"source_rejected_reason,omitempty"`
 	SourceRejectedNoticed bool   `json:"source_rejected_noticed,omitempty"`
+	// Superseded marks a recording whose owner exited and whose agent ID a
+	// later conversation took over. It stays on disk for finalization but is no
+	// longer the agent's active recording, whatever the started-here registry
+	// says about it.
+	Superseded bool `json:"superseded,omitempty"`
 	// Committed with SourceOffset, so crash replay restores the same privacy state.
 	CommandRedactionVersion  int               `json:"command_redaction_version,omitempty"`
 	PendingCommandRedactions map[string]string `json:"pending_command_redactions,omitempty"`
@@ -377,7 +382,17 @@ func (r *RecordingState) IsAgentAlive() bool {
 // recorded) or either conversation is unknown, nothing can be told, so the
 // recording stands; so it does for the same conversation coming back (a resume).
 func (r *RecordingState) SupersededBy(nativeSessionID string) bool {
-	if r == nil || r.ParentPID <= 0 || r.IsAgentAlive() {
+	if r == nil || r.Superseded || r.ParentPID <= 0 || r.IsAgentAlive() {
+		return false
+	}
+	// A recording's PID can be a hook shell that was gone in seconds while its
+	// agent runs on (hooks refresh it with each capture). Only one that has also
+	// been quiet for the ghost grace period can be taken for abandoned.
+	lastSeen := r.StartedAt
+	if r.LastHookAt != nil && r.LastHookAt.After(lastSeen) {
+		lastSeen = *r.LastHookAt
+	}
+	if time.Since(lastSeen) < GhostGracePeriod {
 		return false
 	}
 	if nativeSessionID == "" || r.AgentSessionID == "" || nativeSessionID == r.AgentSessionID {
@@ -389,6 +404,32 @@ func (r *RecordingState) SupersededBy(nativeSessionID string) bool {
 		}
 	}
 	return true
+}
+
+// retireSupersededRecording takes the exited owner's recording out of the
+// agent's active slot. Its transcript is captured first, from the same cursor
+// a hook would use: the last answer an agent wrote before it exited may not
+// have reached a hook yet, and once the new recording is active nothing else
+// captures the old one. The capture is best effort; what it misses stays in the
+// native transcript. The marker stays for the daemon or `ox doctor`.
+func retireSupersededRecording(projectRoot string, old *RecordingState) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	// no MarkStatus: a hook refreshes a dead parent_pid with its own agent's,
+	// which would make the exited owner look alive again
+	if err := fileutil.WithFileLock(ctx, filepath.Join(old.SessionPath, "raw.jsonl"), func() error {
+		_, err := CaptureHookEntries(ctx, projectRoot, old.AgentID, old.SessionPath, old.SessionID, HookCaptureOptions{Transcript: &HookTranscript{}})
+		return err
+	}); err != nil {
+		slog.Warn("could not capture the exited owner's last records before replacing its recording",
+			"agent_id", old.AgentID, "session_id", old.SessionID, "error", err)
+	}
+	if err := UpdateRecordingStateAt(old.SessionPath, old.SessionID, func(s *RecordingState) {
+		s.Superseded = true
+	}); err != nil {
+		return fmt.Errorf("retire the exited owner's recording: %w", err)
+	}
+	return nil
 }
 
 // IsSuspended reports whether the recording is paused (ADR-020). Capture
@@ -717,7 +758,7 @@ func LoadRecordingStateForAgent(projectRoot, agentID string) (*RecordingState, e
 	var dirs []string
 	var candidates []*RecordingState
 	if err := walkRecordingMarkers(projectRoot, false, func(dir string, s *RecordingState) bool {
-		if s.AgentID == agentID && !s.SourceRejected {
+		if s.AgentID == agentID && !s.SourceRejected && !s.Superseded {
 			dirs = append(dirs, dir)
 			candidates = append(candidates, s)
 		}
@@ -1717,6 +1758,12 @@ func StartRecording(projectRoot string, opts StartRecordingOptions) (*RecordingS
 	}
 	if IsHeld(sessionPath) {
 		return nil, fmt.Errorf("%w: agent_id=%s path=%s", ErrHeldSessionPath, opts.AgentID, sessionPath)
+	}
+
+	if supersedesStale {
+		if err := retireSupersededRecording(projectRoot, existing); err != nil {
+			return nil, err
+		}
 	}
 
 	// create the session directory
