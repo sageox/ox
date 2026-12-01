@@ -260,3 +260,17 @@ func TestMemoryExcerptTrimsOnlyTheLeadingScaffold(t *testing.T) {
 	assert.Contains(t, info.MemoryContent, "## Decisions", "headings stay")
 	assert.NotContains(t, info.MemoryContent, "scaffold", "the leading scaffold is gone")
 }
+
+// MEMORY.md is shared team content. The blank check reads a bounded window, and
+// a file it cannot finish reading is shown, not declared blank.
+func TestLongBlankTailIsBoundedAndNotDeclaredBlank(t *testing.T) {
+	huge := "# Team Memory\n" + strings.Repeat("<!-- scaffold -->\n", 300) +
+		strings.Repeat("\n", 2*memoryScanBudget)
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "MEMORY.md"), []byte(huge), 0o644))
+
+	info := &teamContextInfo{}
+	loadTeamMemory(info, dir)
+
+	assert.NotEmpty(t, info.MemoryContent, "blank is not proven past the budget, so the prefix is shown")
+}

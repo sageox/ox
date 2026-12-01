@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"regexp"
 	"strings"
@@ -70,15 +71,40 @@ func readTeamMemoryMD(path string) string {
 	if content == "" || !isBlankMemoryTemplate(content) {
 		return content
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
+	data, truncated := readMemoryScanWindow(path)
+	if data == nil {
 		return content
 	}
-	full := string(data)
-	if isBlankMemoryTemplate(full) {
+	if isBlankMemoryTemplate(string(data)) {
+		if truncated {
+			// blank so far, but the rest was not read: blank is not proven
+			return content
+		}
 		return ""
 	}
-	return memoryExcerpt(full, constants.MaxInlineContextLines)
+	return memoryExcerpt(string(data), constants.MaxInlineContextLines)
+}
+
+// memoryScanBudget bounds how much of a MEMORY.md the blank check reads. The
+// file is shared team content, so its size is not ours to trust.
+const memoryScanBudget = 256 << 10
+
+// readMemoryScanWindow reads at most memoryScanBudget bytes of path. It returns
+// nil when the file cannot be read, and truncated when the file is longer.
+func readMemoryScanWindow(path string) (data []byte, truncated bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	data, err = io.ReadAll(io.LimitReader(f, memoryScanBudget+1))
+	if err != nil {
+		return nil, false
+	}
+	if len(data) > memoryScanBudget {
+		return data[:memoryScanBudget], true
+	}
+	return data, false
 }
 
 // memoryExcerpt trims the scaffold off the top of a MEMORY.md and keeps the
