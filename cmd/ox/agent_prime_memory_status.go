@@ -22,6 +22,10 @@ var memoryStatusText = map[string]string{
 
 var htmlCommentRe = regexp.MustCompile(`(?s)<!--.*?-->`)
 
+// headingRe matches a Markdown heading: 1-6 #, then a space or the line end.
+// "#1937 fixed" and "#tag" are text, not headings.
+var headingRe = regexp.MustCompile(`^#{1,6}(\s|$)`)
+
 // isBlankMemoryTemplate reports whether a MEMORY.md carries nothing a reader
 // could use: only headings, blank lines, and complete HTML comments. That is
 // the file a new team context starts with, before the first distill.
@@ -31,7 +35,7 @@ var htmlCommentRe = regexp.MustCompile(`(?s)<!--.*?-->`)
 func isBlankMemoryTemplate(content string) bool {
 	for _, line := range strings.Split(htmlCommentRe.ReplaceAllString(content, ""), "\n") {
 		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
+		if line == "" || headingRe.MatchString(line) {
 			continue
 		}
 		return false

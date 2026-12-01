@@ -37,6 +37,10 @@ func TestIsBlankMemoryTemplate(t *testing.T) {
 		{"template plus a decision", blankMemoryTemplate + "\n- Ship small PRs.\n", false},
 		{"text beside a comment", "<!-- hidden --> We use slog.\n", false},
 		{"no heading, plain text", "We use slog.\n", false},
+		// a leading # is a heading only when a space follows it
+		{"issue reference is not a heading", "#1937 distill fixed\n", false},
+		{"hash tag is not a heading", "# Team Memory\n#decision use slog\n", false},
+		{"deep heading", "###### Notes\n", true},
 		// an unterminated comment must never hide the text after it
 		{"unterminated comment", "# Team Memory\n<!-- oops\n- real decision\n", false},
 	}
