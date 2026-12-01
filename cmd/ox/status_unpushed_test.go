@@ -117,15 +117,22 @@ func TestTeamContextViews_ShowUnpushedCommits(t *testing.T) {
 		wantCell  string
 		wantCard  string
 		omitsSync bool
+		dirty     bool // also leave one tracked file edited
 	}{
-		{"clean checkout stays synced (negative control)", 0, "✓ synced", "synced", false},
-		{"one unpushed commit", 1, "1 unpushed", "1 unpushed commit", true},
-		{"three unpushed commits warn", 3, "⚠ 3 unpushed", "3 unpushed commits", true},
+		{"clean checkout stays synced (negative control)", 0, "✓ synced", "synced", false, false},
+		{"one unpushed commit", 1, "1 unpushed", "1 unpushed commit", true, false},
+		{"three unpushed commits warn", 3, "⚠ 3 unpushed", "3 unpushed commits", true, false},
+		{"edits alone keep the uncommitted wording", 0, "1 uncommitted", "1 uncommitted", true, true},
+		{"edits and one unpushed commit show both", 1, "1 dirty, 1 ahead", "1 uncommitted, 1 unpushed commit", true, true},
+		{"edits and three unpushed commits warn", 3, "⚠ 1 dirty, 3 ahead", "1 uncommitted, 3 unpushed commits", true, true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := cloneWithUnpushedCommits(t, tt.ahead)
+			if tt.dirty {
+				require.NoError(t, os.WriteFile(filepath.Join(repo, "seed.txt"), []byte("edited"), 0o644))
+			}
 
 			cell := teamContextSyncCell(repo, nil)
 			assert.Equal(t, tt.wantCell, cell)

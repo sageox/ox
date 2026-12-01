@@ -200,6 +200,14 @@ func teamContextSyncCell(checkoutPath string, daemonStatus *daemon.StatusData) s
 	switch {
 	case repoStatus.Error != "":
 		return "⚠ unreadable"
+	case repoStatus.UncommittedCount > 0 && repoStatus.AheadCount > 0:
+		// both counts, short enough for the column; edits must not hide commits
+		// the remote has not seen
+		cell := fmt.Sprintf("%d dirty, %d ahead", repoStatus.UncommittedCount, repoStatus.AheadCount)
+		if repoStatus.AheadCount >= status.UnpushedWarnThreshold {
+			cell = "⚠ " + cell
+		}
+		return cell
 	case repoStatus.UncommittedCount > 0:
 		return fmt.Sprintf("%d uncommitted", repoStatus.UncommittedCount)
 	case repoStatus.AheadCount >= status.UnpushedWarnThreshold:
@@ -227,7 +235,7 @@ const (
 	// column right of it out of alignment with its data.
 	tcVisibilityColumn = 10
 	tcMemberColumn     = 9
-	tcSyncColumn       = 16
+	tcSyncColumn       = 18
 	tcNameColumn       = 80 - tcVisibilityColumn - tcMemberColumn - tcSyncColumn - 3
 )
 
