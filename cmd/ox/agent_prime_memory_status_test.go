@@ -244,3 +244,19 @@ func TestMissingSourcesStillSayMemoryIsOff(t *testing.T) {
 		})
 	}
 }
+
+// Only the scaffold at the top is trimmed. A code example further down keeps
+// its comment-shaped text and its blank lines, exactly as the team wrote it.
+func TestMemoryExcerptTrimsOnlyTheLeadingScaffold(t *testing.T) {
+	body := "- Use this shape:\n\n```html\n<!-- keep me -->\n\n<div></div>\n```\n"
+	long := "# Team Memory\n" + strings.Repeat("<!-- scaffold -->\n\n", 300) + "## Decisions\n" + body
+
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "MEMORY.md"), []byte(long), 0o644))
+	info := &teamContextInfo{}
+	loadTeamMemory(info, dir)
+
+	assert.Contains(t, info.MemoryContent, body, "the body is kept byte for byte")
+	assert.Contains(t, info.MemoryContent, "## Decisions", "headings stay")
+	assert.NotContains(t, info.MemoryContent, "scaffold", "the leading scaffold is gone")
+}

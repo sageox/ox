@@ -81,18 +81,38 @@ func readTeamMemoryMD(path string) string {
 	return memoryExcerpt(full, constants.MaxInlineContextLines)
 }
 
-// memoryExcerpt drops complete HTML comments and blank lines from a MEMORY.md
-// that is mostly scaffold, then keeps the first maxLines lines of what is left.
+// memoryExcerpt trims the scaffold off the top of a MEMORY.md and keeps the
+// first maxLines lines of what follows. Only the leading run is touched: blank
+// lines and complete HTML comments are dropped, headings are kept, and the
+// first line of anything else starts the body, which is kept exactly as
+// written. A code example in the body keeps its comments and blank lines.
 func memoryExcerpt(full string, maxLines int) string {
-	var kept []string
-	for _, line := range strings.Split(htmlCommentRe.ReplaceAllString(full, ""), "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		kept = append(kept, line)
-		if len(kept) == maxLines {
-			break
+	var head []string
+	rest := full
+lead:
+	for rest != "" {
+		line, tail, _ := strings.Cut(rest, "\n")
+		t := strings.TrimSpace(line)
+		switch {
+		case t == "":
+			rest = tail
+		case headingRe.MatchString(t):
+			head = append(head, line)
+			rest = tail
+		case strings.HasPrefix(t, "<!--"):
+			open := strings.Index(rest, "<!--") + len("<!--")
+			end := strings.Index(rest[open:], "-->")
+			if end < 0 {
+				break lead // never closes: it is text, not scaffold
+			}
+			rest = rest[open+end+len("-->"):]
+		default:
+			break lead
 		}
 	}
-	return strings.Join(kept, "\n")
+	out := append(head, strings.Split(rest, "\n")...)
+	if len(out) > maxLines {
+		out = out[:maxLines]
+	}
+	return strings.Join(out, "\n")
 }
