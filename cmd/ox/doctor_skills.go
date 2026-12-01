@@ -140,11 +140,13 @@ func describeSkillConflictsIn(gitRoot string, conflicts []skillmanager.Conflict)
 // skillConflictHint is the one repair for the conflicts where ox has no record
 // of writing the file, or "" when no conflict is of that kind. ox leaves such a
 // file alone because it cannot tell a teammate's copy from a hand-written one;
-// deleting it is the coworker's statement that ox may write its own.
+// moving it away is the coworker's statement that ox may write its own. The
+// advice says "move", never "delete": an untracked or edited file exists in no
+// other copy, and git cannot bring it back.
 func skillConflictHint(conflicts []skillmanager.Conflict) string {
 	for _, c := range conflicts {
 		if isUnrecordedConflict(c) {
-			return "ox left these files as they are. To let ox manage one, delete it and run `ox doctor --fix` (git restores a committed copy)"
+			return "ox left these files as they are. To let ox manage one, move it out of the repo (keep your copy) and run `ox doctor --fix`"
 		}
 	}
 	return ""

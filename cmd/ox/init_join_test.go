@@ -56,6 +56,15 @@ func TestJoinableInitializedRepo(t *testing.T) {
 			want:  false,
 		},
 		{
+			// the file is committed, so any teammate can write it: an ID that
+			// can walk a path must never reach the marker write
+			name: "config committed with a repo id that is a path",
+			setup: func(t *testing.T, repo string) {
+				commitSageoxConfig(t, repo, `{"repo_id":"repo_/../../../.claude/settings.json","team_id":"team_abc"}`+"\n", true)
+			},
+			want: false,
+		},
+		{
 			name:  "config committed without a repo id: nothing to join",
 			setup: func(t *testing.T, repo string) { commitSageoxConfig(t, repo, "{}\n", true) },
 			want:  false,
@@ -108,6 +117,8 @@ func TestDescribeSkillConflictsIn_CommittedFileIsNotCalledForeign(t *testing.T) 
 
 	hint := skillConflictHint(conflicts)
 	assert.Contains(t, hint, "ox doctor --fix", "one repair command")
+	assert.NotContains(t, hint, "delete", "an untracked or edited file exists in no other copy: never advise deleting it")
+	assert.Contains(t, hint, "move")
 }
 
 // TestSkillConflictHint_OtherReasonsKeepTheirOwnMessage keeps the new hint from

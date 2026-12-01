@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sageox/ox/internal/auth"
 	"github.com/sageox/ox/internal/cli"
+	"github.com/sageox/ox/internal/endpoint"
 	"github.com/sageox/ox/internal/errkind"
 )
 
@@ -151,4 +153,92 @@ func TestRunInit_SecondMachineSaysWhatItDid(t *testing.T) {
 	assert.Contains(t, stdout, "ox doctor")
 	assert.NotContains(t, stdout, "Commit and push", "a joined repo has nothing to commit")
 	assert.NotContains(t, stdout, "Could not restore", "a repo with no selected assets is not a failure")
+}
+
+// commitInClone commits whatever the test changed in the clone, as a teammate's
+// push would have, so the file is tracked when the join runs.
+func commitInClone(t *testing.T, clone, msg string) {
+	t.Helper()
+	runGit(t, clone, "add", "-A")
+	runGit(t, clone, "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-qm", msg)
+}
+
+func cloneStatus(t *testing.T, clone string) string {
+	t.Helper()
+	out, err := exec.Command("git", "-C", clone, "status", "--porcelain").CombinedOutput()
+	require.NoError(t, err)
+	return string(out)
+}
+
+// TestRunInit_SecondMachineLeavesCommittedFilesAlone proves the join's promise
+// that it edits no file the repo commits, for each way it could.
+//
+// Failure prevented: a coworker joins and finds the repo dirty with edits they
+// never asked for — a rewritten .gitignore, hand-edited team hooks, a changed
+// marker — one `git add -A` from a commit that is not theirs.
+func TestRunInit_SecondMachineLeavesCommittedFilesAlone(t *testing.T) {
+	t.Run("a tracked ignore file the join would repair", func(t *testing.T) {
+		env := newOxE2E(t)
+		clone := initOnMachineA(t, env, true)
+		ignore := filepath.Join(clone, ".claude", ".gitignore")
+		require.NoError(t, os.WriteFile(ignore, []byte("# the team's own rules\n"), 0o644))
+		commitInClone(t, clone, "team edited the ignore file")
+		asSecondMachine()
+
+		_ = runInit() // a warning is fine; an edit is not
+
+		got, err := os.ReadFile(ignore)
+		require.NoError(t, err)
+		assert.Equal(t, "# the team's own rules\n", string(got), "join rewrote a tracked .gitignore")
+		assert.Empty(t, cloneStatus(t, clone))
+	})
+
+	t.Run("hooks the repo commits through core.hooksPath", func(t *testing.T) {
+		env := newOxE2E(t)
+		clone := initOnMachineA(t, env, false)
+		hooks := filepath.Join(clone, ".githooks")
+		require.NoError(t, os.MkdirAll(hooks, 0o755))
+		const team = "#!/bin/sh\n# the team's hook\n"
+		require.NoError(t, os.WriteFile(filepath.Join(hooks, "prepare-commit-msg"), []byte(team), 0o755))
+		runGit(t, clone, "config", "core.hooksPath", ".githooks")
+		commitInClone(t, clone, "team hooks")
+		asSecondMachine()
+
+		require.NoError(t, runInit())
+
+		got, err := os.ReadFile(filepath.Join(hooks, "prepare-commit-msg"))
+		require.NoError(t, err)
+		assert.Equal(t, team, string(got), "join appended to a committed hook")
+		assert.Empty(t, cloneStatus(t, clone))
+	})
+}
+
+// TestRunInit_SecondMachineDoesNotAdoptTheRepoEndpoint pins that a committed
+// config can never choose where this machine sends its credentials.
+//
+// Failure prevented: SAGEOX_TOKEN follows SAGEOX_ENDPOINT, so a join that
+// exported the repo's endpoint would send a coworker's token to whatever host a
+// cloned repo names, before they had agreed to talk to it.
+func TestRunInit_SecondMachineDoesNotAdoptTheRepoEndpoint(t *testing.T) {
+	env := newOxE2E(t)
+	clone := initOnMachineA(t, env, false)
+	cfgPath := filepath.Join(clone, ".sageox", "config.json")
+	raw, err := os.ReadFile(cfgPath)
+	require.NoError(t, err)
+	other := strings.Replace(string(raw), env.Server.URL, "https://other.example.test", 1)
+	require.NotEqual(t, string(raw), other, "harness setup: config must name the endpoint")
+	require.NoError(t, os.WriteFile(cfgPath, []byte(other), 0o644))
+	commitInClone(t, clone, "repo moved endpoint")
+	asSecondMachine()
+	initQuiet = false
+	t.Setenv(endpoint.EnvVar, "") // this machine chose no endpoint
+
+	var err2 error
+	stdout := captureStdoutForPlanCLI(t, func() { err2 = runInit() })
+
+	assertFailureKind(t, err2, errkind.Usage, "repo uses a different SageOx endpoint")
+	assert.Empty(t, os.Getenv(endpoint.EnvVar), "the repo's endpoint must not be exported")
+	assert.Contains(t, stdout, "ox login --endpoint ")
+	assert.Contains(t, stdout, "https://other.example.test")
+	assert.NotEmpty(t, missingGitHooks(clone), "nothing is installed before the person opts in")
 }

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 
 	"github.com/sageox/ox/internal/api"
 	"github.com/sageox/ox/internal/auth"
@@ -15,6 +17,10 @@ import (
 	"github.com/sageox/ox/internal/ui"
 )
 
+// joinRepoIDPattern admits the IDs ox mints (repo_<uuid>) and nothing that can
+// move a path: no separators, no dots.
+var joinRepoIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
 // joinableInitializedRepo reports whether gitRoot holds a repository that
 // another machine already initialized and committed, so `ox init` should join
 // this machine to it rather than initialize it again.
@@ -22,15 +28,17 @@ import (
 // All three must hold: git tracks .sageox/config.json (it arrived by a push and
 // a pull, not from a local init that never finished), the file is still on
 // disk, and it names both a repo_id and a team_id (without them nothing was
-// registered, so there is nothing to join). Anything else keeps the first-run
-// path, which still registers the repo.
+// registered, so there is nothing to join). The repo_id must also be a plain
+// file-name segment: the file is committed, so any teammate or upstream can
+// write it, and the ID becomes part of a path under .sageox/. Anything else
+// keeps the first-run path, which still registers the repo.
 func joinableInitializedRepo(gitRoot string) bool {
 	tracked, err := gitTracksPath(gitRoot, ".sageox/config.json")
 	if err != nil || !tracked || !config.IsInitialized(gitRoot) {
 		return false
 	}
 	projectCfg, err := config.LoadProjectConfig(gitRoot)
-	return err == nil && projectCfg != nil && projectCfg.RepoID != "" && projectCfg.TeamID != ""
+	return err == nil && projectCfg != nil && joinRepoIDPattern.MatchString(projectCfg.RepoID) && projectCfg.TeamID != ""
 }
 
 // runInitJoin sets up THIS machine for a repository that is already
@@ -48,16 +56,17 @@ func runInitJoin(gitRoot string) error {
 		return fmt.Errorf("load .sageox/config.json: %w", err)
 	}
 
-	// The committed config names the endpoint the team uses; an explicit
-	// --endpoint or SAGEOX_ENDPOINT still wins, as it does everywhere else.
+	// An explicit --endpoint is the person's own choice, as everywhere else.
+	// The committed config is NOT: it is repository-controlled, so it never
+	// selects the endpoint. Exporting it into SAGEOX_ENDPOINT would also rebind
+	// SAGEOX_TOKEN to whatever host a cloned repo names (the token follows that
+	// variable), so the join compares instead and asks the person to opt in.
 	if initEndpointFlag != "" {
 		resolved := endpoint.NormalizeEndpoint(initEndpointFlag)
 		if resolved == "" {
 			return fmt.Errorf("invalid --endpoint value: %q", initEndpointFlag)
 		}
 		_ = os.Setenv(endpoint.EnvVar, resolved) // Setenv fails only on an invalid name
-	} else if os.Getenv(endpoint.EnvVar) == "" && projectCfg.Endpoint != "" {
-		_ = os.Setenv(endpoint.EnvVar, endpoint.NormalizeEndpoint(projectCfg.Endpoint))
 	}
 
 	if !initQuiet {
@@ -67,6 +76,16 @@ func runInitJoin(gitRoot string) error {
 				formatTeamLabel(projectCfg.TeamName, projectCfg.TeamID)))
 		} else {
 			cli.PrintSuccess("This repo is already set up with SageOx. Setting up this machine.")
+		}
+	}
+
+	// endpoint.Get, not GetForProject: GetForProject would return the repo's
+	// own endpoint and make this comparison trivially true. The question is
+	// what this machine would use if the repo said nothing.
+	if want := endpoint.NormalizeEndpoint(projectCfg.Endpoint); want != "" {
+		if have := endpoint.NormalizeEndpoint(endpoint.Get()); have != want {
+			printJoinEndpointMismatch(want, have)
+			return cli.Silent(errkind.Errorf(errkind.Usage, "repo uses a different SageOx endpoint"))
 		}
 	}
 
@@ -86,14 +105,14 @@ func runInitJoin(gitRoot string) error {
 		fmt.Println(ui.RenderCategory("This Machine"))
 	}
 
-	ensureGitCommitHooks(gitRoot, initQuiet)
+	installJoinGitHooks(gitRoot, initQuiet)
 	restoreCommittedSkills(gitRoot, initQuiet)
 
 	regClient := api.NewRepoClient()
 	if token, tokenErr := auth.EnsureValidToken(300); tokenErr == nil && token != nil && token.AccessToken != "" {
 		regClient.WithAuthToken(token.AccessToken)
 	}
-	daemonSynced := syncMachineWithTeam(regClient, filepath.Join(gitRoot, ".sageox"), projectCfg.RepoID)
+	daemonSynced := syncMachineWithTeam(regClient, filepath.Join(gitRoot, ".sageox"), projectCfg.RepoID, false)
 
 	if !initQuiet {
 		fmt.Println()
@@ -131,8 +150,9 @@ func ensureGitCommitHooks(gitRoot string, quiet bool) {
 
 // restoreCommittedSkills writes the skill files the committed lockfile selects
 // but this clone lacks (ox's own skills are gitignored), and records ownership
-// of the ones already here. It applies exactly the committed selection, so it
-// changes no tracked file.
+// of the ones already here. It uses the automatic reconcile: machine-local
+// files only. A change to a tracked file (the selection lockfile, a .gitignore)
+// is refused and left to `ox doctor --fix`, so a join never dirties the tree.
 func restoreCommittedSkills(gitRoot string, quiet bool) {
 	// A repo whose first machine selected no AI coworker has no assets to
 	// restore. That is a state, not a failure: do not warn on every join.
@@ -142,7 +162,7 @@ func restoreCommittedSkills(gitRoot string, quiet bool) {
 		}
 		return
 	}
-	plan, err := reconcileExactSelectedSkills(gitRoot)
+	plan, err := reconcileCommittedSkillsNonBlocking(gitRoot)
 	if err != nil {
 		cli.PrintWarning(fmt.Sprintf("Could not restore AI coworker assets: %v. Run `ox doctor --fix` to see why.", err))
 		return
@@ -162,4 +182,52 @@ func restoreCommittedSkills(gitRoot string, quiet bool) {
 	default:
 		cli.PrintPreserved("AI coworker assets already up to date")
 	}
+}
+
+// installJoinGitHooks installs ox's git hooks unless git runs hooks from files
+// the repository tracks. With core.hooksPath pointing at committed hooks,
+// installing would append to a checked-in file: a join must not edit those, so
+// it says so and leaves the edit to `ox doctor --fix`, which asks for it by name.
+func installJoinGitHooks(gitRoot string, quiet bool) {
+	if tracked := trackedHookFiles(gitRoot); len(tracked) > 0 {
+		cli.PrintWarning(fmt.Sprintf("Git runs hooks from files this repo commits (%s), so ox did not edit them. Run `ox doctor --fix` to add ox's hooks to them.",
+			cli.SanitizeTerminalText(strings.Join(tracked, ", "))))
+		return
+	}
+	ensureGitCommitHooks(gitRoot, quiet)
+}
+
+// trackedHookFiles lists the hook files ox manages that git tracks, relative
+// to gitRoot. Hooks under .git/ are never tracked, so the usual case is empty.
+func trackedHookFiles(gitRoot string) []string {
+	hooksDir := resolveHooksDir(gitRoot)
+	rel, err := filepath.Rel(gitRoot, hooksDir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil // outside the working tree
+	}
+	var tracked []string
+	for _, spec := range allHookSpecs() {
+		path := filepath.Join(rel, spec.name)
+		if isTracked, err := gitTracksPath(gitRoot, path); err == nil && isTracked {
+			tracked = append(tracked, filepath.ToSlash(path))
+		}
+	}
+	return tracked
+}
+
+// printJoinEndpointMismatch tells the person the repo names an endpoint this
+// machine is not using, and gives the two commands that opt in to it. The
+// endpoint comes from a committed file, so it is sanitized and shell-quoted
+// before it is shown as something to run.
+func printJoinEndpointMismatch(want, have string) {
+	fmt.Println()
+	cli.PrintError("This repo uses a different SageOx endpoint")
+	fmt.Println()
+	fmt.Printf("Its .sageox/config.json names %s; this machine is using %s.\n",
+		cli.StyleBold.Render(cli.SanitizeTerminalText(want)), cli.StyleBold.Render(cli.SanitizeTerminalText(have)))
+	fmt.Println(cli.StyleDim.Render("If you trust that endpoint, log in to it and join with it:"))
+	fmt.Println()
+	fmt.Printf("  %s\n", cli.StyleCommand.Render("ox login --endpoint "+shellQuote(cli.SanitizeTerminalText(want))))
+	fmt.Printf("  %s\n", cli.StyleCommand.Render("ox init --endpoint "+shellQuote(cli.SanitizeTerminalText(want))))
+	fmt.Println()
 }

@@ -1056,7 +1056,7 @@ func runInit() error {
 			cli.PrintSuccess(fmt.Sprintf("Registered with SageOx (team: %s)", formatTeamLabel(selectedTeamName, resp.TeamID)))
 		}
 
-		daemonSynced = syncMachineWithTeam(regClient, sageoxDir, cfg.RepoID)
+		daemonSynced = syncMachineWithTeam(regClient, sageoxDir, cfg.RepoID, true)
 	}
 
 	// Both successful paths have a repo ID, even if registration was skipped.
@@ -1163,8 +1163,9 @@ func runInit() error {
 // was accepted, so the next steps can say whether `ox sync` is still needed.
 //
 // Shared by first-time init and by the second-machine join, so both leave a
-// machine in the same state.
-func syncMachineWithTeam(regClient *api.RepoClient, sageoxDir, repoID string) (daemonSynced bool) {
+// machine in the same state. updateMarker is false for the join, which must not
+// edit a committed file.
+func syncMachineWithTeam(regClient *api.RepoClient, sageoxDir, repoID string, updateMarker bool) (daemonSynced bool) {
 	// fetch git credentials from /api/v1/cli/repos (source of truth for team context URLs)
 	if err := fetchAndSaveGitCredentials(regClient); err != nil {
 		slog.Warn("failed to fetch git credentials", "error", err)
@@ -1172,9 +1173,12 @@ func syncMachineWithTeam(regClient *api.RepoClient, sageoxDir, repoID string) (d
 		if !initQuiet {
 			cli.PrintPreserved("Git credentials synced")
 		}
-		// update marker file with cached URLs from credentials
-		if err := updateMarkerWithCachedURLs(sageoxDir, repoID, endpoint.Get()); err != nil {
-			slog.Debug("failed to update marker with cached URLs", "error", err)
+		// update marker file with cached URLs from credentials. The marker is a
+		// committed file: the join leaves it alone.
+		if updateMarker {
+			if err := updateMarkerWithCachedURLs(sageoxDir, repoID, endpoint.Get()); err != nil {
+				slog.Debug("failed to update marker with cached URLs", "error", err)
+			}
 		}
 	}
 
