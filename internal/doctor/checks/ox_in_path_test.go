@@ -834,3 +834,16 @@ func TestOxInPathCheck_AdviceNamesZdotdirWhenSet(t *testing.T) {
 	assert.Contains(t, result.Fix, "$ZDOTDIR/.zshenv")
 	assert.NotContains(t, result.Fix, " ~/.zshenv")
 }
+
+// The advice names $ZDOTDIR/.zshenv when ZDOTDIR is set, so the probe's zsh must
+// read it too; otherwise doctor reports ox missing after the user follows the
+// advice. Failure prevented: an endless warning for a ZDOTDIR user.
+func TestScrubbedShellEnv_KeepsZdotdirSoTheProbeReadsTheSameFileAsTheAdvice(t *testing.T) {
+	t.Setenv("ZDOTDIR", "/somewhere/zdot")
+	assert.Contains(t, scrubbedShellEnv(), "ZDOTDIR=/somewhere/zdot")
+
+	t.Setenv("ZDOTDIR", "")
+	for _, kv := range scrubbedShellEnv() {
+		assert.NotContains(t, kv, "ZDOTDIR")
+	}
+}

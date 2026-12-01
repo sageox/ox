@@ -593,6 +593,11 @@ func scrubbedShellEnv() []string {
 	if user := os.Getenv("USER"); user != "" {
 		env = append(env, "USER="+user)
 	}
+	// zsh reads $ZDOTDIR/.zshenv when it is set, and the advice and the fix name
+	// that file, so the probe must read it too
+	if zdot := os.Getenv("ZDOTDIR"); zdot != "" {
+		env = append(env, "ZDOTDIR="+zdot)
+	}
 	return env
 }
 
