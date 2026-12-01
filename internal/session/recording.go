@@ -24,6 +24,7 @@ import (
 	"github.com/sageox/ox/internal/paths"
 	"github.com/sageox/ox/internal/proc"
 	"github.com/sageox/ox/internal/session/adapters"
+	"github.com/sageox/ox/internal/session/claudesource"
 	"github.com/sageox/ox/internal/sessionid"
 	"github.com/sageox/ox/internal/trace/model"
 )
@@ -186,6 +187,21 @@ type RecordingState struct {
 	// StartOffsetKnown distinguishes an intentional byte-zero boundary from
 	// older recordings whose zero offset was never bound to a source.
 	StartOffsetKnown bool `json:"start_offset_known,omitempty"`
+	// LastTitleSHA256 is the digest of the last agent title this recording has
+	// seen (written, read while paused, or in effect when it started),
+	// committed with SourceOffset: every adapter read resends the title it ends
+	// on, and the stream wants one title line per change.
+	LastTitleSHA256 string `json:"last_title_sha256,omitempty"`
+	// StartTitleSHA256 is the digest of the title already in effect when the
+	// recording began (the newest ai-title before StartOffset): the seed a
+	// replay from StartOffset starts from, where LastTitleSHA256 has moved on.
+	StartTitleSHA256 string `json:"start_title_sha256,omitempty"`
+	// ResumeOffset is the transcript's size when the recording last resumed,
+	// like StartOffset a position in the current SessionFile. A resume does not
+	// read the transcript, so what the agent wrote while paused can be read
+	// after it: a title written before ResumeOffset counts as read while
+	// paused (seen, never written).
+	ResumeOffset int64 `json:"resume_offset,omitempty"`
 	// SourcePrefixSHA256 is the caller-validated hash of source bytes through
 	// SourceOffset. A known-zero pending source carries SHA-256 of empty bytes.
 	SourcePrefixSHA256 string `json:"source_prefix_sha256,omitempty"`
@@ -1735,6 +1751,7 @@ func StartRecording(projectRoot string, opts StartRecordingOptions) (*RecordingS
 	// RecordNativeSession in the hook.
 	state.RecordNativeSession(opts.AgentSessionID, opts.AgentSessionSource, state.StartedAt)
 	state.initializeTraceCapture()
+	seedTitle(projectRoot, state)
 
 	// Recorded before the marker is published, so the daemon never sees this
 	// marker unregistered. A failure costs the recording its daemon catch-up
@@ -1860,6 +1877,7 @@ func BindInitialRecordingSource(projectRoot, agentID string, binding InitialSour
 		current.StartOffsetKnown = true
 		current.SourcePrefixSHA256 = binding.SourcePrefixSHA256
 		current.SourceOffset = binding.StartOffset
+		seedTitle(projectRoot, current)
 	}); err != nil {
 		return nil, err
 	}
@@ -1867,6 +1885,48 @@ func BindInitialRecordingSource(projectRoot, agentID string, binding InitialSour
 		return nil, bindingErr
 	}
 	return LoadRecordingStateForAgent(projectRoot, agentID)
+}
+
+// seedTitle counts the title Claude Code had already given the session when
+// this recording began (the newest ai-title before StartOffset) as sent.
+// Without it the first ai-title after the start, nearly always a repeat of
+// that one, is published as new: a summary of work outside the recording.
+// Failing costs at most that one repeated title, so it is logged, not fatal.
+func seedTitle(projectRoot string, state *RecordingState) {
+	if state.AdapterName != "claude-code" || state.SessionFile == "" || state.StartOffset <= 0 {
+		return
+	}
+	seed, err := startTitleDigest(projectRoot, state)
+	if err != nil {
+		slog.Warn("recording_title_seed_failed", "session_id", state.SessionID, "agent_id", state.AgentID, "start_offset", state.StartOffset, "error", err)
+		return
+	}
+	state.LastTitleSHA256, state.StartTitleSHA256 = seed, seed
+}
+
+// startTitleDigest is the digest of the title in effect at state's start
+// boundary, as this project's writer would write it; "" when there is none.
+func startTitleDigest(projectRoot string, state *RecordingState) (string, error) {
+	title, err := claudesource.LastTitle(state.SessionFile, state.StartOffset)
+	if err != nil || title == "" {
+		return "", err
+	}
+	return guardedTitleDigest(projectRoot, title)
+}
+
+// StartTitleSeed is the seed for a replay of state's recording from its
+// start boundary: the title in effect when it began, as live capture seeded
+// it. A recording started before that seed was kept has it recomputed from
+// the transcript; "" when the recording began with no title.
+func StartTitleSeed(projectRoot string, state *RecordingState) string {
+	if state.StartTitleSHA256 != "" || state.AdapterName != "claude-code" || state.SessionFile == "" || state.StartOffset <= 0 {
+		return state.StartTitleSHA256
+	}
+	seed, err := startTitleDigest(projectRoot, state)
+	if err != nil {
+		slog.Warn("recording_title_seed_failed", "session_id", state.SessionID, "agent_id", state.AgentID, "start_offset", state.StartOffset, "error", err)
+	}
+	return seed
 }
 
 // UpdateRecordingStateForAgent updates recording state for a specific agent.

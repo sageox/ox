@@ -1,0 +1,12 @@
+{"type":"ai-title","aiTitle":"Fix   login\nredirect ","sessionId":"5a8f0c2e-1111-4222-8333-444455556666"}
+{"type":"user","timestamp":"2026-11-30T20:41:07.123Z","version":"2.1.0","uuid":"u1","sessionId":"5a8f0c2e-1111-4222-8333-444455556666","message":{"role":"user","content":"Fix the login redirect"}}
+{"type":"last-prompt","leafUuid":"u1","sessionId":"5a8f0c2e-1111-4222-8333-444455556666"}
+{"type":"ai-title","aiTitle":"Fix login redirect","sessionId":"5a8f0c2e-1111-4222-8333-444455556666"}
+{"type":"assistant","timestamp":"2026-11-30T20:41:09.000Z","version":"2.1.0","uuid":"a1","sessionId":"5a8f0c2e-1111-4222-8333-444455556666","message":{"role":"assistant","model":"claude-test","content":[{"type":"text","text":"Looking at the auth handler."}]}}
+{"type":"ai-title","aiTitle":"Fix login redirect","sessionId":"5a8f0c2e-1111-4222-8333-444455556666"}
+{"type":"ai-title","aiTitle":"Fix login redirect loop on expired sessions","sessionId":"5a8f0c2e-1111-4222-8333-444455556666"}
+{"type":"assistant","timestamp":"2026-11-30T20:41:15.500Z","version":"2.1.0","uuid":"a2","sessionId":"5a8f0c2e-1111-4222-8333-444455556666","message":{"role":"assistant","model":"claude-test","content":[{"type":"text","text":"Found it: the session check runs after the redirect."}]}}
+{"type":"ai-title","aiTitle":"Fix login redirect loop on expired sessions","sessionId":"5a8f0c2e-1111-4222-8333-444455556666"}
+{"type":"ai-title","aiTitle":"   ","sessionId":"5a8f0c2e-1111-4222-8333-444455556666"}
+{"type":"user","timestamp":"2026-11-30T20:41:20.000Z","version":"2.1.0","uuid":"u2","sessionId":"5a8f0c2e-1111-4222-8333-444455556666","message":{"role":"user","content":"Ship it"}}
+{"type":"ai-title","aiTitle":"Fix login redirect loop on expired sessions","sessionId":"5a8f0c2e-1111-4222-8333-444455556666"}

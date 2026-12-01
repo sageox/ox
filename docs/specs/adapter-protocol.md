@@ -455,9 +455,20 @@ All entry reading returns the same `RawEntry` shape:
   "tool_input": "",                       // JSON string of tool input
   "tool_output":"",                       // error output only (not full stdout)
   "is_error":   false,                    // true if tool call failed
-  "call_id":    ""                        // correlates tool call with response
+  "call_id":    "",                       // correlates tool call with response
+  "end":        0                         // byte offset just past the record, when known
 }
 ```
+
+A `role: "title"` entry carries the title the agent gave the session in `content`, as the agent
+wrote it (`adapterprotocol.RawTitle`): trimmed only, never empty, at most 8 KiB. Do not collapse
+whitespace or shorten it: ox runs every redaction rule over the whole title first, then collapses
+it and clips it to 200 runes. It is not a turn. Emit one only when the title changes; ox drops a
+repeat of the title a recording already has, so a read may resend the one it ends on. Set `end` on
+a title to the byte offset just past its own record (not the record it borrowed a time from): ox
+places a title by it, so one written before the recording's start or its last resume is never
+published, whatever time it carries. A title read while a recording is paused is never written,
+and stays suppressed until it changes.
 
 ---
 

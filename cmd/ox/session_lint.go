@@ -7,10 +7,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"time"
 
 	"github.com/sageox/ox/internal/cli"
 	"github.com/sageox/ox/internal/lfs"
+	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/ui"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/spf13/cobra"
@@ -187,15 +190,19 @@ func lintRawJSONLFile(path, name string, opts ...lintOptions) lintResult {
 		if timestamp == "" {
 			timestamp, _ = entry["ts"].(string)
 		}
+		content := strField(entry, "content")
+		if entryType == adapterprotocol.RoleTitle {
+			content = strField(entry, "title") // a title line keeps its text there
+		}
 		re := adapterprotocol.RawEntry{
 			Role:       entryType, // on-disk "type" maps to protocol "role"
 			Timestamp:  timestamp,
-			Content:    strField(entry, "content"),
+			Content:    content,
 			ToolName:   strField(entry, "tool_name"),
 			ToolInput:  strField(entry, "tool_input"),
 			ToolOutput: strField(entry, "tool_output"),
 		}
-		for _, issue := range re.Check(lineNum) {
+		for _, issue := range lintLineIssues(entry, entryType, re, lineNum) {
 			if issue.IsError {
 				result.Valid = false
 				result.Errors = append(result.Errors, fmt.Sprintf("line %d: %s", lineNum, issue.Message))
@@ -352,4 +359,44 @@ func printLintResult(w io.Writer, r lintResult) {
 			fmt.Fprintf(w, "    %s %s\n", ui.RenderWarnIcon(), warn)
 		}
 	}
+}
+
+// lintLineIssues checks one raw.jsonl line. Most lines are an adapter's
+// entries and pass its role validation. gap and media are lines ox writes
+// itself (a declared loss; a pasted image named by digest): they are not
+// adapter roles, so they are checked against their own shape.
+func lintLineIssues(entry map[string]any, entryType string, re adapterprotocol.RawEntry, lineNum int) []adapterprotocol.EntryIssue {
+	var issues []adapterprotocol.EntryIssue
+	switch entryType {
+	case string(session.EntryTypeGap):
+		if strField(entry, "reason") == "" {
+			issues = append(issues, adapterprotocol.EntryIssue{Index: lineNum, Field: "reason", IsError: true, Message: "gap line does not say what was lost"})
+		}
+	case string(session.EntryTypeMedia):
+		// the live stream uploads the image under this digest, so anything
+		// but 64 lowercase hex names an object that cannot exist
+		if !mediaDigest.MatchString(strField(entry, "sha256")) {
+			issues = append(issues, adapterprotocol.EntryIssue{Index: lineNum, Field: "sha256", IsError: true, Message: "media line's sha256 is not 64 lowercase hex"})
+		}
+		if strField(entry, "mime") == "" {
+			issues = append(issues, adapterprotocol.EntryIssue{Index: lineNum, Field: "mime", IsError: true, Message: "media line has no mime type"})
+		}
+	default:
+		return re.Check(lineNum)
+	}
+	if ts := strField(entry, "timestamp"); ts != "" && !validLintTimestamp(ts) {
+		issues = append(issues, adapterprotocol.EntryIssue{Index: lineNum, Field: "timestamp", IsError: true, Message: fmt.Sprintf("not valid RFC3339: %s", ts)})
+	}
+	return issues
+}
+
+var mediaDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// validLintTimestamp accepts what RawEntry.Check accepts for adapter lines.
+func validLintTimestamp(ts string) bool {
+	if _, err := time.Parse(time.RFC3339, ts); err == nil {
+		return true
+	}
+	_, err := time.Parse(time.RFC3339Nano, ts)
+	return err == nil
 }

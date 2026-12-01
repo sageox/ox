@@ -2,15 +2,19 @@ package session
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/sageox/ox/internal/fileutil"
+	"github.com/sageox/ox/pkg/adapterprotocol"
 )
 
 // RawWriter is the SINGLE supported way to write entries to a session's
@@ -40,6 +44,16 @@ type RawWriter struct {
 	// holds every byte the encoder has written to the file since.
 	batching bool
 	batch    []byte
+
+	// lines is how many lines the writer has written (encode); every count
+	// over raw.jsonl is taken from it, never from the entries handed in.
+	lines int
+
+	// For titles decided outside a capture batch (WriteEntry, SeeTitle,
+	// SessionWriter.WriteTitle): the digest of the last title seen, and the
+	// recording whose span places them (DecideTitlesFor); nil places none.
+	lastTitle      string
+	titleRecording *RecordingState
 }
 
 // AppendedBatch is exactly what one committed capture batch added to
@@ -57,6 +71,11 @@ type AppendedBatch struct {
 	// the marker again after the commit can find another recording there; only
 	// this one's stream may take the batch (C4).
 	SessionID string
+	// Entries is how many lines the batch wrote, the amount it added to the
+	// recording's EntryCount. It can be fewer than the entries given: a
+	// repeated, paused or omitted title writes none. Anyone keeping their own
+	// count must add this, not their entry count.
+	Entries int
 }
 
 // rawFileSink is the encoder's destination for a file-backed RawWriter. While
@@ -144,6 +163,10 @@ func (w *RawWriter) writeEntry(entry *SessionEntry) error {
 	if entry == nil {
 		return fmt.Errorf("raw writer: nil entry")
 	}
+	if entry.Type == SessionEntryTypeTitle {
+		_, err := w.decideTitle(entry, false)
+		return err
+	}
 
 	encoded, err := json.Marshal(entry)
 	if err != nil {
@@ -166,6 +189,223 @@ func (w *RawWriter) writeEntry(entry *SessionEntry) error {
 	}
 	return json.Unmarshal(redacted, entry)
 
+}
+
+// encode writes one line. Every line goes through it, so Lines counts them.
+func (w *RawWriter) encode(v any) error {
+	if err := w.encoder.Encode(v); err != nil {
+		return err
+	}
+	w.lines++
+	return nil
+}
+
+// Lines is how many lines the writer has written. A caller that persists or
+// compares a count of what it wrote takes it from here: a title can be decided
+// into no line at all.
+func (w *RawWriter) Lines() int { return w.lines }
+
+// DecideTitlesFor makes the writer decide the titles it is handed outside a
+// capture batch (WriteEntry, SeeTitle, SessionWriter.WriteTitle) as state's
+// recording would, for a writer that rebuilds or recovers it from the agent's
+// transcript: a title placed outside its span (TitleOutsideRecording) is
+// seen, never written, and seen is the digest of the title in effect where the
+// replay begins. That is StartTitleSeed for a replay from the start boundary
+// (LastTitleSHA256 has moved on with every change since), and LastTitleSHA256
+// for one that continues after the capture checkpoint.
+func (w *RawWriter) DecideTitlesFor(state *RecordingState, seen string) {
+	if state == nil {
+		return
+	}
+	scope := *state
+	w.lastTitle, w.titleRecording = seen, &scope
+}
+
+// SeeTitle decides a title read while the recording was paused: it counts as
+// seen and is never written.
+func (w *RawWriter) SeeTitle(entry *SessionEntry) error {
+	return w.withAppendLock(func() error {
+		_, err := w.decideTitle(entry, true)
+		return err
+	})
+}
+
+// decideTitle decides a title entry handed in outside a capture batch, and
+// keeps the mutation contract: entry is left holding the title as written, or
+// "" when it was not.
+func (w *RawWriter) decideTitle(entry *SessionEntry, paused bool) (bool, error) {
+	data := TitleLine(*entry)
+	wrote, err := w.decideTitleLine(data, entry.SourceEnd, paused)
+	entry.Content = ""
+	if wrote {
+		entry.Content, _ = data["title"].(string)
+	}
+	return wrote, err
+}
+
+// decideTitleLine decides a new title line placed at end in the agent's
+// transcript against the writer's own last seen title and recording span.
+func (w *RawWriter) decideTitleLine(data map[string]any, end int64, paused bool) (bool, error) {
+	hidden := paused || TitleOutsideRecording(w.titleRecording, end)
+	return w.putTitle(data, titleDecision{seen: &w.lastTitle, hidden: hidden})
+}
+
+// decideTitleLineLocked is decideTitleLine under the append lock.
+func (w *RawWriter) decideTitleLineLocked(data map[string]any, end int64) (bool, error) {
+	var wrote bool
+	err := w.withAppendLock(func() error {
+		var err error
+		wrote, err = w.decideTitleLine(data, end, false)
+		return err
+	})
+	return wrote, err
+}
+
+// titleDecision is how a write path hands a title line to putTitle.
+type titleDecision struct {
+	// seen is the digest of the last title seen; every title decided updates
+	// it. nil marks a title line already in raw.jsonl being rewritten.
+	seen *string
+	// hidden marks a title written outside what the recording may publish
+	// (while paused, before its start or its last resume): seen, never written.
+	hidden bool
+}
+
+// titleWithheldReason marks the gap a rewritten title line becomes when the
+// current policy can no longer guard it.
+const titleWithheldReason = "title_withheld"
+
+// putTitle is the one place a title line is decided and written, so every
+// count over raw.jsonl comes from what it reports: whether it wrote a line.
+//
+// A new title (seen set) is written only when it can be guarded
+// (guardTitleLine), is not hidden, and differs, as written, from the last
+// title seen; a hidden one still counts as seen, an omitted one does not.
+//
+// A title line already in raw.jsonl being rewritten (seen nil: the pause mask,
+// recovery, an import) is not decided again: it is written one for one, so the
+// counts and lifecycle positions over the file stay what they were. Copying it
+// as it was would skip the current policy, which every rewrite must apply; a
+// line that policy can no longer guard becomes a declared gap in its place.
+func (w *RawWriter) putTitle(data map[string]any, d titleDecision) (bool, error) {
+	ok, err := w.guardTitleLine(data)
+	if err != nil {
+		return false, err
+	}
+	if d.seen == nil {
+		if !ok {
+			// constants only: no rule may turn the gap into another line
+			gap := map[string]any{"type": string(SessionEntryTypeGap), "reason": titleWithheldReason}
+			return true, w.encode(gap)
+		}
+		return true, w.encode(data)
+	}
+	if !ok {
+		return false, nil
+	}
+	title, _ := data["title"].(string)
+	digest := titleDigest(title)
+	if d.hidden {
+		*d.seen = digest
+		return false, nil
+	}
+	if digest == *d.seen {
+		return false, nil
+	}
+	if err := w.encode(data); err != nil {
+		return false, err
+	}
+	*d.seen = digest
+	return true, nil
+}
+
+// titleGuardPasses bounds guardTitleLine. A title settles in one or two
+// passes: the second catches what cleaning formed, such as a literal rule's
+// words that had extra spaces between them in the raw title.
+const titleGuardPasses = 4
+
+// guardTitleLine makes data, a title line, safe to write, and reports false
+// when its title cannot be written: blank, or not settled.
+//
+// The title is guarded as text on its own, never as a map value: redaction of
+// a map rewrites matching keys too, so a rule matching "title" would take the
+// title with it. The rest of the line passes the ordinary guard once (command
+// policy consumes the call it pairs a result with, so a second pass would find
+// nested output unpaired and leave it unmasked); its type and source, which
+// say what the line is, are restored after it.
+//
+// Every rule sees the whole raw title before anything shortens it: collapsing
+// whitespace first hides text from a literal rule, and clipping first can cut
+// a credential to a prefix no detector matches. Then it is collapsed and
+// clipped (adapterprotocol.CleanTitle) and redacted again, until neither
+// changes it, since a clip can expose a match and a collapse can form one. The
+// title written is clean and at most MaxTitleRunes; one that does not settle is
+// not written, since no stand-in would be sure to meet the limit either.
+func (w *RawWriter) guardTitleLine(data map[string]any) (bool, error) {
+	raw, canonical := data["title"].(string)
+	if !canonical {
+		// a line ox never wrote (an imported dialect, a hand edit) carries no
+		// title text: the ordinary guard, rather than failing a rewrite of it
+		return true, w.redactRaw(data)
+	}
+	if strings.TrimSpace(raw) == "" {
+		return false, nil
+	}
+	source, _ := data["source"].(string)
+	delete(data, "title")
+	if err := w.redactRaw(data); err != nil {
+		return false, err
+	}
+	data["type"] = string(SessionEntryTypeTitle)
+	if source == TitleSourceAgent {
+		data["source"] = TitleSourceAgent
+	}
+	title := w.redactTitleText(raw)
+	for range titleGuardPasses {
+		clean := adapterprotocol.CleanTitle(title)
+		if clean == "" {
+			break
+		}
+		if redacted := w.redactTitleText(clean); redacted != clean {
+			title = redacted
+			continue
+		}
+		data["title"] = clean
+		return true, nil
+	}
+	slog.Warn("session_title_omitted", "reason", "redaction_did_not_settle", "passes", titleGuardPasses)
+	return false, nil
+}
+
+// redactTitleText runs every rule (built-in catalog, project rules, the
+// mandatory catalog) over a title as text.
+func (w *RawWriter) redactTitleText(title string) string {
+	redacted, _ := w.redactor.RedactString(title)
+	return redacted
+}
+
+// guardedTitleDigest is the RecordingState.LastTitleSHA256 of title as this
+// project's writer would write it, so a title already in effect when a
+// recording begins counts as seen. "" when the title would not be written.
+func guardedTitleDigest(projectRoot, title string) (string, error) {
+	w, err := NewRawStreamWriter(io.Discard, projectRoot)
+	if err != nil {
+		return "", err
+	}
+	line := TitleLine(SessionEntry{Type: SessionEntryTypeTitle, Content: title})
+	ok, err := w.guardTitleLine(line)
+	if err != nil || !ok {
+		return "", err
+	}
+	written, _ := line["title"].(string)
+	return titleDigest(written), nil
+}
+
+// titleDigest identifies a title for RecordingState.LastTitleSHA256. A digest,
+// not the title, so the state file never holds session text.
+func titleDigest(title string) string {
+	sum := sha256.Sum256([]byte(title))
+	return hex.EncodeToString(sum[:])
 }
 
 // WriteEntries writes a slice. Returns on the first error; partial
@@ -206,6 +446,23 @@ func (w *RawWriter) WriteRaw(data map[string]any) error {
 }
 
 func (w *RawWriter) writeRaw(data map[string]any) error {
+	if t, _ := data["type"].(string); t == string(SessionEntryTypeTitle) {
+		// a title line handed in whole is one already in raw.jsonl being
+		// rewritten (a new title goes through WriteEntry or WriteTitle): kept
+		// one for one, under the current policy
+		_, err := w.putTitle(data, titleDecision{})
+		return err
+	}
+	if err := w.redactRaw(data); err != nil {
+		return err
+	}
+	return w.encode(data)
+}
+
+// redactRaw replaces data's contents with their guarded form: normalized
+// through JSON, command output suppressed, every secret redacted. It writes
+// nothing; writeRaw encodes the result.
+func (w *RawWriter) redactRaw(data map[string]any) error {
 	if w == nil {
 		return fmt.Errorf("raw writer: nil")
 	}
@@ -241,8 +498,7 @@ func (w *RawWriter) writeRaw(data map[string]any) error {
 	for key, value := range normalized {
 		data[key] = value
 	}
-
-	return w.encoder.Encode(data)
+	return nil
 }
 
 func commandField(value any) string {
@@ -583,19 +839,40 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 		}
 		w.openBatch()
 		defer w.closeBatch() // a failed batch hands nothing on
+		before := w.lines
 		for i := range entries {
-			if err := w.writeEntry(&entries[i]); err != nil {
+			if entries[i].Type != SessionEntryTypeTitle {
+				if err := w.writeEntry(&entries[i]); err != nil {
+					return err
+				}
+				continue
+			}
+			// Each read resends the title it ends on; the stream wants one line
+			// per change, against what this recording has seen (kept only if
+			// the batch commits). A title read while paused, or placed before
+			// the start or the last resume, describes off-the-record work: seen,
+			// never written, so Claude Code rewriting it unchanged later does
+			// not publish it either. Only a title that then changes is.
+			line := TitleLine(entries[i])
+			hidden := state.IsSuspended() || TitleOutsideRecording(state, entries[i].SourceEnd)
+			wrote, err := w.putTitle(line, titleDecision{seen: &state.LastTitleSHA256, hidden: hidden})
+			if err != nil {
 				return err
 			}
+			entries[i].Content = ""
+			if wrote {
+				entries[i].Content, _ = line["title"].(string)
+			}
 		}
+		written := w.lines - before
 		if err := w.SealAppend(); err != nil {
 			return err
 		}
-		batch = AppendedBatch{Bytes: w.closeBatch(), Suspended: state.IsSuspended(), SessionID: state.SessionID}
+		batch = AppendedBatch{Bytes: w.closeBatch(), Suspended: state.IsSuspended(), SessionID: state.SessionID, Entries: written}
 		state.CommandRedactionVersion = 1
 		state.PendingCommandRedactions = w.cmdRedactor.pending
 		state.SourceOffset = newOffset
-		state.EntryCount += len(entries)
+		state.EntryCount += written
 		return nil
 	})
 	if err != nil {

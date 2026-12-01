@@ -43,6 +43,7 @@ import (
 	"github.com/sageox/ox/internal/telemetry"
 	"github.com/sageox/ox/internal/useragent"
 	"github.com/sageox/ox/internal/version"
+	"github.com/sageox/ox/pkg/adapterprotocol"
 )
 
 // Agent UX Decision: JSON is the default output format for session commands.
@@ -1133,10 +1134,31 @@ type agentSessionResult = pipeline.Result
 // Summary generation is agent-driven (via summary_prompt in session stop output),
 // and push-summary writes it to the ledger. Doctor detects missing summaries
 // by scanning the ledger directly.
+// filterReconstructedEntries drops what a reconstruction read holds from
+// before the recording began. Turns go by their time, as always. A title,
+// which borrows a neighbor's time, is kept when the read began at the
+// recording's start boundary: the writer places it by position instead
+// (RawWriter.DecideTitlesFor).
+func filterReconstructedEntries(entries []adapters.RawEntry, state *session.RecordingState) []adapters.RawEntry {
+	byPosition := session.RecordingStartedBoundary(state)
+	kept := make([]adapters.RawEntry, 0, len(entries))
+	for _, e := range entries {
+		if byPosition && e.Role == adapterprotocol.RoleTitle {
+			kept = append(kept, e)
+			continue
+		}
+		if e.Timestamp.IsZero() || !e.Timestamp.Before(state.StartedAt) {
+			kept = append(kept, e)
+		}
+	}
+	return kept
+}
+
 // rawEntryMap is the flat WriteRaw shape for one reconstructed entry. Shared by
 // the two reconstruct paths (processAgentSession, processSession) so a field
 // added to SessionEntry cannot reach one file and not the other — call_id was
-// exactly such a drop before this helper existed.
+// exactly such a drop before this helper existed. A title is not a turn: it
+// is written by SessionWriter.WriteTitle.
 func rawEntryMap(entry session.Entry) map[string]any {
 	data := map[string]any{
 		"type":      string(entry.Type),
@@ -1285,13 +1307,12 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 	// the adapter reads ALL entries from the JSONL file, but we only want
 	// entries created after ox session start was called.
 	if !state.StartedAt.IsZero() && !startsAtPrompt {
-		rawEntries = pipeline.FilterEntriesAfterStart(rawEntries, state.StartedAt)
+		rawEntries = filterReconstructedEntries(rawEntries, state)
 	}
 
 	if len(rawEntries) == 0 {
 		return result, nil // nothing to process
 	}
-	result.EntryCount = len(rawEntries)
 
 	// get repo ID for context path
 	repoID := getRepoIDOrDefault(projectRoot)
@@ -1393,13 +1414,21 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 		return nil, fmt.Errorf("failed to write header: %w", err)
 	}
 
-	// write entries
+	// write entries; titles are decided as the live recording would decide
+	// them (its seed, its start and resume positions)
+	rawWriter.DecideTitlesFor(state, session.StartTitleSeed(projectRoot, state)) // a replay from the start
 	for _, entry := range entries {
-		if err := rawWriter.WriteRaw(rawEntryMap(entry)); err != nil {
+		write := func() error { return rawWriter.WriteRaw(rawEntryMap(entry)) }
+		if entry.Type == session.EntryTypeTitle {
+			write = func() error { return rawWriter.WriteTitle(entry) }
+		}
+		if err := write(); err != nil {
 			rawWriter.Close()
 			return nil, fmt.Errorf("failed to write entry: %w", err)
 		}
 	}
+	// what was written, not what was read: a title can be decided into no line
+	result.EntryCount = rawWriter.Count()
 
 	if err := rawWriter.Close(); err != nil {
 		return nil, fmt.Errorf("failed to close raw session: %w", err)
@@ -2722,7 +2751,7 @@ func recordEntriesToSession(projectRoot string, state *session.RecordingState, e
 			_ = w.Close()
 			return recorded, fmt.Errorf("write entry %d: %w", i, err)
 		}
-		recorded++
+		recorded = w.Lines() // the lines written, as every persisted count is
 	}
 
 	// CloseAndSync flushes and fsyncs in one shot (RawWriter owns durability).

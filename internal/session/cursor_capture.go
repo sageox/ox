@@ -217,7 +217,8 @@ func drainCursorSourceLocked(ctx context.Context, projectRoot, sessionPath, home
 	state.SessionFile = path
 	state.SourceOffset = nextOffset
 	state.SourcePrefixSHA256 = cursorSourceHash(before.data[:nextOffset])
-	state.EntryCount += len(converted)
+	// entries already in the file (matched) plus the lines written now
+	state.EntryCount += matched + writer.Lines()
 	if changed {
 		// Save is atomic but deliberately does not acquire this already-held
 		// marker lock. A write or sync failure leaves the journal for recovery.

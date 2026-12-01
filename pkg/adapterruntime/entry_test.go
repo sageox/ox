@@ -93,3 +93,16 @@ func TestAllConstructors_ProduceValidEntries(t *testing.T) {
 	issues := adapterprotocol.ValidateEntries(entries)
 	assert.Empty(t, issues, "all constructor-built entries should pass validation")
 }
+
+// A title entry carries the agent's title trimmed and nothing more: ox redacts
+// it whole before anything shortens it.
+func TestTitleEntry(t *testing.T) {
+	at := time.Date(2026, 11, 30, 20, 41, 7, 123_000_000, time.UTC)
+	got := TitleEntry(at, "  Fix   login\nredirect  ")
+	if got.Role != adapterprotocol.RoleTitle || got.Content != "Fix   login\nredirect" || got.Timestamp != "2026-11-30T20:41:07Z" {
+		t.Fatalf("TitleEntry = %+v", got)
+	}
+	if untimed := TitleEntry(time.Time{}, "x"); untimed.Timestamp != "" {
+		t.Fatalf("an unknown time must stay empty, got %q", untimed.Timestamp)
+	}
+}

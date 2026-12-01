@@ -36,6 +36,7 @@ import (
 	"github.com/sageox/ox/internal/session/claudesource"
 	"github.com/sageox/ox/internal/session/pipeline"
 	"github.com/sageox/ox/internal/sessionupload"
+	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/sageox/ox/pkg/sessionsummary"
 	"github.com/sageox/ox/pkg/summaryeval"
 )
@@ -3917,15 +3918,30 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	// before the prime: the offset read above already bounds it.
 	_, incremental := adapter.(adapters.IncrementalReader)
 	startsAtPrompt := incremental && state.AmpStartsAtPrompt()
+	// a title borrows a neighbor's time: read from the start boundary on, the
+	// writer places it by position instead (DecideTitlesFor below)
+	titlesByPosition := session.RecordingStartedBoundary(&state)
 	var filtered []adapters.RawEntry
 	for _, e := range rawEntries {
-		if !startsAtPrompt && !e.Timestamp.IsZero() && e.Timestamp.Before(state.StartedAt) {
+		byPosition := titlesByPosition && e.Role == adapterprotocol.RoleTitle
+		if !byPosition && !startsAtPrompt && !e.Timestamp.IsZero() && e.Timestamp.Before(state.StartedAt) {
 			continue
 		}
 		filtered = append(filtered, e)
 	}
 	entries := session.ConvertRawEntries(filtered)
 	ranges := session.BuildSegmentRanges(state.Lifecycle)
+	if len(captured) == 0 && hasPauseHistory(state.Lifecycle) && slices.ContainsFunc(entries, func(e session.Entry) bool { return e.Type == session.EntryTypeTitle }) {
+		// Pause ranges count the lines live capture wrote, and a title can
+		// be decided into no line. Rebuilt from scratch, which titles were
+		// lines is not in the transcript (whether one was read before or
+		// after a resume, the redaction policy then), and a wrong guess
+		// moves a range onto a private turn. Leave the recording for review;
+		// nothing is deleted. Without titles every entry is one line and the
+		// mapping below is exact; after a captured prefix it is too, since a
+		// range over uncaptured entries is empty or runs to the end.
+		return false, fmt.Errorf("cannot rebuild a paused recording with agent titles from its transcript: its pause ranges count lines that cannot be reproduced")
+	}
 	if len(entries) == 0 && len(ranges) == 0 {
 		if len(captured) == 0 {
 			return false, nil
@@ -3992,7 +4008,16 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	if err := rw.WriteRaw(header); err != nil {
 		return false, err
 	}
-	written := 0
+	// newly read titles are decided as the live recording would have
+	// decided them: against the title in effect where this replay begins
+	// (the start's for a rebuild from scratch, the checkpoint's after a
+	// captured prefix) and its span
+	seen := state.LastTitleSHA256
+	if len(captured) == 0 {
+		seen = session.StartTitleSeed(repoRoot, &state)
+	}
+	rw.DecideTitlesFor(&state, seen)
+	headerLines := rw.Lines()
 	for i, entry := range captured {
 		if session.IsSeqExcluded(i, ranges) {
 			continue
@@ -4000,17 +4025,24 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 		if err := rw.WriteRaw(entry); err != nil {
 			return false, err
 		}
-		written++
 	}
 	for i := range entries {
 		if session.IsSeqExcluded(len(captured)+i, ranges) {
+			if entries[i].Type == session.EntryTypeTitle {
+				// a paused title is seen, never written: its unchanged repeat
+				// after the pause is not published either
+				if err := rw.SeeTitle(&entries[i]); err != nil {
+					return false, err
+				}
+			}
 			continue
 		}
 		if err := rw.WriteEntry(&entries[i]); err != nil {
 			return false, err
 		}
-		written++
 	}
+	// lines written, not entries handed in: a title can be decided into none
+	written := rw.Lines() - headerLines
 	if footer != nil {
 		if err := rw.WriteRaw(footer); err != nil {
 			return false, err
@@ -4486,4 +4518,9 @@ func liveStreamUnfinished(dir string) bool {
 		return true
 	}
 	return false
+}
+
+// hasPauseHistory reports whether a recording was ever paused.
+func hasPauseHistory(lifecycle []session.LifecycleEvent) bool {
+	return slices.ContainsFunc(lifecycle, func(e session.LifecycleEvent) bool { return e.Action == session.LifecycleActionPause })
 }

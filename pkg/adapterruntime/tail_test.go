@@ -555,3 +555,35 @@ func TestTailJSONLUntil_RequiresAFitsCheck(t *testing.T) {
 		t.Error("a nil fits check silently read without a bound")
 	}
 }
+
+// A parser that learns each record's position is told where the record ends,
+// on a read from the start and on one that rewinds there from a cursor that is
+// not on a record boundary.
+func TestTailJSONLAt_ReportsWhereEachRecordEnds(t *testing.T) {
+	content := line("a") + line("bb") + line("ccc")
+	path := writeFile(t, content)
+	ends := []int64{int64(len(line("a"))), int64(len(line("a") + line("bb"))), int64(len(content))}
+	parse := func(raw []byte, end int64) ([]adapterprotocol.RawEntry, error) {
+		entries, err := testParse(raw)
+		for i := range entries {
+			entries[i].End = end
+		}
+		return entries, err
+	}
+	for name, offset := range map[string]int64{"from the start": 0, "rewound from mid-record": ends[0] + 3} {
+		t.Run(name, func(t *testing.T) {
+			entries, next, err := TailJSONLAt(path, offset, parse)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if next != int64(len(content)) || len(entries) != 3 {
+				t.Fatalf("read %d entries to %d, want 3 to %d", len(entries), next, len(content))
+			}
+			for i, e := range entries {
+				if e.End != ends[i] {
+					t.Fatalf("entry %d (%s) ends at %d, want %d", i, e.Content, e.End, ends[i])
+				}
+			}
+		})
+	}
+}
