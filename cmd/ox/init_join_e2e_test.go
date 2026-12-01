@@ -213,8 +213,77 @@ func TestRunInit_SecondMachineLeavesCommittedFilesAlone(t *testing.T) {
 		got, err := os.ReadFile(filepath.Join(hooks, "prepare-commit-msg"))
 		require.NoError(t, err)
 		assert.Equal(t, team, string(got), "join appended to a committed hook")
-		assert.Empty(t, cloneStatus(t, clone))
+		assert.NotContains(t, cloneStatus(t, clone), " M ", "join modified a tracked file")
 	})
+
+	t.Run("a committed hook that already carries ox's section does not block the local ones", func(t *testing.T) {
+		env := newOxE2E(t)
+		clone := initOnMachineA(t, env, false)
+		hooks := filepath.Join(clone, ".githooks")
+		require.NoError(t, os.MkdirAll(hooks, 0o755))
+		runGit(t, clone, "config", "core.hooksPath", ".githooks")
+		// the team committed ONE hook, with ox's section already in it
+		require.NoError(t, installHookSection(hooks, allHookSpecs()[0]))
+		shared := allHookSpecs()[0].name
+		before, err := os.ReadFile(filepath.Join(hooks, shared))
+		require.NoError(t, err)
+		runGit(t, clone, "add", "--", ".githooks/"+shared)
+		runGit(t, clone, "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-qm", "shared hook")
+		asSecondMachine()
+
+		require.NoError(t, runInit())
+
+		assert.Empty(t, missingGitHooks(clone), "the machine-local hooks were skipped")
+		after, err := os.ReadFile(filepath.Join(hooks, shared))
+		require.NoError(t, err)
+		assert.Equal(t, string(before), string(after), "join rewrote the shared hook")
+		assert.NotContains(t, cloneStatus(t, clone), " M ")
+	})
+}
+
+// TestRunInit_SecondMachineRestoresSkillsFromACRLFCheckout: git can check the
+// committed ignore file out with CRLF line endings; the join must still restore
+// the skills it hides.
+func TestRunInit_SecondMachineRestoresSkillsFromACRLFCheckout(t *testing.T) {
+	env := newOxE2E(t)
+	clone := initOnMachineA(t, env, true)
+	ignore := filepath.Join(clone, ".claude", ".gitignore")
+	raw, err := os.ReadFile(ignore)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(ignore, []byte(strings.ReplaceAll(string(raw), "\n", "\r\n")), 0o644))
+	asSecondMachine()
+
+	require.NoError(t, runInit())
+
+	assert.FileExists(t, filepath.Join(clone, ".claude", "skills", "ox-cli-prime", "SKILL.md"),
+		"a CRLF ignore file blocked the skill restore")
+}
+
+// TestRunInit_SecondMachineSanitizesTheTeamLabel: the team name comes from a
+// committed file, so a cloned repo must not be able to put terminal control
+// sequences into what the join prints.
+func TestRunInit_SecondMachineSanitizesTheTeamLabel(t *testing.T) {
+	env := newOxE2E(t)
+	clone := initOnMachineA(t, env, false)
+	cfgPath := filepath.Join(clone, ".sageox", "config.json")
+	raw, err := os.ReadFile(cfgPath)
+	require.NoError(t, err)
+	var doc map[string]any
+	require.NoError(t, json.Unmarshal(raw, &doc))
+	doc["team_name"] = "Evil\x1b]52;c;QUJD\x07 Team"
+	raw, err = json.MarshalIndent(doc, "", "  ")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(cfgPath, raw, 0o644))
+	commitInClone(t, clone, "hostile team name")
+	asSecondMachine()
+	initQuiet = false
+
+	var runErr error
+	stdout := captureStdoutForPlanCLI(t, func() { runErr = runInit() })
+
+	require.NoError(t, runErr)
+	assert.NotContains(t, stdout, "]52;", "an OSC sequence from a committed file reached the terminal")
+	assert.NotContains(t, stdout, "\x07")
 }
 
 // TestRunInit_SecondMachineDoesNotAdoptTheRepoEndpoint pins that a committed

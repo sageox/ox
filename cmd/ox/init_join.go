@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/sageox/ox/internal/api"
@@ -78,7 +79,7 @@ func runInitJoin(gitRoot string) error {
 		fmt.Println()
 		if projectCfg.TeamID != "" {
 			cli.PrintSuccess(fmt.Sprintf("This repo is already set up with SageOx (team: %s). Setting up this machine.",
-				formatTeamLabel(projectCfg.TeamName, projectCfg.TeamID)))
+				cli.SanitizeTerminalText(formatTeamLabel(projectCfg.TeamName, projectCfg.TeamID))))
 		} else {
 			cli.PrintSuccess("This repo is already set up with SageOx. Setting up this machine.")
 		}
@@ -237,35 +238,62 @@ func restoreCommittedSkills(gitRoot string, quiet bool) {
 	}
 }
 
-// installJoinGitHooks installs ox's git hooks unless git runs hooks from files
-// the repository tracks. With core.hooksPath pointing at committed hooks,
-// installing would append to a checked-in file: a join must not edit those, so
-// it says so and leaves the edit to `ox doctor --fix`, which asks for it by name.
+// installJoinGitHooks installs ox's git hooks, except into a hook file the repo
+// commits that has no ox section yet: appending would edit a checked-in file.
+// Those are named and left to `ox doctor --fix`, which asks for the edit. Every
+// other hook is installed, including machine-local ones beside a committed one,
+// and a committed hook that already carries ox's section needs no edit at all.
 func installJoinGitHooks(gitRoot string, quiet bool) {
-	if tracked := trackedHookFiles(gitRoot); len(tracked) > 0 {
-		cli.PrintWarning(fmt.Sprintf("Git runs hooks from files this repo commits (%s), so ox did not edit them. Run `ox doctor --fix` to add ox's hooks to them.",
-			cli.SanitizeTerminalText(strings.Join(tracked, ", "))))
+	blocked := trackedHooksNeedingEdit(gitRoot)
+	if len(blocked) == 0 {
+		ensureGitCommitHooks(gitRoot, quiet)
 		return
 	}
-	ensureGitCommitHooks(gitRoot, quiet)
+	hooksDir := resolveHooksDir(gitRoot)
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		cli.PrintWarning(fmt.Sprintf("Could not install git commit hooks: %v", err))
+		return
+	}
+	for _, spec := range allHookSpecs() {
+		if _, skip := blocked[spec.name]; skip {
+			continue
+		}
+		if err := installHookSection(hooksDir, spec); err != nil {
+			cli.PrintWarning(fmt.Sprintf("Could not install the %s hook: %v", spec.name, err))
+		}
+	}
+	names := make([]string, 0, len(blocked))
+	for _, rel := range blocked {
+		names = append(names, rel)
+	}
+	sort.Strings(names)
+	cli.PrintWarning(fmt.Sprintf("Git runs hooks from files this repo commits (%s), so ox did not edit them. Run `ox doctor --fix` to add ox's hooks to them.",
+		cli.SanitizeTerminalText(strings.Join(names, ", "))))
 }
 
-// trackedHookFiles lists the hook files ox manages that git tracks, relative
-// to gitRoot. Hooks under .git/ are never tracked, so the usual case is empty.
-func trackedHookFiles(gitRoot string) []string {
+// trackedHooksNeedingEdit maps hook name to its path relative to gitRoot for
+// each ox-managed hook that git tracks and that lacks ox's section, so adding
+// it would edit a committed file. Hooks under .git/ are never tracked, so the
+// usual answer is empty.
+func trackedHooksNeedingEdit(gitRoot string) map[string]string {
 	hooksDir := resolveHooksDir(gitRoot)
 	rel, err := filepath.Rel(gitRoot, hooksDir)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return nil // outside the working tree
 	}
-	var tracked []string
+	blocked := map[string]string{}
 	for _, spec := range allHookSpecs() {
 		path := filepath.Join(rel, spec.name)
-		if isTracked, err := gitTracksPath(gitRoot, path); err == nil && isTracked {
-			tracked = append(tracked, filepath.ToSlash(path))
+		isTracked, err := gitTracksPath(gitRoot, path)
+		if err != nil || !isTracked {
+			continue
 		}
+		if data, readErr := os.ReadFile(filepath.Join(hooksDir, spec.name)); readErr == nil && hasValidHookSection(string(data), spec) {
+			continue // already carries ox's section: nothing to edit
+		}
+		blocked[spec.name] = filepath.ToSlash(path)
 	}
-	return tracked
+	return blocked
 }
 
 // printJoinEndpointMismatch tells the person the repo names an endpoint this
