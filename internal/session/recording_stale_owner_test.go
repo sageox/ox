@@ -75,3 +75,38 @@ func TestStartRecording_ChecksTheOwnerIsAliveBeforeRefusing(t *testing.T) {
 		})
 	}
 }
+
+// Failure prevented: a hook refreshes an "exited" owner's recording between
+// StartRecording's eligibility check and the mark that retires it; the live
+// agent's recording is then hidden from its own hooks.
+func TestRetireSupersededRecording_RechecksUnderTheLock(t *testing.T) {
+	project := setupRecordingTest(t, t.TempDir())
+	first, err := StartRecording(project, StartRecordingOptions{
+		AgentID: "OxRace1", AdapterName: "claude-code", Username: "testuser",
+		AgentSessionID: "claude-1", ParentPID: deadPID,
+	})
+	require.NoError(t, err)
+	gone := time.Now().Add(-time.Hour)
+	require.NoError(t, UpdateRecordingStateAt(first.SessionPath, first.SessionID, func(s *RecordingState) {
+		s.StartedAt, s.LastHookAt = gone, &gone
+	}))
+	snapshot, err := ReadRecordingStateFile(first.SessionPath)
+	require.NoError(t, err)
+	require.True(t, snapshot.SupersededBy("codex-1"), "eligible when the caller looked")
+
+	// a hook ran meanwhile
+	now := time.Now()
+	require.NoError(t, UpdateRecordingStateAt(first.SessionPath, first.SessionID, func(s *RecordingState) {
+		s.LastHookAt = &now
+	}))
+
+	err = retireSupersededRecording(project, snapshot, "codex-1")
+	require.ErrorIs(t, err, ErrAlreadyRecording)
+	kept, err := ReadRecordingStateFile(first.SessionPath)
+	require.NoError(t, err)
+	assert.False(t, kept.Superseded, "a recording that came back to life is not retired")
+	active, err := LoadRecordingStateForAgent(project, "OxRace1")
+	require.NoError(t, err)
+	require.NotNil(t, active)
+	assert.Equal(t, first.SessionID, active.SessionID)
+}

@@ -613,8 +613,13 @@ func ignoredByCheckout(root, dir string) bool {
 	if err != nil {
 		return false // exit 1 is "not ignored"; anything else is "could not tell"
 	}
-	// -z: <source> NUL <line> NUL <pattern> NUL <path> NUL
-	source, _, _ := strings.Cut(string(out), "\x00")
+	// -z: <source> NUL <line> NUL <pattern> NUL <path> NUL. Git prints a matching
+	// negation too ("!.runtime/site/") and still exits 0; that rule un-ignores.
+	parts := strings.Split(string(out), "\x00")
+	if len(parts) < 4 || strings.HasPrefix(parts[2], "!") {
+		return false
+	}
+	source := parts[0]
 	return !filepath.IsAbs(source) && filepath.Base(source) == ".gitignore" &&
 		source != ".." && !strings.HasPrefix(source, ".."+string(os.PathSeparator))
 }

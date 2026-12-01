@@ -46,6 +46,7 @@ func TestValidateTreatsAnIgnoredNestedCheckoutAsPartOfTheRepo(t *testing.T) {
 		globalExclude string // the user's core.excludesFile, outside the repo
 		infoExclude   string // .git/info/exclude, local to this clone
 		oxProject     bool   // the nested checkout is an initialized Ox project of its own
+		nested        string // the clone, relative to the repo root; default .runtime/site/.sites-checkout
 		cwd           string // relative to the repo root
 		owned         bool
 	}{
@@ -69,6 +70,13 @@ func TestValidateTreatsAnIgnoredNestedCheckoutAsPartOfTheRepo(t *testing.T) {
 		},
 		"ignored by .gitignore and also by the user's global excludes": {
 			gitignore: ".runtime/\n", globalExclude: ".runtime/\n", cwd: ".runtime/site/.sites-checkout", owned: true,
+		},
+		// git reports the winning rule even when it is a negation, and exits 0
+		"un-ignored by a later negation": {
+			gitignore: ".runtime/*\n!.runtime/site/\n", nested: ".runtime/site", cwd: ".runtime/site", owned: false,
+		},
+		"ignored, with an unrelated negation present": {
+			gitignore: ".runtime/*\n!.runtime/keep/\n", nested: ".runtime/site", cwd: ".runtime/site", owned: true,
 		},
 		"ignored, but an Ox project of its own": {
 			gitignore: ".runtime/\n", oxProject: true, cwd: ".runtime/site/.sites-checkout", owned: false,
@@ -94,7 +102,11 @@ func TestValidateTreatsAnIgnoredNestedCheckoutAsPartOfTheRepo(t *testing.T) {
 				write(t, filepath.Join(outer, "gitconfig"), "[core]\n\texcludesFile = "+excludes+"\n")
 				t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(outer, "gitconfig"))
 			}
-			nested := filepath.Join(root, ".runtime", "site", ".sites-checkout")
+			nestedRel := tt.nested
+			if nestedRel == "" {
+				nestedRel = ".runtime/site/.sites-checkout"
+			}
+			nested := filepath.Join(root, filepath.FromSlash(nestedRel))
 			gitInit(t, nested)
 			if tt.oxProject {
 				write(t, filepath.Join(nested, ".sageox", "config.json"), "{}")

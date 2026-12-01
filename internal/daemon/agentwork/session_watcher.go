@@ -633,7 +633,10 @@ func (m *SessionWatcherManager) rejectWatcherSource(aw *activeWatcher, err error
 		// agent's active slot, and an agent lookup could find a newer recording
 		markErr := session.MutateRecordingStateFile(filepath.Join(aw.cachePath, recordingMarker), func(state *session.RecordingState) error {
 			state.SourceRejected = true
-			state.SourceRejectedReason = err.Error()
+			if state.SourceRejectedReason != err.Error() {
+				// a new reason is a new thing to tell the agent
+				state.SourceRejectedReason, state.SourceRejectedNoticed = err.Error(), false
+			}
 			return nil
 		})
 		if markErr != nil {

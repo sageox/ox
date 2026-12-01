@@ -406,13 +406,52 @@ func (r *RecordingState) SupersededBy(nativeSessionID string) bool {
 	return true
 }
 
+// errNoLongerStale means the recording an eligibility check found abandoned is
+// not any more: its owner showed signs of life before it could be retired.
+var errNoLongerStale = errors.New("recording is no longer stale")
+
 // retireSupersededRecording takes the exited owner's recording out of the
 // agent's active slot. Its transcript is captured first, from the same cursor
 // a hook would use: the last answer an agent wrote before it exited may not
 // have reached a hook yet, and once the new recording is active nothing else
 // captures the old one. The capture is best effort; what it misses stays in the
 // native transcript. The marker stays for the daemon or `ox doctor`.
-func retireSupersededRecording(projectRoot string, old *RecordingState) error {
+//
+// Eligibility is decided again under the state lock that writes the mark: a
+// hook can have refreshed the recording since the caller's check, and a live
+// agent's recording must stay the agent's own (ErrAlreadyRecording).
+func retireSupersededRecording(projectRoot string, old *RecordingState, successorNative string) error {
+	drainSupersededTranscript(projectRoot, old)
+	err := MutateRecordingStateFile(recordingStatePath(old.SessionPath), func(s *RecordingState) error {
+		if s.SessionID != old.SessionID {
+			return ErrRecordingChanged
+		}
+		if !s.SupersededBy(successorNative) {
+			return errNoLongerStale
+		}
+		s.Superseded = true
+		return nil
+	})
+	switch {
+	case errors.Is(err, errNoLongerStale):
+		return fmt.Errorf("%w: agent_id=%s started_at=%s", ErrAlreadyRecording, old.AgentID, old.StartedAt.Format(time.RFC3339))
+	case err != nil:
+		return fmt.Errorf("retire the exited owner's recording: %w", err)
+	}
+	return nil
+}
+
+// drainSupersededTranscript captures what the exited owner's transcript holds
+// past its cursor. Only a recording this machine started, whose transcript a
+// local hook bound, is read: the marker's own SessionFile is only what its
+// content claims, and anyone with Ledger access can rewrite a marker in the
+// Ledger's cache folder.
+func drainSupersededTranscript(projectRoot string, old *RecordingState) {
+	entry, registered, err := lookupStartedRecording(old.SessionPath, old.SessionID)
+	if err != nil || !registered || entry.Source == "" || entry.Source != canonicalPath(old.SessionFile) {
+		slog.Debug("exited owner's transcript not captured: no local binding", "agent_id", old.AgentID, "session_id", old.SessionID)
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	// no MarkStatus: a hook refreshes a dead parent_pid with its own agent's,
@@ -424,12 +463,6 @@ func retireSupersededRecording(projectRoot string, old *RecordingState) error {
 		slog.Warn("could not capture the exited owner's last records before replacing its recording",
 			"agent_id", old.AgentID, "session_id", old.SessionID, "error", err)
 	}
-	if err := UpdateRecordingStateAt(old.SessionPath, old.SessionID, func(s *RecordingState) {
-		s.Superseded = true
-	}); err != nil {
-		return fmt.Errorf("retire the exited owner's recording: %w", err)
-	}
-	return nil
 }
 
 // IsSuspended reports whether the recording is paused (ADR-020). Capture
@@ -1761,7 +1794,7 @@ func StartRecording(projectRoot string, opts StartRecordingOptions) (*RecordingS
 	}
 
 	if supersedesStale {
-		if err := retireSupersededRecording(projectRoot, existing); err != nil {
+		if err := retireSupersededRecording(projectRoot, existing, opts.AgentSessionID); err != nil {
 			return nil, err
 		}
 	}

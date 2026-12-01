@@ -63,7 +63,8 @@ func emitHeldBackNotice(w io.Writer, projectRoot, agentID string) {
 // ownership failure, or none stored, points at `ox doctor`.
 func heldBackNotice(agentID, sessionName, reason string) string {
 	var sb strings.Builder
-	sb.WriteString("[ox] This session is held back: it stays on this machine and is not uploaded to the team Ledger. Tell the user now. ")
+	// the recording is named: a held one can be announced while a newer one runs
+	fmt.Fprintf(&sb, "[ox] Recording %s is held back: it stays on this machine and is not uploaded to the team Ledger. Tell the user now. ", sessionName)
 	cwd, ok := foreignCwdOf(reason)
 	if !ok {
 		sb.WriteString("Why: ox could not show that its transcript belongs only to this repo. Run 'ox doctor' to see why and how to release or discard it.")
@@ -84,7 +85,9 @@ var tagSafe = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 // and made safe to print. ok is false for any other reason, including text that
 // does not parse as the reason ox writes.
 func foreignCwdOf(reason string) (string, bool) {
-	rest, found := strings.CutPrefix(strings.TrimPrefix(reason, claudesource.ErrUntrustedSource.Error()+": "), claudesource.ForeignCwdReason+": ")
+	// the stop path wraps the reason in its own words, so it is found, not
+	// expected at the start
+	_, rest, found := strings.Cut(reason, claudesource.ForeignCwdReason+": ")
 	if !found {
 		return "", false
 	}
