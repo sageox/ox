@@ -251,6 +251,37 @@ func TestFetchTeamContextViaAPI_RemovesStaleDocsAndRootFiles(t *testing.T) {
 	}
 }
 
+// TestFetchTeamContextViaAPI_LeavesALegacyMemoryFileAlone — Failure prevented:
+// the refresh treating a MEMORY.md an older ox cached (or a person wrote) as one
+// of its own root files and deleting or rewriting it. The team-memory feature is
+// retired; its files are left exactly as they are, whatever the response says.
+func TestFetchTeamContextViaAPI_LeavesALegacyMemoryFileAlone(t *testing.T) {
+	t.Parallel()
+	teamCtxDir := filepath.Join(t.TempDir(), "team-ctx", "team_legacy")
+	require.NoError(t, os.MkdirAll(filepath.Join(teamCtxDir, "memory", "daily"), 0o755))
+	legacy := map[string]string{
+		filepath.Join(teamCtxDir, "MEMORY.md"):                        "# legacy memory\nkept\n",
+		filepath.Join(teamCtxDir, "memory", "daily", "2026-06-19.md"): "# daily\n",
+	}
+	for path, content := range legacy {
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+	}
+
+	require.NoError(t, fetchTeamContextViaAPI(teamCtxDir, &api.TeamContextContentResponse{
+		TeamID:   "team_legacy",
+		AgentsMD: "agents",
+	}))
+
+	for path, want := range legacy {
+		got, err := os.ReadFile(path)
+		require.NoError(t, err, "%s must survive a refresh", path)
+		assert.Equal(t, want, string(got))
+	}
+	agents, err := os.ReadFile(filepath.Join(teamCtxDir, "AGENTS.md"))
+	require.NoError(t, err)
+	assert.Equal(t, "agents", string(agents))
+}
+
 // TestDiscoverTeamContextWithFallback_CIDoesNotForceHTTPRefresh ensures the
 // HTTP fallback is keyed to non-persistent storage, not the broader derived
 // IsEphemeral() predicate. Failure prevented: CI=true forces a redundant HTTP

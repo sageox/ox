@@ -63,12 +63,13 @@ func TestEnvProviderUnset(t *testing.T) {
 }
 
 // FEATURE_MEMORY gated the retired team-memory commands. A machine that still
-// exports it must resolve exactly the defaults: the variable is not a flag.
+// exports it must resolve exactly what it does without it: the variable is not a flag.
 func TestEnvProviderIgnoresTheRetiredMemoryVariable(t *testing.T) {
+	want := flags.Resolve(context.Background(), flags.EnvProvider{})
 	for _, val := range []string{"true", "1", "yes", "false", "0"} {
 		t.Setenv("FEATURE_MEMORY", val)
-		if got := flags.Resolve(context.Background(), flags.EnvProvider{}); got != flags.Defaults() {
-			t.Errorf("FEATURE_MEMORY=%q changed the resolved flags: %+v", val, got)
+		if got := flags.Resolve(context.Background(), flags.EnvProvider{}); got != want {
+			t.Errorf("FEATURE_MEMORY=%q changed the resolved flags: %+v, want %+v", val, got, want)
 		}
 	}
 }
