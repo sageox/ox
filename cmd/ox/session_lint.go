@@ -7,7 +7,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"time"
 
 	"github.com/sageox/ox/internal/cli"
 	"github.com/sageox/ox/internal/lfs"
@@ -364,17 +366,37 @@ func printLintResult(w io.Writer, r lintResult) {
 // itself (a declared loss; a pasted image named by digest): they are not
 // adapter roles, so they are checked against their own shape.
 func lintLineIssues(entry map[string]any, entryType string, re adapterprotocol.RawEntry, lineNum int) []adapterprotocol.EntryIssue {
+	var issues []adapterprotocol.EntryIssue
 	switch entryType {
 	case string(session.EntryTypeGap):
 		if strField(entry, "reason") == "" {
-			return []adapterprotocol.EntryIssue{{Index: lineNum, Field: "reason", IsError: true, Message: "gap line does not say what was lost"}}
+			issues = append(issues, adapterprotocol.EntryIssue{Index: lineNum, Field: "reason", IsError: true, Message: "gap line does not say what was lost"})
 		}
-		return nil
 	case string(session.EntryTypeMedia):
-		if strField(entry, "sha256") == "" {
-			return []adapterprotocol.EntryIssue{{Index: lineNum, Field: "sha256", IsError: true, Message: "media line names no image"}}
+		// the live stream uploads the image under this digest, so anything
+		// but 64 lowercase hex names an object that cannot exist
+		if !mediaDigest.MatchString(strField(entry, "sha256")) {
+			issues = append(issues, adapterprotocol.EntryIssue{Index: lineNum, Field: "sha256", IsError: true, Message: "media line's sha256 is not 64 lowercase hex"})
 		}
-		return nil
+		if strField(entry, "mime") == "" {
+			issues = append(issues, adapterprotocol.EntryIssue{Index: lineNum, Field: "mime", IsError: true, Message: "media line has no mime type"})
+		}
+	default:
+		return re.Check(lineNum)
 	}
-	return re.Check(lineNum)
+	if ts := strField(entry, "timestamp"); ts != "" && !validLintTimestamp(ts) {
+		issues = append(issues, adapterprotocol.EntryIssue{Index: lineNum, Field: "timestamp", IsError: true, Message: fmt.Sprintf("not valid RFC3339: %s", ts)})
+	}
+	return issues
+}
+
+var mediaDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// validLintTimestamp accepts what RawEntry.Check accepts for adapter lines.
+func validLintTimestamp(ts string) bool {
+	if _, err := time.Parse(time.RFC3339, ts); err == nil {
+		return true
+	}
+	_, err := time.Parse(time.RFC3339Nano, ts)
+	return err == nil
 }

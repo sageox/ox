@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -223,6 +224,11 @@ func TestTitleWrittenWhilePausedIsNotStreamedAfterResume(t *testing.T) {
 // not resume: the recording stays paused and says why. A transcript that does
 // not exist yet holds nothing written while paused, so that resume goes ahead.
 func TestResumeStaysPausedWhenItCannotMeasureTheTranscript(t *testing.T) {
+	// Windows maps only the read-only bit, so Chmod(0o000) leaves the
+	// transcript readable and the failure this test needs never happens
+	if runtime.GOOS == "windows" {
+		t.Skip("Chmod(0o000) cannot make a file unreadable on Windows")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a directory it has no permission for")
 	}
@@ -288,4 +294,32 @@ func TestLintAcceptsARewrittenRecordingWithAWithheldTitle(t *testing.T) {
 	require.Equal(t, 1, result.TypeCounts["gap"])
 	require.Equal(t, 1, result.TypeCounts["media"])
 	require.Equal(t, 3, result.EntryCount)
+}
+
+// ox writes gap and media lines itself, so lint holds them to their own
+// shape: a digest the live stream could upload under, a mime type, and a
+// timestamp it can parse.
+func TestLintRejectsMalformedOxLines(t *testing.T) {
+	digest := strings.Repeat("a", 64)
+	cases := []struct {
+		name  string
+		entry map[string]any
+		field string
+	}{
+		{"media digest not hex", map[string]any{"type": "media", "sha256": strings.Repeat("Z", 64), "mime": "image/png"}, "sha256"},
+		{"media digest short", map[string]any{"type": "media", "sha256": "abc", "mime": "image/png"}, "sha256"},
+		{"media without mime", map[string]any{"type": "media", "sha256": digest}, "mime"},
+		{"media bad timestamp", map[string]any{"type": "media", "sha256": digest, "mime": "image/png", "timestamp": "yesterday"}, "timestamp"},
+		{"gap bad timestamp", map[string]any{"type": "gap", "reason": "title_withheld", "timestamp": "12:00"}, "timestamp"},
+		{"gap without reason", map[string]any{"type": "gap"}, "reason"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			issues := lintLineIssues(tc.entry, tc.entry["type"].(string), adapterprotocol.RawEntry{}, 1)
+			require.NotEmpty(t, issues)
+			require.Equal(t, tc.field, issues[0].Field)
+		})
+	}
+	ok := lintLineIssues(map[string]any{"type": "media", "sha256": digest, "mime": "image/png", "timestamp": "2026-11-30T20:41:07Z"}, "media", adapterprotocol.RawEntry{}, 1)
+	require.Empty(t, ok, "a well-formed media line passes")
 }
