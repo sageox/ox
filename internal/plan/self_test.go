@@ -158,6 +158,26 @@ func TestExcludeSelfPlan_ExplicitSlugIsIdentity(t *testing.T) {
 			t.Errorf("dir-name slug: %v", got)
 		}
 	})
+	t.Run("a closed plan under the same slug is prior art, not the plan being revised", func(t *testing.T) {
+		// a save under an explicit slug never reopens a superseded, abandoned or
+		// realized plan: it starts a new plan, so the closed one is a different
+		// plan an author wants to see
+		for _, status := range []PlanStatus{PlanStatusAbandoned, PlanStatusSuperseded, PlanStatusRealized} {
+			closed := writeLedgerPlan(t, ledger, "2026-06-01-"+string(status)+"-widget", filepath.Join(t.TempDir(), "old.md"))
+			rewriteSlug(t, ledger, closed, "closed-widget")
+			setStatus(t, ledger, closed, status)
+
+			in := Input{Path: filepath.Join(t.TempDir(), "new.md"), Slug: "closed-widget"}
+			got := excludeSelfPlan([]priorArtHit{{Score: 0.9, DocType: "plan", SourceID: closed}}, ledger, in)
+			if len(got) != 1 {
+				t.Errorf("a %s plan was hidden from prior art by a slug it no longer answers to", status)
+			}
+			byDir := excludeSelfPlan([]priorArtHit{{Score: 0.9, DocType: "plan", SourceID: closed}}, ledger, Input{Slug: closed})
+			if len(byDir) != 1 {
+				t.Errorf("a %s plan was hidden from prior art by its dated directory name", status)
+			}
+		}
+	})
 	t.Run("a slug no plan has drops nothing", func(t *testing.T) {
 		if got := survivors(Input{Slug: "unrelated-slug"}); len(got) != 4 {
 			t.Errorf("dropped plans for a slug none carries: %v", got)
@@ -168,6 +188,23 @@ func TestExcludeSelfPlan_ExplicitSlugIsIdentity(t *testing.T) {
 			t.Errorf("no identity must drop nothing: %v", got)
 		}
 	})
+}
+
+// setStatus sets the lifecycle status recorded in a saved plan's meta.json.
+func setStatus(t *testing.T, ledger, dirName string, status PlanStatus) {
+	t.Helper()
+	dir := filepath.Join(ledger, "data", "plans", dirName)
+	meta, err := readMeta(dir)
+	if err != nil {
+		t.Fatalf("readMeta: %v", err)
+	}
+	meta.Status = status
+	if err := writeMetaForTest(dir, meta); err != nil {
+		t.Fatalf("write meta: %v", err)
+	}
+	if got := CurrentStatus(dir); got != status {
+		t.Fatalf("CurrentStatus = %q, want %q (the fixture is not reaching the lifecycle)", got, status)
+	}
 }
 
 // rewriteSlug sets the slug recorded in a saved plan's meta.json.

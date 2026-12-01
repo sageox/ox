@@ -968,9 +968,10 @@ func runPlanSaveFile(cmd *cobra.Command, filePath, annPath, kind string) error {
 
 // loadAnnotationsFile reads the merged annotations.json that --annotations
 // names: a plan.Result object holding ox's deterministic badges plus the
-// judgment badges an AI coworker added. A bare JSON array of badges is refused
-// with the shape to use, because decoding it as a Result would fail and a
-// caller that fell back would lose every badge in it.
+// judgment badges an AI coworker added. A bare JSON array of badges, or an
+// object without the "annotations" key, is refused with the shape to use:
+// neither decodes into badges, and a caller that went on would lose every badge
+// in it.
 func loadAnnotationsFile(path string) (plan.Result, error) {
 	var result plan.Result
 	b, err := os.ReadFile(path)
@@ -979,6 +980,17 @@ func loadAnnotationsFile(path string) (plan.Result, error) {
 	}
 	if t := bytes.TrimSpace(b); len(t) > 0 && t[0] == '[' {
 		return result, fmt.Errorf("parse annotations %q: the file is a JSON array; wrap it as {\"annotations\":[...]}, the shape `ox plan enrich --json` prints", path)
+	}
+	// A Result decodes from any JSON object, so a lone badge such as
+	// {"kind":"judgment",...} would decode to a Result with no annotations and
+	// save would drop it without a word. Require the wrapper's key; an empty
+	// list under it is still a valid "no badges to add".
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(b, &fields); err != nil {
+		return result, fmt.Errorf("parse annotations %q: %w", path, err)
+	}
+	if _, ok := fields["annotations"]; !ok {
+		return result, fmt.Errorf("parse annotations %q: no \"annotations\" key; wrap the badges as {\"annotations\":[...]}, the shape `ox plan enrich --json` prints", path)
 	}
 	if err := json.Unmarshal(b, &result); err != nil {
 		return result, fmt.Errorf("parse annotations %q: %w", path, err)

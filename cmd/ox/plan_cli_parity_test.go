@@ -121,6 +121,16 @@ func TestPlanSaveFile_RefusesAnnotationsItCannotUse(t *testing.T) {
 			want: []string{"JSON array", `{"annotations":[`},
 		},
 		{
+			name: "one badge not wrapped in the annotations object",
+			body: `{"kind":"judgment","type":"risk","why":"duplicate directory"}`,
+			want: []string{`no "annotations" key`, `{"annotations":[`},
+		},
+		{
+			name: "json null",
+			body: `null`,
+			want: []string{`no "annotations" key`},
+		},
+		{
 			name: "malformed json",
 			body: `{"annotations": [`,
 			want: []string{"parse annotations", "unexpected end of JSON input"},
@@ -175,6 +185,32 @@ func TestPlanSaveFile_KeepsTheAnnotationsObjectItIsGiven(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(savedPlanDir(t).Dir, "annotations.json"))
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), "the ledger grows a duplicate directory")
+}
+
+// TestPlanSaveFile_AcceptsAnEmptyAnnotationsList is the control for the
+// wrapper check: a file that names the wrapper and holds no badges is a valid
+// "I have none to add", the shape `ox plan enrich --json` prints for a plan
+// with no badges.
+// Failure prevented: requiring the wrapper also refuses an empty list.
+func TestPlanSaveFile_AcceptsAnEmptyAnnotationsList(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: saves a plan through the real command")
+	}
+	for name, body := range map[string]string{
+		"empty list": `{"annotations":[]}`,
+		"null list":  `{"annotations":null}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := newPlanCaptureTestRepo(t)
+			initPlanTestLedger(t, root)
+			t.Setenv("SAGEOX_AGENT_ID", "")
+			page := filepath.Join(root, ".context", "plan.html")
+			writeAuthoredPage(t, page, "Annotations Empty")
+
+			_, err := runPlanSaveCLI(t, "--file", page, "--annotations", writeAnnotationsFile(t, body))
+			require.NoError(t, err)
+		})
+	}
 }
 
 // setGitIdentity sets the repo-local git identity the plan author runs under.

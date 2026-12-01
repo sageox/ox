@@ -293,10 +293,12 @@ func isSelfPlan(plansDir, sourceID, selfPath, selfSlug string) bool {
 
 // planRefSlugs returns the names a saved plan answers to for an explicit slug:
 // its full dated directory name, its meta.json slug, and the slug part of its
-// directory name. Empty when the ref cannot be read, which keeps the hit.
+// directory name. Empty when the ref cannot be read, which keeps the hit, and
+// for a closed plan: a save under that slug starts a new plan (see
+// resolveSaveDir), so the closed one is prior art, not the plan being revised.
 func planRefSlugs(plansDir, sourceID string) map[string]bool {
 	dirName := planRefDirName(sourceID)
-	if dirName == "" {
+	if dirName == "" || isClosedStatus(CurrentStatus(filepath.Join(plansDir, dirName))) {
 		return nil
 	}
 	names := map[string]bool{dirName: true, slugFromDirName(dirName): true}
