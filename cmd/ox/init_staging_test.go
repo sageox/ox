@@ -478,6 +478,106 @@ func TestUnstageAll_RestoresConflictStagesWithoutLeavingUnmerged(t *testing.T) {
 		"exactly stages 1-3 should remain — a leftover stage 0 means the index is still unmerged")
 }
 
+// TestUnstageAll_RestoresUnchangedEntryInSHA256Repo covers rollback in a
+// SHA-256 repository. The delete line sent to update-index used a 40-digit
+// object ID, which Git rejects there, and the fallback then ran git rm --cached
+// on a file init never changed, leaving a staged deletion behind.
+func TestUnstageAll_RestoresRecordedEntryInSHA256Repo(t *testing.T) {
+	repo := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git %v: %s", args, out)
+		return string(out)
+	}
+	git("init", "-q", "--object-format=sha256")
+	git("config", "user.name", "Test User")
+	git("config", "user.email", "test@example.com")
+	abs := writeFileAt(t, repo, "AGENTS.md", "# committed\n")
+	git("add", "AGENTS.md")
+	git("commit", "-qm", "baseline")
+	// the user's own staged edit, which rollback has to put back exactly
+	writeFileAt(t, repo, "AGENTS.md", "# staged by the user\n")
+	git("add", "AGENTS.md")
+	before := git("ls-files", "--stage", "--", "AGENTS.md")
+
+	tracker := newInitTracker(repo)
+	tracker.trackModifiedFile(abs)
+	tracker.trackForceStage(abs)
+	writeFileAt(t, repo, "AGENTS.md", "# staged by the user\n<!-- ox edit -->\n")
+	tracker.stageAll()
+	tracker.rollback(true)
+
+	assert.Equal(t, before, git("ls-files", "--stage", "--", "AGENTS.md"),
+		"rollback must replay the recorded 64-digit index entry, not keep init's edit or stage a deletion")
+	got, err := os.ReadFile(abs)
+	require.NoError(t, err)
+	assert.Equal(t, "# staged by the user\n", string(got))
+	assert.Equal(t, "M  AGENTS.md\n", git("status", "--porcelain", "--", "AGENTS.md"))
+}
+
+// TestUnstageAll_TreatsTrackedPathsLiterally covers a path the repository
+// controls, such as a config symlink's target. Its name was read as a
+// pathspec, so ":(exclude)x" matched every other index entry, and written into
+// newline-separated update-index input, so a newline in it added a record.
+func TestUnstageAll_TreatsTrackedPathsLiterally(t *testing.T) {
+	repo := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git %v: %s", args, out)
+		return string(out)
+	}
+	git("init", "-q")
+	git("config", "user.name", "Test User")
+	git("config", "user.email", "test@example.com")
+	writeFileAt(t, repo, "README.md", "# committed\n")
+	git("add", "README.md")
+	git("commit", "-qm", "baseline")
+	before := git("ls-files", "--stage")
+
+	blob := strings.TrimSpace(git("hash-object", "-w", "--", "README.md"))
+	name := ":(exclude)x\n100644 " + blob + " 0\tinjected.txt"
+	abs := writeFileAt(t, repo, name, "written by init\n")
+
+	tracker := newInitTracker(repo)
+	tracker.trackCreatedFile(abs)
+	tracker.rollback(true)
+
+	assert.Equal(t, before, git("ls-files", "--stage"),
+		"rollback must leave the index as it was, with no record added from the path's name")
+	assert.NoFileExists(t, abs)
+}
+
+// TestUnstageAll_DropsStagedEditOfUntrackedFile covers a file that existed
+// but was not in the index when init ran. Rollback puts the old bytes back,
+// and the copy stageAll added then matches neither HEAD nor the file, so a
+// plain git rm --cached refused to drop it and the edit stayed staged.
+func TestUnstageAll_DropsStagedEditOfUntrackedFile(t *testing.T) {
+	repo := testGitRepo(t)
+	rel := filepath.Join(".sageox", ".gitignore")
+	abs := writeFileAt(t, repo, rel, "logs/\n")
+
+	tracker := newInitTracker(repo)
+	tracker.trackModifiedFile(abs)
+	require.NoError(t, os.WriteFile(abs, []byte("logs/\ncache/\n"), 0o644))
+	tracker.trackForceStage(abs)
+	tracker.stageAll()
+	require.Contains(t, stagedFiles(t, repo), filepath.ToSlash(rel), "precondition: init staged its edit")
+
+	tracker.rollback(true)
+
+	body, err := os.ReadFile(abs)
+	require.NoError(t, err)
+	assert.Equal(t, "logs/\n", string(body), "rollback restores the original bytes")
+	assert.NotContains(t, stagedFiles(t, repo), filepath.ToSlash(rel),
+		"rollback must not leave init's edit of a never-staged file in the index")
+}
+
 // TestStageAll_StagesClaudePrimaryInstructionFiles is the regression test
 // for the files ox writes via injectOxPrime. The later marker pass reports
 // them as alreadyPresent (injectOxPrime just wrote the marker), so gating
@@ -644,4 +744,117 @@ func TestInitDoesNotAdoptUntrackedScopedIgnoreWithUserRules(t *testing.T) {
 
 	assert.Empty(t, stagedFiles(t, repo),
 		"an untracked file with user-owned bytes outside the block must not be adopted")
+}
+
+// TestUnstageAll_WorksWithGlobalPathspecSettings covers a shell that sets
+// GIT_GLOB_PATHSPECS or GIT_ICASE_PATHSPECS. Git refuses --literal-pathspecs
+// beside either one, so the snapshot recorded nothing and the cleanup failed:
+// a refused init left its edit staged over the user's own staged change.
+func TestUnstageAll_WorksWithGlobalPathspecSettings(t *testing.T) {
+	for _, setting := range []string{"GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"} {
+		t.Run(setting, func(t *testing.T) {
+			repo := t.TempDir()
+			git := func(args ...string) string {
+				t.Helper()
+				cmd := exec.Command("git", args...)
+				cmd.Dir = repo
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "git %v: %s", args, out)
+				return string(out)
+			}
+			git("init", "-q")
+			git("config", "user.name", "Test User")
+			git("config", "user.email", "test@test.sageox.ai")
+			abs := writeFileAt(t, repo, "AGENTS.md", "# committed\n")
+			git("add", "AGENTS.md")
+			git("commit", "-qm", "baseline")
+			writeFileAt(t, repo, "AGENTS.md", "# staged by the user\n")
+			git("add", "AGENTS.md")
+			before := git("ls-files", "--stage", "--", "AGENTS.md")
+			created := writeFileAt(t, repo, "new-by-init.md", "written by init\n")
+
+			t.Setenv(setting, "1")
+			tracker := newInitTracker(repo)
+			tracker.trackModifiedFile(abs)
+			tracker.trackForceStage(abs)
+			tracker.trackCreatedFile(created)
+			tracker.trackForceStage(created)
+			writeFileAt(t, repo, "AGENTS.md", "# staged by the user\n<!-- ox edit -->\n")
+			tracker.stageAll()
+			tracker.rollback(true)
+
+			assert.Equal(t, before, git("ls-files", "--stage", "--", "AGENTS.md"),
+				"rollback must put back the user's staged entry, not keep init's edit")
+			assert.Empty(t, git("ls-files", "--stage", "--", "new-by-init.md"),
+				"a file init created must leave the index")
+		})
+	}
+}
+
+// TestUnstageAll_KeepsIntentToAdd covers a path the user marked with
+// `git add -N`: in the index, with nothing staged. Its entry reads like a staged
+// empty file, so replaying it staged an empty file, or for a link a symlink
+// with no target, that the user's next commit would carry.
+func TestUnstageAll_KeepsIntentToAdd(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		make  func(t *testing.T, repo string) string
+		ioxed func(t *testing.T, abs string)
+	}{
+		{
+			name: "regular file",
+			make: func(t *testing.T, repo string) string { return writeFileAt(t, repo, "NOTES.md", "the user's draft\n") },
+			ioxed: func(t *testing.T, abs string) {
+				require.NoError(t, os.WriteFile(abs, []byte("the user's draft\n<!-- ox edit -->\n"), 0o644))
+			},
+		},
+		{
+			name: "dangling symlink",
+			make: func(t *testing.T, repo string) string {
+				abs := filepath.Join(repo, "config-link.json")
+				if err := os.Symlink("missing-target.json", abs); err != nil {
+					t.Skipf("symlinks unavailable: %v", err)
+				}
+				return abs
+			},
+			ioxed: func(*testing.T, string) {},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := t.TempDir()
+			git := func(args ...string) string {
+				t.Helper()
+				cmd := exec.Command("git", args...)
+				cmd.Dir = repo
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "git %v: %s", args, out)
+				return string(out)
+			}
+			git("init", "-q")
+			git("config", "user.name", "Test User")
+			git("config", "user.email", "test@test.sageox.ai")
+			git("commit", "-q", "--allow-empty", "-m", "baseline")
+			abs := tt.make(t, repo)
+			rel := filepath.Base(abs)
+			git("add", "-N", "--", rel)
+			before := git("status", "--porcelain=v2", "--", rel)
+			require.Contains(t, before, " .A ", "precondition: marked intent-to-add, nothing staged")
+
+			tracker := newInitTracker(repo)
+			tracker.trackModifiedFile(abs)
+			tracker.trackForceStage(abs)
+			// what init records for a config link it writes through: the
+			// link's index entry, and the target it created
+			tracker.trackIndexEntry(abs)
+			tracker.trackCreatedFile(writeFileAt(t, repo, "created-by-init.json", "{}\n"))
+			tt.ioxed(t, abs)
+			tracker.stageAll()
+			require.NotContains(t, git("status", "--porcelain=v2", "--", rel), " .A ", "precondition: init staged the path")
+			tracker.rollback(true)
+
+			assert.Equal(t, before, git("status", "--porcelain=v2", "--", rel),
+				"rollback must leave the path marked intent-to-add")
+			assert.Empty(t, git("diff", "--cached", "--name-only"), "nothing may be left staged for the next commit")
+		})
+	}
 }
