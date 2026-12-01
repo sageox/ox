@@ -51,9 +51,10 @@ func EnsureZshenvPath(home, dir string) ZshenvOutcome {
 	}
 	out.Path = filepath.Join(home, ".zshenv")
 
-	// the directory lands inside one line of a file every zsh runs
-	if strings.ContainsAny(dir, "\r\n") {
-		out.Reason = "the install directory has a control character in its name"
+	// the directory lands inside one line of a file every zsh runs, as one
+	// PATH entry: a newline ends the line and a colon makes a second entry
+	if strings.ContainsAny(dir, "\r\n:") {
+		out.Reason = "the install directory has a newline, carriage return or colon in its name"
 		return out
 	}
 	if v := os.Getenv(NoModifyPathEnv); v != "" && v != "0" {
@@ -90,7 +91,8 @@ func EnsureZshenvPath(home, dir string) ZshenvOutcome {
 		return out
 	}
 
-	perm := os.FileMode(0o644)
+	// a new startup file is private: one that others can write runs their code
+	perm := os.FileMode(0o600)
 	if info, statErr := os.Stat(out.Path); statErr == nil {
 		perm = info.Mode().Perm()
 	}

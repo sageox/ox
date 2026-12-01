@@ -123,9 +123,10 @@ add_zshenv_path() {
         return 1
     fi
     # the directory lands inside one line of a file every zsh runs
+    # a newline ends the line; a colon makes a second PATH entry
     case "$dir" in
-        *$'\n'* | *$'\r'*)
-            ZSHENV_SKIP_REASON="the install directory has a control character in its name"
+        *$'\n'* | *$'\r'* | *:*)
+            ZSHENV_SKIP_REASON="the install directory has a newline, carriage return or colon in its name"
             return 1
             ;;
     esac
@@ -166,7 +167,8 @@ add_zshenv_path() {
         fi
     fi
 
-    if ! printf '%s%s\n%s\n%s\n' "$lead" "$ZSHENV_BLOCK_START" "$path_line" "$ZSHENV_BLOCK_END" >> "$target" 2>/dev/null; then
+    # umask 077: a new startup file is private, since one others can write runs their code
+    if ! (umask 077; printf '%s%s\n%s\n%s\n' "$lead" "$ZSHENV_BLOCK_START" "$path_line" "$ZSHENV_BLOCK_END" >> "$target") 2>/dev/null; then
         ZSHENV_SKIP_REASON="could not write ~/.zshenv"
         return 1
     fi

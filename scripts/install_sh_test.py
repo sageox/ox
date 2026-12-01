@@ -265,7 +265,24 @@ class ZshenvPathTest(unittest.TestCase):
         result = subprocess.run([str(self.bin / "bash"), "-c", script], env=env,
                                 cwd=self.home, capture_output=True, text=True, timeout=60)
         self.assertFalse(self.zshenv.exists(), result.stdout)
-        self.assertIn("control character", result.stdout)
+        self.assertIn("newline", result.stdout)
+
+    def test_a_colon_in_the_directory_is_never_written(self):
+        script = (f'source "{INSTALL_SH}"\n'
+                  f'print_path_warning "{self.home}/a:v1/bin/ox"\n')
+        env = {"PATH": str(self.bin), "HOME": str(self.home), "SHELL": "/bin/zsh"}
+        result = subprocess.run([str(self.bin / "bash"), "-c", script], env=env,
+                                cwd=self.home, capture_output=True, text=True, timeout=60)
+        self.assertFalse(self.zshenv.exists(), result.stdout)
+        self.assertIn("colon", result.stdout)
+
+    def test_a_new_zshenv_is_private_even_under_a_loose_umask(self):
+        script = (f'umask 0002\nsource "{INSTALL_SH}"\n'
+                  f'print_path_warning "{self.install_dir}/ox"\n')
+        env = {"PATH": str(self.bin), "HOME": str(self.home), "SHELL": "/bin/zsh"}
+        subprocess.run([str(self.bin / "bash"), "-c", script], env=env,
+                       cwd=self.home, capture_output=True, text=True, timeout=60)
+        self.assertEqual(oct(self.zshenv.stat().st_mode & 0o777), "0o600")
 
     def finish(self, shell="/bin/zsh", on_path=False, install_dir=None, **extra_env):
         """Run finish_install for an ox that already sits in install_dir."""

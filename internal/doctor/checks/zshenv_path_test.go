@@ -3,6 +3,7 @@ package checks
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -176,10 +177,12 @@ func TestEnsureZshenvPath_UnreadableTargetIsNotAnError(t *testing.T) {
 // A newline in the directory would end the export line early and put the rest
 // in a file every zsh runs. Failure prevented: a crafted install path becomes
 // code in ~/.zshenv.
-func TestEnsureZshenvPath_RefusesADirectoryWithControlCharacters(t *testing.T) {
+func TestEnsureZshenvPath_RefusesADirectoryThatBreaksOutOfOnePathEntry(t *testing.T) {
 	for name, dir := range map[string]string{
 		"newline":         "/opt/ox\nrm -rf ~\n/bin",
 		"carriage return": "/opt/ox\rbin",
+		// a colon splits one directory into two PATH entries, the second relative
+		"colon": "/opt/ox:v1/bin",
 	} {
 		t.Run(name, func(t *testing.T) {
 			home := t.TempDir()
@@ -189,8 +192,44 @@ func TestEnsureZshenvPath_RefusesADirectoryWithControlCharacters(t *testing.T) {
 			got := EnsureZshenvPath(home, dir)
 
 			assert.False(t, got.Changed)
-			assert.Contains(t, got.Reason, "control character")
+			assert.Contains(t, got.Reason, "colon")
 			assert.NoFileExists(t, filepath.Join(home, ".zshenv"))
 		})
 	}
+}
+
+// A startup file other users can write is a way to run commands as the user.
+// Failure prevented: a group-writable ~/.zshenv created under umask 0002.
+func TestEnsureZshenvPath_NewFileIsPrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes are not enforced on Windows")
+	}
+	home := t.TempDir()
+	t.Setenv("ZDOTDIR", "")
+	t.Setenv(NoModifyPathEnv, "")
+
+	EnsureZshenvPath(home, "/opt/ox/bin")
+
+	info, err := os.Stat(filepath.Join(home, ".zshenv"))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+}
+
+// An existing file keeps the mode its owner chose.
+func TestEnsureZshenvPath_ExistingFileKeepsItsMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes are not enforced on Windows")
+	}
+	home := t.TempDir()
+	t.Setenv("ZDOTDIR", "")
+	t.Setenv(NoModifyPathEnv, "")
+	path := filepath.Join(home, ".zshenv")
+	require.NoError(t, os.WriteFile(path, []byte("a=1\n"), 0o644))
+	require.NoError(t, os.Chmod(path, 0o644))
+
+	EnsureZshenvPath(home, "/opt/ox/bin")
+
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o644), info.Mode().Perm())
 }
