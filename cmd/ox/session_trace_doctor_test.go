@@ -236,17 +236,16 @@ func TestTraceDoctorHookStampFailureOmitsPausedTrace(t *testing.T) {
 			ctx := &HookContext{Phase: phaseEnd, AgentType: "claude-code", ProjectRoot: projectRoot, Marker: &SessionMarker{AgentID: state.AgentID}}
 			if door == "end" {
 				require.NoError(t, handleEnd(ctx))
-				// its drain could not read into a raw.jsonl that is not a file:
-				// the recording stays, owing its tail, for recovery to drain
-				kept, err := session.ReadRecordingStateFile(state.SessionPath)
-				require.NoError(t, err)
-				require.NotNil(t, kept)
-				require.NotNil(t, kept.StoppedAt)
-				require.True(t, kept.FinalDrainPending)
 			} else {
 				stopSessionForClear(ctx, state.AgentID)
-				require.NoFileExists(t, filepath.Join(state.SessionPath, ".recording.json"))
 			}
+			// either door's drain could not read into a raw.jsonl that is not a
+			// file: the recording stays, owing its tail, for recovery to drain
+			kept, err := session.ReadRecordingStateFile(state.SessionPath)
+			require.NoError(t, err)
+			require.NotNil(t, kept)
+			require.NotNil(t, kept.StoppedAt)
+			require.True(t, kept.FinalDrainPending)
 			require.NoError(t, os.Remove(rawPath))
 			require.NoError(t, os.Rename(backup, rawPath))
 			recovered, count, err := readCacheSessionMeta(rawPath)

@@ -3,6 +3,7 @@ package agentwork
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -174,9 +175,10 @@ func TestTheSweepRetriesAnOwedTailUntilItReadsSettled(t *testing.T) {
 }
 
 // No shortcut that finalizes a captured file as it is may take a recording
-// that owes its tail, whatever else it lacks: no adapter, a legacy Claude
-// capture with no repository to recheck, a hook recording with no transcript.
-// Each keeps its marker for a later pass; none is reported recovered.
+// that owes its tail, whatever else it lacks: no adapter, or a legacy Claude
+// capture with no repository to recheck. Each keeps its marker for a later
+// pass; none is reported recovered. (A hook recording with no transcript
+// looks it up instead: TestTheOwedTailLookupDecidesTheMarker.)
 func TestRecoveryKeepsEveryOwedTailItCannotDrain(t *testing.T) {
 	stoppedAt := time.Now().Add(-time.Hour)
 	for _, tc := range []struct {
@@ -185,7 +187,6 @@ func TestRecoveryKeepsEveryOwedTailItCannotDrain(t *testing.T) {
 	}{
 		{"no adapter", session.RecordingState{WatchMode: "hook"}},
 		{"legacy Claude capture with no repository", session.RecordingState{AdapterName: "claude-code", WatchMode: "hook", SessionFile: filepath.Join(t.TempDir(), owedTailNativeID+".jsonl"), AgentSessionID: owedTailNativeID}},
-		{"hook recording with no transcript", session.RecordingState{AdapterName: "codex", WatchMode: "hook"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sessionDir := t.TempDir()
@@ -222,5 +223,191 @@ func TestTheSweepKeepsAnOwedMarkerItCannotRecover(t *testing.T) {
 				require.NoFileExists(t, recPath)
 			}
 		})
+	}
+}
+
+// A pass that reads an owed tail as nothing while the transcript is rewritten
+// (a reader leaves an unfinished last record unread) has not shown the tail
+// empty: the captured turns stand as they are and the marker stays. The next
+// pass reads it settled, imports the turn, and only then clears the marker.
+func TestTheSweepKeepsAnOwedTailItReadAsNothingDuringARewrite(t *testing.T) {
+	reads := 0
+	adapter := &tailAdapter{emptyReads: 1}
+	ledgerPath, recPath, rawPath, transcript := owedTailRecording(t, "codex", adapter, false)
+	adapter.during = func(string) {
+		reads++
+		if reads == 1 {
+			data, err := os.ReadFile(transcript)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(transcript, append([]byte("{}\n"), data...), 0o600)) // rewritten in place
+		}
+	}
+	handler := NewSessionFinalizeHandlerForTest(nil)
+
+	handler.DetectOrphanedForAgent(ledgerPath, "OxOwedTail", 0)
+	require.FileExists(t, recPath, "pass 1 read nothing during a rewrite: the marker stays")
+	require.Len(t, capturedTurns(t, rawPath), 5)
+
+	handler.DetectOrphanedForAgent(ledgerPath, "OxOwedTail", 0)
+	require.Equal(t, "turn 6, the owed tail", capturedTurns(t, rawPath)[5], "pass 2 imports the tail")
+	require.NoFileExists(t, recPath, "and only then clears the marker")
+}
+
+// unbindTranscript makes the owed recording at recPath one no hook ever found
+// a transcript for: nothing captured, no transcript bound, and the transcript
+// moved under the adapter's own root in home, where a lookup would find it.
+func unbindTranscript(t *testing.T, adapterName, recPath, rawPath, transcript string) string {
+	t.Helper()
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	root := map[string]string{"claude-code": filepath.Join(home, ".claude", "projects", "bucket"), "codex": filepath.Join(home, ".codex", "sessions")}[adapterName]
+	require.NoError(t, os.MkdirAll(root, 0o700))
+	found := filepath.Join(root, filepath.Base(transcript))
+	require.NoError(t, os.Rename(transcript, found))
+	state, err := session.ReadRecordingStateFile(filepath.Dir(recPath))
+	require.NoError(t, err)
+	state.SessionFile, state.SourceOffset, state.EntryCount = "", 0, 0
+	writeRecordingState(t, recPath, *state)
+	require.NoError(t, os.WriteFile(rawPath, []byte(`{"_meta":{"agent_type":"`+adapterName+`"}}`+"\n"), 0o600))
+	return found
+}
+
+// A hook recording that stopped owing its tail before any hook found its
+// transcript is looked up again by each sweep, by its native session ID in
+// its repository. While no adapter can answer, the marker stays; once one
+// does, the transcript it finds is checked and drained from the persisted
+// cursor, and only then is the marker cleared.
+func TestTheSweepFindsTheTranscriptOfAnOwedTailNoHookBound(t *testing.T) {
+	for _, adapterName := range []string{"claude-code", "codex"} {
+		t.Run(adapterName, func(t *testing.T) {
+			adapter := &tailAdapter{}
+			ledgerPath, recPath, rawPath, transcript := owedTailRecording(t, adapterName, adapter, false)
+			found := unbindTranscript(t, adapterName, recPath, rawPath, transcript)
+			stored, err := session.ReadRecordingStateFile(filepath.Dir(recPath))
+			require.NoError(t, err)
+			var lookups []adapters.SessionLookup
+			adapter.find = func(lookup adapters.SessionLookup) (string, error) {
+				lookups = append(lookups, lookup)
+				return found, nil
+			}
+			adapter.want = 0 // read from the persisted cursor, the start: nothing was captured
+			registered, err := adapters.GetAdapter(adapterName)
+			require.NoError(t, err)
+			handler := NewSessionFinalizeHandlerForTest(nil)
+
+			adapters.Unregister(adapterName)
+			handler.DetectOrphanedForAgent(ledgerPath, "OxOwedTail", 0)
+			require.FileExists(t, recPath, "pass 1: no adapter answers, the marker stays")
+			require.Empty(t, capturedTurns(t, rawPath))
+
+			adapters.Register(registered)
+			handler.DetectOrphanedForAgent(ledgerPath, "OxOwedTail", 0)
+			require.Equal(t, []string{"turn 6, the owed tail"}, capturedTurns(t, rawPath), "pass 2 drains what it found")
+			require.NoFileExists(t, recPath, "and only then clears the marker")
+			require.Len(t, lookups, 1)
+			require.Equal(t, owedTailNativeID, lookups[0].AgentSessionID, "looked up by the recording's native session")
+			require.Equal(t, stored.WorkspacePath, lookups[0].RepoRoot, "in its repository")
+			require.Equal(t, []int64{0}, adapter.readAt())
+		})
+	}
+}
+
+// The lookup an owed tail needs decides the marker: one that completes and
+// finds no transcript shows nothing is owed (the agent never wrote one), so
+// the captured file stands and the marker goes; one that fails keeps it; and
+// a transcript found in another repository, or outside the adapter's own
+// root, is never imported.
+func TestTheOwedTailLookupDecidesTheMarker(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		answer  func(found string) (string, error)
+		foreign bool
+		kept    bool
+	}{
+		{"none exists", func(string) (string, error) { return "", adapters.ErrSessionNotFound }, false, false},
+		{"the lookup failed", func(string) (string, error) { return "", errors.New("projects unreadable") }, false, true},
+		{"another repository's transcript", func(found string) (string, error) { return found, nil }, true, true},
+		{"a transcript outside the adapter's root", func(found string) (string, error) {
+			outside := filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(found))), filepath.Base(found))
+			data, err := os.ReadFile(found)
+			if err != nil {
+				return "", err
+			}
+			return outside, os.WriteFile(outside, data, 0o600)
+		}, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter := &tailAdapter{}
+			ledgerPath, recPath, rawPath, transcript := owedTailRecording(t, "claude-code", adapter, tc.foreign)
+			found := unbindTranscript(t, "claude-code", recPath, rawPath, transcript)
+			adapter.find = func(adapters.SessionLookup) (string, error) { return tc.answer(found) }
+			adapter.want = 0
+
+			NewSessionFinalizeHandlerForTest(nil).DetectOrphanedForAgent(ledgerPath, "OxOwedTail", 0)
+			if tc.kept {
+				require.FileExists(t, recPath)
+			} else {
+				require.NoFileExists(t, recPath)
+			}
+			require.Empty(t, capturedTurns(t, rawPath), "nothing imported")
+		})
+	}
+}
+
+// A ledger-path marker that cannot be parsed says nothing about the tail it
+// may owe, however old it is: the sweep keeps it, rather than finalize the
+// captured prefix alone. A readable one that owes nothing goes, as before.
+func TestTheSweepKeepsALedgerMarkerItCannotRead(t *testing.T) {
+	for name, marker := range map[string]string{
+		"unparseable":  `{not json`,
+		"owes nothing": `{"agent_id":"OxLedger","adapter_name":"codex","watch_mode":"hook","stopped_at":"2026-11-01T10:30:00Z"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("XDG_CACHE_HOME", t.TempDir())
+			ledgerPath := t.TempDir()
+			sessionsDir := filepath.Join(ledgerPath, "sessions")
+			sessionDir := filepath.Join(sessionsDir, "2026-11-01T10-00-person-OxLedger")
+			require.NoError(t, os.MkdirAll(sessionDir, 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(sessionDir, artifactRaw), []byte("{\"type\":\"header\",\"metadata\":{}}\n{\"type\":\"user\",\"content\":\"captured\"}\n"), 0o600))
+			recPath := filepath.Join(sessionDir, recordingMarker)
+			require.NoError(t, os.WriteFile(recPath, []byte(marker), 0o600))
+			old := time.Now().Add(-48 * time.Hour) // past the stale threshold by age alone
+			require.NoError(t, os.Chtimes(recPath, old, old))
+
+			_, _, _ = NewSessionFinalizeHandlerForTest(nil).detectInDir(sessionsDir, ledgerPath, true)
+			if name == "unparseable" {
+				require.FileExists(t, recPath)
+			} else {
+				require.NoFileExists(t, recPath)
+			}
+		})
+	}
+}
+
+// owesFinalDrain tells a marker that owes its tail, one that owes nothing,
+// one already gone (nothing to keep), and one it cannot read, which is an
+// error rather than "owes nothing".
+func TestOwesFinalDrain(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		return path
+	}
+	for name, tc := range map[string]struct {
+		path string
+		owed bool
+		err  bool
+	}{
+		"owes its tail": {write("owed.json", `{"final_drain_pending":true}`), true, false},
+		"owes nothing":  {write("clear.json", `{}`), false, false},
+		"gone":          {filepath.Join(dir, "gone.json"), false, false},
+		"unparseable":   {write("bad.json", `{not json`), false, true},
+		"unreadable":    {dir, false, true},
+	} {
+		owed, err := owesFinalDrain(tc.path)
+		require.Equal(t, tc.owed, owed, name)
+		require.Equal(t, tc.err, err != nil, name)
 	}
 }

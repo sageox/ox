@@ -43,6 +43,10 @@ const (
 	// HookStatusRawRefused: raw.jsonl is a symlink or another non-regular
 	// file (ErrRawNotRegular), so nothing was recovered, read or written.
 	HookStatusRawRefused = "raw-not-regular"
+	// HookStatusNotCapturing: the recording this capture was for is no longer
+	// capturing (stopped, by a stop that ran first; replaced; or gone), so
+	// nothing was read, and nothing shows its tail was.
+	HookStatusNotCapturing = "not-capturing"
 )
 
 // ErrRawNotRegular reports a raw.jsonl that is not a regular file. Rollback
@@ -145,10 +149,11 @@ type HookCapture struct {
 // append, checkpoint or header failure, an unsettled source, a transcript
 // lookup that failed, an adapter that could not be found, or one with no
 // incremental reader (recovery reads such a transcript whole, and a hook never
-// captured any of it).
+// captured any of it). Nor did one that read nothing because its recording
+// had stopped already: a concurrent stop's debt is not this capture's to clear.
 func (c HookCapture) Drained() bool {
 	switch c.Status {
-	case HookStatusDeferred, HookStatusUnsettled, HookStatusDiscoveryFailed,
+	case HookStatusDeferred, HookStatusUnsettled, HookStatusDiscoveryFailed, HookStatusNotCapturing,
 		"adapter-not-found", "adapter-no-incremental-reader",
 		"read-error", "append-failed", "checkpoint-failed", "header-write-failed":
 		return false
@@ -199,11 +204,11 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 	// The stop command sets this before waiting for the raw lock. A capture
 	// queued behind its final drain must never append to finalized content.
 	if HasExplicitStop(projectRoot, agentID) {
-		return HookCapture{}, nil
+		return HookCapture{Status: HookStatusNotCapturing}, nil
 	}
 	state, err := LoadRecordingStateForAgent(projectRoot, agentID)
 	if err != nil || state == nil || state.StoppedAt != nil {
-		return HookCapture{}, err
+		return HookCapture{Status: HookStatusNotCapturing}, err
 	}
 	changed := state.SessionPath != expectedSessionPath
 	if expectedSessionID != "" || state.SessionID != "" {
@@ -211,7 +216,7 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 	}
 	if changed {
 		slog.Debug("hook: afterTool session changed since lock acquired, skipping", "agentID", agentID, "lockedPath", expectedSessionPath, "currentPath", state.SessionPath, "lockedSessionID", expectedSessionID, "currentSessionID", state.SessionID)
-		return HookCapture{}, nil
+		return HookCapture{Status: HookStatusNotCapturing}, nil
 	}
 	// Checked before anything else touches the recording: a symlinked
 	// raw.jsonl turns the rollback below into a truncate of the file it names.

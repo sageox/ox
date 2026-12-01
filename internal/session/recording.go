@@ -245,13 +245,18 @@ type RecordingState struct {
 	StopMark *LifecycleEvent `json:"stop_mark,omitempty"`
 	// FinalDrainPending says the transcript's tail past the last capture is
 	// still owed a read. A hook that persists StoppedAt sets it with StoppedAt
-	// unless its own final drain finished (SessionEnd marks it before the
-	// drain, so a hook that dies mid-drain leaves it set; /clear drains
-	// nothing and always sets it). Recovery skips the tail only for StoppedAt
-	// without it; otherwise the tail is drained, up to the stop, before the
-	// marker is cleared. A CLI stop persists no StoppedAt and needs no flag:
-	// recovery never skips a recording it alone stopped.
+	// unless its own final drain finished (SessionEnd and /clear mark it
+	// before the drain, so a hook that dies mid-drain leaves it set). Recovery
+	// skips the tail only for StoppedAt without it; otherwise the tail is
+	// drained, up to the stop, before the marker is cleared. A CLI stop
+	// persists no StoppedAt and needs no flag: recovery never skips a
+	// recording it alone stopped.
 	FinalDrainPending bool `json:"final_drain_pending,omitempty"`
+	// FinalDrainToken names the stop whose drain took on FinalDrainPending
+	// last. Two stops can run at once (SessionEnd fires more than once): only
+	// the one holding the token may clear the flag, so a stop that drained
+	// can never clear a debt a later stop took on and has not settled.
+	FinalDrainToken string `json:"final_drain_token,omitempty"`
 	// CursorFinalDrainPending keeps an ended native recording recoverable until
 	// its exported final turn is complete. It never permits automatic restart.
 	CursorFinalDrainPending bool `json:"cursor_final_drain_pending,omitempty"`
@@ -763,6 +768,7 @@ func LoadRecordingStateForAgent(projectRoot, agentID string) (*RecordingState, e
 	if len(candidates) == 0 {
 		return nil, nil
 	}
+	dirs, candidates = preferLive(dirs, candidates)
 	s := candidates[0]
 	if len(candidates) > 1 {
 		// only read when it can decide something; unreadable, the first stands
@@ -786,6 +792,32 @@ func LoadRecordingStateForAgent(projectRoot, agentID string) (*RecordingState, e
 		)
 	}
 	return s, nil
+}
+
+// preferLive drops the stopped recordings from candidates when one is still
+// live. A stop that could not drain its tail keeps its marker for recovery
+// (FinalDrainPending), and the agent can start its next recording beside it
+// (a /clear continues in a recording of its own): every lookup by agent then
+// means the live one. Only stopped ones left, they stand as they are.
+func preferLive(dirs []string, candidates []*RecordingState) ([]string, []*RecordingState) {
+	var liveDirs []string
+	var live []*RecordingState
+	for i, c := range candidates {
+		if c.StoppedAt == nil {
+			liveDirs, live = append(liveDirs, dirs[i]), append(live, c)
+		}
+	}
+	if len(live) == 0 {
+		return dirs, candidates
+	}
+	return liveDirs, live
+}
+
+// OwesTailToRecovery reports a recording a stop kept only so recovery can
+// drain its transcript's tail: stopped, and still owing that read. It no
+// longer captures, so it does not keep the agent from recording again.
+func (r *RecordingState) OwesTailToRecovery() bool {
+	return r != nil && r.StoppedAt != nil && r.FinalDrainPending
 }
 
 // LoadQuarantinedRecordingsForAgent returns the agent's recordings held back for
@@ -868,6 +900,9 @@ func LoadRecordingStateForWorkspace(projectRoot, workspace string) (*RecordingSt
 	if err != nil {
 		return nil, err
 	}
+	// a stopped recording kept for recovery is never the workspace's recording
+	// while a live one is (preferLive)
+	sort.SliceStable(states, func(i, j int) bool { return states[i].StoppedAt == nil && states[j].StoppedAt != nil })
 	for _, s := range states {
 		if s.SourceRejected {
 			continue // held for review, not recording
@@ -1650,7 +1685,7 @@ func StartRecording(projectRoot string, opts StartRecordingOptions) (*RecordingS
 	if err != nil {
 		return nil, fmt.Errorf("check recording state project=%s: %w", projectRoot, err)
 	}
-	if existing != nil {
+	if existing != nil && !existing.OwesTailToRecovery() {
 		if existing.StopIncomplete {
 			// previous stop returned retry but agent restarted — clear stale state
 			slog.Info("clearing incomplete stop state", "agent_id", existing.AgentID)
@@ -1729,6 +1764,15 @@ func StartRecording(projectRoot string, opts StartRecordingOptions) (*RecordingS
 
 	// create session folder path
 	sessionPath := filepath.Join(sessionsBasePath, sessionName)
+	// A stop kept this minute's folder for recovery to drain its tail: the
+	// new recording takes a folder of its own, never that marker.
+	if data, readErr := os.ReadFile(recordingStatePath(sessionPath)); readErr == nil {
+		var occupant RecordingState
+		if json.Unmarshal(data, &occupant) == nil && occupant.OwesTailToRecovery() && !occupant.SourceRejected {
+			sessionName = generateSessionName(opts.AgentID, username, recordingID)
+			sessionPath = filepath.Join(sessionsBasePath, sessionName)
+		}
+	}
 
 	// A quarantined recording is evidence for manual review. If it holds this
 	// minute's folder, writing a new state there would overwrite the quarantine.

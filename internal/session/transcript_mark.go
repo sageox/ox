@@ -126,8 +126,14 @@ type transcriptPin struct {
 	err         error                  // the transcript could not be read to pin
 }
 
-// pinTranscript pins the transcript at path as it is now.
-func pinTranscript(path string) transcriptPin {
+// pinTranscript pins the transcript at path as it is now: every byte from
+// readStart (the cursor a read continues from) to its end, and at least the
+// transcriptMarkWindow before the end. A rewrite in place can grow the file
+// and still change bytes the read consumed well before the end window; only
+// growth past the pinned size is an append. The cost is one more read of the
+// bytes the read itself consumes, twice (here, and again at commit), accepted
+// so a batch never commits entries read from bytes that are no longer there.
+func pinTranscript(path string, readStart int64) transcriptPin {
 	pin := transcriptPin{path: path}
 	if path == "" {
 		return pin
@@ -144,9 +150,36 @@ func pinTranscript(path string) transcriptPin {
 		return pin
 	}
 	pin.size = info.Size()
-	pin.fingerprint, pin.err = fingerprintTranscript(path, pin.size, max(pin.size-transcriptMarkWindow, 0))
+	from := max(min(readStart, pin.size-transcriptMarkWindow), 0)
+	pin.fingerprint, pin.err = fingerprintTranscript(path, pin.size, from)
 	return pin
 }
+
+// CursorPin is the captured prefix a capture cursor ends: the transcript's
+// bytes just before it (PinCursor).
+type CursorPin struct{ pin transcriptPin }
+
+// PinCursor pins the bytes of path that end at offset. A same-path
+// replacement can keep its session and its owner and still shift every record
+// in it: a read from the old cursor then starts inside a record, which a
+// reader takes as a stale cursor and answers from the start, replaying turns
+// already captured. No transcript yet, or a cursor at 0, pins nothing.
+func PinCursor(path string, offset int64) CursorPin {
+	pin := transcriptPin{path: path}
+	if path == "" || offset <= 0 {
+		return CursorPin{pin}
+	}
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		return CursorPin{pin}
+	}
+	pin.size = offset
+	pin.fingerprint, pin.err = fingerprintTranscript(path, offset, max(offset-transcriptMarkWindow, 0))
+	return CursorPin{pin}
+}
+
+// Held reports whether the transcript still holds the pinned prefix up to the
+// cursor. The error is a transcript that cannot be read to tell.
+func (c CursorPin) Held() (bool, error) { return c.pin.held() }
 
 // held reports whether the transcript still holds the bytes it was pinned on:
 // grown since is an append; shorter, or other bytes, is a change. The error is
@@ -185,7 +218,9 @@ func CheckTranscript(state *RecordingState) TranscriptCheck {
 	if state.StopMark != nil {
 		check.stop, _ = checkMark(state, *state.StopMark)
 	}
-	check.pin = pinTranscript(state.SessionFile)
+	// a read continues from the capture cursor, or the start boundary before
+	// anything was captured (the same max every reader takes)
+	check.pin = pinTranscript(state.SessionFile, max(state.SourceOffset, state.StartOffset))
 	return check
 }
 

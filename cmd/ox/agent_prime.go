@@ -1312,7 +1312,9 @@ func inheritedParentOf(projectRoot, agentID string) inheritedParent {
 	}
 	if states, err := session.LoadAllRecordingStates(projectRoot); err == nil {
 		for _, s := range states {
-			if s.AgentID == launcher && s.IsAgentAlive() {
+			// a recording kept only for recovery to drain its tail is not the
+			// launcher's: its live one, beside it, is
+			if s.AgentID == launcher && s.IsAgentAlive() && !s.OwesTailToRecovery() {
 				return inheritedParent{AgentID: launcher, SessionID: s.SessionID, SessionPath: s.SessionPath,
 					PauseAnchor: session.LaunchedPauseAnchor(projectRoot, launcher, s.ParentPID)}
 			}
@@ -1765,8 +1767,9 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 		}
 	}
 
-	// check if already recording
-	if existing, err := session.LoadRecordingStateForAgent(projectRoot, agentID); err == nil && existing != nil {
+	// check if already recording; one kept only for recovery to drain its
+	// tail is not recording, and the next one starts beside it
+	if existing, err := session.LoadRecordingStateForAgent(projectRoot, agentID); err == nil && existing != nil && !existing.OwesTailToRecovery() {
 		if agentType == "cursor" && (existing.AgentSessionID != agentSessionID || existing.AdapterName != "cursor" || existing.StoppedAt != nil) {
 			return nil
 		}

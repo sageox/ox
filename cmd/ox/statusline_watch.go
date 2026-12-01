@@ -48,7 +48,9 @@ func resolveStatuslineSessionForDir(root string) string {
 	want := evalPath(root)
 	found := ""
 	for _, s := range states {
-		if s == nil || s.SourceRejected || s.WorkspacePath == "" || evalPath(s.WorkspacePath) != want || !s.IsAgentAlive() {
+		// one kept only for recovery to drain its tail names the conversation
+		// before a /clear, not the one recording now
+		if s == nil || s.SourceRejected || s.OwesTailToRecovery() || s.WorkspacePath == "" || evalPath(s.WorkspacePath) != want || !s.IsAgentAlive() {
 			continue
 		}
 		sid := strings.TrimSpace(s.AgentSessionID)

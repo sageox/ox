@@ -215,8 +215,13 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 		// stop fails and the recording stays: a stop persists no StoppedAt, so
 		// recovery drains the tail (a hook that persisted one set
 		// FinalDrainPending with it unless its own drain finished).
+		// the captured prefix the cursor ends, as this stop first found it
+		var boundary session.CursorPin
+		if state.AdapterName == "claude-code" && !skipDrain {
+			boundary = session.PinCursor(state.SessionFile, readOffset)
+		}
 		for attempt := 1; ; attempt++ {
-			err := drainFinalTail(projectRoot, state, rawPath, reader, readOffset, skipDrain)
+			err := drainFinalTail(projectRoot, state, rawPath, reader, readOffset, boundary, skipDrain)
 			if err == nil {
 				break
 			}
@@ -486,7 +491,7 @@ const (
 // it, once. state's cursor and count advance only when the batch commits; a
 // transcript that changed while it was read commits nothing
 // (session.ErrCaptureDeferred).
-func drainFinalTail(projectRoot string, state *session.RecordingState, rawPath string, reader adapters.IncrementalReader, readOffset int64, skipDrain bool) error {
+func drainFinalTail(projectRoot string, state *session.RecordingState, rawPath string, reader adapters.IncrementalReader, readOffset int64, boundary session.CursorPin, skipDrain bool) error {
 	var entries []adapters.RawEntry
 	var newOffset int64
 	var atRead session.TranscriptCheck
@@ -504,6 +509,13 @@ func drainFinalTail(projectRoot string, state *session.RecordingState, rawPath s
 			return nil
 		} else if snapshotErr != nil {
 			return fmt.Errorf("stat native session before final drain: %w", snapshotErr)
+		}
+		// A replacement keeps the session and its owner but can shift every
+		// record: read from the cursor only while it still ends the captured
+		// prefix, or the reader starts over and appends captured turns again.
+		// Nothing is reconciled here; the recording stays intact for later.
+		if held, err := boundary.Held(); err != nil || !held {
+			return fmt.Errorf("final drain cursor no longer ends the captured prefix: %w", errors.Join(session.ErrCaptureDeferred, err))
 		}
 	}
 	if !skipDrain {

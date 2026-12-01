@@ -819,19 +819,19 @@ func TestTranscriptPin(t *testing.T) {
 		return path
 	}
 	for name, path := range map[string]string{"no path": "", "not created": filepath.Join(dir, "missing.jsonl"), "empty": file("empty.jsonl", nil)} {
-		held, err := pinTranscript(path).held()
+		held, err := pinTranscript(path, 0).held()
 		require.NoError(t, err, name)
 		require.True(t, held, name)
 	}
 	unreadable := filepath.Join(dir, "a-directory")
 	require.NoError(t, os.Mkdir(unreadable, 0o700))
-	_, err := pinTranscript(unreadable).held()
+	_, err := pinTranscript(unreadable, 0).held()
 	require.Error(t, err, "a transcript that cannot be read to pin")
-	_, err = pinTranscript(filepath.Join(file("a-file", nil), "below")).held()
+	_, err = pinTranscript(filepath.Join(file("a-file", nil), "below"), 0).held()
 	require.Error(t, err, "a transcript that cannot be looked up")
 
 	grows := file("grows.jsonl", bytes.Repeat([]byte("a"), 100))
-	pin := pinTranscript(grows)
+	pin := pinTranscript(grows, 0)
 	f, err := os.OpenFile(grows, os.O_APPEND|os.O_WRONLY, 0)
 	require.NoError(t, err)
 	_, err = f.Write([]byte("more"))
@@ -846,7 +846,7 @@ func TestTranscriptPin(t *testing.T) {
 		"shrunk":    func(path string) { require.NoError(t, os.Truncate(path, 50)) },
 	} {
 		path := file(name+".jsonl", bytes.Repeat([]byte("a"), 100))
-		pin := pinTranscript(path)
+		pin := pinTranscript(path, 0)
 		change(path)
 		held, err := pin.held()
 		require.NoError(t, err, name)
@@ -854,7 +854,7 @@ func TestTranscriptPin(t *testing.T) {
 	}
 
 	replaced := file("replaced.jsonl", bytes.Repeat([]byte("a"), 100))
-	pin = pinTranscript(replaced)
+	pin = pinTranscript(replaced, 0)
 	require.NoError(t, os.Remove(replaced))
 	require.NoError(t, os.Mkdir(replaced, 0o700))
 	_, err = pin.held()
@@ -882,6 +882,46 @@ func TestTranscriptCheckUnchanged(t *testing.T) {
 	require.True(t, CheckTranscript(nil).taken, "a check of no recording is still taken")
 }
 
+// A rewrite in place can grow the transcript and still change bytes a read
+// from the cursor consumed, well before the end window: every byte from the
+// cursor on is pinned, so the batch defers. Growth alone is an append.
+func TestATranscriptEditedInTheReadRangeDefers(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		edit     bool
+		deferred bool
+	}{
+		"grown":                              {false, false},
+		"edited in the read range and grown": {true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+			require.NoError(t, os.WriteFile(transcript, bytes.Repeat([]byte("a"), transcriptMarkWindow+4096), 0o600))
+			state := &RecordingState{AdapterName: "codex", SessionFile: transcript, SourceOffset: 100}
+			atRead := CheckTranscript(state)
+
+			f, err := os.OpenFile(transcript, os.O_RDWR, 0)
+			require.NoError(t, err)
+			if tc.edit {
+				_, err = f.WriteAt([]byte("b"), 150) // read from 100 on, outside the end window
+				require.NoError(t, err)
+			}
+			info, err := f.Stat()
+			require.NoError(t, err)
+			_, err = f.WriteAt([]byte("grown"), info.Size())
+			require.NoError(t, err)
+			require.NoError(t, f.Close())
+
+			if err := atRead.Unchanged(state); tc.deferred {
+				require.ErrorIs(t, err, ErrCaptureDeferred)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
 // A capture drained the transcript when it read to the end, or had nothing to
 // read; one that stopped short did not, and its tail is owed.
 func TestHookCaptureDrained(t *testing.T) {
@@ -892,6 +932,7 @@ func TestHookCaptureDrained(t *testing.T) {
 		HookStatusDeferred: false, HookStatusUnsettled: false, "read-error": false, "append-failed": false,
 		"checkpoint-failed": false, "header-write-failed": false,
 		HookStatusDiscoveryFailed: false, "adapter-not-found": false, "adapter-no-incremental-reader": false,
+		HookStatusNotCapturing: false,
 	} {
 		require.Equal(t, drained, HookCapture{Status: status}.Drained(), status)
 	}
@@ -995,4 +1036,52 @@ func TestAnUntimedTurnInAnOwedTailBecomesAGap(t *testing.T) {
 	written, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, `{"reason":"unplaceable_after_stop","type":"gap"}`+"\n", string(written))
+}
+
+// A cursor pin holds while the transcript keeps the bytes that end at the
+// cursor: growth past it is an append. Bytes moved before it (a replacement
+// that lengthened a captured record), or a transcript now shorter than the
+// cursor, mean the cursor no longer ends the captured prefix. No transcript,
+// or a cursor at 0, pins nothing; one that cannot be read is an error.
+func TestCursorPin(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	transcript := func(name string) string {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, []byte("{\"turn\":1}\n{\"turn\":2}\n"), 0o600))
+		return path
+	}
+	cursor := int64(len("{\"turn\":1}\n"))
+	for name, tc := range map[string]struct {
+		pin    func() CursorPin
+		change func(path string)
+		held   bool
+	}{
+		"no transcript bound": {func() CursorPin { return PinCursor("", cursor) }, nil, true},
+		"a cursor at 0":       {func() CursorPin { return PinCursor(transcript("zero.jsonl"), 0) }, nil, true},
+		"not written yet":     {func() CursorPin { return PinCursor(filepath.Join(dir, "missing.jsonl"), cursor) }, nil, true},
+		"grown past the cursor": {func() CursorPin { return PinCursor(transcript("grown.jsonl"), cursor) }, func(path string) {
+			f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+			require.NoError(t, err)
+			_, err = f.WriteString("{\"turn\":3}\n")
+			require.NoError(t, err)
+			require.NoError(t, f.Close())
+		}, true},
+		"a captured record lengthened": {func() CursorPin { return PinCursor(transcript("shifted.jsonl"), cursor) }, func(path string) {
+			require.NoError(t, os.WriteFile(path, []byte("{\"turn\":1,\"pad\":\"x\"}\n{\"turn\":2}\n"), 0o600))
+		}, false},
+		"shorter than the cursor": {func() CursorPin { return PinCursor(transcript("shrunk.jsonl"), cursor) }, func(path string) {
+			require.NoError(t, os.Truncate(path, cursor-1))
+		}, false},
+	} {
+		pin := tc.pin()
+		if tc.change != nil {
+			tc.change(pin.pin.path)
+		}
+		held, err := pin.Held()
+		require.NoError(t, err, name)
+		require.Equal(t, tc.held, held, name)
+	}
+	_, err := PinCursor(dir, cursor).Held()
+	require.Error(t, err, "a transcript that cannot be read to pin")
 }

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -86,4 +88,86 @@ func TestFinalDrainFailsOnAReplacementFromAnotherRepository(t *testing.T) {
 	require.ErrorIs(t, err, claudesource.ErrUntrustedSource)
 	require.Equal(t, 1, adapter.reads)
 	require.NotContains(t, raw, "the owed turn")
+}
+
+// rewindingClaudeAdapter reads as the native tail reader does: a cursor that
+// does not end a record is taken as stale, and read from the start.
+type rewindingClaudeAdapter struct {
+	replacingClaudeAdapter
+}
+
+func (a *rewindingClaudeAdapter) ReadFromOffset(path string, offset int64) ([]adapters.RawEntry, int64, error) {
+	if data, err := os.ReadFile(path); err == nil && offset > 0 && (offset > int64(len(data)) || data[offset-1] != '\n') {
+		offset = 0
+	}
+	return a.replacingClaudeAdapter.ReadFromOffset(path, offset)
+}
+
+// padCaptured lengthens every captured turn's record, keeping each turn: an
+// atomic replacement that shifts the records behind the capture cursor.
+func padCaptured(t *testing.T) func([]byte) []byte {
+	return func(data []byte) []byte {
+		lines := strings.SplitAfter(string(data), "\n")
+		for i, line := range lines {
+			if !strings.Contains(line, "captured turn") {
+				continue
+			}
+			var record map[string]any
+			require.NoError(t, json.Unmarshal([]byte(line), &record))
+			record["padding"] = strings.Repeat("x", 250)
+			padded, err := json.Marshal(record)
+			require.NoError(t, err)
+			lines[i] = string(padded) + "\n"
+		}
+		return []byte(strings.Join(lines, ""))
+	}
+}
+
+// A replacement during the stop's final drain can keep the session and its
+// turns and still shift every record behind the capture cursor, so the cursor
+// lands inside one. Read from there, the reader starts over and the drain
+// would append captured turns again. The drain checks the cursor still ends
+// the captured prefix before every retry: it moved, so the stop defers with
+// the recording as it was, and nothing captured is written twice.
+func TestFinalDrainDefersWhenAReplacementShiftsTheCapturedPrefix(t *testing.T) {
+	for name, captured := range map[string]int{"the first captured record lengthened": 1, "both captured turns shifted past the cursor": 2} {
+		t.Run(name, func(t *testing.T) {
+			repo, agentID, source := setupHandleAfterToolTest(t)
+			state, err := session.LoadRecordingStateForAgent(repo, agentID)
+			require.NoError(t, err)
+			at := state.StartedAt.Add(time.Second)
+			var turns []string
+			for i := 1; i <= captured; i++ {
+				turns = append(turns, `{"type":"user","timestamp":"`+at.Format(time.RFC3339Nano)+`","message":{"role":"user","content":"captured turn `+strconv.Itoa(i)+`"}}`)
+			}
+			appendClaudeEntries(t, source, at, turns...)
+			capture, err := session.CaptureHookEntries(t.Context(), repo, agentID, state.SessionPath, state.SessionID, session.HookCaptureOptions{})
+			require.NoError(t, err)
+			require.Equal(t, session.HookStatusOK, capture.Status)
+			appendClaudeEntries(t, source, at,
+				`{"type":"user","timestamp":"`+at.Format(time.RFC3339Nano)+`","message":{"role":"user","content":"the owed turn"}}`)
+			state, err = session.LoadRecordingStateForAgent(repo, agentID)
+			require.NoError(t, err)
+			cursor := state.SourceOffset
+			require.Positive(t, cursor)
+			replaced := padCaptured(t)(mustRead(t, source))
+			require.NotEqual(t, byte('\n'), replaced[cursor-1], "precondition: the cursor lands inside a record of the replacement")
+
+			adapter := &rewindingClaudeAdapter{replacingClaudeAdapter{n: 1, change: padCaptured(t)}}
+			adapters.Unregister("claude-code")
+			adapters.Register(adapter)
+			raw := filepath.Join(state.SessionPath, "raw.jsonl")
+			_, err = finalizeIncrementalSession(repo, state, raw, adapter, &agentSessionResult{})
+
+			require.ErrorIs(t, err, session.ErrCaptureDeferred)
+			written := string(mustRead(t, raw))
+			for i := 1; i <= captured; i++ {
+				require.Equal(t, 1, strings.Count(written, "captured turn "+strconv.Itoa(i)), "captured once, never replayed")
+			}
+			require.NotContains(t, written, "the owed turn", "nothing read past a moved cursor")
+			kept, err := session.LoadRecordingStateForAgent(repo, agentID)
+			require.NoError(t, err)
+			require.Equal(t, cursor, kept.SourceOffset, "the recording stays as it was")
+		})
+	}
 }

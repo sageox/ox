@@ -134,10 +134,11 @@ func TestSessionEndHandsOnARecordingItDrained(t *testing.T) {
 	require.Nil(t, gone, "cleared once handed on")
 }
 
-// /clear stops the recording without reading the transcript: StoppedAt is
-// persisted with FinalDrainPending in the same write, so a recording kept past
-// the clear owes its tail, and recovery drains it.
-func TestClearPersistsStoppedAtOwingTheTail(t *testing.T) {
+// /clear reads the stopped recording's tail itself, as SessionEnd does, and
+// stops it where the transcript ended: a drain that finished hands it on
+// owing nothing (TestClearKeepsTheRecordingWhoseTailItCouldNotDrain covers
+// one that did not).
+func TestClearDrainsTheTailBeforeHandingOn(t *testing.T) {
 	adapter := &endDrainAdapter{name: "clear-drain-test"}
 	projectRoot, state, _, finalized := endDrainRecording(t, adapter)
 	var stoppedWith *session.RecordingState
@@ -151,7 +152,7 @@ func TestClearPersistsStoppedAtOwingTheTail(t *testing.T) {
 	require.NotEmpty(t, *finalized)
 	require.NotNil(t, stoppedWith)
 	require.NotNil(t, stoppedWith.StoppedAt)
-	require.True(t, stoppedWith.FinalDrainPending)
+	require.False(t, stoppedWith.FinalDrainPending, "its tail was read")
 	require.NotNil(t, stoppedWith.StopMark, "with where the transcript ended at the stop")
 	require.Positive(t, stoppedWith.StopMark.Offset)
 }
@@ -173,4 +174,55 @@ func TestSessionEndHoldsAHeldRecordingWhoseDrainDefers(t *testing.T) {
 	require.NotNil(t, kept, "the recording stays for recovery")
 	require.True(t, kept.FinalDrainPending)
 	require.Empty(t, *finalized)
+}
+
+// Two SessionEnds can run at once on one recording. The one whose drain
+// defers stops the recording still owing its tail; the other drains next and
+// reads nothing from a recording already stopped. Reading nothing is not
+// draining: the debt stays, and the recording is kept for recovery rather
+// than finalized without its tail.
+func TestConcurrentSessionEndsKeepTheDebtTheDeferredOneLeft(t *testing.T) {
+	adapter := &endDrainAdapter{name: "end-drain-concurrent"}
+	var reads int
+	projectRoot, state, transcript, finalized := endDrainRecording(t, adapter)
+	adapter.during = rewriteDuring(t, transcript, 1<<10, &reads)
+	ctx := &HookContext{Phase: phaseEnd, AgentType: adapter.name, ProjectRoot: projectRoot, Marker: &SessionMarker{AgentID: state.AgentID}}
+	prior := drainAtEnd
+	t.Cleanup(func() { drainAtEnd = prior })
+	other := false
+	drainAtEnd = func(c *HookContext, agentID string, s *session.RecordingState) bool {
+		if !other {
+			other = true
+			require.NoError(t, handleEnd(ctx), "the other SessionEnd runs first, and its drain defers")
+		}
+		return prior(c, agentID, s)
+	}
+
+	require.NoError(t, handleEnd(ctx))
+	require.True(t, other)
+	kept, err := session.ReadRecordingStateFile(state.SessionPath)
+	require.NoError(t, err)
+	require.NotNil(t, kept, "kept for recovery")
+	require.True(t, kept.FinalDrainPending, "the debt the deferred drain left stays")
+	require.Empty(t, *finalized, "nothing finalized without its tail")
+}
+
+// A stop's drain settles only its own debt: one that finished clears the flag
+// while its token still holds it, never after another stop took the debt on.
+func TestSettleFinalDrainClearsOnlyItsOwnDebt(t *testing.T) {
+	for name, tc := range map[string]struct {
+		held    string
+		drained bool
+		owed    bool
+	}{
+		"its own, drained":           {"mine", true, false},
+		"another stop's, drained":    {"theirs", true, true},
+		"its own, the drain stopped": {"mine", false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &session.RecordingState{FinalDrainPending: true, FinalDrainToken: tc.held}
+			settleFinalDrain(s, "mine", tc.drained)
+			require.Equal(t, tc.owed, s.FinalDrainPending)
+		})
+	}
 }

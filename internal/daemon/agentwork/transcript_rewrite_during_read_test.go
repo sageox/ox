@@ -199,14 +199,33 @@ type tailAdapter struct {
 	offsets []int64 // each offset a read asked for
 	want    int64   // the offset the owed tail is at; any other read finds nothing
 	next    int64   // the cursor a read moves to; 400 when unset
+	// emptyReads is how many first reads return nothing, as a reader does
+	// that leaves an unfinished last record unread
+	emptyReads int
+	// find answers a transcript lookup in place of the adapter's own
+	find func(adapters.SessionLookup) (string, error)
+}
+
+func (a *tailAdapter) FindSessionFile(lookup adapters.SessionLookup) (string, error) {
+	if a.find != nil {
+		return a.find(lookup)
+	}
+	return a.Adapter.FindSessionFile(lookup)
 }
 
 func (a *tailAdapter) ReadFromOffset(path string, offset int64) ([]adapters.RawEntry, int64, error) {
 	a.mu.Lock()
 	a.offsets = append(a.offsets, offset)
+	empty := a.emptyReads > 0
+	if empty {
+		a.emptyReads--
+	}
 	a.mu.Unlock()
 	if a.during != nil {
 		a.during(path)
+	}
+	if empty {
+		return nil, offset, nil
 	}
 	if a.want > 0 && offset != a.want {
 		return nil, offset, nil
