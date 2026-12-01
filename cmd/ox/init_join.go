@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -15,6 +17,8 @@ import (
 	"github.com/sageox/ox/internal/errkind"
 	"github.com/sageox/ox/internal/skillmanager"
 	"github.com/sageox/ox/internal/ui"
+	"github.com/sageox/ox/internal/version"
+	"github.com/sageox/ox/pkg/adapterprotocol"
 )
 
 // joinRepoIDPattern admits the IDs ox mints (repo_<uuid>) and nothing that can
@@ -25,16 +29,17 @@ var joinRepoIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 // another machine already initialized and committed, so `ox init` should join
 // this machine to it rather than initialize it again.
 //
-// All three must hold: git tracks .sageox/config.json (it arrived by a push and
-// a pull, not from a local init that never finished), the file is still on
+// All three must hold: .sageox/config.json is committed (it arrived by a push
+// and a pull, not from a local init that never finished), the file is still on
 // disk, and it names both a repo_id and a team_id (without them nothing was
 // registered, so there is nothing to join). The repo_id must also be a plain
 // file-name segment: the file is committed, so any teammate or upstream can
 // write it, and the ID becomes part of a path under .sageox/. Anything else
 // keeps the first-run path, which still registers the repo.
 func joinableInitializedRepo(gitRoot string) bool {
-	tracked, err := gitTracksPath(gitRoot, ".sageox/config.json")
-	if err != nil || !tracked || !config.IsInitialized(gitRoot) {
+	// In HEAD, not merely in the index: an init that staged the config and
+	// stopped before registering would otherwise read as a repo to join.
+	if !committedInHEAD(gitRoot, ".sageox/config.json") || !config.IsInitialized(gitRoot) {
 		return false
 	}
 	projectCfg, err := config.LoadProjectConfig(gitRoot)
@@ -148,6 +153,41 @@ func ensureGitCommitHooks(gitRoot string, quiet bool) {
 	}
 }
 
+// committedInHEAD reports whether rel exists in the commit HEAD points to.
+func committedInHEAD(gitRoot, rel string) bool {
+	cmd := exec.Command("git", "-C", gitRoot, "cat-file", "-e", "HEAD:"+filepath.ToSlash(rel))
+	return cmd.Run() == nil
+}
+
+// errJoinWouldEditCommitted is the gate's veto: restoring the skills would
+// change files the repo commits.
+type errJoinWouldEditCommitted struct{ paths []string }
+
+func (e *errJoinWouldEditCommitted) Error() string {
+	return "restoring AI coworker assets would change committed files: " + strings.Join(e.paths, ", ")
+}
+
+// joinSkillGate vetoes a skill plan that would write, update or remove a file
+// git tracks. The automatic apply already refuses a tracked lockfile or ignore
+// change; this covers the tracked skill files themselves (the on-ramp, and any
+// skill an older ox committed), which a newer ox would otherwise rewrite.
+func joinSkillGate(gitRoot string) func(*skillmanager.ReconcilePlan) error {
+	return func(plan *skillmanager.ReconcilePlan) error {
+		var touched []string
+		for _, set := range [][]skillmanager.FileAction{plan.Creates, plan.Updates, plan.Removes} {
+			for _, action := range set {
+				if tracked, err := gitTracksPath(gitRoot, action.Path); err == nil && tracked {
+					touched = append(touched, filepath.ToSlash(action.Path))
+				}
+			}
+		}
+		if len(touched) > 0 {
+			return &errJoinWouldEditCommitted{paths: touched}
+		}
+		return nil
+	}
+}
+
 // restoreCommittedSkills writes the skill files the committed lockfile selects
 // but this clone lacks (ox's own skills are gitignored), and records ownership
 // of the ones already here. It uses the automatic reconcile: machine-local
@@ -162,9 +202,22 @@ func restoreCommittedSkills(gitRoot string, quiet bool) {
 		}
 		return
 	}
-	plan, err := reconcileCommittedSkillsNonBlocking(gitRoot)
+	plan, err := skillmanager.ReconcileUpdateNonBlockingGated(gitRoot, version.Version,
+		func(desired skillmanager.DesiredSkills, targets []adapterprotocol.SkillTarget) (skillmanager.DesiredSkills, []adapterprotocol.SkillTarget, error) {
+			return desired, targets, nil
+		}, joinSkillGate(gitRoot))
+	var wouldEdit *errJoinWouldEditCommitted
+	if errors.As(err, &wouldEdit) {
+		cli.PrintWarning(fmt.Sprintf("Did not restore AI coworker assets: it would change committed files (%s). Run `ox doctor --fix` to update them.",
+			cli.SanitizeTerminalText(strings.Join(wouldEdit.paths, ", "))))
+		return
+	}
 	if err != nil {
 		cli.PrintWarning(fmt.Sprintf("Could not restore AI coworker assets: %v. Run `ox doctor --fix` to see why.", err))
+		return
+	}
+	if len(plan.Warnings) > 0 {
+		cli.PrintWarning("Did not restore AI coworker assets: " + cli.SanitizeTerminalText(strings.Join(plan.Warnings, "; ")))
 		return
 	}
 	// A conflict is a warning, so it prints even under --quiet.

@@ -46,6 +46,17 @@ func TestJoinableInitializedRepo(t *testing.T) {
 			want:  true,
 		},
 		{
+			// init staged the config, then stopped before registering: the index
+			// has it, no commit does
+			name: "config staged but not committed: init stopped before registering",
+			setup: func(t *testing.T, repo string) {
+				runGit(t, repo, "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "seed")
+				commitSageoxConfig(t, repo, configBody, false)
+				runGit(t, repo, "add", ".sageox/config.json")
+			},
+			want: false,
+		},
+		{
 			name:  "config on disk but never committed: a local init that did not finish",
 			setup: func(t *testing.T, repo string) { commitSageoxConfig(t, repo, configBody, false) },
 			want:  false,

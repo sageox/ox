@@ -3,15 +3,19 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sageox/ox/internal/api"
 	"github.com/sageox/ox/internal/auth"
 	"github.com/sageox/ox/internal/cli"
 	"github.com/sageox/ox/internal/endpoint"
@@ -241,4 +245,90 @@ func TestRunInit_SecondMachineDoesNotAdoptTheRepoEndpoint(t *testing.T) {
 	assert.Contains(t, stdout, "ox login --endpoint ")
 	assert.Contains(t, stdout, "https://other.example.test")
 	assert.NotEmpty(t, missingGitHooks(clone), "nothing is installed before the person opts in")
+}
+
+// TestRunInit_SecondMachineLeavesTheMarkerAlone: the join saves credentials
+// that list a ledger, and the committed .repo_ marker must stay as committed.
+//
+// Failure prevented: a join that caches the ledger URL and two timestamps into
+// the committed marker leaves every second machine's `git status` dirty, and a
+// different edit each run.
+func TestRunInit_SecondMachineLeavesTheMarkerAlone(t *testing.T) {
+	env := newOxE2E(t)
+	clone := initOnMachineA(t, env, false)
+	env.Handle("/api/v1/cli/repos", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(api.ReposResponse{
+			Token: "git-token", ServerURL: "https://git.example.test", Username: "u",
+			ExpiresAt: time.Now().Add(time.Hour),
+			Repos: map[string]api.RepoInfo{
+				"ledger": {Name: "ledger", URL: "https://git.example.test/ledger.git", Type: "ledger"},
+			},
+		})
+	})
+	asSecondMachine()
+
+	require.NoError(t, runInit())
+
+	assert.Empty(t, cloneStatus(t, clone), "join edited a committed file")
+}
+
+// TestRunInit_SecondMachineDoesNotRewriteTrackedSkillFiles: a skill file git
+// tracks is not the join's to write, whatever the plan wants.
+//
+// Failure prevented: a newer ox on the second machine rewrites the committed
+// on-ramp skill (or any skill an older ox committed), so the join leaves the
+// repo dirty with an edit nobody asked for.
+func TestRunInit_SecondMachineDoesNotRewriteTrackedSkillFiles(t *testing.T) {
+	env := newOxE2E(t)
+	clone := initOnMachineA(t, env, true)
+	onRamp := filepath.Join(clone, ".claude", "skills", "sageox", "SKILL.md")
+	require.FileExists(t, onRamp, "harness setup: the on-ramp is committed")
+	require.NoError(t, os.Remove(onRamp)) // the plan now wants to write a tracked path
+	asSecondMachine()
+	initQuiet = false
+
+	var err error
+	var stdout string
+	stderr := captureStderr(t, func() {
+		stdout = captureStdoutForPlanCLI(t, func() { err = runInit() })
+	})
+
+	require.NoError(t, err)
+	assert.NoFileExists(t, onRamp, "join wrote a tracked skill file")
+	assert.Contains(t, stdout+stderr, "would change committed files")
+	assert.Contains(t, stdout+stderr, "ox doctor --fix")
+	assert.NotContains(t, stdout, "AI coworker assets already up to date")
+	skill := filepath.Join(clone, ".claude", "skills", "ox-cli-prime", "SKILL.md")
+	assert.NoFileExists(t, skill, "the gate vetoes the whole restore, so nothing is half applied")
+}
+
+// TestRunInit_SecondMachineSaysWhenSkillsCannotBeRestored: a lockfile written
+// by a newer ox (a newer schema) is refused by the planner with a warning, and the join must not
+// report it as "up to date".
+func TestRunInit_SecondMachineSaysWhenSkillsCannotBeRestored(t *testing.T) {
+	env := newOxE2E(t)
+	clone := initOnMachineA(t, env, true)
+	lock := filepath.Join(clone, ".sageox", "skills.lock.json")
+	raw, err := os.ReadFile(lock)
+	require.NoError(t, err)
+	var doc map[string]any
+	require.NoError(t, json.Unmarshal(raw, &doc))
+	doc["schema_version"] = 99
+	raw, err = json.MarshalIndent(doc, "", "  ")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(lock, raw, 0o644))
+	commitInClone(t, clone, "a newer ox wrote the skills lockfile")
+	asSecondMachine()
+	initQuiet = false
+
+	var runErr error
+	var stdout string
+	stderr := captureStderr(t, func() {
+		stdout = captureStdoutForPlanCLI(t, func() { runErr = runInit() })
+	})
+
+	require.NoError(t, runErr)
+	assert.Contains(t, stdout+stderr, "newer than this ox supports")
+	assert.NotContains(t, stdout, "AI coworker assets already up to date")
 }

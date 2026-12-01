@@ -1208,6 +1208,22 @@ func ReconcileUpdateNonBlocking(repoRoot, version string, update DesiredUpdate) 
 // the same TeamSkillsResolved seam PlanWithTeamSkills takes: nil is every
 // other caller, unchanged. See PlanWithTeamSkills.
 func ReconcileUpdateNonBlockingWithTeamSkills(repoRoot, version string, update DesiredUpdate, resolved *TeamSkillsResolved) (*ReconcilePlan, error) {
+	return reconcileUpdateNonBlocking(repoRoot, version, update, resolved, nil)
+}
+
+// ReconcileUpdateNonBlockingGated is ReconcileUpdateNonBlocking with a veto that
+// runs between planning and applying, inside the same lock, as
+// ReconcileUpdateGated does for the explicit path. A gate that returns an error
+// skips Apply and that error is returned, with the plan, to the caller.
+//
+// It exists for callers that must not change tracked files and need to see the
+// plan first: the automatic apply refuses a tracked lockfile or .gitignore
+// change, but it cannot tell that an update to a tracked skill file is one.
+func ReconcileUpdateNonBlockingGated(repoRoot, version string, update DesiredUpdate, gate func(*ReconcilePlan) error) (*ReconcilePlan, error) {
+	return reconcileUpdateNonBlocking(repoRoot, version, update, nil, gate)
+}
+
+func reconcileUpdateNonBlocking(repoRoot, version string, update DesiredUpdate, resolved *TeamSkillsResolved, gate func(*ReconcilePlan) error) (*ReconcilePlan, error) {
 	var plan *ReconcilePlan
 	err := fileutil.WithFileLockTimeout(context.Background(), LockPath(repoRoot), nonBlockingLockWait, func() error {
 		desired, targets, err := LoadDesired(repoRoot)
@@ -1221,6 +1237,11 @@ func ReconcileUpdateNonBlockingWithTeamSkills(repoRoot, version string, update D
 		plan, err = PlanWithTeamSkills(repoRoot, version, desired, targets, resolved)
 		if err != nil {
 			return err
+		}
+		if gate != nil {
+			if err := gate(plan); err != nil {
+				return err
+			}
 		}
 		return applyAutomatic(plan)
 	})
