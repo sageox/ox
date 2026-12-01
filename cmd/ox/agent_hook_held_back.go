@@ -9,7 +9,6 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/sageox/ox/internal/daemon"
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/claudesource"
 )
@@ -112,27 +111,24 @@ func foreignCwdOf(reason string) (string, bool) {
 	return tagSafe.Replace(strconv.Quote(cwd)), true
 }
 
-// ownerStillRunning answers, from sources other than a recording's recorded
-// PID, whether an AI coworker still runs: its agent instance has a live
-// process, or the daemon has a recent heartbeat for it. The recorded PID can be
-// a hook shell that is gone while the agent idles between prompts, so a
-// recording is replaced only when these agree it has exited (sageox/ox#2084).
-func ownerStillRunning(projectRoot string) func(agentID string) bool {
+// ownerStillRunning answers, from a source other than a recording's recorded
+// PID, whether an AI coworker's earlier process still runs: its agent instance
+// names a live process that is not the one asking. The recorded PID can be a
+// hook shell that is gone while the agent idles between prompts, so a recording
+// is replaced only when this agrees it has exited (sageox/ox#2084).
+//
+// The asking process is left out because a successor conversation can reuse the
+// coworker ID, and its own process is not evidence about the owner it would
+// replace. The daemon's heartbeats are not used for the same reason: they are
+// keyed by coworker ID alone, so the successor's SessionStart heartbeat, sent
+// before prime runs, would read as the owner still being active.
+func ownerStillRunning(projectRoot string, askingPID int) func(agentID string) bool {
 	return func(agentID string) bool {
-		if store, err := getInstanceStore(projectRoot); err == nil {
-			if inst, err := store.Get(agentID); err == nil && inst.IsProcessAlive() {
-				return true
-			}
+		store, err := getInstanceStore(projectRoot)
+		if err != nil {
+			return false
 		}
-		if client := daemon.TryConnect(); client != nil {
-			if instances, err := client.Instances(); err == nil {
-				for _, inst := range instances {
-					if inst.AgentID == agentID && inst.Status == daemon.StatusActive {
-						return true
-					}
-				}
-			}
-		}
-		return false
+		inst, err := store.Get(agentID)
+		return err == nil && inst.ParentPID != askingPID && inst.IsProcessAlive()
 	}
 }

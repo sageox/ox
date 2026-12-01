@@ -3,10 +3,12 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/agentinstance"
 	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/ledger"
 	"github.com/sageox/ox/internal/session"
@@ -137,4 +139,50 @@ func TestAlreadyRecordingRefusal_CannotCarryTerminalControls(t *testing.T) {
 	assert.NotContains(t, msg, "\x1b")
 	assert.NotContains(t, msg, "\a")
 	assert.Equal(t, 1, strings.Count(msg, "\n"), "only the refusal's own line break remains: %q", msg)
+}
+
+// Failure prevented: the successor conversation reuses the exited owner's
+// coworker ID, and its own process (its instance, its heartbeats) is taken as
+// proof that the OWNER still runs. Prime then keeps the old recording, adds the
+// successor's conversation ID to it, and the successor never gets a recording
+// of its own (sageox/ox#2084). Liveness evidence must be about the old
+// owner's process, never the process that is asking.
+func TestPrimeStartsARecordingForASuccessorThatSharesTheCoworkerID(t *testing.T) {
+	projectRoot := primeLedgerFixture(t)
+	const agentID = "OxPrimeShare"
+	// the successor is this process: prime reads its agent process from here
+	t.Setenv("OX_PARENT_PID", strconv.Itoa(os.Getpid()))
+
+	first := startSessionRecording(projectRoot, agentID, "claude-code", inheritedParent{}, "", "claude-conversation-1")
+	require.NotNil(t, first)
+	old, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	require.NotNil(t, old)
+	gone := time.Now().Add(-time.Hour)
+	require.NoError(t, session.UpdateRecordingStateAt(old.SessionPath, old.SessionID, func(s *session.RecordingState) {
+		s.ParentPID = 999999999
+		s.StartedAt, s.LastHookAt = gone, &gone
+	}))
+	// the successor's own instance, written under the shared coworker ID
+	store, err := getInstanceStore(projectRoot)
+	require.NoError(t, err)
+	require.NoError(t, store.Add(&agentinstance.Instance{
+		AgentID: agentID, ServerSessionID: "oxsid_successor", CreatedAt: time.Now(),
+		ExpiresAt: time.Now().Add(time.Hour), ParentPID: os.Getpid(),
+	}))
+
+	status := startSessionRecording(projectRoot, agentID, "claude-code", inheritedParent{}, "", "claude-conversation-2")
+	require.NotNil(t, status)
+	assert.True(t, status.AutoStarted, "the successor must get a recording of its own")
+	active, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	require.NotNil(t, active)
+	assert.NotEqual(t, old.SessionID, active.SessionID)
+	assert.Equal(t, "claude-conversation-2", active.AgentSessionID)
+	kept, err := session.ReadRecordingStateFile(old.SessionPath)
+	require.NoError(t, err)
+	assert.Equal(t, "claude-conversation-1", kept.AgentSessionID, "the exited owner's recording keeps its own conversation")
+	for _, native := range kept.NativeSessions {
+		assert.NotEqual(t, "claude-conversation-2", native.ID, "the successor's conversation is not added to the old recording")
+	}
 }

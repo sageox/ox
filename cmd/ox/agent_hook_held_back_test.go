@@ -319,10 +319,12 @@ func TestOwnerStillRunning_UsesTheAgentInstanceNotTheRecordedPID(t *testing.T) {
 	} {
 		require.NoError(t, store.Add(inst))
 	}
-	running := ownerStillRunning(worktree)
+	running := ownerStillRunning(worktree, -1)
 	assert.True(t, running("OxIdle"), "an instance with a live process is running")
 	assert.False(t, running("OxGone"), "negative control: an instance whose process exited is not")
 	assert.False(t, running("OxUnknown"), "negative control: no instance at all is not")
+	// the instance of the process that is asking is not evidence about the owner it would replace
+	assert.False(t, ownerStillRunning(worktree, os.Getpid())("OxIdle"), "the asking process's own instance is not evidence")
 }
 
 // rediscoveringAdapter finds a transcript wherever it is asked to: what a
