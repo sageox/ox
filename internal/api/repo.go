@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -361,6 +362,8 @@ type DoctorRequestError struct {
 	// Err is the transport or decode error behind the failure. Nil when the
 	// server answered with a non-2xx status.
 	Err error
+	// BadRequest is true when the request could not be built (an unusable endpoint).
+	BadRequest bool
 }
 
 func (e *DoctorRequestError) Error() string {
@@ -379,8 +382,15 @@ func (e *DoctorRequestError) Error() string {
 func (e *DoctorRequestError) Unwrap() error { return e.Err }
 
 // Offline reports whether no response arrived. A server that answered, even
-// with an error status, proves the network is up.
-func (e *DoctorRequestError) Offline() bool { return e.Status == 0 }
+// with an error status, proves the network is up. A request ox could not even
+// build (an unusable endpoint) is not an outage either.
+func (e *DoctorRequestError) Offline() bool { return e.Status == 0 && !e.BadRequest }
+
+// doctorBuildError marks a failure to build the request, before any network use.
+type doctorBuildError struct{ err error }
+
+func (e *doctorBuildError) Error() string { return e.err.Error() }
+func (e *doctorBuildError) Unwrap() error { return e.err }
 
 // GetDoctorIssues calls GET /api/v1/repo/{repo_id}/doctor for cloud diagnostics.
 // On failure it returns a nil response and a *DoctorRequestError naming the
@@ -399,7 +409,8 @@ func (c *RepoClient) GetDoctorIssues(repoID string) (*DoctorResponse, error) {
 		status, bodyBytes, err = c.tryDoctorPathFollow(repoID, repoDoctorPathLegacy)
 	}
 	if err != nil {
-		return nil, &DoctorRequestError{Status: status, Err: err}
+		var buildErr *doctorBuildError
+		return nil, &DoctorRequestError{Status: status, Err: err, BadRequest: errors.As(err, &buildErr)}
 	}
 	if status < 200 || status >= 300 {
 		return nil, &DoctorRequestError{Status: status}
@@ -422,7 +433,7 @@ func (c *RepoClient) tryDoctorPathFollow(repoID, pathFmt string) (int, []byte, e
 	start := time.Now()
 	httpReq, err := useragent.NewRequest(context.Background(), "GET", reqURL, nil)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, &doctorBuildError{err: err}
 	}
 	if c.authToken != "" {
 		httpReq.Header.Set("Authorization", fmt.Sprintf("Bearer %s", c.authToken))
@@ -435,9 +446,11 @@ func (c *RepoClient) tryDoctorPathFollow(repoID, pathFmt string) (int, []byte, e
 	}
 	defer resp.Body.Close()
 	logger.LogHTTPResponse("GET", reqURL, resp.StatusCode, duration)
-	if resp.StatusCode == http.StatusNotFound {
-		io.Copy(io.Discard, resp.Body)
-		return http.StatusNotFound, nil, nil
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		// the status is the whole answer, so a body that breaks mid-read
+		// must not turn a 401 into "no response"
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode, nil, nil
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {

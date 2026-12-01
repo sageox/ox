@@ -252,6 +252,25 @@ func TestRenderDaemonSyncSection_ShowsLastSyncFromAnyWorkspace(t *testing.T) {
 	}
 }
 
+// TestRenderDaemonSyncSection_UnresponsiveLineFitsEightyColumns pins design
+// rule 12 for the new "running but not answering" diagnostic.
+//
+// Failure prevented: a 20-column label plus a 75-character message wrapped in
+// an 80-column terminal, breaking the row layout every other status line keeps.
+func TestRenderDaemonSyncSection_UnresponsiveLineFitsEightyColumns(t *testing.T) {
+	prev := daemonGetState
+	daemonGetState = func() daemon.DaemonState { return daemon.DaemonStateRunning }
+	t.Cleanup(func() { daemonGetState = prev })
+
+	got := renderDaemonSyncSection(nil, nil, nil, false, true)
+
+	for _, line := range strings.Split(stripANSIBubbles(got), "\n") {
+		if w := len([]rune(line)); w > 80 {
+			t.Errorf("line is %d columns, want at most 80: %q", w, line)
+		}
+	}
+}
+
 // --- AI Coworkers section ---
 
 // TestRenderAICoworkersSection_NoDaemonRendersNothing verifies the section stays

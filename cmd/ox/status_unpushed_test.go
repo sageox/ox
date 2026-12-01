@@ -97,3 +97,46 @@ func TestStatus_UnpushedCommitsAreNotReportedAsSynced(t *testing.T) {
 		})
 	}
 }
+
+// TestTeamContextViews_ShowUnpushedCommits drives the two text views of a Team
+// Context that the JSON path already covered: the compact table cell and the
+// detail card.
+//
+// Failure prevented: the default "Other Team Contexts" table and the detail
+// card read only the uncommitted count, so a clean checkout holding three
+// commits the remote never saw still said "synced" in the views a reader sees
+// first, while `ox status --json` reported the commits.
+func TestTeamContextViews_ShowUnpushedCommits(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: git clone operations")
+	}
+
+	tests := []struct {
+		name      string
+		ahead     int
+		wantCell  string
+		wantCard  string
+		omitsSync bool
+	}{
+		{"clean checkout stays synced (negative control)", 0, "✓ synced", "synced", false},
+		{"one unpushed commit", 1, "1 unpushed", "1 unpushed commit", true},
+		{"three unpushed commits warn", 3, "⚠ 3 unpushed", "3 unpushed commits", true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := cloneWithUnpushedCommits(t, tt.ahead)
+
+			cell := teamContextSyncCell(repo, nil)
+			assert.Equal(t, tt.wantCell, cell)
+			assert.LessOrEqual(t, len([]rune(cell)), tcSyncColumn, "cell must fit its table column")
+
+			card := stripANSIBubbles(renderRepoStatusValue(getGitRepoStatus(repo, time.Time{}, false)))
+			assert.Contains(t, card, tt.wantCard)
+			if tt.omitsSync {
+				assert.NotContains(t, cell, "synced")
+				assert.NotContains(t, card, "synced")
+			}
+		})
+	}
+}

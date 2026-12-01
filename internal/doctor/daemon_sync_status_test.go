@@ -46,6 +46,17 @@ func TestSyncStatusResult_AgreesWithSyncCounters(t *testing.T) {
 			wantMessage: "unknown",
 		},
 		{
+			name: "restart: a time loaded from disk is not a sync, so doctor agrees with status 'not syncing'",
+			status: &daemon.StatusData{
+				Uptime: 2 * time.Hour,
+				Workspaces: map[string][]daemon.WorkspaceSyncStatus{
+					"ledger": {{LastSync: now.Add(-time.Second)}}, // stamped at startup
+				},
+			},
+			wantStatus: StatusWarn,
+			wantNever:  true,
+		},
+		{
 			name:       "no syncs after the grace period: never",
 			status:     &daemon.StatusData{Uptime: 2 * time.Hour},
 			wantStatus: StatusWarn,

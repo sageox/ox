@@ -682,21 +682,27 @@ func cloudDoctorUnavailableDetail(err error) string {
 		return "SageOx cloud returned no diagnostics for this repo." + indent + skipped
 	}
 
-	switch {
-	case reqErr.Offline():
-		cause := "no response"
-		if reqErr.Err != nil {
-			cause = reqErr.Err.Error()
-			var urlErr *url.Error
-			if errors.As(reqErr.Err, &urlErr) && urlErr.Err != nil {
-				cause = urlErr.Err.Error() // drop the request URL, keep the dial error
-			}
+	// cause text can carry bytes a remote peer chose (a TLS error repeats the
+	// certificate's names), so strip terminal control sequences before printing
+	cause := "no response"
+	if reqErr.Err != nil {
+		cause = reqErr.Err.Error()
+		var urlErr *url.Error
+		if errors.As(reqErr.Err, &urlErr) && urlErr.Err != nil {
+			cause = urlErr.Err.Error() // drop the request URL, keep the dial error
 		}
+	}
+	cause = cli.SanitizeTerminalText(cause)
+
+	// the HTTP status is checked before any read error: a server that answered
+	// 401 told us what to do, however its body ended
+	switch {
+	case reqErr.BadRequest:
+		return fmt.Sprintf("ox could not build the cloud doctor request (%s).", cause) + indent +
+			"Check SAGEOX_ENDPOINT and the endpoint in .sageox/config.json. " + skipped
+	case reqErr.Offline():
 		return fmt.Sprintf("Could not reach SageOx cloud, so ox looks offline (%s).", cause) + indent +
 			skipped + " No action needed until the network is back."
-	case reqErr.Err != nil:
-		return fmt.Sprintf("SageOx cloud sent a response ox could not read (HTTP %d: %v).",
-			reqErr.Status, reqErr.Err) + indent + "You are online. " + skipped
 	case reqErr.Status == 401 || reqErr.Status == 403:
 		return fmt.Sprintf("SageOx cloud rejected this login (HTTP %d).", reqErr.Status) + indent +
 			"Run `ox login` to sign in again. " + skipped
@@ -706,6 +712,9 @@ func cloudDoctorUnavailableDetail(err error) string {
 	case reqErr.Status >= 500:
 		return fmt.Sprintf("SageOx cloud answered HTTP %d: the service had a problem.", reqErr.Status) + indent +
 			"You are online. Try again later. " + skipped
+	case reqErr.Err != nil:
+		return fmt.Sprintf("SageOx cloud sent a response ox could not read (HTTP %d: %s).",
+			reqErr.Status, cause) + indent + "You are online. " + skipped
 	default:
 		return fmt.Sprintf("SageOx cloud answered HTTP %d.", reqErr.Status) + indent +
 			"You are online. " + skipped

@@ -346,6 +346,15 @@ func TestGetDoctorIssues_FailureCarriesCause(t *testing.T) {
 			wantOffline: true,
 		},
 		{
+			name: "a 401 whose body breaks mid-read is still a 401",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Length", "100")
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte("partial"))
+			},
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
 			name:        "no connection is offline",
 			baseURL:     "http://127.0.0.1:1", // nothing listens on port 1
 			wantStatus:  0,
@@ -378,6 +387,26 @@ func TestGetDoctorIssues_FailureCarriesCause(t *testing.T) {
 			assert.NotEmpty(t, reqErr.Error())
 		})
 	}
+}
+
+// Failure prevented: an unusable SAGEOX_ENDPOINT such as "bad%zz" failed while
+// the request was built, read as "no response", and doctor told the user to
+// wait for the network instead of fixing the setting.
+func TestGetDoctorIssues_UnbuildableRequestIsNotOffline(t *testing.T) {
+	t.Parallel()
+	client := &RepoClient{
+		baseURL:    "https://bad%zz",
+		httpClient: &http.Client{Timeout: time.Second},
+		version:    "test-version",
+	}
+
+	resp, err := client.GetDoctorIssues("repo_test123")
+
+	assert.Nil(t, resp)
+	var reqErr *DoctorRequestError
+	require.ErrorAs(t, err, &reqErr)
+	assert.True(t, reqErr.BadRequest)
+	assert.False(t, reqErr.Offline(), "a bad endpoint is not a network outage")
 }
 
 func TestGetDoctorIssues_EmptyIssues_ReturnsEmptyList(t *testing.T) {

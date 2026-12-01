@@ -59,16 +59,28 @@ func TestStatusData_LatestSync(t *testing.T) {
 		{"no sync anywhere", &StatusData{}, time.Time{}},
 		{"scheduler time only", &StatusData{LastSync: ago(time.Minute)}, ago(time.Minute)},
 		{
-			name: "older daemon: zero scheduler time, workspace synced",
-			status: &StatusData{Workspaces: map[string][]WorkspaceSyncStatus{
+			name: "older daemon: zero scheduler time, syncs counted, workspace synced",
+			status: &StatusData{TotalSyncs: 100, Workspaces: map[string][]WorkspaceSyncStatus{
 				"team-context": {{LastSync: ago(5 * time.Minute)}},
 			}},
 			want: ago(5 * time.Minute),
 		},
 		{
+			// A restarted daemon reloads times from disk, and a Ledger with no
+			// saved time is stamped "now" at startup. Neither is a sync this
+			// daemon did, and `ox status` says "not syncing" for it.
+			name: "no sync this run: persisted or startup workspace times do not count",
+			status: &StatusData{Workspaces: map[string][]WorkspaceSyncStatus{
+				"ledger":       {{LastSync: ago(time.Second)}},
+				"team-context": {{LastSync: ago(10 * time.Minute)}},
+			}},
+			want: time.Time{},
+		},
+		{
 			name: "newest of scheduler and every workspace wins",
 			status: &StatusData{
-				LastSync: ago(time.Hour),
+				TotalSyncs: 5,
+				LastSync:   ago(time.Hour),
 				Workspaces: map[string][]WorkspaceSyncStatus{
 					"ledger":       {{LastSync: ago(30 * time.Minute)}},
 					"team-context": {{LastSync: ago(2 * time.Minute)}, {LastSync: ago(10 * time.Minute)}},
@@ -79,7 +91,8 @@ func TestStatusData_LatestSync(t *testing.T) {
 		{
 			name: "scheduler time newer than every workspace",
 			status: &StatusData{
-				LastSync: ago(time.Minute),
+				TotalSyncs: 5,
+				LastSync:   ago(time.Minute),
 				Workspaces: map[string][]WorkspaceSyncStatus{
 					"ledger": {{LastSync: ago(time.Hour)}},
 				},

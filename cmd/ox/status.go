@@ -202,8 +202,20 @@ func teamContextSyncCell(checkoutPath string, daemonStatus *daemon.StatusData) s
 		return "⚠ unreadable"
 	case repoStatus.UncommittedCount > 0:
 		return fmt.Sprintf("%d uncommitted", repoStatus.UncommittedCount)
+	case repoStatus.AheadCount >= status.UnpushedWarnThreshold:
+		return fmt.Sprintf("⚠ %d unpushed", repoStatus.AheadCount)
+	case repoStatus.AheadCount > 0:
+		return fmt.Sprintf("%d unpushed", repoStatus.AheadCount)
 	}
 	return "✓ synced"
+}
+
+// renderRepoStatusValue renders the Status value of a repo detail row from the
+// same summary the table cell and `ox status --json` use, so unpushed commits
+// show here too.
+func renderRepoStatusValue(repoStatus gitRepoStatus) string {
+	text, semantic := status.FormatGitRepoStatus(repoStatus)
+	return formatValue(text, semantic)
 }
 
 // teamContextTableColumns bounds each cell so the table fits 80 columns
@@ -996,16 +1008,8 @@ func renderGitReposSection(localCfg *config.LocalConfig, projectRoot string, dae
 		gitDir := filepath.Join(expectedPath, ".git")
 		if _, err := os.Stat(gitDir); err == nil {
 			repoStatus := getGitRepoStatus(expectedPath, time.Time{}, false)
-			if repoStatus.Error != "" {
-				b.WriteString(statusLabelStyle.Render("  Status"))
-				b.WriteString(formatValue(repoStatus.Error, "error"))
-			} else if repoStatus.UncommittedCount > 0 {
-				b.WriteString(statusLabelStyle.Render("  Status"))
-				b.WriteString(formatValue(fmt.Sprintf("%d uncommitted", repoStatus.UncommittedCount), "warning"))
-			} else {
-				b.WriteString(statusLabelStyle.Render("  Status"))
-				b.WriteString(formatValue("synced", "success"))
-			}
+			b.WriteString(statusLabelStyle.Render("  Status"))
+			b.WriteString(renderRepoStatusValue(repoStatus))
 			b.WriteString("\n")
 
 			// staleness warning
@@ -1249,7 +1253,10 @@ func renderDaemonSyncSection(ds *daemon.StatusData, syncHistory []daemon.SyncEve
 		case daemon.DaemonStateRunning:
 			// a live process whose status request failed: `ox doctor` says the
 			// daemon is running, so "not started" here would contradict it
-			b.WriteString(formatValue("running but not answering status requests (restart with 'ox daemon restart')", "warning"))
+			b.WriteString(formatValue("running but not answering", "warning"))
+			b.WriteString("\n")
+			b.WriteString(statusLabelStyle.Render(""))
+			b.WriteString(statusMutedStyle.Render("restart it with 'ox daemon restart'"))
 		default:
 			if projectInitialized {
 				b.WriteString(statusMutedStyle.Render("⟳ not started — run 'ox daemon start' or will auto-start on next agentic coding session"))
@@ -1295,6 +1302,7 @@ func renderDaemonSyncSection(ds *daemon.StatusData, syncHistory []daemon.SyncEve
 	isNotSyncing := ds.Running &&
 		ds.Uptime > daemonSyncWarningThreshold &&
 		ds.TotalSyncs == 0 &&
+		ds.LatestSync().IsZero() &&
 		ds.HasConfiguredRepos() &&
 		!bootstrapping // don't warn during bootstrap
 

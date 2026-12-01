@@ -328,14 +328,22 @@ type WorkspaceSyncStatus struct {
 // LatestSync is the time `ox status` and `ox doctor` both report as "last
 // sync": the newest of the scheduler's own timestamp and every workspace's.
 // One definition keeps the two commands in agreement. Reading the workspaces
-// too covers a daemon that has not yet been restarted onto a build that stamps
-// the scheduler time for every sync type. Returns the zero time when nothing
-// has synced. Safe to call on nil receiver.
+// too covers a daemon that has not yet been restarted onto a build that dates
+// every sync type.
+//
+// Workspace times count only after this daemon recorded a sync (TotalSyncs >
+// 0). Before that they are not evidence: a restart reloads them from disk, and
+// a Ledger with no saved time is stamped "now" at startup. `ox status` calls
+// that state "not syncing" or "initial sync in progress", and so must doctor.
+// Returns the zero time when nothing has synced. Safe to call on nil receiver.
 func (s *StatusData) LatestSync() time.Time {
 	if s == nil {
 		return time.Time{}
 	}
 	latest := s.LastSync
+	if s.TotalSyncs == 0 {
+		return latest
+	}
 	for _, wsList := range s.Workspaces {
 		for _, ws := range wsList {
 			if ws.LastSync.After(latest) {
