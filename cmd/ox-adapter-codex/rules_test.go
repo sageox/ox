@@ -335,3 +335,20 @@ func TestCodexRules_RealCodexAsksBeforePrimingAndDecidesNothingElse(t *testing.T
 		assert.Empty(t, codexDecision(t, rules, cmd...), "%v must keep Codex's default handling", cmd)
 	}
 }
+
+// A user-scope install without a home directory must stop before it writes
+// anything: the hooks path used to fall back to ".codex" in the working
+// directory, planting hooks in whatever repository the command ran in.
+func TestInstallHooks_UserScopeWithoutAHomeWritesNothing(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	isolateHome(t)
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+
+	resp, err := handleInstallHooks(adapterprotocol.HookParams{Scope: "user"})
+
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	assert.NoDirExists(t, filepath.Join(cwd, ".codex"))
+}

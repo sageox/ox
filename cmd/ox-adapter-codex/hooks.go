@@ -107,6 +107,13 @@ func (e codexHookEntry) MarshalJSON() ([]byte, error) {
 // --- install ---
 
 func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallHooksResponse, error) {
+	// without a home directory the user-scope paths would be relative to the
+	// working directory: stop before writing anything
+	if p.Scope == "user" {
+		if _, err := codexUserDir(); err != nil {
+			return nil, fmt.Errorf("cannot install user-wide Codex hooks: %w", err)
+		}
+	}
 	hooksPath := resolveHooksPath(p.RepoRoot, p.Scope)
 
 	hooksMap, rawMap, err := readHooksFile(hooksPath)
