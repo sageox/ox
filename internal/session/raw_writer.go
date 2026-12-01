@@ -49,7 +49,7 @@ type RawWriter struct {
 	// over raw.jsonl is taken from it, never from the entries handed in.
 	lines int
 
-	// For entries decided outside a capture batch (WriteEntry, SeeTitle,
+	// For entries decided outside a capture batch (WriteEntry, SkipEntry,
 	// SessionWriter.WriteTitle): the digest of the last title seen, and the
 	// recording whose span places them (DecideEntriesFor); nil places none.
 	lastTitle string
@@ -164,7 +164,7 @@ func (w *RawWriter) writeEntry(entry *SessionEntry) error {
 		return fmt.Errorf("raw writer: nil entry")
 	}
 	if entry.Type != SessionEntryTypeTitle && OutsideRecording(w.recording, *entry) {
-		return nil // a replay writes nothing the recording never captured
+		return w.skipEntry(*entry) // a replay writes nothing the recording never captured
 	}
 	if entry.Type == SessionEntryTypeTitle {
 		_, err := w.decideTitle(entry, false)
@@ -209,7 +209,7 @@ func (w *RawWriter) encode(v any) error {
 func (w *RawWriter) Lines() int { return w.lines }
 
 // DecideEntriesFor makes the writer decide the entries it is handed outside a
-// capture batch (WriteEntry, SeeTitle, SessionWriter.WriteTitle) as state's
+// capture batch (WriteEntry, SkipEntry, SessionWriter.WriteTitle) as state's
 // recording would, for a writer that rebuilds or recovers it from the agent's
 // transcript: an entry written outside what the recording captured
 // (OutsideRecording: before its start, or while paused) writes no line; a
@@ -225,13 +225,42 @@ func (w *RawWriter) DecideEntriesFor(state *RecordingState, seen string) {
 	w.lastTitle, w.recording = seen, &scope
 }
 
-// SeeTitle decides a title read while the recording was paused: it counts as
-// seen and is never written.
-func (w *RawWriter) SeeTitle(entry *SessionEntry) error {
+// SkipEntry passes over an entry its recording does not capture (masked by a
+// pause): nothing is written, but it counts as read. A title is seen, so its
+// unchanged repeat is not published either, and a credential command still
+// marks its call, so the result read later is suppressed whole.
+func (w *RawWriter) SkipEntry(entry *SessionEntry) error {
 	return w.withAppendLock(func() error {
-		_, err := w.decideTitle(entry, true)
-		return err
+		if entry.Type == SessionEntryTypeTitle {
+			_, err := w.decideTitle(entry, true)
+			return err
+		}
+		return w.skipEntry(*entry)
 	})
+}
+
+// SkipRaw is SkipEntry for a line already in raw.jsonl: a captured credential
+// command still marks its call for a result read after it.
+func (w *RawWriter) SkipRaw(data map[string]any) error {
+	return w.withAppendLock(func() error {
+		w.redactRawCommands(data, "")
+		return w.pendingCommandsFit()
+	})
+}
+
+// skipEntry keeps what an entry that is not written would have taught the
+// writer: a credential command's call, which suppresses its result whole
+// whenever that is read, and the bound on calls still waiting for one.
+func (w *RawWriter) skipEntry(entry SessionEntry) error {
+	w.cmdRedactor.RedactEntry(&entry) // a copy: only the bookkeeping stays
+	return w.pendingCommandsFit()
+}
+
+func (w *RawWriter) pendingCommandsFit() error {
+	if w.cmdRedactor.overflow {
+		return fmt.Errorf("too many unmatched credential-output calls")
+	}
+	return nil
 }
 
 // decideTitle decides a title entry handed in outside a capture batch, and
@@ -491,8 +520,8 @@ func (w *RawWriter) redactRaw(data map[string]any) error {
 	// Wrapped Store entries and imported history retain their native framing.
 	// Walk their objects too so wrapping a turn cannot bypass command policy.
 	w.redactRawCommands(normalized, "")
-	if w.cmdRedactor.overflow {
-		return fmt.Errorf("too many unmatched credential-output calls")
+	if err := w.pendingCommandsFit(); err != nil {
+		return err
 	}
 
 	w.redactor.RedactMap(normalized)
@@ -851,8 +880,12 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 				// at publication. Written while paused (or before the start)
 				// but read only after the resume, it would land past the
 				// pause's mask: it is not captured at all, as it would not
-				// have been had the capture run during the pause.
+				// have been had the capture run during the pause, but it is
+				// read as it would have been then (skipEntry).
 				if !suspended && OutsideRecording(state, entries[i]) {
+					if err := w.skipEntry(entries[i]); err != nil {
+						return err
+					}
 					continue
 				}
 				if err := w.writeEntry(&entries[i]); err != nil {

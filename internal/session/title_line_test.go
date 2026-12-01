@@ -684,10 +684,11 @@ func TestHookReadingARediscoveredTranscriptPublishesNoTitleFromBeforeTheStart(t 
 	require.Equal(t, 1, current.TranscriptEpoch, "positions recorded against the old transcript place nothing in it")
 }
 
-// placedTitle is a title read from the agent's transcript, written there at end.
+// placedTitle is a title read from the agent's transcript, written there in a
+// record ending at end.
 func placedTitle(at time.Time, title string, end int64) Entry {
 	e := titleEntry(at, title)
-	e.SourceEnd = end
+	e.SourceStart, e.SourceEnd = end-10, end
 	return e
 }
 

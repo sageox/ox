@@ -325,11 +325,36 @@ type RecordingState struct {
 // before that spelling was fixed is checked like any other.
 func (r *RecordingState) UnmarshalJSON(data []byte) error {
 	type plain RecordingState
-	if err := json.Unmarshal(data, (*plain)(r)); err != nil {
+	wire := struct {
+		*plain
+		ResumeOffset int64 `json:"resume_offset"` // written by an older ox
+	}{plain: (*plain)(r)}
+	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
 	r.AdapterName = canonicalRecordingAdapter(r.AdapterName)
+	r.migrateResumeOffset(wire.ResumeOffset)
 	return nil
+}
+
+// migrateResumeOffset moves the one position an older ox saved, the
+// transcript's size at the last resume (resume_offset), onto that resume, the
+// lifecycle event that carries it now. Its pause saved none, so the span runs
+// from the transcript's beginning: what the older rule held back (anything
+// written before that resume and still unread) stays held back. Older resumes
+// carried no position, so one that has a position was not written by it.
+func (r *RecordingState) migrateResumeOffset(resumeOffset int64) {
+	if resumeOffset <= 0 {
+		return
+	}
+	for i := len(r.Lifecycle) - 1; i >= 0; i-- {
+		if ev := &r.Lifecycle[i]; ev.Action == LifecycleActionResume {
+			if ev.Offset == 0 {
+				ev.Offset, ev.Epoch = resumeOffset, r.TranscriptEpoch
+			}
+			return
+		}
+	}
 }
 
 // canonicalRecordingAdapter spells every Claude Code alias "claude-code", the

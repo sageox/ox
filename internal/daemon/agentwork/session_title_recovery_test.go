@@ -243,3 +243,69 @@ func TestRecoveryNeverWritesATitleReadDuringAnOpenPause(t *testing.T) {
 	require.NotContains(t, string(data), "Off the record plan")
 	require.NotContains(t, string(data), "private turn")
 }
+
+// Recovery masks what a pause covered and writes the rest, so a credential
+// command masked by the pause, already captured or read now, still suppresses
+// its result read after the resume: the masked call is skipped, not forgotten.
+func TestRecoverySuppressesTheResultOfAMaskedCredentialCommand(t *testing.T) {
+	const secret = "correct-horse-battery-staple"
+	after := time.Now()
+	call := adapters.RawEntry{Timestamp: after, Role: adapterprotocol.RoleTool, ToolName: "Bash", CallID: "toolu_op",
+		ToolInput: `{"command":"op item get vault-login --fields password --reveal"}`}
+	result := adapters.RawEntry{Timestamp: after, Role: adapterprotocol.RoleTool, ToolOutput: secret, CallID: "toolu_op"}
+	callLine := `{"type":"tool","tool_name":"Bash","call_id":"toolu_op","tool_input":"{\"command\":\"op item get vault-login --fields password --reveal\"}"}`
+	tests := map[string]struct {
+		captured string
+		read     []adapters.RawEntry
+	}{
+		"the call already captured": {captured: callLine + "\n", read: []adapters.RawEntry{result}},
+		"the call read now":         {read: []adapters.RawEntry{call, result}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			original, err := adapters.GetAdapter("codex")
+			require.NoError(t, err)
+			adapters.Unregister("codex")
+			adapters.Register(&pausedTailAdapter{Adapter: original, entries: tt.read})
+			t.Cleanup(func() {
+				adapters.Unregister("codex")
+				adapters.Register(original)
+			})
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+			sessionDir := filepath.Join(t.TempDir(), ".sageox", "cache", "sessions", "recovery-OxSecret")
+			require.NoError(t, os.MkdirAll(sessionDir, 0o700))
+			sourceDir := filepath.Join(home, ".codex", "sessions")
+			require.NoError(t, os.MkdirAll(sourceDir, 0o700))
+			source := filepath.Join(sourceDir, "native.jsonl")
+			require.NoError(t, os.WriteFile(source, bytes.Repeat([]byte("x"), 400), 0o600))
+			pausedAt := after.Add(-2 * time.Minute)
+			state := session.RecordingState{
+				AgentID: "OxSecret", AdapterName: "codex", WatchMode: "tail",
+				SessionFile: source, SessionPath: sessionDir, ParentPID: 99999999,
+				StartedAt: after.Add(-time.Hour), SourceOffset: 300, EntryCount: 1 + strings.Count(tt.captured, "\n"),
+				// the line after the public turn is the pause's
+				Lifecycle: []session.LifecycleEvent{
+					{Action: session.LifecycleActionPause, At: pausedAt, Seq: 1},
+					{Action: session.LifecycleActionResume, At: pausedAt.Add(time.Minute), Seq: 2},
+				},
+			}
+			recPath := filepath.Join(sessionDir, recordingMarker)
+			writeRecordingState(t, recPath, state)
+			rawPath := filepath.Join(sessionDir, artifactRaw)
+			prefix := "{\"_meta\":{\"agent_type\":\"codex\"}}\n{\"type\":\"assistant\",\"content\":\"public turn\"}\n" + tt.captured
+			require.NoError(t, os.WriteFile(rawPath, []byte(prefix), 0o600))
+
+			recovered, err := recoverRawFromSessionFile(NewSessionFinalizeHandlerForTest(nil).logger, recPath, sessionDir, rawPath)
+			require.NoError(t, err)
+			require.True(t, recovered)
+			data, err := os.ReadFile(rawPath)
+			require.NoError(t, err)
+			require.Contains(t, string(data), "public turn")
+			require.NotContains(t, string(data), "op item get", "the masked call is not written")
+			require.NotContains(t, string(data), secret)
+			require.Contains(t, string(data), "[REDACTED:credential-output:op-item-get]")
+		})
+	}
+}

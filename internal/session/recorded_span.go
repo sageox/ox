@@ -17,11 +17,13 @@ import (
 // A resume does not read the transcript, so what the agent wrote while paused
 // can be read only after it; a pause's span is what the transcript gained
 // between its pause and its resume (LifecycleEvent.Offset), and an entry is
-// placed by where it was written (SessionEntry.SourceEnd). Position decides
-// wherever both are known in the current transcript. Otherwise time does: a
-// turn by its own time; a title, whose time is borrowed from an earlier
-// record, is held back if that time is not after the resume, since it may have
-// been written in the pause. An entry with neither is not placed (false).
+// placed by where its record begins (SessionEntry.SourceStart): one begun
+// while paused stays out even if its last bytes land after the resume.
+// Position decides wherever both are known in the current transcript.
+// Otherwise time does: a turn by its own time; a title, whose time is
+// borrowed from an earlier record, is held back if that time is not after the
+// resume, since it may have been written in the pause. An entry with neither
+// is not placed (false).
 //
 // A pause closed by stop, clear or expiry, or still open, runs to the end: no
 // later entry is captured as unpaused.
@@ -94,29 +96,34 @@ func pauseSpans(lifecycle []LifecycleEvent) []pauseSpan {
 // positioned reports whether the span's positions belong to state's current
 // transcript. A pause's position may be 0 (nothing written yet, or measured by
 // an older ox): the span then starts at the transcript's beginning, which only
-// ever holds back more.
+// ever holds back more. A resume below its pause means the transcript shrank
+// in place between them, so the two positions are not in one file.
 func (s pauseSpan) positioned(state *RecordingState) bool {
 	if s.pause.Epoch != state.TranscriptEpoch {
 		return false
 	}
-	return s.resume == nil || (s.resume.Epoch == state.TranscriptEpoch && s.resume.Offset > 0)
+	return s.resume == nil || (s.resume.Epoch == state.TranscriptEpoch && s.resume.Offset > 0 && s.resume.Offset >= s.pause.Offset)
 }
 
 func (s pauseSpan) holds(state *RecordingState, e SessionEntry) bool {
 	if e.SourceEnd > 0 && s.positioned(state) {
-		return e.SourceEnd > s.pause.Offset && (s.resume == nil || e.SourceEnd <= s.resume.Offset)
+		return e.SourceStart >= s.pause.Offset && (s.resume == nil || e.SourceStart < s.resume.Offset)
 	}
 	if e.Timestamp.IsZero() {
 		return false
 	}
-	if s.resume != nil && e.Timestamp.After(s.resume.At) {
-		return false
-	}
 	if e.Type == EntryTypeTitle {
-		return true
+		return s.resume == nil || !e.Timestamp.After(s.resume.At)
 	}
-	// entry times are whole seconds: one in the pause's own second may follow it
-	return !e.Timestamp.Before(s.pause.At.Truncate(time.Second))
+	// A time in whole seconds may have lost its fraction, so it stands for its
+	// whole second, and the turn is paused only if all of it lies in the pause.
+	// A tie with either boundary's second is kept: captured history is Sacred,
+	// and the doubt is under a second around the person's own toggle.
+	width := time.Nanosecond
+	if e.Timestamp.Nanosecond() == 0 {
+		width = time.Second
+	}
+	return !e.Timestamp.Before(s.pause.At) && (s.resume == nil || !e.Timestamp.Add(width).After(s.resume.At))
 }
 
 // TranscriptPosition is where state's transcript ends now: the position a

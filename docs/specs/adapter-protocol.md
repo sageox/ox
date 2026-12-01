@@ -456,6 +456,7 @@ All entry reading returns the same `RawEntry` shape:
   "tool_output":"",                       // error output only (not full stdout)
   "is_error":   false,                    // true if tool call failed
   "call_id":    "",                       // correlates tool call with response
+  "start":      0,                        // byte offset where the record begins, when known
   "end":        0                         // byte offset just past the record, when known
 }
 ```
@@ -464,11 +465,17 @@ A `role: "title"` entry carries the title the agent gave the session in `content
 wrote it (`adapterprotocol.RawTitle`): trimmed only, never empty, at most 8 KiB. Do not collapse
 whitespace or shorten it: ox runs every redaction rule over the whole title first, then collapses
 it and clips it to 200 runes. It is not a turn. Emit one only when the title changes; ox drops a
-repeat of the title a recording already has, so a read may resend the one it ends on. Set `end` on
-a title to the byte offset just past its own record (not the record it borrowed a time from): ox
-places a title by it, so one written before the recording's start or its last resume is never
-published, whatever time it carries. A title read while a recording is paused is never written,
-and stays suppressed until it changes.
+repeat of the title a recording already has, so a read may resend the one it ends on. Set `start`
+and `end` on a title to the bytes of its own record (not the record it borrowed a time from): ox
+places a title by them, so one written before the recording's start or while it was paused is
+never published, whatever time it carries. A title read while a recording is paused is never
+written, and stays suppressed until it changes.
+
+Set `start` and `end` on every entry whose source is a file the agent appends to: ox places an
+entry by where its record begins, so a turn begun while a recording was paused stays out even when
+it is read, or finished, after the resume. An entry with `end` but no `start` is placed by its last
+byte. Without positions ox places an entry by its `timestamp`, which must then be the time that
+turn was written, with the source's fraction of a second where it has one.
 
 ---
 

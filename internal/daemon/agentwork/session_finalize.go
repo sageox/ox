@@ -4020,8 +4020,14 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	}
 	rw.DecideEntriesFor(&state, seen)
 	headerLines := rw.Lines()
+	// a masked entry is not written but is read: a paused title is seen, so
+	// its unchanged repeat is not published either, and a paused credential
+	// command still suppresses its result read after the pause
 	for i, entry := range captured {
 		if session.IsSeqExcluded(i, ranges) {
+			if err := rw.SkipRaw(entry); err != nil {
+				return false, err
+			}
 			continue
 		}
 		if err := rw.WriteRaw(entry); err != nil {
@@ -4030,12 +4036,8 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	}
 	for i := range entries {
 		if !byPlace && session.IsSeqExcluded(len(captured)+i, ranges) {
-			if entries[i].Type == session.EntryTypeTitle {
-				// a paused title is seen, never written: its unchanged repeat
-				// after the pause is not published either
-				if err := rw.SeeTitle(&entries[i]); err != nil {
-					return false, err
-				}
+			if err := rw.SkipEntry(&entries[i]); err != nil {
+				return false, err
 			}
 			continue
 		}

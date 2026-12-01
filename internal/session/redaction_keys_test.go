@@ -51,8 +51,10 @@ func TestRedactionRulesRewriteValuesNotKeys(t *testing.T) {
 }
 
 // shapeKeySpans finds the line's own field names, on the line and one level
-// inside data, metadata and _meta, and nothing else: not a key the schema does
-// not name, not a key nested deeper or in a list, not text inside a value.
+// inside data, and every key under what ox writes (metadata, _meta, native
+// sessions, trace capture), and nothing else: not a key the schema does not
+// name, not one nested deeper in content or in its lists, not text inside a
+// value.
 func TestShapeKeySpans(t *testing.T) {
 	t.Parallel()
 	encoded, err := json.Marshal(map[string]any{
@@ -68,8 +70,18 @@ func TestShapeKeySpans(t *testing.T) {
 		keys = append(keys, string(encoded[span[0]:span[1]]))
 	}
 	require.ElementsMatch(t, []string{
-		`"type"`, `"data"`, `"role"`, `"tool_input"`, `"metadata"`, `"session_id"`, `"tool_input"`, `"content"`,
+		`"type"`, `"data"`, `"role"`, `"tool_input"`, `"metadata"`, `"session_id"`, `"list"`, `"type"`, `"tool_input"`, `"content"`,
 	}, keys)
+
+	// a number too large for a float64 does not end the walk before the keys after it
+	for _, number := range []string{"1", "1e400"} {
+		big := `{"data":{"n":` + number + `},"type":"tool_call"}`
+		var found []string
+		for _, span := range shapeKeySpans(big) {
+			found = append(found, big[span[0]:span[1]])
+		}
+		require.Equal(t, []string{`"data"`, `"type"`}, found, number)
+	}
 }
 
 // Every field name the published line schema gives a line, a header, a
@@ -124,7 +136,8 @@ func TestRedactionRulesRedactKeysOutsideTheLineShape(t *testing.T) {
 	t.Parallel()
 	lines := writeRawLines(t, `literal "ProjectFalcon" -> [REDACTED_CODENAME]
 literal "Nebula" -> (hidden)
-literal "session" -> [REDACTED_WORD]`,
+literal "session" -> [REDACTED_WORD]
+regex "^id$" -> [REDACTED_ID]`,
 		map[string]any{"type": "header", "metadata": map[string]any{"session_id": "ses_1"}},
 		map[string]any{
 			"type":          "tool_call",
@@ -184,4 +197,47 @@ regex "Owl[0-9]" -> (owl)`,
 		}, input(lines[0]))
 		require.Equal(t, map[string]any{"[REDACTED_SECRET]": "first", "[REDACTED_SECRET] (2)": "second"}, input(lines[1]))
 	}
+}
+
+// What ox writes about a recording keeps its field names at every depth, so
+// its readers still find them; what it holds is redacted like any value. A rule
+// for "id" renames an id in tool input, never a native session's.
+func TestOxWrittenMetadataKeepsItsKeysAtEveryDepth(t *testing.T) {
+	t.Parallel()
+	sighting := func() []any {
+		return []any{map[string]any{"id": "native-1", "source": "ProjectFalcon hook", "first_seen": "2026-12-01T10:00:00Z", "last_seen": "2026-12-01T11:00:00Z"}}
+	}
+	lines := writeRawLines(t, `regex "^id$" -> [REDACTED_ID]
+literal "ProjectFalcon" -> [REDACTED_CODENAME]`,
+		map[string]any{"type": "header", "metadata": map[string]any{"session_id": "ses_1", "native_sessions": sighting()}},
+		map[string]any{"_meta": map[string]any{"session_id": "ses_1", "native": map[string]any{"id": "x"}}},
+		map[string]any{"type": "footer", "native_sessions": sighting(), "trace_capture": map[string]any{"boundaries": []any{map[string]any{"action": "pause", "id": 1}}}},
+		map[string]any{"type": "tool_call", "tool_input": map[string]any{"id": "kept out"}})
+	require.Len(t, lines, 4)
+
+	var header struct {
+		Metadata StoreMeta `json:"metadata"`
+	}
+	require.NoError(t, json.Unmarshal(lines[0], &header))
+	require.Len(t, header.Metadata.NativeSessions, 1, "%s", lines[0])
+	require.Equal(t, "native-1", header.Metadata.NativeSessions[0].ID, "the header's sighting keeps its id field: %s", lines[0])
+	require.Equal(t, "[REDACTED_CODENAME] hook", header.Metadata.NativeSessions[0].Source, "its values are still redacted")
+
+	require.Contains(t, string(lines[1]), `"native":{"id":"x"}`)
+
+	var footer struct {
+		NativeSessions []map[string]any `json:"native_sessions"`
+		TraceCapture   struct {
+			Boundaries []map[string]any `json:"boundaries"`
+		} `json:"trace_capture"`
+	}
+	require.NoError(t, json.Unmarshal(lines[2], &footer))
+	require.Equal(t, "native-1", footer.NativeSessions[0]["id"], "the footer's sighting keeps its id field: %s", lines[2])
+	require.Equal(t, float64(1), footer.TraceCapture.Boundaries[0]["id"])
+
+	var call struct {
+		ToolInput map[string]any `json:"tool_input"`
+	}
+	require.NoError(t, json.Unmarshal(lines[3], &call))
+	require.Equal(t, map[string]any{"[REDACTED_ID]": "kept out"}, call.ToolInput)
 }

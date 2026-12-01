@@ -31,9 +31,12 @@ var lineSchemaKeys = func() map[string]bool {
 	return keys
 }()
 
-// lineWrapperKeys hold a nested object whose own keys are line schema too: a
-// wrapped entry's data, a header's metadata, an import header's _meta.
-var lineWrapperKeys = map[string]bool{"data": true, "metadata": true, "_meta": true}
+// oxWrittenKeys hold what ox writes about a recording, never what was said:
+// a header's metadata, an import header's _meta, a footer's native session
+// sightings and trace capture. Every key under them, at any depth, is shape:
+// a rule for "id" must not rename a native session's id, which its reader
+// binds by name. Their values are redacted like any other.
+var oxWrittenKeys = map[string]bool{"metadata": true, "_meta": true, "native_sessions": true, "trace_capture": true}
 
 // keyScope says whose keys an object holds: the line's (shape, kept) or the
 // conversation's (what was said, redacted like a value).
@@ -41,19 +44,32 @@ type keyScope int
 
 const (
 	scopeContent keyScope = iota // tool input, content blocks, anything nested deeper
-	scopeWrapper                 // one level inside data, metadata or _meta
+	scopeWrapper                 // one level inside a wrapped entry's data
 	scopeLine                    // the line itself
+	scopeOx                      // anywhere under an ox-written field
 )
 
+// child is the scope of the value under key in an object of scope s.
 func (s keyScope) child(key string) keyScope {
-	if s == scopeLine && lineWrapperKeys[key] {
+	switch {
+	case s == scopeOx, s == scopeLine && oxWrittenKeys[key]:
+		return scopeOx
+	case s == scopeLine && key == "data":
 		return scopeWrapper
 	}
 	return scopeContent
 }
 
+// inList is the scope of an item in a list of scope s.
+func (s keyScope) inList() keyScope {
+	if s == scopeOx {
+		return scopeOx
+	}
+	return scopeContent
+}
+
 func (s keyScope) keeps(key string) bool {
-	return s != scopeContent && lineSchemaKeys[key]
+	return s == scopeOx || s != scopeContent && lineSchemaKeys[key]
 }
 
 // shapeKeySpans returns where each of the line's own schema keys lies in
@@ -62,6 +78,7 @@ func (s keyScope) keeps(key string) bool {
 // is a value, not a key.
 func shapeKeySpans(encoded string) [][2]int {
 	dec := json.NewDecoder(strings.NewReader(encoded))
+	dec.UseNumber() // a number past float64 must not end the walk early
 	type container struct {
 		object, wantKey bool
 		scope           keyScope
@@ -78,11 +95,10 @@ func shapeKeySpans(encoded string) [][2]int {
 			switch delim {
 			case '{', '[':
 				scope := scopeLine
-				if n := len(stack); n > 0 {
+				if n := len(stack); n > 0 && stack[n-1].object {
 					scope = stack[n-1].scope.child(stack[n-1].key)
-					if !stack[n-1].object {
-						scope = scopeContent
-					}
+				} else if n > 0 {
+					scope = stack[n-1].scope.inList()
 				}
 				stack = append(stack, container{object: delim == '{', wantKey: delim == '{', scope: scope})
 				continue

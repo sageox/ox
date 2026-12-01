@@ -883,7 +883,7 @@ func (r *Redactor) redactMapPatterns(value any, scope keyScope) bool {
 					changed = true
 				}
 			} else {
-				changed = r.redactMapPatterns(val, scopeContent) || changed
+				changed = r.redactMapPatterns(val, scope.inList()) || changed
 			}
 		}
 	}

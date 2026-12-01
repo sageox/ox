@@ -55,7 +55,7 @@ func ConvertRawEntries(rawEntries []adapters.RawEntry) []Entry {
 			CallID:     raw.CallID,
 		}
 		entry.Type = MapRoleToEntryType(raw.Role)
-		entry.SourceEnd = raw.End
+		entry.SourceStart, entry.SourceEnd = recordStart(raw), raw.End
 		if raw.Media != nil {
 			applyMedia(&entry, raw.Media)
 		}
@@ -143,4 +143,14 @@ func mapRoleToHistoryType(role string) string {
 	default:
 		return "system"
 	}
+}
+
+// recordStart is where raw's record begins. An adapter that reports where a
+// record ends but not where it begins has it placed by its last byte, which
+// places it as by its end.
+func recordStart(raw adapters.RawEntry) int64 {
+	if raw.Start != nil {
+		return *raw.Start
+	}
+	return max(raw.End-1, 0)
 }

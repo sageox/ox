@@ -106,7 +106,7 @@ func readAiderFromOffsetWithTS(path string, offset int64, initialTS time.Time) (
 		}
 	}
 
-	entries, err := parseAiderMarkdown(bufio.NewScanner(f), initialTS)
+	entries, err := parseAiderMarkdownFrom(bufio.NewScanner(f), initialTS, offset)
 	if err != nil {
 		return nil, offset, err
 	}
@@ -122,13 +122,37 @@ func readAiderFromOffsetWithTS(path string, offset int64, initialTS time.Time) (
 // parseAiderMarkdown parses aider's markdown chat history format.
 // Role transitions flush the accumulated buffer as an entry.
 func parseAiderMarkdown(scanner *bufio.Scanner, initialTS time.Time) ([]adapterprotocol.RawEntry, error) {
+	return parseAiderMarkdownFrom(scanner, initialTS, 0)
+}
+
+// parseAiderMarkdownFrom is parseAiderMarkdown for a scanner positioned at
+// byte base of the history file. Each entry carries the bytes its block spans
+// (RawEntry.Start and End): aider stamps every turn with its session's start
+// time, so where a turn was written is the only thing that places it against
+// a recording's pauses.
+func parseAiderMarkdownFrom(scanner *bufio.Scanner, initialTS time.Time, base int64) ([]adapterprotocol.RawEntry, error) {
 	buf := make([]byte, 0, 64*1024)
 	scanner.Buffer(buf, 10*1024*1024)
+	// counts the bytes each line takes in the file, its line ending included
+	consumed := base
+	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		advance, token, err := bufio.ScanLines(data, atEOF)
+		consumed += int64(advance)
+		return advance, token, err
+	})
 
 	var entries []adapterprotocol.RawEntry
 	var currentRole string
 	var currentLines []string
+	var blockStart, blockEnd, lineStart int64
 	sessionTS := initialTS
+	appendLine := func(text string) {
+		if len(currentLines) == 0 {
+			blockStart = lineStart
+		}
+		currentLines = append(currentLines, text)
+		blockEnd = consumed
+	}
 
 	flush := func() {
 		if currentRole == "" || len(currentLines) == 0 {
@@ -152,12 +176,14 @@ func parseAiderMarkdown(scanner *bufio.Scanner, initialTS time.Time) ([]adapterp
 		case "tool":
 			e = adapterruntime.ToolResultEntry(sessionTS, content, false)
 		}
+		start := blockStart
+		e.Start, e.End = &start, blockEnd
 		entries = append(entries, e)
 		currentRole = ""
 		currentLines = nil
 	}
 
-	for scanner.Scan() {
+	for lineStart = consumed; scanner.Scan(); lineStart = consumed {
 		line := scanner.Text()
 
 		// session header: # aider chat started at 2024-01-15 14:30:45
@@ -181,7 +207,7 @@ func parseAiderMarkdown(scanner *bufio.Scanner, initialTS time.Time) ([]adapterp
 				flush()
 				currentRole = "user"
 			}
-			currentLines = append(currentLines, strings.TrimPrefix(line, "#### "))
+			appendLine(strings.TrimPrefix(line, "#### "))
 			continue
 		}
 
@@ -191,7 +217,7 @@ func parseAiderMarkdown(scanner *bufio.Scanner, initialTS time.Time) ([]adapterp
 				flush()
 				currentRole = "tool"
 			}
-			currentLines = append(currentLines, strings.TrimPrefix(line, "> "))
+			appendLine(strings.TrimPrefix(line, "> "))
 			continue
 		}
 
@@ -200,7 +226,7 @@ func parseAiderMarkdown(scanner *bufio.Scanner, initialTS time.Time) ([]adapterp
 			flush()
 			currentRole = "assistant"
 		}
-		currentLines = append(currentLines, line)
+		appendLine(line)
 	}
 
 	flush()

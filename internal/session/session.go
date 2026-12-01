@@ -105,11 +105,12 @@ type SessionEntry struct {
 	Reason      string `json:"reason,omitempty"`
 	LostEntries int    `json:"lost_entries,omitempty"`
 
-	// SourceEnd is where the entry was written in the agent's transcript
-	// (adapters.RawEntry.End), 0 when unknown. In memory only: it decides
-	// whether the entry falls inside what the recording captures
-	// (OutsideRecording).
-	SourceEnd int64 `json:"-"`
+	// SourceStart and SourceEnd bound the record the entry was written in, in
+	// the agent's transcript (adapters.RawEntry.Start and End); SourceEnd is 0
+	// when unknown. In memory only: they decide whether the entry falls inside
+	// what the recording captures (OutsideRecording).
+	SourceStart int64 `json:"-"`
+	SourceEnd   int64 `json:"-"`
 }
 
 // Session represents a complete recording session.

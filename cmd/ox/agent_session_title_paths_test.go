@@ -208,10 +208,10 @@ func TestTitleWrittenWhilePausedIsNotStreamedAfterResume(t *testing.T) {
 	w, err := session.NewRawWriter(raw, projectRoot)
 	require.NoError(t, err)
 	batch, err := w.AppendRecordingBatch(filepath.Join(state.SessionPath, ".recording.json"), []session.Entry{
-		{Type: session.EntryTypeTitle, Timestamp: at, Content: "Written while paused", SourceEnd: 250},
+		{Type: session.EntryTypeTitle, Timestamp: at, Content: "Written while paused", SourceStart: 240, SourceEnd: 250},
 		{Type: session.EntryTypeUser, Timestamp: at, Content: "after the resume"},
-		{Type: session.EntryTypeTitle, Timestamp: at, Content: "Written while paused", SourceEnd: 320},
-		{Type: session.EntryTypeTitle, Timestamp: at, Content: "Changed after the resume", SourceEnd: 350},
+		{Type: session.EntryTypeTitle, Timestamp: at, Content: "Written while paused", SourceStart: 310, SourceEnd: 320},
+		{Type: session.EntryTypeTitle, Timestamp: at, Content: "Changed after the resume", SourceStart: 340, SourceEnd: 350},
 	}, 400)
 	require.NoError(t, err)
 	require.NoError(t, w.Close())
@@ -404,8 +404,8 @@ func TestTurnWrittenWhilePausedIsNotCapturedAfterResume(t *testing.T) {
 	w, err := session.NewRawWriter(raw, projectRoot)
 	require.NoError(t, err)
 	batch, err := w.AppendRecordingBatch(filepath.Join(state.SessionPath, ".recording.json"), []session.Entry{
-		{Type: session.EntryTypeAssistant, Timestamp: at, Content: "PRIVATE while paused", SourceEnd: 250},
-		{Type: session.EntryTypeUser, Timestamp: at, Content: "public after the resume", SourceEnd: 350},
+		{Type: session.EntryTypeAssistant, Timestamp: at, Content: "PRIVATE while paused", SourceStart: 240, SourceEnd: 250},
+		{Type: session.EntryTypeUser, Timestamp: at, Content: "public after the resume", SourceStart: 340, SourceEnd: 350},
 	}, 400)
 	require.NoError(t, err)
 	require.NoError(t, w.Close())

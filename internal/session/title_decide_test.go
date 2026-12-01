@@ -81,7 +81,7 @@ func TestRawWriterDecidesTitlesForARecording(t *testing.T) {
 	require.Empty(t, write("Written while paused", 480))
 	require.Equal(t, "Title B", write("Title B", 600))
 	paused := placedTitle(at, "Title C", 650)
-	require.NoError(t, w.SeeTitle(&paused))
+	require.NoError(t, w.SkipEntry(&paused))
 	require.Empty(t, paused.Content, "a paused title is not written")
 	require.Empty(t, write("Title C", 700), "its repeat after the pause is not either")
 	require.Equal(t, "Title D", write("Title D", 750))
