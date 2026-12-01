@@ -325,6 +325,27 @@ type WorkspaceSyncStatus struct {
 	GCIntervalDays int       `json:"gc_interval_days,omitempty"` // configured GC cadence (0 = default 7)
 }
 
+// LatestSync is the time `ox status` and `ox doctor` both report as "last
+// sync": the newest of the scheduler's own timestamp and every workspace's.
+// One definition keeps the two commands in agreement. Reading the workspaces
+// too covers a daemon that has not yet been restarted onto a build that stamps
+// the scheduler time for every sync type. Returns the zero time when nothing
+// has synced. Safe to call on nil receiver.
+func (s *StatusData) LatestSync() time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	latest := s.LastSync
+	for _, wsList := range s.Workspaces {
+		for _, ws := range wsList {
+			if ws.LastSync.After(latest) {
+				latest = ws.LastSync
+			}
+		}
+	}
+	return latest
+}
+
 // LastSyncForPath returns the last sync time for a workspace at the given path.
 // Returns (time, true) if found and non-zero, (zero, false) otherwise.
 // Safe to call on nil receiver.

@@ -194,6 +194,13 @@ func TestRenderDaemonSyncSection_StoppedDaemonWording(t *testing.T) {
 			wantOmits:          []string{"ox init", "ox daemon start"},
 		},
 		{
+			name:               "running but not answering is not reported as not started",
+			state:              daemon.DaemonStateRunning,
+			projectInitialized: true,
+			wantContains:       []string{"not answering", "ox daemon restart"},
+			wantOmits:          []string{"not started", "auto-start"},
+		},
+		{
 			name:               "stuck recommends a restart, not init",
 			state:              daemon.DaemonStateStuck,
 			projectInitialized: false,
@@ -219,6 +226,29 @@ func TestRenderDaemonSyncSection_StoppedDaemonWording(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestRenderDaemonSyncSection_ShowsLastSyncFromAnyWorkspace pins that the
+// "last @" time comes from the same source `ox doctor` reads.
+//
+// Failure prevented: the Total syncs row read the scheduler's own timestamp,
+// which only the Ledger pull set. `ox status` and `ox doctor` printed
+// different last-sync answers for the same daemon, and neither said why.
+func TestRenderDaemonSyncSection_ShowsLastSyncFromAnyWorkspace(t *testing.T) {
+	synced := time.Date(2026, 11, 30, 9, 15, 0, 0, time.Local)
+	ds := &daemon.StatusData{
+		Running: true, Pid: 42, Uptime: 2 * time.Hour,
+		TotalSyncs: 100, SyncsLastHour: 100, // scheduler LastSync stays zero
+		Workspaces: map[string][]daemon.WorkspaceSyncStatus{
+			"team-context": {{LastSync: synced}},
+		},
+	}
+
+	got := renderDaemonSyncSection(ds, nil, nil, false, true)
+
+	if want := "last @ " + synced.Format("2006-01-02 15:04:05"); !strings.Contains(got, want) {
+		t.Errorf("output %q should contain %q", got, want)
 	}
 }
 

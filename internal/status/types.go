@@ -148,6 +148,10 @@ type LedgerJSON struct {
 	Error       string `json:"error,omitempty"`
 	Visibility  string `json:"visibility,omitempty"`
 	AccessLevel string `json:"access_level,omitempty"`
+
+	// UnpushedCommits counts local commits the upstream branch does not have.
+	// Status says "synced" only when this is zero.
+	UnpushedCommits int `json:"unpushed_commits,omitempty"`
 }
 
 // TeamContextJSON represents team context info in JSON output.
@@ -161,6 +165,10 @@ type TeamContextJSON struct {
 	Error    string     `json:"error,omitempty"`
 	LastSync *time.Time `json:"last_sync,omitempty"`
 	Stale    bool       `json:"stale,omitempty"`
+
+	// UnpushedCommits counts local commits the upstream branch does not have.
+	// Status says "synced" only when this is zero.
+	UnpushedCommits int `json:"unpushed_commits,omitempty"`
 
 	// IsRepoTeam marks the entry whose TeamID matches this repo's bound
 	// team (ProjectJSON.TeamID) — the same "(this repo)" distinction

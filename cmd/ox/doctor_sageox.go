@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -667,6 +669,49 @@ func registerRepoWithSageOx(gitRoot string, cfg *config.ProjectConfig) (string, 
 	return resp.TeamID, nil
 }
 
+// cloudDoctorUnavailableDetail says why the cloud doctor call failed. It says
+// "offline" only when no response arrived: a server that answered, even with an
+// error, proves the network is up, and telling an online user they are offline
+// sends them (and their AI coworkers) after a network fault that does not exist.
+func cloudDoctorUnavailableDetail(err error) string {
+	const skipped = "Extended health checks are skipped."
+	const indent = "\n        "
+
+	var reqErr *api.DoctorRequestError
+	if !errors.As(err, &reqErr) {
+		return "SageOx cloud returned no diagnostics for this repo." + indent + skipped
+	}
+
+	switch {
+	case reqErr.Offline():
+		cause := "no response"
+		if reqErr.Err != nil {
+			cause = reqErr.Err.Error()
+			var urlErr *url.Error
+			if errors.As(reqErr.Err, &urlErr) && urlErr.Err != nil {
+				cause = urlErr.Err.Error() // drop the request URL, keep the dial error
+			}
+		}
+		return fmt.Sprintf("Could not reach SageOx cloud, so ox looks offline (%s).", cause) + indent +
+			skipped + " No action needed until the network is back."
+	case reqErr.Err != nil:
+		return fmt.Sprintf("SageOx cloud sent a response ox could not read (HTTP %d: %v).",
+			reqErr.Status, reqErr.Err) + indent + "You are online. " + skipped
+	case reqErr.Status == 401 || reqErr.Status == 403:
+		return fmt.Sprintf("SageOx cloud rejected this login (HTTP %d).", reqErr.Status) + indent +
+			"Run `ox login` to sign in again. " + skipped
+	case reqErr.Status == 404:
+		return "SageOx cloud answered HTTP 404: it has no diagnostics for this repo." + indent +
+			"You are online. " + skipped
+	case reqErr.Status >= 500:
+		return fmt.Sprintf("SageOx cloud answered HTTP %d: the service had a problem.", reqErr.Status) + indent +
+			"You are online. Try again later. " + skipped
+	default:
+		return fmt.Sprintf("SageOx cloud answered HTTP %d.", reqErr.Status) + indent +
+			"You are online. " + skipped
+	}
+}
+
 // checkCloudDoctor fetches cloud-side diagnostics from the public endpoint
 // /api/v1/public/repos/{repo_id}/doctor.
 //
@@ -700,14 +745,12 @@ func checkCloudDoctor() []checkResult {
 		client.WithAuthToken(token.AccessToken)
 	}
 
-	// call cloud doctor API (graceful degradation built into client)
+	// call cloud doctor API; a failure is a warning, never an error, because
+	// these extended checks are best-effort
 	resp, err := client.GetDoctorIssues(cfg.RepoID)
 	if err != nil || resp == nil {
-		// show warning that extended checks are unavailable
 		return []checkResult{
-			WarningCheck("Cloud doctor", "skipped",
-				"Could not reach SageOx cloud — this is normal when offline.\n"+
-					"        Extended health checks are skipped. No action needed."),
+			WarningCheck("Cloud doctor", "skipped", cloudDoctorUnavailableDetail(err)),
 		}
 	}
 

@@ -640,8 +640,14 @@ func (s *SyncScheduler) recordActivity() {
 func (s *SyncScheduler) recordSync(syncType string, workspaceID string, duration time.Duration, filesChanged int) {
 	s.mu.Lock()
 
+	now := time.Now()
+	// A sync that enters the counters is also the last sync. Only the Ledger
+	// pull used to stamp lastSync, so Team Context syncs raised TotalSyncs
+	// while LastSync stayed zero and `ox doctor` read "never".
+	s.lastSync = now
+
 	s.syncHistory = append(s.syncHistory, SyncEvent{
-		Time:         time.Now(),
+		Time:         now,
 		Type:         syncType,
 		WorkspaceID:  workspaceID,
 		Duration:     duration,

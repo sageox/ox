@@ -1,0 +1,100 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/status"
+)
+
+// cloneWithUnpushedCommits returns a clone of a bare remote that is `ahead`
+// commits ahead of its upstream.
+func cloneWithUnpushedCommits(t *testing.T, ahead int) string {
+	t.Helper()
+
+	seed := t.TempDir()
+	runGitOrFail(t, seed, "init", "-q", "-b", "main")
+	require.NoError(t, os.WriteFile(filepath.Join(seed, "seed.txt"), []byte("v"), 0o644))
+	runGitOrFail(t, seed, "add", ".")
+	runGitOrFail(t, seed, "commit", "-q", "-m", "seed")
+
+	remote := filepath.Join(t.TempDir(), "remote.git")
+	out, err := exec.Command("git", "clone", "-q", "--bare", seed, remote).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+
+	clone := filepath.Join(t.TempDir(), "clone")
+	out, err = exec.Command("git", "clone", "-q", remote, clone).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+
+	for i := 0; i < ahead; i++ {
+		require.NoError(t, os.WriteFile(filepath.Join(clone, fmt.Sprintf("local%d.txt", i)), []byte("v"), 0o644))
+		runGitOrFail(t, clone, "add", ".")
+		runGitOrFail(t, clone, "commit", "-q", "-m", fmt.Sprintf("local %d", i))
+	}
+	return clone
+}
+
+// TestStatus_UnpushedCommitsAreNotReportedAsSynced drives the real git state of
+// a Ledger and a Team Context through `ox status`, in both its JSON and text
+// forms.
+//
+// Failure prevented: a Team Context held 3 commits that never reached the
+// remote while `ox status` reported "synced". `ox skills publish` committed to
+// Team Context and nothing pushed it (#1477); the user's AI coworkers read
+// "synced" and trusted that teammates could see the work.
+func TestStatus_UnpushedCommitsAreNotReportedAsSynced(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: git clone operations")
+	}
+
+	tests := []struct {
+		name       string
+		ahead      int
+		wantSynced bool
+		wantStatus string
+	}{
+		{"no unpushed commits is synced (negative control)", 0, true, "synced"},
+		{"one unpushed commit", 1, false, "1 unpushed commit"},
+		{"three unpushed commits", 3, false, "3 unpushed commits"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := cloneWithUnpushedCommits(t, tt.ahead)
+
+			repoStatus := getGitRepoStatus(repo, time.Time{}, false)
+			assert.Equal(t, tt.ahead, repoStatus.AheadCount)
+			assert.Equal(t, tt.wantSynced, repoStatus.IsSynced)
+
+			text, _ := status.FormatGitRepoStatus(repoStatus)
+			assert.Equal(t, tt.wantStatus, text, "text form")
+
+			localCfg := &config.LocalConfig{
+				Ledger:       &config.LedgerConfig{Path: repo},
+				TeamContexts: []config.TeamContext{{TeamID: "team_1", Path: repo}},
+			}
+			output := buildStatusJSON(
+				false, nil, nil, "test.sageox.ai", "/tmp/auth.json", false,
+				"/tmp/config", "/tmp/cwd", "/tmp/cwd/.sageox", false,
+				localCfg, "", nil, nil,
+				nil, nil,
+				statusBubblesSummary{},
+			)
+
+			require.NotNil(t, output.Ledger)
+			assert.Equal(t, tt.wantStatus, output.Ledger.Status, "ledger json")
+			assert.Equal(t, tt.ahead, output.Ledger.UnpushedCommits)
+			require.Len(t, output.TeamContexts, 1)
+			assert.Equal(t, tt.wantStatus, output.TeamContexts[0].Status, "team context json")
+			assert.Equal(t, tt.ahead, output.TeamContexts[0].UnpushedCommits)
+		})
+	}
+}

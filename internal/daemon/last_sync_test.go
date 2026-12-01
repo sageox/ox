@@ -1,0 +1,92 @@
+package daemon
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// --- Last sync agrees with the sync counters ---
+
+// TestRecordSync_EverySyncTypeAdvancesLastSync pins that a counted sync is also
+// a dated sync.
+//
+// Failure prevented: Team Context syncs went into the counters
+// (Total syncs 100, 100 last hour) but never stamped the scheduler's lastSync,
+// which only the Ledger pull set. A daemon syncing Team Context while its
+// Ledger pull was skipped reported "last sync: never" to `ox doctor` next to
+// 100 syncs in `ox status`.
+func TestRecordSync_EverySyncTypeAdvancesLastSync(t *testing.T) {
+	for _, syncType := range []string{"pull", "team_context"} {
+		t.Run(syncType, func(t *testing.T) {
+			s := newTestScheduler(t.TempDir())
+			require.True(t, s.LastSync().IsZero(), "a new scheduler has not synced")
+
+			before := time.Now()
+			s.recordSync(syncType, "ws-1", time.Second, 0)
+
+			assert.Equal(t, 1, s.SyncStats().TotalSyncs)
+			assert.False(t, s.LastSync().Before(before),
+				"a sync in the counters must also set the last sync time")
+		})
+	}
+}
+
+// TestStatusData_LatestSync pins which timestamp both `ox status` and
+// `ox doctor` report as "last sync".
+//
+// Failure prevented: the two commands read different fields, so they could
+// disagree. An older daemon (still running after an ox upgrade) never stamps
+// the scheduler's lastSync for Team Context syncs, so the answer must also
+// come from the per-workspace times the same daemon reports.
+func TestStatusData_LatestSync(t *testing.T) {
+	now := time.Now()
+	ago := func(d time.Duration) time.Time { return now.Add(-d) }
+
+	tests := []struct {
+		name   string
+		status *StatusData
+		want   time.Time
+	}{
+		{"nil status", nil, time.Time{}},
+		{"no sync anywhere", &StatusData{}, time.Time{}},
+		{"scheduler time only", &StatusData{LastSync: ago(time.Minute)}, ago(time.Minute)},
+		{
+			name: "older daemon: zero scheduler time, workspace synced",
+			status: &StatusData{Workspaces: map[string][]WorkspaceSyncStatus{
+				"team-context": {{LastSync: ago(5 * time.Minute)}},
+			}},
+			want: ago(5 * time.Minute),
+		},
+		{
+			name: "newest of scheduler and every workspace wins",
+			status: &StatusData{
+				LastSync: ago(time.Hour),
+				Workspaces: map[string][]WorkspaceSyncStatus{
+					"ledger":       {{LastSync: ago(30 * time.Minute)}},
+					"team-context": {{LastSync: ago(2 * time.Minute)}, {LastSync: ago(10 * time.Minute)}},
+				},
+			},
+			want: ago(2 * time.Minute),
+		},
+		{
+			name: "scheduler time newer than every workspace",
+			status: &StatusData{
+				LastSync: ago(time.Minute),
+				Workspaces: map[string][]WorkspaceSyncStatus{
+					"ledger": {{LastSync: ago(time.Hour)}},
+				},
+			},
+			want: ago(time.Minute),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.True(t, tt.want.Equal(tt.status.LatestSync()),
+				"LatestSync() = %v, want %v", tt.status.LatestSync(), tt.want)
+		})
+	}
+}
