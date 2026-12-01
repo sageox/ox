@@ -24,6 +24,12 @@ func TestRetiredMemoryCommandsAreUnknown(t *testing.T) {
 	projectRoot := dispatchTestEnv(t)
 	registerTestInstance(t, projectRoot, dispatchAgentID)
 
+	// the root command registered `memory` from the environment at start-up, which
+	// a test cannot reproduce in-process, so also pin the tree itself
+	for _, child := range rootCmd.Commands() {
+		assert.NotEqual(t, "memory", child.Name(), "no `memory` command may be registered")
+	}
+
 	t.Run("ox agent <id> distill", func(t *testing.T) {
 		_, err := executeRootCLI(t, "agent", dispatchAgentID, "distill")
 		require.Error(t, err)
