@@ -33,6 +33,24 @@ func TestLintRawJSONLFile_Valid(t *testing.T) {
 	assert.Equal(t, 1, result.TypeCounts["system"])
 }
 
+// A title line keeps its text in "title", not "content"; it is valid as
+// written, and an empty one is not.
+func TestLintRawJSONLFile_TitleLine(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "raw.jsonl")
+	content := `{"type":"title","timestamp":"2026-03-11T00:00:00Z","title":"Fix login redirect","source":"agent","eid":"aB3xZ"}
+{"type":"title","timestamp":"2026-03-11T00:00:01Z","title":"","source":"agent","eid":"k9Qm2"}
+`
+	require.NoError(t, os.WriteFile(path, []byte(content), 0644))
+
+	result := lintRawJSONLFile(path, "test-session")
+
+	require.Len(t, result.Errors, 1)
+	assert.Contains(t, result.Errors[0], "line 2")
+	assert.Contains(t, result.Errors[0], "no title")
+	assert.Equal(t, 2, result.TypeCounts["title"])
+}
+
 func TestLintRawJSONLFile_InvalidTypes(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "raw.jsonl")

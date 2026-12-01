@@ -23,6 +23,17 @@ const maxLineBytes = 10 * 1024 * 1024
 // read.
 type LineParser func(line []byte) ([]adapterprotocol.RawEntry, error)
 
+// LineParserAt is a LineParser that also learns where the record ends: end is
+// the byte offset just past it, the position RawEntry.End carries.
+type LineParserAt func(line []byte, end int64) ([]adapterprotocol.RawEntry, error)
+
+func parserAt(parse LineParser) LineParserAt {
+	if parse == nil {
+		return nil
+	}
+	return func(line []byte, _ int64) ([]adapterprotocol.RawEntry, error) { return parse(line) }
+}
+
 // TailJSONL reads newline-delimited JSON records from path starting at offset
 // and returns the entries plus the offset to resume from.
 //
@@ -63,7 +74,13 @@ func (s TailStats) AllLinesFailedToParse() bool {
 
 // TailJSONLWithStats is TailJSONL plus the read counts.
 func TailJSONLWithStats(path string, offset int64, parse LineParser) ([]adapterprotocol.RawEntry, int64, TailStats, error) {
-	return tailJSONL(path, offset, parse, nil)
+	return tailJSONL(path, offset, parserAt(parse), nil)
+}
+
+// TailJSONLAt is TailJSONL with a parser that learns each record's position.
+func TailJSONLAt(path string, offset int64, parse LineParserAt) ([]adapterprotocol.RawEntry, int64, error) {
+	entries, newOffset, _, err := tailJSONL(path, offset, parse, nil)
+	return entries, newOffset, err
 }
 
 // TailJSONLUntil is TailJSONL that can end a read early, at a record boundary:
@@ -80,6 +97,12 @@ func TailJSONLWithStats(path string, offset int64, parse LineParser) ([]adapterp
 // (the external adapter) drains pages until the cursor reaches the end: a
 // budgeted read that callers treat as the whole tail loses the rest of it.
 func TailJSONLUntil(path string, offset int64, parse LineParser, fits func([]adapterprotocol.RawEntry) bool) ([]adapterprotocol.RawEntry, int64, error) {
+	return TailJSONLUntilAt(path, offset, parserAt(parse), fits)
+}
+
+// TailJSONLUntilAt is TailJSONLUntil with a parser that learns each record's
+// position. Positions are true even when the read rewinds to byte zero.
+func TailJSONLUntilAt(path string, offset int64, parse LineParserAt, fits func([]adapterprotocol.RawEntry) bool) ([]adapterprotocol.RawEntry, int64, error) {
 	if fits == nil {
 		return nil, offset, errors.New("TailJSONLUntil requires a fits check")
 	}
@@ -89,7 +112,7 @@ func TailJSONLUntil(path string, offset int64, parse LineParser, fits func([]ada
 
 // tailJSONL is TailJSONLWithStats with an optional fits check; a nil one reads
 // every complete record, which is what TailJSONL promises.
-func tailJSONL(path string, offset int64, parse LineParser, fits func([]adapterprotocol.RawEntry) bool) ([]adapterprotocol.RawEntry, int64, TailStats, error) {
+func tailJSONL(path string, offset int64, parse LineParserAt, fits func([]adapterprotocol.RawEntry) bool) ([]adapterprotocol.RawEntry, int64, TailStats, error) {
 	var stats TailStats
 	if parse == nil {
 		return nil, offset, stats, errors.New("TailJSONL requires a line parser")
@@ -152,7 +175,7 @@ func tailJSONL(path string, offset int64, parse LineParser, fits func([]adapterp
 			stats.ParseErrors++
 			continue
 		}
-		parsed, parseErr := parse(trimNewline(line))
+		parsed, parseErr := parse(trimNewline(line), consumed+int64(n))
 		last := false
 		if parseErr == nil && fits != nil && len(parsed) > 0 && !fits(parsed) {
 			if consumed > start {

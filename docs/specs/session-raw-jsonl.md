@@ -135,6 +135,7 @@ are the two fields on `StoreMeta` without `omitempty`.
 | `assistant` | AI agent response |
 | `system` | System message (context injection, framework content, coworker load) |
 | `tool` | Tool call or result (bash, read, write, edit, grep, glob) |
+| `title` | The title the coding agent gave the session (Claude Code's `ai-title`). Not a turn: `{"type":"title","timestamp":…,"title":"…","source":"agent"}`, one line per change, newest wins. The title is in `title`, never `content` |
 
 **The vocabulary is open, and wider than those four.** `WriteRaw()` takes a
 `map[string]any` and writes whatever `type` the caller supplies, so values

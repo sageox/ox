@@ -23,15 +23,28 @@ func MapRoleToEntryType(role string) EntryType {
 		return EntryTypeTool
 	case adapterprotocol.RoleMedia:
 		return EntryTypeMedia
+	case adapterprotocol.RoleTitle:
+		// never the system default: that would show the title as a message
+		return EntryTypeTitle
 	default:
 		return EntryTypeSystem
 	}
 }
 
-// ConvertRawEntries converts adapter raw entries to session entries.
+// ConvertRawEntries converts adapter raw entries to session entries. A title
+// is trimmed only, so the writer can redact all of it before shortening it;
+// one that is blank or over the adapter bound is dropped, so every writer can
+// rely on a title entry holding a title.
 func ConvertRawEntries(rawEntries []adapters.RawEntry) []Entry {
 	entries := make([]Entry, 0, len(rawEntries))
 	for _, raw := range rawEntries {
+		if raw.Role == adapterprotocol.RoleTitle {
+			title, ok := adapterprotocol.RawTitle(raw.Content)
+			if !ok {
+				continue
+			}
+			raw.Content = title
+		}
 		entry := Entry{
 			Timestamp:  raw.Timestamp,
 			Content:    raw.Content,
@@ -42,6 +55,9 @@ func ConvertRawEntries(rawEntries []adapters.RawEntry) []Entry {
 			CallID:     raw.CallID,
 		}
 		entry.Type = MapRoleToEntryType(raw.Role)
+		if entry.Type == EntryTypeTitle {
+			entry.SourceEnd = raw.End
+		}
 		if raw.Media != nil {
 			applyMedia(&entry, raw.Media)
 		}
@@ -81,8 +97,8 @@ func ConvertProtocolEntriesToHistory(entries []adapterprotocol.RawEntry, agentID
 	}
 
 	for i, raw := range entries {
-		if raw.Role == adapterprotocol.RoleMedia {
-			continue // an image has no history text; Seq stays tied to position
+		if raw.Role == adapterprotocol.RoleMedia || raw.Role == adapterprotocol.RoleTitle {
+			continue // neither is a turn; Seq stays tied to position
 		}
 		ts := time.Time{}
 		if raw.Timestamp != "" {

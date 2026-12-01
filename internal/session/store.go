@@ -303,6 +303,34 @@ func (w *SessionWriter) WriteRaw(data map[string]any) error {
 	return nil
 }
 
+// DecideTitlesFor makes the writer decide titles as state's recording would
+// (RawWriter.DecideTitlesFor): for a writer rebuilding that recording from
+// the agent's transcript.
+func (w *SessionWriter) DecideTitlesFor(state *RecordingState, seen string) {
+	w.raw.DecideTitlesFor(state, seen)
+}
+
+// WriteTitle decides a title entry read from the agent's transcript and
+// writes it as a title line when it is a change in the title as written
+// (redacted, cleaned, clipped) inside what the recording may publish
+// (RawWriter.putTitle). A writer rebuilding a recording gets every change of
+// the agent's raw title, whitespace variants included, so most are not. A
+// title that writes no line takes no sequence number, and Count stays the
+// lines written.
+func (w *SessionWriter) WriteTitle(entry SessionEntry) error {
+	data := TitleLine(entry)
+	data["seq"] = w.count
+	data["eid"] = GenerateEntryID()
+	written, err := w.raw.decideTitleLineLocked(data, entry.SourceEnd)
+	if err != nil {
+		return fmt.Errorf("write title seq=%d file=%s: %w", w.count, w.filePath, err)
+	}
+	if written {
+		w.count++
+	}
+	return nil
+}
+
 // Count returns the number of entries written (excluding header/footer).
 func (w *SessionWriter) Count() int {
 	return w.count
