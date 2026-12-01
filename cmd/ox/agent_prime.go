@@ -2842,6 +2842,7 @@ func discoverTeamContextWithFallback(projectRoot, repoSlug string, enableEphemer
 	if mount != nil {
 		mount.Memory = fillTeamMemoryGapsFromMount(info, sources)
 	}
+	info.MemoryStatus = teamMemoryStatus(info)
 
 	// github mirror board — a pointer, only when this repo has live posts
 	loadGitHubBoard(info, tc.Path, projectRoot, getLedgerPath, time.Now())
@@ -2876,8 +2877,10 @@ func discoverTeamContextWithFallback(projectRoot, repoSlug string, enableEphemer
 // MEMORY.md is always fully inlined. SOUL.md and TEAM.md are reference
 // pointers only (agents read on demand to save tokens).
 func loadTeamMemory(info *teamContextInfo, teamDir string) {
-	// MEMORY.md — load first N lines to cap context bloat
-	if content := claude.ReadFirstLines(filepath.Join(teamDir, "MEMORY.md"), constants.MaxInlineContextLines); content != "" {
+	// MEMORY.md — load first N lines to cap context bloat. The blank template
+	// a new team starts with says nothing, so it is not inlined; prime reports
+	// the memory status instead.
+	if content := claude.ReadFirstLines(filepath.Join(teamDir, "MEMORY.md"), constants.MaxInlineContextLines); content != "" && !isBlankMemoryTemplate(content) {
 		info.MemoryContent = content
 	}
 
@@ -3112,7 +3115,7 @@ func emitTeamMemorySection(cmd *cobra.Command, tc *teamContextInfo) {
 	}
 
 	guideEnabled := tc.ObservationGuideHint != "" && auth.IsMemoryEnabled()
-	hasMemory := tc.MemoryContent != "" || tc.SoulHint != "" || tc.TeamHint != "" || guideEnabled ||
+	hasMemory := tc.MemoryContent != "" || tc.MemoryStatus != "" || tc.SoulHint != "" || tc.TeamHint != "" || guideEnabled ||
 		len(tc.MemoryDaily) > 0 || len(tc.MemoryWeekly) > 0 || len(tc.MemoryMonthly) > 0
 
 	if !hasMemory {
@@ -3132,6 +3135,9 @@ func emitTeamMemorySection(cmd *cobra.Command, tc *teamContextInfo) {
 	if tc.MemoryContent != "" {
 		fmt.Fprintln(out, "### MEMORY.md")
 		fmt.Fprintln(out, tc.MemoryContent)
+		fmt.Fprintln(out)
+	} else if text := memoryStatusText[tc.MemoryStatus]; text != "" {
+		fmt.Fprintln(out, text)
 		fmt.Fprintln(out)
 	}
 

@@ -232,7 +232,7 @@ func init() {
 	// session record / session subagent-complete
 	registerHiddenAgentFlag("entries", "JSON array of entries (session record)")
 	registerHiddenAgentFlag("parent", "parent session path (session subagent-complete)")
-	registerHiddenAgentFlag("summary", "subagent summary (session subagent-complete)")
+	registerHiddenAgentFlag("summary", "summary text (session subagent-complete, distill)")
 	// query: parseQueryArgs. The agent help text advertises --limit/--team/--repo.
 	registerHiddenAgentFlag("mode", "search mode (query)")
 	registerHiddenAgentFlag("limit", "max results (query)")

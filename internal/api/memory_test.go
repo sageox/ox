@@ -167,3 +167,120 @@ func TestDistillMemory_NoAuthToken(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "ok", resp.Summary)
 }
+
+func newDistillTestClient(t *testing.T, h http.HandlerFunc) *RepoClient {
+	t.Helper()
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	return &RepoClient{
+		baseURL:    srv.URL,
+		httpClient: &http.Client{Timeout: 10 * time.Second},
+		authToken:  "test-token",
+	}
+}
+
+// The server builds a digest when the request carries no summary, so an empty
+// summary must be absent from the body, not sent as "".
+func TestDistillMemory_SummaryOnlySentWhenSet(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		summary     string
+		wantPresent bool
+	}{
+		{"no summary leaves the key out", "", false},
+		{"client summary is sent", "Shipped the memory fix", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var raw map[string]json.RawMessage
+			client := newDistillTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				require.NoError(t, json.Unmarshal(body, &raw))
+				w.WriteHeader(http.StatusAccepted)
+				_, _ = w.Write([]byte(`{}`))
+			})
+
+			_, err := client.DistillMemory("team_abc", &DistillRequest{Summary: tt.summary})
+			require.NoError(t, err)
+
+			got, present := raw["summary"]
+			assert.Equal(t, tt.wantPresent, present)
+			if tt.wantPresent {
+				assert.JSONEq(t, `"`+tt.summary+`"`, string(got))
+			}
+		})
+	}
+}
+
+// 202 is the success answer once the server builds the digest. A newer server
+// may add fields; the reader keeps the ones it knows and ignores the rest.
+func TestDistillMemory_AcceptedKeepsSummarySource(t *testing.T) {
+	t.Parallel()
+
+	client := newDistillTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"summary_source":"server_digest","a_future_field":{"x":1}}`))
+	})
+
+	resp, err := client.DistillMemory("team_abc", &DistillRequest{})
+	require.NoError(t, err)
+	assert.Equal(t, "server_digest", resp.SummarySource)
+}
+
+func TestDistillMemory_AcceptedEmptyBody(t *testing.T) {
+	t.Parallel()
+
+	client := newDistillTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+	})
+
+	resp, err := client.DistillMemory("team_abc", &DistillRequest{})
+	require.NoError(t, err)
+	assert.Empty(t, resp.SummarySource)
+}
+
+// A rejected request must reach the caller as the server wrote it: status,
+// code, and message, so the caller can branch on 409 without parsing text.
+func TestDistillMemory_RejectionCarriesServerText(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		status     int
+		body       string
+		wantCode   string
+		wantMsg    string
+		wantInText string
+	}{
+		{"nested envelope", http.StatusConflict,
+			`{"error":{"code":"CONFLICT","message":"distill already running, try again shortly"}}`,
+			"CONFLICT", "distill already running, try again shortly", "distill already running"},
+		{"flat envelope", http.StatusBadRequest,
+			`{"error":"summary is required"}`,
+			"", "summary is required", "summary is required"},
+		{"plain text", http.StatusBadGateway,
+			`upstream down`,
+			"", "upstream down", "upstream down"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			client := newDistillTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			})
+
+			_, err := client.DistillMemory("team_abc", &DistillRequest{})
+			var statusErr *HTTPStatusError
+			require.ErrorAs(t, err, &statusErr)
+			assert.Equal(t, tt.status, statusErr.StatusCode)
+			assert.Equal(t, tt.wantCode, statusErr.Code)
+			assert.Equal(t, tt.wantMsg, statusErr.Message)
+			assert.Contains(t, err.Error(), tt.wantInText)
+			assert.NotContains(t, err.Error(), `{"error"`, "the envelope is parsed, not echoed")
+		})
+	}
+}

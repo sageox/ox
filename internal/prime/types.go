@@ -124,8 +124,12 @@ type TeamContextInfo struct {
 
 	// v4 Team Memory
 	MemoryContent string `json:"memory_content,omitempty"` // full MEMORY.md content (always inlined)
-	SoulHint      string `json:"soul_hint,omitempty"`      // path to SOUL.md (reference, not inlined)
-	TeamHint      string `json:"team_hint,omitempty"`      // path to TEAM.md (reference, not inlined)
+	// MemoryStatus says why there is no MEMORY.md content: "not_enabled" when
+	// memory features are off, "empty" when they are on and nothing is
+	// distilled yet. Empty when memory is present.
+	MemoryStatus string `json:"memory_status,omitempty"`
+	SoulHint     string `json:"soul_hint,omitempty"` // path to SOUL.md (reference, not inlined)
+	TeamHint     string `json:"team_hint,omitempty"` // path to TEAM.md (reference, not inlined)
 	// BulletinHint is the absolute path of the local team bulletin board
 	// directory, <team>/bulletin/general/posts. A pointer only: post bodies
 	// are never inlined. Set only when <team>/bulletin exists in the

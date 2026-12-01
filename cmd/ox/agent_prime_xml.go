@@ -504,6 +504,10 @@ func outputAgentPrimeXML(cmd *cobra.Command, output agentPrimeOutput) (*prime.Co
 				bk.charge(prime.BudgetSourceTeam)
 				sb.WriteString("</memory>\n")
 				bk.charge(prime.BudgetSourceSageox)
+			} else if text := memoryStatusText[output.TeamContext.MemoryStatus]; text != "" {
+				// no memory to inline: say why instead of showing a blank template
+				fmt.Fprintf(&sb, "\n<memory status=\"%s\">%s</memory>\n", output.TeamContext.MemoryStatus, text)
+				bk.charge(prime.BudgetSourceSageox)
 			}
 
 			sb.WriteString("\n</team-knowledge>\n")

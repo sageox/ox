@@ -1,0 +1,168 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// blankMemoryTemplate is the MEMORY.md a new team context starts with, before
+// the first distill. Priming inlined it, so a trial user saw an empty document
+// and could not tell "off" from "nothing yet".
+const blankMemoryTemplate = `# Team Memory
+
+<!-- This file is maintained by SageOx's memory pipeline. -->
+<!-- It contains the team's accumulated wisdom, distilled from daily observations. -->
+<!-- As your team records observations and the distillation pipeline runs, -->
+<!-- this file will grow with decisions, patterns, and lessons learned. -->
+`
+
+func TestIsBlankMemoryTemplate(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		want    bool
+	}{
+		{"empty", "", true},
+		{"whitespace", "  \n\n\t\n", true},
+		{"the shipped template", blankMemoryTemplate, true},
+		{"heading only", "# Team Memory\n", true},
+		{"multi-line comment", "# Team Memory\n<!--\nnotes for the pipeline\n-->\n", true},
+		{"template plus a decision", blankMemoryTemplate + "\n- Ship small PRs.\n", false},
+		{"text beside a comment", "<!-- hidden --> We use slog.\n", false},
+		{"no heading, plain text", "We use slog.\n", false},
+		// an unterminated comment must never hide the text after it
+		{"unterminated comment", "# Team Memory\n<!-- oops\n- real decision\n", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, isBlankMemoryTemplate(tt.content))
+		})
+	}
+}
+
+// loadTeamMemory is where the blank template used to become MemoryContent.
+func TestLoadTeamMemory_BlankTemplateIsNotInlined(t *testing.T) {
+	tests := []struct {
+		name        string
+		memoryMD    *string // nil: no file
+		wantContent bool
+	}{
+		{"blank template", ptr(blankMemoryTemplate), false},
+		{"no MEMORY.md", nil, false},
+		{"real memory", ptr(blankMemoryTemplate + "\n- Ship small PRs.\n"), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tt.memoryMD != nil {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "MEMORY.md"), []byte(*tt.memoryMD), 0o644))
+			}
+			info := &teamContextInfo{}
+			loadTeamMemory(info, dir)
+			assert.Equal(t, tt.wantContent, info.MemoryContent != "")
+		})
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func TestTeamMemoryStatus(t *testing.T) {
+	tests := []struct {
+		name    string
+		feature string
+		info    teamContextInfo
+		want    string
+	}{
+		{"off and empty", "", teamContextInfo{}, "not_enabled"},
+		{"on and empty", "true", teamContextInfo{}, "empty"},
+		{"on with content", "true", teamContextInfo{MemoryContent: "- a decision"}, ""},
+		{"off with content still shows it", "", teamContextInfo{MemoryContent: "- a decision"}, ""},
+		{"on, no MEMORY.md, but daily summaries exist", "true", teamContextInfo{MemoryDaily: []string{"2026-12-01.md"}}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("FEATURE_MEMORY", tt.feature)
+			assert.Equal(t, tt.want, teamMemoryStatus(&tt.info))
+		})
+	}
+}
+
+// What the AI coworker reads at prime: a plain status, not a blank template.
+func TestPrimeOutput_MemoryStatusReplacesBlankTemplate(t *testing.T) {
+	tests := []struct {
+		name   string
+		status string
+		want   string
+	}{
+		{"off", "not_enabled", "memory not enabled"},
+		{"empty", "empty", "no team memory yet"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name+"/xml", func(t *testing.T) {
+			var buf bytes.Buffer
+			cmd := &cobra.Command{}
+			cmd.SetOut(&buf)
+			_, err := outputAgentPrimeXML(cmd, agentPrimeOutput{
+				AgentID:     "Oxabcd",
+				Status:      "fresh",
+				TeamContext: &teamContextInfo{TeamID: "team-1", TeamName: "Acme", MemoryStatus: tt.status},
+			})
+			require.NoError(t, err)
+
+			out := buf.String()
+			assert.Contains(t, out, tt.want)
+			assert.NotContains(t, out, "maintained by SageOx's memory pipeline")
+			assert.Equal(t, 1, strings.Count(out, "<memory"), "one memory element")
+		})
+		t.Run(tt.name+"/text", func(t *testing.T) {
+			var buf bytes.Buffer
+			cmd := &cobra.Command{}
+			cmd.SetOut(&buf)
+			emitTeamMemorySection(cmd, &teamContextInfo{MemoryStatus: tt.status})
+
+			out := buf.String()
+			assert.Contains(t, out, "## Team Memory")
+			assert.Contains(t, out, tt.want)
+		})
+	}
+}
+
+// Real memory is still inlined and no status line competes with it.
+func TestPrimeOutput_RealMemoryHasNoStatusLine(t *testing.T) {
+	var buf bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&buf)
+	_, err := outputAgentPrimeXML(cmd, agentPrimeOutput{
+		AgentID:     "Oxabcd",
+		Status:      "fresh",
+		TeamContext: &teamContextInfo{TeamID: "team-1", TeamName: "Acme", MemoryContent: "- Ship small PRs."},
+	})
+	require.NoError(t, err)
+
+	out := buf.String()
+	assert.Contains(t, out, "- Ship small PRs.")
+	assert.NotContains(t, out, "memory not enabled")
+	assert.NotContains(t, out, "no team memory yet")
+}
+
+// A blank template on the mounted drive must not fill the gap a blank checkout
+// leaves; otherwise the template reaches prime through the second source.
+func TestMountedBlankTemplateIsNotInlined(t *testing.T) {
+	sources, checkout, mount := twoSources(t)
+	writeTeamFile(t, checkout, "MEMORY.md", blankMemoryTemplate)
+	writeTeamFile(t, mount, "MEMORY.md", blankMemoryTemplate)
+
+	info := &teamContextInfo{}
+	loadTeamMemory(info, checkout)
+	added := fillTeamMemoryGapsFromMount(info, sources)
+
+	assert.Empty(t, info.MemoryContent)
+	assert.Zero(t, added, "a blank template is not a contribution")
+}

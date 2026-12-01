@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -31,8 +33,15 @@ from the team context, sends them to the SageOx API for LLM-powered
 distillation, and updates the distill state.
 
 When run by a human, it explains the distillation process.
-When run by an AI coworker, it delegates to 'ox agent <id> distill'.`,
+When run by an AI coworker, it delegates to 'ox agent <id> distill'.
+
+The server builds a daily digest from the observations. To send your own
+summary instead, pass --summary.`,
 	RunE: runMemoryDistill,
+}
+
+func init() {
+	memoryDistillCmd.Flags().String("summary", "", "send this summary instead of the server-built digest")
 }
 
 // runMemoryDistill is the RunE handler for `ox memory distill`. It prints a
@@ -150,13 +159,15 @@ func runAgentDistill(inst *agentinstance.Instance, cmd *cobra.Command) error {
 	req := &api.DistillRequest{
 		Observations: apiObs,
 		DateRange:    [2]string{earliest.Format(time.RFC3339), latest.Format(time.RFC3339)},
+		Summary:      distillSummaryFlag(cmd),
 	}
 
-	// call distill API
+	// call distill API. Any error returns before the state save below, so a
+	// failed or refused distill never moves the since marker.
 	client := api.NewRepoClientForProject(projectRoot).WithAuthToken(token.AccessToken)
 	resp, err := client.DistillMemory(tc.TeamID, req)
 	if err != nil {
-		return fmt.Errorf("distill API: %w", err)
+		return distillAPIError(err, req.Summary != "")
 	}
 
 	// save distill state
@@ -172,11 +183,50 @@ func runAgentDistill(inst *agentinstance.Instance, cmd *cobra.Command) error {
 
 	if !distillQuiet() {
 		fmt.Fprintf(cmd.OutOrStdout(), "Distilled %d observations\n", len(observations))
+		if resp.SummarySource != "" {
+			fmt.Fprintf(cmd.OutOrStdout(), "Summary source: %s\n", strings.ReplaceAll(resp.SummarySource, "_", " "))
+		}
 		if resp.Summary != "" {
 			fmt.Fprintf(cmd.OutOrStdout(), "Summary: %s\n", resp.Summary)
 		}
 	}
 	return nil
+}
+
+// distillSummaryFlag returns the --summary the caller passed, or "". Both
+// `ox memory distill` and the dispatched `ox agent <id> distill` register it.
+func distillSummaryFlag(cmd *cobra.Command) string {
+	if cmd == nil {
+		return ""
+	}
+	val, err := cmd.Flags().GetString("summary")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(val)
+}
+
+// distillAPIError turns a refused distill into the server's words plus what the
+// person can do next. The server text stays first and unmodified.
+func distillAPIError(err error, sentSummary bool) error {
+	var statusErr *api.HTTPStatusError
+	if !errors.As(err, &statusErr) {
+		return fmt.Errorf("distill API: %w", err)
+	}
+
+	switch {
+	case statusErr.StatusCode == http.StatusConflict:
+		// another distill is running; nothing was recorded, so the next run
+		// sends the same observations again
+		return fmt.Errorf("distill API: %w\nNothing was marked as distilled. Run this again shortly", err)
+	case statusErr.StatusCode == http.StatusBadRequest && !sentSummary &&
+		strings.Contains(strings.ToLower(statusErr.Message), "summary is required"):
+		// a server from before the daily digest: it wants the summary in the request
+		return fmt.Errorf("distill API: %w\nThis server needs a summary with the request. "+
+			"Write one from the observations and pass it with --summary \"<text>\"", err)
+	default:
+		return fmt.Errorf("distill API: %w", err)
+	}
 }
 
 // scanPendingObservations walks observation directories and parses JSONL files.

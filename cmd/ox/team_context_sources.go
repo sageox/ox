@@ -344,8 +344,8 @@ type mountMemory struct {
 func fillTeamMemoryGapsFromMount(info *teamContextInfo, sources teamReadSources) int {
 	found, ok := readMounted(sources, func(root string) mountMemory {
 		return mountMemory{
-			content: claude.ReadFirstLines(
-				filepath.Join(root, "MEMORY.md"), constants.MaxInlineContextLines),
+			content: nonBlankMemory(claude.ReadFirstLines(
+				filepath.Join(root, "MEMORY.md"), constants.MaxInlineContextLines)),
 			soul:    existingPath(filepath.Join(root, "SOUL.md")),
 			team:    existingPath(filepath.Join(root, "TEAM.md")),
 			guide:   existingPath(filepath.Join(root, "memory", "GUIDE.md")),
