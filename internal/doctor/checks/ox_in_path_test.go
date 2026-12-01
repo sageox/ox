@@ -847,3 +847,25 @@ func TestScrubbedShellEnv_KeepsZdotdirSoTheProbeReadsTheSameFileAsTheAdvice(t *t
 		assert.NotContains(t, kv, "ZDOTDIR")
 	}
 }
+
+// Every outcome of a repair must keep saying which ox wins: a write that the
+// hook shell cannot see is one problem, an editor first on PATH is another.
+func TestOxInPathCheck_FixThatTheHookShellCannotSeeStillNamesAShadowingOx(t *testing.T) {
+	editor := fakeExecutable(t, "ox")
+	for name, probe := range map[string]ShellProbeFunc{
+		"still not found": probeSequence(notFound),
+		"inconclusive":    probeSequence(notFound, func() (string, error) { return "", ErrShellProbeInconclusive }),
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolateHome(t)
+			check := NewOxInPathCheckForTest(nil, probe,
+				func() (string, error) { return "/opt/ox/bin/ox", nil },
+			).WithCallerPath(filepath.Dir(editor))
+
+			result := check.Run(context.Background(), true)
+
+			assert.Equal(t, doctor.StatusWarn, result.Status)
+			assert.Contains(t, result.Fix, editor)
+		})
+	}
+}

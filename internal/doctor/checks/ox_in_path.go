@@ -231,33 +231,44 @@ func (c *OxInPathCheck) afterZshenvWrite(ctx context.Context, shellPath, exePath
 	added := fmt.Sprintf("added %s to %s", filepath.Dir(exePath), outcome.Path)
 	undo := fmt.Sprintf("To undo, delete the lines from %q to %q.", zshenvBlockStart, zshenvBlockEnd)
 
+	// whatever else went wrong, an ox that comes first on the caller's PATH still wins
+	keepShadow := func(r doctor.CheckResult) doctor.CheckResult {
+		if winner := c.shadowingOx(exePath); winner != "" {
+			if r.Fix != "" {
+				r.Fix += "\n\n"
+			}
+			r.Fix += shadowedResult(c.Name(), winner, exePath).Fix
+		}
+		return r
+	}
+
 	probeCtx, cancel := context.WithTimeout(ctx, shellProbeTimeout)
 	defer cancel()
 	resolved, err := c.shellProbe(probeCtx, shellPath, "ox")
 	switch {
 	case errors.Is(err, ErrShellProbeInconclusive):
-		return doctor.CheckResult{
+		return keepShadow(doctor.CheckResult{
 			Name:   c.Name(),
 			Status: doctor.StatusWarn,
 			Message: added + ", but the check could not confirm that a non-interactive zsh now finds ox. " +
 				"Restart your AI coding tool and run `ox doctor` again. " + undo,
-		}
+		})
 	case err != nil:
-		return doctor.CheckResult{
+		return keepShadow(doctor.CheckResult{
 			Name:    c.Name(),
 			Status:  doctor.StatusWarn,
 			Message: added + ", but a non-interactive zsh still cannot find ox.",
 			Fix: "Look in ~/.zshenv above the ox block for a line that stops zsh early, such as " +
 				"`[[ -o interactive ]] || return`, and move the block above it. " + undo,
-		}
+		})
 	case !samePath(resolved, exePath):
-		return doctor.CheckResult{
+		return keepShadow(doctor.CheckResult{
 			Name:   c.Name(),
 			Status: doctor.StatusWarn,
 			Message: fmt.Sprintf("%s, but a non-interactive zsh still resolves ox to %s, not the running %s.",
 				added, resolved, exePath),
 			Fix: "Remove the other ox, or put " + filepath.Dir(exePath) + " ahead of " + filepath.Dir(resolved) + " on PATH. " + undo,
-		}
+		})
 	}
 	if winner := c.shadowingOx(exePath); winner != "" {
 		shadow := shadowedResult(c.Name(), winner, exePath)
