@@ -109,14 +109,28 @@ const (
 // transcript of Epoch (RecordingState.TranscriptEpoch); 0 when unknown. A
 // capture reads what the agent wrote, not what it wrote since the last read,
 // so a pause and its resume bound, by position, what was written while paused
-// even when it is read only after the resume (OutsideRecording).
+// even when it is read only after the resume (OutsideRecording). Fingerprint
+// identifies the bytes before Offset, so a transcript rewritten in place
+// since is not placed against (checkTranscriptMarks); nil for a position
+// recorded before fingerprints existed.
 type LifecycleEvent struct {
-	Action LifecycleAction `json:"action"`
-	At     time.Time       `json:"at"`
-	Seq    int             `json:"seq,omitempty"`
-	Offset int64           `json:"offset,omitempty"`
-	Epoch  int             `json:"epoch,omitempty"`
-	Reason string          `json:"reason,omitempty"`
+	Action      LifecycleAction        `json:"action"`
+	At          time.Time              `json:"at"`
+	Seq         int                    `json:"seq,omitempty"`
+	Offset      int64                  `json:"offset,omitempty"`
+	Epoch       int                    `json:"epoch,omitempty"`
+	Fingerprint *TranscriptFingerprint `json:"fingerprint,omitempty"`
+	Reason      string                 `json:"reason,omitempty"`
+
+	// intact is set by checkTranscriptMarks when Fingerprint still names the
+	// transcript's bytes. In memory only.
+	intact bool
+}
+
+// trusted reports whether the event's position may place entries: it has no
+// fingerprint to check, or its fingerprint held when last checked.
+func (ev LifecycleEvent) trusted() bool {
+	return ev.Fingerprint == nil || ev.intact
 }
 
 // RecordingState tracks an active recording session.

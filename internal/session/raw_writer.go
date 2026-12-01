@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/sageox/ox/internal/fileutil"
@@ -224,6 +225,8 @@ func (w *RawWriter) DecideEntriesFor(state *RecordingState, seen string) {
 		return
 	}
 	scope := *state
+	scope.Lifecycle = slices.Clone(state.Lifecycle)
+	checkTranscriptMarks(&scope)
 	w.lastTitle, w.recording = seen, &scope
 }
 
@@ -894,6 +897,9 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 		defer w.closeBatch() // a failed batch hands nothing on
 		before := w.lines
 		suspended := state.IsSuspended()
+		if !suspended {
+			checkTranscriptMarks(state) // what Place trusts this batch
+		}
 		for i := range entries {
 			if entries[i].Type != SessionEntryTypeTitle {
 				// Read while paused, a turn is written and its pause masks it

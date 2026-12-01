@@ -1,6 +1,9 @@
 package session
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,35 +17,49 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A pause or resume records where the transcript ends; one that cannot be
-// measured is an error, never a stale or missing position.
-func TestTranscriptPosition(t *testing.T) {
+// A pause or resume records where the transcript ends, and a fingerprint of
+// the bytes before it; one whose size cannot be known is an error, never a
+// stale or missing position, and one whose bytes cannot be read is measured
+// as nothing, so its pause places by time.
+func TestMeasureTranscript(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	transcript := filepath.Join(dir, "transcript.jsonl")
 	require.NoError(t, os.WriteFile(transcript, make([]byte, 120), 0o600))
+	zeros := sha256.Sum256(make([]byte, 120))
+	long := filepath.Join(dir, "long.jsonl")
+	require.NoError(t, os.WriteFile(long, bytes.Repeat([]byte("x"), transcriptMarkWindow+30), 0o600))
+	window := sha256.Sum256(bytes.Repeat([]byte("x"), transcriptMarkWindow))
+	unreadable := filepath.Join(dir, "a-directory") // its size is known, its bytes cannot be read
+	require.NoError(t, os.Mkdir(unreadable, 0o700))
 	tests := []struct {
-		name  string
-		state RecordingState
-		want  int64
+		name        string
+		state       RecordingState
+		want        int64
+		fingerprint *TranscriptFingerprint
 	}{
-		{name: "the transcript's size", state: RecordingState{AdapterName: "claude-code", SessionFile: transcript}, want: 120},
+		{name: "the transcript's size", state: RecordingState{AdapterName: "claude-code", SessionFile: transcript}, want: 120,
+			fingerprint: &TranscriptFingerprint{From: 0, SHA256: hex.EncodeToString(zeros[:])}},
+		{name: "the window before a long transcript's end", state: RecordingState{AdapterName: "claude-code", SessionFile: long}, want: transcriptMarkWindow + 30,
+			fingerprint: &TranscriptFingerprint{From: 30, SHA256: hex.EncodeToString(window[:])}},
 		{name: "a transcript not created yet holds nothing", state: RecordingState{AdapterName: "claude-code", SessionFile: filepath.Join(dir, "missing.jsonl")}, want: 0},
 		{name: "no transcript bound yet", state: RecordingState{AdapterName: "claude-code"}, want: 0},
 		{name: "Cursor drains its own source", state: RecordingState{AdapterName: "cursor", SessionFile: transcript}, want: 0},
+		{name: "bytes that cannot be read measure nothing", state: RecordingState{AdapterName: "claude-code", SessionFile: unreadable}, want: 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			state := tt.state
-			got, err := TranscriptPosition(&state)
+			got, fingerprint, err := MeasureTranscript(&state)
 			require.NoError(t, err)
 			require.Equal(t, tt.want, got)
+			require.Equal(t, tt.fingerprint, fingerprint)
 		})
 	}
 }
 
-func TestTranscriptPositionFailsWhenTheTranscriptCannotBeMeasured(t *testing.T) {
+func TestMeasureTranscriptFailsWhenTheTranscriptCannotBeMeasured(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("needs a directory the test cannot read")
 	}
@@ -52,7 +69,7 @@ func TestTranscriptPositionFailsWhenTheTranscriptCannotBeMeasured(t *testing.T) 
 	require.NoError(t, os.Chmod(locked, 0o000))
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
 	state := RecordingState{AdapterName: "claude-code", SessionFile: filepath.Join(locked, "transcript.jsonl")}
-	_, err := TranscriptPosition(&state)
+	_, _, err := MeasureTranscript(&state)
 	require.ErrorContains(t, err, "measure transcript")
 }
 

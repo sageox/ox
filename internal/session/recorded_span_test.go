@@ -400,3 +400,134 @@ func TestSkippedCredentialCommandsStayBounded(t *testing.T) {
 	require.ErrorContains(t, err, "too many unmatched credential-output calls")
 	require.NoError(t, w.Close())
 }
+
+// A pause and its resume fingerprint the transcript where they measure it.
+// While it still holds those bytes, position places what was written between
+// them; once it is rewritten in place under the same path, past the pause's
+// position, or can no longer be read, its positions name content that moved,
+// and the pause places by time instead. Both capture passes check before
+// placing anything: the live batch and a replay.
+func TestARewrittenTranscriptPlacesByTime(t *testing.T) {
+	t.Parallel()
+	pausedAt := time.Date(2026, 12, 1, 10, 10, 0, 0, time.UTC)
+	after := pausedAt.Add(time.Hour)
+	// written while paused (bytes 240-250), stamped after the resume
+	paused := Entry{Type: EntryTypeAssistant, Timestamp: after, Content: "PAUSED by position", SourceStart: 240, SourceEnd: 250}
+
+	recording := func(t *testing.T) RecordingState {
+		t.Helper()
+		transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+		state := RecordingState{AdapterName: "claude-code", SessionFile: transcript, CommandRedactionVersion: 1, SourceOffset: 100}
+		require.NoError(t, os.WriteFile(transcript, bytes.Repeat([]byte("a"), 200), 0o600))
+		pause, pauseMark, err := MeasureTranscript(&state)
+		require.NoError(t, err)
+		require.NotNil(t, pauseMark)
+		f, err := os.OpenFile(transcript, os.O_APPEND|os.O_WRONLY, 0)
+		require.NoError(t, err)
+		_, err = f.Write(bytes.Repeat([]byte("b"), 100))
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		resume, resumeMark, err := MeasureTranscript(&state)
+		require.NoError(t, err)
+		state.Lifecycle = []LifecycleEvent{
+			{Action: LifecycleActionPause, At: pausedAt, Offset: pause, Fingerprint: pauseMark},
+			{Action: LifecycleActionResume, At: pausedAt.Add(time.Minute), Offset: resume, Fingerprint: resumeMark},
+		}
+		return state
+	}
+	tests := []struct {
+		name     string
+		change   func(t *testing.T, transcript string)
+		captured bool
+	}{
+		{name: "unchanged: position decides", change: func(*testing.T, string) {}},
+		{name: "appended to: position decides", change: func(t *testing.T, transcript string) {
+			f, err := os.OpenFile(transcript, os.O_APPEND|os.O_WRONLY, 0)
+			require.NoError(t, err)
+			_, err = f.Write([]byte("more"))
+			require.NoError(t, err)
+			require.NoError(t, f.Close())
+		}},
+		{name: "rewritten in place past the pause: time decides", captured: true, change: func(t *testing.T, transcript string) {
+			// the same path and size class, its content moved by ten bytes
+			require.NoError(t, os.WriteFile(transcript, append(bytes.Repeat([]byte("z"), 10), bytes.Repeat([]byte("a"), 400)...), 0o600))
+		}},
+		{name: "unreadable now: time decides", captured: true, change: func(t *testing.T, transcript string) {
+			require.NoError(t, os.Remove(transcript))
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name+", live batch", func(t *testing.T) {
+			t.Parallel()
+			state := recording(t)
+			tt.change(t, state.SessionFile)
+			raw, statePath := writeAppendFixture(t, state)
+			batch := writeTitleBatch(t, raw, statePath, "", 800, paused)
+			require.Equal(t, tt.captured, bytes.Contains(batch.Bytes, []byte("PAUSED")), "%s", batch.Bytes)
+		})
+		t.Run(tt.name+", replay", func(t *testing.T) {
+			t.Parallel()
+			state := recording(t)
+			tt.change(t, state.SessionFile)
+			path := filepath.Join(t.TempDir(), "raw.jsonl")
+			w, err := NewRawWriter(path, "")
+			require.NoError(t, err)
+			w.DecideEntriesFor(&state, "")
+			e := paused
+			require.NoError(t, w.WriteEntry(&e))
+			require.NoError(t, w.Close())
+			written, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, tt.captured, bytes.Contains(written, []byte("PAUSED")), "%s", written)
+			require.Empty(t, state.Lifecycle[0].intact, "the caller's state is not marked")
+		})
+	}
+}
+
+// A position recorded before fingerprints existed is trusted as before:
+// unchecked, it still places what was written in its pause.
+func TestAPositionWithNoFingerprintIsTrustedAsBefore(t *testing.T) {
+	t.Parallel()
+	state := RecordingState{CommandRedactionVersion: 1, SourceOffset: 100, Lifecycle: twoPauses(0)}
+	raw, statePath := writeAppendFixture(t, state)
+	paused := Entry{Type: EntryTypeAssistant, Timestamp: time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC), Content: "PAUSED", SourceStart: 240, SourceEnd: 250}
+	batch := writeTitleBatch(t, raw, statePath, "", 800, paused)
+	require.NotContains(t, string(batch.Bytes), "PAUSED")
+}
+
+// A title placed by its resume's position alone (its pause unmeasured) falls
+// back to its time too once that position names moved content: held back
+// while the transcript holds, placed by time after it is rewritten.
+func TestARewrittenTranscriptPlacesTitlesByTime(t *testing.T) {
+	t.Parallel()
+	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+	require.NoError(t, os.WriteFile(transcript, bytes.Repeat([]byte("a"), 300), 0o600))
+	state := RecordingState{AdapterName: "claude-code", SessionFile: transcript}
+	resume, mark, err := MeasureTranscript(&state)
+	require.NoError(t, err)
+	resumedAt := time.Date(2026, 12, 1, 10, 20, 0, 0, time.UTC)
+	state.Lifecycle = []LifecycleEvent{
+		{Action: LifecycleActionPause, At: resumedAt.Add(-time.Minute)}, // unmeasured
+		{Action: LifecycleActionResume, At: resumedAt, Offset: resume, Fingerprint: mark},
+	}
+	title := SessionEntry{Type: EntryTypeTitle, Timestamp: resumedAt.Add(time.Hour), SourceStart: 240, SourceEnd: 250}
+
+	checkTranscriptMarks(&state)
+	require.Equal(t, OffTheRecord, Place(&state, title), "written before the resume's position")
+	require.NoError(t, os.WriteFile(transcript, bytes.Repeat([]byte("b"), 400), 0o600))
+	checkTranscriptMarks(&state)
+	require.Equal(t, Recorded, Place(&state, title), "by its time, after the resume")
+}
+
+// The bytes a fingerprint names must all be there: a transcript now shorter
+// than a recorded position cannot be checked against it.
+func TestFingerprintNeedsEveryByteItNames(t *testing.T) {
+	t.Parallel()
+	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+	require.NoError(t, os.WriteFile(transcript, bytes.Repeat([]byte("a"), 100), 0o600))
+	_, err := fingerprintTranscript(transcript, 120, 0)
+	require.ErrorContains(t, err, "read transcript")
+	whole, err := fingerprintTranscript(transcript, 100, 0)
+	require.NoError(t, err)
+	require.Equal(t, int64(0), whole.From)
+}

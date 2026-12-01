@@ -1,12 +1,6 @@
 package session
 
-import (
-	"errors"
-	"fmt"
-	"io/fs"
-	"os"
-	"time"
-)
+import "time"
 
 // Placement is where an entry read from the agent's transcript falls against
 // its recording (Place).
@@ -104,12 +98,13 @@ func pauseSpans(lifecycle []LifecycleEvent) []pauseSpan {
 // transcript yet, or an older ox, which saved only its resume's position), so
 // a turn written before it may still be unread. A resume below its pause
 // means the transcript shrank in place between them, so the two positions are
-// not in one file.
+// not in one file; a fingerprint that no longer holds means it was rewritten
+// in place since (checkTranscriptMarks).
 func (s pauseSpan) positioned(state *RecordingState) bool {
-	if s.pause.Epoch != state.TranscriptEpoch || s.pause.Offset <= 0 {
+	if s.pause.Epoch != state.TranscriptEpoch || s.pause.Offset <= 0 || !s.pause.trusted() {
 		return false
 	}
-	return s.resume == nil || (s.resume.Epoch == state.TranscriptEpoch && s.resume.Offset >= s.pause.Offset)
+	return s.resume == nil || (s.resume.Epoch == state.TranscriptEpoch && s.resume.Offset >= s.pause.Offset && s.resume.trusted())
 }
 
 // titleBound is the resume's position, when known in state's transcript and
@@ -117,7 +112,7 @@ func (s pauseSpan) positioned(state *RecordingState) bool {
 // the pause, so it is held back, as an older ox held back every title written
 // before the position it saved at the last resume.
 func (s pauseSpan) titleBound(state *RecordingState) (int64, bool) {
-	if s.resume == nil || s.resume.Epoch != state.TranscriptEpoch || s.resume.Offset <= 0 || s.resume.Offset < s.pause.Offset {
+	if s.resume == nil || s.resume.Epoch != state.TranscriptEpoch || s.resume.Offset <= 0 || s.resume.Offset < s.pause.Offset || !s.resume.trusted() {
 		return 0, false
 	}
 	return s.resume.Offset, true
@@ -159,22 +154,4 @@ func (s pauseSpan) place(state *RecordingState, e SessionEntry) Placement {
 		width = time.Second
 	}
 	return held(!e.Timestamp.Before(s.pause.At) && (s.resume == nil || !e.Timestamp.Add(width).After(s.resume.At)))
-}
-
-// TranscriptPosition is where state's transcript ends now: the position a
-// pause or resume records (LifecycleEvent.Offset). It is 0 with no error when
-// no transcript is bound yet or it does not exist yet (nothing written so
-// far), and for Cursor, which drains its own source around its controls.
-func TranscriptPosition(state *RecordingState) (int64, error) {
-	if state.AdapterName == "cursor" || state.SessionFile == "" {
-		return 0, nil
-	}
-	info, err := os.Stat(state.SessionFile)
-	if errors.Is(err, fs.ErrNotExist) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, fmt.Errorf("measure transcript: %w", err)
-	}
-	return info.Size(), nil
 }

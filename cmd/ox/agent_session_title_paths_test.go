@@ -361,6 +361,14 @@ func TestLegacyStopPathWritesTitlesAsTitleLines(t *testing.T) {
 // agent wrote between them, read only after the resume, is not captured: not
 // written, not counted, not streamed. A turn after the resume is.
 func TestTurnWrittenWhilePausedIsNotCapturedAfterResume(t *testing.T) {
+	t.Run("the transcript as it was written", func(t *testing.T) { pausedTurnAfterResume(t, false) })
+	// rewritten in place under the same path, past the pause's position: the
+	// positions name content that moved, so the pause places by time, and a
+	// turn stamped after the resume is captured
+	t.Run("the transcript rewritten in place", func(t *testing.T) { pausedTurnAfterResume(t, true) })
+}
+
+func pausedTurnAfterResume(t *testing.T, rewrite bool) {
 	projectRoot := pauseResumeProject(t)
 	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
 	require.NoError(t, os.WriteFile(transcript, bytes.Repeat([]byte("x"), 100), 0o600))
@@ -397,6 +405,11 @@ func TestTurnWrittenWhilePausedIsNotCapturedAfterResume(t *testing.T) {
 	}
 	require.Equal(t, int64(100), pause.Offset, "the pause records where the transcript ended")
 	require.Equal(t, int64(300), resume.Offset, "so does the resume")
+	require.NotNil(t, pause.Fingerprint, "and what it held there")
+	require.NotNil(t, resume.Fingerprint)
+	if rewrite {
+		require.NoError(t, os.WriteFile(transcript, bytes.Repeat([]byte("z"), 420), 0o600))
+	}
 
 	at := time.Now().UTC()
 	raw := filepath.Join(state.SessionPath, ledgerFileRaw)
@@ -409,8 +422,13 @@ func TestTurnWrittenWhilePausedIsNotCapturedAfterResume(t *testing.T) {
 	}, 400)
 	require.NoError(t, err)
 	require.NoError(t, w.Close())
-	require.NotContains(t, string(batch.Bytes), "PRIVATE")
 	require.Contains(t, string(batch.Bytes), "public after the resume")
+	if rewrite {
+		require.Contains(t, string(batch.Bytes), "PRIVATE while paused", "placed by its time, after the resume")
+		require.Equal(t, 2, batch.Entries)
+		return
+	}
+	require.NotContains(t, string(batch.Bytes), "PRIVATE")
 	require.Equal(t, 1, batch.Entries)
 }
 
