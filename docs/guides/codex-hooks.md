@@ -74,7 +74,7 @@ The rules allow only:
 
 Codex loads project rules only for a trusted project. ox replaces the file when
 it refreshes the integration and removes it on uninstall, but never touches a
-`sageox.rules` file that lacks the `ox-managed` marker line. Check the rules with
+`sageox.rules` file that lacks the `ox-managed` marker line. A rule matches the word `ox`, so Codex runs whichever `ox` your PATH finds first outside the sandbox, so keep the SageOx `ox` first on PATH. `ox doctor` does not yet check that the rules file is present: re-run `ox integrate install --codex` after upgrading. Check the rules with
 `codex execpolicy check --rules .codex/rules/sageox.rules -- ox agent prime`.
 
 ## Verification

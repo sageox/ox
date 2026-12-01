@@ -85,17 +85,22 @@ prefix_rule(
 )
 `
 
-// resolveRulesPath is where Codex loads this scope's command rules from.
-func resolveRulesPath(repoRoot, scope string) string {
+// resolveRulesPath is where Codex loads this scope's command rules from. An
+// unknown home directory is an error: the user-scope path would otherwise be
+// relative to wherever the command ran.
+func resolveRulesPath(repoRoot, scope string) (string, error) {
 	if scope == "user" {
-		home, _ := os.UserHomeDir()
-		return filepath.Join(home, codexUserPath, codexRulesDir, codexRulesFile)
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return "", errors.New("the home directory is unknown")
+		}
+		return filepath.Join(home, codexUserPath, codexRulesDir, codexRulesFile), nil
 	}
 	if repoRoot == "" {
 		log.Println("WARN: resolveRulesPath called with empty repoRoot, falling back to cwd")
 		repoRoot, _ = os.Getwd()
 	}
-	return filepath.Join(repoRoot, codexProjectPath, codexRulesDir, codexRulesFile)
+	return filepath.Join(repoRoot, codexProjectPath, codexRulesDir, codexRulesFile), nil
 }
 
 // isOxRulesFile reports whether data is a rules file ox wrote.
@@ -112,7 +117,10 @@ func firstLine(s string) string {
 // confirmed them. It returns "" when a person owns the file, which it leaves
 // alone.
 func installRules(repoRoot, scope string) (string, error) {
-	path := resolveRulesPath(repoRoot, scope)
+	path, err := resolveRulesPath(repoRoot, scope)
+	if err != nil {
+		return "", err
+	}
 
 	existing, err := os.ReadFile(path)
 	switch {
@@ -144,7 +152,10 @@ func installRules(repoRoot, scope string) (string, error) {
 // uninstallRules removes the command rules ox wrote and reports whether it did.
 // A file of the same name without the ox marker is left in place.
 func uninstallRules(repoRoot, scope string) (string, error) {
-	path := resolveRulesPath(repoRoot, scope)
+	path, err := resolveRulesPath(repoRoot, scope)
+	if err != nil {
+		return "", err
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {

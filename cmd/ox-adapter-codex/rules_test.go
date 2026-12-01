@@ -58,6 +58,20 @@ func TestInstallHooks_UserScopeWritesUnderTheCodexHome(t *testing.T) {
 	assert.Contains(t, resp.FilesWritten, want)
 }
 
+// Without a home directory a user-scope path would be relative, and the rules
+// would land in whatever repository the command ran in.
+func TestInstallRules_UserScopeWithoutAHomeWritesNothing(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	t.Setenv("HOME", "")
+
+	path, err := installRules("", "user")
+
+	require.Error(t, err)
+	assert.Empty(t, path)
+	assert.NoDirExists(t, filepath.Join(cwd, ".codex"))
+}
+
 func TestInstallHooks_RulesRefreshWhenStaleAndStayStableWhenCurrent(t *testing.T) {
 	repoRoot := t.TempDir()
 	path := rulesPath(repoRoot)
