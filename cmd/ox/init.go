@@ -2209,10 +2209,17 @@ func (t *initTracker) unstageAll(quiet bool) {
 		}
 
 		// Not in the index before init (or unreadable): drop it.
-		// -f: a path whose staged bytes match neither HEAD nor the restored file
-		// (a pre-existing untracked file that init refreshed and staged) makes
-		// plain `git rm --cached` refuse, leaving the aborted refresh staged
-		rm := exec.Command("git", "rm", "-q", "--cached", "-f", "--ignore-unmatch", "--", rel)
+		// -f only for a path that was NOT in the index before init: its staged
+		// bytes match neither HEAD nor the restored file (a pre-existing untracked
+		// file that init refreshed and staged), so plain `git rm --cached` refuses
+		// and the aborted refresh would stay staged. For a path that WAS in the
+		// index, -f would stage its deletion and lose the user's staged edit, so
+		// the plain form's refusal is the safe outcome.
+		rmArgs := []string{"rm", "-q", "--cached", "--ignore-unmatch", "--", rel}
+		if recorded && entry == "" {
+			rmArgs = []string{"rm", "-q", "--cached", "-f", "--ignore-unmatch", "--", rel}
+		}
+		rm := exec.Command("git", rmArgs...)
 		rm.Dir = t.gitRoot
 		if err := rm.Run(); err != nil && !quiet {
 			cli.PrintWarning(fmt.Sprintf("Could not unstage %s: %v", rel, err))

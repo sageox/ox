@@ -99,3 +99,39 @@ func TestSnapshotPreexistingCodexRules_IgnoresASymlinkedRulesDirectory(t *testin
 	require.NoError(t, err)
 	assert.Equal(t, "changed while init waited\n", string(got), "rollback must not rewrite a file outside the repository")
 }
+
+// Forcing a path out of the index is right only when it was NOT in the index
+// before init. When it was, `git rm --cached -f` would stage its deletion and
+// lose the user's staged edit. In a SHA-256 repository the exact-entry restore
+// cannot run, so rollback falls through to the removal: it must not force there.
+// Failure prevented: an aborted init stages the deletion of a tracked file.
+func TestInitTracker_RollbackNeverForcesATrackedPathOutOfTheIndex(t *testing.T) {
+	repoRoot := t.TempDir()
+	init := exec.Command("git", "init", "--object-format=sha256")
+	init.Dir = repoRoot
+	if out, err := init.CombinedOutput(); err != nil {
+		t.Skipf("this git cannot create a SHA-256 repository: %s", out)
+	}
+	git(t, repoRoot, "config", "user.email", "t@example.com")
+	git(t, repoRoot, "config", "user.name", "t")
+	file := filepath.Join(repoRoot, "tracked.txt")
+	require.NoError(t, os.WriteFile(file, []byte("v1\n"), 0o644))
+	git(t, repoRoot, "add", "tracked.txt")
+	git(t, repoRoot, "commit", "-q", "-m", "v1")
+	// the user's own staged edit
+	require.NoError(t, os.WriteFile(file, []byte("v2 staged by the user\n"), 0o644))
+	git(t, repoRoot, "add", "tracked.txt")
+
+	tracker := newInitTracker(repoRoot)
+	tracker.trackModifiedFile(file)
+	// init rewrites and stages the file
+	require.NoError(t, os.WriteFile(file, []byte("v3 from init\n"), 0o644))
+	tracker.trackForceStage(file)
+	git(t, repoRoot, "add", "--force", "--", "tracked.txt")
+
+	tracker.rollback(true)
+
+	status := git(t, repoRoot, "status", "--porcelain")
+	assert.NotContains(t, status, "D  tracked.txt", "rollback must not stage the deletion of a tracked file")
+	assert.Contains(t, git(t, repoRoot, "ls-files"), "tracked.txt")
+}
