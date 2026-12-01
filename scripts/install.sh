@@ -185,17 +185,23 @@ in_default_hook_path() {
     return 1
 }
 
-# A write is not a repair until a non-interactive zsh finds ox. A guard above
-# the block, such as `[[ -o interactive ]] || return`, makes it a no-op, so
-# ask a zsh with the scrubbed environment hooks start with. Quiet when zsh is
-# missing or finds the ox just installed.
+# A write is not a repair until a non-interactive zsh finds the ox just
+# installed. A guard above the block, such as `[[ -o interactive ]] || return`,
+# makes it a no-op, and another ox earlier on the hook PATH wins over ours. So
+# ask a zsh with the scrubbed environment hooks start with, and compare what it
+# finds with $1/ox by file identity. Quiet when zsh is missing.
 warn_if_hook_shell_cannot_find_ox() {
+    local install_dir=$1
     local zsh_bin found
     zsh_bin=$(command -v zsh 2>/dev/null) || return 0
-    found=$(env -i HOME="${HOME:-}" PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$zsh_bin" -c 'command -v ox' 2>/dev/null | tail -n 1) || true
+    found=$(env -i HOME="${HOME:-}" ${ZDOTDIR:+ZDOTDIR="$ZDOTDIR"} PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$zsh_bin" -c 'command -v ox' 2>/dev/null | tail -n 1) || true
     if [[ -z "$found" ]]; then
         log_warning "Wrote ~/.zshenv, but a non-interactive zsh still cannot find $BINARY."
         echo "Look in ~/.zshenv above the $BINARY block for a line that stops zsh early, such as [[ -o interactive ]] || return, and move the block above it."
+        echo ""
+    elif [[ ! "$found" -ef "$install_dir/$BINARY" ]]; then
+        log_warning "Wrote ~/.zshenv, but a non-interactive zsh finds $found, not the $BINARY just installed at $install_dir/$BINARY."
+        echo "Remove the other $BINARY, or put $install_dir ahead of $(dirname "$found") on PATH."
         echo ""
     fi
 }
@@ -209,7 +215,7 @@ print_zshenv_added() {
     echo "To undo, delete the lines from '$ZSHENV_BLOCK_START' to '$ZSHENV_BLOCK_END' in ~/.zshenv."
     echo "To skip this step next time, set SAGEOX_NO_MODIFY_PATH=1."
     echo ""
-    warn_if_hook_shell_cannot_find_ox
+    warn_if_hook_shell_cannot_find_ox "$1"
 }
 
 # Print PATH guidance for AI coding tool hooks, naming the shell startup

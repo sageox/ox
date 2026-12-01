@@ -138,13 +138,37 @@ func TestDoctorFixSlugOxInPath_RunsOutsideAnyRepository(t *testing.T) {
 		doctorCmd.Flags().Lookup("fix-slug").Changed = false
 	})
 	require.NoError(t, doctorCmd.Flags().Set("fix-slug", CheckSlugOxInPath))
+	// the summary view hides a passing check's message, which is where the
+	// restart and undo instructions are
+	require.NoError(t, doctorCmd.Flags().Set("verbose", "true"))
+	t.Cleanup(func() {
+		_ = doctorCmd.Flags().Set("verbose", "false")
+		doctorCmd.Flags().Lookup("verbose").Changed = false
+	})
 
 	_ = doctorCmd.RunE(doctorCmd, nil)
 
 	assert.NotContains(t, out.String(), "Not inside a git repository")
+	assert.Contains(t, out.String(), "added ", "the repair's message must reach the user")
+	assert.Contains(t, out.String(), ".zshenv")
 	data, readErr := os.ReadFile(filepath.Join(home, ".zshenv"))
 	require.NoError(t, readErr, out.String())
 	assert.Contains(t, string(data), "# >>> ox >>>")
+}
+
+func TestMachineLevelOptions_PassesVerboseThrough(t *testing.T) {
+	t.Cleanup(func() {
+		_ = doctorCmd.Flags().Set("verbose", "false")
+		doctorCmd.Flags().Lookup("verbose").Changed = false
+	})
+	assert.False(t, machineLevelOptions(doctorCmd, []string{CheckSlugOxInPath}).verbose)
+
+	require.NoError(t, doctorCmd.Flags().Set("verbose", "true"))
+	opts := machineLevelOptions(doctorCmd, []string{CheckSlugOxInPath})
+
+	assert.True(t, opts.verbose, "--verbose must reach the renderer")
+	assert.True(t, opts.fix)
+	assert.Equal(t, []string{CheckSlugOxInPath}, opts.fixSlugs)
 }
 
 func TestMachineLevelFixOnly(t *testing.T) {

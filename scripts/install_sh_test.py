@@ -366,6 +366,19 @@ class ZshenvPathTest(unittest.TestCase):
         self.assertEqual(self.zshenv.read_text(), self.block())
         self.assertIn("still cannot find", result.stdout)
 
+    def test_a_hook_shell_that_finds_a_different_ox_is_reported(self):
+        # another ox comes first in the hook PATH: the write succeeded, the install did not
+        other = Path(self.temp.name).resolve() / "other-bin" / "ox"
+        other.parent.mkdir()
+        other.write_text("#!/bin/sh\n")
+        other.chmod(0o755)
+        self.fake_zsh(str(other))
+        self.install_dir.mkdir(parents=True)
+        (self.install_dir / "ox").write_text("#!/bin/sh\n")
+        result = self.warn()
+        self.assertIn("not the ox just installed", result.stdout)
+        self.assertIn(str(other), result.stdout)
+
     def test_a_write_that_a_hook_shell_can_see_is_not_second_guessed(self):
         self.fake_zsh(f"{self.install_dir}/ox")
         self.install_dir.mkdir(parents=True)

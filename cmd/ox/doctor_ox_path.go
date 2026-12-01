@@ -56,9 +56,17 @@ func machineLevelFixOnly(slugs []string) bool {
 	return true
 }
 
+// machineLevelOptions builds the options for a machine-level run. Verbose must
+// reach the renderer: the summary view hides a passing check's message, which
+// holds the restart and undo instructions.
+func machineLevelOptions(cmd *cobra.Command, slugs []string) doctorOptions {
+	verbose, _ := cmd.Flags().GetBool("verbose")
+	return doctorOptions{fix: true, fixSlugs: canonicalFixSlugs(slugs), verbose: verbose}
+}
+
 // runMachineLevelDoctor runs only the machine-level check, with its fix.
 func runMachineLevelDoctor(cmd *cobra.Command, slugs []string) error {
-	opts := doctorOptions{fix: true, fixSlugs: canonicalFixSlugs(slugs)}
+	opts := machineLevelOptions(cmd, slugs)
 	jsonOut := cfg != nil && cfg.JSON
 	if !jsonOut {
 		renderDoctorHeader(cmd.OutOrStdout(), true)

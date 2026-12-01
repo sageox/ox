@@ -227,8 +227,13 @@ func TestEnsureZshenvPath_ExistingFileKeepsItsMode(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("a=1\n"), 0o644))
 	require.NoError(t, os.Chmod(path, 0o644))
 
-	EnsureZshenvPath(home, "/opt/ox/bin")
+	got := EnsureZshenvPath(home, "/opt/ox/bin")
 
+	require.True(t, got.Changed, "the block must have been written: %q", got.Reason)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `export PATH="$PATH:/opt/ox/bin"`)
+	assert.Contains(t, string(data), "a=1\n", "the user's own lines stay")
 	info, err := os.Stat(path)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o644), info.Mode().Perm())
