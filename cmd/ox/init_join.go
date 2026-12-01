@@ -308,7 +308,9 @@ func joinHooksToSkip(gitRoot string) map[string]string {
 			continue
 		}
 		if _, err := os.Lstat(path); err == nil {
-			if tracked, trackErr := gitTracksPath(filepath.Dir(path), filepath.Base(path)); trackErr == nil && tracked {
+			// An error is not "untracked": if git cannot say, treat the hook as
+			// committed and leave it alone.
+			if tracked, trackErr := gitTracksPath(filepath.Dir(path), filepath.Base(path)); trackErr != nil || tracked {
 				if data, readErr := os.ReadFile(path); readErr == nil && hasValidHookSection(string(data), spec) {
 					continue // already carries ox's section: nothing to edit
 				}

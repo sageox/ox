@@ -289,6 +289,26 @@ func TestRunInit_SecondMachineLeavesCommittedFilesAlone(t *testing.T) {
 		assert.Len(t, entries, 1, "join created files in a directory outside the repo")
 	})
 
+	t.Run("git cannot say whether the hook is tracked", func(t *testing.T) {
+		env := newOxE2E(t)
+		clone := initOnMachineA(t, env, false)
+		hooks := filepath.Join(clone, ".githooks")
+		require.NoError(t, os.MkdirAll(hooks, 0o755))
+		const team = "#!/bin/sh\n# the team's hook\n"
+		require.NoError(t, os.WriteFile(filepath.Join(hooks, "prepare-commit-msg"), []byte(team), 0o755))
+		runGit(t, clone, "config", "core.hooksPath", ".githooks")
+		commitInClone(t, clone, "team hooks")
+		// a corrupt index: `git ls-files` fails, which is not the same as "untracked"
+		require.NoError(t, os.WriteFile(filepath.Join(clone, ".git", "index"), []byte("not an index"), 0o644))
+		asSecondMachine()
+
+		_ = runInit() // may warn or fail elsewhere; the hook must not be edited
+
+		got, err := os.ReadFile(filepath.Join(hooks, "prepare-commit-msg"))
+		require.NoError(t, err)
+		assert.Equal(t, team, string(got), "join edited a hook it could not prove was untracked")
+	})
+
 	t.Run("hooks that live in a submodule", func(t *testing.T) {
 		env := newOxE2E(t)
 		clone := initOnMachineA(t, env, false)
