@@ -1943,7 +1943,22 @@ func fixableSlugsHint(slugs []fixSlugInfo) string {
 	if len(slugs) == 0 {
 		return ""
 	}
-	return "Run `ox doctor --fix` to repair"
+	// plain --fix skips a NamedFixOnly check (it edits files outside the repo),
+	// so those must be named
+	var named []string
+	for _, s := range slugs {
+		if check := GetDoctorCheck(s.slug); check != nil && check.NamedFixOnly {
+			named = append(named, "`ox doctor --fix-slug "+s.slug+"`")
+		}
+	}
+	switch {
+	case len(named) == 0:
+		return "Run `ox doctor --fix` to repair"
+	case len(named) == len(slugs):
+		return "Run " + strings.Join(named, " and ") + " to repair"
+	default:
+		return "Run `ox doctor --fix` to repair, and " + strings.Join(named, " and ") + " for the rest"
+	}
 }
 
 // displayVerboseResults shows full category-based output (ox doctor -v)

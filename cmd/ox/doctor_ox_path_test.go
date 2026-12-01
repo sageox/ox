@@ -186,3 +186,22 @@ func TestMachineLevelFixOnly(t *testing.T) {
 		assert.Equal(t, tt.want, machineLevelFixOnly(tt.slugs), "%v", tt.slugs)
 	}
 }
+
+// Plain `ox doctor --fix` skips a NamedFixOnly check, so a hint that sends the
+// user there leaves the warning in place.
+// Failure prevented: the summary tells the user to run a command that repairs
+// nothing, and the same warning comes back.
+func TestFixableSlugsHint_NamesTheSlugWhenOnlyANamedFixIsPending(t *testing.T) {
+	pathOnly := []fixSlugInfo{{slug: CheckSlugOxInPath, fixLevel: FixLevelConfirm, name: "ox in PATH"}}
+	hint := fixableSlugsHint(pathOnly)
+	assert.Contains(t, hint, "ox doctor --fix-slug "+CheckSlugOxInPath)
+	assert.NotContains(t, hint, "ox doctor --fix`", "plain --fix would not apply it")
+
+	mixed := append([]fixSlugInfo{{slug: "config-json", fixLevel: FixLevelSuggested, name: "config"}}, pathOnly...)
+	hint = fixableSlugsHint(mixed)
+	assert.Contains(t, hint, "ox doctor --fix`", "the rest are fixed by plain --fix")
+	assert.Contains(t, hint, "ox doctor --fix-slug "+CheckSlugOxInPath)
+
+	ordinary := []fixSlugInfo{{slug: "config-json", fixLevel: FixLevelSuggested, name: "config"}}
+	assert.NotContains(t, fixableSlugsHint(ordinary), "--fix-slug")
+}
