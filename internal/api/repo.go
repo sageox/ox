@@ -441,7 +441,9 @@ func (c *RepoClient) tryDoctorPathFollow(repoID, pathFmt string) (int, []byte, e
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return resp.StatusCode, nil, err
+		// the connection broke mid-response: no answer arrived, so this is a
+		// transport failure (status 0), not a server verdict
+		return 0, nil, err
 	}
 	return resp.StatusCode, body, nil
 }

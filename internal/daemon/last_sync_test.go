@@ -10,26 +10,31 @@ import (
 
 // --- Last sync agrees with the sync counters ---
 
-// TestRecordSync_EverySyncTypeAdvancesLastSync pins that a counted sync is also
-// a dated sync.
+// TestLatestSyncAnyType_FollowsEveryCountedSync pins that a counted sync is
+// also a dated sync in the status reply, without moving the Ledger heartbeat
+// time.
 //
 // Failure prevented: Team Context syncs went into the counters
-// (Total syncs 100, 100 last hour) but never stamped the scheduler's lastSync,
+// (Total syncs 100, 100 last hour) but never set the scheduler's lastSync,
 // which only the Ledger pull set. A daemon syncing Team Context while its
 // Ledger pull was skipped reported "last sync: never" to `ox doctor` next to
-// 100 syncs in `ox status`.
-func TestRecordSync_EverySyncTypeAdvancesLastSync(t *testing.T) {
+// 100 syncs in `ox status`. The heartbeat writer reads lastSync for the
+// Ledger, so the fix must not stamp it: a Team Context sync would make a
+// Ledger that never synced look fresh.
+func TestLatestSyncAnyType_FollowsEveryCountedSync(t *testing.T) {
 	for _, syncType := range []string{"pull", "team_context"} {
 		t.Run(syncType, func(t *testing.T) {
 			s := newTestScheduler(t.TempDir())
-			require.True(t, s.LastSync().IsZero(), "a new scheduler has not synced")
+			require.True(t, s.LatestSyncAnyType().IsZero(), "a new scheduler has not synced")
 
 			before := time.Now()
 			s.recordSync(syncType, "ws-1", time.Second, 0)
 
 			assert.Equal(t, 1, s.SyncStats().TotalSyncs)
-			assert.False(t, s.LastSync().Before(before),
-				"a sync in the counters must also set the last sync time")
+			assert.False(t, s.LatestSyncAnyType().Before(before),
+				"a sync in the counters must also be the latest sync time")
+			assert.True(t, s.LastSync().IsZero(),
+				"recording a sync must not move the Ledger sync time the heartbeats read")
 		})
 	}
 }

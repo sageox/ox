@@ -337,6 +337,15 @@ func TestGetDoctorIssues_FailureCarriesCause(t *testing.T) {
 			wantStatus: http.StatusOK,
 		},
 		{
+			name: "a connection that breaks mid-response is offline",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Length", "100")
+				_, _ = w.Write([]byte("partial")) // closes short of Content-Length
+			},
+			wantStatus:  0,
+			wantOffline: true,
+		},
+		{
 			name:        "no connection is offline",
 			baseURL:     "http://127.0.0.1:1", // nothing listens on port 1
 			wantStatus:  0,

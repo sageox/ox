@@ -640,14 +640,8 @@ func (s *SyncScheduler) recordActivity() {
 func (s *SyncScheduler) recordSync(syncType string, workspaceID string, duration time.Duration, filesChanged int) {
 	s.mu.Lock()
 
-	now := time.Now()
-	// A sync that enters the counters is also the last sync. Only the Ledger
-	// pull used to stamp lastSync, so Team Context syncs raised TotalSyncs
-	// while LastSync stayed zero and `ox doctor` read "never".
-	s.lastSync = now
-
 	s.syncHistory = append(s.syncHistory, SyncEvent{
-		Time:         now,
+		Time:         time.Now(),
 		Type:         syncType,
 		WorkspaceID:  workspaceID,
 		Duration:     duration,
@@ -1161,11 +1155,27 @@ func (s *SyncScheduler) TriggerAntiEntropy() {
 	s.triggerMissingClones(ctx)
 }
 
-// LastSync returns the timestamp of the last successful sync.
+// LastSync returns the timestamp of the last successful Ledger sync. The
+// heartbeat files read it, so Team Context syncs must not move it.
 func (s *SyncScheduler) LastSync() time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.lastSync
+}
+
+// LatestSyncAnyType returns the time of the newest sync of any type: the last
+// Ledger sync or the newest entry in the sync history, whichever is later. The
+// status reply reports this, so a daemon whose counters show syncs (Team
+// Context syncs enter the history but do not set lastSync) never reports a zero
+// last sync next to a non-zero sync count.
+func (s *SyncScheduler) LatestSyncAnyType() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	latest := s.lastSync
+	if n := len(s.syncHistory); n > 0 && s.syncHistory[n-1].Time.After(latest) {
+		latest = s.syncHistory[n-1].Time
+	}
+	return latest
 }
 
 // pullChanges fetches and pulls from remote (used by scheduler).
