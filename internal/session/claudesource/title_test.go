@@ -66,3 +66,39 @@ func TestLastTitleIgnoresARecordCutByTheBoundary(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "Complete", got)
 }
+
+// Only a whole ai-title record is a title: a record of another type carrying
+// "ai-title" as a value, or a torn ai-title record, is not, and the title
+// before it stays in effect.
+func TestLastTitleIgnoresRecordsThatAreNotTitles(t *testing.T) {
+	t.Parallel()
+	tests := map[string]string{
+		"another record naming ai-title": `{"type":"last-prompt","previous":"ai-title","sessionId":"s1"}` + "\n",
+		"a torn ai-title record":         `{"type":"ai-title","aiTitle":"Half writ` + "\n",
+	}
+	for name, record := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			content := titleRecord("Real title") + record
+			path := filepath.Join(t.TempDir(), "transcript.jsonl")
+			require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+			got, err := LastTitle(path, int64(len(content)))
+			require.NoError(t, err)
+			require.Equal(t, "Real title", got)
+		})
+	}
+}
+
+// A transcript that is gone, or shorter than the boundary (replaced since the
+// recording began), cannot say which title was in effect: an error, never a
+// title read from the wrong bytes.
+func TestLastTitleFailsOnATranscriptItCannotRead(t *testing.T) {
+	t.Parallel()
+	_, err := LastTitle(filepath.Join(t.TempDir(), "gone.jsonl"), 10)
+	require.ErrorContains(t, err, "open claude transcript")
+
+	path := filepath.Join(t.TempDir(), "transcript.jsonl")
+	require.NoError(t, os.WriteFile(path, []byte(titleRecord("Short")), 0o600))
+	_, err = LastTitle(path, 4096)
+	require.ErrorContains(t, err, "read claude transcript")
+}

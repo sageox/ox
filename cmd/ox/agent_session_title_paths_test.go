@@ -323,3 +323,34 @@ func TestLintRejectsMalformedOxLines(t *testing.T) {
 	ok := lintLineIssues(map[string]any{"type": "media", "sha256": digest, "mime": "image/png", "timestamp": "2026-11-30T20:41:07Z"}, "media", adapterprotocol.RawEntry{}, 1)
 	require.Empty(t, ok, "a well-formed media line passes")
 }
+
+// The legacy whole-file stop path keeps a title a title (never a system turn)
+// and decides it as a recording would: whitespace variants are one change, and
+// the count it reports is the lines it wrote.
+func TestLegacyStopPathWritesTitlesAsTitleLines(t *testing.T) {
+	root := setupIncrementalTest(t)
+	after := time.Now().UTC().Add(time.Minute)
+	adapter := &reconstructAdapter{entries: []adapters.RawEntry{
+		{Timestamp: after, Role: adapterprotocol.RoleUser, Content: "Fix the login"},
+		{Timestamp: after, Role: adapterprotocol.RoleTitle, Content: "Fix   login", End: 200},
+		{Timestamp: after, Role: adapterprotocol.RoleTitle, Content: "Fix login", End: 250},
+		{Timestamp: after, Role: adapterprotocol.RoleAssistant, Content: "On it."},
+	}}
+	adapters.Register(adapter)
+	t.Cleanup(func() { adapters.Unregister(adapter.Name()) })
+	source := filepath.Join(t.TempDir(), "transcript.jsonl")
+	require.NoError(t, os.WriteFile(source, []byte(strings.Repeat("x", 300)), 0o600))
+	stopped := time.Now().UTC()
+	state := &session.RecordingState{
+		AgentID: "OxLegacyTitles", AdapterName: adapter.Name(), SessionFile: source,
+		StartedAt: stopped.Add(-time.Hour), StoppedAt: &stopped,
+	}
+	result, err := processSession(root, state)
+	require.NoError(t, err)
+	data, err := os.ReadFile(result.RawPath)
+	require.NoError(t, err)
+	titles, lines := titleLines(t, data)
+	require.Equal(t, []string{"Fix login"}, titles)
+	require.Equal(t, 3, lines)
+	require.Equal(t, lines, result.EntryCount)
+}

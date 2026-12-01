@@ -170,3 +170,61 @@ func TestRecoveryFromScratchKeepsTheRecordingsTitleChange(t *testing.T) {
 	}
 	require.Equal(t, []string{"Fix the release"}, titles)
 }
+
+// pausedTailAdapter stands in for the codex adapter: a tail-mode reader whose
+// read after the capture checkpoint returns what the agent wrote while paused.
+type pausedTailAdapter struct {
+	adapters.Adapter
+	entries []adapters.RawEntry
+}
+
+func (a *pausedTailAdapter) ReadFromOffset(string, int64) ([]adapters.RawEntry, int64, error) {
+	return a.entries, 400, nil
+}
+
+// Recovery of a recording still paused when it died: what the agent wrote
+// after the last capture is read during the pause, so its title is seen and
+// never written, and its turn is masked.
+func TestRecoveryNeverWritesATitleReadDuringAnOpenPause(t *testing.T) {
+	original, err := adapters.GetAdapter("codex")
+	require.NoError(t, err)
+	after := time.Now()
+	adapters.Unregister("codex")
+	adapters.Register(&pausedTailAdapter{Adapter: original, entries: []adapters.RawEntry{
+		{Timestamp: after, Role: adapterprotocol.RoleTitle, Content: "Off the record plan", End: 350},
+		{Timestamp: after, Role: adapterprotocol.RoleAssistant, Content: "private turn"},
+	}})
+	t.Cleanup(func() {
+		adapters.Unregister("codex")
+		adapters.Register(original)
+	})
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	sessionDir := filepath.Join(t.TempDir(), ".sageox", "cache", "sessions", "recovery-OxPaused")
+	require.NoError(t, os.MkdirAll(sessionDir, 0o700))
+	sourceDir := filepath.Join(home, ".codex", "sessions")
+	require.NoError(t, os.MkdirAll(sourceDir, 0o700))
+	source := filepath.Join(sourceDir, "native.jsonl")
+	require.NoError(t, os.WriteFile(source, bytes.Repeat([]byte("x"), 400), 0o600))
+	pausedAt := after.Add(-time.Minute)
+	state := session.RecordingState{
+		AgentID: "OxPaused", AdapterName: "codex", WatchMode: "tail",
+		SessionFile: source, SessionPath: sessionDir, ParentPID: 99999999,
+		StartedAt: after.Add(-time.Hour), SourceOffset: 300, EntryCount: 1, SuspendedAt: &pausedAt,
+		Lifecycle: []session.LifecycleEvent{{Action: session.LifecycleActionPause, At: pausedAt, Seq: 1}},
+	}
+	recPath := filepath.Join(sessionDir, recordingMarker)
+	writeRecordingState(t, recPath, state)
+	rawPath := filepath.Join(sessionDir, artifactRaw)
+	require.NoError(t, os.WriteFile(rawPath, []byte("{\"_meta\":{\"agent_type\":\"codex\"}}\n{\"type\":\"assistant\",\"content\":\"public turn\"}\n"), 0o600))
+
+	recovered, err := recoverRawFromSessionFile(NewSessionFinalizeHandlerForTest(nil).logger, recPath, sessionDir, rawPath)
+	require.NoError(t, err)
+	require.True(t, recovered)
+	data, err := os.ReadFile(rawPath)
+	require.NoError(t, err)
+	require.Contains(t, string(data), "public turn")
+	require.NotContains(t, string(data), "Off the record plan")
+	require.NotContains(t, string(data), "private turn")
+}

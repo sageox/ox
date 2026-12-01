@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -347,5 +348,73 @@ func TestRewoundReadPlacesTitlesWhereTheyWereWritten(t *testing.T) {
 	want := []int64{fixtureLineEnd(0), fixtureLineEnd(3), fixtureLineEnd(6)}
 	if !slices.Equal(ends, want) {
 		t.Fatalf("title positions after a rewound read = %v, want %v", ends, want)
+	}
+}
+
+type roleContent struct{ role, content string }
+
+func rolesAndContents(entries []adapterprotocol.RawEntry) []roleContent {
+	out := make([]roleContent, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, roleContent{e.Role, e.Content})
+	}
+	return out
+}
+
+// A line that is not JSON (a stray byte, a torn record) is skipped by both
+// readers; the titles around it still come once per change.
+func TestReadersSkipAGarbledLineAndKeepTheirTitles(t *testing.T) {
+	t.Parallel()
+	path := copyFixture(t, nil)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.SplitAfter(data, []byte("\n"))
+	garbled := append(append(append([]byte{}, bytes.Join(lines[:3], nil)...), []byte("{not json\n")...), bytes.Join(lines[3:], nil)...)
+	if err := os.WriteFile(path, garbled, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := rolesAndContents(wantTitleRead)
+	whole, _, err := readSessionFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, _, err := readFromOffset(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, got := range map[string][]adapterprotocol.RawEntry{"read": whole, "read-from-offset": page} {
+		if !slices.Equal(rolesAndContents(got), want) {
+			t.Errorf("%s around a garbled line:\n%v\nwant:\n%v", name, rolesAndContents(got), want)
+		}
+	}
+}
+
+// An ai-title past the adapter bound is not a title: it is not sent, and the
+// title before it stays in effect.
+func TestOverlongAITitleIsNotSent(t *testing.T) {
+	t.Parallel()
+	overlong := strings.Repeat("x", adapterprotocol.MaxRawTitleBytes+1)
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	content := `{"type":"ai-title","aiTitle":"Fix login redirect","sessionId":"s1"}` + "\n" +
+		`{"type":"user","timestamp":"2026-11-30T20:41:07.123Z","message":{"role":"user","content":"go"}}` + "\n" +
+		`{"type":"ai-title","aiTitle":"` + overlong + `","sessionId":"s1"}` + "\n" +
+		`{"type":"ai-title","aiTitle":"Fix login redirect","sessionId":"s1"}` + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entries, _, err := readSessionFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var titles []string
+	for _, e := range entries {
+		if e.Role == adapterprotocol.RoleTitle {
+			titles = append(titles, e.Content)
+		}
+	}
+	if !slices.Equal(titles, []string{"Fix login redirect"}) {
+		t.Fatalf("titles = %q, want only the one before the overlong title", titles)
 	}
 }
