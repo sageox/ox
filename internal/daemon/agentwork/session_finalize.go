@@ -3931,6 +3931,17 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	}
 	entries := session.ConvertRawEntries(filtered)
 	ranges := session.BuildSegmentRanges(state.Lifecycle)
+	if len(captured) == 0 && hasPauseHistory(state.Lifecycle) && slices.ContainsFunc(entries, func(e session.Entry) bool { return e.Type == session.EntryTypeTitle }) {
+		// Pause ranges count the lines live capture wrote, and a title can
+		// be decided into no line. Rebuilt from scratch, which titles were
+		// lines is not in the transcript (whether one was read before or
+		// after a resume, the redaction policy then), and a wrong guess
+		// moves a range onto a private turn. Leave the recording for review;
+		// nothing is deleted. Without titles every entry is one line and the
+		// mapping below is exact; after a captured prefix it is too, since a
+		// range over uncaptured entries is empty or runs to the end.
+		return false, fmt.Errorf("cannot rebuild a paused recording with agent titles from its transcript: its pause ranges count lines that cannot be reproduced")
+	}
 	if len(entries) == 0 && len(ranges) == 0 {
 		if len(captured) == 0 {
 			return false, nil
@@ -3998,8 +4009,14 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 		return false, err
 	}
 	// newly read titles are decided as the live recording would have
-	// decided them: against its last seen title and its span
-	rw.DecideTitlesFor(&state)
+	// decided them: against the title in effect where this replay begins
+	// (the start's for a rebuild from scratch, the checkpoint's after a
+	// captured prefix) and its span
+	seen := state.LastTitleSHA256
+	if len(captured) == 0 {
+		seen = session.StartTitleSeed(repoRoot, &state)
+	}
+	rw.DecideTitlesFor(&state, seen)
 	headerLines := rw.Lines()
 	for i, entry := range captured {
 		if session.IsSeqExcluded(i, ranges) {
@@ -4501,4 +4518,9 @@ func liveStreamUnfinished(dir string) bool {
 		return true
 	}
 	return false
+}
+
+// hasPauseHistory reports whether a recording was ever paused.
+func hasPauseHistory(lifecycle []session.LifecycleEvent) bool {
+	return slices.ContainsFunc(lifecycle, func(e session.LifecycleEvent) bool { return e.Action == session.LifecycleActionPause })
 }

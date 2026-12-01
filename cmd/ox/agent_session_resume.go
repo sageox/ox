@@ -72,12 +72,17 @@ func runAgentSessionResume(inst *agentinstance.Instance, _ []string) error {
 		resumeSeq   int
 		excluded    int
 		sessionName string
+		measureErr  error
 	)
 	if err := updateRecordingControl(projectRoot, state, session.LifecycleActionResume, func(s *session.RecordingState) {
+		// first, and nothing changes without it: a resume with no measured
+		// transcript position would let what was written while paused publish
+		if measureErr = session.MarkResumePosition(s); measureErr != nil {
+			return
+		}
 		resumeSeq = s.EntryCount
 		excluded = computeExcludedSinceLastPause(s.Lifecycle, resumeSeq)
 		sessionName = session.GetSessionName(s.SessionPath)
-		session.MarkResumePosition(s)
 		s.SuspendedAt = nil
 		s.RecordTraceBoundary("resume", now)
 		s.Lifecycle = append(s.Lifecycle, session.LifecycleEvent{
@@ -87,6 +92,9 @@ func runAgentSessionResume(inst *agentinstance.Instance, _ []string) error {
 		})
 	}); err != nil {
 		return fmt.Errorf("failed to clear suspended state: %w", err)
+	}
+	if measureErr != nil {
+		return fmt.Errorf("session stays paused: %w\nRetry once the agent's transcript can be read", measureErr)
 	}
 
 	// best-effort marker removal; idempotent if marker missing

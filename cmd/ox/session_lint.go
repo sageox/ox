@@ -11,6 +11,7 @@ import (
 
 	"github.com/sageox/ox/internal/cli"
 	"github.com/sageox/ox/internal/lfs"
+	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/ui"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/spf13/cobra"
@@ -199,7 +200,7 @@ func lintRawJSONLFile(path, name string, opts ...lintOptions) lintResult {
 			ToolInput:  strField(entry, "tool_input"),
 			ToolOutput: strField(entry, "tool_output"),
 		}
-		for _, issue := range re.Check(lineNum) {
+		for _, issue := range lintLineIssues(entry, entryType, re, lineNum) {
 			if issue.IsError {
 				result.Valid = false
 				result.Errors = append(result.Errors, fmt.Sprintf("line %d: %s", lineNum, issue.Message))
@@ -356,4 +357,24 @@ func printLintResult(w io.Writer, r lintResult) {
 			fmt.Fprintf(w, "    %s %s\n", ui.RenderWarnIcon(), warn)
 		}
 	}
+}
+
+// lintLineIssues checks one raw.jsonl line. Most lines are an adapter's
+// entries and pass its role validation. gap and media are lines ox writes
+// itself (a declared loss; a pasted image named by digest): they are not
+// adapter roles, so they are checked against their own shape.
+func lintLineIssues(entry map[string]any, entryType string, re adapterprotocol.RawEntry, lineNum int) []adapterprotocol.EntryIssue {
+	switch entryType {
+	case string(session.EntryTypeGap):
+		if strField(entry, "reason") == "" {
+			return []adapterprotocol.EntryIssue{{Index: lineNum, Field: "reason", IsError: true, Message: "gap line does not say what was lost"}}
+		}
+		return nil
+	case string(session.EntryTypeMedia):
+		if strField(entry, "sha256") == "" {
+			return []adapterprotocol.EntryIssue{{Index: lineNum, Field: "sha256", IsError: true, Message: "media line names no image"}}
+		}
+		return nil
+	}
+	return re.Check(lineNum)
 }

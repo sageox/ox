@@ -207,15 +207,18 @@ func (w *RawWriter) Lines() int { return w.lines }
 
 // DecideTitlesFor makes the writer decide the titles it is handed outside a
 // capture batch (WriteEntry, SeeTitle, SessionWriter.WriteTitle) as state's
-// recording would: its last seen title counts as seen, and a title placed
-// outside its span (TitleOutsideRecording) is seen, never written. For a
-// writer that rebuilds or recovers that recording from the agent's transcript.
-func (w *RawWriter) DecideTitlesFor(state *RecordingState) {
+// recording would, for a writer that rebuilds or recovers it from the agent's
+// transcript: a title placed outside its span (TitleOutsideRecording) is
+// seen, never written, and seen is the digest of the title in effect where the
+// replay begins. That is StartTitleSeed for a replay from the start boundary
+// (LastTitleSHA256 has moved on with every change since), and LastTitleSHA256
+// for one that continues after the capture checkpoint.
+func (w *RawWriter) DecideTitlesFor(state *RecordingState, seen string) {
 	if state == nil {
 		return
 	}
 	scope := *state
-	w.lastTitle, w.titleRecording = state.LastTitleSHA256, &scope
+	w.lastTitle, w.titleRecording = seen, &scope
 }
 
 // SeeTitle decides a title read while the recording was paused: it counts as

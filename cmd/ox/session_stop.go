@@ -188,7 +188,7 @@ func processSession(projectRoot string, state *session.RecordingState) (*process
 	}
 
 	// write entries; titles are decided as the live recording would decide them
-	rawWriter.DecideTitlesFor(state)
+	rawWriter.DecideTitlesFor(state, session.StartTitleSeed(projectRoot, state)) // a replay from the start
 	for _, entry := range entries {
 		write := func() error { return rawWriter.WriteRaw(rawEntryMap(entry)) }
 		if entry.Type == session.EntryTypeTitle {

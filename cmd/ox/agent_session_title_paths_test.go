@@ -125,41 +125,52 @@ func titleSeedFor(t *testing.T, projectRoot, title string) string {
 }
 
 // A stop that rebuilds a recording from the transcript decides titles as the
-// live recording would: the title in effect at the start (its seed) is not
-// published again, one written before the start is not published whatever
-// time it borrowed, whitespace variants are one change, and the count it
+// live recording would: from the title in effect at the start (never the last
+// one captured), so its repeat is not published again; by position, so titles
+// a rewound read hands back from before the start are not published whatever
+// time they borrowed; whitespace variants are one change; and the count it
 // publishes is the lines it wrote.
 func TestReconstructionDecidesTitlesAsTheRecordingAndCountsLinesWritten(t *testing.T) {
-	root := setupIncrementalTest(t)
 	started := time.Now().UTC()
 	after := started.Add(time.Minute)
-	// the transcript before the start ends on Title B, the recording's seed
-	adapter := &reconstructAdapter{entries: []adapters.RawEntry{
-		{Timestamp: after, Role: adapterprotocol.RoleTitle, Content: "Older pre-start title", End: 30},
-		{Timestamp: after, Role: adapterprotocol.RoleTitle, Content: "Title B", End: 90},
+	recorded := []adapters.RawEntry{
 		{Timestamp: after, Role: adapterprotocol.RoleTitle, Content: "Title B", End: 150},
 		{Timestamp: after, Role: adapterprotocol.RoleUser, Content: "Fix the login"},
 		{Timestamp: after, Role: adapterprotocol.RoleTitle, Content: "Fix   login", End: 200},
 		{Timestamp: after, Role: adapterprotocol.RoleTitle, Content: "Fix login", End: 250},
 		{Timestamp: after, Role: adapterprotocol.RoleAssistant, Content: "On it."},
-	}}
-	adapters.Register(adapter)
-	t.Cleanup(func() { adapters.Unregister(adapter.Name()) })
-	state := startTestRecording(t, root, "OxRebuild", adapter.Name())
-	state.SessionFile = filepath.Join(t.TempDir(), "transcript.jsonl")
-	require.NoError(t, os.WriteFile(state.SessionFile, []byte(strings.Repeat("x", 300)), 0o600))
-	state.StartedAt, state.StartOffset, state.StartOffsetKnown = started, 100, true
-	state.LastTitleSHA256 = titleSeedFor(t, root, "Title B")
-	require.NoError(t, os.WriteFile(filepath.Join(state.SessionPath, ledgerFileRaw), []byte(`{"type":"header"}`+"\n"), 0o600))
+	}
+	rewound := append([]adapters.RawEntry{
+		{Timestamp: after, Role: adapterprotocol.RoleTitle, Content: "Older pre-start title", End: 30},
+		{Timestamp: after, Role: adapterprotocol.RoleTitle, Content: "Title B", End: 90},
+	}, recorded...)
+	for name, entries := range map[string][]adapters.RawEntry{
+		"read from the start boundary": recorded,
+		"a read rewound to byte zero":  rewound,
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := setupIncrementalTest(t)
+			adapter := &reconstructAdapter{entries: entries}
+			adapters.Register(adapter)
+			t.Cleanup(func() { adapters.Unregister(adapter.Name()) })
+			state := startTestRecording(t, root, "OxRebuild", adapter.Name())
+			state.SessionFile = filepath.Join(t.TempDir(), "transcript.jsonl")
+			require.NoError(t, os.WriteFile(state.SessionFile, []byte(strings.Repeat("x", 300)), 0o600))
+			state.StartedAt, state.StartOffset, state.StartOffsetKnown = started, 100, true
+			state.StartTitleSHA256 = titleSeedFor(t, root, "Title B")
+			state.LastTitleSHA256 = titleSeedFor(t, root, "Fix login")
+			require.NoError(t, os.WriteFile(filepath.Join(state.SessionPath, ledgerFileRaw), []byte(`{"type":"header"}`+"\n"), 0o600))
 
-	result, err := processAgentSession(root, state)
-	require.NoError(t, err)
-	data, err := os.ReadFile(result.RawPath)
-	require.NoError(t, err)
-	titles, entries := titleLines(t, data)
-	require.Equal(t, []string{"Fix login"}, titles)
-	require.Equal(t, 3, entries)
-	require.Equal(t, entries, result.EntryCount, "the count published is the lines written")
+			result, err := processAgentSession(root, state)
+			require.NoError(t, err)
+			data, err := os.ReadFile(result.RawPath)
+			require.NoError(t, err)
+			titles, lines := titleLines(t, data)
+			require.Equal(t, []string{"Fix login"}, titles)
+			require.Equal(t, 3, lines)
+			require.Equal(t, lines, result.EntryCount, "the count published is the lines written")
+		})
+	}
 }
 
 // A resume does not read the transcript. A title the agent wrote while the
@@ -206,4 +217,75 @@ func TestTitleWrittenWhilePausedIsNotStreamedAfterResume(t *testing.T) {
 	require.False(t, batch.Suspended)
 	titles, _ := titleLines(t, batch.Bytes)
 	require.Equal(t, []string{"Changed after the resume"}, titles)
+}
+
+// A resume that cannot measure the transcript records no position, so it must
+// not resume: the recording stays paused and says why. A transcript that does
+// not exist yet holds nothing written while paused, so that resume goes ahead.
+func TestResumeStaysPausedWhenItCannotMeasureTheTranscript(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a directory it has no permission for")
+	}
+	projectRoot := pauseResumeProject(t)
+	locked := filepath.Join(t.TempDir(), "locked")
+	require.NoError(t, os.Mkdir(locked, 0o700))
+	transcript := filepath.Join(locked, "transcript.jsonl")
+	require.NoError(t, os.WriteFile(transcript, []byte("{}\n"), 0o600))
+	const agentID = "OxResumeStat"
+	_, err := session.StartRecording(projectRoot, session.StartRecordingOptions{
+		AgentID: agentID, AdapterName: "generic", SessionFile: transcript, StartOffset: 3, StartOffsetKnown: true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = session.ClearRecordingStateForAgent(projectRoot, agentID) })
+	inst := &agentinstance.Instance{AgentID: agentID}
+	captureStdoutForPlanCLI(t, func() { require.NoError(t, runAgentSessionPause(inst, nil)) })
+
+	require.NoError(t, os.Chmod(locked, 0o000)) // the transcript can no longer be stat'd
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	var resumeErr error
+	captureStdoutForPlanCLI(t, func() { resumeErr = runAgentSessionResume(inst, nil) })
+	require.ErrorContains(t, resumeErr, "stays paused")
+	state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	require.NotNil(t, state.SuspendedAt, "the recording is still paused")
+	for _, e := range state.Lifecycle {
+		require.NotEqual(t, session.LifecycleActionResume, e.Action, "no resume was recorded")
+	}
+
+	require.NoError(t, os.Chmod(locked, 0o700))
+	require.NoError(t, os.Remove(transcript)) // not created yet: nothing was written while paused
+	captureStdoutForPlanCLI(t, func() { require.NoError(t, runAgentSessionResume(inst, nil)) })
+	state, err = session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	require.Nil(t, state.SuspendedAt)
+	require.Zero(t, state.ResumeOffset)
+}
+
+// A rewrite that withholds a title leaves a declared gap in its place; lint
+// knows gap and media lines as lines ox writes, not adapter roles.
+func TestLintAcceptsARewrittenRecordingWithAWithheldTitle(t *testing.T) {
+	projectRoot := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(projectRoot, ".sageox"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(projectRoot, ".sageox", "REDACT.md"),
+		[]byte("```redact\nregex \"Falcon\" -> FalconFalcon\n```\n"), 0o600))
+	t.Setenv("HOME", t.TempDir())
+	source := filepath.Join(t.TempDir(), "raw.jsonl")
+	const sha = "b16a348ab644ef7715b4b6dd35bcdc72a91a43565dcc8bd733337b1df768bc85"
+	require.NoError(t, os.WriteFile(source, []byte(`{"type":"header","metadata":{"agent_id":"OxLint"}}
+{"type":"user","content":"look at this","ts":"2026-11-30T20:41:07Z"}
+{"type":"media","sha256":"`+sha+`","mime":"image/png","size":72,"position":1,"ts":"2026-11-30T20:41:07Z"}
+{"type":"title","timestamp":"2026-11-30T20:41:08Z","title":"Project Falcon launch","source":"agent"}
+`), 0o600))
+	rewritten := filepath.Join(t.TempDir(), "raw.jsonl")
+	require.NoError(t, copyRecoveredRawSession(source, rewritten, projectRoot))
+	data, err := os.ReadFile(rewritten)
+	require.NoError(t, err)
+	require.Contains(t, string(data), `"reason":"title_withheld"`)
+
+	result := lintRawJSONLFile(rewritten, "rewritten")
+	require.True(t, result.Valid, "errors: %v", result.Errors)
+	require.Empty(t, result.Errors)
+	require.Equal(t, 1, result.TypeCounts["gap"])
+	require.Equal(t, 1, result.TypeCounts["media"])
+	require.Equal(t, 3, result.EntryCount)
 }

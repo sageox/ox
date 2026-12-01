@@ -192,6 +192,10 @@ type RecordingState struct {
 	// committed with SourceOffset: every adapter read resends the title it ends
 	// on, and the stream wants one title line per change.
 	LastTitleSHA256 string `json:"last_title_sha256,omitempty"`
+	// StartTitleSHA256 is the digest of the title already in effect when the
+	// recording began (the newest ai-title before StartOffset): the seed a
+	// replay from StartOffset starts from, where LastTitleSHA256 has moved on.
+	StartTitleSHA256 string `json:"start_title_sha256,omitempty"`
 	// ResumeOffset is the transcript's size when the recording last resumed,
 	// like StartOffset a position in the current SessionFile. A resume does not
 	// read the transcript, so what the agent wrote while paused can be read
@@ -1892,13 +1896,37 @@ func seedTitle(projectRoot string, state *RecordingState) {
 	if state.AdapterName != "claude-code" || state.SessionFile == "" || state.StartOffset <= 0 {
 		return
 	}
-	title, err := claudesource.LastTitle(state.SessionFile, state.StartOffset)
-	if err == nil && title != "" {
-		state.LastTitleSHA256, err = guardedTitleDigest(projectRoot, title)
+	seed, err := startTitleDigest(projectRoot, state)
+	if err != nil {
+		slog.Warn("recording_title_seed_failed", "session_id", state.SessionID, "agent_id", state.AgentID, "start_offset", state.StartOffset, "error", err)
+		return
 	}
+	state.LastTitleSHA256, state.StartTitleSHA256 = seed, seed
+}
+
+// startTitleDigest is the digest of the title in effect at state's start
+// boundary, as this project's writer would write it; "" when there is none.
+func startTitleDigest(projectRoot string, state *RecordingState) (string, error) {
+	title, err := claudesource.LastTitle(state.SessionFile, state.StartOffset)
+	if err != nil || title == "" {
+		return "", err
+	}
+	return guardedTitleDigest(projectRoot, title)
+}
+
+// StartTitleSeed is the seed for a replay of state's recording from its
+// start boundary: the title in effect when it began, as live capture seeded
+// it. A recording started before that seed was kept has it recomputed from
+// the transcript; "" when the recording began with no title.
+func StartTitleSeed(projectRoot string, state *RecordingState) string {
+	if state.StartTitleSHA256 != "" || state.AdapterName != "claude-code" || state.SessionFile == "" || state.StartOffset <= 0 {
+		return state.StartTitleSHA256
+	}
+	seed, err := startTitleDigest(projectRoot, state)
 	if err != nil {
 		slog.Warn("recording_title_seed_failed", "session_id", state.SessionID, "agent_id", state.AgentID, "start_offset", state.StartOffset, "error", err)
 	}
+	return seed
 }
 
 // UpdateRecordingStateForAgent updates recording state for a specific agent.

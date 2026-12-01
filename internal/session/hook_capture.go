@@ -605,12 +605,23 @@ func rawNeedsHeader(rawPath string) (bool, error) {
 // (ResumeOffset). A resume does not read the transcript, so a title the agent
 // wrote while paused is read by a later capture; this position keeps it on the
 // paused side. Cursor drains its source before it resumes and writes no titles.
-// A transcript that cannot be measured leaves the last position in place.
-func MarkResumePosition(state *RecordingState) {
+//
+// A transcript that cannot be measured is an error, and the caller must not
+// resume: a stale position would put what was written while paused after it.
+// One that does not exist yet holds nothing written while paused, so its
+// position is 0 (a recording paused before the agent's first prompt).
+func MarkResumePosition(state *RecordingState) error {
 	if state.AdapterName == "cursor" || state.SessionFile == "" {
-		return
+		return nil
 	}
-	if info, err := os.Stat(state.SessionFile); err == nil && info.Size() > state.ResumeOffset {
-		state.ResumeOffset = info.Size()
+	info, err := os.Stat(state.SessionFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		state.ResumeOffset = 0
+		return nil
 	}
+	if err != nil {
+		return fmt.Errorf("measure transcript at resume: %w", err)
+	}
+	state.ResumeOffset = info.Size()
+	return nil
 }
