@@ -77,6 +77,7 @@ func runAgentSessionResume(inst *agentinstance.Instance, _ []string) error {
 		resumeSeq = s.EntryCount
 		excluded = computeExcludedSinceLastPause(s.Lifecycle, resumeSeq)
 		sessionName = session.GetSessionName(s.SessionPath)
+		session.MarkResumePosition(s)
 		s.SuspendedAt = nil
 		s.RecordTraceBoundary("resume", now)
 		s.Lifecycle = append(s.Lifecycle, session.LifecycleEvent{

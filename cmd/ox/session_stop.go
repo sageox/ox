@@ -102,18 +102,10 @@ func processSession(projectRoot string, state *session.RecordingState) (*process
 			CallID: raw.CallID,
 		}
 
-		// map role to entry type
-		switch raw.Role {
-		case "user":
-			entry.Type = session.EntryTypeUser
-		case "assistant":
-			entry.Type = session.EntryTypeAssistant
-		case "system":
-			entry.Type = session.EntryTypeSystem
-		case "tool":
-			entry.Type = session.EntryTypeTool
-		default:
-			entry.Type = session.EntryTypeSystem
+		// map role to entry type; a title stays a title (never a system turn)
+		entry.Type = session.MapRoleToEntryType(raw.Role)
+		if entry.Type == session.EntryTypeTitle {
+			entry.SourceEnd = raw.End
 		}
 
 		entries = append(entries, entry)
@@ -195,7 +187,8 @@ func processSession(projectRoot string, state *session.RecordingState) (*process
 		return nil, fmt.Errorf("failed to write header: %w", err)
 	}
 
-	// write entries
+	// write entries; titles are decided as the live recording would decide them
+	rawWriter.DecideTitlesFor(state)
 	for _, entry := range entries {
 		write := func() error { return rawWriter.WriteRaw(rawEntryMap(entry)) }
 		if entry.Type == session.EntryTypeTitle {
@@ -206,6 +199,8 @@ func processSession(projectRoot string, state *session.RecordingState) (*process
 			return nil, fmt.Errorf("failed to write entry: %w", err)
 		}
 	}
+	// what was written, not what was read: a title can be decided into no line
+	result.EntryCount = rawWriter.Count()
 
 	if err := rawWriter.Close(); err != nil {
 		return nil, fmt.Errorf("failed to close raw session: %w", err)

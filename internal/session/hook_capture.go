@@ -339,6 +339,7 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 				s.SourceOffset = 0 // reset offset for new file
 				s.StartOffset = 0
 				s.StartOffsetKnown = false
+				s.ResumeOffset = 0
 			}); err != nil {
 				result.Status = "checkpoint-failed"
 				return result, fmt.Errorf("persist rediscovered transcript: %w", err)
@@ -346,6 +347,7 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 			state.SourceOffset = 0
 			state.StartOffset = 0
 			state.StartOffsetKnown = false
+			state.ResumeOffset = 0
 		}
 	}
 
@@ -522,6 +524,18 @@ func CapturedAfterStart(e adapters.RawEntry, startedAt time.Time, fromBoundary b
 	return e.Timestamp.After(startedAt)
 }
 
+// TitleOutsideRecording reports whether a title written in the agent's
+// transcript at end (SessionEntry.SourceEnd) lies outside what the recording
+// may publish: before its start boundary, or before its last resume (written
+// while paused, or before the pause yet read only after it). Such a title is
+// seen, never written. Position decides wherever one is known; 0 is unknown.
+func TitleOutsideRecording(state *RecordingState, end int64) bool {
+	if state == nil || end <= 0 {
+		return false
+	}
+	return end <= state.StartOffset || end <= state.ResumeOffset
+}
+
 // RecordingStartedBoundary reports whether state has a start boundary in its
 // current transcript: StartOffset, or an explicit boundary at byte zero. Reads
 // never start before it.
@@ -585,4 +599,18 @@ func rawNeedsHeader(rawPath string) (bool, error) {
 		return false, fmt.Errorf("stat raw.jsonl: %w", err)
 	}
 	return info.Size() == 0, nil
+}
+
+// MarkResumePosition records, as state resumes, where its transcript ends
+// (ResumeOffset). A resume does not read the transcript, so a title the agent
+// wrote while paused is read by a later capture; this position keeps it on the
+// paused side. Cursor drains its source before it resumes and writes no titles.
+// A transcript that cannot be measured leaves the last position in place.
+func MarkResumePosition(state *RecordingState) {
+	if state.AdapterName == "cursor" || state.SessionFile == "" {
+		return
+	}
+	if info, err := os.Stat(state.SessionFile); err == nil && info.Size() > state.ResumeOffset {
+		state.ResumeOffset = info.Size()
+	}
 }

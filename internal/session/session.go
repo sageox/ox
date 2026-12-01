@@ -104,6 +104,11 @@ type SessionEntry struct {
 	// (pasted images) it stands for.
 	Reason      string `json:"reason,omitempty"`
 	LostEntries int    `json:"lost_entries,omitempty"`
+
+	// SourceEnd is where a title entry was written in the agent's transcript
+	// (adapters.RawEntry.End), 0 when unknown. In memory only: it decides
+	// whether the title falls inside what the recording may publish.
+	SourceEnd int64 `json:"-"`
 }
 
 // Session represents a complete recording session.

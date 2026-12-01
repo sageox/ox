@@ -28,17 +28,34 @@ const (
 )
 
 // wantTitleRead is what one read of the whole fixture returns: a title once per
-// change of its raw value, in file order, timed by the record next to it. The
-// whitespace variant and its collapsed repeat are two values here; the
-// recording writes them as one line.
+// change of its raw value, in file order, timed by the record next to it and
+// placed (End) at the end of its own ai-title record. The whitespace variant
+// and its collapsed repeat are two values here; the recording writes them as
+// one line.
 var wantTitleRead = []adapterprotocol.RawEntry{
-	{Timestamp: "2026-11-30T20:41:07Z", Role: adapterprotocol.RoleTitle, Content: rawFirstTitle},
+	{Timestamp: "2026-11-30T20:41:07Z", Role: adapterprotocol.RoleTitle, Content: rawFirstTitle, End: fixtureLineEnd(0)},
 	{Timestamp: "2026-11-30T20:41:07Z", Role: adapterprotocol.RoleUser, Content: "Fix the login redirect"},
-	{Timestamp: "2026-11-30T20:41:07Z", Role: adapterprotocol.RoleTitle, Content: firstTitle},
+	{Timestamp: "2026-11-30T20:41:07Z", Role: adapterprotocol.RoleTitle, Content: firstTitle, End: fixtureLineEnd(3)},
 	{Timestamp: "2026-11-30T20:41:09Z", Role: adapterprotocol.RoleAssistant, Content: "Looking at the auth handler."},
-	{Timestamp: "2026-11-30T20:41:09Z", Role: adapterprotocol.RoleTitle, Content: secondTitle},
+	{Timestamp: "2026-11-30T20:41:09Z", Role: adapterprotocol.RoleTitle, Content: secondTitle, End: fixtureLineEnd(6)},
 	{Timestamp: "2026-11-30T20:41:15Z", Role: adapterprotocol.RoleAssistant, Content: "Found it: the session check runs after the redirect."},
 	{Timestamp: "2026-11-30T20:41:20Z", Role: adapterprotocol.RoleUser, Content: "Ship it"},
+}
+
+// fixtureLineEnd is the byte offset just past the fixture's line n (0-based).
+func fixtureLineEnd(n int) int64 {
+	data, err := os.ReadFile(titlesFixture)
+	if err != nil {
+		panic(err)
+	}
+	var end int64
+	for i, line := range bytes.SplitAfter(data, []byte("\n")) {
+		end += int64(len(line))
+		if i == n {
+			return end
+		}
+	}
+	panic("fixture has no such line")
 }
 
 func copyFixture(t *testing.T, keep func(line []byte) bool) string {
@@ -172,7 +189,7 @@ func TestPagedReadsCarryEveryTitleChange(t *testing.T) {
 		}
 		var prev time.Time
 		for i, e := range deduped {
-			if e.Role != want[i].Role || e.Content != want[i].Content {
+			if e.Role != want[i].Role || e.Content != want[i].Content || e.End != want[i].End {
 				t.Fatalf("limit %d (%d pages): entry %d = %+v, want %+v", limit, pages, i, e, want[i])
 			}
 			at, err := time.Parse(time.RFC3339, e.Timestamp)
@@ -306,5 +323,29 @@ func TestAITitleReachesTheStreamOncePerChange(t *testing.T) {
 	}
 	if after.EntryCount != len(wantTypes) {
 		t.Fatalf("entry count = %d, want the %d lines written", after.EntryCount, len(wantTypes))
+	}
+}
+
+// A cursor that is not on a record boundary (a start offset taken while Claude
+// Code was mid-write) makes the read rewind to the transcript's first byte.
+// Titles read that way still carry where they were written, so ox can tell
+// those before the recording's start from those after it.
+func TestRewoundReadPlacesTitlesWhereTheyWereWritten(t *testing.T) {
+	t.Parallel()
+	path := copyFixture(t, nil)
+	midRecord := fixtureLineEnd(4) - 7
+	entries, _, err := readFromOffset(path, midRecord)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ends []int64
+	for _, e := range entries {
+		if e.Role == adapterprotocol.RoleTitle {
+			ends = append(ends, e.End)
+		}
+	}
+	want := []int64{fixtureLineEnd(0), fixtureLineEnd(3), fixtureLineEnd(6)}
+	if !slices.Equal(ends, want) {
+		t.Fatalf("title positions after a rewound read = %v, want %v", ends, want)
 	}
 }

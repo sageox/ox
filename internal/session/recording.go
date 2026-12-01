@@ -192,6 +192,12 @@ type RecordingState struct {
 	// committed with SourceOffset: every adapter read resends the title it ends
 	// on, and the stream wants one title line per change.
 	LastTitleSHA256 string `json:"last_title_sha256,omitempty"`
+	// ResumeOffset is the transcript's size when the recording last resumed,
+	// like StartOffset a position in the current SessionFile. A resume does not
+	// read the transcript, so what the agent wrote while paused can be read
+	// after it: a title written before ResumeOffset counts as read while
+	// paused (seen, never written).
+	ResumeOffset int64 `json:"resume_offset,omitempty"`
 	// SourcePrefixSHA256 is the caller-validated hash of source bytes through
 	// SourceOffset. A known-zero pending source carries SHA-256 of empty bytes.
 	SourcePrefixSHA256 string `json:"source_prefix_sha256,omitempty"`

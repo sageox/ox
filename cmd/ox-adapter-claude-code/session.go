@@ -118,7 +118,7 @@ func handleReadMetadata(p adapterprotocol.ReadParams) (*adapterprotocol.ReadMeta
 func readSessionFile(path string) ([]adapterprotocol.RawEntry, *adapterprotocol.SessionMetadata, error) {
 	meta := &adapterprotocol.SessionMetadata{}
 	var titles titleTracker
-	entries, _, err := adapterruntime.TailJSONL(path, 0, func(line []byte) ([]adapterprotocol.RawEntry, error) {
+	entries, _, err := adapterruntime.TailJSONLAt(path, 0, func(line []byte, end int64) ([]adapterprotocol.RawEntry, error) {
 		var raw claudeCodeEntry
 		if err := json.Unmarshal(line, &raw); err != nil {
 			return nil, err
@@ -136,7 +136,7 @@ func readSessionFile(path string) ([]adapterprotocol.RawEntry, *adapterprotocol.
 		if raw.Type == "assistant" && raw.Message != nil && raw.Message.Model != "" {
 			meta.Model = raw.Message.Model
 		}
-		return titles.attach(&raw, parsed), nil
+		return titles.attach(&raw, parsed, end), nil
 	})
 	if err == nil {
 		entries = titles.finish(path, entries)
@@ -173,7 +173,7 @@ func readPage(path string, offset, limit int64) ([]adapterprotocol.RawEntry, int
 	room := limit - responseFramingBytes
 	var used int64
 	var titles titleTracker
-	parse := func(line []byte) ([]adapterprotocol.RawEntry, error) {
+	parse := func(line []byte, end int64) ([]adapterprotocol.RawEntry, error) {
 		var raw claudeCodeEntry
 		if err := json.Unmarshal(line, &raw); err != nil {
 			return nil, err
@@ -190,7 +190,7 @@ func readPage(path string, offset, limit int64) ([]adapterprotocol.RawEntry, int
 		}
 		// attached after the oversize check, so a title is never blanked
 		// along with the record it rides on
-		return titles.attach(&raw, entries), nil
+		return titles.attach(&raw, entries, end), nil
 	}
 	fits := func(entries []adapterprotocol.RawEntry) bool {
 		n := responseBytes(entries)
@@ -200,7 +200,7 @@ func readPage(path string, offset, limit int64) ([]adapterprotocol.RawEntry, int
 		used += n
 		return true
 	}
-	entries, next, err := adapterruntime.TailJSONLUntil(path, offset, parse, fits)
+	entries, next, err := adapterruntime.TailJSONLUntilAt(path, offset, parse, fits)
 	if err == nil {
 		entries = titles.finish(path, entries)
 	}
@@ -511,13 +511,14 @@ const aiTitleType = "ai-title"
 //
 // The record has no time of its own, so a title takes the newest record time
 // before it in the read, or the next one when the read has none yet (a title
-// can open the file, or open a read that starts mid-turn). That keeps times in
-// file order and never older than the recording: the hook path drops entries
-// not newer than the recording's start.
+// can open the file, or open a read that starts mid-turn), keeping times in
+// file order. Its position is its own: End is the end of its ai-title record,
+// which is what ox places it by, never the record it borrowed a time from.
 type titleTracker struct {
-	emitted string    // the newest title this read emitted or holds
-	at      time.Time // the newest record time seen in this read
-	pending string    // a changed title seen before any record time
+	emitted    string    // the newest title this read emitted or holds
+	at         time.Time // the newest record time seen in this read
+	pending    string    // a changed title seen before any record time
+	pendingEnd int64     // where the pending title's ai-title record ends
 	// flushed is pending's entry once a later record gave it a time, until
 	// another title supersedes it; finish re-adds it if the page left that
 	// record for the next read.
@@ -526,11 +527,12 @@ type titleTracker struct {
 
 // attach takes one decoded record and its turn entries and returns them with
 // any title now due placed in file order.
-func (t *titleTracker) attach(raw *claudeCodeEntry, entries []adapterprotocol.RawEntry) []adapterprotocol.RawEntry {
+func (t *titleTracker) attach(raw *claudeCodeEntry, entries []adapterprotocol.RawEntry, end int64) []adapterprotocol.RawEntry {
 	if ts := parseTS(raw.Timestamp); !ts.IsZero() {
 		t.at = ts
 		if t.pending != "" {
 			title := adapterruntime.TitleEntry(ts, t.pending)
+			title.End = t.pendingEnd
 			t.pending, t.flushed = "", &title
 			entries = append([]adapterprotocol.RawEntry{title}, entries...)
 		}
@@ -552,10 +554,12 @@ func (t *titleTracker) attach(raw *claudeCodeEntry, entries []adapterprotocol.Ra
 	}
 	t.emitted, t.flushed = title, nil
 	if t.at.IsZero() {
-		t.pending = title // a newer title supersedes one still waiting
+		t.pending, t.pendingEnd = title, end // a newer title supersedes one still waiting
 		return entries
 	}
-	return append(entries, adapterruntime.TitleEntry(t.at, title))
+	entry := adapterruntime.TitleEntry(t.at, title)
+	entry.End = end
+	return append(entries, entry)
 }
 
 // finish returns a read's entries plus the title it still owes. One still
@@ -570,7 +574,9 @@ func (t *titleTracker) finish(path string, entries []adapterprotocol.RawEntry) [
 		if info, err := os.Stat(path); err == nil {
 			at = info.ModTime()
 		}
-		return append(entries, adapterruntime.TitleEntry(at, t.pending))
+		entry := adapterruntime.TitleEntry(at, t.pending)
+		entry.End = t.pendingEnd
+		return append(entries, entry)
 	}
 	// consecutive emitted titles always differ, so a page whose last title is
 	// not the flushed one never carried it

@@ -55,6 +55,9 @@ func ConvertRawEntries(rawEntries []adapters.RawEntry) []Entry {
 			CallID:     raw.CallID,
 		}
 		entry.Type = MapRoleToEntryType(raw.Role)
+		if entry.Type == EntryTypeTitle {
+			entry.SourceEnd = raw.End
+		}
 		if raw.Media != nil {
 			applyMedia(&entry, raw.Media)
 		}

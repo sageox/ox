@@ -36,6 +36,7 @@ import (
 	"github.com/sageox/ox/internal/session/claudesource"
 	"github.com/sageox/ox/internal/session/pipeline"
 	"github.com/sageox/ox/internal/sessionupload"
+	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/sageox/ox/pkg/sessionsummary"
 	"github.com/sageox/ox/pkg/summaryeval"
 )
@@ -3917,9 +3918,13 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	// before the prime: the offset read above already bounds it.
 	_, incremental := adapter.(adapters.IncrementalReader)
 	startsAtPrompt := incremental && state.AmpStartsAtPrompt()
+	// a title borrows a neighbor's time: read from the start boundary on, the
+	// writer places it by position instead (DecideTitlesFor below)
+	titlesByPosition := session.RecordingStartedBoundary(&state)
 	var filtered []adapters.RawEntry
 	for _, e := range rawEntries {
-		if !startsAtPrompt && !e.Timestamp.IsZero() && e.Timestamp.Before(state.StartedAt) {
+		byPosition := titlesByPosition && e.Role == adapterprotocol.RoleTitle
+		if !byPosition && !startsAtPrompt && !e.Timestamp.IsZero() && e.Timestamp.Before(state.StartedAt) {
 			continue
 		}
 		filtered = append(filtered, e)
@@ -3992,7 +3997,10 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	if err := rw.WriteRaw(header); err != nil {
 		return false, err
 	}
-	written := 0
+	// newly read titles are decided as the live recording would have
+	// decided them: against its last seen title and its span
+	rw.DecideTitlesFor(&state)
+	headerLines := rw.Lines()
 	for i, entry := range captured {
 		if session.IsSeqExcluded(i, ranges) {
 			continue
@@ -4000,17 +4008,24 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 		if err := rw.WriteRaw(entry); err != nil {
 			return false, err
 		}
-		written++
 	}
 	for i := range entries {
 		if session.IsSeqExcluded(len(captured)+i, ranges) {
+			if entries[i].Type == session.EntryTypeTitle {
+				// a paused title is seen, never written: its unchanged repeat
+				// after the pause is not published either
+				if err := rw.SeeTitle(&entries[i]); err != nil {
+					return false, err
+				}
+			}
 			continue
 		}
 		if err := rw.WriteEntry(&entries[i]); err != nil {
 			return false, err
 		}
-		written++
 	}
+	// lines written, not entries handed in: a title can be decided into none
+	written := rw.Lines() - headerLines
 	if footer != nil {
 		if err := rw.WriteRaw(footer); err != nil {
 			return false, err

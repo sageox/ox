@@ -514,19 +514,17 @@ func TestTitleThatDoesNotSettleIsOmitted(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &state))
 	require.Empty(t, state.LastTitleSHA256, "an omitted title is not counted as seen")
 
-	for name, write := range map[string]func(w *RawWriter) error{
-		"WriteEntry": func(w *RawWriter) error { e := titleEntry(at, title); return w.WriteEntry(&e) },
-		"WriteRaw":   func(w *RawWriter) error { return w.WriteRaw(TitleLine(titleEntry(at, title))) },
-	} {
-		path := filepath.Join(t.TempDir(), "raw.jsonl")
-		w, err := NewRawWriter(path, projectRoot)
-		require.NoError(t, err)
-		require.NoError(t, write(w), name)
-		require.NoError(t, w.Close())
-		data, err := os.ReadFile(path)
-		require.NoError(t, err)
-		require.Empty(t, data, "%s wrote an unsettled title", name)
-	}
+	path := filepath.Join(t.TempDir(), "raw.jsonl")
+	w, err := NewRawWriter(path, projectRoot)
+	require.NoError(t, err)
+	e := titleEntry(at, title)
+	require.NoError(t, w.WriteEntry(&e))
+	require.Zero(t, w.Lines(), "WriteEntry wrote an unsettled title")
+	require.Empty(t, e.Content)
+	require.NoError(t, w.Close())
+	data, err = os.ReadFile(path)
+	require.NoError(t, err)
+	require.Empty(t, data)
 }
 
 // A writer rebuilding a recording from the transcript gets each change of the
@@ -683,4 +681,120 @@ func TestHookReadingARediscoveredTranscriptPublishesNoTitleFromBeforeTheStart(t 
 	current, err := LoadRecordingStateForAgent(projectRoot, "OxReplay")
 	require.NoError(t, err)
 	require.False(t, RecordingStartedBoundary(current), "the replacement transcript has no start boundary")
+}
+
+// placedTitle is a title read from the agent's transcript, written there at end.
+func placedTitle(at time.Time, title string, end int64) Entry {
+	e := titleEntry(at, title)
+	e.SourceEnd = end
+	return e
+}
+
+func streamedTitles(t *testing.T, batches ...AppendedBatch) []string {
+	t.Helper()
+	var titles []string
+	for _, b := range batches {
+		for _, line := range titleLinesOf(t, b.Bytes) {
+			titles = append(titles, line.Title)
+		}
+	}
+	return titles
+}
+
+// A read that rewinds to the start of the transcript (an adapter does when the
+// cursor is not on a record boundary) hands back titles written before the
+// recording began. Placed before its start, they are seen, never published:
+// the newest and every older one.
+func TestTitlePlacedBeforeTheStartIsSeenNotPublished(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 11, 30, 20, 41, 7, 0, time.UTC)
+	raw, statePath := writeAppendFixture(t, RecordingState{CommandRedactionVersion: 1, StartOffset: 100, StartOffsetKnown: true, SourceOffset: 100})
+	batch := writeTitleBatch(t, raw, statePath, "", 300,
+		placedTitle(at, "Title A", 40),
+		placedTitle(at, "Title B", 90),
+		Entry{Type: EntryTypeUser, Timestamp: at, Content: "after the start"},
+		placedTitle(at, "Title B", 150),
+		placedTitle(at, "Title C", 200))
+	require.Equal(t, []string{"Title C"}, streamedTitles(t, batch))
+	require.Equal(t, 2, batch.Entries)
+}
+
+// A resume does not read the transcript: a title the agent wrote while paused
+// is read only after it. Placed before the resume, it is seen, never published.
+func TestTitlePlacedBeforeTheLastResumeIsSeenNotPublished(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 11, 30, 20, 41, 7, 0, time.UTC)
+	raw, statePath := writeAppendFixture(t, RecordingState{CommandRedactionVersion: 1, StartOffset: 100, StartOffsetKnown: true, SourceOffset: 100, ResumeOffset: 300})
+	batch := writeTitleBatch(t, raw, statePath, "", 400,
+		placedTitle(at, "Written while paused", 250),
+		Entry{Type: EntryTypeUser, Timestamp: at, Content: "after the resume"},
+		placedTitle(at, "Written while paused", 320),
+		placedTitle(at, "Changed after the resume", 350))
+	require.Equal(t, []string{"Changed after the resume"}, streamedTitles(t, batch))
+}
+
+// A title line already in raw.jsonl, rewritten (the pause mask, recovery), is
+// kept one for one: a policy that can no longer guard it turns it into a
+// declared gap in its place, never into no line, so counts over the file hold.
+func TestRewrittenTitleLineTheGuardCannotSettleKeepsItsPlaceAsAGap(t *testing.T) {
+	t.Parallel()
+	projectRoot := writeStoragePolicy(t, `regex "a" -> aa`)
+	path := filepath.Join(t.TempDir(), "raw.jsonl")
+	w, err := NewRawWriter(path, projectRoot)
+	require.NoError(t, err)
+	require.NoError(t, w.WriteRaw(map[string]any{"type": "title", "timestamp": "2026-11-30T20:41:07Z", "title": "banana bread", "source": "agent"}))
+	require.NoError(t, w.WriteRaw(map[string]any{"type": "title", "timestamp": "2026-11-30T20:41:08Z", "title": "Ship it", "source": "agent"}))
+	require.Equal(t, 2, w.Lines())
+	require.NoError(t, w.Close())
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	lines := bytes.Split(bytes.TrimSpace(data), []byte("\n"))
+	require.Len(t, lines, 2)
+	dec := json.NewDecoder(bytes.NewReader(lines[0]))
+	dec.DisallowUnknownFields()
+	var gap struct {
+		Type   string `json:"type"`
+		Reason string `json:"reason"`
+	}
+	require.NoError(t, dec.Decode(&gap))
+	require.Equal(t, "gap", gap.Type)
+	require.Equal(t, titleWithheldReason, gap.Reason)
+	require.Equal(t, "Ship it", decodeTitleLine(t, lines[1]).Title, "a rewrite keeps a title it can guard, repeat or not")
+}
+
+// A canonical title with nothing in it is not written on any path that
+// decides titles; a foreign line with no title field keeps the ordinary guard.
+func TestBlankCanonicalTitleIsNotWritten(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 11, 30, 20, 41, 7, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "raw.jsonl")
+	w, err := NewRawWriter(path, "")
+	require.NoError(t, err)
+	blank := titleEntry(at, "   ")
+	require.NoError(t, w.WriteEntry(&blank))
+	require.Zero(t, w.Lines())
+	require.NoError(t, w.Close())
+
+	store, err := NewStore(t.TempDir())
+	require.NoError(t, err)
+	writer, err := store.CreateRaw("2026-11-30T20-41-tester-Ox7f3a")
+	require.NoError(t, err)
+	require.NoError(t, writer.WriteTitle(titleEntry(at, " \n\t ")))
+	require.Zero(t, writer.Count())
+	require.NoError(t, writer.Close())
+}
+
+// type and source say what a title line is: a project rule that matches their
+// text must not change them.
+func TestTitleLineKeepsItsTypeAndSourceThroughRedaction(t *testing.T) {
+	t.Parallel()
+	projectRoot := writeStoragePolicy(t, "literal \"agent\" -> [REDACTED_A]\nliteral \"title\" -> [REDACTED_T]")
+	at := time.Date(2026, 11, 30, 20, 41, 7, 0, time.UTC)
+	raw, statePath := writeAppendFixture(t, RecordingState{CommandRedactionVersion: 1})
+	batch := writeTitleBatch(t, raw, statePath, projectRoot, 10, titleEntry(at, "Ship the release"))
+	titles := titleLinesOf(t, batch.Bytes)
+	require.Len(t, titles, 1)
+	require.Equal(t, "title", titles[0].Type)
+	require.Equal(t, "agent", titles[0].Source)
+	require.Equal(t, "Ship the release", titles[0].Title)
 }
