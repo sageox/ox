@@ -276,22 +276,35 @@ func installJoinGitHooks(gitRoot string, quiet bool) {
 // it would edit a committed file. Hooks under .git/ are never tracked, so the
 // usual answer is empty.
 func trackedHooksNeedingEdit(gitRoot string) map[string]string {
+	// Resolve symlinks first. git indexes a file under its real path, and a
+	// write through a symlinked hooks directory (or hook file) lands on that
+	// real file, so the tracked check must ask about the real path too.
+	root, err := filepath.EvalSymlinks(gitRoot)
+	if err != nil {
+		return nil
+	}
 	hooksDir := resolveHooksDir(gitRoot)
-	rel, err := filepath.Rel(gitRoot, hooksDir)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return nil // outside the working tree
+	if real, evalErr := filepath.EvalSymlinks(hooksDir); evalErr == nil {
+		hooksDir = real
 	}
 	blocked := map[string]string{}
 	for _, spec := range allHookSpecs() {
-		path := filepath.Join(rel, spec.name)
-		isTracked, err := gitTracksPath(gitRoot, path)
-		if err != nil || !isTracked {
+		hookPath := filepath.Join(hooksDir, spec.name)
+		if real, evalErr := filepath.EvalSymlinks(hookPath); evalErr == nil {
+			hookPath = real
+		}
+		rel, relErr := filepath.Rel(root, hookPath)
+		if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue // outside the working tree: never tracked
+		}
+		isTracked, trackErr := gitTracksPath(root, rel)
+		if trackErr != nil || !isTracked {
 			continue
 		}
-		if data, readErr := os.ReadFile(filepath.Join(hooksDir, spec.name)); readErr == nil && hasValidHookSection(string(data), spec) {
+		if data, readErr := os.ReadFile(hookPath); readErr == nil && hasValidHookSection(string(data), spec) {
 			continue // already carries ox's section: nothing to edit
 		}
-		blocked[spec.name] = filepath.ToSlash(path)
+		blocked[spec.name] = filepath.ToSlash(rel)
 	}
 	return blocked
 }

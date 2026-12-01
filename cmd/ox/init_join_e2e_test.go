@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -189,7 +190,7 @@ func TestRunInit_SecondMachineLeavesCommittedFilesAlone(t *testing.T) {
 		commitInClone(t, clone, "team edited the ignore file")
 		asSecondMachine()
 
-		_ = runInit() // a warning is fine; an edit is not
+		require.NoError(t, runInit()) // a warning is fine and still returns nil; an edit is not
 
 		got, err := os.ReadFile(ignore)
 		require.NoError(t, err)
@@ -214,6 +215,29 @@ func TestRunInit_SecondMachineLeavesCommittedFilesAlone(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, team, string(got), "join appended to a committed hook")
 		assert.NotContains(t, cloneStatus(t, clone), " M ", "join modified a tracked file")
+	})
+
+	t.Run("a hooks directory that is a symlink to committed hooks", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("windows: creating a symlink needs privileges the test cannot assume")
+		}
+		env := newOxE2E(t)
+		clone := initOnMachineA(t, env, false)
+		real := filepath.Join(clone, "team-hooks")
+		require.NoError(t, os.MkdirAll(real, 0o755))
+		const team = "#!/bin/sh\n# the team's hook\n"
+		require.NoError(t, os.WriteFile(filepath.Join(real, "prepare-commit-msg"), []byte(team), 0o755))
+		require.NoError(t, os.Symlink("team-hooks", filepath.Join(clone, ".githooks")))
+		runGit(t, clone, "config", "core.hooksPath", ".githooks")
+		commitInClone(t, clone, "team hooks behind a symlink")
+		asSecondMachine()
+
+		require.NoError(t, runInit())
+
+		got, err := os.ReadFile(filepath.Join(real, "prepare-commit-msg"))
+		require.NoError(t, err)
+		assert.Equal(t, team, string(got), "join appended to a committed hook through a symlink")
+		assert.NotContains(t, cloneStatus(t, clone), " M ")
 	})
 
 	t.Run("a committed hook that already carries ox's section does not block the local ones", func(t *testing.T) {
