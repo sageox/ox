@@ -77,7 +77,7 @@ Codex's normal approval. A rule cannot wildcard the id, and the `ox agent`
 prefix would also approve `session delete`. The hooks above record sessions
 without a model-run command.
 
-Codex loads project rules only for a trusted project. A rule matches the word
+Codex reads rules at startup, so restart Codex after installing. It loads project rules only for a trusted project. A rule matches the word
 `ox`, so Codex runs whichever `ox` your PATH finds first outside the sandbox:
 keep the SageOx `ox` first on PATH. ox replaces the file when it refreshes the
 integration and removes it on uninstall, but never touches a `sageox.rules` file

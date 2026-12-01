@@ -19,6 +19,18 @@ import (
 // Failure prevented: a coworker on Codex gets sessions that record or not at
 // random, with no sign why.
 
+// isolateHome points every home lookup at a temp directory, on Windows too
+// (os.UserHomeDir reads USERPROFILE there), and clears CODEX_HOME, so a test
+// never writes into the developer's real ~/.codex.
+func isolateHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", "")
+	return home
+}
+
 func rulesPath(repoRoot string) string {
 	return filepath.Join(repoRoot, codexProjectPath, codexRulesDir, codexRulesFile)
 }
@@ -53,9 +65,7 @@ func TestInstallHooks_WritesTheCommandRulesAndReportsThemForStaging(t *testing.T
 }
 
 func TestInstallHooks_UserScopeWritesUnderTheCodexHome(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("CODEX_HOME", "")
+	home := isolateHome(t)
 
 	resp, err := handleInstallHooks(adapterprotocol.HookParams{Scope: "user"})
 	require.NoError(t, err)
@@ -81,9 +91,8 @@ func TestInstallHooks_ReportsTheRulesOnlyWhenItWroteThem(t *testing.T) {
 
 // Codex reads user rules from CODEX_HOME when it is set.
 func TestInstallRules_UserScopeHonorsCodexHome(t *testing.T) {
-	home := t.TempDir()
+	home := isolateHome(t)
 	codexHome := filepath.Join(t.TempDir(), "elsewhere")
-	t.Setenv("HOME", home)
 	t.Setenv("CODEX_HOME", codexHome)
 
 	path, err := installRules("", "user")
@@ -147,14 +156,37 @@ func TestRules_RefuseASymlinkedRulesFile(t *testing.T) {
 func TestInstallRules_UserScopeWithoutAHomeWritesNothing(t *testing.T) {
 	cwd := t.TempDir()
 	t.Chdir(cwd)
+	isolateHome(t)
 	t.Setenv("HOME", "")
-	t.Setenv("CODEX_HOME", "")
+	t.Setenv("USERPROFILE", "")
 
 	path, err := installRules("", "user")
 
 	require.Error(t, err)
 	assert.Empty(t, path)
 	assert.NoDirExists(t, filepath.Join(cwd, ".codex"))
+}
+
+// A refresh must never leave a truncated or half-written rules file, or a
+// stray temporary file, where Codex loads rules from.
+func TestInstallHooks_RulesRefreshLeavesNoTemporaryFiles(t *testing.T) {
+	repoRoot := t.TempDir()
+	path := rulesPath(repoRoot)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte("# "+codexRulesMarker+"\nstale\n"), 0o644))
+
+	installProject(t, repoRoot)
+
+	entries, err := os.ReadDir(filepath.Dir(path))
+	require.NoError(t, err)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	assert.Equal(t, []string{codexRulesFile}, names)
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, codexRulesContent, string(got))
 }
 
 func TestInstallHooks_RulesRefreshWhenStaleAndStayStableWhenCurrent(t *testing.T) {

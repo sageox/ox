@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/sageox/ox/internal/fileutil"
 )
 
 const (
@@ -172,7 +174,9 @@ func installRules(repoRoot, scope string) (string, error) {
 	if scope == "user" {
 		perm = 0o600
 	}
-	if err := os.WriteFile(path, []byte(codexRulesContent), perm); err != nil {
+	// replaced atomically: a refresh that stopped halfway must not leave a
+	// truncated file that the next install rejects as not ours
+	if err := fileutil.AtomicWriteBytes(path, []byte(codexRulesContent), perm); err != nil {
 		return "", fmt.Errorf("writing %s: %w", path, err)
 	}
 	return path, nil
