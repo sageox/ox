@@ -318,3 +318,28 @@ func BenchmarkRedactTextLargePrompt(b *testing.B) {
 		RedactText(input)
 	}
 }
+
+// A name redaction gave two keys is free for the first, then numbered past
+// every name already held, so neither value is overwritten.
+func TestFreeKey(t *testing.T) {
+	object := map[string]any{"[REDACTED_SECRET]": 1, "[REDACTED_SECRET] (2)": 2}
+	tests := []struct{ key, want string }{
+		{"free", "free"},
+		{"[REDACTED_SECRET]", "[REDACTED_SECRET] (3)"},
+		{"[REDACTED_SECRET] (2)", "[REDACTED_SECRET] (2) (2)"},
+	}
+	for _, tt := range tests {
+		if got := FreeKey(object, tt.key); got != tt.want {
+			t.Fatalf("FreeKey(%q) = %q, want %q", tt.key, got, tt.want)
+		}
+	}
+	// Two credentials used as keys of one object are both kept, the same way
+	// every time.
+	in := `{"ghp_1234567890abcdefghijklmnopqrstuvwxyz":"first","ghp_abcdefghijklmnopqrstuvwxyz1234567890":"second"}`
+	for range 5 {
+		out, _ := RedactText(in)
+		if want := `{"[REDACTED_SECRET]":"first","[REDACTED_SECRET] (2)":"second"}`; out != want {
+			t.Fatalf("RedactText = %s, want %s", out, want)
+		}
+	}
+}

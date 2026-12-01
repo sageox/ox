@@ -118,7 +118,7 @@ func handleReadMetadata(p adapterprotocol.ReadParams) (*adapterprotocol.ReadMeta
 func readSessionFile(path string) ([]adapterprotocol.RawEntry, *adapterprotocol.SessionMetadata, error) {
 	meta := &adapterprotocol.SessionMetadata{}
 	var titles titleTracker
-	entries, _, err := adapterruntime.TailJSONLAt(path, 0, func(line []byte, end int64) ([]adapterprotocol.RawEntry, error) {
+	entries, _, err := adapterruntime.TailJSONLAt(path, 0, func(line []byte, start, end int64) ([]adapterprotocol.RawEntry, error) {
 		var raw claudeCodeEntry
 		if err := json.Unmarshal(line, &raw); err != nil {
 			return nil, err
@@ -127,6 +127,7 @@ func readSessionFile(path string) ([]adapterprotocol.RawEntry, *adapterprotocol.
 		if err != nil {
 			return nil, err
 		}
+		placeAt(parsed, start, end)
 		// a whole-file read cannot be chunked, and its consumers (import,
 		// finalize) do not stream, so images stay out of it
 		parsed = slices.DeleteFunc(parsed, func(e adapterprotocol.RawEntry) bool { return e.Role == adapterprotocol.RoleMedia })
@@ -136,7 +137,7 @@ func readSessionFile(path string) ([]adapterprotocol.RawEntry, *adapterprotocol.
 		if raw.Type == "assistant" && raw.Message != nil && raw.Message.Model != "" {
 			meta.Model = raw.Message.Model
 		}
-		return titles.attach(&raw, parsed, end), nil
+		return titles.attach(&raw, parsed, start, end), nil
 	})
 	if err == nil {
 		entries = titles.finish(path, entries)
@@ -173,7 +174,7 @@ func readPage(path string, offset, limit int64) ([]adapterprotocol.RawEntry, int
 	room := limit - responseFramingBytes
 	var used int64
 	var titles titleTracker
-	parse := func(line []byte, end int64) ([]adapterprotocol.RawEntry, error) {
+	parse := func(line []byte, start, end int64) ([]adapterprotocol.RawEntry, error) {
 		var raw claudeCodeEntry
 		if err := json.Unmarshal(line, &raw); err != nil {
 			return nil, err
@@ -182,6 +183,7 @@ func readPage(path string, offset, limit int64) ([]adapterprotocol.RawEntry, int
 		if err != nil {
 			return nil, err
 		}
+		placeAt(entries, start, end)
 		if n := responseBytes(entries); n > room {
 			// no page could ever carry it; without this every read would stop
 			// before it again, or carry it past the daemon's limit and fail
@@ -190,7 +192,7 @@ func readPage(path string, offset, limit int64) ([]adapterprotocol.RawEntry, int
 		}
 		// attached after the oversize check, so a title is never blanked
 		// along with the record it rides on
-		return titles.attach(&raw, entries, end), nil
+		return titles.attach(&raw, entries, start, end), nil
 	}
 	fits := func(entries []adapterprotocol.RawEntry) bool {
 		n := responseBytes(entries)
@@ -483,6 +485,19 @@ func parseLine(line []byte) ([]adapterprotocol.RawEntry, error) {
 	return parseRecord(&raw)
 }
 
+// placeAt records where in the transcript a record's entries were written
+// (RawEntry.End): ox places them by it, so what the agent wrote while a
+// recording was paused stays off the record even when it is read after the
+// resume.
+// placeAt stamps entries with the record they came from: ox places an entry
+// by where its record begins, so one begun while a recording was paused stays
+// out even if its last bytes land after the resume.
+func placeAt(entries []adapterprotocol.RawEntry, start, end int64) {
+	for i := range entries {
+		entries[i].Start, entries[i].End = &start, end
+	}
+}
+
 // parseRecord returns a decoded record's turn entries. Titles are not turns:
 // a reader's titleTracker emits them, since a title is only worth sending
 // when it changes.
@@ -512,13 +527,14 @@ const aiTitleType = "ai-title"
 // The record has no time of its own, so a title takes the newest record time
 // before it in the read, or the next one when the read has none yet (a title
 // can open the file, or open a read that starts mid-turn), keeping times in
-// file order. Its position is its own: End is the end of its ai-title record,
-// which is what ox places it by, never the record it borrowed a time from.
+// file order. Its position is its own: Start and End bound its ai-title
+// record, which is what ox places it by, never the record it borrowed a time
+// from.
 type titleTracker struct {
-	emitted    string    // the newest title this read emitted or holds
-	at         time.Time // the newest record time seen in this read
-	pending    string    // a changed title seen before any record time
-	pendingEnd int64     // where the pending title's ai-title record ends
+	emitted   string    // the newest title this read emitted or holds
+	at        time.Time // the newest record time seen in this read
+	pending   string    // a changed title seen before any record time
+	pendingAt [2]int64  // where the pending title's ai-title record starts and ends
 	// flushed is pending's entry once a later record gave it a time, until
 	// another title supersedes it; finish re-adds it if the page left that
 	// record for the next read.
@@ -527,12 +543,11 @@ type titleTracker struct {
 
 // attach takes one decoded record and its turn entries and returns them with
 // any title now due placed in file order.
-func (t *titleTracker) attach(raw *claudeCodeEntry, entries []adapterprotocol.RawEntry, end int64) []adapterprotocol.RawEntry {
+func (t *titleTracker) attach(raw *claudeCodeEntry, entries []adapterprotocol.RawEntry, start, end int64) []adapterprotocol.RawEntry {
 	if ts := parseTS(raw.Timestamp); !ts.IsZero() {
 		t.at = ts
 		if t.pending != "" {
-			title := adapterruntime.TitleEntry(ts, t.pending)
-			title.End = t.pendingEnd
+			title := t.pendingTitle(ts)
 			t.pending, t.flushed = "", &title
 			entries = append([]adapterprotocol.RawEntry{title}, entries...)
 		}
@@ -554,12 +569,20 @@ func (t *titleTracker) attach(raw *claudeCodeEntry, entries []adapterprotocol.Ra
 	}
 	t.emitted, t.flushed = title, nil
 	if t.at.IsZero() {
-		t.pending, t.pendingEnd = title, end // a newer title supersedes one still waiting
+		t.pending, t.pendingAt = title, [2]int64{start, end} // a newer title supersedes one still waiting
 		return entries
 	}
-	entry := adapterruntime.TitleEntry(t.at, title)
-	entry.End = end
-	return append(entries, entry)
+	entry := []adapterprotocol.RawEntry{adapterruntime.TitleEntry(t.at, title)}
+	placeAt(entry, start, end)
+	return append(entries, entry...)
+}
+
+// pendingTitle is the pending title's entry, at the time it takes and the
+// position of its own record.
+func (t *titleTracker) pendingTitle(at time.Time) adapterprotocol.RawEntry {
+	entry := []adapterprotocol.RawEntry{adapterruntime.TitleEntry(at, t.pending)}
+	placeAt(entry, t.pendingAt[0], t.pendingAt[1])
+	return entry[0]
 }
 
 // finish returns a read's entries plus the title it still owes. One still
@@ -574,9 +597,7 @@ func (t *titleTracker) finish(path string, entries []adapterprotocol.RawEntry) [
 		if info, err := os.Stat(path); err == nil {
 			at = info.ModTime()
 		}
-		entry := adapterruntime.TitleEntry(at, t.pending)
-		entry.End = t.pendingEnd
-		return append(entries, entry)
+		return append(entries, t.pendingTitle(at))
 	}
 	// consecutive emitted titles always differ, so a page whose last title is
 	// not the flushed one never carried it

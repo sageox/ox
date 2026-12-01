@@ -9,11 +9,13 @@ import (
 
 // fmtTimestamp formats a time.Time to RFC3339 UTC for the wire protocol.
 // Returns empty string for zero time (adapter didn't know the timestamp).
+// A fraction the source has is kept: ox places a turn against a pause or
+// resume by its time, and both fall within a second of the turns around them.
 func fmtTimestamp(t time.Time) string {
 	if t.IsZero() {
 		return ""
 	}
-	return t.UTC().Format(time.RFC3339)
+	return t.UTC().Format(time.RFC3339Nano)
 }
 
 // UserEntry creates a user message entry.

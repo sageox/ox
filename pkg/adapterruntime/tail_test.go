@@ -563,10 +563,10 @@ func TestTailJSONLAt_ReportsWhereEachRecordEnds(t *testing.T) {
 	content := line("a") + line("bb") + line("ccc")
 	path := writeFile(t, content)
 	ends := []int64{int64(len(line("a"))), int64(len(line("a") + line("bb"))), int64(len(content))}
-	parse := func(raw []byte, end int64) ([]adapterprotocol.RawEntry, error) {
+	parse := func(raw []byte, start, end int64) ([]adapterprotocol.RawEntry, error) {
 		entries, err := testParse(raw)
 		for i := range entries {
-			entries[i].End = end
+			entries[i].Start, entries[i].End = &start, end
 		}
 		return entries, err
 	}
@@ -582,6 +582,9 @@ func TestTailJSONLAt_ReportsWhereEachRecordEnds(t *testing.T) {
 			for i, e := range entries {
 				if e.End != ends[i] {
 					t.Fatalf("entry %d (%s) ends at %d, want %d", i, e.Content, e.End, ends[i])
+				}
+				if wantStart := ends[i] - int64(len(line(e.Content))); i > 0 && *e.Start != ends[i-1] || *e.Start != wantStart {
+					t.Fatalf("entry %d (%s) starts at %d, want %d", i, e.Content, *e.Start, wantStart)
 				}
 			}
 		})

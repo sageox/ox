@@ -303,11 +303,11 @@ func (w *SessionWriter) WriteRaw(data map[string]any) error {
 	return nil
 }
 
-// DecideTitlesFor makes the writer decide titles as state's recording would
-// (RawWriter.DecideTitlesFor): for a writer rebuilding that recording from
+// DecideEntriesFor makes the writer decide entries as state's recording would
+// (RawWriter.DecideEntriesFor): for a writer rebuilding that recording from
 // the agent's transcript.
-func (w *SessionWriter) DecideTitlesFor(state *RecordingState, seen string) {
-	w.raw.DecideTitlesFor(state, seen)
+func (w *SessionWriter) DecideEntriesFor(state *RecordingState, seen string) {
+	w.raw.DecideEntriesFor(state, seen)
 }
 
 // WriteTitle decides a title entry read from the agent's transcript and
@@ -321,7 +321,7 @@ func (w *SessionWriter) WriteTitle(entry SessionEntry) error {
 	data := TitleLine(entry)
 	data["seq"] = w.count
 	data["eid"] = GenerateEntryID()
-	written, err := w.raw.decideTitleLineLocked(data, entry.SourceEnd)
+	written, err := w.raw.decideTitleLineLocked(data, entry)
 	if err != nil {
 		return fmt.Errorf("write title seq=%d file=%s: %w", w.count, w.filePath, err)
 	}

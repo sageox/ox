@@ -2,7 +2,9 @@ package session
 
 import (
 	"encoding/json"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -540,7 +542,7 @@ func (r *Redactor) RedactString(input string) (output string, found []string) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	guarded, foundMap, _ := r.guardWithLegacy(input)
+	guarded, foundMap, _ := r.guardWithLegacy(input, nil)
 	output = guarded
 	var additive map[string]bool
 	output, additive = r.redactPatterns(output)
@@ -601,7 +603,7 @@ func (r *Redactor) RedactStringWithDetails(input string) (output string, results
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	output, _, results = r.guardWithLegacy(input)
+	output, _, results = r.guardWithLegacy(input, nil)
 
 	lowerInput := strings.ToLower(output)
 
@@ -840,23 +842,36 @@ func (r *Redactor) RedactMap(data map[string]any) bool {
 	// One full mandatory scan per serialized object retains sibling context and
 	// avoids running the upstream catalog again for every already-scanned leaf.
 	changed := r.redactStructuredMapWithLegacy(data)
-	additiveChanged := r.redactMapPatterns(data)
+	additiveChanged := r.redactMapPatterns(data, scopeLine)
 	finalChanged := redactStructuredMap(data)
 	return changed || additiveChanged || finalChanged
 }
-func (r *Redactor) redactMapPatterns(value any) bool {
+
+// redactMapPatterns applies every rule to values, and to keys outside the
+// line's shape. Keys go in sorted order (as the line is written), so two keys
+// redacted to one name are numbered the same way every time.
+func (r *Redactor) redactMapPatterns(value any, scope keyScope) bool {
 	changed := false
 	switch data := value.(type) {
 	case map[string]any:
-		for key, val := range data {
-			if text, ok := val.(string); ok {
+		for _, key := range slices.Sorted(maps.Keys(data)) {
+			if text, ok := data[key].(string); ok {
 				out, found := r.redactPatterns(text)
 				if len(found) > 0 {
 					data[key] = out
 					changed = true
 				}
 			} else {
-				changed = r.redactMapPatterns(val) || changed
+				changed = r.redactMapPatterns(data[key], scope.child(key)) || changed
+			}
+			if scope.keeps(key) {
+				continue
+			}
+			if renamed, found := r.redactPatterns(key); len(found) > 0 {
+				val := data[key]
+				delete(data, key)
+				data[secretguard.FreeKey(data, renamed)] = val
+				changed = true
 			}
 		}
 	case []any:
@@ -868,7 +883,7 @@ func (r *Redactor) redactMapPatterns(value any) bool {
 					changed = true
 				}
 			} else {
-				changed = r.redactMapPatterns(val) || changed
+				changed = r.redactMapPatterns(val, scope.inList()) || changed
 			}
 		}
 	}
@@ -939,7 +954,13 @@ func redactStructuredMap(data map[string]any) bool {
 // guardWithLegacy preserves fixed markers only after the mandatory guard
 // proves their removal spans cover every detected original value. Pattern
 // names and sources cannot confer trust or suppress that original scan.
-func (r *Redactor) guardWithLegacy(input string) (string, map[string]bool, []RedactionResult) {
+//
+// keys are spans of input (the line's own field names) no fixed-marker
+// pattern may touch: a rule for "content" must not rename the content field.
+// Every other key is what was said and is redacted like a value, and the
+// mandatory scan covers every key, so a credential used as a key is redacted
+// all the same.
+func (r *Redactor) guardWithLegacy(input string, keys [][2]int) (string, map[string]bool, []RedactionResult) {
 	var edits []secretguard.TextReplacement
 	var legacy []RedactionResult
 	lower := strings.ToLower(input)
@@ -948,7 +969,7 @@ func (r *Redactor) guardWithLegacy(input string) (string, map[string]bool, []Red
 			continue
 		}
 		for _, span := range pattern.Pattern.FindAllStringIndex(input, -1) {
-			if span[0] == span[1] || matchSkipped(input[span[0]:span[1]], pattern.SkipIf) {
+			if span[0] == span[1] || matchSkipped(input[span[0]:span[1]], pattern.SkipIf) || overlapsAny(span, keys) {
 				continue
 			}
 			overlap := false
@@ -985,7 +1006,7 @@ func (r *Redactor) redactStructuredMapWithLegacy(data map[string]any) bool {
 	if err != nil {
 		return false
 	}
-	out, _, _ := r.guardWithLegacy(string(encoded))
+	out, _, _ := r.guardWithLegacy(string(encoded), shapeKeySpans(string(encoded)))
 	if out == string(encoded) {
 		return false
 	}
@@ -996,8 +1017,10 @@ func (r *Redactor) redactStructuredMapWithLegacy(data map[string]any) bool {
 		return decoder.Decode(&normalized)
 	}
 	if decode(out) != nil {
-		// A legacy whole-match marker can include surrounding JSON punctuation.
-		// Keep valid framing by using the mandatory serializer in that case.
+		// A legacy whole-match marker can include surrounding JSON punctuation,
+		// and two keys redacted to one name are refused whole by the mandatory
+		// guard. Keep valid framing by using the mandatory serializer; the
+		// pattern pass then redacts those values and keys one by one.
 		out, _ = secretguard.RedactText(string(encoded))
 		if decode(out) != nil {
 			return false
@@ -1010,4 +1033,13 @@ func (r *Redactor) redactStructuredMapWithLegacy(data map[string]any) bool {
 		data[key] = value
 	}
 	return true
+}
+
+func overlapsAny(span []int, spans [][2]int) bool {
+	for _, k := range spans {
+		if span[0] < k[1] && span[1] > k[0] {
+			return true
+		}
+	}
+	return false
 }
