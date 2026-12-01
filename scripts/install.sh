@@ -189,7 +189,8 @@ in_default_hook_path() {
 # installed. A guard above the block, such as `[[ -o interactive ]] || return`,
 # makes it a no-op, and another ox earlier on the hook PATH wins over ours. So
 # ask a zsh with the scrubbed environment hooks start with, and compare what it
-# finds with $1/ox by file identity. Quiet when zsh is missing.
+# finds with $1/ox by file identity. Returns 1 when hooks would not run the ox
+# just installed, 0 otherwise (also when zsh is missing and nothing can be said).
 warn_if_hook_shell_cannot_find_ox() {
     local install_dir=$1
     local zsh_bin found
@@ -199,11 +200,14 @@ warn_if_hook_shell_cannot_find_ox() {
         log_warning "Wrote ~/.zshenv, but a non-interactive zsh still cannot find $BINARY."
         echo "Look in ~/.zshenv above the $BINARY block for a line that stops zsh early, such as [[ -o interactive ]] || return, and move the block above it."
         echo ""
+        return 1
     elif [[ ! "$found" -ef "$install_dir/$BINARY" ]]; then
         log_warning "Wrote ~/.zshenv, but a non-interactive zsh finds $found, not the $BINARY just installed at $install_dir/$BINARY."
         echo "Remove the other $BINARY, or put $install_dir ahead of $(dirname "$found") on PATH."
         echo ""
+        return 1
     fi
+    return 0
 }
 
 # Tell the user what add_zshenv_path wrote and how to undo it.
@@ -261,7 +265,8 @@ print_path_warning() {
     # line instead of asking the user to paste it (issue #1280).
     if [[ "$shell_name" == "zsh" ]]; then
         if add_zshenv_path "$install_dir"; then
-            print_zshenv_added "$install_dir"
+            # guidance only: finish_install decides the exit code
+            print_zshenv_added "$install_dir" || true
             return 0
         fi
         skip_note="$BINARY did not edit ~/.zshenv: $ZSHENV_SKIP_REASON"
@@ -748,13 +753,14 @@ finish_install() {
     local install_dir
     install_dir=$(dirname "$LAST_INSTALL_PATH")
     local is_zsh=0
+    local hooks_cannot_find_ox=0
     [[ "$(basename "${SHELL:-}")" == "zsh" ]] && is_zsh=1
 
     if [[ -z "$on_path" ]]; then
         # Writing ~/.zshenv puts ox where every zsh, hooks included, finds it,
         # so the install is done once the person opens a new terminal.
         if [[ $is_zsh -eq 1 ]] && add_zshenv_path "$install_dir"; then
-            print_zshenv_added "$install_dir"
+            print_zshenv_added "$install_dir" || hooks_cannot_find_ox=1
         else
             log_error "$BINARY was installed to $LAST_INSTALL_PATH but is not in PATH"
             print_path_warning "$LAST_INSTALL_PATH"
@@ -772,13 +778,20 @@ finish_install() {
         # reports it.
         add_zshenv_path "$install_dir" || true
         if [[ $ZSHENV_WROTE -eq 1 ]]; then
-            print_zshenv_added "$install_dir"
+            print_zshenv_added "$install_dir" || hooks_cannot_find_ox=1
         fi
     fi
 
     local version_output
     if ! version_output=$("$LAST_INSTALL_PATH" version 2>&1); then
         log_error "$LAST_INSTALL_PATH was installed but does not run: $version_output"
+        exit 1
+    fi
+
+    # The binary runs, but a hook shell would not start it. Say so and fail:
+    # a green "ready" with exit 0 hides that from scripts and from the user.
+    if [[ $hooks_cannot_find_ox -eq 1 ]]; then
+        log_error "$BINARY is installed at $LAST_INSTALL_PATH, but AI coding tool hooks cannot run it yet. See the warning above."
         exit 1
     fi
 

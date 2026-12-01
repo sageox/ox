@@ -379,6 +379,42 @@ class ZshenvPathTest(unittest.TestCase):
         self.assertIn("not the ox just installed", result.stdout)
         self.assertIn(str(other), result.stdout)
 
+    # An install is finished only when the hooks can find the ox it installed. A
+    # guard above the block, or another ox first on the hook PATH, leaves hooks
+    # running nothing, and a green "ready" with exit 0 hides that from scripts.
+    def test_install_fails_when_a_hook_shell_cannot_find_ox(self):
+        self.fake_zsh("")
+        result = self.finish()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(self.zshenv.read_text(), self.block(), "the block is still written")
+        self.assertIn("still cannot find", result.stdout)
+        self.assertNotIn("is installed and ready", result.stdout)
+
+    def test_install_fails_when_a_hook_shell_finds_another_ox(self):
+        other = Path(self.temp.name).resolve() / "other-bin" / "ox"
+        other.parent.mkdir()
+        other.write_text("#!/bin/sh\n")
+        other.chmod(0o755)
+        self.fake_zsh(str(other))
+        result = self.finish()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("not the ox just installed", result.stdout)
+        self.assertNotIn("is installed and ready", result.stdout)
+
+    def test_install_succeeds_when_the_hook_shell_finds_the_installed_ox(self):
+        self.install_dir.mkdir(parents=True)
+        self.fake_zsh(f"{self.install_dir}/ox")
+        result = self.finish()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("is installed and ready", result.stdout)
+
+    def test_the_path_warning_alone_still_returns_zero_after_a_failed_probe(self):
+        # print_path_warning is guidance; finish_install decides the exit code
+        self.fake_zsh("")
+        result = self.warn()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("still cannot find", result.stdout)
+
     def test_a_write_that_a_hook_shell_can_see_is_not_second_guessed(self):
         self.fake_zsh(f"{self.install_dir}/ox")
         self.install_dir.mkdir(parents=True)
