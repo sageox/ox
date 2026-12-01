@@ -51,7 +51,7 @@ func emitHeldBackNotice(w io.Writer, projectRoot, agentID string) {
 	// newest first, the order `ox agent <id> session recover` picks from
 	sort.SliceStable(held, func(i, j int) bool { return held[i].StartedAt.After(held[j].StartedAt) })
 	state := held[0]
-	if err := session.MarkSourceRejectedNoticed(state.SessionPath, state.SessionID); err != nil {
+	if err := session.MarkSourceRejectedNoticed(state.SessionPath, state.SessionID, state.SourceRejectedReason); err != nil {
 		slog.Warn("hook: held-back notice not given, could not mark it as given", "agent_id", agentID, "error", err)
 		return
 	}
@@ -71,7 +71,7 @@ func heldBackNotice(agentID, sessionName, reason string) string {
 		return sb.String()
 	}
 	fmt.Fprintf(&sb, "Why: its transcript shows work in %s, which is not part of this repo. ", cwd)
-	fmt.Fprintf(&sb, "If that folder is a git clone inside this repo, add it to the repo's .gitignore (a clone that is an Ox project of its own stays separate), then run: ox agent %s session recover --release-quarantine %s. ", agentID, sessionName)
+	fmt.Fprintf(&sb, "If that folder is in a git clone inside this repo, add the clone's root (the folder that holds its .git) to the repo's .gitignore (a clone that is an Ox project of its own stays separate), then run: ox agent %s session recover --release-quarantine %s. ", agentID, sessionName)
 	fmt.Fprintf(&sb, "If it is another project, the session stays on this machine: keep it, or discard it with: ox agent %s session abort %s.", agentID, sessionName)
 	return sb.String()
 }

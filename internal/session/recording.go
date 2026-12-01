@@ -442,27 +442,65 @@ func retireSupersededRecording(projectRoot string, old *RecordingState, successo
 }
 
 // drainSupersededTranscript captures what the exited owner's transcript holds
-// past its cursor. Only a recording this machine started, whose transcript a
-// local hook bound, is read: the marker's own SessionFile is only what its
-// content claims, and anyone with Ledger access can rewrite a marker in the
-// Ledger's cache folder.
+// past its cursor, under the raw.jsonl lock a hook capture also takes. Only a
+// recording this machine started is read, and only a transcript that is not
+// just what its marker claims: the marker sits in a folder anyone with Ledger
+// access can rewrite. See drainableSource.
 func drainSupersededTranscript(projectRoot string, old *RecordingState) {
-	entry, registered, err := lookupStartedRecording(old.SessionPath, old.SessionID)
-	if err != nil || !registered || entry.Source == "" || entry.Source != canonicalPath(old.SessionFile) {
-		slog.Debug("exited owner's transcript not captured: no local binding", "agent_id", old.AgentID, "session_id", old.SessionID)
-		return
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	// no MarkStatus: a hook refreshes a dead parent_pid with its own agent's,
 	// which would make the exited owner look alive again
-	if err := fileutil.WithFileLock(ctx, filepath.Join(old.SessionPath, "raw.jsonl"), func() error {
-		_, err := CaptureHookEntries(ctx, projectRoot, old.AgentID, old.SessionPath, old.SessionID, HookCaptureOptions{Transcript: &HookTranscript{}})
+	err := fileutil.WithFileLock(ctx, filepath.Join(old.SessionPath, "raw.jsonl"), func() error {
+		// judged under the lock, on what is on disk now: a capture that held it
+		// first may have bound a different transcript
+		cur, err := LoadRecordingStateForAgent(projectRoot, old.AgentID)
+		if err != nil || cur == nil || cur.SessionID != old.SessionID {
+			return nil
+		}
+		if !drainableSource(projectRoot, cur) {
+			slog.Debug("exited owner's transcript not captured: no trusted local binding", "agent_id", cur.AgentID, "session_id", cur.SessionID)
+			return nil
+		}
+		_, err = CaptureHookEntries(ctx, projectRoot, old.AgentID, old.SessionPath, old.SessionID, HookCaptureOptions{Transcript: &HookTranscript{}})
 		return err
-	}); err != nil {
+	})
+	if err != nil {
 		slog.Warn("could not capture the exited owner's last records before replacing its recording",
 			"agent_id", old.AgentID, "session_id", old.SessionID, "error", err)
 	}
+}
+
+// drainableSource reports whether st's transcript may be read for a recording
+// that is being retired. It must be a recording this machine started. When a
+// local hook bound a transcript, only that one counts, so a marker rewritten to
+// name another file reads nothing. When none was bound (the hooks found the
+// transcript themselves), the file must pass the checks a binding would: inside
+// Claude Code's own root, and owned by this repository and this conversation.
+func drainableSource(projectRoot string, st *RecordingState) bool {
+	if adapters.CanonicalAdapterName(st.AdapterName) != "claude-code" || st.SessionFile == "" {
+		return false
+	}
+	entry, registered, err := lookupStartedRecording(st.SessionPath, st.SessionID)
+	if err != nil || !registered {
+		return false
+	}
+	if entry.Source != "" {
+		return entry.Source == canonicalPath(st.SessionFile)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	source, err := adapters.SafeSessionFilePath("claude-code", st.SessionFile, home)
+	if err != nil {
+		return false
+	}
+	repoRoot := st.WorkspacePath
+	if repoRoot == "" {
+		repoRoot = projectRoot
+	}
+	return claudesource.Validate(source, repoRoot, st.AgentSessionID) == nil
 }
 
 // IsSuspended reports whether the recording is paused (ADR-020). Capture
@@ -2096,11 +2134,23 @@ func QuarantineSourceAt(sessionPath, sessionID, reason string) error {
 	})
 }
 
+// ErrReasonChanged means the reason a notice was built from is no longer the
+// recording's: it stays unannounced, so the next prompt tells the new one.
+var ErrReasonChanged = errors.New("quarantine reason changed since it was read")
+
 // MarkSourceRejectedNoticed records that the agent has been told why the
-// recording sessionID under sessionPath is held back.
-func MarkSourceRejectedNoticed(sessionPath, sessionID string) error {
-	return UpdateRecordingStateAt(sessionPath, sessionID, func(s *RecordingState) {
+// recording sessionID under sessionPath is held back, when reason is still the
+// reason it holds. The check and the mark are one write under the state lock.
+func MarkSourceRejectedNoticed(sessionPath, sessionID, reason string) error {
+	return MutateRecordingStateFile(recordingStatePath(sessionPath), func(s *RecordingState) error {
+		if s.SessionID != sessionID {
+			return ErrRecordingChanged
+		}
+		if s.SourceRejectedReason != reason {
+			return ErrReasonChanged
+		}
 		s.SourceRejectedNoticed = true
+		return nil
 	})
 }
 

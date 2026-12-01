@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,6 +74,7 @@ func TestHeldBackSession_WarnsOnceNamingTheFolderAndTheFix(t *testing.T) {
 	assert.Contains(t, notice, "ox agent "+agentID+" session recover --release-quarantine "+name, "the command names the recording it describes")
 	assert.Contains(t, notice, "ox agent "+agentID+" session abort "+name, "and the way to discard it")
 	assert.Contains(t, notice, ".gitignore", "the notice says how to make the folder part of the repo")
+	assert.Contains(t, notice, "clone's root", "and that it is the clone's root that is ignored, not a folder in it")
 
 	var second bytes.Buffer
 	emitHeldBackNotice(&second, projectRoot, agentID)
@@ -212,6 +214,51 @@ func TestSupersedingARecordingCapturesTheExitedOwnersLastRecords(t *testing.T) {
 	assert.True(t, kept.Superseded)
 }
 
+// Failure prevented: the hooks found the transcript themselves (no
+// transcript_path on stdin), so no binding exists; the exited owner's last
+// answer must still be captured when the file passes a binding's checks, and a
+// file outside Claude Code's own root must not be read.
+func TestSupersedingARecordingCapturesAHookFoundTranscriptOnlyInsideClaudesRoot(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		inRoot   bool
+		captured bool
+	}{
+		{"transcript inside Claude Code's root", true, true},
+		{"transcript outside it", false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			projectRoot, agentID, source := setupHandleAfterToolTest(t)
+			transcript := source // outside the root: setup's temp folder
+			if tt.inRoot {
+				transcript = filepath.Join(os.Getenv("HOME"), ".claude", "projects", "proj", "session.jsonl")
+				require.NoError(t, os.MkdirAll(filepath.Dir(transcript), 0o755))
+				data, err := os.ReadFile(source)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(transcript, data, 0o600))
+			}
+			old, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+			require.NoError(t, err)
+			gone := time.Now().Add(-time.Hour)
+			require.NoError(t, session.UpdateRecordingStateAt(old.SessionPath, old.SessionID, func(s *session.RecordingState) {
+				s.SessionFile, s.AgentSessionID = transcript, "session"
+				s.ParentPID, s.StartedAt, s.LastHookAt = 999999999, gone, &gone
+			}))
+			appendClaudeEntries(t, transcript, time.Now(),
+				`{"type":"user","timestamp":"`+time.Now().Add(time.Hour).Format(time.RFC3339Nano)+`","message":{"role":"user","content":"unbound last answer"}}`)
+
+			_, err = session.StartRecording(projectRoot, session.StartRecordingOptions{
+				AgentID: agentID, AdapterName: "claude-code", Username: "testuser",
+				AgentSessionID: "another-conversation", ParentPID: os.Getpid(),
+			})
+			require.NoError(t, err)
+			raw, err := os.ReadFile(filepath.Join(old.SessionPath, "raw.jsonl"))
+			require.NoError(t, err)
+			assert.Equal(t, tt.captured, strings.Contains(string(raw), "unbound last answer"))
+		})
+	}
+}
+
 // Failure prevented: a Ledger writer rewrites a marker's transcript path, and
 // retiring the recording reads the planted file into the exited owner's session.
 func TestSupersedingARecordingReadsOnlyTheTranscriptAHookBound(t *testing.T) {
@@ -253,7 +300,7 @@ func TestSupersedingARecordingReadsOnlyTheTranscriptAHookBound(t *testing.T) {
 }
 
 // Failure prevented: `ox agent <id> session stop` quarantines with its own words
-// around the reason, the folder is not recognised, and the next prompt gets no
+// around the reason, the folder is not recognized, and the next prompt gets no
 // folder and no commands for that recording.
 func TestHeldBackNotice_NamesTheFolderWhenTheStopPathWrapsTheReason(t *testing.T) {
 	reason := `claude source no longer belongs to repository: claude source has untrusted ownership: cwd outside repo: "/work/other" (first at 2026-01-01T10:00:00Z)`

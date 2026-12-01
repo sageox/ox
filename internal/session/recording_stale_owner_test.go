@@ -110,3 +110,23 @@ func TestRetireSupersededRecording_RechecksUnderTheLock(t *testing.T) {
 	require.NotNil(t, active)
 	assert.Equal(t, first.SessionID, active.SessionID)
 }
+
+// Failure prevented: the reason changes between a hook reading it and marking
+// it told; the new reason is then flagged as told without ever being shown.
+func TestMarkSourceRejectedNoticed_OnlyMarksTheReasonThatWasShown(t *testing.T) {
+	project := setupRecordingTest(t, t.TempDir())
+	rec, err := StartRecording(project, StartRecordingOptions{AgentID: "OxNote1", AdapterName: "claude-code", Username: "testuser"})
+	require.NoError(t, err)
+	require.NoError(t, QuarantineSourceAt(rec.SessionPath, rec.SessionID, "first reason"))
+	require.NoError(t, QuarantineSourceAt(rec.SessionPath, rec.SessionID, "second reason")) // between read and mark
+
+	require.ErrorIs(t, MarkSourceRejectedNoticed(rec.SessionPath, rec.SessionID, "first reason"), ErrReasonChanged)
+	got, err := ReadRecordingStateFile(rec.SessionPath)
+	require.NoError(t, err)
+	assert.False(t, got.SourceRejectedNoticed, "the new reason is still to be told")
+
+	require.NoError(t, MarkSourceRejectedNoticed(rec.SessionPath, rec.SessionID, "second reason"))
+	got, err = ReadRecordingStateFile(rec.SessionPath)
+	require.NoError(t, err)
+	assert.True(t, got.SourceRejectedNoticed, "negative control: the reason that was shown is marked")
+}

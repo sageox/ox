@@ -2,7 +2,6 @@ package agentwork
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,9 +18,10 @@ import (
 // as told, so the agent never hears the new one.
 func TestRejectWatcherSource_ANewReasonIsToldAgain(t *testing.T) {
 	dir := t.TempDir()
+	first := fmt.Errorf("%w: first reason", claudesource.ErrUntrustedSource)
 	data, err := json.Marshal(session.RecordingState{
 		AgentID: "OxWatch", SessionID: "ses_w", SessionPath: dir, SourceRejected: true,
-		SourceRejectedReason: "first reason", SourceRejectedNoticed: true,
+		SourceRejectedReason: first.Error(), SourceRejectedNoticed: true,
 	})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, recordingMarker), data, 0o600))
@@ -29,7 +29,7 @@ func TestRejectWatcherSource_ANewReasonIsToldAgain(t *testing.T) {
 	aw := &activeWatcher{cachePath: dir, sessionName: "watch"}
 
 	// the same reason again changes nothing
-	m.rejectWatcherSource(aw, errors.New("first reason"))
+	m.rejectWatcherSource(aw, first)
 	state, err := session.ReadRecordingStateFile(dir)
 	require.NoError(t, err)
 	assert.True(t, state.SourceRejectedNoticed, "negative control: an unchanged reason stays told")
