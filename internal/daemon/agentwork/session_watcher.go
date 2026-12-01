@@ -531,6 +531,7 @@ func (m *SessionWatcherManager) runWatcher(
 					return nil
 				}
 			}
+			atRead := transcriptCheckBeforeRead(aw)
 			entries, newOffset, readErr := reader.ReadFromOffset(aw.sessionFile, cursor)
 			switch {
 			case readErr != nil:
@@ -551,7 +552,7 @@ func (m *SessionWatcherManager) runWatcher(
 					return fmt.Errorf("catch-up entries do not advance source cursor: %d <= %d", newOffset, cursor)
 				}
 				converted := session.ConvertRawEntries(entries)
-				if writeErr := m.appendBatch(aw, rw, converted, newOffset); writeErr != nil {
+				if writeErr := m.appendBatch(aw, rw, converted, newOffset, atRead); writeErr != nil {
 					// the cursor must NOT advance past entries that never reached
 					// the ledger: doing so marks them consumed and they are gone
 					// for good. Leaving it where it is costs a re-read.
@@ -735,6 +736,7 @@ func (m *SessionWatcherManager) pollSession(
 				continue
 			}
 		}
+		atRead := transcriptCheckBeforeRead(aw)
 		entries, newOffset, err := reader.ReadFromOffset(aw.sessionFile, offset)
 		if err != nil {
 			m.logger.Warn("handle-based session read failed",
@@ -778,7 +780,7 @@ func (m *SessionWatcherManager) pollSession(
 		}
 
 		converted := session.ConvertRawEntries(entries)
-		if writeErr := m.appendBatch(aw, rw, converted, newOffset); writeErr != nil {
+		if writeErr := m.appendBatch(aw, rw, converted, newOffset, atRead); writeErr != nil {
 			// Advancing here would mark entries consumed that never reached
 			// the ledger, and the adapter would resume past them — they are
 			// unrecoverable. Stop with the cursor where it is so a restart
@@ -816,8 +818,21 @@ func (m *SessionWatcherManager) persistOffset(aw *activeWatcher, offset int64, e
 	})
 }
 
-func (m *SessionWatcherManager) appendBatch(aw *activeWatcher, rw *session.RawWriter, entries []session.Entry, newOffset int64) error {
-	batch, err := rw.AppendRecordingBatch(filepath.Join(aw.cachePath, recordingMarker), entries, newOffset)
+// transcriptCheckBeforeRead is what aw's recorded positions are found to be
+// just before a read, compared at commit so a transcript rewritten during the
+// read places nothing (session.TranscriptCheck). A marker that cannot be read
+// leaves it untaken, which the commit counts as changed wherever a position
+// is untrusted.
+func transcriptCheckBeforeRead(aw *activeWatcher) session.TranscriptCheck {
+	state, err := session.ReadRecordingStateFile(aw.cachePath)
+	if err != nil || state == nil {
+		return session.TranscriptCheck{}
+	}
+	return session.CheckTranscript(state)
+}
+
+func (m *SessionWatcherManager) appendBatch(aw *activeWatcher, rw *session.RawWriter, entries []session.Entry, newOffset int64, atRead session.TranscriptCheck) error {
+	batch, err := rw.AppendRecordingBatch(filepath.Join(aw.cachePath, recordingMarker), entries, newOffset, atRead)
 	if err != nil {
 		return err
 	}

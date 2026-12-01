@@ -114,7 +114,7 @@ func titleSeedFor(t *testing.T, projectRoot, title string) string {
 	require.NoError(t, os.WriteFile(statePath, data, 0o600))
 	w, err := session.NewRawWriter(filepath.Join(dir, "raw.jsonl"), projectRoot)
 	require.NoError(t, err)
-	_, err = w.AppendRecordingBatch(statePath, []session.Entry{{Type: session.EntryTypeTitle, Content: title}}, 1)
+	_, err = w.AppendRecordingBatch(statePath, []session.Entry{{Type: session.EntryTypeTitle, Content: title}}, 1, session.TranscriptCheck{})
 	require.NoError(t, err)
 	require.NoError(t, w.Close())
 	data, err = os.ReadFile(statePath)
@@ -212,7 +212,7 @@ func TestTitleWrittenWhilePausedIsNotStreamedAfterResume(t *testing.T) {
 		{Type: session.EntryTypeUser, Timestamp: at, Content: "after the resume"},
 		{Type: session.EntryTypeTitle, Timestamp: at, Content: "Written while paused", SourceStart: 310, SourceEnd: 320},
 		{Type: session.EntryTypeTitle, Timestamp: at, Content: "Changed after the resume", SourceStart: 340, SourceEnd: 350},
-	}, 400)
+	}, 400, session.TranscriptCheck{})
 	require.NoError(t, err)
 	require.NoError(t, w.Close())
 	require.False(t, batch.Suspended)
@@ -419,7 +419,7 @@ func pausedTurnAfterResume(t *testing.T, rewrite bool) {
 	batch, err := w.AppendRecordingBatch(filepath.Join(state.SessionPath, ".recording.json"), []session.Entry{
 		{Type: session.EntryTypeAssistant, Timestamp: at, Content: "PRIVATE while paused", SourceStart: 240, SourceEnd: 250},
 		{Type: session.EntryTypeUser, Timestamp: at, Content: "public after the resume", SourceStart: 340, SourceEnd: 350},
-	}, 400)
+	}, 400, session.CheckTranscript(current)) // as a capture finds it just before its read
 	require.NoError(t, err)
 	require.NoError(t, w.Close())
 	require.Contains(t, string(batch.Bytes), "public after the resume")

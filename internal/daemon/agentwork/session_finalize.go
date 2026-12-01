@@ -3882,6 +3882,9 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 		}
 	}
 	var rawEntries []adapters.RawEntry
+	// compared when the entries are placed: a transcript rewritten during the
+	// read places nothing (session.TranscriptCheck)
+	atRead := session.CheckTranscript(&state)
 	if reader, ok := adapter.(adapters.IncrementalReader); ok {
 		offset := state.StartOffset
 		if len(captured) > 0 {
@@ -4015,7 +4018,7 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	if len(captured) == 0 {
 		seen = session.StartTitleSeed(repoRoot, &state)
 	}
-	if err := rw.DecideEntriesFor(&state, seen, entries); err != nil {
+	if err := rw.DecideEntriesFor(&state, seen, entries, atRead); err != nil {
 		return false, err // a transcript it cannot check: retried, never placed by time
 	}
 	headerLines := rw.Lines()

@@ -3,6 +3,8 @@ package agentwork
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -21,6 +23,7 @@ import (
 type titleReplayAdapter struct {
 	name    string
 	entries []adapters.RawEntry
+	during  func(path string) // runs while a read is in progress, as the agent writing on
 }
 
 func (a *titleReplayAdapter) Name() string { return a.name }
@@ -28,14 +31,22 @@ func (a *titleReplayAdapter) Detect() bool { return false }
 func (a *titleReplayAdapter) FindSessionFile(adapters.SessionLookup) (string, error) {
 	return "", adapters.ErrSessionNotFound
 }
-func (a *titleReplayAdapter) Read(string) ([]adapters.RawEntry, error) { return a.entries, nil }
+func (a *titleReplayAdapter) Read(path string) ([]adapters.RawEntry, error) {
+	if a.during != nil {
+		a.during(path)
+	}
+	return a.entries, nil
+}
 func (a *titleReplayAdapter) ReadMetadata(string) (*adapters.SessionMetadata, error) {
 	return nil, nil
 }
 func (a *titleReplayAdapter) Watch(context.Context, string) (<-chan adapters.RawEntry, error) {
 	return nil, adapters.ErrWatchNotSupported
 }
-func (a *titleReplayAdapter) ReadFromOffset(string, int64) ([]adapters.RawEntry, int64, error) {
+func (a *titleReplayAdapter) ReadFromOffset(path string, _ int64) ([]adapters.RawEntry, int64, error) {
+	if a.during != nil {
+		a.during(path)
+	}
 	return a.entries, 400, nil
 }
 
@@ -49,7 +60,7 @@ func titleSeen(t *testing.T, title string) string {
 	require.NoError(t, os.WriteFile(statePath, data, 0o600))
 	w, err := session.NewRawWriter(filepath.Join(dir, "raw.jsonl"), "")
 	require.NoError(t, err)
-	_, err = w.AppendRecordingBatch(statePath, []session.Entry{{Type: session.EntryTypeTitle, Content: title}}, 1)
+	_, err = w.AppendRecordingBatch(statePath, []session.Entry{{Type: session.EntryTypeTitle, Content: title}}, 1, session.TranscriptCheck{})
 	require.NoError(t, err)
 	require.NoError(t, w.Close())
 	data, err = os.ReadFile(statePath)
@@ -361,12 +372,12 @@ func TestRecoveryRestoresTheCheckpointsPendingCredentialCalls(t *testing.T) {
 		// the watcher's two batches: a public turn, then the paused call it skips
 		w, err := session.NewRawWriter(rawPath, "")
 		require.NoError(t, err)
-		_, err = w.AppendRecordingBatch(recPath, []session.Entry{{Type: session.EntryTypeUser, Timestamp: pausedAt.Add(-time.Minute), Content: "public turn", SourceStart: 140, SourceEnd: 150}}, 150)
+		_, err = w.AppendRecordingBatch(recPath, []session.Entry{{Type: session.EntryTypeUser, Timestamp: pausedAt.Add(-time.Minute), Content: "public turn", SourceStart: 140, SourceEnd: 150}}, 150, session.TranscriptCheck{})
 		require.NoError(t, err)
 		skipped, err := w.AppendRecordingBatch(recPath, []session.Entry{{
 			Type: session.EntryTypeTool, Timestamp: pausedAt.Add(time.Minute), ToolName: "Bash", CallID: "toolu_op",
 			ToolInput: `{"command":"op item get vault-login --fields password --reveal"}`, SourceStart: 240, SourceEnd: 250,
-		}}, 250)
+		}}, 250, session.TranscriptCheck{})
 		require.NoError(t, err)
 		require.NoError(t, w.Close())
 		require.Equal(t, 0, skipped.Entries, "the paused call is not captured")
@@ -420,5 +431,34 @@ func TestRecoveryDefersWhenItCannotCheckTheTranscript(t *testing.T) {
 	require.ErrorContains(t, err, "check the transcript")
 	require.False(t, recovered)
 	require.NoFileExists(t, rawPath, "nothing is written")
+	require.FileExists(t, recPath, "the recording stays for a later pass")
+}
+
+// Recovery checks its pauses' positions before it reads the transcript and
+// again before placing what it read. A transcript rewritten in place during
+// that read changes them: recovery places nothing, not even by time, and
+// leaves the recording for a later pass.
+func TestRecoveryPlacesNothingReadWhileTheTranscriptWasRewritten(t *testing.T) {
+	pausedAt := time.Now().Add(-10 * time.Minute)
+	adapter := &titleReplayAdapter{name: "recovery-rewritten-during-read", entries: []adapters.RawEntry{
+		{Timestamp: pausedAt.Add(time.Hour), Role: adapterprotocol.RoleAssistant, Content: "PAUSED by position", Start: startAt(240), End: 250},
+	}}
+	adapter.during = func(path string) {
+		require.NoError(t, os.WriteFile(path, append(bytes.Repeat([]byte("z"), 10), bytes.Repeat([]byte("x"), 400)...), 0o600))
+	}
+	recPath, rawPath, recovered, err := recoverFromScratch(t, adapter, func(s *session.RecordingState) {
+		mark := func(at int64) *session.TranscriptFingerprint {
+			sum := sha256.Sum256(bytes.Repeat([]byte("x"), int(at)))
+			return &session.TranscriptFingerprint{From: 0, SHA256: hex.EncodeToString(sum[:])}
+		}
+		s.Lifecycle = []session.LifecycleEvent{
+			{Action: session.LifecycleActionPause, At: pausedAt, Seq: 1, Offset: 200, Fingerprint: mark(200)},
+			{Action: session.LifecycleActionResume, At: pausedAt.Add(time.Minute), Seq: 2, Offset: 300, Fingerprint: mark(300)},
+		}
+	})
+	require.ErrorContains(t, err, "changed while it was read")
+	require.False(t, recovered)
+	written, _ := os.ReadFile(rawPath) // absent: nothing was written
+	require.NotContains(t, string(written), "PAUSED")
 	require.FileExists(t, recPath, "the recording stays for a later pass")
 }

@@ -228,18 +228,20 @@ func (w *RawWriter) Lines() int { return w.lines }
 // boundary (LastTitleSHA256 has moved on with every change since), and
 // LastTitleSHA256 for one that continues after the capture checkpoint. read
 // is what the replay is about to hand in, in one read of the transcript: its
-// titles are bounded by the turns around them (BoundTitleTimes).
+// titles are bounded by the turns around them (BoundTitleTimes); before is
+// what CheckTranscript found just before that read.
 //
-// A transcript it cannot read to check its recorded positions against is an
-// error, here and from every entry decided after it: the replay places nothing
-// rather than place by time what a position kept out.
-func (w *RawWriter) DecideEntriesFor(state *RecordingState, seen string, read []SessionEntry) error {
+// A transcript it cannot read to check its recorded positions against, or
+// that changed around the read (TranscriptCheck), is an error, here and from
+// every entry decided after it: the replay places nothing rather than place
+// by time what a position kept out.
+func (w *RawWriter) DecideEntriesFor(state *RecordingState, seen string, read []SessionEntry, before TranscriptCheck) error {
 	if state == nil {
 		return nil
 	}
 	scope := *state
 	scope.Lifecycle = slices.Clone(state.Lifecycle)
-	if err := checkTranscriptMarks(&scope); err != nil {
+	if err := checkTranscriptMarks(&scope, before); err != nil {
 		w.placeErr = err
 		return err
 	}
@@ -892,6 +894,7 @@ func recoverRawAppend(path string, persistedOffset int64) error {
 
 // AppendRecordingBatch requires the raw capture lock; the nested state lock
 // keeps a pause/resume from crossing the batch's sequence/cursor boundary.
+// atRead is what CheckTranscript found just before entries were read.
 //
 // The whole journal sequence -- begin, entries, seal, cursor commit, finish --
 // runs under one hold of the append lock, so a carrier stamp cannot land
@@ -901,17 +904,17 @@ func recoverRawAppend(path string, persistedOffset int64) error {
 //
 // It returns exactly the bytes the batch committed, for the live stream. A
 // footer stamped later is never among them: the stamp waits for the lock.
-func (w *RawWriter) AppendRecordingBatch(statePath string, entries []Entry, newOffset int64) (AppendedBatch, error) {
+func (w *RawWriter) AppendRecordingBatch(statePath string, entries []Entry, newOffset int64, atRead TranscriptCheck) (AppendedBatch, error) {
 	var batch AppendedBatch
 	err := w.withAppendLock(func() error {
 		var err error
-		batch, err = w.appendRecordingBatch(statePath, entries, newOffset)
+		batch, err = w.appendRecordingBatch(statePath, entries, newOffset, atRead)
 		return err
 	})
 	return batch, err
 }
 
-func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newOffset int64) (AppendedBatch, error) {
+func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newOffset int64, atRead TranscriptCheck) (AppendedBatch, error) {
 	var batch AppendedBatch
 	err := MutateRecordingStateFile(statePath, func(state *RecordingState) error {
 		if newOffset <= state.SourceOffset {
@@ -928,9 +931,10 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 		before := w.lines
 		suspended := state.IsSuspended()
 		if !suspended {
-			// what Place trusts this batch; a transcript it cannot read fails
-			// the batch, so the next capture retries before anything is placed
-			if err := checkTranscriptMarks(state); err != nil {
+			// what Place trusts this batch, against what was found before the
+			// read (atRead); a transcript that changed around the read, or
+			// cannot be read, fails the batch, and the next capture retries
+			if err := checkTranscriptMarks(state, atRead); err != nil {
 				return err
 			}
 			BoundTitleTimes(entries)

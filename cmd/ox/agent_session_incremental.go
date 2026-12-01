@@ -211,8 +211,10 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 		}
 		var entries []adapters.RawEntry
 		var newOffset int64
+		var atRead session.TranscriptCheck
 		if !skipDrain {
 			var readErr error
+			atRead = session.CheckTranscript(state) // compared at commit: a rewrite during the read places nothing
 			entries, newOffset, readErr = reader.ReadFromOffset(state.SessionFile, readOffset)
 			if readErr != nil {
 				return nil, fmt.Errorf("read final session entries: %w", readErr)
@@ -261,7 +263,7 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 				if err != nil {
 					return nil, err
 				}
-				batch, appendErr := writer.AppendRecordingBatch(filepath.Join(state.SessionPath, ".recording.json"), drainEntries, newOffset)
+				batch, appendErr := writer.AppendRecordingBatch(filepath.Join(state.SessionPath, ".recording.json"), drainEntries, newOffset, atRead)
 				closeErr := writer.Close()
 				if appendErr != nil {
 					return nil, appendErr

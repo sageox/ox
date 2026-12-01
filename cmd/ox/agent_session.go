@@ -1275,6 +1275,7 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 	// An Amp recording's offset is the line of the prompt that began it, which
 	// ox-bridge.ts wrote before the prime: the offset alone bounds it.
 	startsAtPrompt := incremental && state.AmpStartsAtPrompt()
+	atRead := session.CheckTranscript(state) // compared when placed: a rewrite during the read places nothing
 	if incremental && (startsAtPrompt || (state.AdapterName == "claude-code" && state.StartOffset > 0)) {
 		rawEntries, _, err = reader.ReadFromOffset(state.SessionFile, state.StartOffset)
 	} else {
@@ -1416,7 +1417,7 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 
 	// write entries; titles are decided as the live recording would decide
 	// them (its seed, its start and resume positions)
-	if err := rawWriter.DecideEntriesFor(state, session.StartTitleSeed(projectRoot, state), entries); err != nil { // a replay from the start
+	if err := rawWriter.DecideEntriesFor(state, session.StartTitleSeed(projectRoot, state), entries, atRead); err != nil { // a replay from the start
 		rawWriter.Close()
 		return nil, fmt.Errorf("decide entries: %w", err)
 	}

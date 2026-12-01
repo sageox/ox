@@ -373,6 +373,10 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 			return result, nil
 		}
 	}
+	// Settled bounds the read to the size seen settle and its path, not its
+	// content: a rewrite in place within that size passes it, so the
+	// positions are checked before the read too, and again at commit
+	atRead := CheckTranscript(state)
 	entries, newOffset, readErr := reader.ReadFromOffset(state.SessionFile, readOffset)
 	if readErr != nil {
 		slog.Info("hook: incremental read failed", "agentID", agentID, "adapter", state.AdapterName, "file", state.SessionFile, "offset", readOffset, "error", readErr)
@@ -484,7 +488,7 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 	if writeErr != nil {
 		return result, writeErr
 	}
-	batch, appendErr := writer.AppendRecordingBatch(filepath.Join(state.SessionPath, ".recording.json"), sessionEntries, newOffset)
+	batch, appendErr := writer.AppendRecordingBatch(filepath.Join(state.SessionPath, ".recording.json"), sessionEntries, newOffset, atRead)
 	closeErr := writer.Close()
 	if appendErr == nil {
 		appendErr = closeErr

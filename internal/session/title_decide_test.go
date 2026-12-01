@@ -97,8 +97,8 @@ func TestRawWriterDecidesTitlesForARecording(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "raw.jsonl")
 	w, err := NewRawWriter(path, "")
 	require.NoError(t, err)
-	require.NoError(t, w.DecideEntriesFor(nil, "ignored", nil)) // no recording: nothing changes
-	require.NoError(t, w.DecideEntriesFor(&RecordingState{StartOffset: 100, Lifecycle: pausedBetween(400, 500)}, seed, nil))
+	require.NoError(t, w.DecideEntriesFor(nil, "ignored", nil, TranscriptCheck{})) // no recording: nothing changes
+	require.NoError(t, w.DecideEntriesFor(&RecordingState{StartOffset: 100, Lifecycle: pausedBetween(400, 500)}, seed, nil, TranscriptCheck{}))
 
 	write := func(title string, end int64) string {
 		t.Helper()
@@ -131,7 +131,7 @@ func TestSessionWriterDecidesTitlesForARecording(t *testing.T) {
 	require.NoError(t, err)
 	writer, err := store.CreateRaw("2026-11-30T20-41-tester-Ox7f3a")
 	require.NoError(t, err)
-	require.NoError(t, writer.DecideEntriesFor(&RecordingState{StartOffset: 100}, seed, nil))
+	require.NoError(t, writer.DecideEntriesFor(&RecordingState{StartOffset: 100}, seed, nil, TranscriptCheck{}))
 	require.NoError(t, writer.WriteTitle(placedTitle(at, "Title A", 150)))
 	require.NoError(t, writer.WriteTitle(placedTitle(at, "Before the start", 60)))
 	require.NoError(t, writer.WriteTitle(placedTitle(at, "Title B", 200)))
@@ -251,7 +251,7 @@ func TestFailedBatchKeepsNoTitleAsSeen(t *testing.T) {
 	}
 	w, err := NewRawWriter(raw, "")
 	require.NoError(t, err)
-	_, err = w.AppendRecordingBatch(statePath, entries, 10)
+	_, err = w.AppendRecordingBatch(statePath, entries, 10, TranscriptCheck{})
 	require.ErrorContains(t, err, "too many unmatched credential-output calls")
 	require.NoError(t, w.Close())
 	data, err := os.ReadFile(statePath)

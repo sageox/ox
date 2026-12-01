@@ -74,6 +74,73 @@ func fingerprintTranscript(path string, at, from int64) (*TranscriptFingerprint,
 	return &TranscriptFingerprint{From: from, SHA256: hex.EncodeToString(sum.Sum(nil))}, nil
 }
 
+// markVerdict is what checking one recorded position against the transcript
+// found.
+type markVerdict uint8
+
+const (
+	markUnchecked  markVerdict = iota // no fingerprint, or another transcript's: nothing to check
+	markIntact                        // it still names the bytes it was taken on
+	markRewritten                     // they moved, or the transcript is now shorter
+	markUnreadable                    // the transcript could not be read to tell
+)
+
+// TranscriptCheck is what a capture found its recorded positions to be just
+// before it read the transcript (CheckTranscript). They are checked again when
+// what was read is placed, and must agree: a verdict that changed in between
+// means the transcript changed around the read, and the entries may come from
+// a version the positions no longer describe, so nothing is placed until a
+// capture reads it settled. The zero value was never taken: any position
+// found untrusted when placing counts as changed. A rewrite restored
+// byte-identical between the two checks (ABA) is not seen, and is out of
+// scope: the read saw bytes the positions still name.
+type TranscriptCheck struct {
+	verdicts []markVerdict
+	taken    bool
+}
+
+// CheckTranscript takes a TranscriptCheck of state's recorded positions
+// against its transcript as it is now, to be taken before reading the
+// transcript for a capture or replay. It reads the transcript and nothing
+// else; state is left as it was.
+func CheckTranscript(state *RecordingState) TranscriptCheck {
+	check := TranscriptCheck{taken: true}
+	if state == nil {
+		return check
+	}
+	check.verdicts = make([]markVerdict, len(state.Lifecycle))
+	for i, ev := range state.Lifecycle {
+		check.verdicts[i], _ = checkMark(state, ev)
+	}
+	return check
+}
+
+// at is the verdict taken for the lifecycle event at i; an event added since
+// had nothing to check.
+func (c TranscriptCheck) at(i int) markVerdict {
+	if i < len(c.verdicts) {
+		return c.verdicts[i]
+	}
+	return markUnchecked
+}
+
+// checkMark checks one recorded position of state against its transcript as
+// it is now, and the error that left it unreadable.
+func checkMark(state *RecordingState, ev LifecycleEvent) (markVerdict, error) {
+	if ev.Fingerprint == nil || ev.Epoch != state.TranscriptEpoch {
+		return markUnchecked, nil
+	}
+	now, err := fingerprintTranscript(state.SessionFile, ev.Offset, ev.Fingerprint.From)
+	switch {
+	case err == nil && *now == *ev.Fingerprint:
+		return markIntact, nil
+	case err == nil, errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return markRewritten, nil
+	default:
+		return markUnreadable, err
+	}
+}
+
 // checkTranscriptMarks finds which fingerprinted positions in state's
 // lifecycle still name the same bytes of its transcript as it is now: only
 // those are trusted to place entries (LifecycleEvent.intact). A transcript
@@ -83,30 +150,38 @@ func fingerprintTranscript(path string, at, from int64) (*TranscriptFingerprint,
 // Every capture pass runs it once before placing anything (Place); a position
 // recorded before fingerprints existed is trusted as before.
 //
-// A transcript that cannot be read says nothing about whether it moved, and
-// placing by time could publish what its position kept out: that is an
-// error, and the pass places nothing until a later one can read it. Stuck
-// beats leaked.
-func checkTranscriptMarks(state *RecordingState) error {
-	var unreadable error
+// Placing what a read returned is only sound against the transcript the read
+// saw, so each verdict must match the one taken before the read (before). A
+// transcript that changed around the read, or that cannot be read, says
+// nothing about the bytes the entries came from, and placing them by time
+// could publish what their position kept out: that is an error, and the pass
+// places nothing until a later one reads it settled. Stuck beats leaked.
+func checkTranscriptMarks(state *RecordingState, before TranscriptCheck) error {
+	var deferred error
 	for i := range state.Lifecycle {
 		ev := &state.Lifecycle[i]
-		ev.intact = false
-		if ev.Fingerprint == nil || ev.Epoch != state.TranscriptEpoch {
+		verdict, err := checkMark(state, *ev)
+		ev.intact = verdict == markIntact
+		changed := before.at(i) != verdict
+		if !before.taken {
+			changed = verdict == markRewritten
+		}
+		reason := ""
+		switch {
+		case changed:
+			reason, err = "changed_during_read", fmt.Errorf("the transcript changed while it was read")
+		case verdict == markUnreadable:
+			reason = "unreadable"
+		case verdict == markRewritten:
+			slog.Warn("session_transcript_mark_untrusted", "session_id", state.SessionID, "agent_id", state.AgentID, "action", string(ev.Action), "reason", "rewritten", "fallback", "time")
+		}
+		if reason == "" {
 			continue
 		}
-		now, err := fingerprintTranscript(state.SessionFile, ev.Offset, ev.Fingerprint.From)
-		switch {
-		case err == nil && *now == *ev.Fingerprint:
-			ev.intact = true
-		case err == nil, errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
-			slog.Warn("session_transcript_mark_untrusted", "session_id", state.SessionID, "agent_id", state.AgentID, "action", string(ev.Action), "reason", "rewritten", "fallback", "time")
-		default:
-			slog.Warn("session_transcript_mark_untrusted", "session_id", state.SessionID, "agent_id", state.AgentID, "action", string(ev.Action), "reason", "unreadable", "fallback", "deferred")
-			if unreadable == nil {
-				unreadable = fmt.Errorf("check the transcript at a %s: %w", ev.Action, err)
-			}
+		slog.Warn("session_transcript_mark_untrusted", "session_id", state.SessionID, "agent_id", state.AgentID, "action", string(ev.Action), "reason", reason, "fallback", "deferred")
+		if deferred == nil {
+			deferred = fmt.Errorf("check the transcript at a %s: %w", ev.Action, err)
 		}
 	}
-	return unreadable
+	return deferred
 }
