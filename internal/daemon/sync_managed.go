@@ -21,6 +21,11 @@ import (
 	"github.com/sageox/ox/internal/perf"
 )
 
+// pullBackoff scales each clone's pull budget up while its pulls keep timing
+// out, so a clone whose rebase outruns PullBudget stops being killed and
+// retried at the same limit forever. Keyed by clone path.
+var pullBackoff = gitutil.NewPullTimeoutBackoff()
+
 // ManagedRepoPullOpts configures how pullManagedRepo behaves for a given repo.
 // Both ledger and team context repos use this — behavioral differences are
 // expressed through these options, not through separate code paths.
@@ -278,6 +283,11 @@ func (s *SyncScheduler) pullManagedRepo(ctx context.Context, opts ManagedRepoPul
 	// after a successful pull the pull's own verdict is real and must stand.
 	var pullRan bool
 	lockErr := gitutil.WithRepoLock(ctx, path, func() error {
+		// One watch over the whole locked flow: the pull, every conflict
+		// resolution tier and the autostash restore can each strand an
+		// autostash, and each exit below is covered.
+		stashes := gitutil.WatchStashes(ctx, path)
+		defer stashes.Report(ctx, "daemon_pull", logger)
 		// Lock files are checked under the repo lock: every ox writer holds it
 		// while git holds index.lock, so a lock file seen here belongs to a
 		// non-ox git or a crash, never to a peer this pull should have waited
@@ -338,6 +348,12 @@ func (s *SyncScheduler) pullManagedRepo(ctx context.Context, opts ManagedRepoPul
 		}
 		result = s.fetchAndPullLocked(ctx, opts, path, repoName, logger)
 		pullRan = true
+		// every completed pull clears the escalated budget: a plain exit 0 and
+		// one finished by a conflict resolver alike. A skip or error did not
+		// finish, so it keeps the streak.
+		if result.Err == nil && !result.Skipped {
+			pullBackoff.RecordSuccess(path)
+		}
 		result.AutoResolved = result.AutoResolved || recovered
 		ctx, cancelPostPull = s.localSyncCompletionContext(ctx)
 		// Git can return zero after a successful rebase whose autostash failed
@@ -990,8 +1006,8 @@ func (s *SyncScheduler) fetchAndPullLocked(ctx context.Context, opts ManagedRepo
 		pullArgs = append(pullArgs, gitutil.RenameDetectionFlags(ctx)...)
 		pullArgs = append(pullArgs, "pull", "--rebase", "--autostash", "--quiet")
 		ahead = gitutil.CommitsAhead(ctx, path)
-		budget := gitutil.PullBudget(ahead)
-		pullCtx, pullCancel := gitutil.PullContext(ctx, ahead, s.ctx)
+		budget := pullBackoff.Budget(path, ahead)
+		pullCtx, pullCancel := gitutil.PullContextWithBudget(ctx, budget, s.ctx)
 		if opts.pullTimeout > 0 {
 			pullCancel()
 			budget = opts.pullTimeout
@@ -1010,6 +1026,11 @@ func (s *SyncScheduler) fetchAndPullLocked(ctx context.Context, opts ManagedRepo
 			break
 		}
 		if pullTimedOut {
+			consecutive := pullBackoff.RecordTimeout(path)
+			logger.Warn("pull timed out; next pull gets a larger budget",
+				"op", "pull_timeout_backoff", "repo", repoName, "ahead", ahead,
+				"budget", budget, "consecutive_timeouts", consecutive,
+				"next_budget", pullBackoff.Budget(path, ahead))
 			// the killed pull leaves its rebase behind; clear it now so the
 			// repo is never wedged going into the next cycle
 			if found, abortErr := gitutil.RecoverPullTimeoutInRebase(ctx, path, repoName, ahead, logger); found {

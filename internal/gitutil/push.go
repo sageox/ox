@@ -418,6 +418,10 @@ func PushWithRetry(ctx context.Context, repoPath string, opts PushOpts) error {
 			// Keep the pull, rebase resolution, and autostash restoration under
 			// the same clone lock as daemon pulls and doctor repairs.
 			rebaseErr := WithRepoLock(ctx, repoPath, func() error {
+				// one watch over the whole locked flow, so an autostash stranded by
+				// the rebase, by conflict resolution or by the restore is reported
+				stashes := WatchStashes(ctx, repoPath)
+				defer stashes.Report(ctx, "push_retry_rebase", log)
 				if IsRebaseInProgress(repoPath) {
 					// This rebase appeared after the function's initial safety
 					// check, so this retry did not create it. It may belong to a
