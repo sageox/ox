@@ -238,14 +238,17 @@ func restoreCommittedSkills(gitRoot string, quiet bool) {
 	}
 }
 
-// installJoinGitHooks installs ox's git hooks, except into a hook file the repo
-// commits that has no ox section yet: appending would edit a checked-in file.
-// Those are named and left to `ox doctor --fix`, which asks for the edit. Every
-// other hook is installed, including machine-local ones beside a committed one,
-// and a committed hook that already carries ox's section needs no edit at all.
+// installJoinGitHooks installs ox's git hooks, without leaving a trace in the
+// repository. Git keeps hooks under .git/ by default, where nothing can be
+// committed. With core.hooksPath pointing into the working tree, two installs
+// would leave a mark: appending to a hook the repo commits edits that file, and
+// creating a missing hook that git does not ignore makes a new untracked file
+// one `git add -A` away from a commit. The join skips both, names them, and
+// leaves them to `ox doctor --fix`, which asks for the edit. Everything else
+// installs, and a committed hook that already carries ox's section needs nothing.
 func installJoinGitHooks(gitRoot string, quiet bool) {
-	blocked := trackedHooksNeedingEdit(gitRoot)
-	if len(blocked) == 0 {
+	skipped := joinHooksToSkip(gitRoot)
+	if len(skipped) == 0 {
 		ensureGitCommitHooks(gitRoot, quiet)
 		return
 	}
@@ -255,30 +258,31 @@ func installJoinGitHooks(gitRoot string, quiet bool) {
 		return
 	}
 	for _, spec := range allHookSpecs() {
-		if _, skip := blocked[spec.name]; skip {
+		if _, skip := skipped[spec.name]; skip {
 			continue
 		}
 		if err := installHookSection(hooksDir, spec); err != nil {
 			cli.PrintWarning(fmt.Sprintf("Could not install the %s hook: %v", spec.name, err))
 		}
 	}
-	names := make([]string, 0, len(blocked))
-	for _, rel := range blocked {
+	names := make([]string, 0, len(skipped))
+	for _, rel := range skipped {
 		names = append(names, rel)
 	}
 	sort.Strings(names)
-	cli.PrintWarning(fmt.Sprintf("Git runs hooks from files this repo commits (%s), so ox did not edit them. Run `ox doctor --fix` to add ox's hooks to them.",
+	cli.PrintWarning(fmt.Sprintf("Git runs hooks from inside this repo, so ox did not touch %s: editing a committed hook, or adding a file git does not ignore, would change what you commit. Run `ox doctor --fix` to install them.",
 		cli.SanitizeTerminalText(strings.Join(names, ", "))))
 }
 
-// trackedHooksNeedingEdit maps hook name to its path relative to gitRoot for
-// each ox-managed hook that git tracks and that lacks ox's section, so adding
-// it would edit a committed file. Hooks under .git/ are never tracked, so the
-// usual answer is empty.
-func trackedHooksNeedingEdit(gitRoot string) map[string]string {
+// joinHooksToSkip maps hook name to its path relative to gitRoot for each
+// ox-managed hook the join must not write: a hook git tracks that lacks ox's
+// section (appending edits a committed file), or a missing hook in a working
+// tree directory git does not ignore (creating it adds an untracked file).
+// Hooks under .git/ and outside the working tree are never in the answer.
+func joinHooksToSkip(gitRoot string) map[string]string {
 	// Resolve symlinks first. git indexes a file under its real path, and a
 	// write through a symlinked hooks directory (or hook file) lands on that
-	// real file, so the tracked check must ask about the real path too.
+	// real file, so the checks must ask about the real path too.
 	root, err := filepath.EvalSymlinks(gitRoot)
 	if err != nil {
 		return nil
@@ -287,26 +291,42 @@ func trackedHooksNeedingEdit(gitRoot string) map[string]string {
 	if real, evalErr := filepath.EvalSymlinks(hooksDir); evalErr == nil {
 		hooksDir = real
 	}
-	blocked := map[string]string{}
+	skipped := map[string]string{}
 	for _, spec := range allHookSpecs() {
 		hookPath := filepath.Join(hooksDir, spec.name)
+		exists := true
 		if real, evalErr := filepath.EvalSymlinks(hookPath); evalErr == nil {
 			hookPath = real
+		} else {
+			exists = false
 		}
 		rel, relErr := filepath.Rel(root, hookPath)
-		if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			continue // outside the working tree: never tracked
+		sep := string(filepath.Separator)
+		if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+sep) || rel == ".git" || strings.HasPrefix(rel, ".git"+sep) {
+			continue // outside the working tree, or inside the git dir: nothing to commit
 		}
-		isTracked, trackErr := gitTracksPath(root, rel)
-		if trackErr != nil || !isTracked {
+		if exists {
+			if tracked, trackErr := gitTracksPath(root, rel); trackErr == nil && tracked {
+				if data, readErr := os.ReadFile(hookPath); readErr == nil && hasValidHookSection(string(data), spec) {
+					continue // already carries ox's section: nothing to edit
+				}
+				skipped[spec.name] = filepath.ToSlash(rel)
+			}
 			continue
 		}
-		if data, readErr := os.ReadFile(hookPath); readErr == nil && hasValidHookSection(string(data), spec) {
-			continue // already carries ox's section: nothing to edit
+		if !gitIgnoresPath(root, rel) {
+			skipped[spec.name] = filepath.ToSlash(rel)
 		}
-		blocked[spec.name] = filepath.ToSlash(rel)
 	}
-	return blocked
+	return skipped
+}
+
+// gitIgnoresPath reports whether git ignores rel. Any failure reads as "not
+// ignored": the caller is deciding whether a new file could be committed by
+// accident, and the safe answer to "could not tell" is yes.
+func gitIgnoresPath(gitRoot, rel string) bool {
+	cmd := exec.Command("git", "-C", gitRoot, "check-ignore", "-q", "--", filepath.ToSlash(rel))
+	return cmd.Run() == nil
 }
 
 // printJoinEndpointMismatch tells the person the repo names an endpoint this

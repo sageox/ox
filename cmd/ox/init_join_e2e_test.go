@@ -214,7 +214,7 @@ func TestRunInit_SecondMachineLeavesCommittedFilesAlone(t *testing.T) {
 		got, err := os.ReadFile(filepath.Join(hooks, "prepare-commit-msg"))
 		require.NoError(t, err)
 		assert.Equal(t, team, string(got), "join appended to a committed hook")
-		assert.NotContains(t, cloneStatus(t, clone), " M ", "join modified a tracked file")
+		assert.Empty(t, cloneStatus(t, clone), "join edited a tracked hook or left new untracked hook files behind")
 	})
 
 	t.Run("a hooks directory that is a symlink to committed hooks", func(t *testing.T) {
@@ -237,7 +237,7 @@ func TestRunInit_SecondMachineLeavesCommittedFilesAlone(t *testing.T) {
 		got, err := os.ReadFile(filepath.Join(real, "prepare-commit-msg"))
 		require.NoError(t, err)
 		assert.Equal(t, team, string(got), "join appended to a committed hook through a symlink")
-		assert.NotContains(t, cloneStatus(t, clone), " M ")
+		assert.Empty(t, cloneStatus(t, clone), "join edited a tracked hook or left new untracked hook files behind")
 	})
 
 	t.Run("a committed hook that already carries ox's section does not block the local ones", func(t *testing.T) {
@@ -246,7 +246,13 @@ func TestRunInit_SecondMachineLeavesCommittedFilesAlone(t *testing.T) {
 		hooks := filepath.Join(clone, ".githooks")
 		require.NoError(t, os.MkdirAll(hooks, 0o755))
 		runGit(t, clone, "config", "core.hooksPath", ".githooks")
-		// the team committed ONE hook, with ox's section already in it
+		// the team committed ONE hook, with ox's section already in it, and this
+		// machine ignores the others (they are local by design)
+		var local []string
+		for _, spec := range allHookSpecs()[1:] {
+			local = append(local, ".githooks/"+spec.name)
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(clone, ".git", "info", "exclude"), []byte(strings.Join(local, "\n")+"\n"), 0o644))
 		require.NoError(t, installHookSection(hooks, allHookSpecs()[0]))
 		shared := allHookSpecs()[0].name
 		before, err := os.ReadFile(filepath.Join(hooks, shared))
@@ -261,7 +267,23 @@ func TestRunInit_SecondMachineLeavesCommittedFilesAlone(t *testing.T) {
 		after, err := os.ReadFile(filepath.Join(hooks, shared))
 		require.NoError(t, err)
 		assert.Equal(t, string(before), string(after), "join rewrote the shared hook")
-		assert.NotContains(t, cloneStatus(t, clone), " M ")
+		assert.Empty(t, cloneStatus(t, clone))
+	})
+
+	t.Run("missing hooks beside a committed one that git does not ignore", func(t *testing.T) {
+		env := newOxE2E(t)
+		clone := initOnMachineA(t, env, false)
+		hooks := filepath.Join(clone, ".githooks")
+		require.NoError(t, os.MkdirAll(hooks, 0o755))
+		runGit(t, clone, "config", "core.hooksPath", ".githooks")
+		require.NoError(t, installHookSection(hooks, allHookSpecs()[0]))
+		runGit(t, clone, "add", "--", ".githooks/"+allHookSpecs()[0].name)
+		runGit(t, clone, "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-qm", "shared hook")
+		asSecondMachine()
+
+		require.NoError(t, runInit())
+
+		assert.Empty(t, cloneStatus(t, clone), "join left new untracked hook files one `git add -A` from a commit")
 	})
 }
 
