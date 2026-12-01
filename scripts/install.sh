@@ -88,6 +88,80 @@ bash_startup_file() {
     printf '~/.bashrc'
 }
 
+# Marks the one block ox owns in ~/.zshenv, so a later run can find it, update
+# it and remove it without touching the user's own lines. The Go side writes
+# the same block (internal/doctor/checks/zshenv_path.go); keep the two in step.
+ZSHENV_BLOCK_START="# >>> ox >>>"
+ZSHENV_BLOCK_END="# <<< ox <<<"
+
+# Why add_zshenv_path left ~/.zshenv alone; empty after a write.
+ZSHENV_SKIP_REASON=""
+
+# Put a directory on PATH for every zsh by writing a marked block to
+# ~/.zshenv. AI coding tools run hooks in a non-interactive shell that reads
+# ~/.zshenv and never ~/.zshrc; the line we used to print went unread, and
+# sessions never recorded (issue #1280). Returns 0 when the block is in place
+# (written, or already there) and 1 when it was left alone, with the reason in
+# ZSHENV_SKIP_REASON. It never fails the install: the caller prints the line
+# for the person to add instead.
+#
+# Left alone on purpose: SAGEOX_NO_MODIFY_PATH set (modeled on rustup's
+# --no-modify-path), ZDOTDIR set (zsh then reads $ZDOTDIR/.zshenv), and a
+# symlinked ~/.zshenv (stow, chezmoi and home-manager own those).
+# shellcheck disable=SC2088
+add_zshenv_path() {
+    local dir=$1
+    local target="${HOME:-}/.zshenv"
+    local path_line
+    ZSHENV_SKIP_REASON=""
+
+    if [[ -z "${HOME:-}" ]]; then
+        ZSHENV_SKIP_REASON="the home directory is unknown"
+        return 1
+    fi
+    if [[ -n "${SAGEOX_NO_MODIFY_PATH:-}" && "${SAGEOX_NO_MODIFY_PATH}" != "0" ]]; then
+        ZSHENV_SKIP_REASON="SAGEOX_NO_MODIFY_PATH is set"
+        return 1
+    fi
+    if [[ -n "${ZDOTDIR:-}" ]]; then
+        ZSHENV_SKIP_REASON="ZDOTDIR is set, so zsh reads \$ZDOTDIR/.zshenv instead of ~/.zshenv"
+        return 1
+    fi
+    if [[ -L "$target" ]]; then
+        ZSHENV_SKIP_REASON="~/.zshenv is a symlink, so a dotfile manager owns it"
+        return 1
+    fi
+
+    path_line="export PATH=\"\$PATH:$(dq_escape_posix "$dir")\""
+    local lead=""
+    if [[ -e "$target" ]]; then
+        if [[ ! -f "$target" || ! -r "$target" ]]; then
+            ZSHENV_SKIP_REASON="could not read ~/.zshenv"
+            return 1
+        fi
+        if grep -qxF "$ZSHENV_BLOCK_START" "$target"; then
+            if grep -qxF "$path_line" "$target"; then
+                return 0
+            fi
+            ZSHENV_SKIP_REASON="~/.zshenv already has an ox block naming another directory; run: $BINARY doctor --fix-slug ox-in-path"
+            return 1
+        fi
+        # start the block on its own line, after a blank one
+        if [[ -s "$target" ]]; then
+            lead=$'\n'
+            if [[ -n "$(tail -c1 "$target")" ]]; then
+                lead=$'\n\n'
+            fi
+        fi
+    fi
+
+    if ! printf '%s%s\n%s\n%s\n' "$lead" "$ZSHENV_BLOCK_START" "$path_line" "$ZSHENV_BLOCK_END" >> "$target" 2>/dev/null; then
+        ZSHENV_SKIP_REASON="could not write ~/.zshenv"
+        return 1
+    fi
+    return 0
+}
+
 # Print PATH guidance for AI coding tool hooks, naming the shell startup
 # file that a non-interactive hook shell actually reads. No-op if the
 # binary's directory is already on PATH.
@@ -121,10 +195,27 @@ print_path_warning() {
         return 0
     fi
 
-    local shell_name rc_file path_line restart_line explanation one_liner posix_dir fish_dir
+    local shell_name rc_file path_line restart_line explanation one_liner posix_dir fish_dir skip_note
     posix_dir=$(dq_escape_posix "$install_dir")
     fish_dir=$(dq_escape_fish "$install_dir")
     shell_name=$(basename "${SHELL:-}")
+    skip_note=""
+
+    # zsh is the one shell with a file every hook shell reads, so write the
+    # line instead of asking the user to paste it (issue #1280).
+    if [[ "$shell_name" == "zsh" ]]; then
+        if add_zshenv_path "$install_dir"; then
+            echo ""
+            log_success "Added $install_dir to PATH in ~/.zshenv so AI coding tools can find $BINARY."
+            echo "AI coding tools run hooks in a non-interactive shell, which reads ~/.zshenv but not ~/.zshrc."
+            echo "Restart your AI coding tool so it picks up the change. Open a new terminal to use $BINARY there."
+            echo "To undo, delete the lines from '$ZSHENV_BLOCK_START' to '$ZSHENV_BLOCK_END' in ~/.zshenv."
+            echo "To skip this step next time, set SAGEOX_NO_MODIFY_PATH=1."
+            echo ""
+            return 0
+        fi
+        skip_note="$BINARY did not edit ~/.zshenv: $ZSHENV_SKIP_REASON"
+    fi
     restart_line=""
     one_liner=""
     # rc_file is never sourced or written to by this script: it is display
@@ -167,6 +258,9 @@ print_path_warning() {
     echo "$explanation"
     echo "Add this line to $rc_file:"
     echo "    $path_line"
+    if [[ -n "$skip_note" ]]; then
+        echo "$skip_note"
+    fi
     if [[ -n "$one_liner" ]]; then
         echo "Or paste this into your terminal to add it for you:"
         echo "    $one_liner"

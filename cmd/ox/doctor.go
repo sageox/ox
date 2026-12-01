@@ -134,8 +134,13 @@ func (opts doctorOptions) shouldFix(slug string) bool {
 		return slices.Contains(opts.fixSlugs, slug)
 	}
 	// auto-fix checks always apply their fix (they're non-destructive and always safe)
-	if check := GetDoctorCheck(slug); check != nil && check.IsAutoFixable() {
+	check := GetDoctorCheck(slug)
+	if check != nil && check.IsAutoFixable() {
 		return true
+	}
+	// no slug is named here, so a check that fixes only when named stays read-only
+	if check != nil && check.NamedFixOnly {
+		return false
 	}
 	return opts.fix
 }

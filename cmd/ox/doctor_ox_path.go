@@ -16,10 +16,14 @@ func init() {
 		Slug:     CheckSlugOxInPath,
 		Name:     oxInPathCheckName,
 		Category: "Ecosystem",
-		FixLevel: FixLevelSuggested,
+		FixLevel: FixLevelConfirm,
+		// ~/.zshenv is outside the repo and shared by every zsh on the machine
+		NamedFixOnly: true,
 		Description: "Detects whether ox is reachable from the non-interactive shell AI " +
-			"coworker hooks actually run in -- not just whatever shell launched " +
-			"`ox doctor`. Never writes to a shell rc file; only prints the exact line to add.",
+			"coworker hooks actually run in, and which `ox` a bare `ox` starts when " +
+			"another one comes first on PATH. For zsh, `--fix-slug ox-in-path` adds a " +
+			"marked PATH block to ~/.zshenv (opt out with SAGEOX_NO_MODIFY_PATH=1); " +
+			"plain `--fix` never edits it. Other shells only get the exact line to add.",
 		Run: func(fix bool) checkResult {
 			return convertDoctorResult(checks.NewOxInPathCheck(nil).Run(context.Background(), fix))
 		},

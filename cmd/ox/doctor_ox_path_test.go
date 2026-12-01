@@ -12,8 +12,29 @@ func TestCheckSlugOxInPath_Registered(t *testing.T) {
 	require.NotNil(t, check, "ox-in-path check should be registered")
 	assert.Equal(t, "ox in PATH", check.Name)
 	assert.Equal(t, "Ecosystem", check.Category)
-	assert.Equal(t, FixLevelSuggested, check.FixLevel,
-		"writing to a shell rc file is opt-in-only; this check must never be FixLevelAuto")
+	assert.Equal(t, FixLevelConfirm, check.FixLevel,
+		"the fix edits ~/.zshenv; it must never be FixLevelAuto or Suggested")
+}
+
+// Plain `ox doctor --fix` is often run by an AI coworker, so it must not edit
+// a dotfile. Only a person naming the check does (--fix-slug ox-in-path).
+// Failure prevented: an unattended --fix rewrites ~/.zshenv.
+func TestCheckSlugOxInPath_PlainFixLeavesDotfilesAlone(t *testing.T) {
+	tests := []struct {
+		name string
+		opts doctorOptions
+		want bool
+	}{
+		{"report only", doctorOptions{}, false},
+		{"plain --fix", doctorOptions{fix: true}, false},
+		{"--fix-slug naming another check", doctorOptions{fix: true, fixSlugs: []string{"ledger-path"}}, false},
+		{"--fix-slug naming this check", doctorOptions{fix: true, fixSlugs: []string{CheckSlugOxInPath}}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.opts.shouldFix(CheckSlugOxInPath))
+		})
+	}
 }
 
 func TestCheckSlugOxInPath_RunDoesNotPanic(t *testing.T) {

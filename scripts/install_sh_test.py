@@ -158,5 +158,106 @@ class InstallFromReleaseTest(unittest.TestCase):
         self.assertFalse((self.install_dir / "ox").exists())
 
 
+class ZshenvPathTest(unittest.TestCase):
+    """The installer adds ox to ~/.zshenv itself instead of printing a line to paste.
+
+    AI coding tools run hooks in a non-interactive shell that reads ~/.zshenv
+    and never ~/.zshrc. Printed advice went unread (issue #1280), so sessions
+    never recorded. The block written here must match the one
+    `ox doctor --fix-slug ox-in-path` writes (internal/doctor/checks/zshenv_path.go).
+    """
+
+    BLOCK_START = "# >>> ox >>>"
+    BLOCK_END = "# <<< ox <<<"
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="ox-install-zshenv-")
+        self.addCleanup(self.temp.cleanup)
+        self.home = Path(self.temp.name).resolve() / "home"
+        self.home.mkdir()
+        self.bin = Path(self.temp.name).resolve() / "bin"
+        self.bin.mkdir()
+        for tool in SYSTEM_TOOLS:
+            path = shutil.which(tool)
+            if path is None:
+                self.skipTest(f"{tool} is required")
+            (self.bin / tool).symlink_to(path)
+        self.install_dir = self.home / ".local" / "bin"
+        self.zshenv = self.home / ".zshenv"
+
+    def block(self, directory=None):
+        directory = directory or self.install_dir
+        return f'{self.BLOCK_START}\nexport PATH="$PATH:{directory}"\n{self.BLOCK_END}\n'
+
+    def warn(self, shell="/bin/zsh", **extra_env):
+        script = (f'source "{INSTALL_SH}"\n'
+                  f'print_path_warning "{self.install_dir}/ox"\n')
+        env = {"PATH": str(self.bin), "HOME": str(self.home), "SHELL": shell}
+        env.update(extra_env)
+        return subprocess.run([str(self.bin / "bash"), "-c", script], env=env,
+                              cwd=self.home, capture_output=True, text=True,
+                              timeout=60)
+
+    def test_zsh_install_writes_the_block_and_says_how_to_undo(self):
+        result = self.warn()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.zshenv.read_text(), self.block())
+        out = result.stdout
+        self.assertIn("~/.zshenv", out)
+        self.assertIn("Restart your AI coding tool", out)
+        self.assertIn(self.BLOCK_START, out, "must say which lines to delete to undo")
+        self.assertIn("SAGEOX_NO_MODIFY_PATH", out)
+        self.assertNotIn("Add this line to", out, "the line is written, not left for the user")
+
+    def test_running_the_installer_twice_keeps_one_block(self):
+        self.warn()
+        self.warn()
+        self.assertEqual(self.zshenv.read_text(), self.block())
+
+    def test_existing_content_is_kept_and_the_block_starts_on_its_own_line(self):
+        self.zshenv.write_text("export EDITOR=vim")  # no trailing newline
+        self.warn()
+        self.assertEqual(self.zshenv.read_text(), "export EDITOR=vim\n\n" + self.block())
+
+        self.zshenv.write_text("export EDITOR=vim\n")
+        self.warn()
+        self.assertEqual(self.zshenv.read_text(), "export EDITOR=vim\n\n" + self.block())
+
+    def test_opt_out_prints_the_line_and_writes_nothing(self):
+        result = self.warn(SAGEOX_NO_MODIFY_PATH="1")
+        self.assertFalse(self.zshenv.exists())
+        self.assertIn("Add this line to ~/.zshenv", result.stdout)
+        self.assertIn(f'export PATH="$PATH:{self.install_dir}"', result.stdout)
+        self.assertIn("SAGEOX_NO_MODIFY_PATH", result.stdout)
+
+    def test_a_symlinked_zshenv_is_left_to_the_dotfile_manager(self):
+        target = self.home / "dotfiles-zshenv"
+        target.write_text("managed=1\n")
+        self.zshenv.symlink_to(target)
+        result = self.warn()
+        self.assertEqual(target.read_text(), "managed=1\n")
+        self.assertIn("Add this line to ~/.zshenv", result.stdout)
+        self.assertIn("symlink", result.stdout)
+
+    def test_zdotdir_means_zsh_reads_another_file(self):
+        result = self.warn(ZDOTDIR=str(self.home / "zdot"))
+        self.assertFalse(self.zshenv.exists())
+        self.assertIn("ZDOTDIR", result.stdout)
+        self.assertIn("Add this line to ~/.zshenv", result.stdout)
+
+    def test_a_block_naming_another_directory_is_not_edited_by_the_installer(self):
+        old = self.block(self.home / "old" / "bin")
+        self.zshenv.write_text(old)
+        result = self.warn()
+        self.assertEqual(self.zshenv.read_text(), old)
+        self.assertIn("ox doctor --fix-slug ox-in-path", result.stdout)
+
+    def test_other_shells_keep_the_advice_and_no_file_is_written(self):
+        for shell in ("/bin/bash", "/usr/bin/fish", "/bin/sh"):
+            result = self.warn(shell=shell)
+            self.assertEqual(sorted(p.name for p in self.home.iterdir()), [], shell)
+            self.assertIn("Then restart your AI coding tool", result.stdout, shell)
+
+
 if __name__ == "__main__":
     unittest.main()

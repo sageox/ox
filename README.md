@@ -50,7 +50,10 @@ On macOS, the CLI requires macOS 13 Ventura or later.
 
 ```bash
 brew install sageox/tap/ox
+ox version   # prints the SageOx version
 ```
+
+Use the full name. A bare `brew install ox` installs a different program, homebrew-core's text editor of the same name. If `ox version` opens a text editor, run `brew uninstall ox`, then `brew install sageox/tap/ox`.
 
 **npm (macOS / Linux / FreeBSD):**
 
@@ -65,6 +68,8 @@ This puts `ox` on PATH and logs you in. It changes no repository; run `ox init` 
 ```bash
 curl -sSL https://raw.githubusercontent.com/sageox/ox/main/scripts/install.sh | bash
 ```
+
+The script installs to `~/.local/bin`. On zsh it also adds that directory to PATH in `~/.zshenv`, the one startup file that the shells running AI coding tool hooks always read. Set `SAGEOX_NO_MODIFY_PATH=1` to skip that edit; the script prints the line to add instead. `ox doctor --fix-slug ox-in-path` makes the same edit for an existing install.
 
 **From source (contributor / developer path):**
 
