@@ -44,6 +44,10 @@ const (
 	// pull fails with "already a rebase-merge directory" until it is quit. See
 	// bd ox-j3cl for the original incident.
 	CheckSlugLedgerStuckOperation = "ledger-stuck-operation"
+	// CheckSlugLedgerStrandedAutostash counts `autostash` entries in the ledger's
+	// stash list: working-tree changes a pull or rebase abort could not put back.
+	// Detection only; the stashes are never applied or dropped automatically.
+	CheckSlugLedgerStrandedAutostash = "ledger-stranded-autostash"
 )
 
 func init() {
@@ -96,6 +100,15 @@ func init() {
 		FixLevel:    FixLevelAuto,
 		Description: "Detects a stuck merge/rebase/cherry-pick (incl. a corrupt rebase dir) blocking ledger sync",
 		Run:         func(fix bool) checkResult { return checkLedgerStuckOperation(fix) },
+	})
+
+	RegisterDoctorCheck(&DoctorCheck{
+		Slug:        CheckSlugLedgerStrandedAutostash,
+		Name:        "Ledger stranded autostash",
+		Category:    "Ledger Git Health",
+		FixLevel:    FixLevelCheckOnly,
+		Description: "Counts autostash entries git parked in the ledger stash list because it could not re-apply them",
+		Run:         func(fix bool) checkResult { return checkLedgerStrandedAutostash() },
 	})
 
 	RegisterDoctorCheck(&DoctorCheck{
@@ -1502,4 +1515,51 @@ func stripURLCredentials(rawURL string) string {
 	}
 	parsed.User = nil
 	return parsed.String()
+}
+
+// checkLedgerStrandedAutostash warns when the ledger's stash list holds
+// autostash entries. git stores an autostash there only when it could not
+// re-apply it after a pull or rebase abort, so each entry is working-tree
+// content (staged murmurs, session metadata) that may exist nowhere else. It
+// never applies or drops one: whether an entry is already committed is a human
+// call, made by diffing it against HEAD.
+func checkLedgerStrandedAutostash() checkResult {
+	ledgerPath := getLedgerPath()
+	if ledgerPath == "" {
+		return SkippedCheck("Ledger stranded autostash", "no ledger found", "")
+	}
+	return checkLedgerStrandedAutostashAt(ledgerPath)
+}
+
+func checkLedgerStrandedAutostashAt(ledgerPath string) checkResult {
+	const name = "Ledger stranded autostash"
+	r := func(c checkResult) checkResult { c.slug = CheckSlugLedgerStrandedAutostash; return c }
+
+	if !isGitRepo(ledgerPath) {
+		return r(SkippedCheck(name, "ledger not a git repo", ""))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	stashes, err := gitutil.ListStashes(ctx, ledgerPath)
+	if err != nil {
+		return r(SkippedCheck(name, "could not read the stash list", err.Error()))
+	}
+	var stranded []gitutil.StashEntry
+	for _, e := range stashes {
+		if e.IsAutostash() {
+			stranded = append(stranded, e)
+		}
+	}
+	if len(stranded) == 0 {
+		return r(PassedCheck(name, "no stranded autostash entries"))
+	}
+
+	// newest and oldest are enough to find the rest; the list is one command away
+	detail := fmt.Sprintf(
+		"git parked %d change set(s) it could not re-apply after a pull or rebase abort. They may exist nowhere else.\n       "+
+			"Inspect: git -C %s stash show --name-only %s   (oldest: %s)\n       "+
+			"Compare with what is committed: git -C %s diff HEAD %s -- <path>\n       "+
+			"ox never applies or drops these; drop one only after you confirm its content is in HEAD.",
+		len(stranded), ledgerPath, stranded[0].Ref, stranded[len(stranded)-1].Ref, ledgerPath, stranded[0].Ref)
+	return r(WarningCheck(name, fmt.Sprintf("%d autostash entries in the stash list", len(stranded)), detail))
 }

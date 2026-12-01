@@ -134,7 +134,20 @@ func WithFileLock(ctx context.Context, targetPath string, fn func() error) error
 // needs a longer wait so a legitimately busy peer is not mistaken for a
 // stuck one.
 func WithFileLockTimeout(ctx context.Context, targetPath string, timeout time.Duration, fn func() error) error {
-	lockPath := LockPath(targetPath)
+	return withLockFile(ctx, LockPath(targetPath), timeout, fn)
+}
+
+// WithLockFileTimeout is WithFileLockTimeout for a caller that names the
+// physical lock file itself instead of deriving one under os.TempDir().
+// The lock then follows the file's inode: every path spelling of the same
+// file (symlinks included) and every process, whatever its TMPDIR, contends
+// on the one lock. The caller picks a lockFile whose directory exists and is
+// not tracked by git.
+func WithLockFileTimeout(ctx context.Context, lockFile string, timeout time.Duration, fn func() error) error {
+	return withLockFile(ctx, lockFile, timeout, fn)
+}
+
+func withLockFile(ctx context.Context, lockPath string, timeout time.Duration, fn func() error) error {
 	deadline := time.Now().Add(timeout)
 
 	// lockDir() creates the parent on first call; nothing else to

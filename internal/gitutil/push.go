@@ -456,9 +456,11 @@ func PushWithRetry(ctx context.Context, repoPath string, opts PushOpts) error {
 					pullCancel()
 					return fmt.Errorf("git fetch failed during retry: %s: %w", fetchOut, fetchErr)
 				}
+				stashesBefore, _ := ListStashes(ctx, repoPath)
 				pullOut, pullErr := RunGit(pullCtx, repoPath, append(RenameDetectionFlags(pullCtx), "rebase", "--autostash", "--fork-point", "--quiet", target)...)
 				timedOut := PullTimedOut(pullCtx, pullErr)
 				pullCancel()
+				ReportStrandedAutostash(ctx, repoPath, stashesBefore, "push_retry_rebase", log)
 				if timedOut {
 					// the killed rebase is left behind; clear it now
 					if found, abortErr := RecoverPullTimeoutInRebase(ctx, repoPath, repoPath, ahead, log); found {

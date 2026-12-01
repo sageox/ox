@@ -86,6 +86,10 @@ func AbortOrClearRebase(ctx context.Context, repoPath, reason string, logger *sl
 	// Record any parked autostash before dropping the state directory.
 	autostash := readAutostashOID(stateDir)
 
+	// quit saves the autostash to the stash list rather than re-applying it
+	stashesBefore, _ := ListStashes(ctx, repoPath)
+	defer ReportStrandedAutostash(ctx, repoPath, stashesBefore, "rebase_quit", logger)
+
 	quitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pullMaxTimeout)
 	defer cancel()
 	quitCmd := commandContext(quitCtx, "git", "-C", repoPath, "rebase", "--quit")

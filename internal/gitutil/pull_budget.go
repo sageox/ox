@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -57,10 +58,15 @@ func CommitsAhead(ctx context.Context, repoPath string) int {
 // pull even after the cycle context has already expired, which parent alone
 // cannot report. Pass nil when there is none.
 func PullContext(parent context.Context, ahead int, shutdown context.Context) (context.Context, context.CancelFunc) {
+	return PullContextWithBudget(parent, PullBudget(ahead), shutdown)
+}
+
+// PullContextWithBudget is PullContext for a caller that chose the budget, such
+// as one scaled up by PullTimeoutBackoff.
+func PullContextWithBudget(parent context.Context, budget time.Duration, shutdown context.Context) (context.Context, context.CancelFunc) {
 	if parent.Err() != nil {
 		return parent, func() {}
 	}
-	budget := PullBudget(ahead)
 	if dl, ok := parent.Deadline(); ok && time.Until(dl) >= budget {
 		return parent, func() {}
 	}
@@ -80,6 +86,55 @@ func PullContext(parent context.Context, ahead int, shutdown context.Context) (c
 		stopShutdown()
 		cancel()
 	}
+}
+
+// PullTimeoutBackoff grows a clone's pull budget while its pulls keep timing
+// out. PullBudget scales with commits ahead, but the replay cost of a very
+// large partial clone (index refresh over hundreds of thousands of entries,
+// lazy blob fetches, hundreds of packs) is mostly fixed per run, so 2 commits
+// can outrun 60s. A pull killed at its budget also learns nothing: without
+// growth the daemon kills, aborts, and retries the same budget forever, and
+// every kill can strand an autostash and leave tmp packs. Doubling per
+// consecutive timeout, capped at pullMaxTimeout, converges when the real cost
+// fits under the cap; a success resets it so a healthy clone is unaffected.
+// Safe for concurrent use.
+type PullTimeoutBackoff struct {
+	mu       sync.Mutex
+	timeouts map[string]int
+}
+
+func NewPullTimeoutBackoff() *PullTimeoutBackoff {
+	return &PullTimeoutBackoff{timeouts: map[string]int{}}
+}
+
+// Budget is PullBudget(ahead) doubled once per consecutive timeout of key.
+func (b *PullTimeoutBackoff) Budget(key string, ahead int) time.Duration {
+	b.mu.Lock()
+	n := b.timeouts[key]
+	b.mu.Unlock()
+	budget := PullBudget(ahead)
+	for range n {
+		budget *= 2
+		if budget >= pullMaxTimeout {
+			return pullMaxTimeout
+		}
+	}
+	return budget
+}
+
+// RecordTimeout notes a timed-out pull and returns the consecutive count.
+func (b *PullTimeoutBackoff) RecordTimeout(key string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.timeouts[key]++
+	return b.timeouts[key]
+}
+
+// RecordSuccess clears key's backoff.
+func (b *PullTimeoutBackoff) RecordSuccess(key string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.timeouts, key)
 }
 
 // RecoverPullTimeoutInRebase runs when the pull context expired. The pull's

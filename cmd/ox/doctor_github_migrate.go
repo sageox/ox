@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/sageox/ox/internal/gitserver"
+	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/ledger"
 )
 
@@ -62,7 +63,7 @@ func checkGitHubDataMigration(fix bool) checkResult {
 	}
 
 	// commit the renames and deletions to the ledger
-	if err := commitGitHubMigration(ledgerPath, migrated, deleted); err != nil {
+	if err := commitGitHubMigration(context.Background(), ledgerPath, migrated, deleted); err != nil {
 		return FailedCheck(name, "migration succeeded but commit failed", fmt.Sprintf("error: %v", err))
 	}
 
@@ -77,20 +78,24 @@ func checkGitHubDataMigration(fix bool) checkResult {
 // commits everything staged except plans (commitLedgerSnapshot): the ignore
 // entry and untracking EnsureGitignoreBeforeCommit stages land with it, and a
 // staged plan edit stays staged (#1442).
-func commitGitHubMigration(ledgerPath string, migrated, deleted int) error {
-	gitserver.EnsureGitignoreBeforeCommit(ledgerPath)
+func commitGitHubMigration(ctx context.Context, ledgerPath string, migrated, deleted int) error {
+	// add and commit share the repo lock with the daemon's pull-rebase: an
+	// unlocked commit moves the branch under a rebase that is replaying it
+	return gitutil.WithRepoLock(ctx, ledgerPath, func() error {
+		gitserver.EnsureGitignoreBeforeCommit(ledgerPath)
 
-	// stage only the github data directory — not the entire ledger
-	githubDataDir := filepath.Join("data", "github")
-	addCmd := exec.Command("git", "-C", ledgerPath, "add", "--sparse", "-A", githubDataDir)
-	if output, err := addCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("git add: %w: %s", err, strings.TrimSpace(string(output)))
-	}
+		// stage only the github data directory — not the entire ledger
+		githubDataDir := filepath.Join("data", "github")
+		addCmd := exec.Command("git", "-C", ledgerPath, "add", "--sparse", "-A", githubDataDir)
+		if output, err := addCmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("git add: %w: %s", err, strings.TrimSpace(string(output)))
+		}
 
-	commitMsg := fmt.Sprintf("ox doctor: migrate %d legacy GitHub data file(s)", migrated)
-	if deleted > 0 {
-		commitMsg += fmt.Sprintf(", delete %d corrupted", deleted)
-	}
-	_, err := commitLedgerSnapshot(context.Background(), ledgerPath, commitMsg)
-	return err
+		commitMsg := fmt.Sprintf("ox doctor: migrate %d legacy GitHub data file(s)", migrated)
+		if deleted > 0 {
+			commitMsg += fmt.Sprintf(", delete %d corrupted", deleted)
+		}
+		_, err := commitLedgerSnapshot(ctx, ledgerPath, commitMsg)
+		return err
+	})
 }

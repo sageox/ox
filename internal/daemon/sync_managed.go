@@ -21,6 +21,11 @@ import (
 	"github.com/sageox/ox/internal/perf"
 )
 
+// pullBackoff scales each clone's pull budget up while its pulls keep timing
+// out, so a clone whose rebase outruns PullBudget stops being killed and
+// retried at the same limit forever. Keyed by clone path.
+var pullBackoff = gitutil.NewPullTimeoutBackoff()
+
 // ManagedRepoPullOpts configures how pullManagedRepo behaves for a given repo.
 // Both ledger and team context repos use this — behavioral differences are
 // expressed through these options, not through separate code paths.
@@ -990,26 +995,34 @@ func (s *SyncScheduler) fetchAndPullLocked(ctx context.Context, opts ManagedRepo
 		pullArgs = append(pullArgs, gitutil.RenameDetectionFlags(ctx)...)
 		pullArgs = append(pullArgs, "pull", "--rebase", "--autostash", "--quiet")
 		ahead = gitutil.CommitsAhead(ctx, path)
-		budget := gitutil.PullBudget(ahead)
-		pullCtx, pullCancel := gitutil.PullContext(ctx, ahead, s.ctx)
+		budget := pullBackoff.Budget(path, ahead)
+		pullCtx, pullCancel := gitutil.PullContextWithBudget(ctx, budget, s.ctx)
 		if opts.pullTimeout > 0 {
 			pullCancel()
 			budget = opts.pullTimeout
 			pullCtx, pullCancel = context.WithTimeout(ctx, budget)
 		}
+		stashesBefore, _ := gitutil.ListStashes(ctx, path)
 		pullCmd := gitutil.NewNetworkCmd(pullCtx, pullArgs...)
 		pullOutput, pullErr = pullCmd.CombinedOutput()
 		pullTimedOut := gitutil.PullTimedOut(pullCtx, pullErr)
 		pullCancel()
+		gitutil.ReportStrandedAutostash(ctx, path, stashesBefore, "daemon_pull", logger)
 		if pullErr != nil {
 			perf.RecordError(pullSpan, pullErr)
 		}
 		pullSpan.End()
 
 		if pullErr == nil {
+			pullBackoff.RecordSuccess(path)
 			break
 		}
 		if pullTimedOut {
+			consecutive := pullBackoff.RecordTimeout(path)
+			logger.Warn("pull timed out; next pull gets a larger budget",
+				"op", "pull_timeout_backoff", "repo", repoName, "ahead", ahead,
+				"budget", budget, "consecutive_timeouts", consecutive,
+				"next_budget", pullBackoff.Budget(path, ahead))
 			// the killed pull leaves its rebase behind; clear it now so the
 			// repo is never wedged going into the next cycle
 			if found, abortErr := gitutil.RecoverPullTimeoutInRebase(ctx, path, repoName, ahead, logger); found {

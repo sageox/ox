@@ -3,6 +3,7 @@ package gitutil
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -43,7 +44,40 @@ const RepoLockTimeout = 2 * time.Minute
 // deadline would then surface it as ErrRepoLockBusy). Keep read-only
 // plumbing (status, rev-parse, log, ls-files, show) outside the lock.
 func WithRepoLock(ctx context.Context, repoPath string, fn func() error) error {
-	return fileutil.WithFileLockTimeout(ctx, RepoLockTarget(repoPath), RepoLockTimeout, fn)
+	legacy := func() error {
+		return fileutil.WithFileLockTimeout(ctx, RepoLockTarget(repoPath), RepoLockTimeout, fn)
+	}
+	inodeLock, ok := repoInodeLockFile(repoPath)
+	if !ok {
+		return legacy()
+	}
+	// Two locks, always taken in this order. The inode lock is the one that
+	// holds when processes disagree on TMPDIR (a sandboxed agent shell runs
+	// ox with TMPDIR=/tmp/..., the daemon with the per-user TMPDIR) or reach
+	// the clone through a symlink: the path-hashed sidecar below lands in a
+	// different file for each of those, so on its own it serialized nothing
+	// between them. The path-keyed lock is kept because it survives a
+	// blue-green swap of .git (a new inode under the same path) and still
+	// excludes binaries that predate the inode lock.
+	return fileutil.WithLockFileTimeout(ctx, inodeLock, RepoLockTimeout, legacy)
+}
+
+// repoInodeLockFile returns the lock file inside the clone's real git dir, or
+// false when the clone has no git dir to hold one (not cloned yet, a gitlink
+// worktree, or a read-only fs), in which case only the path-keyed lock applies.
+// The file lives under .git, so it is never tracked, listed or swept into a
+// commit.
+func repoInodeLockFile(repoPath string) (string, bool) {
+	gitDir := filepath.Join(repoPath, ".git")
+	info, err := os.Stat(gitDir)
+	if err != nil || !info.IsDir() {
+		return "", false
+	}
+	realGitDir, err := filepath.EvalSymlinks(gitDir)
+	if err != nil {
+		return "", false
+	}
+	return filepath.Join(realGitDir, "ox-sync.lock"), true
 }
 
 // RepoLockTarget is the path the clone's advisory lock is keyed on. Exposed

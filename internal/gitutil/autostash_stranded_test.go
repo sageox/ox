@@ -1,0 +1,107 @@
+package gitutil
+
+import (
+	"bytes"
+	"context"
+	"log/slog"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// strandedAutostashRebase wedges a pull exactly like racedRebase, except the
+// parked work is a STAGED add of the same path the racing writer commits
+// (a murmur or session file in the field). The abort that follows re-anchors
+// on the moved branch, so git cannot put the autostash back cleanly and parks
+// it in the stash list instead.
+func strandedAutostashRebase(t *testing.T, f *ledgerFixture) {
+	t.Helper()
+	f.cloudWrites("sessions/cloud/meta.json", `{"s":"cloud"}`, "cloud session")
+	f.write(f.local, "sessions/local/meta.json", `{"s":"local"}`)
+	f.commitAll(f.local, "local session")
+	f.write(f.local, "sessions/raced-1/summary.json", "parked locally")
+	f.git(f.local, "add", "sessions/raced-1/summary.json")
+	installMidRebaseWriter(t, f.local, "pre-rebase", 1)
+
+	out, ok := f.gitAllowFail(f.local, "pull", "--rebase", "--autostash")
+	require.False(t, ok, "the pull must lose the race:\n%s", out)
+	require.True(t, IsRebaseInProgress(f.local))
+	require.True(t, RebaseBranchMoved(context.Background(), f.local))
+}
+
+// TestAbortReportsStrandedAutostash: when the abort cannot re-apply the
+// autostash, git leaves it in the stash list and nothing said so; the parked
+// work then sat there for weeks (33 entries on one ledger). The abort must name
+// the stash. It must also leave the stash alone: it is the only copy.
+func TestAbortReportsStrandedAutostash(t *testing.T) {
+	recoveries := []struct {
+		name    string
+		recover func(ctx context.Context, repo string, logger *slog.Logger) error
+	}{
+		{"AuditAndAbort", func(ctx context.Context, repo string, l *slog.Logger) error {
+			return AuditAndAbort(ctx, repo, AuditOpRebase, "test", l)
+		}},
+		{"AbortOrClearRebase", func(ctx context.Context, repo string, l *slog.Logger) error {
+			return AbortOrClearRebase(ctx, repo, "test", l)
+		}},
+	}
+	for _, rc := range recoveries {
+		t.Run(rc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newLedgerFixture(t)
+			strandedAutostashRebase(t, f)
+
+			var buf bytes.Buffer
+			require.NoError(t, rc.recover(context.Background(), f.local, captureLogger(&buf)))
+
+			stashes, err := ListStashes(context.Background(), f.local)
+			require.NoError(t, err)
+			require.Len(t, stashes, 1, "the abort could not re-apply the autostash, so git must have parked it")
+			require.Equal(t, "autostash", stashes[0].Subject)
+
+			rec := findRecord(parseLogRecords(t, &buf), "autostash left in the stash list; its changes are not in the working tree")
+			require.NotNil(t, rec, "the stranded autostash must be reported; log:\n%s", buf.String())
+			assert.Equal(t, "autostash_stranded", rec["op"])
+			assert.Equal(t, "WARN", rec["level"])
+			assert.Equal(t, stashes[0].Ref, rec["stash_ref"])
+			assert.Equal(t, stashes[0].SHA, rec["stash_sha"])
+		})
+	}
+}
+
+// TestReportStrandedAutostash_IgnoresPreexistingAndOtherStashes: only an
+// autostash that appeared during the operation is news. A user's own stash and
+// last week's autostash are not re-reported on every pull.
+func TestReportStrandedAutostash_IgnoresPreexistingAndOtherStashes(t *testing.T) {
+	t.Parallel()
+	f := newLedgerFixture(t)
+	ctx := context.Background()
+
+	f.write(f.local, "notes.txt", "one")
+	f.commitAll(f.local, "notes")
+	f.write(f.local, "notes.txt", "two")
+	oid := f.git(f.local, "stash", "create")
+	f.git(f.local, "stash", "store", "-m", "autostash", oid)
+	f.write(f.local, "notes.txt", "three")
+	f.git(f.local, "stash", "push", "-m", "my own work")
+
+	before, err := ListStashes(ctx, f.local)
+	require.NoError(t, err)
+	require.Len(t, before, 2)
+
+	var buf bytes.Buffer
+	assert.Empty(t, ReportStrandedAutostash(ctx, f.local, before, "test", captureLogger(&buf)))
+	assert.Empty(t, buf.String(), "nothing new, nothing logged")
+
+	// a new autostash after the snapshot is reported, a new plain stash is not
+	f.write(f.local, "notes.txt", "four")
+	oid = f.git(f.local, "stash", "create")
+	f.git(f.local, "stash", "store", "-m", "autostash", oid)
+	f.write(f.local, "notes.txt", "five")
+	f.git(f.local, "stash", "push", "-m", "more of my own work")
+
+	reported := ReportStrandedAutostash(ctx, f.local, before, "test", captureLogger(&buf))
+	require.Len(t, reported, 1)
+	assert.Equal(t, oid, reported[0].SHA)
+}
