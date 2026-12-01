@@ -300,6 +300,12 @@ func joinHooksToSkip(gitRoot string) map[string]string {
 		path := filepath.Join(hooksDir, spec.name)
 		rel, inTree := workTreeRel(gitRoot, path)
 		if !inTree {
+			// Under .git/ or outside the repo: nothing to commit, unless the hook
+			// (or its directory) is a symlink back into the working tree, the
+			// common `ln -s ../team-hooks .git/hooks` setup. The write follows it.
+			if hookAliasesWorkTree(gitRoot, hooksDir, path) {
+				skipped[spec.name] = hookDisplayPath(gitRoot, path)
+			}
 			continue
 		}
 		slashRel := filepath.ToSlash(rel)
@@ -323,6 +329,44 @@ func joinHooksToSkip(gitRoot string) map[string]string {
 		}
 	}
 	return skipped
+}
+
+// hookAliasesWorkTree reports whether a hook path that lies under .git/ or
+// outside the repo is, or sits in, a symlink whose write would land in the
+// working tree, or whose destination cannot be resolved (a dangling link).
+// Only the hook file and its directory are looked at, so a repo reached through
+// a symlinked parent (a path spelled /var/... on macOS) is not mistaken for one.
+func hookAliasesWorkTree(gitRoot, hooksDir, hookPath string) bool {
+	isLink := func(p string) bool {
+		info, err := os.Lstat(p)
+		return err == nil && info.Mode()&os.ModeSymlink != 0
+	}
+	if !isLink(hooksDir) && !isLink(hookPath) {
+		return false
+	}
+	dest := hookPath
+	if _, err := os.Lstat(hookPath); err != nil {
+		// the hook file is absent: it will be created inside the resolved directory
+		realDir, dirErr := filepath.EvalSymlinks(hooksDir)
+		if dirErr != nil {
+			return true
+		}
+		dest = filepath.Join(realDir, filepath.Base(hookPath))
+	} else if real, evalErr := filepath.EvalSymlinks(hookPath); evalErr == nil {
+		dest = real
+	} else {
+		return true // dangling: the write would create the target, wherever it is
+	}
+	_, inTree := workTreeRel(gitRoot, dest)
+	return inTree
+}
+
+// hookDisplayPath renders path relative to gitRoot when it is under it, else as is.
+func hookDisplayPath(gitRoot, path string) string {
+	if rel, err := filepath.Rel(gitRoot, path); err == nil && !strings.HasPrefix(rel, "..") {
+		return filepath.ToSlash(rel)
+	}
+	return filepath.ToSlash(path)
 }
 
 // workTreeRel returns path relative to the working tree when path is inside it

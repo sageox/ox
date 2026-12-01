@@ -309,6 +309,49 @@ func TestRunInit_SecondMachineLeavesCommittedFilesAlone(t *testing.T) {
 		assert.Equal(t, team, string(got), "join edited a hook it could not prove was untracked")
 	})
 
+	t.Run("a .git/hooks directory that is a symlink into the repo", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("windows: creating a symlink needs privileges the test cannot assume")
+		}
+		env := newOxE2E(t)
+		clone := initOnMachineA(t, env, false)
+		real := filepath.Join(clone, "team-hooks")
+		require.NoError(t, os.MkdirAll(real, 0o755))
+		const team = "#!/bin/sh\n# the team's hook\n"
+		require.NoError(t, os.WriteFile(filepath.Join(real, "prepare-commit-msg"), []byte(team), 0o755))
+		commitInClone(t, clone, "team hooks")
+		// the common `ln -s ../team-hooks .git/hooks` setup
+		require.NoError(t, os.RemoveAll(filepath.Join(clone, ".git", "hooks")))
+		require.NoError(t, os.Symlink("../team-hooks", filepath.Join(clone, ".git", "hooks")))
+		asSecondMachine()
+
+		require.NoError(t, runInit())
+
+		got, err := os.ReadFile(filepath.Join(real, "prepare-commit-msg"))
+		require.NoError(t, err)
+		assert.Equal(t, team, string(got), "join appended to a committed hook through .git/hooks")
+		assert.Empty(t, cloneStatus(t, clone), "join edited a tracked hook or left new hook files in the repo")
+	})
+
+	t.Run("a hook symlink in .git/hooks whose target does not exist yet", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("windows: creating a symlink needs privileges the test cannot assume")
+		}
+		env := newOxE2E(t)
+		clone := initOnMachineA(t, env, false)
+		require.NoError(t, os.MkdirAll(filepath.Join(clone, "local-hooks"), 0o755))
+		hook := filepath.Join(clone, ".git", "hooks", "prepare-commit-msg")
+		require.NoError(t, os.RemoveAll(hook))
+		require.NoError(t, os.Symlink("../../local-hooks/prepare-commit-msg", hook))
+		asSecondMachine()
+
+		require.NoError(t, runInit())
+
+		assert.NoFileExists(t, filepath.Join(clone, "local-hooks", "prepare-commit-msg"),
+			"join created a file in the working tree through a dangling hook symlink")
+		assert.Empty(t, cloneStatus(t, clone))
+	})
+
 	t.Run("hooks that live in a submodule", func(t *testing.T) {
 		env := newOxE2E(t)
 		clone := initOnMachineA(t, env, false)
