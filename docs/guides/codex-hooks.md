@@ -57,6 +57,26 @@ Codex tracks trust against the hook definition. After refreshing labels,
 review and trust the changed SageOx hooks again in Codex's hook review UI or
 with `/hooks` in the CLI. SageOx does not grant trust on the coworker's behalf.
 
+## Command rules for Codex's sandbox
+
+Codex's default sandbox blocks the writes ox makes to `~/.local/share/sageox`
+and `.sageox/agent_instances`, so recording could succeed on one run and fail on
+the next. `ox init` and `ox integrate install --codex` therefore also write
+`.codex/rules/sageox.rules` (`~/.codex/rules/sageox.rules` with `--user`). A
+command that matches an `allow` rule runs outside the sandbox without a prompt.
+The rules allow only:
+
+| Prefix | Used for |
+| --- | --- |
+| `ox agent` | priming, recording start and stop, heartbeat. The session id is the third word, which a rule cannot wildcard, so the prefix stops at `agent`. |
+| `ox murmur` | telling teammates what you are working on |
+| `ox session push-summary` | uploading the session summary to the Ledger |
+
+Codex loads project rules only for a trusted project. ox replaces the file when
+it refreshes the integration and removes it on uninstall, but never touches a
+`sageox.rules` file that lacks the `ox-managed` marker line. Check the rules with
+`codex execpolicy check --rules .codex/rules/sageox.rules -- ox agent prime`.
+
 ## Verification
 
 `cmd/ox-adapter-codex/hooks_labels_test.go` checks labels for fresh and existing

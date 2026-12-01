@@ -130,9 +130,19 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 		return nil, fmt.Errorf("hooks.json written but failed to remove legacy feature flag: %w", err)
 	}
 
+	// The command rule lets ox write its state outside Codex's sandbox. A
+	// failure here must not undo the hooks, which already work without it.
+	files := []string{hooksPath}
+	rulesPath, err := installRules(p.RepoRoot, p.Scope)
+	if err != nil {
+		log.Printf("WARN: Codex command rules not installed: %v", err)
+	} else if rulesPath != "" {
+		files = append(files, rulesPath)
+	}
+
 	return &adapterprotocol.InstallHooksResponse{
 		Installed:    true,
-		FilesWritten: []string{hooksPath},
+		FilesWritten: files,
 		Hooks:        codexHookEvents,
 	}, nil
 }
@@ -170,6 +180,22 @@ func handleCheckHooks(p adapterprotocol.HookParams) (*adapterprotocol.CheckHooks
 // --- uninstall ---
 
 func handleUninstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.UninstallHooksResponse, error) {
+	resp, err := uninstallHooksFile(p)
+	if err != nil {
+		return nil, err
+	}
+	// The rules go whether or not a hooks file was left to edit.
+	rulesPath, rulesErr := uninstallRules(p.RepoRoot, p.Scope)
+	if rulesErr != nil {
+		return nil, rulesErr
+	}
+	if rulesPath != "" {
+		resp.FilesModified = append(resp.FilesModified, rulesPath)
+	}
+	return resp, nil
+}
+
+func uninstallHooksFile(p adapterprotocol.HookParams) (*adapterprotocol.UninstallHooksResponse, error) {
 	hooksPath := resolveHooksPath(p.RepoRoot, p.Scope)
 
 	hooksMap, rawMap, err := readHooksFile(hooksPath)
