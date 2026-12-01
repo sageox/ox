@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -127,4 +130,53 @@ func TestStashWatch_FailedBaselineReportsNothing(t *testing.T) {
 	var buf bytes.Buffer
 	assert.Empty(t, watch.Report(ctx, "test", captureLogger(&buf)))
 	assert.Empty(t, buf.String())
+}
+
+// TestStashWatch_NestedWatchesReportOnce: timeout recovery inside a pull runs
+// AuditAndAbort, whose own watch reports the autostash the abort parks; the
+// pull's outer watch then sees the same stash. Each stash warns once.
+func TestStashWatch_NestedWatchesReportOnce(t *testing.T) {
+	t.Parallel()
+	f := newLedgerFixture(t)
+	ctx := context.Background()
+	f.write(f.local, "notes.txt", "one")
+	f.commitAll(f.local, "notes")
+
+	var buf bytes.Buffer
+	logger := captureLogger(&buf)
+	outer := WatchStashes(ctx, f.local)
+	inner := WatchStashes(ctx, f.local)
+
+	f.write(f.local, "notes.txt", "two")
+	oid := f.git(f.local, "stash", "create")
+	f.git(f.local, "stash", "store", "-m", "autostash", oid)
+
+	require.Len(t, inner.Report(ctx, "inner", logger), 1)
+	assert.Empty(t, outer.Report(ctx, "outer", logger), "the outer watch must not report what the inner one did")
+	assert.Equal(t, 1, strings.Count(buf.String(), `"op":"autostash_stranded"`), "one warning per stash:\n%s", buf.String())
+}
+
+// TestStashWatch_RecoverHintQuotesThePath: the hint is meant to be pasted.
+func TestStashWatch_RecoverHintQuotesThePath(t *testing.T) {
+	t.Parallel()
+	f := newLedgerFixture(t)
+	ctx := context.Background()
+	f.write(f.local, "notes.txt", "one")
+	f.commitAll(f.local, "notes")
+	odd := filepath.Join(t.TempDir(), "it's a $(ledger); x")
+	require.NoError(t, os.Rename(f.local, odd))
+
+	watch := WatchStashes(ctx, odd)
+	f.write(odd, "notes.txt", "two")
+	oid := f.git(odd, "stash", "create")
+	f.git(odd, "stash", "store", "-m", "autostash", oid)
+
+	var buf bytes.Buffer
+	require.Len(t, watch.Report(ctx, "test", captureLogger(&buf)), 1)
+	rec := findRecord(parseLogRecords(t, &buf), "autostash left in the stash list; its changes are not in the working tree")
+	require.NotNil(t, rec)
+	hint, _ := rec["recover"].(string)
+	out, err := exec.Command("sh", "-c", hint).CombinedOutput()
+	require.NoError(t, err, "the hint must run as pasted: %s\n%s", hint, out)
+	assert.Contains(t, string(out), "notes.txt")
 }

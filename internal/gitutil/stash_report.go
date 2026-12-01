@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -44,6 +45,16 @@ func ListStashes(ctx context.Context, repoPath string) ([]StashEntry, error) {
 // could not put back and parked in the stash list instead.
 func (e StashEntry) IsAutostash() bool {
 	return e.Subject == "autostash" || e.Subject == leftoverAutostashMessage
+}
+
+// reportedStashes holds repo+sha of every stash already warned about in this
+// process, so a stash warns at most once however many watches see it.
+var reportedStashes sync.Map
+
+// shellQuote single-quotes s for a POSIX shell, so a pasted hint keeps a path
+// with spaces, quotes or metacharacters as one argument.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // StashWatch reports autostashes that appear in the stash list after it was
@@ -93,12 +104,17 @@ func (w *StashWatch) Report(ctx context.Context, op string, logger *slog.Logger)
 			continue
 		}
 		w.known[e.SHA] = struct{}{}
+		// nested watches (a pull's, and the abort inside its timeout recovery)
+		// each see the same stash; the first to report it owns the warning
+		if _, dup := reportedStashes.LoadOrStore(w.repoPath+"\x00"+e.SHA, struct{}{}); dup {
+			continue
+		}
 		stranded = append(stranded, e)
 		if logger != nil {
 			logger.Warn("autostash left in the stash list; its changes are not in the working tree",
 				"op", "autostash_stranded", "repo", w.repoPath, "during", op,
 				"stash_ref", e.Ref, "stash_sha", e.SHA,
-				"recover", "git -C "+w.repoPath+" stash show --name-only "+e.Ref)
+				"recover", "git -C "+shellQuote(w.repoPath)+" stash show --name-only "+e.Ref)
 		}
 	}
 	return stranded

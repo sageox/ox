@@ -128,6 +128,9 @@ func TestWithRepoLock_LockFileSurvivesLockSweep(t *testing.T) {
 // TestWithRepoLock_OneDeadlineAcrossBothLocks: the 2-minute bound covers the
 // whole acquisition, not each of the two locks in turn.
 func TestWithRepoLock_OneDeadlineAcrossBothLocks(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: waits out a 1s lock deadline")
+	}
 	repo := newLockableClone(t)
 	inodeLock, ok := repoInodeLockFile(repo)
 	require.True(t, ok)
