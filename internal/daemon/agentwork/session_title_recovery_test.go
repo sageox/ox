@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,56 +87,70 @@ func recoverFromScratch(t *testing.T, adapter *titleReplayAdapter, edit func(*se
 	return recPath, rawPath, recovered, err
 }
 
-// The reviewer's case: a rebuild from scratch of a paused recording whose
-// transcript begins with a repeat of the seeded title. Live capture wrote no
-// line for that repeat, so the pause range [1,2) holds the private turn; by
-// entry index it would hold the public one and write the private one. The
-// mapping cannot be reproduced from the transcript, so the rebuild is refused
-// and the recording left as it is: the private turn is never written.
-func TestRecoveryRefusesToRebuildAPausedRecordingWithTitlesFromScratch(t *testing.T) {
-	after := time.Now()
+// A rebuild from scratch of a paused recording places each entry by where it
+// was written, not by its index: the pause ranges count the lines live
+// capture wrote, which a repeated title (here) or a paused turn read after the
+// resume did not add. [seeded-title repeat, public turn, paused private turn]
+// with the pause between bytes 200 and 300: the public turn is written, the
+// private one never is. By time, where no position is known, the same.
+func TestRecoveryRebuildsAPausedRecordingByPlace(t *testing.T) {
+	pausedAt := time.Now().Add(-10 * time.Minute)
+	resumedAt := pausedAt.Add(5 * time.Minute)
 	seed := titleSeen(t, "Plan update")
-	adapter := &titleReplayAdapter{name: "title-recovery-paused", entries: []adapters.RawEntry{
-		{Timestamp: after, Role: adapterprotocol.RoleTitle, Content: "Plan update", End: 150},
-		{Timestamp: after, Role: adapterprotocol.RoleUser, Content: "public turn"},
-		{Timestamp: after, Role: adapterprotocol.RoleAssistant, Content: "private turn"},
+	tests := map[string][]adapters.RawEntry{
+		"by position": {
+			{Timestamp: resumedAt.Add(time.Minute), Role: adapterprotocol.RoleTitle, Content: "Plan update", End: 150},
+			{Timestamp: resumedAt.Add(time.Minute), Role: adapterprotocol.RoleUser, Content: "public turn", End: 180},
+			{Timestamp: resumedAt.Add(time.Minute), Role: adapterprotocol.RoleAssistant, Content: "private turn", End: 250},
+		},
+		"by time": {
+			{Timestamp: pausedAt.Add(-time.Minute), Role: adapterprotocol.RoleUser, Content: "public turn"},
+			{Timestamp: pausedAt.Add(time.Minute), Role: adapterprotocol.RoleAssistant, Content: "private turn"},
+		},
+	}
+	for name, entries := range tests {
+		t.Run(name, func(t *testing.T) {
+			adapter := &titleReplayAdapter{name: "recovery-by-place-" + strings.ReplaceAll(name, " ", "-"), entries: entries}
+			_, rawPath, recovered, err := recoverFromScratch(t, adapter, func(s *session.RecordingState) {
+				s.StartedAt = pausedAt.Add(-time.Hour)
+				s.StartTitleSHA256, s.LastTitleSHA256 = seed, seed
+				s.Lifecycle = []session.LifecycleEvent{
+					{Action: session.LifecycleActionPause, At: pausedAt, Seq: 1, Offset: 200},
+					{Action: session.LifecycleActionResume, At: resumedAt, Seq: 2, Offset: 300},
+				}
+			})
+			require.NoError(t, err)
+			require.True(t, recovered)
+			data, err := os.ReadFile(rawPath)
+			require.NoError(t, err)
+			require.Contains(t, string(data), "public turn")
+			require.NotContains(t, string(data), "private turn", "a paused turn is never written")
+			require.NotContains(t, string(data), "Plan update", "the seeded title is not published again")
+		})
+	}
+}
+
+// An entry with neither a position nor a time cannot be placed against the
+// pause, so the rebuild is refused and the recording left for review: the
+// private turn is never written, and nothing is deleted.
+func TestRecoveryRefusesToRebuildAPausedRecordingItCannotPlace(t *testing.T) {
+	pausedAt := time.Now().Add(-10 * time.Minute)
+	adapter := &titleReplayAdapter{name: "recovery-unplaceable", entries: []adapters.RawEntry{
+		{Role: adapterprotocol.RoleUser, Content: "public turn"},
+		{Role: adapterprotocol.RoleAssistant, Content: "private turn"},
 	}}
 	recPath, rawPath, recovered, err := recoverFromScratch(t, adapter, func(s *session.RecordingState) {
-		s.StartTitleSHA256, s.LastTitleSHA256 = seed, seed
 		s.Lifecycle = []session.LifecycleEvent{
-			{Action: session.LifecycleActionPause, At: after, Seq: 1},
-			{Action: session.LifecycleActionResume, At: after, Seq: 2},
+			{Action: session.LifecycleActionPause, At: pausedAt, Seq: 1, Offset: 200},
+			{Action: session.LifecycleActionResume, At: pausedAt.Add(time.Minute), Seq: 2, Offset: 300},
 		}
 	})
 	written, _ := os.ReadFile(rawPath) // absent when nothing was written
 	require.NotContains(t, string(written), "private turn", "a paused turn is never written")
-	require.ErrorContains(t, err, "cannot rebuild a paused recording")
+	require.ErrorContains(t, err, "neither a position nor a time")
 	require.False(t, recovered)
 	require.NoFileExists(t, rawPath)
-	require.NoFileExists(t, rawPath+".tmp")
 	require.FileExists(t, recPath, "the recording is left for review, never deleted")
-}
-
-// Without titles every entry was one line, so the same rebuild maps its pause
-// range exactly: the public turn is written, the private one is not.
-func TestRecoveryRebuildsAPausedRecordingWithoutTitlesExactly(t *testing.T) {
-	after := time.Now()
-	adapter := &titleReplayAdapter{name: "title-recovery-untitled", entries: []adapters.RawEntry{
-		{Timestamp: after, Role: adapterprotocol.RoleUser, Content: "public turn"},
-		{Timestamp: after, Role: adapterprotocol.RoleAssistant, Content: "private turn"},
-	}}
-	_, rawPath, recovered, err := recoverFromScratch(t, adapter, func(s *session.RecordingState) {
-		s.Lifecycle = []session.LifecycleEvent{
-			{Action: session.LifecycleActionPause, At: after, Seq: 1},
-			{Action: session.LifecycleActionResume, At: after, Seq: 2},
-		}
-	})
-	require.NoError(t, err)
-	require.True(t, recovered)
-	data, err := os.ReadFile(rawPath)
-	require.NoError(t, err)
-	require.Contains(t, string(data), "public turn")
-	require.NotContains(t, string(data), "private turn")
 }
 
 // A rebuild from scratch replays from the start boundary, so it starts from

@@ -264,7 +264,9 @@ func TestResumeStaysPausedWhenItCannotMeasureTheTranscript(t *testing.T) {
 	state, err = session.LoadRecordingStateForAgent(projectRoot, agentID)
 	require.NoError(t, err)
 	require.Nil(t, state.SuspendedAt)
-	require.Zero(t, state.ResumeOffset)
+	resumed := state.Lifecycle[len(state.Lifecycle)-1]
+	require.Equal(t, session.LifecycleActionResume, resumed.Action)
+	require.Zero(t, resumed.Offset, "nothing was written: the span closes at the beginning")
 }
 
 // A rewrite that withholds a title leaves a declared gap in its place; lint
@@ -353,4 +355,92 @@ func TestLegacyStopPathWritesTitlesAsTitleLines(t *testing.T) {
 	require.Equal(t, []string{"Fix login"}, titles)
 	require.Equal(t, 3, lines)
 	require.Equal(t, lines, result.EntryCount)
+}
+
+// The pause and resume commands record where the transcript ended; a turn the
+// agent wrote between them, read only after the resume, is not captured: not
+// written, not counted, not streamed. A turn after the resume is.
+func TestTurnWrittenWhilePausedIsNotCapturedAfterResume(t *testing.T) {
+	projectRoot := pauseResumeProject(t)
+	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+	require.NoError(t, os.WriteFile(transcript, bytes.Repeat([]byte("x"), 100), 0o600))
+	const agentID = "OxPausedTurn"
+	state, err := session.StartRecording(projectRoot, session.StartRecordingOptions{
+		AgentID: agentID, AdapterName: "generic", SessionFile: transcript, StartOffset: 100, StartOffsetKnown: true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = session.ClearRecordingStateForAgent(projectRoot, agentID) })
+	inst := &agentinstance.Instance{AgentID: agentID}
+	grow := func(n int) {
+		t.Helper()
+		f, err := os.OpenFile(transcript, os.O_APPEND|os.O_WRONLY, 0o600)
+		require.NoError(t, err)
+		_, err = f.Write(bytes.Repeat([]byte("y"), n))
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+	}
+	captureStdoutForPlanCLI(t, func() { require.NoError(t, runAgentSessionPause(inst, nil)) })
+	grow(200) // the agent works while paused: a turn ends at byte 250
+	captureStdoutForPlanCLI(t, func() { require.NoError(t, runAgentSessionResume(inst, nil)) })
+	grow(100) // after the resume: a turn ends at byte 350
+
+	current, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	var pause, resume session.LifecycleEvent
+	for _, e := range current.Lifecycle {
+		switch e.Action {
+		case session.LifecycleActionPause:
+			pause = e
+		case session.LifecycleActionResume:
+			resume = e
+		}
+	}
+	require.Equal(t, int64(100), pause.Offset, "the pause records where the transcript ended")
+	require.Equal(t, int64(300), resume.Offset, "so does the resume")
+
+	at := time.Now().UTC()
+	raw := filepath.Join(state.SessionPath, ledgerFileRaw)
+	require.NoError(t, os.WriteFile(raw, []byte(`{"type":"header"}`+"\n"), 0o600))
+	w, err := session.NewRawWriter(raw, projectRoot)
+	require.NoError(t, err)
+	batch, err := w.AppendRecordingBatch(filepath.Join(state.SessionPath, ".recording.json"), []session.Entry{
+		{Type: session.EntryTypeAssistant, Timestamp: at, Content: "PRIVATE while paused", SourceEnd: 250},
+		{Type: session.EntryTypeUser, Timestamp: at, Content: "public after the resume", SourceEnd: 350},
+	}, 400)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	require.NotContains(t, string(batch.Bytes), "PRIVATE")
+	require.Contains(t, string(batch.Bytes), "public after the resume")
+	require.Equal(t, 1, batch.Entries)
+}
+
+// A pause never waits on measuring the transcript: unmeasured, it records no
+// position, so its span starts at the transcript's beginning (holding back
+// more, never less), and the recording is paused all the same.
+func TestPauseProceedsWhenItCannotMeasureTheTranscript(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a directory the test cannot read")
+	}
+	projectRoot := pauseResumeProject(t)
+	locked := filepath.Join(t.TempDir(), "locked")
+	require.NoError(t, os.Mkdir(locked, 0o700))
+	transcript := filepath.Join(locked, "transcript.jsonl")
+	require.NoError(t, os.WriteFile(transcript, []byte("{}\n"), 0o600))
+	const agentID = "OxPauseStat"
+	_, err := session.StartRecording(projectRoot, session.StartRecordingOptions{
+		AgentID: agentID, AdapterName: "generic", SessionFile: transcript, StartOffset: 3, StartOffsetKnown: true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = session.ClearRecordingStateForAgent(projectRoot, agentID) })
+	require.NoError(t, os.Chmod(locked, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	inst := &agentinstance.Instance{AgentID: agentID}
+	captureStdoutForPlanCLI(t, func() { require.NoError(t, runAgentSessionPause(inst, nil)) })
+	require.NoError(t, os.Chmod(locked, 0o700))
+	state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	require.NotNil(t, state.SuspendedAt)
+	pause := state.Lifecycle[len(state.Lifecycle)-1]
+	require.Equal(t, session.LifecycleActionPause, pause.Action)
+	require.Zero(t, pause.Offset)
 }

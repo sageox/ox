@@ -35,12 +35,12 @@ const (
 // one line.
 var wantTitleRead = []adapterprotocol.RawEntry{
 	{Timestamp: "2026-11-30T20:41:07Z", Role: adapterprotocol.RoleTitle, Content: rawFirstTitle, End: fixtureLineEnd(0)},
-	{Timestamp: "2026-11-30T20:41:07Z", Role: adapterprotocol.RoleUser, Content: "Fix the login redirect"},
+	{Timestamp: "2026-11-30T20:41:07Z", Role: adapterprotocol.RoleUser, Content: "Fix the login redirect", End: fixtureLineEnd(1)},
 	{Timestamp: "2026-11-30T20:41:07Z", Role: adapterprotocol.RoleTitle, Content: firstTitle, End: fixtureLineEnd(3)},
-	{Timestamp: "2026-11-30T20:41:09Z", Role: adapterprotocol.RoleAssistant, Content: "Looking at the auth handler."},
+	{Timestamp: "2026-11-30T20:41:09Z", Role: adapterprotocol.RoleAssistant, Content: "Looking at the auth handler.", End: fixtureLineEnd(4)},
 	{Timestamp: "2026-11-30T20:41:09Z", Role: adapterprotocol.RoleTitle, Content: secondTitle, End: fixtureLineEnd(6)},
-	{Timestamp: "2026-11-30T20:41:15Z", Role: adapterprotocol.RoleAssistant, Content: "Found it: the session check runs after the redirect."},
-	{Timestamp: "2026-11-30T20:41:20Z", Role: adapterprotocol.RoleUser, Content: "Ship it"},
+	{Timestamp: "2026-11-30T20:41:15Z", Role: adapterprotocol.RoleAssistant, Content: "Found it: the session check runs after the redirect.", End: fixtureLineEnd(7)},
+	{Timestamp: "2026-11-30T20:41:20Z", Role: adapterprotocol.RoleUser, Content: "Ship it", End: fixtureLineEnd(10)},
 }
 
 // fixtureLineEnd is the byte offset just past the fixture's line n (0-based).
@@ -122,6 +122,12 @@ func TestAITitlesLeaveTurnEntriesUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	turns := slices.DeleteFunc(slices.Clone(with), func(e adapterprotocol.RawEntry) bool { return e.Role == adapterprotocol.RoleTitle })
+	// positions differ by construction: the ai-title lines were removed
+	for _, entries := range [][]adapterprotocol.RawEntry{turns, without} {
+		for i := range entries {
+			entries[i].End = 0
+		}
+	}
 	if !slices.Equal(turns, without) {
 		t.Fatalf("turns with titles:\n%v\nwithout:\n%v", turns, without)
 	}
@@ -162,12 +168,17 @@ func TestPagedReadsCarryEveryTitleChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var largest int64
-	for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
-		entries, err := parseLine(line)
+	var largest, end int64
+	for _, line := range bytes.SplitAfter(data, []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		end += int64(len(line))
+		entries, err := parseLine(bytes.TrimSpace(line))
 		if err != nil {
 			t.Fatal(err)
 		}
+		placeAt(entries, end) // as the reader places them: positions are bytes too
 		largest = max(largest, responseBytes(entries))
 	}
 	want := keepTitleChanges(wantTitleRead)

@@ -540,7 +540,7 @@ func (r *Redactor) RedactString(input string) (output string, found []string) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	guarded, foundMap, _ := r.guardWithLegacy(input)
+	guarded, foundMap, _ := r.guardWithLegacy(input, nil)
 	output = guarded
 	var additive map[string]bool
 	output, additive = r.redactPatterns(output)
@@ -601,7 +601,7 @@ func (r *Redactor) RedactStringWithDetails(input string) (output string, results
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	output, _, results = r.guardWithLegacy(input)
+	output, _, results = r.guardWithLegacy(input, nil)
 
 	lowerInput := strings.ToLower(output)
 
@@ -939,7 +939,13 @@ func redactStructuredMap(data map[string]any) bool {
 // guardWithLegacy preserves fixed markers only after the mandatory guard
 // proves their removal spans cover every detected original value. Pattern
 // names and sources cannot confer trust or suppress that original scan.
-func (r *Redactor) guardWithLegacy(input string) (string, map[string]bool, []RedactionResult) {
+//
+// keys are spans of input (JSON object keys) no fixed-marker pattern may
+// touch: a project rule names words to hide in what was said, and a key is the
+// shape of the line, so a rule for "content" must not rename the content
+// field. The mandatory scan still covers keys, so a credential used as a key
+// is redacted all the same.
+func (r *Redactor) guardWithLegacy(input string, keys [][2]int) (string, map[string]bool, []RedactionResult) {
 	var edits []secretguard.TextReplacement
 	var legacy []RedactionResult
 	lower := strings.ToLower(input)
@@ -948,7 +954,7 @@ func (r *Redactor) guardWithLegacy(input string) (string, map[string]bool, []Red
 			continue
 		}
 		for _, span := range pattern.Pattern.FindAllStringIndex(input, -1) {
-			if span[0] == span[1] || matchSkipped(input[span[0]:span[1]], pattern.SkipIf) {
+			if span[0] == span[1] || matchSkipped(input[span[0]:span[1]], pattern.SkipIf) || overlapsAny(span, keys) {
 				continue
 			}
 			overlap := false
@@ -985,7 +991,7 @@ func (r *Redactor) redactStructuredMapWithLegacy(data map[string]any) bool {
 	if err != nil {
 		return false
 	}
-	out, _, _ := r.guardWithLegacy(string(encoded))
+	out, _, _ := r.guardWithLegacy(string(encoded), jsonKeySpans(string(encoded)))
 	if out == string(encoded) {
 		return false
 	}
@@ -1010,4 +1016,50 @@ func (r *Redactor) redactStructuredMapWithLegacy(data map[string]any) bool {
 		data[key] = value
 	}
 	return true
+}
+
+func overlapsAny(span []int, spans [][2]int) bool {
+	for _, k := range spans {
+		if span[0] < k[1] && span[1] > k[0] {
+			return true
+		}
+	}
+	return false
+}
+
+// jsonKeySpans returns where each object key lies in encoded, as json.Marshal
+// writes JSON (no whitespace, the same escaping for a key on its own), at
+// every depth. Text inside a string value (embedded JSON in tool_input) is a
+// value, not a key.
+func jsonKeySpans(encoded string) [][2]int {
+	dec := json.NewDecoder(strings.NewReader(encoded))
+	type container struct{ object, wantKey bool }
+	var stack []container
+	var spans [][2]int
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return spans
+		}
+		if delim, ok := tok.(json.Delim); ok {
+			switch delim {
+			case '{':
+				stack = append(stack, container{object: true, wantKey: true})
+				continue
+			case '[':
+				stack = append(stack, container{})
+				continue
+			}
+			stack = stack[:len(stack)-1] // a closed container is a value of its parent
+		} else if key, ok := tok.(string); ok && len(stack) > 0 && stack[len(stack)-1].wantKey {
+			quoted, _ := json.Marshal(key)
+			end := int(dec.InputOffset())
+			spans = append(spans, [2]int{end - len(quoted), end})
+			stack[len(stack)-1].wantKey = false
+			continue
+		}
+		if n := len(stack); n > 0 && stack[n-1].object {
+			stack[n-1].wantKey = true
+		}
+	}
 }

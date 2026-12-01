@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"time"
 
@@ -79,6 +80,14 @@ func runAgentSessionPause(inst *agentinstance.Instance, _ []string) error {
 		sessionName string
 	)
 	if err := updateRecordingControl(projectRoot, state, session.LifecycleActionPause, func(s *session.RecordingState) {
+		// where the pause's span begins: what the agent writes after it is
+		// off the record even if it is read only after the resume. A pause
+		// never waits on it; unmeasured, the span starts at the transcript's
+		// beginning, which only ever holds back more.
+		position, err := session.TranscriptPosition(s)
+		if err != nil {
+			slog.Warn("session_pause_position_unknown", "session_id", s.SessionID, "agent_id", s.AgentID, "error", err)
+		}
 		seq = s.EntryCount
 		s.SuspendedAt = &now
 		s.PauseCount++
@@ -89,6 +98,8 @@ func runAgentSessionPause(inst *agentinstance.Instance, _ []string) error {
 			Action: session.LifecycleActionPause,
 			At:     now,
 			Seq:    seq,
+			Offset: position,
+			Epoch:  s.TranscriptEpoch,
 		})
 	}); err != nil {
 		return fmt.Errorf("failed to mark recording suspended: %w", err)

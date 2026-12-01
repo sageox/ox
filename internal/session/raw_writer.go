@@ -49,11 +49,11 @@ type RawWriter struct {
 	// over raw.jsonl is taken from it, never from the entries handed in.
 	lines int
 
-	// For titles decided outside a capture batch (WriteEntry, SeeTitle,
+	// For entries decided outside a capture batch (WriteEntry, SeeTitle,
 	// SessionWriter.WriteTitle): the digest of the last title seen, and the
-	// recording whose span places them (DecideTitlesFor); nil places none.
-	lastTitle      string
-	titleRecording *RecordingState
+	// recording whose span places them (DecideEntriesFor); nil places none.
+	lastTitle string
+	recording *RecordingState
 }
 
 // AppendedBatch is exactly what one committed capture batch added to
@@ -163,6 +163,9 @@ func (w *RawWriter) writeEntry(entry *SessionEntry) error {
 	if entry == nil {
 		return fmt.Errorf("raw writer: nil entry")
 	}
+	if entry.Type != SessionEntryTypeTitle && OutsideRecording(w.recording, *entry) {
+		return nil // a replay writes nothing the recording never captured
+	}
 	if entry.Type == SessionEntryTypeTitle {
 		_, err := w.decideTitle(entry, false)
 		return err
@@ -205,20 +208,21 @@ func (w *RawWriter) encode(v any) error {
 // into no line at all.
 func (w *RawWriter) Lines() int { return w.lines }
 
-// DecideTitlesFor makes the writer decide the titles it is handed outside a
+// DecideEntriesFor makes the writer decide the entries it is handed outside a
 // capture batch (WriteEntry, SeeTitle, SessionWriter.WriteTitle) as state's
 // recording would, for a writer that rebuilds or recovers it from the agent's
-// transcript: a title placed outside its span (TitleOutsideRecording) is
-// seen, never written, and seen is the digest of the title in effect where the
-// replay begins. That is StartTitleSeed for a replay from the start boundary
-// (LastTitleSHA256 has moved on with every change since), and LastTitleSHA256
-// for one that continues after the capture checkpoint.
-func (w *RawWriter) DecideTitlesFor(state *RecordingState, seen string) {
+// transcript: an entry written outside what the recording captured
+// (OutsideRecording: before its start, or while paused) writes no line; a
+// title there still counts as seen. seen is the digest of the title in
+// effect where the replay begins: StartTitleSeed for a replay from the start
+// boundary (LastTitleSHA256 has moved on with every change since), and
+// LastTitleSHA256 for one that continues after the capture checkpoint.
+func (w *RawWriter) DecideEntriesFor(state *RecordingState, seen string) {
 	if state == nil {
 		return
 	}
 	scope := *state
-	w.lastTitle, w.titleRecording = seen, &scope
+	w.lastTitle, w.recording = seen, &scope
 }
 
 // SeeTitle decides a title read while the recording was paused: it counts as
@@ -235,7 +239,7 @@ func (w *RawWriter) SeeTitle(entry *SessionEntry) error {
 // "" when it was not.
 func (w *RawWriter) decideTitle(entry *SessionEntry, paused bool) (bool, error) {
 	data := TitleLine(*entry)
-	wrote, err := w.decideTitleLine(data, entry.SourceEnd, paused)
+	wrote, err := w.decideTitleLine(data, *entry, paused)
 	entry.Content = ""
 	if wrote {
 		entry.Content, _ = data["title"].(string)
@@ -243,19 +247,19 @@ func (w *RawWriter) decideTitle(entry *SessionEntry, paused bool) (bool, error) 
 	return wrote, err
 }
 
-// decideTitleLine decides a new title line placed at end in the agent's
-// transcript against the writer's own last seen title and recording span.
-func (w *RawWriter) decideTitleLine(data map[string]any, end int64, paused bool) (bool, error) {
-	hidden := paused || TitleOutsideRecording(w.titleRecording, end)
+// decideTitleLine decides the title line data of entry against the writer's
+// own last seen title and recording span.
+func (w *RawWriter) decideTitleLine(data map[string]any, entry SessionEntry, paused bool) (bool, error) {
+	hidden := paused || OutsideRecording(w.recording, entry)
 	return w.putTitle(data, titleDecision{seen: &w.lastTitle, hidden: hidden})
 }
 
 // decideTitleLineLocked is decideTitleLine under the append lock.
-func (w *RawWriter) decideTitleLineLocked(data map[string]any, end int64) (bool, error) {
+func (w *RawWriter) decideTitleLineLocked(data map[string]any, entry SessionEntry) (bool, error) {
 	var wrote bool
 	err := w.withAppendLock(func() error {
 		var err error
-		wrote, err = w.decideTitleLine(data, end, false)
+		wrote, err = w.decideTitleLine(data, entry, false)
 		return err
 	})
 	return wrote, err
@@ -840,8 +844,17 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 		w.openBatch()
 		defer w.closeBatch() // a failed batch hands nothing on
 		before := w.lines
+		suspended := state.IsSuspended()
 		for i := range entries {
 			if entries[i].Type != SessionEntryTypeTitle {
+				// Read while paused, a turn is written and its pause masks it
+				// at publication. Written while paused (or before the start)
+				// but read only after the resume, it would land past the
+				// pause's mask: it is not captured at all, as it would not
+				// have been had the capture run during the pause.
+				if !suspended && OutsideRecording(state, entries[i]) {
+					continue
+				}
 				if err := w.writeEntry(&entries[i]); err != nil {
 					return err
 				}
@@ -849,12 +862,12 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 			}
 			// Each read resends the title it ends on; the stream wants one line
 			// per change, against what this recording has seen (kept only if
-			// the batch commits). A title read while paused, or placed before
-			// the start or the last resume, describes off-the-record work: seen,
+			// the batch commits). A title read while paused, or written before
+			// the start or while paused, describes off-the-record work: seen,
 			// never written, so Claude Code rewriting it unchanged later does
 			// not publish it either. Only a title that then changes is.
 			line := TitleLine(entries[i])
-			hidden := state.IsSuspended() || TitleOutsideRecording(state, entries[i].SourceEnd)
+			hidden := suspended || OutsideRecording(state, entries[i])
 			wrote, err := w.putTitle(line, titleDecision{seen: &state.LastTitleSHA256, hidden: hidden})
 			if err != nil {
 				return err

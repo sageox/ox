@@ -127,6 +127,7 @@ func readSessionFile(path string) ([]adapterprotocol.RawEntry, *adapterprotocol.
 		if err != nil {
 			return nil, err
 		}
+		placeAt(parsed, end)
 		// a whole-file read cannot be chunked, and its consumers (import,
 		// finalize) do not stream, so images stay out of it
 		parsed = slices.DeleteFunc(parsed, func(e adapterprotocol.RawEntry) bool { return e.Role == adapterprotocol.RoleMedia })
@@ -182,6 +183,7 @@ func readPage(path string, offset, limit int64) ([]adapterprotocol.RawEntry, int
 		if err != nil {
 			return nil, err
 		}
+		placeAt(entries, end)
 		if n := responseBytes(entries); n > room {
 			// no page could ever carry it; without this every read would stop
 			// before it again, or carry it past the daemon's limit and fail
@@ -481,6 +483,16 @@ func parseLine(line []byte) ([]adapterprotocol.RawEntry, error) {
 		return nil, err
 	}
 	return parseRecord(&raw)
+}
+
+// placeAt records where in the transcript a record's entries were written
+// (RawEntry.End): ox places them by it, so what the agent wrote while a
+// recording was paused stays off the record even when it is read after the
+// resume.
+func placeAt(entries []adapterprotocol.RawEntry, end int64) {
+	for i := range entries {
+		entries[i].End = end
+	}
 }
 
 // parseRecord returns a decoded record's turn entries. Titles are not turns:

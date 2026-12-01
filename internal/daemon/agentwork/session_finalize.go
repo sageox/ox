@@ -3931,16 +3931,17 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	}
 	entries := session.ConvertRawEntries(filtered)
 	ranges := session.BuildSegmentRanges(state.Lifecycle)
-	if len(captured) == 0 && hasPauseHistory(state.Lifecycle) && slices.ContainsFunc(entries, func(e session.Entry) bool { return e.Type == session.EntryTypeTitle }) {
-		// Pause ranges count the lines live capture wrote, and a title can
-		// be decided into no line. Rebuilt from scratch, which titles were
-		// lines is not in the transcript (whether one was read before or
-		// after a resume, the redaction policy then), and a wrong guess
-		// moves a range onto a private turn. Leave the recording for review;
-		// nothing is deleted. Without titles every entry is one line and the
-		// mapping below is exact; after a captured prefix it is too, since a
-		// range over uncaptured entries is empty or runs to the end.
-		return false, fmt.Errorf("cannot rebuild a paused recording with agent titles from its transcript: its pause ranges count lines that cannot be reproduced")
+	// A rebuild from scratch cannot mask a paused recording by its pause
+	// ranges: they count the lines live capture wrote, and live capture writes
+	// none for a repeated title, or for an entry written while paused but read
+	// only after the resume. So each entry is placed instead, by where (or,
+	// failing that, when) it was written (session.OutsideRecording), which
+	// needs no line count. An entry that cannot be placed leaves the recording
+	// for review; nothing is deleted. After a captured prefix the ranges stay
+	// exact: a range over entries never captured is empty or runs to the end.
+	byPlace := len(captured) == 0 && hasPauseHistory(state.Lifecycle)
+	if byPlace && slices.ContainsFunc(entries, func(e session.Entry) bool { return !session.PlaceableInRecording(&state, e) }) {
+		return false, fmt.Errorf("cannot rebuild a paused recording from its transcript: an entry has neither a position nor a time to place it by")
 	}
 	if len(entries) == 0 && len(ranges) == 0 {
 		if len(captured) == 0 {
@@ -4008,15 +4009,16 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	if err := rw.WriteRaw(header); err != nil {
 		return false, err
 	}
-	// newly read titles are decided as the live recording would have
-	// decided them: against the title in effect where this replay begins
-	// (the start's for a rebuild from scratch, the checkpoint's after a
-	// captured prefix) and its span
+	// newly read entries are decided as the live recording would have
+	// decided them: by its span (nothing written before its start or while
+	// paused), and titles against the title in effect where this replay
+	// begins (the start's for a rebuild from scratch, the checkpoint's after
+	// a captured prefix)
 	seen := state.LastTitleSHA256
 	if len(captured) == 0 {
 		seen = session.StartTitleSeed(repoRoot, &state)
 	}
-	rw.DecideTitlesFor(&state, seen)
+	rw.DecideEntriesFor(&state, seen)
 	headerLines := rw.Lines()
 	for i, entry := range captured {
 		if session.IsSeqExcluded(i, ranges) {
@@ -4027,7 +4029,7 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 		}
 	}
 	for i := range entries {
-		if session.IsSeqExcluded(len(captured)+i, ranges) {
+		if !byPlace && session.IsSeqExcluded(len(captured)+i, ranges) {
 			if entries[i].Type == session.EntryTypeTitle {
 				// a paused title is seen, never written: its unchanged repeat
 				// after the pause is not published either

@@ -390,9 +390,9 @@ type RawEntry struct {
 	// Media is set only on RoleMedia entries.
 	Media *MediaRef `json:"media,omitempty"`
 	// End is the byte offset just past the transcript record the entry was
-	// written in, when the adapter knows it; 0 when not. ox places a title by
-	// it: one written before a recording's start, or before its last resume, is
-	// outside what the recording may publish, whatever time it carries.
+	// written in, when the adapter knows it; 0 when not. ox places an entry by
+	// it: one written before a recording's start, or while it was paused, is
+	// outside what the recording captures, whatever time it carries.
 	End int64 `json:"end,omitempty"`
 }
 
