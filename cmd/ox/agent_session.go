@@ -1193,7 +1193,8 @@ func alreadyRecordingMessage(agentID string, existing *session.RecordingState) s
 	var sb strings.Builder
 	sb.WriteString("a session is already being recorded")
 	if existing != nil {
-		fmt.Fprintf(&sb, " by %s agent %s since %s", existing.AdapterName, existing.AgentID, existing.StartedAt.Local().Format("2006-01-02 15:04"))
+		// the marker may come from a folder a repository writer controls
+		fmt.Fprintf(&sb, " by %s agent %s since %s", oneLine(existing.AdapterName), oneLine(existing.AgentID), existing.StartedAt.Local().Format("2006-01-02 15:04"))
 		if existing.ParentPID > 0 && !existing.IsAgentAlive() {
 			sb.WriteString(" (its process has exited)")
 		}

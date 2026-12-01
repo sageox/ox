@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -125,4 +126,15 @@ func TestAlreadyRecordingRefusalNamesTheOwnerAndTheFix(t *testing.T) {
 	assert.Contains(t, msg, "ox agent OxOwner1 session stop")
 
 	assert.Contains(t, alreadyRecordingMessage("OxOwner1", nil), "ox agent OxOwner1 session stop", "an unreadable owner still gets the fix")
+}
+
+// Failure prevented: a marker from a repository-writable folder carries a
+// newline or a terminal escape in its adapter name, and the refusal prints it
+// to the coworker's terminal as a forged line.
+func TestAlreadyRecordingRefusal_CannotCarryTerminalControls(t *testing.T) {
+	forged := &session.RecordingState{AgentID: "OxOwner1", AdapterName: "claude-code\n[ox] forged line\x1b]0;pwned\x07", StartedAt: time.Now()}
+	msg := alreadyRecordingMessage("OxOwner1", forged)
+	assert.NotContains(t, msg, "\x1b")
+	assert.NotContains(t, msg, "\a")
+	assert.Equal(t, 1, strings.Count(msg, "\n"), "only the refusal's own line break remains: %q", msg)
 }
