@@ -142,6 +142,7 @@ func TestRawJSONLSchema_ValidatesWriterOutput(t *testing.T) {
 		{"type": "tool", "content": "", "tool_output": "ok", "call_id": "toolu_01AbC"},
 		{"type": "tool", "content": "", "tool_name": "bash", "tool_input": "go test ./...", "tool_output": "ok"},
 		{"type": "system", "content": "Loaded coworker: code-reviewer", "coworker_name": "code-reviewer", "coworker_model": "sonnet"},
+		TitleLine(Entry{Type: EntryTypeTitle, Timestamp: stoppedAt, Content: "Fix the failing test"}),
 	} {
 		require.NoError(t, writer.WriteRaw(entry), "write raw entry type=%v", entry["type"])
 	}
@@ -150,7 +151,7 @@ func TestRawJSONLSchema_ValidatesWriterOutput(t *testing.T) {
 	require.NoError(t, writer.Close(), "close writer")
 
 	n := validateFileLines(t, sch, writer.FilePath())
-	require.Equal(t, 8, n, "expected header + 6 entries + footer")
+	require.Equal(t, 9, n, "expected header + 7 entries + footer")
 }
 
 // TestRawJSONLSchema_DocumentsEveryStoreMetaField is the anti-drift gate. The

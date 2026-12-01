@@ -44,6 +44,8 @@ var validSessionEntryTypes = map[string]bool{
 	"assistant": true,
 	"system":    true,
 	"tool":      true,
+	// names the session rather than being shown in it
+	string(session.EntryTypeTitle): true,
 }
 
 // invalidLeakedTypes are internal Claude Code types that should never appear

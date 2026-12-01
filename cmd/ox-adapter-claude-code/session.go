@@ -4,7 +4,8 @@
 // Each line is a JSON object with a "type" field: "human" (user), "assistant",
 // "tool_use", "tool_result", or "summary". Timestamps are in the "timestamp"
 // field (ISO 8601). Tool entries use "tool_name", "tool_input", and "call_id"
-// for correlation.
+// for correlation. "ai-title" records carry the title Claude Code gives the
+// session; they become title entries, one per change.
 //
 // Format reference: https://docs.anthropic.com/en/docs/claude-code
 package main
@@ -116,25 +117,30 @@ func handleReadMetadata(p adapterprotocol.ReadParams) (*adapterprotocol.ReadMeta
 
 func readSessionFile(path string) ([]adapterprotocol.RawEntry, *adapterprotocol.SessionMetadata, error) {
 	meta := &adapterprotocol.SessionMetadata{}
-	entries, _, err := adapterruntime.TailJSONL(path, 0, func(line []byte) ([]adapterprotocol.RawEntry, error) {
-		parsed, err := parseLine(line)
+	var titles titleTracker
+	entries, _, err := adapterruntime.TailJSONLAt(path, 0, func(line []byte, end int64) ([]adapterprotocol.RawEntry, error) {
+		var raw claudeCodeEntry
+		if err := json.Unmarshal(line, &raw); err != nil {
+			return nil, err
+		}
+		parsed, err := parseRecord(&raw)
 		if err != nil {
 			return nil, err
 		}
 		// a whole-file read cannot be chunked, and its consumers (import,
 		// finalize) do not stream, so images stay out of it
 		parsed = slices.DeleteFunc(parsed, func(e adapterprotocol.RawEntry) bool { return e.Role == adapterprotocol.RoleMedia })
-		var raw claudeCodeEntry
-		if json.Unmarshal(line, &raw) == nil {
-			if raw.Version != "" && meta.AgentVersion == "" {
-				meta.AgentVersion = raw.Version
-			}
-			if raw.Type == "assistant" && raw.Message != nil && raw.Message.Model != "" {
-				meta.Model = raw.Message.Model
-			}
+		if raw.Version != "" && meta.AgentVersion == "" {
+			meta.AgentVersion = raw.Version
 		}
-		return parsed, nil
+		if raw.Type == "assistant" && raw.Message != nil && raw.Message.Model != "" {
+			meta.Model = raw.Message.Model
+		}
+		return titles.attach(&raw, parsed, end), nil
 	})
+	if err == nil {
+		entries = titles.finish(path, entries)
+	}
 	return entries, meta, err
 }
 
@@ -166,8 +172,13 @@ const responseFramingBytes = 64
 func readPage(path string, offset, limit int64) ([]adapterprotocol.RawEntry, int64, error) {
 	room := limit - responseFramingBytes
 	var used int64
-	parse := func(line []byte) ([]adapterprotocol.RawEntry, error) {
-		entries, err := parseLine(line)
+	var titles titleTracker
+	parse := func(line []byte, end int64) ([]adapterprotocol.RawEntry, error) {
+		var raw claudeCodeEntry
+		if err := json.Unmarshal(line, &raw); err != nil {
+			return nil, err
+		}
+		entries, err := parseRecord(&raw)
 		if err != nil {
 			return nil, err
 		}
@@ -177,7 +188,9 @@ func readPage(path string, offset, limit int64) ([]adapterprotocol.RawEntry, int
 			entries = omitOversizedRecord(entries)
 			log.Printf("read-from-offset: a %d-byte record exceeds the %d-byte response budget; its text and image bytes are replaced by a gap marker", n, room)
 		}
-		return entries, nil
+		// attached after the oversize check, so a title is never blanked
+		// along with the record it rides on
+		return titles.attach(&raw, entries, end), nil
 	}
 	fits := func(entries []adapterprotocol.RawEntry) bool {
 		n := responseBytes(entries)
@@ -187,7 +200,11 @@ func readPage(path string, offset, limit int64) ([]adapterprotocol.RawEntry, int
 		used += n
 		return true
 	}
-	return adapterruntime.TailJSONLUntil(path, offset, parse, fits)
+	entries, next, err := adapterruntime.TailJSONLUntilAt(path, offset, parse, fits)
+	if err == nil {
+		entries = titles.finish(path, entries)
+	}
+	return entries, next, err
 }
 
 // responseBytes is the size entries add to a response, encoded the way
@@ -463,22 +480,119 @@ func parseLine(line []byte) ([]adapterprotocol.RawEntry, error) {
 	if err := json.Unmarshal(line, &raw); err != nil {
 		return nil, err
 	}
+	return parseRecord(&raw)
+}
 
-	switch raw.Type {
-	case "user", "assistant":
-		// process these
-	default:
-		return nil, nil
-	}
-
+// parseRecord returns a decoded record's turn entries. Titles are not turns:
+// a reader's titleTracker emits them, since a title is only worth sending
+// when it changes.
+func parseRecord(raw *claudeCodeEntry) ([]adapterprotocol.RawEntry, error) {
 	switch raw.Type {
 	case "user":
-		return parseUserEntry(&raw)
+		return parseUserEntry(raw)
 	case "assistant":
-		return parseAssistantEntry(&raw)
+		return parseAssistantEntry(raw)
 	}
-
 	return nil, nil
+}
+
+// aiTitleType is the record Claude Code keeps rewriting with the title it gave
+// the session: {"type":"ai-title","aiTitle":"…","sessionId":"…"}, with no
+// timestamp. It is rewritten between nearly every tool call, almost always
+// unchanged, and revised as the work changes.
+const aiTitleType = "ai-title"
+
+// titleTracker turns one read's ai-title records into title entries, one per
+// change. A read is a fresh adapter process, so it only knows its own records
+// and may repeat the title the previous read ended on; the recording drops that
+// repeat when it commits the batch (session.AppendRecordingBatch), which also
+// keeps a recording that starts mid-transcript from inheriting a title it was
+// never sent.
+//
+// The record has no time of its own, so a title takes the newest record time
+// before it in the read, or the next one when the read has none yet (a title
+// can open the file, or open a read that starts mid-turn), keeping times in
+// file order. Its position is its own: End is the end of its ai-title record,
+// which is what ox places it by, never the record it borrowed a time from.
+type titleTracker struct {
+	emitted    string    // the newest title this read emitted or holds
+	at         time.Time // the newest record time seen in this read
+	pending    string    // a changed title seen before any record time
+	pendingEnd int64     // where the pending title's ai-title record ends
+	// flushed is pending's entry once a later record gave it a time, until
+	// another title supersedes it; finish re-adds it if the page left that
+	// record for the next read.
+	flushed *adapterprotocol.RawEntry
+}
+
+// attach takes one decoded record and its turn entries and returns them with
+// any title now due placed in file order.
+func (t *titleTracker) attach(raw *claudeCodeEntry, entries []adapterprotocol.RawEntry, end int64) []adapterprotocol.RawEntry {
+	if ts := parseTS(raw.Timestamp); !ts.IsZero() {
+		t.at = ts
+		if t.pending != "" {
+			title := adapterruntime.TitleEntry(ts, t.pending)
+			title.End = t.pendingEnd
+			t.pending, t.flushed = "", &title
+			entries = append([]adapterprotocol.RawEntry{title}, entries...)
+		}
+	}
+	if raw.Type != aiTitleType {
+		return entries
+	}
+	// sent as written, never collapsed or clipped: ox redacts the whole title
+	// before it shortens it
+	title, ok := adapterprotocol.RawTitle(raw.AITitle)
+	if !ok {
+		if len(title) > adapterprotocol.MaxRawTitleBytes {
+			log.Printf("read: an ai-title of %d bytes is over the %d-byte bound and is not sent", len(title), adapterprotocol.MaxRawTitleBytes)
+		}
+		return entries
+	}
+	if title == t.emitted {
+		return entries
+	}
+	t.emitted, t.flushed = title, nil
+	if t.at.IsZero() {
+		t.pending, t.pendingEnd = title, end // a newer title supersedes one still waiting
+		return entries
+	}
+	entry := adapterruntime.TitleEntry(t.at, title)
+	entry.End = end
+	return append(entries, entry)
+}
+
+// finish returns a read's entries plus the title it still owes. One still
+// pending saw no record time after it, so it takes the transcript's last
+// write time. A flushed one whose record the page left for the next read is
+// re-added: its own ai-title line is already behind the cursor, so no later
+// read would emit it. A title emitted on its own line needs no such care: a
+// page that leaves it out leaves its line unread too.
+func (t *titleTracker) finish(path string, entries []adapterprotocol.RawEntry) []adapterprotocol.RawEntry {
+	if t.pending != "" {
+		at := time.Now()
+		if info, err := os.Stat(path); err == nil {
+			at = info.ModTime()
+		}
+		entry := adapterruntime.TitleEntry(at, t.pending)
+		entry.End = t.pendingEnd
+		return append(entries, entry)
+	}
+	// consecutive emitted titles always differ, so a page whose last title is
+	// not the flushed one never carried it
+	if t.flushed != nil && lastTitle(entries) != t.flushed.Content {
+		return append(entries, *t.flushed)
+	}
+	return entries
+}
+
+func lastTitle(entries []adapterprotocol.RawEntry) string {
+	for i := len(entries) - 1; i >= 0; i-- {
+		if entries[i].Role == adapterprotocol.RoleTitle {
+			return entries[i].Content
+		}
+	}
+	return ""
 }
 
 func parseUserEntry(raw *claudeCodeEntry) ([]adapterprotocol.RawEntry, error) {
@@ -877,6 +991,7 @@ type claudeCodeEntry struct {
 	Version   string             `json:"version"`
 	Message   *claudeCodeMessage `json:"message"`
 	IsMeta    bool               `json:"isMeta"`
+	AITitle   string             `json:"aiTitle"` // set on ai-title records only
 }
 
 type claudeCodeMessage struct {

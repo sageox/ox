@@ -16,6 +16,7 @@ var validRoles = map[string]bool{
 	RoleSystem:    true,
 	RoleTool:      true,
 	RoleMedia:     true,
+	RoleTitle:     true,
 }
 
 // EntryIssue describes a problem found during entry validation.
@@ -57,7 +58,7 @@ func (e *RawEntry) Check(index int) []EntryIssue {
 	if !validRoles[e.Role] {
 		issues = append(issues, EntryIssue{
 			Index: index, Field: "role", IsError: true,
-			Message: fmt.Sprintf("invalid role %q (expected user, assistant, system, tool, or media)", e.Role),
+			Message: fmt.Sprintf("invalid role %q (expected user, assistant, system, tool, media, or title)", e.Role),
 		})
 	}
 
@@ -78,6 +79,15 @@ func (e *RawEntry) Check(index int) []EntryIssue {
 			issues = append(issues, EntryIssue{
 				Index: index, Field: "content", IsError: false,
 				Message: fmt.Sprintf("%s entry has empty content", e.Role),
+			})
+		}
+	case RoleTitle:
+		// unlike an empty turn, an empty title names nothing: readers would
+		// show it in place of the one the session already has
+		if _, ok := RawTitle(e.Content); !ok {
+			issues = append(issues, EntryIssue{
+				Index: index, Field: "content", IsError: true,
+				Message: fmt.Sprintf("title entry has no title, or one over %d bytes", MaxRawTitleBytes),
 			})
 		}
 	case RoleMedia:

@@ -21,7 +21,7 @@ const ProtocolVersion = 1
 // revision. Bumped when wire-level changes are made (new event types,
 // new HelloResponse fields) without changing the major ProtocolVersion.
 // Adapters can use this for fine-grained capability negotiation.
-const ProtocolDate = "2026-09-21"
+const ProtocolDate = "2026-11-30"
 
 // --- Adapter types ---
 
@@ -87,6 +87,11 @@ const (
 	// RoleMedia marks an entry carrying a pasted image (RawEntry.Media). It has
 	// no Content: the bytes travel out of band, never in the text stream.
 	RoleMedia = "media"
+	// RoleTitle carries the title the coding agent itself gave the session, in
+	// Content, as RawTitle shapes it: trimmed only, never empty. It is not a
+	// turn: an agent revises it as the work changes, and readers keep only the
+	// newest. Emit one only when the title changes.
+	RoleTitle = "title"
 )
 
 // --- One-shot response types ---
@@ -384,6 +389,11 @@ type RawEntry struct {
 	CallID     string `json:"call_id,omitempty"`
 	// Media is set only on RoleMedia entries.
 	Media *MediaRef `json:"media,omitempty"`
+	// End is the byte offset just past the transcript record the entry was
+	// written in, when the adapter knows it; 0 when not. ox places a title by
+	// it: one written before a recording's start, or before its last resume, is
+	// outside what the recording may publish, whatever time it carries.
+	End int64 `json:"end,omitempty"`
 }
 
 // SessionMetadata contains metadata extracted from agent session files.

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/sageox/ox/internal/session/claudesource"
+	"github.com/sageox/ox/pkg/adapterprotocol"
 )
 
 // HookStatusOK is the status of a capture that appended entries to raw.jsonl.
@@ -331,16 +332,22 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 			// make every read skip the first bytes of the new transcript, and
 			// every ownership check start mid-record. Unpersisted, the append
 			// below would commit the new file's cursor against the old file.
+			// The new file has no start boundary: what it holds from before the
+			// recording is told apart by time alone, titles included.
 			if err := UpdateRecordingStateForAgent(projectRoot, agentID, func(s *RecordingState) {
 				s.SessionFile = sf
 				s.SourceOffset = 0 // reset offset for new file
 				s.StartOffset = 0
+				s.StartOffsetKnown = false
+				s.ResumeOffset = 0
 			}); err != nil {
 				result.Status = "checkpoint-failed"
 				return result, fmt.Errorf("persist rediscovered transcript: %w", err)
 			}
 			state.SourceOffset = 0
 			state.StartOffset = 0
+			state.StartOffsetKnown = false
+			state.ResumeOffset = 0
 		}
 	}
 
@@ -410,8 +417,9 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 	// for legacy states (StartOffset=0) where offset-based filtering isn't available
 	if !state.StartedAt.IsZero() {
 		filtered := make([]adapters.RawEntry, 0, len(entries))
+		fromBoundary := RecordingStartedBoundary(state)
 		for _, e := range entries {
-			if e.Timestamp.After(state.StartedAt) {
+			if CapturedAfterStart(e, state.StartedAt, fromBoundary) {
 				filtered = append(filtered, e)
 			}
 		}
@@ -485,7 +493,7 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 		markStatus("append-failed")
 		return result, nil // non-fatal
 	}
-	result.ToOffset, result.Entries = newOffset, len(sessionEntries)
+	result.ToOffset, result.Entries = newOffset, batch.Entries
 	status := HookStatusOK
 	if opts.Spool != nil && opts.Spool(state, batch) != nil {
 		status = HookStatusSpoolLost
@@ -493,6 +501,46 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 
 	markStatus(status)
 	return result, nil
+}
+
+// CapturedAfterStart reports whether an entry read from the agent's transcript
+// belongs to a recording that started at startedAt. fromBoundary says the read
+// began at or after the recording's start boundary
+// (RecordingStartedBoundary), so the position of what it read proves it is in.
+//
+// Turns are always held to their own time, strictly after the start. A title
+// has no time of its own: it borrows a neighboring record's, which can be
+// older than the recording even for a title written after it began. Read from
+// the boundary on, a title is in by position, whatever time it carries; a
+// title already in effect before the boundary is held back by the recording's
+// seeded title (LastTitleSHA256), and older ones are never read. With no
+// boundary the whole transcript is read, so position proves nothing and a
+// title too must carry a time after the start: one written after the start
+// next to an older record is then lost, rather than older titles published.
+func CapturedAfterStart(e adapters.RawEntry, startedAt time.Time, fromBoundary bool) bool {
+	if e.Role == adapterprotocol.RoleTitle && fromBoundary {
+		return true
+	}
+	return e.Timestamp.After(startedAt)
+}
+
+// TitleOutsideRecording reports whether a title written in the agent's
+// transcript at end (SessionEntry.SourceEnd) lies outside what the recording
+// may publish: before its start boundary, or before its last resume (written
+// while paused, or before the pause yet read only after it). Such a title is
+// seen, never written. Position decides wherever one is known; 0 is unknown.
+func TitleOutsideRecording(state *RecordingState, end int64) bool {
+	if state == nil || end <= 0 {
+		return false
+	}
+	return end <= state.StartOffset || end <= state.ResumeOffset
+}
+
+// RecordingStartedBoundary reports whether state has a start boundary in its
+// current transcript: StartOffset, or an explicit boundary at byte zero. Reads
+// never start before it.
+func RecordingStartedBoundary(state *RecordingState) bool {
+	return state.StartOffset > 0 || state.StartOffsetKnown
 }
 
 // rawNeedsHeader reports whether raw.jsonl has no content yet, so its header
@@ -551,4 +599,29 @@ func rawNeedsHeader(rawPath string) (bool, error) {
 		return false, fmt.Errorf("stat raw.jsonl: %w", err)
 	}
 	return info.Size() == 0, nil
+}
+
+// MarkResumePosition records, as state resumes, where its transcript ends
+// (ResumeOffset). A resume does not read the transcript, so a title the agent
+// wrote while paused is read by a later capture; this position keeps it on the
+// paused side. Cursor drains its source before it resumes and writes no titles.
+//
+// A transcript that cannot be measured is an error, and the caller must not
+// resume: a stale position would put what was written while paused after it.
+// One that does not exist yet holds nothing written while paused, so its
+// position is 0 (a recording paused before the agent's first prompt).
+func MarkResumePosition(state *RecordingState) error {
+	if state.AdapterName == "cursor" || state.SessionFile == "" {
+		return nil
+	}
+	info, err := os.Stat(state.SessionFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		state.ResumeOffset = 0
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("measure transcript at resume: %w", err)
+	}
+	state.ResumeOffset = info.Size()
+	return nil
 }

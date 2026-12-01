@@ -70,15 +70,18 @@ func WriteRaw(rawPath, projectRoot string, h RawHeader, raw []adapters.RawEntry)
 	}
 	// One writer for every entry, in order: a credential command's output is
 	// redacted only when its call went through the same writer first.
+	headerLines := w.Lines()
 	for i := range entries {
 		if err := w.WriteEntry(&entries[i]); err != nil {
 			return 0, fmt.Errorf("write entry %d: %w", i, err)
 		}
 	}
+	// lines written, not entries handed in: a title can be decided into none
+	written := w.Lines() - headerLines
 	footer := map[string]any{
 		"type":        "footer",
 		"closed_at":   stopped.Format(time.RFC3339Nano),
-		"entry_count": len(entries),
+		"entry_count": written,
 	}
 	if err := w.WriteRaw(footer); err != nil {
 		return 0, fmt.Errorf("write footer: %w", err)
@@ -86,7 +89,7 @@ func WriteRaw(rawPath, projectRoot string, h RawHeader, raw []adapters.RawEntry)
 	if err := w.CloseAndSync(); err != nil {
 		return 0, err
 	}
-	return len(entries), nil
+	return written, nil
 }
 
 // PreviewEntries returns exactly the entries an import retains, through the
@@ -103,12 +106,17 @@ func PreviewEntries(projectRoot string, raw []adapters.RawEntry) ([]session.Entr
 		return nil, err
 	}
 	defer w.Close()
+	retained := entries[:0]
 	for i := range entries {
+		before := w.Lines()
 		if err := w.WriteEntry(&entries[i]); err != nil {
 			return nil, fmt.Errorf("redact entry %d: %w", i, err)
 		}
+		if w.Lines() > before { // a title decided into no line is not retained
+			retained = append(retained, entries[i])
+		}
 	}
-	return entries, nil
+	return retained, nil
 }
 
 // convertEntries normalizes records and refuses invalid policy. Callers must
