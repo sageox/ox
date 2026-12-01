@@ -144,7 +144,7 @@ func TestParsePiLine_TimestampPreserved(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse timestamp %q: %v", entries[0].Timestamp, err)
 	}
-	want := time.Date(2026, time.April, 4, 1, 3, 14, 0, time.UTC)
+	want := time.Date(2026, time.April, 4, 1, 3, 14, 337_000_000, time.UTC)
 	if !ts.Equal(want) {
 		t.Errorf("timestamp = %s, want %s — a parser that truncates milliseconds or shifts the day/time/offset must fail here", ts, want)
 	}

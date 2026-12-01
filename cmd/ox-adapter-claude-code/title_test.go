@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -30,17 +31,26 @@ const (
 
 // wantTitleRead is what one read of the whole fixture returns: a title once per
 // change of its raw value, in file order, timed by the record next to it and
-// placed (End) at the end of its own ai-title record. The whitespace variant
-// and its collapsed repeat are two values here; the recording writes them as
-// one line.
+// placed (Start, End) on its own ai-title record. The whitespace variant and
+// its collapsed repeat are two values here; the recording writes them as one
+// line.
 var wantTitleRead = []adapterprotocol.RawEntry{
-	{Timestamp: "2026-11-30T20:41:07Z", Role: adapterprotocol.RoleTitle, Content: rawFirstTitle, End: fixtureLineEnd(0)},
-	{Timestamp: "2026-11-30T20:41:07Z", Role: adapterprotocol.RoleUser, Content: "Fix the login redirect"},
-	{Timestamp: "2026-11-30T20:41:07Z", Role: adapterprotocol.RoleTitle, Content: firstTitle, End: fixtureLineEnd(3)},
-	{Timestamp: "2026-11-30T20:41:09Z", Role: adapterprotocol.RoleAssistant, Content: "Looking at the auth handler."},
-	{Timestamp: "2026-11-30T20:41:09Z", Role: adapterprotocol.RoleTitle, Content: secondTitle, End: fixtureLineEnd(6)},
-	{Timestamp: "2026-11-30T20:41:15Z", Role: adapterprotocol.RoleAssistant, Content: "Found it: the session check runs after the redirect."},
-	{Timestamp: "2026-11-30T20:41:20Z", Role: adapterprotocol.RoleUser, Content: "Ship it"},
+	onFixtureLine(0, "2026-11-30T20:41:07.123Z", adapterprotocol.RoleTitle, rawFirstTitle),
+	onFixtureLine(1, "2026-11-30T20:41:07.123Z", adapterprotocol.RoleUser, "Fix the login redirect"),
+	onFixtureLine(3, "2026-11-30T20:41:07.123Z", adapterprotocol.RoleTitle, firstTitle),
+	onFixtureLine(4, "2026-11-30T20:41:09Z", adapterprotocol.RoleAssistant, "Looking at the auth handler."),
+	onFixtureLine(6, "2026-11-30T20:41:09Z", adapterprotocol.RoleTitle, secondTitle),
+	onFixtureLine(7, "2026-11-30T20:41:15.5Z", adapterprotocol.RoleAssistant, "Found it: the session check runs after the redirect."),
+	onFixtureLine(10, "2026-11-30T20:41:20Z", adapterprotocol.RoleUser, "Ship it"),
+}
+
+// onFixtureLine is an entry read from the fixture's line n (0-based).
+func onFixtureLine(n int, ts, role, content string) adapterprotocol.RawEntry {
+	start := int64(0)
+	if n > 0 {
+		start = fixtureLineEnd(n - 1)
+	}
+	return adapterprotocol.RawEntry{Timestamp: ts, Role: role, Content: content, Start: &start, End: fixtureLineEnd(n)}
 }
 
 // fixtureLineEnd is the byte offset just past the fixture's line n (0-based).
@@ -103,7 +113,7 @@ func TestAITitlesBecomeOneTitleEntryPerChange(t *testing.T) {
 		t.Fatalf("cursor = %d, want the end of the transcript at %d", next, info.Size())
 	}
 	for name, got := range map[string][]adapterprotocol.RawEntry{"read": whole, "read-from-offset": page} {
-		if !slices.Equal(got, wantTitleRead) {
+		if !reflect.DeepEqual(got, wantTitleRead) {
 			t.Errorf("%s returned:\n%v\nwant:\n%v", name, got, wantTitleRead)
 		}
 	}
@@ -122,6 +132,12 @@ func TestAITitlesLeaveTurnEntriesUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	turns := slices.DeleteFunc(slices.Clone(with), func(e adapterprotocol.RawEntry) bool { return e.Role == adapterprotocol.RoleTitle })
+	// positions differ by construction: the ai-title lines were removed
+	for _, entries := range [][]adapterprotocol.RawEntry{turns, without} {
+		for i := range entries {
+			entries[i].Start, entries[i].End = nil, 0
+		}
+	}
 	if !slices.Equal(turns, without) {
 		t.Fatalf("turns with titles:\n%v\nwithout:\n%v", turns, without)
 	}
@@ -162,12 +178,17 @@ func TestPagedReadsCarryEveryTitleChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var largest int64
-	for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
-		entries, err := parseLine(line)
+	var largest, end int64
+	for _, line := range bytes.SplitAfter(data, []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		end += int64(len(line))
+		entries, err := parseLine(bytes.TrimSpace(line))
 		if err != nil {
 			t.Fatal(err)
 		}
+		placeAt(entries, end-int64(len(line)), end) // as the reader places them: positions are bytes too
 		largest = max(largest, responseBytes(entries))
 	}
 	want := keepTitleChanges(wantTitleRead)
@@ -190,7 +211,7 @@ func TestPagedReadsCarryEveryTitleChange(t *testing.T) {
 		}
 		var prev time.Time
 		for i, e := range deduped {
-			if e.Role != want[i].Role || e.Content != want[i].Content || e.End != want[i].End {
+			if e.Role != want[i].Role || e.Content != want[i].Content || e.End != want[i].End || *e.Start != *want[i].Start {
 				t.Fatalf("limit %d (%d pages): entry %d = %+v, want %+v", limit, pages, i, e, want[i])
 			}
 			at, err := time.Parse(time.RFC3339, e.Timestamp)
@@ -307,7 +328,7 @@ func TestAITitleReachesTheStreamOncePerChange(t *testing.T) {
 		t.Fatalf("spooled line types = %v, want %v", types, wantTypes)
 	}
 	wantTitles := []strictTitleLine{
-		{Type: "title", Timestamp: "2026-11-30T20:41:07Z", Title: firstTitle, Source: "agent"},
+		{Type: "title", Timestamp: "2026-11-30T20:41:07.123Z", Title: firstTitle, Source: "agent"},
 		{Type: "title", Timestamp: "2026-11-30T20:41:09Z", Title: secondTitle, Source: "agent"},
 	}
 	if !slices.Equal(titles, wantTitles) {

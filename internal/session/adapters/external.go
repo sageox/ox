@@ -877,6 +877,7 @@ func protocolToInternal(entries []adapterprotocol.RawEntry) []RawEntry {
 			IsError:    e.IsError,
 			CallID:     e.CallID,
 			Media:      stageMedia(e.Media),
+			Start:      e.Start,
 			End:        e.End,
 		}
 	}
