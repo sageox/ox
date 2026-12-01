@@ -23,15 +23,26 @@ func MapRoleToEntryType(role string) EntryType {
 		return EntryTypeTool
 	case adapterprotocol.RoleMedia:
 		return EntryTypeMedia
+	case adapterprotocol.RoleTitle:
+		// never the system default: that would show the title as a message
+		return EntryTypeTitle
 	default:
 		return EntryTypeSystem
 	}
 }
 
-// ConvertRawEntries converts adapter raw entries to session entries.
+// ConvertRawEntries converts adapter raw entries to session entries. A title
+// is cleaned to the stream's title shape, and one left empty is dropped: every
+// writer can rely on a title entry holding a title.
 func ConvertRawEntries(rawEntries []adapters.RawEntry) []Entry {
 	entries := make([]Entry, 0, len(rawEntries))
 	for _, raw := range rawEntries {
+		if raw.Role == adapterprotocol.RoleTitle {
+			raw.Content = adapterprotocol.CleanTitle(raw.Content)
+			if raw.Content == "" {
+				continue
+			}
+		}
 		entry := Entry{
 			Timestamp:  raw.Timestamp,
 			Content:    raw.Content,
@@ -81,8 +92,8 @@ func ConvertProtocolEntriesToHistory(entries []adapterprotocol.RawEntry, agentID
 	}
 
 	for i, raw := range entries {
-		if raw.Role == adapterprotocol.RoleMedia {
-			continue // an image has no history text; Seq stays tied to position
+		if raw.Role == adapterprotocol.RoleMedia || raw.Role == adapterprotocol.RoleTitle {
+			continue // neither is a turn; Seq stays tied to position
 		}
 		ts := time.Time{}
 		if raw.Timestamp != "" {

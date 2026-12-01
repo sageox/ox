@@ -2,6 +2,8 @@ package session
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -144,6 +146,9 @@ func (w *RawWriter) writeEntry(entry *SessionEntry) error {
 	if entry == nil {
 		return fmt.Errorf("raw writer: nil entry")
 	}
+	if entry.Type == SessionEntryTypeTitle {
+		return w.writeTitle(entry)
+	}
 
 	encoded, err := json.Marshal(entry)
 	if err != nil {
@@ -166,6 +171,36 @@ func (w *RawWriter) writeEntry(entry *SessionEntry) error {
 	}
 	return json.Unmarshal(redacted, entry)
 
+}
+
+// writeTitle writes a title entry as the live stream's title line (TitleLine)
+// rather than as a turn, through the same guard as every other line, and keeps
+// the mutation contract: entry is left holding the redacted title.
+func (w *RawWriter) writeTitle(entry *SessionEntry) error {
+	data, err := w.redactTitle(entry)
+	if err != nil {
+		return err
+	}
+	return w.encoder.Encode(data)
+}
+
+// redactTitle builds entry's title line and runs the writer's guard over it,
+// leaving entry holding the redacted title, without writing anything.
+func (w *RawWriter) redactTitle(entry *SessionEntry) (map[string]any, error) {
+	data := TitleLine(*entry)
+	if err := w.redactRaw(data); err != nil {
+		return nil, err
+	}
+	title, _ := data["title"].(string)
+	entry.Content = title
+	return data, nil
+}
+
+// titleDigest identifies a title for RecordingState.LastTitleSHA256. A digest,
+// not the title, so the state file never holds session text.
+func titleDigest(title string) string {
+	sum := sha256.Sum256([]byte(title))
+	return hex.EncodeToString(sum[:])
 }
 
 // WriteEntries writes a slice. Returns on the first error; partial
@@ -206,6 +241,16 @@ func (w *RawWriter) WriteRaw(data map[string]any) error {
 }
 
 func (w *RawWriter) writeRaw(data map[string]any) error {
+	if err := w.redactRaw(data); err != nil {
+		return err
+	}
+	return w.encoder.Encode(data)
+}
+
+// redactRaw replaces data's contents with their guarded form: normalized
+// through JSON, command output suppressed, every secret redacted. It writes
+// nothing; writeRaw encodes the result.
+func (w *RawWriter) redactRaw(data map[string]any) error {
 	if w == nil {
 		return fmt.Errorf("raw writer: nil")
 	}
@@ -241,8 +286,7 @@ func (w *RawWriter) writeRaw(data map[string]any) error {
 	for key, value := range normalized {
 		data[key] = value
 	}
-
-	return w.encoder.Encode(data)
+	return nil
 }
 
 func commandField(value any) string {
@@ -583,10 +627,32 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 		}
 		w.openBatch()
 		defer w.closeBatch() // a failed batch hands nothing on
+		written := 0
 		for i := range entries {
-			if err := w.writeEntry(&entries[i]); err != nil {
+			if entries[i].Type != SessionEntryTypeTitle {
+				if err := w.writeEntry(&entries[i]); err != nil {
+					return err
+				}
+				written++
+				continue
+			}
+			// Each read resends the title it ends on; the stream wants one line
+			// per change, and only this recording knows what it sent. Compared
+			// redacted, as written: callers differ on whether they redacted
+			// first, and the stream only ever sees the redacted title.
+			line, err := w.redactTitle(&entries[i])
+			if err != nil {
 				return err
 			}
+			digest := titleDigest(entries[i].Content)
+			if digest == state.LastTitleSHA256 {
+				continue
+			}
+			if err := w.encoder.Encode(line); err != nil {
+				return err
+			}
+			state.LastTitleSHA256 = digest // kept only if the batch commits
+			written++
 		}
 		if err := w.SealAppend(); err != nil {
 			return err
@@ -595,7 +661,7 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 		state.CommandRedactionVersion = 1
 		state.PendingCommandRedactions = w.cmdRedactor.pending
 		state.SourceOffset = newOffset
-		state.EntryCount += len(entries)
+		state.EntryCount += written
 		return nil
 	})
 	if err != nil {

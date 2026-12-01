@@ -459,6 +459,11 @@ All entry reading returns the same `RawEntry` shape:
 }
 ```
 
+A `role: "title"` entry carries the title the agent gave the session in `content`
+(`adapterprotocol.CleanTitle`: whitespace collapsed, trimmed, at most 200 runes, never empty).
+It is not a turn. Emit one only when the title changes; ox drops a repeat of the title a recording
+already has, so a read may resend the one it ends on.
+
 ---
 
 ## Streaming / Future Incremental Distribution

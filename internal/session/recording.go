@@ -186,6 +186,10 @@ type RecordingState struct {
 	// StartOffsetKnown distinguishes an intentional byte-zero boundary from
 	// older recordings whose zero offset was never bound to a source.
 	StartOffsetKnown bool `json:"start_offset_known,omitempty"`
+	// LastTitleSHA256 is the digest of the last agent title this recording
+	// wrote, committed with SourceOffset: every adapter read resends the title
+	// it ends on, and the stream wants one title line per change.
+	LastTitleSHA256 string `json:"last_title_sha256,omitempty"`
 	// SourcePrefixSHA256 is the caller-validated hash of source bytes through
 	// SourceOffset. A known-zero pending source carries SHA-256 of empty bytes.
 	SourcePrefixSHA256 string `json:"source_prefix_sha256,omitempty"`

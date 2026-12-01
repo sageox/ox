@@ -106,8 +106,8 @@ const (
 )
 
 // Line types the server and twin recognize inside a session stream. The stream
-// is otherwise opaque to the server (tolerant readers); only these two shapes
-// carry meaning for capture integrity.
+// is otherwise opaque to the server (tolerant readers); gap and media carry
+// meaning for capture integrity, title only for how the session is named.
 const (
 	// LineTypeGap declares bytes the client could not capture (spool overflow).
 	// Loss is declared, never silent (ADR-024): {"type":"gap","reason":...,"lost_entries":N}.
@@ -115,6 +115,11 @@ const (
 	// LineTypeMedia cites a pasted attachment by content: a media line names its
 	// attachment by lowercase-hex sha256 in field "sha256", uploaded out of band.
 	LineTypeMedia = "media"
+	// LineTypeTitle carries a title the coding agent itself gave the session
+	// (Claude Code's ai-title), which it revises as the work changes; the newest
+	// line wins: {"type":"title","timestamp":…,"title":"…","source":"agent"}.
+	// Optional: a client that sends none is named from its prompts.
+	LineTypeTitle = "title"
 )
 
 // ErrorResponse is every non-2xx body on live-capture routes.

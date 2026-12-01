@@ -1,6 +1,10 @@
 package session
 
-import "time"
+import (
+	"time"
+
+	"github.com/sageox/ox/internal/sessionstream"
+)
 
 // SessionEntryType represents the type of conversation turn.
 type SessionEntryType string
@@ -25,7 +29,29 @@ const (
 	// SessionEntryTypeGap declares content the recording could not carry (an
 	// image too large or of an unsupported type), so the loss is never silent.
 	SessionEntryTypeGap SessionEntryType = "gap"
+
+	// SessionEntryTypeTitle is the title the coding agent gave the session,
+	// held in Content. It is not a turn: raw.jsonl carries it as the live
+	// stream's title line (TitleLine), and readers keep only the newest.
+	SessionEntryTypeTitle SessionEntryType = sessionstream.LineTypeTitle
 )
+
+// TitleSourceAgent marks a title line the coding agent wrote itself, the only
+// source ox sends; the server derives the others.
+const TitleSourceAgent = "agent"
+
+// TitleLine is how a title entry is written to raw.jsonl, and so to the live
+// stream: {"type":"title","timestamp":…,"title":…,"source":"agent"}. The title
+// is in "title", not "content", so no reader that looks for a turn's text
+// mistakes it for one.
+func TitleLine(e SessionEntry) map[string]any {
+	return map[string]any{
+		"type":      string(SessionEntryTypeTitle),
+		"timestamp": e.Timestamp.UTC(),
+		"title":     e.Content,
+		"source":    TitleSourceAgent,
+	}
+}
 
 // SessionEntry represents a single conversation turn in the session.
 type SessionEntry struct {
@@ -224,6 +250,7 @@ const (
 	EntryTypeTool      = SessionEntryTypeTool
 	EntryTypeMedia     = SessionEntryTypeMedia
 	EntryTypeGap       = SessionEntryTypeGap
+	EntryTypeTitle     = SessionEntryTypeTitle
 )
 
 // Function aliases for backward compatibility

@@ -10,6 +10,8 @@ client signs, hashes and batches are exactly what api-go verifies.
   `parent_session_id` and `continued_from_session_id` (monorepo branch
   `ryan/session-rollup`). Only that struct was taken; the rest of the monorepo
   package has moved on since `b98b6427d4` and is not part of this copy.
+- Plus one later constant, copied by hand: `LineTypeTitle` and its comment
+  (monorepo branch `ryan/session-titles`).
 - Do not edit these files here. Change the monorepo package, then re-copy
   every `.go` file and update the commit above.
 - The protocol logic belongs in ox-core long term (team rule

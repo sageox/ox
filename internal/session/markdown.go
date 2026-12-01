@@ -165,6 +165,11 @@ func (g *MarkdownGenerator) isAhaMoment(seq int) (int, bool) {
 // writeEntries writes all session entries.
 func (g *MarkdownGenerator) writeEntries(buf *bytes.Buffer, entries []map[string]any, meta *StoreMeta) {
 	for i, entry := range entries {
+		// the agent's title names the session; it is not part of the
+		// conversation (skipped, not removed, so anchors keep their index)
+		if ExtractEntryType(entry) == string(EntryTypeTitle) {
+			continue
+		}
 		g.writeEntry(buf, i, entry, meta)
 	}
 }

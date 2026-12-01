@@ -187,10 +187,14 @@ func lintRawJSONLFile(path, name string, opts ...lintOptions) lintResult {
 		if timestamp == "" {
 			timestamp, _ = entry["ts"].(string)
 		}
+		content := strField(entry, "content")
+		if entryType == adapterprotocol.RoleTitle {
+			content = strField(entry, "title") // a title line keeps its text there
+		}
 		re := adapterprotocol.RawEntry{
 			Role:       entryType, // on-disk "type" maps to protocol "role"
 			Timestamp:  timestamp,
-			Content:    strField(entry, "content"),
+			Content:    content,
 			ToolName:   strField(entry, "tool_name"),
 			ToolInput:  strField(entry, "tool_input"),
 			ToolOutput: strField(entry, "tool_output"),

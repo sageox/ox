@@ -85,6 +85,17 @@ func ToolResultWithID(ts time.Time, toolOutput string, isError bool, callID stri
 	}
 }
 
+// TitleEntry creates an entry for the title the agent gave the session,
+// cleaned by adapterprotocol.CleanTitle. Emit one only when the title changes,
+// and none when the cleaned title is empty.
+func TitleEntry(ts time.Time, title string) adapterprotocol.RawEntry {
+	return adapterprotocol.RawEntry{
+		Timestamp: fmtTimestamp(ts),
+		Role:      adapterprotocol.RoleTitle,
+		Content:   adapterprotocol.CleanTitle(title),
+	}
+}
+
 // MediaEntry creates an entry for an image pasted into a user turn. It has no
 // Content: the bytes (or the reason they were skipped) ride in ref.
 func MediaEntry(ts time.Time, ref adapterprotocol.MediaRef) adapterprotocol.RawEntry {

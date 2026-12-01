@@ -21,7 +21,7 @@ const ProtocolVersion = 1
 // revision. Bumped when wire-level changes are made (new event types,
 // new HelloResponse fields) without changing the major ProtocolVersion.
 // Adapters can use this for fine-grained capability negotiation.
-const ProtocolDate = "2026-09-21"
+const ProtocolDate = "2026-11-30"
 
 // --- Adapter types ---
 
@@ -87,6 +87,11 @@ const (
 	// RoleMedia marks an entry carrying a pasted image (RawEntry.Media). It has
 	// no Content: the bytes travel out of band, never in the text stream.
 	RoleMedia = "media"
+	// RoleTitle carries the title the coding agent itself gave the session, in
+	// Content (cleaned by CleanTitle, never empty). It is not a turn: an agent
+	// revises it as the work changes, and readers keep only the newest. Emit one
+	// only when the title changes.
+	RoleTitle = "title"
 )
 
 // --- One-shot response types ---

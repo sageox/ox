@@ -1138,6 +1138,10 @@ type agentSessionResult = pipeline.Result
 // added to SessionEntry cannot reach one file and not the other — call_id was
 // exactly such a drop before this helper existed.
 func rawEntryMap(entry session.Entry) map[string]any {
+	if entry.Type == session.EntryTypeTitle {
+		// the same title line capture writes, never a turn-shaped "content"
+		return session.TitleLine(entry)
+	}
 	data := map[string]any{
 		"type":      string(entry.Type),
 		"content":   entry.Content,
