@@ -23,15 +23,16 @@ const maxLineBytes = 10 * 1024 * 1024
 // read.
 type LineParser func(line []byte) ([]adapterprotocol.RawEntry, error)
 
-// LineParserAt is a LineParser that also learns where the record ends: end is
-// the byte offset just past it, the position RawEntry.End carries.
-type LineParserAt func(line []byte, end int64) ([]adapterprotocol.RawEntry, error)
+// LineParserAt is a LineParser that also learns where the record lies: start
+// is the byte offset it begins at and end the offset just past it, the
+// positions RawEntry.Start and RawEntry.End carry.
+type LineParserAt func(line []byte, start, end int64) ([]adapterprotocol.RawEntry, error)
 
 func parserAt(parse LineParser) LineParserAt {
 	if parse == nil {
 		return nil
 	}
-	return func(line []byte, _ int64) ([]adapterprotocol.RawEntry, error) { return parse(line) }
+	return func(line []byte, _, _ int64) ([]adapterprotocol.RawEntry, error) { return parse(line) }
 }
 
 // TailJSONL reads newline-delimited JSON records from path starting at offset
@@ -175,7 +176,7 @@ func tailJSONL(path string, offset int64, parse LineParserAt, fits func([]adapte
 			stats.ParseErrors++
 			continue
 		}
-		parsed, parseErr := parse(trimNewline(line), consumed+int64(n))
+		parsed, parseErr := parse(trimNewline(line), consumed, consumed+int64(n))
 		last := false
 		if parseErr == nil && fits != nil && len(parsed) > 0 && !fits(parsed) {
 			if consumed > start {
