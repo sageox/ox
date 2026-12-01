@@ -66,7 +66,20 @@ func TestCheckSlugAdapterSiblings_Registered(t *testing.T) {
 // The Ecosystem category ran the check with fix hardcoded to false, so
 // `ox doctor --fix-slug ox-in-path` reported the warning and wrote nothing.
 // Failure prevented: the documented repair command does not repair.
+// skipIfSystemPathHasOx skips a test that relies on the hook shell NOT finding
+// ox: the check probes with the fixed PATH /usr/bin:/bin:/usr/sbin:/sbin, and an
+// ox in one of those directories (a package install) would end the fix early.
+func skipIfSystemPathHasOx(t *testing.T) {
+	t.Helper()
+	for _, dir := range []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"} {
+		if _, err := os.Stat(filepath.Join(dir, "ox")); err == nil {
+			t.Skipf("an ox in %s means the hook shell already finds one", dir)
+		}
+	}
+}
+
 func TestRunOxInPathCheck_FixSlugReachesTheFix(t *testing.T) {
+	skipIfSystemPathHasOx(t)
 	zsh, err := exec.LookPath("zsh")
 	if err != nil {
 		t.Skip("zsh is required: the check probes the hook shell")
@@ -105,6 +118,7 @@ func TestRunOxInPathCheck_FixSlugReachesTheFix(t *testing.T) {
 // Failure prevented: the install script and README point at
 // `ox doctor --fix-slug ox-in-path`, and it prints "Not inside a git repository".
 func TestDoctorFixSlugOxInPath_RunsOutsideAnyRepository(t *testing.T) {
+	skipIfSystemPathHasOx(t)
 	zsh, err := exec.LookPath("zsh")
 	if err != nil {
 		t.Skip("zsh is required: the check probes the hook shell")
