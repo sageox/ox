@@ -81,7 +81,7 @@ func (e *expertDetector) Detect(ctx context.Context, in Input, gitRoot string) (
 	}
 	defer func() { _ = db.Close() }()
 
-	anns := routeExperts(ctx, db.Store(), files, selfResolver())
+	anns := routeExperts(ctx, db.Store(), files, selfResolver(gitRoot))
 	if len(anns) == 0 {
 		return nil, nil
 	}
@@ -98,7 +98,7 @@ func routeExperts(ctx context.Context, s *store.Store, files []string, self self
 	if len(stats) == 0 {
 		return nil
 	}
-	return withoutSelf(rankExperts(stats), self)
+	return withoutSelf(rankExperts(stats), self.isAuthor)
 }
 
 // expertPlanFiles returns the deduped, sorted set of file references cited

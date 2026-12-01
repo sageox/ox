@@ -51,7 +51,7 @@ func (d *collisionDetector) Detect(ctx context.Context, in Input, gitRoot string
 	// The author's own murmurs are not a collision with anyone. Open PRs are
 	// not filtered: their author is a GitHub login, which ox cannot match to
 	// the coworker from local data.
-	murmurs := withoutSelf(d.detectMurmurs(gitRoot, in, files), selfResolver())
+	murmurs := withoutSelf(d.detectMurmurs(gitRoot, in, files), selfResolver(gitRoot).isPrincipal)
 	annotations = append(annotations, withoutReportedPRs(murmurs, annotations)...)
 
 	if len(annotations) == 0 {

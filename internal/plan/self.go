@@ -2,92 +2,143 @@ package plan
 
 import (
 	"strings"
-	"unicode"
 
+	"github.com/sageox/ox/internal/auth"
+	"github.com/sageox/ox/internal/endpoint"
 	"github.com/sageox/ox/internal/identity"
 	"github.com/sageox/ox/internal/repotools"
 )
 
-// selfNames is the set of names the running coworker's own work is filed
-// under: the name a murmur carries as its principal, the name git records on a
-// commit, and the spellings between. Names are compared in normalized form, so
-// "Sam Solo", "sam-solo" and "sam.solo" are one name.
+// selfNames is the running coworker's identity, kept in the two spellings
+// their work is filed under. A collision or expert-routing badge exists to tell
+// the plan's author about someone else's work. The author's own murmurs and
+// commits tell them nothing, so enrichment leaves them out. On a team of one
+// that is every one of them.
 //
-// A collision or expert-routing badge exists to tell the plan's author about
-// someone else's work. The author's own murmurs and commits tell them nothing,
-// so enrichment leaves them out. On a team of one that is every one of them.
-type selfNames map[string]struct{}
-
-// selfResolver names the running coworker. A variable so tests can name one
-// without touching the machine's git config.
-var selfResolver = localSelfNames
-
-// localSelfNames reads the coworker's names from local sources only. Enrichment
-// makes no network call, so a token's account is not consulted: a murmur's
-// principal id is the git identity's slug (or $USER) except for a team token's
-// AI coworker, whose own murmurs are then not recognized and stay badged.
-func localSelfNames() selfNames {
-	names := selfNames{}
-	if g, err := repotools.DetectGitIdentity(); err == nil && g != nil {
-		names.add(g.Name)
-		names.add(g.Email)
-		names.add(emailLocalPart(g.Email))
-		names.add(g.Slug())
-	}
-	names.add(identity.LocalAttributionUsername())
-	return names
+// The two spellings are never mixed, because each one only means something
+// against its own kind of name:
+//   - a murmur's principal id is an account name ("sam-solo"); two ids are the
+//     same person only when they are the same id, so "john-doe" and "johndoe"
+//     stay two people.
+//   - a commit's author is a git name ("Sam Solo"); an email's local part or a
+//     first name must not make some other author the coworker.
+type selfNames struct {
+	principals map[string]struct{}
+	authors    map[string]struct{}
 }
 
-// add records name unless it is empty or the "anonymous" placeholder, which
-// would otherwise make every unattributed author the coworker.
-func (s selfNames) add(name string) {
-	key := normalizeName(name)
+// selfResolver names the coworker running in gitRoot. A variable so tests can
+// name one without touching the machine's git config or sign-in.
+var selfResolver = localSelfNames
+
+// localSelfNames reads the coworker's names from local sources only: the git
+// identity, $USER, and the sign-in already on this machine. Enrichment makes no
+// network call, so a team token's coworker is known only once this machine has
+// fetched its metadata before.
+func localSelfNames(gitRoot string) selfNames {
+	var self selfNames
+	if g, err := repotools.DetectGitIdentity(); err == nil && g != nil {
+		self.addAuthor(g.Name)
+		self.addPrincipal(g.Slug())
+	}
+	self.addPrincipal(identity.LocalAttributionUsername())
+	self.addPrincipal(accountPrincipal(gitRoot))
+	return self
+}
+
+// accountPrincipal returns the principal id the daemon stamps on the murmurs it
+// writes for the coworker's own edits: the signed-in account's name, without
+// its email domain, or the AI coworker a team token acts as. Reads the stored
+// sign-in and the cached team token answer; never asks the server. "" when
+// nobody is signed in.
+func accountPrincipal(gitRoot string) string {
+	ep := endpoint.GetForProject(gitRoot)
+	if c, _ := auth.CachedTeamCoworker(ep); c != nil {
+		return c.Username()
+	}
+	token, err := auth.GetTokenForEndpoint(ep)
+	if err != nil || token == nil {
+		return ""
+	}
+	name := token.UserInfo.Email
+	if name == "" {
+		name = token.UserInfo.Name
+	}
+	if i := strings.IndexByte(name, '@'); i > 0 {
+		name = name[:i]
+	}
+	return name
+}
+
+// addPrincipal records a murmur principal id the coworker writes under. Empty
+// and the "anonymous" placeholder are skipped: they would make every
+// unattributed murmur the coworker's.
+func (s *selfNames) addPrincipal(id string) {
+	key := principalKey(id)
 	if key == "" || key == "anonymous" {
 		return
 	}
-	s[key] = struct{}{}
+	if s.principals == nil {
+		s.principals = map[string]struct{}{}
+	}
+	s.principals[key] = struct{}{}
 }
 
-// has reports whether name is one of the coworker's names. An empty name is
-// nobody's.
-func (s selfNames) has(name string) bool {
-	key := normalizeName(name)
+// addAuthor records the git author name the coworker's commits carry.
+func (s *selfNames) addAuthor(name string) {
+	key := authorKey(name)
+	if key == "" || key == "anonymous" {
+		return
+	}
+	if s.authors == nil {
+		s.authors = map[string]struct{}{}
+	}
+	s.authors[key] = struct{}{}
+}
+
+// isPrincipal reports whether id is one of the coworker's murmur principal ids.
+func (s selfNames) isPrincipal(id string) bool {
+	key := principalKey(id)
 	if key == "" {
 		return false
 	}
-	_, ok := s[key]
+	_, ok := s.principals[key]
 	return ok
 }
 
-// normalizeName lowercases name and keeps its letters and digits.
-func normalizeName(name string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(name) {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			b.WriteRune(r)
-		}
+// isAuthor reports whether name is the coworker's git author name.
+func (s selfNames) isAuthor(name string) bool {
+	key := authorKey(name)
+	if key == "" {
+		return false
 	}
-	return b.String()
+	_, ok := s.authors[key]
+	return ok
 }
 
-// emailLocalPart returns the part of email before its "@", or "".
-func emailLocalPart(email string) string {
-	if i := strings.Index(email, "@"); i > 0 {
-		return email[:i]
-	}
-	return ""
+// principalKey compares principal ids by spelling, ignoring case. Separators
+// count: "john-doe" and "johndoe" are different accounts.
+func principalKey(id string) string {
+	return strings.ToLower(strings.TrimSpace(id))
 }
 
-// withoutSelf drops the annotations whose Expert is the coworker. Expert is the
-// teammate a badge points at: the murmur's principal, the open PR's author, the
-// dominant committer. An annotation with no Expert names nobody and stays.
-func withoutSelf(anns []Annotation, self selfNames) []Annotation {
-	if len(self) == 0 {
+// authorKey compares git author names ignoring case and the width of the
+// spaces between words. Separators other than whitespace still count.
+func authorKey(name string) string {
+	return strings.ToLower(strings.Join(strings.Fields(name), " "))
+}
+
+// withoutSelf drops the annotations whose Expert the coworker owns, as decided
+// by isSelf. Expert is the teammate a badge points at: the murmur's principal,
+// the open PR's author, the dominant committer. An annotation with no Expert
+// names nobody and stays. A nil isSelf drops nothing.
+func withoutSelf(anns []Annotation, isSelf func(string) bool) []Annotation {
+	if isSelf == nil {
 		return anns
 	}
 	var out []Annotation
 	for _, a := range anns {
-		if self.has(a.Expert) {
+		if isSelf(a.Expert) {
 			continue
 		}
 		out = append(out, a)

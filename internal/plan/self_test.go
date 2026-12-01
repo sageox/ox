@@ -10,34 +10,60 @@ import (
 	"github.com/sageox/ox/internal/codedb"
 )
 
-// TestSelfNames_RecognizesOneCoworkerUnderEveryName verifies the names a
-// coworker's work is filed under (murmur principal slug, git author name, email
-// local part) match each other, and that no empty or placeholder name matches.
-// Failure prevented: the author's murmurs ("sam-solo") and commits ("Sam Solo")
-// are different strings, so filtering by one spelling leaves the other as badges.
-func TestSelfNames_RecognizesOneCoworkerUnderEveryName(t *testing.T) {
-	self := selfNames{}
-	for _, n := range []string{"Sam Solo", "sam.solo@test.sageox.ai", "sam.solo", "sam-solo", "anonymous", ""} {
-		self.add(n)
+// TestSelfNames_MatchEachNameOnlyAgainstItsOwnKind verifies a murmur principal
+// is matched as an account name and a commit author as a git name, and that no
+// empty or placeholder name matches either.
+// Failure prevented: folding "john-doe" and "johndoe" into one person drops a
+// teammate's collision as the author's own; and matching an email's local part
+// ("sam") against commit authors drops every route to a different "Sam".
+func TestSelfNames_MatchEachNameOnlyAgainstItsOwnKind(t *testing.T) {
+	var self selfNames
+	for _, id := range []string{"john-doe", "Sam", "anonymous", ""} {
+		self.addPrincipal(id)
 	}
-	tests := []struct {
-		name string
+	for _, name := range []string{"Samuel Smith", "anonymous", ""} {
+		self.addAuthor(name)
+	}
+
+	principals := []struct {
+		id   string
 		want bool
 	}{
-		{"sam-solo", true},       // murmur principal id
-		{"Sam Solo", true},       // git author name
-		{"SAM.SOLO", true},       // email local part, other case
+		{"john-doe", true},       // the author's own id
+		{"JOHN-DOE", true},       // case is not identity
+		{" john-doe ", true},     // nor is padding
+		{"johndoe", false},       // a different account: the separator is part of the id
+		{"john.doe", false},      // likewise
+		{"john", false},          // no prefix matching
+		{"sam", true},            // principals match exactly, whatever case they were added in
 		{"alice", false},         // a teammate
-		{"Sam", false},           // a first name is not a match
-		{"samsolo2", false},      // no prefix matching
 		{"a teammate", false},    // the placeholder murmurAuthor falls back to
-		{"anonymous", false},     // never added: would make every unattributed author the coworker
+		{"anonymous", false},     // never added: would make every unattributed murmur the author's
 		{"", false},              // nobody
 		{"github:583231", false}, // outside news
 	}
-	for _, tt := range tests {
-		if got := self.has(tt.name); got != tt.want {
-			t.Errorf("has(%q) = %v, want %v", tt.name, got, tt.want)
+	for _, tt := range principals {
+		if got := self.isPrincipal(tt.id); got != tt.want {
+			t.Errorf("isPrincipal(%q) = %v, want %v", tt.id, got, tt.want)
+		}
+	}
+
+	authors := []struct {
+		name string
+		want bool
+	}{
+		{"Samuel Smith", true},  // the git author name
+		{"samuel  smith", true}, // case and the width of the space are not identity
+		{"Sam", false},          // the email local part of "sam@..." is not an author name
+		{"Samuel", false},       // a first name is not a match
+		{"Samuel-Smith", false}, // a different separator is a different name
+		{"john-doe", false},     // principals do not leak into authors
+		{"anonymous", false},    // never added
+		{"", false},             // nobody
+	}
+	for _, tt := range authors {
+		if got := self.isAuthor(tt.name); got != tt.want {
+			t.Errorf("isAuthor(%q) = %v, want %v", tt.name, got, tt.want)
 		}
 	}
 }
@@ -47,19 +73,23 @@ func TestSelfNames_RecognizesOneCoworkerUnderEveryName(t *testing.T) {
 // Failure prevented: a filter that drops contention badges (no Expert) or a
 // teammate's badge along with the author's.
 func TestWithoutSelf_KeepsEveryoneElse(t *testing.T) {
-	self := selfNames{}
-	self.add("sam-solo")
+	var self selfNames
+	self.addPrincipal("john-doe")
 	anns := []Annotation{
-		{Type: BadgeCollision, Why: "own", Expert: "sam-solo"},
+		{Type: BadgeCollision, Why: "own", Expert: "john-doe"},
 		{Type: BadgeCollision, Why: "teammate", Expert: "alice"},
+		{Type: BadgeCollision, Why: "teammate, near name", Expert: "johndoe"},
 		{Type: BadgeCollision, Why: "contention"}, // no Expert
 	}
-	got := withoutSelf(anns, self)
-	if len(got) != 2 || got[0].Why != "teammate" || got[1].Why != "contention" {
-		t.Fatalf("withoutSelf = %+v, want the teammate and contention badges", got)
+	got := withoutSelf(anns, self.isPrincipal)
+	if len(got) != 3 || got[0].Why != "teammate" || got[1].Why != "teammate, near name" || got[2].Why != "contention" {
+		t.Fatalf("withoutSelf = %+v, want the two teammates and the contention badge", got)
 	}
-	if got := withoutSelf(anns, nil); len(got) != 3 {
-		t.Errorf("with no known identity nothing may be dropped, got %d of 3", len(got))
+	if got := withoutSelf(anns, nil); len(got) != 4 {
+		t.Errorf("with no known identity nothing may be dropped, got %d of 4", len(got))
+	}
+	if got := withoutSelf(anns, selfNames{}.isPrincipal); len(got) != 4 {
+		t.Errorf("an empty identity must drop nothing, got %d of 4", len(got))
 	}
 }
 
@@ -70,8 +100,8 @@ func TestWithoutSelf_KeepsEveryoneElse(t *testing.T) {
 // that teammate the "owner" of a file the author wrote nine commits of.
 func TestExpertRouting_NeverRoutesToTheAuthor(t *testing.T) {
 	may := mustTime(t, "2026-05-10")
-	self := selfNames{}
-	self.add("Sam Solo")
+	var self selfNames
+	self.addAuthor("Sam Solo")
 
 	tests := []struct {
 		name  string
@@ -106,7 +136,7 @@ func TestExpertRouting_NeverRoutesToTheAuthor(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var got []string
-			for _, a := range withoutSelf(rankExperts(tt.stats), self) {
+			for _, a := range withoutSelf(rankExperts(tt.stats), self.isAuthor) {
 				got = append(got, a.Expert)
 			}
 			if !equalStrings(got, tt.want) {
@@ -257,15 +287,15 @@ func TestRouteExperts_FromTheIndexLeavesOutTheAuthor(t *testing.T) {
 
 	files := []string{"internal/a.go", "internal/b.go"}
 	var all []string
-	for _, a := range routeExperts(context.Background(), s, files, nil) {
+	for _, a := range routeExperts(context.Background(), s, files, selfNames{}) {
 		all = append(all, a.Expert)
 	}
 	if !equalStrings(all, []string{"Sam Solo", "alice"}) {
 		t.Fatalf("without a known author the index routes %v, want both owners (the fixture is not reaching the ranking)", all)
 	}
 
-	self := selfNames{}
-	self.add("Sam Solo")
+	var self selfNames
+	self.addAuthor("Sam Solo")
 	var got []string
 	for _, a := range routeExperts(context.Background(), s, files, self) {
 		got = append(got, a.Expert)

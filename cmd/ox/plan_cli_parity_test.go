@@ -133,7 +133,7 @@ func TestPlanSaveFile_RefusesAnnotationsItCannotUse(t *testing.T) {
 		{
 			name: "malformed json",
 			body: `{"annotations": [`,
-			want: []string{"parse annotations", "unexpected end of JSON input"},
+			want: []string{"parse annotations", "unexpected end of JSON input", `{"annotations":[`},
 		},
 		{
 			name:    "file does not exist",
@@ -258,10 +258,13 @@ func savedAnnotations(t *testing.T) []plan.Annotation {
 }
 
 // TestPlanSaveFile_LeavesOutTheAuthorsOwnMurmurs saves a plan that cites files
-// the author and a teammate both murmured about.
+// the author and teammates murmured about.
 // Failure prevented: on a team of one, every murmur the author wrote about
 // their own work becomes a "collision" badge naming the author, so the plan
-// fills with badges that carry nothing the author did not already know.
+// fills with badges that carry nothing the author did not already know. The
+// other direction matters as much: a teammate whose account name differs from
+// the author's only by a separator ("johndoe" and "john-doe") is someone else,
+// and dropping their collision hides real overlap.
 func TestPlanSaveFile_LeavesOutTheAuthorsOwnMurmurs(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: saves a plan through the real command")
@@ -269,14 +272,15 @@ func TestPlanSaveFile_LeavesOutTheAuthorsOwnMurmurs(t *testing.T) {
 	root := newPlanCaptureTestRepo(t)
 	ledgerPath := initPlanTestLedger(t, root)
 	t.Setenv("SAGEOX_AGENT_ID", "")
-	setGitIdentity(t, root, "Sam Solo", "sam@test.sageox.ai")
+	setGitIdentity(t, root, "John Doe", "john-doe@test.sageox.ai")
 
-	// the principal id a murmur carries is the author's git slug, "sam"
+	// the principal id a murmur carries is the author's git slug, "john-doe"
 	now := time.Now().UTC()
 	for i, m := range []ledger.MurmurFile{
-		{ID: "own-1", PrincipalID: "sam", Topic: "wip", Metadata: map[string]string{"files": "internal/auth/token.go"}},
-		{ID: "own-2", PrincipalID: "sam", Topic: "wip", Metadata: map[string]string{"files": "cmd/ox/plan.go"}},
+		{ID: "own-1", PrincipalID: "john-doe", Topic: "wip", Metadata: map[string]string{"files": "internal/auth/token.go"}},
+		{ID: "own-2", PrincipalID: "john-doe", Topic: "wip", Metadata: map[string]string{"files": "cmd/ox/plan.go"}},
 		{ID: "mate-1", PrincipalID: "alice", Topic: "wip", Metadata: map[string]string{"files": "cmd/ox/plan.go"}},
+		{ID: "mate-2", PrincipalID: "johndoe", Topic: "wip", Metadata: map[string]string{"files": "cmd/ox/plan.go"}},
 	} {
 		m.Timestamp = now.Add(-time.Duration(i+1) * time.Minute)
 		_, err := ledger.WriteMurmur(ledgerPath, m)
@@ -288,7 +292,7 @@ func TestPlanSaveFile_LeavesOutTheAuthorsOwnMurmurs(t *testing.T) {
 	require.Equal(t, ledgerPath, ctx.DefaultLedgerPath())
 	murmurs, err := ledger.ReadMurmursInWindow(ledgerPath, 24)
 	require.NoError(t, err)
-	require.Len(t, murmurs, 3)
+	require.Len(t, murmurs, 4)
 
 	page := filepath.Join(root, ".context", "plan.html")
 	writeCitingPage(t, page, "Auth And Plan Changes", "Edit the token and plan files", "internal/auth/token.go", "cmd/ox/plan.go")
@@ -301,8 +305,11 @@ func TestPlanSaveFile_LeavesOutTheAuthorsOwnMurmurs(t *testing.T) {
 			collisions = append(collisions, a.Why)
 		}
 	}
-	require.Len(t, collisions, 1, "want only the teammate's collision, got %v", collisions)
-	assert.Contains(t, collisions[0], "alice murmured editing cmd/ox/plan.go")
+	require.Len(t, collisions, 2, "want only the two teammates' collisions, got %v", collisions)
+	joined := strings.Join(collisions, "\n")
+	assert.Contains(t, joined, "alice murmured editing cmd/ox/plan.go")
+	assert.Contains(t, joined, "johndoe murmured editing cmd/ox/plan.go")
+	assert.NotContains(t, joined, "john-doe murmured")
 }
 
 // TestPlanSaveFile_ResaveFromAnotherFileIsNotPriorArtForItself saves a plan,

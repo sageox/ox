@@ -987,7 +987,7 @@ func loadAnnotationsFile(path string) (plan.Result, error) {
 	// list under it is still a valid "no badges to add".
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(b, &fields); err != nil {
-		return result, fmt.Errorf("parse annotations %q: %w", path, err)
+		return result, fmt.Errorf("parse annotations %q: %w (expected {\"annotations\":[...]}, the shape `ox plan enrich --json` prints)", path, err)
 	}
 	if _, ok := fields["annotations"]; !ok {
 		return result, fmt.Errorf("parse annotations %q: no \"annotations\" key; wrap the badges as {\"annotations\":[...]}, the shape `ox plan enrich --json` prints", path)
