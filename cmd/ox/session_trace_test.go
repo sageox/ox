@@ -45,8 +45,8 @@ type traceFlagsSnapshot struct{ flags.Flags }
 
 func (s traceFlagsSnapshot) Patch(context.Context) (*flags.Patch, flags.Source, error) {
 	return &flags.Patch{TraceEnabled: &s.TraceEnabled, BulletinEnabled: &s.BulletinEnabled, AttestEnabled: &s.AttestEnabled,
-		CodeDBEnabled: &s.CodeDBEnabled, WhisperEnabled: &s.WhisperEnabled, DistillEnabled: &s.DistillEnabled,
-		AutoDistill: &s.AutoDistill, TUIEnabled: &s.TUIEnabled, PrimeAppend: &s.PrimeAppend,
+		CodeDBEnabled: &s.CodeDBEnabled, WhisperEnabled: &s.WhisperEnabled,
+		TUIEnabled: &s.TUIEnabled, PrimeAppend: &s.PrimeAppend,
 		DisableFileDeleteTools: &s.DisableFileDeleteTools, DisableShellExecTools: &s.DisableShellExecTools}, flags.SourceDefault, nil
 }
 

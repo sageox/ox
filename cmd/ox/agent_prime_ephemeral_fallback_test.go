@@ -35,7 +35,6 @@ func TestFetchTeamContextViaAPI_WritesAllFiles(t *testing.T) {
 		},
 		AgentsMD: "# AGENTS\n",
 		ClaudeMD: "# CLAUDE\n",
-		Memory:   "# MEMORY\n",
 	}
 
 	require.NoError(t, fetchTeamContextViaAPI(teamCtxDir, resp))
@@ -43,7 +42,6 @@ func TestFetchTeamContextViaAPI_WritesAllFiles(t *testing.T) {
 	cases := map[string]string{
 		filepath.Join(teamCtxDir, "AGENTS.md"):                         "# AGENTS\n",
 		filepath.Join(teamCtxDir, "CLAUDE.md"):                         "# CLAUDE\n",
-		filepath.Join(teamCtxDir, "MEMORY.md"):                         "# MEMORY\n",
 		filepath.Join(teamCtxDir, "docs", "onboarding.md"):             "# Onboarding\n",
 		filepath.Join(teamCtxDir, "docs", "guides", "architecture.md"): "# Arch\n",
 	}
@@ -55,7 +53,7 @@ func TestFetchTeamContextViaAPI_WritesAllFiles(t *testing.T) {
 }
 
 // TestFetchTeamContextViaAPI_SkipsEmptyRootFiles — Failure prevented: writing
-// an empty AGENTS.md/CLAUDE.md/MEMORY.md masks the actual absence of
+// an empty AGENTS.md/CLAUDE.md masks the actual absence of
 // those files, breaking downstream loaders that branch on file existence.
 func TestFetchTeamContextViaAPI_SkipsEmptyRootFiles(t *testing.T) {
 	t.Parallel()
@@ -66,11 +64,11 @@ func TestFetchTeamContextViaAPI_SkipsEmptyRootFiles(t *testing.T) {
 		TeamID:   "team_empty",
 		TeamName: "Empty",
 		Docs:     []api.TeamContextDoc{{Name: "x.md", Content: "x"}},
-		// AgentsMD/ClaudeMD/Memory intentionally blank
+		// AgentsMD/ClaudeMD intentionally blank
 	}
 	require.NoError(t, fetchTeamContextViaAPI(teamCtxDir, resp))
 
-	for _, name := range []string{"AGENTS.md", "CLAUDE.md", "MEMORY.md"} {
+	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
 		_, err := os.Stat(filepath.Join(teamCtxDir, name))
 		assert.True(t, os.IsNotExist(err), "%s must NOT exist when empty in response", name)
 	}
@@ -196,7 +194,7 @@ func TestFetchTeamContextViaAPI_RemovesStaleDocsAndRootFiles(t *testing.T) {
 	tmpDir := t.TempDir()
 	teamCtxDir := filepath.Join(tmpDir, "team-ctx", "team_stale")
 
-	// First fetch: seed AGENTS.md + CLAUDE.md + MEMORY.md + two docs.
+	// First fetch: seed AGENTS.md + CLAUDE.md + three docs.
 	first := &api.TeamContextContentResponse{
 		TeamID: "team_stale",
 		Docs: []api.TeamContextDoc{
@@ -206,7 +204,6 @@ func TestFetchTeamContextViaAPI_RemovesStaleDocsAndRootFiles(t *testing.T) {
 		},
 		AgentsMD: "agents-v1",
 		ClaudeMD: "claude-v1",
-		Memory:   "memory-v1",
 	}
 	require.NoError(t, fetchTeamContextViaAPI(teamCtxDir, first))
 
@@ -214,7 +211,6 @@ func TestFetchTeamContextViaAPI_RemovesStaleDocsAndRootFiles(t *testing.T) {
 	for _, p := range []string{
 		filepath.Join(teamCtxDir, "AGENTS.md"),
 		filepath.Join(teamCtxDir, "CLAUDE.md"),
-		filepath.Join(teamCtxDir, "MEMORY.md"),
 		filepath.Join(teamCtxDir, "docs", "keep.md"),
 		filepath.Join(teamCtxDir, "docs", "drop.md"),
 		filepath.Join(teamCtxDir, "docs", "subdir", "old.md"),
@@ -223,14 +219,14 @@ func TestFetchTeamContextViaAPI_RemovesStaleDocsAndRootFiles(t *testing.T) {
 		require.NoError(t, err, "seed file missing: %s", p)
 	}
 
-	// Second fetch: upstream removed drop.md, subdir/old.md, CLAUDE.md, MEMORY.md.
+	// Second fetch: upstream removed drop.md, subdir/old.md, CLAUDE.md.
 	second := &api.TeamContextContentResponse{
 		TeamID: "team_stale",
 		Docs: []api.TeamContextDoc{
 			{Name: "keep.md", Content: "keep-v2"},
 		},
 		AgentsMD: "agents-v2",
-		// ClaudeMD + Memory intentionally blank — upstream removed them
+		// ClaudeMD intentionally blank — upstream removed it
 	}
 	require.NoError(t, fetchTeamContextViaAPI(teamCtxDir, second))
 
@@ -247,7 +243,6 @@ func TestFetchTeamContextViaAPI_RemovesStaleDocsAndRootFiles(t *testing.T) {
 	// Files that should be GONE
 	for _, p := range []string{
 		filepath.Join(teamCtxDir, "CLAUDE.md"),
-		filepath.Join(teamCtxDir, "MEMORY.md"),
 		filepath.Join(teamCtxDir, "docs", "drop.md"),
 		filepath.Join(teamCtxDir, "docs", "subdir", "old.md"),
 	} {

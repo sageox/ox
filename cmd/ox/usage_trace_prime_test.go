@@ -28,8 +28,8 @@ func primeUsageOutput(fullPath string) agentPrimeOutput {
 		HookFullBundlePath: fullPath,
 		TeamContext: &teamContextInfo{
 			TeamID: "team-1", TeamName: "Acme",
-			TeamRules:     []teamdocs.TeamRule{{Name: "retry-policy", Visibility: "always", AbsPath: "/t/r.md", Body: strings.Repeat("retry with backoff. ", 60)}},
-			MemoryContent: strings.Repeat("- memory\n", 40),
+			TeamRules: []teamdocs.TeamRule{{Name: "retry-policy", Visibility: "always", AbsPath: "/t/r.md", Body: strings.Repeat("retry with backoff. ", 60)}},
+			TeamDocs:  hookCapFillerDocs(4),
 		},
 	}
 }

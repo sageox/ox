@@ -57,14 +57,6 @@ func IsPostMVPEnabled() bool {
 	return value == "true" || value == "1" || value == "yes"
 }
 
-// IsMemoryEnabled checks if memory features (ox memory, ox agent <id> distill) are enabled.
-// Memory is experimental and not included in the default experience.
-// Set FEATURE_MEMORY=true to enable.
-func IsMemoryEnabled() bool {
-	value := strings.ToLower(os.Getenv("FEATURE_MEMORY"))
-	return value == "true" || value == "1" || value == "yes"
-}
-
 // IsCartsEnabled checks if the carts feature (ox carts, ox cart-analyze) is enabled.
 // Carts is experimental, backed by a locally started Dolt sql-server, and
 // disabled by default. Set FEATURE_CARTS=true to enable.

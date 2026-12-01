@@ -76,7 +76,7 @@ type WithheldSkill struct {
 //
 // Permanent, first-class: team contexts are conversation stores, not
 // bubbles (ox ADR-028), so this payload (AGENTS.md, team_docs, team_rules,
-// soul/team hints, memory) is NOT a deprecated mirror of Output.KB and
+// soul/team hints) is NOT a deprecated mirror of Output.KB and
 // never migrates into it.
 type TeamContextInfo struct {
 	TeamID     string `json:"team_id"`
@@ -122,21 +122,16 @@ type TeamContextInfo struct {
 	// rules withheld because this checkout's repo could not be identified.
 	RuleWarnings []string `json:"rule_warnings,omitempty"`
 
-	// v4 Team Memory
-	MemoryContent string `json:"memory_content,omitempty"` // full MEMORY.md content (always inlined)
-	SoulHint      string `json:"soul_hint,omitempty"`      // path to SOUL.md (reference, not inlined)
-	TeamHint      string `json:"team_hint,omitempty"`      // path to TEAM.md (reference, not inlined)
+	// Reference pointers into the Team Context checkout (read on demand).
+	SoulHint string `json:"soul_hint,omitempty"` // path to SOUL.md (reference, not inlined)
+	TeamHint string `json:"team_hint,omitempty"` // path to TEAM.md (reference, not inlined)
 	// BulletinHint is the absolute path of the local team bulletin board
 	// directory, <team>/bulletin/general/posts. A pointer only: post bodies
 	// are never inlined. Set only when <team>/bulletin exists in the
 	// checkout (the posts dir itself may be absent after every post
 	// expired). Not gated on the publish flag — reads continue when
 	// publishing is off.
-	BulletinHint         string   `json:"bulletin_hint,omitempty"`
-	MemoryDaily          []string `json:"memory_daily,omitempty"`           // available daily summary files
-	MemoryWeekly         []string `json:"memory_weekly,omitempty"`          // available weekly summary files
-	MemoryMonthly        []string `json:"memory_monthly,omitempty"`         // available monthly summary files
-	ObservationGuideHint string   `json:"observation_guide_hint,omitempty"` // path to memory/GUIDE.md (read when needed)
+	BulletinHint string `json:"bulletin_hint,omitempty"`
 
 	// GitHubBoard points at the team's read-only GitHub mirror board. A pointer
 	// only: post bodies are never read. Set only when the board holds at least
@@ -198,7 +193,6 @@ type TeamMountSource struct {
 	Rules    int    `json:"rules,omitempty"`    // team rules only the mount carried
 	Agents   int    `json:"agents,omitempty"`   // coworker agents only the mount carried
 	Commands int    `json:"commands,omitempty"` // coworker commands only the mount carried
-	Memory   int    `json:"memory,omitempty"`   // memory documents and timeline files only the mount carried
 }
 
 // Summary names what the drive supplied that the checkout did not, for a
@@ -220,7 +214,6 @@ func (m *TeamMountSource) Summary() string {
 		{m.Rules, "rules"},
 		{m.Agents, "coworker agents"},
 		{m.Commands, "coworker commands"},
-		{m.Memory, "memory files"},
 	} {
 		if item.count > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", item.count, item.label))
@@ -236,7 +229,7 @@ func (m *TeamMountSource) Contributed() bool {
 	if m == nil {
 		return false
 	}
-	return m.Docs > 0 || m.Rules > 0 || m.Agents > 0 || m.Commands > 0 || m.Memory > 0
+	return m.Docs > 0 || m.Rules > 0 || m.Agents > 0 || m.Commands > 0
 }
 
 // TeamCoworkerInstructions holds paths to team instruction files.
@@ -507,8 +500,6 @@ type Output struct {
 	// ANY new session — not just the authoring coworker the push task targets —
 	// learns feedback is waiting to be addressed.
 	OpenPlanFeedback int `json:"open_plan_feedback,omitempty"`
-	// Observation recording directive (behavioral, not just a tool reference)
-	ObservationDirective string `json:"observation_directive,omitempty"` // proactive instruction to record observations via ox memory put
 	// Murmur directive (behavioral — set when murmuring: "auto")
 	MurmurDirective string `json:"murmur_directive,omitempty"` // proactive instruction to publish WIP status via ox murmur
 	// Orchestrator directive (behavioral — set when the session runs under an

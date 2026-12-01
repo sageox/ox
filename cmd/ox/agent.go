@@ -18,7 +18,6 @@ import (
 
 	"github.com/sageox/agentx"
 	"github.com/sageox/ox/internal/agentinstance"
-	"github.com/sageox/ox/internal/auth"
 	"github.com/sageox/ox/internal/cli"
 	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/daemon"
@@ -569,9 +568,6 @@ var agentSubcommands = map[string]bool{
 }
 
 func isAgentSubcommand(name string) bool {
-	if name == "distill" {
-		return auth.IsMemoryEnabled()
-	}
 	return agentSubcommands[name]
 }
 
@@ -801,11 +797,6 @@ func runWithAgentID(cmd *cobra.Command, agentID string, args []string) error {
 		subargs = reinjectFlags(cmd, subargs, agentContextStrFlags...)
 		subargs = reinjectBoolFlags(cmd, subargs, agentContextBoolFlags...)
 		return runAgentContext(cmd.OutOrStdout(), inst, subargs)
-	case "distill":
-		if !auth.IsMemoryEnabled() {
-			return fmt.Errorf("memory features are not enabled\nSet FEATURE_MEMORY=true to enable")
-		}
-		return runAgentDistill(inst, cmd)
 	case "heartbeat":
 		// noop: Heartbeat() and emitWhispers() already ran above for all
 		// ox agent <id> <cmd> invocations. Teammate activity is surfaced
@@ -821,11 +812,7 @@ func runWithAgentID(cmd *cobra.Command, agentID string, args []string) error {
 	case "hook":
 		return runAgentHook(subargs)
 	default:
-		available := "context, doctor, heartbeat, hook, query, session, tasks, whisper"
-		if auth.IsMemoryEnabled() {
-			available = "distill, " + available
-		}
-		return errkind.Errorf(errkind.Usage, "unknown command: %s\nAvailable: %s", subcommand, available)
+		return errkind.Errorf(errkind.Usage, "unknown command: %s\nAvailable: context, doctor, heartbeat, hook, query, session, tasks, whisper", subcommand)
 	}
 }
 

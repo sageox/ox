@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -38,7 +39,7 @@ func TestASpentBudgetDropsTheMountAndKeepsTheCheckout(t *testing.T) {
 	sources, checkout, mount := twoSources(t)
 	writeTeamFile(t, checkout, "docs/principles.md", doc("Principles"))
 	writeTeamFile(t, mount, "docs/onboarding.md", doc("Onboarding"))
-	writeTeamFile(t, mount, "MEMORY.md", "drive memory\n")
+	writeTeamFile(t, mount, "SOUL.md", "drive soul\n")
 	sources.mountDeadline = time.Now().Add(-time.Second)
 
 	docs, fromMount := discoverTeamDocsAcross(sources)
@@ -50,10 +51,11 @@ func TestASpentBudgetDropsTheMountAndKeepsTheCheckout(t *testing.T) {
 	}
 
 	info := &teamContextInfo{}
-	if added := fillTeamMemoryGapsFromMount(info, sources); added != 0 || info.MemoryContent != "" {
-		t.Errorf("memory read past the budget: added=%d content=%q", added, info.MemoryContent)
+	fillTeamHintsFromMount(info, sources)
+	if info.SoulHint != "" {
+		t.Errorf("a pointer was read past the budget: %q", info.SoulHint)
 	}
-	if _, ok := firstRootWith(sources, "MEMORY.md"); ok {
+	if _, ok := firstRootWith(sources, "SOUL.md"); ok {
 		t.Error("a stat against the drive ran past the budget")
 	}
 }
@@ -214,43 +216,49 @@ func TestCustomizationsTakeInstructionFilesFromTheDriveWhenTheCheckoutLacksThem(
 	}
 }
 
-func TestMemoryContentPrefersTheCheckout(t *testing.T) {
+func TestSoulHintPrefersTheCheckout(t *testing.T) {
 	sources, checkout, mount := twoSources(t)
-	writeTeamFile(t, checkout, "MEMORY.md", "checkout memory\n")
-	writeTeamFile(t, mount, "MEMORY.md", "drive memory\n")
+	writeTeamFile(t, checkout, "SOUL.md", "checkout soul\n")
+	writeTeamFile(t, mount, "SOUL.md", "drive soul\n")
 
 	info := &teamContextInfo{}
-	loadTeamMemory(info, checkout)
-	fillTeamMemoryGapsFromMount(info, sources)
+	loadTeamHints(info, checkout)
+	fillTeamHintsFromMount(info, sources)
 
-	if got := info.MemoryContent; got != "checkout memory" {
-		t.Errorf("memory = %q, want the checkout's copy", got)
+	if got, want := info.SoulHint, filepath.Join(checkout, "SOUL.md"); got != want {
+		t.Errorf("SoulHint = %q, want the checkout's copy %q", got, want)
 	}
 }
 
-// A day of team history the checkout is missing is history that would otherwise
-// be silently absent, so timelines union rather than pick a winner.
-func TestMemoryTimelinesUnionAndStayReverseChronological(t *testing.T) {
+// The drive fills a pointer the checkout lacks. The retired team-memory files on
+// the same drive are ignored: they stay on disk and prime points at none of them.
+func TestTheDriveFillsOnlyTheMissingPointers(t *testing.T) {
 	sources, checkout, mount := twoSources(t)
-	writeTeamFile(t, checkout, "memory/daily/2026-08-01.md", "older\n")
-	writeTeamFile(t, checkout, "memory/daily/2026-08-03.md", "newer\n")
+	writeTeamFile(t, checkout, "SOUL.md", "checkout soul\n")
+	writeTeamFile(t, mount, "SOUL.md", "drive soul\n")
+	writeTeamFile(t, mount, "TEAM.md", "drive team\n")
+	writeTeamFile(t, mount, "MEMORY.md", "drive memory\n")
+	writeTeamFile(t, mount, "memory/GUIDE.md", "guide\n")
 	writeTeamFile(t, mount, "memory/daily/2026-08-02.md", "only on the drive\n")
 
 	info := &teamContextInfo{}
-	loadTeamMemory(info, checkout)
-	added := fillTeamMemoryGapsFromMount(info, sources)
+	loadTeamHints(info, checkout)
+	fillTeamHintsFromMount(info, sources)
 
-	want := []string{"2026-08-03.md", "2026-08-02.md", "2026-08-01.md"}
-	if len(info.MemoryDaily) != len(want) {
-		t.Fatalf("daily = %v, want %v", info.MemoryDaily, want)
+	if got, want := info.SoulHint, filepath.Join(checkout, "SOUL.md"); got != want {
+		t.Errorf("SoulHint = %q, want %q", got, want)
 	}
-	for i := range want {
-		if info.MemoryDaily[i] != want[i] {
-			t.Fatalf("daily = %v, want %v", info.MemoryDaily, want)
+	if got, want := info.TeamHint, filepath.Join(mount, "TEAM.md"); got != want {
+		t.Errorf("TeamHint = %q, want the drive's %q", got, want)
+	}
+	raw, err := json.Marshal(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, retired := range []string{"memory_content", "memory_daily", "observation_guide_hint"} {
+		if strings.Contains(string(raw), retired) {
+			t.Errorf("prime payload carries %q: %s", retired, raw)
 		}
-	}
-	if added != 1 {
-		t.Errorf("mount contribution = %d, want 1", added)
 	}
 }
 
@@ -262,18 +270,18 @@ func TestAnUnreadableMountCostsTheCheckoutNothing(t *testing.T) {
 	sources, checkout, _ := twoSources(t)
 	writeTeamFile(t, checkout, "docs/principles.md", doc("Principles"))
 	writeTeamFile(t, checkout, "agents/rules/postgres.md", rule("postgres", "checkout rule"))
-	writeTeamFile(t, checkout, "MEMORY.md", "checkout memory\n")
+	writeTeamFile(t, checkout, "SOUL.md", "checkout soul\n")
 	sources.mount = filepath.Join(t.TempDir(), "never-hydrated")
 
 	docs, _ := discoverTeamDocsAcross(sources)
 	rules, _ := discoverTeamRulesAcross(sources, "any-repo")
 	info := &teamContextInfo{}
-	loadTeamMemory(info, checkout)
-	fillTeamMemoryGapsFromMount(info, sources)
+	loadTeamHints(info, checkout)
+	fillTeamHintsFromMount(info, sources)
 
-	if len(docs) != 1 || len(rules) != 1 || info.MemoryContent == "" {
-		t.Fatalf("an unreachable mount degraded the checkout: %d docs, %d rules, memory=%q",
-			len(docs), len(rules), info.MemoryContent)
+	if len(docs) != 1 || len(rules) != 1 || info.SoulHint == "" {
+		t.Fatalf("an unreachable mount degraded the checkout: %d docs, %d rules, soul=%q",
+			len(docs), len(rules), info.SoulHint)
 	}
 	if !sources.anyExists() {
 		t.Error("the team read as unavailable while its checkout was present")
@@ -336,20 +344,6 @@ func TestMergeByKeyPassesASingleSourceThroughUntouched(t *testing.T) {
 	}
 	if strings.Join(merged, ",") != strings.Join(only, ",") {
 		t.Errorf("merged = %q, want %q unchanged", merged, only)
-	}
-}
-
-// A memory document only the drive carried is a contribution, so the
-// provenance line must not claim the drive changed nothing.
-func TestMountedMemoryDocumentsCountAsContributions(t *testing.T) {
-	sources, checkout, mount := twoSources(t)
-	writeTeamFile(t, mount, "MEMORY.md", "drive memory\n")
-	writeTeamFile(t, mount, "SOUL.md", "soul\n")
-
-	info := &teamContextInfo{}
-	loadTeamMemory(info, checkout)
-	if got := fillTeamMemoryGapsFromMount(info, sources); got != 2 {
-		t.Errorf("contributions = %d, want 2 (MEMORY.md and SOUL.md)", got)
 	}
 }
 

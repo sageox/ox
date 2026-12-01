@@ -292,7 +292,7 @@ func TestRequiredFullPrimeDirectives_ConsultFirstReachable(t *testing.T) {
 // TestRequiredFullPrimeDirectives_CommandTableReachable proves every
 // "command table: *" manifest entry corresponds to a real IntentCommand row
 // BuildGuidance produces when every gated feature is available (team
-// context, ledger, code index, coworkers, murmuring, memory). A maximal
+// context, ledger, code index, coworkers, murmuring). A maximal
 // GuidanceParams fixture mirrors a fully-loaded real session — the shape
 // cmd/ox/agent_prime_xml.go renders into the <commands> table.
 // Failure prevented: a manifest entry that documents a command row which
@@ -302,14 +302,12 @@ func TestRequiredFullPrimeDirectives_CommandTableReachable(t *testing.T) {
 		AgentID:  "test-agent",
 		RepoSlug: "org/repo",
 		TeamCtx: &TeamContextInfo{
-			TeamID:               "team-1",
-			TeamName:             "Test Team",
-			Coworkers:            []claude.Agent{{Name: "reviewer", Description: "reviews code"}},
-			ObservationGuideHint: "/team/memory/GUIDE.md",
+			TeamID:    "team-1",
+			TeamName:  "Test Team",
+			Coworkers: []claude.Agent{{Name: "reviewer", Description: "reviews code"}},
 		},
 		Ledger:           &LedgerInfo{Exists: true},
 		CodeDBExists:     true,
-		MemoryEnabled:    true,
 		MurmuringEnabled: true,
 		AgentType:        "claude-code",
 	}

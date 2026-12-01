@@ -710,9 +710,6 @@ func runAgentSessionStop(inst *agentinstance.Instance) error {
 		_ = os.Remove(state.SessionFile) // best-effort
 	}
 
-	// best-effort: record session-end observation to team memory
-	recordSessionObservation(projectRoot, processResult, duration)
-
 	// only clear recording state when processing succeeded or session was explicitly stopped
 	// with no data. Preserve state when session file discovery failed — it contains
 	// breadcrumbs (WorkspacePath, AdapterName, StartedAt) needed for recovery.
@@ -871,41 +868,6 @@ func undiscoveredSessionNextSteps(state *session.RecordingState, cause error) st
 		steps += " (pick the session, then add --include-aborted)"
 	}
 	return steps
-}
-
-// recordSessionObservation writes a session summary observation to team memory.
-// Best-effort only — failures are logged but never block session stop.
-func recordSessionObservation(projectRoot string, result *agentSessionResult, duration string) {
-	if result == nil || result.EntryCount == 0 {
-		return // nothing interesting to record
-	}
-	if result.Held {
-		return // a held session leaves nothing on the team's side, not even a snippet
-	}
-
-	tc := config.FindRepoTeamContext(projectRoot)
-	if tc == nil {
-		return // no team context, skip silently
-	}
-
-	// build observation content
-	var b strings.Builder
-	fmt.Fprintf(&b, "Session ended: %s, %d entries", duration, result.EntryCount)
-	if result.Model != "" {
-		fmt.Fprintf(&b, ", model=%s", result.Model)
-	}
-	if result.Summary != "" {
-		summary := result.Summary
-		if len(summary) > 200 {
-			summary = summary[:200] + "..."
-		}
-		fmt.Fprintf(&b, ". Summary: %s", summary)
-	}
-
-	obs := []observation{{Content: b.String()}}
-	if err := writeObservation(tc.Path, obs); err != nil {
-		slog.Warn("failed to record session observation", "error", err)
-	}
 }
 
 // outputTextSummary renders the human-readable text summary for session stop
@@ -1708,8 +1670,8 @@ func daemonOutlivesSession() bool {
 // a leaked failure stub (ox-qqka). That failed every upload of an Amp orb
 // session, whose recording starts after the thread's first prompt
 // (sageox/ox#1318, #1425). The stop result carries the normalized value, so
-// the stop's JSON and the team-memory observation don't repeat the stub
-// either. An empty summary is legal, and the summarizer fills it later.
+// the stop's JSON doesn't repeat the stub either. An empty summary is legal,
+// and the summarizer fills it later.
 func publishableSummary(summary string) string {
 	if lfs.IsLeakySummaryString(summary) {
 		return ""
