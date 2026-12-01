@@ -258,6 +258,67 @@ class ZshenvPathTest(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in self.home.iterdir()), [], shell)
             self.assertIn("Then restart your AI coding tool", result.stdout, shell)
 
+    def test_a_directory_with_a_newline_is_never_written_into_zshenv(self):
+        script = (f'source "{INSTALL_SH}"\n'
+                  f"print_path_warning $'{self.home}/bad\\nrm -rf ~/ox'\n")
+        env = {"PATH": str(self.bin), "HOME": str(self.home), "SHELL": "/bin/zsh"}
+        result = subprocess.run([str(self.bin / "bash"), "-c", script], env=env,
+                                cwd=self.home, capture_output=True, text=True, timeout=60)
+        self.assertFalse(self.zshenv.exists(), result.stdout)
+        self.assertIn("control character", result.stdout)
+
+    def finish(self, shell="/bin/zsh", on_path=False, install_dir=None, **extra_env):
+        """Run finish_install for an ox that already sits in install_dir."""
+        install_dir = install_dir or self.install_dir
+        install_dir.mkdir(parents=True, exist_ok=True)
+        fake = install_dir / "ox"
+        fake.write_text("#!/bin/sh\necho 'ox 0.0.0'\n")
+        fake.chmod(0o755)
+        path = str(self.bin) + (f":{install_dir}" if on_path else "")
+        script = (f'source "{INSTALL_SH}"\n'
+                  f'LAST_INSTALL_PATH="{fake}"\n'
+                  'finish_install\n')
+        env = {"PATH": path, "HOME": str(self.home), "SHELL": shell}
+        env.update(extra_env)
+        return subprocess.run([str(self.bin / "bash"), "-c", script], env=env,
+                              cwd=self.home, capture_output=True, text=True, timeout=60)
+
+    def test_install_succeeds_once_zshenv_has_the_path(self):
+        result = self.finish()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.zshenv.read_text(), self.block())
+        self.assertIn("Added", result.stdout)
+        self.assertNotIn("not in PATH", result.stdout + result.stderr)
+
+    def test_install_still_fails_when_zshenv_may_not_be_written(self):
+        result = self.finish(SAGEOX_NO_MODIFY_PATH="1")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertFalse(self.zshenv.exists())
+        self.assertIn("not in PATH", result.stdout + result.stderr)
+
+    def test_install_still_fails_for_bash_when_ox_is_off_path(self):
+        result = self.finish(shell="/bin/bash")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertFalse(self.zshenv.exists())
+
+    def test_zsh_user_whose_zshrc_has_the_dir_still_gets_the_zshenv_block(self):
+        # the terminal finds ox (PATH set in ~/.zshrc), hooks do not
+        result = self.finish(on_path=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.zshenv.read_text(), self.block())
+
+    def test_a_system_directory_on_path_needs_no_zshenv_block(self):
+        system_dir = Path(self.temp.name).resolve() / "usr-local-bin"
+        result = self.finish(on_path=True, install_dir=system_dir)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.zshenv.exists())
+
+    def test_on_path_and_opted_out_stays_quiet_about_zshenv(self):
+        result = self.finish(on_path=True, SAGEOX_NO_MODIFY_PATH="1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.zshenv.exists())
+        self.assertNotIn("did not edit", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

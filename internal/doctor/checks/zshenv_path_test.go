@@ -172,3 +172,25 @@ func TestEnsureZshenvPath_UnreadableTargetIsNotAnError(t *testing.T) {
 	assert.False(t, got.Already)
 	assert.Contains(t, got.Reason, "could not read")
 }
+
+// A newline in the directory would end the export line early and put the rest
+// in a file every zsh runs. Failure prevented: a crafted install path becomes
+// code in ~/.zshenv.
+func TestEnsureZshenvPath_RefusesADirectoryWithControlCharacters(t *testing.T) {
+	for name, dir := range map[string]string{
+		"newline":         "/opt/ox\nrm -rf ~\n/bin",
+		"carriage return": "/opt/ox\rbin",
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("ZDOTDIR", "")
+			t.Setenv(NoModifyPathEnv, "")
+
+			got := EnsureZshenvPath(home, dir)
+
+			assert.False(t, got.Changed)
+			assert.Contains(t, got.Reason, "control character")
+			assert.NoFileExists(t, filepath.Join(home, ".zshenv"))
+		})
+	}
+}

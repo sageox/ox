@@ -1,6 +1,9 @@
 package main
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -57,4 +60,41 @@ func TestCheckSlugAdapterSiblings_Registered(t *testing.T) {
 	assert.Equal(t, "Adapter binaries", check.Name)
 	assert.Equal(t, "Ecosystem", check.Category)
 	assert.Equal(t, FixLevelCheckOnly, check.FixLevel)
+}
+
+// The Ecosystem category ran the check with fix hardcoded to false, so
+// `ox doctor --fix-slug ox-in-path` reported the warning and wrote nothing.
+// Failure prevented: the documented repair command does not repair.
+func TestRunOxInPathCheck_FixSlugReachesTheFix(t *testing.T) {
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skip("zsh is required: the check probes the hook shell")
+	}
+	for name, tc := range map[string]struct {
+		opts      doctorOptions
+		wantBlock bool
+	}{
+		"report only":                  {opts: doctorOptions{}},
+		"plain --fix":                  {opts: doctorOptions{fix: true}},
+		"--fix-slug naming this check": {opts: doctorOptions{fix: true, fixSlugs: []string{CheckSlugOxInPath}}, wantBlock: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("SHELL", zsh)
+			t.Setenv("ZDOTDIR", "")
+			t.Setenv("SAGEOX_NO_MODIFY_PATH", "")
+
+			runOxInPathCheck(tc.opts)
+
+			zshenv := filepath.Join(home, ".zshenv")
+			if tc.wantBlock {
+				data, err := os.ReadFile(zshenv)
+				require.NoError(t, err)
+				assert.Contains(t, string(data), "# >>> ox >>>")
+			} else {
+				assert.NoFileExists(t, zshenv)
+			}
+		})
+	}
 }

@@ -96,6 +96,8 @@ ZSHENV_BLOCK_END="# <<< ox <<<"
 
 # Why add_zshenv_path left ~/.zshenv alone; empty after a write.
 ZSHENV_SKIP_REASON=""
+# 1 when the last add_zshenv_path call appended the block.
+ZSHENV_WROTE=0
 
 # Put a directory on PATH for every zsh by writing a marked block to
 # ~/.zshenv. AI coding tools run hooks in a non-interactive shell that reads
@@ -114,11 +116,19 @@ add_zshenv_path() {
     local target="${HOME:-}/.zshenv"
     local path_line
     ZSHENV_SKIP_REASON=""
+    ZSHENV_WROTE=0
 
     if [[ -z "${HOME:-}" ]]; then
         ZSHENV_SKIP_REASON="the home directory is unknown"
         return 1
     fi
+    # the directory lands inside one line of a file every zsh runs
+    case "$dir" in
+        *$'\n'* | *$'\r'*)
+            ZSHENV_SKIP_REASON="the install directory has a control character in its name"
+            return 1
+            ;;
+    esac
     if [[ -n "${SAGEOX_NO_MODIFY_PATH:-}" && "${SAGEOX_NO_MODIFY_PATH}" != "0" ]]; then
         ZSHENV_SKIP_REASON="SAGEOX_NO_MODIFY_PATH is set"
         return 1
@@ -159,7 +169,19 @@ add_zshenv_path() {
         ZSHENV_SKIP_REASON="could not write ~/.zshenv"
         return 1
     fi
+    ZSHENV_WROTE=1
     return 0
+}
+
+# Tell the user what add_zshenv_path wrote and how to undo it.
+print_zshenv_added() {
+    echo ""
+    log_success "Added $1 to PATH in ~/.zshenv so AI coding tools can find $BINARY."
+    echo "AI coding tools run hooks in a non-interactive shell, which reads ~/.zshenv but not ~/.zshrc."
+    echo "Restart your AI coding tool so it picks up the change. Open a new terminal to use $BINARY there."
+    echo "To undo, delete the lines from '$ZSHENV_BLOCK_START' to '$ZSHENV_BLOCK_END' in ~/.zshenv."
+    echo "To skip this step next time, set SAGEOX_NO_MODIFY_PATH=1."
+    echo ""
 }
 
 # Print PATH guidance for AI coding tool hooks, naming the shell startup
@@ -205,13 +227,7 @@ print_path_warning() {
     # line instead of asking the user to paste it (issue #1280).
     if [[ "$shell_name" == "zsh" ]]; then
         if add_zshenv_path "$install_dir"; then
-            echo ""
-            log_success "Added $install_dir to PATH in ~/.zshenv so AI coding tools can find $BINARY."
-            echo "AI coding tools run hooks in a non-interactive shell, which reads ~/.zshenv but not ~/.zshrc."
-            echo "Restart your AI coding tool so it picks up the change. Open a new terminal to use $BINARY there."
-            echo "To undo, delete the lines from '$ZSHENV_BLOCK_START' to '$ZSHENV_BLOCK_END' in ~/.zshenv."
-            echo "To skip this step next time, set SAGEOX_NO_MODIFY_PATH=1."
-            echo ""
+            print_zshenv_added "$install_dir"
             return 0
         fi
         skip_note="$BINARY did not edit ~/.zshenv: $ZSHENV_SKIP_REASON"
@@ -689,15 +705,33 @@ finish_install() {
     local on_path
     on_path=$(command -v "$BINARY" 2>/dev/null) || true
 
+    local install_dir
+    install_dir=$(dirname "$LAST_INSTALL_PATH")
+    local is_zsh=0
+    [[ "$(basename "${SHELL:-}")" == "zsh" ]] && is_zsh=1
+
     if [[ -z "$on_path" ]]; then
-        log_error "$BINARY was installed to $LAST_INSTALL_PATH but is not in PATH"
-        print_path_warning "$LAST_INSTALL_PATH"
-        exit 1
-    fi
-    if [[ ! "$on_path" -ef "$LAST_INSTALL_PATH" ]]; then
+        # Writing ~/.zshenv puts ox where every zsh, hooks included, finds it,
+        # so the install is done once the person opens a new terminal.
+        if [[ $is_zsh -eq 1 ]] && add_zshenv_path "$install_dir"; then
+            print_zshenv_added "$install_dir"
+        else
+            log_error "$BINARY was installed to $LAST_INSTALL_PATH but is not in PATH"
+            print_path_warning "$LAST_INSTALL_PATH"
+            exit 1
+        fi
+    elif [[ ! "$on_path" -ef "$LAST_INSTALL_PATH" ]]; then
         log_error "Running '$BINARY' starts $on_path, not the $BINARY just installed at $LAST_INSTALL_PATH"
         echo "Remove that other $BINARY, or put $(dirname "$LAST_INSTALL_PATH") ahead of $(dirname "$on_path") on PATH."
         exit 1
+    elif [[ $is_zsh -eq 1 && "$install_dir" == "$HOME"/* ]]; then
+        # The terminal finds ox, which proves nothing about hooks: a PATH set
+        # only in ~/.zshrc is invisible to them (issue #1280). Keep quiet when
+        # the file is off limits; the terminal works and doctor reports it.
+        add_zshenv_path "$install_dir" || true
+        if [[ $ZSHENV_WROTE -eq 1 ]]; then
+            print_zshenv_added "$install_dir"
+        fi
     fi
 
     local version_output

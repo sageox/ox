@@ -184,6 +184,9 @@ func (c *OxInPathCheck) Run(ctx context.Context, fix bool) doctor.CheckResult {
 					fixText += "\nox did not edit ~/.zshenv: " + zshenvSkipReason(outcome)
 				}
 			}
+			if winner := c.shadowingOx(exePath); winner != "" {
+				fixText += "\n\n" + shadowedResult(c.Name(), winner, exePath).Fix
+			}
 			return doctor.CheckResult{
 				Name:   c.Name(),
 				Status: doctor.StatusWarn,
@@ -531,7 +534,13 @@ func samePath(a, b string) bool {
 	}
 	ra, errA := filepath.EvalSymlinks(a)
 	rb, errB := filepath.EvalSymlinks(b)
-	return errA == nil && errB == nil && ra == rb
+	if errA == nil && errB == nil && ra == rb {
+		return true
+	}
+	// a hard link is the same file under another name
+	ia, errA := os.Stat(a)
+	ib, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(ia, ib)
 }
 
 // compile-time interface check

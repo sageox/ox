@@ -661,3 +661,38 @@ func TestOxInPathCheck_FixDoesNotWriteForNonZshShells(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, entries, "no startup file may be written")
 }
+
+// A hard link is the same file under another name; Homebrew-style installs and
+// `ox upgrade` produce them. Reporting one as a shadowing ox is a false alarm.
+func TestOxInPathCheck_HardLinkOfTheRunningOxIsNotAShadow(t *testing.T) {
+	t.Setenv("SHELL", "/bin/zsh")
+	sageox := fakeExecutable(t, "ox")
+	linkDir := t.TempDir()
+	if err := os.Link(sageox, filepath.Join(linkDir, "ox")); err != nil {
+		t.Skipf("hard links are not available here: %v", err)
+	}
+	check := NewOxInPathCheckForTest(nil,
+		func(context.Context, string, string) (string, error) { return sageox, nil },
+		func() (string, error) { return sageox, nil },
+	).WithCallerPath(linkDir)
+
+	assert.Equal(t, doctor.StatusPass, check.Run(context.Background(), false).Status)
+}
+
+// The hook shell failing to find ox and a shadowing ox are two problems; fixing
+// the first must not hide the second.
+func TestOxInPathCheck_OffPathResultAlsoNamesAShadowingOx(t *testing.T) {
+	t.Setenv("SHELL", "/bin/bash")
+	editor := fakeExecutable(t, "ox")
+	sageox := fakeExecutable(t, "ox")
+	check := NewOxInPathCheckForTest(nil,
+		func(context.Context, string, string) (string, error) { return "", ErrNotFoundInShell },
+		func() (string, error) { return sageox, nil },
+	).WithCallerPath(filepath.Dir(editor))
+
+	result := check.Run(context.Background(), false)
+
+	assert.Equal(t, doctor.StatusWarn, result.Status)
+	assert.Contains(t, result.Message, "not on PATH for non-interactive shells")
+	assert.Contains(t, result.Fix, editor)
+}

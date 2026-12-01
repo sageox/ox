@@ -29,3 +29,10 @@ func init() {
 		},
 	})
 }
+
+// runOxInPathCheck runs the ox-in-path check for the Ecosystem category. It
+// goes through shouldFix so that --fix-slug ox-in-path applies the repair and
+// plain --fix does not (NamedFixOnly).
+func runOxInPathCheck(opts doctorOptions) checkResult {
+	return GetDoctorCheck(CheckSlugOxInPath).Run(opts.shouldFix(CheckSlugOxInPath))
+}

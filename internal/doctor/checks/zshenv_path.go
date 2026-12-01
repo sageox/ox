@@ -51,6 +51,11 @@ func EnsureZshenvPath(home, dir string) ZshenvOutcome {
 	}
 	out.Path = filepath.Join(home, ".zshenv")
 
+	// the directory lands inside one line of a file every zsh runs
+	if strings.ContainsAny(dir, "\r\n") {
+		out.Reason = "the install directory has a control character in its name"
+		return out
+	}
 	if v := os.Getenv(NoModifyPathEnv); v != "" && v != "0" {
 		out.Reason = NoModifyPathEnv + " is set"
 		return out
