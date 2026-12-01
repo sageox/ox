@@ -1136,12 +1136,9 @@ type agentSessionResult = pipeline.Result
 // rawEntryMap is the flat WriteRaw shape for one reconstructed entry. Shared by
 // the two reconstruct paths (processAgentSession, processSession) so a field
 // added to SessionEntry cannot reach one file and not the other — call_id was
-// exactly such a drop before this helper existed.
+// exactly such a drop before this helper existed. A title is not a turn: it
+// is written by SessionWriter.WriteTitle.
 func rawEntryMap(entry session.Entry) map[string]any {
-	if entry.Type == session.EntryTypeTitle {
-		// the same title line capture writes, never a turn-shaped "content"
-		return session.TitleLine(entry)
-	}
 	data := map[string]any{
 		"type":      string(entry.Type),
 		"content":   entry.Content,
@@ -1399,7 +1396,11 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 
 	// write entries
 	for _, entry := range entries {
-		if err := rawWriter.WriteRaw(rawEntryMap(entry)); err != nil {
+		write := func() error { return rawWriter.WriteRaw(rawEntryMap(entry)) }
+		if entry.Type == session.EntryTypeTitle {
+			write = func() error { return rawWriter.WriteTitle(entry) }
+		}
+		if err := write(); err != nil {
 			rawWriter.Close()
 			return nil, fmt.Errorf("failed to write entry: %w", err)
 		}

@@ -240,8 +240,9 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 			// filter entries by timestamp — strict After() to prevent boundary leaks
 			if !state.StartedAt.IsZero() {
 				filtered := make([]adapters.RawEntry, 0, len(entries))
+				fromBoundary := session.RecordingStartedBoundary(state)
 				for _, e := range entries {
-					if session.CapturedAfterStart(e, state.StartedAt) {
+					if session.CapturedAfterStart(e, state.StartedAt, fromBoundary) {
 						filtered = append(filtered, e)
 					}
 				}

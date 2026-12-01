@@ -303,6 +303,26 @@ func (w *SessionWriter) WriteRaw(data map[string]any) error {
 	return nil
 }
 
+// WriteTitle writes a title entry as a title line when its title, as
+// written (redacted, cleaned, clipped), differs from the last one this writer
+// wrote. A writer rebuilding a recording from the agent's transcript gets every
+// change of the agent's raw title, whitespace variants included; only a change
+// in what would be written is a new title. Neither a repeat nor an omitted
+// title takes a sequence number.
+func (w *SessionWriter) WriteTitle(entry SessionEntry) error {
+	data := TitleLine(entry)
+	data["seq"] = w.count
+	data["eid"] = GenerateEntryID()
+	written, err := w.raw.writeTitleChange(data)
+	if err != nil {
+		return fmt.Errorf("write title seq=%d file=%s: %w", w.count, w.filePath, err)
+	}
+	if written {
+		w.count++
+	}
+	return nil
+}
+
 // Count returns the number of entries written (excluding header/footer).
 func (w *SessionWriter) Count() int {
 	return w.count

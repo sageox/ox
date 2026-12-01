@@ -2,7 +2,9 @@ package session
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,6 +53,9 @@ func lineTypes(t *testing.T, data []byte) []string {
 func titleLinesOf(t *testing.T, data []byte) []streamTitleLine {
 	t.Helper()
 	var titles []streamTitleLine
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil // a batch that wrote nothing
+	}
 	for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
 		var head struct {
 			Type string `json:"type"`
@@ -320,32 +325,48 @@ func TestTitleIsRedactedWholeBeforeItIsCollapsedOrClipped(t *testing.T) {
 	}
 }
 
-// A title captured while paused is masked out before upload and never
-// streamed, so it does not count as sent: the same title after the resume is
-// published.
-func TestTitleChangedWhilePausedIsPublishedAfterResume(t *testing.T) {
+// A title read while paused describes off-the-record work: it is never
+// written, and Claude Code rewriting it unchanged after the resume does not
+// publish it either. Only a title that changes after the resume is published.
+func TestTitleReadWhilePausedStaysSuppressedAfterResume(t *testing.T) {
 	t.Parallel()
-	at := time.Date(2026, 11, 30, 20, 41, 7, 0, time.UTC)
-	raw, statePath := writeAppendFixture(t, RecordingState{CommandRedactionVersion: 1})
-
-	visible := writeTitleBatch(t, raw, statePath, "", 10, titleEntry(at, "Title A"))
-	setSuspended(t, statePath, true)
-	paused := writeTitleBatch(t, raw, statePath, "", 20,
-		Entry{Type: EntryTypeAssistant, Timestamp: at, Content: "private work"},
-		titleEntry(at, "Title B"))
-	setSuspended(t, statePath, false)
-	resumed := writeTitleBatch(t, raw, statePath, "", 30, titleEntry(at.Add(time.Second), "Title B"))
-
-	require.True(t, paused.Suspended)
-	require.Empty(t, titleLinesOf(t, paused.Bytes), "a paused title is not written")
-	require.Equal(t, 1, paused.Entries)
-	var streamed []string
-	for _, b := range []AppendedBatch{visible, resumed} {
-		for _, line := range titleLinesOf(t, b.Bytes) {
-			streamed = append(streamed, line.Title)
-		}
+	tests := []struct {
+		name         string
+		afterResume  []string
+		wantStreamed []string
+	}{
+		{name: "the paused title repeated, then a change", afterResume: []string{"Title B", "Title C"}, wantStreamed: []string{"Title A", "Title C"}},
+		{name: "a change right after the resume", afterResume: []string{"Title C"}, wantStreamed: []string{"Title A", "Title C"}},
+		{name: "back to the title from before the pause", afterResume: []string{"Title A"}, wantStreamed: []string{"Title A", "Title A"}},
 	}
-	require.Equal(t, []string{"Title A", "Title B"}, streamed)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			at := time.Date(2026, 11, 30, 20, 41, 7, 0, time.UTC)
+			raw, statePath := writeAppendFixture(t, RecordingState{CommandRedactionVersion: 1})
+
+			batches := []AppendedBatch{writeTitleBatch(t, raw, statePath, "", 10, titleEntry(at, "Title A"))}
+			setSuspended(t, statePath, true)
+			paused := writeTitleBatch(t, raw, statePath, "", 20,
+				Entry{Type: EntryTypeAssistant, Timestamp: at, Content: "private work"},
+				titleEntry(at, "Title B"))
+			setSuspended(t, statePath, false)
+			for i, title := range tt.afterResume {
+				batches = append(batches, writeTitleBatch(t, raw, statePath, "", int64(30+10*i), titleEntry(at.Add(time.Second), title)))
+			}
+
+			require.True(t, paused.Suspended)
+			require.Empty(t, titleLinesOf(t, paused.Bytes), "a paused title is not written")
+			require.Equal(t, 1, paused.Entries)
+			var streamed []string
+			for _, b := range batches {
+				for _, line := range titleLinesOf(t, b.Bytes) {
+					streamed = append(streamed, line.Title)
+				}
+			}
+			require.Equal(t, tt.wantStreamed, streamed)
+		})
+	}
 }
 
 // AppendedBatch.Entries is the number of lines written, which is what every
@@ -395,27 +416,29 @@ func TestRecordingStartSeedsTheTitleAlreadyInEffect(t *testing.T) {
 	require.Len(t, titleLinesOf(t, changed.Bytes), 1)
 }
 
-// Entry times are whole seconds; a title borrows the time of a record next to
-// it, so one in the start's own second is kept. Turns keep the strict filter.
-func TestCapturedAfterStartKeepsATitleInTheStartSecond(t *testing.T) {
+// Read from the recording's start boundary on, a title is in by position,
+// whatever time it borrowed; without a boundary, it is held to time like a turn.
+func TestCapturedAfterStartKeepsTitlesByPositionFromTheBoundary(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 11, 30, 10, 0, 0, 100_000_000, time.UTC)
 	tests := []struct {
-		name string
-		role string
-		at   time.Time
-		want bool
+		name         string
+		role         string
+		at           time.Time
+		fromBoundary bool
+		want         bool
 	}{
-		{name: "title in the start second", role: adapterprotocol.RoleTitle, at: start.Truncate(time.Second), want: true},
-		{name: "title after the start", role: adapterprotocol.RoleTitle, at: start.Add(time.Second), want: true},
-		{name: "title the second before", role: adapterprotocol.RoleTitle, at: start.Truncate(time.Second).Add(-time.Second), want: false},
-		{name: "turn in the start second", role: adapterprotocol.RoleUser, at: start.Truncate(time.Second), want: false},
+		{name: "title past the boundary with an older time", role: adapterprotocol.RoleTitle, at: start.Add(-2 * time.Second), fromBoundary: true, want: true},
+		{name: "title in the start second, no boundary", role: adapterprotocol.RoleTitle, at: start.Truncate(time.Second), want: false},
+		{name: "title with an older time, no boundary", role: adapterprotocol.RoleTitle, at: start.Add(-time.Minute), want: false},
+		{name: "title after the start, no boundary", role: adapterprotocol.RoleTitle, at: start.Add(time.Second), want: true},
+		{name: "turn past the boundary with an older time", role: adapterprotocol.RoleUser, at: start.Add(-2 * time.Second), fromBoundary: true, want: false},
 		{name: "turn after the start", role: adapterprotocol.RoleUser, at: start.Add(time.Second), want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			require.Equal(t, tt.want, CapturedAfterStart(adapters.RawEntry{Role: tt.role, Timestamp: tt.at}, start))
+			require.Equal(t, tt.want, CapturedAfterStart(adapters.RawEntry{Role: tt.role, Timestamp: tt.at}, start, tt.fromBoundary))
 		})
 	}
 }
@@ -434,4 +457,230 @@ func TestForeignTitleLineWithoutATitleIsWrittenRedacted(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(data), `"type":"title"`)
 	require.NotContains(t, string(data), token)
+}
+
+// The rest of a title line passes the guard once. Command policy consumes the
+// call it pairs a result with, so a later pass over the original line would
+// find a nested credential command's output unpaired and write it unmasked.
+func TestTitleLinePassesNestedCommandOutputThroughPolicyOnce(t *testing.T) {
+	t.Parallel()
+	const output = "plain-credential-output-value"
+	path := filepath.Join(t.TempDir(), "raw.jsonl")
+	w, err := NewRawWriter(path, "")
+	require.NoError(t, err)
+	call := Entry{Type: EntryTypeTool, ToolName: "Bash", ToolInput: `{"command":"gh auth token"}`, CallID: "call_title_1"}
+	require.NoError(t, w.WriteEntry(&call))
+	// a title that needs a second pass: cleaning changes it
+	require.NoError(t, w.WriteRaw(map[string]any{
+		"type":  "title",
+		"title": "Rotate   the   deploy   token",
+		"result": map[string]any{
+			"type": "tool", "call_id": "call_title_1", "tool_output": output,
+		},
+	}))
+	require.NoError(t, w.Close())
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), output)
+	lines := bytes.Split(bytes.TrimSpace(data), []byte("\n"))
+	require.Len(t, lines, 2)
+	var line struct {
+		Title  string `json:"title"`
+		Result struct {
+			ToolOutput string `json:"tool_output"`
+		} `json:"result"`
+	}
+	require.NoError(t, json.Unmarshal(lines[1], &line))
+	require.Equal(t, "Rotate the deploy token", line.Title)
+	require.Equal(t, "[REDACTED:credential-output:gh-auth-token]", line.Result.ToolOutput)
+}
+
+// A title the guard cannot settle is omitted, never replaced by a stand-in
+// that could break the limit, on every path that writes one.
+func TestTitleThatDoesNotSettleIsOmitted(t *testing.T) {
+	t.Parallel()
+	// every pass doubles each "a": redaction never leaves the title as it is
+	projectRoot := writeStoragePolicy(t, `regex "a" -> aa`)
+	at := time.Date(2026, 11, 30, 20, 41, 7, 0, time.UTC)
+	const title = "banana bread"
+
+	raw, statePath := writeAppendFixture(t, RecordingState{CommandRedactionVersion: 1})
+	batch := writeTitleBatch(t, raw, statePath, projectRoot, 10, titleEntry(at, title), Entry{Type: EntryTypeUser, Timestamp: at, Content: "hello"})
+	require.Empty(t, titleLinesOf(t, batch.Bytes))
+	require.Equal(t, 1, batch.Entries, "only the turn was written")
+	data, err := os.ReadFile(statePath)
+	require.NoError(t, err)
+	var state RecordingState
+	require.NoError(t, json.Unmarshal(data, &state))
+	require.Empty(t, state.LastTitleSHA256, "an omitted title is not counted as seen")
+
+	for name, write := range map[string]func(w *RawWriter) error{
+		"WriteEntry": func(w *RawWriter) error { e := titleEntry(at, title); return w.WriteEntry(&e) },
+		"WriteRaw":   func(w *RawWriter) error { return w.WriteRaw(TitleLine(titleEntry(at, title))) },
+	} {
+		path := filepath.Join(t.TempDir(), "raw.jsonl")
+		w, err := NewRawWriter(path, projectRoot)
+		require.NoError(t, err)
+		require.NoError(t, write(w), name)
+		require.NoError(t, w.Close())
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.Empty(t, data, "%s wrote an unsettled title", name)
+	}
+}
+
+// A writer rebuilding a recording from the transcript gets each change of the
+// agent's raw title, whitespace variants included; it writes one line per
+// change in the title as written.
+func TestRebuiltRecordingWritesOneTitleLinePerChange(t *testing.T) {
+	t.Parallel()
+	store, err := NewStore(t.TempDir())
+	require.NoError(t, err)
+	writer, err := store.CreateRaw("2026-11-30T20-41-tester-Ox7f3a")
+	require.NoError(t, err)
+	at := time.Date(2026, 11, 30, 20, 41, 7, 0, time.UTC)
+	require.NoError(t, writer.WriteTitle(titleEntry(at, "Fix   login")))
+	require.NoError(t, writer.WriteRaw(map[string]any{"type": "user", "content": "Fix the login"}))
+	require.NoError(t, writer.WriteTitle(titleEntry(at, "Fix login")))
+	require.NoError(t, writer.WriteTitle(titleEntry(at, "Fix login loop")))
+	require.Equal(t, 3, writer.Count(), "a repeat takes no sequence number")
+	require.NoError(t, writer.Close())
+	data, err := os.ReadFile(writer.FilePath())
+	require.NoError(t, err)
+	var titles []string
+	for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
+		var rec struct {
+			Type  string `json:"type"`
+			Title string `json:"title"`
+		}
+		require.NoError(t, json.Unmarshal(line, &rec))
+		if rec.Type == "title" {
+			titles = append(titles, rec.Title)
+		}
+	}
+	require.Equal(t, []string{"Fix login", "Fix login loop"}, titles)
+}
+
+// titleReplayAdapter returns, for each read offset, what an adapter read
+// there, so a test drives CaptureHookEntries with titles timed as the
+// Claude Code adapter times them.
+type titleReplayAdapter struct {
+	name     string
+	rediscov string // FindSessionFile's answer
+	reads    map[int64]titleReplay
+}
+
+type titleReplay struct {
+	entries []adapters.RawEntry
+	next    int64
+}
+
+func (a *titleReplayAdapter) Name() string { return a.name }
+func (a *titleReplayAdapter) Detect() bool { return false }
+func (a *titleReplayAdapter) FindSessionFile(adapters.SessionLookup) (string, error) {
+	if a.rediscov == "" {
+		return "", adapters.ErrSessionNotFound
+	}
+	return a.rediscov, nil
+}
+func (a *titleReplayAdapter) Read(string) ([]adapters.RawEntry, error) { return nil, nil }
+func (a *titleReplayAdapter) ReadMetadata(string) (*adapters.SessionMetadata, error) {
+	return nil, nil
+}
+func (a *titleReplayAdapter) Watch(context.Context, string) (<-chan adapters.RawEntry, error) {
+	return nil, adapters.ErrWatchNotSupported
+}
+func (a *titleReplayAdapter) ReadFromOffset(_ string, offset int64) ([]adapters.RawEntry, int64, error) {
+	r, ok := a.reads[offset]
+	if !ok {
+		return nil, offset, fmt.Errorf("unexpected read at %d", offset)
+	}
+	return r.entries, r.next, nil
+}
+
+// startTitleReplayRecording starts a hook recording on a transcript of size
+// bytes through adapter, with the given start boundary, seeded as having seen
+// the title seen (when set), and returns it with its raw.jsonl header written.
+func startTitleReplayRecording(t *testing.T, adapter *titleReplayAdapter, size int, startOffset int64, seen string) (string, *RecordingState) {
+	t.Helper()
+	projectRoot := t.TempDir()
+	t.Setenv("OX_XDG_ENABLE", "1")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	require.NoError(t, os.MkdirAll(filepath.Join(projectRoot, ".sageox"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(projectRoot, ".sageox", "config.json"),
+		[]byte(`{"config_version":"2","repo_id":"repo_title_replay"}`), 0o644))
+	adapters.Register(adapter)
+	t.Cleanup(func() { adapters.Unregister(adapter.name) })
+	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+	require.NoError(t, os.WriteFile(transcript, bytes.Repeat([]byte("x"), size), 0o600))
+	state, err := StartRecording(projectRoot, StartRecordingOptions{
+		AgentID: "OxReplay", AdapterName: adapter.name, SessionFile: transcript,
+		StartOffset: startOffset, StartOffsetKnown: true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ClearRecordingStateForAgent(projectRoot, "OxReplay") })
+	if seen != "" {
+		digest, err := guardedTitleDigest(projectRoot, seen)
+		require.NoError(t, err)
+		require.NoError(t, UpdateRecordingStateForAgent(projectRoot, "OxReplay", func(s *RecordingState) { s.LastTitleSHA256 = digest }))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(state.SessionPath, "raw.jsonl"), []byte(`{"type":"header","metadata":{"agent_id":"OxReplay"}}`+"\n"), 0o600))
+	return projectRoot, state
+}
+
+func hookCaptureTitles(t *testing.T, projectRoot string, state *RecordingState) []string {
+	t.Helper()
+	_, err := CaptureHookEntries(t.Context(), projectRoot, "OxReplay", state.SessionPath, state.SessionID, HookCaptureOptions{})
+	require.NoError(t, err)
+	data, err := os.ReadFile(filepath.Join(state.SessionPath, "raw.jsonl"))
+	require.NoError(t, err)
+	var titles []string
+	for _, line := range titleLinesOf(t, data) {
+		titles = append(titles, line.Title)
+	}
+	return titles
+}
+
+// Read from the start boundary on, a title is in the recording by position,
+// even when it borrowed the time of a record stamped before the start; the
+// title in effect before the start (the seed) is not published as new.
+func TestHookKeepsATitleFromTheBoundaryWhateverItsTime(t *testing.T) {
+	adapter := &titleReplayAdapter{name: "title-replay-boundary"}
+	projectRoot, state := startTitleReplayRecording(t, adapter, 400, 100, "Title B")
+	before, after := state.StartedAt.Add(-2*time.Second), state.StartedAt.Add(2*time.Second)
+	adapter.reads = map[int64]titleReplay{100: {next: 300, entries: []adapters.RawEntry{
+		{Timestamp: before, Role: adapterprotocol.RoleTitle, Content: "Title B"},
+		{Timestamp: before, Role: adapterprotocol.RoleUser, Content: "stamped before the start, written after it"},
+		{Timestamp: before, Role: adapterprotocol.RoleTitle, Content: "Title D"},
+		{Timestamp: after, Role: adapterprotocol.RoleAssistant, Content: "on it"},
+	}}}
+	require.Equal(t, []string{"Title D"}, hookCaptureTitles(t, projectRoot, state))
+}
+
+// A transcript found again after the recording's one vanished has no start
+// boundary: the hook reads it whole, and titles from before the start, the
+// newest or any older one, must not publish by position.
+func TestHookReadingARediscoveredTranscriptPublishesNoTitleFromBeforeTheStart(t *testing.T) {
+	adapter := &titleReplayAdapter{name: "title-replay-rediscovered"}
+	projectRoot, state := startTitleReplayRecording(t, adapter, 400, 100, "Title B")
+	require.NoError(t, UpdateRecordingStateForAgent(projectRoot, "OxReplay", func(s *RecordingState) { s.SourceOffset = 300 }))
+	state.SourceOffset = 300
+	replacement := filepath.Join(t.TempDir(), "replacement.jsonl")
+	require.NoError(t, os.WriteFile(replacement, bytes.Repeat([]byte("x"), 400), 0o600))
+	require.NoError(t, os.Truncate(state.SessionFile, 10)) // shrank: the hook looks for its replacement
+	adapter.rediscov = replacement
+	old, before, after := state.StartedAt.Add(-time.Hour), state.StartedAt.Add(-time.Minute), state.StartedAt.Add(2*time.Second)
+	adapter.reads = map[int64]titleReplay{0: {next: 300, entries: []adapters.RawEntry{
+		{Timestamp: old, Role: adapterprotocol.RoleTitle, Content: "Title A"},
+		{Timestamp: old, Role: adapterprotocol.RoleUser, Content: "long before"},
+		{Timestamp: before, Role: adapterprotocol.RoleTitle, Content: "Title B"},
+		{Timestamp: before, Role: adapterprotocol.RoleUser, Content: "just before"},
+		{Timestamp: after, Role: adapterprotocol.RoleUser, Content: "after the start"},
+		{Timestamp: after, Role: adapterprotocol.RoleTitle, Content: "Title C"},
+	}}}
+	require.Equal(t, []string{"Title C"}, hookCaptureTitles(t, projectRoot, state))
+	current, err := LoadRecordingStateForAgent(projectRoot, "OxReplay")
+	require.NoError(t, err)
+	require.False(t, RecordingStartedBoundary(current), "the replacement transcript has no start boundary")
 }

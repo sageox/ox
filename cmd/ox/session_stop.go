@@ -197,7 +197,11 @@ func processSession(projectRoot string, state *session.RecordingState) (*process
 
 	// write entries
 	for _, entry := range entries {
-		if err := rawWriter.WriteRaw(rawEntryMap(entry)); err != nil {
+		write := func() error { return rawWriter.WriteRaw(rawEntryMap(entry)) }
+		if entry.Type == session.EntryTypeTitle {
+			write = func() error { return rawWriter.WriteTitle(entry) }
+		}
+		if err := write(); err != nil {
 			rawWriter.Close()
 			return nil, fmt.Errorf("failed to write entry: %w", err)
 		}

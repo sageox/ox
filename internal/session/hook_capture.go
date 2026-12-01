@@ -332,16 +332,20 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 			// make every read skip the first bytes of the new transcript, and
 			// every ownership check start mid-record. Unpersisted, the append
 			// below would commit the new file's cursor against the old file.
+			// The new file has no start boundary: what it holds from before the
+			// recording is told apart by time alone, titles included.
 			if err := UpdateRecordingStateForAgent(projectRoot, agentID, func(s *RecordingState) {
 				s.SessionFile = sf
 				s.SourceOffset = 0 // reset offset for new file
 				s.StartOffset = 0
+				s.StartOffsetKnown = false
 			}); err != nil {
 				result.Status = "checkpoint-failed"
 				return result, fmt.Errorf("persist rediscovered transcript: %w", err)
 			}
 			state.SourceOffset = 0
 			state.StartOffset = 0
+			state.StartOffsetKnown = false
 		}
 	}
 
@@ -411,8 +415,9 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 	// for legacy states (StartOffset=0) where offset-based filtering isn't available
 	if !state.StartedAt.IsZero() {
 		filtered := make([]adapters.RawEntry, 0, len(entries))
+		fromBoundary := RecordingStartedBoundary(state)
 		for _, e := range entries {
-			if CapturedAfterStart(e, state.StartedAt) {
+			if CapturedAfterStart(e, state.StartedAt, fromBoundary) {
 				filtered = append(filtered, e)
 			}
 		}
@@ -497,18 +502,31 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 }
 
 // CapturedAfterStart reports whether an entry read from the agent's transcript
-// falls after a recording's start, the strict time filter a source with no
-// start offset relies on. Entry times are whole seconds (the adapter protocol
-// writes RFC3339), and a title borrows the time of a record next to it, so a
-// title stamped in the start's own second is kept: dropping it would lose it,
-// since the adapter has already folded its repeats in that read into it. A
-// title already in effect when the recording started is held back by the
-// recording's seeded title (LastTitleSHA256), not by its time.
-func CapturedAfterStart(e adapters.RawEntry, startedAt time.Time) bool {
-	if e.Role == adapterprotocol.RoleTitle {
-		return !e.Timestamp.Before(startedAt.Truncate(time.Second))
+// belongs to a recording that started at startedAt. fromBoundary says the read
+// began at or after the recording's start boundary
+// (RecordingStartedBoundary), so the position of what it read proves it is in.
+//
+// Turns are always held to their own time, strictly after the start. A title
+// has no time of its own: it borrows a neighboring record's, which can be
+// older than the recording even for a title written after it began. Read from
+// the boundary on, a title is in by position, whatever time it carries; a
+// title already in effect before the boundary is held back by the recording's
+// seeded title (LastTitleSHA256), and older ones are never read. With no
+// boundary the whole transcript is read, so position proves nothing and a
+// title too must carry a time after the start: one written after the start
+// next to an older record is then lost, rather than older titles published.
+func CapturedAfterStart(e adapters.RawEntry, startedAt time.Time, fromBoundary bool) bool {
+	if e.Role == adapterprotocol.RoleTitle && fromBoundary {
+		return true
 	}
 	return e.Timestamp.After(startedAt)
+}
+
+// RecordingStartedBoundary reports whether state has a start boundary in its
+// current transcript: StartOffset, or an explicit boundary at byte zero. Reads
+// never start before it.
+func RecordingStartedBoundary(state *RecordingState) bool {
+	return state.StartOffset > 0 || state.StartOffsetKnown
 }
 
 // rawNeedsHeader reports whether raw.jsonl has no content yet, so its header
