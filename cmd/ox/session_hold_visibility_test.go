@@ -210,3 +210,18 @@ func TestSessionList_ShowsWhyASessionStaysLocal(t *testing.T) {
 	out = captureConfirmOutput(t, func() { printSessionRow(rows[1], false, "devon") })
 	assert.NotContains(t, out, "stays local")
 }
+
+// Failure prevented: a held cache copy of a session that is also in the Ledger
+// lists as held with no reason, because the Ledger row wins the merge.
+func TestSessionList_MergeKeepsTheReasonOfAHeldCopy(t *testing.T) {
+	const name = "2026-10-05T10-00-devon-OxRsn1"
+	ledgerRow := session.SessionInfo{SessionName: name, CreatedAt: time.Now()}
+	cacheRow := session.SessionInfo{SessionName: name, Held: true, LocalReason: "held because session_publishing is manual", CreatedAt: time.Now()}
+	for _, merged := range [][]session.SessionInfo{
+		mergeSessionSources([]session.SessionInfo{ledgerRow}, []session.SessionInfo{cacheRow}),
+		mergeSessionSources([]session.SessionInfo{ledgerRow, cacheRow}, nil),
+	} {
+		require.Len(t, merged, 1)
+		assert.Equal(t, "held because session_publishing is manual", merged[0].LocalReason)
+	}
+}

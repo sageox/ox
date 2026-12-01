@@ -779,6 +779,7 @@ func mergeSessionSources(primary, additional []session.SessionInfo) []session.Se
 		k := sessionMergeKey(s)
 		if at, dup := index[k]; dup {
 			result[at].Held = result[at].Held || s.Held
+			result[at].LocalReason = firstNonEmpty(result[at].LocalReason, s.LocalReason)
 			continue
 		}
 		index[k] = len(result)
@@ -793,10 +794,12 @@ func mergeSessionSources(primary, additional []session.SessionInfo) []session.Se
 			continue
 		}
 		held := result[at].Held || s.Held
+		reason := firstNonEmpty(result[at].LocalReason, s.LocalReason)
 		if result[at].Draft && !s.Draft {
 			result[at] = s
 		}
 		result[at].Held = held
+		result[at].LocalReason = reason
 	}
 	sort.Slice(result, func(i, j int) bool {
 		return result[i].CreatedAt.After(result[j].CreatedAt)

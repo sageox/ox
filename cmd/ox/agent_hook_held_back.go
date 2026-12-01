@@ -43,6 +43,10 @@ func emitHeldBackNotice(w io.Writer, projectRoot, agentID string) {
 	}
 }
 
+// tagSafe keeps a folder name from closing the system-reminder the notice rides
+// in; quotes stay readable.
+var tagSafe = strings.NewReplacer("<", "&lt;", ">", "&gt;")
+
 // heldBackNotice words the notice for one quarantine reason. A reason that
 // names a folder (ForeignCwdReason) gets the fix for that folder; any other
 // ownership failure points at `ox doctor`.
@@ -50,7 +54,9 @@ func heldBackNotice(agentID, reason string) string {
 	reason = strings.TrimPrefix(reason, claudesource.ErrUntrustedSource.Error()+": ")
 	var sb strings.Builder
 	sb.WriteString("[ox] This session is held back: it stays on this machine and is not uploaded to the team Ledger. ")
-	fmt.Fprintf(&sb, "Why: %s. Tell the user now. ", reason)
+	// the reason carries a folder name from the transcript; it must not close the
+	// system-reminder it is written into
+	fmt.Fprintf(&sb, "Why: %s. Tell the user now. ", tagSafe.Replace(reason))
 	if strings.HasPrefix(reason, claudesource.ForeignCwdReason) {
 		sb.WriteString("A git checkout or project outside this repo counts as another project. " +
 			"To keep this session, add that folder to the repo's .gitignore if it is a clone inside the repo, otherwise move the work out of it. Then run: ")
