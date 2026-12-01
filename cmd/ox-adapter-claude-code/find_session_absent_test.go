@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/sageox/ox/pkg/adapterprotocol"
@@ -49,8 +50,10 @@ func TestHandleFindSessionTellsNoTranscriptFromALookupThatFailed(t *testing.T) {
 	if err := os.Remove(foreign); err != nil {
 		t.Fatal(err)
 	}
-	if os.Geteuid() == 0 {
-		return // root reads any directory: no unreadable project to show
+	// root reads any directory, and Windows maps chmod to the read-only bit
+	// alone: neither can show an unreadable project
+	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+		return
 	}
 	if err := os.Chmod(projectDir, 0o000); err != nil {
 		t.Fatal(err)
