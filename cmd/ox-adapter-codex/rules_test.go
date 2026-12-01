@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/sageox/ox/pkg/adapterprotocol"
@@ -38,9 +39,14 @@ func TestInstallHooks_WritesTheCommandRulesAndReportsThemForStaging(t *testing.T
 	require.NoError(t, err)
 	rules := string(data)
 	assert.Contains(t, rules, codexRulesMarker)
-	for _, want := range []string{`["ox", "agent"]`, `["ox", "murmur"]`, `["ox", "session", "push-summary"]`} {
+	for _, want := range []string{`["ox", "agent", "prime"]`, `["ox", "murmur"]`} {
 		assert.Contains(t, rules, want)
 	}
+	// ids sit in the third word of every other `ox agent` command and a rule
+	// cannot wildcard them; a broad `ox agent` prefix would also approve
+	// `session delete`, so it must not appear
+	assert.NotContains(t, rules, `pattern = ["ox", "agent"]`)
+	assert.NotContains(t, rules, `pattern = ["ox", "session"`)
 	// init stages and rolls back what the adapter reports
 	assert.Contains(t, resp.FilesWritten, rulesPath(repoRoot))
 	assert.Contains(t, resp.FilesWritten, filepath.Join(repoRoot, codexProjectPath, codexHooksFileName))
@@ -49,6 +55,7 @@ func TestInstallHooks_WritesTheCommandRulesAndReportsThemForStaging(t *testing.T
 func TestInstallHooks_UserScopeWritesUnderTheCodexHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", "")
 
 	resp, err := handleInstallHooks(adapterprotocol.HookParams{Scope: "user"})
 	require.NoError(t, err)
@@ -58,12 +65,90 @@ func TestInstallHooks_UserScopeWritesUnderTheCodexHome(t *testing.T) {
 	assert.Contains(t, resp.FilesWritten, want)
 }
 
+// An install that changes nothing must not report the file: init rolls back
+// everything an adapter reports as written, so a failed init would delete rules
+// that were already working.
+func TestInstallHooks_ReportsTheRulesOnlyWhenItWroteThem(t *testing.T) {
+	repoRoot := t.TempDir()
+
+	first := installProject(t, repoRoot)
+	second := installProject(t, repoRoot)
+
+	assert.Contains(t, first.FilesWritten, rulesPath(repoRoot))
+	assert.NotContains(t, second.FilesWritten, rulesPath(repoRoot))
+	assert.FileExists(t, rulesPath(repoRoot))
+}
+
+// Codex reads user rules from CODEX_HOME when it is set.
+func TestInstallRules_UserScopeHonorsCodexHome(t *testing.T) {
+	home := t.TempDir()
+	codexHome := filepath.Join(t.TempDir(), "elsewhere")
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", codexHome)
+
+	path, err := installRules("", "user")
+
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(codexHome, codexRulesDir, codexRulesFile), path)
+	assert.FileExists(t, path)
+	assert.NoDirExists(t, filepath.Join(home, ".codex"))
+
+	removed, err := uninstallRules("", "user")
+	require.NoError(t, err)
+	assert.Equal(t, path, removed)
+}
+
+// A repository can point .codex/rules anywhere, including at the user's own
+// rules directory, which would turn a project rule into a global one.
+// Failure prevented: ox init in a hostile checkout writes, or deletes, rules
+// outside the repository.
+func TestRules_RefuseASymlinkedRulesDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on Windows")
+	}
+	repoRoot := t.TempDir()
+	outside := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(repoRoot, codexProjectPath), 0o755))
+	require.NoError(t, os.Symlink(outside, filepath.Join(repoRoot, codexProjectPath, codexRulesDir)))
+
+	resp := installProject(t, repoRoot)
+
+	assert.True(t, resp.Installed, "the hooks still install")
+	assert.NoFileExists(t, filepath.Join(outside, codexRulesFile))
+	assert.NotContains(t, resp.FilesWritten, rulesPath(repoRoot))
+
+	// and uninstall must not delete through the link
+	planted := filepath.Join(outside, codexRulesFile)
+	require.NoError(t, os.WriteFile(planted, []byte("# "+codexRulesMarker+"\n"), 0o644))
+	_, err := handleUninstallHooks(adapterprotocol.HookParams{RepoRoot: repoRoot, Scope: "project"})
+	require.NoError(t, err)
+	assert.FileExists(t, planted)
+}
+
+func TestRules_RefuseASymlinkedRulesFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on Windows")
+	}
+	repoRoot := t.TempDir()
+	victim := filepath.Join(t.TempDir(), "victim")
+	require.NoError(t, os.WriteFile(victim, []byte("keep"), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Dir(rulesPath(repoRoot)), 0o755))
+	require.NoError(t, os.Symlink(victim, rulesPath(repoRoot)))
+
+	installProject(t, repoRoot)
+
+	got, err := os.ReadFile(victim)
+	require.NoError(t, err)
+	assert.Equal(t, "keep", string(got))
+}
+
 // Without a home directory a user-scope path would be relative, and the rules
 // would land in whatever repository the command ran in.
 func TestInstallRules_UserScopeWithoutAHomeWritesNothing(t *testing.T) {
 	cwd := t.TempDir()
 	t.Chdir(cwd)
 	t.Setenv("HOME", "")
+	t.Setenv("CODEX_HOME", "")
 
 	path, err := installRules("", "user")
 
@@ -167,11 +252,7 @@ func TestCodexRules_RealCodexAllowsOnlyTheOxCommandsRecordingNeeds(t *testing.T)
 	allowed := [][]string{
 		{"ox", "agent", "prime"},
 		{"ox", "agent", "prime", "--idempotent"},
-		{"ox", "agent", "Oxa7b3", "session", "start"},
-		{"ox", "agent", "Oxa7b3", "session", "stop"},
-		{"ox", "agent", "Oxa7b3", "heartbeat"},
 		{"ox", "murmur", "--topic=wip", "editing hooks_codex.go"},
-		{"ox", "session", "push-summary"},
 	}
 	for _, cmd := range allowed {
 		assert.Equal(t, "allow", codexDecision(t, rules, cmd...), "%v", cmd)
@@ -184,6 +265,12 @@ func TestCodexRules_RealCodexAllowsOnlyTheOxCommandsRecordingNeeds(t *testing.T)
 		{"ox", "uninstall"},
 		{"ox", "upgrade"},
 		{"ox", "session", "remove", "abc"},
+		{"ox", "session", "push-summary"},
+		// id-bearing agent commands stay on Codex's normal approval: one of
+		// them deletes recordings from the Ledger
+		{"ox", "agent", "Oxa7b3", "session", "delete", "abc"},
+		{"ox", "agent", "Oxa7b3", "session", "abort"},
+		{"ox", "agent", "Oxa7b3", "session", "stop"},
 		{"ox", "doctor", "--fix"},
 		{"rm", "-rf", "."},
 		{"curl", "https://example.com"},

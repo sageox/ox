@@ -60,21 +60,30 @@ with `/hooks` in the CLI. SageOx does not grant trust on the coworker's behalf.
 ## Command rules for Codex's sandbox
 
 Codex's default sandbox blocks the writes ox makes to `~/.local/share/sageox`
-and `.sageox/agent_instances`, so recording could succeed on one run and fail on
-the next. `ox init` and `ox integrate install --codex` therefore also write
-`.codex/rules/sageox.rules` (`~/.codex/rules/sageox.rules` with `--user`). A
-command that matches an `allow` rule runs outside the sandbox without a prompt.
-The rules allow only:
+and `.sageox/agent_instances`, so `ox agent prime` could succeed on one run and
+fail on the next. `ox init` and `ox integrate install --codex` therefore also
+write `.codex/rules/sageox.rules` (`$CODEX_HOME/rules/sageox.rules`, or
+`~/.codex/rules/sageox.rules`, with `--user`). A command that matches an `allow`
+rule runs outside the sandbox without a prompt. The rules allow only two
+commands that take no session id and cannot delete or upload anything:
 
 | Prefix | Used for |
 | --- | --- |
-| `ox agent` | priming, recording start and stop, heartbeat. The session id is the third word, which a rule cannot wildcard, so the prefix stops at `agent`. |
+| `ox agent prime` | loading team context and registering the session |
 | `ox murmur` | telling teammates what you are working on |
-| `ox session push-summary` | uploading the session summary to the Ledger |
 
-Codex loads project rules only for a trusted project. ox replaces the file when
-it refreshes the integration and removes it on uninstall, but never touches a
-`sageox.rules` file that lacks the `ox-managed` marker line. A rule matches the word `ox`, so Codex runs whichever `ox` your PATH finds first outside the sandbox, so keep the SageOx `ox` first on PATH. `ox doctor` does not yet check that the rules file is present: re-run `ox integrate install --codex` after upgrading. Check the rules with
+Commands that carry a session id, such as `ox agent <id> session stop`, stay on
+Codex's normal approval. A rule cannot wildcard the id, and the `ox agent`
+prefix would also approve `session delete`. The hooks above record sessions
+without a model-run command.
+
+Codex loads project rules only for a trusted project. A rule matches the word
+`ox`, so Codex runs whichever `ox` your PATH finds first outside the sandbox:
+keep the SageOx `ox` first on PATH. ox replaces the file when it refreshes the
+integration and removes it on uninstall, but never touches a `sageox.rules` file
+that lacks the `ox-managed` marker line, and never writes through a symlink.
+`ox doctor` does not yet check that the rules file is present: re-run
+`ox integrate install --codex` after upgrading. Check the rules with
 `codex execpolicy check --rules .codex/rules/sageox.rules -- ox agent prime`.
 
 ## Verification

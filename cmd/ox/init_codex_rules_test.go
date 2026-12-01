@@ -43,5 +43,5 @@ func TestInstallAgentHooks_CodexGetsTheSandboxRulesFromTheRealAdapter(t *testing
 	assert.FileExists(t, filepath.Join(repoRoot, ".codex", "hooks.json"))
 	data, err := os.ReadFile(rules)
 	require.NoError(t, err)
-	assert.Contains(t, string(data), `pattern = ["ox", "agent"]`)
+	assert.Contains(t, string(data), `pattern = ["ox", "agent", "prime"]`)
 }
