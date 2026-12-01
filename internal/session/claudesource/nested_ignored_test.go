@@ -1,0 +1,97 @@
+package claudesource
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+// gitInit makes dir a real repository: the ignore check asks git itself, so a
+// fake .git/HEAD would not answer.
+func gitInit(t *testing.T, dir string) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", "init", "--quiet", dir)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1") // safe: git config isolation only; no ox subprocess
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init %s: %v: %s", dir, err, out)
+	}
+}
+
+// A coworker's session that stood in a clone the repository itself ignores
+// (a build or runtime directory such as .runtime/<site>/.sites-checkout) is
+// still the repository's session. Failure prevented: one cd into that clone
+// held back a whole 3.5-hour session on this machine (sageox/ox#2083).
+func TestValidateTreatsAnIgnoredNestedCheckoutAsPartOfTheRepo(t *testing.T) {
+	const id = "77b16b24-5b7d-4598-aacf-4c9afeb4b5ca"
+	write := func(t *testing.T, path, data string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, tt := range map[string]struct {
+		gitignore string
+		oxProject bool   // the nested checkout is an initialized Ox project of its own
+		cwd       string // relative to the repo root
+		owned     bool
+	}{
+		"ignored by the repo": {
+			gitignore: ".runtime/\n", cwd: ".runtime/site/.sites-checkout", owned: true,
+		},
+		"a folder inside the ignored checkout": {
+			gitignore: ".runtime/\n", cwd: ".runtime/site/.sites-checkout/src", owned: true,
+		},
+		"not ignored by the repo": {
+			gitignore: "", cwd: ".runtime/site/.sites-checkout", owned: false,
+		},
+		"another folder is the one ignored": {
+			gitignore: "build/\n", cwd: ".runtime/site/.sites-checkout", owned: false,
+		},
+		"ignored, but an Ox project of its own": {
+			gitignore: ".runtime/\n", oxProject: true, cwd: ".runtime/site/.sites-checkout", owned: false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			outer, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			root := filepath.Join(outer, "repo")
+			gitInit(t, root)
+			write(t, filepath.Join(root, ".sageox", "config.json"), "{}")
+			if tt.gitignore != "" {
+				write(t, filepath.Join(root, ".gitignore"), tt.gitignore)
+			}
+			nested := filepath.Join(root, ".runtime", "site", ".sites-checkout")
+			gitInit(t, nested)
+			if tt.oxProject {
+				write(t, filepath.Join(nested, ".sageox", "config.json"), "{}")
+			}
+			cwd := filepath.Join(root, tt.cwd)
+			if err := os.MkdirAll(cwd, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), id+".jsonl")
+			write(t, path, fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q}\n", id, cwd))
+			err = Validate(path, root, id)
+			if tt.owned && err != nil {
+				t.Fatalf("an ignored nested checkout belongs to the repo: %v", err)
+			}
+			if !tt.owned && !errors.Is(err, ErrUntrustedSource) {
+				t.Fatalf("must stay refused as foreign, got %v", err)
+			}
+		})
+	}
+}

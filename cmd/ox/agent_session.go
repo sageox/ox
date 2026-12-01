@@ -322,7 +322,8 @@ func runAgentSessionStart(inst *agentinstance.Instance, args []string) error {
 	}
 	if err != nil {
 		if errors.Is(err, session.ErrAlreadyRecording) {
-			return fmt.Errorf("a session is already being recorded\nRun 'ox agent %s session stop' first, then start a new session", inst.AgentID)
+			existing, _ := session.LoadRecordingStateForAgent(projectRoot, inst.AgentID)
+			return errors.New(alreadyRecordingMessage(inst.AgentID, existing))
 		}
 		if errors.Is(err, session.ErrNoLedger) {
 			return fmt.Errorf("no ledger configured for this project\n\nTo enable session recording:\n  1. Run 'ox init' to set up this repository\n  2. This creates a ledger to store session history\n\nSee 'ox init --help' for options")
@@ -1181,6 +1182,23 @@ func rawEntryMap(entry session.Entry) map[string]any {
 		data["call_id"] = entry.CallID
 	}
 	return data
+}
+
+// alreadyRecordingMessage refuses a start while the agent's recording stands:
+// it names who holds the recording, says so when that agent process has
+// exited, and gives the command that frees it. existing is nil when the
+// recording cannot be read.
+func alreadyRecordingMessage(agentID string, existing *session.RecordingState) string {
+	var sb strings.Builder
+	sb.WriteString("a session is already being recorded")
+	if existing != nil {
+		fmt.Fprintf(&sb, " by %s agent %s since %s", existing.AdapterName, existing.AgentID, existing.StartedAt.Local().Format("2006-01-02 15:04"))
+		if existing.ParentPID > 0 && !existing.IsAgentAlive() {
+			sb.WriteString(" (its process has exited)")
+		}
+	}
+	fmt.Fprintf(&sb, "\nRun 'ox agent %s session stop' first, then start a new session", agentID)
+	return sb.String()
 }
 
 func processAgentSession(projectRoot string, state *session.RecordingState) (*agentSessionResult, error) {

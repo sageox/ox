@@ -791,7 +791,11 @@ func (c *SessionQuarantineCheck) Run(_ context.Context, _ bool) CheckResult {
 		}
 		seen[name] = true
 		names = append(names, name)
-		lines = append(lines, fmt.Sprintf("  'ox agent %s session recover --release-quarantine %s'  or  'ox agent %s session abort %s'", state.AgentID, name, state.AgentID, name))
+		line := fmt.Sprintf("  'ox agent %s session recover --release-quarantine %s'  or  'ox agent %s session abort %s'", state.AgentID, name, state.AgentID, name)
+		if state.SourceRejectedReason != "" {
+			line += "  (why: " + strings.TrimPrefix(state.SourceRejectedReason, "claude source has untrusted ownership: ") + ")"
+		}
+		lines = append(lines, line)
 	}
 	if len(names) == 0 {
 		return CheckResult{

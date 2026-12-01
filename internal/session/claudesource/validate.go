@@ -2,11 +2,13 @@
 package claudesource
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -524,6 +526,16 @@ func outsideNestedRepos(repoRoot, root, cwd string) (bool, error) {
 			if err != nil {
 				return false, fmt.Errorf("inspect %s: %w", filepath.Join(dir, marker), err)
 			}
+			// A clone the repository ignores is scratch space it keeps inside
+			// itself (a build or runtime directory), not a project of its own.
+			// One that is an Ox project is the exception: it has its own ledger.
+			if marker == ".git" && info.IsDir() {
+				if ox, oxErr := hasOxConfig(dir); oxErr != nil {
+					return false, oxErr
+				} else if !ox && ignoredByCheckout(root, dir) {
+					break // part of this repo's tree, like a linked worktree of it
+				}
+			}
 			// a submodule or linked worktree of this repo has a .git file that
 			// points back into this repo's own git dir
 			if marker == ".git" && info.Mode().IsRegular() {
@@ -547,6 +559,50 @@ func outsideNestedRepos(repoRoot, root, cwd string) (bool, error) {
 		dir = parent
 	}
 	return true, nil
+}
+
+// ignoreProbeTimeout bounds the one git process an ignored-checkout probe runs,
+// so a wedged git cannot stall a hook.
+const ignoreProbeTimeout = 3 * time.Second
+
+// hasOxConfig reports whether dir is an initialized Ox project. Any failure to
+// look other than "not there" is an error: a marker that cannot be seen cannot
+// be ruled out.
+func hasOxConfig(dir string) (bool, error) {
+	for _, name := range []string{"config.json", "config.yaml"} {
+		_, err := os.Lstat(filepath.Join(dir, ".sageox", name))
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return false, fmt.Errorf("inspect %s: %w", filepath.Join(dir, ".sageox", name), err)
+		}
+	}
+	return false, nil
+}
+
+// ignoredByCheckout reports whether root's own ignore rules cover dir. Git
+// answers it, so a pattern, a negation and a parent folder's pattern all count
+// the way they do for `git status`. Anything git cannot answer (not installed,
+// timed out, root unreadable) reads as "not ignored", which keeps dir foreign:
+// the failure that withholds a session, never one that publishes it.
+func ignoredByCheckout(root, dir string) bool {
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ignoreProbeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "-C", root, "check-ignore", "-q", "--", filepath.ToSlash(rel))
+	// a hook inherits the repo git is running for; the question is about root
+	for _, kv := range os.Environ() {
+		switch name, _, _ := strings.Cut(kv, "="); name {
+		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX":
+		default:
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	return cmd.Run() == nil
 }
 
 type gitlinkOwner int

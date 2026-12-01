@@ -129,6 +129,8 @@ type sessionListEntry struct {
 	HydrationStatus string `json:"hydration_status,omitempty"`
 	StopReason      string `json:"stop_reason,omitempty"`
 	HasRawData      bool   `json:"has_raw_data,omitempty"`
+	// LocalReason is why the session stays on this machine, when it is held back.
+	LocalReason string `json:"local_reason,omitempty"`
 }
 
 // sessionListAgentGuidance is the hint returned in JSON output when the caller
@@ -582,6 +584,11 @@ func printSessionRow(t session.SessionInfo, uploaded bool, localUser string) {
 
 	fmt.Println("  " + row)
 
+	// a session left on this machine says why, under its row
+	if t.LocalReason != "" {
+		fmt.Println("    " + sessionHydrationStyle.Render("stays local: "+t.LocalReason))
+	}
+
 	// emit a second line with the session's title (or summary snippet) so agents
 	// and humans can tell sessions apart without having to open each one.
 	if blurb := sessionBlurb(t); blurb != "" {
@@ -835,6 +842,7 @@ func sessionListEntries(sessions []session.SessionInfo, uploaded map[string]bool
 			HydrationStatus: string(t.HydrationStatus),
 			StopReason:      t.StopReason,
 			HasRawData:      t.HasRawData,
+			LocalReason:     t.LocalReason,
 		})
 	}
 	return entries

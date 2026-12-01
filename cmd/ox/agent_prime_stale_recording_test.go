@@ -1,0 +1,122 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/ledger"
+	"github.com/sageox/ox/internal/session"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// primeLedgerFixture is a project whose Ledger is cloned and whose session
+// recording is "auto", so startSessionRecording runs as prime runs it.
+func primeLedgerFixture(t *testing.T) string {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("short: clones a Ledger and starts real recordings")
+	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("OX_XDG_DISABLE", "")
+	f := newDraftLedgerFixture(t)
+	t.Chdir(f.projectRoot)
+	defaultLedger, err := ledger.DefaultPath()
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Dir(defaultLedger), 0o755))
+	runGit(t, f.projectRoot, "clone", "--quiet", f.barePath, defaultLedger)
+	oldCfg := cfg
+	cfg = &config.Config{}
+	t.Cleanup(func() { cfg = oldCfg })
+	oxConfigSetRepo(t, "session_recording", "auto")
+	return f.projectRoot
+}
+
+// Failure prevented: after Claude Code /exit its recording stays; prime in the
+// next conversation under that agent ID found it, said "recording", and
+// started nothing, so the new conversation was never captured (sageox/ox#2084).
+// Prime starts the new conversation's recording and leaves the old one for
+// finalization.
+func TestPrimeStartsARecordingWhenTheEarlierOwnerHasExited(t *testing.T) {
+	projectRoot := primeLedgerFixture(t)
+	const agentID = "OxPrimeStale"
+
+	first := startSessionRecording(projectRoot, agentID, "claude-code", inheritedParent{}, "", "claude-conversation-1")
+	require.NotNil(t, first)
+	require.True(t, first.Recording)
+	old, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	require.NotNil(t, old)
+	require.NoError(t, session.UpdateRecordingStateAt(old.SessionPath, old.SessionID, func(s *session.RecordingState) {
+		s.ParentPID = 999999999 // the agent process is gone
+	}))
+
+	// negative control: the same conversation primed again is the same recording
+	again := startSessionRecording(projectRoot, agentID, "claude-code", inheritedParent{}, "", "claude-conversation-1")
+	require.NotNil(t, again)
+	assert.False(t, again.AutoStarted, "re-priming the same conversation must not start a second recording")
+
+	status := startSessionRecording(projectRoot, agentID, "claude-code", inheritedParent{}, "", "claude-conversation-2")
+	require.NotNil(t, status)
+	assert.True(t, status.Recording)
+	assert.True(t, status.AutoStarted, "the next conversation must get a recording of its own")
+	active, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	require.NotNil(t, active)
+	assert.NotEqual(t, old.SessionID, active.SessionID)
+	assert.Equal(t, "claude-conversation-2", active.AgentSessionID)
+	kept, err := session.ReadRecordingStateFile(old.SessionPath)
+	require.NoError(t, err)
+	assert.Equal(t, old.SessionID, kept.SessionID, "the exited owner's recording is kept for finalization")
+}
+
+// Prime must not depend on recording state. When a recording cannot start,
+// prime still succeeds and says it is not recording, with the reason, instead
+// of a one-line stderr warning the agent never relays.
+func TestPrimeSaysWhyItIsNotRecordingWhenTheStartFails(t *testing.T) {
+	projectRoot := primeLedgerFixture(t)
+	const agentID = "OxPrimeFail"
+
+	first := startSessionRecording(projectRoot, agentID, "claude-code", inheritedParent{}, "", "")
+	require.NotNil(t, first)
+	require.True(t, first.Recording)
+	held, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	require.NoError(t, session.MarkSourceRejected(projectRoot, agentID))
+
+	// the quarantined recording holds this minute's folder, so the start fails
+	status := startSessionRecording(projectRoot, agentID, "claude-code", inheritedParent{}, "", "")
+	if status != nil && status.Recording {
+		t.Skip("the minute rolled over between the two starts, so no folder was shared")
+	}
+	require.NotNil(t, status, "a failed start must still tell prime why")
+	assert.False(t, status.Recording)
+	assert.Contains(t, status.UserNotification, "Not recording")
+	assert.Contains(t, status.UserNotification, "ox doctor", "the notice names the fix")
+	_, statErr := os.Stat(held.SessionPath)
+	require.NoError(t, statErr, "the held recording is left alone")
+}
+
+// The refusal names who holds the recording and the command that frees it, so
+// the next coworker is not left to guess (sageox/ox#2084).
+func TestAlreadyRecordingRefusalNamesTheOwnerAndTheFix(t *testing.T) {
+	started := time.Date(2026, 12, 1, 8, 30, 0, 0, time.UTC)
+	exited := &session.RecordingState{AgentID: "OxOwner1", AdapterName: "claude-code", StartedAt: started, ParentPID: 999999999, SessionPath: "/cache/sessions/2026-12-01T08-30-u-OxOwner1"}
+	running := &session.RecordingState{AgentID: "OxOwner1", AdapterName: "claude-code", StartedAt: started, ParentPID: os.Getpid(), SessionPath: "/cache/sessions/2026-12-01T08-30-u-OxOwner1"}
+
+	msg := alreadyRecordingMessage("OxOwner1", exited)
+	assert.Contains(t, msg, "claude-code")
+	assert.Contains(t, msg, "exited", "a dead owner is said to be gone")
+	assert.Contains(t, msg, "ox agent OxOwner1 session stop")
+
+	msg = alreadyRecordingMessage("OxOwner1", running)
+	assert.NotContains(t, msg, "exited", "negative control: a running owner is not called gone")
+	assert.Contains(t, msg, "ox agent OxOwner1 session stop")
+
+	assert.Contains(t, alreadyRecordingMessage("OxOwner1", nil), "ox agent OxOwner1 session stop", "an unreadable owner still gets the fix")
+}

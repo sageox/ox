@@ -800,3 +800,26 @@ func TestSessionOrphanedCheck_FixHoldsManualRecording(t *testing.T) {
 		})
 	}
 }
+
+// Failure prevented: doctor says a recording is kept local but not why, so the
+// coworker cannot tell a nested checkout from a session that mixes repositories
+// (sageox/ox#2083).
+func TestSessionQuarantineCheck_SaysWhyWhenTheReasonIsKept(t *testing.T) {
+	cacheDir := t.TempDir()
+	t.Setenv("OX_XDG_ENABLE", "1")
+	t.Setenv("HOME", cacheDir)
+	t.Setenv("XDG_CACHE_HOME", cacheDir)
+	project := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(project, ".sageox"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(project, ".sageox", "config.json"), []byte(`{"config_version":"2","repo_id":"test-repo-quarantine-why"}`), 0o644))
+	state, err := session.StartRecording(project, session.StartRecordingOptions{AgentID: "OxWhy", AdapterName: "claude-code", Username: "testuser"})
+	require.NoError(t, err)
+	require.NoError(t, session.QuarantineSourceAt(state.SessionPath, state.SessionID,
+		`claude source has untrusted ownership: cwd outside repo: "/repo/.runtime/site/.sites-checkout"`))
+
+	result := NewSessionQuarantineCheck(project).Run(context.Background(), false)
+
+	assert.Equal(t, StatusWarn, result.Status)
+	assert.Contains(t, result.Fix, `why: cwd outside repo: "/repo/.runtime/site/.sites-checkout"`)
+	assert.NotContains(t, result.Fix, "untrusted ownership:", "the internal error prefix is not shown")
+}

@@ -1765,8 +1765,10 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 		}
 	}
 
-	// check if already recording
-	if existing, err := session.LoadRecordingStateForAgent(projectRoot, agentID); err == nil && existing != nil {
+	// check if already recording. A recording whose owner has exited, asked for
+	// by another conversation, is not this one's: StartRecording below keeps it
+	// for finalization and starts the new conversation's own (sageox/ox#2084).
+	if existing, err := session.LoadRecordingStateForAgent(projectRoot, agentID); err == nil && existing != nil && !existing.SupersededBy(agentSessionID) {
 		if agentType == "cursor" && (existing.AgentSessionID != agentSessionID || existing.AdapterName != "cursor" || existing.StoppedAt != nil) {
 			return nil
 		}
@@ -1962,9 +1964,18 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 		if cursorStartup != nil && cursorStartup.publicationCandidate != nil {
 			cursorStartup.publicationErr = err
 		}
-		// non-fatal but visible — agent sees stderr and can surface it
+		// non-fatal but visible: prime goes on without a recording, and says why
+		// where the agent relays it, not only on stderr
 		fmt.Fprintf(os.Stderr, "warning: session recording failed to start: %v\n", err)
-		return nil
+		if canonicalAgentType(agentType) == string(agentx.AgentTypeCursor) {
+			return nil // Cursor retries its startup on the next prompt and keeps its own contract
+		}
+		return &sessionStatus{
+			Recording:        false,
+			Mode:             resolved.Mode,
+			Source:           string(resolved.Source),
+			UserNotification: notRecordingNotice(err),
+		}
 	}
 
 	// ADR-020: apply inherited pause state when a marker was present at start.
@@ -2053,6 +2064,19 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 		Source:           string(resolved.Source),
 		AutoStarted:      true,
 		UserNotification: notificationMsg,
+	}
+}
+
+// notRecordingNotice words why a recording could not start, for the coworker.
+// Prime reports it and carries on: prime never depends on recording state.
+func notRecordingNotice(err error) string {
+	switch {
+	case errors.Is(err, session.ErrQuarantinedSessionPath):
+		return "[ox] Not recording: an earlier recording held back for review occupies this minute's session folder. Prime again in a minute, or run 'ox doctor' to review it."
+	case errors.Is(err, session.ErrHeldSessionPath):
+		return "[ox] Not recording: a session you kept on this machine occupies this minute's session folder. Prime again in a minute, or run 'ox session list' to see it."
+	default:
+		return fmt.Sprintf("[ox] Not recording: %v. Run 'ox doctor' to diagnose.", err)
 	}
 }
 

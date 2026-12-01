@@ -180,6 +180,11 @@ type RecordingState struct {
 	// Preserve a rejected native source and captured prefix for manual ownership
 	// review, but do not keep retrying or publish a mixed-repository session.
 	SourceRejected bool `json:"source_rejected,omitempty"`
+	// SourceRejectedReason is why the source was rejected, in words a coworker
+	// can act on; empty for a quarantine that predates it. SourceRejectedNoticed
+	// is set once the agent has been told, so the warning is given once.
+	SourceRejectedReason  string `json:"source_rejected_reason,omitempty"`
+	SourceRejectedNoticed bool   `json:"source_rejected_noticed,omitempty"`
 	// Committed with SourceOffset, so crash replay restores the same privacy state.
 	CommandRedactionVersion  int               `json:"command_redaction_version,omitempty"`
 	PendingCommandRedactions map[string]string `json:"pending_command_redactions,omitempty"`
@@ -362,6 +367,28 @@ func (r *RecordingState) IsAgentAlive() bool {
 		return true // no PID recorded — assume alive
 	}
 	return isPIDAlive(r.ParentPID) && !proc.IsReused(r.ParentPID, r.ParentStartTime)
+}
+
+// SupersededBy reports whether this recording is one a new conversation need
+// not honor: its owner process has exited, and nativeSessionID names a
+// conversation that is not the one it records. A recording that outlives its
+// agent (after /exit) would otherwise be refused as "already recording" to the
+// next conversation under the same agent ID. When the owner is unknown (no PID
+// recorded) or either conversation is unknown, nothing can be told, so the
+// recording stands; so it does for the same conversation coming back (a resume).
+func (r *RecordingState) SupersededBy(nativeSessionID string) bool {
+	if r == nil || r.ParentPID <= 0 || r.IsAgentAlive() {
+		return false
+	}
+	if nativeSessionID == "" || r.AgentSessionID == "" || nativeSessionID == r.AgentSessionID {
+		return false
+	}
+	for _, native := range r.NativeSessions {
+		if native.ID == nativeSessionID {
+			return false
+		}
+	}
+	return true
 }
 
 // IsSuspended reports whether the recording is paused (ADR-020). Capture
@@ -1588,6 +1615,7 @@ func StartRecording(projectRoot string, opts StartRecordingOptions) (*RecordingS
 	if err != nil {
 		return nil, fmt.Errorf("check recording state project=%s: %w", projectRoot, err)
 	}
+	supersedesStale := false
 	if existing != nil {
 		if existing.StopIncomplete {
 			// previous stop returned retry but agent restarted — clear stale state
@@ -1595,6 +1623,13 @@ func StartRecording(projectRoot string, opts StartRecordingOptions) (*RecordingS
 			if err := ClearRecordingStateForAgent(projectRoot, opts.AgentID); err != nil {
 				return nil, fmt.Errorf("clear incomplete recording state: %w", err)
 			}
+		} else if existing.SupersededBy(opts.AgentSessionID) {
+			// Its owner exited and this is another conversation. The old
+			// recording keeps its own folder and marker, so the daemon or
+			// `ox doctor` finalizes it; this one gets a folder of its own.
+			slog.Info("recording owner exited, starting the next conversation's recording",
+				"agent_id", existing.AgentID, "stale_session_id", existing.SessionID, "owner_pid", existing.ParentPID)
+			supersedesStale = true
 		} else {
 			return nil, fmt.Errorf("%w: agent_id=%s started_at=%s", ErrAlreadyRecording, existing.AgentID, existing.StartedAt.Format(time.RFC3339))
 		}
@@ -1620,6 +1655,10 @@ func StartRecording(projectRoot string, opts StartRecordingOptions) (*RecordingS
 		nameID = recordingID
 	} else {
 		continuedFromSessionID = ""
+		if supersedesStale {
+			// the exited owner's recording may hold this minute's folder
+			nameID = recordingID
+		}
 	}
 	sessionName := generateSessionName(opts.AgentID, username, nameID)
 
@@ -1958,6 +1997,30 @@ func MarkSourceRejected(projectRoot, agentID string) error {
 func SetSourceRejectedAt(sessionPath, sessionID string, rejected bool) error {
 	return UpdateRecordingStateAt(sessionPath, sessionID, func(s *RecordingState) {
 		s.SourceRejected = rejected
+		if !rejected {
+			s.SourceRejectedReason, s.SourceRejectedNoticed = "", false
+		}
+	})
+}
+
+// QuarantineSourceAt quarantines the recording sessionID stored under
+// sessionPath and keeps why, so the coworker can be told and `ox session list`
+// can show it. A later quarantine of the same recording replaces the reason
+// and is announced again.
+func QuarantineSourceAt(sessionPath, sessionID, reason string) error {
+	return UpdateRecordingStateAt(sessionPath, sessionID, func(s *RecordingState) {
+		s.SourceRejected = true
+		if s.SourceRejectedReason != reason {
+			s.SourceRejectedReason, s.SourceRejectedNoticed = reason, false
+		}
+	})
+}
+
+// MarkSourceRejectedNoticed records that the agent has been told why the
+// recording sessionID under sessionPath is held back.
+func MarkSourceRejectedNoticed(sessionPath, sessionID string) error {
+	return UpdateRecordingStateAt(sessionPath, sessionID, func(s *RecordingState) {
+		s.SourceRejectedNoticed = true
 	})
 }
 

@@ -192,3 +192,21 @@ func TestCheckHeldSessions_HoldsUnmarkedSessionsOnlyInManualMode(t *testing.T) {
 		})
 	}
 }
+
+// Failure prevented: `ox session list` shows a session that stays local with no
+// reason, in JSON or in text (sageox/ox#2083, #2084).
+func TestSessionList_ShowsWhyASessionStaysLocal(t *testing.T) {
+	rows := []session.SessionInfo{
+		{SessionName: "2026-10-05T10-00-devon-OxWhy01", CreatedAt: time.Now(), LocalReason: `cwd outside repo: "/repo/.runtime/x"`},
+		{SessionName: "2026-10-05T10-01-devon-OxFine1", CreatedAt: time.Now()},
+	}
+	entries := sessionListEntries(rows, nil, "devon")
+	require.Len(t, entries, 2)
+	assert.Equal(t, `cwd outside repo: "/repo/.runtime/x"`, entries[0].LocalReason)
+	assert.Empty(t, entries[1].LocalReason)
+
+	out := captureConfirmOutput(t, func() { printSessionRow(rows[0], false, "devon") })
+	assert.Contains(t, out, `cwd outside repo: "/repo/.runtime/x"`)
+	out = captureConfirmOutput(t, func() { printSessionRow(rows[1], false, "devon") })
+	assert.NotContains(t, out, "stays local")
+}
