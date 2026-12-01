@@ -27,11 +27,10 @@ func cloneWithUnpushedCommits(t *testing.T, ahead int) string {
 	runGitOrFail(t, seed, "commit", "-q", "-m", "seed")
 
 	remote := filepath.Join(t.TempDir(), "remote.git")
-	out, err := exec.Command("git", "clone", "-q", "--bare", seed, remote).CombinedOutput()
-	require.NoError(t, err, "%s", out)
+	cloneBareRemote(t, seed, remote)
 
 	clone := filepath.Join(t.TempDir(), "clone")
-	out, err = exec.Command("git", "clone", "-q", remote, clone).CombinedOutput()
+	out, err := exec.Command("git", "clone", "-q", remote, clone).CombinedOutput()
 	require.NoError(t, err, "%s", out)
 
 	for i := 0; i < ahead; i++ {
