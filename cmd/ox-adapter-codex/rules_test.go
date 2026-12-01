@@ -51,9 +51,12 @@ func TestInstallHooks_WritesTheCommandRulesAndReportsThemForStaging(t *testing.T
 	require.NoError(t, err)
 	rules := string(data)
 	assert.Contains(t, rules, codexRulesMarker)
-	for _, want := range []string{`["ox", "agent", "prime"]`, `["ox", "murmur"]`} {
-		assert.Contains(t, rules, want)
-	}
+	assert.Contains(t, rules, `["ox", "agent", "prime"]`)
+	// Priming asks first. Nothing here may allow a command outright: `ox murmur`
+	// reaches `delete` through flags placed before the subcommand, and priming
+	// rewrites a file inside a workspace the agent controls.
+	assert.NotContains(t, rules, `decision = "allow"`)
+	assert.NotContains(t, rules, `pattern = ["ox", "murmur"`)
 	// ids sit in the third word of every other `ox agent` command and a rule
 	// cannot wildcard them; a broad `ox agent` prefix would also approve
 	// `session delete`, so it must not appear
@@ -157,7 +160,9 @@ func TestRules_RefuseASymlinkedRulesFile(t *testing.T) {
 	}
 	repoRoot := t.TempDir()
 	victim := filepath.Join(t.TempDir(), "victim")
-	require.NoError(t, os.WriteFile(victim, []byte("keep"), 0o644))
+	// stale but ours: without the symlink check, install would overwrite it
+	stale := "# " + codexRulesMarker + "\nstale\n"
+	require.NoError(t, os.WriteFile(victim, []byte(stale), 0o644))
 	require.NoError(t, os.MkdirAll(filepath.Dir(rulesPath(repoRoot)), 0o755))
 	require.NoError(t, os.Symlink(victim, rulesPath(repoRoot)))
 
@@ -165,7 +170,7 @@ func TestRules_RefuseASymlinkedRulesFile(t *testing.T) {
 
 	got, err := os.ReadFile(victim)
 	require.NoError(t, err)
-	assert.Equal(t, "keep", string(got))
+	assert.Equal(t, stale, string(got))
 }
 
 // Without a home directory a user-scope path would be relative, and the rules
@@ -290,7 +295,7 @@ func codexDecision(t *testing.T, rulesFile string, command ...string) string {
 	return result.Decision
 }
 
-func TestCodexRules_RealCodexAllowsOnlyTheOxCommandsRecordingNeeds(t *testing.T) {
+func TestCodexRules_RealCodexAsksBeforePrimingAndDecidesNothingElse(t *testing.T) {
 	if _, err := exec.LookPath("codex"); err != nil {
 		t.Skip("codex is not installed; its rule engine is the only judge of these rules")
 	}
@@ -298,19 +303,15 @@ func TestCodexRules_RealCodexAllowsOnlyTheOxCommandsRecordingNeeds(t *testing.T)
 	installProject(t, repoRoot)
 	rules := rulesPath(repoRoot)
 
-	allowed := [][]string{
+	// priming asks to run outside the sandbox instead of failing inside it
+	for _, cmd := range [][]string{
 		{"ox", "agent", "prime"},
 		{"ox", "agent", "prime", "--idempotent"},
-		{"ox", "murmur", "--topic=wip", "editing hooks_codex.go"},
-	}
-	for _, cmd := range allowed {
-		assert.Equal(t, "allow", codexDecision(t, rules, cmd...), "%v", cmd)
+	} {
+		assert.Equal(t, "prompt", codexDecision(t, rules, cmd...), "%v", cmd)
 	}
 
-	// the strictest matching rule wins, so deleting a murmur keeps Codex's prompt
-	assert.Equal(t, "prompt", codexDecision(t, rules, "ox", "murmur", "delete", "mur_123"))
-
-	// everything else keeps Codex's default handling: these rules give no decision
+	// nothing is allowed outright, and every other command keeps Codex's default
 	for _, cmd := range [][]string{
 		{"ox", "login"},
 		{"ox", "init"},
@@ -318,8 +319,12 @@ func TestCodexRules_RealCodexAllowsOnlyTheOxCommandsRecordingNeeds(t *testing.T)
 		{"ox", "upgrade"},
 		{"ox", "session", "remove", "abc"},
 		{"ox", "session", "push-summary"},
-		// id-bearing agent commands stay on Codex's normal approval: one of
-		// them deletes recordings from the Ledger
+		// Cobra accepts flags before a subcommand, so a murmur allow rule would
+		// also approve these
+		{"ox", "murmur", "--topic=wip", "editing hooks_codex.go"},
+		{"ox", "murmur", "--quiet", "delete", "mur_123"},
+		{"ox", "murmur", "delete", "mur_123"},
+		// id-bearing agent commands: one of them deletes recordings from the Ledger
 		{"ox", "agent", "Oxa7b3", "session", "delete", "abc"},
 		{"ox", "agent", "Oxa7b3", "session", "abort"},
 		{"ox", "agent", "Oxa7b3", "session", "stop"},
@@ -327,6 +332,6 @@ func TestCodexRules_RealCodexAllowsOnlyTheOxCommandsRecordingNeeds(t *testing.T)
 		{"rm", "-rf", "."},
 		{"curl", "https://example.com"},
 	} {
-		assert.Empty(t, codexDecision(t, rules, cmd...), "%v must not be allowed outside the sandbox", cmd)
+		assert.Empty(t, codexDecision(t, rules, cmd...), "%v must keep Codex's default handling", cmd)
 	}
 }

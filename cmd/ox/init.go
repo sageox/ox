@@ -1941,6 +1941,26 @@ func trackCreatedHookFiles(tracker *initTracker, installed []string, preexisting
 	}
 }
 
+// pathHasSymlink reports whether any part of path below root is a symlink.
+func pathHasSymlink(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return true
+	}
+	current := root
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if err != nil {
+			return false // nothing below this point exists
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // snapshotPreexistingCodexRules snapshots the Codex command rules file when it
 // already exists, before the adapter rewrites it, and returns its path so the
 // caller does not also track it as created. Rollback then restores the user's
@@ -1951,6 +1971,12 @@ func snapshotPreexistingCodexRules(tracker *initTracker, gitRoot string, selecte
 		return existed
 	}
 	rules := filepath.Join(gitRoot, ".codex", "rules", "sageox.rules")
+	// The adapter writes nothing through a symlink, so there is nothing to restore
+	// for one. Snapshotting the target would let rollback rewrite a file outside
+	// the repository.
+	if pathHasSymlink(gitRoot, rules) {
+		return existed
+	}
 	if info, err := os.Lstat(rules); err == nil && info.Mode().IsRegular() {
 		tracker.trackModifiedFile(rules)
 		existed[rules] = true
@@ -2183,7 +2209,10 @@ func (t *initTracker) unstageAll(quiet bool) {
 		}
 
 		// Not in the index before init (or unreadable): drop it.
-		rm := exec.Command("git", "rm", "-q", "--cached", "--ignore-unmatch", "--", rel)
+		// -f: a path whose staged bytes match neither HEAD nor the restored file
+		// (a pre-existing untracked file that init refreshed and staged) makes
+		// plain `git rm --cached` refuse, leaving the aborted refresh staged
+		rm := exec.Command("git", "rm", "-q", "--cached", "-f", "--ignore-unmatch", "--", rel)
 		rm.Dir = t.gitRoot
 		if err := rm.Run(); err != nil && !quiet {
 			cli.PrintWarning(fmt.Sprintf("Could not unstage %s: %v", rel, err))

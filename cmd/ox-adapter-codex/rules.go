@@ -24,16 +24,22 @@ const (
 
 // codexRulesContent is the command rule ox installs for Codex.
 //
-// Codex's default sandbox blocks writes outside the workspace and blocks the
-// network, and ox writes to ~/.local/share/sageox and .sageox/agent_instances.
-// So recording worked on some runs and failed on others. A command that matches
-// an "allow" rule runs outside the sandbox without a prompt, which is what these
-// few ox commands need.
+// Codex's default sandbox blocks writes outside the workspace, and `ox agent
+// prime` writes to ~/.local/share/sageox and .sageox/agent_instances. So it
+// worked on some runs and failed on others, with no sign why. A rule with
+// decision "prompt" makes Codex ask to run it outside the sandbox, up front,
+// instead of failing inside it.
 //
-// Rules match whole words from the front of the command. `ox agent <id> ...`
-// carries a per-session id as its third word, which a rule cannot wildcard, and
-// the `ox agent` prefix would also approve `session delete` and `abort`. So only
-// id-free commands are allowed; the rest stay on Codex's normal approval.
+// Nothing is allowed outright, on purpose. Review found that every allow rule
+// ox could write is unsafe today:
+//   - `ox agent <id> ...` carries a session id that a rule cannot wildcard, and
+//     the `ox agent` prefix would also approve `session delete`.
+//   - `ox murmur` reaches `delete` through flags placed before the subcommand,
+//     which a prefix rule cannot see.
+//   - `ox session push-summary` takes arbitrary `--session-dir` paths.
+//   - `ox agent prime` rewrites a file in a workspace the agent controls
+//     without checking for symlinks, so it must stay approval-gated until that
+//     store is confined.
 //
 // The match and not_match lists are checked by Codex when it loads the file, so
 // a prefix that stops matching shows up as a load error, not as a silent gap.
@@ -42,20 +48,21 @@ const codexRulesContent = "# " + codexRulesMarker + `
 # when it refreshes the Codex integration and removes it on uninstall; put your
 # own rules in another file in this directory.
 #
-# Why: Codex's default sandbox blocks the writes ox makes to
+# Why: Codex's default sandbox blocks the writes "ox agent prime" makes to
 # ~/.local/share/sageox and .sageox/agent_instances, so priming worked on some
-# runs and failed on others. A command that matches an allow rule runs outside
-# the sandbox without a prompt. These rules allow only commands that take no
-# session id and cannot delete or upload anything (deleting a murmur still asks).
+# runs and failed on others. This rule makes Codex ask to run it outside the
+# sandbox, up front. Nothing here allows a command without a prompt: the
+# strictest matching rule wins, so a rule in another file cannot loosen this
+# one. To allow priming without a prompt, delete the ox-managed line above and
+# change decision to "allow"; ox then leaves this file alone.
 #
-# Commands that carry a session id ("ox agent <id> session stop") are left on
-# Codex's normal approval: a rule cannot wildcard the id, and the same prefix
-# would also approve "session delete". Test with:
+# Commands that carry a session id ("ox agent <id> session stop") and "ox murmur"
+# are left on Codex's normal handling. Test with:
 #   codex execpolicy check --rules <this file> -- ox agent prime
 
 prefix_rule(
     pattern = ["ox", "agent", "prime"],
-    decision = "allow",
+    decision = "prompt",
     justification = "SageOx: load team context and register this session",
     match = [
         "ox agent prime",
@@ -64,26 +71,9 @@ prefix_rule(
     not_match = [
         "ox agent Oxa7b3 session stop",
         "ox agent Oxa7b3 session delete abc",
+        "ox murmur --topic=wip hello",
         "ox login",
     ],
-)
-
-prefix_rule(
-    pattern = ["ox", "murmur"],
-    decision = "allow",
-    justification = "SageOx: tell teammates what you are working on",
-    match = ["ox murmur --topic=wip editing hooks"],
-    not_match = ["ox login", "ox session push-summary"],
-)
-
-# The strictest matching rule wins, so this keeps Codex's prompt for deleting a
-# murmur even though the rule above allows the rest of "ox murmur".
-prefix_rule(
-    pattern = ["ox", "murmur", "delete"],
-    decision = "prompt",
-    justification = "SageOx: deleting a murmur removes it for the whole team",
-    match = ["ox murmur delete mur_123"],
-    not_match = ["ox murmur --topic=wip editing hooks"],
 )
 `
 
