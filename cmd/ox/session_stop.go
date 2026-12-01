@@ -188,7 +188,10 @@ func processSession(projectRoot string, state *session.RecordingState) (*process
 	}
 
 	// write entries; titles are decided as the live recording would decide them
-	rawWriter.DecideEntriesFor(state, session.StartTitleSeed(projectRoot, state)) // a replay from the start
+	if err := rawWriter.DecideEntriesFor(state, session.StartTitleSeed(projectRoot, state), entries); err != nil { // a replay from the start
+		rawWriter.Close()
+		return nil, fmt.Errorf("decide entries: %w", err)
+	}
 	for _, entry := range entries {
 		write := func() error { return rawWriter.WriteRaw(rawEntryMap(entry)) }
 		if entry.Type == session.EntryTypeTitle {

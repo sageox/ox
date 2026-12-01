@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -274,7 +275,7 @@ func TestUnplaceableTurnBecomesAGap(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "raw.jsonl")
 	w, err := NewRawWriter(path, "")
 	require.NoError(t, err)
-	w.DecideEntriesFor(&state, "")
+	require.NoError(t, w.DecideEntriesFor(&state, "", nil))
 	replayed := untimed
 	require.NoError(t, w.WriteEntry(&replayed))
 	require.Equal(t, 1, w.Lines())
@@ -336,7 +337,7 @@ func TestSkippedCredentialCommandStillSuppressesItsResult(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "raw.jsonl")
 		w, err := NewRawWriter(path, "")
 		require.NoError(t, err)
-		w.DecideEntriesFor(&state, "")
+		require.NoError(t, w.DecideEntriesFor(&state, "", nil))
 		require.NoError(t, skip(w))
 		r := result
 		require.NoError(t, w.WriteEntry(&r))
@@ -404,9 +405,11 @@ func TestSkippedCredentialCommandsStayBounded(t *testing.T) {
 // A pause and its resume fingerprint the transcript where they measure it.
 // While it still holds those bytes, position places what was written between
 // them; once it is rewritten in place under the same path, past the pause's
-// position, or can no longer be read, its positions name content that moved,
-// and the pause places by time instead. Both capture passes check before
-// placing anything: the live batch and a replay.
+// position, or shrunk below it, its positions name content that moved, and the
+// pause places by time instead. One that cannot be read says neither, and
+// nothing is placed: the live batch fails (its cursor stays, the next capture
+// retries) and a replay refuses. Both capture passes check before placing
+// anything.
 func TestARewrittenTranscriptPlacesByTime(t *testing.T) {
 	t.Parallel()
 	pausedAt := time.Date(2026, 12, 1, 10, 10, 0, 0, time.UTC)
@@ -439,6 +442,7 @@ func TestARewrittenTranscriptPlacesByTime(t *testing.T) {
 		name     string
 		change   func(t *testing.T, transcript string)
 		captured bool
+		deferred bool
 	}{
 		{name: "unchanged: position decides", change: func(*testing.T, string) {}},
 		{name: "appended to: position decides", change: func(t *testing.T, transcript string) {
@@ -452,7 +456,10 @@ func TestARewrittenTranscriptPlacesByTime(t *testing.T) {
 			// the same path and size class, its content moved by ten bytes
 			require.NoError(t, os.WriteFile(transcript, append(bytes.Repeat([]byte("z"), 10), bytes.Repeat([]byte("a"), 400)...), 0o600))
 		}},
-		{name: "unreadable now: time decides", captured: true, change: func(t *testing.T, transcript string) {
+		{name: "shrunk below the pause: time decides", captured: true, change: func(t *testing.T, transcript string) {
+			require.NoError(t, os.Truncate(transcript, 150))
+		}},
+		{name: "unreadable now: nothing placed", deferred: true, change: func(t *testing.T, transcript string) {
 			require.NoError(t, os.Remove(transcript))
 		}},
 	}
@@ -462,6 +469,21 @@ func TestARewrittenTranscriptPlacesByTime(t *testing.T) {
 			state := recording(t)
 			tt.change(t, state.SessionFile)
 			raw, statePath := writeAppendFixture(t, state)
+			if tt.deferred {
+				w, err := NewRawWriter(raw, "")
+				require.NoError(t, err)
+				_, err = w.AppendRecordingBatch(statePath, []Entry{paused}, 800)
+				require.ErrorContains(t, err, "check the transcript")
+				require.NoError(t, w.Close())
+				written, _ := os.ReadFile(raw) // absent: nothing was written
+				require.NotContains(t, string(written), "PAUSED")
+				data, err := os.ReadFile(statePath)
+				require.NoError(t, err)
+				var after RecordingState
+				require.NoError(t, json.Unmarshal(data, &after))
+				require.Equal(t, int64(100), after.SourceOffset, "the cursor stays for the next capture")
+				return
+			}
 			batch := writeTitleBatch(t, raw, statePath, "", 800, paused)
 			require.Equal(t, tt.captured, bytes.Contains(batch.Bytes, []byte("PAUSED")), "%s", batch.Bytes)
 		})
@@ -472,8 +494,19 @@ func TestARewrittenTranscriptPlacesByTime(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "raw.jsonl")
 			w, err := NewRawWriter(path, "")
 			require.NoError(t, err)
-			w.DecideEntriesFor(&state, "")
 			e := paused
+			if tt.deferred {
+				require.ErrorContains(t, w.DecideEntriesFor(&state, "", nil), "check the transcript")
+				require.ErrorContains(t, w.WriteEntry(&e), "check the transcript", "nor is anything decided after it")
+				title := Entry{Type: EntryTypeTitle, Timestamp: after, Content: "PAUSED title", SourceStart: 240, SourceEnd: 250}
+				require.ErrorContains(t, w.WriteEntry(&title), "check the transcript", "not a title either")
+				require.NoError(t, w.Close())
+				written, err := os.ReadFile(path)
+				require.NoError(t, err)
+				require.Empty(t, written)
+				return
+			}
+			require.NoError(t, w.DecideEntriesFor(&state, "", nil))
 			require.NoError(t, w.WriteEntry(&e))
 			require.NoError(t, w.Close())
 			written, err := os.ReadFile(path)
@@ -495,10 +528,11 @@ func TestAPositionWithNoFingerprintIsTrustedAsBefore(t *testing.T) {
 	require.NotContains(t, string(batch.Bytes), "PAUSED")
 }
 
-// A title placed by its resume's position alone (its pause unmeasured) falls
-// back to its time too once that position names moved content: held back
-// while the transcript holds, placed by time after it is rewritten.
-func TestARewrittenTranscriptPlacesTitlesByTime(t *testing.T) {
+// A title placed by its resume's position alone (its pause unmeasured) is held
+// back while the transcript holds; once that position names moved content, its
+// borrowed time cannot place it, and with no turn read around it to prove
+// where it falls, it stays held back.
+func TestARewrittenTranscriptHoldsATitleNothingPlaces(t *testing.T) {
 	t.Parallel()
 	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
 	require.NoError(t, os.WriteFile(transcript, bytes.Repeat([]byte("a"), 300), 0o600))
@@ -512,22 +546,114 @@ func TestARewrittenTranscriptPlacesTitlesByTime(t *testing.T) {
 	}
 	title := SessionEntry{Type: EntryTypeTitle, Timestamp: resumedAt.Add(time.Hour), SourceStart: 240, SourceEnd: 250}
 
-	checkTranscriptMarks(&state)
+	require.NoError(t, checkTranscriptMarks(&state))
 	require.Equal(t, OffTheRecord, Place(&state, title), "written before the resume's position")
 	require.NoError(t, os.WriteFile(transcript, bytes.Repeat([]byte("b"), 400), 0o600))
-	checkTranscriptMarks(&state)
-	require.Equal(t, Recorded, Place(&state, title), "by its time, after the resume")
+	require.NoError(t, checkTranscriptMarks(&state))
+	require.Equal(t, OffTheRecord, Place(&state, title), "its time is borrowed, and nothing bounds it")
 }
 
 // The bytes a fingerprint names must all be there: a transcript now shorter
-// than a recorded position cannot be checked against it.
+// than a recorded position cannot be checked against it, and says so as an
+// end of file (rewritten), never as an unreadable transcript.
 func TestFingerprintNeedsEveryByteItNames(t *testing.T) {
 	t.Parallel()
 	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
 	require.NoError(t, os.WriteFile(transcript, bytes.Repeat([]byte("a"), 100), 0o600))
 	_, err := fingerprintTranscript(transcript, 120, 0)
-	require.ErrorContains(t, err, "read transcript")
+	require.ErrorIs(t, err, io.EOF)
 	whole, err := fingerprintTranscript(transcript, 100, 0)
 	require.NoError(t, err)
 	require.Equal(t, int64(0), whole.From)
+}
+
+// After the transcript is rewritten in place past the resume, a title's
+// borrowed time cannot place it: the turns read around it, by their own times
+// and where each was written, must prove it lies outside the pause, or it is
+// held back. Without fingerprints, a span places titles as it always has.
+func TestATitleAfterARewriteIsSharedOnlyWhenItsNeighborsProveIt(t *testing.T) {
+	t.Parallel()
+	pausedAt := time.Date(2026, 12, 1, 10, 10, 0, 300_000_000, time.UTC)
+	resumedAt := time.Date(2026, 12, 1, 10, 20, 0, 400_000_000, time.UTC)
+	prePause := time.Date(2026, 12, 1, 10, 5, 0, 0, time.UTC)
+	inPause := time.Date(2026, 12, 1, 10, 15, 0, 0, time.UTC)
+	postResume := time.Date(2026, 12, 1, 10, 25, 0, 0, time.UTC)
+	turn := func(start, end int64, at time.Time) Entry {
+		return Entry{Type: EntryTypeAssistant, Timestamp: at, Content: "turn", SourceStart: start, SourceEnd: end}
+	}
+	title := func(start, end int64, at time.Time) Entry {
+		return Entry{Type: EntryTypeTitle, Timestamp: at, Content: "THE TITLE", SourceStart: start, SourceEnd: end}
+	}
+	rewritten := func(t *testing.T) RecordingState {
+		t.Helper()
+		transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+		state := RecordingState{AdapterName: "claude-code", SessionFile: transcript, CommandRedactionVersion: 1, SourceOffset: 50}
+		require.NoError(t, os.WriteFile(transcript, bytes.Repeat([]byte("a"), 200), 0o600))
+		pause, pauseMark, err := MeasureTranscript(&state)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(transcript, bytes.Repeat([]byte("a"), 300), 0o600))
+		resume, resumeMark, err := MeasureTranscript(&state)
+		require.NoError(t, err)
+		state.Lifecycle = []LifecycleEvent{
+			{Action: LifecycleActionPause, At: pausedAt, Offset: pause, Fingerprint: pauseMark},
+			{Action: LifecycleActionResume, At: resumedAt, Offset: resume, Fingerprint: resumeMark},
+		}
+		// rewritten in place under the same path, past the resume: its content moved
+		require.NoError(t, os.WriteFile(transcript, append(bytes.Repeat([]byte("z"), 10), bytes.Repeat([]byte("a"), 500)...), 0o600))
+		return state
+	}
+	legacy := func(*testing.T) RecordingState {
+		return RecordingState{CommandRedactionVersion: 1, SourceOffset: 50, Lifecycle: []LifecycleEvent{
+			{Action: LifecycleActionPause, At: pausedAt},
+			{Action: LifecycleActionResume, At: resumedAt},
+		}}
+	}
+	tests := []struct {
+		name   string
+		state  func(*testing.T) RecordingState
+		read   func() []Entry
+		shared bool
+	}{
+		{name: "a paused title, pending, stamped with a post-resume turn's time: held", state: rewritten,
+			read: func() []Entry { return []Entry{title(100, 110, postResume), turn(110, 150, postResume)} }},
+		{name: "a paused title owed at the end of a read, stamped with the file's time: held", state: rewritten,
+			// finish() appends it after later turns; by position it lies between them
+			read: func() []Entry {
+				return []Entry{turn(150, 190, inPause), turn(300, 340, postResume), title(200, 210, postResume.Add(time.Hour))}
+			}},
+		{name: "a post-resume title after an earlier post-resume turn: shared", state: rewritten, shared: true,
+			read: func() []Entry { return []Entry{turn(300, 340, postResume), title(340, 350, postResume)} }},
+		{name: "a pre-pause title before a later pre-pause turn: shared", state: rewritten, shared: true,
+			read: func() []Entry { return []Entry{title(100, 110, prePause), turn(110, 150, prePause)} }},
+		{name: "a title before a turn in the pause's own whole second: held", state: rewritten,
+			read: func() []Entry {
+				return []Entry{title(100, 110, prePause), turn(110, 150, pausedAt.Truncate(time.Second))}
+			}},
+		{name: "a span without fingerprints: by its time, as before", state: legacy, shared: true,
+			read: func() []Entry { return []Entry{title(100, 110, postResume), turn(110, 150, postResume)} }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name+", live batch", func(t *testing.T) {
+			t.Parallel()
+			raw, statePath := writeAppendFixture(t, tt.state(t))
+			batch := writeTitleBatch(t, raw, statePath, "", 800, tt.read()...)
+			require.Equal(t, tt.shared, bytes.Contains(batch.Bytes, []byte("THE TITLE")), "%s", batch.Bytes)
+		})
+		t.Run(tt.name+", replay", func(t *testing.T) {
+			t.Parallel()
+			state := tt.state(t)
+			path := filepath.Join(t.TempDir(), "raw.jsonl")
+			w, err := NewRawWriter(path, "")
+			require.NoError(t, err)
+			read := tt.read()
+			require.NoError(t, w.DecideEntriesFor(&state, "", read))
+			for i := range read {
+				require.NoError(t, w.WriteEntry(&read[i]))
+			}
+			require.NoError(t, w.Close())
+			written, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, tt.shared, bytes.Contains(written, []byte("THE TITLE")), "%s", written)
+		})
+	}
 }

@@ -55,6 +55,9 @@ type RawWriter struct {
 	// recording whose span places them (DecideEntriesFor); nil places none.
 	lastTitle string
 	recording *RecordingState
+	// placeErr is why the recording cannot be placed against (a transcript
+	// DecideEntriesFor could not read): every entry decided after it fails.
+	placeErr error
 }
 
 // AppendedBatch is exactly what one committed capture batch added to
@@ -165,7 +168,11 @@ func (w *RawWriter) writeEntry(entry *SessionEntry) error {
 		return fmt.Errorf("raw writer: nil entry")
 	}
 	if entry.Type != SessionEntryTypeTitle {
-		if p := Place(w.recording, *entry); p != Recorded {
+		p, err := w.replayPlace(*entry)
+		if err != nil {
+			return err
+		}
+		if p != Recorded {
 			return w.passOver(*entry, p) // a replay writes nothing the recording never captured
 		}
 	}
@@ -219,15 +226,35 @@ func (w *RawWriter) Lines() int { return w.lines }
 // title there still counts as seen. seen is the digest of the title in
 // effect where the replay begins: StartTitleSeed for a replay from the start
 // boundary (LastTitleSHA256 has moved on with every change since), and
-// LastTitleSHA256 for one that continues after the capture checkpoint.
-func (w *RawWriter) DecideEntriesFor(state *RecordingState, seen string) {
+// LastTitleSHA256 for one that continues after the capture checkpoint. read
+// is what the replay is about to hand in, in one read of the transcript: its
+// titles are bounded by the turns around them (BoundTitleTimes).
+//
+// A transcript it cannot read to check its recorded positions against is an
+// error, here and from every entry decided after it: the replay places nothing
+// rather than place by time what a position kept out.
+func (w *RawWriter) DecideEntriesFor(state *RecordingState, seen string, read []SessionEntry) error {
 	if state == nil {
-		return
+		return nil
 	}
 	scope := *state
 	scope.Lifecycle = slices.Clone(state.Lifecycle)
-	checkTranscriptMarks(&scope)
+	if err := checkTranscriptMarks(&scope); err != nil {
+		w.placeErr = err
+		return err
+	}
+	BoundTitleTimes(read)
 	w.lastTitle, w.recording = seen, &scope
+	return nil
+}
+
+// replayPlace is Place against the recording DecideEntriesFor set, or the
+// error that keeps it from placing anything.
+func (w *RawWriter) replayPlace(e SessionEntry) (Placement, error) {
+	if w.placeErr != nil {
+		return Recorded, w.placeErr
+	}
+	return Place(w.recording, e), nil
 }
 
 // SkipEntry passes over an entry its recording does not capture (masked by a
@@ -302,8 +329,11 @@ func (w *RawWriter) decideTitle(entry *SessionEntry, paused bool) (bool, error) 
 // decideTitleLine decides the title line data of entry against the writer's
 // own last seen title and recording span.
 func (w *RawWriter) decideTitleLine(data map[string]any, entry SessionEntry, paused bool) (bool, error) {
-	hidden := paused || OutsideRecording(w.recording, entry)
-	return w.putTitle(data, titleDecision{seen: &w.lastTitle, hidden: hidden})
+	p, err := w.replayPlace(entry)
+	if err != nil {
+		return false, err
+	}
+	return w.putTitle(data, titleDecision{seen: &w.lastTitle, hidden: paused || p != Recorded})
 }
 
 // decideTitleLineLocked is decideTitleLine under the append lock.
@@ -898,7 +928,12 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 		before := w.lines
 		suspended := state.IsSuspended()
 		if !suspended {
-			checkTranscriptMarks(state) // what Place trusts this batch
+			// what Place trusts this batch; a transcript it cannot read fails
+			// the batch, so the next capture retries before anything is placed
+			if err := checkTranscriptMarks(state); err != nil {
+				return err
+			}
+			BoundTitleTimes(entries)
 		}
 		for i := range entries {
 			if entries[i].Type != SessionEntryTypeTitle {

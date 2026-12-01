@@ -4015,7 +4015,9 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	if len(captured) == 0 {
 		seen = session.StartTitleSeed(repoRoot, &state)
 	}
-	rw.DecideEntriesFor(&state, seen)
+	if err := rw.DecideEntriesFor(&state, seen, entries); err != nil {
+		return false, err // a transcript it cannot check: retried, never placed by time
+	}
 	headerLines := rw.Lines()
 	// a masked entry is not written but is read: a paused title is seen, so
 	// its unchanged repeat is not published either, and a paused credential

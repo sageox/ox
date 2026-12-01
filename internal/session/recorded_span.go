@@ -1,6 +1,9 @@
 package session
 
-import "time"
+import (
+	"log/slog"
+	"time"
+)
 
 // Placement is where an entry read from the agent's transcript falls against
 // its recording (Place).
@@ -118,6 +121,44 @@ func (s pauseSpan) titleBound(state *RecordingState) (int64, bool) {
 	return s.resume.Offset, true
 }
 
+// rewritten reports whether a fingerprinted position of the span, in state's
+// transcript, no longer names the bytes it was taken on.
+func (s pauseSpan) rewritten(state *RecordingState) bool {
+	moved := func(ev LifecycleEvent) bool {
+		return ev.Fingerprint != nil && ev.Epoch == state.TranscriptEpoch && !ev.intact
+	}
+	return moved(s.pause) || s.resume != nil && moved(*s.resume)
+}
+
+// placeByNeighbors places a title once its pause's positions name content
+// that moved. A title's time is borrowed (from the record before it, or after
+// it when none came before), so it bounds nothing; the turns read around it
+// do, by their own times (BoundTitleTimes). The title is captured only when
+// they prove it was written outside the pause, and is otherwise held back, as
+// a paused title is: a lost title costs little, an exposed one does not.
+func (s pauseSpan) placeByNeighbors(state *RecordingState, e SessionEntry) Placement {
+	// a turn written before the title, after the resume, puts the title after
+	// it too: a truncated time only ever reads early
+	if after := e.window.after; s.resume != nil && !after.IsZero() && after.After(s.resume.At) {
+		return Recorded
+	}
+	// a turn written after the title, before the pause, by all of its second
+	if before := e.window.before; !before.IsZero() && !before.Add(timeWidth(before)).After(s.pause.At) {
+		return Recorded
+	}
+	slog.Warn("session_title_held", "session_id", state.SessionID, "agent_id", state.AgentID, "reason", "title_unproven_after_rewrite", "fallback", "held")
+	return OffTheRecord
+}
+
+// timeWidth is how long a time may stand for: a time in whole seconds may have
+// lost its fraction, so it stands for its whole second.
+func timeWidth(t time.Time) time.Duration {
+	if t.Nanosecond() == 0 {
+		return time.Second
+	}
+	return time.Nanosecond
+}
+
 func held(paused bool) Placement {
 	if paused {
 		return OffTheRecord
@@ -137,6 +178,9 @@ func (s pauseSpan) place(state *RecordingState, e SessionEntry) Placement {
 			}
 			return held(start < bound)
 		}
+		if s.rewritten(state) {
+			return s.placeByNeighbors(state, e)
+		}
 		if e.Timestamp.IsZero() {
 			return Unplaceable
 		}
@@ -145,13 +189,44 @@ func (s pauseSpan) place(state *RecordingState, e SessionEntry) Placement {
 	if e.Timestamp.IsZero() {
 		return Unplaceable
 	}
-	// A time in whole seconds may have lost its fraction, so it stands for its
-	// whole second, and the turn is paused only if all of it lies in the pause.
+	// A turn is paused only if all of its time lies in the pause (timeWidth).
 	// A tie with either boundary's second is kept: captured history is Sacred,
 	// and the doubt is under a second around the person's own toggle.
-	width := time.Nanosecond
-	if e.Timestamp.Nanosecond() == 0 {
-		width = time.Second
+	return held(!e.Timestamp.Before(s.pause.At) && (s.resume == nil || !e.Timestamp.Add(timeWidth(e.Timestamp)).After(s.resume.At)))
+}
+
+// titleWindow is when a title may have been written, by the turns read
+// around it: after the newest turn that ended before its record began, and
+// before the oldest that began after its record ended. A zero side is unknown.
+type titleWindow struct {
+	after, before time.Time
+}
+
+// BoundTitleTimes gives each title in one read its titleWindow, from the own
+// times of the turns in that read, compared by where each was written (never
+// by order in the slice: a read may append a title it owes after later
+// turns). Positions in one read are from one version of the transcript, so
+// they compare even after it was rewritten. A title they cannot bound is held
+// back wherever its pause's positions no longer hold (placeByNeighbors).
+func BoundTitleTimes(read []SessionEntry) {
+	for i := range read {
+		title := &read[i]
+		if title.Type != EntryTypeTitle {
+			continue
+		}
+		title.window = titleWindow{}
+		start, placed := title.sourceStart()
+		for _, turn := range read {
+			if turn.Type == EntryTypeTitle || turn.Timestamp.IsZero() {
+				continue
+			}
+			if placed && turn.SourceEnd > 0 && turn.SourceEnd <= start && turn.Timestamp.After(title.window.after) {
+				title.window.after = turn.Timestamp
+			}
+			if turnStart, ok := turn.sourceStart(); ok && title.SourceEnd > 0 && turnStart >= title.SourceEnd &&
+				(title.window.before.IsZero() || turn.Timestamp.Before(title.window.before)) {
+				title.window.before = turn.Timestamp
+			}
+		}
 	}
-	return held(!e.Timestamp.Before(s.pause.At) && (s.resume == nil || !e.Timestamp.Add(width).After(s.resume.At)))
 }

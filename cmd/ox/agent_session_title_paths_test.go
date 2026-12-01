@@ -462,3 +462,41 @@ func TestPauseProceedsWhenItCannotMeasureTheTranscript(t *testing.T) {
 	require.Equal(t, session.LifecycleActionPause, pause.Action)
 	require.Zero(t, pause.Offset)
 }
+
+// A transcript whose size can be read but whose bytes cannot gives a position
+// with nothing to check it by. A pause still pauses, unmeasured; a resume
+// fails and the recording stays paused, as when the size cannot be read.
+func TestPauseAndResumeWhenTheTranscriptsBytesCannotBeRead(t *testing.T) {
+	projectRoot := pauseResumeProject(t)
+	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+	require.NoError(t, os.WriteFile(transcript, []byte("{}\n"), 0o600))
+	const agentID = "OxUnreadableBytes"
+	_, err := session.StartRecording(projectRoot, session.StartRecordingOptions{
+		AgentID: agentID, AdapterName: "generic", SessionFile: transcript, StartOffset: 3, StartOffsetKnown: true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = session.ClearRecordingStateForAgent(projectRoot, agentID) })
+	// a directory in its place has a size and no bytes to read
+	require.NoError(t, os.Remove(transcript))
+	require.NoError(t, os.Mkdir(transcript, 0o700))
+	inst := &agentinstance.Instance{AgentID: agentID}
+
+	captureStdoutForPlanCLI(t, func() { require.NoError(t, runAgentSessionPause(inst, nil)) })
+	state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	require.NotNil(t, state.SuspendedAt, "the pause still pauses")
+	pause := state.Lifecycle[len(state.Lifecycle)-1]
+	require.Equal(t, session.LifecycleActionPause, pause.Action)
+	require.Zero(t, pause.Offset, "unmeasured")
+	require.Nil(t, pause.Fingerprint)
+
+	var resumeErr error
+	captureStdoutForPlanCLI(t, func() { resumeErr = runAgentSessionResume(inst, nil) })
+	require.ErrorContains(t, resumeErr, "stays paused")
+	state, err = session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	require.NotNil(t, state.SuspendedAt, "the recording is still paused")
+	for _, e := range state.Lifecycle {
+		require.NotEqual(t, session.LifecycleActionResume, e.Action, "no resume was recorded")
+	}
+}

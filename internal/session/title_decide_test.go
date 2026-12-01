@@ -27,11 +27,11 @@ func TestMeasureTranscript(t *testing.T) {
 	transcript := filepath.Join(dir, "transcript.jsonl")
 	require.NoError(t, os.WriteFile(transcript, make([]byte, 120), 0o600))
 	zeros := sha256.Sum256(make([]byte, 120))
+	empty := filepath.Join(dir, "empty.jsonl")
+	require.NoError(t, os.WriteFile(empty, nil, 0o600))
 	long := filepath.Join(dir, "long.jsonl")
 	require.NoError(t, os.WriteFile(long, bytes.Repeat([]byte("x"), transcriptMarkWindow+30), 0o600))
 	window := sha256.Sum256(bytes.Repeat([]byte("x"), transcriptMarkWindow))
-	unreadable := filepath.Join(dir, "a-directory") // its size is known, its bytes cannot be read
-	require.NoError(t, os.Mkdir(unreadable, 0o700))
 	tests := []struct {
 		name        string
 		state       RecordingState
@@ -43,9 +43,9 @@ func TestMeasureTranscript(t *testing.T) {
 		{name: "the window before a long transcript's end", state: RecordingState{AdapterName: "claude-code", SessionFile: long}, want: transcriptMarkWindow + 30,
 			fingerprint: &TranscriptFingerprint{From: 30, SHA256: hex.EncodeToString(window[:])}},
 		{name: "a transcript not created yet holds nothing", state: RecordingState{AdapterName: "claude-code", SessionFile: filepath.Join(dir, "missing.jsonl")}, want: 0},
+		{name: "an empty transcript holds nothing", state: RecordingState{AdapterName: "claude-code", SessionFile: empty}, want: 0},
 		{name: "no transcript bound yet", state: RecordingState{AdapterName: "claude-code"}, want: 0},
 		{name: "Cursor drains its own source", state: RecordingState{AdapterName: "cursor", SessionFile: transcript}, want: 0},
-		{name: "bytes that cannot be read measure nothing", state: RecordingState{AdapterName: "claude-code", SessionFile: unreadable}, want: 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -73,6 +73,19 @@ func TestMeasureTranscriptFailsWhenTheTranscriptCannotBeMeasured(t *testing.T) {
 	require.ErrorContains(t, err, "measure transcript")
 }
 
+// A transcript whose size is known but whose bytes cannot be read is an error
+// too, never a position without what it names.
+func TestMeasureTranscriptFailsWhenItsBytesCannotBeRead(t *testing.T) {
+	t.Parallel()
+	unreadable := filepath.Join(t.TempDir(), "a-directory") // a size, and no bytes to read
+	require.NoError(t, os.Mkdir(unreadable, 0o700))
+	state := RecordingState{AdapterName: "claude-code", SessionFile: unreadable}
+	position, fingerprint, err := MeasureTranscript(&state)
+	require.ErrorContains(t, err, "measure transcript")
+	require.Zero(t, position)
+	require.Nil(t, fingerprint)
+}
+
 // A writer that rebuilds a recording decides titles as the recording would:
 // from the seed it is given, placing titles by the recording's span, and a
 // title read while paused is seen and never written.
@@ -84,8 +97,8 @@ func TestRawWriterDecidesTitlesForARecording(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "raw.jsonl")
 	w, err := NewRawWriter(path, "")
 	require.NoError(t, err)
-	w.DecideEntriesFor(nil, "ignored") // no recording: nothing changes
-	w.DecideEntriesFor(&RecordingState{StartOffset: 100, Lifecycle: pausedBetween(400, 500)}, seed)
+	require.NoError(t, w.DecideEntriesFor(nil, "ignored", nil)) // no recording: nothing changes
+	require.NoError(t, w.DecideEntriesFor(&RecordingState{StartOffset: 100, Lifecycle: pausedBetween(400, 500)}, seed, nil))
 
 	write := func(title string, end int64) string {
 		t.Helper()
@@ -118,7 +131,7 @@ func TestSessionWriterDecidesTitlesForARecording(t *testing.T) {
 	require.NoError(t, err)
 	writer, err := store.CreateRaw("2026-11-30T20-41-tester-Ox7f3a")
 	require.NoError(t, err)
-	writer.DecideEntriesFor(&RecordingState{StartOffset: 100}, seed)
+	require.NoError(t, writer.DecideEntriesFor(&RecordingState{StartOffset: 100}, seed, nil))
 	require.NoError(t, writer.WriteTitle(placedTitle(at, "Title A", 150)))
 	require.NoError(t, writer.WriteTitle(placedTitle(at, "Before the start", 60)))
 	require.NoError(t, writer.WriteTitle(placedTitle(at, "Title B", 200)))

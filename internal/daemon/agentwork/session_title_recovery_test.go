@@ -397,3 +397,28 @@ func TestRecoveryRestoresTheCheckpointsPendingCredentialCalls(t *testing.T) {
 		require.Contains(t, string(data), slug)
 	})
 }
+
+// Recovery checks its pauses' recorded positions against the transcript
+// before placing anything. One it cannot read says nothing about what moved,
+// so recovery places nothing by time: it fails, the recording stays for a
+// later pass, and nothing is written.
+func TestRecoveryDefersWhenItCannotCheckTheTranscript(t *testing.T) {
+	pausedAt := time.Now().Add(-10 * time.Minute)
+	adapter := &titleReplayAdapter{name: "recovery-unreadable-mark", entries: []adapters.RawEntry{
+		{Timestamp: pausedAt.Add(time.Minute), Role: adapterprotocol.RoleAssistant, Content: "private turn", Start: startAt(240), End: 250},
+	}}
+	recPath, rawPath, recovered, err := recoverFromScratch(t, adapter, func(s *session.RecordingState) {
+		mark := &session.TranscriptFingerprint{From: 0, SHA256: "recorded-before-the-transcript-went-unreadable"}
+		s.Lifecycle = []session.LifecycleEvent{
+			{Action: session.LifecycleActionPause, At: pausedAt, Seq: 1, Offset: 200, Fingerprint: mark},
+			{Action: session.LifecycleActionResume, At: pausedAt.Add(5 * time.Minute), Seq: 2, Offset: 300, Fingerprint: mark},
+		}
+		// the transcript is replaced by something with no bytes to read
+		require.NoError(t, os.Remove(s.SessionFile))
+		require.NoError(t, os.Mkdir(s.SessionFile, 0o700))
+	})
+	require.ErrorContains(t, err, "check the transcript")
+	require.False(t, recovered)
+	require.NoFileExists(t, rawPath, "nothing is written")
+	require.FileExists(t, recPath, "the recording stays for a later pass")
+}

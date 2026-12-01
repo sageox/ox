@@ -34,9 +34,9 @@ type TranscriptFingerprint struct {
 // (LifecycleEvent.Offset, Fingerprint). It is 0 with no error when no
 // transcript is bound yet or it does not exist yet (nothing written so far),
 // and for Cursor, which drains its own source around its controls. A
-// transcript whose size is known but whose bytes cannot be read is measured
-// as nothing (0), so its pause or resume places by time; the reason is logged,
-// never the content.
+// transcript whose size or bytes cannot be read is an error, never a position
+// without its fingerprint: a pause proceeds unmeasured, and a resume fails and
+// stays paused.
 func MeasureTranscript(state *RecordingState) (int64, *TranscriptFingerprint, error) {
 	if state.AdapterName == "cursor" || state.SessionFile == "" {
 		return 0, nil, nil
@@ -53,8 +53,7 @@ func MeasureTranscript(state *RecordingState) (int64, *TranscriptFingerprint, er
 	}
 	fingerprint, err := fingerprintTranscript(state.SessionFile, info.Size(), max(info.Size()-transcriptMarkWindow, 0))
 	if err != nil {
-		slog.Warn("session_transcript_unmeasured", "session_id", state.SessionID, "agent_id", state.AgentID, "reason", "unreadable", "error", err)
-		return 0, nil, nil
+		return 0, nil, fmt.Errorf("measure transcript: %w", err)
 	}
 	return info.Size(), fingerprint, nil
 }
@@ -79,10 +78,17 @@ func fingerprintTranscript(path string, at, from int64) (*TranscriptFingerprint,
 // lifecycle still name the same bytes of its transcript as it is now: only
 // those are trusted to place entries (LifecycleEvent.intact). A transcript
 // rewritten in place under the same path, past the position, keeps its size
-// checks happy but not its fingerprint, and its pause falls back to time.
+// checks happy but not its fingerprint, and its pause falls back to time; so
+// does one now shorter than the position, which must never stall capture.
 // Every capture pass runs it once before placing anything (Place); a position
 // recorded before fingerprints existed is trusted as before.
-func checkTranscriptMarks(state *RecordingState) {
+//
+// A transcript that cannot be read says nothing about whether it moved, and
+// placing by time could publish what its position kept out: that is an
+// error, and the pass places nothing until a later one can read it. Stuck
+// beats leaked.
+func checkTranscriptMarks(state *RecordingState) error {
+	var unreadable error
 	for i := range state.Lifecycle {
 		ev := &state.Lifecycle[i]
 		ev.intact = false
@@ -90,14 +96,17 @@ func checkTranscriptMarks(state *RecordingState) {
 			continue
 		}
 		now, err := fingerprintTranscript(state.SessionFile, ev.Offset, ev.Fingerprint.From)
-		if err == nil && *now == *ev.Fingerprint {
+		switch {
+		case err == nil && *now == *ev.Fingerprint:
 			ev.intact = true
-			continue
+		case err == nil, errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+			slog.Warn("session_transcript_mark_untrusted", "session_id", state.SessionID, "agent_id", state.AgentID, "action", string(ev.Action), "reason", "rewritten", "fallback", "time")
+		default:
+			slog.Warn("session_transcript_mark_untrusted", "session_id", state.SessionID, "agent_id", state.AgentID, "action", string(ev.Action), "reason", "unreadable", "fallback", "deferred")
+			if unreadable == nil {
+				unreadable = fmt.Errorf("check the transcript at a %s: %w", ev.Action, err)
+			}
 		}
-		reason := "rewritten"
-		if err != nil {
-			reason = "unreadable"
-		}
-		slog.Warn("session_transcript_mark_untrusted", "session_id", state.SessionID, "agent_id", state.AgentID, "action", string(ev.Action), "reason", reason, "fallback", "time")
 	}
+	return unreadable
 }
