@@ -146,7 +146,7 @@ func ensureGitCommitHooks(gitRoot string, quiet bool) {
 		return
 	}
 	if err := InstallGitHooks(gitRoot); err != nil {
-		cli.PrintWarning(fmt.Sprintf("Could not install git commit hooks: %v", err))
+		cli.PrintWarning(fmt.Sprintf("Could not install git commit hooks: %s", cli.SanitizeTerminalText(err.Error())))
 		return
 	}
 	if !quiet {
@@ -218,7 +218,7 @@ func restoreCommittedSkills(gitRoot string, quiet bool) {
 		return
 	}
 	if err != nil {
-		cli.PrintWarning(fmt.Sprintf("Could not restore AI coworker assets: %v. Run `ox doctor --fix` to see why.", err))
+		cli.PrintWarning(fmt.Sprintf("Could not restore AI coworker assets: %s. Run `ox doctor --fix` to see why.", cli.SanitizeTerminalText(err.Error())))
 		return
 	}
 	if len(plan.Warnings) > 0 {
@@ -258,7 +258,7 @@ func installJoinGitHooks(gitRoot string, quiet bool) {
 	}
 	hooksDir := resolveHooksDir(gitRoot)
 	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
-		cli.PrintWarning(fmt.Sprintf("Could not install git commit hooks: %v", err))
+		cli.PrintWarning(fmt.Sprintf("Could not install git commit hooks: %s", cli.SanitizeTerminalText(err.Error())))
 		return
 	}
 	for _, spec := range allHookSpecs() {
@@ -266,7 +266,7 @@ func installJoinGitHooks(gitRoot string, quiet bool) {
 			continue
 		}
 		if err := installHookSection(hooksDir, spec); err != nil {
-			cli.PrintWarning(fmt.Sprintf("Could not install the %s hook: %v", spec.name, err))
+			cli.PrintWarning(fmt.Sprintf("Could not install the %s hook: %s", spec.name, cli.SanitizeTerminalText(err.Error())))
 		}
 	}
 	names := make([]string, 0, len(skipped))

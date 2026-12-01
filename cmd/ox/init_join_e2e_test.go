@@ -507,6 +507,39 @@ func TestRunInit_SecondMachineDoesNotUndoAStagedDeletion(t *testing.T) {
 	assert.Contains(t, runGit(t, clone, "status", "--porcelain"), "D  "+onRamp)
 }
 
+// TestRunInit_SecondMachineSanitizesRestoreErrors: the skill lockfile is a
+// committed file, and an error that quotes a name from it must not carry
+// terminal control sequences to the person running the join.
+func TestRunInit_SecondMachineSanitizesRestoreErrors(t *testing.T) {
+	env := newOxE2E(t)
+	clone := initOnMachineA(t, env, true)
+	lock := filepath.Join(clone, ".sageox", "skills.lock.json")
+	raw, err := os.ReadFile(lock)
+	require.NoError(t, err)
+	var doc map[string]any
+	require.NoError(t, json.Unmarshal(raw, &doc))
+	desired, ok := doc["desired"].(map[string]any)
+	require.True(t, ok, "harness setup: lockfile has a desired block")
+	desired["names"] = []any{"evil\x1b]52;c;QUJD\x07"}
+	raw, err = json.MarshalIndent(doc, "", "  ")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(lock, raw, 0o644))
+	commitInClone(t, clone, "hostile skill name")
+	asSecondMachine()
+	initQuiet = false
+
+	var runErr error
+	var stdout string
+	stderr := captureStderr(t, func() {
+		stdout = captureStdoutForPlanCLI(t, func() { runErr = runInit() })
+	})
+
+	require.NoError(t, runErr)
+	assert.Contains(t, stdout+stderr, "Could not restore AI coworker assets", "harness setup: the restore must fail for this test to mean anything")
+	assert.NotContains(t, stdout+stderr, "]52;", "an OSC sequence from a committed lockfile reached the terminal")
+	assert.NotContains(t, stdout+stderr, "\x07")
+}
+
 // TestRunInit_SecondMachineSaysWhenSkillsCannotBeRestored: a lockfile written
 // by a newer ox (a newer schema) is refused by the planner with a warning, and the join must not
 // report it as "up to date".
