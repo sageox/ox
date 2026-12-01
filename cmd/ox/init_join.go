@@ -169,7 +169,7 @@ func (e *errJoinWouldEditCommitted) Error() string {
 }
 
 // joinSkillGate vetoes a skill plan that would write, update or remove a file
-// git tracks. The automatic apply already refuses a tracked lockfile or ignore
+// git tracks (in the index or in HEAD). The automatic apply already refuses a tracked lockfile or ignore
 // change; this covers the tracked skill files themselves (the on-ramp, and any
 // skill an older ox committed), which a newer ox would otherwise rewrite.
 func joinSkillGate(gitRoot string) func(*skillmanager.ReconcilePlan) error {
@@ -177,7 +177,11 @@ func joinSkillGate(gitRoot string) func(*skillmanager.ReconcilePlan) error {
 		var touched []string
 		for _, set := range [][]skillmanager.FileAction{plan.Creates, plan.Updates, plan.Removes} {
 			for _, action := range set {
-				if tracked, err := gitTracksPath(gitRoot, action.Path); err == nil && tracked {
+				// Index OR HEAD: a deletion the coworker staged is gone from the
+				// index but HEAD still commits the file, and writing it back
+				// would undo that deletion.
+				tracked, err := gitTracksPath(gitRoot, action.Path)
+				if (err == nil && tracked) || committedInHEAD(gitRoot, action.Path) {
 					touched = append(touched, filepath.ToSlash(action.Path))
 				}
 			}
@@ -275,50 +279,87 @@ func installJoinGitHooks(gitRoot string, quiet bool) {
 }
 
 // joinHooksToSkip maps hook name to its path relative to gitRoot for each
-// ox-managed hook the join must not write: a hook git tracks that lacks ox's
-// section (appending edits a committed file), or a missing hook in a working
-// tree directory git does not ignore (creating it adds an untracked file).
-// Hooks under .git/ and outside the working tree are never in the answer.
+// ox-managed hook the join must not write:
+//
+//   - a path inside the working tree with a symlink anywhere in it: the write
+//     would land wherever the link points (another file in the repo, a
+//     submodule, or a file outside the repo), so the join does not guess;
+//   - a hook git tracks that lacks ox's section: appending edits a committed
+//     file. git is asked from the file's own directory, so a hook committed in a
+//     submodule counts;
+//   - a missing hook in a working tree directory git does not ignore: creating
+//     it adds an untracked file.
+//
+// The path asked about is filepath.Join(hooksDir, name), the exact path
+// installHookSection opens, so the check and the write cannot disagree. Hooks
+// under .git/ (the default) and outside the working tree are never in the answer.
 func joinHooksToSkip(gitRoot string) map[string]string {
-	// Resolve symlinks first. git indexes a file under its real path, and a
-	// write through a symlinked hooks directory (or hook file) lands on that
-	// real file, so the checks must ask about the real path too.
-	root, err := filepath.EvalSymlinks(gitRoot)
-	if err != nil {
-		return nil
-	}
 	hooksDir := resolveHooksDir(gitRoot)
-	if real, evalErr := filepath.EvalSymlinks(hooksDir); evalErr == nil {
-		hooksDir = real
-	}
 	skipped := map[string]string{}
 	for _, spec := range allHookSpecs() {
-		hookPath := filepath.Join(hooksDir, spec.name)
-		exists := true
-		if real, evalErr := filepath.EvalSymlinks(hookPath); evalErr == nil {
-			hookPath = real
-		} else {
-			exists = false
+		path := filepath.Join(hooksDir, spec.name)
+		rel, inTree := workTreeRel(gitRoot, path)
+		if !inTree {
+			continue
 		}
-		rel, relErr := filepath.Rel(root, hookPath)
-		sep := string(filepath.Separator)
-		if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+sep) || rel == ".git" || strings.HasPrefix(rel, ".git"+sep) {
-			continue // outside the working tree, or inside the git dir: nothing to commit
+		slashRel := filepath.ToSlash(rel)
+		if hasSymlinkComponent(gitRoot, rel) {
+			skipped[spec.name] = slashRel
+			continue
 		}
-		if exists {
-			if tracked, trackErr := gitTracksPath(root, rel); trackErr == nil && tracked {
-				if data, readErr := os.ReadFile(hookPath); readErr == nil && hasValidHookSection(string(data), spec) {
+		if _, err := os.Lstat(path); err == nil {
+			if tracked, trackErr := gitTracksPath(filepath.Dir(path), filepath.Base(path)); trackErr == nil && tracked {
+				if data, readErr := os.ReadFile(path); readErr == nil && hasValidHookSection(string(data), spec) {
 					continue // already carries ox's section: nothing to edit
 				}
-				skipped[spec.name] = filepath.ToSlash(rel)
+				skipped[spec.name] = slashRel
 			}
 			continue
 		}
-		if !gitIgnoresPath(root, rel) {
-			skipped[spec.name] = filepath.ToSlash(rel)
+		if !gitIgnoresPath(gitRoot, rel) {
+			skipped[spec.name] = slashRel
 		}
 	}
 	return skipped
+}
+
+// workTreeRel returns path relative to the working tree when path is inside it
+// and outside the git directory. The root is tried as given and with its
+// symlinks resolved, since the same directory can be spelled either way.
+func workTreeRel(gitRoot, path string) (string, bool) {
+	sep := string(filepath.Separator)
+	roots := []string{gitRoot}
+	if real, err := filepath.EvalSymlinks(gitRoot); err == nil && real != gitRoot {
+		roots = append(roots, real)
+	}
+	for _, root := range roots {
+		rel, err := filepath.Rel(root, path)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+sep) {
+			continue
+		}
+		if rel == ".git" || strings.HasPrefix(rel, ".git"+sep) {
+			return "", false
+		}
+		return rel, true
+	}
+	return "", false
+}
+
+// hasSymlinkComponent reports whether any component of rel, walked from root,
+// is a symlink. A component that does not exist yet is not.
+func hasSymlinkComponent(root, rel string) bool {
+	cur := root
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if err != nil {
+			return false
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // gitIgnoresPath reports whether git ignores rel. Any failure reads as "not

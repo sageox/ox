@@ -240,6 +240,77 @@ func TestRunInit_SecondMachineLeavesCommittedFilesAlone(t *testing.T) {
 		assert.Empty(t, cloneStatus(t, clone), "join edited a tracked hook or left new untracked hook files behind")
 	})
 
+	t.Run("a committed hook that is a symlink to a file outside the repo", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("windows: creating a symlink needs privileges the test cannot assume")
+		}
+		env := newOxE2E(t)
+		clone := initOnMachineA(t, env, false)
+		outside := filepath.Join(t.TempDir(), "bashrc")
+		const rc = "# a file the user owns, outside the repo\n"
+		require.NoError(t, os.WriteFile(outside, []byte(rc), 0o644))
+		hooks := filepath.Join(clone, ".githooks")
+		require.NoError(t, os.MkdirAll(hooks, 0o755))
+		require.NoError(t, os.Symlink(outside, filepath.Join(hooks, "prepare-commit-msg")))
+		runGit(t, clone, "config", "core.hooksPath", ".githooks")
+		commitInClone(t, clone, "a hook that points elsewhere")
+		asSecondMachine()
+
+		require.NoError(t, runInit())
+
+		got, err := os.ReadFile(outside)
+		require.NoError(t, err)
+		assert.Equal(t, rc, string(got), "join wrote through a committed symlink to a file outside the repo")
+		assert.Empty(t, cloneStatus(t, clone))
+	})
+
+	t.Run("a committed hooks directory symlink that points outside the repo", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("windows: creating a symlink needs privileges the test cannot assume")
+		}
+		env := newOxE2E(t)
+		clone := initOnMachineA(t, env, false)
+		outside := t.TempDir()
+		const mine = "#!/bin/sh\n# a hook the user keeps outside the repo\n"
+		require.NoError(t, os.WriteFile(filepath.Join(outside, "prepare-commit-msg"), []byte(mine), 0o755))
+		require.NoError(t, os.Symlink(outside, filepath.Join(clone, ".githooks")))
+		runGit(t, clone, "config", "core.hooksPath", ".githooks")
+		commitInClone(t, clone, "a hooks dir that points elsewhere")
+		asSecondMachine()
+
+		require.NoError(t, runInit())
+
+		got, err := os.ReadFile(filepath.Join(outside, "prepare-commit-msg"))
+		require.NoError(t, err)
+		assert.Equal(t, mine, string(got), "join wrote through a committed symlink to a directory outside the repo")
+		assert.Empty(t, cloneStatus(t, clone))
+		entries, err := os.ReadDir(outside)
+		require.NoError(t, err)
+		assert.Len(t, entries, 1, "join created files in a directory outside the repo")
+	})
+
+	t.Run("hooks that live in a submodule", func(t *testing.T) {
+		env := newOxE2E(t)
+		clone := initOnMachineA(t, env, false)
+		shared := t.TempDir()
+		const team = "#!/bin/sh\n# the shared team hook\n"
+		runGit(t, shared, "init", "-q", "--initial-branch=main")
+		require.NoError(t, os.WriteFile(filepath.Join(shared, "prepare-commit-msg"), []byte(team), 0o755))
+		runGit(t, shared, "add", "-A")
+		runGit(t, shared, "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-qm", "hooks")
+		runGit(t, clone, "-c", "protocol.file.allow=always", "submodule", "add", "-q", shared, "shared-hooks")
+		runGit(t, clone, "config", "core.hooksPath", "shared-hooks")
+		commitInClone(t, clone, "add the shared hooks submodule")
+		asSecondMachine()
+
+		require.NoError(t, runInit())
+
+		got, err := os.ReadFile(filepath.Join(clone, "shared-hooks", "prepare-commit-msg"))
+		require.NoError(t, err)
+		assert.Equal(t, team, string(got), "join appended to a hook committed in a submodule")
+		assert.Empty(t, runGit(t, filepath.Join(clone, "shared-hooks"), "status", "--porcelain"), "join dirtied the submodule")
+	})
+
 	t.Run("a committed hook that already carries ox's section does not block the local ones", func(t *testing.T) {
 		env := newOxE2E(t)
 		clone := initOnMachineA(t, env, false)
@@ -416,6 +487,24 @@ func TestRunInit_SecondMachineDoesNotRewriteTrackedSkillFiles(t *testing.T) {
 	assert.NotContains(t, stdout, "AI coworker assets already up to date")
 	skill := filepath.Join(clone, ".claude", "skills", "ox-cli-prime", "SKILL.md")
 	assert.NoFileExists(t, skill, "the gate vetoes the whole restore, so nothing is half applied")
+}
+
+// TestRunInit_SecondMachineDoesNotUndoAStagedDeletion: a tracked skill file the
+// coworker has deleted and staged is not in the index, but HEAD still commits it.
+//
+// Failure prevented: the join writes the file back, undoing a deletion the
+// coworker staged and has not yet committed.
+func TestRunInit_SecondMachineDoesNotUndoAStagedDeletion(t *testing.T) {
+	env := newOxE2E(t)
+	clone := initOnMachineA(t, env, true)
+	onRamp := ".claude/skills/sageox/SKILL.md"
+	runGit(t, clone, "rm", "-q", "--", onRamp)
+	asSecondMachine()
+
+	require.NoError(t, runInit())
+
+	assert.NoFileExists(t, filepath.Join(clone, filepath.FromSlash(onRamp)), "join undid a staged deletion")
+	assert.Contains(t, runGit(t, clone, "status", "--porcelain"), "D  "+onRamp)
 }
 
 // TestRunInit_SecondMachineSaysWhenSkillsCannotBeRestored: a lockfile written
