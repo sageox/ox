@@ -187,6 +187,10 @@ type OtherTeamEntry struct {
 // was already complete and the drive changed nothing about this prime; a
 // non-zero count names exactly what would have been missing without it. That is
 // the evidence for whether this path is worth promoting.
+//
+// The SOUL.md and TEAM.md pointers are the one thing a drive can supply that is
+// not counted here: two reference pointers are not worth a field of their own,
+// so a drive that supplies only those reads as "changed nothing".
 type TeamMountSource struct {
 	Path     string `json:"path"`               // the mounted team folder
 	Docs     int    `json:"docs,omitempty"`     // team docs only the mount carried
