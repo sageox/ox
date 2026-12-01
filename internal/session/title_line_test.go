@@ -809,9 +809,9 @@ func TestHookDoesNotCaptureATurnWrittenWhilePaused(t *testing.T) {
 	require.NoError(t, UpdateRecordingStateForAgent(projectRoot, "OxReplay", func(s *RecordingState) { s.Lifecycle = pausedBetween(200, 300) }))
 	after := state.StartedAt.Add(time.Hour)
 	adapter.reads = map[int64]titleReplay{100: {next: 400, entries: []adapters.RawEntry{
-		{Timestamp: after, Role: adapterprotocol.RoleUser, Content: "public before the pause", End: 150},
-		{Timestamp: after, Role: adapterprotocol.RoleAssistant, Content: "PRIVATE while paused", End: 250},
-		{Timestamp: after, Role: adapterprotocol.RoleUser, Content: "public after the resume", End: 350},
+		{Timestamp: after, Role: adapterprotocol.RoleUser, Content: "public before the pause", Start: int64Ptr(140), End: 150},
+		{Timestamp: after, Role: adapterprotocol.RoleAssistant, Content: "PRIVATE while paused", Start: int64Ptr(240), End: 250},
+		{Timestamp: after, Role: adapterprotocol.RoleUser, Content: "public after the resume", Start: int64Ptr(340), End: 350},
 	}}}
 	_, err := CaptureHookEntries(t.Context(), projectRoot, "OxReplay", state.SessionPath, state.SessionID, HookCaptureOptions{})
 	require.NoError(t, err)

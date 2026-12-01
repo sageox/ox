@@ -145,12 +145,12 @@ func mapRoleToHistoryType(role string) string {
 	}
 }
 
-// recordStart is where raw's record begins. An adapter that reports where a
-// record ends but not where it begins has it placed by its last byte, which
-// places it as by its end.
+// recordStart is where raw's record begins, or its end (an empty span: not
+// known) when the adapter did not say. Only a known start places an entry
+// against a pause; a record's end says nothing of when it was begun.
 func recordStart(raw adapters.RawEntry) int64 {
 	if raw.Start != nil {
 		return *raw.Start
 	}
-	return max(raw.End-1, 0)
+	return raw.End
 }

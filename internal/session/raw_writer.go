@@ -163,8 +163,10 @@ func (w *RawWriter) writeEntry(entry *SessionEntry) error {
 	if entry == nil {
 		return fmt.Errorf("raw writer: nil entry")
 	}
-	if entry.Type != SessionEntryTypeTitle && OutsideRecording(w.recording, *entry) {
-		return w.skipEntry(*entry) // a replay writes nothing the recording never captured
+	if entry.Type != SessionEntryTypeTitle {
+		if p := Place(w.recording, *entry); p != Recorded {
+			return w.passOver(*entry, p) // a replay writes nothing the recording never captured
+		}
 	}
 	if entry.Type == SessionEntryTypeTitle {
 		_, err := w.decideTitle(entry, false)
@@ -246,6 +248,24 @@ func (w *RawWriter) SkipRaw(data map[string]any) error {
 		w.redactRawCommands(data, "")
 		return w.pendingCommandsFit()
 	})
+}
+
+// unplaceableReason marks the gap a turn becomes when nothing places it
+// against a pause that may have covered it (Unplaceable).
+const unplaceableReason = "unplaceable_during_pause"
+
+// passOver is what capture does with an entry Place keeps out: it is read
+// (skipEntry) but not written, and one that could not be placed leaves a gap
+// line in its place, so the loss is declared, never silent.
+func (w *RawWriter) passOver(entry SessionEntry, p Placement) error {
+	if err := w.skipEntry(entry); err != nil {
+		return err
+	}
+	if p != Unplaceable {
+		return nil
+	}
+	// constants only: nothing of the entry reaches the line
+	return w.encode(map[string]any{"type": string(SessionEntryTypeGap), "reason": unplaceableReason})
 }
 
 // skipEntry keeps what an entry that is not written would have taught the
@@ -881,9 +901,14 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 				// but read only after the resume, it would land past the
 				// pause's mask: it is not captured at all, as it would not
 				// have been had the capture run during the pause, but it is
-				// read as it would have been then (skipEntry).
-				if !suspended && OutsideRecording(state, entries[i]) {
-					if err := w.skipEntry(entries[i]); err != nil {
+				// read as it would have been then (passOver). One no time or
+				// position places is not captured either, and leaves a gap.
+				placement := Recorded
+				if !suspended {
+					placement = Place(state, entries[i])
+				}
+				if placement != Recorded {
+					if err := w.passOver(entries[i], placement); err != nil {
 						return err
 					}
 					continue

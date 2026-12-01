@@ -8,11 +8,26 @@ import (
 	"time"
 )
 
-// OutsideRecording reports whether an entry read from the agent's transcript
-// lies outside what its recording may capture: written before the recording
-// began, or while it was paused. It is the one decision every capture path
-// takes (the live batch, its hook and daemon callers and the stop drain, and
-// a writer replaying a recording, RawWriter.DecideEntriesFor).
+// Placement is where an entry read from the agent's transcript falls against
+// its recording (Place).
+type Placement int
+
+const (
+	// Recorded: inside what the recording captures.
+	Recorded Placement = iota
+	// OffTheRecord: written before the recording began, or while it was
+	// paused. Not captured.
+	OffTheRecord
+	// Unplaceable: a pause may have covered it, and it has neither a time nor
+	// a position to tell. Not captured (it may be private), and its loss is
+	// declared with a gap line, never silent (ADR-024).
+	Unplaceable
+)
+
+// Place decides where e falls against state's recording. It is the one
+// decision every capture path takes (the live batch, its hook and daemon
+// callers and the stop drain, and a writer replaying a recording,
+// RawWriter.DecideEntriesFor).
 //
 // A resume does not read the transcript, so what the agent wrote while paused
 // can be read only after it; a pause's span is what the transcript gained
@@ -22,41 +37,32 @@ import (
 // Position decides wherever both are known in the current transcript.
 // Otherwise time does: a turn by its own time; a title, whose time is
 // borrowed from an earlier record, is held back if that time is not after the
-// resume, since it may have been written in the pause. An entry with neither
-// is not placed (false).
+// resume, since it may have been written in the pause.
 //
 // A pause closed by stop, clear or expiry, or still open, runs to the end: no
 // later entry is captured as unpaused.
-func OutsideRecording(state *RecordingState, e SessionEntry) bool {
+func Place(state *RecordingState, e SessionEntry) Placement {
 	if state == nil {
-		return false
+		return Recorded
 	}
 	if e.SourceEnd > 0 && e.SourceEnd <= state.StartOffset {
-		return true
+		return OffTheRecord
 	}
+	placement := Recorded
 	for _, span := range pauseSpans(state.Lifecycle) {
-		if span.holds(state, e) {
-			return true
+		switch span.place(state, e) {
+		case OffTheRecord:
+			return OffTheRecord
+		case Unplaceable:
+			placement = Unplaceable
 		}
 	}
-	return false
+	return placement
 }
 
-// PlaceableInRecording reports whether OutsideRecording can place e against
-// every pause of state: by position, or failing that by time.
-func PlaceableInRecording(state *RecordingState, e SessionEntry) bool {
-	if !e.Timestamp.IsZero() {
-		return true
-	}
-	if e.SourceEnd <= 0 {
-		return false
-	}
-	for _, span := range pauseSpans(state.Lifecycle) {
-		if !span.positioned(state) {
-			return false
-		}
-	}
-	return true
+// OutsideRecording reports whether e is not captured (Place is not Recorded).
+func OutsideRecording(state *RecordingState, e SessionEntry) bool {
+	return Place(state, e) != Recorded
 }
 
 // pauseSpan is one pause and what closed it: a resume, or nil when the pause
@@ -93,27 +99,56 @@ func pauseSpans(lifecycle []LifecycleEvent) []pauseSpan {
 	return spans
 }
 
-// positioned reports whether the span's positions belong to state's current
-// transcript. A pause's position may be 0 (nothing written yet, or measured by
-// an older ox): the span then starts at the transcript's beginning, which only
-// ever holds back more. A resume below its pause means the transcript shrank
-// in place between them, so the two positions are not in one file.
+// positioned reports whether both ends of the span are positions in state's
+// current transcript. A pause at position 0 is not: nothing was measured (no
+// transcript yet, or an older ox, which saved only its resume's position), so
+// a turn written before it may still be unread. A resume below its pause
+// means the transcript shrank in place between them, so the two positions are
+// not in one file.
 func (s pauseSpan) positioned(state *RecordingState) bool {
-	if s.pause.Epoch != state.TranscriptEpoch {
+	if s.pause.Epoch != state.TranscriptEpoch || s.pause.Offset <= 0 {
 		return false
 	}
-	return s.resume == nil || (s.resume.Epoch == state.TranscriptEpoch && s.resume.Offset > 0 && s.resume.Offset >= s.pause.Offset)
+	return s.resume == nil || (s.resume.Epoch == state.TranscriptEpoch && s.resume.Offset >= s.pause.Offset)
 }
 
-func (s pauseSpan) holds(state *RecordingState, e SessionEntry) bool {
-	if e.SourceEnd > 0 && s.positioned(state) {
-		return e.SourceStart >= s.pause.Offset && (s.resume == nil || e.SourceStart < s.resume.Offset)
+// titleBound is the resume's position, when known in state's transcript and
+// not below a known pause: a title written before it may have been written in
+// the pause, so it is held back, as an older ox held back every title written
+// before the position it saved at the last resume.
+func (s pauseSpan) titleBound(state *RecordingState) (int64, bool) {
+	if s.resume == nil || s.resume.Epoch != state.TranscriptEpoch || s.resume.Offset <= 0 || s.resume.Offset < s.pause.Offset {
+		return 0, false
 	}
-	if e.Timestamp.IsZero() {
-		return false
+	return s.resume.Offset, true
+}
+
+func held(paused bool) Placement {
+	if paused {
+		return OffTheRecord
+	}
+	return Recorded
+}
+
+func (s pauseSpan) place(state *RecordingState, e SessionEntry) Placement {
+	start, placed := e.sourceStart()
+	if placed && s.positioned(state) {
+		return held(start >= s.pause.Offset && (s.resume == nil || start < s.resume.Offset))
 	}
 	if e.Type == EntryTypeTitle {
-		return s.resume == nil || !e.Timestamp.After(s.resume.At)
+		if bound, ok := s.titleBound(state); ok && e.SourceEnd > 0 {
+			if !placed {
+				start = e.SourceEnd - 1
+			}
+			return held(start < bound)
+		}
+		if e.Timestamp.IsZero() {
+			return Unplaceable
+		}
+		return held(s.resume == nil || !e.Timestamp.After(s.resume.At))
+	}
+	if e.Timestamp.IsZero() {
+		return Unplaceable
 	}
 	// A time in whole seconds may have lost its fraction, so it stands for its
 	// whole second, and the turn is paused only if all of it lies in the pause.
@@ -123,7 +158,7 @@ func (s pauseSpan) holds(state *RecordingState, e SessionEntry) bool {
 	if e.Timestamp.Nanosecond() == 0 {
 		width = time.Second
 	}
-	return !e.Timestamp.Before(s.pause.At) && (s.resume == nil || !e.Timestamp.Add(width).After(s.resume.At))
+	return held(!e.Timestamp.Before(s.pause.At) && (s.resume == nil || !e.Timestamp.Add(width).After(s.resume.At)))
 }
 
 // TranscriptPosition is where state's transcript ends now: the position a

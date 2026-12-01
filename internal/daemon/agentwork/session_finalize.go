@@ -3935,14 +3935,11 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	// ranges: they count the lines live capture wrote, and live capture writes
 	// none for a repeated title, or for an entry written while paused but read
 	// only after the resume. So each entry is placed instead, by where (or,
-	// failing that, when) it was written (session.OutsideRecording), which
-	// needs no line count. An entry that cannot be placed leaves the recording
-	// for review; nothing is deleted. After a captured prefix the ranges stay
-	// exact: a range over entries never captured is empty or runs to the end.
+	// failing that, when) it was written (session.Place), which needs no line
+	// count; one nothing places becomes a gap line, as in live capture. After a
+	// captured prefix the ranges stay exact: a range over entries never
+	// captured is empty or runs to the end.
 	byPlace := len(captured) == 0 && hasPauseHistory(state.Lifecycle)
-	if byPlace && slices.ContainsFunc(entries, func(e session.Entry) bool { return !session.PlaceableInRecording(&state, e) }) {
-		return false, fmt.Errorf("cannot rebuild a paused recording from its transcript: an entry has neither a position nor a time to place it by")
-	}
 	if len(entries) == 0 && len(ranges) == 0 {
 		if len(captured) == 0 {
 			return false, nil
@@ -4033,6 +4030,13 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 		if err := rw.WriteRaw(entry); err != nil {
 			return false, err
 		}
+	}
+	// Live capture reads some calls it never writes (a credential command
+	// written while paused, read after the resume) and keeps them only in the
+	// checkpoint, so the native tail may hold a result whose call is in no
+	// captured line: restore what the checkpoint says is still waiting.
+	if err := rw.RestoreCaptureRedaction(&state, rawPath); err != nil {
+		return false, err
 	}
 	for i := range entries {
 		if !byPlace && session.IsSeqExcluded(len(captured)+i, ranges) {

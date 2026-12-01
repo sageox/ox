@@ -223,15 +223,15 @@ func TestAiderEntriesCarryTheBytesTheirBlockSpans(t *testing.T) {
 			{lineStart(4), lineStart(5)}, // the next header is not part of it
 			{lineStart(6), int64(len(content))},
 		}
-		for _, offset := range []int64{0, lineStart(3)} {
+		for offset, count := range map[int64]int{0: len(want), lineStart(3): len(want) - 1} {
 			got, _, err := readAiderFromOffsetWithTS(path, offset, time.Time{})
 			if err != nil {
 				t.Fatal(err)
 			}
-			tail := want[len(want)-len(got):]
-			if len(got) == 0 || offset > 0 && len(got) != len(want)-1 {
-				t.Fatalf("newline %q offset %d: %d entries, want %d", newline, offset, len(got), len(want))
+			if len(got) != count {
+				t.Fatalf("newline %q offset %d: %d entries, want %d", newline, offset, len(got), count)
 			}
+			tail := want[len(want)-count:]
 			for i, e := range got {
 				if e.Start == nil || *e.Start != tail[i].start || e.End != tail[i].end {
 					t.Fatalf("newline %q offset %d: entry %d (%q) spans %v..%d, want %d..%d", newline, offset, i, e.Content, e.Start, e.End, tail[i].start, tail[i].end)

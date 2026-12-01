@@ -60,6 +60,9 @@ func titleSeen(t *testing.T, title string) string {
 	return seen.LastTitleSHA256
 }
 
+// startAt is where a fixture record begins.
+func startAt(n int64) *int64 { return &n }
+
 // recoverFromScratch registers adapter, writes a hook recording whose
 // raw.jsonl is gone, and runs recovery on it.
 func recoverFromScratch(t *testing.T, adapter *titleReplayAdapter, edit func(*session.RecordingState)) (string, string, bool, error) {
@@ -99,9 +102,9 @@ func TestRecoveryRebuildsAPausedRecordingByPlace(t *testing.T) {
 	seed := titleSeen(t, "Plan update")
 	tests := map[string][]adapters.RawEntry{
 		"by position": {
-			{Timestamp: resumedAt.Add(time.Minute), Role: adapterprotocol.RoleTitle, Content: "Plan update", End: 150},
-			{Timestamp: resumedAt.Add(time.Minute), Role: adapterprotocol.RoleUser, Content: "public turn", End: 180},
-			{Timestamp: resumedAt.Add(time.Minute), Role: adapterprotocol.RoleAssistant, Content: "private turn", End: 250},
+			{Timestamp: resumedAt.Add(time.Minute), Role: adapterprotocol.RoleTitle, Content: "Plan update", Start: startAt(140), End: 150},
+			{Timestamp: resumedAt.Add(time.Minute), Role: adapterprotocol.RoleUser, Content: "public turn", Start: startAt(170), End: 180},
+			{Timestamp: resumedAt.Add(time.Minute), Role: adapterprotocol.RoleAssistant, Content: "private turn", Start: startAt(240), End: 250},
 		},
 		"by time": {
 			{Timestamp: pausedAt.Add(-time.Minute), Role: adapterprotocol.RoleUser, Content: "public turn"},
@@ -131,26 +134,30 @@ func TestRecoveryRebuildsAPausedRecordingByPlace(t *testing.T) {
 }
 
 // An entry with neither a position nor a time cannot be placed against the
-// pause, so the rebuild is refused and the recording left for review: the
-// private turn is never written, and nothing is deleted.
-func TestRecoveryRefusesToRebuildAPausedRecordingItCannotPlace(t *testing.T) {
+// pause, so it may be private: it is not written. Its loss is declared with a
+// gap line in its place, as live capture declares it, and the rest of the
+// recording is rebuilt.
+func TestRecoveryDeclaresWhatItCannotPlaceAsGaps(t *testing.T) {
 	pausedAt := time.Now().Add(-10 * time.Minute)
 	adapter := &titleReplayAdapter{name: "recovery-unplaceable", entries: []adapters.RawEntry{
-		{Role: adapterprotocol.RoleUser, Content: "public turn"},
+		{Role: adapterprotocol.RoleUser, Content: "unplaced turn"},
 		{Role: adapterprotocol.RoleAssistant, Content: "private turn"},
+		{Timestamp: pausedAt.Add(time.Hour), Role: adapterprotocol.RoleUser, Content: "public turn"},
 	}}
-	recPath, rawPath, recovered, err := recoverFromScratch(t, adapter, func(s *session.RecordingState) {
+	_, rawPath, recovered, err := recoverFromScratch(t, adapter, func(s *session.RecordingState) {
 		s.Lifecycle = []session.LifecycleEvent{
 			{Action: session.LifecycleActionPause, At: pausedAt, Seq: 1, Offset: 200},
 			{Action: session.LifecycleActionResume, At: pausedAt.Add(time.Minute), Seq: 2, Offset: 300},
 		}
 	})
-	written, _ := os.ReadFile(rawPath) // absent when nothing was written
-	require.NotContains(t, string(written), "private turn", "a paused turn is never written")
-	require.ErrorContains(t, err, "neither a position nor a time")
-	require.False(t, recovered)
-	require.NoFileExists(t, rawPath)
-	require.FileExists(t, recPath, "the recording is left for review, never deleted")
+	require.NoError(t, err)
+	require.True(t, recovered)
+	data, err := os.ReadFile(rawPath)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "private turn", "a turn that may be private is never written")
+	require.NotContains(t, string(data), "unplaced turn")
+	require.Contains(t, string(data), "public turn")
+	require.Equal(t, 2, strings.Count(string(data), `{"reason":"unplaceable_during_pause","type":"gap"}`), "each loss is declared:\n%s", data)
 }
 
 // A rebuild from scratch replays from the start boundary, so it starts from
@@ -308,4 +315,85 @@ func TestRecoverySuppressesTheResultOfAMaskedCredentialCommand(t *testing.T) {
 			require.Contains(t, string(data), "[REDACTED:credential-output:op-item-get]")
 		})
 	}
+}
+
+// A live batch reads a credential command the agent ran while paused and
+// skips it; only the checkpoint remembers its call. The watcher dies before
+// the result is read, and recovery reads it from the native tail: the result
+// is suppressed whole, from a captured prefix or from scratch.
+func TestRecoveryRestoresTheCheckpointsPendingCredentialCalls(t *testing.T) {
+	const secret = "correct-horse-battery-staple"
+	const slug = "[REDACTED:credential-output:op-item-get]"
+	now := time.Now()
+	pausedAt, resumedAt := now.Add(-10*time.Minute), now.Add(-5*time.Minute)
+	lifecycle := []session.LifecycleEvent{
+		{Action: session.LifecycleActionPause, At: pausedAt, Seq: 1, Offset: 200},
+		{Action: session.LifecycleActionResume, At: resumedAt, Seq: 1, Offset: 300},
+	}
+	result := adapters.RawEntry{Timestamp: now, Role: adapterprotocol.RoleTool, ToolOutput: secret, CallID: "toolu_op", Start: startAt(320), End: 330}
+
+	t.Run("after a captured prefix", func(t *testing.T) {
+		original, err := adapters.GetAdapter("codex")
+		require.NoError(t, err)
+		adapters.Unregister("codex")
+		adapters.Register(&pausedTailAdapter{Adapter: original, entries: []adapters.RawEntry{result}})
+		t.Cleanup(func() {
+			adapters.Unregister("codex")
+			adapters.Register(original)
+		})
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+		sessionDir := filepath.Join(t.TempDir(), ".sageox", "cache", "sessions", "recovery-OxCheckpoint")
+		require.NoError(t, os.MkdirAll(sessionDir, 0o700))
+		sourceDir := filepath.Join(home, ".codex", "sessions")
+		require.NoError(t, os.MkdirAll(sourceDir, 0o700))
+		source := filepath.Join(sourceDir, "native.jsonl")
+		require.NoError(t, os.WriteFile(source, bytes.Repeat([]byte("x"), 400), 0o600))
+		recPath, rawPath := filepath.Join(sessionDir, recordingMarker), filepath.Join(sessionDir, artifactRaw)
+		writeRecordingState(t, recPath, session.RecordingState{
+			AgentID: "OxCheckpoint", AdapterName: "codex", WatchMode: "tail",
+			SessionFile: source, SessionPath: sessionDir, ParentPID: 99999999,
+			StartedAt: now.Add(-time.Hour), CommandRedactionVersion: 1, Lifecycle: lifecycle,
+		})
+		require.NoError(t, os.WriteFile(rawPath, []byte("{\"_meta\":{\"agent_type\":\"codex\"}}\n"), 0o600))
+
+		// the watcher's two batches: a public turn, then the paused call it skips
+		w, err := session.NewRawWriter(rawPath, "")
+		require.NoError(t, err)
+		_, err = w.AppendRecordingBatch(recPath, []session.Entry{{Type: session.EntryTypeUser, Timestamp: pausedAt.Add(-time.Minute), Content: "public turn", SourceStart: 140, SourceEnd: 150}}, 150)
+		require.NoError(t, err)
+		skipped, err := w.AppendRecordingBatch(recPath, []session.Entry{{
+			Type: session.EntryTypeTool, Timestamp: pausedAt.Add(time.Minute), ToolName: "Bash", CallID: "toolu_op",
+			ToolInput: `{"command":"op item get vault-login --fields password --reveal"}`, SourceStart: 240, SourceEnd: 250,
+		}}, 250)
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+		require.Equal(t, 0, skipped.Entries, "the paused call is not captured")
+
+		recovered, err := recoverRawFromSessionFile(NewSessionFinalizeHandlerForTest(nil).logger, recPath, sessionDir, rawPath)
+		require.NoError(t, err)
+		require.True(t, recovered)
+		data, err := os.ReadFile(rawPath)
+		require.NoError(t, err)
+		require.Contains(t, string(data), "public turn")
+		require.NotContains(t, string(data), secret)
+		require.Contains(t, string(data), slug)
+	})
+
+	t.Run("from scratch", func(t *testing.T) {
+		adapter := &titleReplayAdapter{name: "recovery-checkpoint-scratch", entries: []adapters.RawEntry{result}}
+		_, rawPath, recovered, err := recoverFromScratch(t, adapter, func(s *session.RecordingState) {
+			s.StartedAt = now.Add(-time.Hour)
+			s.CommandRedactionVersion = 1
+			s.PendingCommandRedactions = map[string]string{"toolu_op": slug}
+			s.Lifecycle = lifecycle
+		})
+		require.NoError(t, err)
+		require.True(t, recovered)
+		data, err := os.ReadFile(rawPath)
+		require.NoError(t, err)
+		require.NotContains(t, string(data), secret)
+		require.Contains(t, string(data), slug)
+	})
 }

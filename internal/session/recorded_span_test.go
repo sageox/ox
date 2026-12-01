@@ -30,10 +30,10 @@ func TestOutsideRecording(t *testing.T) {
 	t.Parallel()
 	at := func(m, s int) time.Time { return time.Date(2026, 12, 1, 10, m, s, 0, time.UTC) }
 	turn := func(end int64, ts time.Time) SessionEntry {
-		return SessionEntry{Type: EntryTypeUser, SourceStart: end - 10, SourceEnd: end, Timestamp: ts}
+		return SessionEntry{Type: EntryTypeUser, SourceStart: max(end-10, 0), SourceEnd: end, Timestamp: ts}
 	}
 	title := func(end int64, ts time.Time) SessionEntry {
-		return SessionEntry{Type: EntryTypeTitle, SourceStart: end - 10, SourceEnd: end, Timestamp: ts}
+		return SessionEntry{Type: EntryTypeTitle, SourceStart: max(end-10, 0), SourceEnd: end, Timestamp: ts}
 	}
 	positioned := &RecordingState{StartOffset: 100, Lifecycle: twoPauses(0)}
 	replaced := &RecordingState{TranscriptEpoch: 1, Lifecycle: twoPauses(0)} // a new transcript since
@@ -78,7 +78,7 @@ func TestOutsideRecording(t *testing.T) {
 		{"no position: by its time, in a pause", positioned, turn(0, at(45, 0)), true},
 		{"no position: by its time, between pauses", positioned, turn(0, at(30, 0)), false},
 		{"no position: in the pause's own second", positioned, turn(0, at(10, 0)), true},
-		{"neither position nor time", positioned, turn(0, time.Time{}), false},
+		{"neither position nor time: kept out, as a gap", positioned, turn(0, time.Time{}), true},
 		{"a title borrowing a time from before the pause", replaced, title(250, at(5, 0)), true},
 		{"a title with a time after the resume", replaced, title(250, at(55, 0)), false},
 		{"a new transcript: positions from the old one place nothing", replaced, turn(250, at(30, 0)), false},
@@ -111,17 +111,46 @@ func TestOutsideRecording(t *testing.T) {
 	}
 }
 
-func TestPlaceableInRecording(t *testing.T) {
+// An entry a pause may have covered, with neither a time nor a known start
+// to place it by, is Unplaceable: not captured, and not silently. With no
+// pause there is nothing to place it against.
+func TestPlaceDeclaresWhatNothingPlaces(t *testing.T) {
 	t.Parallel()
+	pausedAt := time.Date(2026, 12, 1, 10, 10, 0, 0, time.UTC)
 	unpositioned := &RecordingState{Lifecycle: []LifecycleEvent{
-		{Action: LifecycleActionPause, Offset: 200},
-		{Action: LifecycleActionResume}, // resumed before a transcript was bound
+		{Action: LifecycleActionPause, At: pausedAt, Offset: 200},
+		{Action: LifecycleActionResume, At: pausedAt.Add(time.Minute)}, // resumed before a transcript was bound
 	}}
 	positioned := &RecordingState{Lifecycle: twoPauses(0)}
-	require.True(t, PlaceableInRecording(positioned, SessionEntry{SourceEnd: 250}), "by position")
-	require.True(t, PlaceableInRecording(unpositioned, SessionEntry{Timestamp: time.Now()}), "by time")
-	require.False(t, PlaceableInRecording(unpositioned, SessionEntry{SourceEnd: 250}), "a position the pause cannot place")
-	require.False(t, PlaceableInRecording(positioned, SessionEntry{}), "neither")
+	// as the previous ox left it: only its resume's position, for titles
+	migrated := &RecordingState{Lifecycle: []LifecycleEvent{
+		{Action: LifecycleActionPause, At: pausedAt},
+		{Action: LifecycleActionResume, At: pausedAt.Add(time.Minute), Offset: 300},
+	}}
+	tests := []struct {
+		name  string
+		state *RecordingState
+		entry SessionEntry
+		want  Placement
+	}{
+		{"by position", positioned, SessionEntry{SourceStart: 240, SourceEnd: 250}, OffTheRecord},
+		{"by time", unpositioned, SessionEntry{Timestamp: pausedAt.Add(time.Hour)}, Recorded},
+		{"a position the pause cannot place", unpositioned, SessionEntry{SourceStart: 240, SourceEnd: 250}, Unplaceable},
+		{"an end with no start", positioned, SessionEntry{SourceStart: 250, SourceEnd: 250}, Unplaceable},
+		{"neither", positioned, SessionEntry{}, Unplaceable},
+		{"neither, and no pause", &RecordingState{}, SessionEntry{}, Recorded},
+		{"neither, before the start", &RecordingState{StartOffset: 100, Lifecycle: twoPauses(0)}, SessionEntry{SourceStart: 80, SourceEnd: 80}, OffTheRecord},
+		{"a title with neither: held back", positioned, SessionEntry{Type: EntryTypeTitle}, Unplaceable},
+		{"a title ending before a migrated resume", migrated, SessionEntry{Type: EntryTypeTitle, SourceStart: 250, SourceEnd: 250}, OffTheRecord},
+		{"a title ending at a migrated resume, as the older ox held it", migrated, SessionEntry{Type: EntryTypeTitle, SourceStart: 300, SourceEnd: 300}, OffTheRecord},
+		{"a title ending after a migrated resume", migrated, SessionEntry{Type: EntryTypeTitle, SourceStart: 320, SourceEnd: 320}, Recorded},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tt.want, Place(tt.state, tt.entry))
+		})
+	}
 }
 
 // What the agent wrote while paused but read only after the resume is not
@@ -189,6 +218,91 @@ func TestOldResumeOffsetIsMigratedOntoItsResume(t *testing.T) {
 	require.Equal(t, int64(350), state.Lifecycle[1].Offset, "a resume that has its own position keeps it")
 }
 
+// The previous ox saved a title-only boundary: migrated, it still withholds a
+// title written before it, and never a turn. A turn written before the pause
+// but unread when the recording was upgraded is captured (Sacred), and one
+// written while paused stays out by its time, through a live batch.
+func TestMigratedResumeOffsetWithholdsTitlesNeverTurns(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	raw, statePath := filepath.Join(dir, "raw.jsonl"), filepath.Join(dir, ".recording.json")
+	old := `{"agent_id":"OxOld","adapter_name":"claude-code","command_redaction_version":1,"source_offset":100,"resume_offset":300,"lifecycle":[` +
+		`{"action":"start","at":"2026-12-01T10:00:00Z"},` +
+		`{"action":"pause","at":"2026-12-01T10:10:00Z","seq":0},` +
+		`{"action":"resume","at":"2026-12-01T10:20:00Z","seq":0}]}`
+	require.NoError(t, os.WriteFile(statePath, []byte(old), 0o600))
+	at := func(m int) time.Time { return time.Date(2026, 12, 1, 10, m, 0, 0, time.UTC) }
+	turn := func(text string, start, end int64, ts time.Time) Entry {
+		return Entry{Type: EntryTypeUser, Timestamp: ts, Content: text, SourceStart: start, SourceEnd: end}
+	}
+	title := placedTitle(at(30), "PAUSED title", 260)
+	batch := writeTitleBatch(t, raw, statePath, "", 400,
+		turn("written before the pause, unread", 140, 150, at(5)),
+		turn("PAUSED turn", 240, 250, at(15)),
+		title,
+		turn("after the resume", 320, 330, at(25)))
+	require.NotContains(t, string(batch.Bytes), "PAUSED")
+	require.Contains(t, string(batch.Bytes), "written before the pause, unread")
+	require.Contains(t, string(batch.Bytes), "after the resume")
+	require.Equal(t, 2, batch.Entries)
+}
+
+// A turn nothing places, in a recording with a pause (here one measured in a
+// transcript since replaced), may be private: neither the live batch nor a
+// replay writes it. Each puts a content-free gap line in its place, so the
+// loss is counted and declared, and the cursor still advances.
+func TestUnplaceableTurnBecomesAGap(t *testing.T) {
+	t.Parallel()
+	const gapLine = `{"reason":"unplaceable_during_pause","type":"gap"}`
+	state := RecordingState{CommandRedactionVersion: 1, TranscriptEpoch: 1, SourceOffset: 100, Lifecycle: twoPauses(0)}
+	untimed := Entry{Type: EntryTypeAssistant, Content: "PRIVATE, maybe"}
+	timed := Entry{Type: EntryTypeUser, Content: "public after the last resume", Timestamp: time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC)}
+
+	raw, statePath := writeAppendFixture(t, state)
+	batch := writeTitleBatch(t, raw, statePath, "", 800, untimed, timed)
+	require.NotContains(t, string(batch.Bytes), "PRIVATE")
+	require.Contains(t, string(batch.Bytes), gapLine)
+	require.Contains(t, string(batch.Bytes), "public after the last resume")
+	require.Equal(t, 2, batch.Entries, "the gap is a line written")
+	data, err := os.ReadFile(statePath)
+	require.NoError(t, err)
+	var after RecordingState
+	require.NoError(t, json.Unmarshal(data, &after))
+	require.Equal(t, int64(800), after.SourceOffset)
+	require.Equal(t, 2, after.EntryCount)
+
+	path := filepath.Join(t.TempDir(), "raw.jsonl")
+	w, err := NewRawWriter(path, "")
+	require.NoError(t, err)
+	w.DecideEntriesFor(&state, "")
+	replayed := untimed
+	require.NoError(t, w.WriteEntry(&replayed))
+	require.Equal(t, 1, w.Lines())
+	require.NoError(t, w.Close())
+	written, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, gapLine+"\n", string(written))
+}
+
+// Position decides only where a record begins is known. An adapter that
+// reports only where a record ends leaves it to its time: a record from 140 to
+// 220, begun in a pause from 100 to 200 and stamped in it, is held back,
+// where its end alone would have placed it after the resume.
+func TestARecordWithNoKnownStartIsPlacedByItsTime(t *testing.T) {
+	t.Parallel()
+	pausedAt := time.Date(2026, 12, 1, 10, 10, 0, 0, time.UTC)
+	state := &RecordingState{Lifecycle: []LifecycleEvent{
+		{Action: LifecycleActionPause, At: pausedAt, Offset: 100},
+		{Action: LifecycleActionResume, At: pausedAt.Add(10 * time.Minute), Offset: 200},
+	}}
+	read := ConvertRawEntries([]adapters.RawEntry{
+		{Role: "assistant", Content: "begun in the pause", End: 220, Timestamp: pausedAt.Add(5 * time.Minute)},
+		{Role: "assistant", Content: "after the resume", End: 260, Timestamp: pausedAt.Add(15 * time.Minute)},
+	})
+	require.Equal(t, OffTheRecord, Place(state, read[0]))
+	require.Equal(t, Recorded, Place(state, read[1]))
+}
+
 // A credential command the agent ran while paused is not captured, but it is
 // read: its result, written after the resume and read later still, is
 // suppressed whole. Without the call, nothing would mark the result, and an
@@ -249,7 +363,7 @@ func TestSkippedCredentialCommandStillSuppressesItsResult(t *testing.T) {
 }
 
 // An entry keeps the record it came from: where it begins when the adapter
-// says, else its last byte (placed as by its end), else nowhere.
+// says, else an empty span at its end (where it begins is not known).
 func TestConvertRawEntriesKeepsWhereEachRecordBegins(t *testing.T) {
 	t.Parallel()
 	zero, start := int64(0), int64(120)
@@ -260,7 +374,7 @@ func TestConvertRawEntriesKeepsWhereEachRecordBegins(t *testing.T) {
 		{Role: "user"},
 	})
 	require.Len(t, got, 4)
-	for i, want := range [][2]int64{{120, 150}, {0, 40}, {149, 150}, {0, 0}} {
+	for i, want := range [][2]int64{{120, 150}, {0, 40}, {150, 150}, {0, 0}} {
 		require.Equal(t, want, [2]int64{got[i].SourceStart, got[i].SourceEnd}, "entry %d", i)
 	}
 }

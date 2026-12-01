@@ -107,10 +107,17 @@ type SessionEntry struct {
 
 	// SourceStart and SourceEnd bound the record the entry was written in, in
 	// the agent's transcript (adapters.RawEntry.Start and End); SourceEnd is 0
-	// when unknown. In memory only: they decide whether the entry falls inside
-	// what the recording captures (OutsideRecording).
+	// when unknown, and SourceStart equals SourceEnd when where the record
+	// begins is unknown. In memory only: they decide whether the entry falls
+	// inside what the recording captures (Place).
 	SourceStart int64 `json:"-"`
 	SourceEnd   int64 `json:"-"`
+}
+
+// sourceStart is where e's record begins in the agent's transcript, when the
+// adapter said (a record is never empty, so an empty span means it did not).
+func (e SessionEntry) sourceStart() (int64, bool) {
+	return e.SourceStart, e.SourceStart < e.SourceEnd
 }
 
 // Session represents a complete recording session.

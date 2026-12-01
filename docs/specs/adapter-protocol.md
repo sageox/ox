@@ -473,9 +473,10 @@ written, and stays suppressed until it changes.
 
 Set `start` and `end` on every entry whose source is a file the agent appends to: ox places an
 entry by where its record begins, so a turn begun while a recording was paused stays out even when
-it is read, or finished, after the resume. An entry with `end` but no `start` is placed by its last
-byte. Without positions ox places an entry by its `timestamp`, which must then be the time that
-turn was written, with the source's fraction of a second where it has one.
+it is read, or finished, after the resume. Without a `start`, ox places an entry by its
+`timestamp`, which must then be the time that turn was written, with the source's fraction of a
+second where it has one. A turn with neither, in a recording that was paused, is not captured: ox
+writes a content-free `gap` line in its place.
 
 ---
 

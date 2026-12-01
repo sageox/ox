@@ -339,10 +339,11 @@ func (r *RecordingState) UnmarshalJSON(data []byte) error {
 
 // migrateResumeOffset moves the one position an older ox saved, the
 // transcript's size at the last resume (resume_offset), onto that resume, the
-// lifecycle event that carries it now. Its pause saved none, so the span runs
-// from the transcript's beginning: what the older rule held back (anything
-// written before that resume and still unread) stays held back. Older resumes
-// carried no position, so one that has a position was not written by it.
+// lifecycle event that carries it now. It bounded titles only: a title
+// written before it is still held back (pauseSpan.titleBound). Its pause saved
+// no position, so turns are still placed by their time, and a turn written
+// before the pause but still unread is captured. Older resumes carried no
+// position, so one that has a position was not written by it.
 func (r *RecordingState) migrateResumeOffset(resumeOffset int64) {
 	if resumeOffset <= 0 {
 		return
