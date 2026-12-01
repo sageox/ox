@@ -2,8 +2,10 @@ package plan
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -158,59 +160,6 @@ func TestWithoutSelf_KeepsEveryoneElse(t *testing.T) {
 	}
 }
 
-// TestExpertRouting_NeverRoutesToTheAuthor verifies routes are ranked over
-// every author and the coworker's own are dropped afterwards.
-// Failure prevented: on a team of one, every file routes to the author; and with
-// a teammate who has committed twice, ranking without the author would crown
-// that teammate the "owner" of a file the author wrote nine commits of.
-func TestExpertRouting_NeverRoutesToTheAuthor(t *testing.T) {
-	may := mustTime(t, "2026-05-10")
-	var self selfNames
-	self.addAuthor("Sam Solo")
-
-	tests := []struct {
-		name  string
-		stats []authorStat
-		want  []string // experts left
-	}{
-		{
-			name: "team of one",
-			stats: []authorStat{
-				{Author: "Sam Solo", Path: "internal/a.go", Commits: 9, LastTouched: may},
-				{Author: "Sam Solo", Path: "internal/b.go", Commits: 4, LastTouched: may},
-			},
-			want: nil,
-		},
-		{
-			name: "author dominates a file a teammate touched twice",
-			stats: []authorStat{
-				{Author: "Sam Solo", Path: "internal/a.go", Commits: 9, LastTouched: may},
-				{Author: "alice", Path: "internal/a.go", Commits: 2, LastTouched: may},
-			},
-			want: nil,
-		},
-		{
-			name: "teammate owns another file",
-			stats: []authorStat{
-				{Author: "Sam Solo", Path: "internal/a.go", Commits: 9, LastTouched: may},
-				{Author: "alice", Path: "internal/b.go", Commits: 6, LastTouched: may},
-			},
-			want: []string{"alice"},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var got []string
-			for _, a := range withoutSelf(rankExperts(tt.stats), self.isAuthor) {
-				got = append(got, a.Expert)
-			}
-			if !equalStrings(got, tt.want) {
-				t.Errorf("experts = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
 // TestExcludeSelfPlan_ExplicitSlugIsIdentity verifies a plan saved under an
 // explicit slug is recognized by that slug when the source file differs.
 // Failure prevented: re-saving a page under --slug from another file (or a page
@@ -319,8 +268,10 @@ func rewriteSlug(t *testing.T, ledger, dirName, slug string) {
 	}
 }
 
-// seedAuthorshipIndex fills an empty code index with the author's git name on
-// four commits to internal/a.go and alice on three to internal/b.go.
+// seedAuthorshipIndex fills an empty code index with three files: internal/a.go,
+// which only the author ever touched (a team of one); internal/b.go, which
+// alice owns; and internal/c.go, which the author wrote nine commits of and
+// alice touched twice.
 func seedAuthorshipIndex(t *testing.T, s *store.Store) {
 	t.Helper()
 	now := time.Now().Unix()
@@ -331,21 +282,36 @@ func seedAuthorshipIndex(t *testing.T, s *store.Store) {
 		}
 	}
 	exec(`INSERT INTO repos(id, name, path) VALUES (1,'ws','/tmp/ws')`)
-	for i, c := range []struct{ author, path string }{
-		{"Sam Solo", "internal/a.go"}, {"Sam Solo", "internal/a.go"}, {"Sam Solo", "internal/a.go"}, {"Sam Solo", "internal/a.go"},
-		{"alice", "internal/b.go"}, {"alice", "internal/b.go"}, {"alice", "internal/b.go"},
-	} {
-		id := i + 1
-		exec(`INSERT INTO commits(id, repo_id, hash, author, message, timestamp) VALUES (?,1,?,?,'work',?)`,
-			id, "hash"+string(rune('a'+i)), c.author, now)
-		exec(`INSERT INTO diffs(id, commit_id, path) VALUES (?,?,?)`, id, id, c.path)
+	id := 0
+	commits := func(author, path string, n int) {
+		for i := 0; i < n; i++ {
+			id++
+			exec(`INSERT INTO commits(id, repo_id, hash, author, message, timestamp) VALUES (?,1,?,?,'work',?)`,
+				id, fmt.Sprintf("hash%03d", id), author, now)
+			exec(`INSERT INTO diffs(id, commit_id, path) VALUES (?,?,?)`, id, id, path)
+		}
 	}
+	commits("Sam Solo", "internal/a.go", 4)
+	commits("alice", "internal/b.go", 3)
+	commits("Sam Solo", "internal/c.go", 9)
+	commits("alice", "internal/c.go", 2)
+}
+
+// routed renders expert-routing annotations as "expert=file,file" for comparing.
+func routed(anns []Annotation) []string {
+	var out []string
+	for _, a := range anns {
+		out = append(out, a.Expert+"="+strings.Join(a.Files, ","))
+	}
+	return out
 }
 
 // TestRouteExperts_FromTheIndexLeavesOutTheAuthor reads authorship from a real
-// code index for a plan citing a file the author owns and one a teammate owns.
-// Failure prevented: the filter runs in front of the ranking, and the plan gets
-// an expert-routing badge naming the author.
+// code index for a plan citing a file only the author touched, a file a
+// teammate owns, and a file the author dominates but a teammate touched twice.
+// Failure prevented: the filter runs in front of the ranking, so the teammate
+// is crowned the "owner" of the dominated file; or it does not run, and the
+// plan gets expert-routing badges naming the author.
 func TestRouteExperts_FromTheIndexLeavesOutTheAuthor(t *testing.T) {
 	db, err := codedb.OpenSQLOnly(t.TempDir())
 	if err != nil {
@@ -355,23 +321,17 @@ func TestRouteExperts_FromTheIndexLeavesOutTheAuthor(t *testing.T) {
 	s := db.Store()
 	seedAuthorshipIndex(t, s)
 
-	files := []string{"internal/a.go", "internal/b.go"}
-	var all []string
-	for _, a := range routeExperts(context.Background(), s, files, selfNames{}) {
-		all = append(all, a.Expert)
-	}
-	if !equalStrings(all, []string{"Sam Solo", "alice"}) {
-		t.Fatalf("without a known author the index routes %v, want both owners (the fixture is not reaching the ranking)", all)
+	files := []string{"internal/a.go", "internal/b.go", "internal/c.go"}
+	all := routed(routeExperts(context.Background(), s, files, selfNames{}))
+	if want := []string{"Sam Solo=internal/a.go,internal/c.go", "alice=internal/b.go"}; !equalStrings(all, want) {
+		t.Fatalf("without a known author the index routes %v, want %v (the fixture is not reaching the ranking)", all, want)
 	}
 
 	var self selfNames
 	self.addAuthor("Sam Solo")
-	var got []string
-	for _, a := range routeExperts(context.Background(), s, files, self) {
-		got = append(got, a.Expert)
-	}
-	if !equalStrings(got, []string{"alice"}) {
-		t.Errorf("experts = %v, want only alice", got)
+	got := routed(routeExperts(context.Background(), s, files, self))
+	if want := []string{"alice=internal/b.go"}; !equalStrings(got, want) {
+		t.Errorf("routes = %v, want %v: the author's files, including the one a teammate touched twice, route to nobody", got, want)
 	}
 }
 
@@ -393,26 +353,22 @@ func TestExpertDetect_RoutesAroundTheResolvedAuthor(t *testing.T) {
 
 	prev := selfResolver
 	t.Cleanup(func() { selfResolver = prev })
-	experts := func(self selfNames) []string {
+	routes := func(self selfNames) []string {
 		selfResolver = func(string) selfNames { return self }
-		in := Input{Sections: []Section{{Files: []string{"internal/a.go", "internal/b.go"}}}}
+		in := Input{Sections: []Section{{Files: []string{"internal/a.go", "internal/b.go", "internal/c.go"}}}}
 		anns, err := (&expertDetector{}).Detect(context.Background(), in, root)
 		if err != nil {
 			t.Fatalf("Detect: %v", err)
 		}
-		var got []string
-		for _, a := range anns {
-			got = append(got, a.Expert)
-		}
-		return got
+		return routed(anns)
 	}
 
-	if got := experts(selfNames{}); !equalStrings(got, []string{"Sam Solo", "alice"}) {
-		t.Fatalf("with nobody named Detect routes %v, want both owners (the fixture is not reaching Detect)", got)
+	if got, want := routes(selfNames{}), []string{"Sam Solo=internal/a.go,internal/c.go", "alice=internal/b.go"}; !equalStrings(got, want) {
+		t.Fatalf("with nobody named Detect routes %v, want %v (the fixture is not reaching Detect)", got, want)
 	}
 	var self selfNames
 	self.addAuthor("Sam Solo")
-	if got := experts(self); !equalStrings(got, []string{"alice"}) {
-		t.Errorf("experts = %v, want only alice", got)
+	if got, want := routes(self), []string{"alice=internal/b.go"}; !equalStrings(got, want) {
+		t.Errorf("routes = %v, want %v", got, want)
 	}
 }
