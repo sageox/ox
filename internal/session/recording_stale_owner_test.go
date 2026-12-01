@@ -22,6 +22,7 @@ func TestStartRecording_ChecksTheOwnerIsAliveBeforeRefusing(t *testing.T) {
 		firstNative string        // native conversation of the first recording
 		nextNative  string        // native conversation asking to record now
 		quietFor    time.Duration // how long ago the first recording started and last saw a hook
+		running     bool          // another source (instance store, daemon) says the agent still runs
 		refused     bool
 	}{
 		{name: "owner exited, a different conversation asks", ownerPID: deadPID, firstNative: "claude-1", nextNative: "codex-1", quietFor: time.Hour, refused: false},
@@ -29,6 +30,9 @@ func TestStartRecording_ChecksTheOwnerIsAliveBeforeRefusing(t *testing.T) {
 		{name: "owner exited, the same conversation returns", ownerPID: deadPID, firstNative: "claude-1", nextNative: "claude-1", quietFor: time.Hour, refused: true},
 		{name: "owner exited, the asker has no native id to compare", ownerPID: deadPID, firstNative: "claude-1", nextNative: "", quietFor: time.Hour, refused: true},
 		{name: "owner unknown (no PID recorded)", ownerPID: 0, firstNative: "claude-1", nextNative: "codex-1", quietFor: time.Hour, refused: true},
+		// a live agent that idles for longer than the grace period, whose recorded
+		// PID was a hook shell: its instance or heartbeat still says it runs
+		{name: "owner looks exited, idle for an hour, but another source says it runs", ownerPID: deadPID, firstNative: "claude-1", nextNative: "codex-1", quietFor: time.Hour, running: true, refused: true},
 		// the recorded PID can be a hook shell that is already gone while the
 		// agent it ran under keeps working: only a quiet recording is abandoned
 		{name: "owner looks exited but a hook ran a minute ago", ownerPID: deadPID, firstNative: "claude-1", nextNative: "codex-1", quietFor: time.Minute, refused: true},
@@ -48,6 +52,7 @@ func TestStartRecording_ChecksTheOwnerIsAliveBeforeRefusing(t *testing.T) {
 			next, err := StartRecording(project, StartRecordingOptions{
 				AgentID: agentID, AdapterName: "codex", Username: "testuser",
 				AgentSessionID: tt.nextNative, ParentPID: os.Getpid(),
+				OwnerStillRunning: func(string) bool { return tt.running },
 			})
 			if tt.refused {
 				require.ErrorIs(t, err, ErrAlreadyRecording)
@@ -100,7 +105,7 @@ func TestRetireSupersededRecording_RechecksUnderTheLock(t *testing.T) {
 		s.LastHookAt = &now
 	}))
 
-	err = retireSupersededRecording(project, snapshot, "codex-1")
+	err = retireSupersededRecording(project, snapshot, "codex-1", nil)
 	require.ErrorIs(t, err, ErrAlreadyRecording)
 	kept, err := ReadRecordingStateFile(first.SessionPath)
 	require.NoError(t, err)

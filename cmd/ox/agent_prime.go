@@ -1768,7 +1768,7 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 	// check if already recording. A recording whose owner has exited, asked for
 	// by another conversation, is not this one's: StartRecording below keeps it
 	// for finalization and starts the new conversation's own (sageox/ox#2084).
-	if existing, err := session.LoadRecordingStateForAgent(projectRoot, agentID); err == nil && existing != nil && !existing.SupersededBy(agentSessionID) {
+	if existing, err := session.LoadRecordingStateForAgent(projectRoot, agentID); err == nil && existing != nil && (!existing.SupersededBy(agentSessionID) || ownerStillRunning(projectRoot)(existing.AgentID)) {
 		if agentType == "cursor" && (existing.AgentSessionID != agentSessionID || existing.AdapterName != "cursor" || existing.StoppedAt != nil) {
 			return nil
 		}
@@ -1852,6 +1852,7 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 	}
 
 	opts := session.StartRecordingOptions{
+		OwnerStillRunning:      ownerStillRunning(projectRoot),
 		AgentID:                agentID,
 		AgentSessionID:         agentSessionID,
 		AdapterName:            agentType,

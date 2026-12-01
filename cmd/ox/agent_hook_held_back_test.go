@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/sageox/agentx"
+	"github.com/sageox/ox/internal/agentinstance"
 	"github.com/sageox/ox/internal/session"
+	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -297,6 +299,92 @@ func TestSupersedingARecordingReadsOnlyTheTranscriptAHookBound(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(old.SessionPath, "raw.jsonl"))
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), "planted record")
+}
+
+// Failure prevented: the recorded PID was a hook shell, so a live agent that
+// idles for ten minutes looks exited and its recording is replaced; the agent
+// instance store still knows it runs.
+func TestOwnerStillRunning_UsesTheAgentInstanceNotTheRecordedPID(t *testing.T) {
+	mainRoot, worktree := newWorktreeRepo(t)
+	t.Chdir(worktree)
+	exited := exec.Command("true")
+	if err := exited.Run(); err != nil {
+		t.Skipf("cannot start a short-lived process: %v", err)
+	}
+	store, err := agentinstance.NewStoreForUser(mainRoot, getUserSlug())
+	require.NoError(t, err)
+	for _, inst := range []*agentinstance.Instance{
+		{AgentID: "OxIdle", ServerSessionID: "oxsid_idle", CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour), ParentPID: os.Getpid()},
+		{AgentID: "OxGone", ServerSessionID: "oxsid_gone", CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour), ParentPID: exited.Process.Pid},
+	} {
+		require.NoError(t, store.Add(inst))
+	}
+	running := ownerStillRunning(worktree)
+	assert.True(t, running("OxIdle"), "an instance with a live process is running")
+	assert.False(t, running("OxGone"), "negative control: an instance whose process exited is not")
+	assert.False(t, running("OxUnknown"), "negative control: no instance at all is not")
+}
+
+// rediscoveringAdapter finds a transcript wherever it is asked to: what a
+// capture falls back on when the file it was bound to is gone.
+type rediscoveringAdapter struct {
+	testClaudeCodeAdapter
+	found string
+}
+
+func (a *rediscoveringAdapter) FindSessionFile(adapters.SessionLookup) (string, error) {
+	return a.found, nil
+}
+
+// Failure prevented: the bound transcript of the exited owner shrinks (or goes); the
+// capture rediscovers another transcript for the same session and appends its
+// records to the retired recording.
+func TestSupersedingARecordingDoesNotRediscoverAnotherTranscript(t *testing.T) {
+	projectRoot, agentID, source := setupHandleAfterToolTest(t)
+	root := filepath.Join(os.Getenv("HOME"), ".claude", "projects")
+	transcript := filepath.Join(root, "proj", "session.jsonl")
+	other := filepath.Join(root, "proj2", "session.jsonl")
+	for _, p := range []string{transcript, other} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+		data, err := os.ReadFile(source)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(p, data, 0o600))
+	}
+	old, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	require.NoError(t, session.UpdateRecordingStateAt(old.SessionPath, old.SessionID, func(s *session.RecordingState) {
+		s.SessionFile, s.AgentSessionID = transcript, "session"
+	}))
+	stdin, err := json.Marshal(map[string]string{"transcript_path": transcript, "session_id": "session"})
+	require.NoError(t, err)
+	hook := &HookContext{Phase: phaseAfterTool, AgentType: "claude-code", ProjectRoot: projectRoot,
+		Marker: &SessionMarker{AgentID: agentID}, Input: &agentx.HookInput{SessionID: "session", RawBytes: stdin}}
+	require.NoError(t, handleAfterTool(hook)) // binds the transcript
+	// a captured turn moves the cursor past the bytes the transcript keeps below
+	appendClaudeEntries(t, transcript, time.Now(),
+		`{"type":"user","timestamp":"`+time.Now().Add(time.Minute).Format(time.RFC3339Nano)+`","message":{"role":"user","content":"captured before exit"}}`)
+	require.NoError(t, handleAfterTool(hook))
+	appendClaudeEntries(t, other, time.Now(),
+		`{"type":"user","timestamp":"`+time.Now().Add(time.Hour).Format(time.RFC3339Nano)+`","message":{"role":"user","content":"records from another transcript"}}`)
+	require.NoError(t, os.Truncate(transcript, 10)) // the bound transcript was rewritten shorter than the cursor
+	adapters.Unregister("claude-code")
+	adapters.Register(&rediscoveringAdapter{found: other})
+	gone := time.Now().Add(-time.Hour)
+	require.NoError(t, session.UpdateRecordingStateAt(old.SessionPath, old.SessionID, func(s *session.RecordingState) {
+		s.ParentPID, s.StartedAt, s.LastHookAt = 999999999, gone, &gone
+	}))
+
+	_, err = session.StartRecording(projectRoot, session.StartRecordingOptions{
+		AgentID: agentID, AdapterName: "claude-code", Username: "testuser",
+		AgentSessionID: "another-conversation", ParentPID: os.Getpid(),
+	})
+	require.NoError(t, err)
+	raw, err := os.ReadFile(filepath.Join(old.SessionPath, "raw.jsonl"))
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "records from another transcript")
+	kept, err := session.ReadRecordingStateFile(old.SessionPath)
+	require.NoError(t, err)
+	assert.Equal(t, transcript, kept.SessionFile, "the retired recording keeps the transcript it was bound to")
 }
 
 // Failure prevented: `ox agent <id> session stop` quarantines with its own words

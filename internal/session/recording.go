@@ -437,6 +437,11 @@ func (r *RecordingState) SupersededBy(nativeSessionID string) bool {
 	return true
 }
 
+// ownerRunning asks the caller's second source whether the agent still runs.
+func ownerRunning(opts StartRecordingOptions, existing *RecordingState) bool {
+	return opts.OwnerStillRunning != nil && opts.OwnerStillRunning(existing.AgentID)
+}
+
 // errNoLongerStale means the recording an eligibility check found abandoned is
 // not any more: its owner showed signs of life before it could be retired.
 var errNoLongerStale = errors.New("recording is no longer stale")
@@ -451,13 +456,13 @@ var errNoLongerStale = errors.New("recording is no longer stale")
 // Eligibility is decided again under the state lock that writes the mark: a
 // hook can have refreshed the recording since the caller's check, and a live
 // agent's recording must stay the agent's own (ErrAlreadyRecording).
-func retireSupersededRecording(projectRoot string, old *RecordingState, successorNative string) error {
+func retireSupersededRecording(projectRoot string, old *RecordingState, successorNative string, ownerStillRunning func(string) bool) error {
 	drainSupersededTranscript(projectRoot, old)
 	err := MutateRecordingStateFile(recordingStatePath(old.SessionPath), func(s *RecordingState) error {
 		if s.SessionID != old.SessionID {
 			return ErrRecordingChanged
 		}
-		if !s.SupersededBy(successorNative) {
+		if !s.SupersededBy(successorNative) || (ownerStillRunning != nil && ownerStillRunning(s.AgentID)) {
 			return errNoLongerStale
 		}
 		s.Superseded = true
@@ -493,7 +498,17 @@ func drainSupersededTranscript(projectRoot string, old *RecordingState) {
 			slog.Debug("exited owner's transcript not captured: no trusted local binding", "agent_id", cur.AgentID, "session_id", cur.SessionID)
 			return nil
 		}
-		_, err = CaptureHookEntries(ctx, projectRoot, old.AgentID, old.SessionPath, old.SessionID, HookCaptureOptions{Transcript: &HookTranscript{}})
+		// Settled pins the read to the file just judged: were it gone or shorter
+		// than the cursor, the capture would go looking for another transcript
+		// for this agent and append that to a recording it does not belong to.
+		info, err := os.Stat(cur.SessionFile)
+		if err != nil {
+			return nil
+		}
+		_, err = CaptureHookEntries(ctx, projectRoot, old.AgentID, old.SessionPath, old.SessionID, HookCaptureOptions{
+			Transcript: &HookTranscript{},
+			Settled:    SettledSource{Path: cur.SessionFile, Size: info.Size()},
+		})
 		return err
 	})
 	if err != nil {
@@ -1685,9 +1700,14 @@ type StartRecordingOptions struct {
 	// startup lock. Obtain it through PrepareRecordingIdentity for this project.
 	PreparedIdentity *PreparedRecordingIdentity
 	// BeforePublish initializes adapter metadata before capture can discover the marker.
-	BeforePublish  func(*RecordingState) error
-	AgentID        string
-	AgentSessionID string
+	BeforePublish func(*RecordingState) error
+	// OwnerStillRunning, when set, is asked before an exited-looking owner's
+	// recording is replaced. The recorded PID can be a hook shell that is gone
+	// while its agent idles, so a true answer from another source (the agent
+	// instance store, the daemon's heartbeats) keeps the recording the agent's.
+	OwnerStillRunning func(agentID string) bool
+	AgentID           string
+	AgentSessionID    string
 	// AgentSessionSource is the agent's reason for the SessionStart that
 	// supplied AgentSessionID (Claude Code: startup, resume, clear, compact).
 	// Recorded alongside the id in NativeSessions; "" when unknown.
@@ -1766,7 +1786,7 @@ func StartRecording(projectRoot string, opts StartRecordingOptions) (*RecordingS
 			if err := ClearRecordingStateForAgent(projectRoot, opts.AgentID); err != nil {
 				return nil, fmt.Errorf("clear incomplete recording state: %w", err)
 			}
-		} else if existing.SupersededBy(opts.AgentSessionID) {
+		} else if existing.SupersededBy(opts.AgentSessionID) && !ownerRunning(opts, existing) {
 			// Its owner exited and this is another conversation. The old
 			// recording keeps its own folder and marker, so the daemon or
 			// `ox doctor` finalizes it; this one gets a folder of its own.
@@ -1863,7 +1883,7 @@ func StartRecording(projectRoot string, opts StartRecordingOptions) (*RecordingS
 	}
 
 	if supersedesStale {
-		if err := retireSupersededRecording(projectRoot, existing, opts.AgentSessionID); err != nil {
+		if err := retireSupersededRecording(projectRoot, existing, opts.AgentSessionID, opts.OwnerStillRunning); err != nil {
 			return nil, err
 		}
 	}

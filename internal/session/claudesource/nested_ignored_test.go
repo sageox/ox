@@ -75,6 +75,9 @@ func TestValidateTreatsAnIgnoredNestedCheckoutAsPartOfTheRepo(t *testing.T) {
 		"un-ignored by a later negation": {
 			gitignore: ".runtime/*\n!.runtime/site/\n", nested: ".runtime/site", cwd: ".runtime/site", owned: false,
 		},
+		"ignored, then un-ignored by an explicit negation of the same folder": {
+			gitignore: ".runtime/\n!.runtime/\n", nested: ".runtime", cwd: ".runtime", owned: false,
+		},
 		"ignored, with an unrelated negation present": {
 			gitignore: ".runtime/*\n!.runtime/keep/\n", nested: ".runtime/site", cwd: ".runtime/site", owned: true,
 		},

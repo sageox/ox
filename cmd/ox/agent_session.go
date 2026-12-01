@@ -285,6 +285,7 @@ func runAgentSessionStart(inst *agentinstance.Instance, args []string) error {
 	// start recording with agent ID from session
 	attribution := identity.ResolveAttribution(endpoint.GetForProject(projectRoot), config.GetDisplayName())
 	opts := session.StartRecordingOptions{
+		OwnerStillRunning:  ownerStillRunning(projectRoot),
 		AgentID:            inst.AgentID,
 		AgentSessionID:     agentSessionID,
 		AdapterName:        adapterName,
