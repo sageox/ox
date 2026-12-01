@@ -884,6 +884,9 @@ func runInit() error {
 
 	// Every installed path is tracked for ROLLBACK, but only the non-reserved ones
 	// are staged — see stageableInstalledPaths for why.
+	// A snapshot is only a promise to restore what the adapter changed. A file it
+	// never reported (it refused to write, for example) is left exactly as it is.
+	tracker.forgetUnreportedSnapshots(installedHooks, preexistingCodexFiles)
 	preexisting := preexistingCodexFiles
 	if devinConfigExisted {
 		preexisting[devinConfig] = true
@@ -2022,6 +2025,21 @@ func (t *initTracker) trackModifiedFile(absPath string) {
 	}
 }
 
+// forgetUnreportedSnapshots drops the snapshot of each pre-existing file that
+// the adapter did not report. Restoring it on rollback would overwrite edits the
+// user saved while init waited on a prompt, for a file init never touched.
+func (t *initTracker) forgetUnreportedSnapshots(installed []string, preexisting map[string]bool) {
+	reported := make(map[string]bool, len(installed))
+	for _, f := range installed {
+		reported[f] = true
+	}
+	for f := range preexisting {
+		if !reported[f] {
+			delete(t.modifiedFiles, f)
+		}
+	}
+}
+
 // trackForceStage records a file that needs --force to stage (may be gitignored).
 func (t *initTracker) trackForceStage(absPath string) {
 	t.snapshotIndexEntry(absPath)
@@ -2220,22 +2238,28 @@ func (t *initTracker) unstageAll(quiet bool) {
 			if err := restore.Run(); err == nil {
 				continue
 			}
+			// The replay failed. Removing the path could stage its deletion, so
+			// leave the entry and say so.
 			if !quiet {
-				cli.PrintWarning(fmt.Sprintf("Could not restore index entry for %s", rel))
+				cli.PrintWarning(fmt.Sprintf("Could not restore index entry for %s; leaving it staged", rel))
 			}
+			continue
 		}
 
-		// Not in the index before init (or unreadable): drop it.
-		// -f only for a path that was NOT in the index before init: its staged
-		// bytes match neither HEAD nor the restored file (a pre-existing untracked
-		// file that init refreshed and staged), so plain `git rm --cached` refuses
-		// and the aborted refresh would stay staged. For a path that WAS in the
-		// index, -f would stage its deletion and lose the user's staged edit, so
-		// the plain form's refusal is the safe outcome.
-		rmArgs := []string{"rm", "-q", "--cached", "--ignore-unmatch", "--", rel}
-		if recorded && entry == "" {
-			rmArgs = []string{"rm", "-q", "--cached", "-f", "--ignore-unmatch", "--", rel}
+		// Not recorded: the pre-init index state is unknown (git could not read
+		// it), so do not guess.
+		if !recorded {
+			if !quiet {
+				cli.PrintWarning(fmt.Sprintf("Could not tell whether %s was staged before init; leaving the index alone", rel))
+			}
+			continue
 		}
+
+		// Recorded as not in the index before init: drop it. -f because its
+		// staged bytes can match neither HEAD nor the restored file (a
+		// pre-existing untracked file that init refreshed and staged), where
+		// plain `git rm --cached` refuses and the aborted refresh stays staged.
+		rmArgs := []string{"rm", "-q", "--cached", "-f", "--ignore-unmatch", "--", rel}
 		rm := exec.Command("git", rmArgs...)
 		rm.Dir = t.gitRoot
 		if err := rm.Run(); err != nil && !quiet {

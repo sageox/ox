@@ -147,3 +147,59 @@ func TestInitTracker_RollbackNeverForcesATrackedPathOutOfTheIndex(t *testing.T) 
 	assert.Equal(t, "v2 staged by the user", git(t, repoRoot, "show", ":tracked.txt"),
 		"the user's staged edit must survive an aborted init")
 }
+
+// A snapshot promises to restore what the adapter changed. When the adapter
+// refuses to write (invalid JSON in hooks.json, say) it reports nothing, and a
+// rollback that still restored the snapshot would overwrite edits the user saved
+// while init waited on a prompt. Failure prevented: a canceled init erases the
+// user's own hook edits.
+func TestInitTracker_RollbackLeavesAFileTheAdapterNeverReported(t *testing.T) {
+	repoRoot := t.TempDir()
+	hooks := filepath.Join(repoRoot, ".codex", "hooks.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(hooks), 0o755))
+	require.NoError(t, os.WriteFile(hooks, []byte("{ not json"), 0o644))
+	tracker := newInitTracker(repoRoot)
+	existed := snapshotPreexistingCodexFiles(tracker, repoRoot, map[string]bool{"codex": true})
+	require.True(t, existed[hooks])
+
+	// init waits on a prompt; the user fixes the file; the adapter reported nothing
+	require.NoError(t, os.WriteFile(hooks, []byte(`{"hooks":{}}`+"\n"), 0o644))
+	tracker.forgetUnreportedSnapshots(nil, existed)
+	tracker.rollback(true)
+
+	got, err := os.ReadFile(hooks)
+	require.NoError(t, err)
+	assert.Equal(t, `{"hooks":{}}`+"\n", string(got), "rollback must not restore a file init never changed")
+
+	// a file the adapter did report is still restored
+	tracker = newInitTracker(repoRoot)
+	existed = snapshotPreexistingCodexFiles(tracker, repoRoot, map[string]bool{"codex": true})
+	require.NoError(t, os.WriteFile(hooks, []byte("changed by the adapter\n"), 0o644))
+	tracker.forgetUnreportedSnapshots([]string{hooks}, existed)
+	tracker.rollback(true)
+	got, err = os.ReadFile(hooks)
+	require.NoError(t, err)
+	assert.Equal(t, `{"hooks":{}}`+"\n", string(got))
+}
+
+// When git cannot say what was staged before init, the index is left alone:
+// guessing could stage a deletion.
+func TestInitTracker_RollbackLeavesAPathWhoseIndexStateIsUnknown(t *testing.T) {
+	repoRoot := t.TempDir()
+	git(t, repoRoot, "init")
+	git(t, repoRoot, "config", "user.email", "t@example.com")
+	git(t, repoRoot, "config", "user.name", "t")
+	file := filepath.Join(repoRoot, "tracked.txt")
+	require.NoError(t, os.WriteFile(file, []byte("v1\n"), 0o644))
+	git(t, repoRoot, "add", "tracked.txt")
+	git(t, repoRoot, "commit", "-q", "-m", "v1")
+
+	tracker := newInitTracker(repoRoot)
+	// no snapshot was taken: the pre-init index state is unknown
+	tracker.createdFiles = append(tracker.createdFiles, file)
+
+	tracker.rollback(true)
+
+	assert.Contains(t, git(t, repoRoot, "ls-files"), "tracked.txt")
+	assert.NotContains(t, git(t, repoRoot, "status", "--porcelain"), "D  tracked.txt")
+}
