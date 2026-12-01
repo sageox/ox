@@ -10,9 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"regexp"
 	"regexp/syntax"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -508,6 +510,18 @@ func tokenRedactor(expression *regexp.Regexp, finding string) func(string, map[s
 	}
 }
 
+// FreeKey returns key, or when object already holds it, the first free
+// "key (n)": redaction may give two keys one name, and both values stay.
+func FreeKey(object map[string]any, key string) string {
+	name := key
+	for n := 2; ; n++ {
+		if _, taken := object[name]; !taken {
+			return name
+		}
+		name = fmt.Sprintf("%s (%d)", key, n)
+	}
+}
+
 func (s *RuleSet) walk(v any, found map[string]bool, depth int, values map[string]bool) (any, bool) {
 	switch x := v.(type) {
 	case string:
@@ -524,13 +538,16 @@ func (s *RuleSet) walk(v any, found map[string]bool, depth int, values map[strin
 				changed = true
 			}
 		}
-		for k, val := range x {
+		// Sorted, so two keys redacted to one name are numbered the same way
+		// every time instead of one silently overwriting the other.
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			val := x[k]
 			sensitiveKey := sensitiveName(k)
 			safeKey := s.redact(k, found, depth+1, values)
 			if safeKey != k {
 				delete(x, k)
-				x[safeKey] = val
-				k = safeKey
+				k = FreeKey(x, safeKey)
+				x[k] = val
 				changed = true
 			}
 			if sensitiveKey {

@@ -104,12 +104,18 @@ const (
 // Seq is the raw.jsonl entry sequence number at the moment of the event. It
 // is the universal cursor — every adapter writes entries in monotonic seq
 // order regardless of its native cursor type (byte offset, entry count, ULID).
-// Offset is a diagnostic for native adapter cursors.
+//
+// Offset is where the agent's transcript ended at a pause or resume, in the
+// transcript of Epoch (RecordingState.TranscriptEpoch); 0 when unknown. A
+// capture reads what the agent wrote, not what it wrote since the last read,
+// so a pause and its resume bound, by position, what was written while paused
+// even when it is read only after the resume (OutsideRecording).
 type LifecycleEvent struct {
 	Action LifecycleAction `json:"action"`
 	At     time.Time       `json:"at"`
 	Seq    int             `json:"seq,omitempty"`
 	Offset int64           `json:"offset,omitempty"`
+	Epoch  int             `json:"epoch,omitempty"`
 	Reason string          `json:"reason,omitempty"`
 }
 
@@ -206,12 +212,11 @@ type RecordingState struct {
 	// recording began (the newest ai-title before StartOffset): the seed a
 	// replay from StartOffset starts from, where LastTitleSHA256 has moved on.
 	StartTitleSHA256 string `json:"start_title_sha256,omitempty"`
-	// ResumeOffset is the transcript's size when the recording last resumed,
-	// like StartOffset a position in the current SessionFile. A resume does not
-	// read the transcript, so what the agent wrote while paused can be read
-	// after it: a title written before ResumeOffset counts as read while
-	// paused (seen, never written).
-	ResumeOffset int64 `json:"resume_offset,omitempty"`
+	// TranscriptEpoch counts the transcripts this recording has read: it moves
+	// when a vanished or shrunk transcript is replaced by another. Positions in
+	// the lifecycle (LifecycleEvent.Offset) are positions in the transcript of
+	// their own epoch, and place nothing read from a later one.
+	TranscriptEpoch int `json:"transcript_epoch,omitempty"`
 	// SourcePrefixSHA256 is the caller-validated hash of source bytes through
 	// SourceOffset. A known-zero pending source carries SHA-256 of empty bytes.
 	SourcePrefixSHA256 string `json:"source_prefix_sha256,omitempty"`
@@ -330,11 +335,37 @@ type RecordingState struct {
 // before that spelling was fixed is checked like any other.
 func (r *RecordingState) UnmarshalJSON(data []byte) error {
 	type plain RecordingState
-	if err := json.Unmarshal(data, (*plain)(r)); err != nil {
+	wire := struct {
+		*plain
+		ResumeOffset int64 `json:"resume_offset"` // written by an older ox
+	}{plain: (*plain)(r)}
+	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
 	r.AdapterName = canonicalRecordingAdapter(r.AdapterName)
+	r.migrateResumeOffset(wire.ResumeOffset)
 	return nil
+}
+
+// migrateResumeOffset moves the one position an older ox saved, the
+// transcript's size at the last resume (resume_offset), onto that resume, the
+// lifecycle event that carries it now. It bounded titles only: a title
+// written before it is still held back (pauseSpan.titleBound). Its pause saved
+// no position, so turns are still placed by their time, and a turn written
+// before the pause but still unread is captured. Older resumes carried no
+// position, so one that has a position was not written by it.
+func (r *RecordingState) migrateResumeOffset(resumeOffset int64) {
+	if resumeOffset <= 0 {
+		return
+	}
+	for i := len(r.Lifecycle) - 1; i >= 0; i-- {
+		if ev := &r.Lifecycle[i]; ev.Action == LifecycleActionResume {
+			if ev.Offset == 0 {
+				ev.Offset, ev.Epoch = resumeOffset, r.TranscriptEpoch
+			}
+			return
+		}
+	}
 }
 
 // canonicalRecordingAdapter spells every Claude Code alias "claude-code", the

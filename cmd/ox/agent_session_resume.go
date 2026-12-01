@@ -75,9 +75,11 @@ func runAgentSessionResume(inst *agentinstance.Instance, _ []string) error {
 		measureErr  error
 	)
 	if err := updateRecordingControl(projectRoot, state, session.LifecycleActionResume, func(s *session.RecordingState) {
-		// first, and nothing changes without it: a resume with no measured
-		// transcript position would let what was written while paused publish
-		if measureErr = session.MarkResumePosition(s); measureErr != nil {
+		// first, and nothing changes without it: the resume's position closes
+		// the pause's span, and without one what was written while paused but
+		// read after the resume would be captured
+		position, err := session.TranscriptPosition(s)
+		if measureErr = err; err != nil {
 			return
 		}
 		resumeSeq = s.EntryCount
@@ -89,6 +91,8 @@ func runAgentSessionResume(inst *agentinstance.Instance, _ []string) error {
 			Action: session.LifecycleActionResume,
 			At:     now,
 			Seq:    resumeSeq,
+			Offset: position,
+			Epoch:  s.TranscriptEpoch,
 		})
 	}); err != nil {
 		return fmt.Errorf("failed to clear suspended state: %w", err)

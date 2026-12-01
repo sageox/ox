@@ -1434,7 +1434,7 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 
 	// write entries; titles are decided as the live recording would decide
 	// them (its seed, its start and resume positions)
-	rawWriter.DecideTitlesFor(state, session.StartTitleSeed(projectRoot, state)) // a replay from the start
+	rawWriter.DecideEntriesFor(state, session.StartTitleSeed(projectRoot, state)) // a replay from the start
 	for _, entry := range entries {
 		write := func() error { return rawWriter.WriteRaw(rawEntryMap(entry)) }
 		if entry.Type == session.EntryTypeTitle {

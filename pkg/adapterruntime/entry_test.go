@@ -95,11 +95,11 @@ func TestAllConstructors_ProduceValidEntries(t *testing.T) {
 }
 
 // A title entry carries the agent's title trimmed and nothing more: ox redacts
-// it whole before anything shortens it.
+// it whole before anything shortens it. Its time keeps the source's fraction.
 func TestTitleEntry(t *testing.T) {
 	at := time.Date(2026, 11, 30, 20, 41, 7, 123_000_000, time.UTC)
 	got := TitleEntry(at, "  Fix   login\nredirect  ")
-	if got.Role != adapterprotocol.RoleTitle || got.Content != "Fix   login\nredirect" || got.Timestamp != "2026-11-30T20:41:07Z" {
+	if got.Role != adapterprotocol.RoleTitle || got.Content != "Fix   login\nredirect" || got.Timestamp != "2026-11-30T20:41:07.123Z" {
 		t.Fatalf("TitleEntry = %+v", got)
 	}
 	if untimed := TitleEntry(time.Time{}, "x"); untimed.Timestamp != "" {
