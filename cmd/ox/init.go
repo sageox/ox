@@ -830,10 +830,10 @@ func runInit() error {
 		tracker.trackModifiedFile(devinConfig)
 	}
 
-	// The Codex adapter reports its command rules on every install, changed or
-	// not, so init stages them. A file that already existed must be restored,
-	// not deleted, if init fails after this point.
-	preexistingCodexRules := snapshotPreexistingCodexRules(tracker, gitRoot, selectedAgents)
+	// The Codex adapter reports its hooks and command rules on every install,
+	// changed or not, so init stages them. A file that already existed must be
+	// restored, not deleted, if init fails after this point.
+	preexistingCodexFiles := snapshotPreexistingCodexFiles(tracker, gitRoot, selectedAgents)
 
 	// detect and install agent hooks
 	// installAgentHooks returns absolute, existence-verified paths inside
@@ -884,7 +884,7 @@ func runInit() error {
 
 	// Every installed path is tracked for ROLLBACK, but only the non-reserved ones
 	// are staged — see stageableInstalledPaths for why.
-	preexisting := preexistingCodexRules
+	preexisting := preexistingCodexFiles
 	if devinConfigExisted {
 		preexisting[devinConfig] = true
 	}
@@ -1961,25 +1961,30 @@ func pathHasSymlink(root, path string) bool {
 	return false
 }
 
-// snapshotPreexistingCodexRules snapshots the Codex command rules file when it
-// already exists, before the adapter rewrites it, and returns its path so the
-// caller does not also track it as created. Rollback then restores the user's
-// bytes instead of deleting a file this run did not create.
-func snapshotPreexistingCodexRules(tracker *initTracker, gitRoot string, selectedAgents map[string]bool) map[string]bool {
+// snapshotPreexistingCodexFiles snapshots the Codex hooks file and command rules
+// file when they already exist, before the adapter rewrites them, and returns
+// their paths so the caller does not also track them as created. Rollback then
+// restores the user's bytes instead of deleting files this run did not create.
+func snapshotPreexistingCodexFiles(tracker *initTracker, gitRoot string, selectedAgents map[string]bool) map[string]bool {
 	existed := map[string]bool{}
 	if !selectedAgents["codex"] {
 		return existed
 	}
-	rules := filepath.Join(gitRoot, ".codex", "rules", "sageox.rules")
-	// The adapter writes nothing through a symlink, so there is nothing to restore
-	// for one. Snapshotting the target would let rollback rewrite a file outside
-	// the repository.
-	if pathHasSymlink(gitRoot, rules) {
-		return existed
-	}
-	if info, err := os.Lstat(rules); err == nil && info.Mode().IsRegular() {
-		tracker.trackModifiedFile(rules)
-		existed[rules] = true
+	for _, rel := range []string{
+		filepath.Join(".codex", "hooks.json"),
+		filepath.Join(".codex", "rules", "sageox.rules"),
+	} {
+		file := filepath.Join(gitRoot, rel)
+		// The adapter writes nothing through a symlink, so there is nothing to
+		// restore for one. Snapshotting the target would let rollback rewrite a
+		// file outside the repository.
+		if pathHasSymlink(gitRoot, file) {
+			continue
+		}
+		if info, err := os.Lstat(file); err == nil && info.Mode().IsRegular() {
+			tracker.trackModifiedFile(file)
+			existed[file] = true
+		}
 	}
 	return existed
 }
@@ -2148,6 +2153,18 @@ func (t *initTracker) rollback(quiet bool) {
 	t.unstageAll(quiet)
 }
 
+// zeroObjectID is the all-zero object ID of this repository's hash algorithm:
+// 40 digits for SHA-1, 64 for SHA-256. update-index reads a zero ID as "delete
+// this entry", and rejects one of the wrong length.
+func (t *initTracker) zeroObjectID() string {
+	cmd := exec.Command("git", "rev-parse", "--show-object-format")
+	cmd.Dir = t.gitRoot
+	if out, err := cmd.Output(); err == nil && strings.TrimSpace(string(out)) == "sha256" {
+		return strings.Repeat("0", 64)
+	}
+	return strings.Repeat("0", 40)
+}
+
 // unstageAll removes everything stageAll put in the index.
 //
 // Restoring a file's CONTENT is not enough: stageAll runs before API
@@ -2195,7 +2212,7 @@ func (t *initTracker) unstageAll(quiet bool) {
 			// stage 0 leaves BOTH in the index, so a previously-conflicted
 			// path comes back as unmerged (`git status` shows UU) instead of
 			// restored. A zero-mode line is update-index's delete directive.
-			input := fmt.Sprintf("0 %s\t%s\n", strings.Repeat("0", 40), rel) + entry + "\n"
+			input := fmt.Sprintf("0 %s\t%s\n", t.zeroObjectID(), rel) + entry + "\n"
 
 			restore := exec.Command("git", "update-index", "--index-info")
 			restore.Dir = t.gitRoot

@@ -43,14 +43,17 @@ func TestInit_FailedRunKeepsCodexRulesThatExistedBefore(t *testing.T) {
 			rules := filepath.Join(repoRoot, ".codex", "rules", "sageox.rules")
 			// the previous install's bytes: ours, but not byte-identical to the current file
 			previous := "# ox-managed: sageox-codex-rules v1\n# an older version of the rules\n"
+			hooks := filepath.Join(repoRoot, ".codex", "hooks.json")
+			userHooks := `{"hooks":{"PreToolUse":[{"matcher":"","hooks":[{"type":"command","command":"echo mine"}]}]}}` + "\n"
 			if preexisting {
 				require.NoError(t, os.MkdirAll(filepath.Dir(rules), 0o755))
 				require.NoError(t, os.WriteFile(rules, []byte(previous), 0o644))
+				require.NoError(t, os.WriteFile(hooks, []byte(userHooks), 0o644))
 			}
 
 			// the same steps runInit takes around the adapter install
 			tracker := newInitTracker(repoRoot)
-			existed := snapshotPreexistingCodexRules(tracker, repoRoot, map[string]bool{"codex": true})
+			existed := snapshotPreexistingCodexFiles(tracker, repoRoot, map[string]bool{"codex": true})
 			installed := installAgentHooks(repoRoot, true, map[string]bool{"codex": true})
 			trackCreatedHookFiles(tracker, installed, existed)
 			require.Contains(t, installed, rules, "init stages what the adapter reports")
@@ -68,8 +71,13 @@ func TestInit_FailedRunKeepsCodexRulesThatExistedBefore(t *testing.T) {
 				got, err := os.ReadFile(rules)
 				require.NoError(t, err, "rollback must not delete a rules file that existed")
 				assert.Equal(t, previous, string(got))
+				// the hooks file holds the user's own hooks too
+				gotHooks, err := os.ReadFile(hooks)
+				require.NoError(t, err, "rollback must not delete a hooks file that existed")
+				assert.Equal(t, userHooks, string(gotHooks))
 			} else {
 				assert.NoFileExists(t, rules)
+				assert.NoFileExists(t, hooks)
 			}
 		})
 	}
@@ -90,7 +98,7 @@ func TestSnapshotPreexistingCodexRules_IgnoresASymlinkedRulesDirectory(t *testin
 	require.NoError(t, os.Symlink(outside, filepath.Join(repoRoot, ".codex", "rules")))
 	tracker := newInitTracker(repoRoot)
 
-	existed := snapshotPreexistingCodexRules(tracker, repoRoot, map[string]bool{"codex": true})
+	existed := snapshotPreexistingCodexFiles(tracker, repoRoot, map[string]bool{"codex": true})
 
 	assert.Empty(t, existed)
 	require.NoError(t, os.WriteFile(external, []byte("changed while init waited\n"), 0o644))
@@ -134,4 +142,8 @@ func TestInitTracker_RollbackNeverForcesATrackedPathOutOfTheIndex(t *testing.T) 
 	status := git(t, repoRoot, "status", "--porcelain")
 	assert.NotContains(t, status, "D  tracked.txt", "rollback must not stage the deletion of a tracked file")
 	assert.Contains(t, git(t, repoRoot, "ls-files"), "tracked.txt")
+	// the exact pre-init entry comes back; the 40-digit zero ID that update-index
+	// needs in SHA-1 repositories is rejected here, so this needs the 64-digit one
+	assert.Equal(t, "v2 staged by the user", git(t, repoRoot, "show", ":tracked.txt"),
+		"the user's staged edit must survive an aborted init")
 }
