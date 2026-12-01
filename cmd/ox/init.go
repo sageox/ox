@@ -621,9 +621,27 @@ func runInit() error {
 	// create or upgrade config.json
 	// This logic is shared with ox doctor --fix via ensureSageoxConfig()
 	configPath := filepath.Join(sageoxDir, "config.json")
+	// snapshot an existing config before ensureSageoxConfig upgrades it in
+	// place, or a refused registration keeps the upgrade (GH #2028)
+	// os.Stat like ensureSageoxConfig, so a dangling symlink counts as absent
+	_, statErr := os.Stat(configPath)
+	configExisted := statErr == nil
+	if configExisted {
+		tracker.trackModifiedFile(configPath)
+	}
+	// a dangling config symlink is kept: init writes through it and creates
+	// the target, so the target is what rollback has to remove
+	configTarget := danglingSymlinkTarget(configPath)
 	configResult := ensureSageoxConfig(gitRoot)
-	if configResult == configCreated {
-		tracker.trackCreatedFile(configPath)
+	if configResult == configCreated && !configExisted {
+		if configTarget != "" {
+			tracker.trackCreatedFile(configTarget)
+			// stageAll stages the link itself, so its index entry needs
+			// restoring even when the metadata update below never snapshots it
+			tracker.trackIndexEntry(configPath)
+		} else {
+			tracker.trackCreatedFile(configPath)
+		}
 	}
 	if !initQuiet && configResult == configError {
 		cli.PrintWarning("Could not update .sageox/config.json")
@@ -681,6 +699,7 @@ func runInit() error {
 		}
 		merged, changed := mergeGitignoreEntries(string(content))
 		if changed {
+			tracker.trackModifiedFile(gitignorePath)
 			if err := os.WriteFile(gitignorePath, []byte(merged), 0644); err != nil {
 				return fmt.Errorf("failed to update .gitignore: %w", err)
 			}
@@ -1836,11 +1855,13 @@ type initTracker struct {
 	createdDirs   []string          // absolute paths of newly created directories
 	modifiedFiles map[string][]byte // absolute path -> original content (for restore)
 	forceStage    []string          // absolute paths that need --force staging (may be gitignored)
+	indexOnly     []string          // absolute paths whose index entry rollback restores, file left alone
 	isFreshInit   bool              // true if .sageox/ didn't exist before
 
 	// indexEntries records each touched path's git INDEX entry as it was
-	// before init ran, keyed by repo-relative path. A recorded "" means
-	// the path was not in the index at all.
+	// before init ran, keyed by repo-relative path, as NUL-terminated
+	// `git ls-files -z --stage` records. A recorded "" means the path was
+	// not in the index at all.
 	//
 	// The working-tree snapshot in modifiedFiles is not sufficient: a user
 	// may have already `git add`ed their own edits to a file ox is about
@@ -1848,6 +1869,12 @@ type initTracker struct {
 	// throw their staged work away — the exact class of "ox touched
 	// something it wasn't asked to" this PR exists to stop.
 	indexEntries map[string]string
+
+	// intentToAdd holds the repo-relative paths the user had marked with
+	// `git add -N` before init ran. An index entry cannot carry that mark
+	// through update-index, so rollback marks these paths again instead of
+	// replaying their entry.
+	intentToAdd map[string]bool
 }
 
 // trackScopedIgnoreFilesForInit records rollback ownership and staging for the
@@ -1921,6 +1948,7 @@ func newInitTracker(gitRoot string) *initTracker {
 	return &initTracker{
 		gitRoot:       gitRoot,
 		indexEntries:  make(map[string]string),
+		intentToAdd:   make(map[string]bool),
 		modifiedFiles: make(map[string][]byte),
 	}
 }
@@ -1958,6 +1986,14 @@ func (t *initTracker) trackModifiedFile(absPath string) {
 	}
 }
 
+// trackIndexEntry records a path whose index entry rollback must put back
+// without restoring or removing the file itself, such as a config symlink
+// init wrote through.
+func (t *initTracker) trackIndexEntry(absPath string) {
+	t.snapshotIndexEntry(absPath)
+	t.indexOnly = append(t.indexOnly, absPath)
+}
+
 // trackForceStage records a file that needs --force to stage (may be gitignored).
 func (t *initTracker) trackForceStage(absPath string) {
 	t.snapshotIndexEntry(absPath)
@@ -1981,13 +2017,48 @@ func (t *initTracker) snapshotIndexEntry(absPath string) {
 	if !isGitRepo(t.gitRoot) {
 		return
 	}
-	cmd := exec.Command("git", "ls-files", "--stage", "--", rel)
-	cmd.Dir = t.gitRoot
-	out, err := cmd.Output()
+	// The path can come from the repository (a config symlink's target), so
+	// it is matched literally, never as pathspec magic like ":(exclude)", and
+	// read NUL-terminated, since a file name may hold a newline.
+	out, err := t.literalGit("ls-files", "-z", "--stage", "--", rel).Output()
 	if err != nil {
 		return // can't read the index; leave the path unrecorded
 	}
-	t.indexEntries[rel] = strings.TrimRight(string(out), "\n")
+	t.indexEntries[rel] = string(out)
+	if len(out) > 0 && t.markedIntentToAdd(rel) {
+		t.intentToAdd[rel] = true
+	}
+}
+
+// literalGit builds a git command, run at the repo root, whose pathspecs are
+// matched literally. Git refuses --literal-pathspecs when the environment asks
+// for glob or case-insensitive pathspecs, so those two settings are dropped for
+// this one command: init has to snapshot and roll back in such a shell too.
+func (t *initTracker) literalGit(args ...string) *exec.Cmd {
+	cmd := exec.Command("git", append([]string{"--literal-pathspecs"}, args...)...)
+	cmd.Dir = t.gitRoot
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		return strings.HasPrefix(kv, "GIT_GLOB_PATHSPECS=") || strings.HasPrefix(kv, "GIT_ICASE_PATHSPECS=")
+	})
+	return cmd
+}
+
+// markedIntentToAdd reports whether rel is in the index only as `git add -N`
+// left it: a path the user means to add, with nothing staged yet. `ls-files
+// --stage` shows such an entry like a staged empty file; only status tells them
+// apart, with "A" in the worktree column. --no-optional-locks keeps this read
+// from refreshing the index under the user.
+func (t *initTracker) markedIntentToAdd(rel string) bool {
+	out, err := t.literalGit("--no-optional-locks", "status", "--porcelain=v2", "-z", "--", rel).Output()
+	if err != nil {
+		return false
+	}
+	for _, record := range strings.Split(string(out), "\x00") {
+		if fields := strings.Fields(record); len(fields) > 1 && fields[0] == "1" && strings.HasSuffix(fields[1], "A") {
+			return true
+		}
+	}
+	return false
 }
 
 // stageAll stages all tracked files in git.
@@ -2110,9 +2181,10 @@ func (t *initTracker) unstageAll(quiet bool) {
 
 	var paths []string
 	seen := make(map[string]bool)
-	for _, p := range slices.Concat(t.createdFiles, t.forceStage, slices.Collect(maps.Keys(t.modifiedFiles))) {
+	for _, p := range slices.Concat(t.createdFiles, t.forceStage, t.indexOnly, slices.Collect(maps.Keys(t.modifiedFiles))) {
 		rel, err := filepath.Rel(t.gitRoot, p)
-		if err != nil || seen[rel] {
+		// a symlink target outside the repo has no index entry to reset
+		if err != nil || seen[rel] || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			continue
 		}
 		seen[rel] = true
@@ -2129,6 +2201,18 @@ func (t *initTracker) unstageAll(quiet bool) {
 		// `git reset HEAD` would be wrong: if the user had already staged
 		// their own edits to this path, resetting to HEAD silently discards
 		// that staged work while leaving the working tree alone.
+		if recorded && entry != "" && t.intentToAdd[rel] {
+			// Replaying the entry would drop the intent-to-add mark and stage
+			// an empty file, or a symlink with no target. Drop init's entry
+			// and mark the path again. -f on both: init's staged copy differs
+			// from HEAD, and the path may be ignored.
+			rmErr := t.literalGit("rm", "-q", "--cached", "-f", "--ignore-unmatch", "--", rel).Run()
+			addErr := t.literalGit("add", "-N", "-f", "--", rel).Run()
+			if (rmErr != nil || addErr != nil) && !quiet {
+				cli.PrintWarning(fmt.Sprintf("Could not restore the intent-to-add mark for %s", rel))
+			}
+			continue
+		}
 		if recorded && entry != "" {
 			// Clear the current entry BEFORE replaying the recorded one.
 			// stageAll's `git add --force` collapses a path to a single
@@ -2136,9 +2220,11 @@ func (t *initTracker) unstageAll(quiet bool) {
 			// stage 0 leaves BOTH in the index, so a previously-conflicted
 			// path comes back as unmerged (`git status` shows UU) instead of
 			// restored. A zero-mode line is update-index's delete directive.
-			input := fmt.Sprintf("0 %s\t%s\n", strings.Repeat("0", 40), rel) + entry + "\n"
+			// NUL-terminated like the recorded entry, so a newline in the
+			// path can't start another record.
+			input := fmt.Sprintf("0 %s\t%s\x00", zeroObjectID(entry), filepath.ToSlash(rel)) + entry
 
-			restore := exec.Command("git", "update-index", "--index-info")
+			restore := exec.Command("git", "update-index", "-z", "--index-info")
 			restore.Dir = t.gitRoot
 			restore.Stdin = strings.NewReader(input)
 			if err := restore.Run(); err == nil {
@@ -2147,15 +2233,59 @@ func (t *initTracker) unstageAll(quiet bool) {
 			if !quiet {
 				cli.PrintWarning(fmt.Sprintf("Could not restore index entry for %s", rel))
 			}
+			// The path was in the index before init, so dropping it now would
+			// stage the deletion of a file the user has. Leave it as it is.
+			continue
 		}
 
-		// Not in the index before init (or unreadable): drop it.
-		rm := exec.Command("git", "rm", "-q", "--cached", "--ignore-unmatch", "--", rel)
-		rm.Dir = t.gitRoot
-		if err := rm.Run(); err != nil && !quiet {
+		// Not in the index before init (or unreadable): drop it. When the
+		// snapshot shows it was absent, init's staged copy can differ from both
+		// HEAD and the restored file, which a plain rm --cached refuses, so
+		// force it. -f with --cached only touches the index.
+		args := []string{"rm", "-q", "--cached", "--ignore-unmatch"}
+		if recorded {
+			args = append(args, "-f")
+		}
+		if err := t.literalGit(append(args, "--", rel)...).Run(); err != nil && !quiet {
 			cli.PrintWarning(fmt.Sprintf("Could not unstage %s: %v", rel, err))
 		}
 	}
+}
+
+// zeroObjectID returns an all-zero object ID as wide as the one in a recorded
+// `git ls-files -z --stage` entry: 40 digits for SHA-1, 64 for SHA-256.
+func zeroObjectID(entry string) string {
+	if fields := strings.Fields(entry); len(fields) >= 2 {
+		return strings.Repeat("0", len(fields[1]))
+	}
+	return strings.Repeat("0", 40)
+}
+
+// danglingSymlinkTarget returns the path a write through path would create
+// when path is a symlink (or chain of symlinks) whose final target does not
+// exist, and "" otherwise.
+func danglingSymlinkTarget(path string) string {
+	for hops := 0; hops < 40; hops++ {
+		info, err := os.Lstat(path)
+		if err != nil {
+			if hops > 0 && os.IsNotExist(err) {
+				return path
+			}
+			return ""
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return ""
+		}
+		dest, err := os.Readlink(path)
+		if err != nil {
+			return ""
+		}
+		if !filepath.IsAbs(dest) {
+			dest = filepath.Join(filepath.Dir(path), dest)
+		}
+		path = dest
+	}
+	return ""
 }
 
 // fileExists returns true if path exists (regular file or symlink).
