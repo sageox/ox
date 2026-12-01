@@ -60,17 +60,39 @@ func teamMemoryStatus(info *teamContextInfo) string {
 	return memoryStatusEmpty
 }
 
-// readTeamMemoryMD reads the inline prefix of a MEMORY.md, or "" when the whole
-// file is only the blank template. The prefix is capped, so a prefix that looks
+// readTeamMemoryMD reads the inline text of a MEMORY.md, or "" when the whole
+// file is only the blank template. The read is capped, so a prefix that looks
 // blank is checked against the full file: memory written after a long header
-// must not be hidden. An unreadable file is shown, never hidden.
+// must not be hidden, and the header must not crowd it out of the cap. An
+// unreadable file is shown as read, never hidden.
 func readTeamMemoryMD(path string) string {
 	content := claude.ReadFirstLines(path, constants.MaxInlineContextLines)
 	if content == "" || !isBlankMemoryTemplate(content) {
 		return content
 	}
-	if full, err := os.ReadFile(path); err != nil || !isBlankMemoryTemplate(string(full)) {
+	data, err := os.ReadFile(path)
+	if err != nil {
 		return content
 	}
-	return ""
+	full := string(data)
+	if isBlankMemoryTemplate(full) {
+		return ""
+	}
+	return memoryExcerpt(full, constants.MaxInlineContextLines)
+}
+
+// memoryExcerpt drops complete HTML comments and blank lines from a MEMORY.md
+// that is mostly scaffold, then keeps the first maxLines lines of what is left.
+func memoryExcerpt(full string, maxLines int) string {
+	var kept []string
+	for _, line := range strings.Split(htmlCommentRe.ReplaceAllString(full, ""), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		kept = append(kept, line)
+		if len(kept) == maxLines {
+			break
+		}
+	}
+	return strings.Join(kept, "\n")
 }

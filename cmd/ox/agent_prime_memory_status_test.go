@@ -184,14 +184,14 @@ func TestLongHeaderDoesNotHideMemory(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "MEMORY.md"), []byte(long), 0o644))
 		info := &teamContextInfo{}
 		loadTeamMemory(info, dir)
-		assert.NotEmpty(t, info.MemoryContent, "memory after a long header is still memory")
+		assert.Contains(t, info.MemoryContent, "- Ship small PRs.", "memory after a long header is still memory")
 	})
 	t.Run("mounted drive", func(t *testing.T) {
 		sources, _, mount := twoSources(t)
 		writeTeamFile(t, mount, "MEMORY.md", long)
 		info := &teamContextInfo{}
 		assert.NotZero(t, fillTeamMemoryGapsFromMount(info, sources))
-		assert.NotEmpty(t, info.MemoryContent)
+		assert.Contains(t, info.MemoryContent, "- Ship small PRs.")
 	})
 	t.Run("a long blank file is still blank", func(t *testing.T) {
 		dir := t.TempDir()
