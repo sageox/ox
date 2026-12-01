@@ -538,8 +538,16 @@ func (t *titleTracker) attach(raw *claudeCodeEntry, entries []adapterprotocol.Ra
 	if raw.Type != aiTitleType {
 		return entries
 	}
-	title := adapterprotocol.CleanTitle(raw.AITitle)
-	if title == "" || title == t.emitted {
+	// sent as written, never collapsed or clipped: ox redacts the whole title
+	// before it shortens it
+	title, ok := adapterprotocol.RawTitle(raw.AITitle)
+	if !ok {
+		if len(title) > adapterprotocol.MaxRawTitleBytes {
+			log.Printf("read: an ai-title of %d bytes is over the %d-byte bound and is not sent", len(title), adapterprotocol.MaxRawTitleBytes)
+		}
+		return entries
+	}
+	if title == t.emitted {
 		return entries
 	}
 	t.emitted, t.flushed = title, nil

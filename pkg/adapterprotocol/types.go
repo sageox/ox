@@ -88,9 +88,9 @@ const (
 	// no Content: the bytes travel out of band, never in the text stream.
 	RoleMedia = "media"
 	// RoleTitle carries the title the coding agent itself gave the session, in
-	// Content (cleaned by CleanTitle, never empty). It is not a turn: an agent
-	// revises it as the work changes, and readers keep only the newest. Emit one
-	// only when the title changes.
+	// Content, as RawTitle shapes it: trimmed only, never empty. It is not a
+	// turn: an agent revises it as the work changes, and readers keep only the
+	// newest. Emit one only when the title changes.
 	RoleTitle = "title"
 )
 

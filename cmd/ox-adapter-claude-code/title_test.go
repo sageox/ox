@@ -22,13 +22,19 @@ const titlesFixture = "testdata/titles/session.jsonl"
 const (
 	firstTitle  = "Fix login redirect"
 	secondTitle = "Fix login redirect loop on expired sessions"
+	// rawFirstTitle is the fixture's first ai-title as the adapter sends it:
+	// trimmed, never collapsed, so redaction sees what Claude Code wrote
+	rawFirstTitle = "Fix   login\nredirect"
 )
 
 // wantTitleRead is what one read of the whole fixture returns: a title once per
-// change, in file order, timed by the record next to it.
+// change of its raw value, in file order, timed by the record next to it. The
+// whitespace variant and its collapsed repeat are two values here; the
+// recording writes them as one line.
 var wantTitleRead = []adapterprotocol.RawEntry{
-	{Timestamp: "2026-11-30T20:41:07Z", Role: adapterprotocol.RoleTitle, Content: firstTitle},
+	{Timestamp: "2026-11-30T20:41:07Z", Role: adapterprotocol.RoleTitle, Content: rawFirstTitle},
 	{Timestamp: "2026-11-30T20:41:07Z", Role: adapterprotocol.RoleUser, Content: "Fix the login redirect"},
+	{Timestamp: "2026-11-30T20:41:07Z", Role: adapterprotocol.RoleTitle, Content: firstTitle},
 	{Timestamp: "2026-11-30T20:41:09Z", Role: adapterprotocol.RoleAssistant, Content: "Looking at the auth handler."},
 	{Timestamp: "2026-11-30T20:41:09Z", Role: adapterprotocol.RoleTitle, Content: secondTitle},
 	{Timestamp: "2026-11-30T20:41:15Z", Role: adapterprotocol.RoleAssistant, Content: "Found it: the session check runs after the redirect."},

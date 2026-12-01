@@ -12,6 +12,7 @@ import (
 
 	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/sageox/ox/internal/session/claudesource"
+	"github.com/sageox/ox/pkg/adapterprotocol"
 )
 
 // HookStatusOK is the status of a capture that appended entries to raw.jsonl.
@@ -411,7 +412,7 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 	if !state.StartedAt.IsZero() {
 		filtered := make([]adapters.RawEntry, 0, len(entries))
 		for _, e := range entries {
-			if e.Timestamp.After(state.StartedAt) {
+			if CapturedAfterStart(e, state.StartedAt) {
 				filtered = append(filtered, e)
 			}
 		}
@@ -485,7 +486,7 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 		markStatus("append-failed")
 		return result, nil // non-fatal
 	}
-	result.ToOffset, result.Entries = newOffset, len(sessionEntries)
+	result.ToOffset, result.Entries = newOffset, batch.Entries
 	status := HookStatusOK
 	if opts.Spool != nil && opts.Spool(state, batch) != nil {
 		status = HookStatusSpoolLost
@@ -493,6 +494,21 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 
 	markStatus(status)
 	return result, nil
+}
+
+// CapturedAfterStart reports whether an entry read from the agent's transcript
+// falls after a recording's start, the strict time filter a source with no
+// start offset relies on. Entry times are whole seconds (the adapter protocol
+// writes RFC3339), and a title borrows the time of a record next to it, so a
+// title stamped in the start's own second is kept: dropping it would lose it,
+// since the adapter has already folded its repeats in that read into it. A
+// title already in effect when the recording started is held back by the
+// recording's seeded title (LastTitleSHA256), not by its time.
+func CapturedAfterStart(e adapters.RawEntry, startedAt time.Time) bool {
+	if e.Role == adapterprotocol.RoleTitle {
+		return !e.Timestamp.Before(startedAt.Truncate(time.Second))
+	}
+	return e.Timestamp.After(startedAt)
 }
 
 // rawNeedsHeader reports whether raw.jsonl has no content yet, so its header

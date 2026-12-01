@@ -24,6 +24,7 @@ import (
 	"github.com/sageox/ox/internal/paths"
 	"github.com/sageox/ox/internal/proc"
 	"github.com/sageox/ox/internal/session/adapters"
+	"github.com/sageox/ox/internal/session/claudesource"
 	"github.com/sageox/ox/internal/sessionid"
 	"github.com/sageox/ox/internal/trace/model"
 )
@@ -1739,6 +1740,7 @@ func StartRecording(projectRoot string, opts StartRecordingOptions) (*RecordingS
 	// RecordNativeSession in the hook.
 	state.RecordNativeSession(opts.AgentSessionID, opts.AgentSessionSource, state.StartedAt)
 	state.initializeTraceCapture()
+	seedTitle(projectRoot, state)
 
 	// Recorded before the marker is published, so the daemon never sees this
 	// marker unregistered. A failure costs the recording its daemon catch-up
@@ -1864,6 +1866,7 @@ func BindInitialRecordingSource(projectRoot, agentID string, binding InitialSour
 		current.StartOffsetKnown = true
 		current.SourcePrefixSHA256 = binding.SourcePrefixSHA256
 		current.SourceOffset = binding.StartOffset
+		seedTitle(projectRoot, current)
 	}); err != nil {
 		return nil, err
 	}
@@ -1871,6 +1874,24 @@ func BindInitialRecordingSource(projectRoot, agentID string, binding InitialSour
 		return nil, bindingErr
 	}
 	return LoadRecordingStateForAgent(projectRoot, agentID)
+}
+
+// seedTitle counts the title Claude Code had already given the session when
+// this recording began (the newest ai-title before StartOffset) as sent.
+// Without it the first ai-title after the start, nearly always a repeat of
+// that one, is published as new: a summary of work outside the recording.
+// Failing costs at most that one repeated title, so it is logged, not fatal.
+func seedTitle(projectRoot string, state *RecordingState) {
+	if state.AdapterName != "claude-code" || state.SessionFile == "" || state.StartOffset <= 0 {
+		return
+	}
+	title, err := claudesource.LastTitle(state.SessionFile, state.StartOffset)
+	if err == nil && title != "" {
+		state.LastTitleSHA256, err = guardedTitleDigest(projectRoot, title)
+	}
+	if err != nil {
+		slog.Warn("recording_title_seed_failed", "session_id", state.SessionID, "agent_id", state.AgentID, "start_offset", state.StartOffset, "error", err)
+	}
 }
 
 // UpdateRecordingStateForAgent updates recording state for a specific agent.

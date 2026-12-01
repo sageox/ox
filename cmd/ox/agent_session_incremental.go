@@ -241,7 +241,7 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 			if !state.StartedAt.IsZero() {
 				filtered := make([]adapters.RawEntry, 0, len(entries))
 				for _, e := range entries {
-					if e.Timestamp.After(state.StartedAt) {
+					if session.CapturedAfterStart(e, state.StartedAt) {
 						filtered = append(filtered, e)
 					}
 				}
@@ -271,7 +271,9 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 				// the step declares and logs a batch the stream could not take
 				_ = liveSessionSpool(projectRoot, state, batch)
 				state.SourceOffset = newOffset
-				state.EntryCount += len(entries)
+				// what the writer wrote, which the pause mask counts against:
+				// a repeated or paused title writes no line
+				state.EntryCount += batch.Entries
 
 			}
 		}

@@ -1,6 +1,7 @@
 package adapterruntime
 
 import (
+	"strings"
 	"time"
 
 	"github.com/sageox/ox/pkg/adapterprotocol"
@@ -86,13 +87,13 @@ func ToolResultWithID(ts time.Time, toolOutput string, isError bool, callID stri
 }
 
 // TitleEntry creates an entry for the title the agent gave the session,
-// cleaned by adapterprotocol.CleanTitle. Emit one only when the title changes,
-// and none when the cleaned title is empty.
+// trimmed only (adapterprotocol.RawTitle): ox redacts it whole before it
+// shortens it. Emit one only when the title changes, and none RawTitle refuses.
 func TitleEntry(ts time.Time, title string) adapterprotocol.RawEntry {
 	return adapterprotocol.RawEntry{
 		Timestamp: fmtTimestamp(ts),
 		Role:      adapterprotocol.RoleTitle,
-		Content:   adapterprotocol.CleanTitle(title),
+		Content:   strings.TrimSpace(title),
 	}
 }
 

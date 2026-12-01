@@ -32,16 +32,18 @@ func MapRoleToEntryType(role string) EntryType {
 }
 
 // ConvertRawEntries converts adapter raw entries to session entries. A title
-// is cleaned to the stream's title shape, and one left empty is dropped: every
-// writer can rely on a title entry holding a title.
+// is trimmed only, so the writer can redact all of it before shortening it;
+// one that is blank or over the adapter bound is dropped, so every writer can
+// rely on a title entry holding a title.
 func ConvertRawEntries(rawEntries []adapters.RawEntry) []Entry {
 	entries := make([]Entry, 0, len(rawEntries))
 	for _, raw := range rawEntries {
 		if raw.Role == adapterprotocol.RoleTitle {
-			raw.Content = adapterprotocol.CleanTitle(raw.Content)
-			if raw.Content == "" {
+			title, ok := adapterprotocol.RawTitle(raw.Content)
+			if !ok {
 				continue
 			}
+			raw.Content = title
 		}
 		entry := Entry{
 			Timestamp:  raw.Timestamp,

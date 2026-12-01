@@ -84,10 +84,10 @@ func (e *RawEntry) Check(index int) []EntryIssue {
 	case RoleTitle:
 		// unlike an empty turn, an empty title names nothing: readers would
 		// show it in place of the one the session already has
-		if CleanTitle(e.Content) == "" {
+		if _, ok := RawTitle(e.Content); !ok {
 			issues = append(issues, EntryIssue{
 				Index: index, Field: "content", IsError: true,
-				Message: "title entry has no title",
+				Message: fmt.Sprintf("title entry has no title, or one over %d bytes", MaxRawTitleBytes),
 			})
 		}
 	case RoleMedia:

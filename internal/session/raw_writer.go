@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/sageox/ox/internal/fileutil"
+	"github.com/sageox/ox/pkg/adapterprotocol"
 )
 
 // RawWriter is the SINGLE supported way to write entries to a session's
@@ -59,6 +61,11 @@ type AppendedBatch struct {
 	// the marker again after the commit can find another recording there; only
 	// this one's stream may take the batch (C4).
 	SessionID string
+	// Entries is how many lines the batch wrote, the amount it added to the
+	// recording's EntryCount. It can be fewer than the entries given: a
+	// repeated or paused title writes none. Anyone keeping their own count
+	// must add this, not their entry count.
+	Entries int
 }
 
 // rawFileSink is the encoder's destination for a file-backed RawWriter. While
@@ -174,26 +181,87 @@ func (w *RawWriter) writeEntry(entry *SessionEntry) error {
 }
 
 // writeTitle writes a title entry as the live stream's title line (TitleLine)
-// rather than as a turn, through the same guard as every other line, and keeps
-// the mutation contract: entry is left holding the redacted title.
+// rather than as a turn, and keeps the mutation contract: entry is left
+// holding the title as written.
 func (w *RawWriter) writeTitle(entry *SessionEntry) error {
-	data, err := w.redactTitle(entry)
-	if err != nil {
+	data := TitleLine(*entry)
+	if err := w.guardTitleLine(data); err != nil {
 		return err
 	}
+	entry.Content, _ = data["title"].(string)
 	return w.encoder.Encode(data)
 }
 
-// redactTitle builds entry's title line and runs the writer's guard over it,
-// leaving entry holding the redacted title, without writing anything.
-func (w *RawWriter) redactTitle(entry *SessionEntry) (map[string]any, error) {
-	data := TitleLine(*entry)
-	if err := w.redactRaw(data); err != nil {
-		return nil, err
+// titleGuardPasses bounds guardTitleLine. A title settles in one or two
+// passes: the second catches what cleaning formed, such as a literal rule's
+// words that had extra spaces between them in the raw title.
+const titleGuardPasses = 4
+
+// withheldTitle stands in for a title the guard could not settle, so the line
+// (and every count over raw.jsonl) stays, and no unsettled text is written.
+const withheldTitle = "[REDACTED_TITLE]"
+
+// guardTitleLine makes data, a title line, safe to write. Every rule runs on
+// the whole raw title before anything shortens it: collapsing whitespace first
+// hides text from a literal rule, and clipping first can cut a credential to a
+// prefix no detector matches. The redacted title is then collapsed and clipped
+// (adapterprotocol.CleanTitle), and the guard runs again until redaction and
+// cleaning both leave it as it is, since a clip can expose a match and a
+// collapse can form one. The title written is at most MaxTitleRunes.
+func (w *RawWriter) guardTitleLine(data map[string]any) error {
+	raw, _ := data["title"].(string)
+	title := strings.TrimSpace(raw)
+	if title == "" {
+		// nothing to bound: a line ox never wrote (an imported dialect, a hand
+		// edit) passes the ordinary guard rather than failing a rewrite of it
+		return w.redactRaw(data)
 	}
-	title, _ := data["title"].(string)
-	entry.Content = title
-	return data, nil
+	base := maps.Clone(data)
+	for range titleGuardPasses {
+		line := maps.Clone(base)
+		line["title"] = title
+		if err := w.redactRaw(line); err != nil {
+			return err
+		}
+		redacted, _ := line["title"].(string)
+		if redacted == title && adapterprotocol.CleanTitle(title) == title {
+			replaceContents(data, line)
+			return nil
+		}
+		if title = adapterprotocol.CleanTitle(redacted); title == "" {
+			break
+		}
+	}
+	line := maps.Clone(base)
+	line["title"] = withheldTitle
+	if err := w.redactRaw(line); err != nil {
+		return err
+	}
+	replaceContents(data, line)
+	return nil
+}
+
+// guardedTitleDigest is the RecordingState.LastTitleSHA256 of title as this
+// project's writer would write it, so a title already in effect when a
+// recording begins counts as sent.
+func guardedTitleDigest(projectRoot, title string) (string, error) {
+	w, err := NewRawStreamWriter(io.Discard, projectRoot)
+	if err != nil {
+		return "", err
+	}
+	line := TitleLine(SessionEntry{Type: SessionEntryTypeTitle, Content: title})
+	if err := w.guardTitleLine(line); err != nil {
+		return "", err
+	}
+	written, _ := line["title"].(string)
+	return titleDigest(written), nil
+}
+
+func replaceContents(dst, src map[string]any) {
+	for key := range dst {
+		delete(dst, key)
+	}
+	maps.Copy(dst, src)
 }
 
 // titleDigest identifies a title for RecordingState.LastTitleSHA256. A digest,
@@ -241,7 +309,11 @@ func (w *RawWriter) WriteRaw(data map[string]any) error {
 }
 
 func (w *RawWriter) writeRaw(data map[string]any) error {
-	if err := w.redactRaw(data); err != nil {
+	guard := w.redactRaw
+	if t, _ := data["type"].(string); t == string(SessionEntryTypeTitle) {
+		guard = w.guardTitleLine // a title map (the stop path's) is bounded too
+	}
+	if err := guard(data); err != nil {
 		return err
 	}
 	return w.encoder.Encode(data)
@@ -636,14 +708,20 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 				written++
 				continue
 			}
+			if state.IsSuspended() {
+				// a paused title is masked out before upload and never
+				// streamed, so it is not written and does not count as sent
+				continue
+			}
 			// Each read resends the title it ends on; the stream wants one line
-			// per change, and only this recording knows what it sent. Compared
-			// redacted, as written: callers differ on whether they redacted
-			// first, and the stream only ever sees the redacted title.
-			line, err := w.redactTitle(&entries[i])
-			if err != nil {
+			// per change, and only this recording knows what it published.
+			// Compared as written (redacted, cleaned, clipped): callers differ
+			// on whether they redacted first.
+			line := TitleLine(entries[i])
+			if err := w.guardTitleLine(line); err != nil {
 				return err
 			}
+			entries[i].Content, _ = line["title"].(string)
 			digest := titleDigest(entries[i].Content)
 			if digest == state.LastTitleSHA256 {
 				continue
@@ -657,7 +735,7 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 		if err := w.SealAppend(); err != nil {
 			return err
 		}
-		batch = AppendedBatch{Bytes: w.closeBatch(), Suspended: state.IsSuspended(), SessionID: state.SessionID}
+		batch = AppendedBatch{Bytes: w.closeBatch(), Suspended: state.IsSuspended(), SessionID: state.SessionID, Entries: written}
 		state.CommandRedactionVersion = 1
 		state.PendingCommandRedactions = w.cmdRedactor.pending
 		state.SourceOffset = newOffset

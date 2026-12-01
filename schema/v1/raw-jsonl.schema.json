@@ -237,7 +237,7 @@
         },
         "coworker_name": { "type": "string", "description": "Coworker/subagent name, when the entry is attributable to one." },
         "coworker_model": { "type": "string", "description": "Coworker model tier." },
-        "title": { "type": "string", "minLength": 1, "maxLength": 200, "description": "On a `title` line only: the title the coding agent gave the session (Claude Code's ai-title), whitespace collapsed, trimmed, redacted. Written once per change; readers keep the newest. Carried here rather than in `content` so no reader mistakes it for a turn." },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200, "description": "On a `title` line only: the title the coding agent gave the session (Claude Code's ai-title): redacted in full, then whitespace collapsed, trimmed and clipped. Written once per change; readers keep the newest. Carried here rather than in `content` so no reader mistakes it for a turn." },
         "source": { "type": "string", "description": "On a `title` line only: who named the session. ox writes `agent`." },
         "data": {
           "type": "object",
