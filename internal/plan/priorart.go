@@ -263,13 +263,14 @@ func storedPlanPath(path string) string {
 // (stdin, or a --topic consult) nothing is excluded at all.
 func excludeSelfPlan(hits []priorArtHit, ledgerPath string, in Input) []priorArtHit {
 	selfPath := livePlanPath(in.Path)
-	if selfPath == "" || ledgerPath == "" {
+	selfSlug := strings.TrimSpace(in.Slug)
+	if (selfPath == "" && selfSlug == "") || ledgerPath == "" {
 		return hits
 	}
 	plansDir := paths.LedgerPlansDir(ledgerPath)
 	out := hits[:0]
 	for _, h := range hits {
-		if isPlanRef(h.SourceID) && planSourcePath(plansDir, h.SourceID) == selfPath {
+		if isPlanRef(h.SourceID) && isSelfPlan(plansDir, h.SourceID, selfPath, selfSlug) {
 			continue
 		}
 		out = append(out, h)
@@ -277,17 +278,55 @@ func excludeSelfPlan(hits []priorArtHit, ledgerPath string, in Input) []priorArt
 	return out
 }
 
-// planSourcePath reads a saved plan's recorded source document path. Returns ""
-// when the plan dir or its meta is unreadable, or the field was never set —
-// each of which means "cannot prove this is the same plan", so the caller keeps
-// the hit.
-func planSourcePath(plansDir, sourceID string) string {
+// isSelfPlan reports whether the saved plan sourceID names is the plan being
+// enriched. Two identities count, because a save keys on either: the source
+// document it was saved from, and the slug the caller named outright. A page
+// re-saved under --slug from a different file revises the SAME plan, so its
+// slug is identity even though its path is not. A slug DERIVED from the title
+// is not identity (see excludeSelfPlan), so only an explicit slug reaches here.
+func isSelfPlan(plansDir, sourceID, selfPath, selfSlug string) bool {
+	if selfPath != "" && planSourcePath(plansDir, sourceID) == selfPath {
+		return true
+	}
+	return selfSlug != "" && planRefSlugs(plansDir, sourceID)[selfSlug]
+}
+
+// planRefSlugs returns the names a saved plan answers to for an explicit slug:
+// its full dated directory name, its meta.json slug, and the slug part of its
+// directory name. Empty when the ref cannot be read, which keeps the hit.
+func planRefSlugs(plansDir, sourceID string) map[string]bool {
+	dirName := planRefDirName(sourceID)
+	if dirName == "" {
+		return nil
+	}
+	names := map[string]bool{dirName: true, slugFromDirName(dirName): true}
+	if meta, err := readMeta(filepath.Join(plansDir, dirName)); err == nil && meta.Slug != "" {
+		names[meta.Slug] = true
+	}
+	return names
+}
+
+// planRefDirName returns the plan directory name a ledgersearch SourceID points
+// at, or "" when the ref could escape the plans directory.
+func planRefDirName(sourceID string) string {
 	dirName := sourceID
 	if i := strings.LastIndex(dirName, "data/plans/"); i >= 0 {
 		dirName = dirName[i+len("data/plans/"):]
 	}
 	dirName = strings.Trim(dirName, "/")
 	if dirName == "" || strings.Contains(dirName, "..") {
+		return ""
+	}
+	return dirName
+}
+
+// planSourcePath reads a saved plan's recorded source document path. Returns ""
+// when the plan dir or its meta is unreadable, or the field was never set —
+// each of which means "cannot prove this is the same plan", so the caller keeps
+// the hit.
+func planSourcePath(plansDir, sourceID string) string {
+	dirName := planRefDirName(sourceID)
+	if dirName == "" {
 		return ""
 	}
 	meta, err := readMeta(filepath.Join(plansDir, dirName))

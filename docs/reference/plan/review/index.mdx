@@ -12,6 +12,8 @@ Open a live review loop for a saved plan (serve, collect, auto-reload, approve)
 
 Open a live review loop for a saved plan.
 
+Name the plan by its slug (see 'ox plan list') or by the pln_ id in its web link.
+
 Serves the plan on a short-lived localhost server (this process owns the port),
 opens your browser, and stays up across rounds. Toggle Review, mark up sections /
 risks / decisions, and Submit — each round is written to the ledger and a digest
@@ -23,7 +25,7 @@ With --no-serve (or in a headless shell) it writes a static HTML file and prints
 the clipboard-export instructions instead.
 
 ```
-ox plan review <slug> [flags]
+ox plan review <slug|plan-id> [flags]
 ```
 
 ### Options

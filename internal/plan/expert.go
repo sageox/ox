@@ -81,17 +81,24 @@ func (e *expertDetector) Detect(ctx context.Context, in Input, gitRoot string) (
 	}
 	defer func() { _ = db.Close() }()
 
-	stats := gatherAuthorStats(ctx, db.Store(), files)
-	if len(stats) == 0 {
-		return nil, nil
-	}
-
-	anns := rankExperts(stats)
+	anns := routeExperts(ctx, db.Store(), files, selfResolver())
 	if len(anns) == 0 {
 		return nil, nil
 	}
 	slog.Debug("plan expert: routed areas", "files", len(files), "experts", len(anns))
 	return anns, nil
+}
+
+// routeExperts routes files to the teammates who own them in the index s. It
+// ranks every author first and drops the coworker's own routes afterwards:
+// routing a plan to the person writing it says nothing, and ranking without
+// them would crown a lesser contributor the "owner" of a file the author wrote.
+func routeExperts(ctx context.Context, s *store.Store, files []string, self selfNames) []Annotation {
+	stats := gatherAuthorStats(ctx, s, files)
+	if len(stats) == 0 {
+		return nil
+	}
+	return withoutSelf(rankExperts(stats), self)
 }
 
 // expertPlanFiles returns the deduped, sorted set of file references cited
