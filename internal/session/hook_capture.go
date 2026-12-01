@@ -26,6 +26,9 @@ const (
 	// HookStatusUnsettled: the transcript changed after the caller saw it
 	// settle (HookCaptureOptions.Settled), so nothing was committed.
 	HookStatusUnsettled = "source-unsettled"
+	// HookStatusDiscoveryFailed: looking the transcript up failed, so whether
+	// one exists, and what it holds, is unknown; nothing was read.
+	HookStatusDiscoveryFailed = "session-file-discovery-failed"
 	// HookStatusDeferred: the transcript changed while it was read, or could
 	// not be read to check (ErrCaptureDeferred), so nothing was committed and
 	// the cursor stays for the next capture.
@@ -136,13 +139,18 @@ type HookCapture struct {
 }
 
 // Drained reports whether the capture left nothing of the transcript unread
-// that it could have read: it read to the end, or there was no transcript to
-// read. A capture that stopped short (deferred, a read, append, checkpoint or
-// header failure, an unsettled source) did not, and a stop must leave its
-// tail for recovery to drain (RecordingState.FinalDrainPending).
+// that it could have read: it read to the end, or no transcript exists yet. A
+// capture that stopped short did not, and a stop must leave its tail for
+// recovery to drain (RecordingState.FinalDrainPending): deferred, a read,
+// append, checkpoint or header failure, an unsettled source, a transcript
+// lookup that failed, an adapter that could not be found, or one with no
+// incremental reader (recovery reads such a transcript whole, and a hook never
+// captured any of it).
 func (c HookCapture) Drained() bool {
 	switch c.Status {
-	case HookStatusDeferred, HookStatusUnsettled, "read-error", "append-failed", "checkpoint-failed", "header-write-failed":
+	case HookStatusDeferred, HookStatusUnsettled, HookStatusDiscoveryFailed,
+		"adapter-not-found", "adapter-no-incremental-reader",
+		"read-error", "append-failed", "checkpoint-failed", "header-write-failed":
 		return false
 	}
 	return true
@@ -283,10 +291,16 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 			AgentSessionID: state.AgentSessionID,
 			Since:          state.StartedAt.Add(-5 * time.Minute),
 		})
-		if findErr != nil || sf == "" {
+		if findErr == nil && sf == "" || errors.Is(findErr, adapters.ErrSessionNotFound) {
 			slog.Info("hook: session file not found", "agentID", agentID, "adapter", state.AdapterName, "repo", repoRoot, "err", findErr)
 			markStatus("session-file-not-found")
 			return result, nil // session file not available yet
+		}
+		if findErr != nil {
+			// a lookup that failed says nothing about whether a transcript exists
+			slog.Info("hook: session file lookup failed", "agentID", agentID, "adapter", state.AdapterName, "repo", repoRoot, "err", findErr)
+			markStatus(HookStatusDiscoveryFailed)
+			return result, nil
 		}
 		state.SessionFile = sf
 		if err := CheckNativeSourceBinding(state); err != nil {

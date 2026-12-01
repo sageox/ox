@@ -780,6 +780,11 @@ func (h *SessionFinalizeHandler) detectInDir(sessionsDir, ledgerPath string, rep
 					h.logStaleRecoveryDeferred(name, recoverErr)
 					continue // preserve raw and the cursor so a later pass can retry
 				}
+			} else if owesFinalDrain(recPath) {
+				// no recovery writes into the ledger path, so nothing here can
+				// drain the tail it owes: keep the marker, never drop the tail
+				h.warnOnce("owed-tail-kept", name, "stale recording owes its transcript's tail a read; keeping its marker", "session", name)
+				continue
 			} else if err := os.Remove(recPath); err != nil {
 				h.logger.Warn("failed to remove stale recording marker", "session", name, "err", err)
 				continue
@@ -1242,6 +1247,11 @@ func (h *SessionFinalizeHandler) DetectOrphanedForAgent(ledgerPath, agentID stri
 						"orphaned recording recovery deferred", "session", name, "err", recoverErr)
 					continue
 				}
+			} else if owesFinalDrain(recPath) {
+				// no recovery writes into the ledger path, so nothing here can
+				// drain the tail it owes: keep the marker, never drop the tail
+				h.warnOnce("owed-tail-kept", name, "stale recording owes its transcript's tail a read; keeping its marker", "session", name)
+				continue
 			} else if err := os.Remove(recPath); err != nil {
 				h.logger.Warn("failed to remove orphaned recording marker", "session", name, "err", err)
 				continue
@@ -3667,6 +3677,20 @@ func sessionQuarantined(sessionDir string) bool {
 	return err == nil && state != nil && session.CheckNativeSourceBinding(state) != nil
 }
 
+// owesFinalDrain reports whether the recording marker at recPath owes its
+// transcript's tail a read (session.RecordingState.FinalDrainPending): such a
+// marker stays until recovery drains the tail.
+func owesFinalDrain(recPath string) bool {
+	data, err := os.ReadFile(recPath)
+	if err != nil {
+		return false
+	}
+	var owed struct {
+		FinalDrainPending bool `json:"final_drain_pending"`
+	}
+	return json.Unmarshal(data, &owed) == nil && owed.FinalDrainPending
+}
+
 // recoverRawFromSessionFile recovers missing capture and drains a dead tail
 // recording from its persisted cursor. The watcher must be stopped first.
 // false, nil means the source was verified empty; errors leave the marker and
@@ -3742,12 +3766,14 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	}
 
 	hasRaw := session.HasSubstantiveEntries(rawPath)
-	// A stop's final drain that never finished (FinalDrainPending) leaves the
-	// native tail unread, even when a hook persisted StoppedAt first: drain it
-	// here, or it is never read. Recovery that cannot drain it (the transcript
-	// will not read settled) fails, and the marker stays for a later pass.
-	stopped := state.StoppedAt != nil && !state.FinalDrainPending
-	if stopped || (hasRaw && state.WatchMode != "tail" && state.AdapterName != "claude-code") {
+	// A final drain that never finished (FinalDrainPending) leaves the native
+	// tail unread, even when a hook persisted StoppedAt and the captured file
+	// holds turns: no shortcut below that finalizes the captured file as it is
+	// may take it. Recovery drains the tail from the persisted cursor, after
+	// the source checks, or fails and keeps the marker for a later pass.
+	owesTail := state.FinalDrainPending
+	stopped := state.StoppedAt != nil && !owesTail
+	if stopped || (!owesTail && hasRaw && state.WatchMode != "tail" && state.AdapterName != "claude-code") {
 		if hasRaw {
 			stampCarrierBeforeReclaim(logger, sessionDir, rawPath, &state)
 		}
@@ -3796,6 +3822,9 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 		return len(captured) > 0, nil
 	}
 	if state.AdapterName == "" {
+		if owesTail {
+			return false, fmt.Errorf("cannot drain the owed tail of a recording with no adapter")
+		}
 		return hasRaw, nil
 	}
 	repoRoot := state.WorkspacePath
@@ -3813,7 +3842,7 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 		}
 		if repoRoot == "" {
 			headerRepoID, _ := meta["repo_id"].(string)
-			if hasRaw && state.WatchMode != "tail" && headerRepoID == "" {
+			if hasRaw && state.WatchMode != "tail" && headerRepoID == "" && !owesTail {
 				// the header names no repository, so nothing proves this capture
 				// foreign and nothing can recheck it: finalize what the hooks
 				// wrote, as before. A header that names another repository is
@@ -3825,7 +3854,7 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 			return false, fmt.Errorf("cannot establish repository for legacy Claude recording")
 		}
 	}
-	if state.AdapterName == "claude-code" && hasRaw && state.WatchMode != "tail" {
+	if state.AdapterName == "claude-code" && hasRaw && state.WatchMode != "tail" && !owesTail {
 		// A dead hook-mode recording. Every batch in raw.jsonl was ownership-
 		// checked as a hook appended it, so the captured file is finalized
 		// unless the native source PROVES the session crossed repositories.
@@ -3852,6 +3881,9 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	}
 	if state.SessionFile == "" {
 		if state.WatchMode != "tail" {
+			if owesTail {
+				return false, fmt.Errorf("cannot drain the owed tail of a hook recording with no transcript")
+			}
 			return hasRaw, nil
 		}
 		state.SessionFile, err = adapter.FindSessionFile(adapters.SessionLookup{
@@ -3935,11 +3967,6 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 		if !byPosition && !startsAtPrompt && !e.Timestamp.IsZero() && e.Timestamp.Before(state.StartedAt) {
 			continue
 		}
-		// a pending final drain reads past a stop: what the agent wrote after
-		// the person stopped recording is never captured
-		if state.StoppedAt != nil && !e.Timestamp.IsZero() && e.Timestamp.After(*state.StoppedAt) {
-			continue
-		}
 		filtered = append(filtered, e)
 	}
 	entries := session.ConvertRawEntries(filtered)
@@ -3995,8 +4022,10 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 		// about to be written (captured prefix or freshly drained), never the
 		// sweep time that noticed the dead owner hours later
 		stoppedAt := session.ResolveStoppedAt(state.StoppedAt, rawPath, time.Time{})
+		// a persisted stop stands: an owed tail is drained up to it, never past
+		// (session.Place), so no entry read after it moves it
 		for _, e := range entries {
-			if e.Timestamp.After(stoppedAt) {
+			if state.StoppedAt == nil && e.Timestamp.After(stoppedAt) {
 				stoppedAt = e.Timestamp.UTC()
 			}
 		}

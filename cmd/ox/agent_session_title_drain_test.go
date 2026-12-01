@@ -17,24 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// finalDrainAdapter is an incremental reader whose final drain returns fixed
-// entries, as an agent's would after the last hook.
-type finalDrainAdapter struct {
-	testClaudeCodeAdapter
-	entries []adapters.RawEntry
-	offset  int64
-	during  func() // runs while the drain reads, as the agent writing on
-}
-
-func (a *finalDrainAdapter) Name() string { return "generic" }
-
-func (a *finalDrainAdapter) ReadFromOffset(string, int64) ([]adapters.RawEntry, int64, error) {
-	if a.during != nil {
-		a.during()
-	}
-	return a.entries, a.offset, nil
-}
-
 // A stop whose final drain repeats the title the recording already wrote
 // writes no line for it. The stop path's entry count must follow what was
 // written: the pause mask refuses to publish when its count and the file
@@ -134,17 +116,6 @@ func pausedDrainRecording(t *testing.T, agentID string) (root string, current *s
 	return root, current, rawPath, transcript, pausedAt
 }
 
-// rewriteDuring rewrites transcript in place on each of the drain's first n
-// reads, with other content each time, and counts every read.
-func rewriteDuring(t *testing.T, transcript string, n int, reads *int) func() {
-	return func() {
-		*reads++
-		if *reads <= n {
-			require.NoError(t, os.WriteFile(transcript, append(bytes.Repeat([]byte{byte('m' + *reads)}, 10+*reads), bytes.Repeat([]byte("a"), 400)...), 0o600))
-		}
-	}
-}
-
 // A transcript rewritten while the final drain reads it commits nothing from
 // that read, but an agent's last writes settle in moments: the drain reads
 // again, and once the transcript reads settled it commits what it read.
@@ -188,4 +159,41 @@ func TestFinalDrainCommitsNothingReadWhileTheTranscriptWasRewritten(t *testing.T
 	require.NoError(t, err)
 	require.Equal(t, current.SourceOffset, after.SourceOffset, "the cursor stays")
 	require.Nil(t, after.StoppedAt, "a stop persists no StoppedAt: recovery never skips the tail it left")
+}
+
+// emptyFirstReadAdapter returns nothing on its first read while the
+// transcript is rewritten under it, as Claude Code's reader does for an
+// unfinished last record, then its entries.
+type emptyFirstReadAdapter struct {
+	finalDrainAdapter
+	rewrite func()
+	reads   int
+}
+
+func (a *emptyFirstReadAdapter) ReadFromOffset(path string, offset int64) ([]adapters.RawEntry, int64, error) {
+	a.reads++
+	if a.reads == 1 {
+		a.rewrite()
+		return nil, offset, nil
+	}
+	return a.finalDrainAdapter.ReadFromOffset(path, offset)
+}
+
+// A final drain that read nothing has no commit to check the transcript, but
+// nothing read while it was rewritten is not a settled end: the drain checks
+// it anyway, reads again, and commits what the settled transcript holds.
+func TestFinalDrainReadsAgainWhenItReadNothingWhileTheTranscriptChanged(t *testing.T) {
+	root, current, rawPath, transcript, pausedAt := pausedDrainRecording(t, "OxDrainEmpty")
+	var rewrites int
+	start := int64(340)
+	drain := &emptyFirstReadAdapter{finalDrainAdapter: finalDrainAdapter{offset: 400, entries: []adapters.RawEntry{
+		{Timestamp: pausedAt.Add(time.Hour), Role: adapterprotocol.RoleUser, Content: "the last turn", Start: &start, End: 350},
+	}}, rewrite: rewriteDuring(t, transcript, 1, &rewrites)}
+
+	_, err := finalizeIncrementalSession(root, current, rawPath, drain, &agentSessionResult{})
+	require.NoError(t, err)
+	require.Equal(t, 2, drain.reads, "read again after the empty, unsettled read")
+	data, err := os.ReadFile(rawPath)
+	require.NoError(t, err)
+	require.Contains(t, string(data), "the last turn")
 }

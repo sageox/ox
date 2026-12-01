@@ -17,7 +17,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -261,6 +263,12 @@ func omitOversizedRecord(entries []adapterprotocol.RawEntry) []adapterprotocol.R
 	return out
 }
 
+// errNoTranscript marks a lookup that completed and found no transcript: none
+// exists yet. find-session answers it with an empty result, which ox tells
+// apart from a lookup that failed or a transcript that was refused. Across
+// the process boundary an error is only text, so it could not tell them.
+var errNoTranscript = errors.New("not found")
+
 func findSessionFile(repoRoot, agentID, since, agentSessionID string) (string, int64, error) {
 	if resolved, err := filepath.EvalSymlinks(repoRoot); err == nil {
 		repoRoot = resolved
@@ -301,10 +309,12 @@ func findSessionFile(repoRoot, agentID, since, agentSessionID string) (string, i
 		} else if other != "" {
 			return other, findStartOffset(other, parseSessionSince(since)), nil
 		}
-		return "", 0, fmt.Errorf("session %s not found for project %s", agentSessionID, repoRoot)
+		return "", 0, fmt.Errorf("session %s %w for project %s", agentSessionID, errNoTranscript, repoRoot)
 	}
 
-	if _, err := os.Stat(projectDir); err != nil {
+	if _, err := os.Stat(projectDir); errors.Is(err, fs.ErrNotExist) {
+		return "", 0, fmt.Errorf("no sessions for project %s: %w", repoRoot, errNoTranscript)
+	} else if err != nil {
 		return "", 0, fmt.Errorf("no sessions for project %s: %w", repoRoot, err)
 	}
 
@@ -346,7 +356,7 @@ func findSessionFile(repoRoot, agentID, since, agentSessionID string) (string, i
 	}
 
 	if len(candidates) == 0 {
-		return "", 0, fmt.Errorf("no sessions modified after %v", since)
+		return "", 0, fmt.Errorf("no sessions modified after %v: %w", since, errNoTranscript)
 	}
 
 	sort.Slice(candidates, func(i, j int) bool {
@@ -371,7 +381,7 @@ func findSessionFile(repoRoot, agentID, since, agentSessionID string) (string, i
 	// returning a different one violates the contract. Fail loud instead so
 	// the caller can decide (retry, prompt the user, fall through to a
 	// different lookup). See SECREVIEW llm-trust LOW.
-	return "", 0, fmt.Errorf("no session file contains agentID %q", agentID)
+	return "", 0, fmt.Errorf("no session file contains agentID %q: %w", agentID, errNoTranscript)
 }
 
 func parseSessionSince(since string) time.Time {
@@ -381,7 +391,9 @@ func parseSessionSince(since string) time.Time {
 
 func findClaudeSessionInOtherBucket(projectsDir, ownBucket, repoRoot, sessionID string) (string, error) {
 	dirs, err := os.ReadDir(projectsDir)
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil // no Claude projects at all: no bucket holds it
+	} else if err != nil {
 		return "", err
 	}
 	var match string

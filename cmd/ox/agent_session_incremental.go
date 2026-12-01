@@ -193,16 +193,13 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 			awaitFinalTranscriptRecord(state.AgentID, state.SessionFile)
 		}
 
-		var sourceSnapshot os.FileInfo
 		// A native transcript or workspace that no longer exists cannot be
 		// drained or rechecked, but raw.jsonl was ownership-checked batch by
 		// batch as it was written. Finalize that capture rather than fail
 		// every stop and recover on a source that will never come back.
 		skipDrain := false
 		if state.AdapterName == "claude-code" {
-			var snapshotErr error
-			sourceSnapshot, snapshotErr = claudesource.Snapshot(state.SessionFile)
-			if errors.Is(snapshotErr, fs.ErrNotExist) {
+			if _, snapshotErr := claudesource.Snapshot(state.SessionFile); errors.Is(snapshotErr, fs.ErrNotExist) {
 				slog.Warn("finalize: native session is gone; finalizing the captured recording", "source", state.SessionFile)
 				skipDrain = true
 			} else if snapshotErr != nil {
@@ -219,7 +216,7 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 		// recovery drains the tail (a hook that persisted one set
 		// FinalDrainPending with it unless its own drain finished).
 		for attempt := 1; ; attempt++ {
-			err := drainFinalTail(projectRoot, state, rawPath, reader, readOffset, skipDrain, sourceSnapshot)
+			err := drainFinalTail(projectRoot, state, rawPath, reader, readOffset, skipDrain)
 			if err == nil {
 				break
 			}
@@ -489,10 +486,26 @@ const (
 // it, once. state's cursor and count advance only when the batch commits; a
 // transcript that changed while it was read commits nothing
 // (session.ErrCaptureDeferred).
-func drainFinalTail(projectRoot string, state *session.RecordingState, rawPath string, reader adapters.IncrementalReader, readOffset int64, skipDrain bool, sourceSnapshot os.FileInfo) error {
+func drainFinalTail(projectRoot string, state *session.RecordingState, rawPath string, reader adapters.IncrementalReader, readOffset int64, skipDrain bool) error {
 	var entries []adapters.RawEntry
 	var newOffset int64
 	var atRead session.TranscriptCheck
+	// Each attempt checks against what it saw just before its own read: the
+	// file's identity, and the transcript check. A replacement at the same
+	// path between attempts is then the file this attempt read, not a change.
+	var sourceSnapshot os.FileInfo
+	if state.AdapterName == "claude-code" && !skipDrain {
+		var snapshotErr error
+		sourceSnapshot, snapshotErr = claudesource.Snapshot(state.SessionFile)
+		if errors.Is(snapshotErr, fs.ErrNotExist) {
+			// gone between attempts: nothing more can be read or vouched for,
+			// so the validated capture stands, as when it was gone at the start
+			slog.Warn("finalize: native session is gone; finalizing the captured recording", "source", state.SessionFile)
+			return nil
+		} else if snapshotErr != nil {
+			return fmt.Errorf("stat native session before final drain: %w", snapshotErr)
+		}
+	}
 	if !skipDrain {
 		var readErr error
 		atRead = session.CheckTranscript(state) // compared at commit: a rewrite during the read places nothing
@@ -511,9 +524,14 @@ func drainFinalTail(projectRoot string, state *session.RecordingState, rawPath s
 			repoRoot = projectRoot
 		}
 		if err := claudesource.ValidateRecorded(state.SessionFile, repoRoot, state.AgentSessionID, state.StartOffset, sourceSnapshot); errors.Is(err, claudesource.ErrSourceGone) {
-			// the transcript itself vanished mid-check: nothing read can be vouched for
+			// the transcript itself vanished mid-check: nothing read can be
+			// vouched for, and nothing more can be read
 			slog.Warn("finalize: native session cannot be rechecked; finalizing the captured recording", "source", state.SessionFile, "error", err)
-			entries = nil
+			return nil
+		} else if errors.Is(err, claudesource.ErrSourceChanged) {
+			// owned, and the same session, but replaced or rewritten while this
+			// attempt read it: read it again once it settles
+			return fmt.Errorf("claude source changed during final drain: %w: %w", session.ErrCaptureDeferred, err)
 		} else if err != nil {
 			return fmt.Errorf("claude source changed repository during final drain: %w", err)
 		}
@@ -559,7 +577,15 @@ func drainFinalTail(projectRoot string, state *session.RecordingState, rawPath s
 			// what the writer wrote, which the pause mask counts against:
 			// a repeated or paused title writes no line
 			state.EntryCount += batch.Entries
-
+			return nil
+		}
+	}
+	// Nothing appended, so no commit checked the transcript: a read that
+	// returned nothing (an unfinished last record, say) while it was rewritten
+	// is not a settled end. Check it now, or the stop finalizes without it.
+	if !skipDrain {
+		if err := atRead.Unchanged(state); err != nil {
+			return fmt.Errorf("final drain read nothing: %w", err)
 		}
 	}
 	return nil

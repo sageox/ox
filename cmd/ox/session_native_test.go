@@ -251,7 +251,7 @@ func TestSessionEndAndClear_HandCarrierToDaemonFinalize(t *testing.T) {
 		{name: "clear", run: func(_ *testing.T, ctx *HookContext, agentID string) { stopSessionForClear(ctx, agentID) }},
 	} {
 		t.Run(door.name, func(t *testing.T) {
-			projectRoot, _ := setupTestProject(t)
+			projectRoot, _ := setupEndHookProject(t)
 			const agentID = "OxHandoff"
 			state, err := session.StartRecording(projectRoot, session.StartRecordingOptions{
 				AgentID: agentID, AdapterName: "claude-code", Username: "testuser",

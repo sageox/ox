@@ -8,6 +8,7 @@ import (
 
 	"github.com/sageox/ox/internal/daemon"
 	"github.com/sageox/ox/internal/session"
+	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -54,6 +55,10 @@ func TestHandleEndStopsOnlyTheRecordingItLoadedBeforeTheWait(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			projectRoot, repoID := setupTestProject(t)
+			// SessionEnd's own drain finds no transcript yet, so it has drained
+			// all there is: an adapter that is missing would owe the tail instead
+			adapters.Register(&testClaudeCodeAdapter{})
+			t.Cleanup(func() { adapters.Unregister("claude-code") })
 			t.Setenv("OX_USER_CONFIG", filepath.Join(t.TempDir(), "absent.yaml"))
 			t.Setenv("OX_SESSION_PUBLISHING", "auto")
 			// where the daemon would not outlive the agent, SessionEnd stops the

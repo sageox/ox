@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"slices"
 )
 
 // transcriptMarkWindow is how many bytes just before a recorded position
@@ -112,6 +113,7 @@ const (
 // moves a position the read relied on.
 type TranscriptCheck struct {
 	verdicts []markVerdict
+	stop     markVerdict // the stop's position (RecordingState.StopMark)
 	pin      transcriptPin
 	taken    bool
 }
@@ -180,8 +182,32 @@ func CheckTranscript(state *RecordingState) TranscriptCheck {
 	for i, ev := range state.Lifecycle {
 		check.verdicts[i], _ = checkMark(state, ev)
 	}
+	if state.StopMark != nil {
+		check.stop, _ = checkMark(state, *state.StopMark)
+	}
 	check.pin = pinTranscript(state.SessionFile)
 	return check
+}
+
+// Unchanged reports whether state's transcript still reads as it did when c
+// was taken: ErrCaptureDeferred when it changed (or cannot be read to tell),
+// as a commit of what was read would. A read that ends in nothing to commit
+// checks it here. state is left as it was.
+func (c TranscriptCheck) Unchanged(state *RecordingState) error {
+	scope := markableCopy(state)
+	return checkTranscriptMarks(&scope, c)
+}
+
+// markableCopy is a copy of state whose recorded positions
+// checkTranscriptMarks can mark without marking the caller's.
+func markableCopy(state *RecordingState) RecordingState {
+	scope := *state
+	scope.Lifecycle = slices.Clone(state.Lifecycle)
+	if state.StopMark != nil {
+		stop := *state.StopMark
+		scope.StopMark = &stop
+	}
+	return scope
 }
 
 // at is the verdict taken for the lifecycle event at i; an event added since
@@ -227,11 +253,12 @@ func checkMark(state *RecordingState, ev LifecycleEvent) (markVerdict, error) {
 // places nothing until a later one reads it settled. Stuck beats leaked.
 func checkTranscriptMarks(state *RecordingState, before TranscriptCheck) error {
 	var deferred error
-	for i := range state.Lifecycle {
-		ev := &state.Lifecycle[i]
+	// check marks one recorded position, against the verdict found for it
+	// before the read
+	check := func(ev *LifecycleEvent, atRead markVerdict) {
 		verdict, err := checkMark(state, *ev)
 		ev.intact = verdict == markIntact
-		changed := before.at(i) != verdict
+		changed := atRead != verdict
 		if !before.taken {
 			changed = verdict == markRewritten
 		}
@@ -245,12 +272,18 @@ func checkTranscriptMarks(state *RecordingState, before TranscriptCheck) error {
 			slog.Warn("session_transcript_mark_untrusted", "session_id", state.SessionID, "agent_id", state.AgentID, "action", string(ev.Action), "reason", "rewritten", "fallback", "time")
 		}
 		if reason == "" {
-			continue
+			return
 		}
 		slog.Warn("session_transcript_mark_untrusted", "session_id", state.SessionID, "agent_id", state.AgentID, "action", string(ev.Action), "reason", reason, "fallback", "deferred")
 		if deferred == nil {
 			deferred = fmt.Errorf("check the transcript at a %s: %w: %w", ev.Action, ErrCaptureDeferred, err)
 		}
+	}
+	for i := range state.Lifecycle {
+		check(&state.Lifecycle[i], before.at(i))
+	}
+	if state.StopMark != nil {
+		check(state.StopMark, before.stop)
 	}
 	if deferred != nil || !before.taken {
 		return deferred

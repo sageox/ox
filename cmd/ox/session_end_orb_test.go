@@ -252,7 +252,7 @@ func TestHandleEnd_StopThatNeverRanFallsBackToTheDaemon(t *testing.T) {
 		{"refused before marking", fmt.Errorf("%w: exit status 1", errSessionStopFailed)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			projectRoot, repoID := setupTestProject(t)
+			projectRoot, repoID := setupEndHookProject(t)
 			clearFinalizeEnv(t)
 			t.Setenv("AMP_ORB", "1")
 			const agentID = "OxOrbFallback"

@@ -19,6 +19,10 @@ const (
 	// a position to tell. Not captured (it may be private), and its loss is
 	// declared with a gap line, never silent (ADR-024).
 	Unplaceable
+	// UnplaceableAfterStop: read in a tail owed after a stop, with neither a
+	// time nor a trusted position to show it came before the stop. Not
+	// captured, and declared with a gap line, as Unplaceable.
+	UnplaceableAfterStop
 )
 
 // Place decides where e falls against state's recording. It is the one
@@ -45,6 +49,9 @@ func Place(state *RecordingState, e SessionEntry) Placement {
 	if e.SourceEnd > 0 && e.SourceEnd <= state.StartOffset {
 		return OffTheRecord
 	}
+	if p := placeAgainstStop(state, e); p != Recorded {
+		return p
+	}
 	placement := Recorded
 	for _, span := range pauseSpans(state.Lifecycle) {
 		switch span.place(state, e) {
@@ -55,6 +62,39 @@ func Place(state *RecordingState, e SessionEntry) Placement {
 		}
 	}
 	return placement
+}
+
+// placeAgainstStop places e read in the tail a stopped recording still owes
+// (StoppedAt with FinalDrainPending): only what was written before the stop
+// is captured. Where the stop's position still holds (StopMark), an entry
+// whose start is known is placed by it. Otherwise a turn is placed by its own
+// time, a tie with the stop's second kept, as for a pause; one with no time is
+// UnplaceableAfterStop. A title's time is borrowed, so it is kept only when a
+// turn read after it, by its own time, came before the stop. Any other
+// recording has no stop to place against.
+func placeAgainstStop(state *RecordingState, e SessionEntry) Placement {
+	if state.StoppedAt == nil || !state.FinalDrainPending {
+		return Recorded
+	}
+	if start, placed := e.sourceStart(); placed && state.StopMark.placesAt(state) {
+		return held(start >= state.StopMark.Offset)
+	}
+	stop := *state.StoppedAt
+	if e.Type == EntryTypeTitle {
+		before := e.window.before
+		return held(before.IsZero() || before.Add(timeWidth(before)).After(stop))
+	}
+	if e.Timestamp.IsZero() {
+		return UnplaceableAfterStop
+	}
+	return held(e.Timestamp.After(stop))
+}
+
+// placesAt reports whether a stop's position may place entries read from
+// state's current transcript: measured, in this transcript, and its
+// fingerprint holding (or absent).
+func (ev *LifecycleEvent) placesAt(state *RecordingState) bool {
+	return ev != nil && ev.Offset > 0 && ev.Epoch == state.TranscriptEpoch && ev.trusted()
 }
 
 // OutsideRecording reports whether e is not captured (Place is not Recorded).

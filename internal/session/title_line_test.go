@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -576,6 +577,7 @@ func TestRebuiltRecordingWritesOneTitleLinePerChange(t *testing.T) {
 type titleReplayAdapter struct {
 	name     string
 	rediscov string // FindSessionFile's answer
+	findErr  error  // FindSessionFile's error, when it fails
 	reads    map[int64]titleReplay
 }
 
@@ -588,6 +590,9 @@ type titleReplay struct {
 func (a *titleReplayAdapter) Name() string { return a.name }
 func (a *titleReplayAdapter) Detect() bool { return false }
 func (a *titleReplayAdapter) FindSessionFile(adapters.SessionLookup) (string, error) {
+	if a.findErr != nil {
+		return "", a.findErr
+	}
 	if a.rediscov == "" {
 		return "", adapters.ErrSessionNotFound
 	}
@@ -881,4 +886,29 @@ func TestHookCommitsNothingReadWhileTheTranscriptWasRewritten(t *testing.T) {
 	data, err = os.ReadFile(raw)
 	require.NoError(t, err)
 	require.Contains(t, string(data), "PAUSED", "read settled, it is placed by its time: after the resume")
+}
+
+// A transcript that does not exist yet has nothing to drain. A lookup that
+// failed says nothing about whether one exists: that capture owes its tail.
+func TestHookCaptureTellsNoTranscriptYetFromALookupThatFailed(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		findErr error
+		status  string
+		drained bool
+	}{
+		{"none exists yet", nil, "session-file-not-found", true},
+		{"the adapter found none", fmt.Errorf("lookup: %w", adapters.ErrSessionNotFound), "session-file-not-found", true},
+		{"the lookup failed", errors.New("projects directory unreadable"), HookStatusDiscoveryFailed, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter := &titleReplayAdapter{name: "discovery-" + strings.ReplaceAll(tc.name, " ", "-"), findErr: tc.findErr}
+			projectRoot, state := startTitleReplayRecording(t, adapter, 0, 0, "")
+			require.NoError(t, UpdateRecordingStateForAgent(projectRoot, "OxReplay", func(s *RecordingState) { s.SessionFile = "" }))
+			capture, err := CaptureHookEntries(t.Context(), projectRoot, "OxReplay", state.SessionPath, state.SessionID, HookCaptureOptions{})
+			require.NoError(t, err)
+			require.Equal(t, tc.status, capture.Status)
+			require.Equal(t, tc.drained, capture.Drained())
+		})
+	}
 }

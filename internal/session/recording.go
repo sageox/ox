@@ -235,6 +235,14 @@ type RecordingState struct {
 
 	WatchMode string     `json:"watch_mode,omitempty"` // how entries are captured: "hook" (CLI-driven) or "tail" (daemon-driven)
 	StoppedAt *time.Time `json:"stopped_at,omitempty"` // set by ox session stop to signal daemon to finalize
+	// StopMark is where the transcript ended when a hook persisted StoppedAt
+	// (Offset, Epoch, Fingerprint, as a pause or resume records them; Action
+	// is stop). A drain owed after that stop (FinalDrainPending) keeps only
+	// what began before it, by position wherever the mark still holds
+	// (Place). It is not a lifecycle event: a stop there would close an open
+	// pause, unmasking an owed tail written while paused. nil for a stop
+	// recorded before stop marks existed, or one that could not measure.
+	StopMark *LifecycleEvent `json:"stop_mark,omitempty"`
 	// FinalDrainPending says the transcript's tail past the last capture is
 	// still owed a read. A hook that persists StoppedAt sets it with StoppedAt
 	// unless its own final drain finished (SessionEnd marks it before the

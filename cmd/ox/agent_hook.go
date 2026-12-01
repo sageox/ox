@@ -383,6 +383,7 @@ func stopSessionForClear(ctx *HookContext, agentID string) {
 	if updateErr := session.UpdateRecordingStateForAgent(ctx.ProjectRoot, agentID, func(s *session.RecordingState) {
 		s.RecordTraceBoundary("stop", now)
 		s.StoppedAt = &now
+		s.StopMark = markStop(s, now)
 		// /clear reads no tail of its own: a recording kept past it (a hold
 		// that could not be recorded) leaves its tail for recovery to drain
 		s.FinalDrainPending = true
@@ -414,6 +415,19 @@ func stopSessionForClear(ctx *HookContext, agentID string) {
 	}
 
 	slog.Debug("hook: stopped session for clear", "agent_id", agentID)
+}
+
+// markStop is where s's transcript ends as a hook stops it, the boundary an
+// owed tail is drained up to (RecordingState.StopMark). One that cannot be
+// measured is nil: the drain places by time instead, and an entry with no time
+// becomes a gap.
+func markStop(s *session.RecordingState, at time.Time) *session.LifecycleEvent {
+	offset, fingerprint, err := session.MeasureTranscript(s)
+	if err != nil {
+		slog.Warn("session_stop_position_unknown", "session_id", s.SessionID, "agent_id", s.AgentID, "error", err)
+		return nil
+	}
+	return &session.LifecycleEvent{Action: session.LifecycleActionStop, At: at, Offset: offset, Epoch: s.TranscriptEpoch, Fingerprint: fingerprint}
 }
 
 // handleEnd handles the SessionEnd phase — fires when the calling agent
@@ -507,6 +521,7 @@ func handleEnd(ctx *HookContext) error {
 		}
 		s.RecordTraceBoundary("stop", now)
 		s.StoppedAt = &now
+		s.StopMark = markStop(s, now)
 		s.FinalDrainPending = !drained
 		if held {
 			s.PublishingMode = config.SessionPublishingManual
@@ -526,8 +541,16 @@ func handleEnd(ctx *HookContext) error {
 	_ = stampRecordingCarrierAtStop(state, now)
 
 	if !drained {
-		// the tail is still unread: keep the recording for recovery, which
-		// drains it (FinalDrainPending) before it finalizes and clears it
+		// The tail is still unread: keep the recording for recovery, which
+		// drains it (FinalDrainPending) before it finalizes and clears it.
+		// Only publication waits. A held stop records its hold now, durably,
+		// so the manual choice outlives this hook whatever recovery reads.
+		if held {
+			recordErr := recordManualPublishing(state)
+			if err := writeSessionHold(state.SessionPath, session.HoldManualPublishing, "hook_end"); err != nil {
+				return fmt.Errorf("session end: hold session on this machine: %w", errors.Join(err, recordErr))
+			}
+		}
 		slog.Warn("hook: end drain did not finish; the recording is kept for recovery to drain", "agent_id", agentID, "session_id", state.SessionID, "session", filepath.Base(state.SessionPath))
 		return nil
 	}

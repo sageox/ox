@@ -103,6 +103,9 @@ func TestSessionEndKeepsTheRecordingOwingItsTailWhenItsDrainDefers(t *testing.T)
 	require.NotNil(t, kept, "the recording stays for recovery")
 	require.NotNil(t, kept.StoppedAt)
 	require.True(t, kept.FinalDrainPending, "recovery drains the tail")
+	require.NotNil(t, kept.StopMark, "and drains it up to where the transcript ended at the stop")
+	require.Positive(t, kept.StopMark.Offset)
+	require.NotNil(t, kept.StopMark.Fingerprint)
 	require.Empty(t, *finalized, "nothing is handed to the daemon to finalize from raw.jsonl alone")
 	data, err := os.ReadFile(filepath.Join(state.SessionPath, ledgerFileRaw))
 	require.NoError(t, err)
@@ -149,4 +152,25 @@ func TestClearPersistsStoppedAtOwingTheTail(t *testing.T) {
 	require.NotNil(t, stoppedWith)
 	require.NotNil(t, stoppedWith.StoppedAt)
 	require.True(t, stoppedWith.FinalDrainPending)
+	require.NotNil(t, stoppedWith.StopMark, "with where the transcript ended at the stop")
+	require.Positive(t, stoppedWith.StopMark.Offset)
+}
+
+// A held stop whose end drain did not finish still records its hold before
+// leaving the recording for recovery: the manual choice is never left to a
+// state write alone.
+func TestSessionEndHoldsAHeldRecordingWhoseDrainDefers(t *testing.T) {
+	adapter := &endDrainAdapter{name: "end-drain-held"}
+	var reads int
+	projectRoot, state, transcript, finalized := endDrainRecording(t, adapter)
+	t.Setenv("OX_SESSION_PUBLISHING", "manual")
+	adapter.during = rewriteDuring(t, transcript, 1<<10, &reads)
+
+	require.NoError(t, handleEnd(&HookContext{Phase: phaseEnd, AgentType: adapter.name, ProjectRoot: projectRoot, Marker: &SessionMarker{AgentID: state.AgentID}}))
+	require.True(t, session.IsHeld(state.SessionPath), "the hold is recorded")
+	kept, err := session.ReadRecordingStateFile(state.SessionPath)
+	require.NoError(t, err)
+	require.NotNil(t, kept, "the recording stays for recovery")
+	require.True(t, kept.FinalDrainPending)
+	require.Empty(t, *finalized)
 }

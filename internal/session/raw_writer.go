@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/sageox/ox/internal/fileutil"
@@ -239,8 +238,7 @@ func (w *RawWriter) DecideEntriesFor(state *RecordingState, seen string, read []
 	if state == nil {
 		return nil
 	}
-	scope := *state
-	scope.Lifecycle = slices.Clone(state.Lifecycle)
+	scope := markableCopy(state)
 	if err := checkTranscriptMarks(&scope, before); err != nil {
 		w.placeErr = err
 		return err
@@ -286,6 +284,11 @@ func (w *RawWriter) SkipRaw(data map[string]any) error {
 // against a pause that may have covered it (Unplaceable).
 const unplaceableReason = "unplaceable_during_pause"
 
+// unplaceableAfterStopReason marks the gap a turn becomes when nothing shows it
+// was written before the stop whose tail is being drained
+// (UnplaceableAfterStop).
+const unplaceableAfterStopReason = "unplaceable_after_stop"
+
 // passOver is what capture does with an entry Place keeps out: it is read
 // (skipEntry) but not written, and one that could not be placed leaves a gap
 // line in its place, so the loss is declared, never silent.
@@ -293,11 +296,16 @@ func (w *RawWriter) passOver(entry SessionEntry, p Placement) error {
 	if err := w.skipEntry(entry); err != nil {
 		return err
 	}
-	if p != Unplaceable {
+	reason := unplaceableReason
+	switch p {
+	case Unplaceable:
+	case UnplaceableAfterStop:
+		reason = unplaceableAfterStopReason
+	default:
 		return nil
 	}
 	// constants only: nothing of the entry reaches the line
-	return w.encode(map[string]any{"type": string(SessionEntryTypeGap), "reason": unplaceableReason})
+	return w.encode(map[string]any{"type": string(SessionEntryTypeGap), "reason": reason})
 }
 
 // skipEntry keeps what an entry that is not written would have taught the

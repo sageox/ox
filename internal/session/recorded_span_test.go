@@ -827,6 +827,8 @@ func TestTranscriptPin(t *testing.T) {
 	require.NoError(t, os.Mkdir(unreadable, 0o700))
 	_, err := pinTranscript(unreadable).held()
 	require.Error(t, err, "a transcript that cannot be read to pin")
+	_, err = pinTranscript(filepath.Join(file("a-file", nil), "below")).held()
+	require.Error(t, err, "a transcript that cannot be looked up")
 
 	grows := file("grows.jsonl", bytes.Repeat([]byte("a"), 100))
 	pin := pinTranscript(grows)
@@ -859,6 +861,27 @@ func TestTranscriptPin(t *testing.T) {
 	require.Error(t, err, "a transcript that cannot be read now")
 }
 
+// Unchanged checks a read that ended in nothing to commit the way a commit
+// would: an untouched transcript passes, one rewritten since the check defers,
+// and the caller's recorded positions are left unmarked either way.
+func TestTranscriptCheckUnchanged(t *testing.T) {
+	t.Parallel()
+	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+	require.NoError(t, os.WriteFile(transcript, bytes.Repeat([]byte("a"), 300), 0o600))
+	stoppedAt := time.Now()
+	state := &RecordingState{AdapterName: "claude-code", SessionFile: transcript, StoppedAt: &stoppedAt, FinalDrainPending: true}
+	offset, mark, err := MeasureTranscript(state)
+	require.NoError(t, err)
+	state.StopMark = &LifecycleEvent{Action: LifecycleActionStop, At: stoppedAt, Offset: offset, Fingerprint: mark}
+
+	atRead := CheckTranscript(state)
+	require.NoError(t, atRead.Unchanged(state), "nothing changed")
+	require.False(t, state.StopMark.intact, "the caller's stop position is left unmarked")
+	require.NoError(t, os.WriteFile(transcript, bytes.Repeat([]byte("b"), 300), 0o600))
+	require.ErrorIs(t, atRead.Unchanged(state), ErrCaptureDeferred, "rewritten since the check")
+	require.True(t, CheckTranscript(nil).taken, "a check of no recording is still taken")
+}
+
 // A capture drained the transcript when it read to the end, or had nothing to
 // read; one that stopped short did not, and its tail is owed.
 func TestHookCaptureDrained(t *testing.T) {
@@ -868,6 +891,7 @@ func TestHookCaptureDrained(t *testing.T) {
 		"session-file-not-found": true, "": true,
 		HookStatusDeferred: false, HookStatusUnsettled: false, "read-error": false, "append-failed": false,
 		"checkpoint-failed": false, "header-write-failed": false,
+		HookStatusDiscoveryFailed: false, "adapter-not-found": false, "adapter-no-incremental-reader": false,
 	} {
 		require.Equal(t, drained, HookCapture{Status: status}.Drained(), status)
 	}
@@ -889,4 +913,86 @@ func TestATranscriptUnreadableAfterTheReadDefers(t *testing.T) {
 	_, err = w.AppendRecordingBatch(statePath, []Entry{{Type: EntryTypeUser, Content: "turn", Timestamp: time.Now()}}, 800, atRead)
 	require.ErrorIs(t, err, ErrCaptureDeferred)
 	require.NoError(t, w.Close())
+}
+
+// A tail owed after a stop is drained up to the stop, never past it. Where
+// the stop's position still holds, an entry whose start is known is placed by
+// it, timed or not. Otherwise a turn is placed by its own time (a tie with the
+// stop's second kept), and one with no time is declared as a gap, never
+// written. A title is kept only when a turn read after it came before the
+// stop. A state without a stop position, as an older ox wrote it, follows the
+// time rule; a recording that owes no tail has no stop to place against.
+func TestAnOwedTailIsPlacedAgainstItsStop(t *testing.T) {
+	t.Parallel()
+	stoppedAt := time.Date(2026, 12, 1, 11, 0, 0, 500_000_000, time.UTC)
+	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+	require.NoError(t, os.WriteFile(transcript, bytes.Repeat([]byte("a"), 300), 0o600))
+	stopped := func() *RecordingState {
+		state := &RecordingState{AdapterName: "claude-code", SessionFile: transcript, StoppedAt: &stoppedAt, FinalDrainPending: true}
+		offset, mark, err := MeasureTranscript(state)
+		require.NoError(t, err)
+		state.StopMark = &LifecycleEvent{Action: LifecycleActionStop, At: stoppedAt, Offset: offset, Fingerprint: mark}
+		require.NoError(t, checkTranscriptMarks(state, CheckTranscript(state)))
+		return state
+	}
+	untrusted := stopped()
+	untrusted.StopMark.intact = false // its transcript since rewritten
+	legacy, err := ParseRecordingState(filepath.Join(t.TempDir(), ".recording.json"),
+		[]byte(`{"adapter_name":"claude-code","final_drain_pending":true,"stopped_at":"2026-12-01T11:00:00.5Z"}`))
+	require.NoError(t, err)
+	require.Nil(t, legacy.StopMark, "an older state loads, with no stop position")
+	owesNothing := stopped()
+	owesNothing.FinalDrainPending = false
+
+	turn := func(start, end int64, at time.Time) SessionEntry {
+		return SessionEntry{Type: EntryTypeUser, SourceStart: start, SourceEnd: end, Timestamp: at}
+	}
+	titled := func(start, end int64, before time.Time) SessionEntry {
+		return SessionEntry{Type: EntryTypeTitle, SourceStart: start, SourceEnd: end, window: titleWindow{before: before}}
+	}
+	before, after := stoppedAt.Add(-time.Minute), stoppedAt.Add(time.Minute)
+	tests := []struct {
+		name  string
+		state *RecordingState
+		entry SessionEntry
+		want  Placement
+	}{
+		{"untimed, begun after the stop's position", stopped(), turn(300, 320, time.Time{}), OffTheRecord},
+		{"untimed, begun before it", stopped(), turn(240, 250, time.Time{}), Recorded},
+		{"timed after the stop, begun before its position", stopped(), turn(240, 250, after), Recorded},
+		{"untimed, with no position", stopped(), turn(0, 0, time.Time{}), UnplaceableAfterStop},
+		{"untimed, the stop's position moved", untrusted, turn(240, 250, time.Time{}), UnplaceableAfterStop},
+		{"timed after the stop, the position moved", untrusted, turn(240, 250, after), OffTheRecord},
+		{"timed before the stop, the position moved", untrusted, turn(240, 250, before), Recorded},
+		{"in the stop's own whole second", untrusted, turn(0, 0, stoppedAt.Truncate(time.Second)), Recorded},
+		{"no stop position: timed after", legacy, turn(240, 250, after), OffTheRecord},
+		{"no stop position: timed before", legacy, turn(240, 250, before), Recorded},
+		{"no stop position: untimed", legacy, turn(240, 250, time.Time{}), UnplaceableAfterStop},
+		{"a title before the stop's position", stopped(), titled(240, 250, time.Time{}), Recorded},
+		{"a title a later turn puts before the stop", legacy, titled(240, 250, before), Recorded},
+		{"a title nothing puts before the stop", legacy, titled(240, 250, time.Time{}), OffTheRecord},
+		{"a title a later turn leaves after the stop", legacy, titled(240, 250, after), OffTheRecord},
+		{"owing no tail: nothing to place against", owesNothing, turn(0, 0, after), Recorded},
+	}
+	for _, tt := range tests {
+		require.Equal(t, tt.want, Place(tt.state, tt.entry), tt.name)
+	}
+}
+
+// A replay of an owed tail writes a turn it cannot show predates the stop as
+// a gap line: that something was there is recorded, never what.
+func TestAnUntimedTurnInAnOwedTailBecomesAGap(t *testing.T) {
+	t.Parallel()
+	stoppedAt := time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC)
+	state := RecordingState{StoppedAt: &stoppedAt, FinalDrainPending: true}
+	path := filepath.Join(t.TempDir(), "raw.jsonl")
+	w, err := NewRawWriter(path, "")
+	require.NoError(t, err)
+	require.NoError(t, w.DecideEntriesFor(&state, "", nil, CheckTranscript(&state)))
+	untimed := Entry{Type: EntryTypeAssistant, Content: "PRIVATE, maybe after the stop"}
+	require.NoError(t, w.WriteEntry(&untimed))
+	require.NoError(t, w.Close())
+	written, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, `{"reason":"unplaceable_after_stop","type":"gap"}`+"\n", string(written))
 }

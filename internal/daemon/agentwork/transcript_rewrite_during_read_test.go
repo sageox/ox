@@ -49,28 +49,39 @@ func pausedByPosition(pausedAt time.Time) adapters.RawEntry {
 }
 
 // rewritingReader returns one paused turn on every read of its first range,
-// rewriting the transcript while it reads it the first time.
+// rewriting the transcript while it reads it the first time. Every later read
+// waits for release, so a test can check what the first read left behind
+// before any retry runs.
 type rewritingReader struct {
 	mu         sync.Mutex
 	transcript string
 	entry      adapters.RawEntry
 	from       int64 // the range's start: the cursor the turn is read at
 	reads      int
+	release    chan struct{}
+	freed      sync.Once
 	t          *testing.T
 }
 
 func (r *rewritingReader) ReadFromOffset(_ string, offset int64) ([]adapters.RawEntry, int64, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.reads++
-	if r.reads == 1 {
+	first := r.reads == 1
+	r.mu.Unlock()
+	if first {
 		rewriteTranscript(r.t, r.transcript)
+	} else if r.release != nil {
+		<-r.release // not under the mutex: readCount stays answerable
 	}
 	if offset > r.from {
 		return nil, offset, nil // past the turn: nothing new
 	}
 	return []adapters.RawEntry{r.entry}, r.from + 1, nil
 }
+
+// free lets every waiting read go. Deferred too, so a failed assertion still
+// frees a blocked read and the watcher can stop.
+func (r *rewritingReader) free() { r.freed.Do(func() { close(r.release) }) }
 
 func (r *rewritingReader) readCount() int {
 	r.mu.Lock()
@@ -100,7 +111,7 @@ func TestPollSessionRetriesWhatItReadWhileTheTranscriptWasRewritten(t *testing.T
 	rw, err := session.NewRawWriter(rawPath, "")
 	require.NoError(t, err)
 	defer rw.Close()
-	reader := &rewritingReader{transcript: transcript, entry: pausedByPosition(pausedAt), t: t}
+	reader := &rewritingReader{transcript: transcript, entry: pausedByPosition(pausedAt), release: make(chan struct{}), t: t}
 	m := NewSessionWatcherManager(slog.New(slog.DiscardHandler))
 	aw := &activeWatcher{sessionName: "s", adapterName: "opencode", sessionFile: "opencode:ses_x", cachePath: cache}
 
@@ -110,11 +121,14 @@ func TestPollSessionRetriesWhatItReadWhileTheTranscriptWasRewritten(t *testing.T
 		defer close(done)
 		m.pollSession(ctx, aw, reader, rw, 0)
 	}()
-	defer func() { cancel(); <-done }()
+	defer func() { reader.free(); cancel(); <-done }()
 
-	waitFor(t, "the first read", func() bool { return reader.readCount() >= 1 })
+	// the second read starts only once the first read's batch was decided,
+	// and waits there: what the first read left is fixed until released
+	waitFor(t, "the retry to begin", func() bool { return reader.readCount() >= 2 })
 	require.Zero(t, countOccurrences(t, rawPath, "PAUSED"), "nothing read during the rewrite is committed")
 	require.Zero(t, persistedOffset(t, recPath), "the cursor stays")
+	reader.free()
 	waitFor(t, "a later tick to commit the settled read", func() bool {
 		return countOccurrences(t, rawPath, "PAUSED") == 1 && persistedOffset(t, recPath) == 1
 	})
@@ -148,22 +162,26 @@ func TestCatchUpRetriesWhatItReadWhileTheTranscriptWasRewritten(t *testing.T) {
 	raw := filepath.Join(dir, "raw.jsonl")
 	prefix := []byte("{\"type\":\"header\"}\n")
 	require.NoError(t, os.WriteFile(raw, prefix, 0o600))
-	reader := &rewritingReader{transcript: transcript, entry: pausedByPosition(pausedAt), from: 1, t: t}
+	reader := &rewritingReader{transcript: transcript, entry: pausedByPosition(pausedAt), from: 1, release: make(chan struct{}), t: t}
 	adapter := rewritingCatchUpAdapter{testAdapter: &testAdapter{name: "codex"}, reader: reader}
 	mgr := newTestWatcherManager(t)
 	aw := &activeWatcher{cachePath: dir, sessionName: "catch-up", done: make(chan struct{}), startOffset: 1}
 	ctx, cancel := context.WithCancel(context.Background())
 	mgr.wg.Add(1)
 	go mgr.runWatcher(ctx, aw, adapter, raw)
-	defer func() { cancel(); <-aw.done }()
+	defer func() { reader.free(); cancel(); <-aw.done }()
 
-	waitFor(t, "catch-up's read", func() bool { return reader.readCount() >= 1 })
+	// the poll loop's read starts only once catch-up decided its batch, and
+	// waits: what catch-up left is fixed until released
+	waitFor(t, "polling to begin", func() bool { return reader.readCount() >= 2 })
 	stored, err := session.ReadRecordingStateFile(dir)
 	require.NoError(t, err)
-	if reader.readCount() == 1 {
-		require.EqualValues(t, 1, stored.SourceOffset, "the cursor stays")
-		require.Equal(t, 0, countOccurrences(t, raw, "PAUSED"), "nothing read during the rewrite is committed")
-	}
+	require.EqualValues(t, 1, stored.SourceOffset, "the cursor stays")
+	require.Zero(t, stored.EntryCount)
+	data, err := os.ReadFile(raw)
+	require.NoError(t, err)
+	require.Equal(t, prefix, data, "nothing read during the rewrite is committed")
+	reader.free()
 	waitFor(t, "a poll tick to commit the settled read", func() bool {
 		stored, err := session.ReadRecordingStateFile(dir)
 		return err == nil && stored.SourceOffset == 2 && countOccurrences(t, raw, "PAUSED") == 1
@@ -177,13 +195,32 @@ type tailAdapter struct {
 	adapters.Adapter
 	entries []adapters.RawEntry
 	during  func(path string) // runs while the read is in progress, as the agent writing on
+	mu      sync.Mutex
+	offsets []int64 // each offset a read asked for
+	want    int64   // the offset the owed tail is at; any other read finds nothing
+	next    int64   // the cursor a read moves to; 400 when unset
 }
 
-func (a *tailAdapter) ReadFromOffset(path string, _ int64) ([]adapters.RawEntry, int64, error) {
+func (a *tailAdapter) ReadFromOffset(path string, offset int64) ([]adapters.RawEntry, int64, error) {
+	a.mu.Lock()
+	a.offsets = append(a.offsets, offset)
+	a.mu.Unlock()
 	if a.during != nil {
 		a.during(path)
 	}
+	if a.want > 0 && offset != a.want {
+		return nil, offset, nil
+	}
+	if a.next > 0 {
+		return a.entries, a.next, nil
+	}
 	return a.entries, 400, nil
+}
+
+func (a *tailAdapter) readAt() []int64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]int64(nil), a.offsets...)
 }
 
 // stoppedWithPendingDrain is a codex recording a hook stopped (StoppedAt
@@ -252,6 +289,7 @@ func TestRecoveryDrainsTheTailAStopsFinalDrainLeft(t *testing.T) {
 	require.Contains(t, string(data), "captured turn")
 	require.Contains(t, string(data), "the unread tail")
 	require.NotContains(t, string(data), "written after the stop")
+	require.Equal(t, []int64{300}, adapter.readAt(), "the tail is read from the persisted cursor, never the captured prefix again")
 }
 
 // Recovery that cannot drain the pending tail either (the transcript still
