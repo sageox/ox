@@ -25,34 +25,6 @@ func setupPackageLevelTest(t *testing.T) {
 
 // --- Feature flag tests ---
 
-func TestIsAuthRequired(t *testing.T) {
-	tests := []struct {
-		name  string
-		value string
-		want  bool
-	}{
-		{"empty", "", false},
-		{"true", "true", true},
-		{"TRUE", "TRUE", true},
-		{"True", "True", true},
-		{"1", "1", true},
-		{"yes", "yes", true},
-		{"YES", "YES", true},
-		{"false", "false", false},
-		{"0", "0", false},
-		{"no", "no", false},
-		{"random", "random", false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("FEATURE_AUTH", tt.value)
-			got := IsAuthRequired()
-			assert.Equal(t, tt.want, got)
-		})
-	}
-}
-
 func TestIsCloudEnabled(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -102,35 +74,24 @@ func TestIsPostMVPEnabled(t *testing.T) {
 	}
 }
 
-// --- RequireAuth middleware tests ---
+// --- IsAuthenticated: the login check doctor and prime rely on ---
 
-func TestRequireAuth_AuthNotRequired(t *testing.T) {
-	t.Setenv("FEATURE_AUTH", "false")
-
-	err := RequireAuth()
-	assert.NoError(t, err, "should pass when auth not required")
-}
-
-func TestRequireAuth_AuthRequired_NotAuthenticated(t *testing.T) {
-	t.Setenv("FEATURE_AUTH", "true")
+// TestIsAuthenticated_NoCredential proves a machine that never logged in reads
+// as signed out without an error: being logged out is a normal state.
+func TestIsAuthenticated_NoCredential(t *testing.T) {
 	setupPackageLevelTest(t)
 
-	err := RequireAuth()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "authentication required")
+	ok, err := IsAuthenticated()
+	require.NoError(t, err)
+	assert.False(t, ok)
 }
 
-// TestRequireAuth_AuthRequired_ValidToken is the only positive-path test of the
-// auth gate: it proves RequireAuth ADMITS a coworker holding a credential the
-// server accepts. Every other RequireAuth test asserts a refusal, so without
-// this one a gate that refused everything — or returned an error
-// unconditionally — would leave the suite green while locking every user out of
-// init, doctor, and status.
-func TestRequireAuth_AuthRequired_ValidToken(t *testing.T) {
-	t.Setenv("FEATURE_AUTH", "true")
+// TestIsAuthenticated_ValidToken is the positive path: a credential the server
+// accepts is admitted. Without it, a check that refused everything would leave
+// the suite green while telling every coworker to log in again.
+func TestIsAuthenticated_ValidToken(t *testing.T) {
 	setupPackageLevelTest(t)
 
-	// RequireAuth now does server-side validation, so we need a twinapi
 	tw := twinapi.Start(t)
 	t.Setenv("SAGEOX_ENDPOINT", tw.URL())
 
@@ -144,8 +105,9 @@ func TestRequireAuth_AuthRequired_ValidToken(t *testing.T) {
 	}
 	require.NoError(t, SaveToken(token))
 
-	err := RequireAuth()
-	assert.NoError(t, err)
+	ok, err := IsAuthenticated()
+	require.NoError(t, err)
+	assert.True(t, ok)
 }
 
 // --- OAuth error types ---

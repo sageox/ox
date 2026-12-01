@@ -208,12 +208,6 @@ read summary.has_failed for the result and the process exit code for scripting.`
 		}
 		endpointSlug := endpoint.NormalizeSlug(projectEndpoint)
 
-		// check authentication status (only gate on auth when auth is required)
-		authenticated := true
-		if auth.IsAuthRequired() {
-			authenticated, _ = auth.IsAuthenticatedForEndpoint(projectEndpoint)
-		}
-
 		// check if project is initialized (only relevant if in a git repo)
 		projectInitialized := gitRoot != "" && config.IsInitialized(gitRoot)
 
@@ -271,8 +265,13 @@ read summary.has_failed for the result and the process exit code for scripting.`
 			return doctorExitError(true, "Setup")
 		}
 
-		// short-circuit with setup guidance if not ready
-		if !authenticated || !projectInitialized {
+		// Short-circuit with setup guidance only when the project is not
+		// initialized. An initialized project with a lapsed login runs the
+		// full check pipeline instead, where checkAuthentication reports it:
+		// stopping here would also hide every local repair, and an offline
+		// coworker would be told to log in when the network is the problem.
+		if !projectInitialized {
+			authenticated, _ := auth.IsAuthenticatedForEndpoint(projectEndpoint)
 			if cfg != nil && cfg.JSON {
 				checks := []JSONCheckResult{}
 				if !authenticated {
@@ -281,12 +280,10 @@ read summary.has_failed for the result and the process exit code for scripting.`
 						Message: fmt.Sprintf("not authenticated to %s — %s", endpointSlug, auth.ReauthenticationRemedy(projectEndpoint)),
 					})
 				}
-				if !projectInitialized {
-					checks = append(checks, JSONCheckResult{
-						Name: "project initialized", Status: "failed",
-						Message: "not initialized — run 'ox init' to set up this project",
-					})
-				}
+				checks = append(checks, JSONCheckResult{
+					Name: "project initialized", Status: "failed",
+					Message: "not initialized — run 'ox init' to set up this project",
+				})
 				if err := cli.PrintJSONTo(cmd.OutOrStdout(), JSONDoctorOutput{
 					Summary:    JSONSummary{Failed: len(checks), HasFailed: true},
 					Categories: []JSONCategory{{Name: "Setup", Checks: checks}},
@@ -317,13 +314,11 @@ read summary.has_failed for the result and the process exit code for scripting.`
 				)
 			}
 
-			if !projectInitialized {
-				steps = append(steps,
-					fmt.Sprintf("%s  Step 2: Run %s to initialize this project",
-						ui.MutedStyle.Render(ui.TimelineCircle),
-						cli.StyleCommand.Render("ox init")),
-				)
-			}
+			steps = append(steps,
+				fmt.Sprintf("%s  Step 2: Run %s to initialize this project",
+					ui.MutedStyle.Render(ui.TimelineCircle),
+					cli.StyleCommand.Render("ox init")),
+			)
 
 			content := strings.Join(steps, "\n")
 			fmt.Fprintln(w, ui.RenderBox("Setup Required", content, ui.BoxWarning))

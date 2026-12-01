@@ -23,7 +23,7 @@ func (EnvProvider) Patch(_ context.Context) (*Patch, Source, error) {
 		// BulletinEnabled and GitHubMirrorEnabled are deliberately absent: they are
 		// server-evaluated rollouts, and a local env var must not be able to turn
 		// on a command or relay that publishes to the team's board.
-		// FEATURE_AUTH and FEATURE_CLOUD are account-level; not mapped to Flags.
+		// FEATURE_CLOUD is account-level; not mapped to Flags.
 		// FEATURE_POST_MVP gates multiple unrelated features; callers continue to
 		// use auth.IsPostMVPEnabled() directly until those features are broken out.
 	}
