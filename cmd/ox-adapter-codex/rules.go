@@ -46,7 +46,7 @@ const codexRulesContent = "# " + codexRulesMarker + `
 # ~/.local/share/sageox and .sageox/agent_instances, so priming worked on some
 # runs and failed on others. A command that matches an allow rule runs outside
 # the sandbox without a prompt. These rules allow only commands that take no
-# session id and cannot delete or upload anything.
+# session id and cannot delete or upload anything (deleting a murmur still asks).
 #
 # Commands that carry a session id ("ox agent <id> session stop") are left on
 # Codex's normal approval: a rule cannot wildcard the id, and the same prefix
@@ -75,7 +75,31 @@ prefix_rule(
     match = ["ox murmur --topic=wip editing hooks"],
     not_match = ["ox login", "ox session push-summary"],
 )
+
+# The strictest matching rule wins, so this keeps Codex's prompt for deleting a
+# murmur even though the rule above allows the rest of "ox murmur".
+prefix_rule(
+    pattern = ["ox", "murmur", "delete"],
+    decision = "prompt",
+    justification = "SageOx: deleting a murmur removes it for the whole team",
+    match = ["ox murmur delete mur_123"],
+    not_match = ["ox murmur --topic=wip editing hooks"],
+)
 `
+
+// codexUserDir is the directory Codex reads user-wide hooks, config and rules
+// from: CODEX_HOME when set, otherwise ~/.codex. An unknown home directory is an
+// error: the path would otherwise be relative to wherever the command ran.
+func codexUserDir() (string, error) {
+	if dir := os.Getenv("CODEX_HOME"); dir != "" {
+		return dir, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return "", errors.New("the home directory is unknown")
+	}
+	return filepath.Join(home, codexUserPath), nil
+}
 
 // resolveRulesPath is where Codex loads this scope's command rules from, and
 // the directory the path must stay inside. User scope follows CODEX_HOME, which
@@ -83,13 +107,9 @@ prefix_rule(
 // otherwise be relative to wherever the command ran.
 func resolveRulesPath(repoRoot, scope string) (path, root string, err error) {
 	if scope == "user" {
-		base := os.Getenv("CODEX_HOME")
-		if base == "" {
-			home, homeErr := os.UserHomeDir()
-			if homeErr != nil || home == "" {
-				return "", "", errors.New("the home directory is unknown")
-			}
-			base = filepath.Join(home, codexUserPath)
+		base, err := codexUserDir()
+		if err != nil {
+			return "", "", err
 		}
 		return filepath.Join(base, codexRulesDir, codexRulesFile), base, nil
 	}
@@ -136,11 +156,10 @@ func firstLine(s string) string {
 	return line
 }
 
-// installRules writes the command rules. It returns the path only when it
-// wrote the file: init rolls back every file an adapter reports, so reporting
-// an unchanged file would let a failed init delete rules that already worked.
-// It returns "" when a person owns the file or a link leads out of the scope,
-// and leaves both alone.
+// installRules writes the command rules and returns their path, whether it
+// wrote the file or found it current, so init stages it with the hooks. It
+// returns "" when a person owns the file or a link leads out of the scope, and
+// leaves both alone.
 func installRules(repoRoot, scope string) (string, error) {
 	path, root, err := resolveRulesPath(repoRoot, scope)
 	if err != nil {
@@ -161,7 +180,7 @@ func installRules(repoRoot, scope string) (string, error) {
 			return "", nil
 		}
 		if string(existing) == codexRulesContent {
-			return "", nil
+			return path, nil
 		}
 	case !errors.Is(err, fs.ErrNotExist):
 		return "", fmt.Errorf("reading %s: %w", path, err)

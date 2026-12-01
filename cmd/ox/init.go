@@ -830,6 +830,11 @@ func runInit() error {
 		tracker.trackModifiedFile(devinConfig)
 	}
 
+	// The Codex adapter reports its command rules on every install, changed or
+	// not, so init stages them. A file that already existed must be restored,
+	// not deleted, if init fails after this point.
+	preexistingCodexRules := snapshotPreexistingCodexRules(tracker, gitRoot, selectedAgents)
+
 	// detect and install agent hooks
 	// installAgentHooks returns absolute, existence-verified paths inside
 	// gitRoot — do NOT re-join against gitRoot here. Doing so was half of
@@ -879,12 +884,11 @@ func runInit() error {
 
 	// Every installed path is tracked for ROLLBACK, but only the non-reserved ones
 	// are staged — see stageableInstalledPaths for why.
-	for _, hookFile := range installedHooks {
-		if devinConfigExisted && hookFile == devinConfig {
-			continue
-		}
-		tracker.trackCreatedFile(hookFile)
+	preexisting := preexistingCodexRules
+	if devinConfigExisted {
+		preexisting[devinConfig] = true
 	}
+	trackCreatedHookFiles(tracker, installedHooks, preexisting)
 	for _, hookFile := range stageableInstalledPaths(gitRoot, installedHooks) {
 		// A pre-existing .devin/config.json the user keeps out of git may hold
 		// local secrets (e.g. mcpServers env): never force-add it.
@@ -1923,6 +1927,35 @@ func newInitTracker(gitRoot string) *initTracker {
 		indexEntries:  make(map[string]string),
 		modifiedFiles: make(map[string][]byte),
 	}
+}
+
+// trackCreatedHookFiles records every installed file for rollback, except those
+// that already existed and were snapshotted instead: rollback restores those
+// to their old bytes, where a "created" entry would delete the user's file.
+func trackCreatedHookFiles(tracker *initTracker, installed []string, preexisting map[string]bool) {
+	for _, hookFile := range installed {
+		if preexisting[hookFile] {
+			continue
+		}
+		tracker.trackCreatedFile(hookFile)
+	}
+}
+
+// snapshotPreexistingCodexRules snapshots the Codex command rules file when it
+// already exists, before the adapter rewrites it, and returns its path so the
+// caller does not also track it as created. Rollback then restores the user's
+// bytes instead of deleting a file this run did not create.
+func snapshotPreexistingCodexRules(tracker *initTracker, gitRoot string, selectedAgents map[string]bool) map[string]bool {
+	existed := map[string]bool{}
+	if !selectedAgents["codex"] {
+		return existed
+	}
+	rules := filepath.Join(gitRoot, ".codex", "rules", "sageox.rules")
+	if info, err := os.Lstat(rules); err == nil && info.Mode().IsRegular() {
+		tracker.trackModifiedFile(rules)
+		existed[rules] = true
+	}
+	return existed
 }
 
 // trackCreatedFile records a newly created file for ROLLBACK ONLY.

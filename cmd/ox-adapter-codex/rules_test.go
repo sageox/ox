@@ -75,18 +75,35 @@ func TestInstallHooks_UserScopeWritesUnderTheCodexHome(t *testing.T) {
 	assert.Contains(t, resp.FilesWritten, want)
 }
 
-// An install that changes nothing must not report the file: init rolls back
-// everything an adapter reports as written, so a failed init would delete rules
-// that were already working.
-func TestInstallHooks_ReportsTheRulesOnlyWhenItWroteThem(t *testing.T) {
+// init stages what the adapter reports, so an install that finds the rules
+// already current must still report them: a file created by an earlier
+// `ox integrate install --codex` and never committed would otherwise stay
+// out of the commit. Init snapshots a pre-existing file so a failed run
+// restores it instead of deleting it.
+func TestInstallHooks_ReportsTheRulesEveryTimeSoInitStagesThem(t *testing.T) {
 	repoRoot := t.TempDir()
 
 	first := installProject(t, repoRoot)
 	second := installProject(t, repoRoot)
 
 	assert.Contains(t, first.FilesWritten, rulesPath(repoRoot))
-	assert.NotContains(t, second.FilesWritten, rulesPath(repoRoot))
-	assert.FileExists(t, rulesPath(repoRoot))
+	assert.Contains(t, second.FilesWritten, rulesPath(repoRoot))
+}
+
+// Codex reads hooks and rules from CODEX_HOME when it is set. Installing them in
+// different places would report success while Codex loads neither.
+func TestInstallHooks_UserScopeKeepsHooksAndRulesTogetherUnderCodexHome(t *testing.T) {
+	home := isolateHome(t)
+	codexHome := filepath.Join(t.TempDir(), "elsewhere")
+	t.Setenv("CODEX_HOME", codexHome)
+
+	resp, err := handleInstallHooks(adapterprotocol.HookParams{Scope: "user"})
+	require.NoError(t, err)
+
+	assert.FileExists(t, filepath.Join(codexHome, codexHooksFileName))
+	assert.FileExists(t, filepath.Join(codexHome, codexRulesDir, codexRulesFile))
+	assert.NoDirExists(t, filepath.Join(home, ".codex"))
+	assert.Contains(t, resp.FilesWritten, filepath.Join(codexHome, codexHooksFileName))
 }
 
 // Codex reads user rules from CODEX_HOME when it is set.
@@ -289,6 +306,9 @@ func TestCodexRules_RealCodexAllowsOnlyTheOxCommandsRecordingNeeds(t *testing.T)
 	for _, cmd := range allowed {
 		assert.Equal(t, "allow", codexDecision(t, rules, cmd...), "%v", cmd)
 	}
+
+	// the strictest matching rule wins, so deleting a murmur keeps Codex's prompt
+	assert.Equal(t, "prompt", codexDecision(t, rules, "ox", "murmur", "delete", "mur_123"))
 
 	// everything else keeps Codex's default handling: these rules give no decision
 	for _, cmd := range [][]string{

@@ -63,14 +63,14 @@ Codex's default sandbox blocks the writes ox makes to `~/.local/share/sageox`
 and `.sageox/agent_instances`, so `ox agent prime` could succeed on one run and
 fail on the next. `ox init` and `ox integrate install --codex` therefore also
 write `.codex/rules/sageox.rules` (`$CODEX_HOME/rules/sageox.rules`, or
-`~/.codex/rules/sageox.rules`, with `--user`). A command that matches an `allow`
+`~/.codex/rules/sageox.rules`, with `--user`; user-wide hooks and rules both follow `CODEX_HOME`). A command that matches an `allow`
 rule runs outside the sandbox without a prompt. The rules allow only two
 commands that take no session id and cannot delete or upload anything:
 
 | Prefix | Used for |
 | --- | --- |
 | `ox agent prime` | loading team context and registering the session |
-| `ox murmur` | telling teammates what you are working on |
+| `ox murmur` | telling teammates what you are working on (`ox murmur delete` still asks) |
 
 Commands that carry a session id, such as `ox agent <id> session stop`, stay on
 Codex's normal approval. A rule cannot wildcard the id, and the `ox agent`

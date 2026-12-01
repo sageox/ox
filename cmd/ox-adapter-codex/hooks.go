@@ -254,8 +254,11 @@ func uninstallHooksFile(p adapterprotocol.HookParams) (*adapterprotocol.Uninstal
 
 func resolveHooksPath(repoRoot, scope string) string {
 	if scope == "user" {
-		home, _ := os.UserHomeDir()
-		return filepath.Join(home, codexUserPath, codexHooksFileName)
+		dir, err := codexUserDir()
+		if err != nil {
+			dir = filepath.Join("", codexUserPath) // unknown home: the old relative fallback
+		}
+		return filepath.Join(dir, codexHooksFileName)
 	}
 	if repoRoot == "" {
 		log.Println("WARN: resolveHooksPath called with empty repoRoot, falling back to cwd")
@@ -266,8 +269,11 @@ func resolveHooksPath(repoRoot, scope string) string {
 
 func resolveConfigPath(repoRoot, scope string) string {
 	if scope == "user" {
-		home, _ := os.UserHomeDir()
-		return filepath.Join(home, codexUserPath, codexConfigFile)
+		dir, err := codexUserDir()
+		if err != nil {
+			dir = filepath.Join("", codexUserPath) // unknown home: the old relative fallback
+		}
+		return filepath.Join(dir, codexConfigFile)
 	}
 	if repoRoot == "" {
 		log.Println("WARN: resolveConfigPath called with empty repoRoot, falling back to cwd")
