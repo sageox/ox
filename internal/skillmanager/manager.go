@@ -68,6 +68,17 @@ type FileAction struct {
 	Digest         string
 }
 
+// Reasons for a conflict where ox holds no record of writing the file.
+//
+// The text says what ox knows, not who wrote the file. "Not managed by ox"
+// read as if a stranger had put the file there, but the same state is a skill
+// a teammate's ox committed: .sageox/skills.lock.json records ownership, and a
+// machine that has not adopted that file has no entry for it.
+const (
+	ReasonUnrecordedSkill = "ox has no record of writing this skill"
+	ReasonUnrecordedRule  = "ox has no record of writing this rule"
+)
+
 // Conflict is a path ox deliberately preserves because ownership is absent or
 // the bytes no longer match the last installed digest.
 type Conflict struct {
@@ -903,7 +914,7 @@ func planRuleFiles(
 			owned = true
 		}
 		if !owned {
-			plan.addConflict(target.Key, path, "existing rule is not managed by ox")
+			plan.addConflict(target.Key, path, ReasonUnrecordedRule)
 			plan.Preserves = append(plan.Preserves, path)
 			if locked {
 				next.ManagedFiles = append(next.ManagedFiles, oldFile)

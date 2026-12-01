@@ -44,7 +44,7 @@ func checkClaudeSkills(fix bool) checkResult {
 	problem := describeSkillPlan(plan)
 	if !fix {
 		if len(plan.Conflicts) > 0 && len(plan.Creates)+len(plan.Updates)+len(plan.Removes) == 0 && !plan.RetiredSelections {
-			return WarningCheck("AI coworker assets", problem, describeSkillConflicts(plan.Conflicts))
+			return WarningCheck("AI coworker assets", problem, conflictDetail(gitRoot, plan.Conflicts))
 		}
 		return FailedCheck("AI coworker assets", problem, "Run `ox doctor --fix` to reconcile unchanged managed files")
 	}
@@ -54,7 +54,7 @@ func checkClaudeSkills(fix bool) checkResult {
 	}
 	plan = applied
 	if len(plan.Conflicts) > 0 {
-		return WarningCheck("AI coworker assets", fmt.Sprintf("reconciled with %d preserved conflict(s)", len(plan.Conflicts)), describeSkillConflicts(plan.Conflicts))
+		return WarningCheck("AI coworker assets", fmt.Sprintf("reconciled with %d preserved conflict(s)", len(plan.Conflicts)), conflictDetail(gitRoot, plan.Conflicts))
 	}
 	if unusable := plan.UnusableTeamSkills(); len(unusable) > 0 {
 		return WarningCheck("AI coworker assets", describeUnusableTeamSkills(unusable),
@@ -109,6 +109,59 @@ func describeSkillConflicts(conflicts []skillmanager.Conflict) string {
 		parts = append(parts, fmt.Sprintf("%s — %s", c.Path, c.Reason))
 	}
 	return strings.Join(parts, "; ")
+}
+
+// describeSkillConflictsIn is describeSkillConflicts with one more fact for the
+// conflicts where ox has no record of writing the file: whether git already
+// tracks it.
+//
+// A tracked file with no lockfile entry on this machine is the normal state of
+// a second machine, not a stranger's file: a teammate's ox (or this coworker's
+// ox on another Mac) committed it. Saying so is what stops the coworker from
+// reading a repair as a cleanup of someone else's work.
+func describeSkillConflictsIn(gitRoot string, conflicts []skillmanager.Conflict) string {
+	if len(conflicts) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(conflicts))
+	for _, c := range conflicts {
+		reason := c.Reason
+		if isUnrecordedConflict(c) {
+			reason = "ox has no record of writing it on this machine"
+			if tracked, err := gitTracksPath(gitRoot, c.Path); err == nil && tracked {
+				reason = "committed to this repo, but " + reason
+			}
+		}
+		parts = append(parts, fmt.Sprintf("%s — %s", c.Path, reason))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// skillConflictHint is the one repair for the conflicts where ox has no record
+// of writing the file, or "" when no conflict is of that kind. ox leaves such a
+// file alone because it cannot tell a teammate's copy from a hand-written one;
+// deleting it is the coworker's statement that ox may write its own.
+func skillConflictHint(conflicts []skillmanager.Conflict) string {
+	for _, c := range conflicts {
+		if isUnrecordedConflict(c) {
+			return "ox left these files as they are. To let ox manage one, delete it and run `ox doctor --fix` (git restores a committed copy)"
+		}
+	}
+	return ""
+}
+
+func isUnrecordedConflict(c skillmanager.Conflict) bool {
+	return c.Reason == skillmanager.ReasonUnrecordedSkill || c.Reason == skillmanager.ReasonUnrecordedRule
+}
+
+// conflictDetail is what doctor prints under a conflict warning: each file and
+// why ox left it, then the repair when there is one.
+func conflictDetail(gitRoot string, conflicts []skillmanager.Conflict) string {
+	detail := describeSkillConflictsIn(gitRoot, conflicts)
+	if hint := skillConflictHint(conflicts); hint != "" {
+		detail += ". " + hint
+	}
+	return detail
 }
 
 // describeWithheldTeamSkills names each team skill ox declined to materialize

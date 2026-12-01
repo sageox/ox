@@ -50,7 +50,7 @@ func checkGitCommitHooks(fix bool) checkResult {
 
 	return FailedCheck("Git commit hooks",
 		hookNames(missing)+" not installed",
-		"Run `ox doctor --fix` or `ox integrate install` to install")
+		"Git hooks live in each clone's .git/ and do not come with `git pull`, so a new clone needs them installed. Run `ox doctor --fix` (or `ox init`) to install")
 }
 
 // hookNames renders hook names for doctor text: "post-commit hook" or

@@ -116,6 +116,19 @@ class InstallFromReleaseTest(unittest.TestCase):
                               cwd=self.root, capture_output=True, text=True,
                               timeout=60)
 
+    def finish(self):
+        """Run the closing step after a release install and capture what it prints."""
+        script = (f'source "{INSTALL_SH}"\n'
+                  f'default_install_dir() {{ echo "{self.install_dir}"; }}\n'
+                  f'install_from_release {PLATFORM} >/dev/null\n'
+                  f'finish_install\n')
+        env = {"PATH": f"{self.install_dir}:{self.bin}", "HOME": str(self.root),
+               "TMPDIR": str(self.root), "OX_INSTALL_TEST_ROOT": str(self.root),
+               "OX_INSTALL_TEST_VERSION": VERSION}
+        return subprocess.run([str(self.bin / "bash"), "-c", script], env=env,
+                              cwd=self.root, capture_output=True, text=True,
+                              timeout=60)
+
     def requested_urls(self):
         log = self.root / "requests.jsonl"
         if not log.exists():
@@ -156,6 +169,25 @@ class InstallFromReleaseTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("No prebuilt archive available", result.stdout + result.stderr)
         self.assertFalse((self.install_dir / "ox").exists())
+
+    def test_next_steps_cover_a_repo_that_is_already_set_up(self):
+        """A second machine has no guide: `ox init` joins a repo that already has .sageox/.
+
+        Failure prevented: the installer names one path, for a new repo, so a
+        coworker on a second machine runs `ox init`, hits the old "pull first"
+        stop, and has no line to read that says what an existing repo needs.
+        """
+        self.use_downloader("curl")
+        result = self.finish()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        steps = result.stdout.split("Get started:", 1)[1]
+        self.assertIn("New repo", steps)
+        self.assertIn("Existing repo", steps)
+        existing = steps.split("Existing repo", 1)[1]
+        self.assertIn(".sageox/", existing)
+        self.assertIn("git pull", existing)
+        self.assertIn("ox login", existing)
+        self.assertIn("ox init", existing)
 
 
 if __name__ == "__main__":
