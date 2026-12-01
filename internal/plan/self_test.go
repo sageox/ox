@@ -9,6 +9,7 @@ import (
 
 	"github.com/sageox/ox/internal/codedb"
 	"github.com/sageox/ox/internal/codedb/store"
+	"github.com/sageox/ox/internal/ledger"
 	"github.com/sageox/ox/internal/paths"
 )
 
@@ -45,8 +46,8 @@ func TestSelfNames_MatchEachNameOnlyAgainstItsOwnKind(t *testing.T) {
 		{"github:583231", false}, // outside news
 	}
 	for _, tt := range principals {
-		if got := self.isPrincipal(tt.id); got != tt.want {
-			t.Errorf("isPrincipal(%q) = %v, want %v", tt.id, got, tt.want)
+		if got := self.ownsMurmur(ledger.MurmurFile{PrincipalID: tt.id}); got != tt.want {
+			t.Errorf("ownsMurmur(principal %q) = %v, want %v", tt.id, got, tt.want)
 		}
 	}
 
@@ -70,27 +71,89 @@ func TestSelfNames_MatchEachNameOnlyAgainstItsOwnKind(t *testing.T) {
 	}
 }
 
-// TestWithoutSelf_KeepsEveryoneElse verifies only the coworker's own
-// annotations go, and an annotation that names nobody stays.
+// TestOwnsMurmur_AHumanAndAnAICoworkerWithOneNameAreTwoPrincipals verifies a
+// murmur is the coworker's only when its principal has the coworker's id AND
+// type.
+// Failure prevented: an AI coworker named "sam" runs the plan, a teammate
+// signed in as sam@example.com murmurs about a cited file, and the teammate's
+// collision is dropped as the AI coworker's own (and the reverse).
+func TestOwnsMurmur_AHumanAndAnAICoworkerWithOneNameAreTwoPrincipals(t *testing.T) {
+	murmur := func(id, kind string) ledger.MurmurFile {
+		return ledger.MurmurFile{PrincipalID: id, PrincipalType: kind}
+	}
+	var person, bot selfNames
+	person.addPrincipal("sam")
+	bot.addAIPrincipal("sam")
+
+	tests := []struct {
+		name string
+		self selfNames
+		m    ledger.MurmurFile
+		want bool
+	}{
+		{"a person's untyped murmur is theirs", person, murmur("sam", ""), true},
+		{"a person's typed murmur is theirs", person, murmur("sam", "human"), true},
+		{"the AI coworker's murmur is not a person's", person, murmur("sam", "ai"), false},
+		{"the AI coworker's murmur is its own", bot, murmur("sam", "ai"), true},
+		{"a person's murmur is not the AI coworker's", bot, murmur("sam", "human"), false},
+		{"an untyped murmur is not the AI coworker's", bot, murmur("sam", ""), false},
+		{"outside news is nobody's", person, murmur("sam", ledger.PrincipalTypeExternal), false},
+		{"an unknown type is nobody's", person, murmur("sam", "robot"), false},
+		{"a murmur with no principal is nobody's", person, murmur("", ""), false},
+	}
+	for _, tt := range tests {
+		if got := tt.self.ownsMurmur(tt.m); got != tt.want {
+			t.Errorf("%s: ownsMurmur = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// TestWithoutOwnMurmurs_KeepsEveryoneElse verifies only the coworker's own
+// murmurs go.
+// Failure prevented: a filter that drops a teammate's murmur along with the
+// author's, or drops everything when no identity is known.
+func TestWithoutOwnMurmurs_KeepsEveryoneElse(t *testing.T) {
+	var self selfNames
+	self.addPrincipal("john-doe")
+	ms := []ledger.MurmurFile{
+		{ID: "own", PrincipalID: "john-doe"},
+		{ID: "teammate", PrincipalID: "alice"},
+		{ID: "near-name", PrincipalID: "johndoe"},
+		{ID: "agent-only", AgentID: "Ox1ABC"},
+	}
+	var got []string
+	for _, m := range withoutOwnMurmurs(ms, self) {
+		got = append(got, m.ID)
+	}
+	if !equalStrings(got, []string{"teammate", "near-name", "agent-only"}) {
+		t.Errorf("kept %v, want the teammate, the near name and the agent-only murmur", got)
+	}
+	if got := withoutOwnMurmurs(ms, selfNames{}); len(got) != 4 {
+		t.Errorf("an empty identity must drop nothing, got %d of 4", len(got))
+	}
+}
+
+// TestWithoutSelf_KeepsEveryoneElse verifies only the coworker's own routes go,
+// and an annotation that names nobody stays.
 // Failure prevented: a filter that drops contention badges (no Expert) or a
 // teammate's badge along with the author's.
 func TestWithoutSelf_KeepsEveryoneElse(t *testing.T) {
 	var self selfNames
-	self.addPrincipal("john-doe")
+	self.addAuthor("John Doe")
 	anns := []Annotation{
-		{Type: BadgeCollision, Why: "own", Expert: "john-doe"},
-		{Type: BadgeCollision, Why: "teammate", Expert: "alice"},
-		{Type: BadgeCollision, Why: "teammate, near name", Expert: "johndoe"},
+		{Type: BadgeExpertRoute, Why: "own", Expert: "John Doe"},
+		{Type: BadgeExpertRoute, Why: "teammate", Expert: "alice"},
+		{Type: BadgeExpertRoute, Why: "teammate, near name", Expert: "John-Doe"},
 		{Type: BadgeCollision, Why: "contention"}, // no Expert
 	}
-	got := withoutSelf(anns, self.isPrincipal)
+	got := withoutSelf(anns, self.isAuthor)
 	if len(got) != 3 || got[0].Why != "teammate" || got[1].Why != "teammate, near name" || got[2].Why != "contention" {
 		t.Fatalf("withoutSelf = %+v, want the two teammates and the contention badge", got)
 	}
 	if got := withoutSelf(anns, nil); len(got) != 4 {
 		t.Errorf("with no known identity nothing may be dropped, got %d of 4", len(got))
 	}
-	if got := withoutSelf(anns, selfNames{}.isPrincipal); len(got) != 4 {
+	if got := withoutSelf(anns, selfNames{}.isAuthor); len(got) != 4 {
 		t.Errorf("an empty identity must drop nothing, got %d of 4", len(got))
 	}
 }

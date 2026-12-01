@@ -48,11 +48,7 @@ func (d *collisionDetector) Detect(ctx context.Context, in Input, gitRoot string
 
 	var annotations []Annotation
 	annotations = append(annotations, d.detectCodeDB(ctx, gitRoot, files)...)
-	// The author's own murmurs are not a collision with anyone. Open PRs are
-	// not filtered: their author is a GitHub login, which ox cannot match to
-	// the coworker from local data.
-	murmurs := withoutSelf(d.detectMurmurs(gitRoot, in, files), selfResolver(gitRoot).isPrincipal)
-	annotations = append(annotations, withoutReportedPRs(murmurs, annotations)...)
+	annotations = append(annotations, withoutReportedPRs(d.detectMurmurs(gitRoot, in, files), annotations)...)
 
 	if len(annotations) == 0 {
 		return nil, nil
@@ -248,6 +244,12 @@ func (d *collisionDetector) detectMurmurs(gitRoot string, in Input, files []stri
 
 	murmurs, err := ledger.ReadMurmursInWindow(ledgerPath, murmurWindowHours)
 	if err != nil || len(murmurs) == 0 {
+		return nil
+	}
+	// The author's own murmurs are not a collision with anyone. Open PRs are
+	// not filtered: their author is a GitHub login, which ox cannot match to
+	// the coworker from local data.
+	if murmurs = withoutOwnMurmurs(murmurs, selfResolver(gitRoot)); len(murmurs) == 0 {
 		return nil
 	}
 
