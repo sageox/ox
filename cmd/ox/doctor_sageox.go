@@ -703,9 +703,13 @@ func cloudDoctorUnavailableDetail(err error) string {
 	case reqErr.Offline():
 		return fmt.Sprintf("Could not reach SageOx cloud, so ox looks offline (%s).", cause) + indent +
 			skipped + " No action needed until the network is back."
-	case reqErr.Status == 401 || reqErr.Status == 403:
-		return fmt.Sprintf("SageOx cloud rejected this login (HTTP %d).", reqErr.Status) + indent +
+	case reqErr.Status == 401:
+		return "SageOx cloud rejected this login (HTTP 401)." + indent +
 			"Run `ox login` to sign in again. " + skipped
+	case reqErr.Status == 403:
+		// signed in, but not allowed: logging in again will not change that
+		return "SageOx cloud denied this account permission for this repo (HTTP 403)." + indent +
+			"Ask a team admin for access. " + skipped
 	case reqErr.Status == 404:
 		return "SageOx cloud answered HTTP 404: it has no diagnostics for this repo." + indent +
 			"You are online. " + skipped

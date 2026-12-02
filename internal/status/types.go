@@ -185,6 +185,10 @@ type DaemonJSON struct {
 	SyncsLastHour int              `json:"syncs_last_hour,omitempty"`
 	LastError     string           `json:"last_error,omitempty"`
 	AgentWorker   *AgentWorkerJSON `json:"agent_worker,omitempty"`
+
+	// Unresponsive is true when the daemon process is alive but did not answer
+	// the status request in time. Running stays true: the process exists.
+	Unresponsive bool `json:"unresponsive,omitempty"`
 }
 
 // AgentWorkerJSON represents the agent worker status in JSON output.

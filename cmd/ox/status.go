@@ -1259,12 +1259,15 @@ func renderDaemonSyncSection(ds *daemon.StatusData, syncHistory []daemon.SyncEve
 		case daemon.DaemonStateStuck:
 			b.WriteString(statusMutedStyle.Render("⚠ stuck — process is running but not accepting connections (restart with 'ox daemon restart')"))
 		case daemon.DaemonStateRunning:
-			// a live process whose status request failed: `ox doctor` says the
-			// daemon is running, so "not started" here would contradict it
-			b.WriteString(formatValue("running but not answering", "warning"))
+			// a live process whose status request got no answer in the time
+			// allowed: `ox doctor` says the daemon is running, so "not started"
+			// here would contradict it. One missed call is not proof the daemon
+			// is stuck (it may be mid-sync), so do not order a restart; `ox
+			// doctor` runs the longer health check that can say so.
+			b.WriteString(formatValue("running, no answer in time", "warning"))
 			b.WriteString("\n")
 			b.WriteString(statusLabelStyle.Render(""))
-			b.WriteString(statusMutedStyle.Render("restart it with 'ox daemon restart'"))
+			b.WriteString(statusMutedStyle.Render("daemon busy or slow; 'ox doctor' checks it"))
 		default:
 			if projectInitialized {
 				b.WriteString(statusMutedStyle.Render("⟳ not started — run 'ox daemon start' or will auto-start on next agentic coding session"))
@@ -2212,6 +2215,15 @@ func buildStatusJSON(authenticated bool, authErr error, token *auth.StoredToken,
 			output.Daemon.TotalSyncs = daemonStatus.TotalSyncs
 			output.Daemon.SyncsLastHour = daemonStatus.SyncsLastHour
 			output.Daemon.LastError = daemonStatus.LastError
+		} else {
+			// No status reply. A process that is alive but did not answer is
+			// still running; reporting running=false sent callers to start a
+			// second daemon. Unresponsive says the answer is missing, not why.
+			switch daemonGetState() {
+			case daemon.DaemonStateRunning, daemon.DaemonStateStuck:
+				output.Daemon.Running = true
+				output.Daemon.Unresponsive = true
+			}
 		}
 		// agent worker status
 		output.Daemon.AgentWorker = buildAgentWorkerJSON()

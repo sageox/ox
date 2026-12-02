@@ -108,3 +108,36 @@ func TestStatusData_LatestSync(t *testing.T) {
 		})
 	}
 }
+
+// TestDaemonStatus_TeamSyncsDoNotHideAStalledLedger pins that the status
+// reply keeps the Ledger sync time apart from the newest sync of any type.
+//
+// Failure prevented: the reply's LastSync became the newest sync of any type
+// so `ox doctor` and `ox status` would agree, and determineHealth reads that
+// field. A Team Context syncing every minute then kept the daemon "healthy"
+// while the Ledger had not pulled for hours.
+func TestDaemonStatus_TeamSyncsDoNotHideAStalledLedger(t *testing.T) {
+	t.Setenv("SAGEOX_ENDPOINT", "https://status.test.invalid")
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("OX_XDG_DISABLE", "")
+
+	cfg := DefaultConfig()
+	cfg.ProjectRoot = t.TempDir()
+	cfg.SyncIntervalRead = 10 * time.Minute
+	d := New(cfg, nil)
+	d.scheduler = NewSyncScheduler(cfg, d.logger)
+	d.scheduler.SetGlobalSyncLease("", nil)
+
+	stalled := time.Now().Add(-3 * time.Hour)
+	d.scheduler.mu.Lock()
+	d.scheduler.lastSync = stalled // the last Ledger pull
+	d.scheduler.mu.Unlock()
+	d.scheduler.recordSync("team_context", "team-1", time.Second, 0) // a fresh Team Context sync
+
+	st := (&daemonServiceImpl{d: d}).Status()
+
+	assert.True(t, st.LastSync.Equal(stalled), "LastSync must stay the Ledger sync time, got %v", st.LastSync)
+	assert.WithinDuration(t, time.Now(), st.LastSyncAny, time.Minute, "LastSyncAny is the newest sync of any type")
+	assert.WithinDuration(t, time.Now(), st.LatestSync(), time.Minute, "doctor and status still see the fresh sync")
+	assert.Equal(t, HealthWarning, determineHealth(st), "a stalled Ledger must still warn")
+}

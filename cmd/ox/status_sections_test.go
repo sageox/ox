@@ -194,11 +194,11 @@ func TestRenderDaemonSyncSection_StoppedDaemonWording(t *testing.T) {
 			wantOmits:          []string{"ox init", "ox daemon start"},
 		},
 		{
-			name:               "running but not answering is not reported as not started",
+			name:               "running but slow to answer is neither not-started nor a restart order",
 			state:              daemon.DaemonStateRunning,
 			projectInitialized: true,
-			wantContains:       []string{"not answering", "ox daemon restart"},
-			wantOmits:          []string{"not started", "auto-start"},
+			wantContains:       []string{"busy or slow", "ox doctor"},
+			wantOmits:          []string{"not started", "auto-start", "restart"},
 		},
 		{
 			name:               "stuck recommends a restart, not init",

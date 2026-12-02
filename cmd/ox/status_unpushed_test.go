@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/daemon"
 	"github.com/sageox/ox/internal/status"
 )
 
@@ -144,6 +145,49 @@ func TestTeamContextViews_ShowUnpushedCommits(t *testing.T) {
 				assert.NotContains(t, cell, "synced")
 				assert.NotContains(t, card, "synced")
 			}
+		})
+	}
+}
+
+// TestBuildStatusJSON_DaemonThatDoesNotAnswerIsStillRunning pins what
+// `ox status --json` says about a daemon whose process is alive but whose
+// status request got no answer in time.
+//
+// Failure prevented: the JSON said daemon.running=false while the text view
+// and `ox doctor` said the daemon was running, so an AI coworker reading JSON
+// ran `ox daemon start` against a daemon that was only busy.
+func TestBuildStatusJSON_DaemonThatDoesNotAnswerIsStillRunning(t *testing.T) {
+	tests := []struct {
+		name             string
+		state            daemon.DaemonState
+		status           *daemon.StatusData
+		wantRunning      bool
+		wantUnresponsive bool
+	}{
+		{"answered", daemon.DaemonStateRunning, &daemon.StatusData{Running: true, Pid: 42}, true, false},
+		{"alive but silent", daemon.DaemonStateRunning, nil, true, true},
+		{"alive but not accepting connections", daemon.DaemonStateStuck, nil, true, true},
+		{"still starting", daemon.DaemonStateStarting, nil, false, false},
+		{"not running", daemon.DaemonStateStopped, nil, false, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			prev := daemonGetState
+			daemonGetState = func() daemon.DaemonState { return tt.state }
+			t.Cleanup(func() { daemonGetState = prev })
+
+			output := buildStatusJSON(
+				false, nil, nil, "test.sageox.ai", "/tmp/auth.json", false,
+				"/tmp/config", "/tmp/cwd", "/tmp/cwd/.sageox", false,
+				nil, "/tmp/cwd", nil, nil,
+				tt.status, nil,
+				statusBubblesSummary{},
+			)
+
+			require.NotNil(t, output.Daemon)
+			assert.Equal(t, tt.wantRunning, output.Daemon.Running)
+			assert.Equal(t, tt.wantUnresponsive, output.Daemon.Unresponsive)
 		})
 	}
 }

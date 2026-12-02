@@ -30,6 +30,12 @@ func TestCloudDoctorUnavailableDetail_Wording(t *testing.T) {
 			wantOmits:    []string{"could not read", "offline"},
 		},
 		{
+			name:         "403 is a permission problem, not a missing login",
+			err:          &api.DoctorRequestError{Status: 403},
+			wantContains: []string{"HTTP 403", "permission"},
+			wantOmits:    []string{"ox login", "offline"},
+		},
+		{
 			name:         "a successful status with a bad body says the response was unreadable",
 			err:          &api.DoctorRequestError{Status: 200, Err: errors.New("invalid character")},
 			wantContains: []string{"could not read", "HTTP 200"},
