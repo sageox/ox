@@ -3304,6 +3304,7 @@ func isStaleRecording(recPath string, info os.FileInfo, pidLookup func(string) i
 		AdapterName     string     `json:"adapter_name"`
 		LastHookAt      *time.Time `json:"last_hook_at,omitempty"`
 		StoppedAt       *time.Time `json:"stopped_at,omitempty"`
+		WorkspacePath   string     `json:"workspace_path,omitempty"`
 	}
 	if jsonErr := json.Unmarshal(data, &state); jsonErr != nil {
 		age = time.Since(info.ModTime())
@@ -3357,7 +3358,7 @@ func isStaleRecording(recPath string, info os.FileInfo, pidLookup func(string) i
 		// Claude's desktop app keeps each sidebar session's process alive
 		// with no SessionEnd, so a live owner idle past the threshold is
 		// finalized; its next prompt continues it (sageox/ox#2115).
-		if state.AdapterName == "claude-code" {
+		if state.AdapterName == "claude-code" && session.OwnerIdleFinalizes(state.WorkspacePath) {
 			if idle := idleSince(state.StartedAt, state.LastHookAt, info); idle > session.OwnerIdleFinalizeAfter {
 				logger.Debug("recording process alive but idle, marking stale", "pid", pid, "idle", idle)
 				return true, idle, stalenessOwnerIdle

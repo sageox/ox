@@ -219,7 +219,7 @@ const idleNoticeAfter = time.Hour
 // idleNoticeFor explains a Claude recording whose app stays open but idle:
 // nothing ends it but the daemon's idle finalize, so say when that happens.
 func idleNoticeFor(s *session.RecordingState) string {
-	if s.AdapterName != "claude-code" || s.StoppedAt != nil || s.SuspendedAt != nil || !s.IsAgentAlive() {
+	if s.AdapterName != "claude-code" || s.StoppedAt != nil || s.SuspendedAt != nil || !s.IsAgentAlive() || !session.OwnerIdleFinalizes(s.WorkspacePath) {
 		return ""
 	}
 	idle := s.IdleFor()

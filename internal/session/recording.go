@@ -1582,6 +1582,13 @@ const GhostGracePeriod = 10 * time.Minute
 // the owner's next prompt continues the recording (sageox/ox#2115).
 const OwnerIdleFinalizeAfter = 24 * time.Hour
 
+// OwnerIdleFinalizes reports whether an idle Claude recording in projectRoot
+// is finalized while its owner lives. Only auto mode continues it on the next
+// prompt; a recording started by hand would end with nothing to resume it.
+func OwnerIdleFinalizes(projectRoot string) bool {
+	return projectRoot != "" && config.ResolveSessionRecording(projectRoot).IsAuto()
+}
+
 // IdleFor is how long the recording has gone without a hook: since its last
 // one, else since it started.
 func (r *RecordingState) IdleFor() time.Duration {

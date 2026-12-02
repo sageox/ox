@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -34,6 +35,7 @@ func TestIsStaleRecording_IdleLiveClaudeOwner(t *testing.T) {
 		{"another adapter idle a day keeps its live owner", "codex", dayAgo, &dayAgo, false, stalenessPIDAlive},
 		{"cursor keeps its own inactivity rule", "cursor", dayAgo, &dayAgo, true, "cursor_inactivity"},
 	}
+	t.Setenv(config.EnvSessionRecording, config.SessionRecordingAuto)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			recPath := writeLiveOwnerMarker(t, tt.adapter, tt.startedAt, tt.lastHookAt)
@@ -46,9 +48,24 @@ func TestIsStaleRecording_IdleLiveClaudeOwner(t *testing.T) {
 	}
 }
 
+// Only auto mode continues an idle-finalized recording on the next prompt; a
+// recording started by hand in manual mode keeps its live owner, or every
+// later turn would go unrecorded until the coworker started it again.
+func TestIsStaleRecording_IdleClaudeOwnerInManualModeKeepsItsRecording(t *testing.T) {
+	t.Setenv(config.EnvSessionRecording, config.SessionRecordingManual)
+	dayAgo := time.Now().Add(-25 * time.Hour)
+	recPath := writeLiveOwnerMarker(t, "claude-code", dayAgo, &dayAgo)
+	info, err := os.Stat(recPath)
+	require.NoError(t, err)
+	stale, _, method := isStaleRecording(recPath, info, nil, slog.Default())
+	assert.False(t, stale)
+	assert.Equal(t, stalenessPIDAlive, method)
+}
+
 // A turn that lands between detect and the reclaim under the capture lock
 // moves last_hook_at; the recording is live again and must not be cleared.
 func TestStillOwnerIdle_RechecksUnderTheLock(t *testing.T) {
+	t.Setenv(config.EnvSessionRecording, config.SessionRecordingAuto)
 	dayAgo := time.Now().Add(-25 * time.Hour)
 	recPath := writeLiveOwnerMarker(t, "claude-code", dayAgo, &dayAgo)
 	assert.True(t, stillOwnerIdle(recPath, nil, slog.Default()))
@@ -71,10 +88,11 @@ func writeLiveOwnerMarker(t *testing.T, adapter string, startedAt time.Time, las
 func writeLiveOwnerMarkerAt(t *testing.T, recPath, adapter string, startedAt time.Time, lastHookAt *time.Time) {
 	t.Helper()
 	marker := map[string]any{
-		"agent_id":     "OxIdle",
-		"started_at":   startedAt.UTC(),
-		"parent_pid":   os.Getpid(),
-		"adapter_name": adapter,
+		"agent_id":       "OxIdle",
+		"started_at":     startedAt.UTC(),
+		"parent_pid":     os.Getpid(),
+		"adapter_name":   adapter,
+		"workspace_path": filepath.Dir(recPath),
 	}
 	if lastHookAt != nil {
 		marker["last_hook_at"] = lastHookAt.UTC()
