@@ -427,6 +427,10 @@ public class OrderService implements Auditable {
         super(repo);
     }
 
+    public static OrderService create(Repository repo) {
+        return new OrderService(repo);
+    }
+
     public Order find(String id) {
         Order o = orders.get(id);
         validate(o);
@@ -451,6 +455,7 @@ record Point(int x, int y) {
 			defs: []def{
 				{"class", "OrderService", "", "", "", ""},
 				{"constructor", "OrderService", "OrderService", "", "Repository repo", "public OrderService(Repository repo)"},
+				{"method", "create", "OrderService", "OrderService", "Repository repo", "public static OrderService create(Repository repo)"},
 				{"method", "find", "OrderService", "Order", "String id", "public Order find(String id)"},
 				{"method", "sorted", "OrderService", "List<T>", "List<T> items", "public static <T> List<T> sorted(List<T> items)"},
 				{"interface", "Auditable", "", "", "", ""},
@@ -459,7 +464,7 @@ record Point(int x, int y) {
 				{"class", "Point", "", "", "", ""},
 				{"method", "sum", "Point", "int", "", "int sum()"},
 			},
-			calls: []call{{"get", "find"}, {"validate", "find"}, {"stream", "sorted"}, {"sorted", "sorted"}, {"toList", "sorted"}},
+			calls: []call{{"HashMap", "OrderService"}, {"OrderService", "create"}, {"get", "find"}, {"validate", "find"}, {"stream", "sorted"}, {"sorted", "sorted"}, {"toList", "sorted"}},
 		},
 		{
 			lang: "ruby",
@@ -478,7 +483,7 @@ record Point(int x, int y) {
     end
 
     def <=>(other)
-      total <=> other.total
+      total.<=>(other.total)
     end
   end
 end
@@ -500,7 +505,7 @@ end
 				{"class", "Receipt", "", "", "", ""},
 				{"method", "to_s", "Receipt", "", "", "def to_s"},
 			},
-			calls: []call{{"new", "build"}, {"fetch", "build"}, {"total", "<=>"}, {"format", "to_s"}},
+			calls: []call{{"new", "build"}, {"fetch", "build"}, {"<=>", "<=>"}, {"total", "<=>"}, {"format", "to_s"}},
 		},
 		{
 			lang: "php",
@@ -520,6 +525,10 @@ trait Loggable {
 class Invoice implements Payable {
     use Loggable;
 
+    public static function create(): static {
+        return new static();
+    }
+
     public function pay(float $amount): bool {
         $this->log("paid");
         $this->notifier?->send($amount);
@@ -536,7 +545,7 @@ enum Status: string {
 }
 
 function make_invoice(): Invoice {
-    return new Invoice();
+    return new Invoice(new \App\Mail\Notifier());
 }
 `,
 			defs: []def{
@@ -545,13 +554,14 @@ function make_invoice(): Invoice {
 				{"trait", "Loggable", "", "", "", ""},
 				{"method", "log", "Loggable", "void", "string $msg", "protected function log(string $msg): void"},
 				{"class", "Invoice", "", "", "", ""},
+				{"method", "create", "Invoice", "static", "", "public static function create(): static"},
 				{"method", "pay", "Invoice", "bool", "float $amount", "public function pay(float $amount): bool"},
 				{"method", "validate", "Invoice", "?bool", "float $amount", "public static function validate(float $amount): ?bool"},
 				{"type", "Status", "", "", "", ""},
 				{"enum_member", "Open", "Status", "", "", ""},
 				{"function", "make_invoice", "", "Invoice", "", "function make_invoice(): Invoice"},
 			},
-			calls: []call{{"error_log", "log"}, {"log", "pay"}, {"send", "pay"}, {"validate", "pay"}, {"positive", "validate"}},
+			calls: []call{{"error_log", "log"}, {"log", "pay"}, {"send", "pay"}, {"validate", "pay"}, {"positive", "validate"}, {"Invoice", "make_invoice"}, {"Notifier", "make_invoice"}},
 		},
 	}
 	for _, tc := range cases {

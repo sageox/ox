@@ -336,12 +336,14 @@ class Invoice {
 		{"calls:sum", "ledger.rb method total"},
 		{"calls:charge", "invoice.php method pay"},
 	} {
-		results, err := db.Search(ctx, tc.query)
-		require.NoError(t, err, tc.query)
-		var got []string
-		for _, r := range results {
-			got = append(got, r.FilePath+" "+r.SymbolKind+" "+r.SymbolName)
-		}
-		assert.Contains(t, got, tc.want, tc.query)
+		t.Run(tc.query, func(t *testing.T) {
+			results, err := db.Search(ctx, tc.query)
+			require.NoError(t, err)
+			var got []string
+			for _, r := range results {
+				got = append(got, r.FilePath+" "+r.SymbolKind+" "+r.SymbolName)
+			}
+			assert.Contains(t, got, tc.want)
+		})
 	}
 }

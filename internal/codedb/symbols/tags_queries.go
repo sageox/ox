@@ -87,10 +87,12 @@ const cppTagsQuery = `
 (call_expression (field_expression (field_identifier) @name)) @reference.call
 `
 
-// javaTagsQuery ends with two patterns that ox adds. The first replaces the
+// javaTagsQuery ends with four patterns that ox adds. The first replaces the
 // copied `(method_invocation (identifier) @name) @reference.call`, which also
 // matched the receiver: `orders.get(id)` recorded calls to `orders` and
-// `get`. The second tags records, which the copied patterns leave out.
+// `get`. The second tags records, which the copied patterns leave out. The
+// last two record `new Foo(...)` and `new Foo<>(...)` as calls to `Foo`, the
+// name a constructor is recorded under.
 const javaTagsQuery = `
 (method_declaration (identifier) @name) @definition.method
 (class_declaration (identifier) @name) @definition.class
@@ -99,15 +101,18 @@ const javaTagsQuery = `
 (constructor_declaration (identifier) @name) @definition.constructor
 (method_invocation name: (identifier) @name) @reference.call
 (record_declaration name: (identifier) @name) @definition.class
+(object_creation_expression type: (type_identifier) @name) @reference.call
+(object_creation_expression type: (generic_type (type_identifier) @name)) @reference.call
 `
 
-// rubyTagsQuery ends with five patterns that ox adds. The first two replace
+// rubyTagsQuery ends with six patterns that ox adds. The first two replace
 // the copied `(method (identifier) @name)` and `(singleton_method
 // (identifier) @name)`, which matched any identifier child: `def total = sum`
 // recorded a second method, `sum`, and a method named by an operator or a
 // setter (`def <=>(other)`, `def name=(value)`) recorded none. The next two
 // tag classes and modules named with `::` (`class Billing::Receipt`). The
-// last tags method calls, which the copied patterns leave out. A call with no
+// last two tag method calls, which the copied patterns leave out: by name,
+// and by operator in an explicit call such as `a.<=>(b)`. A call with no
 // receiver, arguments or parentheses (`notify_admin`) parses as a bare
 // identifier, as a local variable does, so it records no call.
 const rubyTagsQuery = `
@@ -119,11 +124,14 @@ const rubyTagsQuery = `
 (class name: (scope_resolution name: (constant) @name)) @definition.class
 (module name: (scope_resolution name: (constant) @name)) @definition.module
 (call method: (identifier) @name) @reference.call
+(call method: (operator) @name) @reference.call
 `
 
-// phpTagsQuery ends with five call patterns that ox adds; the copied patterns
-// tag no calls. A namespaced call such as `\App\helpers\audit($x)` records
-// its last segment, `audit`.
+// phpTagsQuery ends with seven call patterns that ox adds; the copied
+// patterns tag no calls. A namespaced name such as `\App\helpers\audit($x)`
+// records its last segment, `audit`. `new Invoice()` records a call to
+// `Invoice`; `new self`, `new static` and `new parent` name no class and
+// record none.
 const phpTagsQuery = `
 (function_definition (name) @name) @definition.function
 (method_declaration (name) @name) @definition.method
@@ -137,4 +145,6 @@ const phpTagsQuery = `
 (member_call_expression name: (name) @name) @reference.call
 (nullsafe_member_call_expression name: (name) @name) @reference.call
 (scoped_call_expression name: (name) @name) @reference.call
+((object_creation_expression (name) @name) @reference.call (#not-any-of? @name "self" "static" "parent"))
+(object_creation_expression (qualified_name (name) @name)) @reference.call
 `
