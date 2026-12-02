@@ -112,7 +112,9 @@ func (s *SyncScheduler) checkAndRunGC(ctx context.Context) <-chan struct{} {
 
 func (s *SyncScheduler) checkTeamContextGC(ctx context.Context, teamContexts []WorkspaceState) {
 	for _, ws := range teamContexts {
-		s.reportIncompleteTeamContext(ws)
+		if ws.Exists {
+			s.reportIncompleteTeamContext(ws)
+		}
 	}
 	for _, ws := range teamContexts {
 		interruptedSwap := gitutil.IsGitRepo(gcBackupPath(ws.Path))
@@ -191,9 +193,9 @@ func (s *SyncScheduler) checkTeamContextGC(ctx context.Context, teamContexts []W
 			case gcSuccess:
 				s.issues.ClearIssue(IssueTypeDirtyWorkspace, repoName)
 				s.issues.ClearIssue(IssueTypeGCFailed, repoName)
-				// the new checkout passed validateGCClone, so it has its core files
-				s.issues.ClearIssue(IssueTypeTeamContextIncomplete, repoName)
 				s.issues.ClearIssue(IssueTypeSyncBackoff, ws.ID)
+				// re-checked, not cleared: restoring local changes can delete a core file again
+				s.reportIncompleteTeamContext(ws)
 			}
 		}
 		// A reclone replaces the entire checkout, so any suspension recorded
@@ -532,7 +534,7 @@ func (s *SyncScheduler) runTriggerGC(ctx context.Context) *TriggerGCResponse {
 			if s.issues != nil {
 				s.issues.ClearIssue(IssueTypeDirtyWorkspace, name)
 				s.issues.ClearIssue(IssueTypeGCFailed, name)
-				s.issues.ClearIssue(IssueTypeTeamContextIncomplete, name)
+				s.reportIncompleteTeamContext(ws)
 				// Keyed on ws.ID, not name: shouldSyncOrBypass raises
 				// SyncBackoff with the workspace ID, while the two issues
 				// above are keyed by display name. The two read alike.
@@ -894,6 +896,15 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 	// the leftover cleanup above, so a crashed attempt's .new does not count
 	// against the space it frees.
 	if !isLedger {
+		// A recovered swap leaves .old with its cache and retries carried out.
+		// The swap below deletes it by this same rule, but only after the clone
+		// that needs its space.
+		if _, err := os.Stat(oldPath); err == nil && !cacheHoldsFiles(oldPath) {
+			if err := os.RemoveAll(oldPath); err != nil {
+				s.logger.Error("gc: cannot remove recovered old clone", "path", oldPath, "error", err)
+				return gcFailed, false
+			}
+		}
 		if fits, need, free := s.gcSecondCopyFits(ws.Path); !fits {
 			s.logger.Warn("gc: skipping reclone, not enough free disk space for a second copy",
 				"workspace", wsLabel, "need_bytes", need, "free_bytes", free)
@@ -1293,27 +1304,37 @@ func (s *SyncScheduler) gcFreeBytes(dir string) (uint64, error) {
 }
 
 // gcSecondCopyFits reports whether the filesystem holding path can take a
-// second copy of the checkout and keep gcMinFreeBytes free. Entries it cannot
-// read are left out of the size; gcCloneAboveFloor still stops a reclone that
-// turns out bigger. Free space it cannot measure counts as enough: that is
-// logged, and the reclone runs without either check.
+// fresh clone of the checkout and keep gcMinFreeBytes free. The clone is sized
+// as the checked-out files plus a .git no bigger than them: a fresh partial
+// clone's .git holds its history's commits and trees and compressed copies of
+// those files, while a full clone's or a long-lived .git is far bigger, and
+// counting it whole would refuse the reclones that reclaim it. Entries it
+// cannot read are left out; gcCloneAboveFloor still stops a reclone that turns
+// out bigger. Free space it cannot measure counts as enough: that is logged,
+// and the reclone runs without either check.
 func (s *SyncScheduler) gcSecondCopyFits(path string) (fits bool, need, free uint64) {
 	free, err := s.gcFreeBytes(filepath.Dir(path))
 	if err != nil {
 		s.logger.Warn("gc: cannot measure free disk space, recloning without the space checks", "path", path, "error", err)
 		return true, 0, 0
 	}
-	var size uint64
-	_ = filepath.WalkDir(path, func(_ string, d fs.DirEntry, err error) error {
+	gitDir := filepath.Join(path, ".git") + string(filepath.Separator)
+	var files, git uint64
+	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
 		if info, err := d.Info(); err == nil && info.Mode().IsRegular() {
-			size += uint64(info.Size()) //nolint:gosec // G115: a regular file's size is not negative
+			size := uint64(info.Size()) //nolint:gosec // G115: a regular file's size is not negative
+			if strings.HasPrefix(p, gitDir) {
+				git += size
+			} else {
+				files += size
+			}
 		}
 		return nil
 	})
-	need = size + gcMinFreeBytes
+	need = files + min(git, files) + gcMinFreeBytes
 	return free >= need, need, free
 }
 
@@ -1851,12 +1872,12 @@ func hasTeamCoreFile(repoPath string) bool {
 	return false
 }
 
-// reportIncompleteTeamContext keeps an issue raised while an existing team
-// context checkout has none of the core files validateGCClone requires of a
+// reportIncompleteTeamContext keeps an issue raised while the team context
+// checkout at ws.Path has none of the core files validateGCClone requires of a
 // fresh clone. That is the checkout git leaves when a sparse checkout fails on
 // a full disk: it rolls back to .sageox/ only.
 func (s *SyncScheduler) reportIncompleteTeamContext(ws WorkspaceState) {
-	if s.issues == nil || !ws.Exists {
+	if s.issues == nil {
 		return
 	}
 	repoName := ws.TeamName

@@ -3,6 +3,7 @@ package daemon
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -205,28 +206,90 @@ func TestTeamContextGC_ReportsCheckoutWithoutCoreFiles(t *testing.T) {
 	healthy()
 }
 
-// TestTeamContextGC_IncompleteWarningFollowsTheReclone: a reclone that repairs
-// an incomplete checkout clears the warning in the same check, and one that
-// fails leaves it raised. Failure prevented: a repaired checkout reported broken
-// until the next hourly check, or a failed repair hiding a broken checkout.
+// TestTeamContextGC_IncompleteWarningFollowsTheReclone: the warning follows what
+// a reclone leaves behind. Failure prevented: a repaired checkout reported
+// broken until the next hourly check, or a checkout still missing its core
+// files (a failed reclone, or local deletions restored onto the new clone)
+// reported repaired.
 func TestTeamContextGC_IncompleteWarningFollowsTheReclone(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real team context clones")
 	}
-	for name, recloneFails := range map[string]bool{"repairing reclone": false, "failed reclone": true} {
+	rollBack := func(t *testing.T, _, clone string) {
+		gitInDir(t, clone, "sparse-checkout", "set", "--no-cone", ".sageox/")
+	}
+	for name, tc := range map[string]struct {
+		breakCheckout func(t *testing.T, bare, clone string)
+		stillBroken   bool
+	}{
+		"reclone repairs a rolled-back checkout": {breakCheckout: rollBack},
+		"reclone fails validation": {stillBroken: true, breakCheckout: func(t *testing.T, bare, clone string) {
+			dropUpstreamCoreFiles(t, bare, clone)
+			rollBack(t, bare, clone)
+		}},
+		"reclone restores local deletions of the core files": {stillBroken: true, breakCheckout: func(t *testing.T, _, clone string) {
+			require.NoError(t, os.Remove(filepath.Join(clone, "SOUL.md")))
+			require.NoError(t, os.Remove(filepath.Join(clone, "TEAM.md")))
+		}},
+	} {
 		t.Run(name, func(t *testing.T) {
 			bare, clone, s, _ := gcSpaceTestScheduler(t)
 			s.gcFreeBytesTestHook = plentyOfSpace
-			if recloneFails {
-				dropUpstreamCoreFiles(t, bare, clone)
-			}
-			gitInDir(t, clone, "sparse-checkout", "set", "--no-cone", ".sageox/")
+			tc.breakCheckout(t, bare, clone)
 
 			for check := 1; check <= 2; check++ {
 				awaitStartupCompletion(t, s.checkAndRunGC(t.Context()))
 				_, raised := s.issues.GetIssue(IssueTypeTeamContextIncomplete, "space")
-				assert.Equal(t, recloneFails, raised, "after check %d", check)
+				assert.Equal(t, tc.stillBroken, raised, "after check %d", check)
 			}
 		})
 	}
+}
+
+// TestTeamContextGC_RecoveredSwapFreesItsOldCopyFirst: after an interrupted
+// swap is recovered, the old copy is deleted before the size check. Failure
+// prevented: the retained .old took the space the size check asked for, and
+// only the swap of a reclone that never started would have deleted it.
+func TestTeamContextGC_RecoveredSwapFreesItsOldCopyFirst(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: real team context clones")
+	}
+	bare, clone, s, _ := gcSpaceTestScheduler(t)
+	// the swap finished, the carry of the old copy did not
+	require.NoError(t, os.Rename(clone, clone+".old"))
+	require.NoError(t, exec.Command("git", "clone", "-q", "file://"+bare, clone).Run())
+	// a disk with room for a fresh clone only once .old is gone
+	s.gcFreeBytesTestHook = func(string) (uint64, error) {
+		if _, err := os.Stat(clone + ".old"); err == nil {
+			return gcMinFreeBytes, nil
+		}
+		return 1 << 50, nil
+	}
+	ws := WorkspaceState{ID: "team-space", Type: WorkspaceTypeTeamContext, TeamName: "space",
+		Path: clone, CloneURL: "file://" + bare, Exists: true}
+
+	require.Equal(t, gcSuccess, s.runBlueGreenGC(t.Context(), ws), "the reclone runs once .old is gone")
+	assert.NoDirExists(t, clone+".old")
+}
+
+// TestTeamContextGC_SizesTheCloneByItsFiles: a .git far bigger than the
+// checked-out files is not counted whole. Failure prevented: a full clone's
+// object store counted as space the fresh partial clone needs refused the
+// reclone that upgrades it and reclaims that space.
+func TestTeamContextGC_SizesTheCloneByItsFiles(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: real team context clones")
+	}
+	_, clone, s, logs := gcSpaceTestScheduler(t)
+	// 1 GiB of history the fresh clone does not fetch; sparse, so it takes no disk
+	padding, err := os.Create(filepath.Join(clone, ".git", "old-history.pack"))
+	require.NoError(t, err)
+	require.NoError(t, padding.Truncate(1<<30))
+	require.NoError(t, padding.Close())
+	// room for the checked-out files twice over, far less than the old .git
+	s.gcFreeBytesTestHook = func(string) (uint64, error) { return gcMinFreeBytes + 64<<20, nil }
+
+	awaitStartupCompletion(t, s.checkAndRunGC(t.Context()))
+
+	assert.Contains(t, logs.String(), "gc: reclone complete")
 }
