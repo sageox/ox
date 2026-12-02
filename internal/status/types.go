@@ -148,6 +148,10 @@ type LedgerJSON struct {
 	Error       string `json:"error,omitempty"`
 	Visibility  string `json:"visibility,omitempty"`
 	AccessLevel string `json:"access_level,omitempty"`
+
+	// UnpushedCommits counts local commits the upstream branch does not have.
+	// Status says "synced" only when this is zero.
+	UnpushedCommits int `json:"unpushed_commits,omitempty"`
 }
 
 // TeamContextJSON represents team context info in JSON output.
@@ -161,6 +165,10 @@ type TeamContextJSON struct {
 	Error    string     `json:"error,omitempty"`
 	LastSync *time.Time `json:"last_sync,omitempty"`
 	Stale    bool       `json:"stale,omitempty"`
+
+	// UnpushedCommits counts local commits the upstream branch does not have.
+	// Status says "synced" only when this is zero.
+	UnpushedCommits int `json:"unpushed_commits,omitempty"`
 
 	// IsRepoTeam marks the entry whose TeamID matches this repo's bound
 	// team (ProjectJSON.TeamID) — the same "(this repo)" distinction
@@ -177,6 +185,10 @@ type DaemonJSON struct {
 	SyncsLastHour int              `json:"syncs_last_hour,omitempty"`
 	LastError     string           `json:"last_error,omitempty"`
 	AgentWorker   *AgentWorkerJSON `json:"agent_worker,omitempty"`
+
+	// Unresponsive is true when the daemon process is alive but did not answer
+	// the status request in time. Running stays true: the process exists.
+	Unresponsive bool `json:"unresponsive,omitempty"`
 }
 
 // AgentWorkerJSON represents the agent worker status in JSON output.

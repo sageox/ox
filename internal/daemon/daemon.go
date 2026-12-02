@@ -1848,6 +1848,7 @@ func (s *daemonServiceImpl) Status() *StatusData {
 		WorkspacePath:      workspacePath,
 		LedgerPath:         s.d.config.LedgerPath,
 		LastSync:           s.d.scheduler.LastSync(),
+		LastSyncAny:        s.d.scheduler.LatestSyncAnyType(),
 		SyncIntervalRead:   s.d.config.SyncIntervalRead,
 		RecentErrorCount:   s.d.scheduler.RecentErrorCount(),
 		LastError:          lastErr,

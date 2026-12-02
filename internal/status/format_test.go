@@ -1,6 +1,7 @@
 package status
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -228,6 +229,26 @@ func TestFormatGitRepoStatus(t *testing.T) {
 			"uncommitted with last sync",
 			GitRepoStatus{Exists: true, UncommittedCount: 2, HasLastSync: true, LastSync: now.Add(-1 * time.Hour)},
 			"2 uncommitted (1 hour ago)", "warning",
+		},
+		{
+			"one unpushed commit is shown, not hidden behind synced",
+			GitRepoStatus{Exists: true, AheadCount: 1},
+			"1 unpushed commit", "highlight",
+		},
+		{
+			"unpushed commits below the threshold are not a warning",
+			GitRepoStatus{Exists: true, AheadCount: UnpushedWarnThreshold - 1},
+			fmt.Sprintf("%d unpushed commits", UnpushedWarnThreshold-1), "highlight",
+		},
+		{
+			"unpushed commits at the threshold warn",
+			GitRepoStatus{Exists: true, AheadCount: UnpushedWarnThreshold},
+			fmt.Sprintf("%d unpushed commits", UnpushedWarnThreshold), "warning",
+		},
+		{
+			"unpushed and uncommitted are both reported",
+			GitRepoStatus{Exists: true, UncommittedCount: 2, AheadCount: 3, HasLastSync: true, LastSync: now.Add(-5 * time.Minute)},
+			"2 uncommitted, 3 unpushed commits (5 minutes ago)", "warning",
 		},
 	}
 

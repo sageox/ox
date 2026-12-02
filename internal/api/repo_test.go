@@ -281,84 +281,132 @@ func TestGetDoctorIssues_Success_ReturnsIssues(t *testing.T) {
 	assert.Equal(t, "merge_pending", resp.Issues[0].Type)
 }
 
-func TestGetDoctorIssues_HTTP500_ReturnsNilNil(t *testing.T) {
-	t.Parallel()
-	// GetDoctorIssues uses graceful degradation - 500 returns (nil, nil)
-	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-		w.Write([]byte(`{"error":"internal error"}`))
-	}))
-	defer mockServer.Close()
+// --- GetDoctorIssues failure cause ---
+//
+// Failure prevented: `ox doctor` printed "Could not reach SageOx cloud — this
+// is normal when offline" for a 401, a 404, a 503 and a garbled body, because
+// every failure collapsed into (nil, nil). A user on a working connection was
+// told they were offline, and their agent went looking for a network fault.
+// The error must carry the cause so the caller can name it.
 
-	client := &RepoClient{
-		baseURL:    mockServer.URL,
-		httpClient: &http.Client{Timeout: 10 * time.Second},
-		version:    "test-version",
+func TestGetDoctorIssues_FailureCarriesCause(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		handler     http.HandlerFunc
+		baseURL     string // overrides the test server when set
+		wantStatus  int
+		wantOffline bool
+	}{
+		{
+			name: "HTTP 500 is a server answer, not offline",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"error":"internal error"}`))
+			},
+			wantStatus: http.StatusInternalServerError,
+		},
+		{
+			name: "HTTP 503 is a server answer, not offline",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			},
+			wantStatus: http.StatusServiceUnavailable,
+		},
+		{
+			name: "HTTP 401 is a rejected token, not offline",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+			},
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name: "HTTP 404 on both paths is a server answer, not offline",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+			},
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name: "a 200 with an unreadable body is a server answer, not offline",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`not valid json`))
+			},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name: "a connection that breaks mid-response is offline",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Length", "100")
+				_, _ = w.Write([]byte("partial")) // closes short of Content-Length
+			},
+			wantStatus:  0,
+			wantOffline: true,
+		},
+		{
+			name: "a 401 whose body breaks mid-read is still a 401",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Length", "100")
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte("partial"))
+			},
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name:        "no connection is offline",
+			baseURL:     "http://127.0.0.1:1", // nothing listens on port 1
+			wantStatus:  0,
+			wantOffline: true,
+		},
 	}
 
-	resp, err := client.GetDoctorIssues("repo_test123")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			baseURL := tt.baseURL
+			if baseURL == "" {
+				srv := httptest.NewServer(tt.handler)
+				defer srv.Close()
+				baseURL = srv.URL
+			}
+			client := &RepoClient{
+				baseURL:    baseURL,
+				httpClient: &http.Client{Timeout: 2 * time.Second},
+				version:    "test-version",
+			}
 
-	// graceful degradation: 500 returns (nil, nil), NOT an error
-	assert.NoError(t, err, "graceful degradation")
-	assert.Nil(t, resp, "graceful degradation")
+			resp, err := client.GetDoctorIssues("repo_test123")
+
+			assert.Nil(t, resp)
+			var reqErr *DoctorRequestError
+			require.ErrorAs(t, err, &reqErr, "a failed call must say why it failed")
+			assert.Equal(t, tt.wantStatus, reqErr.Status)
+			assert.Equal(t, tt.wantOffline, reqErr.Offline())
+			assert.NotEmpty(t, reqErr.Error())
+		})
+	}
 }
 
-func TestGetDoctorIssues_HTTP404_ReturnsNilNil(t *testing.T) {
+// Failure prevented: an unusable SAGEOX_ENDPOINT such as "bad%zz" failed while
+// the request was built, read as "no response", and doctor told the user to
+// wait for the network instead of fixing the setting.
+func TestGetDoctorIssues_UnbuildableRequestIsNotOffline(t *testing.T) {
 	t.Parallel()
-	// 404 means endpoint not deployed - graceful degradation
-	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer mockServer.Close()
-
 	client := &RepoClient{
-		baseURL:    mockServer.URL,
-		httpClient: &http.Client{Timeout: 10 * time.Second},
+		baseURL:    "https://bad%zz",
+		httpClient: &http.Client{Timeout: time.Second},
 		version:    "test-version",
 	}
 
 	resp, err := client.GetDoctorIssues("repo_test123")
 
-	assert.NoError(t, err)
 	assert.Nil(t, resp)
-}
-
-func TestGetDoctorIssues_NetworkError_ReturnsNilNil(t *testing.T) {
-	t.Parallel()
-	// graceful degradation for network errors
-	client := &RepoClient{
-		baseURL:    "http://localhost:99999", // invalid port
-		httpClient: &http.Client{Timeout: 1 * time.Second},
-		version:    "test-version",
-	}
-
-	resp, err := client.GetDoctorIssues("repo_test123")
-
-	// graceful degradation: network error returns (nil, nil)
-	assert.NoError(t, err, "graceful degradation")
-	assert.Nil(t, resp)
-}
-
-func TestGetDoctorIssues_MalformedJSON_ReturnsNilNil(t *testing.T) {
-	t.Parallel()
-	// graceful degradation for malformed response
-	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`not valid json`))
-	}))
-	defer mockServer.Close()
-
-	client := &RepoClient{
-		baseURL:    mockServer.URL,
-		httpClient: &http.Client{Timeout: 10 * time.Second},
-		version:    "test-version",
-	}
-
-	resp, err := client.GetDoctorIssues("repo_test123")
-
-	// graceful degradation: malformed response returns (nil, nil)
-	assert.NoError(t, err, "graceful degradation")
-	assert.Nil(t, resp)
+	var reqErr *DoctorRequestError
+	require.ErrorAs(t, err, &reqErr)
+	assert.True(t, reqErr.BadRequest)
+	assert.False(t, reqErr.Offline(), "a bad endpoint is not a network outage")
 }
 
 func TestGetDoctorIssues_EmptyIssues_ReturnsEmptyList(t *testing.T) {
