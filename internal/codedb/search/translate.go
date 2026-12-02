@@ -54,7 +54,7 @@ func orRegexMatchClause(column string, groups []string, p *paramCollector) strin
 }
 
 // patternMatchClause generates a SQL clause matching column against pattern.
-// Without case:yes both sides fold as strings.ToLower does.
+// Without case:yes both sides fold case; see foldFunc.
 func patternMatchClause(column, pattern string, p *paramCollector) string {
 	hasWild := strings.ContainsAny(pattern, "*?")
 	if hasWild {
@@ -79,9 +79,10 @@ func patternMatchClause(column, pattern string, p *paramCollector) string {
 }
 
 // foldFunc names the SQL function that lowercases a column to compare with a
-// pattern lowered by strings.ToLower. SQLite's lower() and LIKE fold only
-// ASCII letters, which gives the same result while the pattern is ASCII; any
-// other pattern needs casefold(), the store's strings.ToLower.
+// pattern lowered by strings.ToLower. A pattern with non-ASCII letters needs
+// casefold(), the store's strings.ToLower. An ASCII pattern keeps SQLite's
+// faster lower(), which folds only ASCII letters and so differs only on the
+// rare non-ASCII letters that lower to ASCII, such as the Kelvin sign.
 func foldFunc(pattern string) string {
 	if isASCII(pattern) {
 		return "lower"
