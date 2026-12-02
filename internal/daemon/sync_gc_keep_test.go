@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -78,6 +79,10 @@ func TestGCUnpreservedPaths(t *testing.T) {
 	write(old, "b.md", "only in old\n")
 	write(old, "notes.txt", "copied\n") // carried: untracked, copied across
 	write(live, "notes.txt", "copied\n")
+	write(old, "tool.sh", "#!/bin/sh\n") // carried by a copy made under umask 077...
+	write(live, "tool.sh", "#!/bin/sh\n")
+	require.NoError(t, os.Chmod(filepath.Join(old, "tool.sh"), 0o755))
+	require.NoError(t, os.Chmod(filepath.Join(live, "tool.sh"), 0o700)) // ...which kept only the owner's bits
 	write(old, "late.txt", "written after the capture\n")
 	write(old, "committed.md", "unpushed\n")
 	gitInDir(t, old, "add", "committed.md")
@@ -341,6 +346,41 @@ func TestGCRestoreUntracked_NeverReplacesAFileTheNewCheckoutHas(t *testing.T) {
 // the clone's repo lock before the swap still writes into the renamed
 // directory. Failure prevented: GC checked and removed the old checkout while
 // that write was in flight, losing it with no issue raised.
+// TestMoveNoReplace: restoring an untracked file by exclusive rename, or by
+// hard link where the platform or volume has no exclusive rename. Failure
+// prevented: a restore overwrites a file the new checkout has, or drops a file
+// or link.
+func TestMoveNoReplace(t *testing.T) {
+	for name, move := range map[string]func(src, dst string) error{"rename": moveNoReplace, "link": linkNoReplace} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			src, link, taken := filepath.Join(dir, "src"), filepath.Join(dir, "link"), filepath.Join(dir, "taken")
+			require.NoError(t, os.WriteFile(src, []byte("mine"), 0o644))
+			require.NoError(t, os.Symlink("src", link))
+			require.NoError(t, os.WriteFile(taken, []byte("theirs"), 0o644))
+
+			assert.ErrorIs(t, move(src, taken), fs.ErrExist)
+			data, err := os.ReadFile(taken)
+			require.NoError(t, err)
+			assert.Equal(t, "theirs", string(data), "an existing name is never replaced")
+			assert.FileExists(t, src, "a file that did not move stays where it was")
+
+			require.NoError(t, move(src, filepath.Join(dir, "file")))
+			data, err = os.ReadFile(filepath.Join(dir, "file"))
+			require.NoError(t, err)
+			assert.Equal(t, "mine", string(data))
+			require.NoError(t, move(link, filepath.Join(dir, "symlink")))
+			target, err := os.Readlink(filepath.Join(dir, "symlink"))
+			require.NoError(t, err)
+			assert.Equal(t, "src", target, "a link moves as a link")
+			for _, gone := range []string{src, link} {
+				_, err := os.Lstat(gone)
+				assert.ErrorIs(t, err, fs.ErrNotExist, "%s: a moved name leaves its old place", filepath.Base(gone))
+			}
+		})
+	}
+}
+
 func TestGCRemoveOldCopy_WaitsForAWriterInTheOldCheckout(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real team context clones")

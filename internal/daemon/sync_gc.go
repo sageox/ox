@@ -1473,21 +1473,25 @@ func (s *SyncScheduler) gcRemoveOldCopy(ctx context.Context, ws WorkspaceState, 
 		repoName = ws.ID
 	}
 	keptMarker := ws.Path + ".gc-kept"
-	var paths []string
-	var err error
+	var reason string
 	removed := false
 	if lockErr := gitutil.WithRepoLock(ctx, oldPath, func() error {
-		if paths, err = gcUnpreservedPaths(ctx, oldPath, ws.Path, captured); err != nil || len(paths) > 0 {
-			return nil
+		paths, err := gcUnpreservedPaths(ctx, oldPath, ws.Path, captured)
+		switch {
+		case err != nil:
+			reason = fmt.Sprintf("could not check it for local changes (%v); review it, then delete it", err)
+		case len(paths) > 0:
+			reason = fmt.Sprintf("it holds %d local change(s) the new checkout does not, starting with %s; copy what you need, then delete it", len(paths), paths[0])
+		default:
+			if err := os.RemoveAll(oldPath); err != nil {
+				reason = fmt.Sprintf("it held no local changes, but removing it failed (%v); delete it", err)
+			} else {
+				removed = true
+			}
 		}
-		if err = os.RemoveAll(oldPath); err != nil {
-			s.logger.Warn("gc: failed to remove old clone", "path", oldPath, "error", err)
-			return nil
-		}
-		removed = true
 		return nil
 	}); lockErr != nil {
-		err = lockErr
+		reason = fmt.Sprintf("could not check it for local changes (%v); review it, then delete it", lockErr)
 	}
 	if removed {
 		_ = os.Remove(keptMarker)
@@ -1496,11 +1500,7 @@ func (s *SyncScheduler) gcRemoveOldCopy(ctx context.Context, ws WorkspaceState, 
 		}
 		return true
 	}
-	summary := fmt.Sprintf("previous checkout kept at %s: could not check it for local changes (%v); review it, then delete it", oldPath, err)
-	if err == nil {
-		summary = fmt.Sprintf("previous checkout kept at %s: it holds %d local change(s) the new checkout does not, starting with %s; copy what you need, then delete it", oldPath, len(paths), paths[0])
-	}
-	s.logger.Warn("gc: keeping the previous checkout", "path", oldPath, "unpreserved", len(paths), "error", err)
+	s.logger.Warn("gc: keeping the previous checkout", "path", oldPath, "reason", reason)
 	if markErr := os.WriteFile(keptMarker, nil, 0o600); markErr != nil {
 		s.logger.Error("gc: cannot mark the previous checkout as kept", "path", keptMarker, "error", markErr)
 	}
@@ -1509,7 +1509,7 @@ func (s *SyncScheduler) gcRemoveOldCopy(ctx context.Context, ws WorkspaceState, 
 			Type:            IssueTypeGCKeptPreviousCheckout,
 			Severity:        SeverityWarning,
 			Repo:            repoName,
-			Summary:         summary,
+			Summary:         "previous checkout kept at " + oldPath + ": " + reason,
 			RequiresConfirm: true,
 		})
 	}
@@ -1659,8 +1659,9 @@ func sameContent(old, live string) (bool, error) {
 		liveTarget, err := os.Readlink(live)
 		return err == nil && oldTarget == liveTarget, err
 	case oldInfo.Mode().IsRegular():
-		// git records the executable bit, so a change to it alone is a change
-		sameMode := oldInfo.Mode().Perm()&0o111 == liveInfo.Mode().Perm()&0o111
+		// git records one executable bit, the owner's, so a change to it alone
+		// is a change; the group and other bits follow the umask
+		sameMode := oldInfo.Mode().Perm()&0o100 == liveInfo.Mode().Perm()&0o100
 		return sameMode && oldInfo.Size() == liveInfo.Size() && sameBytes(old, live), nil
 	}
 	return false, nil
@@ -2138,11 +2139,22 @@ func (s *SyncScheduler) gcRestoreUntracked(repoPath, untrackedDir string) error 
 }
 
 // moveNoReplace moves the file or symbolic link at src to dst, failing with an
-// fs.ErrExist error if dst exists, even when something creates it meanwhile:
-// it links dst first and only then removes src. src and dst must be on the
-// same filesystem. A file it cannot move stays at src, and dst is never
-// half-written.
+// fs.ErrExist error if dst exists, even when something creates it meanwhile.
+// src and dst must be on the same filesystem. A file it cannot move stays at
+// src, and dst is never half-written.
 func moveNoReplace(src, dst string) error {
+	err := renameNoReplace(src, dst)
+	if err == nil || errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	// Any other failure, such as a platform or volume without exclusive
+	// renames, falls back to a hard link, which refuses an existing name too.
+	return linkNoReplace(src, dst)
+}
+
+// linkNoReplace is moveNoReplace by linking dst first and only then removing
+// src.
+func linkNoReplace(src, dst string) error {
 	info, err := os.Lstat(src)
 	if err != nil {
 		return err
