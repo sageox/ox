@@ -137,3 +137,25 @@ func TestClaudeIdleEnd_ExplicitStopIsNeverContinued(t *testing.T) {
 	_, ok = session.IdleEnded(r.projectRoot, agentID)
 	assert.False(t, ok)
 }
+
+// A prompt that lands once the recording is past the idle threshold but before
+// the daemon's pass marks it active, so the daemon keeps it for this turn.
+func TestClaudeIdleEnd_PromptBeforeFinalizeKeepsTheRecording(t *testing.T) {
+	r := newClaudeRecordingFixture(t)
+	const native = "9e3f4051-2115-4d6a-9c3e-0d1e2f3a4b5c"
+	r.write(native, r.title(native))
+	agentID := r.prime(native)
+	first := r.recording(agentID)
+	require.NotNil(t, first)
+	dayAgo := time.Now().Add(-25 * time.Hour).UTC()
+	require.NoError(t, session.UpdateRecordingStateAt(first.SessionPath, first.SessionID, func(s *session.RecordingState) {
+		s.StartedAt = dayAgo
+		s.LastHookAt = &dayAgo
+	}))
+
+	require.NoError(t, handlePrompt(r.idlePrompt(agentID, native, first.SessionID)))
+	got := r.recording(agentID)
+	require.NotNil(t, got)
+	require.NotNil(t, got.LastHookAt)
+	assert.Less(t, got.IdleFor(), time.Minute, "the prompt counts as activity")
+}

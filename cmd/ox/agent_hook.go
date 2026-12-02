@@ -739,6 +739,7 @@ func handlePrompt(ctx *HookContext) error {
 	if agentID == "" {
 		return nil
 	}
+	touchRecordingOnPrompt(ctx, agentID)
 	continueIdleEndedRecording(ctx, agentID)
 
 	// ADR-020: emit a per-prompt nudge while the session is suspended. This
@@ -955,6 +956,29 @@ func captureHookEntriesFor(ctx *HookContext, agentID, expectedSessionPath, expec
 		// catches up for this recording
 		Transcript: hookTranscript(ctx.Input),
 	})
+}
+
+// touchRecordingOnPrompt marks a Claude recording active as its prompt lands.
+// It holds the capture lock the daemon's idle recheck takes, so the daemon
+// either sees this turn and keeps the recording, or has already ended it and
+// left the marker continueIdleEndedRecording reads next.
+func touchRecordingOnPrompt(ctx *HookContext, agentID string) {
+	if ctx.AgentType != "claude-code" {
+		return
+	}
+	state, err := session.LoadRecordingStateForAgent(ctx.ProjectRoot, agentID)
+	if err != nil || state == nil {
+		return
+	}
+	err = fileutil.WithFileLock(context.Background(), filepath.Join(state.SessionPath, "raw.jsonl"), func() error {
+		return session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
+			now := time.Now().UTC()
+			s.LastHookAt = &now
+		})
+	})
+	if err != nil {
+		slog.Debug("hook: prompt did not mark the recording active", "agentID", agentID, "error", err)
+	}
 }
 
 // continueIdleEndedRecording starts the recording that continues one the
