@@ -63,25 +63,51 @@ func emitHeldBackNotice(w io.Writer, projectRoot, agentID string) {
 	fmt.Fprintf(w, "<system-reminder>%s</system-reminder>\n", heldBackNotice(agentID, session.GetSessionName(state.SessionPath), state.SourceRejectedReason))
 }
 
+// heldBackAskFirst is the line every held-back notice and 'ox doctor' give the
+// AI coworker. Releasing a held session shares its work with the team, and
+// discarding it cannot be undone: both are the person's decision.
+const heldBackAskFirst = "Ask the user first; never release or discard a held session on your own."
+
 // heldBackNotice words the notice for one held-back recording. A reason that
 // names a folder (ForeignCwdReason) gets the way out for that folder; any other
 // ownership failure, or none stored, points at `ox doctor`.
 func heldBackNotice(agentID, sessionName, reason string) string {
 	var sb strings.Builder
 	// the recording is named: a held one can be announced while a newer one runs
-	fmt.Fprintf(&sb, "[ox] Recording %s is held back: it stays on this machine and is not uploaded to the team Ledger. Tell the user now. ", sessionName)
+	fmt.Fprintf(&sb, "[ox] Recording %s is held back: it stays on this machine, is not uploaded to the team Ledger, and waits for the user's review. Tell the user now. ", sessionName)
 	cwd, ok := foreignCwdOf(reason)
 	if !ok {
-		sb.WriteString("Why: ox could not show that its transcript belongs only to this repo. Run 'ox doctor' to see why and how to release or discard it.")
+		sb.WriteString("Why: ox could not show that its transcript belongs only to this repo. ")
+		sb.WriteString(heldBackAskFirst)
+		sb.WriteString(" To see why, and how the user can release or discard it, run: ox doctor")
 		return sb.String()
 	}
 	fmt.Fprintf(&sb, "Why: its transcript shows work in %s, which is not part of this repo. ", cwd)
-	// Sharing another repository's work is the user's decision: the notice never
-	// has the model widen what the repo shares on its own.
-	sb.WriteString("Ask the user what to do; do not edit .gitignore or run these commands on your own. ")
-	fmt.Fprintf(&sb, "If that folder is in a git clone inside this repo and the user says its work belongs to this repo, the user adds the clone's root (the folder that holds its .git) to the repo's .gitignore and commits it, so later turns there are shared (a clone that is an Ox project of its own stays separate), and runs: ox agent %s session recover --release-quarantine %s. ", agentID, sessionName)
-	fmt.Fprintf(&sb, "If it is another project, the session stays on this machine: keep it, or discard it with: ox agent %s session abort %s.", agentID, sessionName)
+	sb.WriteString(heldBackAskFirst + " ")
+	fmt.Fprintf(&sb, "If the user says that work belongs to this repo, the user releases it with: ox agent %s session recover --release-quarantine %s (work in a folder that is an Ox project of its own stays separate). ", agentID, sessionName)
+	fmt.Fprintf(&sb, "If it is another project, the session stays on this machine: the user keeps it, or discards it with: ox agent %s session abort %s.", agentID, sessionName)
 	return sb.String()
+}
+
+// heldSessionsReminder is prime's reminder that held-back sessions wait for the
+// person's review, given on every prime while any remain, those an older ox
+// held back included. It names only a count and the command that lists them,
+// never text from a marker. "" when none remain, or when they cannot be
+// counted: the reminder never stops a prime.
+func heldSessionsReminder(projectRoot string) string {
+	held, err := session.CountHeldBackRecordings(projectRoot)
+	if err != nil {
+		slog.Debug("prime: held-back reminder skipped, recordings unreadable", "error", err)
+		return ""
+	}
+	switch held {
+	case 0:
+		return ""
+	case 1:
+		return "[ox] 1 session is held back on this machine and waits for your review. It is not uploaded to the team Ledger. To see it, run: ox doctor"
+	default:
+		return fmt.Sprintf("[ox] %d sessions are held back on this machine and wait for your review. They are not uploaded to the team Ledger. To see them, run: ox doctor", held)
+	}
 }
 
 // tagSafe keeps a folder name from closing the system-reminder the notice rides

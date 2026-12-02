@@ -1086,6 +1086,21 @@ func LoadQuarantinedRecordingsForAgent(projectRoot, agentID string) ([]*Recordin
 	return held, nil
 }
 
+// CountHeldBackRecordings returns how many recordings in projectRoot are held
+// back for ownership review: the ones 'ox doctor' lists and a release by name
+// can act on, whichever AI coworker made them and whichever ox version held
+// them back.
+func CountHeldBackRecordings(projectRoot string) (int, error) {
+	held := 0
+	err := walkRecordingMarkers(projectRoot, false, func(dir string, s *RecordingState) bool {
+		if s.SourceRejected && trustedQuarantineMarker(projectRoot, dir, s) {
+			held++
+		}
+		return true
+	})
+	return held, err
+}
+
 // LoadQuarantinedRecordingNamed returns the quarantined recording in the session
 // folder named name, or nil when there is none. It reads only the caches ox
 // writes recordings to: markers in the in-repo legacy sessions/ folder are

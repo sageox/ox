@@ -536,6 +536,8 @@ func TestSessionQuarantineCheck_NamesRecordingsAndANonDestructiveWayOut(t *testi
 	assert.Equal(t, StatusWarn, result.Status)
 	assert.Contains(t, result.Message, "2 recording(s) kept local")
 	assert.Contains(t, result.Fix, "Nothing is lost")
+	// releasing shares the work and discarding cannot be undone: the user decides
+	assert.Contains(t, result.Fix, "ask the user first; never release or discard a held session on your own")
 	assert.NotContains(t, result.Message+result.Fix, "OxLegacy", "a marker release refuses is never listed with a command that cannot work")
 
 	lines := strings.Split(result.Fix, "\n")

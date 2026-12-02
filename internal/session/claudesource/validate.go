@@ -2,15 +2,11 @@
 package claudesource
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -55,21 +51,20 @@ const ForeignCwdReason = "cwd outside repo"
 // coworker does not go looking for it. It is refused for where it stood.
 const GoneCwdNote = "which no longer exists"
 
-// ownershipRule says which git clones nested in the repo count as the repo's own.
+// ownershipRule says whether a git clone nested in the repo counts as the repo's own.
 type ownershipRule int
 
 const (
-	// captureRule applies to everything ox does on its own: a nested clone counts
-	// as the repository's own only under a rule from a .gitignore the repository
-	// has committed, exactly as it is on disk. That rule is a team decision in git
-	// history. A line one coworker adds and never commits (to quiet 'git status'
-	// about a clone dropped into the repo) is not, and counting it would send
-	// another repository's turns into this repository's shared Ledger.
+	// captureRule applies to everything ox does on its own: a clone nested in the
+	// repository is another project, whatever the repository's .gitignore says.
+	// No rule in a file decides that another repository's turns go into this
+	// repository's shared Ledger.
 	captureRule ownershipRule = iota
-	// releaseRule applies only to a coworker's explicit
-	// 'ox agent <id> session recover --release-quarantine': a rule from any
-	// .gitignore in the repository counts, committed or not, because the
-	// coworker chose to publish (sageox/ox#2083).
+	// releaseRule applies only to a person's explicit
+	// 'ox agent <id> session recover --release-quarantine': a clone nested in the
+	// repository counts as the repository's own, because the person chose to
+	// publish its work here (sageox/ox#2083). A clone that is an Ox project has its
+	// own Ledger and still does not count.
 	releaseRule
 )
 
@@ -124,11 +119,10 @@ func ValidateRecorded(path, repoRoot, sessionID string, startOffset int64, befor
 	return validateRead(path, repoRoot, sessionID, startOffset, startOffset <= 0, before, captureRule)
 }
 
-// ValidateRecordedForRelease is ValidateRecorded for a coworker's explicit
-// release of a held-back recording, and for nothing else. It also counts as
-// the repository's own a git clone that a .gitignore inside the repository
-// ignores even when that .gitignore is not committed (see releaseRule). Git answers that question; when git cannot be run,
-// the result is ErrUncheckable, never ErrUntrustedSource.
+// ValidateRecordedForRelease is ValidateRecorded for a person's explicit release
+// of a held-back recording, and for nothing else. It also counts as the
+// repository's own a git clone nested in it that is not an Ox project (see
+// releaseRule). It asks git nothing.
 func ValidateRecordedForRelease(path, repoRoot, sessionID string, startOffset int64, before os.FileInfo) error {
 	return validateRead(path, repoRoot, sessionID, startOffset, startOffset <= 0, before, releaseRule)
 }
@@ -565,23 +559,16 @@ func outsideNestedRepos(repoRoot, root, cwd string, rule ownershipRule) (bool, e
 			if err != nil {
 				return false, fmt.Errorf("inspect %s: %w", filepath.Join(dir, marker), err)
 			}
-			// A clone the repository ignores is scratch space it keeps inside itself
-			// (a build or runtime directory), not a project of its own; capture
-			// trusts only a committed rule for that (see captureRule). One that is
-			// an Ox project is the exception: it has its own ledger.
-			if marker == ".git" && info.IsDir() {
+			// A clone nested in the repository is another project at capture, even
+			// one the repository's .gitignore covers. Only a person's release counts
+			// it as this repo's (see releaseRule), and never one that is an Ox project.
+			if marker == ".git" && info.IsDir() && rule == releaseRule {
 				ox, oxErr := hasOxConfig(dir)
 				if oxErr != nil {
 					return false, oxErr
 				}
 				if !ox {
-					ignored, ignoreErr := ignoredByCheckout(root, dir, rule == captureRule)
-					if ignoreErr != nil {
-						return false, ignoreErr // cannot tell: retried, never foreign
-					}
-					if ignored {
-						break // part of this repo's tree, like a linked worktree of it
-					}
+					break // released into this repo, like a linked worktree of it
 				}
 			}
 			// a submodule or linked worktree of this repo has a .git file that
@@ -609,10 +596,6 @@ func outsideNestedRepos(repoRoot, root, cwd string, rule ownershipRule) (bool, e
 	return true, nil
 }
 
-// ignoreProbeTimeout bounds each git process an ignored-checkout probe runs, so
-// a wedged git cannot stall a hook.
-const ignoreProbeTimeout = 3 * time.Second
-
 // hasOxConfig reports whether dir is an initialized Ox project. Any failure to
 // look other than "not there" is an error: a marker that cannot be seen cannot
 // be ruled out.
@@ -627,203 +610,6 @@ func hasOxConfig(dir string) (bool, error) {
 		}
 	}
 	return false, nil
-}
-
-// ignoredByCheckout reports whether a .gitignore file inside root's own tree
-// covers dir. Git answers it, so a pattern, a negation and a parent folder's
-// pattern all count the way they do for `git status`; its verbose output names
-// the file whose rule won, and only a .gitignore in the tree counts. A rule from
-// .git/info/exclude or a user's global excludes file is this machine's own
-// choice, not the repository's: if it counted, a personal exclusion could send an
-// unrelated project's turns into the repository's shared Ledger.
-//
-// With committedOnly, every .gitignore that can decide the answer must also be
-// committed and unchanged on disk (ignoreFilesCommitted): a rule nobody
-// committed, or a committed one deleted, is one working copy's edit, not the
-// repository's decision.
-//
-// Only git's own "not ignored" (exit 1), or a root whose .git names no
-// repository, answers false. Any other failure (git not installed, timed out, a repository
-// it refuses to read, output it cannot parse) is an error: the check could not be
-// made, so the caller reports it uncheckable and retries. It must never read as
-// "not ignored", which would quarantine a session over a failure of the check.
-func ignoredByCheckout(root, dir string, committedOnly bool) (bool, error) {
-	rel, err := filepath.Rel(root, dir)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-		return false, nil
-	}
-	// a root that is no repository ignores nothing; its own .git says so, so the
-	// answer never rests on the wording of a git error
-	if _, isRepo, repoErr := gitCommonDir(root); repoErr != nil {
-		return false, fmt.Errorf("%w: inspect %s: %s", ErrUncheckable, filepath.Join(root, ".git"), repoErr.Error())
-	} else if !isRepo {
-		return false, nil
-	}
-	out, err := gitProbe(root, filepath.ToSlash(rel)+"\x00", "check-ignore", "-v", "-z", "--stdin")
-	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() == 1 {
-			return false, nil // git: not ignored
-		}
-		return false, fmt.Errorf("%w: git check-ignore %s: %s", ErrUncheckable, rel, err.Error())
-	}
-	// -z: <source> NUL <line> NUL <pattern> NUL <path> NUL. Git prints a matching
-	// negation too ("!.runtime/site/") and still exits 0; that rule un-ignores.
-	parts := strings.Split(string(out), "\x00")
-	if len(parts) < 4 {
-		return false, fmt.Errorf("%w: git check-ignore %s: unexpected output", ErrUncheckable, rel)
-	}
-	if strings.HasPrefix(parts[2], "!") {
-		return false, nil
-	}
-	source := parts[0]
-	if filepath.IsAbs(source) || filepath.Base(source) != ".gitignore" ||
-		source == ".." || strings.HasPrefix(source, ".."+string(os.PathSeparator)) {
-		return false, nil
-	}
-	if committedOnly {
-		return ignoreFilesCommitted(root, rel)
-	}
-	return true, nil
-}
-
-// ignoreFilesCommitted reports whether every .gitignore that can decide whether
-// rel is ignored, the one in root and the one in each folder down to rel's
-// parent, is in the last commit exactly as on disk: present in both with the same
-// content, or absent from both. Checking only the file whose rule won is not
-// enough: a deeper .gitignore that un-ignored rel in the commit, deleted or
-// emptied on disk, lets an unchanged parent rule win.
-//
-// Content is compared as bytes, the file on disk against the blob HEAD records.
-// Neither the index nor a filter is involved: a flag that hides an edit from git
-// status (assume-unchanged, skip-worktree), or a clean filter that drops an added
-// line, cannot make an uncommitted rule count. Only line endings are evened out,
-// because git drops the \r of a CRLF line when it reads a .gitignore, so a CRLF
-// checkout of a committed file holds the same rules. Any other change not yet
-// committed in any of these files means the rule does not count, even when the
-// rule that won was committed before it.
-func ignoreFilesCommitted(root, rel string) (bool, error) {
-	if _, err := gitProbe(root, "", "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() == 1 {
-			return false, nil // nothing is committed yet
-		}
-		return false, fmt.Errorf("%w: git rev-parse HEAD: %s", ErrUncheckable, err.Error())
-	}
-	files := []string{".gitignore"}
-	for dir := filepath.Dir(rel); dir != "."; dir = filepath.Dir(dir) {
-		files = append(files, filepath.ToSlash(filepath.Join(dir, ".gitignore")))
-	}
-	args := []string{"ls-tree", "-z", "HEAD", "--"}
-	for _, f := range files {
-		args = append(args, ":(literal)"+f)
-	}
-	tree, err := gitProbe(root, "", args...)
-	if err != nil {
-		return false, fmt.Errorf("%w: git ls-tree: %s", ErrUncheckable, err.Error())
-	}
-	// -z: <mode> SP <type> SP <object> TAB <path> NUL, one per file HEAD has
-	committedBlob := map[string]string{}
-	for _, entry := range strings.Split(strings.TrimSuffix(string(tree), "\x00"), "\x00") {
-		if entry == "" {
-			continue
-		}
-		meta, path, found := strings.Cut(entry, "\t")
-		fields := strings.Fields(meta)
-		if !found || len(fields) != 3 {
-			return false, fmt.Errorf("%w: git ls-tree: unexpected output", ErrUncheckable)
-		}
-		if fields[0] != "100644" && fields[0] != "100755" {
-			return false, nil // committed as a link or a folder, not as a file git reads rules from
-		}
-		committedBlob[path] = fields[2]
-	}
-	for _, f := range files {
-		disk, onDisk, regular, err := readIgnoreFile(filepath.Join(root, filepath.FromSlash(f)))
-		if err != nil {
-			return false, fmt.Errorf("%w: read %s: %s", ErrUncheckable, f, err.Error())
-		}
-		blob, inHEAD := committedBlob[f]
-		if onDisk != inHEAD {
-			return false, nil // added, or deleted, and not committed
-		}
-		if !onDisk {
-			continue
-		}
-		if !regular {
-			return false, nil // a link or a folder: git reads no rules from it
-		}
-		committed, err := gitProbe(root, "", "cat-file", "blob", blob)
-		if err != nil {
-			return false, fmt.Errorf("%w: git cat-file %s: %s", ErrUncheckable, f, err.Error())
-		}
-		if !bytes.Equal(lfLineEndings(disk), lfLineEndings(committed)) {
-			return false, nil
-		}
-	}
-	return true, nil
-}
-
-// readIgnoreFile reads the .gitignore at path the way git does: only a regular
-// file counts, and never through a link. present is false when nothing is
-// there. regular is false for a link or anything else git reads no rules from,
-// and for a path replaced between the look and the open, so a link swapped in
-// at that moment is never read through.
-func readIgnoreFile(path string) (data []byte, present, regular bool, err error) {
-	before, err := os.Lstat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, false, false, nil
-	}
-	if err != nil {
-		return nil, false, false, err
-	}
-	if !before.Mode().IsRegular() {
-		return nil, true, false, nil
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, true, false, err
-	}
-	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil {
-		return nil, true, false, err
-	}
-	if !os.SameFile(before, opened) {
-		return nil, true, false, nil
-	}
-	data, err = io.ReadAll(f)
-	if err != nil {
-		return nil, true, false, err
-	}
-	return data, true, true, nil
-}
-
-// lfLineEndings turns every CRLF in b into LF.
-func lfLineEndings(b []byte) []byte {
-	return bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n"))
-}
-
-// gitProbe runs one read-only git command in root, bounded by
-// ignoreProbeTimeout, and returns its standard output. A hook inherits the
-// repository git is running for, so the variables that would point git
-// elsewhere are dropped: the question is about root.
-func gitProbe(root, stdin string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), ignoreProbeTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", root}, args...)...)
-	if stdin != "" {
-		cmd.Stdin = strings.NewReader(stdin)
-	}
-	cmd.Env = []string{"LC_ALL=C", "LANG=C"}
-	for _, kv := range os.Environ() {
-		switch name, _, _ := strings.Cut(kv, "="); name {
-		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX", "LC_ALL", "LANG":
-		default:
-			cmd.Env = append(cmd.Env, kv)
-		}
-	}
-	return cmd.Output()
 }
 
 type gitlinkOwner int
