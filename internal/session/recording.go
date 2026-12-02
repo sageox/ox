@@ -753,8 +753,8 @@ func LoadRecordingState(projectRoot string) (*RecordingState, error) {
 			if err != nil {
 				continue // invalid JSON, skip
 			}
-			if state.SourceRejected {
-				continue // held for review, not recording
+			if state.SourceRejected || state.Superseded {
+				continue // held for review or retired, not recording
 			}
 
 			return state, nil
@@ -992,8 +992,8 @@ func LoadRecordingStateForWorkspace(projectRoot, workspace string) (*RecordingSt
 		return nil, err
 	}
 	for _, s := range states {
-		if s.SourceRejected {
-			continue // held for review, not recording
+		if s.SourceRejected || s.Superseded {
+			continue // held for review or retired, not recording
 		}
 		candidate := s.WorkspacePath
 		if r, err := filepath.EvalSymlinks(candidate); err == nil {

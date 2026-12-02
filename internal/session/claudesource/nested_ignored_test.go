@@ -130,3 +130,42 @@ func TestValidateTreatsAnIgnoredNestedCheckoutAsPartOfTheRepo(t *testing.T) {
 		})
 	}
 }
+
+// Failure prevented: git cannot be run (not installed, a wedged process, a
+// repository it refuses to read), the ignore question goes unanswered, and the
+// answer "not ignored" quarantines a whole session for what is only a failure
+// of the check. A check that cannot be made is retried (ErrUncheckable), the way
+// an unresolvable cwd is; only a real "not ignored" is foreign.
+func TestValidateGitFailureIsUncheckableNotForeign(t *testing.T) {
+	const id = "77b16b24-5b7d-4598-aacf-4c9afeb4b5ca"
+	outer, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(outer, "repo")
+	gitInit(t, root)
+	nested := filepath.Join(root, ".runtime", "site", ".sites-checkout")
+	gitInit(t, nested)
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(".runtime/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), id+".jsonl")
+	record := fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q}\n", id, nested)
+	if err := os.WriteFile(path, []byte(record), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// negative control: with git at hand the ignored clone is the repo's own
+	if err := Validate(path, root, id); err != nil {
+		t.Fatalf("an ignored clone belongs to the repo: %v", err)
+	}
+
+	t.Setenv("PATH", t.TempDir()) // no git on it
+	err = Validate(path, root, id)
+	if errors.Is(err, ErrUntrustedSource) {
+		t.Fatalf("a git failure must never quarantine a session, got %v", err)
+	}
+	if !errors.Is(err, ErrUncheckable) {
+		t.Fatalf("a git failure must read as uncheckable, got %v", err)
+	}
+}

@@ -33,6 +33,10 @@ func TestStartRecording_ChecksTheOwnerIsAliveBeforeRefusing(t *testing.T) {
 		// a live agent that idles for longer than the grace period, whose recorded
 		// PID was a hook shell: its instance or heartbeat still says it runs
 		{name: "owner looks exited, idle for an hour, but another source says it runs", ownerPID: deadPID, firstNative: "claude-1", nextNative: "codex-1", quietFor: time.Hour, running: true, refused: true},
+		// the real window: a recording is taken as abandoned only after the
+		// ghost grace period, not an arbitrary hour
+		{name: "owner exited just inside the grace period", ownerPID: deadPID, firstNative: "claude-1", nextNative: "codex-1", quietFor: GhostGracePeriod - time.Minute, refused: true},
+		{name: "owner exited just past the grace period", ownerPID: deadPID, firstNative: "claude-1", nextNative: "codex-1", quietFor: GhostGracePeriod + time.Minute, refused: false},
 		// the recorded PID can be a hook shell that is already gone while the
 		// agent it ran under keeps working: only a quiet recording is abandoned
 		{name: "owner looks exited but a hook ran a minute ago", ownerPID: deadPID, firstNative: "claude-1", nextNative: "codex-1", quietFor: time.Minute, refused: true},
@@ -134,4 +138,47 @@ func TestMarkSourceRejectedNoticed_OnlyMarksTheReasonThatWasShown(t *testing.T) 
 	got, err = ReadRecordingStateFile(rec.SessionPath)
 	require.NoError(t, err)
 	assert.True(t, got.SourceRejectedNoticed, "negative control: the reason that was shown is marked")
+}
+
+// Failure prevented: a retired recording is hidden from the agent's lookup but
+// still returned by the workspace and first-match lookups, so a commit made
+// after the handover links to the exited owner's session instead of the
+// successor's.
+func TestSupersededRecordingIsNotAnyLoadersActiveRecording(t *testing.T) {
+	project := setupRecordingTest(t, t.TempDir())
+	retired, err := StartRecording(project, StartRecordingOptions{
+		AgentID: "OxRetire1", AdapterName: "claude-code", Username: "testuser", WorkspacePath: project,
+	})
+	require.NoError(t, err)
+
+	// negative control: before it is retired, every lookup finds it
+	byWorkspace, err := LoadRecordingStateForWorkspace(project, project)
+	require.NoError(t, err)
+	require.NotNil(t, byWorkspace)
+	require.Equal(t, retired.SessionID, byWorkspace.SessionID)
+	first, err := LoadRecordingState(project)
+	require.NoError(t, err)
+	require.NotNil(t, first)
+
+	require.NoError(t, UpdateRecordingStateAt(retired.SessionPath, retired.SessionID, func(s *RecordingState) { s.Superseded = true }))
+
+	byWorkspace, err = LoadRecordingStateForWorkspace(project, project)
+	require.NoError(t, err)
+	assert.Nil(t, byWorkspace, "the workspace lookup must not return a retired recording")
+	first, err = LoadRecordingState(project)
+	require.NoError(t, err)
+	assert.Nil(t, first, "the first-match lookup must not return a retired recording")
+	byAgent, err := LoadRecordingStateForAgent(project, "OxRetire1")
+	require.NoError(t, err)
+	assert.Nil(t, byAgent)
+
+	// and the successor is the one found
+	next, err := StartRecording(project, StartRecordingOptions{
+		AgentID: "OxNext1", AdapterName: "claude-code", Username: "testuser", WorkspacePath: project,
+	})
+	require.NoError(t, err)
+	byWorkspace, err = LoadRecordingStateForWorkspace(project, project)
+	require.NoError(t, err)
+	require.NotNil(t, byWorkspace)
+	assert.Equal(t, next.SessionID, byWorkspace.SessionID)
 }

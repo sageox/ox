@@ -2,6 +2,7 @@
 package claudesource
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -530,10 +531,18 @@ func outsideNestedRepos(repoRoot, root, cwd string) (bool, error) {
 			// itself (a build or runtime directory), not a project of its own.
 			// One that is an Ox project is the exception: it has its own ledger.
 			if marker == ".git" && info.IsDir() {
-				if ox, oxErr := hasOxConfig(dir); oxErr != nil {
+				ox, oxErr := hasOxConfig(dir)
+				if oxErr != nil {
 					return false, oxErr
-				} else if !ox && ignoredByCheckout(root, dir) {
-					break // part of this repo's tree, like a linked worktree of it
+				}
+				if !ox {
+					ignored, ignoreErr := ignoredByCheckout(root, dir)
+					if ignoreErr != nil {
+						return false, ignoreErr // cannot tell: retried, never foreign
+					}
+					if ignored {
+						break // part of this repo's tree, like a linked worktree of it
+					}
 				}
 			}
 			// a submodule or linked worktree of this repo has a .git file that
@@ -589,39 +598,54 @@ func hasOxConfig(dir string) (bool, error) {
 // choice, not the repository's: if it counted, a personal exclusion could send an
 // unrelated project's turns into the repository's shared Ledger.
 //
-// Anything git cannot answer (not installed, timed out, root unreadable) reads
-// as "not ignored", which keeps dir foreign: the failure that withholds a
-// session, never one that publishes it.
-func ignoredByCheckout(root, dir string) bool {
+// Only git's own "not ignored" (exit 1), or a root that is no repository at all,
+// answers false. Any other failure (git not installed, timed out, a repository
+// it refuses to read, output it cannot parse) is an error: the check could not be
+// made, so the caller reports it uncheckable and retries. It must never read as
+// "not ignored", which would quarantine a session over a failure of the check.
+func ignoredByCheckout(root, dir string) (bool, error) {
 	rel, err := filepath.Rel(root, dir)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-		return false
+		return false, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), ignoreProbeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", "-C", root, "check-ignore", "-v", "-z", "--stdin")
 	cmd.Stdin = strings.NewReader(filepath.ToSlash(rel) + "\x00")
 	// a hook inherits the repo git is running for; the question is about root
+	cmd.Env = []string{"LC_ALL=C", "LANG=C"}
 	for _, kv := range os.Environ() {
 		switch name, _, _ := strings.Cut(kv, "="); name {
-		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX":
+		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX", "LC_ALL", "LANG":
 		default:
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
 	out, err := cmd.Output()
 	if err != nil {
-		return false // exit 1 is "not ignored"; anything else is "could not tell"
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			switch {
+			case exit.ExitCode() == 1:
+				return false, nil // git: not ignored
+			case bytes.Contains(exit.Stderr, []byte("not a git repository")):
+				return false, nil // no repository, so nothing ignores it
+			}
+		}
+		return false, fmt.Errorf("%w: git check-ignore %s: %s", ErrUncheckable, rel, err.Error())
 	}
 	// -z: <source> NUL <line> NUL <pattern> NUL <path> NUL. Git prints a matching
 	// negation too ("!.runtime/site/") and still exits 0; that rule un-ignores.
 	parts := strings.Split(string(out), "\x00")
-	if len(parts) < 4 || strings.HasPrefix(parts[2], "!") {
-		return false
+	if len(parts) < 4 {
+		return false, fmt.Errorf("%w: git check-ignore %s: unexpected output", ErrUncheckable, rel)
+	}
+	if strings.HasPrefix(parts[2], "!") {
+		return false, nil
 	}
 	source := parts[0]
 	return !filepath.IsAbs(source) && filepath.Base(source) == ".gitignore" &&
-		source != ".." && !strings.HasPrefix(source, ".."+string(os.PathSeparator))
+		source != ".." && !strings.HasPrefix(source, ".."+string(os.PathSeparator)), nil
 }
 
 type gitlinkOwner int

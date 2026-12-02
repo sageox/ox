@@ -261,6 +261,30 @@ func TestSupersedingARecordingCapturesAHookFoundTranscriptOnlyInsideClaudesRoot(
 	}
 }
 
+// Failure prevented: git cannot be run when the hook checks whether a nested
+// clone is ignored, and the whole session is quarantined for what is only a
+// failure of the check. The recording must stay the agent's own and the capture
+// is retried at the next hook.
+func TestHookDoesNotQuarantineWhenGitCannotAnswerTheIgnoreCheck(t *testing.T) {
+	projectRoot, agentID, source := setupHandleAfterToolTest(t)
+	nested := nestedCheckoutIn(t, projectRoot)
+	require.NoError(t, os.WriteFile(filepath.Join(projectRoot, ".gitignore"), []byte(".runtime/\n"), 0o644))
+	state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	appendClaudeTurnIn(t, source, nested, "turn typed in the ignored checkout", state.StartedAt.Add(time.Second))
+	hook := &HookContext{Phase: phaseAfterTool, AgentType: "claude-code", ProjectRoot: projectRoot, Marker: &SessionMarker{AgentID: agentID}}
+
+	t.Setenv("PATH", t.TempDir()) // git is not there
+	require.NoError(t, handleAfterTool(hook))
+	active, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	require.NotNil(t, active, "a failure of the check must not quarantine the recording")
+	assert.False(t, active.SourceRejected)
+	raw, err := os.ReadFile(filepath.Join(active.SessionPath, "raw.jsonl"))
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "turn typed in the ignored checkout", "nothing is captured that could not be checked")
+}
+
 // Failure prevented: a Ledger writer rewrites a marker's transcript path, and
 // retiring the recording reads the planted file into the exited owner's session.
 func TestSupersedingARecordingReadsOnlyTheTranscriptAHookBound(t *testing.T) {
