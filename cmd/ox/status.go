@@ -193,17 +193,58 @@ func teamContextSyncCell(checkoutPath string, daemonStatus *daemon.StatusData) s
 		return "⚠ not cloned"
 	}
 	syncState := daemon.LoadSyncState(checkoutPath)
+	repoStatus := getGitRepoStatus(checkoutPath, time.Time{}, false)
 	if syncState.IsStale(daemon.DefaultStalenessThreshold) && !syncState.LastSync.IsZero() {
+		// Work the remote has not seen outranks the age: the age is on the
+		// detail card, and the table cell is the only place a reader sees that
+		// commits may stay local. Unpushed commits lead; edits come next.
+		switch {
+		case repoStatus.AheadCount > 0:
+			return fmt.Sprintf("⚠ stale, %d ahead", repoStatus.AheadCount)
+		case repoStatus.UncommittedCount > 0:
+			return fmt.Sprintf("⚠ stale, %d dirty", repoStatus.UncommittedCount)
+		}
 		return "⚠ stale " + status.FormatTimeAgo(syncState.LastSync)
 	}
-	repoStatus := getGitRepoStatus(checkoutPath, time.Time{}, false)
 	switch {
 	case repoStatus.Error != "":
 		return "⚠ unreadable"
+	case repoStatus.UncommittedCount > 0 && repoStatus.AheadCount > 0:
+		// edits must not hide commits the remote has not seen
+		return pendingWorkCell(repoStatus.UncommittedCount, repoStatus.AheadCount)
 	case repoStatus.UncommittedCount > 0:
 		return fmt.Sprintf("%d uncommitted", repoStatus.UncommittedCount)
+	case repoStatus.AheadCount >= status.UnpushedWarnThreshold:
+		return fmt.Sprintf("⚠ %d unpushed", repoStatus.AheadCount)
+	case repoStatus.AheadCount > 0:
+		return fmt.Sprintf("%d unpushed", repoStatus.AheadCount)
 	}
 	return "✓ synced"
+}
+
+// pendingWorkCell is the table cell for a checkout that has both edits and
+// commits the remote has not seen.
+//
+// The unpushed count is the one that must survive, so when both counts do not
+// fit tcSyncColumn the edit count gives way: "⚠ 10 ahead, dirty" keeps every
+// digit of the commits and still says there are edits.
+func pendingWorkCell(dirty, ahead int) string {
+	prefix := ""
+	if ahead >= status.UnpushedWarnThreshold {
+		prefix = "⚠ "
+	}
+	if cell := fmt.Sprintf("%s%d dirty, %d ahead", prefix, dirty, ahead); len([]rune(cell)) <= tcSyncColumn {
+		return cell
+	}
+	return fmt.Sprintf("%s%d ahead, dirty", prefix, ahead)
+}
+
+// renderRepoStatusValue renders the Status value of a repo detail row from the
+// same summary the table cell and `ox status --json` use, so unpushed commits
+// show here too.
+func renderRepoStatusValue(repoStatus gitRepoStatus) string {
+	text, semantic := status.FormatGitRepoStatus(repoStatus)
+	return formatValue(text, semantic)
 }
 
 // teamContextTableColumns bounds each cell so the table fits 80 columns
@@ -215,7 +256,7 @@ const (
 	// column right of it out of alignment with its data.
 	tcVisibilityColumn = 10
 	tcMemberColumn     = 9
-	tcSyncColumn       = 16
+	tcSyncColumn       = 18
 	tcNameColumn       = 80 - tcVisibilityColumn - tcMemberColumn - tcSyncColumn - 3
 )
 
@@ -352,9 +393,10 @@ func getGitRepoStatus(repoPath string, lastSync time.Time, hasLastSync bool) git
 	}
 
 	// check if synced with remote (only if uncommitted count is 0
-	// AND no rebase in progress AND no real divergence). A wedged repo
-	// must NOT show as synced.
-	if status.UncommittedCount == 0 && !status.IsWedged() {
+	// AND no rebase in progress AND no real divergence AND nothing left
+	// unpushed). A wedged repo, or one holding commits the remote has not
+	// seen, must NOT show as synced.
+	if status.UncommittedCount == 0 && status.AheadCount == 0 && !status.IsWedged() {
 		status.IsSynced = true
 	}
 
@@ -995,16 +1037,8 @@ func renderGitReposSection(localCfg *config.LocalConfig, projectRoot string, dae
 		gitDir := filepath.Join(expectedPath, ".git")
 		if _, err := os.Stat(gitDir); err == nil {
 			repoStatus := getGitRepoStatus(expectedPath, time.Time{}, false)
-			if repoStatus.Error != "" {
-				b.WriteString(statusLabelStyle.Render("  Status"))
-				b.WriteString(formatValue(repoStatus.Error, "error"))
-			} else if repoStatus.UncommittedCount > 0 {
-				b.WriteString(statusLabelStyle.Render("  Status"))
-				b.WriteString(formatValue(fmt.Sprintf("%d uncommitted", repoStatus.UncommittedCount), "warning"))
-			} else {
-				b.WriteString(statusLabelStyle.Render("  Status"))
-				b.WriteString(formatValue("synced", "success"))
-			}
+			b.WriteString(statusLabelStyle.Render("  Status"))
+			b.WriteString(renderRepoStatusValue(repoStatus))
 			b.WriteString("\n")
 
 			// staleness warning
@@ -1245,6 +1279,16 @@ func renderDaemonSyncSection(ds *daemon.StatusData, syncHistory []daemon.SyncEve
 			b.WriteString(statusMutedStyle.Render("◐ starting — process is running but not yet accepting connections"))
 		case daemon.DaemonStateStuck:
 			b.WriteString(statusMutedStyle.Render("⚠ stuck — process is running but not accepting connections (restart with 'ox daemon restart')"))
+		case daemon.DaemonStateRunning:
+			// a live process whose status request got no answer in the time
+			// allowed: `ox doctor` says the daemon is running, so "not started"
+			// here would contradict it. One missed call is not proof the daemon
+			// is stuck (it may be mid-sync), so do not order a restart; `ox
+			// doctor` runs the longer health check that can say so.
+			b.WriteString(formatValue("running, no answer in time", "warning"))
+			b.WriteString("\n")
+			b.WriteString(statusLabelStyle.Render(""))
+			b.WriteString(statusMutedStyle.Render("daemon busy or slow; 'ox doctor' checks it"))
 		default:
 			if projectInitialized {
 				b.WriteString(statusMutedStyle.Render("⟳ not started — run 'ox daemon start' or will auto-start on next agentic coding session"))
@@ -1290,6 +1334,7 @@ func renderDaemonSyncSection(ds *daemon.StatusData, syncHistory []daemon.SyncEve
 	isNotSyncing := ds.Running &&
 		ds.Uptime > daemonSyncWarningThreshold &&
 		ds.TotalSyncs == 0 &&
+		ds.LatestSync().IsZero() &&
 		ds.HasConfiguredRepos() &&
 		!bootstrapping // don't warn during bootstrap
 
@@ -1338,8 +1383,8 @@ func renderDaemonSyncSection(ds *daemon.StatusData, syncHistory []daemon.SyncEve
 	} else {
 		b.WriteString(statusValueStyle.Render(fmt.Sprintf("%d", ds.TotalSyncs)))
 		lastSyncStr := ""
-		if !ds.LastSync.IsZero() {
-			lastSyncStr = fmt.Sprintf("; last @ %s", ds.LastSync.Format("2006-01-02 15:04:05"))
+		if latest := ds.LatestSync(); !latest.IsZero() {
+			lastSyncStr = fmt.Sprintf("; last @ %s", latest.Format("2006-01-02 15:04:05"))
 		}
 		b.WriteString(statusMutedStyle.Render(fmt.Sprintf(" (%d last hour%s)", ds.SyncsLastHour, lastSyncStr)))
 	}
@@ -2119,19 +2164,18 @@ func buildStatusJSON(authenticated bool, authErr error, token *auth.StoredToken,
 
 	// ledger section
 	if localCfg != nil && localCfg.Ledger != nil && localCfg.Ledger.Path != "" {
-		status := getGitRepoStatus(localCfg.Ledger.Path, localCfg.Ledger.LastSync, localCfg.Ledger.HasLastSync())
+		repoStatus := getGitRepoStatus(localCfg.Ledger.Path, localCfg.Ledger.LastSync, localCfg.Ledger.HasLastSync())
 		output.Ledger = &statusLedgerJSON{
 			Configured: true,
 			Path:       localCfg.Ledger.Path,
-			Exists:     status.Exists,
-			Branch:     status.Branch,
+			Exists:     repoStatus.Exists,
+			Branch:     repoStatus.Branch,
 		}
-		if status.Error != "" {
-			output.Ledger.Error = status.Error
-		} else if status.UncommittedCount > 0 {
-			output.Ledger.Status = fmt.Sprintf("%d uncommitted", status.UncommittedCount)
+		if repoStatus.Error != "" {
+			output.Ledger.Error = repoStatus.Error
 		} else {
-			output.Ledger.Status = "synced"
+			output.Ledger.Status = status.RepoSyncSummary(repoStatus)
+			output.Ledger.UnpushedCommits = repoStatus.AheadCount
 		}
 		// populate visibility/access from repoDetail
 		if repoDetail != nil {
@@ -2155,21 +2199,20 @@ func buildStatusJSON(authenticated bool, authErr error, token *auth.StoredToken,
 			if tc.Path == "" {
 				continue
 			}
-			status := getGitRepoStatus(tc.Path, tc.LastSync, tc.HasLastSync())
+			repoStatus := getGitRepoStatus(tc.Path, tc.LastSync, tc.HasLastSync())
 			tcJSON := statusTeamContextJSON{
 				TeamID:     tc.TeamID,
 				TeamName:   tc.TeamName,
 				Path:       tc.Path,
-				Exists:     status.Exists,
-				Branch:     status.Branch,
+				Exists:     repoStatus.Exists,
+				Branch:     repoStatus.Branch,
 				IsRepoTeam: projectCfg != nil && tc.TeamID != "" && tc.TeamID == projectCfg.TeamID,
 			}
-			if status.Error != "" {
-				tcJSON.Error = status.Error
-			} else if status.UncommittedCount > 0 {
-				tcJSON.Status = fmt.Sprintf("%d uncommitted", status.UncommittedCount)
+			if repoStatus.Error != "" {
+				tcJSON.Error = repoStatus.Error
 			} else {
-				tcJSON.Status = "synced"
+				tcJSON.Status = status.RepoSyncSummary(repoStatus)
+				tcJSON.UnpushedCommits = repoStatus.AheadCount
 			}
 			// sync state staleness
 			syncState := daemon.LoadSyncState(tc.Path)
@@ -2193,6 +2236,15 @@ func buildStatusJSON(authenticated bool, authErr error, token *auth.StoredToken,
 			output.Daemon.TotalSyncs = daemonStatus.TotalSyncs
 			output.Daemon.SyncsLastHour = daemonStatus.SyncsLastHour
 			output.Daemon.LastError = daemonStatus.LastError
+		} else {
+			// No status reply. A process that is alive but did not answer is
+			// still running; reporting running=false sent callers to start a
+			// second daemon. Unresponsive says the answer is missing, not why.
+			switch daemonGetState() {
+			case daemon.DaemonStateRunning, daemon.DaemonStateStuck:
+				output.Daemon.Running = true
+				output.Daemon.Unresponsive = true
+			}
 		}
 		// agent worker status
 		output.Daemon.AgentWorker = buildAgentWorkerJSON()

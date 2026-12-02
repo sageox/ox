@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -350,8 +351,52 @@ func (c *RepoClient) RegisterRepo(req *RepoInitRequest) (*RepoInitResponse, erro
 	return &initResp, nil
 }
 
-// GetDoctorIssues calls GET /api/v1/repo/{repo_id}/doctor for cloud diagnostics
-// Returns nil, nil if API unavailable (graceful degradation for offline mode)
+// DoctorRequestError says why GetDoctorIssues returned no diagnostics, so a
+// caller can tell "the network is down" from "the server said no". Callers
+// that only want graceful degradation can ignore it; callers that print a
+// reason must not call every failure "offline".
+type DoctorRequestError struct {
+	// Status is the HTTP status the server answered with; 0 when no response
+	// arrived at all (refused connection, DNS failure, timeout).
+	Status int
+	// Err is the transport or decode error behind the failure. Nil when the
+	// server answered with a non-2xx status.
+	Err error
+	// BadRequest is true when the request could not be built (an unusable endpoint).
+	BadRequest bool
+}
+
+func (e *DoctorRequestError) Error() string {
+	switch {
+	case e.Status == 0 && e.Err != nil:
+		return fmt.Sprintf("no response from SageOx cloud: %v", e.Err)
+	case e.Status == 0:
+		return "no response from SageOx cloud"
+	case e.Err != nil:
+		return fmt.Sprintf("HTTP %d with an unreadable response: %v", e.Status, e.Err)
+	default:
+		return fmt.Sprintf("HTTP %d", e.Status)
+	}
+}
+
+func (e *DoctorRequestError) Unwrap() error { return e.Err }
+
+// Offline reports whether no response arrived. A server that answered, even
+// with an error status, proves the network is up. A request ox could not even
+// build (an unusable endpoint) is not an outage either.
+func (e *DoctorRequestError) Offline() bool { return e.Status == 0 && !e.BadRequest }
+
+// doctorBuildError marks a failure to build the request, before any network use.
+type doctorBuildError struct{ err error }
+
+func (e *doctorBuildError) Error() string { return e.err.Error() }
+func (e *doctorBuildError) Unwrap() error { return e.err }
+
+// GetDoctorIssues calls GET /api/v1/repo/{repo_id}/doctor for cloud diagnostics.
+// On failure it returns a nil response and a *DoctorRequestError naming the
+// cause: the HTTP status the server answered with, or the transport error when
+// nothing answered. Diagnostics are best-effort, so callers treat the error as
+// "extended checks unavailable" and show the cause rather than failing.
 //
 // Path probe order (ox-alh): try the authenticated path first; fall back to
 // the legacy unauthenticated path only on 404 so the CLI keeps working
@@ -359,32 +404,36 @@ func (c *RepoClient) RegisterRepo(req *RepoInitRequest) (*RepoInitResponse, erro
 // production endpoint has the authed path, the legacy fallback can be
 // removed.
 func (c *RepoClient) GetDoctorIssues(repoID string) (*DoctorResponse, error) {
-	status, bodyBytes := c.tryDoctorPathFollow(repoID, repoDoctorPathAuthed)
+	status, bodyBytes, err := c.tryDoctorPathFollow(repoID, repoDoctorPathAuthed)
 	if status == http.StatusNotFound {
-		status, bodyBytes = c.tryDoctorPathFollow(repoID, repoDoctorPathLegacy)
+		status, bodyBytes, err = c.tryDoctorPathFollow(repoID, repoDoctorPathLegacy)
+	}
+	if err != nil {
+		var buildErr *doctorBuildError
+		return nil, &DoctorRequestError{Status: status, Err: err, BadRequest: errors.As(err, &buildErr)}
 	}
 	if status < 200 || status >= 300 {
-		return nil, nil // graceful degradation
+		return nil, &DoctorRequestError{Status: status}
 	}
 
 	var doctorResp DoctorResponse
 	if err := json.Unmarshal(bodyBytes, &doctorResp); err != nil {
-		return nil, nil // graceful degradation on malformed response
+		return nil, &DoctorRequestError{Status: status, Err: err}
 	}
 	return &doctorResp, nil
 }
 
 // tryDoctorPathFollow issues a single GET against the formatted path and
-// returns the status code + body bytes. Sealed: network errors become
-// status=0 so the caller's fallback logic stays simple. Logs at the same
-// level the original code did.
-func (c *RepoClient) tryDoctorPathFollow(repoID, pathFmt string) (int, []byte) {
+// returns the status code, body bytes and any transport error. A transport
+// failure returns status 0 and the error, so the caller's fallback logic stays
+// simple and the cause is not lost. Logs at the same level the original code did.
+func (c *RepoClient) tryDoctorPathFollow(repoID, pathFmt string) (int, []byte, error) {
 	reqURL := strings.TrimSuffix(c.baseURL, "/") + fmt.Sprintf(pathFmt, repoID)
 	logger.LogHTTPRequest("GET", reqURL)
 	start := time.Now()
 	httpReq, err := useragent.NewRequest(context.Background(), "GET", reqURL, nil)
 	if err != nil {
-		return 0, nil
+		return 0, nil, &doctorBuildError{err: err}
 	}
 	if c.authToken != "" {
 		httpReq.Header.Set("Authorization", fmt.Sprintf("Bearer %s", c.authToken))
@@ -393,19 +442,23 @@ func (c *RepoClient) tryDoctorPathFollow(repoID, pathFmt string) (int, []byte) {
 	duration := time.Since(start)
 	if err != nil {
 		logger.LogHTTPError("GET", reqURL, err, duration)
-		return 0, nil
+		return 0, nil, err
 	}
 	defer resp.Body.Close()
 	logger.LogHTTPResponse("GET", reqURL, resp.StatusCode, duration)
-	if resp.StatusCode == http.StatusNotFound {
-		io.Copy(io.Discard, resp.Body)
-		return http.StatusNotFound, nil
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		// the status is the whole answer, so a body that breaks mid-read
+		// must not turn a 401 into "no response"
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode, nil, nil
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return 0, nil
+		// the connection broke mid-response: no answer arrived, so this is a
+		// transport failure (status 0), not a server verdict
+		return 0, nil, err
 	}
-	return resp.StatusCode, body
+	return resp.StatusCode, body, nil
 }
 
 // NotifyUninstall calls POST /api/v1/repo/{repo_id}/uninstall to notify server of local uninstall.
