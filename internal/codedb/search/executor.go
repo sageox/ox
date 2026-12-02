@@ -688,7 +688,8 @@ func likeOrGlob(column, pattern string, caseSensitive bool) string {
 			return column + " GLOB ?"
 		}
 		// likeOrGlobParam passes the pattern through, so fold it here too.
-		return "lower(" + column + ") GLOB lower(?)"
+		fold := foldFunc(pattern)
+		return fold + "(" + column + ") GLOB " + fold + "(?)"
 	}
 	return column + " LIKE ?"
 }

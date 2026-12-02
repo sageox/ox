@@ -224,8 +224,8 @@ func TestSearch_InvalidQuery(t *testing.T) {
 //   - the starting name matched only as a plain substring, and repo: and lang:
 //     (on the legacy paths file: too) were ignored, so globs and regexes found
 //     nothing and those filters excluded nothing;
-//   - a case-insensitive glob lowered the pattern in Go but the name in
-//     SQLite, which folds only ASCII, so Écr* missed Écrire.
+//   - case-insensitive matching lowered a pattern in Go but the name in SQLite,
+//     which folds only ASCII, so Écr*, écr* and écrire all missed Écrire.
 func TestSearch_CallGraphDepth(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
@@ -271,6 +271,8 @@ func Écrire() {}
 		{"calls:^check$ patterntype:regexp confidence:inferred depth:2", twoHops},
 		{"calledby:hand* confidence:inferred depth:2", twoHops},
 		{"calls:Écr* depth:2", []string{"check", "validate"}},
+		{"calls:écr* depth:2", []string{"check", "validate"}},
+		{"calls:écrire depth:2", []string{"check", "validate"}},
 		{"calls:check lang:rust depth:2", nil},
 		{"calledby:handle file:other.go depth:2", nil},
 		{"calls:check -lang:go confidence:inferred depth:2", nil},

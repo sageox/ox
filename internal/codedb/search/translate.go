@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // paramCollector tracks SQL parameters and returns ?N placeholders.
@@ -53,6 +54,7 @@ func orRegexMatchClause(column string, groups []string, p *paramCollector) strin
 }
 
 // patternMatchClause generates a SQL clause matching column against pattern.
+// Without case:yes both sides fold as strings.ToLower does.
 func patternMatchClause(column, pattern string, p *paramCollector) string {
 	hasWild := strings.ContainsAny(pattern, "*?")
 	if hasWild {
@@ -60,18 +62,40 @@ func patternMatchClause(column, pattern string, p *paramCollector) string {
 			ph := p.add(pattern)
 			return fmt.Sprintf("%s GLOB %s", column, ph)
 		}
-		// SQLite's lower() folds only ASCII. Folding the pattern with it too,
-		// not with Go's strings.ToLower, keeps Écrire matching Écr*.
-		ph := p.add(pattern)
-		return fmt.Sprintf("lower(%s) GLOB lower(%s)", column, ph)
+		ph := p.add(strings.ToLower(pattern))
+		return fmt.Sprintf("%s(%s) GLOB %s", foldFunc(pattern), column, ph)
 	}
 	if p.caseSensitive {
 		escaped := escapeGlobChars(pattern)
 		ph := p.add("*" + escaped + "*")
 		return fmt.Sprintf("%s GLOB %s", column, ph)
 	}
+	if !isASCII(pattern) {
+		ph := p.add("%" + strings.ToLower(pattern) + "%")
+		return fmt.Sprintf("casefold(%s) LIKE %s", column, ph)
+	}
 	ph := p.add("%" + pattern + "%")
 	return fmt.Sprintf("%s LIKE %s", column, ph)
+}
+
+// foldFunc names the SQL function that lowercases a column to compare with a
+// pattern lowered by strings.ToLower. SQLite's lower() and LIKE fold only
+// ASCII letters, which gives the same result while the pattern is ASCII; any
+// other pattern needs casefold(), the store's strings.ToLower.
+func foldFunc(pattern string) string {
+	if isASCII(pattern) {
+		return "lower"
+	}
+	return "casefold"
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 // escapeGlobChars escapes SQLite GLOB metacharacters in a literal string.
