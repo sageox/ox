@@ -259,7 +259,7 @@ func (s *SyncScheduler) pullManagedRepo(ctx context.Context, opts ManagedRepoPul
 		return ManagedRepoPullResult{CorruptRepo: true}
 	}
 
-	removeStaleTmpPacks(path, logger)
+	sweepStaleTmpPacks(ctx, path, logger)
 
 	// --- Fetch + pull, serialized per clone ---
 	//
@@ -402,18 +402,36 @@ func (s *SyncScheduler) localSyncCompletionContext(ctx context.Context) (context
 	}
 }
 
-// removeStaleTmpPacks deletes temporary packs a failed fetch left in the clone.
+// tmpPackSweepLockWait bounds how long a sweep waits for the clone's repo lock
+// before it leaves the temp packs to the next cycle.
+const tmpPackSweepLockWait = time.Second
+
+// sweepStaleTmpPacks deletes temporary packs a failed fetch left in the clone.
 // A 590 MB tmp_pack_* in a Team Context kept a 15 GB disk full until it was
-// deleted by hand; git itself would have kept it for two weeks. Its callers do
-// not hold the repo lock: a full disk can stop ox from creating a lock file, and
-// the age rule in gitutil.RemoveStaleTmpPacks needs no lock.
-func removeStaleTmpPacks(path string, logger *slog.Logger) {
-	removed, freed, errs := gitutil.RemoveStaleTmpPacks(filepath.Join(path, ".git"))
-	for _, err := range errs {
-		logger.Warn("failed to remove stale git temp pack", "path", path, "error", err)
+// deleted by hand; git itself would have kept it for two weeks.
+//
+// It holds the clone's repo lock so that no ox git operation in the clone can
+// be writing a temp pack: age alone cannot tell, because a fetch frozen on a
+// paused machine writes nothing until it resumes. When the lock cannot be taken
+// for any reason but another holder, as when a full disk stops its file from
+// being created, no other ox process can hold it either, and the sweep runs
+// without it. A held lock skips the sweep until the next cycle.
+func sweepStaleTmpPacks(ctx context.Context, path string, logger *slog.Logger) {
+	sweep := func() error {
+		removed, freed, errs := gitutil.RemoveStaleTmpPacks(filepath.Join(path, ".git"))
+		for _, err := range errs {
+			logger.Warn("failed to remove stale git temp pack", "path", path, "error", err)
+		}
+		if len(removed) > 0 {
+			logger.Info("removed stale git temp packs", "path", path, "files", strings.Join(removed, ", "), "bytes", freed)
+		}
+		return nil
 	}
-	if len(removed) > 0 {
-		logger.Info("removed stale git temp packs", "path", path, "files", strings.Join(removed, ", "), "bytes", freed)
+	lockCtx, cancel := context.WithTimeout(ctx, tmpPackSweepLockWait)
+	defer cancel()
+	if err := gitutil.WithRepoLock(lockCtx, path, sweep); err != nil && !gitutil.IsRepoLockBusy(err) {
+		logger.Debug("repo lock unavailable, sweeping temp packs without it", "path", path, "error", err)
+		_ = sweep()
 	}
 }
 

@@ -245,7 +245,7 @@ func (s *SyncScheduler) doTeamSync(ctx context.Context, progress *ProgressWriter
 			// Backing off or suspended after failed pulls, this checkout never
 			// reaches pullManagedRepo's sweep, and a fetch that failed on a full
 			// disk leaves both a temp pack and the failure that holds it back.
-			removeStaleTmpPacks(ws.Path, s.logger)
+			sweepStaleTmpPacks(ctx, ws.Path, s.logger)
 			addResult(ws, "skipped", "recently synced")
 			skippedCount++
 			continue

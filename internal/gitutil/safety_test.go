@@ -114,49 +114,92 @@ func TestRemoveStaleLockFiles(t *testing.T) {
 
 // TestRemoveStaleTmpPacks: a fetch that fails on a full disk leaves
 // objects/pack/tmp_pack_* holding what it wrote, read-only, and git keeps it
-// for two weeks. Failure prevented: a 590 MB leftover kept a 15 GB disk full.
+// for two weeks. Failure prevented: a 590 MB leftover kept a 15 GB disk full;
+// and the sweep that removes it must never remove anything else.
 func TestRemoveStaleTmpPacks(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("a read-only file cannot be removed on Windows; ox ships no Windows build")
 	}
-	gitDir := filepath.Join(t.TempDir(), ".git")
-	packDir := filepath.Join(gitDir, "objects", "pack")
-	require.NoError(t, os.MkdirAll(packDir, 0o755))
 	stale := time.Now().Add(-(StaleTmpPackAge + time.Minute))
-	file := func(name string, size int, mtime time.Time) string {
-		path := filepath.Join(packDir, name)
+	write := func(t *testing.T, path string, size int, mtime time.Time) {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 		require.NoError(t, os.WriteFile(path, make([]byte, size), 0o444))
 		require.NoError(t, os.Chtimes(path, mtime, mtime))
-		return path
 	}
-	leftPack := file("tmp_pack_KVQlWn", 590, stale)
-	leftIdx := file("tmp_idx_9f3Kq2", 10, stale)
-	writing := file("tmp_pack_Zx81Pd", 100, time.Now())
-	pack := file("pack-0123abcd.pack", 1000, stale)
 
-	removed, freed, errs := RemoveStaleTmpPacks(gitDir)
+	t.Run("removes only what a failed fetch left", func(t *testing.T) {
+		gitDir := filepath.Join(t.TempDir(), ".git")
+		packDir := filepath.Join(gitDir, "objects", "pack")
+		for name, size := range map[string]int{"tmp_pack_KVQlWn": 590, "tmp_idx_9f3Kq2": 10, "tmp_rev_c81Xa0": 4} {
+			write(t, filepath.Join(packDir, name), size, stale)
+		}
+		kept := []string{
+			"pack-0123abcd.pack", "pack-0123abcd.idx", "pack-0123abcd.rev", "pack-0123abcd.keep",
+			"pack-0123abcd.promisor", "multi-pack-index", ".tmp-4242-pack-0123abcd.pack",
+			"tmp_bitmap_Qw12Er", "tmp_mtimes_Ty34Ui",
+		}
+		for _, name := range kept {
+			write(t, filepath.Join(packDir, name), 1, stale)
+		}
+		write(t, filepath.Join(packDir, "tmp_pack_Zx81Pd"), 1, time.Now()) // a fetch still writing
+		outside := filepath.Join(t.TempDir(), "outside")
+		write(t, outside, 1, stale)
+		require.NoError(t, os.Symlink(outside, filepath.Join(packDir, "tmp_pack_link")))
+		require.NoError(t, os.Mkdir(filepath.Join(packDir, "tmp_pack_dir"), 0o755))
 
-	require.Empty(t, errs)
-	assert.ElementsMatch(t, []string{"tmp_pack_KVQlWn", "tmp_idx_9f3Kq2"}, removed)
-	assert.EqualValues(t, 600, freed)
-	assert.NoFileExists(t, leftPack)
-	assert.NoFileExists(t, leftIdx)
-	assert.FileExists(t, writing, "a fetch may still be writing a recent one")
-	assert.FileExists(t, pack, "finished packs are never touched")
+		removed, freed, errs := RemoveStaleTmpPacks(gitDir)
 
-	removed, freed, errs = RemoveStaleTmpPacks(filepath.Join(t.TempDir(), ".git"))
-	assert.Empty(t, errs, "a clone without objects/pack is not an error")
-	assert.Empty(t, removed)
-	assert.Zero(t, freed)
+		require.Empty(t, errs)
+		assert.ElementsMatch(t, []string{"tmp_pack_KVQlWn", "tmp_idx_9f3Kq2", "tmp_rev_c81Xa0"}, removed)
+		assert.EqualValues(t, 604, freed)
+		for _, name := range append(kept, "tmp_pack_Zx81Pd", "tmp_pack_link", "tmp_pack_dir") {
+			_, err := os.Lstat(filepath.Join(packDir, name))
+			assert.NoError(t, err, "%s must survive", name)
+		}
+		assert.FileExists(t, outside, "a link's target is never touched")
+	})
 
-	// an objects/pack it cannot read is reported, never mistaken for an empty one
-	broken := filepath.Join(t.TempDir(), ".git")
-	require.NoError(t, os.MkdirAll(filepath.Join(broken, "objects"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(broken, "objects", "pack"), nil, 0o644))
-	removed, freed, errs = RemoveStaleTmpPacks(broken)
-	assert.NotEmpty(t, errs)
-	assert.Empty(t, removed)
-	assert.Zero(t, freed)
+	t.Run("refuses anything but a real directory", func(t *testing.T) {
+		for name, setup := range map[string]func(t *testing.T, gitDir, elsewhere string){
+			".git is a symbolic link": func(t *testing.T, gitDir, elsewhere string) {
+				require.NoError(t, os.Symlink(elsewhere, gitDir))
+			},
+			"objects is a symbolic link": func(t *testing.T, gitDir, elsewhere string) {
+				require.NoError(t, os.MkdirAll(gitDir, 0o755))
+				require.NoError(t, os.Symlink(filepath.Join(elsewhere, "objects"), filepath.Join(gitDir, "objects")))
+			},
+			"objects/pack is a symbolic link": func(t *testing.T, gitDir, elsewhere string) {
+				require.NoError(t, os.MkdirAll(filepath.Join(gitDir, "objects"), 0o755))
+				require.NoError(t, os.Symlink(filepath.Join(elsewhere, "objects", "pack"), filepath.Join(gitDir, "objects", "pack")))
+			},
+			"objects/pack is a file": func(t *testing.T, gitDir, _ string) {
+				write(t, filepath.Join(gitDir, "objects", "pack"), 1, stale)
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				elsewhere := filepath.Join(t.TempDir(), "elsewhere")
+				target := filepath.Join(elsewhere, "objects", "pack", "tmp_pack_KVQlWn")
+				write(t, target, 1, stale)
+				gitDir := filepath.Join(t.TempDir(), ".git")
+				setup(t, gitDir, elsewhere)
+
+				removed, freed, errs := RemoveStaleTmpPacks(gitDir)
+
+				assert.NotEmpty(t, errs, "reported, never mistaken for an empty directory")
+				assert.Empty(t, removed)
+				assert.Zero(t, freed)
+				assert.FileExists(t, target)
+			})
+		}
+	})
+
+	t.Run("a clone without objects/pack is not an error", func(t *testing.T) {
+		removed, freed, errs := RemoveStaleTmpPacks(filepath.Join(t.TempDir(), ".git"))
+		assert.Empty(t, errs)
+		assert.Empty(t, removed)
+		assert.Zero(t, freed)
+	})
 }
 
 func TestIsRebaseInProgress(t *testing.T) {
