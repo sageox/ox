@@ -18,33 +18,34 @@ func initTestRepo(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 
-	run := func(args ...string) {
-		t.Helper()
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), // safe: git CLI in temp dir needs inherited PATH
-			"GIT_AUTHOR_NAME=test",
-			"GIT_AUTHOR_EMAIL=test@sageox.ai",
-			"GIT_COMMITTER_NAME=test",
-			"GIT_COMMITTER_EMAIL=test@sageox.ai",
-			// scrub host gitconfig so commit.gpgsign / signingkey can't prompt
-			// for ssh/gpg passphrases during the test commit. os.DevNull keeps
-			// this portable to Windows CI (NUL there, /dev/null elsewhere).
-			"GIT_CONFIG_GLOBAL="+os.DevNull,
-			"GIT_CONFIG_SYSTEM="+os.DevNull,
-		)
-		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, "git %v: %s", args, out)
-	}
-
-	run("init", "-b", "main")
+	runGit(t, dir, "init", "-b", "main")
 
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "committed.go"),
 		[]byte("package main\n// committed_sentinel_comment\nfunc CommittedFunc() {}\n"), 0o644))
-	run("add", "committed.go")
-	run("commit", "-m", "initial commit")
+	runGit(t, dir, "add", "committed.go")
+	runGit(t, dir, "commit", "-m", "initial commit")
 
 	return dir
+}
+
+// runGit runs git in dir as a test author, without the host's gitconfig.
+func runGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), // safe: git CLI in temp dir needs inherited PATH
+		"GIT_AUTHOR_NAME=test",
+		"GIT_AUTHOR_EMAIL=test@sageox.ai",
+		"GIT_COMMITTER_NAME=test",
+		"GIT_COMMITTER_EMAIL=test@sageox.ai",
+		// scrub host gitconfig so commit.gpgsign / signingkey can't prompt
+		// for ssh/gpg passphrases during the test commit. os.DevNull keeps
+		// this portable to Windows CI (NUL there, /dev/null elsewhere).
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_CONFIG_SYSTEM="+os.DevNull,
+	)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "git %v: %s", args, out)
 }
 
 // buildAndAttachDirty builds the on-disk dirty index and attaches it via the DB facade.

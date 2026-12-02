@@ -141,7 +141,7 @@ func TestSupportedLanguages_ReturnsLanguages(t *testing.T) {
 	if len(langs) == 0 {
 		t.Fatal("SupportedLanguages returned empty slice")
 	}
-	expected := map[string]bool{"go": true, "python": true, "javascript": true, "typescript": true, "tsx": true, "rust": true, "c": true, "cpp": true}
+	expected := map[string]bool{"go": true, "python": true, "javascript": true, "typescript": true, "tsx": true, "rust": true, "c": true, "cpp": true, "java": true, "ruby": true, "php": true}
 	actual := map[string]bool{}
 	for _, l := range langs {
 		if !expected[l] {
