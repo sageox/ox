@@ -4709,17 +4709,18 @@ func oweIdleTail(recPath string) (int64, error) {
 	if err := json.Unmarshal(data, &state); err != nil {
 		return 0, fmt.Errorf("parse idle recording: %w", err)
 	}
-	if err := session.UpdateRecordingStateAt(filepath.Dir(recPath), state.SessionID, func(s *session.RecordingState) {
-		s.FinalDrainPending = true
-	}); err != nil {
-		return 0, fmt.Errorf("owe idle recording its tail: %w", err)
-	}
+	// a pruned transcript has no tail to drain: finalize what the hooks captured
 	if state.SessionFile == "" {
 		return 0, nil
 	}
 	info, err := os.Stat(state.SessionFile)
-	if err != nil {
+	if err != nil || !info.Mode().IsRegular() {
 		return 0, nil
+	}
+	if err := session.UpdateRecordingStateAt(filepath.Dir(recPath), state.SessionID, func(s *session.RecordingState) {
+		s.FinalDrainPending = true
+	}); err != nil {
+		return 0, fmt.Errorf("owe idle recording its tail: %w", err)
 	}
 	return info.Size(), nil
 }

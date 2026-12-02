@@ -109,3 +109,17 @@ func TestMarkIdleEnded_FailureKeepsTheRecording(t *testing.T) {
 	require.NoError(t, os.WriteFile(recPath, []byte(`{"agent_id":"../escape","session_id":"ses_idle"}`), 0o600))
 	assert.Error(t, markIdleEnded(recPath, t.TempDir(), 0))
 }
+
+// A pruned transcript has no tail to drain; owing one would hold the captured
+// turns behind a retry that can never succeed.
+func TestOweIdleTail_PrunedTranscriptOwesNothing(t *testing.T) {
+	recPath := filepath.Join(t.TempDir(), ".recording.json")
+	body := `{"session_id":"ses_idle","session_file":"` + filepath.Join(t.TempDir(), "pruned.jsonl") + `"}`
+	require.NoError(t, os.WriteFile(recPath, []byte(body), 0o600))
+	end, err := oweIdleTail(recPath)
+	require.NoError(t, err)
+	assert.Zero(t, end)
+	data, err := os.ReadFile(recPath)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "final_drain_pending")
+}
