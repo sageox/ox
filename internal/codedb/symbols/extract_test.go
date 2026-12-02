@@ -160,6 +160,40 @@ func (s *Server) Serve() bool { return true }
 	}
 }
 
+// TestExtract_Go_MultiNameDeclarationsAreSiblings checks that the names in one
+// declaration share the declaration's parent.
+// Failure prevented: each name in `const w, h = 1, 2` takes the whole spec's
+// span, equal spans were read as nesting, and CodeDB stored `h` as a child of
+// `w` and a function's local `b` as a child of `a`.
+func TestExtract_Go_MultiNameDeclarationsAreSiblings(t *testing.T) {
+	t.Parallel()
+
+	src := `package main
+
+const w, h = 512, 512
+
+func size() {
+	var a, b int
+}
+`
+	syms, _ := Extract(src, "go")
+	parent := map[string]string{} // name -> parent name, "" at top level
+	for _, s := range syms {
+		parent[s.Name] = ""
+		if s.ParentIdx >= 0 {
+			parent[s.Name] = syms[s.ParentIdx].Name
+		}
+	}
+	for name, want := range map[string]string{"w": "", "h": "", "a": "size", "b": "size"} {
+		got, ok := parent[name]
+		if !ok {
+			t.Errorf("%s: not extracted", name)
+		} else if got != want {
+			t.Errorf("%s: parent %q, want %q", name, got, want)
+		}
+	}
+}
+
 func TestExtract_Python(t *testing.T) {
 	t.Parallel()
 
@@ -441,6 +475,11 @@ func TestAssignContainingSymbols(t *testing.T) {
 	}
 }
 
+// TestExtract_Go_ReturnType checks the return type of a function, a method and
+// an interface method.
+// Failure prevented: an interface method, which has no body, gets no return
+// type and `returns:` search misses it, or a method's return type starts at
+// its receiver (`Serve() bool`).
 func TestExtract_Go_ReturnType(t *testing.T) {
 	t.Parallel()
 	src := `package main
@@ -448,17 +487,23 @@ func TestExtract_Go_ReturnType(t *testing.T) {
 func add(a, b int) int {
 	return a + b
 }
+
+func (s *Server) Serve() bool { return true }
+
+type Store interface {
+	Get(key string) (string, error)
+}
 `
 	syms, _ := Extract(src, "go")
+	got := map[string]string{}
 	for _, s := range syms {
-		if s.Name == "add" {
-			if !strings.Contains(s.ReturnType, "int") {
-				t.Errorf("add ReturnType = %q, want contains 'int'", s.ReturnType)
-			}
-			return
+		got[s.Name] = s.ReturnType
+	}
+	for name, want := range map[string]string{"add": "int", "Serve": "bool", "Get": "(string, error)"} {
+		if got[name] != want {
+			t.Errorf("%s ReturnType = %q, want %q", name, got[name], want)
 		}
 	}
-	t.Fatal("did not find add function")
 }
 
 func TestExtract_Rust_ReturnType(t *testing.T) {

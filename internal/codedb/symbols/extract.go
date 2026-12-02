@@ -196,8 +196,16 @@ func assignParents(syms []Symbol) {
 	for _, origIdx := range indices {
 		sym := &syms[origIdx]
 
-		// pop entries that ended before this symbol starts
-		for len(stack) > 0 && stack[len(stack)-1].endByte <= sym.startByte {
+		// Pop entries that ended before this symbol starts, and entries with
+		// exactly its span: a declaration naming several symbols
+		// (`const w, h = 1, 2`) gives each name the declaration's span, and
+		// those names are siblings.
+		for len(stack) > 0 {
+			top := stack[len(stack)-1]
+			sameSpan := syms[top.idx].startByte == sym.startByte && top.endByte == sym.endByte
+			if !sameSpan && top.endByte > sym.startByte {
+				break
+			}
 			stack = stack[:len(stack)-1]
 		}
 
