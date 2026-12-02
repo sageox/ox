@@ -1311,14 +1311,7 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 		if !diffApplied {
 			captured.patchHash = ""
 		}
-		if !s.gcRemoveOldCopy(ctx, ws, oldPath, captured) {
-			// It could not create the kept marker. On a full disk a rename can
-			// succeed where a create fails (HFS+), and without a marker the next
-			// check would recover .old as an interrupted swap.
-			if _, err := os.Stat(keptMarker); errors.Is(err, fs.ErrNotExist) {
-				_ = os.Rename(swapMarker, keptMarker)
-			}
-		}
+		s.gcRemoveOldCopy(ctx, ws, oldPath, captured)
 	}
 	_ = os.Remove(swapMarker)
 	if carryErr != nil {
@@ -1517,11 +1510,7 @@ func (s *SyncScheduler) gcRemoveOldCopy(ctx context.Context, ws WorkspaceState, 
 	}
 	summary := "previous checkout kept at " + oldPath + ": " + reason
 	s.logger.Warn("gc: keeping the previous checkout", "path", oldPath, "reason", reason)
-	// the marker carries the summary, so each check can raise the issue again
-	// after a daemon restart empties the tracker
-	if markErr := os.WriteFile(keptMarker, []byte(summary), 0o600); markErr != nil {
-		s.logger.Error("gc: cannot mark the previous checkout as kept", "path", keptMarker, "error", markErr)
-	}
+	s.markKeptCheckout(ws, summary)
 	if s.issues != nil {
 		s.issues.SetIssue(DaemonIssue{
 			Type:            IssueTypeGCKeptPreviousCheckout,
@@ -2270,6 +2259,32 @@ func (s *SyncScheduler) reportIncompleteTeamContext(ws WorkspaceState) {
 		Repo:     repoName,
 		Summary:  "checkout has no SOUL.md, TEAM.md or MEMORY.md, so AI coworkers get incomplete Team Context (check free disk space and `ox daemon logs`)",
 	})
+}
+
+// markKeptCheckout records that the previous checkout at gcBackupPath(ws.Path)
+// is kept on purpose, so no check recovers it as an interrupted swap, and
+// stores summary for reportKeptCheckout. A full disk can refuse to create the
+// marker yet allow a rename (HFS+), or the reverse (APFS), so it tries both.
+// If both fail, it deletes the restore's leftover copies, which the kept
+// checkout holds too: recovery then has nothing to replay over later edits,
+// and the create is tried again in the space they freed.
+func (s *SyncScheduler) markKeptCheckout(ws WorkspaceState, summary string) {
+	marker := gcKeptMarkerPath(ws.Path)
+	if os.WriteFile(marker, []byte(summary), 0o600) == nil {
+		return
+	}
+	if _, err := os.Stat(marker); err == nil {
+		return // created, but the summary did not fit
+	}
+	if os.Rename(ws.Path+".gc-swap-done", marker) == nil {
+		_ = os.WriteFile(marker, []byte(summary), 0o600)
+		return
+	}
+	_ = os.Remove(ws.Path + ".gc-diff")
+	_ = os.RemoveAll(ws.Path + ".gc-untracked")
+	if err := os.WriteFile(marker, []byte(summary), 0o600); err != nil {
+		s.logger.Error("gc: cannot mark the previous checkout as kept", "path", marker, "error", err)
+	}
 }
 
 // reportKeptCheckout keeps gc_kept_previous_checkout in step with the previous
