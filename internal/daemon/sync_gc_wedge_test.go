@@ -299,7 +299,11 @@ func TestGC_UntrackedRestoreFailure_PreservesBackup(t *testing.T) {
 	// backup dir must not have been deleted.
 	backupDir := ledgerDir + ".gc-untracked"
 	assert.DirExists(t, backupDir, "backup must be preserved when restore partially fails — this is the actual regression: it used to be deleted unconditionally")
-	assert.FileExists(t, filepath.Join(backupDir, "plain.txt"), "the backup must still contain the file that DID restore successfully")
+	assert.FileExists(t, filepath.Join(backupDir, "sessions", "conflict", "nested.txt"), "the backup keeps the file that did not restore")
+	// restore moves files out of the backup, so a later pass cannot copy one
+	// that did restore over newer edits
+	assert.FileExists(t, filepath.Join(ledgerDir, "plain.txt"), "the file that did restore is in the live checkout")
+	assert.NoFileExists(t, filepath.Join(backupDir, "plain.txt"))
 }
 
 // TestGC_RestoreDiff_PartialReject_CleansRejFilesAndReportsPartial proves

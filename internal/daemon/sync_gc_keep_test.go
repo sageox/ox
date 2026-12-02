@@ -27,9 +27,10 @@ func TestGCUnpreservedPaths(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644))
 	}
-	for _, name := range []string{"a.md", "b.md", "gone.md", "upstream.md"} {
+	for _, name := range []string{"a.md", "b.md", "again.md", "gone.md", "upstream.md"} {
 		write(old, name, "v1\n")
 	}
+	write(old, "merged.md", "top\nmiddle\nbottom\n")
 	gitInDir(t, old, "add", ".")
 	gitInDir(t, old, "commit", "-q", "-m", "seed")
 	gitInDir(t, old, "push", "-q", "origin", "HEAD:main")
@@ -47,8 +48,17 @@ func TestGCUnpreservedPaths(t *testing.T) {
 	gitInDir(t, live, "pull", "-q")
 	gitInDir(t, old, "fetch", "-q")
 
-	write(old, "a.md", "local\n") // carried: the same edit is in the new checkout
+	// the local edits GC captured, and the new checkout after restoring them
+	write(old, "a.md", "local\n")
+	write(old, "merged.md", "LOCAL top\nmiddle\nbottom\n")
+	write(old, "again.md", "captured\n")
+	restored := gcFileHashes(t.Context(), old, "HEAD")
 	write(live, "a.md", "local\n")
+	write(live, "merged.md", "LOCAL top\nmiddle\nbottom\nUPSTREAM\n") // merged with an upstream edit
+	write(live, "again.md", "captured\n")
+
+	// what happened in the old checkout after the capture
+	write(old, "again.md", "edited after the capture\n")
 	write(old, "b.md", "only in old\n")
 	write(old, "notes.txt", "copied\n") // carried: untracked, copied across
 	write(live, "notes.txt", "copied\n")
@@ -60,12 +70,16 @@ func TestGCUnpreservedPaths(t *testing.T) {
 	write(old, ".sageox/cache/raw.jsonl", "{}\n")                // carried by rename
 	write(old, "upstream.md", "v1\n")                            // unchanged; behind its upstream
 
-	paths, err := gcUnpreservedPaths(t.Context(), old, live)
-
+	paths, err := gcUnpreservedPaths(t.Context(), old, live, restored)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"b.md", "committed.md", "late.txt"}, paths)
+	assert.Equal(t, []string{"again.md", "b.md", "committed.md", "late.txt"}, paths)
 
-	_, err = gcUnpreservedPaths(t.Context(), t.TempDir(), live)
+	paths, err = gcUnpreservedPaths(t.Context(), old, live, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"again.md", "b.md", "committed.md", "late.txt", "merged.md"}, paths,
+		"without a record of the restore, a merged file must match byte for byte")
+
+	_, err = gcUnpreservedPaths(t.Context(), t.TempDir(), live, nil)
 	assert.Error(t, err, "a copy that is not a checkout cannot be checked")
 }
 
@@ -166,4 +180,106 @@ func TestGC_KeepsALeftoverPreviousCheckoutUntilTheNewOneHoldsItsWork(t *testing.
 	_, raised = s.issues.GetIssue(IssueTypeGCKeptPreviousCheckout, "left")
 	assert.False(t, raised)
 	assert.Contains(t, logs.String(), "gc: reclone complete")
+}
+
+// TestGCRestoreUntracked_MovesFilesBack: restoring untracked files moves them
+// out of the backup. Failure prevented: copying them made a third copy while
+// the previous checkout was still kept, which a small disk could not hold, and
+// a backup kept for one failed file still held every restored one for a later
+// pass to copy over newer edits.
+func TestGCRestoreUntracked_MovesFilesBack(t *testing.T) {
+	repo, backup := t.TempDir(), t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(backup, "notes.md"), []byte("mine"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(backup, "draft.md"), []byte("draft"), 0o644))
+	require.NoError(t, os.Mkdir(filepath.Join(repo, "draft.md"), 0o755)) // upstream made it a directory
+
+	err := gcTestScheduler(t).gcRestoreUntracked(repo, backup)
+
+	require.Error(t, err)
+	data, readErr := os.ReadFile(filepath.Join(repo, "notes.md"))
+	require.NoError(t, readErr)
+	assert.Equal(t, "mine", string(data))
+	assert.NoFileExists(t, filepath.Join(backup, "notes.md"), "a restored file leaves the backup")
+	assert.FileExists(t, filepath.Join(backup, "draft.md"), "the file that did not restore stays in the backup")
+}
+
+// teamContextWithUpstreamEdit clones a Team Context holding TEAM.md and
+// notes/guide.md, makes the clone's own commit upstream as GC would, then
+// lets edit change a file upstream.
+func teamContextWithUpstreamEdit(t *testing.T, edit func(work string)) (bare, clone string, s *SyncScheduler) {
+	t.Helper()
+	guide := "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n"
+	bare, clone, s = setupClonedTeamContext(t, "version 1\ninclude .sageox/\ninclude SOUL.md\ninclude TEAM.md\ninclude notes/\n",
+		map[string]string{"notes/guide.md": guide})
+	s.SetIssueTracker(NewIssueTracker())
+	gitInDir(t, clone, "push", "-q", "origin", "HEAD:main")
+	work := filepath.Join(t.TempDir(), "upstream")
+	require.NoError(t, exec.Command("git", "clone", "-q", bare, work).Run())
+	gitConfig(t, work)
+	edit(work)
+	gitInDir(t, work, "add", "-A")
+	gitInDir(t, work, "commit", "-q", "-m", "upstream edit")
+	gitInDir(t, work, "push", "-q", "origin", "HEAD:main")
+	return bare, clone, s
+}
+
+// TestGC_ACleanMergeWithUpstreamDoesNotKeepThePreviousCheckout: a local edit
+// GC restores by merging it with an upstream edit to the same file. Failure
+// prevented: the merged file differed from the old copy, so GC kept the whole
+// previous checkout and stopped recloning until someone removed it.
+func TestGC_ACleanMergeWithUpstreamDoesNotKeepThePreviousCheckout(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: real team context clones")
+	}
+	bare, clone, s := teamContextWithUpstreamEdit(t, func(work string) {
+		require.NoError(t, os.WriteFile(filepath.Join(work, "notes", "guide.md"), []byte("1\n2\n3\n4\n5\n6\n7\n8\n9\n10 upstream\n"), 0o644))
+	})
+	require.NoError(t, os.WriteFile(filepath.Join(clone, "notes", "guide.md"), []byte("1 local\n2\n3\n4\n5\n6\n7\n8\n9\n10\n"), 0o644))
+	ws := WorkspaceState{ID: "team-merge", Type: WorkspaceTypeTeamContext, TeamName: "merge",
+		Path: clone, CloneURL: "file://" + bare, Exists: true}
+
+	require.Equal(t, gcSuccess, s.runBlueGreenGC(t.Context(), ws))
+
+	data, err := os.ReadFile(filepath.Join(clone, "notes", "guide.md"))
+	require.NoError(t, err)
+	assert.Equal(t, "1 local\n2\n3\n4\n5\n6\n7\n8\n9\n10 upstream\n", string(data), "both edits are in the new checkout")
+	assert.NoDirExists(t, clone+".old")
+	_, kept := s.issues.GetIssue(IssueTypeGCKeptPreviousCheckout, "merge")
+	assert.False(t, kept)
+}
+
+// TestGC_KeptPreviousCheckoutIsNotReplayedOverLaterEdits: GC kept the previous
+// checkout because an untracked file could not be restored (upstream had made
+// its path a directory), and then someone resolved that by hand. Failure
+// prevented: the next GC took the kept copy for an interrupted swap and moved
+// the old backup over the file they wrote.
+func TestGC_KeptPreviousCheckoutIsNotReplayedOverLaterEdits(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: real team context clones")
+	}
+	bare, clone, s := teamContextWithUpstreamEdit(t, func(work string) {
+		require.NoError(t, os.MkdirAll(filepath.Join(work, "notes", "draft.md"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(work, "notes", "draft.md", "readme"), []byte("upstream"), 0o644))
+	})
+	draft := filepath.Join("notes", "draft.md")
+	require.NoError(t, os.WriteFile(filepath.Join(clone, draft), []byte("old draft"), 0o644))
+	ws := WorkspaceState{ID: "team-replay", Type: WorkspaceTypeTeamContext, TeamName: "replay",
+		Path: clone, CloneURL: "file://" + bare, Exists: true}
+
+	require.Equal(t, gcSuccess, s.runBlueGreenGC(t.Context(), ws))
+	require.DirExists(t, filepath.Join(clone, draft), "the untracked file could not be restored over upstream's directory")
+	_, kept := s.issues.GetIssue(IssueTypeGCKeptPreviousCheckout, "replay")
+	require.True(t, kept)
+
+	// someone moves upstream's directory aside and writes their own draft
+	require.NoError(t, os.RemoveAll(filepath.Join(clone, draft)))
+	require.NoError(t, os.WriteFile(filepath.Join(clone, draft), []byte("their draft"), 0o644))
+	assert.Equal(t, gcFailed, s.runBlueGreenGC(t.Context(), ws), "kept until the new checkout holds what it held")
+
+	data, err := os.ReadFile(filepath.Join(clone, draft))
+	require.NoError(t, err)
+	assert.Equal(t, "their draft", string(data))
+	old, err := os.ReadFile(filepath.Join(clone+".old", draft))
+	require.NoError(t, err)
+	assert.Equal(t, "old draft", string(old))
 }
