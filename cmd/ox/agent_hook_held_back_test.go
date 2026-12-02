@@ -76,6 +76,9 @@ func TestHeldBackSession_WarnsOnceNamingTheFolderAndTheFix(t *testing.T) {
 	assert.Contains(t, notice, "ox agent "+agentID+" session abort "+name, "and the way to discard it")
 	assert.Contains(t, notice, ".gitignore", "the notice says how to make the folder part of the repo")
 	assert.Contains(t, notice, "clone's root", "and that it is the clone's root that is ignored, not a folder in it")
+	// sharing another repository's work is the user's decision, never the model's
+	assert.Contains(t, notice, "Ask the user what to do", "the model asks before anything changes")
+	assert.Contains(t, notice, "do not edit .gitignore or run these commands on your own", "the model never widens what the repo shares by itself")
 
 	var second bytes.Buffer
 	emitHeldBackNotice(&second, projectRoot, agentID)
@@ -87,29 +90,76 @@ func TestHeldBackSession_WarnsOnceNamingTheFolderAndTheFix(t *testing.T) {
 	assert.Empty(t, other.String())
 }
 
-// The user's one cd into a clone the repo ignores no longer costs the whole
-// session. Failure prevented: sageox/ox#2083 held back a whole session on the
-// first record typed in .runtime/<site>/.sites-checkout.
-func TestHookKeepsTheRecordingWhenTheNestedCheckoutIsIgnoredByTheRepo(t *testing.T) {
-	projectRoot, agentID, source := setupHandleAfterToolTest(t)
-	nested := nestedCheckoutIn(t, projectRoot)
-	require.NoError(t, os.WriteFile(filepath.Join(projectRoot, ".gitignore"), []byte(".runtime/\n"), 0o644))
-	state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
-	require.NoError(t, err)
-	at := state.StartedAt.Add(time.Second)
-	appendClaudeTurnIn(t, source, nested, "turn typed in the ignored checkout", at)
+// isolatedGit runs git in dir with no user or system config, so a test never depends
+// on, or changes, the identity of the person running it.
+func isolatedGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "user.name=ox-test", "-c", "user.email=ox-test@example.invalid"}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1") // safe: git config isolation only; no ox subprocess
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "git %v: %s", args, out)
+	return string(out)
+}
 
-	ctx := &HookContext{Phase: phaseAfterTool, AgentType: "claude-code", ProjectRoot: projectRoot, Marker: &SessionMarker{AgentID: agentID}}
-	require.NoError(t, handleAfterTool(ctx))
+// A git clone inside the repo counts as the repo at capture only when a
+// .gitignore the repo has committed, exactly as it is on disk, covers it. That
+// rule is a team decision in git history. Failure prevented, both ways: a
+// runtime clone the repo has always ignored (.runtime/<site>/.sites-checkout,
+// sageox/ox#2083) holds back a whole session; or a line one coworker added and
+// never committed, to quiet 'git status', sends another repository's turns into
+// this repo's shared Ledger with no one asked.
+func TestHookCountsANestedCloneAsTheReposOnlyUnderACommittedGitignore(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		committed string // .gitignore as last committed; "" commits none
+		onDisk    string // .gitignore on disk when the turn is captured
+		staged    bool   // the on-disk .gitignore is staged but not committed
+		captured  bool
+	}{
+		{name: "a committed rule", committed: ".runtime/\n", onDisk: ".runtime/\n", captured: true},
+		{name: "an untracked rule", onDisk: ".runtime/\n"},
+		{name: "a staged rule not yet committed", onDisk: ".runtime/\n", staged: true},
+		{name: "a rule added to the committed file and not committed", committed: "build/\n", onDisk: "build/\n.runtime/\n"},
+		{name: "a committed rule in a file with other changes not committed", committed: ".runtime/\n", onDisk: ".runtime/\nbuild/\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			projectRoot, agentID, source := setupHandleAfterToolTest(t)
+			nested := nestedCheckoutIn(t, projectRoot)
+			gitignore := filepath.Join(projectRoot, ".gitignore")
+			if tt.committed != "" {
+				require.NoError(t, os.WriteFile(gitignore, []byte(tt.committed), 0o644))
+				isolatedGit(t, projectRoot, "add", ".gitignore")
+				isolatedGit(t, projectRoot, "commit", "--quiet", "-m", "ignore folders")
+			}
+			require.NoError(t, os.WriteFile(gitignore, []byte(tt.onDisk), 0o644))
+			if tt.staged {
+				isolatedGit(t, projectRoot, "add", ".gitignore")
+			}
+			state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+			require.NoError(t, err)
+			appendClaudeTurnIn(t, source, nested, "turn typed in the ignored clone", state.StartedAt.Add(time.Second))
 
-	active, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
-	require.NoError(t, err)
-	require.NotNil(t, active, "the recording stays the agent's active one")
-	assert.False(t, active.SourceRejected)
-	assert.NotEqual(t, "source-repo-mismatch", active.LastHookStatus)
-	raw, err := os.ReadFile(filepath.Join(active.SessionPath, "raw.jsonl"))
-	require.NoError(t, err)
-	assert.Contains(t, string(raw), "turn typed in the ignored checkout")
+			ctx := &HookContext{Phase: phaseAfterTool, AgentType: "claude-code", ProjectRoot: projectRoot, Marker: &SessionMarker{AgentID: agentID}}
+			require.NoError(t, handleAfterTool(ctx))
+
+			if tt.captured {
+				active, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+				require.NoError(t, err)
+				require.NotNil(t, active, "the recording stays the agent's active one")
+				assert.False(t, active.SourceRejected)
+				raw, err := os.ReadFile(filepath.Join(active.SessionPath, "raw.jsonl"))
+				require.NoError(t, err)
+				assert.Contains(t, string(raw), "turn typed in the ignored clone", "the clone's turn reaches the recording")
+				return
+			}
+			held := heldRecording(t, projectRoot, agentID)
+			assert.Equal(t, "source-repo-mismatch", held.LastHookStatus)
+			raw, err := os.ReadFile(filepath.Join(held.SessionPath, "raw.jsonl"))
+			require.NoError(t, err)
+			assert.NotContains(t, string(raw), "turn typed in the ignored clone", "nothing from the clone is captured")
+		})
+	}
 }
 
 // Failure prevented: a folder named like a closing tag, cd'd into by the agent,
@@ -267,28 +317,52 @@ func TestSupersedingARecordingNeverDrainsATranscriptNoHookBound(t *testing.T) {
 	}
 }
 
-// Failure prevented: git cannot be run when the hook checks whether a nested
-// clone is ignored, and the whole session is quarantined for what is only a
-// failure of the check. The recording must stay the agent's own and the capture
-// is retried at the next hook.
-func TestHookDoesNotQuarantineWhenGitCannotAnswerTheIgnoreCheck(t *testing.T) {
-	projectRoot, agentID, source := setupHandleAfterToolTest(t)
-	nested := nestedCheckoutIn(t, projectRoot)
-	require.NoError(t, os.WriteFile(filepath.Join(projectRoot, ".gitignore"), []byte(".runtime/\n"), 0o644))
-	state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
-	require.NoError(t, err)
-	appendClaudeTurnIn(t, source, nested, "turn typed in the ignored checkout", state.StartedAt.Add(time.Second))
-	hook := &HookContext{Phase: phaseAfterTool, AgentType: "claude-code", ProjectRoot: projectRoot, Marker: &SessionMarker{AgentID: agentID}}
+// A coworker's explicit release is the one place an ignored clone counts as the
+// repo's own. Failure prevented: the coworker adds the clone to .gitignore as the
+// notice says and the release still refuses; or a release publishes a clone
+// that nothing in the repo ignores; or a release that could not ask git reads
+// "not ignored" and calls the session foreign.
+func TestReleaseQuarantine_CountsANestedCloneAsTheReposOnlyWhenTheRepoIgnoresIt(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		gitignore string
+		noGit     bool
+		wantErr   string
+	}{
+		{name: "the repo's .gitignore covers the clone", gitignore: ".runtime/\n"},
+		{name: "nothing ignores the clone", wantErr: "still crosses repositories"},
+		{name: "another folder is the one ignored", gitignore: "build/\n", wantErr: "still crosses repositories"},
+		{name: "git cannot answer", gitignore: ".runtime/\n", noGit: true, wantErr: "cannot re-check ownership right now"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			projectRoot, agentID, source := setupHandleAfterToolTest(t)
+			t.Chdir(projectRoot)
+			nested := nestedCheckoutIn(t, projectRoot)
+			if tt.gitignore != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(projectRoot, ".gitignore"), []byte(tt.gitignore), 0o644))
+			}
+			state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+			require.NoError(t, err)
+			appendClaudeTurnIn(t, source, nested, "turn typed in the clone", state.StartedAt.Add(time.Second))
+			require.NoError(t, handleAfterTool(&HookContext{Phase: phaseAfterTool, AgentType: "claude-code", ProjectRoot: projectRoot, Marker: &SessionMarker{AgentID: agentID}}))
+			held := heldRecording(t, projectRoot, agentID) // held at capture, whatever .gitignore says
+			if tt.noGit {
+				t.Setenv("PATH", t.TempDir()) // git is not there
+			}
 
-	t.Setenv("PATH", t.TempDir()) // git is not there
-	require.NoError(t, handleAfterTool(hook))
-	active, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
-	require.NoError(t, err)
-	require.NotNil(t, active, "a failure of the check must not quarantine the recording")
-	assert.False(t, active.SourceRejected)
-	raw, err := os.ReadFile(filepath.Join(active.SessionPath, "raw.jsonl"))
-	require.NoError(t, err)
-	assert.NotContains(t, string(raw), "turn typed in the ignored checkout", "nothing is captured that could not be checked")
+			err = recoverAgentSessionNamed(&agentinstance.Instance{AgentID: agentID}, true, session.GetSessionName(held.SessionPath))
+			remaining, loadErr := session.LoadQuarantinedRecordingsForAgent(projectRoot, agentID)
+			require.NoError(t, loadErr)
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				assert.Len(t, remaining, 1, "the recording stays held")
+				return
+			}
+			require.NoError(t, err, "the release re-checks under the repo's .gitignore at every step it publishes through")
+			assert.Empty(t, remaining, "the released recording is recovered and cleared")
+		})
+	}
 }
 
 // Failure prevented: a Ledger writer rewrites a marker's transcript path, and

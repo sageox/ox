@@ -1278,7 +1278,7 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 		// recording could import before using any returned entries, even when
 		// it read none. Turns from before the recording began are filtered out
 		// below and never published, so they do not decide ownership.
-		if err := claudesource.ValidateRecorded(state.SessionFile, repoRoot, state.AgentSessionID, state.StartOffset, sourceSnapshot); err != nil {
+		if err := validateRecordedSource(state, repoRoot, state.StartOffset, sourceSnapshot); err != nil {
 			if errors.Is(err, claudesource.ErrUntrustedSource) {
 				return nil, fmt.Errorf("claude source no longer belongs to repository: %w", err)
 			}

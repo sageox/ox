@@ -26,11 +26,32 @@ func gitInit(t *testing.T, dir string) {
 	}
 }
 
-// A coworker's session that stood in a clone the repository itself ignores
-// (a build or runtime directory such as .runtime/<site>/.sites-checkout) is
-// still the repository's session. Failure prevented: one cd into that clone
-// held back a whole 3.5-hour session on this machine (sageox/ox#2083).
-func TestValidateTreatsAnIgnoredNestedCheckoutAsPartOfTheRepo(t *testing.T) {
+// gitCommit commits paths in repo with no user or system config, so a test
+// never depends on, or changes, the identity of the person running it.
+func gitCommit(t *testing.T, repo string, paths ...string) {
+	t.Helper()
+	for _, args := range [][]string{
+		append([]string{"add", "--"}, paths...),
+		{"-c", "user.name=ox-test", "-c", "user.email=ox-test@example.invalid", "commit", "--quiet", "-m", "commit"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1") // safe: git config isolation only; no ox subprocess
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+}
+
+// A git clone inside the repository counts as the repository's own at capture
+// only under a rule from a .gitignore the repository has committed, exactly as
+// it is on disk: that is a team decision in git history, not one working copy's
+// edit. A coworker's explicit release also counts a rule nobody has committed,
+// because the coworker chose to publish. Failure prevented: a runtime clone
+// (.runtime/<site>/.sites-checkout, sageox/ox#2083) holds back a whole session;
+// or a line one coworker added to quiet 'git status' sends another repository's
+// turns into this repository's shared Ledger.
+func TestNestedCloneCountsAsTheReposAtCaptureOnlyUnderACommittedRule(t *testing.T) {
 	const id = "77b16b24-5b7d-4598-aacf-4c9afeb4b5ca"
 	write := func(t *testing.T, path, data string) {
 		t.Helper()
@@ -46,12 +67,16 @@ func TestValidateTreatsAnIgnoredNestedCheckoutAsPartOfTheRepo(t *testing.T) {
 		globalExclude string // the user's core.excludesFile, outside the repo
 		infoExclude   string // .git/info/exclude, local to this clone
 		oxProject     bool   // the nested checkout is an initialized Ox project of its own
+		uncommitted   bool   // .gitignore is left untracked instead of committed
 		nested        string // the clone, relative to the repo root; default .runtime/site/.sites-checkout
 		cwd           string // relative to the repo root
 		owned         bool
 	}{
 		"ignored by the repo": {
 			gitignore: ".runtime/\n", cwd: ".runtime/site/.sites-checkout", owned: true,
+		},
+		"ignored by a .gitignore the repo never committed": {
+			gitignore: ".runtime/\n", uncommitted: true, cwd: ".runtime/site/.sites-checkout", owned: true,
 		},
 		"a folder inside the ignored checkout": {
 			gitignore: ".runtime/\n", cwd: ".runtime/site/.sites-checkout/src", owned: true,
@@ -95,6 +120,9 @@ func TestValidateTreatsAnIgnoredNestedCheckoutAsPartOfTheRepo(t *testing.T) {
 			write(t, filepath.Join(root, ".sageox", "config.json"), "{}")
 			if tt.gitignore != "" {
 				write(t, filepath.Join(root, ".gitignore"), tt.gitignore)
+				if !tt.uncommitted {
+					gitCommit(t, root, ".gitignore")
+				}
 			}
 			if tt.infoExclude != "" {
 				write(t, filepath.Join(root, ".git", "info", "exclude"), tt.infoExclude)
@@ -121,22 +149,33 @@ func TestValidateTreatsAnIgnoredNestedCheckoutAsPartOfTheRepo(t *testing.T) {
 			path := filepath.Join(t.TempDir(), id+".jsonl")
 			write(t, path, fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q}\n", id, cwd))
 			err = Validate(path, root, id)
+			if capture := tt.owned && !tt.uncommitted; capture && err != nil {
+				t.Fatalf("capture counts a clone a committed .gitignore covers as the repo's own: %v", err)
+			} else if !capture && !errors.Is(err, ErrUntrustedSource) {
+				t.Fatalf("capture must refuse it as foreign, got %v", err)
+			}
+			snapshot, err := Snapshot(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = ValidateRecordedForRelease(path, root, id, 0, snapshot)
 			if tt.owned && err != nil {
-				t.Fatalf("an ignored nested checkout belongs to the repo: %v", err)
+				t.Fatalf("a release counts a clone the repository's .gitignore covers, committed or not: %v", err)
 			}
 			if !tt.owned && !errors.Is(err, ErrUntrustedSource) {
-				t.Fatalf("must stay refused as foreign, got %v", err)
+				t.Fatalf("a release must still refuse it as foreign, got %v", err)
 			}
 		})
 	}
 }
 
-// Failure prevented: git cannot be run (not installed, a wedged process, a
-// repository it refuses to read), the ignore question goes unanswered, and the
-// answer "not ignored" quarantines a whole session for what is only a failure
-// of the check. A check that cannot be made is retried (ErrUncheckable), the way
-// an unresolvable cwd is; only a real "not ignored" is foreign.
-func TestValidateGitFailureIsUncheckableNotForeign(t *testing.T) {
+// Failure prevented: git cannot be run when capture or a release asks whether
+// the clone is ignored (not installed, a wedged process, a repository it refuses
+// to read), and the answer "not ignored" calls the session foreign for what is
+// only a failure of the check. Both must report that they could not check
+// (ErrUncheckable), the way an unresolvable cwd is; only a real "not ignored" is
+// foreign.
+func TestGitFailureIsUncheckableNotForeign(t *testing.T) {
 	const id = "77b16b24-5b7d-4598-aacf-4c9afeb4b5ca"
 	outer, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -149,24 +188,40 @@ func TestValidateGitFailureIsUncheckableNotForeign(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(".runtime/\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	gitCommit(t, root, ".gitignore")
 	path := filepath.Join(t.TempDir(), id+".jsonl")
 	record := fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q}\n", id, nested)
 	if err := os.WriteFile(path, []byte(record), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	release := func() error {
+		snapshot, err := Snapshot(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ValidateRecordedForRelease(path, root, id, 0, snapshot)
+	}
 
-	// negative control: with git at hand the ignored clone is the repo's own
+	// negative control: with git at hand both count the committed-ignored clone
+	if err := release(); err != nil {
+		t.Fatalf("a release counts an ignored clone as the repo's own: %v", err)
+	}
 	if err := Validate(path, root, id); err != nil {
-		t.Fatalf("an ignored clone belongs to the repo: %v", err)
+		t.Fatalf("capture counts a clone a committed .gitignore covers: %v", err)
 	}
 
 	t.Setenv("PATH", t.TempDir()) // no git on it
-	err = Validate(path, root, id)
-	if errors.Is(err, ErrUntrustedSource) {
-		t.Fatalf("a git failure must never quarantine a session, got %v", err)
-	}
-	if !errors.Is(err, ErrUncheckable) {
-		t.Fatalf("a git failure must read as uncheckable, got %v", err)
+	for name, check := range map[string]func() error{
+		"release": release,
+		"capture": func() error { return Validate(path, root, id) },
+	} {
+		err := check()
+		if errors.Is(err, ErrUntrustedSource) {
+			t.Fatalf("%s: a git failure must never call a session foreign, got %v", name, err)
+		}
+		if !errors.Is(err, ErrUncheckable) {
+			t.Fatalf("%s: a git failure must read as uncheckable, got %v", name, err)
+		}
 	}
 }
 

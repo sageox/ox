@@ -53,10 +53,28 @@ const ForeignCwdReason = "cwd outside repo"
 // coworker does not go looking for it. It is refused for where it stood.
 const GoneCwdNote = "which no longer exists"
 
+// ownershipRule says which git clones nested in the repo count as the repo's own.
+type ownershipRule int
+
+const (
+	// captureRule applies to everything ox does on its own: a nested clone counts
+	// as the repository's own only under a rule from a .gitignore the repository
+	// has committed, exactly as it is on disk. That rule is a team decision in git
+	// history. A line one coworker adds and never commits (to quiet 'git status'
+	// about a clone dropped into the repo) is not, and counting it would send
+	// another repository's turns into this repository's shared Ledger.
+	captureRule ownershipRule = iota
+	// releaseRule applies only to a coworker's explicit
+	// 'ox agent <id> session recover --release-quarantine': a rule from any
+	// .gitignore in the repository counts, committed or not, because the
+	// coworker chose to publish (sageox/ox#2083).
+	releaseRule
+)
+
 // Validate checks every complete native record before discovery or final upload.
 // A partial trailing record is left for the next read, like the native reader.
 func Validate(path, repoRoot, sessionID string) error {
-	return validate(path, repoRoot, sessionID, 0, true)
+	return validate(path, repoRoot, sessionID, 0, true, captureRule)
 }
 
 // Snapshot records the native file identity before a separate adapter process
@@ -68,11 +86,15 @@ func Snapshot(path string) (os.FileInfo, error) { return os.Stat(path) }
 // Growth on the same inode is normal while Claude appends; a rewrite or
 // replacement is not, so callers retry rather than attribute unchecked bytes.
 func ValidateRead(path, repoRoot, sessionID string, offset int64, full bool, before os.FileInfo) error {
+	return validateRead(path, repoRoot, sessionID, offset, full, before, captureRule)
+}
+
+func validateRead(path, repoRoot, sessionID string, offset int64, full bool, before os.FileInfo, rule ownershipRule) error {
 	var err error
 	if full {
-		err = Validate(path, repoRoot, sessionID)
+		err = validate(path, repoRoot, sessionID, 0, true, rule)
 	} else {
-		err = ValidateFrom(path, repoRoot, sessionID, offset)
+		err = validate(path, repoRoot, sessionID, offset, false, rule)
 	}
 	if err != nil {
 		return err
@@ -97,17 +119,26 @@ func ValidateRead(path, repoRoot, sessionID string, offset int64, full bool, bef
 // recording. A recording that began at the top of the file also requires the
 // file to carry repository metadata at all.
 func ValidateRecorded(path, repoRoot, sessionID string, startOffset int64, before os.FileInfo) error {
-	return ValidateRead(path, repoRoot, sessionID, startOffset, startOffset <= 0, before)
+	return validateRead(path, repoRoot, sessionID, startOffset, startOffset <= 0, before, captureRule)
+}
+
+// ValidateRecordedForRelease is ValidateRecorded for a coworker's explicit
+// release of a held-back recording, and for nothing else. It also counts as
+// the repository's own a git clone that a .gitignore inside the repository
+// ignores even when that .gitignore is not committed (see releaseRule). Git answers that question; when git cannot be run,
+// the result is ErrUncheckable, never ErrUntrustedSource.
+func ValidateRecordedForRelease(path, repoRoot, sessionID string, startOffset int64, before os.FileInfo) error {
+	return validateRead(path, repoRoot, sessionID, startOffset, startOffset <= 0, before, releaseRule)
 }
 
 // ValidateFrom checks only records read since offset before they are written to
 // raw.jsonl. Discovery verifies the prefix, and finalization rechecks the whole
 // file; a cursor alone cannot prove that the native file was not rewritten.
 func ValidateFrom(path, repoRoot, sessionID string, offset int64) error {
-	return validate(path, repoRoot, sessionID, offset, false)
+	return validate(path, repoRoot, sessionID, offset, false, captureRule)
 }
 
-func validate(path, repoRoot, sessionID string, offset int64, requireInitialIdentity bool) error {
+func validate(path, repoRoot, sessionID string, offset int64, requireInitialIdentity bool, rule ownershipRule) error {
 	if !filepath.IsAbs(repoRoot) {
 		return fmt.Errorf("claude source repository root must be absolute")
 	}
@@ -182,7 +213,7 @@ func validate(path, repoRoot, sessionID string, offset int64, requireInitialIden
 			verdict, checked := checkedCwd[cwd]
 			if !checked {
 				var judgeErr error
-				verdict, judgeErr = judgeCwd(repoRoot, cwd)
+				verdict, judgeErr = judgeCwd(repoRoot, cwd, rule)
 				checkedCwd[cwd] = verdict
 				if verdict == cwdUnknown && deferredErr == nil {
 					deferredErr = judgeErr
@@ -259,7 +290,7 @@ func describeCwd(cwd string, timestamp json.RawMessage) string {
 
 // judgeCwd decides whether a directory a session visited lies inside the repo.
 // The error is set only for cwdUnknown.
-func judgeCwd(repoRoot, cwd string) (cwdVerdict, error) {
+func judgeCwd(repoRoot, cwd string, rule ownershipRule) (cwdVerdict, error) {
 	// A directory the session visited may be gone by now (a build directory, an
 	// archived workspace). Where it stood is still decidable, so it is judged by
 	// its resolved location; only a path that cannot be resolved at all defers,
@@ -271,7 +302,7 @@ func judgeCwd(repoRoot, cwd string) (cwdVerdict, error) {
 	if err != nil {
 		return cwdUnknown, fmt.Errorf("%w: cannot verify Claude source cwd: %s", ErrUncheckable, err.Error())
 	}
-	inside, err := withinRepo(repoRoot, resolved)
+	inside, err := withinRepo(repoRoot, resolved, rule)
 	if err != nil {
 		// a marker that cannot be looked at (a directory that is readable but not
 		// searchable, an I/O error) proves nothing about ownership: defer
@@ -401,7 +432,7 @@ func resolveVanished(path string, strict bool) (string, error) {
 // withinRepo reports whether cwd, already symlink-resolved, lies inside
 // repoRoot, or inside another checkout of the same repository, and outside any
 // nested repository.
-func withinRepo(repoRoot, cwd string) (bool, error) {
+func withinRepo(repoRoot, cwd string, rule ownershipRule) (bool, error) {
 	if !filepath.IsAbs(cwd) {
 		return false, nil
 	}
@@ -413,7 +444,7 @@ func withinRepo(repoRoot, cwd string) (bool, error) {
 		}
 		root = other
 	}
-	return outsideNestedRepos(repoRoot, root, cwd)
+	return outsideNestedRepos(repoRoot, root, cwd, rule)
 }
 
 func isWithin(root, path string) bool {
@@ -516,7 +547,7 @@ func checkoutOfRepo(repoRoot, commonDir, root string, main bool) (bool, error) {
 
 // outsideNestedRepos reports whether nothing between cwd and root, a checkout
 // of repoRoot's repository that holds cwd, makes cwd part of another project.
-func outsideNestedRepos(repoRoot, root, cwd string) (bool, error) {
+func outsideNestedRepos(repoRoot, root, cwd string, rule ownershipRule) (bool, error) {
 	// A nested clone, another repository's worktree, or an initialized Ox project
 	// owns its own ledger; containment in the parent's filesystem tree does not
 	// imply ownership. A linked worktree of this repo (where Claude Code desktop
@@ -532,16 +563,17 @@ func outsideNestedRepos(repoRoot, root, cwd string) (bool, error) {
 			if err != nil {
 				return false, fmt.Errorf("inspect %s: %w", filepath.Join(dir, marker), err)
 			}
-			// A clone the repository ignores is scratch space it keeps inside
-			// itself (a build or runtime directory), not a project of its own.
-			// One that is an Ox project is the exception: it has its own ledger.
+			// A clone the repository ignores is scratch space it keeps inside itself
+			// (a build or runtime directory), not a project of its own; capture
+			// trusts only a committed rule for that (see captureRule). One that is
+			// an Ox project is the exception: it has its own ledger.
 			if marker == ".git" && info.IsDir() {
 				ox, oxErr := hasOxConfig(dir)
 				if oxErr != nil {
 					return false, oxErr
 				}
 				if !ox {
-					ignored, ignoreErr := ignoredByCheckout(root, dir)
+					ignored, ignoreErr := ignoredByCheckout(root, dir, rule == captureRule)
 					if ignoreErr != nil {
 						return false, ignoreErr // cannot tell: retried, never foreign
 					}
@@ -575,8 +607,8 @@ func outsideNestedRepos(repoRoot, root, cwd string) (bool, error) {
 	return true, nil
 }
 
-// ignoreProbeTimeout bounds the one git process an ignored-checkout probe runs,
-// so a wedged git cannot stall a hook.
+// ignoreProbeTimeout bounds each git process an ignored-checkout probe runs, so
+// a wedged git cannot stall a hook.
 const ignoreProbeTimeout = 3 * time.Second
 
 // hasOxConfig reports whether dir is an initialized Ox project. Any failure to
@@ -603,12 +635,16 @@ func hasOxConfig(dir string) (bool, error) {
 // choice, not the repository's: if it counted, a personal exclusion could send an
 // unrelated project's turns into the repository's shared Ledger.
 //
+// With committedOnly, the .gitignore whose rule won must also be committed and
+// unchanged on disk (committedUnchanged): a rule nobody committed is one working
+// copy's edit, not the repository's decision.
+//
 // Only git's own "not ignored" (exit 1), or a root whose .git names no
 // repository, answers false. Any other failure (git not installed, timed out, a repository
 // it refuses to read, output it cannot parse) is an error: the check could not be
 // made, so the caller reports it uncheckable and retries. It must never read as
 // "not ignored", which would quarantine a session over a failure of the check.
-func ignoredByCheckout(root, dir string) (bool, error) {
+func ignoredByCheckout(root, dir string, committedOnly bool) (bool, error) {
 	rel, err := filepath.Rel(root, dir)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return false, nil
@@ -620,20 +656,7 @@ func ignoredByCheckout(root, dir string) (bool, error) {
 	} else if !isRepo {
 		return false, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), ignoreProbeTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", root, "check-ignore", "-v", "-z", "--stdin")
-	cmd.Stdin = strings.NewReader(filepath.ToSlash(rel) + "\x00")
-	// a hook inherits the repo git is running for; the question is about root
-	cmd.Env = []string{"LC_ALL=C", "LANG=C"}
-	for _, kv := range os.Environ() {
-		switch name, _, _ := strings.Cut(kv, "="); name {
-		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX", "LC_ALL", "LANG":
-		default:
-			cmd.Env = append(cmd.Env, kv)
-		}
-	}
-	out, err := cmd.Output()
+	out, err := gitProbe(root, filepath.ToSlash(rel)+"\x00", "check-ignore", "-v", "-z", "--stdin")
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == 1 {
@@ -651,8 +674,51 @@ func ignoredByCheckout(root, dir string) (bool, error) {
 		return false, nil
 	}
 	source := parts[0]
-	return !filepath.IsAbs(source) && filepath.Base(source) == ".gitignore" &&
-		source != ".." && !strings.HasPrefix(source, ".."+string(os.PathSeparator)), nil
+	if filepath.IsAbs(source) || filepath.Base(source) != ".gitignore" ||
+		source == ".." || strings.HasPrefix(source, ".."+string(os.PathSeparator)) {
+		return false, nil
+	}
+	if committedOnly {
+		return committedUnchanged(root, source)
+	}
+	return true, nil
+}
+
+// committedUnchanged reports whether the file at source, relative to root, is
+// in the last commit exactly as it is on disk: tracked, with nothing staged or
+// changed. git status lists the file otherwise (untracked, ignored, staged, or
+// changed), so an empty answer is the only "committed". A file with any change
+// not yet committed does not count, even when the rule that won was committed
+// before it: the check is on the file, so it cannot be fooled by line numbers.
+func committedUnchanged(root, source string) (bool, error) {
+	out, err := gitProbe(root, "", "--no-optional-locks", "status", "--porcelain=v1", "-z",
+		"--ignored=matching", "--untracked-files=all", "--", ":(literal)"+filepath.ToSlash(source))
+	if err != nil {
+		return false, fmt.Errorf("%w: git status %s: %s", ErrUncheckable, source, err.Error())
+	}
+	return len(out) == 0, nil
+}
+
+// gitProbe runs one read-only git command in root, bounded by
+// ignoreProbeTimeout, and returns its standard output. A hook inherits the
+// repository git is running for, so the variables that would point git
+// elsewhere are dropped: the question is about root.
+func gitProbe(root, stdin string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), ignoreProbeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", root}, args...)...)
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	cmd.Env = []string{"LC_ALL=C", "LANG=C"}
+	for _, kv := range os.Environ() {
+		switch name, _, _ := strings.Cut(kv, "="); name {
+		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX", "LC_ALL", "LANG":
+		default:
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	return cmd.Output()
 }
 
 type gitlinkOwner int

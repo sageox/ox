@@ -211,6 +211,11 @@ type RecordingState struct {
 	// longer the agent's active recording, whatever the started-here registry
 	// says about it.
 	Superseded bool `json:"superseded,omitempty"`
+	// ReleasedByCoworker is set in memory, and never written, while a coworker's
+	// explicit 'session recover --release-quarantine' publishes this recording;
+	// its ownership checks then use claudesource.ValidateRecordedForRelease. No
+	// file can claim it, so a marker cannot widen what capture shares.
+	ReleasedByCoworker bool `json:"-"`
 	// Committed with SourceOffset, so crash replay restores the same privacy state.
 	CommandRedactionVersion  int               `json:"command_redaction_version,omitempty"`
 	PendingCommandRedactions map[string]string `json:"pending_command_redactions,omitempty"`

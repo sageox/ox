@@ -76,7 +76,10 @@ func heldBackNotice(agentID, sessionName, reason string) string {
 		return sb.String()
 	}
 	fmt.Fprintf(&sb, "Why: its transcript shows work in %s, which is not part of this repo. ", cwd)
-	fmt.Fprintf(&sb, "If that folder is in a git clone inside this repo, add the clone's root (the folder that holds its .git) to the repo's .gitignore (a clone that is an Ox project of its own stays separate), then run: ox agent %s session recover --release-quarantine %s. ", agentID, sessionName)
+	// Sharing another repository's work is the user's decision: the notice never
+	// has the model widen what the repo shares on its own.
+	sb.WriteString("Ask the user what to do; do not edit .gitignore or run these commands on your own. ")
+	fmt.Fprintf(&sb, "If that folder is in a git clone inside this repo and the user says its work belongs to this repo, the user adds the clone's root (the folder that holds its .git) to the repo's .gitignore and commits it, so later turns there are shared (a clone that is an Ox project of its own stays separate), and runs: ox agent %s session recover --release-quarantine %s. ", agentID, sessionName)
 	fmt.Fprintf(&sb, "If it is another project, the session stays on this machine: keep it, or discard it with: ox agent %s session abort %s.", agentID, sessionName)
 	return sb.String()
 }

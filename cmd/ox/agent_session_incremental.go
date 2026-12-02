@@ -581,7 +581,7 @@ func drainFinalTail(projectRoot string, state *session.RecordingState, rawPath s
 		if repoRoot == "" {
 			repoRoot = projectRoot
 		}
-		if err := claudesource.ValidateRecorded(state.SessionFile, repoRoot, state.AgentSessionID, startOffset, sourceSnapshot); errors.Is(err, claudesource.ErrSourceGone) {
+		if err := validateRecordedSource(state, repoRoot, startOffset, sourceSnapshot); errors.Is(err, claudesource.ErrSourceGone) {
 			// the transcript itself vanished mid-check: nothing read can be
 			// vouched for, and nothing more can be read
 			slog.Warn("finalize: native session cannot be rechecked; finalizing the captured recording", "source", state.SessionFile, "error", err)
