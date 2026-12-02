@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### New
+
+- **Code search covers Java, Ruby and PHP** — `type:symbol`, `calls:`, `calledby:` and `returns:` now find their classes, methods and functions, and `calls:` and `calledby:` include Go, JavaScript and TypeScript methods too. An existing index picks them up on its next update; `ox code index` runs one now.
+
 ### Improved
 
 - **ox downloads are about 15 MB smaller** — a sixth less to download and install, and code search finds exactly what it did before.

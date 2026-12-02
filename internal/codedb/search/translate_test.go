@@ -293,8 +293,8 @@ func TestTranslateCallsBasic(t *testing.T) {
 	if !strings.Contains(tq.SQL, "sr.kind = 'call'") {
 		t.Errorf("sql missing sr.kind call: %s", tq.SQL)
 	}
-	if !strings.Contains(tq.SQL, "s.kind = 'function'") {
-		t.Errorf("sql missing s.kind function: %s", tq.SQL)
+	if !strings.Contains(tq.SQL, "s.kind IN ('function', 'method', 'constructor')") {
+		t.Errorf("sql missing callable kinds: %s", tq.SQL)
 	}
 	if !hasParam(tq.Params, "%groupby%") {
 		t.Errorf("missing groupby param: %v", tq.Params)

@@ -1,7 +1,8 @@
 package symbols
 
 // Tree-sitter tags queries for the languages Extract parses. Except for the
-// two patterns goTagsQuery's comment names, the patterns are copied from
+// patterns that the comments on goTagsQuery, javaTagsQuery, rubyTagsQuery and
+// phpTagsQuery name as ox's, the patterns are copied from
 // gotreesitter v0.59.0, grammars/tags_query_infer.go
 // (inferredTagsQueryOverrides): the text grammars.ResolveTagsQuery returned
 // for these languages. gotreesitter is MIT licensed, Copyright (c) 2026
@@ -84,4 +85,56 @@ const cppTagsQuery = `
 (struct_specifier (type_identifier) @name) @definition.type
 (call_expression (identifier) @name) @reference.call
 (call_expression (field_expression (field_identifier) @name)) @reference.call
+`
+
+// javaTagsQuery ends with two patterns that ox adds. The first replaces the
+// copied `(method_invocation (identifier) @name) @reference.call`, which also
+// matched the receiver: `orders.get(id)` recorded calls to `orders` and
+// `get`. The second tags records, which the copied patterns leave out.
+const javaTagsQuery = `
+(method_declaration (identifier) @name) @definition.method
+(class_declaration (identifier) @name) @definition.class
+(interface_declaration (identifier) @name) @definition.interface
+(enum_declaration (identifier) @name) @definition.type
+(constructor_declaration (identifier) @name) @definition.constructor
+(method_invocation name: (identifier) @name) @reference.call
+(record_declaration name: (identifier) @name) @definition.class
+`
+
+// rubyTagsQuery ends with five patterns that ox adds. The first two replace
+// the copied `(method (identifier) @name)` and `(singleton_method
+// (identifier) @name)`, which matched any identifier child: `def total = sum`
+// recorded a second method, `sum`, and a method named by an operator or a
+// setter (`def <=>(other)`, `def name=(value)`) recorded none. The next two
+// tag classes and modules named with `::` (`class Billing::Receipt`). The
+// last tags method calls, which the copied patterns leave out. A call with no
+// receiver, arguments or parentheses (`notify_admin`) parses as a bare
+// identifier, as a local variable does, so it records no call.
+const rubyTagsQuery = `
+(class (constant) @name) @definition.class
+(module (constant) @name) @definition.module
+(assignment left: (constant) @name) @definition.constant
+(method name: (_) @name) @definition.method
+(singleton_method name: (_) @name) @definition.method
+(class name: (scope_resolution name: (constant) @name)) @definition.class
+(module name: (scope_resolution name: (constant) @name)) @definition.module
+(call method: (identifier) @name) @reference.call
+`
+
+// phpTagsQuery ends with five call patterns that ox adds; the copied patterns
+// tag no calls. A namespaced call such as `\App\helpers\audit($x)` records
+// its last segment, `audit`.
+const phpTagsQuery = `
+(function_definition (name) @name) @definition.function
+(method_declaration (name) @name) @definition.method
+(class_declaration (name) @name) @definition.class
+(interface_declaration (name) @name) @definition.interface
+(trait_declaration (name) @name) @definition.trait
+(enum_declaration (name) @name) @definition.type
+(enum_case (name) @name) @definition.enum_member
+(function_call_expression function: (name) @name) @reference.call
+(function_call_expression function: (qualified_name (name) @name)) @reference.call
+(member_call_expression name: (name) @name) @reference.call
+(nullsafe_member_call_expression name: (name) @name) @reference.call
+(scoped_call_expression name: (name) @name) @reference.call
 `
