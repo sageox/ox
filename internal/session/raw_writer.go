@@ -907,22 +907,6 @@ func RecoverRawAppendAt(path string, persistedOffset int64, persistedEpoch int) 
 	return withRawAppendLock(path, func() error { return recoverRawAppend(path, persistedOffset, persistedEpoch) })
 }
 
-// TruncateRawTo cuts raw.jsonl at path back to size, under the append lock: the
-// undo of a batch a stop appended and then took back (the same cut the append
-// journal's rollback makes). Nothing that was written before size is touched.
-func TruncateRawTo(path string, size int64) error {
-	return withRawAppendLock(path, func() error {
-		info, err := os.Stat(path)
-		if err != nil {
-			return err
-		}
-		if info.Size() < size {
-			return fmt.Errorf("captured file is shorter than the size to restore")
-		}
-		return os.Truncate(path, size)
-	})
-}
-
 // footerTailAfter returns the complete footer lines found past offset. Anything
 // else there -- a complete non-footer line, or a torn partial line -- is
 // reported in other; the caller decides whether that content is the batch
@@ -1137,7 +1121,7 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 		// be saved as a fingerprint of the replacement beside the entries read
 		// from the original. The batch defers and the next capture, which pins
 		// again, reads them settled.
-		if cursorMark != nil && atRead.taken && atRead.pin.err == nil && newOffset > atRead.pin.size {
+		if cursorMark != nil && atRead.pastPin(newOffset) {
 			return fmt.Errorf("the read went past the transcript's pinned end: %w", ErrCaptureDeferred)
 		}
 		suspended := state.IsSuspended()

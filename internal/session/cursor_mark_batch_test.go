@@ -802,15 +802,3 @@ func TestAReadPastThePinnedEndDefersAndTheNextCaptureCommits(t *testing.T) {
 	require.Equal(t, 1, strings.Count(f.rawText(t), "past the pin"))
 	require.Equal(t, size, f.state(t).CursorMark.Offset)
 }
-
-// Cutting raw.jsonl back: to a size it has, never to one longer than it is,
-// and not a file that is not there.
-func TestTruncateRawTo(t *testing.T) {
-	f := newBatchFixture(t, nil)
-	full := f.rawText(t)
-
-	require.NoError(t, TruncateRawTo(f.raw, 5))
-	require.Equal(t, full[:5], f.rawText(t))
-	require.ErrorContains(t, TruncateRawTo(f.raw, 1000), "shorter than the size to restore")
-	require.Error(t, TruncateRawTo(filepath.Join(t.TempDir(), "missing.jsonl"), 0))
-}

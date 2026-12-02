@@ -326,6 +326,12 @@ func checkTranscriptMarks(state *RecordingState, before TranscriptCheck) error {
 	return before.stillRead(state)
 }
 
+// pastPin reports a read that ended beyond the end the transcript was pinned
+// to: its bytes past that end were never verified.
+func (c TranscriptCheck) pastPin(readEnd int64) bool {
+	return c.taken && c.pin.err == nil && readEnd > c.pin.size
+}
+
 // stillRead is the check that the transcript itself still reads as it did
 // before the read (its pinned bytes), apart from the recorded positions.
 func (c TranscriptCheck) stillRead(state *RecordingState) error {

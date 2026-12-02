@@ -504,6 +504,13 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 		// replacement that moved bytes fails here and the cursor stays, so the
 		// next read takes what the replacement holds instead of skipping it
 		// under a fingerprint of the replacement.
+		if cursorMark != nil && atRead.pastPin(newOffset) {
+			// the same rule as a batch's: bytes the pin never covered are not
+			// verified, and a replacement of them would be pinned as the read
+			slog.Info("hook: capture deferred, the read went past the transcript's pinned end", "agentID", agentID, "path", rawPath)
+			markStatus(HookStatusDeferred)
+			return result, nil
+		}
 		if err := atRead.Unchanged(state); err != nil {
 			slog.Info("hook: capture deferred, the transcript changed while it was read", "agentID", agentID, "path", rawPath, "error", err)
 			markStatus(HookStatusDeferred)

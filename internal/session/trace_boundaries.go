@@ -1,7 +1,6 @@
 package session
 
 import (
-	"encoding/json"
 	"log/slog"
 	"reflect"
 	"sort"
@@ -108,57 +107,4 @@ func (r *RecordingState) recordTraceBoundary(action string, at time.Time, native
 		return
 	}
 	r.Trace = capture
-}
-
-// TraceCheckpoint is the trace state a boundary replaces: the recording's
-// capture and the local authorization that proves the recording owns it. A
-// stop's boundary is terminal (every later boundary is ignored once it
-// exists), so a stop that fails and gives capture back must give back this too,
-// both halves together, or the finished session's traces end at the failed stop.
-type TraceCheckpoint struct {
-	capture *model.Capture
-	auth    *localTraceAuthorization
-}
-
-// CheckpointTrace takes the trace state of r as it stands, before a boundary.
-// Nil when r has no trace capture, or its authorization cannot be read to
-// restore (the boundary will then fail closed on its own).
-func CheckpointTrace(r *RecordingState) *TraceCheckpoint {
-	if r == nil || r.Trace == nil {
-		return nil
-	}
-	auth, err := readLocalTraceAuthorization(r.SessionPath)
-	if err != nil || !reflect.DeepEqual(auth.Capture, r.Trace) {
-		return nil
-	}
-	return &TraceCheckpoint{capture: cloneCapture(r.Trace), auth: cloneAuthorization(auth)}
-}
-
-// Restore puts the checkpoint back in r and in its local authorization, the
-// authorization first. A restore that cannot be completed leaves r without
-// trace capture: uncertainty omits traces, it never broadens their window.
-func (c *TraceCheckpoint) Restore(r *RecordingState) error {
-	if c == nil || r == nil {
-		return nil
-	}
-	if err := writeLocalTraceAuthorization(r.SessionPath, cloneAuthorization(c.auth)); err != nil {
-		r.Trace = nil
-		return err
-	}
-	r.Trace = cloneCapture(c.capture)
-	return nil
-}
-
-func cloneCapture(c *model.Capture) *model.Capture {
-	var out model.Capture
-	data, _ := json.Marshal(c)
-	_ = json.Unmarshal(data, &out)
-	return &out
-}
-
-func cloneAuthorization(a *localTraceAuthorization) *localTraceAuthorization {
-	var out localTraceAuthorization
-	data, _ := json.Marshal(a)
-	_ = json.Unmarshal(data, &out)
-	return &out
 }

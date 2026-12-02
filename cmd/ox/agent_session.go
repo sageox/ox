@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -573,10 +574,8 @@ func runAgentSessionStop(inst *agentinstance.Instance) error {
 
 	// mark explicit stop BEFORE daemon RPC so anti-entropy cannot restart
 	// the watcher in the window between RPC and mark
-	var traceBeforeStop *session.TraceCheckpoint
 	if state.Trace != nil {
 		if err := session.UpdateRecordingStateForAgent(projectRoot, inst.AgentID, func(s *session.RecordingState) {
-			traceBeforeStop = session.CheckpointTrace(s)
 			s.RecordTraceBoundary("stop", stopRequestedAt)
 			state.Trace = s.Trace
 		}); err != nil {
@@ -612,6 +611,10 @@ func runAgentSessionStop(inst *agentinstance.Instance) error {
 			})
 		}
 	}
+
+	// where the transcript ends as this stop begins: the boundary a stop that
+	// recovery has to finish drains up to (RecordingState.StopMark)
+	stopMark := markStop(state, stopRequestedAt)
 
 	duration := formatDurationHuman(state.Duration())
 
@@ -695,8 +698,7 @@ func runAgentSessionStop(inst *agentinstance.Instance) error {
 			}
 			// set marker so future ox agent prime knows doctor is needed
 			_ = doctor.SetNeedsDoctorAgent(projectRoot) // best effort
-			rollBackStop(projectRoot, state, traceBeforeStop)
-			return fmt.Errorf("failed to process session: %w\nrecording state preserved; run 'ox agent %s session recover' or retry stop", err, inst.AgentID)
+			return deferStopToRecovery(projectRoot, state, stopRequestedAt, stopMark, fmt.Errorf("failed to process session: %w", err))
 		}
 	} else {
 		slog.Warn("no session file — session data not uploaded", "agent_id", state.AgentID, "adapter", state.AdapterName, "started_at", state.StartedAt.Format(time.RFC3339), "session_path", state.SessionPath)
@@ -722,8 +724,7 @@ func runAgentSessionStop(inst *agentinstance.Instance) error {
 		if processResult == nil {
 			if err := session.ClearRecordingStateAt(state.SessionPath, state.SessionID); err != nil {
 				_ = doctor.SetNeedsDoctorAgent(projectRoot)
-				rollBackStop(projectRoot, state, traceBeforeStop)
-				return fmt.Errorf("failed to finalize recording stop: %w", err)
+				return deferStopToRecovery(projectRoot, state, stopRequestedAt, stopMark, fmt.Errorf("failed to finalize recording stop: %w", err))
 			}
 		}
 		convergeAfterSessionBoundary(projectRoot)
@@ -757,47 +758,42 @@ func runAgentSessionStop(inst *agentinstance.Instance) error {
 	return emitSessionStop(projectRoot, inst, state, duration, processResult, discoveryErr, timing)
 }
 
-// rollBackStop puts capture back as it was before a stop that ended in an
-// error: the stop marker the stop wrote is removed (a hook and the watcher
-// both refuse to capture while it stands, so a later resume would report
-// success and capture nothing), a pause the stop closed is reopened, and the
-// daemon is asked to start the watcher again. The recording itself is kept for
-// a retry or a recover, which write the marker again.
-func rollBackStop(projectRoot string, state *session.RecordingState, traceBeforeStop *session.TraceCheckpoint) {
-	removed := session.ConsumeExplicitStop(projectRoot, state.AgentID)
-	revertPauseClose(state)
-	traceRestored := restoreTraceAfterFailedStop(state, traceBeforeStop)
-	restarted := false
-	if state.WatchMode == "tail" && state.SessionFile != "" && state.AdapterName != "cursor" {
-		if client := daemon.TryConnect(); client != nil {
-			restarted = client.SessionWatchStart(daemon.SessionWatchStartPayload{
-				SessionName: filepath.Base(state.SessionPath), SessionFile: state.SessionFile, AdapterName: state.AdapterName,
-			}) == nil
-		}
-	}
-	slog.Info("session_stop_rolled_back", "session_id", state.SessionID, "agent_id", state.AgentID,
-		"marker_removed", removed, "watcher_restart_requested", restarted, "trace_restored", traceRestored)
-}
-
-// restoreTraceAfterFailedStop puts back the trace checkpoint the stop's
-// terminal boundary replaced, in the recording and its authorization together,
-// so capture that goes on is traced to the stop that finally finishes. A
-// recording with no trace capture has nothing to restore.
-func restoreTraceAfterFailedStop(state *session.RecordingState, checkpoint *session.TraceCheckpoint) bool {
-	if checkpoint == nil {
-		return false
-	}
-	restored := false
+// deferStopToRecovery makes a stop that could not finish durable, and hands it
+// to recovery. A stop is one-way: capture is never given back (the stop marker
+// stays, the watcher is not restarted), because whatever the agent writes after
+// the stop must not be captured and published by a later pass. In one state
+// write it records the stop (StoppedAt and its mark, taken as the stop began)
+// and that its transcript's tail is still owed (FinalDrainPending, with its
+// token), exactly as a SessionEnd whose drain deferred does. The recording
+// stays; recovery drains the tail up to the stop and finalizes it. Returns the
+// stop's error, saying so.
+func deferStopToRecovery(projectRoot string, state *session.RecordingState, stoppedAt time.Time, mark *session.LifecycleEvent, cause error) error {
+	held := stopHoldsSession(projectRoot, state)
+	token := rand.Text()
+	saved := true
 	if err := session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
-		if err := checkpoint.Restore(s); err != nil {
-			slog.Warn("session_stop_trace_not_restored", "session_id", s.SessionID, "agent_id", s.AgentID, "error", err)
-			return
+		if s.StoppedAt == nil {
+			s.StoppedAt = &stoppedAt
+			s.StopMark = mark
 		}
-		restored = true
+		s.FinalDrainPending, s.FinalDrainToken = true, token
+		if held {
+			s.PublishingMode = config.SessionPublishingManual
+		}
+		state.StoppedAt, state.StopMark = s.StoppedAt, s.StopMark
 	}); err != nil {
-		slog.Warn("session_stop_trace_not_restored", "session_id", state.SessionID, "agent_id", state.AgentID, "error", err)
+		saved = false
+		slog.Warn("session_stop_not_saved", "session_id", state.SessionID, "agent_id", state.AgentID, "error", err)
 	}
-	return restored
+	// the daemon finalizes this recording from its own state: hand it the
+	// native session ids and the stop time on a footer, as a hook stop does
+	_ = stampRecordingCarrierAtStop(state, stoppedAt)
+	_ = doctor.SetNeedsDoctorAgent(projectRoot)
+	slog.Info("session_stop_deferred_to_recovery", "session_id", state.SessionID, "agent_id", state.AgentID, "saved", saved)
+	if !saved {
+		return fmt.Errorf("%w\nrecording state preserved, but this stop could not be saved; run 'ox agent %s session recover'", cause, state.AgentID)
+	}
+	return fmt.Errorf("%w\nrecording state preserved: this stop is saved and recovery will finish it (nothing written after it is captured). Run 'ox agent %s session start' to record again", cause, state.AgentID)
 }
 
 // emitSessionStop writes the stop's output, then clears the owed marks of the

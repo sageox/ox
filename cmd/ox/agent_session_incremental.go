@@ -6,11 +6,8 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
-	"sync"
 	"time"
 
 	"github.com/sageox/ox/internal/api"
@@ -228,8 +225,6 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 				break
 			}
 			if !errors.Is(err, session.ErrCaptureDeferred) || attempt == finalDrainAttempts {
-				// a drain that did not finish leaves the recording as it found it
-				revertPauseClose(state)
 				return nil, err
 			}
 			slog.Info("finalize: final drain deferred; reading again", "attempt", attempt, "error", err)
@@ -238,12 +233,35 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 	}
 
 	// Cursor already masks its native capture. Other adapters keep paused
-	// entries locally, so mask the raw file itself before deriving or publishing
-	// anything from it (not just the in-memory summary input).
-	if state.AdapterName != "cursor" {
-		if err := maskCachedRecordingForPublication(rawPath, projectRoot, state); err != nil {
-			return nil, err
+	// entries locally, so the recording is masked before anything is derived
+	// from it or published (not just the in-memory summary input). The masked
+	// form is staged beside raw.jsonl and replaces it only once every step that
+	// can still fail the stop has succeeded: until then the append-only cache
+	// and its checkpoint stay consistent for recovery.
+	snapshot, mask, err := stagePublicationMask(rawPath, projectRoot, state)
+	if err != nil {
+		return nil, err
+	}
+	published := snapshot == ""
+	defer func() {
+		if !published {
+			_ = os.Remove(snapshot)
 		}
+	}()
+	publishMask := func() error {
+		if published {
+			return nil
+		}
+		if err := publishStagedMask(rawPath, snapshot, mask); err != nil {
+			return err
+		}
+		published = true
+		return nil
+	}
+	// what is read, stamped and derived from until the hand-off
+	readPath := rawPath
+	if snapshot != "" {
+		readPath = snapshot
 	}
 
 	// The header was written at start, before any /clear or resume could add
@@ -253,8 +271,8 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 	// Appended rather than rewritten: a parallel PostToolUse hook may still
 	// hold the file open. Best-effort: meta.json gets the same values from
 	// state regardless.
-	stoppedAt := session.ResolveStoppedAt(state.StoppedAt, rawPath, time.Now())
-	if err := session.StampRawCarrier(rawPath, session.CarrierStamp{
+	stoppedAt := session.ResolveStoppedAt(state.StoppedAt, readPath, time.Now())
+	if err := session.StampRawCarrier(readPath, session.CarrierStamp{
 		NativeSessions: state.NativeSessions,
 		TraceCapture:   state.Trace,
 		StoppedAt:      stoppedAt,
@@ -263,7 +281,7 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 	}
 
 	// read back the completed raw.jsonl to generate artifacts
-	storedSession, err := session.ReadSessionFromPath(rawPath)
+	storedSession, err := session.ReadSessionFromPath(readPath)
 	if err != nil {
 		return nil, fmt.Errorf("read incremental raw.jsonl: %w", err)
 	}
@@ -276,6 +294,9 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 		// flag (a first batch that is not a JSON line keeps no entry), and the
 		// stream may still withhold one: settle the notice here too
 		collectLiveSecretWithheldNotices(result, state)
+		if err := publishMask(); err != nil {
+			return nil, err
+		}
 		return result, nil
 	}
 
@@ -284,7 +305,7 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 	// files, and `ox` retrieval commands. Strictly best-effort against the LOCAL
 	// raw.jsonl (real content, per the cache-only rule); it appends to the
 	// session's context-trace and NEVER affects the recording result.
-	tagSessionConsults(projectRoot, state.SessionPath, rawPath)
+	tagSessionConsults(projectRoot, state.SessionPath, readPath)
 
 	// reconstruct session entries from stored raw for event generation and summary
 	sessionEntries := make([]session.Entry, 0, len(storedSession.Entries))
@@ -388,6 +409,11 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 	default:
 		result.SummaryPrompt = session.BuildSummaryPrompt(sessionEntries, result.RawPath, result.LedgerSessionDir)
 		_ = session.WriteNeedsSummaryMarker(sessionCacheDir, result.RawPath, result.LedgerSessionDir)
+	}
+	// every step that can fail the stop is behind: the masked recording becomes
+	// the cache the upload below publishes
+	if err := publishMask(); err != nil {
+		return nil, err
 	}
 
 	// generate all session artifacts via shared path
@@ -708,77 +734,22 @@ func logFinalDrainReconciled(state *session.RecordingState, from finalDrainFrom,
 // (session.LifecycleEvent.Reason).
 const pauseClosedByStop = "pause_closed_by_stop"
 
-// pausedStopUndo is everything a paused stop's reconcile changes, as it stood
-// before: the recording's cursor, epoch, pin, count and lifecycle, and the
-// size of raw.jsonl. A stop that does not finish restores all of it, so
-// nothing the reconcile appended (a turn from before the pause, now outside a
-// closed range) is left under the reopened pause's range, where publication
-// would mask it by position.
-type pausedStopUndo struct {
-	rawPath                  string
-	rawSize                  int64
-	sourceOffset             int64
-	transcriptEpoch          int
-	cursorMark               *session.CursorMark
-	entryCount               int
-	lifecycle                []session.LifecycleEvent
-	suspendedAt              *time.Time
-	startOffset              int64
-	startOffsetKnown         bool
-	lastTitleSHA256          string
-	commandRedactionVersion  int
-	pendingCommandRedactions map[string]string
-}
-
-// pausedStopUndos holds a paused stop's undo until it finishes or is taken
-// back, by recording: a stop runs in one process.
-var pausedStopUndos sync.Map
-
-func pausedStopKey(state *session.RecordingState) string {
-	return state.SessionPath + "|" + state.SessionID
-}
-
-func snapshotPausedStop(s *session.RecordingState) *pausedStopUndo {
-	undo := &pausedStopUndo{
-		rawPath: filepath.Join(s.SessionPath, "raw.jsonl"), sourceOffset: s.SourceOffset, transcriptEpoch: s.TranscriptEpoch,
-		entryCount: s.EntryCount, lifecycle: slices.Clone(s.Lifecycle), startOffset: s.StartOffset, startOffsetKnown: s.StartOffsetKnown,
-		lastTitleSHA256: s.LastTitleSHA256, commandRedactionVersion: s.CommandRedactionVersion,
-		pendingCommandRedactions: maps.Clone(s.PendingCommandRedactions),
-	}
-	if s.CursorMark != nil {
-		mark := *s.CursorMark
-		undo.cursorMark = &mark
-	}
-	if s.SuspendedAt != nil {
-		at := *s.SuspendedAt
-		undo.suspendedAt = &at
-	}
-	if info, err := os.Stat(undo.rawPath); err == nil {
-		undo.rawSize = info.Size()
-	} else {
-		undo.rawSize = -1
-	}
-	return undo
-}
-
 // closePauseForStop closes state's open pause at the current entry count, as
 // a resume would, but as a stop event: what was written during the pause stays
 // inside the closed range (masked at publication), and what the stop then
 // reconciles is appended after it. The recording is persisted and state updated
-// to match; the undo of all of it is kept for a stop that does not finish
-// (revertPauseClose).
+// to match. A stop is one-way: if it does not finish, recovery finishes it from
+// this state (a closed pause, the reconciled turns after it).
 func closePauseForStop(state *session.RecordingState) error {
 	at := time.Now().UTC()
 	if state.StoppedAt != nil {
 		at = *state.StoppedAt
 	}
 	var closed *session.RecordingState
-	var undo *pausedStopUndo
 	if err := session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
 		if s.SuspendedAt == nil {
 			return
 		}
-		undo = snapshotPausedStop(s)
 		s.SuspendedAt = nil
 		s.Lifecycle = append(s.Lifecycle, session.LifecycleEvent{
 			Action: session.LifecycleActionStop, At: at, Seq: s.EntryCount, Epoch: s.TranscriptEpoch, Reason: pauseClosedByStop,
@@ -788,42 +759,8 @@ func closePauseForStop(state *session.RecordingState) error {
 		return err
 	}
 	if closed != nil {
-		pausedStopUndos.Store(pausedStopKey(state), undo)
 		state.SuspendedAt, state.Lifecycle = closed.SuspendedAt, closed.Lifecycle
 		slog.Info("session_stop_closed_pause", "session_id", state.SessionID, "agent_id", state.AgentID, "seq", closed.EntryCount)
 	}
 	return nil
-}
-
-// revertPauseClose takes back a paused stop that did not finish: the recording
-// is restored to what it was before the stop closed the pause and reconciled
-// (cursor, epoch, pin, count, lifecycle, pause), and raw.jsonl is cut back to
-// its size then, so capture goes on as if the stop had not been asked and no
-// reconciled turn is left under the reopened pause's range. The state goes
-// back first: should the cut fail, the cursor is behind raw.jsonl (a re-read,
-// never a loss).
-func revertPauseClose(state *session.RecordingState) {
-	if state == nil || state.SessionPath == "" {
-		return
-	}
-	value, ok := pausedStopUndos.LoadAndDelete(pausedStopKey(state))
-	if !ok {
-		return
-	}
-	undo := value.(*pausedStopUndo)
-	if err := session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
-		s.SourceOffset, s.TranscriptEpoch, s.CursorMark, s.EntryCount = undo.sourceOffset, undo.transcriptEpoch, undo.cursorMark, undo.entryCount
-		s.Lifecycle, s.SuspendedAt = undo.lifecycle, undo.suspendedAt
-		s.StartOffset, s.StartOffsetKnown, s.LastTitleSHA256 = undo.startOffset, undo.startOffsetKnown, undo.lastTitleSHA256
-		s.CommandRedactionVersion, s.PendingCommandRedactions = undo.commandRedactionVersion, undo.pendingCommandRedactions
-	}); err != nil {
-		slog.Warn("session_stop_pause_not_restored", "session_id", state.SessionID, "agent_id", state.AgentID, "error", err)
-		return
-	}
-	if undo.rawSize >= 0 {
-		if err := session.TruncateRawTo(undo.rawPath, undo.rawSize); err != nil {
-			slog.Warn("session_stop_raw_not_restored", "session_id", state.SessionID, "agent_id", state.AgentID, "error", err)
-		}
-	}
-	state.SourceOffset, state.TranscriptEpoch, state.SuspendedAt, state.Lifecycle = undo.sourceOffset, undo.transcriptEpoch, undo.suspendedAt, undo.lifecycle
 }

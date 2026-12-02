@@ -810,6 +810,70 @@ func maskCachedRecordingForPublication(rawPath, projectRoot string, state *sessi
 	return copyRawSessionForPublication(rawPath, rawPath, projectRoot, state)
 }
 
+// stagePublicationMask writes the masked form of the recording beside raw.jsonl,
+// as a snapshot, and leaves raw.jsonl as it is: the append-only cache and its
+// checkpoint stay consistent for recovery for as long as a step that can still
+// fail has not succeeded. "" when there is nothing to stage (no pause, Cursor,
+// or a cache an earlier attempt already masked). Hand it off with
+// publishStagedMask only once every fatal step is behind.
+func stagePublicationMask(cachePath, projectRoot string, state *session.RecordingState) (snapshot string, mask publicationMask, err error) {
+	if state.AdapterName == "cursor" || !recordingHasPause(state) {
+		return "", mask, nil
+	}
+	original, err := countCachedEntries(cachePath)
+	if err != nil {
+		return "", mask, err
+	}
+	if original != state.EntryCount && alreadyMasked(cachePath, state.EntryCount, original) {
+		return "", mask, nil // a mask an earlier attempt already published
+	}
+	snapshot = cachePath + ".publication"
+	if err := copyRawSessionForPublication(cachePath, snapshot, projectRoot, state); err != nil {
+		_ = os.Remove(snapshot)
+		return "", mask, err
+	}
+	retained, _ := countCachedEntries(snapshot) // the copy above just wrote it, and validated it
+	return snapshot, publicationMask{Original: original, Retained: retained}, nil
+}
+
+// publishStagedMask makes the staged snapshot the cache: the mask is recorded
+// (a retry can tell its own masked cache), then the snapshot replaces the cache
+// in one rename.
+func publishStagedMask(cachePath, snapshot string, mask publicationMask) error {
+	data, _ := json.Marshal(mask)
+	if err := os.WriteFile(publicationMaskPath(cachePath), data, 0o600); err != nil {
+		return fmt.Errorf("record publication mask: %w", err)
+	}
+	if err := os.Rename(snapshot, cachePath); err != nil {
+		return fmt.Errorf("publish masked recording: %w", err)
+	}
+	return nil
+}
+
+// countCachedEntries is how many entries a cached recording holds: every record
+// but its header, footers and metadata.
+func countCachedEntries(path string) (int, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, fmt.Errorf("open cached recording: %w", err)
+	}
+	defer f.Close()
+	decoder := json.NewDecoder(f)
+	count := 0
+	for {
+		var record map[string]any
+		if err := decoder.Decode(&record); err == io.EOF {
+			return count, nil
+		} else if err != nil {
+			return 0, fmt.Errorf("cached recording is not valid JSONL")
+		}
+		if _, meta := record["_meta"].(map[string]any); meta || record["type"] == "header" || record["type"] == "footer" {
+			continue
+		}
+		count++
+	}
+}
+
 func recordingHasPause(state *session.RecordingState) bool {
 	for _, event := range state.Lifecycle {
 		if event.Action == session.LifecycleActionPause {

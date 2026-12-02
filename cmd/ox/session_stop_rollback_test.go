@@ -4,6 +4,8 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"github.com/sageox/ox/internal/daemon/agentwork"
 	"os"
 	"path/filepath"
 	"strings"
@@ -119,26 +121,117 @@ func TestSessionStopOfAPausedRecordingWithAReplacedSessionFile(t *testing.T) {
 	require.False(t, session.IsRecordingForAgent(projectRoot, inst.AgentID), "the recording was finalized")
 }
 
-// A stop that fails leaves capture as it was: the marker it wrote is removed,
-// so a resume followed by a hook capture records the new turn, where before the
-// marker made the capture skip it while the resume reported success.
-func TestAFailedSessionStopDoesNotDisableLaterCapture(t *testing.T) {
+// recoverySweep is the daemon's recovery of the agent's recording, as it runs
+// when it finds one stopped and owing its tail.
+func recoverySweep(t *testing.T, inst *agentinstance.Instance, sessionPath string) {
+	t.Helper()
+	ledgerPath := filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(sessionPath))))
+	agentwork.NewSessionFinalizeHandlerForTest(nil).DetectOrphanedForAgent(ledgerPath, inst.AgentID, 0)
+}
+
+func rawContents(t *testing.T, rawPath string) []string {
+	t.Helper()
+	stored, err := session.ReadSessionFromPath(rawPath)
+	require.NoError(t, err)
+	var contents []string
+	for _, entry := range stored.Entries {
+		if text, ok := entry["content"].(string); ok {
+			contents = append(contents, text)
+		}
+	}
+	return contents
+}
+
+// A stop is one-way. A paused stop that fails after the publication mask (here
+// the hold marker cannot be saved, in manual-publishing mode) leaves the cache
+// unmasked and consistent with its checkpoint, the stop durable with its tail
+// owed, and the stop marker in place. Recovery then finishes it: the turn from
+// before the pause is published once and the paused entry never is.
+func TestAPausedStopThatFailsAfterTheMaskIsFinishedByRecovery(t *testing.T) {
 	projectRoot, sourceFile, rawPath, inst := pausedCodexRecording(t)
 	require.NoError(t, runAgentSessionPause(inst, nil))
-	require.NoError(t, os.Rename(sourceFile, sourceFile+".unavailable")) // an unreadable transcript
-
-	err := runAgentSessionStop(inst)
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "recording state preserved")
-	require.False(t, session.HasExplicitStop(projectRoot, inst.AgentID), "the stop's marker is taken back")
-
-	require.NoError(t, os.Rename(sourceFile+".unavailable", sourceFile))
-	require.NoError(t, runAgentSessionResume(inst, nil))
-	appendCodexAt(t, sourceFile, "user", "after the resume", time.Now().Add(time.Hour))
 	state, err := session.LoadRecordingStateForAgent(projectRoot, inst.AgentID)
 	require.NoError(t, err)
+	// an entry the cache holds from while the recording was paused (a manual
+	// one, stamped before the unread turn, as a native capture could not leave)
+	require.NoError(t, appendRedactedEntries(rawPath, []session.Entry{{Type: session.EntryTypeUser, Content: "PAUSED ENTRY", Timestamp: state.StartedAt}}))
+	require.NoError(t, session.UpdateRecordingStateForAgent(projectRoot, inst.AgentID, func(s *session.RecordingState) { s.EntryCount++ }))
+	replaceCodexSession(t, sourceFile)
+	original := writeSessionHold
+	writeSessionHold = func(string, session.HoldReason, string) error { return errors.New("disk full") }
+	t.Cleanup(func() { writeSessionHold = original })
+
+	err = runAgentSessionStop(inst)
+
+	require.ErrorContains(t, err, "hold session on this machine")
+	require.ErrorContains(t, err, "recovery will finish it")
+	require.NoFileExists(t, rawPath+".publication", "the staged mask is gone")
+	require.Contains(t, rawContents(t, rawPath), "PAUSED ENTRY", "the cache is unmasked, as the checkpoint counts it")
+	kept, err := session.LoadRecordingStateForAgent(projectRoot, inst.AgentID)
+	require.NoError(t, err)
+	require.NotNil(t, kept)
+	require.NotNil(t, kept.StoppedAt, "the stop is durable")
+	require.True(t, kept.FinalDrainPending, "its tail is owed to recovery")
+	require.Len(t, rawContents(t, rawPath), kept.EntryCount, "the cache is consistent with its checkpoint")
+	require.True(t, session.HasExplicitStop(projectRoot, inst.AgentID), "the stop marker stays")
+
+	recoverySweep(t, inst, state.SessionPath)
+
+	contents := rawContents(t, rawPath)
+	require.Equal(t, []string{"captured turn", "pre-pause turn"}, contents, "the turn from before the pause once, the paused entry never")
+	require.False(t, session.IsRecordingForAgent(projectRoot, inst.AgentID), "recovery finished it")
+}
+
+// A stop whose final drain stays deferred does not give capture back: the
+// hook is refused, the stop marker stays, and what the agent writes afterwards
+// is not captured. Recovery finishes the stop up to where it was taken.
+func TestAnUnpausedStopWhoseDrainStaysDeferredCapturesNothingMore(t *testing.T) {
+	projectRoot, sourceFile, rawPath, inst := pausedCodexRecording(t)
+	state, err := session.LoadRecordingStateForAgent(projectRoot, inst.AgentID)
+	require.NoError(t, err)
+	require.NoError(t, os.Rename(sourceFile, sourceFile+".unavailable")) // the transcript cannot be read
+
+	err = runAgentSessionStop(inst)
+
+	require.ErrorContains(t, err, "recording state preserved")
+	require.True(t, session.HasExplicitStop(projectRoot, inst.AgentID))
+	kept, err := session.LoadRecordingStateForAgent(projectRoot, inst.AgentID)
+	require.NoError(t, err)
+	require.NotNil(t, kept.StoppedAt)
+	require.True(t, kept.FinalDrainPending)
+
+	// the agent goes on writing; nothing after the stop is captured
+	require.NoError(t, os.Rename(sourceFile+".unavailable", sourceFile))
+	appendCodexAt(t, sourceFile, "user", "after the stop", time.Now().Add(time.Hour))
 	capture, err := session.CaptureHookEntries(t.Context(), projectRoot, inst.AgentID, state.SessionPath, state.SessionID, session.HookCaptureOptions{})
 	require.NoError(t, err)
-	require.Equal(t, session.HookStatusOK, capture.Status)
-	require.Contains(t, string(mustRead(t, rawPath)), "after the resume")
+	require.Equal(t, session.HookStatusNotCapturing, capture.Status)
+	require.Equal(t, []string{"captured turn"}, rawContents(t, rawPath))
+
+	recoverySweep(t, inst, state.SessionPath)
+
+	require.Equal(t, []string{"captured turn", "pre-pause turn"}, rawContents(t, rawPath), "up to the stop, not past it")
+}
+
+// `session resume` on a stopped recording does not pretend capture is back; a
+// new `session start` records a new conversation beside the one recovery still
+// owes.
+func TestResumeAfterAFailedStopRefusesAndStartRecordsAgain(t *testing.T) {
+	projectRoot, sourceFile, _, inst := pausedCodexRecording(t)
+	old, err := session.LoadRecordingStateForAgent(projectRoot, inst.AgentID)
+	require.NoError(t, err)
+	require.NoError(t, os.Rename(sourceFile, sourceFile+".unavailable"))
+	require.Error(t, runAgentSessionStop(inst))
+
+	err = runAgentSessionResume(inst, nil)
+	require.EqualError(t, err, "This recording was stopped and will be finished by recovery. Run `ox agent "+inst.AgentID+" session start` to record again.")
+
+	require.NoError(t, os.Rename(sourceFile+".unavailable", sourceFile))
+	captureStdoutForPlanCLI(t, func() { require.NoError(t, runAgentSessionStart(inst, nil)) })
+	fresh, err := session.LoadRecordingStateForAgent(projectRoot, inst.AgentID)
+	require.NoError(t, err)
+	require.NotNil(t, fresh)
+	require.NotEqual(t, old.SessionID, fresh.SessionID, "a new recording")
+	require.Nil(t, fresh.StoppedAt)
+	require.False(t, session.HasExplicitStop(projectRoot, inst.AgentID), "an explicit start re-enables recording")
 }
