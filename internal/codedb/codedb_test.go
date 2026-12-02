@@ -218,8 +218,11 @@ func TestSearch_InvalidQuery(t *testing.T) {
 // `confidence:`, against an indexed chain handle → find → validate → check.
 // Failures prevented: with `confidence:` the recursive SQL named a column its
 // table alias lacked, so every such query failed with "no such column:
-// e.confidence"; and on every path the depth limit never stopped the walk, so
-// depth:2 returned the third hop and never finished on a recursive function.
+// e.confidence"; on every path the depth limit never stopped the walk, so
+// depth:2 returned the third hop and never finished on a recursive function;
+// and every path matched the starting name as a plain substring and ignored
+// repo: and lang: (the legacy paths file: too), so globs and regexes found
+// nothing and those filters excluded nothing.
 func TestSearch_CallGraphDepth(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
@@ -247,20 +250,33 @@ func check() {}
 	_, err = db.ParseSymbols(ctx, nil)
 	require.NoError(t, err)
 
-	// Two hops from either end of the chain, never the third.
-	for _, query := range []string{
-		"calls:check depth:2",
-		"calledby:handle depth:2",
-		"calls:check confidence:inferred depth:2",
-		"calledby:handle confidence:inferred depth:2",
+	// Two hops from either end of the chain, never the third. Each recursive
+	// path also gets a glob or regex start, and a filter that excludes the file.
+	twoHops := []string{"find", "validate"}
+	for _, tc := range []struct {
+		query string
+		want  []string
+	}{
+		{"calls:check depth:2", twoHops},
+		{"calledby:handle depth:2", twoHops},
+		{"calls:check confidence:inferred depth:2", twoHops},
+		{"calledby:handle confidence:inferred depth:2", twoHops},
+		{"calls:chec* depth:2", twoHops},
+		{"calledby:^handle$ patterntype:regexp depth:2", twoHops},
+		{"calls:^check$ patterntype:regexp confidence:inferred depth:2", twoHops},
+		{"calledby:hand* confidence:inferred depth:2", twoHops},
+		{"calls:check lang:rust depth:2", nil},
+		{"calledby:handle file:other.go depth:2", nil},
+		{"calls:check -lang:go confidence:inferred depth:2", nil},
+		{"calledby:handle repo:no-such-repo confidence:inferred depth:2", nil},
 	} {
-		results, err := db.Search(ctx, query)
-		require.NoError(t, err, query)
+		results, err := db.Search(ctx, tc.query)
+		require.NoError(t, err, tc.query)
 		var got []string
 		for _, r := range results {
 			got = append(got, r.SymbolName)
 		}
-		assert.ElementsMatch(t, []string{"find", "validate"}, got, query)
+		assert.ElementsMatch(t, tc.want, got, tc.query)
 	}
 }
 
@@ -376,6 +392,7 @@ class Invoice {
 
 	for _, tc := range []struct{ query, want string }{
 		{"type:symbol OrderService", "OrderService.java class OrderService"},
+		{"/^Order/ type:symbol", "OrderService.java class OrderService"},
 		{"returns:Order", "OrderService.java method find"},
 		{"calls:validate", "OrderService.java method find"},
 		{"calledby:find", "OrderService.java call validate"},
