@@ -766,28 +766,30 @@ func (h *SessionFinalizeHandler) detectInDir(sessionsDir, ledgerPath string, rep
 					if recMethod == stalenessOwnerIdle && !stillOwnerIdle(recPath, h.pidLookup, h.logger) {
 						return errors.New("idle recording became active")
 					}
-					var idleEnd int64
+					// Without its marker the next prompt could not continue it.
+					// It is written before the drain moves past the cursor, and
+					// withdrawn if the recording stays.
+					unmark := func() {}
 					if recMethod == stalenessOwnerIdle {
-						var err error
-						if idleEnd, err = oweIdleTail(recPath); err != nil {
+						idleEnd, err := oweIdleTail(recPath)
+						if err != nil {
+							return err
+						}
+						if unmark, err = markIdleEnded(recPath, h.projectRoot, idleEnd); err != nil {
 							return err
 						}
 					}
 					var err error
 					hasRaw, err = recoverRawFromSessionFile(h.logger, recPath, sessionDir, rawPath, h.projectRoot)
 					if err != nil {
+						unmark()
 						return err
 					}
 					// The recording's mode outlives .recording.json only as a hold;
 					// without one, keep the marker and retry on a later pass.
 					if err := holdIfRecordedManual(sessionDir); err != nil {
+						unmark()
 						return err
-					}
-					// without its marker the next prompt could not continue it
-					if recMethod == stalenessOwnerIdle {
-						if err := markIdleEnded(recPath, h.projectRoot, idleEnd); err != nil {
-							return err
-						}
 					}
 					// A queued watcher must observe the cleared marker before it
 					// acquires this lock and tries to resume the old cursor.
@@ -4740,7 +4742,7 @@ func stillOwnerIdle(recPath string, pidLookup func(string) int, logger *slog.Log
 
 // markIdleEnded leaves the breadcrumb that lets the owner's next prompt start
 // a continuation of the recording an idle finalize is about to clear.
-func markIdleEnded(recPath, fallbackProjectRoot string, drainedTo int64) error {
+func markIdleEnded(recPath, fallbackProjectRoot string, drainedTo int64) (unmark func(), err error) {
 	var state struct {
 		AgentID       string `json:"agent_id"`
 		SessionID     string `json:"session_id"`
@@ -4757,15 +4759,15 @@ func markIdleEnded(recPath, fallbackProjectRoot string, drainedTo int64) error {
 		root = fallbackProjectRoot
 	}
 	if err != nil {
-		return fmt.Errorf("read idle recording: %w", err)
+		return nil, fmt.Errorf("read idle recording: %w", err)
 	}
 	// a stopped recording is never continued
 	if session.HasExplicitStop(root, state.AgentID) {
-		return nil
+		return func() {}, nil
 	}
 	end := session.IdleEnd{SessionID: state.SessionID, SessionFile: state.SessionFile, SourceOffset: max(state.SourceOffset, drainedTo)}
 	if err := session.MarkIdleEnded(root, state.AgentID, end); err != nil {
-		return fmt.Errorf("write continuation marker: %w", err)
+		return nil, fmt.Errorf("write continuation marker: %w", err)
 	}
-	return nil
+	return func() { session.ClearIdleEnded(root, state.AgentID) }, nil
 }

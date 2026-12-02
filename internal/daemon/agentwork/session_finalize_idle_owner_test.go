@@ -107,7 +107,8 @@ func writeLiveOwnerMarkerAt(t *testing.T, recPath, adapter string, startedAt tim
 func TestMarkIdleEnded_FailureKeepsTheRecording(t *testing.T) {
 	recPath := filepath.Join(t.TempDir(), ".recording.json")
 	require.NoError(t, os.WriteFile(recPath, []byte(`{"agent_id":"../escape","session_id":"ses_idle"}`), 0o600))
-	assert.Error(t, markIdleEnded(recPath, t.TempDir(), 0))
+	_, err := markIdleEnded(recPath, t.TempDir(), 0)
+	assert.Error(t, err)
 }
 
 // A pruned transcript has no tail to drain; owing one would hold the captured
