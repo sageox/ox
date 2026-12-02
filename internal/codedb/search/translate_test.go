@@ -912,8 +912,8 @@ func TestTranslateCallersDepth(t *testing.T) {
 	if !strings.Contains(tq.SQL, "call_chain") {
 		t.Errorf("expected call_chain CTE: %s", tq.SQL)
 	}
-	if !hasParamContaining(tq.Params, "3") {
-		t.Errorf("expected depth param 3: %v", tq.Params)
+	if !strings.Contains(tq.SQL, "cc.depth < 3") {
+		t.Errorf("expected the walk bounded at depth 3: %s", tq.SQL)
 	}
 }
 
@@ -922,8 +922,8 @@ func TestTranslateCalleesDepth(t *testing.T) {
 	if !strings.Contains(tq.SQL, "WITH RECURSIVE") {
 		t.Errorf("expected recursive CTE for depth>1: %s", tq.SQL)
 	}
-	if !hasParamContaining(tq.Params, "2") {
-		t.Errorf("expected depth param 2: %v", tq.Params)
+	if !strings.Contains(tq.SQL, "cc.depth < 2") {
+		t.Errorf("expected the walk bounded at depth 2: %s", tq.SQL)
 	}
 }
 

@@ -214,12 +214,13 @@ func TestSearch_InvalidQuery(t *testing.T) {
 	_, _ = db.Search(context.Background(), "")
 }
 
-// TestSearch_ConfidenceWithDepth runs `confidence:` call-graph queries more
-// than one hop deep against an indexed repository.
-// Failure prevented: the recursive half of the symbol_edges query filtered on
-// e.confidence while naming the table e2, so every such query failed with
-// "no such column: e.confidence".
-func TestSearch_ConfidenceWithDepth(t *testing.T) {
+// TestSearch_CallGraphDepth runs depth:2 call-graph queries, with and without
+// `confidence:`, against an indexed chain handle → find → validate → check.
+// Failures prevented: with `confidence:` the recursive SQL named a column its
+// table alias lacked, so every such query failed with "no such column:
+// e.confidence"; and on every path the depth limit never stopped the walk, so
+// depth:2 returned the third hop and never finished on a recursive function.
+func TestSearch_CallGraphDepth(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git indexing")
@@ -231,7 +232,9 @@ func handle() { find() }
 
 func find() { validate() }
 
-func validate() {}
+func validate() { check() }
+
+func check() {}
 `), 0o644))
 	runGit(t, repoDir, "add", "chain.go")
 	runGit(t, repoDir, "commit", "-m", "add call chain")
@@ -244,10 +247,12 @@ func validate() {}
 	_, err = db.ParseSymbols(ctx, nil)
 	require.NoError(t, err)
 
-	// Each want is two hops away, so only the recursive half can return it.
-	for query, want := range map[string]string{
-		"calls:validate confidence:inferred depth:2":  "handle",
-		"calledby:handle confidence:inferred depth:2": "validate",
+	// Two hops from either end of the chain, never the third.
+	for _, query := range []string{
+		"calls:check depth:2",
+		"calledby:handle depth:2",
+		"calls:check confidence:inferred depth:2",
+		"calledby:handle confidence:inferred depth:2",
 	} {
 		results, err := db.Search(ctx, query)
 		require.NoError(t, err, query)
@@ -255,7 +260,7 @@ func validate() {}
 		for _, r := range results {
 			got = append(got, r.SymbolName)
 		}
-		assert.Contains(t, got, want, query)
+		assert.ElementsMatch(t, []string{"find", "validate"}, got, query)
 	}
 }
 

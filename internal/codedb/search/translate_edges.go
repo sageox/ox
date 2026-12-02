@@ -86,7 +86,7 @@ func translateCallersEdges(query *ParsedQuery) (*TranslatedQuery, error) {
 func translateCallersEdgesRecursive(query *ParsedQuery, p *paramCollector) (*TranslatedQuery, error) {
 	f := query.Filters
 	targetParam := p.add(f.Calls)
-	depthParam := p.add(fmt.Sprintf("%d", f.Depth))
+	maxDepth := depthLimit(f.Depth)
 	confSeedClause := confidenceClause(p, f.Confidence)
 	confRecurseClause := confidenceClause(p, f.Confidence) // separate params for the recursive arm
 
@@ -118,7 +118,7 @@ JOIN file_revs fr ON fr.blob_id = b.id
 JOIN refs r ON r.commit_id = fr.commit_id
 WHERE 1=1%s
 ORDER BY cc.depth, fr.path
-LIMIT %d`, targetParam, confSeedClause, depthParam, confRecurseClause, revSQL, limit)
+LIMIT %d`, targetParam, confSeedClause, maxDepth, confRecurseClause, revSQL, limit)
 
 	return &TranslatedQuery{
 		SQL:        sql,
@@ -183,7 +183,7 @@ func translateCalleesEdges(query *ParsedQuery) (*TranslatedQuery, error) {
 func translateCalleesEdgesRecursive(query *ParsedQuery, p *paramCollector) (*TranslatedQuery, error) {
 	f := query.Filters
 	targetParam := p.add(f.CalledBy)
-	depthParam := p.add(fmt.Sprintf("%d", f.Depth))
+	maxDepth := depthLimit(f.Depth)
 	confSeedClause := confidenceClause(p, f.Confidence)
 	confRecurseClause := confidenceClause(p, f.Confidence)
 
@@ -215,7 +215,7 @@ JOIN file_revs fr ON fr.blob_id = b.id
 JOIN refs r ON r.commit_id = fr.commit_id
 WHERE 1=1%s
 ORDER BY cc.depth, fr.path
-LIMIT %d`, targetParam, confSeedClause, depthParam, confRecurseClause, revSQL, limit)
+LIMIT %d`, targetParam, confSeedClause, maxDepth, confRecurseClause, revSQL, limit)
 
 	return &TranslatedQuery{
 		SQL:        sql,
