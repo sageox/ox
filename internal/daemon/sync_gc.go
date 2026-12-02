@@ -123,7 +123,7 @@ func (s *SyncScheduler) checkTeamContextGC(ctx context.Context, teamContexts []W
 	for _, ws := range teamContexts {
 		if ws.Exists {
 			s.reportIncompleteTeamContext(ws)
-			s.clearGoneKeptCheckout(ws)
+			s.reportKeptCheckout(ws)
 		}
 	}
 	for _, ws := range teamContexts {
@@ -226,7 +226,7 @@ func (s *SyncScheduler) checkTeamContextGC(ctx context.Context, teamContexts []W
 func (s *SyncScheduler) checkLedgerAndBubbleGC(ctx context.Context) {
 	// ledger GC reclone — same blue-green pattern as team contexts
 	if l := s.workspaceRegistry.GetLedger(); l != nil && (l.Exists || gitutil.IsGitRepo(gcBackupPath(l.Path))) && l.CloneURL != "" {
-		s.clearGoneKeptCheckout(*l)
+		s.reportKeptCheckout(*l)
 		if _, loaded := s.cloneInFlight.Load(l.ID); !loaded {
 			intervalDays := l.GCIntervalDays
 			if intervalDays <= 0 {
@@ -793,7 +793,7 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 		if _, err := os.Stat(oldPath); err == nil && !s.gcRemoveOldCopy(ctx, ws, oldPath, gcCapture{}) {
 			return gcFailed, false
 		}
-		s.clearGoneKeptCheckout(ws)
+		s.reportKeptCheckout(ws)
 		_ = os.Remove(swapMarker)
 	}
 	var carryErr error
@@ -1508,8 +1508,11 @@ func (s *SyncScheduler) gcRemoveOldCopy(ctx context.Context, ws WorkspaceState, 
 		}
 		return true
 	}
+	summary := "previous checkout kept at " + oldPath + ": " + reason
 	s.logger.Warn("gc: keeping the previous checkout", "path", oldPath, "reason", reason)
-	if markErr := os.WriteFile(keptMarker, nil, 0o600); markErr != nil {
+	// the marker carries the summary, so each check can raise the issue again
+	// after a daemon restart empties the tracker
+	if markErr := os.WriteFile(keptMarker, []byte(summary), 0o600); markErr != nil {
 		s.logger.Error("gc: cannot mark the previous checkout as kept", "path", keptMarker, "error", markErr)
 	}
 	if s.issues != nil {
@@ -1517,7 +1520,7 @@ func (s *SyncScheduler) gcRemoveOldCopy(ctx context.Context, ws WorkspaceState, 
 			Type:            IssueTypeGCKeptPreviousCheckout,
 			Severity:        SeverityWarning,
 			Repo:            repoName,
-			Summary:         "previous checkout kept at " + oldPath + ": " + reason,
+			Summary:         summary,
 			RequiresConfirm: true,
 		})
 	}
@@ -2260,21 +2263,38 @@ func (s *SyncScheduler) reportIncompleteTeamContext(ws WorkspaceState) {
 	})
 }
 
-// clearGoneKeptCheckout drops gc_kept_previous_checkout and its marker once
-// the previous checkout GC kept is gone, so the issue clears when a person
-// deletes it rather than at the next GC run.
-func (s *SyncScheduler) clearGoneKeptCheckout(ws WorkspaceState) {
-	if _, err := os.Lstat(gcBackupPath(ws.Path)); !errors.Is(err, fs.ErrNotExist) {
-		return
-	}
-	if os.Remove(gcKeptMarkerPath(ws.Path)) != nil || s.issues == nil {
-		return
-	}
+// reportKeptCheckout keeps gc_kept_previous_checkout in step with the previous
+// checkout GC kept, at every check rather than only when GC runs. While that
+// checkout exists, the issue is raised from the summary its marker carries, so
+// a daemon restart does not drop it. Once a person deletes the checkout, the
+// issue and any marker left go.
+func (s *SyncScheduler) reportKeptCheckout(ws WorkspaceState) {
 	repoName := ws.TeamName
 	if repoName == "" {
 		repoName = ws.ID
 	}
-	s.issues.ClearIssue(IssueTypeGCKeptPreviousCheckout, repoName)
+	marker := gcKeptMarkerPath(ws.Path)
+	if _, err := os.Lstat(gcBackupPath(ws.Path)); errors.Is(err, fs.ErrNotExist) {
+		_ = os.Remove(marker)
+		if s.issues != nil {
+			s.issues.ClearIssue(IssueTypeGCKeptPreviousCheckout, repoName)
+		}
+		return
+	}
+	summary, err := os.ReadFile(marker)
+	if err != nil || s.issues == nil {
+		return // without a marker the copy is an interrupted swap, which GC recovers
+	}
+	if len(summary) == 0 { // writing the summary failed, as on a full disk
+		summary = []byte("previous checkout kept at " + gcBackupPath(ws.Path) + ": review it, then delete it")
+	}
+	s.issues.SetIssue(DaemonIssue{
+		Type:            IssueTypeGCKeptPreviousCheckout,
+		Severity:        SeverityWarning,
+		Repo:            repoName,
+		Summary:         string(summary),
+		RequiresConfirm: true,
+	})
 }
 
 // validateLedgerGCClone checks that a freshly cloned repo has the minimum expected

@@ -221,34 +221,48 @@ func TestGC_KeepsALeftoverPreviousCheckoutUntilTheNewOneHoldsItsWork(t *testing.
 // TestTeamContextGC_AKeptCheckoutWaitsForTheNormalTriggers: a previous
 // checkout GC kept on purpose finished its swap. Failure prevented: every
 // check took it for an interrupted swap, skipped the backoff and checked it
-// again, and its issue stayed up after a person deleted it, until the next GC.
+// again; a daemon restart dropped its issue until the next GC; and the issue
+// stayed up after a person deleted the copy.
 func TestTeamContextGC_AKeptCheckoutWaitsForTheNormalTriggers(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real team context clones")
 	}
-	bare, clone, s, logs := gcSpaceTestScheduler(t)
-	gitInDir(t, bare, "config", "uploadpack.allowfilter", "true") // a partial reclone, as from the real server
-	registry := s.WorkspaceRegistry()
-	registry.mu.Lock()
-	registry.workspaces["team-space"].Path += string(filepath.Separator) // marker paths must not inherit it
-	registry.mu.Unlock()
-	gitInDir(t, clone, "push", "-q", "origin", "HEAD:main")
-	s.gcSwapWindowTestHook = func() {
-		require.NoError(t, os.WriteFile(filepath.Join(clone, "late.md"), []byte("written while GC ran"), 0o644))
+	for name, deleted := range map[string][]string{
+		"person deletes the copy":            {".old"},
+		"person deletes the copy and marker": {".old", ".gc-kept"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bare, clone, s, logs := gcSpaceTestScheduler(t)
+			gitInDir(t, bare, "config", "uploadpack.allowfilter", "true") // a partial reclone, as from the real server
+			registry := s.WorkspaceRegistry()
+			registry.mu.Lock()
+			registry.workspaces["team-space"].Path += string(filepath.Separator) // marker paths must not inherit it
+			registry.mu.Unlock()
+			gitInDir(t, clone, "push", "-q", "origin", "HEAD:main")
+			s.gcSwapWindowTestHook = func() {
+				require.NoError(t, os.WriteFile(filepath.Join(clone, "late.md"), []byte("written while GC ran"), 0o644))
+			}
+			awaitStartupCompletion(t, s.checkAndRunGC(t.Context()))
+			require.FileExists(t, filepath.Join(clone+".old", "late.md"), "the first check keeps the previous checkout")
+			s.gcSwapWindowTestHook = nil
+
+			s.SetIssueTracker(NewIssueTracker()) // a daemon restart empties the tracker
+			awaitStartupCompletion(t, s.checkAndRunGC(t.Context()))
+			assert.Equal(t, 1, strings.Count(logs.String(), "gc: keeping the previous checkout"),
+				"a GC that just ran is not due again because it kept a checkout")
+			issue, raised := s.issues.GetIssue(IssueTypeGCKeptPreviousCheckout, "space")
+			require.True(t, raised, "the issue outlives a daemon restart")
+			assert.Contains(t, issue.Summary, "late.md")
+
+			for _, suffix := range deleted {
+				require.NoError(t, os.RemoveAll(clone+suffix))
+			}
+			awaitStartupCompletion(t, s.checkAndRunGC(t.Context()))
+			_, raised = s.issues.GetIssue(IssueTypeGCKeptPreviousCheckout, "space")
+			assert.False(t, raised, "the issue goes with the copy, at the next check")
+			assert.NoFileExists(t, clone+".gc-kept")
+		})
 	}
-	awaitStartupCompletion(t, s.checkAndRunGC(t.Context()))
-	require.FileExists(t, filepath.Join(clone+".old", "late.md"), "the first check keeps the previous checkout")
-	s.gcSwapWindowTestHook = nil
-
-	awaitStartupCompletion(t, s.checkAndRunGC(t.Context()))
-	assert.Equal(t, 1, strings.Count(logs.String(), "gc: keeping the previous checkout"),
-		"a GC that just ran is not due again because it kept a checkout")
-
-	require.NoError(t, os.RemoveAll(clone+".old")) // a person copies what they need, then deletes it
-	awaitStartupCompletion(t, s.checkAndRunGC(t.Context()))
-	_, raised := s.issues.GetIssue(IssueTypeGCKeptPreviousCheckout, "space")
-	assert.False(t, raised, "the issue goes with the copy, at the next check")
-	assert.NoFileExists(t, clone+".gc-kept")
 }
 
 func TestGCRestoreUntracked_MovesFilesBack(t *testing.T) {
