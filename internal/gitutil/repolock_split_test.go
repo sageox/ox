@@ -86,7 +86,7 @@ func TestWithRepoLock_DifferentTMPDIRContends(t *testing.T) {
 	ready, release := filepath.Join(dir, "ready"), filepath.Join(dir, "release")
 
 	cmd := exec.Command(os.Args[0], "-test.run=^TestRepoLockHolderProcess$", "-test.count=1")
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(os.Environ(), // safe: re-execs this test binary as a lock-holder helper; it locks a temp clone and never runs ox
 		"TMPDIR="+t.TempDir(),
 		lockHolderEnv+"="+repo, lockHolderEnv+"_READY="+ready, lockHolderEnv+"_RELEASE="+release)
 	require.NoError(t, cmd.Start())

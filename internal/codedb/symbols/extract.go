@@ -44,6 +44,18 @@ var (
 	langCache    map[string]*langEntry // keyed by lowercase language name
 )
 
+// extraTagsQueries adds definitions that gotreesitter's bundled tags query
+// for a language leaves out. Its Go query (v0.59.0) tags no const or var
+// declarations, so without these lines Go const and var declarations drop
+// out of CodeDB. The patterns name no field: with `name:`, v0.59.0 returns
+// only the first name of a const spec such as `const w, h = 1, 2`.
+var extraTagsQueries = map[string]string{
+	"go": `
+(const_spec (identifier) @name) @definition.constant
+(var_spec (identifier) @name) @definition.variable
+`,
+}
+
 func initLangs() {
 	langInitOnce.Do(func() {
 		langCache = make(map[string]*langEntry, len(langToExt))
@@ -56,6 +68,7 @@ func initLangs() {
 			if tq == "" {
 				continue
 			}
+			tq += extraTagsQueries[lang]
 			l := entry.Language()
 			if l == nil {
 				continue
