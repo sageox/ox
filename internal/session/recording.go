@@ -1461,7 +1461,8 @@ type IdleEnd struct {
 // because its owner stayed open but idle (sageox/ox#2115). The owner's next
 // prompt reads it to start a recording that continues the ended one.
 func MarkIdleEnded(projectRoot, agentID string, end IdleEnd) error {
-	if projectRoot == "" || agentID == "" {
+	name, ok := idleEndedMarkerName(agentID)
+	if projectRoot == "" || !ok {
 		return fmt.Errorf("idle end marker needs a project and agent (project=%q agent=%q)", projectRoot, agentID)
 	}
 	dir := resolveSessionsWritePath(projectRoot)
@@ -1475,7 +1476,7 @@ func MarkIdleEnded(projectRoot, agentID string, end IdleEnd) error {
 	if err != nil {
 		return fmt.Errorf("encode idle end marker: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, idleEndedMarker+"."+agentID), data, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
 		return fmt.Errorf("write idle end marker: %w", err)
 	}
 	return nil
@@ -1483,11 +1484,12 @@ func MarkIdleEnded(projectRoot, agentID string, end IdleEnd) error {
 
 // IdleEnded reports whether an idle finalize ended this agent's recording.
 func IdleEnded(projectRoot, agentID string) (IdleEnd, bool) {
-	if projectRoot == "" || agentID == "" {
+	name, ok := idleEndedMarkerName(agentID)
+	if projectRoot == "" || !ok {
 		return IdleEnd{}, false
 	}
-	for _, dir := range sessionsSearchPaths(projectRoot) {
-		data, err := os.ReadFile(filepath.Join(dir, idleEndedMarker+"."+agentID))
+	for _, dir := range oxOwnedSessionsPaths(projectRoot) {
+		data, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			continue
 		}
@@ -1500,12 +1502,35 @@ func IdleEnded(projectRoot, agentID string) (IdleEnd, bool) {
 
 // ClearIdleEnded removes the idle end marker once a continuation started.
 func ClearIdleEnded(projectRoot, agentID string) {
-	if projectRoot == "" || agentID == "" {
+	name, ok := idleEndedMarkerName(agentID)
+	if projectRoot == "" || !ok {
 		return
 	}
-	for _, dir := range sessionsSearchPaths(projectRoot) {
-		_ = os.Remove(filepath.Join(dir, idleEndedMarker+"."+agentID))
+	for _, dir := range oxOwnedSessionsPaths(projectRoot) {
+		_ = os.Remove(filepath.Join(dir, name))
 	}
+}
+
+// idleEndedMarkerName is the agent's idle end marker file name; an agent ID
+// that is not a plain name could point it outside the sessions directory.
+func idleEndedMarkerName(agentID string) (string, bool) {
+	if agentID == "" || agentID == "." || agentID == ".." || filepath.Base(agentID) != agentID {
+		return "", false
+	}
+	return idleEndedMarker + "." + agentID, true
+}
+
+// oxOwnedSessionsPaths is sessionsSearchPaths without the legacy repo folder:
+// a marker that restarts capture must never come from repository content.
+func oxOwnedSessionsPaths(projectRoot string) []string {
+	legacy := filepath.Join(projectRoot, "sessions")
+	var owned []string
+	for _, dir := range sessionsSearchPaths(projectRoot) {
+		if dir != legacy {
+			owned = append(owned, dir)
+		}
+	}
+	return owned
 }
 
 // sessionsSearchPaths returns the sessions directory paths to search for reads.
