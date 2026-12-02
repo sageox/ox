@@ -309,9 +309,9 @@ func TestLikeOrGlob(t *testing.T) {
 		wantClause    string
 	}{
 		{"simple substring", "name", "foo", false, "name LIKE ?"},
-		{"wildcard case-insensitive", "name", "*.go", false, "lower(name) GLOB ?"},
+		{"wildcard case-insensitive", "name", "*.go", false, "lower(name) GLOB lower(?)"},
 		{"wildcard case-sensitive", "name", "*.go", true, "name GLOB ?"},
-		{"question mark wildcard", "path", "test?.go", false, "lower(path) GLOB ?"},
+		{"question mark wildcard", "path", "test?.go", false, "lower(path) GLOB lower(?)"},
 		{"no wildcard", "path", "main", true, "path LIKE ?"},
 	}
 	for _, tt := range tests {

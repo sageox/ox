@@ -60,8 +60,10 @@ func patternMatchClause(column, pattern string, p *paramCollector) string {
 			ph := p.add(pattern)
 			return fmt.Sprintf("%s GLOB %s", column, ph)
 		}
-		ph := p.add(strings.ToLower(pattern))
-		return fmt.Sprintf("lower(%s) GLOB %s", column, ph)
+		// SQLite's lower() folds only ASCII. Folding the pattern with it too,
+		// not with Go's strings.ToLower, keeps Écrire matching Écr*.
+		ph := p.add(pattern)
+		return fmt.Sprintf("lower(%s) GLOB lower(%s)", column, ph)
 	}
 	if p.caseSensitive {
 		escaped := escapeGlobChars(pattern)

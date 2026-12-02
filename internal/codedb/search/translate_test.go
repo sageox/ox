@@ -81,7 +81,7 @@ func TestTranslateCodeWithInternalFileRestriction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(tq.SQL, "(lower(fr.path) GLOB ?") || !strings.Contains(tq.SQL, " OR lower(fr.path) GLOB ?") {
+	if !strings.Contains(tq.SQL, "(lower(fr.path) GLOB lower(?") || !strings.Contains(tq.SQL, " OR lower(fr.path) GLOB lower(?") {
 		t.Errorf("sql missing internal file restriction OR: %s", tq.SQL)
 	}
 	if !strings.Contains(tq.SQL, "LIMIT 7") {
@@ -654,11 +654,11 @@ func TestTranslateCaseSensitiveWithGlobPattern(t *testing.T) {
 
 func TestTranslateCaseInsensitiveWithGlobPattern(t *testing.T) {
 	tq := mustTranslate(t, "type:symbol case:no file:*.RS lang:rust foo")
-	if !strings.Contains(tq.SQL, "lower(fr.path) GLOB") {
-		t.Errorf("sql missing lower GLOB: %s", tq.SQL)
+	if !strings.Contains(tq.SQL, "lower(fr.path) GLOB lower(") {
+		t.Errorf("sql missing lower GLOB lower(): %s", tq.SQL)
 	}
-	if !hasParam(tq.Params, "*.rs") {
-		t.Errorf("missing *.rs param: %v", tq.Params)
+	if !hasParam(tq.Params, "*.RS") {
+		t.Errorf("missing *.RS param: %v", tq.Params)
 	}
 }
 

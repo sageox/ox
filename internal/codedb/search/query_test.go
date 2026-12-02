@@ -282,6 +282,25 @@ func TestParsePatterntypeRegexpWithORError(t *testing.T) {
 	}
 }
 
+// TestParseRegexErrors: a regex query that cannot run as written fails at
+// parse time. Failures prevented: an invalid pattern came back as "no
+// results" whenever no row reached SQLite's REGEXP, and a /regex/ term beside
+// calls:/calledby: was ignored while the regex was applied to the name.
+func TestParseRegexErrors(t *testing.T) {
+	for _, tc := range []struct{ query, wantErr string }{
+		{`calls:( patterntype:regexp`, "invalid regex"},
+		{`/(/ type:symbol`, "invalid regex"},
+		{`/foo(?=bar)/`, "invalid regex"}, // no regex engine in ox supports lookahead
+		{`/^validate$/ calls:check`, "patterntype:regexp"},
+		{`/^find$/ calledby:handle depth:2`, "patterntype:regexp"},
+	} {
+		_, err := ParseQuery(tc.query)
+		if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			t.Errorf("ParseQuery(%q) error = %v, want one containing %q", tc.query, err, tc.wantErr)
+		}
+	}
+}
+
 func TestParseRepoAtRevision(t *testing.T) {
 	q, err := ParseQuery("repo:myrepo@develop foo")
 	if err != nil {
@@ -430,7 +449,6 @@ func TestParseRegex_EscapedCharacters(t *testing.T) {
 		{"alternation", `/error|warn|fatal/`, `error|warn|fatal`},
 		{"quantifiers", `/a{2,5}b?c+/`, `a{2,5}b?c+`},
 		{"groups", `/(func|method)\s+(\w+)/`, `(func|method)\s+(\w+)`},
-		{"lookahead_syntax", `/foo(?=bar)/`, `foo(?=bar)`},
 		{"non_greedy", `/.*?end/`, `.*?end`},
 		{"unicode_class", `/\p{L}+/`, `\p{L}+`},
 	}

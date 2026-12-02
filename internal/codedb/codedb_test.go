@@ -215,14 +215,17 @@ func TestSearch_InvalidQuery(t *testing.T) {
 }
 
 // TestSearch_CallGraphDepth runs depth:2 call-graph queries, with and without
-// `confidence:`, against an indexed chain handle → find → validate → check.
-// Failures prevented: with `confidence:` the recursive SQL named a column its
-// table alias lacked, so every such query failed with "no such column:
-// e.confidence"; on every path the depth limit never stopped the walk, so
-// depth:2 returned the third hop and never finished on a recursive function;
-// and every path matched the starting name as a plain substring and ignored
-// repo: and lang: (the legacy paths file: too), so globs and regexes found
-// nothing and those filters excluded nothing.
+// `confidence:`, against an indexed chain handle → find → validate → check →
+// Écrire. Failures prevented, on the recursive queries:
+//   - with `confidence:`, the SQL named a column its table alias lacked, so
+//     every such query failed with "no such column: e.confidence";
+//   - the depth limit never stopped the walk, so depth:2 returned the third
+//     hop and never finished on a recursive function;
+//   - the starting name matched only as a plain substring, and repo: and lang:
+//     (on the legacy paths file: too) were ignored, so globs and regexes found
+//     nothing and those filters excluded nothing;
+//   - a case-insensitive glob lowered the pattern in Go but the name in
+//     SQLite, which folds only ASCII, so Écr* missed Écrire.
 func TestSearch_CallGraphDepth(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
@@ -237,7 +240,9 @@ func find() { validate() }
 
 func validate() { check() }
 
-func check() {}
+func check() { Écrire() }
+
+func Écrire() {}
 `), 0o644))
 	runGit(t, repoDir, "add", "chain.go")
 	runGit(t, repoDir, "commit", "-m", "add call chain")
@@ -265,6 +270,7 @@ func check() {}
 		{"calledby:^handle$ patterntype:regexp depth:2", twoHops},
 		{"calls:^check$ patterntype:regexp confidence:inferred depth:2", twoHops},
 		{"calledby:hand* confidence:inferred depth:2", twoHops},
+		{"calls:Écr* depth:2", []string{"check", "validate"}},
 		{"calls:check lang:rust depth:2", nil},
 		{"calledby:handle file:other.go depth:2", nil},
 		{"calls:check -lang:go confidence:inferred depth:2", nil},
