@@ -79,10 +79,12 @@ func TestGCUnpreservedPaths(t *testing.T) {
 	write(old, "b.md", "only in old\n")
 	write(old, "notes.txt", "copied\n") // carried: untracked, copied across
 	write(live, "notes.txt", "copied\n")
-	write(old, "tool.sh", "#!/bin/sh\n") // carried by a copy made under umask 077...
+	write(old, "tool.sh", "#!/bin/sh\n") // untracked, so nothing else records its mode:
 	write(live, "tool.sh", "#!/bin/sh\n")
-	require.NoError(t, os.Chmod(filepath.Join(old, "tool.sh"), 0o755))
-	require.NoError(t, os.Chmod(filepath.Join(live, "tool.sh"), 0o700)) // ...which kept only the owner's bits
+	require.NoError(t, os.Chmod(filepath.Join(old, "tool.sh"), 0o750))
+	require.NoError(t, os.Chmod(filepath.Join(live, "tool.sh"), 0o700)) // the group lost execute
+	require.NoError(t, os.Chmod(filepath.Join(old, "a.md"), 0o744))     // tracked: git records only the owner's bit,
+	require.NoError(t, os.Chmod(filepath.Join(live, "a.md"), 0o755))    // so a different umask loses nothing
 	write(old, "late.txt", "written after the capture\n")
 	write(old, "committed.md", "unpushed\n")
 	gitInDir(t, old, "add", "committed.md")
@@ -100,7 +102,7 @@ func TestGCUnpreservedPaths(t *testing.T) {
 
 	paths, err = gcUnpreservedPaths(t.Context(), old, live, captured)
 	require.NoError(t, err)
-	want := []string{"b.md", "committed.md", "keep.log", "late.txt", "merged.md", "script.sh"}
+	want := []string{"b.md", "committed.md", "keep.log", "late.txt", "merged.md", "script.sh", "tool.sh"}
 	for _, sha := range strings.Fields(newCommits) {
 		want = append(want, "unpushed commit "+sha[:12])
 	}

@@ -1545,19 +1545,25 @@ func gcUnpreservedPaths(ctx context.Context, oldPath, livePath string, captured 
 			return nil, fmt.Errorf("find what the old checkout has pushed: %w", err)
 		}
 	}
-	listed := map[string]bool{}
-	for _, args := range [][]string{
-		{"diff", "--name-only", "--no-renames", "-z", strings.TrimSpace(base), "HEAD"},
-		{"diff", "--name-only", "--no-renames", "-z", "HEAD"},
-		{"ls-files", "--others", "--exclude-standard", "-z"},
+	// path -> the execute bits it must keep. git records one, the owner's,
+	// and writes the others by its umask; nothing records an untracked
+	// file's, so all three must survive.
+	listed := map[string]fs.FileMode{}
+	for _, list := range []struct {
+		execBits fs.FileMode
+		args     []string
+	}{
+		{0o100, []string{"diff", "--name-only", "--no-renames", "-z", strings.TrimSpace(base), "HEAD"}},
+		{0o100, []string{"diff", "--name-only", "--no-renames", "-z", "HEAD"}},
+		{0o111, []string{"ls-files", "--others", "--exclude-standard", "-z"}},
 	} {
-		out, err := gitutil.RunGitStdout(ctx, oldPath, args...)
+		out, err := gitutil.RunGitStdout(ctx, oldPath, list.args...)
 		if err != nil {
 			return nil, err
 		}
 		for _, p := range bytes.Split(out, []byte{0}) {
 			if len(p) > 0 && !bytes.HasPrefix(p, []byte(".sageox/cache/")) {
-				listed[string(p)] = true
+				listed[string(p)] = list.execBits
 			}
 		}
 	}
@@ -1573,11 +1579,11 @@ func gcUnpreservedPaths(ctx context.Context, oldPath, livePath string, captured 
 			}
 		}
 	}
-	for p := range listed {
+	for p, execBits := range listed {
 		if carried[p] {
 			continue
 		}
-		if same, err := sameContent(filepath.Join(oldPath, p), filepath.Join(livePath, p)); err != nil || !same {
+		if same, err := sameContent(filepath.Join(oldPath, p), filepath.Join(livePath, p), execBits); err != nil || !same {
 			unpreserved = append(unpreserved, p)
 		}
 	}
@@ -1634,9 +1640,9 @@ func fileSHA256(path string) string {
 }
 
 // sameContent reports whether live holds what old holds: the same target for a
-// symbolic link, the same bytes for a regular file. A path old does not have
-// holds nothing, so it counts as the same.
-func sameContent(old, live string) (bool, error) {
+// symbolic link; for a regular file, the same bytes and the same execBits of
+// its mode. A path old does not have holds nothing, so it counts as the same.
+func sameContent(old, live string, execBits fs.FileMode) (bool, error) {
 	oldInfo, err := os.Lstat(old)
 	if errors.Is(err, fs.ErrNotExist) {
 		return true, nil
@@ -1659,9 +1665,7 @@ func sameContent(old, live string) (bool, error) {
 		liveTarget, err := os.Readlink(live)
 		return err == nil && oldTarget == liveTarget, err
 	case oldInfo.Mode().IsRegular():
-		// git records one executable bit, the owner's, so a change to it alone
-		// is a change; the group and other bits follow the umask
-		sameMode := oldInfo.Mode().Perm()&0o100 == liveInfo.Mode().Perm()&0o100
+		sameMode := oldInfo.Mode()&execBits == liveInfo.Mode()&execBits
 		return sameMode && oldInfo.Size() == liveInfo.Size() && sameBytes(old, live), nil
 	}
 	return false, nil
@@ -1989,6 +1993,12 @@ func (s *SyncScheduler) gcCaptureUntracked(ctx context.Context, repoPath, destDi
 			s.logger.Warn("gc: failed to copy untracked file", "path", relPath, "error", err)
 			continue
 		}
+		// Restore moves this copy into place, and creating it applied the
+		// daemon's umask. If the chmod fails, the check before .old is
+		// removed sees any execute bit it lost and keeps .old.
+		if info, err := os.Lstat(srcPath); err == nil && info.Mode().IsRegular() {
+			_ = os.Chmod(dstPath, info.Mode())
+		}
 		copied++
 	}
 
@@ -2112,7 +2122,7 @@ func (s *SyncScheduler) gcRestoreUntracked(repoPath, untrackedDir string) error 
 
 		err = moveNoReplace(path, dstPath)
 		if errors.Is(err, fs.ErrExist) {
-			if same, _ := sameContent(path, dstPath); same {
+			if same, _ := sameContent(path, dstPath, 0o111); same {
 				if err := os.Remove(path); err != nil && firstErr == nil { //nolint:gosec // G122: GC's own backup, written under the GC lock
 					firstErr = err
 				}
