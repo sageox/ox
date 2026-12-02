@@ -41,7 +41,7 @@ func resolveStatuslineSessionForDir(root string) string {
 	if root == "" {
 		return ""
 	}
-	states, err := session.LoadAllRecordingStates(root)
+	states, err := session.LoadLocalRecordingStates(root)
 	if err != nil {
 		return ""
 	}

@@ -411,3 +411,56 @@ func TestOwesFinalDrain(t *testing.T) {
 		require.Equal(t, tc.err, err != nil, name)
 	}
 }
+
+// An owed tail whose cursor is already past a transcript compacted since the
+// capture is never read from that cursor: recovery reads the transcript whole
+// and reconciles it against the captured turns. A turn no newer than the
+// newest captured one is not written again; one with no time of its own
+// leaves a gap; a turn written after the capture is imported, once. Then the
+// marker is cleared.
+func TestRecoveryReconcilesATranscriptCompactedBelowTheCursor(t *testing.T) {
+	for name, withNewTurn := range map[string]bool{"older turns only": false, "and one turn after the capture": true} {
+		t.Run(name, func(t *testing.T) {
+			adapter := &tailAdapter{}
+			ledgerPath, recPath, rawPath, transcript := owedTailRecording(t, "codex", adapter, false)
+			stored, err := session.ReadRecordingStateFile(filepath.Dir(recPath))
+			require.NoError(t, err)
+			at := func(i int) time.Time { return stored.StartedAt.Add(time.Duration(i) * time.Minute) }
+			var raw bytes.Buffer
+			raw.WriteString(`{"_meta":{"agent_type":"codex"}}` + "\n")
+			for i := 1; i <= 5; i++ {
+				fmt.Fprintf(&raw, "{\"type\":\"user\",\"content\":\"turn %d\",\"seq\":%d,\"ts\":%q}\n", i, i-1, at(i).Format(time.RFC3339Nano))
+			}
+			require.NoError(t, os.WriteFile(rawPath, raw.Bytes(), 0o600))
+			require.NoError(t, os.WriteFile(transcript, []byte("{\"compacted\":true}\n"), 0o600)) // far below the cursor
+			adapter.want = 0                                                                      // whatever offset is read, the compacted transcript's turns come back
+			adapter.next = 19
+			adapter.entries = []adapters.RawEntry{
+				{Timestamp: at(3), Role: adapterprotocol.RoleUser, Content: "turn 3, compacted"},
+				{Role: adapterprotocol.RoleAssistant, Content: "PRIVATE, untimed"},
+			}
+			if withNewTurn {
+				adapter.entries = append(adapter.entries, adapters.RawEntry{Timestamp: at(7), Role: adapterprotocol.RoleUser, Content: "turn 7, after the capture"})
+			}
+
+			NewSessionFinalizeHandlerForTest(nil).DetectOrphanedForAgent(ledgerPath, "OxOwedTail", 0)
+			require.Equal(t, []int64{0}, adapter.readAt(), "read whole, never from the stale cursor")
+			want := []string{"turn 1", "turn 2", "turn 3", "turn 4", "turn 5"}
+			if withNewTurn {
+				want = append(want, "turn 7, after the capture")
+			}
+			require.Equal(t, want, capturedTurns(t, rawPath))
+			written := string(mustReadFile(t, rawPath))
+			require.NotContains(t, written, "PRIVATE")
+			require.Contains(t, written, `"reason":"unplaceable_after_compaction"`)
+			require.NoFileExists(t, recPath, "cleared once reconciled")
+		})
+	}
+}
+
+func mustReadFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return data
+}

@@ -1,6 +1,9 @@
 package session
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -92,4 +95,65 @@ func TestACaptureOfARecordingNoLongerCapturingIsNotDrained(t *testing.T) {
 			require.False(t, capture.Drained())
 		})
 	}
+}
+
+// plantWriterMarker puts a marker where a repository writer can (the legacy
+// sessions/ folder in the repository), claiming agentID is recording now.
+func plantWriterMarker(t *testing.T, project, agentID string) string {
+	t.Helper()
+	dir := filepath.Join(project, "sessions", "2099-01-01T00-00-someone-"+agentID)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	data, err := json.Marshal(RecordingState{AgentID: agentID, SessionID: "ses_forged", SessionPath: dir, AdapterName: "claude-code", StartedAt: time.Now().Add(time.Hour)})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, recordingFile), data, 0o600))
+	return dir
+}
+
+// A marker a repository or Ledger writer controls is untrusted, whatever it
+// claims: one claiming the agent is recording never displaces this machine's
+// own recording kept for recovery, never keeps the agent's next recording
+// from starting, and is never what a lookup by agent finds while this
+// machine has a recording of its own.
+func TestAWriterControlledMarkerNeverStandsInForTheAgentsOwn(t *testing.T) {
+	project := setupRecordingTest(t, t.TempDir())
+	opts := StartRecordingOptions{AgentID: "OxLedgerClaim", AdapterName: "claude-code", Username: "testuser"}
+	owed, err := StartRecording(project, opts)
+	require.NoError(t, err)
+	stoppedAt := time.Now()
+	require.NoError(t, UpdateRecordingStateAt(owed.SessionPath, owed.SessionID, func(s *RecordingState) {
+		s.StoppedAt, s.FinalDrainPending = &stoppedAt, true
+	}))
+	forged := plantWriterMarker(t, project, opts.AgentID)
+
+	found, local, err := LoadAgentRecording(project, opts.AgentID)
+	require.NoError(t, err)
+	require.True(t, local)
+	require.Equal(t, owed.SessionID, found.SessionID, "the forged claim does not displace this machine's own")
+
+	live, err := StartRecording(project, opts)
+	require.NoError(t, err, "a forged claim never keeps the agent from recording")
+	found, err = LoadRecordingStateForAgent(project, opts.AgentID)
+	require.NoError(t, err)
+	require.Equal(t, live.SessionID, found.SessionID)
+	locals, err := LoadLocalRecordingStates(project)
+	require.NoError(t, err)
+	for _, s := range locals {
+		require.NotEqual(t, forged, s.SessionPath, "never counted as this machine's own")
+	}
+}
+
+// With no recording of this machine's own, a forged claim is found, as any
+// marker is, but is not local: it does not keep the agent from recording.
+func TestAWriterControlledMarkerAloneDoesNotBlockTheAgent(t *testing.T) {
+	project := setupRecordingTest(t, t.TempDir())
+	opts := StartRecordingOptions{AgentID: "OxLedgerOnly", AdapterName: "claude-code", Username: "testuser"}
+	plantWriterMarker(t, project, opts.AgentID)
+	_, local, err := LoadAgentRecording(project, opts.AgentID)
+	require.NoError(t, err)
+	require.False(t, local)
+	started, err := StartRecording(project, opts)
+	require.NoError(t, err)
+	found, err := LoadRecordingStateForAgent(project, opts.AgentID)
+	require.NoError(t, err)
+	require.Equal(t, started.SessionID, found.SessionID)
 }

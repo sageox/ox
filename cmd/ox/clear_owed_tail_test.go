@@ -142,3 +142,33 @@ func TestClearLeavesARecordingItsDrainQuarantined(t *testing.T) {
 func TestMarkStopWithAnUnreadableTranscript(t *testing.T) {
 	require.Nil(t, markStop(&session.RecordingState{AdapterName: "codex", SessionFile: t.TempDir()}, time.Now()))
 }
+
+// Prime asks whether the agent is already recording, and only this machine's
+// own recordings answer: a marker a repository writer planted, claiming the
+// agent is recording, is not, so prime starts the agent's next recording
+// beside the one kept for recovery and reports that one.
+func TestPrimeReportsTheLocalRecordingNotAWriterControlledClaim(t *testing.T) {
+	projectRoot, _ := setupEndHookProject(t)
+	enableRecordingWithoutLedgerClone(t)
+	const agentID = "OxPrimeLocal"
+	owed, err := session.StartRecording(projectRoot, session.StartRecordingOptions{AgentID: agentID, AdapterName: "claude-code", Username: "person-a"})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = session.ClearRecordingStateAt(owed.SessionPath, owed.SessionID) })
+	stoppedAt := time.Now()
+	require.NoError(t, session.UpdateRecordingStateAt(owed.SessionPath, owed.SessionID, func(s *session.RecordingState) {
+		s.StoppedAt, s.FinalDrainPending = &stoppedAt, true
+	}))
+	forged := filepath.Join(projectRoot, "sessions", "2099-01-01T00-00-someone-"+agentID)
+	require.NoError(t, os.MkdirAll(forged, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(forged, ".recording.json"), []byte(`{"agent_id":"`+agentID+`","session_id":"ses_forged","session_path":"`+forged+`","adapter_name":"claude-code","started_at":"2099-01-01T00:00:00Z"}`), 0o600))
+
+	status := startSessionRecording(projectRoot, agentID, "claude-code", inheritedParent{}, "", "")
+	require.NotNil(t, status)
+	require.True(t, status.Recording, "%+v", status)
+	live, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	require.NotEqual(t, forged, live.SessionPath, "never the planted claim")
+	require.NotEqual(t, owed.SessionID, live.SessionID, "a new recording, beside the one kept for recovery")
+	require.Nil(t, live.StoppedAt)
+	t.Cleanup(func() { _ = session.ClearRecordingStateAt(live.SessionPath, live.SessionID) })
+}

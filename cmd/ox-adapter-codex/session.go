@@ -1,6 +1,7 @@
 // session.go — session reading, parsing, discovery, and types for codex adapter.
 //
-// Codex CLI stores sessions as JSONL in ~/.codex/sessions/<session-id>.jsonl.
+// Codex CLI stores sessions as JSONL in $CODEX_HOME/sessions (default
+// ~/.codex/sessions), as <session-id>.jsonl.
 // Message and tool entries are wrapped in response_item JSON objects.
 // Tool calls use "arguments" for function_call or "input" for custom_tool_call,
 // with "name" and "call_id" for correlation. Real sessions
@@ -24,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sageox/ox/internal/session/codexpaths"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/sageox/ox/pkg/adapterruntime"
 )
@@ -374,13 +376,26 @@ func mergeToolEntries(entries []adapterprotocol.RawEntry, pending map[string]ada
 // only text, so it could not tell them.
 var errNoTranscript = errors.New("not found")
 
-func findCodexSession(repoRoot, agentID, since, agentSessionID string) (string, error) {
+// codexSessionsDir is where this Codex writes its sessions: under $CODEX_HOME
+// when set, else ~/.codex (codexpaths). Absence is verified only after
+// searching it, never a default root Codex is not writing to.
+func codexSessionsDir() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", fmt.Errorf("cannot determine home directory: %w", err)
+		home = "" // CODEX_HOME alone still resolves it
 	}
+	dir, err := codexpaths.SessionsDir(home)
+	if err != nil {
+		return "", fmt.Errorf("resolve codex sessions directory: %w", err)
+	}
+	return dir, nil
+}
 
-	sessionsDir := filepath.Join(home, ".codex", "sessions")
+func findCodexSession(repoRoot, agentID, since, agentSessionID string) (string, error) {
+	sessionsDir, err := codexSessionsDir()
+	if err != nil {
+		return "", err
+	}
 
 	// A resumed conversation keeps its original date directory, however old.
 	if agentSessionID != "" {

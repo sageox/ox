@@ -748,11 +748,23 @@ func LoadAllRecordingStates(projectRoot string) ([]*RecordingState, error) {
 // legacy sessions/ folder) can reuse an active agent's ID, and even its
 // recording's folder and session ID. When more than one marker names the agent,
 // the one ox started here (started_recordings.go) is the agent's recording;
-// among those, the newest, so a held recording that recovery is releasing never
-// takes the active slot from the recording that replaced it.
+// among those, a live one before one kept for recovery (preferLive), then the
+// newest, so a held recording that recovery is releasing never takes the
+// active slot from the recording that replaced it.
 func LoadRecordingStateForAgent(projectRoot, agentID string) (*RecordingState, error) {
+	state, _, err := LoadAgentRecording(projectRoot, agentID)
+	return state, err
+}
+
+// LoadAgentRecording is LoadRecordingStateForAgent, also reporting whether
+// that recording is this machine's own (isLocalMarker). Only such a recording
+// decides that the agent is recording: a marker a repository or Ledger writer
+// controls is never live for StartRecording or prime, whatever it claims, and
+// never displaces one of this machine's own. With the registry unreadable
+// nothing can be told apart, and local is true as before.
+func LoadAgentRecording(projectRoot, agentID string) (state *RecordingState, local bool, err error) {
 	if agentID == "" {
-		return nil, fmt.Errorf("%w: agent ID", ErrEmptyPath)
+		return nil, false, fmt.Errorf("%w: agent ID", ErrEmptyPath)
 	}
 	var dirs []string
 	var candidates []*RecordingState
@@ -763,24 +775,31 @@ func LoadRecordingStateForAgent(projectRoot, agentID string) (*RecordingState, e
 		}
 		return true
 	}); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if len(candidates) == 0 {
-		return nil, nil
+		return nil, false, nil
 	}
-	dirs, candidates = preferLive(dirs, candidates)
-	s := candidates[0]
-	if len(candidates) > 1 {
-		// only read when it can decide something; unreadable, the first stands
-		if known, err := loadStartedRecordings(); err == nil {
-			var newest *RecordingState
-			for i, c := range candidates {
-				if _, ok := startedHere(known, dirs[i], c); ok && (newest == nil || c.StartedAt.After(newest.StartedAt)) {
-					newest = c
-				}
+	s, local := candidates[0], true
+	// unreadable, the first stands, as nothing can be told apart
+	if known, err := loadStartedRecordings(); err == nil {
+		var ownDirs []string
+		var own []*RecordingState
+		for i, c := range candidates {
+			if isLocalMarker(projectRoot, known, dirs[i], c) {
+				ownDirs, own = append(ownDirs, dirs[i]), append(own, c)
 			}
-			if newest != nil {
-				s = newest
+		}
+		local = len(own) > 0
+		if local {
+			// a marker this machine never started cannot displace one it did,
+			// live or not: it is preferred among this machine's own alone
+			_, own = preferLive(ownDirs, own)
+			s = own[0]
+			for _, c := range own[1:] {
+				if c.StartedAt.After(s.StartedAt) {
+					s = c
+				}
 			}
 		}
 	}
@@ -791,7 +810,7 @@ func LoadRecordingStateForAgent(projectRoot, agentID string) (*RecordingState, e
 			"current_cache_dir", paths.CacheDir(),
 		)
 	}
-	return s, nil
+	return s, local, nil
 }
 
 // preferLive drops the stopped recordings from candidates when one is still
@@ -811,6 +830,57 @@ func preferLive(dirs []string, candidates []*RecordingState) ([]string, []*Recor
 		return dirs, candidates
 	}
 	return liveDirs, live
+}
+
+// LoadLocalRecordingStates is LoadAllRecordingStates limited to this
+// machine's own recordings (isLocalMarker): what decides whether a recording
+// is live for an agent. A marker a repository or Ledger writer controls that
+// ox never started here is not one of them. With the registry unreadable
+// nothing can be told apart, and every marker is returned, as before.
+func LoadLocalRecordingStates(projectRoot string) ([]*RecordingState, error) {
+	markers, err := LoadRecordingMarkers(projectRoot)
+	if err != nil {
+		return LoadAllRecordingStates(projectRoot)
+	}
+	var local []*RecordingState
+	for _, m := range markers {
+		if m.Started || !inWriterControlledDir(projectRoot, m.Dir) {
+			local = append(local, m.State)
+		}
+	}
+	return local, nil
+}
+
+// isLocalMarker reports whether the marker found in dir is this machine's
+// own: one ox started here (known), or one in a folder no repository or
+// Ledger writer controls (an ox cache only ox writes, as for a recording an
+// older ox started before the registry existed).
+func isLocalMarker(projectRoot string, known map[startedKey]startedRecording, dir string, st *RecordingState) bool {
+	if _, ok := startedHere(known, dir, st); ok {
+		return true
+	}
+	return !inWriterControlledDir(projectRoot, dir)
+}
+
+// inWriterControlledDir reports whether the session folder dir sits where a
+// repository or Ledger writer can put markers (started_recordings.go): the
+// Ledger checkout's session cache, or the legacy sessions/ folder.
+func inWriterControlledDir(projectRoot, dir string) bool {
+	parent := canonicalPath(filepath.Dir(dir))
+	controlled := []string{filepath.Join(projectRoot, "sessions")}
+	if repoID := getRepoIDFromProject(projectRoot); repoID != "" {
+		if ep := getProjectEndpoint(projectRoot); ep != "" {
+			if base := paths.LedgerSessionCacheBase(repoID, ep); base != "" {
+				controlled = append(controlled, filepath.Join(base, "sessions"))
+			}
+		}
+	}
+	for _, d := range controlled {
+		if canonicalPath(d) == parent {
+			return true
+		}
+	}
+	return false
 }
 
 // OwesTailToRecovery reports a recording a stop kept only so recovery can
@@ -1681,11 +1751,12 @@ func StartRecording(projectRoot string, opts StartRecordingOptions) (*RecordingS
 	cleanupStaleEmptyRecordings(projectRoot)
 
 	// check if THIS agent already has a recording; other agents' recordings are valid
-	existing, err := LoadRecordingStateForAgent(projectRoot, opts.AgentID)
+	// only a recording this machine started can say the agent is recording
+	existing, local, err := LoadAgentRecording(projectRoot, opts.AgentID)
 	if err != nil {
 		return nil, fmt.Errorf("check recording state project=%s: %w", projectRoot, err)
 	}
-	if existing != nil && !existing.OwesTailToRecovery() {
+	if existing != nil && local && !existing.OwesTailToRecovery() {
 		if existing.StopIncomplete {
 			// previous stop returned retry but agent restarted — clear stale state
 			slog.Info("clearing incomplete stop state", "agent_id", existing.AgentID)

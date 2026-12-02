@@ -171,3 +171,65 @@ func TestFinalDrainDefersWhenAReplacementShiftsTheCapturedPrefix(t *testing.T) {
 		})
 	}
 }
+
+// A Claude transcript compacted below the capture cursor before the stop
+// began (the cursor at about 200 KB, the file now about 40 KB of older turns)
+// names no place to read from. The stop reads it whole instead and reconciles
+// it against the capture: turns no newer than the newest captured one are not
+// written again, so the stop finishes and publishes the captured recording;
+// a turn written after the capture is appended, exactly once.
+func TestFinalDrainReconcilesATranscriptCompactedBelowTheCursor(t *testing.T) {
+	for name, withNewTurn := range map[string]bool{"older turns only": false, "and one turn after the capture": true} {
+		t.Run(name, func(t *testing.T) {
+			repo, agentID, source := setupHandleAfterToolTest(t)
+			state, err := session.LoadRecordingStateForAgent(repo, agentID)
+			require.NoError(t, err)
+			at := state.StartedAt.Add(time.Second)
+			turn := func(text string, when time.Time) string {
+				return `{"type":"user","timestamp":"` + when.Format(time.RFC3339Nano) + `","message":{"role":"user","content":"` + text + `"}}`
+			}
+			var captured []string // about 200 KB, in records a reader takes whole
+			for i := 0; i < 5; i++ {
+				captured = append(captured, turn("the captured turn "+strconv.Itoa(i)+" "+strings.Repeat("x", 40<<10), at))
+			}
+			appendClaudeEntries(t, source, at, captured...)
+			capture, err := session.CaptureHookEntries(t.Context(), repo, agentID, state.SessionPath, state.SessionID, session.HookCaptureOptions{})
+			require.NoError(t, err)
+			require.Equal(t, session.HookStatusOK, capture.Status)
+
+			// compacted: the header and older turns, far shorter than the cursor
+			header := strings.SplitAfterN(string(mustRead(t, source)), "\n", 2)[0]
+			require.NoError(t, os.WriteFile(source, []byte(header), 0o644))
+			appendClaudeEntries(t, source, at,
+				turn("an older turn "+strings.Repeat("y", 20<<10), state.StartedAt.Add(-time.Hour)),
+				turn("the captured turn, compacted "+strings.Repeat("z", 20<<10), at))
+			if withNewTurn {
+				appendClaudeEntries(t, source, at, turn("the turn after the capture", at.Add(time.Minute)))
+			}
+			state, err = session.LoadRecordingStateForAgent(repo, agentID)
+			require.NoError(t, err)
+			info, err := os.Stat(source)
+			require.NoError(t, err)
+			require.Less(t, info.Size(), state.SourceOffset, "precondition: the cursor is past the compacted transcript")
+
+			adapter := &rewindingClaudeAdapter{}
+			adapters.Unregister("claude-code")
+			adapters.Register(adapter)
+			raw := filepath.Join(state.SessionPath, "raw.jsonl")
+			_, err = finalizeIncrementalSession(repo, state, raw, adapter, &agentSessionResult{})
+			require.NoError(t, err, "the stop finishes")
+
+			written := string(mustRead(t, raw))
+			for i := 0; i < 5; i++ {
+				require.Equal(t, 1, strings.Count(written, "the captured turn "+strconv.Itoa(i)+" "), "captured once, never replayed")
+			}
+			require.NotContains(t, written, "an older turn")
+			require.NotContains(t, written, "the captured turn, compacted")
+			if withNewTurn {
+				require.Equal(t, 1, strings.Count(written, "the turn after the capture"))
+			} else {
+				require.NotContains(t, written, "the turn after the capture")
+			}
+		})
+	}
+}

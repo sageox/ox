@@ -3960,12 +3960,28 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 		}
 	}
 	var rawEntries []adapters.RawEntry
+	// An owed tail whose cursor is already past the transcript's end names no
+	// place in it: the transcript was compacted or rewritten after the
+	// capture. Read from that cursor, a reader starts over and replays every
+	// captured turn; it is read whole instead, and only what is newer than the
+	// newest captured turn is new (RawWriter.ReconcileCompactedTail). Its
+	// positions are rebased here, as the stop's own drain rebases them.
+	var reconcileAfter *time.Time
+	if info, statErr := os.Stat(state.SessionFile); owesTail && len(captured) > 0 && statErr == nil && info.Mode().IsRegular() && info.Size() < state.SourceOffset {
+		newest, err := session.NewestCapturedTime(rawPath)
+		if err != nil {
+			return false, fmt.Errorf("reconcile a compacted transcript: %w", err)
+		}
+		reconcileAfter = &newest
+		state.SourceOffset, state.StartOffset, state.StartOffsetKnown = 0, 0, false
+		state.TranscriptEpoch++
+	}
 	// compared when the entries are placed: a transcript rewritten during the
 	// read places nothing (session.TranscriptCheck)
 	atRead := session.CheckTranscript(&state)
 	if reader, ok := adapter.(adapters.IncrementalReader); ok {
 		offset := state.StartOffset
-		if len(captured) > 0 {
+		if len(captured) > 0 && reconcileAfter == nil {
 			if state.SourceOffset <= state.StartOffset {
 				return false, fmt.Errorf("captured session has no reliable native recovery cursor")
 			}
@@ -4020,7 +4036,8 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	// count; one nothing places becomes a gap line, as in live capture. After a
 	// captured prefix the ranges stay exact: a range over entries never
 	// captured is empty or runs to the end.
-	byPlace := len(captured) == 0 && hasPauseHistory(state.Lifecycle)
+	// a reconciled read follows no captured line count: each turn is placed
+	byPlace := (len(captured) == 0 || reconcileAfter != nil) && hasPauseHistory(state.Lifecycle)
 	if len(entries) == 0 && len(ranges) == 0 {
 		// An owed tail read as nothing while the transcript was rewritten (an
 		// unfinished last record a reader leaves unread, say) is not an empty
@@ -4109,6 +4126,9 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	if err := rw.DecideEntriesFor(&state, seen, entries, atRead); err != nil {
 		return false, err // a transcript it cannot check: retried, never placed by time
 	}
+	if reconcileAfter != nil {
+		rw.ReconcileCompactedTail(*reconcileAfter)
+	}
 	headerLines := rw.Lines()
 	// a masked entry is not written but is read: a paused title is seen, so
 	// its unchanged repeat is not published either, and a paused credential
@@ -4144,6 +4164,10 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	}
 	// lines written, not entries handed in: a title can be decided into none
 	written := rw.Lines() - headerLines
+	if reconcileAfter != nil {
+		logger.Info("final_drain_reconciled", "reason", "cursor_beyond_source", "session_id", state.SessionID, "agent_id", state.AgentID,
+			"entries_read", len(entries), "entries_captured", len(captured), "lines_written", written)
+	}
 	if footer != nil {
 		if err := rw.WriteRaw(footer); err != nil {
 			return false, err

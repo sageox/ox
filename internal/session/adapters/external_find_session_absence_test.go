@@ -56,6 +56,7 @@ func TestExternalCodexFindSessionTellsAbsenceFromAFailedLookup(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("HOME", home)
 		t.Setenv("USERPROFILE", home)
+		t.Setenv("CODEX_HOME", "") // the default root, whatever this shell set
 		got, err := os.UserHomeDir()
 		require.NoError(t, err)
 		require.Equal(t, home, got, "home not isolated")
@@ -82,6 +83,29 @@ func TestExternalCodexFindSessionTellsAbsenceFromAFailedLookup(t *testing.T) {
 			_, err := ea.FindSessionFile(lookup)
 			require.Error(t, err, name)
 			require.False(t, errors.Is(err, ErrSessionNotFound), "%s: a failed lookup read as absence: %v", name, err)
+		}
+	})
+
+	// Codex writes under $CODEX_HOME when it is set: the adapter, run with
+	// the environment ox hands it, finds the session there and reports a
+	// session only under the default root absent
+	t.Run("found under CODEX_HOME", func(t *testing.T) {
+		isolated := isolate(t)
+		codexHome := t.TempDir()
+		t.Setenv("CODEX_HOME", codexHome)
+		want := filepath.Join(codexHome, "sessions", "2026", "04", "02", "rollout-requested.jsonl")
+		require.NoError(t, os.MkdirAll(filepath.Dir(want), 0o755))
+		require.NoError(t, os.WriteFile(want, []byte(fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":%q,\"cwd\":%q}}\n", id, repo)), 0o600))
+		for name, lookup := range lookups {
+			got, err := ea.FindSessionFile(lookup)
+			require.NoError(t, err, name)
+			require.Equal(t, want, got, name)
+		}
+		require.NoError(t, os.MkdirAll(filepath.Dir(isolated), 0o755))
+		require.NoError(t, os.Rename(filepath.Join(codexHome, "sessions"), isolated))
+		for name, lookup := range lookups {
+			_, err := ea.FindSessionFile(lookup)
+			require.ErrorIs(t, err, ErrSessionNotFound, "%s: only the default root holds it", name)
 		}
 	})
 

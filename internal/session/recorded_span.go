@@ -23,6 +23,11 @@ const (
 	// time nor a trusted position to show it came before the stop. Not
 	// captured, and declared with a gap line, as Unplaceable.
 	UnplaceableAfterStop
+	// UnplaceableAfterCompaction: read from a transcript compacted below the
+	// capture cursor (RawWriter.ReconcileCompactedTail) with no time of its
+	// own to show it is newer than what was captured. Not captured, since it
+	// may be a captured turn again, and declared with a gap line.
+	UnplaceableAfterCompaction
 )
 
 // Place decides where e falls against state's recording. It is the one

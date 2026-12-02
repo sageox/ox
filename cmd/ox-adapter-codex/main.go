@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/sageox/ox/pkg/adapterruntime"
@@ -109,11 +108,10 @@ func handleImportSession(p adapterprotocol.ImportSessionParams) (*adapterprotoco
 		return nil, fmt.Errorf("--session-id is required")
 	}
 
-	home, err := os.UserHomeDir()
+	sessionsDir, err := codexSessionsDir()
 	if err != nil {
-		return nil, fmt.Errorf("cannot determine home directory: %w", err)
+		return nil, err
 	}
-	sessionsDir := filepath.Join(home, ".codex", "sessions")
 
 	path, err := findCodexBySessionID(sessionsDir, p.SessionID)
 	if err != nil {

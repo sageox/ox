@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/pkg/adapterprotocol"
@@ -57,6 +58,64 @@ type RawWriter struct {
 	// placeErr is why the recording cannot be placed against (a transcript
 	// DecideEntriesFor could not read): every entry decided after it fails.
 	placeErr error
+	// reconcileAfter, set by ReconcileCompactedTail, is the newest captured
+	// turn's own time: a transcript read whole after it was compacted below
+	// the capture cursor holds nothing new up to it.
+	reconcileAfter *time.Time
+}
+
+// ReconcileCompactedTail has the writer take a transcript read whole because
+// it was compacted or rewritten below the capture cursor, so the cursor names
+// no place in it. Read from that cursor, a reader starts over and replays
+// every captured turn as if it were new. Instead, a turn whose own time is
+// after capturedThrough (the newest captured turn's) is new and is placed as
+// any other (pause and stop rules); one at or before it was captured already,
+// or predates the recording, and is passed over; one with no time of its own
+// leaves a gap (unplaceable_after_compaction). Titles are decided as always.
+func (w *RawWriter) ReconcileCompactedTail(capturedThrough time.Time) {
+	w.reconcileAfter = &capturedThrough
+}
+
+// NewestCapturedTime is the newest own time of any turn raw.jsonl at rawPath
+// holds, zero when it holds none: what a compacted transcript is reconciled
+// against (ReconcileCompactedTail). A line it cannot parse is an error, never
+// skipped: a time missed there would let a captured turn be taken as new.
+func NewestCapturedTime(rawPath string) (time.Time, error) {
+	f, err := os.Open(rawPath)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("open captured session: %w", err)
+	}
+	defer f.Close()
+	var newest time.Time
+	dec := json.NewDecoder(f)
+	for {
+		var line struct {
+			Type string    `json:"type"`
+			TS   time.Time `json:"ts"`
+		}
+		if err := dec.Decode(&line); errors.Is(err, io.EOF) {
+			return newest, nil
+		} else if err != nil {
+			return time.Time{}, fmt.Errorf("read captured session: %w", err)
+		}
+		if line.Type != "header" && line.Type != "footer" && line.TS.After(newest) {
+			newest = line.TS
+		}
+	}
+}
+
+// reconcile is where a turn of a compacted transcript falls
+// (ReconcileCompactedTail), and false to place it as any other.
+func (w *RawWriter) reconcile(e SessionEntry) (Placement, bool) {
+	switch {
+	case w.reconcileAfter == nil || e.Type == SessionEntryTypeTitle:
+		return Recorded, false
+	case e.Timestamp.IsZero():
+		return UnplaceableAfterCompaction, true
+	case !e.Timestamp.After(*w.reconcileAfter):
+		return OffTheRecord, true
+	}
+	return Recorded, false
 }
 
 // AppendedBatch is exactly what one committed capture batch added to
@@ -254,6 +313,9 @@ func (w *RawWriter) replayPlace(e SessionEntry) (Placement, error) {
 	if w.placeErr != nil {
 		return Recorded, w.placeErr
 	}
+	if p, reconciled := w.reconcile(e); reconciled {
+		return p, nil
+	}
 	return Place(w.recording, e), nil
 }
 
@@ -289,6 +351,11 @@ const unplaceableReason = "unplaceable_during_pause"
 // (UnplaceableAfterStop).
 const unplaceableAfterStopReason = "unplaceable_after_stop"
 
+// unplaceableAfterCompactionReason marks the gap an untimed turn becomes when
+// a compacted transcript is reconciled against the captured recording
+// (UnplaceableAfterCompaction).
+const unplaceableAfterCompactionReason = "unplaceable_after_compaction"
+
 // passOver is what capture does with an entry Place keeps out: it is read
 // (skipEntry) but not written, and one that could not be placed leaves a gap
 // line in its place, so the loss is declared, never silent.
@@ -301,6 +368,8 @@ func (w *RawWriter) passOver(entry SessionEntry, p Placement) error {
 	case Unplaceable:
 	case UnplaceableAfterStop:
 		reason = unplaceableAfterStopReason
+	case UnplaceableAfterCompaction:
+		reason = unplaceableAfterCompactionReason
 	default:
 		return nil
 	}
@@ -925,7 +994,9 @@ func (w *RawWriter) AppendRecordingBatch(statePath string, entries []Entry, newO
 func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newOffset int64, atRead TranscriptCheck) (AppendedBatch, error) {
 	var batch AppendedBatch
 	err := MutateRecordingStateFile(statePath, func(state *RecordingState) error {
-		if newOffset <= state.SourceOffset {
+		// a reconciled read rebases the cursor onto the compacted transcript,
+		// so it may land below the old one; any other must move forward
+		if newOffset <= state.SourceOffset && w.reconcileAfter == nil {
 			return fmt.Errorf("capture cursor did not advance")
 		}
 		if err := w.RestoreCaptureRedaction(state, w.file.Name()); err != nil {
@@ -947,6 +1018,14 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 			}
 			BoundTitleTimes(entries)
 		}
+		if w.reconcileAfter != nil {
+			// Positions recorded against the transcript before its compaction
+			// name nothing in it: the cursor and the start boundary are rebased
+			// onto it, and its epoch moves, so pauses and the stop place what
+			// was read by time. Done after the marks were checked, as found.
+			state.TranscriptEpoch++
+			state.StartOffset, state.StartOffsetKnown = 0, false
+		}
 		for i := range entries {
 			if entries[i].Type != SessionEntryTypeTitle {
 				// Read while paused, a turn is written and its pause masks it
@@ -957,7 +1036,9 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 				// read as it would have been then (passOver). One no time or
 				// position places is not captured either, and leaves a gap.
 				placement := Recorded
-				if !suspended {
+				if p, reconciled := w.reconcile(entries[i]); reconciled {
+					placement = p
+				} else if !suspended {
 					placement = Place(state, entries[i])
 				}
 				if placement != Recorded {
