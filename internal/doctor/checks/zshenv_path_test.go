@@ -11,7 +11,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const testBlock = "# >>> ox >>>\nexport PATH=\"$PATH:/opt/ox/bin\"\n# <<< ox <<<\n"
+// The block skips the export when the directory is already a PATH entry, so a
+// nested zsh does not add it again.
+const testBlock = "# >>> ox >>>\n" +
+	`case ":$PATH:" in *":/opt/ox/bin:"*) ;; *) export PATH="$PATH:/opt/ox/bin" ;; esac` + "\n" +
+	"# <<< ox <<<\n"
 
 func TestEnsureZshenvPath(t *testing.T) {
 	tests := []struct {
@@ -54,12 +58,24 @@ func TestEnsureZshenvPath(t *testing.T) {
 		{
 			name: "rewrites the block when ox moved to another directory",
 			setup: func(t *testing.T, home string) {
-				old := "# >>> ox >>>\nexport PATH=\"$PATH:/old/bin\"\n# <<< ox <<<\n"
+				old := zshenvBlock("/old/bin")
 				require.NoError(t, os.WriteFile(filepath.Join(home, ".zshenv"), []byte("a=1\n"+old+"b=2\n"), 0o644))
 			},
 			wantChange: true,
 			wantFile: func(t *testing.T, got string) {
 				assert.Equal(t, "a=1\n"+testBlock+"b=2\n", got)
+			},
+		},
+		{
+			// a block written before the guard existed adds its directory on every nested shell
+			name: "rewrites an unguarded block for the same directory to the guarded form",
+			setup: func(t *testing.T, home string) {
+				unguarded := "# >>> ox >>>\nexport PATH=\"$PATH:/opt/ox/bin\"\n# <<< ox <<<\n"
+				require.NoError(t, os.WriteFile(filepath.Join(home, ".zshenv"), []byte("a=1\n"+unguarded), 0o644))
+			},
+			wantChange: true,
+			wantFile: func(t *testing.T, got string) {
+				assert.Equal(t, "a=1\n"+testBlock, got)
 			},
 		},
 		{
@@ -157,6 +173,8 @@ func TestEnsureZshenvPath_EscapesTheDirectory(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(home, ".zshenv"))
 	require.NoError(t, err)
 	assert.Contains(t, string(data), "export PATH=\"$PATH:/opt/\\$(touch pwned)/\\`id\\`/bin\"")
+	// the guard's pattern reads the directory as text too
+	assert.Contains(t, string(data), "*\":/opt/\\$(touch pwned)/\\`id\\`/bin:\"*)")
 }
 
 // A directory where the file belongs fails the read on every platform; the

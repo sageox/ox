@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -185,9 +186,14 @@ class ZshenvPathTest(unittest.TestCase):
         self.install_dir = self.home / ".local" / "bin"
         self.zshenv = self.home / ".zshenv"
 
-    def block(self, directory=None):
+    def block_line(self, directory=None):
+        """The one line inside the block. It skips the export when the directory
+        is already a PATH entry, so a nested zsh does not add it again."""
         directory = directory or self.install_dir
-        return f'{self.BLOCK_START}\nexport PATH="$PATH:{directory}"\n{self.BLOCK_END}\n'
+        return f'case ":$PATH:" in *":{directory}:"*) ;; *) export PATH="$PATH:{directory}" ;; esac'
+
+    def block(self, directory=None):
+        return f'{self.BLOCK_START}\n{self.block_line(directory)}\n{self.BLOCK_END}\n'
 
     def warn(self, shell="/bin/zsh", **extra_env):
         script = (f'source "{INSTALL_SH}"\n'
@@ -341,7 +347,7 @@ class ZshenvPathTest(unittest.TestCase):
 
     def test_a_matching_line_outside_the_block_is_not_a_match(self):
         old = self.block(self.home / "old" / "bin")
-        line = f'export PATH="$PATH:{self.install_dir}"\n'
+        line = self.block_line() + "\n"
         self.zshenv.write_text(old + "f() {\n" + line + "}\n")
         result = self.warn()
         self.assertEqual(self.zshenv.read_text(), old + "f() {\n" + line + "}\n")
@@ -359,6 +365,32 @@ class ZshenvPathTest(unittest.TestCase):
         zsh = self.bin / "zsh"
         zsh.write_text("#!/bin/sh\n" + (f"echo {prints}\n" if prints else "exit 0\n"))
         zsh.chmod(0o755)
+
+    def fake_zsh_after_write(self, prints):
+        """A zsh that finds ox only once ~/.zshenv carries the block, as a real one does."""
+        zsh = self.bin / "zsh"
+        zsh.write_text("#!/bin/sh\n"
+                       f'if grep -q "^{self.BLOCK_START}$" "$HOME/.zshenv" 2>/dev/null; then echo {prints}; fi\n')
+        zsh.chmod(0o755)
+
+    def real_zsh(self):
+        zsh = shutil.which("zsh")
+        if zsh is None:
+            self.skipTest("zsh is not installed")
+        return zsh
+
+    def nested_path_entries(self, zsh, depth):
+        """PATH as seen `depth` zsh shells deep, each started by the one above,
+        with the scrubbed environment a hook shell starts with."""
+        script = "print -r -- $PATH"
+        for _ in range(depth - 1):
+            script = f"{shlex.quote(zsh)} -c {shlex.quote(script)}"
+        result = subprocess.run(
+            [zsh, "-c", script],
+            env={"HOME": str(self.home), "USER": "ox-test", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"},
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip().split(":")
 
     def test_a_write_that_a_hook_shell_cannot_see_is_reported(self):
         self.fake_zsh("")  # a non-interactive zsh finds no ox, e.g. a guard above the block
@@ -403,9 +435,10 @@ class ZshenvPathTest(unittest.TestCase):
 
     def test_install_succeeds_when_the_hook_shell_finds_the_installed_ox(self):
         self.install_dir.mkdir(parents=True)
-        self.fake_zsh(f"{self.install_dir}/ox")
+        self.fake_zsh_after_write(f"{self.install_dir}/ox")
         result = self.finish()
         self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.zshenv.read_text(), self.block())
         self.assertIn("is installed and ready", result.stdout)
 
     def test_the_path_warning_alone_still_returns_zero_after_a_failed_probe(self):
@@ -416,11 +449,81 @@ class ZshenvPathTest(unittest.TestCase):
         self.assertIn("still cannot find", result.stdout)
 
     def test_a_write_that_a_hook_shell_can_see_is_not_second_guessed(self):
-        self.fake_zsh(f"{self.install_dir}/ox")
+        self.fake_zsh_after_write(f"{self.install_dir}/ox")
         self.install_dir.mkdir(parents=True)
         (self.install_dir / "ox").write_text("#!/bin/sh\n")
         result = self.warn()
+        self.assertEqual(self.zshenv.read_text(), self.block())
         self.assertNotIn("still cannot find", result.stdout)
+
+    # The installer asks a hook-like zsh before it edits ~/.zshenv. A file the
+    # person already set up (or an ox that is already visible) needs no second
+    # block, and a dotfile nobody had to touch stays byte for byte as it was.
+    def test_nothing_is_written_when_a_hook_shell_already_finds_the_installed_ox(self):
+        self.install_dir.mkdir(parents=True)
+        self.fake_zsh(f"{self.install_dir}/ox")  # finds it before and after: no write needed
+        (self.install_dir / "ox").write_text("#!/bin/sh\n")
+        for label, run in (
+            ("print_path_warning", lambda: self.warn()),
+            ("finish_install, ox off the terminal PATH", lambda: self.finish()),
+            ("finish_install, ox on the terminal PATH", lambda: self.finish(on_path=True,
+                                                                          install_dir=self.install_dir)),
+        ):
+            result = run()
+            self.assertEqual(result.returncode, 0, f"{label}: {result.stdout}{result.stderr}")
+            self.assertFalse(self.zshenv.exists(), f"{label} wrote ~/.zshenv although hooks already find ox")
+            self.assertNotIn("Added", result.stdout, label)
+
+    def test_a_users_own_path_line_is_enough_with_a_real_zsh(self):
+        zsh = self.real_zsh()
+        (self.bin / "zsh").symlink_to(zsh)
+        own = f'export PATH="$PATH:{self.install_dir}"\n'
+        self.zshenv.write_text(own)
+        result = self.finish()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.zshenv.read_text(), own, "the file was edited although a hook shell found ox")
+        self.assertIn("is installed and ready", result.stdout)
+
+    # Every zsh reads ~/.zshenv and a nested zsh inherits the PATH its parent
+    # extended, so a block that always appends lists the directory once per
+    # nesting level. Only a real zsh can show it: a stub never re-reads the file.
+    def test_nested_zsh_shells_see_the_directory_once_after_print_path_warning(self):
+        zsh = self.real_zsh()
+        self.warn()
+        for depth in (1, 2, 3):
+            entries = self.nested_path_entries(zsh, depth)
+            self.assertEqual(entries.count(str(self.install_dir)), 1, f"depth {depth}: {entries}")
+
+    def test_nested_zsh_shells_see_the_directory_once_after_finish_install(self):
+        zsh = self.real_zsh()
+        (self.bin / "zsh").symlink_to(zsh)  # the installer's own probe runs the real thing too
+        result = self.finish()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.zshenv.read_text(), self.block())
+        for depth in (1, 2, 3):
+            entries = self.nested_path_entries(zsh, depth)
+            self.assertEqual(entries.count(str(self.install_dir)), 1, f"depth {depth}: {entries}")
+        # and a hook shell at the deepest level still runs the installed ox
+        probe = subprocess.run(
+            [zsh, "-c", "command -v ox"],
+            env={"HOME": str(self.home), "USER": "ox-test", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"},
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(probe.stdout.strip(), str(self.install_dir / "ox"))
+
+    def test_a_directory_with_shell_metacharacters_stays_literal_through_the_guard(self):
+        zsh = self.real_zsh()
+        directory = self.home / 'a $(touch pwned) `id` *?[x] "q" \\b'
+        # the name travels in the environment: bash must not expand it here, only the installer sees it
+        script = (f'source "{INSTALL_SH}"\n'
+                  'print_path_warning "$OX_TEST_DIR/ox"\n')
+        env = {"PATH": str(self.bin), "HOME": str(self.home), "SHELL": "/bin/zsh",
+               "OX_TEST_DIR": str(directory)}
+        result = subprocess.run([str(self.bin / "bash"), "-c", script], env=env,
+                                cwd=self.home, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        entries = self.nested_path_entries(zsh, 2)
+        self.assertEqual(entries.count(str(directory)), 1, entries)
+        self.assertFalse((self.home / "pwned").exists())
 
     def test_on_path_and_opted_out_stays_quiet_about_zshenv(self):
         result = self.finish(on_path=True, SAGEOX_NO_MODIFY_PATH="1")

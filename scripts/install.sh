@@ -143,7 +143,12 @@ add_zshenv_path() {
         return 1
     fi
 
-    path_line="export PATH=\"\$PATH:$(dq_escape_posix "$dir")\""
+    # Skip the export when dir is already a whole PATH entry: every zsh reads
+    # ~/.zshenv and a nested one inherits the PATH its parent extended, so an
+    # unconditional append lists dir once per level. Same line as the Go writer.
+    local dir_escaped
+    dir_escaped=$(dq_escape_posix "$dir")
+    path_line="case \":\$PATH:\" in *\":$dir_escaped:\"*) ;; *) export PATH=\"\$PATH:$dir_escaped\" ;; esac"
     local lead=""
     if [[ -e "$target" ]]; then
         if [[ ! -f "$target" || ! -r "$target" ]]; then
@@ -158,6 +163,16 @@ add_zshenv_path() {
             ZSHENV_SKIP_REASON="~/.zshenv already has an ox block naming another directory; run: $BINARY doctor --fix-slug ox-in-path"
             return 1
         fi
+    fi
+
+    # Ask before editing: a hook-like zsh that already finds this ox, through
+    # a line the person wrote or another startup file, needs no second block.
+    # When zsh is missing nothing can be asked, so write.
+    if hook_shell_finds_installed_ox "$dir"; then
+        return 0
+    fi
+
+    if [[ -e "$target" ]]; then
         # start the block on its own line, after a blank one
         if [[ -s "$target" ]]; then
             lead=$'\n'
@@ -185,24 +200,41 @@ in_default_hook_path() {
     return 1
 }
 
+# Print what a non-interactive zsh finds as ox, empty when it finds none.
+# Hooks start such a shell with a scrubbed environment, so the answer is the
+# one a hook gets, not the one this terminal gets. Returns 1 when zsh is
+# missing and nothing can be asked.
+hook_shell_ox() {
+    local zsh_bin
+    zsh_bin=$(command -v zsh 2>/dev/null) || return 1
+    env -i HOME="${HOME:-}" ${ZDOTDIR:+ZDOTDIR="$ZDOTDIR"} PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$zsh_bin" -c 'command -v ox' 2>/dev/null | tail -n 1 || true
+}
+
+# 0 when a non-interactive zsh already runs the ox installed in $1, by file
+# identity. 1 when it finds none, finds another, or cannot be asked.
+hook_shell_finds_installed_ox() {
+    local found
+    found=$(hook_shell_ox) || return 1
+    [[ -n "$found" && "$found" -ef "$1/$BINARY" ]]
+}
+
 # A write is not a repair until a non-interactive zsh finds the ox just
 # installed. A guard above the block, such as `[[ -o interactive ]] || return`,
 # makes it a no-op, and another ox earlier on the hook PATH wins over ours. So
-# ask a zsh with the scrubbed environment hooks start with, and compare what it
-# finds with $1/ox by file identity. Returns 1 when hooks would not run the ox
-# just installed, 0 otherwise (also when zsh is missing and nothing can be said).
+# ask the zsh hooks start, and compare what it finds with $1/ox by file
+# identity. Returns 1 when hooks would not run the ox just installed, 0
+# otherwise (also when zsh is missing and nothing can be said).
 warn_if_hook_shell_cannot_find_ox() {
     local install_dir=$1
-    local zsh_bin found
-    zsh_bin=$(command -v zsh 2>/dev/null) || return 0
-    found=$(env -i HOME="${HOME:-}" ${ZDOTDIR:+ZDOTDIR="$ZDOTDIR"} PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$zsh_bin" -c 'command -v ox' 2>/dev/null | tail -n 1) || true
+    local found
+    found=$(hook_shell_ox) || return 0
     if [[ -z "$found" ]]; then
-        log_warning "Wrote ~/.zshenv, but a non-interactive zsh still cannot find $BINARY."
+        log_warning "~/.zshenv is set up, but a non-interactive zsh still cannot find $BINARY."
         echo "Look in ~/.zshenv above the $BINARY block for a line that stops zsh early, such as [[ -o interactive ]] || return, and move the block above it."
         echo ""
         return 1
     elif [[ ! "$found" -ef "$install_dir/$BINARY" ]]; then
-        log_warning "Wrote ~/.zshenv, but a non-interactive zsh finds $found, not the $BINARY just installed at $install_dir/$BINARY."
+        log_warning "~/.zshenv is set up, but a non-interactive zsh finds $found, not the $BINARY just installed at $install_dir/$BINARY."
         echo "Remove the other $BINARY, or put $install_dir ahead of $(dirname "$found") on PATH."
         echo ""
         return 1
@@ -210,15 +242,22 @@ warn_if_hook_shell_cannot_find_ox() {
     return 0
 }
 
-# Tell the user what add_zshenv_path wrote and how to undo it.
+# Tell the user what add_zshenv_path wrote and how to undo it, then check that
+# a hook shell finds the ox. When nothing was written (the block was already
+# there, or a hook shell already found ox), say only what is still true.
 print_zshenv_added() {
     echo ""
-    log_success "Added $1 to PATH in ~/.zshenv so AI coding tools can find $BINARY."
-    echo "AI coding tools run hooks in a non-interactive shell, which reads ~/.zshenv but not ~/.zshrc."
-    echo "Restart your AI coding tool so it picks up the change. Open a new terminal to use $BINARY there."
-    echo "To undo, delete the lines from '$ZSHENV_BLOCK_START' to '$ZSHENV_BLOCK_END' in ~/.zshenv."
-    echo "To skip this step next time, set SAGEOX_NO_MODIFY_PATH=1."
-    echo ""
+    if [[ $ZSHENV_WROTE -eq 1 ]]; then
+        log_success "Added $1 to PATH in ~/.zshenv so AI coding tools can find $BINARY."
+        echo "AI coding tools run hooks in a non-interactive shell, which reads ~/.zshenv but not ~/.zshrc."
+        echo "Restart your AI coding tool so it picks up the change. Open a new terminal to use $BINARY there."
+        echo "To undo, delete the lines from '$ZSHENV_BLOCK_START' to '$ZSHENV_BLOCK_END' in ~/.zshenv."
+        echo "To skip this step next time, set SAGEOX_NO_MODIFY_PATH=1."
+        echo ""
+    elif hook_shell_finds_installed_ox "$1"; then
+        log_info "AI coding tools already find $BINARY, so ~/.zshenv is unchanged. Open a new terminal to use $BINARY there."
+        echo ""
+    fi
     warn_if_hook_shell_cannot_find_ox "$1"
 }
 

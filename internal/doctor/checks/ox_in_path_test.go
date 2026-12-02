@@ -688,7 +688,7 @@ func TestOxInPathCheck_FixMovesAStaleBlockToTheRunningOx(t *testing.T) {
 	old := fakeExecutable(t, "ox")
 	current := fakeExecutable(t, "ox")
 	require.NoError(t, os.WriteFile(filepath.Join(home, ".zshenv"),
-		[]byte("# >>> ox >>>\nexport PATH=\"$PATH:"+filepath.Dir(old)+"\"\n# <<< ox <<<\n"), 0o644))
+		[]byte(zshenvBlock(filepath.Dir(old))), 0o644))
 	check := NewOxInPathCheckForTest(nil,
 		probeSequence(found(old), found(current)),
 		func() (string, error) { return current, nil },

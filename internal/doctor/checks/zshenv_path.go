@@ -107,9 +107,15 @@ func EnsureZshenvPath(home, dir string) ZshenvOutcome {
 // zshenvBlock renders the block for dir. The directory is escaped for the
 // inside of a double-quoted string, so a name with $ or a backtick reads as
 // text in a file that runs on every shell (issue #1162).
+//
+// The export is skipped when dir is already a whole PATH entry. Every zsh
+// reads ~/.zshenv, and a nested shell inherits the PATH its parent extended,
+// so an unconditional append lists dir once per nesting level. scripts/install.sh
+// writes the same line; keep the two in step.
 func zshenvBlock(dir string) string {
+	d := posixDQEscaper.Replace(dir)
 	return zshenvBlockStart + "\n" +
-		fmt.Sprintf(`export PATH="$PATH:%s"`, posixDQEscaper.Replace(dir)) + "\n" +
+		fmt.Sprintf(`case ":$PATH:" in *":%s:"*) ;; *) export PATH="$PATH:%s" ;; esac`, d, d) + "\n" +
 		zshenvBlockEnd + "\n"
 }
 
