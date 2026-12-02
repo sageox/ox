@@ -2,6 +2,7 @@ package plan
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -67,6 +68,13 @@ func TestResolvePlanDir_UnknownPlanIDNamesTheSlugToUse(t *testing.T) {
 	withLedger(t, ledger)
 	plansDir := filepath.Join(ledger, "data", "plans")
 	saveWithSlug(t, "alpha", time.Date(2026, 9, 21, 9, 0, 0, 0, time.UTC), "alpha body")
+	// plans no pln_ id can name: one saved before plans had an event log, and
+	// one whose log cannot be read. The lookup passes over both.
+	writeLedgerPlan(t, ledger, "2026-01-02-legacy-plan", filepath.Join(t.TempDir(), "legacy.md"))
+	broken := writeLedgerPlan(t, ledger, "2026-01-03-broken-log", filepath.Join(t.TempDir(), "broken.md"))
+	if err := os.WriteFile(filepath.Join(plansDir, broken, "events.jsonl"), []byte("{not json\n"), 0o644); err != nil {
+		t.Fatalf("write events: %v", err)
+	}
 
 	for _, ref := range []string{
 		"pln_019d0000-0000-7000-8000-000000000000", // well formed, no such plan

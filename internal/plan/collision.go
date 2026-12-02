@@ -249,9 +249,7 @@ func (d *collisionDetector) detectMurmurs(gitRoot string, in Input, files []stri
 	// The author's own murmurs are not a collision with anyone. Open PRs are
 	// not filtered: their author is a GitHub login, which ox cannot match to
 	// the coworker from local data.
-	if murmurs = withoutOwnMurmurs(murmurs, selfResolver(gitRoot)); len(murmurs) == 0 {
-		return nil
-	}
+	murmurs = withoutOwnMurmurs(murmurs, selfResolver(gitRoot))
 
 	return matchMurmurs(murmurs, files, sectionHeadings(in), time.Now().UTC())
 }

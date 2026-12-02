@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"cmp"
 	"strings"
 
 	"github.com/sageox/ox/internal/auth"
@@ -44,36 +45,36 @@ func localSelfNames(gitRoot string) selfNames {
 		self.addPrincipal(g.Slug())
 	}
 	self.addPrincipal(identity.LocalAttributionUsername())
-	if id, ai := accountPrincipal(gitRoot); ai {
-		self.addAIPrincipal(id)
-	} else {
-		self.addPrincipal(id)
-	}
+	self.addTyped(accountPrincipal(gitRoot))
 	return self
 }
 
-// accountPrincipal returns the principal id the daemon stamps on the murmurs it
-// writes for the coworker's own edits, and whether that principal is an AI
-// coworker: the signed-in account's name without its email domain, or the AI
-// coworker a team token acts as. Reads the stored sign-in and the cached team
-// token answer; never asks the server. "" when nobody is signed in.
-func accountPrincipal(gitRoot string) (id string, ai bool) {
+// accountPrincipal returns the type and id of the principal the daemon stamps
+// on the murmurs it writes for the coworker's own edits. Reads the stored
+// sign-in and the cached team token answer; never asks the server.
+func accountPrincipal(gitRoot string) (kind, id string) {
 	ep := endpoint.GetForProject(gitRoot)
-	if c, _ := auth.CachedTeamCoworker(ep); c != nil {
-		return c.Username(), true
+	coworker, _ := auth.CachedTeamCoworker(ep)
+	token, _ := auth.GetTokenForEndpoint(ep)
+	return signedInPrincipal(coworker, token)
+}
+
+// signedInPrincipal is the principal a sign-in writes murmurs as, the way the
+// daemon names it: the AI coworker a team token acts as, else the signed-in
+// account's email without its domain, else its name. "" when nobody is signed
+// in.
+func signedInPrincipal(coworker *auth.Coworker, token *auth.StoredToken) (kind, id string) {
+	if coworker != nil {
+		return principalAI, coworker.Username()
 	}
-	token, err := auth.GetTokenForEndpoint(ep)
-	if err != nil || token == nil {
-		return "", false
+	if token == nil {
+		return principalHuman, ""
 	}
-	name := token.UserInfo.Email
-	if name == "" {
-		name = token.UserInfo.Name
-	}
+	name := cmp.Or(token.UserInfo.Email, token.UserInfo.Name)
 	if i := strings.IndexByte(name, '@'); i > 0 {
 		name = name[:i]
 	}
-	return name, false
+	return principalHuman, name
 }
 
 // Murmur principal types, as ledger.MurmurFile.PrincipalType spells them. An

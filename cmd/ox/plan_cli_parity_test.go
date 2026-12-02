@@ -126,6 +126,11 @@ func TestPlanSaveFile_RefusesAnnotationsItCannotUse(t *testing.T) {
 			want: []string{`no "annotations" key`, `{"annotations":[`},
 		},
 		{
+			name: "annotations that are not a list",
+			body: `{"annotations":"see the risk section"}`,
+			want: []string{"parse annotations", "cannot unmarshal"},
+		},
+		{
 			name: "json null",
 			body: `null`,
 			want: []string{`no "annotations" key`},

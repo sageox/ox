@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/auth"
 	"github.com/sageox/ox/internal/codedb"
 	"github.com/sageox/ox/internal/codedb/store"
 	"github.com/sageox/ox/internal/ledger"
@@ -106,6 +107,40 @@ func TestOwnsMurmur_AHumanAndAnAICoworkerWithOneNameAreTwoPrincipals(t *testing.
 	for _, tt := range tests {
 		if got := tt.self.ownsMurmur(tt.m); got != tt.want {
 			t.Errorf("%s: ownsMurmur = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// TestSignedInPrincipal_NamesTheSignInAsTheDaemonDoes verifies the principal
+// a sign-in writes murmurs under, read the way the daemon stamps its own
+// file-change murmurs.
+// Failure prevented: the coworker's automatic file-change murmurs, filed under
+// the signed-in account rather than the git identity, come back as collisions
+// with themselves; or a person is recorded as an AI coworker principal.
+func TestSignedInPrincipal_NamesTheSignInAsTheDaemonDoes(t *testing.T) {
+	signedIn := func(email, name string) *auth.StoredToken {
+		return &auth.StoredToken{UserInfo: auth.UserInfo{Email: email, Name: name}}
+	}
+	tests := []struct {
+		name             string
+		coworker         *auth.Coworker
+		token            *auth.StoredToken
+		wantKind, wantID string
+	}{
+		{"nobody signed in", nil, nil, principalHuman, ""},
+		{"the email without its domain", nil, signedIn("sam.solo@work.example", "Sam Solo"), principalHuman, "sam.solo"},
+		{"the name when there is no email", nil, signedIn("", "samsolo"), principalHuman, "samsolo"},
+		{"a team token's AI coworker", &auth.Coworker{ID: "agt_x", DisplayName: "Sam"}, signedIn("ops@work.example", ""), principalAI, "sam"},
+	}
+	for _, tt := range tests {
+		kind, id := signedInPrincipal(tt.coworker, tt.token)
+		if kind != tt.wantKind || id != tt.wantID {
+			t.Errorf("%s: signedInPrincipal = (%q, %q), want (%q, %q)", tt.name, kind, id, tt.wantKind, tt.wantID)
+		}
+		var self selfNames
+		self.addTyped(kind, id)
+		if tt.wantID != "" && !self.ownsMurmur(ledger.MurmurFile{PrincipalID: tt.wantID, PrincipalType: kind}) {
+			t.Errorf("%s: the daemon's murmur as (%s, %s) is not recognized as the coworker's", tt.name, kind, tt.wantID)
 		}
 	}
 }
@@ -222,6 +257,15 @@ func TestExcludeSelfPlan_ExplicitSlugIsIdentity(t *testing.T) {
 			}
 		}
 	})
+	t.Run("a ref outside the plans directory is kept", func(t *testing.T) {
+		// a search hit whose ref would climb out of data/plans/ is never
+		// opened, so it cannot be proven to be this plan
+		escape := []priorArtHit{{Score: 0.9, DocType: "plan", SourceID: "data/plans/../../widget-plan"}}
+		in := Input{Path: filepath.Join(t.TempDir(), "second.md"), Slug: "widget-plan"}
+		if got := excludeSelfPlan(escape, ledger, in); len(got) != 1 {
+			t.Errorf("an unplaceable ref was dropped as the plan itself")
+		}
+	})
 	t.Run("a slug no plan has drops nothing", func(t *testing.T) {
 		if got := survivors(Input{Slug: "unrelated-slug"}); len(got) != 4 {
 			t.Errorf("dropped plans for a slug none carries: %v", got)
@@ -332,6 +376,9 @@ func TestRouteExperts_FromTheIndexLeavesOutTheAuthor(t *testing.T) {
 	got := routed(routeExperts(context.Background(), s, files, self))
 	if want := []string{"alice=internal/b.go"}; !equalStrings(got, want) {
 		t.Errorf("routes = %v, want %v: the author's files, including the one a teammate touched twice, route to nobody", got, want)
+	}
+	if got := routeExperts(context.Background(), s, []string{"internal/untouched.go"}, self); got != nil {
+		t.Errorf("a file nobody committed to routes to %v, want nothing", routed(got))
 	}
 }
 
