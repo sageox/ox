@@ -43,6 +43,21 @@ func gcSpaceTestScheduler(t *testing.T) (bare, clone string, s *SyncScheduler, l
 	return bare, clone, s, logs
 }
 
+// dropUpstreamCoreFiles makes every fresh clone of bare fail GC validation, the
+// way the sandbox's did once its sparse checkout ran out of disk. The clone's
+// own commit (its checkout .gitignore) goes upstream first, as a sync would
+// have left it, so GC has nothing to push before recloning.
+func dropUpstreamCoreFiles(t *testing.T, bare, clone string) {
+	t.Helper()
+	gitInDir(t, clone, "push", "-q", "origin", "HEAD:main")
+	work := filepath.Join(t.TempDir(), "work")
+	require.NoError(t, exec.Command("git", "clone", "-q", bare, work).Run())
+	gitConfig(t, work)
+	gitInDir(t, work, "rm", "-q", "SOUL.md", "TEAM.md")
+	gitInDir(t, work, "commit", "-q", "-m", "drop core files")
+	gitInDir(t, work, "push", "-q", "origin", "HEAD:main")
+}
+
 // TestTeamContextGC_FailedRecloneIsNotRetriedAtTheNextCheck: a reclone that
 // fails waits out a backoff. Failure prevented: LastGCTime moves only on
 // success, so a reclone that could never succeed started again at every check.
@@ -52,18 +67,7 @@ func TestTeamContextGC_FailedRecloneIsNotRetriedAtTheNextCheck(t *testing.T) {
 	}
 	bare, clone, s, logs := gcSpaceTestScheduler(t)
 	s.gcFreeBytesTestHook = plentyOfSpace
-
-	// The clone's own commit (its checkout .gitignore) is already upstream, as
-	// a sync would have left it, so GC has nothing to push first.
-	gitInDir(t, clone, "push", "-q", "origin", "HEAD:main")
-	// Upstream then loses its core files, so every fresh clone fails validation
-	// the way the sandbox's did once its sparse checkout ran out of disk.
-	work := filepath.Join(t.TempDir(), "work")
-	require.NoError(t, exec.Command("git", "clone", "-q", bare, work).Run())
-	gitConfig(t, work)
-	gitInDir(t, work, "rm", "-q", "SOUL.md", "TEAM.md")
-	gitInDir(t, work, "commit", "-q", "-m", "drop core files")
-	gitInDir(t, work, "push", "-q", "origin", "HEAD:main")
+	dropUpstreamCoreFiles(t, bare, clone)
 
 	awaitStartupCompletion(t, s.checkAndRunGC(t.Context()))
 	require.Equal(t, 1, strings.Count(logs.String(), "gc: starting reclone"), "the first check reclones")
@@ -113,7 +117,8 @@ func TestTeamContextGC_SkipsRecloneWithoutRoomForASecondCopy(t *testing.T) {
 
 // TestTriggerGC_SaysWhyItDidNotReclone: a forced reclone on a disk without room
 // for a second copy is refused with the reason, in its response and as an
-// issue, instead of filling the disk.
+// issue, instead of filling the disk; and the next periodic check waits out the
+// backoff it set rather than trying the same clone again.
 func TestTriggerGC_SaysWhyItDidNotReclone(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real team context clones")
@@ -128,6 +133,10 @@ func TestTriggerGC_SaysWhyItDidNotReclone(t *testing.T) {
 	assert.NotContains(t, logs.String(), "gc: starting reclone")
 	_, raised := s.issues.GetIssue(IssueTypeGCFailed, "space")
 	assert.True(t, raised)
+
+	s.gcFreeBytesTestHook = plentyOfSpace
+	awaitStartupCompletion(t, s.checkAndRunGC(t.Context()))
+	assert.NotContains(t, logs.String(), "gc: starting reclone", "the periodic check backs off too")
 }
 
 // TestTeamContextGC_StopsRecloneAtTheFreeSpaceFloor: a running reclone is stopped
@@ -194,4 +203,30 @@ func TestTeamContextGC_ReportsCheckoutWithoutCoreFiles(t *testing.T) {
 	require.NoError(t, applySparseFromManifest(t.Context(), clone, cfg, manifest.RepoKindTeamContext, nil))
 	require.FileExists(t, filepath.Join(clone, "SOUL.md"))
 	healthy()
+}
+
+// TestTeamContextGC_IncompleteWarningFollowsTheReclone: a reclone that repairs
+// an incomplete checkout clears the warning in the same check, and one that
+// fails leaves it raised. Failure prevented: a repaired checkout reported broken
+// until the next hourly check, or a failed repair hiding a broken checkout.
+func TestTeamContextGC_IncompleteWarningFollowsTheReclone(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: real team context clones")
+	}
+	for name, recloneFails := range map[string]bool{"repairing reclone": false, "failed reclone": true} {
+		t.Run(name, func(t *testing.T) {
+			bare, clone, s, _ := gcSpaceTestScheduler(t)
+			s.gcFreeBytesTestHook = plentyOfSpace
+			if recloneFails {
+				dropUpstreamCoreFiles(t, bare, clone)
+			}
+			gitInDir(t, clone, "sparse-checkout", "set", "--no-cone", ".sageox/")
+
+			for check := 1; check <= 2; check++ {
+				awaitStartupCompletion(t, s.checkAndRunGC(t.Context()))
+				_, raised := s.issues.GetIssue(IssueTypeTeamContextIncomplete, "space")
+				assert.Equal(t, recloneFails, raised, "after check %d", check)
+			}
+		})
+	}
 }

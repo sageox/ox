@@ -15,6 +15,7 @@ import (
 	"github.com/sageox/ox/internal/endpoint"
 	"github.com/sageox/ox/internal/gitserver"
 	"github.com/sageox/ox/internal/gitutil"
+	"github.com/sageox/ox/internal/manifest"
 	"github.com/sageox/ox/internal/paths"
 )
 
@@ -619,10 +620,11 @@ const gcRetryBase = time.Hour
 
 // RecordGCFailure counts a GC reclone that failed or did not fit and returns
 // when the next may start: gcRetryBase doubled per consecutive failure, capped
-// at maxBackoff. LastGCTime moves only on success; without this, a reclone that
-// can never succeed starts again at every hourly check. In memory only, like
-// the clone and sync backoffs: a daemon restart allows one more attempt.
-func (r *WorkspaceRegistry) RecordGCFailure(id string, maxBackoff time.Duration) time.Time {
+// at the workspace's GC interval. LastGCTime moves only on success; without
+// this, a reclone that can never succeed starts again at every hourly check. In
+// memory only, like the clone and sync backoffs: a daemon restart allows one
+// more attempt.
+func (r *WorkspaceRegistry) RecordGCFailure(id string) time.Time {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -630,8 +632,12 @@ func (r *WorkspaceRegistry) RecordGCFailure(id string, maxBackoff time.Duration)
 	if ws == nil {
 		return time.Time{}
 	}
+	days := ws.GCIntervalDays
+	if days <= 0 {
+		days = manifest.DefaultGCIntervalDays
+	}
 	ws.GCFailures++
-	ws.NextGCAttempt = time.Now().Add(exponentialBackoff(ws.GCFailures, gcRetryBase, maxBackoff))
+	ws.NextGCAttempt = time.Now().Add(exponentialBackoff(ws.GCFailures, gcRetryBase, time.Duration(days)*24*time.Hour))
 	return ws.NextGCAttempt
 }
 

@@ -38,8 +38,10 @@ const (
 
 // gcMinFreeBytes is the free space a Team Context reclone leaves for everything
 // else on the machine. The reclone starts only if a second copy of the checkout
-// fits above it, and is stopped if free space falls below it. On a 15 GB disk, a
-// reclone that did not fit filled the disk, and the ENOSPC killed an agent's turn.
+// fits above it. A running reclone reads free space every gcFreeSpacePoll and is
+// stopped once it is below the floor, so what it writes between two readings can
+// go past it. On a 15 GB disk, a reclone that did not fit filled the disk, and the
+// ENOSPC killed an agent's turn.
 const gcMinFreeBytes = 1 << 30
 
 // gcFreeSpacePoll is how often a running Team Context reclone measures free
@@ -161,7 +163,7 @@ func (s *SyncScheduler) checkTeamContextGC(ctx context.Context, teamContexts []W
 		}
 
 		if result == gcFailed || result == gcSkippedNoSpace {
-			next := s.workspaceRegistry.RecordGCFailure(ws.ID, interval)
+			next := s.workspaceRegistry.RecordGCFailure(ws.ID)
 			s.logger.Info("gc: reclone backing off", "team", ws.TeamName, "id", ws.ID, "next_attempt", next)
 		}
 
@@ -189,6 +191,8 @@ func (s *SyncScheduler) checkTeamContextGC(ctx context.Context, teamContexts []W
 			case gcSuccess:
 				s.issues.ClearIssue(IssueTypeDirtyWorkspace, repoName)
 				s.issues.ClearIssue(IssueTypeGCFailed, repoName)
+				// the new checkout passed validateGCClone, so it has its core files
+				s.issues.ClearIssue(IssueTypeTeamContextIncomplete, repoName)
 				s.issues.ClearIssue(IssueTypeSyncBackoff, ws.ID)
 			}
 		}
@@ -517,12 +521,18 @@ func (s *SyncScheduler) runTriggerGC(ctx context.Context) *TriggerGCResponse {
 		}
 
 		result := s.runBlueGreenGC(ctx, ws)
+		// A forced reclone ignores the backoff, but one that fails still sets it,
+		// so the next periodic check does not repeat the same clone at once.
+		if result == gcFailed || result == gcSkippedNoSpace {
+			s.workspaceRegistry.RecordGCFailure(ws.ID)
+		}
 		switch result {
 		case gcSuccess:
 			resp.Triggered++
 			if s.issues != nil {
 				s.issues.ClearIssue(IssueTypeDirtyWorkspace, name)
 				s.issues.ClearIssue(IssueTypeGCFailed, name)
+				s.issues.ClearIssue(IssueTypeTeamContextIncomplete, name)
 				// Keyed on ws.ID, not name: shouldSyncOrBypass raises
 				// SyncBackoff with the workspace ID, while the two issues
 				// above are keyed by display name. The two read alike.
@@ -1285,11 +1295,12 @@ func (s *SyncScheduler) gcFreeBytes(dir string) (uint64, error) {
 // gcSecondCopyFits reports whether the filesystem holding path can take a
 // second copy of the checkout and keep gcMinFreeBytes free. Entries it cannot
 // read are left out of the size; gcCloneAboveFloor still stops a reclone that
-// turns out bigger. Free space it cannot measure counts as enough, and the
-// reclone then runs unchecked.
+// turns out bigger. Free space it cannot measure counts as enough: that is
+// logged, and the reclone runs without either check.
 func (s *SyncScheduler) gcSecondCopyFits(path string) (fits bool, need, free uint64) {
 	free, err := s.gcFreeBytes(filepath.Dir(path))
 	if err != nil {
+		s.logger.Warn("gc: cannot measure free disk space, recloning without the space checks", "path", path, "error", err)
 		return true, 0, 0
 	}
 	var size uint64
@@ -1311,7 +1322,7 @@ func (s *SyncScheduler) gcSecondCopyFits(path string) (fits bool, need, free uin
 // size check before the clone cannot see a checkout that is smaller than the
 // clone will be: when a sparse checkout fails on a full disk, git rolls it back
 // to .sageox/, and the checkout left behind measures a fraction of what a fresh
-// clone writes.
+// clone writes. A reading that fails does not stop the clone.
 func (s *SyncScheduler) gcCloneAboveFloor(ctx context.Context, dir string, clone func(context.Context) error) (lowSpace bool, err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
