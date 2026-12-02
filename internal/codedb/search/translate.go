@@ -505,6 +505,11 @@ func translateComment(query *ParsedQuery) (*TranslatedQuery, error) {
 	}, nil
 }
 
+// callableKinds is the SQL list of symbol kinds that `calls:` and `calledby:`
+// follow, the kinds in symbols.functionKinds. Java and Ruby record every
+// callable as a method or constructor, never as a function.
+const callableKinds = "('function', 'method', 'constructor')"
+
 func translateCallers(query *ParsedQuery) (*TranslatedQuery, error) {
 	// ADR-019 phase 1 read path: when the caller asked for a confidence
 	// threshold, route to the resolved symbol_edges path. Without it we keep
@@ -538,7 +543,7 @@ func translateCallers(query *ParsedQuery) (*TranslatedQuery, error) {
 	}
 	conditions = append(conditions, "AND "+clause)
 	conditions = append(conditions, "AND sr.kind = 'call'")
-	conditions = append(conditions, "AND s.kind = 'function'")
+	conditions = append(conditions, "AND s.kind IN "+callableKinds)
 
 	addRepoFilter(p, &joins, &conditions, f.Repo, f.NegRepo, "r.repo_id")
 	addFileFilter(p, &conditions, f.File, f.NegFile, "fr.path")
@@ -570,19 +575,19 @@ func translateCallersRecursive(query *ParsedQuery, p *paramCollector) (*Translat
 
 	limit := resolveLimit(f.Count)
 
-	sql := fmt.Sprintf(`WITH RECURSIVE call_chain(name, depth, blob_id, symbol_id) AS (
-  SELECT s.name, 1, sr.blob_id, s.id
+	sql := fmt.Sprintf(`WITH RECURSIVE call_chain(name, kind, depth, blob_id, symbol_id) AS (
+  SELECT s.name, s.kind, 1, sr.blob_id, s.id
   FROM symbol_refs sr
   JOIN symbols s ON s.id = sr.symbol_id
-  WHERE sr.ref_name LIKE '%%' || %s || '%%' AND sr.kind = 'call' AND s.kind = 'function'
+  WHERE sr.ref_name LIKE '%%' || %s || '%%' AND sr.kind = 'call' AND s.kind IN `+callableKinds+`
   UNION
-  SELECT s2.name, cc.depth + 1, sr2.blob_id, s2.id
+  SELECT s2.name, s2.kind, cc.depth + 1, sr2.blob_id, s2.id
   FROM call_chain cc
   JOIN symbol_refs sr2 ON sr2.ref_name = cc.name AND sr2.kind = 'call'
-  JOIN symbols s2 ON s2.id = sr2.symbol_id AND s2.kind = 'function'
+  JOIN symbols s2 ON s2.id = sr2.symbol_id AND s2.kind IN `+callableKinds+`
   WHERE cc.depth < %s
 )
-SELECT DISTINCT fr.path, cc.name, 'function' AS kind, cc.depth
+SELECT DISTINCT fr.path, cc.name, cc.kind, cc.depth
 FROM call_chain cc
 JOIN blobs b ON b.id = cc.blob_id
 JOIN file_revs fr ON fr.blob_id = b.id
@@ -628,7 +633,7 @@ func translateCallees(query *ParsedQuery) (*TranslatedQuery, error) {
 		clause = patternMatchClause("s.name", f.CalledBy, p)
 	}
 	conditions = append(conditions, "AND "+clause)
-	conditions = append(conditions, "AND s.kind = 'function'")
+	conditions = append(conditions, "AND s.kind IN "+callableKinds)
 
 	addRepoFilter(p, &joins, &conditions, f.Repo, f.NegRepo, "r.repo_id")
 	addFileFilter(p, &conditions, f.File, f.NegFile, "fr.path")
@@ -664,11 +669,11 @@ func translateCalleesRecursive(query *ParsedQuery, p *paramCollector) (*Translat
   SELECT sr.ref_name, 1, sr.blob_id
   FROM symbols s
   JOIN symbol_refs sr ON sr.symbol_id = s.id AND sr.blob_id = s.blob_id
-  WHERE s.name LIKE '%%' || %s || '%%' AND s.kind = 'function'
+  WHERE s.name LIKE '%%' || %s || '%%' AND s.kind IN `+callableKinds+`
   UNION
   SELECT sr2.ref_name, cc.depth + 1, sr2.blob_id
   FROM call_chain cc
-  JOIN symbols s2 ON s2.name = cc.name AND s2.kind = 'function'
+  JOIN symbols s2 ON s2.name = cc.name AND s2.kind IN `+callableKinds+`
   JOIN symbol_refs sr2 ON sr2.symbol_id = s2.id AND sr2.blob_id = s2.blob_id
   WHERE cc.depth < %s
 )

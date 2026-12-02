@@ -57,7 +57,7 @@ func translateCallersEdges(query *ParsedQuery) (*TranslatedQuery, error) {
 	}
 	conditions = append(conditions, "AND "+clause)
 	conditions = append(conditions, "AND e.kind = 'call'")
-	conditions = append(conditions, "AND s.kind = 'function'")
+	conditions = append(conditions, "AND s.kind IN "+callableKinds)
 	conditions = append(conditions, confidenceClause(p, f.Confidence))
 
 	addRepoFilter(p, &joins, &conditions, f.Repo, f.NegRepo, "r.repo_id")
@@ -101,7 +101,7 @@ func translateCallersEdgesRecursive(query *ParsedQuery, p *paramCollector) (*Tra
   SELECT e.src_symbol_id, 1
   FROM symbol_edges e
   JOIN symbols s ON s.id = e.src_symbol_id
-  WHERE e.dst_name LIKE '%%' || %s || '%%' AND e.kind = 'call' AND s.kind = 'function'
+  WHERE e.dst_name LIKE '%%' || %s || '%%' AND e.kind = 'call' AND s.kind IN `+callableKinds+`
         %s
   UNION
   SELECT e2.src_symbol_id, cc.depth + 1
@@ -154,7 +154,7 @@ func translateCalleesEdges(query *ParsedQuery) (*TranslatedQuery, error) {
 	}
 	conditions = append(conditions, "AND "+clause)
 	conditions = append(conditions, "AND e.kind = 'call'")
-	conditions = append(conditions, "AND s.kind = 'function'")
+	conditions = append(conditions, "AND s.kind IN "+callableKinds)
 	conditions = append(conditions, confidenceClause(p, f.Confidence))
 
 	addRepoFilter(p, &joins, &conditions, f.Repo, f.NegRepo, "r.repo_id")
@@ -198,7 +198,7 @@ func translateCalleesEdgesRecursive(query *ParsedQuery, p *paramCollector) (*Tra
   SELECT e.dst_symbol_id, 1
   FROM symbols s
   JOIN symbol_edges e ON e.src_symbol_id = s.id AND e.kind = 'call'
-  WHERE s.name LIKE '%%' || %s || '%%' AND s.kind = 'function'
+  WHERE s.name LIKE '%%' || %s || '%%' AND s.kind IN `+callableKinds+`
         %s
   UNION
   SELECT e2.dst_symbol_id, cc.depth + 1

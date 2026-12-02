@@ -10,8 +10,11 @@ import (
 	"github.com/odvcencio/gotreesitter/grammars/c"
 	"github.com/odvcencio/gotreesitter/grammars/cpp"
 	golang "github.com/odvcencio/gotreesitter/grammars/go"
+	"github.com/odvcencio/gotreesitter/grammars/java"
 	"github.com/odvcencio/gotreesitter/grammars/javascript"
+	"github.com/odvcencio/gotreesitter/grammars/php"
 	"github.com/odvcencio/gotreesitter/grammars/python"
+	"github.com/odvcencio/gotreesitter/grammars/ruby"
 	"github.com/odvcencio/gotreesitter/grammars/rust"
 	"github.com/odvcencio/gotreesitter/grammars/tsx"
 	"github.com/odvcencio/gotreesitter/grammars/typescript"
@@ -40,6 +43,9 @@ var langs = map[string]struct {
 	"rust":       {rust.Language, rustTagsQuery},
 	"c":          {c.Language, cTagsQuery},
 	"cpp":        {cpp.Language, cppTagsQuery},
+	"java":       {java.Language, javaTagsQuery},
+	"ruby":       {ruby.Language, rubyTagsQuery},
+	"php":        {php.Language, phpTagsQuery},
 }
 
 // Extract parses source code in the given language and returns symbol
