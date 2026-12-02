@@ -169,6 +169,11 @@ type Input struct {
 	// field: plan's collision/expert-routing signals are file-keyed, which
 	// decision's related-decision signals are not.
 	Files []string
+	// Slug is the plan slug the caller named outright (--slug, or the page's own
+	// <meta name="ox-plan-slug">): the plan this save revises. Empty when the
+	// slug is derived from the title. Prior art uses it to recognize the plan's
+	// own earlier saves when they came from another source file.
+	Slug string
 }
 
 // SignalSummary is the deterministic rollup of which signals fired.
