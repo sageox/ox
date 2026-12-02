@@ -122,6 +122,15 @@ add_zshenv_path() {
         ZSHENV_SKIP_REASON="the home directory is unknown"
         return 1
     fi
+    # Ask before judging or editing the file: the install is done when a
+    # hook-like zsh already runs this ox, whatever spelling got it there (a
+    # line the person wrote, an older block, a dotfile manager's file) and
+    # whether or not this script may edit ~/.zshenv. When zsh is missing
+    # nothing can be asked, so carry on.
+    if hook_shell_finds_installed_ox "$dir"; then
+        return 0
+    fi
+
     # the directory lands inside one line of a file every zsh runs
     # a newline ends the line; a colon makes a second PATH entry
     case "$dir" in
@@ -163,13 +172,6 @@ add_zshenv_path() {
             ZSHENV_SKIP_REASON="~/.zshenv already has an ox block naming another directory; run: $BINARY doctor --fix-slug ox-in-path"
             return 1
         fi
-    fi
-
-    # Ask before editing: a hook-like zsh that already finds this ox, through
-    # a line the person wrote or another startup file, needs no second block.
-    # When zsh is missing nothing can be asked, so write.
-    if hook_shell_finds_installed_ox "$dir"; then
-        return 0
     fi
 
     if [[ -e "$target" ]]; then

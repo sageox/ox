@@ -484,6 +484,45 @@ class ZshenvPathTest(unittest.TestCase):
         self.assertEqual(self.zshenv.read_text(), own, "the file was edited although a hook shell found ox")
         self.assertIn("is installed and ready", result.stdout)
 
+    # The install is judged by whether a hook shell runs the installed ox, not by
+    # how ~/.zshenv spells the line. A file that already works must not turn a
+    # good install into exit 1 just because the installer's own PATH lacks ox
+    # or because the file would otherwise be refused.
+    def test_an_unguarded_block_for_this_directory_that_works_does_not_fail_the_install(self):
+        zsh = self.real_zsh()
+        (self.bin / "zsh").symlink_to(zsh)
+        # the spelling an earlier build wrote: same directory, no guard
+        old = f'{self.BLOCK_START}\nexport PATH="$PATH:{self.install_dir}"\n{self.BLOCK_END}\n'
+        self.zshenv.write_text(old)
+        result = self.finish()  # ox is absent from the installer's inherited PATH
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.zshenv.read_text(), old)
+        self.assertNotIn("not in PATH", result.stdout + result.stderr)
+        self.assertNotIn("doctor --fix-slug", result.stdout)
+
+    def test_a_block_for_another_directory_still_fails_when_hooks_do_not_find_this_ox(self):
+        zsh = self.real_zsh()
+        (self.bin / "zsh").symlink_to(zsh)
+        old = self.block(self.home / "old" / "bin")
+        self.zshenv.write_text(old)
+        result = self.finish()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(self.zshenv.read_text(), old)
+        self.assertIn("ox doctor --fix-slug ox-in-path", result.stdout)
+
+    def test_a_file_the_installer_may_not_edit_is_fine_when_hooks_already_find_ox(self):
+        self.install_dir.mkdir(parents=True)
+        self.fake_zsh(f"{self.install_dir}/ox")
+        (self.install_dir / "ox").write_text("#!/bin/sh\n")
+        target = self.home / "dotfiles-zshenv"
+        target.write_text("managed=1\n")
+        self.zshenv.symlink_to(target)  # a dotfile manager owns it
+        for extra in ({}, {"SAGEOX_NO_MODIFY_PATH": "1"}):
+            result = self.finish(**extra)
+            self.assertEqual(result.returncode, 0, f"{extra}: {result.stdout}{result.stderr}")
+            self.assertNotIn("not in PATH", result.stdout + result.stderr)
+        self.assertEqual(target.read_text(), "managed=1\n")
+
     # Every zsh reads ~/.zshenv and a nested zsh inherits the PATH its parent
     # extended, so a block that always appends lists the directory once per
     # nesting level. Only a real zsh can show it: a stub never re-reads the file.
