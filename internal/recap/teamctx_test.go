@@ -45,13 +45,15 @@ func TestGatherTeamContext_EmptyTeamPath(t *testing.T) {
 	assert.Empty(t, tb.artifacts)
 }
 
-func TestGatherTeamContext_MemoryOnlyStillPopulated(t *testing.T) {
+// The retired MEMORY.md is not team-built value: prime no longer loads it, so
+// recap must not tell a coworker to run prime to deliver it.
+func TestGatherTeamContext_MemoryOnlyIsNotPopulated(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.WriteTeamRoot("MEMORY.md", "# Memory\n\nSubstantive team memory line.\n")
 
 	tb := gatherTeamContext(f.Team)
-	assert.True(t, tb.populated(), "MEMORY.md alone (no docs/, no discussions/) is still team-built value")
+	assert.False(t, tb.populated(), "a leftover MEMORY.md alone must not count as team-built context")
 }
 
 func TestGatherTeamContext_CappedAtMaxTeamArtifacts(t *testing.T) {
@@ -80,7 +82,6 @@ func TestTeamBuiltPopulated(t *testing.T) {
 		{"nothing at all", teamBuilt{}, false},
 		{"docs present", teamBuilt{docCount: 1}, true},
 		{"discussions present", teamBuilt{discCount: 1}, true},
-		{"memory lines present", teamBuilt{memoryLines: 1}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -132,45 +133,4 @@ func TestDiscussionTitle(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, "From Summary", discussionTitle("2026-06-01-alice", "From Summary"))
 	assert.Equal(t, "2026-06-01-alice", discussionTitle("2026-06-01-alice", ""), "falls back to dir name when summary has no title")
-}
-
-// --- memorySubstance ---
-
-func TestMemorySubstance(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name    string
-		content string
-		want    int
-	}{
-		{
-			name:    "counts only substantive lines",
-			content: "# Heading\n\n<!-- comment -->\nReal line one.\nReal line two.\n",
-			want:    2,
-		},
-		{
-			name:    "all blank, heading, or comment yields zero",
-			content: "# Heading\n\n<!-- comment -->\n\n",
-			want:    0,
-		},
-		{
-			name:    "empty file",
-			content: "",
-			want:    0,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			f := newFixture(t)
-			path := f.WriteTeamRoot("MEMORY.md", tt.content)
-			assert.Equal(t, tt.want, memorySubstance(path))
-		})
-	}
-}
-
-func TestMemorySubstance_MissingFile(t *testing.T) {
-	t.Parallel()
-	assert.Equal(t, 0, memorySubstance("/nonexistent/MEMORY.md"))
 }

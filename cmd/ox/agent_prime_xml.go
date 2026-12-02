@@ -69,7 +69,7 @@ func (b *bookkeeper) charge(source string) {
 //
 //	1. STATIC (top)         — instructions, commands, attribution. Identical across
 //	                          all sessions for the same repo+team. Fully cacheable.
-//	2. SLOW-CHANGING (mid)  — coworker catalog, docs catalog, team memory. Only
+//	2. SLOW-CHANGING (mid)  — coworker catalog, docs catalog, team rules. Only
 //	                          changes when team context syncs (~hours/days).
 //	3. PER-SESSION (bottom) — agent_id, session URL, immediate-actions. Unique
 //	                          every session but small (~200-400 tokens).
@@ -146,7 +146,7 @@ func outputAgentPrimeXML(cmd *cobra.Command, output agentPrimeOutput) (*prime.Co
 
 		// consult-first: the root failure SageOx exists to prevent is an agent
 		// reasoning from first principles when the answer already lives in team
-		// memory — and getting it backwards. This block names the cues that must
+		// context — and getting it backwards. This block names the cues that must
 		// trigger a search BEFORE reasoning, and routes each cue to the right
 		// corpus (chronological vs semantic vs code are different retrieval modes).
 		// Static (no per-session/per-team variance) so it's fully cacheable.
@@ -159,9 +159,9 @@ func outputAgentPrimeXML(cmd *cobra.Command, output agentPrimeOutput) (*prime.Co
 		// reflex fires even when this prime already inlined the answer: the
 		// 2026-09-11 eval pilot watched an agent whose retry rule was in the
 		// <team-rules> block below re-read the rule file, the ADR, the
-		// discussions, memory, and seven ledger sessions before editing —
+		// discussions, and seven ledger sessions before editing —
 		// 33 tool calls where 12 did the job.
-		sb.WriteString("Consulting is done once the answer is in front of you: if this prime already inlines it (a team-rules entry, the memory block, or a docs row whose Path you have read), act on it — do not re-search for the same fact. Search when the cue points at something NOT here.\n")
+		sb.WriteString("Consulting is done once the answer is in front of you: if this prime already inlines it (a team-rules entry or a docs row whose Path you have read), act on it — do not re-search for the same fact. Search when the cue points at something NOT here.\n")
 		sb.WriteString("Route the cue to the right corpus — these are DIFFERENT retrieval modes, not interchangeable:\n")
 		// per-cue routing rows are sourced from the capability table's floor entries
 		// so the Layer-1 reminder and the additive ox-cli-consult skill cannot drift.
@@ -493,19 +493,6 @@ func outputAgentPrimeXML(cmd *cobra.Command, output agentPrimeOutput) (*prime.Co
 			emitWithheldTeamSkills(&sb, bk, output.WithheldTeamSkills)
 			emitTeamRuleWarnings(&sb, bk, output.TeamContext, false)
 
-			// team memory (inlined content): framing ours, body is team's
-			if output.TeamContext.MemoryContent != "" {
-				sb.WriteString("\n<memory>\n")
-				bk.charge(prime.BudgetSourceSageox)
-				sb.WriteString(output.TeamContext.MemoryContent)
-				if !strings.HasSuffix(output.TeamContext.MemoryContent, "\n") {
-					sb.WriteString("\n")
-				}
-				bk.charge(prime.BudgetSourceTeam)
-				sb.WriteString("</memory>\n")
-				bk.charge(prime.BudgetSourceSageox)
-			}
-
 			sb.WriteString("\n</team-knowledge>\n")
 			bk.charge(prime.BudgetSourceSageox)
 		}
@@ -650,11 +637,6 @@ func outputAgentPrimeXML(cmd *cobra.Command, output agentPrimeOutput) (*prime.Co
 			sb.WriteString(escapeXML(output.Session.PRDirective))
 			sb.WriteString("\n")
 		}
-	}
-	// observation directive
-	if output.ObservationDirective != "" {
-		sb.WriteString(escapeXML(output.ObservationDirective))
-		sb.WriteString("\n")
 	}
 	// murmur directive — when auto-murmuring is configured, tell the agent to proactively publish WIP
 	if output.MurmurDirective != "" {

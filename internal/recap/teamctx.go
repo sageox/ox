@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 
 	"github.com/sageox/ox/internal/teamdocs"
 )
@@ -13,10 +12,9 @@ import (
 // both the "value to your team" half of the report and the cold-start story:
 // even a brand-new user's future sessions will inherit all of this.
 type teamBuilt struct {
-	artifacts   []TeamArtifact
-	docCount    int
-	discCount   int
-	memoryLines int
+	artifacts []TeamArtifact
+	docCount  int
+	discCount int
 }
 
 // gatherTeamContext reads the team-context repo — docs/ (with titles and
@@ -56,7 +54,6 @@ func gatherTeamContext(teamPath string) teamBuilt {
 		tb.artifacts = append(tb.artifacts, da)
 	}
 
-	tb.memoryLines = memorySubstance(filepath.Join(teamPath, "MEMORY.md"))
 	return tb
 }
 
@@ -64,7 +61,7 @@ func gatherTeamContext(teamPath string) teamBuilt {
 // signal that flips the report between "here's your value" and cold-start
 // prescriptions.
 func (tb teamBuilt) populated() bool {
-	return tb.docCount > 0 || tb.discCount > 0 || tb.memoryLines > 0
+	return tb.docCount > 0 || tb.discCount > 0
 }
 
 // countDiscussions counts recorded discussion directories.
@@ -124,23 +121,4 @@ func discussionTitle(dirName, summaryTitle string) string {
 		return summaryTitle
 	}
 	return dirName
-}
-
-// memorySubstance returns the count of substantive (non-blank, non-comment,
-// non-heading) lines in MEMORY.md — a cheap proxy for "has the distillation
-// pipeline actually filled team memory, or is it still the scaffold?".
-func memorySubstance(path string) int {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return 0
-	}
-	n := 0
-	for _, line := range strings.Split(string(data), "\n") {
-		t := strings.TrimSpace(line)
-		if t == "" || strings.HasPrefix(t, "#") || strings.HasPrefix(t, "<!--") {
-			continue
-		}
-		n++
-	}
-	return n
 }

@@ -5,11 +5,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
 	"time"
 
 	"github.com/sageox/ox/internal/claude"
-	"github.com/sageox/ox/internal/constants"
 	"github.com/sageox/ox/internal/prime"
 	"github.com/sageox/ox/internal/teamdocs"
 )
@@ -317,89 +315,39 @@ func readFileAcross(sources teamReadSources, rel string) (string, []byte, bool) 
 	return "", nil, false
 }
 
-// mountMemory is what one memory read of the drive found, gathered before any
-// of it is applied.
+// mountHints is what one read of the drive found for the SOUL.md and TEAM.md
+// pointers, gathered before any of it is applied.
 //
 // Read and apply are separate on purpose: readMounted abandons a read that
 // outlasts the budget rather than stopping it, so the read must not touch the
 // teamContextInfo that prime has already moved on to using.
-type mountMemory struct {
-	content string
-	soul    string
-	team    string
-	guide   string
-	daily   []string
-	weekly  []string
-	monthly []string
+type mountHints struct {
+	soul string
+	team string
 }
 
-// fillTeamMemoryGapsFromMount adds what the drive carries and the checkout does
-// not, and reports how many memory documents and timeline files that was.
+// fillTeamHintsFromMount sets the SOUL.md and TEAM.md pointers the drive carries
+// and the checkout does not.
 //
-// Called after loadTeamMemory has run on the checkout, so every field it can
-// touch is one the checkout left empty. MEMORY.md and the SOUL/TEAM pointers
-// are single documents: the checkout's copy stands if it exists at all. The
-// timeline directories union by filename, because a day the checkout is missing
-// is a day of team history that would otherwise be silently absent.
-func fillTeamMemoryGapsFromMount(info *teamContextInfo, sources teamReadSources) int {
-	found, ok := readMounted(sources, func(root string) mountMemory {
-		return mountMemory{
-			content: claude.ReadFirstLines(
-				filepath.Join(root, "MEMORY.md"), constants.MaxInlineContextLines),
-			soul:    existingPath(filepath.Join(root, "SOUL.md")),
-			team:    existingPath(filepath.Join(root, "TEAM.md")),
-			guide:   existingPath(filepath.Join(root, "memory", "GUIDE.md")),
-			daily:   discoverMemoryFiles(filepath.Join(root, "memory", "daily")),
-			weekly:  discoverMemoryFiles(filepath.Join(root, "memory", "weekly")),
-			monthly: discoverMemoryFiles(filepath.Join(root, "memory", "monthly")),
+// Called after loadTeamHints has run on the checkout, so every field it can
+// touch is one the checkout left empty. Each pointer is a single document: the
+// checkout's copy stands if it exists at all.
+func fillTeamHintsFromMount(info *teamContextInfo, sources teamReadSources) {
+	found, ok := readMounted(sources, func(root string) mountHints {
+		return mountHints{
+			soul: existingPath(filepath.Join(root, "SOUL.md")),
+			team: existingPath(filepath.Join(root, "TEAM.md")),
 		}
 	})
 	if !ok {
-		return 0
+		return
 	}
-
-	// Every single document the drive fills in counts as a contribution, the
-	// same as a timeline file: without it, a prime whose MEMORY.md came from
-	// the drive would report that the drive changed nothing.
-	added := 0
-	if info.MemoryContent == "" && found.content != "" {
-		info.MemoryContent = found.content
-		added++
+	if info.SoulHint == "" {
+		info.SoulHint = found.soul
 	}
-	for _, pointer := range []struct {
-		field *string
-		value string
-	}{
-		{&info.SoulHint, found.soul},
-		{&info.TeamHint, found.team},
-		{&info.ObservationGuideHint, found.guide},
-	} {
-		if *pointer.field == "" && pointer.value != "" {
-			*pointer.field = pointer.value
-			added++
-		}
+	if info.TeamHint == "" {
+		info.TeamHint = found.team
 	}
-
-	for _, timeline := range []struct {
-		files   *[]string
-		mounted []string
-	}{
-		{&info.MemoryDaily, found.daily},
-		{&info.MemoryWeekly, found.weekly},
-		{&info.MemoryMonthly, found.monthly},
-	} {
-		merged, fromMount := mergeByKey(
-			[][]string{*timeline.files, timeline.mounted},
-			func(name string) string { return name },
-		)
-		// discoverMemoryFiles sorts each root reverse-chronologically; the union
-		// of two sorted lists is not sorted, so restore the order the emitter and
-		// the reader both assume.
-		sort.Sort(sort.Reverse(sort.StringSlice(merged)))
-		*timeline.files = merged
-		added += fromMount
-	}
-	return added
 }
 
 // existingPath returns path when it exists, and "" when it does not.

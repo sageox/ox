@@ -77,7 +77,7 @@ func TestApplySparseFromManifest_KeepsFreshSparseCheckoutLock(t *testing.T) {
 
 // TestApplySparseFromManifest_WaitsForTheRepoLock: the per-pull sparse
 // re-apply rewrites the team context's index. Failure prevented: run while an
-// ox commit holds the repo lock (`ox import`, `ox memory put`), it fails that
+// ox commit holds the repo lock (`ox import`), it fails that
 // commit on index.lock.
 func TestApplySparseFromManifest_WaitsForTheRepoLock(t *testing.T) {
 	if testing.Short() {

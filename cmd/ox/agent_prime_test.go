@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestIsAgentSupported(t *testing.T) {
@@ -350,183 +352,97 @@ func TestCodexLifecycleNotification(t *testing.T) {
 	}
 }
 
-func TestLoadTeamMemory_ObservationGuide(t *testing.T) {
+// loadTeamHints reads SOUL.md and TEAM.md as pointers and nothing else. The
+// retired team-memory files can sit next to them and must not turn into prime
+// fields.
+func TestLoadTeamHints_PointersOnly(t *testing.T) {
 	tests := []struct {
-		name      string
-		setup     func(dir string) // create files under dir
-		wantGuide bool
+		name     string
+		files    []string // relative paths created under the team dir
+		wantSoul bool
+		wantTeam bool
 	}{
-		{
-			name: "GUIDE.md exists",
-			setup: func(dir string) {
-				memDir := filepath.Join(dir, "memory")
-				os.MkdirAll(memDir, 0755)
-				os.WriteFile(filepath.Join(memDir, "GUIDE.md"), []byte("# Observation Guide\n"), 0644)
-			},
-			wantGuide: true,
-		},
-		{
-			name:      "GUIDE.md absent",
-			setup:     func(dir string) {},
-			wantGuide: false,
-		},
-		{
-			name: "memory dir exists but no GUIDE.md",
-			setup: func(dir string) {
-				os.MkdirAll(filepath.Join(dir, "memory"), 0755)
-			},
-			wantGuide: false,
-		},
+		{name: "empty team context"},
+		{name: "SOUL.md and TEAM.md", files: []string{"SOUL.md", "TEAM.md"}, wantSoul: true, wantTeam: true},
+		{name: "retired memory files only", files: []string{"MEMORY.md", "memory/GUIDE.md", "memory/daily/2026-06-19.md"}},
+		{name: "retired memory files beside SOUL.md", files: []string{"SOUL.md", "MEMORY.md", "memory/GUIDE.md"}, wantSoul: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
-			tt.setup(dir)
+			for _, rel := range tt.files {
+				path := filepath.Join(dir, filepath.FromSlash(rel))
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+				require.NoError(t, os.WriteFile(path, []byte("# "+rel+"\n"), 0o644))
+			}
 
 			info := &teamContextInfo{}
-			loadTeamMemory(info, dir)
+			loadTeamHints(info, dir)
 
-			if tt.wantGuide {
-				want := filepath.Join(dir, "memory", "GUIDE.md")
-				if info.ObservationGuideHint != want {
-					t.Errorf("ObservationGuideHint = %q, want %q", info.ObservationGuideHint, want)
-				}
+			if tt.wantSoul {
+				assert.Equal(t, filepath.Join(dir, "SOUL.md"), info.SoulHint)
 			} else {
-				if info.ObservationGuideHint != "" {
-					t.Errorf("ObservationGuideHint = %q, want empty", info.ObservationGuideHint)
-				}
+				assert.Empty(t, info.SoulHint)
+			}
+			if tt.wantTeam {
+				assert.Equal(t, filepath.Join(dir, "TEAM.md"), info.TeamHint)
+			} else {
+				assert.Empty(t, info.TeamHint)
 			}
 		})
 	}
 }
 
-func TestBuildGuidance_MemoryPut(t *testing.T) {
-	tests := []struct {
-		name       string
-		teamCtx    *teamContextInfo
-		featureEnv string // FEATURE_MEMORY value
-		wantPut    bool
-	}{
-		{
-			name:       "all conditions met",
-			teamCtx:    &teamContextInfo{TeamID: "t", ObservationGuideHint: "/path/GUIDE.md"},
-			featureEnv: "true",
-			wantPut:    true,
-		},
-		{
-			name:       "no GUIDE.md",
-			teamCtx:    &teamContextInfo{TeamID: "t"},
-			featureEnv: "true",
-			wantPut:    false,
-		},
-		{
-			name:       "flag off",
-			teamCtx:    &teamContextInfo{TeamID: "t", ObservationGuideHint: "/path/GUIDE.md"},
-			featureEnv: "",
-			wantPut:    false,
-		},
-		{
-			name:       "nil team ctx",
-			teamCtx:    nil,
-			featureEnv: "true",
-			wantPut:    false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("FEATURE_MEMORY", tt.featureEnv)
-
-			projectRoot := t.TempDir()
-			g := buildGuidance("test-agent", projectRoot, tt.teamCtx, nil, "claude-code", false)
-
-			found := false
+// No guidance row ever offers the retired `ox memory put`, whatever the Team
+// Context holds and whatever the old opt-in says.
+func TestBuildGuidance_NeverOffersMemoryPut(t *testing.T) {
+	for _, featureEnv := range []string{"", "true"} {
+		t.Run("FEATURE_MEMORY="+featureEnv, func(t *testing.T) {
+			t.Setenv("FEATURE_MEMORY", featureEnv)
+			teamCtx := &teamContextInfo{TeamID: "t", SoulHint: "/team/SOUL.md"}
+			g := buildGuidance("test-agent", t.TempDir(), teamCtx, nil, "claude-code", false)
 			for _, cmd := range g.Commands {
-				if strings.Contains(cmd.Command, "ox memory put") {
-					found = true
-					break
-				}
-			}
-			if found != tt.wantPut {
-				t.Errorf("ox memory put in guidance = %v, want %v", found, tt.wantPut)
+				assert.NotContains(t, cmd.Command, "ox memory put")
+				assert.NotContains(t, cmd.Intent, "GUIDE.md")
 			}
 		})
 	}
 }
 
-func TestEmitTeamMemorySection_ObservationGuide(t *testing.T) {
+func TestEmitTeamHintsSection(t *testing.T) {
 	tests := []struct {
-		name          string
-		tc            *teamContextInfo
-		featureEnv    string
-		wantGuide     bool // expect "GUIDE.md:" in output
-		wantDirective bool // expect "Observation Recording (Active)" behavioral directive
-		wantMemory    bool // expect "## Team Memory" header
-		wantSoul      bool // expect "SOUL.md:" in output
+		name        string
+		tc          *teamContextInfo
+		wantSection bool
+		wantSoul    bool
+		wantTeam    bool
+		wantStale   bool
 	}{
-		{
-			name:          "GUIDE.md with flag on",
-			tc:            &teamContextInfo{ObservationGuideHint: "/team/memory/GUIDE.md"},
-			featureEnv:    "true",
-			wantGuide:     true,
-			wantDirective: true,
-			wantMemory:    true,
-		},
-		{
-			name:       "GUIDE.md with flag off",
-			tc:         &teamContextInfo{ObservationGuideHint: "/team/memory/GUIDE.md"},
-			featureEnv: "",
-			wantGuide:  false,
-			wantMemory: false,
-		},
-		{
-			name:          "GUIDE.md and SOUL.md with flag on",
-			tc:            &teamContextInfo{SoulHint: "/team/SOUL.md", ObservationGuideHint: "/team/memory/GUIDE.md"},
-			featureEnv:    "true",
-			wantGuide:     true,
-			wantDirective: true,
-			wantMemory:    true,
-			wantSoul:      true,
-		},
-		{
-			name:       "no hints at all",
-			tc:         &teamContextInfo{},
-			featureEnv: "true",
-			wantGuide:  false,
-			wantMemory: false,
-		},
+		{name: "nil team context"},
+		{name: "no hints at all", tc: &teamContextInfo{}},
+		{name: "SOUL.md pointer", tc: &teamContextInfo{SoulHint: "/team/SOUL.md"}, wantSection: true, wantSoul: true},
+		{name: "SOUL.md and TEAM.md", tc: &teamContextInfo{SoulHint: "/team/SOUL.md", TeamHint: "/team/TEAM.md"}, wantSection: true, wantSoul: true, wantTeam: true},
+		// the stale warning must reach a coworker whose team has neither file
+		{name: "stale with no pointers", tc: &teamContextInfo{Stale: true, StaleSince: "3d"}, wantSection: true, wantStale: true},
+		{name: "stale with a pointer", tc: &teamContextInfo{Stale: true, StaleSince: "5h", SoulHint: "/team/SOUL.md"}, wantSection: true, wantSoul: true, wantStale: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("FEATURE_MEMORY", tt.featureEnv)
-
 			var buf bytes.Buffer
 			cmd := &cobra.Command{}
 			cmd.SetOut(&buf)
 
-			emitTeamMemorySection(cmd, tt.tc)
+			emitTeamHintsSection(cmd, tt.tc)
 			out := buf.String()
 
-			if got := strings.Contains(out, "## Team Memory"); got != tt.wantMemory {
-				t.Errorf("'## Team Memory' present = %v, want %v\noutput: %s", got, tt.wantMemory, out)
-			}
-			if got := strings.Contains(out, "GUIDE.md:"); got != tt.wantGuide {
-				t.Errorf("'GUIDE.md:' present = %v, want %v\noutput: %s", got, tt.wantGuide, out)
-			}
-			if got := strings.Contains(out, "Observation Recording (Active)"); got != tt.wantDirective {
-				t.Errorf("'Observation Recording (Active)' present = %v, want %v\noutput: %s", got, tt.wantDirective, out)
-			}
-			if tt.wantDirective {
-				if !strings.Contains(out, "Proactively record observations") {
-					t.Errorf("expected proactive instruction in output, got: %s", out)
-				}
-			}
-			if tt.wantSoul {
-				if !strings.Contains(out, "SOUL.md:") {
-					t.Errorf("expected 'SOUL.md:' in output, got: %s", out)
-				}
+			assert.Equal(t, tt.wantSection, strings.Contains(out, "## Team Context"), "section header in %q", out)
+			assert.Equal(t, tt.wantSoul, strings.Contains(out, "SOUL.md:"), "SOUL.md pointer in %q", out)
+			assert.Equal(t, tt.wantTeam, strings.Contains(out, "TEAM.md:"), "TEAM.md pointer in %q", out)
+			assert.Equal(t, tt.wantStale, strings.Contains(out, "may be stale"), "stale warning in %q", out)
+			for _, retired := range []string{"## Team Memory", "GUIDE.md", "Observation Recording", "ox memory put", "Progressive Disclosure"} {
+				assert.NotContains(t, out, retired)
 			}
 		})
 	}

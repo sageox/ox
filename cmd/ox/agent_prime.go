@@ -14,7 +14,6 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -22,10 +21,8 @@ import (
 	"github.com/sageox/agentx"
 	"github.com/sageox/ox/internal/agentinstance"
 	"github.com/sageox/ox/internal/auth"
-	"github.com/sageox/ox/internal/claude"
 	"github.com/sageox/ox/internal/cli"
 	"github.com/sageox/ox/internal/config"
-	"github.com/sageox/ox/internal/constants"
 	"github.com/sageox/ox/internal/daemon"
 	"github.com/sageox/ox/internal/doctor"
 	"github.com/sageox/ox/internal/endpoint"
@@ -976,14 +973,6 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// observation directive — behavioral instruction for agents to proactively record
-	if teamCtx != nil && auth.IsMemoryEnabled() && teamCtx.ObservationGuideHint != "" {
-		output.ObservationDirective = fmt.Sprintf(
-			"Proactively record observations throughout this session using `ox memory put`. "+
-				"Record decisions, discoveries, questions, and notable events as they happen — don't wait to be asked. "+
-				"Read GUIDE.md first for what to capture: %s", teamCtx.ObservationGuideHint)
-	}
-
 	// murmur directive — behavioral instruction when auto-murmuring is configured
 	if config.MurmuringEnabled(projectRoot) {
 		output.MurmurDirective = "Murmuring is ENABLED. Proactively publish WIP to teammates:\n" +
@@ -1475,7 +1464,6 @@ func buildGuidance(agentID, projectRoot string, teamCtx *teamContextInfo, ledger
 		TeamCtx:          teamCtx,
 		Ledger:           ledgerStatus,
 		CodeDBExists:     statErr == nil,
-		MemoryEnabled:    auth.IsMemoryEnabled(),
 		MurmuringEnabled: config.MurmuringEnabled(projectRoot),
 		BulletinEnabled:  flags.Get().BulletinEnabled,
 		AgentType:        agentType,
@@ -2453,8 +2441,8 @@ func outputAgentPrimeText(cmd *cobra.Command, output agentPrimeOutput) error {
 			fmt.Fprintln(cmd.OutOrStdout(), output.TeamInstructions.Content)
 		}
 
-		// emit v4 team memory section
-		emitTeamMemorySection(cmd, output.TeamContext)
+		// emit the SOUL.md / TEAM.md pointers and the stale-context warning
+		emitTeamHintsSection(cmd, output.TeamContext)
 
 		// emit agents-level AGENTS.md if present (team-authored agent instructions)
 		if output.TeamContext.AgentsAgentsMDContent != "" {
@@ -2836,11 +2824,11 @@ func discoverTeamContextWithFallback(projectRoot, repoSlug string, enableEphemer
 		mount.Rules = mountRules
 	}
 
-	// v4 team memory loading: the checkout first, then only what the mounted
-	// drive carries and it does not.
-	loadTeamMemory(info, tc.Path)
+	// SOUL.md, TEAM.md and bulletin pointers: the checkout first, then only
+	// what the mounted drive carries and it does not.
+	loadTeamHints(info, tc.Path)
 	if mount != nil {
-		mount.Memory = fillTeamMemoryGapsFromMount(info, sources)
+		fillTeamHintsFromMount(info, sources)
 	}
 
 	// github mirror board — a pointer, only when this repo has live posts
@@ -2872,15 +2860,11 @@ func discoverTeamContextWithFallback(projectRoot, repoSlug string, enableEphemer
 	return info
 }
 
-// loadTeamMemory populates v4 memory fields on teamContextInfo.
-// MEMORY.md is always fully inlined. SOUL.md and TEAM.md are reference
-// pointers only (agents read on demand to save tokens).
-func loadTeamMemory(info *teamContextInfo, teamDir string) {
-	// MEMORY.md — load first N lines to cap context bloat
-	if content := claude.ReadFirstLines(filepath.Join(teamDir, "MEMORY.md"), constants.MaxInlineContextLines); content != "" {
-		info.MemoryContent = content
-	}
-
+// loadTeamHints sets the reference pointers prime gives for a Team Context:
+// SOUL.md, TEAM.md and the bulletin board. They are pointers only (agents read
+// on demand to save tokens). The retired team-memory files (MEMORY.md, memory/)
+// are deliberately not read here: they stay on disk, and prime ignores them.
+func loadTeamHints(info *teamContextInfo, teamDir string) {
 	// SOUL.md — reference pointer only
 	soulPath := filepath.Join(teamDir, "SOUL.md")
 	if _, err := os.Stat(soulPath); err == nil {
@@ -2893,12 +2877,6 @@ func loadTeamMemory(info *teamContextInfo, teamDir string) {
 		info.TeamHint = teamPath
 	}
 
-	// memory/GUIDE.md — observation guidance reference pointer
-	guidePath := filepath.Join(teamDir, "memory", "GUIDE.md")
-	if _, err := os.Stat(guidePath); err == nil {
-		info.ObservationGuideHint = guidePath
-	}
-
 	// bulletin/<board>/posts — team bulletin board, reference pointer only.
 	// Post bodies are teammates' unreviewed, time-limited notes and are never
 	// read here. The gate is the board folder itself: the posts dir may be
@@ -2908,11 +2886,6 @@ func loadTeamMemory(info *teamContextInfo, teamDir string) {
 	if st, err := os.Stat(filepath.Join(teamDir, "bulletin")); err == nil && st.IsDir() {
 		info.BulletinHint = filepath.Join(teamDir, filepath.FromSlash(prime.BulletinPostsRelDir(prime.BulletinDefaultBoard)))
 	}
-
-	// discover memory timeline files for progressive disclosure
-	info.MemoryDaily = discoverMemoryFiles(filepath.Join(teamDir, "memory", "daily"))
-	info.MemoryWeekly = discoverMemoryFiles(filepath.Join(teamDir, "memory", "weekly"))
-	info.MemoryMonthly = discoverMemoryFiles(filepath.Join(teamDir, "memory", "monthly"))
 }
 
 // loadGitHubBoard sets info.GitHubBoard when the team's github mirror board
@@ -3089,89 +3062,30 @@ func postSpelling(meta *githubmirror.PostMeta, slugPrefixes, keyPrefixes []strin
 	return -1
 }
 
-// discoverMemoryFiles lists .md files in a directory, sorted reverse-chronologically.
-func discoverMemoryFiles(dir string) []string {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
-	}
-	var files []string
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".md") {
-			files = append(files, e.Name())
-		}
-	}
-	sort.Sort(sort.Reverse(sort.StringSlice(files)))
-	return files
-}
-
-// emitTeamMemorySection outputs the v4 team memory section in text mode.
-func emitTeamMemorySection(cmd *cobra.Command, tc *teamContextInfo) {
-	if tc == nil {
-		return
-	}
-
-	guideEnabled := tc.ObservationGuideHint != "" && auth.IsMemoryEnabled()
-	hasMemory := tc.MemoryContent != "" || tc.SoulHint != "" || tc.TeamHint != "" || guideEnabled ||
-		len(tc.MemoryDaily) > 0 || len(tc.MemoryWeekly) > 0 || len(tc.MemoryMonthly) > 0
-
-	if !hasMemory {
+// emitTeamHintsSection outputs the stale-context warning and the SOUL.md /
+// TEAM.md reference pointers. It prints nothing for a fresh checkout with
+// neither file.
+func emitTeamHintsSection(cmd *cobra.Command, tc *teamContextInfo) {
+	if tc == nil || (!tc.Stale && tc.SoulHint == "" && tc.TeamHint == "") {
 		return
 	}
 
 	out := cmd.OutOrStdout()
 	fmt.Fprintln(out)
-	fmt.Fprintln(out, "## Team Memory")
+	fmt.Fprintln(out, "## Team Context")
 	fmt.Fprintln(out)
 
 	if tc.Stale {
-		fmt.Fprintf(out, "> **Warning:** Team memory may be stale (last sync %s ago). Run `ox doctor` to diagnose.\n\n", tc.StaleSince)
+		fmt.Fprintf(out, "> **Warning:** Team context may be stale (last sync %s ago). Run `ox doctor` to diagnose.\n\n", tc.StaleSince)
 	}
 
-	// MEMORY.md — always full content
-	if tc.MemoryContent != "" {
-		fmt.Fprintln(out, "### MEMORY.md")
-		fmt.Fprintln(out, tc.MemoryContent)
-		fmt.Fprintln(out)
-	}
-
-	// SOUL.md, TEAM.md, GUIDE.md — reference pointers
-	if tc.SoulHint != "" || tc.TeamHint != "" || guideEnabled {
+	if tc.SoulHint != "" || tc.TeamHint != "" {
 		fmt.Fprintln(out, "### Available Context")
 		if tc.SoulHint != "" {
 			fmt.Fprintf(out, "- SOUL.md: %s (team identity and values — read when needed)\n", tc.SoulHint)
 		}
 		if tc.TeamHint != "" {
 			fmt.Fprintf(out, "- TEAM.md: %s (team members and patterns — read when needed)\n", tc.TeamHint)
-		}
-		if guideEnabled {
-			fmt.Fprintf(out, "- GUIDE.md: %s (observation guidance — read before using 'ox memory put')\n", tc.ObservationGuideHint)
-		}
-		fmt.Fprintln(out)
-	}
-
-	// observation recording — behavioral directive (not just a tool reference)
-	if guideEnabled {
-		fmt.Fprintln(out, "### Observation Recording (Active)")
-		fmt.Fprintln(out, "Proactively record observations throughout this session using `ox memory put`.")
-		fmt.Fprintln(out, "Record decisions, discoveries, questions, and notable events as they happen — don't wait to be asked.")
-		fmt.Fprintf(out, "Read GUIDE.md first for what to capture: %s\n", tc.ObservationGuideHint)
-		fmt.Fprintln(out)
-	}
-
-	// progressive disclosure
-	hasTimeline := len(tc.MemoryDaily) > 0 || len(tc.MemoryWeekly) > 0 || len(tc.MemoryMonthly) > 0
-	if hasTimeline {
-		fmt.Fprintln(out, "### Progressive Disclosure")
-		fmt.Fprintln(out, "For deeper context beyond MEMORY.md:")
-		if len(tc.MemoryDaily) > 0 {
-			fmt.Fprintf(out, "- Recent: memory/daily/ (%d files — what happened recently)\n", len(tc.MemoryDaily))
-		}
-		if len(tc.MemoryWeekly) > 0 {
-			fmt.Fprintf(out, "- Patterns: memory/weekly/ (%d files — weekly themes)\n", len(tc.MemoryWeekly))
-		}
-		if len(tc.MemoryMonthly) > 0 {
-			fmt.Fprintf(out, "- Trends: memory/monthly/ (%d files — monthly consolidation)\n", len(tc.MemoryMonthly))
 		}
 		fmt.Fprintln(out)
 	}

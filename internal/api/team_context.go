@@ -15,7 +15,7 @@ import (
 )
 
 // teamContextPath is the cloud endpoint that returns a team's full context
-// (docs + AGENTS.md + CLAUDE.md + MEMORY.md) for HTTP-only ephemeral
+// (docs + AGENTS.md + CLAUDE.md) for HTTP-only ephemeral
 // consumers that cannot perform a git clone of the team-context repo.
 //
 // Contract: GET /api/v1/teams/{team_id}/context returns a JSON
@@ -37,7 +37,6 @@ type TeamContextContentResponse struct {
 	Docs     []TeamContextDoc `json:"docs"`
 	AgentsMD string           `json:"agents_md"`
 	ClaudeMD string           `json:"claude_md"`
-	Memory   string           `json:"memory"`
 
 	// Skills and Rules are additive: a server that predates them omits the
 	// keys, which decodes as nil, and ox then leaves skills and rules on disk
