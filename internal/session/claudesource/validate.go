@@ -685,18 +685,48 @@ func ignoredByCheckout(root, dir string, committedOnly bool) (bool, error) {
 }
 
 // committedUnchanged reports whether the file at source, relative to root, is
-// in the last commit exactly as it is on disk: tracked, with nothing staged or
-// changed. git status lists the file otherwise (untracked, ignored, staged, or
-// changed), so an empty answer is the only "committed". A file with any change
+// in the last commit with the content it has on disk. It compares git's own
+// object IDs: the blob HEAD records for the path, and the one the file on disk
+// hashes to under the same filters a commit applies. The index is never asked,
+// so a flag that hides an edit from git status (assume-unchanged,
+// skip-worktree) cannot make an uncommitted rule count. A file with any change
 // not yet committed does not count, even when the rule that won was committed
-// before it: the check is on the file, so it cannot be fooled by line numbers.
+// before it.
 func committedUnchanged(root, source string) (bool, error) {
-	out, err := gitProbe(root, "", "--no-optional-locks", "status", "--porcelain=v1", "-z",
-		"--ignored=matching", "--untracked-files=all", "--", ":(literal)"+filepath.ToSlash(source))
-	if err != nil {
-		return false, fmt.Errorf("%w: git status %s: %s", ErrUncheckable, source, err.Error())
+	rel := filepath.ToSlash(source)
+	if _, err := os.Lstat(filepath.Join(root, source)); errors.Is(err, fs.ErrNotExist) {
+		return false, nil // git read the rule from something other than this file on disk
+	} else if err != nil {
+		return false, fmt.Errorf("%w: inspect %s: %s", ErrUncheckable, source, err.Error())
 	}
-	return len(out) == 0, nil
+	if _, err := gitProbe(root, "", "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return false, nil // nothing is committed yet
+		}
+		return false, fmt.Errorf("%w: git rev-parse HEAD: %s", ErrUncheckable, err.Error())
+	}
+	tree, err := gitProbe(root, "", "ls-tree", "-z", "HEAD", "--", ":(literal)"+rel)
+	if err != nil {
+		return false, fmt.Errorf("%w: git ls-tree %s: %s", ErrUncheckable, source, err.Error())
+	}
+	if len(tree) == 0 {
+		return false, nil // not in the last commit
+	}
+	// -z: <mode> SP <type> SP <object> TAB <path> NUL
+	meta, _, found := strings.Cut(string(tree), "\t")
+	fields := strings.Fields(meta)
+	if !found || len(fields) != 3 {
+		return false, fmt.Errorf("%w: git ls-tree %s: unexpected output", ErrUncheckable, source)
+	}
+	if fields[0] != "100644" && fields[0] != "100755" {
+		return false, nil // committed as a link or a folder, not as this file
+	}
+	disk, err := gitProbe(root, "", "hash-object", "--", rel)
+	if err != nil {
+		return false, fmt.Errorf("%w: git hash-object %s: %s", ErrUncheckable, source, err.Error())
+	}
+	return strings.TrimSpace(string(disk)) == fields[2], nil
 }
 
 // gitProbe runs one read-only git command in root, bounded by

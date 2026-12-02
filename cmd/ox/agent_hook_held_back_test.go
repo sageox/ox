@@ -115,6 +115,7 @@ func TestHookCountsANestedCloneAsTheReposOnlyUnderACommittedGitignore(t *testing
 		committed string // .gitignore as last committed; "" commits none
 		onDisk    string // .gitignore on disk when the turn is captured
 		staged    bool   // the on-disk .gitignore is staged but not committed
+		indexFlag string // set on the committed .gitignore before the edit, hiding it from git status
 		captured  bool
 	}{
 		{name: "a committed rule", committed: ".runtime/\n", onDisk: ".runtime/\n", captured: true},
@@ -122,6 +123,9 @@ func TestHookCountsANestedCloneAsTheReposOnlyUnderACommittedGitignore(t *testing
 		{name: "a staged rule not yet committed", onDisk: ".runtime/\n", staged: true},
 		{name: "a rule added to the committed file and not committed", committed: "build/\n", onDisk: "build/\n.runtime/\n"},
 		{name: "a committed rule in a file with other changes not committed", committed: ".runtime/\n", onDisk: ".runtime/\nbuild/\n"},
+		// git status lists neither edit, so only a comparison with the commit sees it
+		{name: "a rule added to a committed file marked assume-unchanged", committed: "build/\n", onDisk: "build/\n.runtime/\n", indexFlag: "--assume-unchanged"},
+		{name: "a rule added to a committed file marked skip-worktree", committed: "build/\n", onDisk: "build/\n.runtime/\n", indexFlag: "--skip-worktree"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			projectRoot, agentID, source := setupHandleAfterToolTest(t)
@@ -131,6 +135,9 @@ func TestHookCountsANestedCloneAsTheReposOnlyUnderACommittedGitignore(t *testing
 				require.NoError(t, os.WriteFile(gitignore, []byte(tt.committed), 0o644))
 				isolatedGit(t, projectRoot, "add", ".gitignore")
 				isolatedGit(t, projectRoot, "commit", "--quiet", "-m", "ignore folders")
+			}
+			if tt.indexFlag != "" {
+				isolatedGit(t, projectRoot, "update-index", tt.indexFlag, ".gitignore")
 			}
 			require.NoError(t, os.WriteFile(gitignore, []byte(tt.onDisk), 0o644))
 			if tt.staged {
