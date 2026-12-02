@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/sageox/ox/internal/fileutil"
@@ -57,20 +58,8 @@ func EnsureZshenvPath(home, dir string) ZshenvOutcome {
 		out.Reason = "the install directory has a newline, carriage return or colon in its name"
 		return out
 	}
-	if v := os.Getenv(NoModifyPathEnv); v != "" && v != "0" {
-		out.Reason = NoModifyPathEnv + " is set"
-		return out
-	}
-	// zsh reads $ZDOTDIR/.zshenv when ZDOTDIR is set, so ~/.zshenv may not be
-	// the file a hook shell reads.
-	if os.Getenv("ZDOTDIR") != "" {
-		out.Reason = "ZDOTDIR is set, so zsh reads $ZDOTDIR/.zshenv instead of ~/.zshenv"
-		return out
-	}
-	// stow, chezmoi and home-manager keep ~/.zshenv as a link into a managed
-	// tree; an edit there is overwritten or breaks their next apply.
-	if info, err := os.Lstat(out.Path); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		out.Reason = "~/.zshenv is a symlink, so a dotfile manager owns it"
+	if reason := zshenvOffLimits(out.Path); reason != "" {
+		out.Reason = reason
 		return out
 	}
 
@@ -104,6 +93,32 @@ func EnsureZshenvPath(home, dir string) ZshenvOutcome {
 	return out
 }
 
+// zshenvOffLimits says why ox must not edit the startup file at path, or ""
+// when it may: the person opted out, ZDOTDIR moves the file zsh reads, or a
+// dotfile manager owns it.
+func zshenvOffLimits(path string) string {
+	if v := os.Getenv(NoModifyPathEnv); v != "" && v != "0" {
+		return NoModifyPathEnv + " is set"
+	}
+	// zsh reads $ZDOTDIR/.zshenv when ZDOTDIR is set, so ~/.zshenv may not be
+	// the file a hook shell reads.
+	if os.Getenv("ZDOTDIR") != "" {
+		return "ZDOTDIR is set, so zsh reads $ZDOTDIR/.zshenv instead of ~/.zshenv"
+	}
+	// stow, chezmoi and home-manager keep ~/.zshenv as a link into a managed
+	// tree; an edit there is overwritten or breaks their next apply.
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return "~/.zshenv is a symlink, so a dotfile manager owns it"
+	}
+	return ""
+}
+
+// zshenvPathLine is the one line inside the block. dirEscaped is already
+// escaped for the inside of a double-quoted string.
+func zshenvPathLine(dirEscaped string) string {
+	return fmt.Sprintf(`case ":$PATH:" in *":%s:"*) ;; *) export PATH="$PATH:%s" ;; esac`, dirEscaped, dirEscaped)
+}
+
 // zshenvBlock renders the block for dir. The directory is escaped for the
 // inside of a double-quoted string, so a name with $ or a backtick reads as
 // text in a file that runs on every shell (issue #1162).
@@ -113,10 +128,75 @@ func EnsureZshenvPath(home, dir string) ZshenvOutcome {
 // so an unconditional append lists dir once per nesting level. scripts/install.sh
 // writes the same line; keep the two in step.
 func zshenvBlock(dir string) string {
-	d := posixDQEscaper.Replace(dir)
 	return zshenvBlockStart + "\n" +
-		fmt.Sprintf(`case ":$PATH:" in *":%s:"*) ;; *) export PATH="$PATH:%s" ;; esac`, d, d) + "\n" +
+		zshenvPathLine(posixDQEscaper.Replace(dir)) + "\n" +
 		zshenvBlockEnd + "\n"
+}
+
+// legacyZshenvLine matches the line an earlier build wrote inside the block,
+// before it skipped a directory already on PATH. The directory part may hold
+// only literal characters and backslash escapes, what the writer produced: a
+// $ or backtick means someone edited the line, and re-emitting it in the guard
+// would run their expansion twice.
+var legacyZshenvLine = regexp.MustCompile("^export PATH=\"\\$PATH:((?:[^\"\\\\$`]|\\\\.)*)\"$")
+
+// MigrateZshenvBlock rewrites an ox block written before the guard so that it
+// has the guard, keeping the directory it already exports. It never changes
+// which directory a block names: a stable symlink directory is chosen on
+// purpose, and an upgrade that removes the versioned target must not leave
+// hooks without ox. Anything else, including a block someone edited, is left
+// as it is. Like EnsureZshenvPath it never fails the caller; Changed says
+// whether the file was written.
+func MigrateZshenvBlock(home string) ZshenvOutcome {
+	out := ZshenvOutcome{}
+	if home == "" {
+		out.Reason = "the home directory is unknown"
+		return out
+	}
+	out.Path = filepath.Join(home, ".zshenv")
+	if reason := zshenvOffLimits(out.Path); reason != "" {
+		out.Reason = reason
+		return out
+	}
+	existing, err := os.ReadFile(out.Path)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			out.Reason = fmt.Sprintf("could not read ~/.zshenv: %v", err)
+		}
+		return out
+	}
+	updated, changed := migrateLegacyZshenvBlock(string(existing))
+	if !changed {
+		return out
+	}
+	perm := os.FileMode(0o600)
+	if info, statErr := os.Stat(out.Path); statErr == nil {
+		perm = info.Mode().Perm()
+	}
+	if err := fileutil.AtomicWriteBytes(out.Path, []byte(updated), perm); err != nil {
+		out.Reason = fmt.Sprintf("could not write ~/.zshenv: %v", err)
+		return out
+	}
+	out.Changed = true
+	return out
+}
+
+// migrateLegacyZshenvBlock replaces the first ox block with its guarded form
+// when the block is exactly the three lines an earlier build wrote.
+func migrateLegacyZshenvBlock(content string) (string, bool) {
+	lines := strings.SplitAfter(content, "\n")
+	for i := 0; i+2 < len(lines); i++ {
+		if strings.TrimRight(lines[i], "\r\n") != zshenvBlockStart {
+			continue
+		}
+		m := legacyZshenvLine.FindStringSubmatch(strings.TrimRight(lines[i+1], "\r\n"))
+		if m == nil || strings.TrimRight(lines[i+2], "\r\n") != zshenvBlockEnd {
+			return content, false
+		}
+		block := zshenvBlockStart + "\n" + zshenvPathLine(m[1]) + "\n" + zshenvBlockEnd + "\n"
+		return strings.Join(lines[:i], "") + block + strings.Join(lines[i+3:], ""), true
+	}
+	return content, false
 }
 
 // withZshenvBlock returns content with block in place and whether that

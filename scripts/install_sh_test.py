@@ -503,6 +503,44 @@ class ZshenvPathTest(unittest.TestCase):
         self.assertIn("did not answer", result.stdout)
         self.assertNotIn("Terminated", result.stdout + result.stderr)
 
+    # The probe's scratch files live where only the installer can write. A
+    # sibling next to a file in a shared temp directory is a name another local
+    # user can guess and pre-create as a symlink, so the timeout marker would
+    # truncate whatever the link points to, with the installer's rights.
+    def test_a_probe_timeout_cannot_be_turned_into_a_file_truncation(self):
+        scratch = Path(self.temp.name).resolve() / "shared-tmp"
+        scratch.mkdir()
+        victim = Path(self.temp.name).resolve() / "victim.txt"
+        victim.write_text("keep me\n")
+        # a mktemp whose name an attacker already knows; -d is honored like the real one
+        fake_mktemp = self.bin / "mktemp"
+        fake_mktemp.unlink()
+        fake_mktemp.write_text(
+            "#!/bin/sh\n"
+            'case "$1" in -d) mkdir "$TMPDIR/ox-hook-probe.FIXED"; echo "$TMPDIR/ox-hook-probe.FIXED";;\n'
+            '*) : > "$TMPDIR/ox-hook-probe.FIXED"; echo "$TMPDIR/ox-hook-probe.FIXED";; esac\n')
+        fake_mktemp.chmod(0o755)
+        (scratch / "ox-hook-probe.FIXED.timeout").symlink_to(victim)
+        (scratch / "ox-hook-probe.FIXED.timeout").exists()  # the link is in place
+        zsh = self.bin / "zsh"
+        zsh.write_text("#!/bin/sh\nsleep 20\n")
+        zsh.chmod(0o755)
+        # the planted name must not be reused on the second probe either
+        result = self.finish(setup="HOOK_PROBE_TIMEOUT=1", TMPDIR=str(scratch))
+        self.assertEqual(victim.read_text(), "keep me\n", "the timeout marker followed a planted link")
+        self.assertIn("did not answer", result.stdout)
+
+    def test_the_probe_leaves_nothing_behind_in_the_temp_directory(self):
+        scratch = Path(self.temp.name).resolve() / "shared-tmp"
+        scratch.mkdir()
+        self.fake_zsh(f"{self.install_dir}/ox")
+        self.finish(TMPDIR=str(scratch))
+        zsh = self.bin / "zsh"
+        zsh.write_text("#!/bin/sh\nsleep 20\n")
+        zsh.chmod(0o755)
+        self.finish(setup="HOOK_PROBE_TIMEOUT=1", TMPDIR=str(scratch))
+        self.assertEqual(sorted(p.name for p in scratch.iterdir()), [])
+
     # The install is judged by whether a hook shell runs the installed ox, not by
     # how ~/.zshenv spells the line. A file that already works must not turn a
     # good install into exit 1 just because the installer's own PATH lacks ox

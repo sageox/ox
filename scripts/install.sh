@@ -213,10 +213,12 @@ HOOK_PROBE_TIMEOUT=5
 # HOOK_PROBE_TIMEOUT seconds (the shell is stopped; the answer is unknown).
 # There is no `timeout` on a stock macOS, so a small watchdog does the stopping.
 hook_shell_ox() {
-    local zsh_bin out pid watchdog timed_out=0 found
+    local zsh_bin dir pid watchdog timed_out=0 found
     zsh_bin=$(command -v zsh 2>/dev/null) || return 1
-    out=$(mktemp "${TMPDIR:-/tmp}/ox-hook-probe.XXXXXX" 2>/dev/null) || return 1
-    env -i HOME="${HOME:-}" ${ZDOTDIR:+ZDOTDIR="$ZDOTDIR"} PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$zsh_bin" -c 'command -v ox' >"$out" 2>/dev/null </dev/null &
+    # A private directory (mode 0700): a file or marker in a shared temp
+    # directory has a name another local user can plant as a symlink.
+    dir=$(mktemp -d "${TMPDIR:-/tmp}/ox-hook-probe.XXXXXX" 2>/dev/null) || return 1
+    env -i HOME="${HOME:-}" ${ZDOTDIR:+ZDOTDIR="$ZDOTDIR"} PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$zsh_bin" -c 'command -v ox' >"$dir/out" 2>/dev/null </dev/null &
     pid=$!
     (
         waited=0
@@ -226,17 +228,19 @@ hook_shell_ox() {
             waited=$((waited + 1))
             kill -0 "$pid" 2>/dev/null || exit 0
         done
-        kill "$pid" 2>/dev/null && : > "$out.timeout"
+        kill "$pid" 2>/dev/null && : > "$dir/timeout"
     ) >/dev/null 2>&1 &
     watchdog=$!
     wait "$pid" 2>/dev/null || true
     kill "$watchdog" 2>/dev/null || true
     wait "$watchdog" 2>/dev/null || true
-    if [[ -e "$out.timeout" ]]; then
+    if [[ -e "$dir/timeout" ]]; then
         timed_out=1
     fi
-    found=$(tail -n 1 "$out" 2>/dev/null) || true
-    rm -f "$out" "$out.timeout"
+    found=$(tail -n 1 "$dir/out" 2>/dev/null) || true
+    if [[ -n "$dir" ]]; then
+        rm -rf "$dir"
+    fi
     if [[ $timed_out -eq 1 ]]; then
         return 2
     fi

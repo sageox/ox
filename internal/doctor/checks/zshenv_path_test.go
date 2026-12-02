@@ -2,6 +2,7 @@ package checks
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -255,4 +256,131 @@ func TestEnsureZshenvPath_ExistingFileKeepsItsMode(t *testing.T) {
 	info, err := os.Stat(path)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o644), info.Mode().Perm())
+}
+
+func TestMigrateZshenvBlock(t *testing.T) {
+	legacy := func(dir string) string {
+		return "# >>> ox >>>\nexport PATH=\"$PATH:" + dir + "\"\n# <<< ox <<<\n"
+	}
+	tests := []struct {
+		name       string
+		content    string // "" means no file
+		env        map[string]string
+		want       string // expected file content
+		wantChange bool
+	}{
+		{
+			name:       "adds the guard and keeps the directory",
+			content:    "a=1\n" + legacy("/opt/ox/bin") + "b=2\n",
+			want:       "a=1\n" + zshenvBlock("/opt/ox/bin") + "b=2\n",
+			wantChange: true,
+		},
+		{
+			name:       "keeps an escaped directory byte for byte",
+			content:    legacy(`/opt/\$x/\"q\"/bin`),
+			want:       "# >>> ox >>>\n" + `case ":$PATH:" in *":/opt/\$x/\"q\"/bin:"*) ;; *) export PATH="$PATH:/opt/\$x/\"q\"/bin" ;; esac` + "\n# <<< ox <<<\n",
+			wantChange: true,
+		},
+		{name: "leaves a current block alone", content: zshenvBlock("/opt/ox/bin"), want: zshenvBlock("/opt/ox/bin")},
+		{name: "does not create a file", content: "", want: ""},
+		{name: "leaves a file without a block alone", content: "a=1\n", want: "a=1\n"},
+		{
+			// a person's own edit is not ours to reshape or to run twice
+			name:    "leaves a hand-edited block alone",
+			content: "# >>> ox >>>\nexport PATH=\"$PATH:$HOME/bin\"\nexport EXTRA=1\n# <<< ox <<<\n",
+			want:    "# >>> ox >>>\nexport PATH=\"$PATH:$HOME/bin\"\nexport EXTRA=1\n# <<< ox <<<\n",
+		},
+		{
+			name:    "leaves a line with a command substitution alone",
+			content: legacy("/opt/$(touch pwned)/bin"),
+			want:    legacy("/opt/$(touch pwned)/bin"),
+		},
+		{
+			name:    "leaves an unterminated block alone",
+			content: "# >>> ox >>>\nexport PATH=\"$PATH:/opt/ox/bin\"\n",
+			want:    "# >>> ox >>>\nexport PATH=\"$PATH:/opt/ox/bin\"\n",
+		},
+		{
+			name:    "honors the opt-out",
+			content: legacy("/opt/ox/bin"),
+			env:     map[string]string{NoModifyPathEnv: "1"},
+			want:    legacy("/opt/ox/bin"),
+		},
+		{
+			name:    "honors ZDOTDIR",
+			content: legacy("/opt/ox/bin"),
+			env:     map[string]string{"ZDOTDIR": "/elsewhere"},
+			want:    legacy("/opt/ox/bin"),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("ZDOTDIR", "")
+			t.Setenv(NoModifyPathEnv, "")
+			for k, v := range tt.env {
+				t.Setenv(k, v)
+			}
+			path := filepath.Join(home, ".zshenv")
+			if tt.content != "" {
+				require.NoError(t, os.WriteFile(path, []byte(tt.content), 0o640))
+			}
+
+			got := MigrateZshenvBlock(home)
+
+			assert.Equal(t, tt.wantChange, got.Changed, got.Reason)
+			if tt.want == "" {
+				assert.NoFileExists(t, path)
+				return
+			}
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, string(data))
+			if tt.wantChange {
+				info, err := os.Stat(path)
+				require.NoError(t, err)
+				assert.Equal(t, os.FileMode(0o640), info.Mode().Perm(), "permissions are kept")
+			}
+		})
+	}
+}
+
+func TestMigrateZshenvBlock_SymlinkIsLeftToTheDotfileManager(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ZDOTDIR", "")
+	t.Setenv(NoModifyPathEnv, "")
+	target := filepath.Join(home, "dotfiles-zshenv")
+	old := "# >>> ox >>>\nexport PATH=\"$PATH:/opt/ox/bin\"\n# <<< ox <<<\n"
+	require.NoError(t, os.WriteFile(target, []byte(old), 0o644))
+	if err := os.Symlink(target, filepath.Join(home, ".zshenv")); err != nil {
+		t.Skipf("cannot create a symlink here: %v", err)
+	}
+
+	got := MigrateZshenvBlock(home)
+
+	assert.False(t, got.Changed)
+	assert.Contains(t, got.Reason, "symlink")
+	data, err := os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Equal(t, old, string(data))
+}
+
+// The migrated block must do what the guard promises in a real zsh.
+func TestMigrateZshenvBlock_NestedZshShellsAddTheDirectoryOnce(t *testing.T) {
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skip("zsh is not installed")
+	}
+	home := t.TempDir()
+	t.Setenv("ZDOTDIR", "")
+	t.Setenv(NoModifyPathEnv, "")
+	dir := filepath.Join(home, ".local", "bin")
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".zshenv"),
+		[]byte("# >>> ox >>>\nexport PATH=\"$PATH:"+dir+"\"\n# <<< ox <<<\n"), 0o644))
+	require.True(t, MigrateZshenvBlock(home).Changed)
+
+	for depth := 1; depth <= 3; depth++ {
+		entries := nestedZsh(t, zsh, home, depth)
+		assert.Equal(t, 1, countEntry(entries, dir), "depth %d: PATH is %v", depth, entries)
+	}
 }

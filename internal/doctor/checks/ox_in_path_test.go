@@ -740,7 +740,7 @@ func TestOxInPathCheck_FixUpgradesAWorkingUnguardedBlock(t *testing.T) {
 	fixed := newCheck().Run(context.Background(), true)
 
 	assert.Equal(t, doctor.StatusPass, fixed.Status, fixed.Message)
-	assert.Contains(t, fixed.Message, "updated")
+	assert.Contains(t, fixed.Message, "updated the ox block")
 	data, err = os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, "a=1\n"+zshenvBlock(dir), string(data))
@@ -769,6 +769,43 @@ func TestOxInPathCheck_FixLeavesAWorkingCurrentOrAbsentBlockAlone(t *testing.T) 
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, current, string(data))
+}
+
+// A stable symlink (~/.local/bin/ox -> a versioned directory) is the same
+// file as the running binary, so the probe passes. The block names the stable
+// directory on purpose: an upgrade repoints the link and removes the old
+// version, and a block pinned to that version then loses ox. The migration
+// keeps the directory the block already exports.
+// Failure prevented: the named fix pins hooks to a directory an upgrade deletes.
+func TestOxInPathCheck_FixKeepsTheDirectoryOfASymlinkedInstall(t *testing.T) {
+	home := isolateHome(t)
+	versioned := fakeExecutable(t, "ox")
+	stableDir := t.TempDir()
+	stable := filepath.Join(stableDir, "ox")
+	require.NoError(t, os.Symlink(versioned, stable))
+	path := filepath.Join(home, ".zshenv")
+	run := func() doctor.CheckResult {
+		return NewOxInPathCheckForTest(nil, probeSequence(found(stable)),
+			func() (string, error) { return versioned, nil }).Run(context.Background(), true)
+	}
+
+	// an up-to-date block for the stable directory is not replaced
+	current := zshenvBlock(stableDir)
+	require.NoError(t, os.WriteFile(path, []byte(current), 0o644))
+	assert.Equal(t, doctor.StatusPass, run().Status)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, current, string(data))
+
+	// an unguarded block for the stable directory gains the guard and keeps its directory
+	legacy := "# >>> ox >>>\nexport PATH=\"$PATH:" + stableDir + "\"\n# <<< ox <<<\n"
+	require.NoError(t, os.WriteFile(path, []byte(legacy), 0o644))
+	result := run()
+	assert.Equal(t, doctor.StatusPass, result.Status, result.Message)
+	data, err = os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, zshenvBlock(stableDir), string(data))
+	assert.NotContains(t, string(data), filepath.Dir(versioned))
 }
 
 // With no ox block in ~/.zshenv, a different ox earlier on the hook PATH is
