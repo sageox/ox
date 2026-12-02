@@ -739,6 +739,7 @@ func handlePrompt(ctx *HookContext) error {
 	if agentID == "" {
 		return nil
 	}
+	continueIdleEndedRecording(ctx, agentID)
 
 	// ADR-020: emit a per-prompt nudge while the session is suspended. This
 	// fires on every UserPromptSubmit so the user cannot silently forget that
@@ -954,6 +955,66 @@ func captureHookEntriesFor(ctx *HookContext, agentID, expectedSessionPath, expec
 		// catches up for this recording
 		Transcript: hookTranscript(ctx.Input),
 	})
+}
+
+// continueIdleEndedRecording starts the recording that continues one the
+// daemon finalized while its owner sat open and idle (sageox/ox#2115). The
+// desktop app sends no new SessionStart when such a conversation resumes, so
+// its first prompt is the only signal; without this every later turn is lost.
+func continueIdleEndedRecording(ctx *HookContext, agentID string) {
+	end, ok := session.IdleEnded(ctx.ProjectRoot, agentID)
+	if !ok {
+		return
+	}
+	if state, err := session.LoadRecordingStateForAgent(ctx.ProjectRoot, agentID); err != nil || state != nil {
+		if state != nil {
+			session.ClearIdleEnded(ctx.ProjectRoot, agentID)
+		}
+		return
+	}
+	if !config.ResolveSessionRecording(ctx.ProjectRoot).IsAuto() {
+		return
+	}
+	agentSessionID := ""
+	if ctx.Marker != nil {
+		agentSessionID = ctx.Marker.AgentSessionID
+	}
+	if ctx.Input != nil && ctx.Input.SessionID != "" {
+		agentSessionID = ctx.Input.SessionID
+	}
+	status := startSessionRecording(ctx.ProjectRoot, agentID, ctx.AgentType, inheritedParentOf(ctx.ProjectRoot, agentID), end.SessionID, agentSessionID)
+	if status == nil || !status.Recording {
+		return
+	}
+	session.ClearIdleEnded(ctx.ProjectRoot, agentID)
+	bindContinuationStart(ctx, agentID, end)
+	slog.Info("hook: continued an idle-finalized recording", "agentID", agentID, "continued_from", end.SessionID)
+}
+
+// bindContinuationStart starts the continuation where the ended recording
+// stopped reading, so the turns it already holds are not recorded twice. Only
+// the transcript this hook names is bound: the idle end marker is a file in
+// the sessions folder, never proof of which transcript is this conversation's.
+func bindContinuationStart(ctx *HookContext, agentID string, end session.IdleEnd) {
+	named := hookTranscript(ctx.Input).Path
+	if named == "" || named != end.SessionFile || end.SourceOffset <= 0 {
+		return
+	}
+	if info, err := os.Stat(named); err != nil || info.Size() < end.SourceOffset {
+		return
+	}
+	err := session.UpdateRecordingStateForAgent(ctx.ProjectRoot, agentID, func(s *session.RecordingState) {
+		if s.SessionFile == "" {
+			s.SessionFile = named
+		}
+		if s.SessionFile != named || s.SourceOffset > 0 {
+			return
+		}
+		s.StartOffset, s.StartOffsetKnown, s.SourceOffset = end.SourceOffset, true, end.SourceOffset
+	})
+	if err != nil {
+		slog.Warn("hook: continuation start not bound; earlier turns are told apart by time", "agentID", agentID, "error", err)
+	}
 }
 
 // hookTranscript is the transcript the agent named on this hook's stdin.

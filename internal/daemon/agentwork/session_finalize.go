@@ -633,7 +633,7 @@ func (h *SessionFinalizeHandler) detectInDir(sessionsDir, ledgerPath string, rep
 		// The time threshold remains acceptable for the NON-draft recovery
 		// further below, where it has always been the fallback and no
 		// still-live claim is being overridden.
-		abandoned := hasRecordingMarker && (recMethod == stalenessPIDDead || recMethod == stalenessUploadOrphaned)
+		abandoned := hasRecordingMarker && (recMethod == stalenessPIDDead || recMethod == stalenessUploadOrphaned || recMethod == stalenessOwnerIdle)
 
 		_, isDraft, metaErr := lfs.PreservedSessionIDAndDraft(sessionDir)
 
@@ -762,6 +762,10 @@ func (h *SessionFinalizeHandler) detectInDir(sessionsDir, ledgerPath string, rep
 					if recMethod == stalenessUploadOrphaned && session.PendingUploadID(sessionDir) == "" {
 						return errors.New("pending upload no longer matches the recording")
 					}
+					// a turn that arrived since owns the recording again
+					if recMethod == stalenessOwnerIdle && !stillOwnerIdle(recPath, h.pidLookup, h.logger) {
+						return errors.New("idle recording became active")
+					}
 					var err error
 					hasRaw, err = recoverRawFromSessionFile(h.logger, recPath, sessionDir, rawPath, h.projectRoot)
 					if err != nil {
@@ -771,6 +775,9 @@ func (h *SessionFinalizeHandler) detectInDir(sessionsDir, ledgerPath string, rep
 					// without one, keep the marker and retry on a later pass.
 					if err := holdIfRecordedManual(sessionDir); err != nil {
 						return err
+					}
+					if recMethod == stalenessOwnerIdle {
+						markIdleEnded(h.logger, recPath, h.projectRoot)
 					}
 					// A queued watcher must observe the cleared marker before it
 					// acquires this lock and tries to resume the old cursor.
@@ -3248,12 +3255,28 @@ func extractPayload(item *WorkItem) (*SessionFinalizePayload, error) {
 // parent_pid with no daemon state to fall back on), so it means "nobody could
 // be asked, and it has been a long time" — never "the owner died".
 const (
-	stalenessPIDDead        = "pid_dead"
-	stalenessPIDDeadGrace   = "pid_dead_grace_period"
-	stalenessPIDAlive       = "pid_alive"
+	stalenessPIDDead      = "pid_dead"
+	stalenessPIDDeadGrace = "pid_dead_grace_period"
+	stalenessPIDAlive     = "pid_alive"
+	// stalenessOwnerIdle: a Claude owner is alive but no hook has fired past
+	// the threshold; finalize it and let its next prompt continue it
+	stalenessOwnerIdle      = "owner_idle"
 	stalenessTimeThreshold  = "time_threshold"
 	stalenessTimeNotReached = "time_not_reached"
 )
+
+// idleSince is how long a recording has gone without a hook: since its last
+// one, else since it started, else since its marker was written.
+func idleSince(startedAt time.Time, lastHookAt *time.Time, info os.FileInfo) time.Duration {
+	switch {
+	case lastHookAt != nil:
+		return time.Since(*lastHookAt)
+	case !startedAt.IsZero():
+		return time.Since(startedAt)
+	default:
+		return time.Since(info.ModTime())
+	}
+}
 
 // isStaleRecording reads a .recording.json file and determines if the recording
 // is abandoned. Checks PID liveness first (instant detection), then falls back
@@ -3330,6 +3353,15 @@ func isStaleRecording(recPath string, info os.FileInfo, pidLookup func(string) i
 			}
 			logger.Debug("recording process dead, marking stale", "pid", pid, "age", age)
 			return true, age, stalenessPIDDead
+		}
+		// Claude's desktop app keeps each sidebar session's process alive
+		// with no SessionEnd, so a live owner idle past the threshold is
+		// finalized; its next prompt continues it (sageox/ox#2115).
+		if state.AdapterName == "claude-code" {
+			if idle := idleSince(state.StartedAt, state.LastHookAt, info); idle > session.OwnerIdleFinalizeAfter {
+				logger.Debug("recording process alive but idle, marking stale", "pid", pid, "idle", idle)
+				return true, idle, stalenessOwnerIdle
+			}
 		}
 		logger.Debug("recording process alive, skipping", "pid", pid)
 		return false, age, stalenessPIDAlive
@@ -4648,4 +4680,41 @@ func liveStreamUnfinished(dir string) bool {
 // hasPauseHistory reports whether a recording was ever paused.
 func hasPauseHistory(lifecycle []session.LifecycleEvent) bool {
 	return slices.ContainsFunc(lifecycle, func(e session.LifecycleEvent) bool { return e.Action == session.LifecycleActionPause })
+}
+
+// stillOwnerIdle re-reads the marker under the capture lock: a hook that fired
+// after detect looked moved last_hook_at, and the recording is live again.
+func stillOwnerIdle(recPath string, pidLookup func(string) int, logger *slog.Logger) bool {
+	info, err := os.Stat(recPath)
+	if err != nil {
+		return false
+	}
+	_, _, method := isStaleRecording(recPath, info, pidLookup, logger)
+	return method == stalenessOwnerIdle
+}
+
+// markIdleEnded leaves the breadcrumb that lets the owner's next prompt start
+// a continuation of the recording an idle finalize is about to clear.
+func markIdleEnded(logger *slog.Logger, recPath, fallbackProjectRoot string) {
+	var state struct {
+		AgentID       string `json:"agent_id"`
+		SessionID     string `json:"session_id"`
+		WorkspacePath string `json:"workspace_path"`
+		SessionFile   string `json:"session_file"`
+		SourceOffset  int64  `json:"source_offset"`
+	}
+	data, err := os.ReadFile(recPath)
+	if err == nil {
+		err = json.Unmarshal(data, &state)
+	}
+	root := state.WorkspacePath
+	if root == "" {
+		root = fallbackProjectRoot
+	}
+	if err == nil {
+		err = session.MarkIdleEnded(root, state.AgentID, session.IdleEnd{SessionID: state.SessionID, SessionFile: state.SessionFile, SourceOffset: state.SourceOffset})
+	}
+	if err != nil {
+		logger.Warn("idle finalize: continuation breadcrumb not written", "session", filepath.Base(filepath.Dir(recPath)), "err", err)
+	}
 }

@@ -1445,6 +1445,67 @@ func ConsumeExplicitStop(projectRoot, agentID string) bool {
 	return found
 }
 
+const idleEndedMarker = ".session_idle_ended"
+
+// IdleEnd is what an idle finalize leaves for the owner's next prompt: the
+// recording it ended and where that recording stopped reading its transcript.
+type IdleEnd struct {
+	SessionID    string `json:"session_id"`
+	SessionFile  string `json:"session_file,omitempty"`
+	SourceOffset int64  `json:"source_offset,omitempty"`
+}
+
+// MarkIdleEnded records that the daemon finalized this agent's recording
+// because its owner stayed open but idle (sageox/ox#2115). The owner's next
+// prompt reads it to start a recording that continues the ended one.
+func MarkIdleEnded(projectRoot, agentID string, end IdleEnd) error {
+	if projectRoot == "" || agentID == "" {
+		return fmt.Errorf("idle end marker needs a project and agent (project=%q agent=%q)", projectRoot, agentID)
+	}
+	dir := resolveSessionsWritePath(projectRoot)
+	if dir == "" {
+		return fmt.Errorf("could not write idle end marker for project=%s agent=%s: no sessions directory", projectRoot, agentID)
+	}
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return fmt.Errorf("create sessions dir for idle end marker: %w", err)
+	}
+	data, err := json.Marshal(end)
+	if err != nil {
+		return fmt.Errorf("encode idle end marker: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, idleEndedMarker+"."+agentID), data, 0600); err != nil {
+		return fmt.Errorf("write idle end marker: %w", err)
+	}
+	return nil
+}
+
+// IdleEnded reports whether an idle finalize ended this agent's recording.
+func IdleEnded(projectRoot, agentID string) (IdleEnd, bool) {
+	if projectRoot == "" || agentID == "" {
+		return IdleEnd{}, false
+	}
+	for _, dir := range sessionsSearchPaths(projectRoot) {
+		data, err := os.ReadFile(filepath.Join(dir, idleEndedMarker+"."+agentID))
+		if err != nil {
+			continue
+		}
+		var end IdleEnd
+		_ = json.Unmarshal(data, &end) // an unreadable one still says the recording ended
+		return end, true
+	}
+	return IdleEnd{}, false
+}
+
+// ClearIdleEnded removes the idle end marker once a continuation started.
+func ClearIdleEnded(projectRoot, agentID string) {
+	if projectRoot == "" || agentID == "" {
+		return
+	}
+	for _, dir := range sessionsSearchPaths(projectRoot) {
+		_ = os.Remove(filepath.Join(dir, idleEndedMarker+"."+agentID))
+	}
+}
+
 // sessionsSearchPaths returns the sessions directory paths to search for reads.
 // Used by LoadRecordingState, ConsumeExplicitStop, and cleanup functions.
 //
@@ -1512,6 +1573,21 @@ const staleEmptyThreshold = 48 * time.Hour
 // even with a dead PID. Handles the race where FindAgentAncestorPID() returns
 // a transient shell PID that dies immediately after session start.
 const GhostGracePeriod = 10 * time.Minute
+
+// OwnerIdleFinalizeAfter is how long a Claude recording whose owner process
+// stays open may go without a hook before the daemon finalizes it. The desktop
+// app keeps every sidebar session's process alive and sends no SessionEnd;
+// the owner's next prompt continues the recording (sageox/ox#2115).
+const OwnerIdleFinalizeAfter = 24 * time.Hour
+
+// IdleFor is how long the recording has gone without a hook: since its last
+// one, else since it started.
+func (r *RecordingState) IdleFor() time.Duration {
+	if r.LastHookAt != nil {
+		return time.Since(*r.LastHookAt)
+	}
+	return time.Since(r.StartedAt)
+}
 
 // orphanStubGracePeriod is how long a header-only session dir must exist before
 // the marker-independent orphan sweep (CleanupOrphanedStubsInDir) will remove

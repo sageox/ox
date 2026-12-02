@@ -1,0 +1,85 @@
+package main
+
+import (
+	"encoding/json"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sageox/agentx"
+	"github.com/sageox/ox/internal/daemon/agentwork"
+	"github.com/sageox/ox/internal/session"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// Customer promise (sageox/ox#2115): a Claude desktop app session left open
+// in the sidebar reaches the Ledger, and a turn I take in it later is
+// recorded too. The app keeps the session's process alive and sends no
+// SessionEnd, and no new SessionStart when the conversation resumes.
+//
+// Failures prevented: the daemon treated the live process as proof the
+// recording was active and never finalized it; and once finalized, every
+// later turn's hook found no recording and captured nothing.
+func TestClaudeDesktopIdleSession_IsFinalizedAndItsNextPromptContinuesIt(t *testing.T) {
+	r := newClaudeRecordingFixture(t)
+	const native = "6b0c1f0e-2115-4d6a-9c3e-0d1e2f3a4b5c"
+	r.write(native, r.title(native))
+	agentID := r.prime(native)
+	earlier := time.Now().UTC()
+	r.append(native,
+		r.turn(native, "user", "FIRST-PROMPT: add a retry budget", earlier),
+		r.turn(native, "assistant", "FIRST-REPLY: budget added", earlier.Add(time.Second)))
+	r.afterTool(agentID)
+	first := r.recording(agentID)
+	require.NotNil(t, first)
+
+	// the app's process lives on, and no hook has fired for a day (the turns'
+	// own times stay close, so only the byte boundary keeps them apart)
+	dayAgo := time.Now().UTC().Add(-25 * time.Hour)
+	require.NoError(t, session.UpdateRecordingStateForAgent(r.projectRoot, agentID, func(s *session.RecordingState) {
+		s.ParentPID = os.Getpid()
+		s.ParentStartTime = session.ParentStartTimeOf(os.Getpid())
+		s.StartedAt = dayAgo
+		s.LastHookAt = &dayAgo
+	}))
+
+	items, err := agentwork.NewSessionFinalizeHandlerForTest(slog.Default()).Detect(r.ledgerPath)
+	require.NoError(t, err)
+	name := session.GetSessionName(first.SessionPath)
+	queued := false
+	for _, item := range items {
+		queued = queued || strings.Contains(item.DedupKey, name)
+	}
+	assert.True(t, queued, "the idle session is queued for finalize: %+v", items)
+	assert.Nil(t, r.recording(agentID), "the idle recording is finalized while its owner lives")
+	raw, err := os.ReadFile(filepath.Join(first.SessionPath, "raw.jsonl"))
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "FIRST-PROMPT", "the finalized recording holds the turns before the idle spell")
+
+	// the conversation resumes in the same process: no SessionStart, a prompt
+	marker := &SessionMarker{AgentID: agentID, AgentSessionID: native, RecordingSessionID: first.SessionID}
+	stdin, err := json.Marshal(map[string]string{"session_id": native, "transcript_path": filepath.Join(r.bucket, native+".jsonl"), "hook_event_name": "UserPromptSubmit"})
+	require.NoError(t, err)
+	prompt := &HookContext{Phase: phasePrompt, AgentType: "claude-code", ProjectRoot: r.projectRoot, Marker: marker,
+		Input: &agentx.HookInput{SessionID: native, RawBytes: stdin}}
+	require.NoError(t, handlePrompt(prompt))
+	now := time.Now().UTC()
+	r.append(native,
+		r.turn(native, "user", "SECOND-PROMPT: now cap it per host", now),
+		r.turn(native, "assistant", "SECOND-REPLY: capped per host", now.Add(time.Second)))
+	r.afterTool(agentID)
+
+	second := r.recording(agentID)
+	require.NotNil(t, second, "the next prompt starts a recording")
+	assert.NotEqual(t, first.SessionID, second.SessionID)
+	assert.Equal(t, first.SessionID, second.ContinuedFromSessionID, "the new recording continues the finalized one")
+	r.requireCaptured(agentID, []string{"SECOND-PROMPT", "SECOND-REPLY"}, []string{"FIRST-PROMPT", "FIRST-REPLY"})
+
+	// a later prompt in the continued recording starts nothing new
+	require.NoError(t, handlePrompt(prompt))
+	assert.Equal(t, second.SessionID, r.recording(agentID).SessionID)
+}
