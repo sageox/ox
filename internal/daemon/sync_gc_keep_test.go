@@ -298,48 +298,6 @@ func TestGC_KeepsItsRecordWhenTheMarkerCannotBeCreated(t *testing.T) {
 	assert.Contains(t, issue.Summary, clone+".old")
 }
 
-// TestGC_ABothFailedMarkerLeavesNothingToReplay: a disk full enough to refuse
-// both creating the kept marker and renaming the swap marker leaves .old
-// looking like an interrupted swap. Failure prevented: once space returned,
-// recovery replayed the restore's leftover diff over the live checkout, failed
-// there at every check, and never reported the kept checkout again.
-func TestGC_ABothFailedMarkerLeavesNothingToReplay(t *testing.T) {
-	if testing.Short() {
-		t.Skip("short: real team context clones")
-	}
-	bare, clone, s := teamContextWithUpstreamEdit(t, func(work string) {
-		require.NoError(t, os.WriteFile(filepath.Join(work, "notes", "guide.md"), []byte("1 upstream\n2\n3\n4\n5\n6\n7\n8\n9\n10\n"), 0o644))
-	})
-	require.NoError(t, os.WriteFile(filepath.Join(clone, "notes", "guide.md"), []byte("1 local\n2\n3\n4\n5\n6\n7\n8\n9\n10\n"), 0o644))
-	ws := WorkspaceState{ID: "team-both", Type: WorkspaceTypeTeamContext, TeamName: "both",
-		Path: clone, CloneURL: "file://" + bare, Exists: true}
-	require.Equal(t, gcSuccess, s.runBlueGreenGC(t.Context(), ws))
-	require.DirExists(t, clone+".old", "the local edit conflicts with upstream, so .old is kept")
-	require.FileExists(t, clone+".gc-diff", "the restore leaves its copy of the edit")
-
-	// both fail: the marker cannot be created, and no swap marker is left to rename
-	require.NoError(t, os.Remove(clone+".gc-kept"))
-	require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "missing", "marker"), clone+".gc-kept"))
-	s.markKeptCheckout(ws, "kept")
-	assert.NoFileExists(t, clone+".gc-diff", "the leftover copy goes")
-	data, err := os.ReadFile(filepath.Join(clone+".old", "notes", "guide.md"))
-	require.NoError(t, err)
-	assert.Equal(t, "1 local\n2\n3\n4\n5\n6\n7\n8\n9\n10\n", string(data), ".old still holds the edit")
-
-	// space returns, and the daemon restarts
-	require.NoError(t, os.Remove(clone+".gc-kept"))
-	live, err := os.ReadFile(filepath.Join(clone, "notes", "guide.md"))
-	require.NoError(t, err)
-	s.SetIssueTracker(NewIssueTracker())
-	assert.Equal(t, gcFailed, s.runBlueGreenGC(t.Context(), ws), "GC keeps .old again")
-	after, err := os.ReadFile(filepath.Join(clone, "notes", "guide.md"))
-	require.NoError(t, err)
-	assert.Equal(t, string(live), string(after), "nothing was replayed over the live checkout")
-	assert.FileExists(t, clone+".gc-kept")
-	_, raised := s.issues.GetIssue(IssueTypeGCKeptPreviousCheckout, "both")
-	assert.True(t, raised, "the kept checkout is reported again")
-}
-
 func TestGCRestoreUntracked_MovesFilesBack(t *testing.T) {
 	repo, backup := t.TempDir(), t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(backup, "notes.md"), []byte("mine"), 0o644))

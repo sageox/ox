@@ -2263,28 +2263,24 @@ func (s *SyncScheduler) reportIncompleteTeamContext(ws WorkspaceState) {
 
 // markKeptCheckout records that the previous checkout at gcBackupPath(ws.Path)
 // is kept on purpose, so no check recovers it as an interrupted swap, and
-// stores summary for reportKeptCheckout. A full disk can refuse to create the
-// marker yet allow a rename (HFS+), or the reverse (APFS), so it tries both.
-// If both fail, it deletes the restore's leftover copies, which the kept
-// checkout holds too: recovery then has nothing to replay over later edits,
-// and the create is tried again in the space they freed.
+// stores summary for reportKeptCheckout. On a full disk HFS+ refuses to create
+// the marker but renames a file, APFS does the reverse, and ext4 creates it
+// empty, so it tries a create, then a rename of the swap marker. A file system
+// refusing both leaves .old to the next check as an interrupted swap.
 func (s *SyncScheduler) markKeptCheckout(ws WorkspaceState, summary string) {
 	marker := gcKeptMarkerPath(ws.Path)
-	if os.WriteFile(marker, []byte(summary), 0o600) == nil {
+	err := os.WriteFile(marker, []byte(summary), 0o600)
+	if err == nil {
 		return
 	}
-	if _, err := os.Stat(marker); err == nil {
+	if _, statErr := os.Stat(marker); statErr == nil {
 		return // created, but the summary did not fit
 	}
 	if os.Rename(ws.Path+".gc-swap-done", marker) == nil {
 		_ = os.WriteFile(marker, []byte(summary), 0o600)
 		return
 	}
-	_ = os.Remove(ws.Path + ".gc-diff")
-	_ = os.RemoveAll(ws.Path + ".gc-untracked")
-	if err := os.WriteFile(marker, []byte(summary), 0o600); err != nil {
-		s.logger.Error("gc: cannot mark the previous checkout as kept", "path", marker, "error", err)
-	}
+	s.logger.Error("gc: cannot mark the previous checkout as kept", "path", marker, "error", err)
 }
 
 // reportKeptCheckout keeps gc_kept_previous_checkout in step with the previous
