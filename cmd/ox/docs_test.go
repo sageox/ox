@@ -12,15 +12,14 @@ func TestPrepareDocsCommandTreeExcludesExperimentalCommands(t *testing.T) {
 	attest := &cobra.Command{Use: "attest"}
 	bulletin := &cobra.Command{Use: "bulletin"}
 	scout := &cobra.Command{Use: "scout"}
-	memory := &cobra.Command{Use: "memory"}
 	completion := &cobra.Command{Use: "completion"}
 	carts := &cobra.Command{Use: "carts"}
 	cartAnalyze := &cobra.Command{Use: "cart-analyze"}
-	root.AddCommand(attest, bulletin, scout, memory, carts, cartAnalyze, completion)
+	root.AddCommand(attest, bulletin, scout, carts, cartAnalyze, completion)
 
 	prepareDocsCommandTree(root)
 
-	for _, command := range []*cobra.Command{attest, bulletin, scout, memory, completion} {
+	for _, command := range []*cobra.Command{attest, bulletin, scout, completion} {
 		if commandRegistered(root, command) {
 			t.Errorf("%s command remains registered", command.Name())
 		}

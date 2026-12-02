@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// uses initTestGitRepo from memory_put_write_test.go
+// uses initTestGitRepo from session_upload_push_test.go
 
 func TestSessionUncommitted_CleanLedger(t *testing.T) {
 	ledger := t.TempDir()

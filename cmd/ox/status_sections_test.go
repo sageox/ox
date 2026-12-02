@@ -194,6 +194,13 @@ func TestRenderDaemonSyncSection_StoppedDaemonWording(t *testing.T) {
 			wantOmits:          []string{"ox init", "ox daemon start"},
 		},
 		{
+			name:               "running but slow to answer is neither not-started nor a restart order",
+			state:              daemon.DaemonStateRunning,
+			projectInitialized: true,
+			wantContains:       []string{"busy or slow", "ox doctor"},
+			wantOmits:          []string{"not started", "auto-start", "restart"},
+		},
+		{
 			name:               "stuck recommends a restart, not init",
 			state:              daemon.DaemonStateStuck,
 			projectInitialized: false,
@@ -219,6 +226,48 @@ func TestRenderDaemonSyncSection_StoppedDaemonWording(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestRenderDaemonSyncSection_ShowsLastSyncFromAnyWorkspace pins that the
+// "last @" time comes from the same source `ox doctor` reads.
+//
+// Failure prevented: the Total syncs row read the scheduler's own timestamp,
+// which only the Ledger pull set. `ox status` and `ox doctor` printed
+// different last-sync answers for the same daemon, and neither said why.
+func TestRenderDaemonSyncSection_ShowsLastSyncFromAnyWorkspace(t *testing.T) {
+	synced := time.Date(2026, 11, 30, 9, 15, 0, 0, time.Local)
+	ds := &daemon.StatusData{
+		Running: true, Pid: 42, Uptime: 2 * time.Hour,
+		TotalSyncs: 100, SyncsLastHour: 100, // scheduler LastSync stays zero
+		Workspaces: map[string][]daemon.WorkspaceSyncStatus{
+			"team-context": {{LastSync: synced}},
+		},
+	}
+
+	got := renderDaemonSyncSection(ds, nil, nil, false, true)
+
+	if want := "last @ " + synced.Format("2006-01-02 15:04:05"); !strings.Contains(got, want) {
+		t.Errorf("output %q should contain %q", got, want)
+	}
+}
+
+// TestRenderDaemonSyncSection_UnresponsiveLineFitsEightyColumns pins design
+// rule 12 for the new "running but not answering" diagnostic.
+//
+// Failure prevented: a 20-column label plus a 75-character message wrapped in
+// an 80-column terminal, breaking the row layout every other status line keeps.
+func TestRenderDaemonSyncSection_UnresponsiveLineFitsEightyColumns(t *testing.T) {
+	prev := daemonGetState
+	daemonGetState = func() daemon.DaemonState { return daemon.DaemonStateRunning }
+	t.Cleanup(func() { daemonGetState = prev })
+
+	got := renderDaemonSyncSection(nil, nil, nil, false, true)
+
+	for _, line := range strings.Split(stripANSIBubbles(got), "\n") {
+		if w := len([]rune(line)); w > 80 {
+			t.Errorf("line is %d columns, want at most 80: %q", w, line)
+		}
 	}
 }
 

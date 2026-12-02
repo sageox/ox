@@ -25,12 +25,6 @@ func applyPatch(f *Flags, p *Patch) {
 	if p.WhisperEnabled != nil {
 		f.WhisperEnabled = *p.WhisperEnabled
 	}
-	if p.DistillEnabled != nil {
-		f.DistillEnabled = *p.DistillEnabled
-	}
-	if p.AutoDistill != nil {
-		f.AutoDistill = *p.AutoDistill
-	}
 	if p.TUIEnabled != nil {
 		f.TUIEnabled = *p.TUIEnabled
 	}

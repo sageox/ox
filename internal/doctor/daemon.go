@@ -167,18 +167,40 @@ func (c *DaemonSyncStatusCheck) Run(_ context.Context, _ bool) CheckResult {
 		}
 	}
 
-	if status.LastSync.IsZero() {
+	return syncStatusResult(status)
+}
+
+// syncStatusResult turns the daemon's status into the "last sync" check result.
+//
+// It reads the same sync time and sync count as `ox status`
+// (StatusData.LatestSync and TotalSyncs), so the two commands agree. A daemon
+// that counted syncs is never reported as "never".
+func syncStatusResult(status *daemon.StatusData) CheckResult {
+	name := (&DaemonSyncStatusCheck{}).Name()
+	lastSync := status.LatestSync()
+
+	if lastSync.IsZero() {
+		// counted syncs without a timestamp: say so rather than "never"
+		if status.TotalSyncs > 0 {
+			return CheckResult{
+				Name:    name,
+				Status:  StatusWarn,
+				Message: "unknown",
+				Fix: fmt.Sprintf("Daemon counted %d syncs but reported no sync time. Run `ox daemon restart`",
+					status.TotalSyncs),
+			}
+		}
 		// grace period: daemon just started, first sync not completed yet
 		if status.Uptime < DaemonBootstrapGrace {
 			return CheckResult{
-				Name:    c.Name(),
+				Name:    name,
 				Status:  StatusSkip,
 				Message: "initial sync pending",
 				Fix:     "daemon just started, first sync cycle not completed yet",
 			}
 		}
 		return CheckResult{
-			Name:    c.Name(),
+			Name:    name,
 			Status:  StatusWarn,
 			Message: "never",
 			Fix:     "Daemon started but no sync completed yet",
@@ -186,12 +208,12 @@ func (c *DaemonSyncStatusCheck) Run(_ context.Context, _ bool) CheckResult {
 	}
 
 	// calculate time since last sync
-	sinceSync := time.Since(status.LastSync)
+	sinceSync := time.Since(lastSync)
 
 	// warning if last sync was > 1 hour ago
 	if sinceSync > time.Hour {
 		return CheckResult{
-			Name:    c.Name(),
+			Name:    name,
 			Status:  StatusWarn,
 			Message: formatDuration(sinceSync) + " ago",
 			Fix:     "No sync in over an hour. Check network or remote access",
@@ -199,7 +221,7 @@ func (c *DaemonSyncStatusCheck) Run(_ context.Context, _ bool) CheckResult {
 	}
 
 	return CheckResult{
-		Name:    c.Name(),
+		Name:    name,
 		Status:  StatusPass,
 		Message: formatDuration(sinceSync) + " ago",
 	}

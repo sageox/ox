@@ -17,7 +17,7 @@ Its typical layout is:
 
     <team-context>/
       AGENTS.md                  # team-wide preamble
-      MEMORY.md                  # team memory (already inlined into prime)
+      MEMORY.md                  # legacy team memory (kept on disk, not read by prime)
       agents/
         rules/
           <topic>.md             # one concern per file
@@ -26,7 +26,7 @@ Its typical layout is:
         commands/                # read on demand, not slash commands
         profiles/                # AI coworker profiles
       discussions/               # archived team meetings
-      memory/                    # daily/weekly/monthly summaries
+      memory/                    # legacy memory notes and summaries (kept on disk, not read by prime)
       documents/                 # imported docs
 
 ## How to Discover and Read Them
@@ -39,7 +39,7 @@ Each rule has exactly one delivery path for the active AI coworker:
 - `visibility: indexed` rules are cataloged by prime with their name,
   description, and path, then read on demand.
 
-`ox agent prime` also includes Team AGENTS.md / CLAUDE.md and Team MEMORY.md.
+`ox agent prime` also includes Team AGENTS.md / CLAUDE.md.
 To read an indexed Team Rule, use the Read tool with the absolute path shown in
 prime's `<team-rules>` block.
 

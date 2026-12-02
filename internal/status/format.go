@@ -175,6 +175,33 @@ func FormatDurationShort(d time.Duration) string {
 	return fmt.Sprintf("%.1fh", d.Hours())
 }
 
+// UnpushedWarnThreshold is the number of unpushed commits at which a Ledger or
+// Team Context stops being "behind by a normal amount" and gets a warning.
+// One or two commits are the daemon's ordinary push batching; three or more
+// mean pushes are not landing (for example a commit nothing pushes, #1477).
+const UnpushedWarnThreshold = 3
+
+// RepoSyncSummary describes what a repo holds that the remote does not:
+// uncommitted files and unpushed commits, or "synced" when it holds neither.
+// `ox status` (text and JSON) builds its repo line from this one function.
+func RepoSyncSummary(s GitRepoStatus) string {
+	var parts []string
+	if s.UncommittedCount > 0 {
+		parts = append(parts, fmt.Sprintf("%d uncommitted", s.UncommittedCount))
+	}
+	if s.AheadCount > 0 {
+		noun := "commits"
+		if s.AheadCount == 1 {
+			noun = "commit"
+		}
+		parts = append(parts, fmt.Sprintf("%d unpushed %s", s.AheadCount, noun))
+	}
+	if len(parts) == 0 {
+		return "synced"
+	}
+	return strings.Join(parts, ", ")
+}
+
 // FormatGitRepoStatus formats the git repo status for display.
 // Returns a human-readable status string and a semantic type for styling.
 func FormatGitRepoStatus(s GitRepoStatus) (string, string) {
@@ -186,24 +213,20 @@ func FormatGitRepoStatus(s GitRepoStatus) (string, string) {
 		return s.Error, "error"
 	}
 
-	var parts []string
-
-	if s.UncommittedCount > 0 {
-		parts = append(parts, fmt.Sprintf("%d uncommitted", s.UncommittedCount))
-	} else {
-		parts = append(parts, "synced")
-	}
-
-	result := strings.Join(parts, ", ")
+	result := RepoSyncSummary(s)
 
 	if s.HasLastSync {
 		result += fmt.Sprintf(" (%s)", FormatTimeAgo(s.LastSync))
 	}
 
-	if s.UncommittedCount > 0 {
+	switch {
+	case s.UncommittedCount > 0 || s.AheadCount >= UnpushedWarnThreshold:
 		return result, "warning"
+	case s.AheadCount > 0:
+		return result, "highlight"
+	default:
+		return result, "success"
 	}
-	return result, "success"
 }
 
 // EstimateTokens estimates token count from byte count (~4 bytes per token for English/code).

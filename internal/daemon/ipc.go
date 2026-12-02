@@ -161,13 +161,17 @@ type Response struct {
 
 // StatusData represents daemon status information.
 type StatusData struct {
-	Running          bool          `json:"running"`
-	Pid              int           `json:"pid"`
-	Version          string        `json:"version"`
-	Uptime           time.Duration `json:"uptime"`
-	WorkspacePath    string        `json:"workspace_path,omitempty"`
-	LedgerPath       string        `json:"ledger_path"`
-	LastSync         time.Time     `json:"last_sync"`
+	Running       bool          `json:"running"`
+	Pid           int           `json:"pid"`
+	Version       string        `json:"version"`
+	Uptime        time.Duration `json:"uptime"`
+	WorkspacePath string        `json:"workspace_path,omitempty"`
+	LedgerPath    string        `json:"ledger_path"`
+	LastSync      time.Time     `json:"last_sync"`
+	// LastSyncAny is the newest sync of any type (Ledger or Team Context).
+	// LastSync stays the Ledger sync time: health reads it, and Team Context
+	// syncs must not hide a stalled Ledger.
+	LastSyncAny      time.Time     `json:"last_sync_any,omitempty"`
 	SyncIntervalRead time.Duration `json:"sync_interval_read"`
 
 	// error tracking
@@ -323,6 +327,40 @@ type WorkspaceSyncStatus struct {
 	Syncing        bool      `json:"syncing,omitempty"`          // currently syncing
 	LastGCTime     time.Time `json:"last_gc_time,omitempty"`     // last successful GC reclone
 	GCIntervalDays int       `json:"gc_interval_days,omitempty"` // configured GC cadence (0 = default 7)
+}
+
+// LatestSync is the time `ox status` and `ox doctor` both report as "last
+// sync": the newest of the Ledger sync time, the newest sync of any type
+// (LastSyncAny) and every workspace's. Health checks that mean the Ledger read
+// LastSync directly, so a fresh Team Context sync cannot hide a stalled Ledger.
+// One definition keeps the two commands in agreement. Reading the workspaces
+// too covers a daemon that has not yet been restarted onto a build that dates
+// every sync type.
+//
+// Workspace times count only after this daemon recorded a sync (TotalSyncs >
+// 0). Before that they are not evidence: a restart reloads them from disk, and
+// a Ledger with no saved time is stamped "now" at startup. `ox status` calls
+// that state "not syncing" or "initial sync in progress", and so must doctor.
+// Returns the zero time when nothing has synced. Safe to call on nil receiver.
+func (s *StatusData) LatestSync() time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	latest := s.LastSync
+	if s.LastSyncAny.After(latest) {
+		latest = s.LastSyncAny
+	}
+	if s.TotalSyncs == 0 {
+		return latest
+	}
+	for _, wsList := range s.Workspaces {
+		for _, ws := range wsList {
+			if ws.LastSync.After(latest) {
+				latest = ws.LastSync
+			}
+		}
+	}
+	return latest
 }
 
 // LastSyncForPath returns the last sync time for a workspace at the given path.

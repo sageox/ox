@@ -174,6 +174,53 @@ func TestPullTeamContext_PushesMixedTeamWrites(t *testing.T) {
 	require.Equal(t, gitCmd(t, clone, "rev-parse", "HEAD"), gitCmd(t, bare, "rev-parse", "main"))
 }
 
+// The CLI no longer writes observations, but CLIs released before that still do,
+// and their commits sit unpushed on laptops until the daemon drains them. The
+// daemon must keep treating the exact commits those CLIs made as its own, in both
+// subjects they used, and push them with the rest of a Team Context's local work.
+//
+// Failure prevented: dropping the observation push scope made every such commit
+// a foreign commit, and one foreign commit blocks every Team Context publish for
+// that coworker, so skills, add-ons and notes all stopped reaching the team.
+func TestPullTeamContext_StillPushesObservationCommitsFromOlderCLIs(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: git operations")
+	}
+	// the bytes an older `ox memory put` and `ox agent session stop` wrote: a
+	// schema header line, then one fact line
+	const oldFile = `{"_meta":{"schema_version":"2","source_type":"observation","recorded_at":"2026-11-20T10:00:00Z"}}` + "\n" +
+		`{"headline":"Session ended: 12m, 41 entries","source_type":"observation","timestamp":"2026-11-20T10:00:00Z"}` + "\n"
+
+	for _, tt := range []struct {
+		name    string
+		subject string
+	}{
+		{name: "constant subject newer CLIs wrote", subject: TeamObservationCommitPrefix + "record team memory"},
+		{name: "per-note subject older CLIs wrote", subject: TeamObservationCommitPrefix + "Session ended: 12m, 41 entries"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			clone := filepath.Join(t.TempDir(), "team")
+			require.NoError(t, os.MkdirAll(clone, 0o755))
+			setupGitRepo(t, clone)
+			bare := bareRepoPath(clone)
+
+			rel := TeamObservationDir + "/2026-11-20/0193f4a2-7c00-7000-8000-000000000001.jsonl"
+			require.NoError(t, os.MkdirAll(filepath.Join(clone, filepath.Dir(rel)), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(clone, rel), []byte(oldFile), 0o644))
+			gitCmd(t, clone, "add", "--sparse", "--", TeamObservationDir)
+			gitCmd(t, clone, "commit", "-m", tt.subject)
+			require.NotEqual(t, gitCmd(t, clone, "rev-parse", "HEAD"), gitCmd(t, bare, "rev-parse", "main"), "setup: the observation commit must start unpushed")
+
+			s := newPullTestScheduler(t, clone)
+			_, err := s.pullTeamContext(context.Background(), clone)
+			require.NoError(t, err)
+
+			require.Equal(t, gitCmd(t, clone, "rev-parse", "HEAD"), gitCmd(t, bare, "rev-parse", "main"),
+				"an observation commit from an older CLI must still reach the remote")
+		})
+	}
+}
+
 // rejectPushes installs a pre-receive hook on the bare remote that refuses every
 // push with message, as a server-side rejection reads to git.
 func rejectPushes(t *testing.T, bare, message string) {

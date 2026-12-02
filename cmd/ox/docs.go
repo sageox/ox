@@ -84,7 +84,7 @@ func prepareDocsCommandTree(root *cobra.Command) {
 	root.CompletionOptions.DisableDefaultCmd = true
 	for _, child := range root.Commands() {
 		switch child.Name() {
-		case "attest", "bulletin", "scout", "memory", "completion":
+		case "attest", "bulletin", "scout", "completion":
 			root.RemoveCommand(child)
 		case "session":
 			for _, command := range child.Commands() {
