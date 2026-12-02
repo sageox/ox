@@ -138,3 +138,16 @@ func TestOweIdleTail_UnboundRecordingOwesItsTail(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"final_drain_pending": true`)
 }
+
+// Only a confirmed missing transcript owes nothing; one that cannot be read
+// right now (an offline mount) keeps the recording for a later pass.
+func TestOweIdleTail_UnreadableTranscriptRetries(t *testing.T) {
+	dir := t.TempDir()
+	notDir := filepath.Join(dir, "file")
+	require.NoError(t, os.WriteFile(notDir, nil, 0o600))
+	recPath := filepath.Join(dir, ".recording.json")
+	body := `{"session_id":"ses_idle","session_file":"` + filepath.Join(notDir, "t.jsonl") + `"}`
+	require.NoError(t, os.WriteFile(recPath, []byte(body), 0o600))
+	_, err := oweIdleTail(recPath)
+	assert.Error(t, err)
+}

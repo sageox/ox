@@ -4716,7 +4716,13 @@ func oweIdleTail(recPath string) (int64, error) {
 	var size int64
 	if state.SessionFile != "" {
 		info, err := os.Stat(state.SessionFile)
-		if err != nil || !info.Mode().IsRegular() {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		if err != nil {
+			return 0, fmt.Errorf("stat idle recording's transcript: %w", err)
+		}
+		if !info.Mode().IsRegular() {
 			return 0, nil
 		}
 		size = info.Size()
