@@ -192,7 +192,10 @@ func TestFinalDrainReconcilesATranscriptCompactedBelowTheCursor(t *testing.T) {
 			}
 			var captured []string // about 200 KB, in records a reader takes whole
 			for i := 0; i < 5; i++ {
-				captured = append(captured, turn("the captured turn "+strconv.Itoa(i)+" "+strings.Repeat("x", 40<<10), at))
+				// each turn later than the one before: the compacted copy, at the
+				// first turn's time, is then older than the newest captured turn
+				// rather than tied with it (a tie is matched by content)
+				captured = append(captured, turn("the captured turn "+strconv.Itoa(i)+" "+strings.Repeat("x", 40<<10), at.Add(time.Duration(i)*time.Second)))
 			}
 			appendClaudeEntries(t, source, at, captured...)
 			capture, err := session.CaptureHookEntries(t.Context(), repo, agentID, state.SessionPath, state.SessionID, session.HookCaptureOptions{})
