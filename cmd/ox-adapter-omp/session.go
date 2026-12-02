@@ -191,6 +191,15 @@ func findOMPSession(repoRoot, agentID, since, agentSessionID string) (string, er
 	}
 	var candidates []sessionCandidate
 	// failures other than not-exist; they matter only if no candidate is found
+	//
+	// Strictness rule: absence needs every place that could hold the session
+	// searched. A scoped lookup reads only this repo's own project dirs in each
+	// root (ompSearchDirs), so other projects' dirs are never opened and cannot
+	// stall it. A failure in an own dir, in a direct root (it mixes every
+	// project's files, so an unreadable header cannot be told apart from this
+	// repo's) or in an entry that could match the session id blocks absence.
+	// Files whose name cannot match the id, or that predate since, are skipped
+	// before they are opened.
 	var probeErrs []error
 	for _, root := range roots {
 		dirs, err := ompSearchDirs(root, repoRoot)

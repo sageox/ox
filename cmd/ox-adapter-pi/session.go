@@ -302,6 +302,13 @@ func findPiSession(repoRoot, agentID, since, agentSessionID string) (string, err
 	// failures other than not-exist; they matter only if nothing usable is found
 	var probeErrs []error
 
+	// Strictness rule: absence needs every place that could hold the session
+	// searched. A scoped lookup reads only this repo's own project dirs (below),
+	// so other projects' dirs are never opened and cannot stall it; anything
+	// that fails inside an own dir, or the root of an unscoped lookup, still
+	// blocks absence. Pi's dir encoding is lossy, so an own dir can hold
+	// another repo's file, and an unreadable header cannot say whose it is.
+
 	// A project-scoped query (repoRoot set) is confined to that project's own
 	// directory — never falling back to "newest session anywhere" — because
 	// Ledgers are per-repo and shared with teammates; attributing another

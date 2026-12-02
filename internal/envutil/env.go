@@ -26,6 +26,11 @@ var allowlistedEnvVars = map[string]bool{
 	"HOME":   true,
 	"PATH":   true,
 	"TMPDIR": true,
+	// Go's os.UserHomeDir reads USERPROFILE, never HOME, on Windows. Without
+	// it every adapter's home lookup fails there, so no session root resolves.
+	// HOMEDRIVE, HOMEPATH and APPDATA are deliberately absent: no adapter or
+	// shared path package reads them.
+	"USERPROFILE": true,
 	// where Codex keeps its sessions (codexpaths): without it the Codex
 	// adapter searches the default root and reports a custom one's session
 	// absent, which finalizes the recording without its turns
@@ -50,7 +55,7 @@ var denylistedEnvPatterns = []string{
 
 // SanitizedEnv builds a sanitized environment for subprocess execution.
 // It filters environ (typically os.Environ()) to only include:
-//   - Exact-match allowlisted vars: HOME, PATH, TMPDIR, CODEX_HOME
+//   - Exact-match allowlisted vars: HOME, USERPROFILE, PATH, TMPDIR, CODEX_HOME
 //   - Prefix-match allowlisted vars: XDG_*
 //   - OX_* protocol vars (OX_PROTOCOL_VERSION, OX_REPO_ROOT, OX_REPO_ID, OX_TEAM_ID)
 //   - Any additional vars declared in requiredEnv (e.g. an adapter's required_env list)
