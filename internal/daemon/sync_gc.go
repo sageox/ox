@@ -1311,7 +1311,14 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 		if !diffApplied {
 			captured.patchHash = ""
 		}
-		s.gcRemoveOldCopy(ctx, ws, oldPath, captured)
+		if !s.gcRemoveOldCopy(ctx, ws, oldPath, captured) {
+			// It could not create the kept marker. On a full disk a rename can
+			// succeed where a create fails (HFS+), and without a marker the next
+			// check would recover .old as an interrupted swap.
+			if _, err := os.Stat(keptMarker); errors.Is(err, fs.ErrNotExist) {
+				_ = os.Rename(swapMarker, keptMarker)
+			}
+		}
 	}
 	_ = os.Remove(swapMarker)
 	if carryErr != nil {
@@ -1652,11 +1659,13 @@ func fileSHA256(path string) string {
 
 // sameContent reports whether live holds what old holds: the same target for a
 // symbolic link; for a regular file, the same bytes and the same execBits of
-// its mode. A path old does not have holds nothing, so it counts as the same.
+// its mode. A path old does not have is the same only where live lacks it too;
+// otherwise old's deletion is a change live does not hold.
 func sameContent(old, live string, execBits fs.FileMode) (bool, error) {
 	oldInfo, err := os.Lstat(old)
 	if errors.Is(err, fs.ErrNotExist) {
-		return true, nil
+		_, err := os.Lstat(live)
+		return errors.Is(err, fs.ErrNotExist), nil
 	}
 	if err != nil {
 		return false, err

@@ -33,7 +33,7 @@ func TestGCUnpreservedPaths(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644))
 	}
-	for _, name := range []string{"a.md", "b.md", "gone.md", "upstream.md", "keep.log", "script.sh"} {
+	for _, name := range []string{"a.md", "b.md", "gone.md", "dropped.md", "upstream.md", "keep.log", "script.sh"} {
 		write(old, name, "v1\n")
 	}
 	write(old, "merged.md", "top\nmiddle\nbottom\n")
@@ -59,6 +59,7 @@ func TestGCUnpreservedPaths(t *testing.T) {
 	write(old, "merged.md", "LOCAL top\nmiddle\nbottom\n")
 	gitInDir(t, old, "rm", "-q", "--cached", "keep.log") // untracked from git, left on disk...
 	write(old, ".gitignore", "*.log\n")                  // ...and ignored, so nothing backs it up
+	require.NoError(t, os.Remove(filepath.Join(old, "dropped.md")))
 	base, err := gitutil.RunGit(t.Context(), old, "rev-parse", "HEAD")
 	require.NoError(t, err)
 	patch := filepath.Join(t.TempDir(), "patch")
@@ -68,7 +69,8 @@ func TestGCUnpreservedPaths(t *testing.T) {
 	write(live, "a.md", "local\n")
 	write(live, "merged.md", "LOCAL top\nmiddle\nbottom\nUPSTREAM\n") // merged with an upstream edit
 	write(live, ".gitignore", "*.log\n")
-	require.NoError(t, os.Remove(filepath.Join(live, "keep.log"))) // the patch deletes it
+	require.NoError(t, os.Remove(filepath.Join(live, "keep.log")))   // the patch deletes it
+	require.NoError(t, os.Remove(filepath.Join(live, "dropped.md"))) // and this one
 
 	paths, err := gcUnpreservedPaths(t.Context(), old, live, captured)
 	require.NoError(t, err)
@@ -89,7 +91,7 @@ func TestGCUnpreservedPaths(t *testing.T) {
 	write(old, "committed.md", "unpushed\n")
 	gitInDir(t, old, "add", "committed.md")
 	gitInDir(t, old, "commit", "-q", "-m", "unpushed work")
-	require.NoError(t, os.Remove(filepath.Join(old, "gone.md"))) // nothing left to keep
+	require.NoError(t, os.Remove(filepath.Join(old, "gone.md"))) // deleted after the capture; the new checkout still has it
 	write(old, ".sageox/cache/raw.jsonl", "{}\n")                // carried by rename
 	write(old, "upstream.md", "v1\n")                            // unchanged; behind its upstream
 	require.NoError(t, os.Chmod(filepath.Join(old, "script.sh"), 0o755))
@@ -102,7 +104,7 @@ func TestGCUnpreservedPaths(t *testing.T) {
 
 	paths, err = gcUnpreservedPaths(t.Context(), old, live, captured)
 	require.NoError(t, err)
-	want := []string{"b.md", "committed.md", "keep.log", "late.txt", "merged.md", "script.sh", "tool.sh"}
+	want := []string{"b.md", "committed.md", "gone.md", "keep.log", "late.txt", "merged.md", "script.sh", "tool.sh"}
 	for _, sha := range strings.Fields(newCommits) {
 		want = append(want, "unpushed commit "+sha[:12])
 	}
@@ -263,6 +265,37 @@ func TestTeamContextGC_AKeptCheckoutWaitsForTheNormalTriggers(t *testing.T) {
 			assert.NoFileExists(t, clone+".gc-kept")
 		})
 	}
+}
+
+// TestGC_KeepsItsRecordWhenTheMarkerCannotBeCreated: a full disk can refuse to
+// create the kept marker; HFS+ does, yet still renames a file. Failure
+// prevented: with no marker, the next check recovered the kept checkout as an
+// interrupted swap, and a daemon restart dropped its issue.
+func TestGC_KeepsItsRecordWhenTheMarkerCannotBeCreated(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: real team context clones")
+	}
+	bare, clone, s := setupClonedTeamContext(t, "version 1\ninclude .sageox/\ninclude SOUL.md\n", nil)
+	s.SetIssueTracker(NewIssueTracker())
+	gitInDir(t, clone, "push", "-q", "origin", "HEAD:main")
+	// creating the marker fails: the write would land in a directory that does not exist
+	require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "missing", "marker"), clone+".gc-kept"))
+	s.gcSwapWindowTestHook = func() {
+		require.NoError(t, os.WriteFile(filepath.Join(clone, "late.md"), []byte("written while GC ran"), 0o644))
+	}
+	ws := WorkspaceState{ID: "team-nomark", Type: WorkspaceTypeTeamContext, TeamName: "nomark",
+		Path: clone, CloneURL: "file://" + bare, Exists: true}
+
+	require.Equal(t, gcSuccess, s.runBlueGreenGC(t.Context(), ws))
+
+	info, err := os.Lstat(clone + ".gc-kept")
+	require.NoError(t, err)
+	assert.True(t, info.Mode().IsRegular(), "the swap marker became the kept marker")
+	s.SetIssueTracker(NewIssueTracker()) // a daemon restart empties the tracker
+	s.reportKeptCheckout(ws)
+	issue, raised := s.issues.GetIssue(IssueTypeGCKeptPreviousCheckout, "nomark")
+	require.True(t, raised, "the kept checkout is still reported")
+	assert.Contains(t, issue.Summary, clone+".old")
 }
 
 func TestGCRestoreUntracked_MovesFilesBack(t *testing.T) {
