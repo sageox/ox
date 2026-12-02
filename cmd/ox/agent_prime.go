@@ -2065,7 +2065,10 @@ func notRecordingNotice(err error) string {
 	case errors.Is(err, session.ErrHeldSessionPath):
 		return "[ox] Not recording: a session you kept on this machine occupies this minute's session folder. Prime again in a minute, or run 'ox session list' to see it."
 	default:
-		return fmt.Sprintf("[ox] Not recording: %v. Run 'ox doctor' to diagnose.", err)
+		// fixed words: the error can carry a path read from a marker in a
+		// repository-writable folder, and this notice becomes an agent instruction.
+		// The detail is on stderr (see the caller) and in `ox doctor`.
+		return "[ox] Not recording: session startup failed. Run 'ox doctor' to diagnose."
 	}
 }
 
