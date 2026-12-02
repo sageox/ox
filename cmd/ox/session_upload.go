@@ -57,11 +57,12 @@ const (
 // serialize against the CLI, which runs as a separate OS process
 // (.claude/rules/daemon-git.md's daemon-reads/CLI-writes split). Without
 // this check, a commitAndPushLedger racing the exact rename-swap window can
-// have its writes silently land in what becomes the old clone, which the
-// daemon then deletes — a lost commit with no error surfaced anywhere.
+// have its writes land in what becomes the old clone instead of the live one.
+// The daemon keeps an old clone holding writes the live one lacks and raises
+// an issue, but they stay out of the live Ledger until someone recovers them.
 //
 // ".gc-swap-lock" is written by the daemon immediately before the rename
-// and removed immediately after the old clone is cleaned up — a much
+// and removed right after the rename and the cache carry — a much
 // narrower, cross-process-safe signal than the coarse ".gc-lock" that spans
 // the daemon's entire (potentially multi-minute) reclone, so this wait
 // should resolve in well under a second in the common case. Best-effort:

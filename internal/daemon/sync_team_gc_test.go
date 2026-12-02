@@ -542,10 +542,12 @@ func TestBlueGreenGC_PreExistingOldDir(t *testing.T) {
 	manifest := "version 1\ninclude .sageox/\ninclude SOUL.md\ninclude memory/\n"
 	bareDir, teamDir, scheduler := setupClonedTeamContext(t, manifest, nil)
 
-	// create a pre-existing .old directory (leftover from a previous failed cleanup)
+	// a pre-existing .old directory that is not a checkout GC can check,
+	// as a cleanup that failed partway leaves
 	oldPath := teamDir + ".old"
 	require.NoError(t, os.MkdirAll(oldPath, 0755))
 	require.NoError(t, os.WriteFile(filepath.Join(oldPath, "stale"), []byte("leftover"), 0644))
+	scheduler.SetIssueTracker(NewIssueTracker())
 
 	ws := WorkspaceState{
 		ID:       "team_preold",
@@ -561,15 +563,21 @@ func TestBlueGreenGC_PreExistingOldDir(t *testing.T) {
 	registry.mu.Unlock()
 
 	ctx := context.Background()
-	scheduler.runBlueGreenGC(ctx, ws)
 
-	// GC should succeed — pre-existing .old should be removed
+	// GC cannot tell what the leftover holds, so it keeps it and asks a person
+	assert.Equal(t, gcFailed, scheduler.runBlueGreenGC(ctx, ws))
+	assert.FileExists(t, filepath.Join(oldPath, "stale"))
+	issue, raised := scheduler.issues.GetIssue(IssueTypeGCKeptPreviousCheckout, "preold-team")
+	require.True(t, raised)
+	assert.True(t, issue.RequiresConfirm)
+	assert.True(t, scheduler.WorkspaceRegistry().GetLastGCTime("team_preold").IsZero(), "no reclone while it is kept")
+
+	// once a person has removed it, GC goes ahead
+	require.NoError(t, os.RemoveAll(oldPath))
+	assert.Equal(t, gcSuccess, scheduler.runBlueGreenGC(ctx, ws))
 	assert.FileExists(t, filepath.Join(teamDir, "SOUL.md"))
-	assert.NoDirExists(t, oldPath)
 	assert.NoDirExists(t, teamDir+".new")
-
-	lastGC := scheduler.WorkspaceRegistry().GetLastGCTime("team_preold")
-	assert.False(t, lastGC.IsZero())
+	assert.False(t, scheduler.WorkspaceRegistry().GetLastGCTime("team_preold").IsZero())
 }
 
 func TestBlueGreenGC_ConcurrentSkipped(t *testing.T) {

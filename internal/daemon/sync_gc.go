@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -892,19 +893,25 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 		}
 	}
 
+	// A recovered swap leaves .old behind with its cache and retries carried
+	// out. Remove it before the space check counts it, but only once the live
+	// checkout holds everything it held; until then this workspace is not
+	// recloned.
+	if _, err := os.Stat(oldPath); err == nil {
+		if cacheHoldsFiles(oldPath) {
+			s.logger.Error("gc: retained old clone still holds local cache files, refusing to remove it",
+				"path", oldPath, "cache", filepath.Join(oldPath, ".sageox", "cache"))
+			return gcFailed, false
+		}
+		if !s.gcRemoveOldCopy(ctx, ws, oldPath) {
+			return gcFailed, false
+		}
+	}
+
 	// A reclone holds two copies of the checkout until the swap. Checked after
 	// the leftover cleanup above, so a crashed attempt's .new does not count
 	// against the space it frees.
 	if !isLedger {
-		// A recovered swap leaves .old with its cache and retries carried out.
-		// The swap below deletes it by this same rule, but only after the clone
-		// that needs its space.
-		if _, err := os.Stat(oldPath); err == nil && !cacheHoldsFiles(oldPath) {
-			if err := os.RemoveAll(oldPath); err != nil {
-				s.logger.Error("gc: cannot remove recovered old clone", "path", oldPath, "error", err)
-				return gcFailed, false
-			}
-		}
 		if fits, need, free := s.gcSecondCopyFits(ws.Path); !fits {
 			s.logger.Warn("gc: skipping reclone, not enough free disk space for a second copy",
 				"workspace", wsLabel, "need_bytes", need, "free_bytes", free)
@@ -1107,22 +1114,15 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 		s.gcSwapWindowTestHook()
 	}
 
+	// A leftover .old was removed above, or this reclone stopped there; one
+	// that is back may hold local work, so it is never removed here.
 	if _, err := os.Stat(oldPath); err == nil {
-		if cacheHoldsFiles(oldPath) {
-			if isLedger {
-				s.ledgerMu.Unlock()
-			}
-			s.logger.Error("gc: retained old clone still holds local cache files, refusing to remove it",
-				"path", oldPath, "cache", filepath.Join(oldPath, ".sageox", "cache"))
-			return gcFailed, false
+		if isLedger {
+			s.ledgerMu.Unlock()
 		}
-		if err := os.RemoveAll(oldPath); err != nil {
-			if isLedger {
-				s.ledgerMu.Unlock()
-			}
-			s.logger.Error("gc: cannot remove recovered old clone", "path", oldPath, "error", err)
-			return gcFailed, false
-		}
+		s.logger.Error("gc: previous checkout still in place, refusing to replace it", "path", oldPath)
+		_ = os.RemoveAll(newPath)
+		return gcFailed, false
 	}
 
 	if err := os.Rename(ws.Path, oldPath); err != nil {
@@ -1150,8 +1150,8 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 	// Carry the live cache across by rename, still inside the swap window.
 	// The copy preserved before the clone is only a crash backstop: a hook
 	// appends to raw.jsonl and the live spool by path the whole time the clone
-	// runs, and the old clone is removed below, so restoring that copy lost
-	// every line written in between.
+	// runs, and the old clone is removed afterwards, so restoring that copy
+	// lost every line written in between.
 	cacheCarryErr := s.gcCarryCache(oldPath, ws.Path)
 	cacheCarried := cacheCarryErr == nil && !cacheHoldsFiles(oldPath)
 
@@ -1162,7 +1162,7 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 	// The swap just succeeded: ws.Path now holds the fresh clone, and
 	// diffFile/untrackedDir/cacheBackupDir (if any) are the ONLY surviving
 	// copy of whatever phase 0 captured — the original pre-GC tree at
-	// oldPath is about to be removed below. If the process dies anywhere
+	// oldPath is removed after phase 2. If the process dies anywhere
 	// between here and the end of phase 2, the next invocation must NOT
 	// treat those backup files as ordinary leftovers to discard; this
 	// marker is how it tells the difference (see the orphan-recovery
@@ -1177,21 +1177,18 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 	// Carry .git/ retries, including those written during cloning. Keep .old
 	// until every entry is copied; an entry may hold the only record (#1356).
 	carryErr = gcCarryPlanRetries(oldPath, ws.Path)
-	switch {
-	case carryErr != nil:
+	if carryErr != nil {
 		s.logger.Error("gc: failed to carry plan retries, retaining old clone", "path", oldPath, "error", carryErr)
-	case cacheCarryErr != nil || cacheHoldsFiles(oldPath):
-		// logged in phase 1.5; .old holds the only copy of what did not move
-	default:
-		if err := os.RemoveAll(oldPath); err != nil {
-			s.logger.Warn("gc: failed to remove old clone", "path", oldPath, "error", err)
-		}
 	}
+	// A cache that did not fully move is logged in phase 1.5; .old holds the
+	// only copy of what stayed behind.
+	removeOld := carryErr == nil && cacheCarryErr == nil && !cacheHoldsFiles(oldPath)
 
-	// The risky window for a concurrent CLI write (see the comment where
-	// swapLockPath was written, above) ends once oldPath is gone — release
-	// the cross-process signal now rather than holding it through the
-	// (potentially much longer) phase 2 restore below.
+	// The rename window for a concurrent CLI write (see the comment where
+	// swapLockPath was written, above) is over: release the cross-process
+	// signal now rather than holding it through the (potentially much longer)
+	// phase 2 restore below. A write that still landed in oldPath is found
+	// before oldPath is removed.
 	if isLedger {
 		_ = os.Remove(swapLockPath)
 	}
@@ -1261,6 +1258,11 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 	_ = os.Remove(swapMarker)
 	if carryErr != nil {
 		return gcFailed, false
+	}
+	// Only now that local state is restored can the live checkout be checked
+	// for everything the previous one held.
+	if removeOld {
+		s.gcRemoveOldCopy(ctx, ws, oldPath)
 	}
 
 	if isLedger && divergeCaptured {
@@ -1407,6 +1409,145 @@ func cacheHoldsFiles(repo string) bool {
 		return false
 	}
 	return found || err != nil
+}
+
+// gcRemoveOldCopy removes the checkout a reclone replaced, once the live
+// checkout holds everything it held. Work can land in the old checkout after
+// the GC captured local state: a commit made while the clone ran whose push
+// failed, an import, a hand edit. Removing the old checkout then would lose
+// it. Otherwise this keeps the copy, raises an issue naming the first such
+// path, and returns false.
+func (s *SyncScheduler) gcRemoveOldCopy(ctx context.Context, ws WorkspaceState, oldPath string) bool {
+	repoName := ws.TeamName
+	if repoName == "" {
+		repoName = ws.ID
+	}
+	paths, err := gcUnpreservedPaths(ctx, oldPath, ws.Path)
+	if err == nil && len(paths) == 0 {
+		if err := os.RemoveAll(oldPath); err != nil {
+			s.logger.Warn("gc: failed to remove old clone", "path", oldPath, "error", err)
+			return false
+		}
+		if s.issues != nil {
+			s.issues.ClearIssue(IssueTypeGCKeptPreviousCheckout, repoName)
+		}
+		return true
+	}
+	summary := fmt.Sprintf("previous checkout kept at %s: could not check it for local changes (%v); review it, then delete it", oldPath, err)
+	if err == nil {
+		summary = fmt.Sprintf("previous checkout kept at %s: it holds %d local change(s) the new checkout does not, starting with %s; copy what you need, then delete it", oldPath, len(paths), paths[0])
+	}
+	s.logger.Warn("gc: keeping the previous checkout", "path", oldPath, "unpreserved", len(paths), "error", err)
+	if s.issues != nil {
+		s.issues.SetIssue(DaemonIssue{
+			Type:            IssueTypeGCKeptPreviousCheckout,
+			Severity:        SeverityWarning,
+			Repo:            repoName,
+			Summary:         summary,
+			RequiresConfirm: true,
+		})
+	}
+	return false
+}
+
+// gcUnpreservedPaths returns the paths where the old checkout holds content the
+// live checkout does not: files changed by commits its upstream lacks, its
+// uncommitted changes, and its untracked files. A path the old checkout does
+// not have holds nothing to lose, and .sageox/cache/ is carried by rename. An
+// error means it could not tell.
+func gcUnpreservedPaths(ctx context.Context, oldPath, livePath string) ([]string, error) {
+	base, err := gitutil.RunGit(ctx, oldPath, "merge-base", "@{upstream}", "HEAD")
+	if err != nil {
+		if base, err = gitutil.RunGit(ctx, oldPath, "merge-base", "origin/main", "HEAD"); err != nil {
+			return nil, fmt.Errorf("find what the old checkout has pushed: %w", err)
+		}
+	}
+	listed := map[string]bool{}
+	for _, args := range [][]string{
+		{"diff", "--name-only", "--no-renames", "-z", strings.TrimSpace(base), "HEAD"},
+		{"diff", "--name-only", "--no-renames", "-z", "HEAD"},
+		{"ls-files", "--others", "--exclude-standard", "-z"},
+	} {
+		out, err := gitutil.RunGitStdout(ctx, oldPath, args...)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range bytes.Split(out, []byte{0}) {
+			if len(p) > 0 && !bytes.HasPrefix(p, []byte(".sageox/cache/")) {
+				listed[string(p)] = true
+			}
+		}
+	}
+	var unpreserved []string
+	for p := range listed {
+		if same, err := sameContent(filepath.Join(oldPath, p), filepath.Join(livePath, p)); err != nil || !same {
+			unpreserved = append(unpreserved, p)
+		}
+	}
+	slices.Sort(unpreserved)
+	return unpreserved, nil
+}
+
+// sameContent reports whether live holds what old holds: the same target for a
+// symbolic link, the same bytes for a regular file. A path old does not have
+// holds nothing, so it counts as the same.
+func sameContent(old, live string) (bool, error) {
+	oldInfo, err := os.Lstat(old)
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	liveInfo, err := os.Lstat(live)
+	if err != nil || liveInfo.Mode().Type() != oldInfo.Mode().Type() {
+		return false, nil
+	}
+	switch {
+	case oldInfo.IsDir():
+		return true, nil
+	case oldInfo.Mode()&fs.ModeSymlink != 0:
+		oldTarget, err := os.Readlink(old)
+		if err != nil {
+			return false, err
+		}
+		liveTarget, err := os.Readlink(live)
+		return err == nil && oldTarget == liveTarget, err
+	case oldInfo.Mode().IsRegular():
+		return oldInfo.Size() == liveInfo.Size() && sameBytes(old, live), nil
+	}
+	return false, nil
+}
+
+// sameBytes reports whether two files of equal size hold the same bytes. A
+// file it cannot read counts as different.
+func sameBytes(a, b string) bool {
+	fa, err := os.Open(a)
+	if err != nil {
+		return false
+	}
+	defer fa.Close()
+	fb, err := os.Open(b)
+	if err != nil {
+		return false
+	}
+	defer fb.Close()
+	bufA, bufB := make([]byte, 32<<10), make([]byte, 32<<10)
+	for {
+		nA, errA := io.ReadFull(fa, bufA)
+		nB, errB := io.ReadFull(fb, bufB)
+		if nA != nB || !bytes.Equal(bufA[:nA], bufB[:nB]) {
+			return false
+		}
+		endA := errors.Is(errA, io.EOF) || errors.Is(errA, io.ErrUnexpectedEOF)
+		endB := errors.Is(errB, io.EOF) || errors.Is(errB, io.ErrUnexpectedEOF)
+		if (errA != nil && !endA) || (errB != nil && !endB) {
+			return false
+		}
+		if endA || endB {
+			return endA && endB
+		}
+	}
 }
 
 // Link retries without overwriting destination entries. Retire each source

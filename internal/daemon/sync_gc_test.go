@@ -786,6 +786,8 @@ func TestCheckAndRunGC_TeamInterruptedSwapOutranksRecentGC(t *testing.T) {
 	for _, state := range []string{"healthy clone", "completed swap", "missing canonical clone"} {
 		t.Run(state, func(t *testing.T) {
 			bare, clone, scheduler := setupClonedTeamContext(t, "version 1\ninclude .sageox/\ninclude SOUL.md\n", nil)
+			// the interrupted GC pushed the clone's own commit before cloning
+			gitInDir(t, clone, "push", "-q", "origin", "HEAD:main")
 			cache := filepath.Join(clone, ".sageox", "cache", "sync-state.json")
 			require.NoError(t, os.MkdirAll(filepath.Dir(cache), 0755))
 			require.NoError(t, os.WriteFile(cache, []byte("local sync state"), 0644))

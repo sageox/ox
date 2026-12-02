@@ -136,6 +136,10 @@ const (
 	// The state git leaves when a sparse checkout fails partway (a full disk)
 	// and rolls back to .sageox/ only.
 	IssueTypeTeamContextIncomplete = "team_context_incomplete"
+	// IssueTypeGCKeptPreviousCheckout: GC kept the checkout it replaced,
+	// because that copy holds local changes the new checkout does not.
+	// RequiresConfirm: deleting it is a person's call.
+	IssueTypeGCKeptPreviousCheckout = "gc_kept_previous_checkout"
 )
 
 // severityRank returns a numeric rank for sorting (higher = more severe).

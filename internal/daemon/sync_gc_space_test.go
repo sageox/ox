@@ -255,6 +255,8 @@ func TestTeamContextGC_RecoveredSwapFreesItsOldCopyFirst(t *testing.T) {
 		t.Skip("short: real team context clones")
 	}
 	bare, clone, s, _ := gcSpaceTestScheduler(t)
+	// the interrupted GC pushed the clone's own commit before cloning
+	gitInDir(t, clone, "push", "-q", "origin", "HEAD:main")
 	// the swap finished, the carry of the old copy did not
 	require.NoError(t, os.Rename(clone, clone+".old"))
 	require.NoError(t, exec.Command("git", "clone", "-q", "file://"+bare, clone).Run())
