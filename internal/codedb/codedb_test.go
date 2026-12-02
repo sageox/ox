@@ -5,6 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sageox/ox/internal/codedb/index"
 )
 
 func TestOpenAndClose(t *testing.T) {
@@ -207,6 +212,51 @@ func TestSearch_InvalidQuery(t *testing.T) {
 	// empty query should still be parseable (or return parse error)
 	// exercise the search path to verify it doesn't panic
 	_, _ = db.Search(context.Background(), "")
+}
+
+// TestSearch_ConfidenceWithDepth runs `confidence:` call-graph queries more
+// than one hop deep against an indexed repository.
+// Failure prevented: the recursive half of the symbol_edges query filtered on
+// e.confidence while naming the table e2, so every such query failed with
+// "no such column: e.confidence".
+func TestSearch_ConfidenceWithDepth(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		t.Skip("short: git indexing")
+	}
+	repoDir := initTestRepo(t)
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, "chain.go"), []byte(`package main
+
+func handle() { find() }
+
+func find() { validate() }
+
+func validate() {}
+`), 0o644))
+	runGit(t, repoDir, "add", "chain.go")
+	runGit(t, repoDir, "commit", "-m", "add call chain")
+
+	db, err := Open(filepath.Join(t.TempDir(), "codedb"))
+	require.NoError(t, err)
+	defer db.Close()
+	ctx := context.Background()
+	require.NoError(t, db.IndexLocalRepo(ctx, repoDir, index.IndexOptions{}))
+	_, err = db.ParseSymbols(ctx, nil)
+	require.NoError(t, err)
+
+	// Each want is two hops away, so only the recursive half can return it.
+	for query, want := range map[string]string{
+		"calls:validate confidence:inferred depth:2":  "handle",
+		"calledby:handle confidence:inferred depth:2": "validate",
+	} {
+		results, err := db.Search(ctx, query)
+		require.NoError(t, err, query)
+		var got []string
+		for _, r := range results {
+			got = append(got, r.SymbolName)
+		}
+		assert.Contains(t, got, want, query)
+	}
 }
 
 func TestTranslateQuery(t *testing.T) {
