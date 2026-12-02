@@ -43,6 +43,7 @@ func TestStartRecording_ChecksTheOwnerIsAliveBeforeRefusing(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			project := setupRecordingTest(t, t.TempDir())
+			ownRegistry(t)
 			first, err := StartRecording(project, StartRecordingOptions{
 				AgentID: agentID, AdapterName: "claude-code", Username: "testuser",
 				AgentSessionID: tt.firstNative, ParentPID: tt.ownerPID,
@@ -90,6 +91,7 @@ func TestStartRecording_ChecksTheOwnerIsAliveBeforeRefusing(t *testing.T) {
 // agent's recording is then hidden from its own hooks.
 func TestRetireSupersededRecording_RechecksUnderTheLock(t *testing.T) {
 	project := setupRecordingTest(t, t.TempDir())
+	ownRegistry(t)
 	first, err := StartRecording(project, StartRecordingOptions{
 		AgentID: "OxRace1", AdapterName: "claude-code", Username: "testuser",
 		AgentSessionID: "claude-1", ParentPID: deadPID,
@@ -124,6 +126,7 @@ func TestRetireSupersededRecording_RechecksUnderTheLock(t *testing.T) {
 // it told; the new reason is then flagged as told without ever being shown.
 func TestMarkSourceRejectedNoticed_OnlyMarksTheReasonThatWasShown(t *testing.T) {
 	project := setupRecordingTest(t, t.TempDir())
+	ownRegistry(t)
 	rec, err := StartRecording(project, StartRecordingOptions{AgentID: "OxNote1", AdapterName: "claude-code", Username: "testuser"})
 	require.NoError(t, err)
 	require.NoError(t, QuarantineSourceAt(rec.SessionPath, rec.SessionID, "first reason"))
@@ -146,6 +149,7 @@ func TestMarkSourceRejectedNoticed_OnlyMarksTheReasonThatWasShown(t *testing.T) 
 // successor's.
 func TestSupersededRecordingIsNotAnyLoadersActiveRecording(t *testing.T) {
 	project := setupRecordingTest(t, t.TempDir())
+	ownRegistry(t)
 	retired, err := StartRecording(project, StartRecordingOptions{
 		AgentID: "OxRetire1", AdapterName: "claude-code", Username: "testuser", WorkspacePath: project,
 	})
@@ -181,4 +185,12 @@ func TestSupersededRecordingIsNotAnyLoadersActiveRecording(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, byWorkspace)
 	assert.Equal(t, next.SessionID, byWorkspace.SessionID)
+}
+
+// ownRegistry gives the test its own started-recordings registry. The package
+// shares one data directory, and a test that breaks the registry on purpose
+// (breakRegistry) leaves it broken for every test after it.
+func ownRegistry(t *testing.T) {
+	t.Helper()
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
 }
