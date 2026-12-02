@@ -24,6 +24,12 @@ func TestCloudDoctorUnavailableDetail_Wording(t *testing.T) {
 		wantOmits    []string
 	}{
 		{
+			name:         "401 as the client returns it (status, no error) points at login",
+			err:          &api.DoctorRequestError{Status: 401},
+			wantContains: []string{"HTTP 401", "ox login"},
+			wantOmits:    []string{"could not read", "offline", "permission"},
+		},
+		{
 			name:         "401 keeps the login hint even when a read error rides along",
 			err:          &api.DoctorRequestError{Status: 401, Err: errors.New("unexpected EOF")},
 			wantContains: []string{"HTTP 401", "ox login"},
