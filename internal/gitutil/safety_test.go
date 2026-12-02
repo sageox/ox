@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -109,6 +110,44 @@ func TestRemoveStaleLockFiles(t *testing.T) {
 		assert.Empty(t, errs) // missing files are not errors
 		assert.Empty(t, removed)
 	})
+}
+
+// TestRemoveStaleTmpPacks: a fetch that fails on a full disk leaves
+// objects/pack/tmp_pack_* holding what it wrote, read-only, and git keeps it
+// for two weeks. Failure prevented: a 590 MB leftover kept a 15 GB disk full.
+func TestRemoveStaleTmpPacks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a read-only file cannot be removed on Windows; ox ships no Windows build")
+	}
+	gitDir := filepath.Join(t.TempDir(), ".git")
+	packDir := filepath.Join(gitDir, "objects", "pack")
+	require.NoError(t, os.MkdirAll(packDir, 0o755))
+	stale := time.Now().Add(-(StaleTmpPackAge + time.Minute))
+	file := func(name string, size int, mtime time.Time) string {
+		path := filepath.Join(packDir, name)
+		require.NoError(t, os.WriteFile(path, make([]byte, size), 0o444))
+		require.NoError(t, os.Chtimes(path, mtime, mtime))
+		return path
+	}
+	leftPack := file("tmp_pack_KVQlWn", 590, stale)
+	leftIdx := file("tmp_idx_9f3Kq2", 10, stale)
+	writing := file("tmp_pack_Zx81Pd", 100, time.Now())
+	pack := file("pack-0123abcd.pack", 1000, stale)
+
+	removed, freed, errs := RemoveStaleTmpPacks(gitDir)
+
+	require.Empty(t, errs)
+	assert.ElementsMatch(t, []string{"tmp_pack_KVQlWn", "tmp_idx_9f3Kq2"}, removed)
+	assert.EqualValues(t, 600, freed)
+	assert.NoFileExists(t, leftPack)
+	assert.NoFileExists(t, leftIdx)
+	assert.FileExists(t, writing, "a fetch may still be writing a recent one")
+	assert.FileExists(t, pack, "finished packs are never touched")
+
+	removed, freed, errs = RemoveStaleTmpPacks(filepath.Join(t.TempDir(), ".git"))
+	assert.Empty(t, errs, "a clone without objects/pack is not an error")
+	assert.Empty(t, removed)
+	assert.Zero(t, freed)
 }
 
 func TestIsRebaseInProgress(t *testing.T) {
