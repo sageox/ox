@@ -313,6 +313,7 @@ func TestLikeOrGlob(t *testing.T) {
 		{"wildcard case-sensitive", "name", "*.go", true, "name GLOB ?"},
 		{"question mark wildcard", "path", "test?.go", false, "lower(path) GLOB lower(?)"},
 		{"non-ASCII wildcard", "path", "Écr*", false, "casefold(path) GLOB casefold(?)"},
+		{"non-ASCII substring", "path", "écrire.go", false, "casefold(path) LIKE casefold(?)"},
 		{"no wildcard", "path", "main", true, "path LIKE ?"},
 	}
 	for _, tt := range tests {
