@@ -62,7 +62,13 @@ func pausedCodexRecording(t *testing.T) (projectRoot, sourceFile, rawPath string
 	require.NoError(t, err)
 	require.NoError(t, writeRawHeader(projectRoot, state))
 	rawPath = filepath.Join(state.SessionPath, "raw.jsonl")
-	appendCodexAt(t, sourceFile, "user", "captured turn", time.Now())
+	// the recording starts in the past and each turn is stamped seconds before the next
+	// step, so "turn before pause" never depends on clock resolution or a sleep
+	base := time.Now().Add(-time.Minute)
+	require.NoError(t, session.UpdateRecordingStateForAgent(projectRoot, inst.AgentID, func(s *session.RecordingState) {
+		s.StartedAt = base
+	}))
+	appendCodexAt(t, sourceFile, "user", "captured turn", base.Add(10*time.Second))
 	prefix, offset, err := adapter.ReadFromOffset(sourceFile, 0)
 	require.NoError(t, err)
 	require.Len(t, prefix, 1)
@@ -72,8 +78,7 @@ func pausedCodexRecording(t *testing.T) (projectRoot, sourceFile, rawPath string
 		s.CursorMark, err = session.NewCursorMark(s, offset)
 	}))
 	require.NoError(t, err)
-	appendCodexAt(t, sourceFile, "user", "pre-pause turn", time.Now())
-	time.Sleep(20 * time.Millisecond) // the pause is later than the turn by more than a clock tick
+	appendCodexAt(t, sourceFile, "user", "pre-pause turn", base.Add(20*time.Second))
 	return projectRoot, sourceFile, rawPath, inst
 }
 
