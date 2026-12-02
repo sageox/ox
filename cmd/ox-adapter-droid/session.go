@@ -27,7 +27,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -194,28 +193,34 @@ func findSessionFile(repoRoot, agentID, since, agentSessionID string) (string, i
 		return "", 0, err
 	}
 
-	// failures other than not-exist; they matter only if nothing usable is found
-	var probeErrs []error
-
-	// direct lookup via session UUID across all project dirs
+	// A requested session is answered by its id alone. Droid names every
+	// session <project-slug>/<uuid>.jsonl (confirmed against a real install), so
+	// the id maps to one file name in whichever bucket holds it. Absence needs
+	// every bucket to be listed without that file or to answer not-exist when
+	// probed directly; a bucket that cannot be probed is an error. Never fall
+	// back to the repo's newest session here: that binds a different
+	// conversation than the one asked for.
 	if agentSessionID != "" {
 		if err := adapterruntime.ValidateSessionID(agentSessionID); err != nil {
 			return "", 0, err
 		}
 		path, err := findSessionByUUID(projectsDir, agentSessionID)
 		if err != nil {
-			probeErrs = append(probeErrs, err)
-		} else if path != "" {
-			sinceTime := parseSince(since)
-			offset := findStartOffset(path, sinceTime)
-			return path, offset, nil
+			return "", 0, fmt.Errorf("session %s (search incomplete): %w", agentSessionID, err)
 		}
+		if path == "" {
+			return "", 0, fmt.Errorf("no droid session %s: %w", agentSessionID, errNoTranscript)
+		}
+		return path, findStartOffset(path, parseSince(since)), nil
 	}
+
+	// failures other than not-exist; they matter only if nothing usable is found
+	var probeErrs []error
 
 	sinceTime := parseSince(since)
 
 	// find project dirs that match this repo root
-	projectDir, err := findProjectDirForRepo(projectsDir, repoRoot, agentSessionID)
+	projectDir, err := findProjectDirForRepo(projectsDir, repoRoot)
 	if err != nil {
 		probeErrs = append(probeErrs, err)
 	}
@@ -276,15 +281,12 @@ func findSessionByUUID(projectsDir, uuid string) (string, error) {
 // It returns "" with a nil error only when every project dir that could be the
 // repo's was checked.
 //
-// Strictness rule: a dir is skipped only on independent evidence, never on its
-// name (it may be named for a symlink alias of the repo). A readable header
-// naming another cwd settles a dir as another repo's. A dir whose owner could
-// not be read is skipped only when the lookup has a native session id and a
-// direct Lstat of <dir>/<id>.jsonl reports not-exist; any other probe error,
-// and every unreadable dir in a lookup with no id, blocks absence. The by-uuid
-// probe is stricter still: a file named for the requested session blocks
-// wherever it sits.
-func findProjectDirForRepo(projectsDir, repoRoot, agentSessionID string) (string, error) {
+// Strictness rule: a dir is skipped only when a readable header names another
+// cwd. A dir whose owner could not be read blocks absence whatever its name,
+// since Droid names a bucket for the cwd it ran in, which may be a symlink
+// alias of the repo. A lookup that names a session never reaches this scan
+// (see findSessionFile), so unrelated unreadable buckets cannot stall it.
+func findProjectDirForRepo(projectsDir, repoRoot string) (string, error) {
 	dirs, err := os.ReadDir(projectsDir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
@@ -303,16 +305,6 @@ func findProjectDirForRepo(projectsDir, repoRoot, agentSessionID string) (string
 			return dirPath, nil
 		}
 		if err != nil {
-			if agentSessionID != "" {
-				_, statErr := os.Lstat(filepath.Join(dirPath, agentSessionID+".jsonl"))
-				if errors.Is(statErr, fs.ErrNotExist) {
-					// no paths or slugs in the log: they are private
-					slog.Debug("droid_lookup_skipped_unreadable_bucket", "reason", "session_file_absent")
-					continue
-				} else if statErr != nil {
-					err = errors.Join(err, statErr)
-				}
-			}
 			probeErrs = append(probeErrs, err)
 		}
 	}

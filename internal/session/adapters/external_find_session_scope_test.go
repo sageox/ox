@@ -119,6 +119,18 @@ func TestExternalDroidFindSessionSkipsAnUnreadableBucketOnlyOnEvidence(t *testin
 		require.NotErrorIs(t, err, ErrSessionNotFound)
 	})
 
+	// a named session is never replaced by the repo's newest one
+	t.Run("a missing session id is absence even with other sessions in the repo bucket", func(t *testing.T) {
+		sessions, repo := setup(t)
+		other := filepath.Join(sessions, slug(repo), "other.jsonl")
+		require.NoError(t, os.MkdirAll(filepath.Dir(other), 0o755))
+		require.NoError(t, os.WriteFile(other, []byte(fmt.Sprintf("{\"type\":\"session_start\",\"id\":\"x\",\"cwd\":%q,\"version\":2}\n", repo)), 0o600))
+		l := lookup(repo)
+		l.AgentSessionID = id
+		_, err := ea.FindSessionFile(l)
+		require.ErrorIs(t, err, ErrSessionNotFound)
+	})
+
 	t.Run("unrelated unreadable project does not hide the repo's session", func(t *testing.T) {
 		sessions, repo := setup(t)
 		unlistable(t, filepath.Join(sessions, slug("/elsewhere/other-repo")))

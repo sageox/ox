@@ -441,15 +441,51 @@ func TestHandleFindSession_UnreadableProjectNeedsEvidenceToSkip(t *testing.T) {
 		}
 	})
 
-	// in a lookup the by-uuid probe fails first on a denied dir, so the bucket
-	// probe's own verdict is driven directly
-	t.Run("the bucket probe treats a denied id file as a failure, not absence", func(t *testing.T) {
+	// a named session is answered by its id alone: another session in the repo's
+	// readable bucket is never returned in its place
+	t.Run("a missing session id is absence, not the repo's newest session", func(t *testing.T) {
+		sessionsDir, repo := lookupRepo(t)
+		writeDroidSession(t, filepath.Join(sessionsDir, droidSlug(repo), "other-session.jsonl"), repo)
+		res, err := handleFindSession(adapterprotocol.FindSessionParams{RepoRoot: repo, AgentSessionID: absentTestUUID})
+		if err != nil || res == nil || res.SessionFile != "" || res.Offset != 0 {
+			t.Fatalf("handleFindSession() = %+v, %v; want an empty result", res, err)
+		}
+	})
+
+	t.Run("a missing session id with an unreadable bucket and a denied probe is an error", func(t *testing.T) {
 		skipUnlessChmodWorks(t)
 		sessionsDir, repo := lookupRepo(t)
-		unlistable(t, filepath.Join(sessionsDir, droidSlug("/elsewhere/other-repo")))
-		dir, err := findProjectDirForRepo(sessionsDir, repo, absentTestUUID)
-		if dir != "" || err == nil {
-			t.Fatalf("findProjectDirForRepo() = %q, %v; want an error", dir, err)
+		// no readable bucket matches the repo, and one that might was never read
+		unlistable(t, filepath.Join(sessionsDir, droidSlug(repo)))
+		res, err := handleFindSession(adapterprotocol.FindSessionParams{RepoRoot: repo, AgentSessionID: absentTestUUID})
+		wantIncomplete(t, res, err)
+	})
+
+	t.Run("a missing session id with an unreadable bucket and a not-exist probe is absence", func(t *testing.T) {
+		skipUnlessChmodWorks(t)
+		sessionsDir, repo := lookupRepo(t)
+		dir := filepath.Join(sessionsDir, droidSlug(repo))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o311); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		res, err := handleFindSession(adapterprotocol.FindSessionParams{RepoRoot: repo, AgentSessionID: absentTestUUID})
+		if err != nil || res == nil || res.SessionFile != "" {
+			t.Fatalf("handleFindSession() = %+v, %v; want an empty result", res, err)
+		}
+	})
+
+	t.Run("a session id present in the repo's bucket is found", func(t *testing.T) {
+		sessionsDir, repo := lookupRepo(t)
+		want := filepath.Join(sessionsDir, droidSlug(repo), absentTestUUID+".jsonl")
+		writeDroidSession(t, want, repo)
+		writeDroidSession(t, filepath.Join(sessionsDir, droidSlug(repo), "newer.jsonl"), repo)
+		res, err := handleFindSession(adapterprotocol.FindSessionParams{RepoRoot: repo, AgentSessionID: absentTestUUID})
+		if err != nil || res == nil || res.SessionFile != want {
+			t.Fatalf("handleFindSession() = %+v, %v; want %q", res, err, want)
 		}
 	})
 }
