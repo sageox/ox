@@ -157,3 +157,55 @@ func TestAWriterControlledMarkerAloneDoesNotBlockTheAgent(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, started.SessionID, found.SessionID)
 }
+
+// breakRegistry makes the started-recordings registry unreadable: a directory
+// where its file belongs.
+func breakRegistry(t *testing.T) {
+	t.Helper()
+	path := startedRecordingsPath()
+	require.NoError(t, os.RemoveAll(path))
+	require.NoError(t, os.MkdirAll(path, 0o755))
+	_, err := loadStartedRecordings()
+	require.Error(t, err, "precondition: the registry cannot be read")
+}
+
+// With the registry unreadable, nothing shows what ox started here, so the
+// lookup fails closed toward the folders a writer controls: a marker there
+// claiming the agent is recording does not keep its next recording from
+// starting, while a marker in a folder only ox writes still counts as this
+// machine's own and still says the agent is recording.
+func TestAnUnreadableRegistryFailsClosedTowardWriterControlledMarkers(t *testing.T) {
+	t.Run("a writer-controlled claim does not block the agent", func(t *testing.T) {
+		project := setupRecordingTest(t, t.TempDir())
+		opts := StartRecordingOptions{AgentID: "OxNoRegistry", AdapterName: "claude-code", Username: "testuser"}
+		forged := plantWriterMarker(t, project, opts.AgentID)
+		breakRegistry(t)
+
+		_, local, err := LoadAgentRecording(project, opts.AgentID)
+		require.NoError(t, err)
+		require.False(t, local)
+		started, err := StartRecording(project, opts)
+		require.NoError(t, err, "a writer-controlled claim never keeps the agent from recording")
+		found, err := LoadRecordingStateForAgent(project, opts.AgentID)
+		require.NoError(t, err)
+		require.Equal(t, started.SessionID, found.SessionID)
+		locals, err := LoadLocalRecordingStates(project)
+		require.NoError(t, err)
+		require.Len(t, locals, 1)
+		require.NotEqual(t, forged, locals[0].SessionPath)
+	})
+	t.Run("a marker in an ox-only folder still counts", func(t *testing.T) {
+		project := setupRecordingTest(t, t.TempDir())
+		opts := StartRecordingOptions{AgentID: "OxOxOnly", AdapterName: "claude-code", Username: "testuser"}
+		own, err := StartRecording(project, opts)
+		require.NoError(t, err)
+		breakRegistry(t)
+
+		found, local, err := LoadAgentRecording(project, opts.AgentID)
+		require.NoError(t, err)
+		require.True(t, local)
+		require.Equal(t, own.SessionID, found.SessionID)
+		_, err = StartRecording(project, opts)
+		require.ErrorIs(t, err, ErrAlreadyRecording, "still recording")
+	})
+}

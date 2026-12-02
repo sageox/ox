@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sageox/agentx"
@@ -760,8 +761,8 @@ func LoadRecordingStateForAgent(projectRoot, agentID string) (*RecordingState, e
 // that recording is this machine's own (isLocalMarker). Only such a recording
 // decides that the agent is recording: a marker a repository or Ledger writer
 // controls is never live for StartRecording or prime, whatever it claims, and
-// never displaces one of this machine's own. With the registry unreadable
-// nothing can be told apart, and local is true as before.
+// never displaces one of this machine's own. With the registry unreadable,
+// only a marker in a folder only ox writes counts as this machine's own.
 func LoadAgentRecording(projectRoot, agentID string) (state *RecordingState, local bool, err error) {
 	if agentID == "" {
 		return nil, false, fmt.Errorf("%w: agent ID", ErrEmptyPath)
@@ -780,26 +781,31 @@ func LoadAgentRecording(projectRoot, agentID string) (state *RecordingState, loc
 	if len(candidates) == 0 {
 		return nil, false, nil
 	}
-	s, local := candidates[0], true
-	// unreadable, the first stands, as nothing can be told apart
-	if known, err := loadStartedRecordings(); err == nil {
-		var ownDirs []string
-		var own []*RecordingState
-		for i, c := range candidates {
-			if isLocalMarker(projectRoot, known, dirs[i], c) {
-				ownDirs, own = append(ownDirs, dirs[i]), append(own, c)
-			}
+	s := candidates[0]
+	known, regErr := loadStartedRecordings()
+	if regErr != nil {
+		// Fail closed toward the folders a writer controls: with nothing to
+		// show what ox started here, only a marker in a folder only ox writes
+		// is this machine's own (isLocalMarker with no registry).
+		warnRegistryUnreadable(agentID)
+		known = nil
+	}
+	var ownDirs []string
+	var own []*RecordingState
+	for i, c := range candidates {
+		if isLocalMarker(projectRoot, known, dirs[i], c) {
+			ownDirs, own = append(ownDirs, dirs[i]), append(own, c)
 		}
-		local = len(own) > 0
-		if local {
-			// a marker this machine never started cannot displace one it did,
-			// live or not: it is preferred among this machine's own alone
-			_, own = preferLive(ownDirs, own)
-			s = own[0]
-			for _, c := range own[1:] {
-				if c.StartedAt.After(s.StartedAt) {
-					s = c
-				}
+	}
+	local = len(own) > 0
+	if local {
+		// a marker this machine never started cannot displace one it did,
+		// live or not: it is preferred among this machine's own alone
+		_, own = preferLive(ownDirs, own)
+		s = own[0]
+		for _, c := range own[1:] {
+			if c.StartedAt.After(s.StartedAt) {
+				s = c
 			}
 		}
 	}
@@ -835,12 +841,25 @@ func preferLive(dirs []string, candidates []*RecordingState) ([]string, []*Recor
 // LoadLocalRecordingStates is LoadAllRecordingStates limited to this
 // machine's own recordings (isLocalMarker): what decides whether a recording
 // is live for an agent. A marker a repository or Ledger writer controls that
-// ox never started here is not one of them. With the registry unreadable
-// nothing can be told apart, and every marker is returned, as before.
+// ox never started here is not one of them. With the registry unreadable,
+// only markers in folders only ox writes are returned.
 func LoadLocalRecordingStates(projectRoot string) ([]*RecordingState, error) {
+	if _, err := loadStartedRecordings(); err != nil {
+		warnRegistryUnreadable("")
+		var local []*RecordingState
+		if err := walkRecordingMarkers(projectRoot, false, func(dir string, s *RecordingState) bool {
+			if !inWriterControlledDir(projectRoot, dir) {
+				local = append(local, s)
+			}
+			return true
+		}); err != nil {
+			return nil, err
+		}
+		return local, nil
+	}
 	markers, err := LoadRecordingMarkers(projectRoot)
 	if err != nil {
-		return LoadAllRecordingStates(projectRoot)
+		return nil, err
 	}
 	var local []*RecordingState
 	for _, m := range markers {
@@ -851,10 +870,23 @@ func LoadLocalRecordingStates(projectRoot string) ([]*RecordingState, error) {
 	return local, nil
 }
 
+// registryUnreadableOnce keeps the registry's degradation to one log line per
+// process: every lookup by agent meets it while it lasts.
+var registryUnreadableOnce sync.Once
+
+// warnRegistryUnreadable logs, once, that ox cannot read which recordings it
+// started here (started_recordings.go), so only markers in folders only ox
+// writes count as this machine's own until it can.
+func warnRegistryUnreadable(agentID string) {
+	registryUnreadableOnce.Do(func() {
+		slog.Warn("recording_registry_unreadable", "agent_id", agentID)
+	})
+}
+
 // isLocalMarker reports whether the marker found in dir is this machine's
-// own: one ox started here (known), or one in a folder no repository or
-// Ledger writer controls (an ox cache only ox writes, as for a recording an
-// older ox started before the registry existed).
+// own: one ox started here (known, nil when the registry cannot be read), or
+// one in a folder no repository or Ledger writer controls (an ox cache only ox
+// writes, as for a recording an older ox started before the registry existed).
 func isLocalMarker(projectRoot string, known map[startedKey]startedRecording, dir string, st *RecordingState) bool {
 	if _, ok := startedHere(known, dir, st); ok {
 		return true
