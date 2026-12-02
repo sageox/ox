@@ -193,23 +193,29 @@ func findSessionFile(repoRoot, agentID, since, agentSessionID string) (string, i
 		return "", 0, err
 	}
 
-	// failures other than not-exist; they matter only if nothing usable is found
-	var probeErrs []error
-
-	// direct lookup via session UUID across all project dirs
+	// A requested session is answered by its id alone. Droid names every
+	// session <project-slug>/<uuid>.jsonl (confirmed against a real install), so
+	// the id maps to one file name in whichever bucket holds it. Absence needs
+	// every bucket to be listed without that file or to answer not-exist when
+	// probed directly; a bucket that cannot be probed is an error. Never fall
+	// back to the repo's newest session here: that binds a different
+	// conversation than the one asked for.
 	if agentSessionID != "" {
 		if err := adapterruntime.ValidateSessionID(agentSessionID); err != nil {
 			return "", 0, err
 		}
 		path, err := findSessionByUUID(projectsDir, agentSessionID)
 		if err != nil {
-			probeErrs = append(probeErrs, err)
-		} else if path != "" {
-			sinceTime := parseSince(since)
-			offset := findStartOffset(path, sinceTime)
-			return path, offset, nil
+			return "", 0, fmt.Errorf("session %s (search incomplete): %w", agentSessionID, err)
 		}
+		if path == "" {
+			return "", 0, fmt.Errorf("no droid session %s: %w", agentSessionID, errNoTranscript)
+		}
+		return path, findStartOffset(path, parseSince(since)), nil
 	}
+
+	// failures other than not-exist; they matter only if nothing usable is found
+	var probeErrs []error
 
 	sinceTime := parseSince(since)
 
@@ -272,7 +278,14 @@ func findSessionByUUID(projectsDir, uuid string) (string, error) {
 
 // findProjectDirForRepo scans project directories to find one whose sessions
 // were created from the given repo root. Checks the session_start cwd field.
-// It returns "" with a nil error only when every project dir was checked.
+// It returns "" with a nil error only when every project dir that could be the
+// repo's was checked.
+//
+// Strictness rule: a dir is skipped only when a readable header names another
+// cwd. A dir whose owner could not be read blocks absence whatever its name,
+// since Droid names a bucket for the cwd it ran in, which may be a symlink
+// alias of the repo. A lookup that names a session never reaches this scan
+// (see findSessionFile), so unrelated unreadable buckets cannot stall it.
 func findProjectDirForRepo(projectsDir, repoRoot string) (string, error) {
 	dirs, err := os.ReadDir(projectsDir)
 	if errors.Is(err, fs.ErrNotExist) {
