@@ -117,7 +117,9 @@ func TestHookCountsANestedCloneAsTheReposOnlyUnderACommittedGitignore(t *testing
 		staged    bool   // the on-disk .gitignore is staged but not committed
 		indexFlag string // set on the committed .gitignore before the edit, hiding it from git status
 		stripRule bool   // a clean filter drops the .runtime/ line, so git's hash of the file matches HEAD
-		captured  bool
+		// .runtime/.gitignore as last committed ("" commits none) and on disk ("" removes it)
+		subCommitted, subOnDisk string
+		captured                bool
 	}{
 		{name: "a committed rule", committed: ".runtime/\n", onDisk: ".runtime/\n", captured: true},
 		{name: "an untracked rule", onDisk: ".runtime/\n"},
@@ -131,11 +133,20 @@ func TestHookCountsANestedCloneAsTheReposOnlyUnderACommittedGitignore(t *testing
 		{name: "a rule added to a committed file a clean filter strips", committed: "build/\n", onDisk: "build/\n.runtime/\n", stripRule: true},
 		// git drops the \r of a CRLF line in .gitignore, so the rules are the committed ones
 		{name: "a committed rule checked out with CRLF line endings", committed: ".runtime/\n", onDisk: ".runtime/\r\n", captured: true},
+		// the winning rule's file is unchanged, but a deeper file that un-ignored the clone is not
+		{name: "a committed negation removed from a deeper .gitignore", committed: ".runtime/*\n", onDisk: ".runtime/*\n", subCommitted: "!site/\n"},
+		{name: "a committed negation emptied in a deeper .gitignore", committed: ".runtime/*\n", onDisk: ".runtime/*\n", subCommitted: "!site/\n", subOnDisk: "# emptied\n"},
+		{name: "a committed rule with a deeper .gitignore committed unchanged", committed: ".runtime/*\n", onDisk: ".runtime/*\n", subCommitted: "keep.txt\n", subOnDisk: "keep.txt\n", captured: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			projectRoot, agentID, source := setupHandleAfterToolTest(t)
 			nested := nestedCheckoutIn(t, projectRoot)
 			gitignore := filepath.Join(projectRoot, ".gitignore")
+			sub := filepath.Join(projectRoot, ".runtime", ".gitignore")
+			if tt.subCommitted != "" {
+				require.NoError(t, os.WriteFile(sub, []byte(tt.subCommitted), 0o644))
+				isolatedGit(t, projectRoot, "add", "-f", ".runtime/.gitignore")
+			}
 			if tt.committed != "" {
 				require.NoError(t, os.WriteFile(gitignore, []byte(tt.committed), 0o644))
 				isolatedGit(t, projectRoot, "add", ".gitignore")
@@ -149,6 +160,11 @@ func TestHookCountsANestedCloneAsTheReposOnlyUnderACommittedGitignore(t *testing
 				require.NoError(t, os.WriteFile(filepath.Join(projectRoot, ".git", "info", "attributes"), []byte(".gitignore filter=strip\n"), 0o644))
 			}
 			require.NoError(t, os.WriteFile(gitignore, []byte(tt.onDisk), 0o644))
+			if tt.subOnDisk != "" {
+				require.NoError(t, os.WriteFile(sub, []byte(tt.subOnDisk), 0o644))
+			} else if tt.subCommitted != "" {
+				require.NoError(t, os.Remove(sub))
+			}
 			if tt.staged {
 				isolatedGit(t, projectRoot, "add", ".gitignore")
 			}

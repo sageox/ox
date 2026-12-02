@@ -636,9 +636,10 @@ func hasOxConfig(dir string) (bool, error) {
 // choice, not the repository's: if it counted, a personal exclusion could send an
 // unrelated project's turns into the repository's shared Ledger.
 //
-// With committedOnly, the .gitignore whose rule won must also be committed and
-// unchanged on disk (committedUnchanged): a rule nobody committed is one working
-// copy's edit, not the repository's decision.
+// With committedOnly, every .gitignore that can decide the answer must also be
+// committed and unchanged on disk (ignoreFilesCommitted): a rule nobody
+// committed, or a committed one deleted, is one working copy's edit, not the
+// repository's decision.
 //
 // Only git's own "not ignored" (exit 1), or a root whose .git names no
 // repository, answers false. Any other failure (git not installed, timed out, a repository
@@ -680,28 +681,27 @@ func ignoredByCheckout(root, dir string, committedOnly bool) (bool, error) {
 		return false, nil
 	}
 	if committedOnly {
-		return committedUnchanged(root, source)
+		return ignoreFilesCommitted(root, rel)
 	}
 	return true, nil
 }
 
-// committedUnchanged reports whether the file at source, relative to root, is
-// in the last commit with the content it has on disk. It compares the bytes
-// check-ignore reads, the file on disk, with the blob HEAD records for the path.
+// ignoreFilesCommitted reports whether every .gitignore that can decide whether
+// rel is ignored, the one in root and the one in each folder down to rel's
+// parent, is in the last commit exactly as on disk: present in both with the same
+// content, or absent from both. Checking only the file whose rule won is not
+// enough: a deeper .gitignore that un-ignored rel in the commit, deleted or
+// emptied on disk, lets an unchanged parent rule win.
+//
+// Content is compared as bytes, the file on disk against the blob HEAD records.
 // Neither the index nor a filter is involved: a flag that hides an edit from git
 // status (assume-unchanged, skip-worktree), or a clean filter that drops an added
 // line, cannot make an uncommitted rule count. Only line endings are evened out,
 // because git drops the \r of a CRLF line when it reads a .gitignore, so a CRLF
-// checkout of a committed file holds the same rules. A file with any other
-// change not yet committed does not count, even when the rule that won was
-// committed before it.
-func committedUnchanged(root, source string) (bool, error) {
-	rel := filepath.ToSlash(source)
-	if _, err := os.Lstat(filepath.Join(root, source)); errors.Is(err, fs.ErrNotExist) {
-		return false, nil // git read the rule from something other than this file on disk
-	} else if err != nil {
-		return false, fmt.Errorf("%w: inspect %s: %s", ErrUncheckable, source, err.Error())
-	}
+// checkout of a committed file holds the same rules. Any other change not yet
+// committed in any of these files means the rule does not count, even when the
+// rule that won was committed before it.
+func ignoreFilesCommitted(root, rel string) (bool, error) {
 	if _, err := gitProbe(root, "", "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == 1 {
@@ -709,31 +709,56 @@ func committedUnchanged(root, source string) (bool, error) {
 		}
 		return false, fmt.Errorf("%w: git rev-parse HEAD: %s", ErrUncheckable, err.Error())
 	}
-	tree, err := gitProbe(root, "", "ls-tree", "-z", "HEAD", "--", ":(literal)"+rel)
+	files := []string{".gitignore"}
+	for dir := filepath.Dir(rel); dir != "."; dir = filepath.Dir(dir) {
+		files = append(files, filepath.ToSlash(filepath.Join(dir, ".gitignore")))
+	}
+	args := []string{"ls-tree", "-z", "HEAD", "--"}
+	for _, f := range files {
+		args = append(args, ":(literal)"+f)
+	}
+	tree, err := gitProbe(root, "", args...)
 	if err != nil {
-		return false, fmt.Errorf("%w: git ls-tree %s: %s", ErrUncheckable, source, err.Error())
+		return false, fmt.Errorf("%w: git ls-tree: %s", ErrUncheckable, err.Error())
 	}
-	if len(tree) == 0 {
-		return false, nil // not in the last commit
+	// -z: <mode> SP <type> SP <object> TAB <path> NUL, one per file HEAD has
+	committedBlob := map[string]string{}
+	for _, entry := range strings.Split(strings.TrimSuffix(string(tree), "\x00"), "\x00") {
+		if entry == "" {
+			continue
+		}
+		meta, path, found := strings.Cut(entry, "\t")
+		fields := strings.Fields(meta)
+		if !found || len(fields) != 3 {
+			return false, fmt.Errorf("%w: git ls-tree: unexpected output", ErrUncheckable)
+		}
+		if fields[0] != "100644" && fields[0] != "100755" {
+			return false, nil // committed as a link or a folder, not as a file git reads rules from
+		}
+		committedBlob[path] = fields[2]
 	}
-	// -z: <mode> SP <type> SP <object> TAB <path> NUL
-	meta, _, found := strings.Cut(string(tree), "\t")
-	fields := strings.Fields(meta)
-	if !found || len(fields) != 3 {
-		return false, fmt.Errorf("%w: git ls-tree %s: unexpected output", ErrUncheckable, source)
+	for _, f := range files {
+		disk, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(f)))
+		onDisk := err == nil
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return false, fmt.Errorf("%w: read %s: %s", ErrUncheckable, f, err.Error())
+		}
+		blob, inHEAD := committedBlob[f]
+		if onDisk != inHEAD {
+			return false, nil // added, or deleted, and not committed
+		}
+		if !onDisk {
+			continue
+		}
+		committed, err := gitProbe(root, "", "cat-file", "blob", blob)
+		if err != nil {
+			return false, fmt.Errorf("%w: git cat-file %s: %s", ErrUncheckable, f, err.Error())
+		}
+		if !bytes.Equal(lfLineEndings(disk), lfLineEndings(committed)) {
+			return false, nil
+		}
 	}
-	if fields[0] != "100644" && fields[0] != "100755" {
-		return false, nil // committed as a link or a folder, not as this file
-	}
-	committed, err := gitProbe(root, "", "cat-file", "blob", fields[2])
-	if err != nil {
-		return false, fmt.Errorf("%w: git cat-file %s: %s", ErrUncheckable, source, err.Error())
-	}
-	disk, err := os.ReadFile(filepath.Join(root, source))
-	if err != nil {
-		return false, fmt.Errorf("%w: read %s: %s", ErrUncheckable, source, err.Error())
-	}
-	return bytes.Equal(lfLineEndings(disk), lfLineEndings(committed)), nil
+	return true, nil
 }
 
 // lfLineEndings turns every CRLF in b into LF.
