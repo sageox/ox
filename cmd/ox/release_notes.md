@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Improved
+
+- **ox downloads are about 15 MB smaller** — a sixth less to download and install, and code search finds exactly what it did before.
+
 ### Removed
 
 - **Team memory is retired, and `ox agent <id> distill` no longer fails** — prime stops promising a team memory that never fills, and the distill command that always ended in an HTTP 400 is gone along with `ox memory put` and `ox memory distill`. Prime no longer inlines `MEMORY.md`, counts `memory/` files, or asks your AI coworker to record observations, and `ox agent session stop` no longer writes a note into your Team Context. The prime output loses `memory_content`, `memory_daily`, `memory_weekly`, `memory_monthly`, `observation_guide_hint`, `observation_directive` and the mount's `memory` count, and the XML loses its `<memory>` block; all of them were optional. The `FEATURE_MEMORY` variable no longer does anything. Your Team Context's `MEMORY.md` and `memory/` files stay where they are, and notes an older ox already committed still reach your team.

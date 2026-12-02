@@ -1,85 +1,45 @@
 package symbols
 
 import (
+	"maps"
+	"slices"
 	"sort"
 	"strings"
-	"sync"
 
 	gotreesitter "github.com/odvcencio/gotreesitter"
-	"github.com/odvcencio/gotreesitter/grammars"
+	"github.com/odvcencio/gotreesitter/grammars/c"
+	"github.com/odvcencio/gotreesitter/grammars/cpp"
+	golang "github.com/odvcencio/gotreesitter/grammars/go"
+	"github.com/odvcencio/gotreesitter/grammars/javascript"
+	"github.com/odvcencio/gotreesitter/grammars/python"
+	"github.com/odvcencio/gotreesitter/grammars/rust"
+	"github.com/odvcencio/gotreesitter/grammars/tsx"
+	"github.com/odvcencio/gotreesitter/grammars/typescript"
 )
 
-// langToExt maps language names to fake filenames for DetectLanguage.
-var langToExt = map[string]string{
-	"go":         "x.go",
-	"python":     "x.py",
-	"javascript": "x.js",
-	"typescript": "x.ts",
-	"tsx":        "x.tsx",
-	"rust":       "x.rs",
-	"c":          "x.c",
-	"cpp":        "x.cpp",
-	"c++":        "x.cpp",
-	"java":       "x.java",
-	"ruby":       "x.rb",
-	"php":        "x.php",
-}
-
-// supportedLangs is the canonical list returned by SupportedLanguages.
-var supportedLangs = []string{
-	"go", "python", "javascript", "typescript", "tsx", "rust", "c", "cpp",
-}
-
-// langCache holds pre-resolved language entries and taggers.
-// Populated once via initLangs to avoid data races in
-// grammars.DetectLanguage (upstream resolveHighlightInheritance is not thread-safe).
-type langEntry struct {
-	entry     grammars.LangEntry
+// langs maps each language Extract parses to its grammar and tags query.
+//
+// Import gotreesitter's per-language grammar packages here, never its
+// catch-all grammars package: that one compiles every bundled grammar into
+// ox, GPL-3.0 ones included. Each per-language package imports
+// grammars/runtime, whose init functions link every bundled grammar's
+// scanner into ox unless the build sets grammar_subset and one
+// grammar_subset_<language> tag per language to keep. Release builds set
+// those tags, one per entry here (.config/goreleaser.yml).
+// TestReleaseBuildLinksNoCopyleftGrammar fails if an entry lacks its tag or
+// the release build links copyleft grammar code.
+var langs = map[string]struct {
+	language  func() *gotreesitter.Language
 	tagsQuery string
-	lang      *gotreesitter.Language
-}
-
-var (
-	langInitOnce sync.Once
-	langCache    map[string]*langEntry // keyed by lowercase language name
-)
-
-// extraTagsQueries adds definitions that gotreesitter's bundled tags query
-// for a language leaves out. Its Go query (v0.59.0) tags no const or var
-// declarations, so without these lines Go const and var declarations drop
-// out of CodeDB. The patterns name no field: with `name:`, v0.59.0 returns
-// only the first name of a const spec such as `const w, h = 1, 2`.
-var extraTagsQueries = map[string]string{
-	"go": `
-(const_spec (identifier) @name) @definition.constant
-(var_spec (identifier) @name) @definition.variable
-`,
-}
-
-func initLangs() {
-	langInitOnce.Do(func() {
-		langCache = make(map[string]*langEntry, len(langToExt))
-		for lang, fakeFile := range langToExt {
-			entry := grammars.DetectLanguage(fakeFile)
-			if entry == nil {
-				continue
-			}
-			tq := grammars.ResolveTagsQuery(*entry)
-			if tq == "" {
-				continue
-			}
-			tq += extraTagsQueries[lang]
-			l := entry.Language()
-			if l == nil {
-				continue
-			}
-			langCache[lang] = &langEntry{
-				entry:     *entry,
-				tagsQuery: tq,
-				lang:      l,
-			}
-		}
-	})
+}{
+	"go":         {golang.Language, goTagsQuery},
+	"python":     {python.Language, pythonTagsQuery},
+	"javascript": {javascript.Language, javascriptTagsQuery},
+	"typescript": {typescript.Language, typescriptTagsQuery},
+	"tsx":        {tsx.Language, typescriptTagsQuery},
+	"rust":       {rust.Language, rustTagsQuery},
+	"c":          {c.Language, cTagsQuery},
+	"cpp":        {cpp.Language, cppTagsQuery},
 }
 
 // Extract parses source code in the given language and returns symbol
@@ -92,18 +52,17 @@ func Extract(source, language string) ([]Symbol, []Ref) {
 		return nil, nil
 	}
 
-	initLangs()
-
 	language = strings.ToLower(language)
 	if language == "c++" {
 		language = "cpp"
 	}
-	le, ok := langCache[language]
+	l, ok := langs[language]
 	if !ok {
 		return nil, nil
 	}
+	lang := l.language()
 
-	tagger, err := gotreesitter.NewTagger(le.lang, le.tagsQuery)
+	tagger, err := gotreesitter.NewTagger(lang, l.tagsQuery)
 	if err != nil {
 		return nil, nil
 	}
@@ -154,16 +113,14 @@ func Extract(source, language string) ([]Symbol, []Ref) {
 
 	assignParents(syms)
 	assignContainingSymbols(syms, refs, refStartBytes)
-	extractTypeInfoFromTree(le.lang, language, srcBytes, tree, syms)
+	extractTypeInfoFromTree(lang, language, srcBytes, tree, syms)
 
 	return syms, refs
 }
 
 // SupportedLanguages returns the list of languages supported by Extract.
 func SupportedLanguages() []string {
-	out := make([]string, len(supportedLangs))
-	copy(out, supportedLangs)
-	return out
+	return slices.Sorted(maps.Keys(langs))
 }
 
 // assignParents sets ParentIdx for nested symbols using a stack-based
