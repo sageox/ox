@@ -21,12 +21,10 @@ import (
 // own copy (e.g. PrimeCallCount, CompactReprime) freely.
 func fullyLoadedPrimeFixture() agentPrimeOutput {
 	teamCtx := &teamContextInfo{
-		TeamID:               "team-1",
-		TeamName:             "Test Team",
-		Coworkers:            []claude.Agent{{Name: "reviewer", Description: "reviews code"}},
-		ObservationGuideHint: "/team/memory/GUIDE.md",
-		MemoryContent:        "Team memory: ship small PRs, prefer slog.",
-		ReadCommand:          "ox agent team-ctx",
+		TeamID:      "team-1",
+		TeamName:    "Test Team",
+		Coworkers:   []claude.Agent{{Name: "reviewer", Description: "reviews code"}},
+		ReadCommand: "ox agent team-ctx",
 	}
 	guidance := prime.BuildGuidance(prime.GuidanceParams{
 		AgentID:          "test-agent",
@@ -34,7 +32,6 @@ func fullyLoadedPrimeFixture() agentPrimeOutput {
 		TeamCtx:          teamCtx,
 		Ledger:           &ledgerInfo{Exists: true},
 		CodeDBExists:     true,
-		MemoryEnabled:    true,
 		MurmuringEnabled: true,
 		AgentType:        "claude-code",
 	})
@@ -271,7 +268,6 @@ var staticTierTags = []string{
 	"<team-instructions>",
 	"<coworkers>",
 	"<team-commands>",
-	"<memory>",
 	"<ledger>",
 	"<other-teams>",
 	"<capture-prior",

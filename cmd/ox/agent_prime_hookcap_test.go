@@ -50,9 +50,9 @@ func renderFullPrime(t *testing.T) string {
 			TeamRules: []teamdocs.TeamRule{
 				{Name: "retry-policy", Description: "how clients retry", Visibility: "always", AbsPath: "/t/agents/rules/retry-policy.md", Body: strings.Repeat("Retry with capped exponential backoff, max 3 attempts. ", 20)},
 			},
-			MemoryContent: strings.Repeat("- team memory line\n", 20),
 		},
 	}
+	out.TeamContext.TeamDocs = append(out.TeamContext.TeamDocs, hookCapFillerDocs(4)...)
 	_, err := outputAgentPrimeXML(cmd, out)
 	require.NoError(t, err)
 	return buf.String()
@@ -142,10 +142,10 @@ func TestOutputAgentPrimeXML_HookBudgetTrimsAndWritesFullBundle(t *testing.T) {
 		HookFullBundlePath: fullPath,
 		TeamContext: &teamContextInfo{
 			TeamID: "team-1", TeamName: "Acme",
-			TeamRules:     []teamdocs.TeamRule{{Name: "retry-policy", Visibility: "always", AbsPath: "/t/r.md", Body: strings.Repeat("retry with backoff. ", 60)}},
-			MemoryContent: strings.Repeat("- memory\n", 40),
+			TeamRules: []teamdocs.TeamRule{{Name: "retry-policy", Visibility: "always", AbsPath: "/t/r.md", Body: strings.Repeat("retry with backoff. ", 60)}},
 		},
 	}
+	out.TeamContext.TeamDocs = append(out.TeamContext.TeamDocs, hookCapFillerDocs(4)...)
 	_, err := outputAgentPrimeXML(cmd, out)
 	require.NoError(t, err)
 
@@ -176,18 +176,18 @@ func TestOutputAgentPrimeXML_HookBudgetTrimsAndWritesFullBundle(t *testing.T) {
 // section. openTag's attribute class admits the trailing slash, so before
 // the guard the line was taken as an opening tag whose closing line never
 // comes, and every later child of the split parent — team rules, indexed
-// rules, memory — vanished from the trim candidates.
+// rules, docs — vanished from the trim candidates.
 //
 // Failure prevented: a hook-driven prime that has a bulletin board could not
-// shed its team rules or memory under the hook cap, so a normal 14–24 KB
+// shed its team rules or docs under the hook cap, so a normal 14–24 KB
 // prime would be cut by the host mid-document instead of trimmed by section.
 func TestTopLevelSections_SelfClosingLineOpensNoSection(t *testing.T) {
-	doc := "<ox-prime>\n\n<team-knowledge>\n\n<docs>\nx\n</docs>\n\n<bulletin dir=\"/t/bulletin/general/posts\" hint=\"notes, check expires_at\"/>\n\n<team-rules>\n<rule name=\"a\">\nbody\n</rule>\n</team-rules>\n\n<memory>\nm\n</memory>\n\n</team-knowledge>\n\n</ox-prime>\n"
+	doc := "<ox-prime>\n\n<team-knowledge>\n\n<docs>\nx\n</docs>\n\n<bulletin dir=\"/t/bulletin/general/posts\" hint=\"notes, check expires_at\"/>\n\n<team-rules>\n<rule name=\"a\">\nbody\n</rule>\n</team-rules>\n\n<indexed>\nm\n</indexed>\n\n</team-knowledge>\n\n</ox-prime>\n"
 	var names []string
 	for _, s := range trimCandidates(doc) {
 		names = append(names, s.name)
 	}
-	assert.Equal(t, []string{"team-knowledge/docs", "team-knowledge/team-rules", "team-knowledge/memory"}, names,
+	assert.Equal(t, []string{"team-knowledge/docs", "team-knowledge/team-rules", "team-knowledge/indexed"}, names,
 		"every child after the self-closing bulletin line must still be a trim candidate")
 }
 
@@ -213,10 +213,9 @@ func TestOutputAgentPrimeXML_HookBudgetKeepsBothBulletinPointers(t *testing.T) {
 		HookFullBundlePath: fullPath,
 		TeamContext: &teamContextInfo{
 			TeamID: "team-1", TeamName: "Acme",
-			BulletinHint:  "/t/bulletin/general/posts",
-			GitHubBoard:   &prime.GitHubBoardInfo{Dir: "/t/bulletin/github/posts", ThisRepo: "acme-api-*", Live: 12},
-			TeamRules:     []teamdocs.TeamRule{{Name: "retry-policy", Visibility: "always", AbsPath: "/t/r.md", Body: strings.Repeat("retry with backoff. ", 60)}},
-			MemoryContent: strings.Repeat("- memory\n", 40),
+			BulletinHint: "/t/bulletin/general/posts",
+			GitHubBoard:  &prime.GitHubBoardInfo{Dir: "/t/bulletin/github/posts", ThisRepo: "acme-api-*", Live: 12},
+			TeamRules:    []teamdocs.TeamRule{{Name: "retry-policy", Visibility: "always", AbsPath: "/t/r.md", Body: strings.Repeat("retry with backoff. ", 60)}},
 		},
 	}
 	for i := 0; i < 30; i++ {
@@ -299,4 +298,19 @@ func TestHookCapDeferredHints_EveryDeferrableSectionHasOne(t *testing.T) {
 		assert.NotEmpty(t, hookCapDeferredHints[name],
 			"%s is deferrable but its <deferred> pointer line carries no hint", name)
 	}
+}
+
+// hookCapFillerDocs returns n catalog rows. The hook-cap fixtures need a prime
+// that is over the cap, and docs are what a real over-cap prime is made of.
+func hookCapFillerDocs(n int) []teamdocs.TeamDoc {
+	docs := make([]teamdocs.TeamDoc, 0, n)
+	for i := 0; i < n; i++ {
+		docs = append(docs, teamdocs.TeamDoc{
+			Name:  fmt.Sprintf("filler-%02d.md", i),
+			Title: "Filler",
+			When:  strings.Repeat("when the upload service retries ", 3),
+			Path:  "/t/docs/filler.md",
+		})
+	}
+	return docs
 }

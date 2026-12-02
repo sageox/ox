@@ -435,8 +435,8 @@ const teamSkillsPublishRoot = "agents/skills"
 
 // teamPublishTimeout bounds the whole Team Context transaction: the wait for the
 // repository lock, the file writes it guards, and the git invocations that record
-// them. Matches the other two commands that write into that checkout (ox coworker
-// add, ox memory put); it is generous for a local commit and short enough that a
+// them. Matches the other command that writes into that checkout (ox coworker
+// add); it is generous for a local commit and short enough that a
 // wedged index does not hang a terminal indefinitely.
 //
 // Deliberately shorter than gitutil.RepoLockTimeout, which is sized for a daemon

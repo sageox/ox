@@ -54,7 +54,7 @@ func TestGetTeamContextContent_Success(t *testing.T) {
 	assert.Equal(t, "# Hello", resp.Docs[0].Content)
 	assert.Equal(t, "# AGENTS\n", resp.AgentsMD)
 	assert.Equal(t, "# CLAUDE\n", resp.ClaudeMD)
-	assert.Equal(t, "# MEMORY\n", resp.Memory)
+	// the server may still send the retired "memory" key; it is ignored, not an error
 }
 
 // TestGetTeamContextContent_NotFound — Failure prevented: 404 (endpoint

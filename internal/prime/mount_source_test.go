@@ -14,8 +14,8 @@ func TestTeamMountSourceSummary(t *testing.T) {
 		t.Error("a drive that added nothing must stay silent")
 	}
 
-	got := (&TeamMountSource{Path: "/m", Docs: 2, Rules: 1, Agents: 1, Commands: 3, Memory: 4}).Summary()
-	for _, want := range []string{"/m", "2 docs", "1 rules", "1 coworker agents", "3 coworker commands", "4 memory files"} {
+	got := (&TeamMountSource{Path: "/m", Docs: 2, Rules: 1, Agents: 1, Commands: 3}).Summary()
+	for _, want := range []string{"/m", "2 docs", "1 rules", "1 coworker agents", "3 coworker commands"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("summary %q is missing %q", got, want)
 		}

@@ -41,7 +41,7 @@ func TestAgentPrime_BulletinPostingDiscovery(t *testing.T) {
 					if state == "local posts" {
 						plantBulletinPost(t, root)
 					}
-					loadTeamMemory(info, root)
+					loadTeamHints(info, root)
 				}
 				output := agentPrimeOutput{
 					AgentID: "Oxtest", Status: "fresh", TeamContext: info,
@@ -167,7 +167,7 @@ func TestLoadTeamMemory_BulletinHint(t *testing.T) {
 			tt.setup(t, dir)
 
 			info := &teamContextInfo{}
-			loadTeamMemory(info, dir)
+			loadTeamHints(info, dir)
 
 			if !tt.wantHint {
 				assert.Empty(t, info.BulletinHint)
@@ -190,7 +190,7 @@ func TestAgentPrime_BulletinPostBodyNeverReachesPrime(t *testing.T) {
 	postsDir := plantBulletinPost(t, teamDir)
 
 	info := &teamContextInfo{TeamID: "team-1", TeamName: "TestTeam"}
-	loadTeamMemory(info, teamDir)
+	loadTeamHints(info, teamDir)
 	require.Equal(t, postsDir, info.BulletinHint)
 
 	output := agentPrimeOutput{AgentID: "Oxtest", Status: "fresh", TeamContext: info}
@@ -263,10 +263,8 @@ func TestAgentPrime_BulletinPostBodyNeverReachesPrime(t *testing.T) {
 // daemon never created.
 func TestAgentPrime_NoBulletinFolder_NoPointer(t *testing.T) {
 	teamDir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(teamDir, "MEMORY.md"), []byte("# Memory\n"), 0o644))
-
 	info := &teamContextInfo{TeamID: "team-1", TeamName: "TestTeam"}
-	loadTeamMemory(info, teamDir)
+	loadTeamHints(info, teamDir)
 	require.Empty(t, info.BulletinHint)
 
 	output := agentPrimeOutput{AgentID: "Oxtest", Status: "fresh", TeamContext: info}

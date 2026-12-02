@@ -38,7 +38,7 @@ const primeHookBudget = 9700
 //
 // The order is a product judgment: what the coworker must see before its
 // first action (identity, what to do now, when to consult, the team's
-// always-rules and memory) outranks reference material it can fetch when a
+// always-rules) outranks reference material it can fetch when a
 // task calls for it (command table, attribution and plan guidance, ledger and
 // bubble inventories, the budget footer).
 var hookCapSectionPriority = []string{
@@ -48,7 +48,7 @@ var hookCapSectionPriority = []string{
 	"user-notices",
 	"consult-first",
 	// <team-knowledge> is trimmed by child, not as a block: the always-rules
-	// and memory are the product, the catalogs are one Read away.
+	// are the product, the catalogs are one Read away.
 	"team-knowledge/team-rules",
 	// Ranked above the catalogs because it is a defect report, not content: a
 	// team skill that was published and never arrived. It is emitted only when
@@ -58,7 +58,6 @@ var hookCapSectionPriority = []string{
 	// Also a defect report: a rule withheld from this session is otherwise silent.
 	"team-knowledge/team-rule-warnings",
 	"team-rule-warnings",
-	"team-knowledge/memory",
 	"team-knowledge/team-instructions",
 	"team-knowledge/docs",
 	"team-knowledge/coworkers",
@@ -102,7 +101,6 @@ var hookCapDeferredHints = map[string]string{
 	"team-knowledge/team-commands":      "team command files",
 	"team-knowledge/team-rules-budget":  "per-rule token estimates",
 	"team-knowledge/team-instructions":  "team CLAUDE.md/AGENTS.md pointers",
-	"team-knowledge/memory":             "team memory (MEMORY.md)",
 	"team-knowledge/team-rules":         "always-visible team rules",
 	"team-knowledge/team-skills-held":   "team skills published but held back — read before assuming a team skill is available",
 	"team-skills-held":                  "team skills published but held back — read before assuming a team skill is available",
