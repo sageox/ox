@@ -4,7 +4,9 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -166,6 +168,12 @@ func ompSessionDirNames(cwd string) []string {
 	return omppaths.ProjectDirectoryNames(cwd, home)
 }
 
+// errNoTranscript marks a lookup that completed and found no transcript:
+// none exists yet. find-session answers it with an empty result, which ox
+// tells apart from a lookup that failed or a transcript that was refused.
+// Across the process boundary an error is only text, so it could not tell them.
+var errNoTranscript = errors.New("not found")
+
 func findOMPSession(repoRoot, agentID, since, agentSessionID string) (string, error) {
 	roots, err := ompSessionRoots()
 	if err != nil {
@@ -182,10 +190,19 @@ func findOMPSession(repoRoot, agentID, since, agentSessionID string) (string, er
 		sinceTime, _ = time.Parse(time.RFC3339, since)
 	}
 	var candidates []sessionCandidate
+	// failures other than not-exist; they matter only if no candidate is found
+	var probeErrs []error
 	for _, root := range roots {
-		for _, dir := range ompSearchDirs(root, repoRoot) {
+		dirs, err := ompSearchDirs(root, repoRoot)
+		if err != nil {
+			probeErrs = append(probeErrs, err)
+		}
+		for _, dir := range dirs {
 			entries, readErr := os.ReadDir(dir)
-			if readErr != nil {
+			if errors.Is(readErr, fs.ErrNotExist) {
+				continue
+			} else if readErr != nil {
+				probeErrs = append(probeErrs, fmt.Errorf("read omp session dir: %w", readErr))
 				continue
 			}
 			for _, entry := range entries {
@@ -196,12 +213,28 @@ func findOMPSession(repoRoot, agentID, since, agentSessionID string) (string, er
 					continue
 				}
 				path := filepath.Join(dir, entry.Name())
-				if repoRoot != "" && !sameOMPProject(sessionHeaderCWD(path), repoRoot) {
+				info, infoErr := entry.Info()
+				if infoErr != nil {
+					// one removed since the listing holds nothing to find
+					if !errors.Is(infoErr, fs.ErrNotExist) {
+						probeErrs = append(probeErrs, infoErr)
+					}
 					continue
 				}
-				info, infoErr := entry.Info()
-				if infoErr != nil || (!sinceTime.IsZero() && !info.ModTime().After(sinceTime)) {
+				// filter by age before opening the header: a stale session cannot
+				// qualify, so failing to read it must not block a verified absence
+				if !sinceTime.IsZero() && !info.ModTime().After(sinceTime) {
 					continue
+				}
+				if repoRoot != "" {
+					cwd, headerErr := sessionHeaderCWD(path)
+					if headerErr != nil {
+						probeErrs = append(probeErrs, headerErr)
+						continue
+					}
+					if !sameOMPProject(cwd, repoRoot) {
+						continue
+					}
 				}
 				candidates = append(candidates, sessionCandidate{path: path, modTime: info.ModTime()})
 			}
@@ -209,10 +242,16 @@ func findOMPSession(repoRoot, agentID, since, agentSessionID string) (string, er
 	}
 
 	if len(candidates) == 0 {
+		msg := "no omp sessions found"
 		if repoRoot != "" {
-			return "", fmt.Errorf("no omp sessions found for %s", repoRoot)
+			msg = fmt.Sprintf("no omp sessions found for %s", repoRoot)
 		}
-		return "", fmt.Errorf("no omp sessions found")
+		// Only a search that examined every location may claim absence: an
+		// unreadable dir or session could hold the transcript.
+		if err := errors.Join(probeErrs...); err != nil {
+			return "", fmt.Errorf("%s (search incomplete): %w", msg, err)
+		}
+		return "", fmt.Errorf("%s: %w", msg, errNoTranscript)
 	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].modTime.After(candidates[j].modTime) })
 	if agentID != "" {
@@ -225,9 +264,11 @@ func findOMPSession(repoRoot, agentID, since, agentSessionID string) (string, er
 	return candidates[0].path, nil
 }
 
-func ompSearchDirs(root ompSessionRoot, repoRoot string) []string {
+// ompSearchDirs lists the dirs to scan under root. An unscoped lookup lists the
+// root's project dirs; a root that does not exist simply has none.
+func ompSearchDirs(root ompSessionRoot, repoRoot string) ([]string, error) {
 	if root.direct {
-		return []string{root.path}
+		return []string{root.path}, nil
 	}
 	if repoRoot != "" {
 		names := ompSessionDirNames(repoRoot)
@@ -235,11 +276,13 @@ func ompSearchDirs(root ompSessionRoot, repoRoot string) []string {
 		for _, name := range names {
 			out = append(out, filepath.Join(root.path, name))
 		}
-		return out
+		return out, nil
 	}
 	entries, err := os.ReadDir(root.path)
-	if err != nil {
-		return nil
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("read omp session root: %w", err)
 	}
 	out := make([]string, 0, len(entries))
 	for _, entry := range entries {
@@ -247,7 +290,7 @@ func ompSearchDirs(root ompSessionRoot, repoRoot string) []string {
 			out = append(out, filepath.Join(root.path, entry.Name()))
 		}
 	}
-	return out
+	return out, nil
 }
 
 func sameOMPProject(recorded, requested string) bool {
@@ -262,20 +305,28 @@ func canonicalOMPPath(path string) string {
 	return path
 }
 
-func sessionHeaderCWD(path string) string {
+// sessionHeaderCWD returns the cwd recorded in the session header, or "" when
+// the file has none or vanished since its dir was listed. An unreadable file
+// is an error, so it is never mistaken for another project's session.
+func sessionHeaderCWD(path string) (string, error) {
 	f, err := os.Open(path)
-	if err != nil {
-		return ""
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	} else if err != nil {
+		return "", fmt.Errorf("read omp session header: %w", err)
 	}
 	defer f.Close()
 	scanner := newOMPScanner(f)
 	for scanner.Scan() {
 		var rec ompRecord
 		if json.Unmarshal(scanner.Bytes(), &rec) == nil && rec.Type == "session" {
-			return rec.CWD
+			return rec.CWD, nil
 		}
 	}
-	return ""
+	if err := scanner.Err(); err != nil {
+		return "", fmt.Errorf("read omp session header %s: %w", path, err)
+	}
+	return "", nil
 }
 
 func sessionContainsText(path, text string) bool {

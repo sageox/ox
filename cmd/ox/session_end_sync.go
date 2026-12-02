@@ -338,7 +338,9 @@ func sessionEndAgentID(ctx *HookContext) string {
 		return ""
 	}
 	want := nativeThreadKey(ctx.Input.SessionID)
-	states, err := session.LoadAllRecordingStates(ctx.ProjectRoot)
+	// recordings this machine started: a marker a repository or Ledger writer
+	// controls can name any thread
+	states, err := session.LoadLocalRecordingStates(ctx.ProjectRoot)
 	if err != nil {
 		return ""
 	}

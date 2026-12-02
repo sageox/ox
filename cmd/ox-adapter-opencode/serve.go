@@ -17,7 +17,7 @@ func handleServe(srv *adapterruntime.Server) {
 	store := adapterruntime.NewSessionStore[ocSessionState]()
 
 	srv.OnFindSession(func(ctx context.Context, p adapterprotocol.FindSessionParams) (*adapterprotocol.FindSessionResult, error) {
-		result, err := handleFindSession(p)
+		result, err := lookupSession(p)
 		if err != nil {
 			return nil, err
 		}

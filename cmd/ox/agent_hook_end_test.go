@@ -8,6 +8,7 @@ import (
 
 	"github.com/sageox/ox/internal/daemon"
 	"github.com/sageox/ox/internal/session"
+	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -30,12 +31,22 @@ import (
 //      viable mode in this window. The handler does not consult
 //      `agent.summarizer`; it always dispatches via daemon.
 
+// setupEndHookProject is setupTestProject with the Claude Code adapter
+// registered: SessionEnd's own drain then finds no transcript, so it drained
+// all there was. A missing adapter would leave the tail owed instead.
+func setupEndHookProject(t *testing.T) (string, string) {
+	t.Helper()
+	adapters.Register(&testClaudeCodeAdapter{})
+	t.Cleanup(func() { adapters.Unregister("claude-code") })
+	return setupTestProject(t)
+}
+
 // TestHandleEnd_FinalizesActiveRecording verifies that handleEnd marks the
 // recording as stopped on the first call.
 // Failure prevented: user closes their agent, recording sits unfinalized in
 // the cache for up to 24h until the daemon's anti-entropy sweep notices.
 func TestHandleEnd_FinalizesActiveRecording(t *testing.T) {
-	projectRoot, repoID := setupTestProject(t)
+	projectRoot, repoID := setupEndHookProject(t)
 
 	agentID := "OxEndTest"
 	createActiveRecording(t, projectRoot, repoID, agentID)
@@ -67,7 +78,7 @@ func TestHandleEnd_FinalizesActiveRecording(t *testing.T) {
 // Failure prevented: SessionEnd fires twice (e.g., on IDE reload), the second
 // call double-dispatches to the daemon or corrupts state.
 func TestHandleEnd_Idempotent_NoStateAfterFirstCall(t *testing.T) {
-	projectRoot, repoID := setupTestProject(t)
+	projectRoot, repoID := setupEndHookProject(t)
 
 	agentID := "OxEndIdem"
 	createActiveRecording(t, projectRoot, repoID, agentID)
@@ -95,7 +106,7 @@ func TestHandleEnd_Idempotent_NoStateAfterFirstCall(t *testing.T) {
 // then re-finalized when SessionEnd subsequently fires, racing with the
 // inline-mode finalization that's already in flight.
 func TestHandleEnd_AlreadyStopped_NoOp(t *testing.T) {
-	projectRoot, repoID := setupTestProject(t)
+	projectRoot, repoID := setupEndHookProject(t)
 
 	agentID := "OxEndAlreadyStopped"
 	createActiveRecording(t, projectRoot, repoID, agentID)
@@ -127,7 +138,7 @@ func TestHandleEnd_AlreadyStopped_NoOp(t *testing.T) {
 // the case where no recording exists for the agent (e.g., the agent exited
 // before ever starting a session).
 func TestHandleEnd_NoRecording_NoError(t *testing.T) {
-	projectRoot, _ := setupTestProject(t)
+	projectRoot, _ := setupEndHookProject(t)
 
 	ctx := &HookContext{
 		Phase:       phaseEnd,
@@ -176,7 +187,7 @@ func TestQuarantinedRecordingSurvivesSessionEndAndClear(t *testing.T) {
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			projectRoot, repoID := setupTestProject(t)
+			projectRoot, repoID := setupEndHookProject(t)
 			agentID := "OxQuarantineEnd"
 			createActiveRecording(t, projectRoot, repoID, agentID)
 			require.NoError(t, session.MarkSourceRejected(projectRoot, agentID))
@@ -216,7 +227,7 @@ func TestHookStop_HoldsManualSessionAndSendsNoFinalize(t *testing.T) {
 	for _, ph := range phases {
 		for _, m := range modes {
 			t.Run(ph.name+"/"+m.name, func(t *testing.T) {
-				projectRoot, repoID := setupTestProject(t)
+				projectRoot, repoID := setupEndHookProject(t)
 				t.Setenv("OX_USER_CONFIG", filepath.Join(t.TempDir(), "absent.yaml"))
 				t.Setenv("OX_SESSION_PUBLISHING", m.env)
 				agentID := "OxHookHold"
@@ -251,7 +262,7 @@ func TestHookStop_HoldsManualSessionAndSendsNoFinalize(t *testing.T) {
 func TestHookStop_HoldFailureKeepsTheRecording(t *testing.T) {
 	for _, phase := range []string{"session end", "clear"} {
 		t.Run(phase, func(t *testing.T) {
-			projectRoot, repoID := setupTestProject(t)
+			projectRoot, repoID := setupEndHookProject(t)
 			t.Setenv("OX_USER_CONFIG", filepath.Join(t.TempDir(), "absent.yaml"))
 			t.Setenv("OX_SESSION_PUBLISHING", "manual")
 			agentID := "OxHoldFail"
@@ -296,7 +307,7 @@ func TestHookStop_HoldFailureKeepsTheRecording(t *testing.T) {
 // kept recording still says auto. Once its AI coworker exits, daemon recovery
 // reads that and publishes the session.
 func TestHoldStoppedSession_FailedHoldStillRecordsManual(t *testing.T) {
-	projectRoot, repoID := setupTestProject(t)
+	projectRoot, repoID := setupEndHookProject(t)
 	agentID := "OxStpAu"
 	createActiveRecording(t, projectRoot, repoID, agentID)
 	state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)

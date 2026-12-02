@@ -193,90 +193,42 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 			awaitFinalTranscriptRecord(state.AgentID, state.SessionFile)
 		}
 
-		var sourceSnapshot os.FileInfo
 		// A native transcript or workspace that no longer exists cannot be
 		// drained or rechecked, but raw.jsonl was ownership-checked batch by
 		// batch as it was written. Finalize that capture rather than fail
 		// every stop and recover on a source that will never come back.
 		skipDrain := false
 		if state.AdapterName == "claude-code" {
-			var snapshotErr error
-			sourceSnapshot, snapshotErr = claudesource.Snapshot(state.SessionFile)
-			if errors.Is(snapshotErr, fs.ErrNotExist) {
+			if _, snapshotErr := claudesource.Snapshot(state.SessionFile); errors.Is(snapshotErr, fs.ErrNotExist) {
 				slog.Warn("finalize: native session is gone; finalizing the captured recording", "source", state.SessionFile)
 				skipDrain = true
 			} else if snapshotErr != nil {
 				return nil, fmt.Errorf("stat native session before final drain: %w", snapshotErr)
 			}
 		}
-		var entries []adapters.RawEntry
-		var newOffset int64
-		if !skipDrain {
-			var readErr error
-			entries, newOffset, readErr = reader.ReadFromOffset(state.SessionFile, readOffset)
-			if readErr != nil {
-				return nil, fmt.Errorf("read final session entries: %w", readErr)
+		// A transcript that changes while the drain reads it defers the batch
+		// (session.ErrCaptureDeferred): nothing was written and the cursor did
+		// not move. An agent's last writes settle within moments of a stop, so
+		// the drain reads again, finalDrainAttempts times in all, waiting
+		// finalDrainBackoff longer before each retry: about 0.6s past the first
+		// try, short enough that a stop stays responsive. Still unsettled, the
+		// stop fails and the recording stays: a stop persists no StoppedAt, so
+		// recovery drains the tail (a hook that persisted one set
+		// FinalDrainPending with it unless its own drain finished).
+		from, err := finalDrainStart(state, rawPath, readOffset, skipDrain)
+		if err != nil {
+			return nil, err
+		}
+		for attempt := 1; ; attempt++ {
+			err := drainFinalTail(projectRoot, state, rawPath, reader, from, skipDrain)
+			if err == nil {
+				break
 			}
-			if err := session.CheckNativeSourceBinding(state); err != nil {
+			if !errors.Is(err, session.ErrCaptureDeferred) || attempt == finalDrainAttempts {
 				return nil, err
 			}
-		}
-		if state.AdapterName == "claude-code" && !skipDrain {
-			repoRoot := state.WorkspacePath
-			if repoRoot == "" {
-				repoRoot = projectRoot
-			}
-			if err := claudesource.ValidateRecorded(state.SessionFile, repoRoot, state.AgentSessionID, state.StartOffset, sourceSnapshot); errors.Is(err, claudesource.ErrSourceGone) {
-				// the transcript itself vanished mid-check: nothing read can be vouched for
-				slog.Warn("finalize: native session cannot be rechecked; finalizing the captured recording", "source", state.SessionFile, "error", err)
-				entries = nil
-			} else if err != nil {
-				return nil, fmt.Errorf("claude source changed repository during final drain: %w", err)
-			}
-		}
-		if len(entries) > 0 {
-			slog.Info("finalize: drain result", "entries_read", len(entries), "new_offset", newOffset)
-
-			// filter entries by timestamp — strict After() to prevent boundary leaks
-			if !state.StartedAt.IsZero() {
-				filtered := make([]adapters.RawEntry, 0, len(entries))
-				fromBoundary := session.RecordingStartedBoundary(state)
-				for _, e := range entries {
-					if session.CapturedAfterStart(e, state.StartedAt, fromBoundary) {
-						filtered = append(filtered, e)
-					}
-				}
-				entries = filtered
-			}
-
-			if len(entries) > 0 {
-				// Per ox-h20u: redaction is enforced by the RawWriter
-				// chokepoint that appendRedactedEntries delegates to.
-				// Callers no longer pre-redact — the writer guarantees
-				// every byte passes through cmd-allowlist + builtin +
-				// gitleaks layers in order before encoding.
-				drainEntries := session.ConvertRawEntries(entries)
-
-				writer, err := session.NewRawWriter(rawPath, projectRoot)
-				if err != nil {
-					return nil, err
-				}
-				batch, appendErr := writer.AppendRecordingBatch(filepath.Join(state.SessionPath, ".recording.json"), drainEntries, newOffset)
-				closeErr := writer.Close()
-				if appendErr != nil {
-					return nil, appendErr
-				}
-				if closeErr != nil {
-					return nil, closeErr
-				}
-				// the step declares and logs a batch the stream could not take
-				_ = liveSessionSpool(projectRoot, state, batch)
-				state.SourceOffset = newOffset
-				// what the writer wrote, which the pause mask counts against:
-				// a repeated or paused title writes no line
-				state.EntryCount += batch.Entries
-
-			}
+			slog.Info("finalize: final drain deferred; reading again", "attempt", attempt, "error", err)
+			time.Sleep(time.Duration(attempt) * finalDrainBackoff)
 		}
 	}
 
@@ -524,4 +476,194 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 	}
 
 	return result, nil
+}
+
+// finalDrainAttempts and finalDrainBackoff bound how long a stop waits for a
+// transcript that changes while its final drain reads it
+// (finalizeIncrementalSession).
+const (
+	finalDrainAttempts = 3
+	finalDrainBackoff  = 200 * time.Millisecond
+)
+
+// drainFinalTail reads what the agent wrote past the last capture and commits
+// it, once. state's cursor and count advance only when the batch commits; a
+// transcript that changed while it was read commits nothing
+// (session.ErrCaptureDeferred).
+// finalDrainFrom is where a stop's final drain reads, decided once as the stop
+// begins and held for every attempt.
+type finalDrainFrom struct {
+	offset int64 // the capture cursor, or the start boundary before it
+	// boundary is the captured prefix the cursor ends, as the stop first
+	// found it (Claude Code): a replacement that moves it defers the drain.
+	boundary session.CursorPin
+	// reconcileAfter is set when the cursor was already past the transcript's
+	// end as the stop began, to the newest captured turn's time: the transcript
+	// was compacted or rewritten since the capture, so the cursor names no
+	// place in it. It is read whole and reconciled instead
+	// (RawWriter.ReconcileCompactedTail), never read from that cursor.
+	reconcileAfter *time.Time
+}
+
+// finalDrainStart decides where the final drain reads from: the cursor, pinned
+// while it ends the captured prefix, or the whole transcript reconciled
+// against the capture when the cursor is already beyond it. The two differ
+// only in what the stop found first: a cursor that moves between attempts is
+// a replacement under way, and defers.
+func finalDrainStart(state *session.RecordingState, rawPath string, readOffset int64, skipDrain bool) (finalDrainFrom, error) {
+	from := finalDrainFrom{offset: readOffset}
+	if skipDrain {
+		return from, nil
+	}
+	if info, err := os.Stat(state.SessionFile); err == nil && info.Mode().IsRegular() && info.Size() < readOffset {
+		newest, err := session.NewestCapturedTime(rawPath)
+		if err != nil {
+			return from, fmt.Errorf("reconcile a compacted transcript: %w", err)
+		}
+		from.reconcileAfter = &newest
+		return from, nil
+	}
+	if state.AdapterName == "claude-code" {
+		from.boundary = session.PinCursor(state.SessionFile, readOffset)
+	}
+	return from, nil
+}
+
+func drainFinalTail(projectRoot string, state *session.RecordingState, rawPath string, reader adapters.IncrementalReader, from finalDrainFrom, skipDrain bool) error {
+	var entries []adapters.RawEntry
+	var newOffset int64
+	var atRead session.TranscriptCheck
+	// Each attempt checks against what it saw just before its own read: the
+	// file's identity, and the transcript check. A replacement at the same
+	// path between attempts is then the file this attempt read, not a change.
+	var sourceSnapshot os.FileInfo
+	if state.AdapterName == "claude-code" && !skipDrain {
+		var snapshotErr error
+		sourceSnapshot, snapshotErr = claudesource.Snapshot(state.SessionFile)
+		if errors.Is(snapshotErr, fs.ErrNotExist) {
+			// gone between attempts: nothing more can be read or vouched for,
+			// so the validated capture stands, as when it was gone at the start
+			slog.Warn("finalize: native session is gone; finalizing the captured recording", "source", state.SessionFile)
+			return nil
+		} else if snapshotErr != nil {
+			return fmt.Errorf("stat native session before final drain: %w", snapshotErr)
+		}
+		// A replacement keeps the session and its owner but can shift every
+		// record: read from the cursor only while it still ends the captured
+		// prefix, or the reader starts over and appends captured turns again.
+		// Nothing is reconciled here; the recording stays intact for later.
+		if held, err := from.boundary.Held(); err != nil || !held {
+			return fmt.Errorf("final drain cursor no longer ends the captured prefix: %w", errors.Join(session.ErrCaptureDeferred, err))
+		}
+	}
+	// a reconciled drain reads, pins and checks ownership of the whole
+	// compacted transcript: none of it lies past a cursor that names nothing
+	readOffset, startOffset, checked := from.offset, state.StartOffset, state
+	if from.reconcileAfter != nil {
+		rebased := *state
+		rebased.SourceOffset, rebased.StartOffset = 0, 0
+		readOffset, startOffset, checked = 0, 0, &rebased
+	}
+	if !skipDrain {
+		var readErr error
+		atRead = session.CheckTranscript(checked) // compared at commit: a rewrite during the read places nothing
+		entries, newOffset, readErr = reader.ReadFromOffset(state.SessionFile, readOffset)
+		if readErr != nil {
+			return fmt.Errorf("read final session entries: %w", readErr)
+		}
+		if err := session.CheckNativeSourceBinding(state); err != nil {
+			return err
+		}
+	}
+
+	if state.AdapterName == "claude-code" && !skipDrain {
+		repoRoot := state.WorkspacePath
+		if repoRoot == "" {
+			repoRoot = projectRoot
+		}
+		if err := claudesource.ValidateRecorded(state.SessionFile, repoRoot, state.AgentSessionID, startOffset, sourceSnapshot); errors.Is(err, claudesource.ErrSourceGone) {
+			// the transcript itself vanished mid-check: nothing read can be
+			// vouched for, and nothing more can be read
+			slog.Warn("finalize: native session cannot be rechecked; finalizing the captured recording", "source", state.SessionFile, "error", err)
+			return nil
+		} else if errors.Is(err, claudesource.ErrSourceChanged) {
+			// owned, and the same session, but replaced or rewritten while this
+			// attempt read it: read it again once it settles
+			return fmt.Errorf("claude source changed during final drain: %w: %w", session.ErrCaptureDeferred, err)
+		} else if err != nil {
+			return fmt.Errorf("claude source changed repository during final drain: %w", err)
+		}
+	}
+	if len(entries) > 0 {
+		slog.Info("finalize: drain result", "entries_read", len(entries), "new_offset", newOffset)
+
+		// filter entries by timestamp — strict After() to prevent boundary leaks
+		if !state.StartedAt.IsZero() {
+			filtered := make([]adapters.RawEntry, 0, len(entries))
+			fromBoundary := session.RecordingStartedBoundary(state) && from.reconcileAfter == nil
+			for _, e := range entries {
+				if session.CapturedAfterStart(e, state.StartedAt, fromBoundary) {
+					filtered = append(filtered, e)
+				}
+			}
+			entries = filtered
+		}
+
+		if len(entries) > 0 {
+			// Per ox-h20u: redaction is enforced by the RawWriter
+			// chokepoint that appendRedactedEntries delegates to.
+			// Callers no longer pre-redact — the writer guarantees
+			// every byte passes through cmd-allowlist + builtin +
+			// gitleaks layers in order before encoding.
+			drainEntries := session.ConvertRawEntries(entries)
+
+			writer, err := session.NewRawWriter(rawPath, projectRoot)
+			if err != nil {
+				return err
+			}
+			if from.reconcileAfter != nil {
+				writer.ReconcileCompactedTail(*from.reconcileAfter)
+			}
+			batch, appendErr := writer.AppendRecordingBatch(filepath.Join(state.SessionPath, ".recording.json"), drainEntries, newOffset, atRead)
+			closeErr := writer.Close()
+			if appendErr != nil {
+				return appendErr
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+			// the step declares and logs a batch the stream could not take
+			_ = liveSessionSpool(projectRoot, state, batch)
+			state.SourceOffset = newOffset
+			// what the writer wrote, which the pause mask counts against:
+			// a repeated or paused title writes no line
+			state.EntryCount += batch.Entries
+			if from.reconcileAfter != nil {
+				// as the batch rebased them in the recording state
+				state.TranscriptEpoch++
+				state.StartOffset, state.StartOffsetKnown = 0, false
+				logFinalDrainReconciled(state, from, len(entries), batch.Entries)
+			}
+			return nil
+		}
+	}
+	// Nothing appended, so no commit checked the transcript: a read that
+	// returned nothing (an unfinished last record, say) while it was rewritten
+	// is not a settled end. Check it now, or the stop finalizes without it.
+	if !skipDrain {
+		if err := atRead.Unchanged(state); err != nil {
+			return fmt.Errorf("final drain read nothing: %w", err)
+		}
+		if from.reconcileAfter != nil {
+			logFinalDrainReconciled(state, from, len(entries), 0)
+		}
+	}
+	return nil
+}
+
+// logFinalDrainReconciled records a final drain that read a compacted
+// transcript whole (finalDrainFrom.reconcileAfter): ids and counts only.
+func logFinalDrainReconciled(state *session.RecordingState, from finalDrainFrom, read, appended int) {
+	slog.Info("final_drain_reconciled", "reason", "cursor_beyond_source", "session_id", state.SessionID, "agent_id", state.AgentID,
+		"cursor", from.offset, "entries_read", read, "entries_appended", appended)
 }

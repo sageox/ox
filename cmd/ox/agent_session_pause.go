@@ -84,7 +84,7 @@ func runAgentSessionPause(inst *agentinstance.Instance, _ []string) error {
 		// off the record even if it is read only after the resume. A pause
 		// never waits on it; unmeasured, the span starts at the transcript's
 		// beginning, which only ever holds back more.
-		position, err := session.TranscriptPosition(s)
+		position, fingerprint, err := session.MeasureTranscript(s)
 		if err != nil {
 			slog.Warn("session_pause_position_unknown", "session_id", s.SessionID, "agent_id", s.AgentID, "error", err)
 		}
@@ -95,11 +95,12 @@ func runAgentSessionPause(inst *agentinstance.Instance, _ []string) error {
 		sessionName = session.GetSessionName(s.SessionPath)
 		s.RecordTraceBoundary("pause", now)
 		s.Lifecycle = append(s.Lifecycle, session.LifecycleEvent{
-			Action: session.LifecycleActionPause,
-			At:     now,
-			Seq:    seq,
-			Offset: position,
-			Epoch:  s.TranscriptEpoch,
+			Action:      session.LifecycleActionPause,
+			At:          now,
+			Seq:         seq,
+			Offset:      position,
+			Epoch:       s.TranscriptEpoch,
+			Fingerprint: fingerprint,
 		})
 	}); err != nil {
 		return fmt.Errorf("failed to mark recording suspended: %w", err)
