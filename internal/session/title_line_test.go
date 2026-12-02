@@ -681,12 +681,14 @@ func TestHookReadingARediscoveredTranscriptPublishesNoTitleFromBeforeTheStart(t 
 	current, err := LoadRecordingStateForAgent(projectRoot, "OxReplay")
 	require.NoError(t, err)
 	require.False(t, RecordingStartedBoundary(current), "the replacement transcript has no start boundary")
+	require.Equal(t, 1, current.TranscriptEpoch, "positions recorded against the old transcript place nothing in it")
 }
 
-// placedTitle is a title read from the agent's transcript, written there at end.
+// placedTitle is a title read from the agent's transcript, written there in a
+// record ending at end.
 func placedTitle(at time.Time, title string, end int64) Entry {
 	e := titleEntry(at, title)
-	e.SourceEnd = end
+	e.SourceStart, e.SourceEnd = end-10, end
 	return e
 }
 
@@ -724,7 +726,7 @@ func TestTitlePlacedBeforeTheStartIsSeenNotPublished(t *testing.T) {
 func TestTitlePlacedBeforeTheLastResumeIsSeenNotPublished(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 11, 30, 20, 41, 7, 0, time.UTC)
-	raw, statePath := writeAppendFixture(t, RecordingState{CommandRedactionVersion: 1, StartOffset: 100, StartOffsetKnown: true, SourceOffset: 100, ResumeOffset: 300})
+	raw, statePath := writeAppendFixture(t, RecordingState{CommandRedactionVersion: 1, StartOffset: 100, StartOffsetKnown: true, SourceOffset: 100, Lifecycle: pausedBetween(200, 300)})
 	batch := writeTitleBatch(t, raw, statePath, "", 400,
 		placedTitle(at, "Written while paused", 250),
 		Entry{Type: EntryTypeUser, Timestamp: at, Content: "after the resume"},
@@ -797,4 +799,28 @@ func TestTitleLineKeepsItsTypeAndSourceThroughRedaction(t *testing.T) {
 	require.Equal(t, "title", titles[0].Type)
 	require.Equal(t, "agent", titles[0].Source)
 	require.Equal(t, "Ship the release", titles[0].Title)
+}
+
+// The hook reads what the agent wrote since its last read. A turn written
+// while the recording was paused, read only after the resume, is not captured.
+func TestHookDoesNotCaptureATurnWrittenWhilePaused(t *testing.T) {
+	adapter := &titleReplayAdapter{name: "turn-replay-paused"}
+	projectRoot, state := startTitleReplayRecording(t, adapter, 400, 100, "")
+	require.NoError(t, UpdateRecordingStateForAgent(projectRoot, "OxReplay", func(s *RecordingState) { s.Lifecycle = pausedBetween(200, 300) }))
+	after := state.StartedAt.Add(time.Hour)
+	adapter.reads = map[int64]titleReplay{100: {next: 400, entries: []adapters.RawEntry{
+		{Timestamp: after, Role: adapterprotocol.RoleUser, Content: "public before the pause", Start: int64Ptr(140), End: 150},
+		{Timestamp: after, Role: adapterprotocol.RoleAssistant, Content: "PRIVATE while paused", Start: int64Ptr(240), End: 250},
+		{Timestamp: after, Role: adapterprotocol.RoleUser, Content: "public after the resume", Start: int64Ptr(340), End: 350},
+	}}}
+	_, err := CaptureHookEntries(t.Context(), projectRoot, "OxReplay", state.SessionPath, state.SessionID, HookCaptureOptions{})
+	require.NoError(t, err)
+	data, err := os.ReadFile(filepath.Join(state.SessionPath, "raw.jsonl"))
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "PRIVATE")
+	require.Contains(t, string(data), "public before the pause")
+	require.Contains(t, string(data), "public after the resume")
+	current, err := LoadRecordingStateForAgent(projectRoot, "OxReplay")
+	require.NoError(t, err)
+	require.Equal(t, 2, current.EntryCount, "the count is the lines written")
 }

@@ -14,36 +14,35 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A resume records where the transcript ends so a title written while paused
-// stays on the paused side; one it cannot measure is an error, never a stale
-// or missing position.
-func TestMarkResumePosition(t *testing.T) {
+// A pause or resume records where the transcript ends; one that cannot be
+// measured is an error, never a stale or missing position.
+func TestTranscriptPosition(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	transcript := filepath.Join(dir, "transcript.jsonl")
 	require.NoError(t, os.WriteFile(transcript, make([]byte, 120), 0o600))
 	tests := []struct {
-		name    string
-		state   RecordingState
-		want    int64
-		wantErr bool
+		name  string
+		state RecordingState
+		want  int64
 	}{
-		{name: "the transcript's size", state: RecordingState{AdapterName: "claude-code", SessionFile: transcript, ResumeOffset: 40}, want: 120},
-		{name: "a transcript not created yet holds nothing", state: RecordingState{AdapterName: "claude-code", SessionFile: filepath.Join(dir, "missing.jsonl"), ResumeOffset: 40}, want: 0},
-		{name: "no transcript bound yet", state: RecordingState{AdapterName: "claude-code", ResumeOffset: 40}, want: 40},
-		{name: "Cursor drains before it resumes", state: RecordingState{AdapterName: "cursor", SessionFile: transcript, ResumeOffset: 40}, want: 40},
+		{name: "the transcript's size", state: RecordingState{AdapterName: "claude-code", SessionFile: transcript}, want: 120},
+		{name: "a transcript not created yet holds nothing", state: RecordingState{AdapterName: "claude-code", SessionFile: filepath.Join(dir, "missing.jsonl")}, want: 0},
+		{name: "no transcript bound yet", state: RecordingState{AdapterName: "claude-code"}, want: 0},
+		{name: "Cursor drains its own source", state: RecordingState{AdapterName: "cursor", SessionFile: transcript}, want: 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			state := tt.state
-			require.NoError(t, MarkResumePosition(&state))
-			require.Equal(t, tt.want, state.ResumeOffset)
+			got, err := TranscriptPosition(&state)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
 		})
 	}
 }
 
-func TestMarkResumePositionFailsWhenTheTranscriptCannotBeMeasured(t *testing.T) {
+func TestTranscriptPositionFailsWhenTheTranscriptCannotBeMeasured(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("needs a directory the test cannot read")
 	}
@@ -52,9 +51,9 @@ func TestMarkResumePositionFailsWhenTheTranscriptCannotBeMeasured(t *testing.T) 
 	require.NoError(t, os.WriteFile(filepath.Join(locked, "transcript.jsonl"), []byte("{}\n"), 0o600))
 	require.NoError(t, os.Chmod(locked, 0o000))
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
-	state := RecordingState{AdapterName: "claude-code", SessionFile: filepath.Join(locked, "transcript.jsonl"), ResumeOffset: 40}
-	require.ErrorContains(t, MarkResumePosition(&state), "measure transcript at resume")
-	require.Equal(t, int64(40), state.ResumeOffset, "an unmeasured resume leaves the position alone")
+	state := RecordingState{AdapterName: "claude-code", SessionFile: filepath.Join(locked, "transcript.jsonl")}
+	_, err := TranscriptPosition(&state)
+	require.ErrorContains(t, err, "measure transcript")
 }
 
 // A writer that rebuilds a recording decides titles as the recording would:
@@ -68,8 +67,8 @@ func TestRawWriterDecidesTitlesForARecording(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "raw.jsonl")
 	w, err := NewRawWriter(path, "")
 	require.NoError(t, err)
-	w.DecideTitlesFor(nil, "ignored") // no recording: nothing changes
-	w.DecideTitlesFor(&RecordingState{StartOffset: 100, ResumeOffset: 500}, seed)
+	w.DecideEntriesFor(nil, "ignored") // no recording: nothing changes
+	w.DecideEntriesFor(&RecordingState{StartOffset: 100, Lifecycle: pausedBetween(400, 500)}, seed)
 
 	write := func(title string, end int64) string {
 		t.Helper()
@@ -82,7 +81,7 @@ func TestRawWriterDecidesTitlesForARecording(t *testing.T) {
 	require.Empty(t, write("Written while paused", 480))
 	require.Equal(t, "Title B", write("Title B", 600))
 	paused := placedTitle(at, "Title C", 650)
-	require.NoError(t, w.SeeTitle(&paused))
+	require.NoError(t, w.SkipEntry(&paused))
 	require.Empty(t, paused.Content, "a paused title is not written")
 	require.Empty(t, write("Title C", 700), "its repeat after the pause is not either")
 	require.Equal(t, "Title D", write("Title D", 750))
@@ -102,7 +101,7 @@ func TestSessionWriterDecidesTitlesForARecording(t *testing.T) {
 	require.NoError(t, err)
 	writer, err := store.CreateRaw("2026-11-30T20-41-tester-Ox7f3a")
 	require.NoError(t, err)
-	writer.DecideTitlesFor(&RecordingState{StartOffset: 100}, seed)
+	writer.DecideEntriesFor(&RecordingState{StartOffset: 100}, seed)
 	require.NoError(t, writer.WriteTitle(placedTitle(at, "Title A", 150)))
 	require.NoError(t, writer.WriteTitle(placedTitle(at, "Before the start", 60)))
 	require.NoError(t, writer.WriteTitle(placedTitle(at, "Title B", 200)))
@@ -232,4 +231,14 @@ func TestFailedBatchKeepsNoTitleAsSeen(t *testing.T) {
 	require.Empty(t, state.LastTitleSHA256)
 	require.Zero(t, state.EntryCount)
 	require.Zero(t, state.SourceOffset)
+}
+
+// pausedBetween is a lifecycle with one pause whose span is the transcript
+// bytes (from, to]: written after the pause, before the resume.
+func pausedBetween(from, to int64) []LifecycleEvent {
+	at := time.Date(2026, 11, 30, 20, 0, 0, 0, time.UTC)
+	return []LifecycleEvent{
+		{Action: LifecycleActionPause, At: at, Offset: from},
+		{Action: LifecycleActionResume, At: at.Add(time.Minute), Offset: to},
+	}
 }

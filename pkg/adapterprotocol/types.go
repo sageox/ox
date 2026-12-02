@@ -389,11 +389,14 @@ type RawEntry struct {
 	CallID     string `json:"call_id,omitempty"`
 	// Media is set only on RoleMedia entries.
 	Media *MediaRef `json:"media,omitempty"`
-	// End is the byte offset just past the transcript record the entry was
-	// written in, when the adapter knows it; 0 when not. ox places a title by
-	// it: one written before a recording's start, or before its last resume, is
-	// outside what the recording may publish, whatever time it carries.
-	End int64 `json:"end,omitempty"`
+	// Start and End bound the transcript record the entry was written in, when
+	// the adapter knows them: Start is the byte offset where the record begins
+	// (nil when unknown, since a record can begin at 0), End the offset just
+	// past it (0 when unknown). ox places an entry by them: one written before
+	// a recording's start, or begun while it was paused, is outside what the
+	// recording captures, whatever time it carries.
+	Start *int64 `json:"start,omitempty"`
+	End   int64  `json:"end,omitempty"`
 }
 
 // SessionMetadata contains metadata extracted from agent session files.
