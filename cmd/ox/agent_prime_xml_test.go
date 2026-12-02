@@ -384,8 +384,7 @@ func TestOutputAgentPrimeXML_FullOutput(t *testing.T) {
 			CoworkerCommands: []claude.Command{
 				{Name: "deploy", Trigger: "/deploy", Description: "Deploy to prod"},
 			},
-			MemoryContent: "Remember to use slog",
-			ReadCommand:   "ox agent team-ctx",
+			ReadCommand: "ox agent team-ctx",
 		},
 		Ledger: &ledgerInfo{Exists: true},
 		Session: &sessionStatus{
@@ -424,8 +423,6 @@ func TestOutputAgentPrimeXML_FullOutput(t *testing.T) {
 		"</coworkers>",
 		"<team-commands",
 		"</team-commands>",
-		"<memory>",
-		"</memory>",
 		"<ledger>",
 		"</ledger>",
 		"<session-context",
@@ -452,8 +449,8 @@ func TestOutputAgentPrimeXML_FullOutput(t *testing.T) {
 	if !strings.Contains(xml, "/deploy") {
 		t.Error("team command trigger missing")
 	}
-	if !strings.Contains(xml, "Remember to use slog") {
-		t.Error("memory content missing")
+	if strings.Contains(xml, "<memory>") {
+		t.Error("the retired <memory> block is back")
 	}
 }
 
@@ -470,9 +467,8 @@ func TestOutputAgentPrimeXML_CacheTierOrdering(t *testing.T) {
 			Commands: []intentCommand{{Intent: "a", Command: "b"}},
 		},
 		TeamContext: &teamContextInfo{
-			TeamID:        "team-1",
-			TeamName:      "T",
-			MemoryContent: "memory",
+			TeamID:   "team-1",
+			TeamName: "T",
 		},
 		Session: &sessionStatus{
 			Recording:  true,
@@ -939,7 +935,7 @@ func TestOutputAgentPrimeXML_RulePromotionGuidance(t *testing.T) {
 // TestOutputAgentPrimeXML_ContextBudget_Split verifies that prime emits a
 // <context-budget> block, separates SageOx tool overhead from team and
 // project content, returns a non-nil ContextBudget, and that team-content
-// (memory, AGENTS.md) is charged to the team bucket — not to SageOx.
+// (team instructions, AGENTS.md) is charged to the team bucket — not to SageOx.
 // Failure prevented: a regression that conflates buckets and makes SageOx
 // look heavy when teams load big AGENTS.md files.
 func TestOutputAgentPrimeXML_ContextBudget_Split(t *testing.T) {
@@ -947,7 +943,7 @@ func TestOutputAgentPrimeXML_ContextBudget_Split(t *testing.T) {
 	cmd := &cobra.Command{}
 	cmd.SetOut(&buf)
 
-	bigTeamMemory := strings.Repeat("Team-authored memory entry that ox does not control. ", 100)
+	bigTeamInstructions := strings.Repeat("Team-authored convention entry that ox does not control. ", 100)
 	bigProjectGuidance := strings.Repeat("Project-authored AGENTS.md content. ", 100)
 
 	output := agentPrimeOutput{
@@ -957,11 +953,10 @@ func TestOutputAgentPrimeXML_ContextBudget_Split(t *testing.T) {
 			Source:  "AGENTS.md",
 			Content: bigProjectGuidance,
 		},
-		TeamInstructions: &TeamInstructions{Content: "team conventions go here"},
+		TeamInstructions: &TeamInstructions{Content: bigTeamInstructions},
 		TeamContext: &teamContextInfo{
-			TeamID:        "team-1",
-			TeamName:      "TestTeam",
-			MemoryContent: bigTeamMemory,
+			TeamID:   "team-1",
+			TeamName: "TestTeam",
 		},
 	}
 
@@ -986,23 +981,23 @@ func TestOutputAgentPrimeXML_ContextBudget_Split(t *testing.T) {
 		}
 	}
 
-	memoryEstimate := len(bigTeamMemory) / 4
+	teamEstimate := len(bigTeamInstructions) / 4
 	guidanceEstimate := len(bigProjectGuidance) / 4
 
 	teamTokens := budget.Get(prime.BudgetSourceTeam)
 	projectTokens := budget.Get(prime.BudgetSourceProject)
 	sageoxTokens := budget.Get(prime.BudgetSourceSageox)
 
-	if teamTokens < memoryEstimate-50 {
-		t.Errorf("team content (%d) much smaller than memory size estimate (%d) — likely miscategorized",
-			teamTokens, memoryEstimate)
+	if teamTokens < teamEstimate-50 {
+		t.Errorf("team content (%d) much smaller than team instructions size estimate (%d) — likely miscategorized",
+			teamTokens, teamEstimate)
 	}
 	if projectTokens < guidanceEstimate-50 {
 		t.Errorf("project content (%d) much smaller than project guidance estimate (%d) — likely miscategorized",
 			projectTokens, guidanceEstimate)
 	}
 
-	// SageOx must not absorb team/project content. Big team memory (~5,000
+	// SageOx must not absorb team/project content. Big team instructions (~5,800
 	// chars / 4 ≈ 1,250 tokens) plus big project guidance (~3,600 chars / 4
 	// ≈ 900 tokens) would inflate the sageox bucket if charged wrong;
 	// 2,500 leaves headroom for the SageOx framing without false alarms.

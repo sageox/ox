@@ -14,7 +14,7 @@
 //	flags.Init(ctx, flags.DaemonProvider{CachedSettings: s}, flags.EnvProvider{})
 //
 //	// Anywhere in the process:
-//	if flags.Get().DistillEnabled { ... }
+//	if flags.Get().CodeDBEnabled { ... }
 package flags
 
 import (
@@ -29,8 +29,6 @@ type Flags struct {
 	// default off until a server rollout or environment override enables them.
 	CodeDBEnabled  bool
 	WhisperEnabled bool
-	DistillEnabled bool
-	AutoDistill    bool
 	TUIEnabled     bool
 	AttestEnabled  bool
 	TraceEnabled   bool
@@ -72,8 +70,6 @@ type Flags struct {
 type Patch struct {
 	CodeDBEnabled   *bool
 	WhisperEnabled  *bool
-	DistillEnabled  *bool
-	AutoDistill     *bool
 	TUIEnabled      *bool
 	AttestEnabled   *bool
 	TraceEnabled    *bool
@@ -124,8 +120,6 @@ func Defaults() Flags {
 	return Flags{
 		CodeDBEnabled:   true,
 		WhisperEnabled:  true,
-		DistillEnabled:  true,
-		AutoDistill:     false, // off until remote settings explicitly enables it
 		TUIEnabled:      false, // off until remote settings explicitly enables it
 		AttestEnabled:   false, // experimental; hidden and unregistered until enabled
 		TraceEnabled:    false, // local trace capture pilot; explicit opt-in also required

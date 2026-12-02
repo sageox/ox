@@ -28,13 +28,11 @@ type CLISettingsResponse struct {
 // being zero-valued to false, which would incorrectly override default-on flags
 // during rolling upgrades when the server hasn't added a new flag yet.
 type CLIFeatures struct {
-	CodeDB      *bool `json:"codedb,omitempty"`
-	Whisper     *bool `json:"whisper,omitempty"`
-	Distill     *bool `json:"distill,omitempty"`
-	AutoDistill *bool `json:"auto_distill,omitempty"`
-	TUI         *bool `json:"tui,omitempty"`
-	Attest      *bool `json:"attest,omitempty"`
-	Trace       *bool `json:"trace,omitempty"`
+	CodeDB  *bool `json:"codedb,omitempty"`
+	Whisper *bool `json:"whisper,omitempty"`
+	TUI     *bool `json:"tui,omitempty"`
+	Attest  *bool `json:"attest,omitempty"`
+	Trace   *bool `json:"trace,omitempty"`
 	// Bulletin is the server-enrolled pilot gate for `ox bulletin`. The server
 	// evaluates it per person. JSON null (a team service token has no person to
 	// evaluate) and an absent key both decode to nil ("no opinion"), so either
@@ -77,8 +75,6 @@ func RemoteSettingsToPatch(r *CLISettingsResponse) *Patch {
 	return &Patch{
 		CodeDBEnabled:           r.Features.CodeDB,
 		WhisperEnabled:          r.Features.Whisper,
-		DistillEnabled:          r.Features.Distill,
-		AutoDistill:             r.Features.AutoDistill,
 		TUIEnabled:              r.Features.TUI,
 		AttestEnabled:           r.Features.Attest,
 		TraceEnabled:            r.Features.Trace,

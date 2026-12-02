@@ -42,6 +42,8 @@ func primeWithMountedTeam(t *testing.T, flag string) *teamContextInfo {
 	writeTeamFile(t, drive, "agents/rules/react.md", rule("react", "only on the drive"))
 	writeTeamFile(t, drive, "agents/profiles/sre.md", "---\nname: sre\ndescription: only on the drive\n---\nbody\n")
 	writeTeamFile(t, drive, "agents/commands/deploy.md", "---\ndescription: Deploy\n---\nbody\n")
+	writeTeamFile(t, drive, "SOUL.md", "soul\n")
+	// retired team-memory data on a drive: present, and never read
 	writeTeamFile(t, drive, "MEMORY.md", "drive memory\n")
 	writeTeamFile(t, drive, "memory/daily/2026-10-01.md", "day\n")
 	writeTeamFile(t, drive, "capabilities/team/index.md", "roster\n")
@@ -62,7 +64,7 @@ func TestPrimeIgnoresAMountedDriveWithoutTheFlag(t *testing.T) {
 		t.Errorf("Mount = %+v, want nil with the flag unset", info.Mount)
 	}
 	if len(info.TeamDocs) != 0 || len(info.TeamRules) != 0 || info.HasAgentContext ||
-		info.Escalation != "" || info.MemoryContent != "" {
+		info.Escalation != "" || info.SoulHint != "" {
 		t.Errorf("prime read the drive without the flag: %+v", info)
 	}
 }
@@ -76,8 +78,11 @@ func TestPrimeReadsAMountedDriveWithTheFlag(t *testing.T) {
 		t.Fatal("Mount = nil, want the drive recorded as a second source")
 	}
 	if info.Mount.Docs != 1 || info.Mount.Rules != 1 || info.Mount.Agents != 1 ||
-		info.Mount.Commands != 1 || info.Mount.Memory != 2 {
-		t.Errorf("contribution counts = %+v, want 1 doc, rule, agent, command and 2 memory", info.Mount)
+		info.Mount.Commands != 1 {
+		t.Errorf("contribution counts = %+v, want 1 doc, rule, agent and command", info.Mount)
+	}
+	if !strings.HasPrefix(info.SoulHint, info.Mount.Path) {
+		t.Errorf("SoulHint = %q, want the SOUL.md pointer read from the drive", info.SoulHint)
 	}
 	if info.Escalation == "" {
 		t.Error("the escalation roster only the drive carried was dropped")
@@ -87,6 +92,9 @@ func TestPrimeReadsAMountedDriveWithTheFlag(t *testing.T) {
 	}
 	if !strings.Contains(info.Mount.Summary(), "1 docs") {
 		t.Errorf("summary = %q", info.Mount.Summary())
+	}
+	if strings.Contains(info.Mount.Summary(), "memory") {
+		t.Errorf("summary = %q: the retired memory files must not be counted", info.Mount.Summary())
 	}
 }
 

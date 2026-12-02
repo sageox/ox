@@ -143,6 +143,7 @@ var retiredCommandRoots = map[string]string{
 	"redaction":   "lives under 'ox session redaction'",
 	"policy":      "never shipped; redaction policy is 'ox session redaction policy'",
 	"prime":       "bare prime is 'ox agent prime'; the friction catalog only redirects it",
+	"memory":      "team memory is retired; 'ox memory put|distill' and 'ox agent <id> distill' no longer exist",
 }
 
 // refChecker resolves references against a command tree and the agent
@@ -498,7 +499,7 @@ func allFeatureCommandsRegistered(t *testing.T) {
 	type gate struct{ parent, command *cobra.Command }
 	gates := []gate{
 		{rootCmd, scoutCmd}, {rootCmd, bulletinCmd}, {rootCmd, cartsCmd},
-		{rootCmd, memoryCmd}, {sessionCmd, sessionTraceCmd},
+		{sessionCmd, sessionTraceCmd},
 	}
 	for _, g := range gates {
 		was := commandRegistered(g.parent, g.command)

@@ -16,10 +16,9 @@ type EnvProvider struct{}
 
 func (EnvProvider) Patch(_ context.Context) (*Patch, Source, error) {
 	p := &Patch{
-		DistillEnabled: envBoolPtr("FEATURE_MEMORY"),
-		TUIEnabled:     envBoolPtr("FEATURE_TUI"),
-		AttestEnabled:  envBoolPtr("FEATURE_ATTEST"),
-		TraceEnabled:   envBoolPtr("FEATURE_TRACE"),
+		TUIEnabled:    envBoolPtr("FEATURE_TUI"),
+		AttestEnabled: envBoolPtr("FEATURE_ATTEST"),
+		TraceEnabled:  envBoolPtr("FEATURE_TRACE"),
 		// NewLogoEnabled previews the brand rollout before the server turns it
 		// on: it only changes which SageOx logo ox shows (the terminal mark and
 		// the PR credit line).
@@ -54,8 +53,6 @@ func envBoolPtr(name string) *bool {
 func allNil(p *Patch) bool {
 	return p.CodeDBEnabled == nil &&
 		p.WhisperEnabled == nil &&
-		p.DistillEnabled == nil &&
-		p.AutoDistill == nil &&
 		p.TUIEnabled == nil &&
 		p.AttestEnabled == nil &&
 		p.TraceEnabled == nil &&

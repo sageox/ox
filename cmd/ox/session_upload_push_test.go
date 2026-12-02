@@ -63,6 +63,46 @@ func runGit(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// initTestGitRepo creates a minimal git repo at dir with an initial commit.
+func initTestGitRepo(t *testing.T, dir string) {
+	t.Helper()
+	gitEnv := append(os.Environ(), // safe: git subprocess in temp dir, not ox
+		"GIT_AUTHOR_NAME=Test User",
+		"GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=Test User",
+		"GIT_COMMITTER_EMAIL=test@example.com",
+	)
+
+	cmds := [][]string{
+		{"git", "init"},
+		{"git", "config", "user.name", "Dev"},
+		{"git", "config", "user.email", "dev@example.com"},
+		{"git", "config", "commit.gpgsign", "false"},
+	}
+	for _, args := range cmds {
+		cmd := exec.Command(args[0], args[1:]...)
+		cmd.Dir = dir
+		cmd.Env = gitEnv
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "failed: %v: %s", args, string(out))
+	}
+
+	readme := filepath.Join(dir, "README.md")
+	require.NoError(t, os.WriteFile(readme, []byte("repo"), 0644))
+
+	cmd := exec.Command("git", "add", "README.md")
+	cmd.Dir = dir
+	cmd.Env = gitEnv
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "git add: %s", string(out))
+
+	cmd = exec.Command("git", "commit", "-m", "initial")
+	cmd.Dir = dir
+	cmd.Env = gitEnv
+	out, err = cmd.CombinedOutput()
+	require.NoError(t, err, "git commit: %s", string(out))
+}
+
 // writeSessionFiles creates a session directory with meta.json and .gitignore
 // in the ledger, ready for commitAndPushLedger.
 func writeSessionFiles(t *testing.T, ledgerPath, sessionName string) string {

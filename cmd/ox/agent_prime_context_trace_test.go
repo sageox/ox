@@ -4,14 +4,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/sageox/ox/internal/prime"
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/contexttrace"
 	"github.com/sageox/ox/internal/teamdocs"
-	"github.com/sageox/ox/internal/tokens"
 )
 
 func TestEmitProvidedContextTrace_FullContext(t *testing.T) {
@@ -19,7 +17,6 @@ func TestEmitProvidedContextTrace_FullContext(t *testing.T) {
 
 	teamCtx := &prime.TeamContextInfo{
 		TeamName:        "SageOx",
-		MemoryContent:   "# Memory\nsome content",
 		SoulHint:        "/path/to/SOUL.md",
 		TeamHint:        "/path/to/TEAM.md",
 		HasAgentContext: true,
@@ -41,9 +38,9 @@ func TestEmitProvidedContextTrace_FullContext(t *testing.T) {
 		t.Fatalf("ReadEvents: %v", err)
 	}
 
-	// expected: instructions(1) + memory(1) + soul(1) + team(1) + agent-context(1) + docs(2) = 7
-	if len(events) != 7 {
-		t.Fatalf("got %d events, want 7", len(events))
+	// expected: instructions(1) + soul(1) + team(1) + agent-context(1) + docs(2) = 6
+	if len(events) != 6 {
+		t.Fatalf("got %d events, want 6", len(events))
 	}
 
 	// first event should be team instructions
@@ -54,18 +51,14 @@ func TestEmitProvidedContextTrace_FullContext(t *testing.T) {
 		t.Errorf("event[0]: inline_tokens=%d, want 1500", events[0].InlineTokens)
 	}
 
-	// memory event
-	if events[1].Source != contexttrace.SourceTeamMemory || events[1].Doc != "MEMORY.md" {
-		t.Errorf("event[1]: source=%q, doc=%q", events[1].Source, events[1].Doc)
+	// SOUL.md is a reference pointer: provided, read on demand, nothing inlined
+	if events[1].Source != contexttrace.SourceTeamMemory || events[1].Doc != "SOUL.md" || !events[1].ReadOnDemand {
+		t.Errorf("event[1]: source=%q, doc=%q, read_on_demand=%v", events[1].Source, events[1].Doc, events[1].ReadOnDemand)
 	}
-	// InlineTokens must be populated (bd ox-32f6) — this was the one
-	// "provided" event that always recorded inline_tokens=0.
-	wantMemoryTokens := tokens.EstimateTokens(teamCtx.MemoryContent)
-	if events[1].InlineTokens != wantMemoryTokens {
-		t.Errorf("event[1]: inline_tokens=%d, want %d (tokens.EstimateTokens(MemoryContent))", events[1].InlineTokens, wantMemoryTokens)
-	}
-	if events[1].InlineTokens == 0 {
-		t.Error("event[1]: inline_tokens=0 for non-empty MemoryContent — the exact regression this fix prevents")
+	for i, ev := range events {
+		if ev.Doc == "MEMORY.md" {
+			t.Errorf("event[%d]: the retired MEMORY.md must not be recorded as provided", i)
+		}
 	}
 
 	// all events should have timestamps
@@ -111,12 +104,12 @@ func TestEmitProvidedContextTrace_EmptySessionDir(t *testing.T) {
 	cwd := t.TempDir()
 	t.Chdir(cwd)
 
-	// MemoryContent must be non-empty: it is what makes the writer append an
+	// SoulHint must be non-empty: it is what makes the writer append an
 	// event at all. With an empty struct nothing is ever written and the test
 	// passes even with the sessionDir guard removed.
 	emitProvidedContextTrace("", &prime.TeamContextInfo{
-		TeamName:      "test",
-		MemoryContent: "some memory content",
+		TeamName: "test",
+		SoulHint: "/path/to/SOUL.md",
 	}, nil)
 
 	entries, err := os.ReadDir(cwd)
@@ -136,8 +129,8 @@ func TestEmitProvidedContextTrace_NoInstructions(t *testing.T) {
 	dir := t.TempDir()
 
 	teamCtx := &prime.TeamContextInfo{
-		TeamName:      "SageOx",
-		MemoryContent: "# Memory",
+		TeamName: "SageOx",
+		SoulHint: "/path/to/SOUL.md",
 	}
 
 	emitProvidedContextTrace(dir, teamCtx, nil)
@@ -147,43 +140,12 @@ func TestEmitProvidedContextTrace_NoInstructions(t *testing.T) {
 		t.Fatalf("ReadEvents: %v", err)
 	}
 
-	// only memory event (no instructions, no soul/team/agent-ctx/docs)
+	// only the SOUL.md pointer (no instructions, no team/agent-ctx/docs)
 	if len(events) != 1 {
 		t.Fatalf("got %d events, want 1", len(events))
 	}
-	if events[0].Doc != "MEMORY.md" {
-		t.Errorf("doc = %q, want MEMORY.md", events[0].Doc)
-	}
-}
-
-// TestEmitProvidedContextTrace_MemoryInlineTokens pins the MEMORY.md event's
-// InlineTokens computation (bd ox-32f6). Before this fix, this was the one
-// "provided" event that always recorded inline_tokens=0 across every trace
-// — team memory is the most consistently-inlined content in prime output,
-// so prime effectively could not see its own injection cost. Uses the same
-// tokens.EstimateTokens heuristic as TeamInstructions.Tokens, so the two
-// "provided" events stay directly comparable.
-func TestEmitProvidedContextTrace_MemoryInlineTokens(t *testing.T) {
-	dir := t.TempDir()
-	content := strings.Repeat("word ", 100) // 500 chars, well above the len/4 rounding noise
-	teamCtx := &prime.TeamContextInfo{TeamName: "SageOx", MemoryContent: content}
-
-	emitProvidedContextTrace(dir, teamCtx, nil)
-
-	events, err := contexttrace.ReadEvents(contexttrace.NewWriter(dir).Path())
-	if err != nil {
-		t.Fatalf("ReadEvents: %v", err)
-	}
-	if len(events) != 1 {
-		t.Fatalf("got %d events, want 1", len(events))
-	}
-
-	want := tokens.EstimateTokens(content)
-	if want == 0 {
-		t.Fatal("test content must estimate to a non-zero token count — fixture bug, not a product bug")
-	}
-	if events[0].InlineTokens != want {
-		t.Errorf("InlineTokens = %d, want %d (tokens.EstimateTokens(content))", events[0].InlineTokens, want)
+	if events[0].Doc != "SOUL.md" {
+		t.Errorf("doc = %q, want SOUL.md", events[0].Doc)
 	}
 }
 
@@ -236,7 +198,6 @@ func TestEmitProvidedContextTrace_SeqTitleAndRelativeRefs(t *testing.T) {
 	teamCtx := &prime.TeamContextInfo{
 		TeamName:        "SageOx",
 		Path:            teamRoot,
-		MemoryContent:   "# Memory",
 		HasAgentContext: true,
 		TeamDocs: []teamdocs.TeamDoc{
 			{Name: "principles.md", Path: filepath.Join(teamRoot, "docs", "eng", "principles.md")},
@@ -272,9 +233,9 @@ func TestEmitProvidedContextTrace_SeqTitleAndRelativeRefs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// instructions + memory + agent context + 3 docs
-			if len(events) != 6 {
-				t.Fatalf("got %d events, want 6", len(events))
+			// instructions + agent context + 3 docs
+			if len(events) != 5 {
+				t.Fatalf("got %d events, want 5", len(events))
 			}
 			for i, ev := range events {
 				if ev.Seq != tc.wantSeq {
@@ -283,7 +244,6 @@ func TestEmitProvidedContextTrace_SeqTitleAndRelativeRefs(t *testing.T) {
 			}
 			wantDocs := []struct{ doc, title string }{
 				{"", "AGENTS.md"},
-				{"MEMORY.md", "MEMORY.md"},
 				{"distilled-discussions.md", "distilled-discussions.md"},
 				{"docs/eng/principles.md", "principles.md"},
 				{"glossary.md", "glossary.md"},

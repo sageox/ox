@@ -70,7 +70,7 @@ Flow: CLI fetches credentials → saved to disk → daemon loads credentials →
 
 Both remote and local writes happen:
 - **Remote:** team knowledge (SOUL.md, docs/, memory/) and session data
-- **Local:** `ox import` (data/), daemon (`EnsureCheckoutGitignore`), `ox remember` (memory/), direct user edits
+- **Local:** `ox import` (data/), daemon (`EnsureCheckoutGitignore`), direct user edits
 
 **NEVER discard uncommitted changes.** Use `--autostash` on pulls. During blue-green GC reclone, carry dirty files from old clone to new.
 
