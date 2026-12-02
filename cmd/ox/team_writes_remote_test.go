@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/sageox/ox/internal/addons"
@@ -61,19 +60,6 @@ func TestAddonsWritesReachTeamRemote(t *testing.T) {
 			require.True(t, status.Pushed, "%s", out)
 		})
 	}
-}
-
-// Saving a valid note through the command must make its bytes available in
-// the Team Context remote. Local observation round trips miss this boundary.
-func TestMemoryPutReachesTeamRemote(t *testing.T) {
-	_, _, bare, branch := stageTeamPublishRepoWithRemote(t)
-	const note = "We adopted the weekly release checklist."
-	out, err := runSkillsChange(t, memoryPutCmd, `{"content":"`+note+`"}`)
-	require.NoError(t, err)
-	names := strings.Fields(gitOutput(t, bare, "ls-tree", "-r", "--name-only", branch, "--", "memory/.observations/"))
-	require.Len(t, names, 1, "observation did not reach the remote")
-	require.Contains(t, gitOutput(t, bare, "show", branch+":"+names[0]), note)
-	require.Contains(t, out, "Pushed to the Team Context remote.")
 }
 
 // A failed push leaves a usable local commit and must report that the team

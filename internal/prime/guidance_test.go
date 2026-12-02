@@ -65,28 +65,11 @@ func TestBuildGuidance(t *testing.T) {
 			wantCommands: []string{"ox coworker load", "ox coworker list"},
 		},
 		{
-			name: "memory enabled with guide",
+			name: "retired memory command is never offered",
 			params: GuidanceParams{
-				AgentID:       "test-5",
-				RepoSlug:      "org/repo",
-				MemoryEnabled: true,
-				TeamCtx: &TeamContextInfo{
-					TeamID:               "team-1",
-					ObservationGuideHint: "/path/to/GUIDE.md",
-				},
-			},
-			wantCommands: []string{"ox memory put"},
-		},
-		{
-			name: "memory disabled — no memory command",
-			params: GuidanceParams{
-				AgentID:       "test-6",
-				RepoSlug:      "org/repo",
-				MemoryEnabled: false,
-				TeamCtx: &TeamContextInfo{
-					TeamID:               "team-1",
-					ObservationGuideHint: "/path/to/GUIDE.md",
-				},
+				AgentID:  "test-5",
+				RepoSlug: "org/repo",
+				TeamCtx:  &TeamContextInfo{TeamID: "team-1", SoulHint: "/team/SOUL.md"},
 			},
 			noCommands: []string{"ox memory put"},
 		},

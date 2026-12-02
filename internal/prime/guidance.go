@@ -13,7 +13,6 @@ type GuidanceParams struct {
 	TeamCtx          *TeamContextInfo // nil if no team context
 	Ledger           *LedgerInfo      // nil if no ledger
 	CodeDBExists     bool             // true if code search index exists on disk
-	MemoryEnabled    bool             // true if memory feature is enabled
 	MurmuringEnabled bool             // true if murmuring: "auto" is set for this project
 	BulletinEnabled  bool             // server-enrolled publishing pilot; independent of local sync
 	AgentType        string           // detected/claimed agent type; drives plan-enrichment tiering
@@ -50,7 +49,7 @@ func BuildGuidance(p GuidanceParams) *Guidance {
 	}
 
 	// team bulletin board — only when the board folder exists in the local
-	// checkout (loadTeamMemory sets BulletinHint; not gated on the publish
+	// checkout (loadTeamHints sets BulletinHint; not gated on the publish
 	// flag). A pointer only: the row lists the posts directory, and the
 	// intent carries the trust framing so the row is self-contained. Bodies
 	// are read on demand, never inlined. (The matching <bulletin/> element
@@ -215,14 +214,6 @@ func BuildGuidance(p GuidanceParams) *Guidance {
 		Command: "ox decision enrich",
 	})
 
-	// record observations — only when GUIDE.md exists and memory feature is enabled
-	if p.TeamCtx != nil && p.MemoryEnabled && p.TeamCtx.ObservationGuideHint != "" {
-		cmds = append(cmds, IntentCommand{
-			Intent:  "record observation, note decision, capture learning, remember for team — read GUIDE.md first",
-			Command: `ox memory put '{"content": "<observation>"}'`,
-		})
-	}
-
 	// expert coworker agents — only when team has coworkers defined
 	if p.TeamCtx != nil && len(p.TeamCtx.Coworkers) > 0 {
 		names := make([]string, 0, len(p.TeamCtx.Coworkers))
@@ -280,7 +271,7 @@ func BuildGuidance(p GuidanceParams) *Guidance {
 			}
 		}
 		cmds = append(cmds, IntentCommand{
-			Intent:  fmt.Sprintf("deep search %s discussions, session recordings, team context: use when MEMORY.md and its links don't answer", teamLabel),
+			Intent:  fmt.Sprintf("deep search %s discussions, session recordings, team context: use when the team docs and rules above don't answer", teamLabel),
 			Command: "ox query \"<your question>\"",
 		})
 	}

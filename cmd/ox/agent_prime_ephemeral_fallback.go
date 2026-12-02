@@ -143,8 +143,8 @@ func unknownRepoRuleWarnings(teamPath string) []string {
 // under teamCtxDir. Each file uses an atomic temp-file + rename pattern
 // so a partial fetch never leaves a half-written file in place.
 //
-// Files present on disk under teamCtxDir/docs/** or the three root files
-// (AGENTS.md / CLAUDE.md / MEMORY.md) that are NOT in the current response
+// Files present on disk under teamCtxDir/docs/** or the two root files
+// (AGENTS.md / CLAUDE.md) that are NOT in the current response
 // are removed AFTER successful writes. This prevents a previously-served
 // doc from lingering and being fed to the agent indefinitely after it was
 // removed upstream.
@@ -187,7 +187,6 @@ func fetchTeamContextViaAPI(teamCtxDir string, resp *api.TeamContextContentRespo
 	rootFiles := []rootFile{
 		{"AGENTS.md", resp.AgentsMD},
 		{"CLAUDE.md", resp.ClaudeMD},
-		{"MEMORY.md", resp.Memory},
 	}
 	for _, rf := range rootFiles {
 		dest := filepath.Join(teamCtxDir, rf.name)

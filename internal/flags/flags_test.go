@@ -23,12 +23,6 @@ func TestDefaults(t *testing.T) {
 	if !d.WhisperEnabled {
 		t.Error("WhisperEnabled should default true")
 	}
-	if !d.DistillEnabled {
-		t.Error("DistillEnabled should default true")
-	}
-	if d.AutoDistill {
-		t.Error("AutoDistill should default false")
-	}
 	if d.TUIEnabled {
 		t.Error("TUIEnabled should default false")
 	}
@@ -55,15 +49,11 @@ func TestResolveNoProviders(t *testing.T) {
 }
 
 func TestEnvProviderUnset(t *testing.T) {
-	_ = os.Unsetenv("FEATURE_MEMORY")
 	_ = os.Unsetenv("FEATURE_TUI")
 	_ = os.Unsetenv("FEATURE_ATTEST")
 
 	f := flags.Resolve(context.Background(), flags.EnvProvider{})
 	// unset env vars should not change defaults
-	if !f.DistillEnabled {
-		t.Error("DistillEnabled should remain true when FEATURE_MEMORY unset")
-	}
 	if f.TUIEnabled {
 		t.Error("TUIEnabled should remain false when FEATURE_TUI unset")
 	}
@@ -72,12 +62,15 @@ func TestEnvProviderUnset(t *testing.T) {
 	}
 }
 
-func TestEnvProviderDisablesFeature(t *testing.T) {
-	t.Setenv("FEATURE_MEMORY", "false")
-
-	f := flags.Resolve(context.Background(), flags.EnvProvider{})
-	if f.DistillEnabled {
-		t.Error("DistillEnabled should be false when FEATURE_MEMORY=false")
+// FEATURE_MEMORY gated the retired team-memory commands. A machine that still
+// exports it must resolve exactly what it does without it: the variable is not a flag.
+func TestEnvProviderIgnoresTheRetiredMemoryVariable(t *testing.T) {
+	want := flags.Resolve(context.Background(), flags.EnvProvider{})
+	for _, val := range []string{"true", "1", "yes", "false", "0"} {
+		t.Setenv("FEATURE_MEMORY", val)
+		if got := flags.Resolve(context.Background(), flags.EnvProvider{}); got != want {
+			t.Errorf("FEATURE_MEMORY=%q changed the resolved flags: %+v, want %+v", val, got, want)
+		}
 	}
 }
 
@@ -101,10 +94,10 @@ func TestEnvProviderEnablesAttest(t *testing.T) {
 
 func TestEnvProviderRecognisesVariants(t *testing.T) {
 	for _, val := range []string{"1", "yes", "true"} {
-		t.Setenv("FEATURE_MEMORY", val)
+		t.Setenv("FEATURE_TUI", val)
 		f := flags.Resolve(context.Background(), flags.EnvProvider{})
-		if !f.DistillEnabled {
-			t.Errorf("DistillEnabled should be true for FEATURE_MEMORY=%q", val)
+		if !f.TUIEnabled {
+			t.Errorf("TUIEnabled should be true for FEATURE_TUI=%q", val)
 		}
 	}
 }
@@ -134,7 +127,6 @@ func TestDaemonProviderStaleCache(t *testing.T) {
 		Features: flags.CLIFeatures{
 			CodeDB:  bp(false), // server wanted codedb off
 			Whisper: bp(true),
-			Distill: bp(true),
 		},
 		FetchedAt: time.Now().Add(-3 * time.Hour), // older than 2× max age
 	}
@@ -151,7 +143,6 @@ func TestDaemonProviderFreshCache(t *testing.T) {
 		Features: flags.CLIFeatures{
 			CodeDB:  bp(false), // server disabled codedb
 			Whisper: bp(true),
-			Distill: bp(true),
 			Attest:  bp(true),
 		},
 		Killswitches: flags.CLIKillswitches{
@@ -196,12 +187,6 @@ func TestRemoteSettingsOmittedFieldsPreserveDefaults(t *testing.T) {
 	if patch.WhisperEnabled != nil {
 		t.Error("WhisperEnabled should be nil for omitted field")
 	}
-	if patch.DistillEnabled != nil {
-		t.Error("DistillEnabled should be nil for omitted field")
-	}
-	if patch.AutoDistill != nil {
-		t.Error("AutoDistill should be nil for omitted field")
-	}
 	if patch.TUIEnabled != nil {
 		t.Error("TUIEnabled should be nil for omitted field")
 	}
@@ -218,9 +203,6 @@ func TestRemoteSettingsOmittedFieldsPreserveDefaults(t *testing.T) {
 	}
 	if !f.WhisperEnabled {
 		t.Error("WhisperEnabled should remain default true (omitted)")
-	}
-	if !f.DistillEnabled {
-		t.Error("DistillEnabled should remain default true (omitted)")
 	}
 	if f.AttestEnabled {
 		t.Error("AttestEnabled should remain default false (omitted)")
@@ -264,7 +246,6 @@ func TestSaveThenLoadCachedSettings(t *testing.T) {
 		Features: flags.CLIFeatures{
 			CodeDB:  bp(false),
 			Whisper: bp(true),
-			Distill: bp(true),
 			TUI:     bp(true),
 		},
 		Killswitches: flags.CLIKillswitches{
@@ -750,5 +731,22 @@ func TestNewLogoFlagResolves(t *testing.T) {
 				t.Errorf("NewLogoEnabled = %v, want %v", f.NewLogoEnabled, tt.want)
 			}
 		})
+	}
+}
+
+// The server may still send the retired distill flags, and a cached settings
+// file from an older ox still holds them. A reader ignores fields it does not
+// know (.claude/rules/tolerant-readers.md): the response decodes, and every flag
+// that is still read keeps the value it was sent.
+func TestCLISettingsResponseToleratesTheRetiredDistillFlags(t *testing.T) {
+	raw := `{"features":{"codedb":false,"whisper":true,"distill":true,"auto_distill":false,"tui":true},` +
+		`"killswitches":{},"fetched_at":"` + time.Now().Format(time.RFC3339) + `"}`
+	var resp flags.CLISettingsResponse
+	if err := json.Unmarshal([]byte(raw), &resp); err != nil {
+		t.Fatalf("a response carrying the retired flags must decode: %v", err)
+	}
+	f := flags.Resolve(context.Background(), flags.DaemonProvider{CachedSettings: &resp})
+	if f.CodeDBEnabled || !f.WhisperEnabled || !f.TUIEnabled {
+		t.Errorf("flags still read changed value: codedb=%v whisper=%v tui=%v", f.CodeDBEnabled, f.WhisperEnabled, f.TUIEnabled)
 	}
 }
