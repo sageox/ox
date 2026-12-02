@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **ox no longer fills small disks** — the periodic refresh of your Team Context now starts only when the disk has room for a second copy, stops before the disk is full, and waits longer after each failed try instead of retrying every hour. `ox daemon status` reports a skipped refresh, and a Team Context that is missing its core files. `ox daemon logs` also keeps recording after the disk fills up.
 - **Plans with a timeline section save again** — `ox plan save` refused any plan with a section heading such as "Timeline" with "content contains credentials". ox's own suggested chart for that section carried a field named `key`, which the secret check read as a password. ox no longer stores that suggestion with the plan.
 - **A large Ledger stops failing every sync** — on a very large Ledger, pulling could take longer than ox allowed even with only a few local commits, so the background sync aborted and retried at the same limit forever and nothing got pushed. Each timeout now gives the next pull more time, up to 15 minutes, and a success resets it.
 - **One process at a time writes to a Ledger** — ox's Ledger lock now lives inside the clone's own `.git`, so ox processes with a different temp directory, or reaching the clone through a symlink, wait for each other instead of changing it at the same moment. `ox doctor --fix` also takes the lock before it commits a GitHub migration.

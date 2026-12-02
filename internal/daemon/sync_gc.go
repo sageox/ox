@@ -29,11 +29,22 @@ import (
 type gcResult int
 
 const (
-	gcSuccess       gcResult = iota // reclone completed successfully
-	gcSkippedDirty                  // skipped: local changes could not be preserved
-	gcSkippedLocked                 // skipped: another GC holds the workspace lock
-	gcFailed                        // reclone attempted but failed (clone, validation, or swap error)
+	gcSuccess        gcResult = iota // reclone completed successfully
+	gcSkippedDirty                   // skipped: local changes could not be preserved
+	gcSkippedLocked                  // skipped: another GC holds the workspace lock
+	gcFailed                         // reclone attempted but failed (clone, validation, or swap error)
+	gcSkippedNoSpace                 // Team Context only: no room for a second copy, or the clone was stopped at the free-space floor
 )
+
+// gcMinFreeBytes is the free space a Team Context reclone leaves for everything
+// else on the machine. The reclone starts only if a second copy of the checkout
+// fits above it, and is stopped if free space falls below it. On a 15 GB disk, a
+// reclone that did not fit filled the disk, and the ENOSPC killed an agent's turn.
+const gcMinFreeBytes = 1 << 30
+
+// gcFreeSpacePoll is how often a running Team Context reclone measures free
+// space.
+const gcFreeSpacePoll = time.Second
 
 // startPeriodicGC keeps reclone I/O off the scheduler loop. Track it for the
 // same bounded shutdown drain as manually triggered GC.
@@ -99,6 +110,9 @@ func (s *SyncScheduler) checkAndRunGC(ctx context.Context) <-chan struct{} {
 
 func (s *SyncScheduler) checkTeamContextGC(ctx context.Context, teamContexts []WorkspaceState) {
 	for _, ws := range teamContexts {
+		s.reportIncompleteTeamContext(ws)
+	}
+	for _, ws := range teamContexts {
 		interruptedSwap := gitutil.IsGitRepo(gcBackupPath(ws.Path))
 		if (!ws.Exists && !interruptedSwap) || ws.CloneURL == "" {
 			continue
@@ -123,6 +137,12 @@ func (s *SyncScheduler) checkTeamContextGC(ctx context.Context, teamContexts []W
 		if !intervalExceeded && !fullClone && !interruptedSwap {
 			continue
 		}
+		// A reclone that failed or did not fit waits out its backoff, whichever
+		// trigger made it due. An interrupted swap does not wait: recovering it
+		// clones nothing, and the reclone that follows is still checked for space.
+		if !interruptedSwap && time.Now().Before(ws.NextGCAttempt) {
+			continue
+		}
 
 		reason := "interval exceeded"
 		if fullClone {
@@ -140,6 +160,11 @@ func (s *SyncScheduler) checkTeamContextGC(ctx context.Context, teamContexts []W
 			continue // no reclone started, so try the next due checkout
 		}
 
+		if result == gcFailed || result == gcSkippedNoSpace {
+			next := s.workspaceRegistry.RecordGCFailure(ws.ID, interval)
+			s.logger.Info("gc: reclone backing off", "team", ws.TeamName, "id", ws.ID, "next_attempt", next)
+		}
+
 		repoName := ws.TeamName
 		if repoName == "" {
 			repoName = ws.ID
@@ -154,8 +179,16 @@ func (s *SyncScheduler) checkTeamContextGC(ctx context.Context, teamContexts []W
 					Repo:     repoName,
 					Summary:  "local changes could not be preserved for GC reclone (push failed or changes could not be captured)",
 				})
+			case gcSkippedNoSpace:
+				s.issues.SetIssue(DaemonIssue{
+					Type:     IssueTypeGCFailed,
+					Severity: SeverityWarning,
+					Repo:     repoName,
+					Summary:  gcNoSpaceSummary,
+				})
 			case gcSuccess:
 				s.issues.ClearIssue(IssueTypeDirtyWorkspace, repoName)
+				s.issues.ClearIssue(IssueTypeGCFailed, repoName)
 				s.issues.ClearIssue(IssueTypeSyncBackoff, ws.ID)
 			}
 		}
@@ -514,6 +547,16 @@ func (s *SyncScheduler) runTriggerGC(ctx context.Context) *TriggerGCResponse {
 			// another GC holds the workspace lock — not a dirty workspace,
 			// just a concurrency skip
 			resp.Skipped++
+		case gcSkippedNoSpace:
+			resp.Errors = append(resp.Errors, name+": "+gcNoSpaceSummary)
+			if s.issues != nil {
+				s.issues.SetIssue(DaemonIssue{
+					Type:     IssueTypeGCFailed,
+					Severity: SeverityWarning,
+					Repo:     name,
+					Summary:  gcNoSpaceSummary,
+				})
+			}
 		case gcFailed:
 			resp.Errors = append(resp.Errors, fmt.Sprintf("%s: reclone failed (check daemon logs)", name))
 			// TriggerGCAsync discards this response's return value, so the
@@ -837,6 +880,17 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 		}
 	}
 
+	// A reclone holds two copies of the checkout until the swap. Checked after
+	// the leftover cleanup above, so a crashed attempt's .new does not count
+	// against the space it frees.
+	if !isLedger {
+		if fits, need, free := s.gcSecondCopyFits(ws.Path); !fits {
+			s.logger.Warn("gc: skipping reclone, not enough free disk space for a second copy",
+				"workspace", wsLabel, "need_bytes", need, "free_bytes", free)
+			return gcSkippedNoSpace, false
+		}
+	}
+
 	// --- phase 0: preserve local state ---
 
 	// step 0a: push unpushed commits so they survive reclone. When the push
@@ -949,7 +1003,18 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 				"path", newPath, "error", err)
 		}
 	} else {
-		mCfg, err = s.twoPhaseClone(ctx, cloneURL, newPath, nil)
+		var lowSpace bool
+		lowSpace, err = s.gcCloneAboveFloor(ctx, filepath.Dir(newPath), func(ctx context.Context) error {
+			var cloneErr error
+			mCfg, cloneErr = s.twoPhaseClone(ctx, cloneURL, newPath, nil)
+			return cloneErr
+		})
+		if lowSpace {
+			s.logger.Warn("gc: reclone stopped, free disk space fell below the floor, keeping old",
+				"workspace", wsLabel, "floor_bytes", gcMinFreeBytes)
+			_ = os.RemoveAll(newPath)
+			return gcSkippedNoSpace, false
+		}
 		if err != nil {
 			s.logger.Error("gc: reclone failed, keeping old", "workspace", wsLabel, "error", err)
 			_ = os.RemoveAll(newPath)
@@ -1204,6 +1269,76 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 
 	s.logger.Info("gc: reclone complete", "workspace", wsLabel, "path", ws.Path)
 	return gcSuccess, divergeCaptured
+}
+
+// gcNoSpaceSummary is the issue summary for a Team Context reclone that was
+// skipped or stopped for lack of disk space.
+const gcNoSpaceSummary = "GC reclone skipped: not enough free disk space for a second copy of the checkout (see `ox daemon logs`)"
+
+func (s *SyncScheduler) gcFreeBytes(dir string) (uint64, error) {
+	if s.gcFreeBytesTestHook != nil {
+		return s.gcFreeBytesTestHook(dir)
+	}
+	return diskFreeBytes(dir)
+}
+
+// gcSecondCopyFits reports whether the filesystem holding path can take a
+// second copy of the checkout and keep gcMinFreeBytes free. Entries it cannot
+// read are left out of the size; gcCloneAboveFloor still stops a reclone that
+// turns out bigger. Free space it cannot measure counts as enough, and the
+// reclone then runs unchecked.
+func (s *SyncScheduler) gcSecondCopyFits(path string) (fits bool, need, free uint64) {
+	free, err := s.gcFreeBytes(filepath.Dir(path))
+	if err != nil {
+		return true, 0, 0
+	}
+	var size uint64
+	_ = filepath.WalkDir(path, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if info, err := d.Info(); err == nil && info.Mode().IsRegular() {
+			size += uint64(info.Size()) //nolint:gosec // G115: a regular file's size is not negative
+		}
+		return nil
+	})
+	need = size + gcMinFreeBytes
+	return free >= need, need, free
+}
+
+// gcCloneAboveFloor runs clone with a context that is canceled once free space
+// in dir falls below gcMinFreeBytes, and reports whether that happened. The
+// size check before the clone cannot see a checkout that is smaller than the
+// clone will be: when a sparse checkout fails on a full disk, git rolls it back
+// to .sageox/, and the checkout left behind measures a fraction of what a fresh
+// clone writes.
+func (s *SyncScheduler) gcCloneAboveFloor(ctx context.Context, dir string, clone func(context.Context) error) (lowSpace bool, err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var low atomic.Bool
+	stop := make(chan struct{})
+	watcherDone := make(chan struct{})
+	go func() {
+		defer close(watcherDone)
+		tick := time.NewTicker(gcFreeSpacePoll)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+				if free, err := s.gcFreeBytes(dir); err == nil && free < gcMinFreeBytes {
+					low.Store(true)
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	err = clone(ctx)
+	close(stop)
+	<-watcherDone
+	return low.Load(), err
 }
 
 // gcCarryCache moves the old clone's .sageox/cache into the new one by rename
@@ -1676,16 +1811,7 @@ func (s *SyncScheduler) validateGCClone(repoPath string, cfg *manifest.ManifestC
 		return false
 	}
 
-	// at least one core file
-	coreFiles := []string{"SOUL.md", "TEAM.md", "MEMORY.md"}
-	found := false
-	for _, f := range coreFiles {
-		if _, err := os.Stat(filepath.Join(repoPath, f)); err == nil {
-			found = true
-			break
-		}
-	}
-	if !found {
+	if !hasTeamCoreFile(repoPath) {
 		s.logger.Error("gc validate: no core files (SOUL.md, TEAM.md, MEMORY.md)", "path", repoPath)
 		return false
 	}
@@ -1701,6 +1827,41 @@ func (s *SyncScheduler) validateGCClone(repoPath string, cfg *manifest.ManifestC
 	}
 
 	return true
+}
+
+// hasTeamCoreFile reports whether a team context checkout holds at least one of
+// SOUL.md, TEAM.md and MEMORY.md.
+func hasTeamCoreFile(repoPath string) bool {
+	for _, f := range []string{"SOUL.md", "TEAM.md", "MEMORY.md"} {
+		if _, err := os.Stat(filepath.Join(repoPath, f)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// reportIncompleteTeamContext keeps an issue raised while an existing team
+// context checkout has none of the core files validateGCClone requires of a
+// fresh clone. That is the checkout git leaves when a sparse checkout fails on
+// a full disk: it rolls back to .sageox/ only.
+func (s *SyncScheduler) reportIncompleteTeamContext(ws WorkspaceState) {
+	if s.issues == nil || !ws.Exists {
+		return
+	}
+	repoName := ws.TeamName
+	if repoName == "" {
+		repoName = ws.ID
+	}
+	if hasTeamCoreFile(ws.Path) {
+		s.issues.ClearIssue(IssueTypeTeamContextIncomplete, repoName)
+		return
+	}
+	s.issues.SetIssue(DaemonIssue{
+		Type:     IssueTypeTeamContextIncomplete,
+		Severity: SeverityWarning,
+		Repo:     repoName,
+		Summary:  "checkout has no SOUL.md, TEAM.md or MEMORY.md, so AI coworkers get incomplete Team Context (check free disk space and `ox daemon logs`)",
+	})
 }
 
 // validateLedgerGCClone checks that a freshly cloned repo has the minimum expected

@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
@@ -75,4 +77,32 @@ func TestUTF8ByteLen(t *testing.T) {
 	} {
 		assert.Equal(t, want, utf8ByteLen(b), "byte %#x", b)
 	}
+}
+
+// failFirstWrite fails its first Write the way a full disk does, then keeps
+// what it is given.
+type failFirstWrite struct {
+	failed bool
+	kept   bytes.Buffer
+}
+
+func (w *failFirstWrite) Write(p []byte) (int, error) {
+	if !w.failed {
+		w.failed = true
+		return 0, syscall.ENOSPC
+	}
+	return w.kept.Write(p)
+}
+
+// A daemon's stderr is its log file. Failure prevented: the copy stopped at the
+// first failed write and closed its pipe, so after one ENOSPC the daemon logged
+// nothing more for the rest of its life.
+func TestStderrCopyKeepsWritingAfterAFailedWrite(t *testing.T) {
+	t.Parallel()
+	log := &failFirstWrite{}
+	lines := io.MultiReader(strings.NewReader("written while the disk was full\n"), strings.NewReader("written after\n"))
+
+	copyDroppingFailedWrites(&ansiStripper{w: log}, lines)
+
+	assert.Equal(t, "written after\n", log.kept.String())
 }
