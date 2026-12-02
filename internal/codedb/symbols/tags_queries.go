@@ -87,12 +87,14 @@ const cppTagsQuery = `
 (call_expression (field_expression (field_identifier) @name)) @reference.call
 `
 
-// javaTagsQuery ends with four patterns that ox adds. The first replaces the
+// javaTagsQuery ends with six patterns that ox adds. The first replaces the
 // copied `(method_invocation (identifier) @name) @reference.call`, which also
 // matched the receiver: `orders.get(id)` recorded calls to `orders` and
 // `get`. The second tags records, which the copied patterns leave out. The
-// last two record `new Foo(...)` and `new Foo<>(...)` as calls to `Foo`, the
-// name a constructor is recorded under.
+// last four record `new Foo(...)`, `new Foo<>(...)` and their qualified forms
+// (`new Request.Builder()`) as calls to `Foo` or `Builder`, the name a
+// constructor is recorded under; the trailing `.` anchor keeps the qualifier
+// out.
 const javaTagsQuery = `
 (method_declaration (identifier) @name) @definition.method
 (class_declaration (identifier) @name) @definition.class
@@ -103,6 +105,8 @@ const javaTagsQuery = `
 (record_declaration name: (identifier) @name) @definition.class
 (object_creation_expression type: (type_identifier) @name) @reference.call
 (object_creation_expression type: (generic_type (type_identifier) @name)) @reference.call
+(object_creation_expression type: (scoped_type_identifier (type_identifier) @name .)) @reference.call
+(object_creation_expression type: (generic_type (scoped_type_identifier (type_identifier) @name .))) @reference.call
 `
 
 // rubyTagsQuery ends with six patterns that ox adds. The first two replace
@@ -127,11 +131,11 @@ const rubyTagsQuery = `
 (call method: (operator) @name) @reference.call
 `
 
-// phpTagsQuery ends with seven call patterns that ox adds; the copied
+// phpTagsQuery ends with nine call patterns that ox adds; the copied
 // patterns tag no calls. A namespaced name such as `\App\helpers\audit($x)`
-// records its last segment, `audit`. `new Invoice()` records a call to
-// `Invoice`; `new self`, `new static` and `new parent` name no class and
-// record none.
+// or `namespace\audit($x)` records its last segment, `audit`. `new Invoice()`
+// records a call to `Invoice`; `new self`, `new static` and `new parent` name
+// no class and record none.
 const phpTagsQuery = `
 (function_definition (name) @name) @definition.function
 (method_declaration (name) @name) @definition.method
@@ -142,9 +146,11 @@ const phpTagsQuery = `
 (enum_case (name) @name) @definition.enum_member
 (function_call_expression function: (name) @name) @reference.call
 (function_call_expression function: (qualified_name (name) @name)) @reference.call
+(function_call_expression function: (relative_name (name) @name)) @reference.call
 (member_call_expression name: (name) @name) @reference.call
 (nullsafe_member_call_expression name: (name) @name) @reference.call
 (scoped_call_expression name: (name) @name) @reference.call
 ((object_creation_expression (name) @name) @reference.call (#not-any-of? @name "self" "static" "parent"))
 (object_creation_expression (qualified_name (name) @name)) @reference.call
+(object_creation_expression (relative_name (name) @name)) @reference.call
 `

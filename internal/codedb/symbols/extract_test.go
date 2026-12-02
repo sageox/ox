@@ -422,6 +422,8 @@ func TestExtract_DefinitionsAndCalls(t *testing.T) {
 
 public class OrderService implements Auditable {
     private final Map<String, Order> orders = new HashMap<>();
+    private final Map<String, Order> archive = new java.util.TreeMap<>();
+    private final Locale locale = new Locale.Builder().build();
 
     public OrderService(Repository repo) {
         super(repo);
@@ -464,7 +466,10 @@ record Point(int x, int y) {
 				{"class", "Point", "", "", "", ""},
 				{"method", "sum", "Point", "int", "", "int sum()"},
 			},
-			calls: []call{{"HashMap", "OrderService"}, {"OrderService", "create"}, {"get", "find"}, {"validate", "find"}, {"stream", "sorted"}, {"sorted", "sorted"}, {"toList", "sorted"}},
+			calls: []call{
+				{"HashMap", "OrderService"}, {"TreeMap", "OrderService"}, {"Builder", "OrderService"}, {"build", "OrderService"},
+				{"OrderService", "create"}, {"get", "find"}, {"validate", "find"}, {"stream", "sorted"}, {"sorted", "sorted"}, {"toList", "sorted"},
+			},
 		},
 		{
 			lang: "ruby",
@@ -545,7 +550,9 @@ enum Status: string {
 }
 
 function make_invoice(): Invoice {
-    return new Invoice(new \App\Mail\Notifier());
+    $invoice = new Invoice(new \App\Mail\Notifier(), new namespace\Clock());
+    namespace\audit($invoice);
+    return $invoice;
 }
 `,
 			defs: []def{
@@ -561,7 +568,10 @@ function make_invoice(): Invoice {
 				{"enum_member", "Open", "Status", "", "", ""},
 				{"function", "make_invoice", "", "Invoice", "", "function make_invoice(): Invoice"},
 			},
-			calls: []call{{"error_log", "log"}, {"log", "pay"}, {"send", "pay"}, {"validate", "pay"}, {"positive", "validate"}, {"Invoice", "make_invoice"}, {"Notifier", "make_invoice"}},
+			calls: []call{
+				{"error_log", "log"}, {"log", "pay"}, {"send", "pay"}, {"validate", "pay"}, {"positive", "validate"},
+				{"Invoice", "make_invoice"}, {"Notifier", "make_invoice"}, {"Clock", "make_invoice"}, {"audit", "make_invoice"},
+			},
 		},
 	}
 	for _, tc := range cases {
