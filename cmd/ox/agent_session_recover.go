@@ -47,6 +47,28 @@ var (
 	recoverConfirm        = cli.ConfirmYesNo
 )
 
+// abandonUnreadTail is `session recover --abandon-unread-tail`: the coworker's
+// explicit choice to publish what was captured and give up the turns of the
+// native transcript a stop could not read.
+var abandonUnreadTail bool
+
+// refuseOwedTail is the check cache-only recovery makes under the capture lock,
+// on the recording it reloaded: a stop that could not read the native transcript
+// left its tail owed (FinalDrainPending), and the cache holds only the prefix.
+// Finalizing it and clearing the marker would leave the daemon no checkpoint to
+// recover the tail from when the transcript is readable again, so the recording
+// is kept, unless the coworker chose to abandon the tail.
+func refuseOwedTail(latest *session.RecordingState) error {
+	if !latest.FinalDrainPending {
+		return nil
+	}
+	if abandonUnreadTail {
+		slog.Warn("session_recover_abandoned_unread_tail", "session_id", latest.SessionID, "agent_id", latest.AgentID)
+		return nil
+	}
+	return fmt.Errorf("the native transcript still owes turns; recovery will finish when it's readable (the recording is kept). To publish what was captured and give up the unread turns, run 'ox agent %s session recover --abandon-unread-tail'", latest.AgentID)
+}
+
 // recoverForRelease is the recovery a release attempts once its re-check passes.
 var recoverForRelease = func(inst *agentinstance.Instance, projectRoot string, state *session.RecordingState) error {
 	return recoverViaNormalStopWithRelease(inst, projectRoot, state, true, false)
@@ -460,6 +482,19 @@ func withCachedRecordingForRecovery(projectRoot string, state *session.Recording
 	})
 }
 
+// withCachedRecordingForPublication is withCachedRecordingForRecovery for what
+// publishes (or holds) the cache: on the recording as reloaded under the lock, it
+// first refuses one whose stop left its tail owed (refuseOwedTail). Discarding
+// the cache does not publish it, and does not ask.
+func withCachedRecordingForPublication(projectRoot string, state *session.RecordingState, rawPath string, fn func(latest *session.RecordingState) error) error {
+	return withCachedRecordingForRecovery(projectRoot, state, rawPath, func(latest *session.RecordingState) error {
+		if err := refuseOwedTail(latest); err != nil {
+			return err
+		}
+		return fn(latest)
+	})
+}
+
 // clearRecoveredRecording clears a held recovery's recording state. A variable
 // so tests can make it fail.
 var clearRecoveredRecording = session.ClearRecordingStateAt
@@ -490,7 +525,7 @@ func recoverFromCache(inst *agentinstance.Instance, projectRoot string, state *s
 	// pass only sizes the prompt; publishing re-takes the lock and re-reads.
 	var entryCount int
 	var held bool
-	err := withCachedRecordingForRecovery(projectRoot, state, rawPath, func(latest *session.RecordingState) error {
+	err := withCachedRecordingForPublication(projectRoot, state, rawPath, func(latest *session.RecordingState) error {
 		stored, readErr := session.ReadSessionFromPath(rawPath)
 		if readErr != nil {
 			return unreadableCachedSessionError(projectRoot, latest, readErr)
@@ -573,7 +608,7 @@ func recoverFromCache(inst *agentinstance.Instance, projectRoot string, state *s
 	}
 
 	var output *sessionRecoverOutput
-	err = withCachedRecordingForRecovery(projectRoot, state, rawPath, func(latest *session.RecordingState) error {
+	err = withCachedRecordingForPublication(projectRoot, state, rawPath, func(latest *session.RecordingState) error {
 		var publishErr error
 		output, publishErr = publishCachedRecording(inst, projectRoot, latest, rawPath)
 		return publishErr

@@ -734,12 +734,24 @@ func logFinalDrainReconciled(state *session.RecordingState, from finalDrainFrom,
 // (session.LifecycleEvent.Reason).
 const pauseClosedByStop = "pause_closed_by_stop"
 
-// closePauseForStop closes state's open pause at the current entry count, as
-// a resume would, but as a stop event: what was written during the pause stays
-// inside the closed range (masked at publication), and what the stop then
-// reconciles is appended after it. The recording is persisted and state updated
-// to match. A stop is one-way: if it does not finish, recovery finishes it from
-// this state (a closed pause, the reconciled turns after it).
+// closeOpenPause closes s's open pause at its current entry count, as a resume
+// would, but as a stop event (session.LifecycleEvent.Reason): what was written
+// during the pause stays inside the closed range, masked at publication, and
+// what is appended after it is outside it. False when nothing was open.
+func closeOpenPause(s *session.RecordingState, at time.Time) bool {
+	if s.SuspendedAt == nil {
+		return false
+	}
+	s.SuspendedAt = nil
+	s.Lifecycle = append(s.Lifecycle, session.LifecycleEvent{
+		Action: session.LifecycleActionStop, At: at, Seq: s.EntryCount, Epoch: s.TranscriptEpoch, Reason: pauseClosedByStop,
+	})
+	return true
+}
+
+// closePauseForStop closes state's open pause (closeOpenPause), persisted, and
+// updates state to match. A stop is one-way: if it does not finish, recovery
+// finishes it from this state (a closed pause, the reconciled turns after it).
 func closePauseForStop(state *session.RecordingState) error {
 	at := time.Now().UTC()
 	if state.StoppedAt != nil {
@@ -747,14 +759,9 @@ func closePauseForStop(state *session.RecordingState) error {
 	}
 	var closed *session.RecordingState
 	if err := session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
-		if s.SuspendedAt == nil {
-			return
+		if closeOpenPause(s, at) {
+			closed = s
 		}
-		s.SuspendedAt = nil
-		s.Lifecycle = append(s.Lifecycle, session.LifecycleEvent{
-			Action: session.LifecycleActionStop, At: at, Seq: s.EntryCount, Epoch: s.TranscriptEpoch, Reason: pauseClosedByStop,
-		})
-		closed = s
 	}); err != nil {
 		return err
 	}

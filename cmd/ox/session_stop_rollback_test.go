@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/sageox/ox/internal/daemon/agentwork"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -234,4 +235,114 @@ func TestResumeAfterAFailedStopRefusesAndStartRecordsAgain(t *testing.T) {
 	require.NotEqual(t, old.SessionID, fresh.SessionID, "a new recording")
 	require.Nil(t, fresh.StoppedAt)
 	require.False(t, session.HasExplicitStop(projectRoot, inst.AgentID), "an explicit start re-enables recording")
+}
+
+// Cache-only recovery refuses a recording whose stop left its tail owed: the
+// cache holds only the prefix, and clearing the marker would leave the daemon
+// no checkpoint to read the tail from once the transcript is readable. The
+// coworker may explicitly give the tail up; otherwise the daemon finishes it.
+func TestCacheOnlyRecoveryKeepsARecordingThatOwesItsTail(t *testing.T) {
+	stoppedWithTheTranscriptGone := func(t *testing.T) (projectRoot, sourceFile string, inst *agentinstance.Instance, sessionPath string) {
+		projectRoot, sourceFile, _, inst = pausedCodexRecording(t)
+		state, err := session.LoadRecordingStateForAgent(projectRoot, inst.AgentID)
+		require.NoError(t, err)
+		require.NoError(t, os.Rename(sourceFile, sourceFile+".unavailable"))
+		require.Error(t, runAgentSessionStop(inst))
+		return projectRoot, sourceFile, inst, state.SessionPath
+	}
+
+	t.Run("refused, the recording kept, then the daemon recovers the tail", func(t *testing.T) {
+		projectRoot, sourceFile, inst, sessionPath := stoppedWithTheTranscriptGone(t)
+
+		err := runAgentSessionRecover(inst)
+		require.ErrorContains(t, err, "still owes turns")
+		require.ErrorContains(t, err, "--abandon-unread-tail")
+		kept, loadErr := session.LoadRecordingStateForAgent(projectRoot, inst.AgentID)
+		require.NoError(t, loadErr)
+		require.NotNil(t, kept, "the marker is kept")
+		require.True(t, kept.FinalDrainPending)
+
+		require.NoError(t, os.Rename(sourceFile+".unavailable", sourceFile))
+		recoverySweep(t, inst, sessionPath)
+		require.Equal(t, []string{"captured turn", "pre-pause turn"}, rawContents(t, filepath.Join(sessionPath, "raw.jsonl")))
+	})
+
+	t.Run("an explicit opt-in publishes the prefix and gives the tail up", func(t *testing.T) {
+		projectRoot, _, inst, sessionPath := stoppedWithTheTranscriptGone(t)
+		abandonUnreadTail = true
+		t.Cleanup(func() { abandonUnreadTail = false })
+
+		captureStdoutForPlanCLI(t, func() { require.NoError(t, runAgentSessionRecover(inst)) })
+
+		require.False(t, session.IsRecordingForAgent(projectRoot, inst.AgentID))
+		require.Equal(t, []string{"captured turn"}, rawContents(t, filepath.Join(sessionPath, "raw.jsonl")))
+	})
+}
+
+// A one-pass (generic) recording whose session was written complete and whose
+// hold then could not be saved is stopped with no tail owed: recovery finishes
+// the hold from its manual publishing mode, where a debt would send it to read a
+// source a generic adapter cannot read incrementally.
+func TestAGenericStopThatFailsItsHoldOwesNoTail(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("OX_XDG_DISABLE", "")
+	t.Setenv("SAGEOX_DAEMON", "false")
+	projectRoot := setupIncrementalTest(t) // session_publishing: manual
+	t.Chdir(projectRoot)
+	previousCfg := cfg
+	cfg = &config.Config{Text: true}
+	t.Cleanup(func() { cfg = previousCfg })
+	inst := &agentinstance.Instance{AgentID: "OxGeneric", AgentType: "generic"}
+	dropFile := filepath.Join(t.TempDir(), "drop.jsonl")
+	require.NoError(t, os.WriteFile(dropFile, nil, 0o600))
+	state, err := session.StartRecording(projectRoot, session.StartRecordingOptions{AgentID: inst.AgentID, AdapterName: "generic", SessionFile: dropFile})
+	require.NoError(t, err)
+	require.NoError(t, session.UpdateRecordingStateForAgent(projectRoot, inst.AgentID, func(s *session.RecordingState) { s.StartedAt = s.StartedAt.Add(-time.Hour) }))
+	require.NoError(t, runAgentSessionLog(io.Discard, inst, []string{"--role", "user", "--content", "a generic turn"}))
+	original := writeSessionHold
+	writeSessionHold = func(string, session.HoldReason, string) error { return errors.New("disk full") }
+	t.Cleanup(func() { writeSessionHold = original })
+
+	err = runAgentSessionStop(inst)
+
+	require.ErrorContains(t, err, "hold session on this machine")
+	kept, loadErr := session.LoadRecordingStateForAgent(projectRoot, inst.AgentID)
+	require.NoError(t, loadErr)
+	require.NotNil(t, kept)
+	require.NotNil(t, kept.StoppedAt, "the stop is durable")
+	require.False(t, kept.FinalDrainPending, "the capture was complete: nothing is owed")
+	require.Equal(t, config.SessionPublishingManual, kept.PublishingMode, "recovery finishes the hold")
+
+	writeSessionHold = original // the hold can be written now
+	// its owner has exited
+	require.NoError(t, session.UpdateRecordingStateForAgent(projectRoot, inst.AgentID, func(s *session.RecordingState) { s.ParentPID = 99999999 }))
+	recoverySweep(t, inst, state.SessionPath)
+	require.True(t, session.IsHeld(state.SessionPath), "the daemon finished the hold")
+}
+
+// A paused stop that cannot read its source is deferred with the pause closed
+// in the same write as the stop. Recovery, with the source restored and the
+// cursor matching what was captured, keeps the unread turn from before the
+// pause and drops the one written during it.
+func TestAPausedStopThatCannotReadItsSourceIsFinishedByRecovery(t *testing.T) {
+	projectRoot, sourceFile, rawPath, inst := pausedCodexRecording(t) // "pre-pause turn" is unread
+	state, err := session.LoadRecordingStateForAgent(projectRoot, inst.AgentID)
+	require.NoError(t, err)
+	require.NoError(t, runAgentSessionPause(inst, nil))
+	appendCodexAt(t, sourceFile, "user", "pause-time turn", time.Now().Add(time.Minute))
+	require.NoError(t, os.Rename(sourceFile, sourceFile+".unavailable"))
+	require.Error(t, runAgentSessionStop(inst))
+
+	kept, err := session.LoadRecordingStateForAgent(projectRoot, inst.AgentID)
+	require.NoError(t, err)
+	require.Nil(t, kept.SuspendedAt, "the pause was closed with the stop")
+	last := kept.Lifecycle[len(kept.Lifecycle)-1]
+	require.Equal(t, session.LifecycleActionStop, last.Action)
+	require.Equal(t, pauseClosedByStop, last.Reason)
+
+	require.NoError(t, os.Rename(sourceFile+".unavailable", sourceFile))
+	recoverySweep(t, inst, state.SessionPath)
+
+	require.Equal(t, []string{"captured turn", "pre-pause turn"}, rawContents(t, rawPath))
 }

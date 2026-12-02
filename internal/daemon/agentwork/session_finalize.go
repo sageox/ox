@@ -633,7 +633,7 @@ func (h *SessionFinalizeHandler) detectInDir(sessionsDir, ledgerPath string, rep
 		// The time threshold remains acceptable for the NON-draft recovery
 		// further below, where it has always been the fallback and no
 		// still-live claim is being overridden.
-		abandoned := hasRecordingMarker && (recMethod == stalenessPIDDead || recMethod == stalenessUploadOrphaned)
+		abandoned := hasRecordingMarker && (recMethod == stalenessPIDDead || recMethod == stalenessUploadOrphaned || recMethod == stalenessStopDeferred)
 
 		_, isDraft, metaErr := lfs.PreservedSessionIDAndDraft(sessionDir)
 
@@ -3248,7 +3248,10 @@ func extractPayload(item *WorkItem) (*SessionFinalizePayload, error) {
 // parent_pid with no daemon state to fall back on), so it means "nobody could
 // be asked, and it has been a long time" — never "the owner died".
 const (
-	stalenessPIDDead        = "pid_dead"
+	stalenessPIDDead = "pid_dead"
+	// stalenessStopDeferred: a stop that could not finish handed its tail to
+	// recovery (StoppedAt set, FinalDrainPending), whatever its owner does
+	stalenessStopDeferred   = "stop_deferred"
 	stalenessPIDDeadGrace   = "pid_dead_grace_period"
 	stalenessPIDAlive       = "pid_alive"
 	stalenessTimeThreshold  = "time_threshold"
@@ -3281,6 +3284,9 @@ func isStaleRecording(recPath string, info os.FileInfo, pidLookup func(string) i
 		AdapterName     string     `json:"adapter_name"`
 		LastHookAt      *time.Time `json:"last_hook_at,omitempty"`
 		StoppedAt       *time.Time `json:"stopped_at,omitempty"`
+		// FinalDrainPending with StoppedAt is a stop that could not finish and
+		// was handed to recovery
+		FinalDrainPending bool `json:"final_drain_pending,omitempty"`
 	}
 	if jsonErr := json.Unmarshal(data, &state); jsonErr != nil {
 		age = time.Since(info.ModTime())
@@ -3303,6 +3309,15 @@ func isStaleRecording(recPath string, info os.FileInfo, pidLookup func(string) i
 			age = time.Since(*state.LastHookAt)
 		}
 		return age > staleRecordingThreshold, age, "cursor_inactivity"
+	}
+
+	// A stop that could not finish (StoppedAt, its tail still owed) is recovery's
+	// to finish whether or not its owner is alive: the owner may stay open for
+	// hours, and nothing it writes after the stop is captured. Eligible for the
+	// periodic scan on this alone, for every adapter; the capture lock and the
+	// source checks still apply when it is recovered.
+	if state.StoppedAt != nil && state.FinalDrainPending {
+		return true, age, stalenessStopDeferred
 	}
 
 	// try PID from .recording.json first, then fall back to daemon in-memory PID
@@ -4063,11 +4078,14 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	// none for a repeated title, or for an entry written while paused but read
 	// only after the resume. So each entry is placed instead, by where (or,
 	// failing that, when) it was written (session.Place), which needs no line
-	// count; one nothing places becomes a gap line, as in live capture. After a
-	// captured prefix the ranges stay exact: a range over entries never
-	// captured is empty or runs to the end.
-	// a reconciled read follows no captured line count: each turn is placed
-	byPlace := (len(captured) == 0 || reconcileAfter != nil) && hasPauseHistory(state.Lifecycle)
+	// count; one nothing places becomes a gap line, as in live capture.
+	//
+	// The ranges mask the captured prefix only (SkipRaw below). A turn newly
+	// read in an owed tail is never masked by its sequence number: it was not
+	// in the cache when a pause took its count, and an open range runs to the
+	// end, so it would take every turn written before the pause that capture
+	// had not yet read. Each is placed, against the saved pause and stop.
+	byPlace := hasPauseHistory(state.Lifecycle)
 	if len(entries) == 0 && len(ranges) == 0 {
 		// An owed tail read as nothing while the transcript was rewritten (an
 		// unfinished last record a reader leaves unread, say) is not an empty
