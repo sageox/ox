@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/sageox/ox/pkg/adapterruntime"
@@ -184,5 +185,58 @@ func TestResumeExact_MidTranscriptReturnsExactTail(t *testing.T) {
 	}
 	if newOffset <= resumeOffset {
 		t.Errorf("newOffset %d should advance past resumeOffset %d", newOffset, resumeOffset)
+	}
+}
+
+// Aider stamps every turn with its session's start time, so where a turn was
+// written is all ox can place it by against a recording's pauses: each entry
+// carries the bytes its block spans, from the block's first line to just past
+// its last, whether read from the start or resumed mid-file. CRLF line endings
+// count as written.
+func TestAiderEntriesCarryTheBytesTheirBlockSpans(t *testing.T) {
+	for _, newline := range []string{"\n", "\r\n"} {
+		lines := []string{
+			"# aider chat started at 2024-01-15 14:30:45",
+			"#### First question",
+			"#### still the question",
+			"First answer",
+			"> tool output",
+			"# aider chat started at 2024-01-15 15:00:00",
+			"#### Second question",
+		}
+		content := strings.Join(lines, newline) + newline
+		path := filepath.Join(t.TempDir(), ".aider.chat.history.md")
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		lineStart := func(n int) int64 {
+			var at int64
+			for _, line := range lines[:n] {
+				at += int64(len(line) + len(newline))
+			}
+			return at
+		}
+		type span struct{ start, end int64 }
+		want := []span{
+			{lineStart(1), lineStart(3)}, // both question lines
+			{lineStart(3), lineStart(4)},
+			{lineStart(4), lineStart(5)}, // the next header is not part of it
+			{lineStart(6), int64(len(content))},
+		}
+		for offset, count := range map[int64]int{0: len(want), lineStart(3): len(want) - 1} {
+			got, _, err := readAiderFromOffsetWithTS(path, offset, time.Time{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != count {
+				t.Fatalf("newline %q offset %d: %d entries, want %d", newline, offset, len(got), count)
+			}
+			tail := want[len(want)-count:]
+			for i, e := range got {
+				if e.Start == nil || *e.Start != tail[i].start || e.End != tail[i].end {
+					t.Fatalf("newline %q offset %d: entry %d (%q) spans %v..%d, want %d..%d", newline, offset, i, e.Content, e.Start, e.End, tail[i].start, tail[i].end)
+				}
+			}
+		}
 	}
 }

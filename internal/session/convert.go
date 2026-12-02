@@ -55,9 +55,7 @@ func ConvertRawEntries(rawEntries []adapters.RawEntry) []Entry {
 			CallID:     raw.CallID,
 		}
 		entry.Type = MapRoleToEntryType(raw.Role)
-		if entry.Type == EntryTypeTitle {
-			entry.SourceEnd = raw.End
-		}
+		entry.SourceStart, entry.SourceEnd = recordStart(raw), raw.End
 		if raw.Media != nil {
 			applyMedia(&entry, raw.Media)
 		}
@@ -145,4 +143,14 @@ func mapRoleToHistoryType(role string) string {
 	default:
 		return "system"
 	}
+}
+
+// recordStart is where raw's record begins, or its end (an empty span: not
+// known) when the adapter did not say. Only a known start places an entry
+// against a pause; a record's end says nothing of when it was begun.
+func recordStart(raw adapters.RawEntry) int64 {
+	if raw.Start != nil {
+		return *raw.Start
+	}
+	return raw.End
 }

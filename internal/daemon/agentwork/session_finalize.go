@@ -3931,17 +3931,15 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	}
 	entries := session.ConvertRawEntries(filtered)
 	ranges := session.BuildSegmentRanges(state.Lifecycle)
-	if len(captured) == 0 && hasPauseHistory(state.Lifecycle) && slices.ContainsFunc(entries, func(e session.Entry) bool { return e.Type == session.EntryTypeTitle }) {
-		// Pause ranges count the lines live capture wrote, and a title can
-		// be decided into no line. Rebuilt from scratch, which titles were
-		// lines is not in the transcript (whether one was read before or
-		// after a resume, the redaction policy then), and a wrong guess
-		// moves a range onto a private turn. Leave the recording for review;
-		// nothing is deleted. Without titles every entry is one line and the
-		// mapping below is exact; after a captured prefix it is too, since a
-		// range over uncaptured entries is empty or runs to the end.
-		return false, fmt.Errorf("cannot rebuild a paused recording with agent titles from its transcript: its pause ranges count lines that cannot be reproduced")
-	}
+	// A rebuild from scratch cannot mask a paused recording by its pause
+	// ranges: they count the lines live capture wrote, and live capture writes
+	// none for a repeated title, or for an entry written while paused but read
+	// only after the resume. So each entry is placed instead, by where (or,
+	// failing that, when) it was written (session.Place), which needs no line
+	// count; one nothing places becomes a gap line, as in live capture. After a
+	// captured prefix the ranges stay exact: a range over entries never
+	// captured is empty or runs to the end.
+	byPlace := len(captured) == 0 && hasPauseHistory(state.Lifecycle)
 	if len(entries) == 0 && len(ranges) == 0 {
 		if len(captured) == 0 {
 			return false, nil
@@ -4008,32 +4006,42 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	if err := rw.WriteRaw(header); err != nil {
 		return false, err
 	}
-	// newly read titles are decided as the live recording would have
-	// decided them: against the title in effect where this replay begins
-	// (the start's for a rebuild from scratch, the checkpoint's after a
-	// captured prefix) and its span
+	// newly read entries are decided as the live recording would have
+	// decided them: by its span (nothing written before its start or while
+	// paused), and titles against the title in effect where this replay
+	// begins (the start's for a rebuild from scratch, the checkpoint's after
+	// a captured prefix)
 	seen := state.LastTitleSHA256
 	if len(captured) == 0 {
 		seen = session.StartTitleSeed(repoRoot, &state)
 	}
-	rw.DecideTitlesFor(&state, seen)
+	rw.DecideEntriesFor(&state, seen)
 	headerLines := rw.Lines()
+	// a masked entry is not written but is read: a paused title is seen, so
+	// its unchanged repeat is not published either, and a paused credential
+	// command still suppresses its result read after the pause
 	for i, entry := range captured {
 		if session.IsSeqExcluded(i, ranges) {
+			if err := rw.SkipRaw(entry); err != nil {
+				return false, err
+			}
 			continue
 		}
 		if err := rw.WriteRaw(entry); err != nil {
 			return false, err
 		}
 	}
+	// Live capture reads some calls it never writes (a credential command
+	// written while paused, read after the resume) and keeps them only in the
+	// checkpoint, so the native tail may hold a result whose call is in no
+	// captured line: restore what the checkpoint says is still waiting.
+	if err := rw.RestoreCaptureRedaction(&state, rawPath); err != nil {
+		return false, err
+	}
 	for i := range entries {
-		if session.IsSeqExcluded(len(captured)+i, ranges) {
-			if entries[i].Type == session.EntryTypeTitle {
-				// a paused title is seen, never written: its unchanged repeat
-				// after the pause is not published either
-				if err := rw.SeeTitle(&entries[i]); err != nil {
-					return false, err
-				}
+		if !byPlace && session.IsSeqExcluded(len(captured)+i, ranges) {
+			if err := rw.SkipEntry(&entries[i]); err != nil {
+				return false, err
 			}
 			continue
 		}

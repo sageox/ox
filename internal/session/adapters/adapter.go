@@ -93,9 +93,10 @@ type RawEntry struct {
 	// Raw contains the original data for debugging and auditing
 	Raw json.RawMessage
 
-	// End is the byte offset just past the transcript record the entry was
-	// written in, when the adapter reports it (adapterprotocol.RawEntry.End).
-	End int64
+	// Start and End bound the transcript record the entry was written in, when
+	// the adapter reports them (adapterprotocol.RawEntry.Start and End).
+	Start *int64
+	End   int64
 
 	// Media is set only on role="media" entries: a pasted image. Its Data is
 	// already staged on disk and cleared by the time a RawEntry leaves the

@@ -333,13 +333,14 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 			// every ownership check start mid-record. Unpersisted, the append
 			// below would commit the new file's cursor against the old file.
 			// The new file has no start boundary: what it holds from before the
-			// recording is told apart by time alone, titles included.
+			// recording is told apart by time alone, titles included. Positions
+			// recorded against the old file (pause spans) place nothing in it.
 			if err := UpdateRecordingStateForAgent(projectRoot, agentID, func(s *RecordingState) {
 				s.SessionFile = sf
 				s.SourceOffset = 0 // reset offset for new file
 				s.StartOffset = 0
 				s.StartOffsetKnown = false
-				s.ResumeOffset = 0
+				s.TranscriptEpoch++
 			}); err != nil {
 				result.Status = "checkpoint-failed"
 				return result, fmt.Errorf("persist rediscovered transcript: %w", err)
@@ -347,7 +348,7 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 			state.SourceOffset = 0
 			state.StartOffset = 0
 			state.StartOffsetKnown = false
-			state.ResumeOffset = 0
+			state.TranscriptEpoch++
 		}
 	}
 
@@ -524,18 +525,6 @@ func CapturedAfterStart(e adapters.RawEntry, startedAt time.Time, fromBoundary b
 	return e.Timestamp.After(startedAt)
 }
 
-// TitleOutsideRecording reports whether a title written in the agent's
-// transcript at end (SessionEntry.SourceEnd) lies outside what the recording
-// may publish: before its start boundary, or before its last resume (written
-// while paused, or before the pause yet read only after it). Such a title is
-// seen, never written. Position decides wherever one is known; 0 is unknown.
-func TitleOutsideRecording(state *RecordingState, end int64) bool {
-	if state == nil || end <= 0 {
-		return false
-	}
-	return end <= state.StartOffset || end <= state.ResumeOffset
-}
-
 // RecordingStartedBoundary reports whether state has a start boundary in its
 // current transcript: StartOffset, or an explicit boundary at byte zero. Reads
 // never start before it.
@@ -599,29 +588,4 @@ func rawNeedsHeader(rawPath string) (bool, error) {
 		return false, fmt.Errorf("stat raw.jsonl: %w", err)
 	}
 	return info.Size() == 0, nil
-}
-
-// MarkResumePosition records, as state resumes, where its transcript ends
-// (ResumeOffset). A resume does not read the transcript, so a title the agent
-// wrote while paused is read by a later capture; this position keeps it on the
-// paused side. Cursor drains its source before it resumes and writes no titles.
-//
-// A transcript that cannot be measured is an error, and the caller must not
-// resume: a stale position would put what was written while paused after it.
-// One that does not exist yet holds nothing written while paused, so its
-// position is 0 (a recording paused before the agent's first prompt).
-func MarkResumePosition(state *RecordingState) error {
-	if state.AdapterName == "cursor" || state.SessionFile == "" {
-		return nil
-	}
-	info, err := os.Stat(state.SessionFile)
-	if errors.Is(err, fs.ErrNotExist) {
-		state.ResumeOffset = 0
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("measure transcript at resume: %w", err)
-	}
-	state.ResumeOffset = info.Size()
-	return nil
 }
