@@ -779,7 +779,7 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 	// it held, and then its backups are copies of nothing still needed.
 	keptMarker := ws.Path + ".gc-kept"
 	if _, err := os.Stat(keptMarker); err == nil {
-		if _, err := os.Stat(oldPath); err == nil && !s.gcRemoveOldCopy(ctx, ws, oldPath, nil) {
+		if _, err := os.Stat(oldPath); err == nil && !s.gcRemoveOldCopy(ctx, ws, oldPath, gcRestoredDiff{}) {
 			return gcFailed, false
 		}
 		_ = os.Remove(keptMarker)
@@ -917,7 +917,7 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 				"path", oldPath, "cache", filepath.Join(oldPath, ".sageox", "cache"))
 			return gcFailed, false
 		}
-		if !s.gcRemoveOldCopy(ctx, ws, oldPath, nil) {
+		if !s.gcRemoveOldCopy(ctx, ws, oldPath, gcRestoredDiff{}) {
 			return gcFailed, false
 		}
 	}
@@ -982,18 +982,22 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 	hasDiff := divergeCaptured
 	var err error
 	if !divergeCaptured {
-		hasDiff, err = s.gcCaptureDiff(ctx, ws.Path, diffFile, "HEAD")
+		// a commit, not "HEAD", so a later diff against it means the same thing
+		if head, headErr := gitutil.RunGit(ctx, ws.Path, "rev-parse", "HEAD"); headErr == nil {
+			diffBase = strings.TrimSpace(head)
+		}
+		hasDiff, err = s.gcCaptureDiff(ctx, ws.Path, diffFile, diffBase)
 		if err != nil {
 			s.logger.Warn("gc: skipping reclone, cannot capture uncommitted changes",
 				"path", ws.Path, "workspace", wsLabel, "error", err)
 			return gcSkippedDirty, false
 		}
 	}
-	// What the diff carries, so a file it restores by a clean merge with
+	// The saved patch itself, so a file it restores by a clean merge with
 	// upstream is not taken for one the new checkout lacks.
-	var capturedHashes map[string]string
+	var capturedPatch gcRestoredDiff
 	if hasDiff {
-		capturedHashes = gcFileHashes(ctx, ws.Path, diffBase)
+		capturedPatch = gcRestoredDiff{base: diffBase, hash: fileSHA256(diffFile)}
 	}
 
 	// step 0c: capture untracked files
@@ -1281,9 +1285,9 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 	// for everything the previous one held. Checked before the swap marker
 	// goes, so a crash in between never replays a restore over a kept copy.
 	if removeOld {
-		var restored map[string]string
+		var restored gcRestoredDiff
 		if diffApplied {
-			restored = capturedHashes
+			restored = capturedPatch
 		}
 		s.gcRemoveOldCopy(ctx, ws, oldPath, restored)
 	}
@@ -1443,9 +1447,9 @@ func cacheHoldsFiles(repo string) bool {
 // the GC captured local state: a commit made while the clone ran whose push
 // failed, an import, a hand edit. Removing the old checkout then would lose
 // it. Otherwise this keeps the copy, marks it kept on purpose, raises an issue
-// naming the first such path, and returns false. restored names the files a
-// diff restore carried, as gcUnpreservedPaths takes them.
-func (s *SyncScheduler) gcRemoveOldCopy(ctx context.Context, ws WorkspaceState, oldPath string, restored map[string]string) bool {
+// naming the first such path, and returns false. restored is the patch a
+// clean diff restore applied, as gcUnpreservedPaths takes it.
+func (s *SyncScheduler) gcRemoveOldCopy(ctx context.Context, ws WorkspaceState, oldPath string, restored gcRestoredDiff) bool {
 	repoName := ws.TeamName
 	if repoName == "" {
 		repoName = ws.ID
@@ -1486,11 +1490,11 @@ func (s *SyncScheduler) gcRemoveOldCopy(ctx context.Context, ws WorkspaceState, 
 // gcUnpreservedPaths returns the paths where the old checkout holds content the
 // live checkout does not: files changed by commits its upstream lacks, its
 // uncommitted changes, and its untracked files. A path the old checkout does
-// not have holds nothing to lose, and .sageox/cache/ is carried by rename. A
-// file in restored, the content hashes a diff restore carried, that still
-// hashes the same in the old checkout was carried even where the live copy
-// also holds upstream edits merged in. An error means it could not tell.
-func gcUnpreservedPaths(ctx context.Context, oldPath, livePath string, restored map[string]string) ([]string, error) {
+// not have holds nothing to lose, and .sageox/cache/ is carried by rename.
+// When the old checkout still diffs to exactly the patch in restored, the
+// files in it were carried even where the live copy also holds upstream edits
+// merged in. An error means it could not tell.
+func gcUnpreservedPaths(ctx context.Context, oldPath, livePath string, restored gcRestoredDiff) ([]string, error) {
 	base, err := gitutil.RunGit(ctx, oldPath, "merge-base", "@{upstream}", "HEAD")
 	if err != nil {
 		if base, err = gitutil.RunGit(ctx, oldPath, "merge-base", "origin/main", "HEAD"); err != nil {
@@ -1513,9 +1517,19 @@ func gcUnpreservedPaths(ctx context.Context, oldPath, livePath string, restored 
 			}
 		}
 	}
+	carried := map[string]bool{}
+	if restored.hash != "" {
+		if now, err := gitDiffSHA256(ctx, oldPath, restored.base); err == nil && now == restored.hash {
+			if out, err := gitutil.RunGitStdout(ctx, oldPath, "diff", "--name-only", "--no-renames", "-z", restored.base); err == nil {
+				for _, p := range bytes.Split(out, []byte{0}) {
+					carried[string(p)] = true
+				}
+			}
+		}
+	}
 	var unpreserved []string
 	for p := range listed {
-		if hash, ok := restored[p]; ok && hash == fileSHA256(filepath.Join(oldPath, p)) {
+		if carried[p] {
 			continue
 		}
 		if same, err := sameContent(filepath.Join(oldPath, p), filepath.Join(livePath, p)); err != nil || !same {
@@ -1526,24 +1540,32 @@ func gcUnpreservedPaths(ctx context.Context, oldPath, livePath string, restored 
 	return unpreserved, nil
 }
 
-// gcFileHashes returns the content hash of each regular file in repoPath's
-// working tree that differs from base, or nil when it cannot list them; the
-// caller then compares every file byte for byte.
-func gcFileHashes(ctx context.Context, repoPath, base string) map[string]string {
-	out, err := gitutil.RunGitStdout(ctx, repoPath, "diff", "--name-only", "--no-renames", "-z", base)
+// gcRestoredDiff is the patch a diff restore applied: the commit it was taken
+// against and the SHA-256 of the saved patch. The zero value means none.
+type gcRestoredDiff struct {
+	base, hash string
+}
+
+// gitDiffSHA256 returns the SHA-256 of `git diff --binary base` in repoPath,
+// run exactly as gcCaptureDiff runs it, so equal hashes mean equal patches.
+func gitDiffSHA256(ctx context.Context, repoPath, base string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", "-C", repoPath, "diff", "--binary", base)
+	out, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil
+		return "", err
 	}
-	hashes := map[string]string{}
-	for _, p := range bytes.Split(out, []byte{0}) {
-		if len(p) == 0 {
-			continue
-		}
-		if hash := fileSHA256(filepath.Join(repoPath, string(p))); hash != "" {
-			hashes[string(p)] = hash
-		}
+	if err := cmd.Start(); err != nil {
+		return "", err
 	}
-	return hashes
+	h := sha256.New()
+	_, copyErr := io.Copy(h, out)
+	if err := cmd.Wait(); err != nil {
+		return "", err
+	}
+	if copyErr != nil {
+		return "", copyErr
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // fileSHA256 returns the hex SHA-256 of a regular file's bytes, or "" when it

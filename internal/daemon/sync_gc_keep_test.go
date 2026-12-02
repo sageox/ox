@@ -4,8 +4,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/sageox/ox/internal/gitutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -27,7 +29,7 @@ func TestGCUnpreservedPaths(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644))
 	}
-	for _, name := range []string{"a.md", "b.md", "again.md", "gone.md", "upstream.md"} {
+	for _, name := range []string{"a.md", "b.md", "gone.md", "upstream.md"} {
 		write(old, name, "v1\n")
 	}
 	write(old, "merged.md", "top\nmiddle\nbottom\n")
@@ -51,14 +53,20 @@ func TestGCUnpreservedPaths(t *testing.T) {
 	// the local edits GC captured, and the new checkout after restoring them
 	write(old, "a.md", "local\n")
 	write(old, "merged.md", "LOCAL top\nmiddle\nbottom\n")
-	write(old, "again.md", "captured\n")
-	restored := gcFileHashes(t.Context(), old, "HEAD")
+	base, err := gitutil.RunGit(t.Context(), old, "rev-parse", "HEAD")
+	require.NoError(t, err)
+	patch := filepath.Join(t.TempDir(), "patch")
+	_, err = gcTestScheduler(t).gcCaptureDiff(t.Context(), old, patch, strings.TrimSpace(base))
+	require.NoError(t, err)
+	restored := gcRestoredDiff{base: strings.TrimSpace(base), hash: fileSHA256(patch)}
 	write(live, "a.md", "local\n")
 	write(live, "merged.md", "LOCAL top\nmiddle\nbottom\nUPSTREAM\n") // merged with an upstream edit
-	write(live, "again.md", "captured\n")
+
+	paths, err := gcUnpreservedPaths(t.Context(), old, live, restored)
+	require.NoError(t, err)
+	assert.Empty(t, paths, "the merged file was carried by the patch")
 
 	// what happened in the old checkout after the capture
-	write(old, "again.md", "edited after the capture\n")
 	write(old, "b.md", "only in old\n")
 	write(old, "notes.txt", "copied\n") // carried: untracked, copied across
 	write(live, "notes.txt", "copied\n")
@@ -70,16 +78,12 @@ func TestGCUnpreservedPaths(t *testing.T) {
 	write(old, ".sageox/cache/raw.jsonl", "{}\n")                // carried by rename
 	write(old, "upstream.md", "v1\n")                            // unchanged; behind its upstream
 
-	paths, err := gcUnpreservedPaths(t.Context(), old, live, restored)
+	paths, err = gcUnpreservedPaths(t.Context(), old, live, restored)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"again.md", "b.md", "committed.md", "late.txt"}, paths)
+	assert.Equal(t, []string{"b.md", "committed.md", "late.txt", "merged.md"}, paths,
+		"once the old checkout changed after the capture, the patch no longer describes it: every file is compared byte for byte")
 
-	paths, err = gcUnpreservedPaths(t.Context(), old, live, nil)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"again.md", "b.md", "committed.md", "late.txt", "merged.md"}, paths,
-		"without a record of the restore, a merged file must match byte for byte")
-
-	_, err = gcUnpreservedPaths(t.Context(), t.TempDir(), live, nil)
+	_, err = gcUnpreservedPaths(t.Context(), t.TempDir(), live, gcRestoredDiff{})
 	assert.Error(t, err, "a copy that is not a checkout cannot be checked")
 }
 
