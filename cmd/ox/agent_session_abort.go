@@ -80,7 +80,7 @@ func runAgentSessionAbortActive(inst *agentinstance.Instance, cmd *cobra.Command
 		return fmt.Errorf("no active session to abort\nRun 'ox agent %s session start' to begin recording", inst.AgentID)
 	}
 
-	if err := confirmAbort(inst, cmd); err != nil {
+	if err := confirmAbort(inst, cmd, ""); err != nil {
 		return err
 	}
 
@@ -218,7 +218,7 @@ func runAgentSessionAbortByName(inst *agentinstance.Instance, cmd *cobra.Command
 		if nameArg != sessionName {
 			return fmt.Errorf("session %q is finalized in the ledger; pass its exact name to abort it — a partial name is refused so a teammate's session is never deleted by collision: ox agent %s session abort %s --force", sessionName, inst.AgentID, sessionName)
 		}
-		if err := confirmAbort(inst, cmd); err != nil {
+		if err := confirmAbort(inst, cmd, sessionName); err != nil {
 			return err
 		}
 		return killFinalizedSession(inst, cmd, projectRoot, sessionName, sessionPath)
@@ -231,7 +231,7 @@ func runAgentSessionAbortByName(inst *agentinstance.Instance, cmd *cobra.Command
 		return fmt.Errorf("session %q has unexpected status %q", sessionName, status)
 	}
 
-	if err := confirmAbort(inst, cmd); err != nil {
+	if err := confirmAbort(inst, cmd, sessionName); err != nil {
 		return err
 	}
 
@@ -472,7 +472,7 @@ var errDraftOnlySession = errors.New("session exists only as a published draft p
 // The ses_ id is read from the placeholder BEFORE removing it, so the server
 // notification can flip the right /c/ page to discarded.
 func abortDraftOnlySession(inst *agentinstance.Instance, cmd *cobra.Command, projectRoot, sessionName string) error {
-	if err := confirmAbort(inst, cmd); err != nil {
+	if err := confirmAbort(inst, cmd, sessionName); err != nil {
 		return err
 	}
 
@@ -633,8 +633,11 @@ func killFinalizedSession(inst *agentinstance.Instance, cmd *cobra.Command, proj
 }
 
 // confirmAbort checks --force flag or prompts for interactive confirmation.
-// Returns nil if confirmed, error if denied or missing --force.
-func confirmAbort(inst *agentinstance.Instance, cmd *cobra.Command) error {
+// Returns nil if confirmed, error if denied or missing --force. sessionName is
+// the session the caller named, "" for the caller's active recording: the
+// --force command it prints names the same session, because the command without
+// a name aborts the active recording instead.
+func confirmAbort(inst *agentinstance.Instance, cmd *cobra.Command, sessionName string) error {
 	forceFlag := cmd.Flag("force") != nil && cmd.Flag("force").Value.String() == "true"
 	if forceFlag {
 		return nil
@@ -646,7 +649,15 @@ func confirmAbort(inst *agentinstance.Instance, cmd *cobra.Command) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("session abort is destructive and cannot be undone\nPass --force to confirm: ox agent %s session abort --force", inst.AgentID)
+	return fmt.Errorf("session abort is destructive and cannot be undone\nPass --force to confirm: %s", abortForceCommand(inst.AgentID, sessionName))
+}
+
+// abortForceCommand is the abort command confirmAbort tells the caller to run.
+func abortForceCommand(agentID, sessionName string) string {
+	if sessionName == "" {
+		return fmt.Sprintf("ox agent %s session abort --force", agentID)
+	}
+	return fmt.Sprintf("ox agent %s session abort %s --force", agentID, sessionName)
 }
 
 // emitAbortOutput writes the JSON (and optional text) output for a successful abort.

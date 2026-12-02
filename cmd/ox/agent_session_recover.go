@@ -74,7 +74,7 @@ func recheckQuarantinedSource(projectRoot string, state *session.RecordingState)
 	if repoRoot == "" {
 		repoRoot = projectRoot
 	}
-	// a coworker asked for this release, so the repository's .gitignore counts
+	// a person asked for this release, so a clone nested in the repo counts
 	err = claudesource.ValidateRecordedForRelease(state.SessionFile, repoRoot, state.AgentSessionID, state.StartOffset, snapshot)
 	switch {
 	case errors.Is(err, claudesource.ErrUntrustedSource):
@@ -86,8 +86,8 @@ func recheckQuarantinedSource(projectRoot string, state *session.RecordingState)
 }
 
 // validateRecordedSource is the ownership check a stop or a recovery publishes
-// under. Only a coworker's explicit release uses the release rule, which counts
-// a clone the repository's .gitignore ignores as the repository's own.
+// under. Only a person's explicit release uses the release rule, which counts a
+// clone nested in the repository as the repository's own.
 func validateRecordedSource(state *session.RecordingState, repoRoot string, startOffset int64, before os.FileInfo) error {
 	if state.ReleasedByCoworker {
 		return claudesource.ValidateRecordedForRelease(state.SessionFile, repoRoot, state.AgentSessionID, startOffset, before)

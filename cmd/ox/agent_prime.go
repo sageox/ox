@@ -1056,6 +1056,15 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	// Held-back sessions wait for the person's review (sageox/ox#2083). Prime
+	// says so every time it runs while any remain, and goes quiet once none do.
+	if notice := heldSessionsReminder(projectRoot); notice != "" {
+		output.UserNotices = append(output.UserNotices, UserNotice{
+			Type:    "held-sessions",
+			Message: notice,
+		})
+	}
+
 	// ADR-019: /clear is a session boundary. When this prime invocation follows
 	// a /clear that finalized a prior session, surface the transition to the
 	// user. The stopSessionForClear handoff is via OX_CLEAR_PRIOR_SESSION env.
