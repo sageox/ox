@@ -83,3 +83,30 @@ func TestClaudeDesktopIdleSession_IsFinalizedAndItsNextPromptContinuesIt(t *test
 	require.NoError(t, handlePrompt(prompt))
 	assert.Equal(t, second.SessionID, r.recording(agentID).SessionID)
 }
+
+// The daemon writes the idle end marker before it clears the ended recording.
+// A prompt that lands in between must leave the marker for the next prompt,
+// or nothing ever restarts capture.
+func TestClaudeIdleEnd_PromptDuringFinalizeKeepsTheMarker(t *testing.T) {
+	r := newClaudeRecordingFixture(t)
+	const native = "7c1d2e3f-2115-4d6a-9c3e-0d1e2f3a4b5c"
+	r.write(native, r.title(native))
+	agentID := r.prime(native)
+	first := r.recording(agentID)
+	require.NotNil(t, first)
+	require.NoError(t, session.MarkIdleEnded(r.projectRoot, agentID, session.IdleEnd{SessionID: first.SessionID}))
+
+	require.NoError(t, handlePrompt(r.idlePrompt(agentID, native, first.SessionID)))
+	_, kept := session.IdleEnded(r.projectRoot, agentID)
+	assert.True(t, kept, "the ended recording is still being cleared; its marker stays")
+	assert.Equal(t, first.SessionID, r.recording(agentID).SessionID)
+}
+
+func (r *claudeRecordingFixture) idlePrompt(agentID, native, recordingSessionID string) *HookContext {
+	r.t.Helper()
+	stdin, err := json.Marshal(map[string]string{"session_id": native, "transcript_path": filepath.Join(r.bucket, native+".jsonl"), "hook_event_name": "UserPromptSubmit"})
+	require.NoError(r.t, err)
+	marker := &SessionMarker{AgentID: agentID, AgentSessionID: native, RecordingSessionID: recordingSessionID}
+	return &HookContext{Phase: phasePrompt, AgentType: "claude-code", ProjectRoot: r.projectRoot, Marker: marker,
+		Input: &agentx.HookInput{SessionID: native, RawBytes: stdin}}
+}

@@ -967,7 +967,9 @@ func continueIdleEndedRecording(ctx *HookContext, agentID string) {
 		return
 	}
 	if state, err := session.LoadRecordingStateForAgent(ctx.ProjectRoot, agentID); err != nil || state != nil {
-		if state != nil {
+		// the daemon writes the marker before it clears the ended recording:
+		// only another recording makes the marker moot
+		if state != nil && state.SessionID != end.SessionID {
 			session.ClearIdleEnded(ctx.ProjectRoot, agentID)
 		}
 		return
