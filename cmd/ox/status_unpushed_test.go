@@ -191,3 +191,43 @@ func TestBuildStatusJSON_DaemonThatDoesNotAnswerIsStillRunning(t *testing.T) {
 		})
 	}
 }
+
+// TestTeamContextSyncCell_StaleDoesNotHideUnpushedCommits pins that a stale
+// sync time and unpushed work both reach the table cell.
+//
+// Failure prevented: the stale branch returned before the repository was read,
+// so a Team Context that had not synced in days AND held commits the remote
+// never saw showed only "⚠ stale 3 days ago". The reader could not tell that
+// work was at risk of staying local.
+func TestTeamContextSyncCell_StaleDoesNotHideUnpushedCommits(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: git clone operations")
+	}
+
+	tests := []struct {
+		name     string
+		ahead    int
+		dirty    bool
+		wantCell string
+	}{
+		{"stale and clean keeps the age (negative control)", 0, false, "⚠ stale 3 days ago"},
+		{"stale with unpushed commits shows them", 3, false, "⚠ stale, 3 ahead"},
+		{"stale with edits shows them", 0, true, "⚠ stale, 1 dirty"},
+		{"stale with both leads with the unpushed commits", 2, true, "⚠ stale, 2 ahead"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := cloneWithUnpushedCommits(t, tt.ahead)
+			if tt.dirty {
+				require.NoError(t, os.WriteFile(filepath.Join(repo, "seed.txt"), []byte("edited"), 0o644))
+			}
+			require.NoError(t, daemon.SaveSyncState(repo, &daemon.SyncState{LastSync: time.Now().Add(-72 * time.Hour)}))
+
+			cell := teamContextSyncCell(repo, nil)
+
+			assert.Equal(t, tt.wantCell, cell)
+			assert.LessOrEqual(t, len([]rune(cell)), tcSyncColumn, "cell must fit its table column")
+		})
+	}
+}

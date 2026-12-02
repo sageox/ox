@@ -193,10 +193,19 @@ func teamContextSyncCell(checkoutPath string, daemonStatus *daemon.StatusData) s
 		return "⚠ not cloned"
 	}
 	syncState := daemon.LoadSyncState(checkoutPath)
+	repoStatus := getGitRepoStatus(checkoutPath, time.Time{}, false)
 	if syncState.IsStale(daemon.DefaultStalenessThreshold) && !syncState.LastSync.IsZero() {
+		// Work the remote has not seen outranks the age: the age is on the
+		// detail card, and the table cell is the only place a reader sees that
+		// commits may stay local. Unpushed commits lead; edits come next.
+		switch {
+		case repoStatus.AheadCount > 0:
+			return fmt.Sprintf("⚠ stale, %d ahead", repoStatus.AheadCount)
+		case repoStatus.UncommittedCount > 0:
+			return fmt.Sprintf("⚠ stale, %d dirty", repoStatus.UncommittedCount)
+		}
 		return "⚠ stale " + status.FormatTimeAgo(syncState.LastSync)
 	}
-	repoStatus := getGitRepoStatus(checkoutPath, time.Time{}, false)
 	switch {
 	case repoStatus.Error != "":
 		return "⚠ unreadable"
