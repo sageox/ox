@@ -36,6 +36,8 @@ func TestClaudeDesktopIdleSession_IsFinalizedAndItsNextPromptContinuesIt(t *test
 	r.afterTool(agentID)
 	first := r.recording(agentID)
 	require.NotNil(t, first)
+	// a reply Claude wrote after the last capture still belongs to this session
+	r.append(native, r.turn(native, "assistant", "FIRST-TAIL: and a test for it", earlier.Add(2*time.Second)))
 
 	// the app's process lives on, and no hook has fired for a day (the turns'
 	// own times stay close, so only the byte boundary keeps them apart)
@@ -59,6 +61,7 @@ func TestClaudeDesktopIdleSession_IsFinalizedAndItsNextPromptContinuesIt(t *test
 	raw, err := os.ReadFile(filepath.Join(first.SessionPath, "raw.jsonl"))
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), "FIRST-PROMPT", "the finalized recording holds the turns before the idle spell")
+	assert.Contains(t, string(raw), "FIRST-TAIL", "the finalized recording drains the reply written after its last capture")
 
 	// the conversation resumes in the same process: no SessionStart, a prompt
 	marker := &SessionMarker{AgentID: agentID, AgentSessionID: native, RecordingSessionID: first.SessionID}
@@ -77,7 +80,7 @@ func TestClaudeDesktopIdleSession_IsFinalizedAndItsNextPromptContinuesIt(t *test
 	require.NotNil(t, second, "the next prompt starts a recording")
 	assert.NotEqual(t, first.SessionID, second.SessionID)
 	assert.Equal(t, first.SessionID, second.ContinuedFromSessionID, "the new recording continues the finalized one")
-	r.requireCaptured(agentID, []string{"SECOND-PROMPT", "SECOND-REPLY"}, []string{"FIRST-PROMPT", "FIRST-REPLY"})
+	r.requireCaptured(agentID, []string{"SECOND-PROMPT", "SECOND-REPLY"}, []string{"FIRST-PROMPT", "FIRST-REPLY", "FIRST-TAIL"})
 
 	// a later prompt in the continued recording starts nothing new
 	require.NoError(t, handlePrompt(prompt))

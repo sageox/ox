@@ -766,6 +766,13 @@ func (h *SessionFinalizeHandler) detectInDir(sessionsDir, ledgerPath string, rep
 					if recMethod == stalenessOwnerIdle && !stillOwnerIdle(recPath, h.pidLookup, h.logger) {
 						return errors.New("idle recording became active")
 					}
+					var idleEnd int64
+					if recMethod == stalenessOwnerIdle {
+						var err error
+						if idleEnd, err = oweIdleTail(recPath); err != nil {
+							return err
+						}
+					}
 					var err error
 					hasRaw, err = recoverRawFromSessionFile(h.logger, recPath, sessionDir, rawPath, h.projectRoot)
 					if err != nil {
@@ -777,7 +784,7 @@ func (h *SessionFinalizeHandler) detectInDir(sessionsDir, ledgerPath string, rep
 						return err
 					}
 					if recMethod == stalenessOwnerIdle {
-						markIdleEnded(h.logger, recPath, h.projectRoot)
+						markIdleEnded(h.logger, recPath, h.projectRoot, idleEnd)
 					}
 					// A queued watcher must observe the cleared marker before it
 					// acquires this lock and tries to resume the old cursor.
@@ -4683,6 +4690,37 @@ func hasPauseHistory(lifecycle []session.LifecycleEvent) bool {
 	return slices.ContainsFunc(lifecycle, func(e session.LifecycleEvent) bool { return e.Action == session.LifecycleActionPause })
 }
 
+// oweIdleTail makes the idle recording's recovery drain its transcript to the
+// end: a reply Claude wrote after the last capture belongs to this session,
+// and the continuation's time filter would drop it. It returns the
+// transcript's size before the drain, where the continuation starts reading.
+func oweIdleTail(recPath string) (int64, error) {
+	data, err := os.ReadFile(recPath)
+	if err != nil {
+		return 0, fmt.Errorf("read idle recording: %w", err)
+	}
+	var state struct {
+		SessionID   string `json:"session_id"`
+		SessionFile string `json:"session_file"`
+	}
+	if err := json.Unmarshal(data, &state); err != nil {
+		return 0, fmt.Errorf("parse idle recording: %w", err)
+	}
+	if err := session.UpdateRecordingStateAt(filepath.Dir(recPath), state.SessionID, func(s *session.RecordingState) {
+		s.FinalDrainPending = true
+	}); err != nil {
+		return 0, fmt.Errorf("owe idle recording its tail: %w", err)
+	}
+	if state.SessionFile == "" {
+		return 0, nil
+	}
+	info, err := os.Stat(state.SessionFile)
+	if err != nil {
+		return 0, nil
+	}
+	return info.Size(), nil
+}
+
 // stillOwnerIdle re-reads the marker under the capture lock: a hook that fired
 // after detect looked moved last_hook_at, and the recording is live again.
 func stillOwnerIdle(recPath string, pidLookup func(string) int, logger *slog.Logger) bool {
@@ -4696,7 +4734,7 @@ func stillOwnerIdle(recPath string, pidLookup func(string) int, logger *slog.Log
 
 // markIdleEnded leaves the breadcrumb that lets the owner's next prompt start
 // a continuation of the recording an idle finalize is about to clear.
-func markIdleEnded(logger *slog.Logger, recPath, fallbackProjectRoot string) {
+func markIdleEnded(logger *slog.Logger, recPath, fallbackProjectRoot string, drainedTo int64) {
 	var state struct {
 		AgentID       string `json:"agent_id"`
 		SessionID     string `json:"session_id"`
@@ -4713,7 +4751,7 @@ func markIdleEnded(logger *slog.Logger, recPath, fallbackProjectRoot string) {
 		root = fallbackProjectRoot
 	}
 	if err == nil {
-		err = session.MarkIdleEnded(root, state.AgentID, session.IdleEnd{SessionID: state.SessionID, SessionFile: state.SessionFile, SourceOffset: state.SourceOffset})
+		err = session.MarkIdleEnded(root, state.AgentID, session.IdleEnd{SessionID: state.SessionID, SessionFile: state.SessionFile, SourceOffset: max(state.SourceOffset, drainedTo)})
 	}
 	if err != nil {
 		logger.Warn("idle finalize: continuation breadcrumb not written", "session", filepath.Base(filepath.Dir(recPath)), "err", err)
