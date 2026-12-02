@@ -2800,7 +2800,7 @@ func (s *SyncScheduler) Checkout(payload CheckoutPayload, progress *ProgressWrit
 		// cannot follow one out of the clone. See ledger.DisableSymlinks.
 		cloneArgs = append(cloneArgs,
 			"-c", "protocol.ext.allow=never",
-			"clone", "--quiet", "--config", "core.symlinks=false", "--", cloneURL, tempPath,
+			"clone", "--quiet", "--config", "core.symlinks=false", "--config", gitutil.NoAutoMaintenance, "--", cloneURL, tempPath,
 		)
 		// NewNetworkCmd sets GIT_TERMINAL_PROMPT=0 so a credential gap fails
 		// fast instead of EOFing on a username prompt in the daemon's TTY-less

@@ -106,6 +106,35 @@ ls -la "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"/sageox/daemon/daemon-*.sock
 cat "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"/sageox/daemon/registry.json
 ```
 
+### Git maintenance processes piling up in a managed clone
+
+Git 2.54 detaches the maintenance it starts after `fetch`, `pull` and `commit`
+and drops its lock as it does, so repeated syncs could leave dozens or hundreds
+of `git maintenance` and `git pack-objects` processes working in one Ledger or
+Team Context. ox now turns that automatic maintenance off for every git command
+it runs and writes `maintenance.auto=false` into each managed clone's own
+config (an existing clone gets it on its next daemon pull). Running
+`git maintenance run` or `git gc` by hand in those clones still works, and
+Git 2.55 fixes the lock itself.
+
+The setting stops new launches. It does not stop jobs that were already
+running. To find those, list only git processes working inside the SageOx
+data directory (`~/.sageox/data`, or `$XDG_DATA_HOME/sageox` in XDG mode),
+check the list, then stop them with SIGTERM:
+
+```bash
+DATA="$HOME/.sageox/data"
+for pid in $(pgrep -x git); do
+  cwd=$(lsof -a -d cwd -p "$pid" -Fn 2>/dev/null | sed -n 's/^n//p')
+  case "$cwd" in "$DATA"/*) echo "$pid $cwd" ;; esac
+done
+# after checking the list, stop those PIDs:
+# kill -TERM <pid> ...
+```
+
+Git processes in your own repositories are left alone this way, and no pack
+or repository file needs deleting.
+
 ### Environment Variables
 
 | Variable | Purpose |

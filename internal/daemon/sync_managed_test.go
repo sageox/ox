@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -667,4 +668,39 @@ func TestLocalSyncCompletionContext(t *testing.T) {
 		defer release()
 		assert.ErrorIs(t, got.Err(), context.Canceled)
 	})
+}
+
+// --- E. Automatic git maintenance (#2057) ---
+
+// An existing managed clone gets maintenance.auto=false on its next pull, so
+// git commands that reach it without gitutil's helpers start no detached
+// maintenance either. Failure prevented: clones made before ox set it at clone
+// time keep forking repacks from every direct git commit or merge.
+func TestPullManagedRepo_TurnsOffAutoMaintenanceInAnExistingClone(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: real git pull")
+	}
+	isolateCredentials(t)
+	bare, writer := initBareRepo(t, "maintenance")
+	gitInDir(t, writer, "commit", "--allow-empty", "-qm", "first")
+	gitInDir(t, writer, "push", "-q", "origin", "main")
+	local := filepath.Join(t.TempDir(), "local")
+	gitInDir(t, writer, "clone", "-q", bare, local)
+	gitConfig(t, local)
+	gitInDir(t, local, "config", "maintenance.auto", "true")
+	gitInDir(t, writer, "commit", "--allow-empty", "-qm", "second")
+	gitInDir(t, writer, "push", "-q", "origin", "main")
+
+	s := newTestScheduler(t.TempDir())
+	result := s.pullManagedRepo(context.Background(), ManagedRepoPullOpts{
+		RepoPath: local, RepoName: "ledger", ResolveRules: ledger.DefaultResolveRules, Logger: discardLogger(),
+	})
+
+	require.NoError(t, result.Err)
+	require.Nil(t, result.Issue)
+	_, err := runGitOut(t, local, "merge-base", "--is-ancestor", "origin/main", "HEAD")
+	require.NoError(t, err, "the pull must still integrate the new commit")
+	setting, err := runGitOut(t, local, "config", "--local", "maintenance.auto")
+	require.NoError(t, err)
+	assert.Equal(t, "false", strings.TrimSpace(setting))
 }
