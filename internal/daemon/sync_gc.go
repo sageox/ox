@@ -2037,10 +2037,9 @@ func (s *SyncScheduler) gcRestoreUntracked(repoPath, untrackedDir string) error 
 			return nil
 		}
 
-		if os.Rename(path, dstPath) == nil { //nolint:gosec // G122: GC's own backup, written under the GC lock; copyFile below takes the same paths
-			return nil
-		}
-		if err := copyFile(path, dstPath); err != nil {
+		// The backup sits next to the checkout, on the same filesystem; a file
+		// that cannot be moved stays in it and is never half-written here.
+		if err := os.Rename(path, dstPath); err != nil { //nolint:gosec // G122: GC's own backup, written under the GC lock, moved into an ox-managed checkout
 			s.logger.Warn("gc: failed to restore untracked file", "path", relPath, "error", err)
 			if firstErr == nil {
 				firstErr = err
