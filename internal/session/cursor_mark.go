@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"time"
 
 	"github.com/sageox/ox/internal/session/adapters"
 )
@@ -143,3 +144,25 @@ const (
 	ReasonCursorMoved        = "cursor_moved"
 	ReasonCursorBeyondSource = "cursor_beyond_source"
 )
+
+// ReconcileMovedCursor tells a reader about to read from state's persisted
+// cursor whether it may: nil when the cursor still names what it pinned (or
+// nothing pinned it), and otherwise the newest captured turn's time, which the
+// transcript is to be read whole against (RawWriter.ReconcileCompactedTail).
+// A cursor that cannot be checked is an error wrapping ErrCaptureDeferred.
+// The reader reads from 0, rebased, and commits through the writer that
+// reconciles: nothing written before it re-pins the cursor.
+func ReconcileMovedCursor(state *RecordingState, rawPath string) (*time.Time, error) {
+	check, err := state.CheckCursor()
+	if err != nil {
+		return nil, err
+	}
+	if state.StaleCursorReason(check, state.SourceOffset) != ReasonCursorMoved {
+		return nil, nil
+	}
+	newest, err := NewestCapturedTime(rawPath)
+	if err != nil {
+		return nil, fmt.Errorf("reconcile a replaced transcript: %w", err)
+	}
+	return &newest, nil
+}

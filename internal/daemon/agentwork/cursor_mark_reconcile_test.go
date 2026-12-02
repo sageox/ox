@@ -1,0 +1,208 @@
+package agentwork
+
+import (
+	"context"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sageox/ox/internal/session"
+	"github.com/sageox/ox/internal/session/adapters"
+	"github.com/sageox/ox/pkg/adapterprotocol"
+	"github.com/stretchr/testify/require"
+)
+
+// wholeRead is what a reader returns for a replaced transcript read from its
+// start: each turn at its own time.
+func wholeRead(adapter *tailAdapter, next int64, turns map[string]time.Time, order []string) {
+	adapter.want, adapter.next, adapter.entries = 0, next, nil
+	for _, text := range order {
+		adapter.entries = append(adapter.entries, adapters.RawEntry{Timestamp: turns[text], Role: adapterprotocol.RoleUser, Content: text})
+	}
+}
+
+// lengthenFirstRecord replaces the transcript with one whose first record is
+// longer, as an atomic save does, and returns its size.
+func lengthenFirstRecord(t *testing.T, transcript string) int64 {
+	t.Helper()
+	data := mustReadFile(t, transcript)
+	lines := strings.SplitAfterN(string(data), "\n", 2)
+	longer := strings.Replace(lines[0], `"content":"turn 1"`, `"content":"turn 1","padding":"`+strings.Repeat("x", 250)+`"`, 1) + lines[1]
+	require.NoError(t, os.WriteFile(transcript, []byte(longer), 0o600))
+	return int64(len(longer))
+}
+
+// After a replacement, recovery reconciles the owed tail by time, and every
+// turn it takes is placed against the recording's pauses and its stop like any
+// other: a turn stamped inside a pause, and one written after the stop, are
+// never written; one after the resume still is.
+func TestRecoveryAfterAReplacementPlacesTheTurnsItTakes(t *testing.T) {
+	adapter := &tailAdapter{}
+	ledgerPath, recPath, rawPath, transcript, at := pinnedOwedTail(t, adapter)
+	state, err := session.ReadRecordingStateFile(filepath.Dir(recPath))
+	require.NoError(t, err)
+	require.NotNil(t, state.StoppedAt)
+	state.Lifecycle = []session.LifecycleEvent{
+		{Action: session.LifecycleActionPause, At: at(6)},
+		{Action: session.LifecycleActionResume, At: at(8)},
+	}
+	writeRecordingState(t, recPath, *state)
+	next := lengthenFirstRecord(t, transcript)
+	turns := map[string]time.Time{
+		"turn 1": at(1), "turn 2": at(2), "turn 3": at(3), "turn 4": at(4), "turn 5": at(5),
+		"IN THE PAUSE": at(7), "after the resume": at(9), "AFTER THE STOP": state.StoppedAt.Add(time.Minute),
+	}
+	wholeRead(adapter, next, turns, []string{"turn 1", "turn 2", "turn 3", "turn 4", "turn 5", "IN THE PAUSE", "after the resume", "AFTER THE STOP"})
+
+	NewSessionFinalizeHandlerForTest(nil).DetectOrphanedForAgent(ledgerPath, "OxOwedTail", 0)
+
+	require.Equal(t, []int64{0}, adapter.readAt())
+	require.Equal(t, []string{"turn 1", "turn 2", "turn 3", "turn 4", "turn 5", "after the resume"}, capturedTurns(t, rawPath))
+	require.NotContains(t, string(mustReadFile(t, rawPath)), "IN THE PAUSE")
+	require.NoFileExists(t, recPath)
+}
+
+// The tail watcher checks the persisted cursor before every read, not only at
+// its start: a transcript replaced after the last capture is read whole and
+// reconciled by time, so the turns already captured are not appended again,
+// and the cursor moves onto the replacement it read.
+func TestThePollReconcilesATranscriptReplacedUnderItsCursor(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: drives the polling loop across wait intervals")
+	}
+	adapter := &tailAdapter{}
+	_, recPath, rawPath, transcript, at := pinnedOwedTail(t, adapter)
+	dir := filepath.Dir(recPath)
+	state, err := session.ReadRecordingStateFile(dir)
+	require.NoError(t, err)
+	state.StoppedAt, state.FinalDrainPending, state.WatchMode = nil, false, "tail"
+	writeRecordingState(t, recPath, *state)
+	next := lengthenFirstRecord(t, transcript)
+	wholeTranscript(adapter, at, next)
+
+	rw, err := session.NewRawWriter(rawPath, "")
+	require.NoError(t, err)
+	defer rw.Close()
+	m := NewSessionWatcherManager(slog.New(slog.DiscardHandler))
+	aw := &activeWatcher{sessionName: "s", adapterName: "codex", sessionFile: transcript, cachePath: dir, nativeID: owedTailNativeID}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); m.pollSession(ctx, aw, adapter, rw, state.SourceOffset) }()
+	require.Eventually(t, func() bool { return strings.Contains(string(mustReadFile(t, rawPath)), "turn 6") }, 6*pollInterval, 50*time.Millisecond)
+	cancel()
+	<-done
+
+	require.Equal(t, []string{"turn 1", "turn 2", "turn 3", "turn 4", "turn 5", "turn 6"}, capturedTurns(t, rawPath))
+	require.Equal(t, int64(0), adapter.readAt()[0], "never read from the stale cursor")
+	stored, err := session.ReadRecordingStateFile(dir)
+	require.NoError(t, err)
+	require.Equal(t, next, stored.SourceOffset)
+	require.Equal(t, 1, stored.TranscriptEpoch)
+	check, err := stored.CheckCursor()
+	require.NoError(t, err)
+	require.Equal(t, session.CursorHeld, check)
+}
+
+// A cursor that cannot be checked reads nothing from it.
+func TestAWatcherReadDefersWhenTheCursorCannotBeChecked(t *testing.T) {
+	adapter := &tailAdapter{}
+	_, recPath, _, transcript, _ := pinnedOwedTail(t, adapter)
+	require.NoError(t, os.Remove(transcript))
+	require.NoError(t, os.Mkdir(transcript, 0o700)) // opens, cannot be read
+	state, err := session.ReadRecordingStateFile(filepath.Dir(recPath))
+	require.NoError(t, err)
+
+	_, err = watcherReadFrom(&activeWatcher{cachePath: filepath.Dir(recPath)}, state.SourceOffset)
+
+	require.ErrorIs(t, err, session.ErrCaptureDeferred)
+}
+
+// A watcher's batch that defers after the pin fails leaves raw.jsonl as it was
+// (nothing written), and its retry commits the turn once.
+func TestAWatcherRetryAfterAFailedPinCommitsOnce(t *testing.T) {
+	transcript := filepath.Join(t.TempDir(), "rollout.jsonl")
+	body := strings.Repeat("a", 99) + "\n" + strings.Repeat("b", 99) + "\n"
+	require.NoError(t, os.WriteFile(transcript, []byte(body), 0o600))
+	dir, rawPath, rw := newAppendFixture(t, session.RecordingState{AgentID: "OxWatch", AdapterName: "codex", SessionFile: transcript})
+	m := newTestWatcherManager(t)
+	aw := &activeWatcher{cachePath: dir, sessionName: "s"}
+	entries := func() []session.Entry { return []session.Entry{{Type: session.EntryTypeUser, Content: "the one turn"}} }
+
+	require.NoError(t, os.Remove(transcript))
+	require.ErrorIs(t, m.appendBatch(aw, rw, entries(), 200, session.TranscriptCheck{}), session.ErrCaptureDeferred)
+	require.NoError(t, os.WriteFile(transcript, []byte(body), 0o600))
+	require.NoError(t, m.appendBatch(aw, rw, entries(), 200, session.TranscriptCheck{}))
+
+	require.Equal(t, 1, strings.Count(string(mustReadFile(t, rawPath)), "the one turn"))
+}
+
+// The catch-up a restarted watcher makes first reads the persisted cursor like
+// the poll does: a transcript replaced while the daemon was down (the first
+// record longer, the last not yet captured) is read whole and reconciled by
+// time, so the captured turns are not appended again.
+func TestARestartedWatcherReconcilesAReplacedTranscript(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: fsnotify watcher test")
+	}
+	adapter := &tailAdapter{}
+	ledgerPath, recPath, rawPath, transcript, at := pinnedOwedTail(t, adapter)
+	dir := filepath.Dir(recPath)
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	root := filepath.Join(home, ".codex", "sessions")
+	require.NoError(t, os.MkdirAll(root, 0o755))
+	moved := filepath.Join(root, filepath.Base(transcript))
+	require.NoError(t, os.Rename(transcript, moved))
+	state, err := session.ReadRecordingStateFile(dir)
+	require.NoError(t, err)
+	state.SessionFile, state.WatchMode, state.StoppedAt, state.FinalDrainPending = moved, "tail", nil, false
+	state.ParentPID = os.Getpid() // an agent still alive
+	state.CursorMark, err = session.NewCursorMark(state, state.SourceOffset)
+	require.NoError(t, err)
+	writeRecordingState(t, recPath, *state)
+	next := lengthenFirstRecord(t, moved)
+	wholeTranscript(adapter, at, next)
+	mgr := newTestWatcherManager(t)
+	mgr.SetHomeDirForTest(home)
+	defer mgr.StopAll()
+
+	require.Equal(t, 1, mgr.DetectAndRestart(ledgerPath))
+
+	require.Eventually(t, func() bool { return len(capturedTurns(t, rawPath)) >= 6 }, 4*time.Second, 50*time.Millisecond)
+	require.Equal(t, []string{"turn 1", "turn 2", "turn 3", "turn 4", "turn 5", "turn 6"}, capturedTurns(t, rawPath))
+	require.Equal(t, int64(0), adapter.readAt()[0], "never read from the stale cursor")
+}
+
+// A watcher whose cursor cannot be checked against the transcript reads
+// nothing from it, at catch-up or on any poll, and writes nothing.
+func TestAWatcherThatCannotCheckItsCursorReadsNothing(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: fsnotify watcher test")
+	}
+	adapter := &tailAdapter{}
+	ledgerPath, recPath, rawPath, transcript, _ := pinnedOwedTail(t, adapter)
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	root := filepath.Join(home, ".codex", "sessions")
+	require.NoError(t, os.MkdirAll(root, 0o755))
+	moved := filepath.Join(root, filepath.Base(transcript))
+	require.NoError(t, os.Remove(transcript))
+	require.NoError(t, os.Mkdir(moved, 0o700)) // opens, cannot be read
+	state, err := session.ReadRecordingStateFile(filepath.Dir(recPath))
+	require.NoError(t, err)
+	state.SessionFile, state.WatchMode, state.StoppedAt, state.FinalDrainPending, state.ParentPID = moved, "tail", nil, false, os.Getpid()
+	writeRecordingState(t, recPath, *state)
+	before := mustReadFile(t, rawPath)
+	mgr := newTestWatcherManager(t)
+	mgr.SetHomeDirForTest(home)
+	defer mgr.StopAll()
+
+	require.Equal(t, 1, mgr.DetectAndRestart(ledgerPath))
+	time.Sleep(2*pollInterval + pollInterval/2)
+
+	require.Empty(t, adapter.readAt())
+	require.Equal(t, before, mustReadFile(t, rawPath))
+}

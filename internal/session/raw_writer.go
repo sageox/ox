@@ -76,6 +76,10 @@ func (w *RawWriter) ReconcileCompactedTail(capturedThrough time.Time) {
 	w.reconcileAfter = &capturedThrough
 }
 
+// EndReconcile returns a writer that reconciled one read (a watcher's
+// persistent one) to taking the next as it comes.
+func (w *RawWriter) EndReconcile() { w.reconcileAfter = nil }
+
 // NewestCapturedTime is the newest own time of any turn raw.jsonl at rawPath
 // holds, zero when it holds none: what a compacted transcript is reconciled
 // against (ReconcileCompactedTail). A line it cannot parse is an error, never
@@ -999,6 +1003,52 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 		if newOffset <= state.SourceOffset && w.reconcileAfter == nil {
 			return fmt.Errorf("capture cursor did not advance")
 		}
+		// Everything that can defer or refuse the batch is decided before a
+		// byte is written: a failure after entries reached raw.jsonl would
+		// leave them there with the journal pointing past them, and the retry
+		// would append them again.
+		//
+		// A batch read from the persisted cursor is read from a cursor that
+		// still names the bytes it pinned. One that moved is never committed
+		// (and never re-pinned, which would hide the replacement): its reader
+		// reconciles instead (ReconcileCompactedTail).
+		if w.reconcileAfter == nil {
+			if check, err := state.CheckCursor(); err != nil {
+				return err
+			} else if check == CursorMoved {
+				slog.Warn("session_cursor_mark_moved", "session_id", state.SessionID, "agent_id", state.AgentID, "cursor", state.SourceOffset)
+				return fmt.Errorf("the capture cursor no longer names the bytes it was pinned on: %w", ErrCaptureDeferred)
+			}
+		}
+		// The new cursor's pin is taken, then the transcript is checked
+		// against what the read saw: a replacement before the pin is found by
+		// the check, so the pin provably describes the bytes the entries came
+		// from. A reconciled read moves the epoch, which its pin belongs to.
+		pinned := *state
+		if w.reconcileAfter != nil {
+			pinned.TranscriptEpoch++
+		}
+		cursorMark, pinErr := NewCursorMark(&pinned, newOffset)
+		suspended := state.IsSuspended()
+		if !suspended {
+			// what Place trusts this batch, against what was found before the
+			// read (atRead); a transcript that changed around the read, or
+			// cannot be read, fails the batch, and the next capture retries
+			if err := checkTranscriptMarks(state, atRead); err != nil {
+				return err
+			}
+		} else if err := atRead.stillRead(state); err != nil {
+			return err
+		}
+		if pinErr != nil { // after the check, which says more about why
+			return pinErr
+		}
+		// a batch that failed after writing left its journal and its bytes;
+		// settled against the cursor, they are rolled back, never kept beside
+		// this batch's copy of the same entries
+		if err := recoverRawAppend(w.file.Name(), state.SourceOffset); err != nil {
+			return err
+		}
 		if err := w.RestoreCaptureRedaction(state, w.file.Name()); err != nil {
 			return err
 		}
@@ -1008,14 +1058,7 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 		w.openBatch()
 		defer w.closeBatch() // a failed batch hands nothing on
 		before := w.lines
-		suspended := state.IsSuspended()
-		if !suspended {
-			// what Place trusts this batch, against what was found before the
-			// read (atRead); a transcript that changed around the read, or
-			// cannot be read, fails the batch, and the next capture retries
-			if err := checkTranscriptMarks(state, atRead); err != nil {
-				return err
-			}
+		if !suspended || w.reconcileAfter != nil {
 			BoundTitleTimes(entries)
 		}
 		if w.reconcileAfter != nil {
@@ -1038,7 +1081,10 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 				placement := Recorded
 				if p, reconciled := w.reconcile(entries[i]); reconciled {
 					placement = p
-				} else if !suspended {
+				} else if !suspended || w.reconcileAfter != nil {
+					// a reconciled read places every turn it takes, paused or
+					// not: it follows no captured line count a pause mask
+					// could count against
 					placement = Place(state, entries[i])
 				}
 				if placement != Recorded {
@@ -1070,13 +1116,6 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 			}
 		}
 		written := w.lines - before
-		// pinned before the seal: a transcript that cannot be fingerprinted
-		// defers the batch, where a failure after it would leave a sealed
-		// journal for a cursor that never committed
-		cursorMark, err := NewCursorMark(state, newOffset)
-		if err != nil {
-			return err
-		}
 		if err := w.SealAppend(); err != nil {
 			return err
 		}

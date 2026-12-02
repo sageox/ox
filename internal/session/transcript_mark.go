@@ -323,7 +323,16 @@ func checkTranscriptMarks(state *RecordingState, before TranscriptCheck) error {
 	if deferred != nil || !before.taken {
 		return deferred
 	}
-	held, err := before.pin.held()
+	return before.stillRead(state)
+}
+
+// stillRead is the check that the transcript itself still reads as it did
+// before the read (its pinned bytes), apart from the recorded positions.
+func (c TranscriptCheck) stillRead(state *RecordingState) error {
+	if !c.taken {
+		return nil
+	}
+	held, err := c.pin.held()
 	reason := "changed_during_read"
 	switch {
 	case err != nil:

@@ -531,14 +531,28 @@ func (m *SessionWatcherManager) runWatcher(
 					return nil
 				}
 			}
-			atRead := transcriptCheckBeforeRead(aw)
-			entries, newOffset, readErr := reader.ReadFromOffset(aw.sessionFile, cursor)
+			plan, planErr := watcherReadFrom(aw, cursor)
+			if planErr != nil {
+				// the poll loop below checks it again, and reads nothing from it
+				m.logger.Warn("catch-up deferred: the capture cursor could not be checked against the transcript",
+					"session", aw.sessionName, "offset", cursor, "error", planErr)
+				plan = watcherRead{from: -1}
+			}
+			atRead := plan.atRead
+			var (
+				entries   []adapters.RawEntry
+				newOffset int64
+				readErr   error
+			)
+			if plan.from >= 0 {
+				entries, newOffset, readErr = reader.ReadFromOffset(aw.sessionFile, plan.from)
+			}
 			switch {
 			case readErr != nil:
 				m.logger.Warn("catch-up read failed; continuing from the persisted offset",
 					"session", aw.sessionName, "offset", cursor, "error", readErr)
 			case len(entries) > 0:
-				if err := validateWatcherSourceFrom(aw, cursor, sourceSnapshot); err != nil {
+				if err := validateWatcherSourceFrom(aw, plan.from, sourceSnapshot); err != nil {
 					m.rejectWatcherSource(aw, err)
 					if errors.Is(err, claudesource.ErrUntrustedSource) || errors.Is(err, adapterruntime.ErrUnboundSource) {
 						return nil
@@ -548,11 +562,15 @@ func (m *SessionWatcherManager) runWatcher(
 					// capture until the daemon's slow restart pass.
 					break
 				}
-				if newOffset <= cursor {
-					return fmt.Errorf("catch-up entries do not advance source cursor: %d <= %d", newOffset, cursor)
+				if newOffset <= plan.from {
+					return fmt.Errorf("catch-up entries do not advance source cursor: %d <= %d", newOffset, plan.from)
 				}
 				converted := session.ConvertRawEntries(entries)
+				if plan.reconcileAfter != nil {
+					rw.ReconcileCompactedTail(*plan.reconcileAfter)
+				}
 				writeErr := m.appendBatch(aw, rw, converted, newOffset, atRead)
+				rw.EndReconcile()
 				if errors.Is(writeErr, session.ErrCaptureDeferred) {
 					// the transcript changed while catch-up read it: nothing was
 					// written and the cursor stays, so the poll loop below reads
@@ -746,20 +764,29 @@ func (m *SessionWatcherManager) pollSession(
 				continue
 			}
 		}
-		atRead := transcriptCheckBeforeRead(aw)
-		entries, newOffset, err := reader.ReadFromOffset(aw.sessionFile, offset)
+		plan, planErr := watcherReadFrom(aw, offset)
+		if planErr != nil {
+			if !deferring {
+				deferring = true
+				m.logger.Warn("capture deferred: the capture cursor could not be checked against the transcript",
+					"session", aw.sessionName, "adapter", aw.adapterName, "offset", offset, "error", planErr)
+			}
+			continue
+		}
+		atRead, readFrom := plan.atRead, plan.from
+		entries, newOffset, err := reader.ReadFromOffset(aw.sessionFile, readFrom)
 		if err != nil {
 			m.logger.Warn("handle-based session read failed",
 				"session", aw.sessionName, "adapter", aw.adapterName, "offset", offset, "error", err,
 				"transient", isPipeDrainTimeout(err))
 			continue
 		}
-		if len(entries) == 0 {
+		if len(entries) == 0 && plan.reconcileAfter == nil {
 			// nothing new; do NOT persist, so a cursor that went backwards or
 			// stalled cannot be written over a good one
 			continue
 		}
-		if err := validateWatcherSourceFrom(aw, offset, sourceSnapshot); err != nil {
+		if err := validateWatcherSourceFrom(aw, readFrom, sourceSnapshot); err != nil {
 			if errors.Is(err, claudesource.ErrUntrustedSource) || errors.Is(err, adapterruntime.ErrUnboundSource) {
 				m.rejectWatcherSource(aw, err)
 				return
@@ -782,7 +809,7 @@ func (m *SessionWatcherManager) pollSession(
 		// the persisted offset, and refusing to persist afterwards does not
 		// undo it. Nothing this loop can do makes such an adapter usable, so
 		// stop rather than accumulate garbage.
-		if newOffset <= offset {
+		if newOffset <= readFrom && len(entries) > 0 {
 			m.logger.Error("adapter returned entries without advancing its cursor; stopping this recording to avoid duplicating them",
 				"session", aw.sessionName, "adapter", aw.adapterName,
 				"offset", offset, "returned", newOffset, "entries", len(entries))
@@ -790,7 +817,15 @@ func (m *SessionWatcherManager) pollSession(
 		}
 
 		converted := session.ConvertRawEntries(entries)
+		if plan.reconcileAfter != nil {
+			rw.ReconcileCompactedTail(*plan.reconcileAfter)
+		}
 		writeErr := m.appendBatch(aw, rw, converted, newOffset, atRead)
+		rw.EndReconcile()
+		if writeErr == nil && plan.reconcileAfter != nil {
+			m.logger.Info("session_cursor_reconciled", "reason", session.ReasonCursorMoved, "session", aw.sessionName,
+				"entries_read", len(entries), "to_offset", newOffset)
+		}
 		if errors.Is(writeErr, session.ErrCaptureDeferred) {
 			// The transcript changed while it was read: nothing was written and
 			// the cursor stays, so the next tick reads the same range again.
@@ -845,17 +880,36 @@ func (m *SessionWatcherManager) persistOffset(aw *activeWatcher, offset int64, e
 	})
 }
 
-// transcriptCheckBeforeRead is what aw's recorded positions are found to be
-// just before a read, compared at commit so a transcript rewritten during the
-// read places nothing (session.TranscriptCheck). A marker that cannot be read
-// leaves it untaken, which the commit counts as changed wherever a position
-// is untrusted.
-func transcriptCheckBeforeRead(aw *activeWatcher) session.TranscriptCheck {
+// watcherRead is how the next read from aw's cursor goes: what the read is
+// checked against, where it starts, and, when the transcript was replaced
+// under the persisted cursor (session.CursorMark), the newest captured turn's
+// time it is reconciled against, read whole from 0 (RawWriter
+// ReconcileCompactedTail). An error wraps session.ErrCaptureDeferred: the
+// cursor could not be checked, so nothing is read from it.
+type watcherRead struct {
+	atRead         session.TranscriptCheck
+	from           int64
+	reconcileAfter *time.Time
+}
+
+func watcherReadFrom(aw *activeWatcher, cursor int64) (watcherRead, error) {
+	read := watcherRead{from: cursor}
 	state, err := session.ReadRecordingStateFile(aw.cachePath)
 	if err != nil || state == nil {
-		return session.TranscriptCheck{}
+		return read, nil // untaken: the commit counts it as changed wherever a position is untrusted
 	}
-	return session.CheckTranscript(state)
+	after, err := session.ReconcileMovedCursor(state, filepath.Join(aw.cachePath, "raw.jsonl"))
+	if err != nil {
+		return read, err
+	}
+	if after == nil {
+		read.atRead = session.CheckTranscript(state)
+		return read, nil
+	}
+	rebased := *state
+	rebased.SourceOffset, rebased.StartOffset = 0, 0
+	read.atRead, read.from, read.reconcileAfter = session.CheckTranscript(&rebased), 0, after
+	return read, nil
 }
 
 func (m *SessionWatcherManager) appendBatch(aw *activeWatcher, rw *session.RawWriter, entries []session.Entry, newOffset int64, atRead session.TranscriptCheck) error {

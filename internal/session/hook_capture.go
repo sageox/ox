@@ -389,10 +389,30 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 		}
 	}
 
+	// A transcript replaced since the last capture, moving the bytes before
+	// the cursor, leaves a cursor that names no place in it: read from there a
+	// reader starts over and appends every captured turn again. It is read
+	// whole instead and reconciled against the capture. One that cannot be
+	// checked defers, whatever it is in the middle of (a SessionEnd drain
+	// included: it stays owed to recovery).
+	reconcileAfter, reconcileErr := ReconcileMovedCursor(state, rawPath)
+	if reconcileErr != nil {
+		slog.Info("hook: capture deferred, the capture cursor could not be checked", "agentID", agentID, "path", rawPath, "error", reconcileErr)
+		markStatus(HookStatusDeferred)
+		return result, nil
+	}
+	reconciling := reconcileAfter != nil
+	checked := state // what the read's positions are checked against
 	// use StartOffset as minimum read position to skip pre-session content
 	readOffset := state.SourceOffset
 	if state.StartOffset > 0 && readOffset < state.StartOffset {
 		readOffset = state.StartOffset
+	}
+	if reconciling {
+		// positions rebase onto the whole transcript, as the commit records
+		rebased := *state
+		rebased.SourceOffset, rebased.StartOffset = 0, 0
+		readOffset, checked = 0, &rebased
 	}
 	result.FromOffset, result.ToOffset = readOffset, readOffset
 	settled := opts.Settled.Path != ""
@@ -413,7 +433,7 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 	// Settled bounds the read to the size seen settle and its path, not its
 	// content: a rewrite in place within that size passes it, so the
 	// positions are checked before the read too, and again at commit
-	atRead := CheckTranscript(state)
+	atRead := CheckTranscript(checked)
 	entries, newOffset, readErr := reader.ReadFromOffset(state.SessionFile, readOffset)
 	if readErr != nil {
 		slog.Info("hook: incremental read failed", "agentID", agentID, "adapter", state.AdapterName, "file", state.SessionFile, "offset", readOffset, "error", readErr)
@@ -430,7 +450,9 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 	if err := CheckNativeSourceBinding(state); err != nil {
 		return result, err
 	}
-	if len(entries) == 0 {
+	// a reconciled read with nothing new still moves the cursor onto the
+	// transcript it was read from, below
+	if len(entries) == 0 && !reconciling {
 		markStatus("no-new-entries")
 		return result, nil
 	}
@@ -459,7 +481,7 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 	// for legacy states (StartOffset=0) where offset-based filtering isn't available
 	if !state.StartedAt.IsZero() {
 		filtered := make([]adapters.RawEntry, 0, len(entries))
-		fromBoundary := RecordingStartedBoundary(state)
+		fromBoundary := RecordingStartedBoundary(state) && !reconciling
 		for _, e := range entries {
 			if CapturedAfterStart(e, state.StartedAt, fromBoundary) {
 				filtered = append(filtered, e)
@@ -468,7 +490,7 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 		entries = filtered
 	}
 
-	if len(entries) == 0 {
+	if len(entries) == 0 && !reconciling {
 		// update offset even if no entries passed filter; the bytes count as
 		// consumed only once that checkpoint is durable
 		cursorMark, markErr := NewCursorMark(state, newOffset)
@@ -531,6 +553,9 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 	if writeErr != nil {
 		return result, writeErr
 	}
+	if reconciling {
+		writer.ReconcileCompactedTail(*reconcileAfter)
+	}
 	batch, appendErr := writer.AppendRecordingBatch(filepath.Join(state.SessionPath, ".recording.json"), sessionEntries, newOffset, atRead)
 	closeErr := writer.Close()
 	if appendErr == nil {
@@ -547,6 +572,10 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 		return result, nil // non-fatal
 	}
 	result.ToOffset, result.Entries = newOffset, batch.Entries
+	if reconciling {
+		slog.Info("hook_capture_reconciled", "reason", ReasonCursorMoved, "session_id", state.SessionID, "agent_id", agentID,
+			"entries_read", len(entries), "entries_appended", batch.Entries)
+	}
 	status := HookStatusOK
 	if opts.Spool != nil && opts.Spool(state, batch) != nil {
 		status = HookStatusSpoolLost
