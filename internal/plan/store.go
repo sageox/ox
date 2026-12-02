@@ -1163,8 +1163,9 @@ func planInfoFrom(dir, dirName string, meta Meta) PlanInfo {
 }
 
 // resolvePlanDir finds the plan directory matching slug. It accepts an exact
-// directory name, a meta.json slug, or the trailing slug segment of a dated
-// directory name. Returns the absolute dir and its base name.
+// directory name, a meta.json slug, the trailing slug segment of a dated
+// directory name, or the plan's pln_ id (the id the web app puts in a plan's
+// URL). Returns the absolute dir and its base name.
 func resolvePlanDir(plansDir, slug string) (string, string, error) {
 	// exact directory match (e.g. "2026-06-03-my-plan")
 	exact := filepath.Join(plansDir, slug)
@@ -1175,10 +1176,14 @@ func resolvePlanDir(plansDir, slug string) (string, string, error) {
 	entries, err := os.ReadDir(plansDir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", "", fmt.Errorf("plan %q not found: no plans saved", slug)
+			return "", "", planNotFound(slug, "no plans saved")
 		}
 		return "", "", fmt.Errorf("read plans dir=%s: %w", plansDir, err)
 	}
+
+	// a pln_ id names its plan through events.jsonl, not through the folder
+	// name, so only a ref in that shape pays for reading each plan's events.
+	byID := strings.HasPrefix(slug, planid.Prefix())
 
 	var matches []string
 	for _, entry := range entries {
@@ -1192,11 +1197,15 @@ func resolvePlanDir(plansDir, slug string) (string, string, error) {
 		}
 		if meta, err := readMeta(filepath.Join(plansDir, name)); err == nil && meta.Slug == slug {
 			matches = append(matches, name)
+			continue
+		}
+		if byID && planIDOfDir(filepath.Join(plansDir, name)) == slug {
+			matches = append(matches, name)
 		}
 	}
 	switch len(matches) {
 	case 0:
-		return "", "", fmt.Errorf("plan %q not found", slug)
+		return "", "", planNotFound(slug, "")
 	case 1:
 		return filepath.Join(plansDir, matches[0]), matches[0], nil
 	}
@@ -1216,6 +1225,27 @@ func resolvePlanDir(plansDir, slug string) (string, string, error) {
 	}
 	sort.Strings(matches)
 	return "", "", &AmbiguousSlugError{Slug: slug, Candidates: matches}
+}
+
+// planIDOfDir returns the pln_ id in dir's events.jsonl, or "" for a legacy plan
+// with no events or an unreadable log (neither can match a pln_ ref).
+func planIDOfDir(dir string) string {
+	events, err := LoadEvents(dir)
+	if err != nil || len(events) == 0 {
+		return ""
+	}
+	return Fold(events).PlanID
+}
+
+// planNotFound is the lookup failure for a plan ref. It names the command that
+// lists the refs a lookup accepts, because a pln_ id copied from a web link
+// can belong to another repo's Ledger and the slug is what the CLI prints.
+func planNotFound(ref, detail string) error {
+	msg := fmt.Sprintf("plan %q not found", ref)
+	if detail != "" {
+		msg += ": " + detail
+	}
+	return fmt.Errorf("%s (pass a slug or pln_ id from `ox plan list`)", msg)
 }
 
 // datedDirRe matches the YYYY-MM-DD- prefix of a plan directory name.

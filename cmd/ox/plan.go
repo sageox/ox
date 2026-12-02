@@ -349,6 +349,7 @@ func splitAuthoredHTML(in plan.Input) (plan.Input, []byte) {
 	page := []byte(in.Raw)
 	derived := plan.Parse(plan.ExtractMarkdown(page))
 	derived.Path = in.Path
+	derived.Slug = plan.AuthoredSlug(page) // an explicit slug names the plan a save revises
 	return derived, page
 }
 
@@ -862,13 +863,9 @@ func runPlanSave(cmd *cobra.Command) error {
 
 	// The merged annotations.json is a full plan.Result: ox's deterministic
 	// badges plus the agent-authored judgment badges the skill appended.
-	annBytes, err := os.ReadFile(annPath)
+	result, err := loadAnnotationsFile(annPath)
 	if err != nil {
-		return fmt.Errorf("read annotations %q: %w", annPath, err)
-	}
-	var result plan.Result
-	if err := json.Unmarshal(annBytes, &result); err != nil {
-		return fmt.Errorf("parse annotations %q: %w", annPath, err)
+		return err
 	}
 
 	// The skill path always persists (no plan.save gate) and reuses the shared
@@ -911,15 +908,21 @@ func runPlanSaveFile(cmd *cobra.Command, filePath, annPath, kind string) error {
 		hintW = cmd.ErrOrStderr()
 	}
 
+	// An --annotations file the coworker named is read before anything is
+	// saved, and one ox cannot use fails the save. Falling back to ox's own
+	// badges would save a plan without the judgment badges the coworker wrote.
+	var supplied *plan.Result
+	if annPath != "" {
+		r, aerr := loadAnnotationsFile(annPath)
+		if aerr != nil {
+			return aerr
+		}
+		supplied = &r
+	}
+
 	loadResult := func(in plan.Input) plan.Result {
-		if annPath != "" {
-			if b, rerr := os.ReadFile(annPath); rerr == nil {
-				var r plan.Result
-				if json.Unmarshal(b, &r) == nil {
-					return r
-				}
-			}
-			cli.PrintHintTo(hintW, "could not read --annotations; computing deterministic enrichment instead")
+		if supplied != nil {
+			return *supplied
 		}
 		ctx := cmd.Context()
 		if ctx == nil {
@@ -933,6 +936,7 @@ func runPlanSaveFile(cmd *cobra.Command, filePath, annPath, kind string) error {
 		derived := plan.ExtractMarkdown(data)
 		mdIn := plan.Parse(derived)
 		mdIn.Path = filePath
+		mdIn.Slug = cmp.Or(slugFlag, plan.AuthoredSlug(data)) // the slug savePlanArtifacts will save under
 		result := loadResult(mdIn)
 		dir := savePlanArtifacts(gitRoot, mdIn, result, data, plan.PrimaryHTML, withKind(kind), withSlug(slugFlag), withReport(&report))
 		if dir == "" {
@@ -952,6 +956,7 @@ func runPlanSaveFile(cmd *cobra.Command, filePath, annPath, kind string) error {
 
 	in := plan.Parse(string(data))
 	in.Path = filePath
+	in.Slug = slugFlag
 	result := loadResult(in)
 	dir := savePlanArtifacts(gitRoot, in, result, nil, "", withKind(kind), withSlug(slugFlag), withReport(&report))
 	if dir == "" {
@@ -959,6 +964,38 @@ func runPlanSaveFile(cmd *cobra.Command, filePath, annPath, kind string) error {
 	}
 	slog.Info("plan_saved", "dir", dir, "primary", "md", "annotations", len(result.Annotations), "shared", report.Share.Shared)
 	return writePlanSaveReport(cmd, report, savedNoun(kind), jsonOut)
+}
+
+// loadAnnotationsFile reads the merged annotations.json that --annotations
+// names: a plan.Result object holding ox's deterministic badges plus the
+// judgment badges an AI coworker added. A bare JSON array of badges, or an
+// object without the "annotations" key, is refused with the shape to use:
+// neither decodes into badges, and a caller that went on would lose every badge
+// in it.
+func loadAnnotationsFile(path string) (plan.Result, error) {
+	var result plan.Result
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return result, fmt.Errorf("read annotations %q: %w", path, err)
+	}
+	if t := bytes.TrimSpace(b); len(t) > 0 && t[0] == '[' {
+		return result, fmt.Errorf("parse annotations %q: the file is a JSON array; wrap it as {\"annotations\":[...]}, the shape `ox plan enrich --json` prints", path)
+	}
+	// A Result decodes from any JSON object, so a lone badge such as
+	// {"kind":"judgment",...} would decode to a Result with no annotations and
+	// save would drop it without a word. Require the wrapper's key; an empty
+	// list under it is still a valid "no badges to add".
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(b, &fields); err != nil {
+		return result, fmt.Errorf("parse annotations %q: %w (expected {\"annotations\":[...]}, the shape `ox plan enrich --json` prints)", path, err)
+	}
+	if _, ok := fields["annotations"]; !ok {
+		return result, fmt.Errorf("parse annotations %q: no \"annotations\" key; wrap the badges as {\"annotations\":[...]}, the shape `ox plan enrich --json` prints", path)
+	}
+	if err := json.Unmarshal(b, &result); err != nil {
+		return result, fmt.Errorf("parse annotations %q: %w", path, err)
+	}
+	return result, nil
 }
 
 // planSaveFailure turns a failed save into the command error. A known cause
@@ -1373,6 +1410,7 @@ func runPlanRenderFreshHTML(cmd *cobra.Command, in plan.Input, outPath string, o
 	derived := plan.ExtractMarkdown(authored)
 	mdIn := plan.Parse(derived)
 	mdIn.Path = in.Path
+	mdIn.Slug = plan.AuthoredSlug(authored) // an explicit slug names the plan a save revises
 	gitRoot := findGitRoot()
 	result := plan.Enrich(context.Background(), mdIn, gitRoot)
 
@@ -1969,7 +2007,7 @@ func init() {
 	planLintCmd.Flags().String("file", "", "lint an UNSAVED authored page before the first save (authoring-time checks)")
 	planSaveCmd.Flags().String("kind", "", "what this artifact IS: plan (default) | mockup | review | evidence — a mockup, review sheet or evidence page belongs in the ledger exactly as much as a plan does")
 	planSaveCmd.Flags().String("plan", "", "legacy: plan markdown file (with --annotations; prefer --file)")
-	planSaveCmd.Flags().String("annotations", "", "merged annotations.json: enrich badges + AI-coworker judgment badges (required with --plan; optional with --file, which self-enriches)")
+	planSaveCmd.Flags().String("annotations", "", "merged annotations.json, an object like {\"annotations\":[...]} (not a bare array): enrich badges + AI-coworker judgment badges (required with --plan; optional with --file, which self-enriches)")
 	planSaveCmd.Flags().String("html", "", "deprecated and rejected: save authored HTML canonically with --file plan.html")
 	planSaveCmd.Flags().String("slug", "", "save as this plan slug; an existing open plan with this slug gets a new revision (overrides <meta name=\"ox-plan-slug\">)")
 	planSaveCmd.Flags().Bool("json", false, "emit {dir,slug,plan_id,url,event,revision,share:{shared,reason,fix,...}} as JSON")
