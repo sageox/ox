@@ -47,3 +47,23 @@ func TestIdleEnded_NothingSavedLinksToNothing(t *testing.T) {
 	assert.Empty(t, end.ContinuesFrom())
 	assert.Equal(t, "ses_saved", IdleEnd{SessionID: "ses_saved"}.ContinuesFrom())
 }
+
+// A marker path a Ledger contributor turned into a link never redirects the
+// write to the link's target, and a linked marker is never read.
+func TestIdleEnded_NeverFollowsAPlantedLink(t *testing.T) {
+	projectRoot, sessionsBase := setupRecordingTestWithSessionsBase(t, t.TempDir())
+	require.NoError(t, os.MkdirAll(sessionsBase, 0o755))
+	victim := filepath.Join(t.TempDir(), "victim")
+	require.NoError(t, os.WriteFile(victim, []byte("keep"), 0o600))
+	marker := filepath.Join(sessionsBase, idleEndedMarker+".OxLink1")
+	require.NoError(t, os.Symlink(victim, marker))
+
+	assert.Error(t, MarkIdleEnded(projectRoot, "OxLink1", IdleEnd{SessionID: "ses_idle"}))
+	data, err := os.ReadFile(victim)
+	require.NoError(t, err)
+	assert.Equal(t, "keep", string(data))
+
+	require.NoError(t, os.WriteFile(victim, []byte(`{"session_id":"ses_forged"}`), 0o600))
+	_, ok := IdleEnded(projectRoot, "OxLink1")
+	assert.False(t, ok)
+}

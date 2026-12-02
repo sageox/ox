@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -1486,7 +1487,14 @@ func MarkIdleEnded(projectRoot, agentID string, end IdleEnd) error {
 	if err != nil {
 		return fmt.Errorf("encode idle end marker: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+	// confined to dir: a link a Ledger contributor planted there never
+	// redirects the write
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return fmt.Errorf("open sessions dir for idle end marker: %w", err)
+	}
+	defer root.Close()
+	if err := fileutil.AtomicWriteBytesInRoot(root, name, data, 0600); err != nil {
 		return fmt.Errorf("write idle end marker: %w", err)
 	}
 	return nil
@@ -1499,7 +1507,7 @@ func IdleEnded(projectRoot, agentID string) (IdleEnd, bool) {
 		return IdleEnd{}, false
 	}
 	for _, dir := range oxOwnedSessionsPaths(projectRoot) {
-		data, err := os.ReadFile(filepath.Join(dir, name))
+		data, err := readIdleEndedMarker(dir, name)
 		if err != nil {
 			continue
 		}
@@ -1508,6 +1516,28 @@ func IdleEnded(projectRoot, agentID string) (IdleEnd, bool) {
 		return end, true
 	}
 	return IdleEnd{}, false
+}
+
+// readIdleEndedMarker reads only a regular marker file, never a link.
+func readIdleEndedMarker(dir, name string) ([]byte, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	info, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("idle end marker %s is not a regular file", name)
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, 64<<10))
 }
 
 // ClearIdleEnded removes the idle end marker once a continuation started.
