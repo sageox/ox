@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // paramCollector tracks SQL parameters and returns ?N placeholders.
@@ -53,6 +54,7 @@ func orRegexMatchClause(column string, groups []string, p *paramCollector) strin
 }
 
 // patternMatchClause generates a SQL clause matching column against pattern.
+// Without case:yes both sides fold case; see foldFunc.
 func patternMatchClause(column, pattern string, p *paramCollector) string {
 	hasWild := strings.ContainsAny(pattern, "*?")
 	if hasWild {
@@ -61,15 +63,40 @@ func patternMatchClause(column, pattern string, p *paramCollector) string {
 			return fmt.Sprintf("%s GLOB %s", column, ph)
 		}
 		ph := p.add(strings.ToLower(pattern))
-		return fmt.Sprintf("lower(%s) GLOB %s", column, ph)
+		return fmt.Sprintf("%s(%s) GLOB %s", foldFunc(pattern), column, ph)
 	}
 	if p.caseSensitive {
 		escaped := escapeGlobChars(pattern)
 		ph := p.add("*" + escaped + "*")
 		return fmt.Sprintf("%s GLOB %s", column, ph)
 	}
+	if !isASCII(pattern) {
+		ph := p.add("%" + strings.ToLower(pattern) + "%")
+		return fmt.Sprintf("casefold(%s) LIKE %s", column, ph)
+	}
 	ph := p.add("%" + pattern + "%")
 	return fmt.Sprintf("%s LIKE %s", column, ph)
+}
+
+// foldFunc names the SQL function that lowercases a column to compare with a
+// pattern lowered by strings.ToLower. A pattern with non-ASCII letters needs
+// casefold(), the store's strings.ToLower. An ASCII pattern keeps SQLite's
+// faster lower(), which folds only ASCII letters and so differs only on the
+// rare non-ASCII letters that lower to ASCII, such as the Kelvin sign.
+func foldFunc(pattern string) string {
+	if isASCII(pattern) {
+		return "lower"
+	}
+	return "casefold"
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 // escapeGlobChars escapes SQLite GLOB metacharacters in a literal string.
@@ -518,6 +545,27 @@ func translateComment(query *ParsedQuery) (*TranslatedQuery, error) {
 // callable as a method or constructor, never as a function.
 const callableKinds = "('function', 'method', 'constructor')"
 
+// nameMatchClause matches the calls:/calledby: name the way the query asks:
+// REGEXP for a regex query, otherwise patternMatchClause's substring or glob,
+// which honors case:yes. Every call-graph query, one-hop or recursive, uses it.
+func nameMatchClause(query *ParsedQuery, column, name string, p *paramCollector) string {
+	if query.IsRegex {
+		return regexMatchClause(column, name, p)
+	}
+	return patternMatchClause(column, name, p)
+}
+
+// addCallGraphFilters applies repo:, file:, lang: and rev: to the file holding
+// each returned call-graph row, so one-hop and recursive queries scope results
+// the same way. The query must join refs r, file_revs fr and blobs b.
+func addCallGraphFilters(p *paramCollector, joins, conditions *[]string, f Filters) {
+	addRepoFilter(p, joins, conditions, f.Repo, f.NegRepo, "r.repo_id")
+	addFileFilter(p, conditions, f.File, f.NegFile, "fr.path")
+	addFileAnyFilter(p, conditions, f.fileAny, "fr.path")
+	addLangFilter(p, conditions, f.Lang, f.NegLang)
+	addRevFilter(p, conditions, f.Rev)
+}
+
 func translateCallers(query *ParsedQuery) (*TranslatedQuery, error) {
 	// ADR-019 phase 1 read path: when the caller asked for a confidence
 	// threshold, route to the resolved symbol_edges path. Without it we keep
@@ -541,23 +589,12 @@ func translateCallers(query *ParsedQuery) (*TranslatedQuery, error) {
 		"JOIN file_revs fr ON fr.blob_id = b.id",
 		"JOIN refs r ON r.commit_id = fr.commit_id",
 	}
-	var conditions []string
-
-	var clause string
-	if query.IsRegex {
-		clause = regexMatchClause("sr.ref_name", f.Calls, p)
-	} else {
-		clause = patternMatchClause("sr.ref_name", f.Calls, p)
+	conditions := []string{
+		"AND " + nameMatchClause(query, "sr.ref_name", f.Calls, p),
+		"AND sr.kind = 'call'",
+		"AND s.kind IN " + callableKinds,
 	}
-	conditions = append(conditions, "AND "+clause)
-	conditions = append(conditions, "AND sr.kind = 'call'")
-	conditions = append(conditions, "AND s.kind IN "+callableKinds)
-
-	addRepoFilter(p, &joins, &conditions, f.Repo, f.NegRepo, "r.repo_id")
-	addFileFilter(p, &conditions, f.File, f.NegFile, "fr.path")
-	addFileAnyFilter(p, &conditions, f.fileAny, "fr.path")
-	addLangFilter(p, &conditions, f.Lang, f.NegLang)
-	addRevFilter(p, &conditions, f.Rev)
+	addCallGraphFilters(p, &joins, &conditions, f)
 
 	limit := resolveLimit(f.Count)
 
@@ -574,12 +611,16 @@ func translateCallers(query *ParsedQuery) (*TranslatedQuery, error) {
 
 func translateCallersRecursive(query *ParsedQuery, p *paramCollector) (*TranslatedQuery, error) {
 	f := query.Filters
-	targetParam := p.add(f.Calls)
+	target := nameMatchClause(query, "sr.ref_name", f.Calls, p)
 	maxDepth := depthLimit(f.Depth)
 
-	var revConditions []string
-	addRevFilter(p, &revConditions, f.Rev)
-	revSQL := conditionsSQL(revConditions)
+	joins := []string{
+		"JOIN blobs b ON b.id = cc.blob_id",
+		"JOIN file_revs fr ON fr.blob_id = b.id",
+		"JOIN refs r ON r.commit_id = fr.commit_id",
+	}
+	var conditions []string
+	addCallGraphFilters(p, &joins, &conditions, f)
 
 	limit := resolveLimit(f.Count)
 
@@ -587,7 +628,7 @@ func translateCallersRecursive(query *ParsedQuery, p *paramCollector) (*Translat
   SELECT s.name, s.kind, 1, sr.blob_id, s.id
   FROM symbol_refs sr
   JOIN symbols s ON s.id = sr.symbol_id
-  WHERE sr.ref_name LIKE '%%' || %s || '%%' AND sr.kind = 'call' AND s.kind IN `+callableKinds+`
+  WHERE %s AND sr.kind = 'call' AND s.kind IN `+callableKinds+`
   UNION
   SELECT s2.name, s2.kind, cc.depth + 1, sr2.blob_id, s2.id
   FROM call_chain cc
@@ -597,12 +638,10 @@ func translateCallersRecursive(query *ParsedQuery, p *paramCollector) (*Translat
 )
 SELECT DISTINCT fr.path, cc.name, cc.kind, cc.depth
 FROM call_chain cc
-JOIN blobs b ON b.id = cc.blob_id
-JOIN file_revs fr ON fr.blob_id = b.id
-JOIN refs r ON r.commit_id = fr.commit_id
+%s
 WHERE 1=1%s
 ORDER BY cc.depth, fr.path
-LIMIT %d`, targetParam, maxDepth, revSQL, limit)
+LIMIT %d`, target, maxDepth, strings.Join(joins, "\n"), conditionsSQL(conditions), limit)
 
 	return &TranslatedQuery{
 		SQL:        sql,
@@ -632,22 +671,11 @@ func translateCallees(query *ParsedQuery) (*TranslatedQuery, error) {
 		"JOIN file_revs fr ON fr.blob_id = b.id",
 		"JOIN refs r ON r.commit_id = fr.commit_id",
 	}
-	var conditions []string
-
-	var clause string
-	if query.IsRegex {
-		clause = regexMatchClause("s.name", f.CalledBy, p)
-	} else {
-		clause = patternMatchClause("s.name", f.CalledBy, p)
+	conditions := []string{
+		"AND " + nameMatchClause(query, "s.name", f.CalledBy, p),
+		"AND s.kind IN " + callableKinds,
 	}
-	conditions = append(conditions, "AND "+clause)
-	conditions = append(conditions, "AND s.kind IN "+callableKinds)
-
-	addRepoFilter(p, &joins, &conditions, f.Repo, f.NegRepo, "r.repo_id")
-	addFileFilter(p, &conditions, f.File, f.NegFile, "fr.path")
-	addFileAnyFilter(p, &conditions, f.fileAny, "fr.path")
-	addLangFilter(p, &conditions, f.Lang, f.NegLang)
-	addRevFilter(p, &conditions, f.Rev)
+	addCallGraphFilters(p, &joins, &conditions, f)
 
 	limit := resolveLimit(f.Count)
 
@@ -664,12 +692,16 @@ func translateCallees(query *ParsedQuery) (*TranslatedQuery, error) {
 
 func translateCalleesRecursive(query *ParsedQuery, p *paramCollector) (*TranslatedQuery, error) {
 	f := query.Filters
-	targetParam := p.add(f.CalledBy)
+	target := nameMatchClause(query, "s.name", f.CalledBy, p)
 	maxDepth := depthLimit(f.Depth)
 
-	var revConditions []string
-	addRevFilter(p, &revConditions, f.Rev)
-	revSQL := conditionsSQL(revConditions)
+	joins := []string{
+		"JOIN blobs b ON b.id = cc.blob_id",
+		"JOIN file_revs fr ON fr.blob_id = b.id",
+		"JOIN refs r ON r.commit_id = fr.commit_id",
+	}
+	var conditions []string
+	addCallGraphFilters(p, &joins, &conditions, f)
 
 	limit := resolveLimit(f.Count)
 
@@ -677,7 +709,7 @@ func translateCalleesRecursive(query *ParsedQuery, p *paramCollector) (*Translat
   SELECT sr.ref_name, 1, sr.blob_id
   FROM symbols s
   JOIN symbol_refs sr ON sr.symbol_id = s.id AND sr.blob_id = s.blob_id
-  WHERE s.name LIKE '%%' || %s || '%%' AND s.kind IN `+callableKinds+`
+  WHERE %s AND s.kind IN `+callableKinds+`
   UNION
   SELECT sr2.ref_name, cc.depth + 1, sr2.blob_id
   FROM call_chain cc
@@ -687,12 +719,10 @@ func translateCalleesRecursive(query *ParsedQuery, p *paramCollector) (*Translat
 )
 SELECT DISTINCT fr.path, cc.name, 'call' AS kind, cc.depth
 FROM call_chain cc
-JOIN blobs b ON b.id = cc.blob_id
-JOIN file_revs fr ON fr.blob_id = b.id
-JOIN refs r ON r.commit_id = fr.commit_id
+%s
 WHERE 1=1%s
 ORDER BY cc.depth, fr.path
-LIMIT %d`, targetParam, maxDepth, revSQL, limit)
+LIMIT %d`, target, maxDepth, strings.Join(joins, "\n"), conditionsSQL(conditions), limit)
 
 	return &TranslatedQuery{
 		SQL:        sql,
