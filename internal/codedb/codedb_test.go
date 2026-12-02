@@ -214,6 +214,56 @@ func TestSearch_InvalidQuery(t *testing.T) {
 	_, _ = db.Search(context.Background(), "")
 }
 
+// TestSearch_CallGraphDepth runs depth:2 call-graph queries, with and without
+// `confidence:`, against an indexed chain handle → find → validate → check.
+// Failures prevented: with `confidence:` the recursive SQL named a column its
+// table alias lacked, so every such query failed with "no such column:
+// e.confidence"; and on every path the depth limit never stopped the walk, so
+// depth:2 returned the third hop and never finished on a recursive function.
+func TestSearch_CallGraphDepth(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		t.Skip("short: git indexing")
+	}
+	repoDir := initTestRepo(t)
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, "chain.go"), []byte(`package main
+
+func handle() { find() }
+
+func find() { validate() }
+
+func validate() { check() }
+
+func check() {}
+`), 0o644))
+	runGit(t, repoDir, "add", "chain.go")
+	runGit(t, repoDir, "commit", "-m", "add call chain")
+
+	db, err := Open(filepath.Join(t.TempDir(), "codedb"))
+	require.NoError(t, err)
+	defer db.Close()
+	ctx := context.Background()
+	require.NoError(t, db.IndexLocalRepo(ctx, repoDir, index.IndexOptions{}))
+	_, err = db.ParseSymbols(ctx, nil)
+	require.NoError(t, err)
+
+	// Two hops from either end of the chain, never the third.
+	for _, query := range []string{
+		"calls:check depth:2",
+		"calledby:handle depth:2",
+		"calls:check confidence:inferred depth:2",
+		"calledby:handle confidence:inferred depth:2",
+	} {
+		results, err := db.Search(ctx, query)
+		require.NoError(t, err, query)
+		var got []string
+		for _, r := range results {
+			got = append(got, r.SymbolName)
+		}
+		assert.ElementsMatch(t, []string{"find", "validate"}, got, query)
+	}
+}
+
 func TestTranslateQuery(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {

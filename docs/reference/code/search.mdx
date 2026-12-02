@@ -17,7 +17,7 @@ DSL grammar:
   repo:\<name>[@\<rev>]    file:\<glob>    lang:\<id>
   author:\<name>          message:\<text>
   before:\<date>          after:\<date>                ISO 8601 or relative
-  calls:\<name>           calledby:\<name>             resolved call graph (ADR-019)
+  calls:\<name>           calledby:\<name>             callers / callees of \<name>
   returns:\<type>         depth:1..10                 transitive call depth
   confidence:\{extracted,inferred,ambiguous}          ADR-019 edge confidence
   ckind:\<kind>           state:\<pr_state>
@@ -33,10 +33,10 @@ Examples:
   ox code search "ResolveSession" type:symbol
 
   # resolved call graph — who calls authenticate()?
-  ox code search "" calledby:authenticate
+  ox code search "" calls:authenticate
 
   # what does Handler call, two hops deep?
-  ox code search "" calls:Handler depth:2
+  ox code search "" calledby:Handler depth:2
 
   # indexed PR titles + bodies + review comments
   ox code search "rate limit" type:pr state:open

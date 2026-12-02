@@ -2,6 +2,7 @@ package search
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -18,6 +19,13 @@ func newParamCollector(caseSensitive bool) *paramCollector {
 func (p *paramCollector) add(value string) string {
 	p.params = append(p.params, value)
 	return fmt.Sprintf("?%d", len(p.params))
+}
+
+// depthLimit renders depth:N for a call_chain CTE's `cc.depth < N` guard as a
+// literal instead of a parameter. Parameters bind as TEXT, and SQLite orders
+// every integer below every TEXT value, so `cc.depth < ?N` never ends the walk.
+func depthLimit(depth int) string {
+	return strconv.Itoa(depth)
 }
 
 // regexMatchClause generates a SQL clause using REGEXP for regex matching.
@@ -567,7 +575,7 @@ func translateCallers(query *ParsedQuery) (*TranslatedQuery, error) {
 func translateCallersRecursive(query *ParsedQuery, p *paramCollector) (*TranslatedQuery, error) {
 	f := query.Filters
 	targetParam := p.add(f.Calls)
-	depthParam := p.add(fmt.Sprintf("%d", f.Depth))
+	maxDepth := depthLimit(f.Depth)
 
 	var revConditions []string
 	addRevFilter(p, &revConditions, f.Rev)
@@ -594,7 +602,7 @@ JOIN file_revs fr ON fr.blob_id = b.id
 JOIN refs r ON r.commit_id = fr.commit_id
 WHERE 1=1%s
 ORDER BY cc.depth, fr.path
-LIMIT %d`, targetParam, depthParam, revSQL, limit)
+LIMIT %d`, targetParam, maxDepth, revSQL, limit)
 
 	return &TranslatedQuery{
 		SQL:        sql,
@@ -657,7 +665,7 @@ func translateCallees(query *ParsedQuery) (*TranslatedQuery, error) {
 func translateCalleesRecursive(query *ParsedQuery, p *paramCollector) (*TranslatedQuery, error) {
 	f := query.Filters
 	targetParam := p.add(f.CalledBy)
-	depthParam := p.add(fmt.Sprintf("%d", f.Depth))
+	maxDepth := depthLimit(f.Depth)
 
 	var revConditions []string
 	addRevFilter(p, &revConditions, f.Rev)
@@ -684,7 +692,7 @@ JOIN file_revs fr ON fr.blob_id = b.id
 JOIN refs r ON r.commit_id = fr.commit_id
 WHERE 1=1%s
 ORDER BY cc.depth, fr.path
-LIMIT %d`, targetParam, depthParam, revSQL, limit)
+LIMIT %d`, targetParam, maxDepth, revSQL, limit)
 
 	return &TranslatedQuery{
 		SQL:        sql,
