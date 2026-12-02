@@ -1655,23 +1655,25 @@ func (s *SyncScheduler) gcCaptureUntracked(ctx context.Context, repoPath, destDi
 		return false, fmt.Errorf("git ls-files: %w", err)
 	}
 
-	output = strings.TrimSpace(output)
-	if output == "" {
+	// A .gitignore that misses .sageox/cache lists the cache here. gcPreserveCache
+	// already copies it and gcRestoreUntracked skips it, so a copy here would
+	// only take a second cache's worth of disk.
+	var files []string
+	for _, relPath := range strings.Split(strings.TrimSpace(output), "\n") {
+		if relPath = strings.TrimSpace(relPath); relPath != "" && !strings.HasPrefix(relPath, ".sageox/cache/") {
+			files = append(files, relPath)
+		}
+	}
+	if len(files) == 0 {
 		return false, nil
 	}
 
-	files := strings.Split(output, "\n")
 	if err := os.MkdirAll(destDir, 0755); err != nil {
 		return false, fmt.Errorf("create untracked dir: %w", err)
 	}
 
 	copied := 0
 	for _, relPath := range files {
-		relPath = strings.TrimSpace(relPath)
-		if relPath == "" {
-			continue
-		}
-
 		// guard against path traversal and symlink escape
 		absResolved, err := filepath.Abs(filepath.Join(repoPath, relPath))
 		if err != nil {

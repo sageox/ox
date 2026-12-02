@@ -293,3 +293,28 @@ func TestTeamContextGC_SizesTheCloneByItsFiles(t *testing.T) {
 
 	assert.Contains(t, logs.String(), "gc: reclone complete")
 }
+
+// TestGC_UntrackedCaptureLeavesTheCacheToItsOwnBackup: a checkout whose
+// .gitignore misses .sageox/cache lists the cache as untracked. Failure
+// prevented: the untracked capture copied the cache a second time, a copy
+// restore never reads, on a disk the size check sized for one.
+func TestGC_UntrackedCaptureLeavesTheCacheToItsOwnBackup(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: real git repositories")
+	}
+	s := gcTestScheduler(t)
+	repo := t.TempDir()
+	gcInitGitRepo(t, repo)
+	cache := filepath.Join(repo, ".sageox", "cache", "sessions", "raw.jsonl")
+	require.NoError(t, os.MkdirAll(filepath.Dir(cache), 0o755))
+	require.NoError(t, os.WriteFile(cache, []byte("{}\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "notes.txt"), []byte("mine"), 0o644))
+	dest := filepath.Join(t.TempDir(), "untracked")
+
+	has, err := s.gcCaptureUntracked(t.Context(), repo, dest)
+
+	require.NoError(t, err)
+	assert.True(t, has)
+	assert.FileExists(t, filepath.Join(dest, "notes.txt"), "real untracked files are still captured")
+	assert.NoDirExists(t, filepath.Join(dest, ".sageox"))
+}
