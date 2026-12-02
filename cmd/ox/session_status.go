@@ -599,6 +599,9 @@ func runSessionStatus(cmd *cobra.Command, args []string) error {
 		if notice := liveStreamNoticeFor(state); notice != "" {
 			fmt.Printf("    %s\n", cli.StyleWarning.Render(notice))
 		}
+		if notice := idleNoticeFor(state); notice != "" {
+			fmt.Printf("    %s\n", cli.StyleDim.Render(notice))
+		}
 	}
 
 	fmt.Println()
