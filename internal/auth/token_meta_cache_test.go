@@ -30,10 +30,8 @@ func withTempCacheDir(t *testing.T) string {
 	t.Setenv("HOME", tmp) // legacy fallback respects HOME
 	// The process remembers a failed fetch per endpoint for a minute. An
 	// earlier test's closed server frees a port this test's server can reuse,
-	// so each test starts and ends with no remembered failures.
-	forgetFailures := func() { tokenMetaFetchFailedAt = map[string]time.Time{} }
-	forgetFailures()
-	t.Cleanup(forgetFailures)
+	// so each test starts with no remembered failures.
+	tokenMetaFetchFailedAt = map[string]time.Time{}
 	return tmp
 }
 
