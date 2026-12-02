@@ -2,6 +2,7 @@ package symbols
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -81,6 +82,115 @@ func add(a int, b int) int {
 	}
 	if addSym.Signature == "" {
 		t.Error("expected non-empty Signature for add function")
+	}
+}
+
+// TestExtract_Go_EveryDefinitionForm checks that each Go definition form is
+// extracted exactly once, under its own name and kind.
+// Failure prevented: a gotreesitter upgrade changes the bundled tags query and
+// a definition form silently drops out of CodeDB (v0.59.0 dropped const and
+// var), only some names of a multi-name declaration survive (v0.13.0 kept the
+// last, v0.59.0 with a `name:` field the first), or a return type is recorded
+// as a function (v0.13.0 did).
+func TestExtract_Go_EveryDefinitionForm(t *testing.T) {
+	t.Parallel()
+
+	src := `package main
+
+const Timeout = 60
+
+const w, h = 512, 512
+
+const (
+	First = iota
+	Second
+)
+
+var Registry = map[string]int{}
+
+var alias = Registry
+
+var (
+	hits   int
+	misses int
+)
+
+type Server struct{}
+
+type Store interface {
+	Get(key string) (string, error)
+}
+
+type ID = string
+
+func Run() error { return nil }
+
+func (s *Server) Serve() bool { return true }
+`
+	syms, _ := Extract(src, "go")
+	got := map[string][]string{} // name -> one kind per extracted symbol
+	for _, s := range syms {
+		got[s.Name] = append(got[s.Name], s.Kind)
+	}
+	for _, want := range []struct{ name, kind string }{
+		{"Timeout", "constant"},
+		{"w", "constant"},
+		{"h", "constant"},
+		{"First", "constant"},
+		{"Second", "constant"},
+		{"Registry", "variable"},
+		{"alias", "variable"},
+		{"hits", "variable"},
+		{"misses", "variable"},
+		{"Server", "struct"},
+		{"Store", "interface"},
+		{"Get", "method"},
+		{"ID", "type"},
+		{"Run", "function"},
+		{"Serve", "method"},
+	} {
+		if kinds := got[want.name]; len(kinds) != 1 || kinds[0] != want.kind {
+			t.Errorf("%s: extracted as %v, want exactly [%s]", want.name, kinds, want.kind)
+		}
+	}
+	for _, typ := range []string{"error", "bool", "string"} {
+		if kinds, ok := got[typ]; ok {
+			t.Errorf("type %q extracted as a definition %v", typ, kinds)
+		}
+	}
+}
+
+// TestExtract_Go_MultiNameDeclarationsAreSiblings checks that the names in one
+// declaration share the declaration's parent.
+// Failure prevented: each name in `const w, h = 1, 2` takes the whole spec's
+// span, equal spans were read as nesting, and CodeDB stored `h` as a child of
+// `w` and a function's local `b` as a child of `a`.
+func TestExtract_Go_MultiNameDeclarationsAreSiblings(t *testing.T) {
+	t.Parallel()
+
+	src := `package main
+
+const w, h = 512, 512
+
+func size() {
+	var a, b int
+}
+`
+	syms, _ := Extract(src, "go")
+	parent := map[string]string{} // name -> parent name, "" at top level
+	for _, s := range syms {
+		parent[s.Name] = ""
+		if s.ParentIdx >= 0 {
+			parent[s.Name] = syms[s.ParentIdx].Name
+		}
+	}
+	for name, want := range map[string]string{"w": "", "h": "", "a": "size", "b": "size"} {
+		got, ok := parent[name]
+		if !ok {
+			t.Errorf("%s: not extracted", name)
+		} else if got != want {
+			t.Errorf("%s: parent %q, want %q", name, got, want)
+		}
 	}
 }
 
@@ -365,6 +475,11 @@ func TestAssignContainingSymbols(t *testing.T) {
 	}
 }
 
+// TestExtract_Go_ReturnType checks the return type of a function, a method and
+// an interface method.
+// Failure prevented: an interface method, which has no body, gets no return
+// type and `returns:` search misses it, or a method's return type starts at
+// its receiver (`Serve() bool`).
 func TestExtract_Go_ReturnType(t *testing.T) {
 	t.Parallel()
 	src := `package main
@@ -372,17 +487,23 @@ func TestExtract_Go_ReturnType(t *testing.T) {
 func add(a, b int) int {
 	return a + b
 }
+
+func (s *Server) Serve() bool { return true }
+
+type Store interface {
+	Get(key string) (string, error)
+}
 `
 	syms, _ := Extract(src, "go")
+	got := map[string]string{}
 	for _, s := range syms {
-		if s.Name == "add" {
-			if !strings.Contains(s.ReturnType, "int") {
-				t.Errorf("add ReturnType = %q, want contains 'int'", s.ReturnType)
-			}
-			return
+		got[s.Name] = s.ReturnType
+	}
+	for name, want := range map[string]string{"add": "int", "Serve": "bool", "Get": "(string, error)"} {
+		if got[name] != want {
+			t.Errorf("%s ReturnType = %q, want %q", name, got[name], want)
 		}
 	}
-	t.Fatal("did not find add function")
 }
 
 func TestExtract_Rust_ReturnType(t *testing.T) {
@@ -455,6 +576,53 @@ func TestExtract_LargeFile(t *testing.T) {
 	syms, _ := Extract(b.String(), "go")
 	if len(syms) < 500 {
 		t.Errorf("expected >= 500 symbols from large file, got %d", len(syms))
+	}
+}
+
+// TestExtract_ParseMemoryIsReleased checks that a parse's memory is released
+// once Extract returns.
+// Failure prevented: memory from large parses stays live, and a first-time
+// index of a big repository runs out of memory. gotreesitter v0.13.0 keeps up
+// to four released parse arenas with room for up to 2M nodes each: after this
+// test's three parses, 75 MiB was still live on v0.13.0 and 4 MiB on v0.59.0.
+func TestExtract_ParseMemoryIsReleased(t *testing.T) {
+	if testing.Short() {
+		t.Skip("parses 192 KiB of generated source: seconds under -race")
+	}
+	// Not parallel: the assertion reads the process-wide heap, and this
+	// package's parallel tests start only after its sequential tests finish.
+	sources := []struct{ lang, function string }{
+		{"go", "func handler%[1]d(items []int) (int, error) {\n\ttotal := 0\n\tfor _, v := range items {\n\t\ttotal += v * %[1]d\n\t}\n\treturn total, nil\n}\n\n"},
+		{"python", "def handler%[1]d(items):\n    return sum(v * %[1]d for v in items if v %% 2 == 0)\n\n\n"},
+		{"typescript", "export function handler%[1]d(items: number[]): number {\n  return items.filter((v) => v %% 2 === 0).reduce((a, v) => a + v * %[1]d, 0);\n}\n\n"},
+	}
+	liveHeap := func() int64 {
+		// Twice: sync.Pool keeps its objects through one GC.
+		runtime.GC()
+		runtime.GC()
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		return int64(ms.HeapAlloc)
+	}
+
+	// A small parse in each language first, so state built on first use is not
+	// counted as memory a parse keeps.
+	for _, s := range sources {
+		Extract(fmt.Sprintf(s.function, 0), s.lang)
+	}
+	before := liveHeap()
+	for _, s := range sources {
+		var b strings.Builder
+		n := 0
+		for ; b.Len() < 64<<10; n++ {
+			fmt.Fprintf(&b, s.function, n)
+		}
+		if syms, _ := Extract(b.String(), s.lang); len(syms) < n {
+			t.Errorf("%s: extracted %d symbols from %d functions; a partial parse makes the heap check meaningless", s.lang, len(syms), n)
+		}
+	}
+	if grew := liveHeap() - before; grew > 32<<20 {
+		t.Errorf("live heap grew %d MiB after parsing three 64 KiB files; Extract must not keep parse memory once it returns", grew>>20)
 	}
 }
 

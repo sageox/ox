@@ -44,6 +44,18 @@ var (
 	langCache    map[string]*langEntry // keyed by lowercase language name
 )
 
+// extraTagsQueries adds definitions that gotreesitter's bundled tags query
+// for a language leaves out. Its Go query (v0.59.0) tags no const or var
+// declarations, so without these lines Go const and var declarations drop
+// out of CodeDB. The patterns name no field: with `name:`, v0.59.0 returns
+// only the first name of a const spec such as `const w, h = 1, 2`.
+var extraTagsQueries = map[string]string{
+	"go": `
+(const_spec (identifier) @name) @definition.constant
+(var_spec (identifier) @name) @definition.variable
+`,
+}
+
 func initLangs() {
 	langInitOnce.Do(func() {
 		langCache = make(map[string]*langEntry, len(langToExt))
@@ -56,6 +68,7 @@ func initLangs() {
 			if tq == "" {
 				continue
 			}
+			tq += extraTagsQueries[lang]
 			l := entry.Language()
 			if l == nil {
 				continue
@@ -183,8 +196,16 @@ func assignParents(syms []Symbol) {
 	for _, origIdx := range indices {
 		sym := &syms[origIdx]
 
-		// pop entries that ended before this symbol starts
-		for len(stack) > 0 && stack[len(stack)-1].endByte <= sym.startByte {
+		// Pop entries that ended before this symbol starts, and entries with
+		// exactly its span: a declaration naming several symbols
+		// (`const w, h = 1, 2`) gives each name the declaration's span, and
+		// those names are siblings.
+		for len(stack) > 0 {
+			top := stack[len(stack)-1]
+			sameSpan := syms[top.idx].startByte == sym.startByte && top.endByte == sym.endByte
+			if !sameSpan && top.endByte > sym.startByte {
+				break
+			}
 			stack = stack[:len(stack)-1]
 		}
 
