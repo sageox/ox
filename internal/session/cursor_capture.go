@@ -176,7 +176,7 @@ func drainCursorSourceLocked(ctx context.Context, projectRoot, sessionPath, home
 	if err := syncCursorRecordingDirectory(state); err != nil {
 		return nil, fmt.Errorf("sync Cursor checkpoint before recovery: %w", err)
 	}
-	if err := recoverRawAppend(rawPath, state.SourceOffset); err != nil {
+	if err := recoverRawAppend(rawPath, state.SourceOffset, unknownEpoch); err != nil {
 		return nil, fmt.Errorf("recover Cursor capture: %w", err)
 	}
 	matched, err := ReconcileRawPrefix(rawPath, state.EntryCount, converted, projectRoot)

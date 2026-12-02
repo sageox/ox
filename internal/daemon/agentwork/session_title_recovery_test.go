@@ -268,7 +268,9 @@ func TestRecoveryNeverWritesATitleReadDuringAnOpenPause(t *testing.T) {
 func TestRecoverySuppressesTheResultOfAMaskedCredentialCommand(t *testing.T) {
 	const secret = "correct-horse-battery-staple"
 	after := time.Now()
-	call := adapters.RawEntry{Timestamp: after, Role: adapterprotocol.RoleTool, ToolName: "Bash", CallID: "toolu_op",
+	// the call was written during the pause (a minute long, ending two minutes
+	// before the result), the result after the resume
+	call := adapters.RawEntry{Timestamp: after.Add(-2*time.Minute + 10*time.Second), Role: adapterprotocol.RoleTool, ToolName: "Bash", CallID: "toolu_op",
 		ToolInput: `{"command":"op item get vault-login --fields password --reveal"}`}
 	result := adapters.RawEntry{Timestamp: after, Role: adapterprotocol.RoleTool, ToolOutput: secret, CallID: "toolu_op"}
 	callLine := `{"type":"tool","tool_name":"Bash","call_id":"toolu_op","tool_input":"{\"command\":\"op item get vault-login --fields password --reveal\"}"}`

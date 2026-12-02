@@ -179,6 +179,11 @@ func init() {
 		"re-check a quarantined recording's native source during session recover")
 	_ = agentCmd.PersistentFlags().MarkHidden("release-quarantine")
 
+	// abandon-unread-tail: `session recover` finalizes the cache of a stop whose
+	// native transcript could not be read, giving up the turns it owes
+	agentCmd.PersistentFlags().Bool("abandon-unread-tail", false,
+		"during session recover, publish what was captured and give up the turns of an unreadable native transcript")
+
 	// Flags consumed by agent session subcommands via manual arg parsing
 	// (parseTitle, parseCapturePriorFile, parseSessionID, parseAdapter).
 	// They are registered here so cobra doesn't reject them as unknown
@@ -769,6 +774,7 @@ func runWithAgentID(cmd *cobra.Command, agentID string, args []string) error {
 			return runAgentSessionSubagentList(inst)
 		case "recover":
 			release, _ := cmd.Flags().GetBool("release-quarantine")
+			abandonUnreadTail, _ = cmd.Flags().GetBool("abandon-unread-tail")
 			return recoverAgentSessionNamed(inst, release, firstPositional(sessionArgs))
 		case "abort":
 			return runAgentSessionAbort(inst, cmd, sessionArgs)

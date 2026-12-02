@@ -233,12 +233,35 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 	}
 
 	// Cursor already masks its native capture. Other adapters keep paused
-	// entries locally, so mask the raw file itself before deriving or publishing
-	// anything from it (not just the in-memory summary input).
-	if state.AdapterName != "cursor" {
-		if err := maskCachedRecordingForPublication(rawPath, projectRoot, state); err != nil {
-			return nil, err
+	// entries locally, so the recording is masked before anything is derived
+	// from it or published (not just the in-memory summary input). The masked
+	// form is staged beside raw.jsonl and replaces it only once every step that
+	// can still fail the stop has succeeded: until then the append-only cache
+	// and its checkpoint stay consistent for recovery.
+	snapshot, mask, err := stagePublicationMask(rawPath, projectRoot, state)
+	if err != nil {
+		return nil, err
+	}
+	published := snapshot == ""
+	defer func() {
+		if !published {
+			_ = os.Remove(snapshot)
 		}
+	}()
+	publishMask := func() error {
+		if published {
+			return nil
+		}
+		if err := publishStagedMask(rawPath, snapshot, mask); err != nil {
+			return err
+		}
+		published = true
+		return nil
+	}
+	// what is read, stamped and derived from until the hand-off
+	readPath := rawPath
+	if snapshot != "" {
+		readPath = snapshot
 	}
 
 	// The header was written at start, before any /clear or resume could add
@@ -248,8 +271,8 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 	// Appended rather than rewritten: a parallel PostToolUse hook may still
 	// hold the file open. Best-effort: meta.json gets the same values from
 	// state regardless.
-	stoppedAt := session.ResolveStoppedAt(state.StoppedAt, rawPath, time.Now())
-	if err := session.StampRawCarrier(rawPath, session.CarrierStamp{
+	stoppedAt := session.ResolveStoppedAt(state.StoppedAt, readPath, time.Now())
+	if err := session.StampRawCarrier(readPath, session.CarrierStamp{
 		NativeSessions: state.NativeSessions,
 		TraceCapture:   state.Trace,
 		StoppedAt:      stoppedAt,
@@ -258,7 +281,7 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 	}
 
 	// read back the completed raw.jsonl to generate artifacts
-	storedSession, err := session.ReadSessionFromPath(rawPath)
+	storedSession, err := session.ReadSessionFromPath(readPath)
 	if err != nil {
 		return nil, fmt.Errorf("read incremental raw.jsonl: %w", err)
 	}
@@ -271,6 +294,9 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 		// flag (a first batch that is not a JSON line keeps no entry), and the
 		// stream may still withhold one: settle the notice here too
 		collectLiveSecretWithheldNotices(result, state)
+		if err := publishMask(); err != nil {
+			return nil, err
+		}
 		return result, nil
 	}
 
@@ -279,7 +305,7 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 	// files, and `ox` retrieval commands. Strictly best-effort against the LOCAL
 	// raw.jsonl (real content, per the cache-only rule); it appends to the
 	// session's context-trace and NEVER affects the recording result.
-	tagSessionConsults(projectRoot, state.SessionPath, rawPath)
+	tagSessionConsults(projectRoot, state.SessionPath, readPath)
 
 	// reconstruct session entries from stored raw for event generation and summary
 	sessionEntries := make([]session.Entry, 0, len(storedSession.Entries))
@@ -383,6 +409,11 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 	default:
 		result.SummaryPrompt = session.BuildSummaryPrompt(sessionEntries, result.RawPath, result.LedgerSessionDir)
 		_ = session.WriteNeedsSummaryMarker(sessionCacheDir, result.RawPath, result.LedgerSessionDir)
+	}
+	// every step that can fail the stop is behind: the masked recording becomes
+	// the cache the upload below publishes
+	if err := publishMask(); err != nil {
+		return nil, err
 	}
 
 	// generate all session artifacts via shared path
@@ -503,28 +534,57 @@ type finalDrainFrom struct {
 	// place in it. It is read whole and reconciled instead
 	// (RawWriter.ReconcileCompactedTail), never read from that cursor.
 	reconcileAfter *time.Time
+	// reconcileReason is why (session.ReasonCursorMoved, ReasonCursorBeyondSource).
+	reconcileReason string
 }
 
 // finalDrainStart decides where the final drain reads from: the cursor, pinned
 // while it ends the captured prefix, or the whole transcript reconciled
-// against the capture when the cursor is already beyond it. The two differ
-// only in what the stop found first: a cursor that moves between attempts is
-// a replacement under way, and defers.
+// against the capture when the cursor no longer names a place in it. The
+// persisted cursor mark decides when there is one (session.CursorMark): bytes
+// that moved before the cursor, or a shorter file, reconcile; unreadable
+// defers the stop. With none (an older recording, or an adapter whose cursor
+// is not a byte offset), only a file shorter than the cursor reconciles, and
+// Claude Code's cursor is pinned as the stop first finds it. A cursor that
+// moves between attempts is a replacement under way, and defers.
 func finalDrainStart(state *session.RecordingState, rawPath string, readOffset int64, skipDrain bool) (finalDrainFrom, error) {
 	from := finalDrainFrom{offset: readOffset}
 	if skipDrain {
 		return from, nil
 	}
-	if info, err := os.Stat(state.SessionFile); err == nil && info.Mode().IsRegular() && info.Size() < readOffset {
-		newest, err := session.NewestCapturedTime(rawPath)
-		if err != nil {
-			return from, fmt.Errorf("reconcile a compacted transcript: %w", err)
+	// a read that starts at the start boundary, not the cursor, has no cursor
+	// to check
+	check := session.CursorUnpinned
+	if readOffset == state.SourceOffset {
+		var err error
+		if check, err = state.CheckCursor(); err != nil {
+			return from, err
 		}
-		from.reconcileAfter = &newest
+	}
+	if reason := state.StaleCursorReason(check, readOffset); reason != "" {
+		if reason == session.ReasonCursorMoved && state.IsSuspended() {
+			// The recovered turns would land inside the pause's line range,
+			// which publication masks by position. The stop closes that range
+			// where it stands, as a resume would, and the reconcile then
+			// places each turn by time: pause-time turns are masked, pre-pause
+			// turns land after the closed range and publish.
+			if err := closePauseForStop(state); err != nil {
+				return from, fmt.Errorf("close the pause for the stop: %w", err)
+			}
+		}
+		newest, err := session.ReconcileCutoff(state, rawPath)
+		if err != nil {
+			return from, err
+		}
+		from.reconcileAfter, from.reconcileReason = &newest, reason
 		return from, nil
 	}
 	if state.AdapterName == "claude-code" {
-		from.boundary = session.PinCursor(state.SessionFile, readOffset)
+		if check == session.CursorHeld {
+			from.boundary = state.PersistedCursorPin()
+		} else {
+			from.boundary = session.PinCursor(state.SessionFile, readOffset)
+		}
 	}
 	return from, nil
 }
@@ -594,6 +654,7 @@ func drainFinalTail(projectRoot string, state *session.RecordingState, rawPath s
 			return fmt.Errorf("claude source changed repository during final drain: %w", err)
 		}
 	}
+	allEntries := entries // every call of the read, before the start filter
 	if len(entries) > 0 {
 		slog.Info("finalize: drain result", "entries_read", len(entries), "new_offset", newOffset)
 
@@ -623,6 +684,7 @@ func drainFinalTail(projectRoot string, state *session.RecordingState, rawPath s
 			}
 			if from.reconcileAfter != nil {
 				writer.ReconcileCompactedTail(*from.reconcileAfter)
+				writer.SetReconcileContext(allEntries)
 			}
 			batch, appendErr := writer.AppendRecordingBatch(filepath.Join(state.SessionPath, ".recording.json"), drainEntries, newOffset, atRead)
 			closeErr := writer.Close()
@@ -664,6 +726,48 @@ func drainFinalTail(projectRoot string, state *session.RecordingState, rawPath s
 // logFinalDrainReconciled records a final drain that read a compacted
 // transcript whole (finalDrainFrom.reconcileAfter): ids and counts only.
 func logFinalDrainReconciled(state *session.RecordingState, from finalDrainFrom, read, appended int) {
-	slog.Info("final_drain_reconciled", "reason", "cursor_beyond_source", "session_id", state.SessionID, "agent_id", state.AgentID,
+	slog.Info("final_drain_reconciled", "reason", from.reconcileReason, "session_id", state.SessionID, "agent_id", state.AgentID,
 		"cursor", from.offset, "entries_read", read, "entries_appended", appended)
+}
+
+// pauseClosedByStop marks the lifecycle event a stop closes an open pause with
+// (session.LifecycleEvent.Reason).
+const pauseClosedByStop = "pause_closed_by_stop"
+
+// closeOpenPause closes s's open pause at its current entry count, as a resume
+// would, but as a stop event (session.LifecycleEvent.Reason): what was written
+// during the pause stays inside the closed range, masked at publication, and
+// what is appended after it is outside it. False when nothing was open.
+func closeOpenPause(s *session.RecordingState, at time.Time) bool {
+	if s.SuspendedAt == nil {
+		return false
+	}
+	s.SuspendedAt = nil
+	s.Lifecycle = append(s.Lifecycle, session.LifecycleEvent{
+		Action: session.LifecycleActionStop, At: at, Seq: s.EntryCount, Epoch: s.TranscriptEpoch, Reason: pauseClosedByStop,
+	})
+	return true
+}
+
+// closePauseForStop closes state's open pause (closeOpenPause), persisted, and
+// updates state to match. A stop is one-way: if it does not finish, recovery
+// finishes it from this state (a closed pause, the reconciled turns after it).
+func closePauseForStop(state *session.RecordingState) error {
+	at := time.Now().UTC()
+	if state.StoppedAt != nil {
+		at = *state.StoppedAt
+	}
+	var closed *session.RecordingState
+	if err := session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
+		if closeOpenPause(s, at) {
+			closed = s
+		}
+	}); err != nil {
+		return err
+	}
+	if closed != nil {
+		state.SuspendedAt, state.Lifecycle = closed.SuspendedAt, closed.Lifecycle
+		slog.Info("session_stop_closed_pause", "session_id", state.SessionID, "agent_id", state.AgentID, "seq", closed.EntryCount)
+	}
+	return nil
 }
