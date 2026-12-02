@@ -572,8 +572,16 @@ func TestBlueGreenGC_PreExistingOldDir(t *testing.T) {
 	assert.True(t, issue.RequiresConfirm)
 	assert.True(t, scheduler.WorkspaceRegistry().GetLastGCTime("team_preold").IsZero(), "no reclone while it is kept")
 
-	// once a person has removed it, GC goes ahead
+	// once a person has removed it, GC stops asking about it, even on a pass
+	// that then skips the reclone for space
 	require.NoError(t, os.RemoveAll(oldPath))
+	scheduler.gcFreeBytesTestHook = func(string) (uint64, error) { return gcMinFreeBytes, nil }
+	assert.Equal(t, gcSkippedNoSpace, scheduler.runBlueGreenGC(ctx, ws))
+	_, raised = scheduler.issues.GetIssue(IssueTypeGCKeptPreviousCheckout, "preold-team")
+	assert.False(t, raised, "the copy it asked about is gone")
+
+	// with room, GC goes ahead
+	scheduler.gcFreeBytesTestHook = nil
 	assert.Equal(t, gcSuccess, scheduler.runBlueGreenGC(ctx, ws))
 	assert.FileExists(t, filepath.Join(teamDir, "SOUL.md"))
 	assert.NoDirExists(t, teamDir+".new")

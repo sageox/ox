@@ -784,6 +784,9 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 		}
 		_ = os.Remove(keptMarker)
 		_ = os.Remove(swapMarker)
+		if s.issues != nil {
+			s.issues.ClearIssue(IssueTypeGCKeptPreviousCheckout, wsLabel)
+		}
 	}
 	var carryErr error
 	if _, err := os.Stat(oldPath); err == nil {
