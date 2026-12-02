@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -249,6 +250,77 @@ func RemoveStaleLockFiles(gitDir string) (removed []string, errs []error) {
 		}
 	}
 	return removed, errs
+}
+
+// StaleTmpPackAge is how long a temporary pack file must go unwritten before
+// RemoveStaleTmpPacks treats it as left behind. git writes a fetch's tmp_pack_*
+// as the data arrives, so an hour without a write is a fetch that ended
+// without finishing, or one stalled for that long.
+const StaleTmpPackAge = time.Hour
+
+// fetchTmpPrefixes name the temporary files git writes in objects/pack while
+// it receives a pack: the pack, its index and its reverse index. git renames
+// them into place only once they are complete.
+var fetchTmpPrefixes = []string{"tmp_pack_", "tmp_idx_", "tmp_rev_"}
+
+// RemoveStaleTmpPacks removes the temporary files a failed fetch leaves in
+// gitDir/objects/pack, once nothing has written to them for StaleTmpPackAge,
+// and returns their names and the bytes they held. A fetch that fails, as one
+// does on a full disk, leaves its tmp_pack_* holding every byte written so far,
+// and git removes it only in prune or gc once it is older than gc.pruneExpire,
+// two weeks by default.
+//
+// Removing one cannot lose data: until git renames a temporary pack into
+// place, its objects are still where they came from, the server for a fetch
+// or the existing packs for a repack. It removes only regular files directly
+// inside objects/pack, and refuses to look when .git, objects or objects/pack
+// is not a real directory, so a symbolic link cannot point it outside the
+// clone. It takes no lock: callers hold the clone's repo lock so that no ox
+// git operation in it is writing one.
+func RemoveStaleTmpPacks(gitDir string) (removed []string, freed int64, errs []error) {
+	packDir := filepath.Join(gitDir, "objects", "pack")
+	for _, dir := range []string{gitDir, filepath.Dir(packDir), packDir} {
+		info, err := os.Lstat(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, 0, nil
+		}
+		if err == nil && !info.IsDir() {
+			err = errors.New("not a real directory")
+		}
+		if err != nil {
+			return nil, 0, []error{fmt.Errorf("%s: %w", dir, err)}
+		}
+	}
+	entries, err := os.ReadDir(packDir)
+	if err != nil {
+		return nil, 0, []error{fmt.Errorf("read %s: %w", packDir, err)}
+	}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !slices.ContainsFunc(fetchTmpPrefixes, func(prefix string) bool {
+			return strings.HasPrefix(entry.Name(), prefix)
+		}) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, fmt.Errorf("stat %s: %w", entry.Name(), err))
+			}
+			continue
+		}
+		if time.Since(info.ModTime()) < StaleTmpPackAge {
+			continue
+		}
+		if err := os.Remove(filepath.Join(packDir, entry.Name())); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, fmt.Errorf("remove %s: %w", entry.Name(), err))
+			}
+			continue
+		}
+		removed = append(removed, entry.Name())
+		freed += info.Size()
+	}
+	return removed, freed, errs
 }
 
 // RemoveAllLockFiles removes every *.lock file under gitDir, whatever its age
