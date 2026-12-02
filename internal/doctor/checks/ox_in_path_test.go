@@ -713,6 +713,64 @@ func TestOxInPathCheck_FixMovesAStaleBlockToTheRunningOx(t *testing.T) {
 	assert.NotContains(t, string(data), filepath.Dir(old))
 }
 
+// A block written before the guard existed still finds ox, so the probe
+// passes and the old code returned without running the writer. The block then
+// kept adding its directory in every nested zsh. The named fix upgrades it;
+// a plain report never edits a file.
+// Failure prevented: `--fix-slug ox-in-path` says "fine" and leaves the
+// duplicate-PATH block in place.
+func TestOxInPathCheck_FixUpgradesAWorkingUnguardedBlock(t *testing.T) {
+	home := isolateHome(t)
+	exe := fakeExecutable(t, "ox")
+	dir := filepath.Dir(exe)
+	unguarded := "# >>> ox >>>\nexport PATH=\"$PATH:" + dir + "\"\n# <<< ox <<<\n"
+	path := filepath.Join(home, ".zshenv")
+	require.NoError(t, os.WriteFile(path, []byte("a=1\n"+unguarded), 0o644))
+	newCheck := func() *OxInPathCheck {
+		return NewOxInPathCheckForTest(nil, probeSequence(found(exe)),
+			func() (string, error) { return exe, nil })
+	}
+
+	report := newCheck().Run(context.Background(), false)
+	assert.Equal(t, doctor.StatusPass, report.Status)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "a=1\n"+unguarded, string(data), "a report-only run must not edit the file")
+
+	fixed := newCheck().Run(context.Background(), true)
+
+	assert.Equal(t, doctor.StatusPass, fixed.Status, fixed.Message)
+	assert.Contains(t, fixed.Message, "updated")
+	data, err = os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "a=1\n"+zshenvBlock(dir), string(data))
+}
+
+// The upgrade must not touch a file that is already current or has no ox block.
+func TestOxInPathCheck_FixLeavesAWorkingCurrentOrAbsentBlockAlone(t *testing.T) {
+	home := isolateHome(t)
+	exe := fakeExecutable(t, "ox")
+	path := filepath.Join(home, ".zshenv")
+	run := func() doctor.CheckResult {
+		return NewOxInPathCheckForTest(nil, probeSequence(found(exe)),
+			func() (string, error) { return exe, nil }).Run(context.Background(), true)
+	}
+
+	// no file: ox is found some other way, nothing to write
+	assert.Equal(t, doctor.StatusPass, run().Status)
+	assert.NoFileExists(t, path)
+
+	// an up-to-date block: left byte for byte
+	current := "a=1\n" + zshenvBlock(filepath.Dir(exe))
+	require.NoError(t, os.WriteFile(path, []byte(current), 0o644))
+	result := run()
+	assert.Equal(t, doctor.StatusPass, result.Status)
+	assert.NotContains(t, result.Message, "updated")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, current, string(data))
+}
+
 // With no ox block in ~/.zshenv, a different ox earlier on the hook PATH is
 // not something an appended line can fix; the file must stay untouched.
 func TestOxInPathCheck_FixLeavesZshenvAloneForAMismatchWithoutOurBlock(t *testing.T) {

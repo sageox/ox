@@ -150,7 +150,7 @@ func (c *OxInPathCheck) Run(ctx context.Context, fix bool) doctor.CheckResult {
 			// cannot beat an ox that comes earlier.
 			if fix && kind == shellZsh && zshenvHasBlock(homeDir()) {
 				if outcome := EnsureZshenvPath(homeDir(), filepath.Dir(exePath)); outcome.Changed {
-					return c.afterZshenvWrite(ctx, shellPath, exePath, outcome)
+					return c.afterZshenvWrite(ctx, shellPath, exePath, outcome, "added")
 				}
 			}
 			return doctor.CheckResult{
@@ -162,6 +162,14 @@ func (c *OxInPathCheck) Run(ctx context.Context, fix bool) doctor.CheckResult {
 				),
 				Fix: "These should be the same install. Remove the stale entry (old PATH " +
 					"directory or leftover binary) so hooks and your interactive shell agree.",
+			}
+		}
+		// A block written before it skipped a directory already on PATH still
+		// finds ox, so the probe passes, but it adds the directory again in
+		// every nested zsh. The named fix brings it up to date.
+		if fix && exeErr == nil && kind == shellZsh && zshenvHasBlock(homeDir()) {
+			if outcome := EnsureZshenvPath(homeDir(), filepath.Dir(exePath)); outcome.Changed {
+				return c.afterZshenvWrite(ctx, shellPath, exePath, outcome, "updated")
 			}
 		}
 		if exeErr == nil {
@@ -183,7 +191,7 @@ func (c *OxInPathCheck) Run(ctx context.Context, fix bool) doctor.CheckResult {
 				if fix {
 					outcome := EnsureZshenvPath(homeDir(), dir)
 					if outcome.Changed {
-						return c.afterZshenvWrite(ctx, shellPath, exePath, outcome)
+						return c.afterZshenvWrite(ctx, shellPath, exePath, outcome, "added")
 					}
 					fixText += "\nox did not edit ~/.zshenv: " + zshenvSkipReason(outcome)
 				}
@@ -227,8 +235,11 @@ func (c *OxInPathCheck) Run(ctx context.Context, fix bool) doctor.CheckResult {
 // write is not a repair until a non-interactive zsh finds the running ox: a
 // guard above the block (for example `[[ -o interactive ]] || return`) makes
 // it a no-op, and an ox that comes earlier on the caller's PATH still wins.
-func (c *OxInPathCheck) afterZshenvWrite(ctx context.Context, shellPath, exePath string, outcome ZshenvOutcome) doctor.CheckResult {
-	added := fmt.Sprintf("added %s to %s", filepath.Dir(exePath), outcome.Path)
+func (c *OxInPathCheck) afterZshenvWrite(ctx context.Context, shellPath, exePath string, outcome ZshenvOutcome, verb string) doctor.CheckResult {
+	added := fmt.Sprintf("%s %s in %s", verb, filepath.Dir(exePath), outcome.Path)
+	if verb == "added" {
+		added = fmt.Sprintf("added %s to %s", filepath.Dir(exePath), outcome.Path)
+	}
 	undo := fmt.Sprintf("To undo, delete the lines from %q to %q.", zshenvBlockStart, zshenvBlockEnd)
 
 	// whatever else went wrong, an ox that comes first on the caller's PATH still wins

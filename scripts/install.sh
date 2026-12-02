@@ -202,14 +202,45 @@ in_default_hook_path() {
     return 1
 }
 
+# Seconds to wait for the probe shell. A ~/.zshenv that waits (a stalled
+# network call, a prompt) must not hang an install whose binary is in place.
+HOOK_PROBE_TIMEOUT=5
+
 # Print what a non-interactive zsh finds as ox, empty when it finds none.
 # Hooks start such a shell with a scrubbed environment, so the answer is the
 # one a hook gets, not the one this terminal gets. Returns 1 when zsh is
-# missing and nothing can be asked.
+# missing and nothing can be asked, and 2 when it did not answer within
+# HOOK_PROBE_TIMEOUT seconds (the shell is stopped; the answer is unknown).
+# There is no `timeout` on a stock macOS, so a small watchdog does the stopping.
 hook_shell_ox() {
-    local zsh_bin
+    local zsh_bin out pid watchdog timed_out=0 found
     zsh_bin=$(command -v zsh 2>/dev/null) || return 1
-    env -i HOME="${HOME:-}" ${ZDOTDIR:+ZDOTDIR="$ZDOTDIR"} PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$zsh_bin" -c 'command -v ox' 2>/dev/null | tail -n 1 || true
+    out=$(mktemp "${TMPDIR:-/tmp}/ox-hook-probe.XXXXXX" 2>/dev/null) || return 1
+    env -i HOME="${HOME:-}" ${ZDOTDIR:+ZDOTDIR="$ZDOTDIR"} PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$zsh_bin" -c 'command -v ox' >"$out" 2>/dev/null </dev/null &
+    pid=$!
+    (
+        waited=0
+        while [[ $waited -lt $HOOK_PROBE_TIMEOUT ]]; do
+            # no sleep, no watchdog: better an unbounded probe than a false timeout
+            sleep 1 || exit 0
+            waited=$((waited + 1))
+            kill -0 "$pid" 2>/dev/null || exit 0
+        done
+        kill "$pid" 2>/dev/null && : > "$out.timeout"
+    ) >/dev/null 2>&1 &
+    watchdog=$!
+    wait "$pid" 2>/dev/null || true
+    kill "$watchdog" 2>/dev/null || true
+    wait "$watchdog" 2>/dev/null || true
+    if [[ -e "$out.timeout" ]]; then
+        timed_out=1
+    fi
+    found=$(tail -n 1 "$out" 2>/dev/null) || true
+    rm -f "$out" "$out.timeout"
+    if [[ $timed_out -eq 1 ]]; then
+        return 2
+    fi
+    printf '%s\n' "$found"
 }
 
 # 0 when a non-interactive zsh already runs the ox installed in $1, by file
@@ -228,8 +259,16 @@ hook_shell_finds_installed_ox() {
 # otherwise (also when zsh is missing and nothing can be said).
 warn_if_hook_shell_cannot_find_ox() {
     local install_dir=$1
-    local found
-    found=$(hook_shell_ox) || return 0
+    local found rc=0
+    found=$(hook_shell_ox) || rc=$?
+    if [[ $rc -eq 2 ]]; then
+        log_warning "A non-interactive zsh did not answer within ${HOOK_PROBE_TIMEOUT}s, so I could not check that AI coding tools find $BINARY."
+        echo "If ~/.zshenv waits on a slow command, hooks may fail the same way. Run '$BINARY doctor' later to check."
+        echo ""
+        return 0
+    elif [[ $rc -ne 0 ]]; then
+        return 0
+    fi
     if [[ -z "$found" ]]; then
         log_warning "~/.zshenv is set up, but a non-interactive zsh still cannot find $BINARY."
         echo "Look in ~/.zshenv above the $BINARY block for a line that stops zsh early, such as [[ -o interactive ]] || return, and move the block above it."

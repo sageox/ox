@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from urllib.parse import urlparse
 
@@ -23,7 +24,7 @@ ARCHIVE = f"ox_{VERSION[1:]}_{PLATFORM}.tar.gz"
 RELEASES = "https://github.com/sageox/ox/releases"
 SYSTEM_TOOLS = ["bash", "cat", "chmod", "cut", "dirname", "basename", "grep",
                 "env", "gzip", "head", "mkdir", "mktemp", "mv", "rm", "sed", "sha256sum",
-                "tail", "tar", "tr", "uname"]
+                "sleep", "tail", "tar", "tr", "uname"]
 
 # Stands in for curl or wget. api.github.com always answers like an IP that has
 # used its 60 anonymous requests this hour; github.com serves the release.
@@ -290,8 +291,9 @@ class ZshenvPathTest(unittest.TestCase):
                        cwd=self.home, capture_output=True, text=True, timeout=60)
         self.assertEqual(oct(self.zshenv.stat().st_mode & 0o777), "0o600")
 
-    def finish(self, shell="/bin/zsh", on_path=False, install_dir=None, **extra_env):
-        """Run finish_install for an ox that already sits in install_dir."""
+    def finish(self, shell="/bin/zsh", on_path=False, install_dir=None, setup="", **extra_env):
+        """Run finish_install for an ox that already sits in install_dir.
+        `setup` is shell code that runs after the installer is sourced."""
         install_dir = install_dir or self.install_dir
         install_dir.mkdir(parents=True, exist_ok=True)
         fake = install_dir / "ox"
@@ -299,6 +301,7 @@ class ZshenvPathTest(unittest.TestCase):
         fake.chmod(0o755)
         path = str(self.bin) + (f":{install_dir}" if on_path else "")
         script = (f'source "{INSTALL_SH}"\n'
+                  f'{setup}\n'
                   f'LAST_INSTALL_PATH="{fake}"\n'
                   'finish_install\n')
         env = {"PATH": path, "HOME": str(self.home), "SHELL": shell}
@@ -483,6 +486,22 @@ class ZshenvPathTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.zshenv.read_text(), own, "the file was edited although a hook shell found ox")
         self.assertIn("is installed and ready", result.stdout)
+
+    # A ~/.zshenv that waits (a stalled network call, a prompt) must not hang the
+    # installer after the binary is already in place. The probe gives up and the
+    # answer is "unknown", like a missing zsh: the install is not failed over it.
+    def test_a_hook_shell_that_never_answers_does_not_hang_the_install(self):
+        zsh = self.bin / "zsh"
+        zsh.write_text("#!/bin/sh\nsleep 20\n")
+        zsh.chmod(0o755)
+        started = time.monotonic()
+        result = self.finish(setup="HOOK_PROBE_TIMEOUT=1")
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 15, "the probes must give up after the timeout")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.zshenv.read_text(), self.block(), "the block is still written")
+        self.assertIn("did not answer", result.stdout)
+        self.assertNotIn("Terminated", result.stdout + result.stderr)
 
     # The install is judged by whether a hook shell runs the installed ox, not by
     # how ~/.zshenv spells the line. A file that already works must not turn a
