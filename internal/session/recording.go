@@ -1417,6 +1417,8 @@ func MarkExplicitStop(projectRoot, agentID string) error {
 	if err := os.WriteFile(markerPath, []byte(time.Now().UTC().Format(time.RFC3339)), 0600); err != nil {
 		return fmt.Errorf("write explicit stop marker: %w", err)
 	}
+	// a stopped recording is never continued on the next prompt
+	ClearIdleEnded(projectRoot, agentID)
 	return nil
 }
 

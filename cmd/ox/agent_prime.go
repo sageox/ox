@@ -1716,6 +1716,7 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 		// Keep its signal until processing clears the state.
 		if state, err := session.LoadRecordingStateForAgent(projectRoot, agentID); agentType != "cursor" && err == nil && state == nil {
 			session.ConsumeExplicitStop(projectRoot, agentID)
+			session.ClearIdleEnded(projectRoot, agentID)
 		}
 		return nil
 	}

@@ -966,6 +966,11 @@ func continueIdleEndedRecording(ctx *HookContext, agentID string) {
 	if !ok {
 		return
 	}
+	// a coworker's stop outranks any marker: never restart what they stopped
+	if session.HasExplicitStop(ctx.ProjectRoot, agentID) {
+		session.ClearIdleEnded(ctx.ProjectRoot, agentID)
+		return
+	}
 	if state, err := session.LoadRecordingStateForAgent(ctx.ProjectRoot, agentID); err != nil || state != nil {
 		// the daemon writes the marker before it clears the ended recording:
 		// only another recording makes the marker moot

@@ -110,3 +110,27 @@ func (r *claudeRecordingFixture) idlePrompt(agentID, native, recordingSessionID 
 	return &HookContext{Phase: phasePrompt, AgentType: "claude-code", ProjectRoot: r.projectRoot, Marker: marker,
 		Input: &agentx.HookInput{SessionID: native, RawBytes: stdin}}
 }
+
+// A coworker's explicit stop outranks an idle end marker, whenever the marker
+// was written: the next prompt never restarts a recording they stopped.
+func TestClaudeIdleEnd_ExplicitStopIsNeverContinued(t *testing.T) {
+	r := newClaudeRecordingFixture(t)
+	const native = "8d2e3f40-2115-4d6a-9c3e-0d1e2f3a4b5c"
+	r.write(native, r.title(native))
+	agentID := r.prime(native)
+	first := r.recording(agentID)
+	require.NotNil(t, first)
+	require.NoError(t, session.ClearRecordingStateAt(first.SessionPath, first.SessionID))
+	end := session.IdleEnd{SessionID: first.SessionID}
+
+	require.NoError(t, session.MarkIdleEnded(r.projectRoot, agentID, end))
+	require.NoError(t, session.MarkExplicitStop(r.projectRoot, agentID))
+	_, ok := session.IdleEnded(r.projectRoot, agentID)
+	assert.False(t, ok, "a stop clears the idle end marker")
+
+	require.NoError(t, session.MarkIdleEnded(r.projectRoot, agentID, end))
+	require.NoError(t, handlePrompt(r.idlePrompt(agentID, native, first.SessionID)))
+	assert.Nil(t, r.recording(agentID), "a marker written after the stop restarts nothing")
+	_, ok = session.IdleEnded(r.projectRoot, agentID)
+	assert.False(t, ok)
+}
