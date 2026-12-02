@@ -966,8 +966,10 @@ func touchRecordingOnPrompt(ctx *HookContext, agentID string) {
 	if ctx.AgentType != "claude-code" {
 		return
 	}
-	state, err := session.LoadRecordingStateForAgent(ctx.ProjectRoot, agentID)
-	if err != nil || state == nil {
+	// only this machine's own recording: a marker a repository or Ledger
+	// writer controls never names where the prompt writes
+	state, local, err := session.LoadAgentRecording(ctx.ProjectRoot, agentID)
+	if err != nil || state == nil || !local {
 		return
 	}
 	err = fileutil.WithFileLock(context.Background(), filepath.Join(state.SessionPath, "raw.jsonl"), func() error {
@@ -995,7 +997,8 @@ func continueIdleEndedRecording(ctx *HookContext, agentID string) {
 		session.ClearIdleEnded(ctx.ProjectRoot, agentID)
 		return
 	}
-	if state, err := session.LoadRecordingStateForAgent(ctx.ProjectRoot, agentID); err != nil || state != nil {
+	// a marker this machine never started is not a recording here
+	if state, local, err := session.LoadAgentRecording(ctx.ProjectRoot, agentID); err != nil || (state != nil && local) {
 		// the daemon writes the marker before it clears the ended recording:
 		// only another recording makes the marker moot
 		if state != nil && state.SessionID != end.SessionID {

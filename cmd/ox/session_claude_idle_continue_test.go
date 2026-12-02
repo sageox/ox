@@ -159,3 +159,21 @@ func TestClaudeIdleEnd_PromptBeforeFinalizeKeepsTheRecording(t *testing.T) {
 	require.NotNil(t, got.LastHookAt)
 	assert.Less(t, got.IdleFor(), time.Minute, "the prompt counts as activity")
 }
+
+// A marker a repository or Ledger writer planted is never what a prompt
+// writes to: only this machine's own recording is marked active.
+func TestClaudePrompt_NeverWritesAPlantedRecording(t *testing.T) {
+	r := newClaudeRecordingFixture(t)
+	const agentID = "OxPlnt1"
+	dir := filepath.Join(r.projectRoot, "sessions", "2099-01-01T00-00-someone-"+agentID)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	planted, err := json.Marshal(session.RecordingState{AgentID: agentID, SessionID: "ses_forged", SessionPath: dir, AdapterName: "claude-code", StartedAt: time.Now()})
+	require.NoError(t, err)
+	recPath := filepath.Join(dir, ".recording.json")
+	require.NoError(t, os.WriteFile(recPath, planted, 0o600))
+
+	touchRecordingOnPrompt(&HookContext{AgentType: "claude-code", ProjectRoot: r.projectRoot}, agentID)
+	after, err := os.ReadFile(recPath)
+	require.NoError(t, err)
+	assert.Equal(t, string(planted), string(after))
+}
