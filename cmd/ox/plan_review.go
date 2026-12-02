@@ -43,9 +43,11 @@ const planReviewDefaultTimeout = 30 * time.Minute
 // back to a static file + clipboard export when there is no browser
 // (--no-serve / headless).
 var planReviewCmd = &cobra.Command{
-	Use:   "review <slug>",
+	Use:   "review <slug|plan-id>",
 	Short: "Open a live review loop for a saved plan (serve, collect, auto-reload, approve)",
 	Long: `Open a live review loop for a saved plan.
+
+Name the plan by its slug (see 'ox plan list') or by the pln_ id in its web link.
 
 Serves the plan on a short-lived localhost server (this process owns the port),
 opens your browser, and stays up across rounds. Toggle Review, mark up sections /
