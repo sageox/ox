@@ -1070,6 +1070,13 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 			}
 		}
 		written := w.lines - before
+		// pinned before the seal: a transcript that cannot be fingerprinted
+		// defers the batch, where a failure after it would leave a sealed
+		// journal for a cursor that never committed
+		cursorMark, err := NewCursorMark(state, newOffset)
+		if err != nil {
+			return err
+		}
 		if err := w.SealAppend(); err != nil {
 			return err
 		}
@@ -1077,6 +1084,7 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 		state.CommandRedactionVersion = 1
 		state.PendingCommandRedactions = w.cmdRedactor.pending
 		state.SourceOffset = newOffset
+		state.CursorMark = cursorMark
 		state.EntryCount += written
 		return nil
 	})

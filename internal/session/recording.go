@@ -225,8 +225,11 @@ type RecordingState struct {
 	// SourcePrefixSHA256 is the caller-validated hash of source bytes through
 	// SourceOffset. A known-zero pending source carries SHA-256 of empty bytes.
 	SourcePrefixSHA256 string `json:"source_prefix_sha256,omitempty"`
-	Origin             string `json:"origin,omitempty"`    // session origin: "human", "subagent", "agent" (from agentx.DetectOrigin)
-	CacheDir           string `json:"cache_dir,omitempty"` // cache directory when recording was created (diagnostic breadcrumb)
+	// CursorMark pins SourceOffset to the transcript bytes it ends, committed
+	// with it (CursorMark).
+	CursorMark *CursorMark `json:"cursor_mark,omitempty"`
+	Origin     string      `json:"origin,omitempty"`    // session origin: "human", "subagent", "agent" (from agentx.DetectOrigin)
+	CacheDir   string      `json:"cache_dir,omitempty"` // cache directory when recording was created (diagnostic breadcrumb)
 
 	// PublishingMode is session_publishing as the CLI resolved it at start
 	// (env > user > project > team, contract D13). Crash recovery reads it to

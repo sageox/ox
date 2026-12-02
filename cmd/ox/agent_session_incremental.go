@@ -503,28 +503,47 @@ type finalDrainFrom struct {
 	// place in it. It is read whole and reconciled instead
 	// (RawWriter.ReconcileCompactedTail), never read from that cursor.
 	reconcileAfter *time.Time
+	// reconcileReason is why (session.ReasonCursorMoved, ReasonCursorBeyondSource).
+	reconcileReason string
 }
 
 // finalDrainStart decides where the final drain reads from: the cursor, pinned
 // while it ends the captured prefix, or the whole transcript reconciled
-// against the capture when the cursor is already beyond it. The two differ
-// only in what the stop found first: a cursor that moves between attempts is
-// a replacement under way, and defers.
+// against the capture when the cursor no longer names a place in it. The
+// persisted cursor mark decides when there is one (session.CursorMark): bytes
+// that moved before the cursor, or a shorter file, reconcile; unreadable
+// defers the stop. With none (an older recording, or an adapter whose cursor
+// is not a byte offset), only a file shorter than the cursor reconciles, and
+// Claude Code's cursor is pinned as the stop first finds it. A cursor that
+// moves between attempts is a replacement under way, and defers.
 func finalDrainStart(state *session.RecordingState, rawPath string, readOffset int64, skipDrain bool) (finalDrainFrom, error) {
 	from := finalDrainFrom{offset: readOffset}
 	if skipDrain {
 		return from, nil
 	}
-	if info, err := os.Stat(state.SessionFile); err == nil && info.Mode().IsRegular() && info.Size() < readOffset {
+	// a read that starts at the start boundary, not the cursor, has no cursor
+	// to check
+	check := session.CursorUnpinned
+	if readOffset == state.SourceOffset {
+		var err error
+		if check, err = state.CheckCursor(); err != nil {
+			return from, err
+		}
+	}
+	if reason := state.StaleCursorReason(check, readOffset); reason != "" {
 		newest, err := session.NewestCapturedTime(rawPath)
 		if err != nil {
 			return from, fmt.Errorf("reconcile a compacted transcript: %w", err)
 		}
-		from.reconcileAfter = &newest
+		from.reconcileAfter, from.reconcileReason = &newest, reason
 		return from, nil
 	}
 	if state.AdapterName == "claude-code" {
-		from.boundary = session.PinCursor(state.SessionFile, readOffset)
+		if check == session.CursorHeld {
+			from.boundary = state.PersistedCursorPin()
+		} else {
+			from.boundary = session.PinCursor(state.SessionFile, readOffset)
+		}
 	}
 	return from, nil
 }
@@ -664,6 +683,6 @@ func drainFinalTail(projectRoot string, state *session.RecordingState, rawPath s
 // logFinalDrainReconciled records a final drain that read a compacted
 // transcript whole (finalDrainFrom.reconcileAfter): ids and counts only.
 func logFinalDrainReconciled(state *session.RecordingState, from finalDrainFrom, read, appended int) {
-	slog.Info("final_drain_reconciled", "reason", "cursor_beyond_source", "session_id", state.SessionID, "agent_id", state.AgentID,
+	slog.Info("final_drain_reconciled", "reason", from.reconcileReason, "session_id", state.SessionID, "agent_id", state.AgentID,
 		"cursor", from.offset, "entries_read", read, "entries_appended", appended)
 }

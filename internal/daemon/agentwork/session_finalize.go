@@ -3966,8 +3966,26 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	// captured turn; it is read whole instead, and only what is newer than the
 	// newest captured turn is new (RawWriter.ReconcileCompactedTail). Its
 	// positions are rebased here, as the stop's own drain rebases them.
+	//
+	// The same holds for a transcript replaced under a cursor that still lies
+	// inside it: bytes that moved before the cursor (the persisted
+	// session.CursorMark no longer matches) leave it mid-record or in other
+	// content, and a reader replays from the start. That is checked for any
+	// recovery that reads from a captured cursor; a transcript that cannot be
+	// read to tell defers it, keeping the marker.
 	var reconcileAfter *time.Time
-	if info, statErr := os.Stat(state.SessionFile); owesTail && len(captured) > 0 && statErr == nil && info.Mode().IsRegular() && info.Size() < state.SourceOffset {
+	reconcileReason := ""
+	if len(captured) > 0 {
+		check, err := state.CheckCursor()
+		if err != nil {
+			return false, err
+		}
+		reconcileReason = state.StaleCursorReason(check, state.SourceOffset)
+		if reconcileReason == session.ReasonCursorBeyondSource && !owesTail {
+			reconcileReason = "" // only a stop that owes its tail is reconciled by size alone
+		}
+	}
+	if reconcileReason != "" {
 		newest, err := session.NewestCapturedTime(rawPath)
 		if err != nil {
 			return false, fmt.Errorf("reconcile a compacted transcript: %w", err)
@@ -4165,7 +4183,7 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	// lines written, not entries handed in: a title can be decided into none
 	written := rw.Lines() - headerLines
 	if reconcileAfter != nil {
-		logger.Info("final_drain_reconciled", "reason", "cursor_beyond_source", "session_id", state.SessionID, "agent_id", state.AgentID,
+		logger.Info("final_drain_reconciled", "reason", reconcileReason, "session_id", state.SessionID, "agent_id", state.AgentID,
 			"entries_read", len(entries), "entries_captured", len(captured), "lines_written", written)
 	}
 	if footer != nil {

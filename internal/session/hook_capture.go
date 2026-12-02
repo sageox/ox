@@ -377,6 +377,7 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 				s.StartOffset = 0
 				s.StartOffsetKnown = false
 				s.TranscriptEpoch++
+				s.CursorMark = nil // pinned the old file
 			}); err != nil {
 				result.Status = "checkpoint-failed"
 				return result, fmt.Errorf("persist rediscovered transcript: %w", err)
@@ -470,8 +471,14 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 	if len(entries) == 0 {
 		// update offset even if no entries passed filter; the bytes count as
 		// consumed only once that checkpoint is durable
+		cursorMark, markErr := NewCursorMark(state, newOffset)
+		if markErr != nil {
+			result.Status = "checkpoint-failed"
+			return result, fmt.Errorf("pin cursor past filtered entries: %w", markErr)
+		}
 		if err := UpdateRecordingStateForAgent(projectRoot, agentID, func(s *RecordingState) {
 			s.SourceOffset = newOffset
+			s.CursorMark = cursorMark
 			if opts.MarkStatus != nil {
 				opts.MarkStatus(s, "no-entries-after-filter")
 			}
