@@ -310,6 +310,12 @@ func TestGC_UntrackedCaptureLeavesTheCacheToItsOwnBackup(t *testing.T) {
 	require.NoError(t, os.WriteFile(cache, []byte("{}\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "notes.txt"), []byte("mine"), 0o644))
 	dest := filepath.Join(t.TempDir(), "untracked")
+	// a global excludes file that ignores .sageox would make this pass vacuously
+	ls := exec.Command("git", "ls-files", "--others", "--exclude-standard")
+	ls.Dir = repo
+	untracked, err := ls.Output()
+	require.NoError(t, err)
+	require.Contains(t, string(untracked), ".sageox/cache/sessions/raw.jsonl")
 
 	has, err := s.gcCaptureUntracked(t.Context(), repo, dest)
 
