@@ -25,12 +25,13 @@ func buildDroidAdapterForTest(t *testing.T) string {
 	return bin
 }
 
-// Droid scans every project dir, so one it cannot read for another repo must
-// not turn every lookup into an error: that keeps an owed recording pending on
-// every sweep. A dir that could be this repo's still must, or a recording
+// Droid scans every project dir. A bucket it cannot read is skipped only when
+// the lookup names a session and that session's file is provably not in it: a
+// bucket's name proves nothing, as it may be a symlink alias of the repo. With
+// no session id any unreadable bucket keeps the lookup an error, or a recording
 // finalizes without a transcript the lookup never read. Checked across the
 // process boundary, where an error is only text and absence is an empty result.
-func TestExternalDroidFindSessionIgnoresAnUnreadableUnrelatedProject(t *testing.T) {
+func TestExternalDroidFindSessionSkipsAnUnreadableBucketOnlyOnEvidence(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the droid adapter binary")
 	}
@@ -72,17 +73,48 @@ func TestExternalDroidFindSessionIgnoresAnUnreadableUnrelatedProject(t *testing.
 		return SessionLookup{RepoRoot: repo, AgentID: "OxA1", Since: time.Now().Add(-time.Hour)}
 	}
 
-	t.Run("unrelated unreadable project is verified absence", func(t *testing.T) {
+	const id = "22222222-2222-2222-2222-222222222222"
+	// searchable but not listable: the bucket cannot be read, yet a direct probe
+	// of <bucket>/<id>.jsonl answers not-exist
+	searchOnly := func(t *testing.T, dir string) {
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		require.NoError(t, os.Chmod(dir, 0o311))
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	}
+
+	t.Run("an unreadable bucket whose session file is absent is verified absence", func(t *testing.T) {
 		sessions, repo := setup(t)
-		unlistable(t, filepath.Join(sessions, slug("/elsewhere/other-repo")))
-		_, err := ea.FindSessionFile(lookup(repo))
+		searchOnly(t, filepath.Join(sessions, slug("/elsewhere/other-repo")))
+		l := lookup(repo)
+		l.AgentSessionID = id
+		_, err := ea.FindSessionFile(l)
 		require.ErrorIs(t, err, ErrSessionNotFound)
 	})
 
-	t.Run("a project dir named for the repo that cannot be read is a failed lookup", func(t *testing.T) {
+	t.Run("an unreadable bucket with no session id is a failed lookup", func(t *testing.T) {
 		sessions, repo := setup(t)
-		unlistable(t, filepath.Join(sessions, slug(repo)))
+		unlistable(t, filepath.Join(sessions, slug("/elsewhere/other-repo")))
 		_, err := ea.FindSessionFile(lookup(repo))
+		require.Error(t, err)
+		require.NotErrorIs(t, err, ErrSessionNotFound)
+	})
+
+	t.Run("a bucket named for an alias of the repo is a failed lookup", func(t *testing.T) {
+		sessions, repo := setup(t)
+		alias := filepath.Join(t.TempDir(), "shortcut")
+		require.NoError(t, os.Symlink(repo, alias))
+		unlistable(t, filepath.Join(sessions, slug(alias)))
+		_, err := ea.FindSessionFile(lookup(repo))
+		require.Error(t, err)
+		require.NotErrorIs(t, err, ErrSessionNotFound)
+	})
+
+	t.Run("an unreadable bucket whose session file probe is denied is a failed lookup", func(t *testing.T) {
+		sessions, repo := setup(t)
+		unlistable(t, filepath.Join(sessions, slug("/elsewhere/other-repo")))
+		l := lookup(repo)
+		l.AgentSessionID = id
+		_, err := ea.FindSessionFile(l)
 		require.Error(t, err)
 		require.NotErrorIs(t, err, ErrSessionNotFound)
 	})

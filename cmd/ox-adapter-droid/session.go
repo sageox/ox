@@ -33,7 +33,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/sageox/ox/pkg/adapterruntime"
@@ -216,7 +215,7 @@ func findSessionFile(repoRoot, agentID, since, agentSessionID string) (string, i
 	sinceTime := parseSince(since)
 
 	// find project dirs that match this repo root
-	projectDir, err := findProjectDirForRepo(projectsDir, repoRoot)
+	projectDir, err := findProjectDirForRepo(projectsDir, repoRoot, agentSessionID)
 	if err != nil {
 		probeErrs = append(probeErrs, err)
 	}
@@ -277,12 +276,15 @@ func findSessionByUUID(projectsDir, uuid string) (string, error) {
 // It returns "" with a nil error only when every project dir that could be the
 // repo's was checked.
 //
-// Strictness rule: a dir whose owner could not be read still blocks absence
-// when its name could encode the repo (it may be the repo's own bucket), and is
-// skipped when the name cannot (see slugCouldEncode). A readable header naming
-// another cwd already settles a dir as another repo's. The by-uuid probe is
-// stricter: a file named for the requested session blocks wherever it sits.
-func findProjectDirForRepo(projectsDir, repoRoot string) (string, error) {
+// Strictness rule: a dir is skipped only on independent evidence, never on its
+// name (it may be named for a symlink alias of the repo). A readable header
+// naming another cwd settles a dir as another repo's. A dir whose owner could
+// not be read is skipped only when the lookup has a native session id and a
+// direct Lstat of <dir>/<id>.jsonl reports not-exist; any other probe error,
+// and every unreadable dir in a lookup with no id, blocks absence. The by-uuid
+// probe is stricter still: a file named for the requested session blocks
+// wherever it sits.
+func findProjectDirForRepo(projectsDir, repoRoot, agentSessionID string) (string, error) {
 	dirs, err := os.ReadDir(projectsDir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
@@ -301,52 +303,20 @@ func findProjectDirForRepo(projectsDir, repoRoot string) (string, error) {
 			return dirPath, nil
 		}
 		if err != nil {
-			if !slugCouldEncode(d.Name(), repoRoot) {
-				// no ids to log: slugs and paths are private
-				slog.Debug("droid_lookup_skipped_unrelated_bucket", "reason", "name_cannot_encode_repo")
-				continue
+			if agentSessionID != "" {
+				_, statErr := os.Lstat(filepath.Join(dirPath, agentSessionID+".jsonl"))
+				if errors.Is(statErr, fs.ErrNotExist) {
+					// no paths or slugs in the log: they are private
+					slog.Debug("droid_lookup_skipped_unreadable_bucket", "reason", "session_file_absent")
+					continue
+				} else if statErr != nil {
+					err = errors.Join(err, statErr)
+				}
 			}
 			probeErrs = append(probeErrs, err)
 		}
 	}
 	return "", errors.Join(probeErrs...)
-}
-
-// slugCouldEncode reports whether a project dir name could be Droid's slug for
-// repoRoot. Droid joins the cwd's components with "-" but does not document the
-// exact algorithm, so the comparison keeps only letters and digits: any
-// substitution of separator characters still compares equal, and only a name
-// that spells different path components is ruled out. Either side being a
-// prefix of the other is kept as a possible match, since a long slug may be
-// truncated. When in doubt the answer is true, because ruling a dir out lets
-// a lookup claim absence without reading it.
-func slugCouldEncode(name, repoRoot string) bool {
-	slug := slugSkeleton(name)
-	if slug == "" {
-		return true
-	}
-	candidates := []string{repoRoot}
-	if resolved, err := filepath.EvalSymlinks(repoRoot); err == nil {
-		candidates = append(candidates, resolved)
-	}
-	for _, candidate := range candidates {
-		repo := slugSkeleton(candidate)
-		if repo == "" || strings.HasPrefix(repo, slug) || strings.HasPrefix(slug, repo) {
-			return true
-		}
-	}
-	return false
-}
-
-// slugSkeleton lowercases s and drops everything but letters and digits.
-func slugSkeleton(s string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(s) {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
 }
 
 // projectDirMatchesRepo checks if any session in the dir has a session_start

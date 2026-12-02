@@ -337,10 +337,11 @@ func TestDroidDirProbesTellAGoneDirFromAnUnreadableOne(t *testing.T) {
 	})
 }
 
-// A project dir whose owner cannot be read blocks absence only when its name
-// could be this repo's slug. One that spells another path is another repo's, so
-// a failure inside it must not stall every lookup for the whole machine.
-func TestHandleFindSession_UnrelatedUnreadableProject(t *testing.T) {
+// A project dir whose owner cannot be read is skipped only on independent
+// evidence: a native session id whose direct file probe reports not-exist. Its
+// name proves nothing, since Droid names a bucket for the cwd it ran in, which
+// may be a symlink alias of the repo.
+func TestHandleFindSession_UnreadableProjectNeedsEvidenceToSkip(t *testing.T) {
 	skipUnlessChmodWorks := func(t *testing.T) {
 		t.Helper()
 		if runtime.GOOS == "windows" {
@@ -350,7 +351,6 @@ func TestHandleFindSession_UnrelatedUnreadableProject(t *testing.T) {
 			t.Skip("root lists a directory whatever its mode")
 		}
 	}
-	// a project dir that exists but cannot be listed
 	unlistable := func(t *testing.T, dir string) {
 		t.Helper()
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -361,47 +361,78 @@ func TestHandleFindSession_UnrelatedUnreadableProject(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
 	}
-	otherSlug := droidSlug("/elsewhere/other-repo")
+	wantIncomplete := func(t *testing.T, res *adapterprotocol.FindSessionResult, err error) {
+		t.Helper()
+		if err == nil || errors.Is(err, errNoTranscript) {
+			t.Fatalf("handleFindSession() = %+v, %v; want an incomplete-search error", res, err)
+		}
+	}
 
-	t.Run("unreadable unrelated project and no match is absence", func(t *testing.T) {
+	// the reverse of a symlinked repo root: the bucket is named for an alias
+	// that points at the repo, which only its unreadable contents can show
+	t.Run("a bucket named for an alias of the repo, no session id, is an error", func(t *testing.T) {
+		skipUnlessChmodWorks(t)
+		if runtime.GOOS == "windows" {
+			t.Skip("creating a symlink needs a privilege Windows test runners lack")
+		}
+		sessionsDir, repo := lookupRepo(t)
+		alias := filepath.Join(t.TempDir(), "shortcut")
+		if err := os.Symlink(repo, alias); err != nil {
+			t.Fatal(err)
+		}
+		unlistable(t, filepath.Join(sessionsDir, droidSlug(alias)))
+		res, err := handleFindSession(adapterprotocol.FindSessionParams{RepoRoot: repo})
+		wantIncomplete(t, res, err)
+	})
+
+	t.Run("an unrelated-looking unreadable bucket, no session id, is an error", func(t *testing.T) {
 		skipUnlessChmodWorks(t)
 		sessionsDir, repo := lookupRepo(t)
-		unlistable(t, filepath.Join(sessionsDir, otherSlug))
-		writeUnreadable(t, filepath.Join(sessionsDir, droidSlug("/elsewhere/third"), "a.jsonl"))
+		unlistable(t, filepath.Join(sessionsDir, droidSlug("/elsewhere/other-repo")))
 		res, err := handleFindSession(adapterprotocol.FindSessionParams{RepoRoot: repo})
+		wantIncomplete(t, res, err)
+	})
+
+	t.Run("an unreadable bucket whose id file is absent is skipped", func(t *testing.T) {
+		skipUnlessChmodWorks(t)
+		sessionsDir, repo := lookupRepo(t)
+		// a bucket Lstat can search, whose listing is denied: not-exist on the id file
+		dir := filepath.Join(sessionsDir, droidSlug("/elsewhere/other-repo"))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o311); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		res, err := handleFindSession(adapterprotocol.FindSessionParams{RepoRoot: repo, AgentSessionID: absentTestUUID})
 		if err != nil || res == nil || res.SessionFile != "" {
 			t.Fatalf("handleFindSession() = %+v, %v; want an empty result", res, err)
 		}
 	})
 
-	t.Run("unreadable candidate in a bucket named for the repo is an error", func(t *testing.T) {
+	t.Run("an unreadable bucket whose id probe is denied is an error", func(t *testing.T) {
 		skipUnlessChmodWorks(t)
 		sessionsDir, repo := lookupRepo(t)
-		unlistable(t, filepath.Join(sessionsDir, droidSlug(repo)))
-		res, err := handleFindSession(adapterprotocol.FindSessionParams{RepoRoot: repo})
-		if err == nil {
-			t.Fatalf("handleFindSession() = %+v, nil; want an error for an incomplete search", res)
-		}
-		if errors.Is(err, errNoTranscript) {
-			t.Fatalf("handleFindSession() error = %v; a failed probe must not read as absence", err)
-		}
+		unlistable(t, filepath.Join(sessionsDir, droidSlug("/elsewhere/other-repo")))
+		res, err := handleFindSession(adapterprotocol.FindSessionParams{RepoRoot: repo, AgentSessionID: absentTestUUID})
+		wantIncomplete(t, res, err)
 	})
 
-	t.Run("a file the header read cannot open in a bucket named for the repo is an error", func(t *testing.T) {
+	t.Run("a bucket named for the repo with an unreadable file is an error", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("ENOTDIR through a regular file reads as not-exist on Windows")
 		}
 		sessionsDir, repo := lookupRepo(t)
 		writeUnreadable(t, filepath.Join(sessionsDir, droidSlug(repo), "a.jsonl"))
-		if _, err := handleFindSession(adapterprotocol.FindSessionParams{RepoRoot: repo}); err == nil || errors.Is(err, errNoTranscript) {
-			t.Fatalf("handleFindSession() error = %v; want an incomplete-search error", err)
-		}
+		res, err := handleFindSession(adapterprotocol.FindSessionParams{RepoRoot: repo})
+		wantIncomplete(t, res, err)
 	})
 
-	t.Run("unreadable unrelated project and a match elsewhere is found", func(t *testing.T) {
+	t.Run("an unreadable bucket and the repo's session elsewhere is found", func(t *testing.T) {
 		skipUnlessChmodWorks(t)
 		sessionsDir, repo := lookupRepo(t)
-		unlistable(t, filepath.Join(sessionsDir, otherSlug))
+		unlistable(t, filepath.Join(sessionsDir, droidSlug("/elsewhere/other-repo")))
 		want := filepath.Join(sessionsDir, droidSlug(repo), "a.jsonl")
 		writeDroidSession(t, want, repo)
 		res, err := handleFindSession(adapterprotocol.FindSessionParams{RepoRoot: repo})
@@ -410,59 +441,15 @@ func TestHandleFindSession_UnrelatedUnreadableProject(t *testing.T) {
 		}
 	})
 
-	// the uuid probe is stricter: a file named for the requested session may
-	// be it, whichever bucket it sits in
-	t.Run("unreadable file named for the session in an unrelated bucket is an error", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("ENOTDIR through a regular file reads as not-exist on Windows")
-		}
+	// in a lookup the by-uuid probe fails first on a denied dir, so the bucket
+	// probe's own verdict is driven directly
+	t.Run("the bucket probe treats a denied id file as a failure, not absence", func(t *testing.T) {
+		skipUnlessChmodWorks(t)
 		sessionsDir, repo := lookupRepo(t)
-		writeUnreadable(t, filepath.Join(sessionsDir, otherSlug, absentTestUUID+".jsonl"))
-		_, err := handleFindSession(adapterprotocol.FindSessionParams{RepoRoot: repo, AgentSessionID: absentTestUUID})
-		if err == nil || errors.Is(err, errNoTranscript) {
-			t.Fatalf("handleFindSession() error = %v; want an incomplete-search error", err)
-		}
-	})
-}
-
-func TestSlugCouldEncode(t *testing.T) {
-	tests := []struct {
-		name, slug, repo string
-		want             bool
-	}{
-		{"its own slug", "-Users-dev-project", "/Users/dev/project", true},
-		{"a different separator scheme", "-Users-dev-my.project", "/Users/dev/my_project", true},
-		{"another repo", "-Users-dev-other", "/Users/dev/project", false},
-		{"a longer slug of a nested dir", "-Users-dev-project-sub", "/Users/dev/project", true},
-		{"a truncated slug", "-Users-dev", "/Users/dev/project", true},
-		{"a name with nothing to compare", "-", "/Users/dev/project", true},
-		{"an empty repo root", "-Users-dev-other", "", true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := slugCouldEncode(tt.slug, tt.repo); got != tt.want {
-				t.Fatalf("slugCouldEncode(%q, %q) = %v, want %v", tt.slug, tt.repo, got, tt.want)
-			}
-		})
-	}
-	t.Run("a symlinked repo root is compared by its target too", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("creating a symlink needs a privilege Windows test runners lack")
-		}
-		real := filepath.Join(t.TempDir(), "real-project")
-		if err := os.Mkdir(real, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		link := filepath.Join(t.TempDir(), "link")
-		if err := os.Symlink(real, link); err != nil {
-			t.Fatal(err)
-		}
-		resolved, err := filepath.EvalSymlinks(real)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slugCouldEncode(droidSlug(resolved), link) {
-			t.Fatal("slug of the symlink target must stay a possible match")
+		unlistable(t, filepath.Join(sessionsDir, droidSlug("/elsewhere/other-repo")))
+		dir, err := findProjectDirForRepo(sessionsDir, repo, absentTestUUID)
+		if dir != "" || err == nil {
+			t.Fatalf("findProjectDirForRepo() = %q, %v; want an error", dir, err)
 		}
 	})
 }
