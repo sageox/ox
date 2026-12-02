@@ -34,3 +34,16 @@ func TestIdleEnded_TrustsOnlyOxOwnedMarkers(t *testing.T) {
 	}
 	assert.NoFileExists(t, filepath.Join(filepath.Dir(filepath.Dir(sessionsBase)), "escape"))
 }
+
+// An ended recording that saved nothing keeps its marker, so later turns are
+// recorded, but the continuation links to no session.
+func TestIdleEnded_NothingSavedLinksToNothing(t *testing.T) {
+	projectRoot, _ := setupRecordingTestWithSessionsBase(t, t.TempDir())
+
+	require.NoError(t, MarkIdleEnded(projectRoot, "OxIdle3", IdleEnd{SessionID: "ses_empty", NothingSaved: true}))
+	end, ok := IdleEnded(projectRoot, "OxIdle3")
+	require.True(t, ok)
+	assert.Equal(t, "ses_empty", end.SessionID)
+	assert.Empty(t, end.ContinuesFrom())
+	assert.Equal(t, "ses_saved", IdleEnd{SessionID: "ses_saved"}.ContinuesFrom())
+}

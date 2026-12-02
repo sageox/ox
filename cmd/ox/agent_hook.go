@@ -1016,7 +1016,7 @@ func continueIdleEndedRecording(ctx *HookContext, agentID string) {
 	if ctx.Input != nil && ctx.Input.SessionID != "" {
 		agentSessionID = ctx.Input.SessionID
 	}
-	status := startSessionRecording(ctx.ProjectRoot, agentID, ctx.AgentType, inheritedParentOf(ctx.ProjectRoot, agentID), end.SessionID, agentSessionID)
+	status := startSessionRecording(ctx.ProjectRoot, agentID, ctx.AgentType, inheritedParentOf(ctx.ProjectRoot, agentID), end.ContinuesFrom(), agentSessionID)
 	if status == nil || !status.Recording {
 		return
 	}

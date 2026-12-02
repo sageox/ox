@@ -769,27 +769,31 @@ func (h *SessionFinalizeHandler) detectInDir(sessionsDir, ledgerPath string, rep
 					// Without its marker the next prompt could not continue it.
 					// It is written before the drain moves past the cursor, and
 					// withdrawn if the recording stays.
-					unmark := func() {}
+					var mark *idleMark
 					if recMethod == stalenessOwnerIdle {
 						idleEnd, err := oweIdleTail(recPath)
 						if err != nil {
 							return err
 						}
-						if unmark, err = markIdleEnded(recPath, h.projectRoot, idleEnd); err != nil {
+						if mark, err = markIdleEnded(recPath, h.projectRoot, idleEnd); err != nil {
 							return err
 						}
 					}
 					var err error
 					hasRaw, err = recoverRawFromSessionFile(h.logger, recPath, sessionDir, rawPath, h.projectRoot)
 					if err != nil {
-						unmark()
+						mark.withdraw()
 						return err
 					}
 					// The recording's mode outlives .recording.json only as a hold;
 					// without one, keep the marker and retry on a later pass.
 					if err := holdIfRecordedManual(sessionDir); err != nil {
-						unmark()
+						mark.withdraw()
 						return err
+					}
+					if !hasRaw {
+						// nothing is saved, so the continuation links to nothing
+						mark.nothingSaved()
 					}
 					// A queued watcher must observe the cleared marker before it
 					// acquires this lock and tries to resume the old cursor.
@@ -4751,7 +4755,31 @@ func stillOwnerIdle(recPath string, pidLookup func(string) int, logger *slog.Log
 
 // markIdleEnded leaves the breadcrumb that lets the owner's next prompt start
 // a continuation of the recording an idle finalize is about to clear.
-func markIdleEnded(recPath, fallbackProjectRoot string, drainedTo int64) (unmark func(), err error) {
+// idleMark is a written continuation marker; a nil one is a no-op.
+type idleMark struct {
+	root, agentID string
+	end           session.IdleEnd
+}
+
+func (m *idleMark) withdraw() {
+	if m != nil {
+		session.ClearIdleEnded(m.root, m.agentID)
+	}
+}
+
+// nothingSaved keeps the marker so later turns are recorded, unlinked. A
+// failed rewrite leaves only a link to a session with nothing in it.
+func (m *idleMark) nothingSaved() {
+	if m == nil {
+		return
+	}
+	m.end.NothingSaved = true
+	if err := session.MarkIdleEnded(m.root, m.agentID, m.end); err != nil {
+		slog.Warn("idle end: could not mark the ended recording unsaved", "agent", m.agentID, "err", err)
+	}
+}
+
+func markIdleEnded(recPath, fallbackProjectRoot string, drainedTo int64) (*idleMark, error) {
 	var state struct {
 		AgentID       string `json:"agent_id"`
 		SessionID     string `json:"session_id"`
@@ -4772,11 +4800,11 @@ func markIdleEnded(recPath, fallbackProjectRoot string, drainedTo int64) (unmark
 	}
 	// a stopped recording is never continued
 	if session.HasExplicitStop(root, state.AgentID) {
-		return func() {}, nil
+		return nil, nil
 	}
 	end := session.IdleEnd{SessionID: state.SessionID, SessionFile: state.SessionFile, SourceOffset: max(state.SourceOffset, drainedTo)}
 	if err := session.MarkIdleEnded(root, state.AgentID, end); err != nil {
 		return nil, fmt.Errorf("write continuation marker: %w", err)
 	}
-	return func() { session.ClearIdleEnded(root, state.AgentID) }, nil
+	return &idleMark{root: root, agentID: state.AgentID, end: end}, nil
 }

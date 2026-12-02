@@ -1455,6 +1455,16 @@ type IdleEnd struct {
 	SessionID    string `json:"session_id"`
 	SessionFile  string `json:"session_file,omitempty"`
 	SourceOffset int64  `json:"source_offset,omitempty"`
+	// NothingSaved is set when the ended recording had no turns to save.
+	NothingSaved bool `json:"nothing_saved,omitempty"`
+}
+
+// ContinuesFrom is the saved session a continuation links to, if any.
+func (e IdleEnd) ContinuesFrom() string {
+	if e.NothingSaved {
+		return ""
+	}
+	return e.SessionID
 }
 
 // MarkIdleEnded records that the daemon finalized this agent's recording
