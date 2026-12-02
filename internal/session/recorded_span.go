@@ -166,11 +166,15 @@ func (s pauseSpan) titleBound(state *RecordingState) (int64, bool) {
 	return s.resume.Offset, true
 }
 
-// rewritten reports whether a fingerprinted position of the span, in state's
-// transcript, no longer names the bytes it was taken on.
+// rewritten reports whether a fingerprinted position of the span no longer
+// names the bytes it was taken on in state's transcript. One taken in an
+// earlier transcript epoch (before a rediscovery, or a compaction the drain
+// reconciled) cannot vouch for this transcript either: a title must then be
+// proven by its neighbors, never placed by its borrowed time. A position
+// without a fingerprint (an older ox) is placed as before.
 func (s pauseSpan) rewritten(state *RecordingState) bool {
 	moved := func(ev LifecycleEvent) bool {
-		return ev.Fingerprint != nil && ev.Epoch == state.TranscriptEpoch && !ev.intact
+		return ev.Fingerprint != nil && (ev.Epoch != state.TranscriptEpoch || !ev.intact)
 	}
 	return moved(s.pause) || s.resume != nil && moved(*s.resume)
 }

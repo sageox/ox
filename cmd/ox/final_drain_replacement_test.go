@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/sageox/ox/internal/session/claudesource"
+	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/stretchr/testify/require"
 )
 
@@ -229,6 +231,53 @@ func TestFinalDrainReconcilesATranscriptCompactedBelowTheCursor(t *testing.T) {
 				require.Equal(t, 1, strings.Count(written, "the turn after the capture"))
 			} else {
 				require.NotContains(t, written, "the turn after the capture")
+			}
+		})
+	}
+}
+
+// A transcript compacted below the cursor is read whole and its positions are
+// rebased, so the pause's fingerprinted positions, taken in the transcript
+// before it, vouch for nothing in it. A title written during the pause that
+// the compaction moved first, stamped with the time of a turn written after
+// the resume, is held: only its neighbors could prove it, and none does. A
+// title that a turn written after the resume precedes is still shared.
+func TestFinalDrainHoldsAPausedTitleACompactionMovedFirst(t *testing.T) {
+	for name, shared := range map[string]bool{"a paused title moved first": false, "a title after a post-resume turn": true} {
+		t.Run(name, func(t *testing.T) {
+			adapter := &endDrainAdapter{name: "compacted-title-" + strconv.FormatBool(shared)}
+			projectRoot, state, transcript, _ := endDrainRecording(t, adapter)
+			require.NoError(t, session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
+				s.SourceOffset = 100_000 // past the transcript once it is compacted
+			}))
+			require.NoError(t, os.WriteFile(transcript, bytes.Repeat([]byte("c"), 60), 0o600))
+			state, err := session.ReadRecordingStateFile(state.SessionPath)
+			require.NoError(t, err)
+			afterResume := state.Lifecycle[1].At.Add(time.Minute)
+			at := func(n int64) *int64 { return &n }
+			if shared {
+				adapter.entries = []adapters.RawEntry{
+					{Timestamp: afterResume, Role: adapterprotocol.RoleUser, Content: "the first turn after the resume", Start: at(0), End: 20},
+					{Timestamp: afterResume, Role: adapterprotocol.RoleTitle, Content: "SHARED title", Start: at(20), End: 40},
+					{Timestamp: afterResume.Add(time.Second), Role: adapterprotocol.RoleUser, Content: "the next turn", Start: at(40), End: 60},
+				}
+			} else {
+				adapter.entries = []adapters.RawEntry{
+					{Timestamp: afterResume, Role: adapterprotocol.RoleTitle, Content: "PAUSED title", Start: at(0), End: 20},
+					{Timestamp: afterResume, Role: adapterprotocol.RoleUser, Content: "the first turn after the resume", Start: at(20), End: 40},
+				}
+			}
+			adapter.offset = 60
+
+			raw := filepath.Join(state.SessionPath, "raw.jsonl")
+			_, err = finalizeIncrementalSession(projectRoot, state, raw, adapter, &agentSessionResult{})
+			require.NoError(t, err)
+			written := string(mustRead(t, raw))
+			require.Contains(t, written, "the first turn after the resume")
+			if shared {
+				require.Contains(t, written, "SHARED title")
+			} else {
+				require.NotContains(t, written, "PAUSED title")
 			}
 		})
 	}

@@ -464,3 +464,58 @@ func mustReadFile(t *testing.T, path string) []byte {
 	require.NoError(t, err)
 	return data
 }
+
+// Recovery reconciles a transcript compacted below an owed tail's cursor
+// with its positions rebased, so the pause's fingerprinted positions, taken
+// in the transcript before it, vouch for nothing in it. A title written
+// during the pause that the compaction moved first, stamped with the time of
+// a turn written after the resume, is held; a title that a turn written after
+// the resume precedes is still shared.
+func TestRecoveryHoldsAPausedTitleACompactionMovedFirst(t *testing.T) {
+	for name, shared := range map[string]bool{"a paused title moved first": false, "a title after a post-resume turn": true} {
+		t.Run(name, func(t *testing.T) {
+			adapter := &tailAdapter{}
+			ledgerPath, recPath, rawPath, transcript := owedTailRecording(t, "codex", adapter, false)
+			stored, err := session.ReadRecordingStateFile(filepath.Dir(recPath))
+			require.NoError(t, err)
+			at := func(minutes int) time.Time { return stored.StartedAt.Add(time.Duration(minutes) * time.Minute) }
+			mark := &session.TranscriptFingerprint{From: 0, SHA256: strings.Repeat("0", 64)}
+			stored.Lifecycle = []session.LifecycleEvent{
+				{Action: session.LifecycleActionPause, At: at(10), Seq: 5, Offset: 100, Fingerprint: mark},
+				{Action: session.LifecycleActionResume, At: at(20), Seq: 5, Offset: 200, Fingerprint: mark},
+			}
+			writeRecordingState(t, recPath, *stored)
+			var raw bytes.Buffer
+			raw.WriteString(`{"_meta":{"agent_type":"codex"}}` + "\n")
+			for i := 1; i <= 5; i++ {
+				fmt.Fprintf(&raw, "{\"type\":\"user\",\"content\":\"turn %d\",\"seq\":%d,\"ts\":%q}\n", i, i-1, at(i).Format(time.RFC3339Nano))
+			}
+			require.NoError(t, os.WriteFile(rawPath, raw.Bytes(), 0o600))
+			require.NoError(t, os.WriteFile(transcript, bytes.Repeat([]byte("c"), 60), 0o600)) // far below the cursor
+			start := func(n int64) *int64 { return &n }
+			adapter.want, adapter.next = 0, 60
+			if shared {
+				adapter.entries = []adapters.RawEntry{
+					{Timestamp: at(22), Role: adapterprotocol.RoleUser, Content: "the first turn after the resume", Start: start(0), End: 20},
+					{Timestamp: at(22), Role: adapterprotocol.RoleTitle, Content: "SHARED title", Start: start(20), End: 40},
+					{Timestamp: at(23), Role: adapterprotocol.RoleUser, Content: "the next turn", Start: start(40), End: 60},
+				}
+			} else {
+				adapter.entries = []adapters.RawEntry{
+					{Timestamp: at(22), Role: adapterprotocol.RoleTitle, Content: "PAUSED title", Start: start(0), End: 20},
+					{Timestamp: at(22), Role: adapterprotocol.RoleUser, Content: "the first turn after the resume", Start: start(20), End: 40},
+				}
+			}
+
+			NewSessionFinalizeHandlerForTest(nil).DetectOrphanedForAgent(ledgerPath, "OxOwedTail", 0)
+			require.NoFileExists(t, recPath, "reconciled and cleared")
+			written := string(mustReadFile(t, rawPath))
+			require.Contains(t, written, "the first turn after the resume")
+			if shared {
+				require.Contains(t, written, "SHARED title")
+			} else {
+				require.NotContains(t, written, "PAUSED title")
+			}
+		})
+	}
+}
