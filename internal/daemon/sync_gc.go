@@ -37,11 +37,11 @@ const (
 )
 
 // gcMinFreeBytes is the free space a Team Context reclone leaves for everything
-// else on the machine. The reclone starts only if a second copy of the checkout
-// fits above it. A running reclone reads free space every gcFreeSpacePoll and is
-// stopped once it is below the floor, so what it writes between two readings can
-// go past it. On a 15 GB disk, a reclone that did not fit filled the disk, and the
-// ENOSPC killed an agent's turn.
+// else on the machine. The reclone starts only if a fresh clone, sized by
+// gcSecondCopyFits, fits above it. A running reclone reads free space every
+// gcFreeSpacePoll and is stopped once it is below the floor, so what it writes
+// between two readings can go past it. On a 15 GB disk, a reclone that did not
+// fit filled the disk, and the ENOSPC killed an agent's turn.
 const gcMinFreeBytes = 1 << 30
 
 // gcFreeSpacePoll is how often a running Team Context reclone measures free
