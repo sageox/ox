@@ -3973,6 +3973,13 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	// content, and a reader replays from the start. That is checked for any
 	// recovery that reads from a captured cursor; a transcript that cannot be
 	// read to tell defers it, keeping the marker.
+	//
+	// The transcript is pinned BEFORE the cursor is checked, and the check
+	// then reads the same bytes the pin took: a replacement between the two
+	// would otherwise be pinned as the baseline of a read from a cursor it
+	// moved, and the commit would accept it. A replacement after the pin is
+	// found by the commit's re-check, which defers the read.
+	pinned := session.CheckTranscript(&state)
 	var reconcileAfter *time.Time
 	reconcileReason := ""
 	if len(captured) > 0 {
@@ -3994,9 +4001,14 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 		state.SourceOffset, state.StartOffset, state.StartOffsetKnown = 0, 0, false
 		state.TranscriptEpoch++
 	}
+	recoveryAfterCursorCheck()
 	// compared when the entries are placed: a transcript rewritten during the
-	// read places nothing (session.TranscriptCheck)
-	atRead := session.CheckTranscript(&state)
+	// read places nothing (session.TranscriptCheck). A reconcile reads the
+	// whole transcript from 0, so it is pinned from there, rebased.
+	atRead := pinned
+	if reconcileAfter != nil {
+		atRead = session.CheckTranscript(&state)
+	}
 	if reader, ok := adapter.(adapters.IncrementalReader); ok {
 		offset := state.StartOffset
 		if len(captured) > 0 && reconcileAfter == nil {
@@ -4170,6 +4182,9 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	if err := rw.RestoreCaptureRedaction(&state, rawPath); err != nil {
 		return false, err
 	}
+	if orphans := rw.SeedReconcileSuppression(entries); orphans > 0 {
+		logger.Warn("reconcile_orphan_result_suppressed", "session_id", state.SessionID, "agent_id", state.AgentID, "results", orphans)
+	}
 	for i := range entries {
 		if !byPlace && session.IsSeqExcluded(len(captured)+i, ranges) {
 			if err := rw.SkipEntry(&entries[i]); err != nil {
@@ -4207,6 +4222,10 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	logger.Info("recovered native session", "session_dir", sessionDir, "entries", written, "source", state.SessionFile)
 	return written > 0, nil
 }
+
+// recoveryAfterCursorCheck runs between recovery's cursor check and its read; a
+// variable so a test can replace the transcript in that window.
+var recoveryAfterCursorCheck = func() {}
 
 // recheckClaudeHookSource re-verifies a dead hook-mode recording's native
 // source. Only an error wrapping claudesource.ErrUntrustedSource is proof of a

@@ -693,6 +693,7 @@ func runAgentSessionStop(inst *agentinstance.Instance) error {
 			}
 			// set marker so future ox agent prime knows doctor is needed
 			_ = doctor.SetNeedsDoctorAgent(projectRoot) // best effort
+			rollBackStop(projectRoot, state)
 			return fmt.Errorf("failed to process session: %w\nrecording state preserved; run 'ox agent %s session recover' or retry stop", err, inst.AgentID)
 		}
 	} else {
@@ -719,6 +720,7 @@ func runAgentSessionStop(inst *agentinstance.Instance) error {
 		if processResult == nil {
 			if err := session.ClearRecordingStateAt(state.SessionPath, state.SessionID); err != nil {
 				_ = doctor.SetNeedsDoctorAgent(projectRoot)
+				rollBackStop(projectRoot, state)
 				return fmt.Errorf("failed to finalize recording stop: %w", err)
 			}
 		}
@@ -751,6 +753,27 @@ func runAgentSessionStop(inst *agentinstance.Instance) error {
 	}
 
 	return emitSessionStop(projectRoot, inst, state, duration, processResult, discoveryErr, timing)
+}
+
+// rollBackStop puts capture back as it was before a stop that ended in an
+// error: the stop marker the stop wrote is removed (a hook and the watcher
+// both refuse to capture while it stands, so a later resume would report
+// success and capture nothing), a pause the stop closed is reopened, and the
+// daemon is asked to start the watcher again. The recording itself is kept for
+// a retry or a recover, which write the marker again.
+func rollBackStop(projectRoot string, state *session.RecordingState) {
+	removed := session.ConsumeExplicitStop(projectRoot, state.AgentID)
+	revertPauseClose(state)
+	restarted := false
+	if state.WatchMode == "tail" && state.SessionFile != "" && state.AdapterName != "cursor" {
+		if client := daemon.TryConnect(); client != nil {
+			restarted = client.SessionWatchStart(daemon.SessionWatchStartPayload{
+				SessionName: filepath.Base(state.SessionPath), SessionFile: state.SessionFile, AdapterName: state.AdapterName,
+			}) == nil
+		}
+	}
+	slog.Info("session_stop_rolled_back", "session_id", state.SessionID, "agent_id", state.AgentID,
+		"marker_removed", removed, "watcher_restart_requested", restarted)
 }
 
 // emitSessionStop writes the stop's output, then clears the owed marks of the

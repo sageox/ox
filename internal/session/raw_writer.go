@@ -65,7 +65,10 @@ type RawWriter struct {
 	// reconcileTies counts, by content digest, the captured turns at
 	// reconcileAfter's own time that no turn of this read has matched yet
 	// (reconcile_ties.go).
-	reconcileTies map[string]int
+	reconcileTies map[string][]time.Time
+	// reconcileCalls is what the captured recording knows of tool calls
+	// (SeedReconcileSuppression).
+	reconcileCalls reconcileCallState
 }
 
 // ReconcileCompactedTail has the writer take a transcript read whole because
@@ -77,12 +80,14 @@ type RawWriter struct {
 // or predates the recording, and is passed over; one with no time of its own
 // leaves a gap (unplaceable_after_compaction). Titles are decided as always.
 func (w *RawWriter) ReconcileCompactedTail(capturedThrough time.Time) {
-	w.reconcileAfter, w.reconcileTies = &capturedThrough, nil
+	w.reconcileAfter, w.reconcileTies, w.reconcileCalls = &capturedThrough, nil, reconcileCallState{}
 }
 
 // EndReconcile returns a writer that reconciled one read (a watcher's
 // persistent one) to taking the next as it comes.
-func (w *RawWriter) EndReconcile() { w.reconcileAfter, w.reconcileTies = nil, nil }
+func (w *RawWriter) EndReconcile() {
+	w.reconcileAfter, w.reconcileTies, w.reconcileCalls = nil, nil, reconcileCallState{}
+}
 
 // NewestCapturedTime is the newest own time of any turn raw.jsonl at rawPath
 // holds, zero when it holds none: what a compacted transcript is reconciled
@@ -1053,6 +1058,13 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 		if newOffset <= state.SourceOffset && w.reconcileAfter == nil {
 			return fmt.Errorf("capture cursor did not advance")
 		}
+		// a batch that failed after writing left its journal and its bytes;
+		// settled against the cursor first, they are rolled back: never kept
+		// beside this batch's copy of the same entries, and never counted as
+		// captured when a reconcile matches its tie group against raw.jsonl
+		if err := recoverRawAppend(w.file.Name(), state.SourceOffset, state.TranscriptEpoch); err != nil {
+			return err
+		}
 		// Everything that can defer or refuse the batch is decided before a
 		// byte is written: a failure after entries reached raw.jsonl would
 		// leave them there with the journal pointing past them, and the retry
@@ -1087,11 +1099,12 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 			}
 			// the tie group is matched against what raw.jsonl holds now, each
 			// batch: a retry after a rolled-back one consumes nothing twice
-			ties, err := capturedTieDigests(w.file.Name(), *w.reconcileAfter)
+			lines, err := loadCaptured(w.file.Name())
 			if err != nil {
 				return err
 			}
-			w.reconcileTies = ties
+			w.reconcileTies = tieDigestsOf(lines, *w.reconcileAfter)
+			w.reconcileCalls = w.capturedCalls(lines)
 		}
 		cursorMark, pinErr := NewCursorMark(&pinned, newOffset)
 		suspended := state.IsSuspended()
@@ -1108,14 +1121,11 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 		if pinErr != nil { // after the check, which says more about why
 			return pinErr
 		}
-		// a batch that failed after writing left its journal and its bytes;
-		// settled against the cursor, they are rolled back, never kept beside
-		// this batch's copy of the same entries
-		if err := recoverRawAppend(w.file.Name(), state.SourceOffset, state.TranscriptEpoch); err != nil {
-			return err
-		}
 		if err := w.RestoreCaptureRedaction(state, w.file.Name()); err != nil {
 			return err
+		}
+		if orphans := w.SeedReconcileSuppression(entries); orphans > 0 {
+			slog.Warn("reconcile_orphan_result_suppressed", "session_id", state.SessionID, "agent_id", state.AgentID, "results", orphans)
 		}
 		if err := w.BeginAppendAt(state.SourceOffset, newOffset, state.TranscriptEpoch, pinned.TranscriptEpoch); err != nil {
 			return err

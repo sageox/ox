@@ -225,6 +225,8 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 				break
 			}
 			if !errors.Is(err, session.ErrCaptureDeferred) || attempt == finalDrainAttempts {
+				// a drain that did not finish leaves the recording as it found it
+				revertPauseClose(state)
 				return nil, err
 			}
 			slog.Info("finalize: final drain deferred; reading again", "attempt", attempt, "error", err)
@@ -532,8 +534,14 @@ func finalDrainStart(state *session.RecordingState, rawPath string, readOffset i
 	}
 	if reason := state.StaleCursorReason(check, readOffset); reason != "" {
 		if reason == session.ReasonCursorMoved && state.IsSuspended() {
-			// reconciled after the resume, never into a paused recording's line range
-			return from, fmt.Errorf("stop: the transcript was replaced while the recording is paused: %w", session.ErrCaptureDeferred)
+			// The recovered turns would land inside the pause's line range,
+			// which publication masks by position. The stop closes that range
+			// where it stands, as a resume would, and the reconcile then
+			// places each turn by time: pause-time turns are masked, pre-pause
+			// turns land after the closed range and publish.
+			if err := closePauseForStop(state); err != nil {
+				return from, fmt.Errorf("close the pause for the stop: %w", err)
+			}
 		}
 		newest, err := session.ReconcileCutoff(state, rawPath)
 		if err != nil {
@@ -689,4 +697,64 @@ func drainFinalTail(projectRoot string, state *session.RecordingState, rawPath s
 func logFinalDrainReconciled(state *session.RecordingState, from finalDrainFrom, read, appended int) {
 	slog.Info("final_drain_reconciled", "reason", from.reconcileReason, "session_id", state.SessionID, "agent_id", state.AgentID,
 		"cursor", from.offset, "entries_read", read, "entries_appended", appended)
+}
+
+// pauseClosedByStop marks the lifecycle event a stop closes an open pause with
+// (session.LifecycleEvent.Reason), so a stop that fails can take it back.
+const pauseClosedByStop = "pause_closed_by_stop"
+
+// closePauseForStop closes state's open pause at the current entry count, as
+// a resume would, but as a stop event: what was written during the pause stays
+// inside the closed range (masked at publication), and what the stop then
+// reconciles is appended after it. The recording is persisted and state updated
+// to match.
+func closePauseForStop(state *session.RecordingState) error {
+	at := time.Now().UTC()
+	if state.StoppedAt != nil {
+		at = *state.StoppedAt
+	}
+	var closed *session.RecordingState
+	if err := session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
+		if s.SuspendedAt == nil {
+			return
+		}
+		s.SuspendedAt = nil
+		s.Lifecycle = append(s.Lifecycle, session.LifecycleEvent{
+			Action: session.LifecycleActionStop, At: at, Seq: s.EntryCount, Epoch: s.TranscriptEpoch, Reason: pauseClosedByStop,
+		})
+		closed = s
+	}); err != nil {
+		return err
+	}
+	if closed != nil {
+		state.SuspendedAt, state.Lifecycle = closed.SuspendedAt, closed.Lifecycle
+		slog.Info("session_stop_closed_pause", "session_id", state.SessionID, "agent_id", state.AgentID, "seq", closed.EntryCount)
+	}
+	return nil
+}
+
+// revertPauseClose takes back a pause closePauseForStop closed, for a stop
+// that did not finish: capture goes on as if the stop had not been asked, with
+// the pause open where it was.
+func revertPauseClose(state *session.RecordingState) {
+	if state == nil || state.SessionPath == "" {
+		return
+	}
+	if err := session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
+		last := len(s.Lifecycle) - 1
+		if last < 1 || s.Lifecycle[last].Reason != pauseClosedByStop || s.SuspendedAt != nil {
+			return
+		}
+		pausedAt := s.Lifecycle[last-1].At
+		for i := last - 1; i >= 0; i-- {
+			if s.Lifecycle[i].Action == session.LifecycleActionPause {
+				pausedAt = s.Lifecycle[i].At
+				break
+			}
+		}
+		s.Lifecycle = s.Lifecycle[:last]
+		s.SuspendedAt = &pausedAt
+	}); err != nil {
+		slog.Warn("session_stop_pause_not_restored", "session_id", state.SessionID, "agent_id", state.AgentID, "error", err)
+	}
 }

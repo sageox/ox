@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -597,10 +598,42 @@ func TestAReplacementDuringAPauseIsReconciledAfterTheResume(t *testing.T) {
 	require.NotContains(t, published, "PAUSE-TIME TURN")
 }
 
-// The stop does not reconcile into a paused recording either: it defers at
-// once, leaving the recording for recovery, rather than append recovered turns
-// inside the pause's line range.
-func TestStopDefersAMovedCursorWhilePaused(t *testing.T) {
+// A stop that finds a paused recording's cursor moved does not refuse: it
+// closes the open pause where it stands (as a resume would, marked as closed by
+// the stop) and reconciles by time. The turn stamped inside the pause is never
+// written; the unread turn from before the pause is.
+func TestStopClosesAPausedRecordingsPauseAndReconciles(t *testing.T) {
+	repo, agentID, source, _ := capturedFirstTurn(t) // "the owed turn" unread, at+1m
+	state, err := session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
+	at := state.StartedAt.Add(time.Second)
+	pausedAt := at.Add(90 * time.Second)
+	appendClaudeEntries(t, source, at, cursorMarkTurn("PAUSE-TIME TURN", at.Add(2*time.Minute)))
+	require.NoError(t, session.UpdateRecordingStateForAgent(repo, agentID, func(s *session.RecordingState) {
+		s.Lifecycle = []session.LifecycleEvent{{Action: session.LifecycleActionPause, At: pausedAt, Seq: s.EntryCount}}
+		s.SuspendedAt = &pausedAt
+	}))
+	replace(t, source, padCaptured(t))
+	adapter := &recordedOffsets{}
+
+	written, err := stopWith(t, repo, agentID, adapter)
+
+	require.NoError(t, err)
+	require.Equal(t, []int64{0}, adapter.asked)
+	require.Equal(t, 1, strings.Count(written, "captured turn 1"))
+	require.Equal(t, 1, strings.Count(written, "the owed turn"))
+	require.NotContains(t, written, "PAUSE-TIME TURN")
+	stored, err := session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
+	require.Nil(t, stored.SuspendedAt, "the pause is closed")
+	last := stored.Lifecycle[len(stored.Lifecycle)-1]
+	require.Equal(t, session.LifecycleActionStop, last.Action)
+	require.Equal(t, pauseClosedByStop, last.Reason)
+	require.Equal(t, 1, last.Seq, "closed at the entry count it stood at")
+}
+
+// A drain that does not finish takes the pause's closing back.
+func TestAFailedStopReopensThePauseItClosed(t *testing.T) {
 	repo, agentID, source, _ := capturedFirstTurn(t)
 	state, err := session.LoadRecordingStateForAgent(repo, agentID)
 	require.NoError(t, err)
@@ -610,15 +643,28 @@ func TestStopDefersAMovedCursorWhilePaused(t *testing.T) {
 		s.SuspendedAt = &pausedAt
 	}))
 	replace(t, source, padCaptured(t))
-	raw := filepath.Join(state.SessionPath, "raw.jsonl")
-	before := mustRead(t, raw)
+	before := mustRead(t, filepath.Join(state.SessionPath, "raw.jsonl"))
+	adapter := &failsToRead{}
 
-	adapter := &recordedOffsets{}
 	_, err = stopWith(t, repo, agentID, adapter)
 
-	require.ErrorIs(t, err, session.ErrCaptureDeferred)
-	require.Empty(t, adapter.asked, "nothing is read to be refused at the commit")
-	require.Equal(t, before, mustRead(t, raw))
+	require.Error(t, err)
+	stored, err := session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
+	require.NotNil(t, stored.SuspendedAt, "paused again")
+	require.True(t, stored.SuspendedAt.Equal(pausedAt))
+	require.Len(t, stored.Lifecycle, 1, "the closing event is gone")
+	require.Equal(t, before, mustRead(t, filepath.Join(state.SessionPath, "raw.jsonl")))
+
+	revertPauseClose(nil) // nothing to revert, nothing to fail
+	revertPauseClose(stored)
+}
+
+// failsToRead is a Claude reader whose reads fail.
+type failsToRead struct{ rewindingClaudeAdapter }
+
+func (a *failsToRead) ReadFromOffset(string, int64) ([]adapters.RawEntry, int64, error) {
+	return nil, 0, fmt.Errorf("the transcript cannot be read")
 }
 
 // swapsAfterReading reads as a reader does, then, once, replaces the
@@ -695,4 +741,55 @@ func TestStopDefersWhenTheCapturedFileCannotBeReadToReconcile(t *testing.T) {
 	_, err = finalDrainStart(state, filepath.Join(t.TempDir(), "missing-raw.jsonl"), cursor, false)
 
 	require.ErrorContains(t, err, "reconcile a replaced transcript")
+}
+
+// The pause a stop closes: nothing to close when not paused, the stop's own
+// time when it has one, a recording that cannot be updated is an error, and a
+// pause that cannot be reopened is logged, never fatal.
+func TestClosingAPauseForAStop(t *testing.T) {
+	repo, agentID, _, _ := capturedFirstTurn(t)
+	state, err := session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
+
+	require.NoError(t, closePauseForStop(state), "not paused: nothing to close")
+	require.Empty(t, state.Lifecycle)
+
+	pausedAt, stoppedAt := state.StartedAt.Add(time.Minute), state.StartedAt.Add(time.Hour)
+	require.NoError(t, session.UpdateRecordingStateForAgent(repo, agentID, func(s *session.RecordingState) {
+		s.Lifecycle = []session.LifecycleEvent{{Action: session.LifecycleActionPause, At: pausedAt, Seq: s.EntryCount}}
+		s.SuspendedAt = &pausedAt
+	}))
+	state, err = session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
+	state.StoppedAt = &stoppedAt
+	require.NoError(t, closePauseForStop(state))
+	last := state.Lifecycle[len(state.Lifecycle)-1]
+	require.True(t, last.At.Equal(stoppedAt), "at the stop's own time")
+	require.Nil(t, state.SuspendedAt)
+
+	gone := *state
+	gone.SessionPath = filepath.Join(t.TempDir(), "gone")
+	require.Error(t, closePauseForStop(&gone))
+	revertPauseClose(&gone) // logs, does not fail
+}
+
+// A stop whose recording cannot be updated cannot close the pause it found, and
+// does not go on to reconcile into it.
+func TestStopFailsWhenItCannotClosePausedRecordingsPause(t *testing.T) {
+	repo, agentID, source, cursor := capturedFirstTurn(t)
+	state, err := session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
+	pausedAt := state.StartedAt.Add(time.Hour)
+	require.NoError(t, session.UpdateRecordingStateForAgent(repo, agentID, func(s *session.RecordingState) {
+		s.Lifecycle = []session.LifecycleEvent{{Action: session.LifecycleActionPause, At: pausedAt, Seq: s.EntryCount}}
+		s.SuspendedAt = &pausedAt
+	}))
+	state, err = session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
+	replace(t, source, padCaptured(t))
+	require.NoError(t, os.Remove(filepath.Join(state.SessionPath, ".recording.json")))
+
+	_, err = finalDrainStart(state, filepath.Join(state.SessionPath, "raw.jsonl"), cursor, false)
+
+	require.ErrorContains(t, err, "close the pause for the stop")
 }

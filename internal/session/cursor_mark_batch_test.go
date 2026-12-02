@@ -529,3 +529,144 @@ func TestAReconcileNeedsTheCapturedFileReadable(t *testing.T) {
 	_, err = capturedTieDigests(filepath.Join(t.TempDir(), "missing.jsonl"), time.Now())
 	require.ErrorContains(t, err, "open captured session")
 }
+
+// A tool call and its result carry the agent's call ID, and that ID is their
+// identity when a reconcile matches what it reads against what was captured: a
+// result whose output a credential rule suppressed when it was captured (a
+// state a comparison cannot rebuild from the result alone) is still the same
+// result, so a replacement that keeps both is not imported twice.
+func TestAReconcileMatchesToolCallsAndResultsByCallID(t *testing.T) {
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	const secret = "hunter2-the-vault-password"
+	call := Entry{Type: EntryTypeTool, ToolName: "Bash", CallID: "toolu_op", ToolInput: `{"command":"op item get vault-login --fields password --reveal"}`, Timestamp: at}
+	result := Entry{Type: EntryTypeTool, CallID: "toolu_op", ToolOutput: secret, Timestamp: at}
+	count := func(f batchFixture, needle string) int { return strings.Count(f.rawText(t), needle) }
+
+	t.Run("a call and its suppressed result at the boundary, both kept", func(t *testing.T) {
+		f, size := tieFixture(t, at.Add(-time.Hour), call, result)
+		require.NotContains(t, f.rawText(t), secret)
+		require.Contains(t, f.rawText(t), "[REDACTED:credential-output:op-item-get]")
+		before := count(f, `"call_id":"toolu_op"`)
+		require.Equal(t, 2, before)
+		reconcileBatch(t, f, size, at, call, result, Entry{Type: EntryTypeUser, Content: "next", Timestamp: at.Add(time.Minute)})
+		require.Equal(t, 2, count(f, `"call_id":"toolu_op"`), "one copy of each")
+		require.NotContains(t, f.rawText(t), secret)
+		require.Equal(t, 1, count(f, `"content":"next"`))
+	})
+	t.Run("only the result kept, at the boundary: not duplicated, nothing leaked", func(t *testing.T) {
+		f, size := tieFixture(t, at.Add(-time.Hour), call, result)
+		reconcileBatch(t, f, size, at, result)
+		require.Equal(t, 2, count(f, `"call_id":"toolu_op"`))
+		require.NotContains(t, f.rawText(t), secret)
+	})
+	t.Run("only the result kept, after the boundary: imported, whole output suppressed", func(t *testing.T) {
+		f, size := tieFixture(t, at.Add(-time.Hour), call)
+		later := result
+		later.Timestamp = at.Add(time.Minute)
+		reconcileBatch(t, f, size, at, later)
+		require.Equal(t, 2, count(f, `"call_id":"toolu_op"`))
+		require.NotContains(t, f.rawText(t), secret)
+		require.Contains(t, f.rawText(t), "[REDACTED:credential-output:op-item-get]")
+	})
+	t.Run("an ordinary result with no call anywhere is suppressed whole", func(t *testing.T) {
+		f, size := tieFixture(t, at.Add(-time.Hour), Entry{Type: EntryTypeUser, Content: "first", Timestamp: at})
+		orphan := Entry{Type: EntryTypeTool, CallID: "toolu_gone", ToolOutput: "PLAIN-OUTPUT-" + secret, Timestamp: at.Add(time.Minute)}
+		reconcileBatch(t, f, size, at, orphan)
+		require.NotContains(t, f.rawText(t), secret)
+		require.NotContains(t, f.rawText(t), "PLAIN-OUTPUT")
+		require.Contains(t, f.rawText(t), "orphan-tool-result")
+		require.Equal(t, 1, count(f, `"call_id":"toolu_gone"`), "kept, with its output suppressed")
+	})
+	t.Run("an ordinary call and result after the boundary are imported unchanged", func(t *testing.T) {
+		f, size := tieFixture(t, at.Add(-time.Hour), Entry{Type: EntryTypeUser, Content: "first", Timestamp: at})
+		ls := Entry{Type: EntryTypeTool, ToolName: "Bash", CallID: "toolu_ls", ToolInput: `{"command":"ls"}`, Timestamp: at.Add(time.Minute)}
+		out := Entry{Type: EntryTypeTool, CallID: "toolu_ls", ToolOutput: "main.go", Timestamp: at.Add(time.Minute)}
+		reconcileBatch(t, f, size, at, ls, out)
+		require.Equal(t, 1, count(f, `"tool_output":"main.go"`))
+		require.NotContains(t, f.rawText(t), "orphan")
+	})
+	t.Run("an ordinary result whose call was captured is imported unchanged", func(t *testing.T) {
+		ls := Entry{Type: EntryTypeTool, ToolName: "Bash", CallID: "toolu_ls", ToolInput: `{"command":"ls"}`, Timestamp: at}
+		f, size := tieFixture(t, at.Add(-time.Hour), ls)
+		out := Entry{Type: EntryTypeTool, CallID: "toolu_ls", ToolOutput: "main.go", Timestamp: at.Add(time.Minute)}
+		reconcileBatch(t, f, size, at, out)
+		require.Equal(t, 1, count(f, `"tool_output":"main.go"`))
+	})
+}
+
+// A reconcile that wrote a turn at the cutoff and then failed leaves it in
+// raw.jsonl until the journal is settled. The retry settles first, so that
+// uncommitted copy is never counted as captured: the turn is written once.
+func TestAFailedReconcileBatchRetriesATieTurnOnce(t *testing.T) {
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	turn := func(text string) Entry { return Entry{Type: EntryTypeUser, Content: text, Timestamp: at} }
+	f, size := tieFixture(t, at.Add(-time.Hour), turn("captured"))
+	w, err := NewRawWriter(f.raw, "")
+	require.NoError(t, err)
+	w.ReconcileCompactedTail(at)
+	failing := []Entry{turn("captured"), turn("B")}
+	for i := 0; i <= maxPendingCommandRedactions; i++ {
+		failing = append(failing, Entry{
+			Type: EntryTypeTool, Timestamp: at.Add(time.Minute), ToolName: "Bash", CallID: fmt.Sprintf("toolu_%d", i),
+			ToolInput: `{"command":"op item get vault-login --fields password --reveal"}`,
+		})
+	}
+	_, err = w.AppendRecordingBatch(f.statePath, failing, size, TranscriptCheck{})
+	require.ErrorContains(t, err, "too many unmatched credential-output calls")
+	require.Contains(t, f.rawText(t), `"content":"B"`, "written, not committed")
+	require.NoError(t, w.Close())
+
+	reconcileBatch(t, f, size, at, turn("captured"), turn("B"))
+
+	require.Equal(t, 1, strings.Count(f.rawText(t), `"content":"B"`), "once")
+	require.Equal(t, 1, strings.Count(f.rawText(t), `"content":"captured"`))
+}
+
+// Precision is compared per incoming turn: a turn captured with a fraction and
+// reported by the replacement in whole seconds (or the other way round) is the
+// same turn, wherever the cutoff falls in that second.
+func TestAReconcileMatchesTurnsAcrossTimePrecision(t *testing.T) {
+	second := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	count := func(f batchFixture, text string) int { return strings.Count(f.rawText(t), `"content":"`+text+`"`) }
+
+	t.Run("captured with a fraction below the cutoff, reported in whole seconds", func(t *testing.T) {
+		a := Entry{Type: EntryTypeUser, Content: "a", Timestamp: second.Add(300 * time.Millisecond)}
+		b := Entry{Type: EntryTypeUser, Content: "b", Timestamp: second.Add(600 * time.Millisecond)}
+		f, size := tieFixture(t, second.Add(-time.Hour), a, b)
+		reconcileBatch(t, f, size, b.Timestamp,
+			Entry{Type: EntryTypeUser, Content: "a", Timestamp: second}, b,
+			Entry{Type: EntryTypeUser, Content: "c", Timestamp: second.Add(time.Minute)})
+		require.Equal(t, 1, count(f, "a"), "not duplicated")
+		require.Equal(t, 1, count(f, "b"))
+		require.Equal(t, 1, count(f, "c"))
+	})
+	t.Run("captured in whole seconds, reported with a fraction", func(t *testing.T) {
+		c := Entry{Type: EntryTypeUser, Content: "c", Timestamp: second}
+		f, size := tieFixture(t, second.Add(-time.Hour), c)
+		reconcileBatch(t, f, size, second,
+			Entry{Type: EntryTypeUser, Content: "c", Timestamp: second.Add(400 * time.Millisecond)},
+			Entry{Type: EntryTypeUser, Content: "d", Timestamp: second.Add(450 * time.Millisecond)})
+		require.Equal(t, 1, count(f, "c"))
+		require.Equal(t, 1, count(f, "d"))
+	})
+	t.Run("two fractions of one second are two moments", func(t *testing.T) {
+		a := Entry{Type: EntryTypeUser, Content: "same", Timestamp: second.Add(300 * time.Millisecond)}
+		f, size := tieFixture(t, second.Add(-time.Hour), a)
+		reconcileBatch(t, f, size, a.Timestamp, a, Entry{Type: EntryTypeUser, Content: "same", Timestamp: second.Add(700 * time.Millisecond)})
+		require.Equal(t, 2, count(f, "same"), "the captured one matched, the later one with the same text is new")
+	})
+}
+
+// A writer with no calls pending starts its suppression state when a reconcile
+// finds an orphan result.
+func TestSeedReconcileSuppressionStartsAnEmptyPendingSet(t *testing.T) {
+	w, err := NewRawWriter(filepath.Join(t.TempDir(), "raw.jsonl"), "")
+	require.NoError(t, err)
+	defer w.Close()
+	require.Zero(t, w.SeedReconcileSuppression([]Entry{{Type: EntryTypeTool, CallID: "x", ToolOutput: "o"}}), "not reconciling: nothing seeded")
+
+	w.ReconcileCompactedTail(time.Now())
+	require.Nil(t, w.cmdRedactor.pending)
+	require.Equal(t, 1, w.SeedReconcileSuppression([]Entry{{Type: EntryTypeTool, CallID: "x", ToolOutput: "o"}}))
+	require.Equal(t, orphanResultSlug, w.cmdRedactor.pending["x"])
+}

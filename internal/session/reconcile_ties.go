@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -37,8 +38,20 @@ func tiesWith(t, cutoff time.Time) bool {
 // the fields that say what was said, so nothing of the session is kept and a
 // time or a sequence number never makes two copies differ. data is a line as
 // written (or as the writer would write it).
+//
+// A tool call and its result carry the agent's own call ID, which is their
+// identity: a result's output may have been suppressed when it was captured
+// (its call matched a credential rule), a state a comparison cannot rebuild,
+// so the output is never part of the digest. The call and the result share the
+// ID and differ in carrying the command, which a redaction never blanks.
 func turnDigest(data map[string]any) string {
 	sum := sha256.New()
+	if callID, _ := data["call_id"].(string); callID != "" {
+		input, _ := data["tool_input"].(string)
+		kind, _ := data["type"].(string)
+		fmt.Fprintf(sum, "call:%s:%s:%t", kind, callID, input != "")
+		return hex.EncodeToString(sum.Sum(nil))
+	}
 	for _, key := range []string{"type", "content", "tool_name", "tool_input", "tool_output"} {
 		value, _ := data[key].(string)
 		fmt.Fprintf(sum, "%s=%d:%s;", key, len(value), value)
@@ -54,6 +67,9 @@ func (w *RawWriter) entryDigest(e SessionEntry) (string, error) {
 	encoded, _ := json.Marshal(e)
 	var data map[string]any
 	_ = json.Unmarshal(encoded, &data)
+	if callID, _ := data["call_id"].(string); callID != "" {
+		return turnDigest(data), nil // identified by its call, never by output
+	}
 	scratch := &RawWriter{cmdRedactor: NewCommandRedactor(), redactor: w.redactor}
 	if err := scratch.redactRaw(data); err != nil {
 		return "", err
@@ -61,9 +77,8 @@ func (w *RawWriter) entryDigest(e SessionEntry) (string, error) {
 	return turnDigest(data), nil
 }
 
-// capturedTieDigests counts, by digest, the captured turns of rawPath that
-// tie with cutoff.
-func capturedTieDigests(rawPath string, cutoff time.Time) (map[string]int, error) {
+// loadCaptured is every line of the captured raw.jsonl at rawPath.
+func loadCaptured(rawPath string) ([]map[string]any, error) {
 	f, err := os.Open(rawPath)
 	if err != nil {
 		return nil, fmt.Errorf("open captured session: %w", err)
@@ -81,11 +96,24 @@ func capturedTieDigests(rawPath string, cutoff time.Time) (map[string]int, error
 		}
 		lines = append(lines, line)
 	}
+	return lines, nil
+}
+
+// capturedTieDigests counts, by digest, the captured turns of rawPath that
+// tie with cutoff.
+func capturedTieDigests(rawPath string, cutoff time.Time) (map[string][]time.Time, error) {
+	lines, err := loadCaptured(rawPath)
+	if err != nil {
+		return nil, err
+	}
 	return tieDigestsOf(lines, cutoff), nil
 }
 
-func tieDigestsOf(lines []map[string]any, cutoff time.Time) map[string]int {
-	ties := map[string]int{}
+// tieDigestsOf lists, by digest, the times of the captured turns in the
+// cutoff's own second: every one a turn that ties with the cutoff could match
+// (matching is by the incoming turn's time, reconcileTie).
+func tieDigestsOf(lines []map[string]any, cutoff time.Time) map[string][]time.Time {
+	ties := map[string][]time.Time{}
 	for _, line := range lines {
 		switch line["type"] {
 		case "header", "footer", string(SessionEntryTypeTitle), string(SessionEntryTypeGap), nil:
@@ -93,10 +121,11 @@ func tieDigestsOf(lines []map[string]any, cutoff time.Time) map[string]int {
 		}
 		ts, _ := line["ts"].(string)
 		at, valid := ParseTimestamp(ts)
-		if !valid || !tiesWith(at, cutoff) {
+		if !valid || at.Unix() != cutoff.Unix() {
 			continue
 		}
-		ties[turnDigest(line)]++
+		digest := turnDigest(line)
+		ties[digest] = append(ties[digest], at)
 	}
 	return ties
 }
@@ -107,17 +136,106 @@ func tieDigestsOf(lines []map[string]any, cutoff time.Time) map[string]int {
 func (w *RawWriter) SetReconcileCaptured(captured []map[string]any) {
 	if w.reconcileAfter != nil {
 		w.reconcileTies = tieDigestsOf(captured, *w.reconcileAfter)
+		w.reconcileCalls = w.capturedCalls(captured)
 	}
+}
+
+// orphanResultSlug replaces the whole output of a tool result whose call is
+// nowhere: not in the transcript as it was read, not in what was captured.
+const orphanResultSlug = "[REDACTED:credential-output:orphan-tool-result]"
+
+// reconcileCallState is what the captured recording knows of tool calls: the
+// whole-output slug a call's result was (or is to be) replaced with, and every
+// call ID it holds at all.
+type reconcileCallState struct {
+	suppressed map[string]string
+	known      map[string]bool
+}
+
+// capturedCalls derives the command-suppression decisions already taken from
+// the captured lines, so a rewritten transcript that keeps a credential
+// command's result but drops its call is suppressed the same way: a captured
+// result that carries a slug, or a captured call that matched a rule, marks
+// its call ID. Nothing new is persisted; raw.jsonl says it all.
+func (w *RawWriter) capturedCalls(lines []map[string]any) reconcileCallState {
+	calls := reconcileCallState{suppressed: map[string]string{}, known: map[string]bool{}}
+	for _, line := range lines {
+		callID, _ := line["call_id"].(string)
+		if callID == "" {
+			continue
+		}
+		calls.known[callID] = true
+		if output, _ := line["tool_output"].(string); strings.HasPrefix(output, "[REDACTED:credential-output:") {
+			calls.suppressed[callID] = output
+			continue
+		}
+		if input, _ := line["tool_input"].(string); input != "" {
+			if slug := w.cmdRedactor.matchRule(input); slug != "" {
+				calls.suppressed[callID] = slug
+			}
+		}
+	}
+	return calls
+}
+
+// SeedReconcileSuppression is what a reconcile does before it writes anything,
+// on the entries it is about to place: a result whose call is already known to
+// be a credential command is suppressed like that call's result was, and a
+// result with no call at all (neither in this read nor in the captured
+// recording) is suppressed whole, as a credential result is: the transcript
+// kept an output whose command can no longer be told, and losing it is
+// acceptable where leaking a secret is not. Returns how many orphans it found.
+// Call after the writer's command-redaction state is restored.
+func (w *RawWriter) SeedReconcileSuppression(entries []SessionEntry) (orphans int) {
+	if w.reconcileAfter == nil {
+		return 0
+	}
+	inRead := map[string]bool{}
+	for _, e := range entries {
+		if e.CallID != "" && e.ToolInput != "" {
+			inRead[e.CallID] = true
+		}
+	}
+	for _, e := range entries {
+		if e.CallID == "" || e.ToolOutput == "" || w.cmdRedactor.pending[e.CallID] != "" {
+			continue
+		}
+		slug, suppressed := w.reconcileCalls.suppressed[e.CallID]
+		switch {
+		case suppressed:
+		case inRead[e.CallID] || w.reconcileCalls.known[e.CallID]:
+			continue
+		default:
+			slug = orphanResultSlug
+			orphans++
+		}
+		if w.cmdRedactor.pending == nil {
+			w.cmdRedactor.pending = make(map[string]string)
+		}
+		w.cmdRedactor.pending[e.CallID] = slug
+	}
+	return orphans
 }
 
 // reconcileTie decides a turn at the reconcile cutoff's own time: skipped when
 // a captured turn of the same content has not been matched yet (consuming it),
 // new otherwise.
+//
+// A captured turn matches under the same precision rule as every boundary
+// (tiesWith), by the incoming turn's own time: a turn the transcript now
+// reports in whole seconds still matches the same turn captured with its
+// fraction.
 func (w *RawWriter) reconcileTie(e SessionEntry) bool {
 	digest, err := w.entryDigest(e)
-	if err != nil || w.reconcileTies[digest] <= 0 {
+	if err != nil {
 		return false
 	}
-	w.reconcileTies[digest]--
-	return true
+	captured := w.reconcileTies[digest]
+	for i, at := range captured {
+		if tiesWith(at, e.Timestamp) {
+			w.reconcileTies[digest] = append(captured[:i:i], captured[i+1:]...)
+			return true
+		}
+	}
+	return false
 }

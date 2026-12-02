@@ -305,3 +305,57 @@ func TestRecoveryImportsUncapturedTurnsThatTieWithTheNewestCaptured(t *testing.T
 	require.Equal(t, []string{"turn 1", "turn 2", "turn 3", "turn 4", "turn 5", "turn 5, uncaptured", "turn 6"}, capturedTurns(t, rawPath))
 	require.NoFileExists(t, recPath)
 }
+
+// Recovery suppresses a tool result the rewritten transcript kept without its
+// call, whole, and imports an ordinary result with its call unchanged.
+func TestRecoverySuppressesAnOrphanToolResult(t *testing.T) {
+	adapter := &tailAdapter{}
+	ledgerPath, recPath, rawPath, transcript, at := pinnedOwedTail(t, adapter)
+	next := lengthenFirstRecord(t, transcript)
+	adapter.want, adapter.next = 0, next
+	adapter.entries = []adapters.RawEntry{
+		{Timestamp: at(5), Role: adapterprotocol.RoleUser, Content: "turn 5"},
+		{Timestamp: at(6), Role: adapterprotocol.RoleTool, ToolName: "Bash", CallID: "toolu_ok", ToolInput: `{"command":"ls"}`},
+		{Timestamp: at(6), Role: adapterprotocol.RoleTool, CallID: "toolu_ok", ToolOutput: "main.go"},
+		{Timestamp: at(7), Role: adapterprotocol.RoleTool, CallID: "toolu_gone", ToolOutput: "TOPSECRET-ORPHAN"},
+	}
+
+	NewSessionFinalizeHandlerForTest(nil).DetectOrphanedForAgent(ledgerPath, "OxOwedTail", 0)
+
+	written := string(mustReadFile(t, rawPath))
+	require.NotContains(t, written, "TOPSECRET-ORPHAN")
+	require.Contains(t, written, "orphan-tool-result")
+	require.Contains(t, written, `"tool_output":"main.go"`)
+	require.NoFileExists(t, recPath)
+}
+
+// Recovery pins the transcript before it checks the cursor, so a replacement
+// between the check and the read cannot become the baseline of a read from a
+// cursor it moved. The first pass here finds the transcript changed under its
+// read and keeps the marker with nothing written; the next reads it settled,
+// finds the cursor moved, and reconciles: each turn once.
+func TestRecoveryDoesNotTrustAReplacementBetweenTheCursorCheckAndTheRead(t *testing.T) {
+	adapter := &tailAdapter{}
+	ledgerPath, recPath, rawPath, transcript, at := pinnedOwedTail(t, adapter)
+	var next int64
+	previous := recoveryAfterCursorCheck
+	recoveryAfterCursorCheck = func() {
+		// a complete record inserted before the captured turns
+		data := mustReadFile(t, transcript)
+		inserted := append([]byte(`{"type":"event_msg"}`+"\n"), data...)
+		require.NoError(t, os.WriteFile(transcript, inserted, 0o600))
+		next = int64(len(inserted))
+		wholeTranscript(adapter, at, next)
+	}
+	t.Cleanup(func() { recoveryAfterCursorCheck = previous })
+	handler := NewSessionFinalizeHandlerForTest(nil)
+
+	handler.DetectOrphanedForAgent(ledgerPath, "OxOwedTail", 0)
+	require.FileExists(t, recPath, "the marker stays")
+	require.Equal(t, []string{"turn 1", "turn 2", "turn 3", "turn 4", "turn 5"}, capturedTurns(t, rawPath), "nothing appended")
+
+	recoveryAfterCursorCheck = previous
+	handler.DetectOrphanedForAgent(ledgerPath, "OxOwedTail", 0)
+	require.Equal(t, []string{"turn 1", "turn 2", "turn 3", "turn 4", "turn 5", "turn 6"}, capturedTurns(t, rawPath))
+	require.NoFileExists(t, recPath)
+}
