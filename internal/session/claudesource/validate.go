@@ -2,6 +2,7 @@
 package claudesource
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -685,13 +686,15 @@ func ignoredByCheckout(root, dir string, committedOnly bool) (bool, error) {
 }
 
 // committedUnchanged reports whether the file at source, relative to root, is
-// in the last commit with the content it has on disk. It compares git's own
-// object IDs: the blob HEAD records for the path, and the one the file on disk
-// hashes to under the same filters a commit applies. The index is never asked,
-// so a flag that hides an edit from git status (assume-unchanged,
-// skip-worktree) cannot make an uncommitted rule count. A file with any change
-// not yet committed does not count, even when the rule that won was committed
-// before it.
+// in the last commit with the content it has on disk. It compares the bytes
+// check-ignore reads, the file on disk, with the blob HEAD records for the path.
+// Neither the index nor a filter is involved: a flag that hides an edit from git
+// status (assume-unchanged, skip-worktree), or a clean filter that drops an added
+// line, cannot make an uncommitted rule count. Only line endings are evened out,
+// because git drops the \r of a CRLF line when it reads a .gitignore, so a CRLF
+// checkout of a committed file holds the same rules. A file with any other
+// change not yet committed does not count, even when the rule that won was
+// committed before it.
 func committedUnchanged(root, source string) (bool, error) {
 	rel := filepath.ToSlash(source)
 	if _, err := os.Lstat(filepath.Join(root, source)); errors.Is(err, fs.ErrNotExist) {
@@ -722,11 +725,20 @@ func committedUnchanged(root, source string) (bool, error) {
 	if fields[0] != "100644" && fields[0] != "100755" {
 		return false, nil // committed as a link or a folder, not as this file
 	}
-	disk, err := gitProbe(root, "", "hash-object", "--", rel)
+	committed, err := gitProbe(root, "", "cat-file", "blob", fields[2])
 	if err != nil {
-		return false, fmt.Errorf("%w: git hash-object %s: %s", ErrUncheckable, source, err.Error())
+		return false, fmt.Errorf("%w: git cat-file %s: %s", ErrUncheckable, source, err.Error())
 	}
-	return strings.TrimSpace(string(disk)) == fields[2], nil
+	disk, err := os.ReadFile(filepath.Join(root, source))
+	if err != nil {
+		return false, fmt.Errorf("%w: read %s: %s", ErrUncheckable, source, err.Error())
+	}
+	return bytes.Equal(lfLineEndings(disk), lfLineEndings(committed)), nil
+}
+
+// lfLineEndings turns every CRLF in b into LF.
+func lfLineEndings(b []byte) []byte {
+	return bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n"))
 }
 
 // gitProbe runs one read-only git command in root, bounded by

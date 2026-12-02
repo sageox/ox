@@ -116,6 +116,7 @@ func TestHookCountsANestedCloneAsTheReposOnlyUnderACommittedGitignore(t *testing
 		onDisk    string // .gitignore on disk when the turn is captured
 		staged    bool   // the on-disk .gitignore is staged but not committed
 		indexFlag string // set on the committed .gitignore before the edit, hiding it from git status
+		stripRule bool   // a clean filter drops the .runtime/ line, so git's hash of the file matches HEAD
 		captured  bool
 	}{
 		{name: "a committed rule", committed: ".runtime/\n", onDisk: ".runtime/\n", captured: true},
@@ -126,6 +127,10 @@ func TestHookCountsANestedCloneAsTheReposOnlyUnderACommittedGitignore(t *testing
 		// git status lists neither edit, so only a comparison with the commit sees it
 		{name: "a rule added to a committed file marked assume-unchanged", committed: "build/\n", onDisk: "build/\n.runtime/\n", indexFlag: "--assume-unchanged"},
 		{name: "a rule added to a committed file marked skip-worktree", committed: "build/\n", onDisk: "build/\n.runtime/\n", indexFlag: "--skip-worktree"},
+		// check-ignore reads the file as it is on disk; a filter's view of it does not count
+		{name: "a rule added to a committed file a clean filter strips", committed: "build/\n", onDisk: "build/\n.runtime/\n", stripRule: true},
+		// git drops the \r of a CRLF line in .gitignore, so the rules are the committed ones
+		{name: "a committed rule checked out with CRLF line endings", committed: ".runtime/\n", onDisk: ".runtime/\r\n", captured: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			projectRoot, agentID, source := setupHandleAfterToolTest(t)
@@ -138,6 +143,10 @@ func TestHookCountsANestedCloneAsTheReposOnlyUnderACommittedGitignore(t *testing
 			}
 			if tt.indexFlag != "" {
 				isolatedGit(t, projectRoot, "update-index", tt.indexFlag, ".gitignore")
+			}
+			if tt.stripRule {
+				isolatedGit(t, projectRoot, "config", "filter.strip.clean", `grep -v '^\.runtime/'`)
+				require.NoError(t, os.WriteFile(filepath.Join(projectRoot, ".git", "info", "attributes"), []byte(".gitignore filter=strip\n"), 0o644))
 			}
 			require.NoError(t, os.WriteFile(gitignore, []byte(tt.onDisk), 0o644))
 			if tt.staged {
