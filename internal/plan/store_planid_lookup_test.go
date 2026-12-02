@@ -67,13 +67,17 @@ func TestResolvePlanDir_UnknownPlanIDNamesTheSlugToUse(t *testing.T) {
 	ledger := t.TempDir()
 	withLedger(t, ledger)
 	plansDir := filepath.Join(ledger, "data", "plans")
-	saveWithSlug(t, "alpha", time.Date(2026, 9, 21, 9, 0, 0, 0, time.UTC), "alpha body")
+	alpha := saveWithSlug(t, "alpha", time.Date(2026, 9, 21, 9, 0, 0, 0, time.UTC), "alpha body")
 	// plans no pln_ id can name: one saved before plans had an event log, and
 	// one whose log cannot be read. The lookup passes over both.
 	writeLedgerPlan(t, ledger, "2026-01-02-legacy-plan", filepath.Join(t.TempDir(), "legacy.md"))
 	broken := writeLedgerPlan(t, ledger, "2026-01-03-broken-log", filepath.Join(t.TempDir(), "broken.md"))
 	if err := os.WriteFile(filepath.Join(plansDir, broken, "events.jsonl"), []byte("{not json\n"), 0o644); err != nil {
 		t.Fatalf("write events: %v", err)
+	}
+	// the lookup must pass over them, not stop at them: a real id still resolves
+	if dir, _, err := resolvePlanDir(plansDir, planIDOf(t, alpha)); err != nil || dir != alpha {
+		t.Fatalf("resolvePlanDir(alpha's id) = %q, %v; want %q beside the legacy and broken plans", dir, err, alpha)
 	}
 
 	for _, ref := range []string{
