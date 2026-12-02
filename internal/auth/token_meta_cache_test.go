@@ -40,9 +40,15 @@ func withTempCacheDir(t *testing.T) string {
 // had answered 503: the remembered failure skipped the fetch, and the test read
 // its stale cache entry instead.
 func TestWithTempCacheDir_ForgetsEarlierFetchFailures(t *testing.T) {
-	tokenMetaFetchFailedAt[tokenMetaCacheKey("http://127.0.0.1:43211", "oxt_test_1ljPfr")] = time.Now()
+	ep := serveIntrospectBody(t, teamAnswer(`{"id":"agt_rip","display_name":"Rip"}`))
+	// What an earlier test whose server held the same port leaves behind.
+	tokenMetaFetchFailedAt[tokenMetaCacheKey(endpoint.NormalizeEndpoint(ep), "oxt_test_1ljPfr")] = time.Now()
 	withTempCacheDir(t)
-	assert.Empty(t, tokenMetaFetchFailedAt)
+
+	meta, err := FetchTokenMetaCached(context.Background(), ep, "oxt_test_1ljPfr")
+	require.NoError(t, err)
+	require.NotNil(t, meta, "the remembered failure skipped the fetch")
+	assert.Equal(t, &Coworker{ID: "agt_rip", DisplayName: "Rip"}, meta.Coworker)
 }
 
 // TestSaveAndLoadTokenMetaCache_RoundTrip — Failure prevented: cache
