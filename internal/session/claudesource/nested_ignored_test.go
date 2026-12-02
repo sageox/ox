@@ -169,3 +169,28 @@ func TestValidateGitFailureIsUncheckableNotForeign(t *testing.T) {
 		t.Fatalf("a git failure must read as uncheckable, got %v", err)
 	}
 }
+
+// A root that is no repository cannot ignore anything, and that is read from the
+// root's own .git, not from git's error text. Failure prevented: the answer
+// depends on matching git's English message, so a git that words it differently
+// (or is not installed) turns a plain "foreign" into a retry that never ends.
+func TestIgnoreCheckReadsARootWithNoRepositoryWithoutGit(t *testing.T) {
+	const id = "77b16b24-5b7d-4598-aacf-4c9afeb4b5ca"
+	outer, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(outer, "project") // no git repository
+	nested := filepath.Join(root, ".runtime", "site", ".sites-checkout")
+	gitInit(t, nested)
+	path := filepath.Join(t.TempDir(), id+".jsonl")
+	record := fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q}\n", id, nested)
+	if err := os.WriteFile(path, []byte(record), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("PATH", t.TempDir()) // no git on it: the answer must not need git
+	if err := Validate(path, root, id); !errors.Is(err, ErrUntrustedSource) {
+		t.Fatalf("a clone in a root that is no repository is foreign, got %v", err)
+	}
+}

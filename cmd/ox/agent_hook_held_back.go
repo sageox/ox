@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -51,7 +52,11 @@ func emitHeldBackNotice(w io.Writer, projectRoot, agentID string) {
 	// newest first, the order `ox agent <id> session recover` picks from
 	sort.SliceStable(held, func(i, j int) bool { return held[i].StartedAt.After(held[j].StartedAt) })
 	state := held[0]
+	// only the hook whose write marks the notice as given prints it
 	if err := session.MarkSourceRejectedNoticed(state.SessionPath, state.SessionID, state.SourceRejectedReason); err != nil {
+		if errors.Is(err, session.ErrAlreadyNoticed) {
+			return
+		}
 		slog.Warn("hook: held-back notice not given, could not mark it as given", "agent_id", agentID, "error", err)
 		return
 	}

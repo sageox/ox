@@ -531,7 +531,7 @@ func drainSupersededTranscript(projectRoot string, old *RecordingState) {
 		if err != nil || cur == nil || cur.SessionID != old.SessionID {
 			return nil
 		}
-		if !drainableSource(projectRoot, cur) {
+		if !drainableSource(cur) {
 			slog.Debug("exited owner's transcript not captured: no trusted local binding", "agent_id", cur.AgentID, "session_id", cur.SessionID)
 			return nil
 		}
@@ -555,12 +555,13 @@ func drainSupersededTranscript(projectRoot string, old *RecordingState) {
 }
 
 // drainableSource reports whether st's transcript may be read for a recording
-// that is being retired. It must be a recording this machine started. When a
-// local hook bound a transcript, only that one counts, so a marker rewritten to
-// name another file reads nothing. When none was bound (the hooks found the
-// transcript themselves), the file must pass the checks a binding would: inside
-// Claude Code's own root, and owned by this repository and this conversation.
-func drainableSource(projectRoot string, st *RecordingState) bool {
+// that is being retired: a recording this machine started, whose transcript a
+// local hook bound (bindHookTranscript). Only the binding is trusted. The
+// marker's transcript path, workspace and conversation ID can all be edited by
+// a Ledger writer, so checking a file against them proves nothing: a rewritten
+// marker could name another project's conversation. A recording no hook bound
+// is left undrained for the daemon or 'ox doctor' to finalize.
+func drainableSource(st *RecordingState) bool {
 	if adapters.CanonicalAdapterName(st.AdapterName) != "claude-code" || st.SessionFile == "" {
 		return false
 	}
@@ -568,22 +569,7 @@ func drainableSource(projectRoot string, st *RecordingState) bool {
 	if err != nil || !registered {
 		return false
 	}
-	if entry.Source != "" {
-		return entry.Source == canonicalPath(st.SessionFile)
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return false
-	}
-	source, err := adapters.SafeSessionFilePath("claude-code", st.SessionFile, home)
-	if err != nil {
-		return false
-	}
-	repoRoot := st.WorkspacePath
-	if repoRoot == "" {
-		repoRoot = projectRoot
-	}
-	return claudesource.Validate(source, repoRoot, st.AgentSessionID) == nil
+	return entry.Source != "" && entry.Source == canonicalPath(st.SessionFile)
 }
 
 // IsSuspended reports whether the recording is paused (ADR-020). Capture
@@ -2367,6 +2353,10 @@ func QuarantineSourceAt(sessionPath, sessionID, reason string) error {
 // recording's: it stays unannounced, so the next prompt tells the new one.
 var ErrReasonChanged = errors.New("quarantine reason changed since it was read")
 
+// ErrAlreadyNoticed means another caller gave the held-back notice first, so
+// this one must not print it again.
+var ErrAlreadyNoticed = errors.New("held-back notice already given")
+
 // MarkSourceRejectedNoticed records that the agent has been told why the
 // recording sessionID under sessionPath is held back, when reason is still the
 // reason it holds. The check and the mark are one write under the state lock.
@@ -2377,6 +2367,9 @@ func MarkSourceRejectedNoticed(sessionPath, sessionID, reason string) error {
 		}
 		if s.SourceRejectedReason != reason {
 			return ErrReasonChanged
+		}
+		if s.SourceRejectedNoticed {
+			return ErrAlreadyNoticed // another hook gave it first
 		}
 		s.SourceRejectedNoticed = true
 		return nil

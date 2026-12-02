@@ -124,6 +124,23 @@ func TestRetireSupersededRecording_RechecksUnderTheLock(t *testing.T) {
 
 // Failure prevented: the reason changes between a hook reading it and marking
 // it told; the new reason is then flagged as told without ever being shown.
+// Two prompt hooks of one AI coworker can both read the held-back notice as not
+// yet given. Failure prevented: both mark it, both succeed, and the warning the
+// coworker was promised once is printed twice. Only the caller whose write
+// gives the notice may print it.
+func TestMarkSourceRejectedNoticed_OnlyOneCallerGivesTheNotice(t *testing.T) {
+	project := setupRecordingTest(t, t.TempDir())
+	ownRegistry(t)
+	rec, err := StartRecording(project, StartRecordingOptions{AgentID: "OxNote2", AdapterName: "claude-code", Username: "testuser"})
+	require.NoError(t, err)
+	require.NoError(t, QuarantineSourceAt(rec.SessionPath, rec.SessionID, "the reason"))
+
+	// both hooks read the notice as not given before either marks it
+	require.NoError(t, MarkSourceRejectedNoticed(rec.SessionPath, rec.SessionID, "the reason"), "the first hook gives the notice")
+	require.ErrorIs(t, MarkSourceRejectedNoticed(rec.SessionPath, rec.SessionID, "the reason"), ErrAlreadyNoticed,
+		"the second hook must not print it again")
+}
+
 func TestMarkSourceRejectedNoticed_OnlyMarksTheReasonThatWasShown(t *testing.T) {
 	project := setupRecordingTest(t, t.TempDir())
 	ownRegistry(t)

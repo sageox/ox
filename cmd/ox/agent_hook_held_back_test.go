@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -216,47 +215,54 @@ func TestSupersedingARecordingCapturesTheExitedOwnersLastRecords(t *testing.T) {
 	assert.True(t, kept.Superseded)
 }
 
-// Failure prevented: the hooks found the transcript themselves (no
-// transcript_path on stdin), so no binding exists; the exited owner's last
-// answer must still be captured when the file passes a binding's checks, and a
-// file outside Claude Code's own root must not be read.
-func TestSupersedingARecordingCapturesAHookFoundTranscriptOnlyInsideClaudesRoot(t *testing.T) {
+// Retiring a recording drains only a transcript a local hook bound to it. Every
+// value an unbound recording carries (its transcript path, its workspace, its
+// conversation ID) is in a marker a Ledger writer can edit, so checking the file
+// against those values proves nothing. Failure prevented: a planted marker names
+// another project's conversation in Claude Code's own folder, and retiring the
+// recording copies that private conversation into this team's Ledger.
+func TestSupersedingARecordingNeverDrainsATranscriptNoHookBound(t *testing.T) {
 	for _, tt := range []struct {
-		name     string
-		inRoot   bool
-		captured bool
+		name      string
+		otherRepo bool // the marker also names another project and its conversation
 	}{
-		{"transcript inside Claude Code's root", true, true},
-		{"transcript outside it", false, false},
+		{name: "this repo's own conversation, never bound"},
+		{name: "another project's conversation, named by a rewritten marker", otherRepo: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			projectRoot, agentID, source := setupHandleAfterToolTest(t)
-			transcript := source // outside the root: setup's temp folder
-			if tt.inRoot {
-				transcript = filepath.Join(os.Getenv("HOME"), ".claude", "projects", "proj", "session.jsonl")
-				require.NoError(t, os.MkdirAll(filepath.Dir(transcript), 0o755))
-				data, err := os.ReadFile(source)
-				require.NoError(t, err)
-				require.NoError(t, os.WriteFile(transcript, data, 0o600))
+			workspace, conversation := projectRoot, "session"
+			transcript := filepath.Join(os.Getenv("HOME"), ".claude", "projects", "proj", conversation+".jsonl")
+			data, err := os.ReadFile(source)
+			require.NoError(t, err)
+			if tt.otherRepo {
+				workspace, conversation = t.TempDir(), "4b8a9d2e-0f51-4c7e-9a3b-6d2c1e8f7a90"
+				transcript = filepath.Join(os.Getenv("HOME"), ".claude", "projects", "private-project", conversation+".jsonl")
+				data = []byte(fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q}\n", conversation, workspace))
 			}
+			require.NoError(t, os.MkdirAll(filepath.Dir(transcript), 0o755))
+			require.NoError(t, os.WriteFile(transcript, data, 0o600))
 			old, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
 			require.NoError(t, err)
 			gone := time.Now().Add(-time.Hour)
 			require.NoError(t, session.UpdateRecordingStateAt(old.SessionPath, old.SessionID, func(s *session.RecordingState) {
-				s.SessionFile, s.AgentSessionID = transcript, "session"
+				s.SessionFile, s.AgentSessionID, s.WorkspacePath = transcript, conversation, workspace
 				s.ParentPID, s.StartedAt, s.LastHookAt = 999999999, gone, &gone
 			}))
 			appendClaudeEntries(t, transcript, time.Now(),
-				`{"type":"user","timestamp":"`+time.Now().Add(time.Hour).Format(time.RFC3339Nano)+`","message":{"role":"user","content":"unbound last answer"}}`)
+				`{"type":"user","sessionId":"`+conversation+`","cwd":`+quote(workspace)+`,"timestamp":"`+time.Now().Add(time.Hour).Format(time.RFC3339Nano)+`","message":{"role":"user","content":"unbound private answer"}}`)
 
 			_, err = session.StartRecording(projectRoot, session.StartRecordingOptions{
 				AgentID: agentID, AdapterName: "claude-code", Username: "testuser",
 				AgentSessionID: "another-conversation", ParentPID: os.Getpid(),
 			})
-			require.NoError(t, err)
+			require.NoError(t, err, "the next conversation still gets its own recording")
 			raw, err := os.ReadFile(filepath.Join(old.SessionPath, "raw.jsonl"))
 			require.NoError(t, err)
-			assert.Equal(t, tt.captured, strings.Contains(string(raw), "unbound last answer"))
+			assert.NotContains(t, string(raw), "unbound private answer", "nothing a hook did not bind is drained")
+			kept, err := session.ReadRecordingStateFile(old.SessionPath)
+			require.NoError(t, err)
+			assert.True(t, kept.Superseded, "the retired recording is left for the daemon or ox doctor")
 		})
 	}
 }

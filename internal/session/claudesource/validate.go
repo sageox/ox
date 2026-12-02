@@ -2,7 +2,6 @@
 package claudesource
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -604,14 +603,21 @@ func hasOxConfig(dir string) (bool, error) {
 // choice, not the repository's: if it counted, a personal exclusion could send an
 // unrelated project's turns into the repository's shared Ledger.
 //
-// Only git's own "not ignored" (exit 1), or a root that is no repository at all,
-// answers false. Any other failure (git not installed, timed out, a repository
+// Only git's own "not ignored" (exit 1), or a root whose .git names no
+// repository, answers false. Any other failure (git not installed, timed out, a repository
 // it refuses to read, output it cannot parse) is an error: the check could not be
 // made, so the caller reports it uncheckable and retries. It must never read as
 // "not ignored", which would quarantine a session over a failure of the check.
 func ignoredByCheckout(root, dir string) (bool, error) {
 	rel, err := filepath.Rel(root, dir)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return false, nil
+	}
+	// a root that is no repository ignores nothing; its own .git says so, so the
+	// answer never rests on the wording of a git error
+	if _, isRepo, repoErr := gitCommonDir(root); repoErr != nil {
+		return false, fmt.Errorf("%w: inspect %s: %s", ErrUncheckable, filepath.Join(root, ".git"), repoErr.Error())
+	} else if !isRepo {
 		return false, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), ignoreProbeTimeout)
@@ -630,13 +636,8 @@ func ignoredByCheckout(root, dir string) (bool, error) {
 	out, err := cmd.Output()
 	if err != nil {
 		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			switch {
-			case exit.ExitCode() == 1:
-				return false, nil // git: not ignored
-			case bytes.Contains(exit.Stderr, []byte("not a git repository")):
-				return false, nil // no repository, so nothing ignores it
-			}
+		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return false, nil // git: not ignored
 		}
 		return false, fmt.Errorf("%w: git check-ignore %s: %s", ErrUncheckable, rel, err.Error())
 	}
