@@ -27,7 +27,7 @@ func TestCaptureCommandRedactionSurvivesRestartAndCrashReplay(t *testing.T) {
 						return e
 					}
 					defer w.Close()
-					_, err := w.AppendRecordingBatch(statePath, entries, offset)
+					_, err := w.AppendRecordingBatch(statePath, entries, offset, TranscriptCheck{})
 					return err
 				}))
 			}
@@ -77,7 +77,7 @@ func TestCaptureRedactionSurvivesAdapterConversionAndRestart(t *testing.T) {
 	for index, batch := range batches {
 		writer, err := NewRawWriter(raw, "")
 		require.NoError(t, err)
-		_, err = writer.AppendRecordingBatch(statePath, ConvertRawEntries(batch), int64(index+1)*100)
+		_, err = writer.AppendRecordingBatch(statePath, ConvertRawEntries(batch), int64(index+1)*100, TranscriptCheck{})
 		require.NoError(t, err)
 		require.NoError(t, writer.Close())
 	}

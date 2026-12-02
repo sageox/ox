@@ -33,7 +33,7 @@ func TestAppendRecordingBatchReturnsExactlyTheCommittedBytes(t *testing.T) {
 
 	w, err := NewRawWriter(raw, "")
 	require.NoError(t, err)
-	batch, err := w.AppendRecordingBatch(statePath, []Entry{{Type: EntryTypeUser, Content: "hello"}, {Type: EntryTypeAssistant, Content: "hi"}}, 10)
+	batch, err := w.AppendRecordingBatch(statePath, []Entry{{Type: EntryTypeUser, Content: "hello"}, {Type: EntryTypeAssistant, Content: "hi"}}, 10, TranscriptCheck{})
 	require.NoError(t, err)
 	_, err = w.file.WriteString(`{"type":"footer"}` + "\n") // a later stamp must not leak into the batch
 	require.NoError(t, err)
@@ -65,7 +65,7 @@ func TestAppendRecordingBatchNeverReadsRawJSONLBack(t *testing.T) {
 		t.Skipf("reason: raw.jsonl is still readable after chmod 0200 (read error: %v), so an unreadable raw.jsonl cannot be simulated", err)
 	}
 
-	batch, err := w.AppendRecordingBatch(statePath, []Entry{{Type: EntryTypeUser, Content: "committed while unreadable"}}, 10)
+	batch, err := w.AppendRecordingBatch(statePath, []Entry{{Type: EntryTypeUser, Content: "committed while unreadable"}}, 10, TranscriptCheck{})
 	require.NoError(t, err)
 	require.NoError(t, w.Close())
 
@@ -81,7 +81,7 @@ func TestAppendRecordingBatchReportsPauseFromTheStateAtCommit(t *testing.T) {
 	raw, statePath := writeAppendFixture(t, RecordingState{CommandRedactionVersion: 1, SuspendedAt: &now})
 	w, err := NewRawWriter(raw, "")
 	require.NoError(t, err)
-	batch, err := w.AppendRecordingBatch(statePath, []Entry{{Type: EntryTypeUser, Content: "secret while paused"}}, 10)
+	batch, err := w.AppendRecordingBatch(statePath, []Entry{{Type: EntryTypeUser, Content: "secret while paused"}}, 10, TranscriptCheck{})
 	require.NoError(t, err)
 	require.NoError(t, w.Close())
 	require.NotEmpty(t, batch.Bytes)
@@ -97,13 +97,13 @@ func TestAppendRecordingBatchReturnsNothingForAFailedAppend(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = w.Close() })
 
-	batch, err := w.AppendRecordingBatch(statePath, []Entry{{Type: EntryTypeUser, Content: "x"}}, 10) // cursor did not advance
+	batch, err := w.AppendRecordingBatch(statePath, []Entry{{Type: EntryTypeUser, Content: "x"}}, 10, TranscriptCheck{}) // cursor did not advance
 	require.Error(t, err)
 	require.Empty(t, batch.Bytes)
 
 	before, err := os.ReadFile(raw)
 	require.NoError(t, err)
-	batch, err = w.AppendRecordingBatch(statePath, []Entry{{Type: EntryTypeUser, Content: "next"}}, 60)
+	batch, err = w.AppendRecordingBatch(statePath, []Entry{{Type: EntryTypeUser, Content: "next"}}, 60, TranscriptCheck{})
 	require.NoError(t, err)
 	after, err := os.ReadFile(raw)
 	require.NoError(t, err)

@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,13 +84,24 @@ const rowCountQuery = `SELECT COUNT(*)
 
 // --- database helpers ---
 
+// errNoTranscript marks a lookup that completed and found no transcript: none
+// exists yet. find-session answers it with an empty result, which ox tells
+// apart from a lookup that failed or a transcript that was refused. Across
+// the process boundary an error is only text, so it could not tell them.
+var errNoTranscript = errors.New("not found")
+
+// openDB wraps errNoTranscript when opencode.db does not exist (OpenCode has
+// never recorded a session here). Only find-session treats that as an
+// answer; every other handler still reports it as an error.
 func openDB() (*sql.DB, error) {
 	dbPath := openCodeDBPath()
 	if dbPath == "" {
 		return nil, fmt.Errorf("opencode data directory not found")
 	}
-	if _, err := os.Stat(dbPath); err != nil {
-		return nil, fmt.Errorf("opencode.db not found at %s", dbPath)
+	if _, err := os.Stat(dbPath); errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("opencode.db not found at %s: %w", dbPath, errNoTranscript)
+	} else if err != nil {
+		return nil, fmt.Errorf("opencode.db at %s: %w", dbPath, err)
 	}
 	// read-only, and deliberately without a journal_mode pragma: journal mode
 	// is a property of the database, not the connection, and setting it on a
@@ -112,7 +124,23 @@ func openCodeDBPath() string {
 
 // --- session discovery ---
 
+// handleFindSession is the one-shot find-session. Verified absence is an
+// empty result so ox finalizes a recording with nothing to read; any failure
+// stays an error so ox keeps it pending until a lookup completes.
 func handleFindSession(p adapterprotocol.FindSessionParams) (*adapterprotocol.FindSessionResult, error) {
+	result, err := lookupSession(p)
+	if errors.Is(err, errNoTranscript) {
+		return &adapterprotocol.FindSessionResult{}, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("session not found: %w", err)
+	}
+	return result, nil
+}
+
+// lookupSession resolves the session and its read offset. Absence is an
+// error wrapping errNoTranscript; serve mode calls this directly and still
+// reports absence as an error, only the one-shot handler answers it empty.
+func lookupSession(p adapterprotocol.FindSessionParams) (*adapterprotocol.FindSessionResult, error) {
 	db, err := openDB()
 	if err != nil {
 		return nil, err
@@ -145,7 +173,7 @@ func resolveSessionID(db *sql.DB, p adapterprotocol.FindSessionParams) (string, 
 		var id string
 		err := db.QueryRow("SELECT id FROM session WHERE id = ? LIMIT 1", p.AgentSessionID).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
-			return "", fmt.Errorf("session %s not found", p.AgentSessionID)
+			return "", fmt.Errorf("session %s %w", p.AgentSessionID, errNoTranscript)
 		}
 		if err != nil {
 			return "", fmt.Errorf("query session: %w", err)
@@ -178,7 +206,7 @@ func resolveSessionID(db *sql.DB, p adapterprotocol.FindSessionParams) (string, 
 			return "", err
 		}
 		if id == "" {
-			return "", fmt.Errorf("no opencode sessions found for %s", p.RepoRoot)
+			return "", fmt.Errorf("no opencode sessions found for %s: %w", p.RepoRoot, errNoTranscript)
 		}
 		return id, nil
 	}
@@ -188,7 +216,7 @@ func resolveSessionID(db *sql.DB, p adapterprotocol.FindSessionParams) (string, 
 		return "", err
 	}
 	if id == "" {
-		return "", fmt.Errorf("no opencode sessions found")
+		return "", fmt.Errorf("no opencode sessions found: %w", errNoTranscript)
 	}
 	return id, nil
 }

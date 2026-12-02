@@ -1,6 +1,7 @@
 // session.go — session reading, parsing, discovery, and types for codex adapter.
 //
-// Codex CLI stores sessions as JSONL in ~/.codex/sessions/<session-id>.jsonl.
+// Codex CLI stores sessions as JSONL in $CODEX_HOME/sessions (default
+// ~/.codex/sessions), as <session-id>.jsonl.
 // Message and tool entries are wrapped in response_item JSON objects.
 // Tool calls use "arguments" for function_call or "input" for custom_tool_call,
 // with "name" and "call_id" for correlation. Real sessions
@@ -15,6 +16,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -23,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sageox/ox/internal/session/codexpaths"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/sageox/ox/pkg/adapterruntime"
 )
@@ -367,13 +370,32 @@ func mergeToolEntries(entries []adapterprotocol.RawEntry, pending map[string]ada
 
 // --- session discovery ---
 
-func findCodexSession(repoRoot, agentID, since, agentSessionID string) (string, error) {
+// errNoTranscript marks a lookup that completed and found no transcript: none
+// exists yet. find-session answers it with an empty result, which ox tells
+// apart from a lookup that failed. Across the process boundary an error is
+// only text, so it could not tell them.
+var errNoTranscript = errors.New("not found")
+
+// codexSessionsDir is where this Codex writes its sessions: under $CODEX_HOME
+// when set, else ~/.codex (codexpaths). Absence is verified only after
+// searching it, never a default root Codex is not writing to.
+func codexSessionsDir() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", fmt.Errorf("cannot determine home directory: %w", err)
+		home = "" // CODEX_HOME alone still resolves it
 	}
+	dir, err := codexpaths.SessionsDir(home)
+	if err != nil {
+		return "", fmt.Errorf("resolve codex sessions directory: %w", err)
+	}
+	return dir, nil
+}
 
-	sessionsDir := filepath.Join(home, ".codex", "sessions")
+func findCodexSession(repoRoot, agentID, since, agentSessionID string) (string, error) {
+	sessionsDir, err := codexSessionsDir()
+	if err != nil {
+		return "", err
+	}
 
 	// A resumed conversation keeps its original date directory, however old.
 	if agentSessionID != "" {
@@ -392,19 +414,24 @@ func findCodexSession(repoRoot, agentID, since, agentSessionID string) (string, 
 		}
 	}
 
-	candidates := collectCodexCandidates(sessionsDir, sinceTime)
-	if len(candidates) == 0 {
-		return "", fmt.Errorf("no codex sessions found")
-	}
+	candidates, searchErr := collectCodexCandidates(sessionsDir, sinceTime)
 
 	sort.Slice(candidates, func(i, j int) bool {
 		return candidates[i].modTime.After(candidates[j].modTime)
 	})
 
 	// filter by cwd (repoRoot)
-	cwdMatches := filterCodexByCWD(candidates, repoRoot)
+	cwdMatches, readErr := filterCodexByCWD(candidates, repoRoot)
 	if len(cwdMatches) == 0 {
-		return "", fmt.Errorf("no codex sessions found for %s", repoRoot)
+		// a part of the tree or a file that could not be read may hold this
+		// repository's session, so the search is not complete enough to say none
+		if err := errors.Join(searchErr, readErr); err != nil {
+			return "", fmt.Errorf("no readable codex sessions for %s: %w", repoRoot, err)
+		}
+		if len(candidates) == 0 {
+			return "", fmt.Errorf("no codex sessions found: %w", errNoTranscript)
+		}
+		return "", fmt.Errorf("no codex sessions found for %s: %w", repoRoot, errNoTranscript)
 	}
 
 	if agentID != "" {
@@ -421,20 +448,35 @@ func findCodexSession(repoRoot, agentID, since, agentSessionID string) (string, 
 // findCodexBySessionID scans session directories for a JSONL file whose
 // session_meta entry has a matching id field.
 func findCodexBySessionID(sessionsDir, sessionID string) (string, error) {
-	for _, c := range collectCodexCandidates(sessionsDir, time.Time{}) {
-		if codexFileHasSessionID(c.path, sessionID) {
+	candidates, searchErr := collectCodexCandidates(sessionsDir, time.Time{})
+	var unreadable []error
+	for _, c := range candidates {
+		meta, err := codexSessionMeta(c.path)
+		if err != nil {
+			unreadable = append(unreadable, err)
+			continue
+		}
+		if meta != nil && meta.ID == sessionID {
 			return c.path, nil
 		}
 	}
-	return "", fmt.Errorf("codex session %s not found", sessionID)
+	// a file or part of the tree that could not be read may be this session
+	if err := errors.Join(append(unreadable, searchErr)...); err != nil {
+		return "", fmt.Errorf("codex session %s: search incomplete: %w", sessionID, err)
+	}
+	return "", fmt.Errorf("codex session %s %w", sessionID, errNoTranscript)
 }
 
-// codexFileHasSessionID checks if the first session_meta entry in a file
-// has the given session ID.
-func codexFileHasSessionID(path, sessionID string) bool {
+// codexSessionMeta returns a file's leading session_meta payload, or nil when
+// the file has none yet: Codex writes it first, so a file without one is not
+// yet any session's. A file that vanished since it was listed is nobody's; one
+// that cannot be read is an error, since it may be the session asked for.
+func codexSessionMeta(path string) (*codexPayload, error) {
 	f, err := os.Open(path)
-	if err != nil {
-		return false
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	defer f.Close()
 
@@ -448,66 +490,87 @@ func codexFileHasSessionID(path, sessionID string) bool {
 			continue
 		}
 		if entry.Type == "session_meta" && entry.Payload != nil {
-			return entry.Payload.ID == sessionID
+			return entry.Payload, nil
 		}
 		// session_meta is always the first entry; stop after first line
 		break
 	}
-	return false
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	return nil, nil
 }
 
-func collectCodexCandidates(sessionsDir string, since time.Time) []candidate {
+// collectCodexCandidates lists the session files under sessionsDir. It keeps
+// going past a directory or file it cannot examine and returns those failures
+// with what it did list: a caller that finds its session elsewhere does not
+// need the rest, but one that finds nothing cannot call the session absent.
+func collectCodexCandidates(sessionsDir string, since time.Time) ([]candidate, error) {
+	// no sessions directory yet holds no session; anything else in its place
+	// cannot be searched
+	if info, err := os.Stat(sessionsDir); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("search %s: %w", sessionsDir, err)
+	} else if !info.IsDir() {
+		return nil, fmt.Errorf("search %s: not a directory", sessionsDir)
+	}
+
 	var candidates []candidate
+	var incomplete []error
 	// Folder dates record creation, not activity. Filter on file modification
 	// time so resumed conversations remain discoverable after any idle period.
 	// DirFS follows a relocated root while WalkDir skips symlinks inside it.
+	// The callback records each failure and never stops the walk, so WalkDir
+	// itself has nothing to return.
 	_ = fs.WalkDir(os.DirFS(sessionsDir), ".", func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".jsonl") {
+		full := filepath.Join(sessionsDir, path)
+		if err != nil {
+			// a part removed mid-walk holds nothing to find
+			if !errors.Is(err, fs.ErrNotExist) {
+				incomplete = append(incomplete, fmt.Errorf("search %s: %w", full, err))
+			}
+			return nil
+		}
+		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".jsonl") {
 			return nil
 		}
 		info, err := entry.Info()
-		if err != nil || !since.IsZero() && !info.ModTime().After(since) {
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				incomplete = append(incomplete, fmt.Errorf("inspect %s: %w", full, err))
+			}
 			return nil
 		}
-		candidates = append(candidates, candidate{path: filepath.Join(sessionsDir, path), modTime: info.ModTime()})
+		if !since.IsZero() && !info.ModTime().After(since) {
+			return nil
+		}
+		candidates = append(candidates, candidate{path: full, modTime: info.ModTime()})
 		return nil
 	})
-
-	return candidates
+	return candidates, errors.Join(incomplete...)
 }
 
-func filterCodexByCWD(candidates []candidate, cwd string) []candidate {
+// filterCodexByCWD keeps the candidates recorded in cwd. A candidate that
+// cannot be read is left out and reported, since it may have been recorded there.
+func filterCodexByCWD(candidates []candidate, cwd string) ([]candidate, error) {
 	var matches []candidate
+	var unreadable []error
 	for _, c := range candidates {
-		if codexSessionCWD(c.path) == cwd {
+		meta, err := codexSessionMeta(c.path)
+		if err != nil {
+			unreadable = append(unreadable, err)
+			continue
+		}
+		recorded := ""
+		if meta != nil {
+			recorded = meta.CWD
+		}
+		if recorded == cwd {
 			matches = append(matches, c)
 		}
 	}
-	return matches
-}
-
-func codexSessionCWD(path string) string {
-	f, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-
-	scanner := bufio.NewScanner(f)
-	buf := make([]byte, 0, 64*1024)
-	scanner.Buffer(buf, 1024*1024)
-
-	for scanner.Scan() {
-		var entry codexEntry
-		if err := json.Unmarshal(scanner.Bytes(), &entry); err != nil {
-			continue
-		}
-		if entry.Type == "session_meta" && entry.Payload != nil {
-			return entry.Payload.CWD
-		}
-		break
-	}
-	return ""
+	return matches, errors.Join(unreadable...)
 }
 
 func codexSessionContainsAgentID(path, agentID string) bool {

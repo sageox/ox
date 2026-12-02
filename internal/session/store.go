@@ -306,8 +306,8 @@ func (w *SessionWriter) WriteRaw(data map[string]any) error {
 // DecideEntriesFor makes the writer decide entries as state's recording would
 // (RawWriter.DecideEntriesFor): for a writer rebuilding that recording from
 // the agent's transcript.
-func (w *SessionWriter) DecideEntriesFor(state *RecordingState, seen string) {
-	w.raw.DecideEntriesFor(state, seen)
+func (w *SessionWriter) DecideEntriesFor(state *RecordingState, seen string, read []SessionEntry, before TranscriptCheck) error {
+	return w.raw.DecideEntriesFor(state, seen, read, before)
 }
 
 // WriteTitle decides a title entry read from the agent's transcript and

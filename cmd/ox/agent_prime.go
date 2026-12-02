@@ -487,7 +487,9 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 		// own native session ID (#1385).
 		if !isCursor && agentSessionID == "" {
 			if currentPID := proc.FindAgentAncestorPID(); currentPID > 0 {
-				if states, loadErr := session.LoadAllRecordingStates(projectRoot); loadErr == nil {
+				// recordings this machine started: a marker a repository or
+				// Ledger writer controls can claim any agent process
+				if states, loadErr := session.LoadLocalRecordingStates(projectRoot); loadErr == nil {
 					for _, s := range states {
 						if s.IsAgentAlive() && s.ParentPID > 0 && s.ParentPID == currentPID {
 							agentID = s.AgentID
@@ -507,7 +509,7 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 	// An agent launched from a recorded session's shell inherits the same
 	// variable, so it is not reused when it names another agent process.
 	if agentID == "" && !isCursor {
-		if states, loadErr := session.LoadAllRecordingStates(projectRoot); loadErr == nil {
+		if states, loadErr := session.LoadLocalRecordingStates(projectRoot); loadErr == nil {
 			envID := os.Getenv("SAGEOX_AGENT_ID")
 			if !launchedByAnotherAgent(states, envID, agentSessionID, agentProcessPID()) {
 				agentID = resolveAgentIDFromStates(states, envID)
@@ -1299,9 +1301,11 @@ func inheritedParentOf(projectRoot, agentID string) inheritedParent {
 	if launcher == "" || launcher == agentID {
 		return inheritedParent{}
 	}
-	if states, err := session.LoadAllRecordingStates(projectRoot); err == nil {
+	if states, err := session.LoadLocalRecordingStates(projectRoot); err == nil {
 		for _, s := range states {
-			if s.AgentID == launcher && s.IsAgentAlive() {
+			// a recording kept only for recovery to drain its tail is not the
+			// launcher's: its live one, beside it, is
+			if s.AgentID == launcher && s.IsAgentAlive() && !s.OwesTailToRecovery() {
 				return inheritedParent{AgentID: launcher, SessionID: s.SessionID, SessionPath: s.SessionPath,
 					PauseAnchor: session.LaunchedPauseAnchor(projectRoot, launcher, s.ParentPID)}
 			}
@@ -1753,8 +1757,11 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 		}
 	}
 
-	// check if already recording
-	if existing, err := session.LoadRecordingStateForAgent(projectRoot, agentID); err == nil && existing != nil {
+	// check if already recording; one kept only for recovery to drain its
+	// tail is not recording, and the next one starts beside it. Only a
+	// recording this machine started says so: a marker a repository or Ledger
+	// writer controls never stands in for this agent's own.
+	if existing, local, err := session.LoadAgentRecording(projectRoot, agentID); err == nil && existing != nil && local && !existing.OwesTailToRecovery() {
 		if agentType == "cursor" && (existing.AgentSessionID != agentSessionID || existing.AdapterName != "cursor" || existing.StoppedAt != nil) {
 			return nil
 		}

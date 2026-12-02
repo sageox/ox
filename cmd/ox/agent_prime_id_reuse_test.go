@@ -134,7 +134,7 @@ func TestHasAliveRecordingForID_DeadParentRejected(t *testing.T) {
 // marks the recording as stopped and clears the state so prime can start fresh.
 // Failure prevented: /clear continues appending to old session instead of starting new one.
 func TestStopSessionForClear_SetsStoppedAtAndClears(t *testing.T) {
-	projectRoot, repoID := setupTestProject(t)
+	projectRoot, repoID := setupEndHookProject(t)
 
 	agentID := "OxClear1"
 	createActiveRecording(t, projectRoot, repoID, agentID)

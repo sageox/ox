@@ -112,6 +112,10 @@ type SessionEntry struct {
 	// inside what the recording captures (Place).
 	SourceStart int64 `json:"-"`
 	SourceEnd   int64 `json:"-"`
+
+	// window is when a title may have been written, by the turns read around
+	// it (BoundTitleTimes). In memory only.
+	window titleWindow
 }
 
 // sourceStart is where e's record begins in the agent's transcript, when the
