@@ -84,17 +84,15 @@ func extractReturnType(node *gotreesitter.Node, lang *gotreesitter.Language, lan
 	}
 }
 
-// extractReturnTypeGo extracts text between parameter_list end and block start.
+// extractReturnTypeGo returns the text of the declaration's result field. It
+// reads the field rather than the text before the body because interface
+// methods have no body, and a method's first parameter list is its receiver.
 func extractReturnTypeGo(node *gotreesitter.Node, lang *gotreesitter.Language, source []byte) string {
-	paramNode := findChild(node, lang, "parameter_list", "parameters")
-	if paramNode == nil {
+	result := node.ChildByFieldName("result", lang)
+	if result == nil {
 		return ""
 	}
-	bodyNode := findChild(node, lang, "block")
-	if bodyNode == nil {
-		return ""
-	}
-	return textBetween(source, paramNode.EndByte(), bodyNode.StartByte())
+	return textBetween(source, result.StartByte(), result.EndByte())
 }
 
 // extractReturnTypeArrow finds a "->" token and captures the next named node's text.
