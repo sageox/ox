@@ -581,7 +581,7 @@ func TestBlueGreenGC_PreExistingOldDir(t *testing.T) {
 	assert.False(t, raised, "the copy it asked about is gone")
 
 	// with room, GC goes ahead
-	scheduler.gcFreeBytesTestHook = nil
+	scheduler.gcFreeBytesTestHook = plentyOfSpace
 	assert.Equal(t, gcSuccess, scheduler.runBlueGreenGC(ctx, ws))
 	assert.FileExists(t, filepath.Join(teamDir, "SOUL.md"))
 	assert.NoDirExists(t, teamDir+".new")

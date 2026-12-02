@@ -149,6 +149,11 @@ func TestTeamContextGC_StopsRecloneAtTheFreeSpaceFloor(t *testing.T) {
 		t.Skip("short: real team context clones")
 	}
 	_, clone, s, _ := gcSpaceTestScheduler(t)
+	// local state GC copies before cloning: an untracked file and the cache
+	require.NoError(t, os.WriteFile(filepath.Join(clone, "notes.md"), []byte("mine"), 0o644))
+	cacheFile := filepath.Join(clone, ".sageox", "cache", "sync-state.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(cacheFile), 0o755))
+	require.NoError(t, os.WriteFile(cacheFile, []byte("{}"), 0o644))
 	// a remote that never answers keeps the clone running until it is stopped
 	stalled := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		<-r.Context().Done()
@@ -172,6 +177,11 @@ func TestTeamContextGC_StopsRecloneAtTheFreeSpaceFloor(t *testing.T) {
 	assert.Less(t, time.Since(start), 10*time.Second, "stopped by the floor")
 	assert.NoDirExists(t, clone+".new")
 	assert.FileExists(t, filepath.Join(clone, "SOUL.md"))
+	// the live checkout still holds what was copied, so the copies are freed
+	assert.NoDirExists(t, clone+".gc-untracked")
+	assert.NoDirExists(t, clone+".gc-cache")
+	assert.FileExists(t, filepath.Join(clone, "notes.md"))
+	assert.FileExists(t, cacheFile)
 }
 
 // TestTeamContextGC_ReportsCheckoutWithoutCoreFiles: a team context checkout

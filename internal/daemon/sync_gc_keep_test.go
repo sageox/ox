@@ -1,11 +1,14 @@
 package daemon
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/stretchr/testify/assert"
@@ -29,7 +32,7 @@ func TestGCUnpreservedPaths(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644))
 	}
-	for _, name := range []string{"a.md", "b.md", "gone.md", "upstream.md", "keep.log"} {
+	for _, name := range []string{"a.md", "b.md", "gone.md", "upstream.md", "keep.log", "script.sh"} {
 		write(old, name, "v1\n")
 	}
 	write(old, "merged.md", "top\nmiddle\nbottom\n")
@@ -60,13 +63,13 @@ func TestGCUnpreservedPaths(t *testing.T) {
 	patch := filepath.Join(t.TempDir(), "patch")
 	_, err = gcTestScheduler(t).gcCaptureDiff(t.Context(), old, patch, strings.TrimSpace(base))
 	require.NoError(t, err)
-	restored := gcRestoredDiff{base: strings.TrimSpace(base), hash: fileSHA256(patch)}
+	captured := gcCapture{head: strings.TrimSpace(base), base: strings.TrimSpace(base), patchHash: fileSHA256(patch)}
 	write(live, "a.md", "local\n")
 	write(live, "merged.md", "LOCAL top\nmiddle\nbottom\nUPSTREAM\n") // merged with an upstream edit
 	write(live, ".gitignore", "*.log\n")
 	require.NoError(t, os.Remove(filepath.Join(live, "keep.log"))) // the patch deletes it
 
-	paths, err := gcUnpreservedPaths(t.Context(), old, live, restored)
+	paths, err := gcUnpreservedPaths(t.Context(), old, live, captured)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"keep.log"}, paths,
 		"the merged file was carried by the patch; the deleted one's bytes only survive on disk in the old checkout")
@@ -82,13 +85,25 @@ func TestGCUnpreservedPaths(t *testing.T) {
 	require.NoError(t, os.Remove(filepath.Join(old, "gone.md"))) // nothing left to keep
 	write(old, ".sageox/cache/raw.jsonl", "{}\n")                // carried by rename
 	write(old, "upstream.md", "v1\n")                            // unchanged; behind its upstream
-
-	paths, err = gcUnpreservedPaths(t.Context(), old, live, restored)
+	require.NoError(t, os.Chmod(filepath.Join(old, "script.sh"), 0o755))
+	write(old, "vanished.md", "only in a commit\n") // committed, then gone from the worktree
+	gitInDir(t, old, "add", "vanished.md")
+	gitInDir(t, old, "commit", "-q", "-m", "work whose file is then deleted")
+	require.NoError(t, os.Remove(filepath.Join(old, "vanished.md")))
+	newCommits, err := gitutil.RunGit(t.Context(), old, "rev-list", captured.head+"..HEAD")
 	require.NoError(t, err)
-	assert.Equal(t, []string{"b.md", "committed.md", "keep.log", "late.txt", "merged.md"}, paths,
-		"once the old checkout changed after the capture, the patch no longer describes it: every file is compared byte for byte")
 
-	_, err = gcUnpreservedPaths(t.Context(), t.TempDir(), live, gcRestoredDiff{})
+	paths, err = gcUnpreservedPaths(t.Context(), old, live, captured)
+	require.NoError(t, err)
+	want := []string{"b.md", "committed.md", "keep.log", "late.txt", "merged.md", "script.sh"}
+	for _, sha := range strings.Fields(newCommits) {
+		want = append(want, "unpushed commit "+sha[:12])
+	}
+	slices.Sort(want)
+	assert.Equal(t, want, paths,
+		"once the old checkout changed after the capture, the patch no longer describes it: every file is compared byte for byte, and a new commit is kept even where its file is gone")
+
+	_, err = gcUnpreservedPaths(t.Context(), t.TempDir(), live, gcCapture{})
 	assert.Error(t, err, "a copy that is not a checkout cannot be checked")
 }
 
@@ -320,4 +335,52 @@ func TestGCRestoreUntracked_NeverReplacesAFileTheNewCheckoutHas(t *testing.T) {
 		assert.NoError(t, statErr, "%s: the local one stays in the backup", name)
 	}
 	assert.NoFileExists(t, filepath.Join(backup, "same.md"), "an identical file counts as restored")
+}
+
+// TestGCRemoveOldCopy_WaitsForAWriterInTheOldCheckout: an ox process that took
+// the clone's repo lock before the swap still writes into the renamed
+// directory. Failure prevented: GC checked and removed the old checkout while
+// that write was in flight, losing it with no issue raised.
+func TestGCRemoveOldCopy_WaitsForAWriterInTheOldCheckout(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: real team context clones")
+	}
+	bare, clone, s := setupClonedTeamContext(t, "version 1\ninclude .sageox/\ninclude SOUL.md\n", nil)
+	s.SetIssueTracker(NewIssueTracker())
+	gitInDir(t, clone, "push", "-q", "origin", "HEAD:main")
+	old := clone + ".old"
+	require.NoError(t, os.Rename(clone, old))
+	require.NoError(t, exec.Command("git", "clone", "-q", "file://"+bare, clone).Run())
+	ws := WorkspaceState{ID: "team-writer", Type: WorkspaceTypeTeamContext, TeamName: "writer",
+		Path: clone, CloneURL: "file://" + bare, Exists: true}
+	held, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- gitutil.WithRepoLock(context.Background(), old, func() error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+
+	removed := make(chan bool, 1)
+	go func() { removed <- s.gcRemoveOldCopy(t.Context(), ws, old, gcCapture{}) }()
+	require.Never(t, func() bool { return len(removed) > 0 }, 300*time.Millisecond, 10*time.Millisecond,
+		"GC checked the old checkout while a writer held it")
+	require.NoError(t, os.WriteFile(filepath.Join(old, "late.md"), []byte("the writer's"), 0o644))
+	close(release)
+	require.NoError(t, <-done)
+
+	assert.False(t, <-removed, "the writer's file is only in the old checkout")
+	assert.FileExists(t, filepath.Join(old, "late.md"))
+}
+
+// TestHasTeamCoreFile_NeedsAFile: a directory named like a core file is not
+// one. Failure prevented: it cleared the incomplete-checkout warning.
+func TestHasTeamCoreFile_NeedsAFile(t *testing.T) {
+	repo := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(repo, "SOUL.md"), 0o755))
+	assert.False(t, hasTeamCoreFile(repo))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "TEAM.md"), []byte("# Team"), 0o644))
+	assert.True(t, hasTeamCoreFile(repo))
 }
