@@ -210,13 +210,8 @@ func teamContextSyncCell(checkoutPath string, daemonStatus *daemon.StatusData) s
 	case repoStatus.Error != "":
 		return "⚠ unreadable"
 	case repoStatus.UncommittedCount > 0 && repoStatus.AheadCount > 0:
-		// both counts, short enough for the column; edits must not hide commits
-		// the remote has not seen
-		cell := fmt.Sprintf("%d dirty, %d ahead", repoStatus.UncommittedCount, repoStatus.AheadCount)
-		if repoStatus.AheadCount >= status.UnpushedWarnThreshold {
-			cell = "⚠ " + cell
-		}
-		return cell
+		// edits must not hide commits the remote has not seen
+		return pendingWorkCell(repoStatus.UncommittedCount, repoStatus.AheadCount)
 	case repoStatus.UncommittedCount > 0:
 		return fmt.Sprintf("%d uncommitted", repoStatus.UncommittedCount)
 	case repoStatus.AheadCount >= status.UnpushedWarnThreshold:
@@ -225,6 +220,23 @@ func teamContextSyncCell(checkoutPath string, daemonStatus *daemon.StatusData) s
 		return fmt.Sprintf("%d unpushed", repoStatus.AheadCount)
 	}
 	return "✓ synced"
+}
+
+// pendingWorkCell is the table cell for a checkout that has both edits and
+// commits the remote has not seen.
+//
+// The unpushed count is the one that must survive, so when both counts do not
+// fit tcSyncColumn the edit count gives way: "⚠ 10 ahead, dirty" keeps every
+// digit of the commits and still says there are edits.
+func pendingWorkCell(dirty, ahead int) string {
+	prefix := ""
+	if ahead >= status.UnpushedWarnThreshold {
+		prefix = "⚠ "
+	}
+	if cell := fmt.Sprintf("%s%d dirty, %d ahead", prefix, dirty, ahead); len([]rune(cell)) <= tcSyncColumn {
+		return cell
+	}
+	return fmt.Sprintf("%s%d ahead, dirty", prefix, ahead)
 }
 
 // renderRepoStatusValue renders the Status value of a repo detail row from the

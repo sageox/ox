@@ -231,3 +231,36 @@ func TestTeamContextSyncCell_StaleDoesNotHideUnpushedCommits(t *testing.T) {
 		})
 	}
 }
+
+// TestPendingWorkCell_FitsTheColumnAtAnyCount pins that the combined cell
+// keeps the unpushed count whole however large the counts get.
+//
+// Failure prevented: "⚠ 10 dirty, 10 ahead" is 20 columns, so the table cut
+// it to "⚠ 10 dirty, 10 ah", and larger counts lost the word and then digits.
+// The reader saw edits but could not tell how many commits were at risk.
+func TestPendingWorkCell_FitsTheColumnAtAnyCount(t *testing.T) {
+	tests := []struct {
+		dirty, ahead int
+		want         string
+	}{
+		{1, 1, "1 dirty, 1 ahead"},
+		{10, 1, "10 dirty, 1 ahead"},
+		{1, 3, "⚠ 1 dirty, 3 ahead"},
+		{10, 10, "⚠ 10 ahead, dirty"},
+		{123, 456, "⚠ 456 ahead, dirty"},
+		{999, 999, "⚠ 999 ahead, dirty"},
+	}
+
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%d dirty %d ahead", tt.dirty, tt.ahead), func(t *testing.T) {
+			cell := pendingWorkCell(tt.dirty, tt.ahead)
+
+			assert.Equal(t, tt.want, cell)
+			assert.LessOrEqual(t, len([]rune(cell)), tcSyncColumn, "cell must fit its table column")
+			assert.Contains(t, cell, fmt.Sprintf("%d ahead", tt.ahead), "the unpushed count must stay whole")
+
+			row := renderTeamContextTable([][4]string{{"Team", "private", "member", cell}})
+			assert.Contains(t, row, cell, "the table must print the cell untruncated")
+		})
+	}
+}
