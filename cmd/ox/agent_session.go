@@ -573,8 +573,10 @@ func runAgentSessionStop(inst *agentinstance.Instance) error {
 
 	// mark explicit stop BEFORE daemon RPC so anti-entropy cannot restart
 	// the watcher in the window between RPC and mark
+	var traceBeforeStop *session.TraceCheckpoint
 	if state.Trace != nil {
 		if err := session.UpdateRecordingStateForAgent(projectRoot, inst.AgentID, func(s *session.RecordingState) {
+			traceBeforeStop = session.CheckpointTrace(s)
 			s.RecordTraceBoundary("stop", stopRequestedAt)
 			state.Trace = s.Trace
 		}); err != nil {
@@ -693,7 +695,7 @@ func runAgentSessionStop(inst *agentinstance.Instance) error {
 			}
 			// set marker so future ox agent prime knows doctor is needed
 			_ = doctor.SetNeedsDoctorAgent(projectRoot) // best effort
-			rollBackStop(projectRoot, state)
+			rollBackStop(projectRoot, state, traceBeforeStop)
 			return fmt.Errorf("failed to process session: %w\nrecording state preserved; run 'ox agent %s session recover' or retry stop", err, inst.AgentID)
 		}
 	} else {
@@ -720,7 +722,7 @@ func runAgentSessionStop(inst *agentinstance.Instance) error {
 		if processResult == nil {
 			if err := session.ClearRecordingStateAt(state.SessionPath, state.SessionID); err != nil {
 				_ = doctor.SetNeedsDoctorAgent(projectRoot)
-				rollBackStop(projectRoot, state)
+				rollBackStop(projectRoot, state, traceBeforeStop)
 				return fmt.Errorf("failed to finalize recording stop: %w", err)
 			}
 		}
@@ -761,9 +763,10 @@ func runAgentSessionStop(inst *agentinstance.Instance) error {
 // success and capture nothing), a pause the stop closed is reopened, and the
 // daemon is asked to start the watcher again. The recording itself is kept for
 // a retry or a recover, which write the marker again.
-func rollBackStop(projectRoot string, state *session.RecordingState) {
+func rollBackStop(projectRoot string, state *session.RecordingState, traceBeforeStop *session.TraceCheckpoint) {
 	removed := session.ConsumeExplicitStop(projectRoot, state.AgentID)
 	revertPauseClose(state)
+	traceRestored := restoreTraceAfterFailedStop(state, traceBeforeStop)
 	restarted := false
 	if state.WatchMode == "tail" && state.SessionFile != "" && state.AdapterName != "cursor" {
 		if client := daemon.TryConnect(); client != nil {
@@ -773,7 +776,28 @@ func rollBackStop(projectRoot string, state *session.RecordingState) {
 		}
 	}
 	slog.Info("session_stop_rolled_back", "session_id", state.SessionID, "agent_id", state.AgentID,
-		"marker_removed", removed, "watcher_restart_requested", restarted)
+		"marker_removed", removed, "watcher_restart_requested", restarted, "trace_restored", traceRestored)
+}
+
+// restoreTraceAfterFailedStop puts back the trace checkpoint the stop's
+// terminal boundary replaced, in the recording and its authorization together,
+// so capture that goes on is traced to the stop that finally finishes. A
+// recording with no trace capture has nothing to restore.
+func restoreTraceAfterFailedStop(state *session.RecordingState, checkpoint *session.TraceCheckpoint) bool {
+	if checkpoint == nil {
+		return false
+	}
+	restored := false
+	if err := session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
+		if err := checkpoint.Restore(s); err != nil {
+			slog.Warn("session_stop_trace_not_restored", "session_id", s.SessionID, "agent_id", s.AgentID, "error", err)
+			return
+		}
+		restored = true
+	}); err != nil {
+		slog.Warn("session_stop_trace_not_restored", "session_id", state.SessionID, "agent_id", state.AgentID, "error", err)
+	}
+	return restored
 }
 
 // emitSessionStop writes the stop's output, then clears the owed marks of the

@@ -930,6 +930,13 @@ func copyRawSessionForPublication(sourcePath, destinationPath, projectRoot strin
 		if msg := validateMaskInvariant(originalCount, len(retained), state.Lifecycle); msg != "" {
 			return fmt.Errorf("publication aborted: %s", msg)
 		}
+		published := make([]bool, originalCount)
+		for entryIndex, recordIndex := range entryPositions {
+			published[entryIndex] = retained[recordIndex]
+		}
+		if msg := validateMaskPositions(published, state.Lifecycle); msg != "" {
+			return fmt.Errorf("publication aborted: %s", msg)
+		}
 	}
 
 	// Headers and carrier footers are not part of the lifecycle sequence.

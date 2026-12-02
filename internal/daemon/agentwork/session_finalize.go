@@ -4159,6 +4159,8 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	if reconcileAfter != nil {
 		rw.ReconcileCompactedTail(*reconcileAfter)
 		rw.SetReconcileCaptured(captured)
+		rw.SetReconcileContext(rawEntries)
+		rw.PrepareReconcile(entries)
 	}
 	headerLines := rw.Lines()
 	// a masked entry is not written but is read: a paused title is seen, so

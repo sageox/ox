@@ -452,6 +452,7 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 	}
 	// a reconciled read with nothing new still moves the cursor onto the
 	// transcript it was read from, below
+	readEntries := entries // every call of the read, before the start filter
 	if len(entries) == 0 && !reconciling {
 		markStatus("no-new-entries")
 		return result, nil
@@ -565,6 +566,7 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 	}
 	if reconciling {
 		writer.ReconcileCompactedTail(*reconcileAfter)
+		writer.SetReconcileContext(readEntries)
 	}
 	batch, appendErr := writer.AppendRecordingBatch(filepath.Join(state.SessionPath, ".recording.json"), sessionEntries, newOffset, atRead)
 	closeErr := writer.Close()

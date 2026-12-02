@@ -793,3 +793,169 @@ func TestStopFailsWhenItCannotClosePausedRecordingsPause(t *testing.T) {
 
 	require.ErrorContains(t, err, "close the pause for the stop")
 }
+
+// A stop that fails after its terminal trace boundary gives capture back with
+// the trace checkpoint it replaced, in the recording and its authorization, so
+// the stop that finishes later is traced over the work in between.
+func TestRollBackStopRestoresTheTraceCheckpoint(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(config, []byte("trace:\n  enabled: true\n"), 0o600))
+	t.Setenv("OX_USER_CONFIG", config)
+	repo, agentID, _ := setupHandleAfterToolTest(t)
+	state, err := session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
+	require.NotNil(t, state.Trace, "trace capture is on for this recording")
+	boundaries := len(state.Trace.Boundaries)
+
+	var checkpoint *session.TraceCheckpoint
+	require.NoError(t, session.UpdateRecordingStateForAgent(repo, agentID, func(s *session.RecordingState) {
+		checkpoint = session.CheckpointTrace(s)
+		s.RecordTraceBoundary("stop", time.Now())
+	}))
+	require.NoError(t, session.MarkExplicitStop(repo, agentID))
+	stopped, err := session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
+	require.Len(t, stopped.Trace.Boundaries, boundaries+1)
+
+	rollBackStop(repo, state, checkpoint)
+
+	rolled, err := session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
+	require.Len(t, rolled.Trace.Boundaries, boundaries, "the stop's boundary is gone")
+	require.False(t, session.HasExplicitStop(repo, agentID))
+	rolled.RecordTraceBoundary("stop", time.Now())
+	require.Len(t, rolled.Trace.Boundaries, boundaries+1, "the authorization matches again: a later stop is recorded")
+}
+
+// A paused stop that closes the pause and reconciles, then does not finish
+// (publication fails), is undone whole: the recording is back as it was and
+// raw.jsonl is cut to its size then, so the turn from before the pause is not
+// left under the reopened pause's range, where publication would mask it by
+// position. The retry reconciles again and publishes it exactly once.
+func TestAFailedPausedStopIsUndoneAndTheRetryPublishesThePrePauseTurnOnce(t *testing.T) {
+	repo, agentID, source, _ := capturedFirstTurn(t) // "the owed turn" at+1m is unread
+	state, err := session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
+	at := state.StartedAt.Add(time.Second)
+	pausedAt := at.Add(90 * time.Second)
+	appendClaudeEntries(t, source, at, cursorMarkTurn("PAUSE-TIME TURN", at.Add(2*time.Minute)))
+	require.NoError(t, session.UpdateRecordingStateForAgent(repo, agentID, func(s *session.RecordingState) {
+		s.Lifecycle = []session.LifecycleEvent{{Action: session.LifecycleActionPause, At: pausedAt, Seq: s.EntryCount}}
+		s.SuspendedAt = &pausedAt
+	}))
+	replace(t, source, padCaptured(t))
+	raw := filepath.Join(state.SessionPath, "raw.jsonl")
+	before := mustRead(t, raw)
+	stateBefore, err := session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
+
+	written, err := stopWith(t, repo, agentID, &recordedOffsets{})
+	require.NoError(t, err)
+	require.Equal(t, 1, strings.Count(written, "the owed turn"))
+
+	// publication fails after the drain: the stop is taken back
+	latest, err := session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
+	revertPauseClose(latest)
+	restored, err := session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
+	require.Equal(t, stateBefore.SourceOffset, restored.SourceOffset)
+	require.Equal(t, stateBefore.EntryCount, restored.EntryCount)
+	require.Equal(t, stateBefore.TranscriptEpoch, restored.TranscriptEpoch)
+	require.Equal(t, stateBefore.Lifecycle, restored.Lifecycle)
+	require.NotNil(t, restored.SuspendedAt)
+	require.Equal(t, before, mustRead(t, raw), "raw.jsonl is cut back")
+
+	// the retry: closes the pause again, reconciles again, publishes once
+	written, err = stopWith(t, repo, agentID, &recordedOffsets{})
+	require.NoError(t, err)
+	require.Equal(t, 1, strings.Count(written, "the owed turn"), "once, not beside a copy the failed stop left")
+	final, err := session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
+	require.NoError(t, maskCachedRecordingForPublication(raw, repo, final))
+	published := string(mustRead(t, raw))
+	require.Equal(t, 1, strings.Count(published, "the owed turn"), "published, outside the closed pause range")
+	require.NotContains(t, published, "PAUSE-TIME TURN")
+}
+
+// The mask check by position: exactly the entries inside a paused range are
+// withheld, whatever the counts say.
+func TestValidateMaskPositions(t *testing.T) {
+	pause := func(seq int) session.LifecycleEvent {
+		return session.LifecycleEvent{Action: session.LifecycleActionPause, Seq: seq}
+	}
+	resume := func(seq int) session.LifecycleEvent {
+		return session.LifecycleEvent{Action: session.LifecycleActionResume, Seq: seq}
+	}
+	stop := func(seq int) session.LifecycleEvent {
+		return session.LifecycleEvent{Action: session.LifecycleActionStop, Seq: seq}
+	}
+	for name, tc := range map[string]struct {
+		retained  []bool
+		lifecycle []session.LifecycleEvent
+		ok        bool
+	}{
+		"nothing paused":                    {[]bool{true, true}, nil, true},
+		"a closed range withheld":           {[]bool{true, false, true}, []session.LifecycleEvent{pause(1), resume(2)}, true},
+		"an open range withheld to the end": {[]bool{true, false, false}, []session.LifecycleEvent{pause(1)}, true},
+		"closed by a stop":                  {[]bool{true, false, true}, []session.LifecycleEvent{pause(1), stop(2)}, true},
+		"same counts, wrong positions":      {[]bool{false, true, true}, []session.LifecycleEvent{pause(1), resume(2)}, false},
+		"an entry outside the range lost":   {[]bool{true, false, false}, []session.LifecycleEvent{pause(1), resume(2)}, false},
+		"a paused entry leaked":             {[]bool{true, true, true}, []session.LifecycleEvent{pause(1), resume(2)}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			msg := validateMaskPositions(tc.retained, tc.lifecycle)
+			if tc.ok {
+				require.Empty(t, msg)
+			} else {
+				require.Contains(t, msg, "mask invariant")
+			}
+		})
+	}
+}
+
+// A stop taken back that cannot put everything back says so and goes on: a
+// trace checkpoint that cannot be restored, a recording that is gone, a
+// raw.jsonl that is gone. None of it is fatal, and none restores half.
+func TestATakenBackStopThatCannotRestoreEverythingLogsAndGoesOn(t *testing.T) {
+	repo, agentID, _, _ := capturedFirstTurn(t)
+	state, err := session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
+
+	require.False(t, restoreTraceAfterFailedStop(state, nil), "no trace capture: nothing to restore")
+
+	// a paused stop's undo whose raw.jsonl is gone, and whose recording is gone
+	pausedAt := state.StartedAt.Add(time.Hour)
+	require.NoError(t, session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
+		s.Lifecycle = []session.LifecycleEvent{{Action: session.LifecycleActionPause, At: pausedAt, Seq: s.EntryCount}}
+		s.SuspendedAt = &pausedAt
+	}))
+	state, err = session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
+	require.NoError(t, closePauseForStop(state))
+	require.NoError(t, os.Remove(filepath.Join(state.SessionPath, "raw.jsonl")))
+	revertPauseClose(state) // the cut cannot be made: logged, the state is restored
+	restored, err := session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
+	require.NotNil(t, restored.SuspendedAt)
+
+	require.NoError(t, closePauseForStop(restored))
+	require.NoError(t, os.Remove(filepath.Join(state.SessionPath, ".recording.json")))
+	revertPauseClose(restored) // the recording cannot be updated: logged
+}
+
+// A trace checkpoint is not restored into a recording that is gone: reported as
+// not restored, never fatal.
+func TestATraceCheckpointIsNotRestoredIntoAGoneRecording(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(config, []byte("trace:\n  enabled: true\n"), 0o600))
+	t.Setenv("OX_USER_CONFIG", config)
+	repo, agentID, _ := setupHandleAfterToolTest(t)
+	state, err := session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
+	checkpoint := session.CheckpointTrace(state)
+	require.NotNil(t, checkpoint)
+	require.NoError(t, os.Remove(filepath.Join(state.SessionPath, ".recording.json")))
+
+	require.False(t, restoreTraceAfterFailedStop(state, checkpoint))
+}

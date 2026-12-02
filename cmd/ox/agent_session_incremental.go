@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/sageox/ox/internal/api"
@@ -625,6 +628,7 @@ func drainFinalTail(projectRoot string, state *session.RecordingState, rawPath s
 			return fmt.Errorf("claude source changed repository during final drain: %w", err)
 		}
 	}
+	allEntries := entries // every call of the read, before the start filter
 	if len(entries) > 0 {
 		slog.Info("finalize: drain result", "entries_read", len(entries), "new_offset", newOffset)
 
@@ -654,6 +658,7 @@ func drainFinalTail(projectRoot string, state *session.RecordingState, rawPath s
 			}
 			if from.reconcileAfter != nil {
 				writer.ReconcileCompactedTail(*from.reconcileAfter)
+				writer.SetReconcileContext(allEntries)
 			}
 			batch, appendErr := writer.AppendRecordingBatch(filepath.Join(state.SessionPath, ".recording.json"), drainEntries, newOffset, atRead)
 			closeErr := writer.Close()
@@ -700,24 +705,80 @@ func logFinalDrainReconciled(state *session.RecordingState, from finalDrainFrom,
 }
 
 // pauseClosedByStop marks the lifecycle event a stop closes an open pause with
-// (session.LifecycleEvent.Reason), so a stop that fails can take it back.
+// (session.LifecycleEvent.Reason).
 const pauseClosedByStop = "pause_closed_by_stop"
+
+// pausedStopUndo is everything a paused stop's reconcile changes, as it stood
+// before: the recording's cursor, epoch, pin, count and lifecycle, and the
+// size of raw.jsonl. A stop that does not finish restores all of it, so
+// nothing the reconcile appended (a turn from before the pause, now outside a
+// closed range) is left under the reopened pause's range, where publication
+// would mask it by position.
+type pausedStopUndo struct {
+	rawPath                  string
+	rawSize                  int64
+	sourceOffset             int64
+	transcriptEpoch          int
+	cursorMark               *session.CursorMark
+	entryCount               int
+	lifecycle                []session.LifecycleEvent
+	suspendedAt              *time.Time
+	startOffset              int64
+	startOffsetKnown         bool
+	lastTitleSHA256          string
+	commandRedactionVersion  int
+	pendingCommandRedactions map[string]string
+}
+
+// pausedStopUndos holds a paused stop's undo until it finishes or is taken
+// back, by recording: a stop runs in one process.
+var pausedStopUndos sync.Map
+
+func pausedStopKey(state *session.RecordingState) string {
+	return state.SessionPath + "|" + state.SessionID
+}
+
+func snapshotPausedStop(s *session.RecordingState) *pausedStopUndo {
+	undo := &pausedStopUndo{
+		rawPath: filepath.Join(s.SessionPath, "raw.jsonl"), sourceOffset: s.SourceOffset, transcriptEpoch: s.TranscriptEpoch,
+		entryCount: s.EntryCount, lifecycle: slices.Clone(s.Lifecycle), startOffset: s.StartOffset, startOffsetKnown: s.StartOffsetKnown,
+		lastTitleSHA256: s.LastTitleSHA256, commandRedactionVersion: s.CommandRedactionVersion,
+		pendingCommandRedactions: maps.Clone(s.PendingCommandRedactions),
+	}
+	if s.CursorMark != nil {
+		mark := *s.CursorMark
+		undo.cursorMark = &mark
+	}
+	if s.SuspendedAt != nil {
+		at := *s.SuspendedAt
+		undo.suspendedAt = &at
+	}
+	if info, err := os.Stat(undo.rawPath); err == nil {
+		undo.rawSize = info.Size()
+	} else {
+		undo.rawSize = -1
+	}
+	return undo
+}
 
 // closePauseForStop closes state's open pause at the current entry count, as
 // a resume would, but as a stop event: what was written during the pause stays
 // inside the closed range (masked at publication), and what the stop then
 // reconciles is appended after it. The recording is persisted and state updated
-// to match.
+// to match; the undo of all of it is kept for a stop that does not finish
+// (revertPauseClose).
 func closePauseForStop(state *session.RecordingState) error {
 	at := time.Now().UTC()
 	if state.StoppedAt != nil {
 		at = *state.StoppedAt
 	}
 	var closed *session.RecordingState
+	var undo *pausedStopUndo
 	if err := session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
 		if s.SuspendedAt == nil {
 			return
 		}
+		undo = snapshotPausedStop(s)
 		s.SuspendedAt = nil
 		s.Lifecycle = append(s.Lifecycle, session.LifecycleEvent{
 			Action: session.LifecycleActionStop, At: at, Seq: s.EntryCount, Epoch: s.TranscriptEpoch, Reason: pauseClosedByStop,
@@ -727,34 +788,42 @@ func closePauseForStop(state *session.RecordingState) error {
 		return err
 	}
 	if closed != nil {
+		pausedStopUndos.Store(pausedStopKey(state), undo)
 		state.SuspendedAt, state.Lifecycle = closed.SuspendedAt, closed.Lifecycle
 		slog.Info("session_stop_closed_pause", "session_id", state.SessionID, "agent_id", state.AgentID, "seq", closed.EntryCount)
 	}
 	return nil
 }
 
-// revertPauseClose takes back a pause closePauseForStop closed, for a stop
-// that did not finish: capture goes on as if the stop had not been asked, with
-// the pause open where it was.
+// revertPauseClose takes back a paused stop that did not finish: the recording
+// is restored to what it was before the stop closed the pause and reconciled
+// (cursor, epoch, pin, count, lifecycle, pause), and raw.jsonl is cut back to
+// its size then, so capture goes on as if the stop had not been asked and no
+// reconciled turn is left under the reopened pause's range. The state goes
+// back first: should the cut fail, the cursor is behind raw.jsonl (a re-read,
+// never a loss).
 func revertPauseClose(state *session.RecordingState) {
 	if state == nil || state.SessionPath == "" {
 		return
 	}
+	value, ok := pausedStopUndos.LoadAndDelete(pausedStopKey(state))
+	if !ok {
+		return
+	}
+	undo := value.(*pausedStopUndo)
 	if err := session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
-		last := len(s.Lifecycle) - 1
-		if last < 1 || s.Lifecycle[last].Reason != pauseClosedByStop || s.SuspendedAt != nil {
-			return
-		}
-		pausedAt := s.Lifecycle[last-1].At
-		for i := last - 1; i >= 0; i-- {
-			if s.Lifecycle[i].Action == session.LifecycleActionPause {
-				pausedAt = s.Lifecycle[i].At
-				break
-			}
-		}
-		s.Lifecycle = s.Lifecycle[:last]
-		s.SuspendedAt = &pausedAt
+		s.SourceOffset, s.TranscriptEpoch, s.CursorMark, s.EntryCount = undo.sourceOffset, undo.transcriptEpoch, undo.cursorMark, undo.entryCount
+		s.Lifecycle, s.SuspendedAt = undo.lifecycle, undo.suspendedAt
+		s.StartOffset, s.StartOffsetKnown, s.LastTitleSHA256 = undo.startOffset, undo.startOffsetKnown, undo.lastTitleSHA256
+		s.CommandRedactionVersion, s.PendingCommandRedactions = undo.commandRedactionVersion, undo.pendingCommandRedactions
 	}); err != nil {
 		slog.Warn("session_stop_pause_not_restored", "session_id", state.SessionID, "agent_id", state.AgentID, "error", err)
+		return
 	}
+	if undo.rawSize >= 0 {
+		if err := session.TruncateRawTo(undo.rawPath, undo.rawSize); err != nil {
+			slog.Warn("session_stop_raw_not_restored", "session_id", state.SessionID, "agent_id", state.AgentID, "error", err)
+		}
+	}
+	state.SourceOffset, state.TranscriptEpoch, state.SuspendedAt, state.Lifecycle = undo.sourceOffset, undo.transcriptEpoch, undo.suspendedAt, undo.lifecycle
 }

@@ -196,12 +196,17 @@ func TestAWatcherThatCannotCheckItsCursorReadsNothing(t *testing.T) {
 	state.SessionFile, state.WatchMode, state.StoppedAt, state.FinalDrainPending, state.ParentPID = moved, "tail", nil, false, os.Getpid()
 	writeRecordingState(t, recPath, *state)
 	before := mustReadFile(t, rawPath)
-	mgr := newTestWatcherManager(t)
+	logs := &lockedBuffer{}
+	mgr := NewSessionWatcherManager(slog.New(slog.NewTextHandler(logs, nil)))
 	mgr.SetHomeDirForTest(home)
 	defer mgr.StopAll()
 
 	require.Equal(t, 1, mgr.DetectAndRestart(ledgerPath))
-	time.Sleep(2*pollInterval + pollInterval/2)
+	// the catch-up defers at once, and the first poll tick again
+	require.Eventually(t, func() bool {
+		out := logs.String()
+		return strings.Contains(out, "catch-up deferred") && strings.Contains(out, "capture deferred: the capture cursor could not be checked")
+	}, 6*pollInterval, 50*time.Millisecond)
 
 	require.Empty(t, adapter.readAt())
 	require.Equal(t, before, mustReadFile(t, rawPath))
@@ -338,6 +343,9 @@ func TestRecoveryDoesNotTrustAReplacementBetweenTheCursorCheckAndTheRead(t *test
 	adapter := &tailAdapter{}
 	ledgerPath, recPath, rawPath, transcript, at := pinnedOwedTail(t, adapter)
 	var next int64
+	state, err := session.ReadRecordingStateFile(filepath.Dir(recPath))
+	require.NoError(t, err)
+	cursor := state.SourceOffset
 	previous := recoveryAfterCursorCheck
 	recoveryAfterCursorCheck = func() {
 		// a complete record inserted before the captured turns
@@ -351,6 +359,7 @@ func TestRecoveryDoesNotTrustAReplacementBetweenTheCursorCheckAndTheRead(t *test
 	handler := NewSessionFinalizeHandlerForTest(nil)
 
 	handler.DetectOrphanedForAgent(ledgerPath, "OxOwedTail", 0)
+	require.Equal(t, []int64{cursor}, adapter.readAt(), "the first pass read from the stale cursor, and got the replayed turns back")
 	require.FileExists(t, recPath, "the marker stays")
 	require.Equal(t, []string{"turn 1", "turn 2", "turn 3", "turn 4", "turn 5"}, capturedTurns(t, rawPath), "nothing appended")
 
@@ -358,4 +367,32 @@ func TestRecoveryDoesNotTrustAReplacementBetweenTheCursorCheckAndTheRead(t *test
 	handler.DetectOrphanedForAgent(ledgerPath, "OxOwedTail", 0)
 	require.Equal(t, []string{"turn 1", "turn 2", "turn 3", "turn 4", "turn 5", "turn 6"}, capturedTurns(t, rawPath))
 	require.NoFileExists(t, recPath)
+}
+
+// Recovery classifies a result by the calls of the whole read: a benign call
+// from before the recording began (never written itself) keeps its result's
+// output, and a credential call suppresses it.
+func TestRecoveryKeepsAResultWhoseCallPredatesTheRecording(t *testing.T) {
+	adapter := &tailAdapter{}
+	ledgerPath, recPath, rawPath, transcript, at := pinnedOwedTail(t, adapter)
+	state, err := session.ReadRecordingStateFile(filepath.Dir(recPath))
+	require.NoError(t, err)
+	before := state.StartedAt.Add(-time.Hour)
+	next := lengthenFirstRecord(t, transcript)
+	adapter.want, adapter.next = 0, next
+	adapter.entries = []adapters.RawEntry{
+		{Timestamp: before, Role: adapterprotocol.RoleTool, ToolName: "Bash", CallID: "toolu_ls", ToolInput: `{"command":"ls"}`},
+		{Timestamp: before, Role: adapterprotocol.RoleTool, ToolName: "Bash", CallID: "toolu_op", ToolInput: `{"command":"op item get vault-login --reveal"}`},
+		{Timestamp: at(6), Role: adapterprotocol.RoleTool, CallID: "toolu_ls", ToolOutput: "main.go"},
+		{Timestamp: at(7), Role: adapterprotocol.RoleTool, CallID: "toolu_op", ToolOutput: "TOPSECRET-PASSWORD"},
+	}
+
+	NewSessionFinalizeHandlerForTest(nil).DetectOrphanedForAgent(ledgerPath, "OxOwedTail", 0)
+
+	written := string(mustReadFile(t, rawPath))
+	require.Contains(t, written, `"tool_output":"main.go"`)
+	require.NotContains(t, written, "TOPSECRET-PASSWORD")
+	require.Contains(t, written, "[REDACTED:credential-output:op-item-get]")
+	require.NotContains(t, written, "orphan")
+	require.NotContains(t, written, `"command"`, "the calls from before the recording are not written")
 }

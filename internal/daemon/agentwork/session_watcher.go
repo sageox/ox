@@ -568,6 +568,7 @@ func (m *SessionWatcherManager) runWatcher(
 				converted := session.ConvertRawEntries(entries)
 				if plan.reconcileAfter != nil {
 					rw.ReconcileCompactedTail(*plan.reconcileAfter)
+					rw.SetReconcileContext(entries)
 				}
 				writeErr := m.appendBatch(aw, rw, converted, newOffset, atRead)
 				rw.EndReconcile()
@@ -819,6 +820,7 @@ func (m *SessionWatcherManager) pollSession(
 		converted := session.ConvertRawEntries(entries)
 		if plan.reconcileAfter != nil {
 			rw.ReconcileCompactedTail(*plan.reconcileAfter)
+			rw.SetReconcileContext(entries)
 		}
 		writeErr := m.appendBatch(aw, rw, converted, newOffset, atRead)
 		rw.EndReconcile()

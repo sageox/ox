@@ -116,7 +116,7 @@ func TestSessionStopOfAPausedRecordingWithAReplacedSessionFile(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{"captured turn", "pre-pause turn"}, contents)
-	require.False(t, session.HasExplicitStop(projectRoot, inst.AgentID) && session.IsRecordingForAgent(projectRoot, inst.AgentID), "finalized")
+	require.False(t, session.IsRecordingForAgent(projectRoot, inst.AgentID), "the recording was finalized")
 }
 
 // A stop that fails leaves capture as it was: the marker it wrote is removed,

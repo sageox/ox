@@ -69,6 +69,11 @@ type RawWriter struct {
 	// reconcileCalls is what the captured recording knows of tool calls
 	// (SeedReconcileSuppression).
 	reconcileCalls reconcileCallState
+	// reconcileClaims are the exact replays PrepareReconcile matched, and
+	// reconcileContext the call decisions of the whole read
+	// (SetReconcileContext).
+	reconcileClaims  map[string]int
+	reconcileContext map[string]string
 }
 
 // ReconcileCompactedTail has the writer take a transcript read whole because
@@ -80,13 +85,13 @@ type RawWriter struct {
 // or predates the recording, and is passed over; one with no time of its own
 // leaves a gap (unplaceable_after_compaction). Titles are decided as always.
 func (w *RawWriter) ReconcileCompactedTail(capturedThrough time.Time) {
-	w.reconcileAfter, w.reconcileTies, w.reconcileCalls = &capturedThrough, nil, reconcileCallState{}
+	w.reconcileAfter, w.reconcileTies, w.reconcileCalls, w.reconcileClaims = &capturedThrough, nil, reconcileCallState{}, nil
 }
 
 // EndReconcile returns a writer that reconciled one read (a watcher's
 // persistent one) to taking the next as it comes.
 func (w *RawWriter) EndReconcile() {
-	w.reconcileAfter, w.reconcileTies, w.reconcileCalls = nil, nil, reconcileCallState{}
+	w.reconcileAfter, w.reconcileTies, w.reconcileCalls, w.reconcileClaims, w.reconcileContext = nil, nil, reconcileCallState{}, nil, nil
 }
 
 // NewestCapturedTime is the newest own time of any turn raw.jsonl at rawPath
@@ -125,6 +130,8 @@ func (w *RawWriter) reconcile(e SessionEntry) (Placement, bool) {
 		return Recorded, false
 	case e.Timestamp.IsZero():
 		return UnplaceableAfterCompaction, true
+	case w.claimed(e):
+		return OffTheRecord, true // an exact replay of a captured turn
 	case tiesWith(e.Timestamp, *w.reconcileAfter):
 		if w.reconcileTie(e) {
 			return OffTheRecord, true // captured already
@@ -900,6 +907,22 @@ func RecoverRawAppendAt(path string, persistedOffset int64, persistedEpoch int) 
 	return withRawAppendLock(path, func() error { return recoverRawAppend(path, persistedOffset, persistedEpoch) })
 }
 
+// TruncateRawTo cuts raw.jsonl at path back to size, under the append lock: the
+// undo of a batch a stop appended and then took back (the same cut the append
+// journal's rollback makes). Nothing that was written before size is touched.
+func TruncateRawTo(path string, size int64) error {
+	return withRawAppendLock(path, func() error {
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		if info.Size() < size {
+			return fmt.Errorf("captured file is shorter than the size to restore")
+		}
+		return os.Truncate(path, size)
+	})
+}
+
 // footerTailAfter returns the complete footer lines found past offset. Anything
 // else there -- a complete non-footer line, or a torn partial line -- is
 // reported in other; the caller decides whether that content is the batch
@@ -1105,8 +1128,18 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 			}
 			w.reconcileTies = tieDigestsOf(lines, *w.reconcileAfter)
 			w.reconcileCalls = w.capturedCalls(lines)
+			w.PrepareReconcile(entries)
 		}
 		cursorMark, pinErr := NewCursorMark(&pinned, newOffset)
+		// The transcript was pinned before the read, to its end then. An adapter
+		// can read past that end (the agent kept writing), and the bytes beyond
+		// it were never verified: a replacement of them before this commit would
+		// be saved as a fingerprint of the replacement beside the entries read
+		// from the original. The batch defers and the next capture, which pins
+		// again, reads them settled.
+		if cursorMark != nil && atRead.taken && atRead.pin.err == nil && newOffset > atRead.pin.size {
+			return fmt.Errorf("the read went past the transcript's pinned end: %w", ErrCaptureDeferred)
+		}
 		suspended := state.IsSuspended()
 		if !suspended {
 			// what Place trusts this batch, against what was found before the

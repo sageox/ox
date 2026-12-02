@@ -3,6 +3,7 @@ package session
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/sageox/ox/internal/session/adapters"
 	"os"
 	"path/filepath"
 	"strings"
@@ -424,24 +425,27 @@ func reconcileBatch(t *testing.T, f batchFixture, size int64, cutoff time.Time, 
 func TestAReconcileMatchesTurnsAtTheCutoffTimeByContent(t *testing.T) {
 	sessionTime := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	turn := func(text string) Entry { return Entry{Type: EntryTypeUser, Content: text, Timestamp: sessionTime} }
-	count := func(f batchFixture, text string) int { return strings.Count(f.rawText(t), `"content":"`+text+`"`) }
+	count := func(t *testing.T, f batchFixture, text string) int {
+		t.Helper()
+		return strings.Count(f.rawText(t), `"content":"`+text+`"`)
+	}
 
 	t.Run("the first captured, the second not", func(t *testing.T) {
 		f, size := tieFixture(t, sessionTime.Add(-time.Hour), turn("first"))
 		reconcileBatch(t, f, size, sessionTime, turn("first"), turn("second"))
-		require.Equal(t, 1, count(f, "first"))
-		require.Equal(t, 1, count(f, "second"))
+		require.Equal(t, 1, count(t, f, "first"))
+		require.Equal(t, 1, count(t, f, "second"))
 	})
 	t.Run("repeated text, one of two captured", func(t *testing.T) {
 		f, size := tieFixture(t, sessionTime.Add(-time.Hour), turn("same"))
 		reconcileBatch(t, f, size, sessionTime, turn("same"), turn("same"))
-		require.Equal(t, 2, count(f, "same"), "two in total, as the transcript holds")
+		require.Equal(t, 2, count(t, f, "same"), "two in total, as the transcript holds")
 	})
 	t.Run("repeated text, both captured", func(t *testing.T) {
 		f, size := tieFixture(t, sessionTime.Add(-time.Hour), turn("same"), turn("same"))
 		reconcileBatch(t, f, size, sessionTime, turn("same"), turn("same"), turn("new"))
-		require.Equal(t, 2, count(f, "same"))
-		require.Equal(t, 1, count(f, "new"))
+		require.Equal(t, 2, count(t, f, "same"))
+		require.Equal(t, 1, count(t, f, "new"))
 	})
 	t.Run("a secret in a captured turn matches by what was written", func(t *testing.T) {
 		secret := "deploy key AKIAIOSFODNN7EXAMPLE for the bucket"
@@ -449,28 +453,28 @@ func TestAReconcileMatchesTurnsAtTheCutoffTimeByContent(t *testing.T) {
 		require.NotContains(t, f.rawText(t), "AKIAIOSFODNN7EXAMPLE", "captured redacted")
 		reconcileBatch(t, f, size, sessionTime, turn(secret), turn("after"))
 		require.Equal(t, 1, strings.Count(f.rawText(t), "deploy key"), "not imported a second time")
-		require.Equal(t, 1, count(f, "after"))
+		require.Equal(t, 1, count(t, f, "after"))
 	})
 	t.Run("nothing captured: the whole tie group at the start is new", func(t *testing.T) {
 		f, size := tieFixture(t, sessionTime)
 		reconcileBatch(t, f, size, time.Time{}, turn("a"), turn("a"), turn("b"))
-		require.Equal(t, 2, count(f, "a"))
-		require.Equal(t, 1, count(f, "b"))
+		require.Equal(t, 2, count(t, f, "a"))
+		require.Equal(t, 1, count(t, f, "b"))
 	})
 	t.Run("older turns are still skipped and newer ones kept", func(t *testing.T) {
 		f, size := tieFixture(t, sessionTime.Add(-time.Hour), turn("first"))
 		older := Entry{Type: EntryTypeUser, Content: "older", Timestamp: sessionTime.Add(-time.Minute)}
 		newer := Entry{Type: EntryTypeUser, Content: "newer", Timestamp: sessionTime.Add(time.Minute)}
 		reconcileBatch(t, f, size, sessionTime, older, turn("first"), newer)
-		require.Equal(t, 0, count(f, "older"))
-		require.Equal(t, 1, count(f, "first"))
-		require.Equal(t, 1, count(f, "newer"))
+		require.Equal(t, 0, count(t, f, "older"))
+		require.Equal(t, 1, count(t, f, "first"))
+		require.Equal(t, 1, count(t, f, "newer"))
 	})
 	t.Run("a time in whole seconds ties with a finer one", func(t *testing.T) {
 		f, size := tieFixture(t, sessionTime.Add(-time.Hour), Entry{Type: EntryTypeUser, Content: "first", Timestamp: sessionTime.Add(300 * time.Millisecond)})
 		reconcileBatch(t, f, size, sessionTime.Add(300*time.Millisecond), turn("first"), turn("second"))
-		require.Equal(t, 1, count(f, "first"))
-		require.Equal(t, 1, count(f, "second"))
+		require.Equal(t, 1, count(t, f, "first"))
+		require.Equal(t, 1, count(t, f, "second"))
 	})
 }
 
@@ -540,23 +544,26 @@ func TestAReconcileMatchesToolCallsAndResultsByCallID(t *testing.T) {
 	const secret = "hunter2-the-vault-password"
 	call := Entry{Type: EntryTypeTool, ToolName: "Bash", CallID: "toolu_op", ToolInput: `{"command":"op item get vault-login --fields password --reveal"}`, Timestamp: at}
 	result := Entry{Type: EntryTypeTool, CallID: "toolu_op", ToolOutput: secret, Timestamp: at}
-	count := func(f batchFixture, needle string) int { return strings.Count(f.rawText(t), needle) }
+	count := func(t *testing.T, f batchFixture, needle string) int {
+		t.Helper()
+		return strings.Count(f.rawText(t), needle)
+	}
 
 	t.Run("a call and its suppressed result at the boundary, both kept", func(t *testing.T) {
 		f, size := tieFixture(t, at.Add(-time.Hour), call, result)
 		require.NotContains(t, f.rawText(t), secret)
 		require.Contains(t, f.rawText(t), "[REDACTED:credential-output:op-item-get]")
-		before := count(f, `"call_id":"toolu_op"`)
+		before := count(t, f, `"call_id":"toolu_op"`)
 		require.Equal(t, 2, before)
 		reconcileBatch(t, f, size, at, call, result, Entry{Type: EntryTypeUser, Content: "next", Timestamp: at.Add(time.Minute)})
-		require.Equal(t, 2, count(f, `"call_id":"toolu_op"`), "one copy of each")
+		require.Equal(t, 2, count(t, f, `"call_id":"toolu_op"`), "one copy of each")
 		require.NotContains(t, f.rawText(t), secret)
-		require.Equal(t, 1, count(f, `"content":"next"`))
+		require.Equal(t, 1, count(t, f, `"content":"next"`))
 	})
 	t.Run("only the result kept, at the boundary: not duplicated, nothing leaked", func(t *testing.T) {
 		f, size := tieFixture(t, at.Add(-time.Hour), call, result)
 		reconcileBatch(t, f, size, at, result)
-		require.Equal(t, 2, count(f, `"call_id":"toolu_op"`))
+		require.Equal(t, 2, count(t, f, `"call_id":"toolu_op"`))
 		require.NotContains(t, f.rawText(t), secret)
 	})
 	t.Run("only the result kept, after the boundary: imported, whole output suppressed", func(t *testing.T) {
@@ -564,7 +571,7 @@ func TestAReconcileMatchesToolCallsAndResultsByCallID(t *testing.T) {
 		later := result
 		later.Timestamp = at.Add(time.Minute)
 		reconcileBatch(t, f, size, at, later)
-		require.Equal(t, 2, count(f, `"call_id":"toolu_op"`))
+		require.Equal(t, 2, count(t, f, `"call_id":"toolu_op"`))
 		require.NotContains(t, f.rawText(t), secret)
 		require.Contains(t, f.rawText(t), "[REDACTED:credential-output:op-item-get]")
 	})
@@ -575,14 +582,14 @@ func TestAReconcileMatchesToolCallsAndResultsByCallID(t *testing.T) {
 		require.NotContains(t, f.rawText(t), secret)
 		require.NotContains(t, f.rawText(t), "PLAIN-OUTPUT")
 		require.Contains(t, f.rawText(t), "orphan-tool-result")
-		require.Equal(t, 1, count(f, `"call_id":"toolu_gone"`), "kept, with its output suppressed")
+		require.Equal(t, 1, count(t, f, `"call_id":"toolu_gone"`), "kept, with its output suppressed")
 	})
 	t.Run("an ordinary call and result after the boundary are imported unchanged", func(t *testing.T) {
 		f, size := tieFixture(t, at.Add(-time.Hour), Entry{Type: EntryTypeUser, Content: "first", Timestamp: at})
 		ls := Entry{Type: EntryTypeTool, ToolName: "Bash", CallID: "toolu_ls", ToolInput: `{"command":"ls"}`, Timestamp: at.Add(time.Minute)}
 		out := Entry{Type: EntryTypeTool, CallID: "toolu_ls", ToolOutput: "main.go", Timestamp: at.Add(time.Minute)}
 		reconcileBatch(t, f, size, at, ls, out)
-		require.Equal(t, 1, count(f, `"tool_output":"main.go"`))
+		require.Equal(t, 1, count(t, f, `"tool_output":"main.go"`))
 		require.NotContains(t, f.rawText(t), "orphan")
 	})
 	t.Run("an ordinary result whose call was captured is imported unchanged", func(t *testing.T) {
@@ -590,7 +597,7 @@ func TestAReconcileMatchesToolCallsAndResultsByCallID(t *testing.T) {
 		f, size := tieFixture(t, at.Add(-time.Hour), ls)
 		out := Entry{Type: EntryTypeTool, CallID: "toolu_ls", ToolOutput: "main.go", Timestamp: at.Add(time.Minute)}
 		reconcileBatch(t, f, size, at, out)
-		require.Equal(t, 1, count(f, `"tool_output":"main.go"`))
+		require.Equal(t, 1, count(t, f, `"tool_output":"main.go"`))
 	})
 }
 
@@ -627,7 +634,10 @@ func TestAFailedReconcileBatchRetriesATieTurnOnce(t *testing.T) {
 // same turn, wherever the cutoff falls in that second.
 func TestAReconcileMatchesTurnsAcrossTimePrecision(t *testing.T) {
 	second := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-	count := func(f batchFixture, text string) int { return strings.Count(f.rawText(t), `"content":"`+text+`"`) }
+	count := func(t *testing.T, f batchFixture, text string) int {
+		t.Helper()
+		return strings.Count(f.rawText(t), `"content":"`+text+`"`)
+	}
 
 	t.Run("captured with a fraction below the cutoff, reported in whole seconds", func(t *testing.T) {
 		a := Entry{Type: EntryTypeUser, Content: "a", Timestamp: second.Add(300 * time.Millisecond)}
@@ -636,9 +646,9 @@ func TestAReconcileMatchesTurnsAcrossTimePrecision(t *testing.T) {
 		reconcileBatch(t, f, size, b.Timestamp,
 			Entry{Type: EntryTypeUser, Content: "a", Timestamp: second}, b,
 			Entry{Type: EntryTypeUser, Content: "c", Timestamp: second.Add(time.Minute)})
-		require.Equal(t, 1, count(f, "a"), "not duplicated")
-		require.Equal(t, 1, count(f, "b"))
-		require.Equal(t, 1, count(f, "c"))
+		require.Equal(t, 1, count(t, f, "a"), "not duplicated")
+		require.Equal(t, 1, count(t, f, "b"))
+		require.Equal(t, 1, count(t, f, "c"))
 	})
 	t.Run("captured in whole seconds, reported with a fraction", func(t *testing.T) {
 		c := Entry{Type: EntryTypeUser, Content: "c", Timestamp: second}
@@ -646,14 +656,14 @@ func TestAReconcileMatchesTurnsAcrossTimePrecision(t *testing.T) {
 		reconcileBatch(t, f, size, second,
 			Entry{Type: EntryTypeUser, Content: "c", Timestamp: second.Add(400 * time.Millisecond)},
 			Entry{Type: EntryTypeUser, Content: "d", Timestamp: second.Add(450 * time.Millisecond)})
-		require.Equal(t, 1, count(f, "c"))
-		require.Equal(t, 1, count(f, "d"))
+		require.Equal(t, 1, count(t, f, "c"))
+		require.Equal(t, 1, count(t, f, "d"))
 	})
 	t.Run("two fractions of one second are two moments", func(t *testing.T) {
 		a := Entry{Type: EntryTypeUser, Content: "same", Timestamp: second.Add(300 * time.Millisecond)}
 		f, size := tieFixture(t, second.Add(-time.Hour), a)
 		reconcileBatch(t, f, size, a.Timestamp, a, Entry{Type: EntryTypeUser, Content: "same", Timestamp: second.Add(700 * time.Millisecond)})
-		require.Equal(t, 2, count(f, "same"), "the captured one matched, the later one with the same text is new")
+		require.Equal(t, 2, count(t, f, "same"), "the captured one matched, the later one with the same text is new")
 	})
 }
 
@@ -669,4 +679,138 @@ func TestSeedReconcileSuppressionStartsAnEmptyPendingSet(t *testing.T) {
 	require.Nil(t, w.cmdRedactor.pending)
 	require.Equal(t, 1, w.SeedReconcileSuppression([]Entry{{Type: EntryTypeTool, CallID: "x", ToolOutput: "o"}}))
 	require.Equal(t, orphanResultSlug, w.cmdRedactor.pending["x"])
+}
+
+// An exact replay consumes its own captured twin before any looser match:
+// a new whole-second turn that merely repeats an earlier captured turn's text
+// is new, however the cutoff falls, and neither original is written twice.
+func TestAnExactReplayConsumesItsOwnMatchFirst(t *testing.T) {
+	second := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	yes := Entry{Type: EntryTypeUser, Content: "yes", Timestamp: second.Add(300 * time.Millisecond)}
+	next := Entry{Type: EntryTypeUser, Content: "continue", Timestamp: second.Add(600 * time.Millisecond)}
+	f, size := tieFixture(t, second.Add(-time.Hour), yes, next)
+
+	reconcileBatch(t, f, size, next.Timestamp,
+		yes, next, Entry{Type: EntryTypeUser, Content: "yes", Timestamp: second})
+
+	require.Equal(t, 2, strings.Count(f.rawText(t), `"content":"yes"`), "the captured one, and the new whole-second one, once")
+	require.Equal(t, 1, strings.Count(f.rawText(t), `"content":"continue"`))
+}
+
+// A tool result whose call lies in the validated read is not an orphan even
+// when the call itself is not eligible to be written (it predates the
+// recording): a benign call keeps its result's output, a credential command
+// suppresses it whole, and a result with no call anywhere is suppressed.
+func TestAReconcileClassifiesResultsByTheCallsOfTheWholeRead(t *testing.T) {
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	const secret = "hunter2-the-vault-password"
+	raw := func(callID, input string) adapters.RawEntry {
+		return adapters.RawEntry{CallID: callID, ToolInput: input, Timestamp: at.Add(-time.Hour)}
+	}
+	result := func(callID, output string) Entry {
+		return Entry{Type: EntryTypeTool, CallID: callID, ToolOutput: output, Timestamp: at.Add(time.Minute)}
+	}
+	run := func(t *testing.T, context []adapters.RawEntry, entries ...Entry) string {
+		f, size := tieFixture(t, at.Add(-2*time.Hour), Entry{Type: EntryTypeUser, Content: "first", Timestamp: at})
+		w, err := NewRawWriter(f.raw, "")
+		require.NoError(t, err)
+		defer w.Close()
+		w.ReconcileCompactedTail(at)
+		w.SetReconcileContext(context)
+		_, err = w.AppendRecordingBatch(f.statePath, entries, size, TranscriptCheck{})
+		require.NoError(t, err)
+		return f.rawText(t)
+	}
+
+	t.Run("a benign call from before the recording: the output is kept", func(t *testing.T) {
+		written := run(t, []adapters.RawEntry{raw("toolu_ls", `{"command":"ls"}`)}, result("toolu_ls", "main.go"))
+		require.Contains(t, written, `"tool_output":"main.go"`)
+		require.NotContains(t, written, "orphan")
+		require.NotContains(t, written, `"command"`, "the pre-start call itself is never written")
+	})
+	t.Run("a credential call from before the recording: suppressed whole", func(t *testing.T) {
+		written := run(t, []adapters.RawEntry{raw("toolu_op", `{"command":"op item get vault-login --reveal"}`)}, result("toolu_op", secret))
+		require.NotContains(t, written, secret)
+		require.Contains(t, written, "[REDACTED:credential-output:op-item-get]")
+	})
+	t.Run("no call anywhere: an orphan, suppressed", func(t *testing.T) {
+		written := run(t, nil, result("toolu_gone", secret))
+		require.NotContains(t, written, secret)
+		require.Contains(t, written, "orphan-tool-result")
+	})
+}
+
+// Different media at one time are different turns: they carry no text, only a
+// hash, so the identity of a captured image is its reference. The captured one
+// matches its own replay, and the uncaptured one beside it is imported.
+func TestAReconcileTellsMediaAtTheCutoffApart(t *testing.T) {
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	position := 0
+	image := func(hash string) Entry {
+		return Entry{Type: EntryTypeMedia, Timestamp: at, SHA256: hash, MIME: "image/png", Size: 10, Position: &position}
+	}
+	f, size := tieFixture(t, at.Add(-time.Hour), image(strings.Repeat("a", 64)))
+
+	reconcileBatch(t, f, size, at, image(strings.Repeat("b", 64)))
+	require.Equal(t, 1, strings.Count(f.rawText(t), strings.Repeat("a", 64)), "the captured image once")
+	require.Equal(t, 1, strings.Count(f.rawText(t), strings.Repeat("b", 64)), "the other image imported")
+
+	again, size := tieFixture(t, at.Add(-time.Hour), image(strings.Repeat("a", 64)))
+	reconcileBatch(t, again, size, at, image(strings.Repeat("a", 64)))
+	require.Equal(t, 1, strings.Count(again.rawText(t), strings.Repeat("a", 64)), "the same image replayed is not imported again")
+}
+
+// Exact timestamps are matched across the whole read before any whole-second
+// fallback: two identical turns captured at .600 and .300, reported again as a
+// whole-second turn first and the exact .600 replay second, pair the .600 with
+// the .600 and leave the .300 for the whole-second turn. Nothing is written
+// twice.
+func TestExactMatchesAreReservedBeforeWholeSecondFallbacks(t *testing.T) {
+	second := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	turn := func(at time.Time) Entry { return Entry{Type: EntryTypeUser, Content: "again", Timestamp: at} }
+	f, size := tieFixture(t, second.Add(-time.Hour), turn(second.Add(600*time.Millisecond)), turn(second.Add(300*time.Millisecond)))
+
+	reconcileBatch(t, f, size, second.Add(600*time.Millisecond), turn(second), turn(second.Add(600*time.Millisecond)))
+
+	require.Equal(t, 2, strings.Count(f.rawText(t), `"content":"again"`))
+}
+
+// The adapter can read past the end the transcript was pinned to (the agent
+// kept writing). Bytes beyond that end were never verified, so a batch that
+// would pin them defers: a replacement of those bytes before the commit cannot
+// then be saved as a fingerprint of the replacement beside the old file's
+// turn. The next capture pins again, and its read, settled, commits.
+func TestAReadPastThePinnedEndDefersAndTheNextCaptureCommits(t *testing.T) {
+	f := newBatchFixture(t, nil)
+	atRead := checkAtRead(t, f.statePath)
+	longer := append(append([]byte{}, f.original...), []byte(strings.Repeat("n", 99)+"\n")...)
+	require.NoError(t, os.WriteFile(f.transcript, longer, 0o600))
+	size := int64(len(longer))
+	w, err := NewRawWriter(f.raw, "")
+	require.NoError(t, err)
+	defer w.Close()
+	before := f.rawText(t)
+
+	_, err = w.AppendRecordingBatch(f.statePath, []Entry{{Type: EntryTypeUser, Content: "past the pin"}}, size, atRead)
+	require.ErrorIs(t, err, ErrCaptureDeferred)
+	require.Equal(t, before, f.rawText(t))
+	require.Equal(t, int64(200), f.state(t).SourceOffset)
+	require.Equal(t, int64(200), f.state(t).CursorMark.Offset, "no fingerprint of unverified bytes")
+
+	_, err = w.AppendRecordingBatch(f.statePath, []Entry{{Type: EntryTypeUser, Content: "past the pin"}}, size, checkAtRead(t, f.statePath))
+	require.NoError(t, err)
+	require.Equal(t, 1, strings.Count(f.rawText(t), "past the pin"))
+	require.Equal(t, size, f.state(t).CursorMark.Offset)
+}
+
+// Cutting raw.jsonl back: to a size it has, never to one longer than it is,
+// and not a file that is not there.
+func TestTruncateRawTo(t *testing.T) {
+	f := newBatchFixture(t, nil)
+	full := f.rawText(t)
+
+	require.NoError(t, TruncateRawTo(f.raw, 5))
+	require.Equal(t, full[:5], f.rawText(t))
+	require.ErrorContains(t, TruncateRawTo(f.raw, 1000), "shorter than the size to restore")
+	require.Error(t, TruncateRawTo(filepath.Join(t.TempDir(), "missing.jsonl"), 0))
 }
