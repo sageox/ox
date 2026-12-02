@@ -4709,20 +4709,22 @@ func oweIdleTail(recPath string) (int64, error) {
 	if err := json.Unmarshal(data, &state); err != nil {
 		return 0, fmt.Errorf("parse idle recording: %w", err)
 	}
-	// a pruned transcript has no tail to drain: finalize what the hooks captured
-	if state.SessionFile == "" {
-		return 0, nil
-	}
-	info, err := os.Stat(state.SessionFile)
-	if err != nil || !info.Mode().IsRegular() {
-		return 0, nil
+	// an unbound recording owes its tail too: recovery looks its source up.
+	// A pruned transcript has none to drain: finalize what the hooks captured.
+	var size int64
+	if state.SessionFile != "" {
+		info, err := os.Stat(state.SessionFile)
+		if err != nil || !info.Mode().IsRegular() {
+			return 0, nil
+		}
+		size = info.Size()
 	}
 	if err := session.UpdateRecordingStateAt(filepath.Dir(recPath), state.SessionID, func(s *session.RecordingState) {
 		s.FinalDrainPending = true
 	}); err != nil {
 		return 0, fmt.Errorf("owe idle recording its tail: %w", err)
 	}
-	return info.Size(), nil
+	return size, nil
 }
 
 // stillOwnerIdle re-reads the marker under the capture lock: a hook that fired

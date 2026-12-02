@@ -123,3 +123,17 @@ func TestOweIdleTail_PrunedTranscriptOwesNothing(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(data), "final_drain_pending")
 }
+
+// A recording no hook bound to a transcript still owes its tail, so recovery
+// looks the source up instead of rejecting the header-only capture.
+func TestOweIdleTail_UnboundRecordingOwesItsTail(t *testing.T) {
+	dir := t.TempDir()
+	recPath := filepath.Join(dir, ".recording.json")
+	require.NoError(t, os.WriteFile(recPath, []byte(`{"session_id":"ses_idle","session_path":"`+dir+`"}`), 0o600))
+	end, err := oweIdleTail(recPath)
+	require.NoError(t, err)
+	assert.Zero(t, end)
+	data, err := os.ReadFile(recPath)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"final_drain_pending": true`)
+}
