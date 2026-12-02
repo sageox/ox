@@ -148,6 +148,15 @@ func TestRemoveStaleTmpPacks(t *testing.T) {
 	assert.Empty(t, errs, "a clone without objects/pack is not an error")
 	assert.Empty(t, removed)
 	assert.Zero(t, freed)
+
+	// an objects/pack it cannot read is reported, never mistaken for an empty one
+	broken := filepath.Join(t.TempDir(), ".git")
+	require.NoError(t, os.MkdirAll(filepath.Join(broken, "objects"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(broken, "objects", "pack"), nil, 0o644))
+	removed, freed, errs = RemoveStaleTmpPacks(broken)
+	assert.NotEmpty(t, errs)
+	assert.Empty(t, removed)
+	assert.Zero(t, freed)
 }
 
 func TestIsRebaseInProgress(t *testing.T) {

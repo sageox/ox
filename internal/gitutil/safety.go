@@ -252,17 +252,17 @@ func RemoveStaleLockFiles(gitDir string) (removed []string, errs []error) {
 }
 
 // StaleTmpPackAge is how long a temporary file in objects/pack must go
-// unwritten before RemoveStaleTmpPacks treats it as left behind. A fetch keeps
-// writing its tmp_pack_* until it renames it into place, so an hour without a
-// write is a fetch that ended without finishing.
+// unwritten before RemoveStaleTmpPacks treats it as left behind. A fetch writes
+// its tmp_pack_* as the data arrives and renames it within minutes of the last
+// byte, so an hour without a write is a fetch that ended without finishing.
 const StaleTmpPackAge = time.Hour
 
 // RemoveStaleTmpPacks removes the tmp_* files in gitDir/objects/pack untouched
 // for StaleTmpPackAge, and returns their names and the bytes they held. A fetch
 // that fails, as one does on a full disk, leaves its tmp_pack_* holding every
 // byte written so far, and git removes those files only in prune or gc once
-// they are older than gc.pruneExpire, two weeks by default. Call it under
-// WithRepoLock, so no ox fetch in the clone is writing one.
+// they are older than gc.pruneExpire, two weeks by default. Like git's prune,
+// it relies on the age alone and needs no lock.
 func RemoveStaleTmpPacks(gitDir string) (removed []string, freed int64, errs []error) {
 	packDir := filepath.Join(gitDir, "objects", "pack")
 	entries, err := os.ReadDir(packDir)

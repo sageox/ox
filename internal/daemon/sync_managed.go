@@ -259,6 +259,8 @@ func (s *SyncScheduler) pullManagedRepo(ctx context.Context, opts ManagedRepoPul
 		return ManagedRepoPullResult{CorruptRepo: true}
 	}
 
+	removeStaleTmpPacks(path, logger)
+
 	// --- Fetch + pull, serialized per clone ---
 	//
 	// ADR-030 D1: every mutating git operation on a managed clone runs
@@ -297,7 +299,6 @@ func (s *SyncScheduler) pullManagedRepo(ctx context.Context, opts ManagedRepoPul
 			result = lockResult
 			return nil
 		}
-		removeStaleTmpPacks(path, logger)
 
 		// Protect existing clones before recovery can check files out, and even
 		// when remote/FETCH_HEAD dedup would otherwise skip this cycle.
@@ -403,8 +404,9 @@ func (s *SyncScheduler) localSyncCompletionContext(ctx context.Context) (context
 
 // removeStaleTmpPacks deletes temporary packs a failed fetch left in the clone.
 // A 590 MB tmp_pack_* in a Team Context kept a 15 GB disk full until it was
-// deleted by hand; git itself would have kept it for two weeks.
-// The caller holds gitutil.WithRepoLock(path).
+// deleted by hand; git itself would have kept it for two weeks. Its callers do
+// not hold the repo lock: a full disk can stop ox from creating a lock file, and
+// the age rule in gitutil.RemoveStaleTmpPacks needs no lock.
 func removeStaleTmpPacks(path string, logger *slog.Logger) {
 	removed, freed, errs := gitutil.RemoveStaleTmpPacks(filepath.Join(path, ".git"))
 	for _, err := range errs {
