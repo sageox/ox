@@ -100,18 +100,23 @@ func TestConfidenceClause_ThresholdSemantics(t *testing.T) {
 	}
 }
 
-// TestTranslateCallers_RecursiveUsesEdgesWithConfidence — depth>1 with
-// confidence must use the resolved-edges recursive CTE (joins on
-// dst_symbol_id ↔ src_symbol_id, NOT on ref_name strings).
-func TestTranslateCallers_RecursiveUsesEdgesWithConfidence(t *testing.T) {
-	q, err := ParseQuery("calls:Foo confidence:inferred depth:3")
-	require.NoError(t, err)
-	tr, err := Translate(q)
-	require.NoError(t, err)
-	require.Contains(t, tr.SQL, "WITH RECURSIVE call_chain")
-	require.Contains(t, tr.SQL, "symbol_edges")
-	require.Contains(t, tr.SQL, "e2.dst_symbol_id = cc.symbol_id",
-		"recursion must join on resolved ids, not on names")
-	require.NotContains(t, tr.SQL, "sr2.ref_name = cc.name",
-		"recursive symbol_refs name-equality must NOT be in the edges path")
+// TestTranslateRecursive_UsesEdgesWithConfidence — depth>1 with confidence
+// must use the resolved-edges recursive CTE (joins on dst_symbol_id ↔
+// src_symbol_id, NOT on names), for callers and callees alike.
+func TestTranslateRecursive_UsesEdgesWithConfidence(t *testing.T) {
+	for _, tc := range []struct{ query, idJoin, nameJoin string }{
+		{"calls:Foo confidence:inferred depth:3", "e.dst_symbol_id = cc.symbol_id", "sr2.ref_name = cc.name"},
+		{"calledby:Foo confidence:inferred depth:3", "e.src_symbol_id = cc.symbol_id", "s2.name = cc.name"},
+	} {
+		q, err := ParseQuery(tc.query)
+		require.NoError(t, err)
+		tr, err := Translate(q)
+		require.NoError(t, err)
+		require.Contains(t, tr.SQL, "WITH RECURSIVE call_chain", tc.query)
+		require.Contains(t, tr.SQL, "symbol_edges", tc.query)
+		require.Contains(t, tr.SQL, tc.idJoin,
+			"%s: recursion must join on resolved ids, not on names", tc.query)
+		require.NotContains(t, tr.SQL, tc.nameJoin,
+			"%s: the legacy name-equality recursion must NOT be in the edges path", tc.query)
+	}
 }

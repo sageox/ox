@@ -8,7 +8,8 @@ import (
 // confidenceClause returns "AND e.confidence IN (?, ?, ...)" expanded for the
 // minimum-threshold semantics: "extracted" → just extracted; "inferred" →
 // extracted+inferred; "ambiguous" → all three. Empty string for invalid input
-// (treated as no extra filter).
+// (treated as no extra filter). Every caller must alias symbol_edges as e,
+// including the recursive arm of a call_chain CTE.
 func confidenceClause(p *paramCollector, minLevel string) string {
 	var levels []string
 	switch minLevel {
@@ -85,7 +86,7 @@ func translateCallersEdges(query *ParsedQuery) (*TranslatedQuery, error) {
 func translateCallersEdgesRecursive(query *ParsedQuery, p *paramCollector) (*TranslatedQuery, error) {
 	f := query.Filters
 	targetParam := p.add(f.Calls)
-	depthParam := p.add(fmt.Sprintf("%d", f.Depth))
+	maxDepth := depthLimit(f.Depth)
 	confSeedClause := confidenceClause(p, f.Confidence)
 	confRecurseClause := confidenceClause(p, f.Confidence) // separate params for the recursive arm
 
@@ -104,9 +105,9 @@ func translateCallersEdgesRecursive(query *ParsedQuery, p *paramCollector) (*Tra
   WHERE e.dst_name LIKE '%%' || %s || '%%' AND e.kind = 'call' AND s.kind IN `+callableKinds+`
         %s
   UNION
-  SELECT e2.src_symbol_id, cc.depth + 1
+  SELECT e.src_symbol_id, cc.depth + 1
   FROM call_chain cc
-  JOIN symbol_edges e2 ON e2.dst_symbol_id = cc.symbol_id AND e2.kind = 'call'
+  JOIN symbol_edges e ON e.dst_symbol_id = cc.symbol_id AND e.kind = 'call'
   WHERE cc.depth < %s %s
 )
 SELECT DISTINCT fr.path, s.name, s.kind, cc.depth
@@ -117,7 +118,7 @@ JOIN file_revs fr ON fr.blob_id = b.id
 JOIN refs r ON r.commit_id = fr.commit_id
 WHERE 1=1%s
 ORDER BY cc.depth, fr.path
-LIMIT %d`, targetParam, confSeedClause, depthParam, confRecurseClause, revSQL, limit)
+LIMIT %d`, targetParam, confSeedClause, maxDepth, confRecurseClause, revSQL, limit)
 
 	return &TranslatedQuery{
 		SQL:        sql,
@@ -182,7 +183,7 @@ func translateCalleesEdges(query *ParsedQuery) (*TranslatedQuery, error) {
 func translateCalleesEdgesRecursive(query *ParsedQuery, p *paramCollector) (*TranslatedQuery, error) {
 	f := query.Filters
 	targetParam := p.add(f.CalledBy)
-	depthParam := p.add(fmt.Sprintf("%d", f.Depth))
+	maxDepth := depthLimit(f.Depth)
 	confSeedClause := confidenceClause(p, f.Confidence)
 	confRecurseClause := confidenceClause(p, f.Confidence)
 
@@ -201,9 +202,9 @@ func translateCalleesEdgesRecursive(query *ParsedQuery, p *paramCollector) (*Tra
   WHERE s.name LIKE '%%' || %s || '%%' AND s.kind IN `+callableKinds+`
         %s
   UNION
-  SELECT e2.dst_symbol_id, cc.depth + 1
+  SELECT e.dst_symbol_id, cc.depth + 1
   FROM call_chain cc
-  JOIN symbol_edges e2 ON e2.src_symbol_id = cc.symbol_id AND e2.kind = 'call'
+  JOIN symbol_edges e ON e.src_symbol_id = cc.symbol_id AND e.kind = 'call'
   WHERE cc.depth < %s %s
 )
 SELECT DISTINCT fr.path, s.name, s.kind, cc.depth
@@ -214,7 +215,7 @@ JOIN file_revs fr ON fr.blob_id = b.id
 JOIN refs r ON r.commit_id = fr.commit_id
 WHERE 1=1%s
 ORDER BY cc.depth, fr.path
-LIMIT %d`, targetParam, confSeedClause, depthParam, confRecurseClause, revSQL, limit)
+LIMIT %d`, targetParam, confSeedClause, maxDepth, confRecurseClause, revSQL, limit)
 
 	return &TranslatedQuery{
 		SQL:        sql,

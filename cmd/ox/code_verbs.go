@@ -17,7 +17,7 @@ import (
 // validateSymbolArg rejects arguments that would smuggle additional DSL filters
 // into a verb's constructed query string. Verbs build DSL via Sprintf — without
 // validation, `ox code callers "foo calledby:bar"` would render
-// `calledby:foo calledby:bar` and the parser would interpret it as a
+// `calls:foo calledby:bar` and the parser would interpret it as a
 // multi-filter query rather than a single-symbol lookup. The constraint is
 // intentionally strict (one bare identifier-like token): a user who needs the
 // full DSL should drop to `ox code search` instead of the verb wrapper.
@@ -64,13 +64,13 @@ func validateDateArg(name, arg string) error {
 	return nil
 }
 
-// codeCallersCmd — "who calls X?" Wraps `search "" calledby:<name>`.
+// codeCallersCmd — "who calls X?" Wraps `search "" calls:<name>`.
 var codeCallersCmd = &cobra.Command{
 	Use:   "callers <name>",
 	Short: "Who calls <name>? (resolved call graph)",
 	Long: `List the callers of <name> using the ADR-019 resolved call graph.
 
-Equivalent DSL:  ox code search "" calledby:<name>
+Equivalent DSL:  ox code search "" calls:<name>
 
 Examples:
   ox code callers authenticate
@@ -80,17 +80,17 @@ Examples:
 		if err := validateSymbolArg("callers", args[0]); err != nil {
 			return err
 		}
-		return runCodeSearch(cmd, fmt.Sprintf(`calledby:%s`, args[0]))
+		return runCodeSearch(cmd, fmt.Sprintf(`calls:%s`, args[0]))
 	},
 }
 
-// codeCalleesCmd — "what does X call?" Wraps `search "" calls:<name> depth:N`.
+// codeCalleesCmd — "what does X call?" Wraps `search "" calledby:<name> depth:N`.
 var codeCalleesCmd = &cobra.Command{
 	Use:   "callees <name>",
 	Short: "What does <name> call? (resolved call graph, transitive via --depth)",
 	Long: `List the callees of <name> using the ADR-019 resolved call graph.
 
-Equivalent DSL:  ox code search "" calls:<name> depth:<N>
+Equivalent DSL:  ox code search "" calledby:<name> depth:<N>
 
 Examples:
   ox code callees Handler
@@ -101,7 +101,7 @@ Examples:
 			return err
 		}
 		depth, _ := cmd.Flags().GetInt("depth")
-		q := fmt.Sprintf(`calls:%s`, args[0])
+		q := fmt.Sprintf(`calledby:%s`, args[0])
 		if depth > 0 {
 			q += fmt.Sprintf(` depth:%d`, depth)
 		}
