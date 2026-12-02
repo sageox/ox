@@ -242,7 +242,7 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 		}
 		bindHookTranscript(ctx, state, repoRoot, *opts.Transcript)
 	}
-	if err := RecoverRawAppend(rawPath, state.SourceOffset); err != nil {
+	if err := RecoverRawAppendAt(rawPath, state.SourceOffset, state.TranscriptEpoch); err != nil {
 		return HookCapture{}, err
 	}
 	// Only a caller with WriteHeader can start a headerless raw.jsonl. Without
@@ -497,6 +497,16 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 		if markErr != nil {
 			result.Status = "checkpoint-failed"
 			return result, fmt.Errorf("pin cursor past filtered entries: %w", markErr)
+		}
+		// The pin is only the bytes the read came from if the transcript was
+		// not replaced since: checked after taking it, as a batch's is. A
+		// replacement that moved bytes fails here and the cursor stays, so the
+		// next read takes what the replacement holds instead of skipping it
+		// under a fingerprint of the replacement.
+		if err := atRead.Unchanged(state); err != nil {
+			slog.Info("hook: capture deferred, the transcript changed while it was read", "agentID", agentID, "path", rawPath, "error", err)
+			markStatus(HookStatusDeferred)
+			return result, nil
 		}
 		if err := UpdateRecordingStateForAgent(projectRoot, agentID, func(s *RecordingState) {
 			s.SourceOffset = newOffset

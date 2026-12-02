@@ -3783,7 +3783,7 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	// raw.jsonl, as the hook, stop, recover and watcher paths do: roll back an
 	// unacknowledged batch or confirm a committed one, then drop the journal.
 	// An unprovable journal fails closed and defers this recovery.
-	if err := session.RecoverRawAppend(rawPath, state.SourceOffset); err != nil {
+	if err := session.RecoverRawAppendAt(rawPath, state.SourceOffset, state.TranscriptEpoch); err != nil {
 		return false, fmt.Errorf("recover capture batch journal: %w", err)
 	}
 
@@ -3986,9 +3986,9 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 		}
 	}
 	if reconcileReason != "" {
-		newest, err := session.NewestCapturedTime(rawPath)
+		newest, err := session.ReconcileCutoff(&state, rawPath)
 		if err != nil {
-			return false, fmt.Errorf("reconcile a compacted transcript: %w", err)
+			return false, err
 		}
 		reconcileAfter = &newest
 		state.SourceOffset, state.StartOffset, state.StartOffsetKnown = 0, 0, false
@@ -4146,6 +4146,7 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	}
 	if reconcileAfter != nil {
 		rw.ReconcileCompactedTail(*reconcileAfter)
+		rw.SetReconcileCaptured(captured)
 	}
 	headerLines := rw.Lines()
 	// a masked entry is not written but is read: a paused title is seen, so

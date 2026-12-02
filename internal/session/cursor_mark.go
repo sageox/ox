@@ -145,13 +145,32 @@ const (
 	ReasonCursorBeyondSource = "cursor_beyond_source"
 )
 
+// ReconcileCutoff is the time a transcript read whole is reconciled after
+// (RawWriter.ReconcileCompactedTail): the newest captured turn's own time, and
+// never earlier than the recording's own start. A recording that captured
+// nothing (a header-only raw.jsonl) would otherwise take everything the
+// transcript held before it began.
+func ReconcileCutoff(state *RecordingState, rawPath string) (time.Time, error) {
+	newest, err := NewestCapturedTime(rawPath)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("reconcile a replaced transcript: %w", err)
+	}
+	if state.StartedAt.After(newest) {
+		newest = state.StartedAt
+	}
+	return newest, nil
+}
+
 // ReconcileMovedCursor tells a reader about to read from state's persisted
 // cursor whether it may: nil when the cursor still names what it pinned (or
-// nothing pinned it), and otherwise the newest captured turn's time, which the
-// transcript is to be read whole against (RawWriter.ReconcileCompactedTail).
-// A cursor that cannot be checked is an error wrapping ErrCaptureDeferred.
-// The reader reads from 0, rebased, and commits through the writer that
-// reconciles: nothing written before it re-pins the cursor.
+// nothing pinned it), and otherwise the time the transcript is to be read
+// whole against (ReconcileCutoff, RawWriter.ReconcileCompactedTail). A cursor
+// that cannot be checked is an error wrapping ErrCaptureDeferred, and so is a
+// moved one while the recording is paused: the reconciled turns would land
+// inside the pause's line range, which publication masks by position, so
+// nothing is read or moved until the resume closes it. The reader reads from
+// 0, rebased, and commits through the writer that reconciles: nothing written
+// before it re-pins the cursor.
 func ReconcileMovedCursor(state *RecordingState, rawPath string) (*time.Time, error) {
 	check, err := state.CheckCursor()
 	if err != nil {
@@ -160,9 +179,14 @@ func ReconcileMovedCursor(state *RecordingState, rawPath string) (*time.Time, er
 	if state.StaleCursorReason(check, state.SourceOffset) != ReasonCursorMoved {
 		return nil, nil
 	}
-	newest, err := NewestCapturedTime(rawPath)
-	if err != nil {
-		return nil, fmt.Errorf("reconcile a replaced transcript: %w", err)
+	if state.IsSuspended() {
+		return nil, errReconcilePaused
 	}
-	return &newest, nil
+	cutoff, err := ReconcileCutoff(state, rawPath)
+	if err != nil {
+		return nil, err
+	}
+	return &cutoff, nil
 }
+
+var errReconcilePaused = fmt.Errorf("the transcript was replaced while the recording is paused; reconciled after the resume: %w", ErrCaptureDeferred)

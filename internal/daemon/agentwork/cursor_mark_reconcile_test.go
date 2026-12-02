@@ -206,3 +206,102 @@ func TestAWatcherThatCannotCheckItsCursorReadsNothing(t *testing.T) {
 	require.Empty(t, adapter.readAt())
 	require.Equal(t, before, mustReadFile(t, rawPath))
 }
+
+// headerOnly empties the captured turns of an owed-tail recording, as when
+// every entry was dropped as before its start or as paused, and returns its
+// state.
+func headerOnly(t *testing.T, recPath, rawPath string) *session.RecordingState {
+	t.Helper()
+	require.NoError(t, os.WriteFile(rawPath, []byte(`{"_meta":{"agent_type":"codex"}}`+"\n"), 0o600))
+	state, err := session.ReadRecordingStateFile(filepath.Dir(recPath))
+	require.NoError(t, err)
+	state.EntryCount = 0
+	writeRecordingState(t, recPath, *state)
+	return state
+}
+
+// A recording with nothing captured reconciles after its own start, never
+// after the zero time: a replacement under its cursor must not let the
+// transcript's history from before the recording into the watcher's batch.
+func TestAWatcherReconcileOfAHeaderOnlyRecordingKeepsToTheStart(t *testing.T) {
+	adapter := &tailAdapter{}
+	_, recPath, rawPath, transcript, at := pinnedOwedTail(t, adapter)
+	state := headerOnly(t, recPath, rawPath)
+	next := lengthenFirstRecord(t, transcript)
+
+	plan, err := watcherReadFrom(&activeWatcher{cachePath: filepath.Dir(recPath)}, state.SourceOffset)
+	require.NoError(t, err)
+	require.NotNil(t, plan.reconcileAfter)
+	require.False(t, plan.reconcileAfter.Before(state.StartedAt), "never earlier than the recording's start")
+
+	rw, err := session.NewRawWriter(rawPath, "")
+	require.NoError(t, err)
+	defer rw.Close()
+	rw.ReconcileCompactedTail(*plan.reconcileAfter)
+	m := NewSessionWatcherManager(slog.New(slog.DiscardHandler))
+	entries := []session.Entry{
+		{Type: session.EntryTypeUser, Content: "PRE-START HISTORY", Timestamp: state.StartedAt.Add(-time.Hour)},
+		{Type: session.EntryTypeUser, Content: "post-start turn", Timestamp: at(3)},
+	}
+	require.NoError(t, m.appendBatch(&activeWatcher{cachePath: filepath.Dir(recPath)}, rw, entries, next, plan.atRead))
+	require.Equal(t, []string{"post-start turn"}, capturedTurns(t, rawPath))
+}
+
+// A paused recording's moved cursor is not read at all by the watcher: it
+// defers until the resume.
+func TestAWatcherDefersAMovedCursorWhilePaused(t *testing.T) {
+	adapter := &tailAdapter{}
+	_, recPath, _, transcript, _ := pinnedOwedTail(t, adapter)
+	state, err := session.ReadRecordingStateFile(filepath.Dir(recPath))
+	require.NoError(t, err)
+	pausedAt := state.StartedAt.Add(time.Minute)
+	state.SuspendedAt = &pausedAt
+	state.Lifecycle = []session.LifecycleEvent{{Action: session.LifecycleActionPause, At: pausedAt, Seq: state.EntryCount}}
+	writeRecordingState(t, recPath, *state)
+	lengthenFirstRecord(t, transcript)
+
+	_, err = watcherReadFrom(&activeWatcher{cachePath: filepath.Dir(recPath)}, state.SourceOffset)
+
+	require.ErrorIs(t, err, session.ErrCaptureDeferred)
+}
+
+// Recovery of a recording with nothing captured reads from its start
+// boundary, whatever happened to the transcript, and takes nothing from
+// before the recording began.
+func TestRecoveryOfAHeaderOnlyRecordingTakesNothingFromBeforeItsStart(t *testing.T) {
+	adapter := &tailAdapter{}
+	ledgerPath, recPath, rawPath, transcript, at := pinnedOwedTail(t, adapter)
+	state := headerOnly(t, recPath, rawPath)
+	next := lengthenFirstRecord(t, transcript)
+	adapter.want, adapter.next = 0, next
+	adapter.entries = []adapters.RawEntry{
+		{Timestamp: state.StartedAt.Add(-time.Hour), Role: adapterprotocol.RoleUser, Content: "PRE-START HISTORY"},
+		{Timestamp: at(3), Role: adapterprotocol.RoleUser, Content: "post-start turn"},
+	}
+
+	NewSessionFinalizeHandlerForTest(nil).DetectOrphanedForAgent(ledgerPath, "OxOwedTail", 0)
+
+	require.Equal(t, []string{"post-start turn"}, capturedTurns(t, rawPath))
+}
+
+// Recovery matches the turns at the newest captured turn's time against what
+// was captured by content: a captured one is not imported again, one that was
+// not is.
+func TestRecoveryImportsUncapturedTurnsThatTieWithTheNewestCaptured(t *testing.T) {
+	adapter := &tailAdapter{}
+	ledgerPath, recPath, rawPath, transcript, at := pinnedOwedTail(t, adapter)
+	next := lengthenFirstRecord(t, transcript)
+	adapter.want, adapter.next = 0, next
+	adapter.entries = nil
+	for _, e := range []struct {
+		text string
+		at   time.Time
+	}{{"turn 1", at(1)}, {"turn 4", at(4)}, {"turn 5", at(5)}, {"turn 5, uncaptured", at(5)}, {"turn 6", at(6)}} {
+		adapter.entries = append(adapter.entries, adapters.RawEntry{Timestamp: e.at, Role: adapterprotocol.RoleUser, Content: e.text})
+	}
+
+	NewSessionFinalizeHandlerForTest(nil).DetectOrphanedForAgent(ledgerPath, "OxOwedTail", 0)
+
+	require.Equal(t, []string{"turn 1", "turn 2", "turn 3", "turn 4", "turn 5", "turn 5, uncaptured", "turn 6"}, capturedTurns(t, rawPath))
+	require.NoFileExists(t, recPath)
+}

@@ -1202,7 +1202,7 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 	// resulting commit will break LFS linkage and the daemon's anti-entropy
 	// will start clobbering. See the 2026-04-25 post-mortem (bd ox-4ncz).
 	rawPath := filepath.Join(state.SessionPath, "raw.jsonl")
-	if err := session.RecoverRawAppend(rawPath, state.SourceOffset); err != nil {
+	if err := session.RecoverRawAppendAt(rawPath, state.SourceOffset, state.TranscriptEpoch); err != nil {
 		return nil, err
 	}
 	hasIncrementalEntries := session.HasSubstantiveEntries(rawPath)

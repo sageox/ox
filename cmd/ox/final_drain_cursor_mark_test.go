@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -479,4 +480,219 @@ func TestFinalDrainRetryAfterAFailedPinCommitsOnce(t *testing.T) {
 	require.GreaterOrEqual(t, adapter.reads, 2, "the first attempt deferred and the stop read again")
 	require.Equal(t, 1, strings.Count(string(mustRead(t, raw)), "the owed turn"), "committed once")
 	require.NoFileExists(t, raw+".append.json")
+}
+
+// padRecordsContaining lengthens every record holding text, keeping them all.
+func padRecordsContaining(t *testing.T, text string) func([]byte) []byte {
+	return func(data []byte) []byte {
+		lines := strings.SplitAfter(string(data), "\n")
+		for i, line := range lines {
+			if !strings.Contains(line, text) {
+				continue
+			}
+			var record map[string]any
+			require.NoError(t, json.Unmarshal([]byte(line), &record))
+			record["padding"] = strings.Repeat("x", 250)
+			padded, err := json.Marshal(record)
+			require.NoError(t, err)
+			lines[i] = string(padded) + "\n"
+		}
+		return []byte(strings.Join(lines, ""))
+	}
+}
+
+// A recording that captured nothing (every entry was before its start, so the
+// hook moved the cursor over them and wrote only the header) has no captured
+// turn to reconcile after. A replacement then moves the cursor, and what the
+// hook and the stop read whole must still leave out everything from before the
+// recording began, and keep what came after.
+func TestAReconcileNeverTakesTurnsFromBeforeTheRecordingStarted(t *testing.T) {
+	for name, take := range map[string]func(t *testing.T, repo, agentID string, state *session.RecordingState){
+		"the hook": func(t *testing.T, repo, agentID string, state *session.RecordingState) {
+			capture, err := session.CaptureHookEntries(t.Context(), repo, agentID, state.SessionPath, state.SessionID, session.HookCaptureOptions{})
+			require.NoError(t, err)
+			require.Equal(t, session.HookStatusOK, capture.Status)
+		},
+		"the stop": func(t *testing.T, repo, agentID string, _ *session.RecordingState) {
+			_, err := stopWith(t, repo, agentID, &recordedOffsets{})
+			require.NoError(t, err)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo, agentID, source := setupHandleAfterToolTest(t)
+			state, err := session.LoadRecordingStateForAgent(repo, agentID)
+			require.NoError(t, err)
+			past := state.StartedAt.Add(-time.Hour)
+			appendClaudeEntries(t, source, past, cursorMarkTurn("pre-start history", past))
+			require.NoError(t, handleAfterTool(&HookContext{Phase: phaseAfterTool, ProjectRoot: repo, Marker: &SessionMarker{AgentID: agentID}}))
+			state, err = session.LoadRecordingStateForAgent(repo, agentID)
+			require.NoError(t, err)
+			require.NotNil(t, state.CursorMark, "pinned over the dropped entries")
+			require.Equal(t, 0, state.EntryCount, "header only")
+			replace(t, source, padRecordsContaining(t, "pre-start history"))
+			after := state.StartedAt.Add(time.Second)
+			appendClaudeEntries(t, source, after, cursorMarkTurn("post-start turn", after.Add(time.Minute)))
+			adapters.Unregister("claude-code")
+			adapters.Register(&recordedOffsets{})
+
+			take(t, repo, agentID, state)
+
+			written := string(mustRead(t, filepath.Join(state.SessionPath, "raw.jsonl")))
+			require.NotContains(t, written, "pre-start history")
+			require.Equal(t, 1, strings.Count(written, "post-start turn"))
+		})
+	}
+}
+
+// The reported sequence in one test: a turn written before a pause is still
+// unread when the recording is paused, and the transcript is replaced during
+// the pause. The paused capture reads and writes nothing and leaves the cursor
+// where it was. After the resume the reconcile takes the pre-pause turn and
+// the post-resume turn, never the turn written inside the pause, and
+// publication (which masks the pause by line range) keeps exactly those.
+func TestAReplacementDuringAPauseIsReconciledAfterTheResume(t *testing.T) {
+	repo, agentID, source, cursor := capturedFirstTurn(t) // "captured turn 1" captured; "the owed turn" (at+1m) unread
+	state, err := session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
+	at := state.StartedAt.Add(time.Second)
+	pausedAt, resumedAt := at.Add(2*time.Minute), at.Add(4*time.Minute)
+	require.NoError(t, session.UpdateRecordingStateForAgent(repo, agentID, func(s *session.RecordingState) {
+		s.Lifecycle = []session.LifecycleEvent{{Action: session.LifecycleActionPause, At: pausedAt, Seq: s.EntryCount}}
+		s.SuspendedAt = &pausedAt
+	}))
+	appendClaudeEntries(t, source, at, cursorMarkTurn("PAUSE-TIME TURN", at.Add(3*time.Minute)))
+	replace(t, source, padCaptured(t))
+	adapter := &recordedOffsets{}
+	adapters.Unregister("claude-code")
+	adapters.Register(adapter)
+	raw := filepath.Join(state.SessionPath, "raw.jsonl")
+	before := mustRead(t, raw)
+
+	capture, err := session.CaptureHookEntries(t.Context(), repo, agentID, state.SessionPath, state.SessionID, session.HookCaptureOptions{})
+	require.NoError(t, err)
+	require.Equal(t, session.HookStatusDeferred, capture.Status)
+	require.Empty(t, adapter.asked, "nothing read while paused")
+	require.Equal(t, before, mustRead(t, raw))
+	paused, err := session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
+	require.Equal(t, cursor, paused.SourceOffset, "the cursor did not advance")
+
+	require.NoError(t, session.UpdateRecordingStateForAgent(repo, agentID, func(s *session.RecordingState) {
+		s.Lifecycle = append(s.Lifecycle, session.LifecycleEvent{Action: session.LifecycleActionResume, At: resumedAt, Seq: s.EntryCount})
+		s.SuspendedAt = nil
+	}))
+	appendClaudeEntries(t, source, at, cursorMarkTurn("after the resume", at.Add(5*time.Minute)))
+	capture, err = session.CaptureHookEntries(t.Context(), repo, agentID, state.SessionPath, state.SessionID, session.HookCaptureOptions{})
+	require.NoError(t, err)
+	require.Equal(t, session.HookStatusOK, capture.Status)
+	require.Equal(t, []int64{0}, adapter.asked, "reconciled on the first capture after the resume")
+
+	resumed, err := session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
+	require.NoError(t, maskCachedRecordingForPublication(raw, repo, resumed))
+	published := string(mustRead(t, raw))
+	require.Equal(t, 1, strings.Count(published, "captured turn 1"))
+	require.Equal(t, 1, strings.Count(published, "the owed turn"), "the pre-pause turn survives the mask")
+	require.Equal(t, 1, strings.Count(published, "after the resume"))
+	require.NotContains(t, published, "PAUSE-TIME TURN")
+}
+
+// The stop does not reconcile into a paused recording either: it defers at
+// once, leaving the recording for recovery, rather than append recovered turns
+// inside the pause's line range.
+func TestStopDefersAMovedCursorWhilePaused(t *testing.T) {
+	repo, agentID, source, _ := capturedFirstTurn(t)
+	state, err := session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
+	pausedAt := state.StartedAt.Add(time.Hour)
+	require.NoError(t, session.UpdateRecordingStateForAgent(repo, agentID, func(s *session.RecordingState) {
+		s.Lifecycle = []session.LifecycleEvent{{Action: session.LifecycleActionPause, At: pausedAt, Seq: s.EntryCount}}
+		s.SuspendedAt = &pausedAt
+	}))
+	replace(t, source, padCaptured(t))
+	raw := filepath.Join(state.SessionPath, "raw.jsonl")
+	before := mustRead(t, raw)
+
+	adapter := &recordedOffsets{}
+	_, err = stopWith(t, repo, agentID, adapter)
+
+	require.ErrorIs(t, err, session.ErrCaptureDeferred)
+	require.Empty(t, adapter.asked, "nothing is read to be refused at the commit")
+	require.Equal(t, before, mustRead(t, raw))
+}
+
+// swapsAfterReading reads as a reader does, then, once, replaces the
+// transcript with another file of the same length.
+type swapsAfterReading struct {
+	testClaudeCodeAdapter
+	replacement []byte
+	swapped     bool
+}
+
+func (a *swapsAfterReading) Name() string { return "codex" }
+
+func (a *swapsAfterReading) ReadFromOffset(path string, offset int64) ([]adapters.RawEntry, int64, error) {
+	entries, next, err := a.testClaudeCodeAdapter.ReadFromOffset(path, offset)
+	if !a.swapped {
+		a.swapped = true
+		_ = os.WriteFile(path+".replacement", a.replacement, 0o644)
+		_ = os.Rename(path+".replacement", path)
+	}
+	return entries, next, err
+}
+
+// A read in which every entry fails the start filter still moves the cursor,
+// and pins it. If the transcript was replaced after that read by another of
+// the same length (here holding a post-start turn), the pin would be of the
+// replacement and the cursor would then skip its turn as held. The read is
+// checked after the pin is taken: it defers, the cursor stays, and the next
+// read takes the replacement's turn.
+func TestAFilteredReadOfAReplacedTranscriptDefersAndTheNextTakesIt(t *testing.T) {
+	repo, agentID, source := setupHandleAfterToolTest(t)
+	state, err := session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
+	turn := func(text, when string) string {
+		return `{"type":"user","timestamp":"` + when + `","message":{"role":"user","content":"` + text + `"}}`
+	}
+	appendClaudeEntries(t, source, time.Now(), turn("old", "2020-01-01T00:00:00Z"))
+	replacement := []byte(strings.NewReplacer(`"old"`, `"new"`, "2020-01-01", "2099-01-01").Replace(string(mustRead(t, source))))
+	require.Equal(t, len(mustRead(t, source)), len(replacement), "equal length")
+	adapter := &swapsAfterReading{replacement: replacement}
+	original, _ := adapters.GetAdapter("codex")
+	adapters.Unregister("codex")
+	adapters.Register(adapter)
+	t.Cleanup(func() {
+		adapters.Unregister("codex")
+		if original != nil {
+			adapters.Register(original)
+		}
+	})
+	require.NoError(t, session.UpdateRecordingStateForAgent(repo, agentID, func(s *session.RecordingState) { s.AdapterName = "codex" }))
+	start := state.SourceOffset
+
+	capture, err := session.CaptureHookEntries(t.Context(), repo, agentID, state.SessionPath, state.SessionID, session.HookCaptureOptions{})
+	require.NoError(t, err)
+	require.Equal(t, session.HookStatusDeferred, capture.Status)
+	stored, err := session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
+	require.Equal(t, start, stored.SourceOffset, "the cursor stays")
+	require.Nil(t, stored.CursorMark, "no pin of the replacement")
+
+	capture, err = session.CaptureHookEntries(t.Context(), repo, agentID, state.SessionPath, state.SessionID, session.HookCaptureOptions{})
+	require.NoError(t, err)
+	require.Equal(t, session.HookStatusOK, capture.Status)
+	require.Equal(t, 1, strings.Count(string(mustRead(t, filepath.Join(state.SessionPath, "raw.jsonl"))), "new"), "the replacement's turn is captured")
+}
+
+// A stop whose cursor moved but whose captured file cannot be read to
+// reconcile against defers, never reading from the cursor.
+func TestStopDefersWhenTheCapturedFileCannotBeReadToReconcile(t *testing.T) {
+	repo, agentID, source, cursor := capturedFirstTurn(t)
+	replace(t, source, padCaptured(t))
+	state, err := session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
+
+	_, err = finalDrainStart(state, filepath.Join(t.TempDir(), "missing-raw.jsonl"), cursor, false)
+
+	require.ErrorContains(t, err, "reconcile a replaced transcript")
 }

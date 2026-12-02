@@ -447,7 +447,7 @@ func withCachedRecordingForRecovery(projectRoot string, state *session.Recording
 				// publish, or discard the cache until a coworker reviews it
 				return fmt.Errorf("claude source has untrusted repository ownership; cache preserved for manual review")
 			}
-			err = session.RecoverRawAppend(rawPath, latest.SourceOffset)
+			err = session.RecoverRawAppendAt(rawPath, latest.SourceOffset, latest.TranscriptEpoch)
 		}
 		if err != nil {
 			// Fail closed and keep the recording: an unprovable journal must not

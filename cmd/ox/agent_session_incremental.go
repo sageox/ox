@@ -531,9 +531,13 @@ func finalDrainStart(state *session.RecordingState, rawPath string, readOffset i
 		}
 	}
 	if reason := state.StaleCursorReason(check, readOffset); reason != "" {
-		newest, err := session.NewestCapturedTime(rawPath)
+		if reason == session.ReasonCursorMoved && state.IsSuspended() {
+			// reconciled after the resume, never into a paused recording's line range
+			return from, fmt.Errorf("stop: the transcript was replaced while the recording is paused: %w", session.ErrCaptureDeferred)
+		}
+		newest, err := session.ReconcileCutoff(state, rawPath)
 		if err != nil {
-			return from, fmt.Errorf("reconcile a compacted transcript: %w", err)
+			return from, err
 		}
 		from.reconcileAfter, from.reconcileReason = &newest, reason
 		return from, nil

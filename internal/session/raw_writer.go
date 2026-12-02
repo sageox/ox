@@ -62,6 +62,10 @@ type RawWriter struct {
 	// turn's own time: a transcript read whole after it was compacted below
 	// the capture cursor holds nothing new up to it.
 	reconcileAfter *time.Time
+	// reconcileTies counts, by content digest, the captured turns at
+	// reconcileAfter's own time that no turn of this read has matched yet
+	// (reconcile_ties.go).
+	reconcileTies map[string]int
 }
 
 // ReconcileCompactedTail has the writer take a transcript read whole because
@@ -73,12 +77,12 @@ type RawWriter struct {
 // or predates the recording, and is passed over; one with no time of its own
 // leaves a gap (unplaceable_after_compaction). Titles are decided as always.
 func (w *RawWriter) ReconcileCompactedTail(capturedThrough time.Time) {
-	w.reconcileAfter = &capturedThrough
+	w.reconcileAfter, w.reconcileTies = &capturedThrough, nil
 }
 
 // EndReconcile returns a writer that reconciled one read (a watcher's
 // persistent one) to taking the next as it comes.
-func (w *RawWriter) EndReconcile() { w.reconcileAfter = nil }
+func (w *RawWriter) EndReconcile() { w.reconcileAfter, w.reconcileTies = nil, nil }
 
 // NewestCapturedTime is the newest own time of any turn raw.jsonl at rawPath
 // holds, zero when it holds none: what a compacted transcript is reconciled
@@ -116,6 +120,11 @@ func (w *RawWriter) reconcile(e SessionEntry) (Placement, bool) {
 		return Recorded, false
 	case e.Timestamp.IsZero():
 		return UnplaceableAfterCompaction, true
+	case tiesWith(e.Timestamp, *w.reconcileAfter):
+		if w.reconcileTie(e) {
+			return OffTheRecord, true // captured already
+		}
+		return Recorded, false // a turn at the same time that was not captured
 	case !e.Timestamp.After(*w.reconcileAfter):
 		return OffTheRecord, true
 	}
@@ -792,16 +801,35 @@ type rawAppendCheckpoint struct {
 	FinalSize *int64 `json:"final_size,omitempty"`
 	OldOffset int64  `json:"old_offset"`
 	NewOffset int64  `json:"new_offset"`
+	// OldEpoch and NewEpoch are the transcript epochs the cursor moves
+	// between (RecordingState.TranscriptEpoch). A batch that rebases the cursor
+	// onto a transcript read whole moves the epoch and may leave the offset
+	// lower than it was, or equal: only (epoch, offset) together say whether the
+	// marker committed it. A journal without them (an older ox) is a forward
+	// move in one epoch.
+	OldEpoch *int `json:"old_epoch,omitempty"`
+	NewEpoch *int `json:"new_epoch,omitempty"`
 }
 
 // BeginAppend journals the rollback point before any batch bytes are written.
 // The caller must hold the raw capture lock through cursor persistence.
 func (w *RawWriter) BeginAppend(oldOffset, newOffset int64) error {
+	return w.beginAppend(rawAppendCheckpoint{OldOffset: oldOffset, NewOffset: newOffset})
+}
+
+// BeginAppendAt is BeginAppend for a batch that may rebase the cursor onto
+// another transcript epoch.
+func (w *RawWriter) BeginAppendAt(oldOffset, newOffset int64, oldEpoch, newEpoch int) error {
+	return w.beginAppend(rawAppendCheckpoint{OldOffset: oldOffset, NewOffset: newOffset, OldEpoch: &oldEpoch, NewEpoch: &newEpoch})
+}
+
+func (w *RawWriter) beginAppend(checkpoint rawAppendCheckpoint) error {
 	info, err := w.file.Stat()
 	if err != nil {
 		return err
 	}
-	data, err := json.Marshal(rawAppendCheckpoint{RawSize: info.Size(), OldOffset: oldOffset, NewOffset: newOffset})
+	checkpoint.RawSize = info.Size()
+	data, err := json.Marshal(checkpoint)
 	if err != nil {
 		return err
 	}
@@ -851,9 +879,20 @@ func (w *RawWriter) FinishAppend() error { return os.Remove(w.file.Name() + rawA
 // identifiers and timestamps, never batch content, so a rollback keeps them and
 // a committed check accepts them as the only bytes allowed past the sealed size.
 func RecoverRawAppend(path string, persistedOffset int64) error {
+	return RecoverRawAppendAt(path, persistedOffset, unknownEpoch)
+}
+
+// unknownEpoch is a caller that does not know the transcript epoch of the
+// persisted cursor: a journal of a rebase cannot then be told committed from
+// not by an equal offset.
+const unknownEpoch = -1
+
+// RecoverRawAppendAt is RecoverRawAppend for a caller that knows the
+// persisted cursor's transcript epoch, which a rebase journal needs.
+func RecoverRawAppendAt(path string, persistedOffset int64, persistedEpoch int) error {
 	// Under the append lock as well: a stamp holds only that lock, and a
 	// rollback must not truncate underneath one that is mid-write.
-	return withRawAppendLock(path, func() error { return recoverRawAppend(path, persistedOffset) })
+	return withRawAppendLock(path, func() error { return recoverRawAppend(path, persistedOffset, persistedEpoch) })
 }
 
 // footerTailAfter returns the complete footer lines found past offset. Anything
@@ -895,7 +934,7 @@ func footerTailAfter(path string, offset int64) (footers []byte, other bool, err
 	return footers, other, nil
 }
 
-func recoverRawAppend(path string, persistedOffset int64) error {
+func recoverRawAppend(path string, persistedOffset int64, persistedEpoch int) error {
 	checkpointPath := path + rawAppendJournalSuffix
 	data, err := os.ReadFile(checkpointPath)
 	if errors.Is(err, os.ErrNotExist) {
@@ -912,12 +951,23 @@ func recoverRawAppend(path string, persistedOffset int64) error {
 	// below the size it started from, and cursors are byte offsets: a journal
 	// claiming otherwise is corrupt, and "committed" read off it would bless a
 	// raw file that has lost content since the batch began.
-	if checkpoint.RawSize < 0 || checkpoint.OldOffset < 0 || checkpoint.NewOffset <= checkpoint.OldOffset ||
+	withEpochs := checkpoint.OldEpoch != nil && checkpoint.NewEpoch != nil
+	rebase := withEpochs && *checkpoint.OldEpoch != *checkpoint.NewEpoch
+	if checkpoint.RawSize < 0 || checkpoint.OldOffset < 0 || (checkpoint.NewOffset <= checkpoint.OldOffset && !rebase) ||
 		(checkpoint.FinalSize != nil && *checkpoint.FinalSize < checkpoint.RawSize) {
 		return fmt.Errorf("invalid capture checkpoint")
 	}
-	switch persistedOffset {
-	case checkpoint.OldOffset:
+	// Where the persisted cursor stands: the batch's start, or its end. A
+	// rebase can start and end at one offset, which only the epoch tells apart.
+	atOld, atNew := persistedOffset == checkpoint.OldOffset, persistedOffset == checkpoint.NewOffset
+	if withEpochs && persistedEpoch != unknownEpoch {
+		atOld = atOld && persistedEpoch == *checkpoint.OldEpoch
+		atNew = atNew && persistedEpoch == *checkpoint.NewEpoch
+	} else if atOld && atNew {
+		return fmt.Errorf("capture cursor conflicts with pending batch")
+	}
+	switch {
+	case atOld:
 		info, err := os.Stat(path)
 		if err != nil {
 			return err
@@ -948,7 +998,7 @@ func recoverRawAppend(path string, persistedOffset int64) error {
 		if closeErr != nil {
 			return closeErr
 		}
-	case checkpoint.NewOffset:
+	case atNew:
 		info, err := os.Stat(path)
 		if err != nil {
 			return err
@@ -1012,6 +1062,9 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 		// still names the bytes it pinned. One that moved is never committed
 		// (and never re-pinned, which would hide the replacement): its reader
 		// reconciles instead (ReconcileCompactedTail).
+		if w.reconcileAfter != nil && state.IsSuspended() {
+			return errReconcilePaused
+		}
 		if w.reconcileAfter == nil {
 			if check, err := state.CheckCursor(); err != nil {
 				return err
@@ -1027,6 +1080,18 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 		pinned := *state
 		if w.reconcileAfter != nil {
 			pinned.TranscriptEpoch++
+			// nothing from before the recording began, whoever sets the cutoff
+			if state.StartedAt.After(*w.reconcileAfter) {
+				startedAt := state.StartedAt
+				w.reconcileAfter = &startedAt
+			}
+			// the tie group is matched against what raw.jsonl holds now, each
+			// batch: a retry after a rolled-back one consumes nothing twice
+			ties, err := capturedTieDigests(w.file.Name(), *w.reconcileAfter)
+			if err != nil {
+				return err
+			}
+			w.reconcileTies = ties
 		}
 		cursorMark, pinErr := NewCursorMark(&pinned, newOffset)
 		suspended := state.IsSuspended()
@@ -1046,19 +1111,19 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 		// a batch that failed after writing left its journal and its bytes;
 		// settled against the cursor, they are rolled back, never kept beside
 		// this batch's copy of the same entries
-		if err := recoverRawAppend(w.file.Name(), state.SourceOffset); err != nil {
+		if err := recoverRawAppend(w.file.Name(), state.SourceOffset, state.TranscriptEpoch); err != nil {
 			return err
 		}
 		if err := w.RestoreCaptureRedaction(state, w.file.Name()); err != nil {
 			return err
 		}
-		if err := w.BeginAppend(state.SourceOffset, newOffset); err != nil {
+		if err := w.BeginAppendAt(state.SourceOffset, newOffset, state.TranscriptEpoch, pinned.TranscriptEpoch); err != nil {
 			return err
 		}
 		w.openBatch()
 		defer w.closeBatch() // a failed batch hands nothing on
 		before := w.lines
-		if !suspended || w.reconcileAfter != nil {
+		if !suspended {
 			BoundTitleTimes(entries)
 		}
 		if w.reconcileAfter != nil {
@@ -1081,10 +1146,7 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 				placement := Recorded
 				if p, reconciled := w.reconcile(entries[i]); reconciled {
 					placement = p
-				} else if !suspended || w.reconcileAfter != nil {
-					// a reconciled read places every turn it takes, paused or
-					// not: it follows no captured line count a pause mask
-					// could count against
+				} else if !suspended {
 					placement = Place(state, entries[i])
 				}
 				if placement != Recorded {

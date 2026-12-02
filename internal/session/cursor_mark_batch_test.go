@@ -2,6 +2,7 @@ package session
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -199,29 +200,156 @@ func TestAMovedCursorIsNeverCommittedUnlessReconciled(t *testing.T) {
 	require.Equal(t, CursorHeld, check, "pinned on the transcript it was read from, in its new epoch")
 }
 
-// A reconciled read places every turn it takes against the recording's pause,
-// also while the recording is paused (nothing counts the lines it appends for
-// a mask): a turn written before the pause but read after is kept, one stamped
-// inside it is not.
-func TestAReconciledReadPlacesTurnsWhilePaused(t *testing.T) {
+// A moved cursor is never reconciled into a paused recording: the turns it
+// recovers would land inside the pause's line range, which publication masks
+// by position, and be lost once the resume closes it. The batch defers with
+// nothing written and the cursor unmoved; the reader reconciles after the
+// resume.
+func TestAMovedCursorIsNotReconciledWhilePaused(t *testing.T) {
 	pausedAt := time.Date(2026, 12, 1, 10, 10, 0, 0, time.UTC)
 	f := newBatchFixture(t, func(s *RecordingState) {
 		s.SuspendedAt = &pausedAt
 		s.Lifecycle = []LifecycleEvent{{Action: LifecycleActionPause, At: pausedAt}}
 	})
-	require.NoError(t, os.WriteFile(f.transcript, []byte(strings.Repeat("q", 400)), 0o600))
+	require.NoError(t, os.WriteFile(f.transcript, []byte(strings.Repeat("q", 250)+"\n"+string(f.original)), 0o600))
+	before := f.rawText(t)
+
+	_, err := ReconcileMovedCursor(f.state(t), f.raw)
+	require.ErrorIs(t, err, ErrCaptureDeferred, "the reader does not even read")
 
 	w, err := NewRawWriter(f.raw, "")
 	require.NoError(t, err)
 	defer w.Close()
 	w.ReconcileCompactedTail(pausedAt.Add(-time.Hour))
-	_, err = w.AppendRecordingBatch(f.statePath, []Entry{
-		{Type: EntryTypeUser, Content: "before the pause", Timestamp: pausedAt.Add(-time.Minute)},
-		{Type: EntryTypeUser, Content: "inside the pause", Timestamp: pausedAt.Add(time.Minute)},
-	}, 400, TranscriptCheck{})
+	_, err = w.AppendRecordingBatch(f.statePath, []Entry{{Type: EntryTypeUser, Content: "before the pause", Timestamp: pausedAt.Add(-time.Minute)}}, 700, TranscriptCheck{})
+	require.ErrorIs(t, err, ErrCaptureDeferred)
+	require.Equal(t, before, f.rawText(t))
+	require.Equal(t, int64(200), f.state(t).SourceOffset)
+}
+
+// A recording that captured nothing (a header-only raw.jsonl: every entry was
+// dropped as paused or before the start) has no captured turn to reconcile
+// after, and the rebase clears its start boundary. The cutoff is never earlier
+// than the recording's own start: nothing from before it is written, an
+// untimed turn leaves a gap, and one after the start is kept.
+func TestAReconcileNeverTakesTurnsFromBeforeTheRecording(t *testing.T) {
+	startedAt := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	f := newBatchFixture(t, func(s *RecordingState) { s.StartedAt = startedAt })
+	require.NoError(t, os.WriteFile(f.transcript, []byte(strings.Repeat("q", 250)+"\n"+string(f.original)), 0o600))
+	size := int64(len(strings.Repeat("q", 250)+"\n") + len(f.original))
+
+	cutoff, err := ReconcileMovedCursor(f.state(t), f.raw)
 	require.NoError(t, err)
-	require.Contains(t, f.rawText(t), "before the pause")
-	require.NotContains(t, f.rawText(t), "inside the pause")
+	require.NotNil(t, cutoff)
+	require.True(t, cutoff.Equal(startedAt), "header-only: the start, not the zero time")
+
+	w, err := NewRawWriter(f.raw, "")
+	require.NoError(t, err)
+	defer w.Close()
+	w.ReconcileCompactedTail(time.Time{}) // a caller that set no cutoff at all
+	_, err = w.AppendRecordingBatch(f.statePath, []Entry{
+		{Type: EntryTypeUser, Content: "PRE-START", Timestamp: startedAt.Add(-time.Hour)},
+		{Type: EntryTypeAssistant, Content: "UNTIMED"},
+		{Type: EntryTypeUser, Content: "post-start", Timestamp: startedAt.Add(time.Minute)},
+	}, size, TranscriptCheck{})
+	require.NoError(t, err)
+	written := f.rawText(t)
+	require.NotContains(t, written, "PRE-START")
+	require.NotContains(t, written, "UNTIMED")
+	require.Contains(t, written, `"reason":"unplaceable_after_compaction"`)
+	require.Contains(t, written, "post-start")
+}
+
+// What a rebase journal says, against where the marker stands. A rebase moves
+// the transcript epoch and can leave the offset lower or equal, so the epoch
+// and offset together tell a committed batch from one that never was.
+func TestARebaseJournalIsRecoveredByEpochAndOffset(t *testing.T) {
+	for name, tc := range map[string]struct{ oldOffset, newOffset int64 }{"backward": {200, 100}, "equal offset": {200, 200}} {
+		for _, committed := range []bool{false, true} {
+			label := name + ", interrupted before the marker commit"
+			if committed {
+				label = name + ", interrupted after the marker commit"
+			}
+			t.Run(label, func(t *testing.T) {
+				f := newBatchFixture(t, nil)
+				w, err := NewRawWriter(f.raw, "")
+				require.NoError(t, err)
+				header := f.rawText(t)
+				require.NoError(t, w.BeginAppendAt(tc.oldOffset, tc.newOffset, 0, 1))
+				require.NoError(t, w.WriteEntry(&Entry{Type: EntryTypeUser, Content: "the rebased batch"}))
+				require.NoError(t, w.SealAppend())
+				require.NoError(t, w.Close())
+				offset, epoch := tc.oldOffset, 0
+				if committed {
+					offset, epoch = tc.newOffset, 1
+				}
+
+				require.NoError(t, RecoverRawAppendAt(f.raw, offset, epoch))
+
+				require.NoFileExists(t, f.raw+rawAppendJournalSuffix)
+				if committed {
+					require.Contains(t, f.rawText(t), "the rebased batch", "confirmed, kept")
+				} else {
+					require.Equal(t, header, f.rawText(t), "rolled back to the journal's size")
+				}
+			})
+		}
+	}
+	t.Run("a marker at neither end conflicts", func(t *testing.T) {
+		f := newBatchFixture(t, nil)
+		w, err := NewRawWriter(f.raw, "")
+		require.NoError(t, err)
+		defer w.Close()
+		require.NoError(t, w.BeginAppendAt(200, 200, 0, 1))
+		require.Error(t, RecoverRawAppendAt(f.raw, 200, 5))
+	})
+	t.Run("a caller that does not know the epoch cannot tell an equal-offset rebase", func(t *testing.T) {
+		f := newBatchFixture(t, nil)
+		w, err := NewRawWriter(f.raw, "")
+		require.NoError(t, err)
+		defer w.Close()
+		require.NoError(t, w.BeginAppendAt(200, 200, 0, 1))
+		require.Error(t, RecoverRawAppend(f.raw, 200))
+	})
+	t.Run("a journal from before epochs is a forward move, as it was", func(t *testing.T) {
+		f := newBatchFixture(t, nil)
+		w, err := NewRawWriter(f.raw, "")
+		require.NoError(t, err)
+		require.NoError(t, w.BeginAppend(200, 300))
+		require.NoError(t, w.Close())
+		require.NoError(t, RecoverRawAppendAt(f.raw, 200, 0))
+		require.NoFileExists(t, f.raw+rawAppendJournalSuffix)
+
+		w, err = NewRawWriter(f.raw, "")
+		require.NoError(t, err)
+		require.NoError(t, w.BeginAppend(300, 300)) // not forward: still refused
+		require.NoError(t, w.Close())
+		require.ErrorContains(t, RecoverRawAppend(f.raw, 300), "invalid capture checkpoint")
+	})
+	t.Run("a batch's own journal carries the epochs it moves between", func(t *testing.T) {
+		f := newBatchFixture(t, nil)
+		require.NoError(t, os.WriteFile(f.transcript, []byte(strings.Repeat("q", 250)+"\n"+string(f.original)), 0o600))
+		w, err := NewRawWriter(f.raw, "")
+		require.NoError(t, err)
+		defer w.Close()
+		w.ReconcileCompactedTail(time.Now())
+		// a batch that fails after it began leaves its journal behind
+		calls := make([]Entry, maxPendingCommandRedactions+1)
+		for i := range calls {
+			calls[i] = Entry{
+				Type: EntryTypeTool, Timestamp: time.Now().Add(time.Hour), ToolName: "Bash", CallID: fmt.Sprintf("toolu_%d", i),
+				ToolInput: `{"command":"op item get vault-login --fields password --reveal"}`,
+			}
+		}
+		_, err = w.AppendRecordingBatch(f.statePath, calls, 100, TranscriptCheck{})
+		require.ErrorContains(t, err, "too many unmatched credential-output calls")
+		journal, err := os.ReadFile(f.raw + rawAppendJournalSuffix)
+		require.NoError(t, err)
+		require.Contains(t, string(journal), `"old_epoch":0`)
+		require.Contains(t, string(journal), `"new_epoch":1`)
+		require.Contains(t, string(journal), `"new_offset":100`, "lower than the cursor it rebases")
+		require.NoError(t, RecoverRawAppendAt(f.raw, 200, 0), "the marker never moved: rolled back")
+	})
 }
 
 // A batch that cannot start commits nothing and moves nothing: a journal left
@@ -261,4 +389,143 @@ func TestReconcileMovedCursorNeedsTheCapturedFile(t *testing.T) {
 	after, err := ReconcileMovedCursor(f.state(t), f.raw)
 	require.NoError(t, err)
 	require.NotNil(t, after)
+}
+
+// tieFixture is a recording with captured turns, at one time, in raw.jsonl as
+// the writer wrote them, and a transcript replaced under its cursor.
+func tieFixture(t *testing.T, startedAt time.Time, captured ...Entry) (batchFixture, int64) {
+	t.Helper()
+	f := newBatchFixture(t, func(s *RecordingState) { s.StartedAt = startedAt })
+	w, err := NewRawWriter(f.raw, "")
+	require.NoError(t, err)
+	for i := range captured {
+		require.NoError(t, w.WriteEntry(&captured[i]))
+	}
+	require.NoError(t, w.Close())
+	body := strings.Repeat("q", 250) + "\n" + string(f.original)
+	require.NoError(t, os.WriteFile(f.transcript, []byte(body), 0o600))
+	return f, int64(len(body))
+}
+
+func reconcileBatch(t *testing.T, f batchFixture, size int64, cutoff time.Time, entries ...Entry) {
+	t.Helper()
+	w, err := NewRawWriter(f.raw, "")
+	require.NoError(t, err)
+	defer w.Close()
+	w.ReconcileCompactedTail(cutoff)
+	_, err = w.AppendRecordingBatch(f.statePath, entries, size, TranscriptCheck{})
+	require.NoError(t, err)
+}
+
+// Some agents (aider) stamp every turn of a session with one time. A turn
+// uncaptured at the replacement that ties with the newest captured one is new,
+// and the captured one is not imported again: the tie group is matched against
+// what was captured by content, as a multiset.
+func TestAReconcileMatchesTurnsAtTheCutoffTimeByContent(t *testing.T) {
+	sessionTime := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	turn := func(text string) Entry { return Entry{Type: EntryTypeUser, Content: text, Timestamp: sessionTime} }
+	count := func(f batchFixture, text string) int { return strings.Count(f.rawText(t), `"content":"`+text+`"`) }
+
+	t.Run("the first captured, the second not", func(t *testing.T) {
+		f, size := tieFixture(t, sessionTime.Add(-time.Hour), turn("first"))
+		reconcileBatch(t, f, size, sessionTime, turn("first"), turn("second"))
+		require.Equal(t, 1, count(f, "first"))
+		require.Equal(t, 1, count(f, "second"))
+	})
+	t.Run("repeated text, one of two captured", func(t *testing.T) {
+		f, size := tieFixture(t, sessionTime.Add(-time.Hour), turn("same"))
+		reconcileBatch(t, f, size, sessionTime, turn("same"), turn("same"))
+		require.Equal(t, 2, count(f, "same"), "two in total, as the transcript holds")
+	})
+	t.Run("repeated text, both captured", func(t *testing.T) {
+		f, size := tieFixture(t, sessionTime.Add(-time.Hour), turn("same"), turn("same"))
+		reconcileBatch(t, f, size, sessionTime, turn("same"), turn("same"), turn("new"))
+		require.Equal(t, 2, count(f, "same"))
+		require.Equal(t, 1, count(f, "new"))
+	})
+	t.Run("a secret in a captured turn matches by what was written", func(t *testing.T) {
+		secret := "deploy key AKIAIOSFODNN7EXAMPLE for the bucket"
+		f, size := tieFixture(t, sessionTime.Add(-time.Hour), turn(secret))
+		require.NotContains(t, f.rawText(t), "AKIAIOSFODNN7EXAMPLE", "captured redacted")
+		reconcileBatch(t, f, size, sessionTime, turn(secret), turn("after"))
+		require.Equal(t, 1, strings.Count(f.rawText(t), "deploy key"), "not imported a second time")
+		require.Equal(t, 1, count(f, "after"))
+	})
+	t.Run("nothing captured: the whole tie group at the start is new", func(t *testing.T) {
+		f, size := tieFixture(t, sessionTime)
+		reconcileBatch(t, f, size, time.Time{}, turn("a"), turn("a"), turn("b"))
+		require.Equal(t, 2, count(f, "a"))
+		require.Equal(t, 1, count(f, "b"))
+	})
+	t.Run("older turns are still skipped and newer ones kept", func(t *testing.T) {
+		f, size := tieFixture(t, sessionTime.Add(-time.Hour), turn("first"))
+		older := Entry{Type: EntryTypeUser, Content: "older", Timestamp: sessionTime.Add(-time.Minute)}
+		newer := Entry{Type: EntryTypeUser, Content: "newer", Timestamp: sessionTime.Add(time.Minute)}
+		reconcileBatch(t, f, size, sessionTime, older, turn("first"), newer)
+		require.Equal(t, 0, count(f, "older"))
+		require.Equal(t, 1, count(f, "first"))
+		require.Equal(t, 1, count(f, "newer"))
+	})
+	t.Run("a time in whole seconds ties with a finer one", func(t *testing.T) {
+		f, size := tieFixture(t, sessionTime.Add(-time.Hour), Entry{Type: EntryTypeUser, Content: "first", Timestamp: sessionTime.Add(300 * time.Millisecond)})
+		reconcileBatch(t, f, size, sessionTime.Add(300*time.Millisecond), turn("first"), turn("second"))
+		require.Equal(t, 1, count(f, "first"))
+		require.Equal(t, 1, count(f, "second"))
+	})
+}
+
+// A reconcile that fails after it began (a journal left behind, the marker
+// never moved) is rolled back by the next batch and committed once, whether the
+// rebase lowers the offset or leaves it where it was.
+func TestAFailedRebaseBatchIsRetriedOnce(t *testing.T) {
+	for name, rebasedTo := range map[string]int64{"a lower offset": 100, "the same offset": 200} {
+		t.Run(name, func(t *testing.T) {
+			f := newBatchFixture(t, nil)
+			w, err := NewRawWriter(f.raw, "")
+			require.NoError(t, err)
+			w.ReconcileCompactedTail(time.Now())
+			calls := make([]Entry, maxPendingCommandRedactions+1)
+			for i := range calls {
+				calls[i] = Entry{
+					Type: EntryTypeTool, Timestamp: time.Now().Add(time.Hour), ToolName: "Bash", CallID: fmt.Sprintf("toolu_%d", i),
+					ToolInput: `{"command":"op item get vault-login --fields password --reveal"}`,
+				}
+			}
+			_, err = w.AppendRecordingBatch(f.statePath, calls, rebasedTo, TranscriptCheck{})
+			require.ErrorContains(t, err, "too many unmatched credential-output calls")
+			require.FileExists(t, f.raw+rawAppendJournalSuffix)
+			require.NoError(t, w.Close())
+
+			w, err = NewRawWriter(f.raw, "")
+			require.NoError(t, err)
+			defer w.Close()
+			w.ReconcileCompactedTail(time.Now())
+			_, err = w.AppendRecordingBatch(f.statePath, []Entry{{Type: EntryTypeUser, Content: "once", Timestamp: time.Now().Add(time.Hour)}}, rebasedTo, TranscriptCheck{})
+			require.NoError(t, err)
+			require.Equal(t, 1, strings.Count(f.rawText(t), `"content":"once"`))
+			require.NotContains(t, f.rawText(t), "toolu_", "the failed batch left nothing")
+			require.Equal(t, rebasedTo, f.state(t).SourceOffset)
+			require.Equal(t, 1, f.state(t).TranscriptEpoch)
+			require.NoFileExists(t, f.raw+rawAppendJournalSuffix)
+		})
+	}
+}
+
+// A reconcile needs the captured turns to match a tie group against: a
+// raw.jsonl that cannot be read (a line that is not JSON, or no file) fails the
+// batch before anything is written, never importing the group blind.
+func TestAReconcileNeedsTheCapturedFileReadable(t *testing.T) {
+	f, size := tieFixture(t, time.Time{})
+	require.NoError(t, os.WriteFile(f.raw, []byte(`{"type":"header"}`+"\n"+"{not json\n"), 0o600))
+	before := f.rawText(t)
+	w, err := NewRawWriter(f.raw, "")
+	require.NoError(t, err)
+	defer w.Close()
+	w.ReconcileCompactedTail(time.Now())
+	_, err = w.AppendRecordingBatch(f.statePath, []Entry{{Type: EntryTypeUser, Content: "x", Timestamp: time.Now().Add(time.Hour)}}, size, TranscriptCheck{})
+	require.ErrorContains(t, err, "read captured session")
+	require.Equal(t, before, f.rawText(t))
+
+	_, err = capturedTieDigests(filepath.Join(t.TempDir(), "missing.jsonl"), time.Now())
+	require.ErrorContains(t, err, "open captured session")
 }

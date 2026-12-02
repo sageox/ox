@@ -503,7 +503,7 @@ func (m *SessionWatcherManager) runWatcher(
 		// way to call WriteEntry without redaction running first. Adapters can
 		// only emit RawEntry JSON on stdout — they have no write access to
 		// raw.jsonl.
-		if err := session.RecoverRawAppend(rawPath, state.SourceOffset); err != nil {
+		if err := session.RecoverRawAppendAt(rawPath, state.SourceOffset, state.TranscriptEpoch); err != nil {
 			return err
 		}
 		rw, err := session.NewRawWriter(rawPath, aw.projectRoot)
