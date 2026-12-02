@@ -28,7 +28,23 @@ func withTempCacheDir(t *testing.T) string {
 	// Defensively unset the legacy disable flag — both paths must point at tmp.
 	t.Setenv("OX_XDG_DISABLE", "")
 	t.Setenv("HOME", tmp) // legacy fallback respects HOME
+	// The process remembers a failed fetch per endpoint for a minute. An
+	// earlier test's closed server frees a port this test's server can reuse,
+	// so each test starts and ends with no remembered failures.
+	forgetFailures := func() { tokenMetaFetchFailedAt = map[string]time.Time{} }
+	forgetFailures()
+	t.Cleanup(forgetFailures)
 	return tmp
+}
+
+// Failure prevented: TestFetchTokenMetaCached_NoCoworkerAnswerExpiresInAMinute
+// failed in CI when its server reused the port of an earlier test's server that
+// had answered 503: the remembered failure skipped the fetch, and the test read
+// its stale cache entry instead.
+func TestWithTempCacheDir_ForgetsEarlierFetchFailures(t *testing.T) {
+	tokenMetaFetchFailedAt[tokenMetaCacheKey("http://127.0.0.1:43211", "oxt_test_1ljPfr")] = time.Now()
+	withTempCacheDir(t)
+	assert.Empty(t, tokenMetaFetchFailedAt)
 }
 
 // TestSaveAndLoadTokenMetaCache_RoundTrip — Failure prevented: cache
