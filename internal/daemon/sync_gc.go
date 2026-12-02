@@ -1495,8 +1495,8 @@ func (s *SyncScheduler) gcRemoveOldCopy(ctx context.Context, ws WorkspaceState, 
 // uncommitted changes, and its untracked files. A path the old checkout does
 // not have holds nothing to lose, and .sageox/cache/ is carried by rename.
 // When the old checkout still diffs to exactly the patch in restored, the
-// files in it were carried even where the live copy also holds upstream edits
-// merged in. An error means it could not tell.
+// files the patch adds or changes were carried even where the live copy also
+// holds upstream edits merged in. An error means it could not tell.
 func gcUnpreservedPaths(ctx context.Context, oldPath, livePath string, restored gcRestoredDiff) ([]string, error) {
 	base, err := gitutil.RunGit(ctx, oldPath, "merge-base", "@{upstream}", "HEAD")
 	if err != nil {
@@ -1523,7 +1523,9 @@ func gcUnpreservedPaths(ctx context.Context, oldPath, livePath string, restored 
 	carried := map[string]bool{}
 	if restored.hash != "" {
 		if now, err := gitDiffSHA256(ctx, oldPath, restored.base); err == nil && now == restored.hash {
-			if out, err := gitutil.RunGitStdout(ctx, oldPath, "diff", "--name-only", "--no-renames", "-z", restored.base); err == nil {
+			// a deletion carries no content: a file it removed from the index can
+			// still sit on disk, ignored and not backed up
+			if out, err := gitutil.RunGitStdout(ctx, oldPath, "diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", restored.base); err == nil {
 				for _, p := range bytes.Split(out, []byte{0}) {
 					carried[string(p)] = true
 				}
@@ -2034,7 +2036,9 @@ func removeRejFiles(repoPath string) int {
 // gcRestoreUntracked moves previously captured untracked files back into the
 // repo. Moving needs no second copy on disk while the previous checkout is
 // still kept, and leaves the backup holding only the files that did not
-// restore, so nothing replays one that did over later edits.
+// restore, so nothing replays one that did over later edits. It never
+// replaces a path the repo already has: a different file stays in the backup,
+// and the previous checkout is then kept with it.
 func (s *SyncScheduler) gcRestoreUntracked(repoPath, untrackedDir string) error {
 	var firstErr error
 	err := filepath.WalkDir(untrackedDir, func(path string, d fs.DirEntry, err error) error {
@@ -2062,6 +2066,19 @@ func (s *SyncScheduler) gcRestoreUntracked(repoPath, untrackedDir string) error 
 			return nil
 		}
 
+		if _, err := os.Lstat(dstPath); err == nil {
+			if same, _ := sameContent(path, dstPath); same {
+				if err := os.Remove(path); err != nil && firstErr == nil { //nolint:gosec // G122: GC's own backup, written under the GC lock
+					firstErr = err
+				}
+				return nil
+			}
+			s.logger.Warn("gc: untracked file collides with one the new checkout has, kept in the backup", "path", relPath)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("%s: the new checkout has this path", relPath)
+			}
+			return nil
+		}
 		// The backup sits next to the checkout, on the same filesystem; a file
 		// that cannot be moved stays in it and is never half-written here.
 		if err := os.Rename(path, dstPath); err != nil { //nolint:gosec // G122: GC's own backup, written under the GC lock, moved into an ox-managed checkout

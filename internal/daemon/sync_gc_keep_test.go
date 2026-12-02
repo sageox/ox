@@ -29,7 +29,7 @@ func TestGCUnpreservedPaths(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644))
 	}
-	for _, name := range []string{"a.md", "b.md", "gone.md", "upstream.md"} {
+	for _, name := range []string{"a.md", "b.md", "gone.md", "upstream.md", "keep.log"} {
 		write(old, name, "v1\n")
 	}
 	write(old, "merged.md", "top\nmiddle\nbottom\n")
@@ -53,6 +53,8 @@ func TestGCUnpreservedPaths(t *testing.T) {
 	// the local edits GC captured, and the new checkout after restoring them
 	write(old, "a.md", "local\n")
 	write(old, "merged.md", "LOCAL top\nmiddle\nbottom\n")
+	gitInDir(t, old, "rm", "-q", "--cached", "keep.log") // untracked from git, left on disk...
+	write(old, ".gitignore", "*.log\n")                  // ...and ignored, so nothing backs it up
 	base, err := gitutil.RunGit(t.Context(), old, "rev-parse", "HEAD")
 	require.NoError(t, err)
 	patch := filepath.Join(t.TempDir(), "patch")
@@ -61,10 +63,13 @@ func TestGCUnpreservedPaths(t *testing.T) {
 	restored := gcRestoredDiff{base: strings.TrimSpace(base), hash: fileSHA256(patch)}
 	write(live, "a.md", "local\n")
 	write(live, "merged.md", "LOCAL top\nmiddle\nbottom\nUPSTREAM\n") // merged with an upstream edit
+	write(live, ".gitignore", "*.log\n")
+	require.NoError(t, os.Remove(filepath.Join(live, "keep.log"))) // the patch deletes it
 
 	paths, err := gcUnpreservedPaths(t.Context(), old, live, restored)
 	require.NoError(t, err)
-	assert.Empty(t, paths, "the merged file was carried by the patch")
+	assert.Equal(t, []string{"keep.log"}, paths,
+		"the merged file was carried by the patch; the deleted one's bytes only survive on disk in the old checkout")
 
 	// what happened in the old checkout after the capture
 	write(old, "b.md", "only in old\n")
@@ -80,7 +85,7 @@ func TestGCUnpreservedPaths(t *testing.T) {
 
 	paths, err = gcUnpreservedPaths(t.Context(), old, live, restored)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"b.md", "committed.md", "late.txt", "merged.md"}, paths,
+	assert.Equal(t, []string{"b.md", "committed.md", "keep.log", "late.txt", "merged.md"}, paths,
 		"once the old checkout changed after the capture, the patch no longer describes it: every file is compared byte for byte")
 
 	_, err = gcUnpreservedPaths(t.Context(), t.TempDir(), live, gcRestoredDiff{})
@@ -286,4 +291,33 @@ func TestGC_KeptPreviousCheckoutIsNotReplayedOverLaterEdits(t *testing.T) {
 	old, err := os.ReadFile(filepath.Join(clone+".old", draft))
 	require.NoError(t, err)
 	assert.Equal(t, "old draft", string(old))
+}
+
+// TestGCRestoreUntracked_NeverReplacesAFileTheNewCheckoutHas: an untracked file
+// whose path the new checkout now has. Failure prevented: moving it into place
+// replaced the team's newly tracked file, even with a symbolic link.
+func TestGCRestoreUntracked_NeverReplacesAFileTheNewCheckoutHas(t *testing.T) {
+	repo, backup := t.TempDir(), t.TempDir()
+	write := func(dir, name, content string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644))
+	}
+	write(backup, "notes.md", "mine")
+	require.NoError(t, os.Symlink("notes.md", filepath.Join(backup, "link.md")))
+	write(backup, "same.md", "same")
+	write(repo, "notes.md", "upstream")
+	write(repo, "link.md", "upstream")
+	write(repo, "same.md", "same")
+
+	err := gcTestScheduler(t).gcRestoreUntracked(repo, backup)
+
+	require.Error(t, err)
+	for _, name := range []string{"notes.md", "link.md"} {
+		data, readErr := os.ReadFile(filepath.Join(repo, name))
+		require.NoError(t, readErr)
+		assert.Equal(t, "upstream", string(data), "%s: the new checkout's file stays", name)
+		_, statErr := os.Lstat(filepath.Join(backup, name))
+		assert.NoError(t, statErr, "%s: the local one stays in the backup", name)
+	}
+	assert.NoFileExists(t, filepath.Join(backup, "same.md"), "an identical file counts as restored")
 }
