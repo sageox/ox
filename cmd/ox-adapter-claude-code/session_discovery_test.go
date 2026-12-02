@@ -392,11 +392,11 @@ func TestSessionReadersHandleLinesOverOneMiB(t *testing.T) {
 	if got := findStartOffset(path, since); got != int64(len(big)) {
 		t.Fatalf("start offset = %d, want %d", got, len(big))
 	}
-	if !sessionContainsAgentID(path, "Oxab12") {
-		t.Fatal("agent ID after a large line was not found")
+	if found, err := sessionContainsAgentID(path, "Oxab12"); err != nil || !found {
+		t.Fatalf("agent ID after a large line was not found: %v", err)
 	}
-	if sessionContainsAgentID(path, "Oxzz99") {
-		t.Fatal("an agent ID absent from the transcript was reported present")
+	if found, err := sessionContainsAgentID(path, "Oxzz99"); err != nil || found {
+		t.Fatalf("an agent ID absent from the transcript was reported present: %v", err)
 	}
 	// an unterminated tail is still being written: start no later than it
 	partial := filepath.Join(t.TempDir(), "partial.jsonl")

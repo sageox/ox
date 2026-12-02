@@ -26,6 +26,10 @@ var allowlistedEnvVars = map[string]bool{
 	"HOME":   true,
 	"PATH":   true,
 	"TMPDIR": true,
+	// where Codex keeps its sessions (codexpaths): without it the Codex
+	// adapter searches the default root and reports a custom one's session
+	// absent, which finalizes the recording without its turns
+	"CODEX_HOME": true,
 }
 
 // allowlistedEnvPrefixes are prefix patterns; any variable starting with these is passed through.
@@ -46,7 +50,7 @@ var denylistedEnvPatterns = []string{
 
 // SanitizedEnv builds a sanitized environment for subprocess execution.
 // It filters environ (typically os.Environ()) to only include:
-//   - Exact-match allowlisted vars: HOME, PATH, TMPDIR
+//   - Exact-match allowlisted vars: HOME, PATH, TMPDIR, CODEX_HOME
 //   - Prefix-match allowlisted vars: XDG_*
 //   - OX_* protocol vars (OX_PROTOCOL_VERSION, OX_REPO_ROOT, OX_REPO_ID, OX_TEAM_ID)
 //   - Any additional vars declared in requiredEnv (e.g. an adapter's required_env list)

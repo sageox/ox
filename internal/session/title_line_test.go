@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -82,7 +83,7 @@ func TestTitleEntryIsWrittenAsTheStreamTitleLine(t *testing.T) {
 	raw, statePath := writeAppendFixture(t, RecordingState{CommandRedactionVersion: 1})
 	w, err := NewRawWriter(raw, "")
 	require.NoError(t, err)
-	batch, err := w.AppendRecordingBatch(statePath, []Entry{titleEntry(at, want.Title)}, 10)
+	batch, err := w.AppendRecordingBatch(statePath, []Entry{titleEntry(at, want.Title)}, 10, TranscriptCheck{})
 	require.NoError(t, err)
 	require.NoError(t, w.Close())
 	require.Equal(t, want, decodeTitleLine(t, batch.Bytes))
@@ -112,7 +113,7 @@ func TestTitleLinesAreWrittenOncePerChangeAcrossBatches(t *testing.T) {
 		t.Helper()
 		w, err := NewRawWriter(raw, "")
 		require.NoError(t, err)
-		batch, err := w.AppendRecordingBatch(statePath, entries, offset)
+		batch, err := w.AppendRecordingBatch(statePath, entries, offset, TranscriptCheck{})
 		require.NoError(t, err)
 		require.NoError(t, w.Close())
 		return batch
@@ -157,7 +158,7 @@ func TestTitleLineIsRedactedAndDedupedOnTheRedactedTitle(t *testing.T) {
 	daemonPath := []Entry{titleEntry(at, "Rotate "+token+" for deploys")}
 	w, err := NewRawWriter(raw, "")
 	require.NoError(t, err)
-	first, err := w.AppendRecordingBatch(statePath, daemonPath, 10)
+	first, err := w.AppendRecordingBatch(statePath, daemonPath, 10, TranscriptCheck{})
 	require.NoError(t, err)
 	require.NoError(t, w.Close())
 	require.NotContains(t, daemonPath[0].Content, token, "the caller's entry holds the redacted title")
@@ -167,7 +168,7 @@ func TestTitleLineIsRedactedAndDedupedOnTheRedactedTitle(t *testing.T) {
 	require.NotContains(t, hookPath[0].Content, token)
 	w, err = NewRawWriter(raw, "")
 	require.NoError(t, err)
-	second, err := w.AppendRecordingBatch(statePath, hookPath, 20)
+	second, err := w.AppendRecordingBatch(statePath, hookPath, 20, TranscriptCheck{})
 	require.NoError(t, err)
 	require.NoError(t, w.Close())
 
@@ -226,10 +227,21 @@ func writeTitleBatch(t *testing.T, raw, statePath, projectRoot string, offset in
 	t.Helper()
 	w, err := NewRawWriter(raw, projectRoot)
 	require.NoError(t, err)
-	batch, err := w.AppendRecordingBatch(statePath, entries, offset)
+	batch, err := w.AppendRecordingBatch(statePath, entries, offset, checkAtRead(t, statePath))
 	require.NoError(t, err)
 	require.NoError(t, w.Close())
 	return batch
+}
+
+// checkAtRead is what a capture finds the recording's positions to be as it
+// reads the transcript: here, nothing changes between that read and the commit.
+func checkAtRead(t *testing.T, statePath string) TranscriptCheck {
+	t.Helper()
+	data, err := os.ReadFile(statePath)
+	require.NoError(t, err)
+	state, err := ParseRecordingState(statePath, data)
+	require.NoError(t, err)
+	return CheckTranscript(state)
 }
 
 func setSuspended(t *testing.T, statePath string, paused bool) {
@@ -565,17 +577,22 @@ func TestRebuiltRecordingWritesOneTitleLinePerChange(t *testing.T) {
 type titleReplayAdapter struct {
 	name     string
 	rediscov string // FindSessionFile's answer
+	findErr  error  // FindSessionFile's error, when it fails
 	reads    map[int64]titleReplay
 }
 
 type titleReplay struct {
 	entries []adapters.RawEntry
 	next    int64
+	during  func() // runs while the read is in progress, as the agent writing on
 }
 
 func (a *titleReplayAdapter) Name() string { return a.name }
 func (a *titleReplayAdapter) Detect() bool { return false }
 func (a *titleReplayAdapter) FindSessionFile(adapters.SessionLookup) (string, error) {
+	if a.findErr != nil {
+		return "", a.findErr
+	}
 	if a.rediscov == "" {
 		return "", adapters.ErrSessionNotFound
 	}
@@ -592,6 +609,9 @@ func (a *titleReplayAdapter) ReadFromOffset(_ string, offset int64) ([]adapters.
 	r, ok := a.reads[offset]
 	if !ok {
 		return nil, offset, fmt.Errorf("unexpected read at %d", offset)
+	}
+	if r.during != nil {
+		r.during()
 	}
 	return r.entries, r.next, nil
 }
@@ -823,4 +843,72 @@ func TestHookDoesNotCaptureATurnWrittenWhilePaused(t *testing.T) {
 	current, err := LoadRecordingStateForAgent(projectRoot, "OxReplay")
 	require.NoError(t, err)
 	require.Equal(t, 2, current.EntryCount, "the count is the lines written")
+}
+
+// The hook's Settled bound checks a read's size and path, not its content: a
+// transcript rewritten in place while the hook reads it passes that bound. Its
+// positions are checked before the read and again at commit, so the read
+// commits nothing and the cursor stays; read again once settled, a turn its
+// moved positions cannot place is placed by its time.
+func TestHookCommitsNothingReadWhileTheTranscriptWasRewritten(t *testing.T) {
+	adapter := &titleReplayAdapter{name: "turn-replay-rewritten"}
+	projectRoot, state := startTitleReplayRecording(t, adapter, 400, 100, "")
+	pausedAt := state.StartedAt.Add(10 * time.Minute)
+	mark := func(at int64) *TranscriptFingerprint {
+		fp, err := fingerprintTranscript(state.SessionFile, at, 0)
+		require.NoError(t, err)
+		return fp
+	}
+	require.NoError(t, UpdateRecordingStateForAgent(projectRoot, "OxReplay", func(s *RecordingState) {
+		s.Lifecycle = []LifecycleEvent{
+			{Action: LifecycleActionPause, At: pausedAt, Offset: 200, Fingerprint: mark(200)},
+			{Action: LifecycleActionResume, At: pausedAt.Add(time.Minute), Offset: 300, Fingerprint: mark(300)},
+		}
+	}))
+	paused := []adapters.RawEntry{{Timestamp: pausedAt.Add(time.Hour), Role: adapterprotocol.RoleAssistant, Content: "PAUSED by position", Start: int64Ptr(240), End: 250}}
+	rewrite := func() {
+		require.NoError(t, os.WriteFile(state.SessionFile, append(bytes.Repeat([]byte("z"), 10), bytes.Repeat([]byte("x"), 400)...), 0o600))
+	}
+	adapter.reads = map[int64]titleReplay{100: {next: 400, entries: paused, during: rewrite}}
+	_, err := CaptureHookEntries(t.Context(), projectRoot, "OxReplay", state.SessionPath, state.SessionID, HookCaptureOptions{})
+	require.NoError(t, err)
+	raw := filepath.Join(state.SessionPath, "raw.jsonl")
+	data, err := os.ReadFile(raw)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "PAUSED", "nothing read during the rewrite is committed")
+	current, err := LoadRecordingStateForAgent(projectRoot, "OxReplay")
+	require.NoError(t, err)
+	require.Equal(t, int64(100), current.SourceOffset, "the cursor stays")
+
+	adapter.reads = map[int64]titleReplay{100: {next: 400, entries: paused}}
+	_, err = CaptureHookEntries(t.Context(), projectRoot, "OxReplay", state.SessionPath, state.SessionID, HookCaptureOptions{})
+	require.NoError(t, err)
+	data, err = os.ReadFile(raw)
+	require.NoError(t, err)
+	require.Contains(t, string(data), "PAUSED", "read settled, it is placed by its time: after the resume")
+}
+
+// A transcript that does not exist yet has nothing to drain. A lookup that
+// failed says nothing about whether one exists: that capture owes its tail.
+func TestHookCaptureTellsNoTranscriptYetFromALookupThatFailed(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		findErr error
+		status  string
+		drained bool
+	}{
+		{"none exists yet", nil, "session-file-not-found", true},
+		{"the adapter found none", fmt.Errorf("lookup: %w", adapters.ErrSessionNotFound), "session-file-not-found", true},
+		{"the lookup failed", errors.New("projects directory unreadable"), HookStatusDiscoveryFailed, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter := &titleReplayAdapter{name: "discovery-" + strings.ReplaceAll(tc.name, " ", "-"), findErr: tc.findErr}
+			projectRoot, state := startTitleReplayRecording(t, adapter, 0, 0, "")
+			require.NoError(t, UpdateRecordingStateForAgent(projectRoot, "OxReplay", func(s *RecordingState) { s.SessionFile = "" }))
+			capture, err := CaptureHookEntries(t.Context(), projectRoot, "OxReplay", state.SessionPath, state.SessionID, HookCaptureOptions{})
+			require.NoError(t, err)
+			require.Equal(t, tc.status, capture.Status)
+			require.Equal(t, tc.drained, capture.Drained())
+		})
+	}
 }

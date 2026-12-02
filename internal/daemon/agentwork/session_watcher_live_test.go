@@ -53,13 +53,13 @@ func TestAppendBatchHandsTheCommittedBytesToTheLiveSpool(t *testing.T) {
 	drains := wireLiveStreaming(m)
 	aw := &activeWatcher{cachePath: dir, sessionName: "s"}
 
-	require.NoError(t, m.appendBatch(aw, rw, []session.Entry{{Type: session.EntryTypeUser, Content: "hello"}}, 10))
+	require.NoError(t, m.appendBatch(aw, rw, []session.Entry{{Type: session.EntryTypeUser, Content: "hello"}}, 10, session.TranscriptCheck{}))
 	all, _ := os.ReadFile(rawPath)
 	header := len(`{"type":"header"}` + "\n")
 	assert.Equal(t, string(all[header:]), spoolOf(t, dir))
 	assert.Equal(t, []string{dir}, drains.all())
 
-	require.Error(t, m.appendBatch(aw, rw, []session.Entry{{Type: session.EntryTypeUser, Content: "again"}}, 5), "cursor goes backwards")
+	require.Error(t, m.appendBatch(aw, rw, []session.Entry{{Type: session.EntryTypeUser, Content: "again"}}, 5, session.TranscriptCheck{}), "cursor goes backwards")
 	assert.Equal(t, string(all[header:]), spoolOf(t, dir), "a failed append reached the live spool")
 	assert.Len(t, drains.all(), 1)
 }
@@ -93,7 +93,7 @@ func TestAppendBatchKeepsBatchesOutOfStreamsTheyMustNotReach(t *testing.T) {
 			drains := wireLiveStreaming(m)
 
 			require.NoError(t, m.appendBatch(&activeWatcher{cachePath: dir, sessionName: "s"}, rw,
-				[]session.Entry{{Type: session.EntryTypeUser, Content: "hello"}}, 10))
+				[]session.Entry{{Type: session.EntryTypeUser, Content: "hello"}}, 10, session.TranscriptCheck{}))
 
 			assert.NotContains(t, spoolOf(t, dir), "hello", "the batch reached a live stream it must not")
 			assert.NoFileExists(t, filepath.Join(dir, "spool-lost"), "a batch the stream must not carry is not a loss")

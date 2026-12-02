@@ -19,6 +19,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -104,7 +105,9 @@ func handleInfo() (*adapterprotocol.InfoResponse, error) {
 
 func handleFindSession(p adapterprotocol.FindSessionParams) (*adapterprotocol.FindSessionResult, error) {
 	sessionFile, err := findAmpSession(p.RepoRoot, p.AgentID, p.Since, p.AgentSessionID)
-	if err != nil {
+	if errors.Is(err, errNoTranscript) {
+		return &adapterprotocol.FindSessionResult{}, nil
+	} else if err != nil {
 		return nil, fmt.Errorf("session not found: %w", err)
 	}
 	var offset int64

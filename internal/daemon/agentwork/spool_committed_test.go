@@ -18,7 +18,7 @@ func commitAs(t *testing.T, rec session.RecordingState) (dir string, batch sessi
 	t.Helper()
 	dir, _, rw := newAppendFixture(t, rec)
 	batch, err := rw.AppendRecordingBatch(filepath.Join(dir, recordingMarker),
-		[]session.Entry{{Type: session.EntryTypeUser, Content: "a turn the first recording committed"}}, 10)
+		[]session.Entry{{Type: session.EntryTypeUser, Content: "a turn the first recording committed"}}, 10, session.TranscriptCheck{})
 	require.NoError(t, err)
 	require.NotEmpty(t, batch.Bytes, "precondition: the batch was committed")
 	return dir, batch

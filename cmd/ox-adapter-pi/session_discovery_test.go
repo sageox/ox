@@ -174,13 +174,13 @@ func TestFindPiSession_LegacyAndUnscopedIdentity(t *testing.T) {
 func TestPiSessionMatches_MissingOrEmptyFileIsNotOwned(t *testing.T) {
 	repo := t.TempDir()
 	path := filepath.Join(t.TempDir(), "session.jsonl")
-	if piSessionMatches(path, repo, "session") {
-		t.Fatal("missing native session was accepted")
+	if ok, err := piSessionMatches(path, repo, "session"); ok || err != nil {
+		t.Fatalf("missing native session: got %v, %v; want not owned, no error", ok, err)
 	}
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if piSessionMatches(path, repo, "session") {
-		t.Fatal("empty native session was accepted")
+	if ok, err := piSessionMatches(path, repo, "session"); ok || err != nil {
+		t.Fatalf("empty native session: got %v, %v; want not owned, no error", ok, err)
 	}
 }

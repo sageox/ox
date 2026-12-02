@@ -78,7 +78,7 @@ func runAgentSessionResume(inst *agentinstance.Instance, _ []string) error {
 		// first, and nothing changes without it: the resume's position closes
 		// the pause's span, and without one what was written while paused but
 		// read after the resume would be captured
-		position, err := session.TranscriptPosition(s)
+		position, fingerprint, err := session.MeasureTranscript(s)
 		if measureErr = err; err != nil {
 			return
 		}
@@ -88,11 +88,12 @@ func runAgentSessionResume(inst *agentinstance.Instance, _ []string) error {
 		s.SuspendedAt = nil
 		s.RecordTraceBoundary("resume", now)
 		s.Lifecycle = append(s.Lifecycle, session.LifecycleEvent{
-			Action: session.LifecycleActionResume,
-			At:     now,
-			Seq:    resumeSeq,
-			Offset: position,
-			Epoch:  s.TranscriptEpoch,
+			Action:      session.LifecycleActionResume,
+			At:          now,
+			Seq:         resumeSeq,
+			Offset:      position,
+			Epoch:       s.TranscriptEpoch,
+			Fingerprint: fingerprint,
 		})
 	}); err != nil {
 		return fmt.Errorf("failed to clear suspended state: %w", err)

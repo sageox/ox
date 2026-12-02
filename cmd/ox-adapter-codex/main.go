@@ -6,9 +6,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/sageox/ox/pkg/adapterruntime"
@@ -91,7 +91,9 @@ func handleInfo() (*adapterprotocol.InfoResponse, error) {
 
 func handleFindSession(p adapterprotocol.FindSessionParams) (*adapterprotocol.FindSessionResult, error) {
 	sessionFile, err := findCodexSession(p.RepoRoot, p.AgentID, p.Since, p.AgentSessionID)
-	if err != nil {
+	if errors.Is(err, errNoTranscript) {
+		return &adapterprotocol.FindSessionResult{}, nil
+	} else if err != nil {
 		return nil, fmt.Errorf("session not found: %w", err)
 	}
 	var offset int64
@@ -106,11 +108,10 @@ func handleImportSession(p adapterprotocol.ImportSessionParams) (*adapterprotoco
 		return nil, fmt.Errorf("--session-id is required")
 	}
 
-	home, err := os.UserHomeDir()
+	sessionsDir, err := codexSessionsDir()
 	if err != nil {
-		return nil, fmt.Errorf("cannot determine home directory: %w", err)
+		return nil, err
 	}
-	sessionsDir := filepath.Join(home, ".codex", "sessions")
 
 	path, err := findCodexBySessionID(sessionsDir, p.SessionID)
 	if err != nil {

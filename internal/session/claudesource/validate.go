@@ -31,6 +31,12 @@ var ErrUncheckable = errors.New("claude source ownership cannot be checked")
 // by where it stood.
 var ErrSourceGone = errors.New("claude source file is gone")
 
+// ErrSourceChanged means the file passed its ownership and session checks but
+// is not the file the caller saw before reading it: replaced at the same path,
+// rewritten, or shrunk. It is always also ErrUncheckable. Unlike an ownership
+// failure, reading it again once it settles can succeed.
+var ErrSourceChanged = errors.New("claude source changed while it was read")
+
 // errNonCanonicalCwd marks a vanished cwd whose text cannot be trusted to name a
 // place: Claude records canonical paths, so one with "..", "." or doubled
 // separators was not written by it.
@@ -78,7 +84,7 @@ func ValidateRead(path, repoRoot, sessionID string, offset int64, full bool, bef
 	}
 	if before == nil || !os.SameFile(before, after) || after.Size() < before.Size() ||
 		(after.Size() == before.Size() && !after.ModTime().Equal(before.ModTime())) {
-		return fmt.Errorf("%w: claude source changed while reading; retry without advancing cursor", ErrUncheckable)
+		return fmt.Errorf("%w: %w; retry without advancing cursor", ErrUncheckable, ErrSourceChanged)
 	}
 	return nil
 }

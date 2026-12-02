@@ -309,6 +309,12 @@ func TestSanitizedEnv_ComprehensiveTable(t *testing.T) {
 			rejectKeys: []string{"EDITOR"},
 		},
 		{
+			// the Codex adapter searches where Codex writes (codexpaths)
+			name:     "Codex home",
+			environ:  []string{"CODEX_HOME=/work/codex"},
+			wantKeys: []string{"CODEX_HOME"},
+		},
+		{
 			name:       "XDG prefix",
 			environ:    []string{"XDG_CONFIG_HOME=/c", "XDGFAKE=no"},
 			wantKeys:   []string{"XDG_CONFIG_HOME"},
