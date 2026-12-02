@@ -119,6 +119,7 @@ func TestHookCountsANestedCloneAsTheReposOnlyUnderACommittedGitignore(t *testing
 		stripRule bool   // a clean filter drops the .runtime/ line, so git's hash of the file matches HEAD
 		// .runtime/.gitignore as last committed ("" commits none) and on disk ("" removes it)
 		subCommitted, subOnDisk string
+		subSymlink              bool // .runtime/.gitignore becomes a link to a copy of what is committed
 		captured                bool
 	}{
 		{name: "a committed rule", committed: ".runtime/\n", onDisk: ".runtime/\n", captured: true},
@@ -136,6 +137,8 @@ func TestHookCountsANestedCloneAsTheReposOnlyUnderACommittedGitignore(t *testing
 		// the winning rule's file is unchanged, but a deeper file that un-ignored the clone is not
 		{name: "a committed negation removed from a deeper .gitignore", committed: ".runtime/*\n", onDisk: ".runtime/*\n", subCommitted: "!site/\n"},
 		{name: "a committed negation emptied in a deeper .gitignore", committed: ".runtime/*\n", onDisk: ".runtime/*\n", subCommitted: "!site/\n", subOnDisk: "# emptied\n"},
+		// git reads no rules from a linked .gitignore, so the negation is gone for it
+		{name: "a committed negation replaced by a link to an identical copy", committed: ".runtime/*\n", onDisk: ".runtime/*\n", subCommitted: "!site/\n", subOnDisk: "!site/\n", subSymlink: true},
 		{name: "a committed rule with a deeper .gitignore committed unchanged", committed: ".runtime/*\n", onDisk: ".runtime/*\n", subCommitted: "keep.txt\n", subOnDisk: "keep.txt\n", captured: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -160,7 +163,14 @@ func TestHookCountsANestedCloneAsTheReposOnlyUnderACommittedGitignore(t *testing
 				require.NoError(t, os.WriteFile(filepath.Join(projectRoot, ".git", "info", "attributes"), []byte(".gitignore filter=strip\n"), 0o644))
 			}
 			require.NoError(t, os.WriteFile(gitignore, []byte(tt.onDisk), 0o644))
-			if tt.subOnDisk != "" {
+			if tt.subSymlink {
+				copied := filepath.Join(t.TempDir(), "gitignore-copy")
+				require.NoError(t, os.WriteFile(copied, []byte(tt.subOnDisk), 0o644))
+				require.NoError(t, os.Remove(sub))
+				if err := os.Symlink(copied, sub); err != nil {
+					t.Skipf("cannot create a symlink here (Windows without the privilege): %v", err)
+				}
+			} else if tt.subOnDisk != "" {
 				require.NoError(t, os.WriteFile(sub, []byte(tt.subOnDisk), 0o644))
 			} else if tt.subCommitted != "" {
 				require.NoError(t, os.Remove(sub))

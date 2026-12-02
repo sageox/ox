@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -738,9 +739,8 @@ func ignoreFilesCommitted(root, rel string) (bool, error) {
 		committedBlob[path] = fields[2]
 	}
 	for _, f := range files {
-		disk, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(f)))
-		onDisk := err == nil
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		disk, onDisk, regular, err := readIgnoreFile(filepath.Join(root, filepath.FromSlash(f)))
+		if err != nil {
 			return false, fmt.Errorf("%w: read %s: %s", ErrUncheckable, f, err.Error())
 		}
 		blob, inHEAD := committedBlob[f]
@@ -749,6 +749,9 @@ func ignoreFilesCommitted(root, rel string) (bool, error) {
 		}
 		if !onDisk {
 			continue
+		}
+		if !regular {
+			return false, nil // a link or a folder: git reads no rules from it
 		}
 		committed, err := gitProbe(root, "", "cat-file", "blob", blob)
 		if err != nil {
@@ -759,6 +762,41 @@ func ignoreFilesCommitted(root, rel string) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// readIgnoreFile reads the .gitignore at path the way git does: only a regular
+// file counts, and never through a link. present is false when nothing is
+// there. regular is false for a link or anything else git reads no rules from,
+// and for a path replaced between the look and the open, so a link swapped in
+// at that moment is never read through.
+func readIgnoreFile(path string) (data []byte, present, regular bool, err error) {
+	before, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, false, nil
+	}
+	if err != nil {
+		return nil, false, false, err
+	}
+	if !before.Mode().IsRegular() {
+		return nil, true, false, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, true, false, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return nil, true, false, err
+	}
+	if !os.SameFile(before, opened) {
+		return nil, true, false, nil
+	}
+	data, err = io.ReadAll(f)
+	if err != nil {
+		return nil, true, false, err
+	}
+	return data, true, true, nil
 }
 
 // lfLineEndings turns every CRLF in b into LF.
