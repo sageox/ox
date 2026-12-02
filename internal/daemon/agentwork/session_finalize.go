@@ -783,8 +783,11 @@ func (h *SessionFinalizeHandler) detectInDir(sessionsDir, ledgerPath string, rep
 					if err := holdIfRecordedManual(sessionDir); err != nil {
 						return err
 					}
+					// without its marker the next prompt could not continue it
 					if recMethod == stalenessOwnerIdle {
-						markIdleEnded(h.logger, recPath, h.projectRoot, idleEnd)
+						if err := markIdleEnded(recPath, h.projectRoot, idleEnd); err != nil {
+							return err
+						}
 					}
 					// A queued watcher must observe the cleared marker before it
 					// acquires this lock and tries to resume the old cursor.
@@ -4734,7 +4737,7 @@ func stillOwnerIdle(recPath string, pidLookup func(string) int, logger *slog.Log
 
 // markIdleEnded leaves the breadcrumb that lets the owner's next prompt start
 // a continuation of the recording an idle finalize is about to clear.
-func markIdleEnded(logger *slog.Logger, recPath, fallbackProjectRoot string, drainedTo int64) {
+func markIdleEnded(recPath, fallbackProjectRoot string, drainedTo int64) error {
 	var state struct {
 		AgentID       string `json:"agent_id"`
 		SessionID     string `json:"session_id"`
@@ -4750,10 +4753,16 @@ func markIdleEnded(logger *slog.Logger, recPath, fallbackProjectRoot string, dra
 	if root == "" {
 		root = fallbackProjectRoot
 	}
-	if err == nil {
-		err = session.MarkIdleEnded(root, state.AgentID, session.IdleEnd{SessionID: state.SessionID, SessionFile: state.SessionFile, SourceOffset: max(state.SourceOffset, drainedTo)})
-	}
 	if err != nil {
-		logger.Warn("idle finalize: continuation breadcrumb not written", "session", filepath.Base(filepath.Dir(recPath)), "err", err)
+		return fmt.Errorf("read idle recording: %w", err)
 	}
+	// a stopped recording is never continued
+	if session.HasExplicitStop(root, state.AgentID) {
+		return nil
+	}
+	end := session.IdleEnd{SessionID: state.SessionID, SessionFile: state.SessionFile, SourceOffset: max(state.SourceOffset, drainedTo)}
+	if err := session.MarkIdleEnded(root, state.AgentID, end); err != nil {
+		return fmt.Errorf("write continuation marker: %w", err)
+	}
+	return nil
 }

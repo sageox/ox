@@ -101,3 +101,11 @@ func writeLiveOwnerMarkerAt(t *testing.T, recPath, adapter string, startedAt tim
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(recPath, data, 0o600))
 }
+
+// An idle recording whose continuation marker cannot be written stays put: the
+// next pass retries, instead of ending it with nothing to continue it.
+func TestMarkIdleEnded_FailureKeepsTheRecording(t *testing.T) {
+	recPath := filepath.Join(t.TempDir(), ".recording.json")
+	require.NoError(t, os.WriteFile(recPath, []byte(`{"agent_id":"../escape","session_id":"ses_idle"}`), 0o600))
+	assert.Error(t, markIdleEnded(recPath, t.TempDir(), 0))
+}
