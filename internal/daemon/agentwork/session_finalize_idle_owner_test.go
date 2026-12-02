@@ -151,3 +151,24 @@ func TestOweIdleTail_UnreadableTranscriptRetries(t *testing.T) {
 	_, err := oweIdleTail(recPath)
 	assert.Error(t, err)
 }
+
+// A recording started under manual publishing is never idle-finalized: its
+// continuation would start under whatever publishing the hook resolves.
+func TestIsStaleRecording_IdleClaudeOwnerWithManualPublishingKeepsItsRecording(t *testing.T) {
+	t.Setenv(config.EnvSessionRecording, config.SessionRecordingAuto)
+	dayAgo := time.Now().Add(-25 * time.Hour)
+	recPath := writeLiveOwnerMarker(t, "claude-code", dayAgo, &dayAgo)
+	data, err := os.ReadFile(recPath)
+	require.NoError(t, err)
+	var m map[string]any
+	require.NoError(t, json.Unmarshal(data, &m))
+	m["publishing_mode"] = config.SessionPublishingManual
+	data, err = json.Marshal(m)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(recPath, data, 0o600))
+	info, err := os.Stat(recPath)
+	require.NoError(t, err)
+	stale, _, method := isStaleRecording(recPath, info, nil, slog.Default())
+	assert.False(t, stale)
+	assert.Equal(t, stalenessPIDAlive, method)
+}
