@@ -218,6 +218,39 @@ func TestGC_KeepsALeftoverPreviousCheckoutUntilTheNewOneHoldsItsWork(t *testing.
 // the previous checkout was still kept, which a small disk could not hold, and
 // a backup kept for one failed file still held every restored one for a later
 // pass to copy over newer edits.
+// TestTeamContextGC_AKeptCheckoutWaitsForTheNormalTriggers: a previous
+// checkout GC kept on purpose finished its swap. Failure prevented: every
+// check took it for an interrupted swap, skipped the backoff and checked it
+// again, and its issue stayed up after a person deleted it, until the next GC.
+func TestTeamContextGC_AKeptCheckoutWaitsForTheNormalTriggers(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: real team context clones")
+	}
+	bare, clone, s, logs := gcSpaceTestScheduler(t)
+	gitInDir(t, bare, "config", "uploadpack.allowfilter", "true") // a partial reclone, as from the real server
+	registry := s.WorkspaceRegistry()
+	registry.mu.Lock()
+	registry.workspaces["team-space"].Path += string(filepath.Separator) // marker paths must not inherit it
+	registry.mu.Unlock()
+	gitInDir(t, clone, "push", "-q", "origin", "HEAD:main")
+	s.gcSwapWindowTestHook = func() {
+		require.NoError(t, os.WriteFile(filepath.Join(clone, "late.md"), []byte("written while GC ran"), 0o644))
+	}
+	awaitStartupCompletion(t, s.checkAndRunGC(t.Context()))
+	require.FileExists(t, filepath.Join(clone+".old", "late.md"), "the first check keeps the previous checkout")
+	s.gcSwapWindowTestHook = nil
+
+	awaitStartupCompletion(t, s.checkAndRunGC(t.Context()))
+	assert.Equal(t, 1, strings.Count(logs.String(), "gc: keeping the previous checkout"),
+		"a GC that just ran is not due again because it kept a checkout")
+
+	require.NoError(t, os.RemoveAll(clone+".old")) // a person copies what they need, then deletes it
+	awaitStartupCompletion(t, s.checkAndRunGC(t.Context()))
+	_, raised := s.issues.GetIssue(IssueTypeGCKeptPreviousCheckout, "space")
+	assert.False(t, raised, "the issue goes with the copy, at the next check")
+	assert.NoFileExists(t, clone+".gc-kept")
+}
+
 func TestGCRestoreUntracked_MovesFilesBack(t *testing.T) {
 	repo, backup := t.TempDir(), t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(backup, "notes.md"), []byte("mine"), 0o644))
@@ -405,8 +438,12 @@ func TestGCRemoveOldCopy_WaitsForAWriterInTheOldCheckout(t *testing.T) {
 	}()
 	<-held
 
-	removed := make(chan bool, 1)
-	go func() { removed <- s.gcRemoveOldCopy(t.Context(), ws, old, gcCapture{}) }()
+	removed, started := make(chan bool, 1), make(chan struct{})
+	go func() {
+		close(started)
+		removed <- s.gcRemoveOldCopy(t.Context(), ws, old, gcCapture{})
+	}()
+	<-started // GC is running; only path setup lies between it and the lock
 	require.Never(t, func() bool { return len(removed) > 0 }, 300*time.Millisecond, 10*time.Millisecond,
 		"GC checked the old checkout while a writer held it")
 	require.NoError(t, os.WriteFile(filepath.Join(old, "late.md"), []byte("the writer's"), 0o644))

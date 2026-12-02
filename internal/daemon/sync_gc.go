@@ -72,6 +72,12 @@ func gcBackupPath(path string) string {
 	return filepath.Clean(path) + ".old"
 }
 
+// gcKeptMarkerPath marks the previous checkout at gcBackupPath(path) as kept on
+// purpose: its swap finished, so it is never recovered as an interrupted one.
+func gcKeptMarkerPath(path string) string {
+	return filepath.Clean(path) + ".gc-kept"
+}
+
 // checkAndRunGC keeps the Ledger phase serialized with watcher validation and
 // outbox draining. The scheduler pauses both until Ledger cleanup completes. Launch Team Context cleanup before the Ledger phase so a stalled
 // Ledger reclone cannot prevent recovery of an interrupted Team Context swap.
@@ -117,10 +123,13 @@ func (s *SyncScheduler) checkTeamContextGC(ctx context.Context, teamContexts []W
 	for _, ws := range teamContexts {
 		if ws.Exists {
 			s.reportIncompleteTeamContext(ws)
+			s.clearGoneKeptCheckout(ws)
 		}
 	}
 	for _, ws := range teamContexts {
-		interruptedSwap := gitutil.IsGitRepo(gcBackupPath(ws.Path))
+		// a kept previous checkout waits for the triggers and backoff below
+		_, keptErr := os.Stat(gcKeptMarkerPath(ws.Path))
+		interruptedSwap := keptErr != nil && gitutil.IsGitRepo(gcBackupPath(ws.Path))
 		if (!ws.Exists && !interruptedSwap) || ws.CloneURL == "" {
 			continue
 		}
@@ -217,6 +226,7 @@ func (s *SyncScheduler) checkTeamContextGC(ctx context.Context, teamContexts []W
 func (s *SyncScheduler) checkLedgerAndBubbleGC(ctx context.Context) {
 	// ledger GC reclone — same blue-green pattern as team contexts
 	if l := s.workspaceRegistry.GetLedger(); l != nil && (l.Exists || gitutil.IsGitRepo(gcBackupPath(l.Path))) && l.CloneURL != "" {
+		s.clearGoneKeptCheckout(*l)
 		if _, loaded := s.cloneInFlight.Load(l.ID); !loaded {
 			intervalDays := l.GCIntervalDays
 			if intervalDays <= 0 {
@@ -225,7 +235,8 @@ func (s *SyncScheduler) checkLedgerAndBubbleGC(ctx context.Context) {
 			interval := time.Duration(intervalDays) * 24 * time.Hour
 			intervalExceeded := l.LastGCTime.IsZero() || time.Since(l.LastGCTime) >= interval
 			fullClone := !isPartialClone(l.Path)
-			interruptedSwap := gitutil.IsGitRepo(gcBackupPath(l.Path))
+			_, keptErr := os.Stat(gcKeptMarkerPath(l.Path))
+			interruptedSwap := keptErr != nil && gitutil.IsGitRepo(gcBackupPath(l.Path))
 
 			// trigger 3: a genuinely wedged ledger (ahead AND behind for
 			// longer than ledgerSyncWedgeAge) — checkAndRunGC's normal
@@ -777,16 +788,13 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 	// interrupted swap: recovering it would replay the pre-swap backups over
 	// files edited since. It goes only once the live checkout holds everything
 	// it held, and then its backups are copies of nothing still needed.
-	keptMarker := ws.Path + ".gc-kept"
+	keptMarker := gcKeptMarkerPath(ws.Path)
 	if _, err := os.Stat(keptMarker); err == nil {
 		if _, err := os.Stat(oldPath); err == nil && !s.gcRemoveOldCopy(ctx, ws, oldPath, gcCapture{}) {
 			return gcFailed, false
 		}
-		_ = os.Remove(keptMarker)
+		s.clearGoneKeptCheckout(ws)
 		_ = os.Remove(swapMarker)
-		if s.issues != nil {
-			s.issues.ClearIssue(IssueTypeGCKeptPreviousCheckout, wsLabel)
-		}
 	}
 	var carryErr error
 	if _, err := os.Stat(oldPath); err == nil {
@@ -1472,7 +1480,7 @@ func (s *SyncScheduler) gcRemoveOldCopy(ctx context.Context, ws WorkspaceState, 
 	if repoName == "" {
 		repoName = ws.ID
 	}
-	keptMarker := ws.Path + ".gc-kept"
+	keptMarker := gcKeptMarkerPath(ws.Path)
 	var reason string
 	removed := false
 	if lockErr := gitutil.WithRepoLock(ctx, oldPath, func() error {
@@ -2250,6 +2258,23 @@ func (s *SyncScheduler) reportIncompleteTeamContext(ws WorkspaceState) {
 		Repo:     repoName,
 		Summary:  "checkout has no SOUL.md, TEAM.md or MEMORY.md, so AI coworkers get incomplete Team Context (check free disk space and `ox daemon logs`)",
 	})
+}
+
+// clearGoneKeptCheckout drops gc_kept_previous_checkout and its marker once
+// the previous checkout GC kept is gone, so the issue clears when a person
+// deletes it rather than at the next GC run.
+func (s *SyncScheduler) clearGoneKeptCheckout(ws WorkspaceState) {
+	if _, err := os.Lstat(gcBackupPath(ws.Path)); !errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if os.Remove(gcKeptMarkerPath(ws.Path)) != nil || s.issues == nil {
+		return
+	}
+	repoName := ws.TeamName
+	if repoName == "" {
+		repoName = ws.ID
+	}
+	s.issues.ClearIssue(IssueTypeGCKeptPreviousCheckout, repoName)
 }
 
 // validateLedgerGCClone checks that a freshly cloned repo has the minimum expected
