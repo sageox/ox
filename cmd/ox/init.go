@@ -1156,6 +1156,11 @@ func runInit() error {
 	return nil
 }
 
+// initAutoStartDaemon is autoStartDaemon, swappable because the real one
+// spawns `ox daemon start` from the running executable, which in a test is the
+// test binary.
+var initAutoStartDaemon = autoStartDaemon
+
 // syncMachineWithTeam makes this machine able to reach the team: it saves the
 // git credentials for the project's endpoint, then starts the daemon (or asks
 // the running one) to clone the team context and ledger. The daemon half is
@@ -1192,7 +1197,7 @@ func syncMachineWithTeam(regClient *api.RepoClient, sageoxDir, repoID string, up
 			daemonSynced = true
 		}
 	} else {
-		if err := autoStartDaemon(); err != nil {
+		if err := initAutoStartDaemon(); err != nil {
 			slog.Debug("failed to auto-start daemon", "error", err)
 		} else {
 			// wait up to 2s for daemon to be ready, then request sync.
