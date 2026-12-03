@@ -25,12 +25,8 @@ import (
 //
 // Import gotreesitter's per-language grammar packages here, never its
 // catch-all grammars package: that one compiles every bundled grammar into
-// ox, GPL-3.0 ones included. Each per-language package imports
-// grammars/runtime, whose init functions link every bundled grammar's
-// scanner into ox unless the build sets grammar_subset and one
-// grammar_subset_<language> tag per language to keep. Release builds set
-// those tags, one per entry here (.config/goreleaser.yml).
-// TestReleaseBuildLinksNoCopyleftGrammar fails if an entry lacks its tag or
+// ox, GPL-3.0 ones included. A per-language package links only its own
+// grammar's runtime support. TestReleaseBuildLinksNoCopyleftGrammar fails if
 // the release build links copyleft grammar code.
 var langs = map[string]struct {
 	language  func() *gotreesitter.Language
