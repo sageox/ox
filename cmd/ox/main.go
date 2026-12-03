@@ -99,6 +99,23 @@ func utf8ByteLen(b byte) int {
 	return -1
 }
 
+// copyDroppingFailedWrites copies src to dst until src ends, dropping each chunk
+// dst fails to take. A daemon's stderr is its log file: stopping at the first
+// failed write, as io.Copy does, closes the pipe, and every line the daemon logs
+// after one full-disk moment then fails with EPIPE.
+func copyDroppingFailedWrites(dst io.Writer, src io.Reader) {
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := src.Read(buf)
+		if n > 0 {
+			_, _ = dst.Write(buf[:n])
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
 // binaryStdout is the process's real stdout, never the ANSI-stripping pipe
 // below. Binary output (ox fetch --stdout) must go here: the stripper parses
 // its input as terminal text, so a stray ESC or C1 byte in a file would be
@@ -169,7 +186,7 @@ func init() {
 			go func() {
 				defer stderrWg.Done()
 				defer pr.Close()
-				io.Copy(&ansiStripper{w: realStderr}, pr) //nolint:errcheck // best-effort
+				copyDroppingFailedWrites(&ansiStripper{w: realStderr}, pr)
 			}()
 		}
 	}

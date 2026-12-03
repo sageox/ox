@@ -131,6 +131,15 @@ const (
 	// Never RequiresConfirm — the remedy is a re-clone the agent or doctor
 	// can drive, not a human merge decision (#962).
 	IssueTypeRepoIntegrity = "repo_integrity"
+	// IssueTypeTeamContextIncomplete: a team context checkout has none of
+	// SOUL.md, TEAM.md and MEMORY.md, so AI coworkers get partial team context.
+	// The state git leaves when a sparse checkout fails partway (a full disk)
+	// and rolls back to .sageox/ only.
+	IssueTypeTeamContextIncomplete = "team_context_incomplete"
+	// IssueTypeGCKeptPreviousCheckout: GC kept the checkout it replaced,
+	// because that copy holds local changes the new checkout does not.
+	// RequiresConfirm: deleting it is a person's call.
+	IssueTypeGCKeptPreviousCheckout = "gc_kept_previous_checkout"
 )
 
 // severityRank returns a numeric rank for sorting (higher = more severe).

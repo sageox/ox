@@ -61,7 +61,11 @@ func newTestScheduler(projectDir string) *SyncScheduler {
 	cfg.ProjectRoot = projectDir
 	cfg.TeamContextSyncInterval = time.Minute
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
-	return NewSyncScheduler(cfg, logger)
+	s := NewSyncScheduler(cfg, logger)
+	// GC's space checks read the machine's free space; tests that do not set
+	// their own reading must not depend on how full the test volume is
+	s.gcFreeBytesTestHook = plentyOfSpace
+	return s
 }
 
 // --- Two-phase clone tests ---

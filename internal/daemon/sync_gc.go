@@ -3,6 +3,8 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -29,11 +32,24 @@ import (
 type gcResult int
 
 const (
-	gcSuccess       gcResult = iota // reclone completed successfully
-	gcSkippedDirty                  // skipped: local changes could not be preserved
-	gcSkippedLocked                 // skipped: another GC holds the workspace lock
-	gcFailed                        // reclone attempted but failed (clone, validation, or swap error)
+	gcSuccess        gcResult = iota // reclone completed successfully
+	gcSkippedDirty                   // skipped: local changes could not be preserved
+	gcSkippedLocked                  // skipped: another GC holds the workspace lock
+	gcFailed                         // reclone attempted but failed (clone, validation, or swap error)
+	gcSkippedNoSpace                 // Team Context only: no room for a second copy, or the clone was stopped at the free-space floor
 )
+
+// gcMinFreeBytes is the free space a Team Context reclone leaves for everything
+// else on the machine. The reclone starts only if a fresh clone, sized by
+// gcSecondCopyFits, fits above it. A running reclone reads free space every
+// gcFreeSpacePoll and is stopped once it is below the floor, so what it writes
+// between two readings can go past it. On a 15 GB disk, a reclone that did not
+// fit filled the disk, and the ENOSPC killed an agent's turn.
+const gcMinFreeBytes = 1 << 30
+
+// gcFreeSpacePoll is how often a running Team Context reclone measures free
+// space.
+const gcFreeSpacePoll = time.Second
 
 // startPeriodicGC keeps reclone I/O off the scheduler loop. Track it for the
 // same bounded shutdown drain as manually triggered GC.
@@ -54,6 +70,12 @@ func (s *SyncScheduler) startPeriodicGC(ctx context.Context) <-chan struct{} {
 
 func gcBackupPath(path string) string {
 	return filepath.Clean(path) + ".old"
+}
+
+// gcKeptMarkerPath marks the previous checkout at gcBackupPath(path) as kept on
+// purpose: its swap finished, so it is never recovered as an interrupted one.
+func gcKeptMarkerPath(path string) string {
+	return filepath.Clean(path) + ".gc-kept"
 }
 
 // checkAndRunGC keeps the Ledger phase serialized with watcher validation and
@@ -99,7 +121,15 @@ func (s *SyncScheduler) checkAndRunGC(ctx context.Context) <-chan struct{} {
 
 func (s *SyncScheduler) checkTeamContextGC(ctx context.Context, teamContexts []WorkspaceState) {
 	for _, ws := range teamContexts {
-		interruptedSwap := gitutil.IsGitRepo(gcBackupPath(ws.Path))
+		if ws.Exists {
+			s.reportIncompleteTeamContext(ws)
+			s.reportKeptCheckout(ws)
+		}
+	}
+	for _, ws := range teamContexts {
+		// a kept previous checkout waits for the triggers and backoff below
+		_, keptErr := os.Stat(gcKeptMarkerPath(ws.Path))
+		interruptedSwap := keptErr != nil && gitutil.IsGitRepo(gcBackupPath(ws.Path))
 		if (!ws.Exists && !interruptedSwap) || ws.CloneURL == "" {
 			continue
 		}
@@ -123,6 +153,12 @@ func (s *SyncScheduler) checkTeamContextGC(ctx context.Context, teamContexts []W
 		if !intervalExceeded && !fullClone && !interruptedSwap {
 			continue
 		}
+		// A reclone that failed or did not fit waits out its backoff, whichever
+		// trigger made it due. An interrupted swap does not wait: recovering it
+		// clones nothing, and the reclone that follows is still checked for space.
+		if !interruptedSwap && time.Now().Before(ws.NextGCAttempt) {
+			continue
+		}
 
 		reason := "interval exceeded"
 		if fullClone {
@@ -140,6 +176,11 @@ func (s *SyncScheduler) checkTeamContextGC(ctx context.Context, teamContexts []W
 			continue // no reclone started, so try the next due checkout
 		}
 
+		if result == gcFailed || result == gcSkippedNoSpace {
+			next := s.workspaceRegistry.RecordGCFailure(ws.ID)
+			s.logger.Info("gc: reclone backing off", "team", ws.TeamName, "id", ws.ID, "next_attempt", next)
+		}
+
 		repoName := ws.TeamName
 		if repoName == "" {
 			repoName = ws.ID
@@ -154,9 +195,19 @@ func (s *SyncScheduler) checkTeamContextGC(ctx context.Context, teamContexts []W
 					Repo:     repoName,
 					Summary:  "local changes could not be preserved for GC reclone (push failed or changes could not be captured)",
 				})
+			case gcSkippedNoSpace:
+				s.issues.SetIssue(DaemonIssue{
+					Type:     IssueTypeGCFailed,
+					Severity: SeverityWarning,
+					Repo:     repoName,
+					Summary:  gcNoSpaceSummary,
+				})
 			case gcSuccess:
 				s.issues.ClearIssue(IssueTypeDirtyWorkspace, repoName)
+				s.issues.ClearIssue(IssueTypeGCFailed, repoName)
 				s.issues.ClearIssue(IssueTypeSyncBackoff, ws.ID)
+				// re-checked, not cleared: restoring local changes can delete a core file again
+				s.reportIncompleteTeamContext(ws)
 			}
 		}
 		// A reclone replaces the entire checkout, so any suspension recorded
@@ -175,6 +226,7 @@ func (s *SyncScheduler) checkTeamContextGC(ctx context.Context, teamContexts []W
 func (s *SyncScheduler) checkLedgerAndBubbleGC(ctx context.Context) {
 	// ledger GC reclone — same blue-green pattern as team contexts
 	if l := s.workspaceRegistry.GetLedger(); l != nil && (l.Exists || gitutil.IsGitRepo(gcBackupPath(l.Path))) && l.CloneURL != "" {
+		s.reportKeptCheckout(*l)
 		if _, loaded := s.cloneInFlight.Load(l.ID); !loaded {
 			intervalDays := l.GCIntervalDays
 			if intervalDays <= 0 {
@@ -183,7 +235,8 @@ func (s *SyncScheduler) checkLedgerAndBubbleGC(ctx context.Context) {
 			interval := time.Duration(intervalDays) * 24 * time.Hour
 			intervalExceeded := l.LastGCTime.IsZero() || time.Since(l.LastGCTime) >= interval
 			fullClone := !isPartialClone(l.Path)
-			interruptedSwap := gitutil.IsGitRepo(gcBackupPath(l.Path))
+			_, keptErr := os.Stat(gcKeptMarkerPath(l.Path))
+			interruptedSwap := keptErr != nil && gitutil.IsGitRepo(gcBackupPath(l.Path))
 
 			// trigger 3: a genuinely wedged ledger (ahead AND behind for
 			// longer than ledgerSyncWedgeAge) — checkAndRunGC's normal
@@ -484,12 +537,18 @@ func (s *SyncScheduler) runTriggerGC(ctx context.Context) *TriggerGCResponse {
 		}
 
 		result := s.runBlueGreenGC(ctx, ws)
+		// A forced reclone ignores the backoff, but one that fails still sets it,
+		// so the next periodic check does not repeat the same clone at once.
+		if result == gcFailed || result == gcSkippedNoSpace {
+			s.workspaceRegistry.RecordGCFailure(ws.ID)
+		}
 		switch result {
 		case gcSuccess:
 			resp.Triggered++
 			if s.issues != nil {
 				s.issues.ClearIssue(IssueTypeDirtyWorkspace, name)
 				s.issues.ClearIssue(IssueTypeGCFailed, name)
+				s.reportIncompleteTeamContext(ws)
 				// Keyed on ws.ID, not name: shouldSyncOrBypass raises
 				// SyncBackoff with the workspace ID, while the two issues
 				// above are keyed by display name. The two read alike.
@@ -514,6 +573,16 @@ func (s *SyncScheduler) runTriggerGC(ctx context.Context) *TriggerGCResponse {
 			// another GC holds the workspace lock — not a dirty workspace,
 			// just a concurrency skip
 			resp.Skipped++
+		case gcSkippedNoSpace:
+			resp.Errors = append(resp.Errors, name+": "+gcNoSpaceSummary)
+			if s.issues != nil {
+				s.issues.SetIssue(DaemonIssue{
+					Type:     IssueTypeGCFailed,
+					Severity: SeverityWarning,
+					Repo:     name,
+					Summary:  gcNoSpaceSummary,
+				})
+			}
 		case gcFailed:
 			resp.Errors = append(resp.Errors, fmt.Sprintf("%s: reclone failed (check daemon logs)", name))
 			// TriggerGCAsync discards this response's return value, so the
@@ -715,6 +784,18 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 	defer close(stopLockHeartbeat)
 
 	swapMarker := ws.Path + ".gc-swap-done"
+	// A previous checkout kept on purpose after a completed swap is not an
+	// interrupted swap: recovering it would replay the pre-swap backups over
+	// files edited since. It goes only once the live checkout holds everything
+	// it held, and then its backups are copies of nothing still needed.
+	keptMarker := gcKeptMarkerPath(ws.Path)
+	if _, err := os.Stat(keptMarker); err == nil {
+		if _, err := os.Stat(oldPath); err == nil && !s.gcRemoveOldCopy(ctx, ws, oldPath, gcCapture{}) {
+			return gcFailed, false
+		}
+		s.reportKeptCheckout(ws)
+		_ = os.Remove(swapMarker)
+	}
 	var carryErr error
 	if _, err := os.Stat(oldPath); err == nil {
 		// Recover .old before cleanup: it may hold the only copy of a retry.
@@ -837,6 +918,32 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 		}
 	}
 
+	// A recovered swap leaves .old behind with its cache and retries carried
+	// out. Remove it before the space check counts it, but only once the live
+	// checkout holds everything it held; until then this workspace is not
+	// recloned.
+	if _, err := os.Stat(oldPath); err == nil {
+		if cacheHoldsFiles(oldPath) {
+			s.logger.Error("gc: retained old clone still holds local cache files, refusing to remove it",
+				"path", oldPath, "cache", filepath.Join(oldPath, ".sageox", "cache"))
+			return gcFailed, false
+		}
+		if !s.gcRemoveOldCopy(ctx, ws, oldPath, gcCapture{}) {
+			return gcFailed, false
+		}
+	}
+
+	// A reclone holds two copies of the checkout until the swap. Checked after
+	// the leftover cleanup above, so a crashed attempt's .new does not count
+	// against the space it frees.
+	if !isLedger {
+		if fits, need, free := s.gcSecondCopyFits(ws.Path); !fits {
+			s.logger.Warn("gc: skipping reclone, not enough free disk space for a second copy",
+				"workspace", wsLabel, "need_bytes", need, "free_bytes", free)
+			return gcSkippedNoSpace, false
+		}
+	}
+
 	// --- phase 0: preserve local state ---
 
 	// step 0a: push unpushed commits so they survive reclone. When the push
@@ -849,6 +956,8 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 	// today's push-then-bail sequencing is exactly what makes GC unable to
 	// help the one case that most needs it.
 	divergeCaptured := false
+	diffBase := "HEAD"
+	var captured gcCapture
 	if err := s.gcPushUnpushedCommits(ctx, ws); err != nil {
 		if !captureUnpushedOnDiverge || !isNonFastForwardErr(err) {
 			s.logger.Warn("gc: skipping reclone, cannot push unpushed commits",
@@ -875,6 +984,7 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 			return gcSkippedDirty, false
 		}
 		divergeCaptured = captured
+		diffBase = strings.TrimSpace(mergeBase)
 	}
 
 	// step 0b: capture uncommitted tracked changes (staged + unstaged).
@@ -884,12 +994,25 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 	hasDiff := divergeCaptured
 	var err error
 	if !divergeCaptured {
-		hasDiff, err = s.gcCaptureDiff(ctx, ws.Path, diffFile, "HEAD")
+		// a commit, not "HEAD", so a later diff against it means the same thing
+		if head, headErr := gitutil.RunGit(ctx, ws.Path, "rev-parse", "HEAD"); headErr == nil {
+			diffBase = strings.TrimSpace(head)
+		}
+		hasDiff, err = s.gcCaptureDiff(ctx, ws.Path, diffFile, diffBase)
 		if err != nil {
 			s.logger.Warn("gc: skipping reclone, cannot capture uncommitted changes",
 				"path", ws.Path, "workspace", wsLabel, "error", err)
 			return gcSkippedDirty, false
 		}
+	}
+	// What phase 0 took: the commit it found, so a commit made after it stands
+	// out, and the saved patch, so a file the patch restores by a clean merge
+	// with upstream is not taken for one the new checkout lacks.
+	if head, headErr := gitutil.RunGit(ctx, ws.Path, "rev-parse", "HEAD"); headErr == nil {
+		captured.head = strings.TrimSpace(head)
+	}
+	if hasDiff {
+		captured.base, captured.patchHash = diffBase, fileSHA256(diffFile)
 	}
 
 	// step 0c: capture untracked files
@@ -918,6 +1041,14 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 		hasCache = true
 	}
 
+	// Before the swap the live checkout still holds everything phase 0
+	// copied, so a reclone that stops here frees those copies with .new.
+	discardAttempt := func() {
+		for _, p := range []string{newPath, diffFile, untrackedDir, cacheBackupDir} {
+			_ = os.RemoveAll(p)
+		}
+	}
+
 	// --- phase 1: clone, validate, swap ---
 
 	// GC reclones use the bare clone URL with the ox credential helper
@@ -939,7 +1070,7 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 	if isLedger {
 		if err := ledger.CloneWithSparseCheckout(newPath, cloneURL); err != nil {
 			s.logger.Error("gc: reclone failed, keeping old", "workspace", wsLabel, "error", err)
-			_ = os.RemoveAll(newPath)
+			discardAttempt()
 			return gcFailed, false
 		}
 		// Install the credential helper into the freshly cloned ledger so
@@ -949,10 +1080,21 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 				"path", newPath, "error", err)
 		}
 	} else {
-		mCfg, err = s.twoPhaseClone(ctx, cloneURL, newPath, nil)
+		var lowSpace bool
+		lowSpace, err = s.gcCloneAboveFloor(ctx, filepath.Dir(newPath), func(ctx context.Context) error {
+			var cloneErr error
+			mCfg, cloneErr = s.twoPhaseClone(ctx, cloneURL, newPath, nil)
+			return cloneErr
+		})
+		if lowSpace {
+			s.logger.Warn("gc: reclone stopped, free disk space fell below the floor, keeping old",
+				"workspace", wsLabel, "floor_bytes", gcMinFreeBytes)
+			discardAttempt()
+			return gcSkippedNoSpace, false
+		}
 		if err != nil {
 			s.logger.Error("gc: reclone failed, keeping old", "workspace", wsLabel, "error", err)
-			_ = os.RemoveAll(newPath)
+			discardAttempt()
 			return gcFailed, false
 		}
 	}
@@ -966,7 +1108,7 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 	}
 	if !valid {
 		s.logger.Error("gc: validation failed, keeping old", "workspace", wsLabel)
-		_ = os.RemoveAll(newPath)
+		discardAttempt()
 		return gcFailed, false
 	}
 
@@ -1021,22 +1163,15 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 		s.gcSwapWindowTestHook()
 	}
 
+	// A leftover .old was removed above, or this reclone stopped there; one
+	// that is back may hold local work, so it is never removed here.
 	if _, err := os.Stat(oldPath); err == nil {
-		if cacheHoldsFiles(oldPath) {
-			if isLedger {
-				s.ledgerMu.Unlock()
-			}
-			s.logger.Error("gc: retained old clone still holds local cache files, refusing to remove it",
-				"path", oldPath, "cache", filepath.Join(oldPath, ".sageox", "cache"))
-			return gcFailed, false
+		if isLedger {
+			s.ledgerMu.Unlock()
 		}
-		if err := os.RemoveAll(oldPath); err != nil {
-			if isLedger {
-				s.ledgerMu.Unlock()
-			}
-			s.logger.Error("gc: cannot remove recovered old clone", "path", oldPath, "error", err)
-			return gcFailed, false
-		}
+		s.logger.Error("gc: previous checkout still in place, refusing to replace it", "path", oldPath)
+		discardAttempt()
+		return gcFailed, false
 	}
 
 	if err := os.Rename(ws.Path, oldPath); err != nil {
@@ -1045,7 +1180,7 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 			_ = os.Remove(swapLockPath)
 		}
 		s.logger.Error("gc: failed to move old repo aside", "path", ws.Path, "error", err)
-		_ = os.RemoveAll(newPath)
+		discardAttempt()
 		return gcFailed, false
 	}
 
@@ -1064,8 +1199,8 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 	// Carry the live cache across by rename, still inside the swap window.
 	// The copy preserved before the clone is only a crash backstop: a hook
 	// appends to raw.jsonl and the live spool by path the whole time the clone
-	// runs, and the old clone is removed below, so restoring that copy lost
-	// every line written in between.
+	// runs, and the old clone is removed afterwards, so restoring that copy
+	// lost every line written in between.
 	cacheCarryErr := s.gcCarryCache(oldPath, ws.Path)
 	cacheCarried := cacheCarryErr == nil && !cacheHoldsFiles(oldPath)
 
@@ -1076,7 +1211,7 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 	// The swap just succeeded: ws.Path now holds the fresh clone, and
 	// diffFile/untrackedDir/cacheBackupDir (if any) are the ONLY surviving
 	// copy of whatever phase 0 captured — the original pre-GC tree at
-	// oldPath is about to be removed below. If the process dies anywhere
+	// oldPath is removed after phase 2. If the process dies anywhere
 	// between here and the end of phase 2, the next invocation must NOT
 	// treat those backup files as ordinary leftovers to discard; this
 	// marker is how it tells the difference (see the orphan-recovery
@@ -1091,21 +1226,18 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 	// Carry .git/ retries, including those written during cloning. Keep .old
 	// until every entry is copied; an entry may hold the only record (#1356).
 	carryErr = gcCarryPlanRetries(oldPath, ws.Path)
-	switch {
-	case carryErr != nil:
+	if carryErr != nil {
 		s.logger.Error("gc: failed to carry plan retries, retaining old clone", "path", oldPath, "error", carryErr)
-	case cacheCarryErr != nil || cacheHoldsFiles(oldPath):
-		// logged in phase 1.5; .old holds the only copy of what did not move
-	default:
-		if err := os.RemoveAll(oldPath); err != nil {
-			s.logger.Warn("gc: failed to remove old clone", "path", oldPath, "error", err)
-		}
 	}
+	// A cache that did not fully move is logged in phase 1.5; .old holds the
+	// only copy of what stayed behind.
+	removeOld := carryErr == nil && cacheCarryErr == nil && !cacheHoldsFiles(oldPath)
 
-	// The risky window for a concurrent CLI write (see the comment where
-	// swapLockPath was written, above) ends once oldPath is gone — release
-	// the cross-process signal now rather than holding it through the
-	// (potentially much longer) phase 2 restore below.
+	// The rename window for a concurrent CLI write (see the comment where
+	// swapLockPath was written, above) is over: release the cross-process
+	// signal now rather than holding it through the (potentially much longer)
+	// phase 2 restore below. A write that still landed in oldPath is found
+	// before oldPath is removed.
 	if isLedger {
 		_ = os.Remove(swapLockPath)
 	}
@@ -1172,6 +1304,15 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 	// Leaving it set here would make the next GC re-attempt an
 	// auto-recovery apply on top of whatever a human already did with the
 	// preserved files, which is the wrong kind of "recovery".
+	// Only now that local state is restored can the live checkout be checked
+	// for everything the previous one held. Checked before the swap marker
+	// goes, so a crash in between never replays a restore over a kept copy.
+	if removeOld {
+		if !diffApplied {
+			captured.patchHash = ""
+		}
+		s.gcRemoveOldCopy(ctx, ws, oldPath, captured)
+	}
 	_ = os.Remove(swapMarker)
 	if carryErr != nil {
 		return gcFailed, false
@@ -1204,6 +1345,87 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 
 	s.logger.Info("gc: reclone complete", "workspace", wsLabel, "path", ws.Path)
 	return gcSuccess, divergeCaptured
+}
+
+// gcNoSpaceSummary is the issue summary for a Team Context reclone that was
+// skipped or stopped for lack of disk space.
+const gcNoSpaceSummary = "GC reclone skipped: not enough free disk space for a second copy of the checkout (see `ox daemon logs`)"
+
+func (s *SyncScheduler) gcFreeBytes(dir string) (uint64, error) {
+	if s.gcFreeBytesTestHook != nil {
+		return s.gcFreeBytesTestHook(dir)
+	}
+	return diskFreeBytes(dir)
+}
+
+// gcSecondCopyFits reports whether the filesystem holding path can take a
+// fresh clone of the checkout and keep gcMinFreeBytes free. The clone is sized
+// as the checked-out files plus a .git no bigger than them: a fresh partial
+// clone's .git holds its history's commits and trees and compressed copies of
+// those files, while a full clone's or a long-lived .git is far bigger, and
+// counting it whole would refuse the reclones that reclaim it. Entries it
+// cannot read are left out; gcCloneAboveFloor still stops a reclone that turns
+// out bigger. Free space it cannot measure counts as enough: that is logged,
+// and the reclone runs without either check.
+func (s *SyncScheduler) gcSecondCopyFits(path string) (fits bool, need, free uint64) {
+	free, err := s.gcFreeBytes(filepath.Dir(path))
+	if err != nil {
+		s.logger.Warn("gc: cannot measure free disk space, recloning without the space checks", "path", path, "error", err)
+		return true, 0, 0
+	}
+	gitDir := filepath.Join(path, ".git") + string(filepath.Separator)
+	var files, git uint64
+	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if info, err := d.Info(); err == nil && info.Mode().IsRegular() {
+			size := uint64(info.Size()) //nolint:gosec // G115: a regular file's size is not negative
+			if strings.HasPrefix(p, gitDir) {
+				git += size
+			} else {
+				files += size
+			}
+		}
+		return nil
+	})
+	need = files + min(git, files) + gcMinFreeBytes
+	return free >= need, need, free
+}
+
+// gcCloneAboveFloor runs clone with a context that is canceled once free space
+// in dir falls below gcMinFreeBytes, and reports whether that happened. The
+// size check before the clone cannot see a checkout that is smaller than the
+// clone will be: when a sparse checkout fails on a full disk, git rolls it back
+// to .sageox/, and the checkout left behind measures a fraction of what a fresh
+// clone writes. A reading that fails does not stop the clone.
+func (s *SyncScheduler) gcCloneAboveFloor(ctx context.Context, dir string, clone func(context.Context) error) (lowSpace bool, err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var low atomic.Bool
+	stop := make(chan struct{})
+	watcherDone := make(chan struct{})
+	go func() {
+		defer close(watcherDone)
+		tick := time.NewTicker(gcFreeSpacePoll)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+				if free, err := s.gcFreeBytes(dir); err == nil && free < gcMinFreeBytes {
+					low.Store(true)
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	err = clone(ctx)
+	close(stop)
+	<-watcherDone
+	return low.Load(), err
 }
 
 // gcCarryCache moves the old clone's .sageox/cache into the new one by rename
@@ -1240,6 +1462,253 @@ func cacheHoldsFiles(repo string) bool {
 		return false
 	}
 	return found || err != nil
+}
+
+// gcRemoveOldCopy removes the checkout a reclone replaced, once the live
+// checkout holds everything it held. Work can land in the old checkout after
+// the GC captured local state: a commit made while the clone ran whose push
+// failed, an import, a hand edit. Removing the old checkout then would lose
+// it. Otherwise this keeps the copy, marks it kept on purpose, raises an issue
+// naming the first such path, and returns false. captured is what phase 0
+// took from the old checkout, as gcUnpreservedPaths takes it.
+//
+// The check and the removal hold the old checkout's repo lock. An ox process
+// that took it before the swap, such as a CLI commit, still writes into the
+// renamed directory; the lock file moved with .git, so this waits for it.
+func (s *SyncScheduler) gcRemoveOldCopy(ctx context.Context, ws WorkspaceState, oldPath string, captured gcCapture) bool {
+	repoName := ws.TeamName
+	if repoName == "" {
+		repoName = ws.ID
+	}
+	keptMarker := gcKeptMarkerPath(ws.Path)
+	var reason string
+	removed := false
+	if lockErr := gitutil.WithRepoLock(ctx, oldPath, func() error {
+		paths, err := gcUnpreservedPaths(ctx, oldPath, ws.Path, captured)
+		switch {
+		case err != nil:
+			reason = fmt.Sprintf("could not check it for local changes (%v); review it, then delete it", err)
+		case len(paths) > 0:
+			reason = fmt.Sprintf("it holds %d local change(s) the new checkout does not, starting with %s; copy what you need, then delete it", len(paths), paths[0])
+		default:
+			if err := os.RemoveAll(oldPath); err != nil {
+				reason = fmt.Sprintf("it held no local changes, but removing it failed (%v); delete it", err)
+			} else {
+				removed = true
+			}
+		}
+		return nil
+	}); lockErr != nil {
+		reason = fmt.Sprintf("could not check it for local changes (%v); review it, then delete it", lockErr)
+	}
+	if removed {
+		_ = os.Remove(keptMarker)
+		if s.issues != nil {
+			s.issues.ClearIssue(IssueTypeGCKeptPreviousCheckout, repoName)
+		}
+		return true
+	}
+	summary := "previous checkout kept at " + oldPath + ": " + reason
+	s.logger.Warn("gc: keeping the previous checkout", "path", oldPath, "reason", reason)
+	s.markKeptCheckout(ws, summary)
+	if s.issues != nil {
+		s.issues.SetIssue(DaemonIssue{
+			Type:            IssueTypeGCKeptPreviousCheckout,
+			Severity:        SeverityWarning,
+			Repo:            repoName,
+			Summary:         summary,
+			RequiresConfirm: true,
+		})
+	}
+	return false
+}
+
+// gcUnpreservedPaths returns what the old checkout holds that the live
+// checkout does not: commits no remote has that were made after captured.head
+// (any such commit when the head is unknown), files changed by commits its
+// upstream lacks, its uncommitted changes, and its untracked files. A path the
+// old checkout does not have holds nothing to lose, and .sageox/cache/ is
+// carried by rename. When the old checkout still diffs to exactly the captured
+// patch, the files the patch adds or changes were carried even where the live
+// copy also holds upstream edits merged in. An error means it could not tell.
+func gcUnpreservedPaths(ctx context.Context, oldPath, livePath string, captured gcCapture) ([]string, error) {
+	// A commit's own content lives only in this .git once it is gone from
+	// the worktree, so a new one is kept whatever the files show.
+	since := "HEAD"
+	if captured.head != "" {
+		since = captured.head + "..HEAD"
+	}
+	commits, err := gitutil.RunGit(ctx, oldPath, "rev-list", since, "--not", "--remotes")
+	if err != nil {
+		return nil, fmt.Errorf("list the old checkout's unpushed commits: %w", err)
+	}
+	var unpreserved []string
+	for _, sha := range strings.Fields(commits) {
+		unpreserved = append(unpreserved, "unpushed commit "+sha[:min(len(sha), 12)])
+	}
+	base, err := gitutil.RunGit(ctx, oldPath, "merge-base", "@{upstream}", "HEAD")
+	if err != nil {
+		if base, err = gitutil.RunGit(ctx, oldPath, "merge-base", "origin/main", "HEAD"); err != nil {
+			return nil, fmt.Errorf("find what the old checkout has pushed: %w", err)
+		}
+	}
+	// path -> the execute bits it must keep. git records one, the owner's,
+	// and writes the others by its umask; nothing records an untracked
+	// file's, so all three must survive.
+	listed := map[string]fs.FileMode{}
+	for _, list := range []struct {
+		execBits fs.FileMode
+		args     []string
+	}{
+		{0o100, []string{"diff", "--name-only", "--no-renames", "-z", strings.TrimSpace(base), "HEAD"}},
+		{0o100, []string{"diff", "--name-only", "--no-renames", "-z", "HEAD"}},
+		{0o111, []string{"ls-files", "--others", "--exclude-standard", "-z"}},
+	} {
+		out, err := gitutil.RunGitStdout(ctx, oldPath, list.args...)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range bytes.Split(out, []byte{0}) {
+			if len(p) > 0 && !bytes.HasPrefix(p, []byte(".sageox/cache/")) {
+				listed[string(p)] = list.execBits
+			}
+		}
+	}
+	carried := map[string]bool{}
+	if captured.patchHash != "" {
+		if now, err := gitDiffSHA256(ctx, oldPath, captured.base); err == nil && now == captured.patchHash {
+			// a deletion carries no content: a file it removed from the index can
+			// still sit on disk, ignored and not backed up
+			if out, err := gitutil.RunGitStdout(ctx, oldPath, "diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", captured.base); err == nil {
+				for _, p := range bytes.Split(out, []byte{0}) {
+					carried[string(p)] = true
+				}
+			}
+		}
+	}
+	for p, execBits := range listed {
+		if carried[p] {
+			continue
+		}
+		if same, err := sameContent(filepath.Join(oldPath, p), filepath.Join(livePath, p), execBits); err != nil || !same {
+			unpreserved = append(unpreserved, p)
+		}
+	}
+	slices.Sort(unpreserved)
+	return unpreserved, nil
+}
+
+// gcCapture is what GC's phase 0 took from a checkout: the commit HEAD was at,
+// and, when a clean diff restore applied it, the commit the patch was taken
+// against and the patch's SHA-256. The zero value means nothing is known.
+type gcCapture struct {
+	head, base, patchHash string
+}
+
+// gitDiffSHA256 returns the SHA-256 of `git diff --binary base` in repoPath,
+// run exactly as gcCaptureDiff runs it, so equal hashes mean equal patches.
+func gitDiffSHA256(ctx context.Context, repoPath, base string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", "-C", repoPath, "diff", "--binary", base)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", err
+	}
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	_, copyErr := io.Copy(h, out)
+	if err := cmd.Wait(); err != nil {
+		return "", err
+	}
+	if copyErr != nil {
+		return "", copyErr
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// fileSHA256 returns the hex SHA-256 of a regular file's bytes, or "" when it
+// is not a regular file or cannot be read.
+func fileSHA256(path string) string {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// sameContent reports whether live holds what old holds: the same target for a
+// symbolic link; for a regular file, the same bytes and the same execBits of
+// its mode. A path old does not have is the same only where live lacks it too;
+// otherwise old's deletion is a change live does not hold.
+func sameContent(old, live string, execBits fs.FileMode) (bool, error) {
+	oldInfo, err := os.Lstat(old)
+	if errors.Is(err, fs.ErrNotExist) {
+		_, err := os.Lstat(live)
+		return errors.Is(err, fs.ErrNotExist), nil
+	}
+	if err != nil {
+		return false, err
+	}
+	liveInfo, err := os.Lstat(live)
+	if err != nil || liveInfo.Mode().Type() != oldInfo.Mode().Type() {
+		return false, nil
+	}
+	switch {
+	case oldInfo.IsDir():
+		return true, nil
+	case oldInfo.Mode()&fs.ModeSymlink != 0:
+		oldTarget, err := os.Readlink(old)
+		if err != nil {
+			return false, err
+		}
+		liveTarget, err := os.Readlink(live)
+		return err == nil && oldTarget == liveTarget, err
+	case oldInfo.Mode().IsRegular():
+		sameMode := oldInfo.Mode()&execBits == liveInfo.Mode()&execBits
+		return sameMode && oldInfo.Size() == liveInfo.Size() && sameBytes(old, live), nil
+	}
+	return false, nil
+}
+
+// sameBytes reports whether two files of equal size hold the same bytes. A
+// file it cannot read counts as different.
+func sameBytes(a, b string) bool {
+	fa, err := os.Open(a)
+	if err != nil {
+		return false
+	}
+	defer fa.Close()
+	fb, err := os.Open(b)
+	if err != nil {
+		return false
+	}
+	defer fb.Close()
+	bufA, bufB := make([]byte, 32<<10), make([]byte, 32<<10)
+	for {
+		nA, errA := io.ReadFull(fa, bufA)
+		nB, errB := io.ReadFull(fb, bufB)
+		if nA != nB || !bytes.Equal(bufA[:nA], bufB[:nB]) {
+			return false
+		}
+		endA := errors.Is(errA, io.EOF) || errors.Is(errA, io.ErrUnexpectedEOF)
+		endB := errors.Is(errB, io.EOF) || errors.Is(errB, io.ErrUnexpectedEOF)
+		if (errA != nil && !endA) || (errB != nil && !endB) {
+			return false
+		}
+		if endA || endB {
+			return endA && endB
+		}
+	}
 }
 
 // Link retries without overwriting destination entries. Retire each source
@@ -1488,23 +1957,25 @@ func (s *SyncScheduler) gcCaptureUntracked(ctx context.Context, repoPath, destDi
 		return false, fmt.Errorf("git ls-files: %w", err)
 	}
 
-	output = strings.TrimSpace(output)
-	if output == "" {
+	// A .gitignore that misses .sageox/cache lists the cache here. gcPreserveCache
+	// already copies it and gcRestoreUntracked skips it, so a copy here would
+	// only take a second cache's worth of disk.
+	var files []string
+	for _, relPath := range strings.Split(strings.TrimSpace(output), "\n") {
+		if relPath = strings.TrimSpace(relPath); relPath != "" && !strings.HasPrefix(relPath, ".sageox/cache/") {
+			files = append(files, relPath)
+		}
+	}
+	if len(files) == 0 {
 		return false, nil
 	}
 
-	files := strings.Split(output, "\n")
 	if err := os.MkdirAll(destDir, 0755); err != nil {
 		return false, fmt.Errorf("create untracked dir: %w", err)
 	}
 
 	copied := 0
 	for _, relPath := range files {
-		relPath = strings.TrimSpace(relPath)
-		if relPath == "" {
-			continue
-		}
-
 		// guard against path traversal and symlink escape
 		absResolved, err := filepath.Abs(filepath.Join(repoPath, relPath))
 		if err != nil {
@@ -1530,6 +2001,12 @@ func (s *SyncScheduler) gcCaptureUntracked(ctx context.Context, repoPath, destDi
 		if err := copyFile(srcPath, dstPath); err != nil {
 			s.logger.Warn("gc: failed to copy untracked file", "path", relPath, "error", err)
 			continue
+		}
+		// Restore moves this copy into place, and creating it applied the
+		// daemon's umask. If the chmod fails, the check before .old is
+		// removed sees any execute bit it lost and keeps .old.
+		if info, err := os.Lstat(srcPath); err == nil && info.Mode().IsRegular() {
+			_ = os.Chmod(dstPath, info.Mode())
 		}
 		copied++
 	}
@@ -1619,7 +2096,12 @@ func removeRejFiles(repoPath string) int {
 	return removed
 }
 
-// gcRestoreUntracked copies previously captured untracked files back into the repo.
+// gcRestoreUntracked moves previously captured untracked files back into the
+// repo. Moving needs no second copy on disk while the previous checkout is
+// still kept, and leaves the backup holding only the files that did not
+// restore, so nothing replays one that did over later edits. It never
+// replaces a path the repo already has: a different file stays in the backup,
+// and the previous checkout is then kept with it.
 func (s *SyncScheduler) gcRestoreUntracked(repoPath, untrackedDir string) error {
 	var firstErr error
 	err := filepath.WalkDir(untrackedDir, func(path string, d fs.DirEntry, err error) error {
@@ -1647,7 +2129,21 @@ func (s *SyncScheduler) gcRestoreUntracked(repoPath, untrackedDir string) error 
 			return nil
 		}
 
-		if err := copyFile(path, dstPath); err != nil {
+		err = moveNoReplace(path, dstPath)
+		if errors.Is(err, fs.ErrExist) {
+			if same, _ := sameContent(path, dstPath, 0o111); same {
+				if err := os.Remove(path); err != nil && firstErr == nil { //nolint:gosec // G122: GC's own backup, written under the GC lock
+					firstErr = err
+				}
+				return nil
+			}
+			s.logger.Warn("gc: untracked file collides with one the new checkout has, kept in the backup", "path", relPath)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("%s: the new checkout has this path", relPath)
+			}
+			return nil
+		}
+		if err != nil {
 			s.logger.Warn("gc: failed to restore untracked file", "path", relPath, "error", err)
 			if firstErr == nil {
 				firstErr = err
@@ -1659,6 +2155,42 @@ func (s *SyncScheduler) gcRestoreUntracked(repoPath, untrackedDir string) error 
 		return err
 	}
 	return firstErr
+}
+
+// moveNoReplace moves the file or symbolic link at src to dst, failing with an
+// fs.ErrExist error if dst exists, even when something creates it meanwhile.
+// src and dst must be on the same filesystem. A file it cannot move stays at
+// src, and dst is never half-written.
+func moveNoReplace(src, dst string) error {
+	err := renameNoReplace(src, dst)
+	if err == nil || errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	// Any other failure, such as a platform or volume without exclusive
+	// renames, falls back to a hard link, which refuses an existing name too.
+	return linkNoReplace(src, dst)
+}
+
+// linkNoReplace is moveNoReplace by linking dst first and only then removing
+// src.
+func linkNoReplace(src, dst string) error {
+	info, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		target, err := os.Readlink(src)
+		if err != nil {
+			return err
+		}
+		err = os.Symlink(target, dst)
+		if err != nil {
+			return err
+		}
+	} else if err := os.Link(src, dst); err != nil {
+		return err
+	}
+	return os.Remove(src)
 }
 
 // validateGCClone checks that a freshly cloned repo has the minimum expected
@@ -1676,16 +2208,7 @@ func (s *SyncScheduler) validateGCClone(repoPath string, cfg *manifest.ManifestC
 		return false
 	}
 
-	// at least one core file
-	coreFiles := []string{"SOUL.md", "TEAM.md", "MEMORY.md"}
-	found := false
-	for _, f := range coreFiles {
-		if _, err := os.Stat(filepath.Join(repoPath, f)); err == nil {
-			found = true
-			break
-		}
-	}
-	if !found {
+	if !hasTeamCoreFile(repoPath) {
 		s.logger.Error("gc validate: no core files (SOUL.md, TEAM.md, MEMORY.md)", "path", repoPath)
 		return false
 	}
@@ -1701,6 +2224,97 @@ func (s *SyncScheduler) validateGCClone(repoPath string, cfg *manifest.ManifestC
 	}
 
 	return true
+}
+
+// hasTeamCoreFile reports whether a team context checkout holds at least one of
+// SOUL.md, TEAM.md and MEMORY.md.
+func hasTeamCoreFile(repoPath string) bool {
+	for _, f := range []string{"SOUL.md", "TEAM.md", "MEMORY.md"} {
+		if info, err := os.Stat(filepath.Join(repoPath, f)); err == nil && info.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
+}
+
+// reportIncompleteTeamContext keeps an issue raised while the team context
+// checkout at ws.Path has none of the core files validateGCClone requires of a
+// fresh clone. That is the checkout git leaves when a sparse checkout fails on
+// a full disk: it rolls back to .sageox/ only.
+func (s *SyncScheduler) reportIncompleteTeamContext(ws WorkspaceState) {
+	if s.issues == nil {
+		return
+	}
+	repoName := ws.TeamName
+	if repoName == "" {
+		repoName = ws.ID
+	}
+	if hasTeamCoreFile(ws.Path) {
+		s.issues.ClearIssue(IssueTypeTeamContextIncomplete, repoName)
+		return
+	}
+	s.issues.SetIssue(DaemonIssue{
+		Type:     IssueTypeTeamContextIncomplete,
+		Severity: SeverityWarning,
+		Repo:     repoName,
+		Summary:  "checkout has no SOUL.md, TEAM.md or MEMORY.md, so AI coworkers get incomplete Team Context (check free disk space and `ox daemon logs`)",
+	})
+}
+
+// markKeptCheckout records that the previous checkout at gcBackupPath(ws.Path)
+// is kept on purpose, so no check recovers it as an interrupted swap, and
+// stores summary for reportKeptCheckout. On a full disk HFS+ refuses to create
+// the marker but renames a file, APFS does the reverse, and ext4 creates it
+// empty, so it tries a create, then a rename of the swap marker. A file system
+// refusing both leaves .old to the next check as an interrupted swap.
+func (s *SyncScheduler) markKeptCheckout(ws WorkspaceState, summary string) {
+	marker := gcKeptMarkerPath(ws.Path)
+	err := os.WriteFile(marker, []byte(summary), 0o600)
+	if err == nil {
+		return
+	}
+	if _, statErr := os.Stat(marker); statErr == nil {
+		return // created, but the summary did not fit
+	}
+	if os.Rename(ws.Path+".gc-swap-done", marker) == nil {
+		_ = os.WriteFile(marker, []byte(summary), 0o600)
+		return
+	}
+	s.logger.Error("gc: cannot mark the previous checkout as kept", "path", marker, "error", err)
+}
+
+// reportKeptCheckout keeps gc_kept_previous_checkout in step with the previous
+// checkout GC kept, at every check rather than only when GC runs. While that
+// checkout exists, the issue is raised from the summary its marker carries, so
+// a daemon restart does not drop it. Once a person deletes the checkout, the
+// issue and any marker left go.
+func (s *SyncScheduler) reportKeptCheckout(ws WorkspaceState) {
+	repoName := ws.TeamName
+	if repoName == "" {
+		repoName = ws.ID
+	}
+	marker := gcKeptMarkerPath(ws.Path)
+	if _, err := os.Lstat(gcBackupPath(ws.Path)); errors.Is(err, fs.ErrNotExist) {
+		_ = os.Remove(marker)
+		if s.issues != nil {
+			s.issues.ClearIssue(IssueTypeGCKeptPreviousCheckout, repoName)
+		}
+		return
+	}
+	summary, err := os.ReadFile(marker)
+	if err != nil || s.issues == nil {
+		return // without a marker the copy is an interrupted swap, which GC recovers
+	}
+	if len(summary) == 0 { // writing the summary failed, as on a full disk
+		summary = []byte("previous checkout kept at " + gcBackupPath(ws.Path) + ": review it, then delete it")
+	}
+	s.issues.SetIssue(DaemonIssue{
+		Type:            IssueTypeGCKeptPreviousCheckout,
+		Severity:        SeverityWarning,
+		Repo:            repoName,
+		Summary:         string(summary),
+		RequiresConfirm: true,
+	})
 }
 
 // validateLedgerGCClone checks that a freshly cloned repo has the minimum expected

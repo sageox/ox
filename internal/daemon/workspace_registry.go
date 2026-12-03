@@ -15,6 +15,7 @@ import (
 	"github.com/sageox/ox/internal/endpoint"
 	"github.com/sageox/ox/internal/gitserver"
 	"github.com/sageox/ox/internal/gitutil"
+	"github.com/sageox/ox/internal/manifest"
 	"github.com/sageox/ox/internal/paths"
 )
 
@@ -64,6 +65,10 @@ type WorkspaceState struct {
 	SyncIntervalMin int       `json:"sync_interval_min,omitempty"` // minutes between syncs (0 = use default)
 	GCIntervalDays  int       `json:"gc_interval_days,omitempty"`  // days between reclones (0 = default 7)
 	LastGCTime      time.Time `json:"last_gc_time,omitempty"`      // when last GC reclone completed
+
+	// GC reclone retry state — backoff after a reclone fails or does not fit
+	GCFailures    int       `json:"gc_failures,omitempty"`     // consecutive reclones that failed or did not fit
+	NextGCAttempt time.Time `json:"next_gc_attempt,omitempty"` // when the next reclone may start
 }
 
 // WorkspaceRegistry tracks all workspaces (ledger + team contexts) for a daemon.
@@ -575,6 +580,8 @@ func (r *WorkspaceRegistry) UpdateLastGC(id string) {
 		return
 	}
 	ws.LastGCTime = time.Now()
+	ws.GCFailures = 0
+	ws.NextGCAttempt = time.Time{}
 
 	// also persist to the config file
 	if r.localConfigCache == nil {
@@ -606,6 +613,32 @@ func (r *WorkspaceRegistry) UpdateLastGC(id string) {
 		}
 		slog.Warn("failed to persist last_gc to config.local.toml", "id", id, "error", err)
 	}
+}
+
+// gcRetryBase is the wait after a first failed GC reclone, one hourly GC check.
+const gcRetryBase = time.Hour
+
+// RecordGCFailure counts a GC reclone that failed or did not fit and returns
+// when the next may start: gcRetryBase doubled per consecutive failure, capped
+// at the workspace's GC interval. LastGCTime moves only on success; without
+// this, a reclone that can never succeed starts again at every hourly check. In
+// memory only, like the clone and sync backoffs: a daemon restart allows one
+// more attempt.
+func (r *WorkspaceRegistry) RecordGCFailure(id string) time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	ws := r.workspaces[id]
+	if ws == nil {
+		return time.Time{}
+	}
+	days := ws.GCIntervalDays
+	if days <= 0 {
+		days = manifest.DefaultGCIntervalDays
+	}
+	ws.GCFailures++
+	ws.NextGCAttempt = time.Now().Add(exponentialBackoff(ws.GCFailures, gcRetryBase, time.Duration(days)*24*time.Hour))
+	return ws.NextGCAttempt
 }
 
 // GetLastGCTime returns when GC last ran for a workspace.

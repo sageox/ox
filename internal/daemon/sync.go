@@ -212,6 +212,10 @@ type SyncScheduler struct {
 	// pullManagedRepo; tests use it to make the protection fail.
 	disableSymlinksTestHook func(string) error
 
+	// gcFreeBytesTestHook replaces diskFreeBytes in Team Context GC's
+	// free-space checks; tests use it to simulate a full disk.
+	gcFreeBytesTestHook func(dir string) (uint64, error)
+
 	// callbacks
 	onActivity   func()                                                           // called on any sync activity
 	onTelemetry  func(syncType, operation, status string, duration time.Duration) // called on sync complete for telemetry
