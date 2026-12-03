@@ -617,7 +617,7 @@ func TestForeignCwdOf_OnlyReturnsAQuotedBoundedFolder(t *testing.T) {
 	}{
 		{name: "not quoted", reason: "cwd outside repo: /plain/path"},
 		{name: "an empty folder", reason: `cwd outside repo: ""`},
-		{name: "control characters removed", reason: `cwd outside repo: "/a\a‮b"`, want: `"/ab"`, ok: true},
+		{name: "control characters removed", reason: `cwd outside repo: "/a\a\u202eb"`, want: `"/ab"`, ok: true},
 		{name: "a long name is cut", reason: `cwd outside repo: "/` + strings.Repeat("x", 300) + `"`, want: `"/` + strings.Repeat("x", 199) + `..."`, ok: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
