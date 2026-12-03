@@ -149,8 +149,7 @@ Symbol extraction parses with gotreesitter (pure Go, no CGO) and finds definitio
 2. **Import the per-language package** `github.com/odvcencio/gotreesitter/grammars/<language>` in `extract.go`, and add an entry to `langs` keyed by the name `language.Detect` returns. `SupportedLanguages()` lists the keys of `langs`. Never import the catch-all `github.com/odvcencio/gotreesitter/grammars` package: it compiles every bundled grammar into ox, GPL-3.0 ones included.
 3. **Add the tags query** to `tags_queries.go`. Each pattern captures the name as `@name` and the node as `@definition.<kind>` (a symbol) or `@reference.<kind>` (a reference). Start from the query gotreesitter resolves for the language, `grammars.ResolveTagsQuery(*grammars.DetectLanguage("x.<ext>"))`, printed by a throwaway program outside ox's packages, and name every pattern ox adds or changes in the query's comment. Then run it on real code. `Extract` records one symbol or reference per match, so a pattern that names no field matches every child of that type: `(method_invocation (identifier) @name)` also tags the receiver of `orders.get(id)` as a call. Name the field (`name:`) where a node can hold more than one such child. `calls:` and `calledby:` follow only symbols of kind `function`, `method` or `constructor`, so tag callables with one of those kinds and calls as `@reference.call`.
 4. **Extract type info** in `languages.go`: add a case to `extractReturnType` if the language declares return types, and add the grammar's parameter-list and body node types to the `findChild` lists in `extractParams` and `extractSignature` if they are not there yet. Without the body type, a signature runs on through the whole body.
-5. **Add the build tag** `grammar_subset_<language>` to the `ox_grammar_tags` list in `.config/goreleaser.yml`. Without it the release build fails. The `grammar_subset` tags keep gotreesitter's `grammars/runtime` package from linking every bundled grammar's scanner.
-6. **Test:** add the language to `TestExtract_AllLanguages`, and a realistic file to the table in `TestExtract_DefinitionsAndCalls`, both in `extract_test.go`. Then run `go test ./internal/codedb/symbols/... ./internal/codedb/language/...` without `-short`. `TestReleaseBuildLinksNoCopyleftGrammar` builds ox with the release tags and fails if a tag is missing or ox links a copyleft grammar.
+5. **Test:** add the language to `TestExtract_AllLanguages`, and a realistic file to the table in `TestExtract_DefinitionsAndCalls`, both in `extract_test.go`. Then run `go test -count=1 ./internal/codedb/symbols/... ./internal/codedb/language/...` without `-short`. `TestReleaseBuildLinksNoCopyleftGrammar` builds ox as the release does and fails if ox links a copyleft grammar or gotreesitter's catch-all package. It builds in a child process whose inputs the test cache does not track, so without `-count=1` a cached pass can hide a grammar import added since.
 
 Existing indexes need no rebuild: `ParseSymbols` parses every branch-tip blob in a supported language still marked `parsed = 0`, and only `ParseSymbols` marks a blob parsed, so a newly supported language gets symbols on the next index run.
 
@@ -162,7 +161,7 @@ Existing indexes need no rebuild: `ParseSymbols` parses every branch-tip blob in
 [ ] Comment family assigned or created in comments/families.go
 [ ] String literal edge cases considered for scanner
 [ ] Comment extraction tests added to comments/extract_test.go
-[ ] Symbols (optional): grammar license checked, langs entry, tags query, type info, grammar_subset_<language> tag
+[ ] Symbols (optional): grammar license checked, langs entry, tags query, type info
 [ ] go test ./internal/codedb/... passes
 [ ] make lint passes
 ```
@@ -180,4 +179,3 @@ Existing indexes need no rebuild: `ParseSymbols` parses every branch-tip blob in
 | `internal/codedb/symbols/extract.go` | `langs` table and `Extract` |
 | `internal/codedb/symbols/tags_queries.go` | Tags query per language |
 | `internal/codedb/symbols/languages.go` | Return type, parameters and signature per language |
-| `.config/goreleaser.yml` | `grammar_subset_<language>` tags of the release builds |

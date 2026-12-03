@@ -27,7 +27,7 @@ import (
 //  1. Compare the diff against upstream tree-sitter / tree-sitter-go.
 //  2. Update the constant to match the new go.sum line.
 //  3. Note the audit findings in the commit message.
-const expectedGotreesitterSum = `github.com/odvcencio/gotreesitter v0.59.0 h1:dV+ToYtz58Kn6jnVko71TvwQeWPVIL9qnup2zA9axbU=`
+const expectedGotreesitterSum = `github.com/odvcencio/gotreesitter v1.0.0-rc.2 h1:0UJ4pMqCGJSkjx3tb+bpr/HscrFGmWzyl02CESoVv3s=`
 
 // TestGotreesitterPinned asserts the expected content-hash line is
 // present in go.sum. If this test fails, someone changed the dependency
@@ -68,9 +68,10 @@ var copyleftGrammarSymbol = regexp.MustCompile(`[Cc]addy|[Dd]isassembly|(^|[^A-Z
 // TestReleaseBuildLinksNoCopyleftGrammar builds ox with the build tags of
 // the ox builds in .config/goreleaser.yml and reads the binary's symbol
 // table. Failure prevented: release binaries ship copyleft grammar code
-// again, because a change imported gotreesitter's catch-all grammars
-// package, imported a copyleft grammar, or dropped the grammar_subset tags
-// that keep grammars/runtime from linking every grammar's scanner.
+// again, because a change imported gotreesitter's catch-all grammars package
+// or a copyleft grammar, or a gotreesitter upgrade made its standalone
+// grammar packages link other grammars' runtime support again (v1.0.0-rc.1
+// stopped that, which is why the ox builds no longer set grammar_subset tags).
 func TestReleaseBuildLinksNoCopyleftGrammar(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: builds the ox binary")
@@ -108,8 +109,7 @@ func TestReleaseBuildLinksNoCopyleftGrammar(t *testing.T) {
 	build.Dir = root
 	build.Env = append(os.Environ(), "CGO_ENABLED=0") // safe: go build only; the built ox never runs
 	out, err := build.CombinedOutput()
-	require.NoError(t, err, "build ox with the goreleaser tags %v. Each language in langs "+
-		"(internal/codedb/symbols/extract.go) needs its grammar_subset_<language> tag:\n%s", tags, out)
+	require.NoError(t, err, "build ox with the goreleaser tags %v:\n%s", tags, out)
 
 	nm, err := exec.Command("go", "tool", "nm", bin).Output()
 	require.NoError(t, err)
@@ -130,8 +130,8 @@ func TestReleaseBuildLinksNoCopyleftGrammar(t *testing.T) {
 	}
 	if len(copyleft) > 0 {
 		t.Errorf("ox links %d symbols of copyleft grammars (caddy, disassembly, jq, nim). Keep them out of langs "+
-			"(internal/codedb/symbols/extract.go), and keep the ox builds' grammar_subset tags, without which "+
-			"grammars/runtime links every grammar's scanner. First symbols:\n%s",
+			"(internal/codedb/symbols/extract.go). If langs has none, this gotreesitter version links other "+
+			"grammars' runtime support into the standalone grammar packages ox imports. First symbols:\n%s",
 			len(copyleft), strings.Join(copyleft[:min(10, len(copyleft))], "\n"))
 	}
 }

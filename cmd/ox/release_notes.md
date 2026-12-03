@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Improved
 
-- **ox downloads are about 15 MB smaller** — a sixth less to download and install, and code search finds exactly what it did before.
+- **ox downloads are about 17 MB smaller** — a fifth less to download and install, and code search finds exactly what it did before.
 
 ### Removed
 
