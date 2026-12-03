@@ -96,7 +96,8 @@ func recheckQuarantinedSource(projectRoot string, state *session.RecordingState)
 	if repoRoot == "" {
 		repoRoot = projectRoot
 	}
-	err = claudesource.ValidateRecorded(state.SessionFile, repoRoot, state.AgentSessionID, state.StartOffset, snapshot)
+	// a person asked for this release, so a clone nested in the repo counts
+	err = claudesource.ValidateRecordedForRelease(state.SessionFile, repoRoot, state.AgentSessionID, state.StartOffset, snapshot)
 	switch {
 	case errors.Is(err, claudesource.ErrUntrustedSource):
 		return fmt.Errorf("the native session still crosses repositories; it stays quarantined: %w", err)
@@ -104,6 +105,16 @@ func recheckQuarantinedSource(projectRoot string, state *session.RecordingState)
 		return fmt.Errorf("cannot re-check ownership right now; it stays quarantined: %w", err)
 	}
 	return nil
+}
+
+// validateRecordedSource is the ownership check a stop or a recovery publishes
+// under. Only a person's explicit release uses the release rule, which counts a
+// clone nested in the repository as the repository's own.
+func validateRecordedSource(state *session.RecordingState, repoRoot string, startOffset int64, before os.FileInfo) error {
+	if state.ReleasedByCoworker {
+		return claudesource.ValidateRecordedForRelease(state.SessionFile, repoRoot, state.AgentSessionID, startOffset, before)
+	}
+	return claudesource.ValidateRecorded(state.SessionFile, repoRoot, state.AgentSessionID, startOffset, before)
 }
 
 // loadQuarantinedForAgent lists an agent's quarantined recordings; tests
@@ -408,6 +419,7 @@ func recoverViaNormalStopWithRelease(inst *agentinstance.Instance, projectRoot s
 				return err
 			}
 			latest.SourceRejected = false
+			latest.ReleasedByCoworker = true // in memory only: the publish rechecks under the same rule
 		}
 		var processErr error
 		if result, processErr = processAgentSession(projectRoot, latest); processErr != nil {
@@ -431,7 +443,7 @@ func recoverViaNormalStopWithRelease(inst *agentinstance.Instance, projectRoot s
 	}
 	if err != nil {
 		if errors.Is(err, claudesource.ErrUntrustedSource) {
-			if markErr := session.SetSourceRejectedAt(state.SessionPath, state.SessionID, true); markErr != nil {
+			if markErr := session.QuarantineSourceAt(state.SessionPath, state.SessionID, err.Error()); markErr != nil {
 				return fmt.Errorf("quarantine untrusted recovery source: %w", errors.Join(err, markErr))
 			}
 		}
