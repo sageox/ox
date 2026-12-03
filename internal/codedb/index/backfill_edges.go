@@ -21,9 +21,8 @@ type BackfillStats struct {
 // memory and tx duration on huge repos.
 const backfillChunkSize = 256
 
-// BackfillSymbolEdges resolves symbol_edges for parsed blobs below the current
-// resolver version (ADR-019 phase 1), replacing the edges an older version
-// stored for them.
+// BackfillSymbolEdges resolves and inserts symbol_edges for parsed blobs that
+// don't yet have edges at the current resolver version (ADR-019 phase 1).
 //
 // Idempotent: blobs with edge_version >= ResolverVersion are skipped. Runs
 // pure-SQL (load symbols + symbol_refs, in-memory resolve, batched insert);
@@ -107,11 +106,6 @@ func backfillEdgeChunk(ctx context.Context, s *store.Store, blobs []parseBlobRow
 			return 0, 0, err
 		}
 
-		// A blob below the current resolver version can hold edges an older
-		// version stored; replace them instead of adding to them.
-		if _, err := tx.ExecContext(ctx, "DELETE FROM symbol_edges WHERE src_blob_id = ?", blobID); err != nil {
-			return 0, 0, fmt.Errorf("delete edges of blob %d: %w", blobID, err)
-		}
 		edgesBefore, err := countBlobEdges(ctx, tx, blobID)
 		if err != nil {
 			return 0, 0, err

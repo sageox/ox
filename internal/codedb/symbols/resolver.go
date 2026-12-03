@@ -22,10 +22,11 @@ const ambiguousEdgeCap = 8
 // ResolverVersion is the structural version of Resolve's output. Bump when
 // changing the resolver semantics (new edge kinds, scope rules, confidence
 // policy). ParseSymbols stamps `blobs.edge_version` at this version after
-// inserting edges; BackfillSymbolEdges resolves again every blob whose stored
-// version is below this one, replacing its edges. Version 2 stopped
-// TypeScript calls from resolving to type aliases and interfaces.
-const ResolverVersion = 2
+// inserting edges; BackfillSymbolEdges processes blobs whose stored version
+// is below this one. A bump makes that backfill resolve every parsed blob of
+// every index again. It only inserts, so each edge would be stored twice, and
+// its per-blob counts look up src_blob_id, which symbol_edges has no index for.
+const ResolverVersion = 1
 
 // Resolve produces same-file edges from refs to in-scope symbols (ADR-019
 // phase 1). Drops refs that aren't inside any containing symbol (file-scope
@@ -46,6 +47,17 @@ func Resolve(language string, syms []Symbol, refs []Ref) []Edge {
 	for i := range syms {
 		byName[syms[i].Name] = append(byName[syms[i].Name], i)
 	}
+	// callsByName is byName without the kinds a call never invokes, built once
+	// so that a call does not filter its name's candidates again.
+	callsByName := byName
+	if typeOnly := typeOnlyKinds[language]; typeOnly != nil {
+		callsByName = make(map[string][]int, len(syms))
+		for i := range syms {
+			if !typeOnly[syms[i].Kind] {
+				callsByName[syms[i].Name] = append(callsByName[syms[i].Name], i)
+			}
+		}
+	}
 
 	var edges []Edge
 	for i := range refs {
@@ -53,15 +65,13 @@ func Resolve(language string, syms []Symbol, refs []Ref) []Edge {
 		if ref.ContainingSymIdx < 0 {
 			continue
 		}
-		candidates, ok := byName[ref.RefName]
+		names := byName
+		if ref.Kind == "call" {
+			names = callsByName
+		}
+		candidates, ok := names[ref.RefName]
 		if !ok {
 			continue
-		}
-		if ref.Kind == "call" {
-			candidates = withoutKinds(syms, candidates, typeOnlyKinds[language])
-			if len(candidates) == 0 {
-				continue
-			}
 		}
 		confidence := "inferred"
 		if len(candidates) > 1 {
@@ -92,18 +102,4 @@ func Resolve(language string, syms []Symbol, refs []Ref) []Edge {
 var typeOnlyKinds = map[string]map[string]bool{
 	"typescript": {"type": true, "interface": true},
 	"tsx":        {"type": true, "interface": true},
-}
-
-// withoutKinds returns the candidates whose kind is not in kinds.
-func withoutKinds(syms []Symbol, candidates []int, kinds map[string]bool) []int {
-	if len(kinds) == 0 {
-		return candidates
-	}
-	var kept []int
-	for _, i := range candidates {
-		if !kinds[syms[i].Kind] {
-			kept = append(kept, i)
-		}
-	}
-	return kept
 }
