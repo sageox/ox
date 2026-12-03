@@ -17,6 +17,9 @@ var functionKinds = map[string]bool{
 // extractParams finds the parameter list child and returns its text without outer parens.
 func extractParams(node *gotreesitter.Node, lang *gotreesitter.Language, source []byte) string {
 	paramNode := findChild(node, lang, "parameter_list", "parameters", "formal_parameters", "method_parameters")
+	if paramNode == nil && node.Type(lang) == "arrow_function" {
+		paramNode = node.ChildByFieldName("parameter", lang) // the unparenthesized x of `x => x * 2`
+	}
 	if paramNode == nil {
 		return ""
 	}
@@ -33,6 +36,11 @@ func extractSignature(node *gotreesitter.Node, lang *gotreesitter.Language, sour
 		"field_declaration_list", "declaration_list", "class_body",
 		"constructor_body", "body_statement",
 	)
+	if bodyNode == nil && node.Type(lang) == "arrow_function" {
+		// An arrow function's body can be an expression, such as the JSX of
+		// `() => <div/>`, which the block types above do not cover.
+		bodyNode = node.ChildByFieldName("body", lang)
+	}
 	if bodyNode == nil {
 		// no body found; use the entire node text as signature
 		return collapseWhitespace(string(source[node.StartByte():node.EndByte()]))
@@ -99,15 +107,23 @@ func extractReturnTypeArrow(node *gotreesitter.Node, lang *gotreesitter.Language
 	return ""
 }
 
-// extractReturnTypeAnnotation finds a type_annotation child and strips the leading colon.
+// extractReturnTypeAnnotation returns the return_type field without its
+// leading colon. A type predicate (`v is Obj`) returns a boolean and an
+// assertion (`asserts v is Obj`) returns nothing, so they are stored as
+// boolean and void: returns: matches the stored text by substring, and
+// `returns:Obj` must not list them. The signature keeps the predicate.
 func extractReturnTypeAnnotation(node *gotreesitter.Node, lang *gotreesitter.Language, source []byte) string {
-	typeNode := findChild(node, lang, "type_annotation")
-	if typeNode == nil {
+	rt := node.ChildByFieldName("return_type", lang)
+	if rt == nil {
 		return ""
 	}
-	text := string(source[typeNode.StartByte():typeNode.EndByte()])
-	text = strings.TrimLeft(text, ":")
-	return collapseWhitespace(text)
+	switch rt.Type(lang) {
+	case "type_predicate_annotation":
+		return "boolean"
+	case "asserts_annotation":
+		return "void"
+	}
+	return collapseWhitespace(strings.TrimLeft(textBetween(source, rt.StartByte(), rt.EndByte()), ":"))
 }
 
 // extractReturnTypeCCpp extracts text before function_declarator (the return type precedes the declarator).

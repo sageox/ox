@@ -24,7 +24,7 @@ Your sessions reach your team more reliably, including from the Claude desktop a
 - **A session ox keeps on your machine tells you why** — when a session crosses into another project or git clone, your next prompt says so, names the folder, and gives the commands to share or discard it. `ox session list` shows the reason, and you can now share a session that belongs to your repo.
 - **`ox doctor` and `ox status` agree** — both show unpushed commits instead of "synced" and read the same last sync time. `ox doctor` says when SageOx rejected your login instead of calling it offline.
 - **Clearer answers when something blocks you** — `ox init` tells someone outside the team that their sessions will not upload and links to the page where they can ask to join. A Ledger push that fails names the file or the lock that stopped it.
-- **ox downloads are about 15 MB smaller.**
+- **ox downloads are about 17 MB smaller.**
 
 ### Removed
 
@@ -36,7 +36,7 @@ Your sessions reach your team more reliably, including from the Claude desktop a
 - **Recordings keep the right turns** — turns written while a recording is paused stay out, and recovery no longer adds duplicate turns.
 - **Recordings no longer get stuck** — a visit to the Claude desktop app's shared notes folder, or an AI teammate that has exited, no longer blocks a session, and you can recover a held recording after its AI teammate is gone. Sessions on Windows finish too, and a teammate's machine no longer discards your unfinished session.
 - **Large Ledgers sync again** — a slow pull gets more time instead of failing forever, ox processes take turns writing to the Ledger, and ox reports changes that git sets aside during a sync instead of losing track of them.
-- **Code search is more accurate on large repositories** — the first index of a big repository no longer runs out of memory. `ox code callers` and `ox code callees` no longer swap their answers or hang on recursive code, and regex, globs and filters work in more searches.
+- **Code search is more accurate** — it finds JavaScript and TypeScript functions written as arrow functions, such as React components (run `ox code index --full` to update an existing index). The first index of a big repository no longer runs out of memory. `ox code callers` and `ox code callees` no longer swap their answers or hang on recursive code, and regex, globs and filters work in more searches.
 - **Plans save and review reliably** — plans with a timeline section save again, and a plan whose first push failed still reaches your team's plan list. `ox plan review` accepts the plan ID from a web link, `ox plan save --annotations` stops on a bad file instead of dropping your badges, and plans no longer badge your own work.
 - **Your settings and hooks stay as you left them** — `ox config set` no longer wipes a config file it cannot read, ox keeps hook settings it does not manage (such as a timeout), and a refused `ox init` puts back the committed `.sageox` files.
 - **Terminal output stays readable** — non-ASCII characters and colors no longer break when ox output is piped, and `ox config` fits a 24-row terminal.
@@ -44,6 +44,7 @@ Your sessions reach your team more reliably, including from the Claude desktop a
 ### Security
 
 - **Database passwords stay out of captured sessions** — ox redacts the password in a `mongodb+srv://` link in any letter case and on any host.
+- **Known vulnerabilities fixed in ox's libraries** — ox now builds with Go 1.27.4 and updated OpenTelemetry and `x/net` libraries, which fix three known issues that ox code could reach.
 
 ## [0.27.2] - 2026-11-23
 
