@@ -739,6 +739,8 @@ func handlePrompt(ctx *HookContext) error {
 	if agentID == "" {
 		return nil
 	}
+	touchRecordingOnPrompt(ctx, agentID)
+	continueIdleEndedRecording(ctx, agentID)
 
 	// ADR-020: emit a per-prompt nudge while the session is suspended. This
 	// fires on every UserPromptSubmit so the user cannot silently forget that
@@ -954,6 +956,102 @@ func captureHookEntriesFor(ctx *HookContext, agentID, expectedSessionPath, expec
 		// catches up for this recording
 		Transcript: hookTranscript(ctx.Input),
 	})
+}
+
+// touchRecordingOnPrompt marks a Claude recording active as its prompt lands.
+// It holds the capture lock the daemon's idle recheck takes, so the daemon
+// either sees this turn and keeps the recording, or has already ended it and
+// left the marker continueIdleEndedRecording reads next.
+func touchRecordingOnPrompt(ctx *HookContext, agentID string) {
+	if ctx.AgentType != "claude-code" {
+		return
+	}
+	// only this machine's own recording: a marker a repository or Ledger
+	// writer controls never names where the prompt writes
+	state, local, err := session.LoadAgentRecording(ctx.ProjectRoot, agentID)
+	if err != nil || state == nil || !local {
+		return
+	}
+	err = fileutil.WithFileLock(context.Background(), filepath.Join(state.SessionPath, "raw.jsonl"), func() error {
+		return session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
+			now := time.Now().UTC()
+			s.LastHookAt = &now
+		})
+	})
+	if err != nil {
+		slog.Debug("hook: prompt did not mark the recording active", "agentID", agentID, "error", err)
+	}
+}
+
+// continueIdleEndedRecording starts the recording that continues one the
+// daemon finalized while its owner sat open and idle (sageox/ox#2115). The
+// desktop app sends no new SessionStart when such a conversation resumes, so
+// its first prompt is the only signal; without this every later turn is lost.
+func continueIdleEndedRecording(ctx *HookContext, agentID string) {
+	end, ok := session.IdleEnded(ctx.ProjectRoot, agentID)
+	if !ok {
+		return
+	}
+	// a coworker's stop outranks any marker: never restart what they stopped
+	if session.HasExplicitStop(ctx.ProjectRoot, agentID) {
+		session.ClearIdleEnded(ctx.ProjectRoot, agentID)
+		return
+	}
+	// a marker this machine never started is not a recording here
+	if state, local, err := session.LoadAgentRecording(ctx.ProjectRoot, agentID); err != nil || (state != nil && local) {
+		// the daemon writes the marker before it clears the ended recording:
+		// only another recording makes the marker moot
+		if state != nil && state.SessionID != end.SessionID {
+			session.ClearIdleEnded(ctx.ProjectRoot, agentID)
+		}
+		return
+	}
+	if !config.ResolveSessionRecording(ctx.ProjectRoot).IsAuto() {
+		return
+	}
+	agentSessionID := ""
+	if ctx.Marker != nil {
+		agentSessionID = ctx.Marker.AgentSessionID
+	}
+	if ctx.Input != nil && ctx.Input.SessionID != "" {
+		agentSessionID = ctx.Input.SessionID
+	}
+	status := startSessionRecording(ctx.ProjectRoot, agentID, ctx.AgentType, inheritedParentOf(ctx.ProjectRoot, agentID), end.ContinuesFrom(), agentSessionID)
+	if status == nil || !status.Recording {
+		return
+	}
+	session.ClearIdleEnded(ctx.ProjectRoot, agentID)
+	bindContinuationStart(ctx, agentID, end)
+	slog.Info("hook: continued an idle-finalized recording", "agentID", agentID, "continued_from", end.SessionID)
+}
+
+// bindContinuationStart starts the continuation where the ended recording
+// stopped reading, so the turns it already holds are not recorded twice. Only
+// the transcript this hook names is bound: the idle end marker is a file in
+// the sessions folder, never proof of which transcript is this conversation's.
+func bindContinuationStart(ctx *HookContext, agentID string, end session.IdleEnd) {
+	named := hookTranscript(ctx.Input).Path
+	if named == "" || named != end.SessionFile || end.SourceOffset <= 0 {
+		return
+	}
+	if info, err := os.Stat(named); err != nil || info.Size() < end.SourceOffset {
+		return
+	}
+	err := session.UpdateRecordingStateForAgent(ctx.ProjectRoot, agentID, func(s *session.RecordingState) {
+		if s.SessionFile == "" {
+			s.SessionFile = named
+		}
+		if s.SessionFile != named || s.SourceOffset > 0 {
+			return
+		}
+		s.StartOffset, s.StartOffsetKnown, s.SourceOffset = end.SourceOffset, true, end.SourceOffset
+		// a title Claude gave the session before the boundary, off the record
+		// or in the ended recording, is not new to this one
+		session.SeedTitle(ctx.ProjectRoot, s)
+	})
+	if err != nil {
+		slog.Warn("hook: continuation start not bound; earlier turns are told apart by time", "agentID", agentID, "error", err)
+	}
 }
 
 // hookTranscript is the transcript the agent named on this hook's stdin.

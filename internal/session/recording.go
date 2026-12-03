@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/sageox/agentx"
@@ -1046,21 +1049,22 @@ func isLocalMarker(projectRoot string, known map[startedKey]startedRecording, di
 // repository or Ledger writer can put markers (started_recordings.go): the
 // Ledger checkout's session cache, or the legacy sessions/ folder.
 func inWriterControlledDir(projectRoot, dir string) bool {
-	parent := canonicalPath(filepath.Dir(dir))
-	controlled := []string{filepath.Join(projectRoot, "sessions")}
+	return slices.Contains(writerControlledSessionsDirs(projectRoot), canonicalPath(filepath.Dir(dir)))
+}
+
+// writerControlledSessionsDirs are the canonical sessions folders a repository
+// or Ledger writer can put files in: the legacy sessions/ folder and the
+// Ledger checkout's session cache.
+func writerControlledSessionsDirs(projectRoot string) []string {
+	controlled := []string{canonicalPath(filepath.Join(projectRoot, "sessions"))}
 	if repoID := getRepoIDFromProject(projectRoot); repoID != "" {
 		if ep := getProjectEndpoint(projectRoot); ep != "" {
 			if base := paths.LedgerSessionCacheBase(repoID, ep); base != "" {
-				controlled = append(controlled, filepath.Join(base, "sessions"))
+				controlled = append(controlled, canonicalPath(filepath.Join(base, "sessions")))
 			}
 		}
 	}
-	for _, d := range controlled {
-		if canonicalPath(d) == parent {
-			return true
-		}
-	}
-	return false
+	return controlled
 }
 
 // OwesTailToRecovery reports a recording a stop kept only so recovery can
@@ -1435,6 +1439,8 @@ func MarkExplicitStop(projectRoot, agentID string) error {
 	if err := os.WriteFile(markerPath, []byte(time.Now().UTC().Format(time.RFC3339)), 0600); err != nil {
 		return fmt.Errorf("write explicit stop marker: %w", err)
 	}
+	// a stopped recording is never continued on the next prompt
+	ClearIdleEnded(projectRoot, agentID)
 	return nil
 }
 
@@ -1461,6 +1467,173 @@ func ConsumeExplicitStop(projectRoot, agentID string) bool {
 		_ = os.Remove(legacyPath)
 	}
 	return found
+}
+
+const idleEndedMarker = ".session_idle_ended"
+
+// IdleEnd is what an idle finalize leaves for the owner's next prompt: the
+// recording it ended and where that recording stopped reading its transcript.
+type IdleEnd struct {
+	SessionID    string `json:"session_id"`
+	SessionFile  string `json:"session_file,omitempty"`
+	SourceOffset int64  `json:"source_offset,omitempty"`
+	// NothingSaved is set when the ended recording had no turns to save.
+	NothingSaved bool `json:"nothing_saved,omitempty"`
+}
+
+// ContinuesFrom is the saved session a continuation links to, if any.
+func (e IdleEnd) ContinuesFrom() string {
+	if e.NothingSaved {
+		return ""
+	}
+	return e.SessionID
+}
+
+// MarkIdleEnded records that the daemon finalized this agent's recording
+// because its owner stayed open but idle (sageox/ox#2115). The owner's next
+// prompt reads it to start a recording that continues the ended one.
+func MarkIdleEnded(projectRoot, agentID string, end IdleEnd) error {
+	name, ok := idleEndedMarkerName(agentID)
+	if projectRoot == "" || !ok {
+		return fmt.Errorf("idle end marker needs a project and agent (project=%q agent=%q)", projectRoot, agentID)
+	}
+	dirs := idleEndedWritePaths(projectRoot)
+	if len(dirs) == 0 {
+		return fmt.Errorf("could not write idle end marker for project=%s agent=%s: no sessions directory", projectRoot, agentID)
+	}
+	data, err := json.Marshal(end)
+	if err != nil {
+		return fmt.Errorf("encode idle end marker: %w", err)
+	}
+	// this process's cache, then the XDG default where a hook that resolved
+	// another cache root still finds it
+	if err := writeIdleEndedMarker(dirs[0], name, data); err != nil {
+		return err
+	}
+	for _, dir := range dirs[1:] {
+		err := writeIdleEndedMarker(dir, name, data)
+		if err == nil {
+			continue
+		}
+		// an unwritable default cache holds no copy to read; a stale copy
+		// left there would name the wrong predecessor
+		if rmErr := os.Remove(filepath.Join(dir, name)); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) && !errors.Is(rmErr, syscall.ENOTDIR) {
+			return errors.Join(err, fmt.Errorf("remove stale idle end marker copy: %w", rmErr))
+		}
+		slog.Warn("idle end marker not copied to the default session cache", "agent", agentID, "dir", dir, "err", err)
+	}
+	return nil
+}
+
+func writeIdleEndedMarker(dir, name string, data []byte) error {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return fmt.Errorf("create sessions dir for idle end marker: %w", err)
+	}
+	// confined to dir: a planted link never redirects the write
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return fmt.Errorf("open sessions dir for idle end marker: %w", err)
+	}
+	defer root.Close()
+	if err := fileutil.AtomicWriteBytesInRoot(root, name, data, 0600); err != nil {
+		return fmt.Errorf("write idle end marker: %w", err)
+	}
+	return nil
+}
+
+// IdleEnded reports whether an idle finalize ended this agent's recording.
+func IdleEnded(projectRoot, agentID string) (IdleEnd, bool) {
+	name, ok := idleEndedMarkerName(agentID)
+	if projectRoot == "" || !ok {
+		return IdleEnd{}, false
+	}
+	for _, dir := range oxOwnedSessionsPaths(projectRoot) {
+		data, err := readIdleEndedMarker(dir, name)
+		if err != nil {
+			continue
+		}
+		var end IdleEnd
+		_ = json.Unmarshal(data, &end) // an unreadable one still says the recording ended
+		return end, true
+	}
+	return IdleEnd{}, false
+}
+
+// readIdleEndedMarker reads only a regular marker file, never a link.
+func readIdleEndedMarker(dir, name string) ([]byte, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	info, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("idle end marker %s is not a regular file", name)
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, 64<<10))
+}
+
+// ClearIdleEnded removes the idle end marker once a continuation started.
+func ClearIdleEnded(projectRoot, agentID string) {
+	name, ok := idleEndedMarkerName(agentID)
+	if projectRoot == "" || !ok {
+		return
+	}
+	for _, dir := range oxOwnedSessionsPaths(projectRoot) {
+		_ = os.Remove(filepath.Join(dir, name))
+	}
+}
+
+// idleEndedMarkerName is the agent's idle end marker file name; an agent ID
+// that is not a plain name could point it outside the sessions directory.
+func idleEndedMarkerName(agentID string) (string, bool) {
+	if agentID == "" || agentID == "." || agentID == ".." || filepath.Base(agentID) != agentID {
+		return "", false
+	}
+	return idleEndedMarker + "." + agentID, true
+}
+
+// idleEndedWritePaths are this machine's own session caches, never where a
+// repository or Ledger writer can put files: this process's cache, then the
+// XDG default, which every process searches whatever cache root it resolved.
+func idleEndedWritePaths(projectRoot string) []string {
+	repoID := getRepoIDFromProject(projectRoot)
+	if repoID == "" {
+		return nil
+	}
+	var dirs []string
+	for _, base := range []string{GetContextPath(repoID), paths.DefaultSessionCacheDir(repoID)} {
+		if base == "" {
+			continue
+		}
+		dir := filepath.Join(base, "sessions")
+		if !slices.ContainsFunc(dirs, func(d string) bool { return canonicalPath(d) == canonicalPath(dir) }) {
+			dirs = append(dirs, dir)
+		}
+	}
+	return dirs
+}
+
+// oxOwnedSessionsPaths is sessionsSearchPaths without the folders a repository
+// or Ledger writer controls: a marker that restarts capture, and names the
+// session it continues, must come from this machine.
+func oxOwnedSessionsPaths(projectRoot string) []string {
+	controlled := writerControlledSessionsDirs(projectRoot)
+	var owned []string
+	for _, dir := range sessionsSearchPaths(projectRoot) {
+		if !slices.Contains(controlled, canonicalPath(dir)) {
+			owned = append(owned, dir)
+		}
+	}
+	return owned
 }
 
 // sessionsSearchPaths returns the sessions directory paths to search for reads.
@@ -1530,6 +1703,28 @@ const staleEmptyThreshold = 48 * time.Hour
 // even with a dead PID. Handles the race where FindAgentAncestorPID() returns
 // a transient shell PID that dies immediately after session start.
 const GhostGracePeriod = 10 * time.Minute
+
+// OwnerIdleFinalizeAfter is how long a Claude recording whose owner process
+// stays open may go without a hook before the daemon finalizes it. The desktop
+// app keeps every sidebar session's process alive and sends no SessionEnd;
+// the owner's next prompt continues the recording (sageox/ox#2115).
+const OwnerIdleFinalizeAfter = 24 * time.Hour
+
+// OwnerIdleFinalizes reports whether an idle Claude recording in projectRoot
+// is finalized while its owner lives. Only auto mode continues it on the next
+// prompt; a recording started by hand would end with nothing to resume it.
+func OwnerIdleFinalizes(projectRoot string) bool {
+	return projectRoot != "" && config.ResolveSessionRecording(projectRoot).IsAuto()
+}
+
+// IdleFor is how long the recording has gone without a hook: since its last
+// one, else since it started.
+func (r *RecordingState) IdleFor() time.Duration {
+	if r.LastHookAt != nil {
+		return time.Since(*r.LastHookAt)
+	}
+	return time.Since(r.StartedAt)
+}
 
 // orphanStubGracePeriod is how long a header-only session dir must exist before
 // the marker-independent orphan sweep (CleanupOrphanedStubsInDir) will remove
@@ -2297,6 +2492,12 @@ func seedTitle(projectRoot string, state *RecordingState) {
 		return
 	}
 	state.LastTitleSHA256, state.StartTitleSHA256 = seed, seed
+}
+
+// SeedTitle is seedTitle for a caller that moves a recording's start boundary
+// after it began, as a continuation of an idle-ended recording does.
+func SeedTitle(projectRoot string, state *RecordingState) {
+	seedTitle(projectRoot, state)
 }
 
 // startTitleDigest is the digest of the title in effect at state's start
