@@ -1592,6 +1592,31 @@ func TestPlan_UnprefixedCatalogNameNeverEatsAHandAuthoredSkill(t *testing.T) {
 		"the user's file now holds ox's catalog content")
 }
 
+// TestPlan_UnrecordedSkillConflictSaysWhatOxKnows pins the words of the conflict
+// for a skill file ox has no record of writing.
+//
+// Failure prevented: the conflict says "not managed by ox", which reads as a
+// stranger's file, when the same state is a skill a teammate's ox committed and
+// this machine has no lockfile entry for. The doctor's repair text keys on
+// ReasonUnrecordedSkill, so the planner must emit exactly that reason.
+func TestPlan_UnrecordedSkillConflictSaysWhatOxKnows(t *testing.T) {
+	repo := t.TempDir()
+	target := sharedTarget()
+	targets := []adapterprotocol.SkillTarget{target}
+	source := fakeCatalog{revision: "rev-1", skill: unprefixedFixtureSkill("1.0.0", "SHIPPED BY OX")}
+	desired := DesiredSkills{Targets: []string{target.Key}}
+
+	skillPath := filepath.Join(repo, ".agents", "skills", "widget", "SKILL.md")
+	require.NoError(t, os.MkdirAll(filepath.Dir(skillPath), 0o755))
+	require.NoError(t, os.WriteFile(skillPath, []byte("---\nname: widget\ndescription: committed elsewhere\n---\nbody\n"), 0o644))
+
+	plan, err := planWithSource(repo, "1.0.0", desired, targets, source)
+	require.NoError(t, err)
+	require.Len(t, plan.Conflicts, 1)
+	require.Equal(t, ReasonUnrecordedSkill, plan.Conflicts[0].Reason)
+	require.NotContains(t, plan.Conflicts[0].Reason, "not managed by ox")
+}
+
 // TestPlan_InstalledCatalogSkillIsStillRestoredAfterALocalEdit bounds the proof
 // above, and is the reason the first-install reclaim and the per-file ownership
 // rule are two different predicates rather than one.

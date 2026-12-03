@@ -136,6 +136,12 @@ This command will:
 
 Use --team to specify a team by name, slug, or ID, or let ox init prompt you.
 
+On a second machine, git pull the repo first, then run 'ox login' and 'ox init'.
+If .sageox/ is already committed, ox init sets up this machine instead: it
+installs the git hooks (they do not travel with git pull), restores the
+gitignored skills, and syncs your team's context. It does not register the repo
+again, and it changes no committed file.
+
 After setup and sync, run 'ox session import' to preview and choose
 past Claude Code or Codex sessions from this repo for your team's Ledger.
 
@@ -349,6 +355,14 @@ func runInit() error {
 		if err != nil {
 			return err
 		}
+	}
+
+	// A repo another machine already initialized and committed is joined, not
+	// initialized again. --force, --team and --agents each ask for something a
+	// join does not do (re-initialize, rebind, change the agent files), so they
+	// keep the first-run path.
+	if !initForce && initTeamFlag == "" && !initAgentsFlagWasSet() && joinableInitializedRepo(gitRoot) {
+		return runInitJoin(gitRoot)
 	}
 
 	// check if remote already has .sageox/ (prevents duplicate init race condition)
@@ -1061,58 +1075,7 @@ func runInit() error {
 			cli.PrintSuccess(fmt.Sprintf("Registered with SageOx (team: %s)", formatTeamLabel(selectedTeamName, resp.TeamID)))
 		}
 
-		// fetch git credentials from /api/v1/cli/repos (source of truth for team context URLs)
-		if err := fetchAndSaveGitCredentials(regClient); err != nil {
-			slog.Warn("failed to fetch git credentials", "error", err)
-		} else {
-			if !initQuiet {
-				cli.PrintPreserved("Git credentials synced")
-			}
-			// update marker file with cached URLs from credentials
-			if err := updateMarkerWithCachedURLs(sageoxDir, cfg.RepoID, endpoint.Get()); err != nil {
-				slog.Debug("failed to update marker with cached URLs", "error", err)
-			}
-		}
-
-		// start daemon and trigger sync (clone team contexts and ledger)
-		// per IPC architecture: init starts daemon if not running
-		if daemon.IsRunning() {
-			client := daemon.NewClientForCurrentRepo()
-			if err := client.RequestSync(); err != nil {
-				slog.Debug("failed to request sync from running daemon", "error", err)
-			} else {
-				daemonSynced = true
-			}
-		} else {
-			if err := autoStartDaemon(); err != nil {
-				slog.Debug("failed to auto-start daemon", "error", err)
-			} else {
-				// wait up to 2s for daemon to be ready, then request sync.
-				// on slow machines or under Gatekeeper verification this may
-				// not be enough -- the daemon's own timer will sync later.
-				healthy := false
-				for i := 0; i < 20; i++ {
-					time.Sleep(100 * time.Millisecond)
-					if daemon.IsHealthy() == nil {
-						healthy = true
-						break
-					}
-				}
-				if healthy {
-					client := daemon.NewClientForCurrentRepo()
-					if err := client.RequestSync(); err != nil {
-						slog.Debug("failed to request sync after daemon start", "error", err)
-					} else {
-						daemonSynced = true
-					}
-				} else {
-					slog.Debug("daemon did not become healthy within 2s after auto-start; sync deferred to daemon timer")
-					if !initQuiet {
-						cli.PrintInfo("Background sync starting — run " + cli.StyleCommand.Render("ox status") + " to check progress")
-					}
-				}
-			}
-		}
+		daemonSynced = syncMachineWithTeam(regClient, sageoxDir, cfg.RepoID, true)
 	}
 
 	// Both successful paths have a repo ID, even if registration was skipped.
@@ -1210,6 +1173,75 @@ func runInit() error {
 	}
 
 	return nil
+}
+
+// syncMachineWithTeam makes this machine able to reach the team: it saves the
+// git credentials for the project's endpoint, then starts the daemon (or asks
+// the running one) to clone the team context and ledger. The daemon half is
+// best effort: its own timer syncs later. It reports whether a sync request
+// was accepted, so the next steps can say whether `ox sync` is still needed.
+//
+// Shared by first-time init and by the second-machine join, so both leave a
+// machine in the same state. updateMarker is false for the join, which must not
+// edit a committed file.
+func syncMachineWithTeam(regClient *api.RepoClient, sageoxDir, repoID string, updateMarker bool) (daemonSynced bool) {
+	// fetch git credentials from /api/v1/cli/repos (source of truth for team context URLs)
+	if err := fetchAndSaveGitCredentials(regClient); err != nil {
+		slog.Warn("failed to fetch git credentials", "error", err)
+	} else {
+		if !initQuiet {
+			cli.PrintPreserved("Git credentials synced")
+		}
+		// update marker file with cached URLs from credentials. The marker is a
+		// committed file: the join leaves it alone.
+		if updateMarker {
+			if err := updateMarkerWithCachedURLs(sageoxDir, repoID, endpoint.Get()); err != nil {
+				slog.Debug("failed to update marker with cached URLs", "error", err)
+			}
+		}
+	}
+
+	// start daemon and trigger sync (clone team contexts and ledger)
+	// per IPC architecture: init starts daemon if not running
+	if daemon.IsRunning() {
+		client := daemon.NewClientForCurrentRepo()
+		if err := client.RequestSync(); err != nil {
+			slog.Debug("failed to request sync from running daemon", "error", err)
+		} else {
+			daemonSynced = true
+		}
+	} else {
+		if err := autoStartDaemon(); err != nil {
+			slog.Debug("failed to auto-start daemon", "error", err)
+		} else {
+			// wait up to 2s for daemon to be ready, then request sync.
+			// on slow machines or under Gatekeeper verification this may
+			// not be enough -- the daemon's own timer will sync later.
+			healthy := false
+			for i := 0; i < 20; i++ {
+				time.Sleep(100 * time.Millisecond)
+				if daemon.IsHealthy() == nil {
+					healthy = true
+					break
+				}
+			}
+			if healthy {
+				client := daemon.NewClientForCurrentRepo()
+				if err := client.RequestSync(); err != nil {
+					slog.Debug("failed to request sync after daemon start", "error", err)
+				} else {
+					daemonSynced = true
+				}
+			} else {
+				slog.Debug("daemon did not become healthy within 2s after auto-start; sync deferred to daemon timer")
+				if !initQuiet {
+					cli.PrintInfo("Background sync starting — run " + cli.StyleCommand.Render("ox status") + " to check progress")
+				}
+			}
+		}
+	}
+
+	return daemonSynced
 }
 
 // printInitSessionImportStep is deterministic setup help, independent of tips.
@@ -2640,19 +2672,7 @@ func installAgentHooks(gitRoot string, quiet bool, selectedAgents map[string]boo
 	}
 
 	// install git commit hooks (prepare-commit-msg for trailers)
-	if HasGitHooks(gitRoot) {
-		if !quiet {
-			cli.PrintPreserved("Git commit hooks")
-		}
-	} else {
-		if err := InstallGitHooks(gitRoot); err != nil {
-			cli.PrintWarning(fmt.Sprintf("Could not install git commit hooks: %v", err))
-		} else {
-			if !quiet {
-				cli.PrintSuccess("Installed git commit hooks")
-			}
-		}
-	}
+	ensureGitCommitHooks(gitRoot, quiet)
 
 	return normalizeAdapterFilesWritten(gitRoot, installedHooks)
 }

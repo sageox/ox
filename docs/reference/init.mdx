@@ -30,6 +30,12 @@ This command will:
 
 Use --team to specify a team by name, slug, or ID, or let ox init prompt you.
 
+On a second machine, git pull the repo first, then run 'ox login' and 'ox init'.
+If .sageox/ is already committed, ox init sets up this machine instead: it
+installs the git hooks (they do not travel with git pull), restores the
+gitignored skills, and syncs your team's context. It does not register the repo
+again, and it changes no committed file.
+
 After setup and sync, run 'ox session import' to preview and choose
 past Claude Code or Codex sessions from this repo for your team's Ledger.
 
