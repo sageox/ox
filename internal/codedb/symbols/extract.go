@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	gotreesitter "github.com/odvcencio/gotreesitter"
 	"github.com/odvcencio/gotreesitter/grammars/c"
@@ -48,11 +49,15 @@ var langs = map[string]struct {
 	"php":        {php.Language, phpTagsQuery},
 }
 
+// queries holds one compiled tags query per language, keyed by the language's
+// name in langs. Extract shares them because a query's first execution
+// analyzes it against the grammar, which takes about 20 ms for C++ and 40 ms
+// for Ruby, longer than parsing a small file. A gotreesitter.Query is safe for
+// concurrent Execute calls.
+var queries sync.Map
+
 // Extract parses source code in the given language and returns symbol
 // definitions and references using tree-sitter tags queries.
-// Parses the source only once: TagIncremental returns both tags and the
-// parsed tree, which is then reused for type-info extraction (signature,
-// return type, params) — avoiding a redundant second parse.
 func Extract(source, language string) ([]Symbol, []Ref) {
 	if source == "" {
 		return nil, nil
@@ -68,58 +73,73 @@ func Extract(source, language string) ([]Symbol, []Ref) {
 	}
 	lang := l.language()
 
-	tagger, err := gotreesitter.NewTagger(lang, l.tagsQuery)
+	q, ok := queries.Load(language)
+	if !ok {
+		compiled, err := gotreesitter.NewQuery(l.tagsQuery, lang)
+		if err != nil {
+			return nil, nil
+		}
+		q, _ = queries.LoadOrStore(language, compiled)
+	}
+
+	srcBytes := []byte(source)
+	tree, err := gotreesitter.NewParser(lang).Parse(srcBytes)
 	if err != nil {
 		return nil, nil
 	}
-
-	// Single parse: TagIncremental returns both tags and the parsed tree,
-	// so extractTypeInfoFromTree can reuse the tree instead of parsing again.
-	srcBytes := []byte(source)
-	tags, tree := tagger.TagIncremental(srcBytes, nil)
-	if tree != nil {
-		defer tree.Release()
-	}
-	if len(tags) == 0 {
-		return nil, nil
-	}
+	defer tree.Release()
 
 	var syms []Symbol
 	var refs []Ref
 	var refStartBytes []uint32
 
-	for _, tag := range tags {
-		switch {
-		case strings.HasPrefix(tag.Kind, "definition."):
-			kind := strings.TrimPrefix(tag.Kind, "definition.")
-			syms = append(syms, Symbol{
-				Name:      tag.Name,
+	for _, m := range q.(*gotreesitter.Query).Execute(tree) {
+		// Every pattern captures the name as @name and the definition or
+		// reference node under its kind.
+		var name, tagged gotreesitter.QueryCapture
+		for _, c := range m.Captures {
+			if c.Name == "name" {
+				name = c
+			} else {
+				tagged = c
+			}
+		}
+		nameText, nameRange, span := name.Text(srcBytes), name.Range(), tagged.Range()
+		if nameText == "" {
+			continue // a zero-width name node that error recovery inserted
+		}
+		if kind, ok := strings.CutPrefix(tagged.Name, "definition."); ok {
+			sym := Symbol{
+				Name:      nameText,
 				Kind:      kind,
-				Line:      int(tag.NameRange.StartPoint.Row) + 1,
-				Col:       int(tag.NameRange.StartPoint.Column) + 1,
-				EndLine:   int(tag.Range.EndPoint.Row) + 1,
-				EndCol:    int(tag.Range.EndPoint.Column) + 1,
+				Line:      int(nameRange.StartPoint.Row) + 1,
+				Col:       int(nameRange.StartPoint.Column) + 1,
+				EndLine:   int(span.EndPoint.Row) + 1,
+				EndCol:    int(span.EndPoint.Column) + 1,
 				ParentIdx: -1,
-				startByte: tag.Range.StartByte,
-				endByte:   tag.Range.EndByte,
-			})
-
-		case strings.HasPrefix(tag.Kind, "reference."):
-			kind := strings.TrimPrefix(tag.Kind, "reference.")
+				startByte: span.StartByte,
+				endByte:   span.EndByte,
+			}
+			if functionKinds[kind] {
+				sym.Params = extractParams(tagged.Node, lang, srcBytes)
+				sym.Signature = extractSignature(tagged.Node, lang, srcBytes)
+				sym.ReturnType = extractReturnType(tagged.Node, lang, language, srcBytes)
+			}
+			syms = append(syms, sym)
+		} else if kind, ok := strings.CutPrefix(tagged.Name, "reference."); ok {
 			refs = append(refs, Ref{
-				RefName:          tag.Name,
+				RefName:          nameText,
 				Kind:             kind,
-				Line:             int(tag.NameRange.StartPoint.Row) + 1,
-				Col:              int(tag.NameRange.StartPoint.Column) + 1,
+				Line:             int(nameRange.StartPoint.Row) + 1,
+				Col:              int(nameRange.StartPoint.Column) + 1,
 				ContainingSymIdx: -1,
 			})
-			refStartBytes = append(refStartBytes, tag.NameRange.StartByte)
+			refStartBytes = append(refStartBytes, nameRange.StartByte)
 		}
 	}
 
 	assignParents(syms)
 	assignContainingSymbols(syms, refs, refStartBytes)
-	extractTypeInfoFromTree(lang, language, srcBytes, tree, syms)
 
 	return syms, refs
 }

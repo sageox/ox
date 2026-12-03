@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -601,6 +602,90 @@ function make_invoice(): Invoice {
 	}
 }
 
+// TestExtract_OneNamePerCallAndTypedef checks calls and typedefs that a tags
+// query can record under a name the code does not call or define, or not
+// record at all.
+// Failures prevented: a pattern that names no field tags every child of that
+// type, so `store.find(key)` records a call to `store`, `HashMap::new()` a
+// call to `HashMap`, and `typedef sqlite3_int64 i64` a definition of
+// `sqlite3_int64`; and gotreesitter v0.59.0 parses some calls with explicit
+// type arguments (`decode[Row](raw)`, `await invoke<Row[]>(cmd)`) with another
+// node as the call's function, so the patterns copied from it record no call.
+func TestExtract_OneNamePerCallAndTypedef(t *testing.T) {
+	t.Parallel()
+	const typescript = `async function load(): Promise<void> {
+  const rows = await invoke<Row[]>("read");
+  const user = await client.get<User>("/me");
+  if (!config.has<boolean>("enabled")) return;
+  if (!ready<boolean>()) return;
+  render(rows, user);
+}
+`
+	const typedefs = `typedef sqlite3_int64 i64;
+typedef struct store { int n; } store_t;
+typedef unsigned short u_short, ushort;
+`
+	for _, tc := range []struct {
+		lang, src string
+		defs      []string // "kind name", in the order Extract returns them
+		calls     []string
+	}{
+		{
+			lang: "go",
+			src: `package main
+
+func load() {
+	store := runtime.NewStore[state]()
+	cache, _ := lru.New[string, *Entry](64)
+	rows := decode[Row](raw)
+	use(merge[Row](rows, cache), store)
+}
+`,
+			defs:  []string{"function load"},
+			calls: []string{"NewStore", "New", "decode", "use", "merge"},
+		},
+		{
+			lang: "python",
+			src: `def load(store):
+    rows = store.find("a")
+    self.cache.put(rows)
+    return Store.build(rows)
+`,
+			defs:  []string{"function load"},
+			calls: []string{"find", "put", "build"},
+		},
+		{lang: "typescript", src: typescript, defs: []string{"function load"}, calls: []string{"invoke", "get", "has", "ready", "render"}},
+		{lang: "tsx", src: typescript, defs: []string{"function load"}, calls: []string{"invoke", "get", "has", "ready", "render"}},
+		{
+			lang: "rust",
+			src: `fn load() {
+    let cache = HashMap::new();
+    std::mem::swap(&mut a, &mut b);
+    Self::store(cache);
+}
+`,
+			defs:  []string{"function load"},
+			calls: []string{"new", "swap", "store"},
+		},
+		{lang: "c", src: typedefs, defs: []string{"type i64", "type store", "type store_t", "type u_short", "type ushort"}},
+		{lang: "cpp", src: typedefs, defs: []string{"type i64", "type store", "type store_t", "type u_short", "type ushort"}},
+	} {
+		t.Run(tc.lang, func(t *testing.T) {
+			t.Parallel()
+			syms, refs := Extract(tc.src, tc.lang)
+			var defs, calls []string
+			for _, s := range syms {
+				defs = append(defs, s.Kind+" "+s.Name)
+			}
+			for _, r := range refs {
+				calls = append(calls, r.RefName)
+			}
+			assert.Equal(t, tc.defs, defs)
+			assert.Equal(t, tc.calls, calls)
+		})
+	}
+}
+
 func TestExtract_AllLanguages(t *testing.T) {
 	t.Parallel()
 
@@ -771,21 +856,41 @@ func TestExtract_C_ReturnType(t *testing.T) {
 	t.Fatal("did not find add function")
 }
 
+// TestExtract_LargeFile extracts generated Go files of 1,000 and 4,000 methods
+// and compares how long each takes.
+// Failure prevented: Extract's time grows with the square of a file's function
+// count, so one generated file at ParseSymbols' 1 MiB limit takes 16 s instead
+// of 150 ms, and a repository of them does not finish its first index. Looking
+// each function's node up from the root of the tree did that on gotreesitter
+// v0.59.0: 4,000 methods took 19 times as long as 1,000. They now take 4 times
+// as long.
 func TestExtract_LargeFile(t *testing.T) {
 	if testing.Short() {
-		t.Skip("large generated source is a full-suite regression case")
+		t.Skip("parses 650 KiB of generated source: seconds under -race")
 	}
-
-	t.Parallel()
-	var b strings.Builder
-	b.WriteString("package main\n\n")
-	for i := 0; i < 500; i++ {
-		fmt.Fprintf(&b, "func f%d() {}\n", i)
+	// Not parallel: the assertion compares two timings.
+	extract := func(methods int) time.Duration {
+		var b strings.Builder
+		b.WriteString("package main\n\n")
+		for i := range methods {
+			fmt.Fprintf(&b, "func (s *Server) Handle%[1]d(ctx context.Context, req *Request%[1]d) (*Response%[1]d, error) {\n\treturn s.impl.Handle%[1]d(ctx, req)\n}\n\n", i)
+		}
+		start := time.Now()
+		syms, _ := Extract(b.String(), "go")
+		elapsed := time.Since(start)
+		require.Len(t, syms, methods)
+		return elapsed
 	}
-	syms, _ := Extract(b.String(), "go")
-	if len(syms) < 500 {
-		t.Errorf("expected >= 500 symbols from large file, got %d", len(syms))
+	extract(10) // the first call loads the grammar and analyzes the tags query
+	small := extract(1000)
+	// Three tries, so one slow run on a busy machine does not fail the test.
+	var large time.Duration
+	for range 3 {
+		if large = extract(4000); large < 10*small {
+			return
+		}
 	}
+	t.Errorf("4,000 methods took %s and 1,000 took %s: over 10 times as long for 4 times the code", large, small)
 }
 
 // TestExtract_ParseMemoryIsReleased checks that a parse's memory is released
