@@ -145,7 +145,7 @@ func planSkillTarget(repoRoot string, target adapterprotocol.SkillTarget, select
 					migrationOwned = true
 				}
 				if !migrationOwned {
-					plan.addConflict(target.Key, skillPath, "existing skill is not managed by ox")
+					plan.addConflict(target.Key, skillPath, ReasonUnrecordedSkill)
 					for _, file := range skill.Files {
 						path := filepath.ToSlash(filepath.Join(skillRoot, file.Path))
 						desiredPaths[path] = struct{}{}
