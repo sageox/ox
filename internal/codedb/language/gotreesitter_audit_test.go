@@ -27,7 +27,7 @@ import (
 //  1. Compare the diff against upstream tree-sitter / tree-sitter-go.
 //  2. Update the constant to match the new go.sum line.
 //  3. Note the audit findings in the commit message.
-const expectedGotreesitterSum = `github.com/odvcencio/gotreesitter v0.59.0 h1:dV+ToYtz58Kn6jnVko71TvwQeWPVIL9qnup2zA9axbU=`
+const expectedGotreesitterSum = `github.com/odvcencio/gotreesitter v1.0.0-rc.2 h1:0UJ4pMqCGJSkjx3tb+bpr/HscrFGmWzyl02CESoVv3s=`
 
 // TestGotreesitterPinned asserts the expected content-hash line is
 // present in go.sum. If this test fails, someone changed the dependency
