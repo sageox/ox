@@ -228,10 +228,19 @@ func idleNoticeFor(s *session.RecordingState) string {
 	}
 	if left := session.OwnerIdleFinalizeAfter - idle; left > 0 {
 		return fmt.Sprintf("AI coworker app open but idle %s; this session is saved in %s, and its next prompt continues it",
-			formatDurationHuman(idle), formatDurationHuman(left.Round(time.Hour)))
+			formatDurationHuman(idle), formatDurationHuman(idleNoticeCountdown(left)))
 	}
 	return fmt.Sprintf("AI coworker app open but idle %s; the daemon saves this session on its next pass, and its next prompt continues it",
 		formatDurationHuman(idle))
+}
+
+// idleNoticeCountdown rounds the time left to the hour, or below an hour to
+// the minute, so a nonzero countdown never reads as zero.
+func idleNoticeCountdown(left time.Duration) time.Duration {
+	if left >= time.Hour {
+		return left.Round(time.Hour)
+	}
+	return max(left.Round(time.Minute), time.Minute)
 }
 
 // buildSessionRecordingEntry maps a RecordingState into the multi-session

@@ -1047,21 +1047,22 @@ func isLocalMarker(projectRoot string, known map[startedKey]startedRecording, di
 // repository or Ledger writer can put markers (started_recordings.go): the
 // Ledger checkout's session cache, or the legacy sessions/ folder.
 func inWriterControlledDir(projectRoot, dir string) bool {
-	parent := canonicalPath(filepath.Dir(dir))
-	controlled := []string{filepath.Join(projectRoot, "sessions")}
+	return slices.Contains(writerControlledSessionsDirs(projectRoot), canonicalPath(filepath.Dir(dir)))
+}
+
+// writerControlledSessionsDirs are the canonical sessions folders a repository
+// or Ledger writer can put files in: the legacy sessions/ folder and the
+// Ledger checkout's session cache.
+func writerControlledSessionsDirs(projectRoot string) []string {
+	controlled := []string{canonicalPath(filepath.Join(projectRoot, "sessions"))}
 	if repoID := getRepoIDFromProject(projectRoot); repoID != "" {
 		if ep := getProjectEndpoint(projectRoot); ep != "" {
 			if base := paths.LedgerSessionCacheBase(repoID, ep); base != "" {
-				controlled = append(controlled, filepath.Join(base, "sessions"))
+				controlled = append(controlled, canonicalPath(filepath.Join(base, "sessions")))
 			}
 		}
 	}
-	for _, d := range controlled {
-		if canonicalPath(d) == parent {
-			return true
-		}
-	}
-	return false
+	return controlled
 }
 
 // OwesTailToRecovery reports a recording a stop kept only so recovery can
@@ -1494,19 +1495,18 @@ func MarkIdleEnded(projectRoot, agentID string, end IdleEnd) error {
 	if projectRoot == "" || !ok {
 		return fmt.Errorf("idle end marker needs a project and agent (project=%q agent=%q)", projectRoot, agentID)
 	}
-	dir := resolveSessionsWritePath(projectRoot)
+	dir := idleEndedWritePath(projectRoot)
 	if dir == "" {
 		return fmt.Errorf("could not write idle end marker for project=%s agent=%s: no sessions directory", projectRoot, agentID)
 	}
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return fmt.Errorf("create sessions dir for idle end marker: %w", err)
 	}
 	data, err := json.Marshal(end)
 	if err != nil {
 		return fmt.Errorf("encode idle end marker: %w", err)
 	}
-	// confined to dir: a link a Ledger contributor planted there never
-	// redirects the write
+	// confined to dir: a planted link never redirects the write
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return fmt.Errorf("open sessions dir for idle end marker: %w", err)
@@ -1578,13 +1578,28 @@ func idleEndedMarkerName(agentID string) (string, bool) {
 	return idleEndedMarker + "." + agentID, true
 }
 
-// oxOwnedSessionsPaths is sessionsSearchPaths without the legacy repo folder:
-// a marker that restarts capture must never come from repository content.
+// idleEndedWritePath is this machine's own sessions cache: an idle end
+// marker never goes where a repository or Ledger writer can put files.
+func idleEndedWritePath(projectRoot string) string {
+	repoID := getRepoIDFromProject(projectRoot)
+	if repoID == "" {
+		return ""
+	}
+	contextPath := GetContextPath(repoID)
+	if contextPath == "" {
+		return ""
+	}
+	return filepath.Join(contextPath, "sessions")
+}
+
+// oxOwnedSessionsPaths is sessionsSearchPaths without the folders a repository
+// or Ledger writer controls: a marker that restarts capture, and names the
+// session it continues, must come from this machine.
 func oxOwnedSessionsPaths(projectRoot string) []string {
-	legacy := filepath.Join(projectRoot, "sessions")
+	controlled := writerControlledSessionsDirs(projectRoot)
 	var owned []string
 	for _, dir := range sessionsSearchPaths(projectRoot) {
-		if dir != legacy {
+		if !slices.Contains(controlled, canonicalPath(dir)) {
 			owned = append(owned, dir)
 		}
 	}

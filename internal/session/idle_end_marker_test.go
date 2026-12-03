@@ -67,3 +67,28 @@ func TestIdleEnded_NeverFollowsAPlantedLink(t *testing.T) {
 	_, ok := IdleEnded(projectRoot, "OxLink1")
 	assert.False(t, ok)
 }
+
+// A Ledger contributor can put files in the Ledger checkout's session cache,
+// so a marker there never names the session a continuation links to; ox
+// writes its own markers only to this machine's cache.
+func TestIdleEnded_NeverTrustsTheLedgerCache(t *testing.T) {
+	projectRoot, sessionsBase := setupRecordingTestWithSessionsBase(t, t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	cfg := `{"config_version":"2","repo_id":"test-repo-id","endpoint":"https://test.sageox.ai"}`
+	require.NoError(t, os.WriteFile(filepath.Join(projectRoot, ".sageox", "config.json"), []byte(cfg), 0o644))
+	ledgerBase := resolveSessionsWritePath(projectRoot)
+	require.NotEmpty(t, ledgerBase)
+	require.NotEqual(t, sessionsBase, ledgerBase, "the test needs a Ledger session cache")
+
+	require.NoError(t, os.MkdirAll(ledgerBase, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(ledgerBase, idleEndedMarker+".OxLedger1"), []byte(`{"session_id":"ses_forged"}`), 0o600))
+	_, ok := IdleEnded(projectRoot, "OxLedger1")
+	assert.False(t, ok, "a marker in the Ledger cache never restarts capture")
+
+	require.NoError(t, MarkIdleEnded(projectRoot, "OxLedger2", IdleEnd{SessionID: "ses_idle"}))
+	assert.FileExists(t, filepath.Join(sessionsBase, idleEndedMarker+".OxLedger2"))
+	assert.NoFileExists(t, filepath.Join(ledgerBase, idleEndedMarker+".OxLedger2"))
+	end, ok := IdleEnded(projectRoot, "OxLedger2")
+	require.True(t, ok)
+	assert.Equal(t, "ses_idle", end.SessionID)
+}

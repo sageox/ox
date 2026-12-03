@@ -33,6 +33,8 @@ func TestIdleNoticeFor(t *testing.T) {
 	}{
 		{"claude idle three hours", session.RecordingState{WorkspacePath: "/repo", AdapterName: "claude-code", ParentPID: live, StartedAt: time.Now().Add(-5 * time.Hour), LastHookAt: ago(3 * time.Hour)},
 			[]string{"idle 3 hours", "saved in 21 hours", "next prompt continues it"}},
+		{"claude idle fifteen minutes short of the threshold", session.RecordingState{WorkspacePath: "/repo", AdapterName: "claude-code", ParentPID: live, StartedAt: time.Now().Add(-30 * time.Hour), LastHookAt: ago(23*time.Hour + 45*time.Minute)},
+			[]string{"saved in 15 minutes"}},
 		{"claude idle past the threshold", session.RecordingState{WorkspacePath: "/repo", AdapterName: "claude-code", ParentPID: live, StartedAt: time.Now().Add(-30 * time.Hour), LastHookAt: ago(25 * time.Hour)},
 			[]string{"idle 25 hours", "next pass"}},
 		{"claude with no hook since it started", session.RecordingState{WorkspacePath: "/repo", AdapterName: "claude-code", ParentPID: live, StartedAt: time.Now().Add(-2 * time.Hour)},

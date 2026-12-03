@@ -107,7 +107,7 @@ func writeLiveOwnerMarkerAt(t *testing.T, recPath, adapter string, startedAt tim
 func TestMarkIdleEnded_FailureKeepsTheRecording(t *testing.T) {
 	recPath := filepath.Join(t.TempDir(), ".recording.json")
 	require.NoError(t, os.WriteFile(recPath, []byte(`{"agent_id":"../escape","session_id":"ses_idle"}`), 0o600))
-	_, err := markIdleEnded(recPath, t.TempDir(), 0)
+	_, err := markIdleEnded(recPath, t.TempDir())
 	assert.Error(t, err)
 }
 
@@ -117,9 +117,7 @@ func TestOweIdleTail_PrunedTranscriptOwesNothing(t *testing.T) {
 	recPath := filepath.Join(t.TempDir(), ".recording.json")
 	body := `{"session_id":"ses_idle","session_file":"` + filepath.Join(t.TempDir(), "pruned.jsonl") + `"}`
 	require.NoError(t, os.WriteFile(recPath, []byte(body), 0o600))
-	end, err := oweIdleTail(recPath)
-	require.NoError(t, err)
-	assert.Zero(t, end)
+	require.NoError(t, oweIdleTail(recPath))
 	data, err := os.ReadFile(recPath)
 	require.NoError(t, err)
 	assert.NotContains(t, string(data), "final_drain_pending")
@@ -131,9 +129,7 @@ func TestOweIdleTail_UnboundRecordingOwesItsTail(t *testing.T) {
 	dir := t.TempDir()
 	recPath := filepath.Join(dir, ".recording.json")
 	require.NoError(t, os.WriteFile(recPath, []byte(`{"session_id":"ses_idle","session_path":"`+dir+`"}`), 0o600))
-	end, err := oweIdleTail(recPath)
-	require.NoError(t, err)
-	assert.Zero(t, end)
+	require.NoError(t, oweIdleTail(recPath))
 	data, err := os.ReadFile(recPath)
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"final_drain_pending": true`)
@@ -148,8 +144,7 @@ func TestOweIdleTail_UnreadableTranscriptRetries(t *testing.T) {
 	recPath := filepath.Join(dir, ".recording.json")
 	body := `{"session_id":"ses_idle","session_file":"` + filepath.Join(notDir, "t.jsonl") + `"}`
 	require.NoError(t, os.WriteFile(recPath, []byte(body), 0o600))
-	_, err := oweIdleTail(recPath)
-	assert.Error(t, err)
+	assert.Error(t, oweIdleTail(recPath))
 }
 
 // A recording started under manual publishing is never idle-finalized: its
@@ -171,4 +166,28 @@ func TestIsStaleRecording_IdleClaudeOwnerWithManualPublishingKeepsItsRecording(t
 	stale, _, method := isStaleRecording(recPath, info, nil, slog.Default())
 	assert.False(t, stale)
 	assert.Equal(t, stalenessPIDAlive, method)
+}
+
+// A transcript Claude is still finishing a record in keeps the recording:
+// the reader leaves that record unread, and the continuation's time filter
+// would drop it once finished. One left unfinished for a day is finalized.
+func TestOweIdleTail_TranscriptEndingMidRecordWaits(t *testing.T) {
+	dir := t.TempDir()
+	transcript := filepath.Join(dir, "t.jsonl")
+	require.NoError(t, os.WriteFile(transcript, []byte("{\"type\":\"user\"}\n{\"type\":\"assis"), 0o600))
+	recPath := filepath.Join(dir, ".recording.json")
+	body := `{"session_id":"ses_idle","session_file":"` + transcript + `"}`
+	require.NoError(t, os.WriteFile(recPath, []byte(body), 0o600))
+
+	assert.Error(t, oweIdleTail(recPath))
+	data, err := os.ReadFile(recPath)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "final_drain_pending")
+
+	old := time.Now().Add(-25 * time.Hour)
+	require.NoError(t, os.Chtimes(transcript, old, old))
+	require.NoError(t, oweIdleTail(recPath))
+
+	require.NoError(t, os.WriteFile(transcript, []byte("{\"type\":\"user\"}\n"), 0o600))
+	require.NoError(t, oweIdleTail(recPath))
 }
