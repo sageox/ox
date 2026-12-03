@@ -62,21 +62,32 @@ const functionValueTagsPatterns = `
 (pair key: (property_identifier) @name value: [(arrow_function) (function_expression)] @definition.function)
 `
 
-// javascriptTagsQuery ends with ox's functionValueTagsPatterns.
+// javascriptTagsQuery ends with ox's additions: a private method
+// (`#compute() {}`) and a call to a private member (`this.#reset()`), which the
+// copied patterns miss because they name only public property names; a class
+// field holding a function (`handleClick = () => {}`), tagged as a method of
+// its class; then functionValueTagsPatterns. Like those, the class field
+// pattern captures the function itself.
 const javascriptTagsQuery = `
 (function_declaration (identifier) @name) @definition.function
 (method_definition (property_identifier) @name) @definition.method
 (class_declaration (identifier) @name) @definition.class
 (call_expression (identifier) @name) @reference.call
 (call_expression (member_expression (property_identifier) @name)) @reference.call
+(method_definition (private_property_identifier) @name) @definition.method
+(call_expression (member_expression (private_property_identifier) @name)) @reference.call
+(field_definition property: [(property_identifier) (private_property_identifier)] @name value: [(arrow_function) (function_expression)] @definition.method)
 ` + functionValueTagsPatterns
 
 // typescriptTagsQuery serves both the typescript and tsx grammars. It ends
-// with four patterns that ox adds for a call with explicit type arguments
-// after `await` or a unary operator, then ox's functionValueTagsPatterns.
-// gotreesitter v0.59.0 parses `await invoke<Row[]>(cmd)` and
-// `!config.has<boolean>(key)` with the await or unary expression as the call's
-// function, which the copied patterns miss.
+// with ox's additions: four patterns for a call with explicit type arguments
+// after `await` or a unary operator; private methods and calls to private
+// members, as javascriptTagsQuery has, including the await and unary forms;
+// type aliases and abstract classes, which the copied patterns leave out; a
+// class field holding a function, tagged as a method of its class like
+// javascriptTagsQuery's; then functionValueTagsPatterns. gotreesitter v0.59.0 parses
+// `await invoke<Row[]>(cmd)` and `!config.has<boolean>(key)` with the await or
+// unary expression as the call's function, which the copied patterns miss.
 const typescriptTagsQuery = `
 (function_declaration (identifier) @name) @definition.function
 (method_definition (property_identifier) @name) @definition.method
@@ -89,6 +100,13 @@ const typescriptTagsQuery = `
 (call_expression function: (await_expression (member_expression property: (property_identifier) @name))) @reference.call
 (call_expression function: (unary_expression argument: (identifier) @name)) @reference.call
 (call_expression function: (unary_expression argument: (member_expression property: (property_identifier) @name))) @reference.call
+(method_definition (private_property_identifier) @name) @definition.method
+(call_expression (member_expression (private_property_identifier) @name)) @reference.call
+(call_expression function: (await_expression (member_expression property: (private_property_identifier) @name))) @reference.call
+(call_expression function: (unary_expression argument: (member_expression property: (private_property_identifier) @name))) @reference.call
+(type_alias_declaration name: (type_identifier) @name) @definition.type
+(abstract_class_declaration name: (type_identifier) @name) @definition.class
+(public_field_definition name: [(property_identifier) (private_property_identifier)] @name value: [(arrow_function) (function_expression)] @definition.method)
 ` + functionValueTagsPatterns
 
 // rustTagsQuery's scoped call pattern is ox's. It replaces the copied

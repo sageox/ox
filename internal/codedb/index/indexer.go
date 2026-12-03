@@ -2033,7 +2033,7 @@ func ParseSymbols(ctx context.Context, s *store.Store, progress ProgressFunc) (P
 		// ADR-019 phase 1: resolve same-file edges (caller → callee) using
 		// the in-memory syms/refs we already extracted. Phase 1 is intra-blob
 		// only — cross-file resolution comes in later phases.
-		if err := insertSymbolEdges(tx, blob.id, syms, refs, symDBIDs); err != nil {
+		if err := insertSymbolEdges(tx, blob.id, blob.language, syms, refs, symDBIDs); err != nil {
 			return stats, fmt.Errorf("insert symbol edges: %w", err)
 		}
 		// Stamp the resolver version on the blob so BackfillSymbolEdges can
@@ -2066,8 +2066,8 @@ func ParseSymbols(ctx context.Context, s *store.Store, progress ProgressFunc) (P
 // them in batches. ADR-019 phase 1 only emits intra-blob edges; cross-file
 // resolution comes later. No-op when the resolver returns nothing
 // (refs without same-file matches stay in symbol_refs for the name-fallback path).
-func insertSymbolEdges(tx *sql.Tx, blobID int64, syms []symbols.Symbol, refs []symbols.Ref, symDBIDs []int64) error {
-	edges := symbols.Resolve(syms, refs)
+func insertSymbolEdges(tx *sql.Tx, blobID int64, language string, syms []symbols.Symbol, refs []symbols.Ref, symDBIDs []int64) error {
+	edges := symbols.Resolve(language, syms, refs)
 	if len(edges) == 0 {
 		return nil
 	}
