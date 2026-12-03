@@ -87,7 +87,7 @@ func emitPublicPrimeForNonMember(cmd *cobra.Command, projectRoot string, textMod
 	}
 	// A checkout can still hold native Team Skills projected earlier; a revoked
 	// or unreadable approval must refuse the prime here as on the full path.
-	if _, _, err := reconcileSkillInventoryIfStale(projectRoot); err != nil {
+	if _, _, err := reconcileSkillInventoryForPrime(projectRoot); err != nil {
 		return true, fmt.Errorf("cannot prime with an unverified skill inventory: %w", err)
 	}
 	return true, writePublicPrime(cmd, projectRoot, bundle, textMode, true)

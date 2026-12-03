@@ -16,10 +16,11 @@ package skillmanager
 // the ownership drift the digest model exists to prevent.
 //
 // The lock is advisory POSIX flock(2) on a file beside the journal, and it is
-// deliberately NON-BLOCKING: prime must never wait on a lock, and a doctor run
-// that silently blocked would look like a hang. A caller that loses the race
-// gets ErrApplyInProgress and decides for itself — prime skips in silence,
-// doctor says so out loud.
+// deliberately NON-BLOCKING: a prime that blocked would stall a session start
+// for as long as the holder took, and a doctor run that silently blocked would
+// look like a hang. A caller that loses the race gets ErrApplyInProgress and
+// decides for itself — prime tries again for a few seconds and then refuses
+// (reconcileSkillInventoryForPrime in cmd/ox), doctor says so out loud.
 //
 // flock is per-open-file-description, so this correctly serializes two
 // goroutines in one process as well as two processes. Windows gets the same
