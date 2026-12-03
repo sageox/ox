@@ -24,6 +24,7 @@ func TestHookLabels_InstallAndRefresh(t *testing.T) {
 				home := t.TempDir()
 				t.Setenv("HOME", home)
 				t.Setenv("USERPROFILE", home)
+				t.Setenv("CODEX_HOME", "")
 				params := adapterprotocol.HookParams{RepoRoot: t.TempDir(), Scope: scope}
 				path := resolveHooksPath(params.RepoRoot, scope)
 				// Include an MCP hook and fields this adapter doesn't interpret.

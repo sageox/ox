@@ -57,6 +57,41 @@ Codex tracks trust against the hook definition. After refreshing labels,
 review and trust the changed SageOx hooks again in Codex's hook review UI or
 with `/hooks` in the CLI. SageOx does not grant trust on the coworker's behalf.
 
+## Command rule for Codex's sandbox
+
+Codex's default sandbox blocks the writes `ox agent prime` makes to
+`~/.local/share/sageox` and `.sageox/agent_instances`, so it could succeed on one
+run and fail on the next with no sign why. `ox init` and
+`ox integrate install --codex` therefore also write `.codex/rules/sageox.rules`
+(`$CODEX_HOME/rules/sageox.rules`, or `~/.codex/rules/sageox.rules`, with
+`--user`; user-wide hooks and rules both follow `CODEX_HOME`).
+
+The file holds one rule: `ox agent prime` has `decision = "prompt"`. Codex then
+asks to run it outside the sandbox, up front, instead of failing inside it.
+**Nothing is allowed without a prompt.** An allow rule is unsafe today:
+
+| Command | Why no allow rule |
+| --- | --- |
+| `ox agent <id> ...` | A rule cannot wildcard the session id, and an `ox agent` prefix would also approve `session delete`. |
+| `ox murmur` | Flags placed before a subcommand reach `delete`, which a prefix rule cannot see. |
+| `ox session push-summary` | It takes arbitrary `--session-dir` paths. |
+| `ox agent prime` | It rewrites a file under `.sageox/agent_instances`, inside a workspace the agent controls. Allow it only once that store refuses symlinks. |
+
+Codex applies the strictest matching rule, so another rules file cannot loosen
+this one. To allow priming without a prompt, delete the `ox-managed` line at the
+top of the file and change `decision` to `"allow"`: ox then never touches the
+file again.
+
+Codex reads rules at startup, so restart Codex after installing. It loads
+project rules only for a trusted project. A rule matches the word `ox`, so Codex
+runs whichever `ox` your PATH finds first: keep the SageOx `ox` first on PATH.
+ox replaces the file when it refreshes the integration and removes it on
+uninstall, but never touches a `sageox.rules` file that lacks the `ox-managed`
+marker line, and never writes through a symlink. `ox doctor` does not yet check
+that the rules file is present: re-run `ox integrate install --codex` after
+upgrading. Check the rule with
+`codex execpolicy check --rules .codex/rules/sageox.rules -- ox agent prime`.
+
 ## Verification
 
 `cmd/ox-adapter-codex/hooks_labels_test.go` checks labels for fresh and existing
