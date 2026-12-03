@@ -623,6 +623,7 @@ func TestExtract_OneNamePerCallAndTypedef(t *testing.T) {
 `
 	const typedefs = `typedef sqlite3_int64 i64;
 typedef struct store { int n; } store_t;
+typedef unsigned short u_short, ushort;
 `
 	for _, tc := range []struct {
 		lang, src string
@@ -666,8 +667,8 @@ func load() {
 			defs:  []string{"function load"},
 			calls: []string{"new", "swap", "store"},
 		},
-		{lang: "c", src: typedefs, defs: []string{"type i64", "type store", "type store_t"}},
-		{lang: "cpp", src: typedefs, defs: []string{"type i64", "type store", "type store_t"}},
+		{lang: "c", src: typedefs, defs: []string{"type i64", "type store", "type store_t", "type u_short", "type ushort"}},
+		{lang: "cpp", src: typedefs, defs: []string{"type i64", "type store", "type store_t", "type u_short", "type ushort"}},
 	} {
 		t.Run(tc.lang, func(t *testing.T) {
 			t.Parallel()
