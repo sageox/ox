@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Improved
 
-- **ox downloads are about 15 MB smaller** — a sixth less to download and install, and code search finds exactly what it did before.
+- **ox downloads are about 17 MB smaller** — a fifth less to download and install, and code search finds exactly what it did before.
 
 ### Removed
 
@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Code search finds JavaScript and TypeScript functions written as arrow functions** — React components and handlers such as `const Card = () => …`, functions assigned with `exports.load = function () {}`, and functions in object literals now show up in `type:symbol`, `calls:` and `calledby:`, and calls inside them count toward them instead of the enclosing function. `ox code index --full` brings an existing index up to date.
 - **Claude desktop app sessions reach the Ledger** — the desktop app keeps each sidebar session's process running and never ends it, so its recordings stayed on your laptop. ox now saves a Claude session that has had no activity for 24 hours even while the app is open, and the next prompt you send in that conversation starts a new recording linked to it, beginning where the saved one stopped. `ox session status` says when an open Claude session is idle and when it will be saved (JSON: `idle_notice`) (#2115).
 - **A session held back from upload tells you why, and waits for your review** — when a session's transcript is held on your machine because it crossed into another project, ox now says so on your next prompt, names the folder, and gives the commands that release or discard it. Your AI coworker is told to ask you first and never to release or discard a held session on its own. While any held sessions remain, including ones an older ox held back, each `ox agent prime` says how many wait for your review and that `ox doctor` lists them. Before, only `ox session status` and `ox doctor` said so, hours later. `ox session list` now shows the reason under each session that stays local (JSON: `local_reason`).
 - **You can now share a session held back for work in a git clone inside your repo** — a session that works inside another git clone in your repo, such as `.runtime/<site>/.sites-checkout`, is still held back, whatever your `.gitignore` says. If that work belongs to your repo, run `ox agent <id> session recover --release-quarantine <session>` to share it with your team; before, that release always refused. A clone that is an Ox project of its own stays separate.
