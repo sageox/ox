@@ -72,3 +72,25 @@ func TestQuarantineReasonText_IsOneCleanBoundedLine(t *testing.T) {
 	assert.LessOrEqual(t, len([]rune(QuarantineReasonText(strings.Repeat("x", 1000)))), 303)
 	assert.Contains(t, QuarantineReasonText(""), "ownership review", "no stored reason still says why")
 }
+
+// Failure prevented: a session held for a reason other than manual publishing,
+// or whose hold marker cannot be read, lists with no reason at all, so the
+// coworker cannot tell why it never reached the Ledger.
+func TestLocalReasonFor_NamesEveryKindOfHold(t *testing.T) {
+	hold := func(t *testing.T, marker string) string {
+		t.Helper()
+		dir := t.TempDir()
+		if marker != "" {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, HeldMarkerFile), []byte(marker), 0o600))
+		}
+		return dir
+	}
+	assert.Contains(t, localReasonFor(hold(t, `{"reason":"deleted_on_server"}`), "", true), "deleted on SageOx")
+	assert.Equal(t, "held on this machine", localReasonFor(hold(t, `{"reason":"a_reason_a_newer_ox_wrote"}`), "", true),
+		"a reason this ox does not know still says the session is held")
+	assert.Equal(t, "held on this machine", localReasonFor(hold(t, "not json"), "", true),
+		"an unreadable hold marker still says the session is held")
+	assert.Equal(t, "the quarantine", localReasonFor(hold(t, `{"reason":"manual_publishing"}`), "the quarantine", true),
+		"a quarantine reason comes first")
+	assert.Empty(t, localReasonFor(hold(t, ""), "", false), "negative control: a session not held has no reason")
+}

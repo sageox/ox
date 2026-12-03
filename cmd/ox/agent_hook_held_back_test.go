@@ -4,14 +4,18 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sageox/agentx"
 	"github.com/sageox/ox/internal/agentinstance"
+	"github.com/sageox/ox/internal/paths"
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/stretchr/testify/assert"
@@ -548,4 +552,78 @@ func TestHeldBackNotice_NamesTheFolderWhenTheStopPathWrapsTheReason(t *testing.T
 	assert.Contains(t, notice, "session recover --release-quarantine 2026-01-01T10-00-u-OxA")
 	// negative control: a reason with no folder gets the generic notice
 	assert.NotContains(t, heldBackNotice("OxA", "n", "something else"), "session recover")
+}
+
+// Failure prevented: an agent holds two held-back recordings and the notice
+// names the older one, whose release command the coworker then runs on the
+// wrong session.
+func TestHeldBackNotice_NamesTheNewestHoldFirst(t *testing.T) {
+	// fake time, so the second recording starts a minute later in its own folder
+	synctest.Test(t, func(t *testing.T) {
+		projectRoot, agentID, _ := setupHandleAfterToolTest(t)
+		older, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+		require.NoError(t, err)
+		require.NoError(t, session.MarkSourceRejected(projectRoot, agentID))
+		time.Sleep(2 * time.Minute)
+		newer, err := session.StartRecording(projectRoot, session.StartRecordingOptions{AgentID: agentID, AdapterName: "claude-code", Username: "testuser"})
+		require.NoError(t, err)
+		require.NotEqual(t, older.SessionPath, newer.SessionPath)
+		require.NoError(t, session.MarkSourceRejected(projectRoot, agentID))
+
+		var out bytes.Buffer
+		emitHeldBackNotice(&out, projectRoot, agentID)
+		assert.Contains(t, out.String(), "Recording "+session.GetSessionName(newer.SessionPath)+" is held back", "the newest hold first")
+		out.Reset()
+		emitHeldBackNotice(&out, projectRoot, agentID)
+		assert.Contains(t, out.String(), "Recording "+session.GetSessionName(older.SessionPath)+" is held back", "then the older one, on the next prompt")
+	})
+}
+
+// Failure prevented: a prompt with no project or agent, or an unreadable
+// registry of the recordings ox started, breaks the prompt instead of staying
+// silent, or announces a marker nothing shows this machine started.
+func TestHeldBackNotice_FailsOpen(t *testing.T) {
+	projectRoot, agentID, _ := setupHandleAfterToolTest(t)
+	require.NoError(t, session.MarkSourceRejected(projectRoot, agentID))
+	for name, call := range map[string]func(io.Writer){
+		"no project root": func(w io.Writer) { emitHeldBackNotice(w, "", agentID) },
+		"no agent ID":     func(w io.Writer) { emitHeldBackNotice(w, projectRoot, "") },
+	} {
+		var out bytes.Buffer
+		call(&out)
+		assert.Empty(t, out.String(), name)
+	}
+	assert.Empty(t, heldSessionsReminder(""), "a reminder that cannot count says nothing")
+
+	// a registry that cannot be read shows nothing as started here: stay silent
+	registry := filepath.Join(paths.DataDir(), "started-recordings.json")
+	require.True(t, strings.HasPrefix(registry, os.Getenv("XDG_DATA_HOME")+string(os.PathSeparator)),
+		"the test touches only its own data folder: %s", registry)
+	require.NoError(t, os.RemoveAll(registry))
+	require.NoError(t, os.MkdirAll(registry, 0o755))
+	var out bytes.Buffer
+	emitHeldBackNotice(&out, projectRoot, agentID)
+	assert.Empty(t, out.String(), "the hold is still there, but nothing shows this machine started it")
+	heldRecording(t, projectRoot, agentID) // the hold itself is untouched
+}
+
+// Failure prevented: a stored reason a Ledger writer shaped (no quotes, an
+// empty folder, control characters, a very long name) reaches the model raw,
+// or makes the notice print a folder that is not one.
+func TestForeignCwdOf_OnlyReturnsAQuotedBoundedFolder(t *testing.T) {
+	for _, tt := range []struct {
+		name, reason, want string
+		ok                 bool
+	}{
+		{name: "not quoted", reason: "cwd outside repo: /plain/path"},
+		{name: "an empty folder", reason: `cwd outside repo: ""`},
+		{name: "control characters removed", reason: `cwd outside repo: "/a\a‮b"`, want: `"/ab"`, ok: true},
+		{name: "a long name is cut", reason: `cwd outside repo: "/` + strings.Repeat("x", 300) + `"`, want: `"/` + strings.Repeat("x", 199) + `..."`, ok: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := foreignCwdOf(tt.reason)
+			assert.Equal(t, tt.ok, ok)
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
