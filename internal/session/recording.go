@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/sageox/agentx"
@@ -1503,13 +1505,22 @@ func MarkIdleEnded(projectRoot, agentID string, end IdleEnd) error {
 	if err != nil {
 		return fmt.Errorf("encode idle end marker: %w", err)
 	}
-	// this process's cache, and the XDG default where a hook that resolved
-	// another cache root still finds it; every copy must hold, or a stale one
-	// could still be read
-	for _, dir := range dirs {
-		if err := writeIdleEndedMarker(dir, name, data); err != nil {
-			return err
+	// this process's cache, then the XDG default where a hook that resolved
+	// another cache root still finds it
+	if err := writeIdleEndedMarker(dirs[0], name, data); err != nil {
+		return err
+	}
+	for _, dir := range dirs[1:] {
+		err := writeIdleEndedMarker(dir, name, data)
+		if err == nil {
+			continue
 		}
+		// an unwritable default cache holds no copy to read; a stale copy
+		// left there would name the wrong predecessor
+		if rmErr := os.Remove(filepath.Join(dir, name)); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) && !errors.Is(rmErr, syscall.ENOTDIR) {
+			return errors.Join(err, fmt.Errorf("remove stale idle end marker copy: %w", rmErr))
+		}
+		slog.Warn("idle end marker not copied to the default session cache", "agent", agentID, "dir", dir, "err", err)
 	}
 	return nil
 }
@@ -2481,6 +2492,12 @@ func seedTitle(projectRoot string, state *RecordingState) {
 		return
 	}
 	state.LastTitleSHA256, state.StartTitleSHA256 = seed, seed
+}
+
+// SeedTitle is seedTitle for a caller that moves a recording's start boundary
+// after it began, as a continuation of an idle-ended recording does.
+func SeedTitle(projectRoot string, state *RecordingState) {
+	seedTitle(projectRoot, state)
 }
 
 // startTitleDigest is the digest of the title in effect at state's start

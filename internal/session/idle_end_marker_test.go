@@ -130,3 +130,17 @@ func TestMarkIdleEnded_EveryCopyMustHold(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(blocked, "x"), 0o700))
 	assert.Error(t, MarkIdleEnded(projectRoot, "OxCopies1", IdleEnd{SessionID: "ses_idle"}))
 }
+
+// Failure prevented: a default cache this process cannot write holds no copy
+// to go stale, yet it failed the marker and so blocked every idle save.
+func TestMarkIdleEnded_UnwritableDefaultCacheHoldsNoCopy(t *testing.T) {
+	projectRoot, sessionsBase := setupRecordingTestWithSessionsBase(t, t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	repoID := getRepoIDFromProject(projectRoot)
+	base := paths.DefaultSessionCacheDir(repoID)
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	require.NoError(t, os.MkdirAll(filepath.Dir(base), 0o700))
+	require.NoError(t, os.WriteFile(base, nil, 0o600))
+	require.NoError(t, MarkIdleEnded(projectRoot, "OxCopies2", IdleEnd{SessionID: "ses_idle"}))
+	assert.FileExists(t, filepath.Join(sessionsBase, idleEndedMarker+".OxCopies2"))
+}

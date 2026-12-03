@@ -1045,6 +1045,9 @@ func bindContinuationStart(ctx *HookContext, agentID string, end session.IdleEnd
 			return
 		}
 		s.StartOffset, s.StartOffsetKnown, s.SourceOffset = end.SourceOffset, true, end.SourceOffset
+		// a title Claude gave the session before the boundary, off the record
+		// or in the ended recording, is not new to this one
+		session.SeedTitle(ctx.ProjectRoot, s)
 	})
 	if err != nil {
 		slog.Warn("hook: continuation start not bound; earlier turns are told apart by time", "agentID", agentID, "error", err)

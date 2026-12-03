@@ -32,7 +32,8 @@ func TestClaudeDesktopIdleSession_IsFinalizedAndItsNextPromptContinuesIt(t *test
 	earlier := time.Now().UTC()
 	r.append(native,
 		r.turn(native, "user", "FIRST-PROMPT: add a retry budget", earlier),
-		r.turn(native, "assistant", "FIRST-REPLY: budget added", earlier.Add(time.Second)))
+		r.turn(native, "assistant", "FIRST-REPLY: budget added", earlier.Add(time.Second)),
+		`{"type":"ai-title","aiTitle":"Add a retry budget","sessionId":"`+native+`"}`)
 	r.afterTool(agentID)
 	first := r.recording(agentID)
 	require.NotNil(t, first)
@@ -80,6 +81,8 @@ func TestClaudeDesktopIdleSession_IsFinalizedAndItsNextPromptContinuesIt(t *test
 	require.NotNil(t, second, "the next prompt starts a recording")
 	assert.NotEqual(t, first.SessionID, second.SessionID)
 	assert.Equal(t, first.SessionID, second.ContinuedFromSessionID, "the new recording continues the finalized one")
+	assert.NotEmpty(t, second.LastTitleSHA256, "the title in effect at the boundary is not new to the continuation")
+	assert.Equal(t, second.StartTitleSHA256, second.LastTitleSHA256)
 	r.requireCaptured(agentID, []string{"SECOND-PROMPT", "SECOND-REPLY"}, []string{"FIRST-PROMPT", "FIRST-REPLY", "FIRST-TAIL"})
 
 	// a later prompt in the continued recording starts nothing new
