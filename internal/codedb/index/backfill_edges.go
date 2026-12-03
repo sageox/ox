@@ -21,8 +21,9 @@ type BackfillStats struct {
 // memory and tx duration on huge repos.
 const backfillChunkSize = 256
 
-// BackfillSymbolEdges resolves and inserts symbol_edges for parsed blobs that
-// don't yet have edges at the current resolver version (ADR-019 phase 1).
+// BackfillSymbolEdges resolves symbol_edges for parsed blobs below the current
+// resolver version (ADR-019 phase 1), replacing the edges an older version
+// stored for them.
 //
 // Idempotent: blobs with edge_version >= ResolverVersion are skipped. Runs
 // pure-SQL (load symbols + symbol_refs, in-memory resolve, batched insert);
@@ -39,19 +40,19 @@ func BackfillSymbolEdges(ctx context.Context, s *store.Store, progress ProgressF
 	var stats BackfillStats
 
 	rows, err := s.QueryContext(ctx,
-		"SELECT id FROM blobs WHERE parsed = 1 AND edge_version < ?",
+		"SELECT id, COALESCE(language, '') FROM blobs WHERE parsed = 1 AND edge_version < ?",
 		symbols.ResolverVersion)
 	if err != nil {
 		return stats, fmt.Errorf("query blobs needing edge backfill: %w", err)
 	}
-	var blobIDs []int64
+	var blobs []parseBlobRow
 	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
+		var b parseBlobRow
+		if err := rows.Scan(&b.id, &b.language); err != nil {
 			rows.Close()
 			return stats, fmt.Errorf("scan blob id: %w", err)
 		}
-		blobIDs = append(blobIDs, id)
+		blobs = append(blobs, b)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -59,21 +60,21 @@ func BackfillSymbolEdges(ctx context.Context, s *store.Store, progress ProgressF
 	}
 	rows.Close()
 
-	if len(blobIDs) == 0 {
+	if len(blobs) == 0 {
 		report("Edge backfill: nothing to do (all parsed blobs at current resolver version).")
 		return stats, nil
 	}
-	report(fmt.Sprintf("Edge backfill: %d blobs to process", len(blobIDs)))
+	report(fmt.Sprintf("Edge backfill: %d blobs to process", len(blobs)))
 
-	for start := 0; start < len(blobIDs); start += backfillChunkSize {
-		end := min(start+backfillChunkSize, len(blobIDs))
-		bp, ei, err := backfillEdgeChunk(ctx, s, blobIDs[start:end])
+	for start := 0; start < len(blobs); start += backfillChunkSize {
+		end := min(start+backfillChunkSize, len(blobs))
+		bp, ei, err := backfillEdgeChunk(ctx, s, blobs[start:end])
 		stats.BlobsProcessed += bp
 		stats.EdgesInserted += ei
 		if err != nil {
 			return stats, err
 		}
-		report(fmt.Sprintf("Edge backfill: %d/%d blobs", end, len(blobIDs)))
+		report(fmt.Sprintf("Edge backfill: %d/%d blobs", end, len(blobs)))
 	}
 
 	report(fmt.Sprintf("Edge backfill complete: %d blobs, %d edges inserted",
@@ -84,14 +85,15 @@ func BackfillSymbolEdges(ctx context.Context, s *store.Store, progress ProgressF
 // backfillEdgeChunk processes one chunk's worth of blobs in a single tx.
 // Returns counts only on a successful commit; on any error the tx rolls back
 // and (0, 0, err) is returned so accumulated stats stay consistent.
-func backfillEdgeChunk(ctx context.Context, s *store.Store, blobIDs []int64) (blobsProcessed, edgesInserted uint64, err error) {
+func backfillEdgeChunk(ctx context.Context, s *store.Store, blobs []parseBlobRow) (blobsProcessed, edgesInserted uint64, err error) {
 	tx, err := s.Begin()
 	if err != nil {
 		return 0, 0, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer tx.Rollback()
 
-	for _, blobID := range blobIDs {
+	for _, blob := range blobs {
+		blobID := blob.id
 		if err := ctx.Err(); err != nil {
 			return 0, 0, err
 		}
@@ -105,11 +107,16 @@ func backfillEdgeChunk(ctx context.Context, s *store.Store, blobIDs []int64) (bl
 			return 0, 0, err
 		}
 
+		// A blob below the current resolver version can hold edges an older
+		// version stored; replace them instead of adding to them.
+		if _, err := tx.ExecContext(ctx, "DELETE FROM symbol_edges WHERE src_blob_id = ?", blobID); err != nil {
+			return 0, 0, fmt.Errorf("delete edges of blob %d: %w", blobID, err)
+		}
 		edgesBefore, err := countBlobEdges(ctx, tx, blobID)
 		if err != nil {
 			return 0, 0, err
 		}
-		if err := insertSymbolEdges(tx, blobID, syms, refs, symDBIDs); err != nil {
+		if err := insertSymbolEdges(tx, blobID, blob.language, syms, refs, symDBIDs); err != nil {
 			return 0, 0, fmt.Errorf("backfill edges for blob %d: %w", blobID, err)
 		}
 		edgesAfter, err := countBlobEdges(ctx, tx, blobID)

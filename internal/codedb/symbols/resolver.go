@@ -22,10 +22,10 @@ const ambiguousEdgeCap = 8
 // ResolverVersion is the structural version of Resolve's output. Bump when
 // changing the resolver semantics (new edge kinds, scope rules, confidence
 // policy). ParseSymbols stamps `blobs.edge_version` at this version after
-// inserting edges; BackfillSymbolEdges processes blobs whose stored version
-// is below this one. It only inserts edges, so a bump also needs it to delete
-// a blob's existing edges first, or every edge is stored twice.
-const ResolverVersion = 1
+// inserting edges; BackfillSymbolEdges resolves again every blob whose stored
+// version is below this one, replacing its edges. Version 2 stopped
+// TypeScript calls from resolving to type aliases and interfaces.
+const ResolverVersion = 2
 
 // Resolve produces same-file edges from refs to in-scope symbols (ADR-019
 // phase 1). Drops refs that aren't inside any containing symbol (file-scope
@@ -35,8 +35,10 @@ const ResolverVersion = 1
 // Confidence policy: one same-file match → "inferred" (heuristic but high
 // signal in most languages); multiple matches → "ambiguous", emitted as one
 // edge per candidate up to ambiguousEdgeCap. Reserve "extracted" for later
-// phases that consult the language's actual scope/import rules.
-func Resolve(syms []Symbol, refs []Ref) []Edge {
+// phases that consult the language's actual scope/import rules. language is
+// the blob's language, which decides the kinds a call can never invoke
+// (typeOnlyKinds).
+func Resolve(language string, syms []Symbol, refs []Ref) []Edge {
 	if len(syms) == 0 || len(refs) == 0 {
 		return nil
 	}
@@ -56,7 +58,10 @@ func Resolve(syms []Symbol, refs []Ref) []Edge {
 			continue
 		}
 		if ref.Kind == "call" {
-			candidates = callTargets(syms, candidates)
+			candidates = withoutKinds(syms, candidates, typeOnlyKinds[language])
+			if len(candidates) == 0 {
+				continue
+			}
 		}
 		confidence := "inferred"
 		if len(candidates) > 1 {
@@ -78,28 +83,25 @@ func Resolve(syms []Symbol, refs []Ref) []Edge {
 	return edges
 }
 
-// callTargets drops a call's type and interface candidates when a function
-// shares their name. A TypeScript type alias or interface can share its name
-// with a function (`type Widget` and `function Widget`) but is never what a
-// call invokes. Methods do not count: a Go type can share its name with a
-// method, and `T(x)` is then a conversion to the type. Classes and structs
-// stay candidates, because calling a class is how Python constructs one, and a
-// call whose only matches are types, such as the Go conversion `MyInt(x)`,
-// keeps them.
-func callTargets(syms []Symbol, candidates []int) []int {
-	hasFunction := false
-	for _, i := range candidates {
-		if syms[i].Kind == "function" {
-			hasFunction = true
-			break
-		}
-	}
-	if !hasFunction {
+// typeOnlyKinds holds, per language, the symbol kinds a call never invokes. A
+// TypeScript type alias, interface or enum (tagged "type") can share its name
+// with a function (`type Widget` and `function Widget`), and a call by that
+// name invokes the function. In other languages a type can be what a call
+// invokes: Go converts with `MyInt(x)`, and a Rust tuple struct, tagged
+// "type", constructs with `Header(n)`.
+var typeOnlyKinds = map[string]map[string]bool{
+	"typescript": {"type": true, "interface": true},
+	"tsx":        {"type": true, "interface": true},
+}
+
+// withoutKinds returns the candidates whose kind is not in kinds.
+func withoutKinds(syms []Symbol, candidates []int, kinds map[string]bool) []int {
+	if len(kinds) == 0 {
 		return candidates
 	}
 	var kept []int
 	for _, i := range candidates {
-		if kind := syms[i].Kind; kind != "type" && kind != "interface" {
+		if !kinds[syms[i].Kind] {
 			kept = append(kept, i)
 		}
 	}
