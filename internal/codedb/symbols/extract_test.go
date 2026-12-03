@@ -405,8 +405,11 @@ class DataService {
 // Failure prevented: a definition or call form drops out of CodeDB, a pattern
 // that matches any child records a receiver as a call (`orders.get(id)`
 // recorded `orders`) or an endless method's body as a second method
-// (`def total = subtotal` recorded `subtotal`), or a signature runs past the
-// header into the body.
+// (`def total = subtotal` recorded `subtotal`), a signature runs past the
+// header into the body, or a JavaScript or TypeScript function bound to a name
+// (`const List = () => <ul/>`, `exports.start = function () {}`,
+// `{ save: () => {} }`) is no symbol, so its calls count toward the enclosing
+// function.
 func TestExtract_DefinitionsAndCalls(t *testing.T) {
 	t.Parallel()
 	type def struct{ Kind, Name, Parent, ReturnType, Params, Signature string }
@@ -572,6 +575,108 @@ function make_invoice(): Invoice {
 			calls: []call{
 				{"error_log", "log"}, {"log", "pay"}, {"send", "pay"}, {"validate", "pay"}, {"positive", "validate"},
 				{"Invoice", "make_invoice"}, {"Notifier", "make_invoice"}, {"Clock", "make_invoice"}, {"audit", "make_invoice"},
+			},
+		},
+		{
+			lang: "javascript",
+			src: `const API_URL = "/api";
+
+const fetchJSON = async (path) => {
+  const res = await fetch(API_URL + path);
+  return res.json();
+};
+
+const double = x => x * 2;
+
+function render(items) {
+  return items.map(double).join(",");
+}
+
+const handlers = {
+  save: () => fetchJSON("/save"),
+  load: function (id) {
+    return fetchJSON("/load/" + id);
+  },
+};
+
+module.exports.start = function () {
+  handlers.save();
+  render([1, 2]);
+};
+
+class Store {
+  refresh() {
+    this.onChange = () => render([]);
+  }
+}
+`,
+			defs: []def{
+				{"function", "fetchJSON", "", "", "path", "async (path) =>"},
+				{"function", "double", "", "", "x", "x =>"},
+				{"function", "render", "", "", "items", "function render(items)"},
+				{"function", "save", "", "", "", "() =>"},
+				{"function", "load", "", "", "id", "function (id)"},
+				{"function", "start", "", "", "", "function ()"},
+				{"class", "Store", "", "", "", ""},
+				{"method", "refresh", "Store", "", "", "refresh()"},
+				{"function", "onChange", "refresh", "", "", "() =>"},
+			},
+			calls: []call{
+				{"fetch", "fetchJSON"}, {"json", "fetchJSON"}, {"map", "render"}, {"join", "render"},
+				{"fetchJSON", "save"}, {"fetchJSON", "load"}, {"save", "start"}, {"render", "start"}, {"render", "onChange"},
+			},
+		},
+		{
+			lang: "typescript",
+			src: `interface Props {
+  title: string;
+}
+
+export const formatTitle = (props: Props): string => props.title.trim();
+
+export const loadAll = async function (ids: string[]): Promise<Props[]> {
+  return Promise.all(ids.map((id) => fetchProps(id)));
+};
+
+export function fetchProps(id: string): Promise<Props> {
+  return request("/props/" + id);
+}
+`,
+			defs: []def{
+				{"interface", "Props", "", "", "", ""},
+				{"function", "formatTitle", "", "string", "props: Props", "(props: Props): string =>"},
+				{"function", "loadAll", "", "Promise<Props[]>", "ids: string[]", "async function (ids: string[]): Promise<Props[]>"},
+				{"function", "fetchProps", "", "Promise<Props>", "id: string", "function fetchProps(id: string): Promise<Props>"},
+			},
+			calls: []call{
+				{"trim", "formatTitle"}, {"all", "loadAll"}, {"map", "loadAll"}, {"fetchProps", "loadAll"}, {"request", "fetchProps"},
+			},
+		},
+		{
+			lang: "tsx",
+			src: `type Props = { items: string[] };
+
+export const List = ({ items }: Props) => (
+  <ul>{items.map((item) => <Item key={item} label={item} />)}</ul>
+);
+
+export const Item = ({ label }: { label: string }) => {
+  const onClick = () => track(label);
+  return <li onClick={onClick}>{label}</li>;
+};
+
+export default function App() {
+  return <List items={load()} />;
+}
+`,
+			defs: []def{
+				{"function", "List", "", "", "{ items }: Props", "({ items }: Props) =>"},
+				{"function", "Item", "", "", "{ label }: { label: string }", "({ label }: { label: string }) =>"},
+				{"function", "onClick", "Item", "", "", "() =>"},
+				{"function", "App", "", "", "", "function App()"},
+			},
+			calls: []call{
+				{"map", "List"}, {"track", "onClick"}, {"load", "App"},
 			},
 		},
 	}

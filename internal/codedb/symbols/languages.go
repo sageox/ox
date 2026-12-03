@@ -17,6 +17,9 @@ var functionKinds = map[string]bool{
 // extractParams finds the parameter list child and returns its text without outer parens.
 func extractParams(node *gotreesitter.Node, lang *gotreesitter.Language, source []byte) string {
 	paramNode := findChild(node, lang, "parameter_list", "parameters", "formal_parameters", "method_parameters")
+	if paramNode == nil && node.Type(lang) == "arrow_function" {
+		paramNode = node.ChildByFieldName("parameter", lang) // the unparenthesized x of `x => x * 2`
+	}
 	if paramNode == nil {
 		return ""
 	}
@@ -33,6 +36,11 @@ func extractSignature(node *gotreesitter.Node, lang *gotreesitter.Language, sour
 		"field_declaration_list", "declaration_list", "class_body",
 		"constructor_body", "body_statement",
 	)
+	if bodyNode == nil && node.Type(lang) == "arrow_function" {
+		// An arrow function's body can be an expression, such as the JSX of
+		// `() => <div/>`, which the block types above do not cover.
+		bodyNode = node.ChildByFieldName("body", lang)
+	}
 	if bodyNode == nil {
 		// no body found; use the entire node text as signature
 		return collapseWhitespace(string(source[node.StartByte():node.EndByte()]))
