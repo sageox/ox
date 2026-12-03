@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/sageox/ox/internal/paths"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -91,4 +92,28 @@ func TestIdleEnded_NeverTrustsTheLedgerCache(t *testing.T) {
 	end, ok := IdleEnded(projectRoot, "OxLedger2")
 	require.True(t, ok)
 	assert.Equal(t, "ses_idle", end.SessionID)
+}
+
+// Failure prevented: a daemon with its own XDG_CACHE_HOME ends an idle
+// recording, and the next prompt's hook, resolving the default cache, never
+// finds the marker, so later turns go unrecorded.
+func TestIdleEnded_FoundAcrossCacheRoots(t *testing.T) {
+	projectRoot, sessionsBase := setupRecordingTestWithSessionsBase(t, t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	repoID := getRepoIDFromProject(projectRoot)
+	defaultDir := filepath.Join(paths.DefaultSessionCacheDir(repoID), "sessions")
+	require.NotEqual(t, canonicalPath(sessionsBase), canonicalPath(defaultDir), "the test needs a custom cache root")
+	t.Cleanup(func() { _ = os.RemoveAll(paths.DefaultSessionCacheDir(repoID)) })
+
+	require.NoError(t, MarkIdleEnded(projectRoot, "OxRoots1", IdleEnd{SessionID: "ses_idle"}))
+	assert.FileExists(t, filepath.Join(sessionsBase, idleEndedMarker+".OxRoots1"))
+	assert.FileExists(t, filepath.Join(defaultDir, idleEndedMarker+".OxRoots1"))
+
+	t.Setenv("XDG_CACHE_HOME", t.TempDir()) // the hook resolves another cache root
+	end, ok := IdleEnded(projectRoot, "OxRoots1")
+	require.True(t, ok, "the hook finds the marker in the default cache")
+	assert.Equal(t, "ses_idle", end.SessionID)
+
+	ClearIdleEnded(projectRoot, "OxRoots1")
+	assert.NoFileExists(t, filepath.Join(defaultDir, idleEndedMarker+".OxRoots1"))
 }

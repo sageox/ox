@@ -1495,16 +1495,30 @@ func MarkIdleEnded(projectRoot, agentID string, end IdleEnd) error {
 	if projectRoot == "" || !ok {
 		return fmt.Errorf("idle end marker needs a project and agent (project=%q agent=%q)", projectRoot, agentID)
 	}
-	dir := idleEndedWritePath(projectRoot)
-	if dir == "" {
+	dirs := idleEndedWritePaths(projectRoot)
+	if len(dirs) == 0 {
 		return fmt.Errorf("could not write idle end marker for project=%s agent=%s: no sessions directory", projectRoot, agentID)
-	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return fmt.Errorf("create sessions dir for idle end marker: %w", err)
 	}
 	data, err := json.Marshal(end)
 	if err != nil {
 		return fmt.Errorf("encode idle end marker: %w", err)
+	}
+	// the first is this process's cache; the XDG default is where a hook that
+	// resolved another cache root still finds it
+	if err := writeIdleEndedMarker(dirs[0], name, data); err != nil {
+		return err
+	}
+	for _, dir := range dirs[1:] {
+		if err := writeIdleEndedMarker(dir, name, data); err != nil {
+			slog.Warn("idle end marker not copied to the default session cache", "agent", agentID, "dir", dir, "err", err)
+		}
+	}
+	return nil
+}
+
+func writeIdleEndedMarker(dir, name string, data []byte) error {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return fmt.Errorf("create sessions dir for idle end marker: %w", err)
 	}
 	// confined to dir: a planted link never redirects the write
 	root, err := os.OpenRoot(dir)
@@ -1578,18 +1592,25 @@ func idleEndedMarkerName(agentID string) (string, bool) {
 	return idleEndedMarker + "." + agentID, true
 }
 
-// idleEndedWritePath is this machine's own sessions cache: an idle end
-// marker never goes where a repository or Ledger writer can put files.
-func idleEndedWritePath(projectRoot string) string {
+// idleEndedWritePaths are this machine's own session caches, never where a
+// repository or Ledger writer can put files: this process's cache, then the
+// XDG default, which every process searches whatever cache root it resolved.
+func idleEndedWritePaths(projectRoot string) []string {
 	repoID := getRepoIDFromProject(projectRoot)
 	if repoID == "" {
-		return ""
+		return nil
 	}
-	contextPath := GetContextPath(repoID)
-	if contextPath == "" {
-		return ""
+	var dirs []string
+	for _, base := range []string{GetContextPath(repoID), paths.DefaultSessionCacheDir(repoID)} {
+		if base == "" {
+			continue
+		}
+		dir := filepath.Join(base, "sessions")
+		if !slices.ContainsFunc(dirs, func(d string) bool { return canonicalPath(d) == canonicalPath(dir) }) {
+			dirs = append(dirs, dir)
+		}
 	}
-	return filepath.Join(contextPath, "sessions")
+	return dirs
 }
 
 // oxOwnedSessionsPaths is sessionsSearchPaths without the folders a repository
