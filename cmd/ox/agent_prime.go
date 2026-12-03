@@ -565,7 +565,7 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 	// its session marker, and before the auth check, so degraded sessions are
 	// reconciled too.
 	skillReconcileStart := time.Now()
-	reconciled, withheldDecisions, err := reconcileSkillInventoryIfStale(projectRoot)
+	reconciled, withheldDecisions, err := reconcileSkillInventoryForPrime(projectRoot)
 	if err != nil {
 		return fmt.Errorf("cannot prime with an unverified skill inventory: %w", err)
 	}

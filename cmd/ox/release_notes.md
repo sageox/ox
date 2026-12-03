@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Code search finds class-field handlers, private methods and TypeScript type aliases** — JavaScript and TypeScript functions held in class fields (`handleClick = () => …`), private methods and fields (`#reset`), TypeScript type aliases and abstract classes now show up in `type:symbol`, and calls to them in `calls:` and `calledby:`. A call to a function that shares its name with a TypeScript type alias is no longer ambiguous. `ox code index --full` brings an existing index up to date.
 
+### Fixed
+
+- **Sessions that start side by side are both recorded from the first prompt** — when two AI coworker sessions started at the same moment, most often in a new worktree where a tool starts a helper session beside yours, one failed at startup with "another ox process is reconciling this repository". It started without team context, and its recording missed your first prompt. It now waits a few seconds for the other to finish.
+
 ## [0.28.0] - 2026-12-03
 
 Your sessions reach your team more reliably, including from the Claude desktop app and Codex. A second machine joins a repo with one `ox init`, and code search covers more languages.
