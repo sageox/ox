@@ -35,6 +35,11 @@ const (
 	// 80 chars = roughly one short sentence; below that, the conversation
 	// is unlikely to produce anything beyond what the user literally
 	// typed (which we can echo deterministically without an LLM).
+	//
+	// The floor applies only to a trivial session, one of at most
+	// RichnessMinEntries entries. A short prompt can start a long session
+	// of agent work, and a recording that began after the first prompt
+	// holds no typed text at all; the LLM judges those.
 	minUserContentChars = 80
 
 	// maxPromptsToEcho is the upper bound on how many user prompts we
@@ -72,9 +77,10 @@ const (
 //     have a narrative arc.
 //   - No assistant entries: the agent never responded, so there's
 //     nothing to summarize beyond the user's question.
-//   - Combined user content < minUserContentChars: user contributed
-//     too little intent for any summary to capture more than what was
-//     literally typed.
+//   - Combined user content < minUserContentChars in a session of at
+//     most RichnessMinEntries entries: user contributed too little
+//     intent for any summary to capture more than what was literally
+//     typed.
 //
 // All three are AND-equivalent in spirit (a session has to fail just
 // ONE to be flagged) — a session can be thin in any dimension and still
@@ -122,7 +128,7 @@ func MaybeBuildSkipSummary(entries []Entry) (*SummarizeResponse, bool) {
 	// either hallucinate or echo the trivial input.
 	thin := len(entries) < minMeaningfulEntries
 	silent := !hasAssistant
-	terseUser := totalUserContent < minUserContentChars
+	terseUser := totalUserContent < minUserContentChars && len(entries) <= RichnessMinEntries
 
 	if !thin && !silent && !terseUser {
 		// Not low-value by any criterion — let the LLM produce a real summary.
