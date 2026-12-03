@@ -154,6 +154,9 @@ type sessionStatusOutput struct {
 	// LiveStreamNotice is the live stream's one status line, such as the
 	// network edge blocking it (livesession.StreamNotice); empty when fine.
 	LiveStreamNotice string `json:"live_stream_notice,omitempty"`
+	// IdleNotice says a Claude recording's app is open but idle, and when the
+	// daemon saves it (sageox/ox#2115); empty otherwise.
+	IdleNotice string `json:"idle_notice,omitempty"`
 }
 
 // sessionRecordingEntry represents one active recording in the multi-session output.
@@ -196,6 +199,9 @@ type sessionRecordingEntry struct {
 	// LiveStreamNotice: as in sessionStatusOutput, per recording, so another
 	// recording starting never hides one whose stream the network edge blocks.
 	LiveStreamNotice string `json:"live_stream_notice,omitempty"`
+	// IdleNotice says a Claude recording's app is open but idle, and when the
+	// daemon saves it (sageox/ox#2115); empty otherwise.
+	IdleNotice string `json:"idle_notice,omitempty"`
 }
 
 // liveStreamNoticeFor is the recording's live-stream status line, or "".
@@ -204,6 +210,37 @@ func liveStreamNoticeFor(s *session.RecordingState) string {
 		return ""
 	}
 	return livesession.StreamNotice(s.SessionPath)
+}
+
+// idleNoticeAfter is how long a live Claude owner must be idle before status
+// explains why its recording has not been saved yet.
+const idleNoticeAfter = time.Hour
+
+// idleNoticeFor explains a Claude recording whose app stays open but idle:
+// nothing ends it but the daemon's idle finalize, so say when that happens.
+func idleNoticeFor(s *session.RecordingState) string {
+	if s.AdapterName != "claude-code" || s.StoppedAt != nil || s.SuspendedAt != nil || !s.IsAgentAlive() || s.RecordedManualPublishing() || !session.OwnerIdleFinalizes(s.WorkspacePath) {
+		return ""
+	}
+	idle := s.IdleFor()
+	if idle < idleNoticeAfter {
+		return ""
+	}
+	if left := session.OwnerIdleFinalizeAfter - idle; left > 0 {
+		return fmt.Sprintf("AI coworker app open but idle %s; this session is saved in %s, and its next prompt continues it",
+			formatDurationHuman(idle), formatDurationHuman(idleNoticeCountdown(left)))
+	}
+	return fmt.Sprintf("AI coworker app open but idle %s; the daemon saves this session on its next pass, and its next prompt continues it",
+		formatDurationHuman(idle))
+}
+
+// idleNoticeCountdown rounds the time left to the hour, or below an hour to
+// the minute, so a nonzero countdown never reads as zero.
+func idleNoticeCountdown(left time.Duration) time.Duration {
+	if left >= time.Hour {
+		return left.Round(time.Hour)
+	}
+	return max(left.Round(time.Minute), time.Minute)
 }
 
 // buildSessionRecordingEntry maps a RecordingState into the multi-session
@@ -242,6 +279,7 @@ func buildSessionRecordingEntry(s *session.RecordingState, alive *bool, status s
 	}
 	draftCtx.applyTo(s, &entry.TurnCount, &entry.DraftState, &entry.DraftPublishedAt, &entry.ConversationURL)
 	entry.LiveStreamNotice = liveStreamNoticeFor(s)
+	entry.IdleNotice = idleNoticeFor(s)
 	return entry
 }
 
@@ -460,6 +498,7 @@ func runSessionStatus(cmd *cobra.Command, args []string) error {
 			newDraftStatusContext(projectRoot).applyTo(state, &output.TurnCount, &output.DraftState,
 				&output.DraftPublishedAt, &output.ConversationURL)
 			output.LiveStreamNotice = liveStreamNotice
+			output.IdleNotice = idleNoticeFor(state)
 			return outputJSON(cmd.OutOrStdout(), output)
 		}
 
@@ -505,6 +544,9 @@ func runSessionStatus(cmd *cobra.Command, args []string) error {
 		fmt.Println()
 		if liveStreamNotice != "" {
 			fmt.Println(cli.StyleWarning.Render(liveStreamNotice))
+		}
+		if notice := idleNoticeFor(state); notice != "" {
+			fmt.Println(cli.StyleDim.Render(notice))
 		}
 		if stalled {
 			fmt.Println(cli.StyleWarning.Render("⚠ Recording is stalled: " + stalledReason))
@@ -565,6 +607,9 @@ func runSessionStatus(cmd *cobra.Command, args []string) error {
 		}
 		if notice := liveStreamNoticeFor(state); notice != "" {
 			fmt.Printf("    %s\n", cli.StyleWarning.Render(notice))
+		}
+		if notice := idleNoticeFor(state); notice != "" {
+			fmt.Printf("    %s\n", cli.StyleDim.Render(notice))
 		}
 	}
 
