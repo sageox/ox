@@ -309,9 +309,12 @@ func TestLikeOrGlob(t *testing.T) {
 		wantClause    string
 	}{
 		{"simple substring", "name", "foo", false, "name LIKE ?"},
-		{"wildcard case-insensitive", "name", "*.go", false, "lower(name) GLOB ?"},
+		{"wildcard case-insensitive", "name", "*.go", false, "lower(name) GLOB lower(?)"},
 		{"wildcard case-sensitive", "name", "*.go", true, "name GLOB ?"},
-		{"question mark wildcard", "path", "test?.go", false, "lower(path) GLOB ?"},
+		{"question mark wildcard", "path", "test?.go", false, "lower(path) GLOB lower(?)"},
+		{"non-ASCII wildcard", "path", "Écr*", false, "casefold(path) GLOB casefold(?)"},
+		{"non-ASCII substring", "path", "écrire.go", false, "casefold(path) LIKE casefold(?)"},
+		{"non-ASCII substring case-sensitive", "path", "Écrire.go", true, "path LIKE ?"},
 		{"no wildcard", "path", "main", true, "path LIKE ?"},
 	}
 	for _, tt := range tests {
@@ -917,6 +920,20 @@ func TestPatternMatchClauseCaseSensitiveNoWild(t *testing.T) {
 	}
 	if !hasParam(p.params, "*foo*") {
 		t.Errorf("expected *foo* param, got %v", p.params)
+	}
+}
+
+// A non-ASCII pattern folds both sides with strings.ToLower: casefold() on the
+// column, Go on the parameter. SQLite's lower() and LIKE fold only ASCII.
+func TestPatternMatchClauseNonASCII(t *testing.T) {
+	for _, tc := range []struct{ pattern, wantClause, wantParam string }{
+		{"Écr*", "casefold(col) GLOB ?1", "écr*"},
+		{"Écrire", "casefold(col) LIKE ?1", "%écrire%"},
+	} {
+		p := newParamCollector(false)
+		if got := patternMatchClause("col", tc.pattern, p); got != tc.wantClause || !hasParam(p.params, tc.wantParam) {
+			t.Errorf("patternMatchClause(%q) = %q %v, want %q with %q", tc.pattern, got, p.params, tc.wantClause, tc.wantParam)
+		}
 	}
 }
 

@@ -44,7 +44,7 @@ func extractTypeInfoFromTree(lang *gotreesitter.Language, language string, sourc
 
 // extractParams finds the parameter list child and returns its text without outer parens.
 func extractParams(node *gotreesitter.Node, lang *gotreesitter.Language, source []byte) string {
-	paramNode := findChild(node, lang, "parameter_list", "parameters", "formal_parameters")
+	paramNode := findChild(node, lang, "parameter_list", "parameters", "formal_parameters", "method_parameters")
 	if paramNode == nil {
 		return ""
 	}
@@ -59,6 +59,7 @@ func extractSignature(node *gotreesitter.Node, lang *gotreesitter.Language, sour
 	bodyNode := findChild(node, lang,
 		"block", "statement_block", "compound_statement",
 		"field_declaration_list", "declaration_list", "class_body",
+		"constructor_body", "body_statement",
 	)
 	if bodyNode == nil {
 		// no body found; use the entire node text as signature
@@ -71,7 +72,13 @@ func extractSignature(node *gotreesitter.Node, lang *gotreesitter.Language, sour
 func extractReturnType(node *gotreesitter.Node, lang *gotreesitter.Language, language string, source []byte) string {
 	switch language {
 	case "go":
-		return extractReturnTypeGo(node, lang, source)
+		// The result field, not the text before the body: interface methods
+		// have no body, and a method's first parameter list is its receiver.
+		return fieldText(node, lang, source, "result")
+	case "java":
+		return fieldText(node, lang, source, "type")
+	case "php":
+		return fieldText(node, lang, source, "return_type")
 	case "python", "rust":
 		return extractReturnTypeArrow(node, lang, source)
 	case "typescript", "tsx":
@@ -79,20 +86,19 @@ func extractReturnType(node *gotreesitter.Node, lang *gotreesitter.Language, lan
 	case "c", "cpp":
 		return extractReturnTypeCCpp(node, lang, source)
 	default:
-		// javascript and others: no return type syntax
+		// javascript, ruby and others: no return type syntax
 		return ""
 	}
 }
 
-// extractReturnTypeGo returns the text of the declaration's result field. It
-// reads the field rather than the text before the body because interface
-// methods have no body, and a method's first parameter list is its receiver.
-func extractReturnTypeGo(node *gotreesitter.Node, lang *gotreesitter.Language, source []byte) string {
-	result := node.ChildByFieldName("result", lang)
-	if result == nil {
+// fieldText returns the text of node's child in the given field, or "" if
+// node has none.
+func fieldText(node *gotreesitter.Node, lang *gotreesitter.Language, source []byte, field string) string {
+	child := node.ChildByFieldName(field, lang)
+	if child == nil {
 		return ""
 	}
-	return textBetween(source, result.StartByte(), result.EndByte())
+	return textBetween(source, child.StartByte(), child.EndByte())
 }
 
 // extractReturnTypeArrow finds a "->" token and captures the next named node's text.

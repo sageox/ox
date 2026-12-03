@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -613,6 +614,10 @@ func runAgentSessionStop(inst *agentinstance.Instance) error {
 		}
 	}
 
+	// where the transcript ends as this stop begins: the boundary a stop that
+	// recovery has to finish drains up to (RecordingState.StopMark)
+	stopMark := markStop(state, stopRequestedAt)
+
 	duration := formatDurationHuman(state.Duration())
 
 	// re-discover session file if it was empty at start time
@@ -695,7 +700,7 @@ func runAgentSessionStop(inst *agentinstance.Instance) error {
 			}
 			// set marker so future ox agent prime knows doctor is needed
 			_ = doctor.SetNeedsDoctorAgent(projectRoot) // best effort
-			return fmt.Errorf("failed to process session: %w\nrecording state preserved; run 'ox agent %s session recover' or retry stop", err, inst.AgentID)
+			return deferStopToRecovery(projectRoot, state, stopRequestedAt, stopMark, fmt.Errorf("failed to process session: %w", err))
 		}
 	} else {
 		slog.Warn("no session file — session data not uploaded", "agent_id", state.AgentID, "adapter", state.AdapterName, "started_at", state.StartedAt.Format(time.RFC3339), "session_path", state.SessionPath)
@@ -721,7 +726,7 @@ func runAgentSessionStop(inst *agentinstance.Instance) error {
 		if processResult == nil {
 			if err := session.ClearRecordingStateAt(state.SessionPath, state.SessionID); err != nil {
 				_ = doctor.SetNeedsDoctorAgent(projectRoot)
-				return fmt.Errorf("failed to finalize recording stop: %w", err)
+				return deferStopToRecovery(projectRoot, state, stopRequestedAt, stopMark, fmt.Errorf("failed to finalize recording stop: %w", err))
 			}
 		}
 		convergeAfterSessionBoundary(projectRoot)
@@ -754,6 +759,64 @@ func runAgentSessionStop(inst *agentinstance.Instance) error {
 
 	return emitSessionStop(projectRoot, inst, state, duration, processResult, discoveryErr, timing)
 }
+
+// deferStopToRecovery makes a stop that could not finish durable, and hands it
+// to recovery. A stop is one-way: capture is never given back (the stop marker
+// stays, the watcher is not restarted), because whatever the agent writes after
+// the stop must not be captured and published by a later pass. In one state
+// write it records the stop (StoppedAt and its mark, taken as the stop began)
+// and that its transcript's tail is still owed (FinalDrainPending, with its
+// token), exactly as a SessionEnd whose drain deferred does. The recording
+// stays; recovery drains the tail up to the stop and finalizes it. Returns the
+// stop's error, saying so.
+func deferStopToRecovery(projectRoot string, state *session.RecordingState, stoppedAt time.Time, mark *session.LifecycleEvent, cause error) error {
+	// A failure after the capture was complete (a one-pass adapter wrote the
+	// whole session, then the hold could not be saved) owes no tail: recovery
+	// has only the finalization left, and a debt would send it to read a
+	// source it cannot read incrementally.
+	var captured *captureCompleteError
+	tailOwed := !errors.As(cause, &captured)
+	held := stopHoldsSession(projectRoot, state)
+	token := rand.Text()
+	saved := true
+	if err := session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
+		if s.StoppedAt == nil {
+			s.StoppedAt = &stoppedAt
+			s.StopMark = mark
+		}
+		// an open pause is closed here, in the same write as the stop: what
+		// the tail holds from before it is placed by recovery against the pause
+		// and the stop, not masked by a range that runs to the end
+		closeOpenPause(s, stoppedAt)
+		if tailOwed {
+			s.FinalDrainPending, s.FinalDrainToken = true, token
+		}
+		if held {
+			s.PublishingMode = config.SessionPublishingManual
+		}
+		state.StoppedAt, state.StopMark, state.SuspendedAt, state.Lifecycle = s.StoppedAt, s.StopMark, s.SuspendedAt, s.Lifecycle
+	}); err != nil {
+		saved = false
+		slog.Warn("session_stop_not_saved", "session_id", state.SessionID, "agent_id", state.AgentID, "error", err)
+	}
+	// the daemon finalizes this recording from its own state: hand it the
+	// native session ids and the stop time on a footer, as a hook stop does
+	_ = stampRecordingCarrierAtStop(state, stoppedAt)
+	_ = doctor.SetNeedsDoctorAgent(projectRoot)
+	slog.Info("session_stop_deferred_to_recovery", "session_id", state.SessionID, "agent_id", state.AgentID, "saved", saved, "tail_owed", tailOwed)
+	if !saved {
+		return fmt.Errorf("%w\nrecording state preserved, but this stop could not be saved; run 'ox agent %s session recover'", cause, state.AgentID)
+	}
+	return fmt.Errorf("%w\nrecording state preserved: this stop is saved and recovery will finish it (nothing written after it is captured). Run 'ox agent %s session start' to record again", cause, state.AgentID)
+}
+
+// captureCompleteError marks a finalization failure that came after the
+// recording's capture was complete: a one-pass adapter had already written the
+// whole session. The stop's recovery has nothing left to read.
+type captureCompleteError struct{ err error }
+
+func (e *captureCompleteError) Error() string { return e.err.Error() }
+func (e *captureCompleteError) Unwrap() error { return e.err }
 
 // emitSessionStop writes the stop's output, then clears the owed marks of the
 // withheld notices it gave: only an output actually written has said them.
@@ -1222,7 +1285,7 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 	// resulting commit will break LFS linkage and the daemon's anti-entropy
 	// will start clobbering. See the 2026-04-25 post-mortem (bd ox-4ncz).
 	rawPath := filepath.Join(state.SessionPath, "raw.jsonl")
-	if err := session.RecoverRawAppend(rawPath, state.SourceOffset); err != nil {
+	if err := session.RecoverRawAppendAt(rawPath, state.SourceOffset, state.TranscriptEpoch); err != nil {
 		return nil, err
 	}
 	hasIncrementalEntries := session.HasSubstantiveEntries(rawPath)
@@ -1459,11 +1522,11 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 	switch {
 	case deletedOnServer:
 		if err := holdDeletedOnServer(result, state.SessionPath, "session_stop"); err != nil {
-			return nil, err
+			return nil, &captureCompleteError{err}
 		}
 	case held:
 		if err := holdStoppedSession(result, state, filepath.Dir(result.RawPath), "session_stop"); err != nil {
-			return nil, err
+			return nil, &captureCompleteError{err}
 		}
 	}
 

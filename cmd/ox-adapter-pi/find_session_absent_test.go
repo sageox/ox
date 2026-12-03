@@ -281,3 +281,73 @@ func TestSessionContainsTextTellsAGoneFileFromAnUnreadableOne(t *testing.T) {
 		}
 	})
 }
+
+// A scoped lookup reads only this repo's own project dirs, so a project dir
+// that cannot be read for another repo must not stall absence. What fails in
+// an own dir, or anywhere in an unscoped lookup, still does.
+func TestHandleFindSession_UnrelatedUnreadableProject(t *testing.T) {
+	skipUnlessChmodWorks := func(t *testing.T) {
+		t.Helper()
+		if runtime.GOOS == "windows" {
+			t.Skip("chmod cannot remove directory access on Windows")
+		}
+		if os.Geteuid() == 0 {
+			t.Skip("root lists a directory whatever its mode")
+		}
+	}
+	unlistable := func(t *testing.T, dir string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	}
+	const otherProject = "--elsewhere-other-repo--"
+
+	t.Run("unreadable unrelated project and no match is absence", func(t *testing.T) {
+		skipUnlessChmodWorks(t)
+		res, err := runPiFindSession(t, func(t *testing.T, baseDir, repo string) adapterprotocol.FindSessionParams {
+			unlistable(t, filepath.Join(baseDir, otherProject))
+			return adapterprotocol.FindSessionParams{RepoRoot: repo, AgentSessionID: absentTestID}
+		})
+		if err != nil || res == nil || res.SessionFile != "" {
+			t.Fatalf("handleFindSession() = %+v, %v; want an empty result", res, err)
+		}
+	})
+
+	t.Run("unreadable own project dir is an error", func(t *testing.T) {
+		skipUnlessChmodWorks(t)
+		res, err := runPiFindSession(t, func(t *testing.T, baseDir, repo string) adapterprotocol.FindSessionParams {
+			unlistable(t, piProjectDirs(baseDir, repo)[0])
+			return adapterprotocol.FindSessionParams{RepoRoot: repo, AgentSessionID: absentTestID}
+		})
+		assertProbeFailure(t, res, err)
+	})
+
+	t.Run("unreadable unrelated project and a match is found", func(t *testing.T) {
+		skipUnlessChmodWorks(t)
+		var want string
+		res, err := runPiFindSession(t, func(t *testing.T, baseDir, repo string) adapterprotocol.FindSessionParams {
+			unlistable(t, filepath.Join(baseDir, otherProject))
+			want = filepath.Join(piProjectDirs(baseDir, repo)[0], absentTestID+".jsonl")
+			writePiSession(t, want, absentTestID, repo, nil)
+			return adapterprotocol.FindSessionParams{RepoRoot: repo, AgentSessionID: absentTestID}
+		})
+		if err != nil || res == nil || res.SessionFile != want {
+			t.Fatalf("handleFindSession() = %+v, %v; want %q", res, err, want)
+		}
+	})
+
+	// with no repo there is no project to rule out: any dir may hold the session
+	t.Run("unscoped lookup with an unreadable project dir is an error", func(t *testing.T) {
+		skipUnlessChmodWorks(t)
+		res, err := runPiFindSession(t, func(t *testing.T, baseDir, _ string) adapterprotocol.FindSessionParams {
+			unlistable(t, filepath.Join(baseDir, otherProject))
+			return adapterprotocol.FindSessionParams{AgentSessionID: absentTestID}
+		})
+		assertProbeFailure(t, res, err)
+	})
+}

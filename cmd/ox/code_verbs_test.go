@@ -1,9 +1,17 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/sageox/ox/internal/codedb"
+	"github.com/sageox/ox/internal/codedb/index"
 	"github.com/sageox/ox/internal/codedb/search"
+	"github.com/sageox/ox/internal/paths"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -13,30 +21,60 @@ import (
 // agent gets a different result depending on which command it picked — that
 // breaks the contract the verb wrappers exist to preserve.
 //
-// We test the DSL strings the verbs build (the cobra plumbing is covered by
-// integration; here we test the semantics).
+// Only the callers/callees test runs a verb. The others parse the DSL string a
+// verb should build, so they still pass if the verb builds a different one.
 
-func TestVerbCallers_BuildsCalledByDSL(t *testing.T) {
-	q := `calledby:authenticate`
-	parsed, err := search.ParseQuery(q)
-	require.NoError(t, err)
-	assert.Equal(t, "authenticate", parsed.Filters.CalledBy,
-		"callers <name> must map to calledby:<name> filter")
-}
+// TestVerbCallersCallees_ReturnTheCallGraphTheyName runs `ox code callers find`
+// and `ox code callees find` against an index of handle → find → validate.
+// Failure prevented: each verb built the other's filter, so callers listed
+// what find calls and callees listed who calls find.
+func TestVerbCallersCallees_ReturnTheCallGraphTheyName(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: git indexing")
+	}
+	repo := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "chain.go"), []byte(`package main
 
-func TestVerbCallees_BuildsCallsDSL(t *testing.T) {
-	q := `calls:Handler`
-	parsed, err := search.ParseQuery(q)
-	require.NoError(t, err)
-	assert.Equal(t, "Handler", parsed.Filters.Calls)
-}
+func handle() { find() }
 
-func TestVerbCallees_WithDepth(t *testing.T) {
-	q := `calls:Handler depth:3`
-	parsed, err := search.ParseQuery(q)
+func find() { validate() }
+
+func validate() {}
+`), 0o644))
+	gitOK(t, repo, "init", "-b", "main")
+	gitOK(t, repo, "add", "chain.go")
+	gitOK(t, repo, "commit", "-m", "add call chain")
+
+	// runCodeSearch reads an uninitialized repo's index from this directory.
+	db, err := codedb.Open(paths.CodeDBDataDir(repo))
 	require.NoError(t, err)
-	assert.Equal(t, "Handler", parsed.Filters.Calls)
-	assert.Equal(t, 3, parsed.Filters.Depth)
+	ctx := context.Background()
+	require.NoError(t, db.IndexLocalRepo(ctx, repo, index.IndexOptions{}))
+	_, err = db.ParseSymbols(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	t.Chdir(repo)
+	t.Setenv("SAGEOX_AGENT_ID", "") // no agent context
+	origIndexing := isCodeDBIndexing
+	isCodeDBIndexing = func(bool) bool { return false }
+	t.Cleanup(func() { isCodeDBIndexing = origIndexing })
+
+	for verb, want := range map[*cobra.Command]string{
+		codeCallersCmd: "handle",
+		codeCalleesCmd: "validate",
+	} {
+		var runErr error
+		out := captureRealStdout(t, func() { runErr = verb.RunE(verb, []string{"find"}) })
+		require.NoError(t, runErr, verb.Name())
+		var resp compactSearchResponse
+		require.NoError(t, json.Unmarshal(out, &resp), "%s: %s", verb.Name(), out)
+		var got []string
+		for _, r := range resp.Results {
+			got = append(got, r.Symbol)
+		}
+		assert.Equal(t, []string{want}, got, "ox code %s find", verb.Name())
+	}
 }
 
 func TestVerbDefs_BuildsTypeSymbolDSL(t *testing.T) {

@@ -36,11 +36,6 @@ func TestExternalCodexFindSessionTellsAbsenceFromAFailedLookup(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the codex adapter binary")
 	}
-	if runtime.GOOS == "windows" {
-		// os.UserHomeDir reads USERPROFILE there, and the adapter's sanitized
-		// environment carries HOME only, so the child cannot see the fixture
-		t.Skip("the adapter subprocess cannot resolve an isolated home on Windows")
-	}
 	ea, err := NewExternalAdapter(buildCodexAdapterForTest(t))
 	require.NoError(t, err)
 	require.Equal(t, "codex", ea.Name())

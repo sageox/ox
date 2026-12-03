@@ -71,6 +71,7 @@ func newPlanSaveCmdForTest() *cobra.Command {
 	cmd.Flags().String("html", "", "")
 	cmd.Flags().String("file", "", "")
 	cmd.Flags().String("kind", "", "")
+	cmd.Flags().String("slug", "", "")
 	return cmd
 }
 
@@ -497,8 +498,9 @@ func TestPlanSaveFile_RevisionNeverOverwritesAnUnsnapshottedPrior(t *testing.T) 
 
 // TestPlanSave_RoutesReportTheirOutcome drives each save route to a real ledger
 // write and checks the one line a coworker reads. Failure prevented: the legacy
-// --plan route or an unreadable --annotations silently skipping the save, or a
-// failed save surfacing as a generic message with no cause.
+// --plan route or the --file route silently skipping the save, or a failed save
+// surfacing as a generic message with no cause. An --annotations file ox cannot
+// use is covered in plan_cli_parity_test.go: it fails the save.
 func TestPlanSave_RoutesReportTheirOutcome(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -519,13 +521,13 @@ func TestPlanSave_RoutesReportTheirOutcome(t *testing.T) {
 			wantKind: plan.KindPlan,
 		},
 		{
-			name: "unreadable --annotations falls back to enrichment",
+			name: "--file with --kind saves that kind",
 			args: func(dir string) []string {
 				md := filepath.Join(dir, "quick.md")
 				mustWrite(t, md, "# Quick Route\n\n1. do it\n")
-				return []string{"--file", md, "--annotations", filepath.Join(dir, "missing.json"), "--kind", "evidence"}
+				return []string{"--file", md, "--kind", "evidence"}
 			},
-			wantOut:  "computing deterministic enrichment instead",
+			wantOut:  "Saved evidence to ledger",
 			wantKind: plan.KindEvidence,
 		},
 	}

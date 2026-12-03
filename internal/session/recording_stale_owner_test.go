@@ -1,7 +1,9 @@
 package session
 
 import (
+	"encoding/json"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -210,4 +212,72 @@ func TestSupersededRecordingIsNotAnyLoadersActiveRecording(t *testing.T) {
 func ownRegistry(t *testing.T) {
 	t.Helper()
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
+}
+
+// Failure prevented: prime's reminder counts only one AI coworker's holds, only
+// holds this ox started, or a marker in the repository's legacy sessions/
+// folder that nobody can release, so the count the person sees is wrong.
+func TestCountHeldBackRecordings_CountsWhatDoctorLists(t *testing.T) {
+	project := setupRecordingTest(t, t.TempDir())
+	ownRegistry(t)
+	n, err := CountHeldBackRecordings(project)
+	require.NoError(t, err)
+	assert.Zero(t, n, "nothing held")
+
+	var dirs []string
+	for _, agentID := range []string{"OxCountA", "OxCountB"} {
+		rec, err := StartRecording(project, StartRecordingOptions{AgentID: agentID, AdapterName: "claude-code", Username: "testuser"})
+		require.NoError(t, err)
+		dirs = append(dirs, rec.SessionPath)
+	}
+	require.NoError(t, MarkSourceRejected(project, "OxCountA"))
+	n, err = CountHeldBackRecordings(project)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "an active recording is not held")
+
+	require.NoError(t, MarkSourceRejected(project, "OxCountB"))
+	legacy := filepath.Join(project, "sessions", "2026-01-06T14-32-user-OxLegacy")
+	require.NoError(t, os.MkdirAll(legacy, 0o755))
+	data, err := json.Marshal(RecordingState{AgentID: "OxLegacy", SessionID: "legacy", SessionPath: legacy, SourceRejected: true, StartedAt: time.Now()})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(legacy, recordingFile), data, 0o600))
+	n, err = CountHeldBackRecordings(project)
+	require.NoError(t, err)
+	assert.Equal(t, 2, n, "every AI coworker's holds count, a legacy in-repo marker does not")
+
+	for _, dir := range dirs {
+		require.NoError(t, os.RemoveAll(dir))
+	}
+	n, err = CountHeldBackRecordings(project)
+	require.NoError(t, err)
+	assert.Zero(t, n, "none remain once they are released or discarded")
+
+	_, err = CountHeldBackRecordings("")
+	require.Error(t, err, "no project root is an error, not zero")
+}
+
+// Failure prevented: the held-back notice is marked as given on a recording
+// that replaced the one it was built for, so the new recording's hold is never
+// announced.
+func TestMarkSourceRejectedNoticed_RefusesAnotherRecording(t *testing.T) {
+	project := setupRecordingTest(t, t.TempDir())
+	ownRegistry(t)
+	rec, err := StartRecording(project, StartRecordingOptions{AgentID: "OxNote3", AdapterName: "claude-code", Username: "testuser"})
+	require.NoError(t, err)
+	require.NoError(t, QuarantineSourceAt(rec.SessionPath, rec.SessionID, "the reason"))
+	require.ErrorIs(t, MarkSourceRejectedNoticed(rec.SessionPath, "ses_another", "the reason"), ErrRecordingChanged)
+	got, err := ReadRecordingStateFile(rec.SessionPath)
+	require.NoError(t, err)
+	assert.False(t, got.SourceRejectedNoticed)
+}
+
+// Failure prevented: a conversation the recording already covers (one it
+// resumed or continued into) is read as a different one, and the recording of
+// a live conversation is retired.
+func TestSupersededBy_NeverRetiresForAConversationTheRecordingCovers(t *testing.T) {
+	gone := time.Now().Add(-time.Hour)
+	rec := &RecordingState{AgentID: "OxCover1", ParentPID: deadPID, StartedAt: gone, LastHookAt: &gone,
+		AgentSessionID: "claude-1", NativeSessions: []NativeSession{{ID: "claude-2"}}}
+	assert.False(t, rec.SupersededBy("claude-2"), "a conversation the recording covers")
+	assert.True(t, rec.SupersededBy("codex-1"), "negative control: a conversation it does not cover")
 }

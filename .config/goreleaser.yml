@@ -16,6 +16,25 @@ builds:
     binary: ox
     env:
       - CGO_ENABLED=0
+    # Link only the tree-sitter grammars CodeDB parses: one
+    # grammar_subset_<language> tag per entry in langs
+    # (internal/codedb/symbols/extract.go). Without grammar_subset,
+    # gotreesitter's grammars/runtime package links every bundled grammar's
+    # scanner, GPL-3.0 ones included. Every ox build below reuses this list;
+    # TestReleaseBuildLinksNoCopyleftGrammar checks that they do.
+    tags: &ox_grammar_tags
+      - grammar_subset
+      - grammar_subset_c
+      - grammar_subset_cpp
+      - grammar_subset_go
+      - grammar_subset_java
+      - grammar_subset_javascript
+      - grammar_subset_php
+      - grammar_subset_python
+      - grammar_subset_ruby
+      - grammar_subset_rust
+      - grammar_subset_tsx
+      - grammar_subset_typescript
     goos:
       - linux
     goarch:
@@ -35,6 +54,7 @@ builds:
     binary: ox
     env:
       - CGO_ENABLED=0
+    tags: *ox_grammar_tags
     goos:
       - linux
     goarch:
@@ -54,6 +74,7 @@ builds:
     binary: ox
     env:
       - CGO_ENABLED=0
+    tags: *ox_grammar_tags
     goos:
       - darwin
     goarch:
@@ -73,6 +94,7 @@ builds:
     binary: ox
     env:
       - CGO_ENABLED=0
+    tags: *ox_grammar_tags
     goos:
       - darwin
     goarch:
@@ -92,6 +114,7 @@ builds:
     binary: ox
     env:
       - CGO_ENABLED=0
+    tags: *ox_grammar_tags
     goos:
       - freebsd
     goarch:

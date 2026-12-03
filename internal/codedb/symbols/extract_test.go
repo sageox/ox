@@ -5,6 +5,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestExtract_Go_FunctionWithCallRefs(t *testing.T) {
@@ -395,6 +398,209 @@ class DataService {
 	}
 }
 
+// TestExtract_DefinitionsAndCalls checks every definition and call Extract
+// records for a realistic file in each language of its table, with parents and
+// type info.
+// Failure prevented: a definition or call form drops out of CodeDB, a pattern
+// that matches any child records a receiver as a call (`orders.get(id)`
+// recorded `orders`) or an endless method's body as a second method
+// (`def total = subtotal` recorded `subtotal`), or a signature runs past the
+// header into the body.
+func TestExtract_DefinitionsAndCalls(t *testing.T) {
+	t.Parallel()
+	type def struct{ Kind, Name, Parent, ReturnType, Params, Signature string }
+	type call struct{ Name, In string }
+	cases := []struct {
+		lang  string
+		src   string
+		defs  []def
+		calls []call
+	}{
+		{
+			lang: "java",
+			src: `package shop;
+
+public class OrderService implements Auditable {
+    private final Map<String, Order> orders = new HashMap<>();
+    private final Map<String, Order> archive = new java.util.TreeMap<>();
+    private final Locale locale = new Locale.Builder().build();
+
+    public OrderService(Repository repo) {
+        super(repo);
+    }
+
+    public static OrderService create(Repository repo) {
+        return new OrderService(repo);
+    }
+
+    public Order find(String id) {
+        Order o = orders.get(id);
+        validate(o);
+        return o;
+    }
+
+    public static <T> List<T> sorted(List<T> items) {
+        return items.stream().sorted().toList();
+    }
+}
+
+interface Auditable {
+    String audit(Order order);
+}
+
+enum Status { OPEN, CLOSED }
+
+record Point(int x, int y) {
+    int sum() { return x + y; }
+}
+`,
+			defs: []def{
+				{"class", "OrderService", "", "", "", ""},
+				{"constructor", "OrderService", "OrderService", "", "Repository repo", "public OrderService(Repository repo)"},
+				{"method", "create", "OrderService", "OrderService", "Repository repo", "public static OrderService create(Repository repo)"},
+				{"method", "find", "OrderService", "Order", "String id", "public Order find(String id)"},
+				{"method", "sorted", "OrderService", "List<T>", "List<T> items", "public static <T> List<T> sorted(List<T> items)"},
+				{"interface", "Auditable", "", "", "", ""},
+				{"method", "audit", "Auditable", "String", "Order order", "String audit(Order order);"},
+				{"type", "Status", "", "", "", ""},
+				{"class", "Point", "", "", "", ""},
+				{"method", "sum", "Point", "int", "", "int sum()"},
+			},
+			calls: []call{
+				{"HashMap", "OrderService"}, {"TreeMap", "OrderService"}, {"Builder", "OrderService"}, {"build", "OrderService"},
+				{"OrderService", "create"}, {"get", "find"}, {"validate", "find"}, {"stream", "sorted"}, {"sorted", "sorted"}, {"toList", "sorted"},
+			},
+		},
+		{
+			lang: "ruby",
+			src: `module Billing
+  class Invoice < Base
+    TAX_RATE = 0.2
+
+    def initialize(lines, customer: nil)
+      @lines = lines
+    end
+
+    def total = subtotal
+
+    def self.build(attrs)
+      new(attrs.fetch(:lines))
+    end
+
+    def <=>(other)
+      total.<=>(other.total)
+    end
+  end
+end
+
+class Billing::Receipt
+  def to_s
+    format("receipt %s", @id)
+  end
+end
+`,
+			defs: []def{
+				{"module", "Billing", "", "", "", ""},
+				{"class", "Invoice", "Billing", "", "", ""},
+				{"constant", "TAX_RATE", "Invoice", "", "", ""},
+				{"method", "initialize", "Invoice", "", "lines, customer: nil", "def initialize(lines, customer: nil)"},
+				{"method", "total", "Invoice", "", "", "def total = subtotal"},
+				{"method", "build", "Invoice", "", "attrs", "def self.build(attrs)"},
+				{"method", "<=>", "Invoice", "", "other", "def <=>(other)"},
+				{"class", "Receipt", "", "", "", ""},
+				{"method", "to_s", "Receipt", "", "", "def to_s"},
+			},
+			calls: []call{{"new", "build"}, {"fetch", "build"}, {"<=>", "<=>"}, {"total", "<=>"}, {"format", "to_s"}},
+		},
+		{
+			lang: "php",
+			src: `<?php
+namespace App\Billing;
+
+interface Payable {
+    public function pay(float $amount): bool;
+}
+
+trait Loggable {
+    protected function log(string $msg): void {
+        error_log($msg);
+    }
+}
+
+class Invoice implements Payable {
+    use Loggable;
+
+    public static function create(): static {
+        return new static();
+    }
+
+    public function pay(float $amount): bool {
+        $this->log("paid");
+        $this->notifier?->send($amount);
+        return self::validate($amount);
+    }
+
+    public static function validate(float $amount): ?bool {
+        return \App\Support\positive($amount);
+    }
+}
+
+enum Status: string {
+    case Open = 'open';
+}
+
+function make_invoice(): Invoice {
+    $invoice = new Invoice(new \App\Mail\Notifier(), new namespace\Clock());
+    namespace\audit($invoice);
+    return $invoice;
+}
+`,
+			defs: []def{
+				{"interface", "Payable", "", "", "", ""},
+				{"method", "pay", "Payable", "bool", "float $amount", "public function pay(float $amount): bool;"},
+				{"trait", "Loggable", "", "", "", ""},
+				{"method", "log", "Loggable", "void", "string $msg", "protected function log(string $msg): void"},
+				{"class", "Invoice", "", "", "", ""},
+				{"method", "create", "Invoice", "static", "", "public static function create(): static"},
+				{"method", "pay", "Invoice", "bool", "float $amount", "public function pay(float $amount): bool"},
+				{"method", "validate", "Invoice", "?bool", "float $amount", "public static function validate(float $amount): ?bool"},
+				{"type", "Status", "", "", "", ""},
+				{"enum_member", "Open", "Status", "", "", ""},
+				{"function", "make_invoice", "", "Invoice", "", "function make_invoice(): Invoice"},
+			},
+			calls: []call{
+				{"error_log", "log"}, {"log", "pay"}, {"send", "pay"}, {"validate", "pay"}, {"positive", "validate"},
+				{"Invoice", "make_invoice"}, {"Notifier", "make_invoice"}, {"Clock", "make_invoice"}, {"audit", "make_invoice"},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.lang, func(t *testing.T) {
+			t.Parallel()
+			syms, refs := Extract(tc.src, tc.lang)
+			var defs []def
+			for _, s := range syms {
+				d := def{s.Kind, s.Name, "", s.ReturnType, s.Params, s.Signature}
+				if s.ParentIdx >= 0 {
+					d.Parent = syms[s.ParentIdx].Name
+				}
+				defs = append(defs, d)
+			}
+			assert.Equal(t, tc.defs, defs)
+			var calls []call
+			for _, r := range refs {
+				require.Equal(t, "call", r.Kind, "ref %s", r.RefName)
+				c := call{Name: r.RefName}
+				if r.ContainingSymIdx >= 0 {
+					c.In = syms[r.ContainingSymIdx].Name
+				}
+				calls = append(calls, c)
+			}
+			assert.Equal(t, tc.calls, calls)
+		})
+	}
+}
+
 func TestExtract_AllLanguages(t *testing.T) {
 	t.Parallel()
 
@@ -407,6 +613,9 @@ func TestExtract_AllLanguages(t *testing.T) {
 		"rust":       "fn main() {}",
 		"c":          "int main() { return 0; }",
 		"cpp":        "int main() { return 0; }",
+		"java":       "class Main { void main() {} }",
+		"ruby":       "def main\nend",
+		"php":        "<?php function main() {}",
 	}
 
 	for lang, src := range cases {

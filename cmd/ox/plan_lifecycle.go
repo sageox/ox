@@ -106,6 +106,11 @@ func resolveSupersedeSuccessor(gitRoot, slug, by string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve --by successor %q: %w", by, err)
 	}
+	// Compare the plans, not the words the caller typed: a slug, a dated
+	// directory name and a pln_ id all name one plan.
+	if _, _, source, err := plan.Load(gitRoot, slug); err == nil && source.Dir == successor.Dir {
+		return "", fmt.Errorf("--by %q cannot be the plan being superseded", by)
+	}
 	if successor.Slug == slug {
 		return "", fmt.Errorf("--by %q cannot be the plan being superseded", by)
 	}

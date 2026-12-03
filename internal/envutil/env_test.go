@@ -309,6 +309,14 @@ func TestSanitizedEnv_ComprehensiveTable(t *testing.T) {
 			rejectKeys: []string{"EDITOR"},
 		},
 		{
+			// os.UserHomeDir reads USERPROFILE on Windows, so an adapter that
+			// does not receive it cannot find any session root there
+			name:       "Windows home",
+			environ:    []string{"USERPROFILE=C:\\Users\\dev", "HOMEDRIVE=C:", "APPDATA=C:\\a"},
+			wantKeys:   []string{"USERPROFILE"},
+			rejectKeys: []string{"HOMEDRIVE", "APPDATA"},
+		},
+		{
 			// the Codex adapter searches where Codex writes (codexpaths)
 			name:     "Codex home",
 			environ:  []string{"CODEX_HOME=/work/codex"},
@@ -376,6 +384,7 @@ func TestIsAllowlisted(t *testing.T) {
 		{"HOME", true},
 		{"PATH", true},
 		{"TMPDIR", true},
+		{"USERPROFILE", true},
 		{"XDG_CONFIG_HOME", true},
 		{"XDG_DATA_HOME", true},
 		{"OX_REPO_ROOT", true},

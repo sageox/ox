@@ -38,7 +38,7 @@ lang:<id> / language:    -lang:<id>
 author:<name>            -author:<name>
 before:<date>            after:<date>
 message:<text>           -message:<text>
-calls:<name>             calledby:<name>      # ADR-019 resolved call graph
+calls:<name>             calledby:<name>      # callers / callees of <name> (ADR-019)
 returns:<type>           depth:1..10
 confidence:{extracted,inferred,ambiguous}    # ADR-019
 ckind:<kind>             state:<pr_state>

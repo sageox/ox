@@ -196,6 +196,37 @@ func TestAbortForceHintNamesTheSessionItRefused(t *testing.T) {
 	require.NoError(t, statErr)
 }
 
+// Failure prevented: a session name from the Ledger carries shell
+// metacharacters (session names may hold ; # $ and spaces), and the printed
+// --force command runs another command when someone pastes it into a shell; or
+// a name with a space splits into two arguments, and the pasted command aborts
+// a session other than the one named.
+func TestAbortForceHintQuotesASessionNameAShellWouldSplit(t *testing.T) {
+	for _, name := range []string{
+		"2001-02-03T04-05-user-OxAbrt;id;#",
+		"2001-02-03T04-05-José Ñ-OxAbrt",
+	} {
+		t.Run(name, func(t *testing.T) {
+			projectRoot, started := setupAbortTest(t)
+			require.NoError(t, session.MarkSourceRejected(projectRoot, "OxAbrt"))
+			renamed := filepath.Join(filepath.Dir(started.SessionPath), name)
+			require.NoError(t, os.Rename(started.SessionPath, renamed))
+			require.NoError(t, session.MutateRecordingStateFile(filepath.Join(renamed, ".recording.json"), func(s *session.RecordingState) error {
+				s.SessionPath = renamed
+				return nil
+			}))
+			setForceFlag(t, false)
+
+			err := runAgentSessionAbort(&agentinstance.Instance{AgentID: "OxAbrt"}, agentCmd, []string{name})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "ox agent OxAbrt session abort '"+name+"' --force", "the name is one quoted shell word")
+			assert.NotContains(t, err.Error(), "abort "+name, "the name never prints bare")
+			_, statErr := os.Stat(renamed)
+			require.NoError(t, statErr, "nothing is discarded without --force")
+		})
+	}
+}
+
 // Prime reminds the person on every run that held-back sessions wait for their
 // review, with the count and the command that lists them, and goes quiet once
 // none remain. Failure prevented: a session held back by an older ox, or one

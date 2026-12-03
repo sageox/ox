@@ -45,6 +45,13 @@ func runAgentSessionResume(inst *agentinstance.Instance, _ []string) error {
 		return fmt.Errorf("no active session to resume\nRun 'ox agent %s session start' to begin recording first", inst.AgentID)
 	}
 
+	// A stop is one-way. A recording that was stopped (including by a stop
+	// that could not finish and was handed to recovery) captures nothing more:
+	// reporting a resume would say capture is back when it is not.
+	if state.StoppedAt != nil {
+		return fmt.Errorf("This recording was stopped and will be finished by recovery. Run `ox agent %s session start` to record again.", inst.AgentID) //nolint:staticcheck // user-facing sentence
+	}
+
 	// idempotent: not suspended
 	if state.SuspendedAt == nil {
 		return emitResumeOutput(os.Stdout, &sessionResumeOutput{

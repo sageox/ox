@@ -88,6 +88,48 @@ func validateMaskInvariant(originalCount, postMaskCount int, lifecycle []session
 	return ""
 }
 
+// validateMaskPositions is the check the counts alone cannot make: that exactly
+// the entries inside a paused range were withheld, by position. retained[i]
+// says whether entry i was published. The ranges are walked here from the
+// lifecycle's own events, not taken from the mask that decided what to retain,
+// so an entry that is outside every paused range but was dropped (or one inside
+// that leaked) is found even when the two counts agree.
+func validateMaskPositions(retained []bool, lifecycle []session.LifecycleEvent) string {
+	excluded := make([]bool, len(retained))
+	exclude := func(from, to int) {
+		for i := max(from, 0); i < to && i < len(excluded); i++ {
+			excluded[i] = true
+		}
+	}
+	open := -1
+	for _, event := range lifecycle {
+		switch event.Action {
+		case session.LifecycleActionPause:
+			if open < 0 {
+				open = event.Seq
+			}
+		case session.LifecycleActionResume, session.LifecycleActionStop, session.LifecycleActionClearFinalize, session.LifecycleActionExpired:
+			if open >= 0 {
+				exclude(open, event.Seq)
+				open = -1
+			}
+		}
+	}
+	if open >= 0 {
+		exclude(open, len(excluded))
+	}
+	for i := range retained {
+		if retained[i] == excluded[i] {
+			state := "leaked into"
+			if !excluded[i] {
+				state = "was withheld from"
+			}
+			return fmt.Sprintf("mask invariant: entry %d %s the published session", i, state)
+		}
+	}
+	return ""
+}
+
 // validateEntries checks processed session entries for data quality issues.
 // Runs after the adapter has converted raw entries but before upload.
 func validateEntries(entries []session.Entry) *sessionValidation {

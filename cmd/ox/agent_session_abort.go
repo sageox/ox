@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/sageox/ox/internal/agentinstance"
 	"github.com/sageox/ox/internal/cli"
@@ -75,7 +76,7 @@ func runAgentSessionAbortActive(inst *agentinstance.Instance, cmd *cobra.Command
 	}
 	if state == nil {
 		if held, heldErr := session.LoadQuarantinedRecordingsForAgent(projectRoot, inst.AgentID); heldErr == nil && len(held) > 0 {
-			return fmt.Errorf("no active session to abort; a quarantined recording is kept for review\ndiscard it with 'ox agent %s session abort %s'", inst.AgentID, session.GetSessionName(held[0].SessionPath))
+			return fmt.Errorf("no active session to abort; a quarantined recording is kept for review\ndiscard it with: ox agent %s session abort %s", inst.AgentID, sessionNameArg(session.GetSessionName(held[0].SessionPath)))
 		}
 		return fmt.Errorf("no active session to abort\nRun 'ox agent %s session start' to begin recording", inst.AgentID)
 	}
@@ -216,7 +217,7 @@ func runAgentSessionAbortByName(inst *agentinstance.Instance, cmd *cobra.Command
 		// user typed a suffix that resolved to this session, which is exactly the
 		// case that must not be allowed to destroy someone else's work.
 		if nameArg != sessionName {
-			return fmt.Errorf("session %q is finalized in the ledger; pass its exact name to abort it — a partial name is refused so a teammate's session is never deleted by collision: ox agent %s session abort %s --force", sessionName, inst.AgentID, sessionName)
+			return fmt.Errorf("session %q is finalized in the ledger; pass its exact name to abort it — a partial name is refused so a teammate's session is never deleted by collision: ox agent %s session abort %s --force", sessionName, inst.AgentID, sessionNameArg(sessionName))
 		}
 		if err := confirmAbort(inst, cmd, sessionName); err != nil {
 			return err
@@ -657,7 +658,22 @@ func abortForceCommand(agentID, sessionName string) string {
 	if sessionName == "" {
 		return fmt.Sprintf("ox agent %s session abort --force", agentID)
 	}
-	return fmt.Sprintf("ox agent %s session abort %s --force", agentID, sessionName)
+	return fmt.Sprintf("ox agent %s session abort %s --force", agentID, sessionNameArg(sessionName))
+}
+
+// sessionNameArg makes a session name safe to print inside a command someone
+// will paste into a shell. A name can come from the Ledger, which anyone with
+// push access writes, and session name validation allows ; # $ and spaces, so
+// such a name is single-quoted. An ordinary name prints as it is.
+func sessionNameArg(name string) string {
+	safe := name != "" && !strings.ContainsFunc(name, func(r rune) bool {
+		return !strings.ContainsRune(".-_+,@", r) &&
+			(r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9')
+	})
+	if safe {
+		return name
+	}
+	return shellQuote(name)
 }
 
 // emitAbortOutput writes the JSON (and optional text) output for a successful abort.
