@@ -422,3 +422,78 @@ class Invoice {
 		})
 	}
 }
+
+// TestSearch_TypeScriptFunctionValues indexes TypeScript and TSX files whose
+// functions are arrow functions and runs the symbol searches over them.
+// Failures prevented: a React component or handler written as
+// `const List = () => …` is not a symbol, so `type:symbol` and `calls:` miss
+// it; and `returns:Props` lists a type guard (`v is Props`) or an assertion
+// (`asserts v is Props`), which return a boolean and nothing.
+func TestSearch_TypeScriptFunctionValues(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		t.Skip("short: git indexing")
+	}
+	repoDir := initTestRepo(t)
+	for name, src := range map[string]string{
+		"List.tsx": `export const List = ({ items }: { items: string[] }) => (
+  <ul>{items.map((item) => <li key={item}>{item}</li>)}</ul>
+);
+
+export const Item = ({ label }: { label: string }) => {
+  const onClick = () => track(label);
+  return <li onClick={onClick}>{label}</li>;
+};
+`,
+		"props.ts": `export interface Props {
+  title: string;
+}
+
+export const loadProps = async (id: string): Promise<Props> => request(id);
+
+export const isProps = (v: unknown): v is Props => typeof v === "object";
+
+export function assertProps(v: unknown): asserts v is Props {
+  if (!isProps(v)) throw new Error("not props");
+}
+`,
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(repoDir, name), []byte(src), 0o644))
+	}
+	runGit(t, repoDir, "add", ".")
+	runGit(t, repoDir, "commit", "-m", "add typescript")
+
+	db, err := Open(filepath.Join(t.TempDir(), "codedb"))
+	require.NoError(t, err)
+	defer db.Close()
+	ctx := context.Background()
+	require.NoError(t, db.IndexLocalRepo(ctx, repoDir, index.IndexOptions{}))
+	_, err = db.ParseSymbols(ctx, nil)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		query   string
+		want    string
+		notWant []string
+	}{
+		{query: "type:symbol List", want: "List.tsx function List"},
+		{query: "calls:track", want: "List.tsx function onClick"},
+		{query: "returns:boolean", want: "props.ts function isProps"},
+		{query: "returns:void", want: "props.ts function assertProps"},
+		{query: "returns:Props", want: "props.ts function loadProps",
+			notWant: []string{"props.ts function isProps", "props.ts function assertProps"}},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			results, err := db.Search(ctx, tc.query)
+			require.NoError(t, err)
+			var got []string
+			for _, r := range results {
+				got = append(got, r.FilePath+" "+r.SymbolKind+" "+r.SymbolName)
+			}
+			assert.Contains(t, got, tc.want)
+			for _, unwanted := range tc.notWant {
+				assert.NotContains(t, got, unwanted)
+			}
+		})
+	}
+}

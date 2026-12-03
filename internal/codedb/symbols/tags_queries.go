@@ -48,19 +48,35 @@ const pythonTagsQuery = `
 (call function: (attribute attribute: (identifier) @name)) @reference.call
 `
 
+// functionValueTagsPatterns tag a function bound to a name: by a declaration
+// (`const Card = () => <div/>`), an assignment (`exports.load = function () {}`)
+// or an object key (`{ save: () => {} }`). The copied patterns tag only
+// function declarations, so React components and handlers written this way
+// were not symbols. tree-sitter-javascript's tags.scm tags the same three
+// forms but captures the declarator, assignment or pair. These capture the
+// function itself, because the params, signature and return type are read from
+// the captured node; the symbol's position still comes from @name.
+const functionValueTagsPatterns = `
+(variable_declarator name: (identifier) @name value: [(arrow_function) (function_expression)] @definition.function)
+(assignment_expression left: [(identifier) @name (member_expression property: (property_identifier) @name)] right: [(arrow_function) (function_expression)] @definition.function)
+(pair key: (property_identifier) @name value: [(arrow_function) (function_expression)] @definition.function)
+`
+
+// javascriptTagsQuery ends with ox's functionValueTagsPatterns.
 const javascriptTagsQuery = `
 (function_declaration (identifier) @name) @definition.function
 (method_definition (property_identifier) @name) @definition.method
 (class_declaration (identifier) @name) @definition.class
 (call_expression (identifier) @name) @reference.call
 (call_expression (member_expression (property_identifier) @name)) @reference.call
-`
+` + functionValueTagsPatterns
 
 // typescriptTagsQuery serves both the typescript and tsx grammars. It ends
 // with four patterns that ox adds for a call with explicit type arguments
-// after `await` or a unary operator. gotreesitter v0.59.0 parses
-// `await invoke<Row[]>(cmd)` and `!config.has<boolean>(key)` with the await or
-// unary expression as the call's function, which the copied patterns miss.
+// after `await` or a unary operator, then ox's functionValueTagsPatterns.
+// gotreesitter v0.59.0 parses `await invoke<Row[]>(cmd)` and
+// `!config.has<boolean>(key)` with the await or unary expression as the call's
+// function, which the copied patterns miss.
 const typescriptTagsQuery = `
 (function_declaration (identifier) @name) @definition.function
 (method_definition (property_identifier) @name) @definition.method
@@ -73,7 +89,7 @@ const typescriptTagsQuery = `
 (call_expression function: (await_expression (member_expression property: (property_identifier) @name))) @reference.call
 (call_expression function: (unary_expression argument: (identifier) @name)) @reference.call
 (call_expression function: (unary_expression argument: (member_expression property: (property_identifier) @name))) @reference.call
-`
+` + functionValueTagsPatterns
 
 // rustTagsQuery's scoped call pattern is ox's. It replaces the copied
 // `(call_expression (scoped_identifier (identifier) @name))`, which also
