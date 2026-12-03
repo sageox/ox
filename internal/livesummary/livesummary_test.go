@@ -3,6 +3,7 @@ package livesummary
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -67,6 +68,16 @@ func TestSummarizeBounded(t *testing.T) {
 			entries: summaryEntries()[:1],
 			runner:  &fakeSummaryRunner{available: true, run: nil},
 			want:    "# Brief session", wantCalls: 0,
+		},
+		{
+			// the Ledger's prefilter sends this session to the model; the
+			// close still summarizes it by its prompt, so an agent with no
+			// summarizer CLI closes with a summary
+			name: "a long session with a short prompt gets the deterministic summary without a model call",
+			entries: append([]sessionsummary.Entry{{Type: sessionsummary.EntryTypeUser, Content: "ok merge this"}},
+				slices.Repeat([]sessionsummary.Entry{{Type: sessionsummary.EntryTypeAssistant, Content: "Checked the next file."}}, sessionsummary.RichnessMinEntries)...),
+			runner: &fakeSummaryRunner{available: false},
+			want:   "# Brief session", wantCalls: 0,
 		},
 		{
 			name:    "a session the model skips keeps the text the model wrote",

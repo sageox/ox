@@ -65,7 +65,11 @@ func Runner(agent string) agentwork.Runner {
 // attempt: the stop is waiting, and a rejected or failed answer is not worth a
 // retry the budget may not cover.
 func Summarize(ctx context.Context, runner agentwork.Runner, agent string, entries []sessionsummary.Entry) (string, error) {
-	if _, thin := sessionsummary.MaybeBuildSkipSummary(entries); thin {
+	// The prefilter leaves a session of more than RichnessMinEntries entries
+	// to the model however little was typed. A close keeps the typed-text
+	// floor at any length: an agent with no summarizer CLI (see Runner) would
+	// close that session with no summary.
+	if _, thin := sessionsummary.MaybeBuildSkipSummary(entries); thin || sessionsummary.TerseUser(entries) {
 		// every close carries a summary (owner ruling, 2026-11-20): a session
 		// too thin to be worth a model call is summarized by what the person
 		// asked. Not the Ledger's stub: it echoes whole prompts, and a long one

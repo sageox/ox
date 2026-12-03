@@ -120,7 +120,6 @@ func MaybeBuildSkipSummary(entries []Entry) (*SummarizeResponse, bool) {
 	// Ledger itself records as empty, and a prompt with no transcript is a
 	// paid LLM call that can only answer "I don't see a transcript".
 	userPrompts := collectUserPrompts(entries)
-	totalUserContent := totalLen(userPrompts)
 	hasAssistant := hasEntryOfType(entries, EntryTypeAssistant)
 
 	// The session is "low-value" if any of these floor conditions hits.
@@ -128,7 +127,7 @@ func MaybeBuildSkipSummary(entries []Entry) (*SummarizeResponse, bool) {
 	// either hallucinate or echo the trivial input.
 	thin := len(entries) < minMeaningfulEntries
 	silent := !hasAssistant
-	terseUser := totalUserContent < minUserContentChars && len(entries) <= RichnessMinEntries
+	terseUser := TerseUser(entries) && len(entries) <= RichnessMinEntries
 
 	if !thin && !silent && !terseUser {
 		// Not low-value by any criterion — let the LLM produce a real summary.
@@ -154,6 +153,12 @@ func MaybeBuildSkipSummary(entries []Entry) (*SummarizeResponse, bool) {
 		ScoreReason:     scoreReason,
 		SummaryStatus:   SummaryStatusOK, // the deterministic summary IS valid; it's just not LLM-generated
 	}, true
+}
+
+// TerseUser reports whether the user-typed text in entries totals under
+// minUserContentChars, whatever the session's length.
+func TerseUser(entries []Entry) bool {
+	return totalLen(collectUserPrompts(entries)) < minUserContentChars
 }
 
 // collectUserPrompts returns the trimmed content of every user-typed
