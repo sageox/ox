@@ -117,3 +117,16 @@ func TestIdleEnded_FoundAcrossCacheRoots(t *testing.T) {
 	ClearIdleEnded(projectRoot, "OxRoots1")
 	assert.NoFileExists(t, filepath.Join(defaultDir, idleEndedMarker+".OxRoots1"))
 }
+
+// Failure prevented: the default-cache copy failed to update and still named
+// a predecessor the primary copy no longer linked to; a hook on the default
+// cache would read the stale copy.
+func TestMarkIdleEnded_EveryCopyMustHold(t *testing.T) {
+	projectRoot, _ := setupRecordingTestWithSessionsBase(t, t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	repoID := getRepoIDFromProject(projectRoot)
+	t.Cleanup(func() { _ = os.RemoveAll(paths.DefaultSessionCacheDir(repoID)) })
+	blocked := filepath.Join(paths.DefaultSessionCacheDir(repoID), "sessions", idleEndedMarker+".OxCopies1")
+	require.NoError(t, os.MkdirAll(filepath.Join(blocked, "x"), 0o700))
+	assert.Error(t, MarkIdleEnded(projectRoot, "OxCopies1", IdleEnd{SessionID: "ses_idle"}))
+}

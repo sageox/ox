@@ -780,7 +780,7 @@ func (h *SessionFinalizeHandler) detectInDir(sessionsDir, ledgerPath string, rep
 						}
 					}
 					var err error
-					readTo := int64(-1)
+					var readTo nativeRead
 					hasRaw, err = recoverRawReadTo(h.logger, recPath, sessionDir, rawPath, &readTo, h.projectRoot)
 					if err != nil {
 						mark.withdraw()
@@ -3791,9 +3791,17 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	return recoverRawReadTo(logger, recPath, sessionDir, rawPath, nil, fallbackProjectRoot...)
 }
 
+// nativeRead is where a recovery's native read stopped, and in which
+// transcript; Done is false when it read none.
+type nativeRead struct {
+	File   string
+	Offset int64
+	Done   bool
+}
+
 // recoverRawReadTo is recoverRawFromSessionFile that also reports, in readTo,
-// the transcript offset its native read confirmed (zero when it read none).
-func recoverRawReadTo(logger *slog.Logger, recPath, sessionDir, rawPath string, readTo *int64, fallbackProjectRoot ...string) (bool, error) {
+// the transcript and offset its native read confirmed.
+func recoverRawReadTo(logger *slog.Logger, recPath, sessionDir, rawPath string, readTo *nativeRead, fallbackProjectRoot ...string) (bool, error) {
 	data, err := os.ReadFile(recPath)
 	if err != nil {
 		return false, fmt.Errorf("read recording state: %w", err)
@@ -4099,7 +4107,7 @@ func recoverRawReadTo(logger *slog.Logger, recPath, sessionDir, rawPath string, 
 			return false, fmt.Errorf("native recovery cursor did not advance: offset=%d returned=%d", offset, nextOffset)
 		}
 		if err == nil && readTo != nil {
-			*readTo = nextOffset
+			*readTo = nativeRead{File: state.SessionFile, Offset: nextOffset, Done: true}
 		}
 	} else if len(captured) == 0 {
 		rawEntries, err = adapter.Read(state.SessionFile)
@@ -4880,20 +4888,20 @@ func (m *idleMark) withdraw() {
 	}
 }
 
-// settle records what the drain did: the continuation starts at the offset
-// it read through (readTo, negative when there was no native read), and an
-// ended recording that saved nothing is linked to by nothing, though later
-// turns are still recorded. A read replaces the offset outright: after a
-// rebased transcript the old one belongs to another epoch. A failed offset
-// rewrite leaves the marker written before the drain, which can repeat
-// drained turns in the continuation, never lose them; a failed NothingSaved
-// rewrite is returned, since the old marker would link to an empty session.
-func (m *idleMark) settle(readTo int64, saved bool) error {
-	if m == nil || (saved && (readTo < 0 || readTo == m.end.SourceOffset)) {
+// settle records what the drain did: the continuation starts where its
+// native read stopped, in the transcript it read, and an ended recording that
+// saved nothing is linked to by nothing, though later turns are still
+// recorded. A read replaces the offset outright: after a rebased transcript
+// the old one belongs to another epoch. A failed offset rewrite leaves the
+// marker written before the drain, which can repeat drained turns in the
+// continuation, never lose them; a failed NothingSaved rewrite is returned,
+// since a marker copy left behind would link to an empty session.
+func (m *idleMark) settle(read nativeRead, saved bool) error {
+	if m == nil || (saved && (!read.Done || (read.Offset == m.end.SourceOffset && read.File == m.end.SessionFile))) {
 		return nil
 	}
-	if readTo >= 0 {
-		m.end.SourceOffset = readTo
+	if read.Done {
+		m.end.SessionFile, m.end.SourceOffset = read.File, read.Offset
 	}
 	m.end.NothingSaved = !saved
 	if err := session.MarkIdleEnded(m.root, m.agentID, m.end); err != nil {
@@ -4930,6 +4938,8 @@ func markIdleEnded(recPath, fallbackProjectRoot string) (*idleMark, error) {
 	}
 	end := session.IdleEnd{SessionID: state.SessionID, SessionFile: state.SessionFile, SourceOffset: state.SourceOffset}
 	if err := session.MarkIdleEnded(root, state.AgentID, end); err != nil {
+		// a copy that was written would outlive the recording it names
+		session.ClearIdleEnded(root, state.AgentID)
 		return nil, fmt.Errorf("write continuation marker: %w", err)
 	}
 	return &idleMark{root: root, agentID: state.AgentID, end: end}, nil

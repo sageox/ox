@@ -1503,14 +1503,12 @@ func MarkIdleEnded(projectRoot, agentID string, end IdleEnd) error {
 	if err != nil {
 		return fmt.Errorf("encode idle end marker: %w", err)
 	}
-	// the first is this process's cache; the XDG default is where a hook that
-	// resolved another cache root still finds it
-	if err := writeIdleEndedMarker(dirs[0], name, data); err != nil {
-		return err
-	}
-	for _, dir := range dirs[1:] {
+	// this process's cache, and the XDG default where a hook that resolved
+	// another cache root still finds it; every copy must hold, or a stale one
+	// could still be read
+	for _, dir := range dirs {
 		if err := writeIdleEndedMarker(dir, name, data); err != nil {
-			slog.Warn("idle end marker not copied to the default session cache", "agent", agentID, "dir", dir, "err", err)
+			return err
 		}
 	}
 	return nil

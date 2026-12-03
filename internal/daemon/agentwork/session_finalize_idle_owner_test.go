@@ -226,22 +226,37 @@ func TestIdleMarkSettle_RebasedReadReplacesTheOffset(t *testing.T) {
 	projectRoot := setupIdleMarkProject(t)
 	mark := &idleMark{root: projectRoot, agentID: "OxSettle1", end: session.IdleEnd{SessionID: "ses_idle", SourceOffset: 8192}}
 	require.NoError(t, session.MarkIdleEnded(projectRoot, mark.agentID, mark.end))
-	require.NoError(t, mark.settle(2048, true))
+	require.NoError(t, mark.settle(nativeRead{File: "/t/rebased.jsonl", Offset: 2048, Done: true}, true))
 	end, ok := session.IdleEnded(projectRoot, mark.agentID)
 	require.True(t, ok)
 	assert.Equal(t, int64(2048), end.SourceOffset)
+	assert.Equal(t, "/t/rebased.jsonl", end.SessionFile)
 
-	require.NoError(t, mark.settle(-1, true), "no native read keeps the offset")
+	require.NoError(t, mark.settle(nativeRead{}, true), "no native read keeps the offset")
 	end, _ = session.IdleEnded(projectRoot, mark.agentID)
 	assert.Equal(t, int64(2048), end.SourceOffset)
+}
+
+// Failure prevented: an unbound recording's marker kept the drained offset
+// but no transcript, so the continuation could not apply it and repeated
+// the drained turns.
+func TestIdleMarkSettle_UnboundRecordingGetsTheTranscriptItRead(t *testing.T) {
+	projectRoot := setupIdleMarkProject(t)
+	mark := &idleMark{root: projectRoot, agentID: "OxSettle3", end: session.IdleEnd{SessionID: "ses_idle"}}
+	require.NoError(t, session.MarkIdleEnded(projectRoot, mark.agentID, mark.end))
+	require.NoError(t, mark.settle(nativeRead{File: "/t/found.jsonl", Offset: 512, Done: true}, true))
+	end, ok := session.IdleEnded(projectRoot, mark.agentID)
+	require.True(t, ok)
+	assert.Equal(t, "/t/found.jsonl", end.SessionFile)
+	assert.Equal(t, int64(512), end.SourceOffset)
 }
 
 // Failure prevented: the NothingSaved rewrite failed, the recording was
 // cleared anyway, and the next prompt linked to a session that saved nothing.
 func TestIdleMarkSettle_NothingSavedRewriteFailureKeepsTheRecording(t *testing.T) {
 	mark := &idleMark{root: t.TempDir(), agentID: "OxSettle2", end: session.IdleEnd{SessionID: "ses_idle"}}
-	assert.Error(t, mark.settle(-1, false), "no repo ID: the marker cannot be rewritten")
-	assert.NoError(t, mark.settle(-1, true))
+	assert.Error(t, mark.settle(nativeRead{}, false), "no repo ID: the marker cannot be rewritten")
+	assert.NoError(t, mark.settle(nativeRead{}, true))
 }
 
 func setupIdleMarkProject(t *testing.T) string {
