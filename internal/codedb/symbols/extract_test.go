@@ -406,10 +406,11 @@ class DataService {
 // that matches any child records a receiver as a call (`orders.get(id)`
 // recorded `orders`) or an endless method's body as a second method
 // (`def total = subtotal` recorded `subtotal`), a signature runs past the
-// header into the body, or a JavaScript or TypeScript function bound to a name
+// header into the body, a JavaScript or TypeScript function bound to a name
 // (`const List = () => <ul/>`, `exports.start = function () {}`,
-// `{ save: () => {} }`) is no symbol, so its calls count toward the enclosing
-// function.
+// `{ save: () => {} }`, a class field `increment = () => {}`) is no symbol, so
+// its calls count toward the enclosing function, or a TypeScript type alias or
+// abstract class is no symbol.
 func TestExtract_DefinitionsAndCalls(t *testing.T) {
 	t.Parallel()
 	type def struct{ Kind, Name, Parent, ReturnType, Params, Signature string }
@@ -605,8 +606,13 @@ module.exports.start = function () {
 };
 
 class Store {
+  reset = () => render([]);
+  #compute() {
+    return this.reset();
+  }
   refresh() {
     this.onChange = () => render([]);
+    this.#compute();
   }
 }
 `,
@@ -618,12 +624,15 @@ class Store {
 				{"function", "load", "", "", "id", "function (id)"},
 				{"function", "start", "", "", "", "function ()"},
 				{"class", "Store", "", "", "", ""},
+				{"method", "reset", "Store", "", "", "() =>"},
+				{"method", "#compute", "Store", "", "", "#compute()"},
 				{"method", "refresh", "Store", "", "", "refresh()"},
 				{"function", "onChange", "refresh", "", "", "() =>"},
 			},
 			calls: []call{
 				{"fetch", "fetchJSON"}, {"json", "fetchJSON"}, {"map", "render"}, {"join", "render"},
-				{"fetchJSON", "save"}, {"fetchJSON", "load"}, {"save", "start"}, {"render", "start"}, {"render", "onChange"},
+				{"fetchJSON", "save"}, {"fetchJSON", "load"}, {"save", "start"}, {"render", "start"}, {"render", "reset"},
+				{"reset", "#compute"}, {"render", "onChange"}, {"#compute", "refresh"},
 			},
 		},
 		{
@@ -647,6 +656,19 @@ export const isProps = (v: unknown): v is Props => typeof v === "object";
 export function assertProps(v: unknown): asserts v is Props {
   if (!isProps(v)) throw new Error("not props");
 }
+
+export type Status = "open" | "closed";
+
+export abstract class Repo {
+  private cache = new Map<string, Props>();
+  protected load = async (id: string): Promise<Props> => fetchProps(id);
+  #reset = function () {
+    clear();
+  };
+  refresh(): void {
+    this.#reset();
+  }
+}
 `,
 			defs: []def{
 				{"interface", "Props", "", "", "", ""},
@@ -655,10 +677,15 @@ export function assertProps(v: unknown): asserts v is Props {
 				{"function", "fetchProps", "", "Promise<Props>", "id: string", "function fetchProps(id: string): Promise<Props>"},
 				{"function", "isProps", "", "boolean", "v: unknown", "(v: unknown): v is Props =>"},
 				{"function", "assertProps", "", "void", "v: unknown", "function assertProps(v: unknown): asserts v is Props"},
+				{"type", "Status", "", "", "", ""},
+				{"class", "Repo", "", "", "", ""},
+				{"method", "load", "Repo", "Promise<Props>", "id: string", "async (id: string): Promise<Props> =>"},
+				{"method", "#reset", "Repo", "", "", "function ()"},
+				{"method", "refresh", "Repo", "void", "", "refresh(): void"},
 			},
 			calls: []call{
 				{"trim", "formatTitle"}, {"all", "loadAll"}, {"map", "loadAll"}, {"fetchProps", "loadAll"}, {"request", "fetchProps"},
-				{"isProps", "assertProps"},
+				{"isProps", "assertProps"}, {"fetchProps", "load"}, {"clear", "#reset"}, {"#reset", "refresh"},
 			},
 		},
 		{
@@ -677,15 +704,26 @@ export const Item = ({ label }: { label: string }) => {
 export default function App() {
   return <List items={load()} />;
 }
+
+export class Counter extends React.Component {
+  increment = () => this.setState({ n: 1 });
+  render() {
+    return <button onClick={this.increment}>+</button>;
+  }
+}
 `,
 			defs: []def{
+				{"type", "Props", "", "", "", ""},
 				{"function", "List", "", "", "{ items }: Props", "({ items }: Props) =>"},
 				{"function", "Item", "", "", "{ label }: { label: string }", "({ label }: { label: string }) =>"},
 				{"function", "onClick", "Item", "", "", "() =>"},
 				{"function", "App", "", "", "", "function App()"},
+				{"class", "Counter", "", "", "", ""},
+				{"method", "increment", "Counter", "", "", "() =>"},
+				{"method", "render", "Counter", "", "", "render()"},
 			},
 			calls: []call{
-				{"map", "List"}, {"track", "onClick"}, {"load", "App"},
+				{"map", "List"}, {"track", "onClick"}, {"load", "App"}, {"setState", "increment"},
 			},
 		},
 	}
