@@ -487,7 +487,9 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 		// own native session ID (#1385).
 		if !isCursor && agentSessionID == "" {
 			if currentPID := proc.FindAgentAncestorPID(); currentPID > 0 {
-				if states, loadErr := session.LoadAllRecordingStates(projectRoot); loadErr == nil {
+				// recordings this machine started: a marker a repository or
+				// Ledger writer controls can claim any agent process
+				if states, loadErr := session.LoadLocalRecordingStates(projectRoot); loadErr == nil {
 					for _, s := range states {
 						if s.IsAgentAlive() && s.ParentPID > 0 && s.ParentPID == currentPID {
 							agentID = s.AgentID
@@ -507,7 +509,7 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 	// An agent launched from a recorded session's shell inherits the same
 	// variable, so it is not reused when it names another agent process.
 	if agentID == "" && !isCursor {
-		if states, loadErr := session.LoadAllRecordingStates(projectRoot); loadErr == nil {
+		if states, loadErr := session.LoadLocalRecordingStates(projectRoot); loadErr == nil {
 			envID := os.Getenv("SAGEOX_AGENT_ID")
 			if !launchedByAnotherAgent(states, envID, agentSessionID, agentProcessPID()) {
 				agentID = resolveAgentIDFromStates(states, envID)
@@ -563,7 +565,7 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 	// its session marker, and before the auth check, so degraded sessions are
 	// reconciled too.
 	skillReconcileStart := time.Now()
-	reconciled, withheldDecisions, err := reconcileSkillInventoryIfStale(projectRoot)
+	reconciled, withheldDecisions, err := reconcileSkillInventoryForPrime(projectRoot)
 	if err != nil {
 		return fmt.Errorf("cannot prime with an unverified skill inventory: %w", err)
 	}
@@ -1054,6 +1056,15 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	// Held-back sessions wait for the person's review (sageox/ox#2083). Prime
+	// says so every time it runs while any remain, and goes quiet once none do.
+	if notice := heldSessionsReminder(projectRoot); notice != "" {
+		output.UserNotices = append(output.UserNotices, UserNotice{
+			Type:    "held-sessions",
+			Message: notice,
+		})
+	}
+
 	// ADR-019: /clear is a session boundary. When this prime invocation follows
 	// a /clear that finalized a prior session, surface the transition to the
 	// user. The stopSessionForClear handoff is via OX_CLEAR_PRIOR_SESSION env.
@@ -1299,9 +1310,11 @@ func inheritedParentOf(projectRoot, agentID string) inheritedParent {
 	if launcher == "" || launcher == agentID {
 		return inheritedParent{}
 	}
-	if states, err := session.LoadAllRecordingStates(projectRoot); err == nil {
+	if states, err := session.LoadLocalRecordingStates(projectRoot); err == nil {
 		for _, s := range states {
-			if s.AgentID == launcher && s.IsAgentAlive() {
+			// a recording kept only for recovery to drain its tail is not the
+			// launcher's: its live one, beside it, is
+			if s.AgentID == launcher && s.IsAgentAlive() && !s.OwesTailToRecovery() {
 				return inheritedParent{AgentID: launcher, SessionID: s.SessionID, SessionPath: s.SessionPath,
 					PauseAnchor: session.LaunchedPauseAnchor(projectRoot, launcher, s.ParentPID)}
 			}
@@ -1712,6 +1725,7 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 		// Keep its signal until processing clears the state.
 		if state, err := session.LoadRecordingStateForAgent(projectRoot, agentID); agentType != "cursor" && err == nil && state == nil {
 			session.ConsumeExplicitStop(projectRoot, agentID)
+			session.ClearIdleEnded(projectRoot, agentID)
 		}
 		return nil
 	}
@@ -1753,8 +1767,15 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 		}
 	}
 
-	// check if already recording
-	if existing, err := session.LoadRecordingStateForAgent(projectRoot, agentID); err == nil && existing != nil {
+	// check if already recording; one kept only for recovery to drain its
+	// tail is not recording, and the next one starts beside it. Only a
+	// recording this machine started says so: a marker a repository or Ledger
+	// writer controls never stands in for this agent's own. Nor does one whose
+	// owner has exited, asked for by another conversation: StartRecording below
+	// keeps it for finalization and starts the new conversation's own
+	// (sageox/ox#2084).
+	if existing, local, err := session.LoadAgentRecording(projectRoot, agentID); err == nil && existing != nil && local && !existing.OwesTailToRecovery() &&
+		(!existing.SupersededBy(agentSessionID) || ownerStillRunning(projectRoot, agentProcessPID())(existing.AgentID)) {
 		if agentType == "cursor" && (existing.AgentSessionID != agentSessionID || existing.AdapterName != "cursor" || existing.StoppedAt != nil) {
 			return nil
 		}
@@ -1838,6 +1859,7 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 	}
 
 	opts := session.StartRecordingOptions{
+		OwnerStillRunning:      ownerStillRunning(projectRoot, agentProcessPID()),
 		AgentID:                agentID,
 		AgentSessionID:         agentSessionID,
 		AdapterName:            agentType,
@@ -1950,9 +1972,18 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 		if cursorStartup != nil && cursorStartup.publicationCandidate != nil {
 			cursorStartup.publicationErr = err
 		}
-		// non-fatal but visible — agent sees stderr and can surface it
+		// non-fatal but visible: prime goes on without a recording, and says why
+		// where the agent relays it, not only on stderr
 		fmt.Fprintf(os.Stderr, "warning: session recording failed to start: %v\n", err)
-		return nil
+		if canonicalAgentType(agentType) == string(agentx.AgentTypeCursor) {
+			return nil // Cursor retries its startup on the next prompt and keeps its own contract
+		}
+		return &sessionStatus{
+			Recording:        false,
+			Mode:             resolved.Mode,
+			Source:           string(resolved.Source),
+			UserNotification: notRecordingNotice(err),
+		}
 	}
 
 	// ADR-020: apply inherited pause state when a marker was present at start.
@@ -2041,6 +2072,22 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 		Source:           string(resolved.Source),
 		AutoStarted:      true,
 		UserNotification: notificationMsg,
+	}
+}
+
+// notRecordingNotice words why a recording could not start, for the coworker.
+// Prime reports it and carries on: prime never depends on recording state.
+func notRecordingNotice(err error) string {
+	switch {
+	case errors.Is(err, session.ErrQuarantinedSessionPath):
+		return "[ox] Not recording: an earlier recording held back for review occupies this minute's session folder. Prime again in a minute, or run 'ox doctor' to review it."
+	case errors.Is(err, session.ErrHeldSessionPath):
+		return "[ox] Not recording: a session you kept on this machine occupies this minute's session folder. Prime again in a minute, or run 'ox session list' to see it."
+	default:
+		// fixed words: the error can carry a path read from a marker in a
+		// repository-writable folder, and this notice becomes an agent instruction.
+		// The detail is on stderr (see the caller) and in `ox doctor`.
+		return "[ox] Not recording: session startup failed. Run 'ox doctor' to diagnose."
 	}
 }
 

@@ -633,7 +633,7 @@ func (h *SessionFinalizeHandler) detectInDir(sessionsDir, ledgerPath string, rep
 		// The time threshold remains acceptable for the NON-draft recovery
 		// further below, where it has always been the fallback and no
 		// still-live claim is being overridden.
-		abandoned := hasRecordingMarker && (recMethod == stalenessPIDDead || recMethod == stalenessUploadOrphaned)
+		abandoned := hasRecordingMarker && (recMethod == stalenessPIDDead || recMethod == stalenessUploadOrphaned || recMethod == stalenessStopDeferred || recMethod == stalenessOwnerIdle)
 
 		_, isDraft, metaErr := lfs.PreservedSessionIDAndDraft(sessionDir)
 
@@ -762,14 +762,40 @@ func (h *SessionFinalizeHandler) detectInDir(sessionsDir, ledgerPath string, rep
 					if recMethod == stalenessUploadOrphaned && session.PendingUploadID(sessionDir) == "" {
 						return errors.New("pending upload no longer matches the recording")
 					}
+					// a turn that arrived since owns the recording again
+					if recMethod == stalenessOwnerIdle && !stillOwnerIdle(recPath, h.pidLookup, h.logger) {
+						return errors.New("idle recording became active")
+					}
+					// Without its marker the next prompt could not continue it.
+					// It is written before the drain moves past the cursor, and
+					// withdrawn if the recording stays.
+					var mark *idleMark
+					if recMethod == stalenessOwnerIdle {
+						if err := oweIdleTail(recPath); err != nil {
+							return err
+						}
+						var err error
+						if mark, err = markIdleEnded(recPath, h.projectRoot); err != nil {
+							return err
+						}
+					}
 					var err error
-					hasRaw, err = recoverRawFromSessionFile(h.logger, recPath, sessionDir, rawPath, h.projectRoot)
+					var readTo nativeRead
+					hasRaw, err = recoverRawReadTo(h.logger, recPath, sessionDir, rawPath, &readTo, h.projectRoot)
 					if err != nil {
+						mark.withdraw()
 						return err
 					}
 					// The recording's mode outlives .recording.json only as a hold;
 					// without one, keep the marker and retry on a later pass.
 					if err := holdIfRecordedManual(sessionDir); err != nil {
+						mark.withdraw()
+						return err
+					}
+					// the continuation starts where this read stopped, and links
+					// to nothing when nothing was saved
+					if err := mark.settle(readTo, hasRaw); err != nil {
+						mark.withdraw()
 						return err
 					}
 					// A queued watcher must observe the cleared marker before it
@@ -780,6 +806,12 @@ func (h *SessionFinalizeHandler) detectInDir(sessionsDir, ledgerPath string, rep
 					h.logStaleRecoveryDeferred(name, recoverErr)
 					continue // preserve raw and the cursor so a later pass can retry
 				}
+			} else if owed, owedErr := owesFinalDrain(recPath); owed || owedErr != nil {
+				// no recovery writes into the ledger path, so nothing here can
+				// drain the tail it owes: keep the marker, never drop the tail;
+				// one that cannot be read to tell is kept the same way
+				h.warnOnce("owed-tail-kept", name, "stale recording owes its transcript's tail a read, or cannot be read to tell; keeping its marker", "session", name, "unreadable", owedErr != nil)
+				continue
 			} else if err := os.Remove(recPath); err != nil {
 				h.logger.Warn("failed to remove stale recording marker", "session", name, "err", err)
 				continue
@@ -1242,6 +1274,12 @@ func (h *SessionFinalizeHandler) DetectOrphanedForAgent(ledgerPath, agentID stri
 						"orphaned recording recovery deferred", "session", name, "err", recoverErr)
 					continue
 				}
+			} else if owed, owedErr := owesFinalDrain(recPath); owed || owedErr != nil {
+				// no recovery writes into the ledger path, so nothing here can
+				// drain the tail it owes: keep the marker, never drop the tail;
+				// one that cannot be read to tell is kept the same way
+				h.warnOnce("owed-tail-kept", name, "stale recording owes its transcript's tail a read, or cannot be read to tell; keeping its marker", "session", name, "unreadable", owedErr != nil)
+				continue
 			} else if err := os.Remove(recPath); err != nil {
 				h.logger.Warn("failed to remove orphaned recording marker", "session", name, "err", err)
 				continue
@@ -3236,12 +3274,31 @@ func extractPayload(item *WorkItem) (*SessionFinalizePayload, error) {
 // parent_pid with no daemon state to fall back on), so it means "nobody could
 // be asked, and it has been a long time" — never "the owner died".
 const (
-	stalenessPIDDead        = "pid_dead"
-	stalenessPIDDeadGrace   = "pid_dead_grace_period"
-	stalenessPIDAlive       = "pid_alive"
+	stalenessPIDDead = "pid_dead"
+	// stalenessStopDeferred: a stop that could not finish handed its tail to
+	// recovery (StoppedAt set, FinalDrainPending), whatever its owner does
+	stalenessStopDeferred = "stop_deferred"
+	stalenessPIDDeadGrace = "pid_dead_grace_period"
+	stalenessPIDAlive     = "pid_alive"
+	// stalenessOwnerIdle: a Claude owner is alive but no hook has fired past
+	// the threshold; finalize it and let its next prompt continue it
+	stalenessOwnerIdle      = "owner_idle"
 	stalenessTimeThreshold  = "time_threshold"
 	stalenessTimeNotReached = "time_not_reached"
 )
+
+// idleSince is how long a recording has gone without a hook: since its last
+// one, else since it started, else since its marker was written.
+func idleSince(startedAt time.Time, lastHookAt *time.Time, info os.FileInfo) time.Duration {
+	switch {
+	case lastHookAt != nil:
+		return time.Since(*lastHookAt)
+	case !startedAt.IsZero():
+		return time.Since(startedAt)
+	default:
+		return time.Since(info.ModTime())
+	}
+}
 
 // isStaleRecording reads a .recording.json file and determines if the recording
 // is abandoned. Checks PID liveness first (instant detection), then falls back
@@ -3269,6 +3326,11 @@ func isStaleRecording(recPath string, info os.FileInfo, pidLookup func(string) i
 		AdapterName     string     `json:"adapter_name"`
 		LastHookAt      *time.Time `json:"last_hook_at,omitempty"`
 		StoppedAt       *time.Time `json:"stopped_at,omitempty"`
+		// FinalDrainPending with StoppedAt is a stop that could not finish and
+		// was handed to recovery
+		FinalDrainPending bool   `json:"final_drain_pending,omitempty"`
+		WorkspacePath     string `json:"workspace_path,omitempty"`
+		PublishingMode    string `json:"publishing_mode,omitempty"`
 	}
 	if jsonErr := json.Unmarshal(data, &state); jsonErr != nil {
 		age = time.Since(info.ModTime())
@@ -3291,6 +3353,15 @@ func isStaleRecording(recPath string, info os.FileInfo, pidLookup func(string) i
 			age = time.Since(*state.LastHookAt)
 		}
 		return age > staleRecordingThreshold, age, "cursor_inactivity"
+	}
+
+	// A stop that could not finish (StoppedAt, its tail still owed) is recovery's
+	// to finish whether or not its owner is alive: the owner may stay open for
+	// hours, and nothing it writes after the stop is captured. Eligible for the
+	// periodic scan on this alone, for every adapter; the capture lock and the
+	// source checks still apply when it is recovered.
+	if state.StoppedAt != nil && state.FinalDrainPending {
+		return true, age, stalenessStopDeferred
 	}
 
 	// try PID from .recording.json first, then fall back to daemon in-memory PID
@@ -3318,6 +3389,17 @@ func isStaleRecording(recPath string, info os.FileInfo, pidLookup func(string) i
 			}
 			logger.Debug("recording process dead, marking stale", "pid", pid, "age", age)
 			return true, age, stalenessPIDDead
+		}
+		// Claude's desktop app keeps each sidebar session's process alive
+		// with no SessionEnd, so a live owner idle past the threshold is
+		// finalized; its next prompt continues it (sageox/ox#2115). One
+		// started under manual publishing stays: a continuation would not
+		// carry that choice.
+		if state.AdapterName == "claude-code" && state.PublishingMode != config.SessionPublishingManual && session.OwnerIdleFinalizes(state.WorkspacePath) {
+			if idle := idleSince(state.StartedAt, state.LastHookAt, info); idle > session.OwnerIdleFinalizeAfter {
+				logger.Debug("recording process alive but idle, marking stale", "pid", pid, "idle", idle)
+				return true, idle, stalenessOwnerIdle
+			}
 		}
 		logger.Debug("recording process alive, skipping", "pid", pid)
 		return false, age, stalenessPIDAlive
@@ -3667,11 +3749,59 @@ func sessionQuarantined(sessionDir string) bool {
 	return err == nil && state != nil && session.CheckNativeSourceBinding(state) != nil
 }
 
+// logOwedTailLookup logs one pass's lookup of the transcript an owed tail
+// needs, with ids only: the outcome says whether the marker stays.
+func logOwedTailLookup(logger *slog.Logger, state *session.RecordingState, outcome string) {
+	args := []any{"agent_id", state.AgentID, "session_id", state.SessionID, "agent_session_id", state.AgentSessionID,
+		"adapter", state.AdapterName, "outcome", outcome}
+	if outcome == "adapter_unavailable" || outcome == "lookup_failed" {
+		logger.Warn("recovery: owed tail transcript lookup; keeping the marker", args...)
+		return
+	}
+	logger.Info("recovery: owed tail transcript lookup", args...)
+}
+
+// owesFinalDrain reports whether the recording marker at recPath owes its
+// transcript's tail a read (session.RecordingState.FinalDrainPending): such a
+// marker stays until recovery drains the tail. A marker that cannot be read
+// or parsed is an error, never "owes nothing": an age that calls it stale
+// says nothing about what it owes. A marker already gone owes nothing.
+func owesFinalDrain(recPath string) (bool, error) {
+	data, err := os.ReadFile(recPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read recording marker: %w", err)
+	}
+	var owed struct {
+		FinalDrainPending bool `json:"final_drain_pending"`
+	}
+	if err := json.Unmarshal(data, &owed); err != nil {
+		return false, fmt.Errorf("parse recording marker: %w", err)
+	}
+	return owed.FinalDrainPending, nil
+}
+
 // recoverRawFromSessionFile recovers missing capture and drains a dead tail
 // recording from its persisted cursor. The watcher must be stopped first.
 // false, nil means the source was verified empty; errors leave the marker and
 // captured data intact so finalization can retry without losing the native tail.
 func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath string, fallbackProjectRoot ...string) (bool, error) {
+	return recoverRawReadTo(logger, recPath, sessionDir, rawPath, nil, fallbackProjectRoot...)
+}
+
+// nativeRead is where a recovery's native read stopped, and in which
+// transcript; Done is false when it read none.
+type nativeRead struct {
+	File   string
+	Offset int64
+	Done   bool
+}
+
+// recoverRawReadTo is recoverRawFromSessionFile that also reports, in readTo,
+// the transcript and offset its native read confirmed.
+func recoverRawReadTo(logger *slog.Logger, recPath, sessionDir, rawPath string, readTo *nativeRead, fallbackProjectRoot ...string) (bool, error) {
 	data, err := os.ReadFile(recPath)
 	if err != nil {
 		return false, fmt.Errorf("read recording state: %w", err)
@@ -3737,12 +3867,19 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	// raw.jsonl, as the hook, stop, recover and watcher paths do: roll back an
 	// unacknowledged batch or confirm a committed one, then drop the journal.
 	// An unprovable journal fails closed and defers this recovery.
-	if err := session.RecoverRawAppend(rawPath, state.SourceOffset); err != nil {
+	if err := session.RecoverRawAppendAt(rawPath, state.SourceOffset, state.TranscriptEpoch); err != nil {
 		return false, fmt.Errorf("recover capture batch journal: %w", err)
 	}
 
 	hasRaw := session.HasSubstantiveEntries(rawPath)
-	if state.StoppedAt != nil || (hasRaw && state.WatchMode != "tail" && state.AdapterName != "claude-code") {
+	// A final drain that never finished (FinalDrainPending) leaves the native
+	// tail unread, even when a hook persisted StoppedAt and the captured file
+	// holds turns: no shortcut below that finalizes the captured file as it is
+	// may take it. Recovery drains the tail from the persisted cursor, after
+	// the source checks, or fails and keeps the marker for a later pass.
+	owesTail := state.FinalDrainPending
+	stopped := state.StoppedAt != nil && !owesTail
+	if stopped || (!owesTail && hasRaw && state.WatchMode != "tail" && state.AdapterName != "claude-code") {
 		if hasRaw {
 			stampCarrierBeforeReclaim(logger, sessionDir, rawPath, &state)
 		}
@@ -3791,6 +3928,9 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 		return len(captured) > 0, nil
 	}
 	if state.AdapterName == "" {
+		if owesTail {
+			return false, fmt.Errorf("cannot drain the owed tail of a recording with no adapter")
+		}
 		return hasRaw, nil
 	}
 	repoRoot := state.WorkspacePath
@@ -3808,7 +3948,7 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 		}
 		if repoRoot == "" {
 			headerRepoID, _ := meta["repo_id"].(string)
-			if hasRaw && state.WatchMode != "tail" && headerRepoID == "" {
+			if hasRaw && state.WatchMode != "tail" && headerRepoID == "" && !owesTail {
 				// the header names no repository, so nothing proves this capture
 				// foreign and nothing can recheck it: finalize what the hooks
 				// wrote, as before. A header that names another repository is
@@ -3820,7 +3960,7 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 			return false, fmt.Errorf("cannot establish repository for legacy Claude recording")
 		}
 	}
-	if state.AdapterName == "claude-code" && hasRaw && state.WatchMode != "tail" {
+	if state.AdapterName == "claude-code" && hasRaw && state.WatchMode != "tail" && !owesTail {
 		// A dead hook-mode recording. Every batch in raw.jsonl was ownership-
 		// checked as a hook appended it, so the captured file is finalized
 		// unless the native source PROVES the session crossed repositories.
@@ -3836,31 +3976,53 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 		stampCarrierBeforeReclaim(logger, sessionDir, rawPath, &state)
 		return hasRaw, nil
 	}
-	if state.AdapterName == "claude-code" && state.SessionFile == "" && state.WatchMode != "tail" {
+	// A hook recording that stopped owing its tail before any hook found its
+	// transcript (the lookup failed, or no adapter answered) looks it up again
+	// here, by its native session ID in its repository. What it finds is then
+	// checked like any recovery source (path, binding, ownership, the stop)
+	// before the tail is drained from the persisted cursor.
+	discover := state.SessionFile == "" && state.WatchMode != "tail" && owesTail
+	if state.AdapterName == "claude-code" && state.SessionFile == "" && state.WatchMode != "tail" && !discover {
 		// No discovered source does not prove the session was empty. Keep the
 		// marker so later recovery can retry without losing the native identity.
 		return false, fmt.Errorf("cannot verify undiscovered Claude hook source before finalization")
 	}
 	adapter, err := adapters.GetAdapter(state.AdapterName)
 	if err != nil {
+		if discover {
+			logOwedTailLookup(logger, &state, "adapter_unavailable")
+		}
 		return false, fmt.Errorf("resolve recovery adapter: %w", err)
 	}
 	if state.SessionFile == "" {
-		if state.WatchMode != "tail" {
+		if state.WatchMode != "tail" && !discover {
 			return hasRaw, nil
 		}
-		state.SessionFile, err = adapter.FindSessionFile(adapters.SessionLookup{
+		found, findErr := adapter.FindSessionFile(adapters.SessionLookup{
 			RepoRoot: repoRoot, AgentID: state.AgentID,
 			Since: state.StartedAt.Add(-5 * time.Minute), AgentSessionID: state.AgentSessionID,
 		})
-		if err != nil {
-			return false, fmt.Errorf("find native session for recovery: %w", err)
-		}
-		if state.SessionFile == "" {
+		switch {
+		case discover && (errors.Is(findErr, adapters.ErrSessionNotFound) || findErr == nil && found == ""):
+			// the lookup completed and found none: the agent never wrote a
+			// transcript, so no tail is owed and the captured file stands
+			logOwedTailLookup(logger, &state, "none")
+			stampCarrierBeforeReclaim(logger, sessionDir, rawPath, &state)
+			return hasRaw, nil
+		case findErr != nil:
+			if discover {
+				logOwedTailLookup(logger, &state, "lookup_failed")
+			}
+			return false, fmt.Errorf("find native session for recovery: %w", findErr)
+		case found == "":
 			return false, adapters.ErrSessionNotFound
 		}
+		state.SessionFile = found
+		if discover {
+			logOwedTailLookup(logger, &state, "found")
+		}
 	}
-	if state.WatchMode == "tail" {
+	if state.WatchMode == "tail" || discover {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return false, fmt.Errorf("resolve session source home: %w", err)
@@ -3882,9 +4044,58 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 		}
 	}
 	var rawEntries []adapters.RawEntry
+	// An owed tail whose cursor is already past the transcript's end names no
+	// place in it: the transcript was compacted or rewritten after the
+	// capture. Read from that cursor, a reader starts over and replays every
+	// captured turn; it is read whole instead, and only what is newer than the
+	// newest captured turn is new (RawWriter.ReconcileCompactedTail). Its
+	// positions are rebased here, as the stop's own drain rebases them.
+	//
+	// The same holds for a transcript replaced under a cursor that still lies
+	// inside it: bytes that moved before the cursor (the persisted
+	// session.CursorMark no longer matches) leave it mid-record or in other
+	// content, and a reader replays from the start. That is checked for any
+	// recovery that reads from a captured cursor; a transcript that cannot be
+	// read to tell defers it, keeping the marker.
+	//
+	// The transcript is pinned BEFORE the cursor is checked, and the check
+	// then reads the same bytes the pin took: a replacement between the two
+	// would otherwise be pinned as the baseline of a read from a cursor it
+	// moved, and the commit would accept it. A replacement after the pin is
+	// found by the commit's re-check, which defers the read.
+	pinned := session.CheckTranscript(&state)
+	var reconcileAfter *time.Time
+	reconcileReason := ""
+	if len(captured) > 0 {
+		check, err := state.CheckCursor()
+		if err != nil {
+			return false, err
+		}
+		reconcileReason = state.StaleCursorReason(check, state.SourceOffset)
+		if reconcileReason == session.ReasonCursorBeyondSource && !owesTail {
+			reconcileReason = "" // only a stop that owes its tail is reconciled by size alone
+		}
+	}
+	if reconcileReason != "" {
+		newest, err := session.ReconcileCutoff(&state, rawPath)
+		if err != nil {
+			return false, err
+		}
+		reconcileAfter = &newest
+		state.SourceOffset, state.StartOffset, state.StartOffsetKnown = 0, 0, false
+		state.TranscriptEpoch++
+	}
+	recoveryAfterCursorCheck()
+	// compared when the entries are placed: a transcript rewritten during the
+	// read places nothing (session.TranscriptCheck). A reconcile reads the
+	// whole transcript from 0, so it is pinned from there, rebased.
+	atRead := pinned
+	if reconcileAfter != nil {
+		atRead = session.CheckTranscript(&state)
+	}
 	if reader, ok := adapter.(adapters.IncrementalReader); ok {
 		offset := state.StartOffset
-		if len(captured) > 0 {
+		if len(captured) > 0 && reconcileAfter == nil {
 			if state.SourceOffset <= state.StartOffset {
 				return false, fmt.Errorf("captured session has no reliable native recovery cursor")
 			}
@@ -3894,6 +4105,9 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 		rawEntries, nextOffset, err = reader.ReadFromOffset(state.SessionFile, offset)
 		if err == nil && (nextOffset < offset || (len(rawEntries) > 0 && nextOffset == offset)) {
 			return false, fmt.Errorf("native recovery cursor did not advance: offset=%d returned=%d", offset, nextOffset)
+		}
+		if err == nil && readTo != nil {
+			*readTo = nativeRead{File: state.SessionFile, Offset: nextOffset, Done: true}
 		}
 	} else if len(captured) == 0 {
 		rawEntries, err = adapter.Read(state.SessionFile)
@@ -3936,11 +4150,23 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	// none for a repeated title, or for an entry written while paused but read
 	// only after the resume. So each entry is placed instead, by where (or,
 	// failing that, when) it was written (session.Place), which needs no line
-	// count; one nothing places becomes a gap line, as in live capture. After a
-	// captured prefix the ranges stay exact: a range over entries never
-	// captured is empty or runs to the end.
-	byPlace := len(captured) == 0 && hasPauseHistory(state.Lifecycle)
+	// count; one nothing places becomes a gap line, as in live capture.
+	//
+	// The ranges mask the captured prefix only (SkipRaw below). A turn newly
+	// read in an owed tail is never masked by its sequence number: it was not
+	// in the cache when a pause took its count, and an open range runs to the
+	// end, so it would take every turn written before the pause that capture
+	// had not yet read. Each is placed, against the saved pause and stop.
+	byPlace := hasPauseHistory(state.Lifecycle)
 	if len(entries) == 0 && len(ranges) == 0 {
+		// An owed tail read as nothing while the transcript was rewritten (an
+		// unfinished last record a reader leaves unread, say) is not an empty
+		// tail: check it as a commit would, as the stop's own drain does.
+		if owesTail {
+			if err := atRead.Unchanged(&state); err != nil {
+				return false, fmt.Errorf("owed tail read nothing: %w", err)
+			}
+		}
 		if len(captured) == 0 {
 			return false, nil
 		}
@@ -3982,8 +4208,10 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 		// about to be written (captured prefix or freshly drained), never the
 		// sweep time that noticed the dead owner hours later
 		stoppedAt := session.ResolveStoppedAt(state.StoppedAt, rawPath, time.Time{})
+		// a persisted stop stands: an owed tail is drained up to it, never past
+		// (session.Place), so no entry read after it moves it
 		for _, e := range entries {
-			if e.Timestamp.After(stoppedAt) {
+			if state.StoppedAt == nil && e.Timestamp.After(stoppedAt) {
 				stoppedAt = e.Timestamp.UTC()
 			}
 		}
@@ -4015,7 +4243,15 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	if len(captured) == 0 {
 		seen = session.StartTitleSeed(repoRoot, &state)
 	}
-	rw.DecideEntriesFor(&state, seen)
+	if err := rw.DecideEntriesFor(&state, seen, entries, atRead); err != nil {
+		return false, err // a transcript it cannot check: retried, never placed by time
+	}
+	if reconcileAfter != nil {
+		rw.ReconcileCompactedTail(*reconcileAfter)
+		rw.SetReconcileCaptured(captured)
+		rw.SetReconcileContext(rawEntries)
+		rw.PrepareReconcile(entries)
+	}
 	headerLines := rw.Lines()
 	// a masked entry is not written but is read: a paused title is seen, so
 	// its unchanged repeat is not published either, and a paused credential
@@ -4038,6 +4274,9 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	if err := rw.RestoreCaptureRedaction(&state, rawPath); err != nil {
 		return false, err
 	}
+	if orphans := rw.SeedReconcileSuppression(entries); orphans > 0 {
+		logger.Warn("reconcile_orphan_result_suppressed", "session_id", state.SessionID, "agent_id", state.AgentID, "results", orphans)
+	}
 	for i := range entries {
 		if !byPlace && session.IsSeqExcluded(len(captured)+i, ranges) {
 			if err := rw.SkipEntry(&entries[i]); err != nil {
@@ -4051,6 +4290,10 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	}
 	// lines written, not entries handed in: a title can be decided into none
 	written := rw.Lines() - headerLines
+	if reconcileAfter != nil {
+		logger.Info("final_drain_reconciled", "reason", reconcileReason, "session_id", state.SessionID, "agent_id", state.AgentID,
+			"entries_read", len(entries), "entries_captured", len(captured), "lines_written", written)
+	}
 	if footer != nil {
 		if err := rw.WriteRaw(footer); err != nil {
 			return false, err
@@ -4071,6 +4314,10 @@ func recoverRawFromSessionFile(logger *slog.Logger, recPath, sessionDir, rawPath
 	logger.Info("recovered native session", "session_dir", sessionDir, "entries", written, "source", state.SessionFile)
 	return written > 0, nil
 }
+
+// recoveryAfterCursorCheck runs between recovery's cursor check and its read; a
+// variable so a test can replace the transcript in that window.
+var recoveryAfterCursorCheck = func() {}
 
 // recheckClaudeHookSource re-verifies a dead hook-mode recording's native
 // source. Only an error wrapping claudesource.ErrUntrustedSource is proof of a
@@ -4093,7 +4340,7 @@ func validateClaudeRecoverySource(state *session.RecordingState, repoRoot, sessi
 		state.SessionPath = sessionDir
 		// under the state lock and keyed to this recording: a whole-file save of
 		// the copy read earlier would revert a cursor a live capture committed
-		if markErr := session.SetSourceRejectedAt(sessionDir, state.SessionID, true); markErr != nil {
+		if markErr := session.QuarantineSourceAt(sessionDir, state.SessionID, err.Error()); markErr != nil {
 			return fmt.Errorf("quarantine untrusted native source: %w", errors.Join(err, markErr))
 		}
 	}
@@ -4531,4 +4778,169 @@ func liveStreamUnfinished(dir string) bool {
 // hasPauseHistory reports whether a recording was ever paused.
 func hasPauseHistory(lifecycle []session.LifecycleEvent) bool {
 	return slices.ContainsFunc(lifecycle, func(e session.LifecycleEvent) bool { return e.Action == session.LifecycleActionPause })
+}
+
+// oweIdleTail makes the idle recording's recovery drain its transcript to the
+// end: a reply Claude wrote after the last capture belongs to this session,
+// and the continuation's time filter would drop it. A transcript that ends
+// mid-record and was written to recently keeps the recording: the reader
+// leaves that record unread, and once Claude finishes it the continuation's
+// time filter would drop it too.
+func oweIdleTail(recPath string) error {
+	data, err := os.ReadFile(recPath)
+	if err != nil {
+		return fmt.Errorf("read idle recording: %w", err)
+	}
+	var state struct {
+		SessionID         string     `json:"session_id"`
+		SessionFile       string     `json:"session_file"`
+		StoppedAt         *time.Time `json:"stopped_at"`
+		FinalDrainPending bool       `json:"final_drain_pending"`
+	}
+	if err := json.Unmarshal(data, &state); err != nil {
+		return fmt.Errorf("parse idle recording: %w", err)
+	}
+	// A pruned transcript has none to drain: finalize what the hooks captured,
+	// and drop the debt an earlier idle attempt left (a stop's is never idle's).
+	owesNothing := func() error {
+		if !state.FinalDrainPending || state.StoppedAt != nil {
+			return nil
+		}
+		if err := session.UpdateRecordingStateAt(filepath.Dir(recPath), state.SessionID, func(s *session.RecordingState) {
+			if s.StoppedAt == nil {
+				s.FinalDrainPending = false
+			}
+		}); err != nil {
+			return fmt.Errorf("clear idle recording's tail debt: %w", err)
+		}
+		return nil
+	}
+	// an unbound recording owes its tail too: recovery looks its source up
+	if state.SessionFile != "" {
+		info, err := os.Stat(state.SessionFile)
+		if errors.Is(err, os.ErrNotExist) {
+			return owesNothing()
+		}
+		if err != nil {
+			return fmt.Errorf("stat idle recording's transcript: %w", err)
+		}
+		if !info.Mode().IsRegular() {
+			return owesNothing()
+		}
+		if time.Since(info.ModTime()) < session.OwnerIdleFinalizeAfter {
+			partial, err := endsMidRecord(state.SessionFile)
+			if err != nil {
+				return fmt.Errorf("read idle recording's transcript: %w", err)
+			}
+			if partial {
+				return errors.New("idle recording's transcript ends mid-record")
+			}
+		}
+	}
+	if err := session.UpdateRecordingStateAt(filepath.Dir(recPath), state.SessionID, func(s *session.RecordingState) {
+		s.FinalDrainPending = true
+	}); err != nil {
+		return fmt.Errorf("owe idle recording its tail: %w", err)
+	}
+	return nil
+}
+
+// endsMidRecord reports a JSONL file whose last line has no newline yet.
+func endsMidRecord(path string) (bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		return false, err
+	}
+	last := make([]byte, 1)
+	if _, err := f.ReadAt(last, info.Size()-1); err != nil {
+		return false, err
+	}
+	return last[0] != '\n', nil
+}
+
+// stillOwnerIdle re-reads the marker under the capture lock: a hook that fired
+// after detect looked moved last_hook_at, and the recording is live again.
+func stillOwnerIdle(recPath string, pidLookup func(string) int, logger *slog.Logger) bool {
+	info, err := os.Stat(recPath)
+	if err != nil {
+		return false
+	}
+	_, _, method := isStaleRecording(recPath, info, pidLookup, logger)
+	return method == stalenessOwnerIdle
+}
+
+// markIdleEnded leaves the breadcrumb that lets the owner's next prompt start
+// a continuation of the recording an idle finalize is about to clear.
+// idleMark is a written continuation marker; a nil one is a no-op.
+type idleMark struct {
+	root, agentID string
+	end           session.IdleEnd
+}
+
+func (m *idleMark) withdraw() {
+	if m != nil {
+		session.ClearIdleEnded(m.root, m.agentID)
+	}
+}
+
+// settle records what the drain did: the continuation starts where its
+// native read stopped, in the transcript it read, and an ended recording that
+// saved nothing is linked to by nothing, though later turns are still
+// recorded. A read replaces the offset outright: after a rebased transcript
+// the old one belongs to another epoch. A failed offset rewrite leaves the
+// marker written before the drain, which can repeat drained turns in the
+// continuation, never lose them; a failed NothingSaved rewrite is returned,
+// since a marker copy left behind would link to an empty session.
+func (m *idleMark) settle(read nativeRead, saved bool) error {
+	if m == nil || (saved && (!read.Done || (read.Offset == m.end.SourceOffset && read.File == m.end.SessionFile))) {
+		return nil
+	}
+	if read.Done {
+		m.end.SessionFile, m.end.SourceOffset = read.File, read.Offset
+	}
+	m.end.NothingSaved = !saved
+	if err := session.MarkIdleEnded(m.root, m.agentID, m.end); err != nil {
+		if !saved {
+			return fmt.Errorf("record that the idle recording saved nothing: %w", err)
+		}
+		slog.Warn("idle end: could not record where the ended recording stopped", "agent", m.agentID, "err", err)
+	}
+	return nil
+}
+
+func markIdleEnded(recPath, fallbackProjectRoot string) (*idleMark, error) {
+	var state struct {
+		AgentID       string `json:"agent_id"`
+		SessionID     string `json:"session_id"`
+		WorkspacePath string `json:"workspace_path"`
+		SessionFile   string `json:"session_file"`
+		SourceOffset  int64  `json:"source_offset"`
+	}
+	data, err := os.ReadFile(recPath)
+	if err == nil {
+		err = json.Unmarshal(data, &state)
+	}
+	root := state.WorkspacePath
+	if root == "" {
+		root = fallbackProjectRoot
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read idle recording: %w", err)
+	}
+	// a stopped recording is never continued
+	if session.HasExplicitStop(root, state.AgentID) {
+		return nil, nil
+	}
+	end := session.IdleEnd{SessionID: state.SessionID, SessionFile: state.SessionFile, SourceOffset: state.SourceOffset}
+	if err := session.MarkIdleEnded(root, state.AgentID, end); err != nil {
+		// a copy that was written would outlive the recording it names
+		session.ClearIdleEnded(root, state.AgentID)
+		return nil, fmt.Errorf("write continuation marker: %w", err)
+	}
+	return &idleMark{root: root, agentID: state.AgentID, end: end}, nil
 }

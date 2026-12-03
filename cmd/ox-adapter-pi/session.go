@@ -4,7 +4,9 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -219,24 +221,34 @@ func piProjectDirs(baseDir, cwd string) []string {
 	return []string{filepath.Join(baseDir, current), filepath.Join(baseDir, cwdToDirName(cwd))}
 }
 
-func piSessionMatches(path, repoRoot, sessionID string) bool {
+// piSessionMatches reports whether the session header binds the file to
+// repoRoot (and sessionID, when set). A readable file whose header is missing
+// or names another repo or session is simply not a match; a file that vanished
+// since its dir was listed is not one either. Only an unreadable file is an
+// error, so it is never mistaken for another repo's session.
+func piSessionMatches(path, repoRoot, sessionID string) (bool, error) {
 	f, err := os.Open(path)
-	if err != nil {
-		return false
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("read pi session header: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 64*1024), 10*1024*1024)
 	if !scanner.Scan() {
-		return false
+		if err := scanner.Err(); err != nil {
+			return false, fmt.Errorf("read pi session header %s: %w", path, err)
+		}
+		return false, nil
 	}
 	var header piRecord
 	if json.Unmarshal(scanner.Bytes(), &header) != nil || header.Type != "session" || header.Cwd == "" || header.ID == "" {
-		return false
+		return false, nil
 	}
 	if sessionID != "" && header.ID != sessionID {
-		return false
+		return false, nil
 	}
 	if resolved, err := filepath.EvalSymlinks(repoRoot); err == nil {
 		repoRoot = resolved
@@ -244,11 +256,28 @@ func piSessionMatches(path, repoRoot, sessionID string) bool {
 	if resolved, err := filepath.EvalSymlinks(header.Cwd); err == nil {
 		header.Cwd = resolved
 	}
-	return filepath.Clean(header.Cwd) == filepath.Clean(repoRoot)
+	return filepath.Clean(header.Cwd) == filepath.Clean(repoRoot), nil
 }
 
 func piSessionIDFilename(name, sessionID string) bool {
 	return name == sessionID+".jsonl" || strings.HasSuffix(name, "_"+sessionID+".jsonl")
+}
+
+// errNoTranscript marks a lookup that completed and found no transcript:
+// none exists yet. find-session answers it with an empty result, which ox
+// tells apart from a lookup that failed or a transcript that was refused.
+// Across the process boundary an error is only text, so it could not tell them.
+var errNoTranscript = errors.New("not found")
+
+// lookupMiss builds the error for a search that found nothing usable. With no
+// probe failures every location was examined, so the miss is a verified
+// absence. Otherwise a location could not be read and the transcript may sit
+// there, so the failures are returned and the miss is never called absence.
+func lookupMiss(probeErrs []error, msg string) error {
+	if err := errors.Join(probeErrs...); err != nil {
+		return fmt.Errorf("%s (search incomplete): %w", msg, err)
+	}
+	return fmt.Errorf("%s: %w", msg, errNoTranscript)
 }
 
 func findPiSession(repoRoot, agentID, since, agentSessionID string) (string, error) {
@@ -270,6 +299,16 @@ func findPiSession(repoRoot, agentID, since, agentSessionID string) (string, err
 		}
 	}
 
+	// failures other than not-exist; they matter only if nothing usable is found
+	var probeErrs []error
+
+	// Strictness rule: absence needs every place that could hold the session
+	// searched. A scoped lookup reads only this repo's own project dirs (below),
+	// so other projects' dirs are never opened and cannot stall it; anything
+	// that fails inside an own dir, or the root of an unscoped lookup, still
+	// blocks absence. Pi's dir encoding is lossy, so an own dir can hold
+	// another repo's file, and an unreadable header cannot say whose it is.
+
 	// A project-scoped query (repoRoot set) is confined to that project's own
 	// directory — never falling back to "newest session anywhere" — because
 	// Ledgers are per-repo and shared with teammates; attributing another
@@ -279,16 +318,26 @@ func findPiSession(repoRoot, agentID, since, agentSessionID string) (string, err
 	var searchDirs []string
 	if repoRoot != "" {
 		for _, projectDir := range piProjectDirs(baseDir, repoRoot) {
-			if info, err := os.Stat(projectDir); err == nil && info.IsDir() {
+			info, err := os.Stat(projectDir)
+			switch {
+			case errors.Is(err, fs.ErrNotExist):
+			case err != nil:
+				probeErrs = append(probeErrs, err)
+			case !info.IsDir():
+				// Pi writes a directory here; anything else cannot be searched.
+				probeErrs = append(probeErrs, fmt.Errorf("pi project path %s is not a directory", projectDir))
+			default:
 				searchDirs = append(searchDirs, projectDir)
 			}
 		}
 		if len(searchDirs) == 0 {
-			return "", fmt.Errorf("no pi sessions found for %s", repoRoot)
+			return "", lookupMiss(probeErrs, fmt.Sprintf("no pi sessions found for %s", repoRoot))
 		}
 	} else {
 		subdirs, err := os.ReadDir(baseDir)
-		if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", lookupMiss(nil, "no pi sessions found")
+		} else if err != nil {
 			return "", fmt.Errorf("failed to read sessions dir: %w", err)
 		}
 		for _, d := range subdirs {
@@ -302,6 +351,10 @@ func findPiSession(repoRoot, agentID, since, agentSessionID string) (string, err
 	for _, dir := range searchDirs {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
+			// a dir removed since it was found holds nothing to find
+			if !errors.Is(err, fs.ErrNotExist) {
+				probeErrs = append(probeErrs, fmt.Errorf("read pi session dir: %w", err))
+			}
 			continue
 		}
 		for _, entry := range entries {
@@ -314,6 +367,10 @@ func findPiSession(repoRoot, agentID, since, agentSessionID string) (string, err
 			}
 			info, err := entry.Info()
 			if err != nil {
+				// one removed since the listing holds nothing to find
+				if !errors.Is(err, fs.ErrNotExist) {
+					probeErrs = append(probeErrs, err)
+				}
 				continue
 			}
 			// An exact ID is authoritative even for long-running sessions whose
@@ -322,8 +379,15 @@ func findPiSession(repoRoot, agentID, since, agentSessionID string) (string, err
 			if agentSessionID == "" && !sinceTime.IsZero() && !info.ModTime().After(sinceTime) {
 				continue
 			}
-			if repoRoot != "" && !piSessionMatches(path, repoRoot, agentSessionID) {
-				continue
+			if repoRoot != "" {
+				matches, err := piSessionMatches(path, repoRoot, agentSessionID)
+				if err != nil {
+					probeErrs = append(probeErrs, err)
+					continue
+				}
+				if !matches {
+					continue
+				}
 			}
 			candidates = append(candidates, sessionCandidate{
 				path:    path,
@@ -334,9 +398,9 @@ func findPiSession(repoRoot, agentID, since, agentSessionID string) (string, err
 
 	if len(candidates) == 0 {
 		if repoRoot != "" {
-			return "", fmt.Errorf("no pi sessions found for %s", repoRoot)
+			return "", lookupMiss(probeErrs, fmt.Sprintf("no pi sessions found for %s", repoRoot))
 		}
-		return "", fmt.Errorf("no pi sessions found")
+		return "", lookupMiss(probeErrs, "no pi sessions found")
 	}
 
 	sort.Slice(candidates, func(i, j int) bool {
@@ -348,22 +412,32 @@ func findPiSession(repoRoot, agentID, since, agentSessionID string) (string, err
 	}
 	if agentID != "" {
 		for _, c := range candidates {
-			if sessionContainsText(c.path, agentID) {
+			found, err := sessionContainsText(c.path, agentID)
+			if err != nil {
+				probeErrs = append(probeErrs, err)
+				continue
+			}
+			if found {
 				return c.path, nil
 			}
 		}
 		// The repo header proves ownership, not which concurrent Pi session
 		// belongs to this AI coworker. Wait for an exact ID or an agent-ID hit.
-		return "", fmt.Errorf("no pi session for agent %s in %s", agentID, repoRoot)
+		return "", lookupMiss(probeErrs, fmt.Sprintf("no pi session for agent %s in %s", agentID, repoRoot))
 	}
 
 	return candidates[0].path, nil
 }
 
-func sessionContainsText(path, text string) bool {
+// sessionContainsText reports whether any line of the file contains text. A
+// file that vanished since its dir was listed holds nothing; an unreadable one
+// is an error, so it is never mistaken for a session without the text.
+func sessionContainsText(path, text string) (bool, error) {
 	f, err := os.Open(path)
-	if err != nil {
-		return false
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("read pi session: %w", err)
 	}
 	defer f.Close()
 
@@ -373,10 +447,13 @@ func sessionContainsText(path, text string) bool {
 
 	for scanner.Scan() {
 		if strings.Contains(scanner.Text(), text) {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	if err := scanner.Err(); err != nil {
+		return false, fmt.Errorf("read pi session %s: %w", path, err)
+	}
+	return false, nil
 }
 
 func extractPiMetadata(path string) *adapterprotocol.SessionMetadata {

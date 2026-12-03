@@ -124,6 +124,44 @@ func TestPrefilter_TerseUser(t *testing.T) {
 	}
 }
 
+// TestPrefilter_TerseUserAppliesOnlyToTrivialSessions verifies the typed-text
+// floor stops at RichnessMinEntries entries. Failure prevented: a long session
+// of agent work, started by a short prompt or recorded from after its first
+// prompt, gets the "too short" stub, and the daemon then discards the
+// recording without the LLM ever seeing it.
+func TestPrefilter_TerseUserAppliesOnlyToTrivialSessions(t *testing.T) {
+	work := func(n int) []Entry {
+		entries := make([]Entry, 0, n)
+		for i := range n {
+			if i%2 == 0 {
+				entries = append(entries, mkEntry("assistant", "Reading the next file."))
+			} else {
+				entries = append(entries, mkEntry("tool", ""))
+			}
+		}
+		return entries
+	}
+	prompt := mkEntry("user", "ok merge this")
+
+	tests := []struct {
+		name     string
+		entries  []Entry
+		wantSkip bool
+	}{
+		{"short prompt, one entry past a trivial session", append([]Entry{prompt}, work(RichnessMinEntries)...), false},
+		{"short prompt, largest trivial session", append([]Entry{prompt}, work(RichnessMinEntries-1)...), true},
+		{"no prompt recorded, one entry past a trivial session", work(RichnessMinEntries + 1), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, skip := MaybeBuildSkipSummary(tt.entries)
+			if skip != tt.wantSkip {
+				t.Errorf("skip=%v, want %v for %d entries", skip, tt.wantSkip, len(tt.entries))
+			}
+		})
+	}
+}
+
 // TestPrefilter_FewPromptsEchoedAsList verifies that with multiple short
 // prompts (<= maxPromptsToEcho), the summary lists them all. Failure
 // prevented: only the first prompt being echoed loses the user's

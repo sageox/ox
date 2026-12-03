@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -209,6 +210,36 @@ func TestResolveSupersedeSuccessor_SelfSupersedeErrors(t *testing.T) {
 	_, err := resolveSupersedeSuccessor(root, slug, slug)
 	if err == nil || !strings.Contains(err.Error(), "cannot be the plan being superseded") {
 		t.Fatalf("want a self-supersede error, got %v", err)
+	}
+}
+
+// TestResolveSupersedeSuccessor_SamePlanUnderAnyNameErrors verifies a plan
+// cannot be its own successor however each side names it: slug, dated
+// directory name, or the pln_ id its web link carries.
+// Failure prevented: the plan id is accepted as the plan argument, the slug as
+// --by, the two spellings compare unequal, and `ox plan supersede` closes the
+// plan as its own replacement.
+func TestResolveSupersedeSuccessor_SamePlanUnderAnyNameErrors(t *testing.T) {
+	root := newPlanStatusTestRepo(t)
+	meta := plan.Meta{Topic: "Self Supersede By Id", CreatedAt: time.Date(2026, 7, 1, 9, 0, 0, 0, time.UTC)}
+	if _, _, err := plan.Save(root, plan.Input{Raw: "# Self Supersede By Id\n"}, plan.Result{}, nil, meta); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	_, _, info, err := plan.Load(root, plan.Slugify(meta.Topic))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	id := planIDForDir(info.Dir)
+	if !strings.HasPrefix(id, "pln_") {
+		t.Fatalf("saved plan has no pln_ id (%q): the fixture is not reaching the id lookup", id)
+	}
+	names := []string{info.Slug, filepath.Base(info.Dir), id}
+	for _, source := range names {
+		for _, by := range names {
+			if _, err := resolveSupersedeSuccessor(root, source, by); err == nil || !strings.Contains(err.Error(), "cannot be the plan being superseded") {
+				t.Errorf("source %q, --by %q: want a self-supersede error, got %v", source, by, err)
+			}
+		}
 	}
 }
 

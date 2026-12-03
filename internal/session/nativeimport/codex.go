@@ -9,18 +9,17 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/sageox/ox/internal/session/codexpaths"
 )
 
-// CodexHome is $CODEX_HOME, or ~/.codex.
+// CodexHome is $CODEX_HOME, or ~/.codex (codexpaths.Home).
 func CodexHome() (string, error) {
-	if dir := os.Getenv("CODEX_HOME"); dir != "" {
-		return filepath.Abs(dir)
-	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", err
+		home = "" // CODEX_HOME alone still resolves it
 	}
-	return filepath.Join(home, ".codex"), nil
+	return codexpaths.Home(home)
 }
 
 // DiscoverCodex lists rollout files under sessions/ and archived_sessions/.

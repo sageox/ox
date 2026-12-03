@@ -215,7 +215,10 @@ func IsManagedOnly(content []byte, entries []string) bool {
 // reconciliation use it to prove that already-committed ignore policy protects
 // a materialization target without rewriting a tracked file themselves.
 func HasManagedBlock(content []byte, entries []string) bool {
-	text := string(content)
+	// Git honors a CRLF .gitignore the same as an LF one, and checks a committed
+	// file out with CRLF under core.autocrlf. This is a read-only proof of
+	// protection, so line endings must not change its answer.
+	text := strings.ReplaceAll(string(content), "\r\n", "\n")
 	begin, end, ok := findBlock(text)
 	return ok && text[begin:end] == renderBlock(entries)
 }

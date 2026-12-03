@@ -11,6 +11,7 @@ import (
 
 	"github.com/sageox/ox/internal/lfs"
 	"github.com/sageox/ox/internal/session"
+	"github.com/sageox/ox/pkg/sessionsummary"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -511,4 +512,29 @@ func TestProcessResult_PrefilterSkipDiscardsLocalCopy(t *testing.T) {
 	assert.NoDirExists(t, f.cacheDir, "the discarded recording is removed")
 	_, statErr := os.Stat(filepath.Join(ledgerPath, "sessions", name))
 	assert.True(t, os.IsNotExist(statErr), "a discarded recording must never be staged into the Ledger")
+}
+
+// TestBuildPrompt_LongSessionWithAShortPromptReachesTheLLM: a local recording
+// longer than a trivial session goes to the summarizer however little its
+// coworker typed. Failure prevented: the prefilter settles it as a skip, and
+// ProcessResult then removes a recording of real work that was never uploaded.
+func TestBuildPrompt_LongSessionWithAShortPromptReachesTheLLM(t *testing.T) {
+	ledgerPath := t.TempDir()
+	name := "2026-12-02T23-59-testuser-OxLoNG"
+	f := cacheFixture{
+		ledgerPath: ledgerPath,
+		name:       name,
+		cacheDir:   filepath.Join(ledgerPath, ".sageox", "cache", "sessions", name),
+	}
+	f.write(t, "raw.jsonl", `{"_meta":{"schema_version":"1","agent_type":"claude-code"}}`+"\n"+
+		`{"type":"user","content":"ok merge this","seq":1}`+"\n"+
+		strings.Repeat(`{"type":"assistant","content":"Checked the next file."}`+"\n", sessionsummary.RichnessMinEntries))
+
+	h := NewSessionFinalizeHandlerForTest(slog.New(slog.DiscardHandler))
+	items := detectCacheOnly(t, h, ledgerPath)
+	require.Len(t, items, 1, "precondition: the local recording is queued")
+
+	req, err := h.BuildPrompt(items[0])
+	require.NoError(t, err)
+	assert.False(t, req.SkipLLM, "the LLM must judge a long session, not the typed-text floor")
 }

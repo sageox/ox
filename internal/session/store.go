@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/lfs"
@@ -306,8 +307,8 @@ func (w *SessionWriter) WriteRaw(data map[string]any) error {
 // DecideEntriesFor makes the writer decide entries as state's recording would
 // (RawWriter.DecideEntriesFor): for a writer rebuilding that recording from
 // the agent's transcript.
-func (w *SessionWriter) DecideEntriesFor(state *RecordingState, seen string) {
-	w.raw.DecideEntriesFor(state, seen)
+func (w *SessionWriter) DecideEntriesFor(state *RecordingState, seen string, read []SessionEntry, before TranscriptCheck) error {
+	return w.raw.DecideEntriesFor(state, seen, read, before)
 }
 
 // WriteTitle decides a title entry read from the agent's transcript and
@@ -396,6 +397,10 @@ type SessionInfo struct {
 	StopPatternID   string              `json:"stop_pattern_id,omitempty"`    // which adapter pattern fired (for telemetry / drift detection)
 	StopResetsAtRaw string              `json:"stop_resets_at_raw,omitempty"` // raw reset-time substring as matched
 	StopResetsAt    *time.Time          `json:"stop_resets_at,omitempty"`     // parsed absolute reset time, may be nil even when raw populated
+	// LocalReason is why the session stays on this machine when something other
+	// than a finished upload keeps it here: a quarantined source or a hold. Empty
+	// for a session that is not held back. For display; it is never parsed.
+	LocalReason string `json:"local_reason,omitempty"`
 
 	// Draft reports that this row came from a meta.json-only draft placeholder
 	// published mid-recording, NOT a finalized session. Load-bearing for
@@ -499,6 +504,7 @@ func (s *Store) listSessionSessions(since time.Time) ([]SessionInfo, error) {
 		var parentStartTime int64
 		var origin string
 		var suspendedAt *time.Time
+		var quarantine string
 		recPath := filepath.Join(sessionPath, recordingFile)
 		if recData, recErr := os.ReadFile(recPath); recErr == nil {
 			var recState RecordingState
@@ -511,6 +517,9 @@ func (s *Store) listSessionSessions(since time.Time) ([]SessionInfo, error) {
 				parentPID = recState.ParentPID
 				parentStartTime = recState.ParentStartTime
 				origin = recState.Origin
+				if recState.SourceRejected {
+					quarantine = QuarantineReasonText(recState.SourceRejectedReason)
+				}
 				// ADR-020: ClassifySession branches on SessionInfo.SuspendedAt to
 				// return StatusSuspended; without this propagation, suspended
 				// active sessions get reported as plain "recording".
@@ -586,6 +595,8 @@ func (s *Store) listSessionSessions(since time.Time) ([]SessionInfo, error) {
 			continue
 		}
 
+		held := IsHeld(sessionPath)
+
 		// add single entry for this session
 		sessions = append(sessions, SessionInfo{
 			SessionName:     name,
@@ -615,11 +626,57 @@ func (s *Store) listSessionSessions(since time.Time) ([]SessionInfo, error) {
 			StopResetsAtRaw: stopMetaString(meta, func(m *lfs.SessionMeta) string { return m.StopResetsAtRaw }),
 			StopResetsAt:    stopMetaTime(meta),
 			Draft:           isDraft,
-			Held:            IsHeld(sessionPath),
+			Held:            held,
+			LocalReason:     localReasonFor(sessionPath, quarantine, held),
 		})
 	}
 
 	return sessions, nil
+}
+
+// QuarantineReasonText is a quarantined recording's stored reason as a coworker
+// reads it: without the internal error prefix, on one line with control and
+// format characters removed, capped, and with a fallback for a quarantine
+// written before the reason was kept. The stored text comes from a marker file
+// a Ledger writer could also have written, so it never reaches a terminal raw.
+func QuarantineReasonText(stored string) string {
+	reason := strings.TrimPrefix(stored, "claude source has untrusted ownership: ")
+	reason = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, reason)
+	if runes := []rune(reason); len(runes) > 300 {
+		reason = string(runes[:300]) + "..."
+	}
+	if reason = strings.TrimSpace(reason); reason == "" {
+		return "held back for ownership review (see 'ox doctor')"
+	}
+	return reason
+}
+
+// localReasonFor returns why the session in sessionPath stays on this machine:
+// the quarantine reason if it has one, else the reason its hold names.
+func localReasonFor(sessionPath, quarantine string, held bool) string {
+	if quarantine != "" {
+		return quarantine
+	}
+	if !held {
+		return ""
+	}
+	hold, err := ReadHoldMarker(sessionPath)
+	if err != nil {
+		return "held on this machine"
+	}
+	switch hold.Reason {
+	case HoldManualPublishing:
+		return "held because session_publishing is manual; publish with 'ox session upload " + filepath.Base(sessionPath) + "'"
+	case HoldDeletedOnServer:
+		return "held because it was deleted on SageOx while it streamed"
+	default:
+		return "held on this machine"
+	}
 }
 
 // stopReason extracts the stop reason from meta.json, if present.

@@ -130,7 +130,7 @@ func TestIntent_OnlyExplicitStopEndsRecording(t *testing.T) {
 // Failure prevented: /clear orphaned the active recording by generating a new
 // agent ID without stopping the old session.
 func TestIntent_ClearCreatesSessionBoundary(t *testing.T) {
-	projectRoot, repoID := setupTestProject(t)
+	projectRoot, repoID := setupEndHookProject(t)
 	agentID := "OxBoundary1"
 	createActiveRecording(t, projectRoot, repoID, agentID)
 

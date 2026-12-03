@@ -32,7 +32,7 @@ The agent still drifts to `Grep`/`Glob`/`Read` because:
    the snippet, see `…`, and learn "ox code returns less than grep." That is
    negative reinforcement on the very first call.
 4. The verbs the agent looks for (`callers`, `callees`, `who calls X`) are not
-   verbs in the CLI — they are filter values (`calledby:X`, `calls:X`). Agents
+   verbs in the CLI — they are filter values (`calls:X`, `calledby:X`). Agents
    pattern-match on verbs, not on undocumented DSL.
 5. Insights / prs / activity (the genuinely non-grep capabilities) are listed in
    `ox code --help` with one-line descriptions and zero examples. The agent
@@ -251,8 +251,8 @@ Replace the current prescription with concrete examples showing what grep cannot
 +This repo has a live code search index. Use `ox code` for things grep CANNOT do:
 +
 +  ox code search "ResolveSession" type:symbol          # symbol defs, not text matches
-+  ox code search "" calledby:authenticate              # who calls authenticate() (call graph)
-+  ox code search "" calls:Handler depth:2              # what authenticate calls, 2 hops out
++  ox code search "" calls:authenticate                 # who calls authenticate() (call graph)
++  ox code search "" calledby:Handler depth:2           # what Handler calls, 2 hops out
 +  ox code search "rate limit" type:pr                  # indexed PR titles/bodies/comments
 +  ox code search "TODO" type:comment ckind:todo        # indexed source comments by kind
 +  ox code search "migration" author:rupak after:2026-04-01  # git log + content together
@@ -297,7 +297,7 @@ itself). Proposed:
 +
 +Examples:
 +  ox code search "ResolveSession" type:symbol
-+  ox code search "" calledby:authenticate
++  ox code search "" calls:authenticate
 +  ox code search "rate limit" type:pr state:open
 +  ox code search "migration" author:rupak after:2026-04-01
 +  ox code insights
@@ -315,8 +315,8 @@ Agents pattern-match on verbs. Wrap the DSL behind verbs so the agent can find
 ADR-019 features by guessing:
 
 ```
-ox code callers <name>    # → search "" calledby:<name>
-ox code callees <name>    # → search "" calls:<name>
+ox code callers <name>    # → search "" calls:<name>
+ox code callees <name>    # → search "" calledby:<name>
 ox code defs <name>       # → search "<name>" type:symbol
 ox code refs <name>       # → search "<name>" type:code
 ox code log <path>        # → search "" file:<path> type:commit
@@ -434,8 +434,8 @@ is the **default** for the cases below.
 Agent intent                                | First tool to try
 --------------------------------------------+----------------------------
 "Where is function X defined?"              | ox code search "X" type:symbol
-"Who calls X?"                              | ox code search "" calledby:X
-"What does X call?"                         | ox code search "" calls:X depth:2
+"Who calls X?"                              | ox code search "" calls:X
+"What does X call?"                         | ox code search "" calledby:X depth:2
 "Find PR / issue mentioning Y"              | ox code search "Y" type:pr | type:issue
 "TODO / FIXME comments in this repo"        | ox code search "" type:comment ckind:todo
 "What changed about Y last month?"          | ox code search "Y" type:commit after:<date>

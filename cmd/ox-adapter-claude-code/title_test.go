@@ -279,7 +279,7 @@ func TestAITitleReachesTheStreamOncePerChange(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		batch, err := w.AppendRecordingBatch(statePath, session.ConvertRawEntries(entries), next)
+		batch, err := w.AppendRecordingBatch(statePath, session.ConvertRawEntries(entries), next, session.TranscriptCheck{})
 		if err != nil {
 			t.Fatal(err)
 		}

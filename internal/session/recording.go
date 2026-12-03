@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -13,6 +15,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/sageox/agentx"
@@ -109,14 +113,28 @@ const (
 // transcript of Epoch (RecordingState.TranscriptEpoch); 0 when unknown. A
 // capture reads what the agent wrote, not what it wrote since the last read,
 // so a pause and its resume bound, by position, what was written while paused
-// even when it is read only after the resume (OutsideRecording).
+// even when it is read only after the resume (OutsideRecording). Fingerprint
+// identifies the bytes before Offset, so a transcript rewritten in place
+// since is not placed against (checkTranscriptMarks); nil for a position
+// recorded before fingerprints existed.
 type LifecycleEvent struct {
-	Action LifecycleAction `json:"action"`
-	At     time.Time       `json:"at"`
-	Seq    int             `json:"seq,omitempty"`
-	Offset int64           `json:"offset,omitempty"`
-	Epoch  int             `json:"epoch,omitempty"`
-	Reason string          `json:"reason,omitempty"`
+	Action      LifecycleAction        `json:"action"`
+	At          time.Time              `json:"at"`
+	Seq         int                    `json:"seq,omitempty"`
+	Offset      int64                  `json:"offset,omitempty"`
+	Epoch       int                    `json:"epoch,omitempty"`
+	Fingerprint *TranscriptFingerprint `json:"fingerprint,omitempty"`
+	Reason      string                 `json:"reason,omitempty"`
+
+	// intact is set by checkTranscriptMarks when Fingerprint still names the
+	// transcript's bytes. In memory only.
+	intact bool
+}
+
+// trusted reports whether the event's position may place entries: it has no
+// fingerprint to check, or its fingerprint held when last checked.
+func (ev LifecycleEvent) trusted() bool {
+	return ev.Fingerprint == nil || ev.intact
 }
 
 // RecordingState tracks an active recording session.
@@ -186,6 +204,21 @@ type RecordingState struct {
 	// Preserve a rejected native source and captured prefix for manual ownership
 	// review, but do not keep retrying or publish a mixed-repository session.
 	SourceRejected bool `json:"source_rejected,omitempty"`
+	// SourceRejectedReason is why the source was rejected, in words a coworker
+	// can act on; empty for a quarantine that predates it. SourceRejectedNoticed
+	// is set once the agent has been told, so the warning is given once.
+	SourceRejectedReason  string `json:"source_rejected_reason,omitempty"`
+	SourceRejectedNoticed bool   `json:"source_rejected_noticed,omitempty"`
+	// Superseded marks a recording whose owner exited and whose agent ID a
+	// later conversation took over. It stays on disk for finalization but is no
+	// longer the agent's active recording, whatever the started-here registry
+	// says about it.
+	Superseded bool `json:"superseded,omitempty"`
+	// ReleasedByCoworker is set in memory, and never written, while a coworker's
+	// explicit 'session recover --release-quarantine' publishes this recording;
+	// its ownership checks then use claudesource.ValidateRecordedForRelease. No
+	// file can claim it, so a marker cannot widen what capture shares.
+	ReleasedByCoworker bool `json:"-"`
 	// Committed with SourceOffset, so crash replay restores the same privacy state.
 	CommandRedactionVersion  int               `json:"command_redaction_version,omitempty"`
 	PendingCommandRedactions map[string]string `json:"pending_command_redactions,omitempty"`
@@ -210,8 +243,11 @@ type RecordingState struct {
 	// SourcePrefixSHA256 is the caller-validated hash of source bytes through
 	// SourceOffset. A known-zero pending source carries SHA-256 of empty bytes.
 	SourcePrefixSHA256 string `json:"source_prefix_sha256,omitempty"`
-	Origin             string `json:"origin,omitempty"`    // session origin: "human", "subagent", "agent" (from agentx.DetectOrigin)
-	CacheDir           string `json:"cache_dir,omitempty"` // cache directory when recording was created (diagnostic breadcrumb)
+	// CursorMark pins SourceOffset to the transcript bytes it ends, committed
+	// with it (CursorMark).
+	CursorMark *CursorMark `json:"cursor_mark,omitempty"`
+	Origin     string      `json:"origin,omitempty"`    // session origin: "human", "subagent", "agent" (from agentx.DetectOrigin)
+	CacheDir   string      `json:"cache_dir,omitempty"` // cache directory when recording was created (diagnostic breadcrumb)
 
 	// PublishingMode is session_publishing as the CLI resolved it at start
 	// (env > user > project > team, contract D13). Crash recovery reads it to
@@ -221,6 +257,28 @@ type RecordingState struct {
 
 	WatchMode string     `json:"watch_mode,omitempty"` // how entries are captured: "hook" (CLI-driven) or "tail" (daemon-driven)
 	StoppedAt *time.Time `json:"stopped_at,omitempty"` // set by ox session stop to signal daemon to finalize
+	// StopMark is where the transcript ended when a hook persisted StoppedAt
+	// (Offset, Epoch, Fingerprint, as a pause or resume records them; Action
+	// is stop). A drain owed after that stop (FinalDrainPending) keeps only
+	// what began before it, by position wherever the mark still holds
+	// (Place). It is not a lifecycle event: a stop there would close an open
+	// pause, unmasking an owed tail written while paused. nil for a stop
+	// recorded before stop marks existed, or one that could not measure.
+	StopMark *LifecycleEvent `json:"stop_mark,omitempty"`
+	// FinalDrainPending says the transcript's tail past the last capture is
+	// still owed a read. A hook that persists StoppedAt sets it with StoppedAt
+	// unless its own final drain finished (SessionEnd and /clear mark it
+	// before the drain, so a hook that dies mid-drain leaves it set). Recovery
+	// skips the tail only for StoppedAt without it; otherwise the tail is
+	// drained, up to the stop, before the marker is cleared. A CLI stop
+	// persists no StoppedAt and needs no flag: recovery never skips a
+	// recording it alone stopped.
+	FinalDrainPending bool `json:"final_drain_pending,omitempty"`
+	// FinalDrainToken names the stop whose drain took on FinalDrainPending
+	// last. Two stops can run at once (SessionEnd fires more than once): only
+	// the one holding the token may clear the flag, so a stop that drained
+	// can never clear a debt a later stop took on and has not settled.
+	FinalDrainToken string `json:"final_drain_token,omitempty"`
 	// CursorFinalDrainPending keeps an ended native recording recoverable until
 	// its exported final turn is complete. It never permits automatic restart.
 	CursorFinalDrainPending bool `json:"cursor_final_drain_pending,omitempty"`
@@ -393,6 +451,136 @@ func (r *RecordingState) IsAgentAlive() bool {
 		return true // no PID recorded — assume alive
 	}
 	return isPIDAlive(r.ParentPID) && !proc.IsReused(r.ParentPID, r.ParentStartTime)
+}
+
+// SupersededBy reports whether this recording is one a new conversation need
+// not honor: its owner process has exited, and nativeSessionID names a
+// conversation that is not the one it records. A recording that outlives its
+// agent (after /exit) would otherwise be refused as "already recording" to the
+// next conversation under the same agent ID. When the owner is unknown (no PID
+// recorded) or either conversation is unknown, nothing can be told, so the
+// recording stands; so it does for the same conversation coming back (a resume).
+func (r *RecordingState) SupersededBy(nativeSessionID string) bool {
+	if r == nil || r.Superseded || r.ParentPID <= 0 || r.IsAgentAlive() {
+		return false
+	}
+	// A recording's PID can be a hook shell that was gone in seconds while its
+	// agent runs on (hooks refresh it with each capture). Only one that has also
+	// been quiet for the ghost grace period can be taken for abandoned.
+	lastSeen := r.StartedAt
+	if r.LastHookAt != nil && r.LastHookAt.After(lastSeen) {
+		lastSeen = *r.LastHookAt
+	}
+	if time.Since(lastSeen) < GhostGracePeriod {
+		return false
+	}
+	if nativeSessionID == "" || r.AgentSessionID == "" || nativeSessionID == r.AgentSessionID {
+		return false
+	}
+	for _, native := range r.NativeSessions {
+		if native.ID == nativeSessionID {
+			return false
+		}
+	}
+	return true
+}
+
+// ownerRunning asks the caller's second source whether the agent still runs.
+func ownerRunning(opts StartRecordingOptions, existing *RecordingState) bool {
+	return opts.OwnerStillRunning != nil && opts.OwnerStillRunning(existing.AgentID)
+}
+
+// errNoLongerStale means the recording an eligibility check found abandoned is
+// not any more: its owner showed signs of life before it could be retired.
+var errNoLongerStale = errors.New("recording is no longer stale")
+
+// retireSupersededRecording takes the exited owner's recording out of the
+// agent's active slot. Its transcript is captured first, from the same cursor
+// a hook would use: the last answer an agent wrote before it exited may not
+// have reached a hook yet, and once the new recording is active nothing else
+// captures the old one. The capture is best effort; what it misses stays in the
+// native transcript. The marker stays for the daemon or `ox doctor`.
+//
+// Eligibility is decided again under the state lock that writes the mark: a
+// hook can have refreshed the recording since the caller's check, and a live
+// agent's recording must stay the agent's own (ErrAlreadyRecording).
+func retireSupersededRecording(projectRoot string, old *RecordingState, successorNative string, ownerStillRunning func(string) bool) error {
+	drainSupersededTranscript(projectRoot, old)
+	err := MutateRecordingStateFile(recordingStatePath(old.SessionPath), func(s *RecordingState) error {
+		if s.SessionID != old.SessionID {
+			return ErrRecordingChanged
+		}
+		if !s.SupersededBy(successorNative) || (ownerStillRunning != nil && ownerStillRunning(s.AgentID)) {
+			return errNoLongerStale
+		}
+		s.Superseded = true
+		return nil
+	})
+	switch {
+	case errors.Is(err, errNoLongerStale):
+		return fmt.Errorf("%w: agent_id=%s started_at=%s", ErrAlreadyRecording, old.AgentID, old.StartedAt.Format(time.RFC3339))
+	case err != nil:
+		return fmt.Errorf("retire the exited owner's recording: %w", err)
+	}
+	return nil
+}
+
+// drainSupersededTranscript captures what the exited owner's transcript holds
+// past its cursor, under the raw.jsonl lock a hook capture also takes. Only a
+// recording this machine started is read, and only a transcript that is not
+// just what its marker claims: the marker sits in a folder anyone with Ledger
+// access can rewrite. See drainableSource.
+func drainSupersededTranscript(projectRoot string, old *RecordingState) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	// no MarkStatus: a hook refreshes a dead parent_pid with its own agent's,
+	// which would make the exited owner look alive again
+	err := fileutil.WithFileLock(ctx, filepath.Join(old.SessionPath, "raw.jsonl"), func() error {
+		// judged under the lock, on what is on disk now: a capture that held it
+		// first may have bound a different transcript
+		cur, err := LoadRecordingStateForAgent(projectRoot, old.AgentID)
+		if err != nil || cur == nil || cur.SessionID != old.SessionID {
+			return nil
+		}
+		if !drainableSource(cur) {
+			slog.Debug("exited owner's transcript not captured: no trusted local binding", "agent_id", cur.AgentID, "session_id", cur.SessionID)
+			return nil
+		}
+		// Settled pins the read to the file just judged: were it gone or shorter
+		// than the cursor, the capture would go looking for another transcript
+		// for this agent and append that to a recording it does not belong to.
+		info, err := os.Stat(cur.SessionFile)
+		if err != nil {
+			return nil
+		}
+		_, err = CaptureHookEntries(ctx, projectRoot, old.AgentID, old.SessionPath, old.SessionID, HookCaptureOptions{
+			Transcript: &HookTranscript{},
+			Settled:    SettledSource{Path: cur.SessionFile, Size: info.Size()},
+		})
+		return err
+	})
+	if err != nil {
+		slog.Warn("could not capture the exited owner's last records before replacing its recording",
+			"agent_id", old.AgentID, "session_id", old.SessionID, "error", err)
+	}
+}
+
+// drainableSource reports whether st's transcript may be read for a recording
+// that is being retired: a recording this machine started, whose transcript a
+// local hook bound (bindHookTranscript). Only the binding is trusted. The
+// marker's transcript path, workspace and conversation ID can all be edited by
+// a Ledger writer, so checking a file against them proves nothing: a rewritten
+// marker could name another project's conversation. A recording no hook bound
+// is left undrained for the daemon or 'ox doctor' to finalize.
+func drainableSource(st *RecordingState) bool {
+	if adapters.CanonicalAdapterName(st.AdapterName) != "claude-code" || st.SessionFile == "" {
+		return false
+	}
+	entry, registered, err := lookupStartedRecording(st.SessionPath, st.SessionID)
+	if err != nil || !registered {
+		return false
+	}
+	return entry.Source != "" && entry.Source == canonicalPath(st.SessionFile)
 }
 
 // IsSuspended reports whether the recording is paused (ADR-020). Capture
@@ -599,8 +787,8 @@ func LoadRecordingState(projectRoot string) (*RecordingState, error) {
 			if err != nil {
 				continue // invalid JSON, skip
 			}
-			if state.SourceRejected {
-				continue // held for review, not recording
+			if state.SourceRejected || state.Superseded {
+				continue // held for review or retired, not recording
 			}
 
 			return state, nil
@@ -712,38 +900,63 @@ func LoadAllRecordingStates(projectRoot string) ([]*RecordingState, error) {
 // legacy sessions/ folder) can reuse an active agent's ID, and even its
 // recording's folder and session ID. When more than one marker names the agent,
 // the one ox started here (started_recordings.go) is the agent's recording;
-// among those, the newest, so a held recording that recovery is releasing never
-// takes the active slot from the recording that replaced it.
+// among those, a live one before one kept for recovery (preferLive), then the
+// newest, so a held recording that recovery is releasing never takes the
+// active slot from the recording that replaced it.
 func LoadRecordingStateForAgent(projectRoot, agentID string) (*RecordingState, error) {
+	state, _, err := LoadAgentRecording(projectRoot, agentID)
+	return state, err
+}
+
+// LoadAgentRecording is LoadRecordingStateForAgent, also reporting whether
+// that recording is this machine's own (isLocalMarker). Only such a recording
+// decides that the agent is recording: a marker a repository or Ledger writer
+// controls is never live for StartRecording or prime, whatever it claims, and
+// never displaces one of this machine's own. With the registry unreadable,
+// only a marker in a folder only ox writes counts as this machine's own.
+func LoadAgentRecording(projectRoot, agentID string) (state *RecordingState, local bool, err error) {
 	if agentID == "" {
-		return nil, fmt.Errorf("%w: agent ID", ErrEmptyPath)
+		return nil, false, fmt.Errorf("%w: agent ID", ErrEmptyPath)
 	}
 	var dirs []string
 	var candidates []*RecordingState
 	if err := walkRecordingMarkers(projectRoot, false, func(dir string, s *RecordingState) bool {
-		if s.AgentID == agentID && !s.SourceRejected {
+		if s.AgentID == agentID && !s.SourceRejected && !s.Superseded {
 			dirs = append(dirs, dir)
 			candidates = append(candidates, s)
 		}
 		return true
 	}); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if len(candidates) == 0 {
-		return nil, nil
+		return nil, false, nil
 	}
 	s := candidates[0]
-	if len(candidates) > 1 {
-		// only read when it can decide something; unreadable, the first stands
-		if known, err := loadStartedRecordings(); err == nil {
-			var newest *RecordingState
-			for i, c := range candidates {
-				if _, ok := startedHere(known, dirs[i], c); ok && (newest == nil || c.StartedAt.After(newest.StartedAt)) {
-					newest = c
-				}
-			}
-			if newest != nil {
-				s = newest
+	known, regErr := loadStartedRecordings()
+	if regErr != nil {
+		// Fail closed toward the folders a writer controls: with nothing to
+		// show what ox started here, only a marker in a folder only ox writes
+		// is this machine's own (isLocalMarker with no registry).
+		warnRegistryUnreadable(agentID)
+		known = nil
+	}
+	var ownDirs []string
+	var own []*RecordingState
+	for i, c := range candidates {
+		if isLocalMarker(projectRoot, known, dirs[i], c) {
+			ownDirs, own = append(ownDirs, dirs[i]), append(own, c)
+		}
+	}
+	local = len(own) > 0
+	if local {
+		// a marker this machine never started cannot displace one it did,
+		// live or not: it is preferred among this machine's own alone
+		_, own = preferLive(ownDirs, own)
+		s = own[0]
+		for _, c := range own[1:] {
+			if c.StartedAt.After(s.StartedAt) {
+				s = c
 			}
 		}
 	}
@@ -754,7 +967,111 @@ func LoadRecordingStateForAgent(projectRoot, agentID string) (*RecordingState, e
 			"current_cache_dir", paths.CacheDir(),
 		)
 	}
-	return s, nil
+	return s, local, nil
+}
+
+// preferLive drops the stopped recordings from candidates when one is still
+// live. A stop that could not drain its tail keeps its marker for recovery
+// (FinalDrainPending), and the agent can start its next recording beside it
+// (a /clear continues in a recording of its own): every lookup by agent then
+// means the live one. Only stopped ones left, they stand as they are.
+func preferLive(dirs []string, candidates []*RecordingState) ([]string, []*RecordingState) {
+	var liveDirs []string
+	var live []*RecordingState
+	for i, c := range candidates {
+		if c.StoppedAt == nil {
+			liveDirs, live = append(liveDirs, dirs[i]), append(live, c)
+		}
+	}
+	if len(live) == 0 {
+		return dirs, candidates
+	}
+	return liveDirs, live
+}
+
+// LoadLocalRecordingStates is LoadAllRecordingStates limited to this
+// machine's own recordings (isLocalMarker): what decides whether a recording
+// is live for an agent. A marker a repository or Ledger writer controls that
+// ox never started here is not one of them. With the registry unreadable,
+// only markers in folders only ox writes are returned.
+func LoadLocalRecordingStates(projectRoot string) ([]*RecordingState, error) {
+	if _, err := loadStartedRecordings(); err != nil {
+		warnRegistryUnreadable("")
+		var local []*RecordingState
+		if err := walkRecordingMarkers(projectRoot, false, func(dir string, s *RecordingState) bool {
+			if !inWriterControlledDir(projectRoot, dir) {
+				local = append(local, s)
+			}
+			return true
+		}); err != nil {
+			return nil, err
+		}
+		return local, nil
+	}
+	markers, err := LoadRecordingMarkers(projectRoot)
+	if err != nil {
+		return nil, err
+	}
+	var local []*RecordingState
+	for _, m := range markers {
+		if m.Started || !inWriterControlledDir(projectRoot, m.Dir) {
+			local = append(local, m.State)
+		}
+	}
+	return local, nil
+}
+
+// registryUnreadableOnce keeps the registry's degradation to one log line per
+// process: every lookup by agent meets it while it lasts.
+var registryUnreadableOnce sync.Once
+
+// warnRegistryUnreadable logs, once, that ox cannot read which recordings it
+// started here (started_recordings.go), so only markers in folders only ox
+// writes count as this machine's own until it can.
+func warnRegistryUnreadable(agentID string) {
+	registryUnreadableOnce.Do(func() {
+		slog.Warn("recording_registry_unreadable", "agent_id", agentID)
+	})
+}
+
+// isLocalMarker reports whether the marker found in dir is this machine's
+// own: one ox started here (known, nil when the registry cannot be read), or
+// one in a folder no repository or Ledger writer controls (an ox cache only ox
+// writes, as for a recording an older ox started before the registry existed).
+func isLocalMarker(projectRoot string, known map[startedKey]startedRecording, dir string, st *RecordingState) bool {
+	if _, ok := startedHere(known, dir, st); ok {
+		return true
+	}
+	return !inWriterControlledDir(projectRoot, dir)
+}
+
+// inWriterControlledDir reports whether the session folder dir sits where a
+// repository or Ledger writer can put markers (started_recordings.go): the
+// Ledger checkout's session cache, or the legacy sessions/ folder.
+func inWriterControlledDir(projectRoot, dir string) bool {
+	return slices.Contains(writerControlledSessionsDirs(projectRoot), canonicalPath(filepath.Dir(dir)))
+}
+
+// writerControlledSessionsDirs are the canonical sessions folders a repository
+// or Ledger writer can put files in: the legacy sessions/ folder and the
+// Ledger checkout's session cache.
+func writerControlledSessionsDirs(projectRoot string) []string {
+	controlled := []string{canonicalPath(filepath.Join(projectRoot, "sessions"))}
+	if repoID := getRepoIDFromProject(projectRoot); repoID != "" {
+		if ep := getProjectEndpoint(projectRoot); ep != "" {
+			if base := paths.LedgerSessionCacheBase(repoID, ep); base != "" {
+				controlled = append(controlled, canonicalPath(filepath.Join(base, "sessions")))
+			}
+		}
+	}
+	return controlled
+}
+
+// OwesTailToRecovery reports a recording a stop kept only so recovery can
+// drain its transcript's tail: stopped, and still owing that read. It no
+// longer captures, so it does not keep the agent from recording again.
+func (r *RecordingState) OwesTailToRecovery() bool {
+	return r != nil && r.StoppedAt != nil && r.FinalDrainPending
 }
 
 // LoadQuarantinedRecordingsForAgent returns the agent's recordings held back for
@@ -774,6 +1091,21 @@ func LoadQuarantinedRecordingsForAgent(projectRoot, agentID string) ([]*Recordin
 	}
 	sort.SliceStable(held, func(i, j int) bool { return held[i].StartedAt.After(held[j].StartedAt) })
 	return held, nil
+}
+
+// CountHeldBackRecordings returns how many recordings in projectRoot are held
+// back for ownership review: the ones 'ox doctor' lists and a release by name
+// can act on, whichever AI coworker made them and whichever ox version held
+// them back.
+func CountHeldBackRecordings(projectRoot string) (int, error) {
+	held := 0
+	err := walkRecordingMarkers(projectRoot, false, func(dir string, s *RecordingState) bool {
+		if s.SourceRejected && trustedQuarantineMarker(projectRoot, dir, s) {
+			held++
+		}
+		return true
+	})
+	return held, err
 }
 
 // LoadQuarantinedRecordingNamed returns the quarantined recording in the session
@@ -837,9 +1169,12 @@ func LoadRecordingStateForWorkspace(projectRoot, workspace string) (*RecordingSt
 	if err != nil {
 		return nil, err
 	}
+	// a stopped recording kept for recovery is never the workspace's recording
+	// while a live one is (preferLive)
+	sort.SliceStable(states, func(i, j int) bool { return states[i].StoppedAt == nil && states[j].StoppedAt != nil })
 	for _, s := range states {
-		if s.SourceRejected {
-			continue // held for review, not recording
+		if s.SourceRejected || s.Superseded {
+			continue // held for review or retired, not recording
 		}
 		candidate := s.WorkspacePath
 		if r, err := filepath.EvalSymlinks(candidate); err == nil {
@@ -1104,6 +1439,8 @@ func MarkExplicitStop(projectRoot, agentID string) error {
 	if err := os.WriteFile(markerPath, []byte(time.Now().UTC().Format(time.RFC3339)), 0600); err != nil {
 		return fmt.Errorf("write explicit stop marker: %w", err)
 	}
+	// a stopped recording is never continued on the next prompt
+	ClearIdleEnded(projectRoot, agentID)
 	return nil
 }
 
@@ -1130,6 +1467,173 @@ func ConsumeExplicitStop(projectRoot, agentID string) bool {
 		_ = os.Remove(legacyPath)
 	}
 	return found
+}
+
+const idleEndedMarker = ".session_idle_ended"
+
+// IdleEnd is what an idle finalize leaves for the owner's next prompt: the
+// recording it ended and where that recording stopped reading its transcript.
+type IdleEnd struct {
+	SessionID    string `json:"session_id"`
+	SessionFile  string `json:"session_file,omitempty"`
+	SourceOffset int64  `json:"source_offset,omitempty"`
+	// NothingSaved is set when the ended recording had no turns to save.
+	NothingSaved bool `json:"nothing_saved,omitempty"`
+}
+
+// ContinuesFrom is the saved session a continuation links to, if any.
+func (e IdleEnd) ContinuesFrom() string {
+	if e.NothingSaved {
+		return ""
+	}
+	return e.SessionID
+}
+
+// MarkIdleEnded records that the daemon finalized this agent's recording
+// because its owner stayed open but idle (sageox/ox#2115). The owner's next
+// prompt reads it to start a recording that continues the ended one.
+func MarkIdleEnded(projectRoot, agentID string, end IdleEnd) error {
+	name, ok := idleEndedMarkerName(agentID)
+	if projectRoot == "" || !ok {
+		return fmt.Errorf("idle end marker needs a project and agent (project=%q agent=%q)", projectRoot, agentID)
+	}
+	dirs := idleEndedWritePaths(projectRoot)
+	if len(dirs) == 0 {
+		return fmt.Errorf("could not write idle end marker for project=%s agent=%s: no sessions directory", projectRoot, agentID)
+	}
+	data, err := json.Marshal(end)
+	if err != nil {
+		return fmt.Errorf("encode idle end marker: %w", err)
+	}
+	// this process's cache, then the XDG default where a hook that resolved
+	// another cache root still finds it
+	if err := writeIdleEndedMarker(dirs[0], name, data); err != nil {
+		return err
+	}
+	for _, dir := range dirs[1:] {
+		err := writeIdleEndedMarker(dir, name, data)
+		if err == nil {
+			continue
+		}
+		// an unwritable default cache holds no copy to read; a stale copy
+		// left there would name the wrong predecessor
+		if rmErr := os.Remove(filepath.Join(dir, name)); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) && !errors.Is(rmErr, syscall.ENOTDIR) {
+			return errors.Join(err, fmt.Errorf("remove stale idle end marker copy: %w", rmErr))
+		}
+		slog.Warn("idle end marker not copied to the default session cache", "agent", agentID, "dir", dir, "err", err)
+	}
+	return nil
+}
+
+func writeIdleEndedMarker(dir, name string, data []byte) error {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return fmt.Errorf("create sessions dir for idle end marker: %w", err)
+	}
+	// confined to dir: a planted link never redirects the write
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return fmt.Errorf("open sessions dir for idle end marker: %w", err)
+	}
+	defer root.Close()
+	if err := fileutil.AtomicWriteBytesInRoot(root, name, data, 0600); err != nil {
+		return fmt.Errorf("write idle end marker: %w", err)
+	}
+	return nil
+}
+
+// IdleEnded reports whether an idle finalize ended this agent's recording.
+func IdleEnded(projectRoot, agentID string) (IdleEnd, bool) {
+	name, ok := idleEndedMarkerName(agentID)
+	if projectRoot == "" || !ok {
+		return IdleEnd{}, false
+	}
+	for _, dir := range oxOwnedSessionsPaths(projectRoot) {
+		data, err := readIdleEndedMarker(dir, name)
+		if err != nil {
+			continue
+		}
+		var end IdleEnd
+		_ = json.Unmarshal(data, &end) // an unreadable one still says the recording ended
+		return end, true
+	}
+	return IdleEnd{}, false
+}
+
+// readIdleEndedMarker reads only a regular marker file, never a link.
+func readIdleEndedMarker(dir, name string) ([]byte, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	info, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("idle end marker %s is not a regular file", name)
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, 64<<10))
+}
+
+// ClearIdleEnded removes the idle end marker once a continuation started.
+func ClearIdleEnded(projectRoot, agentID string) {
+	name, ok := idleEndedMarkerName(agentID)
+	if projectRoot == "" || !ok {
+		return
+	}
+	for _, dir := range oxOwnedSessionsPaths(projectRoot) {
+		_ = os.Remove(filepath.Join(dir, name))
+	}
+}
+
+// idleEndedMarkerName is the agent's idle end marker file name; an agent ID
+// that is not a plain name could point it outside the sessions directory.
+func idleEndedMarkerName(agentID string) (string, bool) {
+	if agentID == "" || agentID == "." || agentID == ".." || filepath.Base(agentID) != agentID {
+		return "", false
+	}
+	return idleEndedMarker + "." + agentID, true
+}
+
+// idleEndedWritePaths are this machine's own session caches, never where a
+// repository or Ledger writer can put files: this process's cache, then the
+// XDG default, which every process searches whatever cache root it resolved.
+func idleEndedWritePaths(projectRoot string) []string {
+	repoID := getRepoIDFromProject(projectRoot)
+	if repoID == "" {
+		return nil
+	}
+	var dirs []string
+	for _, base := range []string{GetContextPath(repoID), paths.DefaultSessionCacheDir(repoID)} {
+		if base == "" {
+			continue
+		}
+		dir := filepath.Join(base, "sessions")
+		if !slices.ContainsFunc(dirs, func(d string) bool { return canonicalPath(d) == canonicalPath(dir) }) {
+			dirs = append(dirs, dir)
+		}
+	}
+	return dirs
+}
+
+// oxOwnedSessionsPaths is sessionsSearchPaths without the folders a repository
+// or Ledger writer controls: a marker that restarts capture, and names the
+// session it continues, must come from this machine.
+func oxOwnedSessionsPaths(projectRoot string) []string {
+	controlled := writerControlledSessionsDirs(projectRoot)
+	var owned []string
+	for _, dir := range sessionsSearchPaths(projectRoot) {
+		if !slices.Contains(controlled, canonicalPath(dir)) {
+			owned = append(owned, dir)
+		}
+	}
+	return owned
 }
 
 // sessionsSearchPaths returns the sessions directory paths to search for reads.
@@ -1199,6 +1703,28 @@ const staleEmptyThreshold = 48 * time.Hour
 // even with a dead PID. Handles the race where FindAgentAncestorPID() returns
 // a transient shell PID that dies immediately after session start.
 const GhostGracePeriod = 10 * time.Minute
+
+// OwnerIdleFinalizeAfter is how long a Claude recording whose owner process
+// stays open may go without a hook before the daemon finalizes it. The desktop
+// app keeps every sidebar session's process alive and sends no SessionEnd;
+// the owner's next prompt continues the recording (sageox/ox#2115).
+const OwnerIdleFinalizeAfter = 24 * time.Hour
+
+// OwnerIdleFinalizes reports whether an idle Claude recording in projectRoot
+// is finalized while its owner lives. Only auto mode continues it on the next
+// prompt; a recording started by hand would end with nothing to resume it.
+func OwnerIdleFinalizes(projectRoot string) bool {
+	return projectRoot != "" && config.ResolveSessionRecording(projectRoot).IsAuto()
+}
+
+// IdleFor is how long the recording has gone without a hook: since its last
+// one, else since it started.
+func (r *RecordingState) IdleFor() time.Duration {
+	if r.LastHookAt != nil {
+		return time.Since(*r.LastHookAt)
+	}
+	return time.Since(r.StartedAt)
+}
 
 // orphanStubGracePeriod is how long a header-only session dir must exist before
 // the marker-independent orphan sweep (CleanupOrphanedStubsInDir) will remove
@@ -1546,9 +2072,14 @@ type StartRecordingOptions struct {
 	// startup lock. Obtain it through PrepareRecordingIdentity for this project.
 	PreparedIdentity *PreparedRecordingIdentity
 	// BeforePublish initializes adapter metadata before capture can discover the marker.
-	BeforePublish  func(*RecordingState) error
-	AgentID        string
-	AgentSessionID string
+	BeforePublish func(*RecordingState) error
+	// OwnerStillRunning, when set, is asked before an exited-looking owner's
+	// recording is replaced. The recorded PID can be a hook shell that is gone
+	// while its agent idles, so a true answer from another source (the agent
+	// instance store, the daemon's heartbeats) keeps the recording the agent's.
+	OwnerStillRunning func(agentID string) bool
+	AgentID           string
+	AgentSessionID    string
 	// AgentSessionSource is the agent's reason for the SessionStart that
 	// supplied AgentSessionID (Claude Code: startup, resume, clear, compact).
 	// Recorded alongside the id in NativeSessions; "" when unknown.
@@ -1615,17 +2146,26 @@ func StartRecording(projectRoot string, opts StartRecordingOptions) (*RecordingS
 	cleanupStaleEmptyRecordings(projectRoot)
 
 	// check if THIS agent already has a recording; other agents' recordings are valid
-	existing, err := LoadRecordingStateForAgent(projectRoot, opts.AgentID)
+	// only a recording this machine started can say the agent is recording
+	existing, local, err := LoadAgentRecording(projectRoot, opts.AgentID)
 	if err != nil {
 		return nil, fmt.Errorf("check recording state project=%s: %w", projectRoot, err)
 	}
-	if existing != nil {
+	supersedesStale := false
+	if existing != nil && local && !existing.OwesTailToRecovery() {
 		if existing.StopIncomplete {
 			// previous stop returned retry but agent restarted — clear stale state
 			slog.Info("clearing incomplete stop state", "agent_id", existing.AgentID)
 			if err := ClearRecordingStateForAgent(projectRoot, opts.AgentID); err != nil {
 				return nil, fmt.Errorf("clear incomplete recording state: %w", err)
 			}
+		} else if existing.SupersededBy(opts.AgentSessionID) && !ownerRunning(opts, existing) {
+			// Its owner exited and this is another conversation. The old
+			// recording keeps its own folder and marker, so the daemon or
+			// `ox doctor` finalizes it; this one gets a folder of its own.
+			slog.Info("recording owner exited, starting the next conversation's recording",
+				"agent_id", existing.AgentID, "stale_session_id", existing.SessionID, "owner_pid", existing.ParentPID)
+			supersedesStale = true
 		} else {
 			return nil, fmt.Errorf("%w: agent_id=%s started_at=%s", ErrAlreadyRecording, existing.AgentID, existing.StartedAt.Format(time.RFC3339))
 		}
@@ -1651,6 +2191,10 @@ func StartRecording(projectRoot string, opts StartRecordingOptions) (*RecordingS
 		nameID = recordingID
 	} else {
 		continuedFromSessionID = ""
+		if supersedesStale {
+			// the exited owner's recording may hold this minute's folder
+			nameID = recordingID
+		}
 	}
 	sessionName := generateSessionName(opts.AgentID, username, nameID)
 
@@ -1698,6 +2242,15 @@ func StartRecording(projectRoot string, opts StartRecordingOptions) (*RecordingS
 
 	// create session folder path
 	sessionPath := filepath.Join(sessionsBasePath, sessionName)
+	// A stop kept this minute's folder for recovery to drain its tail: the
+	// new recording takes a folder of its own, never that marker.
+	if data, readErr := os.ReadFile(recordingStatePath(sessionPath)); readErr == nil {
+		var occupant RecordingState
+		if json.Unmarshal(data, &occupant) == nil && occupant.OwesTailToRecovery() && !occupant.SourceRejected {
+			sessionName = generateSessionName(opts.AgentID, username, recordingID)
+			sessionPath = filepath.Join(sessionsBasePath, sessionName)
+		}
+	}
 
 	// A quarantined recording is evidence for manual review. If it holds this
 	// minute's folder, writing a new state there would overwrite the quarantine.
@@ -1709,6 +2262,12 @@ func StartRecording(projectRoot string, opts StartRecordingOptions) (*RecordingS
 	}
 	if IsHeld(sessionPath) {
 		return nil, fmt.Errorf("%w: agent_id=%s path=%s", ErrHeldSessionPath, opts.AgentID, sessionPath)
+	}
+
+	if supersedesStale {
+		if err := retireSupersededRecording(projectRoot, existing, opts.AgentSessionID, opts.OwnerStillRunning); err != nil {
+			return nil, err
+		}
 	}
 
 	// create the session directory
@@ -1935,6 +2494,12 @@ func seedTitle(projectRoot string, state *RecordingState) {
 	state.LastTitleSHA256, state.StartTitleSHA256 = seed, seed
 }
 
+// SeedTitle is seedTitle for a caller that moves a recording's start boundary
+// after it began, as a continuation of an idle-ended recording does.
+func SeedTitle(projectRoot string, state *RecordingState) {
+	seedTitle(projectRoot, state)
+}
+
 // startTitleDigest is the digest of the title in effect at state's start
 // boundary, as this project's writer would write it; "" when there is none.
 func startTitleDigest(projectRoot string, state *RecordingState) (string, error) {
@@ -1989,6 +2554,49 @@ func MarkSourceRejected(projectRoot, agentID string) error {
 func SetSourceRejectedAt(sessionPath, sessionID string, rejected bool) error {
 	return UpdateRecordingStateAt(sessionPath, sessionID, func(s *RecordingState) {
 		s.SourceRejected = rejected
+		if !rejected {
+			s.SourceRejectedReason, s.SourceRejectedNoticed = "", false
+		}
+	})
+}
+
+// QuarantineSourceAt quarantines the recording sessionID stored under
+// sessionPath and keeps why, so the coworker can be told and `ox session list`
+// can show it. A later quarantine of the same recording replaces the reason
+// and is announced again.
+func QuarantineSourceAt(sessionPath, sessionID, reason string) error {
+	return UpdateRecordingStateAt(sessionPath, sessionID, func(s *RecordingState) {
+		s.SourceRejected = true
+		if s.SourceRejectedReason != reason {
+			s.SourceRejectedReason, s.SourceRejectedNoticed = reason, false
+		}
+	})
+}
+
+// ErrReasonChanged means the reason a notice was built from is no longer the
+// recording's: it stays unannounced, so the next prompt tells the new one.
+var ErrReasonChanged = errors.New("quarantine reason changed since it was read")
+
+// ErrAlreadyNoticed means another caller gave the held-back notice first, so
+// this one must not print it again.
+var ErrAlreadyNoticed = errors.New("held-back notice already given")
+
+// MarkSourceRejectedNoticed records that the agent has been told why the
+// recording sessionID under sessionPath is held back, when reason is still the
+// reason it holds. The check and the mark are one write under the state lock.
+func MarkSourceRejectedNoticed(sessionPath, sessionID, reason string) error {
+	return MutateRecordingStateFile(recordingStatePath(sessionPath), func(s *RecordingState) error {
+		if s.SessionID != sessionID {
+			return ErrRecordingChanged
+		}
+		if s.SourceRejectedReason != reason {
+			return ErrReasonChanged
+		}
+		if s.SourceRejectedNoticed {
+			return ErrAlreadyNoticed // another hook gave it first
+		}
+		s.SourceRejectedNoticed = true
+		return nil
 	})
 }
 

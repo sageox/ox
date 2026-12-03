@@ -78,6 +78,41 @@ func TestBackfillSymbolEdges_PopulatesEdgesAndBumpsVersion(t *testing.T) {
 		"second backfill must skip blobs already at current resolver version")
 }
 
+// TestBackfillSymbolEdges_ResolvesWithTheBlobLanguage seeds a TypeScript blob
+// that has no edges yet, with a type alias and a function both named `Widget`
+// and a call to `Widget`, then runs BackfillSymbolEdges.
+// Failure prevented: the backfill resolves without the blob's language, so
+// the call fans out to the type alias as an ambiguous edge, unlike the same
+// blob resolved by ParseSymbols.
+func TestBackfillSymbolEdges_ResolvesWithTheBlobLanguage(t *testing.T) {
+	s, err := store.Open(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+
+	for _, q := range []string{
+		"INSERT INTO repos (id, name, path) VALUES (1, 'test', '/tmp/test')",
+		"INSERT INTO commits (id, repo_id, hash) VALUES (1, 1, 'abc')",
+		"INSERT INTO blobs (id, content_hash, language, parsed, edge_version) VALUES (1, 'h1', 'typescript', 1, 0)",
+		"INSERT INTO file_revs (id, commit_id, path, blob_id) VALUES (1, 1, 'widget.ts', 1)",
+		"INSERT INTO symbols (id, blob_id, name, kind, line, col) VALUES (10, 1, 'Widget', 'type', 1, 1)",
+		"INSERT INTO symbols (id, blob_id, name, kind, line, col) VALUES (11, 1, 'Widget', 'function', 3, 1)",
+		"INSERT INTO symbols (id, blob_id, name, kind, line, col) VALUES (12, 1, 'render', 'function', 7, 1)",
+		"INSERT INTO symbol_refs (blob_id, symbol_id, ref_name, kind, line, col) VALUES (1, 12, 'Widget', 'call', 8, 10)",
+	} {
+		_, err := s.Exec(q)
+		require.NoError(t, err, q)
+	}
+
+	stats, err := BackfillSymbolEdges(context.Background(), s, nil)
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), stats.EdgesInserted, "one edge, to the function only")
+	var dstID int64
+	var confidence string
+	require.NoError(t, s.QueryRow("SELECT dst_symbol_id, confidence FROM symbol_edges WHERE src_blob_id=1").Scan(&dstID, &confidence))
+	require.Equal(t, int64(11), dstID, "the call resolves to the function, not the type alias")
+	require.Equal(t, "inferred", confidence)
+}
+
 // TestBackfillSymbolEdges_AmbiguousFansOut verifies the resolver's ambiguity
 // policy survives the SQL round-trip: a name shared by multiple same-file
 // symbols produces one "ambiguous" edge per candidate.

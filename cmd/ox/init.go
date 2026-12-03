@@ -136,6 +136,12 @@ This command will:
 
 Use --team to specify a team by name, slug, or ID, or let ox init prompt you.
 
+On a second machine, git pull the repo first, then run 'ox login' and 'ox init'.
+If .sageox/ is already committed, ox init sets up this machine instead: it
+installs the git hooks (they do not travel with git pull), restores the
+gitignored skills, and syncs your team's context. It does not register the repo
+again, and it changes no committed file.
+
 After setup and sync, run 'ox session import' to preview and choose
 past Claude Code or Codex sessions from this repo for your team's Ledger.
 
@@ -349,6 +355,14 @@ func runInit() error {
 		if err != nil {
 			return err
 		}
+	}
+
+	// A repo another machine already initialized and committed is joined, not
+	// initialized again. --force, --team and --agents each ask for something a
+	// join does not do (re-initialize, rebind, change the agent files), so they
+	// keep the first-run path.
+	if !initForce && initTeamFlag == "" && !initAgentsFlagWasSet() && joinableInitializedRepo(gitRoot) {
+		return runInitJoin(gitRoot)
 	}
 
 	// check if remote already has .sageox/ (prevents duplicate init race condition)
@@ -849,6 +863,11 @@ func runInit() error {
 		tracker.trackModifiedFile(devinConfig)
 	}
 
+	// The Codex adapter reports its hooks and command rules on every install,
+	// changed or not, so init stages them. A file that already existed must be
+	// restored, not deleted, if init fails after this point.
+	preexistingCodexFiles := snapshotPreexistingCodexFiles(tracker, gitRoot, selectedAgents)
+
 	// detect and install agent hooks
 	// installAgentHooks returns absolute, existence-verified paths inside
 	// gitRoot — do NOT re-join against gitRoot here. Doing so was half of
@@ -898,12 +917,14 @@ func runInit() error {
 
 	// Every installed path is tracked for ROLLBACK, but only the non-reserved ones
 	// are staged — see stageableInstalledPaths for why.
-	for _, hookFile := range installedHooks {
-		if devinConfigExisted && hookFile == devinConfig {
-			continue
-		}
-		tracker.trackCreatedFile(hookFile)
+	// A snapshot is only a promise to restore what the adapter changed. A file it
+	// never reported (it refused to write, for example) is left exactly as it is.
+	tracker.forgetUnreportedSnapshots(installedHooks, preexistingCodexFiles)
+	preexisting := preexistingCodexFiles
+	if devinConfigExisted {
+		preexisting[devinConfig] = true
 	}
+	trackCreatedHookFiles(tracker, installedHooks, preexisting)
 	for _, hookFile := range stageableInstalledPaths(gitRoot, installedHooks) {
 		// A pre-existing .devin/config.json the user keeps out of git may hold
 		// local secrets (e.g. mcpServers env): never force-add it.
@@ -1061,58 +1082,7 @@ func runInit() error {
 			cli.PrintSuccess(fmt.Sprintf("Registered with SageOx (team: %s)", formatTeamLabel(selectedTeamName, resp.TeamID)))
 		}
 
-		// fetch git credentials from /api/v1/cli/repos (source of truth for team context URLs)
-		if err := fetchAndSaveGitCredentials(regClient); err != nil {
-			slog.Warn("failed to fetch git credentials", "error", err)
-		} else {
-			if !initQuiet {
-				cli.PrintPreserved("Git credentials synced")
-			}
-			// update marker file with cached URLs from credentials
-			if err := updateMarkerWithCachedURLs(sageoxDir, cfg.RepoID, endpoint.Get()); err != nil {
-				slog.Debug("failed to update marker with cached URLs", "error", err)
-			}
-		}
-
-		// start daemon and trigger sync (clone team contexts and ledger)
-		// per IPC architecture: init starts daemon if not running
-		if daemon.IsRunning() {
-			client := daemon.NewClientForCurrentRepo()
-			if err := client.RequestSync(); err != nil {
-				slog.Debug("failed to request sync from running daemon", "error", err)
-			} else {
-				daemonSynced = true
-			}
-		} else {
-			if err := autoStartDaemon(); err != nil {
-				slog.Debug("failed to auto-start daemon", "error", err)
-			} else {
-				// wait up to 2s for daemon to be ready, then request sync.
-				// on slow machines or under Gatekeeper verification this may
-				// not be enough -- the daemon's own timer will sync later.
-				healthy := false
-				for i := 0; i < 20; i++ {
-					time.Sleep(100 * time.Millisecond)
-					if daemon.IsHealthy() == nil {
-						healthy = true
-						break
-					}
-				}
-				if healthy {
-					client := daemon.NewClientForCurrentRepo()
-					if err := client.RequestSync(); err != nil {
-						slog.Debug("failed to request sync after daemon start", "error", err)
-					} else {
-						daemonSynced = true
-					}
-				} else {
-					slog.Debug("daemon did not become healthy within 2s after auto-start; sync deferred to daemon timer")
-					if !initQuiet {
-						cli.PrintInfo("Background sync starting — run " + cli.StyleCommand.Render("ox status") + " to check progress")
-					}
-				}
-			}
-		}
+		daemonSynced = syncMachineWithTeam(regClient, sageoxDir, cfg.RepoID, true)
 	}
 
 	// Both successful paths have a repo ID, even if registration was skipped.
@@ -1210,6 +1180,80 @@ func runInit() error {
 	}
 
 	return nil
+}
+
+// initAutoStartDaemon is autoStartDaemon, swappable because the real one
+// spawns `ox daemon start` from the running executable, which in a test is the
+// test binary.
+var initAutoStartDaemon = autoStartDaemon
+
+// syncMachineWithTeam makes this machine able to reach the team: it saves the
+// git credentials for the project's endpoint, then starts the daemon (or asks
+// the running one) to clone the team context and ledger. The daemon half is
+// best effort: its own timer syncs later. It reports whether a sync request
+// was accepted, so the next steps can say whether `ox sync` is still needed.
+//
+// Shared by first-time init and by the second-machine join, so both leave a
+// machine in the same state. updateMarker is false for the join, which must not
+// edit a committed file.
+func syncMachineWithTeam(regClient *api.RepoClient, sageoxDir, repoID string, updateMarker bool) (daemonSynced bool) {
+	// fetch git credentials from /api/v1/cli/repos (source of truth for team context URLs)
+	if err := fetchAndSaveGitCredentials(regClient); err != nil {
+		slog.Warn("failed to fetch git credentials", "error", err)
+	} else {
+		if !initQuiet {
+			cli.PrintPreserved("Git credentials synced")
+		}
+		// update marker file with cached URLs from credentials. The marker is a
+		// committed file: the join leaves it alone.
+		if updateMarker {
+			if err := updateMarkerWithCachedURLs(sageoxDir, repoID, endpoint.Get()); err != nil {
+				slog.Debug("failed to update marker with cached URLs", "error", err)
+			}
+		}
+	}
+
+	// start daemon and trigger sync (clone team contexts and ledger)
+	// per IPC architecture: init starts daemon if not running
+	if daemon.IsRunning() {
+		client := daemon.NewClientForCurrentRepo()
+		if err := client.RequestSync(); err != nil {
+			slog.Debug("failed to request sync from running daemon", "error", err)
+		} else {
+			daemonSynced = true
+		}
+	} else {
+		if err := initAutoStartDaemon(); err != nil {
+			slog.Debug("failed to auto-start daemon", "error", err)
+		} else {
+			// wait up to 2s for daemon to be ready, then request sync.
+			// on slow machines or under Gatekeeper verification this may
+			// not be enough -- the daemon's own timer will sync later.
+			healthy := false
+			for i := 0; i < 20; i++ {
+				time.Sleep(100 * time.Millisecond)
+				if daemon.IsHealthy() == nil {
+					healthy = true
+					break
+				}
+			}
+			if healthy {
+				client := daemon.NewClientForCurrentRepo()
+				if err := client.RequestSync(); err != nil {
+					slog.Debug("failed to request sync after daemon start", "error", err)
+				} else {
+					daemonSynced = true
+				}
+			} else {
+				slog.Debug("daemon did not become healthy within 2s after auto-start; sync deferred to daemon timer")
+				if !initQuiet {
+					cli.PrintInfo("Background sync starting — run " + cli.StyleCommand.Render("ox status") + " to check progress")
+				}
+			}
+		}
+	}
+
+	return daemonSynced
 }
 
 // printInitSessionImportStep is deterministic setup help, independent of tips.
@@ -1953,6 +1997,66 @@ func newInitTracker(gitRoot string) *initTracker {
 	}
 }
 
+// trackCreatedHookFiles records every installed file for rollback, except those
+// that already existed and were snapshotted instead: rollback restores those
+// to their old bytes, where a "created" entry would delete the user's file.
+func trackCreatedHookFiles(tracker *initTracker, installed []string, preexisting map[string]bool) {
+	for _, hookFile := range installed {
+		if preexisting[hookFile] {
+			continue
+		}
+		tracker.trackCreatedFile(hookFile)
+	}
+}
+
+// pathHasSymlink reports whether any part of path below root is a symlink.
+func pathHasSymlink(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return true
+	}
+	current := root
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if err != nil {
+			return false // nothing below this point exists
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// snapshotPreexistingCodexFiles snapshots the Codex hooks file and command rules
+// file when they already exist, before the adapter rewrites them, and returns
+// their paths so the caller does not also track them as created. Rollback then
+// restores the user's bytes instead of deleting files this run did not create.
+func snapshotPreexistingCodexFiles(tracker *initTracker, gitRoot string, selectedAgents map[string]bool) map[string]bool {
+	existed := map[string]bool{}
+	if !selectedAgents["codex"] {
+		return existed
+	}
+	for _, rel := range []string{
+		filepath.Join(".codex", "hooks.json"),
+		filepath.Join(".codex", "rules", "sageox.rules"),
+	} {
+		file := filepath.Join(gitRoot, rel)
+		// The adapter writes nothing through a symlink, so there is nothing to
+		// restore for one. Snapshotting the target would let rollback rewrite a
+		// file outside the repository.
+		if pathHasSymlink(gitRoot, file) {
+			continue
+		}
+		if info, err := os.Lstat(file); err == nil && info.Mode().IsRegular() {
+			tracker.trackModifiedFile(file)
+			existed[file] = true
+		}
+	}
+	return existed
+}
+
 // trackCreatedFile records a newly created file for ROLLBACK ONLY.
 //
 // It does not stage anything — stageAll never reads createdFiles. Call
@@ -1983,6 +2087,21 @@ func (t *initTracker) trackModifiedFile(absPath string) {
 	}
 	if content, err := os.ReadFile(absPath); err == nil {
 		t.modifiedFiles[absPath] = content
+	}
+}
+
+// forgetUnreportedSnapshots drops the snapshot of each pre-existing file that
+// the adapter did not report. Restoring it on rollback would overwrite edits the
+// user saved while init waited on a prompt, for a file init never touched.
+func (t *initTracker) forgetUnreportedSnapshots(installed []string, preexisting map[string]bool) {
+	reported := make(map[string]bool, len(installed))
+	for _, f := range installed {
+		reported[f] = true
+	}
+	for f := range preexisting {
+		if !reported[f] {
+			delete(t.modifiedFiles, f)
+		}
 	}
 }
 
@@ -2230,22 +2349,29 @@ func (t *initTracker) unstageAll(quiet bool) {
 			if err := restore.Run(); err == nil {
 				continue
 			}
+			// The replay failed. Removing the path could stage its deletion, so
+			// leave the entry and say so.
 			if !quiet {
-				cli.PrintWarning(fmt.Sprintf("Could not restore index entry for %s", rel))
+				cli.PrintWarning(fmt.Sprintf("Could not restore index entry for %s; leaving it staged", rel))
 			}
 			// The path was in the index before init, so dropping it now would
 			// stage the deletion of a file the user has. Leave it as it is.
 			continue
 		}
 
-		// Not in the index before init (or unreadable): drop it. When the
-		// snapshot shows it was absent, init's staged copy can differ from both
-		// HEAD and the restored file, which a plain rm --cached refuses, so
-		// force it. -f with --cached only touches the index.
-		args := []string{"rm", "-q", "--cached", "--ignore-unmatch"}
-		if recorded {
-			args = append(args, "-f")
+		// The pre-init index state is unknown (git could not read it), so do not
+		// guess: leave the index alone rather than risk staging a deletion.
+		if !recorded {
+			if !quiet {
+				cli.PrintWarning(fmt.Sprintf("Could not tell whether %s was staged before init; leaving the index alone", rel))
+			}
+			continue
 		}
+
+		// Not in the index before init: init's staged copy can differ from both
+		// HEAD and the restored file, which a plain rm --cached refuses, so force
+		// it. -f with --cached only touches the index.
+		args := []string{"rm", "-q", "--cached", "--ignore-unmatch", "-f"}
 		if err := t.literalGit(append(args, "--", rel)...).Run(); err != nil && !quiet {
 			cli.PrintWarning(fmt.Sprintf("Could not unstage %s: %v", rel, err))
 		}
@@ -2640,19 +2766,7 @@ func installAgentHooks(gitRoot string, quiet bool, selectedAgents map[string]boo
 	}
 
 	// install git commit hooks (prepare-commit-msg for trailers)
-	if HasGitHooks(gitRoot) {
-		if !quiet {
-			cli.PrintPreserved("Git commit hooks")
-		}
-	} else {
-		if err := InstallGitHooks(gitRoot); err != nil {
-			cli.PrintWarning(fmt.Sprintf("Could not install git commit hooks: %v", err))
-		} else {
-			if !quiet {
-				cli.PrintSuccess("Installed git commit hooks")
-			}
-		}
-	}
+	ensureGitCommitHooks(gitRoot, quiet)
 
 	return normalizeAdapterFilesWritten(gitRoot, installedHooks)
 }

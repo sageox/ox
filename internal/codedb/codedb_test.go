@@ -5,6 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sageox/ox/internal/codedb/index"
 )
 
 func TestOpenAndClose(t *testing.T) {
@@ -209,6 +214,80 @@ func TestSearch_InvalidQuery(t *testing.T) {
 	_, _ = db.Search(context.Background(), "")
 }
 
+// TestSearch_CallGraphDepth runs depth:2 call-graph queries, with and without
+// `confidence:`, against an indexed chain handle → find → validate → check →
+// Écrire. Failures prevented, on the recursive queries:
+//   - with `confidence:`, the SQL named a column its table alias lacked, so
+//     every such query failed with "no such column: e.confidence";
+//   - the depth limit never stopped the walk, so depth:2 returned the third
+//     hop and never finished on a recursive function;
+//   - the starting name matched only as a plain substring, and repo: and lang:
+//     (on the legacy paths file: too) were ignored, so globs and regexes found
+//     nothing and those filters excluded nothing;
+//   - case-insensitive matching lowered a pattern in Go but the name in SQLite,
+//     which folds only ASCII, so Écr*, écr* and écrire all missed Écrire.
+func TestSearch_CallGraphDepth(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		t.Skip("short: git indexing")
+	}
+	repoDir := initTestRepo(t)
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, "chain.go"), []byte(`package main
+
+func handle() { find() }
+
+func find() { validate() }
+
+func validate() { check() }
+
+func check() { Écrire() }
+
+func Écrire() {}
+`), 0o644))
+	runGit(t, repoDir, "add", "chain.go")
+	runGit(t, repoDir, "commit", "-m", "add call chain")
+
+	db, err := Open(filepath.Join(t.TempDir(), "codedb"))
+	require.NoError(t, err)
+	defer db.Close()
+	ctx := context.Background()
+	require.NoError(t, db.IndexLocalRepo(ctx, repoDir, index.IndexOptions{}))
+	_, err = db.ParseSymbols(ctx, nil)
+	require.NoError(t, err)
+
+	// Two hops from either end of the chain, never the third. Each recursive
+	// path also gets a glob or regex start, and a filter that excludes the file.
+	twoHops := []string{"find", "validate"}
+	for _, tc := range []struct {
+		query string
+		want  []string
+	}{
+		{"calls:check depth:2", twoHops},
+		{"calledby:handle depth:2", twoHops},
+		{"calls:check confidence:inferred depth:2", twoHops},
+		{"calledby:handle confidence:inferred depth:2", twoHops},
+		{"calls:chec* depth:2", twoHops},
+		{"calledby:^handle$ patterntype:regexp depth:2", twoHops},
+		{"calls:^check$ patterntype:regexp confidence:inferred depth:2", twoHops},
+		{"calledby:hand* confidence:inferred depth:2", twoHops},
+		{"calls:Écr* depth:2", []string{"check", "validate"}},
+		{"calls:écr* depth:2", []string{"check", "validate"}},
+		{"calls:écrire depth:2", []string{"check", "validate"}},
+		{"calls:check lang:rust depth:2", nil},
+		{"calledby:handle file:other.go depth:2", nil},
+		{"calls:check -lang:go confidence:inferred depth:2", nil},
+		{"calledby:handle repo:no-such-repo confidence:inferred depth:2", nil},
+	} {
+		results, err := db.Search(ctx, tc.query)
+		require.NoError(t, err, tc.query)
+		var got []string
+		for _, r := range results {
+			got = append(got, r.SymbolName)
+		}
+		assert.ElementsMatch(t, tc.want, got, tc.query)
+	}
+}
+
 func TestTranslateQuery(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
@@ -263,5 +342,189 @@ func TestOpenReopen(t *testing.T) {
 	}
 	if name != "persist" {
 		t.Errorf("expected 'persist', got %q", name)
+	}
+}
+
+// TestSearch_JavaRubyPHPSymbols indexes a repository holding Java, Ruby and
+// PHP files and runs the symbol searches `ox code search` serves, through the
+// name-match, `depth:` and `confidence:` call-graph paths.
+// Failure prevented: these files are indexed without symbols, or `calls:` and
+// `calledby:` skip them because Java and Ruby record every callable as a
+// method or constructor and the call graph matched only functions.
+func TestSearch_JavaRubyPHPSymbols(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		t.Skip("short: git indexing")
+	}
+	repoDir := initTestRepo(t)
+	for name, src := range map[string]string{
+		"OrderService.java": `class OrderService {
+    Order handle(String id) {
+        return find(id);
+    }
+
+    Order find(String id) {
+        validate(id);
+        return null;
+    }
+
+    void validate(String id) {}
+}
+`,
+		"ledger.rb": `class Ledger
+  def total
+    lines.sum(&:amount)
+  end
+end
+`,
+		"invoice.php": `<?php
+class Invoice {
+    public function pay(float $amount): bool {
+        return $this->charge($amount);
+    }
+}
+`,
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(repoDir, name), []byte(src), 0o644))
+	}
+	runGit(t, repoDir, "add", ".")
+	runGit(t, repoDir, "commit", "-m", "add java, ruby and php")
+
+	db, err := Open(filepath.Join(t.TempDir(), "codedb"))
+	require.NoError(t, err)
+	defer db.Close()
+	ctx := context.Background()
+	require.NoError(t, db.IndexLocalRepo(ctx, repoDir, index.IndexOptions{}))
+	_, err = db.ParseSymbols(ctx, nil)
+	require.NoError(t, err)
+
+	for _, tc := range []struct{ query, want string }{
+		{"type:symbol OrderService", "OrderService.java class OrderService"},
+		{"/^Order/ type:symbol", "OrderService.java class OrderService"},
+		{"returns:Order", "OrderService.java method find"},
+		{"calls:validate", "OrderService.java method find"},
+		{"calledby:find", "OrderService.java call validate"},
+		{"calls:validate depth:2", "OrderService.java method handle"},
+		{"calledby:handle depth:2", "OrderService.java call validate"},
+		{"calls:validate confidence:inferred", "OrderService.java method find"},
+		{"calledby:find confidence:inferred", "OrderService.java method validate"},
+		{"calls:sum", "ledger.rb method total"},
+		{"calls:charge", "invoice.php method pay"},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			results, err := db.Search(ctx, tc.query)
+			require.NoError(t, err)
+			var got []string
+			for _, r := range results {
+				got = append(got, r.FilePath+" "+r.SymbolKind+" "+r.SymbolName)
+			}
+			assert.Contains(t, got, tc.want)
+		})
+	}
+}
+
+// TestSearch_TypeScriptSymbols indexes TypeScript and TSX files whose
+// functions are arrow functions and class fields, with a type alias and an
+// abstract class, and runs the symbol searches over them.
+// Failures prevented: a React component or handler written as
+// `const List = () => …` or a class field `flush = () => …` is not a symbol,
+// so `type:symbol` and `calls:` miss it; a call to a private member
+// (`this.#drop()`) is not recorded; a type alias or an abstract class is not a
+// symbol, or a type alias sharing a function's name makes calls to the
+// function ambiguous; and `returns:Props` lists a type guard (`v is Props`) or
+// an assertion (`asserts v is Props`), which return a boolean and nothing.
+func TestSearch_TypeScriptSymbols(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		t.Skip("short: git indexing")
+	}
+	repoDir := initTestRepo(t)
+	for name, src := range map[string]string{
+		"List.tsx": `export const List = ({ items }: { items: string[] }) => (
+  <ul>{items.map((item) => <li key={item}>{item}</li>)}</ul>
+);
+
+export const Item = ({ label }: { label: string }) => {
+  const onClick = () => track(label);
+  return <li onClick={onClick}>{label}</li>;
+};
+`,
+		"props.ts": `export interface Props {
+  title: string;
+}
+
+export const loadProps = async (id: string): Promise<Props> => request(id);
+
+export const isProps = (v: unknown): v is Props => typeof v === "object";
+
+export function assertProps(v: unknown): asserts v is Props {
+  if (!isProps(v)) throw new Error("not props");
+}
+
+export type Status = "open" | "closed";
+
+export abstract class Tracker {
+  queue: string[] = [];
+  flush = () => send(this.queue);
+  #drop = () => clear();
+  reset() {
+    this.#drop();
+  }
+}
+
+export type Widget = { id: number };
+
+export function Widget(): Widget {
+  return { id: 1 };
+}
+
+export function draw() {
+  return Widget();
+}
+`,
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(repoDir, name), []byte(src), 0o644))
+	}
+	runGit(t, repoDir, "add", ".")
+	runGit(t, repoDir, "commit", "-m", "add typescript")
+
+	db, err := Open(filepath.Join(t.TempDir(), "codedb"))
+	require.NoError(t, err)
+	defer db.Close()
+	ctx := context.Background()
+	require.NoError(t, db.IndexLocalRepo(ctx, repoDir, index.IndexOptions{}))
+	_, err = db.ParseSymbols(ctx, nil)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		query   string
+		want    string
+		notWant []string
+	}{
+		{query: "type:symbol List", want: "List.tsx function List"},
+		{query: "calls:track", want: "List.tsx function onClick"},
+		{query: "returns:boolean", want: "props.ts function isProps"},
+		{query: "returns:void", want: "props.ts function assertProps"},
+		{query: "returns:Props", want: "props.ts function loadProps",
+			notWant: []string{"props.ts function isProps", "props.ts function assertProps"}},
+		{query: "type:symbol Status", want: "props.ts type Status"},
+		{query: "type:symbol Tracker", want: "props.ts class Tracker"},
+		{query: "calls:send", want: "props.ts method flush"},
+		{query: "calls:#drop", want: "props.ts method reset"},
+		{query: "calledby:draw confidence:inferred", want: "props.ts function Widget",
+			notWant: []string{"props.ts type Widget"}},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			results, err := db.Search(ctx, tc.query)
+			require.NoError(t, err)
+			var got []string
+			for _, r := range results {
+				got = append(got, r.FilePath+" "+r.SymbolKind+" "+r.SymbolName)
+			}
+			assert.Contains(t, got, tc.want)
+			for _, unwanted := range tc.notWant {
+				assert.NotContains(t, got, unwanted)
+			}
+		})
 	}
 }

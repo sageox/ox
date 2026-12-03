@@ -47,6 +47,28 @@ var (
 	recoverConfirm        = cli.ConfirmYesNo
 )
 
+// abandonUnreadTail is `session recover --abandon-unread-tail`: the coworker's
+// explicit choice to publish what was captured and give up the turns of the
+// native transcript a stop could not read.
+var abandonUnreadTail bool
+
+// refuseOwedTail is the check cache-only recovery makes under the capture lock,
+// on the recording it reloaded: a stop that could not read the native transcript
+// left its tail owed (FinalDrainPending), and the cache holds only the prefix.
+// Finalizing it and clearing the marker would leave the daemon no checkpoint to
+// recover the tail from when the transcript is readable again, so the recording
+// is kept, unless the coworker chose to abandon the tail.
+func refuseOwedTail(latest *session.RecordingState) error {
+	if !latest.FinalDrainPending {
+		return nil
+	}
+	if abandonUnreadTail {
+		slog.Warn("session_recover_abandoned_unread_tail", "session_id", latest.SessionID, "agent_id", latest.AgentID)
+		return nil
+	}
+	return fmt.Errorf("the native transcript still owes turns; recovery will finish when it's readable (the recording is kept). To publish what was captured and give up the unread turns, run 'ox agent %s session recover --abandon-unread-tail'", latest.AgentID)
+}
+
 // recoverForRelease is the recovery a release attempts once its re-check passes.
 var recoverForRelease = func(inst *agentinstance.Instance, projectRoot string, state *session.RecordingState) error {
 	return recoverViaNormalStopWithRelease(inst, projectRoot, state, true, false)
@@ -74,7 +96,8 @@ func recheckQuarantinedSource(projectRoot string, state *session.RecordingState)
 	if repoRoot == "" {
 		repoRoot = projectRoot
 	}
-	err = claudesource.ValidateRecorded(state.SessionFile, repoRoot, state.AgentSessionID, state.StartOffset, snapshot)
+	// a person asked for this release, so a clone nested in the repo counts
+	err = claudesource.ValidateRecordedForRelease(state.SessionFile, repoRoot, state.AgentSessionID, state.StartOffset, snapshot)
 	switch {
 	case errors.Is(err, claudesource.ErrUntrustedSource):
 		return fmt.Errorf("the native session still crosses repositories; it stays quarantined: %w", err)
@@ -82,6 +105,16 @@ func recheckQuarantinedSource(projectRoot string, state *session.RecordingState)
 		return fmt.Errorf("cannot re-check ownership right now; it stays quarantined: %w", err)
 	}
 	return nil
+}
+
+// validateRecordedSource is the ownership check a stop or a recovery publishes
+// under. Only a person's explicit release uses the release rule, which counts a
+// clone nested in the repository as the repository's own.
+func validateRecordedSource(state *session.RecordingState, repoRoot string, startOffset int64, before os.FileInfo) error {
+	if state.ReleasedByCoworker {
+		return claudesource.ValidateRecordedForRelease(state.SessionFile, repoRoot, state.AgentSessionID, startOffset, before)
+	}
+	return claudesource.ValidateRecorded(state.SessionFile, repoRoot, state.AgentSessionID, startOffset, before)
 }
 
 // loadQuarantinedForAgent lists an agent's quarantined recordings; tests
@@ -386,6 +419,7 @@ func recoverViaNormalStopWithRelease(inst *agentinstance.Instance, projectRoot s
 				return err
 			}
 			latest.SourceRejected = false
+			latest.ReleasedByCoworker = true // in memory only: the publish rechecks under the same rule
 		}
 		var processErr error
 		if result, processErr = processAgentSession(projectRoot, latest); processErr != nil {
@@ -409,7 +443,7 @@ func recoverViaNormalStopWithRelease(inst *agentinstance.Instance, projectRoot s
 	}
 	if err != nil {
 		if errors.Is(err, claudesource.ErrUntrustedSource) {
-			if markErr := session.SetSourceRejectedAt(state.SessionPath, state.SessionID, true); markErr != nil {
+			if markErr := session.QuarantineSourceAt(state.SessionPath, state.SessionID, err.Error()); markErr != nil {
 				return fmt.Errorf("quarantine untrusted recovery source: %w", errors.Join(err, markErr))
 			}
 		}
@@ -447,7 +481,7 @@ func withCachedRecordingForRecovery(projectRoot string, state *session.Recording
 				// publish, or discard the cache until a coworker reviews it
 				return fmt.Errorf("claude source has untrusted repository ownership; cache preserved for manual review")
 			}
-			err = session.RecoverRawAppend(rawPath, latest.SourceOffset)
+			err = session.RecoverRawAppendAt(rawPath, latest.SourceOffset, latest.TranscriptEpoch)
 		}
 		if err != nil {
 			// Fail closed and keep the recording: an unprovable journal must not
@@ -455,6 +489,19 @@ func withCachedRecordingForRecovery(projectRoot string, state *session.Recording
 			// can later prove it.
 			_ = doctor.SetNeedsDoctorAgent(projectRoot)
 			return fmt.Errorf("failed to reconcile cached session before recovery: %w", err)
+		}
+		return fn(latest)
+	})
+}
+
+// withCachedRecordingForPublication is withCachedRecordingForRecovery for what
+// publishes (or holds) the cache: on the recording as reloaded under the lock, it
+// first refuses one whose stop left its tail owed (refuseOwedTail). Discarding
+// the cache does not publish it, and does not ask.
+func withCachedRecordingForPublication(projectRoot string, state *session.RecordingState, rawPath string, fn func(latest *session.RecordingState) error) error {
+	return withCachedRecordingForRecovery(projectRoot, state, rawPath, func(latest *session.RecordingState) error {
+		if err := refuseOwedTail(latest); err != nil {
+			return err
 		}
 		return fn(latest)
 	})
@@ -490,7 +537,7 @@ func recoverFromCache(inst *agentinstance.Instance, projectRoot string, state *s
 	// pass only sizes the prompt; publishing re-takes the lock and re-reads.
 	var entryCount int
 	var held bool
-	err := withCachedRecordingForRecovery(projectRoot, state, rawPath, func(latest *session.RecordingState) error {
+	err := withCachedRecordingForPublication(projectRoot, state, rawPath, func(latest *session.RecordingState) error {
 		stored, readErr := session.ReadSessionFromPath(rawPath)
 		if readErr != nil {
 			return unreadableCachedSessionError(projectRoot, latest, readErr)
@@ -573,7 +620,7 @@ func recoverFromCache(inst *agentinstance.Instance, projectRoot string, state *s
 	}
 
 	var output *sessionRecoverOutput
-	err = withCachedRecordingForRecovery(projectRoot, state, rawPath, func(latest *session.RecordingState) error {
+	err = withCachedRecordingForPublication(projectRoot, state, rawPath, func(latest *session.RecordingState) error {
 		var publishErr error
 		output, publishErr = publishCachedRecording(inst, projectRoot, latest, rawPath)
 		return publishErr
@@ -810,6 +857,70 @@ func maskCachedRecordingForPublication(rawPath, projectRoot string, state *sessi
 	return copyRawSessionForPublication(rawPath, rawPath, projectRoot, state)
 }
 
+// stagePublicationMask writes the masked form of the recording beside raw.jsonl,
+// as a snapshot, and leaves raw.jsonl as it is: the append-only cache and its
+// checkpoint stay consistent for recovery for as long as a step that can still
+// fail has not succeeded. "" when there is nothing to stage (no pause, Cursor,
+// or a cache an earlier attempt already masked). Hand it off with
+// publishStagedMask only once every fatal step is behind.
+func stagePublicationMask(cachePath, projectRoot string, state *session.RecordingState) (snapshot string, mask publicationMask, err error) {
+	if state.AdapterName == "cursor" || !recordingHasPause(state) {
+		return "", mask, nil
+	}
+	original, err := countCachedEntries(cachePath)
+	if err != nil {
+		return "", mask, err
+	}
+	if original != state.EntryCount && alreadyMasked(cachePath, state.EntryCount, original) {
+		return "", mask, nil // a mask an earlier attempt already published
+	}
+	snapshot = cachePath + ".publication"
+	if err := copyRawSessionForPublication(cachePath, snapshot, projectRoot, state); err != nil {
+		_ = os.Remove(snapshot)
+		return "", mask, err
+	}
+	retained, _ := countCachedEntries(snapshot) // the copy above just wrote it, and validated it
+	return snapshot, publicationMask{Original: original, Retained: retained}, nil
+}
+
+// publishStagedMask makes the staged snapshot the cache: the mask is recorded
+// (a retry can tell its own masked cache), then the snapshot replaces the cache
+// in one rename.
+func publishStagedMask(cachePath, snapshot string, mask publicationMask) error {
+	data, _ := json.Marshal(mask)
+	if err := os.WriteFile(publicationMaskPath(cachePath), data, 0o600); err != nil {
+		return fmt.Errorf("record publication mask: %w", err)
+	}
+	if err := os.Rename(snapshot, cachePath); err != nil {
+		return fmt.Errorf("publish masked recording: %w", err)
+	}
+	return nil
+}
+
+// countCachedEntries is how many entries a cached recording holds: every record
+// but its header, footers and metadata.
+func countCachedEntries(path string) (int, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, fmt.Errorf("open cached recording: %w", err)
+	}
+	defer f.Close()
+	decoder := json.NewDecoder(f)
+	count := 0
+	for {
+		var record map[string]any
+		if err := decoder.Decode(&record); err == io.EOF {
+			return count, nil
+		} else if err != nil {
+			return 0, fmt.Errorf("cached recording is not valid JSONL")
+		}
+		if _, meta := record["_meta"].(map[string]any); meta || record["type"] == "header" || record["type"] == "footer" {
+			continue
+		}
+		count++
+	}
+}
+
 func recordingHasPause(state *session.RecordingState) bool {
 	for _, event := range state.Lifecycle {
 		if event.Action == session.LifecycleActionPause {
@@ -928,6 +1039,13 @@ func copyRawSessionForPublication(sourcePath, destinationPath, projectRoot strin
 			}
 		}
 		if msg := validateMaskInvariant(originalCount, len(retained), state.Lifecycle); msg != "" {
+			return fmt.Errorf("publication aborted: %s", msg)
+		}
+		published := make([]bool, originalCount)
+		for entryIndex, recordIndex := range entryPositions {
+			published[entryIndex] = retained[recordIndex]
+		}
+		if msg := validateMaskPositions(published, state.Lifecycle); msg != "" {
 			return fmt.Errorf("publication aborted: %s", msg)
 		}
 	}

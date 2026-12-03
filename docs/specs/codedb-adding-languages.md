@@ -9,7 +9,7 @@ Language support spans three layers, each building on the previous:
 ```
 1. Language Detection  (required)     extension -> language name
 2. Comment Extraction  (recommended)  language -> comment syntax family
-3. Symbol Extraction   (future)       language -> AST symbols (requires tree-sitter/CGO)
+3. Symbol Extraction   (optional)     language -> AST symbols (gotreesitter, pure Go)
 ```
 
 Adding a language to layer 1 is always the first step. Layers 2 and 3 are independent of each other.
@@ -139,18 +139,19 @@ Add table-driven test cases:
 
 Run: `go test ./internal/codedb/comments/...`
 
-## Step 3: Symbol Extraction (future)
+## Step 3: Symbol Extraction
 
-Symbol extraction requires tree-sitter (CGO), which is currently disabled. The interface is defined but stubbed.
+**Package:** `internal/codedb/symbols/`
 
-**When tree-sitter is enabled**, adding a language requires:
+Symbol extraction parses with gotreesitter (pure Go, no CGO) and finds definitions and references with one tree-sitter tags query per language.
 
-1. Add the tree-sitter grammar dependency to `go.mod`
-2. Write tree-sitter query files (`.scm`) in `internal/codedb/symbols/queries/<language>.scm`
-3. Register the language parser in `symbols.go`
-4. Add `"<language>"` to `SupportedLanguages()`
+1. **Check the grammar's license** in gotreesitter's `licenses/grammars.json`, in the module cache (`go list -m -f '{{.Dir}}' github.com/odvcencio/gotreesitter`). Every release binary links the grammar, so it must be permissive: caddy, disassembly and jq (GPL-3.0) and nim (MPL-2.0) are out.
+2. **Import the per-language package** `github.com/odvcencio/gotreesitter/grammars/<language>` in `extract.go`, and add an entry to `langs` keyed by the name `language.Detect` returns. `SupportedLanguages()` lists the keys of `langs`. Never import the catch-all `github.com/odvcencio/gotreesitter/grammars` package: it compiles every bundled grammar into ox, GPL-3.0 ones included.
+3. **Add the tags query** to `tags_queries.go`. Each pattern captures the name as `@name` and the node as `@definition.<kind>` (a symbol) or `@reference.<kind>` (a reference). Start from the query gotreesitter resolves for the language, `grammars.ResolveTagsQuery(*grammars.DetectLanguage("x.<ext>"))`, printed by a throwaway program outside ox's packages, and name every pattern ox adds or changes in the query's comment. Then run it on real code. `Extract` records one symbol or reference per match, so a pattern that names no field matches every child of that type: `(method_invocation (identifier) @name)` also tags the receiver of `orders.get(id)` as a call. Name the field (`name:`) where a node can hold more than one such child. `calls:` and `calledby:` follow only symbols of kind `function`, `method` or `constructor`, so tag callables with one of those kinds and calls as `@reference.call`.
+4. **Extract type info** in `languages.go`: add a case to `extractReturnType` if the language declares return types, and add the grammar's parameter-list and body node types to the `findChild` lists in `extractParams` and `extractSignature` if they are not there yet. Without the body type, a signature runs on through the whole body.
+5. **Test:** add the language to `TestExtract_AllLanguages`, and a realistic file to the table in `TestExtract_DefinitionsAndCalls`, both in `extract_test.go`. Then run `go test -count=1 ./internal/codedb/symbols/... ./internal/codedb/language/...` without `-short`. `TestReleaseBuildLinksNoCopyleftGrammar` builds ox as the release does and fails if ox links a copyleft grammar or gotreesitter's catch-all package. It builds in a child process whose inputs the test cache does not track, so without `-count=1` a cached pass can hide a grammar import added since.
 
-This is not yet actionable. The stub is at `internal/codedb/symbols/symbols_stub.go`.
+Existing indexes need no rebuild: `ParseSymbols` parses every branch-tip blob in a supported language still marked `parsed = 0`, and only `ParseSymbols` marks a blob parsed, so a newly supported language gets symbols on the next index run.
 
 ## Checklist
 
@@ -160,6 +161,7 @@ This is not yet actionable. The stub is at `internal/codedb/symbols/symbols_stub
 [ ] Comment family assigned or created in comments/families.go
 [ ] String literal edge cases considered for scanner
 [ ] Comment extraction tests added to comments/extract_test.go
+[ ] Symbols (optional): grammar license checked, langs entry, tags query, type info
 [ ] go test ./internal/codedb/... passes
 [ ] make lint passes
 ```
@@ -173,5 +175,7 @@ This is not yet actionable. The stub is at `internal/codedb/symbols/symbols_stub
 | `internal/codedb/comments/families.go` | Comment syntax families |
 | `internal/codedb/comments/extract.go` | Comment scanner |
 | `internal/codedb/comments/extract_test.go` | Extraction tests |
-| `internal/codedb/symbols/symbols.go` | Symbol types (future) |
-| `internal/codedb/symbols/symbols_stub.go` | Current no-op stub |
+| `internal/codedb/symbols/symbols.go` | Symbol and Ref types |
+| `internal/codedb/symbols/extract.go` | `langs` table and `Extract` |
+| `internal/codedb/symbols/tags_queries.go` | Tags query per language |
+| `internal/codedb/symbols/languages.go` | Return type, parameters and signature per language |

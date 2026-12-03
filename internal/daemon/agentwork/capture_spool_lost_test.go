@@ -67,7 +67,7 @@ func TestTailWatcherDeclaresABatchTheStreamCouldNotTake(t *testing.T) {
 	restore := lockStreamState(t, dir)
 
 	require.NoError(t, m.appendBatch(&activeWatcher{cachePath: dir, sessionName: "s"}, rw,
-		[]session.Entry{{Type: session.EntryTypeUser, Content: "a turn the stream never got"}}, 10))
+		[]session.Entry{{Type: session.EntryTypeUser, Content: "a turn the stream never got"}}, 10, session.TranscriptCheck{}))
 
 	restore()
 	rawAfter, err := os.ReadFile(rawPath)

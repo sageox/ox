@@ -31,6 +31,12 @@ var ErrUncheckable = errors.New("claude source ownership cannot be checked")
 // by where it stood.
 var ErrSourceGone = errors.New("claude source file is gone")
 
+// ErrSourceChanged means the file passed its ownership and session checks but
+// is not the file the caller saw before reading it: replaced at the same path,
+// rewritten, or shrunk. It is always also ErrUncheckable. Unlike an ownership
+// failure, reading it again once it settles can succeed.
+var ErrSourceChanged = errors.New("claude source changed while it was read")
+
 // errNonCanonicalCwd marks a vanished cwd whose text cannot be trusted to name a
 // place: Claude records canonical paths, so one with "..", "." or doubled
 // separators was not written by it.
@@ -45,10 +51,27 @@ const ForeignCwdReason = "cwd outside repo"
 // coworker does not go looking for it. It is refused for where it stood.
 const GoneCwdNote = "which no longer exists"
 
+// ownershipRule says whether a git clone nested in the repo counts as the repo's own.
+type ownershipRule int
+
+const (
+	// captureRule applies to everything ox does on its own: a clone nested in the
+	// repository is another project, whatever the repository's .gitignore says.
+	// No rule in a file decides that another repository's turns go into this
+	// repository's shared Ledger.
+	captureRule ownershipRule = iota
+	// releaseRule applies only to a person's explicit
+	// 'ox agent <id> session recover --release-quarantine': a clone nested in the
+	// repository counts as the repository's own, because the person chose to
+	// publish its work here (sageox/ox#2083). A clone that is an Ox project has its
+	// own Ledger and still does not count.
+	releaseRule
+)
+
 // Validate checks every complete native record before discovery or final upload.
 // A partial trailing record is left for the next read, like the native reader.
 func Validate(path, repoRoot, sessionID string) error {
-	return validate(path, repoRoot, sessionID, 0, true)
+	return validate(path, repoRoot, sessionID, 0, true, captureRule)
 }
 
 // Snapshot records the native file identity before a separate adapter process
@@ -60,11 +83,15 @@ func Snapshot(path string) (os.FileInfo, error) { return os.Stat(path) }
 // Growth on the same inode is normal while Claude appends; a rewrite or
 // replacement is not, so callers retry rather than attribute unchecked bytes.
 func ValidateRead(path, repoRoot, sessionID string, offset int64, full bool, before os.FileInfo) error {
+	return validateRead(path, repoRoot, sessionID, offset, full, before, captureRule)
+}
+
+func validateRead(path, repoRoot, sessionID string, offset int64, full bool, before os.FileInfo, rule ownershipRule) error {
 	var err error
 	if full {
-		err = Validate(path, repoRoot, sessionID)
+		err = validate(path, repoRoot, sessionID, 0, true, rule)
 	} else {
-		err = ValidateFrom(path, repoRoot, sessionID, offset)
+		err = validate(path, repoRoot, sessionID, offset, false, rule)
 	}
 	if err != nil {
 		return err
@@ -78,7 +105,7 @@ func ValidateRead(path, repoRoot, sessionID string, offset int64, full bool, bef
 	}
 	if before == nil || !os.SameFile(before, after) || after.Size() < before.Size() ||
 		(after.Size() == before.Size() && !after.ModTime().Equal(before.ModTime())) {
-		return fmt.Errorf("%w: claude source changed while reading; retry without advancing cursor", ErrUncheckable)
+		return fmt.Errorf("%w: %w; retry without advancing cursor", ErrUncheckable, ErrSourceChanged)
 	}
 	return nil
 }
@@ -89,17 +116,25 @@ func ValidateRead(path, repoRoot, sessionID string, offset int64, full bool, bef
 // recording. A recording that began at the top of the file also requires the
 // file to carry repository metadata at all.
 func ValidateRecorded(path, repoRoot, sessionID string, startOffset int64, before os.FileInfo) error {
-	return ValidateRead(path, repoRoot, sessionID, startOffset, startOffset <= 0, before)
+	return validateRead(path, repoRoot, sessionID, startOffset, startOffset <= 0, before, captureRule)
+}
+
+// ValidateRecordedForRelease is ValidateRecorded for a person's explicit release
+// of a held-back recording, and for nothing else. It also counts as the
+// repository's own a git clone nested in it that is not an Ox project (see
+// releaseRule). It asks git nothing.
+func ValidateRecordedForRelease(path, repoRoot, sessionID string, startOffset int64, before os.FileInfo) error {
+	return validateRead(path, repoRoot, sessionID, startOffset, startOffset <= 0, before, releaseRule)
 }
 
 // ValidateFrom checks only records read since offset before they are written to
 // raw.jsonl. Discovery verifies the prefix, and finalization rechecks the whole
 // file; a cursor alone cannot prove that the native file was not rewritten.
 func ValidateFrom(path, repoRoot, sessionID string, offset int64) error {
-	return validate(path, repoRoot, sessionID, offset, false)
+	return validate(path, repoRoot, sessionID, offset, false, captureRule)
 }
 
-func validate(path, repoRoot, sessionID string, offset int64, requireInitialIdentity bool) error {
+func validate(path, repoRoot, sessionID string, offset int64, requireInitialIdentity bool, rule ownershipRule) error {
 	if !filepath.IsAbs(repoRoot) {
 		return fmt.Errorf("claude source repository root must be absolute")
 	}
@@ -174,7 +209,7 @@ func validate(path, repoRoot, sessionID string, offset int64, requireInitialIden
 			verdict, checked := checkedCwd[cwd]
 			if !checked {
 				var judgeErr error
-				verdict, judgeErr = judgeCwd(repoRoot, cwd)
+				verdict, judgeErr = judgeCwd(repoRoot, cwd, rule)
 				checkedCwd[cwd] = verdict
 				if verdict == cwdUnknown && deferredErr == nil {
 					deferredErr = judgeErr
@@ -251,7 +286,7 @@ func describeCwd(cwd string, timestamp json.RawMessage) string {
 
 // judgeCwd decides whether a directory a session visited lies inside the repo.
 // The error is set only for cwdUnknown.
-func judgeCwd(repoRoot, cwd string) (cwdVerdict, error) {
+func judgeCwd(repoRoot, cwd string, rule ownershipRule) (cwdVerdict, error) {
 	// A directory the session visited may be gone by now (a build directory, an
 	// archived workspace). Where it stood is still decidable, so it is judged by
 	// its resolved location; only a path that cannot be resolved at all defers,
@@ -263,7 +298,7 @@ func judgeCwd(repoRoot, cwd string) (cwdVerdict, error) {
 	if err != nil {
 		return cwdUnknown, fmt.Errorf("%w: cannot verify Claude source cwd: %s", ErrUncheckable, err.Error())
 	}
-	inside, err := withinRepo(repoRoot, resolved)
+	inside, err := withinRepo(repoRoot, resolved, rule)
 	if err != nil {
 		// a marker that cannot be looked at (a directory that is readable but not
 		// searchable, an I/O error) proves nothing about ownership: defer
@@ -393,7 +428,7 @@ func resolveVanished(path string, strict bool) (string, error) {
 // withinRepo reports whether cwd, already symlink-resolved, lies inside
 // repoRoot, or inside another checkout of the same repository, and outside any
 // nested repository.
-func withinRepo(repoRoot, cwd string) (bool, error) {
+func withinRepo(repoRoot, cwd string, rule ownershipRule) (bool, error) {
 	if !filepath.IsAbs(cwd) {
 		return false, nil
 	}
@@ -405,7 +440,7 @@ func withinRepo(repoRoot, cwd string) (bool, error) {
 		}
 		root = other
 	}
-	return outsideNestedRepos(repoRoot, root, cwd)
+	return outsideNestedRepos(repoRoot, root, cwd, rule)
 }
 
 func isWithin(root, path string) bool {
@@ -508,7 +543,7 @@ func checkoutOfRepo(repoRoot, commonDir, root string, main bool) (bool, error) {
 
 // outsideNestedRepos reports whether nothing between cwd and root, a checkout
 // of repoRoot's repository that holds cwd, makes cwd part of another project.
-func outsideNestedRepos(repoRoot, root, cwd string) (bool, error) {
+func outsideNestedRepos(repoRoot, root, cwd string, rule ownershipRule) (bool, error) {
 	// A nested clone, another repository's worktree, or an initialized Ox project
 	// owns its own ledger; containment in the parent's filesystem tree does not
 	// imply ownership. A linked worktree of this repo (where Claude Code desktop
@@ -523,6 +558,18 @@ func outsideNestedRepos(repoRoot, root, cwd string) (bool, error) {
 			}
 			if err != nil {
 				return false, fmt.Errorf("inspect %s: %w", filepath.Join(dir, marker), err)
+			}
+			// A clone nested in the repository is another project at capture, even
+			// one the repository's .gitignore covers. Only a person's release counts
+			// it as this repo's (see releaseRule), and never one that is an Ox project.
+			if marker == ".git" && info.IsDir() && rule == releaseRule {
+				ox, oxErr := hasOxConfig(dir)
+				if oxErr != nil {
+					return false, oxErr
+				}
+				if !ox {
+					break // released into this repo, like a linked worktree of it
+				}
 			}
 			// a submodule or linked worktree of this repo has a .git file that
 			// points back into this repo's own git dir
@@ -547,6 +594,22 @@ func outsideNestedRepos(repoRoot, root, cwd string) (bool, error) {
 		dir = parent
 	}
 	return true, nil
+}
+
+// hasOxConfig reports whether dir is an initialized Ox project. Any failure to
+// look other than "not there" is an error: a marker that cannot be seen cannot
+// be ruled out.
+func hasOxConfig(dir string) (bool, error) {
+	for _, name := range []string{"config.json", "config.yaml"} {
+		_, err := os.Lstat(filepath.Join(dir, ".sageox", name))
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return false, fmt.Errorf("inspect %s: %w", filepath.Join(dir, ".sageox", name), err)
+		}
+	}
+	return false, nil
 }
 
 type gitlinkOwner int

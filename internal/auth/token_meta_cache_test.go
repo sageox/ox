@@ -28,7 +28,27 @@ func withTempCacheDir(t *testing.T) string {
 	// Defensively unset the legacy disable flag — both paths must point at tmp.
 	t.Setenv("OX_XDG_DISABLE", "")
 	t.Setenv("HOME", tmp) // legacy fallback respects HOME
+	// The process remembers a failed fetch per endpoint for a minute. An
+	// earlier test's closed server frees a port this test's server can reuse,
+	// so each test starts with no remembered failures.
+	tokenMetaFetchFailedAt = map[string]time.Time{}
 	return tmp
+}
+
+// Failure prevented: TestFetchTokenMetaCached_NoCoworkerAnswerExpiresInAMinute
+// failed in CI when its server reused the port of an earlier test's server that
+// had answered 503: the remembered failure skipped the fetch, and the test read
+// its stale cache entry instead.
+func TestWithTempCacheDir_ForgetsEarlierFetchFailures(t *testing.T) {
+	ep := serveIntrospectBody(t, teamAnswer(`{"id":"agt_rip","display_name":"Rip"}`))
+	// What an earlier test whose server held the same port leaves behind.
+	tokenMetaFetchFailedAt[tokenMetaCacheKey(endpoint.NormalizeEndpoint(ep), "oxt_test_1ljPfr")] = time.Now()
+	withTempCacheDir(t)
+
+	meta, err := FetchTokenMetaCached(context.Background(), ep, "oxt_test_1ljPfr")
+	require.NoError(t, err)
+	require.NotNil(t, meta, "the remembered failure skipped the fetch")
+	assert.Equal(t, &Coworker{ID: "agt_rip", DisplayName: "Rip"}, meta.Coworker)
 }
 
 // TestSaveAndLoadTokenMetaCache_RoundTrip — Failure prevented: cache

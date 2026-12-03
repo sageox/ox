@@ -460,8 +460,8 @@ func TestDetect_NoPID_Recent(t *testing.T) {
 }
 
 // TestDetect_CorruptRecording verifies that a corrupt .recording.json (invalid
-// JSON) falls back to mod time for staleness. We set the mod time to be old
-// enough to trigger the threshold.
+// JSON) falls back to mod time for staleness, and that a stale one is still
+// kept: whether it owes its transcript's tail cannot be read from it.
 func TestDetect_CorruptRecording(t *testing.T) {
 	handler := NewSessionFinalizeHandler(slog.Default())
 
@@ -496,12 +496,14 @@ func TestDetect_CorruptRecording(t *testing.T) {
 		t.Fatalf("Detect failed: %v", err)
 	}
 
-	if len(items) != 1 {
-		t.Fatalf("expected 1 stale session (corrupt JSON, old mod time), got %d", len(items))
+	// stale by age, but a marker that cannot be parsed says nothing about the
+	// tail it may owe: it is kept, and the captured prefix is not finalized
+	if len(items) != 0 {
+		t.Fatalf("expected the corrupt recording kept back, got %d items", len(items))
 	}
 
-	if _, statErr := os.Stat(recPath); !os.IsNotExist(statErr) {
-		t.Error(".recording.json should have been removed for stale corrupt recording")
+	if _, statErr := os.Stat(recPath); statErr != nil {
+		t.Errorf(".recording.json must stay for a stale corrupt recording: %v", statErr)
 	}
 }
 

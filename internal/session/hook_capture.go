@@ -26,6 +26,13 @@ const (
 	// HookStatusUnsettled: the transcript changed after the caller saw it
 	// settle (HookCaptureOptions.Settled), so nothing was committed.
 	HookStatusUnsettled = "source-unsettled"
+	// HookStatusDiscoveryFailed: looking the transcript up failed, so whether
+	// one exists, and what it holds, is unknown; nothing was read.
+	HookStatusDiscoveryFailed = "session-file-discovery-failed"
+	// HookStatusDeferred: the transcript changed while it was read, or could
+	// not be read to check (ErrCaptureDeferred), so nothing was committed and
+	// the cursor stays for the next capture.
+	HookStatusDeferred = "capture-deferred"
 	// HookStatusSourceRefused: the transcript is outside its adapter's allowed
 	// roots (HookCaptureOptions.SourceHome), so nothing was read.
 	HookStatusSourceRefused = "source-not-allowed"
@@ -36,6 +43,10 @@ const (
 	// HookStatusRawRefused: raw.jsonl is a symlink or another non-regular
 	// file (ErrRawNotRegular), so nothing was recovered, read or written.
 	HookStatusRawRefused = "raw-not-regular"
+	// HookStatusNotCapturing: the recording this capture was for is no longer
+	// capturing (stopped, by a stop that ran first; replaced; or gone), so
+	// nothing was read, and nothing shows its tail was.
+	HookStatusNotCapturing = "not-capturing"
 )
 
 // ErrRawNotRegular reports a raw.jsonl that is not a regular file. Rollback
@@ -131,6 +142,25 @@ type HookCapture struct {
 	Entries int
 }
 
+// Drained reports whether the capture left nothing of the transcript unread
+// that it could have read: it read to the end, or no transcript exists yet. A
+// capture that stopped short did not, and a stop must leave its tail for
+// recovery to drain (RecordingState.FinalDrainPending): deferred, a read,
+// append, checkpoint or header failure, an unsettled source, a transcript
+// lookup that failed, an adapter that could not be found, or one with no
+// incremental reader (recovery reads such a transcript whole, and a hook never
+// captured any of it). Nor did one that read nothing because its recording
+// had stopped already: a concurrent stop's debt is not this capture's to clear.
+func (c HookCapture) Drained() bool {
+	switch c.Status {
+	case HookStatusDeferred, HookStatusUnsettled, HookStatusDiscoveryFailed, HookStatusNotCapturing,
+		"adapter-not-found", "adapter-no-incremental-reader",
+		"read-error", "append-failed", "checkpoint-failed", "header-write-failed":
+		return false
+	}
+	return true
+}
+
 // Failed reports a capture that could not read the transcript or append what
 // it read. The cursor did not move, so the same bytes are read again later.
 func (c HookCapture) Failed() bool {
@@ -174,11 +204,11 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 	// The stop command sets this before waiting for the raw lock. A capture
 	// queued behind its final drain must never append to finalized content.
 	if HasExplicitStop(projectRoot, agentID) {
-		return HookCapture{}, nil
+		return HookCapture{Status: HookStatusNotCapturing}, nil
 	}
 	state, err := LoadRecordingStateForAgent(projectRoot, agentID)
 	if err != nil || state == nil || state.StoppedAt != nil {
-		return HookCapture{}, err
+		return HookCapture{Status: HookStatusNotCapturing}, err
 	}
 	changed := state.SessionPath != expectedSessionPath
 	if expectedSessionID != "" || state.SessionID != "" {
@@ -186,7 +216,7 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 	}
 	if changed {
 		slog.Debug("hook: afterTool session changed since lock acquired, skipping", "agentID", agentID, "lockedPath", expectedSessionPath, "currentPath", state.SessionPath, "lockedSessionID", expectedSessionID, "currentSessionID", state.SessionID)
-		return HookCapture{}, nil
+		return HookCapture{Status: HookStatusNotCapturing}, nil
 	}
 	// Checked before anything else touches the recording: a symlinked
 	// raw.jsonl turns the rollback below into a truncate of the file it names.
@@ -212,7 +242,7 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 		}
 		bindHookTranscript(ctx, state, repoRoot, *opts.Transcript)
 	}
-	if err := RecoverRawAppend(rawPath, state.SourceOffset); err != nil {
+	if err := RecoverRawAppendAt(rawPath, state.SourceOffset, state.TranscriptEpoch); err != nil {
 		return HookCapture{}, err
 	}
 	// Only a caller with WriteHeader can start a headerless raw.jsonl. Without
@@ -266,10 +296,16 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 			AgentSessionID: state.AgentSessionID,
 			Since:          state.StartedAt.Add(-5 * time.Minute),
 		})
-		if findErr != nil || sf == "" {
+		if findErr == nil && sf == "" || errors.Is(findErr, adapters.ErrSessionNotFound) {
 			slog.Info("hook: session file not found", "agentID", agentID, "adapter", state.AdapterName, "repo", repoRoot, "err", findErr)
 			markStatus("session-file-not-found")
 			return result, nil // session file not available yet
+		}
+		if findErr != nil {
+			// a lookup that failed says nothing about whether a transcript exists
+			slog.Info("hook: session file lookup failed", "agentID", agentID, "adapter", state.AdapterName, "repo", repoRoot, "err", findErr)
+			markStatus(HookStatusDiscoveryFailed)
+			return result, nil
 		}
 		state.SessionFile = sf
 		if err := CheckNativeSourceBinding(state); err != nil {
@@ -341,6 +377,7 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 				s.StartOffset = 0
 				s.StartOffsetKnown = false
 				s.TranscriptEpoch++
+				s.CursorMark = nil // pinned the old file
 			}); err != nil {
 				result.Status = "checkpoint-failed"
 				return result, fmt.Errorf("persist rediscovered transcript: %w", err)
@@ -352,10 +389,30 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 		}
 	}
 
+	// A transcript replaced since the last capture, moving the bytes before
+	// the cursor, leaves a cursor that names no place in it: read from there a
+	// reader starts over and appends every captured turn again. It is read
+	// whole instead and reconciled against the capture. One that cannot be
+	// checked defers, whatever it is in the middle of (a SessionEnd drain
+	// included: it stays owed to recovery).
+	reconcileAfter, reconcileErr := ReconcileMovedCursor(state, rawPath)
+	if reconcileErr != nil {
+		slog.Info("hook: capture deferred, the capture cursor could not be checked", "agentID", agentID, "path", rawPath, "error", reconcileErr)
+		markStatus(HookStatusDeferred)
+		return result, nil
+	}
+	reconciling := reconcileAfter != nil
+	checked := state // what the read's positions are checked against
 	// use StartOffset as minimum read position to skip pre-session content
 	readOffset := state.SourceOffset
 	if state.StartOffset > 0 && readOffset < state.StartOffset {
 		readOffset = state.StartOffset
+	}
+	if reconciling {
+		// positions rebase onto the whole transcript, as the commit records
+		rebased := *state
+		rebased.SourceOffset, rebased.StartOffset = 0, 0
+		readOffset, checked = 0, &rebased
 	}
 	result.FromOffset, result.ToOffset = readOffset, readOffset
 	settled := opts.Settled.Path != ""
@@ -373,6 +430,10 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 			return result, nil
 		}
 	}
+	// Settled bounds the read to the size seen settle and its path, not its
+	// content: a rewrite in place within that size passes it, so the
+	// positions are checked before the read too, and again at commit
+	atRead := CheckTranscript(checked)
 	entries, newOffset, readErr := reader.ReadFromOffset(state.SessionFile, readOffset)
 	if readErr != nil {
 		slog.Info("hook: incremental read failed", "agentID", agentID, "adapter", state.AdapterName, "file", state.SessionFile, "offset", readOffset, "error", readErr)
@@ -389,7 +450,10 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 	if err := CheckNativeSourceBinding(state); err != nil {
 		return result, err
 	}
-	if len(entries) == 0 {
+	// a reconciled read with nothing new still moves the cursor onto the
+	// transcript it was read from, below
+	readEntries := entries // every call of the read, before the start filter
+	if len(entries) == 0 && !reconciling {
 		markStatus("no-new-entries")
 		return result, nil
 	}
@@ -406,7 +470,7 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 			// agent's active slot, which markStatus looks it up by
 			markStatus("source-repo-mismatch")
 			if errors.Is(err, claudesource.ErrUntrustedSource) {
-				if markErr := SetSourceRejectedAt(state.SessionPath, state.SessionID, true); markErr != nil {
+				if markErr := QuarantineSourceAt(state.SessionPath, state.SessionID, err.Error()); markErr != nil {
 					slog.Warn("hook: failed to quarantine source", "agentID", agentID, "error", markErr)
 				}
 			}
@@ -418,7 +482,7 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 	// for legacy states (StartOffset=0) where offset-based filtering isn't available
 	if !state.StartedAt.IsZero() {
 		filtered := make([]adapters.RawEntry, 0, len(entries))
-		fromBoundary := RecordingStartedBoundary(state)
+		fromBoundary := RecordingStartedBoundary(state) && !reconciling
 		for _, e := range entries {
 			if CapturedAfterStart(e, state.StartedAt, fromBoundary) {
 				filtered = append(filtered, e)
@@ -427,11 +491,34 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 		entries = filtered
 	}
 
-	if len(entries) == 0 {
+	if len(entries) == 0 && !reconciling {
 		// update offset even if no entries passed filter; the bytes count as
 		// consumed only once that checkpoint is durable
+		cursorMark, markErr := NewCursorMark(state, newOffset)
+		if markErr != nil {
+			result.Status = "checkpoint-failed"
+			return result, fmt.Errorf("pin cursor past filtered entries: %w", markErr)
+		}
+		// The pin is only the bytes the read came from if the transcript was
+		// not replaced since: checked after taking it, as a batch's is. A
+		// replacement that moved bytes fails here and the cursor stays, so the
+		// next read takes what the replacement holds instead of skipping it
+		// under a fingerprint of the replacement.
+		if cursorMark != nil && atRead.pastPin(newOffset) {
+			// the same rule as a batch's: bytes the pin never covered are not
+			// verified, and a replacement of them would be pinned as the read
+			slog.Info("hook: capture deferred, the read went past the transcript's pinned end", "agentID", agentID, "path", rawPath)
+			markStatus(HookStatusDeferred)
+			return result, nil
+		}
+		if err := atRead.Unchanged(state); err != nil {
+			slog.Info("hook: capture deferred, the transcript changed while it was read", "agentID", agentID, "path", rawPath, "error", err)
+			markStatus(HookStatusDeferred)
+			return result, nil
+		}
 		if err := UpdateRecordingStateForAgent(projectRoot, agentID, func(s *RecordingState) {
 			s.SourceOffset = newOffset
+			s.CursorMark = cursorMark
 			if opts.MarkStatus != nil {
 				opts.MarkStatus(s, "no-entries-after-filter")
 			}
@@ -484,10 +571,19 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 	if writeErr != nil {
 		return result, writeErr
 	}
-	batch, appendErr := writer.AppendRecordingBatch(filepath.Join(state.SessionPath, ".recording.json"), sessionEntries, newOffset)
+	if reconciling {
+		writer.ReconcileCompactedTail(*reconcileAfter)
+		writer.SetReconcileContext(readEntries)
+	}
+	batch, appendErr := writer.AppendRecordingBatch(filepath.Join(state.SessionPath, ".recording.json"), sessionEntries, newOffset, atRead)
 	closeErr := writer.Close()
 	if appendErr == nil {
 		appendErr = closeErr
+	}
+	if errors.Is(appendErr, ErrCaptureDeferred) {
+		slog.Info("hook: capture deferred, the transcript changed while it was read", "agentID", agentID, "path", rawPath, "error", appendErr)
+		markStatus(HookStatusDeferred)
+		return result, nil // non-fatal: the next capture reads the same range
 	}
 	if appendErr != nil {
 		slog.Info("hook: append entries failed", "agentID", agentID, "path", rawPath, "error", appendErr)
@@ -495,6 +591,10 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 		return result, nil // non-fatal
 	}
 	result.ToOffset, result.Entries = newOffset, batch.Entries
+	if reconciling {
+		slog.Info("hook_capture_reconciled", "reason", ReasonCursorMoved, "session_id", state.SessionID, "agent_id", agentID,
+			"entries_read", len(entries), "entries_appended", batch.Entries)
+	}
 	status := HookStatusOK
 	if opts.Spool != nil && opts.Spool(state, batch) != nil {
 		status = HookStatusSpoolLost

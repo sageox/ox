@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -812,7 +813,8 @@ func TestCodexSessionStop_FinalDrainFailurePreservesRecording(t *testing.T) {
 			}))
 			before, err := os.ReadFile(rawPath)
 			require.NoError(t, err)
-			appendCodexMessage(t, sourceFile, "assistant", "final Codex response")
+			// written before the stop: recovery drains a failed stop's tail up to the stop
+			appendCodexAt(t, sourceFile, "assistant", "final Codex response", time.Now())
 			if failure == "read" {
 				require.NoError(t, os.Rename(sourceFile, sourceFile+".unavailable"))
 			} else {
@@ -830,14 +832,16 @@ func TestCodexSessionStop_FinalDrainFailurePreservesRecording(t *testing.T) {
 			assert.Equal(t, 1, preserved.EntryCount)
 			after, err := os.ReadFile(rawPath)
 			require.NoError(t, err)
-			assert.Equal(t, before, after, "a failed drain must preserve already captured content")
+			assert.True(t, bytes.HasPrefix(after, before), "a failed drain must preserve already captured content (a carrier footer may follow)")
+			assert.NotNil(t, preserved.StoppedAt, "the failed stop is durable: recovery finishes it")
+			assert.True(t, preserved.FinalDrainPending, "its tail is owed")
 
 			if failure == "read" {
 				require.NoError(t, os.Rename(sourceFile+".unavailable", sourceFile))
 			} else {
 				require.NoError(t, os.Chmod(rawPath, 0o600))
 			}
-			require.NoError(t, runAgentSessionStop(inst))
+			recoverySweep(t, inst, state.SessionPath) // a stop is one-way: recovery finishes it
 			cleared, err := session.LoadRecordingStateForAgent(projectRoot, inst.AgentID)
 			require.NoError(t, err)
 			assert.Nil(t, cleared)
@@ -848,7 +852,7 @@ func TestCodexSessionStop_FinalDrainFailurePreservesRecording(t *testing.T) {
 				contents = append(contents, entry["content"])
 			}
 			assert.Equal(t, []any{"captured prefix", "final Codex response"}, contents,
-				"retry must retain the prefix and capture the final turn exactly once")
+				"recovery must retain the prefix and capture the final turn exactly once")
 		})
 	}
 }

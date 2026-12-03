@@ -118,6 +118,12 @@ func TestMain(m *testing.M) {
 		return in
 	}
 
+	// Never open the developer's real browser: on a desktop (not headless),
+	// commands such as `ox plan review --no-serve` call cli.OpenInBrowser, and a
+	// local `go test ./cmd/ox` opened a review tab for every such test. Set
+	// here so child ox processes inherit it too.
+	_ = os.Setenv("SKIP_BROWSER", "1")
+
 	code := m.Run()
 
 	// Leave the sandbox before removing it; some platforms refuse to unlink the

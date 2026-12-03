@@ -16,7 +16,7 @@ import (
 func TestTraceBoundariesHookCarrier(t *testing.T) {
 	for _, door := range []string{"end", "clear"} {
 		t.Run(door, func(t *testing.T) {
-			projectRoot, _ := setupTestProject(t)
+			projectRoot, _ := setupEndHookProject(t)
 			t.Setenv("OX_XDG_DISABLE", "")
 			t.Setenv("XDG_CACHE_HOME", t.TempDir())
 			t.Setenv("SAGEOX_DAEMON", "false")
