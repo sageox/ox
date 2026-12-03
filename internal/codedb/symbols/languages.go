@@ -107,15 +107,11 @@ func extractReturnTypeArrow(node *gotreesitter.Node, lang *gotreesitter.Language
 	return ""
 }
 
-// extractReturnTypeAnnotation finds a type_annotation child and strips the leading colon.
+// extractReturnTypeAnnotation returns the return_type field without its
+// leading colon. The field holds a type annotation, a type predicate
+// (`v is Obj`) or an assertion (`asserts v is Obj`).
 func extractReturnTypeAnnotation(node *gotreesitter.Node, lang *gotreesitter.Language, source []byte) string {
-	typeNode := findChild(node, lang, "type_annotation")
-	if typeNode == nil {
-		return ""
-	}
-	text := string(source[typeNode.StartByte():typeNode.EndByte()])
-	text = strings.TrimLeft(text, ":")
-	return collapseWhitespace(text)
+	return collapseWhitespace(strings.TrimLeft(fieldText(node, lang, source, "return_type"), ":"))
 }
 
 // extractReturnTypeCCpp extracts text before function_declarator (the return type precedes the declarator).
