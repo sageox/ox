@@ -118,22 +118,29 @@ config (an existing clone gets it on its next daemon pull). Running
 Git 2.55 fixes the lock itself.
 
 The setting stops new launches. It does not stop jobs that were already
-running. To find those, list only git processes working inside the SageOx
-data directory (`~/.sageox/data`, or `$XDG_DATA_HOME/sageox` in XDG mode),
-check the list, then stop them with SIGTERM:
+running. To find those, list only maintenance work (`git maintenance`, `gc`,
+`repack` or `pack-objects`) whose working directory is inside the SageOx data
+directory, check the list, then stop those PIDs with SIGTERM:
 
 ```bash
-DATA="$HOME/.sageox/data"
+# $XDG_DATA_HOME/sageox (by default ~/.local/share/sageox), or
+# ~/.sageox/data when OX_XDG_DISABLE is set
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}/sageox"
+[ -n "${OX_XDG_DISABLE:-}" ] && DATA="$HOME/.sageox/data"
 for pid in $(pgrep -x git); do
   cwd=$(lsof -a -d cwd -p "$pid" -Fn 2>/dev/null | sed -n 's/^n//p')
-  case "$cwd" in "$DATA"/*) echo "$pid $cwd" ;; esac
+  args=$(ps -o args= -p "$pid")
+  case "$cwd" in "$DATA"/*)
+    case "$args" in *" maintenance "*|*" gc"*|*" repack"*|*" pack-objects"*) echo "$pid $cwd $args" ;; esac ;;
+  esac
 done
 # after checking the list, stop those PIDs:
 # kill -TERM <pid> ...
 ```
 
-Git processes in your own repositories are left alone this way, and no pack
-or repository file needs deleting.
+A `git fetch`, `pull` or `push` in the same clone is ordinary sync work and is
+not listed. Git processes in your own repositories are left alone this way, and
+no pack or repository file needs deleting.
 
 ### Environment Variables
 

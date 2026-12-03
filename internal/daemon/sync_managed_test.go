@@ -690,6 +690,8 @@ func TestPullManagedRepo_TurnsOffAutoMaintenanceInAnExistingClone(t *testing.T) 
 	gitInDir(t, local, "config", "maintenance.auto", "true")
 	gitInDir(t, writer, "commit", "--allow-empty", "-qm", "second")
 	gitInDir(t, writer, "push", "-q", "origin", "main")
+	second, err := runGitOut(t, writer, "rev-parse", "HEAD")
+	require.NoError(t, err)
 
 	s := newTestScheduler(t.TempDir())
 	result := s.pullManagedRepo(context.Background(), ManagedRepoPullOpts{
@@ -698,7 +700,7 @@ func TestPullManagedRepo_TurnsOffAutoMaintenanceInAnExistingClone(t *testing.T) 
 
 	require.NoError(t, result.Err)
 	require.Nil(t, result.Issue)
-	_, err := runGitOut(t, local, "merge-base", "--is-ancestor", "origin/main", "HEAD")
+	_, err = runGitOut(t, local, "merge-base", "--is-ancestor", strings.TrimSpace(second), "HEAD")
 	require.NoError(t, err, "the pull must still integrate the new commit")
 	setting, err := runGitOut(t, local, "config", "--local", "maintenance.auto")
 	require.NoError(t, err)
