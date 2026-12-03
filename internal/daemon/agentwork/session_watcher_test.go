@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -104,7 +105,17 @@ func TestMain(m *testing.M) {
 	// Capture and finalize tests upload and push for real; serve the publication
 	// catalog offline rather than depend on raw.githubusercontent.com.
 	secretguardtest.InstallOfflineCatalog()
-	os.Exit(testguard.RunWithDataSandbox(m))
+	// paths resolves the home once per process; an idle end marker is also
+	// written under its default cache, which must not be the developer's.
+	home, err := os.MkdirTemp("", "ox-agentwork-tests-home-")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agentwork tests: cannot create a home sandbox: %v\n", err)
+		os.Exit(1)
+	}
+	_ = os.Setenv("HOME", home)
+	code := testguard.RunWithDataSandbox(m)
+	_ = os.RemoveAll(home)
+	os.Exit(code)
 }
 
 // Failure prevented: agentwork publication tests depend on raw.githubusercontent.com.
