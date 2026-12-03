@@ -780,7 +780,7 @@ func (h *SessionFinalizeHandler) detectInDir(sessionsDir, ledgerPath string, rep
 						}
 					}
 					var err error
-					var readTo int64
+					readTo := int64(-1)
 					hasRaw, err = recoverRawReadTo(h.logger, recPath, sessionDir, rawPath, &readTo, h.projectRoot)
 					if err != nil {
 						mark.withdraw()
@@ -794,7 +794,10 @@ func (h *SessionFinalizeHandler) detectInDir(sessionsDir, ledgerPath string, rep
 					}
 					// the continuation starts where this read stopped, and links
 					// to nothing when nothing was saved
-					mark.settle(readTo, hasRaw)
+					if err := mark.settle(readTo, hasRaw); err != nil {
+						mark.withdraw()
+						return err
+					}
 					// A queued watcher must observe the cleared marker before it
 					// acquires this lock and tries to resume the old cursor.
 					return h.clearStaleRecording(sessionDir, recPath, ledgerPath, manual)
@@ -4781,24 +4784,40 @@ func oweIdleTail(recPath string) error {
 		return fmt.Errorf("read idle recording: %w", err)
 	}
 	var state struct {
-		SessionID   string `json:"session_id"`
-		SessionFile string `json:"session_file"`
+		SessionID         string     `json:"session_id"`
+		SessionFile       string     `json:"session_file"`
+		StoppedAt         *time.Time `json:"stopped_at"`
+		FinalDrainPending bool       `json:"final_drain_pending"`
 	}
 	if err := json.Unmarshal(data, &state); err != nil {
 		return fmt.Errorf("parse idle recording: %w", err)
 	}
-	// an unbound recording owes its tail too: recovery looks its source up.
-	// A pruned transcript has none to drain: finalize what the hooks captured.
+	// A pruned transcript has none to drain: finalize what the hooks captured,
+	// and drop the debt an earlier idle attempt left (a stop's is never idle's).
+	owesNothing := func() error {
+		if !state.FinalDrainPending || state.StoppedAt != nil {
+			return nil
+		}
+		if err := session.UpdateRecordingStateAt(filepath.Dir(recPath), state.SessionID, func(s *session.RecordingState) {
+			if s.StoppedAt == nil {
+				s.FinalDrainPending = false
+			}
+		}); err != nil {
+			return fmt.Errorf("clear idle recording's tail debt: %w", err)
+		}
+		return nil
+	}
+	// an unbound recording owes its tail too: recovery looks its source up
 	if state.SessionFile != "" {
 		info, err := os.Stat(state.SessionFile)
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
+			return owesNothing()
 		}
 		if err != nil {
 			return fmt.Errorf("stat idle recording's transcript: %w", err)
 		}
 		if !info.Mode().IsRegular() {
-			return nil
+			return owesNothing()
 		}
 		if time.Since(info.ModTime()) < session.OwnerIdleFinalizeAfter {
 			partial, err := endsMidRecord(state.SessionFile)
@@ -4862,19 +4881,28 @@ func (m *idleMark) withdraw() {
 }
 
 // settle records what the drain did: the continuation starts at the offset
-// it read through, and an ended recording that saved nothing is linked to by
-// nothing, though later turns are still recorded. A failed rewrite leaves the
-// marker written before the drain: its earlier offset can repeat drained
-// turns in the continuation, never lose them.
-func (m *idleMark) settle(readTo int64, saved bool) {
-	if m == nil || (readTo <= m.end.SourceOffset && saved) {
-		return
+// it read through (readTo, negative when there was no native read), and an
+// ended recording that saved nothing is linked to by nothing, though later
+// turns are still recorded. A read replaces the offset outright: after a
+// rebased transcript the old one belongs to another epoch. A failed offset
+// rewrite leaves the marker written before the drain, which can repeat
+// drained turns in the continuation, never lose them; a failed NothingSaved
+// rewrite is returned, since the old marker would link to an empty session.
+func (m *idleMark) settle(readTo int64, saved bool) error {
+	if m == nil || (saved && (readTo < 0 || readTo == m.end.SourceOffset)) {
+		return nil
 	}
-	m.end.SourceOffset = max(m.end.SourceOffset, readTo)
+	if readTo >= 0 {
+		m.end.SourceOffset = readTo
+	}
 	m.end.NothingSaved = !saved
 	if err := session.MarkIdleEnded(m.root, m.agentID, m.end); err != nil {
+		if !saved {
+			return fmt.Errorf("record that the idle recording saved nothing: %w", err)
+		}
 		slog.Warn("idle end: could not record where the ended recording stopped", "agent", m.agentID, "err", err)
 	}
+	return nil
 }
 
 func markIdleEnded(recPath, fallbackProjectRoot string) (*idleMark, error) {

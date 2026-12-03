@@ -5,10 +5,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/session"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -190,4 +192,64 @@ func TestOweIdleTail_TranscriptEndingMidRecordWaits(t *testing.T) {
 
 	require.NoError(t, os.WriteFile(transcript, []byte("{\"type\":\"user\"}\n"), 0o600))
 	require.NoError(t, oweIdleTail(recPath))
+}
+
+// Failure prevented: an idle attempt owed the tail and failed, then Claude
+// pruned the transcript; the debt it left sent every retry to snapshot the
+// missing file, so the session stayed draft-only. A stop's debt stays.
+func TestOweIdleTail_PrunedTranscriptDropsIdleDebtOnly(t *testing.T) {
+	pruned := filepath.Join(t.TempDir(), "pruned.jsonl")
+	for _, tc := range []struct {
+		name     string
+		stopped  string
+		wantDebt bool
+	}{
+		{name: "idle debt", wantDebt: false},
+		{name: "stop debt", stopped: `,"stopped_at":"2026-01-01T00:00:00Z"`, wantDebt: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recPath := filepath.Join(t.TempDir(), ".recording.json")
+			body := `{"session_id":"ses_idle","session_file":"` + pruned + `","final_drain_pending":true` + tc.stopped + `}`
+			require.NoError(t, os.WriteFile(recPath, []byte(body), 0o600))
+			require.NoError(t, oweIdleTail(recPath))
+			data, err := os.ReadFile(recPath)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantDebt, strings.Contains(string(data), "final_drain_pending"))
+		})
+	}
+}
+
+// Failure prevented: recovery rebased a compacted transcript and read it
+// through 2048, but the marker kept the old epoch's 8192, so the
+// continuation would skip the new records before it once the file grew.
+func TestIdleMarkSettle_RebasedReadReplacesTheOffset(t *testing.T) {
+	projectRoot := setupIdleMarkProject(t)
+	mark := &idleMark{root: projectRoot, agentID: "OxSettle1", end: session.IdleEnd{SessionID: "ses_idle", SourceOffset: 8192}}
+	require.NoError(t, session.MarkIdleEnded(projectRoot, mark.agentID, mark.end))
+	require.NoError(t, mark.settle(2048, true))
+	end, ok := session.IdleEnded(projectRoot, mark.agentID)
+	require.True(t, ok)
+	assert.Equal(t, int64(2048), end.SourceOffset)
+
+	require.NoError(t, mark.settle(-1, true), "no native read keeps the offset")
+	end, _ = session.IdleEnded(projectRoot, mark.agentID)
+	assert.Equal(t, int64(2048), end.SourceOffset)
+}
+
+// Failure prevented: the NothingSaved rewrite failed, the recording was
+// cleared anyway, and the next prompt linked to a session that saved nothing.
+func TestIdleMarkSettle_NothingSavedRewriteFailureKeepsTheRecording(t *testing.T) {
+	mark := &idleMark{root: t.TempDir(), agentID: "OxSettle2", end: session.IdleEnd{SessionID: "ses_idle"}}
+	assert.Error(t, mark.settle(-1, false), "no repo ID: the marker cannot be rewritten")
+	assert.NoError(t, mark.settle(-1, true))
+}
+
+func setupIdleMarkProject(t *testing.T) string {
+	t.Helper()
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	projectRoot := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(projectRoot, ".sageox"), 0o755))
+	cfg := `{"config_version":"2","repo_id":"repo_idle_mark_test"}`
+	require.NoError(t, os.WriteFile(filepath.Join(projectRoot, ".sageox", "config.json"), []byte(cfg), 0o644))
+	return projectRoot
 }
