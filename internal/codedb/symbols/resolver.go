@@ -23,7 +23,8 @@ const ambiguousEdgeCap = 8
 // changing the resolver semantics (new edge kinds, scope rules, confidence
 // policy). ParseSymbols stamps `blobs.edge_version` at this version after
 // inserting edges; BackfillSymbolEdges processes blobs whose stored version
-// is below this one.
+// is below this one. It only inserts edges, so a bump also needs it to delete
+// a blob's existing edges first, or every edge is stored twice.
 const ResolverVersion = 1
 
 // Resolve produces same-file edges from refs to in-scope symbols (ADR-019
@@ -54,6 +55,9 @@ func Resolve(syms []Symbol, refs []Ref) []Edge {
 		if !ok {
 			continue
 		}
+		if ref.Kind == "call" {
+			candidates = callTargets(syms, candidates)
+		}
 		confidence := "inferred"
 		if len(candidates) > 1 {
 			confidence = "ambiguous"
@@ -72,4 +76,32 @@ func Resolve(syms []Symbol, refs []Ref) []Edge {
 		}
 	}
 	return edges
+}
+
+// callTargets drops a call's type and interface candidates when a function
+// shares their name. A TypeScript type alias or interface can share its name
+// with a function (`type Widget` and `function Widget`) but is never what a
+// call invokes. Methods do not count: a Go type can share its name with a
+// method, and `T(x)` is then a conversion to the type. Classes and structs
+// stay candidates, because calling a class is how Python constructs one, and a
+// call whose only matches are types, such as the Go conversion `MyInt(x)`,
+// keeps them.
+func callTargets(syms []Symbol, candidates []int) []int {
+	hasFunction := false
+	for _, i := range candidates {
+		if syms[i].Kind == "function" {
+			hasFunction = true
+			break
+		}
+	}
+	if !hasFunction {
+		return candidates
+	}
+	var kept []int
+	for _, i := range candidates {
+		if kind := syms[i].Kind; kind != "type" && kind != "interface" {
+			kept = append(kept, i)
+		}
+	}
+	return kept
 }

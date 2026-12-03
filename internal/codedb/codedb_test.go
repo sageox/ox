@@ -428,9 +428,11 @@ class Invoice {
 // abstract class, and runs the symbol searches over them.
 // Failures prevented: a React component or handler written as
 // `const List = () => …` or a class field `flush = () => …` is not a symbol,
-// so `type:symbol` and `calls:` miss it; a type alias or an abstract class is
-// not a symbol; and `returns:Props` lists a type guard (`v is Props`) or an
-// assertion (`asserts v is Props`), which return a boolean and nothing.
+// so `type:symbol` and `calls:` miss it; a call to a private member
+// (`this.#drop()`) is not recorded; a type alias or an abstract class is not a
+// symbol, or a type alias sharing a function's name makes calls to the
+// function ambiguous; and `returns:Props` lists a type guard (`v is Props`) or
+// an assertion (`asserts v is Props`), which return a boolean and nothing.
 func TestSearch_TypeScriptSymbols(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
@@ -464,6 +466,20 @@ export type Status = "open" | "closed";
 export abstract class Tracker {
   queue: string[] = [];
   flush = () => send(this.queue);
+  #drop = () => clear();
+  reset() {
+    this.#drop();
+  }
+}
+
+export type Widget = { id: number };
+
+export function Widget(): Widget {
+  return { id: 1 };
+}
+
+export function draw() {
+  return Widget();
 }
 `,
 	} {
@@ -494,6 +510,9 @@ export abstract class Tracker {
 		{query: "type:symbol Status", want: "props.ts type Status"},
 		{query: "type:symbol Tracker", want: "props.ts class Tracker"},
 		{query: "calls:send", want: "props.ts method flush"},
+		{query: "calls:#drop", want: "props.ts method reset"},
+		{query: "calledby:draw confidence:inferred", want: "props.ts function Widget",
+			notWant: []string{"props.ts type Widget"}},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			results, err := db.Search(ctx, tc.query)

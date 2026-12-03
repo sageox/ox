@@ -607,8 +607,12 @@ module.exports.start = function () {
 
 class Store {
   reset = () => render([]);
+  #compute() {
+    return this.reset();
+  }
   refresh() {
     this.onChange = () => render([]);
+    this.#compute();
   }
 }
 `,
@@ -621,13 +625,14 @@ class Store {
 				{"function", "start", "", "", "", "function ()"},
 				{"class", "Store", "", "", "", ""},
 				{"method", "reset", "Store", "", "", "() =>"},
+				{"method", "#compute", "Store", "", "", "#compute()"},
 				{"method", "refresh", "Store", "", "", "refresh()"},
 				{"function", "onChange", "refresh", "", "", "() =>"},
 			},
 			calls: []call{
 				{"fetch", "fetchJSON"}, {"json", "fetchJSON"}, {"map", "render"}, {"join", "render"},
 				{"fetchJSON", "save"}, {"fetchJSON", "load"}, {"save", "start"}, {"render", "start"}, {"render", "reset"},
-				{"render", "onChange"},
+				{"reset", "#compute"}, {"render", "onChange"}, {"#compute", "refresh"},
 			},
 		},
 		{
@@ -660,6 +665,9 @@ export abstract class Repo {
   #reset = function () {
     clear();
   };
+  refresh(): void {
+    this.#reset();
+  }
 }
 `,
 			defs: []def{
@@ -673,10 +681,11 @@ export abstract class Repo {
 				{"class", "Repo", "", "", "", ""},
 				{"method", "load", "Repo", "Promise<Props>", "id: string", "async (id: string): Promise<Props> =>"},
 				{"method", "#reset", "Repo", "", "", "function ()"},
+				{"method", "refresh", "Repo", "void", "", "refresh(): void"},
 			},
 			calls: []call{
 				{"trim", "formatTitle"}, {"all", "loadAll"}, {"map", "loadAll"}, {"fetchProps", "loadAll"}, {"request", "fetchProps"},
-				{"isProps", "assertProps"}, {"fetchProps", "load"}, {"clear", "#reset"},
+				{"isProps", "assertProps"}, {"fetchProps", "load"}, {"clear", "#reset"}, {"#reset", "refresh"},
 			},
 		},
 		{

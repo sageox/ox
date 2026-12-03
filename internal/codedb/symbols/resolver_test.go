@@ -49,6 +49,46 @@ func TestResolve_AmbiguousFansOut(t *testing.T) {
 	}
 }
 
+// TestResolve_CallSkipsTypeNamesakesOfFunctions: a call drops its type and
+// interface candidates when a function shares their name, and only then.
+// Failures prevented: a TypeScript type alias that shares a function's name
+// (`type Widget` and `function Widget`) makes every call to the function
+// ambiguous and adds an edge to the alias; a call whose only match is a type,
+// such as the Go conversion `MyInt(x)`, loses its edge; a Go conversion to a
+// type that shares a method's name (`syntaxError(msg)` beside
+// `func (p *parser) syntaxError`) resolves confidently to the method; and a
+// call to a Python class that shares a method's name (`Type(x)` beside
+// `def Type`) does too.
+func TestResolve_CallSkipsTypeNamesakesOfFunctions(t *testing.T) {
+	syms := []Symbol{
+		{Name: "Widget", Kind: "type"},        // idx 0
+		{Name: "Widget", Kind: "function"},    // idx 1
+		{Name: "MyInt", Kind: "type"},         // idx 2
+		{Name: "Type", Kind: "class"},         // idx 3
+		{Name: "Type", Kind: "method"},        // idx 4
+		{Name: "syntaxError", Kind: "type"},   // idx 5
+		{Name: "syntaxError", Kind: "method"}, // idx 6
+		{Name: "render", Kind: "function"},    // idx 7
+	}
+	refs := []Ref{
+		{RefName: "Widget", Kind: "call", Line: 9, ContainingSymIdx: 7},
+		{RefName: "MyInt", Kind: "call", Line: 10, ContainingSymIdx: 7},
+		{RefName: "Type", Kind: "call", Line: 11, ContainingSymIdx: 7},
+		{RefName: "syntaxError", Kind: "call", Line: 12, ContainingSymIdx: 7},
+	}
+
+	edges := Resolve(syms, refs)
+	require.Len(t, edges, 6)
+	require.Equal(t, 1, edges[0].DstIdx, "the call resolves to the function, not the type alias")
+	require.Equal(t, "inferred", edges[0].Confidence)
+	require.Equal(t, 2, edges[1].DstIdx, "a call matching only a type keeps its edge")
+	require.Equal(t, "inferred", edges[1].Confidence)
+	require.Equal(t, []int{3, 4}, []int{edges[2].DstIdx, edges[3].DstIdx}, "a class and a method stay candidates")
+	require.Equal(t, "ambiguous", edges[2].Confidence)
+	require.Equal(t, []int{5, 6}, []int{edges[4].DstIdx, edges[5].DstIdx}, "a type and a method stay candidates")
+	require.Equal(t, "ambiguous", edges[4].Confidence)
+}
+
 // TestResolve_AmbiguityCapped guards the ambiguousEdgeCap so a pathological
 // collision (e.g. 600+ defs of "string" in the wild) can't blow up the table.
 func TestResolve_AmbiguityCapped(t *testing.T) {
