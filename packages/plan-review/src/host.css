@@ -14,6 +14,10 @@
 :root{--rev-bg:var(--bg, #0b0d0b);--rev-panel:var(--panel, #111411);--rev-panel2:var(--panel2, #171b17);--rev-hair:var(--hair, #212620);--rev-ink:var(--ink, #f4f2ef);--rev-dim:var(--dim, #b7b6a3);--rev-faint:var(--faint, #8c8e7e);--rev-sage:var(--sage, #99c693);--rev-gold:var(--gold, #d9b654);--rev-amber:var(--amber, #c6a23c);--rev-red:var(--red, #d77e6c);--rev-teal:var(--teal, #97aebd);--rev-hair2:var(--hair2, var(--hair, #212620));--rev-shadow:var(--shadow, 0 1px 0 rgba(255,255,255,.02), 0 8px 30px rgba(0,0,0,.35));--rev-on-accent:#111411}
 html[data-theme="light"]{--rev-bg:var(--bg, #ffffff);--rev-panel:var(--panel, #f7f5f2);--rev-panel2:var(--panel2, #f2f0ec);--rev-hair:var(--hair, #e5e2df);--rev-ink:var(--ink, #161812);--rev-dim:var(--dim, #4a4d42);--rev-faint:var(--faint, #6b6d60);--rev-sage:var(--sage, #3d643b);--rev-gold:var(--gold, #836726);--rev-amber:var(--amber, #644f1e);--rev-red:var(--red, #9f4838);--rev-teal:var(--teal, #586f80);--rev-hair2:var(--hair2, var(--hair, #e5e2df));--rev-shadow:var(--shadow, 0 1px 0 rgba(0,0,0,.02), 0 8px 26px rgba(40,60,45,.10));--rev-on-accent:#ffffff}
 @media (prefers-color-scheme:light){html:not([data-theme]){--rev-bg:var(--bg, #ffffff);--rev-panel:var(--panel, #f7f5f2);--rev-panel2:var(--panel2, #f2f0ec);--rev-hair:var(--hair, #e5e2df);--rev-ink:var(--ink, #161812);--rev-dim:var(--dim, #4a4d42);--rev-faint:var(--faint, #6b6d60);--rev-sage:var(--sage, #3d643b);--rev-gold:var(--gold, #836726);--rev-amber:var(--amber, #644f1e);--rev-red:var(--red, #9f4838);--rev-teal:var(--teal, #586f80);--rev-hair2:var(--hair2, var(--hair, #e5e2df));--rev-shadow:var(--shadow, 0 1px 0 rgba(0,0,0,.02), 0 8px 26px rgba(40,60,45,.10));--rev-on-accent:#ffffff}}
+:root{--rev-on-sage:var(--rev-on-accent);--rev-on-gold:var(--rev-on-accent);--rev-on-amber:var(--rev-on-accent)}
+/* Where relative color works, text on an accent is picked from the accent's own
+   lightness, so a page's pale accents keep dark text even on a light OS. */
+@supports (color:oklch(from red l c h)){:root{--rev-on-sage:oklch(from var(--rev-sage) clamp(.18, (.65 - l) * 100, 1) 0 0);--rev-on-gold:oklch(from var(--rev-gold) clamp(.18, (.65 - l) * 100, 1) 0 0);--rev-on-amber:oklch(from var(--rev-amber) clamp(.18, (.65 - l) * 100, 1) 0 0)}}
 :root{--rev-font:var(--font-sans, Inter, system-ui, sans-serif)}
 
 
@@ -23,9 +27,9 @@ html[data-theme="light"]{--rev-bg:var(--bg, #ffffff);--rev-panel:var(--panel, #f
 /* Keep pointer input in the host while dragging across a sandboxed frame. */
 .rev-bar.rev-dragging::before{content:"";position:fixed;inset:0;z-index:-1}
 .rev-bar button:hover{color:var(--rev-ink)}
-.rev-bar .rev-toggle.on{background:var(--rev-sage);border-color:var(--rev-sage);color:var(--rev-on-accent)}
+.rev-bar .rev-toggle.on{background:var(--rev-sage);border-color:var(--rev-sage);color:var(--rev-on-sage)}
 /* the Draw tool, selected: the bar shows which tool a stroke on the plan uses */
-.rev-bar .rev-draw.on{background:var(--rev-gold);border-color:var(--rev-gold);color:var(--rev-on-accent)}
+.rev-bar .rev-draw.on{background:var(--rev-gold);border-color:var(--rev-gold);color:var(--rev-on-gold)}
 .rev-bar .rev-submit{border-color:var(--rev-sage);color:var(--rev-sage)}
 .rev-bar .rev-count{font-family:var(--rev-font);font-size:11px;color:var(--rev-faint)}
 /* autoSubmit: the count is the sentence saying when comments post */
@@ -34,7 +38,7 @@ html[data-theme="light"]{--rev-bg:var(--bg, #ffffff);--rev-panel:var(--panel, #f
 .rev-bar .rev-who:hover{color:var(--rev-sage);border-color:var(--rev-sage)}
 /* top-level Approve (closes the loop) */
 .rev-bar .rev-approve{border-color:var(--rev-sage);color:var(--rev-sage)}
-.rev-bar .rev-approve:hover{background:var(--rev-sage);color:var(--rev-on-accent)}
+.rev-bar .rev-approve:hover{background:var(--rev-sage);color:var(--rev-on-sage)}
 /* in review mode the bar is sage-bordered. The controls keep their normal
    cursor and get no target outline — clicks there never mark up. The li
    rules outrank the document's generic li:hover target rule. */
@@ -48,16 +52,16 @@ body.rev-on .rev-orphans li:hover{outline:none;cursor:auto}
 .rev-pop .rev-row{display:flex;flex-wrap:wrap;gap:5px;margin:4px 0}
 .rev-pop .rev-s{flex:1 1 auto;background:var(--rev-panel2);border:1px solid var(--rev-hair2);color:var(--rev-dim);border-radius:5px;padding:3px 6px;font-size:10.5px;cursor:pointer;font-family:var(--rev-font)}
 /* control color PREDICTS the resulting mark color */
-.rev-pop .rev-s[data-s="approve"].on{background:var(--rev-sage);border-color:var(--rev-sage);color:var(--rev-on-accent)}
-.rev-pop .rev-s[data-s="request-change"].on{background:var(--rev-amber);border-color:var(--rev-amber);color:var(--rev-on-accent)}
+.rev-pop .rev-s[data-s="approve"].on{background:var(--rev-sage);border-color:var(--rev-sage);color:var(--rev-on-sage)}
+.rev-pop .rev-s[data-s="request-change"].on{background:var(--rev-amber);border-color:var(--rev-amber);color:var(--rev-on-amber)}
 .rev-pop .rev-s[data-s="flag"].on{background:var(--rev-red);border-color:var(--rev-red);color:#fff}
-.rev-pop .rev-s[data-s="comment"].on{background:var(--rev-gold);border-color:var(--rev-gold);color:var(--rev-on-accent)}
+.rev-pop .rev-s[data-s="comment"].on{background:var(--rev-gold);border-color:var(--rev-gold);color:var(--rev-on-gold)}
 .rev-pop .rev-note{box-sizing:border-box;width:100%;min-height:54px;background:var(--rev-bg);border:1px solid var(--rev-hair2);border-radius:5px;color:var(--rev-ink);font-family:var(--rev-font);font-size:12.5px;padding:6px;resize:vertical}
-.rev-pop .rev-save{flex:1;background:var(--rev-sage);border:1px solid var(--rev-sage);color:var(--rev-on-accent);border-radius:5px;padding:4px;font-size:11px;cursor:pointer}
+.rev-pop .rev-save{flex:1;background:var(--rev-sage);border:1px solid var(--rev-sage);color:var(--rev-on-sage);border-radius:5px;padding:4px;font-size:11px;cursor:pointer}
 .rev-pop .rev-del{background:var(--rev-panel2);border:1px solid var(--rev-hair2);color:var(--rev-dim);border-radius:5px;padding:4px 8px;font-size:11px;cursor:pointer}
 .rev-pop .rev-when{margin:6px 2px 0;font-size:11px;color:var(--rev-dim)}
 .rev-pop .rev-cap{font-size:11.5px;color:var(--rev-dim);margin-bottom:6px}
-.rev-pop .rev-accept{flex:1;background:var(--rev-sage);border:1px solid var(--rev-sage);color:var(--rev-on-accent);border-radius:5px;padding:4px;font-size:11px;cursor:pointer}
+.rev-pop .rev-accept{flex:1;background:var(--rev-sage);border:1px solid var(--rev-sage);color:var(--rev-on-sage);border-radius:5px;padding:4px;font-size:11px;cursor:pointer}
 .rev-pop .rev-reopen{background:var(--rev-panel2);border:1px solid var(--rev-amber);color:var(--rev-amber);border-radius:5px;padding:4px 8px;font-size:11px;cursor:pointer}
 .rev-pop .rev-about{font-size:12px;line-height:1.4;color:var(--rev-dim);margin:0 0 6px;overflow-wrap:anywhere}
 .rev-pop .rev-quote{font-size:12px;line-height:1.4;color:var(--rev-ink);border-left:2px solid var(--rev-gold);padding:1px 0 1px 8px;margin:0 0 6px;overflow-wrap:anywhere}
