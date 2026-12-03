@@ -653,8 +653,8 @@ export function assertProps(v: unknown): asserts v is Props {
 				{"function", "formatTitle", "", "string", "props: Props", "(props: Props): string =>"},
 				{"function", "loadAll", "", "Promise<Props[]>", "ids: string[]", "async function (ids: string[]): Promise<Props[]>"},
 				{"function", "fetchProps", "", "Promise<Props>", "id: string", "function fetchProps(id: string): Promise<Props>"},
-				{"function", "isProps", "", "v is Props", "v: unknown", "(v: unknown): v is Props =>"},
-				{"function", "assertProps", "", "asserts v is Props", "v: unknown", "function assertProps(v: unknown): asserts v is Props"},
+				{"function", "isProps", "", "boolean", "v: unknown", "(v: unknown): v is Props =>"},
+				{"function", "assertProps", "", "void", "v: unknown", "function assertProps(v: unknown): asserts v is Props"},
 			},
 			calls: []call{
 				{"trim", "formatTitle"}, {"all", "loadAll"}, {"map", "loadAll"}, {"fetchProps", "loadAll"}, {"request", "fetchProps"},
