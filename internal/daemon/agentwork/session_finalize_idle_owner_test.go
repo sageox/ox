@@ -268,3 +268,53 @@ func setupIdleMarkProject(t *testing.T) string {
 	require.NoError(t, os.WriteFile(filepath.Join(projectRoot, ".sageox", "config.json"), []byte(cfg), 0o644))
 	return projectRoot
 }
+
+// An idle recording that cannot be read is retried, never finalized blind.
+func TestIdleFinalize_UnreadableRecordingRetries(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "gone.json")
+	assert.Error(t, oweIdleTail(missing))
+	_, err := markIdleEnded(missing, dir)
+	assert.Error(t, err)
+	garbled := filepath.Join(dir, recordingMarker)
+	require.NoError(t, os.WriteFile(garbled, []byte("{"), 0o600))
+	assert.Error(t, oweIdleTail(garbled))
+}
+
+// A transcript path that names no regular file has no tail to drain.
+func TestOweIdleTail_TranscriptThatIsNotAFileOwesNothing(t *testing.T) {
+	recPath := filepath.Join(t.TempDir(), recordingMarker)
+	body := `{"session_id":"ses_idle","session_file":"` + t.TempDir() + `","final_drain_pending":true}`
+	require.NoError(t, os.WriteFile(recPath, []byte(body), 0o600))
+	require.NoError(t, oweIdleTail(recPath))
+	data, err := os.ReadFile(recPath)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "final_drain_pending")
+}
+
+// A marker with neither hook nor start time is idle since it was written.
+func TestIdleSince_FallsBackToTheMarkerTime(t *testing.T) {
+	recPath := writeLiveOwnerMarker(t, "claude-code", time.Now(), nil)
+	info, err := os.Stat(recPath)
+	require.NoError(t, err)
+	assert.Less(t, idleSince(time.Time{}, nil, info), time.Minute)
+}
+
+// A withdrawn mark leaves no marker for the next prompt; a nil one is a
+// no-op, and a failed offset rewrite after a save is not an error.
+func TestIdleMark_WithdrawAndNil(t *testing.T) {
+	projectRoot := setupIdleMarkProject(t)
+	mark := &idleMark{root: projectRoot, agentID: "OxWithdraw1", end: session.IdleEnd{SessionID: "ses_idle"}}
+	require.NoError(t, session.MarkIdleEnded(projectRoot, mark.agentID, mark.end))
+	mark.withdraw()
+	_, ok := session.IdleEnded(projectRoot, mark.agentID)
+	assert.False(t, ok, "a withdrawn mark is gone")
+
+	var none *idleMark
+	none.withdraw()
+	assert.NoError(t, none.settle(nativeRead{Done: true}, false))
+
+	unwritable := &idleMark{root: t.TempDir(), agentID: "OxSettle4", end: session.IdleEnd{SessionID: "ses_idle"}}
+	assert.NoError(t, unwritable.settle(nativeRead{File: "/t/x.jsonl", Offset: 5, Done: true}, true),
+		"the marker written before the drain still holds; repeated turns beat lost ones")
+}
