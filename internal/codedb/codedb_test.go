@@ -423,13 +423,15 @@ class Invoice {
 	}
 }
 
-// TestSearch_TypeScriptFunctionValues indexes TypeScript and TSX files whose
-// functions are arrow functions and runs the symbol searches over them.
+// TestSearch_TypeScriptSymbols indexes TypeScript and TSX files whose
+// functions are arrow functions and class fields, with a type alias and an
+// abstract class, and runs the symbol searches over them.
 // Failures prevented: a React component or handler written as
-// `const List = () => …` is not a symbol, so `type:symbol` and `calls:` miss
-// it; and `returns:Props` lists a type guard (`v is Props`) or an assertion
-// (`asserts v is Props`), which return a boolean and nothing.
-func TestSearch_TypeScriptFunctionValues(t *testing.T) {
+// `const List = () => …` or a class field `flush = () => …` is not a symbol,
+// so `type:symbol` and `calls:` miss it; a type alias or an abstract class is
+// not a symbol; and `returns:Props` lists a type guard (`v is Props`) or an
+// assertion (`asserts v is Props`), which return a boolean and nothing.
+func TestSearch_TypeScriptSymbols(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git indexing")
@@ -455,6 +457,13 @@ export const isProps = (v: unknown): v is Props => typeof v === "object";
 
 export function assertProps(v: unknown): asserts v is Props {
   if (!isProps(v)) throw new Error("not props");
+}
+
+export type Status = "open" | "closed";
+
+export abstract class Tracker {
+  queue: string[] = [];
+  flush = () => send(this.queue);
 }
 `,
 	} {
@@ -482,6 +491,9 @@ export function assertProps(v: unknown): asserts v is Props {
 		{query: "returns:void", want: "props.ts function assertProps"},
 		{query: "returns:Props", want: "props.ts function loadProps",
 			notWant: []string{"props.ts function isProps", "props.ts function assertProps"}},
+		{query: "type:symbol Status", want: "props.ts type Status"},
+		{query: "type:symbol Tracker", want: "props.ts class Tracker"},
+		{query: "calls:send", want: "props.ts method flush"},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			results, err := db.Search(ctx, tc.query)
