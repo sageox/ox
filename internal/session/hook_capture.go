@@ -470,7 +470,7 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 			// agent's active slot, which markStatus looks it up by
 			markStatus("source-repo-mismatch")
 			if errors.Is(err, claudesource.ErrUntrustedSource) {
-				if markErr := SetSourceRejectedAt(state.SessionPath, state.SessionID, true); markErr != nil {
+				if markErr := QuarantineSourceAt(state.SessionPath, state.SessionID, err.Error()); markErr != nil {
 					slog.Warn("hook: failed to quarantine source", "agentID", agentID, "error", markErr)
 				}
 			}

@@ -286,6 +286,7 @@ func runAgentSessionStart(inst *agentinstance.Instance, args []string) error {
 	// start recording with agent ID from session
 	attribution := identity.ResolveAttribution(endpoint.GetForProject(projectRoot), config.GetDisplayName())
 	opts := session.StartRecordingOptions{
+		OwnerStillRunning:  ownerStillRunning(projectRoot, parentPID),
 		AgentID:            inst.AgentID,
 		AgentSessionID:     agentSessionID,
 		AdapterName:        adapterName,
@@ -323,7 +324,8 @@ func runAgentSessionStart(inst *agentinstance.Instance, args []string) error {
 	}
 	if err != nil {
 		if errors.Is(err, session.ErrAlreadyRecording) {
-			return fmt.Errorf("a session is already being recorded\nRun 'ox agent %s session stop' first, then start a new session", inst.AgentID)
+			existing, _ := session.LoadRecordingStateForAgent(projectRoot, inst.AgentID)
+			return errors.New(alreadyRecordingMessage(inst.AgentID, existing))
 		}
 		if errors.Is(err, session.ErrNoLedger) {
 			return fmt.Errorf("no ledger configured for this project\n\nTo enable session recording:\n  1. Run 'ox init' to set up this repository\n  2. This creates a ledger to store session history\n\nSee 'ox init --help' for options")
@@ -691,7 +693,7 @@ func runAgentSessionStop(inst *agentinstance.Instance) error {
 		timing["process_ms"] = time.Since(processStart).Milliseconds()
 		if err != nil {
 			if errors.Is(err, claudesource.ErrUntrustedSource) {
-				if markErr := session.SetSourceRejectedAt(state.SessionPath, state.SessionID, true); markErr != nil {
+				if markErr := session.QuarantineSourceAt(state.SessionPath, state.SessionID, err.Error()); markErr != nil {
 					return fmt.Errorf("quarantine untrusted source: %w", errors.Join(err, markErr))
 				}
 				return fmt.Errorf("claude source has untrusted repository ownership; recording preserved for manual review: %w", err)
@@ -1208,6 +1210,24 @@ func rawEntryMap(entry session.Entry) map[string]any {
 	return data
 }
 
+// alreadyRecordingMessage refuses a start while the agent's recording stands:
+// it names who holds the recording, says so when that agent process has
+// exited, and gives the command that frees it. existing is nil when the
+// recording cannot be read.
+func alreadyRecordingMessage(agentID string, existing *session.RecordingState) string {
+	var sb strings.Builder
+	sb.WriteString("a session is already being recorded")
+	if existing != nil {
+		// the marker may come from a folder a repository writer controls
+		fmt.Fprintf(&sb, " by %s agent %s since %s", oneLine(existing.AdapterName), oneLine(existing.AgentID), existing.StartedAt.Local().Format("2006-01-02 15:04"))
+		if existing.ParentPID > 0 && !existing.IsAgentAlive() {
+			sb.WriteString(" (its process has exited)")
+		}
+	}
+	fmt.Fprintf(&sb, "\nRun 'ox agent %s session stop' first, then start a new session", agentID)
+	return sb.String()
+}
+
 func processAgentSession(projectRoot string, state *session.RecordingState) (*agentSessionResult, error) {
 	// Stop reloads state under the capture lock; a watcher can quarantine the
 	// source after the caller's initial check. Never process that newer state.
@@ -1321,7 +1341,7 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 		// recording could import before using any returned entries, even when
 		// it read none. Turns from before the recording began are filtered out
 		// below and never published, so they do not decide ownership.
-		if err := claudesource.ValidateRecorded(state.SessionFile, repoRoot, state.AgentSessionID, state.StartOffset, sourceSnapshot); err != nil {
+		if err := validateRecordedSource(state, repoRoot, state.StartOffset, sourceSnapshot); err != nil {
 			if errors.Is(err, claudesource.ErrUntrustedSource) {
 				return nil, fmt.Errorf("claude source no longer belongs to repository: %w", err)
 			}

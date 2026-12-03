@@ -444,3 +444,51 @@ func TestRunAgentPrime_RefusesUnreadableSkillApprovals(t *testing.T) {
 	require.ErrorContains(t, err, "cannot prime with an unverified skill inventory")
 	assert.NotContains(t, buf.String(), "\"agent_id\"", "a refused prime must not issue an agent identity")
 }
+
+// Prime tells the person that held-back sessions wait for their review, once
+// per prime, while any remain. Failure prevented: the reminder is built but
+// never reaches prime's output, so the person never hears of a held session.
+func TestRunAgentPrime_RemindsOfHeldSessions(t *testing.T) {
+	env := initializedE2E(t)
+	held, err := session.StartRecording(env.Root, session.StartRecordingOptions{AgentID: "OxHeldE2E", AdapterName: "claude-code", Username: "testuser"})
+	require.NoError(t, err)
+	require.NoError(t, session.MarkSourceRejected(env.Root, "OxHeldE2E"))
+
+	prime := func() string {
+		var out bytes.Buffer
+		cmd := agentPrimeCmd
+		cmd.SetOut(&out)
+		cmd.SetErr(io.Discard)
+		require.NoError(t, cmd.Flags().Set("agent", "claude-code"))
+		require.NoError(t, cmd.Flags().Set("format", "json"))
+		t.Cleanup(func() {
+			_ = cmd.Flags().Set("agent", "")
+			_ = cmd.Flags().Set("format", "")
+			cmd.SetOut(nil)
+			cmd.SetErr(nil)
+		})
+		require.NoError(t, runAgentPrime(cmd, nil))
+		return out.String()
+	}
+	notices := func(out string) []UserNotice {
+		var payload struct {
+			UserNotices []UserNotice `json:"user_notices"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(out), &payload), "prime prints one JSON document: %s", out)
+		var held []UserNotice
+		for _, n := range payload.UserNotices {
+			if n.Type == "held-sessions" {
+				held = append(held, n)
+			}
+		}
+		return held
+	}
+
+	got := notices(prime())
+	require.Len(t, got, 1, "one reminder per prime")
+	assert.Contains(t, got[0].Message, "1 session is held back on this machine and waits for your review")
+	assert.Contains(t, got[0].Message, "ox doctor")
+
+	require.NoError(t, os.RemoveAll(held.SessionPath))
+	assert.Empty(t, notices(prime()), "no reminder once none remain")
+}

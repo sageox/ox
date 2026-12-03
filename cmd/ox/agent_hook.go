@@ -747,6 +747,10 @@ func handlePrompt(ctx *HookContext) error {
 	// this terminal's nudge.
 	emitSuspendedNudge(os.Stdout, ctx.ProjectRoot, agentID)
 
+	// Say once when the session is held back on this machine and why; the
+	// capture hook that held it back has no way to speak to the coworker.
+	emitHeldBackNotice(os.Stdout, ctx.ProjectRoot, agentID)
+
 	// Deliver a pending plan-exit enrichment nudge (stashed by handleAfterTool
 	// on ExitPlanMode). UserPromptSubmit is the only Claude Code channel whose
 	// stdout reaches the model, so delivery happens here — on the turn that

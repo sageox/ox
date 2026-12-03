@@ -37,7 +37,7 @@ func CheckNativeSourceBinding(state *RecordingState) error {
 	}
 	state.SourceRejected = true
 	if state.SessionPath != "" {
-		if markErr := SetSourceRejectedAt(state.SessionPath, state.SessionID, true); markErr != nil {
+		if markErr := QuarantineSourceAt(state.SessionPath, state.SessionID, err.Error()); markErr != nil {
 			return fmt.Errorf("%w; persist source quarantine: %w", err, markErr)
 		}
 	}
