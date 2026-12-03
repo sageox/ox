@@ -863,6 +863,11 @@ func runInit() error {
 		tracker.trackModifiedFile(devinConfig)
 	}
 
+	// The Codex adapter reports its hooks and command rules on every install,
+	// changed or not, so init stages them. A file that already existed must be
+	// restored, not deleted, if init fails after this point.
+	preexistingCodexFiles := snapshotPreexistingCodexFiles(tracker, gitRoot, selectedAgents)
+
 	// detect and install agent hooks
 	// installAgentHooks returns absolute, existence-verified paths inside
 	// gitRoot — do NOT re-join against gitRoot here. Doing so was half of
@@ -912,12 +917,14 @@ func runInit() error {
 
 	// Every installed path is tracked for ROLLBACK, but only the non-reserved ones
 	// are staged — see stageableInstalledPaths for why.
-	for _, hookFile := range installedHooks {
-		if devinConfigExisted && hookFile == devinConfig {
-			continue
-		}
-		tracker.trackCreatedFile(hookFile)
+	// A snapshot is only a promise to restore what the adapter changed. A file it
+	// never reported (it refused to write, for example) is left exactly as it is.
+	tracker.forgetUnreportedSnapshots(installedHooks, preexistingCodexFiles)
+	preexisting := preexistingCodexFiles
+	if devinConfigExisted {
+		preexisting[devinConfig] = true
 	}
+	trackCreatedHookFiles(tracker, installedHooks, preexisting)
 	for _, hookFile := range stageableInstalledPaths(gitRoot, installedHooks) {
 		// A pre-existing .devin/config.json the user keeps out of git may hold
 		// local secrets (e.g. mcpServers env): never force-add it.
@@ -1985,6 +1992,66 @@ func newInitTracker(gitRoot string) *initTracker {
 	}
 }
 
+// trackCreatedHookFiles records every installed file for rollback, except those
+// that already existed and were snapshotted instead: rollback restores those
+// to their old bytes, where a "created" entry would delete the user's file.
+func trackCreatedHookFiles(tracker *initTracker, installed []string, preexisting map[string]bool) {
+	for _, hookFile := range installed {
+		if preexisting[hookFile] {
+			continue
+		}
+		tracker.trackCreatedFile(hookFile)
+	}
+}
+
+// pathHasSymlink reports whether any part of path below root is a symlink.
+func pathHasSymlink(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return true
+	}
+	current := root
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if err != nil {
+			return false // nothing below this point exists
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// snapshotPreexistingCodexFiles snapshots the Codex hooks file and command rules
+// file when they already exist, before the adapter rewrites them, and returns
+// their paths so the caller does not also track them as created. Rollback then
+// restores the user's bytes instead of deleting files this run did not create.
+func snapshotPreexistingCodexFiles(tracker *initTracker, gitRoot string, selectedAgents map[string]bool) map[string]bool {
+	existed := map[string]bool{}
+	if !selectedAgents["codex"] {
+		return existed
+	}
+	for _, rel := range []string{
+		filepath.Join(".codex", "hooks.json"),
+		filepath.Join(".codex", "rules", "sageox.rules"),
+	} {
+		file := filepath.Join(gitRoot, rel)
+		// The adapter writes nothing through a symlink, so there is nothing to
+		// restore for one. Snapshotting the target would let rollback rewrite a
+		// file outside the repository.
+		if pathHasSymlink(gitRoot, file) {
+			continue
+		}
+		if info, err := os.Lstat(file); err == nil && info.Mode().IsRegular() {
+			tracker.trackModifiedFile(file)
+			existed[file] = true
+		}
+	}
+	return existed
+}
+
 // trackCreatedFile records a newly created file for ROLLBACK ONLY.
 //
 // It does not stage anything — stageAll never reads createdFiles. Call
@@ -2015,6 +2082,21 @@ func (t *initTracker) trackModifiedFile(absPath string) {
 	}
 	if content, err := os.ReadFile(absPath); err == nil {
 		t.modifiedFiles[absPath] = content
+	}
+}
+
+// forgetUnreportedSnapshots drops the snapshot of each pre-existing file that
+// the adapter did not report. Restoring it on rollback would overwrite edits the
+// user saved while init waited on a prompt, for a file init never touched.
+func (t *initTracker) forgetUnreportedSnapshots(installed []string, preexisting map[string]bool) {
+	reported := make(map[string]bool, len(installed))
+	for _, f := range installed {
+		reported[f] = true
+	}
+	for f := range preexisting {
+		if !reported[f] {
+			delete(t.modifiedFiles, f)
+		}
 	}
 }
 
@@ -2262,22 +2344,29 @@ func (t *initTracker) unstageAll(quiet bool) {
 			if err := restore.Run(); err == nil {
 				continue
 			}
+			// The replay failed. Removing the path could stage its deletion, so
+			// leave the entry and say so.
 			if !quiet {
-				cli.PrintWarning(fmt.Sprintf("Could not restore index entry for %s", rel))
+				cli.PrintWarning(fmt.Sprintf("Could not restore index entry for %s; leaving it staged", rel))
 			}
 			// The path was in the index before init, so dropping it now would
 			// stage the deletion of a file the user has. Leave it as it is.
 			continue
 		}
 
-		// Not in the index before init (or unreadable): drop it. When the
-		// snapshot shows it was absent, init's staged copy can differ from both
-		// HEAD and the restored file, which a plain rm --cached refuses, so
-		// force it. -f with --cached only touches the index.
-		args := []string{"rm", "-q", "--cached", "--ignore-unmatch"}
-		if recorded {
-			args = append(args, "-f")
+		// The pre-init index state is unknown (git could not read it), so do not
+		// guess: leave the index alone rather than risk staging a deletion.
+		if !recorded {
+			if !quiet {
+				cli.PrintWarning(fmt.Sprintf("Could not tell whether %s was staged before init; leaving the index alone", rel))
+			}
+			continue
 		}
+
+		// Not in the index before init: init's staged copy can differ from both
+		// HEAD and the restored file, which a plain rm --cached refuses, so force
+		// it. -f with --cached only touches the index.
+		args := []string{"rm", "-q", "--cached", "--ignore-unmatch", "-f"}
 		if err := t.literalGit(append(args, "--", rel)...).Run(); err != nil && !quiet {
 			cli.PrintWarning(fmt.Sprintf("Could not unstage %s: %v", rel, err))
 		}

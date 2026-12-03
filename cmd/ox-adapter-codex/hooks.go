@@ -107,6 +107,13 @@ func (e codexHookEntry) MarshalJSON() ([]byte, error) {
 // --- install ---
 
 func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallHooksResponse, error) {
+	// without a home directory the user-scope paths would be relative to the
+	// working directory: stop before writing anything
+	if p.Scope == "user" {
+		if _, err := codexUserDir(); err != nil {
+			return nil, fmt.Errorf("cannot install user-wide Codex hooks: %w", err)
+		}
+	}
 	hooksPath := resolveHooksPath(p.RepoRoot, p.Scope)
 
 	hooksMap, rawMap, err := readHooksFile(hooksPath)
@@ -130,9 +137,19 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 		return nil, fmt.Errorf("hooks.json written but failed to remove legacy feature flag: %w", err)
 	}
 
+	// The command rule lets ox write its state outside Codex's sandbox. A
+	// failure here must not undo the hooks, which already work without it.
+	files := []string{hooksPath}
+	rulesPath, err := installRules(p.RepoRoot, p.Scope)
+	if err != nil {
+		log.Printf("WARN: Codex command rules not installed: %v", err)
+	} else if rulesPath != "" {
+		files = append(files, rulesPath)
+	}
+
 	return &adapterprotocol.InstallHooksResponse{
 		Installed:    true,
-		FilesWritten: []string{hooksPath},
+		FilesWritten: files,
 		Hooks:        codexHookEvents,
 	}, nil
 }
@@ -170,6 +187,22 @@ func handleCheckHooks(p adapterprotocol.HookParams) (*adapterprotocol.CheckHooks
 // --- uninstall ---
 
 func handleUninstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.UninstallHooksResponse, error) {
+	resp, err := uninstallHooksFile(p)
+	if err != nil {
+		return nil, err
+	}
+	// The rules go whether or not a hooks file was left to edit.
+	rulesPath, rulesErr := uninstallRules(p.RepoRoot, p.Scope)
+	if rulesErr != nil {
+		return nil, rulesErr
+	}
+	if rulesPath != "" {
+		resp.FilesModified = append(resp.FilesModified, rulesPath)
+	}
+	return resp, nil
+}
+
+func uninstallHooksFile(p adapterprotocol.HookParams) (*adapterprotocol.UninstallHooksResponse, error) {
 	hooksPath := resolveHooksPath(p.RepoRoot, p.Scope)
 
 	hooksMap, rawMap, err := readHooksFile(hooksPath)
@@ -228,8 +261,11 @@ func handleUninstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.Uninst
 
 func resolveHooksPath(repoRoot, scope string) string {
 	if scope == "user" {
-		home, _ := os.UserHomeDir()
-		return filepath.Join(home, codexUserPath, codexHooksFileName)
+		dir, err := codexUserDir()
+		if err != nil {
+			dir = filepath.Join("", codexUserPath) // unknown home: the old relative fallback
+		}
+		return filepath.Join(dir, codexHooksFileName)
 	}
 	if repoRoot == "" {
 		log.Println("WARN: resolveHooksPath called with empty repoRoot, falling back to cwd")
@@ -240,8 +276,11 @@ func resolveHooksPath(repoRoot, scope string) string {
 
 func resolveConfigPath(repoRoot, scope string) string {
 	if scope == "user" {
-		home, _ := os.UserHomeDir()
-		return filepath.Join(home, codexUserPath, codexConfigFile)
+		dir, err := codexUserDir()
+		if err != nil {
+			dir = filepath.Join("", codexUserPath) // unknown home: the old relative fallback
+		}
+		return filepath.Join(dir, codexConfigFile)
 	}
 	if repoRoot == "" {
 		log.Println("WARN: resolveConfigPath called with empty repoRoot, falling back to cwd")
