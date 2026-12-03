@@ -1,8 +1,7 @@
 package symbols
 
 // Tree-sitter tags queries for the languages Extract parses. Except for the
-// patterns that the comments on goTagsQuery, javaTagsQuery, rubyTagsQuery and
-// phpTagsQuery name as ox's, the patterns are copied from
+// patterns that a query's comment names as ox's, the patterns are copied from
 // gotreesitter v0.59.0, grammars/tags_query_infer.go
 // (inferredTagsQueryOverrides): the text grammars.ResolveTagsQuery returned
 // for these languages. gotreesitter is MIT licensed, Copyright (c) 2026
@@ -11,11 +10,16 @@ package symbols
 // grammars package does, and importing that package compiles every bundled
 // grammar into ox, GPL-3.0 ones included.
 
-// goTagsQuery ends with two patterns that ox adds, one for const and one for
-// var. The copied patterns tag no const or var declarations, so without
-// them Go consts and vars drop out of CodeDB. They name no field: with
-// `name:`, gotreesitter v0.59.0 returns only the first name of a const spec
-// such as `const w, h = 1, 2`.
+// goTagsQuery ends with six patterns that ox adds. The first two tag const and
+// var declarations, which the copied patterns leave out. They name no field:
+// with `name:`, gotreesitter v0.59.0 returns only the first name of a const
+// spec such as `const w, h = 1, 2`. The last four tag the calls with explicit
+// type arguments that gotreesitter v0.59.0 parses as a call of an index
+// expression (`decode[Row](raw)`) or as a conversion to a generic type
+// (`lru.New[string, *Entry](64)`), which the copied call patterns miss. They
+// also match those two forms where no function is instantiated:
+// `handlers[i](x)` records a call to `handlers`, and the conversion
+// `Set[int](x)` a call to `Set`.
 const goTagsQuery = `
 (function_declaration name: (identifier) @name) @definition.function
 (method_declaration name: (field_identifier) @name) @definition.method
@@ -28,13 +32,20 @@ const goTagsQuery = `
 (call_expression function: (selector_expression field: (field_identifier) @name)) @reference.call
 (const_spec (identifier) @name) @definition.constant
 (var_spec (identifier) @name) @definition.variable
+(call_expression function: (index_expression operand: (identifier) @name)) @reference.call
+(call_expression function: (index_expression operand: (selector_expression field: (field_identifier) @name))) @reference.call
+(type_conversion_expression type: (generic_type type: (type_identifier) @name)) @reference.call
+(type_conversion_expression type: (generic_type type: (qualified_type name: (type_identifier) @name))) @reference.call
 `
 
+// pythonTagsQuery's last pattern is ox's. It replaces the copied
+// `(call (attribute (identifier) @name))`, which also matched the receiver:
+// `store.find(key)` recorded calls to `store` and `find`.
 const pythonTagsQuery = `
 (function_definition (identifier) @name) @definition.function
 (class_definition (identifier) @name) @definition.class
 (call (identifier) @name) @reference.call
-(call (attribute (identifier) @name)) @reference.call
+(call function: (attribute attribute: (identifier) @name)) @reference.call
 `
 
 const javascriptTagsQuery = `
@@ -45,7 +56,11 @@ const javascriptTagsQuery = `
 (call_expression (member_expression (property_identifier) @name)) @reference.call
 `
 
-// typescriptTagsQuery serves both the typescript and tsx grammars.
+// typescriptTagsQuery serves both the typescript and tsx grammars. It ends
+// with four patterns that ox adds for a call with explicit type arguments
+// after `await` or a unary operator. gotreesitter v0.59.0 parses
+// `await invoke<Row[]>(cmd)` and `!config.has<boolean>(key)` with the await or
+// unary expression as the call's function, which the copied patterns miss.
 const typescriptTagsQuery = `
 (function_declaration (identifier) @name) @definition.function
 (method_definition (property_identifier) @name) @definition.method
@@ -54,8 +69,15 @@ const typescriptTagsQuery = `
 (enum_declaration (identifier) @name) @definition.type
 (call_expression (identifier) @name) @reference.call
 (call_expression (member_expression (property_identifier) @name)) @reference.call
+(call_expression function: (await_expression (identifier) @name)) @reference.call
+(call_expression function: (await_expression (member_expression property: (property_identifier) @name))) @reference.call
+(call_expression function: (unary_expression argument: (identifier) @name)) @reference.call
+(call_expression function: (unary_expression argument: (member_expression property: (property_identifier) @name))) @reference.call
 `
 
+// rustTagsQuery's scoped call pattern is ox's. It replaces the copied
+// `(call_expression (scoped_identifier (identifier) @name))`, which also
+// matched the path: `HashMap::new()` recorded calls to `HashMap` and `new`.
 const rustTagsQuery = `
 (function_item (identifier) @name) @definition.function
 (function_signature_item (identifier) @name) @definition.function
@@ -64,23 +86,28 @@ const rustTagsQuery = `
 (trait_item (type_identifier) @name) @definition.type
 (call_expression (identifier) @name) @reference.call
 (call_expression (field_expression (field_identifier) @name)) @reference.call
-(call_expression (scoped_identifier (identifier) @name)) @reference.call
+(call_expression function: (scoped_identifier name: (identifier) @name)) @reference.call
 (macro_invocation (identifier) @name) @reference.call
 `
 
+// cTagsQuery's typedef pattern is ox's. It replaces the copied
+// `(type_definition (type_identifier) @name)`, which also matched the aliased
+// type: `typedef sqlite3_int64 i64` recorded definitions of `sqlite3_int64`
+// and `i64`.
 const cTagsQuery = `
 (function_definition (function_declarator (identifier) @name)) @definition.function
 (function_definition (function_declarator (field_identifier) @name)) @definition.function
-(type_definition (type_identifier) @name) @definition.type
+(type_definition declarator: (type_identifier) @name) @definition.type
 (struct_specifier (type_identifier) @name) @definition.type
 (call_expression (identifier) @name) @reference.call
 (call_expression (field_expression (field_identifier) @name)) @reference.call
 `
 
+// cppTagsQuery's typedef pattern is ox's, for the reason cTagsQuery's is.
 const cppTagsQuery = `
 (function_definition (function_declarator (identifier) @name)) @definition.function
 (function_definition (function_declarator (field_identifier) @name)) @definition.function
-(type_definition (type_identifier) @name) @definition.type
+(type_definition declarator: (type_identifier) @name) @definition.type
 (class_specifier (type_identifier) @name) @definition.class
 (struct_specifier (type_identifier) @name) @definition.type
 (call_expression (identifier) @name) @reference.call

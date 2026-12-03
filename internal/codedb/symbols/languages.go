@@ -7,39 +7,11 @@ import (
 	gotreesitter "github.com/odvcencio/gotreesitter"
 )
 
-// function-like symbol kinds eligible for type info enrichment
+// function-like symbol kinds that get a signature, return type and params
 var functionKinds = map[string]bool{
 	"function":    true,
 	"method":      true,
 	"constructor": true,
-}
-
-// extractTypeInfoFromTree enriches function-like symbols with signature, return type,
-// and params using an already-parsed tree (avoids a redundant second parse).
-func extractTypeInfoFromTree(lang *gotreesitter.Language, language string, source []byte, tree *gotreesitter.Tree, syms []Symbol) {
-	if lang == nil || len(source) == 0 || len(syms) == 0 || tree == nil {
-		return
-	}
-
-	root := tree.RootNode()
-	if root == nil {
-		return
-	}
-
-	for i := range syms {
-		if !functionKinds[syms[i].Kind] {
-			continue
-		}
-
-		node := root.DescendantForByteRange(syms[i].startByte, syms[i].endByte)
-		if node == nil {
-			continue
-		}
-
-		syms[i].Params = extractParams(node, lang, source)
-		syms[i].Signature = extractSignature(node, lang, source)
-		syms[i].ReturnType = extractReturnType(node, lang, language, source)
-	}
 }
 
 // extractParams finds the parameter list child and returns its text without outer parens.
