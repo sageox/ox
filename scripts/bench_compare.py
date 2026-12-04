@@ -265,7 +265,7 @@ def latest_release(repo: Path) -> str:
 def export_tree(repo: Path, rev: str, dest: Path) -> None:
     dest.mkdir(parents=True)
     archive = subprocess.Popen(["git", "archive", rev], cwd=repo, stdout=subprocess.PIPE)
-    untar = subprocess.run(["tar", "-x", "-C", str(dest)], stdin=archive.stdout)
+    untar = subprocess.run(["tar", "-x", "-C", str(dest)], stdin=archive.stdout, check=False)
     archive.stdout.close()
     if archive.wait() != 0 or untar.returncode != 0:
         raise SetupError(f"could not export {rev} with git archive")
@@ -330,9 +330,11 @@ def build(side: Side, packages: list[str], adapters: list[str], head_src: Path, 
     side.bin.mkdir(parents=True)
     for name in ["ox", *adapters]:
         if not (side.src / "cmd" / name).is_dir():
+            if name == "ox":
+                errors.append(f"{side.label}: no cmd/ox to build")
             continue  # an adapter newer than this side
         r = subprocess.run(["go", "build", *RELEASE_FLAGS, "-o", str(side.bin / name), f"./cmd/{name}"],
-                           cwd=side.src, env=env, capture_output=True, text=True)
+                           cwd=side.src, env=env, capture_output=True, text=True, check=False)
         if r.returncode != 0:
             errors.append(f"{side.label}: go build ./cmd/{name} failed: {tail(r.stderr)}")
     for pkg in packages:
@@ -342,7 +344,7 @@ def build(side: Side, packages: list[str], adapters: list[str], head_src: Path, 
         if not (src / pkg).is_dir():
             continue  # not in this side yet: its benchmarks appear as new
         out = side.bin / f"{slug(pkg)}.test"
-        r = subprocess.run(["go", "test", "-c", "-o", str(out), pkg], cwd=src, env=env, capture_output=True, text=True)
+        r = subprocess.run(["go", "test", "-c", "-o", str(out), pkg], cwd=src, env=env, capture_output=True, text=True, check=False)
         if r.returncode != 0:
             errors.append(f"{side.label}: go test -c {pkg} failed: {tail(r.stderr)}")
         elif out.exists():
@@ -368,7 +370,7 @@ def run_package(side: Side, pkg: str, head: Side, args: argparse.Namespace, env:
     else:
         flags.append("-test.benchmem")
     started = time.monotonic()
-    r = subprocess.run([str(side.tests[pkg]), *flags], cwd=cwd, env=run_env, capture_output=True, text=True)
+    r = subprocess.run([str(side.tests[pkg]), *flags], cwd=cwd, env=run_env, capture_output=True, text=True, check=False)
     took = time.monotonic() - started
     with (out / f"{side.name}.txt").open("a") as f:
         f.write(r.stdout)
@@ -381,7 +383,7 @@ def run_package(side: Side, pkg: str, head: Side, args: argparse.Namespace, env:
 def benchstat(*inputs: str, fmt: str = "text") -> str:
     """Run the pinned benchstat; `go run pkg@version` ignores the current module."""
     r = subprocess.run(["go", "run", BENCHSTAT, "-format", fmt, *inputs],
-                       env=dict(os.environ, GOFLAGS=""), capture_output=True, text=True)
+                       env=dict(os.environ, GOFLAGS=""), capture_output=True, text=True, check=False)
     if r.returncode != 0:
         raise RuntimeError(f"benchstat failed: {tail(r.stderr)}")
     return r.stdout

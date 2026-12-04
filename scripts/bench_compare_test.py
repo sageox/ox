@@ -1,3 +1,4 @@
+import argparse
 import contextlib
 import io
 import json
@@ -5,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import bench_compare
 
@@ -210,6 +212,47 @@ class SetupFailureTest(unittest.TestCase):
             self.assertEqual(2, code)
             self.assertEqual("error", json.loads((out / "summary.json").read_text())["status"])
             self.assertIn("--count must be at least 4", (out / "report.md").read_text())
+
+
+class CompareStatusTest(unittest.TestCase):
+    """compare() with Go stubbed out: a run that measured nothing is an error."""
+
+    def compare(self, build, run_package):
+        with tempfile.TemporaryDirectory() as d:
+            out, work = Path(d) / "out", Path(d) / "work"
+            out.mkdir()
+            work.mkdir()
+            args = argparse.Namespace(head_only=True, base=None, count=1, bench=".", benchtime="",
+                                      time_threshold=15.0, bytes_threshold=10.0, adapters="")
+            with mock.patch.object(bench_compare, "git", return_value="0123456789abcdef"), \
+                    mock.patch.object(bench_compare, "build", side_effect=build), \
+                    mock.patch.object(bench_compare, "run_package", side_effect=run_package), \
+                    mock.patch.object(bench_compare, "benchstat", return_value=""), \
+                    mock.patch.object(bench_compare, "machine", return_value="test machine"), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                code = bench_compare.compare(args, ["./x"], Path(d), out, work, 0.0)
+            return code, json.loads((out / "summary.json").read_text())
+
+    @staticmethod
+    def built(side, packages, adapters, head_src, errors):
+        side.bin.mkdir(parents=True)
+        (side.bin / "ox").touch()
+        side.tests["./x"] = side.bin / "x.test"
+
+    def test_no_benchmark_results_is_an_error(self):
+        def ran_nothing(side, pkg, head, args, env, out, failures, n):
+            with (out / f"{side.name}.txt").open("a") as f:
+                f.write("PASS\n")
+        code, summary = self.compare(self.built, ran_nothing)
+        self.assertEqual((2, "error"), (code, summary["status"]))
+        self.assertIn("no benchmark results", summary["errors"][0])
+
+    def test_a_failed_build_is_an_error(self):
+        def failed(side, packages, adapters, head_src, errors):
+            errors.append(f"{side.label}: go build ./cmd/ox failed: boom")
+        code, summary = self.compare(failed, lambda *a: self.fail("nothing to run without a binary"))
+        self.assertEqual((2, "error"), (code, summary["status"]))
+        self.assertIn("go build ./cmd/ox failed", summary["errors"][0])
 
 
 class LatestReleaseTest(unittest.TestCase):
