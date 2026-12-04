@@ -114,4 +114,7 @@ func TestRecordingStartStopsAtWhatItCannotRead(t *testing.T) {
 	if _, err := RecordingStart(t.TempDir(), started); err == nil {
 		t.Fatal("a transcript that cannot be read placed a start")
 	}
+	if err := ValidateStartedAt(t.TempDir(), t.TempDir(), "", started); err == nil || errors.Is(err, ErrSourceGone) {
+		t.Fatalf("a transcript that cannot be read: want an error other than gone, got %v", err)
+	}
 }

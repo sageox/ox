@@ -215,3 +215,17 @@ func TestHookStillHoldsBackATurnOutsideTheRepoAfterTheStart(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, kept.SourceRejected, "held back for review")
 }
+
+// A transcript that is gone gets no derived start and no error: the stat each
+// caller takes before its read reports it, as it does for any recording.
+// Failure prevented: recovery of a recording whose transcript was deleted
+// failing on the start instead, with a reason that said nothing about why.
+func TestDeriveStartBoundaryLeavesAGoneTranscriptToTheRead(t *testing.T) {
+	state := &RecordingState{AdapterName: "claude-code", SessionFile: filepath.Join(t.TempDir(), resumedNativeID+".jsonl"),
+		StartedAt: time.Now().UTC()}
+	began, err := DeriveStartBoundary(t.TempDir(), state)
+	require.NoError(t, err)
+	assert.False(t, began)
+	assert.False(t, RecordingStartedBoundary(state))
+	assert.Zero(t, state.SourceOffset)
+}

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/sageox/ox/pkg/adapterprotocol"
 )
 
 // A resumed Claude session lives in a new <id>.jsonl in the repo's own project
@@ -118,6 +120,53 @@ func TestFindSessionFile_JudgesATranscriptFromWhereTheRecordingBegan(t *testing.
 			write(earlier + turn(repo, startedAt.Add(time.Second)) + turn(elsewhere, startedAt.Add(2*time.Second)))
 			if got, _, err := findSessionFile(repo, tc.agentID, since, tc.session, startedAt); err == nil {
 				t.Fatalf("a turn outside the repo after the start was accepted: %q", got)
+			}
+		})
+	}
+}
+
+// Import and capture-prior have no recording start: they bring in a whole
+// conversation, so they judge the whole transcript. A conversation begun in
+// another folder is refused there, while one that stayed in the repo imports.
+// Failure prevented: the recording's narrower check leaking into import, which
+// would publish another folder's turns.
+func TestImportAndCapturePriorJudgeTheWholeTranscript(t *testing.T) {
+	const id = "5e1f2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b"
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	repo, elsewhere := filepath.Join(home, "repo"), filepath.Join(home, "conv")
+	for _, dir := range []string{repo, elsewhere} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo, _ = filepath.EvalSymlinks(repo)
+	elsewhere, _ = filepath.EvalSymlinks(elsewhere)
+	turn := func(cwd string, at time.Time) string {
+		return fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q,\"timestamp\":%q,\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+			id, cwd, at.Format(time.RFC3339Nano))
+	}
+	bucket := filepath.Join(home, ".claude", "projects", claudeProjectHash(repo))
+	if err := os.MkdirAll(bucket, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(bucket, id+".jsonl")
+	at := time.Now().UTC().Add(-time.Hour)
+	for name, tc := range map[string]struct {
+		body     string
+		accepted bool
+	}{
+		"it stayed in the repo":      {body: turn(repo, at) + turn(repo, at.Add(time.Minute)), accepted: true},
+		"it began in another folder": {body: turn(elsewhere, at) + turn(repo, at.Add(time.Minute))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, importErr := handleImportSession(adapterprotocol.ImportSessionParams{RepoRoot: repo, SessionID: id})
+			_, priorErr := handleCapturePrior(adapterprotocol.CapturePriorParams{RepoRoot: repo, SessionID: id})
+			if (importErr == nil) != tc.accepted || (priorErr == nil) != tc.accepted {
+				t.Fatalf("accepted = %v; import: %v; capture-prior: %v", tc.accepted, importErr, priorErr)
 			}
 		})
 	}
