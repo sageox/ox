@@ -96,14 +96,14 @@ func RunOx(t *testing.T, oxBin, dir string, envVars []string, args ...string) (s
 }
 
 // OxCmd builds an isolated exec.Cmd for running the ox binary in tests.
-func OxCmd(t *testing.T, oxBin, dir string, envVars []string, args ...string) *exec.Cmd {
+func OxCmd(t testing.TB, oxBin, dir string, envVars []string, args ...string) *exec.Cmd {
 	t.Helper()
 	return OxCmdContext(t, context.Background(), oxBin, dir, envVars, args...)
 }
 
 // OxCmdContext builds an isolated exec.Cmd with an explicit context.
 // Validates that no env value contains production hostnames.
-func OxCmdContext(t *testing.T, ctx context.Context, oxBin, dir string, envVars []string, args ...string) *exec.Cmd {
+func OxCmdContext(t testing.TB, ctx context.Context, oxBin, dir string, envVars []string, args ...string) *exec.Cmd {
 	t.Helper()
 
 	env := MinimalEnv(envVars)
@@ -135,7 +135,7 @@ func MinimalEnv(testVars []string) []string {
 
 // validateEnv checks that no env value contains production hostnames.
 // Values matching allowedTestHostPatterns are exempted.
-func validateEnv(t *testing.T, env []string) {
+func validateEnv(t testing.TB, env []string) {
 	t.Helper()
 	for _, kv := range env {
 		parts := strings.SplitN(kv, "=", 2)
