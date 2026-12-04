@@ -2,6 +2,7 @@ package search
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/sageox/ox/internal/codedb/store"
@@ -83,6 +84,57 @@ func TestExecuteCommitSearchByMessage(t *testing.T) {
 	}
 	if results[0].Message != "refactor search module" {
 		t.Errorf("message = %q", results[0].Message)
+	}
+}
+
+// TestExecuteCommitSearch_FileFilter searches commits by the files they
+// changed. seedTestData's commits are, oldest first, "initial commit",
+// "fix bug in parser" and "refactor search module".
+// Failure prevented: commit search dropped file:, so `ox code log <path>`
+// listed the repository's newest commits whatever path it was given.
+func TestExecuteCommitSearch_FileFilter(t *testing.T) {
+	s := openTestStore(t)
+	seedTestData(t, s)
+	for _, stmt := range []string{
+		`INSERT INTO diffs (commit_id, path, new_blob_id) VALUES (1, 'main.go', 1)`,
+		`INSERT INTO diffs (commit_id, path, new_blob_id) VALUES (2, 'parser/lex.go', 1)`,
+		`INSERT INTO diffs (commit_id, path, new_blob_id) VALUES (3, 'search/query.go', 1)`,
+		`INSERT INTO diffs (commit_id, path, new_blob_id) VALUES (3, 'main.go', 1)`,
+	} {
+		if _, err := s.Exec(stmt); err != nil {
+			t.Fatalf("seed: %s: %v", stmt, err)
+		}
+	}
+
+	tests := []struct {
+		query string
+		want  []string // messages, newest first
+	}{
+		{"type:commit file:parser/", []string{"fix bug in parser"}},
+		{"type:commit file:main.go", []string{"refactor search module", "initial commit"}},
+		{"type:commit file:main.go after:2023-11-15", []string{"refactor search module"}},
+		{"type:commit file:docs/", nil},
+		// -file: drops a commit only when every file it changed matches
+		{"type:commit -file:main.go", []string{"refactor search module", "fix bug in parser"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.query, func(t *testing.T) {
+			q, err := ParseQuery(tt.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			results, err := Execute(context.Background(), s, q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, r := range results {
+				got = append(got, r.Message)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("messages = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 
