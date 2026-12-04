@@ -61,7 +61,7 @@ func TestFindSessionFile_RejectsTraversalInAgentSessionID(t *testing.T) {
 	}
 	for _, badID := range cases {
 		t.Run(badID, func(t *testing.T) {
-			got, _, err := findSessionFile(repoRoot, "", "", badID)
+			got, _, err := findSessionFile(repoRoot, "", "", badID, time.Time{})
 			if err == nil {
 				t.Errorf("expected error for agentSessionID=%q, got path=%q", badID, got)
 			}
@@ -92,7 +92,7 @@ func TestFindSessionFile_DirectLookup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, _, err := findSessionFile(repoRoot, "", "", sessionID)
+	got, _, err := findSessionFile(repoRoot, "", "", sessionID, time.Time{})
 	if err != nil {
 		t.Fatalf("findSessionFile: %v", err)
 	}
@@ -120,7 +120,7 @@ func TestFindSessionFile_DirectLookup_RefusesDifferentSession(t *testing.T) {
 	}
 
 	// A missing ID must not capture a different session, even in this repo.
-	got, _, err := findSessionFile(repoRoot, "", "", "nonexistent-session-id")
+	got, _, err := findSessionFile(repoRoot, "", "", "nonexistent-session-id", time.Time{})
 	if err == nil || got != "" {
 		t.Errorf("got %q, %v; want not found (other file: %q)", got, err, realFile)
 	}
@@ -161,7 +161,7 @@ func TestFindSessionFile_TimestampFallback(t *testing.T) {
 	}
 
 	// empty agent session ID should use timestamp scanning, returning the most recent
-	got, _, err := findSessionFile(repoRoot, "", "", "")
+	got, _, err := findSessionFile(repoRoot, "", "", "", time.Time{})
 	if err != nil {
 		t.Fatalf("findSessionFile: %v", err)
 	}
@@ -200,7 +200,7 @@ func TestFindSessionFile_MtimeBoundary_ExactMatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, _, err := findSessionFile(repoRoot, "", sinceTime.Format(time.RFC3339), "")
+	got, _, err := findSessionFile(repoRoot, "", sinceTime.Format(time.RFC3339), "", time.Time{})
 	if err != nil {
 		t.Fatalf("findSessionFile should find file at exact boundary, got error: %v", err)
 	}
@@ -236,7 +236,7 @@ func TestFindSessionFile_MtimeBuffer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, _, err := findSessionFile(repoRoot, "", sinceTime.Format(time.RFC3339), "")
+	got, _, err := findSessionFile(repoRoot, "", sinceTime.Format(time.RFC3339), "", time.Time{})
 	if err != nil {
 		t.Fatalf("findSessionFile should find file within 30s buffer, got error: %v", err)
 	}
@@ -257,7 +257,7 @@ func TestFindSessionFile_MtimeBuffer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, _, err = findSessionFile(repoRoot, "", sinceTime.Format(time.RFC3339), "")
+	got, _, err = findSessionFile(repoRoot, "", sinceTime.Format(time.RFC3339), "", time.Time{})
 	if err != nil {
 		t.Fatalf("findSessionFile should find file at exact 30s buffer boundary, got error: %v", err)
 	}
@@ -279,7 +279,7 @@ func TestFindSessionFile_MtimeBuffer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, err = findSessionFile(repoRoot, "", sinceTime.Format(time.RFC3339), "")
+	_, _, err = findSessionFile(repoRoot, "", sinceTime.Format(time.RFC3339), "", time.Time{})
 	if err == nil {
 		t.Fatal("findSessionFile should reject file outside 30s buffer")
 	}
@@ -310,7 +310,7 @@ func TestFindSessionFile_DirectLookup_RespectsOffset(t *testing.T) {
 	}
 
 	// since is between the two entries
-	_, offset, err := findSessionFile(repoRoot, "", "2026-04-02T10:00:00Z", sessionID)
+	_, offset, err := findSessionFile(repoRoot, "", "2026-04-02T10:00:00Z", sessionID, time.Time{})
 	if err != nil {
 		t.Fatalf("findSessionFile: %v", err)
 	}
@@ -364,15 +364,15 @@ func TestFindSessionFile_SymlinkResolution(t *testing.T) {
 	}
 
 	// lookup via symlink path must succeed
-	gotSymlink, _, err := findSessionFile(symlinkRepo, "", "", "")
+	gotSymlink, _, err := findSessionFile(symlinkRepo, "", "", "", time.Time{})
 	if err != nil {
-		t.Fatalf("findSessionFile(symlink): %v", err)
+		t.Fatalf("findSessionFile(symlink, time.Time{}): %v", err)
 	}
 
 	// lookup via real path must succeed
-	gotReal, _, err := findSessionFile(realRepo, "", "", "")
+	gotReal, _, err := findSessionFile(realRepo, "", "", "", time.Time{})
 	if err != nil {
-		t.Fatalf("findSessionFile(real): %v", err)
+		t.Fatalf("findSessionFile(real, time.Time{}): %v", err)
 	}
 
 	if gotSymlink != gotReal {
@@ -418,9 +418,9 @@ func TestFindSessionFile_SymlinkResolution_DirectLookup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, _, err := findSessionFile(symlinkRepo, "", "", sessionID)
+	got, _, err := findSessionFile(symlinkRepo, "", "", sessionID, time.Time{})
 	if err != nil {
-		t.Fatalf("findSessionFile(symlink, direct): %v", err)
+		t.Fatalf("findSessionFile(symlink, direct, time.Time{}): %v", err)
 	}
 	if got != sessionFile {
 		t.Errorf("got %q, want %q", got, sessionFile)
@@ -472,13 +472,13 @@ func TestFindSessionFile_SymlinkResolution_MultiLevel(t *testing.T) {
 	symlink1Repo := filepath.Join(symlink1, "repo")
 	symlink2Repo := filepath.Join(symlink2, "repo")
 
-	got1, _, err := findSessionFile(symlink1Repo, "", "", "")
+	got1, _, err := findSessionFile(symlink1Repo, "", "", "", time.Time{})
 	if err != nil {
-		t.Fatalf("findSessionFile(symlink1): %v", err)
+		t.Fatalf("findSessionFile(symlink1, time.Time{}): %v", err)
 	}
-	got2, _, err := findSessionFile(symlink2Repo, "", "", "")
+	got2, _, err := findSessionFile(symlink2Repo, "", "", "", time.Time{})
 	if err != nil {
-		t.Fatalf("findSessionFile(symlink2): %v", err)
+		t.Fatalf("findSessionFile(symlink2, time.Time{}): %v", err)
 	}
 
 	if got1 != sessionFile {

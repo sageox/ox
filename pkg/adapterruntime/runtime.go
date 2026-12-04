@@ -445,6 +445,9 @@ func parseFindSessionParams(args []string) adapterprotocol.FindSessionParams {
 		case "--agent-session-id":
 			p.AgentSessionID = args[i+1]
 			i++
+		case "--started-at":
+			p.StartedAt = args[i+1]
+			i++
 		}
 	}
 	return p
