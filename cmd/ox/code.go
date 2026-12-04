@@ -173,7 +173,12 @@ func commitFileHistoryNote(query string) string {
 	if err != nil || parsed.Type != search.SearchTypeCommit || (parsed.Filters.File == "" && parsed.Filters.NegFile == "") {
 		return ""
 	}
-	return fmt.Sprintf("The index keeps the files a commit changed for %d days, so older commits can be missing. For those: git log -- <path>.", diffRetentionDays)
+	note := fmt.Sprintf("The index keeps the files a commit changed for %d days, so older commits can be missing.", diffRetentionDays)
+	// -file: alone names a path to leave out, and git log -- <path> would list it.
+	if parsed.Filters.File != "" {
+		note += " For those: git log -- <path>."
+	}
+	return note
 }
 
 // diffRetentionDays is store.DiffRetention in days, for copy.

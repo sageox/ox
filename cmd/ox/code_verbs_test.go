@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -203,6 +204,27 @@ func TestVerbLog_ListsTheCommitsThatChangedThePath(t *testing.T) {
 		assert.Len(t, resp.CodeResults, 2)
 		assert.Contains(t, resp.Guidance, "git log -- <path>")
 	})
+}
+
+// TestCommitFileHistoryNote_PointsToGitLogOnlyForAPathToList covers which
+// queries get the note about commits the index no longer lists by file.
+// Failure prevented: a search that only excludes a path is told to run
+// git log -- <path>, which lists the commits it asked to leave out.
+func TestCommitFileHistoryNote_PointsToGitLogOnlyForAPathToList(t *testing.T) {
+	for _, tt := range []struct {
+		query                string
+		wantNote, wantGitLog bool
+	}{
+		{"file:api/* type:commit", true, true},
+		{"file:api/ -file:api/gen/ type:commit", true, true},
+		{"-file:vendor/ type:commit author:riley", true, false},
+		{"type:commit author:riley", false, false},
+		{"file:api/ retry", false, false},
+	} {
+		note := commitFileHistoryNote(tt.query)
+		assert.Equal(t, tt.wantNote, strings.Contains(note, "can be missing"), "%s: %q", tt.query, note)
+		assert.Equal(t, tt.wantGitLog, strings.Contains(note, "git log -- <path>"), "%s: %q", tt.query, note)
+	}
 }
 
 // The verb wrappers are registered into codeCmd; verify they show up so the
