@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"sync"
 	"testing"
@@ -115,7 +116,7 @@ func TestHandleStart_DuplicateHookJoinsWithoutPriming(t *testing.T) {
 	primes := 0
 	prevPrime := primeForHook
 	t.Cleanup(func() { primeForHook = prevPrime })
-	primeForHook = func(string, *HookContext) error { primes++; return nil }
+	primeForHook = func(string, *HookContext, io.Writer) error { primes++; return nil }
 
 	first := &HookContext{AgentType: "claude-code", ProjectRoot: t.TempDir(), Input: &agentx.HookInput{SessionID: "claude-session-first", Source: "startup"}}
 	require.NoError(t, handleStart(first))

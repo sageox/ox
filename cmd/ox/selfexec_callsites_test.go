@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -53,7 +54,7 @@ func TestSelfExecCallSites_RefuseToReexecTestBinary(t *testing.T) {
 		{
 			name: "runPrimeForHook skips the prime subprocess",
 			call: func(t *testing.T) error {
-				return runPrimeForHook("", &HookContext{Phase: phaseStart, ProjectRoot: t.TempDir()})
+				return runPrimeForHook("", &HookContext{Phase: phaseStart, ProjectRoot: t.TempDir()}, io.Discard)
 			},
 			want: failOpen,
 		},
