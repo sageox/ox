@@ -35,6 +35,11 @@ type DoctorCheck struct {
 	FixLevel    FixLevel                   // how fix should behave
 	Description string                     // what the check does
 	Run         func(fix bool) checkResult // the actual check function
+
+	// NamedFixOnly makes plain --fix skip this check's fix; only --fix-slug
+	// naming it applies the fix. For fixes that edit files outside the repo
+	// (a shell startup file), which an unattended --fix must never touch.
+	NamedFixOnly bool
 }
 
 // Implement the Check interface for DoctorCheck
