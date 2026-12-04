@@ -27,6 +27,10 @@ func TestRawWriter_ConnectionStringDoesNotEraseNeighbouringFields(t *testing.T) 
 	// session JSON marshals the backslashes again.
 	escapedToolOutput := "{\"database\":\"postgres://localhost:5432/app\",\\n\"status\":\"escaped migration failed\",\\n\"owner\":\"escaped.person@test.sageox.ai (on call)\"}"
 	require.NoError(t, w.WriteEntry(&SessionEntry{Type: EntryTypeUser, Content: escapedToolOutput}))
+	prefixedToolOutput := `Migration report: {"database":"postgres://localhost:5432/app","status":"prefixed migration failed","owner":"prefixed.person@test.sageox.ai (on call)"}`
+	require.NoError(t, w.WriteEntry(&SessionEntry{Type: EntryTypeUser, Content: prefixedToolOutput}))
+	nestedEscapedToolOutput := `{"output":"Migration report: {\"database\":\"postgres://localhost:5432/app\",\"status\":\"nested migration failed\",\"owner\":\"nested.person@test.sageox.ai (on call)\"}"}`
+	require.NoError(t, w.WriteEntry(&SessionEntry{Type: EntryTypeUser, Content: nestedEscapedToolOutput}))
 
 	secrets := []string{
 		"postgres://app:secret@db.example.com/prod",
@@ -45,6 +49,11 @@ func TestRawWriter_ConnectionStringDoesNotEraseNeighbouringFields(t *testing.T) 
 	assert.Contains(t, out, "on call", "owner field erased")
 	assert.Contains(t, out, "escaped migration failed", "status field after an escaped newline was erased")
 	assert.Contains(t, out, "escaped.person@test.sageox.ai (on call)", "owner field after an escaped newline was erased")
+	assert.Contains(t, out, "prefixed migration failed", "status field after a log prefix was erased")
+	assert.Contains(t, out, "prefixed.person@test.sageox.ai (on call)", "owner field after a log prefix was erased")
+	assert.Contains(t, out, "nested migration failed", "nested JSON status field was erased")
+	assert.Contains(t, out, "nested.person@test.sageox.ai (on call)", "nested JSON owner field was erased")
+	assert.Contains(t, out, "postgres://localhost:5432/app", "a passwordless URL was incorrectly redacted")
 	for _, s := range secrets {
 		assert.NotContains(t, out, s, "credential leaked")
 	}

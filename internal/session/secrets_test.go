@@ -2,6 +2,7 @@ package session
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -564,6 +565,30 @@ func TestRedactString_ConnectionStrings(t *testing.T) {
 			wantFind: true,
 		},
 		{
+			name:     "prefixed JSON fields are structural",
+			input:    `Migration report: {"database":"postgres://localhost:5432/app","status":"migration failed","owner":"person@example.com (on call)"}`,
+			expected: `Migration report: {"database":"postgres://localhost:5432/app","status":"migration failed","owner":"person@example.com (on call)"}`,
+			wantFind: false,
+		},
+		{
+			name:     "prefixed JSON boundary still redacts a later credential URL",
+			input:    `Migration report: {"local":"postgres://localhost:5432/app","remote":"postgres://app:secret@db.example.com/prod","status":"migration failed"}`,
+			expected: `Migration report: {"local":"postgres://localhost:5432/app","remote":"[REDACTED_CONNECTION_STRING]","status":"migration failed"}`,
+			wantFind: true,
+		},
+		{
+			name:     "nested escaped prefixed JSON fields are structural",
+			input:    `{"output":"Migration report: {\"database\":\"postgres://localhost:5432/app\",\"status\":\"nested migration failed\",\"owner\":\"nested.person@example.com (on call)\"}"}`,
+			expected: `{"output":"Migration report: {\"database\":\"postgres://localhost:5432/app\",\"status\":\"nested migration failed\",\"owner\":\"nested.person@example.com (on call)\"}"}`,
+			wantFind: false,
+		},
+		{
+			name:     "field names may contain punctuation digits and unicode",
+			input:    `{"url":"postgres://localhost:5432","error.message":"ping ops@example.com","123":"keep","状態":"healthy"}`,
+			expected: `{"url":"postgres://localhost:5432","error.message":"ping ops@example.com","123":"keep","状態":"healthy"}`,
+			wantFind: false,
+		},
+		{
 			name:     "JSON-like password text remains redacted",
 			input:    `{"url":"postgres://app:pa,\"role\":literal@db.example.com/prod"}`,
 			expected: `{"url":"[REDACTED_CONNECTION_STRING]"}`,
@@ -594,6 +619,11 @@ func TestContainsJSONFieldBoundary(t *testing.T) {
 			t.Errorf("expected JSON field boundary in %q", boundary)
 		}
 	}
+}
+
+func TestPatternMatchSpans_ZeroWidthConnectionStringPattern(t *testing.T) {
+	pattern := SecretPattern{Name: "connection_string", Pattern: regexp.MustCompile(``)}
+	assert.Empty(t, patternMatchSpans(pattern, "a credential-looking input"))
 }
 
 func TestRedactString_JWT(t *testing.T) {
@@ -1734,6 +1764,27 @@ func BenchmarkRedactString_LongText(b *testing.B) {
 	r := NewRedactor()
 	input := strings.Repeat("This is normal text. ", 1000) + "AKIAIOSFODNN7EXAMPLE"
 
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		r.RedactString(input)
+	}
+}
+
+func BenchmarkRedactString_ManyConnectionStringFields(b *testing.B) {
+	var builder strings.Builder
+	builder.WriteByte('{')
+	for i := 0; i < 1600; i++ {
+		if i > 0 {
+			builder.WriteByte(',')
+		}
+		builder.WriteString(`"field`)
+		builder.WriteString(strconv.Itoa(i))
+		builder.WriteString(`":"postgres://localhost:5432/app"`)
+	}
+	builder.WriteString(`,"note":"ops@example.com"}`)
+	input := builder.String()
+	r := NewRedactor()
+	b.SetBytes(int64(len(input)))
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		r.RedactString(input)
