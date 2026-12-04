@@ -344,11 +344,26 @@ type repoMarkerData struct {
 // repoMarkerFullData extends repoMarkerData with optional init metadata fields
 // used by checkDuplicateRepoMarkers for display purposes.
 type repoMarkerFullData struct {
-	RepoID      string `json:"repo_id"`
-	Endpoint    string `json:"endpoint"`
-	InitAt      string `json:"init_at,omitempty"`
-	InitByEmail string `json:"init_by_email,omitempty"`
-	InitByName  string `json:"init_by_name,omitempty"`
+	RepoID       string `json:"repo_id"`
+	Endpoint     string `json:"endpoint"`
+	InitAt       string `json:"init_at,omitempty"`
+	InitByGitHub string `json:"init_by_github,omitempty"`
+	InitByEmail  string `json:"init_by_email,omitempty"`
+	InitByName   string `json:"init_by_name,omitempty"`
+}
+
+func (m repoMarkerFullData) creatorLabel() string {
+	if m.InitByGitHub != "" {
+		return "@" + m.InitByGitHub
+	}
+	// Older markers may carry the initializer's name or email.
+	if m.InitByName != "" {
+		return m.InitByName
+	}
+	if m.InitByEmail != "" {
+		return m.InitByEmail
+	}
+	return "(unknown)"
 }
 
 // checkMultipleEndpoints detects if there are multiple .repo_* files from different endpoints.
@@ -1327,13 +1342,7 @@ func checkDuplicateRepoMarkers(fix bool) checkResult {
 		detailLines = append(detailLines, fmt.Sprintf("Endpoint: %s (%d registrations)", ep, len(markers)))
 
 		for _, m := range markers {
-			creator := m.data.InitByName
-			if creator == "" {
-				creator = m.data.InitByEmail
-			}
-			if creator == "" {
-				creator = "(unknown)"
-			}
+			creator := m.data.creatorLabel()
 
 			createdAt := m.data.InitAt
 			if createdAt == "" {
@@ -1370,13 +1379,7 @@ func checkDuplicateRepoMarkers(fix bool) checkResult {
 
 		var options []string
 		for _, m := range markers {
-			creator := m.data.InitByName
-			if creator == "" {
-				creator = m.data.InitByEmail
-			}
-			if creator == "" {
-				creator = "(unknown)"
-			}
+			creator := m.data.creatorLabel()
 
 			label := fmt.Sprintf("%s (by %s, %s)", m.data.RepoID, creator, m.data.InitAt)
 			if m.data.RepoID == currentRepoID {

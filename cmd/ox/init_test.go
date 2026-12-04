@@ -80,10 +80,9 @@ func TestInitFlow_CreatesExpectedStructure(t *testing.T) {
 
 	// test repo marker creation
 	repoID := repotools.GenerateRepoID()
-	gitIdentity, _ := repotools.DetectGitIdentity()
 	repoSalt, _ := repotools.GetInitialCommitHash()
 
-	require.NoError(t, createRepoMarker(sageoxDir, repoID, repoSalt, gitIdentity, nil), "failed to create repo marker")
+	require.NoError(t, createRepoMarker(sageoxDir, repoID, repoSalt, nil, nil), "failed to create repo marker")
 
 	// verify marker exists
 	uuidSuffix := extractUUIDSuffix(repoID)
@@ -175,13 +174,9 @@ func TestRunInit_NoExistingMarkerCreatesNew(t *testing.T) {
 	require.NotEmpty(t, repoID, "generated repo_id is empty")
 
 	// create marker
-	gitIdentity := &repotools.GitIdentity{
-		Name:  "Test User",
-		Email: "test@example.com",
-	}
 	repoSalt := "test_salt"
 
-	require.NoError(t, createRepoMarker(sageoxDir, repoID, repoSalt, gitIdentity, nil), "createRepoMarker failed")
+	require.NoError(t, createRepoMarker(sageoxDir, repoID, repoSalt, nil, nil), "createRepoMarker failed")
 
 	// verify marker was created
 	uuidSuffix := extractUUIDSuffix(repoID)

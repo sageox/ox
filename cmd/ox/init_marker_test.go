@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/sageox/ox/internal/endpoint"
-	"github.com/sageox/ox/internal/repotools"
+	"github.com/sageox/ox/internal/identity"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -21,12 +21,13 @@ func TestCreateRepoMarker(t *testing.T) {
 
 	repoID := "repo_testUUID123"
 	repoSalt := "abc123"
-	gitIdentity := &repotools.GitIdentity{
-		Name:  "Test User",
-		Email: "test@example.com",
+	primary := &identity.Identity{Name: "Test User", Email: "test@example.com"}
+	identities := &identity.ResolvedIdentities{
+		Primary: primary,
+		GitHub:  &identity.Identity{Username: "octocat", Verified: true},
 	}
 
-	err := createRepoMarker(sageoxDir, repoID, repoSalt, gitIdentity, nil)
+	err := createRepoMarker(sageoxDir, repoID, repoSalt, identities, nil)
 	require.NoError(t, err, "createRepoMarker failed")
 
 	// verify marker file exists
@@ -44,85 +45,32 @@ func TestCreateRepoMarker(t *testing.T) {
 	assert.Equal(t, repoID, marker["repo_id"], "repo_id mismatch")
 	assert.Equal(t, "git", marker["type"], "type mismatch")
 	assert.Equal(t, repoSalt, marker["repo_salt"], "repo_salt mismatch")
-	assert.Equal(t, "test@example.com", marker["init_by_email"], "init_by_email mismatch")
-	assert.Equal(t, "Test User", marker["init_by_name"], "init_by_name mismatch")
+	assert.Equal(t, "octocat", marker["init_by_github"])
+	assert.NotContains(t, marker, "init_by_name")
+	assert.NotContains(t, marker, "init_by_email")
 	assert.NotEmpty(t, marker["init_at"], "expected init_at to be set")
 }
 
-func TestCreateRepoMarker_NilGitIdentity(t *testing.T) {
-	tmpDir := t.TempDir()
-	requireSageoxDir(t, tmpDir)
-	sageoxDir := filepath.Join(tmpDir, ".sageox")
-
-	repoID := "repo_testUUID456"
-	err := createRepoMarker(sageoxDir, repoID, "", nil, nil)
-	require.NoError(t, err, "createRepoMarker failed")
-
-	// verify marker file exists
-	markerPath := filepath.Join(sageoxDir, ".repo_testUUID456")
-	data, err := os.ReadFile(markerPath)
-	require.NoError(t, err, "failed to read marker")
-
-	var marker map[string]interface{}
-	require.NoError(t, json.Unmarshal(data, &marker), "failed to unmarshal marker")
-
-	// verify git identity fields are not present
-	_, exists := marker["init_by_email"]
-	assert.False(t, exists, "expected init_by_email to not exist")
-	_, exists = marker["init_by_name"]
-	assert.False(t, exists, "expected init_by_name to not exist")
-}
-
-func TestCreateRepoMarker_PartialGitIdentity_OnlyEmail(t *testing.T) {
-	tmpDir := t.TempDir()
-	requireSageoxDir(t, tmpDir)
-	sageoxDir := filepath.Join(tmpDir, ".sageox")
-
-	repoID := "repo_partialEmail"
-	gitIdentity := &repotools.GitIdentity{
-		Name:  "",
-		Email: "user@example.com",
+func TestCreateRepoMarker_NoPublicAttribution(t *testing.T) {
+	personal := &identity.Identity{Name: "Test User", Email: "user@example.com", Username: "other-user", Verified: true}
+	for name, identities := range map[string]*identity.ResolvedIdentities{
+		"missing identities":      nil,
+		"other providers only":    {Primary: personal, GitLab: personal},
+		"unverified GitHub login": {GitHub: &identity.Identity{Username: "octocat"}},
+		"missing GitHub login":    {GitHub: &identity.Identity{Verified: true, Name: "Test User", Email: "user@example.com"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, createRepoMarker(dir, "repo_private", "", identities, nil))
+			data, err := os.ReadFile(filepath.Join(dir, ".repo_private"))
+			require.NoError(t, err)
+			var marker map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(data, &marker))
+			for _, key := range []string{"init_by_github", "init_by_name", "init_by_email"} {
+				assert.NotContains(t, marker, key)
+			}
+		})
 	}
-
-	err := createRepoMarker(sageoxDir, repoID, "salt123", gitIdentity, nil)
-	require.NoError(t, err, "createRepoMarker failed")
-
-	markerPath := filepath.Join(sageoxDir, ".repo_partialEmail")
-	data, err := os.ReadFile(markerPath)
-	require.NoError(t, err, "failed to read marker")
-
-	var marker map[string]interface{}
-	require.NoError(t, json.Unmarshal(data, &marker), "failed to unmarshal marker")
-
-	assert.Equal(t, "user@example.com", marker["init_by_email"], "expected email to be set")
-	_, exists := marker["init_by_name"]
-	assert.False(t, exists, "expected name to not exist")
-}
-
-func TestCreateRepoMarker_PartialGitIdentity_OnlyName(t *testing.T) {
-	tmpDir := t.TempDir()
-	requireSageoxDir(t, tmpDir)
-	sageoxDir := filepath.Join(tmpDir, ".sageox")
-
-	repoID := "repo_partialName"
-	gitIdentity := &repotools.GitIdentity{
-		Name:  "Test User",
-		Email: "",
-	}
-
-	err := createRepoMarker(sageoxDir, repoID, "salt456", gitIdentity, nil)
-	require.NoError(t, err, "createRepoMarker failed")
-
-	markerPath := filepath.Join(sageoxDir, ".repo_partialName")
-	data, err := os.ReadFile(markerPath)
-	require.NoError(t, err, "failed to read marker")
-
-	var marker map[string]interface{}
-	require.NoError(t, json.Unmarshal(data, &marker), "failed to unmarshal marker")
-
-	assert.Equal(t, "Test User", marker["init_by_name"], "expected name to be set")
-	_, exists := marker["init_by_email"]
-	assert.False(t, exists, "expected email to not exist")
 }
 
 func TestCreateRepoMarker_EmptyRepoSalt(t *testing.T) {

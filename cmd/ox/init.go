@@ -613,19 +613,10 @@ func runInit() error {
 		slog.Debug("failed to resolve identities", "error", err)
 	}
 
-	// convert primary identity to repotools.GitIdentity for backward compatibility
-	var gitIdentity *repotools.GitIdentity
-	if identities != nil && identities.Primary != nil {
-		gitIdentity = &repotools.GitIdentity{
-			Email: identities.Primary.Email,
-			Name:  identities.Primary.Name,
-		}
-	}
-
 	// create .repo_<uuid> marker file only if none exists
 	if !markerAlreadyExists {
 		markerPath := filepath.Join(sageoxDir, ".repo_"+extractUUIDSuffix(repoID))
-		if err := createRepoMarker(sageoxDir, repoID, repoSalt, gitIdentity, fingerprint); err != nil {
+		if err := createRepoMarker(sageoxDir, repoID, repoSalt, identities, fingerprint); err != nil {
 			cli.PrintWarning(fmt.Sprintf("Could not create repo marker: %v", err))
 		} else {
 			tracker.trackCreatedFile(markerPath)
@@ -1301,19 +1292,18 @@ func fetchAndSaveGitCredentials(client *api.RepoClient) error {
 
 // repoMarker represents the .sageox/.repo_<uuid> marker file contents
 type repoMarker struct {
-	RepoID      string                     `json:"repo_id"`
-	Type        string                     `json:"type"`
-	InitAt      string                     `json:"init_at"`
-	InitByEmail string                     `json:"init_by_email,omitempty"`
-	InitByName  string                     `json:"init_by_name,omitempty"`
-	RepoSalt    string                     `json:"repo_salt"`
-	Endpoint    string                     `json:"endpoint"` // SageOx endpoint URL
-	Fingerprint *repotools.RepoFingerprint `json:"fingerprint,omitempty"`
+	RepoID       string                     `json:"repo_id"`
+	Type         string                     `json:"type"`
+	InitAt       string                     `json:"init_at"`
+	InitByGitHub string                     `json:"init_by_github,omitempty"`
+	RepoSalt     string                     `json:"repo_salt"`
+	Endpoint     string                     `json:"endpoint"` // SageOx endpoint URL
+	Fingerprint  *repotools.RepoFingerprint `json:"fingerprint,omitempty"`
 }
 
 // createRepoMarker creates the .sageox/.repo_<uuid> marker file
 // This file contains repository initialization metadata including fingerprint
-func createRepoMarker(sageoxDir, repoID, repoSalt string, gitIdentity *repotools.GitIdentity, fingerprint *repotools.RepoFingerprint) error {
+func createRepoMarker(sageoxDir, repoID, repoSalt string, identities *identity.ResolvedIdentities, fingerprint *repotools.RepoFingerprint) error {
 	// extract UUID portion from repo_id (everything after "repo_")
 	uuidPart := extractUUIDSuffix(repoID)
 
@@ -1329,10 +1319,9 @@ func createRepoMarker(sageoxDir, repoID, repoSalt string, gitIdentity *repotools
 		Fingerprint: fingerprint,
 	}
 
-	// add git identity if available
-	if gitIdentity != nil {
-		marker.InitByEmail = gitIdentity.Email
-		marker.InitByName = gitIdentity.Name
+	// The marker is committed. Only the authenticated GitHub login is public attribution.
+	if identities != nil && identities.GitHub != nil && identities.GitHub.Verified {
+		marker.InitByGitHub = identities.GitHub.Username
 	}
 
 	// marshal to JSON
