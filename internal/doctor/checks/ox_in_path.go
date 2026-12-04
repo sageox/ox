@@ -149,8 +149,9 @@ func (c *OxInPathCheck) Run(ctx context.Context, fix bool) doctor.CheckResult {
 			// a block of ours there is nothing to move: an appended line
 			// cannot beat an ox that comes earlier.
 			if fix && kind == shellZsh && zshenvHasBlock(homeDir()) {
-				if outcome := EnsureZshenvPath(homeDir(), filepath.Dir(exePath)); outcome.Changed {
-					return c.afterZshenvWrite(ctx, shellPath, exePath, outcome, fmt.Sprintf("added %s to %s", filepath.Dir(exePath), outcome.Path))
+				dir := c.pathDir(exePath)
+				if outcome := EnsureZshenvPath(homeDir(), dir); outcome.Changed {
+					return c.afterZshenvWrite(ctx, shellPath, exePath, outcome, fmt.Sprintf("added %s to %s", dir, outcome.Path))
 				}
 			}
 			return doctor.CheckResult{
@@ -164,7 +165,7 @@ func (c *OxInPathCheck) Run(ctx context.Context, fix bool) doctor.CheckResult {
 					"directory or leftover binary) so hooks and your interactive shell agree.",
 				// the repair only moves a block of ours, and it already ran when fix is set
 				ManualOnly: fix || kind != shellZsh || !zshenvHasBlock(homeDir()) ||
-					zshenvRefusal(homeDir(), filepath.Dir(exePath)) != "",
+					zshenvRefusal(homeDir(), c.pathDir(exePath)) != "",
 			}
 		}
 		// A block written before it skipped a directory already on PATH still
@@ -191,13 +192,13 @@ func (c *OxInPathCheck) Run(ctx context.Context, fix bool) doctor.CheckResult {
 
 	case errors.Is(probeErr, ErrNotFoundInShell):
 		if exeErr == nil {
-			dir := filepath.Dir(exePath)
+			dir := c.pathDir(exePath)
 			fixText := offPathFixText(kind, dir)
 			if kind == shellZsh {
 				if fix {
 					outcome := EnsureZshenvPath(homeDir(), dir)
 					if outcome.Changed {
-						return c.afterZshenvWrite(ctx, shellPath, exePath, outcome, fmt.Sprintf("added %s to %s", filepath.Dir(exePath), outcome.Path))
+						return c.afterZshenvWrite(ctx, shellPath, exePath, outcome, fmt.Sprintf("added %s to %s", dir, outcome.Path))
 					}
 					fixText += "\nox did not edit ~/.zshenv: " + zshenvSkipReason(outcome)
 				}
@@ -324,6 +325,34 @@ func zshenvSkipReason(o ZshenvOutcome) string {
 		return o.Reason
 	}
 	return "it already holds the ox block, so look for an early exit above it"
+}
+
+// pathDir is the directory to put on the hook PATH for the ox at exePath. It
+// prefers an absolute entry of the caller's PATH whose ox is the same file.
+// os.Executable resolves symlinks on Linux, so a Homebrew ox reports
+// Cellar/ox/<version>/bin, which the next upgrade removes, while the bin
+// directory the person runs ox from stays. Without such an entry it is the
+// executable's own directory.
+func (c *OxInPathCheck) pathDir(exePath string) string {
+	name := "ox"
+	if runtime.GOOS == "windows" {
+		name = "ox.exe"
+	}
+	for _, dir := range filepath.SplitList(c.callerPath()) {
+		// a relative entry names a different directory in every shell
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		candidate := filepath.Join(dir, name)
+		info, err := os.Stat(candidate)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if samePath(candidate, exePath) {
+			return dir
+		}
+	}
+	return filepath.Dir(exePath)
 }
 
 // shadowingOx returns the first `ox` on the caller's PATH when it is a

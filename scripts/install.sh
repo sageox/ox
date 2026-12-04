@@ -864,9 +864,15 @@ finish_install() {
         # shell does not start with, is invisible to them (issue #1280). Keep
         # quiet when the file is off limits; the terminal works and doctor
         # reports it.
-        add_zshenv_path "$install_dir" || true
-        if [[ $ZSHENV_WROTE -eq 1 ]]; then
-            print_zshenv_added "$install_dir" || hooks_cannot_find_ox=1
+        if add_zshenv_path "$install_dir"; then
+            if [[ $ZSHENV_WROTE -eq 1 ]]; then
+                print_zshenv_added "$install_dir" || hooks_cannot_find_ox=1
+            else
+                # Nothing was written: hooks already find this ox, or the block
+                # was already there. A line such as `[[ -o interactive ]] || return`
+                # above that block still hides it from hooks, so ask again.
+                warn_if_hook_shell_cannot_find_ox "$install_dir" || hooks_cannot_find_ox=1
+            fi
         fi
     fi
 

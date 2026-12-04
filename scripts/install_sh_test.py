@@ -519,6 +519,28 @@ class ZshenvPathTest(unittest.TestCase):
         self.assertEqual(self.zshenv.read_text(), own, "the file was edited although a hook shell found ox")
         self.assertIn("is installed and ready", result.stdout)
 
+    # A reinstall finds the block already in place. The terminal finding ox says
+    # nothing about hooks: an early return above the block hides it from them.
+    def test_a_reinstall_whose_block_hooks_cannot_reach_still_fails(self):
+        zsh = self.real_zsh()
+        (self.bin / "zsh").symlink_to(zsh)
+        content = "[[ -o interactive ]] || return\n" + self.block()
+        self.zshenv.write_text(content)
+        result = self.finish(on_path=True, install_dir=self.install_dir)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("still cannot find", result.stdout)
+        self.assertNotIn("is installed and ready", result.stdout)
+        self.assertEqual(self.zshenv.read_text(), content, "the block was already there")
+
+    def test_a_reinstall_whose_block_hooks_reach_stays_quiet(self):
+        zsh = self.real_zsh()
+        (self.bin / "zsh").symlink_to(zsh)
+        self.zshenv.write_text(self.block())
+        result = self.finish(on_path=True, install_dir=self.install_dir)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("is installed and ready", result.stdout)
+        self.assertNotIn("still cannot find", result.stdout)
+
     # A ~/.zshenv may print text with no newline after it (a banner, a printf).
     # The probe must read its answer on its own line, never glued to that text:
     # "welcome/Users/me/.local/bin/ox" is not a file, so a working setup failed.

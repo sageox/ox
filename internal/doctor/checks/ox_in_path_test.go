@@ -808,6 +808,57 @@ func TestOxInPathCheck_FixKeepsTheDirectoryOfASymlinkedInstall(t *testing.T) {
 	assert.NotContains(t, string(data), filepath.Dir(versioned))
 }
 
+// os.Executable resolves symlinks on Linux, so a Homebrew ox reports the
+// versioned Cellar directory. A fresh repair (and a repair that moves a stale
+// block) must write the stable directory the person runs ox from.
+// Failure prevented: the next `brew upgrade` removes the versioned directory
+// the block names, and hooks stop finding ox.
+func TestOxInPathCheck_FixWritesTheStablePATHDirectoryOfASymlinkedInstall(t *testing.T) {
+	versioned := fakeExecutable(t, "ox")
+	stableDir := t.TempDir()
+	stable := filepath.Join(stableDir, "ox")
+	require.NoError(t, os.Symlink(versioned, stable))
+	unrelated := t.TempDir() // an entry with no ox comes first
+
+	for name, tc := range map[string]struct {
+		existing string
+		probe    ShellProbeFunc
+	}{
+		"no block yet":                    {probe: probeSequence(notFound, found(stable))},
+		"a block naming an old directory": {existing: zshenvBlock("/old/bin"), probe: probeSequence(found("/old/bin/ox"), found(stable))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := isolateHome(t)
+			path := filepath.Join(home, ".zshenv")
+			if tc.existing != "" {
+				require.NoError(t, os.WriteFile(path, []byte(tc.existing), 0o600))
+			}
+			check := NewOxInPathCheckForTest(nil, tc.probe,
+				func() (string, error) { return versioned, nil }).
+				WithCallerPath(unrelated + string(os.PathListSeparator) + "relative/bin" + string(os.PathListSeparator) + stableDir)
+
+			result := check.Run(context.Background(), true)
+
+			assert.Equal(t, doctor.StatusPass, result.Status, result.Message)
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, zshenvBlock(stableDir), string(data))
+			assert.NotContains(t, string(data), filepath.Dir(versioned))
+			assert.Contains(t, result.Message, "added "+stableDir)
+		})
+	}
+
+	// with no PATH entry for the same file, the executable's own directory is all there is
+	home := isolateHome(t)
+	result := NewOxInPathCheckForTest(nil, probeSequence(notFound, found(versioned)),
+		func() (string, error) { return versioned, nil }).
+		WithCallerPath(unrelated).Run(context.Background(), true)
+	assert.Equal(t, doctor.StatusPass, result.Status, result.Message)
+	data, err := os.ReadFile(filepath.Join(home, ".zshenv"))
+	require.NoError(t, err)
+	assert.Equal(t, zshenvBlock(filepath.Dir(versioned)), string(data))
+}
+
 // With no ox block in ~/.zshenv, a different ox earlier on the hook PATH is
 // not something an appended line can fix; the file must stay untouched.
 func TestOxInPathCheck_FixLeavesZshenvAloneForAMismatchWithoutOurBlock(t *testing.T) {
