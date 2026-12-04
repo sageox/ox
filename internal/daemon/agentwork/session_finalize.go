@@ -4104,7 +4104,9 @@ func recoverRawReadTo(logger *slog.Logger, recPath, sessionDir, rawPath string, 
 		offset := state.StartOffset
 		// A transcript this recovery just looked up, with its cursor still at the
 		// recording's start, was never read: what the cache holds came from
-		// elsewhere (capture-prior), so the turns are read from that start.
+		// elsewhere (capture-prior), so the turns are read from that start. A
+		// named transcript with its cursor at the start proves nothing: its turns
+		// may be in the cache under a cursor that was lost.
 		neverRead := lookedUp && state.SourceOffset == state.StartOffset
 		if len(captured) > 0 && reconcileAfter == nil && !neverRead {
 			if state.SourceOffset <= state.StartOffset {
