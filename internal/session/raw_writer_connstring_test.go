@@ -1,0 +1,45 @@
+package session
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// TestRawWriter_ConnectionStringDoesNotEraseNeighbouringFields guards against
+// a portless-password-free database URL swallowing unrelated tool-output fields
+// up to a later "@" on the same serialized line.
+// Failure prevented: a harmless tool output loses its status/owner fields.
+func TestRawWriter_ConnectionStringDoesNotEraseNeighbouringFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "raw.jsonl")
+	w, err := NewRawWriter(path, "")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = w.Close() })
+
+	toolOutput := "{\"database\":\"postgres://localhost:5432/app\",\n\"status\":\"migration failed\",\n\"owner\":\"person@test.sageox.ai (on call)\"}"
+	require.NoError(t, w.WriteEntry(&SessionEntry{Type: EntryTypeUser, Content: toolOutput}))
+
+	secrets := []string{
+		"postgres://app:secret@db.example.com/prod",
+		"postgres://:secret@db.example.com/prod",
+		"postgres://,:secret@db.example.com/prod",
+	}
+	for _, s := range secrets {
+		require.NoError(t, w.WriteEntry(&SessionEntry{Type: EntryTypeUser, Content: "conn " + s}))
+	}
+	require.NoError(t, w.CloseAndSync())
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	out := string(data)
+	assert.Contains(t, out, "migration failed", "status field erased")
+	assert.Contains(t, out, "on call", "owner field erased")
+	for _, s := range secrets {
+		assert.NotContains(t, out, s, "credential leaked")
+	}
+	assert.False(t, strings.Contains(out, "secret@"), "password fragment leaked")
+}
