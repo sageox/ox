@@ -150,7 +150,15 @@ func (r *claudeRecordingFixture) captureHistoryWithoutTranscript() string {
 	require.NoError(t, err)
 	require.NotNil(t, state)
 	require.Equal(t, "session-file-not-found", state.LastHookStatus, "precondition: the transcript is not findable")
+	r.capturePrior(agentID)
+	return agentID
+}
 
+// capturePrior gives agentID's recording two turns an AI coworker
+// reconstructed with capture-prior.
+func (r *claudeRecordingFixture) capturePrior(agentID string) {
+	t := r.t
+	t.Helper()
 	started := time.Now().UTC().Format(time.RFC3339)
 	prior := filepath.Join(t.TempDir(), "prior.jsonl")
 	require.NoError(t, os.WriteFile(prior, []byte(strings.Join([]string{
@@ -161,7 +169,6 @@ func (r *claudeRecordingFixture) captureHistoryWithoutTranscript() string {
 	captureStdoutForPlanCLI(t, func() {
 		require.NoError(t, runAgentSessionCapturePrior(&agentinstance.Instance{AgentID: agentID, AgentType: "claude-code"}, []string{"--file", prior}))
 	})
-	return agentID
 }
 
 // claudeRecordingFixture is a project with a Ledger on a bare remote, the real
@@ -204,12 +211,18 @@ func newClaudeRecordingFixture(t *testing.T) *claudeRecordingFixture {
 
 	repo, err := filepath.EvalSymlinks(f.projectRoot)
 	require.NoError(t, err)
-	home, err := os.UserHomeDir()
-	require.NoError(t, err)
-	hash := strings.NewReplacer(string(os.PathSeparator), "-", "_", "-", ".", "-").Replace(repo)
-	bucket := filepath.Join(home, ".claude", "projects", hash)
+	bucket := claudeBucket(t, repo)
 	require.NoError(t, os.MkdirAll(bucket, 0o700))
 	return &claudeRecordingFixture{t: t, downloadLedgerFixture: f, repo: repo, bucket: bucket}
+}
+
+// claudeBucket is where Claude Code keeps the transcripts of sessions begun
+// in dir.
+func claudeBucket(t *testing.T, dir string) string {
+	t.Helper()
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	return filepath.Join(home, ".claude", "projects", strings.NewReplacer(string(os.PathSeparator), "-", "_", "-", ".", "-").Replace(dir))
 }
 
 func buildClaudeAdapterForTest(t *testing.T) string {
@@ -224,19 +237,29 @@ func buildClaudeAdapterForTest(t *testing.T) string {
 
 // record is one native line carrying the identity Claude stamps on every record.
 func (r *claudeRecordingFixture) record(sessionID string, fields map[string]any) string {
+	return r.recordIn(r.repo, sessionID, fields)
+}
+
+// recordIn is record for a session that stood in cwd.
+func (r *claudeRecordingFixture) recordIn(cwd, sessionID string, fields map[string]any) string {
 	r.t.Helper()
-	fields["sessionId"], fields["cwd"] = sessionID, r.repo
+	fields["sessionId"], fields["cwd"] = sessionID, cwd
 	line, err := json.Marshal(fields)
 	require.NoError(r.t, err)
 	return string(line)
 }
 
 func (r *claudeRecordingFixture) turn(sessionID, role, text string, at time.Time) string {
+	return r.turnIn(r.repo, sessionID, role, text, at)
+}
+
+// turnIn is turn for a session that stood in cwd.
+func (r *claudeRecordingFixture) turnIn(cwd, sessionID, role, text string, at time.Time) string {
 	var content any = text
 	if role == "assistant" {
 		content = []map[string]any{{"type": "text", "text": text}}
 	}
-	return r.record(sessionID, map[string]any{"type": role, "timestamp": at.Format(time.RFC3339Nano),
+	return r.recordIn(cwd, sessionID, map[string]any{"type": role, "timestamp": at.Format(time.RFC3339Nano),
 		"message": map[string]any{"role": role, "content": content}})
 }
 
@@ -254,7 +277,13 @@ func (r *claudeRecordingFixture) write(id string, lines ...string) {
 
 func (r *claudeRecordingFixture) append(id string, lines ...string) {
 	r.t.Helper()
-	f, err := os.OpenFile(filepath.Join(r.bucket, id+".jsonl"), os.O_APPEND|os.O_WRONLY, 0)
+	r.appendTo(filepath.Join(r.bucket, id+".jsonl"), lines...)
+}
+
+// appendTo appends lines to the transcript at path, as Claude Code does.
+func (r *claudeRecordingFixture) appendTo(path string, lines ...string) {
+	r.t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 	require.NoError(r.t, err)
 	_, err = f.WriteString(strings.Join(lines, "\n") + "\n")
 	require.NoError(r.t, err)

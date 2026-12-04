@@ -40,7 +40,7 @@ func TestFindSessionFile_ResumedSessionOpensWithItsParentsTurns(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, offset, err := findSessionFile(repo, "", resumedAt.Format(time.RFC3339), own)
+	got, offset, err := findSessionFile(repo, "", resumedAt.Format(time.RFC3339), own, time.Time{})
 	if err != nil || got != path {
 		t.Fatalf("resumed session: got %q, %v; want %q", got, err, path)
 	}
@@ -52,7 +52,73 @@ func TestFindSessionFile_ResumedSessionOpensWithItsParentsTurns(t *testing.T) {
 	if err := os.WriteFile(path, []byte(inherited+turn(own, resumedAt.Add(time.Second))+turn(parent, resumedAt.Add(2*time.Second))), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, _, err := findSessionFile(repo, "", resumedAt.Format(time.RFC3339), own); err == nil {
+	if got, _, err := findSessionFile(repo, "", resumedAt.Format(time.RFC3339), own, time.Time{}); err == nil {
 		t.Fatalf("a file mixing sessions after its own turns was returned: %q", got)
+	}
+}
+
+// A conversation begun in another folder and resumed in the repo holds that
+// folder's turns before the recording began. Each way of finding a transcript
+// judges it from where the recording began, given that time, and returns that
+// start; with no time it judges the whole transcript, as import does, and a
+// turn outside the repo after the start is refused either way. Failure
+// prevented: every lookup refused the transcript as "cwd outside repo".
+func TestFindSessionFile_JudgesATranscriptFromWhereTheRecordingBegan(t *testing.T) {
+	const id, agentID = "5e1f2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b", "Oxab12"
+	startedAt := time.Now().UTC().Truncate(time.Second)
+	since := startedAt.Add(-5 * time.Minute).Format(time.RFC3339)
+	for _, tc := range []struct {
+		name    string
+		inRepo  bool // the transcript sits in the repo's bucket, not the other folder's
+		session string
+		agentID string
+	}{
+		{name: "by session ID, in the repo's bucket", inRepo: true, session: id},
+		{name: "by session ID, in the bucket the conversation began in", session: id},
+		{name: "by agent ID", inRepo: true, agentID: agentID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			repo, elsewhere := filepath.Join(home, "repo"), filepath.Join(home, "conv")
+			for _, dir := range []string{repo, elsewhere} {
+				if err := os.Mkdir(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			repo, _ = filepath.EvalSymlinks(repo)
+			elsewhere, _ = filepath.EvalSymlinks(elsewhere)
+			turn := func(cwd string, at time.Time) string {
+				return fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q,\"timestamp\":%q,\"message\":{\"role\":\"user\",\"content\":\"agent %s\"}}\n",
+					id, cwd, at.Format(time.RFC3339Nano), agentID)
+			}
+			earlier := turn(elsewhere, startedAt.Add(-time.Minute))
+			bucket := filepath.Join(home, ".claude", "projects", claudeProjectHash(elsewhere))
+			if tc.inRepo {
+				bucket = filepath.Join(home, ".claude", "projects", claudeProjectHash(repo))
+			}
+			if err := os.MkdirAll(bucket, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(bucket, id+".jsonl")
+			write := func(body string) {
+				if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(earlier + turn(repo, startedAt.Add(time.Second)))
+
+			got, offset, err := findSessionFile(repo, tc.agentID, since, tc.session, startedAt)
+			if err != nil || got != path || offset != int64(len(earlier)) {
+				t.Fatalf("got %q at %d, %v; want %q at %d", got, offset, err, path, len(earlier))
+			}
+			if got, _, err := findSessionFile(repo, tc.agentID, since, tc.session, time.Time{}); err == nil {
+				t.Fatalf("with no start time the whole transcript is judged; it was accepted: %q", got)
+			}
+			write(earlier + turn(repo, startedAt.Add(time.Second)) + turn(elsewhere, startedAt.Add(2*time.Second)))
+			if got, _, err := findSessionFile(repo, tc.agentID, since, tc.session, startedAt); err == nil {
+				t.Fatalf("a turn outside the repo after the start was accepted: %q", got)
+			}
+		})
 	}
 }

@@ -3994,13 +3994,15 @@ func recoverRawReadTo(logger *slog.Logger, recPath, sessionDir, rawPath string, 
 		}
 		return false, fmt.Errorf("resolve recovery adapter: %w", err)
 	}
-	if state.SessionFile == "" {
+	lookedUp := state.SessionFile == ""
+	if lookedUp {
 		if state.WatchMode != "tail" && !discover {
 			return hasRaw, nil
 		}
 		found, findErr := adapter.FindSessionFile(adapters.SessionLookup{
 			RepoRoot: repoRoot, AgentID: state.AgentID,
 			Since: state.StartedAt.Add(-5 * time.Minute), AgentSessionID: state.AgentSessionID,
+			StartedAt: state.StartedAt,
 		})
 		switch {
 		case discover && (errors.Is(findErr, adapters.ErrSessionNotFound) || findErr == nil && found == ""):
@@ -4035,6 +4037,11 @@ func recoverRawReadTo(logger *slog.Logger, recPath, sessionDir, rawPath string, 
 
 	if err := session.CheckNativeSourceBinding(&state); err != nil {
 		return false, err
+	}
+	// a transcript the recording has read none of is read, and checked, from
+	// where the recording began in it (DeriveStartBoundary)
+	if _, err := session.DeriveStartBoundary(repoRoot, &state); err != nil {
+		return false, fmt.Errorf("find where the recording began in its transcript: %w", err)
 	}
 	var sourceSnapshot os.FileInfo
 	if state.AdapterName == "claude-code" {
@@ -4095,7 +4102,13 @@ func recoverRawReadTo(logger *slog.Logger, recPath, sessionDir, rawPath string, 
 	}
 	if reader, ok := adapter.(adapters.IncrementalReader); ok {
 		offset := state.StartOffset
-		if len(captured) > 0 && reconcileAfter == nil {
+		// A transcript this recovery just looked up, with its cursor still at the
+		// recording's start, was never read: what the cache holds came from
+		// elsewhere (capture-prior), so the turns are read from that start. A
+		// named transcript with its cursor at the start proves nothing: its turns
+		// may be in the cache under a cursor that was lost.
+		neverRead := lookedUp && state.SourceOffset == state.StartOffset
+		if len(captured) > 0 && reconcileAfter == nil && !neverRead {
 			if state.SourceOffset <= state.StartOffset {
 				return false, fmt.Errorf("captured session has no reliable native recovery cursor")
 			}
