@@ -673,7 +673,14 @@ func DeriveStartBoundary(projectRoot string, state *RecordingState) (bool, error
 	if err != nil || start == 0 {
 		return false, err
 	}
-	state.StartOffset, state.StartOffsetKnown, state.SourceOffset = start, true, start
+	// the cursor moves to the start, so it is pinned there as every commit that
+	// moves it is: a transcript later replaced under it is reconciled, not read
+	// from an offset that no longer names a record
+	mark, err := NewCursorMark(state, start)
+	if err != nil {
+		return false, err
+	}
+	state.StartOffset, state.StartOffsetKnown, state.SourceOffset, state.CursorMark = start, true, start, mark
 	seedTitle(projectRoot, state)
 	return true, nil
 }
@@ -685,6 +692,7 @@ func KeepStartBoundary(state *RecordingState) error {
 	return UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *RecordingState) {
 		s.SessionFile = state.SessionFile
 		s.StartOffset, s.StartOffsetKnown, s.SourceOffset = state.StartOffset, state.StartOffsetKnown, state.SourceOffset
+		s.CursorMark = state.CursorMark
 		s.LastTitleSHA256, s.StartTitleSHA256 = state.LastTitleSHA256, state.StartTitleSHA256
 	})
 }
