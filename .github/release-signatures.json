@@ -1,5 +1,5 @@
 {
-  "_comment": "SageOx CLI release public key. Signatures are generated at release time (SAGEOX_CLI_SIGNING_KEY=... go run ./scripts/sign-manifest) and embedded via ldflags; the release job fails if its signing key differs from public_key here.",
+  "_comment": "SageOx CLI release public key. Signatures are generated at release time (SAGEOX_CLI_SIGNING_KEY=... go run ./scripts/sign-manifest) and embedded via ldflags; the release job warns (and continues) if its signing key differs from public_key here.",
   "schema_version": "1",
   "public_key": "e4iXZXdY+sIUPvfZNLGMuEK4SE0VUTXMGoGWoyVTTWs=",
   "signatures": {}
