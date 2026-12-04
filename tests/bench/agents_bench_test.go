@@ -195,6 +195,7 @@ func BenchmarkSessionStart(b *testing.B) {
 				if _, err := recordingFor(s.home, id); err != nil {
 					b.Fatalf("%s SessionStart: %v", a.name, err)
 				}
+				s.remove()
 				rss += r.rss
 				b.StartTimer()
 			}

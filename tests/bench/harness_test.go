@@ -5,6 +5,7 @@ package bench
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -55,7 +56,12 @@ type lazy[T any] struct {
 
 func (l *lazy[T]) get(tb testing.TB) T {
 	tb.Helper()
-	l.once.Do(func() { l.val, l.err = l.build(tb) })
+	l.once.Do(func() {
+		// A build that stops its benchmark (a nested get's Fatal) never
+		// returns; later benchmarks then get this error, not a zero value.
+		l.err = errors.New("fixture setup stopped in an earlier benchmark; see its failure")
+		l.val, l.err = l.build(tb)
+	})
 	if l.err != nil {
 		tb.Fatal(l.err)
 	}
@@ -89,10 +95,11 @@ var repoRoot = &lazy[string]{build: func(testing.TB) (string, error) {
 // sandbox runs ox with a HOME of its own and nothing that reaches the
 // network, a daemon, or the developer's sessions.
 type sandbox struct {
-	bin  string
-	dir  string // the project the commands run in
-	home string
-	env  []string // on top of testguard.MinimalEnv, which these override
+	bin    string
+	dir    string // the project the commands run in
+	home   string
+	env    []string // on top of testguard.MinimalEnv, which these override
+	remove func()   // deletes the sandbox; also run at process exit
 }
 
 func newSandbox(tb testing.TB) (*sandbox, error) {
@@ -103,11 +110,12 @@ func newSandbox(tb testing.TB) (*sandbox, error) {
 	// Session markers live in /tmp/$USER/sageox, outside HOME. A USER of our
 	// own keeps them apart from the developer's live sessions.
 	user := "oxbench-" + filepath.Base(tmp)
-	atExit(func() {
+	remove := func() {
 		_ = os.RemoveAll(tmp)
 		_ = os.RemoveAll(filepath.Join("/tmp", user))
-	})
-	s := &sandbox{bin: oxBinary.get(tb), dir: filepath.Join(tmp, "project"), home: filepath.Join(tmp, "home")}
+	}
+	atExit(remove)
+	s := &sandbox{bin: oxBinary.get(tb), dir: filepath.Join(tmp, "project"), home: filepath.Join(tmp, "home"), remove: remove}
 	for _, d := range []string{s.dir, s.home, filepath.Join(tmp, "tmp"), filepath.Join(tmp, "run")} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return nil, err
