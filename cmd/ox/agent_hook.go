@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -255,9 +256,10 @@ func dispatchPhase(ctx *HookContext) error {
 }
 
 // emitStartupBanner writes a systemMessage JSON line to w for agents
-// that support the systemMessage protocol (Claude Code, Gemini CLI).
+// that support the systemMessage protocol (Claude Code, Gemini CLI): the
+// banner when the session started, or what a failed prime left it without.
 // Production callers pass os.Stdout; tests pass a buffer.
-func emitStartupBanner(w io.Writer, ctx *HookContext) {
+func emitStartupBanner(w io.Writer, ctx *HookContext, started bool) {
 	switch ctx.AgentType {
 	case "claude-code", "gemini":
 		// these agents inject hook stdout into model context
@@ -265,14 +267,24 @@ func emitStartupBanner(w io.Writer, ctx *HookContext) {
 		return
 	}
 	recording := config.ResolveSessionRecording(ctx.ProjectRoot)
-	canonicalType := agentx.ResolveAgentENV(ctx.AgentType)
-	if canonicalType == agentx.AgentTypeUnknown {
-		canonicalType = agentx.AgentType(ctx.AgentType)
-	}
-	name := agentDisplayName(canonicalType)
-	msg := fmt.Sprintf("%s is being enhanced by team context from SageOx.", name)
-	if recording.IsAuto() {
-		msg += "\nThis session is being recorded and shared with your team."
+	var msg string
+	if started {
+		canonicalType := agentx.ResolveAgentENV(ctx.AgentType)
+		if canonicalType == agentx.AgentTypeUnknown {
+			canonicalType = agentx.AgentType(ctx.AgentType)
+		}
+		msg = fmt.Sprintf("%s is being enhanced by team context from SageOx.", agentDisplayName(canonicalType))
+		if recording.IsAuto() {
+			msg += "\nThis session is being recorded and shared with your team."
+		}
+	} else {
+		msg = "Run `ox agent prime` again: it failed, so this session has no team context from SageOx"
+		// A session with a marker was primed before this hook ran, and its
+		// recording may still be running: a re-prime that fails after /compact.
+		if recording.IsAuto() && ctx.Marker == nil {
+			msg += " and is not being recorded"
+		}
+		msg += "."
 	}
 	data, err := json.Marshal(map[string]string{"systemMessage": msg})
 	if err != nil {
@@ -288,9 +300,15 @@ func emitStartupBanner(w io.Writer, ctx *HookContext) {
 // Auto-recording uses belt-and-suspenders: prime already auto-starts recording
 // (covering agents without hooks), and we call it again here as a safety net.
 // startSessionRecording is idempotent (checks session.IsRecording first).
-func handleStart(ctx *HookContext) error {
+func handleStart(ctx *HookContext) (err error) {
 	startTraceReceiverForHook(ctx)
-	emitStartupBanner(os.Stdout, ctx)
+	// The banner says whether the session started, so it is written once that
+	// is known. It still goes ahead of prime's output, which is held until then.
+	var primeOut bytes.Buffer
+	defer func() {
+		emitStartupBanner(os.Stdout, ctx, err == nil)
+		_, _ = os.Stdout.Write(primeOut.Bytes())
+	}()
 
 	source := ""
 	if ctx.Input != nil {
@@ -338,7 +356,7 @@ func handleStart(ctx *HookContext) error {
 	}
 
 	// prime auto-starts recording internally; call again as safety net
-	if err := primeForHook(agentID, ctx); err != nil {
+	if err := primeForHook(agentID, ctx, &primeOut); err != nil {
 		return err
 	}
 
@@ -824,7 +842,7 @@ func handleCompact(ctx *HookContext) error {
 	// compaction wipes the context window; reset the task cursor so pending
 	// tasks re-surface afterward (the on-disk cursor outlives the context).
 	resetTaskCursor(ctx.ProjectRoot, agentID)
-	return runPrimeForHook(agentID, ctx)
+	return runPrimeForHook(agentID, ctx, os.Stdout)
 }
 
 // handleAfterTool incrementally drains new entries from the source JSONL
@@ -1169,13 +1187,13 @@ func appendRedactedEntries(rawPath string, entries []session.Entry) error {
 	return rw.CloseAndSync()
 }
 
-// runPrimeForHook runs ox agent prime as a subprocess.
+// runPrimeForHook runs ox agent prime as a subprocess and writes prime's stdout to stdout.
 // Reuses all existing prime logic cleanly via subprocess invocation.
 // Passes the original raw stdin bytes to prime to preserve unknown/agent-specific fields.
 // primeForHook is the prime handleStart runs; tests replace it to count runs.
 var primeForHook = runPrimeForHook
 
-func runPrimeForHook(agentID string, ctx *HookContext) error {
+func runPrimeForHook(agentID string, ctx *HookContext, stdout io.Writer) error {
 	oxPath, err := selfexec.Path()
 	if errors.Is(err, selfexec.ErrUnderTest) {
 		// Not a failure: selfexec refuses to hand out the test binary's path
@@ -1203,7 +1221,7 @@ func runPrimeForHook(agentID string, ctx *HookContext) error {
 	if ctx.Input != nil && len(ctx.Input.RawBytes) > 0 {
 		cmd.Stdin = strings.NewReader(string(ctx.Input.RawBytes))
 	}
-	cmd.Stdout = os.Stdout
+	cmd.Stdout = stdout
 	cmd.Stderr = os.Stderr
 
 	if err := cmd.Run(); err != nil {

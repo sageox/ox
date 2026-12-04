@@ -3,13 +3,17 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/sageox/agentx"
 	_ "github.com/sageox/agentx/setup"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // --- Startup banner tests ---
@@ -29,7 +33,7 @@ func TestEmitStartupBanner_ClaudeCodeAutoRecording(t *testing.T) {
 	}
 
 	output := captureBannerStdout(t, func(w io.Writer) {
-		emitStartupBanner(w, ctx)
+		emitStartupBanner(w, ctx, true)
 	})
 
 	msg := parseBannerSystemMessage(t, output)
@@ -58,7 +62,7 @@ func TestEmitStartupBanner_ClaudeCodeNoRecording(t *testing.T) {
 	}
 
 	output := captureBannerStdout(t, func(w io.Writer) {
-		emitStartupBanner(w, ctx)
+		emitStartupBanner(w, ctx, true)
 	})
 
 	msg := parseBannerSystemMessage(t, output)
@@ -87,7 +91,7 @@ func TestEmitStartupBanner_GeminiAgent(t *testing.T) {
 	}
 
 	output := captureBannerStdout(t, func(w io.Writer) {
-		emitStartupBanner(w, ctx)
+		emitStartupBanner(w, ctx, true)
 	})
 
 	msg := parseBannerSystemMessage(t, output)
@@ -115,11 +119,97 @@ func TestEmitStartupBanner_UnsupportedAgent(t *testing.T) {
 	}
 
 	output := captureBannerStdout(t, func(w io.Writer) {
-		emitStartupBanner(w, ctx)
+		emitStartupBanner(w, ctx, true)
 	})
 
 	if strings.TrimSpace(output) != "" {
 		t.Errorf("expected no output for unsupported agent, got: %s", output)
+	}
+}
+
+// --- Banner and prime outcome ---
+
+// TestHandleStart_FailedPrimeSaysTheSessionIsNotRecorded runs the SessionStart
+// hook with a prime that fails.
+// Failure prevented: the hook tells the coworker "This session is being
+// recorded" before prime has run, so a session that was never primed or
+// recorded says it is.
+func TestHandleStart_FailedPrimeSaysTheSessionIsNotRecorded(t *testing.T) {
+	isolateSessionMarkerDir(t)
+	t.Setenv("OX_SESSION_RECORDING", "auto")
+	prevPrime := primeForHook
+	t.Cleanup(func() { primeForHook = prevPrime })
+	primeForHook = func(string, *HookContext, io.Writer) error { return errors.New("exit status 1") }
+
+	ctx := &HookContext{
+		AgentType:   "claude-code",
+		ProjectRoot: initBannerTestProject(t, "auto"),
+		Input:       &agentx.HookInput{SessionID: "claude-session-prime-fails", Source: "startup"},
+	}
+	var err error
+	out := captureRealStdout(t, func() { err = handleStart(ctx) })
+	require.Error(t, err, "a failed prime must still fail the hook")
+
+	msg := parseBannerSystemMessage(t, string(out))
+	assert.NotContains(t, msg, "is being recorded", "a session that did not start must not be called recorded")
+	assert.NotContains(t, msg, "is being enhanced")
+	assert.Contains(t, msg, "is not being recorded")
+	assert.Contains(t, msg, "Run `ox agent prime` again")
+}
+
+// TestHandleStart_BannerGoesAheadOfPrimeOutput runs the hook with a prime that
+// succeeds and writes its context.
+// Failure prevented: holding prime's output until the banner is decided loses
+// it, or puts the banner after it.
+func TestHandleStart_BannerGoesAheadOfPrimeOutput(t *testing.T) {
+	isolateSessionMarkerDir(t)
+	t.Setenv("OX_SESSION_RECORDING", "disabled")
+	prevPrime := primeForHook
+	t.Cleanup(func() { primeForHook = prevPrime })
+	primeForHook = func(_ string, _ *HookContext, stdout io.Writer) error {
+		_, err := io.WriteString(stdout, "<ox-prime>context</ox-prime>\n")
+		return err
+	}
+
+	ctx := &HookContext{
+		AgentType:   "claude-code",
+		ProjectRoot: initBannerTestProject(t, "disabled"),
+		Input:       &agentx.HookInput{SessionID: "claude-session-prime-ok", Source: "startup"},
+	}
+	out := string(captureRealStdout(t, func() { require.NoError(t, handleStart(ctx)) }))
+
+	banner, primeOut, found := strings.Cut(out, "\n")
+	require.True(t, found, "expected the banner line and prime's output, got: %q", out)
+	assert.Contains(t, parseBannerSystemMessage(t, banner), "enhanced by team context from SageOx")
+	assert.Equal(t, "<ox-prime>context</ox-prime>\n", primeOut)
+}
+
+// TestEmitStartupBanner_FailedPrimeClaimsOnlyWhatItKnows covers the notice a
+// failed prime gets in each state the hook can be in.
+// Failure prevented: the notice says "not being recorded" for a session whose
+// recording is still running, or for a project that does not record.
+func TestEmitStartupBanner_FailedPrimeClaimsOnlyWhatItKnows(t *testing.T) {
+	tests := []struct {
+		name          string
+		recording     string
+		marker        *SessionMarker
+		wantRecording bool
+	}{
+		{"new session in a recording project", "auto", nil, true},
+		{"re-prime of a session primed earlier", "auto", &SessionMarker{AgentID: "OxAAAA"}, false},
+		{"new session in a project that does not record", "disabled", nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("OX_SESSION_RECORDING", tt.recording)
+			ctx := &HookContext{AgentType: "claude-code", ProjectRoot: initBannerTestProject(t, tt.recording), Marker: tt.marker}
+			msg := parseBannerSystemMessage(t, captureBannerStdout(t, func(w io.Writer) {
+				emitStartupBanner(w, ctx, false)
+			}))
+			assert.Contains(t, msg, "has no team context from SageOx")
+			assert.Equal(t, tt.wantRecording, strings.Contains(msg, "is not being recorded"), msg)
+			assert.NotContains(t, msg, "is being recorded")
+		})
 	}
 }
 
