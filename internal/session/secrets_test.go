@@ -558,6 +558,18 @@ func TestRedactString_ConnectionStrings(t *testing.T) {
 			wantFind: false,
 		},
 		{
+			name:     "passwordless URL does not consume a credentialed URL in a later JSON field",
+			input:    `{"local":"postgres://localhost:5432/app","remote":"postgres://app:secret@db.example.com/prod"}`,
+			expected: `{"local":"postgres://localhost:5432/app","remote":"[REDACTED_CONNECTION_STRING]"}`,
+			wantFind: true,
+		},
+		{
+			name:     "JSON-like password text remains redacted",
+			input:    `{"url":"postgres://app:pa,\"role\":literal@db.example.com/prod"}`,
+			expected: `{"url":"[REDACTED_CONNECTION_STRING]"}`,
+			wantFind: true,
+		},
+		{
 			name:     "url without password not redacted",
 			input:    "https://example.com/api",
 			expected: "https://example.com/api",
@@ -1017,6 +1029,12 @@ func TestRedactStringWithDetails(t *testing.T) {
 		}
 	}
 	assert.True(t, found, "expected aws_access_key in results")
+
+	input = `{"local":"postgres://localhost:5432/app","remote":"postgres://app:secret@db.example.com/prod"}`
+	output, results = r.RedactStringWithDetails(input)
+	assert.Equal(t, `{"local":"postgres://localhost:5432/app","remote":"[REDACTED_CONNECTION_STRING]"}`, output)
+	assert.Len(t, results, 1)
+	assert.Equal(t, "connection_string", results[0].PatternName)
 }
 
 func TestRedactor_ConcurrentSafe(t *testing.T) {
