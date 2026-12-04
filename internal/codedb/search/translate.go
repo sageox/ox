@@ -422,8 +422,17 @@ func translateCommit(query *ParsedQuery) (*TranslatedQuery, error) {
 	addAuthorFilter(p, &conditions, f.Author, f.NegAuthor)
 	addTimeFilter(p, &conditions, f.Before, f.After)
 
+	// diffs holds one row for each file a commit changed against its first
+	// parent. A commit matches when one of those files passes the file filters.
+	var fileConditions []string
+	addFileFilter(p, &fileConditions, f.File, f.NegFile, "d.path")
+	addFileAnyFilter(p, &fileConditions, f.fileAny, "d.path")
+	if len(fileConditions) > 0 {
+		conditions = append(conditions, "AND EXISTS (SELECT 1 FROM diffs d WHERE d.commit_id = c.id"+conditionsSQL(fileConditions)+")")
+	}
+
 	if len(conditions) == 0 {
-		return nil, fmt.Errorf("commit search requires a search pattern or at least one filter (author:, before:, after:, message:)")
+		return nil, fmt.Errorf("commit search requires a search pattern or at least one filter (author:, before:, after:, message:, file:)")
 	}
 
 	limit := resolveLimit(f.Count)

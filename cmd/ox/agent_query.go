@@ -152,6 +152,8 @@ type combinedQueryResponse struct {
 	TeamContext  *api.QueryResponse    `json:"team_context,omitempty"`
 	CodeResults  []search.Result       `json:"code_results,omitempty"` // used by --full-json only
 	LocalResults []ledgersearch.Result `json:"local_results,omitempty"`
+	// Guidance says what the results leave out. Tips stay in the compact output.
+	Guidance string `json:"guidance,omitempty"`
 }
 
 // compactQueryResponse is the default agent query output — minimal context footprint.

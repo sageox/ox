@@ -164,6 +164,26 @@ parse the status field before treating output as results.`,
 	},
 }
 
+// commitFileHistoryNote is the guidance for a commit search filtered by file,
+// and "" for any other query. Such a search matches a commit on the files it
+// changed, a list index maintenance drops after store.DiffRetention unless a
+// ref points at the commit, so its results can lack older commits.
+func commitFileHistoryNote(query string) string {
+	parsed, err := search.ParseQuery(query)
+	if err != nil || parsed.Type != search.SearchTypeCommit || (parsed.Filters.File == "" && parsed.Filters.NegFile == "") {
+		return ""
+	}
+	note := fmt.Sprintf("The index keeps the files a commit changed for %d days, so older commits can be missing.", diffRetentionDays)
+	// -file: alone names a path to leave out, and git log -- <path> would list it.
+	if parsed.Filters.File != "" {
+		note += " For those: git log -- <path>."
+	}
+	return note
+}
+
+// diffRetentionDays is store.DiffRetention in days, for copy.
+const diffRetentionDays = int(store.DiffRetention / (24 * time.Hour))
+
 // runCodeSearch is the shared executor used by `ox code search` and the verb
 // wrappers (`ox code callers`, `callees`, `defs`, `refs`, `log`). All callers
 // build a DSL query string; this function does the index check, dirty-overlay
@@ -255,7 +275,7 @@ func runCodeSearch(cmd *cobra.Command, query string) error {
 
 	var jsonOut []byte
 	if fullJSON {
-		resp := &combinedQueryResponse{CodeResults: results}
+		resp := &combinedQueryResponse{CodeResults: results, Guidance: commitFileHistoryNote(query)}
 		jsonOut, err = cli.MarshalJSONIndent(resp)
 		if err != nil {
 			return fmt.Errorf("encode: %w", err)
@@ -269,6 +289,12 @@ func runCodeSearch(cmd *cobra.Command, query string) error {
 				compact.Guidance += " "
 			}
 			compact.Guidance += "Tip: refine with `type:symbol` for defs, `calledby:<name>`/`calls:<name>` for the resolved call graph, `type:pr`/`type:issue` for indexed GitHub records, or `before:`/`after:` to scope by time."
+		}
+		if note := commitFileHistoryNote(query); note != "" {
+			if compact.Guidance != "" {
+				compact.Guidance += " "
+			}
+			compact.Guidance += note
 		}
 		jsonOut, err = cli.MarshalJSONIndent(compact)
 		if err != nil {
