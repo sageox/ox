@@ -150,7 +150,15 @@ func (r *claudeRecordingFixture) captureHistoryWithoutTranscript() string {
 	require.NoError(t, err)
 	require.NotNil(t, state)
 	require.Equal(t, "session-file-not-found", state.LastHookStatus, "precondition: the transcript is not findable")
+	r.capturePrior(agentID)
+	return agentID
+}
 
+// capturePrior gives agentID's recording two turns an AI coworker
+// reconstructed with capture-prior.
+func (r *claudeRecordingFixture) capturePrior(agentID string) {
+	t := r.t
+	t.Helper()
 	started := time.Now().UTC().Format(time.RFC3339)
 	prior := filepath.Join(t.TempDir(), "prior.jsonl")
 	require.NoError(t, os.WriteFile(prior, []byte(strings.Join([]string{
@@ -161,7 +169,6 @@ func (r *claudeRecordingFixture) captureHistoryWithoutTranscript() string {
 	captureStdoutForPlanCLI(t, func() {
 		require.NoError(t, runAgentSessionCapturePrior(&agentinstance.Instance{AgentID: agentID, AgentType: "claude-code"}, []string{"--file", prior}))
 	})
-	return agentID
 }
 
 // claudeRecordingFixture is a project with a Ledger on a bare remote, the real

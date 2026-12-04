@@ -271,11 +271,20 @@ func omitOversizedRecord(entries []adapterprotocol.RawEntry) []adapterprotocol.R
 var errNoTranscript = errors.New("not found")
 
 // findSessionFile finds a transcript that belongs to repoRoot. startedAt is
-// when the recording asking began: records stamped no later predate it and do
-// not decide ownership. The zero time judges the whole transcript.
+// when the recording asking began: ownership is judged from the first record
+// stamped after it (claudesource.RecordingStart), and that is the offset
+// returned. The zero time judges the whole transcript.
 func findSessionFile(repoRoot, agentID, since, agentSessionID string, startedAt time.Time) (string, int64, error) {
 	if resolved, err := filepath.EvalSymlinks(repoRoot); err == nil {
 		repoRoot = resolved
+	}
+	// where the asking recording's entries begin in a transcript found: from
+	// its own start when it gives one, so a watch emits nothing judged out
+	startOf := func(path string, since time.Time) int64 {
+		if !startedAt.IsZero() {
+			since = startedAt
+		}
+		return findStartOffset(path, since)
 	}
 
 	home, err := os.UserHomeDir()
@@ -308,7 +317,7 @@ func findSessionFile(repoRoot, agentID, since, agentSessionID string, startedAt 
 			if err := claudesource.ValidateStartedAt(candidate, repoRoot, agentSessionID, startedAt); err != nil {
 				return "", 0, fmt.Errorf("session %s at %s has invalid repository metadata: %w", agentSessionID, candidate, err)
 			}
-			return candidate, findStartOffset(candidate, parseSessionSince(since)), nil
+			return candidate, startOf(candidate, parseSessionSince(since)), nil
 		case err == nil:
 			ownErr = fmt.Errorf("session %s at %s is not a regular file", agentSessionID, candidate)
 		case !errors.Is(err, fs.ErrNotExist):
@@ -319,7 +328,7 @@ func findSessionFile(repoRoot, agentID, since, agentSessionID string, startedAt 
 		// reject mixed/foreign cwd metadata rather than leak it into this Ledger.
 		other, err := findClaudeSessionInOtherBucket(projectsDir, projectHash, repoRoot, agentSessionID, startedAt)
 		if other != "" {
-			return other, findStartOffset(other, parseSessionSince(since)), nil
+			return other, startOf(other, parseSessionSince(since)), nil
 		}
 		if err != nil || ownErr != nil {
 			return "", 0, errors.Join(ownErr, err)
@@ -400,7 +409,7 @@ func findSessionFile(repoRoot, agentID, since, agentSessionID string, startedAt 
 		if agentID == "" {
 			return c.path, 0, nil
 		}
-		offset := findStartOffset(c.path, sinceTime)
+		offset := startOf(c.path, sinceTime)
 		return c.path, offset, nil
 	}
 

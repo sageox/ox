@@ -171,37 +171,79 @@ func TestClaudeConversationResumedHereFromAnotherFolder_StillRefusesTurnsOutside
 // A recording ox 0.28.0 left owing its tail with no transcript found: every
 // hook refused the transcript, and SessionEnd stopped the recording with the
 // tail still owed. Once ox judges the transcript from where the recording
-// began, the daemon's lookup finds it and recovers only the turns since then.
-// Failure prevented (seen 2026-12-04): "recovery: owed tail transcript lookup;
-// keeping the marker ... outcome=lookup_failed" on every pass, for good.
+// began, the daemon's lookup finds it and recovers only the turns since then,
+// after any history an AI coworker reconstructed into the recording with
+// capture-prior. Failure prevented (seen 2026-12-04): "recovery: owed tail
+// transcript lookup; keeping the marker ... outcome=lookup_failed" on every
+// pass, for good; and, with reconstructed history, a recovery that refused a
+// cursor no read had ever moved.
 func TestClaudeConversationResumedHereFromAnotherFolder_RecoveryFindsTheTranscriptNoHookFound(t *testing.T) {
+	for name, withHistory := range map[string]bool{"nothing captured": false, "history reconstructed with capture-prior": true} {
+		t.Run(name, func(t *testing.T) {
+			r := newClaudeRecordingFixture(t)
+			transcript := r.conversationBegunElsewhere(false, time.Now().UTC().Add(-time.Minute))
+			agentID := r.prime(resumedHereID)
+			r.appendTo(transcript, r.resumedTurns(time.Now().UTC().Add(time.Second))...)
+			state := r.recording(agentID)
+			require.NotNil(t, state)
+			require.Empty(t, state.SessionFile, "precondition: no hook found the transcript")
+			rawPath := filepath.Join(state.SessionPath, "raw.jsonl")
+			want := []string{"RESUMED-PROMPT", "RESUMED-REPLY"}
+			if withHistory {
+				r.capturePrior(agentID)
+				want = append(want, "CAPTURED-PROMPT", "CAPTURED-REPLY")
+			} else {
+				require.NoError(t, os.WriteFile(rawPath, []byte(`{"_meta":{"agent_id":"`+agentID+`","agent_type":"claude-code"}}`+"\n"), 0o600))
+			}
+			stoppedAt := time.Now().UTC().Add(3 * time.Second)
+			require.NoError(t, session.UpdateRecordingStateForAgent(r.projectRoot, agentID, func(s *session.RecordingState) {
+				s.StoppedAt, s.FinalDrainPending = &stoppedAt, true
+				s.WatchMode = "hook"   // the repo installs ox's Claude Code hooks; this fixture's project has none
+				s.ParentPID = 99999999 // its Claude Code process is gone
+			}))
+
+			agentwork.NewSessionFinalizeHandlerForTest(slog.Default()).DetectOrphanedForAgent(r.ledgerPath, agentID, 0)
+
+			left, err := session.ReadRecordingStateFile(state.SessionPath)
+			require.NoError(t, err)
+			require.Nil(t, left, "recovery drained the owed tail and released the recording")
+			raw, err := os.ReadFile(rawPath)
+			require.NoError(t, err)
+			for _, text := range want {
+				assert.Contains(t, string(raw), text, "the recording keeps what it captured and the turns since it began")
+			}
+			for _, text := range []string{"EARLIER-PROMPT", "EARLIER-REPLY"} {
+				assert.NotContains(t, string(raw), text, "the other folder's turns are not recovered")
+			}
+		})
+	}
+}
+
+// A stop that is the first to find the transcript, as when no hook read it
+// before `ox agent <id> session stop`, starts the recording where it began and
+// keeps that start before its drain commits a cursor. It publishes the turns
+// since then after any reconstructed history, and not the title the
+// conversation already had, which Claude Code keeps rewriting unchanged.
+// Failure prevented: a stop that held the start in memory only, publishing the
+// other folder's title and, if it failed after its drain, leaving a recording
+// that recovery judged from the top and held back.
+func TestClaudeConversationResumedHereFromAnotherFolder_StopPublishesItWhenNoHookReadIt(t *testing.T) {
 	r := newClaudeRecordingFixture(t)
 	transcript := r.conversationBegunElsewhere(false, time.Now().UTC().Add(-time.Minute))
+	title := `{"type":"ai-title","aiTitle":"EARLIER-TITLE: pick the repo","sessionId":"` + resumedHereID + `"}`
+	r.appendTo(transcript, title)
 	agentID := r.prime(resumedHereID)
-	r.appendTo(transcript, r.resumedTurns(time.Now().UTC().Add(time.Second))...)
-	state := r.recording(agentID)
-	require.NotNil(t, state)
-	require.Empty(t, state.SessionFile, "precondition: no hook found the transcript")
-	stoppedAt := time.Now().UTC().Add(3 * time.Second)
-	require.NoError(t, session.UpdateRecordingStateForAgent(r.projectRoot, agentID, func(s *session.RecordingState) {
-		s.StoppedAt, s.FinalDrainPending = &stoppedAt, true
-		s.WatchMode = "hook"   // the repo installs ox's Claude Code hooks; this fixture's project has none
-		s.ParentPID = 99999999 // its Claude Code process is gone
-	}))
-	rawPath := filepath.Join(state.SessionPath, "raw.jsonl")
-	require.NoError(t, os.WriteFile(rawPath, []byte(`{"_meta":{"agent_id":"`+agentID+`","agent_type":"claude-code"}}`+"\n"), 0o600))
+	r.capturePrior(agentID)
+	r.appendTo(transcript, append(r.resumedTurns(time.Now().UTC().Add(time.Second)), title)...)
+	sessionPath := r.recording(agentID).SessionPath
 
-	agentwork.NewSessionFinalizeHandlerForTest(slog.Default()).DetectOrphanedForAgent(r.ledgerPath, agentID, 0)
-
-	left, err := session.ReadRecordingStateFile(state.SessionPath)
+	r.stopAndRequirePublished(agentID, 4)
+	raw, err := os.ReadFile(filepath.Join(sessionPath, "raw.jsonl"))
 	require.NoError(t, err)
-	require.Nil(t, left, "recovery drained the owed tail and released the recording")
-	raw, err := os.ReadFile(rawPath)
-	require.NoError(t, err)
-	for _, text := range []string{"RESUMED-PROMPT", "RESUMED-REPLY"} {
-		assert.Contains(t, string(raw), text, "the turns since the recording began are recovered")
+	for _, text := range []string{"CAPTURED-PROMPT", "RESUMED-PROMPT", "RESUMED-REPLY"} {
+		assert.Contains(t, string(raw), text)
 	}
-	for _, text := range []string{"EARLIER-PROMPT", "EARLIER-REPLY"} {
-		assert.NotContains(t, string(raw), text, "the other folder's turns are not")
+	for _, text := range []string{"EARLIER-PROMPT", "EARLIER-TITLE"} {
+		assert.NotContains(t, string(raw), text, "nothing the conversation did or was titled before the recording")
 	}
 }

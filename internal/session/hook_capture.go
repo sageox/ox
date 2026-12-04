@@ -312,27 +312,10 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 		if err := CheckNativeSourceBinding(state); err != nil {
 			return result, err
 		}
-		began, err := DeriveStartBoundary(projectRoot, state)
-		if err != nil {
-			slog.Info("hook: where the recording began in its transcript could not be read", "agentID", agentID, "file", sf, "error", err)
-			markStatus("read-error")
-			return result, nil
-		}
-		persistErr := UpdateRecordingStateForAgent(projectRoot, agentID, func(s *RecordingState) {
+		_ = UpdateRecordingStateForAgent(projectRoot, agentID, func(s *RecordingState) {
 			s.SessionFile = sf
-			if began {
-				s.StartOffset, s.StartOffsetKnown, s.SourceOffset = state.StartOffset, true, state.SourceOffset
-				s.LastTitleSHA256, s.StartTitleSHA256 = state.LastTitleSHA256, state.StartTitleSHA256
-			}
 		})
-		if began && persistErr != nil {
-			// the batch below must not move the cursor past a start the
-			// recording does not keep: finalize would check the turns before
-			// it from the top of the file
-			result.Status = "checkpoint-failed"
-			return result, fmt.Errorf("persist where the recording began in its transcript: %w", persistErr)
-		}
-		slog.Debug("hook: discovered session file", "file", sf, "start_offset", state.StartOffset)
+		slog.Debug("hook: discovered session file", "file", sf)
 	}
 	if opts.SourceHome != "" {
 		safe, err := adapters.SafeSessionFilePath(state.AdapterName, state.SessionFile, opts.SourceHome)
@@ -386,9 +369,11 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 			// make every read skip the first bytes of the new transcript, and
 			// every ownership check start mid-record. Unpersisted, the append
 			// below would commit the new file's cursor against the old file.
-			// The new file has no start boundary: what it holds from before the
-			// recording is told apart by time alone, titles included. Positions
-			// recorded against the old file (pause spans) place nothing in it.
+			// The new file gets no start boundary, derived or otherwise
+			// (DeriveStartBoundary is for a recording's first transcript): what
+			// it holds from before the recording is told apart by time alone,
+			// titles included. Positions recorded against the old file (pause
+			// spans) place nothing in it.
 			if err := UpdateRecordingStateForAgent(projectRoot, agentID, func(s *RecordingState) {
 				s.SessionFile = sf
 				s.SourceOffset = 0 // reset offset for new file
@@ -404,6 +389,21 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 			state.StartOffset = 0
 			state.StartOffsetKnown = false
 			state.TranscriptEpoch++
+		}
+	}
+
+	// A recording reading its first transcript for the first time starts where
+	// it began, and keeps that start before any byte is read: a cursor committed
+	// past a start the recording does not keep would leave stop and recovery
+	// checking the turns before it from the top of the file.
+	if began, err := DeriveStartBoundary(projectRoot, state); err != nil {
+		slog.Info("hook: where the recording began in its transcript could not be read", "agentID", agentID, "file", state.SessionFile, "error", err)
+		markStatus("read-error")
+		return result, nil
+	} else if began {
+		if err := KeepStartBoundary(state); err != nil {
+			result.Status = "checkpoint-failed"
+			return result, fmt.Errorf("keep where the recording began in its transcript: %w", err)
 		}
 	}
 
@@ -651,8 +651,9 @@ func RecordingStartedBoundary(state *RecordingState) bool {
 }
 
 // DeriveStartBoundary gives a Claude Code recording that has no start boundary
-// and has read none of its transcript (SessionFile) the boundary it began at:
-// the first record stamped after StartedAt (claudesource.RecordingStart). A
+// and has read none of its first transcript (SessionFile, TranscriptEpoch 0)
+// the boundary it began at: the first record stamped after StartedAt
+// (claudesource.RecordingStart). A
 // conversation resumed here, from this folder or another, holds turns from
 // before then, which the recording never captures (CapturedAfterStart). With
 // the boundary its reads and ownership checks start past them, as from a
@@ -662,16 +663,30 @@ func RecordingStartedBoundary(state *RecordingState) bool {
 // reports whether it set one.
 func DeriveStartBoundary(projectRoot string, state *RecordingState) (bool, error) {
 	if adapters.CanonicalAdapterName(state.AdapterName) != "claude-code" || state.SessionFile == "" ||
-		RecordingStartedBoundary(state) || state.SourceOffset != 0 {
+		RecordingStartedBoundary(state) || state.SourceOffset != 0 || state.TranscriptEpoch != 0 {
 		return false, nil
 	}
 	start, err := claudesource.RecordingStart(state.SessionFile, state.StartedAt)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil // gone: the stat each caller takes before its read reports it
+	}
 	if err != nil || start == 0 {
 		return false, err
 	}
 	state.StartOffset, state.StartOffsetKnown, state.SourceOffset = start, true, start
 	seedTitle(projectRoot, state)
 	return true, nil
+}
+
+// KeepStartBoundary saves the transcript and start boundary DeriveStartBoundary
+// gave state to its recording on disk, which a batch reads and commits its
+// cursor against.
+func KeepStartBoundary(state *RecordingState) error {
+	return UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *RecordingState) {
+		s.SessionFile = state.SessionFile
+		s.StartOffset, s.StartOffsetKnown, s.SourceOffset = state.StartOffset, state.StartOffsetKnown, state.SourceOffset
+		s.LastTitleSHA256, s.StartTitleSHA256 = state.LastTitleSHA256, state.StartTitleSHA256
+	})
 }
 
 // bindHookTranscript binds the transcript Claude Code named on a hook's stdin

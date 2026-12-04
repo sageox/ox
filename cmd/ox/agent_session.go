@@ -1289,10 +1289,17 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 	if err := session.RecoverRawAppendAt(rawPath, state.SourceOffset, state.TranscriptEpoch); err != nil {
 		return nil, err
 	}
-	// a transcript the recording has read nothing of yet, such as one stop
-	// just discovered, is read and checked from where the recording began in it
-	if _, err := session.DeriveStartBoundary(projectRoot, state); err != nil {
+	// A transcript the recording has read nothing of yet, such as one stop just
+	// discovered, is read and checked from where the recording began in it. The
+	// start is kept on disk first: the drain commits its cursor there.
+	began, err := session.DeriveStartBoundary(projectRoot, state)
+	if err != nil {
 		return nil, fmt.Errorf("find where the recording began in its transcript: %w", err)
+	}
+	if began {
+		if err := session.KeepStartBoundary(state); err != nil {
+			return nil, fmt.Errorf("keep where the recording began in its transcript: %w", err)
+		}
 	}
 	hasIncrementalEntries := session.HasSubstantiveEntries(rawPath)
 	for _, event := range state.Lifecycle {
