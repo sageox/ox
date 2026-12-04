@@ -1,8 +1,6 @@
 {
-  "_comment": "SageOx CLI release signatures - regenerate with: SAGEOX_CLI_SIGNING_KEY=... go run ./scripts/sign-manifest",
+  "_comment": "SageOx CLI release public key. Signatures are generated at release time (SAGEOX_CLI_SIGNING_KEY=... go run ./scripts/sign-manifest) and embedded via ldflags; the release job warns (and continues) if its signing key differs from public_key here.",
   "schema_version": "1",
-  "public_key": "a1g2w1WQmOzdfwXvYPyzGZ7gD47qi3dPSCDZF7ObFnU=",
-  "signatures": {
-    "redaction": "YmXPZCqdeELTVmEXs435s0jnmg/iuFVhlehb+nV0iw9z5DUnBJXNgEnfF3qQauj9rYx18Xko2OBVnBlYRskcCg=="
-  }
+  "public_key": "e4iXZXdY+sIUPvfZNLGMuEK4SE0VUTXMGoGWoyVTTWs=",
+  "signatures": {}
 }
