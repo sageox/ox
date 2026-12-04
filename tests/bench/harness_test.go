@@ -1,0 +1,199 @@
+//go:build unix
+
+package bench
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+
+	"github.com/sageox/ox/internal/testguard"
+)
+
+// testing runs a benchmark function several times while it picks b.N, and
+// b.Cleanup and b.TempDir end with each of those runs. Fixtures that take
+// seconds to build (a seeded project, a long session, a cloned corpus) are
+// built once per process instead, and removed when the process exits.
+var (
+	exitMu    sync.Mutex
+	exitFuncs []func()
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	exitMu.Lock()
+	for i := len(exitFuncs) - 1; i >= 0; i-- {
+		exitFuncs[i]()
+	}
+	exitMu.Unlock()
+	os.Exit(code)
+}
+
+func atExit(f func()) {
+	exitMu.Lock()
+	defer exitMu.Unlock()
+	exitFuncs = append(exitFuncs, f)
+}
+
+// get returns a process-wide fixture, failing the benchmark if it could not
+// be built.
+func get[T any](b *testing.B, fixture func() (T, error)) T {
+	b.Helper()
+	v, err := fixture()
+	if err != nil {
+		b.Fatal(err)
+	}
+	return v
+}
+
+// oxBinary is the binary under test. ox finds an agent's adapter beside it.
+var oxBinary = sync.OnceValues(func() (string, error) {
+	path := os.Getenv(testguard.TestOxBinaryEnv)
+	if path == "" {
+		return "", fmt.Errorf("set %s to the ox binary to measure, with its adapters beside it (make build puts them all in bin/), or run make bench", testguard.TestOxBinaryEnv)
+	}
+	return filepath.Abs(path)
+})
+
+const seedScript = "claude-plugin/evals/scaffold/seed.sh"
+
+// repoRoot is the checkout these benchmarks run from; go test starts them in
+// tests/bench. The seeded fixture and the CodeDB corpus come from it.
+var repoRoot = sync.OnceValues(func() (string, error) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(filepath.Join(root, seedScript)); err != nil {
+		return "", fmt.Errorf("run from tests/bench in an ox checkout: %w", err)
+	}
+	return root, nil
+})
+
+// sandbox runs ox with a HOME of its own and nothing that reaches the
+// network, a daemon, or the developer's sessions.
+type sandbox struct {
+	bin  string
+	dir  string // the project the commands run in
+	home string
+	env  []string
+}
+
+func newSandbox() (*sandbox, error) {
+	bin, err := oxBinary()
+	if err != nil {
+		return nil, err
+	}
+	tmp, err := os.MkdirTemp("", "ox-bench-")
+	if err != nil {
+		return nil, err
+	}
+	// Session markers live in /tmp/$USER/sageox, outside HOME. A USER of our
+	// own keeps them apart from the developer's live sessions.
+	user := "oxbench-" + filepath.Base(tmp)
+	atExit(func() {
+		_ = os.RemoveAll(tmp)
+		_ = os.RemoveAll(filepath.Join("/tmp", user))
+	})
+	s := &sandbox{bin: bin, dir: filepath.Join(tmp, "project"), home: filepath.Join(tmp, "home")}
+	for _, d := range []string{s.dir, s.home, filepath.Join(tmp, "tmp"), filepath.Join(tmp, "run")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	s.env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + s.home,
+		"USER=" + user,
+		"TMPDIR=" + filepath.Join(tmp, "tmp"),
+		"XDG_CONFIG_HOME=" + filepath.Join(s.home, ".config"),
+		"XDG_DATA_HOME=" + filepath.Join(s.home, ".local", "share"),
+		"XDG_CACHE_HOME=" + filepath.Join(s.home, ".cache"),
+		"XDG_STATE_HOME=" + filepath.Join(s.home, ".local", "state"),
+		"XDG_RUNTIME_DIR=" + filepath.Join(tmp, "run"),
+		"OX_NO_DAEMON=1",
+		"SAGEOX_DAEMON=false",
+		// Port 9 on loopback has no listener, so a cloud call fails at once
+		// instead of measuring the network. The proxy does the same for any
+		// other host.
+		"SAGEOX_ENDPOINT=http://127.0.0.1:9",
+		"HTTPS_PROXY=http://127.0.0.1:9",
+		"HTTP_PROXY=http://127.0.0.1:9",
+		"DO_NOT_TRACK=1",
+		"SAGEOX_TELEMETRY=false",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=Bench", "GIT_AUTHOR_EMAIL=bench@example.com",
+		"GIT_COMMITTER_NAME=Bench", "GIT_COMMITTER_EMAIL=bench@example.com",
+		"AGENT_ENV=claude-code",
+	}
+	return s, nil
+}
+
+// seededSandbox is a sandbox whose project is initialized for SageOx from the
+// eval scaffold's offline fixture: team context, a local-only Ledger with
+// sixteen sessions, and fake auth.
+func seededSandbox() (*sandbox, error) {
+	s, err := newSandbox()
+	if err != nil {
+		return nil, err
+	}
+	root, err := repoRoot()
+	if err != nil {
+		return nil, err
+	}
+	seed := exec.Command("bash", filepath.Join(root, seedScript))
+	seed.Dir, seed.Env = s.dir, s.env
+	if out, err := seed.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("seed the sandbox: %v\n%s", err, out)
+	}
+	return s, nil
+}
+
+// result is one command's output and its process's peak resident memory.
+type result struct {
+	stdout, stderr string
+	rss            int64 // bytes
+}
+
+// call runs ox in the sandbox's project.
+func (s *sandbox) call(stdin string, args ...string) (result, error) {
+	cmd := exec.Command(s.bin, args...)
+	cmd.Dir, cmd.Env = s.dir, s.env
+	cmd.Stdin = strings.NewReader(stdin)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return result{}, fmt.Errorf("ox %s: %v\n%s", strings.Join(args, " "), err, stderr.String())
+	}
+	return result{stdout: stdout.String(), stderr: stderr.String(), rss: peakRSS(cmd.ProcessState)}, nil
+}
+
+// run is call for a measured loop. A command that fails ends the benchmark:
+// failing early is fast, and would read as a speedup.
+func (s *sandbox) run(b *testing.B, stdin string, args ...string) result {
+	b.Helper()
+	r, err := s.call(stdin, args...)
+	if err != nil {
+		b.Fatal(err)
+	}
+	return r
+}
+
+// peakRSS is the process's maximum resident set size in bytes.
+func peakRSS(ps *os.ProcessState) int64 {
+	ru, ok := ps.SysUsage().(*syscall.Rusage)
+	if !ok {
+		return 0
+	}
+	if runtime.GOOS == "darwin" {
+		return ru.Maxrss // bytes on darwin
+	}
+	return ru.Maxrss * 1024 // KiB on Linux and the BSDs
+}

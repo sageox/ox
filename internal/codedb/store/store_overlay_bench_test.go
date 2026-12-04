@@ -19,15 +19,21 @@ type benchDoc struct {
 // into every document so cross-index queries can match everywhere.
 func seedIndex(b *testing.B, idx bleve.Index, prefix string, n int, shared string) {
 	b.Helper()
+	// One batch, as the indexer writes the code index. A commit per document
+	// made the on-disk baseline's setup take most of a 6.5-minute package run.
+	batch := idx.NewBatch()
 	for i := 0; i < n; i++ {
 		doc := benchDoc{
 			Content:  fmt.Sprintf("%s document number %d with %s searchable content", prefix, i, shared),
 			FilePath: fmt.Sprintf("src/%s/file_%d.go", prefix, i),
 			Language: "go",
 		}
-		if err := idx.Index(fmt.Sprintf("%s_%d", prefix, i), doc); err != nil {
+		if err := batch.Index(fmt.Sprintf("%s_%d", prefix, i), doc); err != nil {
 			b.Fatalf("index doc %s_%d: %v", prefix, i, err)
 		}
+	}
+	if err := idx.Batch(batch); err != nil {
+		b.Fatalf("index %d %s docs: %v", n, prefix, err)
 	}
 }
 

@@ -1025,7 +1025,7 @@ func TestExtract_LargeFile(t *testing.T) {
 		var b strings.Builder
 		b.WriteString("package main\n\n")
 		for i := range methods {
-			fmt.Fprintf(&b, "func (s *Server) Handle%[1]d(ctx context.Context, req *Request%[1]d) (*Response%[1]d, error) {\n\treturn s.impl.Handle%[1]d(ctx, req)\n}\n\n", i)
+			fmt.Fprintf(&b, goMethodTemplate, i)
 		}
 		start := time.Now()
 		syms, _ := Extract(b.String(), "go")
