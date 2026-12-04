@@ -2,7 +2,7 @@
 
 .PHONY: check-no-git-lfs-shell check-raw-writer-chokepoint check-session-meta-rmw check-codedb-guarded-open check-test-tiers test-tiers
 .PHONY: test-all-split test-split-slots test-split-slot test-fast-split-slots test-fast-split-slot coverage-merge-unit warm-test-cache coverage-integration-profile coverage-merge
-.PHONY: help build build-ox build-adapters build-acceptance install install-adapters uninstall uninstall-ox uninstall-adapters clean dev run test test-cover test-timings test-all test-slow test-fuzz test-browser test-integration test-acceptance test-acceptance-cover test-acceptance-run test-release test-release-coverage test-release-unit test-release-acceptance test-release-twins test-release-slow test-slow-slot check-release-stages release-stages release-final-stage test-agents test-agents-scoping test-preflight test-digital-twin test-digital-twin-cover test-cloud-api-twin test-ledger-twin eval eval-smoke eval-no-bash eval-scaffold-check test-sequential test-profile test-watch coverage coverage-report coverage-func coverage-baseline coverage-diff coverage-check coverage-ratchet coverage-ratchet-diff coverage-ratchet-test build-cover coverage-integration smoke-test lint lint-test-env format release release-snapshot dist install-hooks docs docs-check docs-publish plan-review plan-review-check refresh-friction-catalog bump-version verify-version check-release-drift beads-setup
+.PHONY: help build build-ox build-adapters build-acceptance install install-adapters uninstall uninstall-ox uninstall-adapters clean dev run test test-cover test-timings test-all test-slow test-fuzz test-browser test-integration test-acceptance test-acceptance-cover test-acceptance-run test-release test-release-coverage test-release-unit test-release-acceptance test-release-twins test-release-slow test-slow-slot check-release-stages release-stages release-final-stage test-agents test-agents-scoping test-preflight test-digital-twin test-digital-twin-cover test-cloud-api-twin test-ledger-twin eval eval-smoke eval-no-bash eval-scaffold-check bench bench-compare test-sequential test-profile test-watch coverage coverage-report coverage-func coverage-baseline coverage-diff coverage-check coverage-ratchet coverage-ratchet-diff coverage-ratchet-test build-cover coverage-integration smoke-test lint lint-test-env format release release-snapshot dist install-hooks docs docs-check docs-publish plan-review plan-review-check refresh-friction-catalog bump-version verify-version check-release-drift beads-setup
 
 # Variables
 GO := go
@@ -810,6 +810,22 @@ eval-no-bash: build-ox ## Cases that need no Bash grant (tag: no-bash) — for m
 eval-scaffold-check: build-ox ## Prove the eval sandbox seeds and `ox agent prime` runs offline in it (free)
 	@bash claude-plugin/evals/scaffold/check.sh "$(CURDIR)/bin/ox"
 
+# Benchmarks of paths people and AI coworkers wait on: CodeDB indexing and
+# search, symbol extraction, secret redaction, session capture, Ledger search,
+# and the ox binary itself (tests/bench). docs/guides/benchmarks.md.
+BENCH_PACKAGES := ./internal/codedb/index ./internal/codedb/search ./internal/codedb/store ./internal/codedb/symbols \
+	./internal/secretguard ./internal/session ./internal/ledgersearch ./tests/bench
+BENCH_COUNT ?= 6
+BENCH_BASE ?=
+BENCH_OUT ?=
+BENCH_ARGS ?=
+
+bench: ## Run the benchmarks once on this checkout, built as releases are (BENCH_ARGS="--bench Hook")
+	@python3 scripts/bench_compare.py --head-only --count 1 --packages "$(BENCH_PACKAGES)" --adapters "$(ADAPTERS)" $(if $(BENCH_OUT),--out "$(BENCH_OUT)") $(BENCH_ARGS)
+
+bench-compare: ## Compare benchmarks with the last release (BENCH_BASE=<rev>); fails on a regression, see summary.json status
+	@python3 scripts/bench_compare.py --packages "$(BENCH_PACKAGES)" --adapters "$(ADAPTERS)" --count $(BENCH_COUNT) $(if $(BENCH_BASE),--base "$(BENCH_BASE)") $(if $(BENCH_OUT),--out "$(BENCH_OUT)") $(BENCH_ARGS)
+
 test-sequential: ## Run tests sequentially (for debugging race conditions)
 	$(call say,"Running tests sequentially...")
 	@$(TIME_CMD) $(GOTESTSUM) --format $(GOTESTSUM_FMT) $(GOTESTSUM_LEAN) -- -race -p 1 -parallel 1 -coverprofile=coverage.out -covermode=atomic ./...
@@ -873,7 +889,7 @@ coverage-ratchet-diff: test-all ## Enforce package + changed-line coverage vs CO
 	@python3 scripts/coverage_ratchet.py coverage.out --require-provenance coverage.out.provenance.json --diff-base $(COVERAGE_BASE)
 
 coverage-ratchet-test: ## Test the coverage ratchet parser and failure semantics
-	@cd scripts && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest $(if $(or $(filter 1,$(V)),$(filter 1,$(RUNNER_DEBUG))),-v,) coverage_ratchet_test.py test_tiers_test.py test_metrics_test.py test_split_test.py session_import_testbed_test.py session_import_fixture_test.py make_install_test.py install_sh_test.py
+	@cd scripts && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest $(if $(or $(filter 1,$(V)),$(filter 1,$(RUNNER_DEBUG))),-v,) coverage_ratchet_test.py test_tiers_test.py test_metrics_test.py test_split_test.py session_import_testbed_test.py session_import_fixture_test.py make_install_test.py install_sh_test.py bench_compare_test.py
 
 # The instrumented binary lands in its OWN directory, not shared bin/, because
 # ox discovers adapters as siblings of the running binary. In bin/ it saw every
