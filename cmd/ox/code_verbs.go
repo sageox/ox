@@ -9,7 +9,6 @@ package main
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 )
@@ -166,13 +165,16 @@ Examples:
 var codeLogCmd = &cobra.Command{
 	Use:   "log <path>",
 	Short: "Commits touching <path> (git history via the index)",
-	Long: `Show commits that touched <path> using the indexed git history.
+	Long: fmt.Sprintf(`Show commits that touched <path> using the indexed git history.
+
+The index keeps the list of files a commit changed for %d days, so older
+commits are not listed. For those, run: git log -- <path>
 
 Equivalent DSL:  ox code search "" file:<path> type:commit [author:...] [after:...] [before:...]
 
 Examples:
   ox code log internal/codedb/
-  ox code log cmd/ox/code.go --author rupak --after 2026-04-01`,
+  ox code log cmd/ox/code.go --author rupak --after 2026-04-01`, diffRetentionDays),
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := validatePathArg("log", args[0]); err != nil {
@@ -202,16 +204,6 @@ Examples:
 			if verr != nil {
 				return verr
 			}
-		}
-
-		// The CodeDB commit-search executor requires at least one of
-		// author:/before:/after:/message: alongside file: (the file filter
-		// alone does not satisfy the "give the planner some bound" check in
-		// translate.go). When the agent passes no filters, default --after
-		// to one year ago so `ox code log <path>` always returns something
-		// useful instead of erroring.
-		if author == "" && after == "" && before == "" {
-			after = time.Now().AddDate(-1, 0, 0).Format("2006-01-02")
 		}
 
 		if author != "" {

@@ -12,6 +12,9 @@ Commits touching \<path> (git history via the index)
 
 Show commits that touched \<path> using the indexed git history.
 
+The index keeps the list of files a commit changed for 90 days, so older
+commits are not listed. For those, run: git log -- \<path>
+
 Equivalent DSL:  ox code search "" file:\<path> type:commit [author:...] [after:...] [before:...]
 
 Examples:

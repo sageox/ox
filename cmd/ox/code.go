@@ -164,6 +164,21 @@ parse the status field before treating output as results.`,
 	},
 }
 
+// commitFileHistoryNote is the guidance for a commit search filtered by file,
+// and "" for any other query. Such a search matches a commit on the files it
+// changed, a list index maintenance drops after store.DiffRetention, so older
+// commits are missing from its results.
+func commitFileHistoryNote(query string) string {
+	parsed, err := search.ParseQuery(query)
+	if err != nil || parsed.Type != search.SearchTypeCommit || (parsed.Filters.File == "" && parsed.Filters.NegFile == "") {
+		return ""
+	}
+	return fmt.Sprintf("The index keeps the files a commit changed for %d days, so older commits are not listed. For those: git log -- <path>.", diffRetentionDays)
+}
+
+// diffRetentionDays is store.DiffRetention in days, for copy.
+const diffRetentionDays = int(store.DiffRetention / (24 * time.Hour))
+
 // runCodeSearch is the shared executor used by `ox code search` and the verb
 // wrappers (`ox code callers`, `callees`, `defs`, `refs`, `log`). All callers
 // build a DSL query string; this function does the index check, dirty-overlay
@@ -269,6 +284,12 @@ func runCodeSearch(cmd *cobra.Command, query string) error {
 				compact.Guidance += " "
 			}
 			compact.Guidance += "Tip: refine with `type:symbol` for defs, `calledby:<name>`/`calls:<name>` for the resolved call graph, `type:pr`/`type:issue` for indexed GitHub records, or `before:`/`after:` to scope by time."
+		}
+		if note := commitFileHistoryNote(query); note != "" {
+			if compact.Guidance != "" {
+				compact.Guidance += " "
+			}
+			compact.Guidance += note
 		}
 		jsonOut, err = cli.MarshalJSONIndent(compact)
 		if err != nil {
