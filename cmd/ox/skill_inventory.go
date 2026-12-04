@@ -127,11 +127,19 @@ var skillReconcileWaiting = func() {}
 // reconciling the same repository, so once it finishes this call finds the
 // inventory current or brings it current itself. Past skillReconcileWait prime
 // still refuses, as it does for every other reconcile error.
+//
+// The wait is counted from the first attempt that finds the other process, not
+// from the call: a slow first attempt must not use it up.
 func reconcileSkillInventoryForPrime(projectRoot string) (changed int, withheld []skillmanager.TeamSkillDecision, err error) {
-	deadline := time.Now().Add(skillReconcileWait)
+	var deadline time.Time
 	for {
 		changed, withheld, err = reconcileSkillInventoryIfStale(projectRoot)
-		if !errors.Is(err, skillmanager.ErrApplyInProgress) || !time.Now().Before(deadline) {
+		if !errors.Is(err, skillmanager.ErrApplyInProgress) {
+			return changed, withheld, err
+		}
+		if deadline.IsZero() {
+			deadline = time.Now().Add(skillReconcileWait)
+		} else if !time.Now().Before(deadline) {
 			return changed, withheld, err
 		}
 		skillReconcileWaiting()
