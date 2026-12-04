@@ -435,7 +435,7 @@ what ox sent before device labels existed.
   it identifies a machine.
 - The OS account name, not a git-config or profile name.
 - Allowlisted to `[A-Za-z0-9._-]`, truncated to 32 (user) + 63 (host).
-- Never the local machine id from `internal/signature` — that value is an
+- Never a local machine id — such a value would be an
   HMAC key, and transmitting it would leak a local secret.
 
 ---
