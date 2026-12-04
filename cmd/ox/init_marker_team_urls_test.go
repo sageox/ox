@@ -39,7 +39,7 @@ func TestUpdateMarkerWithCachedURLs_WritesNoTeamURLs(t *testing.T) {
 	sageoxDir := t.TempDir()
 	const repoID = "repo_01936a4e-8f2b-7c3d-9e1a-123456789abc"
 	markerPath := filepath.Join(sageoxDir, ".repo_"+extractUUIDSuffix(repoID))
-	require.NoError(t, os.WriteFile(markerPath, []byte(`{"repo_id":"`+repoID+`","endpoint":"`+endpointURL+`"}`), 0o644))
+	require.NoError(t, os.WriteFile(markerPath, []byte(`{"repo_id":"`+repoID+`","endpoint":"`+endpointURL+`","init_by_github":"octocat"}`), 0o644))
 
 	require.NoError(t, updateMarkerWithCachedURLs(sageoxDir, repoID, endpointURL))
 
@@ -52,4 +52,5 @@ func TestUpdateMarkerWithCachedURLs_WritesNoTeamURLs(t *testing.T) {
 		assert.NotContains(t, string(raw), leaked)
 	}
 	assert.Equal(t, ledgerURL, marker["ledger_url"])
+	assert.Equal(t, "octocat", marker["init_by_github"])
 }

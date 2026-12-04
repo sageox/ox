@@ -68,11 +68,10 @@ func TestCheckDuplicateRepoMarkers_TwoSameEndpoint_Detected(t *testing.T) {
 
 	// marker B: a teammate's registration
 	writeMarkerFile(t, sageoxDir, ".repo_bbb222", map[string]string{
-		"repo_id":       "repo_bbb222",
-		"endpoint":      "https://sageox.ai",
-		"init_at":       "2026-02-22T14:00:00Z",
-		"init_by_email": "bob@example.com",
-		"init_by_name":  "Person B",
+		"repo_id":        "repo_bbb222",
+		"endpoint":       "https://sageox.ai",
+		"init_at":        "2026-02-22T14:00:00Z",
+		"init_by_github": "octocat",
 	})
 
 	result := checkDuplicateRepoMarkers(false)
@@ -91,6 +90,9 @@ func TestCheckDuplicateRepoMarkers_TwoSameEndpoint_Detected(t *testing.T) {
 	}
 	if !strings.Contains(result.detail, "current") {
 		t.Errorf("expected detail to mark current registration, got: %s", result.detail)
+	}
+	if !strings.Contains(result.detail, "@octocat") {
+		t.Errorf("expected detail to show GitHub login, got: %s", result.detail)
 	}
 	if !strings.Contains(result.detail, "Person A") {
 		t.Errorf("expected detail to show creator name, got: %s", result.detail)

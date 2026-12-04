@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Improved
 
+- New `ox init` repo markers omit your name and email. They include your GitHub username only when Ox has already verified it.
+
 - **Code search finds class-field handlers, private methods and TypeScript type aliases** — JavaScript and TypeScript functions held in class fields (`handleClick = () => …`), private methods and fields (`#reset`), TypeScript type aliases and abstract classes now show up in `type:symbol`, and calls to them in `calls:` and `calledby:`. A call to a function that shares its name with a TypeScript type alias is no longer ambiguous. `ox code index --full` brings an existing index up to date.
 
 ### Fixed
