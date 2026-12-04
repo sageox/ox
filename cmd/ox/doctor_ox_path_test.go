@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -206,45 +207,121 @@ func TestDoctorFixSlugOxInPath_ShowsTheRepairWithoutVerbose(t *testing.T) {
 	assert.Contains(t, out.String(), "To undo")
 }
 
-// `ox doctor --json --fix-slug ox-in-path` must describe the check the way a
-// full `ox doctor --json` does: programs find a check and its fix by slug.
-// Failure prevented: the machine-level JSON has no slug or fix_level, so a
-// caller cannot tell which check it got or how to repair it.
-func TestDoctorFixSlugOxInPath_JSONNamesTheCheckAndItsFix(t *testing.T) {
-	skipIfSystemPathHasOx(t)
-	zsh, err := exec.LookPath("zsh")
-	if err != nil {
-		t.Skip("zsh is required: the check probes the hook shell")
+// stubOxInPathCheck makes the command run the real check against an ox it
+// cannot find in the hook shell, without starting a shell.
+func stubOxInPathCheck(t *testing.T) {
+	t.Helper()
+	old := newOxInPathCheck
+	newOxInPathCheck = func() *checks.OxInPathCheck {
+		return checks.NewOxInPathCheckForTest(
+			func(string) (string, error) { return "", exec.ErrNotFound },
+			func(context.Context, string, string) (string, error) { return "", checks.ErrNotFoundInShell },
+			func() (string, error) { return "/opt/ox/bin/ox", nil })
 	}
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("SHELL", zsh)
-	t.Setenv("ZDOTDIR", "")
-	// opted out: the check reports the line to add, so the result stays a warning
-	t.Setenv("SAGEOX_NO_MODIFY_PATH", "1")
-	t.Chdir(t.TempDir())
+	t.Cleanup(func() { newOxInPathCheck = old })
+}
 
+func doctorJSON(t *testing.T, run func()) JSONDoctorOutput {
+	t.Helper()
 	oldCfg := cfg
 	cfg = &config.Config{JSON: true}
 	t.Cleanup(func() { cfg = oldCfg })
-
 	var out bytes.Buffer
 	doctorCmd.SetOut(&out)
 	t.Cleanup(func() { doctorCmd.SetOut(nil) })
 
-	_ = runMachineLevelDoctor(doctorCmd, []string{CheckSlugOxInPath})
+	run()
 
 	var got JSONDoctorOutput
 	require.NoError(t, json.Unmarshal(out.Bytes(), &got), out.String())
 	require.Len(t, got.Categories, 1, out.String())
 	require.Len(t, got.Categories[0].Checks, 1, out.String())
-	check := got.Categories[0].Checks[0]
-	assert.Equal(t, "warning", check.Status, out.String())
-	assert.Equal(t, CheckSlugOxInPath, check.Slug, out.String())
-	assert.Equal(t, string(FixLevelConfirm), check.FixLevel, out.String())
-	require.Len(t, got.AvailableFixes, 1, out.String())
-	assert.Equal(t, CheckSlugOxInPath, got.AvailableFixes[0].Slug)
-	assert.NoFileExists(t, filepath.Join(home, ".zshenv"), "opted out: nothing is written")
+	return got
+}
+
+// `ox doctor --json` names the check by slug and lists its repair in
+// available_fixes only when that repair can change the result. A person who
+// opted out, or a repair that already ran, gets the steps instead.
+// Failure prevented: the machine-level JSON has no slug, or doctor tells a
+// person who set SAGEOX_NO_MODIFY_PATH=1 to run the repair that refuses to run.
+func TestOxInPathJSON_OffersTheRepairOnlyWhereItCanRun(t *testing.T) {
+	tests := []struct {
+		name        string
+		optOut      bool
+		run         func()
+		wantOffered bool
+	}{
+		{
+			name:        "ox doctor, ~/.zshenv writable",
+			run:         func() { displayDoctorResults(doctorCmd, ecosystemOxInPath(doctorOptions{}), doctorOptions{}) },
+			wantOffered: true,
+		},
+		{
+			name:   "ox doctor, opted out",
+			optOut: true,
+			run:    func() { displayDoctorResults(doctorCmd, ecosystemOxInPath(doctorOptions{}), doctorOptions{}) },
+		},
+		{
+			name:   "ox doctor --fix-slug ox-in-path, opted out",
+			optOut: true,
+			run:    func() { _ = runMachineLevelDoctor(doctorCmd, []string{CheckSlugOxInPath}) },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("SHELL", "/bin/zsh")
+			t.Setenv("ZDOTDIR", "")
+			t.Setenv("SAGEOX_NO_MODIFY_PATH", "")
+			if tt.optOut {
+				t.Setenv("SAGEOX_NO_MODIFY_PATH", "1")
+			}
+			stubOxInPathCheck(t)
+
+			got := doctorJSON(t, tt.run)
+
+			check := got.Categories[0].Checks[0]
+			assert.Equal(t, "warning", check.Status, check.Message)
+			assert.Equal(t, CheckSlugOxInPath, check.Slug, "the slug still names the check")
+			if tt.wantOffered {
+				assert.Equal(t, string(FixLevelConfirm), check.FixLevel)
+				require.Len(t, got.AvailableFixes, 1)
+				assert.Equal(t, CheckSlugOxInPath, got.AvailableFixes[0].Slug)
+			} else {
+				assert.Equal(t, string(FixLevelCheckOnly), check.FixLevel)
+				assert.Empty(t, got.AvailableFixes, "the repair cannot run here")
+			}
+			assert.NoFileExists(t, filepath.Join(home, ".zshenv"))
+		})
+	}
+}
+
+// ecosystemOxInPath builds the Ecosystem category the way a full doctor run does.
+func ecosystemOxInPath(opts doctorOptions) []checkCategory {
+	return enrichWithFixMetadata([]checkCategory{{name: "Ecosystem", checks: []checkResult{runOxInPathCheck(opts)}}})
+}
+
+// The summary tells the person what to run next. For a repair that cannot run
+// here it must not name that repair.
+// Failure prevented: an opted-out person runs the suggested command and gets
+// the same warning back.
+func TestDoctorFixSlugOxInPath_DoesNotSuggestItselfWhenOptedOut(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SHELL", "/bin/zsh")
+	t.Setenv("ZDOTDIR", "")
+	t.Setenv("SAGEOX_NO_MODIFY_PATH", "1")
+	stubOxInPathCheck(t)
+
+	var out bytes.Buffer
+	doctorCmd.SetOut(&out)
+	t.Cleanup(func() { doctorCmd.SetOut(nil) })
+	_ = runMachineLevelDoctor(doctorCmd, []string{CheckSlugOxInPath})
+
+	assert.Contains(t, out.String(), "SAGEOX_NO_MODIFY_PATH is set", "the reason reaches the person")
+	assert.NotContains(t, out.String(), "--fix-slug "+CheckSlugOxInPath)
+	assert.NotContains(t, out.String(), "[confirm]")
 }
 
 func TestMachineLevelOptions_AlwaysUsesTheFullView(t *testing.T) {

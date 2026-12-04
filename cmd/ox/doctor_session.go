@@ -220,9 +220,13 @@ func convertDoctorResult(dr doctor.CheckResult) checkResult {
 	case doctor.StatusPass:
 		return PassedCheck(dr.Name, dr.Message)
 	case doctor.StatusFail:
-		return FailedCheck(dr.Name, dr.Message, dr.Fix)
+		r := FailedCheck(dr.Name, dr.Message, dr.Fix)
+		r.manualOnly = dr.ManualOnly
+		return r
 	case doctor.StatusWarn:
-		return WarningCheck(dr.Name, dr.Message, dr.Fix)
+		r := WarningCheck(dr.Name, dr.Message, dr.Fix)
+		r.manualOnly = dr.ManualOnly
+		return r
 	case doctor.StatusSkip:
 		return SkippedCheck(dr.Name, dr.Message, dr.Fix)
 	default:

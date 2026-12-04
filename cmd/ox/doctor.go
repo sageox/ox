@@ -46,6 +46,7 @@ type checkResult struct {
 	fixLevel      FixLevel      // how fix should behave (from DoctorCheck metadata)
 	slug          string        // unique identifier for programmatic reference
 	requiresAgent bool          // indicates this issue requires `ox agent doctor` to resolve
+	manualOnly    bool          // the check's repair cannot resolve this result; it is not offered
 }
 
 // PassedCheck creates a passed check result
@@ -1371,6 +1372,12 @@ func enrichCheckResult(check *checkResult) {
 		if strings.EqualFold(dc.Name, check.name) {
 			check.slug = slug
 			check.fixLevel = dc.FixLevel
+			// the check said its repair cannot resolve this result: keep the slug
+			// that names the check, but do not offer the repair in the badge,
+			// the hint, or available_fixes
+			if check.manualOnly {
+				check.fixLevel = FixLevelCheckOnly
+			}
 			return
 		}
 	}

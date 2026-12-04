@@ -46,19 +46,10 @@ type ZshenvOutcome struct {
 // for the person to add.
 func EnsureZshenvPath(home, dir string) ZshenvOutcome {
 	out := ZshenvOutcome{}
-	if home == "" {
-		out.Reason = "the home directory is unknown"
-		return out
+	if home != "" {
+		out.Path = filepath.Join(home, ".zshenv")
 	}
-	out.Path = filepath.Join(home, ".zshenv")
-
-	// the directory lands inside one line of a file every zsh runs, as one
-	// PATH entry: a newline ends the line and a colon makes a second entry
-	if strings.ContainsAny(dir, "\r\n:") {
-		out.Reason = "the install directory has a newline, carriage return or colon in its name"
-		return out
-	}
-	if reason := zshenvOffLimits(out.Path); reason != "" {
+	if reason := zshenvRefusal(home, dir); reason != "" {
 		out.Reason = reason
 		return out
 	}
@@ -91,6 +82,21 @@ func EnsureZshenvPath(home, dir string) ZshenvOutcome {
 	}
 	out.Changed = true
 	return out
+}
+
+// zshenvRefusal says why EnsureZshenvPath must not write dir into the
+// ~/.zshenv under home, or "" when it may. The check also asks it before a
+// repair runs, so that doctor does not offer a repair it would refuse.
+func zshenvRefusal(home, dir string) string {
+	if home == "" {
+		return "the home directory is unknown"
+	}
+	// the directory lands inside one line of a file every zsh runs, as one
+	// PATH entry: a newline ends the line and a colon makes a second entry
+	if strings.ContainsAny(dir, "\r\n:") {
+		return "the install directory has a newline, carriage return or colon in its name"
+	}
+	return zshenvOffLimits(filepath.Join(home, ".zshenv"))
 }
 
 // zshenvOffLimits says why ox must not edit the startup file at path, or ""

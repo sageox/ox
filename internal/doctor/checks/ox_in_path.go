@@ -162,6 +162,9 @@ func (c *OxInPathCheck) Run(ctx context.Context, fix bool) doctor.CheckResult {
 				),
 				Fix: "These should be the same install. Remove the stale entry (old PATH " +
 					"directory or leftover binary) so hooks and your interactive shell agree.",
+				// the repair only moves a block of ours, and it already ran when fix is set
+				ManualOnly: fix || kind != shellZsh || !zshenvHasBlock(homeDir()) ||
+					zshenvRefusal(homeDir(), filepath.Dir(exePath)) != "",
 			}
 		}
 		// A block written before it skipped a directory already on PATH still
@@ -214,13 +217,17 @@ func (c *OxInPathCheck) Run(ctx context.Context, fix bool) doctor.CheckResult {
 					exePath,
 				),
 				Fix: fixText,
+				// the repair writes ~/.zshenv only for zsh, only where it may, and
+				// it already ran when fix is set
+				ManualOnly: fix || kind != shellZsh || zshenvRefusal(homeDir(), dir) != "",
 			}
 		}
 		return doctor.CheckResult{
-			Name:    c.Name(),
-			Status:  doctor.StatusWarn,
-			Message: "ox is not installed",
-			Fix:     notInstalledFixText,
+			Name:       c.Name(),
+			Status:     doctor.StatusWarn,
+			Message:    "ox is not installed",
+			Fix:        notInstalledFixText,
+			ManualOnly: true,
 		}
 
 	default:
@@ -241,8 +248,10 @@ func (c *OxInPathCheck) Run(ctx context.Context, fix bool) doctor.CheckResult {
 func (c *OxInPathCheck) afterZshenvWrite(ctx context.Context, shellPath, exePath string, outcome ZshenvOutcome, added string) doctor.CheckResult {
 	undo := fmt.Sprintf("To undo, delete the lines from %q to %q.", zshenvBlockStart, zshenvBlockEnd)
 
-	// whatever else went wrong, an ox that comes first on the caller's PATH still wins
+	// whatever else went wrong, an ox that comes first on the caller's PATH still
+	// wins; and the repair just ran, so running it again changes nothing
 	keepShadow := func(r doctor.CheckResult) doctor.CheckResult {
+		r.ManualOnly = true
 		if winner := c.shadowingOx(exePath); winner != "" {
 			if r.Fix != "" {
 				r.Fix += "\n\n"
@@ -366,6 +375,8 @@ func shadowedResult(name, winner, exePath string) doctor.CheckResult {
 				"`brew install sageox/tap/ox` installs SageOx.",
 			winner, filepath.Dir(exePath), filepath.Dir(winner),
 		),
+		// the repair only appends to PATH, which cannot beat an ox that comes first
+		ManualOnly: true,
 	}
 }
 
