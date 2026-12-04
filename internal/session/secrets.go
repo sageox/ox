@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -1018,7 +1017,7 @@ func containsJSONFieldBoundary(match string) bool {
 	return jsonFieldBoundaryPattern.MatchString(match)
 }
 
-var jsonFieldBoundaryPattern = regexp.MustCompile(`,\s*(?:\\{1,8}n\\{0,8})?\s*\\{0,8}"(?:\\.|[^"\\])*\\{0,8}"\s*:`)
+var jsonFieldBoundaryPattern = regexp.MustCompile(`,\s*(?:\\{1,8}[ntr]\\{0,8})?\s*\\{0,8}"(?:\\.|[^"\\])*\\{0,8}"\s*:`)
 
 // patternMatchSpans scans connection strings separately after real JSON field
 // boundaries. Without the rescan, an uncredentialed URL can consume a later
@@ -1066,11 +1065,9 @@ func connectionStringSpansInRange(pattern *regexp.Regexp, input string, start, e
 		for _, match := range matches {
 			matchStart, matchEnd := scanStart+match[0], scanStart+match[1]
 			if matchStart == matchEnd {
-				// A caller-supplied pattern may match empty strings. Advance to
-				// guarantee progress, including for a match at end-of-range.
-				cursor = matchEnd + 1
-				restart = true
-				break
+				// FindAllStringIndex already enumerated the entire unchanged
+				// range. Ignore zero-width matches without rescanning its suffix.
+				continue
 			}
 			if boundary := firstJSONFieldBoundary(input, matchStart, matchEnd, candidates, structural); boundary >= 0 {
 				// A nested/escaped boundary was not available to the precomputed
@@ -1223,14 +1220,14 @@ func isJSONFieldBoundaryInTextDepth(input string, position, depth int) bool {
 	if isEmbeddedJSONFieldBoundary(input, position) {
 		return true
 	}
-	normalized := normalizeEscapedNewlinesOutsideStrings(input)
+	normalized := normalizeEscapedWhitespaceOutsideStrings(input)
 	if normalized != input && json.Valid([]byte(normalized)) {
-		normalizedPrefix := normalizeEscapedNewlinesOutsideStrings(input[:position])
+		normalizedPrefix := normalizeEscapedWhitespaceOutsideStrings(input[:position])
 		return isObjectFieldCommaAt(normalized, len(normalizedPrefix))
 	}
-	decoded, err := strconv.Unquote(`"` + input + `"`)
+	decoded, err := decodeJSONString(`"` + input + `"`)
 	if err == nil && position >= 0 && position <= len(input) {
-		decodedPrefix, prefixErr := strconv.Unquote(`"` + input[:position] + `"`)
+		decodedPrefix, prefixErr := decodeJSONString(`"` + input[:position] + `"`)
 		if prefixErr == nil && isObjectFieldCommaAt(decoded, len(decodedPrefix)) {
 			return true
 		}
@@ -1282,7 +1279,7 @@ func isEmbeddedJSONFieldBoundary(input string, position int) bool {
 	return false
 }
 
-func normalizeEscapedNewlinesOutsideStrings(input string) string {
+func normalizeEscapedWhitespaceOutsideStrings(input string) string {
 	var builder strings.Builder
 	inString, escaped := false, false
 	for i := 0; i < len(input); i++ {
@@ -1303,8 +1300,18 @@ func normalizeEscapedNewlinesOutsideStrings(input string) string {
 			builder.WriteByte(c)
 			continue
 		}
-		if c == '\\' && i+1 < len(input) && input[i+1] == 'n' {
-			builder.WriteByte('\n')
+		if c == '\\' && i+1 < len(input) {
+			switch input[i+1] {
+			case 'n':
+				builder.WriteByte('\n')
+			case 'r':
+				builder.WriteByte('\r')
+			case 't':
+				builder.WriteByte('\t')
+			default:
+				builder.WriteByte(c)
+				continue
+			}
 			i++
 			continue
 		}
@@ -1340,11 +1347,11 @@ func isNestedJSONFieldBoundaryDepth(input string, position, depth int) bool {
 		}
 		if position > stringStart && position < i {
 			literal := input[stringStart : i+1]
-			decoded, err := strconv.Unquote(literal)
+			decoded, err := decodeJSONString(literal)
 			if err != nil {
 				return false
 			}
-			decodedPrefix, err := strconv.Unquote(input[stringStart:position] + `"`)
+			decodedPrefix, err := decodeJSONString(input[stringStart:position] + `"`)
 			if err != nil {
 				return false
 			}
@@ -1353,6 +1360,14 @@ func isNestedJSONFieldBoundaryDepth(input string, position, depth int) bool {
 		stringStart = -1
 	}
 	return false
+}
+
+func decodeJSONString(literal string) (string, error) {
+	var decoded string
+	if err := json.Unmarshal([]byte(literal), &decoded); err != nil {
+		return "", err
+	}
+	return decoded, nil
 }
 
 func isObjectFieldCommaAt(input string, position int) bool {

@@ -583,6 +583,30 @@ func TestRedactString_ConnectionStrings(t *testing.T) {
 			wantFind: false,
 		},
 		{
+			name:     "nested JSON with escaped slash in log prefix preserves fields",
+			input:    `{"output":"Migration\\/report: {\"database\":\"postgres://localhost:5432/app\",\"status\":\"slash migration failed\",\"owner\":\"slash.person@example.com (on call)\"}"}`,
+			expected: `{"output":"Migration\\/report: {\"database\":\"postgres://localhost:5432/app\",\"status\":\"slash migration failed\",\"owner\":\"slash.person@example.com (on call)\"}"}`,
+			wantFind: false,
+		},
+		{
+			name:     "escaped tab field separator preserves neighboring fields",
+			input:    `{"database":"postgres://localhost:5432/app",\t"status":"tab migration failed",\t"owner":"tab.person@example.com (on call)"}`,
+			expected: `{"database":"postgres://localhost:5432/app",\t"status":"tab migration failed",\t"owner":"tab.person@example.com (on call)"}`,
+			wantFind: false,
+		},
+		{
+			name:     "escaped carriage return field separator preserves neighboring fields",
+			input:    `{"database":"postgres://localhost:5432/app",\r"status":"carriage migration failed",\r"owner":"carriage.person@example.com (on call)"}`,
+			expected: `{"database":"postgres://localhost:5432/app",\r"status":"carriage migration failed",\r"owner":"carriage.person@example.com (on call)"}`,
+			wantFind: false,
+		},
+		{
+			name:     "escaped tab inside a credential remains part of the secret",
+			input:    `{"url":"postgres://app:secret\\tvalue@db.example.com/prod"}`,
+			expected: `{"url":"[REDACTED_CONNECTION_STRING]"}`,
+			wantFind: true,
+		},
+		{
 			name:     "field names may contain punctuation digits and unicode",
 			input:    `{"url":"postgres://localhost:5432","error.message":"ping ops@example.com","123":"keep","状態":"healthy"}`,
 			expected: `{"url":"postgres://localhost:5432","error.message":"ping ops@example.com","123":"keep","状態":"healthy"}`,
@@ -614,7 +638,7 @@ func TestRedactString_ConnectionStrings(t *testing.T) {
 }
 
 func TestContainsJSONFieldBoundary(t *testing.T) {
-	for _, boundary := range []string{`,\n"status":`, `,\\n\"status\":`, `,"status":`} {
+	for _, boundary := range []string{`,\n"status":`, `,\\n\"status\":`, `,\t"status":`, `,\r"status":`, `,"status":`} {
 		if !containsJSONFieldBoundary(boundary) {
 			t.Errorf("expected JSON field boundary in %q", boundary)
 		}

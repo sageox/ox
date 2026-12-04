@@ -1,6 +1,8 @@
 package session
 
 import (
+	"bufio"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,6 +33,12 @@ func TestRawWriter_ConnectionStringDoesNotEraseNeighbouringFields(t *testing.T) 
 	require.NoError(t, w.WriteEntry(&SessionEntry{Type: EntryTypeUser, Content: prefixedToolOutput}))
 	nestedEscapedToolOutput := `{"output":"Migration report: {\"database\":\"postgres://localhost:5432/app\",\"status\":\"nested migration failed\",\"owner\":\"nested.person@test.sageox.ai (on call)\"}"}`
 	require.NoError(t, w.WriteEntry(&SessionEntry{Type: EntryTypeUser, Content: nestedEscapedToolOutput}))
+	escapedTabToolOutput := "{\"database\":\"postgres://localhost:5432/app\",\\t\"status\":\"tab migration failed\",\\t\"owner\":\"tab.person@test.sageox.ai (on call)\"}"
+	require.NoError(t, w.WriteEntry(&SessionEntry{Type: EntryTypeUser, Content: escapedTabToolOutput}))
+	escapedCarriageToolOutput := "{\"database\":\"postgres://localhost:5432/app\",\\r\"status\":\"carriage migration failed\",\\r\"owner\":\"carriage.person@test.sageox.ai (on call)\"}"
+	require.NoError(t, w.WriteEntry(&SessionEntry{Type: EntryTypeUser, Content: escapedCarriageToolOutput}))
+	escapedSlashToolOutput := `{"output":"Migration\\/report: {\"database\":\"postgres://localhost:5432/app\",\"status\":\"slash migration failed\",\"owner\":\"slash.person@test.sageox.ai (on call)\"}"}`
+	require.NoError(t, w.WriteEntry(&SessionEntry{Type: EntryTypeUser, Content: escapedSlashToolOutput}))
 
 	secrets := []string{
 		"postgres://app:secret@db.example.com/prod",
@@ -45,17 +53,32 @@ func TestRawWriter_ConnectionStringDoesNotEraseNeighbouringFields(t *testing.T) 
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	out := string(data)
-	assert.Contains(t, out, "migration failed", "status field erased")
-	assert.Contains(t, out, "on call", "owner field erased")
-	assert.Contains(t, out, "escaped migration failed", "status field after an escaped newline was erased")
-	assert.Contains(t, out, "escaped.person@test.sageox.ai (on call)", "owner field after an escaped newline was erased")
-	assert.Contains(t, out, "prefixed migration failed", "status field after a log prefix was erased")
-	assert.Contains(t, out, "prefixed.person@test.sageox.ai (on call)", "owner field after a log prefix was erased")
-	assert.Contains(t, out, "nested migration failed", "nested JSON status field was erased")
-	assert.Contains(t, out, "nested.person@test.sageox.ai (on call)", "nested JSON owner field was erased")
-	assert.Contains(t, out, "postgres://localhost:5432/app", "a passwordless URL was incorrectly redacted")
-	for _, s := range secrets {
-		assert.NotContains(t, out, s, "credential leaked")
+	var contents []string
+	scanner := bufio.NewScanner(strings.NewReader(out))
+	for scanner.Scan() {
+		var record struct {
+			Content string `json:"content"`
+		}
+		require.NoError(t, json.Unmarshal(scanner.Bytes(), &record))
+		contents = append(contents, record.Content)
+	}
+	require.NoError(t, scanner.Err())
+	require.Len(t, contents, 10)
+	for index, expected := range []struct{ status, owner string }{
+		{"migration failed", "person@test.sageox.ai (on call)"},
+		{"escaped migration failed", "escaped.person@test.sageox.ai (on call)"},
+		{"prefixed migration failed", "prefixed.person@test.sageox.ai (on call)"},
+		{"nested migration failed", "nested.person@test.sageox.ai (on call)"},
+		{"tab migration failed", "tab.person@test.sageox.ai (on call)"},
+		{"carriage migration failed", "carriage.person@test.sageox.ai (on call)"},
+		{"slash migration failed", "slash.person@test.sageox.ai (on call)"},
+	} {
+		assert.Contains(t, contents[index], expected.status, "status field erased from entry %d", index)
+		assert.Contains(t, contents[index], expected.owner, "owner field erased from entry %d", index)
+		assert.Contains(t, contents[index], "postgres://localhost:5432/app", "passwordless URL redacted from entry %d", index)
+	}
+	for index, secret := range secrets {
+		assert.NotContains(t, contents[7+index], secret, "credential leaked from entry %d", 7+index)
 	}
 	assert.False(t, strings.Contains(out, "secret@"), "password fragment leaked")
 }
