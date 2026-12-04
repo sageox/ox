@@ -22,6 +22,11 @@ func TestRawWriter_ConnectionStringDoesNotEraseNeighbouringFields(t *testing.T) 
 
 	toolOutput := "{\"database\":\"postgres://localhost:5432/app\",\n\"status\":\"migration failed\",\n\"owner\":\"person@test.sageox.ai (on call)\"}"
 	require.NoError(t, w.WriteEntry(&SessionEntry{Type: EntryTypeUser, Content: toolOutput}))
+	// The Content field itself can contain serialized JSON. Its escaped newlines
+	// must not let a credential-free URL consume later fields after the outer
+	// session JSON marshals the backslashes again.
+	escapedToolOutput := "{\"database\":\"postgres://localhost:5432/app\",\\n\"status\":\"escaped migration failed\",\\n\"owner\":\"escaped.person@test.sageox.ai (on call)\"}"
+	require.NoError(t, w.WriteEntry(&SessionEntry{Type: EntryTypeUser, Content: escapedToolOutput}))
 
 	secrets := []string{
 		"postgres://app:secret@db.example.com/prod",
@@ -38,6 +43,8 @@ func TestRawWriter_ConnectionStringDoesNotEraseNeighbouringFields(t *testing.T) 
 	out := string(data)
 	assert.Contains(t, out, "migration failed", "status field erased")
 	assert.Contains(t, out, "on call", "owner field erased")
+	assert.Contains(t, out, "escaped migration failed", "status field after an escaped newline was erased")
+	assert.Contains(t, out, "escaped.person@test.sageox.ai (on call)", "owner field after an escaped newline was erased")
 	for _, s := range secrets {
 		assert.NotContains(t, out, s, "credential leaked")
 	}

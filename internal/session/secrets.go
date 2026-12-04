@@ -351,7 +351,7 @@ func DefaultPatterns() []SecretPattern {
 		// Connection strings with embedded credentials (DB protocols)
 		{
 			Name:     "connection_string",
-			Pattern:  regexp.MustCompile(`(?i)(mongodb\+srv|mongodb|postgres|postgresql|mysql|redis|amqp|mssql):\/\/(?:[^:/?#\s"\\',]|'+[^:/?#\s"\\',]|,+[^:/?#\s"\\',]|\\[^\s"nrt/?#,])*[',]*:(?:(?:[^@\r\n\\]|\\[^\r\nnrt])+\\?|\\)@[^\s'"]+`),
+			Pattern:  regexp.MustCompile(`(?i)(mongodb\+srv|mongodb|postgres|postgresql|mysql|redis|amqp|mssql):\/\/(?:[^:/?#\s"\\',]|'+[^:/?#\s"\\',]|,+[^:/?#\s"\\',]|\\[^\s"nrt/?#,])*[',]*:(?:(?:[^@\r\n\\]|\\[^\r\n])+\\?|\\)@[^\s'"]+`),
 			Redact:   "[REDACTED_CONNECTION_STRING]",
 			Keywords: []string{"mongodb", "postgres", "mysql", "redis", "amqp", "mssql"},
 		},
@@ -581,14 +581,25 @@ func (r *Redactor) redactPatterns(input string) (string, map[string]bool) {
 		}
 
 		matched := false
-		output = p.Pattern.ReplaceAllStringFunc(output, func(match string) string {
-			if matchSkipped(match, p.SkipIf) {
-				return match
+		spans := p.Pattern.FindAllStringIndex(output, -1)
+		if len(spans) == 0 {
+			continue
+		}
+		var builder strings.Builder
+		last := 0
+		for _, span := range spans {
+			match := output[span[0]:span[1]]
+			if matchSkipped(match, p.SkipIf) || (p.Name == "connection_string" && containsJSONFieldBoundary(match)) {
+				continue
 			}
+			builder.WriteString(output[last:span[0]])
+			builder.WriteString(p.Redact)
+			last = span[1]
 			matched = true
-			return p.Redact
-		})
+		}
 		if matched {
+			builder.WriteString(output[last:])
+			output = builder.String()
 			foundMap[p.Name] = true
 		}
 	}
@@ -619,7 +630,7 @@ func (r *Redactor) RedactStringWithDetails(input string) (output string, results
 		matches := p.Pattern.FindAllStringIndex(output, -1)
 		for _, match := range matches {
 			matched := output[match[0]:match[1]]
-			if matchSkipped(matched, p.SkipIf) {
+			if matchSkipped(matched, p.SkipIf) || (p.Name == "connection_string" && containsJSONFieldBoundary(matched)) {
 				continue
 			}
 			results = append(results, RedactionResult{
@@ -630,7 +641,7 @@ func (r *Redactor) RedactStringWithDetails(input string) (output string, results
 		}
 
 		output = p.Pattern.ReplaceAllStringFunc(output, func(match string) string {
-			if matchSkipped(match, p.SkipIf) {
+			if matchSkipped(match, p.SkipIf) || (p.Name == "connection_string" && containsJSONFieldBoundary(match)) {
 				return match
 			}
 			return p.Redact
@@ -969,7 +980,9 @@ func (r *Redactor) guardWithLegacy(input string, keys [][2]int) (string, map[str
 			continue
 		}
 		for _, span := range pattern.Pattern.FindAllStringIndex(input, -1) {
-			if span[0] == span[1] || matchSkipped(input[span[0]:span[1]], pattern.SkipIf) || overlapsAny(span, keys) {
+			match := input[span[0]:span[1]]
+			if span[0] == span[1] || matchSkipped(match, pattern.SkipIf) || overlapsAny(span, keys) ||
+				(pattern.Name == "connection_string" && containsJSONFieldBoundary(match)) {
 				continue
 			}
 			overlap := false
@@ -1001,6 +1014,17 @@ func (r *Redactor) guardWithLegacy(input string, keys [][2]int) (string, map[str
 	}
 	return output, found, details
 }
+
+// containsJSONFieldBoundary prevents a passwordless URL from extending its
+// match into a later JSON field just to find an at-sign in that field's value.
+// It accepts both JSON text inside a string and that text after an outer JSON
+// encoding has escaped its backslashes and quotes.
+func containsJSONFieldBoundary(match string) bool {
+	return jsonFieldBoundaryPattern.MatchString(match)
+}
+
+var jsonFieldBoundaryPattern = regexp.MustCompile(`,\s*(?:\\{1,2}n\\?)?\s*\\?"[A-Za-z_][A-Za-z0-9_-]*\\?"\s*:`)
+
 func (r *Redactor) redactStructuredMapWithLegacy(data map[string]any) bool {
 	encoded, err := json.Marshal(data)
 	if err != nil {

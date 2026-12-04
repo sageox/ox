@@ -552,10 +552,10 @@ func TestRedactString_ConnectionStrings(t *testing.T) {
 			wantFind: true,
 		},
 		{
-			name:     "host and port without password are redacted with a later email, as on main",
+			name:     "host and port without password do not capture a later JSON field email",
 			input:    `{"url":"postgres://localhost:5432","note":"ping ops@example.com"}`,
-			expected: `{"url":"[REDACTED_CONNECTION_STRING]"}`,
-			wantFind: true,
+			expected: `{"url":"postgres://localhost:5432","note":"ping ops@example.com"}`,
+			wantFind: false,
 		},
 		{
 			name:     "url without password not redacted",
@@ -573,6 +573,14 @@ func TestRedactString_ConnectionStrings(t *testing.T) {
 			hasConnStr := containsPattern(found, "connection_string")
 			assert.Equal(t, tt.wantFind, hasConnStr)
 		})
+	}
+}
+
+func TestContainsJSONFieldBoundary(t *testing.T) {
+	for _, boundary := range []string{`,\n"status":`, `,\\n\"status\":`, `,"status":`} {
+		if !containsJSONFieldBoundary(boundary) {
+			t.Errorf("expected JSON field boundary in %q", boundary)
+		}
 	}
 }
 
