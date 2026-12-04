@@ -10,12 +10,15 @@ Commits touching \<path> (git history via the index)
 
 ### Synopsis
 
-Show commits that touched \<path> using the indexed git history.
+Show commits that changed a file under \<path>, using the indexed git history.
+
+\<path> is relative to the repository root and matches from its start: docs/
+lists commits to docs/guide.md, not to internal/teamdocs/.
 
 The index keeps the list of files a commit changed for 90 days, so older
-commits are not listed. For those, run: git log -- \<path>
+commits can be missing. For those, run: git log -- \<path>
 
-Equivalent DSL:  ox code search "" file:\<path> type:commit [author:...] [after:...] [before:...]
+Equivalent DSL:  ox code search "" file:\<path>* type:commit [author:...] [after:...] [before:...]
 
 Examples:
   ox code log internal/codedb/

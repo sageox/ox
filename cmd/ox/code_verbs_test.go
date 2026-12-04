@@ -106,7 +106,7 @@ func TestVerbRefs_WithLang(t *testing.T) {
 }
 
 // TestVerbLog_ListsTheCommitsThatChangedThePath runs `ox code log` against an
-// index of four commits, each of which changed one file, after the index's
+// index of six commits, each of which changed one file, after the index's
 // maintenance pass has run.
 // Failure prevented: commit search ignored file:, so the verb listed the
 // repository's newest commits whatever path it was given. And a path whose
@@ -131,6 +131,8 @@ func TestVerbLog_ListsTheCommitsThatChangedThePath(t *testing.T) {
 	commit("api/server.go", "add the server", "riley", daysAgo(30))
 	commit("docs/guide.md", "write the guide", "riley", daysAgo(20))
 	commit("api/client.go", "add the client", "quinn", daysAgo(10))
+	commit("old-api/server.go", "keep the old api", "riley", daysAgo(5))
+	commit("app/[id]/page.tsx", "add the page", "riley", daysAgo(3))
 	between := daysAgo(15).Format("2006-01-02")
 
 	// runCodeSearch reads an uninitialized repo's index from this directory.
@@ -155,8 +157,12 @@ func TestVerbLog_ListsTheCommitsThatChangedThePath(t *testing.T) {
 		flags map[string]string
 		want  []string // commit messages, newest first
 	}{
-		{"a directory", "api/", nil, []string{"add the client", "add the server"}},
+		// old-api/server.go contains "api/" and is newer than both
+		{"a directory, not one whose name ends the same", "api/", nil, []string{"add the client", "add the server"}},
+		{"a directory written with ./", "./api/", nil, []string{"add the client", "add the server"}},
+		{"the repository root", ".", nil, []string{"add the page", "keep the old api", "add the client", "write the guide", "add the server"}},
 		{"one file", "docs/guide.md", nil, []string{"write the guide"}},
+		{"a path with a bracket", "app/[id]/", nil, []string{"add the page"}},
 		{"a path no commit changed", "vendor/", nil, nil},
 		{"a path last changed before the index keeps file lists", "legacy/", nil, nil},
 		{"with --author", "api/", map[string]string{"author": "riley"}, []string{"add the server"}},
@@ -182,6 +188,18 @@ func TestVerbLog_ListsTheCommitsThatChangedThePath(t *testing.T) {
 			assert.Contains(t, resp.Guidance, "git log -- <path>", "the answer must say where older commits are")
 		})
 	}
+
+	t.Run("--full-json says where older commits are too", func(t *testing.T) {
+		require.NoError(t, codeLogCmd.Flags().Set("full-json", "true"))
+		t.Cleanup(func() { _ = codeLogCmd.Flags().Set("full-json", "false") })
+		var runErr error
+		out := captureRealStdout(t, func() { runErr = codeLogCmd.RunE(codeLogCmd, []string{"api/"}) })
+		require.NoError(t, runErr)
+		var resp combinedQueryResponse
+		require.NoError(t, json.Unmarshal(out, &resp), "%s", out)
+		assert.Len(t, resp.CodeResults, 2)
+		assert.Contains(t, resp.Guidance, "git log -- <path>")
+	})
 }
 
 // The verb wrappers are registered into codeCmd; verify they show up so the

@@ -166,14 +166,14 @@ parse the status field before treating output as results.`,
 
 // commitFileHistoryNote is the guidance for a commit search filtered by file,
 // and "" for any other query. Such a search matches a commit on the files it
-// changed, a list index maintenance drops after store.DiffRetention, so older
-// commits are missing from its results.
+// changed, a list index maintenance drops after store.DiffRetention unless a
+// ref points at the commit, so its results can lack older commits.
 func commitFileHistoryNote(query string) string {
 	parsed, err := search.ParseQuery(query)
 	if err != nil || parsed.Type != search.SearchTypeCommit || (parsed.Filters.File == "" && parsed.Filters.NegFile == "") {
 		return ""
 	}
-	return fmt.Sprintf("The index keeps the files a commit changed for %d days, so older commits are not listed. For those: git log -- <path>.", diffRetentionDays)
+	return fmt.Sprintf("The index keeps the files a commit changed for %d days, so older commits can be missing. For those: git log -- <path>.", diffRetentionDays)
 }
 
 // diffRetentionDays is store.DiffRetention in days, for copy.
@@ -270,7 +270,7 @@ func runCodeSearch(cmd *cobra.Command, query string) error {
 
 	var jsonOut []byte
 	if fullJSON {
-		resp := &combinedQueryResponse{CodeResults: results}
+		resp := &combinedQueryResponse{CodeResults: results, Guidance: commitFileHistoryNote(query)}
 		jsonOut, err = cli.MarshalJSONIndent(resp)
 		if err != nil {
 			return fmt.Errorf("encode: %w", err)

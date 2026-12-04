@@ -159,18 +159,21 @@ Examples:
 	},
 }
 
-// codeLogCmd — "what changed in <path>?" Wraps `search "" file:<path> type:commit`.
+// codeLogCmd — "what changed in <path>?" Wraps `search "" file:<path>* type:commit`.
 // Author/before/after flags compose into the DSL so agents don't have to type
 // the grammar.
 var codeLogCmd = &cobra.Command{
 	Use:   "log <path>",
 	Short: "Commits touching <path> (git history via the index)",
-	Long: fmt.Sprintf(`Show commits that touched <path> using the indexed git history.
+	Long: fmt.Sprintf(`Show commits that changed a file under <path>, using the indexed git history.
+
+<path> is relative to the repository root and matches from its start: docs/
+lists commits to docs/guide.md, not to internal/teamdocs/.
 
 The index keeps the list of files a commit changed for %d days, so older
-commits are not listed. For those, run: git log -- <path>
+commits can be missing. For those, run: git log -- <path>
 
-Equivalent DSL:  ox code search "" file:<path> type:commit [author:...] [after:...] [before:...]
+Equivalent DSL:  ox code search "" file:<path>* type:commit [author:...] [after:...] [before:...]
 
 Examples:
   ox code log internal/codedb/
@@ -180,8 +183,21 @@ Examples:
 		if err := validatePathArg("log", args[0]); err != nil {
 			return err
 		}
+		// The index stores paths relative to the repository root with no "./"
+		// in front, and "." is the root itself, which every path is under.
+		path := args[0]
+		for strings.HasPrefix(path, "./") {
+			path = strings.TrimPrefix(path, "./")
+		}
+		if path == "." {
+			path = ""
+		}
+		// A trailing * makes file: match from the start of the path. Without a
+		// wildcard it matches a substring, and docs/ would list commits to
+		// internal/teamdocs/. "[" opens a character class in that glob, so a
+		// literal one is written "[[]".
 		var parts []string
-		parts = append(parts, fmt.Sprintf(`file:%s`, args[0]))
+		parts = append(parts, fmt.Sprintf(`file:%s*`, strings.ReplaceAll(path, "[", "[[]")))
 		parts = append(parts, "type:commit")
 		author, _ := cmd.Flags().GetString("author")
 		after, _ := cmd.Flags().GetString("after")
