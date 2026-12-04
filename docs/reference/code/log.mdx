@@ -13,7 +13,8 @@ Commits touching \<path> (git history via the index)
 Show commits that changed a file under \<path>, using the indexed git history.
 
 \<path> is relative to the repository root and matches from its start: docs/
-lists commits to docs/guide.md, not to internal/teamdocs/.
+lists commits to docs/guide.md, not to internal/teamdocs/. A \<path> with * or ?
+is a glob and is used as given, for example '*.md'.
 
 The index keeps the list of files a commit changed for 90 days, so older
 commits can be missing. For those, run: git log -- \<path>

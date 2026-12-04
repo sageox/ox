@@ -168,7 +168,8 @@ var codeLogCmd = &cobra.Command{
 	Long: fmt.Sprintf(`Show commits that changed a file under <path>, using the indexed git history.
 
 <path> is relative to the repository root and matches from its start: docs/
-lists commits to docs/guide.md, not to internal/teamdocs/.
+lists commits to docs/guide.md, not to internal/teamdocs/. A <path> with * or ?
+is a glob and is used as given, for example '*.md'.
 
 The index keeps the list of files a commit changed for %d days, so older
 commits can be missing. For those, run: git log -- <path>
@@ -192,12 +193,17 @@ Examples:
 		if path == "." {
 			path = ""
 		}
-		// A trailing * makes file: match from the start of the path. Without a
-		// wildcard it matches a substring, and docs/ would list commits to
-		// internal/teamdocs/. "[" opens a character class in that glob, so a
-		// literal one is written "[[]".
+		// A path with * or ? is a glob and is used as given. Any other path gets
+		// a trailing *, which makes file: match from the start of the path:
+		// without a wildcard it matches a substring, and docs/ would list
+		// commits to internal/teamdocs/. "[" opens a character class in that
+		// glob, so a literal one is written "[[]".
+		pattern := path
+		if !strings.ContainsAny(path, "*?") {
+			pattern = strings.ReplaceAll(path, "[", "[[]") + "*"
+		}
 		var parts []string
-		parts = append(parts, fmt.Sprintf(`file:%s*`, strings.ReplaceAll(path, "[", "[[]")))
+		parts = append(parts, fmt.Sprintf(`file:%s`, pattern))
 		parts = append(parts, "type:commit")
 		author, _ := cmd.Flags().GetString("author")
 		after, _ := cmd.Flags().GetString("after")

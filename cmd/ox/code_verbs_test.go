@@ -163,6 +163,9 @@ func TestVerbLog_ListsTheCommitsThatChangedThePath(t *testing.T) {
 		{"the repository root", ".", nil, []string{"add the page", "keep the old api", "add the client", "write the guide", "add the server"}},
 		{"one file", "docs/guide.md", nil, []string{"write the guide"}},
 		{"a path with a bracket", "app/[id]/", nil, []string{"add the page"}},
+		{"a glob with a character class", "api/[cs]*.go", nil, []string{"add the client", "add the server"}},
+		// a trailing * added to the glob would match app/[id]/page.tsx
+		{"a glob that ends the file name", "*.ts", nil, nil},
 		{"a path no commit changed", "vendor/", nil, nil},
 		{"a path last changed before the index keeps file lists", "legacy/", nil, nil},
 		{"with --author", "api/", map[string]string{"author": "riley"}, []string{"add the server"}},
