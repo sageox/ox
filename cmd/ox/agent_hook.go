@@ -1049,7 +1049,7 @@ func continueIdleEndedRecording(ctx *HookContext, agentID string) {
 // the sessions folder, never proof of which transcript is this conversation's.
 func bindContinuationStart(ctx *HookContext, agentID string, end session.IdleEnd) {
 	named := hookTranscript(ctx.Input).Path
-	if named == "" || named != end.SessionFile || end.SourceOffset <= 0 {
+	if named == "" || !sameTranscript(named, end.SessionFile) || end.SourceOffset <= 0 {
 		return
 	}
 	if info, err := os.Stat(named); err != nil || info.Size() < end.SourceOffset {
@@ -1059,7 +1059,7 @@ func bindContinuationStart(ctx *HookContext, agentID string, end session.IdleEnd
 		if s.SessionFile == "" {
 			s.SessionFile = named
 		}
-		if s.SessionFile != named || s.SourceOffset > 0 {
+		if !sameTranscript(s.SessionFile, named) || s.SourceOffset > 0 {
 			return
 		}
 		s.StartOffset, s.StartOffsetKnown, s.SourceOffset = end.SourceOffset, true, end.SourceOffset
@@ -1070,6 +1070,22 @@ func bindContinuationStart(ctx *HookContext, agentID string, end session.IdleEnd
 	if err != nil {
 		slog.Warn("hook: continuation start not bound; earlier turns are told apart by time", "agentID", agentID, "error", err)
 	}
+}
+
+// sameTranscript reports whether two transcript paths name the same file. The
+// hook's path and the recorded one can spell one file two ways (a symlinked
+// home or ~/.claude, macOS's /var for /private/var), and a plain string compare
+// then drops the byte boundary, so earlier turns are told apart only by time.
+func sameTranscript(a, b string) bool {
+	if a == b {
+		return a != ""
+	}
+	if a == "" || b == "" {
+		return false
+	}
+	ai, aErr := os.Stat(a)
+	bi, bErr := os.Stat(b)
+	return aErr == nil && bErr == nil && os.SameFile(ai, bi)
 }
 
 // hookTranscript is the transcript the agent named on this hook's stdin.
