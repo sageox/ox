@@ -601,6 +601,12 @@ func TestRedactString_ConnectionStrings(t *testing.T) {
 			wantFind: false,
 		},
 		{
+			name:     "combined escaped carriage return and newline separator preserves neighboring fields",
+			input:    `{"database":"postgres://localhost:5432/app",\r\n"status":"crlf migration failed",\r\n"owner":"crlf.person@example.com (on call)"}`,
+			expected: `{"database":"postgres://localhost:5432/app",\r\n"status":"crlf migration failed",\r\n"owner":"crlf.person@example.com (on call)"}`,
+			wantFind: false,
+		},
+		{
 			name:     "escaped tab inside a credential remains part of the secret",
 			input:    `{"url":"postgres://app:secret\\tvalue@db.example.com/prod"}`,
 			expected: `{"url":"[REDACTED_CONNECTION_STRING]"}`,
@@ -638,7 +644,7 @@ func TestRedactString_ConnectionStrings(t *testing.T) {
 }
 
 func TestContainsJSONFieldBoundary(t *testing.T) {
-	for _, boundary := range []string{`,\n"status":`, `,\\n\"status\":`, `,\t"status":`, `,\r"status":`, `,"status":`} {
+	for _, boundary := range []string{`,\n"status":`, `,\\n\"status\":`, `,\t"status":`, `,\r"status":`, `,\r\n"status":`, `,"status":`} {
 		if !containsJSONFieldBoundary(boundary) {
 			t.Errorf("expected JSON field boundary in %q", boundary)
 		}

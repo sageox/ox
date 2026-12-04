@@ -37,6 +37,8 @@ func TestRawWriter_ConnectionStringDoesNotEraseNeighbouringFields(t *testing.T) 
 	require.NoError(t, w.WriteEntry(&SessionEntry{Type: EntryTypeUser, Content: escapedTabToolOutput}))
 	escapedCarriageToolOutput := "{\"database\":\"postgres://localhost:5432/app\",\\r\"status\":\"carriage migration failed\",\\r\"owner\":\"carriage.person@test.sageox.ai (on call)\"}"
 	require.NoError(t, w.WriteEntry(&SessionEntry{Type: EntryTypeUser, Content: escapedCarriageToolOutput}))
+	escapedCRLFToolOutput := "{\"database\":\"postgres://localhost:5432/app\",\\r\\n\"status\":\"crlf migration failed\",\\r\\n\"owner\":\"crlf.person@test.sageox.ai (on call)\"}"
+	require.NoError(t, w.WriteEntry(&SessionEntry{Type: EntryTypeUser, Content: escapedCRLFToolOutput}))
 	escapedSlashToolOutput := `{"output":"Migration\\/report: {\"database\":\"postgres://localhost:5432/app\",\"status\":\"slash migration failed\",\"owner\":\"slash.person@test.sageox.ai (on call)\"}"}`
 	require.NoError(t, w.WriteEntry(&SessionEntry{Type: EntryTypeUser, Content: escapedSlashToolOutput}))
 
@@ -63,7 +65,7 @@ func TestRawWriter_ConnectionStringDoesNotEraseNeighbouringFields(t *testing.T) 
 		contents = append(contents, record.Content)
 	}
 	require.NoError(t, scanner.Err())
-	require.Len(t, contents, 10)
+	require.Len(t, contents, 11)
 	for index, expected := range []struct{ status, owner string }{
 		{"migration failed", "person@test.sageox.ai (on call)"},
 		{"escaped migration failed", "escaped.person@test.sageox.ai (on call)"},
@@ -71,6 +73,7 @@ func TestRawWriter_ConnectionStringDoesNotEraseNeighbouringFields(t *testing.T) 
 		{"nested migration failed", "nested.person@test.sageox.ai (on call)"},
 		{"tab migration failed", "tab.person@test.sageox.ai (on call)"},
 		{"carriage migration failed", "carriage.person@test.sageox.ai (on call)"},
+		{"crlf migration failed", "crlf.person@test.sageox.ai (on call)"},
 		{"slash migration failed", "slash.person@test.sageox.ai (on call)"},
 	} {
 		assert.Contains(t, contents[index], expected.status, "status field erased from entry %d", index)
@@ -78,7 +81,7 @@ func TestRawWriter_ConnectionStringDoesNotEraseNeighbouringFields(t *testing.T) 
 		assert.Contains(t, contents[index], "postgres://localhost:5432/app", "passwordless URL redacted from entry %d", index)
 	}
 	for index, secret := range secrets {
-		assert.NotContains(t, contents[7+index], secret, "credential leaked from entry %d", 7+index)
+		assert.NotContains(t, contents[8+index], secret, "credential leaked from entry %d", 8+index)
 	}
 	assert.False(t, strings.Contains(out, "secret@"), "password fragment leaked")
 }

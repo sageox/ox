@@ -1017,7 +1017,7 @@ func containsJSONFieldBoundary(match string) bool {
 	return jsonFieldBoundaryPattern.MatchString(match)
 }
 
-var jsonFieldBoundaryPattern = regexp.MustCompile(`,\s*(?:\\{1,8}[ntr]\\{0,8})?\s*\\{0,8}"(?:\\.|[^"\\])*\\{0,8}"\s*:`)
+var jsonFieldBoundaryPattern = regexp.MustCompile(`,\s*(?:\\{1,8}[ntr]\\{0,8})*\s*\\{0,8}"(?:\\.|[^"\\])*\\{0,8}"\s*:`)
 
 // patternMatchSpans scans connection strings separately after real JSON field
 // boundaries. Without the rescan, an uncredentialed URL can consume a later
