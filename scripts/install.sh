@@ -218,7 +218,11 @@ hook_shell_ox() {
     # A private directory (mode 0700): a file or marker in a shared temp
     # directory has a name another local user can plant as a symlink.
     dir=$(mktemp -d "${TMPDIR:-/tmp}/ox-hook-probe.XXXXXX" 2>/dev/null) || return 1
-    env -i HOME="${HOME:-}" ${ZDOTDIR:+ZDOTDIR="$ZDOTDIR"} PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$zsh_bin" -c 'command -v ox' >"$dir/out" 2>/dev/null </dev/null &
+    # ~/.zshenv may print text with no newline after it. The leading newline
+    # keeps the answer on a line of its own, and the empty line when ox is not
+    # found keeps that text from being read as the answer. The Go probe in
+    # internal/doctor/checks/ox_in_path.go does the same.
+    env -i HOME="${HOME:-}" ${ZDOTDIR:+ZDOTDIR="$ZDOTDIR"} PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$zsh_bin" -c 'printf "\n"; command -v ox || printf "\n"' >"$dir/out" 2>/dev/null </dev/null &
     pid=$!
     (
         waited=0

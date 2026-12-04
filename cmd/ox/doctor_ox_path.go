@@ -14,6 +14,10 @@ const CheckSlugOxInPath = "ox-in-path"
 
 const oxInPathCheckName = "ox in PATH"
 
+// newOxInPathCheck builds the check the command runs. Tests replace it to run
+// the real check against an ox binary they control.
+var newOxInPathCheck = func() *checks.OxInPathCheck { return checks.NewOxInPathCheck(nil) }
+
 func init() {
 	RegisterDoctorCheck(&DoctorCheck{
 		Slug:     CheckSlugOxInPath,
@@ -28,7 +32,7 @@ func init() {
 			"marked PATH block to ~/.zshenv (opt out with SAGEOX_NO_MODIFY_PATH=1); " +
 			"plain `--fix` never edits it. Other shells only get the exact line to add.",
 		Run: func(fix bool) checkResult {
-			return convertDoctorResult(checks.NewOxInPathCheck(nil).Run(context.Background(), fix))
+			return convertDoctorResult(newOxInPathCheck().Run(context.Background(), fix))
 		},
 	})
 }
@@ -56,22 +60,25 @@ func machineLevelFixOnly(slugs []string) bool {
 	return true
 }
 
-// machineLevelOptions builds the options for a machine-level run. Verbose must
-// reach the renderer: the summary view hides a passing check's message, which
-// holds the restart and undo instructions.
-func machineLevelOptions(cmd *cobra.Command, slugs []string) doctorOptions {
-	verbose, _ := cmd.Flags().GetBool("verbose")
-	return doctorOptions{fix: true, fixSlugs: canonicalFixSlugs(slugs), verbose: verbose}
+// machineLevelOptions builds the options for a machine-level run. It always
+// uses the full view, with or without --verbose: the summary view hides a
+// passing check's message, and after a repair that message is the only place
+// that says what changed in ~/.zshenv, to restart, and how to undo it. A run
+// of one check has nothing for the summary view to shorten.
+func machineLevelOptions(slugs []string) doctorOptions {
+	return doctorOptions{fix: true, fixSlugs: canonicalFixSlugs(slugs), verbose: true}
 }
 
 // runMachineLevelDoctor runs only the machine-level check, with its fix.
 func runMachineLevelDoctor(cmd *cobra.Command, slugs []string) error {
-	opts := machineLevelOptions(cmd, slugs)
+	opts := machineLevelOptions(slugs)
 	jsonOut := cfg != nil && cfg.JSON
 	if !jsonOut {
 		renderDoctorHeader(cmd.OutOrStdout(), true)
 	}
-	categories := []checkCategory{{name: "Ecosystem", checks: []checkResult{runOxInPathCheck(opts)}}}
+	// the full run enriches its categories the same way; without it the JSON
+	// check has no slug or fix_level, and available_fixes is empty
+	categories := enrichWithFixMetadata([]checkCategory{{name: "Ecosystem", checks: []checkResult{runOxInPathCheck(opts)}}})
 	hasFailed := displayDoctorResults(cmd, categories, opts)
 	return doctorExitError(hasFailed, strings.Join(failedCheckCategories(categories), ","))
 }

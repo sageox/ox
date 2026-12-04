@@ -487,6 +487,29 @@ class ZshenvPathTest(unittest.TestCase):
         self.assertEqual(self.zshenv.read_text(), own, "the file was edited although a hook shell found ox")
         self.assertIn("is installed and ready", result.stdout)
 
+    # A ~/.zshenv may print text with no newline after it (a banner, a printf).
+    # The probe must read its answer on its own line, never glued to that text:
+    # "welcome/Users/me/.local/bin/ox" is not a file, so a working setup failed.
+    def test_startup_text_without_a_newline_does_not_hide_the_installed_ox(self):
+        zsh = self.real_zsh()
+        (self.bin / "zsh").symlink_to(zsh)
+        own = f'printf welcome\nexport PATH="$PATH:{self.install_dir}"\n'
+        self.zshenv.write_text(own)
+        result = self.finish()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.zshenv.read_text(), own, "the file was edited although a hook shell found ox")
+        self.assertIn("is installed and ready", result.stdout)
+
+    def test_startup_text_without_a_newline_is_not_read_as_another_ox(self):
+        # a guard stops zsh before the block, so hooks find no ox at all
+        zsh = self.real_zsh()
+        (self.bin / "zsh").symlink_to(zsh)
+        self.zshenv.write_text("printf welcome\n[[ -o interactive ]] || return\n")
+        result = self.finish()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("still cannot find", result.stdout)
+        self.assertNotIn("finds welcome", result.stdout)
+
     # A ~/.zshenv that waits (a stalled network call, a prompt) must not hang the
     # installer after the binary is already in place. The probe gives up and the
     # answer is "unknown", like a missing zsh: the install is not failed over it.

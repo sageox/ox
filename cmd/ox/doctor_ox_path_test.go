@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +10,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/doctor/checks"
 )
 
 func TestCheckSlugOxInPath_Registered(t *testing.T) {
@@ -138,35 +142,115 @@ func TestDoctorFixSlugOxInPath_RunsOutsideAnyRepository(t *testing.T) {
 		doctorCmd.Flags().Lookup("fix-slug").Changed = false
 	})
 	require.NoError(t, doctorCmd.Flags().Set("fix-slug", CheckSlugOxInPath))
-	// the summary view hides a passing check's message, which is where the
-	// restart and undo instructions are
-	require.NoError(t, doctorCmd.Flags().Set("verbose", "true"))
-	t.Cleanup(func() {
-		_ = doctorCmd.Flags().Set("verbose", "false")
-		doctorCmd.Flags().Lookup("verbose").Changed = false
-	})
 
+	// no --verbose: this is the command the installer and README print
 	_ = doctorCmd.RunE(doctorCmd, nil)
 
 	assert.NotContains(t, out.String(), "Not inside a git repository")
 	assert.Contains(t, out.String(), "added ", "the repair's message must reach the user")
 	assert.Contains(t, out.String(), ".zshenv")
+	assert.Contains(t, out.String(), "To undo", "the default view must say how to undo the edit")
 	data, readErr := os.ReadFile(filepath.Join(home, ".zshenv"))
 	require.NoError(t, readErr, out.String())
 	assert.Contains(t, string(data), "# >>> ox >>>")
 }
 
-func TestMachineLevelOptions_PassesVerboseThrough(t *testing.T) {
+// After a repair the check passes, and the summary view hides a passing
+// check's message. That message is the only place that says what changed in
+// ~/.zshenv, to restart the AI coding tool, and how to undo the edit.
+// Failure prevented: `ox doctor --fix-slug ox-in-path` edits a dotfile and
+// prints only "All checks passed".
+func TestDoctorFixSlugOxInPath_ShowsTheRepairWithoutVerbose(t *testing.T) {
+	skipIfSystemPathHasOx(t)
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skip("zsh is required: the check probes the hook shell")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SHELL", zsh)
+	t.Setenv("ZDOTDIR", "")
+	t.Setenv("SAGEOX_NO_MODIFY_PATH", "")
+	t.Chdir(t.TempDir())
+
+	// an ox the real hook-shell probe can find once ~/.zshenv names its directory
+	binDir := filepath.Join(t.TempDir(), "bin")
+	require.NoError(t, os.MkdirAll(binDir, 0o755))
+	ox := filepath.Join(binDir, "ox")
+	require.NoError(t, os.WriteFile(ox, []byte("#!/bin/sh\n"), 0o755))
+	old := newOxInPathCheck
+	newOxInPathCheck = func() *checks.OxInPathCheck {
+		return checks.NewOxInPathCheckForTest(
+			func(string) (string, error) { return "", exec.ErrNotFound },
+			nil, // the real probe: a non-interactive zsh reading ~/.zshenv
+			func() (string, error) { return ox, nil })
+	}
+	t.Cleanup(func() { newOxInPathCheck = old })
+
+	var out bytes.Buffer
+	doctorCmd.SetOut(&out)
 	t.Cleanup(func() {
-		_ = doctorCmd.Flags().Set("verbose", "false")
-		doctorCmd.Flags().Lookup("verbose").Changed = false
+		doctorCmd.SetOut(nil)
+		_ = doctorCmd.Flags().Set("fix-slug", "")
+		doctorCmd.Flags().Lookup("fix-slug").Changed = false
 	})
-	assert.False(t, machineLevelOptions(doctorCmd, []string{CheckSlugOxInPath}).verbose)
+	require.NoError(t, doctorCmd.Flags().Set("fix-slug", CheckSlugOxInPath))
 
-	require.NoError(t, doctorCmd.Flags().Set("verbose", "true"))
-	opts := machineLevelOptions(doctorCmd, []string{CheckSlugOxInPath})
+	require.NoError(t, doctorCmd.RunE(doctorCmd, nil), out.String())
 
-	assert.True(t, opts.verbose, "--verbose must reach the renderer")
+	data, readErr := os.ReadFile(filepath.Join(home, ".zshenv"))
+	require.NoError(t, readErr, out.String())
+	assert.Contains(t, string(data), binDir, "the repair writes the block")
+	assert.Contains(t, out.String(), "added "+binDir, "the default view must say what changed")
+	assert.Contains(t, out.String(), "restart your AI coding tool")
+	assert.Contains(t, out.String(), "To undo")
+}
+
+// `ox doctor --json --fix-slug ox-in-path` must describe the check the way a
+// full `ox doctor --json` does: programs find a check and its fix by slug.
+// Failure prevented: the machine-level JSON has no slug or fix_level, so a
+// caller cannot tell which check it got or how to repair it.
+func TestDoctorFixSlugOxInPath_JSONNamesTheCheckAndItsFix(t *testing.T) {
+	skipIfSystemPathHasOx(t)
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skip("zsh is required: the check probes the hook shell")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SHELL", zsh)
+	t.Setenv("ZDOTDIR", "")
+	// opted out: the check reports the line to add, so the result stays a warning
+	t.Setenv("SAGEOX_NO_MODIFY_PATH", "1")
+	t.Chdir(t.TempDir())
+
+	oldCfg := cfg
+	cfg = &config.Config{JSON: true}
+	t.Cleanup(func() { cfg = oldCfg })
+
+	var out bytes.Buffer
+	doctorCmd.SetOut(&out)
+	t.Cleanup(func() { doctorCmd.SetOut(nil) })
+
+	_ = runMachineLevelDoctor(doctorCmd, []string{CheckSlugOxInPath})
+
+	var got JSONDoctorOutput
+	require.NoError(t, json.Unmarshal(out.Bytes(), &got), out.String())
+	require.Len(t, got.Categories, 1, out.String())
+	require.Len(t, got.Categories[0].Checks, 1, out.String())
+	check := got.Categories[0].Checks[0]
+	assert.Equal(t, "warning", check.Status, out.String())
+	assert.Equal(t, CheckSlugOxInPath, check.Slug, out.String())
+	assert.Equal(t, string(FixLevelConfirm), check.FixLevel, out.String())
+	require.Len(t, got.AvailableFixes, 1, out.String())
+	assert.Equal(t, CheckSlugOxInPath, got.AvailableFixes[0].Slug)
+	assert.NoFileExists(t, filepath.Join(home, ".zshenv"), "opted out: nothing is written")
+}
+
+func TestMachineLevelOptions_AlwaysUsesTheFullView(t *testing.T) {
+	opts := machineLevelOptions([]string{CheckSlugOxInPath})
+
+	assert.True(t, opts.verbose, "the summary view hides the repair's message")
 	assert.True(t, opts.fix)
 	assert.Equal(t, []string{CheckSlugOxInPath}, opts.fixSlugs)
 }
