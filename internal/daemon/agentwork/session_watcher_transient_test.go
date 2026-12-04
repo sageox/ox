@@ -87,7 +87,8 @@ func (b *lockedBuffer) String() string {
 func TestPollSession_PipeDrainTimeoutIsLoggedTransientAndRetried(t *testing.T) {
 	cache := t.TempDir()
 	rawPath := filepath.Join(cache, "raw.jsonl")
-	state := session.RecordingState{WatchMode: "tail", AdapterName: "codex", SessionFile: "codex:x"}
+	// a row-counting adapter, whose source is no file a byte cursor could be pinned on
+	state := session.RecordingState{WatchMode: "tail", AdapterName: "opencode", SessionFile: "codex:x"}
 	data, err := json.Marshal(state)
 	if err != nil {
 		t.Fatal(err)

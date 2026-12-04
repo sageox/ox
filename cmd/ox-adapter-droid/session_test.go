@@ -29,13 +29,13 @@ func TestProjectDirMatchesRepo_SymlinkResolution(t *testing.T) {
 	}
 
 	// symlink path should match the real repo
-	if !projectDirMatchesRepo(projectDir, symlinkDir) {
-		t.Errorf("expected projectDirMatchesRepo(projectDir, symlinkPath) to be true")
+	if ok, err := projectDirMatchesRepo(projectDir, symlinkDir); err != nil || !ok {
+		t.Errorf("expected projectDirMatchesRepo(projectDir, symlinkPath) to be true, got %v, %v", ok, err)
 	}
 
 	// real path should also still match
-	if !projectDirMatchesRepo(projectDir, realRepoDir) {
-		t.Errorf("expected projectDirMatchesRepo(projectDir, realRepoDir) to be true")
+	if ok, err := projectDirMatchesRepo(projectDir, realRepoDir); err != nil || !ok {
+		t.Errorf("expected projectDirMatchesRepo(projectDir, realRepoDir) to be true, got %v, %v", ok, err)
 	}
 }
 
@@ -61,8 +61,8 @@ func TestProjectDirMatchesRepo_ReverseSymlink(t *testing.T) {
 	}
 
 	// real repo path should match even though session recorded the symlink path
-	if !projectDirMatchesRepo(projectDir, realRepoDir) {
-		t.Errorf("expected projectDirMatchesRepo(projectDir, realRepoDir) to be true when session cwd is symlink")
+	if ok, err := projectDirMatchesRepo(projectDir, realRepoDir); err != nil || !ok {
+		t.Errorf("expected projectDirMatchesRepo(projectDir, realRepoDir) to be true when session cwd is symlink, got %v, %v", ok, err)
 	}
 }
 

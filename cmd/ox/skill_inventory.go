@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/sageox/ox/internal/skillmanager"
 	"github.com/sageox/ox/internal/version"
@@ -98,4 +100,49 @@ func reconcileSkillInventoryIfStale(projectRoot string) (changed int, withheld [
 			"changed", changed, "withheld", len(withheld), "revision", wantRevision, "version", version.Version)
 	}
 	return changed, withheld, nil
+}
+
+// skillReconcileWait bounds how long prime waits for another ox process to
+// finish reconciling this repository's skills, and skillReconcilePoll is how
+// often it tries again.
+var (
+	skillReconcileWait = 5 * time.Second
+	skillReconcilePoll = 100 * time.Millisecond
+)
+
+// skillReconcileWaiting is a test hook, called each time prime finds another
+// ox process reconciling and is about to wait.
+var skillReconcileWaiting = func() {}
+
+// reconcileSkillInventoryForPrime is reconcileSkillInventoryIfStale, tried
+// again for up to skillReconcileWait while it returns
+// skillmanager.ErrApplyInProgress.
+//
+// Two coding agent sessions that start together in a checkout whose inventory
+// is stale both reconcile, and the one that loses the lock gets that error. A
+// new worktree with skill targets selected always starts stale: the recorded
+// revision is in the gitignored .sageox/cache/skills-state.json. A prime that
+// stopped on the error left its session unprimed and unrecorded, because
+// handleStart runs prime once and no later hook phase runs it. The holder is
+// reconciling the same repository, so once it finishes this call finds the
+// inventory current or brings it current itself. Past skillReconcileWait prime
+// still refuses, as it does for every other reconcile error.
+//
+// The wait is counted from the first attempt that finds the other process, not
+// from the call: a slow first attempt must not use it up.
+func reconcileSkillInventoryForPrime(projectRoot string) (changed int, withheld []skillmanager.TeamSkillDecision, err error) {
+	var deadline time.Time
+	for {
+		changed, withheld, err = reconcileSkillInventoryIfStale(projectRoot)
+		if !errors.Is(err, skillmanager.ErrApplyInProgress) {
+			return changed, withheld, err
+		}
+		if deadline.IsZero() {
+			deadline = time.Now().Add(skillReconcileWait)
+		} else if !time.Now().Before(deadline) {
+			return changed, withheld, err
+		}
+		skillReconcileWaiting()
+		time.Sleep(skillReconcilePoll)
+	}
 }

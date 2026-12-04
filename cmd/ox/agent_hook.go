@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -254,9 +256,10 @@ func dispatchPhase(ctx *HookContext) error {
 }
 
 // emitStartupBanner writes a systemMessage JSON line to w for agents
-// that support the systemMessage protocol (Claude Code, Gemini CLI).
+// that support the systemMessage protocol (Claude Code, Gemini CLI): the
+// banner when the session started, or what a failed prime left it without.
 // Production callers pass os.Stdout; tests pass a buffer.
-func emitStartupBanner(w io.Writer, ctx *HookContext) {
+func emitStartupBanner(w io.Writer, ctx *HookContext, started bool) {
 	switch ctx.AgentType {
 	case "claude-code", "gemini":
 		// these agents inject hook stdout into model context
@@ -264,14 +267,24 @@ func emitStartupBanner(w io.Writer, ctx *HookContext) {
 		return
 	}
 	recording := config.ResolveSessionRecording(ctx.ProjectRoot)
-	canonicalType := agentx.ResolveAgentENV(ctx.AgentType)
-	if canonicalType == agentx.AgentTypeUnknown {
-		canonicalType = agentx.AgentType(ctx.AgentType)
-	}
-	name := agentDisplayName(canonicalType)
-	msg := fmt.Sprintf("%s is being enhanced by team context from SageOx.", name)
-	if recording.IsAuto() {
-		msg += "\nThis session is being recorded and shared with your team."
+	var msg string
+	if started {
+		canonicalType := agentx.ResolveAgentENV(ctx.AgentType)
+		if canonicalType == agentx.AgentTypeUnknown {
+			canonicalType = agentx.AgentType(ctx.AgentType)
+		}
+		msg = fmt.Sprintf("%s is being enhanced by team context from SageOx.", agentDisplayName(canonicalType))
+		if recording.IsAuto() {
+			msg += "\nThis session is being recorded and shared with your team."
+		}
+	} else {
+		msg = "Run `ox agent prime` again: it failed, so this session has no team context from SageOx"
+		// Not "is not recorded": runAgentPrime starts the recording before it
+		// stores the agent instance, so a prime that fails there leaves one running.
+		if recording.IsAuto() {
+			msg += " and may or may not be recorded"
+		}
+		msg += "."
 	}
 	data, err := json.Marshal(map[string]string{"systemMessage": msg})
 	if err != nil {
@@ -287,9 +300,15 @@ func emitStartupBanner(w io.Writer, ctx *HookContext) {
 // Auto-recording uses belt-and-suspenders: prime already auto-starts recording
 // (covering agents without hooks), and we call it again here as a safety net.
 // startSessionRecording is idempotent (checks session.IsRecording first).
-func handleStart(ctx *HookContext) error {
+func handleStart(ctx *HookContext) (err error) {
 	startTraceReceiverForHook(ctx)
-	emitStartupBanner(os.Stdout, ctx)
+	// The banner says whether the session started, so it is written once that
+	// is known. It still goes ahead of prime's output, which is held until then.
+	var primeOut bytes.Buffer
+	defer func() {
+		emitStartupBanner(os.Stdout, ctx, err == nil)
+		_, _ = os.Stdout.Write(primeOut.Bytes())
+	}()
 
 	source := ""
 	if ctx.Input != nil {
@@ -337,7 +356,7 @@ func handleStart(ctx *HookContext) error {
 	}
 
 	// prime auto-starts recording internally; call again as safety net
-	if err := primeForHook(agentID, ctx); err != nil {
+	if err := primeForHook(agentID, ctx, &primeOut); err != nil {
 		return err
 	}
 
@@ -359,8 +378,10 @@ const clearSource = "clear"
 
 // stopSessionForClear stops the current session recording during /clear.
 // This finalizes the old session so it gets uploaded, then prime starts a fresh one.
-// Sets StoppedAt, sends fire-and-forget IPC finalization to the daemon, and clears
-// recording state so prime can start a fresh session.
+// Drains the transcript's tail, sets StoppedAt, sends fire-and-forget IPC
+// finalization to the daemon, and clears recording state so prime can start a
+// fresh session. A tail it could not drain keeps the recording for recovery,
+// and prime starts the fresh session beside it.
 //
 // As a side effect, populates ctx.ClearNotice with finalized-session info so the
 // downstream prime subprocess can render a user-facing notice describing the
@@ -375,25 +396,56 @@ func stopSessionForClear(ctx *HookContext, agentID string) {
 	// done before we mutate state so SessionPath is still accurate.
 	ctx.ClearNotice = buildClearNoticeFromState(state)
 
+	// The same order as SessionEnd: owe the tail, read it, then stop. This
+	// hook's input names the conversation /clear just started, so the drain
+	// takes none of it: it reads the stopped recording's own transcript.
+	token := oweFinalDrain(agentID, state)
+	drained := drainAtEnd(&HookContext{Phase: ctx.Phase, AgentType: ctx.AgentType, ProjectRoot: ctx.ProjectRoot, Marker: ctx.Marker}, agentID, state)
+
 	// set StoppedAt to signal this session is complete. A held stop saves
 	// the manual choice in the same write: StoppedAt is what daemon recovery
 	// reclaims, and it must never find a stopped recording that says auto.
 	held := stopHoldsSession(ctx.ProjectRoot, state)
 	now := time.Now()
-	if updateErr := session.UpdateRecordingStateForAgent(ctx.ProjectRoot, agentID, func(s *session.RecordingState) {
-		s.RecordTraceBoundary("stop", now)
-		s.StoppedAt = &now
+	owed, quarantined := true, false
+	if updateErr := session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
+		if s.SourceRejected {
+			quarantined = true // the drain found it crossed repositories: kept for review
+			return
+		}
+		stopOnce(s, now)
+		settleFinalDrain(s, token, drained)
+		owed = s.FinalDrainPending
 		if held {
 			s.PublishingMode = config.SessionPublishingManual
 		}
 		state = s
-	}); updateErr != nil {
-		slog.Debug("hook: clear could not set StoppedAt", "agent_id", agentID, "error", updateErr)
+	}); updateErr != nil || quarantined {
+		// changed or gone under the drain, or quarantined: left as it stands
+		ctx.ClearNotice = nil
+		slog.Info("hook: clear left the recording untouched", "agent_id", agentID, "session_id", state.SessionID, "quarantined", quarantined, "error", updateErr)
+		return
 	}
 
 	// the daemon finalizes this recording after the state file below is
 	// gone; hand it the native session ids and the stop time on a footer
 	_ = stampRecordingCarrierAtStop(state, now)
+
+	if owed {
+		// The tail is still unread: the marker stays for recovery, which
+		// drains it before it finalizes and clears the recording. The next
+		// recording starts beside it (session.OwesTailToRecovery). A held
+		// stop records its hold now, as SessionEnd's does.
+		ctx.ClearNotice = nil // the previous session is not finalized yet
+		if held {
+			recordErr := recordManualPublishing(state)
+			if err := writeSessionHold(state.SessionPath, session.HoldManualPublishing, "hook_clear"); err != nil {
+				slog.Warn("hook: clear could not hold the recording it kept for recovery", "agent_id", agentID, "session_id", state.SessionID, "error", errors.Join(err, recordErr))
+			}
+		}
+		slog.Warn("hook: clear drain did not finish; the recording is kept for recovery to drain", "agent_id", agentID, "session_id", state.SessionID, "session", filepath.Base(state.SessionPath))
+		return
+	}
 
 	// fire-and-forget IPC to daemon to finalize the stopped session, or hold it.
 	// A hold that could not be recorded keeps .recording.json: StoppedAt ends
@@ -405,12 +457,70 @@ func stopSessionForClear(ctx *HookContext, agentID string) {
 		return
 	}
 
-	// clear recording state so prime starts a fresh session
-	if clearErr := session.ClearRecordingStateForAgent(ctx.ProjectRoot, agentID); clearErr != nil {
+	// clear recording state so prime starts a fresh session; by identity, as
+	// the agent can have another recording beside this one
+	if clearErr := session.ClearRecordingStateAt(state.SessionPath, state.SessionID); clearErr != nil {
 		slog.Debug("hook: clear could not remove recording state", "agent_id", agentID, "error", clearErr)
 	}
 
 	slog.Debug("hook: stopped session for clear", "agent_id", agentID)
+}
+
+// drainAtEnd is drainTranscriptAtEnd; a variable so tests can run another stop
+// in the middle of this one, as a repeated SessionEnd can.
+var drainAtEnd = drainTranscriptAtEnd
+
+// oweFinalDrain marks state's recording as owing its transcript's tail before
+// a stop's drain reads it, and returns the token that stop settles the debt
+// with (settleFinalDrain). A hook that dies mid-drain leaves the debt for
+// recovery. A token that could not be written settles nothing it did not set.
+func oweFinalDrain(agentID string, state *session.RecordingState) string {
+	token := rand.Text()
+	if err := session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
+		s.FinalDrainPending = true
+		s.FinalDrainToken = token
+	}); err != nil {
+		slog.Debug("hook: stop could not mark the final drain pending", "agent_id", agentID, "error", err)
+	}
+	return token
+}
+
+// settleFinalDrain settles a stop's drain debt, in the stop's state write. A
+// drain that did not finish keeps it owed. One that finished clears it only
+// while the debt is still the one it took on: a stop running beside it may
+// have taken it on since, and only that stop's drain can settle it.
+func settleFinalDrain(s *session.RecordingState, token string, drained bool) {
+	switch {
+	case !drained:
+		s.FinalDrainPending = true
+	case s.FinalDrainToken == token:
+		s.FinalDrainPending = false
+		s.FinalDrainToken = ""
+	}
+}
+
+// stopOnce stops s at now, unless a stop running beside this one stopped it
+// first: the first stop, and where the transcript ended then, stand.
+func stopOnce(s *session.RecordingState, now time.Time) {
+	if s.StoppedAt != nil {
+		return
+	}
+	s.RecordTraceBoundary("stop", now)
+	s.StoppedAt = &now
+	s.StopMark = markStop(s, now)
+}
+
+// markStop is where s's transcript ends as a hook stops it, the boundary an
+// owed tail is drained up to (RecordingState.StopMark). One that cannot be
+// measured is nil: the drain places by time instead, and an entry with no time
+// becomes a gap.
+func markStop(s *session.RecordingState, at time.Time) *session.LifecycleEvent {
+	offset, fingerprint, err := session.MeasureTranscript(s)
+	if err != nil {
+		slog.Warn("session_stop_position_unknown", "session_id", s.SessionID, "agent_id", s.AgentID, "error", err)
+		return nil
+	}
+	return &session.LifecycleEvent{Action: session.LifecycleActionStop, At: at, Offset: offset, Epoch: s.TranscriptEpoch, Fingerprint: fingerprint}
 }
 
 // handleEnd handles the SessionEnd phase — fires when the calling agent
@@ -476,8 +586,13 @@ func handleEnd(ctx *HookContext) error {
 		slog.Debug("hook: session stop at agent end did not run, handing off to the daemon", "agent_id", agentID, "error", err)
 	}
 
-	// the stop above drains on its own; the daemon reads only raw.jsonl
-	drainTranscriptAtEnd(ctx, agentID, state)
+	// The stop above drains on its own; the daemon reads only raw.jsonl. The
+	// drain is owed before it runs: a hook that dies or defers mid-drain leaves
+	// FinalDrainPending set, and recovery drains the tail. StoppedAt cannot
+	// share this write: a capture refuses a recording already stopped, so it
+	// is written after the drain, and keeps the flag unless the drain finished.
+	token := oweFinalDrain(agentID, state)
+	drained := drainAtEnd(ctx, agentID, state)
 
 	// a held stop saves the manual choice with StoppedAt (see stopSessionForClear)
 	held := stopHoldsSession(ctx.ProjectRoot, state)
@@ -488,13 +603,15 @@ func handleEnd(ctx *HookContext) error {
 	// the drain can quarantine it. Stop, finalize and clear only the recording
 	// loaded above, and only while it is still the agent's active one.
 	quarantined := false
+	owed := true
 	updateErr := session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
 		if s.SourceRejected {
 			quarantined = true // kept as it stands for ownership review
 			return
 		}
-		s.RecordTraceBoundary("stop", now)
-		s.StoppedAt = &now
+		stopOnce(s, now)
+		settleFinalDrain(s, token, drained)
+		owed = s.FinalDrainPending
 		if held {
 			s.PublishingMode = config.SessionPublishingManual
 		}
@@ -511,6 +628,21 @@ func handleEnd(ctx *HookContext) error {
 	// the daemon finalizes this recording after the state file below is
 	// gone; hand it the native session ids and the stop time on a footer
 	_ = stampRecordingCarrierAtStop(state, now)
+
+	if owed {
+		// The tail is still unread: keep the recording for recovery, which
+		// drains it (FinalDrainPending) before it finalizes and clears it.
+		// Only publication waits. A held stop records its hold now, durably,
+		// so the manual choice outlives this hook whatever recovery reads.
+		if held {
+			recordErr := recordManualPublishing(state)
+			if err := writeSessionHold(state.SessionPath, session.HoldManualPublishing, "hook_end"); err != nil {
+				return fmt.Errorf("session end: hold session on this machine: %w", errors.Join(err, recordErr))
+			}
+		}
+		slog.Warn("hook: end drain did not finish; the recording is kept for recovery to drain", "agent_id", agentID, "session_id", state.SessionID, "session", filepath.Base(state.SessionPath))
+		return nil
+	}
 
 	// dispatch delegated finalization via daemon IPC. Best-effort: if the
 	// daemon is unreachable, the daemon's anti-entropy sweep will still
@@ -541,18 +673,25 @@ var awaitFinalRecordAtEnd = awaitFinalTranscriptRecord
 // without this its last turn — or, killed during the first tool call, the
 // whole session — is lost (ox#1825). Same locked capture as handleAfterTool;
 // best-effort, since a failed drain must not keep the recording open.
-func drainTranscriptAtEnd(ctx *HookContext, agentID string, state *session.RecordingState) {
+// drainTranscriptAtEnd reads what the agent wrote since the last capture,
+// and reports whether it left nothing it could have read (HookCapture.Drained).
+func drainTranscriptAtEnd(ctx *HookContext, agentID string, state *session.RecordingState) bool {
 	// This is the last read of the transcript (the daemon finalizes from
 	// raw.jsonl alone). Wait outside the lock, so hooks are not held up.
 	if state.AdapterName == "claude-code" {
 		awaitFinalRecordAtEnd(agentID, state.SessionFile)
 	}
+	var capture session.HookCapture
 	err := fileutil.WithFileLock(context.Background(), filepath.Join(state.SessionPath, "raw.jsonl"), func() error {
-		return captureHookEntries(ctx, agentID, state.SessionPath, state.SessionID)
+		var err error
+		capture, err = captureHookEntriesFor(ctx, agentID, state.SessionPath, state.SessionID)
+		return err
 	})
 	if err != nil {
 		slog.Debug("hook: end drain failed", "agent_id", agentID, "error", err)
+		return false
 	}
+	return capture.Drained()
 }
 
 // handlePrompt handles the user prompt submission phase.
@@ -618,6 +757,8 @@ func handlePrompt(ctx *HookContext) error {
 	if agentID == "" {
 		return nil
 	}
+	touchRecordingOnPrompt(ctx, agentID)
+	continueIdleEndedRecording(ctx, agentID)
 
 	// ADR-020: emit a per-prompt nudge while the session is suspended. This
 	// fires on every UserPromptSubmit so the user cannot silently forget that
@@ -625,6 +766,10 @@ func handlePrompt(ctx *HookContext) error {
 	// only — other agents' paused sessions in this repo do not bleed into
 	// this terminal's nudge.
 	emitSuspendedNudge(os.Stdout, ctx.ProjectRoot, agentID)
+
+	// Say once when the session is held back on this machine and why; the
+	// capture hook that held it back has no way to speak to the coworker.
+	emitHeldBackNotice(os.Stdout, ctx.ProjectRoot, agentID)
 
 	// Deliver a pending plan-exit enrichment nudge (stashed by handleAfterTool
 	// on ExitPlanMode). UserPromptSubmit is the only Claude Code channel whose
@@ -697,7 +842,7 @@ func handleCompact(ctx *HookContext) error {
 	// compaction wipes the context window; reset the task cursor so pending
 	// tasks re-surface afterward (the on-disk cursor outlives the context).
 	resetTaskCursor(ctx.ProjectRoot, agentID)
-	return runPrimeForHook(agentID, ctx)
+	return runPrimeForHook(agentID, ctx, os.Stdout)
 }
 
 // handleAfterTool incrementally drains new entries from the source JSONL
@@ -806,11 +951,17 @@ func teammateNotesApply(ctx *HookContext) bool {
 // a hook has is passed in: the tool error from its stdin, the header writer,
 // the live spool that kicks the daemon, and the hook counters.
 func captureHookEntries(ctx *HookContext, agentID, expectedSessionPath, expectedSessionID string) error {
+	_, err := captureHookEntriesFor(ctx, agentID, expectedSessionPath, expectedSessionID)
+	return err
+}
+
+// captureHookEntriesFor is captureHookEntries, with what the capture did.
+func captureHookEntriesFor(ctx *HookContext, agentID, expectedSessionPath, expectedSessionID string) (session.HookCapture, error) {
 	toolError := ""
 	if ctx.Input != nil {
 		toolError = ctx.Input.ToolError
 	}
-	_, err := session.CaptureHookEntries(context.Background(), ctx.ProjectRoot, agentID, expectedSessionPath, expectedSessionID, session.HookCaptureOptions{
+	return session.CaptureHookEntries(context.Background(), ctx.ProjectRoot, agentID, expectedSessionPath, expectedSessionID, session.HookCaptureOptions{
 		ToolError: toolError,
 		WriteHeader: func(state *session.RecordingState) error {
 			return writeRawHeader(ctx.ProjectRoot, state)
@@ -823,7 +974,118 @@ func captureHookEntries(ctx *HookContext, agentID, expectedSessionPath, expected
 		// catches up for this recording
 		Transcript: hookTranscript(ctx.Input),
 	})
-	return err
+}
+
+// touchRecordingOnPrompt marks a Claude recording active as its prompt lands.
+// It holds the capture lock the daemon's idle recheck takes, so the daemon
+// either sees this turn and keeps the recording, or has already ended it and
+// left the marker continueIdleEndedRecording reads next.
+func touchRecordingOnPrompt(ctx *HookContext, agentID string) {
+	if ctx.AgentType != "claude-code" {
+		return
+	}
+	// only this machine's own recording: a marker a repository or Ledger
+	// writer controls never names where the prompt writes
+	state, local, err := session.LoadAgentRecording(ctx.ProjectRoot, agentID)
+	if err != nil || state == nil || !local {
+		return
+	}
+	err = fileutil.WithFileLock(context.Background(), filepath.Join(state.SessionPath, "raw.jsonl"), func() error {
+		return session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
+			now := time.Now().UTC()
+			s.LastHookAt = &now
+		})
+	})
+	if err != nil {
+		slog.Debug("hook: prompt did not mark the recording active", "agentID", agentID, "error", err)
+	}
+}
+
+// continueIdleEndedRecording starts the recording that continues one the
+// daemon finalized while its owner sat open and idle (sageox/ox#2115). The
+// desktop app sends no new SessionStart when such a conversation resumes, so
+// its first prompt is the only signal; without this every later turn is lost.
+func continueIdleEndedRecording(ctx *HookContext, agentID string) {
+	end, ok := session.IdleEnded(ctx.ProjectRoot, agentID)
+	if !ok {
+		return
+	}
+	// a coworker's stop outranks any marker: never restart what they stopped
+	if session.HasExplicitStop(ctx.ProjectRoot, agentID) {
+		session.ClearIdleEnded(ctx.ProjectRoot, agentID)
+		return
+	}
+	// a marker this machine never started is not a recording here
+	if state, local, err := session.LoadAgentRecording(ctx.ProjectRoot, agentID); err != nil || (state != nil && local) {
+		// the daemon writes the marker before it clears the ended recording:
+		// only another recording makes the marker moot
+		if state != nil && state.SessionID != end.SessionID {
+			session.ClearIdleEnded(ctx.ProjectRoot, agentID)
+		}
+		return
+	}
+	if !config.ResolveSessionRecording(ctx.ProjectRoot).IsAuto() {
+		return
+	}
+	agentSessionID := ""
+	if ctx.Marker != nil {
+		agentSessionID = ctx.Marker.AgentSessionID
+	}
+	if ctx.Input != nil && ctx.Input.SessionID != "" {
+		agentSessionID = ctx.Input.SessionID
+	}
+	status := startSessionRecording(ctx.ProjectRoot, agentID, ctx.AgentType, inheritedParentOf(ctx.ProjectRoot, agentID), end.ContinuesFrom(), agentSessionID)
+	if status == nil || !status.Recording {
+		return
+	}
+	session.ClearIdleEnded(ctx.ProjectRoot, agentID)
+	bindContinuationStart(ctx, agentID, end)
+	slog.Info("hook: continued an idle-finalized recording", "agentID", agentID, "continued_from", end.SessionID)
+}
+
+// bindContinuationStart starts the continuation where the ended recording
+// stopped reading, so the turns it already holds are not recorded twice. Only
+// the transcript this hook names is bound: the idle end marker is a file in
+// the sessions folder, never proof of which transcript is this conversation's.
+func bindContinuationStart(ctx *HookContext, agentID string, end session.IdleEnd) {
+	named := hookTranscript(ctx.Input).Path
+	if named == "" || !sameTranscript(named, end.SessionFile) || end.SourceOffset <= 0 {
+		return
+	}
+	if info, err := os.Stat(named); err != nil || info.Size() < end.SourceOffset {
+		return
+	}
+	err := session.UpdateRecordingStateForAgent(ctx.ProjectRoot, agentID, func(s *session.RecordingState) {
+		if s.SessionFile == "" {
+			s.SessionFile = named
+		}
+		if !sameTranscript(s.SessionFile, named) || s.SourceOffset > 0 {
+			return
+		}
+		s.StartOffset, s.StartOffsetKnown, s.SourceOffset = end.SourceOffset, true, end.SourceOffset
+		// a title Claude gave the session before the boundary, off the record
+		// or in the ended recording, is not new to this one
+		session.SeedTitle(ctx.ProjectRoot, s)
+	})
+	if err != nil {
+		slog.Warn("hook: continuation start not bound; earlier turns are told apart by time", "agentID", agentID, "error", err)
+	}
+}
+
+// sameTranscript reports whether two transcript paths name the same file. The
+// hook's path and the recorded one can spell one file two ways (a symlinked
+// home or ~/.claude, macOS's /var for /private/var), and a plain string compare
+// then drops the byte boundary, so earlier turns are told apart only by time.
+func sameTranscript(a, b string) bool {
+	if a == b {
+		return a != ""
+	}
+	if a == "" || b == "" {
+		return false
+	}
+	ai, aErr := os.Stat(a)
+	bi, bErr := os.Stat(b)
+	return aErr == nil && bErr == nil && os.SameFile(ai, bi)
 }
 
 // hookTranscript is the transcript the agent named on this hook's stdin.
@@ -941,13 +1203,13 @@ func appendRedactedEntries(rawPath string, entries []session.Entry) error {
 	return rw.CloseAndSync()
 }
 
-// runPrimeForHook runs ox agent prime as a subprocess.
+// runPrimeForHook runs ox agent prime as a subprocess and writes prime's stdout to stdout.
 // Reuses all existing prime logic cleanly via subprocess invocation.
 // Passes the original raw stdin bytes to prime to preserve unknown/agent-specific fields.
 // primeForHook is the prime handleStart runs; tests replace it to count runs.
 var primeForHook = runPrimeForHook
 
-func runPrimeForHook(agentID string, ctx *HookContext) error {
+func runPrimeForHook(agentID string, ctx *HookContext, stdout io.Writer) error {
 	oxPath, err := selfexec.Path()
 	if errors.Is(err, selfexec.ErrUnderTest) {
 		// Not a failure: selfexec refuses to hand out the test binary's path
@@ -975,7 +1237,7 @@ func runPrimeForHook(agentID string, ctx *HookContext) error {
 	if ctx.Input != nil && len(ctx.Input.RawBytes) > 0 {
 		cmd.Stdin = strings.NewReader(string(ctx.Input.RawBytes))
 	}
-	cmd.Stdout = os.Stdout
+	cmd.Stdout = stdout
 	cmd.Stderr = os.Stderr
 
 	if err := cmd.Run(); err != nil {

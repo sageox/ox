@@ -12,7 +12,46 @@ import (
 
 	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/skillmanager"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+// holdFlock takes an exclusive flock(2) on lockPath the way another ox process
+// would and returns the function that releases it.
+func holdFlock(t *testing.T, lockPath string) (release func()) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(lockPath), 0o755))
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = f.Close() })
+	require.NoError(t, syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB))
+	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }
+}
+
+// TestReconcileSkillInventoryForPrime_StillRefusesWhenTheLockStaysHeld holds
+// the apply lock for longer than prime waits.
+// Failure prevented: prime waits forever on a stuck holder, or gives up
+// waiting and starts the session on an inventory nobody verified.
+func TestReconcileSkillInventoryForPrime_StillRefusesWhenTheLockStaysHeld(t *testing.T) {
+	repoRoot, managedFile := installSkillsForTest(t)
+	removeManaged(t, managedFile)
+	setLockRevision(t, repoRoot, "revision-from-an-older-release")
+	holdFlock(t, filepath.Join(repoRoot, ".sageox", "cache", "skills-apply.lock"))
+
+	prevWait, prevPoll, prevWaiting := skillReconcileWait, skillReconcilePoll, skillReconcileWaiting
+	t.Cleanup(func() {
+		skillReconcileWait, skillReconcilePoll, skillReconcileWaiting = prevWait, prevPoll, prevWaiting
+	})
+	skillReconcileWait, skillReconcilePoll = 50*time.Millisecond, 5*time.Millisecond
+	waits := 0
+	skillReconcileWaiting = func() { waits++ }
+
+	changed, _, err := reconcileSkillInventoryForPrime(repoRoot)
+	require.ErrorIs(t, err, skillmanager.ErrApplyInProgress)
+	assert.Zero(t, changed)
+	assert.Positive(t, waits, "prime must wait before it gives up")
+	assert.False(t, managedExists(t, managedFile), "a refused prime wrote managed files while another process held the lock")
+}
 
 // TestReconcileSkillInventoryIfStale_FailsWhenAnotherProcessHoldsTheLock covers
 // the interleaving that this feature newly makes likely: reconcile moved onto the

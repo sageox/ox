@@ -47,6 +47,7 @@ func processSession(projectRoot string, state *session.RecordingState) (*process
 	}
 
 	// read entries from session file
+	atRead := session.CheckTranscript(state) // compared when placed: a rewrite during the read places nothing
 	rawEntries, err := adapter.Read(state.SessionFile)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read session: %w", err)
@@ -188,7 +189,10 @@ func processSession(projectRoot string, state *session.RecordingState) (*process
 	}
 
 	// write entries; titles are decided as the live recording would decide them
-	rawWriter.DecideEntriesFor(state, session.StartTitleSeed(projectRoot, state)) // a replay from the start
+	if err := rawWriter.DecideEntriesFor(state, session.StartTitleSeed(projectRoot, state), entries, atRead); err != nil { // a replay from the start
+		rawWriter.Close()
+		return nil, fmt.Errorf("decide entries: %w", err)
+	}
 	for _, entry := range entries {
 		write := func() error { return rawWriter.WriteRaw(rawEntryMap(entry)) }
 		if entry.Type == session.EntryTypeTitle {

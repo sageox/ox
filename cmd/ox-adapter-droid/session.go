@@ -24,7 +24,9 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -165,6 +167,23 @@ func droidSessionsDir() (string, error) {
 	return filepath.Join(home, ".factory", "sessions"), nil
 }
 
+// errNoTranscript marks a lookup that completed and found no transcript:
+// none exists yet. find-session answers it with an empty result, which ox
+// tells apart from a lookup that failed or a transcript that was refused.
+// Across the process boundary an error is only text, so it could not tell them.
+var errNoTranscript = errors.New("not found")
+
+// lookupMiss builds the error for a search that found nothing usable. With no
+// probe failures every location was examined, so the miss is a verified
+// absence. Otherwise a location could not be read and the transcript may sit
+// there, so the failures are returned and the miss is never called absence.
+func lookupMiss(probeErrs []error, msg string) error {
+	if err := errors.Join(probeErrs...); err != nil {
+		return fmt.Errorf("%s (search incomplete): %w", msg, err)
+	}
+	return fmt.Errorf("%s: %w", msg, errNoTranscript)
+}
+
 // findSessionFile locates a Droid session file for the given repo.
 // Since the project slug algorithm is undocumented, we scan all project
 // directories and match on the session_start cwd field.
@@ -174,29 +193,44 @@ func findSessionFile(repoRoot, agentID, since, agentSessionID string) (string, i
 		return "", 0, err
 	}
 
-	// direct lookup via session UUID across all project dirs
+	// A requested session is answered by its id alone. Droid names every
+	// session <project-slug>/<uuid>.jsonl (confirmed against a real install), so
+	// the id maps to one file name in whichever bucket holds it. Absence needs
+	// every bucket to be listed without that file or to answer not-exist when
+	// probed directly; a bucket that cannot be probed is an error. Never fall
+	// back to the repo's newest session here: that binds a different
+	// conversation than the one asked for.
 	if agentSessionID != "" {
 		if err := adapterruntime.ValidateSessionID(agentSessionID); err != nil {
 			return "", 0, err
 		}
-		if path, ok := findSessionByUUID(projectsDir, agentSessionID); ok {
-			sinceTime := parseSince(since)
-			offset := findStartOffset(path, sinceTime)
-			return path, offset, nil
+		path, err := findSessionByUUID(projectsDir, agentSessionID)
+		if err != nil {
+			return "", 0, fmt.Errorf("session %s (search incomplete): %w", agentSessionID, err)
 		}
+		if path == "" {
+			return "", 0, fmt.Errorf("no droid session %s: %w", agentSessionID, errNoTranscript)
+		}
+		return path, findStartOffset(path, parseSince(since)), nil
 	}
+
+	// failures other than not-exist; they matter only if nothing usable is found
+	var probeErrs []error
 
 	sinceTime := parseSince(since)
 
 	// find project dirs that match this repo root
-	projectDir := findProjectDirForRepo(projectsDir, repoRoot)
+	projectDir, err := findProjectDirForRepo(projectsDir, repoRoot)
+	if err != nil {
+		probeErrs = append(probeErrs, err)
+	}
 	if projectDir == "" {
-		return "", 0, fmt.Errorf("no sessions for project %s", repoRoot)
+		return "", 0, lookupMiss(probeErrs, fmt.Sprintf("no sessions for project %s", repoRoot))
 	}
 
-	candidates := collectCandidates(projectDir, sinceTime)
+	candidates, err := collectCandidates(projectDir, sinceTime)
 	if len(candidates) == 0 {
-		return "", 0, fmt.Errorf("no sessions modified after %v", since)
+		return "", 0, lookupMiss(append(probeErrs, err), fmt.Sprintf("no sessions modified after %v", since))
 	}
 
 	sort.Slice(candidates, func(i, j int) bool {
@@ -217,59 +251,90 @@ func findSessionFile(repoRoot, agentID, since, agentSessionID string) (string, i
 	return candidates[0].path, 0, nil
 }
 
-// findSessionByUUID searches all project dirs for a session file matching the UUID.
-func findSessionByUUID(projectsDir, uuid string) (string, bool) {
+// findSessionByUUID searches all project dirs for a session file matching the
+// UUID. It returns "" with a nil error only when every project dir was checked.
+func findSessionByUUID(projectsDir, uuid string) (string, error) {
 	target := uuid + ".jsonl"
 	projectDirs, err := os.ReadDir(projectsDir)
-	if err != nil {
-		return "", false
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	} else if err != nil {
+		return "", fmt.Errorf("read droid sessions dir: %w", err)
 	}
+	var probeErrs []error
 	for _, d := range projectDirs {
 		if !d.IsDir() {
 			continue
 		}
 		candidate := filepath.Join(projectsDir, d.Name(), target)
 		if _, err := os.Stat(candidate); err == nil {
-			return candidate, true
+			return candidate, nil
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			probeErrs = append(probeErrs, err)
 		}
 	}
-	return "", false
+	return "", errors.Join(probeErrs...)
 }
 
 // findProjectDirForRepo scans project directories to find one whose sessions
 // were created from the given repo root. Checks the session_start cwd field.
-func findProjectDirForRepo(projectsDir, repoRoot string) string {
+// It returns "" with a nil error only when every project dir that could be the
+// repo's was checked.
+//
+// Strictness rule: a dir is skipped only when a readable header names another
+// cwd. A dir whose owner could not be read blocks absence whatever its name,
+// since Droid names a bucket for the cwd it ran in, which may be a symlink
+// alias of the repo. A lookup that names a session never reaches this scan
+// (see findSessionFile), so unrelated unreadable buckets cannot stall it.
+func findProjectDirForRepo(projectsDir, repoRoot string) (string, error) {
 	dirs, err := os.ReadDir(projectsDir)
-	if err != nil {
-		return ""
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	} else if err != nil {
+		return "", fmt.Errorf("read droid sessions dir: %w", err)
 	}
 
+	var probeErrs []error
 	for _, d := range dirs {
 		if !d.IsDir() {
 			continue
 		}
 		dirPath := filepath.Join(projectsDir, d.Name())
-		if projectDirMatchesRepo(dirPath, repoRoot) {
-			return dirPath
+		matches, err := projectDirMatchesRepo(dirPath, repoRoot)
+		if matches {
+			return dirPath, nil
+		}
+		if err != nil {
+			probeErrs = append(probeErrs, err)
 		}
 	}
-	return ""
+	return "", errors.Join(probeErrs...)
 }
 
 // projectDirMatchesRepo checks if any session in the dir has a session_start
-// cwd matching the repo root.
-func projectDirMatchesRepo(dirPath, repoRoot string) bool {
+// cwd matching the repo root. The first readable cwd decides the dir, as one
+// slug dir holds one project. An unreadable session only surfaces as an error
+// when nothing in the dir could decide it, since it might be the repo's.
+func projectDirMatchesRepo(dirPath, repoRoot string) (bool, error) {
 	entries, err := os.ReadDir(dirPath)
-	if err != nil {
-		return false
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("read droid project dir: %w", err)
 	}
 
+	var probeErrs []error
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
 			continue
 		}
 		path := filepath.Join(dirPath, e.Name())
-		if cwd := readSessionCWD(path); cwd != "" {
+		cwd, err := readSessionCWD(path)
+		if err != nil {
+			probeErrs = append(probeErrs, err)
+			continue
+		}
+		if cwd != "" {
 			// normalize trailing slashes and resolve symlinks for comparison
 			cleanCwd := filepath.Clean(cwd)
 			cleanRepo := filepath.Clean(repoRoot)
@@ -279,17 +344,20 @@ func projectDirMatchesRepo(dirPath, repoRoot string) bool {
 			if resolved, err := filepath.EvalSymlinks(cleanRepo); err == nil {
 				cleanRepo = resolved
 			}
-			return cleanCwd == cleanRepo
+			return cleanCwd == cleanRepo, nil
 		}
 	}
-	return false
+	return false, errors.Join(probeErrs...)
 }
 
-// readSessionCWD reads the cwd from the first session_start line.
-func readSessionCWD(path string) string {
+// readSessionCWD reads the cwd from the first session_start line. A file that
+// vanished since its dir was listed reads as no cwd, not as a failure.
+func readSessionCWD(path string) (string, error) {
 	f, err := os.Open(path)
-	if err != nil {
-		return ""
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	} else if err != nil {
+		return "", fmt.Errorf("read droid session header: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 
@@ -307,27 +375,40 @@ func readSessionCWD(path string) string {
 			CWD  string `json:"cwd"`
 		}
 		if json.Unmarshal(line, &entry) == nil && entry.Type == "session_start" {
-			return entry.CWD
+			return entry.CWD, nil
 		}
 		// session_start should be the first line; stop after first valid entry
 		break
 	}
-	return ""
+	if err := scanner.Err(); err != nil {
+		return "", fmt.Errorf("read droid session header %s: %w", path, err)
+	}
+	return "", nil
 }
 
-func collectCandidates(projectDir string, sinceTime time.Time) []sessionCandidate {
+// collectCandidates lists the dir's sessions modified after sinceTime. The
+// error reports entries it could not inspect; the caller weighs it only when
+// no candidate was found.
+func collectCandidates(projectDir string, sinceTime time.Time) ([]sessionCandidate, error) {
 	dirEntries, err := os.ReadDir(projectDir)
-	if err != nil {
-		return nil
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("read droid project dir: %w", err)
 	}
 
 	var candidates []sessionCandidate
+	var probeErrs []error
 	for _, entry := range dirEntries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
 			continue
 		}
 		info, err := entry.Info()
 		if err != nil {
+			// one removed since the listing holds nothing to find
+			if !errors.Is(err, fs.ErrNotExist) {
+				probeErrs = append(probeErrs, err)
+			}
 			continue
 		}
 		if !sinceTime.IsZero() && !info.ModTime().After(sinceTime) {
@@ -338,7 +419,7 @@ func collectCandidates(projectDir string, sinceTime time.Time) []sessionCandidat
 			modTime: info.ModTime(),
 		})
 	}
-	return candidates
+	return candidates, errors.Join(probeErrs...)
 }
 
 func sessionContainsAgentID(path, agentID string) bool {

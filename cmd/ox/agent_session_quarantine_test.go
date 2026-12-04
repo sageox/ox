@@ -168,6 +168,104 @@ func TestAbortDiscardsAQuarantinedRecordingByName(t *testing.T) {
 	assert.True(t, os.IsNotExist(statErr), "aborting by name discards the held recording, which a live agent must not make look active")
 }
 
+// Without --force and with no terminal, abort refuses and prints the command
+// that confirms it. Failure prevented: the printed command drops the session
+// name, so an AI coworker that runs it as printed aborts the active recording
+// instead of the held one, and that recording is never recorded again.
+func TestAbortForceHintNamesTheSessionItRefused(t *testing.T) {
+	projectRoot, started := setupAbortTest(t)
+	require.NoError(t, session.MarkSourceRejected(projectRoot, "OxAbrt"))
+	held := moveToEarlierMinute(t, started) // so a new recording can start beside it
+	setForceFlag(t, false)
+	inst := &agentinstance.Instance{AgentID: "OxAbrt"}
+	name := session.GetSessionName(held.SessionPath)
+
+	err := runAgentSessionAbort(inst, agentCmd, []string{name})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Pass --force to confirm: ox agent OxAbrt session abort "+name+" --force")
+	_, statErr := os.Stat(held.SessionPath)
+	require.NoError(t, statErr, "nothing is discarded without --force")
+
+	// negative control: abort without a name means the active recording, and says so
+	active, err := session.StartRecording(projectRoot, session.StartRecordingOptions{AgentID: "OxAbrt", AdapterName: "test"})
+	require.NoError(t, err)
+	err = runAgentSessionAbort(inst, agentCmd, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Pass --force to confirm: ox agent OxAbrt session abort --force")
+	_, statErr = os.Stat(active.SessionPath)
+	require.NoError(t, statErr)
+}
+
+// Failure prevented: a session name from the Ledger carries shell
+// metacharacters (session names may hold ; # $ and spaces), and the printed
+// --force command runs another command when someone pastes it into a shell; or
+// a name with a space splits into two arguments, and the pasted command aborts
+// a session other than the one named.
+func TestAbortForceHintQuotesASessionNameAShellWouldSplit(t *testing.T) {
+	for _, name := range []string{
+		"2001-02-03T04-05-user-OxAbrt;id;#",
+		"2001-02-03T04-05-José Ñ-OxAbrt",
+	} {
+		t.Run(name, func(t *testing.T) {
+			projectRoot, started := setupAbortTest(t)
+			require.NoError(t, session.MarkSourceRejected(projectRoot, "OxAbrt"))
+			renamed := filepath.Join(filepath.Dir(started.SessionPath), name)
+			require.NoError(t, os.Rename(started.SessionPath, renamed))
+			require.NoError(t, session.MutateRecordingStateFile(filepath.Join(renamed, ".recording.json"), func(s *session.RecordingState) error {
+				s.SessionPath = renamed
+				return nil
+			}))
+			setForceFlag(t, false)
+
+			err := runAgentSessionAbort(&agentinstance.Instance{AgentID: "OxAbrt"}, agentCmd, []string{name})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "ox agent OxAbrt session abort '"+name+"' --force", "the name is one quoted shell word")
+			assert.NotContains(t, err.Error(), "abort "+name, "the name never prints bare")
+			_, statErr := os.Stat(renamed)
+			require.NoError(t, statErr, "nothing is discarded without --force")
+		})
+	}
+}
+
+// Prime reminds the person on every run that held-back sessions wait for their
+// review, with the count and the command that lists them, and goes quiet once
+// none remain. Failure prevented: a session held back by an older ox, or one
+// whose once-only notice scrolled away, waits forever and nobody reviews it.
+func TestPrimeRemindsOfHeldSessionsUntilNoneRemain(t *testing.T) {
+	projectRoot, agentID, _ := setupHandleAfterToolTest(t)
+	assert.Empty(t, heldSessionsReminder(projectRoot), "nothing held, nothing said")
+
+	real, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	require.NoError(t, session.MarkSourceRejected(projectRoot, agentID))
+	one := heldSessionsReminder(projectRoot)
+	assert.Contains(t, one, "1 session is held back on this machine and waits for your review")
+	assert.Contains(t, one, "run: ox doctor", "the one command that lists them")
+
+	// an older ox held this one back: it kept no reason and is not in the
+	// registry of recordings this ox started
+	older := filepath.Join(filepath.Dir(real.SessionPath), "2025-06-01T10-00-testuser-OxOlder")
+	require.NoError(t, os.MkdirAll(older, 0o755))
+	data, err := json.Marshal(session.RecordingState{AgentID: "OxOlder", SessionID: "ses_older", SessionPath: older, StartedAt: time.Now().Add(-24 * time.Hour), SourceRejected: true})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(older, ".recording.json"), data, 0o600))
+	two := heldSessionsReminder(projectRoot)
+	assert.Contains(t, two, "2 sessions are held back on this machine and wait for your review")
+	assert.Equal(t, two, heldSessionsReminder(projectRoot), "the same reminder on every prime while they remain")
+
+	// a marker in the in-repo legacy sessions/ folder is not one ox held back
+	legacy := filepath.Join(projectRoot, "sessions", "2026-01-06T14-32-user-OxLegacy")
+	require.NoError(t, os.MkdirAll(legacy, 0o755))
+	data, err = json.Marshal(session.RecordingState{AgentID: "OxLegacy", SessionID: "legacy", SessionPath: legacy, SourceRejected: true, StartedAt: time.Now()})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(legacy, ".recording.json"), data, 0o600))
+	assert.Contains(t, heldSessionsReminder(projectRoot), "2 sessions", "doctor cannot list it, so it is not counted")
+
+	require.NoError(t, os.RemoveAll(older))
+	require.NoError(t, os.RemoveAll(real.SessionPath))
+	assert.Empty(t, heldSessionsReminder(projectRoot), "the reminder stops once none remain")
+}
+
 // Release re-runs the ownership check and recovers only when it passes. It must
 // never fall through to publishing the cache when the check cannot run.
 func TestReleaseQuarantine_RechecksBeforeAnythingPublishes(t *testing.T) {

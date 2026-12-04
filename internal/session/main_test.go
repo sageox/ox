@@ -18,6 +18,9 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	_ = os.Setenv("XDG_DATA_HOME", sandbox)
+	// paths resolves the home once too; an idle end marker is also written
+	// under its default cache, which must not be the developer's.
+	_ = os.Setenv("HOME", sandbox)
 	code := m.Run()
 	_ = os.RemoveAll(sandbox)
 	os.Exit(code)

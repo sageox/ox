@@ -79,7 +79,7 @@ func SageoxDir() string {
 // ConfigDir returns the configuration directory per XDG Base Directory Specification.
 // https://specifications.freedesktop.org/basedir-spec/latest/
 //
-// Contains: config.yaml, auth.json, git-credentials.json, verification-cache.json, machine-id
+// Contains: config.yaml, auth.json, git-credentials.json, machine-id
 //
 // XDG mode (default): $XDG_CONFIG_HOME/sageox (default: ~/.config/sageox)
 // Legacy mode (OX_XDG_DISABLE=1): ~/.sageox/config
@@ -249,12 +249,6 @@ func GitCredentialsFile() string {
 	return filepath.Join(ConfigDir(), "git-credentials.json")
 }
 
-// VerificationCacheFile returns the path to the signature verification cache.
-// Contains HMAC-protected cache entries for guidance signature verification.
-func VerificationCacheFile() string {
-	return filepath.Join(ConfigDir(), "verification-cache.json")
-}
-
 // MachineIDFile returns the path to the machine identifier file.
 // Contains a unique machine ID used for HMAC operations.
 func MachineIDFile() string {
@@ -302,6 +296,21 @@ func CLISettingsFileForEndpoint(endpointSlug string) string {
 // Anti-entropy, recording state lookup, and session listing must scan all of them.
 // Returns only directories that exist on disk. The repoID parameter scopes to a
 // specific repo; empty returns all alternate bases.
+// DefaultSessionCacheDir is the XDG default session cache for repoID, which
+// every process searches whatever cache root it resolved: its own, or one of
+// AlternateSessionCacheDirs. Empty without a home directory or repoID.
+func DefaultSessionCacheDir(repoID string) string {
+	home := getHomeDir()
+	if home == "" || repoID == "" {
+		return ""
+	}
+	return filepath.Join(xdgDefaultSessionCacheBase(home), repoID)
+}
+
+func xdgDefaultSessionCacheBase(home string) string {
+	return filepath.Join(home, ".cache", "sageox", "sessions")
+}
+
 func AlternateSessionCacheDirs(repoID string) []string {
 	home := getHomeDir()
 	if home == "" {
@@ -314,7 +323,7 @@ func AlternateSessionCacheDirs(repoID string) []string {
 	// resolve CacheDir differently based on XDG_CACHE_HOME inheritance
 	candidates := []string{
 		filepath.Join(home, "Library", "Caches", "sageox", "sessions"), // macOS native
-		filepath.Join(home, ".cache", "sageox", "sessions"),            // XDG default
+		xdgDefaultSessionCacheBase(home),                               // XDG default
 	}
 
 	var dirs []string

@@ -19,7 +19,9 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -186,6 +188,12 @@ func ampThreadID(id string) string {
 	return adapterruntime.AmpThreadID(id)
 }
 
+// errNoTranscript marks a lookup that completed and found no transcript: none
+// exists yet. find-session answers it with an empty result, which ox tells
+// apart from a lookup that failed or a transcript that was refused. Across
+// the process boundary an error is only text, so it could not tell them.
+var errNoTranscript = errors.New("not found")
+
 func findAmpSession(_, agentID, since, agentSessionID string) (string, error) {
 	if err := adapterruntime.ValidateSessionSource(adapterName, "", agentSessionID); err != nil {
 		return "", err
@@ -198,17 +206,28 @@ func findAmpSession(_, agentID, since, agentSessionID string) (string, error) {
 	dirs := ampSessionsDirs(home)
 
 	threadID := ampThreadID(agentSessionID)
-	// Search both locations, but never substitute a different thread.
+	// Search both locations, but never substitute a different thread. A
+	// location that could not be inspected may hold this thread's sidecar, so
+	// its error stands against absence unless the other location has it.
+	var probeErrs []error
 	for _, d := range dirs {
 		direct := filepath.Join(d, threadID+".jsonl")
-		if _, err := os.Stat(direct); err == nil {
-			if err := adapterruntime.ValidateSessionSource(adapterName, direct, agentSessionID); err != nil {
-				return "", err
-			}
-			return direct, nil
+		_, err := os.Stat(direct)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			probeErrs = append(probeErrs, err)
+			continue
 		}
+		if err := adapterruntime.ValidateSessionSource(adapterName, direct, agentSessionID); err != nil {
+			return "", err
+		}
+		return direct, nil
 	}
-	return "", fmt.Errorf("no sidecar for thread %s in %s", threadID, strings.Join(dirs, ", "))
+	if len(probeErrs) > 0 {
+		return "", fmt.Errorf("inspect sidecar for thread %s: %w", threadID, errors.Join(probeErrs...))
+	}
+	return "", fmt.Errorf("no sidecar for thread %s in %s: %w", threadID, strings.Join(dirs, ", "), errNoTranscript)
 }
 
 func extractAmpMetadata(path string) *adapterprotocol.SessionMetadata {

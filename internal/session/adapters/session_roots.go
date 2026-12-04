@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/sageox/ox/internal/session/codexpaths"
 	"github.com/sageox/ox/internal/session/omppaths"
 )
 
@@ -44,6 +45,13 @@ func KnownSessionRoots(adapterName, homeDir string) []string {
 			if !containsRoot(out, root.Path) {
 				out = append(out, root.Path)
 			}
+		}
+	}
+	// the root the adapter searches: under $CODEX_HOME when set, which a
+	// recording's discovery, its recovery and this check must all agree on
+	if canonical == "codex" {
+		if root, err := codexpaths.SessionsDir(homeDir); err == nil && !containsRoot(out, root) {
+			out = append(out, root)
 		}
 	}
 	return out

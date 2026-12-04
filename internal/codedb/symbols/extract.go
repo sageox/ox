@@ -1,156 +1,148 @@
 package symbols
 
 import (
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 
 	gotreesitter "github.com/odvcencio/gotreesitter"
-	"github.com/odvcencio/gotreesitter/grammars"
+	"github.com/odvcencio/gotreesitter/grammars/c"
+	"github.com/odvcencio/gotreesitter/grammars/cpp"
+	golang "github.com/odvcencio/gotreesitter/grammars/go"
+	"github.com/odvcencio/gotreesitter/grammars/java"
+	"github.com/odvcencio/gotreesitter/grammars/javascript"
+	"github.com/odvcencio/gotreesitter/grammars/php"
+	"github.com/odvcencio/gotreesitter/grammars/python"
+	"github.com/odvcencio/gotreesitter/grammars/ruby"
+	"github.com/odvcencio/gotreesitter/grammars/rust"
+	"github.com/odvcencio/gotreesitter/grammars/tsx"
+	"github.com/odvcencio/gotreesitter/grammars/typescript"
 )
 
-// langToExt maps language names to fake filenames for DetectLanguage.
-var langToExt = map[string]string{
-	"go":         "x.go",
-	"python":     "x.py",
-	"javascript": "x.js",
-	"typescript": "x.ts",
-	"tsx":        "x.tsx",
-	"rust":       "x.rs",
-	"c":          "x.c",
-	"cpp":        "x.cpp",
-	"c++":        "x.cpp",
-	"java":       "x.java",
-	"ruby":       "x.rb",
-	"php":        "x.php",
-}
-
-// supportedLangs is the canonical list returned by SupportedLanguages.
-var supportedLangs = []string{
-	"go", "python", "javascript", "typescript", "tsx", "rust", "c", "cpp",
-}
-
-// langCache holds pre-resolved language entries and taggers.
-// Populated once via initLangs to avoid data races in
-// grammars.DetectLanguage (upstream resolveHighlightInheritance is not thread-safe).
-type langEntry struct {
-	entry     grammars.LangEntry
+// langs maps each language Extract parses to its grammar and tags query.
+//
+// Import gotreesitter's per-language grammar packages here, never its
+// catch-all grammars package: that one compiles every bundled grammar into
+// ox, GPL-3.0 ones included. A per-language package links only its own
+// grammar's runtime support. TestReleaseBuildLinksNoCopyleftGrammar fails if
+// the release build links copyleft grammar code.
+var langs = map[string]struct {
+	language  func() *gotreesitter.Language
 	tagsQuery string
-	lang      *gotreesitter.Language
+}{
+	"go":         {golang.Language, goTagsQuery},
+	"python":     {python.Language, pythonTagsQuery},
+	"javascript": {javascript.Language, javascriptTagsQuery},
+	"typescript": {typescript.Language, typescriptTagsQuery},
+	"tsx":        {tsx.Language, typescriptTagsQuery},
+	"rust":       {rust.Language, rustTagsQuery},
+	"c":          {c.Language, cTagsQuery},
+	"cpp":        {cpp.Language, cppTagsQuery},
+	"java":       {java.Language, javaTagsQuery},
+	"ruby":       {ruby.Language, rubyTagsQuery},
+	"php":        {php.Language, phpTagsQuery},
 }
 
-var (
-	langInitOnce sync.Once
-	langCache    map[string]*langEntry // keyed by lowercase language name
-)
-
-func initLangs() {
-	langInitOnce.Do(func() {
-		langCache = make(map[string]*langEntry, len(langToExt))
-		for lang, fakeFile := range langToExt {
-			entry := grammars.DetectLanguage(fakeFile)
-			if entry == nil {
-				continue
-			}
-			tq := grammars.ResolveTagsQuery(*entry)
-			if tq == "" {
-				continue
-			}
-			l := entry.Language()
-			if l == nil {
-				continue
-			}
-			langCache[lang] = &langEntry{
-				entry:     *entry,
-				tagsQuery: tq,
-				lang:      l,
-			}
-		}
-	})
-}
+// queries holds one compiled tags query per language, keyed by the language's
+// name in langs. Extract shares them because a query's first execution
+// analyzes it against the grammar, which takes about 20 ms for C++ and 40 ms
+// for Ruby, longer than parsing a small file. A gotreesitter.Query is safe for
+// concurrent Execute calls.
+var queries sync.Map
 
 // Extract parses source code in the given language and returns symbol
 // definitions and references using tree-sitter tags queries.
-// Parses the source only once: TagIncremental returns both tags and the
-// parsed tree, which is then reused for type-info extraction (signature,
-// return type, params) — avoiding a redundant second parse.
 func Extract(source, language string) ([]Symbol, []Ref) {
 	if source == "" {
 		return nil, nil
 	}
 
-	initLangs()
-
 	language = strings.ToLower(language)
 	if language == "c++" {
 		language = "cpp"
 	}
-	le, ok := langCache[language]
+	l, ok := langs[language]
 	if !ok {
 		return nil, nil
 	}
+	lang := l.language()
 
-	tagger, err := gotreesitter.NewTagger(le.lang, le.tagsQuery)
+	q, ok := queries.Load(language)
+	if !ok {
+		compiled, err := gotreesitter.NewQuery(l.tagsQuery, lang)
+		if err != nil {
+			return nil, nil
+		}
+		q, _ = queries.LoadOrStore(language, compiled)
+	}
+
+	srcBytes := []byte(source)
+	tree, err := gotreesitter.NewParser(lang).Parse(srcBytes)
 	if err != nil {
 		return nil, nil
 	}
-
-	// Single parse: TagIncremental returns both tags and the parsed tree,
-	// so extractTypeInfoFromTree can reuse the tree instead of parsing again.
-	srcBytes := []byte(source)
-	tags, tree := tagger.TagIncremental(srcBytes, nil)
-	if tree != nil {
-		defer tree.Release()
-	}
-	if len(tags) == 0 {
-		return nil, nil
-	}
+	defer tree.Release()
 
 	var syms []Symbol
 	var refs []Ref
 	var refStartBytes []uint32
 
-	for _, tag := range tags {
-		switch {
-		case strings.HasPrefix(tag.Kind, "definition."):
-			kind := strings.TrimPrefix(tag.Kind, "definition.")
-			syms = append(syms, Symbol{
-				Name:      tag.Name,
+	for _, m := range q.(*gotreesitter.Query).Execute(tree) {
+		// Every pattern captures the name as @name and the definition or
+		// reference node under its kind.
+		var name, tagged gotreesitter.QueryCapture
+		for _, c := range m.Captures {
+			if c.Name == "name" {
+				name = c
+			} else {
+				tagged = c
+			}
+		}
+		nameText, nameRange, span := name.Text(srcBytes), name.Range(), tagged.Range()
+		if nameText == "" {
+			continue // a zero-width name node that error recovery inserted
+		}
+		if kind, ok := strings.CutPrefix(tagged.Name, "definition."); ok {
+			sym := Symbol{
+				Name:      nameText,
 				Kind:      kind,
-				Line:      int(tag.NameRange.StartPoint.Row) + 1,
-				Col:       int(tag.NameRange.StartPoint.Column) + 1,
-				EndLine:   int(tag.Range.EndPoint.Row) + 1,
-				EndCol:    int(tag.Range.EndPoint.Column) + 1,
+				Line:      int(nameRange.StartPoint.Row) + 1,
+				Col:       int(nameRange.StartPoint.Column) + 1,
+				EndLine:   int(span.EndPoint.Row) + 1,
+				EndCol:    int(span.EndPoint.Column) + 1,
 				ParentIdx: -1,
-				startByte: tag.Range.StartByte,
-				endByte:   tag.Range.EndByte,
-			})
-
-		case strings.HasPrefix(tag.Kind, "reference."):
-			kind := strings.TrimPrefix(tag.Kind, "reference.")
+				startByte: span.StartByte,
+				endByte:   span.EndByte,
+			}
+			if functionKinds[kind] {
+				sym.Params = extractParams(tagged.Node, lang, srcBytes)
+				sym.Signature = extractSignature(tagged.Node, lang, srcBytes)
+				sym.ReturnType = extractReturnType(tagged.Node, lang, language, srcBytes)
+			}
+			syms = append(syms, sym)
+		} else if kind, ok := strings.CutPrefix(tagged.Name, "reference."); ok {
 			refs = append(refs, Ref{
-				RefName:          tag.Name,
+				RefName:          nameText,
 				Kind:             kind,
-				Line:             int(tag.NameRange.StartPoint.Row) + 1,
-				Col:              int(tag.NameRange.StartPoint.Column) + 1,
+				Line:             int(nameRange.StartPoint.Row) + 1,
+				Col:              int(nameRange.StartPoint.Column) + 1,
 				ContainingSymIdx: -1,
 			})
-			refStartBytes = append(refStartBytes, tag.NameRange.StartByte)
+			refStartBytes = append(refStartBytes, nameRange.StartByte)
 		}
 	}
 
 	assignParents(syms)
 	assignContainingSymbols(syms, refs, refStartBytes)
-	extractTypeInfoFromTree(le.lang, language, srcBytes, tree, syms)
 
 	return syms, refs
 }
 
 // SupportedLanguages returns the list of languages supported by Extract.
 func SupportedLanguages() []string {
-	out := make([]string, len(supportedLangs))
-	copy(out, supportedLangs)
-	return out
+	return slices.Sorted(maps.Keys(langs))
 }
 
 // assignParents sets ParentIdx for nested symbols using a stack-based
@@ -183,8 +175,16 @@ func assignParents(syms []Symbol) {
 	for _, origIdx := range indices {
 		sym := &syms[origIdx]
 
-		// pop entries that ended before this symbol starts
-		for len(stack) > 0 && stack[len(stack)-1].endByte <= sym.startByte {
+		// Pop entries that ended before this symbol starts, and entries with
+		// exactly its span: a declaration naming several symbols
+		// (`const w, h = 1, 2`) gives each name the declaration's span, and
+		// those names are siblings.
+		for len(stack) > 0 {
+			top := stack[len(stack)-1]
+			sameSpan := syms[top.idx].startByte == sym.startByte && top.endByte == sym.endByte
+			if !sameSpan && top.endByte > sym.startByte {
+				break
+			}
 			stack = stack[:len(stack)-1]
 		}
 

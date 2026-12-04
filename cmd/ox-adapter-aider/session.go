@@ -12,7 +12,9 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -315,6 +317,12 @@ func parseAiderSessionByTimestamp(path, sessionTS string) ([]adapterprotocol.Raw
 
 // --- session discovery ---
 
+// errNoTranscript marks a lookup that completed and found no transcript: none
+// exists yet. find-session answers it with an empty result, which ox tells
+// apart from a lookup that failed or a transcript that was refused. Across
+// the process boundary an error is only text, so it could not tell them.
+var errNoTranscript = errors.New("not found")
+
 func findAiderSession(repoRoot, _, since, _ string) (string, error) {
 	// aider always writes to .aider.chat.history.md in the project root
 	if repoRoot == "" {
@@ -323,14 +331,18 @@ func findAiderSession(repoRoot, _, since, _ string) (string, error) {
 
 	historyPath := filepath.Join(repoRoot, aiderHistoryFile)
 	info, err := statAiderFile(historyPath)
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("no aider session found at %s: %w", historyPath, errNoTranscript)
+	} else if err != nil {
+		// an escaping symlink, a non-regular file or a permission error is a
+		// history that cannot be read, not one that does not exist
 		return "", fmt.Errorf("no aider session found: %w", err)
 	}
 
 	if since != "" {
 		if t, err := time.Parse(time.RFC3339, since); err == nil {
 			if !info.ModTime().After(t) {
-				return "", fmt.Errorf("no aider sessions found after %s", since)
+				return "", fmt.Errorf("no aider sessions found after %s: %w", since, errNoTranscript)
 			}
 		}
 	}

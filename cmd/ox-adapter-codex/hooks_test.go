@@ -172,7 +172,7 @@ func TestHandleInstallHooks_IsIdempotentAfterLegacyMigration(t *testing.T) {
 func TestHandleInstallHooks_BoundsExecution(t *testing.T) {
 	for _, scope := range []string{"project", "user"} {
 		t.Run(scope, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
+			isolateHome(t) // user scope writes under HOME, USERPROFILE or CODEX_HOME
 			params := adapterprotocol.HookParams{RepoRoot: t.TempDir(), Scope: scope}
 			hooksPath := resolveHooksPath(params.RepoRoot, scope)
 			legacy := map[string][]codexHookEntry{
@@ -235,6 +235,7 @@ func TestHandleDiagnose_ReportsDeprecatedHookFeature(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(home, ".codex", "sessions"), 0o755))
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", "")
 	configPath := filepath.Join(repoRoot, codexProjectPath, codexConfigFile)
 	require.NoError(t, os.MkdirAll(filepath.Dir(configPath), 0o755))
 	require.NoError(t, os.WriteFile(configPath, []byte("[features]\ncodex_hooks = true\n"), 0o600))
@@ -255,6 +256,7 @@ func TestHandleDiagnose_CodexAbsentSkipsHookDiagnostics(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", "")
 	t.Setenv("PATH", t.TempDir())
 
 	repoRoot := t.TempDir()
@@ -280,6 +282,7 @@ func fakeCodexOnPath(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", "")
 }
 
 // TestHandleDiagnose_CodexOnPathWithoutProjectConfig verifies that a Codex CLI

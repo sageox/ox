@@ -7,44 +7,19 @@ import (
 	gotreesitter "github.com/odvcencio/gotreesitter"
 )
 
-// function-like symbol kinds eligible for type info enrichment
+// function-like symbol kinds that get a signature, return type and params
 var functionKinds = map[string]bool{
 	"function":    true,
 	"method":      true,
 	"constructor": true,
 }
 
-// extractTypeInfoFromTree enriches function-like symbols with signature, return type,
-// and params using an already-parsed tree (avoids a redundant second parse).
-func extractTypeInfoFromTree(lang *gotreesitter.Language, language string, source []byte, tree *gotreesitter.Tree, syms []Symbol) {
-	if lang == nil || len(source) == 0 || len(syms) == 0 || tree == nil {
-		return
-	}
-
-	root := tree.RootNode()
-	if root == nil {
-		return
-	}
-
-	for i := range syms {
-		if !functionKinds[syms[i].Kind] {
-			continue
-		}
-
-		node := root.DescendantForByteRange(syms[i].startByte, syms[i].endByte)
-		if node == nil {
-			continue
-		}
-
-		syms[i].Params = extractParams(node, lang, source)
-		syms[i].Signature = extractSignature(node, lang, source)
-		syms[i].ReturnType = extractReturnType(node, lang, language, source)
-	}
-}
-
 // extractParams finds the parameter list child and returns its text without outer parens.
 func extractParams(node *gotreesitter.Node, lang *gotreesitter.Language, source []byte) string {
-	paramNode := findChild(node, lang, "parameter_list", "parameters", "formal_parameters")
+	paramNode := findChild(node, lang, "parameter_list", "parameters", "formal_parameters", "method_parameters")
+	if paramNode == nil && node.Type(lang) == "arrow_function" {
+		paramNode = node.ChildByFieldName("parameter", lang) // the unparenthesized x of `x => x * 2`
+	}
 	if paramNode == nil {
 		return ""
 	}
@@ -59,7 +34,13 @@ func extractSignature(node *gotreesitter.Node, lang *gotreesitter.Language, sour
 	bodyNode := findChild(node, lang,
 		"block", "statement_block", "compound_statement",
 		"field_declaration_list", "declaration_list", "class_body",
+		"constructor_body", "body_statement",
 	)
+	if bodyNode == nil && node.Type(lang) == "arrow_function" {
+		// An arrow function's body can be an expression, such as the JSX of
+		// `() => <div/>`, which the block types above do not cover.
+		bodyNode = node.ChildByFieldName("body", lang)
+	}
 	if bodyNode == nil {
 		// no body found; use the entire node text as signature
 		return collapseWhitespace(string(source[node.StartByte():node.EndByte()]))
@@ -71,7 +52,13 @@ func extractSignature(node *gotreesitter.Node, lang *gotreesitter.Language, sour
 func extractReturnType(node *gotreesitter.Node, lang *gotreesitter.Language, language string, source []byte) string {
 	switch language {
 	case "go":
-		return extractReturnTypeGo(node, lang, source)
+		// The result field, not the text before the body: interface methods
+		// have no body, and a method's first parameter list is its receiver.
+		return fieldText(node, lang, source, "result")
+	case "java":
+		return fieldText(node, lang, source, "type")
+	case "php":
+		return fieldText(node, lang, source, "return_type")
 	case "python", "rust":
 		return extractReturnTypeArrow(node, lang, source)
 	case "typescript", "tsx":
@@ -79,22 +66,19 @@ func extractReturnType(node *gotreesitter.Node, lang *gotreesitter.Language, lan
 	case "c", "cpp":
 		return extractReturnTypeCCpp(node, lang, source)
 	default:
-		// javascript and others: no return type syntax
+		// javascript, ruby and others: no return type syntax
 		return ""
 	}
 }
 
-// extractReturnTypeGo extracts text between parameter_list end and block start.
-func extractReturnTypeGo(node *gotreesitter.Node, lang *gotreesitter.Language, source []byte) string {
-	paramNode := findChild(node, lang, "parameter_list", "parameters")
-	if paramNode == nil {
+// fieldText returns the text of node's child in the given field, or "" if
+// node has none.
+func fieldText(node *gotreesitter.Node, lang *gotreesitter.Language, source []byte, field string) string {
+	child := node.ChildByFieldName(field, lang)
+	if child == nil {
 		return ""
 	}
-	bodyNode := findChild(node, lang, "block")
-	if bodyNode == nil {
-		return ""
-	}
-	return textBetween(source, paramNode.EndByte(), bodyNode.StartByte())
+	return textBetween(source, child.StartByte(), child.EndByte())
 }
 
 // extractReturnTypeArrow finds a "->" token and captures the next named node's text.
@@ -123,15 +107,23 @@ func extractReturnTypeArrow(node *gotreesitter.Node, lang *gotreesitter.Language
 	return ""
 }
 
-// extractReturnTypeAnnotation finds a type_annotation child and strips the leading colon.
+// extractReturnTypeAnnotation returns the return_type field without its
+// leading colon. A type predicate (`v is Obj`) returns a boolean and an
+// assertion (`asserts v is Obj`) returns nothing, so they are stored as
+// boolean and void: returns: matches the stored text by substring, and
+// `returns:Obj` must not list them. The signature keeps the predicate.
 func extractReturnTypeAnnotation(node *gotreesitter.Node, lang *gotreesitter.Language, source []byte) string {
-	typeNode := findChild(node, lang, "type_annotation")
-	if typeNode == nil {
+	rt := node.ChildByFieldName("return_type", lang)
+	if rt == nil {
 		return ""
 	}
-	text := string(source[typeNode.StartByte():typeNode.EndByte()])
-	text = strings.TrimLeft(text, ":")
-	return collapseWhitespace(text)
+	switch rt.Type(lang) {
+	case "type_predicate_annotation":
+		return "boolean"
+	case "asserts_annotation":
+		return "void"
+	}
+	return collapseWhitespace(strings.TrimLeft(textBetween(source, rt.StartByte(), rt.EndByte()), ":"))
 }
 
 // extractReturnTypeCCpp extracts text before function_declarator (the return type precedes the declarator).

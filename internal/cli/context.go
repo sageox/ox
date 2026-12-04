@@ -17,7 +17,6 @@ import (
 	"github.com/sageox/ox/internal/logger"
 	"github.com/sageox/ox/internal/observability"
 	"github.com/sageox/ox/internal/perf"
-	"github.com/sageox/ox/internal/signature"
 	"github.com/sageox/ox/internal/telemetry"
 	"github.com/sageox/ox/internal/updatenotice"
 	"github.com/sageox/ox/internal/useragent"
@@ -162,9 +161,6 @@ func NewContext(cmd *cobra.Command, args []string) (*Context, error) {
 		cliCtx.TelemetryClient = telemetry.NewClient(auth.NewServerSessionID())
 	}
 	cliCtx.TelemetryClient.Start()
-
-	// check signature and warn if unsigned/invalid (non-blocking)
-	signature.CheckAndWarn()
 
 	// set global output mode
 	SetJSONMode(cfg.JSON)

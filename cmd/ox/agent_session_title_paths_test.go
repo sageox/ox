@@ -114,7 +114,7 @@ func titleSeedFor(t *testing.T, projectRoot, title string) string {
 	require.NoError(t, os.WriteFile(statePath, data, 0o600))
 	w, err := session.NewRawWriter(filepath.Join(dir, "raw.jsonl"), projectRoot)
 	require.NoError(t, err)
-	_, err = w.AppendRecordingBatch(statePath, []session.Entry{{Type: session.EntryTypeTitle, Content: title}}, 1)
+	_, err = w.AppendRecordingBatch(statePath, []session.Entry{{Type: session.EntryTypeTitle, Content: title}}, 1, session.TranscriptCheck{})
 	require.NoError(t, err)
 	require.NoError(t, w.Close())
 	data, err = os.ReadFile(statePath)
@@ -212,7 +212,7 @@ func TestTitleWrittenWhilePausedIsNotStreamedAfterResume(t *testing.T) {
 		{Type: session.EntryTypeUser, Timestamp: at, Content: "after the resume"},
 		{Type: session.EntryTypeTitle, Timestamp: at, Content: "Written while paused", SourceStart: 310, SourceEnd: 320},
 		{Type: session.EntryTypeTitle, Timestamp: at, Content: "Changed after the resume", SourceStart: 340, SourceEnd: 350},
-	}, 400)
+	}, 400, session.TranscriptCheck{})
 	require.NoError(t, err)
 	require.NoError(t, w.Close())
 	require.False(t, batch.Suspended)
@@ -361,6 +361,14 @@ func TestLegacyStopPathWritesTitlesAsTitleLines(t *testing.T) {
 // agent wrote between them, read only after the resume, is not captured: not
 // written, not counted, not streamed. A turn after the resume is.
 func TestTurnWrittenWhilePausedIsNotCapturedAfterResume(t *testing.T) {
+	t.Run("the transcript as it was written", func(t *testing.T) { pausedTurnAfterResume(t, false) })
+	// rewritten in place under the same path, past the pause's position: the
+	// positions name content that moved, so the pause places by time, and a
+	// turn stamped after the resume is captured
+	t.Run("the transcript rewritten in place", func(t *testing.T) { pausedTurnAfterResume(t, true) })
+}
+
+func pausedTurnAfterResume(t *testing.T, rewrite bool) {
 	projectRoot := pauseResumeProject(t)
 	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
 	require.NoError(t, os.WriteFile(transcript, bytes.Repeat([]byte("x"), 100), 0o600))
@@ -397,6 +405,11 @@ func TestTurnWrittenWhilePausedIsNotCapturedAfterResume(t *testing.T) {
 	}
 	require.Equal(t, int64(100), pause.Offset, "the pause records where the transcript ended")
 	require.Equal(t, int64(300), resume.Offset, "so does the resume")
+	require.NotNil(t, pause.Fingerprint, "and what it held there")
+	require.NotNil(t, resume.Fingerprint)
+	if rewrite {
+		require.NoError(t, os.WriteFile(transcript, bytes.Repeat([]byte("z"), 420), 0o600))
+	}
 
 	at := time.Now().UTC()
 	raw := filepath.Join(state.SessionPath, ledgerFileRaw)
@@ -406,11 +419,16 @@ func TestTurnWrittenWhilePausedIsNotCapturedAfterResume(t *testing.T) {
 	batch, err := w.AppendRecordingBatch(filepath.Join(state.SessionPath, ".recording.json"), []session.Entry{
 		{Type: session.EntryTypeAssistant, Timestamp: at, Content: "PRIVATE while paused", SourceStart: 240, SourceEnd: 250},
 		{Type: session.EntryTypeUser, Timestamp: at, Content: "public after the resume", SourceStart: 340, SourceEnd: 350},
-	}, 400)
+	}, 400, session.CheckTranscript(current)) // as a capture finds it just before its read
 	require.NoError(t, err)
 	require.NoError(t, w.Close())
-	require.NotContains(t, string(batch.Bytes), "PRIVATE")
 	require.Contains(t, string(batch.Bytes), "public after the resume")
+	if rewrite {
+		require.Contains(t, string(batch.Bytes), "PRIVATE while paused", "placed by its time, after the resume")
+		require.Equal(t, 2, batch.Entries)
+		return
+	}
+	require.NotContains(t, string(batch.Bytes), "PRIVATE")
 	require.Equal(t, 1, batch.Entries)
 }
 
@@ -443,4 +461,42 @@ func TestPauseProceedsWhenItCannotMeasureTheTranscript(t *testing.T) {
 	pause := state.Lifecycle[len(state.Lifecycle)-1]
 	require.Equal(t, session.LifecycleActionPause, pause.Action)
 	require.Zero(t, pause.Offset)
+}
+
+// A transcript whose size can be read but whose bytes cannot gives a position
+// with nothing to check it by. A pause still pauses, unmeasured; a resume
+// fails and the recording stays paused, as when the size cannot be read.
+func TestPauseAndResumeWhenTheTranscriptsBytesCannotBeRead(t *testing.T) {
+	projectRoot := pauseResumeProject(t)
+	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+	require.NoError(t, os.WriteFile(transcript, []byte("{}\n"), 0o600))
+	const agentID = "OxUnreadableBytes"
+	_, err := session.StartRecording(projectRoot, session.StartRecordingOptions{
+		AgentID: agentID, AdapterName: "generic", SessionFile: transcript, StartOffset: 3, StartOffsetKnown: true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = session.ClearRecordingStateForAgent(projectRoot, agentID) })
+	// a directory in its place has a size and no bytes to read
+	require.NoError(t, os.Remove(transcript))
+	require.NoError(t, os.Mkdir(transcript, 0o700))
+	inst := &agentinstance.Instance{AgentID: agentID}
+
+	captureStdoutForPlanCLI(t, func() { require.NoError(t, runAgentSessionPause(inst, nil)) })
+	state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	require.NotNil(t, state.SuspendedAt, "the pause still pauses")
+	pause := state.Lifecycle[len(state.Lifecycle)-1]
+	require.Equal(t, session.LifecycleActionPause, pause.Action)
+	require.Zero(t, pause.Offset, "unmeasured")
+	require.Nil(t, pause.Fingerprint)
+
+	var resumeErr error
+	captureStdoutForPlanCLI(t, func() { resumeErr = runAgentSessionResume(inst, nil) })
+	require.ErrorContains(t, resumeErr, "stays paused")
+	state, err = session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	require.NotNil(t, state.SuspendedAt, "the recording is still paused")
+	for _, e := range state.Lifecycle {
+		require.NotEqual(t, session.LifecycleActionResume, e.Action, "no resume was recorded")
+	}
 }

@@ -446,4 +446,8 @@ func TestQuarantineWritesOnlyTheFlag(t *testing.T) {
 	if got.SessionFile != source {
 		t.Fatalf("the daemon's in-memory edit must not be persisted, SessionFile=%q", got.SessionFile)
 	}
+	// and says why, so `ox session list` and `ox doctor` can say what held it back
+	if !strings.Contains(got.SourceRejectedReason, claudesource.ErrUntrustedSource.Error()) {
+		t.Fatalf("the quarantine must keep its reason, got %q", got.SourceRejectedReason)
+	}
 }

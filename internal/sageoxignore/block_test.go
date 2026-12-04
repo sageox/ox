@@ -250,3 +250,21 @@ func TestEnsureBlock_TruncatedBlockSurvivesRepeatedCalls(t *testing.T) {
 		}
 	}
 }
+
+// TestHasManagedBlock_AcceptsACRLFCheckout: git checks a committed .gitignore out
+// with CRLF line endings under core.autocrlf, and honors the same rules.
+//
+// Failure prevented: the read-only protection proof rejects a valid block
+// because of its line endings, so every automatic skill restore on a Windows or
+// autocrlf clone aborts as "unprotected" and writes nothing.
+func TestHasManagedBlock_AcceptsACRLFCheckout(t *testing.T) {
+	entries := []string{"skills/ox-cli-*/"}
+	crlf := strings.ReplaceAll(renderBlock(entries), "\n", "\r\n")
+	if !HasManagedBlock([]byte("# mine\r\n"+crlf), entries) {
+		t.Fatalf("a CRLF checkout of a valid block was rejected")
+	}
+	tampered := strings.Replace(crlf, "skills/ox-cli-*/", "skills/other/", 1)
+	if HasManagedBlock([]byte(tampered), entries) {
+		t.Fatalf("a CRLF block with the wrong entries was accepted")
+	}
+}

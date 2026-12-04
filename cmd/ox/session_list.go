@@ -129,6 +129,8 @@ type sessionListEntry struct {
 	HydrationStatus string `json:"hydration_status,omitempty"`
 	StopReason      string `json:"stop_reason,omitempty"`
 	HasRawData      bool   `json:"has_raw_data,omitempty"`
+	// LocalReason is why the session stays on this machine, when it is held back.
+	LocalReason string `json:"local_reason,omitempty"`
 }
 
 // sessionListAgentGuidance is the hint returned in JSON output when the caller
@@ -582,6 +584,12 @@ func printSessionRow(t session.SessionInfo, uploaded bool, localUser string) {
 
 	fmt.Println("  " + row)
 
+	// a session left on this machine says why, under its row
+	if t.LocalReason != "" {
+		// the reason can come from a marker a Ledger writer also controls
+		fmt.Println("    " + sessionHydrationStyle.Render("stays local: "+oneLine(t.LocalReason)))
+	}
+
 	// emit a second line with the session's title (or summary snippet) so agents
 	// and humans can tell sessions apart without having to open each one.
 	if blurb := sessionBlurb(t); blurb != "" {
@@ -753,6 +761,16 @@ func sessionMergeKey(s session.SessionInfo) string {
 	return s.Filename
 }
 
+// mergedLocalReason is the reason the merged row of a and b carries. A hold
+// names why the session is held, so the held copy's reason wins; otherwise the
+// first one there is.
+func mergedLocalReason(a, b session.SessionInfo) string {
+	if b.Held && b.LocalReason != "" {
+		return b.LocalReason
+	}
+	return firstNonEmpty(a.LocalReason, b.LocalReason)
+}
+
 // mergeSessionSources deduplicates sessions by merge key.
 // Primary sessions take precedence over additional sessions, except that a
 // hold on any copy holds the session by name: the kept row carries it, or a
@@ -772,6 +790,7 @@ func mergeSessionSources(primary, additional []session.SessionInfo) []session.Se
 		k := sessionMergeKey(s)
 		if at, dup := index[k]; dup {
 			result[at].Held = result[at].Held || s.Held
+			result[at].LocalReason = mergedLocalReason(result[at], s)
 			continue
 		}
 		index[k] = len(result)
@@ -786,10 +805,12 @@ func mergeSessionSources(primary, additional []session.SessionInfo) []session.Se
 			continue
 		}
 		held := result[at].Held || s.Held
+		reason := mergedLocalReason(result[at], s)
 		if result[at].Draft && !s.Draft {
 			result[at] = s
 		}
 		result[at].Held = held
+		result[at].LocalReason = reason
 	}
 	sort.Slice(result, func(i, j int) bool {
 		return result[i].CreatedAt.After(result[j].CreatedAt)
@@ -835,6 +856,7 @@ func sessionListEntries(sessions []session.SessionInfo, uploaded map[string]bool
 			HydrationStatus: string(t.HydrationStatus),
 			StopReason:      t.StopReason,
 			HasRawData:      t.HasRawData,
+			LocalReason:     oneLine(t.LocalReason),
 		})
 	}
 	return entries

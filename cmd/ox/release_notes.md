@@ -7,19 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Removed
+### Improved
 
-- **Team memory is retired, and `ox agent <id> distill` no longer fails** — prime stops promising a team memory that never fills, and the distill command that always ended in an HTTP 400 is gone along with `ox memory put` and `ox memory distill`. Prime no longer inlines `MEMORY.md`, counts `memory/` files, or asks your AI coworker to record observations, and `ox agent session stop` no longer writes a note into your Team Context. The prime output loses `memory_content`, `memory_daily`, `memory_weekly`, `memory_monthly`, `observation_guide_hint`, `observation_directive` and the mount's `memory` count, and the XML loses its `<memory>` block; all of them were optional. The `FEATURE_MEMORY` variable no longer does anything. Your Team Context's `MEMORY.md` and `memory/` files stay where they are, and notes an older ox already committed still reach your team.
+- **Code search finds class-field handlers, private methods and TypeScript type aliases** — JavaScript and TypeScript functions held in class fields (`handleClick = () => …`), private methods and fields (`#reset`), TypeScript type aliases and abstract classes now show up in `type:symbol`, and calls to them in `calls:` and `calledby:`. A call to a function that shares its name with a TypeScript type alias is no longer ambiguous. `ox code index --full` brings an existing index up to date.
 
 ### Fixed
 
-- **Plans with a timeline section save again** — `ox plan save` refused any plan with a section heading such as "Timeline" with "content contains credentials". ox's own suggested chart for that section carried a field named `key`, which the secret check read as a password. ox no longer stores that suggestion with the plan.
-- **A large Ledger stops failing every sync** — on a very large Ledger, pulling could take longer than ox allowed even with only a few local commits, so the background sync aborted and retried at the same limit forever and nothing got pushed. Each timeout now gives the next pull more time, up to 15 minutes, and a success resets it.
-- **One process at a time writes to a Ledger** — ox's Ledger lock now lives inside the clone's own `.git`, so ox processes with a different temp directory, or reaching the clone through a symlink, wait for each other instead of changing it at the same moment. `ox doctor --fix` also takes the lock before it commits a GitHub migration.
-- **Changes git parks during a sync are reported** — when git cannot put back changes it set aside during a pull or rebase, it leaves them in the stash list. ox now logs each one, and `ox doctor` counts them and shows how to inspect them. ox never applies or deletes them for you.
-- **A plan whose first push failed now reaches your team's plan list** — when the push at save time failed and a later retry landed, ox never told SageOx about the plan, so it stayed out of the team's plan list. The retry from `ox agent prime` and `ox doctor --fix` now does.
-- **MongoDB SRV passwords are redacted in captured sessions** — a `mongodb+srv://user:pass@host` connection string kept its password when the scheme was in capitals (`MONGODB+SRV://`) or the host was not on `mongodb.net`. ox now redacts both, as it already did for lowercase Atlas links, and also redacts a database password that ends in a backslash. A password with a raw double quote and a username made only of commas are redacted too. A database link with a port and no password can still be redacted together with a later `@` on the same line, even past a quote, because ox can't tell the port from a password.
-- **Recover a quarantined recording after its AI coworker has gone** — `ox doctor` now names each held session, and `ox agent <id> session recover --release-quarantine <session>` or `session abort <session>` works even after the AI coworker's instance has expired, instead of failing with "instance not found" (#2029).
+- **Sessions that start side by side are both recorded from the first prompt** — when two AI coworker sessions started at the same moment, most often in a new worktree where a tool starts a helper session beside yours, one failed at startup with "another ox process is reconciling this repository". It started without team context, and its recording missed your first prompt. It now waits a few seconds for the other to finish.
+- **A long session is kept even when you typed very little** — a session in which you typed fewer than 80 characters was treated as too short to summarize, and its recording was removed without being shared, however much work your AI coworker did. That now applies only to sessions of 20 entries or fewer; longer ones are summarized and judged like any other session.
+- **A session that failed to start no longer says it is being recorded** — when `ox agent prime` failed as a session began, the startup message still told your AI coworker that the session was being recorded and shared with your team. It now says that prime failed, that the session has no team context and may or may not be recorded, and to run `ox agent prime` again.
+- **A Claude session continued after 24 idle hours starts where the saved one stopped, even through a symlink** — when your `~/.claude` (or home folder) is a symlink, the next prompt in a Claude desktop app session that ox had saved after 24 idle hours started a recording that repeated earlier turns and lost the original title. ox now sees both spellings of the path as the same transcript.
+
+## [0.28.0] - 2026-12-03
+
+Your sessions reach your team more reliably, including from the Claude desktop app and Codex. A second machine joins a repo with one `ox init`, and code search covers more languages.
+
+### New
+
+- **Set up your second machine in one step** — in a repo that a teammate or your other machine already set up, run `git pull`, `ox login` and `ox init`. ox sets up this machine and changes no committed file.
+- **Record sessions from Codex's sandbox** — `ox init` adds a Codex rule, so Codex asks once to run `ox agent prime` outside its sandbox instead of failing on some runs.
+- **Code search covers Java, Ruby and PHP** — symbol, caller and callee searches find their classes, methods and functions. `ox code index` adds them to an existing index now.
+- **See what teammates select in a plan review** — the words a reviewer selects or comments on appear live, in that reviewer's cursor color.
+- **Session cards show the name Claude Code gives a session** — instead of its first prompt.
+
+### Improved
+
+- **A session ox keeps on your machine tells you why** — when a session crosses into another project or git clone, your next prompt says so, names the folder, and gives the commands to share or discard it. `ox session list` shows the reason, and you can now share a session that belongs to your repo.
+- **`ox doctor` and `ox status` agree** — both show unpushed commits instead of "synced" and read the same last sync time. `ox doctor` says when SageOx rejected your login instead of calling it offline.
+- **Clearer answers when something blocks you** — `ox init` tells someone outside the team that their sessions will not upload and links to the page where they can ask to join. A Ledger push that fails names the file or the lock that stopped it.
+- **ox downloads are about 17 MB smaller.**
+
+### Removed
+
+- **Team memory is retired** — `ox memory put`, `ox memory distill` and `ox agent <id> distill` are gone, and `ox agent prime` no longer includes team memory. The `MEMORY.md` and `memory/` files in your Team Context stay where they are.
+
+### Fixed
+
+- **Claude desktop app sessions reach your team** — the app keeps every session in its sidebar open, so those recordings never uploaded. ox now saves a Claude session after 24 hours without activity, and your next prompt in it continues as a linked recording.
+- **Recordings keep the right turns** — turns written while a recording is paused stay out, and recovery no longer adds duplicate turns.
+- **Recordings no longer get stuck** — a visit to the Claude desktop app's shared notes folder, or an AI teammate that has exited, no longer blocks a session, and you can recover a held recording after its AI teammate is gone. Sessions on Windows finish too, and a teammate's machine no longer discards your unfinished session.
+- **Large Ledgers sync again** — a slow pull gets more time instead of failing forever, ox processes take turns writing to the Ledger, and ox reports changes that git sets aside during a sync instead of losing track of them.
+- **Code search is more accurate** — it finds JavaScript and TypeScript functions written as arrow functions, such as React components (run `ox code index --full` to update an existing index). The first index of a big repository no longer runs out of memory. `ox code callers` and `ox code callees` no longer swap their answers or hang on recursive code, and regex, globs and filters work in more searches.
+- **Plans save and review reliably** — plans with a timeline section save again, and a plan whose first push failed still reaches your team's plan list. `ox plan review` accepts the plan ID from a web link, `ox plan save --annotations` stops on a bad file instead of dropping your badges, and plans no longer badge your own work.
+- **Your settings and hooks stay as you left them** — `ox config set` no longer wipes a config file it cannot read, ox keeps hook settings it does not manage (such as a timeout), and a refused `ox init` puts back the committed `.sageox` files.
+- **Terminal output stays readable** — non-ASCII characters and colors no longer break when ox output is piped, and `ox config` fits a 24-row terminal.
+
+### Security
+
+- **Database passwords stay out of captured sessions** — ox redacts the password in a `mongodb+srv://` link in any letter case and on any host.
+- **Known vulnerabilities fixed in ox's libraries** — ox now builds with Go 1.27.4 and updated OpenTelemetry and `x/net` libraries, which fix three known issues that ox code could reach.
 
 ## [0.27.2] - 2026-11-23
 

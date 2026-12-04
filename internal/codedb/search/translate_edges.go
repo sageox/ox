@@ -8,7 +8,8 @@ import (
 // confidenceClause returns "AND e.confidence IN (?, ?, ...)" expanded for the
 // minimum-threshold semantics: "extracted" → just extracted; "inferred" →
 // extracted+inferred; "ambiguous" → all three. Empty string for invalid input
-// (treated as no extra filter).
+// (treated as no extra filter). Every caller must alias symbol_edges as e,
+// including the recursive arm of a call_chain CTE.
 func confidenceClause(p *paramCollector, minLevel string) string {
 	var levels []string
 	switch minLevel {
@@ -47,24 +48,13 @@ func translateCallersEdges(query *ParsedQuery) (*TranslatedQuery, error) {
 		"JOIN file_revs fr ON fr.blob_id = b.id",
 		"JOIN refs r ON r.commit_id = fr.commit_id",
 	}
-	var conditions []string
-
-	var clause string
-	if query.IsRegex {
-		clause = regexMatchClause("e.dst_name", f.Calls, p)
-	} else {
-		clause = patternMatchClause("e.dst_name", f.Calls, p)
+	conditions := []string{
+		"AND " + nameMatchClause(query, "e.dst_name", f.Calls, p),
+		"AND e.kind = 'call'",
+		"AND s.kind IN " + callableKinds,
+		confidenceClause(p, f.Confidence),
 	}
-	conditions = append(conditions, "AND "+clause)
-	conditions = append(conditions, "AND e.kind = 'call'")
-	conditions = append(conditions, "AND s.kind = 'function'")
-	conditions = append(conditions, confidenceClause(p, f.Confidence))
-
-	addRepoFilter(p, &joins, &conditions, f.Repo, f.NegRepo, "r.repo_id")
-	addFileFilter(p, &conditions, f.File, f.NegFile, "fr.path")
-	addFileAnyFilter(p, &conditions, f.fileAny, "fr.path")
-	addLangFilter(p, &conditions, f.Lang, f.NegLang)
-	addRevFilter(p, &conditions, f.Rev)
+	addCallGraphFilters(p, &joins, &conditions, f)
 
 	limit := resolveLimit(f.Count)
 
@@ -84,16 +74,19 @@ func translateCallersEdges(query *ParsedQuery) (*TranslatedQuery, error) {
 // legacy symbol_refs recursive variant which joins by ref_name string).
 func translateCallersEdgesRecursive(query *ParsedQuery, p *paramCollector) (*TranslatedQuery, error) {
 	f := query.Filters
-	targetParam := p.add(f.Calls)
-	depthParam := p.add(fmt.Sprintf("%d", f.Depth))
+	target := nameMatchClause(query, "e.dst_name", f.Calls, p)
+	maxDepth := depthLimit(f.Depth)
 	confSeedClause := confidenceClause(p, f.Confidence)
 	confRecurseClause := confidenceClause(p, f.Confidence) // separate params for the recursive arm
 
-	var revConditions []string
-	addFileFilter(p, &revConditions, f.File, f.NegFile, "fr.path")
-	addFileAnyFilter(p, &revConditions, f.fileAny, "fr.path")
-	addRevFilter(p, &revConditions, f.Rev)
-	revSQL := conditionsSQL(revConditions)
+	joins := []string{
+		"JOIN symbols s ON s.id = cc.symbol_id",
+		"JOIN blobs b ON b.id = s.blob_id",
+		"JOIN file_revs fr ON fr.blob_id = b.id",
+		"JOIN refs r ON r.commit_id = fr.commit_id",
+	}
+	var conditions []string
+	addCallGraphFilters(p, &joins, &conditions, f)
 
 	limit := resolveLimit(f.Count)
 
@@ -101,23 +94,20 @@ func translateCallersEdgesRecursive(query *ParsedQuery, p *paramCollector) (*Tra
   SELECT e.src_symbol_id, 1
   FROM symbol_edges e
   JOIN symbols s ON s.id = e.src_symbol_id
-  WHERE e.dst_name LIKE '%%' || %s || '%%' AND e.kind = 'call' AND s.kind = 'function'
+  WHERE %s AND e.kind = 'call' AND s.kind IN `+callableKinds+`
         %s
   UNION
-  SELECT e2.src_symbol_id, cc.depth + 1
+  SELECT e.src_symbol_id, cc.depth + 1
   FROM call_chain cc
-  JOIN symbol_edges e2 ON e2.dst_symbol_id = cc.symbol_id AND e2.kind = 'call'
+  JOIN symbol_edges e ON e.dst_symbol_id = cc.symbol_id AND e.kind = 'call'
   WHERE cc.depth < %s %s
 )
 SELECT DISTINCT fr.path, s.name, s.kind, cc.depth
 FROM call_chain cc
-JOIN symbols s ON s.id = cc.symbol_id
-JOIN blobs b ON b.id = s.blob_id
-JOIN file_revs fr ON fr.blob_id = b.id
-JOIN refs r ON r.commit_id = fr.commit_id
+%s
 WHERE 1=1%s
 ORDER BY cc.depth, fr.path
-LIMIT %d`, targetParam, confSeedClause, depthParam, confRecurseClause, revSQL, limit)
+LIMIT %d`, target, confSeedClause, maxDepth, confRecurseClause, strings.Join(joins, "\n"), conditionsSQL(conditions), limit)
 
 	return &TranslatedQuery{
 		SQL:        sql,
@@ -144,24 +134,13 @@ func translateCalleesEdges(query *ParsedQuery) (*TranslatedQuery, error) {
 		"JOIN file_revs fr ON fr.blob_id = b.id",
 		"JOIN refs r ON r.commit_id = fr.commit_id",
 	}
-	var conditions []string
-
-	var clause string
-	if query.IsRegex {
-		clause = regexMatchClause("s.name", f.CalledBy, p)
-	} else {
-		clause = patternMatchClause("s.name", f.CalledBy, p)
+	conditions := []string{
+		"AND " + nameMatchClause(query, "s.name", f.CalledBy, p),
+		"AND e.kind = 'call'",
+		"AND s.kind IN " + callableKinds,
+		confidenceClause(p, f.Confidence),
 	}
-	conditions = append(conditions, "AND "+clause)
-	conditions = append(conditions, "AND e.kind = 'call'")
-	conditions = append(conditions, "AND s.kind = 'function'")
-	conditions = append(conditions, confidenceClause(p, f.Confidence))
-
-	addRepoFilter(p, &joins, &conditions, f.Repo, f.NegRepo, "r.repo_id")
-	addFileFilter(p, &conditions, f.File, f.NegFile, "fr.path")
-	addFileAnyFilter(p, &conditions, f.fileAny, "fr.path")
-	addLangFilter(p, &conditions, f.Lang, f.NegLang)
-	addRevFilter(p, &conditions, f.Rev)
+	addCallGraphFilters(p, &joins, &conditions, f)
 
 	limit := resolveLimit(f.Count)
 
@@ -181,16 +160,19 @@ func translateCalleesEdges(query *ParsedQuery) (*TranslatedQuery, error) {
 // the legacy symbol_refs recursion.
 func translateCalleesEdgesRecursive(query *ParsedQuery, p *paramCollector) (*TranslatedQuery, error) {
 	f := query.Filters
-	targetParam := p.add(f.CalledBy)
-	depthParam := p.add(fmt.Sprintf("%d", f.Depth))
+	target := nameMatchClause(query, "s.name", f.CalledBy, p)
+	maxDepth := depthLimit(f.Depth)
 	confSeedClause := confidenceClause(p, f.Confidence)
 	confRecurseClause := confidenceClause(p, f.Confidence)
 
-	var revConditions []string
-	addFileFilter(p, &revConditions, f.File, f.NegFile, "fr.path")
-	addFileAnyFilter(p, &revConditions, f.fileAny, "fr.path")
-	addRevFilter(p, &revConditions, f.Rev)
-	revSQL := conditionsSQL(revConditions)
+	joins := []string{
+		"JOIN symbols s ON s.id = cc.symbol_id",
+		"JOIN blobs b ON b.id = s.blob_id",
+		"JOIN file_revs fr ON fr.blob_id = b.id",
+		"JOIN refs r ON r.commit_id = fr.commit_id",
+	}
+	var conditions []string
+	addCallGraphFilters(p, &joins, &conditions, f)
 
 	limit := resolveLimit(f.Count)
 
@@ -198,23 +180,20 @@ func translateCalleesEdgesRecursive(query *ParsedQuery, p *paramCollector) (*Tra
   SELECT e.dst_symbol_id, 1
   FROM symbols s
   JOIN symbol_edges e ON e.src_symbol_id = s.id AND e.kind = 'call'
-  WHERE s.name LIKE '%%' || %s || '%%' AND s.kind = 'function'
+  WHERE %s AND s.kind IN `+callableKinds+`
         %s
   UNION
-  SELECT e2.dst_symbol_id, cc.depth + 1
+  SELECT e.dst_symbol_id, cc.depth + 1
   FROM call_chain cc
-  JOIN symbol_edges e2 ON e2.src_symbol_id = cc.symbol_id AND e2.kind = 'call'
+  JOIN symbol_edges e ON e.src_symbol_id = cc.symbol_id AND e.kind = 'call'
   WHERE cc.depth < %s %s
 )
 SELECT DISTINCT fr.path, s.name, s.kind, cc.depth
 FROM call_chain cc
-JOIN symbols s ON s.id = cc.symbol_id
-JOIN blobs b ON b.id = s.blob_id
-JOIN file_revs fr ON fr.blob_id = b.id
-JOIN refs r ON r.commit_id = fr.commit_id
+%s
 WHERE 1=1%s
 ORDER BY cc.depth, fr.path
-LIMIT %d`, targetParam, confSeedClause, depthParam, confRecurseClause, revSQL, limit)
+LIMIT %d`, target, confSeedClause, maxDepth, confRecurseClause, strings.Join(joins, "\n"), conditionsSQL(conditions), limit)
 
 	return &TranslatedQuery{
 		SQL:        sql,

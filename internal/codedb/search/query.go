@@ -2,6 +2,7 @@ package search
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -251,6 +252,23 @@ func ParseQuery(input string) (*ParsedQuery, error) {
 		}
 		if len(orGroups) > 1 {
 			return nil, fmt.Errorf("regex patterns cannot be combined with OR")
+		}
+		// The call graph applies the regex to its calls:/calledby: name and
+		// never reads a search term.
+		if filters.Calls != "" || filters.CalledBy != "" {
+			return nil, fmt.Errorf("calls: and calledby: ignore search terms; to match the name as a regex, write calls:<regex> patterntype:regexp")
+		}
+	}
+	if isRegex {
+		// SQLite's REGEXP compiles a pattern only for rows that reach it, so an
+		// invalid one would read as "no results" whenever no row does.
+		for _, pattern := range append([]string{filters.Calls, filters.CalledBy}, orGroups...) {
+			if pattern == "" {
+				continue
+			}
+			if _, err := regexp.Compile(pattern); err != nil {
+				return nil, fmt.Errorf("invalid regex: %w", err)
+			}
 		}
 	}
 

@@ -23,7 +23,9 @@ const ambiguousEdgeCap = 8
 // changing the resolver semantics (new edge kinds, scope rules, confidence
 // policy). ParseSymbols stamps `blobs.edge_version` at this version after
 // inserting edges; BackfillSymbolEdges processes blobs whose stored version
-// is below this one.
+// is below this one. A bump makes that backfill resolve every parsed blob of
+// every index again. It only inserts, so each edge would be stored twice, and
+// its per-blob counts look up src_blob_id, which symbol_edges has no index for.
 const ResolverVersion = 1
 
 // Resolve produces same-file edges from refs to in-scope symbols (ADR-019
@@ -34,14 +36,27 @@ const ResolverVersion = 1
 // Confidence policy: one same-file match → "inferred" (heuristic but high
 // signal in most languages); multiple matches → "ambiguous", emitted as one
 // edge per candidate up to ambiguousEdgeCap. Reserve "extracted" for later
-// phases that consult the language's actual scope/import rules.
-func Resolve(syms []Symbol, refs []Ref) []Edge {
+// phases that consult the language's actual scope/import rules. language is
+// the blob's language, which decides the kinds a call can never invoke
+// (typeOnlyKinds).
+func Resolve(language string, syms []Symbol, refs []Ref) []Edge {
 	if len(syms) == 0 || len(refs) == 0 {
 		return nil
 	}
 	byName := make(map[string][]int, len(syms))
 	for i := range syms {
 		byName[syms[i].Name] = append(byName[syms[i].Name], i)
+	}
+	// callsByName is byName without the kinds a call never invokes, built once
+	// so that a call does not filter its name's candidates again.
+	callsByName := byName
+	if typeOnly := typeOnlyKinds[language]; typeOnly != nil {
+		callsByName = make(map[string][]int, len(syms))
+		for i := range syms {
+			if !typeOnly[syms[i].Kind] {
+				callsByName[syms[i].Name] = append(callsByName[syms[i].Name], i)
+			}
+		}
 	}
 
 	var edges []Edge
@@ -50,7 +65,11 @@ func Resolve(syms []Symbol, refs []Ref) []Edge {
 		if ref.ContainingSymIdx < 0 {
 			continue
 		}
-		candidates, ok := byName[ref.RefName]
+		names := byName
+		if ref.Kind == "call" {
+			names = callsByName
+		}
+		candidates, ok := names[ref.RefName]
 		if !ok {
 			continue
 		}
@@ -72,4 +91,15 @@ func Resolve(syms []Symbol, refs []Ref) []Edge {
 		}
 	}
 	return edges
+}
+
+// typeOnlyKinds holds, per language, the symbol kinds a call never invokes. A
+// TypeScript type alias, interface or enum (tagged "type") can share its name
+// with a function (`type Widget` and `function Widget`), and a call by that
+// name invokes the function. In other languages a type can be what a call
+// invokes: Go converts with `MyInt(x)`, and a Rust tuple struct, tagged
+// "type", constructs with `Header(n)`.
+var typeOnlyKinds = map[string]map[string]bool{
+	"typescript": {"type": true, "interface": true},
+	"tsx":        {"type": true, "interface": true},
 }

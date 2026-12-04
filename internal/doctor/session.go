@@ -791,7 +791,11 @@ func (c *SessionQuarantineCheck) Run(_ context.Context, _ bool) CheckResult {
 		}
 		seen[name] = true
 		names = append(names, name)
-		lines = append(lines, fmt.Sprintf("  'ox agent %s session recover --release-quarantine %s'  or  'ox agent %s session abort %s'", state.AgentID, name, state.AgentID, name))
+		line := fmt.Sprintf("  'ox agent %s session recover --release-quarantine %s'  or  'ox agent %s session abort %s'", state.AgentID, name, state.AgentID, name)
+		if state.SourceRejectedReason != "" {
+			line += "  (why: " + session.QuarantineReasonText(state.SourceRejectedReason) + ")"
+		}
+		lines = append(lines, line)
 	}
 	if len(names) == 0 {
 		return CheckResult{
@@ -799,7 +803,10 @@ func (c *SessionQuarantineCheck) Run(_ context.Context, _ bool) CheckResult {
 			Status: StatusSkip,
 		}
 	}
-	fix := "Nothing is lost. For each session, re-check ownership and upload if it now passes, or discard the captured data:\n" + strings.Join(lines, "\n")
+	// Releasing shares the work with the team and discarding cannot be undone, so
+	// an AI coworker that reads this text asks first.
+	fix := "Nothing is lost. These sessions wait for the user's review (AI coworkers: ask the user first; never release or discard a held session on your own). " +
+		"For each session, re-check ownership and upload if it now passes, or discard the captured data:\n" + strings.Join(lines, "\n")
 
 	return CheckResult{
 		Name:    c.Name(),

@@ -45,6 +45,13 @@ func runAgentSessionResume(inst *agentinstance.Instance, _ []string) error {
 		return fmt.Errorf("no active session to resume\nRun 'ox agent %s session start' to begin recording first", inst.AgentID)
 	}
 
+	// A stop is one-way. A recording that was stopped (including by a stop
+	// that could not finish and was handed to recovery) captures nothing more:
+	// reporting a resume would say capture is back when it is not.
+	if state.StoppedAt != nil {
+		return fmt.Errorf("This recording was stopped and will be finished by recovery. Run `ox agent %s session start` to record again.", inst.AgentID) //nolint:staticcheck // user-facing sentence
+	}
+
 	// idempotent: not suspended
 	if state.SuspendedAt == nil {
 		return emitResumeOutput(os.Stdout, &sessionResumeOutput{
@@ -78,7 +85,7 @@ func runAgentSessionResume(inst *agentinstance.Instance, _ []string) error {
 		// first, and nothing changes without it: the resume's position closes
 		// the pause's span, and without one what was written while paused but
 		// read after the resume would be captured
-		position, err := session.TranscriptPosition(s)
+		position, fingerprint, err := session.MeasureTranscript(s)
 		if measureErr = err; err != nil {
 			return
 		}
@@ -88,11 +95,12 @@ func runAgentSessionResume(inst *agentinstance.Instance, _ []string) error {
 		s.SuspendedAt = nil
 		s.RecordTraceBoundary("resume", now)
 		s.Lifecycle = append(s.Lifecycle, session.LifecycleEvent{
-			Action: session.LifecycleActionResume,
-			At:     now,
-			Seq:    resumeSeq,
-			Offset: position,
-			Epoch:  s.TranscriptEpoch,
+			Action:      session.LifecycleActionResume,
+			At:          now,
+			Seq:         resumeSeq,
+			Offset:      position,
+			Epoch:       s.TranscriptEpoch,
+			Fingerprint: fingerprint,
 		})
 	}); err != nil {
 		return fmt.Errorf("failed to clear suspended state: %w", err)

@@ -17,7 +17,10 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -261,6 +264,12 @@ func omitOversizedRecord(entries []adapterprotocol.RawEntry) []adapterprotocol.R
 	return out
 }
 
+// errNoTranscript marks a lookup that completed and found no transcript: none
+// exists yet. find-session answers it with an empty result, which ox tells
+// apart from a lookup that failed or a transcript that was refused. Across
+// the process boundary an error is only text, so it could not tell them.
+var errNoTranscript = errors.New("not found")
+
 func findSessionFile(repoRoot, agentID, since, agentSessionID string) (string, int64, error) {
 	if resolved, err := filepath.EvalSymlinks(repoRoot); err == nil {
 		repoRoot = resolved
@@ -287,24 +296,37 @@ func findSessionFile(repoRoot, agentID, since, agentSessionID string) (string, i
 			return "", 0, err
 		}
 		candidate := filepath.Join(projectDir, agentSessionID+".jsonl")
-		if info, err := os.Lstat(candidate); err == nil && info.Mode().IsRegular() {
+		// an own-bucket file that cannot be inspected may be this session, so
+		// it is held against absence until another bucket turns up the match
+		var ownErr error
+		info, err := os.Lstat(candidate)
+		switch {
+		case err == nil && info.Mode().IsRegular():
 			if err := claudesource.Validate(candidate, repoRoot, agentSessionID); err != nil {
 				return "", 0, fmt.Errorf("session %s at %s has invalid repository metadata: %w", agentSessionID, candidate, err)
 			}
 			return candidate, findStartOffset(candidate, parseSessionSince(since)), nil
+		case err == nil:
+			ownErr = fmt.Errorf("session %s at %s is not a regular file", agentSessionID, candidate)
+		case !errors.Is(err, fs.ErrNotExist):
+			ownErr = fmt.Errorf("inspect session %s: %w", agentSessionID, err)
 		}
 		// Resumed Claude sessions can stay in their original project bucket.
 		// A matching filename elsewhere is not evidence of repo ownership:
 		// reject mixed/foreign cwd metadata rather than leak it into this Ledger.
-		if other, err := findClaudeSessionInOtherBucket(projectsDir, projectHash, repoRoot, agentSessionID); err != nil {
-			return "", 0, err
-		} else if other != "" {
+		other, err := findClaudeSessionInOtherBucket(projectsDir, projectHash, repoRoot, agentSessionID)
+		if other != "" {
 			return other, findStartOffset(other, parseSessionSince(since)), nil
 		}
-		return "", 0, fmt.Errorf("session %s not found for project %s", agentSessionID, repoRoot)
+		if err != nil || ownErr != nil {
+			return "", 0, errors.Join(ownErr, err)
+		}
+		return "", 0, fmt.Errorf("session %s %w for project %s", agentSessionID, errNoTranscript, repoRoot)
 	}
 
-	if _, err := os.Stat(projectDir); err != nil {
+	if _, err := os.Stat(projectDir); errors.Is(err, fs.ErrNotExist) {
+		return "", 0, fmt.Errorf("no sessions for project %s: %w", repoRoot, errNoTranscript)
+	} else if err != nil {
 		return "", 0, fmt.Errorf("no sessions for project %s: %w", repoRoot, err)
 	}
 
@@ -327,26 +349,30 @@ func findSessionFile(repoRoot, agentID, since, agentSessionID string) (string, i
 		sinceTime = sinceTime.Add(-30 * time.Second)
 	}
 
+	// A candidate that could not be read or was refused may be the session
+	// asked for, so the lookup cannot call it absent unless another matches.
+	var unusable []error
 	var candidates []sessionCandidate
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
 			continue
 		}
+		path := filepath.Join(projectDir, entry.Name())
 		info, err := entry.Info()
 		if err != nil {
+			// one removed since the listing holds nothing to find
+			if !errors.Is(err, fs.ErrNotExist) {
+				unusable = append(unusable, fmt.Errorf("inspect %s: %w", path, err))
+			}
 			continue
 		}
 		if !sinceTime.IsZero() && info.ModTime().Before(sinceTime) {
 			continue
 		}
 		candidates = append(candidates, sessionCandidate{
-			path:    filepath.Join(projectDir, entry.Name()),
+			path:    path,
 			modTime: info.ModTime(),
 		})
-	}
-
-	if len(candidates) == 0 {
-		return "", 0, fmt.Errorf("no sessions modified after %v", since)
 	}
 
 	sort.Slice(candidates, func(i, j int) bool {
@@ -354,13 +380,32 @@ func findSessionFile(repoRoot, agentID, since, agentSessionID string) (string, i
 	})
 
 	for _, c := range candidates {
-		if (agentID == "" || sessionContainsAgentID(c.path, agentID)) && claudesource.Validate(c.path, repoRoot, "") == nil {
-			if agentID == "" {
-				return c.path, 0, nil
+		if agentID != "" {
+			found, err := sessionContainsAgentID(c.path, agentID)
+			if err != nil {
+				unusable = append(unusable, err)
+				continue
 			}
-			offset := findStartOffset(c.path, sinceTime)
-			return c.path, offset, nil
+			if !found {
+				continue // another session's transcript
+			}
 		}
+		if err := claudesource.Validate(c.path, repoRoot, ""); err != nil {
+			unusable = append(unusable, fmt.Errorf("%s not accepted for project %s: %w", c.path, repoRoot, err))
+			continue
+		}
+		if agentID == "" {
+			return c.path, 0, nil
+		}
+		offset := findStartOffset(c.path, sinceTime)
+		return c.path, offset, nil
+	}
+
+	if len(unusable) > 0 {
+		return "", 0, fmt.Errorf("no usable session for project %s: %w", repoRoot, errors.Join(unusable...))
+	}
+	if len(candidates) == 0 {
+		return "", 0, fmt.Errorf("no sessions modified after %v: %w", since, errNoTranscript)
 	}
 
 	// Trust-boundary note: the previous fallback returned candidates[0].path
@@ -371,7 +416,7 @@ func findSessionFile(repoRoot, agentID, since, agentSessionID string) (string, i
 	// returning a different one violates the contract. Fail loud instead so
 	// the caller can decide (retry, prompt the user, fall through to a
 	// different lookup). See SECREVIEW llm-trust LOW.
-	return "", 0, fmt.Errorf("no session file contains agentID %q", agentID)
+	return "", 0, fmt.Errorf("no session file contains agentID %q: %w", agentID, errNoTranscript)
 }
 
 func parseSessionSince(since string) time.Time {
@@ -381,22 +426,31 @@ func parseSessionSince(since string) time.Time {
 
 func findClaudeSessionInOtherBucket(projectsDir, ownBucket, repoRoot, sessionID string) (string, error) {
 	dirs, err := os.ReadDir(projectsDir)
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil // no Claude projects at all: no bucket holds it
+	} else if err != nil {
 		return "", err
 	}
 	var match string
-	var rejected []string
+	var rejected []error
 	for _, dir := range dirs {
 		if !dir.IsDir() || dir.Name() == ownBucket {
 			continue
 		}
 		path := filepath.Join(projectsDir, dir.Name(), sessionID+".jsonl")
 		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() {
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			// a bucket that cannot be searched may hold this session
+			rejected = append(rejected, fmt.Errorf("%s: %w", path, err))
+			continue
+		} else if !info.Mode().IsRegular() {
+			rejected = append(rejected, fmt.Errorf("%s: not a regular file", path))
 			continue
 		}
 		if err := claudesource.Validate(path, repoRoot, sessionID); err != nil {
-			rejected = append(rejected, fmt.Sprintf("%s: %v", path, err))
+			rejected = append(rejected, fmt.Errorf("%s: %w", path, err))
 			continue
 		}
 		if match != "" {
@@ -405,17 +459,23 @@ func findClaudeSessionInOtherBucket(projectsDir, ownBucket, repoRoot, sessionID 
 		match = path
 	}
 	if match == "" && len(rejected) > 0 {
-		// the transcript exists but is not this repo's: say why, or a stop
-		// reports "not found" and leaves nothing to act on
-		return "", fmt.Errorf("session %s found but not accepted for project %s: %s", sessionID, repoRoot, strings.Join(rejected, "; "))
+		// the transcript exists but is not this repo's, or a bucket could not
+		// be searched: say why, or a stop reports "not found" and finalizes
+		// without what it could not read
+		return "", fmt.Errorf("session %s unreadable or not accepted for project %s: %w", sessionID, repoRoot, errors.Join(rejected...))
 	}
 	return match, nil
 }
 
-func sessionContainsAgentID(path, agentID string) bool {
+// sessionContainsAgentID reports whether the transcript at path mentions
+// agentID. A file that vanished since it was listed holds no one's session;
+// one that cannot be read is an error, since it may be the session asked for.
+func sessionContainsAgentID(path, agentID string) (bool, error) {
 	f, err := os.Open(path)
-	if err != nil {
-		return false
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("open %s: %w", path, err)
 	}
 	defer func() { _ = f.Close() }()
 
@@ -426,10 +486,12 @@ func sessionContainsAgentID(path, agentID string) bool {
 	for {
 		line, err := reader.ReadBytes('\n')
 		if bytes.Contains(line, needle) {
-			return true
+			return true, nil
 		}
-		if err != nil {
-			return false
+		if errors.Is(err, io.EOF) {
+			return false, nil
+		} else if err != nil {
+			return false, fmt.Errorf("read %s: %w", path, err)
 		}
 	}
 }
