@@ -159,7 +159,8 @@ Examples:
 	},
 }
 
-// codeLogCmd — "what changed in <path>?" Wraps `search "" file:<path>* type:commit`.
+// codeLogCmd — "what changed in <path>?" Wraps `search "" file:<path>* type:commit`,
+// or `file:<path>` when <path> is a glob.
 // Author/before/after flags compose into the DSL so agents don't have to type
 // the grammar.
 var codeLogCmd = &cobra.Command{
@@ -175,6 +176,7 @@ The index keeps the list of files a commit changed for %d days, so older
 commits can be missing. For those, run: git log -- <path>
 
 Equivalent DSL:  ox code search "" file:<path>* type:commit [author:...] [after:...] [before:...]
+                 (file:<path>, with no * added, when <path> is a glob)
 
 Examples:
   ox code log internal/codedb/

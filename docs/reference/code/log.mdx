@@ -20,6 +20,7 @@ The index keeps the list of files a commit changed for 90 days, so older
 commits can be missing. For those, run: git log -- \<path>
 
 Equivalent DSL:  ox code search "" file:\<path>* type:commit [author:...] [after:...] [before:...]
+                 (file:\<path>, with no * added, when \<path> is a glob)
 
 Examples:
   ox code log internal/codedb/
