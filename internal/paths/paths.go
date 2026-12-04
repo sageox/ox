@@ -79,7 +79,7 @@ func SageoxDir() string {
 // ConfigDir returns the configuration directory per XDG Base Directory Specification.
 // https://specifications.freedesktop.org/basedir-spec/latest/
 //
-// Contains: config.yaml, auth.json, git-credentials.json, verification-cache.json, machine-id
+// Contains: config.yaml, auth.json, git-credentials.json, machine-id
 //
 // XDG mode (default): $XDG_CONFIG_HOME/sageox (default: ~/.config/sageox)
 // Legacy mode (OX_XDG_DISABLE=1): ~/.sageox/config
@@ -247,12 +247,6 @@ func AuthFile() string {
 // Fallback storage when keychain is unavailable. Should have 0600 permissions.
 func GitCredentialsFile() string {
 	return filepath.Join(ConfigDir(), "git-credentials.json")
-}
-
-// VerificationCacheFile returns the path to the signature verification cache.
-// Contains HMAC-protected cache entries for guidance signature verification.
-func VerificationCacheFile() string {
-	return filepath.Join(ConfigDir(), "verification-cache.json")
 }
 
 // MachineIDFile returns the path to the machine identifier file.
