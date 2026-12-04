@@ -41,6 +41,8 @@ func TestRawWriter_ConnectionStringDoesNotEraseNeighbouringFields(t *testing.T) 
 	require.NoError(t, w.WriteEntry(&SessionEntry{Type: EntryTypeUser, Content: escapedCRLFToolOutput}))
 	escapedSlashToolOutput := `{"output":"Migration\\/report: {\"database\":\"postgres://localhost:5432/app\",\"status\":\"slash migration failed\",\"owner\":\"slash.person@test.sageox.ai (on call)\"}"}`
 	require.NoError(t, w.WriteEntry(&SessionEntry{Type: EntryTypeUser, Content: escapedSlashToolOutput}))
+	neighboringFieldsToolOutput := `{"status":"migration failed","database":"postgres://localhost:5432/app","owner":"neighbor.person@test.sageox.ai (on call)"}`
+	require.NoError(t, w.WriteEntry(&SessionEntry{Type: EntryTypeUser, Content: neighboringFieldsToolOutput}))
 
 	secrets := []string{
 		"postgres://app:secret@db.example.com/prod",
@@ -65,7 +67,7 @@ func TestRawWriter_ConnectionStringDoesNotEraseNeighbouringFields(t *testing.T) 
 		contents = append(contents, record.Content)
 	}
 	require.NoError(t, scanner.Err())
-	require.Len(t, contents, 11)
+	require.Len(t, contents, 12)
 	for index, expected := range []struct{ status, owner string }{
 		{"migration failed", "person@test.sageox.ai (on call)"},
 		{"escaped migration failed", "escaped.person@test.sageox.ai (on call)"},
@@ -75,13 +77,14 @@ func TestRawWriter_ConnectionStringDoesNotEraseNeighbouringFields(t *testing.T) 
 		{"carriage migration failed", "carriage.person@test.sageox.ai (on call)"},
 		{"crlf migration failed", "crlf.person@test.sageox.ai (on call)"},
 		{"slash migration failed", "slash.person@test.sageox.ai (on call)"},
+		{"migration failed", "neighbor.person@test.sageox.ai (on call)"},
 	} {
 		assert.Contains(t, contents[index], expected.status, "status field erased from entry %d", index)
 		assert.Contains(t, contents[index], expected.owner, "owner field erased from entry %d", index)
 		assert.Contains(t, contents[index], "postgres://localhost:5432/app", "passwordless URL redacted from entry %d", index)
 	}
 	for index, secret := range secrets {
-		assert.NotContains(t, contents[8+index], secret, "credential leaked from entry %d", 8+index)
+		assert.NotContains(t, contents[9+index], secret, "credential leaked from entry %d", 9+index)
 	}
 	assert.False(t, strings.Contains(out, "secret@"), "password fragment leaked")
 }

@@ -1,6 +1,7 @@
 package session
 
 import (
+	"encoding/json"
 	"regexp"
 	"strconv"
 	"strings"
@@ -569,6 +570,18 @@ func TestRedactString_ConnectionStrings(t *testing.T) {
 			input:    `Migration report: {"database":"postgres://localhost:5432/app","status":"migration failed","owner":"person@example.com (on call)"}`,
 			expected: `Migration report: {"database":"postgres://localhost:5432/app","status":"migration failed","owner":"person@example.com (on call)"}`,
 			wantFind: false,
+		},
+		{
+			name:     "passwordless URL between fields preserves all neighboring fields",
+			input:    `{"status":"migration failed","database":"postgres://localhost:5432/app","owner":"person@example.com (on call)"}`,
+			expected: `{"status":"migration failed","database":"postgres://localhost:5432/app","owner":"person@example.com (on call)"}`,
+			wantFind: false,
+		},
+		{
+			name:     "JSON-shaped password remains redacted without treating its commas as field boundaries",
+			input:    `{"database":"postgres://app:prefix{\"a\":1,\"b\":2}suffix@db.example.com/prod","owner":"person@example.com"}`,
+			expected: `{"database":"[REDACTED_CONNECTION_STRING]","owner":"person@example.com"}`,
+			wantFind: true,
 		},
 		{
 			name:     "prefixed JSON boundary still redacts a later credential URL",
@@ -1813,6 +1826,31 @@ func BenchmarkRedactString_ManyConnectionStringFields(b *testing.B) {
 	}
 	builder.WriteString(`,"note":"ops@example.com"}`)
 	input := builder.String()
+	r := NewRedactor()
+	b.SetBytes(int64(len(input)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		r.RedactString(input)
+	}
+}
+
+func BenchmarkRedactString_NestedManyConnectionStringFields(b *testing.B) {
+	var inner strings.Builder
+	inner.WriteByte('{')
+	for i := 0; i < 1600; i++ {
+		if i > 0 {
+			inner.WriteByte(',')
+		}
+		inner.WriteString(`"field`)
+		inner.WriteString(strconv.Itoa(i))
+		inner.WriteString(`":"postgres://localhost:5432/app"`)
+	}
+	inner.WriteString(`,"note":"ops@example.com"}`)
+	wrapped, err := json.Marshal(map[string]string{"content": inner.String()})
+	if err != nil {
+		b.Fatal(err)
+	}
+	input := string(wrapped)
 	r := NewRedactor()
 	b.SetBytes(int64(len(input)))
 	b.ResetTimer()

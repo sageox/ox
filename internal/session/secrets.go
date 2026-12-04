@@ -1017,7 +1017,7 @@ func containsJSONFieldBoundary(match string) bool {
 	return jsonFieldBoundaryPattern.MatchString(match)
 }
 
-var jsonFieldBoundaryPattern = regexp.MustCompile(`,\s*(?:\\{1,8}[ntr]\\{0,8})*\s*\\{0,8}"(?:\\.|[^"\\])*\\{0,8}"\s*:`)
+var jsonFieldBoundaryPattern = regexp.MustCompile(`,\s*(?:\\{1,8}[ntr]\\{0,8})*\s*\\{0,8}"(?:\\.|[^"\\])*?\\{0,8}"\s*:`)
 
 // patternMatchSpans scans connection strings separately after real JSON field
 // boundaries. Without the rescan, an uncredentialed URL can consume a later
@@ -1038,21 +1038,21 @@ func patternMatchSpans(pattern SecretPattern, input string) [][]int {
 		structuralPositions = append(structuralPositions, position)
 	}
 	slices.Sort(structuralPositions)
-	return connectionStringSpansByField(pattern.Pattern, input, structuralPositions, fieldBoundaryPositions, structuralBoundaries)
+	return connectionStringSpansByField(pattern.Pattern, input, structuralPositions, fieldBoundaryPositions, structuralBoundaries, jsonLikeContainerSpans(input))
 }
 
-func connectionStringSpansByField(pattern *regexp.Regexp, input string, fieldBoundaries, candidates []int, structural map[int]struct{}) [][]int {
+func connectionStringSpansByField(pattern *regexp.Regexp, input string, fieldBoundaries, candidates []int, structural map[int]struct{}, containers [][2]int) [][]int {
 	var spans [][]int
 	segmentStart := 0
 	for _, boundary := range fieldBoundaries {
-		spans = append(spans, connectionStringSpansInRange(pattern, input, segmentStart, boundary, candidates, structural)...)
+		spans = append(spans, connectionStringSpansInRange(pattern, input, segmentStart, boundary, candidates, structural, containers)...)
 		segmentStart = boundary
 	}
-	spans = append(spans, connectionStringSpansInRange(pattern, input, segmentStart, len(input), candidates, structural)...)
+	spans = append(spans, connectionStringSpansInRange(pattern, input, segmentStart, len(input), candidates, structural, containers)...)
 	return spans
 }
 
-func connectionStringSpansInRange(pattern *regexp.Regexp, input string, start, end int, candidates []int, structural map[int]struct{}) [][]int {
+func connectionStringSpansInRange(pattern *regexp.Regexp, input string, start, end int, candidates []int, structural map[int]struct{}, containers [][2]int) [][]int {
 	var spans [][]int
 	cursor := start
 	for cursor < end {
@@ -1069,7 +1069,7 @@ func connectionStringSpansInRange(pattern *regexp.Regexp, input string, start, e
 				// range. Ignore zero-width matches without rescanning its suffix.
 				continue
 			}
-			if boundary := firstJSONFieldBoundary(input, matchStart, matchEnd, candidates, structural); boundary >= 0 {
+			if boundary := firstJSONFieldBoundary(input, matchStart, matchEnd, candidates, structural, containers); boundary >= 0 {
 				// A nested/escaped boundary was not available to the precomputed
 				// index. Resume after it so a credential URL in the next field gets
 				// its own match instead of being swallowed by this one.
@@ -1087,16 +1087,61 @@ func connectionStringSpansInRange(pattern *regexp.Regexp, input string, start, e
 	return spans
 }
 
-func firstJSONFieldBoundary(input string, start, end int, candidates []int, structural map[int]struct{}) int {
+func firstJSONFieldBoundary(input string, start, end int, candidates []int, structural map[int]struct{}, containers [][2]int) int {
 	index, _ := slices.BinarySearch(candidates, start)
 	for index < len(candidates) && candidates[index] < end {
 		position := candidates[index]
-		if _, ok := structural[position]; ok || isStructuralJSONFieldBoundary(input, position) {
+		if _, ok := structural[position]; ok {
+			return position
+		}
+		// A JSON-looking object inside a connection string's password is data,
+		// not a field boundary. It must not split the credential before its @.
+		if isInsideConnectionJSON(containers, start, end, position) {
+			index++
+			continue
+		}
+		if isStructuralJSONFieldBoundary(input, position) {
 			return position
 		}
 		index++
 	}
 	return -1
+}
+
+func isInsideConnectionJSON(containers [][2]int, start, end, position int) bool {
+	index := sort.Search(len(containers), func(i int) bool { return containers[i][0] >= start })
+	for index < len(containers) && containers[index][0] < position {
+		container := containers[index]
+		if position < container[1] && container[1] < end {
+			return true
+		}
+		index++
+	}
+	return false
+}
+
+func jsonLikeContainerSpans(input string) [][2]int {
+	type delimiter struct {
+		open byte
+		at   int
+	}
+	var stack []delimiter
+	var containers [][2]int
+	for i := 0; i < len(input); i++ {
+		switch input[i] {
+		case '{', '[':
+			stack = append(stack, delimiter{open: input[i], at: i})
+		case '}', ']':
+			if len(stack) == 0 || (input[i] == '}' && stack[len(stack)-1].open != '{') || (input[i] == ']' && stack[len(stack)-1].open != '[') {
+				continue
+			}
+			opening := stack[len(stack)-1].at
+			stack = stack[:len(stack)-1]
+			containers = append(containers, [2]int{opening, i})
+		}
+	}
+	slices.SortFunc(containers, func(a, b [2]int) int { return a[0] - b[0] })
+	return containers
 }
 
 func jsonFieldBoundaryCandidates(input string) [][]int {
