@@ -118,29 +118,44 @@ config (an existing clone gets it on its next daemon pull). Running
 Git 2.55 fixes the lock itself.
 
 The setting stops new launches. It does not stop jobs that were already
-running. To find those, list only maintenance work (`git maintenance`, `gc`,
-`repack` or `pack-objects`) whose working directory is inside the SageOx data
-directory, check the list, then stop those PIDs with SIGTERM:
+running. Each detached job leads its own process group, with its `gc`,
+`repack` and `pack-objects` work under it. To find those jobs, list the group
+leaders that run `git maintenance` or `git gc` inside the SageOx data
+directory, check the list, then stop each whole group with SIGTERM:
 
 ```bash
+(
+set -o noglob
 # $XDG_DATA_HOME/sageox (by default ~/.local/share/sageox), or
 # ~/.sageox/data when OX_XDG_DISABLE is set
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}/sageox"
 [ -n "${OX_XDG_DISABLE:-}" ] && DATA="$HOME/.sageox/data"
+command -v lsof >/dev/null || { echo "lsof is needed to read each process's directory" >&2; exit 1; }
 for pid in $(pgrep -x git); do
+  # A detached job leads its own process group and runs `git maintenance` or
+  # `git gc`. Its repack and pack-objects children, and a push's pack-objects,
+  # are not group leaders.
+  set -- $(ps -o pgid= -o args= -p "$pid")
+  [ "${1:-}" = "$pid" ] || continue
+  case "${3:-}" in maintenance|gc) ;; *) continue ;; esac
   cwd=$(lsof -a -d cwd -p "$pid" -Fn 2>/dev/null | sed -n 's/^n//p')
-  args=$(ps -o args= -p "$pid")
-  case "$cwd" in "$DATA"/*)
-    case "$args" in *" maintenance "*|*" gc"*|*" repack"*|*" pack-objects"*) echo "$pid $cwd $args" ;; esac ;;
-  esac
+  if [ -z "$cwd" ]; then
+    kill -0 "$pid" 2>/dev/null && echo "could not read the directory of process $pid" >&2
+    continue
+  fi
+  case "$cwd" in "$DATA"/*) shift; echo "$pid $cwd $*" ;; esac
 done
-# after checking the list, stop those PIDs:
-# kill -TERM <pid> ...
+)
+# after checking the list, stop each job together with its children:
+# kill -TERM -- -<pid> ...
 ```
 
-A `git fetch`, `pull` or `push` in the same clone is ordinary sync work and is
-not listed. Git processes in your own repositories are left alone this way, and
-no pack or repository file needs deleting.
+Stopping only the listed PID leaves its `repack` and `pack-objects` children
+running. A `git fetch`, `pull` or `push` in the same clone is ordinary sync
+work and is not listed: it never runs as `git maintenance` or `git gc`, and a
+push's `pack-objects` belongs to the push's own group. Git processes in your
+own repositories are left alone this way, and no pack or repository file
+needs deleting.
 
 ### Environment Variables
 
