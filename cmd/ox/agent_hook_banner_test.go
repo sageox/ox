@@ -129,12 +129,12 @@ func TestEmitStartupBanner_UnsupportedAgent(t *testing.T) {
 
 // --- Banner and prime outcome ---
 
-// TestHandleStart_FailedPrimeSaysTheSessionIsNotRecorded runs the SessionStart
-// hook with a prime that fails.
+// TestHandleStart_FailedPrimeDoesNotClaimARecording runs the SessionStart hook
+// with a prime that fails.
 // Failure prevented: the hook tells the coworker "This session is being
 // recorded" before prime has run, so a session that was never primed or
 // recorded says it is.
-func TestHandleStart_FailedPrimeSaysTheSessionIsNotRecorded(t *testing.T) {
+func TestHandleStart_FailedPrimeDoesNotClaimARecording(t *testing.T) {
 	isolateSessionMarkerDir(t)
 	t.Setenv("OX_SESSION_RECORDING", "auto")
 	prevPrime := primeForHook
@@ -153,7 +153,7 @@ func TestHandleStart_FailedPrimeSaysTheSessionIsNotRecorded(t *testing.T) {
 	msg := parseBannerSystemMessage(t, string(out))
 	assert.NotContains(t, msg, "is being recorded", "a session that did not start must not be called recorded")
 	assert.NotContains(t, msg, "is being enhanced")
-	assert.Contains(t, msg, "is not being recorded")
+	assert.Contains(t, msg, "may or may not be recorded")
 	assert.Contains(t, msg, "Run `ox agent prime` again")
 }
 
@@ -184,30 +184,28 @@ func TestHandleStart_BannerGoesAheadOfPrimeOutput(t *testing.T) {
 	assert.Equal(t, "<ox-prime>context</ox-prime>\n", primeOut)
 }
 
-// TestEmitStartupBanner_FailedPrimeClaimsOnlyWhatItKnows covers the notice a
-// failed prime gets in each state the hook can be in.
-// Failure prevented: the notice says "not being recorded" for a session whose
-// recording is still running, or for a project that does not record.
-func TestEmitStartupBanner_FailedPrimeClaimsOnlyWhatItKnows(t *testing.T) {
-	tests := []struct {
-		name          string
+// TestEmitStartupBanner_FailedPrimeMentionsRecordingOnlyWhereItIsOn covers the
+// notice a failed prime gets with recording on and off.
+// Failure prevented: the notice raises a recording in a project that does not
+// record, or says outright that a session is not recorded when prime may have
+// started the recording before it failed.
+func TestEmitStartupBanner_FailedPrimeMentionsRecordingOnlyWhereItIsOn(t *testing.T) {
+	for _, tt := range []struct {
 		recording     string
-		marker        *SessionMarker
 		wantRecording bool
 	}{
-		{"new session in a recording project", "auto", nil, true},
-		{"re-prime of a session primed earlier", "auto", &SessionMarker{AgentID: "OxAAAA"}, false},
-		{"new session in a project that does not record", "disabled", nil, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+		{"auto", true},
+		{"disabled", false},
+	} {
+		t.Run(tt.recording, func(t *testing.T) {
 			t.Setenv("OX_SESSION_RECORDING", tt.recording)
-			ctx := &HookContext{AgentType: "claude-code", ProjectRoot: initBannerTestProject(t, tt.recording), Marker: tt.marker}
+			ctx := &HookContext{AgentType: "claude-code", ProjectRoot: initBannerTestProject(t, tt.recording)}
 			msg := parseBannerSystemMessage(t, captureBannerStdout(t, func(w io.Writer) {
 				emitStartupBanner(w, ctx, false)
 			}))
 			assert.Contains(t, msg, "has no team context from SageOx")
-			assert.Equal(t, tt.wantRecording, strings.Contains(msg, "is not being recorded"), msg)
+			assert.Equal(t, tt.wantRecording, strings.Contains(msg, "may or may not be recorded"), msg)
+			assert.NotContains(t, msg, "is not being recorded")
 			assert.NotContains(t, msg, "is being recorded")
 		})
 	}

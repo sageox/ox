@@ -279,10 +279,10 @@ func emitStartupBanner(w io.Writer, ctx *HookContext, started bool) {
 		}
 	} else {
 		msg = "Run `ox agent prime` again: it failed, so this session has no team context from SageOx"
-		// A session with a marker was primed before this hook ran, and its
-		// recording may still be running: a re-prime that fails after /compact.
-		if recording.IsAuto() && ctx.Marker == nil {
-			msg += " and is not being recorded"
+		// Not "is not recorded": runAgentPrime starts the recording before it
+		// stores the agent instance, so a prime that fails there leaves one running.
+		if recording.IsAuto() {
+			msg += " and may or may not be recorded"
 		}
 		msg += "."
 	}
