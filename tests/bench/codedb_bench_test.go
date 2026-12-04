@@ -9,8 +9,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
+
+	"github.com/sageox/ox/internal/testguard"
 )
 
 // corpusTag is the commit of this repository the CodeDB benchmarks index,
@@ -18,29 +19,25 @@ import (
 const corpusTag = "v0.5.0"
 
 // corpus is a sandbox whose project is this repository cloned at corpusTag.
-var corpus = sync.OnceValues(func() (*sandbox, error) {
-	s, err := newSandbox()
-	if err != nil {
-		return nil, err
-	}
-	root, err := repoRoot()
+var corpus = &lazy[*sandbox]{build: func(tb testing.TB) (*sandbox, error) {
+	s, err := newSandbox(tb)
 	if err != nil {
 		return nil, err
 	}
 	// On a branch, as people work: indexed on a detached HEAD, `type:symbol`
 	// queries found nothing (seen at v0.28.0).
 	for _, args := range [][]string{
-		{"clone", "--quiet", "--no-tags", "--single-branch", "--branch", corpusTag, root, s.dir},
+		{"clone", "--quiet", "--no-tags", "--single-branch", "--branch", corpusTag, repoRoot.get(tb), s.dir},
 		{"-C", s.dir, "checkout", "--quiet", "-b", "main"},
 	} {
 		cmd := exec.Command("git", args...)
-		cmd.Env = s.env
+		cmd.Env = testguard.MinimalEnv(s.env)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("git %s: %v\n%s(the corpus needs tag %s: git fetch --tags)", strings.Join(args, " "), err, out, corpusTag)
 		}
 	}
 	return s, nil
-})
+}}
 
 // codeDBSize is the size on disk of the one CodeDB index under home.
 func codeDBSize(home string) (int64, error) {
@@ -73,11 +70,11 @@ func codeDBSize(home string) (int64, error) {
 // `ox index code --full` does without a daemon, and reports the index's size
 // on disk.
 func BenchmarkCodeIndex(b *testing.B) {
-	c := get(b, corpus)
+	c := corpus.get(b)
 	b.ResetTimer()
-	var peak int64
+	var rss int64
 	for range b.N {
-		peak = max(peak, c.run(b, "", "index", "code", "--full").rss)
+		rss += c.run(b, "", "index", "code", "--full").rss
 	}
 	b.StopTimer()
 	size, err := codeDBSize(c.home)
@@ -85,30 +82,27 @@ func BenchmarkCodeIndex(b *testing.B) {
 		b.Fatal(err)
 	}
 	b.ReportMetric(float64(size), "index-B")
-	b.ReportMetric(float64(peak), "peak-RSS-B")
+	reportPeakRSS(b, rss)
 }
 
 // corpusIndexed builds the corpus index once for the search benchmarks, unless
 // BenchmarkCodeIndex already has.
-var corpusIndexed = sync.OnceValues(func() (*sandbox, error) {
-	c, err := corpus()
-	if err != nil {
-		return nil, err
-	}
+var corpusIndexed = &lazy[*sandbox]{build: func(tb testing.TB) (*sandbox, error) {
+	c := corpus.get(tb)
 	if _, err := codeDBSize(c.home); err == nil {
 		return c, nil
 	}
-	if _, err := c.call("", "index", "code", "--full"); err != nil {
+	if _, err := c.call(tb, "", "index", "code", "--full"); err != nil {
 		return nil, err
 	}
 	return c, nil
-})
+}}
 
 // BenchmarkCodeSearch runs `ox code search` on the corpus index, one query of
 // each kind an AI coworker asks. Each call opens the index, searches, and
 // prints its results.
 func BenchmarkCodeSearch(b *testing.B) {
-	c := get(b, corpusIndexed)
+	c := corpusIndexed.get(b)
 	for _, q := range []struct{ name, query string }{
 		{"symbol", "type:symbol runAgentInstances"},
 		{"text", "ParseQuery"},
@@ -116,7 +110,7 @@ func BenchmarkCodeSearch(b *testing.B) {
 		{"diff", "type:diff session"},
 	} {
 		b.Run(q.name, func(b *testing.B) {
-			var peak int64
+			var rss int64
 			for range b.N {
 				r := c.run(b, "", "code", "search", q.query, "--limit", "10")
 				// A search that finds nothing returns early; fail instead.
@@ -126,9 +120,9 @@ func BenchmarkCodeSearch(b *testing.B) {
 				if err := json.Unmarshal([]byte(r.stdout), &out); err != nil || out.Total == 0 {
 					b.Fatalf("%q found nothing (%v): %s %s", q.query, err, r.stdout, r.stderr)
 				}
-				peak = max(peak, r.rss)
+				rss += r.rss
 			}
-			b.ReportMetric(float64(peak), "peak-RSS-B")
+			reportPeakRSS(b, rss)
 		})
 	}
 }

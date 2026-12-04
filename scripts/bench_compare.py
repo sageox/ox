@@ -24,6 +24,7 @@ import argparse
 import csv
 import io
 import json
+import math
 import os
 import platform
 import re
@@ -40,6 +41,13 @@ BINARY_PACKAGE = "./tests/bench"
 # As .config/goreleaser.yml builds releases: stripped, no cgo.
 RELEASE_FLAGS = ["-trimpath", "-ldflags=-s -w"]
 RUN_TIMEOUT = "30m"
+# Everything a run writes to --out; cleared first, so an earlier run's report
+# never stands in for one that failed.
+ARTIFACTS = ("base.txt", "head.txt", "benchstat.txt", "report.md", "summary.json")
+
+
+class SetupError(Exception):
+    """The comparison could not start."""
 
 
 @dataclass
@@ -62,6 +70,7 @@ class Findings:
     improvements: list[Row] = field(default_factory=list)
     other: list[Row] = field(default_factory=list)  # significant, below threshold or not judged
     new: list[str] = field(default_factory=list)  # benchmarks with no base result
+    unmeasured: list[str] = field(default_factory=list)  # no base result because the base run failed
     missing: list[str] = field(default_factory=list)  # benchmarks with no head result
 
 
@@ -119,13 +128,16 @@ def parse_benchstat_csv(text: str, base_label: str, head_label: str) -> list[Row
     return rows
 
 
-def classify(rows: list[Row], time_threshold: float, bytes_threshold: float) -> Findings:
+def classify(rows: list[Row], time_threshold: float, bytes_threshold: float,
+             base_failed: frozenset[str] = frozenset()) -> Findings:
+    """Sort rows into findings. base_failed holds the packages whose base run
+    failed: their benchmarks with no base result were not compared, not new."""
     found = Findings()
-    new, missing = set(), set()
+    new, unmeasured, missing = set(), set(), set()
     for row in rows:
         label = f"{short_pkg(row.pkg)} {row.name}"
         if row.base is None and row.head is not None:
-            new.add(label)
+            (unmeasured if short_pkg(row.pkg) in base_failed else new).add(label)
             continue
         if row.head is None and row.base is not None:
             missing.add(label)
@@ -143,8 +155,14 @@ def classify(rows: list[Row], time_threshold: float, bytes_threshold: float) -> 
             found.improvements.append(row)
         else:
             found.other.append(row)
-    found.new, found.missing = sorted(new), sorted(missing)
+    found.new, found.unmeasured, found.missing = sorted(new), sorted(unmeasured), sorted(missing)
     return found
+
+
+def summary_row(row: Row) -> dict:
+    """A row for summary.json. A change from zero is +Inf%, which JSON has no
+    number for; it is written as null and stays a regression."""
+    return {k: None if isinstance(v, float) and not math.isfinite(v) else v for k, v in asdict(row).items()}
 
 
 def short_pkg(pkg: str) -> str:
@@ -215,6 +233,9 @@ def render_report(summary: dict, findings: Findings, errors: list[str], warnings
         lines += ["", "## Improvements", ""] + finding_table(findings.improvements, base, head)
     if warnings:
         lines += ["", "## Warnings", ""] + [f"- {w}" for w in warnings]
+    if findings.unmeasured:
+        lines += ["", f"## Failed on {base}, not compared", "", "Their run on the base failed (see Warnings); a benchmark that needs something newer than the base fails there until the next release."]
+        lines += [""] + [f"- {u}" for u in findings.unmeasured]
     if findings.new:
         lines += ["", f"## New since {base} (no baseline yet)", ""] + [f"- {n}" for n in findings.new]
     if findings.missing:
@@ -238,7 +259,7 @@ def latest_release(repo: Path) -> str:
     try:
         return git(repo, "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", "HEAD^")
     except subprocess.CalledProcessError as e:
-        fail(f"no v* release tag before HEAD to compare with (fetch tags: git fetch --tags): {e.stderr.strip()}")
+        raise SetupError(f"no v* release tag before HEAD to compare with (fetch tags: git fetch --tags): {e.stderr.strip()}")
 
 
 def export_tree(repo: Path, rev: str, dest: Path) -> None:
@@ -247,12 +268,15 @@ def export_tree(repo: Path, rev: str, dest: Path) -> None:
     untar = subprocess.run(["tar", "-x", "-C", str(dest)], stdin=archive.stdout)
     archive.stdout.close()
     if archive.wait() != 0 or untar.returncode != 0:
-        fail(f"could not export {rev} with git archive")
+        raise SetupError(f"could not export {rev} with git archive")
 
 
-def fail(message: str) -> None:
+def setup_failed(out: Path, message: str) -> int:
+    """Report a comparison that could not start the way finish reports one."""
     print(f"error: {message}", file=sys.stderr)
-    raise SystemExit(EXIT_CODES["error"])
+    (out / "summary.json").write_text(json.dumps({"status": "error", "errors": [message], "out": str(out)}, indent=2) + "\n")
+    (out / "report.md").write_text(f"# ox benchmarks: the comparison did not start\n\n**The comparison is incomplete; see Errors.**\n\n## Errors\n\n- {message}\n")
+    return EXIT_CODES["error"]
 
 
 def slug(pkg: str) -> str:
@@ -387,22 +411,27 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--keep-work", action="store_true", help="keep the exported tree and builds")
     args = p.parse_args(argv)
 
-    packages = args.packages.split()
-    if not packages or any(not pkg.startswith("./") for pkg in packages):
-        p.error("--packages takes ./package paths")
-    if not args.head_only and args.count < 4:
-        # benchstat needs 4 runs a side to call any difference significant;
-        # fewer would always report no regression.
-        p.error("--count must be at least 4 to compare (6 is the default)")
-    repo = Path(git(Path.cwd(), "rev-parse", "--show-toplevel"))
     out = Path(args.out) if args.out else Path(tempfile.mkdtemp(prefix="ox-bench-results-"))
     out.mkdir(parents=True, exist_ok=True)
-    for stale in ("base.txt", "head.txt"):
-        (out / stale).unlink(missing_ok=True)
+    for name in ARTIFACTS:
+        (out / name).unlink(missing_ok=True)
     work = Path(tempfile.mkdtemp(prefix="ox-bench-work-"))
     started = time.monotonic()
     try:
+        packages = args.packages.split()
+        if not packages or any(not pkg.startswith("./") for pkg in packages):
+            raise SetupError("--packages takes ./package paths")
+        if not args.head_only and args.count < 4:
+            # benchstat needs 4 runs a side to call any difference significant;
+            # fewer would always report no regression.
+            raise SetupError("--count must be at least 4 to compare (6 is the default)")
+        try:
+            repo = Path(git(Path.cwd(), "rev-parse", "--show-toplevel"))
+        except subprocess.CalledProcessError:
+            raise SetupError("run from inside an ox checkout")
         return compare(args, packages, repo, out, work, started)
+    except SetupError as e:
+        return setup_failed(out, str(e))
     finally:
         if args.keep_work:
             print(f"work kept in {work}")
@@ -421,7 +450,7 @@ def compare(args: argparse.Namespace, packages: list[str], repo: Path, out: Path
         try:
             base_sha = git(repo, "rev-parse", f"{base_ref}^{{commit}}")
         except subprocess.CalledProcessError:
-            fail(f"unknown base revision {base_ref!r}")
+            raise SetupError(f"unknown base revision {base_ref!r}")
         label = base_ref if re.fullmatch(r"[\w.-]+", base_ref) else base_sha[:10]
         if label == head.label:  # benchstat would read two inputs with one label as one
             label += "-base"
@@ -468,7 +497,8 @@ def compare(args: argparse.Namespace, packages: list[str], repo: Path, out: Path
             inputs = (f"{base.label}={out / 'base.txt'}", f"{head.label}={out / 'head.txt'}")
             text = benchstat(*inputs)
             rows = parse_benchstat_csv(benchstat(*inputs, fmt="csv"), base.label, head.label)
-            findings = classify(rows, args.time_threshold, args.bytes_threshold)
+            base_failed = frozenset(pkg.removeprefix("./") for side_name, pkg in failures if side_name == "base")
+            findings = classify(rows, args.time_threshold, args.bytes_threshold, base_failed)
     except RuntimeError as e:
         errors.append(str(e))
         text, findings = "", Findings()
@@ -487,9 +517,10 @@ def finish(args: argparse.Namespace, out: Path, base: Side | None, head: Side, f
         "thresholds": {"time_pct": args.time_threshold, "bytes_pct": args.bytes_threshold},
         "machine": machine(out / "head.txt"),
         "duration_minutes": (time.monotonic() - started) / 60,
-        "regressions": [asdict(r) for r in findings.regressions],
-        "improvements": [asdict(r) for r in findings.improvements],
+        "regressions": [summary_row(r) for r in findings.regressions],
+        "improvements": [summary_row(r) for r in findings.improvements],
         "new": findings.new,
+        "unmeasured": findings.unmeasured,
         "missing": findings.missing,
         "errors": errors,
         "warnings": warnings,

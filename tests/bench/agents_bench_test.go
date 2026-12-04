@@ -6,12 +6,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -102,8 +99,8 @@ func hookInput(a agent, event, sessionID, transcript, cwd string) string {
 }
 
 // agentSandbox is a seeded project whose hooks run as the agent's do.
-func agentSandbox(a agent) (*sandbox, string, error) {
-	s, err := seededSandbox()
+func agentSandbox(tb testing.TB, a agent) (*sandbox, string, error) {
+	s, err := seededSandbox(tb)
 	if err != nil {
 		return nil, "", err
 	}
@@ -158,49 +155,50 @@ func (t *transcript) write(lines []map[string]any) error {
 	return f.Close()
 }
 
-type startSandbox struct {
-	*sandbox
-	cwd string
-}
-
-var startSandboxes = func() map[string]func() (*startSandbox, error) {
-	fixtures := map[string]func() (*startSandbox, error){}
-	for _, a := range agents {
-		fixtures[a.name] = sync.OnceValues(func() (*startSandbox, error) {
-			s, cwd, err := agentSandbox(a)
-			return &startSandbox{s, cwd}, err
-		})
-	}
-	return fixtures
-}()
-
-var startedSessions atomic.Int64
-
 // BenchmarkSessionStart runs each agent's SessionStart hook for a new
-// session: prime's team context and the start of a recording, what an AI
-// coworker waits on before its first turn.
+// session in a project that has had one before: prime's team context and the
+// start of a recording, what an AI coworker waits on before its first turn.
 func BenchmarkSessionStart(b *testing.B) {
+	const earlier, id = "0198fde5-0000-7000-9000-00000000be0a", "0198fde5-0000-7000-9000-00000000be0b"
 	for _, a := range agents {
 		b.Run("agent="+a.name, func(b *testing.B) {
-			s := get(b, startSandboxes[a.name])
 			b.ResetTimer()
-			var peak int64
+			var rss int64
 			for range b.N {
+				// Each measured start gets a freshly seeded project with one
+				// earlier session. In a shared project every start leaves an
+				// agent and a recording the next one reads, so later starts
+				// would do more work; the first start in a project does
+				// one-time setup that later ones skip.
 				b.StopTimer()
-				id := fmt.Sprintf("0198fde5-0000-7000-9000-%012d", startedSessions.Add(1))
-				t, err := newTranscript(a, s.home, s.cwd, id)
+				s, cwd, err := agentSandbox(b, a)
 				if err != nil {
 					b.Fatal(err)
 				}
+				for _, sessionID := range []string{earlier, id} {
+					if _, err := newTranscript(a, s.home, cwd, sessionID); err != nil {
+						b.Fatal(err)
+					}
+				}
+				first := a.transcript(s.home, cwd, earlier)
+				if _, err := s.call(b, hookInput(a, "SessionStart", earlier, first, cwd), a.start...); err != nil {
+					b.Fatal(err)
+				}
 				b.StartTimer()
-				r := s.run(b, hookInput(a, "SessionStart", id, t.path, s.cwd), a.start...)
-				// A start that delivered no context returned early; fail instead.
+				r := s.run(b, hookInput(a, "SessionStart", id, a.transcript(s.home, cwd, id), cwd), a.start...)
+				b.StopTimer()
+				// A start that delivered no context or started no recording
+				// skipped work; fail instead of reporting a speedup.
 				if !strings.Contains(r.stdout, "ox-prime") {
 					b.Fatalf("%s SessionStart printed no ox-prime context:\n%s", a.name, r.stdout)
 				}
-				peak = max(peak, r.rss)
+				if _, err := recordingFor(s.home, id); err != nil {
+					b.Fatalf("%s SessionStart: %v", a.name, err)
+				}
+				rss += r.rss
+				b.StartTimer()
 			}
-			b.ReportMetric(float64(peak), "peak-RSS-B")
+			reportPeakRSS(b, rss)
 		})
 	}
 }
@@ -219,16 +217,16 @@ type longSession struct {
 	calls      int
 }
 
-var longSessions = func() map[string]func() (*longSession, error) {
-	fixtures := map[string]func() (*longSession, error){}
+var longSessions = func() map[string]*lazy[*longSession] {
+	fixtures := map[string]*lazy[*longSession]{}
 	for _, a := range agents {
-		fixtures[a.name] = sync.OnceValues(func() (*longSession, error) { return newLongSession(a) })
+		fixtures[a.name] = &lazy[*longSession]{build: func(tb testing.TB) (*longSession, error) { return newLongSession(tb, a) }}
 	}
 	return fixtures
 }()
 
-func newLongSession(a agent) (*longSession, error) {
-	s, cwd, err := agentSandbox(a)
+func newLongSession(tb testing.TB, a agent) (*longSession, error) {
+	s, cwd, err := agentSandbox(tb, a)
 	if err != nil {
 		return nil, err
 	}
@@ -236,20 +234,14 @@ func newLongSession(a agent) (*longSession, error) {
 	if ls.transcript, err = newTranscript(a, s.home, cwd, ls.id); err != nil {
 		return nil, err
 	}
-	if _, err := s.call(hookInput(a, "SessionStart", ls.id, ls.transcript.path, cwd), a.start...); err != nil {
+	if _, err := s.call(tb, hookInput(a, "SessionStart", ls.id, ls.transcript.path, cwd), a.start...); err != nil {
 		return nil, err
 	}
-	var recordings []string
-	_ = filepath.WalkDir(s.home, func(path string, d fs.DirEntry, err error) error {
-		if err == nil && d.Name() == ".recording.json" {
-			recordings = append(recordings, path)
-		}
-		return nil
-	})
-	if len(recordings) != 1 {
-		return nil, fmt.Errorf("%s: SessionStart started %d recordings, want 1: %v", a.name, len(recordings), recordings)
+	recording, err := recordingFor(s.home, ls.id)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", a.name, err)
 	}
-	ls.raw = filepath.Join(filepath.Dir(recordings[0]), "raw.jsonl")
+	ls.raw = filepath.Join(recording, "raw.jsonl")
 
 	// Lines count only once they are newer than the recording's start.
 	ls.transcript.next = time.Now().Add(time.Second)
@@ -258,7 +250,7 @@ func newLongSession(a agent) (*longSession, error) {
 			return nil, err
 		}
 	}
-	if _, err := s.call(ls.hookInput(), "agent", "hook", "PostToolUse"); err != nil {
+	if _, err := s.call(tb, ls.hookInput(), "agent", "hook", "PostToolUse"); err != nil {
 		return nil, err
 	}
 	if n, err := lineCount(ls.raw); err != nil || n < longSessionToolCalls {
@@ -298,21 +290,21 @@ func lineCount(path string) (int, error) {
 func BenchmarkHookPostToolUse_LongSession(b *testing.B) {
 	for _, a := range agents {
 		b.Run("agent="+a.name, func(b *testing.B) {
-			ls := get(b, longSessions[a.name])
+			ls := longSessions[a.name].get(b)
 			before, err := lineCount(ls.raw)
 			if err != nil {
 				b.Fatal(err)
 			}
 			input := ls.hookInput()
 			b.ResetTimer()
-			var peak int64
+			var rss int64
 			for range b.N {
 				b.StopTimer()
 				if err := ls.appendToolCall(); err != nil {
 					b.Fatal(err)
 				}
 				b.StartTimer()
-				peak = max(peak, ls.run(b, input, "agent", "hook", "PostToolUse").rss)
+				rss += ls.run(b, input, "agent", "hook", "PostToolUse").rss
 			}
 			b.StopTimer()
 			// A hook that stopped capturing would be fast; fail instead.
@@ -323,7 +315,7 @@ func BenchmarkHookPostToolUse_LongSession(b *testing.B) {
 			if after-before < b.N {
 				b.Fatalf("captured %d lines for %d tool calls", after-before, b.N)
 			}
-			b.ReportMetric(float64(peak), "peak-RSS-B")
+			reportPeakRSS(b, rss)
 		})
 	}
 }

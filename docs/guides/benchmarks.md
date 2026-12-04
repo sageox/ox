@@ -19,7 +19,7 @@ same work done 20% slower.
 | `tests/bench` `Startup` | `ox version`: process start, package init, command setup |
 | `tests/bench` `HookPreToolUse` | the hook before every tool call |
 | `tests/bench` `HookPostToolUse_LongSession/agent=…` | the hook after every tool call, capturing it, in a session that already holds 1,000 tool calls; once per agent |
-| `tests/bench` `SessionStart/agent=…` | an agent's SessionStart hook: prime's context and starting a recording |
+| `tests/bench` `SessionStart/agent=…` | an agent's SessionStart hook, in a project that has had one session: prime's context and starting a recording |
 | `tests/bench` `Statusline`, `SessionList` | each Claude Code status bar redraw; `ox session list` |
 | `tests/bench` `CodeIndex` | `ox index code --full` of this repo at `v0.5.0`: time, peak memory, index size |
 | `tests/bench` `CodeSearch/…` | one `ox code search` of each kind, end to end |
@@ -105,6 +105,9 @@ make bench-compare BENCH_BASE=<commit> BENCH_ARGS="--bench RedactText"
 - **Keep setup out of the timing and cheap.** testing calls a benchmark
   function several times while it picks `b.N`, and repeats its setup each
   time. `tests/bench` builds slow fixtures once per process.
+- **Rename a benchmark when you change what it measures** (its input, its
+  fixture, or what is timed). The comparison pairs benchmarks by name, so a
+  changed workload under an old name reads as a change in ox.
 - **Add the package to `BENCH_PACKAGES`** if it is not there.
 
 A new agent in the capture and SessionStart benchmarks is one entry in

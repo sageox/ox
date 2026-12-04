@@ -19,8 +19,11 @@ type benchDoc struct {
 // into every document so cross-index queries can match everywhere.
 func seedIndex(b *testing.B, idx bleve.Index, prefix string, n int, shared string) {
 	b.Helper()
-	// One batch, as the indexer writes the code index. A commit per document
-	// made the on-disk baseline's setup take most of a 6.5-minute package run.
+	// One batch, as the indexer writes the code index, so each seeded index is
+	// one segment. A commit per document made the on-disk baseline's setup
+	// take most of a 6.5-minute package run and left a segment per document;
+	// the benchmarks were renamed with the change, so a comparison with an
+	// earlier release does not pair the two layouts.
 	batch := idx.NewBatch()
 	for i := 0; i < n; i++ {
 		doc := benchDoc{
@@ -54,12 +57,12 @@ func buildOverlays(b *testing.B, s *Store, n, docsPerOverlay int) {
 	s.rebuildCombinedIndex()
 }
 
-// BenchmarkSearchWithOverlays measures full-text search latency as overlay count increases.
+// BenchmarkSearchOverlays measures full-text search latency as overlay count increases.
 // Each overlay has ~100 indexed documents to simulate a realistic dirty worktree.
 // This answers: "does N-way IndexAlias merge degrade query performance?"
 //
-// Run: go test -bench=BenchmarkSearchWithOverlays -benchmem ./internal/codedb/store/...
-func BenchmarkSearchWithOverlays(b *testing.B) {
+// Run: go test -bench=BenchmarkSearchOverlays -benchmem ./internal/codedb/store/...
+func BenchmarkSearchOverlays(b *testing.B) {
 	for _, n := range []int{0, 1, 3, 5, 10} {
 		b.Run(fmt.Sprintf("overlays_%d", n), func(b *testing.B) {
 			s := openBenchStore(b)
@@ -87,10 +90,10 @@ func BenchmarkSearchWithOverlays(b *testing.B) {
 	}
 }
 
-// BenchmarkSearchWithOverlays_OverlayOnlyHit measures queries that match
+// BenchmarkSearchOverlays_OverlayOnlyHit measures queries that match
 // content exclusively in overlay indexes (not baseline). This isolates the
 // merge cost when results come only from overlays.
-func BenchmarkSearchWithOverlays_OverlayOnlyHit(b *testing.B) {
+func BenchmarkSearchOverlays_OverlayOnlyHit(b *testing.B) {
 	for _, n := range []int{1, 3, 5, 10} {
 		b.Run(fmt.Sprintf("overlays_%d", n), func(b *testing.B) {
 			s := openBenchStore(b)
@@ -127,9 +130,9 @@ func BenchmarkSearchWithOverlays_OverlayOnlyHit(b *testing.B) {
 	}
 }
 
-// BenchmarkSearchBaselineOnly measures search against just the baseline index
+// BenchmarkSearchBaseline measures search against just the baseline index
 // (no overlays). This is the control measurement.
-func BenchmarkSearchBaselineOnly(b *testing.B) {
+func BenchmarkSearchBaseline(b *testing.B) {
 	s := openBenchStore(b)
 	seedIndex(b, s.CodeIndex, "baseline", 500, "benchmark")
 
@@ -147,9 +150,9 @@ func BenchmarkSearchBaselineOnly(b *testing.B) {
 	}
 }
 
-// BenchmarkSearchOverlayOnly measures search against a single in-memory overlay
+// BenchmarkSearchOverlay measures search against a single in-memory overlay
 // (no baseline). This isolates overlay search cost.
-func BenchmarkSearchOverlayOnly(b *testing.B) {
+func BenchmarkSearchOverlay(b *testing.B) {
 	mapping := bleve.NewIndexMapping()
 	idx, err := bleve.NewMemOnly(mapping)
 	if err != nil {

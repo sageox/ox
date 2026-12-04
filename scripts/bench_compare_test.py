@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import subprocess
 import tempfile
 import unittest
@@ -136,6 +137,21 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(["internal/codedb/symbols Extract_LargeFile/go/functions=4000-8"], self.found.new)
         self.assertEqual(["internal/secretguard Old-8"], self.found.missing)
 
+    def test_a_benchmark_whose_base_run_failed_is_not_new(self):
+        # A new benchmark is compared from the next release on; one whose base
+        # run failed never will be unless someone looks, so it is listed apart.
+        rows = bench_compare.parse_benchstat_csv(FIXTURE, "v0.27.2", "38ea518dc2")
+        found = bench_compare.classify(rows, 15, 10, frozenset({"internal/codedb/symbols"}))
+        self.assertEqual([], found.new)
+        self.assertEqual(["internal/codedb/symbols Extract_LargeFile/go/functions=4000-8"], found.unmeasured)
+
+    def test_a_change_from_zero_is_a_regression_written_as_null(self):
+        row = bench_compare.Row("p", "X-8", "B/op", 0.0, 64.0, "+Inf%", "p=0.002 n=6")
+        found = bench_compare.classify([row], 15, 10)
+        self.assertEqual(["X-8 B/op"], names(found.regressions))
+        written = json.dumps(bench_compare.summary_row(found.regressions[0]), allow_nan=False)
+        self.assertIsNone(json.loads(written)["change_pct"])
+
     def test_thresholds_are_inclusive(self):
         rows = [bench_compare.Row("p", "X-8", "sec/op", 1.0, 1.15, "+15.00%", "p=0.002 n=6"),
                 bench_compare.Row("p", "Y-8", "B/op", 1.0, 0.9, "-10.00%", "p=0.002 n=6")]
@@ -180,13 +196,20 @@ class ReportTest(unittest.TestCase):
         self.assertIn("## Errors", report)
 
 
-class ArgsTest(unittest.TestCase):
-    def test_too_few_runs_to_compare_is_refused(self):
+class SetupFailureTest(unittest.TestCase):
+    def test_a_run_that_cannot_start_replaces_the_last_report(self):
         # Under 4 runs a side benchstat calls nothing significant, so the
-        # comparison would always report no regression.
-        with self.assertRaises(SystemExit) as raised, contextlib.redirect_stderr(io.StringIO()):
-            bench_compare.main(["--packages", "./internal/session", "--count", "3"])
-        self.assertEqual(2, raised.exception.code)
+        # comparison is refused. A scheduled job reads summary.json from a
+        # reused directory: it must not find the last run's "ok" there.
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            (out / "summary.json").write_text('{"status": "ok"}')
+            (out / "report.md").write_text("# an earlier run")
+            with contextlib.redirect_stderr(io.StringIO()):
+                code = bench_compare.main(["--packages", "./internal/session", "--count", "3", "--out", d])
+            self.assertEqual(2, code)
+            self.assertEqual("error", json.loads((out / "summary.json").read_text())["status"])
+            self.assertIn("--count must be at least 4", (out / "report.md").read_text())
 
 
 class LatestReleaseTest(unittest.TestCase):
@@ -200,6 +223,9 @@ class LatestReleaseTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             repo = Path(d)
             self.git(repo, "init", "-q")
+            self.git(repo, "commit", "-q", "--allow-empty", "-m", "start")
+            with self.assertRaises(bench_compare.SetupError):  # no release yet
+                bench_compare.latest_release(repo)
             for tag in ("v0.1.0", "v0.2.0"):
                 self.git(repo, "commit", "-q", "--allow-empty", "-m", tag)
                 self.git(repo, "tag", tag)
