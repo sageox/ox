@@ -3994,13 +3994,15 @@ func recoverRawReadTo(logger *slog.Logger, recPath, sessionDir, rawPath string, 
 		}
 		return false, fmt.Errorf("resolve recovery adapter: %w", err)
 	}
-	if state.SessionFile == "" {
+	lookedUp := state.SessionFile == ""
+	if lookedUp {
 		if state.WatchMode != "tail" && !discover {
 			return hasRaw, nil
 		}
 		found, findErr := adapter.FindSessionFile(adapters.SessionLookup{
 			RepoRoot: repoRoot, AgentID: state.AgentID,
 			Since: state.StartedAt.Add(-5 * time.Minute), AgentSessionID: state.AgentSessionID,
+			StartedAt: state.StartedAt,
 		})
 		switch {
 		case discover && (errors.Is(findErr, adapters.ErrSessionNotFound) || findErr == nil && found == ""):
@@ -4035,6 +4037,13 @@ func recoverRawReadTo(logger *slog.Logger, recPath, sessionDir, rawPath string, 
 
 	if err := session.CheckNativeSourceBinding(&state); err != nil {
 		return false, err
+	}
+	if lookedUp {
+		// the lookup judged it from where the recording began; it is read,
+		// and checked again, from there
+		if _, err := session.DeriveStartBoundary(repoRoot, &state); err != nil {
+			return false, fmt.Errorf("find where the recording began in its transcript: %w", err)
+		}
 	}
 	var sourceSnapshot os.FileInfo
 	if state.AdapterName == "claude-code" {

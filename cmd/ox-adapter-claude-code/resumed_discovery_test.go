@@ -40,7 +40,7 @@ func TestFindSessionFile_ResumedSessionOpensWithItsParentsTurns(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, offset, err := findSessionFile(repo, "", resumedAt.Format(time.RFC3339), own)
+	got, offset, err := findSessionFile(repo, "", resumedAt.Format(time.RFC3339), own, time.Time{})
 	if err != nil || got != path {
 		t.Fatalf("resumed session: got %q, %v; want %q", got, err, path)
 	}
@@ -52,7 +52,7 @@ func TestFindSessionFile_ResumedSessionOpensWithItsParentsTurns(t *testing.T) {
 	if err := os.WriteFile(path, []byte(inherited+turn(own, resumedAt.Add(time.Second))+turn(parent, resumedAt.Add(2*time.Second))), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, _, err := findSessionFile(repo, "", resumedAt.Format(time.RFC3339), own); err == nil {
+	if got, _, err := findSessionFile(repo, "", resumedAt.Format(time.RFC3339), own, time.Time{}); err == nil {
 		t.Fatalf("a file mixing sessions after its own turns was returned: %q", got)
 	}
 }

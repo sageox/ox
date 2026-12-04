@@ -270,7 +270,10 @@ func omitOversizedRecord(entries []adapterprotocol.RawEntry) []adapterprotocol.R
 // the process boundary an error is only text, so it could not tell them.
 var errNoTranscript = errors.New("not found")
 
-func findSessionFile(repoRoot, agentID, since, agentSessionID string) (string, int64, error) {
+// findSessionFile finds a transcript that belongs to repoRoot. startedAt is
+// when the recording asking began: records stamped no later predate it and do
+// not decide ownership. The zero time judges the whole transcript.
+func findSessionFile(repoRoot, agentID, since, agentSessionID string, startedAt time.Time) (string, int64, error) {
 	if resolved, err := filepath.EvalSymlinks(repoRoot); err == nil {
 		repoRoot = resolved
 	}
@@ -302,7 +305,7 @@ func findSessionFile(repoRoot, agentID, since, agentSessionID string) (string, i
 		info, err := os.Lstat(candidate)
 		switch {
 		case err == nil && info.Mode().IsRegular():
-			if err := claudesource.Validate(candidate, repoRoot, agentSessionID); err != nil {
+			if err := claudesource.ValidateStartedAt(candidate, repoRoot, agentSessionID, startedAt); err != nil {
 				return "", 0, fmt.Errorf("session %s at %s has invalid repository metadata: %w", agentSessionID, candidate, err)
 			}
 			return candidate, findStartOffset(candidate, parseSessionSince(since)), nil
@@ -314,7 +317,7 @@ func findSessionFile(repoRoot, agentID, since, agentSessionID string) (string, i
 		// Resumed Claude sessions can stay in their original project bucket.
 		// A matching filename elsewhere is not evidence of repo ownership:
 		// reject mixed/foreign cwd metadata rather than leak it into this Ledger.
-		other, err := findClaudeSessionInOtherBucket(projectsDir, projectHash, repoRoot, agentSessionID)
+		other, err := findClaudeSessionInOtherBucket(projectsDir, projectHash, repoRoot, agentSessionID, startedAt)
 		if other != "" {
 			return other, findStartOffset(other, parseSessionSince(since)), nil
 		}
@@ -390,7 +393,7 @@ func findSessionFile(repoRoot, agentID, since, agentSessionID string) (string, i
 				continue // another session's transcript
 			}
 		}
-		if err := claudesource.Validate(c.path, repoRoot, ""); err != nil {
+		if err := claudesource.ValidateStartedAt(c.path, repoRoot, "", startedAt); err != nil {
 			unusable = append(unusable, fmt.Errorf("%s not accepted for project %s: %w", c.path, repoRoot, err))
 			continue
 		}
@@ -424,7 +427,7 @@ func parseSessionSince(since string) time.Time {
 	return t
 }
 
-func findClaudeSessionInOtherBucket(projectsDir, ownBucket, repoRoot, sessionID string) (string, error) {
+func findClaudeSessionInOtherBucket(projectsDir, ownBucket, repoRoot, sessionID string, startedAt time.Time) (string, error) {
 	dirs, err := os.ReadDir(projectsDir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil // no Claude projects at all: no bucket holds it
@@ -449,7 +452,7 @@ func findClaudeSessionInOtherBucket(projectsDir, ownBucket, repoRoot, sessionID 
 			rejected = append(rejected, fmt.Errorf("%s: not a regular file", path))
 			continue
 		}
-		if err := claudesource.Validate(path, repoRoot, sessionID); err != nil {
+		if err := claudesource.ValidateStartedAt(path, repoRoot, sessionID, startedAt); err != nil {
 			rejected = append(rejected, fmt.Errorf("%s: %w", path, err))
 			continue
 		}
@@ -496,39 +499,11 @@ func sessionContainsAgentID(path, agentID string) (bool, error) {
 	}
 }
 
-// findStartOffset locates the byte offset where entries after sinceTime begin.
+// findStartOffset locates the byte offset where entries after sinceTime begin
+// (claudesource.RecordingStart); 0 when the transcript cannot be read.
 func findStartOffset(path string, sinceTime time.Time) int64 {
-	if sinceTime.IsZero() {
-		return 0
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return 0
-	}
-	defer func() { _ = f.Close() }()
-
-	// no line cap: stopping at the first line over a scanner's limit would
-	// return that line's offset as the recording's start
-	reader := bufio.NewReaderSize(f, 64*1024)
-	var offset int64
-	for {
-		line, err := reader.ReadBytes('\n')
-		if err != nil {
-			// an unterminated tail is still being written: start no later than it
-			return offset
-		}
-		var entry struct {
-			Timestamp string `json:"timestamp"`
-		}
-		if json.Unmarshal(line, &entry) == nil && entry.Timestamp != "" {
-			if t, err := time.Parse(time.RFC3339, entry.Timestamp); err == nil {
-				if t.After(sinceTime) {
-					return offset
-				}
-			}
-		}
-		offset += int64(len(line))
-	}
+	offset, _ := claudesource.RecordingStart(path, sinceTime)
+	return offset
 }
 
 // --- line parsing ---

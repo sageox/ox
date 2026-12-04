@@ -891,6 +891,7 @@ func discoverNativeSessionFile(projectRoot string, state *session.RecordingState
 			AgentID:        state.AgentID,
 			AgentSessionID: state.AgentSessionID,
 			Since:          state.StartedAt.Add(-5 * time.Minute),
+			StartedAt:      state.StartedAt,
 		})
 	}
 	sf, findErr := lookup(repoRoot)
@@ -1287,6 +1288,11 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 	rawPath := filepath.Join(state.SessionPath, "raw.jsonl")
 	if err := session.RecoverRawAppendAt(rawPath, state.SourceOffset, state.TranscriptEpoch); err != nil {
 		return nil, err
+	}
+	// a transcript the recording has read nothing of yet, such as one stop
+	// just discovered, is read and checked from where the recording began in it
+	if _, err := session.DeriveStartBoundary(projectRoot, state); err != nil {
+		return nil, fmt.Errorf("find where the recording began in its transcript: %w", err)
 	}
 	hasIncrementalEntries := session.HasSubstantiveEntries(rawPath)
 	for _, event := range state.Lifecycle {
