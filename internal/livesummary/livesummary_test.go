@@ -226,6 +226,8 @@ func TestTheCloseCarriesTheSummarizersVerdict(t *testing.T) {
 		// the Ledger leaves this one to the model, and the close ran no model
 		{"a long session with a short prompt closes unjudged", append([]sessionsummary.Entry{{Type: sessionsummary.EntryTypeUser, Content: "ok merge this"}},
 			slices.Repeat([]sessionsummary.Entry{{Type: sessionsummary.EntryTypeAssistant, Content: "Checked the next file."}}, sessionsummary.RichnessMinEntries)...), nil, nil},
+		// what a stop summarizes when live.lock stays busy: nothing was read
+		{"a close that could not read the transcript closes unjudged", nil, nil, nil},
 		{"a failed summary closes unjudged", summaryEntries(), func(context.Context, agentwork.RunRequest) (*agentwork.RunResult, error) {
 			return nil, errors.New("not logged in")
 		}, nil},

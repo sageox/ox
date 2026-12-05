@@ -78,8 +78,10 @@ func Summarize(ctx context.Context, runner agentwork.Runner, agent string, entri
 		resp := promptSummary(entries, "Brief session", "A brief session.")
 		// The prefilter's verdict (skip) is the one the Ledger's finalize gives
 		// this session. A longer session with a short prompt gets none: the
-		// Ledger leaves that one to the model, and no model ran here.
-		if thin {
+		// Ledger leaves that one to the model, and no model ran here. No entries
+		// get none either: a close sends a summary only for a stream that holds
+		// a prompt, so none means the transcript could not be read.
+		if thin && len(entries) > 0 {
 			resp.QualityCategory = stub.QualityCategory
 		}
 		return summaryOf(resp), nil
