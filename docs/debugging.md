@@ -136,9 +136,13 @@ set -o noglob
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}/sageox"
 [ -n "${OX_XDG_DISABLE:-}" ] && DATA="$HOME/.sageox/data"
 # lsof reports the physical directory, so compare against one
-[ -d "$DATA" ] && DATA=$(cd -P -- "$DATA" && pwd -P)
+if [ -d "$DATA" ]; then
+  real=$(cd -P -- "$DATA" && pwd -P) || { echo "cannot enter $DATA" >&2; exit 1; }
+  DATA=$real
+fi
 command -v lsof >/dev/null || { echo "lsof is needed to read each process's directory" >&2; exit 1; }
-for pid in $(pgrep -x git); do
+# only your own processes: run this as the user the ox daemon runs as
+for pid in $(pgrep -u "$(id -u)" -x git); do
   # A detached job leads its own process group and runs `git maintenance` or
   # `git gc`. Its repack and pack-objects children, and a push's pack-objects,
   # are not group leaders.
@@ -164,9 +168,15 @@ done
 Stopping only the listed PID leaves its `repack` and `pack-objects` children
 running. A `git fetch`, `pull` or `push` in the same clone is ordinary sync
 work and is not listed: it never runs as `git maintenance` or `git gc`, and a
-push's `pack-objects` belongs to the push's own group. Git processes in your
-own repositories are left alone this way, and no pack or repository file
-needs deleting.
+push's `pack-objects` belongs to the push's own group. No pack or repository
+file needs deleting.
+
+The list matches directories by name, so a repository of your own named like
+one of those paths, such as `notes_sageox_ledger`, can show up as well. Before
+stopping a group, check that its directory is inside the data directory or is
+the Ledger or Team Context path a project's `.sageox/config.local.toml` names,
+and leave anything else alone. Run the snippet as the user the ox daemon runs
+as, not with `sudo`: it lists only that user's processes.
 
 ### Environment Variables
 
