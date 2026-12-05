@@ -47,15 +47,15 @@ func TestNewNetworkCmd_DisablesCommitSigning(t *testing.T) {
 	}{
 		{
 			args: []string{"pull", "--rebase", "--autostash"},
-			want: []string{"git", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "filter.lfs.smudge=cat", "-c", "filter.lfs.clean=cat", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false", "pull", "--rebase", "--autostash"},
+			want: []string{"git", "-c", "maintenance.auto=false", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "filter.lfs.smudge=cat", "-c", "filter.lfs.clean=cat", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false", "pull", "--rebase", "--autostash"},
 		},
 		{
 			args: []string{"-C", "/tmp/example", "fetch", "--quiet"},
-			want: []string{"git", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "filter.lfs.smudge=cat", "-c", "filter.lfs.clean=cat", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false", "-C", "/tmp/example", "fetch", "--quiet"},
+			want: []string{"git", "-c", "maintenance.auto=false", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "filter.lfs.smudge=cat", "-c", "filter.lfs.clean=cat", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false", "-C", "/tmp/example", "fetch", "--quiet"},
 		},
 		{
 			args: []string{"ls-remote", "origin"},
-			want: []string{"git", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "filter.lfs.smudge=cat", "-c", "filter.lfs.clean=cat", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false", "ls-remote", "origin"},
+			want: []string{"git", "-c", "maintenance.auto=false", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "filter.lfs.smudge=cat", "-c", "filter.lfs.clean=cat", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false", "ls-remote", "origin"},
 		},
 	} {
 		cmd := NewNetworkCmd(context.Background(), tc.args...)
@@ -74,6 +74,7 @@ func TestNewNetworkCmd_InsulatesFromGlobalLFSFilters(t *testing.T) {
 	cmd := NewNetworkCmd(context.Background(), "fetch", "--quiet")
 	want := []string{
 		"git",
+		"-c", "maintenance.auto=false",
 		"-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false",
 		"-c", "filter.lfs.smudge=cat", "-c", "filter.lfs.clean=cat",
 		"-c", "filter.lfs.process=", "-c", "filter.lfs.required=false",

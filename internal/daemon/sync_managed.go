@@ -288,6 +288,13 @@ func (s *SyncScheduler) pullManagedRepo(ctx context.Context, opts ManagedRepoPul
 		// autostash, and each exit below is covered.
 		stashes := gitutil.WatchStashes(ctx, path)
 		defer stashes.Report(ctx, "daemon_pull", logger)
+		// A clone made before ox set maintenance.auto=false at clone time gets
+		// it here, so git commands that reach it without gitutil's helpers start
+		// no detached maintenance either (#2057). Best effort: the pull below
+		// carries the same setting on its own command line.
+		if err := gitutil.DisableAutoMaintenance(ctx, path); err != nil {
+			logger.Warn("auto_maintenance_not_disabled", "repo", repoName, "error", err)
+		}
 		// Lock files are checked under the repo lock: every ox writer holds it
 		// while git holds index.lock, so a lock file seen here belongs to a
 		// non-ox git or a crash, never to a peer this pull should have waited

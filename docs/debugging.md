@@ -106,6 +106,68 @@ ls -la "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"/sageox/daemon/daemon-*.sock
 cat "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"/sageox/daemon/registry.json
 ```
 
+### Git maintenance processes piling up in a managed clone
+
+Git 2.54 detaches the maintenance it starts after `fetch`, `pull` and `commit`
+and drops its lock as it does, so repeated syncs could leave dozens or hundreds
+of `git maintenance` and `git pack-objects` processes working in one Ledger or
+Team Context. ox now turns that automatic maintenance off for every git command
+it runs and writes `maintenance.auto=false` into each managed clone's own
+config (an existing clone gets it on its next daemon pull). Running
+`git maintenance run` or `git gc` by hand in those clones still works, and
+Git 2.55 fixes the lock itself.
+
+The setting stops new launches. It does not stop jobs that were already
+running. Each detached job leads its own process group, with its `gc`,
+`repack` and `pack-objects` work under it. To find those jobs, list the group
+leaders that run `git maintenance` or `git gc` inside a Ledger or Team
+Context, check the list, then stop each whole group with SIGTERM. Those clones
+live in the SageOx data directory, but a project set up before that layout can
+still sync a Ledger beside the project (`<repo>_sageox/ledger`,
+`<repo>_sageox/<endpoint>/ledger` or `<repo>_sageox_ledger`) or a Team Context
+in `sageox_team_<id>_context`, whichever path its `.sageox/config.local.toml`
+names, so the list covers those paths too:
+
+```bash
+(
+set -o noglob
+# $XDG_DATA_HOME/sageox (by default ~/.local/share/sageox), or
+# ~/.sageox/data when OX_XDG_DISABLE is set
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}/sageox"
+[ -n "${OX_XDG_DISABLE:-}" ] && DATA="$HOME/.sageox/data"
+# lsof reports the physical directory, so compare against one
+[ -d "$DATA" ] && DATA=$(cd -P -- "$DATA" && pwd -P)
+command -v lsof >/dev/null || { echo "lsof is needed to read each process's directory" >&2; exit 1; }
+for pid in $(pgrep -x git); do
+  # A detached job leads its own process group and runs `git maintenance` or
+  # `git gc`. Its repack and pack-objects children, and a push's pack-objects,
+  # are not group leaders.
+  set -- $(ps -o pgid= -o args= -p "$pid")
+  [ "${1:-}" = "$pid" ] || continue
+  case "${3:-}" in maintenance|gc) ;; *) continue ;; esac
+  cwd=$(lsof -a -d cwd -p "$pid" -Fn 2>/dev/null | sed -n 's/^n//p')
+  if [ -z "$cwd" ]; then
+    kill -0 "$pid" 2>/dev/null && echo "could not read the directory of process $pid" >&2
+    continue
+  fi
+  case "$cwd" in
+    "$DATA"/* | */*_sageox/ledger | */*_sageox/*/ledger | */*_sageox_ledger | \
+      */sageox_team_*_context)
+      shift; echo "$pid $cwd $*" ;;
+  esac
+done
+)
+# after checking the list, stop each job together with its children:
+# kill -TERM -- -<pid> ...
+```
+
+Stopping only the listed PID leaves its `repack` and `pack-objects` children
+running. A `git fetch`, `pull` or `push` in the same clone is ordinary sync
+work and is not listed: it never runs as `git maintenance` or `git gc`, and a
+push's `pack-objects` belongs to the push's own group. Git processes in your
+own repositories are left alone this way, and no pack or repository file
+needs deleting.
+
 ### Environment Variables
 
 | Variable | Purpose |
