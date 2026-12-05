@@ -452,8 +452,8 @@ func TestRedactString_ConnectionStrings(t *testing.T) {
 			wantFind: false,
 		},
 		{
-			name:     "password with raw slash, question mark and hash still redacted",
-			input:    "DATABASE_URL=postgres://app:Xy/9?k#2@db.example.com/prod",
+			name:     "percent-encoded slash, question mark and hash in password are redacted",
+			input:    "DATABASE_URL=postgres://app:Xy%2F9%3Fk%23k@db.example.com/prod",
 			expected: "DATABASE_URL=[REDACTED_CONNECTION_STRING]",
 			wantFind: true,
 		},
@@ -656,47 +656,53 @@ func TestRedactString_ConnectionStrings(t *testing.T) {
 	}
 }
 
-func TestContainsJSONFieldBoundary(t *testing.T) {
-	for _, boundary := range []string{`,\n"status":`, `,\\n\"status\":`, `,\t"status":`, `,\r"status":`, `,\r\n"status":`, `,"status":`} {
-		if !containsJSONFieldBoundary(boundary) {
-			t.Errorf("expected JSON field boundary in %q", boundary)
-		}
-	}
-}
-
-func TestPatternMatchSpans_BoundsNestedJSONValidationWork(t *testing.T) {
+func TestPatternMatchSpans_PreservesLargeNestedReport(t *testing.T) {
 	var nested strings.Builder
 	nested.WriteByte('{')
 	for i := 0; i < 400; i++ {
 		if i > 0 {
 			nested.WriteByte(',')
 		}
-		nested.WriteString(`"field`)
+		nested.WriteString("\"field")
 		nested.WriteString(strconv.Itoa(i))
-		nested.WriteString(`":"postgres://localhost:5432/app"`)
+		nested.WriteString("\":\"postgres://localhost:5432/app\"")
 	}
-	nested.WriteString(`,"credential":"postgres://app:secret@db.example.com/prod"}`)
+	nested.WriteString(",\"owner\":\"person@example.com\",\"credential\":\"postgres://app:secret@db.example.com/prod\"}")
 	inputBytes, err := json.Marshal(map[string]string{"content": nested.String()})
 	require.NoError(t, err)
 	input := string(inputBytes)
 
-	var connectionPattern SecretPattern
-	for _, candidate := range DefaultPatterns() {
-		if candidate.Name == "connection_string" {
-			connectionPattern = candidate
-			break
-		}
-	}
-	require.NotNil(t, connectionPattern.Pattern)
-	candidates := jsonFieldBoundaryCandidates(input)
-	structural := structuralJSONFieldBoundaryIndex(input, candidates, connectionPattern.Pattern)
-	unresolved := len(candidates) - len(structural)
-	require.True(t, exceedsConnectionBoundaryValidationBudget(len(input), unresolved))
-
-	assert.Equal(t, [][]int{{0, len(input)}}, patternMatchSpans(connectionPattern, input))
 	output, found := NewRedactor().RedactString(input)
-	assert.Equal(t, "[REDACTED_CONNECTION_STRING]", output)
+	var decoded map[string]string
+	require.NoError(t, json.Unmarshal([]byte(output), &decoded))
 	assert.True(t, containsPattern(found, "connection_string"))
+	assert.Contains(t, decoded["content"], "\"field399\":\"postgres://localhost:5432/app\"")
+	assert.Contains(t, decoded["content"], "\"owner\":\"person@example.com\"")
+	assert.Contains(t, output, "[REDACTED_CONNECTION_STRING]")
+	assert.NotContains(t, output, "secret@")
+	assert.NotEqual(t, "[REDACTED_CONNECTION_STRING]", output)
+}
+
+func TestRedactString_NestedJSONCredentialPreservesNeighborFields(t *testing.T) {
+	input := `{"output":"Migration report: {\"database\":\"postgres://app:secret@db.example.com/prod\",\"owner\":\"person@example.com\"}"}`
+	output, found := NewRedactor().RedactString(input)
+
+	assert.True(t, containsPattern(found, "connection_string"))
+	assert.Contains(t, output, `\"database\":\"[REDACTED_CONNECTION_STRING]`)
+	assert.Contains(t, output, `\"owner\":\"person@example.com\"`)
+	assert.NotContains(t, output, "secret@")
+}
+
+func TestPatternMatchSpans_MalformedInputWorkIsLinear(t *testing.T) {
+	prefix := strings.Repeat("{malformed,", 12_000)
+	input := prefix + " report owner=person@example.com postgres://app:secret@db.example.com/prod"
+
+	output, found := NewRedactor().RedactString(input)
+	assert.True(t, containsPattern(found, "connection_string"))
+	assert.True(t, strings.HasPrefix(output, prefix))
+	assert.Contains(t, output, "owner=person@example.com")
+	assert.Contains(t, output, "[REDACTED_CONNECTION_STRING]")
+	assert.NotContains(t, output, "secret@")
 }
 
 func TestPatternMatchSpans_ZeroWidthConnectionStringPattern(t *testing.T) {

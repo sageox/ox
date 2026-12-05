@@ -5,7 +5,6 @@ import (
 	"maps"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 
@@ -1010,456 +1009,221 @@ func (r *Redactor) guardWithLegacy(input string, keys [][2]int) (string, map[str
 	return output, found, details
 }
 
-// containsJSONFieldBoundary detects the textual shape of a JSON field delimiter.
-// Callers must verify structural context before treating it as a boundary,
-// because passwords can contain JSON-like text.
-func containsJSONFieldBoundary(match string) bool {
-	return jsonFieldBoundaryPattern.MatchString(match)
+var connectionSchemes = []string{
+	"mongodb+srv://",
+	"mongodb://",
+	"postgresql://",
+	"postgres://",
+	"mysql://",
+	"redis://",
+	"amqp://",
+	"mssql://",
 }
 
 var jsonFieldBoundaryPattern = regexp.MustCompile(`,\s*(?:\\{1,8}[ntr]\\{0,8})*\s*\\{0,8}"(?:\\.|[^"\\])*?\\{0,8}"\s*:`)
 
-const maxConnectionBoundaryValidationWork = 4 << 20
-
-func exceedsConnectionBoundaryValidationBudget(inputLength, unresolvedBoundaries int) bool {
-	return unresolvedBoundaries > 0 && inputLength > maxConnectionBoundaryValidationWork/unresolvedBoundaries
-}
-
-// patternMatchSpans scans connection strings separately after real JSON field
-// boundaries. Without the rescan, an uncredentialed URL can consume a later
-// credentialed URL's @ as though it belonged to its own userinfo.
+// patternMatchSpans avoids parsing arbitrary tool output as JSON. A single
+// scan keeps passwordless URLs from borrowing a later field's @ sign.
 func patternMatchSpans(pattern SecretPattern, input string) [][]int {
 	if pattern.Name != "connection_string" {
 		return pattern.Pattern.FindAllStringIndex(input, -1)
 	}
 
-	fieldBoundaries := jsonFieldBoundaryCandidates(input)
-	structuralBoundaries := structuralJSONFieldBoundaryIndex(input, fieldBoundaries, pattern.Pattern)
-	if exceedsConnectionBoundaryValidationBudget(len(input), len(fieldBoundaries)-len(structuralBoundaries)) {
-		if pattern.Pattern.MatchString(input) {
-			// Drop the whole record rather than risk leaving a secret in an unparsed field.
-			return [][]int{{0, len(input)}}
-		}
-		return nil
-	}
-	fieldBoundaryPositions := make([]int, len(fieldBoundaries))
-	for i, boundary := range fieldBoundaries {
-		fieldBoundaryPositions[i] = boundary[0]
-	}
-	structuralPositions := make([]int, 0, len(structuralBoundaries))
-	for position := range structuralBoundaries {
-		structuralPositions = append(structuralPositions, position)
-	}
-	slices.Sort(structuralPositions)
-	return connectionStringSpansByField(pattern.Pattern, input, structuralPositions, fieldBoundaryPositions, structuralBoundaries, jsonLikeContainerSpans(input))
-}
-
-func connectionStringSpansByField(pattern *regexp.Regexp, input string, fieldBoundaries, candidates []int, structural map[int]struct{}, containers [][2]int) [][]int {
+	boundaries := connectionFieldBoundaryIndex(input)
 	var spans [][]int
-	segmentStart := 0
-	for _, boundary := range fieldBoundaries {
-		spans = append(spans, connectionStringSpansInRange(pattern, input, segmentStart, boundary, candidates, structural, containers)...)
-		segmentStart = boundary
-	}
-	spans = append(spans, connectionStringSpansInRange(pattern, input, segmentStart, len(input), candidates, structural, containers)...)
-	return spans
-}
-
-func connectionStringSpansInRange(pattern *regexp.Regexp, input string, start, end int, candidates []int, structural map[int]struct{}, containers [][2]int) [][]int {
-	var spans [][]int
-	cursor := start
-	for cursor < end {
-		scanStart := cursor
-		matches := pattern.FindAllStringIndex(input[scanStart:end], -1)
-		if len(matches) == 0 {
+	for scan := 0; scan < len(input); {
+		start := nextConnectionScheme(input, scan)
+		if start < 0 {
 			break
 		}
-		restart := false
-		for _, match := range matches {
-			matchStart, matchEnd := scanStart+match[0], scanStart+match[1]
-			if matchStart == matchEnd {
-				// FindAllStringIndex already enumerated the entire unchanged
-				// range. Ignore zero-width matches without rescanning its suffix.
-				continue
-			}
-			if boundary := firstJSONFieldBoundary(input, matchStart, matchEnd, candidates, structural, containers); boundary >= 0 {
-				// A nested/escaped boundary was not available to the precomputed
-				// index. Resume after it so a credential URL in the next field gets
-				// its own match instead of being swallowed by this one.
-				cursor = boundary + 1
-				restart = true
-				break
-			}
-			spans = append(spans, []int{matchStart, matchEnd})
-			cursor = matchEnd
-		}
-		if !restart {
-			break
+		end, resume, ok := connectionStringEnd(input, start, boundaries)
+		if ok {
+			spans = append(spans, []int{start, end})
+			scan = end
+		} else {
+			scan = resume
 		}
 	}
 	return spans
 }
 
-func firstJSONFieldBoundary(input string, start, end int, candidates []int, structural map[int]struct{}, containers [][2]int) int {
-	index, _ := slices.BinarySearch(candidates, start)
-	for index < len(candidates) && candidates[index] < end {
-		position := candidates[index]
-		if _, ok := structural[position]; ok {
-			return position
+func nextConnectionScheme(input string, start int) int {
+	for i := start; i < len(input); i++ {
+		if isConnectionSchemeAt(input, i) {
+			return i
 		}
-		// A JSON-looking object inside a connection string's password is data,
-		// not a field boundary. It must not split the credential before its @.
-		if isInsideConnectionJSON(containers, start, end, position) {
-			index++
-			continue
-		}
-		if isStructuralJSONFieldBoundary(input, position) {
-			return position
-		}
-		index++
 	}
 	return -1
 }
 
-func isInsideConnectionJSON(containers [][2]int, start, end, position int) bool {
-	index := sort.Search(len(containers), func(i int) bool { return containers[i][0] >= start })
-	for index < len(containers) && containers[index][0] < position {
-		container := containers[index]
-		if position < container[1] && container[1] < end {
+func isConnectionSchemeAt(input string, position int) bool {
+	for _, scheme := range connectionSchemes {
+		if len(input)-position >= len(scheme) && strings.EqualFold(input[position:position+len(scheme)], scheme) {
 			return true
 		}
-		index++
 	}
 	return false
 }
 
-func jsonLikeContainerSpans(input string) [][2]int {
-	type delimiter struct {
-		open byte
-		at   int
+func connectionStringEnd(input string, start int, boundaries map[int]struct{}) (int, int, bool) {
+	schemeEnd := start
+	for schemeEnd < len(input) && input[schemeEnd] != ':' {
+		schemeEnd++
 	}
-	var stack []delimiter
-	var containers [][2]int
-	for i := 0; i < len(input); i++ {
-		switch input[i] {
-		case '{', '[':
-			stack = append(stack, delimiter{open: input[i], at: i})
-		case '}', ']':
-			if len(stack) == 0 || (input[i] == '}' && stack[len(stack)-1].open != '{') || (input[i] == ']' && stack[len(stack)-1].open != '[') {
-				continue
-			}
-			opening := stack[len(stack)-1].at
-			stack = stack[:len(stack)-1]
-			containers = append(containers, [2]int{opening, i})
-		}
-	}
-	slices.SortFunc(containers, func(a, b [2]int) int { return a[0] - b[0] })
-	return containers
-}
-
-func jsonFieldBoundaryCandidates(input string) [][]int {
-	return jsonFieldBoundaryPattern.FindAllStringIndex(input, -1)
-}
-
-// structuralJSONFieldBoundaryIndex computes boundaries in one pass for valid
-// JSON and for JSON objects embedded in log-prefixed text. The fallback below
-// still handles nested/escaped JSON values, but the common multi-field path no
-// longer revalidates and rescans the entire document for every URL match.
-func structuralJSONFieldBoundaryIndex(input string, candidates [][]int, pattern *regexp.Regexp) map[int]struct{} {
-	result := make(map[int]struct{})
-	if len(candidates) == 0 {
-		return result
-	}
-	candidateSet := make(map[int]struct{}, len(candidates))
-	for _, candidate := range candidates {
-		candidateSet[candidate[0]] = struct{}{}
+	if schemeEnd+2 >= len(input) || input[schemeEnd:schemeEnd+3] != "://" {
+		return 0, start + 1, false
 	}
 
-	if json.Valid([]byte(input)) {
-		collectStructuralJSONFieldBoundaries(input, 0, candidateSet, result)
-		return result
-	}
-
-	// A tool may prefix a serialized object with a label or prose. Parse each
-	// object once, excluding braces that are part of a connection-string match
-	// so JSON-like password contents cannot be mistaken for field structure.
-	connectionMatches := pattern.FindAllStringIndex(input, -1)
-	quoted, escaped := false, false
-	for i := 0; i < len(input); i++ {
+	userInfoStart := schemeEnd + 3
+	braces := 0
+	colon, at := -1, -1
+	resume := len(input)
+	for i := userInfoStart; i < len(input); i++ {
 		c := input[i]
-		if quoted {
-			if escaped {
-				escaped = false
-			} else if c == '\\' {
-				escaped = true
-			} else if c == '"' {
-				quoted = false
+		if i > userInfoStart && at < 0 && isConnectionSchemeAt(input, i) {
+			return 0, i, false
+		}
+		if c == '\\' && i+1 < len(input) && input[i+1] != '@' {
+			if strings.ContainsRune("nrt", rune(input[i+1])) && looksLikePasswordlessAuthority(input[userInfoStart:i]) {
+				return 0, i + 2, false
 			}
-			continue
-		}
-		if c == '"' {
-			quoted = true
-			continue
-		}
-		if c != '{' || positionInSpans(connectionMatches, i) {
-			continue
-		}
-		decoder := json.NewDecoder(strings.NewReader(input[i:]))
-		var object json.RawMessage
-		if err := decoder.Decode(&object); err != nil || len(object) == 0 || object[0] != '{' {
-			continue
-		}
-		end := i + int(decoder.InputOffset())
-		if end <= i || end > len(input) {
-			continue
-		}
-		collectStructuralJSONFieldBoundaries(input[i:end], i, candidateSet, result)
-		i = end - 1
-	}
-	return result
-}
-
-func positionInSpans(spans [][]int, position int) bool {
-	index := sort.Search(len(spans), func(i int) bool { return spans[i][1] > position })
-	return index < len(spans) && spans[index][0] <= position
-}
-
-func collectStructuralJSONFieldBoundaries(input string, base int, candidates, result map[int]struct{}) {
-	var stack []byte
-	inString, escaped := false, false
-	for i := 0; i < len(input); i++ {
-		c := input[i]
-		if inString {
-			if escaped {
-				escaped = false
-			} else if c == '\\' {
-				escaped = true
-			} else if c == '"' {
-				inString = false
-			}
-			continue
-		}
-		switch c {
-		case '"':
-			inString = true
-		case '{', '[':
-			stack = append(stack, c)
-		case '}', ']':
-			if len(stack) > 0 {
-				stack = stack[:len(stack)-1]
-			}
-		case ',':
-			position := base + i
-			if len(stack) > 0 && stack[len(stack)-1] == '{' {
-				if _, ok := candidates[position]; ok {
-					result[position] = struct{}{}
-				}
-			}
-		}
-	}
-}
-
-// isStructuralJSONFieldBoundary distinguishes an actual object field delimiter
-// from JSON-like text embedded in a connection-string password. It supports a
-// JSON document directly and one JSON-escaped representation of that document.
-func isStructuralJSONFieldBoundary(input string, position int) bool {
-	return isJSONFieldBoundaryInTextDepth(input, position, 0)
-}
-
-const maxNestedJSONBoundaryDepth = 4
-
-func isJSONFieldBoundaryInTextDepth(input string, position, depth int) bool {
-	if depth > maxNestedJSONBoundaryDepth || position < 0 || position >= len(input) || input[position] != ',' {
-		return false
-	}
-	if json.Valid([]byte(input)) && isObjectFieldCommaAt(input, position) {
-		return true
-	}
-	if isEmbeddedJSONFieldBoundary(input, position) {
-		return true
-	}
-	normalized := normalizeEscapedWhitespaceOutsideStrings(input)
-	if normalized != input && json.Valid([]byte(normalized)) {
-		normalizedPrefix := normalizeEscapedWhitespaceOutsideStrings(input[:position])
-		return isObjectFieldCommaAt(normalized, len(normalizedPrefix))
-	}
-	decoded, err := decodeJSONString(`"` + input + `"`)
-	if err == nil && position >= 0 && position <= len(input) {
-		decodedPrefix, prefixErr := decodeJSONString(`"` + input[:position] + `"`)
-		if prefixErr == nil && isObjectFieldCommaAt(decoded, len(decodedPrefix)) {
-			return true
-		}
-		if prefixErr == nil && isJSONFieldBoundaryInTextDepth(decoded, len(decodedPrefix), depth+1) {
-			return true
-		}
-	}
-	if json.Valid([]byte(input)) {
-		return isNestedJSONFieldBoundaryDepth(input, position, depth+1)
-	}
-	return false
-}
-
-func isEmbeddedJSONFieldBoundary(input string, position int) bool {
-	if position < 0 || position >= len(input) || input[position] != ',' {
-		return false
-	}
-	quoted, escaped := false, false
-	for i := 0; i < len(input); i++ {
-		c := input[i]
-		if quoted {
-			if escaped {
-				escaped = false
-			} else if c == '\\' {
-				escaped = true
-			} else if c == '"' {
-				quoted = false
-			}
-			continue
-		}
-		if c == '"' {
-			quoted = true
-			continue
-		}
-		if c != '{' || i >= position {
-			continue
-		}
-		decoder := json.NewDecoder(strings.NewReader(input[i:]))
-		var object json.RawMessage
-		if err := decoder.Decode(&object); err != nil || len(object) == 0 || object[0] != '{' {
-			continue
-		}
-		end := i + int(decoder.InputOffset())
-		if position < end {
-			return isObjectFieldCommaAt(string(object), position-i)
-		}
-		i = end - 1
-	}
-	return false
-}
-
-func normalizeEscapedWhitespaceOutsideStrings(input string) string {
-	var builder strings.Builder
-	inString, escaped := false, false
-	for i := 0; i < len(input); i++ {
-		c := input[i]
-		if inString {
-			builder.WriteByte(c)
-			if escaped {
-				escaped = false
-			} else if c == '\\' {
-				escaped = true
-			} else if c == '"' {
-				inString = false
-			}
-			continue
-		}
-		if c == '"' {
-			inString = true
-			builder.WriteByte(c)
-			continue
-		}
-		if c == '\\' && i+1 < len(input) {
-			switch input[i+1] {
-			case 'n':
-				builder.WriteByte('\n')
-			case 'r':
-				builder.WriteByte('\r')
-			case 't':
-				builder.WriteByte('\t')
-			default:
-				builder.WriteByte(c)
-				continue
+			if strings.ContainsRune("/?#", rune(input[i+1])) {
+				return 0, i + 2, false
 			}
 			i++
 			continue
 		}
-		builder.WriteByte(c)
-	}
-	return builder.String()
-}
-
-func isNestedJSONFieldBoundaryDepth(input string, position, depth int) bool {
-	if depth > maxNestedJSONBoundaryDepth {
-		return false
-	}
-	stringStart := -1
-	escaped := false
-	for i := 0; i < len(input); i++ {
-		c := input[i]
-		if stringStart < 0 {
-			if c == '"' {
-				stringStart = i
-			}
-			continue
-		}
-		if escaped {
-			escaped = false
-			continue
-		}
-		if c == '\\' {
-			escaped = true
-			continue
-		}
-		if c != '"' {
-			continue
-		}
-		if position > stringStart && position < i {
-			literal := input[stringStart : i+1]
-			decoded, err := decodeJSONString(literal)
-			if err != nil {
-				return false
-			}
-			decodedPrefix, err := decodeJSONString(input[stringStart:position] + `"`)
-			if err != nil {
-				return false
-			}
-			return isJSONFieldBoundaryInTextDepth(decoded, len(decodedPrefix), depth)
-		}
-		stringStart = -1
-	}
-	return false
-}
-
-func decodeJSONString(literal string) (string, error) {
-	var decoded string
-	if err := json.Unmarshal([]byte(literal), &decoded); err != nil {
-		return "", err
-	}
-	return decoded, nil
-}
-
-func isObjectFieldCommaAt(input string, position int) bool {
-	if position < 0 || position >= len(input) || input[position] != ',' ||
-		!jsonFieldBoundaryPattern.MatchString(input[position:]) {
-		return false
-	}
-
-	var stack []byte
-	inString, escaped := false, false
-	for i := 0; i < position; i++ {
-		c := input[i]
-		if inString {
-			if escaped {
-				escaped = false
-			} else if c == '\\' {
-				escaped = true
-			} else if c == '"' {
-				inString = false
-			}
-			continue
-		}
 		switch c {
-		case '"':
-			inString = true
-		case '{', '[':
-			stack = append(stack, c)
-		case '}', ']':
-			if len(stack) > 0 {
-				stack = stack[:len(stack)-1]
+		case '/', '?', '#':
+			if at < 0 {
+				return 0, i + 1, false
 			}
+			resume = i + 1
+			goto authorityEnd
+		case '{', '[':
+			braces++
+		case '}', ']':
+			if braces > 0 {
+				braces--
+			}
+		case ',':
+			if _, ok := boundaries[i]; braces == 0 && ok {
+				return 0, i + 1, false
+			}
+		case '\n', '\r', '"', '\'':
+			if c == '"' && i+1 < len(input) && input[i+1] != ',' && input[i+1] != '}' && input[i+1] != ']' {
+				continue
+			}
+			if c == '\'' && i+1 < len(input) && input[i+1] != ',' && input[i+1] != '}' && input[i+1] != ']' {
+				continue
+			}
+			resume = i + 1
+			goto authorityEnd
+		case ' ', '\t':
+			if i == userInfoStart || input[i-1] != '\\' {
+				// Spaces are accepted in legacy secrets, but stop before
+				// unrelated prose once a URL path has started.
+				if strings.ContainsAny(input[userInfoStart:i], "/?#") {
+					resume = i + 1
+					goto authorityEnd
+				}
+			}
+		case ':':
+			if colon < 0 {
+				colon = i
+			}
+		case '@':
+			at = i
 		}
 	}
-	return !inString && len(stack) > 0 && stack[len(stack)-1] == '{'
+authorityEnd:
+	if colon < userInfoStart || at <= colon || at+1 >= len(input) {
+		return 0, resume, false
+	}
+	hostStart := at + 1
+	hostEnd := hostStart
+	for hostEnd < len(input) {
+		switch input[hostEnd] {
+		case '/', '?', '#', ',', '"', '\'', ' ', '\t', '\r', '\n', '}', ']':
+			goto hostDone
+		}
+		hostEnd++
+	}
+hostDone:
+	if hostEnd == hostStart {
+		return 0, hostEnd + 1, false
+	}
+	end := hostEnd
+	for end < len(input) {
+		switch input[end] {
+		case '"', '\'', ' ', '\t', '\r', '\n', ',', '}', ']':
+			if input[end] == '"' {
+				end = escapedQuoteStart(input, end)
+			}
+			return end, end, true
+		}
+		end++
+	}
+	return end, end, true
+}
+
+func looksLikePasswordlessAuthority(authority string) bool {
+	if strings.ContainsAny(authority, "/?#") {
+		return true
+	}
+	colon := strings.LastIndexByte(authority, ':')
+	if colon < 0 {
+		return strings.Contains(authority, ".") || strings.EqualFold(authority, "localhost")
+	}
+	if colon == len(authority)-1 || (!strings.ContainsAny(authority[:colon], ".") && !strings.EqualFold(authority[:colon], "localhost")) {
+		return false
+	}
+	for i := colon + 1; i < len(authority); i++ {
+		if authority[i] < '0' || authority[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func escapedQuoteStart(input string, quote int) int {
+	// Keep the escape when a URL ends inside a JSON-escaped string.
+	start := quote
+	for start > 0 && input[start-1] == '\\' {
+		start--
+	}
+	if (quote-start)%2 == 1 {
+		return start
+	}
+	return quote
+}
+
+func connectionFieldBoundaryIndex(input string) map[int]struct{} {
+	// The value check rejects JSON-shaped text with an invalid field value.
+	result := make(map[int]struct{})
+	for _, match := range jsonFieldBoundaryPattern.FindAllStringIndex(input, -1) {
+		i := match[1]
+		for i < len(input) {
+			switch input[i] {
+			case ' ', '\t', '\r', '\n':
+				i++
+			case '\\':
+				if i+1 < len(input) && strings.ContainsRune("nrt", rune(input[i+1])) {
+					i += 2
+				} else {
+					i++
+				}
+			default:
+				goto valueStart
+			}
+		}
+
+	valueStart:
+		if i < len(input) && strings.ContainsRune("\"{[-0123456789tfn", rune(input[i])) {
+			result[match[0]] = struct{}{}
+		}
+	}
+	return result
 }
 
 func replacePatternMatches(input string, spans [][]int, replacement string, skipIf []string) string {
