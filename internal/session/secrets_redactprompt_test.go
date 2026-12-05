@@ -33,6 +33,27 @@ func TestRedactPrompt_StripsCommonSecrets(t *testing.T) {
 			wantHit:  true,
 		},
 		{
+			name:     "connection_string_password_with_literal_backslash_n",
+			prompt:   "DATABASE_URL=postgres://app:pa\\nss@db.example.com/prod",
+			wantOut:  "[REDACTED_CONNECTION_STRING]",
+			wantGone: "pa\\nss@db.example.com",
+			wantHit:  true,
+		},
+		{
+			name:     "connection_string_password_with_literal_backslash_r",
+			prompt:   "DATABASE_URL=postgres://app:pa\\rss@db.example.com/prod",
+			wantOut:  "[REDACTED_CONNECTION_STRING]",
+			wantGone: "pa\\rss@db.example.com",
+			wantHit:  true,
+		},
+		{
+			name:     "connection_string_password_with_literal_backslash_t",
+			prompt:   "DATABASE_URL=postgres://app:pa\\tss@db.example.com/prod",
+			wantOut:  "[REDACTED_CONNECTION_STRING]",
+			wantGone: "pa\\tss@db.example.com",
+			wantHit:  true,
+		},
+		{
 			name:     "dot_env_block",
 			prompt:   "from .env:\nGITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789",
 			wantOut:  "[REDACTED_GITHUB_TOKEN]",
