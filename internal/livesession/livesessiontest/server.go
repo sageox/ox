@@ -21,6 +21,7 @@ import (
 
 	"github.com/sageox/ox/internal/livesession"
 	"github.com/sageox/ox/internal/sessionstream"
+	"github.com/sageox/ox/pkg/sessionsummary"
 )
 
 const (
@@ -67,6 +68,9 @@ type conversation struct {
 	closed    *Closed
 	// opened is the newest accepted open request, as decoded from the wire.
 	opened sessionstream.OpenSessionRequest
+	// verdict is the quality category the newest accepted close carried, a
+	// repeated close included, as api-go keeps the session's usefulness.
+	verdict string
 }
 
 // Server is the fake api-go. Create it with New.
@@ -118,6 +122,7 @@ type Server struct {
 	ackAttempts                 []AckAttempt
 	listFails                   bool
 	nameTaken                   bool
+	admitOnlyShared             bool
 	ackBodies                   []sessionstream.AckTeammateCommentsRequest
 	// openBodies is every open (PUT) body received, raw, so a test can tell
 	// an omitted field from a zero one.
@@ -311,6 +316,9 @@ func (s *Server) open(r *http.Request, body []byte, _ *Call) reply {
 	if json.Unmarshal(body, &req) != nil || !sessionstream.ValidConversationID(cnv) || !sessionstream.ValidLayerID(req.LayerID) ||
 		strings.TrimPrefix(req.SessionID, "ses_") != strings.TrimPrefix(cnv, "cnv_") {
 		return refusal(http.StatusBadRequest, sessionstream.ReasonInvalidRequest, sessionstream.ActionFix, nil)
+	}
+	if s.admitOnlyShared && req.QualityCategory != sessionsummary.QualityCategoryShare {
+		return refusal(http.StatusForbidden, sessionstream.ReasonFeatureOff, sessionstream.ActionStop, nil)
 	}
 	if s.openRefusals > 0 {
 		s.openRefusals--
@@ -544,13 +552,23 @@ func (s *Server) closeSession(r *http.Request, body []byte, _ *Call) reply {
 		return refusal(http.StatusConflict, sessionstream.ReasonStreamMismatch, sessionstream.ActionResync, &stored)
 	}
 	if c.closed != nil && c.closed.LayerID == req.LayerID {
+		c.takeVerdict(req.QualityCategory)
 		return reply{status: http.StatusOK, body: struct{}{}} // idempotent repeat
 	}
 	if rep := s.liveGuard(c); rep != nil {
 		return *rep
 	}
 	c.closed = &Closed{CloseRequest: req, StoredAtClose: cur.StoredThrough}
+	c.takeVerdict(req.QualityCategory)
 	return reply{status: http.StatusOK, body: struct{}{}}
+}
+
+// takeVerdict keeps an accepted close's quality category as the session's, as
+// api-go does: share or skip; any other value is ignored, never refused.
+func (c *conversation) takeVerdict(category string) {
+	if category == sessionsummary.QualityCategoryShare || category == sessionsummary.QualityCategorySkip {
+		c.verdict = category
+	}
 }
 
 // storageRetryAfterMS is api-go's retry hint when storage cannot answer
