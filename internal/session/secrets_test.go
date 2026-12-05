@@ -458,6 +458,24 @@ func TestRedactString_ConnectionStrings(t *testing.T) {
 			wantFind: true,
 		},
 		{
+			name:     "unescaped slash in malformed password is still redacted",
+			input:    "postgres://app:secret/with/slashes@db.example.com",
+			expected: "[REDACTED_CONNECTION_STRING]",
+			wantFind: true,
+		},
+		{
+			name:     "unescaped question mark in malformed password is still redacted",
+			input:    "postgres://app:secret?with?questions@db.example.com",
+			expected: "[REDACTED_CONNECTION_STRING]",
+			wantFind: true,
+		},
+		{
+			name:     "unescaped hash in malformed password is still redacted",
+			input:    "postgres://app:secret#with#fragments@db.example.com",
+			expected: "[REDACTED_CONNECTION_STRING]",
+			wantFind: true,
+		},
+		{
 			name:     "apostrophe in password still redacted",
 			input:    "postgres://app:secr'etpass@db.example.com/prod",
 			expected: "[REDACTED_CONNECTION_STRING]",
@@ -576,6 +594,12 @@ func TestRedactString_ConnectionStrings(t *testing.T) {
 			input:    `{"status":"migration failed","database":"postgres://localhost:5432/app","owner":"person@example.com (on call)"}`,
 			expected: `{"status":"migration failed","database":"postgres://localhost:5432/app","owner":"person@example.com (on call)"}`,
 			wantFind: false,
+		},
+		{
+			name:     "pathless credential ending before spaced JSON field comma is redacted alone",
+			input:    `{"database":"postgres://app:secret@db.example.com:5432" , "owner":"person@example.com"}`,
+			expected: `{"database":"[REDACTED_CONNECTION_STRING]" , "owner":"person@example.com"}`,
+			wantFind: true,
 		},
 		{
 			name:     "JSON-shaped password remains redacted without treating its commas as field boundaries",
@@ -1892,6 +1916,16 @@ func BenchmarkRedactString_NestedManyConnectionStringFields(b *testing.B) {
 		b.Fatal(err)
 	}
 	input := string(wrapped)
+	r := NewRedactor()
+	b.SetBytes(int64(len(input)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		r.RedactString(input)
+	}
+}
+
+func BenchmarkRedactString_PathlessConnectionWithLongTrailingText(b *testing.B) {
+	input := "postgres://localhost:5432 " + strings.Repeat("status=ok ", 20_000)
 	r := NewRedactor()
 	b.SetBytes(int64(len(input)))
 	b.ResetTimer()

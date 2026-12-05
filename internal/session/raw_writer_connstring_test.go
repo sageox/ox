@@ -43,6 +43,8 @@ func TestRawWriter_ConnectionStringDoesNotEraseNeighbouringFields(t *testing.T) 
 	require.NoError(t, w.WriteEntry(&SessionEntry{Type: EntryTypeUser, Content: escapedSlashToolOutput}))
 	neighboringFieldsToolOutput := `{"status":"migration failed","database":"postgres://localhost:5432/app","owner":"neighbor.person@test.sageox.ai (on call)"}`
 	require.NoError(t, w.WriteEntry(&SessionEntry{Type: EntryTypeUser, Content: neighboringFieldsToolOutput}))
+	longNestedReport := `{"output":"Migration report database=postgres://localhost:5432 ` + strings.Repeat("row status=ok; ", 20_000) + `owner=ops@example.com"}`
+	require.NoError(t, w.WriteEntry(&SessionEntry{Type: EntryTypeUser, Content: longNestedReport}))
 
 	secrets := []string{
 		"postgres://app:secret@db.example.com/prod",
@@ -59,6 +61,7 @@ func TestRawWriter_ConnectionStringDoesNotEraseNeighbouringFields(t *testing.T) 
 	out := string(data)
 	var contents []string
 	scanner := bufio.NewScanner(strings.NewReader(out))
+	scanner.Buffer(make([]byte, 0, 1024*1024), 1024*1024)
 	for scanner.Scan() {
 		var record struct {
 			Content string `json:"content"`
@@ -67,7 +70,7 @@ func TestRawWriter_ConnectionStringDoesNotEraseNeighbouringFields(t *testing.T) 
 		contents = append(contents, record.Content)
 	}
 	require.NoError(t, scanner.Err())
-	require.Len(t, contents, 12)
+	require.Len(t, contents, 13)
 	for index, expected := range []struct{ status, owner string }{
 		{"migration failed", "person@test.sageox.ai (on call)"},
 		{"escaped migration failed", "escaped.person@test.sageox.ai (on call)"},
@@ -84,7 +87,10 @@ func TestRawWriter_ConnectionStringDoesNotEraseNeighbouringFields(t *testing.T) 
 		assert.Contains(t, contents[index], "postgres://localhost:5432/app", "passwordless URL redacted from entry %d", index)
 	}
 	for index, secret := range secrets {
-		assert.NotContains(t, contents[9+index], secret, "credential leaked from entry %d", 9+index)
+		assert.NotContains(t, contents[10+index], secret, "credential leaked from entry %d", 10+index)
 	}
+	assert.Contains(t, contents[9], strings.Repeat("row status=ok; ", 20_000), "long report was erased")
+	assert.Contains(t, contents[9], "owner=ops@example.com", "long report tail was erased")
+	assert.NotContains(t, contents[9], "[REDACTED_CONNECTION_STRING]", "passwordless URL was redacted")
 	assert.False(t, strings.Contains(out, "secret@"), "password fragment leaked")
 }

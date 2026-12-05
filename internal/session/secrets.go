@@ -1078,6 +1078,8 @@ func connectionStringEnd(input string, start int, boundaries map[int]struct{}) (
 	braces := 0
 	colon, at := -1, -1
 	resume := len(input)
+	checkedPreAtPrefix := false
+	passwordlessPrefix := false
 	for i := userInfoStart; i < len(input); i++ {
 		c := input[i]
 		if i > userInfoStart && at < 0 && isConnectionSchemeAt(input, i) {
@@ -1096,7 +1098,17 @@ func connectionStringEnd(input string, start int, boundaries map[int]struct{}) (
 		switch c {
 		case '/', '?', '#':
 			if at < 0 {
-				return 0, i + 1, false
+				// These characters normally end a URL authority, but malformed
+				// pasted credentials can contain them unescaped in the password.
+				// Keep scanning those candidates so a later @ still gets redacted.
+				if !checkedPreAtPrefix {
+					checkedPreAtPrefix = true
+					passwordlessPrefix = colon < userInfoStart || looksLikePasswordlessAuthority(input[userInfoStart:i])
+				}
+				if passwordlessPrefix {
+					return 0, i + 1, false
+				}
+				continue
 			}
 			resume = i + 1
 			goto authorityEnd
@@ -1121,11 +1133,21 @@ func connectionStringEnd(input string, start int, boundaries map[int]struct{}) (
 			goto authorityEnd
 		case ' ', '\t':
 			if i == userInfoStart || input[i-1] != '\\' {
-				// Spaces are accepted in legacy secrets, but stop before
-				// unrelated prose once a URL path has started.
-				if strings.ContainsAny(input[userInfoStart:i], "/?#") {
+				// Once a credential delimiter is found, whitespace ends the
+				// authority so a later email's @ cannot be mistaken for userinfo.
+				if colon >= userInfoStart && at > colon {
 					resume = i + 1
 					goto authorityEnd
+				}
+				// Preserve legacy passwords with spaces, but detect a passwordless
+				// host:port followed by prose only once. Rechecking the growing
+				// prefix at every space made long tool output quadratic.
+				if !checkedPreAtPrefix && colon >= userInfoStart {
+					checkedPreAtPrefix = true
+					passwordlessPrefix = looksLikePasswordlessAuthority(input[userInfoStart:i])
+				}
+				if passwordlessPrefix {
+					return 0, i + 1, false
 				}
 			}
 		case ':':
