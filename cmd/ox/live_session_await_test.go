@@ -83,7 +83,9 @@ func TestLiveQuickResumeWhileTheStoppedSessionSummarizesKeepsItsConversation(t *
 	assert.Equal(t, string(seed)+resumedPrompt, string(f.srv.Stored(t, first.ConversationID, st.LayerID)),
 		"the earlier recording first, then the resumed lines, each once")
 
-	liveSessionFinish(f.projectRoot, resumed, func() string { return "# Both\n\nthe whole session" }, 5*time.Second)
+	liveSessionFinish(f.projectRoot, resumed, func() livesession.Summary {
+		return livesession.Summary{Text: "# Both\n\nthe whole session"}
+	}, 5*time.Second)
 	closed, ok := f.srv.ClosedWith(first.ConversationID)
 	require.True(t, ok)
 	assert.Equal(t, st.LayerID, closed.LayerID)
@@ -104,9 +106,9 @@ func TestLiveStopOfAWaitingResumeResolvesBeforeItSummarizes(t *testing.T) {
 		f.daemonClose("")
 
 		summarizedOn := ""
-		liveSessionFinish(f.projectRoot, resumed, func() string {
+		liveSessionFinish(f.projectRoot, resumed, func() livesession.Summary {
 			summarizedOn = liveStateOf(t, resumed.SessionPath).ConversationID
-			return "# Restated\n\nthe whole session"
+			return livesession.Summary{Text: "# Restated\n\nthe whole session"}
 		}, 5*time.Second)
 
 		assert.Equal(t, first.ConversationID, summarizedOn, "the summary is written for the reopened stream")
@@ -124,7 +126,9 @@ func TestLiveStopOfAWaitingResumeResolvesBeforeItSummarizes(t *testing.T) {
 		require.NoError(t, err)
 
 		// the stop never waits on another session's summary
-		liveSessionFinish(f.projectRoot, resumed, func() string { return "# Own\n\nthe resumed part" }, 5*time.Second)
+		liveSessionFinish(f.projectRoot, resumed, func() livesession.Summary {
+			return livesession.Summary{Text: "# Own\n\nthe resumed part"}
+		}, 5*time.Second)
 		closed, ok := f.srv.ClosedWith(own)
 		require.True(t, ok, "the resume closes as the conversation of its own it already is")
 		assert.Equal(t, "# Own\n\nthe resumed part", closed.Summary)

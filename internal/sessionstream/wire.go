@@ -269,6 +269,9 @@ type CloseRequest struct {
 	// Summary is the client-written session summary (markdown), optional.
 	// Client-first: the server generates one only when it is missing.
 	Summary string `json:"summary,omitempty"`
+	// QualityCategory is the summarizer's verdict on the session, "skip"
+	// (trivial) or "share", optional: absent leaves the session unjudged.
+	QualityCategory string `json:"quality_category,omitempty"`
 }
 
 // MaxSummaryBytes caps CloseRequest.Summary.

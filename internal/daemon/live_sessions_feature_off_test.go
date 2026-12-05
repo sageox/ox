@@ -31,9 +31,9 @@ func TestLiveFeatureOffAtOpenIsNeverRetriedNorResummarized(t *testing.T) {
 				}
 			}
 			var summaries atomic.Int32
-			e.live.summarize = func(context.Context, string, livesession.State) string {
+			e.live.summarize = func(context.Context, string, livesession.State) livesession.Summary {
 				summaries.Add(1)
-				return "a summary"
+				return livesession.Summary{Text: "a summary"}
 			}
 			cnv := e.state().ConversationID
 			e.srv.RefuseNextOpens(1, http.StatusForbidden, sessionstream.ReasonFeatureOff, sessionstream.ActionStop)

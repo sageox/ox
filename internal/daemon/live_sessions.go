@@ -78,9 +78,9 @@ type LiveSessions struct {
 	// publishing process; tests replace it.
 	refreshRules func(context.Context) error
 	// summarize writes the summary a close carries (see livesummary); tests
-	// replace it. It is bounded by livesession.SummaryBudget and returns ""
-	// when there is none.
-	summarize func(ctx context.Context, dir string, st livesession.State) string
+	// replace it. It is bounded by livesession.SummaryBudget and returns a
+	// zero Summary when there is none.
+	summarize func(ctx context.Context, dir string, st livesession.State) livesession.Summary
 	// onTeammateComments receives the notes a drain returned; nil drops them
 	// (the server re-sends every undelivered one on the next append).
 	onTeammateComments func(ctx context.Context, dir string, st livesession.State, comments []sessionstream.TeammateComment)
@@ -138,7 +138,7 @@ func NewLiveSessions(logger *slog.Logger, sessionsDir, endpoint string) *LiveSes
 		known: map[string]liveKnown{},
 	}
 	l.config = func(ep string) livesession.Config { return livesession.Config{Endpoint: ep, Logger: logger} }
-	l.summarize = func(ctx context.Context, dir string, st livesession.State) string {
+	l.summarize = func(ctx context.Context, dir string, st livesession.State) livesession.Summary {
 		return livesummary.ForStream(ctx, logger, dir, st)
 	}
 	// persisted in the data dir the drains read, so the CLI's stop-time close
@@ -575,7 +575,7 @@ func (l *LiveSessions) attempt(ctx context.Context, dir string, st livesession.S
 		}
 		// every close carries a summary: a SessionEnd hook only requests the
 		// close (it has no time for the model), so this is where it is written
-		summary := ""
+		var summary livesession.Summary
 		if l.summarize != nil {
 			summary = l.summarize(ctx, dir, st)
 		}
@@ -590,7 +590,8 @@ func (l *LiveSessions) attempt(ctx context.Context, dir string, st livesession.S
 		// the folder while the model runs, and a close that finds another
 		// recording, or the stream on another conversation (a reopen resolved
 		// or fell back meanwhile), sends nothing of this one
-		return livesession.CloseOf(ctx, cfg, dir, st.SessionID, livesession.Summary{Text: summary, ConversationID: st.ConversationID}, livesession.CloseBudget)
+		summary.ConversationID = st.ConversationID
+		return livesession.CloseOf(ctx, cfg, dir, st.SessionID, summary, livesession.CloseBudget)
 	}
 	if st.Status == livesession.StatusPending {
 		// bounded like a drain: a token refresh inside open is otherwise held only

@@ -2,6 +2,7 @@ package livesummary
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/sageox/ox/internal/daemon/agentwork"
 	"github.com/sageox/ox/internal/livesession"
+	"github.com/sageox/ox/internal/livesession/livesessiontest"
+	"github.com/sageox/ox/internal/sessionid"
 	"github.com/sageox/ox/internal/sessionstream"
 	"github.com/sageox/ox/pkg/sessionsummary"
 )
@@ -38,7 +41,7 @@ func summaryEntries() []sessionsummary.Entry {
 	}
 }
 
-const liveSummaryJSON = `{"title":"Retry for the upload client","summary":"Added exponential backoff with jitter to the upload client so transient failures no longer fail a session upload, and kept the existing overall timeout as the outer bound.","key_actions":["Added backoff with jitter","Kept the overall timeout","Covered the retry path with tests"],"outcome":"success"}`
+const liveSummaryJSON = `{"title":"Retry for the upload client","summary":"Added exponential backoff with jitter to the upload client so transient failures no longer fail a session upload, and kept the existing overall timeout as the outer bound.","key_actions":["Added backoff with jitter","Kept the overall timeout","Covered the retry path with tests"],"outcome":"success","quality_category":"share"}`
 
 const skipWithTextJSON = `{"title":"Quick question","summary":"Asked how the upload retry backs off; no code changed.","quality_category":"skip"}`
 
@@ -150,11 +153,11 @@ func TestSummarizeBounded(t *testing.T) {
 				}
 			}
 			clock := make(chan time.Time, 1)
-			got := make(chan string, 1)
+			got := make(chan livesession.Summary, 1)
 			go func() {
 				got <- livesession.BoundedSummary(t.Context(), livesession.SummaryRun{
 					After: func(time.Duration) <-chan time.Time { return clock },
-					Summarize: func(ctx context.Context) (string, error) {
+					Summarize: func(ctx context.Context) (livesession.Summary, error) {
 						return Summarize(ctx, tt.runner, "claude-code", tt.entries)
 					},
 				})
@@ -171,7 +174,8 @@ func TestSummarizeBounded(t *testing.T) {
 			}
 			var summary string
 			select {
-			case summary = <-got:
+			case res := <-got:
+				summary = res.Text
 			case <-time.After(10 * time.Second): // test watchdog only
 				t.Fatal("BoundedSummary did not return")
 			}
@@ -190,6 +194,83 @@ func TestSummarizeBounded(t *testing.T) {
 			}
 			if calls := tt.runner.calls.Load(); calls != tt.wantCalls {
 				t.Fatalf("runner calls = %d, want %d", calls, tt.wantCalls)
+			}
+		})
+	}
+}
+
+// Failure prevented: the summarizer judged each session (skip for a trivial
+// one) and the close dropped the verdict, so SageOx could not tell a routine
+// session from real work. Each case runs the summarizer, closes a stream on the
+// fake server, and reads quality_category from the request JSON as it arrived.
+func TestTheCloseCarriesTheSummarizersVerdict(t *testing.T) {
+	model := func(output string) func(context.Context, agentwork.RunRequest) (*agentwork.RunResult, error) {
+		return func(context.Context, agentwork.RunRequest) (*agentwork.RunResult, error) {
+			return &agentwork.RunResult{Output: output}, nil
+		}
+	}
+	skip, share := sessionsummary.QualityCategorySkip, sessionsummary.QualityCategoryShare
+	tests := []struct {
+		name    string
+		entries []sessionsummary.Entry
+		run     func(context.Context, agentwork.RunRequest) (*agentwork.RunResult, error) // nil: no summarizer CLI
+		want    *string                                                                   // nil: no quality_category
+	}{
+		{"a session too thin for the model closes as skip", summaryEntries()[:1], nil, &skip},
+		{"a session the model shares closes as share", summaryEntries(), model(liveSummaryJSON), &share},
+		{"a session the model skips closes as skip", summaryEntries(), model(skipWithTextJSON), &skip},
+		{"a session the model skips without text closes as skip", summaryEntries(), model(`{"quality_category":"skip","score_reason":"a single routine question"}`), &skip},
+		// the Ledger leaves this one to the model, and the close ran no model
+		{"a long session with a short prompt closes unjudged", append([]sessionsummary.Entry{{Type: sessionsummary.EntryTypeUser, Content: "ok merge this"}},
+			slices.Repeat([]sessionsummary.Entry{{Type: sessionsummary.EntryTypeAssistant, Content: "Checked the next file."}}, sessionsummary.RichnessMinEntries)...), nil, nil},
+		{"a failed summary closes unjudged", summaryEntries(), func(context.Context, agentwork.RunRequest) (*agentwork.RunResult, error) {
+			return nil, errors.New("not logged in")
+		}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			srv := livesessiontest.New(t)
+			cfg := srv.Config(t)
+			dir := t.TempDir()
+			st, err := livesession.Open(t.Context(), cfg, dir, livesession.OpenParams{
+				SessionID: sessionid.GenerateSessionID(), SessionName: "2026-03-04T13-41-person-a-Oxabc1",
+				RepoID: "repo_test", Agent: "claude-code", StartedAt: time.Now(),
+			})
+			if err != nil {
+				t.Fatalf("open: %v", err)
+			}
+			if _, err := livesession.Spool(t.Context(), dir, []byte(`{"type":"user","content":"a question"}`+"\n"), livesession.SpoolOptions{}); err != nil {
+				t.Fatalf("spool: %v", err)
+			}
+			runner := &fakeSummaryRunner{available: tt.run != nil, run: tt.run}
+			summary := livesession.BoundedSummary(t.Context(), livesession.SummaryRun{
+				Summarize: func(ctx context.Context) (livesession.Summary, error) {
+					return Summarize(ctx, runner, "claude-code", tt.entries)
+				},
+			})
+			summary.ConversationID = st.ConversationID
+			if res, err := livesession.CloseOf(t.Context(), cfg, dir, st.SessionID, summary, 5*time.Second); err != nil || !res.Done {
+				t.Fatalf("close: %+v %v", res, err)
+			}
+
+			closed, ok := srv.ClosedWith(st.ConversationID)
+			if !ok {
+				t.Fatal("the server never saw the close")
+			}
+			var wire struct {
+				QualityCategory *string `json:"quality_category"`
+			}
+			if err := json.Unmarshal(closed.Body, &wire); err != nil {
+				t.Fatalf("close body: %v", err)
+			}
+			switch {
+			case tt.want == nil && wire.QualityCategory != nil:
+				t.Fatalf("quality_category = %q, want none", *wire.QualityCategory)
+			case tt.want != nil && wire.QualityCategory == nil:
+				t.Fatalf("no quality_category, want %q", *tt.want)
+			case tt.want != nil && *wire.QualityCategory != *tt.want:
+				t.Fatalf("quality_category = %q, want %q", *wire.QualityCategory, *tt.want)
 			}
 		})
 	}
@@ -256,11 +337,11 @@ func TestABriefSessionsSummaryStaysUnderTheWireLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(got, "# Brief session") || !strings.Contains(got, "…") {
-		t.Fatalf("summary = %.120q, want the brief heading and a cut prompt", got)
+	if !strings.HasPrefix(got.Text, "# Brief session") || !strings.Contains(got.Text, "…") {
+		t.Fatalf("summary = %.120q, want the brief heading and a cut prompt", got.Text)
 	}
-	if len(got) > sessionstream.MaxSummaryBytes/16 {
-		t.Fatalf("summary is %d bytes, want far below the %d-byte wire limit", len(got), sessionstream.MaxSummaryBytes)
+	if len(got.Text) > sessionstream.MaxSummaryBytes/16 {
+		t.Fatalf("summary is %d bytes, want far below the %d-byte wire limit", len(got.Text), sessionstream.MaxSummaryBytes)
 	}
 }
 
@@ -273,7 +354,7 @@ func TestAPromptlessCloseStillCarriesASummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(got, "# Brief session") || !strings.Contains(got, "No prompt is available to quote.") {
-		t.Fatalf("summary = %q, want the fixed brief summary", got)
+	if !strings.Contains(got.Text, "# Brief session") || !strings.Contains(got.Text, "No prompt is available to quote.") {
+		t.Fatalf("summary = %q, want the fixed brief summary", got.Text)
 	}
 }

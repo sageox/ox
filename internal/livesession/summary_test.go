@@ -10,19 +10,19 @@ import (
 )
 
 func TestBoundedSummary(t *testing.T) {
+	judged := livesession.Summary{Text: "# Title\n\nbody", QualityCategory: "skip"}
 	tests := []struct {
 		name      string
-		summarize func(ctx context.Context) (string, error)
+		summarize func(ctx context.Context) (livesession.Summary, error)
 		fire      bool // the injected clock reaches the budget
-		want      string
+		want      livesession.Summary
 	}{
-		{"summary is sent", func(context.Context) (string, error) { return "# Title\n\nbody", nil }, false, "# Title\n\nbody"},
-		{"summarizer error gives an empty summary", func(context.Context) (string, error) { return "partial", errors.New("model failed") }, false, ""},
-		{"thin session closes without one", func(context.Context) (string, error) { return "", livesession.ErrSummarySkipped }, false, ""},
-		{"a summarizer past the budget is abandoned", func(ctx context.Context) (string, error) {
+		{"summary and verdict are sent", func(context.Context) (livesession.Summary, error) { return judged, nil }, false, judged},
+		{"summarizer error gives no summary or verdict", func(context.Context) (livesession.Summary, error) { return judged, errors.New("model failed") }, false, livesession.Summary{}},
+		{"a summarizer past the budget is abandoned", func(ctx context.Context) (livesession.Summary, error) {
 			<-ctx.Done() // returns only when the bound cancels it
-			return "late", ctx.Err()
-		}, true, ""},
+			return judged, ctx.Err()
+		}, true, livesession.Summary{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -39,12 +39,12 @@ func TestBoundedSummary(t *testing.T) {
 			if tt.fire {
 				clock <- time.Time{}
 			}
-			got := make(chan string, 1)
+			got := make(chan livesession.Summary, 1)
 			go func() { got <- livesession.BoundedSummary(t.Context(), run) }()
 			select {
 			case s := <-got:
 				if s != tt.want {
-					t.Fatalf("summary = %q, want %q", s, tt.want)
+					t.Fatalf("summary = %+v, want %+v", s, tt.want)
 				}
 			case <-time.After(10 * time.Second): // test watchdog only
 				t.Fatal("BoundedSummary did not return")

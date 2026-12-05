@@ -181,9 +181,9 @@ func TestLiveHoldPlacedDuringTheSummaryWinsOverTheClose(t *testing.T) {
 	f.turn("first task")
 	st := f.openAndDrain()
 
-	fin := liveSessionFinish(f.projectRoot, f.state, func() string {
+	fin := liveSessionFinish(f.projectRoot, f.state, func() livesession.Summary {
 		require.NoError(t, session.WriteHoldMarker(f.dir(), session.HoldManualPublishing, "test"))
-		return "SUMMARY-FOR-A-HELD-SESSION"
+		return livesession.Summary{Text: "SUMMARY-FOR-A-HELD-SESSION"}
 	}, 5*time.Second)
 
 	_, closed := f.srv.ClosedWith(st.ConversationID)

@@ -167,11 +167,11 @@ func TestLiveForgedClosingStateNeverReachesTheSummarizer(t *testing.T) {
 	}
 	var mu sync.Mutex
 	summarized := map[string]int{}
-	e.live.summarize = func(_ context.Context, dir string, _ livesession.State) string {
+	e.live.summarize = func(_ context.Context, dir string, _ livesession.State) livesession.Summary {
 		mu.Lock()
 		summarized[filepath.Base(dir)]++
 		mu.Unlock()
-		return "SUMMARY-OF-ATTACKER-BYTES"
+		return livesession.Summary{Text: "SUMMARY-OF-ATTACKER-BYTES"}
 	}
 
 	// seven sweeps over 30 s: two backoff windows (15 s, then the 30 s cap)

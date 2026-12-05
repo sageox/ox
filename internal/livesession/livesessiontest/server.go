@@ -44,6 +44,10 @@ type Call struct {
 // Closed is what the server saw when a session was closed.
 type Closed struct {
 	sessionstream.CloseRequest
+	// Body is the close request's JSON as it arrived. A test that decodes it
+	// with its own struct checks the names on the wire; CloseRequest, which
+	// encoded them, would accept a misspelled tag.
+	Body []byte
 	// StoredAtClose is the layer's stored_through at the moment of close:
 	// it equals StoredThrough only if the client closed after a full ack.
 	StoredAtClose int64
@@ -549,7 +553,7 @@ func (s *Server) closeSession(r *http.Request, body []byte, _ *Call) reply {
 	if rep := s.liveGuard(c); rep != nil {
 		return *rep
 	}
-	c.closed = &Closed{CloseRequest: req, StoredAtClose: cur.StoredThrough}
+	c.closed = &Closed{CloseRequest: req, Body: body, StoredAtClose: cur.StoredThrough}
 	return reply{status: http.StatusOK, body: struct{}{}}
 }
 

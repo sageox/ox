@@ -2,7 +2,6 @@ package livesession
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"time"
 )
@@ -16,15 +15,12 @@ import (
 // a slower one is not worth risking the close.
 const SummaryBudget = 60 * time.Second
 
-// ErrSummarySkipped is what a summarizer returns for a session too thin to
-// summarize: the stream closes without a summary, and nothing went wrong.
-var ErrSummarySkipped = errors.New("session too thin to summarize")
-
 // SummaryRun is one bounded summary attempt. Time is injected so tests need no
 // sleeps.
 type SummaryRun struct {
-	// Summarize produces the summary text. It must return when ctx ends.
-	Summarize func(ctx context.Context) (string, error)
+	// Summarize produces the summary text and verdict, leaving ConversationID
+	// to the caller. It must return when ctx ends.
+	Summarize func(ctx context.Context) (Summary, error)
 	// Budget is the longest to wait; zero means SummaryBudget.
 	Budget time.Duration
 	// After is time.After in production.
@@ -34,11 +30,12 @@ type SummaryRun struct {
 	Log *slog.Logger
 }
 
-// BoundedSummary runs the summarizer and returns its text, or "" when it was
-// skipped, failed or ran past the budget. The caller closes the stream with
-// whatever comes back, so a failure here never blocks or fails the close. The
-// outcome is logged either way, so "no summary" is explainable from the log.
-func BoundedSummary(ctx context.Context, r SummaryRun) string {
+// BoundedSummary runs the summarizer and returns its summary, or no summary
+// (no text, no verdict) when it failed or ran past the budget.
+// The caller closes the stream with whatever comes back, so a failure here
+// never blocks or fails the close. The outcome is logged either way, so "no
+// summary" is explainable from the log.
+func BoundedSummary(ctx context.Context, r SummaryRun) Summary {
 	budget := r.Budget
 	if budget <= 0 {
 		budget = SummaryBudget
@@ -67,32 +64,26 @@ func BoundedSummary(ctx context.Context, r SummaryRun) string {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel() // on a timeout this also stops the summarizer's process
 	type result struct {
-		text string
-		err  error
+		sum Summary
+		err error
 	}
 	// buffered: a summarizer that finishes after the timeout must not block
 	ch := make(chan result, 1)
 	go func() {
-		text, err := r.Summarize(runCtx)
-		ch <- result{text, err}
+		sum, err := r.Summarize(runCtx)
+		ch <- result{sum, err}
 	}()
 	select {
 	case res := <-ch:
-		switch {
-		case errors.Is(res.err, ErrSummarySkipped):
-			done("skipped", 0, nil)
-			return ""
-		case res.err != nil:
-			done("error", 0, res.err)
-			return ""
+		if res.err == nil {
+			done("sent", len(res.sum.Text), nil)
+			return res.sum
 		}
-		done("sent", len(res.text), nil)
-		return res.text
+		done("error", 0, res.err)
 	case <-after(budget):
 		done("timeout", 0, nil)
-		return ""
 	case <-ctx.Done():
 		done("canceled", 0, ctx.Err())
-		return ""
 	}
+	return Summary{}
 }

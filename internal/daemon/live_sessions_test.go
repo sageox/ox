@@ -52,7 +52,7 @@ func newLiveEnv(t *testing.T) *liveEnv {
 	e.live.config = func(ep string) livesession.Config { c := e.cfg; c.Endpoint = ep; return c }
 	e.live.now = func() time.Time { return e.clock }
 	// never the real model: tests that want a summary set their own
-	e.live.summarize = func(context.Context, string, livesession.State) string { return "" }
+	e.live.summarize = func(context.Context, string, livesession.State) livesession.Summary { return livesession.Summary{} }
 	e.params = livesession.OpenParams{SessionID: sessionid.GenerateSessionID(), SessionName: filepath.Base(e.dir), RepoID: "repo_test", Agent: "claude-code", StartedAt: time.Now()}
 	if _, err := livesession.Prepare(t.Context(), e.cfg, e.dir, e.params); err != nil {
 		t.Fatal(err)
@@ -344,7 +344,8 @@ func TestLiveTickRetriesQueuedAbortDeletes(t *testing.T) {
 
 // Failure prevented: the SessionEnd hook only requests the close, so the
 // daemon's close went out with an empty summary and every session that ended
-// with the agent finished without one.
+// with the agent finished without one. The summarizer's verdict goes with it:
+// dropped here, no session that ends with its agent would be judged.
 func TestLiveDaemonCloseCarriesTheSummary(t *testing.T) {
 	e := newLiveEnv(t)
 	e.spool(lineN(1))
@@ -355,9 +356,9 @@ func TestLiveDaemonCloseCarriesTheSummary(t *testing.T) {
 		t.Fatalf("precondition: status %s, want streaming", st.Status)
 	}
 	var asked livesession.State
-	e.live.summarize = func(_ context.Context, dir string, s livesession.State) string {
+	e.live.summarize = func(_ context.Context, dir string, s livesession.State) livesession.Summary {
 		asked = s
-		return "# Done\n\nthe daemon wrote this"
+		return livesession.Summary{Text: "# Done\n\nthe daemon wrote this", QualityCategory: "skip"}
 	}
 	if err := livesession.RequestClose(e.dir); err != nil { // what the SessionEnd hook does
 		t.Fatal(err)
@@ -367,8 +368,8 @@ func TestLiveDaemonCloseCarriesTheSummary(t *testing.T) {
 	e.live.Wait()
 
 	closed, ok := e.srv.ClosedWith(st.ConversationID)
-	if !ok || closed.Summary != "# Done\n\nthe daemon wrote this" {
-		t.Fatalf("server saw close %+v (closed=%v), want the summary", closed, ok)
+	if !ok || closed.Summary != "# Done\n\nthe daemon wrote this" || closed.QualityCategory != "skip" {
+		t.Fatalf("server saw close %+v (closed=%v), want the summary and its verdict", closed.CloseRequest, ok)
 	}
 	if asked.ConversationID != st.ConversationID {
 		t.Fatalf("summarizer asked about %+v", asked)
@@ -383,11 +384,11 @@ func TestLiveDaemonCloseDropsTheSummaryOfASessionHeldMeanwhile(t *testing.T) {
 	e.live.Tick(t.Context())
 	e.live.Wait()
 	st := e.state()
-	e.live.summarize = func(context.Context, string, livesession.State) string {
+	e.live.summarize = func(context.Context, string, livesession.State) livesession.Summary {
 		if err := session.WriteHoldMarker(e.dir, session.HoldManualPublishing, "test"); err != nil {
 			t.Error(err)
 		}
-		return "SUMMARY-FOR-A-HELD-SESSION"
+		return livesession.Summary{Text: "SUMMARY-FOR-A-HELD-SESSION"}
 	}
 	if err := livesession.RequestClose(e.dir); err != nil {
 		t.Fatal(err)

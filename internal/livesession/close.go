@@ -36,6 +36,11 @@ func Close(ctx context.Context, cfg Config, dir, summary string, budget time.Dur
 // someone may have deleted, must not publish them under the replacement).
 type Summary struct {
 	Text string
+	// QualityCategory is the summarizer's verdict on the session, as
+	// sessionsummary.SummarizeResponse.QualityCategory holds it, or empty when
+	// it reached none. A close that withholds Text (too large, or a secret in
+	// it) still sends it: it judges the session, not the text.
+	QualityCategory string
 	// ConversationID is the conversation the summary was written for; empty
 	// means the one the close finds when it takes live.lock.
 	ConversationID string
@@ -117,14 +122,16 @@ func CloseOf(ctx context.Context, cfg Config, dir, sessionID string, summary Sum
 	return res, err
 }
 
-// summaryFor is sum's text when it was written for the conversation s now
-// streams, else "" (see Summary).
-func (s *session) summaryFor(ctx context.Context, sum Summary) string {
-	if sum.Text == "" || sum.ConversationID == s.st.ConversationID {
-		return sum.Text
+// summaryFor is sum when it was written for the conversation s now streams,
+// else no summary (see Summary).
+func (s *session) summaryFor(ctx context.Context, sum Summary) Summary {
+	if sum.ConversationID == s.st.ConversationID {
+		return sum
 	}
-	s.log().InfoContext(ctx, "live_session_summary_dropped", "reason", "conversation_changed", "summarized_conversation_id", sum.ConversationID)
-	return ""
+	if sum.Text != "" {
+		s.log().InfoContext(ctx, "live_session_summary_dropped", "reason", "conversation_changed", "summarized_conversation_id", sum.ConversationID)
+	}
+	return Summary{}
 }
 
 // other reports whether dir's stream belongs to a recording other than
@@ -287,7 +294,8 @@ func (s *session) heldAtClose(ctx context.Context) bool {
 	return true
 }
 
-func (s *session) finish(ctx context.Context, summary string, res *DrainResult) error {
+func (s *session) finish(ctx context.Context, written Summary, res *DrainResult) error {
+	summary := written.Text
 	if len(summary) > sessionstream.MaxSummaryBytes {
 		summary = "" // too large for the server; the session closes without one
 	}
@@ -316,6 +324,7 @@ func (s *session) finish(ctx context.Context, summary string, res *DrainResult) 
 		}
 		err = s.c.Close(ctx, s.st.ConversationID, sessionstream.CloseRequest{
 			LayerID: s.st.LayerID, StoredThrough: size, StreamSHA256: sum, Summary: summary,
+			QualityCategory: written.QualityCategory,
 		})
 		if err == nil {
 			s.log().InfoContext(ctx, "live_session_closed", "stored_through", size)

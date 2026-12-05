@@ -591,7 +591,7 @@ type liveFinish struct {
 // stream deleted on SageOx, or one belonging to another recording, is left
 // alone. A delete that could not be recorded is logged; the session is held
 // either way, and abort reports it.
-func liveSessionFinish(projectRoot string, state *session.RecordingState, summarize func() string, budget time.Duration) liveFinish {
+func liveSessionFinish(projectRoot string, state *session.RecordingState, summarize func() livesession.Summary, budget time.Duration) liveFinish {
 	if state == nil || state.SessionPath == "" {
 		return liveFinish{}
 	}
@@ -603,10 +603,11 @@ func liveSessionFinish(projectRoot string, state *session.RecordingState, summar
 		st = liveResolveReopen(projectRoot, state, st)
 		// generated only here: a held session publishes nothing, so its
 		// transcript is never handed to a model for a summary nobody may see
-		summary := livesession.Summary{ConversationID: st.ConversationID}
+		var summary livesession.Summary
 		if summarize != nil && (st.Status == livesession.StatusPending || st.Status == livesession.StatusStreaming || st.Status == livesession.StatusClosing) {
-			summary.Text = summarize()
+			summary = summarize()
 		}
+		summary.ConversationID = st.ConversationID
 		// The summary takes up to a minute. A hold placed meanwhile wins: no
 		// summary is sent, and the held path below deletes the live copy.
 		if !liveSessionHeld(projectRoot, state) {

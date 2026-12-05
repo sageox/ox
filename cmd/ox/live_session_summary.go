@@ -13,9 +13,9 @@ import (
 )
 
 // liveCloseSummary is the summary `ox session stop` closes the live stream
-// with (see livesummary.Bounded: bounded by livesession.SummaryBudget, empty on
-// a thin session, a failure or a timeout).
-func liveCloseSummary(state *session.RecordingState, raw []map[string]any) string {
+// with (see livesummary.Bounded: bounded by livesession.SummaryBudget, none on
+// a failure or a timeout).
+func liveCloseSummary(state *session.RecordingState, raw []map[string]any) livesession.Summary {
 	raw = liveConversationEntries(state.SessionPath, raw)
 	return livesummary.Bounded(context.Background(), slog.With("session_id", state.SessionID), state.AdapterName, raw)
 }
