@@ -271,6 +271,11 @@ func RecordVerdict(ctx context.Context, cfg Config, dir, sessionID, category str
 // close was accepted for the spool's first Acked bytes, so it is sent for
 // those, whatever reached the spool after it.
 func (s *session) closeAgain(ctx context.Context, category string) error {
+	// under live.lock, as heldAtClose: a hold placed since finalize checked
+	// keeps the verdict, derived from the transcript, off SageOx
+	if oxsession.IsHeld(s.dir) {
+		return nil
+	}
 	if err := authorize(ctx, s.cfg, s.dir, s.st); err != nil {
 		return err
 	}

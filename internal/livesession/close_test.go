@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/livesession"
+	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/sessionid"
 	"github.com/sageox/ox/internal/sessionstream"
 	"github.com/sageox/ox/pkg/sessionsummary"
@@ -259,7 +260,8 @@ func TestRecordVerdictOnAnOpenStreamIsCarriedByItsClose(t *testing.T) {
 // Failure prevented: a verdict changed a stream it was not for: another
 // recording's stream in a reused folder, or one already judged, whose next
 // open would carry a different verdict than the one it opened with. Those, a
-// person's closed stream finalize could not judge, a folder with no stream and a
+// person's closed stream finalize could not judge, one held since its close
+// (nothing automatic leaves a held session), a folder with no stream and a
 // stream that ended unsent are left as they were, with nothing sent.
 func TestRecordVerdictLeavesOtherStreamsAlone(t *testing.T) {
 	cases := []struct {
@@ -279,6 +281,16 @@ func TestRecordVerdictLeavesOtherStreamsAlone(t *testing.T) {
 			return e.st.SessionID
 		}},
 		{"another recording's stream", sessionsummary.QualityCategorySkip, func(e *env) string { return sessionid.GenerateSessionID() }},
+		{"a closed stream held since", sessionsummary.QualityCategorySkip, func(e *env) string {
+			e.spool(lines(0, 1))
+			if _, err := livesession.Close(e.t.Context(), e.cfg, e.dir, "", testBudget); err != nil {
+				e.t.Fatal(err)
+			}
+			if err := session.WriteHoldMarker(e.dir, session.HoldManualPublishing, "test"); err != nil {
+				e.t.Fatal(err)
+			}
+			return e.st.SessionID
+		}},
 		{"a stream already judged", sessionsummary.QualityCategorySkip, func(e *env) string {
 			if err := livesession.RecordVerdict(e.t.Context(), e.cfg, e.dir, e.st.SessionID, sessionsummary.QualityCategoryShare, testBudget); err != nil {
 				e.t.Fatal(err)
