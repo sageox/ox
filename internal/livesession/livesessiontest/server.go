@@ -552,19 +552,23 @@ func (s *Server) closeSession(r *http.Request, body []byte, _ *Call) reply {
 		return refusal(http.StatusConflict, sessionstream.ReasonStreamMismatch, sessionstream.ActionResync, &stored)
 	}
 	if c.closed != nil && c.closed.LayerID == req.LayerID {
-		if req.QualityCategory != "" {
-			c.verdict = req.QualityCategory
-		}
+		c.takeVerdict(req.QualityCategory)
 		return reply{status: http.StatusOK, body: struct{}{}} // idempotent repeat
 	}
 	if rep := s.liveGuard(c); rep != nil {
 		return *rep
 	}
 	c.closed = &Closed{CloseRequest: req, StoredAtClose: cur.StoredThrough}
-	if req.QualityCategory != "" {
-		c.verdict = req.QualityCategory
-	}
+	c.takeVerdict(req.QualityCategory)
 	return reply{status: http.StatusOK, body: struct{}{}}
+}
+
+// takeVerdict keeps an accepted close's quality category as the session's, as
+// api-go does: share or skip; any other value is ignored, never refused.
+func (c *conversation) takeVerdict(category string) {
+	if category == sessionsummary.QualityCategoryShare || category == sessionsummary.QualityCategorySkip {
+		c.verdict = category
+	}
 }
 
 // storageRetryAfterMS is api-go's retry hint when storage cannot answer

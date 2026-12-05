@@ -361,3 +361,36 @@ func TestRecordVerdictOfAResumedConversation(t *testing.T) {
 		})
 	}
 }
+
+// Failure prevented: a follow-up still waiting to reopen the conversation it
+// continues (its predecessor's close in flight) kept its own skip, and its
+// close then carried that skip onto the reopened conversation, hiding the
+// part teammates had already seen.
+func TestRecordVerdictOfAFollowUpWaitingToReopen(t *testing.T) {
+	s := newStopped(t)
+	if err := livesession.RecordVerdict(t.Context(), s.cfg, s.dir, s.st.SessionID, sessionsummary.QualityCategoryShare, testBudget); err != nil {
+		t.Fatal(err)
+	}
+	s.closing(t)
+	c := s.continueWaiting(t, s.closingSource(t))
+	if _, err := livesession.Spool(t.Context(), c.dir, withPrompt(lines(10, 11)), livesession.SpoolOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := livesession.RecordVerdict(t.Context(), s.cfg, c.dir, c.id, sessionsummary.QualityCategorySkip, testBudget); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := livesession.Close(t.Context(), s.cfg, s.dir, "", testBudget); err != nil { // the predecessor's close finishes
+		t.Fatal(err)
+	}
+	if res, err := livesession.Close(t.Context(), s.cfg, c.dir, "", testBudget); err != nil || res.Status != livesession.StatusClosed {
+		t.Fatalf("close of the follow-up: %+v %v", res, err)
+	}
+
+	if st, _ := livesession.ReadState(c.dir); st.ConversationID != s.st.ConversationID {
+		t.Fatalf("precondition: the follow-up reopened %s, want %s", st.ConversationID, s.st.ConversationID)
+	}
+	if got := s.srv.Verdict(s.st.ConversationID); got != sessionsummary.QualityCategoryShare {
+		t.Fatalf("the conversation's verdict on SageOx is %q, want share", got)
+	}
+}

@@ -3,6 +3,7 @@ package agentwork
 import (
 	"context"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,6 +21,7 @@ const (
 	verdictShareOutput = `{"title":"Quick fix","summary":"Minor daemon config change","key_actions":["updated config"],"outcome":"success","topics_found":["config"],"quality_category":"share","score_reason":"Routine config update"}`
 	verdictSkipOutput  = `{"quality_category":"skip","score_reason":"Persona setup and status checks, no work."}`
 	lowScoreOutput     = `{"title":"Routine rebasing","summary":"Just a simple rebase with no meaningful changes to report","key_actions":["rebased branch"],"outcome":"success","topics_found":[],"quality_score":0.05,"score_reason":"Trivial maintenance"}`
+	highScoreOutput    = `{"title":"Feature implementation","summary":"Implemented quality scoring","key_actions":["added scoring","updated config"],"outcome":"success","topics_found":["architecture"],"quality_score":0.8,"score_reason":"New feature with design decisions"}`
 )
 
 // verdictFixture is a recording in the Ledger's session cache with its live
@@ -82,9 +84,9 @@ const substantiveTurns = `{"type":"user","content":"Walk me through how the daem
 // quality check said, or one judged worth sharing never did. Finalize's
 // verdict, by any of its routes, decides the stream: share asks for the open
 // and close, and every skip route ends it on this machine and prunes it,
-// with nothing ever sent. So does a summary that fails validation, or one with
-// a category other than share and skip, which the Ledger still keeps: only
-// share sends.
+// with nothing ever sent. So does a summary that fails validation, has a
+// category other than share and skip, or passes on a score alone, which the
+// Ledger still keeps: only the model's share sends.
 func TestFinalize_VerdictDecidesTheTeammatesStream(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -98,6 +100,7 @@ func TestFinalize_VerdictDecidesTheTeammatesStream(t *testing.T) {
 		{"below the discard threshold", substantiveTurns, lowScoreOutput, false},
 		{"a summary that fails validation", substantiveTurns, "I could not read the session.", false},
 		{"a category other than share and skip", substantiveTurns, strings.Replace(verdictShareOutput, `"share"`, `"local_only"`, 1), false},
+		{"a passing score with no category", substantiveTurns, highScoreOutput, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -178,4 +181,27 @@ func TestFinalize_ADeleteHeardByTheVerdictKeepsTheSessionLocal(t *testing.T) {
 	assert.NoDirExists(t, filepath.Join(f.ledgerPath, "sessions", f.name), "a session deleted on SageOx is never published")
 	assert.FileExists(t, filepath.Join(f.cacheDir, "raw.jsonl"), "it stays on this machine")
 	assert.True(t, livesession.WasDeletedOnServer(f.cacheDir), "and is recorded as deleted there")
+}
+
+// Failure prevented: a recording that took the folder while the model judged
+// the one before it was sent on that verdict, never judged itself. The verdict
+// goes to the recording whose transcript finalize read.
+func TestFinalize_VerdictIsForTheRecordingItJudged(t *testing.T) {
+	f := newVerdictFixture(t, substantiveTurns, true)
+	items := detectCacheOnly(t, f.h, f.ledgerPath)
+	require.Len(t, items, 1)
+	_, err := f.h.BuildPrompt(items[0]) // the model reads this recording
+	require.NoError(t, err)
+	// meanwhile another recording takes the folder: its header and its own stream
+	next := sessionid.GenerateSessionID()
+	f.write(t, "raw.jsonl", `{"_meta":{"schema_version":"1","agent_type":"claude-code","session_id":"`+next+`"}}`+"\n"+substantiveTurns)
+	require.NoError(t, os.Remove(filepath.Join(f.cacheDir, "stream-state.json")))
+	_, err = livesession.Prepare(t.Context(), f.cfg, f.cacheDir, livesession.OpenParams{SessionID: next, AwaitVerdict: true})
+	require.NoError(t, err)
+
+	require.NoError(t, f.h.ProcessResult(items[0], &RunResult{Output: verdictShareOutput}))
+
+	st, err := livesession.ReadState(f.cacheDir)
+	require.NoError(t, err)
+	assert.True(t, st.AwaitingVerdict(), "the recording that took the folder still waits for its own verdict")
 }

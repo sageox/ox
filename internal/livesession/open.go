@@ -144,9 +144,6 @@ func openLocked(ctx context.Context, cfg Config, dir, cnv string, p OpenParams) 
 	onDisk := err == nil
 	pending := err == nil && st.Status == StatusPending
 	switch {
-	case pending && st.AwaitingVerdict():
-		// before the key registration below: the stream sends nothing until judged
-		return st, ErrAwaitingVerdict
 	case pending && !st.OpenSent && !mayHoldPromptFrom(dir, st.SeedBytes):
 		// local only: an open already sent may have created the conversation,
 		// so only a stream the server has never heard of waits
@@ -162,6 +159,11 @@ func openLocked(ctx context.Context, cfg Config, dir, cnv string, p OpenParams) 
 		}
 	default:
 		return State{}, err
+	}
+	if st.AwaitingVerdict() {
+		// before the key registration below, and for a state made just now
+		// too: the stream sends nothing until judged
+		return st, ErrAwaitingVerdict
 	}
 	// A state read from disk may be a forgery pulled with the Ledger: nothing,
 	// not even the key registration, is sent for one ox did not mint here.

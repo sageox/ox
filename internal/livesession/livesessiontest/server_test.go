@@ -851,3 +851,25 @@ func TestServerAdmitOnlySharedRefusesAnOpenWithoutTheShareVerdict(t *testing.T) 
 		t.Fatalf("an open judged share: %v", err)
 	}
 }
+
+// A close's quality category is kept as the session's verdict only when it is
+// share or skip; api-go ignores any other value, so the fake must too, or a
+// client test could pass on a verdict the server would drop.
+func TestServerKeepsOnlyAKnownVerdictFromAClose(t *testing.T) {
+	f := newFixture(t)
+	f.register()
+	if _, err := f.open(); err != nil {
+		t.Fatal(err)
+	}
+	for _, category := range []string{"share", "future_value"} {
+		err := f.c.Close(context.Background(), testCnv, sessionstream.CloseRequest{
+			LayerID: testLayer, StoredThrough: 0, StreamSHA256: sessionstream.EmptyStreamSHA256, QualityCategory: category,
+		})
+		if err != nil {
+			t.Fatalf("close with %q: %v", category, err)
+		}
+	}
+	if got := f.s.Verdict(testCnv); got != "share" {
+		t.Fatalf("verdict %q, want share kept over an unknown value", got)
+	}
+}

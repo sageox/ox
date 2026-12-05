@@ -223,10 +223,10 @@ const VerdictBudget = 15 * time.Second
 //
 // Any other stream still to finish keeps the verdict for its close, and one
 // already closed gets it on a repeated close: the one request this sends. Such
-// a stream gets no "", and no skip if it resumes a conversation (SeedBytes):
-// that skip judged only the resumed part, and would hide the earlier part
-// teammates already saw. A folder holding another recording's stream, or none,
-// is left alone.
+// a stream gets no "", and no skip if it resumes a conversation (SeedBytes) or
+// may yet (AwaitReopen): that skip judged only the resumed part, and would hide
+// the earlier part teammates already saw. A folder holding another recording's
+// stream, or none, is left alone.
 func RecordVerdict(ctx context.Context, cfg Config, dir, sessionID, category string, budget time.Duration) error {
 	cfg, err := cfg.withDefaults()
 	if err != nil {
@@ -254,7 +254,7 @@ func RecordVerdict(ctx context.Context, cfg Config, dir, sessionID, category str
 			// finalize runs once the recording ended, so the stream opens, sends
 			// its spool and closes in one go
 			s.st.CloseRequested = true
-		case category == "", !share && st.SeedBytes > 0:
+		case category == "", !share && (st.SeedBytes > 0 || st.AwaitReopen != nil):
 			return nil
 		case st.Status == StatusClosed:
 			return s.closeAgain(ctx, category)

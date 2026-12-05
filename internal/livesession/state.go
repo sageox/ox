@@ -209,9 +209,9 @@ func (s State) active() bool { return s.Status == StatusStreaming || s.Status ==
 
 // AwaitingVerdict reports whether the stream waits for finalize's verdict
 // (AwaitVerdict) and has not been judged share, so nothing about it may reach
-// the server yet.
+// the server.
 func (s State) AwaitingVerdict() bool {
-	return s.AwaitVerdict && s.Status == StatusPending && s.QualityCategory != sessionsummary.QualityCategoryShare
+	return s.AwaitVerdict && s.QualityCategory != sessionsummary.QualityCategoryShare
 }
 
 // OweSecretWithheldNotice records that the person behind the stream in dir may
