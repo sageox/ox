@@ -1556,6 +1556,11 @@ func (d *Daemon) initComponents() time.Duration {
 		d.sessionWatcher.SetLiveDrainer(func(sessionDir string) {
 			d.liveSessions.Spooled(d.ctx, sessionDir)
 		})
+		if d.sessionFinalizeHandler != nil {
+			d.sessionFinalizeHandler.SetLiveVerdict(func(dir, sessionID, category string) error {
+				return d.liveSessions.RecordVerdict(d.ctx, dir, sessionID, category)
+			})
+		}
 	}
 
 	return time.Since(startSetup)

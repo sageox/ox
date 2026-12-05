@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/livesession"
+	"github.com/sageox/ox/internal/sessionid"
 	"github.com/sageox/ox/internal/sessionstream"
+	"github.com/sageox/ox/pkg/sessionsummary"
 )
 
 func TestCloseSendsWholeStreamHashOnlyAfterFullAck(t *testing.T) {
@@ -228,5 +230,82 @@ func TestCloseThatCannotGetALoginStillRecordsTheRequest(t *testing.T) {
 	res, err := livesession.Close(t.Context(), e.cfg, e.dir, "", testBudget) // the daemon, logged in again
 	if err != nil || res.Status != livesession.StatusClosed {
 		t.Fatalf("daemon close: %+v %v", res, err)
+	}
+}
+
+// Failure prevented: a person's session that finalize judged while its stream
+// was still open reached SageOx with no verdict, so a trivial one showed in
+// teammates' feeds. The verdict waits on this machine for the close, sending
+// nothing early.
+func TestRecordVerdictOnAnOpenStreamIsCarriedByItsClose(t *testing.T) {
+	e := newEnv(t)
+	e.spool(lines(0, 3))
+	calls := len(e.srv.Calls())
+
+	if err := livesession.RecordVerdict(t.Context(), e.cfg, e.dir, e.st.SessionID, sessionsummary.QualityCategorySkip, testBudget); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(e.srv.Calls()); n != calls {
+		t.Fatalf("recording the verdict sent %d requests; the close carries it", n-calls)
+	}
+	if _, err := livesession.Close(t.Context(), e.cfg, e.dir, "", testBudget); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.srv.ClosedWith(e.st.ConversationID); got.QualityCategory != sessionsummary.QualityCategorySkip {
+		t.Fatalf("close carried quality_category %q, want skip", got.QualityCategory)
+	}
+}
+
+// Failure prevented: a verdict changed a stream it was not for: another
+// recording's stream in a reused folder, or one already judged, whose next
+// open would carry a different verdict than the one it opened with. Those, a
+// folder with no stream and a stream that ended unsent are left as they were,
+// with nothing sent.
+func TestRecordVerdictLeavesOtherStreamsAlone(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(e *env) (sessionID string)
+	}{
+		{"a folder with no stream", func(e *env) string {
+			e.dir = e.t.TempDir()
+			return e.st.SessionID
+		}},
+		{"another recording's stream", func(e *env) string { return sessionid.GenerateSessionID() }},
+		{"a stream already judged", func(e *env) string {
+			if err := livesession.RecordVerdict(e.t.Context(), e.cfg, e.dir, e.st.SessionID, sessionsummary.QualityCategoryShare, testBudget); err != nil {
+				e.t.Fatal(err)
+			}
+			return e.st.SessionID
+		}},
+		{"a stream that ended unsent", func(e *env) string {
+			e.dir = e.t.TempDir()
+			id := sessionid.GenerateSessionID()
+			if _, err := livesession.Prepare(e.t.Context(), e.cfg, e.dir, livesession.OpenParams{SessionID: id}); err != nil {
+				e.t.Fatal(err)
+			}
+			if res, err := livesession.Close(e.t.Context(), e.cfg, e.dir, "", testBudget); err != nil || res.Status != livesession.StatusEmpty {
+				e.t.Fatalf("close of a promptless stream: %+v %v", res, err)
+			}
+			return id
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			id := tc.setup(e)
+			before, _ := livesession.ReadState(e.dir)
+			calls := len(e.srv.Calls())
+
+			if err := livesession.RecordVerdict(t.Context(), e.cfg, e.dir, id, sessionsummary.QualityCategorySkip, testBudget); err != nil {
+				t.Fatal(err)
+			}
+
+			if n := len(e.srv.Calls()); n != calls {
+				t.Fatalf("sent %d requests", n-calls)
+			}
+			if after, _ := livesession.ReadState(e.dir); after != before {
+				t.Fatalf("stream changed from %+v to %+v", before, after)
+			}
+		})
 	}
 }

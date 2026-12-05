@@ -165,6 +165,9 @@ func liveSessionBegin(projectRoot string, state *session.RecordingState, header 
 		SessionID: state.SessionID, SessionName: session.GetSessionName(state.SessionPath),
 		RepoID: repoID, Agent: agent, StartedAt: state.StartedAt,
 		ParentSessionID: parent, ContinuedFromSessionID: continuedFrom,
+		// a team token records as its AI teammate, whose session the server
+		// stores only once ox judged it worth sharing
+		AwaitVerdict: auth.EnvTokenIsTeamFamily(endpoint.GetForProject(projectRoot)),
 	}
 	if reopenSrc != nil && !reopenSrc.Pending {
 		if _, err := livesession.PrepareReopen(ctx, liveConfig(projectRoot), state.SessionPath, params, reopenSrc); err != nil {
@@ -355,6 +358,10 @@ func liveSessionClose(projectRoot, sessionDir, sessionID string, summary liveses
 		// a recording that started in the same minute took the folder while the
 		// summary was written: its stream is its own, and gets no summary of ours
 		log.Info("live_session_close_skipped", "reason", "folder_reused", "closing_session_id", sessionID)
+	case errors.Is(err, livesession.ErrAwaitingVerdict):
+		// the close stays requested: the daemon finishes it if finalize judges
+		// the session share
+		log.Info("live_session_close_deferred", "reason", "awaiting_verdict")
 	case err != nil:
 		log.Warn("live_session_close_deferred", "status", string(res.Status), "error", err)
 	case !res.Done:
@@ -423,7 +430,8 @@ func settleLiveSecretWithheldNotice(state *session.RecordingState) bool {
 	if err != nil || st.SessionID != state.SessionID || st.DeletedOnServer || st.Status == livesession.StatusDeleted {
 		return false
 	}
-	ended := st.Status == livesession.StatusClosed || st.Status == livesession.StatusDisabled || st.Status == livesession.StatusEmpty
+	ended := st.Status == livesession.StatusClosed || st.Status == livesession.StatusDisabled || st.Status == livesession.StatusEmpty ||
+		st.Status == livesession.StatusSkipped
 	if !st.SecretWithheld && ended {
 		return false
 	}
@@ -673,7 +681,7 @@ func liveSessionFinishAtHook(projectRoot string, state *session.RecordingState, 
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	_, err = livesession.Open(ctx, liveConfig(projectRoot), state.SessionPath, livesession.OpenParams{SessionID: state.SessionID})
 	cancel()
-	if err != nil && !errors.Is(err, livesession.ErrAwaitingPrompt) {
+	if err != nil && !errors.Is(err, livesession.ErrAwaitingPrompt) && !errors.Is(err, livesession.ErrAwaitingVerdict) {
 		slog.Debug("live_session_end_probe_failed", "session_id", state.SessionID, "error", err)
 	}
 	if livesession.WasDeletedOnServer(state.SessionPath) {

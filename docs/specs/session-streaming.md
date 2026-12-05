@@ -34,6 +34,20 @@ flowchart LR
 | Only its own stream | The batch names the recording that committed it. Another recording's stream never takes it (C4); a held or manual session streams nothing (C1). |
 | Streaming off | The copy is made for every batch; a session with no `stream-state.json` drops it at once. |
 
+**An AI teammate's session is stored only once ox judged it.** A recording under a team
+token prepares its stream with `await_verdict`, and it sends nothing (no signing key, open,
+append or close) until finalize's quality verdict:
+
+| Verdict | What the stream does |
+|---|---|
+| none yet | Stays on this machine. A recording that never finalizes is never sent. |
+| `share` | The daemon's next step opens it with `quality_category: "share"` (a teammate's open without it is refused), sends the whole spool and closes it, carrying the verdict. |
+| `skip` (LLM, prefilter or discard threshold) | Ends unsent (`skipped`); the cache prune removes it with the session. |
+
+People's streams still stream as they happen. When the daemon's finalize judges a person's
+session, the stream's close carries the verdict, or a repeated close does when the stream had
+already closed.
+
 **The "tail, never tee" rule predates ADR-247.** It protected capture from a MoQ tailer.
 ADR-247 keeps that protection by ordering instead of tailing.
 

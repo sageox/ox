@@ -14,6 +14,7 @@ import (
 	"github.com/sageox/ox/internal/fileutil"
 	oxsession "github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/sessionid"
+	"github.com/sageox/ox/pkg/sessionsummary"
 )
 
 const (
@@ -94,6 +95,10 @@ const (
 	// so the stream was never opened and the server never saw it. A prime or
 	// a /clear boundary alone is no session a teammate should see.
 	StatusEmpty Status = "empty"
+	// StatusSkipped: finalize judged the session of a stream that waited for
+	// its verdict (State.AwaitVerdict) not worth sharing. Nothing was sent,
+	// and nothing will be.
+	StatusSkipped Status = "skipped"
 )
 
 // ErrNotStreaming means the session has no live stream to act on: never opened,
@@ -146,6 +151,15 @@ type State struct {
 	// stream while it is set.
 	AwaitReopen *ReopenAwait `json:"await_reopen,omitempty"`
 
+	// AwaitVerdict marks the stream of a recording whose credential is a team
+	// token, which records as the AI teammate attached to it. The stream sends
+	// nothing (no key registration, open, append or close) until finalize's
+	// verdict is share (QualityCategory, see RecordVerdict).
+	AwaitVerdict bool `json:"await_verdict,omitempty"`
+	// QualityCategory is finalize's quality verdict on the session (share or
+	// skip), once RecordVerdict recorded it. Every open and close sends it.
+	QualityCategory string `json:"quality_category,omitempty"`
+
 	// ManualStop is set (from the manual-stop file) when the person stopped the
 	// session with `ox session stop`. Sticky: once persisted it stays.
 	ManualStop bool `json:"manual_stop,omitempty"`
@@ -192,6 +206,13 @@ type State struct {
 }
 
 func (s State) active() bool { return s.Status == StatusStreaming || s.Status == StatusClosing }
+
+// AwaitingVerdict reports whether the stream waits for finalize's verdict
+// (AwaitVerdict) and has not been judged share, so nothing about it may reach
+// the server yet.
+func (s State) AwaitingVerdict() bool {
+	return s.AwaitVerdict && s.Status == StatusPending && s.QualityCategory != sessionsummary.QualityCategoryShare
+}
 
 // OweSecretWithheldNotice records that the person behind the stream in dir may
 // be owed the notice that it withheld a secret: a stop sets it whenever the
@@ -252,7 +273,7 @@ func OwedSecretWithheldNotices(sessionsDir, sessionID string) []string {
 // conversation, so that abort has to delete it there.
 func (s State) reachedServer() bool {
 	switch {
-	case s.ConversationID == "" || s.Status == StatusDeleted || s.Status == StatusEmpty:
+	case s.ConversationID == "" || s.Status == StatusDeleted || s.Status == StatusEmpty || s.Status == StatusSkipped:
 		return false
 	case s.Status == StatusPending:
 		return s.OpenSent

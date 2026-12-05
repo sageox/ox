@@ -11,6 +11,7 @@ import (
 	"github.com/sageox/ox/internal/fileutil"
 	oxsession "github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/sessionstream"
+	"github.com/sageox/ox/pkg/sessionsummary"
 )
 
 // CloseBudget is the time `session stop` gives the final drain and close (C7).
@@ -208,6 +209,83 @@ func RequestCloseOfEnded(dir, sessionID string) (bool, error) {
 	return true, nil
 }
 
+// VerdictBudget bounds RecordVerdict: its lock wait and the repeated close.
+const VerdictBudget = 15 * time.Second
+
+// RecordVerdict records finalize's quality verdict (share or skip) on the live
+// stream of the recording sessionID in dir; the first verdict a stream gets
+// stands. A stream that waits for it (State.AwaitVerdict) ends here on skip,
+// with nothing sent (StatusSkipped). On share its close is requested, so the
+// daemon's next step opens it with the verdict, sends the whole spool and
+// closes it. Any other stream still to finish keeps the verdict for its close,
+// and one already closed gets it on a repeated close: the one request this
+// sends. A folder holding another recording's stream, or none, is left alone.
+func RecordVerdict(ctx context.Context, cfg Config, dir, sessionID, category string, budget time.Duration) error {
+	cfg, err := cfg.withDefaults()
+	if err != nil {
+		return err
+	}
+	parent := ctx
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	return withLockWithin(ctx, parent, dir, budget, func() error {
+		st, err := ReadState(dir)
+		switch {
+		case errors.Is(err, ErrNotStreaming):
+			return nil
+		case err != nil:
+			return err
+		case st.SessionID != sessionID || st.QualityCategory != "":
+			return nil
+		}
+		s := &session{cfg: cfg, dir: dir, st: st}
+		switch {
+		case st.Status == StatusClosed:
+			return s.closeAgain(ctx, category)
+		case st.Status != StatusPending && !st.active():
+			return nil // deleted, disabled, empty or skipped: nothing left to carry it
+		case st.AwaitVerdict && category != sessionsummary.QualityCategoryShare:
+			s.st.Status, s.st.CloseRequested = StatusSkipped, false
+		case st.AwaitVerdict:
+			// finalize runs once the recording ended, so the stream opens, sends
+			// its spool and closes in one go
+			s.st.CloseRequested = true
+		}
+		s.st.QualityCategory = category
+		return s.persist()
+	})
+}
+
+// closeAgain sends a closed stream's close again, carrying category: the
+// server takes a repeated close's quality category as the session's. The
+// close was accepted for the spool's first Acked bytes, so it is sent for
+// those, whatever reached the spool after it.
+func (s *session) closeAgain(ctx context.Context, category string) error {
+	if err := authorize(ctx, s.cfg, s.dir, s.st); err != nil {
+		return err
+	}
+	c, err := s.cfg.newClient(ctx, s.cfg.Endpoint)
+	if err != nil {
+		return fmt.Errorf("live client: %w", err)
+	}
+	f, err := os.Open(s.spoolPath())
+	if err != nil {
+		return fmt.Errorf("open spool: %w", err)
+	}
+	defer func() { _ = f.Close() }() // read-only: nothing to flush
+	h, err := prefixHash(f, s.st.Acked)
+	if err != nil {
+		return err
+	}
+	if err := c.Close(ctx, s.st.ConversationID, sessionstream.CloseRequest{
+		LayerID: s.st.LayerID, StoredThrough: s.st.Acked, StreamSHA256: h.Sum(), QualityCategory: category,
+	}); err != nil {
+		return fmt.Errorf("send verdict on a repeated close: %w", err)
+	}
+	s.st.QualityCategory = category
+	return s.persist()
+}
+
 // openPending opens a session that never reached the server so Close can drain
 // and finish it. The close request is persisted first: if the server is down the
 // daemon still knows stop already happened. A session whose spool never held a
@@ -316,6 +394,7 @@ func (s *session) finish(ctx context.Context, summary string, res *DrainResult) 
 		}
 		err = s.c.Close(ctx, s.st.ConversationID, sessionstream.CloseRequest{
 			LayerID: s.st.LayerID, StoredThrough: size, StreamSHA256: sum, Summary: summary,
+			QualityCategory: s.st.QualityCategory,
 		})
 		if err == nil {
 			s.log().InfoContext(ctx, "live_session_closed", "stored_through", size)

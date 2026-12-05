@@ -826,3 +826,28 @@ func TestServerKeepsItsRowWhenStoredObjectsDisagreeOrCannotFormAStream(t *testin
 		wantRefusal(t, err, http.StatusServiceUnavailable, sessionstream.ReasonUnavailable, sessionstream.ActionRetry)
 	})
 }
+
+// AdmitOnlyShared refuses, as api-go does for an AI teammate, every open
+// without the share verdict and creates nothing, so a client test that sends
+// a teammate's open without it fails instead of passing on a lenient fake.
+func TestServerAdmitOnlySharedRefusesAnOpenWithoutTheShareVerdict(t *testing.T) {
+	f := newFixture(t)
+	f.register()
+	f.s.AdmitOnlyShared(true)
+
+	for _, verdict := range []string{"", "skip"} {
+		req := f.openReq()
+		req.QualityCategory = verdict
+		_, err := f.c.Open(context.Background(), testCnv, req)
+		wantRefusal(t, err, http.StatusForbidden, sessionstream.ReasonFeatureOff, sessionstream.ActionStop)
+	}
+	if got := f.s.Layers(testCnv); len(got) != 0 || f.s.Verdict(testCnv) != "" {
+		t.Fatalf("a refused open created layers %v", got)
+	}
+
+	req := f.openReq()
+	req.QualityCategory = "share"
+	if _, err := f.c.Open(context.Background(), testCnv, req); err != nil {
+		t.Fatalf("an open judged share: %v", err)
+	}
+}
