@@ -224,6 +224,10 @@ type SessionFinalizeHandler struct {
 	// uploadProbed maps each .upload-retry-pending marker HasNewOrphanedUpload
 	// has settled to the marker's mod time, so a marker is reported once.
 	uploadProbed sync.Map
+	// liveVerdict records the quality verdict on the live stream in a session
+	// folder (the daemon's LiveSessions.RecordVerdict); nil when the daemon
+	// streams nothing.
+	liveVerdict func(dir, sessionID, category string) error
 	// afterStageTestHook is called right after `git add` stages the session
 	// path, before the commit. Nil in production; tests use it to perturb the
 	// worktree between staging and commit and confirm the commit still
@@ -258,6 +262,13 @@ func (h *SessionFinalizeHandler) SetQualityDiscardThreshold(discard float64) {
 // This enables PID-based liveness detection for recordings that predate the ParentPID field.
 func (h *SessionFinalizeHandler) SetPIDLookup(fn func(agentID string) int) {
 	h.pidLookup = fn
+}
+
+// SetLiveVerdict installs what records finalize's quality verdict on a
+// session's live stream: an AI teammate's stream opens only once judged
+// share, and a person's close carries the verdict.
+func (h *SessionFinalizeHandler) SetLiveVerdict(fn func(dir, sessionID, category string) error) {
+	h.liveVerdict = fn
 }
 
 // SetLedgerMu sets the shared ledger mutex for git operation serialization.
@@ -1805,6 +1816,14 @@ func (h *SessionFinalizeHandler) ProcessResult(item *WorkItem, result *RunResult
 		disposition = session.EvaluateQuality(summaryResp.QualityScore, h.qualityDiscardThreshold)
 	default:
 		disposition = session.QualityUpload
+	}
+	// before the discard below prunes the folder, which holds the live stream
+	h.recordLiveVerdict(payload, liveVerdict(summaryResp, scored, disposition))
+	// again after the verdict: its repeated close can hear that the session was
+	// deleted on SageOx, which holds it here
+	if sessionHeldLocally(payload) {
+		h.logger.Info("session finalize dropped: session is held on this machine", "session", sessionName)
+		return nil
 	}
 
 	if disposition == session.QualityDiscard {
@@ -4729,6 +4748,40 @@ func (h *SessionFinalizeHandler) holdIfUnpublished(sessionDir, ledgerPath string
 // Ledger yet. Every entry point (scan, IPC, prompt, result) asks it.
 func (h *SessionFinalizeHandler) keepLocal(p *SessionFinalizePayload) bool {
 	return sessionHeldLocally(p) || (h.manualPublishing() && h.holdIfUnpublished(p.SessionDir, p.LedgerPath, true))
+}
+
+// liveVerdict is finalize's verdict as the live stream takes it: share only
+// when the model said share, skip when it said skip or a scored result fell
+// under the discard threshold (the prefilter's included), else "". The Ledger
+// still keeps a fallback stub, an unknown category and a passing score with no
+// category, but none of them may send an AI teammate's session.
+func liveVerdict(resp *session.SummarizeResponse, scored bool, disposition session.QualityDisposition) string {
+	switch {
+	case resp.QualityCategory == sessionsummary.QualityCategoryShare, resp.QualityCategory == sessionsummary.QualityCategorySkip:
+		return resp.QualityCategory
+	case resp.QualityCategory == "" && scored && disposition == session.QualityDiscard:
+		return sessionsummary.QualityCategorySkip
+	}
+	return ""
+}
+
+// recordLiveVerdict records category, finalize's verdict or "" for none, on
+// the live stream in the session's folder, for the recording whose transcript
+// BuildPrompt read (a recording that took the folder since is not judged). A
+// failure is logged, never a failed finalize: an AI teammate's stream then
+// stays on this machine, and a person's session has no verdict on SageOx.
+func (h *SessionFinalizeHandler) recordLiveVerdict(payload *SessionFinalizePayload, category string) {
+	if h.liveVerdict == nil {
+		return
+	}
+	recordingID := ""
+	if payload.storedSession != nil && payload.storedSession.Meta != nil {
+		recordingID = payload.storedSession.Meta.SessionID
+	}
+	if err := h.liveVerdict(payload.SessionDir, recordingID, category); err != nil {
+		h.logger.Warn("live stream verdict not recorded",
+			"session", filepath.Base(payload.SessionDir), "quality_category", category, "err", err)
+	}
 }
 
 // PruneSessionCache removes a session's cache folder once its content is safe
