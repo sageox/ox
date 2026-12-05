@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/livesession"
+	"github.com/sageox/ox/internal/livesession/livesessiontest"
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/sessionid"
 	"github.com/sageox/ox/internal/sessionstream"
@@ -375,34 +376,87 @@ func TestRecordVerdictOfAResumedConversation(t *testing.T) {
 }
 
 // Failure prevented: a follow-up still waiting to reopen the conversation it
-// continues (its predecessor's close in flight) kept its own skip, and its
-// close then carried that skip onto the reopened conversation, hiding the
-// part teammates had already seen.
+// continues (its predecessor's close in flight) carried its own skip onto the
+// conversation it adopted, hiding the part teammates had already seen; or,
+// falling back to a conversation of its own, lost the skip that was its own.
 func TestRecordVerdictOfAFollowUpWaitingToReopen(t *testing.T) {
-	s := newStopped(t)
-	if err := livesession.RecordVerdict(t.Context(), s.cfg, s.dir, s.st.SessionID, sessionsummary.QualityCategoryShare, testBudget); err != nil {
+	cases := []struct {
+		name         string
+		adopts       bool // the predecessor's close finishes before the follow-up's
+		wantEarlier  string
+		wantFollowUp string
+	}{
+		{"it adopts the earlier conversation", true, sessionsummary.QualityCategoryShare, sessionsummary.QualityCategoryShare},
+		{"it falls back to its own", false, sessionsummary.QualityCategoryShare, sessionsummary.QualityCategorySkip},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStopped(t)
+			if err := livesession.RecordVerdict(t.Context(), s.cfg, s.dir, s.st.SessionID, sessionsummary.QualityCategoryShare, testBudget); err != nil {
+				t.Fatal(err)
+			}
+			s.closing(t)
+			c := s.continueWaiting(t, s.closingSource(t))
+			if _, err := livesession.Spool(t.Context(), c.dir, withPrompt(lines(10, 11)), livesession.SpoolOptions{}); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := livesession.RecordVerdict(t.Context(), s.cfg, c.dir, c.id, sessionsummary.QualityCategorySkip, testBudget); err != nil {
+				t.Fatal(err)
+			}
+			if tc.adopts {
+				if _, err := livesession.Close(t.Context(), s.cfg, s.dir, "", testBudget); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if res, err := livesession.Close(t.Context(), s.cfg, c.dir, "", testBudget); err != nil || res.Status != livesession.StatusClosed {
+				t.Fatalf("close of the follow-up: %+v %v", res, err)
+			}
+			if !tc.adopts {
+				if _, err := livesession.Close(t.Context(), s.cfg, s.dir, "", testBudget); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			st, _ := livesession.ReadState(c.dir)
+			if adopted := st.ConversationID == s.st.ConversationID; adopted != tc.adopts {
+				t.Fatalf("precondition: the follow-up adopted the earlier conversation: %t, want %t", adopted, tc.adopts)
+			}
+			if got := s.srv.Verdict(s.st.ConversationID); got != tc.wantEarlier {
+				t.Fatalf("the earlier conversation's verdict on SageOx is %q, want %q", got, tc.wantEarlier)
+			}
+			if got := s.srv.Verdict(st.ConversationID); got != tc.wantFollowUp {
+				t.Fatalf("the follow-up's conversation's verdict on SageOx is %q, want %q", got, tc.wantFollowUp)
+			}
+		})
+	}
+}
+
+// Failure prevented: a teammate's stream, judged share, was opened on SageOx
+// although the session was held after the daemon last checked: the open that
+// a close makes for a stream that never opened ran before the close's own
+// hold check. Nothing is sent; the daemon's held-session stop ends it.
+func TestCloseOpensNoStreamHeldSinceItWasJudged(t *testing.T) {
+	srv := livesessiontest.New(t)
+	cfg, dir, id := srv.Config(t), t.TempDir(), sessionid.GenerateSessionID()
+	if _, err := livesession.Prepare(t.Context(), cfg, dir, livesession.OpenParams{SessionID: id, AwaitVerdict: true}); err != nil {
 		t.Fatal(err)
 	}
-	s.closing(t)
-	c := s.continueWaiting(t, s.closingSource(t))
-	if _, err := livesession.Spool(t.Context(), c.dir, withPrompt(lines(10, 11)), livesession.SpoolOptions{}); err != nil {
+	if _, err := livesession.Spool(t.Context(), dir, withPrompt(lines(0, 2)), livesession.SpoolOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := livesession.RecordVerdict(t.Context(), cfg, dir, id, sessionsummary.QualityCategoryShare, testBudget); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.WriteHoldMarker(dir, session.HoldManualPublishing, "test"); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := livesession.RecordVerdict(t.Context(), s.cfg, c.dir, c.id, sessionsummary.QualityCategorySkip, testBudget); err != nil {
+	if _, err := livesession.Close(t.Context(), cfg, dir, "", testBudget); err != nil {
 		t.Fatal(err)
-	}
-	if _, err := livesession.Close(t.Context(), s.cfg, s.dir, "", testBudget); err != nil { // the predecessor's close finishes
-		t.Fatal(err)
-	}
-	if res, err := livesession.Close(t.Context(), s.cfg, c.dir, "", testBudget); err != nil || res.Status != livesession.StatusClosed {
-		t.Fatalf("close of the follow-up: %+v %v", res, err)
 	}
 
-	if st, _ := livesession.ReadState(c.dir); st.ConversationID != s.st.ConversationID {
-		t.Fatalf("precondition: the follow-up reopened %s, want %s", st.ConversationID, s.st.ConversationID)
-	}
-	if got := s.srv.Verdict(s.st.ConversationID); got != sessionsummary.QualityCategoryShare {
-		t.Fatalf("the conversation's verdict on SageOx is %q, want share", got)
+	if calls := srv.Calls(); len(calls) != 0 {
+		t.Fatalf("a held session sent %d requests: %+v", len(calls), calls)
 	}
 }

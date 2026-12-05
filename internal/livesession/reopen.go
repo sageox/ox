@@ -19,6 +19,7 @@ import (
 	oxsession "github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/sessionid"
 	"github.com/sageox/ox/internal/sessionstream"
+	"github.com/sageox/ox/pkg/sessionsummary"
 )
 
 // A person who stops a recording and then prompts the same agent session again
@@ -542,6 +543,11 @@ func reopenAwaited(ctx context.Context, cfg Config, dir string, st State, src *R
 		next.StartedAt = src.State.StartedAt
 	}
 	next.AwaitReopen = nil
+	if next.QualityCategory != sessionsummary.QualityCategoryShare {
+		// a skip judged only this recording: on the conversation it adopts it
+		// would hide the earlier part teammates already saw (RecordVerdict)
+		next.QualityCategory = ""
+	}
 	if err := rebindMinted(ctx, cfg, next.ConversationID, src.Dir, dir); err != nil {
 		return st, err
 	}
