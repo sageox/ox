@@ -482,3 +482,71 @@ func TestCloseOpensNoStreamHeldSinceItWasJudged(t *testing.T) {
 		t.Fatalf("a held session sent %d requests: %+v", len(calls), calls)
 	}
 }
+
+// Failure prevented: the verdict on a person's session that finalize judged
+// after its stream closed never reached SageOx, or reached it on every retry,
+// or a delete the repeated close heard was ignored and the session published
+// later. A closed stream gets the verdict on one repeated close; one deleted
+// on SageOx since is held here instead.
+func TestRecordVerdictOnAClosedStream(t *testing.T) {
+	t.Run("the verdict reaches SageOx once", func(t *testing.T) {
+		e := newEnv(t)
+		e.spool(lines(0, 2))
+		if _, err := livesession.Close(t.Context(), e.cfg, e.dir, "", testBudget); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if err := livesession.RecordVerdict(t.Context(), e.cfg, e.dir, e.st.SessionID, sessionsummary.QualityCategorySkip, testBudget); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := e.srv.Verdict(e.st.ConversationID); got != sessionsummary.QualityCategorySkip {
+			t.Fatalf("verdict on SageOx %q, want skip", got)
+		}
+		if n := e.srv.CallsTo("POST", "/close"); n != 2 {
+			t.Fatalf("%d closes, want the close and one repeated close", n)
+		}
+	})
+	t.Run("a delete since the close holds the session", func(t *testing.T) {
+		e := newEnv(t)
+		e.spool(lines(0, 2))
+		if _, err := livesession.Close(t.Context(), e.cfg, e.dir, "", testBudget); err != nil {
+			t.Fatal(err)
+		}
+		e.srv.DeleteSession(e.st.ConversationID)
+		if err := livesession.RecordVerdict(t.Context(), e.cfg, e.dir, e.st.SessionID, sessionsummary.QualityCategoryShare, testBudget); err != nil {
+			t.Fatal(err)
+		}
+		if !livesession.WasDeletedOnServer(e.dir) || !session.IsHeld(e.dir) {
+			t.Fatalf("deleted on server %t, held %t; want both", livesession.WasDeletedOnServer(e.dir), session.IsHeld(e.dir))
+		}
+	})
+}
+
+// Failure prevented: a teammate's session judged skip stayed pending forever,
+// kept by every cache prune, or reached SageOx through a later open, close or
+// abort. It ends unsent, and stays that way.
+func TestRecordVerdictSkipEndsATeammatesStreamUnsent(t *testing.T) {
+	srv := livesessiontest.New(t)
+	cfg, dir, id := srv.Config(t), t.TempDir(), sessionid.GenerateSessionID()
+	if _, err := livesession.Prepare(t.Context(), cfg, dir, livesession.OpenParams{SessionID: id, AwaitVerdict: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := livesession.Spool(t.Context(), dir, withPrompt(lines(0, 2)), livesession.SpoolOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := livesession.RecordVerdict(t.Context(), cfg, dir, id, sessionsummary.QualityCategorySkip, testBudget); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := livesession.ReadState(dir); err != nil || st.Status != livesession.StatusSkipped {
+		t.Fatalf("stream %+v %v, want it ended as skipped, so the cache prune removes it", st.Status, err)
+	}
+	_, _ = livesession.Open(t.Context(), cfg, dir, livesession.OpenParams{SessionID: id})
+	_, _ = livesession.Close(t.Context(), cfg, dir, "", testBudget)
+	_, _ = livesession.Abort(t.Context(), cfg, dir, testBudget)
+
+	if calls := srv.Calls(); len(calls) != 0 {
+		t.Fatalf("a session judged skip sent %d requests: %+v", len(calls), calls)
+	}
+}
