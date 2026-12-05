@@ -1019,6 +1019,12 @@ func containsJSONFieldBoundary(match string) bool {
 
 var jsonFieldBoundaryPattern = regexp.MustCompile(`,\s*(?:\\{1,8}[ntr]\\{0,8})*\s*\\{0,8}"(?:\\.|[^"\\])*?\\{0,8}"\s*:`)
 
+const maxConnectionBoundaryValidationWork = 4 << 20
+
+func exceedsConnectionBoundaryValidationBudget(inputLength, unresolvedBoundaries int) bool {
+	return unresolvedBoundaries > 0 && inputLength > maxConnectionBoundaryValidationWork/unresolvedBoundaries
+}
+
 // patternMatchSpans scans connection strings separately after real JSON field
 // boundaries. Without the rescan, an uncredentialed URL can consume a later
 // credentialed URL's @ as though it belonged to its own userinfo.
@@ -1029,6 +1035,13 @@ func patternMatchSpans(pattern SecretPattern, input string) [][]int {
 
 	fieldBoundaries := jsonFieldBoundaryCandidates(input)
 	structuralBoundaries := structuralJSONFieldBoundaryIndex(input, fieldBoundaries, pattern.Pattern)
+	if exceedsConnectionBoundaryValidationBudget(len(input), len(fieldBoundaries)-len(structuralBoundaries)) {
+		if pattern.Pattern.MatchString(input) {
+			// Drop the whole record rather than risk leaving a secret in an unparsed field.
+			return [][]int{{0, len(input)}}
+		}
+		return nil
+	}
 	fieldBoundaryPositions := make([]int, len(fieldBoundaries))
 	for i, boundary := range fieldBoundaries {
 		fieldBoundaryPositions[i] = boundary[0]

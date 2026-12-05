@@ -664,6 +664,41 @@ func TestContainsJSONFieldBoundary(t *testing.T) {
 	}
 }
 
+func TestPatternMatchSpans_BoundsNestedJSONValidationWork(t *testing.T) {
+	var nested strings.Builder
+	nested.WriteByte('{')
+	for i := 0; i < 400; i++ {
+		if i > 0 {
+			nested.WriteByte(',')
+		}
+		nested.WriteString(`"field`)
+		nested.WriteString(strconv.Itoa(i))
+		nested.WriteString(`":"postgres://localhost:5432/app"`)
+	}
+	nested.WriteString(`,"credential":"postgres://app:secret@db.example.com/prod"}`)
+	inputBytes, err := json.Marshal(map[string]string{"content": nested.String()})
+	require.NoError(t, err)
+	input := string(inputBytes)
+
+	var connectionPattern SecretPattern
+	for _, candidate := range DefaultPatterns() {
+		if candidate.Name == "connection_string" {
+			connectionPattern = candidate
+			break
+		}
+	}
+	require.NotNil(t, connectionPattern.Pattern)
+	candidates := jsonFieldBoundaryCandidates(input)
+	structural := structuralJSONFieldBoundaryIndex(input, candidates, connectionPattern.Pattern)
+	unresolved := len(candidates) - len(structural)
+	require.True(t, exceedsConnectionBoundaryValidationBudget(len(input), unresolved))
+
+	assert.Equal(t, [][]int{{0, len(input)}}, patternMatchSpans(connectionPattern, input))
+	output, found := NewRedactor().RedactString(input)
+	assert.Equal(t, "[REDACTED_CONNECTION_STRING]", output)
+	assert.True(t, containsPattern(found, "connection_string"))
+}
+
 func TestPatternMatchSpans_ZeroWidthConnectionStringPattern(t *testing.T) {
 	pattern := SecretPattern{Name: "connection_string", Pattern: regexp.MustCompile(``)}
 	assert.Empty(t, patternMatchSpans(pattern, "a credential-looking input"))
