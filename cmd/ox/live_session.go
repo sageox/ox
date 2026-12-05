@@ -610,9 +610,12 @@ func liveSessionFinish(projectRoot string, state *session.RecordingState, summar
 	if !liveSessionHeld(projectRoot, state) {
 		st = liveResolveReopen(projectRoot, state, st)
 		// generated only here: a held session publishes nothing, so its
-		// transcript is never handed to a model for a summary nobody may see
+		// transcript is never handed to a model for a summary nobody may see.
+		// A stream awaiting its verdict gets none either: its close waits for
+		// the daemon, which writes the summary if the session is judged share.
 		summary := livesession.Summary{ConversationID: st.ConversationID}
-		if summarize != nil && (st.Status == livesession.StatusPending || st.Status == livesession.StatusStreaming || st.Status == livesession.StatusClosing) {
+		if summarize != nil && !st.AwaitingVerdict() &&
+			(st.Status == livesession.StatusPending || st.Status == livesession.StatusStreaming || st.Status == livesession.StatusClosing) {
 			summary.Text = summarize()
 		}
 		// The summary takes up to a minute. A hold placed meanwhile wins: no
