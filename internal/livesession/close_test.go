@@ -4,13 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/sageox/ox/internal/livesession"
+	"github.com/sageox/ox/internal/livesession/livesessiontest"
+	"github.com/sageox/ox/internal/session"
+	"github.com/sageox/ox/internal/sessionid"
 	"github.com/sageox/ox/internal/sessionstream"
+	"github.com/sageox/ox/pkg/sessionsummary"
 )
 
 func TestCloseSendsWholeStreamHashOnlyAfterFullAck(t *testing.T) {
@@ -228,5 +233,252 @@ func TestCloseThatCannotGetALoginStillRecordsTheRequest(t *testing.T) {
 	res, err := livesession.Close(t.Context(), e.cfg, e.dir, "", testBudget) // the daemon, logged in again
 	if err != nil || res.Status != livesession.StatusClosed {
 		t.Fatalf("daemon close: %+v %v", res, err)
+	}
+}
+
+// Failure prevented: a person's session that finalize judged while its stream
+// was still open reached SageOx with no verdict, so a trivial one showed in
+// teammates' feeds. The verdict waits on this machine for the close, sending
+// nothing early.
+func TestRecordVerdictOnAnOpenStreamIsCarriedByItsClose(t *testing.T) {
+	e := newEnv(t)
+	e.spool(lines(0, 3))
+	calls := len(e.srv.Calls())
+
+	if err := livesession.RecordVerdict(t.Context(), e.cfg, e.dir, e.st.SessionID, sessionsummary.QualityCategorySkip, testBudget); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(e.srv.Calls()); n != calls {
+		t.Fatalf("recording the verdict sent %d requests; the close carries it", n-calls)
+	}
+	if _, err := livesession.Close(t.Context(), e.cfg, e.dir, "", testBudget); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.srv.ClosedWith(e.st.ConversationID); got.QualityCategory != sessionsummary.QualityCategorySkip {
+		t.Fatalf("close carried quality_category %q, want skip", got.QualityCategory)
+	}
+}
+
+// Failure prevented: a verdict changed a stream it was not for: another
+// recording's stream in a reused folder, or one already judged, whose next
+// open would carry a different verdict than the one it opened with. Those, a
+// person's closed stream finalize could not judge, one held since its close
+// (nothing automatic leaves a held session), a folder with no stream and a
+// stream that ended unsent are left as they were, with nothing sent.
+func TestRecordVerdictLeavesOtherStreamsAlone(t *testing.T) {
+	cases := []struct {
+		name     string
+		category string
+		setup    func(e *env) (sessionID string)
+	}{
+		{"no verdict for a person's closed stream", "", func(e *env) string {
+			e.spool(lines(0, 1))
+			if _, err := livesession.Close(e.t.Context(), e.cfg, e.dir, "", testBudget); err != nil {
+				e.t.Fatal(err)
+			}
+			return e.st.SessionID
+		}},
+		{"a folder with no stream", sessionsummary.QualityCategorySkip, func(e *env) string {
+			e.dir = e.t.TempDir()
+			return e.st.SessionID
+		}},
+		{"another recording's stream", sessionsummary.QualityCategorySkip, func(e *env) string { return sessionid.GenerateSessionID() }},
+		{"a closed stream held since", sessionsummary.QualityCategorySkip, func(e *env) string {
+			e.spool(lines(0, 1))
+			if _, err := livesession.Close(e.t.Context(), e.cfg, e.dir, "", testBudget); err != nil {
+				e.t.Fatal(err)
+			}
+			if err := session.WriteHoldMarker(e.dir, session.HoldManualPublishing, "test"); err != nil {
+				e.t.Fatal(err)
+			}
+			return e.st.SessionID
+		}},
+		{"a stream already judged", sessionsummary.QualityCategorySkip, func(e *env) string {
+			if err := livesession.RecordVerdict(e.t.Context(), e.cfg, e.dir, e.st.SessionID, sessionsummary.QualityCategoryShare, testBudget); err != nil {
+				e.t.Fatal(err)
+			}
+			return e.st.SessionID
+		}},
+		{"a stream that ended unsent", sessionsummary.QualityCategorySkip, func(e *env) string {
+			e.dir = e.t.TempDir()
+			id := sessionid.GenerateSessionID()
+			if _, err := livesession.Prepare(e.t.Context(), e.cfg, e.dir, livesession.OpenParams{SessionID: id}); err != nil {
+				e.t.Fatal(err)
+			}
+			if res, err := livesession.Close(e.t.Context(), e.cfg, e.dir, "", testBudget); err != nil || res.Status != livesession.StatusEmpty {
+				e.t.Fatalf("close of a promptless stream: %+v %v", res, err)
+			}
+			return id
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			id := tc.setup(e)
+			before, _ := livesession.ReadState(e.dir)
+			calls := len(e.srv.Calls())
+
+			if err := livesession.RecordVerdict(t.Context(), e.cfg, e.dir, id, tc.category, testBudget); err != nil {
+				t.Fatal(err)
+			}
+
+			if n := len(e.srv.Calls()); n != calls {
+				t.Fatalf("sent %d requests", n-calls)
+			}
+			if after, _ := livesession.ReadState(e.dir); after != before {
+				t.Fatalf("stream changed from %+v to %+v", before, after)
+			}
+		})
+	}
+}
+
+// Failure prevented: a brief follow-up in a resumed conversation, judged skip
+// on its own, hid the whole conversation from teammates, the earlier part they
+// already saw included; or, its reopen refused (a conversation of its own
+// again), lost the skip that was its own. A resumed stream's skip is not sent,
+// so the earlier verdict stands; its share is sent.
+func TestRecordVerdictOfAResumedConversation(t *testing.T) {
+	cases := []struct {
+		name             string
+		first, resumed   string
+		refused          bool // the server refuses the reopen
+		wantEarlier      string
+		wantOwnOnRefusal string
+	}{
+		{"skip", sessionsummary.QualityCategoryShare, sessionsummary.QualityCategorySkip, false, sessionsummary.QualityCategoryShare, ""},
+		{"share", "", sessionsummary.QualityCategoryShare, false, sessionsummary.QualityCategoryShare, ""},
+		{"skip, reopen refused", sessionsummary.QualityCategoryShare, sessionsummary.QualityCategorySkip, true, sessionsummary.QualityCategoryShare, sessionsummary.QualityCategorySkip},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStopped(t)
+			if tc.first != "" {
+				if err := livesession.RecordVerdict(t.Context(), s.cfg, s.dir, s.st.SessionID, tc.first, testBudget); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.stop(t)
+			dir2 := filepath.Join(s.sessions, "second")
+			if err := os.Mkdir(dir2, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// the recording's own header, which a refused reopen restores
+			if err := os.WriteFile(filepath.Join(dir2, "raw.jsonl"), []byte(`{"type":"header","metadata":{"session_id":"second"}}`+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			second := sessionid.GenerateSessionID()
+			if _, err := livesession.PrepareReopen(t.Context(), s.cfg, dir2, livesession.OpenParams{SessionID: second}, s.source(t, s.st.SessionID)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := livesession.Spool(t.Context(), dir2, withPrompt(lines(10, 11)), livesession.SpoolOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.refused {
+				s.srv.RefuseNextReopen(http.StatusConflict, sessionstream.ReasonInvalidRequest, sessionstream.ActionStop)
+			}
+
+			if err := livesession.RecordVerdict(t.Context(), s.cfg, dir2, second, tc.resumed, testBudget); err != nil {
+				t.Fatal(err)
+			}
+			if res, err := livesession.Close(t.Context(), s.cfg, dir2, "", testBudget); err != nil || res.Status != livesession.StatusClosed {
+				t.Fatalf("close of the resumed stream: %+v %v", res, err)
+			}
+
+			if got := s.srv.Verdict(s.st.ConversationID); got != tc.wantEarlier {
+				t.Fatalf("the earlier conversation's verdict on SageOx is %q, want %q", got, tc.wantEarlier)
+			}
+			if tc.refused {
+				own, _ := livesession.ConversationID(second)
+				if got := s.srv.Verdict(own); got != tc.wantOwnOnRefusal {
+					t.Fatalf("the refused reopen's own conversation's verdict is %q, want %q", got, tc.wantOwnOnRefusal)
+				}
+			}
+		})
+	}
+}
+
+// Failure prevented: a follow-up still waiting to reopen the conversation it
+// continues (its predecessor's close in flight) carried its own skip onto the
+// conversation it adopted, hiding the part teammates had already seen; or,
+// falling back to a conversation of its own, lost the skip that was its own.
+func TestRecordVerdictOfAFollowUpWaitingToReopen(t *testing.T) {
+	cases := []struct {
+		name         string
+		adopts       bool // the predecessor's close finishes before the follow-up's
+		wantEarlier  string
+		wantFollowUp string
+	}{
+		{"it adopts the earlier conversation", true, sessionsummary.QualityCategoryShare, sessionsummary.QualityCategoryShare},
+		{"it falls back to its own", false, sessionsummary.QualityCategoryShare, sessionsummary.QualityCategorySkip},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStopped(t)
+			if err := livesession.RecordVerdict(t.Context(), s.cfg, s.dir, s.st.SessionID, sessionsummary.QualityCategoryShare, testBudget); err != nil {
+				t.Fatal(err)
+			}
+			s.closing(t)
+			c := s.continueWaiting(t, s.closingSource(t))
+			if _, err := livesession.Spool(t.Context(), c.dir, withPrompt(lines(10, 11)), livesession.SpoolOptions{}); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := livesession.RecordVerdict(t.Context(), s.cfg, c.dir, c.id, sessionsummary.QualityCategorySkip, testBudget); err != nil {
+				t.Fatal(err)
+			}
+			if tc.adopts {
+				if _, err := livesession.Close(t.Context(), s.cfg, s.dir, "", testBudget); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if res, err := livesession.Close(t.Context(), s.cfg, c.dir, "", testBudget); err != nil || res.Status != livesession.StatusClosed {
+				t.Fatalf("close of the follow-up: %+v %v", res, err)
+			}
+			if !tc.adopts {
+				if _, err := livesession.Close(t.Context(), s.cfg, s.dir, "", testBudget); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			st, _ := livesession.ReadState(c.dir)
+			if adopted := st.ConversationID == s.st.ConversationID; adopted != tc.adopts {
+				t.Fatalf("precondition: the follow-up adopted the earlier conversation: %t, want %t", adopted, tc.adopts)
+			}
+			if got := s.srv.Verdict(s.st.ConversationID); got != tc.wantEarlier {
+				t.Fatalf("the earlier conversation's verdict on SageOx is %q, want %q", got, tc.wantEarlier)
+			}
+			if got := s.srv.Verdict(st.ConversationID); got != tc.wantFollowUp {
+				t.Fatalf("the follow-up's conversation's verdict on SageOx is %q, want %q", got, tc.wantFollowUp)
+			}
+		})
+	}
+}
+
+// Failure prevented: a teammate's stream, judged share, was opened on SageOx
+// although the session was held after the daemon last checked: the open that
+// a close makes for a stream that never opened ran before the close's own
+// hold check. Nothing is sent; the daemon's held-session stop ends it.
+func TestCloseOpensNoStreamHeldSinceItWasJudged(t *testing.T) {
+	srv := livesessiontest.New(t)
+	cfg, dir, id := srv.Config(t), t.TempDir(), sessionid.GenerateSessionID()
+	if _, err := livesession.Prepare(t.Context(), cfg, dir, livesession.OpenParams{SessionID: id, AwaitVerdict: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := livesession.Spool(t.Context(), dir, withPrompt(lines(0, 2)), livesession.SpoolOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := livesession.RecordVerdict(t.Context(), cfg, dir, id, sessionsummary.QualityCategoryShare, testBudget); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.WriteHoldMarker(dir, session.HoldManualPublishing, "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := livesession.Close(t.Context(), cfg, dir, "", testBudget); err != nil {
+		t.Fatal(err)
+	}
+
+	if calls := srv.Calls(); len(calls) != 0 {
+		t.Fatalf("a held session sent %d requests: %+v", len(calls), calls)
 	}
 }

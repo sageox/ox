@@ -222,6 +222,9 @@ func (l *LiveSessions) Tick(ctx context.Context) {
 			st, err := livesession.ReadState(dir)
 			switch {
 			case err != nil:
+			case st.AwaitingVerdict():
+				// nothing to send until finalize's verdict, and not tracked: a
+				// skip prunes the folder, which is no stream gone missing
 			case liveActive(st):
 				seen[dir] = st
 				l.request(ctx, dir)
@@ -382,6 +385,13 @@ func (l *LiveSessions) Spooled(ctx context.Context, sessionDir string) {
 	l.request(ctx, canonicalDir(sessionDir))
 }
 
+// RecordVerdict records finalize's quality verdict on the live stream of the
+// recording sessionID in dir (livesession.RecordVerdict). A stream judged
+// share is opened, sent and closed by the next tick.
+func (l *LiveSessions) RecordVerdict(ctx context.Context, dir, sessionID, category string) error {
+	return livesession.RecordVerdict(ctx, l.configFor(dir), dir, sessionID, category, livesession.VerdictBudget)
+}
+
 // Wait blocks until in-flight drains finish (shutdown and tests).
 func (l *LiveSessions) Wait() { l.wg.Wait() }
 
@@ -504,6 +514,11 @@ func (l *LiveSessions) step(ctx context.Context, dir string, started time.Time) 
 		// the stream, so no backoff, and nothing above Debug per tick
 		l.clearBackoff(dir)
 		log.DebugContext(ctx, "live_session_step_skipped", "reason", "awaiting_first_prompt")
+	case errors.Is(err, livesession.ErrAwaitingVerdict):
+		// expected until finalize judges the session; the tick after its
+		// verdict opens it, so no backoff
+		l.clearBackoff(dir)
+		log.DebugContext(ctx, "live_session_step_skipped", "reason", "awaiting_verdict")
 	case errors.Is(err, livesession.ErrUntrustedState):
 		// livesession logged it once at Error; nothing was sent or summarized.
 		// Backed off, never cleared: a forged state is refused again at most
@@ -565,6 +580,10 @@ func (l *LiveSessions) configFor(dir string) livesession.Config {
 
 // attempt runs one open-and-drain, or a close once stop asked for one.
 func (l *LiveSessions) attempt(ctx context.Context, dir string, st livesession.State) (livesession.DrainResult, error) {
+	if st.AwaitingVerdict() {
+		// before the summary below: no model runs for a session not yet judged
+		return livesession.DrainResult{}, livesession.ErrAwaitingVerdict
+	}
 	cfg := l.configFor(dir)
 	if st.Status == livesession.StatusClosing || st.CloseRequested {
 		// the summary runs the person's own model CLI over the spool, and this
