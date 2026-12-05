@@ -36,10 +36,10 @@ func Close(ctx context.Context, cfg Config, dir, summary string, budget time.Dur
 // someone may have deleted, must not publish them under the replacement).
 type Summary struct {
 	Text string
-	// QualityCategory is the summarizer's verdict on the session, as
-	// sessionsummary.SummarizeResponse.QualityCategory holds it, or empty when
-	// it reached none. A close that withholds Text (too large, or a secret in
-	// it) still sends it: it judges the session, not the text.
+	// QualityCategory is the summarizer's verdict on the session,
+	// sessionsummary.QualityCategorySkip or QualityCategoryShare, or empty when
+	// it reached neither. A close that withholds Text (too large, or a secret
+	// in it) still sends it: it judges the session, not the text.
 	QualityCategory string
 	// ConversationID is the conversation the summary was written for; empty
 	// means the one the close finds when it takes live.lock.

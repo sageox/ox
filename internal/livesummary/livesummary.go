@@ -139,11 +139,18 @@ func Summarize(ctx context.Context, runner agentwork.Runner, agent string, entri
 	return summaryOf(resp), nil
 }
 
-// summaryOf is resp's markdown and quality category. The markdown is never
-// empty: promptSummary titles its response, a model's skip comes here only
-// with summary text, and validation requires a shared summary's title.
+// summaryOf is resp's markdown, with its quality category when that is skip or
+// share. The markdown is never empty: promptSummary titles its response, a
+// model's skip comes here only with summary text, and validation requires a
+// shared summary's title.
 func summaryOf(resp *sessionsummary.SummarizeResponse) livesession.Summary {
-	return livesession.Summary{Text: Markdown(resp), QualityCategory: resp.QualityCategory}
+	summary := livesession.Summary{Text: Markdown(resp)}
+	// the category is model output and is not secret-scanned like the text
+	switch resp.QualityCategory {
+	case sessionsummary.QualityCategorySkip, sessionsummary.QualityCategoryShare:
+		summary.QualityCategory = resp.QualityCategory
+	}
+	return summary
 }
 
 // promptsShown and promptRunes bound promptSummary: a session summarized by

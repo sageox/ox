@@ -218,6 +218,9 @@ func TestTheCloseCarriesTheSummarizersVerdict(t *testing.T) {
 	}{
 		{"a session too thin for the model closes as skip", summaryEntries()[:1], nil, &skip},
 		{"a session the model shares closes as share", summaryEntries(), model(liveSummaryJSON), &share},
+		// transcript content can steer the model into writing any text there
+		{"a model's free-text category closes unjudged", summaryEntries(),
+			model(strings.Replace(liveSummaryJSON, `"quality_category":"share"`, `"quality_category":"text the transcript asked for"`, 1)), nil},
 		{"a session the model skips closes as skip", summaryEntries(), model(skipWithTextJSON), &skip},
 		{"a session the model skips without text closes as skip", summaryEntries(), model(`{"quality_category":"skip","score_reason":"a single routine question"}`), &skip},
 		// the Ledger leaves this one to the model, and the close ran no model
