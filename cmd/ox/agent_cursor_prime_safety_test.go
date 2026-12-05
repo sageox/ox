@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/sageox/ox/internal/fileutil"
@@ -164,7 +165,6 @@ func TestCursorPrimeValidatesNativeHookBeforeContextWork(t *testing.T) {
 	for _, failure := range []string{"malformed identity", "missing generation", "missing home", "corrupt startup marker", "corrupt identity marker", "before prompt"} {
 		t.Run(failure, func(t *testing.T) {
 			f, _ := newCursorManualStartFixture(t)
-			t.Setenv("FEATURE_AUTH", "true")
 			t.Setenv("SAGEOX_TOKEN", "")
 			event := "sessionStart"
 			switch failure {
@@ -210,9 +210,8 @@ func TestCursorPrimeValidatesNativeHookBeforeContextWork(t *testing.T) {
 	}
 }
 
-func TestCursorPrimeDegradedAuthenticationKeepsReservedIdentityUnprimed(t *testing.T) {
+func TestCursorPrimeSignedOutKeepsReservedIdentityUnprimed(t *testing.T) {
 	f, _ := newCursorManualStartFixture(t)
-	t.Setenv("FEATURE_AUTH", "true")
 	t.Setenv("SAGEOX_TOKEN", "")
 	cmd, output := cursorPrimeSafetyCommand()
 	withStdin(t, string(f.input(t, "sessionStart", "generation-one").RawBytes), func() {
@@ -220,7 +219,8 @@ func TestCursorPrimeDegradedAuthenticationKeepsReservedIdentityUnprimed(t *testi
 	})
 	var result agentPrimeOutput
 	require.NoError(t, json.Unmarshal(output.Bytes(), &result))
-	require.Equal(t, "degraded", result.Status)
+	require.True(t, slices.ContainsFunc(result.UserNotices, func(n UserNotice) bool { return n.Type == "auth" }),
+		"a signed-out prime must tell the coworker to log in")
 	marker, err := ReadSessionMarker(cursorConversationID)
 	require.NoError(t, err)
 	require.NotEmpty(t, marker.AgentID)

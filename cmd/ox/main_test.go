@@ -175,7 +175,7 @@ func TestCLIOutputWriteFailures(t *testing.T) {
 			if tt.destination == "closed_pipe" && runtime.GOOS == "windows" {
 				t.Skip("Windows does not use Unix SIGPIPE semantics")
 			}
-			env := append(noInputCLIEnv(t), "FEATURE_CLOUD=false", "FEATURE_AUTH=false", "CLICOLOR_FORCE=0")
+			env := append(noInputCLIEnv(t), "FEATURE_CLOUD=false", "CLICOLOR_FORCE=0")
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			cmd := testguard.OxCmdContext(t, ctx, oxBin, t.TempDir(), env, tt.args...)
@@ -236,7 +236,7 @@ func TestCLIInvalidSubcommands(t *testing.T) {
 	// paths. The typo cases below cover ordinary and runnable groups.
 	for _, group := range []string{"", "agent hooks", "plan feedback", "bubble"} {
 		t.Run(group, func(t *testing.T) {
-			env := append(noInputCLIEnv(t), "FEATURE_CLOUD=false", "FEATURE_AUTH=false")
+			env := append(noInputCLIEnv(t), "FEATURE_CLOUD=false")
 			args := append(strings.Fields(group), "unexpected-command", "--json")
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
@@ -281,7 +281,7 @@ func TestCLIInvalidSubcommands(t *testing.T) {
 		{"invalid flag", []string{"plan", "--invalid-flag"}, "unknown flag: --invalid-flag", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			env := append(noInputCLIEnv(t), "FEATURE_CLOUD=false", "FEATURE_AUTH=false")
+			env := append(noInputCLIEnv(t), "FEATURE_CLOUD=false")
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			cmd := testguard.OxCmdContext(t, ctx, oxBin, t.TempDir(), env, tt.args...)

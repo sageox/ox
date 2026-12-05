@@ -18,6 +18,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// doctorReportHasFailedCheck reports whether any category holds a failed check
+// with the given display name.
+func doctorReportHasFailedCheck(report JSONDoctorOutput, name string) bool {
+	for _, c := range report.Categories {
+		for _, check := range c.Checks {
+			if check.Name == name && check.Status == "failed" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // A failed doctor report must stop a shell pipeline in text and JSON modes,
 // including setup failures that return before the regular checks run.
 func TestDoctorExitCLI(t *testing.T) {
@@ -30,7 +43,7 @@ func TestDoctorExitCLI(t *testing.T) {
 		}
 		for _, mode := range modes {
 			t.Run(scenario+"/"+mode, func(t *testing.T) {
-				env := append(noInputCLIEnv(t), "OX_NO_DAEMON=1", "FEATURE_CLOUD=false", "FEATURE_AUTH=false", "OX_JSON=")
+				env := append(noInputCLIEnv(t), "OX_NO_DAEMON=1", "FEATURE_CLOUD=false", "OX_JSON=")
 				dir := t.TempDir()
 				if scenario != "outside_repo" {
 					dir = testGitRepo(t)
@@ -39,9 +52,6 @@ func TestDoctorExitCLI(t *testing.T) {
 					project := config.GetDefaultProjectConfig()
 					project.RepoID = "repo_doctor_exit"
 					require.NoError(t, config.SaveProjectConfig(dir, project))
-				}
-				if scenario == "unauthenticated" {
-					env = append(env, "FEATURE_AUTH=true")
 				}
 				args := []string{"doctor", "--no-input", "--no-interactive"}
 				switch mode {
@@ -89,9 +99,16 @@ func TestDoctorExitCLI(t *testing.T) {
 				assert.True(t, report.Summary.HasFailed)
 				assert.Positive(t, report.Summary.Failed)
 				assert.NotContains(t, stderr.String(), "Error:", "the JSON report already explains the failed checks")
-				if scenario == "failed_checks" {
+				switch scenario {
+				case "failed_checks":
 					assert.Greater(t, len(report.Categories), 1, "must reach the regular check pipeline, not the setup gate")
-				} else {
+				case "unauthenticated":
+					// A lapsed login in an initialized project must not stop at the
+					// setup gate: that would hide every local repair. The regular
+					// pipeline reports it as a failed authentication check.
+					assert.Greater(t, len(report.Categories), 1, "a signed-out initialized project must reach the regular check pipeline")
+					assert.True(t, doctorReportHasFailedCheck(report, "Logged in"), "the regular pipeline must report the missing login")
+				default:
 					require.Len(t, report.Categories, 1)
 					assert.Equal(t, "Setup", report.Categories[0].Name)
 				}
