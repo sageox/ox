@@ -2394,8 +2394,18 @@ func (s *daemonServiceImpl) PublishMurmur(payload MurmurPayload) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if err := s.commitMurmur(ctx, payload); err != nil {
-			s.d.logger.Warn("murmur publish failed", "error", err, "rel_path", payload.RelPath)
+		err := s.commitMurmur(ctx, payload)
+		if err == nil {
+			return
+		}
+		s.d.logger.Warn("murmur publish failed", "error", err, "rel_path", payload.RelPath)
+		if errors.Is(err, errMurmurRejected) {
+			return // invalid or untrusted payload: never queue it
+		}
+		// The file is already staged, so nothing else would retry it. Queue it so
+		// the outbox drain commits it on a later sync cycle, once the cause is fixed.
+		if qerr := writeOutboxMurmur(MurmurOutboxDir(payload.TargetDir), payload); qerr != nil {
+			s.d.logger.Warn("murmur outbox enqueue failed", "error", qerr, "rel_path", payload.RelPath)
 		}
 	}()
 }
@@ -2410,10 +2420,10 @@ func (s *daemonServiceImpl) commitMurmur(ctx context.Context, payload MurmurPayl
 	// TargetDir against the workspace registry allow-list and ensure RelPath
 	// cannot escape the workspace via traversal.
 	if !s.isAllowedWorkspaceTarget(payload.TargetDir) {
-		return fmt.Errorf("target_dir not in workspace registry: %s", payload.TargetDir)
+		return fmt.Errorf("%w: target_dir not in workspace registry: %s", errMurmurRejected, payload.TargetDir)
 	}
 	if err := validateMurmurRelPath(payload.TargetDir, payload.RelPath); err != nil {
-		return fmt.Errorf("rel_path validation failed: %w", err)
+		return fmt.Errorf("%w: rel_path validation failed: %w", errMurmurRejected, err)
 	}
 	if err := writeAndCommitMurmur(ctx, payload.TargetDir, payload); err != nil {
 		if errors.Is(err, errMurmurWorkspaceBusy) {
@@ -2429,6 +2439,10 @@ func (s *daemonServiceImpl) commitMurmur(ctx context.Context, payload MurmurPayl
 
 var errMurmurWorkspaceBusy = errors.New("murmur workspace is locked for GC or another murmur commit")
 
+// errMurmurRejected marks a payload that failed validation before any write.
+// Such payloads are dropped, never queued for retry.
+var errMurmurRejected = errors.New("murmur payload rejected")
+
 // writeAndCommitMurmur writes the murmur file to disk (the daemon owns all I/O)
 // and commits it, scoped to the murmur's own path. The caller MUST have already
 // validated targetDir and payload.RelPath. Shared by the IPC path and the
@@ -2439,7 +2453,7 @@ var errMurmurWorkspaceBusy = errors.New("murmur workspace is locked for GC or an
 // ride along into this murmur's commit.
 func writeAndCommitMurmur(ctx context.Context, targetDir string, payload MurmurPayload) error {
 	if _, err := decodeMurmurPayload(payload); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errMurmurRejected, err)
 	}
 
 	// Exclude GC from before it captures local state until it finishes the
