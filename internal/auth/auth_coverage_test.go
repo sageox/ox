@@ -374,13 +374,15 @@ func TestSaveAndLoadAuthStore_RoundTrip(t *testing.T) {
 	assert.Equal(t, "u1", loaded.UserInfo.UserID)
 }
 
-// --- RequireAuth: authenticated path with expired token ---
+// --- IsAuthenticated: a stored login that can no longer be refreshed ---
 
-func TestRequireAuth_AuthRequired_ExpiredToken(t *testing.T) {
+// TestIsAuthenticated_ExpiredLoginReportsRefreshFailure proves a lapsed login
+// is reported as an error, not as "never logged in". Prime and doctor tell the
+// coworker their login expired only because the two are distinguishable.
+func TestIsAuthenticated_ExpiredLoginReportsRefreshFailure(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: HTTP timeouts")
 	}
-	t.Setenv("FEATURE_AUTH", "true")
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
 	// save expired token without refresh token
@@ -390,10 +392,10 @@ func TestRequireAuth_AuthRequired_ExpiredToken(t *testing.T) {
 	}
 	require.NoError(t, SaveToken(token))
 
-	err := RequireAuth()
-	// expired token with no refresh = not authenticated
+	ok, err := IsAuthenticated()
+	assert.False(t, ok)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "authentication required")
+	assert.Contains(t, err.Error(), "token refresh failed")
 }
 
 // --- IsExpired edge cases ---
