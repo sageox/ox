@@ -37,6 +37,10 @@ type SessionLookup struct {
 	AgentID        string    // agent identifier (required)
 	Since          time.Time // filter to sessions created after this time (required)
 	AgentSessionID string    // adapter-native session UUID if known (optional)
+	// StartedAt is when the recording began (optional): an adapter that judges
+	// a transcript's ownership judges only what the recording can capture, what
+	// was written after it. The zero time judges the whole transcript.
+	StartedAt time.Time
 }
 
 // Validate checks that SessionLookup fields are well-formed.

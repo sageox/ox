@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/sageox/ox/pkg/adapterruntime"
@@ -88,7 +89,7 @@ func handleInfo() (*adapterprotocol.InfoResponse, error) {
 }
 
 func handleFindSession(p adapterprotocol.FindSessionParams) (*adapterprotocol.FindSessionResult, error) {
-	sessionFile, offset, err := findSessionFile(p.RepoRoot, p.AgentID, p.Since, p.AgentSessionID)
+	sessionFile, offset, err := findSessionFile(p.RepoRoot, p.AgentID, p.Since, p.AgentSessionID, parseSessionSince(p.StartedAt))
 	if errors.Is(err, errNoTranscript) {
 		return &adapterprotocol.FindSessionResult{}, nil
 	} else if err != nil {
@@ -106,7 +107,7 @@ func handleImportSession(p adapterprotocol.ImportSessionParams) (*adapterprotoco
 	}
 
 	// use the existing find logic with the session ID as the native identifier
-	path, _, err := findSessionFile(p.RepoRoot, "", "", p.SessionID)
+	path, _, err := findSessionFile(p.RepoRoot, "", "", p.SessionID, time.Time{})
 	if err != nil {
 		return nil, fmt.Errorf("session %q not found: %w", p.SessionID, err)
 	}
@@ -124,7 +125,7 @@ func handleImportSession(p adapterprotocol.ImportSessionParams) (*adapterprotoco
 
 func handleCapturePrior(p adapterprotocol.CapturePriorParams) (*adapterprotocol.CapturePriorResult, error) {
 	// find the session file (direct lookup if session ID provided, else most recent)
-	path, _, err := findSessionFile(p.RepoRoot, "", "", p.SessionID)
+	path, _, err := findSessionFile(p.RepoRoot, "", "", p.SessionID, time.Time{})
 	if err != nil {
 		return nil, fmt.Errorf("session not found: %w", err)
 	}

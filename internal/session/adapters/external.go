@@ -141,6 +141,9 @@ func (ea *ExternalAdapter) FindSessionFile(lookup SessionLookup) (string, error)
 	if lookup.AgentSessionID != "" {
 		args = append(args, "--agent-session-id", lookup.AgentSessionID)
 	}
+	if !lookup.StartedAt.IsZero() {
+		args = append(args, "--started-at", lookup.StartedAt.UTC().Format(time.RFC3339Nano))
+	}
 	out, err := ea.execOneShot("find-session", args...)
 	if err != nil {
 		return "", err
