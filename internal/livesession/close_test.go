@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -333,15 +334,23 @@ func TestRecordVerdictLeavesOtherStreamsAlone(t *testing.T) {
 
 // Failure prevented: a brief follow-up in a resumed conversation, judged skip
 // on its own, hid the whole conversation from teammates, the earlier part they
-// already saw included. The follow-up's skip is not sent, so the earlier
-// verdict stands; its share is sent.
+// already saw included; or, its reopen refused (a conversation of its own
+// again), lost the skip that was its own. A resumed stream's skip is not sent,
+// so the earlier verdict stands; its share is sent.
 func TestRecordVerdictOfAResumedConversation(t *testing.T) {
-	cases := []struct{ first, resumed, want string }{
-		{sessionsummary.QualityCategoryShare, sessionsummary.QualityCategorySkip, sessionsummary.QualityCategoryShare},
-		{"", sessionsummary.QualityCategoryShare, sessionsummary.QualityCategoryShare},
+	cases := []struct {
+		name             string
+		first, resumed   string
+		refused          bool // the server refuses the reopen
+		wantEarlier      string
+		wantOwnOnRefusal string
+	}{
+		{"skip", sessionsummary.QualityCategoryShare, sessionsummary.QualityCategorySkip, false, sessionsummary.QualityCategoryShare, ""},
+		{"share", "", sessionsummary.QualityCategoryShare, false, sessionsummary.QualityCategoryShare, ""},
+		{"skip, reopen refused", sessionsummary.QualityCategoryShare, sessionsummary.QualityCategorySkip, true, sessionsummary.QualityCategoryShare, sessionsummary.QualityCategorySkip},
 	}
 	for _, tc := range cases {
-		t.Run(tc.resumed, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			s := newStopped(t)
 			if tc.first != "" {
 				if err := livesession.RecordVerdict(t.Context(), s.cfg, s.dir, s.st.SessionID, tc.first, testBudget); err != nil {
@@ -353,12 +362,19 @@ func TestRecordVerdictOfAResumedConversation(t *testing.T) {
 			if err := os.Mkdir(dir2, 0o755); err != nil {
 				t.Fatal(err)
 			}
+			// the recording's own header, which a refused reopen restores
+			if err := os.WriteFile(filepath.Join(dir2, "raw.jsonl"), []byte(`{"type":"header","metadata":{"session_id":"second"}}`+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			second := sessionid.GenerateSessionID()
 			if _, err := livesession.PrepareReopen(t.Context(), s.cfg, dir2, livesession.OpenParams{SessionID: second}, s.source(t, s.st.SessionID)); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := livesession.Spool(t.Context(), dir2, withPrompt(lines(10, 11)), livesession.SpoolOptions{}); err != nil {
 				t.Fatal(err)
+			}
+			if tc.refused {
+				s.srv.RefuseNextReopen(http.StatusConflict, sessionstream.ReasonInvalidRequest, sessionstream.ActionStop)
 			}
 
 			if err := livesession.RecordVerdict(t.Context(), s.cfg, dir2, second, tc.resumed, testBudget); err != nil {
@@ -368,8 +384,14 @@ func TestRecordVerdictOfAResumedConversation(t *testing.T) {
 				t.Fatalf("close of the resumed stream: %+v %v", res, err)
 			}
 
-			if got := s.srv.Verdict(s.st.ConversationID); got != tc.want {
-				t.Fatalf("the conversation's verdict on SageOx is %q, want %q", got, tc.want)
+			if got := s.srv.Verdict(s.st.ConversationID); got != tc.wantEarlier {
+				t.Fatalf("the earlier conversation's verdict on SageOx is %q, want %q", got, tc.wantEarlier)
+			}
+			if tc.refused {
+				own, _ := livesession.ConversationID(second)
+				if got := s.srv.Verdict(own); got != tc.wantOwnOnRefusal {
+					t.Fatalf("the refused reopen's own conversation's verdict is %q, want %q", got, tc.wantOwnOnRefusal)
+				}
 			}
 		})
 	}

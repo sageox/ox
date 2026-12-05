@@ -223,12 +223,9 @@ const VerdictBudget = 15 * time.Second
 //
 // Any other stream still to finish keeps the verdict for its close, and one
 // already closed gets it on a repeated close: the one request this sends. Such
-// a stream gets no "", and no skip if it resumes a conversation (SeedBytes):
-// that skip judged only the resumed part, and would hide the earlier part
-// teammates already saw. One still waiting to reopen keeps its skip until the
-// wait resolves, which drops it if the stream adopts the earlier conversation
-// (reopenAwaited). A folder holding another recording's stream, or none, is
-// left alone.
+// a stream gets no "". A close never sends the skip of a stream that resumes an
+// earlier conversation (sentVerdict). A folder holding another recording's
+// stream, or none, is left alone.
 func RecordVerdict(ctx context.Context, cfg Config, dir, sessionID, category string, budget time.Duration) error {
 	cfg, err := cfg.withDefaults()
 	if err != nil {
@@ -256,7 +253,7 @@ func RecordVerdict(ctx context.Context, cfg Config, dir, sessionID, category str
 			// finalize runs once the recording ended, so the stream opens, sends
 			// its spool and closes in one go
 			s.st.CloseRequested = true
-		case category == "", !share && st.SeedBytes > 0:
+		case category == "":
 			return nil
 		case st.Status == StatusClosed:
 			return s.closeAgain(ctx, category)
@@ -268,6 +265,18 @@ func RecordVerdict(ctx context.Context, cfg Config, dir, sessionID, category str
 	})
 }
 
+// sentVerdict is the verdict a close of st carries: category, except the skip
+// of a stream that restates an earlier conversation (SeedBytes). That skip
+// judged only the resumed part, and would hide the earlier part teammates
+// already saw. Decided when the close is sent, so a stream whose reopen was
+// refused (a conversation of its own again) still sends its skip.
+func sentVerdict(st State, category string) string {
+	if category != sessionsummary.QualityCategoryShare && st.SeedBytes > 0 {
+		return ""
+	}
+	return category
+}
+
 // closeAgain sends a closed stream's close again, carrying category: the
 // server takes a repeated close's quality category as the session's. The
 // close was accepted for the spool's first Acked bytes, so it is sent for
@@ -275,7 +284,7 @@ func RecordVerdict(ctx context.Context, cfg Config, dir, sessionID, category str
 func (s *session) closeAgain(ctx context.Context, category string) error {
 	// under live.lock, as heldAtClose: a hold placed since finalize checked
 	// keeps the verdict, derived from the transcript, off SageOx
-	if oxsession.IsHeld(s.dir) {
+	if oxsession.IsHeld(s.dir) || sentVerdict(s.st, category) == "" {
 		return nil
 	}
 	if err := authorize(ctx, s.cfg, s.dir, s.st); err != nil {
@@ -425,7 +434,7 @@ func (s *session) finish(ctx context.Context, summary string, res *DrainResult) 
 		}
 		err = s.c.Close(ctx, s.st.ConversationID, sessionstream.CloseRequest{
 			LayerID: s.st.LayerID, StoredThrough: size, StreamSHA256: sum, Summary: summary,
-			QualityCategory: s.st.QualityCategory,
+			QualityCategory: sentVerdict(s.st, s.st.QualityCategory),
 		})
 		if err == nil {
 			s.log().InfoContext(ctx, "live_session_closed", "stored_through", size)
