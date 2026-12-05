@@ -963,7 +963,7 @@ func (s *SyncScheduler) Start(ctx context.Context) {
 	}
 
 	// CLI settings polling — fetch feature flags from cloud API on a background interval.
-	// Uses CLISettingsMaxAge (1h) as the ticker interval; SettingsFetcher deduplicates internally.
+	// Uses CLISettingsMaxAge (1h) as the ticker interval.
 	var settingsTicker *time.Ticker
 	var settingsChan <-chan time.Time
 	if s.settingsFetcher != nil {
