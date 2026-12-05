@@ -95,9 +95,9 @@ const (
 	// so the stream was never opened and the server never saw it. A prime or
 	// a /clear boundary alone is no session a teammate should see.
 	StatusEmpty Status = "empty"
-	// StatusSkipped: finalize judged the session of a stream that waited for
-	// its verdict (State.AwaitVerdict) not worth sharing. Nothing was sent,
-	// and nothing will be.
+	// StatusSkipped: finalize did not judge the session of a stream that
+	// waited for its verdict (State.AwaitVerdict) worth sharing: it judged it
+	// skip, or could not judge it. Nothing was sent, and nothing will be.
 	StatusSkipped Status = "skipped"
 )
 

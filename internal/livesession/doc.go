@@ -10,10 +10,10 @@
 //
 // An AI teammate's stream (State.AwaitVerdict, a recording under a team token)
 // also waits for finalize's quality verdict (ErrAwaitingVerdict until then):
-// RecordVerdict ends it unsent on skip (StatusSkipped), and on share the
-// daemon opens it with the verdict, sends the whole spool and closes it.
-// Every close carries the verdict, and a stream finalize judged after it
-// closed gets it on a repeated close.
+// RecordVerdict ends it unsent on anything but share (StatusSkipped), and on
+// share the daemon opens it with the verdict, sends the whole spool and
+// closes it. Any other stream's close carries the verdict, and one finalize
+// judged after it closed gets it on a repeated close.
 //
 // Nothing here may break or slow the v1 git push: every network call is bounded
 // by a caller-supplied budget, and every failure degrades to "retry later". One

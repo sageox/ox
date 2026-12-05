@@ -42,11 +42,13 @@ append or close) until finalize's quality verdict:
 |---|---|
 | none yet | Stays on this machine. A recording that never finalizes is never sent. |
 | `share` | The daemon's next step opens it with `quality_category: "share"` (a teammate's open without it is refused), sends the whole spool and closes it, carrying the verdict. |
-| `skip` (LLM, prefilter or discard threshold) | Ends unsent (`skipped`); the cache prune removes it with the session. |
+| `skip` (LLM, prefilter or discard threshold), or none (the summary failed validation) | Ends unsent (`skipped`); the cache prune removes it with the session. |
 
 People's streams still stream as they happen. When the daemon's finalize judges a person's
 session, the stream's close carries the verdict, or a repeated close does when the stream had
-already closed.
+already closed. A stream that resumes a conversation sends no `skip`: that verdict judged only
+the resumed part. A repeated close that hears the session was deleted on SageOx holds it on
+this machine, as any other request does.
 
 **The "tail, never tee" rule predates ADR-247.** It protected capture from a MoQ tailer.
 ADR-247 keeps that protection by ordering instead of tailing.

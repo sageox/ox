@@ -212,14 +212,21 @@ func RequestCloseOfEnded(dir, sessionID string) (bool, error) {
 // VerdictBudget bounds RecordVerdict: its lock wait and the repeated close.
 const VerdictBudget = 15 * time.Second
 
-// RecordVerdict records finalize's quality verdict (share or skip) on the live
-// stream of the recording sessionID in dir; the first verdict a stream gets
-// stands. A stream that waits for it (State.AwaitVerdict) ends here on skip,
-// with nothing sent (StatusSkipped). On share its close is requested, so the
-// daemon's next step opens it with the verdict, sends the whole spool and
-// closes it. Any other stream still to finish keeps the verdict for its close,
-// and one already closed gets it on a repeated close: the one request this
-// sends. A folder holding another recording's stream, or none, is left alone.
+// RecordVerdict records finalize's quality verdict on the live stream of the
+// recording sessionID in dir: share, skip, or "" when finalize could not judge
+// the session. The first verdict a stream gets stands.
+//
+// A stream that waits for it (State.AwaitVerdict) ends here, with nothing
+// sent, on anything but share (StatusSkipped). On share its close is
+// requested, so the daemon's next step opens it with the verdict, sends the
+// whole spool and closes it.
+//
+// Any other stream still to finish keeps the verdict for its close, and one
+// already closed gets it on a repeated close: the one request this sends. Such
+// a stream gets no "", and no skip if it resumes a conversation (SeedBytes):
+// that skip judged only the resumed part, and would hide the earlier part
+// teammates already saw. A folder holding another recording's stream, or none,
+// is left alone.
 func RecordVerdict(ctx context.Context, cfg Config, dir, sessionID, category string, budget time.Duration) error {
 	cfg, err := cfg.withDefaults()
 	if err != nil {
@@ -238,18 +245,21 @@ func RecordVerdict(ctx context.Context, cfg Config, dir, sessionID, category str
 		case st.SessionID != sessionID || st.QualityCategory != "":
 			return nil
 		}
+		share := category == sessionsummary.QualityCategoryShare
 		s := &session{cfg: cfg, dir: dir, st: st}
 		switch {
+		case st.AwaitVerdict && st.Status == StatusPending && !share:
+			s.st.Status, s.st.CloseRequested = StatusSkipped, false
+		case st.AwaitVerdict && st.Status == StatusPending:
+			// finalize runs once the recording ended, so the stream opens, sends
+			// its spool and closes in one go
+			s.st.CloseRequested = true
+		case category == "", !share && st.SeedBytes > 0:
+			return nil
 		case st.Status == StatusClosed:
 			return s.closeAgain(ctx, category)
 		case st.Status != StatusPending && !st.active():
 			return nil // deleted, disabled, empty or skipped: nothing left to carry it
-		case st.AwaitVerdict && category != sessionsummary.QualityCategoryShare:
-			s.st.Status, s.st.CloseRequested = StatusSkipped, false
-		case st.AwaitVerdict:
-			// finalize runs once the recording ended, so the stream opens, sends
-			// its spool and closes in one go
-			s.st.CloseRequested = true
 		}
 		s.st.QualityCategory = category
 		return s.persist()
@@ -280,6 +290,14 @@ func (s *session) closeAgain(ctx context.Context, category string) error {
 	if err := c.Close(ctx, s.st.ConversationID, sessionstream.CloseRequest{
 		LayerID: s.st.LayerID, StoredThrough: s.st.Acked, StreamSHA256: h.Sum(), QualityCategory: category,
 	}); err != nil {
+		// a session deleted on SageOx since its close is held here, never
+		// published, as when any other request hears it (deletedByServer)
+		var api *sessionstream.APIError
+		if errors.As(err, &api) {
+			if done, terr := s.terminal(ctx, api); done || terr != nil {
+				return terr
+			}
+		}
 		return fmt.Errorf("send verdict on a repeated close: %w", err)
 	}
 	s.st.QualityCategory = category

@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -81,7 +82,9 @@ const substantiveTurns = `{"type":"user","content":"Walk me through how the daem
 // quality check said, or one judged worth sharing never did. Finalize's
 // verdict, by any of its routes, decides the stream: share asks for the open
 // and close, and every skip route ends it on this machine and prunes it,
-// with nothing ever sent.
+// with nothing ever sent. So does a summary that fails validation, or one with
+// a category other than share and skip, which the Ledger still keeps: only
+// share sends.
 func TestFinalize_VerdictDecidesTheTeammatesStream(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -93,6 +96,8 @@ func TestFinalize_VerdictDecidesTheTeammatesStream(t *testing.T) {
 		{"judged skip", substantiveTurns, verdictSkipOutput, false},
 		{"prefilter skip", `{"type":"user","content":"hi","seq":1}` + "\n", "", false},
 		{"below the discard threshold", substantiveTurns, lowScoreOutput, false},
+		{"a summary that fails validation", substantiveTurns, "I could not read the session.", false},
+		{"a category other than share and skip", substantiveTurns, strings.Replace(verdictShareOutput, `"share"`, `"local_only"`, 1), false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -153,4 +158,24 @@ func TestFinalize_AVerdictTheServerCannotTakeStillDiscards(t *testing.T) {
 
 	assert.Empty(t, f.srv.Verdict(st.ConversationID), "precondition: the verdict never reached the server")
 	assert.NoDirExists(t, f.cacheDir, "the discard still prunes the session")
+}
+
+// Failure prevented: a session someone deleted on SageOx after its live close
+// was published to the Ledger anyway. The verdict's repeated close hears the
+// delete, and finalize then keeps the session on this machine, unpublished.
+func TestFinalize_ADeleteHeardByTheVerdictKeepsTheSessionLocal(t *testing.T) {
+	f := newVerdictFixture(t, substantiveTurns, false)
+	_, err := livesession.Open(t.Context(), f.cfg, f.cacheDir, livesession.OpenParams{SessionID: f.sessionID})
+	require.NoError(t, err)
+	_, err = livesession.Close(t.Context(), f.cfg, f.cacheDir, "", 5*time.Second)
+	require.NoError(t, err)
+	st, err := livesession.ReadState(f.cacheDir)
+	require.NoError(t, err)
+	f.srv.DeleteSession(st.ConversationID) // the owner deletes it on SageOx
+
+	f.finalize(t, verdictShareOutput)
+
+	assert.NoDirExists(t, filepath.Join(f.ledgerPath, "sessions", f.name), "a session deleted on SageOx is never published")
+	assert.FileExists(t, filepath.Join(f.cacheDir, "raw.jsonl"), "it stays on this machine")
+	assert.True(t, livesession.WasDeletedOnServer(f.cacheDir), "and is recorded as deleted there")
 }

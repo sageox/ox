@@ -1818,7 +1818,13 @@ func (h *SessionFinalizeHandler) ProcessResult(item *WorkItem, result *RunResult
 		disposition = session.QualityUpload
 	}
 	// before the discard below prunes the folder, which holds the live stream
-	h.recordLiveVerdict(payload, disposition)
+	h.recordLiveVerdict(payload, liveVerdict(summaryResp, scored, disposition))
+	// again after the verdict: its repeated close can hear that the session was
+	// deleted on SageOx, which holds it here
+	if sessionHeldLocally(payload) {
+		h.logger.Info("session finalize dropped: session is held on this machine", "session", sessionName)
+		return nil
+	}
 
 	if disposition == session.QualityDiscard {
 		if isGitTrackedLedgerSession(payload.SessionDir, payload.LedgerPath) {
@@ -4744,17 +4750,29 @@ func (h *SessionFinalizeHandler) keepLocal(p *SessionFinalizePayload) bool {
 	return sessionHeldLocally(p) || (h.manualPublishing() && h.holdIfUnpublished(p.SessionDir, p.LedgerPath, true))
 }
 
-// recordLiveVerdict records disposition, as share or skip, on the live stream
-// in the session's folder. A failure is logged, never a failed finalize: an AI
-// teammate's stream then stays on this machine, and a person's session has no
-// verdict on SageOx.
-func (h *SessionFinalizeHandler) recordLiveVerdict(payload *SessionFinalizePayload, disposition session.QualityDisposition) {
+// liveVerdict is finalize's verdict as the live stream takes it: share or
+// skip, or "" when finalize reached neither. The Ledger keeps a fallback stub
+// (unscored) and a category other than share and skip, but neither is a
+// verdict that may send an AI teammate's session.
+func liveVerdict(resp *session.SummarizeResponse, scored bool, disposition session.QualityDisposition) string {
+	switch {
+	case resp.QualityCategory == sessionsummary.QualityCategoryShare, resp.QualityCategory == sessionsummary.QualityCategorySkip:
+		return resp.QualityCategory
+	case resp.QualityCategory != "" || !scored:
+		return ""
+	case disposition == session.QualityDiscard:
+		return sessionsummary.QualityCategorySkip
+	}
+	return sessionsummary.QualityCategoryShare
+}
+
+// recordLiveVerdict records category, finalize's verdict or "" for none, on
+// the live stream in the session's folder. A failure is logged, never a failed
+// finalize: an AI teammate's stream then stays on this machine, and a person's
+// session has no verdict on SageOx.
+func (h *SessionFinalizeHandler) recordLiveVerdict(payload *SessionFinalizePayload, category string) {
 	if h.liveVerdict == nil {
 		return
-	}
-	category := sessionsummary.QualityCategoryShare
-	if disposition == session.QualityDiscard {
-		category = sessionsummary.QualityCategorySkip
 	}
 	if err := h.liveVerdict(payload.SessionDir, session.ReadHeaderSessionID(payload.RawPath), category); err != nil {
 		h.logger.Warn("live stream verdict not recorded",

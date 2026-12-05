@@ -31,8 +31,8 @@ var ErrAwaitingPrompt = errors.New("live stream not opened: no human prompt capt
 
 // ErrAwaitingVerdict means a stream that waits for finalize's verdict
 // (State.AwaitVerdict) was not opened because it has not been judged share.
-// Nothing was sent. RecordVerdict ends it on skip, or requests its close on
-// share, which the daemon's next step finishes.
+// Nothing was sent. RecordVerdict ends it on anything but share, or requests
+// its close on share, which the daemon's next step finishes.
 var ErrAwaitingVerdict = errors.New("live stream not opened: waiting for the session's quality verdict")
 
 // OpenParams names the session being streamed.
