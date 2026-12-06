@@ -326,16 +326,7 @@ func expressionKeywords(expression *regexp.Regexp) []string {
 
 var redactionMarker = regexp.MustCompile(`^\[REDACTED(?:_[A-Z0-9_-]+)?\]$`)
 
-func masked(v string) bool { return v == "" || redactionMarker.MatchString(bare(v)) }
-
-// bare is a value without the quotes or markdown around it. An unquoted value
-// runs to the next space, so a summary's "| `API_KEY=[REDACTED_SECRET]` |" or
-// "(API_KEY=[REDACTED_SECRET])." hands over the marker with a backtick, bold
-// asterisks, a closing parenthesis or a full stop glued to it. Only the ends
-// are trimmed: a value with anything else around the marker is checked whole.
-func bare(v string) string {
-	return strings.TrimRight(strings.TrimLeft(v, "\"'`*"), "\"'`*).")
-}
+func masked(v string) bool { return v == "" || redactionMarker.MatchString(strings.Trim(v, "\"'")) }
 
 // envPlaceholder matches values that name where a credential goes and hold
 // none: a words-only <slot>, or a ${NAME} / $NAME reference (unbraced only in
@@ -346,7 +337,21 @@ var envPlaceholder = regexp.MustCompile(`^(?:<[A-Za-z]+(?:[ _.-][A-Za-z]+)*>|\$\
 
 // unassigned reports a sensitive environment value that carries no credential.
 func unassigned(v string) bool {
-	return masked(v) || envPlaceholder.MatchString(bare(v))
+	return masked(v) || envPlaceholder.MatchString(strings.Trim(v, "\"'"))
+}
+
+// unassignedInText is unassigned for the value of a NAME=value found in text.
+// An unquoted value there runs to the next space, so a summary's
+// "| `API_KEY=[REDACTED_SECRET]` |" or "(API_KEY=[REDACTED_SECRET])." hands
+// over the marker with a backtick, bold asterisks, a closing parenthesis or a
+// full stop glued to it. Those are trimmed from the ends of an unquoted value
+// only. A quoted value, a decoded JSON field and a catalog match keep every
+// character, since there the punctuation can be part of the credential.
+func unassignedInText(v string) bool {
+	if len(v) < 2 || v[0] != '"' && v[0] != '\'' || v[len(v)-1] != v[0] {
+		v = strings.TrimRight(strings.TrimLeft(v, "\"'`*"), "\"'`*).")
+	}
+	return unassigned(v)
 }
 
 func sensitiveName(n string) bool {
@@ -498,7 +503,7 @@ func redactDirectEnv(text string, found, values map[string]bool) string {
 	for i := len(envMatches) - 1; i >= 0; i-- {
 		m := envMatches[i]
 		name, value := out[m[2]:m[3]], out[m[4]:m[5]]
-		if !sensitiveName(name) || unassigned(value) || jsonRecord(matchLines(out, m[0], m[1])) {
+		if !sensitiveName(name) || unassignedInText(value) || jsonRecord(matchLines(out, m[0], m[1])) {
 			continue
 		}
 		rememberValue(values, strings.Trim(value, "\"'"))

@@ -376,7 +376,8 @@ func TestSensitiveEnvPlaceholdersAreNotCredentialValues(t *testing.T) {
 // TestMarkersAndPlaceholdersInMarkdownAreNotCredentialValues verifies a
 // redaction marker or placeholder that a summary quotes in inline code, bold,
 // parentheses or at the end of a sentence is not a credential value, while a
-// literal value in the same place still is.
+// literal value in the same place, or a quoted or JSON value that only looks
+// like one, still is.
 // Failure prevented: a summary row such as
 // | `POSTGRES_PASSWORD=[REDACTED_SECRET]` | Deleted | hands the guard the
 // marker with the closing backtick glued to it, and publication refuses the
@@ -408,6 +409,22 @@ func TestMarkersAndPlaceholdersInMarkdownAreNotCredentialValues(t *testing.T) {
 	} {
 		if _, found := RedactText(input); !slices.Contains(found, "sensitive-env-value") {
 			t.Errorf("%q: text glued to a marker accepted", input)
+		}
+	}
+	// Only an unquoted value in text is trimmed. In a quoted value or a decoded
+	// JSON field the punctuation is part of the value, so a placeholder with
+	// any of it on the end is a literal.
+	ref := "${X" + syntheticAlnum("markdown/ref", 16) + "}"
+	for _, end := range []string{".", ")", "`", "*"} {
+		for _, input := range []string{
+			`{"POSTGRES_PASSWORD":"` + ref + end + `"}`,
+			`{"name":"POSTGRES_PASSWORD","value":"` + ref + end + `"}`,
+			`POSTGRES_PASSWORD="` + ref + end + `"`,
+			`POSTGRES_PASSWORD='` + ref + end + `'`,
+		} {
+			if _, found := RedactText(input); !slices.Contains(found, "sensitive-env-value") {
+				t.Errorf("%q: punctuation inside the value read as markdown", input)
+			}
 		}
 	}
 }
