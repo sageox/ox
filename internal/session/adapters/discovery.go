@@ -123,32 +123,8 @@ func DiscoverExternalAdapters() []*ExternalAdapter {
 			}
 
 			binaryPath := filepath.Join(dir, name)
-
-			// verify executable
-			fi, err := os.Stat(binaryPath)
-			if err != nil {
-				slog.Debug("adapter binary stat failed", "path", binaryPath, "error", err)
-				continue
-			}
-			if fi.Mode()&0111 == 0 {
-				slog.Warn("adapter binary not executable", "path", binaryPath)
-				continue
-			}
-
-			// call info to get metadata
-			ea, err := NewExternalAdapter(binaryPath)
-			if err != nil {
-				slog.Warn("adapter info failed", "path", binaryPath, "error", err)
-				continue
-			}
-
-			// validate protocol version
-			if ea.info.ProtocolVersion < adapterprotocol.ProtocolVersion {
-				slog.Warn("adapter protocol version too old",
-					"adapter", ea.info.Name,
-					"adapter_version", ea.info.ProtocolVersion,
-					"minimum", adapterprotocol.ProtocolVersion,
-				)
+			ea := loadExternalAdapter(binaryPath)
+			if ea == nil {
 				continue
 			}
 
@@ -164,6 +140,83 @@ func DiscoverExternalAdapters() []*ExternalAdapter {
 	}
 
 	return adapters
+}
+
+// loadExternalAdapter runs info on one adapter binary and returns it, or nil
+// when the binary is not executable, its info fails, or its protocol is too old.
+func loadExternalAdapter(binaryPath string) *ExternalAdapter {
+	fi, err := os.Stat(binaryPath)
+	if err != nil {
+		slog.Debug("adapter binary stat failed", "path", binaryPath, "error", err)
+		return nil
+	}
+	if fi.Mode()&0111 == 0 {
+		slog.Warn("adapter binary not executable", "path", binaryPath)
+		return nil
+	}
+	ea, err := NewExternalAdapter(binaryPath)
+	if err != nil {
+		slog.Warn("adapter info failed", "path", binaryPath, "error", err)
+		return nil
+	}
+	if ea.info.ProtocolVersion < adapterprotocol.ProtocolVersion {
+		slog.Warn("adapter protocol version too old",
+			"adapter", ea.info.Name,
+			"adapter_version", ea.info.ProtocolVersion,
+			"minimum", adapterprotocol.ProtocolVersion,
+		)
+		return nil
+	}
+	return ea
+}
+
+// findNamedExternalAdapter finds the adapter for name by its binary,
+// ox-adapter-<name>, running info on that binary alone. Of the binaries with
+// that name it takes the one discovery would: the first that loads, in
+// adapter-directory order. name may be an alias; its canonical name is tried
+// after it, as lookupAdapter does. It returns nil when there is no such binary
+// or the one found reports another name, leaving the answer to discovery.
+func findNamedExternalAdapter(name string) Adapter {
+	registryMu.RLock()
+	found := named[name]
+	registryMu.RUnlock()
+	if found != nil {
+		return found
+	}
+	candidates := []string{name}
+	if canonical := CanonicalAdapterName(name); canonical != name {
+		candidates = append(candidates, canonical)
+	}
+	dirs := AdapterDirs()
+	for _, candidate := range candidates {
+		file := adapterBinaryPrefix + candidate
+		// a separator would name a file outside the adapter directories
+		if candidate == "" || filepath.Base(file) != file {
+			continue
+		}
+		for _, dir := range dirs {
+			// discovery strips .exe from any name, and its sorted listing
+			// reaches the bare name first
+			for _, binary := range []string{file, file + ".exe"} {
+				binaryPath := filepath.Join(dir, binary)
+				if fi, err := os.Stat(binaryPath); err != nil || fi.IsDir() {
+					continue
+				}
+				ea := loadExternalAdapter(binaryPath)
+				if ea == nil {
+					continue
+				}
+				if ea.Name() != candidate {
+					return nil
+				}
+				registryMu.Lock()
+				named[name] = ea
+				registryMu.Unlock()
+				return ea
+			}
+		}
+	}
+	return nil
 }
 
 // RegisterExternalAdapters discovers and registers external adapters.

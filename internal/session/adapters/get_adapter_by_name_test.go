@@ -1,0 +1,187 @@
+package adapters
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// isolateAdapterDirs makes dirs the only adapter directories and returns the
+// file each test adapter logs its runs to.
+func isolateAdapterDirs(t *testing.T, dirs ...string) string {
+	t.Helper()
+	ResetRegistry()
+	t.Cleanup(ResetRegistry)
+	t.Setenv("OX_ADAPTER_PATH", strings.Join(dirs, string(os.PathListSeparator)))
+	t.Setenv("HOME", t.TempDir()) // no user adapters
+	bundled := filepath.Join(t.TempDir(), "ox")
+	old := executableFunc
+	executableFunc = func() (string, error) { return bundled, nil }
+	t.Cleanup(func() { executableFunc = old })
+	return filepath.Join(t.TempDir(), "runs.log")
+}
+
+// writeAdapter writes an adapter binary that logs "<dir>/<file>" each time it
+// runs and answers info with name and protocol, or fails when protocol < 0.
+func writeAdapter(t *testing.T, dir, file, name string, protocol int, log string) string {
+	t.Helper()
+	path := filepath.Join(dir, file)
+	answer := fmt.Sprintf(`echo '{"protocol_version":%d,"name":"%s","version":"0.1.0","type":"session"}'`, protocol, name)
+	if protocol < 0 {
+		answer = "exit 1"
+	}
+	script := fmt.Sprintf("#!/bin/sh\necho '%s/%s' >> '%s'\n%s\n", filepath.Base(dir), file, log, answer)
+	require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
+	return path
+}
+
+func runsLogged(t *testing.T, log string) []string {
+	t.Helper()
+	data, err := os.ReadFile(log)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	require.NoError(t, err)
+	return strings.Fields(string(data))
+}
+
+// TestGetAdapter_AsksOnlyTheBinaryNamedForTheAdapter verifies GetAdapter runs
+// info on the named adapter's binary alone, once per process, and leaves the
+// registry as it found it.
+// Failure prevented: every hook that captures runs info on every installed
+// adapter binary, a subprocess each (130 ms for the eleven an install
+// bundles), before it reads an entry; and DetectAdapter's guess comes to
+// depend on which adapter the process asked for first.
+func TestGetAdapter_AsksOnlyTheBinaryNamedForTheAdapter(t *testing.T) {
+	dir := t.TempDir()
+	log := isolateAdapterDirs(t, dir)
+	for _, name := range []string{"alpha", "beta", "gamma"} {
+		writeAdapter(t, dir, "ox-adapter-"+name, name, 1, log)
+	}
+	registered := ListAdapters()
+
+	for range 2 {
+		a, err := GetAdapter("beta")
+		require.NoError(t, err)
+		assert.Equal(t, "beta", a.Name())
+	}
+	assert.Equal(t, []string{filepath.Base(dir) + "/ox-adapter-beta"}, runsLogged(t, log))
+	assert.ElementsMatch(t, registered, ListAdapters(), "only discovery registers adapters")
+
+	// Unregister forgets it too: tests clean up with it, and the next one may
+	// install another binary under the same name.
+	Unregister("beta")
+	_, err := GetAdapter("beta")
+	require.NoError(t, err)
+	assert.Len(t, runsLogged(t, log), 2)
+}
+
+// TestGetAdapter_ByNameFindsTheBinaryDiscoveryWould checks the lookup by name
+// against discovery itself, on the layouts where they could part.
+// Failure prevented: a hook reads a session with another adapter binary than
+// the one every other command uses for it.
+func TestGetAdapter_ByNameFindsTheBinaryDiscoveryWould(t *testing.T) {
+	tests := []struct {
+		name   string
+		layout func(t *testing.T, high, low, log string)
+		get    string
+		byName bool // answered without discovery
+	}{
+		{
+			name: "the higher-priority directory wins",
+			layout: func(t *testing.T, high, low, log string) {
+				writeAdapter(t, high, "ox-adapter-alpha", "alpha", 1, log)
+				writeAdapter(t, low, "ox-adapter-alpha", "alpha", 1, log)
+			},
+			get: "alpha", byName: true,
+		},
+		{
+			name: "a binary whose info fails is passed over",
+			layout: func(t *testing.T, high, low, log string) {
+				writeAdapter(t, high, "ox-adapter-alpha", "alpha", -1, log)
+				writeAdapter(t, low, "ox-adapter-alpha", "alpha", 1, log)
+			},
+			get: "alpha", byName: true,
+		},
+		{
+			name: "a binary with a protocol too old is passed over",
+			layout: func(t *testing.T, high, low, log string) {
+				writeAdapter(t, high, "ox-adapter-alpha", "alpha", 0, log)
+				writeAdapter(t, low, "ox-adapter-alpha", "alpha", 1, log)
+			},
+			get: "alpha", byName: true,
+		},
+		{
+			name: "an alias finds the canonical binary",
+			layout: func(t *testing.T, high, low, log string) {
+				writeAdapter(t, low, "ox-adapter-claude-code", "claude-code", 1, log)
+			},
+			get: "claude", byName: true,
+		},
+		{
+			name: "a .exe binary is found as discovery finds it",
+			layout: func(t *testing.T, high, low, log string) {
+				writeAdapter(t, low, "ox-adapter-delta.exe", "delta", 1, log)
+			},
+			get: "delta", byName: true,
+		},
+		{
+			name: "a binary reporting another name is left to discovery",
+			layout: func(t *testing.T, high, low, log string) {
+				writeAdapter(t, high, "ox-adapter-alpha", "beta", 1, log)
+			},
+			get: "alpha", byName: false,
+		},
+		{
+			name: "an adapter found only under another file name is left to discovery",
+			layout: func(t *testing.T, high, low, log string) {
+				writeAdapter(t, high, "ox-adapter-other", "alpha", 1, log)
+			},
+			get: "alpha", byName: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			high, low := t.TempDir(), t.TempDir()
+			log := isolateAdapterDirs(t, high, low)
+			tt.layout(t, high, low, log)
+
+			require.NoError(t, RegisterExternalAdapters())
+			want := lookupAdapter(tt.get)
+			ResetRegistry()
+
+			byName := findNamedExternalAdapter(tt.get)
+			assert.Equal(t, tt.byName, byName != nil, "answered by name")
+			ResetRegistry()
+
+			got, err := GetAdapter(tt.get)
+			if want == nil {
+				assert.ErrorIs(t, err, ErrAdapterNotFound)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, want.(*ExternalAdapter).BinaryPath(), got.(*ExternalAdapter).BinaryPath())
+		})
+	}
+}
+
+// TestGetAdapter_NameCannotReachOutsideTheAdapterDirs verifies a name with
+// path separators runs nothing outside the adapter directories.
+// Failure prevented: a name from a recording or an --adapter flag runs a
+// program outside the controlled directories (ADR-006).
+func TestGetAdapter_NameCannotReachOutsideTheAdapterDirs(t *testing.T) {
+	dir := t.TempDir()
+	log := isolateAdapterDirs(t, dir)
+	writeAdapter(t, filepath.Dir(dir), "evil", "x/../../evil", 1, log)
+
+	for _, name := range []string{"x/../../evil", "x/../../../" + filepath.Base(filepath.Dir(dir)) + "/evil"} {
+		_, err := GetAdapter(name)
+		assert.ErrorIs(t, err, ErrAdapterNotFound, name)
+	}
+	assert.Empty(t, runsLogged(t, log))
+}

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Improved
 
+- **ox adds less wait to every tool call** — after each tool call in a recorded session, ox started every installed agent adapter, eleven on a standard install, to find the one it needed. It now starts only that agent's adapter: about 100 ms less per tool call in Claude Code, Codex and the other agents ox records.
 - **SageOx gets ox's verdict on your live sessions** — when ox's end-of-session check judges a session it streamed live, SageOx now receives that verdict (worth sharing or not) with the session.
 - **Code search finds class-field handlers, private methods and TypeScript type aliases** — JavaScript and TypeScript functions held in class fields (`handleClick = () => …`), private methods and fields (`#reset`), TypeScript type aliases and abstract classes now show up in `type:symbol`, and calls to them in `calls:` and `calledby:`. A call to a function that shares its name with a TypeScript type alias is no longer ambiguous. `ox code index --full` brings an existing index up to date.
 
