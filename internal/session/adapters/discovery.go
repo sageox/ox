@@ -180,9 +180,9 @@ func loadExternalAdapter(binaryPath string) *ExternalAdapter {
 // findNamedExternalAdapter finds the adapter for name by its binary,
 // ox-adapter-<name>, running info on that binary alone. Of the binaries with
 // that name it takes the one discovery would: the first that loads, in
-// adapter-directory order. name may be an alias; its canonical name is tried
-// after it, as lookupAdapter does. It returns nil when there is no such binary
-// or the one found reports another name, leaving the answer to discovery.
+// adapter-directory order. It returns nil when there is no such binary or the
+// one found reports another name, leaving the answer to discovery. An alias
+// is left to discovery too: an adapter reporting the alias itself wins there.
 func findNamedExternalAdapter(name string) Adapter {
 	registryMu.RLock()
 	found := named[name]
@@ -190,41 +190,34 @@ func findNamedExternalAdapter(name string) Adapter {
 	if found != nil {
 		return found
 	}
-	candidates := []string{name}
-	if canonical := CanonicalAdapterName(name); canonical != name {
-		candidates = append(candidates, canonical)
+	if name == "" {
+		return nil // discovery skips a binary with no adapter name
 	}
-	dirs := AdapterDirs()
-	for _, candidate := range candidates {
-		if candidate == "" {
-			continue // discovery skips a binary with no adapter name
+	file := adapterBinaryPrefix + name
+	for _, dir := range AdapterDirs() {
+		// Matched in the directory's listing, as discovery matches: a name is
+		// never joined into a path, and an entry discovery cannot list is
+		// skipped as it is there. An empty OX_ADAPTER_PATH entry joined to a
+		// file name would name a file in the working directory.
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
 		}
-		file := adapterBinaryPrefix + candidate
-		for _, dir := range dirs {
-			// Matched in the directory's listing, as discovery matches: a name
-			// is never joined into a path, and an entry discovery cannot list
-			// is skipped as it is there. An empty OX_ADAPTER_PATH entry joined
-			// to a file name would name a file in the working directory.
-			entries, err := os.ReadDir(dir)
-			if err != nil {
+		for _, entry := range entries {
+			if entry.IsDir() || strings.TrimSuffix(entry.Name(), ".exe") != file {
 				continue
 			}
-			for _, entry := range entries {
-				if entry.IsDir() || strings.TrimSuffix(entry.Name(), ".exe") != file {
-					continue
-				}
-				ea := loadExternalAdapter(filepath.Join(dir, entry.Name()))
-				if ea == nil {
-					continue
-				}
-				if ea.Name() != candidate {
-					return nil
-				}
-				registryMu.Lock()
-				named[name] = ea
-				registryMu.Unlock()
-				return ea
+			ea := loadExternalAdapter(filepath.Join(dir, entry.Name()))
+			if ea == nil {
+				continue
 			}
+			if ea.Name() != name {
+				return nil
+			}
+			registryMu.Lock()
+			named[name] = ea
+			registryMu.Unlock()
+			return ea
 		}
 	}
 	return nil

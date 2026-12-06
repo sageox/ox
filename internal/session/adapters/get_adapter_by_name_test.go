@@ -82,16 +82,18 @@ func TestGetAdapter_AsksOnlyTheBinaryNamedForTheAdapter(t *testing.T) {
 	assert.Len(t, runsLogged(t, log), 2)
 }
 
-// TestGetAdapter_ByNameFindsTheBinaryDiscoveryWould checks the lookup by name
-// against discovery itself, on the layouts where they could part.
+// TestGetAdapter_ByNameFindsTheBinaryDiscoveryWould checks which binary
+// GetAdapter returns on the layouts where the lookup by name and discovery
+// could part, and that it is the one discovery returns.
 // Failure prevented: a hook reads a session with another adapter binary than
-// the one every other command uses for it.
+// the one every other command uses for it, or with one that failed its checks.
 func TestGetAdapter_ByNameFindsTheBinaryDiscoveryWould(t *testing.T) {
 	tests := []struct {
 		name   string
 		layout func(t *testing.T, high, low, log string)
 		get    string
-		byName bool // answered without discovery
+		from   string // "high" or "low": the directory whose binary is returned; "" for none
+		byName bool   // answered without discovery
 	}{
 		{
 			name: "the higher-priority directory wins",
@@ -99,7 +101,7 @@ func TestGetAdapter_ByNameFindsTheBinaryDiscoveryWould(t *testing.T) {
 				writeAdapter(t, high, "ox-adapter-alpha", "alpha", 1, log)
 				writeAdapter(t, low, "ox-adapter-alpha", "alpha", 1, log)
 			},
-			get: "alpha", byName: true,
+			get: "alpha", from: "high", byName: true,
 		},
 		{
 			name: "a binary whose info fails is passed over",
@@ -107,7 +109,7 @@ func TestGetAdapter_ByNameFindsTheBinaryDiscoveryWould(t *testing.T) {
 				writeAdapter(t, high, "ox-adapter-alpha", "alpha", -1, log)
 				writeAdapter(t, low, "ox-adapter-alpha", "alpha", 1, log)
 			},
-			get: "alpha", byName: true,
+			get: "alpha", from: "low", byName: true,
 		},
 		{
 			name: "a binary with a protocol too old is passed over",
@@ -115,35 +117,43 @@ func TestGetAdapter_ByNameFindsTheBinaryDiscoveryWould(t *testing.T) {
 				writeAdapter(t, high, "ox-adapter-alpha", "alpha", 0, log)
 				writeAdapter(t, low, "ox-adapter-alpha", "alpha", 1, log)
 			},
-			get: "alpha", byName: true,
-		},
-		{
-			name: "an alias finds the canonical binary",
-			layout: func(t *testing.T, high, low, log string) {
-				writeAdapter(t, low, "ox-adapter-claude-code", "claude-code", 1, log)
-			},
-			get: "claude", byName: true,
+			get: "alpha", from: "low", byName: true,
 		},
 		{
 			name: "a .exe binary is found as discovery finds it",
 			layout: func(t *testing.T, high, low, log string) {
 				writeAdapter(t, low, "ox-adapter-delta.exe", "delta", 1, log)
 			},
-			get: "delta", byName: true,
+			get: "delta", from: "low", byName: true,
+		},
+		{
+			name: "an alias is left to discovery",
+			layout: func(t *testing.T, high, low, log string) {
+				writeAdapter(t, low, "ox-adapter-claude-code", "claude-code", 1, log)
+			},
+			get: "claude", from: "low", byName: false,
+		},
+		{
+			name: "an adapter reporting the alias itself wins over the canonical one",
+			layout: func(t *testing.T, high, low, log string) {
+				writeAdapter(t, high, "ox-adapter-other", "claude", 1, log)
+				writeAdapter(t, low, "ox-adapter-claude-code", "claude-code", 1, log)
+			},
+			get: "claude", from: "high", byName: false,
 		},
 		{
 			name: "a binary reporting another name is left to discovery",
 			layout: func(t *testing.T, high, low, log string) {
 				writeAdapter(t, high, "ox-adapter-alpha", "beta", 1, log)
 			},
-			get: "alpha", byName: false,
+			get: "alpha", from: "", byName: false,
 		},
 		{
 			name: "an adapter found only under another file name is left to discovery",
 			layout: func(t *testing.T, high, low, log string) {
 				writeAdapter(t, high, "ox-adapter-other", "alpha", 1, log)
 			},
-			get: "alpha", byName: false,
+			get: "alpha", from: "high", byName: false,
 		},
 	}
 	for _, tt := range tests {
@@ -161,12 +171,16 @@ func TestGetAdapter_ByNameFindsTheBinaryDiscoveryWould(t *testing.T) {
 			ResetRegistry()
 
 			got, err := GetAdapter(tt.get)
-			if want == nil {
+			if tt.from == "" {
 				assert.ErrorIs(t, err, ErrAdapterNotFound)
+				assert.Nil(t, want, "discovery finds no adapter either")
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, want.(*ExternalAdapter).BinaryPath(), got.(*ExternalAdapter).BinaryPath())
+			dir := map[string]string{"high": high, "low": low}[tt.from]
+			assert.Equal(t, dir, filepath.Dir(got.(*ExternalAdapter).BinaryPath()), "returned from the %s directory", tt.from)
+			require.NotNil(t, want, "discovery finds an adapter too")
+			assert.Equal(t, want.(*ExternalAdapter).BinaryPath(), got.(*ExternalAdapter).BinaryPath(), "the binary discovery returns")
 		})
 	}
 }
