@@ -122,7 +122,7 @@ func DiscoverExternalAdapters() []*ExternalAdapter {
 				continue
 			}
 
-			binaryPath := filepath.Join(dir, name)
+			binaryPath := adapterPath(dir, name)
 			ea := loadExternalAdapter(binaryPath)
 			if ea == nil {
 				continue
@@ -142,16 +142,17 @@ func DiscoverExternalAdapters() []*ExternalAdapter {
 	return adapters
 }
 
+// adapterPath appends an entry to its adapter directory exactly as listed.
+// filepath.Join would clean "link/.." away lexically, where ReadDir and exec
+// follow the symlink before "..", and would turn "." into a bare name that
+// exec.Command looks up in PATH.
+func adapterPath(dir, entry string) string {
+	return dir + string(filepath.Separator) + entry
+}
+
 // loadExternalAdapter runs info on one adapter binary and returns it, or nil
 // when the binary is not executable, its info fails, or its protocol is too old.
 func loadExternalAdapter(binaryPath string) *ExternalAdapter {
-	// exec searches PATH for a name with no directory, which a "." entry in
-	// OX_ADAPTER_PATH joins to; "./" keeps it the listed file. Not made
-	// absolute: Abs cleans ".." against $PWD, which a symlinked working
-	// directory makes a different place from the directory listed.
-	if filepath.Base(binaryPath) == binaryPath {
-		binaryPath = "." + string(filepath.Separator) + binaryPath
-	}
 	fi, err := os.Stat(binaryPath)
 	if err != nil {
 		slog.Debug("adapter binary stat failed", "path", binaryPath, "error", err)
@@ -195,10 +196,10 @@ func findNamedExternalAdapter(name string) Adapter {
 	}
 	file := adapterBinaryPrefix + name
 	for _, dir := range AdapterDirs() {
-		// Matched in the directory's listing, as discovery matches: a name is
-		// never joined into a path, and an entry discovery cannot list is
-		// skipped as it is there. An empty OX_ADAPTER_PATH entry joined to a
-		// file name would name a file in the working directory.
+		// Matched in the directory's listing, as discovery matches: the name
+		// asked for is never made into a path, and a directory discovery
+		// cannot list, such as an empty OX_ADAPTER_PATH entry, is skipped as
+		// it is there.
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			continue
@@ -207,7 +208,7 @@ func findNamedExternalAdapter(name string) Adapter {
 			if entry.IsDir() || strings.TrimSuffix(entry.Name(), ".exe") != file {
 				continue
 			}
-			ea := loadExternalAdapter(filepath.Join(dir, entry.Name()))
+			ea := loadExternalAdapter(adapterPath(dir, entry.Name()))
 			if ea == nil {
 				continue
 			}

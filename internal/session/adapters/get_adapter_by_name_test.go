@@ -41,6 +41,14 @@ func writeAdapter(t *testing.T, dir, file, name string, protocol int, log string
 	return path
 }
 
+// writeTaggedAdapter writes an ox-adapter-alpha into dir that logs tag when
+// it runs, for layouts whose two copies sit in directories of the same name.
+func writeTaggedAdapter(t *testing.T, dir, tag, log string) {
+	t.Helper()
+	script := fmt.Sprintf("#!/bin/sh\necho %s >> '%s'\necho '{\"protocol_version\":1,\"name\":\"alpha\",\"version\":\"0.1.0\",\"type\":\"session\"}'\n", tag, log)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "ox-adapter-alpha"), []byte(script), 0o755))
+}
+
 func runsLogged(t *testing.T, log string) []string {
 	t.Helper()
 	data, err := os.ReadFile(log)
@@ -227,14 +235,31 @@ func TestGetAdapter_RunsOnlyAFileListedInAnAdapterDir(t *testing.T) {
 		link := filepath.Join(base, "checkout", "link")
 		require.NoError(t, os.Symlink(work, link))
 		log := isolateAdapterDirs(t, filepath.Join("..", "adapters"))
-		for dir, tag := range map[string]string{listed: "listed", planted: "planted"} {
-			script := fmt.Sprintf("#!/bin/sh\necho %s >> '%s'\necho '{\"protocol_version\":1,\"name\":\"alpha\",\"version\":\"0.1.0\",\"type\":\"session\"}'\n", tag, log)
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "ox-adapter-alpha"), []byte(script), 0o755))
-		}
+		writeTaggedAdapter(t, listed, "listed", log)
+		writeTaggedAdapter(t, planted, "planted", log)
 		// the kernel's working directory is real/work; $PWD names the link,
 		// so "../adapters" cleaned against it is checkout/adapters
 		t.Chdir(link)
 		t.Setenv("PWD", link)
+
+		_, err := GetAdapter("alpha")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"listed"}, runsLogged(t, log))
+	})
+	t.Run("an entry with .. after a symlink runs the file it listed", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("creating a symlink needs privileges on Windows")
+		}
+		base := t.TempDir()
+		checkout, outside := filepath.Join(base, "checkout"), filepath.Join(base, "outside")
+		require.NoError(t, os.MkdirAll(filepath.Join(outside, "target"), 0o755))
+		require.NoError(t, os.MkdirAll(checkout, 0o755))
+		require.NoError(t, os.Symlink(filepath.Join(outside, "target"), filepath.Join(checkout, "link")))
+		// not filepath.Join, which would clean the entry to "."
+		log := isolateAdapterDirs(t, "link"+string(filepath.Separator)+"..")
+		writeTaggedAdapter(t, outside, "listed", log)
+		writeTaggedAdapter(t, checkout, "planted", log)
+		t.Chdir(checkout)
 
 		_, err := GetAdapter("alpha")
 		require.NoError(t, err)
