@@ -344,14 +344,14 @@ func unassigned(v string) bool {
 // An unquoted value there runs to the next space, so a summary's
 // "| `API_KEY=[REDACTED_SECRET]` |" or "(API_KEY=[REDACTED_SECRET])." hands
 // over the marker with a backtick, bold asterisks, a closing parenthesis or a
-// full stop glued to it. Those are trimmed from the ends of an unquoted value
-// only. A quoted value, a decoded JSON field and a catalog match keep every
-// character, since there the punctuation can be part of the credential.
+// full stop glued to it. Those are trimmed from the ends of the value, and the
+// trim stops at a quote: a quoted value, one that markdown wraps included, a
+// decoded JSON field and a catalog match keep every character, since there the
+// punctuation can be part of the credential. A value made of nothing but that
+// punctuation is a literal, not an empty assignment.
 func unassignedInText(v string) bool {
-	if len(v) < 2 || v[0] != '"' && v[0] != '\'' || v[len(v)-1] != v[0] {
-		v = strings.TrimRight(strings.TrimLeft(v, "\"'`*"), "\"'`*).")
-	}
-	return unassigned(v)
+	t := strings.TrimRight(strings.TrimLeft(v, "`*"), "`*).")
+	return t != "" && unassigned(t)
 }
 
 func sensitiveName(n string) bool {

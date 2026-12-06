@@ -377,7 +377,7 @@ func TestSensitiveEnvPlaceholdersAreNotCredentialValues(t *testing.T) {
 // redaction marker or placeholder that a summary quotes in inline code, bold,
 // parentheses or at the end of a sentence is not a credential value, while a
 // literal value in the same place, or a quoted or JSON value that only looks
-// like one, still is.
+// like one, or a value that is only punctuation, still is.
 // Failure prevented: a summary row such as
 // | `POSTGRES_PASSWORD=[REDACTED_SECRET]` | Deleted | hands the guard the
 // marker with the closing backtick glued to it, and publication refuses the
@@ -390,6 +390,8 @@ func TestMarkersAndPlaceholdersInMarkdownAreNotCredentialValues(t *testing.T) {
 		"The restore reads POSTGRES_PASSWORD=%s.",
 		"**POSTGRES_PASSWORD=%s**",
 		"`POSTGRES_PASSWORD='%s'`",
+		"Set POSTGRES_PASSWORD=`%s` first.",
+		"Set POSTGRES_PASSWORD=`\"%s\"` first.",
 	} {
 		for _, value := range []string{"[REDACTED_SECRET]", "[REDACTED]", "${POSTGRES_PASSWORD}", "$PGPASSWORD", "<db-password>"} {
 			input := fmt.Sprintf(shape, value)
@@ -421,10 +423,19 @@ func TestMarkersAndPlaceholdersInMarkdownAreNotCredentialValues(t *testing.T) {
 			`{"name":"POSTGRES_PASSWORD","value":"` + ref + end + `"}`,
 			`POSTGRES_PASSWORD="` + ref + end + `"`,
 			`POSTGRES_PASSWORD='` + ref + end + `'`,
+			"POSTGRES_PASSWORD=`\"" + ref + end + "\"`",
+			"POSTGRES_PASSWORD=**'" + ref + end + "'**",
 		} {
 			if _, found := RedactText(input); !slices.Contains(found, "sensitive-env-value") {
 				t.Errorf("%q: punctuation inside the value read as markdown", input)
 			}
+		}
+	}
+	// A value made of nothing but that punctuation is a literal password, not
+	// an empty one.
+	for _, input := range []string{"POSTGRES_PASSWORD=.", "POSTGRES_PASSWORD=***...)))***", "Set `POSTGRES_PASSWORD=)`"} {
+		if _, found := RedactText(input); !slices.Contains(found, "sensitive-env-value") {
+			t.Errorf("%q: punctuation-only value read as empty", input)
 		}
 	}
 }
