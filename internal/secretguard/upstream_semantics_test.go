@@ -372,3 +372,42 @@ func TestSensitiveEnvPlaceholdersAreNotCredentialValues(t *testing.T) {
 		}
 	}
 }
+
+// TestMarkersAndPlaceholdersInMarkdownAreNotCredentialValues verifies a
+// redaction marker or placeholder that a summary quotes in inline code, bold,
+// parentheses or at the end of a sentence is not a credential value, while a
+// literal value in the same place still is.
+// Failure prevented: a summary row such as
+// | `POSTGRES_PASSWORD=[REDACTED_SECRET]` | Deleted | hands the guard the
+// marker with the closing backtick glued to it, and publication refuses the
+// summary over ox's own marker.
+func TestMarkersAndPlaceholdersInMarkdownAreNotCredentialValues(t *testing.T) {
+	for _, shape := range []string{
+		"| `POSTGRES_PASSWORD=%s` | Deleted |",
+		"Set `POSTGRES_PASSWORD=%s` before the restore.",
+		"The restore reads it (POSTGRES_PASSWORD=%s).",
+		"The restore reads POSTGRES_PASSWORD=%s.",
+		"**POSTGRES_PASSWORD=%s**",
+		"`POSTGRES_PASSWORD='%s'`",
+	} {
+		for _, value := range []string{"[REDACTED_SECRET]", "[REDACTED]", "${POSTGRES_PASSWORD}", "$PGPASSWORD", "<db-password>"} {
+			input := fmt.Sprintf(shape, value)
+			assertPublishable(t, input, input)
+		}
+		literal := syntheticToken("markdown/"+shape, 24)
+		out, found := RedactText(fmt.Sprintf(shape, literal))
+		if !slices.Contains(found, "sensitive-env-value") || strings.Contains(out, literal) {
+			t.Errorf("%q: literal value accepted (%v)", shape, found)
+		}
+	}
+	// Only the ends are trimmed: a marker with more text glued on is checked
+	// whole, so it cannot excuse what follows it.
+	for _, input := range []string{
+		"`API_KEY=[REDACTED_SECRET]`" + syntheticToken("markdown/glued", 24),
+		"API_KEY=[REDACTED_SECRET])." + syntheticToken("markdown/after", 24),
+	} {
+		if _, found := RedactText(input); !slices.Contains(found, "sensitive-env-value") {
+			t.Errorf("%q: text glued to a marker accepted", input)
+		}
+	}
+}

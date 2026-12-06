@@ -326,7 +326,16 @@ func expressionKeywords(expression *regexp.Regexp) []string {
 
 var redactionMarker = regexp.MustCompile(`^\[REDACTED(?:_[A-Z0-9_-]+)?\]$`)
 
-func masked(v string) bool { return v == "" || redactionMarker.MatchString(strings.Trim(v, "\"'")) }
+func masked(v string) bool { return v == "" || redactionMarker.MatchString(bare(v)) }
+
+// bare is a value without the quotes or markdown around it. An unquoted value
+// runs to the next space, so a summary's "| `API_KEY=[REDACTED_SECRET]` |" or
+// "(API_KEY=[REDACTED_SECRET])." hands over the marker with a backtick, bold
+// asterisks, a closing parenthesis or a full stop glued to it. Only the ends
+// are trimmed: a value with anything else around the marker is checked whole.
+func bare(v string) string {
+	return strings.TrimRight(strings.TrimLeft(v, "\"'`*"), "\"'`*).")
+}
 
 // envPlaceholder matches values that name where a credential goes and hold
 // none: a words-only <slot>, or a ${NAME} / $NAME reference (unbraced only in
@@ -337,7 +346,7 @@ var envPlaceholder = regexp.MustCompile(`^(?:<[A-Za-z]+(?:[ _.-][A-Za-z]+)*>|\$\
 
 // unassigned reports a sensitive environment value that carries no credential.
 func unassigned(v string) bool {
-	return masked(v) || envPlaceholder.MatchString(strings.Trim(v, "\"'"))
+	return masked(v) || envPlaceholder.MatchString(bare(v))
 }
 
 func sensitiveName(n string) bool {
