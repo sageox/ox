@@ -62,6 +62,11 @@ type OxInPathCheck struct {
 	lookPath   LookPathFunc
 	shellProbe ShellProbeFunc
 	executable func() (string, error)
+	// callerPath is the PATH of the process running the check. A tool that
+	// starts a shell from its own environment (the Codex app put Homebrew's
+	// bin first) resolves a bare `ox` through it, not through the scrubbed
+	// hook-shell PATH the probe uses.
+	callerPath func() string
 }
 
 // NewOxInPathCheck creates a new OxInPathCheck.
@@ -74,6 +79,7 @@ func NewOxInPathCheck(lookPath LookPathFunc) *OxInPathCheck {
 		lookPath:   lookPath,
 		shellProbe: probeShellPath,
 		executable: os.Executable,
+		callerPath: func() string { return os.Getenv("PATH") },
 	}
 }
 
@@ -83,12 +89,21 @@ func NewOxInPathCheck(lookPath LookPathFunc) *OxInPathCheck {
 // Passing nil for any parameter falls back to the production default.
 func NewOxInPathCheckForTest(lookPath LookPathFunc, shellProbe ShellProbeFunc, executable func() (string, error)) *OxInPathCheck {
 	c := NewOxInPathCheck(lookPath)
+	// tests must not read the developer's real PATH; see WithCallerPath
+	c.callerPath = func() string { return "" }
 	if shellProbe != nil {
 		c.shellProbe = shellProbe
 	}
 	if executable != nil {
 		c.executable = executable
 	}
+	return c
+}
+
+// WithCallerPath sets the PATH the check searches for an `ox` that shadows the
+// running one. It exists for tests, which must not depend on the real PATH.
+func (c *OxInPathCheck) WithCallerPath(path string) *OxInPathCheck {
+	c.callerPath = func() string { return path }
 	return c
 }
 
@@ -100,7 +115,7 @@ func (c *OxInPathCheck) Category() string {
 	return "Ecosystem"
 }
 
-func (c *OxInPathCheck) Run(ctx context.Context, _ bool) doctor.CheckResult {
+func (c *OxInPathCheck) Run(ctx context.Context, fix bool) doctor.CheckResult {
 	exePath, exeErr := c.executable()
 	if exeErr != nil {
 		// os.Executable() essentially never fails while the calling binary
@@ -129,6 +144,16 @@ func (c *OxInPathCheck) Run(ctx context.Context, _ bool) doctor.CheckResult {
 
 	case probeErr == nil:
 		if exeErr == nil && !samePath(resolved, exePath) {
+			// A stale ox block in ~/.zshenv puts the old directory on the hook
+			// PATH. The named fix moves that block to the running ox. Without
+			// a block of ours there is nothing to move: an appended line
+			// cannot beat an ox that comes earlier.
+			if fix && kind == shellZsh && zshenvHasBlock(homeDir()) {
+				dir := c.pathDir(exePath)
+				if outcome := EnsureZshenvPath(homeDir(), dir); outcome.Changed {
+					return c.afterZshenvWrite(ctx, shellPath, exePath, outcome, fmt.Sprintf("added %s to %s", dir, outcome.Path))
+				}
+			}
 			return doctor.CheckResult{
 				Name:   c.Name(),
 				Status: doctor.StatusWarn,
@@ -138,6 +163,25 @@ func (c *OxInPathCheck) Run(ctx context.Context, _ bool) doctor.CheckResult {
 				),
 				Fix: "These should be the same install. Remove the stale entry (old PATH " +
 					"directory or leftover binary) so hooks and your interactive shell agree.",
+				// the repair only moves a block of ours, and it already ran when fix is set
+				ManualOnly: fix || kind != shellZsh || !zshenvHasBlock(homeDir()) ||
+					zshenvRefusal(homeDir(), c.pathDir(exePath)) != "",
+			}
+		}
+		// A block written before it skipped a directory already on PATH still
+		// finds ox, so the probe passes, but it adds the directory again in
+		// every nested zsh. The named fix adds the guard and keeps the
+		// directory the block names: the probe passed, so that directory is
+		// the person's choice (often a stable symlink), not ours to replace.
+		if fix && exeErr == nil && kind == shellZsh {
+			if outcome := MigrateZshenvBlock(homeDir()); outcome.Changed {
+				return c.afterZshenvWrite(ctx, shellPath, exePath, outcome,
+					fmt.Sprintf("updated the ox block in %s so nested shells add its directory once", outcome.Path))
+			}
+		}
+		if exeErr == nil {
+			if winner := c.shadowingOx(exePath); winner != "" {
+				return shadowedResult(c.Name(), winner, exePath)
 			}
 		}
 		return doctor.CheckResult{
@@ -148,7 +192,24 @@ func (c *OxInPathCheck) Run(ctx context.Context, _ bool) doctor.CheckResult {
 
 	case errors.Is(probeErr, ErrNotFoundInShell):
 		if exeErr == nil {
-			dir := filepath.Dir(exePath)
+			dir := c.pathDir(exePath)
+			fixText := offPathFixText(kind, dir)
+			if kind == shellZsh {
+				if fix {
+					outcome := EnsureZshenvPath(homeDir(), dir)
+					if outcome.Changed {
+						return c.afterZshenvWrite(ctx, shellPath, exePath, outcome, fmt.Sprintf("added %s to %s", dir, outcome.Path))
+					}
+					fixText += "\nox did not edit ~/.zshenv: " + zshenvSkipReason(outcome)
+				}
+				// zsh reads $ZDOTDIR/.zshenv when it is set
+				if os.Getenv("ZDOTDIR") != "" {
+					fixText = strings.ReplaceAll(fixText, "~/.zshenv", "$ZDOTDIR/.zshenv")
+				}
+			}
+			if winner := c.shadowingOx(exePath); winner != "" {
+				fixText += "\n\n" + shadowedResult(c.Name(), winner, exePath).Fix
+			}
 			return doctor.CheckResult{
 				Name:   c.Name(),
 				Status: doctor.StatusWarn,
@@ -156,14 +217,18 @@ func (c *OxInPathCheck) Run(ctx context.Context, _ bool) doctor.CheckResult {
 					"ox is installed at %s but is not on PATH for non-interactive shells.",
 					exePath,
 				),
-				Fix: offPathFixText(kind, dir),
+				Fix: fixText,
+				// the repair writes ~/.zshenv only for zsh, only where it may, and
+				// it already ran when fix is set
+				ManualOnly: fix || kind != shellZsh || zshenvRefusal(homeDir(), dir) != "",
 			}
 		}
 		return doctor.CheckResult{
-			Name:    c.Name(),
-			Status:  doctor.StatusWarn,
-			Message: "ox is not installed",
-			Fix:     notInstalledFixText,
+			Name:       c.Name(),
+			Status:     doctor.StatusWarn,
+			Message:    "ox is not installed",
+			Fix:        notInstalledFixText,
+			ManualOnly: true,
 		}
 
 	default:
@@ -174,6 +239,173 @@ func (c *OxInPathCheck) Run(ctx context.Context, _ bool) doctor.CheckResult {
 			Status:  doctor.StatusSkip,
 			Message: "could not probe the non-interactive shell environment",
 		}
+	}
+}
+
+// afterZshenvWrite judges a ~/.zshenv write by asking the hook shell again. A
+// write is not a repair until a non-interactive zsh finds the running ox: a
+// guard above the block (for example `[[ -o interactive ]] || return`) makes
+// it a no-op, and an ox that comes earlier on the caller's PATH still wins.
+func (c *OxInPathCheck) afterZshenvWrite(ctx context.Context, shellPath, exePath string, outcome ZshenvOutcome, added string) doctor.CheckResult {
+	undo := fmt.Sprintf("To undo, delete the lines from %q to %q.", zshenvBlockStart, zshenvBlockEnd)
+
+	// whatever else went wrong, an ox that comes first on the caller's PATH still
+	// wins; and the repair just ran, so running it again changes nothing
+	keepShadow := func(r doctor.CheckResult) doctor.CheckResult {
+		r.ManualOnly = true
+		if winner := c.shadowingOx(exePath); winner != "" {
+			if r.Fix != "" {
+				r.Fix += "\n\n"
+			}
+			r.Fix += shadowedResult(c.Name(), winner, exePath).Fix
+		}
+		return r
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, shellProbeTimeout)
+	defer cancel()
+	resolved, err := c.shellProbe(probeCtx, shellPath, "ox")
+	switch {
+	case errors.Is(err, ErrShellProbeInconclusive):
+		return keepShadow(doctor.CheckResult{
+			Name:   c.Name(),
+			Status: doctor.StatusWarn,
+			Message: added + ", but the check could not confirm that a non-interactive zsh now finds ox. " +
+				"Restart your AI coding tool and run `ox doctor` again. " + undo,
+		})
+	case err != nil:
+		return keepShadow(doctor.CheckResult{
+			Name:    c.Name(),
+			Status:  doctor.StatusWarn,
+			Message: added + ", but a non-interactive zsh still cannot find ox.",
+			Fix: "Look in ~/.zshenv above the ox block for a line that stops zsh early, such as " +
+				"`[[ -o interactive ]] || return`, and move the block above it. " + undo,
+		})
+	case !samePath(resolved, exePath):
+		return keepShadow(doctor.CheckResult{
+			Name:   c.Name(),
+			Status: doctor.StatusWarn,
+			Message: fmt.Sprintf("%s, but a non-interactive zsh still resolves ox to %s, not the running %s.",
+				added, resolved, exePath),
+			Fix: "Remove the other ox, or put " + filepath.Dir(exePath) + " ahead of " + filepath.Dir(resolved) + " on PATH. " + undo,
+		})
+	}
+	if winner := c.shadowingOx(exePath); winner != "" {
+		shadow := shadowedResult(c.Name(), winner, exePath)
+		shadow.Message = added + ", but " + shadow.Message
+		return shadow
+	}
+	return doctor.CheckResult{
+		Name:    c.Name(),
+		Status:  doctor.StatusPass,
+		Message: added + "; restart your AI coding tool so it picks up the change. " + undo,
+	}
+}
+
+// zshenvHasBlock reports whether ~/.zshenv already holds an ox block.
+func zshenvHasBlock(home string) bool {
+	if home == "" {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".zshenv"))
+	return err == nil && strings.Contains(string(data), zshenvBlockStart)
+}
+
+// homeDir returns the user's home directory, or "" when it is unknown.
+func homeDir() string {
+	home, _ := os.UserHomeDir()
+	return home
+}
+
+// zshenvSkipReason explains a fix that wrote nothing. An outcome with neither
+// a write nor a reason means the block was already there, which the probe
+// contradicts: ~/.zshenv holds the line, yet the hook shell cannot find ox.
+func zshenvSkipReason(o ZshenvOutcome) string {
+	if o.Reason != "" {
+		return o.Reason
+	}
+	return "it already holds the ox block, so look for an early exit above it"
+}
+
+// pathDir is the directory to put on the hook PATH for the ox at exePath. It
+// prefers an absolute entry of the caller's PATH whose ox is the same file.
+// os.Executable resolves symlinks on Linux, so a Homebrew ox reports
+// Cellar/ox/<version>/bin, which the next upgrade removes, while the bin
+// directory the person runs ox from stays. Without such an entry it is the
+// executable's own directory.
+func (c *OxInPathCheck) pathDir(exePath string) string {
+	name := "ox"
+	if runtime.GOOS == "windows" {
+		name = "ox.exe"
+	}
+	for _, dir := range filepath.SplitList(c.callerPath()) {
+		// a relative entry names a different directory in every shell
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		candidate := filepath.Join(dir, name)
+		info, err := os.Stat(candidate)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if samePath(candidate, exePath) {
+			return dir
+		}
+	}
+	return filepath.Dir(exePath)
+}
+
+// shadowingOx returns the first `ox` on the caller's PATH when it is a
+// different file than the running ox, or "" when the running ox wins, no ox is
+// on PATH, or the check could not read PATH. Entries that are missing
+// or not executable are skipped, as the shell skips them. An empty entry is the
+// current directory.
+func (c *OxInPathCheck) shadowingOx(exePath string) string {
+	name := "ox"
+	if runtime.GOOS == "windows" {
+		name = "ox.exe"
+	}
+	for _, dir := range filepath.SplitList(c.callerPath()) {
+		if dir == "" {
+			// an empty entry is the current directory, and shells search it
+			wd, err := os.Getwd()
+			if err != nil {
+				continue
+			}
+			dir = wd
+		}
+		candidate := filepath.Join(dir, name)
+		info, err := os.Stat(candidate)
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+			continue
+		}
+		if samePath(candidate, exePath) {
+			return ""
+		}
+		return candidate
+	}
+	return ""
+}
+
+// shadowedResult reports that a bare `ox` starts winner, not the SageOx at
+// exePath. It names both files and the one move that fixes it.
+func shadowedResult(name, winner, exePath string) doctor.CheckResult {
+	return doctor.CheckResult{
+		Name:   name,
+		Status: doctor.StatusWarn,
+		Message: fmt.Sprintf(
+			"bare `ox` resolves to %s, not the SageOx at %s.",
+			winner, exePath,
+		),
+		Fix: fmt.Sprintf(
+			"Hooks and AI coding tools that run `ox` start %s, so SageOx never runs.\n"+
+				"Put %s ahead of %s on PATH, or remove the other ox.\n"+
+				"If it is homebrew-core's `ox` (a text editor), run `brew uninstall ox` first;\n"+
+				"`brew install sageox/tap/ox` installs SageOx.",
+			winner, filepath.Dir(exePath), filepath.Dir(winner),
+		),
+		// the repair only appends to PATH, which cannot beat an ox that comes first
+		ManualOnly: true,
 	}
 }
 
@@ -422,6 +654,11 @@ func scrubbedShellEnv() []string {
 	if user := os.Getenv("USER"); user != "" {
 		env = append(env, "USER="+user)
 	}
+	// zsh reads $ZDOTDIR/.zshenv when it is set, and the advice and the fix name
+	// that file, so the probe must read it too
+	if zdot := os.Getenv("ZDOTDIR"); zdot != "" {
+		env = append(env, "ZDOTDIR="+zdot)
+	}
 	return env
 }
 
@@ -434,7 +671,13 @@ func samePath(a, b string) bool {
 	}
 	ra, errA := filepath.EvalSymlinks(a)
 	rb, errB := filepath.EvalSymlinks(b)
-	return errA == nil && errB == nil && ra == rb
+	if errA == nil && errB == nil && ra == rb {
+		return true
+	}
+	// a hard link is the same file under another name
+	ia, errA := os.Stat(a)
+	ib, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(ia, ib)
 }
 
 // compile-time interface check

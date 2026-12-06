@@ -18,6 +18,11 @@ type CheckResult struct {
 	Status  Status
 	Message string
 	Fix     string // Optional remediation hint
+	// ManualOnly marks a result that the check's own repair cannot resolve on
+	// this machine (the person opted out, or the cause is not one the repair
+	// changes). Fix then holds steps a person takes, and doctor must not offer
+	// the repair for it.
+	ManualOnly bool
 }
 
 // Check defines the interface for all doctor checks.
