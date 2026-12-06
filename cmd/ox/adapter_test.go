@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/sageox/ox/internal/session/adapters"
 )
 
 // --- A. List behavior ---
@@ -142,6 +144,18 @@ func TestAdapterRemove_RefusesBundledReachedThroughAnEntry(t *testing.T) {
 			t.Setenv("OX_ADAPTER_PATH", tc.entry)
 			if tc.cwd != "" {
 				t.Chdir(tc.cwd)
+			}
+			// the bundled directory lists the fixture too, and finding it
+			// there would pass this test without the entry
+			var found string
+			for _, a := range adapters.ListExternalAdapters() {
+				if a.Name == "bundled-entry-test" {
+					found = a.BinaryPath
+					break
+				}
+			}
+			if want := tc.entry + sep + "ox-adapter-bundled-entry-test"; found != want {
+				t.Fatalf("discovery should reach the adapter through the entry: got %q, want %q", found, want)
 			}
 
 			err := adapterRemoveCmd.RunE(adapterRemoveCmd, []string{"bundled-entry-test"})
