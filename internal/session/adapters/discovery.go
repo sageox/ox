@@ -145,14 +145,13 @@ func DiscoverExternalAdapters() []*ExternalAdapter {
 // loadExternalAdapter runs info on one adapter binary and returns it, or nil
 // when the binary is not executable, its info fails, or its protocol is too old.
 func loadExternalAdapter(binaryPath string) *ExternalAdapter {
-	// exec searches PATH for a name with no separator, which a "." entry in
-	// OX_ADAPTER_PATH joins to: run the listed file by its absolute path
-	abs, err := filepath.Abs(binaryPath)
-	if err != nil {
-		slog.Debug("adapter binary path unresolved", "path", binaryPath, "error", err)
-		return nil
+	// exec searches PATH for a name with no directory, which a "." entry in
+	// OX_ADAPTER_PATH joins to; "./" keeps it the listed file. Not made
+	// absolute: Abs cleans ".." against $PWD, which a symlinked working
+	// directory makes a different place from the directory listed.
+	if filepath.Base(binaryPath) == binaryPath {
+		binaryPath = "." + string(filepath.Separator) + binaryPath
 	}
-	binaryPath = abs
 	fi, err := os.Stat(binaryPath)
 	if err != nil {
 		slog.Debug("adapter binary stat failed", "path", binaryPath, "error", err)

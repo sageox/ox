@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -199,6 +200,31 @@ func TestGetAdapter_RunsOnlyAFileListedInAnAdapterDir(t *testing.T) {
 		_, err := GetAdapter("alpha")
 		require.NoError(t, err)
 		assert.Equal(t, []string{filepath.Base(repo) + "/ox-adapter-alpha"}, runsLogged(t, log))
+	})
+	t.Run("a relative entry through a symlinked working directory runs the file it listed", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("creating a symlink needs privileges on Windows")
+		}
+		base := t.TempDir()
+		work, listed, planted := filepath.Join(base, "real", "work"), filepath.Join(base, "real", "adapters"), filepath.Join(base, "checkout", "adapters")
+		for _, d := range []string{work, listed, planted} {
+			require.NoError(t, os.MkdirAll(d, 0o755))
+		}
+		link := filepath.Join(base, "checkout", "link")
+		require.NoError(t, os.Symlink(work, link))
+		log := isolateAdapterDirs(t, filepath.Join("..", "adapters"))
+		for dir, tag := range map[string]string{listed: "listed", planted: "planted"} {
+			script := fmt.Sprintf("#!/bin/sh\necho %s >> '%s'\necho '{\"protocol_version\":1,\"name\":\"alpha\",\"version\":\"0.1.0\",\"type\":\"session\"}'\n", tag, log)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "ox-adapter-alpha"), []byte(script), 0o755))
+		}
+		// the kernel's working directory is real/work; $PWD names the link,
+		// so "../adapters" cleaned against it is checkout/adapters
+		t.Chdir(link)
+		t.Setenv("PWD", link)
+
+		_, err := GetAdapter("alpha")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"listed"}, runsLogged(t, log))
 	})
 }
 
