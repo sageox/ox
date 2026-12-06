@@ -145,6 +145,14 @@ func DiscoverExternalAdapters() []*ExternalAdapter {
 // loadExternalAdapter runs info on one adapter binary and returns it, or nil
 // when the binary is not executable, its info fails, or its protocol is too old.
 func loadExternalAdapter(binaryPath string) *ExternalAdapter {
+	// exec searches PATH for a name with no separator, which a "." entry in
+	// OX_ADAPTER_PATH joins to: run the listed file by its absolute path
+	abs, err := filepath.Abs(binaryPath)
+	if err != nil {
+		slog.Debug("adapter binary path unresolved", "path", binaryPath, "error", err)
+		return nil
+	}
+	binaryPath = abs
 	fi, err := os.Stat(binaryPath)
 	if err != nil {
 		slog.Debug("adapter binary stat failed", "path", binaryPath, "error", err)
@@ -189,20 +197,24 @@ func findNamedExternalAdapter(name string) Adapter {
 	}
 	dirs := AdapterDirs()
 	for _, candidate := range candidates {
-		file := adapterBinaryPrefix + candidate
-		// a separator would name a file outside the adapter directories
-		if candidate == "" || filepath.Base(file) != file {
-			continue
+		if candidate == "" {
+			continue // discovery skips a binary with no adapter name
 		}
+		file := adapterBinaryPrefix + candidate
 		for _, dir := range dirs {
-			// discovery strips .exe from any name, and its sorted listing
-			// reaches the bare name first
-			for _, binary := range []string{file, file + ".exe"} {
-				binaryPath := filepath.Join(dir, binary)
-				if fi, err := os.Stat(binaryPath); err != nil || fi.IsDir() {
+			// Matched in the directory's listing, as discovery matches: a name
+			// is never joined into a path, and an entry discovery cannot list
+			// is skipped as it is there. An empty OX_ADAPTER_PATH entry joined
+			// to a file name would name a file in the working directory.
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				continue
+			}
+			for _, entry := range entries {
+				if entry.IsDir() || strings.TrimSuffix(entry.Name(), ".exe") != file {
 					continue
 				}
-				ea := loadExternalAdapter(binaryPath)
+				ea := loadExternalAdapter(filepath.Join(dir, entry.Name()))
 				if ea == nil {
 					continue
 				}

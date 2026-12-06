@@ -170,6 +170,38 @@ func TestGetAdapter_ByNameFindsTheBinaryDiscoveryWould(t *testing.T) {
 	}
 }
 
+// TestGetAdapter_RunsOnlyAFileListedInAnAdapterDir verifies the lookup by
+// name runs only a file it listed in an adapter directory, by that file's path.
+// Failure prevented: an empty OX_ADAPTER_PATH entry (an unset variable joined
+// with ":") runs a binary from the repository a hook runs in, or a "." entry
+// runs a same-named binary from PATH instead of the one it checked.
+func TestGetAdapter_RunsOnlyAFileListedInAnAdapterDir(t *testing.T) {
+	t.Run("an empty entry searches nothing", func(t *testing.T) {
+		repo, onPath, other := t.TempDir(), t.TempDir(), t.TempDir()
+		log := isolateAdapterDirs(t, "", other)
+		writeAdapter(t, repo, "ox-adapter-alpha", "alpha", 1, log)
+		writeAdapter(t, onPath, "ox-adapter-alpha", "alpha", 1, log)
+		t.Setenv("PATH", onPath+string(os.PathListSeparator)+os.Getenv("PATH"))
+		t.Chdir(repo)
+
+		_, err := GetAdapter("alpha")
+		assert.ErrorIs(t, err, ErrAdapterNotFound)
+		assert.Empty(t, runsLogged(t, log))
+	})
+	t.Run("a relative entry runs the file it listed, not one on PATH", func(t *testing.T) {
+		repo, onPath := t.TempDir(), t.TempDir()
+		log := isolateAdapterDirs(t, ".")
+		writeAdapter(t, repo, "ox-adapter-alpha", "alpha", 1, log)
+		writeAdapter(t, onPath, "ox-adapter-alpha", "alpha", 1, log)
+		t.Setenv("PATH", onPath+string(os.PathListSeparator)+os.Getenv("PATH"))
+		t.Chdir(repo)
+
+		_, err := GetAdapter("alpha")
+		require.NoError(t, err)
+		assert.Equal(t, []string{filepath.Base(repo) + "/ox-adapter-alpha"}, runsLogged(t, log))
+	})
+}
+
 // TestGetAdapter_NameCannotReachOutsideTheAdapterDirs verifies a name with
 // path separators runs nothing outside the adapter directories.
 // Failure prevented: a name from a recording or an --adapter flag runs a
