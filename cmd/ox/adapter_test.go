@@ -100,8 +100,9 @@ func TestAdapterRemove_RefusesBundled(t *testing.T) {
 	if err == nil {
 		t.Fatal("remove should refuse bundled adapters")
 	}
-	if !strings.Contains(err.Error(), "bundled") {
-		t.Errorf("error should mention 'bundled', got: %s", err.Error())
+	// the fixture's name holds "bundled" too, which a not-found error repeats
+	if !strings.Contains(err.Error(), "cannot remove bundled adapter") {
+		t.Errorf("error should come from the bundled guard, got: %s", err.Error())
 	}
 }
 
@@ -144,7 +145,7 @@ func TestAdapterRemove_RefusesBundledReachedThroughAnEntry(t *testing.T) {
 			}
 
 			err := adapterRemoveCmd.RunE(adapterRemoveCmd, []string{"bundled-entry-test"})
-			if err == nil || !strings.Contains(err.Error(), "bundled") {
+			if err == nil || !strings.Contains(err.Error(), "cannot remove bundled adapter") {
 				t.Errorf("remove should refuse a bundled adapter, got: %v", err)
 			}
 			if _, err := os.Stat(binaryPath); err != nil {
