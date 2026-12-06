@@ -149,13 +149,15 @@ for pid in $(pgrep -u "$(id -u)" -x git); do
   # push's pack-objects, are not group leaders, and a `git gc` started by hand
   # has a terminal.
   set -- $(ps -o pgid= -o tty= -o args= -p "$pid")
+  # kill reads group 0 (one outside this PID namespace) as your own group and
+  # 1 as every process you own, so never list those
+  case "${1:-}" in '' | 0* | 1 | *[!0-9]*) continue ;; esac
   case "${2:-}" in '?' | '??') ;; *) continue ;; esac
   if [ "${1:-}" = "$pid" ]; then
     case "${4:-}" in maintenance|gc) ;; *) continue ;; esac
   else
     # what a job left running after only its leader was stopped: a group
     # with no leader, still running one of the maintenance steps
-    [ -n "${1:-}" ] || continue
     ps -p "$1" >/dev/null && continue
     case "${4:-}" in
       gc|repack|prune|prune-packed|commit-graph|multi-pack-index|pack-refs|reflog|worktree|rerere) ;;
@@ -188,7 +190,9 @@ gone, once, by a step still running in it. A `git fetch`, `pull` or `push` in
 the same clone is ordinary sync work and is not listed: it never runs as
 `git maintenance` or `git gc`, and a push's `pack-objects` belongs to the
 push's own group. A `git gc` or `git maintenance run` running in your
-terminal is not listed either. No pack or repository file needs deleting.
+terminal is not listed either, but one you detached yourself, with
+`setsid git gc` for example, looks just like an automatic job, so leave out
+any line that is a job you started. No pack or repository file needs deleting.
 
 The list matches directories by name, so a repository of your own named like
 one of those paths, such as `notes_sageox_ledger`, can show up as well, and a
