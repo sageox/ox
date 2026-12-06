@@ -50,6 +50,25 @@ func TestRawWriter_RedactsBuiltinPatterns(t *testing.T) {
 	assert.Contains(t, out, "[REDACTED_BEARER_TOKEN]")
 }
 
+func TestRawWriterAndPromptRedactJSONShapedConnectionStringPassword(t *testing.T) {
+	input := `postgres://app:prefix{\"a\":1,\"b\":2}suffix@db.example.com/prod`
+	prompt, found := NewRedactor().RedactPrompt(input)
+	assert.Equal(t, "[REDACTED_CONNECTION_STRING]", prompt)
+	assert.Equal(t, 1, found)
+
+	path := filepath.Join(t.TempDir(), "raw.jsonl")
+	w, err := NewRawWriter(path, "")
+	require.NoError(t, err)
+	require.NoError(t, w.WriteEntry(&SessionEntry{Type: EntryTypeUser, Content: input}))
+	require.NoError(t, w.Close())
+
+	stored, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.NotContains(t, string(stored), input)
+	assert.NotContains(t, string(stored), "prefix")
+	assert.Contains(t, string(stored), "[REDACTED_CONNECTION_STRING]")
+}
+
 // TestRawWriter_RedactsGitleaksPatterns verifies the third layer
 // (gitleaks-derived extras) fires for patterns not covered by the
 // built-in set. OpenAI keys are a good representative because the
