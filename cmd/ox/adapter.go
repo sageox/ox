@@ -86,17 +86,16 @@ func isBundledAdapter(binaryPath string) bool {
 	if err != nil {
 		return false
 	}
-	// resolve symlinks for accurate comparison
-	oxDir := filepath.Dir(oxExe)
-	adapterDir := filepath.Dir(binaryPath)
-
-	oxDirResolved, _ := filepath.EvalSymlinks(oxDir)
-	adapterDirResolved, _ := filepath.EvalSymlinks(adapterDir)
-
-	if oxDirResolved != "" && adapterDirResolved != "" {
-		return oxDirResolved == adapterDirResolved
+	oxDir, err := os.Stat(filepath.Dir(oxExe))
+	if err != nil {
+		return false
 	}
-	return oxDir == adapterDir
+	// The directory as discovery listed it, which os.Remove resolves the same
+	// way: filepath.Dir would clean "link/.." away before following the link.
+	// Compared with SameFile, as EvalSymlinks leaves a relative entry like "."
+	// relative.
+	adapterDir, err := os.Stat(strings.TrimSuffix(binaryPath, filepath.Base(binaryPath)))
+	return err == nil && os.SameFile(oxDir, adapterDir)
 }
 
 // --- ox adapter list ---

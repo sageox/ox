@@ -157,6 +157,12 @@ type IncrementalReader interface {
 var (
 	registry   = make(map[string]Adapter)
 	registryMu sync.RWMutex
+
+	// named holds the adapters GetAdapter found by binary name
+	// (findNamedExternalAdapter), keyed by the name asked for. They stay out
+	// of the registry, which DetectAdapter and ListAdapters read: what those
+	// see must not depend on which adapter the process asked for first.
+	named = make(map[string]Adapter)
 )
 
 // Register adds an adapter to the registry
@@ -270,6 +276,13 @@ func GetAdapter(name string) (Adapter, error) {
 		return a, nil
 	}
 
+	// Discovery runs info on every adapter binary, a subprocess each, and
+	// GetAdapter runs on every hook that captures: ask the binary named for
+	// the adapter first.
+	if a := findNamedExternalAdapter(name); a != nil {
+		return a, nil
+	}
+
 	// adapter not in registry — try discovering external binaries before failing.
 	// this allows `ox agent <id> session capture-prior --adapter=gemini` to work even when gemini
 	// is only installed as an external adapter binary, not a built-in.
@@ -317,6 +330,7 @@ func ResetRegistry() {
 	registryMu.Lock()
 	defer registryMu.Unlock()
 	registry = make(map[string]Adapter)
+	named = make(map[string]Adapter)
 }
 
 // Unregister removes a specific adapter from the registry by name.
@@ -325,4 +339,9 @@ func Unregister(name string) {
 	registryMu.Lock()
 	defer registryMu.Unlock()
 	delete(registry, name)
+	for key, a := range named {
+		if key == name || a.Name() == name {
+			delete(named, key)
+		}
+	}
 }

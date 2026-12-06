@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/sageox/ox/internal/session/adapters"
 )
 
 // --- A. List behavior ---
@@ -100,8 +102,70 @@ func TestAdapterRemove_RefusesBundled(t *testing.T) {
 	if err == nil {
 		t.Fatal("remove should refuse bundled adapters")
 	}
-	if !strings.Contains(err.Error(), "bundled") {
-		t.Errorf("error should mention 'bundled', got: %s", err.Error())
+	// the fixture's name holds "bundled" too, which a not-found error repeats
+	if !strings.Contains(err.Error(), "cannot remove bundled adapter") {
+		t.Errorf("error should come from the bundled guard, got: %s", err.Error())
+	}
+}
+
+// TestAdapterRemove_RefusesBundledReachedThroughAnEntry verifies remove refuses
+// a bundled adapter that discovery reached through an OX_ADAPTER_PATH entry
+// naming the ox directory indirectly. Discovery keeps such an entry as listed.
+// Failure prevented: the bundled check cleans "link/.." away or compares "."
+// with an absolute path, misses the ox directory, and the bundled binary is deleted.
+func TestAdapterRemove_RefusesBundledReachedThroughAnEntry(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symlink needs privileges on Windows")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Skip("cannot determine test executable path")
+	}
+	exeDir := filepath.Dir(exe)
+	child, err := os.MkdirTemp(exeDir, "link-target-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(child) })
+	checkout := t.TempDir()
+	if err := os.Symlink(child, filepath.Join(checkout, "link")); err != nil {
+		t.Fatal(err)
+	}
+	sep := string(filepath.Separator)
+
+	for _, tc := range []struct{ name, entry, cwd string }{
+		// not filepath.Join, which would clean the entry to the checkout
+		{"a symlink followed by ..", checkout + sep + "link" + sep + "..", ""},
+		{"the working directory", ".", exeDir},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binaryPath := createFakeAdapter(t, exeDir, "bundled-entry-test", "1.0.0", "session")
+			t.Cleanup(func() { os.Remove(binaryPath) })
+			t.Setenv("OX_ADAPTER_PATH", tc.entry)
+			if tc.cwd != "" {
+				t.Chdir(tc.cwd)
+			}
+			// the bundled directory lists the fixture too, and finding it
+			// there would pass this test without the entry
+			var found string
+			for _, a := range adapters.ListExternalAdapters() {
+				if a.Name == "bundled-entry-test" {
+					found = a.BinaryPath
+					break
+				}
+			}
+			if want := tc.entry + sep + "ox-adapter-bundled-entry-test"; found != want {
+				t.Fatalf("discovery should reach the adapter through the entry: got %q, want %q", found, want)
+			}
+
+			err := adapterRemoveCmd.RunE(adapterRemoveCmd, []string{"bundled-entry-test"})
+			if err == nil || !strings.Contains(err.Error(), "cannot remove bundled adapter") {
+				t.Errorf("remove should refuse a bundled adapter, got: %v", err)
+			}
+			if _, err := os.Stat(binaryPath); err != nil {
+				t.Errorf("bundled adapter should survive remove: %v", err)
+			}
+		})
 	}
 }
 
