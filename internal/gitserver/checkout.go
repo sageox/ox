@@ -150,6 +150,7 @@ func cloneRepo(ctx context.Context, repoURL, path string, creds *GitCredentials,
 		"-c", "protocol.file.allow=never",
 		"-c", "protocol.ext.allow=never",
 		"clone",
+		"--config", gitutil.NoAutoMaintenance,
 	)
 
 	if opts != nil {
