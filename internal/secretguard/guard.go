@@ -340,18 +340,19 @@ func unassigned(v string) bool {
 	return masked(v) || envPlaceholder.MatchString(strings.Trim(v, "\"'"))
 }
 
-// unassignedInText is unassigned for the value of a NAME=value found in text.
-// An unquoted value there runs to the next space, so a summary's
+// markedInText reports a redaction marker as the value of a NAME=value found
+// in text. An unquoted value there runs to the next space, so a summary's
 // "| `API_KEY=[REDACTED_SECRET]` |" or "(API_KEY=[REDACTED_SECRET])." hands
 // over the marker with a backtick, bold asterisks, a closing parenthesis or a
-// full stop glued to it. Those are trimmed from the ends of the value, and the
-// trim stops at a quote: a quoted value, one that markdown wraps included, a
-// decoded JSON field and a catalog match keep every character, since there the
-// punctuation can be part of the credential. A value made of nothing but that
-// punctuation is a literal, not an empty assignment.
-func unassignedInText(v string) bool {
+// full stop glued to it. Those are trimmed from the ends of the value, and
+// what is left must be a marker: a marker is what already replaced the
+// credential, while a placeholder such as ${NAME} can carry any identifier, so
+// in a raw env dump the punctuation after it can be part of the password. A
+// placeholder, a decoded JSON field and a catalog match are checked whole, and
+// a value made of nothing but that punctuation is a literal.
+func markedInText(v string) bool {
 	t := strings.TrimRight(strings.TrimLeft(v, "`*"), "`*).")
-	return t != "" && unassigned(t)
+	return t != "" && masked(t)
 }
 
 func sensitiveName(n string) bool {
@@ -503,7 +504,7 @@ func redactDirectEnv(text string, found, values map[string]bool) string {
 	for i := len(envMatches) - 1; i >= 0; i-- {
 		m := envMatches[i]
 		name, value := out[m[2]:m[3]], out[m[4]:m[5]]
-		if !sensitiveName(name) || unassignedInText(value) || jsonRecord(matchLines(out, m[0], m[1])) {
+		if !sensitiveName(name) || unassigned(value) || markedInText(value) || jsonRecord(matchLines(out, m[0], m[1])) {
 			continue
 		}
 		rememberValue(values, strings.Trim(value, "\"'"))

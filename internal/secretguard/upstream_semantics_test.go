@@ -373,16 +373,16 @@ func TestSensitiveEnvPlaceholdersAreNotCredentialValues(t *testing.T) {
 	}
 }
 
-// TestMarkersAndPlaceholdersInMarkdownAreNotCredentialValues verifies a
-// redaction marker or placeholder that a summary quotes in inline code, bold,
-// parentheses or at the end of a sentence is not a credential value, while a
-// literal value in the same place, or a quoted or JSON value that only looks
-// like one, or a value that is only punctuation, still is.
+// TestRedactionMarkersInMarkdownAreNotCredentialValues verifies a redaction
+// marker that a summary quotes in inline code, bold, parentheses or at the end
+// of a sentence is not a credential value, while a literal value in the same
+// place, a placeholder with that punctuation glued to it, or a value that is
+// only punctuation still is.
 // Failure prevented: a summary row such as
 // | `POSTGRES_PASSWORD=[REDACTED_SECRET]` | Deleted | hands the guard the
 // marker with the closing backtick glued to it, and publication refuses the
 // summary over ox's own marker.
-func TestMarkersAndPlaceholdersInMarkdownAreNotCredentialValues(t *testing.T) {
+func TestRedactionMarkersInMarkdownAreNotCredentialValues(t *testing.T) {
 	for _, shape := range []string{
 		"| `POSTGRES_PASSWORD=%s` | Deleted |",
 		"Set `POSTGRES_PASSWORD=%s` before the restore.",
@@ -393,7 +393,7 @@ func TestMarkersAndPlaceholdersInMarkdownAreNotCredentialValues(t *testing.T) {
 		"Set POSTGRES_PASSWORD=`%s` first.",
 		"Set POSTGRES_PASSWORD=`\"%s\"` first.",
 	} {
-		for _, value := range []string{"[REDACTED_SECRET]", "[REDACTED]", "${POSTGRES_PASSWORD}", "$PGPASSWORD", "<db-password>"} {
+		for _, value := range []string{"[REDACTED_SECRET]", "[REDACTED]", "[REDACTED_DB_PASSWORD]"} {
 			input := fmt.Sprintf(shape, value)
 			assertPublishable(t, input, input)
 		}
@@ -413,12 +413,15 @@ func TestMarkersAndPlaceholdersInMarkdownAreNotCredentialValues(t *testing.T) {
 			t.Errorf("%q: text glued to a marker accepted", input)
 		}
 	}
-	// Only an unquoted value in text is trimmed. In a quoted value or a decoded
-	// JSON field the punctuation is part of the value, so a placeholder with
-	// any of it on the end is a literal.
+	// Only a marker is accepted once that punctuation is trimmed. A placeholder
+	// can carry any identifier, so with any of it on the end it is checked
+	// whole: raw as in a printenv dump, quoted, quoted inside markdown, or as a
+	// JSON field.
 	ref := "${X" + syntheticAlnum("markdown/ref", 16) + "}"
 	for _, end := range []string{".", ")", "`", "*"} {
 		for _, input := range []string{
+			`POSTGRES_PASSWORD=` + ref + end,
+			"*POSTGRES_PASSWORD=" + ref + end + "*",
 			`{"POSTGRES_PASSWORD":"` + ref + end + `"}`,
 			`{"name":"POSTGRES_PASSWORD","value":"` + ref + end + `"}`,
 			`POSTGRES_PASSWORD="` + ref + end + `"`,
