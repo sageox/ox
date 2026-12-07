@@ -326,7 +326,12 @@ func expressionKeywords(expression *regexp.Regexp) []string {
 
 var redactionMarker = regexp.MustCompile(`^\[REDACTED(?:_[A-Z0-9_-]+)?\]$`)
 
-func masked(v string) bool { return v == "" || redactionMarker.MatchString(strings.Trim(v, "\"'")) }
+// unwrapped strips the quotes and markdown framing a value regex can glue to a
+// value (`NAME=[REDACTED_SECRET]` in a table cell, **bold**, a trailing
+// period); only punctuation goes, so no credential byte can hide in it.
+func unwrapped(v string) string { return strings.Trim(v, "\"'`*_().:!?|") }
+
+func masked(v string) bool { return v == "" || redactionMarker.MatchString(unwrapped(v)) }
 
 // envPlaceholder matches values that name where a credential goes and hold
 // none: a words-only <slot>, or a ${NAME} / $NAME reference (unbraced only in
@@ -337,7 +342,7 @@ var envPlaceholder = regexp.MustCompile(`^(?:<[A-Za-z]+(?:[ _.-][A-Za-z]+)*>|\$\
 
 // unassigned reports a sensitive environment value that carries no credential.
 func unassigned(v string) bool {
-	return masked(v) || envPlaceholder.MatchString(strings.Trim(v, "\"'"))
+	return masked(v) || envPlaceholder.MatchString(strings.Trim(v, "\"'`"))
 }
 
 func sensitiveName(n string) bool {

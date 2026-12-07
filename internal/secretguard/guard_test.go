@@ -343,3 +343,36 @@ func TestFreeKey(t *testing.T) {
 		}
 	}
 }
+
+func TestMarkdownWrappedMarkerIsNotACredential(t *testing.T) {
+	shapes := []string{
+		"| `%s` | Deleted |",
+		"Set `%s` before running.",
+		"Set `%s`.",
+		"(`%s`)",
+		"**%s**",
+	}
+	for _, shape := range shapes {
+		masked := fmt.Sprintf(shape, "POSTGRES_PASSWORD=[REDACTED_SECRET]")
+		if out, found := RedactText(masked); out != masked || len(found) != 0 {
+			t.Errorf("%q: marker flagged as %v, got %q", masked, found, out)
+		}
+		if err := ValidateContent("summary.md", []byte(masked)); err != nil {
+			t.Errorf("%q: publication refused: %v", masked, err)
+		}
+		secret := "syntheticOpaqueSentinel-73xyAZ"
+		live := fmt.Sprintf(shape, "POSTGRES_PASSWORD="+secret)
+		if out, found := RedactText(live); len(found) == 0 || strings.Contains(out, secret) {
+			t.Errorf("%q: secret kept, got %q", live, out)
+		}
+		if ValidateContent("summary.md", []byte(live)) == nil {
+			t.Errorf("%q: publication accepted", live)
+		}
+	}
+	if out, found := RedactText("Export `API_KEY=${API_KEY}` first."); len(found) != 0 {
+		t.Errorf("inline-code placeholder flagged as %v, got %q", found, out)
+	}
+	if _, found := RedactText("DB_PASSWORD=$hunter!"); len(found) == 0 {
+		t.Error("punctuation trimmed a literal password into a placeholder")
+	}
+}
