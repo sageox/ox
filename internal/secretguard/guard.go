@@ -331,7 +331,7 @@ var redactionMarker = regexp.MustCompile(`^\[REDACTED(?:_[A-Z0-9_-]+)?\]$`)
 // period); only punctuation goes, so no credential byte can hide in it.
 func unwrapped(v string) string { return strings.Trim(v, "\"'`*_().:!?|") }
 
-func masked(v string) bool { return v == "" || redactionMarker.MatchString(unwrapped(v)) }
+func masked(v string) bool { return v == "" || redactionMarker.MatchString(strings.Trim(v, "\"'")) }
 
 // envPlaceholder matches values that name where a credential goes and hold
 // none: a words-only <slot>, or a ${NAME} / $NAME reference (unbraced only in
@@ -342,7 +342,14 @@ var envPlaceholder = regexp.MustCompile(`^(?:<[A-Za-z]+(?:[ _.-][A-Za-z]+)*>|\$\
 
 // unassigned reports a sensitive environment value that carries no credential.
 func unassigned(v string) bool {
-	return masked(v) || envPlaceholder.MatchString(strings.Trim(v, "\"'`"))
+	return masked(v) || envPlaceholder.MatchString(strings.Trim(v, "\"'"))
+}
+
+// framedUnassigned is unassigned for a value a text pattern cut from prose,
+// where framing can stick to it. A decoded JSON value has no such framing: its
+// punctuation is part of the credential, so it keeps the strict check.
+func framedUnassigned(v string) bool {
+	return unassigned(v) || redactionMarker.MatchString(unwrapped(v)) || envPlaceholder.MatchString(strings.Trim(v, "\"'`"))
 }
 
 func sensitiveName(n string) bool {
@@ -475,7 +482,7 @@ func redactHelmEnv(text string, found, values map[string]bool) string {
 	}
 	return helmEnv.ReplaceAllStringFunc(text, func(m string) string {
 		p := helmEnv.FindStringSubmatch(m)
-		if strings.EqualFold(p[2], "value") && names[strings.ToLower(p[1])] && !unassigned(p[3]) {
+		if strings.EqualFold(p[2], "value") && names[strings.ToLower(p[1])] && !framedUnassigned(p[3]) {
 			rememberValue(values, strings.Trim(p[3], "\"'"))
 			found["sensitive-env-value"] = true
 			return p[1] + ".value=" + replacement
@@ -494,7 +501,7 @@ func redactDirectEnv(text string, found, values map[string]bool) string {
 	for i := len(envMatches) - 1; i >= 0; i-- {
 		m := envMatches[i]
 		name, value := out[m[2]:m[3]], out[m[4]:m[5]]
-		if !sensitiveName(name) || unassigned(value) || jsonRecord(matchLines(out, m[0], m[1])) {
+		if !sensitiveName(name) || framedUnassigned(value) || jsonRecord(matchLines(out, m[0], m[1])) {
 			continue
 		}
 		rememberValue(values, strings.Trim(value, "\"'"))

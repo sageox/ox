@@ -375,4 +375,9 @@ func TestMarkdownWrappedMarkerIsNotACredential(t *testing.T) {
 	if _, found := RedactText("DB_PASSWORD=$hunter!"); len(found) == 0 {
 		t.Error("punctuation trimmed a literal password into a placeholder")
 	}
+	for _, decoded := range []string{`{"name":"DB_PASSWORD","value":"[REDACTED_SECRET]."}`, `{"DB_PASSWORD":"${API_KEY}` + "`" + `"}`} {
+		if _, found := RedactText(decoded); len(found) == 0 {
+			t.Errorf("%s: decoded JSON value excused as framed", decoded)
+		}
+	}
 }
