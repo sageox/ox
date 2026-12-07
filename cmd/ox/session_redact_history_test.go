@@ -392,5 +392,5 @@ func TestRunRedactHistoryWorkflow_MarkerInMarkdownSummaryIsClean(t *testing.T) {
 
 	assert.NotContains(t, out.String(), "sessions/marked/summary.md", "the redaction marker is not a credential")
 	assert.Contains(t, out.String(), "sessions/leaky/summary.md:1", "a real value in the same shape is still a finding")
-	assert.NotContains(t, out.String(), "opaqueSentinel98xT")
+	assert.False(t, strings.Contains(out.String(), "opaqueSentinel98xT"), "the audit must not print a detected value")
 }
