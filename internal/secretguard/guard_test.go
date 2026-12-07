@@ -367,7 +367,19 @@ func TestMarkerInMarkdownIsNotACredential(t *testing.T) {
 		secret := "opaqueSentinel97xS"
 		input = fmt.Sprintf(shape, secret)
 		if out, found := RedactText(input); !slices.Contains(found, "sensitive-env-value") || strings.Contains(out, secret) {
-			t.Errorf("%q: real value not redacted: %v -> %q", input, found, out)
+			t.Errorf("shape %q: real value not redacted: %v", shape, found)
+		}
+	}
+}
+
+// TestWrappedPlaceholderShapeIsACredential: only the redaction marker is
+// recognized through markdown wrappers. A value that is a placeholder only
+// once wrapper characters are stripped, like `$secret.`, is a literal
+// password, and exempting it would let it reach the Ledger unredacted.
+func TestWrappedPlaceholderShapeIsACredential(t *testing.T) {
+	for i, value := range []string{"$secret.", "_$SECRET_", "($secret)", "|${SECRET}|"} {
+		if out, found := RedactText("POSTGRES_PASSWORD=" + value); !slices.Contains(found, "sensitive-env-value") || strings.Contains(out, value) {
+			t.Errorf("wrapped placeholder shape %d exempted: %v", i, found)
 		}
 	}
 }
