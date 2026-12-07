@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	adapter "github.com/sageox/ox/internal/adapter"
@@ -93,15 +94,10 @@ func isBundledAdapter(binaryPath string) bool {
 	// Compared with SameFile, as EvalSymlinks leaves a relative entry like "."
 	// relative.
 	adapterDir, err := os.Stat(strings.TrimSuffix(binaryPath, filepath.Base(binaryPath)))
-	if err != nil {
-		return false
-	}
-	for _, dir := range bundledAdapterDirs() {
-		if fi, err := os.Stat(dir); err == nil && os.SameFile(fi, adapterDir) {
-			return true
-		}
-	}
-	return false
+	return err == nil && slices.ContainsFunc(bundledAdapterDirs(), func(dir string) bool {
+		fi, err := os.Stat(dir)
+		return err == nil && os.SameFile(fi, adapterDir)
+	})
 }
 
 // --- ox adapter list ---
