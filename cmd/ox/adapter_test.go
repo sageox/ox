@@ -169,6 +169,52 @@ func TestAdapterRemove_RefusesBundledReachedThroughAnEntry(t *testing.T) {
 	}
 }
 
+// TestAdapterRemove_GuardsEveryBundledDir verifies remove refuses an adapter in
+// any bundled directory, including the real binary's directory behind a
+// symlinked launcher, and still removes one installed elsewhere.
+// Failure prevented: on macOS os.Executable returns the launcher as invoked, so
+// a guard comparing only its directory let remove delete an adapter beside the
+// real binary, one that ships with ox.
+func TestAdapterRemove_GuardsEveryBundledDir(t *testing.T) {
+	launcherDir, realDir, otherDir := t.TempDir(), t.TempDir(), t.TempDir()
+	// what adapters.BundledAdapterDirs returns for a symlinked launcher; see
+	// TestAdapterDirs_ResolvesSymlinkedExecutable
+	old := bundledAdapterDirs
+	bundledAdapterDirs = func() []string { return []string{launcherDir, realDir} }
+	t.Cleanup(func() { bundledAdapterDirs = old })
+
+	for _, tc := range []struct {
+		name, dir   string
+		wantRefused bool
+	}{
+		{"beside the real binary", realDir, true},
+		{"outside the bundled directories", otherDir, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binaryPath := createFakeAdapter(t, tc.dir, "guard-test", "1.0.0", "session")
+			t.Setenv("OX_ADAPTER_PATH", tc.dir)
+
+			err := adapterRemoveCmd.RunE(adapterRemoveCmd, []string{"guard-test"})
+			_, statErr := os.Stat(binaryPath)
+			if tc.wantRefused {
+				if err == nil || !strings.Contains(err.Error(), "cannot remove bundled adapter") {
+					t.Errorf("remove should refuse a bundled adapter, got: %v", err)
+				}
+				if statErr != nil {
+					t.Errorf("bundled adapter should survive remove: %v", statErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Errorf("remove should delete an adapter installed elsewhere: %v", err)
+			}
+			if !os.IsNotExist(statErr) {
+				t.Errorf("adapter installed elsewhere should be gone, stat: %v", statErr)
+			}
+		})
+	}
+}
+
 // TestAdapterRemove_UnknownAdapter verifies remove returns error for nonexistent adapter.
 // Failure prevented: silent success when removing adapter that doesn't exist.
 func TestAdapterRemove_UnknownAdapter(t *testing.T) {
