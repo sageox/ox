@@ -367,3 +367,30 @@ func snapshotContainsBytes(t *testing.T, path, needle string) bool {
 	}
 	return false
 }
+
+// TestRunRedactHistoryWorkflow_MarkerInMarkdownSummaryIsClean audits a
+// summary.md that quotes the redaction marker in inline code, the shape a
+// generated summary writes. Failure prevented: the audit and the pre-push
+// scanner reported sensitive-env-value for ox's own marker, so the summary
+// never published (sageox/ox#2190).
+func TestRunRedactHistoryWorkflow_MarkerInMarkdownSummaryIsClean(t *testing.T) {
+	work := makeLedgerWithCommitAndOrigin(t, map[string]string{
+		"sessions/marked/summary.md": "| Variable | Action |\n|---|---|\n| `POSTGRES_PASSWORD=[REDACTED_SECRET]` | Deleted |\n",
+		"sessions/leaky/summary.md":  "| `POSTGRES_PASSWORD=opaqueSentinel98xT` | Deleted |\n",
+	})
+	out := &bytes.Buffer{}
+
+	err := runRedactHistoryWorkflow(redactHistoryOptions{
+		LedgerPath: work,
+		DryRun:     true,
+		BackupDir:  t.TempDir(),
+		Scope:      &sessionScope{AllowAll: true},
+		Stdin:      strings.NewReader(""),
+		Stdout:     out,
+	})
+	require.NoError(t, err)
+
+	assert.NotContains(t, out.String(), "sessions/marked/summary.md", "the redaction marker is not a credential")
+	assert.Contains(t, out.String(), "sessions/leaky/summary.md:1", "a real value in the same shape is still a finding")
+	assert.NotContains(t, out.String(), "opaqueSentinel98xT")
+}

@@ -343,3 +343,31 @@ func TestFreeKey(t *testing.T) {
 		}
 	}
 }
+
+// TestMarkerInMarkdownIsNotACredential quotes the redaction marker the way a
+// session summary does. Failure prevented: the closing backtick stuck to the
+// marker, so the pre-push scanner refused summary.md for holding only
+// "[REDACTED_SECRET]" (sageox/ox#2190).
+func TestMarkerInMarkdownIsNotACredential(t *testing.T) {
+	shapes := []string{
+		"| `POSTGRES_PASSWORD=%s` | Deleted |",
+		"Set `POSTGRES_PASSWORD=%s` before the run.",
+		"Set `POSTGRES_PASSWORD=%s`.",
+		"(`POSTGRES_PASSWORD=%s`)",
+		"(POSTGRES_PASSWORD=%s)",
+		"| POSTGRES_PASSWORD=%s|",
+		"POSTGRES_PASSWORD=%s.",
+		"**POSTGRES_PASSWORD=%s**",
+	}
+	for _, shape := range shapes {
+		input := fmt.Sprintf(shape, replacement)
+		if out, found := RedactText(input); len(found) != 0 || out != input {
+			t.Errorf("%q: marker flagged as a credential: %v -> %q", input, found, out)
+		}
+		secret := "opaqueSentinel97xS"
+		input = fmt.Sprintf(shape, secret)
+		if out, found := RedactText(input); !slices.Contains(found, "sensitive-env-value") || strings.Contains(out, secret) {
+			t.Errorf("%q: real value not redacted: %v -> %q", input, found, out)
+		}
+	}
+}

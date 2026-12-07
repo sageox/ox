@@ -326,7 +326,13 @@ func expressionKeywords(expression *regexp.Regexp) []string {
 
 var redactionMarker = regexp.MustCompile(`^\[REDACTED(?:_[A-Z0-9_-]+)?\]$`)
 
-func masked(v string) bool { return v == "" || redactionMarker.MatchString(strings.Trim(v, "\"'")) }
+func masked(v string) bool { return v == "" || redactionMarker.MatchString(unwrapped(v)) }
+
+// unwrapped strips the quotes and the markdown that directEnv's value capture
+// keeps around a value, such as the closing backtick of `NAME=[REDACTED_SECRET]`
+// or a table's "|". Only marker and placeholder recognition use it, so a real
+// value stays a finding whatever wraps it (sageox/ox#2190).
+func unwrapped(v string) string { return strings.Trim(v, "\"'`*_~|().") }
 
 // envPlaceholder matches values that name where a credential goes and hold
 // none: a words-only <slot>, or a ${NAME} / $NAME reference (unbraced only in
@@ -337,7 +343,7 @@ var envPlaceholder = regexp.MustCompile(`^(?:<[A-Za-z]+(?:[ _.-][A-Za-z]+)*>|\$\
 
 // unassigned reports a sensitive environment value that carries no credential.
 func unassigned(v string) bool {
-	return masked(v) || envPlaceholder.MatchString(strings.Trim(v, "\"'"))
+	return masked(v) || envPlaceholder.MatchString(unwrapped(v))
 }
 
 func sensitiveName(n string) bool {
