@@ -1177,7 +1177,12 @@ func (w withheldSessions) sessionPathspecs() []string {
 
 // commitPathspec is allButPlansPathspec without the withheld sessions.
 func (w withheldSessions) commitPathspec() []string {
-	specs := slices.Clone(allButPlansPathspec)
+	return w.without(allButPlansPathspec...)
+}
+
+// without is specs minus the withheld sessions.
+func (w withheldSessions) without(specs ...string) []string {
+	specs = slices.Clone(specs)
 	for _, spec := range w.sessionPathspecs() {
 		specs = append(specs, ":(exclude,"+strings.TrimPrefix(spec, ":("))
 	}
@@ -1189,6 +1194,10 @@ func (w withheldSessions) pending() bool { return len(w.dirty) > 0 }
 // result reports the withheld sessions left uncommitted, after committed
 // (a message for what was committed, or "").
 func (w withheldSessions) result(committed string) checkResult {
+	return w.resultFor("Ledger clean workdir", committed)
+}
+
+func (w withheldSessions) resultFor(check, committed string) checkResult {
 	what := fmt.Sprintf("%d session(s) withheld from publication", len(w.names))
 	why := "Publication refused or held on this machine: " + strings.Join(w.names, ", ")
 	if w.inspectErr != nil {
@@ -1199,7 +1208,7 @@ func (w withheldSessions) result(committed string) checkResult {
 	if committed != "" {
 		msg = committed + "; " + msg
 	}
-	return WarningCheck("Ledger clean workdir", msg,
+	return WarningCheck(check, msg,
 		why+"\n       Run `ox agent doctor` to see why, then remove the secret, `ox session upload <name>`, or delete the session")
 }
 

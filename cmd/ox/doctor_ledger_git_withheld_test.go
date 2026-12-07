@@ -88,3 +88,32 @@ func TestFixLedgerDirtyWorkdir_LeavesOutWithheldSessions(t *testing.T) {
 		})
 	}
 }
+
+// TestFixSessionUncommitted_LeavesOutWithheldSessions: `ox doctor --fix`
+// commits and pushes uncommitted session files. Failure prevented: a session
+// refused publication was pushed by this repair instead of the auto-commit
+// (sageox/ox#1864).
+func TestFixSessionUncommitted_LeavesOutWithheldSessions(t *testing.T) {
+	ledger := newWedgedLedger(t, false)
+	mustRunGit(t, ledger, "reset", "--hard", "origin/main")
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	refused := "2026-11-10T04-23-642275-coworker-OxoNK4"
+	cacheDir := filepath.Join(ledger, ".sageox", "cache", "sessions", refused)
+	require.NoError(t, os.MkdirAll(cacheDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(cacheDir, "raw.jsonl"), []byte(withheldRawContent), 0o644))
+	require.NoError(t, agentwork.MarkPublicationRefusedForTest(cacheDir))
+	writeLedgerFile(t, ledger, "sessions/"+refused+"/meta.json", `{"title":"retracted"}`+"\n")
+	writeLedgerFile(t, ledger, "sessions/2026-11-10T05-00-ana-OxAAAA/meta.json", `{"title":"fine"}`+"\n")
+
+	r := fixSessionUncommitted(ledger, 2)
+
+	committed, err := runIsolatedGit(t, ledger, "show", "--name-only", "--format=", "HEAD")
+	require.NoError(t, err)
+	assert.Contains(t, committed, "sessions/2026-11-10T05-00-ana-OxAAAA/meta.json")
+	assert.NotContains(t, committed, refused, "a withheld session must never be committed")
+	assert.True(t, r.warning, "the left-out session is reported: %+v", r)
+	assert.Contains(t, r.message+r.detail, refused)
+	staged, err := runIsolatedGit(t, ledger, "diff", "--cached", "--name-only")
+	require.NoError(t, err)
+	assert.NotContains(t, staged, refused, "the withheld session is not staged either")
+}
