@@ -53,10 +53,18 @@ produces zero events, an eventful PR produces one event per transition.
 PR=<number>; OWNER=<owner>; REPO=<repo>
 last=""
 while true; do
-  checks=$(gh pr checks "$PR" --json bucket 2>/dev/null || echo '[]')
-  failing=$(jq '[.[] | select(.bucket=="fail" or .bucket=="cancel")] | length' <<<"$checks")
-  pending=$(jq '[.[] | select(.bucket=="pending")] | length' <<<"$checks")
-  unresolved=$(gh api graphql --paginate -f query='
+  total='?' failing='?' pending='?'
+  if checks=$(gh pr checks "$PR" --repo "$OWNER/$REPO" --json bucket 2>/dev/null) &&
+    counts=$(jq -er '
+      select(type == "array" and all(.[]; .bucket | IN("pass", "fail", "pending", "skipping", "cancel")))
+      | [length, (map(select(.bucket == "fail" or .bucket == "cancel")) | length),
+                 (map(select(.bucket == "pending")) | length)]
+      | @tsv' <<<"$checks" 2>/dev/null); then
+    read -r total failing pending <<<"$counts"
+  fi
+  unresolved=$(
+    set -o pipefail
+    gh api graphql --paginate -f query='
     query($o:String!,$r:String!,$n:Int!,$endCursor:String){
       repository(owner:$o,name:$r){
         pullRequest(number:$n){
@@ -67,11 +75,16 @@ while true; do
         }
       }
     }' -f o="$OWNER" -f r="$REPO" -F n="$PR" 2>/dev/null \
-    | jq -s '[.[].data.repository.pullRequest.reviewThreads.nodes[]
-             | select(.isResolved==false)] | length')
-  state="fail=${failing:-?} pending=${pending:-?} unresolved=${unresolved:-?}"
+    | jq -es '
+        select(length > 0 and all(.[]; .data.repository.pullRequest.reviewThreads.nodes
+          | type == "array" and all(.[]; (.isResolved | type) == "boolean")))
+        | [.[].data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved == false)]
+        | length' 2>/dev/null
+  ) || unresolved='?'
+  state="checks=$total fail=$failing pending=$pending unresolved=$unresolved"
   if [ "$state" != "$last" ]; then
-    if [ "$failing" = "0" ] && [ "$pending" = "0" ] && [ "$unresolved" = "0" ]; then
+    if [[ "$total" =~ ^[1-9][0-9]*$ ]] &&
+      [ "$failing" = "0" ] && [ "$pending" = "0" ] && [ "$unresolved" = "0" ]; then
       echo "clean: all checks pass, none pending, zero unresolved threads"
     else
       echo "change: $state — triage needed"
@@ -86,17 +99,16 @@ Monitor discipline:
 - **60s poll floor.** Don't drop below; you'll rate-limit yourself against
   the GitHub API and waste tokens on noise.
 - **Only state transitions emit.** Stable state is silent.
-- **Transient failures are tolerated** (`2>/dev/null` on both `gh`
-  calls, `|| echo '[]'` on `gh pr checks`) so a single API blip yields
-  a degraded poll instead of killing the watch. The `${var:-?}`
-  fallbacks in the state string ensure partial results still produce
-  an event rather than a blank state.
+- **Incomplete polls keep watching.** `checks=0` means there are no checks
+  reported in the response. `?` means the corresponding data could not be
+  read or validated. A clean poll needs at least one reported check and a
+  successful, complete review-thread fetch.
 - **One line per event** keeps notifications terse — Monitor turns every
   stdout line into a chat notification.
 
 ## Reacting to a `change:` event
 
-When the monitor emits `change: fail=N pending=P unresolved=M`, do the
+When the monitor emits `change: checks=T fail=N pending=P unresolved=M`, do the
 following. Keep the monitor running the whole time.
 
 ### 1. Failing checks
