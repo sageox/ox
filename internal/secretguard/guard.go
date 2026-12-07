@@ -326,11 +326,6 @@ func expressionKeywords(expression *regexp.Regexp) []string {
 
 var redactionMarker = regexp.MustCompile(`^\[REDACTED(?:_[A-Z0-9_-]+)?\]$`)
 
-// unwrapped strips the quotes and markdown framing a value regex can glue to a
-// value (`NAME=[REDACTED_SECRET]` in a table cell, **bold**, a trailing
-// period); only punctuation goes, so no credential byte can hide in it.
-func unwrapped(v string) string { return strings.Trim(v, "\"'`*_().:!?|") }
-
 func masked(v string) bool { return v == "" || redactionMarker.MatchString(strings.Trim(v, "\"'")) }
 
 // envPlaceholder matches values that name where a credential goes and hold
@@ -345,11 +340,29 @@ func unassigned(v string) bool {
 	return masked(v) || envPlaceholder.MatchString(strings.Trim(v, "\"'"))
 }
 
-// framedUnassigned is unassigned for a value a text pattern cut from prose,
-// where framing can stick to it. A decoded JSON value has no such framing: its
-// punctuation is part of the credential, so it keeps the strict check.
-func framedUnassigned(v string) bool {
-	return unassigned(v) || redactionMarker.MatchString(unwrapped(v)) || envPlaceholder.MatchString(strings.Trim(v, "\"'`"))
+// framedUnassigned is unassigned for a NAME=value pair cut from prose, where
+// the markdown that opens right before NAME (`, **, or a parenthesis) also
+// closes right after the value and sticks to it. Framing counts only when the
+// text opens it, so a lone trailing backtick or a quoted "[REDACTED_X]!" stays
+// part of the value. Decoded JSON values have no framing and never come here.
+func framedUnassigned(text string, nameStart int, value string) bool {
+	if unassigned(value) {
+		return true
+	}
+	start := nameStart
+	for start > 0 && strings.IndexByte("`*(", text[start-1]) >= 0 {
+		start--
+	}
+	if start == nameStart {
+		return false
+	}
+	closer := []byte(text[start:nameStart])
+	slices.Reverse(closer)
+	inner, rest, ok := strings.Cut(value, strings.ReplaceAll(string(closer), "(", ")"))
+	if !ok || strings.Trim(rest, ".:!?)|") != "" {
+		return false
+	}
+	return redactionMarker.MatchString(inner) || envPlaceholder.MatchString(inner)
 }
 
 func sensitiveName(n string) bool {
@@ -482,7 +495,7 @@ func redactHelmEnv(text string, found, values map[string]bool) string {
 	}
 	return helmEnv.ReplaceAllStringFunc(text, func(m string) string {
 		p := helmEnv.FindStringSubmatch(m)
-		if strings.EqualFold(p[2], "value") && names[strings.ToLower(p[1])] && !framedUnassigned(p[3]) {
+		if strings.EqualFold(p[2], "value") && names[strings.ToLower(p[1])] && !unassigned(p[3]) {
 			rememberValue(values, strings.Trim(p[3], "\"'"))
 			found["sensitive-env-value"] = true
 			return p[1] + ".value=" + replacement
@@ -501,7 +514,7 @@ func redactDirectEnv(text string, found, values map[string]bool) string {
 	for i := len(envMatches) - 1; i >= 0; i-- {
 		m := envMatches[i]
 		name, value := out[m[2]:m[3]], out[m[4]:m[5]]
-		if !sensitiveName(name) || framedUnassigned(value) || jsonRecord(matchLines(out, m[0], m[1])) {
+		if !sensitiveName(name) || framedUnassigned(out, m[2], value) || jsonRecord(matchLines(out, m[0], m[1])) {
 			continue
 		}
 		rememberValue(values, strings.Trim(value, "\"'"))

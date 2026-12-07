@@ -380,4 +380,9 @@ func TestMarkdownWrappedMarkerIsNotACredential(t *testing.T) {
 			t.Errorf("%s: decoded JSON value excused as framed", decoded)
 		}
 	}
+	for _, literal := range []string{"DEPLOY_SECRET='[REDACTED_Q7M2]!'", "DB_PASSWORD=$orchid`", "DB_PASSWORD='$orchid`'", "DB_PASSWORD=[REDACTED_SECRET]`", "`DB_PASSWORD=[REDACTED_SECRET]!`"} {
+		if _, found := RedactText(literal); len(found) == 0 {
+			t.Errorf("%s: punctuation the text never opened excused as framing", literal)
+		}
+	}
 }
