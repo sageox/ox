@@ -80,22 +80,28 @@ func userLocalAdaptersDir() (string, error) {
 	}
 }
 
-// isBundledAdapter returns true if the adapter binary lives alongside the ox binary.
+// bundledAdapterDirs is a seam for tests, which need the directories of a
+// symlinked launcher; the test binary is not run through one.
+var bundledAdapterDirs = adapters.BundledAdapterDirs
+
+// isBundledAdapter returns true if the adapter binary lives in a directory
+// adapters.BundledAdapterDirs returns, which includes the real binary's
+// directory when ox is run through a symlinked launcher.
 func isBundledAdapter(binaryPath string) bool {
-	oxExe, err := os.Executable()
-	if err != nil {
-		return false
-	}
-	oxDir, err := os.Stat(filepath.Dir(oxExe))
-	if err != nil {
-		return false
-	}
 	// The directory as discovery listed it, which os.Remove resolves the same
 	// way: filepath.Dir would clean "link/.." away before following the link.
 	// Compared with SameFile, as EvalSymlinks leaves a relative entry like "."
 	// relative.
 	adapterDir, err := os.Stat(strings.TrimSuffix(binaryPath, filepath.Base(binaryPath)))
-	return err == nil && os.SameFile(oxDir, adapterDir)
+	if err != nil {
+		return false
+	}
+	for _, dir := range bundledAdapterDirs() {
+		if fi, err := os.Stat(dir); err == nil && os.SameFile(fi, adapterDir) {
+			return true
+		}
+	}
+	return false
 }
 
 // --- ox adapter list ---
