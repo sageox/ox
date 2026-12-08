@@ -276,7 +276,7 @@ func (c *OxInPathCheck) afterZshenvWrite(ctx context.Context, shellPath, exePath
 			Name:   c.Name(),
 			Status: doctor.StatusWarn,
 			Message: added + ", but the check could not confirm that a non-interactive zsh now finds ox. " +
-				"Restart your AI coding tool and run `ox doctor` again. " + undo,
+				"Open a new terminal, restart your AI coding tool, and run `ox doctor` again. " + undo,
 		})
 	case err != nil:
 		return keepShadow(doctor.CheckResult{
@@ -403,7 +403,7 @@ func shadowedResult(name, winner, exePath string) doctor.CheckResult {
 			winner, exePath,
 		),
 		Fix: fmt.Sprintf(
-			"Hooks and AI coding tools that run `ox` start %s, so SageOx never runs.\n"+
+			"A hook or tool with this PATH order starts %s instead of SageOx.\n"+
 				"Put %s ahead of %s on PATH, or remove the other ox.\n"+
 				"If it is homebrew-core's `ox` (a text editor), run `brew uninstall ox` first;\n"+
 				"`brew install sageox/tap/ox` installs SageOx.",

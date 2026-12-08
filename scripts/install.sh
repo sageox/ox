@@ -207,8 +207,8 @@ in_default_hook_path() {
 HOOK_PROBE_TIMEOUT=5
 
 # Print what a non-interactive zsh finds as ox, empty when it finds none.
-# Hooks start such a shell with a scrubbed environment, so the answer is the
-# one a hook gets, not the one this terminal gets. Returns 1 when zsh is
+# The environment is scrubbed, so the answer is the one a `zsh -c` hook gets
+# (Codex), not the one this terminal gets. Returns 1 when zsh is
 # missing and nothing can be asked, and 2 when it did not answer within
 # HOOK_PROBE_TIMEOUT seconds (the shell is stopped; the answer is unknown).
 # There is no `timeout` on a stock macOS, so a small watchdog does the stopping.
@@ -262,7 +262,7 @@ hook_shell_finds_installed_ox() {
 # A write is not a repair until a non-interactive zsh finds the ox just
 # installed. A guard above the block, such as `[[ -o interactive ]] || return`,
 # makes it a no-op, and another ox earlier on the hook PATH wins over ours. So
-# ask the zsh hooks start, and compare what it finds with $1/ox by file
+# ask a non-interactive zsh, and compare what it finds with $1/ox by file
 # identity. Returns 1 when hooks would not run the ox just installed, 0
 # otherwise (also when zsh is missing and nothing can be said).
 warn_if_hook_shell_cannot_find_ox() {
@@ -270,7 +270,7 @@ warn_if_hook_shell_cannot_find_ox() {
     local found rc=0
     found=$(hook_shell_ox) || rc=$?
     if [[ $rc -eq 2 ]]; then
-        log_warning "A non-interactive zsh did not answer within ${HOOK_PROBE_TIMEOUT}s, so I could not check that AI coding tools find $BINARY."
+        log_warning "A non-interactive zsh did not answer within ${HOOK_PROBE_TIMEOUT}s, so I could not check that it finds $BINARY."
         echo "If ~/.zshenv waits on a slow command, hooks may fail the same way. Run '$BINARY doctor' later to check."
         echo ""
         return 0
@@ -351,7 +351,7 @@ print_path_warning() {
     shell_name=$(basename "${SHELL:-}")
     skip_note=""
 
-    # zsh is the one shell with a file every hook shell reads, so write the
+    # zsh is the one shell with a file that every instance reads, so write the
     # line instead of asking the user to paste it (issue #1280).
     if [[ "$shell_name" == "zsh" ]]; then
         if add_zshenv_path "$install_dir"; then
@@ -847,7 +847,7 @@ finish_install() {
     [[ "$(basename "${SHELL:-}")" == "zsh" ]] && is_zsh=1
 
     if [[ -z "$on_path" ]]; then
-        # Writing ~/.zshenv puts ox where every zsh, hooks included, finds it,
+        # Writing ~/.zshenv puts ox where every zsh finds it,
         # so the install is done once the person opens a new terminal.
         if [[ $is_zsh -eq 1 ]] && add_zshenv_path "$install_dir"; then
             print_zshenv_added "$install_dir" || hooks_cannot_find_ox=1
@@ -887,7 +887,7 @@ finish_install() {
     # The binary runs, but a hook shell would not start it. Say so and fail:
     # a green "ready" with exit 0 hides that from scripts and from the user.
     if [[ $hooks_cannot_find_ox -eq 1 ]]; then
-        log_error "$BINARY is installed at $LAST_INSTALL_PATH, but AI coding tool hooks cannot run it yet. See the warning above."
+        log_error "$BINARY is installed at $LAST_INSTALL_PATH, but a non-interactive zsh does not run it yet. See the warning above."
         exit 1
     fi
 
