@@ -1113,3 +1113,19 @@ func TestOxInPathCheck_FixKeepsAStandardLauncherDirectory(t *testing.T) {
 		})
 	}
 }
+
+// The repair saves a link's directory only when whoever controls it already
+// controls this ox: the Homebrew prefix that holds it, or the person's home.
+// Failure prevented: an account that can write a shared bin directory gets it
+// saved to ~/.zshenv, then swaps the link.
+func TestStableBinDirs_OnlyDirectoriesThatAlreadyControlOx(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix paths")
+	}
+	home := isolateHome(t)
+	own := filepath.Join(home, ".local", "bin")
+
+	assert.Equal(t, []string{own}, stableBinDirs("/somewhere/else/ox"))
+	assert.Equal(t, []string{"/opt/homebrew/bin", own},
+		stableBinDirs("/opt/homebrew/Cellar/ox/0.28.0/bin/ox"))
+}

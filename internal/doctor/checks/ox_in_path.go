@@ -355,9 +355,11 @@ func pathDir(exePath string) string {
 	return filepath.Dir(resolved)
 }
 
-// stableBinDirs are the bin directories only the person or an administrator
-// writes: the Homebrew prefix that owns a Cellar binary, and where install.sh
-// puts ox.
+// stableBinDirs are the bin directories whose owner already controls this ox:
+// the Homebrew prefix that holds a Cellar binary, and the person's own
+// ~/.local/bin. A shared directory such as /usr/local/bin is not preferred,
+// since another account may write it; an ox installed there as a real file is
+// still found through its own path.
 func stableBinDirs(resolved string) []string {
 	var dirs []string
 	// three levels above <prefix>/Cellar/<formula>/<version>/bin
@@ -368,7 +370,7 @@ func stableBinDirs(resolved string) []string {
 	if home := homeDir(); home != "" {
 		dirs = append(dirs, filepath.Join(home, ".local", "bin"))
 	}
-	return append(dirs, "/usr/local/bin")
+	return dirs
 }
 
 // shadowingOx returns the first `ox` on the caller's PATH when it is a
