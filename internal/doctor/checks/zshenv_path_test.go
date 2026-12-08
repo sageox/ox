@@ -384,3 +384,36 @@ func TestMigrateZshenvBlock_NestedZshShellsAddTheDirectoryOnce(t *testing.T) {
 		assert.Equal(t, 1, countEntry(entries, dir), "depth %d: PATH is %v", depth, entries)
 	}
 }
+
+// A replacement copies only the mode bits, so a file that others can write is
+// not ox's to replace. A POSIX ACL that grants write shows in those bits.
+// Failure prevented: write access for one account becomes write access for a
+// whole group on a file that every zsh runs.
+func TestZshenvWriters_LeaveAFileThatOthersCanWrite(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no group or world mode bits")
+	}
+	for _, mode := range []os.FileMode{0o660, 0o602, 0o666} {
+		t.Run(mode.String(), func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("ZDOTDIR", "")
+			t.Setenv(NoModifyPathEnv, "")
+			path := filepath.Join(home, ".zshenv")
+			legacy := zshenvBlockStart + "\nexport PATH=\"$PATH:/old/bin\"\n" + zshenvBlockEnd + "\n"
+			require.NoError(t, os.WriteFile(path, []byte(legacy), 0o600))
+			require.NoError(t, os.Chmod(path, mode)) // past the umask
+
+			for name, write := range map[string]func() ZshenvOutcome{
+				"migrate": func() ZshenvOutcome { return MigrateZshenvBlock(home) },
+				"write":   func() ZshenvOutcome { return EnsureZshenvPath(home, "/opt/ox/bin") },
+			} {
+				outcome := write()
+				assert.False(t, outcome.Changed, name)
+				assert.Contains(t, outcome.Reason, "others can write", name)
+			}
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, legacy, string(data))
+		})
+	}
+}

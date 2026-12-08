@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 
 	"github.com/sageox/ox/internal/fileutil"
@@ -101,8 +102,8 @@ func zshenvRefusal(home, dir string) string {
 }
 
 // zshenvOffLimits says why ox must not edit the startup file at path, or ""
-// when it may: the person opted out, ZDOTDIR moves the file zsh reads, or a
-// dotfile manager owns it.
+// when it may: the person opted out, ZDOTDIR moves the file zsh reads, a
+// dotfile manager owns it, or others can write it.
 func zshenvOffLimits(path string) string {
 	if v := os.Getenv(NoModifyPathEnv); v != "" && v != "0" {
 		return NoModifyPathEnv + " is set"
@@ -116,6 +117,12 @@ func zshenvOffLimits(path string) string {
 	// tree; an edit there is overwritten or breaks their next apply.
 	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
 		return "~/.zshenv is a symlink, so a dotfile manager owns it"
+	}
+	// the write replaces the file and copies only its mode bits. A POSIX ACL
+	// shows there as group write, so a copy could hand the whole group write
+	// access to code that zsh runs. Windows reports these bits for any file.
+	if info, err := os.Stat(path); err == nil && runtime.GOOS != "windows" && info.Mode().Perm()&0o022 != 0 {
+		return "others can write to ~/.zshenv, and replacing it could change who can"
 	}
 	return ""
 }
