@@ -18,8 +18,8 @@ import (
 type LookPathFunc func(file string) (string, error)
 
 // ShellProbeFunc resolves a binary name the way the given shell would when
-// invoked non-interactively with a scrubbed environment -- the same
-// environment AI coding tool hooks actually run in. It returns:
+// invoked non-interactively with a scrubbed environment -- a stand-in for the
+// environment of an AI coding tool hook (see OxInPathCheck). It returns:
 //   - (path, nil) if the shell resolved the binary
 //   - ("", ErrNotFoundInShell) if the shell ran successfully but could not
 //     resolve the binary
@@ -53,11 +53,16 @@ const (
 	shellUnknown shellKind = "unknown"
 )
 
-// OxInPathCheck verifies that ox is reachable from the non-interactive,
-// non-login shell that AI coding tool hooks actually run in -- not just
-// whatever PATH happened to launch `ox doctor` itself. Testing the latter
-// is a false green: it passes in an interactive terminal even when hooks
-// (which run `zsh -c '...'`, sourcing only ~/.zshenv) cannot find ox at all.
+// OxInPathCheck verifies that ox is reachable from a non-interactive,
+// non-login shell -- not just whatever PATH happened to launch `ox doctor`
+// itself. Testing the latter is a false green: it passes in an interactive
+// terminal even when a `zsh -c` hook, sourcing only ~/.zshenv, cannot find ox.
+//
+// The probe is a stand-in, not a copy of every tool. Codex (0.164.0) runs hooks
+// with `zsh -c`. Claude Code (2.1.335) runs them with `/bin/sh -c` on the PATH
+// Claude Code itself started with. So for Claude Code the probe can warn about
+// a setup that works (PATH set only in ~/.zshrc, tool started from a terminal)
+// and pass one that fails (tool started with no shell).
 type OxInPathCheck struct {
 	lookPath   LookPathFunc
 	shellProbe ShellProbeFunc
@@ -298,7 +303,7 @@ func (c *OxInPathCheck) afterZshenvWrite(ctx context.Context, shellPath, exePath
 	return doctor.CheckResult{
 		Name:    c.Name(),
 		Status:  doctor.StatusPass,
-		Message: added + "; restart your AI coding tool so it picks up the change. " + undo,
+		Message: added + "; open a new terminal and restart your AI coding tool so it picks up the change. " + undo,
 	}
 }
 
@@ -452,7 +457,7 @@ func offPathFixText(kind shellKind, dir string) string {
 // environment of the terminal it was started from.
 func explanationFor(kind shellKind) string {
 	if kind == shellZsh {
-		return "AI coding tools run hooks in a non-interactive shell, which reads ~/.zshenv but not ~/.zshrc."
+		return "Every zsh reads ~/.zshenv. AI coding tool hooks can miss a PATH set only in ~/.zshrc."
 	}
 	return "AI coding tools inherit the environment of the terminal they were started from, not any change made after they launched."
 }
@@ -636,8 +641,8 @@ func probeShellPath(ctx context.Context, shellPath, binary string) (string, erro
 // has already happened once on this exact line:
 //   - Inheriting the caller's real PATH re-tests whatever shell launched
 //     `ox doctor` and reproduces the exact false-green this check exists to
-//     catch (a PATH entry ox needs lives only in ~/.zshrc, which the real
-//     hook shell never sources).
+//     catch (a PATH entry ox needs lives only in ~/.zshrc, which a `zsh -c`
+//     hook never sources).
 //   - Scrubbing PATH down to nothing (or too little) makes a healthy
 //     machine look off-PATH when a real hook shell would have resolved ox
 //     via its inherited system PATH -- a false positive that trains people

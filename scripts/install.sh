@@ -100,9 +100,9 @@ ZSHENV_SKIP_REASON=""
 ZSHENV_WROTE=0
 
 # Put a directory on PATH for every zsh by writing a marked block to
-# ~/.zshenv. AI coding tools run hooks in a non-interactive shell that reads
-# ~/.zshenv and never ~/.zshrc; the line we used to print went unread, and
-# sessions never recorded (issue #1280). Returns 0 when the block is in place
+# ~/.zshenv. A hook that runs in `zsh -c`, and any zsh that starts an AI coding
+# tool, reads ~/.zshenv; the line we used to print went unread, and sessions
+# never recorded (issue #1280). Returns 0 when the block is in place
 # (written, or already there) and 1 when it was left alone, with the reason in
 # ZSHENV_SKIP_REASON. It never fails the install: the caller prints the line
 # for the person to add instead.
@@ -298,13 +298,13 @@ print_zshenv_added() {
     echo ""
     if [[ $ZSHENV_WROTE -eq 1 ]]; then
         log_success "Added $1 to PATH in ~/.zshenv so AI coding tools can find $BINARY."
-        echo "AI coding tools run hooks in a non-interactive shell, which reads ~/.zshenv but not ~/.zshrc."
-        echo "Restart your AI coding tool so it picks up the change. Open a new terminal to use $BINARY there."
+        echo "Every zsh reads ~/.zshenv. AI coding tool hooks can miss a PATH set only in ~/.zshrc."
+        echo "Open a new terminal, then restart your AI coding tool so it picks up the change."
         echo "To undo, delete the lines from '$ZSHENV_BLOCK_START' to '$ZSHENV_BLOCK_END' in ~/.zshenv."
         echo "To skip this step next time, set SAGEOX_NO_MODIFY_PATH=1."
         echo ""
     elif hook_shell_finds_installed_ox "$1"; then
-        log_info "AI coding tools already find $BINARY, so ~/.zshenv is unchanged. Open a new terminal to use $BINARY there."
+        log_info "A non-interactive zsh already finds $BINARY, so ~/.zshenv is unchanged. Open a new terminal to use $BINARY there."
         echo ""
     fi
     warn_if_hook_shell_cannot_find_ox "$1"
@@ -314,10 +314,10 @@ print_zshenv_added() {
 # file that a non-interactive hook shell actually reads. No-op if the
 # binary's directory is already on PATH.
 #
-# AI coding tools run hooks in a non-interactive shell (e.g. `zsh -c
-# '...'`), which sources ~/.zshenv but never ~/.zshrc/~/.bash_profile/etc.
-# A binary that only ends up on PATH via an interactive rc file works fine
-# at the terminal but stays invisible to those hooks.
+# Tools differ. Codex runs hooks with `zsh -c`, which sources ~/.zshenv but
+# never ~/.zshrc. Claude Code runs them with `sh -c` on the PATH it started
+# with. A binary that only ends up on PATH via an interactive rc file works at
+# the terminal but can stay invisible to hooks.
 #
 # zsh is the only shell here with a startup file a non-interactive `-c`
 # invocation always reads (~/.zshenv). bash has no such file by default —
@@ -332,8 +332,10 @@ print_zshenv_added() {
 # by the hook shell. Mirrors internal/constants/agent.go's
 # oxNotOnPathFallback, cmd/ox/hooks_git.go's
 # oxGitHookNotOnPathFallback, internal/doctor/checks/ox_in_path.go's
-# explanationFor/shellRCFor, and the Makefile's install target — keep the
-# wording identical across all five.
+# explanationFor/shellRCFor, and the Makefile's install target. Keep the
+# commands and rc files identical across all five. The explanation sentence is
+# newer here and in the doctor check: the other three still say that hooks run
+# in a non-interactive shell, and two of them are hook text ox writes into repos.
 print_path_warning() {
     local binary_path=$1
     local install_dir
@@ -377,7 +379,7 @@ print_path_warning() {
                 zshenv_target=$(shell_quote "${ZDOTDIR}/.zshenv")
             fi
             path_line="export PATH=\"\$PATH:$posix_dir\""
-            explanation="AI coding tools run hooks in a non-interactive shell, which reads $rc_file but not ~/.zshrc."
+            explanation="Every zsh reads $rc_file. AI coding tool hooks can miss a PATH set only in ~/.zshrc."
             one_liner="printf '\\n%s\\n' $(shell_quote "$path_line") >> $zshenv_target"
             ;;
         bash)

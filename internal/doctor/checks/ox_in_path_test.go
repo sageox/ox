@@ -63,7 +63,7 @@ func TestOxInPathCheck_OffPath_MessageMatchesContractD3(t *testing.T) {
 	require.Equal(t, doctor.StatusWarn, result.Status)
 	assert.Equal(t, "ox is installed at /home/dev/go/bin/ox but is not on PATH for non-interactive shells.", result.Message)
 	assert.Equal(t,
-		"AI coding tools run hooks in a non-interactive shell, which reads ~/.zshenv but not ~/.zshrc.\n"+
+		"Every zsh reads ~/.zshenv. AI coding tool hooks can miss a PATH set only in ~/.zshrc.\n"+
 			"Add this line to ~/.zshenv:\n"+
 			`    export PATH="$PATH:/home/dev/go/bin"`,
 		result.Fix,
@@ -642,7 +642,7 @@ func TestOxInPathCheck_FixWritesZshenvAndTellsTheUserToRestart(t *testing.T) {
 
 	assert.Equal(t, doctor.StatusPass, result.Status, result.Message)
 	assert.Contains(t, result.Message, ".zshenv")
-	assert.Contains(t, result.Message, "restart your AI coding tool")
+	assert.Contains(t, result.Message, "open a new terminal and restart your AI coding tool")
 	data, err := os.ReadFile(filepath.Join(home, ".zshenv"))
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `export PATH="$PATH:/opt/ox/bin"`)

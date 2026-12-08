@@ -195,8 +195,8 @@ class InstallFromReleaseTest(unittest.TestCase):
 class ZshenvPathTest(unittest.TestCase):
     """The installer adds ox to ~/.zshenv itself instead of printing a line to paste.
 
-    AI coding tools run hooks in a non-interactive shell that reads ~/.zshenv
-    and never ~/.zshrc. Printed advice went unread (issue #1280), so sessions
+    A hook that runs in `zsh -c`, and any zsh that starts an AI coding tool,
+    reads ~/.zshenv. Printed advice went unread (issue #1280), so sessions
     never recorded. The block written here must match the one
     `ox doctor --fix-slug ox-in-path` writes (internal/doctor/checks/zshenv_path.go).
     """
@@ -243,7 +243,7 @@ class ZshenvPathTest(unittest.TestCase):
         self.assertEqual(self.zshenv.read_text(), self.block())
         out = result.stdout
         self.assertIn("~/.zshenv", out)
-        self.assertIn("Restart your AI coding tool", out)
+        self.assertIn("Open a new terminal, then restart your AI coding tool", out)
         self.assertIn(self.BLOCK_START, out, "must say which lines to delete to undo")
         self.assertIn("SAGEOX_NO_MODIFY_PATH", out)
         self.assertNotIn("Add this line to", out, "the line is written, not left for the user")

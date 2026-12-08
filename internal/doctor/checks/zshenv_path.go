@@ -36,9 +36,10 @@ type ZshenvOutcome struct {
 }
 
 // EnsureZshenvPath puts dir on PATH for every zsh, interactive or not, by
-// writing a marked block to ~/.zshenv. AI coding tools run hooks in a
-// non-interactive shell that reads ~/.zshenv and never ~/.zshrc, so a PATH
-// export that lives only in ~/.zshrc leaves every hook unable to find ox.
+// writing a marked block to ~/.zshenv. That reaches a hook that runs in
+// `zsh -c` and a tool started from any zsh; an export that lives only in
+// ~/.zshrc reaches neither unless the tool was started interactively. A tool
+// that starts with no shell and runs hooks in sh reads neither file.
 //
 // It never fails the caller. When it must not write (opted out, ZDOTDIR moves
 // the file, ~/.zshenv is a symlink a dotfile manager owns) or cannot, it
