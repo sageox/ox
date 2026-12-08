@@ -333,26 +333,42 @@ func zshenvSkipReason(o ZshenvOutcome) string {
 }
 
 // pathDir is the directory to put on the hook PATH for the ox at exePath. It
-// comes from where the binary really is, never from the caller's PATH: an entry
-// there can be temporary or writable by someone else, and ~/.zshenv would keep
-// it for every later shell. os.Executable reports a symlink on macOS, so links
-// are resolved first. A Homebrew ox then sits in <prefix>/Cellar/ox/<version>/bin,
-// which the next upgrade removes, so it gets <prefix>/bin when that links to it.
+// never comes from the caller's PATH: an entry there can be temporary or
+// writable by someone else, and ~/.zshenv would keep it for every later shell.
+// A standard bin directory that links to the binary wins, because it stays
+// across upgrades. Otherwise it is where the binary really is; os.Executable
+// reports a symlink on macOS, so links are resolved first.
 func pathDir(exePath string) string {
 	resolved, err := filepath.EvalSymlinks(exePath)
 	if err != nil {
 		return filepath.Dir(exePath)
 	}
-	dir := filepath.Dir(resolved)
-	// three levels above <prefix>/Cellar/<formula>/<version>/bin
-	cellar := filepath.Dir(filepath.Dir(filepath.Dir(dir)))
-	if filepath.Base(dir) == "bin" && filepath.Base(cellar) == "Cellar" {
-		stable := filepath.Join(filepath.Dir(cellar), "bin")
-		if samePath(filepath.Join(stable, filepath.Base(resolved)), resolved) {
-			return stable
+	name := "ox"
+	if runtime.GOOS == "windows" {
+		name = "ox.exe"
+	}
+	for _, dir := range stableBinDirs(resolved) {
+		if samePath(filepath.Join(dir, name), resolved) {
+			return dir
 		}
 	}
-	return dir
+	return filepath.Dir(resolved)
+}
+
+// stableBinDirs are the bin directories only the person or an administrator
+// writes: the Homebrew prefix that owns a Cellar binary, and where install.sh
+// puts ox.
+func stableBinDirs(resolved string) []string {
+	var dirs []string
+	// three levels above <prefix>/Cellar/<formula>/<version>/bin
+	cellar := filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(resolved))))
+	if filepath.Base(cellar) == "Cellar" {
+		dirs = append(dirs, filepath.Join(filepath.Dir(cellar), "bin"))
+	}
+	if home := homeDir(); home != "" {
+		dirs = append(dirs, filepath.Join(home, ".local", "bin"))
+	}
+	return append(dirs, "/usr/local/bin")
 }
 
 // shadowingOx returns the first `ox` on the caller's PATH when it is a

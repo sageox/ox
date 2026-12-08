@@ -1077,3 +1077,39 @@ func TestOxInPathCheck_FixThatTheHookShellCannotSeeStillNamesAShadowingOx(t *tes
 		})
 	}
 }
+
+// A launcher link in a standard bin directory stays across upgrades, while its
+// target can be a versioned directory or carry another file name.
+// Failure prevented: the block names the target directory, which offers no `ox`
+// or disappears at the next upgrade.
+func TestOxInPathCheck_FixKeepsAStandardLauncherDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on Windows")
+	}
+	for name, target := range map[string]string{
+		"the target is a versioned ox":    "ox",
+		"the target has another filename": "ox-darwin-arm64",
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := isolateHome(t)
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			real := filepath.Join(root, "ox-1.2.3", target)
+			require.NoError(t, os.MkdirAll(filepath.Dir(real), 0o755))
+			require.NoError(t, os.WriteFile(real, []byte("#!/bin/sh\n"), 0o755))
+			binDir := filepath.Join(home, ".local", "bin")
+			require.NoError(t, os.MkdirAll(binDir, 0o755))
+			launcher := filepath.Join(binDir, "ox")
+			require.NoError(t, os.Symlink(real, launcher))
+
+			result := NewOxInPathCheckForTest(nil, probeSequence(notFound, found(launcher)),
+				func() (string, error) { return real, nil }).
+				WithCallerPath("").Run(context.Background(), true)
+
+			assert.Equal(t, doctor.StatusPass, result.Status, result.Message)
+			data, err := os.ReadFile(filepath.Join(home, ".zshenv"))
+			require.NoError(t, err)
+			assert.Equal(t, zshenvBlock(binDir), string(data))
+		})
+	}
+}
