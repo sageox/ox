@@ -208,13 +208,18 @@ HOOK_PROBE_TIMEOUT=5
 
 # Print what a non-interactive zsh finds as ox, empty when it finds none.
 # The environment is scrubbed, so the answer is the one a `zsh -c` hook gets
-# (Codex), not the one this terminal gets. Returns 1 when zsh is
-# missing and nothing can be asked, and 2 when it did not answer within
+# (Codex), not the one this terminal gets. Returns 1 when zsh is missing or
+# ZDOTDIR is relative and nothing can be asked, and 2 when it did not answer within
 # HOOK_PROBE_TIMEOUT seconds (the shell is stopped; the answer is unknown).
 # There is no `timeout` on a stock macOS, so a small watchdog does the stopping.
 hook_shell_ox() {
     local zsh_bin dir pid watchdog timed_out=0 found
     zsh_bin=$(command -v zsh 2>/dev/null) || return 1
+    # zsh resolves a relative ZDOTDIR against the working directory, which can
+    # be a checkout that ships its own .zshenv, so do not start it there
+    if [[ -n "${ZDOTDIR:-}" && "$ZDOTDIR" != /* ]]; then
+        return 1
+    fi
     # A private directory (mode 0700): a file or marker in a shared temp
     # directory has a name another local user can plant as a symlink.
     dir=$(mktemp -d "${TMPDIR:-/tmp}/ox-hook-probe.XXXXXX" 2>/dev/null) || return 1

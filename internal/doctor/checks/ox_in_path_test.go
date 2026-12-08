@@ -810,22 +810,31 @@ func TestOxInPathCheck_FixKeepsTheDirectoryOfASymlinkedInstall(t *testing.T) {
 
 // os.Executable resolves symlinks on Linux, so a Homebrew ox reports the
 // versioned Cellar directory. A fresh repair (and a repair that moves a stale
-// block) must write the stable directory the person runs ox from.
+// block) must write the prefix's bin directory.
 // Failure prevented: the next `brew upgrade` removes the versioned directory
 // the block names, and hooks stop finding ox.
-func TestOxInPathCheck_FixWritesTheStablePATHDirectoryOfASymlinkedInstall(t *testing.T) {
-	versioned := fakeExecutable(t, "ox")
-	stableDir := t.TempDir()
+func TestOxInPathCheck_FixWritesTheHomebrewBinNotTheVersionedCellar(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Homebrew's layout and its symlinks are unix-only")
+	}
+	prefix, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	versioned := filepath.Join(prefix, "Cellar", "ox", "0.28.0", "bin", "ox")
+	require.NoError(t, os.MkdirAll(filepath.Dir(versioned), 0o755))
+	require.NoError(t, os.WriteFile(versioned, []byte("#!/bin/sh\n"), 0o755))
+	stableDir := filepath.Join(prefix, "bin")
+	require.NoError(t, os.MkdirAll(stableDir, 0o755))
 	stable := filepath.Join(stableDir, "ox")
 	require.NoError(t, os.Symlink(versioned, stable))
-	unrelated := t.TempDir() // an entry with no ox comes first
 
 	for name, tc := range map[string]struct {
 		existing string
+		running  string // what os.Executable reports
 		probe    ShellProbeFunc
 	}{
-		"no block yet":                    {probe: probeSequence(notFound, found(stable))},
-		"a block naming an old directory": {existing: zshenvBlock("/old/bin"), probe: probeSequence(found("/old/bin/ox"), found(stable))},
+		"Linux reports the Cellar file":   {running: versioned, probe: probeSequence(notFound, found(stable))},
+		"macOS reports the link":          {running: stable, probe: probeSequence(notFound, found(stable))},
+		"a block naming an old directory": {running: versioned, existing: zshenvBlock("/old/bin"), probe: probeSequence(found("/old/bin/ox"), found(stable))},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home := isolateHome(t)
@@ -834,8 +843,8 @@ func TestOxInPathCheck_FixWritesTheStablePATHDirectoryOfASymlinkedInstall(t *tes
 				require.NoError(t, os.WriteFile(path, []byte(tc.existing), 0o600))
 			}
 			check := NewOxInPathCheckForTest(nil, tc.probe,
-				func() (string, error) { return versioned, nil }).
-				WithCallerPath(unrelated + string(os.PathListSeparator) + "relative/bin" + string(os.PathListSeparator) + stableDir)
+				func() (string, error) { return tc.running, nil }).
+				WithCallerPath("")
 
 			result := check.Run(context.Background(), true)
 
@@ -843,20 +852,73 @@ func TestOxInPathCheck_FixWritesTheStablePATHDirectoryOfASymlinkedInstall(t *tes
 			data, err := os.ReadFile(path)
 			require.NoError(t, err)
 			assert.Equal(t, zshenvBlock(stableDir), string(data))
-			assert.NotContains(t, string(data), filepath.Dir(versioned))
 			assert.Contains(t, result.Message, "added "+stableDir)
 		})
 	}
+}
 
-	// with no PATH entry for the same file, the executable's own directory is all there is
-	home := isolateHome(t)
-	result := NewOxInPathCheckForTest(nil, probeSequence(notFound, found(versioned)),
-		func() (string, error) { return versioned, nil }).
-		WithCallerPath(unrelated).Run(context.Background(), true)
-	assert.Equal(t, doctor.StatusPass, result.Status, result.Message)
-	data, err := os.ReadFile(filepath.Join(home, ".zshenv"))
+// A directory on the PATH that runs `ox doctor` may be temporary: a build shim,
+// a checkout's bin, or one another user can write to. Saving it to ~/.zshenv
+// would keep it on the PATH of every later shell.
+// Failure prevented: whoever controls that directory replaces the `ox` that
+// hooks start.
+func TestOxInPathCheck_FixNeverSavesADirectoryThatOnlyLinksToOx(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on Windows")
+	}
+	installed, err := filepath.EvalSymlinks(fakeExecutable(t, "ox"))
 	require.NoError(t, err)
-	assert.Equal(t, zshenvBlock(filepath.Dir(versioned)), string(data))
+	fileShimDir := t.TempDir()
+	require.NoError(t, os.Symlink(installed, filepath.Join(fileShimDir, "ox")))
+	dirShim := filepath.Join(t.TempDir(), "bin")
+	require.NoError(t, os.Symlink(filepath.Dir(installed), dirShim))
+
+	for name, tc := range map[string]struct{ running, onPath string }{
+		"a linked file, Linux reports the target": {running: installed, onPath: fileShimDir},
+		"a linked file, macOS reports the link":   {running: filepath.Join(fileShimDir, "ox"), onPath: fileShimDir},
+		"a linked directory":                      {running: filepath.Join(dirShim, "ox"), onPath: dirShim},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := isolateHome(t)
+			check := NewOxInPathCheckForTest(nil, probeSequence(notFound, found(installed)),
+				func() (string, error) { return tc.running, nil }).
+				WithCallerPath(tc.onPath)
+
+			result := check.Run(context.Background(), true)
+
+			assert.Equal(t, doctor.StatusPass, result.Status, result.Message)
+			data, err := os.ReadFile(filepath.Join(home, ".zshenv"))
+			require.NoError(t, err)
+			assert.Equal(t, zshenvBlock(filepath.Dir(installed)), string(data))
+		})
+	}
+}
+
+// A relative ZDOTDIR names the current directory, which can be a checkout that
+// ships its own .zshenv. The probe must not start zsh there.
+// Failure prevented: `ox doctor` runs code from the repository it inspects.
+func TestProbeShellPath_RelativeZDOTDIRNeverSourcesTheWorkingDirectory(t *testing.T) {
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skip("zsh is required")
+	}
+	for _, zdotdir := range []string{".", "./", "nested"} {
+		t.Run(zdotdir, func(t *testing.T) {
+			isolateHome(t)
+			checkout := t.TempDir()
+			marker := filepath.Join(checkout, "sourced")
+			require.NoError(t, os.MkdirAll(filepath.Join(checkout, zdotdir), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(checkout, zdotdir, ".zshenv"),
+				[]byte(": > '"+marker+"'\n"), 0o600))
+			t.Chdir(checkout)
+			t.Setenv("ZDOTDIR", zdotdir)
+
+			_, err := probeShellPath(context.Background(), zsh, "ox")
+
+			assert.ErrorIs(t, err, ErrShellProbeInconclusive)
+			assert.NoFileExists(t, marker)
+		})
+	}
 }
 
 // With no ox block in ~/.zshenv, a different ox earlier on the hook PATH is

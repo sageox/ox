@@ -396,6 +396,24 @@ class ZshenvPathTest(unittest.TestCase):
         self.assertNotIn("Add this line to ~/.zshenv", result.stdout)
         self.assertFalse(self.zshenv.exists())
 
+    def test_a_relative_zdotdir_never_sources_the_working_directory(self):
+        # a relative ZDOTDIR names the current directory, which can be a checkout
+        zsh = shutil.which("zsh")
+        if zsh is None:
+            self.skipTest("zsh is required")
+        (self.bin / "zsh").symlink_to(zsh)
+        checkout = self.home / "checkout"
+        checkout.mkdir()
+        marker = checkout / "sourced"
+        (checkout / ".zshenv").write_text(f": > '{marker}'\n")
+        script = f'source "{INSTALL_SH}"\nrc=0\nhook_shell_ox || rc=$?\necho "rc=$rc"\n'
+        result = subprocess.run(
+            [str(self.bin / "bash"), "-c", script], cwd=checkout, capture_output=True,
+            text=True, timeout=60,
+            env={"PATH": str(self.bin), "HOME": str(self.home), "ZDOTDIR": "."})
+        self.assertIn("rc=1", result.stdout, result.stdout + result.stderr)
+        self.assertFalse(marker.exists(), "the probe sourced the checkout's .zshenv")
+
     def fake_zsh(self, prints):
         zsh = self.bin / "zsh"
         zsh.write_text("#!/bin/sh\n" + (f"echo {prints}\n" if prints else "exit 0\n"))

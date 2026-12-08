@@ -154,7 +154,7 @@ func (c *OxInPathCheck) Run(ctx context.Context, fix bool) doctor.CheckResult {
 			// a block of ours there is nothing to move: an appended line
 			// cannot beat an ox that comes earlier.
 			if fix && kind == shellZsh && zshenvHasBlock(homeDir()) {
-				dir := c.pathDir(exePath)
+				dir := pathDir(exePath)
 				if outcome := EnsureZshenvPath(homeDir(), dir); outcome.Changed {
 					return c.afterZshenvWrite(ctx, shellPath, exePath, outcome, fmt.Sprintf("added %s to %s", dir, outcome.Path))
 				}
@@ -170,7 +170,7 @@ func (c *OxInPathCheck) Run(ctx context.Context, fix bool) doctor.CheckResult {
 					"directory or leftover binary) so hooks and your interactive shell agree.",
 				// the repair only moves a block of ours, and it already ran when fix is set
 				ManualOnly: fix || kind != shellZsh || !zshenvHasBlock(homeDir()) ||
-					zshenvRefusal(homeDir(), c.pathDir(exePath)) != "",
+					zshenvRefusal(homeDir(), pathDir(exePath)) != "",
 			}
 		}
 		// A block written before it skipped a directory already on PATH still
@@ -197,7 +197,7 @@ func (c *OxInPathCheck) Run(ctx context.Context, fix bool) doctor.CheckResult {
 
 	case errors.Is(probeErr, ErrNotFoundInShell):
 		if exeErr == nil {
-			dir := c.pathDir(exePath)
+			dir := pathDir(exePath)
 			fixText := offPathFixText(kind, dir)
 			if kind == shellZsh {
 				if fix {
@@ -333,31 +333,26 @@ func zshenvSkipReason(o ZshenvOutcome) string {
 }
 
 // pathDir is the directory to put on the hook PATH for the ox at exePath. It
-// prefers an absolute entry of the caller's PATH whose ox is the same file.
-// os.Executable resolves symlinks on Linux, so a Homebrew ox reports
-// Cellar/ox/<version>/bin, which the next upgrade removes, while the bin
-// directory the person runs ox from stays. Without such an entry it is the
-// executable's own directory.
-func (c *OxInPathCheck) pathDir(exePath string) string {
-	name := "ox"
-	if runtime.GOOS == "windows" {
-		name = "ox.exe"
+// comes from where the binary really is, never from the caller's PATH: an entry
+// there can be temporary or writable by someone else, and ~/.zshenv would keep
+// it for every later shell. os.Executable reports a symlink on macOS, so links
+// are resolved first. A Homebrew ox then sits in <prefix>/Cellar/ox/<version>/bin,
+// which the next upgrade removes, so it gets <prefix>/bin when that links to it.
+func pathDir(exePath string) string {
+	resolved, err := filepath.EvalSymlinks(exePath)
+	if err != nil {
+		return filepath.Dir(exePath)
 	}
-	for _, dir := range filepath.SplitList(c.callerPath()) {
-		// a relative entry names a different directory in every shell
-		if !filepath.IsAbs(dir) {
-			continue
-		}
-		candidate := filepath.Join(dir, name)
-		info, err := os.Stat(candidate)
-		if err != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		if samePath(candidate, exePath) {
-			return dir
+	dir := filepath.Dir(resolved)
+	// three levels above <prefix>/Cellar/<formula>/<version>/bin
+	cellar := filepath.Dir(filepath.Dir(filepath.Dir(dir)))
+	if filepath.Base(dir) == "bin" && filepath.Base(cellar) == "Cellar" {
+		stable := filepath.Join(filepath.Dir(cellar), "bin")
+		if samePath(filepath.Join(stable, filepath.Base(resolved)), resolved) {
+			return stable
 		}
 	}
-	return filepath.Dir(exePath)
+	return dir
 }
 
 // shadowingOx returns the first `ox` on the caller's PATH when it is a
@@ -580,6 +575,11 @@ func probeShellPath(ctx context.Context, shellPath, binary string) (string, erro
 		return "", ErrShellProbeInconclusive
 	}
 	if _, err := os.Stat(shellPath); err != nil {
+		return "", ErrShellProbeInconclusive
+	}
+	// zsh resolves a relative ZDOTDIR against the working directory, which can be
+	// a checkout that ships its own .zshenv, so do not start it there
+	if zdot := os.Getenv("ZDOTDIR"); zdot != "" && !filepath.IsAbs(zdot) {
 		return "", ErrShellProbeInconclusive
 	}
 

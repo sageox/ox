@@ -174,8 +174,11 @@ func TestDoctorFixSlugOxInPath_ShowsTheRepairWithoutVerbose(t *testing.T) {
 	t.Setenv("SAGEOX_NO_MODIFY_PATH", "")
 	t.Chdir(t.TempDir())
 
-	// an ox the real hook-shell probe can find once ~/.zshenv names its directory
-	binDir := filepath.Join(t.TempDir(), "bin")
+	// an ox the real hook-shell probe can find once ~/.zshenv names its directory.
+	// The check writes the real path, and macOS links the temp root elsewhere.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	binDir := filepath.Join(root, "bin")
 	require.NoError(t, os.MkdirAll(binDir, 0o755))
 	ox := filepath.Join(binDir, "ox")
 	require.NoError(t, os.WriteFile(ox, []byte("#!/bin/sh\n"), 0o755))
