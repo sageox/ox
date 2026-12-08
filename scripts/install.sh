@@ -154,10 +154,12 @@ add_zshenv_path() {
 
     # Skip the export when dir is already a whole PATH entry: every zsh reads
     # ~/.zshenv and a nested one inherits the PATH its parent extended, so an
-    # unconditional append lists dir once per level. Same line as the Go writer.
+    # unconditional append lists dir once per level. The separator is added only
+    # to a non-empty PATH, as an empty entry means the current directory. Same
+    # line as the Go writer.
     local dir_escaped
     dir_escaped=$(dq_escape_posix "$dir")
-    path_line="case \":\$PATH:\" in *\":$dir_escaped:\"*) ;; *) export PATH=\"\$PATH:$dir_escaped\" ;; esac"
+    path_line="case \":\$PATH:\" in *\":$dir_escaped:\"*) ;; *) export PATH=\"\${PATH:+\$PATH:}$dir_escaped\" ;; esac"
     local lead=""
     if [[ -e "$target" ]]; then
         if [[ ! -f "$target" || ! -r "$target" ]]; then

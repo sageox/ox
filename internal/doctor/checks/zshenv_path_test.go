@@ -15,7 +15,7 @@ import (
 // The block skips the export when the directory is already a PATH entry, so a
 // nested zsh does not add it again.
 const testBlock = "# >>> ox >>>\n" +
-	`case ":$PATH:" in *":/opt/ox/bin:"*) ;; *) export PATH="$PATH:/opt/ox/bin" ;; esac` + "\n" +
+	`case ":$PATH:" in *":/opt/ox/bin:"*) ;; *) export PATH="${PATH:+$PATH:}/opt/ox/bin" ;; esac` + "\n" +
 	"# <<< ox <<<\n"
 
 func TestEnsureZshenvPath(t *testing.T) {
@@ -173,7 +173,7 @@ func TestEnsureZshenvPath_EscapesTheDirectory(t *testing.T) {
 
 	data, err := os.ReadFile(filepath.Join(home, ".zshenv"))
 	require.NoError(t, err)
-	assert.Contains(t, string(data), "export PATH=\"$PATH:/opt/\\$(touch pwned)/\\`id\\`/bin\"")
+	assert.Contains(t, string(data), "export PATH=\"${PATH:+$PATH:}/opt/\\$(touch pwned)/\\`id\\`/bin\"")
 	// the guard's pattern reads the directory as text too
 	assert.Contains(t, string(data), "*\":/opt/\\$(touch pwned)/\\`id\\`/bin:\"*)")
 }
@@ -251,7 +251,7 @@ func TestEnsureZshenvPath_ExistingFileKeepsItsMode(t *testing.T) {
 	require.True(t, got.Changed, "the block must have been written: %q", got.Reason)
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Contains(t, string(data), `export PATH="$PATH:/opt/ox/bin"`)
+	assert.Contains(t, string(data), `export PATH="${PATH:+$PATH:}/opt/ox/bin"`)
 	assert.Contains(t, string(data), "a=1\n", "the user's own lines stay")
 	info, err := os.Stat(path)
 	require.NoError(t, err)
@@ -278,7 +278,7 @@ func TestMigrateZshenvBlock(t *testing.T) {
 		{
 			name:       "keeps an escaped directory byte for byte",
 			content:    legacy(`/opt/\$x/\"q\"/bin`),
-			want:       "# >>> ox >>>\n" + `case ":$PATH:" in *":/opt/\$x/\"q\"/bin:"*) ;; *) export PATH="$PATH:/opt/\$x/\"q\"/bin" ;; esac` + "\n# <<< ox <<<\n",
+			want:       "# >>> ox >>>\n" + `case ":$PATH:" in *":/opt/\$x/\"q\"/bin:"*) ;; *) export PATH="${PATH:+$PATH:}/opt/\$x/\"q\"/bin" ;; esac` + "\n# <<< ox <<<\n",
 			wantChange: true,
 		},
 		{name: "leaves a current block alone", content: zshenvBlock("/opt/ox/bin"), want: zshenvBlock("/opt/ox/bin")},

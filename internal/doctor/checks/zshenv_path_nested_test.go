@@ -113,3 +113,23 @@ func TestEnsureZshenvPath_GuardKeepsMetacharactersLiteral(t *testing.T) {
 	assert.Equal(t, 1, countEntry(entries, dir), "PATH is %v", entries)
 	assert.NoFileExists(t, filepath.Join(home, "pwned"))
 }
+
+// An empty PATH entry means the current directory. When a line above the block
+// unsets PATH, the block must not start the new PATH with one.
+// Failure prevented: a program in a checkout runs in place of a system command.
+func TestEnsureZshenvPath_UnsetPATHAddsNoWorkingDirectoryEntry(t *testing.T) {
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skip("zsh is not installed")
+	}
+	home := t.TempDir()
+	t.Setenv("ZDOTDIR", "")
+	t.Setenv(NoModifyPathEnv, "")
+	dir := filepath.Join(home, "bin")
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".zshenv"), []byte("unset PATH\n"), 0o600))
+
+	got := EnsureZshenvPath(home, dir)
+	require.True(t, got.Changed, got.Reason)
+
+	assert.Equal(t, []string{dir}, nestedZsh(t, zsh, home, 1))
+}

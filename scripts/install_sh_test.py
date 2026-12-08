@@ -223,7 +223,7 @@ class ZshenvPathTest(unittest.TestCase):
         """The one line inside the block. It skips the export when the directory
         is already a PATH entry, so a nested zsh does not add it again."""
         directory = directory or self.install_dir
-        return f'case ":$PATH:" in *":{directory}:"*) ;; *) export PATH="$PATH:{directory}" ;; esac'
+        return f'case ":$PATH:" in *":{directory}:"*) ;; *) export PATH="${{PATH:+$PATH:}}{directory}" ;; esac'
 
     def block(self, directory=None):
         return f'{self.BLOCK_START}\n{self.block_line(directory)}\n{self.BLOCK_END}\n'
@@ -395,6 +395,18 @@ class ZshenvPathTest(unittest.TestCase):
         self.assertIn(f">> '{zdot}/.zshenv'", result.stdout)
         self.assertNotIn("Add this line to ~/.zshenv", result.stdout)
         self.assertFalse(self.zshenv.exists())
+
+    def test_an_unset_path_gains_no_working_directory_entry(self):
+        # an empty PATH entry means the current directory
+        zsh = shutil.which("zsh")
+        if zsh is None:
+            self.skipTest("zsh is required")
+        self.zshenv.write_text("unset PATH\n")
+        self.warn()
+        shown = subprocess.run(
+            [zsh, "-c", 'print -r -- "[$PATH]"'], capture_output=True, text=True,
+            timeout=60, env={"HOME": str(self.home), "PATH": "/usr/bin:/bin"})
+        self.assertEqual(shown.stdout.strip(), f"[{self.install_dir}]", shown.stderr)
 
     def test_a_relative_zdotdir_never_sources_the_working_directory(self):
         # a relative ZDOTDIR names the current directory, which can be a checkout

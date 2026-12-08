@@ -645,7 +645,7 @@ func TestOxInPathCheck_FixWritesZshenvAndTellsTheUserToRestart(t *testing.T) {
 	assert.Contains(t, result.Message, "open a new terminal and restart your AI coding tool")
 	data, err := os.ReadFile(filepath.Join(home, ".zshenv"))
 	require.NoError(t, err)
-	assert.Contains(t, string(data), `export PATH="$PATH:/opt/ox/bin"`)
+	assert.Contains(t, string(data), `export PATH="${PATH:+$PATH:}/opt/ox/bin"`)
 }
 
 // A write is not a repair until the hook shell finds ox. A guard such as

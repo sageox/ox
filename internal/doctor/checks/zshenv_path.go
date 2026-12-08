@@ -128,9 +128,10 @@ func zshenvOffLimits(path string) string {
 }
 
 // zshenvPathLine is the one line inside the block. dirEscaped is already
-// escaped for the inside of a double-quoted string.
+// escaped for the inside of a double-quoted string. The separator is added only
+// to a non-empty PATH: an empty entry means the current directory.
 func zshenvPathLine(dirEscaped string) string {
-	return fmt.Sprintf(`case ":$PATH:" in *":%s:"*) ;; *) export PATH="$PATH:%s" ;; esac`, dirEscaped, dirEscaped)
+	return fmt.Sprintf(`case ":$PATH:" in *":%s:"*) ;; *) export PATH="${PATH:+$PATH:}%s" ;; esac`, dirEscaped, dirEscaped)
 }
 
 // zshenvBlock renders the block for dir. The directory is escaped for the
