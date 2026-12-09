@@ -29,7 +29,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log"
+	"log/slog"
 	"os"
 	"sort"
 	"strings"
@@ -499,7 +499,12 @@ func seedPendingToolsBeforeOffset(path string, offset int64) ([]pendingTool, boo
 			// Known non-tool records do not affect pending tool pairing.
 			return nil, false, false, nil
 		default:
-			return nil, false, true, fmt.Errorf("cannot verify tool pairing past oversized record with unknown type")
+			// Unrecognized oversized record type: we cannot verify whether it
+			// was a planner or tool result, so clear pending calls and mark
+			// unverifiedPlanner=true to suppress subsequent tool outputs
+			// fail-closed until the next verified PLANNER_RESPONSE without
+			// aborting surrounding readable turns.
+			return nil, true, true, nil
 		}
 	}
 
@@ -722,7 +727,7 @@ func readAntigravityPage(path string, offset, limit int64) ([]adapterprotocol.Ra
 		if room > 0 {
 			if n := responseBytes(entries); n > room {
 				entries = omitOversizedRecord(entries)
-				log.Printf("read-from-offset: a %d-byte record exceeds the %d-byte response budget; its text is replaced by a gap marker", n, room)
+				slog.Warn("read-from-offset record exceeds response budget; replaced with gap marker", "record_bytes", n, "budget_bytes", room)
 			}
 		}
 		return entries, nil

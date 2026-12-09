@@ -195,9 +195,13 @@ func TestFindAntigravitySession_LargeRecordAndReadErrors(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, matched)
 
-	// Unreadable candidate transcript must propagate its read error instead of
-	// returning verified absence (errNoTranscript).
-	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+	t.Run("unreadable candidate propagates read error", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("chmod 000 does not deny read on Windows")
+		}
+		if os.Geteuid() == 0 {
+			t.Skip("root bypasses chmod 000")
+		}
 		errAppDir := t.TempDir()
 		t.Setenv("ANTIGRAVITY_APP_DATA_DIR", errAppDir)
 		convUnreadable := "77777777-7777-4777-8777-777777777777"
@@ -213,7 +217,7 @@ func TestFindAntigravitySession_LargeRecordAndReadErrors(t *testing.T) {
 		_, err = findAntigravitySession(repoA, "OxUnreadable", "", "")
 		require.Error(t, err)
 		assert.False(t, errors.Is(err, errNoTranscript), "read errors must propagate rather than masquerading as errNoTranscript")
-	}
+	})
 }
 
 func TestHandleImportAndCapturePrior(t *testing.T) {
@@ -353,14 +357,22 @@ func TestSeedPendingToolsBeforeOffset_SurvivesOversizedRecord(t *testing.T) {
 	assert.Equal(t, "step-1-tool-0", sysMiddleEntries[2].CallID)
 	assert.Equal(t, "run_command", sysMiddleEntries[2].ToolName)
 
-	// Oversized record with no recognizable "type" must return a pairing error
-	// instead of silently dropping pending tool calls.
+	// Oversized record with an unfamiliar/unrecognized type must suppress
+	// unverified tool output fail-closed until the next verified
+	// PLANNER_RESPONSE while preserving readable turns on both sides.
+	userBefore := `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-08T10:00:00Z","content":"before oversized"}` + "\n"
 	hugeUnknown := `{"blob":"` + strings.Repeat("z", maxPrefixLineBytes+2048) + `"}` + "\n"
+	opaqueAfterUnknown := `{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T10:00:02Z","content":"secret-after-unknown"}` + "\n"
+	replyAfter := `{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:03Z","content":"after oversized"}` + "\n"
 	pathUnknown := filepath.Join(t.TempDir(), "transcript_unknown_oversized.jsonl")
-	require.NoError(t, os.WriteFile(pathUnknown, []byte(planner+hugeUnknown+secondGeneric), 0o600))
-	_, _, err = readAntigravityFile(pathUnknown)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "unknown type")
+	require.NoError(t, os.WriteFile(pathUnknown, []byte(userBefore+planner+hugeUnknown+opaqueAfterUnknown+replyAfter), 0o600))
+	unkEntries, _, err := readAntigravityPage(pathUnknown, 0, defaultReadPageLimit)
+	require.NoError(t, err)
+	require.Len(t, unkEntries, 5) // userBefore + 2 tool_uses + redacted GENERIC + replyAfter
+	assert.Equal(t, "before oversized", unkEntries[0].Content)
+	assert.Equal(t, unverifiedToolOutputRedaction, unkEntries[3].ToolOutput)
+	assert.NotContains(t, unkEntries[3].ToolOutput, "secret-after-unknown")
+	assert.Equal(t, "after oversized", unkEntries[4].Content)
 
 	// Oversized PLANNER_RESPONSE skipped by TailJSONL must suppress subsequent
 	// GENERIC output fail-closed until the next normal PLANNER_RESPONSE arrives.

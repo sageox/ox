@@ -4,7 +4,7 @@ package main
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"os"
 
 	"github.com/sageox/ox/pkg/adapterprotocol"
@@ -23,7 +23,7 @@ func handleServe(srv *adapterruntime.Server) {
 		return readAntigravityFromOffset(file, offset)
 	})
 	if err != nil {
-		log.Printf("file watcher unavailable: %v", err)
+		slog.Warn("file watcher unavailable", "error", err)
 	}
 	if fw != nil {
 		fw.SetPagedByteOffsets(true)
@@ -45,7 +45,7 @@ func handleServe(srv *adapterruntime.Server) {
 
 		if fw != nil {
 			if werr := fw.Watch(p.AgentID, sessionFile, offset); werr != nil {
-				log.Printf("file watcher: failed to watch %s: %v", sessionFile, werr)
+				slog.Warn("file watcher failed to watch session", "session_file", sessionFile, "error", werr)
 			}
 		}
 

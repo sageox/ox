@@ -168,14 +168,20 @@ func TestWorkspacesMatchRepo(t *testing.T) {
 
 	// If a nested directory loses search permission (EACCES), ownership checks
 	// must fail closed rather than climbing past it to the enclosing repo's .git.
-	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+	t.Run("unreadable nested directory fails closed", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("chmod 000 does not deny directory search on Windows")
+		}
+		if os.Geteuid() == 0 {
+			t.Skip("root bypasses chmod 000")
+		}
 		lockedNested := filepath.Join(repo, "locked-nested")
 		require.NoError(t, os.MkdirAll(filepath.Join(lockedNested, ".git"), 0o755))
 		require.NoError(t, os.Chmod(lockedNested, 0o000))
 		t.Cleanup(func() { _ = os.Chmod(lockedNested, 0o755) })
 		assert.False(t, WorkspacesMatchRepo([]string{lockedNested}, repo))
 		assert.True(t, HasGitBoundary(lockedNested), "uninspectable directory must fail closed as a boundary")
-	}
+	})
 }
 
 func TestParseWorkspaceURIs_RejectsAnyInvalidEntry(t *testing.T) {
