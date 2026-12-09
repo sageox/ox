@@ -379,6 +379,11 @@ export function startPresence(port: HostPort, transport: PresenceTransport, revi
     img.alt = '';
     img.decoding = 'async';
     img.referrerPolicy = 'no-referrer'; // the address of the plan stays here
+    // read across origins without this reader's cookies or sign-in for that
+    // host: the address is the service's to choose, and must not become a
+    // request made as the reader. A host that does not allow such a read
+    // costs the picture, and the initial shows.
+    img.crossOrigin = 'anonymous';
     img.onerror = () => img.remove();
     img.src = avatar;
     c.av.appendChild(img);

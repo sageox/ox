@@ -1839,6 +1839,7 @@
       img.alt = "";
       img.decoding = "async";
       img.referrerPolicy = "no-referrer";
+      img.crossOrigin = "anonymous";
       img.onerror = () => img.remove();
       img.src = avatar;
       c.av.appendChild(img);
