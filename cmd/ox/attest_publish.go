@@ -40,7 +40,8 @@ the deterministic ZIP and durable resume journal.
 --timeout bounds the whole publish (default 0: no limit). A publish that runs
 out of time keeps its resume journal, so rerunning with the same --out resumes it.
 
-The result (text, or the --json object) is printed before any non-zero exit.
+A terminal result (text, or the --json object) is printed before its exit code.
+Transport, sign-in and --timeout failures print only an error.
 
 Exit codes:
   0  the run was published
@@ -123,7 +124,8 @@ func runAttestPublish(cmd *cobra.Command, _ []string) error {
 			ArchiveSHA256 string                    `json:"archive_sha256"`
 			Journal       string                    `json:"journal"`
 			Diagnostics   []attestPublishDiagnostic `json:"diagnostics,omitempty"`
-		}{result.Run.RunID, result.Run.Status, result.Run.URL, result.Package.ArchiveSHA256, result.JournalPath, diagnostics})
+			Guidance      string                    `json:"guidance,omitempty"`
+		}{result.Run.RunID, result.Run.Status, result.Run.URL, result.Package.ArchiveSHA256, result.JournalPath, diagnostics, attestPublishGuidance(result.Run.Status)})
 		if err != nil {
 			return err
 		}
@@ -168,6 +170,20 @@ func attestPublishStatusError(status string) error {
 		return errkind.WithDetail(errkind.Other, "attest_rejected", &commandExitError{ExitCode: attestPublishExitRejected, Message: "attest publication was rejected"})
 	default:
 		return errkind.WithDetail(errkind.Other, "attest_not_published", &commandExitError{ExitCode: 1, Message: "attest publication ended " + status})
+	}
+}
+
+// attestPublishGuidance tells an agent what to do with a result that was not
+// published. It ships in the --json output rather than the ox-cli-attest skill
+// so every agent, with or without the skill, reads the same instruction.
+func attestPublishGuidance(status string) string {
+	switch status {
+	case "published":
+		return ""
+	case "rejected":
+		return "SageOx rejected this run and the same bytes get the same answer: do not retry. Report the diagnostics."
+	default:
+		return "Not published. Rerun with the same --out to resume, and report any diagnostics."
 	}
 }
 

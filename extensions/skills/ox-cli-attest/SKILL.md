@@ -43,7 +43,8 @@ in its `diagnostics` array as `code` and `message`.
 
 ## Exit codes
 
-The result is printed first, then the command exits:
+A terminal result (published, rejected, deleted) is printed before the exit code.
+Network, sign-in and `--timeout` failures print only an error.
 
 | Code | Meaning | Retry? |
 |---|---|---|
@@ -78,4 +79,4 @@ noise.
   guess a path; ask.
 - Report the publication result from `--json` rather than re-describing it from the human
   output; it is the stable contract.
-- Exit `3` is final. Report the `diagnostics` and do not retry; retry only exit `1`.
+- When the run is not published, follow the `guidance` field in the `--json` result.

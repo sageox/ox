@@ -55,13 +55,15 @@ func TestAttestPublishExitCodes(t *testing.T) {
 		wantExit    int
 		// wantDiagnostics is nil when the JSON must omit the key.
 		wantDiagnostics []any
-		wantText        []string
-		wantError       string
+		// wantGuidance is a substring of the JSON guidance; empty means omitted.
+		wantGuidance string
+		wantText     []string
+		wantError    string
 	}{
 		{name: "published exits 0", status: "published", json: true, wantExit: 0},
-		{name: "rejected exits 3 and still prints JSON with diagnostics", status: "rejected", diagnostics: rejection, json: true, wantExit: 3, wantDiagnostics: wantRejection},
+		{name: "rejected exits 3 and still prints JSON with diagnostics", status: "rejected", diagnostics: rejection, json: true, wantExit: 3, wantDiagnostics: wantRejection, wantGuidance: "do not retry"},
 		{name: "rejected text output lists diagnostics", status: "rejected", diagnostics: rejection, wantExit: 3, wantText: []string{"is rejected\n", "Diagnostic evidence_invalid: run.json failed validation near [redacted]\n"}},
-		{name: "deleted exits non-zero but not 3", status: "deleted", json: true, wantExit: 1},
+		{name: "deleted exits non-zero but not 3", status: "deleted", json: true, wantExit: 1, wantGuidance: "same --out"},
 		{name: "timeout exits non-zero but not 3", status: "processing", json: true, timeout: 50 * time.Millisecond, wantExit: 1, wantError: "did not finish within --timeout"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -120,6 +122,13 @@ func TestAttestPublishExitCodes(t *testing.T) {
 			}
 			var result map[string]any
 			require.NoError(t, json.Unmarshal(output.Bytes(), &result), "stdout must be the JSON result even on a non-zero exit")
+			guidance, _ := result["guidance"].(string)
+			delete(result, "guidance")
+			if tc.wantGuidance == "" {
+				require.Empty(t, guidance, "a published run needs no guidance")
+			} else {
+				require.Contains(t, guidance, tc.wantGuidance)
+			}
 			want := map[string]any{"run_id": journal.RunID, "status": tc.status, "archive_sha256": pkg.ArchiveSHA256, "journal": journalPath}
 			if tc.wantDiagnostics != nil {
 				want["diagnostics"] = tc.wantDiagnostics
