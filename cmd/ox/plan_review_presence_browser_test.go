@@ -11,6 +11,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -33,7 +34,7 @@ const presencePlan = `<!doctype html><html><head><meta charset="utf-8"><title>Pr
 	`<p>The retry path can fire twice when the queue backs up and two workers pick the same job, and the second write lands on a ` +
 	`<span data-probe="word">double-fire</span> that this plan exists to prevent before the rollout reaches every region.</p>` +
 	`<details><summary data-probe="summary">Rollback</summary><p>Restore the old <span data-probe="inside">consumer</span> first.</p></details>` +
-	`<p>Ship behind a flag.</p></section><div style="height:1600px"></div></body></html>`
+	`<p data-probe="tail">Ship behind a flag.</p></section><div style="height:1600px"></div></body></html>`
 
 // presenceProbe runs in the framed plan before the document tools: it reports
 // when pointer input first reaches the frame, where each data-probe part is
@@ -167,6 +168,19 @@ func cursorOf(t *testing.T, ctx context.Context, name string) (at [2]float64, n 
 		at = all[0]
 	}
 	return at, len(all)
+}
+
+// cursorLabel is whether the cursor named name shows its name (named), or
+// has gone still and tucked it away behind an avatar showing its initial.
+func cursorLabel(name string, named bool) string {
+	quoted, _ := json.Marshal(name)
+	initial, _ := json.Marshal(strings.ToUpper(name[:1]))
+	show := `w > 10 && c.classList.contains('rev-named')`
+	if !named {
+		show = `w < 1 && c.dataset.stage === 'still' && c.querySelector('.rev-cursor-av').dataset.initial === ` + string(initial)
+	}
+	return `(()=>{const c=[...document.querySelectorAll('.rev-cursor')].find((c)=>c.textContent===` + string(quoted) + `);if(!c)return false;` +
+		`const w=c.querySelector('.rev-cursor-nm').getBoundingClientRect().width;return ` + show + `})()`
 }
 
 // waitCursor waits until the cursor named name is drawn within the box (in
@@ -344,6 +358,43 @@ func TestBrowser_LocalAndFramedReviewersSeeEachOthersPointers(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitCursor(t, local, "Avery", "Avery's pointer after the local page scrolls", func() spot { return localSpot(t, local, "word") })
+
+	// Avery holds still: on Devon's page her name tucks away behind her
+	// avatar, and comes back when he points near her cursor
+	if !waitJS(local, cursorLabel("Avery", false), 6*time.Second) {
+		t.Fatalf("a cursor held still must tuck its name behind its avatar: %s", evalString(t, local, `document.querySelector('.rev-cursors').innerHTML`))
+	}
+	pointAt(t, local, localSpot(t, local, "word"))
+	if !waitJS(local, cursorLabel("Avery", true), 3*time.Second) {
+		t.Fatalf("pointing near a still cursor must show its name again: %s", evalString(t, local, `document.querySelector('.rev-cursors').innerHTML`))
+	}
+	// the same across the frame, whose host cannot see where Avery points:
+	// Devon, still by now, is named again only once she points near him
+	waitCursor(t, ctx, "Devon", "Devon's pointer back on the word", func() spot { return framedSpot(t, ctx, "word") })
+	pointIntoFrame(t, ctx, "summary")
+	if !waitJS(ctx, cursorLabel("Devon", false), 6*time.Second) {
+		t.Fatalf("a cursor held still over a framed plan must tuck its name away: %s", evalString(t, ctx, `document.querySelector('.rev-cursors').innerHTML`))
+	}
+	pointIntoFrame(t, ctx, "word")
+	if !waitJS(ctx, cursorLabel("Devon", true), 3*time.Second) {
+		t.Fatalf("pointing near a still cursor in a framed plan must show its name again: %s", evalString(t, ctx, `document.querySelector('.rev-cursors').innerHTML`))
+	}
+	// Avery parks on the plan's last line, so her avatar hangs below it over
+	// no plan content at all: pointing straight at the avatar still names her
+	pointIntoFrame(t, ctx, "tail")
+	waitCursor(t, local, "Avery", "Avery's pointer on the last line", func() spot { return localSpot(t, local, "tail") })
+	if !waitJS(local, cursorLabel("Avery", false), 6*time.Second) {
+		t.Fatalf("a cursor held still on the last line must tuck its name away: %s", evalString(t, local, `document.querySelector('.rev-cursors').innerHTML`))
+	}
+	tip, _ := cursorOf(t, local, "Avery")
+	avatar := spot{X: tip[0] + 21, Y: tip[1] + 25}
+	if got := evalString(t, local, fmt.Sprintf(`String(!document.elementsFromPoint(%v,%v).some((e)=>e.closest('p,h1,h2,summary,li')))`, avatar.X, avatar.Y)); got != "true" {
+		t.Fatalf("the fixture must put Avery's avatar over no plan content, at %v,%v", avatar.X, avatar.Y)
+	}
+	pointAt(t, local, avatar)
+	if !waitJS(local, cursorLabel("Avery", true), 3*time.Second) {
+		t.Fatalf("pointing at a still cursor's avatar over no plan content must show its name: %s", evalString(t, local, `document.querySelector('.rev-cursors').innerHTML`))
+	}
 
 	// Devon opens the collapsed section and points into it: closed on Avery's
 	// side, there is nothing to draw there until Avery opens it too
@@ -602,7 +653,7 @@ func TestBrowser_ChangingPlanIsNotRehashedEveryFrame(t *testing.T) {
 	ticking := strings.Replace(presencePlan, "<title>Presence</title>", `<title>Presence</title><script>window.hashes=0;`+
 		`var qsa=Document.prototype.querySelectorAll;Document.prototype.querySelectorAll=function(s){if(s===window.OX_REVIEW_SELECTOR)window.hashes++;return qsa.call(this,s)};`+
 		`setInterval(function(){var c=document.getElementById('clock');if(c)c.textContent=String(Date.now())},16)</script>`, 1)
-	ticking = strings.Replace(ticking, "<p>Ship behind a flag.</p>", `<p>Ship behind a flag at <span id="clock">0</span>.</p>`, 1)
+	ticking = strings.Replace(ticking, "Ship behind a flag.</p>", `Ship behind a flag at <span id="clock">0</span>.</p>`, 1)
 	dir, planID, _ := saveAuthoredPresencePlan(t, gitRoot, ticking)
 	f, base := newFakePresence(t, planID, map[string]fakePerson{"tok-devon": {"Devon", "u-devon"}, "tok-avery": {"Avery", "u-avery"}})
 	devon, _ := servePresenceReview(t, gitRoot, "presence", dir, planID, base, "tok-devon")
