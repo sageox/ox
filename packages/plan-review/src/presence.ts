@@ -67,8 +67,12 @@ export interface PresenceLink {
 }
 
 export interface Presence {
-  /** This reviewer's pointer, as the document tools located it. */
-  pointer(at: PointerAt | null): void;
+  /**
+   * This reviewer's pointer, as the document tools located it, and where it
+   * is in the document's viewport: view is set even over a gap that names
+   * no content, stays on this page, and decides which still cursor it is near.
+   */
+  pointer(at: PointerAt | null, view?: { x: number; y: number } | null): void;
   /** The words this reviewer has selected, as the document tools located them. */
   selection(sel: SelectionAt | null): void;
   /** Where the document placed the peers' pointers. */
@@ -82,7 +86,7 @@ export interface Presence {
 
 const SEND_EVERY = 200; // ms: the most often a moving pointer is sent (5 a second; host.css glides a cursor that long)
 const MAX_NAME = 200;
-const SELF = 'p0'; // the key this reader's own pointer is placed under; peers' keys count from p1
+const GLIDE = 200; // ms a cursor takes to reach its peer's new place (host.css)
 const NAME_MAX = 180; // px: the widest a name is drawn before it is cut short (host.css)
 const ARROW = '<svg width="16" height="20" viewBox="0 0 16 20" aria-hidden="true"><path d="M1 1l13.5 10.2-6.1.9-3.3 6.4z" fill="currentColor" stroke="#111411" stroke-width="1.2" stroke-linejoin="round"/></svg>';
 
@@ -113,6 +117,7 @@ interface Drawn {
   avatar: string | null;
   stage: CursorStage | '';
   bloom: boolean;
+  glideUntil: number; // on this page's clock: a glide to its peer's last move is still in flight
 }
 
 /**
@@ -139,11 +144,10 @@ export function startPresence(port: HostPort, transport: PresenceTransport, revi
   layer.setAttribute('aria-hidden', 'true');
   document.body.appendChild(layer);
   const cursors = new Map<string, Drawn>();
-  // Where this reader points, in the document's viewport: known only while a
-  // still cursor is on screen, since that is all it is used for.
+  // Where this reader points, in the document's viewport, the space the
+  // document places cursors in; null off the document.
   let me: { x: number; y: number } | null = null;
-  let selfAsked = false; // the last locate placed this reader's pointer too
-  let asking = 0; // an animation frame waiting to place the pointers again
+  let redraw = 0; // an animation frame waiting to draw again
   let wake: ReturnType<typeof setTimeout> | undefined; // when a still cursor next changes by itself
   // A name measured before its font arrived is measured again once it has:
   // the label's own weight is often the first use of it on the page.
@@ -231,11 +235,14 @@ export function startPresence(port: HostPort, transport: PresenceTransport, revi
     if (gone) return;
     keys.forEach((k, id) => { if (!peers.has(id)) { keys.delete(id); ids.delete(k); } });
     renderHere();
+    const points: Array<{ key: string; at: PointerAt }> = [];
     const sels: Tinted[] = [];
     peers.forEach((p) => {
-      if (p.revision === revision && p.sel && sels.length < MAX_POINTERS) sels.push({ color: hue(p.user), sel: p.sel });
+      if (p.revision !== revision) return;
+      if (p.at && points.length < MAX_POINTERS) points.push({ key: keyOf(p.id), at: p.at });
+      if (p.sel && sels.length < MAX_POINTERS) sels.push({ color: hue(p.user), sel: p.sel });
     });
-    ask();
+    port.send({ type: 'locate', points });
     // unlike pointers, which glide, a selection changes rarely: the document
     // tints it again only when it does
     const s = JSON.stringify(sels);
@@ -248,24 +255,6 @@ export function startPresence(port: HostPort, transport: PresenceTransport, revi
     });
   }
 
-  // ask has the document place every pointer on this revision: the peers',
-  // and this reader's own while a still cursor could be pointed at.
-  function ask() {
-    if (gone) return;
-    cancelAnimationFrame(asking);
-    asking = 0;
-    const points: Array<{ key: string; at: PointerAt }> = [];
-    peers.forEach((p) => {
-      if (p.revision === revision && p.at && points.length < MAX_POINTERS) points.push({ key: keyOf(p.id), at: p.at });
-    });
-    selfAsked = !!mine && watching() && points.length < MAX_POINTERS;
-    if (selfAsked) points.push({ key: SELF, at: mine as PointerAt });
-    else me = null; // not followed any more: a stale place must never read as near
-    port.send({ type: 'locate', points });
-  }
-  function askSoon() {
-    if (!asking && !gone) asking = requestAnimationFrame(ask);
-  }
   // watching is whether any cursor on screen has tucked its name away, so
   // that where this reader points decides what is drawn.
   function watching() {
@@ -338,7 +327,9 @@ export function startPresence(port: HostPort, transport: PresenceTransport, revi
       const stage = stageOf(idle, style, shown.length);
       // p and me are both in the document's viewport, so the frame's offset cancels
       const isNamed = named(stage, !!me && isNear(me.x, me.y, p.x, p.y), style);
-      c.el.className = 'rev-cursor ' + color(peer.user) + (isNamed ? ' rev-named' : '') + (glide.has(p.key) ? ' rev-glide' : '');
+      // a glide outlasts this draw: a redraw for a name or a stage must not cut it short
+      if (glide.has(p.key)) c.glideUntil = now + GLIDE;
+      c.el.className = 'rev-cursor ' + color(peer.user) + (isNamed ? ' rev-named' : '') + (now < c.glideUntil ? ' rev-glide' : '');
       // a cursor that arrives, or comes back from a fade, blooms in from the arrow's tip
       if (style !== 'original' && stage !== 'faded' && (fresh || c.stage === 'faded')) {
         c.bloom = !c.bloom;
@@ -354,15 +345,12 @@ export function startPresence(port: HostPort, transport: PresenceTransport, revi
     cursors.forEach((c, k) => { if (!drawn.has(k)) { c.el.remove(); cursors.delete(k); } });
     clearTimeout(wake);
     wake = next === null ? undefined : setTimeout(draw, next + 16);
-    // a name just tucked away: start following this reader's pointer, so
-    // pointing near it brings the name back
-    if (mine && !selfAsked && watching()) askSoon();
   }
   function make(): Drawn {
     const el = document.createElement('div');
     el.innerHTML = '<div class="rev-cursor-in">' + ARROW + '<span class="rev-cursor-tag"><span class="rev-cursor-av"></span><span class="rev-cursor-nm"><span class="rev-cursor-name"></span></span></span></div>';
     layer.appendChild(el);
-    return { el, av: el.querySelector('.rev-cursor-av') as HTMLElement, nm: el.querySelector('.rev-cursor-name') as HTMLElement, name: '', avatar: null, stage: '', bloom: false };
+    return { el, av: el.querySelector('.rev-cursor-av') as HTMLElement, nm: el.querySelector('.rev-cursor-name') as HTMLElement, name: '', avatar: null, stage: '', bloom: false, glideUntil: 0 };
   }
   // label writes who a cursor is: their name as text, never markup, and
   // their picture over the initial that stands in until it loads, and for
@@ -394,20 +382,19 @@ export function startPresence(port: HostPort, transport: PresenceTransport, revi
   }
 
   return {
-    pointer(at) {
+    pointer(at, view) {
       mine = at;
       send(false);
+      me = view || null;
       // only a still cursor cares where this reader points
-      if (at ? watching() : me) askSoon();
+      if (watching() && !redraw) redraw = requestAnimationFrame(() => { redraw = 0; if (!gone) draw(); });
     },
     selection(sel) {
       mySel = sel;
       send(false);
     },
     located(points) {
-      const mineNow = selfAsked ? points.find((p) => p.key === SELF) : undefined;
-      me = mineNow && mine ? { x: mineNow.x, y: mineNow.y } : null;
-      placed = points.filter((p) => p.key !== SELF);
+      placed = points;
       draw();
     },
     ready() {
@@ -420,7 +407,7 @@ export function startPresence(port: HostPort, transport: PresenceTransport, revi
       gone = true;
       clearTimeout(timer);
       clearTimeout(wake);
-      cancelAnimationFrame(asking);
+      cancelAnimationFrame(redraw);
       fonts?.removeEventListener('loadingdone', remeasure);
       link.leave();
       port.send({ type: 'locate', points: [] });

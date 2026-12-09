@@ -102,7 +102,7 @@ by `parseDocumentMessage` or `parseHostMessage` like the rest:
 
 | Message | Direction | Content |
 |---|---|---|
-| `{type:'pointer', at}` | document → host | Where this reviewer's pointer rests, or `null` when it left the plan. Sent at most every 50 ms, and only when it changed |
+| `{type:'pointer', at, x, y}` | document → host | Where this reviewer's pointer rests, or `null` when it left the plan. `x`, `y` are where it is in the document's viewport, present while it is over the document at all, even over a gap that names no content: the host uses them to tell which still cursor its reader points near, and never sends them on. Sent at most every 50 ms, and only when it changed |
 | `{type:'locate', points}` | host → document | Up to 64 `{key, at}`: other reviewers' pointers to place. `key` is minted by the host (`p1`, `p2`, …), never a name or a connection id |
 | `{type:'located', points}` | document → host | Each placed key, `{key, x, y}` in the document's viewport pixels; a key left out is not drawn. Sent again whenever a scroll, resize, toggle or content change moves one |
 | `{type:'selection', sel}` | document → host | The words this reviewer has selected, or `null`. Sent at most every 50 ms, and only when it changed |
@@ -120,7 +120,8 @@ goes away, by a reload or a navigation, reports its pointer gone as it
 unloads, since nothing it sends afterwards is heard. The messages are
 additive to protocol 3: a document or host from before 0.8.0 drops them, and
 presence does not appear; one from before 0.12.0 drops the selection
-messages, and shows pointers only.
+messages, and shows pointers only. `x` and `y` on `pointer` came with 0.13.0:
+without them a still cursor keeps its name tucked away until it moves.
 
 ## 3. The host
 
@@ -319,7 +320,7 @@ review` pages on one markdown plan see each other's pointers and selections.
 | `TestPresenceBridge_RetriesOnlyWhatMayRecover` | Declined joins are not retried soon; transient failures are; a silent stream is dropped and joined again |
 | `TestNewPresenceBridge_OnlyForASavedPlanAndASignedInUser` | No login or no `pln_` id: no bridge and no request; a refresh lost on the network is retried soon, a rejected login waits |
 | `TestPresence_SharedCases`, `protocol.test.mjs` | The Go bridge and the package apply the same pointer and selection rules |
-| `TestBrowser_LocalAndFramedReviewersSeeEachOthersPointers` (still cursors) | A cursor held still tucks its name behind an avatar showing its initial, and pointing near it shows the name again, on the local page and over a framed plan whose host cannot see where its reader points |
+| `TestBrowser_LocalAndFramedReviewersSeeEachOthersPointers` (still cursors) | A cursor held still tucks its name behind an avatar showing its initial, and pointing near it shows the name again: on the local page, over a framed plan whose host cannot see where its reader points, and at an avatar that hangs over no plan content |
 | `cursor.test.mjs` | When a cursor is moving, still or faded, by how long it has been still and how many are on screen; the timer for the next change always lands in the next stage; the fallback has no idle rule |
 | `TestPresence_AvatarCases`, `cursor.test.mjs` | The Go bridge and the package load only an https avatar without credentials, and a bad one never costs a peer its cursor |
 

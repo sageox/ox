@@ -783,6 +783,7 @@
   // src/pointer.ts
   var SKIP = ".rev-glyph, script, style, noscript, template";
   var STEP = 50;
+  var NOWHERE = "[null,null]";
   var REHASH_EVERY = 250;
   var kids = (el) => Array.prototype.filter.call(el.children, (c) => !c.matches(SKIP));
   var nonSpace = (s) => s.replace(/\s+/g, "").length;
@@ -879,7 +880,7 @@
       return same.length > 1 ? { host, anchor, nth: same.indexOf(host), of: same.length } : { host, anchor };
     }
     let point = null;
-    let sent = "null";
+    let sent = NOWHERE;
     let selDirty = false;
     let selSent = "null";
     let held = null;
@@ -891,10 +892,10 @@
         timer = void 0;
         last = Date.now();
         const at = point ? locationAt(point[0], point[1]) : null;
-        const s = JSON.stringify(at);
+        const s = JSON.stringify([at, point]);
         if (s !== sent) {
           sent = s;
-          moved(at);
+          moved(at, point);
         }
         if (!selDirty) return;
         const sel = selectionNow(), j = JSON.stringify(sel);
@@ -1072,9 +1073,9 @@
       point = null;
       clearTimeout(timer);
       timer = void 0;
-      if (sent !== "null") {
-        sent = "null";
-        moved(null);
+      if (sent !== NOWHERE) {
+        sent = NOWHERE;
+        moved(null, null);
       }
       if (selSent !== "null") {
         selSent = "null";
@@ -1174,7 +1175,7 @@
     const pointers = pointerLayer(
       SELECTOR,
       NOT_PLAN,
-      (at) => port.send({ type: "pointer", at }),
+      (at, view) => port.send(view ? { type: "pointer", at, x: view[0], y: view[1] } : { type: "pointer", at }),
       (points) => port.send({ type: "located", points }),
       (sel) => port.send({ type: "selection", sel })
     );
@@ -1593,7 +1594,7 @@
   // src/presence.ts
   var SEND_EVERY = 200;
   var MAX_NAME = 200;
-  var SELF = "p0";
+  var GLIDE = 200;
   var NAME_MAX = 180;
   var ARROW = '<svg width="16" height="20" viewBox="0 0 16 20" aria-hidden="true"><path d="M1 1l13.5 10.2-6.1.9-3.3 6.4z" fill="currentColor" stroke="#111411" stroke-width="1.2" stroke-linejoin="round"/></svg>';
   var hue = (user) => parseInt(fnv1a(user), 16) % COLORS;
@@ -1623,8 +1624,7 @@
     document.body.appendChild(layer);
     const cursors = /* @__PURE__ */ new Map();
     let me = null;
-    let selfAsked = false;
-    let asking = 0;
+    let redraw = 0;
     let wake;
     const fonts = typeof document.fonts?.addEventListener === "function" ? document.fonts : null;
     const remeasure = () => {
@@ -1711,11 +1711,14 @@
         }
       });
       renderHere();
+      const points = [];
       const sels = [];
       peers.forEach((p) => {
-        if (p.revision === revision && p.sel && sels.length < MAX_POINTERS) sels.push({ color: hue(p.user), sel: p.sel });
+        if (p.revision !== revision) return;
+        if (p.at && points.length < MAX_POINTERS) points.push({ key: keyOf(p.id), at: p.at });
+        if (p.sel && sels.length < MAX_POINTERS) sels.push({ color: hue(p.user), sel: p.sel });
       });
-      ask();
+      port.send({ type: "locate", points });
       const s = JSON.stringify(sels);
       if (s !== tinted) {
         tinted = s;
@@ -1728,22 +1731,6 @@
           cursors.delete(k);
         }
       });
-    }
-    function ask() {
-      if (gone) return;
-      cancelAnimationFrame(asking);
-      asking = 0;
-      const points = [];
-      peers.forEach((p) => {
-        if (p.revision === revision && p.at && points.length < MAX_POINTERS) points.push({ key: keyOf(p.id), at: p.at });
-      });
-      selfAsked = !!mine && watching() && points.length < MAX_POINTERS;
-      if (selfAsked) points.push({ key: SELF, at: mine });
-      else me = null;
-      port.send({ type: "locate", points });
-    }
-    function askSoon() {
-      if (!asking && !gone) asking = requestAnimationFrame(ask);
     }
     function watching() {
       if (style === "original") return false;
@@ -1806,7 +1793,8 @@
         const idle = now - (movedAt.get(id) ?? now);
         const stage = stageOf(idle, style, shown.length);
         const isNamed = named(stage, !!me && isNear(me.x, me.y, p.x, p.y), style);
-        c.el.className = "rev-cursor " + color(peer.user) + (isNamed ? " rev-named" : "") + (glide.has(p.key) ? " rev-glide" : "");
+        if (glide.has(p.key)) c.glideUntil = now + GLIDE;
+        c.el.className = "rev-cursor " + color(peer.user) + (isNamed ? " rev-named" : "") + (now < c.glideUntil ? " rev-glide" : "");
         if (style !== "original" && stage !== "faded" && (fresh || c.stage === "faded")) {
           c.bloom = !c.bloom;
           c.el.dataset.bloom = c.bloom ? "a" : "b";
@@ -1826,13 +1814,12 @@
       });
       clearTimeout(wake);
       wake = next === null ? void 0 : setTimeout(draw, next + 16);
-      if (mine && !selfAsked && watching()) askSoon();
     }
     function make() {
       const el = document.createElement("div");
       el.innerHTML = '<div class="rev-cursor-in">' + ARROW + '<span class="rev-cursor-tag"><span class="rev-cursor-av"></span><span class="rev-cursor-nm"><span class="rev-cursor-name"></span></span></span></div>';
       layer.appendChild(el);
-      return { el, av: el.querySelector(".rev-cursor-av"), nm: el.querySelector(".rev-cursor-name"), name: "", avatar: null, stage: "", bloom: false };
+      return { el, av: el.querySelector(".rev-cursor-av"), nm: el.querySelector(".rev-cursor-name"), name: "", avatar: null, stage: "", bloom: false, glideUntil: 0 };
     }
     function label(c, peer) {
       if (c.name !== peer.name) {
@@ -1857,19 +1844,21 @@
       c.av.appendChild(img);
     }
     return {
-      pointer(at) {
+      pointer(at, view) {
         mine = at;
         send(false);
-        if (at ? watching() : me) askSoon();
+        me = view || null;
+        if (watching() && !redraw) redraw = requestAnimationFrame(() => {
+          redraw = 0;
+          if (!gone) draw();
+        });
       },
       selection(sel) {
         mySel = sel;
         send(false);
       },
       located(points) {
-        const mineNow = selfAsked ? points.find((p) => p.key === SELF) : void 0;
-        me = mineNow && mine ? { x: mineNow.x, y: mineNow.y } : null;
-        placed = points.filter((p) => p.key !== SELF);
+        placed = points;
         draw();
       },
       ready() {
@@ -1882,7 +1871,7 @@
         gone = true;
         clearTimeout(timer);
         clearTimeout(wake);
-        cancelAnimationFrame(asking);
+        cancelAnimationFrame(redraw);
         fonts?.removeEventListener("loadingdone", remeasure);
         link.leave();
         port.send({ type: "locate", points: [] });
@@ -3160,7 +3149,7 @@
           else setReview(!on);
           break;
         case "pointer":
-          if (presence) presence.pointer(m.at);
+          if (presence) presence.pointer(m.at, m.x !== void 0 && m.y !== void 0 ? { x: m.x, y: m.y } : null);
           break;
         case "located":
           if (presence) presence.located(m.points);
