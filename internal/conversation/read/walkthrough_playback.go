@@ -45,6 +45,19 @@ const (
 	maxPlaybackElements = 3
 	maxSaidRunes        = 600
 	maxKindRunes        = 24
+	// maxPlaybackParticipants is the live session room's participant cap.
+	maxPlaybackParticipants = 12
+	maxParticipantNameRunes = 80
+	maxParticipantIDRunes   = 64
+	maxParticipantColor     = 11
+	maxParticipantClicks    = 100_000
+	maxSpeakerRunes         = 80
+)
+
+// Participant roles in a live walkthrough session.
+const (
+	ParticipantRolePresenter    = "presenter"
+	ParticipantRoleCollaborator = "collaborator"
 )
 
 // ImageBox is a rectangle in normalized (0..1) video-frame coordinates.
@@ -127,6 +140,28 @@ type WalkthroughPage struct {
 	AtMS int64 `json:"-"`
 }
 
+// WalkthroughParticipant is one person in a live walkthrough session and what
+// they contributed: a pointer of their own and how many clicks it made.
+// Single-presenter takes have none.
+type WalkthroughParticipant struct {
+	Key         string `json:"key"`
+	UserID      string `json:"user_id,omitempty"`
+	DisplayName string `json:"display_name"`
+	Role        string `json:"role"`
+	ColorIndex  int    `json:"color_index"`
+	HasPointer  bool   `json:"has_pointer"`
+	ClickCount  int    `json:"click_count"`
+}
+
+// WalkthroughActor is the participant whose pointer made a moment. It says
+// who clicked, never who spoke: the speaker comes from the transcript.
+type WalkthroughActor struct {
+	ParticipantKey string `json:"participant_key"`
+	DisplayName    string `json:"display_name"`
+	Role           string `json:"role"`
+	UserID         string `json:"user_id,omitempty"`
+}
+
 // Playback is a parsed, sanitized playback document.
 type Playback struct {
 	recordingID string
@@ -145,6 +180,8 @@ type Playback struct {
 	// never offered to agents, and neither track's link is kept.
 	camera bool
 	audio  bool
+	// participants is set only for a live session with collaborators.
+	participants []WalkthroughParticipant
 }
 
 // HasMoments reports whether the document joined any moment. Without one the
@@ -166,6 +203,10 @@ type playbackMoment struct {
 	then       *MomentOutcome
 	focus      *playbackImage
 	overview   *playbackImage
+	actor      *WalkthroughActor
+	// speaker is the transcript's own voice for said (its Voice ID, or
+	// "Unknown"), never derived from actor.
+	speaker string
 }
 
 type playbackImage struct {
@@ -190,6 +231,10 @@ type playbackDoc struct {
 
 	Chapters  []json.RawMessage `json:"chapters"`
 	Shortcuts []json.RawMessage `json:"shortcuts"`
+	// Participants is set only for a live session; absent on every
+	// single-presenter take. Decoded lazily so a non-array value is ignored
+	// instead of rejecting the whole playback document.
+	Participants json.RawMessage `json:"participants"`
 	// Camera and Audio are read only for their presence: the tracks are not
 	// something an agent is given.
 	Camera       json.RawMessage `json:"camera"`
@@ -261,6 +306,25 @@ type playbackMomentDoc struct {
 		Label   string    `json:"label"`
 		Box     *ImageBox `json:"box"`
 	} `json:"then"`
+	Actor   json.RawMessage `json:"actor"`
+	Speaker json.RawMessage `json:"speaker"`
+}
+
+type playbackParticipantDoc struct {
+	Key         string  `json:"key"`
+	UserID      string  `json:"user_id"`
+	DisplayName string  `json:"display_name"`
+	Role        string  `json:"role"`
+	ColorIndex  float64 `json:"color_index"`
+	HasPointer  bool    `json:"has_pointer"`
+	ClickCount  float64 `json:"click_count"`
+}
+
+type playbackActorDoc struct {
+	ParticipantKey string `json:"participant_key"`
+	DisplayName    string `json:"display_name"`
+	Role           string `json:"role"`
+	UserID         string `json:"user_id"`
 }
 
 type playbackSpanDoc struct {
@@ -350,6 +414,10 @@ func ParsePlayback(raw []byte) (*Playback, error) {
 		if pm.kind == "" {
 			continue
 		}
+		pm.actor = playbackActorRaw(m.Actor)
+		if pm.said != "" {
+			pm.speaker = playbackSpeakerRaw(m.Speaker)
+		}
 		p.moments = append(p.moments, pm)
 	}
 	sort.SliceStable(p.moments, func(i, j int) bool { return p.moments[i].at < p.moments[j].at })
@@ -410,7 +478,98 @@ func ParsePlayback(raw []byte) (*Playback, error) {
 
 	p.camera = doc.Capabilities.Camera || isJSONObject(doc.Camera)
 	p.audio = doc.Capabilities.Audio || isJSONObject(doc.Audio)
+	p.participants = playbackParticipants(doc.Participants)
 	return p, nil
+}
+
+// playbackRole keeps a role only when it is one a live session assigns.
+func playbackRole(role string) string {
+	switch role {
+	case ParticipantRolePresenter, ParticipantRoleCollaborator:
+		return role
+	}
+	return ""
+}
+
+// playbackParticipants maps the live session's participants. One without a
+// key or a name cannot be told apart from the others and is dropped, as is a
+// repeated key.
+func playbackParticipants(raw json.RawMessage) []WalkthroughParticipant {
+	var raws []json.RawMessage
+	if len(bytes.TrimSpace(raw)) == 0 || json.Unmarshal(raw, &raws) != nil {
+		return nil
+	}
+	var out []WalkthroughParticipant
+	seen := map[string]bool{}
+	// Junk entries are dropped below, so decode a few more than the cap.
+	for _, d := range decodeEntries[playbackParticipantDoc](raws, 4*maxPlaybackParticipants) {
+		if len(out) == maxPlaybackParticipants {
+			break
+		}
+		part := WalkthroughParticipant{
+			Key:         cleanScreenTextN(d.Key, maxParticipantIDRunes),
+			UserID:      cleanScreenTextN(d.UserID, maxParticipantIDRunes),
+			DisplayName: cleanScreenTextN(d.DisplayName, maxParticipantNameRunes),
+			Role:        playbackRole(d.Role),
+			HasPointer:  d.HasPointer,
+		}
+		if part.Key == "" || part.DisplayName == "" || seen[part.Key] {
+			continue
+		}
+		seen[part.Key] = true
+		if d.ColorIndex >= 0 && d.ColorIndex <= maxParticipantColor {
+			part.ColorIndex = int(d.ColorIndex)
+		}
+		if d.ClickCount >= 0 && d.ClickCount <= maxParticipantClicks {
+			part.ClickCount = int(d.ClickCount)
+		}
+		out = append(out, part)
+	}
+	return out
+}
+
+// playbackActorRaw decodes an optional actor field, ignoring wrong JSON types
+// so malformed attribution never drops a valid moment.
+func playbackActorRaw(raw json.RawMessage) *WalkthroughActor {
+	if !isJSONObject(raw) {
+		return nil
+	}
+	var a playbackActorDoc
+	if json.Unmarshal(raw, &a) != nil {
+		return nil
+	}
+	return playbackActor(&a)
+}
+
+// playbackSpeakerRaw decodes an optional speaker string, ignoring wrong JSON
+// types so malformed attribution never drops a valid moment.
+func playbackSpeakerRaw(raw json.RawMessage) string {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return ""
+	}
+	return cleanScreenTextN(s, maxSpeakerRunes)
+}
+
+// playbackActor maps who made a moment. An actor with neither a key nor a
+// name says nothing and is dropped.
+func playbackActor(a *playbackActorDoc) *WalkthroughActor {
+	if a == nil {
+		return nil
+	}
+	out := &WalkthroughActor{
+		ParticipantKey: cleanScreenTextN(a.ParticipantKey, maxParticipantIDRunes),
+		DisplayName:    cleanScreenTextN(a.DisplayName, maxParticipantNameRunes),
+		Role:           playbackRole(a.Role),
+		UserID:         cleanScreenTextN(a.UserID, maxParticipantIDRunes),
+	}
+	if out.ParticipantKey == "" && out.DisplayName == "" {
+		return nil
+	}
+	return out
 }
 
 // isJSONObject reports whether raw holds a JSON object, as opposed to being
@@ -607,6 +766,9 @@ func (r *Reader) joinPlayback(data *WalkthroughData, id *ID, cues []vtt.Cue, opt
 	if opts.Transcript {
 		return
 	}
+	if len(p.participants) > 0 {
+		data.Participants = append([]WalkthroughParticipant(nil), p.participants...)
+	}
 
 	limit := opts.Limit
 	if limit <= 0 {
@@ -706,6 +868,11 @@ func (r *Reader) joinedMoment(p *Playback, id *ID, pm playbackMoment) Walkthroug
 		At: at, AtMS: pm.at.Milliseconds(), at: pm.at, Cue: pm.cue, Kind: pm.kind,
 		Said: pm.said, DeixisWord: pm.deixisWord, Strength: pm.strength,
 		Cursor: pm.cursor, Element: pm.element, Elements: pm.elements, Then: pm.then,
+		Speaker: pm.speaker,
+	}
+	if pm.actor != nil {
+		a := *pm.actor
+		m.Actor = &a
 	}
 	fetch := fmt.Sprintf("ox walkthrough %s --from %s --to %s --fetch", id.ConversationID, at, at)
 	m.Focus = r.playbackImageRef(p, id, "focus", pm.id, pm.focus, fetch)
