@@ -191,11 +191,18 @@ func TestWorkspacesMatchRepo(t *testing.T) {
 
 	// A dangling .git symlink in a nested directory must still be treated as a
 	// Git boundary (Lstat sees the entry) and fail ownership checks closed.
-	danglingGitDir := filepath.Join(repo, "dangling-nested")
-	require.NoError(t, os.MkdirAll(danglingGitDir, 0o755))
-	require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "missing-gitdir"), filepath.Join(danglingGitDir, ".git")))
-	assert.True(t, HasGitBoundary(danglingGitDir))
-	assert.False(t, WorkspacesMatchRepo([]string{danglingGitDir}, repo))
+	t.Run("dangling .git symlink fails closed", func(t *testing.T) {
+		danglingGitDir := filepath.Join(repo, "dangling-nested")
+		require.NoError(t, os.MkdirAll(danglingGitDir, 0o755))
+		if err := os.Symlink(filepath.Join(t.TempDir(), "missing-gitdir"), filepath.Join(danglingGitDir, ".git")); err != nil {
+			if errors.Is(err, fs.ErrPermission) || errors.Is(err, errors.ErrUnsupported) || runtime.GOOS == "windows" {
+				t.Skipf("symlinks unavailable in this environment: %v", err)
+			}
+			require.NoError(t, err)
+		}
+		assert.True(t, HasGitBoundary(danglingGitDir))
+		assert.False(t, WorkspacesMatchRepo([]string{danglingGitDir}, repo))
+	})
 }
 
 func TestParseWorkspaceURIs_RejectsAnyInvalidEntry(t *testing.T) {

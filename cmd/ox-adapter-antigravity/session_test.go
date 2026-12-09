@@ -185,9 +185,13 @@ func TestFindAntigravitySession_LargeRecordAndReadErrors(t *testing.T) {
 
 	// A marker copied inside an oversized (>10 MiB) tool dump must NOT match
 	// session identity or hijack discovery away from the real owning session.
+	// Explicitly set mtimes so convSpoof is strictly newer and inspected first.
 	convSpoof := "88888888-8888-4888-8888-888888888888"
 	spoofContent := `{"step_index":0,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T10:05:00Z","content":"` + strings.Repeat("x", maxPrefixLineBytes+2048) + `OxAfterHuge"}` + "\n"
-	writeTestTranscript(t, appDir, convSpoof, spoofContent)
+	spoofPath := writeTestTranscript(t, appDir, convSpoof, spoofContent)
+	now := time.Now()
+	require.NoError(t, os.Chtimes(wantHuge, now.Add(-2*time.Minute), now.Add(-2*time.Minute)))
+	require.NoError(t, os.Chtimes(spoofPath, now, now))
 	seedSummaryDB(t, appDir, []summarySeed{
 		{id: convSpoof, workspaces: []string{repoA}, modified: "2026-12-08 10:05:00+00:00"},
 	})
@@ -492,6 +496,31 @@ func TestReadAntigravityPage_ReportsUnrecognizedFormat(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, recEntries)
 	assert.Greater(t, recOffset, int64(0))
+
+	// Unicode-escaped top-level key ("t\u0079pe") on an oversized recognized
+	// record must decode identically to literal "type".
+	hugeEscapedPath := filepath.Join(t.TempDir(), "huge_escaped.jsonl")
+	require.NoError(t, os.WriteFile(hugeEscapedPath, []byte(`{"step_index":0,"t\u0079pe":"SYSTEM_MESSAGE","content":"`+strings.Repeat("q", maxPrefixLineBytes+2048)+`"}`+"\n"), 0o600))
+	escEntries, escOffset, err := readAntigravityPage(hugeEscapedPath, 0, defaultReadPageLimit)
+	require.NoError(t, err)
+	assert.Empty(t, escEntries)
+	assert.Greater(t, escOffset, int64(0))
+
+	// Truncated/malformed oversized record missing its closing brace must NOT
+	// be treated as recognized even if "type" appeared early.
+	hugeTruncatedPath := filepath.Join(t.TempDir(), "huge_truncated.jsonl")
+	require.NoError(t, os.WriteFile(hugeTruncatedPath, []byte(`{"step_index":0,"type":"GENERIC","content":"`+strings.Repeat("q", maxPrefixLineBytes+2048)+`"`+"\n"), 0o600))
+	_, _, err = readAntigravityPage(hugeTruncatedPath, 0, defaultReadPageLimit)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "parser may not match")
+
+	// Duplicate top-level "type" keys on an oversized record must be treated as
+	// ambiguous/unrecognized.
+	hugeDupPath := filepath.Join(t.TempDir(), "huge_dup.jsonl")
+	require.NoError(t, os.WriteFile(hugeDupPath, []byte(`{"type":"SYSTEM_MESSAGE","content":"`+strings.Repeat("q", maxPrefixLineBytes+2048)+`","type":"PLANNER_RESPONSE"}`+"\n"), 0o600))
+	_, _, err = readAntigravityPage(hugeDupPath, 0, defaultReadPageLimit)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "parser may not match")
 
 	// Recognized thinking-only PLANNER_RESPONSE remains valid empty on paged reads too.
 	thinkPath := filepath.Join(t.TempDir(), "thinking.jsonl")

@@ -603,8 +603,16 @@ func scanTopLevelRecordType(f *os.File, lineStart, lineEnd int64) string {
 		}
 	}
 
+	// readString reads the remainder of a JSON string (after the opening '"').
+	// When maxCapture > 0, it captures the raw JSON string literal (up to
+	// maxCapture bytes) and decodes it with encoding/json so Unicode escapes
+	// such as "t\u0079pe" match their canonical unescaped form while arbitrarily
+	// long strings still drain in O(1) memory.
 	readString := func(maxCapture int) (string, bool, bool) {
-		var buf []byte
+		var raw []byte
+		if maxCapture > 0 {
+			raw = append(raw, '"')
+		}
 		truncated := false
 		escaped := false
 		for {
@@ -615,8 +623,8 @@ func scanTopLevelRecordType(f *os.File, lineStart, lineEnd int64) string {
 			if escaped {
 				escaped = false
 				if maxCapture > 0 {
-					if len(buf) < maxCapture {
-						buf = append(buf, b)
+					if len(raw)-1 < maxCapture {
+						raw = append(raw, '\\', b)
 					} else {
 						truncated = true
 					}
@@ -628,11 +636,19 @@ func scanTopLevelRecordType(f *os.File, lineStart, lineEnd int64) string {
 				continue
 			}
 			if b == '"' {
-				return string(buf), truncated, true
+				if maxCapture == 0 || truncated {
+					return "", truncated, true
+				}
+				raw = append(raw, '"')
+				var decoded string
+				if err := json.Unmarshal(raw, &decoded); err != nil {
+					return "", false, false
+				}
+				return decoded, false, true
 			}
 			if maxCapture > 0 {
-				if len(buf) < maxCapture {
-					buf = append(buf, b)
+				if len(raw)-1 < maxCapture {
+					raw = append(raw, b)
 				} else {
 					truncated = true
 				}
@@ -683,18 +699,40 @@ func scanTopLevelRecordType(f *os.File, lineStart, lineEnd int64) string {
 	if !ok || first != '{' {
 		return ""
 	}
+	var (
+		foundType string
+		typeSeen  int
+		expectKey = true
+	)
 	for {
 		b, ok := skipWS()
-		if !ok || b == '}' {
+		if !ok {
 			return ""
 		}
-		if b == ',' {
-			continue
+		if b == '}' {
+			// Ensure no trailing non-whitespace garbage follows the object.
+			if _, extra := skipWS(); extra {
+				return ""
+			}
+			if typeSeen != 1 {
+				return ""
+			}
+			return foundType
+		}
+		if !expectKey {
+			if b != ',' {
+				return ""
+			}
+			b, ok = skipWS()
+			if !ok {
+				return ""
+			}
 		}
 		if b != '"' {
 			return ""
 		}
-		key, keyTrunc, ok := readString(32)
+		expectKey = false
+		key, keyTrunc, ok := readString(64)
 		if !ok {
 			return ""
 		}
@@ -710,11 +748,17 @@ func scanTopLevelRecordType(f *os.File, lineStart, lineEnd int64) string {
 			if valStart != '"' {
 				return ""
 			}
-			val, valTrunc, ok := readString(64)
+			val, valTrunc, ok := readString(128)
 			if !ok || valTrunc {
 				return ""
 			}
-			return val
+			typeSeen++
+			if typeSeen > 1 {
+				// Ambiguous duplicate top-level "type" keys: treat as unverified.
+				return ""
+			}
+			foundType = val
+			continue
 		}
 		if !skipValue(valStart) {
 			return ""
