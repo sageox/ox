@@ -232,10 +232,12 @@ predates must not fail the whole `welcome`.
 `avatar` is optional: the address of the account's picture, from the token
 like `name`. The page that draws the cursor requests it, so a client loads
 only an `https` address of at most 2048 characters with no credentials in it,
-sends no referrer, and draws the initial for anything else. It reads the
-picture as an anonymous cross-origin request, without the reader's cookies or
-HTTP credentials for that host, so the host must allow that read with
-`Access-Control-Allow-Origin`; a picture whose host does not is not shown.
+sends no referrer, and draws the initial for anything else. A picture on
+another origin is read anonymously, without the reader's cookies or HTTP
+credentials for that host, so that host must allow the read with
+`Access-Control-Allow-Origin`; a picture whose host does not is not shown. A
+picture on the page's own origin is requested as the page's own resources
+are, with its cookies.
 `pkg/planreview/testdata/presence/avatars.json` holds the cases. A service
 that sends none changes nothing: every cursor shows an initial.
 

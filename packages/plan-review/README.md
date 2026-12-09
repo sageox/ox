@@ -257,7 +257,8 @@ labeled with that person's avatar and name. A cursor held still for 3 seconds
 tucks its name behind the avatar until you point near it, and one still for
 30 seconds fades from your screen until its owner moves. A peer may carry
 `avatar`, an `https` picture address on a host that allows cross-origin reads
-(`Access-Control-Allow-Origin`): it is requested without the reader's cookies.
+(`Access-Control-Allow-Origin`): a picture on another origin is requested
+without the reader's cookies.
 Without one the cursor shows their initial. A pointer travels as the content under it, so it lands on the same
 words at any width, zoom or scroll, and is hidden where this render collapses
 or lacks them. The frame sees only content locations under keys the controls
