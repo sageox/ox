@@ -47,7 +47,7 @@ Exit codes:
   0  the run was published
   1  the run was not published: a transport, authentication, conflict or
      --timeout failure (rerun with the same --out to resume), or a run that
-     ended deleted
+     ended deleted (a rerun with the same --out returns the same deleted run)
   3  SageOx rejected the run; the same bytes get the same answer, so do not retry`,
 	RunE: runAttestPublish,
 }
@@ -182,6 +182,11 @@ func attestPublishGuidance(status string) string {
 		return ""
 	case "rejected":
 		return "SageOx rejected this run and the same bytes get the same answer: do not retry. Report the diagnostics."
+	case "deleted":
+		// The completed journal in --out names this run, so a same-directory
+		// rerun only reads it back. Whether a new --out may publish the export
+		// again is the service's call, so this does not suggest one.
+		return "This run was deleted on SageOx. Rerunning with the same --out returns the same deleted run, so do not retry; report it."
 	default:
 		return "Not published. Rerun with the same --out to resume, and report any diagnostics."
 	}

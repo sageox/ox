@@ -166,13 +166,15 @@ main() {
     fi
 
     local export_dir out_dir
-    export_dir=$(absolute_path "$INPUT_EXPORT")
+    [[ -d "$INPUT_EXPORT" ]] || usage_error "The export directory $INPUT_EXPORT does not exist."
+    # Canonical, so attest-export, ./attest-export/ and a symlink to it share
+    # one default journal directory and a retry resumes.
+    export_dir=$(cd -- "$INPUT_EXPORT" && pwd -P)
     if [[ -n "${INPUT_OUT:-}" ]]; then
         out_dir=$(absolute_path "$INPUT_OUT")
     else
         out_dir=$(default_out_dir "$export_dir")
     fi
-    [[ -d "$export_dir" ]] || usage_error "The export directory $INPUT_EXPORT does not exist."
 
     local work
     work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ox-release.XXXXXX")

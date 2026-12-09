@@ -49,7 +49,8 @@ Network, sign-in and `--timeout` failures print only an error.
 | Code | Meaning | Retry? |
 |---|---|---|
 | `0` | published | — |
-| `1` | not published: network, sign-in, conflict, `--timeout`, or a run that ended deleted | yes, with the same `--out` |
+| `1` | not published: network, sign-in, conflict or `--timeout` | yes, with the same `--out` |
+| `1` | the run ended `deleted` | no: the same `--out` returns the same deleted run |
 | `3` | SageOx rejected the run | no: the same bytes get the same answer |
 
 In GitHub Actions, use `sageox/ox/actions/attest-publish` rather than scripting this
