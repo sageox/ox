@@ -166,7 +166,11 @@ func normalizeAntigravityHookInput(input *agentx.HookInput, eventName string) (a
 	if len(input.RawBytes) > 0 {
 		_ = json.Unmarshal(input.RawBytes, &fields)
 	}
-	delete(fields, "transcript_path")
+	for key := range fields {
+		if strings.EqualFold(key, "transcript_path") {
+			delete(fields, key)
+		}
+	}
 	if convID != "" {
 		fields["session_id"] = convID
 	}
@@ -252,9 +256,9 @@ func resolveAntigravityProjectRoot(payload antigravityHookPayload) string {
 		return findInitializedProjectRootFrom(cwd)
 	}
 
-	if root, err := findProjectRoot(); err == nil && config.IsInitialized(root) {
-		return root
-	}
+	// Workspace-less conversations (neither cwd nor workspacePaths supplied)
+	// cannot establish repository ownership; never fall back to ambient
+	// process cwd or OX_PROJECT_ROOT.
 	return ""
 }
 
@@ -270,6 +274,12 @@ func findInitializedProjectRootFrom(startDir string) string {
 				return evaled
 			}
 			return cur
+		}
+		// Never walk past a Git repository boundary into an initialized
+		// enclosing repository (a nested uninitialized repo must not inherit
+		// its parent repo's Ledger).
+		if antigravitypaths.HasGitBoundary(cur) {
+			return ""
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {

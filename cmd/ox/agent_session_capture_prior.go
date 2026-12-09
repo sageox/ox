@@ -76,14 +76,19 @@ func runAgentSessionCapturePrior(inst *agentinstance.Instance, args []string) er
 // When adapterName is non-empty, that adapter is used explicitly instead of
 // auto-detection, overriding the usual Detect() race.
 func capturePriorViaAdapter(inst *agentinstance.Instance, projectRoot string, opts session.CaptureOptions, sessionID, adapterName string) (*session.CaptureResult, error) {
-	// resolve native session ID from agent environment if not provided
-	if sessionID == "" {
-		if agent := agentx.CurrentAgent(); agent != nil && agent.SupportsSession() {
+	// resolve native session ID and active coworker type from environment / instance
+	var preferredAgent string
+	if agent := agentx.CurrentAgent(); agent != nil {
+		preferredAgent = string(agent.Type())
+		if sessionID == "" && agent.SupportsSession() {
 			sessionID = agent.SessionID(agentx.NewSystemEnvironment())
 		}
 	}
+	if preferredAgent == "" && inst != nil {
+		preferredAgent = inst.AgentType
+	}
 
-	ea, err := findCapturePriorAdapter(adapterName)
+	ea, err := findCapturePriorAdapterForAgent(adapterName, preferredAgent)
 	if err != nil {
 		return nil, err
 	}
@@ -133,12 +138,28 @@ func capturePriorViaAdapter(inst *agentinstance.Instance, projectRoot string, op
 // adapter's detect binary — only adapters that could possibly serve the
 // request are asked.
 func findCapturePriorAdapter(adapterName string) (*adapters.ExternalAdapter, error) {
+	return findCapturePriorAdapterForAgent(adapterName, "")
+}
+
+func findCapturePriorAdapterForAgent(adapterName, preferredAgent string) (*adapters.ExternalAdapter, error) {
 	if adapterName != "" {
 		return findCapturePriorAdapterByName(adapterName)
 	}
 
 	if err := adapters.RegisterExternalAdapters(); err != nil {
 		return nil, fmt.Errorf("adapter discovery: %w", err)
+	}
+
+	// Prefer the active coworker's own adapter before falling back to
+	// installation-based Detect() order (so having Antigravity installed
+	// alongside Claude Code never intercepts a Claude Code session).
+	if preferredAgent != "" {
+		canonical := adapters.CanonicalAdapterName(preferredAgent)
+		if a, err := adapters.GetAdapter(canonical); err == nil {
+			if ea, ok := a.(*adapters.ExternalAdapter); ok && ea.HasCapability(adapterprotocol.CapCapturePrior) {
+				return ea, nil
+			}
+		}
 	}
 
 	// filter by capability first (cheap: uses cached Info response)

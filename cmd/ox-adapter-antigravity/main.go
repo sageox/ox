@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/sageox/ox/internal/session/antigravitypaths"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/sageox/ox/pkg/adapterruntime"
 )
@@ -57,6 +56,13 @@ func handleInfo() (*adapterprotocol.InfoResponse, error) {
 		Type:            adapterprotocol.TypeSession,
 		Capabilities:    adapterprotocol.AntigravityCapabilities,
 		HookEnvValues:   []string{"antigravity", "agy"},
+		RequiredEnv: []string{
+			"AGENT_ENV",
+			"ANTIGRAVITY_AGENT",
+			"ANTIGRAVITY_CONVERSATION_ID",
+			"ANTIGRAVITY_APP_DATA_DIR",
+			"ANTIGRAVITY_LS_VERSION",
+		},
 		SkillTargets: []adapterprotocol.SkillTarget{{
 			Key:        "agents-project",
 			Root:       ".agents/skills",
@@ -118,7 +124,14 @@ func handleImportSession(p adapterprotocol.ImportSessionParams) (*adapterprotoco
 }
 
 func handleCapturePrior(p adapterprotocol.CapturePriorParams) (*adapterprotocol.CapturePriorResult, error) {
-	path, err := findAntigravitySession(p.RepoRoot, "", "", p.SessionID)
+	sessionID := p.SessionID
+	if sessionID == "" {
+		sessionID = os.Getenv("ANTIGRAVITY_CONVERSATION_ID")
+	}
+	if sessionID == "" {
+		return nil, fmt.Errorf("--session-id or ANTIGRAVITY_CONVERSATION_ID is required for Antigravity capture-prior")
+	}
+	path, err := findAntigravitySession(p.RepoRoot, "", "", sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("session not found: %w", err)
 	}
@@ -129,16 +142,10 @@ func handleCapturePrior(p adapterprotocol.CapturePriorParams) (*adapterprotocol.
 	if len(entries) == 0 {
 		return nil, fmt.Errorf("no entries found in session")
 	}
-	resolvedID := p.SessionID
-	if resolvedID == "" {
-		if id, ok := antigravitypaths.ConversationIDFromTranscriptPath(path); ok {
-			resolvedID = id
-		}
-	}
 	return &adapterprotocol.CapturePriorResult{
 		Entries:   entries,
 		Metadata:  meta,
 		AgentType: adapterName,
-		SessionID: resolvedID,
+		SessionID: sessionID,
 	}, nil
 }

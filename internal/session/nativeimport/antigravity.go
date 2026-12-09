@@ -122,7 +122,14 @@ func InspectAntigravity(path string) (Session, error) {
 	}
 
 	cwds := cwdSet{}
-	if summary, found, err := antigravitypaths.LookupSummary(appDir, convID); err == nil && found {
+	summary, found, err := antigravitypaths.LookupSummary(appDir, convID)
+	if err != nil {
+		return Session{}, fmt.Errorf("lookup conversation summary: %w", err)
+	}
+	if found {
+		if summary.HasInvalidWorkspace {
+			return Session{}, fmt.Errorf("conversation summary contains an unverified workspace URI")
+		}
 		for _, ws := range summary.WorkspacePaths {
 			cwds.add(ws)
 		}

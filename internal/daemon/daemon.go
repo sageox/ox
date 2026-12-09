@@ -1098,15 +1098,29 @@ const startupStuckThreshold = 3 * time.Minute
 // repo_id to handle workspace ID drift between binary versions (e.g., when the
 // workspace ID computation changes but an older daemon is still running).
 func resolveSocketPath() string {
-	sock := SocketPath()
+	return resolveSocketPathForRepo("")
+}
+
+// resolveSocketPathForRepo returns the socket path for repoRoot's running
+// daemon. When repoRoot is empty it falls back to the current working directory
+// (and config.FindProjectRoot), preserving resolveSocketPath's behavior.
+func resolveSocketPathForRepo(repoRoot string) string {
+	var sock, dir string
+	if repoRoot != "" {
+		sock = SocketPathForWorkspace(RepoBasedWorkspaceID(repoRoot))
+		dir = repoRoot
+	} else {
+		sock = SocketPath()
+	}
 	if _, err := os.Stat(sock); err == nil {
-		return sock // fast path: current workspace socket exists
+		return sock // fast path: workspace socket exists
 	}
 
-	// Socket missing for current workspace ID — check registry for a daemon
+	// Socket missing for workspace ID — check registry for a daemon
 	// registered under the same repo_id with a different workspace ID.
-	// Use config.FindProjectRoot() so subdirectory invocations find the config.
-	dir := config.FindProjectRoot()
+	if dir == "" {
+		dir = config.FindProjectRoot()
+	}
 	if dir == "" {
 		return sock
 	}
@@ -1114,7 +1128,7 @@ func resolveSocketPath() string {
 	if info := FindDaemonForRepo(repoID); info != nil {
 		if _, err := os.Stat(info.SocketPath); err == nil {
 			slog.Debug("resolved daemon via registry fallback",
-				"computed_workspace", CurrentWorkspaceID(),
+				"workspace_dir", dir,
 				"registry_workspace", info.WorkspaceID,
 				"repo_id", repoID)
 			return info.SocketPath

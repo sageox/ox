@@ -68,3 +68,49 @@ func TestDiscoverAndInspectAntigravity(t *testing.T) {
 	assert.Equal(t, "OxCHT1", s.Markers[0].AgentID)
 	assert.Equal(t, "ses_01a25827-b67b-7bc7-955f-f2e23dcdc543", s.Markers[0].SessionID())
 }
+
+func TestInspectAntigravity_ErrorsOnCorruptSummaryDB(t *testing.T) {
+	appDir := t.TempDir()
+	convID := "7d6839f2-51fc-40e4-b601-2eeb61a65364"
+	tPath, err := antigravitypaths.TranscriptPath(appDir, convID)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Dir(tPath), 0o755))
+	require.NoError(t, os.WriteFile(tPath, []byte(`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-08T16:15:14Z","content":"hello"}`+"\n"), 0o600))
+
+	// Corrupt SQLite database must return an error so import reports Unreadable, not OtherFolders.
+	require.NoError(t, os.WriteFile(antigravitypaths.SummaryDBPath(appDir), []byte("not a sqlite database"), 0o600))
+	_, err = InspectAntigravity(tPath)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "summary")
+}
+
+func TestInspectAntigravity_RejectsInvalidWorkspaceURI(t *testing.T) {
+	appDir := t.TempDir()
+	convID := "7d6839f2-51fc-40e4-b601-2eeb61a65364"
+	tPath, err := antigravitypaths.TranscriptPath(appDir, convID)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Dir(tPath), 0o755))
+	require.NoError(t, os.WriteFile(tPath, []byte(`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-08T16:15:14Z","content":"hello"}`+"\n"), 0o600))
+
+	db, err := sql.Open("sqlite", antigravitypaths.SummaryDBPath(appDir))
+	require.NoError(t, err)
+	_, err = db.Exec(`
+		CREATE TABLE conversation_summaries (
+			conversation_id text PRIMARY KEY,
+			title text NOT NULL DEFAULT "",
+			workspace_uris text NOT NULL,
+			status text NOT NULL DEFAULT "",
+			parent_conversation_id text NOT NULL DEFAULT "",
+			nesting_depth integer NOT NULL DEFAULT 0,
+			last_modified_time datetime NOT NULL
+		);
+		INSERT INTO conversation_summaries VALUES
+			('7d6839f2-51fc-40e4-b601-2eeb61a65364', 'Mixed', '["file:///Users/alice/src/ox","file://remote-host/secret"]', 'CASCADE_RUN_STATUS_IDLE', '', 0, '2026-12-08 16:15:20+00:00');
+	`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	_, err = InspectAntigravity(tPath)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "workspace")
+}

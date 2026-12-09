@@ -98,13 +98,14 @@ func (c *CommandRedactor) matchRule(toolInput string) string {
 func commandInputs(toolInput string) []string {
 	commands := []string{toolInput}
 	var input struct {
-		Cmd     json.RawMessage `json:"cmd"`
-		Command json.RawMessage `json:"command"`
+		Cmd         json.RawMessage `json:"cmd"`
+		Command     json.RawMessage `json:"command"`
+		CommandLine json.RawMessage `json:"CommandLine"`
 	}
 	if json.Unmarshal([]byte(toolInput), &input) != nil {
 		return commands
 	}
-	for _, raw := range []json.RawMessage{input.Cmd, input.Command} {
+	for _, raw := range []json.RawMessage{input.Cmd, input.Command, input.CommandLine} {
 		var text string
 		if json.Unmarshal(raw, &text) == nil {
 			commands = append(commands, text)

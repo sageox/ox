@@ -144,6 +144,40 @@ func TestWorkspacesMatchRepo(t *testing.T) {
 	assert.False(t, WorkspacesMatchRepo([]string{repo, other}, repo))
 	assert.False(t, WorkspacesMatchRepo(nil, repo))
 	assert.False(t, WorkspacesMatchRepo([]string{repo}, ""))
+
+	// Nested Git repository or submodule under repo MUST fail closed.
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".git"), 0o755))
+	nestedRepo := filepath.Join(repo, "vendor", "private-clone")
+	require.NoError(t, os.MkdirAll(filepath.Join(nestedRepo, ".git"), 0o755))
+	nestedSub := filepath.Join(nestedRepo, "pkg")
+	require.NoError(t, os.MkdirAll(nestedSub, 0o755))
+
+	assert.True(t, WorkspacesMatchRepo([]string{repo, sub}, repo))
+	assert.False(t, WorkspacesMatchRepo([]string{nestedRepo}, repo))
+	assert.False(t, WorkspacesMatchRepo([]string{nestedSub}, repo))
+	assert.False(t, WorkspacesMatchRepo([]string{repo, nestedRepo}, repo))
+
+	// Submodule using a .git gitdir pointer file must also fail closed.
+	submodGitDir := filepath.Join(repo, ".git", "modules", "submod")
+	require.NoError(t, os.MkdirAll(submodGitDir, 0o755))
+	submodDir := filepath.Join(repo, "submod")
+	require.NoError(t, os.MkdirAll(submodDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(submodDir, ".git"), []byte("gitdir: "+submodGitDir+"\n"), 0o600))
+	assert.False(t, WorkspacesMatchRepo([]string{repo, submodDir}, repo))
+}
+
+func TestParseWorkspaceURIs_RejectsAnyInvalidEntry(t *testing.T) {
+	paths, invalid := parseWorkspaceURIs(`["file:///Users/alice/src/ox","file://remote-host/secret"]`)
+	assert.True(t, invalid, "mixed valid + invalid URI list must be rejected wholesale")
+	assert.Nil(t, paths)
+
+	paths, invalid = parseWorkspaceURIs(`not-json`)
+	assert.True(t, invalid)
+	assert.Nil(t, paths)
+
+	paths, invalid = parseWorkspaceURIs(`["file:///Users/alice/src/ox"]`)
+	assert.False(t, invalid)
+	assert.Equal(t, []string{"/Users/alice/src/ox"}, paths)
 }
 
 func TestLookupAndListSummaries(t *testing.T) {
@@ -204,4 +238,27 @@ func TestLookupAndListSummaries(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, all, 2)
 	assert.Equal(t, "7d6839f2-51fc-40e4-b601-2eeb61a65364", all[0].ConversationID)
+
+	// Corrupt row type (non-integer nesting_depth) must return a scan error, not silently omit rows.
+	badAppDir := t.TempDir()
+	badDB, err := sql.Open("sqlite", SummaryDBPath(badAppDir))
+	require.NoError(t, err)
+	_, err = badDB.Exec(`
+		CREATE TABLE conversation_summaries (
+			conversation_id text PRIMARY KEY,
+			title text NOT NULL DEFAULT "",
+			workspace_uris text NOT NULL,
+			status text NOT NULL DEFAULT "",
+			parent_conversation_id text NOT NULL DEFAULT "",
+			nesting_depth text NOT NULL DEFAULT "",
+			last_modified_time datetime NOT NULL
+		);
+		INSERT INTO conversation_summaries VALUES
+			('7d6839f2-51fc-40e4-b601-2eeb61a65364', 'Bad', '["file:///Users/alice/src/ox"]', '', '', 'not-an-int', '2026-12-09 00:16:25+00:00');
+	`)
+	require.NoError(t, err)
+	require.NoError(t, badDB.Close())
+
+	_, err = ListSummaries(badAppDir)
+	require.Error(t, err)
 }

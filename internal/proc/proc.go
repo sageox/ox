@@ -15,14 +15,35 @@ import (
 	"github.com/sageox/agentx"
 )
 
+// agentBinaryAliases maps canonical agent type slugs whose process binary
+// names differ from their canonical slug (e.g., Antigravity CLI runs as "agy"
+// or "antigravity").
+var agentBinaryAliases = map[string][]string{
+	"antigravity": {"antigravity", "agy"},
+	"agy":         {"antigravity", "agy"},
+}
+
 // knownAgentBinaries returns the list of known long-lived AI agent process names,
-// derived from agentx.SupportedAgents so we stay in sync as new agents are added.
+// derived from agentx.SupportedAgents plus known binary aliases so we stay in
+// sync as new agents are added.
 // Process names on macOS/Linux are often truncated by the kernel (e.g., 15 chars on macOS).
 func knownAgentBinaries() []string {
-	names := make([]string, 0, len(agentx.SupportedAgents))
+	seen := make(map[string]bool, len(agentx.SupportedAgents)+4)
+	names := make([]string, 0, len(agentx.SupportedAgents)+4)
+	add := func(n string) {
+		if n != "" && !seen[n] {
+			seen[n] = true
+			names = append(names, n)
+		}
+	}
 	for _, at := range agentx.SupportedAgents {
 		if at != agentx.AgentTypeUnknown {
-			names = append(names, string(at))
+			add(string(at))
+		}
+	}
+	for _, aliases := range agentBinaryAliases {
+		for _, a := range aliases {
+			add(a)
 		}
 	}
 	return names
@@ -42,10 +63,12 @@ func FindAgentAncestorPID() int {
 	// If AGENT_ENV is set, resolve it to a binary name and use as a hint.
 	// This avoids scanning all known agent names on every hook call.
 	hint := ""
-	if agentEnv := os.Getenv("AGENT_ENV"); agentEnv != "" {
+	if agentEnv := strings.TrimSpace(os.Getenv("AGENT_ENV")); agentEnv != "" {
 		at := agentx.ResolveAgentENV(agentEnv)
 		if at != agentx.AgentTypeUnknown {
 			hint = string(at)
+		} else {
+			hint = strings.ToLower(agentEnv)
 		}
 	}
 	return findAgentAncestorFrom(os.Getppid(), hint)
@@ -79,11 +102,19 @@ func findAgentAncestorFrom(startPID int, hint string) int {
 	return fallback
 }
 
-// matchesAgent returns true if name matches the hint (checked first) or any known agent.
+// matchesAgent returns true if name matches the hint (checked first, including
+// executable aliases) or any known agent.
 func matchesAgent(name, hint string, known []string) bool {
 	lower := strings.ToLower(name)
-	if hint != "" && strings.HasPrefix(lower, hint) {
-		return true
+	if hint != "" {
+		if strings.HasPrefix(lower, hint) {
+			return true
+		}
+		for _, alias := range agentBinaryAliases[hint] {
+			if strings.HasPrefix(lower, alias) {
+				return true
+			}
+		}
 	}
 	for _, agent := range known {
 		if strings.HasPrefix(lower, agent) {

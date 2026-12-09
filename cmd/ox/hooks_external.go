@@ -84,9 +84,17 @@ func hasExternalAdapterHooksToRemove(adapterName string, user bool) bool {
 }
 
 func externalAdapterHookStatus(adapterName string, user bool) *adapterprotocol.CheckHooksResponse {
-	ea, err := resolveExternalAdapter(adapterName)
+	result, err := externalAdapterHookStatusWithErr(adapterName, user)
 	if err != nil {
 		return nil
+	}
+	return result
+}
+
+func externalAdapterHookStatusWithErr(adapterName string, user bool) (*adapterprotocol.CheckHooksResponse, error) {
+	ea, err := resolveExternalAdapter(adapterName)
+	if err != nil {
+		return nil, err
 	}
 
 	scope := "project"
@@ -101,10 +109,10 @@ func externalAdapterHookStatus(adapterName string, user bool) *adapterprotocol.C
 
 	result, err := ea.CheckHooks(repoRoot, scope)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 
-	return result
+	return result, nil
 }
 
 // listExternalAdapterHooks returns the installation status of an external

@@ -107,11 +107,18 @@ func TestHooksLifecycle_RemovesEmptyFileOnUninstall(t *testing.T) {
 func TestHooksLifecycle_UserScope(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	gotHome, err := os.UserHomeDir()
+	require.NoError(t, err)
+	if gotHome != home {
+		t.Skipf("os.UserHomeDir() returned %q instead of isolated %q", gotHome, home)
+	}
 
 	inst, err := handleInstallHooks(adapterprotocol.HookParams{Scope: "user"})
 	require.NoError(t, err)
 	wantPath := filepath.Join(home, ".gemini", "config", "hooks.json")
-	assert.Equal(t, []string{wantPath}, inst.FilesWritten)
+	require.Equal(t, []string{wantPath}, inst.FilesWritten)
 
 	chk, err := handleCheckHooks(adapterprotocol.HookParams{Scope: "user"})
 	require.NoError(t, err)
@@ -121,4 +128,51 @@ func TestHooksLifecycle_UserScope(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, uninst.Uninstalled)
 	assert.Equal(t, []string{wantPath}, uninst.FilesModified)
+}
+
+func TestHooksProjectScope_RejectsSymlinks(t *testing.T) {
+	outside := t.TempDir()
+	target := filepath.Join(outside, "user-hooks.json")
+	orig := `{"user-group":{"Stop":[]}}`
+	require.NoError(t, os.WriteFile(target, []byte(orig), 0o600))
+
+	t.Run("symlinked hooks.json file", func(t *testing.T) {
+		repo := t.TempDir()
+		agentsDir := filepath.Join(repo, ".agents")
+		require.NoError(t, os.MkdirAll(agentsDir, 0o755))
+		require.NoError(t, os.Symlink(target, filepath.Join(agentsDir, "hooks.json")))
+
+		_, err := handleInstallHooks(adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"})
+		require.Error(t, err)
+		_, err = handleCheckHooks(adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"})
+		require.Error(t, err)
+		_, err = handleUninstallHooks(adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"})
+		require.Error(t, err)
+
+		got, err := os.ReadFile(target)
+		require.NoError(t, err)
+		assert.Equal(t, orig, string(got), "target outside repo must remain untouched")
+	})
+
+	t.Run("symlinked .agents directory", func(t *testing.T) {
+		repo := t.TempDir()
+		require.NoError(t, os.Symlink(outside, filepath.Join(repo, ".agents")))
+
+		_, err := handleInstallHooks(adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"})
+		require.Error(t, err)
+	})
+}
+
+func TestCheckHooks_PropagatesInvalidJSONError(t *testing.T) {
+	repo := t.TempDir()
+	hooksPath := filepath.Join(repo, ".agents", "hooks.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(hooksPath), 0o755))
+	require.NoError(t, os.WriteFile(hooksPath, []byte("{not valid json"), 0o600))
+
+	_, err := handleCheckHooks(adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"})
+	require.Error(t, err)
+
+	issues := diagnoseHooks(repo)
+	require.NotEmpty(t, issues)
+	assert.Equal(t, "antigravity:hooks-invalid", issues[0].Slug)
 }

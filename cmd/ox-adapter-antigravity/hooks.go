@@ -28,6 +28,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -107,7 +108,40 @@ func resolveHooksPath(repoRoot, scope string) (string, error) {
 	if repoRoot == "" {
 		return "", fmt.Errorf("repo_root is required for project scope")
 	}
-	return filepath.Join(repoRoot, ".agents", "hooks.json"), nil
+	hooksPath := filepath.Join(repoRoot, ".agents", "hooks.json")
+	if err := validateProjectHooksNoSymlink(repoRoot, hooksPath); err != nil {
+		return "", err
+	}
+	return hooksPath, nil
+}
+
+// validateProjectHooksNoSymlink confines project-scope hook operations to
+// repoRoot by rejecting symlinks on .agents or .agents/hooks.json (which could
+// otherwise redirect writes or locks onto user-wide hooks).
+func validateProjectHooksNoSymlink(repoRoot, hooksPath string) error {
+	cleanRoot := filepath.Clean(repoRoot)
+	agentsDir := filepath.Join(cleanRoot, ".agents")
+	for _, target := range []string{agentsDir, hooksPath} {
+		info, err := os.Lstat(target)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("inspect %s: %w", target, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing symlink in project hooks path %s", target)
+		}
+	}
+	if resolvedRoot, err := filepath.EvalSymlinks(cleanRoot); err == nil {
+		if resolvedAgents, err := filepath.EvalSymlinks(agentsDir); err == nil {
+			rel, relErr := filepath.Rel(resolvedRoot, resolvedAgents)
+			if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return fmt.Errorf("project hooks directory %s escapes repository root", agentsDir)
+			}
+		}
+	}
+	return nil
 }
 
 func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallHooksResponse, error) {
@@ -121,9 +155,14 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 	}
 
 	err = fileutil.WithFileLock(context.Background(), hooksPath, func() error {
+		if p.Scope != "user" {
+			if err := validateProjectHooksNoSymlink(p.RepoRoot, hooksPath); err != nil {
+				return err
+			}
+		}
 		doc, err := loadHooksDoc(hooksPath)
 		if err != nil {
-			if os.IsNotExist(err) {
+			if errors.Is(err, os.ErrNotExist) {
 				doc = make(map[string]any)
 			} else {
 				return fmt.Errorf("read %s: %w", hooksPath, err)
@@ -151,10 +190,13 @@ func handleCheckHooks(p adapterprotocol.HookParams) (*adapterprotocol.CheckHooks
 
 	doc, err := loadHooksDoc(hooksPath)
 	if err != nil {
-		return &adapterprotocol.CheckHooksResponse{
-			Installed: false,
-			Scope:     p.Scope,
-		}, nil
+		if errors.Is(err, os.ErrNotExist) {
+			return &adapterprotocol.CheckHooksResponse{
+				Installed: false,
+				Scope:     p.Scope,
+			}, nil
+		}
+		return nil, fmt.Errorf("read %s: %w", hooksPath, err)
 	}
 
 	group, ok := doc[sageoxHookKey].(map[string]any)
@@ -191,15 +233,20 @@ func handleUninstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.Uninst
 		return nil, err
 	}
 
-	if _, err := os.Stat(hooksPath); os.IsNotExist(err) {
+	if _, err := os.Lstat(hooksPath); errors.Is(err, os.ErrNotExist) {
 		return &adapterprotocol.UninstallHooksResponse{Uninstalled: true}, nil
 	}
 
 	modified := false
 	err = fileutil.WithFileLock(context.Background(), hooksPath, func() error {
+		if p.Scope != "user" {
+			if err := validateProjectHooksNoSymlink(p.RepoRoot, hooksPath); err != nil {
+				return err
+			}
+		}
 		doc, err := loadHooksDoc(hooksPath)
 		if err != nil {
-			if os.IsNotExist(err) {
+			if errors.Is(err, os.ErrNotExist) {
 				return nil
 			}
 			return fmt.Errorf("read %s: %w", hooksPath, err)
@@ -210,7 +257,7 @@ func handleUninstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.Uninst
 		delete(doc, sageoxHookKey)
 		modified = true
 		if len(doc) == 0 {
-			if rmErr := os.Remove(hooksPath); rmErr != nil && !os.IsNotExist(rmErr) {
+			if rmErr := os.Remove(hooksPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
 				return rmErr
 			}
 			return nil

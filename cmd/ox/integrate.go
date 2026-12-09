@@ -793,12 +793,20 @@ func uninstallAllIntegrations(force bool) error {
 		installed = append(installed, "Cursor Agents Window (project)")
 	}
 
-	// check Antigravity
-	antigravityProjectRemovable := hasExternalAdapterHooksToRemove("antigravity", false)
+	// check Antigravity — propagate inspection errors (e.g. corrupt hooks.json or
+	// missing adapter binary while hooks.json exists on disk) so uninstall --all
+	// never reports "No integrations found" while Antigravity hooks remain.
+	antigravityProjectRemovable, err := checkAntigravityRemovable(findGitRoot(), false)
+	if err != nil {
+		return fmt.Errorf("check Antigravity (project) hooks: %w", err)
+	}
 	if antigravityProjectRemovable {
 		installed = append(installed, "Antigravity (project)")
 	}
-	antigravityUserRemovable := hasExternalAdapterHooksToRemove("antigravity", true)
+	antigravityUserRemovable, err := checkAntigravityRemovable("", true)
+	if err != nil {
+		return fmt.Errorf("check Antigravity (user) hooks: %w", err)
+	}
 	if antigravityUserRemovable {
 		installed = append(installed, "Antigravity (user)")
 	}
@@ -999,6 +1007,35 @@ func uninstallAllIntegrations(force bool) error {
 	}
 	fmt.Println(ui.PassStyle.Render("✓") + " All integrations uninstalled")
 	return nil
+}
+
+// checkAntigravityRemovable checks whether Antigravity hooks are installed or
+// partially present at the given scope. If the hooks.json file does not exist
+// on disk it returns (false, nil) even if the adapter binary is unavailable;
+// otherwise adapter lookup or JSON parse errors are returned so uninstall --all
+// never misreports an unreadable/uninspectable hooks file as absent.
+func checkAntigravityRemovable(gitRoot string, user bool) (bool, error) {
+	var hooksPath string
+	if user {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return false, fmt.Errorf("resolve home directory: %w", err)
+		}
+		hooksPath = filepath.Join(home, ".gemini", "config", "hooks.json")
+	} else {
+		if gitRoot == "" {
+			return false, nil
+		}
+		hooksPath = filepath.Join(gitRoot, ".agents", "hooks.json")
+	}
+	if _, err := os.Lstat(hooksPath); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	res, err := externalAdapterHookStatusWithErr("antigravity", user)
+	if err != nil {
+		return false, err
+	}
+	return res != nil && (res.Installed || res.HasOwnedHooks), nil
 }
 
 // installAdapterInventory adds one selected adapter's native skill and rule

@@ -62,6 +62,8 @@ func TestImportE2E_AntigravitySession(t *testing.T) {
 	assert.Equal(t, convID, preview.report.Sessions[0].NativeID)
 	assert.Equal(t, string(stateReady), preview.report.Sessions[0].State)
 	assert.Equal(t, string(nativeimport.AgentAntigravity), preview.report.Sessions[0].Agent)
+	assert.Equal(t, string(nativeimport.AgentClaude), preview.report.Sessions[0].Summarizer)
+	assert.Contains(t, preview.report.NextCommand, "--summarizer claude")
 
 	result := f.run(t, importOptions{agent: nativeimport.AgentAntigravity, yes: true, jsonOut: true})
 	require.NoError(t, result.err)

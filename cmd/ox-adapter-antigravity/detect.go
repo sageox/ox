@@ -64,14 +64,35 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 }
 
 func diagnoseHooks(repoRoot string) []adapterprotocol.DiagnoseIssue {
-	projectCheck, err := handleCheckHooks(adapterprotocol.HookParams{RepoRoot: repoRoot, Scope: "project"})
-	if err == nil && projectCheck.Installed {
+	var issues []adapterprotocol.DiagnoseIssue
+
+	projectCheck, projectErr := handleCheckHooks(adapterprotocol.HookParams{RepoRoot: repoRoot, Scope: "project"})
+	if projectErr != nil {
+		issues = append(issues, adapterprotocol.DiagnoseIssue{
+			Slug:     "antigravity:hooks-invalid",
+			Severity: "error",
+			Title:    "Antigravity project hooks file could not be read",
+			Detail:   projectErr.Error(),
+		})
+	} else if projectCheck.Installed {
 		return nil
 	}
+
 	// User-level hooks in ~/.gemini/config/hooks.json also cover every project.
 	userCheck, userErr := handleCheckHooks(adapterprotocol.HookParams{Scope: "user"})
-	if userErr == nil && userCheck.Installed {
-		return nil
+	if userErr != nil {
+		issues = append(issues, adapterprotocol.DiagnoseIssue{
+			Slug:     "antigravity:hooks-invalid",
+			Severity: "error",
+			Title:    "Antigravity user hooks file could not be read",
+			Detail:   userErr.Error(),
+		})
+	} else if userCheck.Installed {
+		return issues
+	}
+
+	if len(issues) > 0 {
+		return issues
 	}
 	return []adapterprotocol.DiagnoseIssue{{
 		Slug:     "antigravity:hooks-missing",

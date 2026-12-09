@@ -833,7 +833,7 @@ func handlePrompt(ctx *HookContext) error {
 		armUnsavedPlanFromPrompt(ctx.ProjectRoot, agentID, rawPrompt)
 	}
 
-	emitWhispers(out, agentID)
+	emitWhispersForProject(out, ctx.ProjectRoot, agentID)
 
 	// Surface any scheduled agent tasks (throttled). This is the sole channel
 	// into the model's context for the task queue — see agent_tasks_surface.go.
@@ -1256,10 +1256,14 @@ func runPrimeForHook(agentID string, ctx *HookContext, stdout io.Writer) error {
 	slog.Debug("hook: running prime", "agent_id", agentID, "phase", ctx.Phase)
 
 	cmd := exec.Command(oxPath, args...)
+	env := buildPrimeEnv(agentID)
 	if ctx.ProjectRoot != "" {
 		cmd.Dir = ctx.ProjectRoot
+		// Override any ambient OX_PROJECT_ROOT so user-scope hooks (whose
+		// validated repo comes from the payload) cannot be redirected to a
+		// different repository.
+		env = replaceEnvVar(env, "OX_PROJECT_ROOT", ctx.ProjectRoot)
 	}
-	env := buildPrimeEnv(agentID)
 	if pair := serializeClearNoticeEnv(ctx.ClearNotice); pair != "" {
 		env = append(env, pair)
 	}

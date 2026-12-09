@@ -61,11 +61,23 @@ func TestMatchesAgent(t *testing.T) {
 		{"", "", false},
 		// hint match without being in known list
 		{"myagent", "myagent", true},
+		// Antigravity executable aliases (agy CLI with AGENT_ENV=antigravity and vice versa)
+		{"agy", "antigravity", true},
+		{"antigravity", "agy", true},
+		{"antigravity-cli", "antigravity", true},
 	}
 	for _, tc := range cases {
 		got := matchesAgent(tc.name, tc.hint, known)
 		if got != tc.want {
 			t.Errorf("matchesAgent(%q, %q, ...) = %v, want %v", tc.name, tc.hint, got, tc.want)
+		}
+	}
+
+	// knownAgentBinaries must include Antigravity binary names even without a hint.
+	knownWithAliases := knownAgentBinaries()
+	for _, name := range []string{"agy", "antigravity"} {
+		if !matchesAgent(name, "", knownWithAliases) {
+			t.Errorf("knownAgentBinaries() should match %q", name)
 		}
 	}
 }

@@ -14,6 +14,7 @@
 package antigravitypaths
 
 import (
+	"bufio"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -57,6 +58,7 @@ type ConversationSummary struct {
 	ConversationID       string
 	Title                string
 	WorkspacePaths       []string
+	HasInvalidWorkspace  bool
 	Status               string
 	ParentConversationID string
 	NestingDepth         int
@@ -263,7 +265,7 @@ func ListSummaries(appDataDir string) ([]ConversationSummary, error) {
 	for rows.Next() {
 		s, scanErr := scanSummaryRow(rows)
 		if scanErr != nil {
-			continue
+			return nil, fmt.Errorf("scan conversation summary: %w", scanErr)
 		}
 		out = append(out, s)
 	}
@@ -319,29 +321,34 @@ func scanSummaryRow(scanner rowScanner) (ConversationSummary, error) {
 	); err != nil {
 		return ConversationSummary{}, err
 	}
-	s.WorkspacePaths = parseWorkspaceURIs(urisJSON)
+	s.WorkspacePaths, s.HasInvalidWorkspace = parseWorkspaceURIs(urisJSON)
 	s.LastModified = parseSQLiteTime(lastModRaw)
 	return s, nil
 }
 
 // parseWorkspaceURIs decodes Antigravity's JSON workspace_uris column into clean
-// absolute filesystem paths.
-func parseWorkspaceURIs(raw string) []string {
+// absolute filesystem paths. If the JSON is malformed or ANY entry cannot be
+// decoded to a local absolute path, it rejects the entire workspace list and
+// returns hasInvalid=true so callers never authorize a conversation from a
+// partial workspace list.
+func parseWorkspaceURIs(raw string) (paths []string, hasInvalid bool) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return nil
+		return nil, false
 	}
 	var uris []string
 	if err := json.Unmarshal([]byte(raw), &uris); err != nil {
-		return nil
+		return nil, true
 	}
 	var out []string
 	for _, u := range uris {
-		if path, ok := decodeWorkspaceURI(u); ok {
-			out = append(out, path)
+		path, ok := decodeWorkspaceURI(u)
+		if !ok {
+			return nil, true
 		}
+		out = append(out, path)
 	}
-	return dedupePaths(out)
+	return dedupePaths(out), false
 }
 
 // decodeWorkspaceURI converts a file:// URI or absolute path into a cleaned
@@ -379,14 +386,16 @@ func decodeWorkspaceURI(raw string) (string, bool) {
 }
 
 // WorkspacesMatchRepo reports whether workspacePaths strictly belong to
-// repoRoot. Every workspace path must equal repoRoot or lie beneath it so a
-// multi-root workspace spanning another repository is never attributed to this
-// repo's Ledger.
+// repoRoot. Every workspace path must lie inside repoRoot AND belong to the
+// same Git repository (never a nested clone or submodule with a distinct .git
+// common directory), so a multi-root or nested-repo workspace is never
+// attributed to this repo's Ledger.
 func WorkspacesMatchRepo(workspacePaths []string, repoRoot string) bool {
 	if len(workspacePaths) == 0 || repoRoot == "" || !filepath.IsAbs(repoRoot) {
 		return false
 	}
 	canonRepo := canonicalPath(repoRoot)
+	repoCommon, repoIsGit := gitCommonDir(canonRepo)
 	for _, ws := range workspacePaths {
 		if ws == "" || !filepath.IsAbs(ws) {
 			return false
@@ -395,8 +404,100 @@ func WorkspacesMatchRepo(workspacePaths []string, repoRoot string) bool {
 		if !pathWithin(canonRepo, canonWS) {
 			return false
 		}
+		if repoIsGit {
+			wsCommon, wsIsGit := gitCommonDir(nearestExistingDir(canonWS))
+			if !wsIsGit || wsCommon != repoCommon {
+				return false
+			}
+		} else if hasNestedGitBelow(canonRepo, canonWS) {
+			return false
+		}
 	}
 	return true
+}
+
+// HasGitBoundary reports whether dir itself is a Git repository root (has a
+// .git directory or file). Used by hook root discovery to avoid walking past
+// an uninitialized nested repository into an initialized enclosing repo.
+func HasGitBoundary(dir string) bool {
+	if dir == "" || !filepath.IsAbs(dir) {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(filepath.Clean(dir), ".git"))
+	return err == nil
+}
+
+func hasNestedGitBelow(parent, child string) bool {
+	for cur := nearestExistingDir(child); cur != "" && cur != parent; {
+		if HasGitBoundary(cur) {
+			return true
+		}
+		next := filepath.Dir(cur)
+		if next == cur {
+			break
+		}
+		cur = next
+	}
+	return false
+}
+
+func nearestExistingDir(p string) string {
+	for cur := filepath.Clean(p); ; {
+		if _, err := os.Stat(cur); err == nil {
+			return cur
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return cur
+		}
+		cur = parent
+	}
+}
+
+// gitCommonDir walks up from dir to the nearest .git entry and returns its
+// resolved common directory (handling both normal repos and worktrees/submodules
+// whose .git is a gitdir pointer file).
+func gitCommonDir(dir string) (string, bool) {
+	for cur := canonicalPath(dir); ; cur = filepath.Dir(cur) {
+		dotGit := filepath.Join(cur, ".git")
+		info, err := os.Stat(dotGit)
+		if err == nil {
+			if info.IsDir() {
+				return canonicalPath(dotGit), true
+			}
+			return gitCommonDirFromFile(dotGit, cur)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", false
+		}
+	}
+}
+
+func gitCommonDirFromFile(dotGit, base string) (string, bool) {
+	f, err := os.Open(dotGit)
+	if err != nil {
+		return "", false
+	}
+	defer func() { _ = f.Close() }()
+	line, _ := bufio.NewReader(f).ReadString('\n')
+	gitdir, ok := strings.CutPrefix(strings.TrimSpace(line), "gitdir:")
+	if !ok {
+		return "", false
+	}
+	gitdir = strings.TrimSpace(gitdir)
+	if !filepath.IsAbs(gitdir) {
+		gitdir = filepath.Join(base, gitdir)
+	}
+	data, err := os.ReadFile(filepath.Join(gitdir, "commondir"))
+	if err != nil {
+		return canonicalPath(gitdir), true
+	}
+	common := strings.TrimSpace(string(data))
+	if !filepath.IsAbs(common) {
+		common = filepath.Join(gitdir, common)
+	}
+	return canonicalPath(common), true
 }
 
 func canonicalPath(p string) string {
@@ -404,7 +505,11 @@ func canonicalPath(p string) string {
 	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
 		return filepath.Clean(resolved)
 	}
-	return clean
+	parent, base := filepath.Dir(clean), filepath.Base(clean)
+	if parent == clean {
+		return clean
+	}
+	return filepath.Join(canonicalPath(parent), base)
 }
 
 func pathWithin(parent, child string) bool {

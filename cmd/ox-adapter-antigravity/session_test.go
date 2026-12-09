@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/session"
+	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/sageox/ox/internal/session/antigravitypaths"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/stretchr/testify/assert"
@@ -34,6 +37,11 @@ func TestCleanAntigravityUserContent(t *testing.T) {
 			name: "literal tag mentioned mid-prompt preserved",
 			in:   "Why does <USER_REQUEST>foo</USER_REQUEST> appear in the logs?",
 			want: "Why does <USER_REQUEST>foo</USER_REQUEST> appear in the logs?",
+		},
+		{
+			name: "quoted closing tag inside wrapped request preserved",
+			in:   "<USER_REQUEST>\n<system_instruction>\nConductor\n</system_instruction>\n\nExplain `</USER_REQUEST>` and fix the failing test\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>",
+			want: "Explain `</USER_REQUEST>` and fix the failing test",
 		},
 		{
 			name: "empty",
@@ -134,6 +142,12 @@ func TestFindAntigravitySession_StrictWorkspaceOwnership(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "outside")
 
+	// Explicit session ID with NO summary DB row yet must defer (errNoTranscript), never trust unverified ownership.
+	convMissing := "55555555-5555-4555-8555-555555555555"
+	writeTestTranscript(t, appDir, convMissing, `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-08T10:07:00Z","content":"pending"}`+"\n")
+	_, err = findAntigravitySession(repoA, "", "", convMissing)
+	assert.ErrorIs(t, err, errNoTranscript)
+
 	// Future --since filters out older sessions.
 	future := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 	_, err = findAntigravitySession(repoA, "", future, "")
@@ -143,6 +157,7 @@ func TestFindAntigravitySession_StrictWorkspaceOwnership(t *testing.T) {
 func TestHandleImportAndCapturePrior(t *testing.T) {
 	appDir := t.TempDir()
 	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", appDir)
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
 	repo := t.TempDir()
 	convID := "44444444-4444-4444-8444-444444444444"
 
@@ -161,13 +176,118 @@ func TestHandleImportAndCapturePrior(t *testing.T) {
 	assert.GreaterOrEqual(t, len(imp.Entries), 8)
 	assert.Equal(t, "gemini-4-neon-xhigh", imp.Metadata.Model)
 
+	// capture-prior MUST require an explicit or env conversation ID (never guess by recency).
+	_, err = handleCapturePrior(adapterprotocol.CapturePriorParams{RepoRoot: repo})
+	require.Error(t, err)
+
 	capRes, err := handleCapturePrior(adapterprotocol.CapturePriorParams{
-		RepoRoot: repo,
+		RepoRoot:  repo,
+		SessionID: convID,
 	})
 	require.NoError(t, err)
 	assert.Equal(t, adapterName, capRes.AgentType)
 	assert.Equal(t, convID, capRes.SessionID)
 	assert.GreaterOrEqual(t, len(capRes.Entries), 8)
+}
+
+func TestReadAntigravityFile_ThinkingOnlyIsValidEmpty(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "transcript.jsonl")
+	line := `{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:00Z","model":"gemini-4-neon-xhigh","thinking":"internal reasoning only"}` + "\n"
+	require.NoError(t, os.WriteFile(path, []byte(line), 0o600))
+
+	entries, meta, err := readAntigravityFile(path)
+	require.NoError(t, err)
+	assert.Empty(t, entries)
+	assert.Equal(t, "gemini-4-neon-xhigh", meta.Model)
+}
+
+func TestReadAntigravityPage_BoundsAndByteOffsets(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "transcript.jsonl")
+	l1 := `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-08T10:00:00Z","content":"` + strings.Repeat("a", 200) + `"}` + "\n"
+	l2 := `{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:01Z","content":"` + strings.Repeat("b", 200) + `"}` + "\n"
+	l3 := `{"step_index":2,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-08T10:00:02Z","content":"` + strings.Repeat("c", 200) + `"}` + "\n"
+	require.NoError(t, os.WriteFile(path, []byte(l1+l2+l3), 0o600))
+
+	// Limit large enough for 1 record + framing, forcing multi-page drain.
+	var all []adapterprotocol.RawEntry
+	var offset int64
+	pages := 0
+	for offset < int64(len(l1+l2+l3)) {
+		entries, next, err := readAntigravityPage(path, offset, 450)
+		require.NoError(t, err)
+		require.Greater(t, next, offset)
+		all = append(all, entries...)
+		offset = next
+		pages++
+	}
+	assert.GreaterOrEqual(t, pages, 2)
+	require.Len(t, all, 3)
+	require.NotNil(t, all[0].Start)
+	assert.Equal(t, int64(0), *all[0].Start)
+	assert.Equal(t, int64(len(l1)), all[0].End)
+	require.NotNil(t, all[1].Start)
+	assert.Equal(t, int64(len(l1)), *all[1].Start)
+	assert.Equal(t, int64(len(l1)+len(l2)), all[1].End)
+	require.NotNil(t, all[2].Start)
+	assert.Equal(t, int64(len(l1)+len(l2)), *all[2].Start)
+	assert.Equal(t, int64(len(l1)+len(l2)+len(l3)), all[2].End)
+}
+
+func TestSeedPendingToolsBeforeOffset_SurvivesOversizedRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "transcript.jsonl")
+	planner := `{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:01Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"cat huge\""}},{"name":"read_file","args":{"Path":"\"a.go\""}}]}` + "\n"
+	// >10 MiB GENERIC result for tool 0.
+	hugeGeneric := `{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T10:00:02Z","content":"` + strings.Repeat("x", maxPrefixLineBytes+2048) + `"}` + "\n"
+	secondGeneric := `{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T10:00:03Z","content":"package main"}` + "\n"
+	require.NoError(t, os.WriteFile(path, []byte(planner+hugeGeneric+secondGeneric), 0o600))
+
+	resumeOffset := int64(len(planner) + len(hugeGeneric))
+	entries, _, err := readAntigravityFromOffset(path, resumeOffset)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "step-1-tool-1", entries[0].CallID)
+	assert.Equal(t, "read_file", entries[0].ToolName)
+	assert.Equal(t, "package main", entries[0].ToolOutput)
+}
+
+func TestAntigravityRunCommand_WholeOutputRedactedByRawWriter(t *testing.T) {
+	dir := t.TempDir()
+	transcript := filepath.Join(dir, "transcript.jsonl")
+	lines := `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-08T10:00:00Z","content":"fetch db password"}` + "\n" +
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:01Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"op item get prod-db --fields password\""}}]}` + "\n" +
+		`{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T10:00:02Z","content":"super-opaque-unprefixed-password-value"}` + "\n"
+	require.NoError(t, os.WriteFile(transcript, []byte(lines), 0o600))
+
+	protoEntries, _, err := readAntigravityFile(transcript)
+	require.NoError(t, err)
+
+	rawEntries := make([]adapters.RawEntry, len(protoEntries))
+	for i, e := range protoEntries {
+		rawEntries[i] = adapters.RawEntry{
+			Timestamp:  parseAgyTime(e.Timestamp),
+			Role:       e.Role,
+			Content:    e.Content,
+			ToolName:   e.ToolName,
+			ToolInput:  e.ToolInput,
+			ToolOutput: e.ToolOutput,
+			CallID:     e.CallID,
+			IsError:    e.IsError,
+		}
+	}
+	converted := session.ConvertRawEntries(rawEntries)
+
+	rawOut := filepath.Join(dir, "raw.jsonl")
+	rw, err := session.NewRawSnapshotWriter(rawOut, "")
+	require.NoError(t, err)
+	for i := range converted {
+		require.NoError(t, rw.WriteEntry(&converted[i]))
+	}
+	require.NoError(t, rw.CloseAndSync())
+
+	data, err := os.ReadFile(rawOut)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "super-opaque-unprefixed-password-value")
+	assert.Contains(t, string(data), "[REDACTED:credential-output:op-item-get]")
 }
 
 type summarySeed struct {

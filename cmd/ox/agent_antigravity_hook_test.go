@@ -82,6 +82,7 @@ func TestNormalizeAntigravityHookInput_RejectsUntrustedTranscriptPath(t *testing
 				"conversationId":  convID,
 				"transcriptPath":  tc.path,
 				"transcript_path": tc.path,
+				"Transcript_Path": tc.path,
 			})
 			require.NoError(t, err)
 			_, norm := normalizeAntigravityHookInput(&agentx.HookInput{RawBytes: raw}, "PostToolUse")
@@ -176,6 +177,27 @@ func TestResolveAntigravityProjectRoot_RefusesMultiRepoWorkspace(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chdir(origWD) })
 	require.NoError(t, os.Chdir(repoA))
 	assert.Empty(t, resolveAntigravityProjectRoot(antigravityHookPayload{CWD: repoB}))
+
+	// Nested uninitialized Git repository under initialized repoA must NOT inherit repoA's Ledger.
+	nestedRepo := filepath.Join(repoA, "vendor", "private-sub")
+	require.NoError(t, os.MkdirAll(filepath.Join(nestedRepo, ".git"), 0o755))
+	nestedPkg := filepath.Join(nestedRepo, "pkg")
+	require.NoError(t, os.MkdirAll(nestedPkg, 0o755))
+	assert.Empty(t, resolveAntigravityProjectRoot(antigravityHookPayload{CWD: nestedPkg}))
+	assert.Empty(t, resolveAntigravityProjectRoot(antigravityHookPayload{
+		CWD:            repoA,
+		WorkspacePaths: []string{repoA, nestedRepo},
+	}))
+
+	// Workspace-less conversation (empty cwd & workspacePaths) must NOT inherit ambient OX_PROJECT_ROOT.
+	t.Setenv("OX_PROJECT_ROOT", repoA)
+	assert.Empty(t, resolveAntigravityProjectRoot(antigravityHookPayload{}))
+}
+
+func TestReplaceEnvVar_OverridesAmbientProjectRoot(t *testing.T) {
+	env := replaceEnvVar([]string{"PATH=/usr/bin", "OX_PROJECT_ROOT=/other/repo"}, "OX_PROJECT_ROOT", "/validated/repo")
+	assert.Contains(t, env, "OX_PROJECT_ROOT=/validated/repo")
+	assert.NotContains(t, env, "OX_PROJECT_ROOT=/other/repo")
 }
 
 func TestRunAntigravityAgentHook_PhaseErrorEmitsSingleEmptyJSON(t *testing.T) {

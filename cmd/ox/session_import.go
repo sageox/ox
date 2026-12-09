@@ -1094,7 +1094,27 @@ func importUploadCommand(opts importOptions, selected []*importCandidate) string
 	for _, c := range selected {
 		ids = append(ids, c.Session.NativeID)
 	}
-	return "ox session import --yes" + summarizerFlag(opts) + parallelFlag(opts) + testDataFlag(opts) + includeAbortedFlag(selected) + " --session " + strings.Join(ids, ",")
+	sumFlag := summarizerFlag(opts)
+	if sumFlag == "" {
+		// When a selected session uses a cross-provider summarizer (e.g. an
+		// Antigravity session summarized via Claude or Codex), pin that
+		// provider into NextCommand so the previewed choice is explicit.
+		var cross nativeimport.Agent
+		for _, c := range selected {
+			if c.Summarizer != "" && c.Summarizer != c.Session.Agent {
+				if cross == "" {
+					cross = c.Summarizer
+				} else if cross != c.Summarizer {
+					cross = ""
+					break
+				}
+			}
+		}
+		if cross != "" {
+			sumFlag = " --summarizer " + string(cross)
+		}
+	}
+	return "ox session import --yes" + sumFlag + parallelFlag(opts) + testDataFlag(opts) + includeAbortedFlag(selected) + " --session " + strings.Join(ids, ",")
 }
 
 // importRetryCommand retries one session by its full ID: two Codex sessions
