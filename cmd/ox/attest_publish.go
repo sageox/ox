@@ -123,14 +123,22 @@ func attestPublishDestination(cmd *cobra.Command) (repoID, ep string, err error)
 	// get the project-config path unchanged.
 	if flag := cmd.Flags().Lookup("repo"); flag != nil && flag.Changed {
 		repoID = flag.Value.String()
-		// Same canonical form the other --repo flags accept. An empty or
-		// malformed value must not fall through to the current project: that
-		// would publish to a repo the caller did not name.
-		if !repotools.IsValidRepoID(repoID) {
-			return "", "", fmt.Errorf("--repo must be a canonical repo_<uuid>, got %q", repoID)
+		// An empty or malformed value must not fall through to the current
+		// project: that would publish to a repo the caller did not name.
+		// Only the canonical spelling is accepted, not every form uuid.Parse
+		// reads: the journal compares destinations as strings, so a second
+		// spelling of one repo would be refused on resume.
+		parsed, parseErr := repotools.ParseRepoID(repoID)
+		if parseErr != nil || repoID != "repo_"+parsed.String() {
+			return "", "", fmt.Errorf("--repo must be a canonical repo_<uuid> (lowercase, hyphenated), got %q", repoID)
 		}
 		projectRoot, rootErr := repotools.FindRepoRoot(repotools.VCSGit)
 		if rootErr != nil {
+			// A checkout git cannot read is not "no checkout": falling back
+			// here would move the publish to another endpoint without saying so.
+			if insideGitCheckout() {
+				return "", "", fmt.Errorf("find repository: %w", rootErr)
+			}
 			// No checkout to read an endpoint from: SAGEOX_ENDPOINT, else the
 			// default, as the hosted --repo readers resolve it.
 			return repoID, auth.EnvTokenEndpoint(), nil
@@ -146,6 +154,26 @@ func attestPublishDestination(cmd *cobra.Command) (repoID, ep string, err error)
 		return "", "", errors.New("this repository has no SageOx repo_id; run ox init first")
 	}
 	return repoID, endpoint.GetForProject(projectRoot), nil
+}
+
+// insideGitCheckout reports whether the working directory or an ancestor holds
+// a .git entry. It separates "git found no repository" from "git failed inside
+// one" without depending on git's localized error text.
+func insideGitCheckout() bool {
+	dir, err := os.Getwd()
+	if err != nil {
+		return false
+	}
+	for {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
 }
 
 func renderAttestPublishError(err error) error {

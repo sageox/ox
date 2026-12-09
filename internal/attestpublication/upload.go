@@ -72,12 +72,19 @@ var ErrDestinationMismatch = errors.New("attest resume journal belongs to a diff
 // its idempotency key and its upload grant all live under the original repo, so
 // continuing elsewhere could only fail later with a less specific error, or
 // create a second run from a journal that claims to describe the first.
-func (journal *Journal) bindDestination(repoID string) error {
-	if journal.RepoID != "" && journal.RepoID != repoID {
-		return fmt.Errorf("%w: journal is for %s, this publish names %s; publish to the original repo or use a new --out directory", ErrDestinationMismatch, journal.RepoID, repoID)
+//
+// adopted reports a journal that had no destination and now has this one. The
+// caller must persist it before any request: a create the service accepts but
+// the process never sees answered would otherwise be retried against any repo.
+func (journal *Journal) bindDestination(repoID string) (adopted bool, err error) {
+	if journal.RepoID == "" {
+		journal.RepoID = repoID
+		return true, nil
 	}
-	journal.RepoID = repoID
-	return nil
+	if journal.RepoID != repoID {
+		return false, fmt.Errorf("%w: journal is for %s, this publish names %s; publish to the original repo or use a new --out directory", ErrDestinationMismatch, journal.RepoID, repoID)
+	}
+	return false, nil
 }
 
 func LoadJournal(path string) (Journal, error) { return loadJournal(path, nil) }

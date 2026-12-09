@@ -112,13 +112,11 @@ func TestPublishJournalsDestinationAndRefusesAnother(t *testing.T) {
 	}
 }
 
-// Failure prevented: an upgrade strands every publication interrupted under
-// the previous release, whose journals carry no destination.
-func TestJournalWithoutDestinationResumesAndAdoptsIt(t *testing.T) {
-	pkg := testPackage(t)
+// legacyPendingJournal writes a journal as releases before the destination was
+// recorded wrote it: pending, create not yet acknowledged, no repo_id key.
+func legacyPendingJournal(t *testing.T, pkg Package) string {
+	t.Helper()
 	journalPath := filepath.Join(t.TempDir(), "journal.json")
-	// Written as the previous release wrote it: pending, create not yet
-	// acknowledged, and no repo_id key at all.
 	legacy, err := json.Marshal(map[string]any{
 		"version": 1, "run_id": "", "source_run_id": pkg.Run.SourceRunID, "archive_path": pkg.ArchivePath,
 		"binding":   map[string]any{"manifest_sha256": pkg.ManifestSHA256, "archive_sha256": pkg.ArchiveSHA256, "archive_size_bytes": pkg.ArchiveSizeBytes},
@@ -134,7 +132,14 @@ func TestJournalWithoutDestinationResumesAndAdoptsIt(t *testing.T) {
 	if _, present := journaledRepoID(t, journalPath); present {
 		t.Fatal("fixture is not a pre-destination journal")
 	}
+	return journalPath
+}
 
+// Failure prevented: an upgrade strands every publication interrupted under
+// the previous release, whose journals carry no destination.
+func TestJournalWithoutDestinationResumesAndAdoptsIt(t *testing.T) {
+	pkg := testPackage(t)
+	journalPath := legacyPendingJournal(t, pkg)
 	server, repos := destinationServer(t, pkg)
 	publisher := Publisher{Control: &ControlClient{BaseURL: server.URL, Token: "token", HTTP: server.Client()}, Transfer: &fakeMultipart{}, Sleep: func(time.Duration) {}}
 	result, err := publisher.Publish(context.Background(), destinationRepoA, journalPath, pkg)
@@ -149,5 +154,39 @@ func TestJournalWithoutDestinationResumesAndAdoptsIt(t *testing.T) {
 	}
 	if _, err := publisher.Publish(context.Background(), destinationRepoB, journalPath, pkg); !errors.Is(err, ErrDestinationMismatch) {
 		t.Fatalf("adopted destination was not enforced: %v", err)
+	}
+}
+
+// Failure prevented: a journal without a destination is retried against repo
+// A, the service accepts the create but the answer is lost, and the next retry
+// sends the same publication to repo B because A was only ever held in memory.
+func TestAdoptedDestinationIsDurableBeforeTheFirstRequest(t *testing.T) {
+	pkg := testPackage(t)
+	journalPath := legacyPendingJournal(t, pkg)
+	var requests int
+	var journaledAtRequest string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		// Read what a process killed at this instant would leave behind.
+		journaledAtRequest, _ = journaledRepoID(t, journalPath)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(server.Close)
+	publisher := Publisher{Control: &ControlClient{BaseURL: server.URL, Token: "token", HTTP: server.Client()}, Transfer: &fakeMultipart{}, Sleep: func(time.Duration) {}}
+
+	if _, err := publisher.Publish(context.Background(), destinationRepoA, journalPath, pkg); err == nil {
+		t.Fatal("create answered 500 but publish reported success")
+	}
+	if requests != 1 {
+		t.Fatalf("requests = %d, want the one unanswered create", requests)
+	}
+	if journaledAtRequest != destinationRepoA {
+		t.Fatalf("journal held repo_id %q when the create was sent, want %q", journaledAtRequest, destinationRepoA)
+	}
+	if _, err := publisher.Publish(context.Background(), destinationRepoB, journalPath, pkg); !errors.Is(err, ErrDestinationMismatch) {
+		t.Fatalf("retry against another repo after a lost create: error = %v, want ErrDestinationMismatch", err)
+	}
+	if requests != 1 {
+		t.Errorf("refused retry still sent %d request(s)", requests-1)
 	}
 }

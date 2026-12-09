@@ -57,11 +57,17 @@ func (publisher Publisher) publish(ctx context.Context, repoID, journalPath stri
 	}
 	var run Run
 	if err == nil {
-		if err := journal.bindDestination(repoID); err != nil {
+		adopted, err := journal.bindDestination(repoID)
+		if err != nil {
 			return PublishResult{}, err
 		}
 		if err := journal.Matches(archive); err != nil {
 			return PublishResult{}, err
+		}
+		if adopted {
+			if err := SaveJournal(journalPath, journal); err != nil {
+				return PublishResult{}, err
+			}
 		}
 		if journal.RunID == "" {
 			if journal.IdempotencyKey == "" {

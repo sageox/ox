@@ -175,6 +175,10 @@ func TestPublisherBoundaryResumeControlFailuresPreserveJournal(t *testing.T) {
 				}
 			}
 			journal.Completed = state == "completed"
+			// A journal already bound to this destination. One without a
+			// destination is rewritten once on resume to adopt it, which is
+			// covered separately and is not the loss this test guards.
+			journal.RepoID = "repo_test"
 			path := filepath.Join(t.TempDir(), "journal.json")
 			if err := SaveJournal(path, journal); err != nil {
 				t.Fatal(err)

@@ -116,6 +116,11 @@ func TestAttestPublishRejectsMalformedRepoFlag(t *testing.T) {
 		{"not a uuid", "repo_attest_examples"},
 		{"filesystem path", "/srv/checkouts/examples"},
 		{"team id", "team_01936d5a-0000-7abc-8def-0123456789ab"},
+		// Other spellings of a real repo: accepting them would journal a
+		// destination that the canonical spelling can never resume.
+		{"uppercase", "repo_01936D5A-0000-7ABC-8DEF-0123456789AB"},
+		{"unhyphenated", "repo_01936d5a00007abc8def0123456789ab"},
+		{"braced", "repo_{01936d5a-0000-7abc-8def-0123456789ab}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			export, out, pkg := attestResumableOutput(t, "")
@@ -134,6 +139,28 @@ func TestAttestPublishRejectsMalformedRepoFlag(t *testing.T) {
 			require.Empty(t, *paths, "a refused --repo must not reach the service")
 		})
 	}
+}
+
+// Failure prevented: inside a checkout git cannot read, the publish quietly
+// moves to the default endpoint instead of the checkout's.
+func TestAttestPublishRepoFlagDoesNotMistakeBrokenCheckoutForNone(t *testing.T) {
+	export, out, pkg := attestResumableOutput(t, "")
+	server, paths := attestStatusServer(t, pkg)
+	attestSignIn(t, server.URL)
+	t.Setenv("SAGEOX_ENDPOINT", server.URL)
+	// A .git that is not a repository: the shape an interrupted clone leaves.
+	checkout := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(checkout, ".git"), []byte("not a gitdir pointer"), 0o600))
+	nested := filepath.Join(checkout, "suite")
+	require.NoError(t, os.Mkdir(nested, 0o755))
+	t.Chdir(nested)
+	_, err := repotools.FindRepoRoot(repotools.VCSGit)
+	require.Error(t, err, "git must fail here for this test to reach the branch it names")
+
+	cmd := attestBoundaryCommand(export, out)
+	require.NoError(t, cmd.Flags().Set("repo", attestFlagRepo))
+	require.ErrorContains(t, runAttestPublish(cmd, nil), "find repository")
+	require.Empty(t, *paths, "an unreadable checkout must not publish anywhere")
 }
 
 // --- B. A journal resumes only against its own destination ---
