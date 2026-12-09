@@ -793,21 +793,20 @@ func uninstallAllIntegrations(force bool) error {
 		installed = append(installed, "Cursor Agents Window (project)")
 	}
 
-	// check Antigravity — propagate inspection errors (e.g. corrupt hooks.json or
-	// missing adapter binary while hooks.json exists on disk) so uninstall --all
-	// never reports "No integrations found" while Antigravity hooks remain.
+	// check Antigravity — record inspection errors without aborting discovery
+	// so unrelated integrations can still be removed, while still surfacing the
+	// failure instead of reporting "No integrations found" or full success.
+	var inspectionErrors []string
 	antigravityProjectRemovable, err := checkAntigravityRemovable(findGitRoot(), false)
 	if err != nil {
-		return fmt.Errorf("check Antigravity (project) hooks: %w", err)
-	}
-	if antigravityProjectRemovable {
+		inspectionErrors = append(inspectionErrors, fmt.Sprintf("Antigravity (project): %v", err))
+	} else if antigravityProjectRemovable {
 		installed = append(installed, "Antigravity (project)")
 	}
 	antigravityUserRemovable, err := checkAntigravityRemovable("", true)
 	if err != nil {
-		return fmt.Errorf("check Antigravity (user) hooks: %w", err)
-	}
-	if antigravityUserRemovable {
+		inspectionErrors = append(inspectionErrors, fmt.Sprintf("Antigravity (user): %v", err))
+	} else if antigravityUserRemovable {
 		installed = append(installed, "Antigravity (user)")
 	}
 
@@ -862,6 +861,9 @@ func uninstallAllIntegrations(force bool) error {
 	}
 
 	if len(installed) == 0 {
+		if len(inspectionErrors) > 0 {
+			return fmt.Errorf("some integrations could not be inspected:\n  - %s", strings.Join(inspectionErrors, "\n  - "))
+		}
 		fmt.Println("No integrations found")
 		return nil
 	}
@@ -888,6 +890,7 @@ func uninstallAllIntegrations(force bool) error {
 
 	// uninstall all
 	var errors []string
+	errors = append(errors, inspectionErrors...)
 
 	if err := uninstallClaudeHooks(); err != nil {
 		errors = append(errors, fmt.Sprintf("Claude Code: %v", err))

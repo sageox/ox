@@ -102,3 +102,46 @@ func TestUninstallAllIntegrations_GlobalYesProceeds(t *testing.T) {
 	_, statErr := os.Stat(marker)
 	assert.ErrorIs(t, statErr, os.ErrNotExist, "--yes must satisfy this prompt")
 }
+
+func TestUninstallAllIntegrations_AntigravityInspectionError(t *testing.T) {
+	t.Run("does not block removal of unrelated integrations", func(t *testing.T) {
+		marker := seedOMPIntegration(t)
+		repoRoot := filepath.Dir(filepath.Dir(marker))
+
+		agyHooks := filepath.Join(repoRoot, ".agents", "hooks.json")
+		require.NoError(t, os.MkdirAll(filepath.Dir(agyHooks), 0o755))
+		require.NoError(t, os.WriteFile(agyHooks, []byte("{malformed"), 0o644))
+
+		var err error
+		silenceStdout(t, func() {
+			err = uninstallAllIntegrations(true)
+		})
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "Antigravity (project)")
+		_, statErr := os.Stat(marker)
+		assert.ErrorIs(t, statErr, os.ErrNotExist, "unrelated integrations must still be removed")
+	})
+
+	t.Run("surfaces inspection error instead of reporting no integrations", func(t *testing.T) {
+		repoRoot := setupUninstallAllTest(t, map[string]string{
+			"amp":      ".amp",
+			"codex":    ".codex",
+			"gemini":   ".gemini",
+			"omp":      ".omp",
+			"opencode": ".opencode",
+		})
+
+		agyHooks := filepath.Join(repoRoot, ".agents", "hooks.json")
+		require.NoError(t, os.MkdirAll(filepath.Dir(agyHooks), 0o755))
+		require.NoError(t, os.WriteFile(agyHooks, []byte("{malformed"), 0o644))
+
+		var err error
+		silenceStdout(t, func() {
+			err = uninstallAllIntegrations(true)
+		})
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "Antigravity (project)")
+	})
+}

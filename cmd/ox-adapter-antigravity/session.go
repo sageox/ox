@@ -83,6 +83,9 @@ type pendingTool struct {
 type agyParser struct {
 	pending      []pendingTool
 	lastModel    string
+	hasOffset    bool
+	lastEnd      int64
+	needResync   bool
 	linesRead    int
 	recognized   int
 	seededPrefix bool
@@ -98,12 +101,12 @@ func newAgyParser(seedPath string, seedOffset int64) *agyParser {
 	}
 }
 
-func (p *agyParser) ensureSeeded() {
-	if p.seededPrefix || p.seedOffset <= 0 || p.seedPath == "" {
+func (p *agyParser) ensureSeeded(atOffset int64) {
+	if p.seededPrefix || atOffset <= 0 || p.seedPath == "" {
 		return
 	}
 	p.seededPrefix = true
-	pending, err := seedPendingToolsBeforeOffset(p.seedPath, p.seedOffset)
+	pending, err := seedPendingToolsBeforeOffset(p.seedPath, atOffset)
 	if err != nil {
 		p.seedErr = err
 		return
@@ -111,8 +114,40 @@ func (p *agyParser) ensureSeeded() {
 	p.pending = pending
 }
 
+func (p *agyParser) resyncPending(atOffset int64) {
+	p.needResync = false
+	p.seededPrefix = true
+	if atOffset <= 0 || p.seedPath == "" {
+		p.pending = p.pending[:0]
+		return
+	}
+	pending, err := seedPendingToolsBeforeOffset(p.seedPath, atOffset)
+	if err != nil {
+		p.seedErr = err
+		p.pending = p.pending[:0]
+		return
+	}
+	p.pending = pending
+}
+
 func (p *agyParser) parseLineAt(line []byte, start, end int64) ([]adapterprotocol.RawEntry, error) {
-	entries, err := p.parseLine(line)
+	// Detect byte gaps caused by TailJSONL skipping oversized (>10 MiB)
+	// records (or rewinding a stale offset to byte 0). Remember the gap
+	// across intervening non-GENERIC records until either PLANNER_RESPONSE
+	// resets pending tools or GENERIC resyncs from start.
+	if !p.hasOffset {
+		if start == 0 {
+			p.seededPrefix = true
+		} else if start != p.seedOffset {
+			p.needResync = true
+		}
+	} else if start > p.lastEnd {
+		p.needResync = true
+	}
+	p.hasOffset = true
+	p.lastEnd = end
+
+	entries, err := p.parseLineWithStart(line, start)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +159,7 @@ func (p *agyParser) parseLineAt(line []byte, start, end int64) ([]adapterprotoco
 	return entries, nil
 }
 
-func (p *agyParser) parseLine(line []byte) ([]adapterprotocol.RawEntry, error) {
+func (p *agyParser) parseLineWithStart(line []byte, start int64) ([]adapterprotocol.RawEntry, error) {
 	p.linesRead++
 	var rec agyRecord
 	if err := json.Unmarshal(line, &rec); err != nil {
@@ -153,6 +188,7 @@ func (p *agyParser) parseLine(line []byte) ([]adapterprotocol.RawEntry, error) {
 		// Any previous unfulfilled pending tool calls belong to an earlier turn;
 		// replace with this response's batch.
 		p.seededPrefix = true
+		p.needResync = false
 		p.pending = p.pending[:0]
 
 		// Thinking is model-internal reasoning and intentionally excluded from
@@ -174,8 +210,14 @@ func (p *agyParser) parseLine(line []byte) ([]adapterprotocol.RawEntry, error) {
 
 	case "GENERIC":
 		p.recognized++
-		if len(p.pending) == 0 {
-			p.ensureSeeded()
+		// If TailJSONL skipped an oversized (>10 MiB) record between our last
+		// parsed record and this GENERIC step, resync pending tool calls from
+		// byte start so FIFO pairing (and CommandRedactor CallID lookup) stays
+		// exact rather than shifting onto an earlier tool's CallID.
+		if p.needResync {
+			p.resyncPending(start)
+		} else if !p.seededPrefix && len(p.pending) == 0 {
+			p.ensureSeeded(start)
 		}
 		var callID, toolName string
 		if len(p.pending) > 0 {
@@ -324,23 +366,34 @@ func seedPendingToolsBeforeOffset(path string, offset int64) ([]pendingTool, err
 
 	var (
 		tail          []byte
+		tailEnd       []byte
 		tailOversized bool
 		genericCount  int
 	)
 
-	inspectLine := func(line []byte, oversized bool) (pending []pendingTool, done bool) {
+	inspectLine := func(line, endSnippet []byte, oversized bool) (pending []pendingTool, done bool) {
 		line = bytes.TrimSpace(line)
-		if len(line) == 0 {
+		if len(line) == 0 && len(endSnippet) == 0 {
 			return nil, false
 		}
 		if oversized {
-			switch detectOversizedRecordType(line) {
+			recType := detectOversizedRecordType(line)
+			if recType == "" {
+				recType = detectOversizedRecordType(endSnippet)
+			}
+			switch recType {
 			case "PLANNER_RESPONSE":
 				// TailJSONL skips oversized records, so an oversized planner
 				// produced no pending tool calls.
 				return nil, true
 			case "GENERIC":
 				genericCount++
+			case "USER_INPUT", "SYSTEM_MESSAGE", "CHECKPOINT", "ERROR_MESSAGE":
+				// Known non-tool records do not affect pending tool pairing.
+			default:
+				// Unknown oversized record type: fail closed rather than
+				// risking a shifted CallID pair on subsequent GENERIC results.
+				return nil, true
 			}
 			return nil, false
 		}
@@ -385,7 +438,10 @@ func seedPendingToolsBeforeOffset(path string, offset int64) ([]pendingTool, err
 		if lastNL < 0 {
 			// Entire chunk lies inside one line.
 			if tailOversized || len(chunk)+len(tail) > maxPrefixLineBytes {
-				tailOversized = true
+				if !tailOversized {
+					tailEnd = suffixBytes(tail, oversizedHeadBytes)
+					tailOversized = true
+				}
 				tail = capBytes(chunk, oversizedHeadBytes)
 			} else {
 				tail = append(chunk, tail...)
@@ -399,18 +455,25 @@ func seedPendingToolsBeforeOffset(path string, offset int64) ([]pendingTool, err
 		if len(right) > 0 || len(tail) > 0 {
 			oversized := tailOversized || len(right)+len(tail) > maxPrefixLineBytes
 			var complete []byte
+			var endSnippet []byte
 			if oversized {
+				if tailOversized {
+					endSnippet = tailEnd
+				} else {
+					endSnippet = suffixBytes(tail, oversizedHeadBytes)
+				}
 				complete = concatCapped(right, tail, oversizedHeadBytes)
 			} else {
 				complete = make([]byte, len(right)+len(tail))
 				copy(complete, right)
 				copy(complete[len(right):], tail)
 			}
-			if pending, done := inspectLine(complete, oversized); done {
+			if pending, done := inspectLine(complete, endSnippet, oversized); done {
 				return pending, nil
 			}
 		}
 		tail = nil
+		tailEnd = nil
 		tailOversized = false
 
 		// Walk remaining complete lines inside chunk from right to left.
@@ -420,7 +483,7 @@ func seedPendingToolsBeforeOffset(path string, offset int64) ([]pendingTool, err
 			if prevNL < 0 {
 				break
 			}
-			if pending, done := inspectLine(chunk[prevNL+1:end], false); done {
+			if pending, done := inspectLine(chunk[prevNL+1:end], nil, false); done {
 				return pending, nil
 			}
 			end = prevNL
@@ -432,7 +495,7 @@ func seedPendingToolsBeforeOffset(path string, offset int64) ([]pendingTool, err
 	}
 
 	if len(tail) > 0 {
-		if pending, done := inspectLine(tail, tailOversized); done {
+		if pending, done := inspectLine(tail, tailEnd, tailOversized); done {
 			return pending, nil
 		}
 	}
@@ -442,6 +505,13 @@ func seedPendingToolsBeforeOffset(path string, offset int64) ([]pendingTool, err
 func capBytes(b []byte, limit int) []byte {
 	if len(b) > limit {
 		b = b[:limit]
+	}
+	return append([]byte(nil), b...)
+}
+
+func suffixBytes(b []byte, limit int) []byte {
+	if len(b) > limit {
+		b = b[len(b)-limit:]
 	}
 	return append([]byte(nil), b...)
 }
@@ -460,9 +530,9 @@ func concatCapped(left, right []byte, limit int) []byte {
 	return out
 }
 
-func detectOversizedRecordType(head []byte) string {
-	for _, recType := range []string{"PLANNER_RESPONSE", "GENERIC"} {
-		if bytes.Contains(head, []byte(`"type":"`+recType+`"`)) || bytes.Contains(head, []byte(`"type": "`+recType+`"`)) {
+func detectOversizedRecordType(snippet []byte) string {
+	for _, recType := range []string{"PLANNER_RESPONSE", "GENERIC", "USER_INPUT", "SYSTEM_MESSAGE", "CHECKPOINT", "ERROR_MESSAGE"} {
+		if bytes.Contains(snippet, []byte(`"type":"`+recType+`"`)) || bytes.Contains(snippet, []byte(`"type": "`+recType+`"`)) {
 			return recType
 		}
 	}
@@ -502,6 +572,9 @@ func readAntigravityFile(path string) ([]adapterprotocol.RawEntry, *adapterproto
 	entries, _, err := adapterruntime.TailJSONLAt(path, 0, parser.parseLineAt)
 	if err != nil {
 		return nil, nil, err
+	}
+	if parser.seedErr != nil {
+		return nil, nil, parser.seedErr
 	}
 	if parser.linesRead > 0 && len(entries) == 0 && parser.recognized == 0 {
 		return nil, nil, fmt.Errorf("antigravity transcript had %d records but produced no entries — parser may not match file format", parser.linesRead)
@@ -751,6 +824,9 @@ func findAntigravitySession(repoRoot, agentID, since, agentSessionID string) (st
 				return c.path, nil
 			}
 		}
+		// Never fall back to an arbitrary sibling conversation when live
+		// capture requested a specific agentID without a native session ID.
+		return "", errNoTranscript
 	}
 
 	return candidates[0].path, nil

@@ -70,3 +70,16 @@ func TestImportE2E_AntigravitySession(t *testing.T) {
 	require.Len(t, result.report.Sessions, 1)
 	assert.Equal(t, "uploaded", result.report.Sessions[0].Outcome)
 }
+
+func TestImportUploadCommand_MixedBatchDoesNotPinGlobalSummarizer(t *testing.T) {
+	selected := []*importCandidate{
+		{Session: nativeimport.Session{Agent: nativeimport.AgentAntigravity, NativeID: "7d6839f2-51fc-40e4-b601-2eeb61a65364"}, Summarizer: nativeimport.AgentClaude},
+		{Session: nativeimport.Session{Agent: nativeimport.AgentCodex, NativeID: "01a0ee54-4491-70e1-b771-3c5d2e8f9a10"}, Summarizer: nativeimport.AgentCodex},
+	}
+	cmd := importUploadCommand(importOptions{}, selected)
+	assert.NotContains(t, cmd, "--summarizer", "mixed Antigravity+Codex batch must not force one summarizer onto Codex")
+
+	// Single-provider batch (Antigravity->claude only) still pins --summarizer claude.
+	cmdOnlyAgy := importUploadCommand(importOptions{}, selected[:1])
+	assert.Contains(t, cmdOnlyAgy, "--summarizer claude")
+}

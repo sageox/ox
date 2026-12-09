@@ -1095,23 +1095,24 @@ func importUploadCommand(opts importOptions, selected []*importCandidate) string
 		ids = append(ids, c.Session.NativeID)
 	}
 	sumFlag := summarizerFlag(opts)
-	if sumFlag == "" {
-		// When a selected session uses a cross-provider summarizer (e.g. an
-		// Antigravity session summarized via Claude or Codex), pin that
-		// provider into NextCommand so the previewed choice is explicit.
-		var cross nativeimport.Agent
+	if sumFlag == "" && len(selected) > 0 {
+		// Pin --summarizer into NextCommand only when a cross-provider
+		// summarizer is selected AND every selected session uses that same
+		// provider. Mixed batches (e.g. Antigravity->claude + Codex->codex)
+		// must not receive a batch-wide override that reroutes other sessions.
+		hasCross := false
+		common := selected[0].Summarizer
+		allSame := common != ""
 		for _, c := range selected {
 			if c.Summarizer != "" && c.Summarizer != c.Session.Agent {
-				if cross == "" {
-					cross = c.Summarizer
-				} else if cross != c.Summarizer {
-					cross = ""
-					break
-				}
+				hasCross = true
+			}
+			if c.Summarizer != common {
+				allSame = false
 			}
 		}
-		if cross != "" {
-			sumFlag = " --summarizer " + string(cross)
+		if hasCross && allSame {
+			sumFlag = " --summarizer " + string(common)
 		}
 	}
 	return "ox session import --yes" + sumFlag + parallelFlag(opts) + testDataFlag(opts) + includeAbortedFlag(selected) + " --session " + strings.Join(ids, ",")

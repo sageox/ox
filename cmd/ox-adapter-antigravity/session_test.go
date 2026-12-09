@@ -148,6 +148,11 @@ func TestFindAntigravitySession_StrictWorkspaceOwnership(t *testing.T) {
 	_, err = findAntigravitySession(repoA, "", "", convMissing)
 	assert.ErrorIs(t, err, errNoTranscript)
 
+	// Live capture with an agentID that does not appear in any candidate must
+	// defer (errNoTranscript) instead of attaching an unrelated sibling session.
+	_, err = findAntigravitySession(repoA, "OxUNKN", "", "")
+	assert.ErrorIs(t, err, errNoTranscript)
+
 	// Future --since filters out older sessions.
 	future := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 	_, err = findAntigravitySession(repoA, "", future, "")
@@ -248,6 +253,35 @@ func TestSeedPendingToolsBeforeOffset_SurvivesOversizedRecord(t *testing.T) {
 	assert.Equal(t, "step-1-tool-1", entries[0].CallID)
 	assert.Equal(t, "read_file", entries[0].ToolName)
 	assert.Equal(t, "package main", entries[0].ToolOutput)
+
+	// Forward full read past the same >10 MiB GENERIC record must also keep
+	// step 3 paired to step-1-tool-1 (not shifted onto step-1-tool-0).
+	fullEntries, _, err := readAntigravityFile(path)
+	require.NoError(t, err)
+	require.Len(t, fullEntries, 3)
+	assert.Equal(t, "step-1-tool-1", fullEntries[2].CallID)
+	assert.Equal(t, "read_file", fullEntries[2].ToolName)
+	assert.Equal(t, "package main", fullEntries[2].ToolOutput)
+
+	// Incremental read starting right at the oversized GENERIC record must also
+	// skip it and still pair step 3 with step-1-tool-1.
+	incEntries, _, err := readAntigravityFromOffset(path, int64(len(planner)))
+	require.NoError(t, err)
+	require.Len(t, incEntries, 1)
+	assert.Equal(t, "step-1-tool-1", incEntries[0].CallID)
+	assert.Equal(t, "read_file", incEntries[0].ToolName)
+
+	// An intervening SYSTEM_MESSAGE between an oversized GENERIC and the next
+	// GENERIC must not clear the pending resync flag.
+	sysMsg := `{"step_index":3,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-08T10:00:02Z","content":"checkpoint"}` + "\n"
+	thirdGeneric := `{"step_index":4,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T10:00:03Z","content":"package main"}` + "\n"
+	pathWithIntervening := filepath.Join(t.TempDir(), "transcript_intervening.jsonl")
+	require.NoError(t, os.WriteFile(pathWithIntervening, []byte(planner+hugeGeneric+sysMsg+thirdGeneric), 0o600))
+	interveningEntries, _, err := readAntigravityFile(pathWithIntervening)
+	require.NoError(t, err)
+	require.Len(t, interveningEntries, 4)
+	assert.Equal(t, "step-1-tool-1", interveningEntries[3].CallID)
+	assert.Equal(t, "read_file", interveningEntries[3].ToolName)
 }
 
 func TestAntigravityRunCommand_WholeOutputRedactedByRawWriter(t *testing.T) {
