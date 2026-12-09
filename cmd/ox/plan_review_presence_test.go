@@ -813,20 +813,13 @@ func TestPresence_AvatarCases(t *testing.T) {
 	for _, v := range cases.Valid {
 		quoted, _ := json.Marshal(v)
 		p, ok := parsePresencePeer(peer(quoted))
-		if !ok || p.Avatar != v {
+		if !ok || string(p.Avatar) != v {
 			t.Errorf("valid avatar %q: kept=%v avatar=%q", v, ok, p.Avatar)
 		}
 	}
 	for name, v := range cases.Invalid {
+		// text it will not load, or no text at all: the avatar goes and the peer stays
 		p, ok := parsePresencePeer(peer(v))
-		// an avatar that is not text is not a peer this reader understands;
-		// any text it will not load is dropped and the peer stays
-		if json.Unmarshal(v, new(string)) != nil {
-			if ok {
-				t.Errorf("%s: accepted a peer whose avatar is not text", name)
-			}
-			continue
-		}
 		if !ok {
 			t.Errorf("%s: a bad avatar cost the peer its place", name)
 		}

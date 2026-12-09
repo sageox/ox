@@ -138,7 +138,20 @@ type presencePeer struct {
 	Sel      *presenceSel `json:"sel,omitempty"`
 	// Avatar is the person's picture, when the service names one. The page
 	// loads it, so only an https address without credentials reaches it.
-	Avatar string `json:"avatar,omitempty"`
+	Avatar presenceAvatarURL `json:"avatar,omitempty"`
+}
+
+// presenceAvatarURL is a peer's picture address. Anything but text decodes
+// to none, so a service that sends an avatar this reader cannot read costs
+// the peer its picture and never the peer.
+type presenceAvatarURL string
+
+func (a *presenceAvatarURL) UnmarshalJSON(b []byte) error {
+	var s string
+	if json.Unmarshal(b, &s) == nil {
+		*a = presenceAvatarURL(s)
+	}
+	return nil
 }
 
 func presenceText(s string, n int) bool { return s != "" && utf8.RuneCountInString(s) <= n }
@@ -152,7 +165,7 @@ func parsePresencePeer(raw []byte) (presencePeer, bool) {
 	ok := presenceText(p.ID, 128) && presenceText(p.Name, 200) && presenceText(p.User, 128) && presenceText(p.Revision, 128) &&
 		(p.At == nil || p.At.valid()) && (p.Sel == nil || p.Sel.valid())
 	// a picture the page should not load costs the peer its picture, not its place
-	if !presenceAvatar(p.Avatar) {
+	if !presenceAvatar(string(p.Avatar)) {
 		p.Avatar = ""
 	}
 	return p, ok
