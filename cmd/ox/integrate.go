@@ -989,22 +989,27 @@ func uninstallAllIntegrations(force bool) error {
 		}
 	}
 
-	if len(errors) > 0 {
-		return fmt.Errorf("some uninstalls failed: %s", strings.Join(errors, "; "))
-	}
-
 	if len(petSteps) > 0 {
 		// Without the claude CLI ox can remove Oxy's files but not
 		// Claude Code's record of the plugin; say what is left.
-		printSteps(os.Stdout, "Integrations uninstalled. To finish removing Oxy, in Claude Code run:", petSteps)
+		intro := "Integrations uninstalled. To finish removing Oxy, in Claude Code run:"
+		if len(errors) > 0 {
+			intro = "To finish removing Oxy, in Claude Code run:"
+		}
+		printSteps(os.Stdout, intro, petSteps)
 	}
 	if len(paneSteps) > 0 {
 		intro := "To finish removing the session report pane, in Claude Code run:"
-		if len(petSteps) == 0 {
+		if len(petSteps) == 0 && len(errors) == 0 {
 			intro = "Integrations uninstalled. " + intro
 		}
 		printSteps(os.Stdout, intro, paneSteps)
 	}
+
+	if len(errors) > 0 {
+		return fmt.Errorf("some uninstalls failed: %s", strings.Join(errors, "; "))
+	}
+
 	if len(petSteps) > 0 || len(paneSteps) > 0 {
 		return nil
 	}

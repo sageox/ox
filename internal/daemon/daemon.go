@@ -1134,36 +1134,7 @@ func resolveSocketPathForRepo(repoRoot string) string {
 			return info.SocketPath
 		}
 	}
-	// When the caller is already running inside repoRoot (the standard in-repo
-	// hook and test-fixture path), fall back to the process's cached SocketPath
-	// if it exists. Never fall back when cwd lies outside repoRoot (e.g.
-	// user-scope hooks running from ~/.gemini/config or another repo).
-	if repoRoot != "" && isCWDWithinRepo(repoRoot) {
-		if cur := SocketPath(); cur != sock {
-			if _, err := os.Stat(cur); err == nil {
-				return cur
-			}
-		}
-	}
 	return sock
-}
-
-func isCWDWithinRepo(repoRoot string) bool {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return false
-	}
-	if r, err := filepath.EvalSymlinks(cwd); err == nil {
-		cwd = r
-	}
-	if r, err := filepath.EvalSymlinks(repoRoot); err == nil {
-		repoRoot = r
-	}
-	rel, err := filepath.Rel(filepath.Clean(repoRoot), filepath.Clean(cwd))
-	if err != nil {
-		return false
-	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
 // pidForSocket looks up the PID registered for a given socket path in the daemon registry.

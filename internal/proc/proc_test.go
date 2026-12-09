@@ -80,6 +80,24 @@ func TestMatchesAgent(t *testing.T) {
 			t.Errorf("knownAgentBinaries() should match %q", name)
 		}
 	}
+
+	// Unresolved AGENT_ENV values (e.g. a transient shell name like "sh") must
+	// leave the hint empty so ancestor walking skips shells and reaches the real agent.
+	if got := agentEnvHint("sh"); got != "" {
+		t.Errorf("agentEnvHint(%q) = %q, want empty", "sh", got)
+	}
+	if matchesAgent("sh", agentEnvHint("sh"), knownWithAliases) {
+		t.Errorf("unresolved AGENT_ENV=sh must not match transient shell process")
+	}
+	if !matchesAgent("claude", agentEnvHint("sh"), knownWithAliases) {
+		t.Errorf("known agent higher in ancestor chain must still match when AGENT_ENV is unresolved")
+	}
+	if got := agentEnvHint("antigravity"); got != "antigravity" {
+		t.Errorf("agentEnvHint(%q) = %q, want antigravity", "antigravity", got)
+	}
+	if got := agentEnvHint("agy"); got != "agy" {
+		t.Errorf("agentEnvHint(%q) = %q, want agy", "agy", got)
+	}
 }
 
 // IsAlive must distinguish live from dead. On Windows isAliveProc returned

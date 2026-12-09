@@ -81,6 +81,12 @@ func NewCommandRedactorWithRules(rules []CommandRedactionRule) *CommandRedactor 
 	return &CommandRedactor{rules: rules}
 }
 
+// MatchCommandRedaction returns the canonical whole-output redaction slug for
+// toolInput under DefaultCommandRedactions, or "" if no rule matches.
+func MatchCommandRedaction(toolInput string) string {
+	return NewCommandRedactor().matchRule(toolInput)
+}
+
 // matchRule returns the slug for a command line, or "" if no rule matches.
 // The match is on the START of the trimmed ToolInput so any flags or
 // extra args after the command don't defeat the prefix.

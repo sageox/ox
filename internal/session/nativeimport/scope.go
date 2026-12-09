@@ -86,6 +86,29 @@ func (s *Scope) Classify(cwds []string) Membership {
 	}
 }
 
+// ClassifyStrict reports whether every directory belongs to this repository or
+// one of its verified worktrees, without exempting Claude Desktop's shared
+// notes folder. Use it for agents (such as Antigravity) whose workspace lists
+// do not include Claude Desktop's scratch notes directory.
+func (s *Scope) ClassifyStrict(cwds []string) Membership {
+	mine, other := 0, 0
+	for _, dir := range cwds {
+		if s.place(dir) == dirMine {
+			mine++
+		} else {
+			other++
+		}
+	}
+	switch {
+	case mine > 0 && other == 0:
+		return ThisRepo
+	case mine > 0:
+		return MixedRepos
+	default:
+		return OtherRepo
+	}
+}
+
 func (s *Scope) place(dir string) dirVerdict {
 	if v, ok := s.cache[dir]; ok {
 		return v

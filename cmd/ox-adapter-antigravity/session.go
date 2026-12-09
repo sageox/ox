@@ -35,6 +35,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/antigravitypaths"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/sageox/ox/pkg/adapterruntime"
@@ -44,12 +45,13 @@ const (
 	// defaultReadPageLimit bounds one read-from-offset response well below
 	// ExternalAdapter's 64 MiB oneShotOutputLimit so large backlogs page
 	// cleanly across requests instead of wedging the cursor.
-	defaultReadPageLimit int64 = 48 * 1024 * 1024
-	responseFramingBytes int64 = 64
-	backwardChunkSize    int64 = 64 * 1024
-	maxPrefixLineBytes         = 10 * 1024 * 1024
-	oversizedHeadBytes         = 4 * 1024
-	omittedRecordText          = "[ox: this transcript record was too large to capture]"
+	defaultReadPageLimit          int64 = 48 * 1024 * 1024
+	responseFramingBytes          int64 = 64
+	backwardChunkSize             int64 = 64 * 1024
+	maxPrefixLineBytes                  = 10 * 1024 * 1024
+	oversizedScanOverlap                = 64
+	omittedRecordText                   = "[ox: this transcript record was too large to capture]"
+	unverifiedToolOutputRedaction       = "[REDACTED:credential-output:unverified-planner]"
 )
 
 // errNoTranscript marks a completed lookup that found no transcript yet.
@@ -76,22 +78,24 @@ type agyToolCall struct {
 }
 
 type pendingTool struct {
-	callID string
-	name   string
+	callID     string
+	name       string
+	redactSlug string // canonical CommandRedactor slug when the call fetches credentials
 }
 
 type agyParser struct {
-	pending      []pendingTool
-	lastModel    string
-	hasOffset    bool
-	lastEnd      int64
-	needResync   bool
-	linesRead    int
-	recognized   int
-	seededPrefix bool
-	seedPath     string
-	seedOffset   int64
-	seedErr      error
+	pending           []pendingTool
+	unverifiedPlanner bool
+	lastModel         string
+	hasOffset         bool
+	lastEnd           int64
+	needResync        bool
+	linesRead         int
+	recognized        int
+	seededPrefix      bool
+	seedPath          string
+	seedOffset        int64
+	seedErr           error
 }
 
 func newAgyParser(seedPath string, seedOffset int64) *agyParser {
@@ -106,12 +110,13 @@ func (p *agyParser) ensureSeeded(atOffset int64) {
 		return
 	}
 	p.seededPrefix = true
-	pending, err := seedPendingToolsBeforeOffset(p.seedPath, atOffset)
+	pending, unverified, err := seedPendingToolsBeforeOffset(p.seedPath, atOffset)
 	if err != nil {
 		p.seedErr = err
 		return
 	}
 	p.pending = pending
+	p.unverifiedPlanner = unverified
 }
 
 func (p *agyParser) resyncPending(atOffset int64) {
@@ -119,15 +124,18 @@ func (p *agyParser) resyncPending(atOffset int64) {
 	p.seededPrefix = true
 	if atOffset <= 0 || p.seedPath == "" {
 		p.pending = p.pending[:0]
+		p.unverifiedPlanner = false
 		return
 	}
-	pending, err := seedPendingToolsBeforeOffset(p.seedPath, atOffset)
+	pending, unverified, err := seedPendingToolsBeforeOffset(p.seedPath, atOffset)
 	if err != nil {
 		p.seedErr = err
 		p.pending = p.pending[:0]
+		p.unverifiedPlanner = false
 		return
 	}
 	p.pending = pending
+	p.unverifiedPlanner = unverified
 }
 
 func (p *agyParser) parseLineAt(line []byte, start, end int64) ([]adapterprotocol.RawEntry, error) {
@@ -189,6 +197,7 @@ func (p *agyParser) parseLineWithStart(line []byte, start int64) ([]adapterproto
 		// replace with this response's batch.
 		p.seededPrefix = true
 		p.needResync = false
+		p.unverifiedPlanner = false
 		p.pending = p.pending[:0]
 
 		// Thinking is model-internal reasoning and intentionally excluded from
@@ -204,7 +213,11 @@ func (p *agyParser) parseLineWithStart(line []byte, start int64) ([]adapterproto
 			callID := fmt.Sprintf("step-%d-tool-%d", rec.StepIndex, i)
 			inputJSON := marshalToolArgs(tc.Args)
 			entries = append(entries, adapterruntime.ToolUseWithID(ts, tc.Name, inputJSON, callID))
-			p.pending = append(p.pending, pendingTool{callID: callID, name: tc.Name})
+			p.pending = append(p.pending, pendingTool{
+				callID:     callID,
+				name:       tc.Name,
+				redactSlug: session.MatchCommandRedaction(inputJSON),
+			})
 		}
 		return entries, nil
 
@@ -219,10 +232,11 @@ func (p *agyParser) parseLineWithStart(line []byte, start int64) ([]adapterproto
 		} else if !p.seededPrefix && len(p.pending) == 0 {
 			p.ensureSeeded(start)
 		}
-		var callID, toolName string
+		var callID, toolName, redactSlug string
 		if len(p.pending) > 0 {
 			callID = p.pending[0].callID
 			toolName = p.pending[0].name
+			redactSlug = p.pending[0].redactSlug
 			p.pending = p.pending[1:]
 		} else {
 			callID = fmt.Sprintf("step-%d", rec.StepIndex)
@@ -230,6 +244,16 @@ func (p *agyParser) parseLineWithStart(line []byte, start int64) ([]adapterproto
 
 		isError := rec.Status == "ERROR" || rec.Error != ""
 		output := formatGenericOutput(rec.Content, rec.Error)
+		if output != "" {
+			if redactSlug != "" {
+				output = redactSlug
+			} else if p.unverifiedPlanner {
+				// Preceding PLANNER_RESPONSE exceeded TailJSONL's 10 MiB limit so
+				// its command inputs are unavailable; suppress output fail-closed
+				// so opaque credential outputs cannot bypass CommandRedactor.
+				output = unverifiedToolOutputRedaction
+			}
+		}
 		entry := adapterruntime.ToolResultWithID(ts, output, isError, callID)
 		entry.ToolName = toolName
 		return []adapterprotocol.RawEntry{entry}, nil
@@ -346,56 +370,89 @@ func parseAgyTime(s string) time.Time {
 // locate the most recent PLANNER_RESPONSE before offset and count any GENERIC
 // results emitted between it and offset. Walking backward makes mid-batch
 // resume O(current turn) instead of O(file size), continues past >10 MiB
-// records without failing like bufio.Scanner, and returns I/O errors instead
-// of silent partial correlation state.
-func seedPendingToolsBeforeOffset(path string, offset int64) ([]pendingTool, error) {
+// records without O(N^2) copying, matches TailJSONL's exact line-size limit
+// (including the terminating newline), and returns unverifiedPlanner=true when
+// an oversized PLANNER_RESPONSE was skipped so subsequent GENERIC results
+// suppress output fail-closed rather than bypassing CommandRedactor.
+func seedPendingToolsBeforeOffset(path string, offset int64) ([]pendingTool, bool, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, fmt.Errorf("open transcript for tool pairing: %w", err)
+		return nil, false, fmt.Errorf("open transcript for tool pairing: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 
 	info, err := f.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("stat transcript for tool pairing: %w", err)
+		return nil, false, fmt.Errorf("stat transcript for tool pairing: %w", err)
 	}
 	pos := min(offset, info.Size())
 	if pos <= 0 {
-		return nil, nil
+		return nil, false, nil
 	}
 
 	var (
-		tail          []byte
-		tailEnd       []byte
-		tailOversized bool
-		genericCount  int
+		tailChunks     [][]byte
+		tailLen        int
+		tailHasNewline bool
+		tailOversized  bool
+		oversizedType  string
+		oversizedCarry []byte
+		genericCount   int
 	)
 
-	inspectLine := func(line, endSnippet []byte, oversized bool) (pending []pendingTool, done bool) {
-		line = bytes.TrimSpace(line)
-		if len(line) == 0 && len(endSnippet) == 0 {
-			return nil, false
+	scanOversizedChunk := func(b []byte) {
+		if oversizedType != "" || len(b) == 0 {
+			return
 		}
-		if oversized {
-			recType := detectOversizedRecordType(line)
-			if recType == "" {
-				recType = detectOversizedRecordType(endSnippet)
-			}
-			switch recType {
-			case "PLANNER_RESPONSE":
-				// TailJSONL skips oversized records, so an oversized planner
-				// produced no pending tool calls.
-				return nil, true
-			case "GENERIC":
-				genericCount++
-			case "USER_INPUT", "SYSTEM_MESSAGE", "CHECKPOINT", "ERROR_MESSAGE":
-				// Known non-tool records do not affect pending tool pairing.
-			default:
-				// Unknown oversized record type: fail closed rather than
-				// risking a shifted CallID pair on subsequent GENERIC results.
-				return nil, true
-			}
-			return nil, false
+		window := b
+		if len(oversizedCarry) > 0 {
+			window = make([]byte, len(b)+len(oversizedCarry))
+			copy(window, b)
+			copy(window[len(b):], oversizedCarry)
+		}
+		if t := detectOversizedRecordType(window); t != "" {
+			oversizedType = t
+			oversizedCarry = nil
+			return
+		}
+		keep := min(oversizedScanOverlap, len(window))
+		oversizedCarry = append(oversizedCarry[:0], window[:keep]...)
+	}
+
+	promoteTailOversized := func() {
+		if tailOversized {
+			return
+		}
+		tailOversized = true
+		for _, c := range tailChunks {
+			scanOversizedChunk(c)
+		}
+		tailChunks = nil
+		tailLen = 0
+	}
+
+	resetTail := func() {
+		tailChunks = nil
+		tailLen = 0
+		tailHasNewline = false
+		tailOversized = false
+		oversizedType = ""
+		oversizedCarry = nil
+	}
+
+	assembleLine := func(left []byte) []byte {
+		complete := make([]byte, len(left)+tailLen)
+		n := copy(complete, left)
+		for i := len(tailChunks) - 1; i >= 0; i-- {
+			n += copy(complete[n:], tailChunks[i])
+		}
+		return complete
+	}
+
+	inspectNormal := func(line []byte) ([]pendingTool, bool, bool, error) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			return nil, false, false, nil
 		}
 		var probe struct {
 			StepIndex int           `json:"step_index"`
@@ -403,7 +460,7 @@ func seedPendingToolsBeforeOffset(path string, offset int64) ([]pendingTool, err
 			ToolCalls []agyToolCall `json:"tool_calls,omitempty"`
 		}
 		if json.Unmarshal(line, &probe) != nil {
-			return nil, false
+			return nil, false, false, nil
 		}
 		switch probe.Type {
 		case "PLANNER_RESPONSE":
@@ -413,38 +470,59 @@ func seedPendingToolsBeforeOffset(path string, offset int64) ([]pendingTool, err
 					continue
 				}
 				batch = append(batch, pendingTool{
-					callID: fmt.Sprintf("step-%d-tool-%d", probe.StepIndex, i),
-					name:   tc.Name,
+					callID:     fmt.Sprintf("step-%d-tool-%d", probe.StepIndex, i),
+					name:       tc.Name,
+					redactSlug: session.MatchCommandRedaction(marshalToolArgs(tc.Args)),
 				})
 			}
 			if genericCount >= len(batch) {
-				return nil, true
+				return nil, false, true, nil
 			}
-			return batch[genericCount:], true
+			return batch[genericCount:], false, true, nil
 		case "GENERIC":
 			genericCount++
 		}
-		return nil, false
+		return nil, false, false, nil
+	}
+
+	inspectOversized := func(recType string) ([]pendingTool, bool, bool, error) {
+		switch recType {
+		case "PLANNER_RESPONSE":
+			// TailJSONL skips oversized records, so this planner's command
+			// inputs are unavailable; mark unverifiedPlanner so subsequent
+			// GENERIC outputs are suppressed fail-closed.
+			return nil, true, true, nil
+		case "GENERIC":
+			genericCount++
+			return nil, false, false, nil
+		case "USER_INPUT", "SYSTEM_MESSAGE", "CHECKPOINT", "ERROR_MESSAGE":
+			// Known non-tool records do not affect pending tool pairing.
+			return nil, false, false, nil
+		default:
+			return nil, false, true, fmt.Errorf("cannot verify tool pairing past oversized record with unknown type")
+		}
 	}
 
 	for pos > 0 {
 		readStart := max(int64(0), pos-backwardChunkSize)
 		chunk := make([]byte, pos-readStart)
 		if _, err := f.ReadAt(chunk, readStart); err != nil && !errors.Is(err, io.EOF) {
-			return nil, fmt.Errorf("read transcript prefix: %w", err)
+			return nil, false, fmt.Errorf("read transcript prefix: %w", err)
 		}
 
 		lastNL := bytes.LastIndexByte(chunk, '\n')
 		if lastNL < 0 {
 			// Entire chunk lies inside one line.
-			if tailOversized || len(chunk)+len(tail) > maxPrefixLineBytes {
-				if !tailOversized {
-					tailEnd = suffixBytes(tail, oversizedHeadBytes)
-					tailOversized = true
-				}
-				tail = capBytes(chunk, oversizedHeadBytes)
+			nlBytes := 0
+			if tailHasNewline {
+				nlBytes = 1
+			}
+			if tailOversized || len(chunk)+tailLen+nlBytes > maxPrefixLineBytes {
+				promoteTailOversized()
+				scanOversizedChunk(chunk)
 			} else {
-				tail = append(chunk, tail...)
+				tailChunks = append(tailChunks, chunk)
+				tailLen += len(chunk)
 			}
 			pos = readStart
 			continue
@@ -452,29 +530,26 @@ func seedPendingToolsBeforeOffset(path string, offset int64) ([]pendingTool, err
 
 		// Rightmost fragment completes the carried tail line.
 		right := chunk[lastNL+1:]
-		if len(right) > 0 || len(tail) > 0 {
-			oversized := tailOversized || len(right)+len(tail) > maxPrefixLineBytes
-			var complete []byte
-			var endSnippet []byte
-			if oversized {
-				if tailOversized {
-					endSnippet = tailEnd
-				} else {
-					endSnippet = suffixBytes(tail, oversizedHeadBytes)
-				}
-				complete = concatCapped(right, tail, oversizedHeadBytes)
-			} else {
-				complete = make([]byte, len(right)+len(tail))
-				copy(complete, right)
-				copy(complete[len(right):], tail)
+		if len(right) > 0 || tailLen > 0 || tailOversized {
+			nlBytes := 0
+			if tailHasNewline {
+				nlBytes = 1
 			}
-			if pending, done := inspectLine(complete, endSnippet, oversized); done {
-				return pending, nil
+			if tailOversized || len(right)+tailLen+nlBytes > maxPrefixLineBytes {
+				promoteTailOversized()
+				scanOversizedChunk(right)
+				pending, unverified, done, inspectErr := inspectOversized(oversizedType)
+				if done {
+					return pending, unverified, inspectErr
+				}
+			} else {
+				pending, unverified, done, inspectErr := inspectNormal(assembleLine(right))
+				if done {
+					return pending, unverified, inspectErr
+				}
 			}
 		}
-		tail = nil
-		tailEnd = nil
-		tailOversized = false
+		resetTail()
 
 		// Walk remaining complete lines inside chunk from right to left.
 		end := lastNL
@@ -483,66 +558,106 @@ func seedPendingToolsBeforeOffset(path string, offset int64) ([]pendingTool, err
 			if prevNL < 0 {
 				break
 			}
-			if pending, done := inspectLine(chunk[prevNL+1:end], nil, false); done {
-				return pending, nil
+			pending, unverified, done, inspectErr := inspectNormal(chunk[prevNL+1 : end])
+			if done {
+				return pending, unverified, inspectErr
 			}
 			end = prevNL
 		}
 
-		// Slice before the first newline carries over to the next chunk left.
-		tail = append([]byte(nil), chunk[:end]...)
+		// Slice before the first newline carries over to the next chunk left,
+		// and its terminating newline sits at chunk[end].
+		tailHasNewline = true
+		if end > 0 {
+			prefix := append([]byte(nil), chunk[:end]...)
+			tailChunks = [][]byte{prefix}
+			tailLen = len(prefix)
+		}
 		pos = readStart
 	}
 
-	if len(tail) > 0 {
-		if pending, done := inspectLine(tail, tailEnd, tailOversized); done {
-			return pending, nil
+	if tailOversized {
+		pending, unverified, _, inspectErr := inspectOversized(oversizedType)
+		return pending, unverified, inspectErr
+	}
+	if tailLen > 0 {
+		nlBytes := 0
+		if tailHasNewline {
+			nlBytes = 1
+		}
+		if tailLen+nlBytes > maxPrefixLineBytes {
+			promoteTailOversized()
+			pending, unverified, _, inspectErr := inspectOversized(oversizedType)
+			return pending, unverified, inspectErr
+		}
+		pending, unverified, done, inspectErr := inspectNormal(assembleLine(nil))
+		if done {
+			return pending, unverified, inspectErr
 		}
 	}
-	return nil, nil
+	return nil, false, nil
 }
 
-func capBytes(b []byte, limit int) []byte {
-	if len(b) > limit {
-		b = b[:limit]
-	}
-	return append([]byte(nil), b...)
-}
-
-func suffixBytes(b []byte, limit int) []byte {
-	if len(b) > limit {
-		b = b[len(b)-limit:]
-	}
-	return append([]byte(nil), b...)
-}
-
-func concatCapped(left, right []byte, limit int) []byte {
-	if len(left) >= limit {
-		return capBytes(left, limit)
-	}
-	rem := limit - len(left)
-	if len(right) > rem {
-		right = right[:rem]
-	}
-	out := make([]byte, len(left)+len(right))
-	copy(out, left)
-	copy(out[len(left):], right)
-	return out
-}
-
-func detectOversizedRecordType(snippet []byte) string {
-	for _, recType := range []string{"PLANNER_RESPONSE", "GENERIC", "USER_INPUT", "SYSTEM_MESSAGE", "CHECKPOINT", "ERROR_MESSAGE"} {
-		if bytes.Contains(snippet, []byte(`"type":"`+recType+`"`)) || bytes.Contains(snippet, []byte(`"type": "`+recType+`"`)) {
-			return recType
+func detectOversizedRecordType(b []byte) string {
+	const key = `"type"`
+	for off := 0; off < len(b); {
+		idx := bytes.Index(b[off:], []byte(key))
+		if idx < 0 {
+			return ""
+		}
+		pos := off + idx
+		off = pos + len(key)
+		if pos > 0 && b[pos-1] == '\\' {
+			continue
+		}
+		i := off
+		for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n') {
+			i++
+		}
+		if i >= len(b) || b[i] != ':' {
+			continue
+		}
+		i++
+		for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n') {
+			i++
+		}
+		if i >= len(b) || b[i] != '"' {
+			continue
+		}
+		i++
+		for _, recType := range []string{"PLANNER_RESPONSE", "GENERIC", "USER_INPUT", "SYSTEM_MESSAGE", "CHECKPOINT", "ERROR_MESSAGE"} {
+			if len(b)-i > len(recType) && string(b[i:i+len(recType)]) == recType && b[i+len(recType)] == '"' {
+				return recType
+			}
 		}
 	}
 	return ""
 }
 
-func newAgyScanner(r io.Reader) *bufio.Scanner {
-	s := bufio.NewScanner(r)
-	s.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
-	return s
+func readMetadataLine(r *bufio.Reader) ([]byte, bool, error) {
+	var buf []byte
+	oversize := false
+	for {
+		frag, err := r.ReadSlice('\n')
+		if !oversize {
+			if len(buf)+len(frag) > maxPrefixLineBytes {
+				oversize = true
+				buf = nil
+			} else if len(buf) == 0 && err == nil {
+				// Fast path: full line fit in one buffer slice.
+				return bytes.TrimSpace(frag), false, nil
+			} else {
+				buf = append(buf, frag...)
+			}
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if oversize {
+			return nil, true, err
+		}
+		return bytes.TrimSpace(buf), false, err
+	}
 }
 
 func handleRead(p adapterprotocol.ReadParams) (*adapterprotocol.ReadResult, error) {
@@ -631,6 +746,9 @@ func readAntigravityPage(path string, offset, limit int64) ([]adapterprotocol.Ra
 	if parser.seedErr != nil {
 		return nil, offset, parser.seedErr
 	}
+	if parser.linesRead > 0 && len(entries) == 0 && parser.recognized == 0 {
+		return nil, offset, fmt.Errorf("antigravity transcript had %d records but produced no entries — parser may not match file format", parser.linesRead)
+	}
 	return entries, newOffset, nil
 }
 
@@ -691,22 +809,24 @@ func extractAntigravityMetadata(path string) (*adapterprotocol.SessionMetadata, 
 	}
 	defer func() { _ = f.Close() }()
 
-	scanner := newAgyScanner(f)
+	reader := bufio.NewReaderSize(f, 64*1024)
 	var model string
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			continue
+	for {
+		line, oversize, readErr := readMetadataLine(reader)
+		if len(line) > 0 && !oversize {
+			var probe struct {
+				Model string `json:"model,omitempty"`
+			}
+			if err := json.Unmarshal(line, &probe); err == nil && probe.Model != "" {
+				model = probe.Model
+			}
 		}
-		var probe struct {
-			Model string `json:"model,omitempty"`
+		if errors.Is(readErr, io.EOF) {
+			break
 		}
-		if err := json.Unmarshal(line, &probe); err == nil && probe.Model != "" {
-			model = probe.Model
+		if readErr != nil {
+			return nil, fmt.Errorf("error scanning session metadata: %w", readErr)
 		}
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("error scanning session metadata: %w", err)
 	}
 	return buildSessionMetadata(model), nil
 }
@@ -820,9 +940,17 @@ func findAntigravitySession(repoRoot, agentID, since, agentSessionID string) (st
 
 	if agentID != "" {
 		for _, c := range candidates {
-			if fileContains(c.path, agentID) {
+			found, readErr := fileContains(c.path, agentID)
+			if readErr != nil {
+				probeErrs = append(probeErrs, fmt.Errorf("search %s: %w", c.path, readErr))
+				continue
+			}
+			if found {
 				return c.path, nil
 			}
+		}
+		if len(probeErrs) > 0 {
+			return "", errors.Join(probeErrs...)
 		}
 		// Never fall back to an arbitrary sibling conversation when live
 		// capture requested a specific agentID without a native session ID.
@@ -890,22 +1018,42 @@ func findByConversationID(appDirs []string, repoRoot, conversationID string) (st
 	return "", errNoTranscript
 }
 
-func fileContains(path, needle string) bool {
+// fileContains performs a bounded streaming byte search so oversized (>10 MiB)
+// records never halt discovery and read errors propagate to the caller.
+func fileContains(path, needle string) (bool, error) {
 	if needle == "" {
-		return false
+		return false, nil
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer func() { _ = f.Close() }()
 
 	want := []byte(needle)
-	scanner := newAgyScanner(f)
-	for scanner.Scan() {
-		if bytes.Contains(scanner.Bytes(), want) {
-			return true
+	const chunkSize = 64 * 1024
+	buf := make([]byte, max(chunkSize, len(want)*2))
+	overlap := len(want) - 1
+	carry := 0
+
+	for {
+		n, readErr := f.Read(buf[carry:])
+		if n > 0 {
+			window := buf[:carry+n]
+			if bytes.Contains(window, want) {
+				return true, nil
+			}
+			if overlap > 0 {
+				keep := min(overlap, len(window))
+				copy(buf[:keep], window[len(window)-keep:])
+				carry = keep
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			return false, nil
+		}
+		if readErr != nil {
+			return false, readErr
 		}
 	}
-	return false
 }

@@ -394,43 +394,68 @@ func WorkspacesMatchRepo(workspacePaths []string, repoRoot string) bool {
 	if len(workspacePaths) == 0 || repoRoot == "" || !filepath.IsAbs(repoRoot) {
 		return false
 	}
-	canonRepo := canonicalPath(repoRoot)
-	repoCommon, repoIsGit := gitCommonDir(canonRepo)
+	canonRepo, err := canonicalPathChecked(repoRoot)
+	if err != nil {
+		return false
+	}
+	repoCommon, repoIsGit, err := gitCommonDir(canonRepo)
+	if err != nil {
+		return false
+	}
 	for _, ws := range workspacePaths {
 		if ws == "" || !filepath.IsAbs(ws) {
 			return false
 		}
-		canonWS := canonicalPath(ws)
-		if !pathWithin(canonRepo, canonWS) {
+		canonWS, wsCanonErr := canonicalPathChecked(ws)
+		if wsCanonErr != nil || !pathWithin(canonRepo, canonWS) {
 			return false
 		}
 		if repoIsGit {
-			wsCommon, wsIsGit := gitCommonDir(nearestExistingDir(canonWS))
-			if !wsIsGit || wsCommon != repoCommon {
+			startDir, dirErr := nearestExistingDir(canonWS)
+			if dirErr != nil {
 				return false
 			}
-		} else if hasNestedGitBelow(canonRepo, canonWS) {
-			return false
+			wsCommon, wsIsGit, gitErr := gitCommonDir(startDir)
+			if gitErr != nil || !wsIsGit || wsCommon != repoCommon {
+				return false
+			}
+		} else {
+			nested, nestedErr := hasNestedGitBelow(canonRepo, canonWS)
+			if nestedErr != nil || nested {
+				return false
+			}
 		}
 	}
 	return true
 }
 
 // HasGitBoundary reports whether dir itself is a Git repository root (has a
-// .git directory or file). Used by hook root discovery to avoid walking past
-// an uninitialized nested repository into an initialized enclosing repo.
+// .git directory or file) or cannot be inspected (fail closed so hook root
+// discovery never walks past an unreadable nested repository into an
+// initialized enclosing repo).
 func HasGitBoundary(dir string) bool {
 	if dir == "" || !filepath.IsAbs(dir) {
 		return false
 	}
 	_, err := os.Stat(filepath.Join(filepath.Clean(dir), ".git"))
-	return err == nil
+	if err == nil {
+		return true
+	}
+	return !errors.Is(err, fs.ErrNotExist)
 }
 
-func hasNestedGitBelow(parent, child string) bool {
-	for cur := nearestExistingDir(child); cur != "" && cur != parent; {
-		if HasGitBoundary(cur) {
-			return true
+func hasNestedGitBelow(parent, child string) (bool, error) {
+	start, err := nearestExistingDir(child)
+	if err != nil {
+		return true, err
+	}
+	for cur := start; cur != "" && cur != parent; {
+		_, statErr := os.Stat(filepath.Join(filepath.Clean(cur), ".git"))
+		if statErr == nil {
+			return true, nil
+		}
+		if !errors.Is(statErr, fs.ErrNotExist) {
+			return true, statErr
 		}
 		next := filepath.Dir(cur)
 		if next == cur {
@@ -438,17 +463,21 @@ func hasNestedGitBelow(parent, child string) bool {
 		}
 		cur = next
 	}
-	return false
+	return false, nil
 }
 
-func nearestExistingDir(p string) string {
+func nearestExistingDir(p string) (string, error) {
 	for cur := filepath.Clean(p); ; {
-		if _, err := os.Stat(cur); err == nil {
-			return cur
+		_, err := os.Stat(cur)
+		if err == nil {
+			return cur, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
-			return cur
+			return cur, nil
 		}
 		cur = parent
 	}
@@ -456,22 +485,59 @@ func nearestExistingDir(p string) string {
 
 // gitCommonDir walks up from dir to the nearest .git entry and returns its
 // resolved common directory (handling both normal repos and worktrees/submodules
-// whose .git is a gitdir pointer file).
-func gitCommonDir(dir string) (string, bool) {
-	for cur := canonicalPath(dir); ; cur = filepath.Dir(cur) {
+// whose .git is a gitdir pointer file). Non-ErrNotExist stat failures (such as
+// EACCES on a private nested repository) propagate so callers fail closed
+// instead of climbing into an enclosing repository.
+func gitCommonDir(dir string) (string, bool, error) {
+	start, err := canonicalPathChecked(dir)
+	if err != nil {
+		return "", false, err
+	}
+	for cur := start; ; cur = filepath.Dir(cur) {
 		dotGit := filepath.Join(cur, ".git")
-		info, err := os.Stat(dotGit)
-		if err == nil {
+		info, statErr := os.Stat(dotGit)
+		if statErr == nil {
 			if info.IsDir() {
-				return canonicalPath(dotGit), true
+				c, cErr := canonicalPathChecked(dotGit)
+				if cErr != nil {
+					return "", false, cErr
+				}
+				return c, true, nil
 			}
-			return gitCommonDirFromFile(dotGit, cur)
+			common, ok := gitCommonDirFromFile(dotGit, cur)
+			if !ok {
+				return "", false, fmt.Errorf("invalid gitdir file %s", dotGit)
+			}
+			return common, true, nil
+		}
+		if !errors.Is(statErr, fs.ErrNotExist) {
+			return "", false, statErr
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
-			return "", false
+			return "", false, nil
 		}
 	}
+}
+
+func canonicalPathChecked(p string) (string, error) {
+	clean := filepath.Clean(p)
+	resolved, err := filepath.EvalSymlinks(clean)
+	if err == nil {
+		return filepath.Clean(resolved), nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	parent, base := filepath.Dir(clean), filepath.Base(clean)
+	if parent == clean {
+		return clean, nil
+	}
+	canonParent, err := canonicalPathChecked(parent)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(canonParent, base), nil
 }
 
 func gitCommonDirFromFile(dotGit, base string) (string, bool) {
@@ -491,25 +557,24 @@ func gitCommonDirFromFile(dotGit, base string) (string, bool) {
 	}
 	data, err := os.ReadFile(filepath.Join(gitdir, "commondir"))
 	if err != nil {
-		return canonicalPath(gitdir), true
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", false
+		}
+		c, cErr := canonicalPathChecked(gitdir)
+		if cErr != nil {
+			return "", false
+		}
+		return c, true
 	}
 	common := strings.TrimSpace(string(data))
 	if !filepath.IsAbs(common) {
 		common = filepath.Join(gitdir, common)
 	}
-	return canonicalPath(common), true
-}
-
-func canonicalPath(p string) string {
-	clean := filepath.Clean(p)
-	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
-		return filepath.Clean(resolved)
+	c, cErr := canonicalPathChecked(common)
+	if cErr != nil {
+		return "", false
 	}
-	parent, base := filepath.Dir(clean), filepath.Base(clean)
-	if parent == clean {
-		return clean
-	}
-	return filepath.Join(canonicalPath(parent), base)
+	return c, true
 }
 
 func pathWithin(parent, child string) bool {

@@ -192,6 +192,18 @@ func TestResolveAntigravityProjectRoot_RefusesMultiRepoWorkspace(t *testing.T) {
 	// Workspace-less conversation (empty cwd & workspacePaths) must NOT inherit ambient OX_PROJECT_ROOT.
 	t.Setenv("OX_PROJECT_ROOT", repoA)
 	assert.Empty(t, resolveAntigravityProjectRoot(antigravityHookPayload{}))
+
+	// Symlink inside initialized repoA pointing to a subdirectory of an
+	// unrelated uninitialized Git repository must resolve symlinks BEFORE
+	// checking Git boundaries, so it stops at privateRepo/.git instead of
+	// walking lexically into repoA.
+	privateRepo := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(privateRepo, ".git"), 0o755))
+	privatePkg := filepath.Join(privateRepo, "sub", "pkg")
+	require.NoError(t, os.MkdirAll(privatePkg, 0o755))
+	linkInsideA := filepath.Join(repoA, "link-to-private")
+	require.NoError(t, os.Symlink(filepath.Join(privateRepo, "sub"), linkInsideA))
+	assert.Empty(t, resolveAntigravityProjectRoot(antigravityHookPayload{CWD: filepath.Join(linkInsideA, "pkg")}))
 }
 
 func TestReplaceEnvVar_OverridesAmbientProjectRoot(t *testing.T) {

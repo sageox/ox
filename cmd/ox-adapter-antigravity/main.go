@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/sageox/ox/pkg/adapterruntime"
@@ -126,7 +127,7 @@ func handleImportSession(p adapterprotocol.ImportSessionParams) (*adapterprotoco
 func handleCapturePrior(p adapterprotocol.CapturePriorParams) (*adapterprotocol.CapturePriorResult, error) {
 	sessionID := p.SessionID
 	if sessionID == "" {
-		sessionID = os.Getenv("ANTIGRAVITY_CONVERSATION_ID")
+		sessionID = strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
 	}
 	if sessionID == "" {
 		return nil, fmt.Errorf("--session-id or ANTIGRAVITY_CONVERSATION_ID is required for Antigravity capture-prior")

@@ -3,6 +3,7 @@ package nativeimport
 import (
 	"database/sql"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -113,4 +114,24 @@ func TestInspectAntigravity_RejectsInvalidWorkspaceURI(t *testing.T) {
 	_, err = InspectAntigravity(tPath)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "workspace")
+}
+
+func TestScopeClassifyStrict_RejectsClaudeSharedNotesFolder(t *testing.T) {
+	repo := t.TempDir()
+	cmd := exec.Command("git", "init", "-q")
+	cmd.Dir = repo
+	require.NoError(t, cmd.Run())
+
+	cfgDir, err := os.UserConfigDir()
+	require.NoError(t, err)
+	notesDir := filepath.Join(cfgDir, "Claude", "side-session-notes", "private-antigravity-notes")
+
+	scope, err := NewScope(repo)
+	require.NoError(t, err)
+
+	// Claude sessions treat Claude Desktop's shared notes folder as neutral,
+	// whereas Antigravity requires every listed workspace to belong to this repo.
+	assert.Equal(t, ThisRepo, scope.Classify([]string{repo, notesDir}))
+	assert.Equal(t, MixedRepos, scope.ClassifyStrict([]string{repo, notesDir}))
+	assert.Equal(t, ThisRepo, scope.ClassifyStrict([]string{repo}))
 }

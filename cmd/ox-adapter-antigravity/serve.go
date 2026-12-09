@@ -26,6 +26,7 @@ func handleServe(srv *adapterruntime.Server) {
 		log.Printf("file watcher unavailable: %v", err)
 	}
 	if fw != nil {
+		fw.SetPagedByteOffsets(true)
 		defer fw.Close()
 	}
 

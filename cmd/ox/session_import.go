@@ -1000,7 +1000,13 @@ func discoverImportSessions(opts importOptions, scope *nativeimport.Scope, ignor
 			continue
 		}
 		problem := ""
-		switch scope.Classify(s.CWDs) {
+		var membership nativeimport.Membership
+		if s.Agent == nativeimport.AgentAntigravity {
+			membership = scope.ClassifyStrict(s.CWDs)
+		} else {
+			membership = scope.Classify(s.CWDs)
+		}
+		switch membership {
 		case nativeimport.OtherRepo:
 			if underDir(s.CWDs, oxData) {
 				ignored.OxRuns++

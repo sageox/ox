@@ -3,8 +3,10 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -159,6 +161,61 @@ func TestFindAntigravitySession_StrictWorkspaceOwnership(t *testing.T) {
 	assert.ErrorIs(t, err, errNoTranscript)
 }
 
+func TestFindAntigravitySession_LargeRecordAndReadErrors(t *testing.T) {
+	appDir := t.TempDir()
+	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", appDir)
+	repoA := t.TempDir()
+
+	// Oversized (>10 MiB) record before the agentID marker must not halt
+	// discovery or metadata extraction.
+	convHuge := "66666666-6666-4666-8666-666666666666"
+	hugeContent := `{"step_index":0,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T10:00:00Z","content":"` + strings.Repeat("x", maxPrefixLineBytes+2048) + `"}` + "\n" +
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:01Z","model":"gemini-4-neon-xhigh","content":"Agent OxAfterHuge ready"}` + "\n"
+	writeTestTranscript(t, appDir, convHuge, hugeContent)
+	seedSummaryDB(t, appDir, []summarySeed{
+		{id: convHuge, workspaces: []string{"file://" + repoA}, modified: "2026-12-08 10:00:01+00:00"},
+	})
+
+	wantHuge, err := antigravitypaths.TranscriptPath(appDir, convHuge)
+	require.NoError(t, err)
+
+	got, err := findAntigravitySession(repoA, "OxAfterHuge", "", "")
+	require.NoError(t, err)
+	assert.Equal(t, wantHuge, got)
+
+	meta, err := extractAntigravityMetadata(wantHuge)
+	require.NoError(t, err)
+	assert.Equal(t, "gemini-4-neon-xhigh", meta.Model)
+
+	// Needle spanning a 64 KiB chunk boundary must still match.
+	boundaryFile := filepath.Join(t.TempDir(), "boundary.jsonl")
+	needle := "OxBoundary1234"
+	require.NoError(t, os.WriteFile(boundaryFile, []byte(strings.Repeat("a", 64*1024-4)+needle+"tail"), 0o600))
+	matched, err := fileContains(boundaryFile, needle)
+	require.NoError(t, err)
+	assert.True(t, matched)
+
+	// Unreadable candidate transcript must propagate its read error instead of
+	// returning verified absence (errNoTranscript).
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		errAppDir := t.TempDir()
+		t.Setenv("ANTIGRAVITY_APP_DATA_DIR", errAppDir)
+		convUnreadable := "77777777-7777-4777-8777-777777777777"
+		writeTestTranscript(t, errAppDir, convUnreadable, `{"step_index":0,"type":"USER_INPUT","content":"OxUnreadable"}`+"\n")
+		unreadablePath, pathErr := antigravitypaths.TranscriptPath(errAppDir, convUnreadable)
+		require.NoError(t, pathErr)
+		require.NoError(t, os.Chmod(unreadablePath, 0o000))
+		t.Cleanup(func() { _ = os.Chmod(unreadablePath, 0o600) })
+		seedSummaryDB(t, errAppDir, []summarySeed{
+			{id: convUnreadable, workspaces: []string{"file://" + repoA}, modified: "2026-12-08 10:00:02+00:00"},
+		})
+
+		_, err = findAntigravitySession(repoA, "OxUnreadable", "", "")
+		require.Error(t, err)
+		assert.False(t, errors.Is(err, errNoTranscript), "read errors must propagate rather than masquerading as errNoTranscript")
+	}
+}
+
 func TestHandleImportAndCapturePrior(t *testing.T) {
 	appDir := t.TempDir()
 	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", appDir)
@@ -282,6 +339,94 @@ func TestSeedPendingToolsBeforeOffset_SurvivesOversizedRecord(t *testing.T) {
 	require.Len(t, interveningEntries, 4)
 	assert.Equal(t, "step-1-tool-1", interveningEntries[3].CallID)
 	assert.Equal(t, "read_file", interveningEntries[3].ToolName)
+
+	// Oversized SYSTEM_MESSAGE whose "type" field sits in the middle of an
+	// >10 MiB record (far from both start and end) must still be recognized as
+	// non-tool and preserve pending tool calls.
+	half := strings.Repeat("y", maxPrefixLineBytes/2+2048)
+	hugeSysMiddle := `{"pad1":"` + half + `","type" : "SYSTEM_MESSAGE","pad2":"` + half + `"}` + "\n"
+	pathSysMiddle := filepath.Join(t.TempDir(), "transcript_sys_middle.jsonl")
+	require.NoError(t, os.WriteFile(pathSysMiddle, []byte(planner+hugeSysMiddle+secondGeneric), 0o600))
+	sysMiddleEntries, _, err := readAntigravityFile(pathSysMiddle)
+	require.NoError(t, err)
+	require.Len(t, sysMiddleEntries, 3)
+	assert.Equal(t, "step-1-tool-0", sysMiddleEntries[2].CallID)
+	assert.Equal(t, "run_command", sysMiddleEntries[2].ToolName)
+
+	// Oversized record with no recognizable "type" must return a pairing error
+	// instead of silently dropping pending tool calls.
+	hugeUnknown := `{"blob":"` + strings.Repeat("z", maxPrefixLineBytes+2048) + `"}` + "\n"
+	pathUnknown := filepath.Join(t.TempDir(), "transcript_unknown_oversized.jsonl")
+	require.NoError(t, os.WriteFile(pathUnknown, []byte(planner+hugeUnknown+secondGeneric), 0o600))
+	_, _, err = readAntigravityFile(pathUnknown)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unknown type")
+
+	// Oversized PLANNER_RESPONSE skipped by TailJSONL must suppress subsequent
+	// GENERIC output fail-closed until the next normal PLANNER_RESPONSE arrives.
+	hugePlanner := `{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:01Z","content":"` + strings.Repeat("p", maxPrefixLineBytes+2048) + `"}` + "\n"
+	opaqueResult := `{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T10:00:02Z","content":"opaque-secret-value"}` + "\n"
+	normalPlanner := `{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:03Z","tool_calls":[{"name":"read_file","args":{"Path":"\"ok.go\""}}]}` + "\n"
+	benignResult := `{"step_index":4,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T10:00:04Z","content":"package ok"}` + "\n"
+	pathHugePlanner := filepath.Join(t.TempDir(), "transcript_huge_planner.jsonl")
+	require.NoError(t, os.WriteFile(pathHugePlanner, []byte(hugePlanner+opaqueResult+normalPlanner+benignResult), 0o600))
+	hpEntries, _, err := readAntigravityFile(pathHugePlanner)
+	require.NoError(t, err)
+	require.Len(t, hpEntries, 3)
+	assert.Equal(t, unverifiedToolOutputRedaction, hpEntries[0].ToolOutput)
+	assert.NotContains(t, hpEntries[0].ToolOutput, "opaque-secret-value")
+	assert.Equal(t, "package ok", hpEntries[2].ToolOutput, "benign output must resume after next normal planner")
+
+	// Exact 10 MiB boundary parity (including terminating newline):
+	// bodyLen == maxPrefixLineBytes-1 (+'\n' == maxPrefixLineBytes) is accepted
+	// by BOTH forward and backward readers; bodyLen == maxPrefixLineBytes
+	// (+'\n' == maxPrefixLineBytes+1) is rejected as oversized by BOTH.
+	makePlannerOfBodyLen := func(bodyLen int) string {
+		prefix := `{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:01Z","tool_calls":[{"name":"read_file","args":{"Path":"\"b.go\""}}],"content":"`
+		suffix := `"}`
+		padLen := bodyLen - len(prefix) - len(suffix)
+		require.Greater(t, padLen, 0)
+		return prefix + strings.Repeat("m", padLen) + suffix + "\n"
+	}
+	acceptedPlanner := makePlannerOfBodyLen(maxPrefixLineBytes - 1)
+	pathAccepted := filepath.Join(t.TempDir(), "transcript_exact_accepted.jsonl")
+	require.NoError(t, os.WriteFile(pathAccepted, []byte(acceptedPlanner+benignResult), 0o600))
+	pendingAcc, unverifiedAcc, err := seedPendingToolsBeforeOffset(pathAccepted, int64(len(acceptedPlanner)))
+	require.NoError(t, err)
+	assert.False(t, unverifiedAcc)
+	require.Len(t, pendingAcc, 1)
+	assert.Equal(t, "step-1-tool-0", pendingAcc[0].callID)
+	accEntries, _, err := readAntigravityFile(pathAccepted)
+	require.NoError(t, err)
+	require.Len(t, accEntries, 3) // assistant + tool_use + tool_result
+
+	rejectedPlanner := makePlannerOfBodyLen(maxPrefixLineBytes)
+	pathRejected := filepath.Join(t.TempDir(), "transcript_exact_rejected.jsonl")
+	require.NoError(t, os.WriteFile(pathRejected, []byte(rejectedPlanner+opaqueResult), 0o600))
+	pendingRej, unverifiedRej, err := seedPendingToolsBeforeOffset(pathRejected, int64(len(rejectedPlanner)))
+	require.NoError(t, err)
+	assert.True(t, unverifiedRej, "planner with bodyLen == maxPrefixLineBytes (+newline > 10 MiB) must be treated as oversized by backward scan too")
+	assert.Empty(t, pendingRej)
+	rejEntries, _, err := readAntigravityFile(pathRejected)
+	require.NoError(t, err)
+	require.Len(t, rejEntries, 1)
+	assert.Equal(t, unverifiedToolOutputRedaction, rejEntries[0].ToolOutput)
+}
+
+func TestReadAntigravityPage_ReportsUnrecognizedFormat(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "unknown.jsonl")
+	require.NoError(t, os.WriteFile(path, []byte(`{"step_index":0,"type":"FUTURE_UNKNOWN_EVENT","content":"hello"}`+"\n"), 0o600))
+	_, _, err := readAntigravityPage(path, 0, defaultReadPageLimit)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "parser may not match")
+
+	// Recognized thinking-only PLANNER_RESPONSE remains valid empty on paged reads too.
+	thinkPath := filepath.Join(t.TempDir(), "thinking.jsonl")
+	require.NoError(t, os.WriteFile(thinkPath, []byte(`{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:00Z","thinking":"internal"}`+"\n"), 0o600))
+	entries, newOffset, err := readAntigravityPage(thinkPath, 0, defaultReadPageLimit)
+	require.NoError(t, err)
+	assert.Empty(t, entries)
+	assert.Greater(t, newOffset, int64(0))
 }
 
 func TestAntigravityRunCommand_WholeOutputRedactedByRawWriter(t *testing.T) {
@@ -322,6 +467,20 @@ func TestAntigravityRunCommand_WholeOutputRedactedByRawWriter(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(data), "super-opaque-unprefixed-password-value")
 	assert.Contains(t, string(data), "[REDACTED:credential-output:op-item-get]")
+
+	// Across a recording boundary: when recording starts AFTER the op item get
+	// PLANNER_RESPONSE and only reads the GENERIC result via readAntigravityFromOffset,
+	// the opaque credential output MUST still be redacted using the seeded call
+	// classification without copying the pre-recording command into the transcript.
+	step0 := `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-08T10:00:00Z","content":"fetch db password"}` + "\n"
+	step1 := `{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:01Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"op item get prod-db --fields password\""}}]}` + "\n"
+	boundaryOffset := int64(len(step0) + len(step1))
+	incEntries, _, err := readAntigravityFromOffset(transcript, boundaryOffset)
+	require.NoError(t, err)
+	require.Len(t, incEntries, 1)
+	assert.Equal(t, "step-1-tool-0", incEntries[0].CallID)
+	assert.Equal(t, "[REDACTED:credential-output:op-item-get]", incEntries[0].ToolOutput)
+	assert.Empty(t, incEntries[0].ToolInput, "pre-recording command must not be copied into the recorded transcript")
 }
 
 type summarySeed struct {

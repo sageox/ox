@@ -59,18 +59,28 @@ func knownAgentBinaries() []string {
 // so we find the correct agent quickly without scanning all known names.
 //
 // Returns the matching ancestor PID, or os.Getppid() as fallback if no agent found.
+func agentEnvHint(agentEnv string) string {
+	agentEnv = strings.TrimSpace(agentEnv)
+	if agentEnv == "" {
+		return ""
+	}
+	if at := agentx.ResolveAgentENV(agentEnv); at != agentx.AgentTypeUnknown {
+		return string(at)
+	}
+	// Only accept explicitly known binary aliases when agentx cannot resolve
+	// AGENT_ENV; never turn an arbitrary unresolved string (e.g. "sh") into a
+	// process-name prefix that could match a transient wrapper shell.
+	lower := strings.ToLower(agentEnv)
+	if _, ok := agentBinaryAliases[lower]; ok {
+		return lower
+	}
+	return ""
+}
+
 func FindAgentAncestorPID() int {
 	// If AGENT_ENV is set, resolve it to a binary name and use as a hint.
 	// This avoids scanning all known agent names on every hook call.
-	hint := ""
-	if agentEnv := strings.TrimSpace(os.Getenv("AGENT_ENV")); agentEnv != "" {
-		at := agentx.ResolveAgentENV(agentEnv)
-		if at != agentx.AgentTypeUnknown {
-			hint = string(at)
-		} else {
-			hint = strings.ToLower(agentEnv)
-		}
-	}
+	hint := agentEnvHint(os.Getenv("AGENT_ENV"))
 	return findAgentAncestorFrom(os.Getppid(), hint)
 }
 

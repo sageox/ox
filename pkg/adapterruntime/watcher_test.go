@@ -268,3 +268,80 @@ func TestFileWatcher_Close(t *testing.T) {
 		t.Errorf("sessions not cleared after Close: got %d", count)
 	}
 }
+
+func TestFileWatcher_DrainsMultiplePagesWhenPagedByteOffsetsEnabled(t *testing.T) {
+	dir := t.TempDir()
+	sessionFile := filepath.Join(dir, "session.jsonl")
+	// Initial empty file, then one write of 20 bytes split across two 10-byte pages.
+	if err := os.WriteFile(sessionFile, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	readFn := func(file string, offset int64) ([]adapterprotocol.RawEntry, int64, error) {
+		switch offset {
+		case 0:
+			return []adapterprotocol.RawEntry{{Role: "user", Content: "page-1"}}, 10, nil
+		case 10:
+			return []adapterprotocol.RawEntry{{Role: "assistant", Content: "page-2"}}, 20, nil
+		default:
+			return nil, offset, nil
+		}
+	}
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+
+	fw, err := NewFileWatcher(&Writer{w: w}, readFn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fw.SetPagedByteOffsets(true)
+	fw.debounce = 20 * time.Millisecond
+	defer fw.Close()
+
+	if err := fw.Watch("agent-paged", sessionFile, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Single write producing two pages must emit both bounded events without a second write.
+	if err := os.WriteFile(sessionFile, []byte("0123456789abcdefghij"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	events := make(chan adapterprotocol.Event, 4)
+	go func() {
+		dec := json.NewDecoder(r)
+		for range 2 {
+			var ev adapterprotocol.Event
+			if err := dec.Decode(&ev); err != nil {
+				return
+			}
+			events <- ev
+		}
+	}()
+
+	var got []adapterprotocol.EntriesEventData
+	for range 2 {
+		select {
+		case ev := <-events:
+			var d adapterprotocol.EntriesEventData
+			if err := json.Unmarshal(ev.Data, &d); err != nil {
+				t.Fatalf("unmarshal event data: %v", err)
+			}
+			got = append(got, d)
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for paged events; got %d of 2", len(got))
+		}
+	}
+
+	if got[0].NewOffset != 10 || got[0].Seq != 1 || got[0].Entries[0].Content != "page-1" {
+		t.Errorf("page 1 mismatch: %+v", got[0])
+	}
+	if got[1].NewOffset != 20 || got[1].Seq != 2 || got[1].Entries[0].Content != "page-2" {
+		t.Errorf("page 2 mismatch: %+v", got[1])
+	}
+}

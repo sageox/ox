@@ -121,7 +121,7 @@ func TestExternalAdapter_CustomAppDataDirThroughSanitizedEnv(t *testing.T) {
 	convID := "7d6839f2-51fc-40e4-b601-2eeb61a65364"
 	wantPath := writeTestTranscript(t, customDir, convID, `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-08T10:00:00Z","content":"custom root"}`+"\n")
 	seedSummaryDB(t, customDir, []summarySeed{
-		{id: convID, workspaces: []string{"file://" + repo}, modified: "2026-12-08 10:00:00+00:00"},
+		{id: convID, workspaces: []string{repo}, modified: "2026-12-08 10:00:00+00:00"},
 	})
 
 	// Isolate HOME away from customDir so discovery succeeds ONLY if

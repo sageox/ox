@@ -267,7 +267,11 @@ func findInitializedProjectRootFrom(startDir string) string {
 	if startDir == "" || !filepath.IsAbs(startDir) {
 		return ""
 	}
-	cur := filepath.Clean(startDir)
+	// Resolve symlinks before walking ancestors so a symlink inside an
+	// initialized repo pointing into an unrelated Git repository checks that
+	// repository's real ancestors (and stops at its .git boundary) rather than
+	// walking lexically into the symlink's parent repo.
+	cur := resolveSymlinksForWalk(startDir)
 	for {
 		if config.IsInitialized(cur) {
 			if evaled, err := filepath.EvalSymlinks(cur); err == nil {
@@ -287,6 +291,18 @@ func findInitializedProjectRootFrom(startDir string) string {
 		}
 		cur = parent
 	}
+}
+
+func resolveSymlinksForWalk(p string) string {
+	clean := filepath.Clean(p)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		return filepath.Clean(resolved)
+	}
+	parent, base := filepath.Dir(clean), filepath.Base(clean)
+	if parent == clean {
+		return clean
+	}
+	return filepath.Join(resolveSymlinksForWalk(parent), base)
 }
 
 func writeAntigravityJSON(w io.Writer, v antigravityHookOutput) error {
