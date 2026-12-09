@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### New
+
+- **Publish an Attest run to a repo you name** — `ox attest publish --repo repo_<uuid>` sends the run to that SageOx repo instead of the one the current checkout is registered to, and works outside any checkout. One repository holding several test suites can now publish each to its own team's repo. An interrupted publication resumes only against the repo it started with; without `--repo`, nothing changes.
+
 ### Improved
 
 - **Teammates' cursors in a plan review show who they are, then get out of the way** — each cursor now carries that person's avatar and name. Held still, the name tucks behind the avatar until you point near it, and after 30 seconds the cursor fades from your screen until its owner moves again.

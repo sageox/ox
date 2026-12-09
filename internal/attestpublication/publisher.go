@@ -57,6 +57,9 @@ func (publisher Publisher) publish(ctx context.Context, repoID, journalPath stri
 	}
 	var run Run
 	if err == nil {
+		if err := journal.bindDestination(repoID); err != nil {
+			return PublishResult{}, err
+		}
 		if err := journal.Matches(archive); err != nil {
 			return PublishResult{}, err
 		}
@@ -115,6 +118,7 @@ func (publisher Publisher) publish(ctx context.Context, repoID, journalPath stri
 	} else {
 		journal, err = NewPendingJournal(archive)
 		journal.state = state
+		journal.RepoID = repoID
 		if err != nil {
 			return PublishResult{}, err
 		}

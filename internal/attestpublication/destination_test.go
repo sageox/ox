@@ -1,0 +1,153 @@
+package attestpublication
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const (
+	destinationRepoA = "repo_01936d5a-0000-7abc-8def-0123456789ab"
+	destinationRepoB = "repo_01936d5a-0001-7abc-8def-0123456789ab"
+	destinationRunID = "bdd_00000000-0000-7000-8000-000000000001"
+)
+
+// destinationServer answers create and status for any repo with a published
+// run, and records the repo each request named.
+func destinationServer(t *testing.T, pkg Package) (*httptest.Server, *[]string) {
+	t.Helper()
+	var repos []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/repos/"), "/")
+		repos = append(repos, parts[0])
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+			"run_id": destinationRunID, "status": "published", "source_run_id": pkg.Run.SourceRunID,
+			"corpus_key": pkg.Run.Corpus.Key, "created_at": "2026-01-01T00:00:00Z", "diagnostics": []any{},
+		}})
+	}))
+	t.Cleanup(server.Close)
+	return server, &repos
+}
+
+func journaledRepoID(t *testing.T, journalPath string) (string, bool) {
+	t.Helper()
+	raw, err := os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	value, present := fields["repo_id"]
+	if !present {
+		return "", false
+	}
+	var repoID string
+	if err := json.Unmarshal(value, &repoID); err != nil {
+		t.Fatal(err)
+	}
+	return repoID, true
+}
+
+// --- Destination binding of the resume journal ---
+
+// Failure prevented: a retry that names another repo silently continues a
+// publication that belongs to the first one, or creates a second run from a
+// journal that describes the first.
+func TestPublishJournalsDestinationAndRefusesAnother(t *testing.T) {
+	pkg := testPackage(t)
+	server, repos := destinationServer(t, pkg)
+	publisher := Publisher{Control: &ControlClient{BaseURL: server.URL, Token: "token", HTTP: server.Client()}, Transfer: &fakeMultipart{}, Sleep: func(time.Duration) {}}
+	journalPath := filepath.Join(t.TempDir(), "journal.json")
+
+	if _, err := publisher.Publish(context.Background(), destinationRepoA, journalPath, pkg); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := journaledRepoID(t, journalPath); got != destinationRepoA {
+		t.Fatalf("journaled repo_id = %q, want %q", got, destinationRepoA)
+	}
+	before, err := os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestsBefore := len(*repos)
+
+	_, err = publisher.Publish(context.Background(), destinationRepoB, journalPath, pkg)
+	if !errors.Is(err, ErrDestinationMismatch) {
+		t.Fatalf("resume against another repo: error = %v, want ErrDestinationMismatch", err)
+	}
+	for _, want := range []string{destinationRepoA, destinationRepoB} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal %q does not name %s", err, want)
+		}
+	}
+	if len(*repos) != requestsBefore {
+		t.Errorf("refused resume still sent %d request(s) to %v", len(*repos)-requestsBefore, (*repos)[requestsBefore:])
+	}
+	after, err := os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Error("refused resume rewrote the journal")
+	}
+
+	// The refusal must not poison the journal for its real destination.
+	if _, err := publisher.Publish(context.Background(), destinationRepoA, journalPath, pkg); err != nil {
+		t.Fatalf("resume against the original repo after a refusal: %v", err)
+	}
+	for _, repo := range *repos {
+		if repo != destinationRepoA {
+			t.Errorf("request reached repo %s, want only %s", repo, destinationRepoA)
+		}
+	}
+}
+
+// Failure prevented: an upgrade strands every publication interrupted under
+// the previous release, whose journals carry no destination.
+func TestJournalWithoutDestinationResumesAndAdoptsIt(t *testing.T) {
+	pkg := testPackage(t)
+	journalPath := filepath.Join(t.TempDir(), "journal.json")
+	// Written as the previous release wrote it: pending, create not yet
+	// acknowledged, and no repo_id key at all.
+	legacy, err := json.Marshal(map[string]any{
+		"version": 1, "run_id": "", "source_run_id": pkg.Run.SourceRunID, "archive_path": pkg.ArchivePath,
+		"binding":   map[string]any{"manifest_sha256": pkg.ManifestSHA256, "archive_sha256": pkg.ArchiveSHA256, "archive_size_bytes": pkg.ArchiveSizeBytes},
+		"upload_id": "", "parts": nil, "intent_expires_at": "0001-01-01T00:00:00Z", "completed": false,
+		"idempotency_key": "0123456789abcdef0123456789abcdef",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(journalPath, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := journaledRepoID(t, journalPath); present {
+		t.Fatal("fixture is not a pre-destination journal")
+	}
+
+	server, repos := destinationServer(t, pkg)
+	publisher := Publisher{Control: &ControlClient{BaseURL: server.URL, Token: "token", HTTP: server.Client()}, Transfer: &fakeMultipart{}, Sleep: func(time.Duration) {}}
+	result, err := publisher.Publish(context.Background(), destinationRepoA, journalPath, pkg)
+	if err != nil {
+		t.Fatalf("journal without a destination did not resume: %v", err)
+	}
+	if result.Run.Status != "published" || len(*repos) == 0 {
+		t.Fatalf("resume status = %q after %d request(s)", result.Run.Status, len(*repos))
+	}
+	if got, _ := journaledRepoID(t, journalPath); got != destinationRepoA {
+		t.Fatalf("resumed journal repo_id = %q, want the destination it resumed against", got)
+	}
+	if _, err := publisher.Publish(context.Background(), destinationRepoB, journalPath, pkg); !errors.Is(err, ErrDestinationMismatch) {
+		t.Fatalf("adopted destination was not enforced: %v", err)
+	}
+}
