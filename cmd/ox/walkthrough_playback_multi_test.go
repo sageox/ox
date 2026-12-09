@@ -389,10 +389,25 @@ func TestLiveWalkthroughMalformedAttributionPreservesMoments(t *testing.T) {
 	})
 	srv := startPlaybackServer(t, artifact)
 	usePlaybackProject(t, srv)
-	txt, d, _ := runWalkthrough(t)
-	require.NotContains(t, txt, "participants:")
-	require.NotContains(t, txt, "by:")
+	raw, d, _ := runWalkthrough(t)
 	require.Len(t, d.Moments, 5, "malformed actor/speaker must not drop valid moments")
+
+	var decoded map[string]any
+	require.NoError(t, json.Unmarshal([]byte(raw), &decoded))
+	dataMap, ok := decoded["data"].(map[string]any)
+	require.True(t, ok)
+	require.NotContains(t, dataMap, "participants")
+	momentsList, ok := dataMap["moments"].([]any)
+	require.True(t, ok)
+	m0, ok := momentsList[0].(map[string]any)
+	require.True(t, ok)
+	require.NotContains(t, m0, "actor")
+	require.NotContains(t, m0, "speaker")
+
+	rendered := renderLiveText(t, artifact)
+	require.NotContains(t, rendered, "participants:")
+	require.NotContains(t, rendered, "by:")
+	require.NotContains(t, rendered, "speaker:")
 }
 
 func TestLiveWalkthroughDuplicateDisplayNamesDisambiguated(t *testing.T) {
