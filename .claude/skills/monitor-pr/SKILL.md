@@ -54,35 +54,27 @@ PR=<number>; OWNER=<owner>; REPO=<repo>
 last=""
 while true; do
   head='?' total='?' failing='?' pending='?' required='?'
-  if checks=$(gh pr view "$PR" --repo "$OWNER/$REPO" --json headRefOid,statusCheckRollup 2>/dev/null) &&
-    counts=$(jq -er '
-      def outcome:
-        if .__typename == "CheckRun" then
-          if .status == "COMPLETED" then
-            .conclusion | select(IN("SUCCESS", "SKIPPED", "NEUTRAL", "ACTION_REQUIRED",
-              "CANCELLED", "FAILURE", "STALE", "STARTUP_FAILURE", "TIMED_OUT"))
-          else
-            select(.status | IN("EXPECTED", "IN_PROGRESS", "PENDING", "QUEUED", "REQUESTED", "WAITING"))
-            | "PENDING"
-          end
-        elif .__typename == "StatusContext" then
-          .state | select(IN("SUCCESS", "ERROR", "EXPECTED", "FAILURE", "PENDING"))
-          | if . == "EXPECTED" then "PENDING" else . end
-        else empty end;
+  if snapshot=$(gh pr view "$PR" --repo "$OWNER/$REPO" --json headRefOid,statusCheckRollup 2>/dev/null) &&
+    rollup=$(jq -er '
       select(.headRefOid | type == "string" and test("^[0-9a-f]{40}$"))
-      | .headRefOid as $head
-      | .statusCheckRollup
-      | select(type == "array")
-      | map(. as $check | {check: $check, outcome: ([outcome] | first)})
-      | select(all(.[]; .outcome != null))
-      | map(select(.check.__typename == "CheckRun" and .check.workflowName == "CI"
-          and .check.name == "test")) as $required
-      | [$head, length,
-         (map(select(.outcome | IN("SUCCESS", "SKIPPED", "NEUTRAL", "PENDING") | not)) | length),
-         (map(select(.outcome == "PENDING")) | length),
-         (if ($required | length > 0 and all(.[]; .outcome == "SUCCESS")) then "pass" else "waiting" end)]
-      | @tsv' <<<"$checks" 2>/dev/null); then
-    read -r head total failing pending required <<<"$counts"
+      | select(.statusCheckRollup | type == "array")
+      | [.headRefOid, (.statusCheckRollup | length)] | @tsv' <<<"$snapshot" 2>/dev/null); then
+    read -r head reported <<<"$rollup"
+    if [ "$reported" = "0" ]; then
+      total=0 failing=0 pending=0 required=waiting
+    # gh pr checks paginates and keeps the latest attempt for each check.
+    elif checks=$(gh pr checks "$PR" --repo "$OWNER/$REPO" --json workflow,name,bucket 2>/dev/null) &&
+      counts=$(jq -er '
+        select(type == "array" and length > 0 and all(.[];
+          (.workflow | type == "string") and (.name | type == "string")
+          and (.bucket | IN("pass", "fail", "pending", "skipping", "cancel"))))
+        | map(select(.workflow == "CI" and .name == "test")) as $required
+        | [length, (map(select(.bucket | IN("fail", "cancel"))) | length),
+           (map(select(.bucket == "pending")) | length),
+           (if ($required | length > 0 and all(.[]; .bucket == "pass")) then "pass" else "waiting" end)]
+        | @tsv' <<<"$checks" 2>/dev/null); then
+      read -r total failing pending required <<<"$counts"
+    fi
   fi
   unresolved=$(
     set -o pipefail
@@ -114,7 +106,7 @@ while true; do
   if [ "$state" != "$last" ]; then
     if [ "$required" = "pass" ] &&
       [ "$failing" = "0" ] && [ "$pending" = "0" ] && [ "$unresolved" = "0" ]; then
-      echo "clean: CI / test passed, no failing or pending checks, zero unresolved threads"
+      echo "clean: CI / test passed, no failing or pending checks, zero unresolved threads, head=$head"
     else
       echo "change: $state — triage needed"
     fi
@@ -280,9 +272,9 @@ installed on the repo, or the PR carries the `no-greptile` label).
 
 When the monitor emits `clean: ...`:
 
-1. Run step 7 if you have not already — re-trigger Greptile and let the
-   final-state review land. If it opens new threads, you are not clean;
-   go back to step 3.
+1. Check that step 7 covered the head named in the `clean:` event. If it
+   has not covered that head, follow step 7 and wait for the review of
+   that commit. If it opens new threads, go back to step 3.
 2. `TaskStop` the monitor.
 3. Report a summary: what was fixed, what was intentionally skipped and
    why (one bullet per skipped thread), final check + thread counts, and
