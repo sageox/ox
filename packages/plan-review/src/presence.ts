@@ -298,7 +298,10 @@ export function startPresence(port: HostPort, transport: PresenceTransport, revi
 
   // draw puts a cursor where the document placed each pointer, offset by the
   // frame's box and clipped to it, in the stage its stillness puts it in.
-  function draw() {
+  // applied is true when the document has just answered with new placements:
+  // only then does a peer's move start its glide, so a redraw that comes
+  // first, for a name or a stage, cannot spend the glide on the old place.
+  function draw(applied = false) {
     let b = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
     if (frame) {
       // the framed document's viewport: the frame's box inside its border
@@ -327,8 +330,8 @@ export function startPresence(port: HostPort, transport: PresenceTransport, revi
       const stage = stageOf(idle, style, shown.length);
       // p and me are both in the document's viewport, so the frame's offset cancels
       const isNamed = named(stage, !!me && isNear(me.x, me.y, p.x, p.y), style);
-      // a glide outlasts this draw: a redraw for a name or a stage must not cut it short
-      if (glide.has(p.key)) c.glideUntil = now + GLIDE;
+      // a glide outlasts this draw: a later redraw must not cut it short
+      if (applied && glide.has(p.key)) c.glideUntil = now + GLIDE;
       c.el.className = 'rev-cursor ' + color(peer.user) + (isNamed ? ' rev-named' : '') + (now < c.glideUntil ? ' rev-glide' : '');
       // a cursor that arrives, or comes back from a fade, blooms in from the arrow's tip
       if (style !== 'original' && stage !== 'faded' && (fresh || c.stage === 'faded')) {
@@ -341,10 +344,10 @@ export function startPresence(port: HostPort, transport: PresenceTransport, revi
       const ends = stageEndsIn(idle, style, shown.length);
       if (ends !== null && (next === null || ends < next)) next = ends;
     });
-    glide.clear();
+    if (applied) glide.clear();
     cursors.forEach((c, k) => { if (!drawn.has(k)) { c.el.remove(); cursors.delete(k); } });
     clearTimeout(wake);
-    wake = next === null ? undefined : setTimeout(draw, next + 16);
+    wake = next === null ? undefined : setTimeout(() => draw(), next + 16);
   }
   function make(): Drawn {
     const el = document.createElement('div');
@@ -395,13 +398,13 @@ export function startPresence(port: HostPort, transport: PresenceTransport, revi
     },
     located(points) {
       placed = points;
-      draw();
+      draw(true);
     },
     ready() {
       tinted = ''; // a document that loaded again has tinted nothing
       update();
     },
-    reposition: draw,
+    reposition: () => draw(),
     leave() {
       if (gone) return;
       gone = true;

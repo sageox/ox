@@ -1767,7 +1767,7 @@
         here.appendChild(note);
       }
     }
-    function draw() {
+    function draw(applied = false) {
       let b = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
       if (frame) {
         const r = frame.getBoundingClientRect(), left = r.left + frame.clientLeft, top = r.top + frame.clientTop;
@@ -1793,7 +1793,7 @@
         const idle = now - (movedAt.get(id) ?? now);
         const stage = stageOf(idle, style, shown.length);
         const isNamed = named(stage, !!me && isNear(me.x, me.y, p.x, p.y), style);
-        if (glide.has(p.key)) c.glideUntil = now + GLIDE;
+        if (applied && glide.has(p.key)) c.glideUntil = now + GLIDE;
         c.el.className = "rev-cursor " + color(peer.user) + (isNamed ? " rev-named" : "") + (now < c.glideUntil ? " rev-glide" : "");
         if (style !== "original" && stage !== "faded" && (fresh || c.stage === "faded")) {
           c.bloom = !c.bloom;
@@ -1805,7 +1805,7 @@
         const ends = stageEndsIn(idle, style, shown.length);
         if (ends !== null && (next === null || ends < next)) next = ends;
       });
-      glide.clear();
+      if (applied) glide.clear();
       cursors.forEach((c, k) => {
         if (!drawn.has(k)) {
           c.el.remove();
@@ -1813,7 +1813,7 @@
         }
       });
       clearTimeout(wake);
-      wake = next === null ? void 0 : setTimeout(draw, next + 16);
+      wake = next === null ? void 0 : setTimeout(() => draw(), next + 16);
     }
     function make() {
       const el = document.createElement("div");
@@ -1859,13 +1859,13 @@
       },
       located(points) {
         placed = points;
-        draw();
+        draw(true);
       },
       ready() {
         tinted = "";
         update();
       },
-      reposition: draw,
+      reposition: () => draw(),
       leave() {
         if (gone) return;
         gone = true;
