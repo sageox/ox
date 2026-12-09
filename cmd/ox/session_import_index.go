@@ -460,6 +460,9 @@ func (idx *importIndex) classify(s nativeimport.Session, now time.Time) (importS
 	key := keyFor(s.Agent, s.NativeID)
 	switch {
 	case s.InFlight && now.Sub(s.ModTime) < importStaleTurn:
+		if s.Agent == nativeimport.AgentAntigravity {
+			return stateInProgress, "an Antigravity turn is still in flight"
+		}
 		return stateInProgress, "a Codex turn is still in flight"
 	case now.Sub(s.ModTime) < importQuietPeriod:
 		return stateInProgress, "changed in the last 30 minutes"

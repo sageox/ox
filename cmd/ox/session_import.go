@@ -37,8 +37,8 @@ import (
 
 var sessionImportCmd = &cobra.Command{
 	Use:   "import",
-	Short: "Upload past Claude Code and Codex sessions from this repo to the Ledger",
-	Long: `Upload the Claude Code and Codex sessions you ran in this repo before SageOx,
+	Short: "Upload past Claude Code, Codex, and Antigravity sessions from this repo to the Ledger",
+	Long: `Upload the Claude Code, Codex, and Antigravity sessions you ran in this repo before SageOx,
 or with recording off, to the team's Ledger.
 
 The import shows a preview first: which sessions are ready, and which are
@@ -84,7 +84,7 @@ func init() {
 
 // addSessionImportFlags registers selection and publication limits shared by all import commands.
 func addSessionImportFlags(f *pflag.FlagSet) {
-	f.String("agent", "", "only sessions from this tool: claude or codex")
+	f.String("agent", "", "only sessions from this tool: claude, codex, or antigravity")
 	f.String("since", "", "only sessions active within this window (7d, 48h) or since a date (2026-09-01)")
 	f.StringSlice("session", nil, "import exactly these sessions, by native session ID or a unique prefix of 8+ characters")
 	f.String("summarizer", "", "summarize with this CLI instead of each session's own: claude or codex")
@@ -295,10 +295,10 @@ func parseImportOptions(cmd *cobra.Command) (importOptions, *importFailure) {
 	agent, _ := cmd.Flags().GetString("agent")
 	var ok bool
 	if o.agent, ok = parseImportAgent(agent); !ok {
-		return bad("--agent must be claude or codex")
+		return bad("--agent must be claude, codex, or antigravity")
 	}
 	summarizer, _ := cmd.Flags().GetString("summarizer")
-	if o.summarizer, ok = parseImportAgent(summarizer); !ok {
+	if o.summarizer, ok = parseImportSummarizer(summarizer); !ok {
 		return bad("--summarizer must be claude or codex")
 	}
 	if since, _ := cmd.Flags().GetString("since"); since != "" {
@@ -317,6 +317,20 @@ func parseImportOptions(cmd *cobra.Command) (importOptions, *importFailure) {
 }
 
 func parseImportAgent(value string) (nativeimport.Agent, bool) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "":
+		return "", true
+	case "claude", "claude-code":
+		return nativeimport.AgentClaude, true
+	case "codex":
+		return nativeimport.AgentCodex, true
+	case "antigravity", "agy", "antigravity-cli":
+		return nativeimport.AgentAntigravity, true
+	}
+	return "", false
+}
+
+func parseImportSummarizer(value string) (nativeimport.Agent, bool) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "":
 		return "", true
@@ -800,9 +814,23 @@ func planImport(ctx context.Context, opts importOptions, env *importEnv) ([]*imp
 	env.verdicts = loadImportVerdicts(env.ledgerPath)
 	now := env.deps.now()
 	usable := map[nativeimport.Agent]bool{}
+	isUsable := func(a nativeimport.Agent) bool {
+		if _, seen := usable[a]; !seen {
+			usable[a] = env.deps.usable(a)
+		}
+		return usable[a]
+	}
 	summarizerFor := func(s nativeimport.Session) nativeimport.Agent {
 		if env.summarizer != "" {
 			return env.summarizer
+		}
+		if s.Agent == nativeimport.AgentAntigravity {
+			for _, candidate := range []nativeimport.Agent{nativeimport.AgentClaude, nativeimport.AgentCodex} {
+				if isUsable(candidate) {
+					return candidate
+				}
+			}
+			return nativeimport.AgentClaude
 		}
 		return s.Agent
 	}
@@ -835,10 +863,7 @@ func planImport(ctx context.Context, opts importOptions, env *importEnv) ([]*imp
 			}
 		}
 		if c.State == stateReady {
-			if _, seen := usable[c.Summarizer]; !seen {
-				usable[c.Summarizer] = env.deps.usable(c.Summarizer)
-			}
-			if !usable[c.Summarizer] {
+			if !isUsable(c.Summarizer) {
 				c.State = stateNeedsSummarizer
 				c.Reason = fmt.Sprintf("the %s CLI is not installed or not logged in; use --summarizer", c.Summarizer)
 			}
@@ -866,22 +891,32 @@ type discoveredSession struct {
 	problem string
 }
 
-// importStoreRoots returns where to find the Claude Code projects and the Codex
-// home: this machine's stores, or a test-data directory standing in for them.
-// A test-data directory holding neither is refused, never read as empty.
-func importStoreRoots(opts importOptions) (claude, codex func() (string, error), err error) {
+// importStoreRoots returns where to find the Claude Code projects, Codex home,
+// and Antigravity app data directories: this machine's stores, or a test-data
+// directory standing in for them. A test-data directory holding none is
+// refused, never read as empty.
+func importStoreRoots(opts importOptions) (claude, codex func() (string, error), antigravity func() ([]string, error), err error) {
 	if opts.testData == "" {
-		return nativeimport.ClaudeProjectsDir, nativeimport.CodexHome, nil
+		return nativeimport.ClaudeProjectsDir, nativeimport.CodexHome, nativeimport.AntigravityAppDataDirs, nil
 	}
 	claudeDir := filepath.Join(opts.testData, "claude", "projects")
 	codexDir := filepath.Join(opts.testData, "codex")
-	if !isImportDir(claudeDir) && !isImportDir(codexDir) {
-		return nil, nil, fmt.Errorf("no test data in %s: expected claude/projects or codex inside it", opts.testData)
+	agyDir := filepath.Join(opts.testData, "antigravity")
+	if !isImportDir(claudeDir) && !isImportDir(codexDir) && !isImportDir(agyDir) {
+		return nil, nil, nil, fmt.Errorf("no test data in %s: expected claude/projects, codex, or antigravity inside it", opts.testData)
 	}
 	fixed := func(dir string) func() (string, error) {
 		return func() (string, error) { return dir, nil }
 	}
-	return fixed(claudeDir), fixed(codexDir), nil
+	fixedSlice := func(dir string) func() ([]string, error) {
+		return func() ([]string, error) {
+			if !isImportDir(dir) {
+				return nil, nil
+			}
+			return []string{dir}, nil
+		}
+	}
+	return fixed(claudeDir), fixed(codexDir), fixedSlice(agyDir), nil
 }
 
 func isImportDir(path string) bool {
@@ -897,7 +932,7 @@ func discoverImportSessions(opts importOptions, scope *nativeimport.Scope, ignor
 		path  string
 	}
 	var files []nativeFile
-	claudeDir, codexDir, err := importStoreRoots(opts)
+	claudeDir, codexDir, agyDirs, err := importStoreRoots(opts)
 	if err != nil {
 		return nil, err
 	}
@@ -928,15 +963,32 @@ func discoverImportSessions(opts importOptions, scope *nativeimport.Scope, ignor
 			files = append(files, nativeFile{nativeimport.AgentCodex, p})
 		}
 	}
+	if opts.agent == "" || opts.agent == nativeimport.AgentAntigravity {
+		dirs, err := agyDirs()
+		if err != nil {
+			return nil, err
+		}
+		found, err := nativeimport.DiscoverAntigravity(dirs)
+		if err != nil {
+			return nil, err
+		}
+		ignored.SubagentThreads += found.Subagents
+		for _, p := range found.Paths {
+			files = append(files, nativeFile{nativeimport.AgentAntigravity, p})
+		}
+	}
 	oxData := paths.DataDir()
 	byKey := map[nativeKey]*discoveredSession{}
 	var order []nativeKey
 	for _, p := range files {
 		var s nativeimport.Session
 		var err error
-		if p.agent == nativeimport.AgentClaude {
+		switch p.agent {
+		case nativeimport.AgentClaude:
 			s, err = nativeimport.InspectClaude(p.path)
-		} else {
+		case nativeimport.AgentAntigravity:
+			s, err = nativeimport.InspectAntigravity(p.path)
+		default:
 			s, err = nativeimport.InspectCodex(p.path)
 		}
 		if err != nil {

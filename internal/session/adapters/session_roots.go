@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/sageox/ox/internal/session/antigravitypaths"
 	"github.com/sageox/ox/internal/session/codexpaths"
 	"github.com/sageox/ox/internal/session/omppaths"
 )
@@ -52,6 +53,13 @@ func KnownSessionRoots(adapterName, homeDir string) []string {
 	if canonical == "codex" {
 		if root, err := codexpaths.SessionsDir(homeDir); err == nil && !containsRoot(out, root) {
 			out = append(out, root)
+		}
+	}
+	if canonical == "antigravity" {
+		for _, root := range antigravitypaths.BrainRoots(homeDir) {
+			if !containsRoot(out, root) {
+				out = append(out, root)
+			}
 		}
 	}
 	return out
@@ -286,4 +294,11 @@ var adapterSessionRoots = map[string][]string{
 	// and ox tails them in place, same as pi.
 	"droid": {".sageox/cache/sessions", ".cache/sageox/sessions", ".factory/sessions"},
 	"goose": {".sageox/cache/sessions", ".cache/sageox/sessions", ".local/share/goose/sessions"},
+	// Antigravity writes append-only JSONL transcripts under its app data dir's
+	// brain/<uuid>/.system_generated/logs/transcript.jsonl.
+	"antigravity": {
+		".gemini/antigravity-cli/brain",
+		".gemini/antigravity/brain",
+		".gemini/antigravity-ide/brain",
+	},
 }

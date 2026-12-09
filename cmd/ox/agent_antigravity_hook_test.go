@@ -1,0 +1,199 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/sageox/agentx"
+	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/session/antigravitypaths"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestNormalizeAntigravityHookInput(t *testing.T) {
+	appDir := t.TempDir()
+	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", appDir)
+	convID := "7d6839f2-51fc-40e4-b601-2eeb61a65364"
+	tPath, err := antigravitypaths.TranscriptPath(appDir, convID)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Dir(tPath), 0o755))
+	require.NoError(t, os.WriteFile(tPath, []byte("{}\n"), 0o600))
+
+	raw, err := json.Marshal(map[string]any{
+		"conversationId": convID,
+		"workspacePaths": []string{"/tmp/work/repo"},
+		"transcriptPath": tPath,
+		"modelName":      "gemini-4-neon-xhigh",
+		"lastUserInput":  "Fix the bug",
+		"hookEventName":  "PostToolUse",
+		"cwd":            "/tmp/work/repo",
+		"toolCall": map[string]any{
+			"id":   "call_1",
+			"name": "run_command",
+			"args": map[string]any{"CommandLine": "go test ./..."},
+		},
+	})
+	require.NoError(t, err)
+
+	payload, norm := normalizeAntigravityHookInput(&agentx.HookInput{RawBytes: raw}, "PostToolUse")
+	assert.Equal(t, convID, payload.ConversationID)
+	assert.Equal(t, convID, norm.SessionID)
+	assert.Equal(t, "PostToolUse", norm.HookEventName)
+	assert.Equal(t, "run_command", norm.ToolName)
+	assert.Contains(t, string(norm.ToolInput), "go test ./...")
+
+	// hookTranscript reads validated transcript_path from normalized RawBytes.
+	wantPath, err := filepath.EvalSymlinks(tPath)
+	require.NoError(t, err)
+	ht := hookTranscript(norm)
+	assert.Equal(t, wantPath, ht.Path)
+	assert.Equal(t, payload.ConversationID, ht.SessionID)
+
+	// extractPromptText reads prompt from normalized RawBytes.
+	assert.Equal(t, "Fix the bug", extractPromptText(norm.RawBytes))
+}
+
+func TestNormalizeAntigravityHookInput_RejectsUntrustedTranscriptPath(t *testing.T) {
+	appDir := t.TempDir()
+	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", appDir)
+	convID := "7d6839f2-51fc-40e4-b601-2eeb61a65364"
+	otherID := "11111111-1111-4111-8111-111111111111"
+	otherPath, err := antigravitypaths.TranscriptPath(appDir, otherID)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Dir(otherPath), 0o755))
+	require.NoError(t, os.WriteFile(otherPath, []byte("{}\n"), 0o600))
+
+	cases := []struct {
+		name string
+		path string
+	}{
+		{"outside brain root", "/etc/passwd"},
+		{"mismatched conversation id", otherPath},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(map[string]any{
+				"conversationId":  convID,
+				"transcriptPath":  tc.path,
+				"transcript_path": tc.path,
+			})
+			require.NoError(t, err)
+			_, norm := normalizeAntigravityHookInput(&agentx.HookInput{RawBytes: raw}, "PostToolUse")
+			assert.Empty(t, hookTranscript(norm).Path, "untrusted transcript path must be dropped")
+		})
+	}
+}
+
+func TestResolveAntigravityProjectRoot_FromPayloadCWD(t *testing.T) {
+	repo := t.TempDir()
+	sub := filepath.Join(repo, "pkg", "sub")
+	require.NoError(t, os.MkdirAll(sub, 0o755))
+	require.NoError(t, config.SaveProjectConfig(repo, &config.ProjectConfig{
+		ConfigVersion: config.CurrentConfigVersion,
+		RepoID:        "repo_test",
+	}))
+
+	// Simulates user-level hook running with process cwd in ~/.gemini/config
+	// while payload.cwd points inside the repo.
+	origWD, err := os.Getwd()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	require.NoError(t, os.Chdir(t.TempDir()))
+
+	got := resolveAntigravityProjectRoot(antigravityHookPayload{CWD: sub})
+	want, err := filepath.EvalSymlinks(repo)
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+}
+
+func TestRunAntigravityAgentHook_UninitializedEmitsEmptyJSON(t *testing.T) {
+	uninit := t.TempDir()
+	origWD, err := os.Getwd()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	require.NoError(t, os.Chdir(uninit))
+
+	raw := []byte(`{"conversationId":"7d6839f2-51fc-40e4-b601-2eeb61a65364","cwd":"` + uninit + `"}`)
+	var out bytes.Buffer
+	err = runAntigravityAgentHook("SessionStart", &agentx.HookInput{RawBytes: raw}, &out)
+	require.NoError(t, err)
+
+	var resp map[string]any
+	require.NoError(t, json.Unmarshal(out.Bytes(), &resp))
+	assert.Empty(t, resp)
+}
+
+func TestRunAntigravityAgentHook_SessionStartWrapsPrimeInInjectSteps(t *testing.T) {
+	repo := t.TempDir()
+	require.NoError(t, config.SaveProjectConfig(repo, &config.ProjectConfig{
+		ConfigVersion: config.CurrentConfigVersion,
+		RepoID:        "repo_test",
+	}))
+
+	origPrime := primeForHook
+	t.Cleanup(func() { primeForHook = origPrime })
+	primeForHook = func(_ string, _ *HookContext, stdout io.Writer) error {
+		_, err := stdout.Write([]byte("<ox-prime>team context</ox-prime>\n"))
+		return err
+	}
+
+	raw := []byte(`{"conversationId":"aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa","cwd":"` + repo + `"}`)
+	var out bytes.Buffer
+	err := runAntigravityAgentHook("SessionStart", &agentx.HookInput{RawBytes: raw}, &out)
+	require.NoError(t, err)
+
+	var resp antigravityHookOutput
+	require.NoError(t, json.Unmarshal(out.Bytes(), &resp))
+	require.Len(t, resp.InjectSteps, 1)
+	require.NotNil(t, resp.InjectSteps[0].SystemMessage)
+	assert.Contains(t, resp.InjectSteps[0].SystemMessage.SystemMessage, "<ox-prime>team context</ox-prime>")
+}
+
+func TestResolveAntigravityProjectRoot_RefusesMultiRepoWorkspace(t *testing.T) {
+	repoA := t.TempDir()
+	repoB := t.TempDir()
+	require.NoError(t, config.SaveProjectConfig(repoA, &config.ProjectConfig{
+		ConfigVersion: config.CurrentConfigVersion,
+		RepoID:        "repo_a",
+	}))
+
+	// Multi-root workspace spanning another repo must fail closed.
+	got := resolveAntigravityProjectRoot(antigravityHookPayload{
+		CWD:            repoA,
+		WorkspacePaths: []string{repoA, repoB},
+	})
+	assert.Empty(t, got)
+
+	// Uninitialized payload cwd must not fall back to process cwd.
+	origWD, err := os.Getwd()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	require.NoError(t, os.Chdir(repoA))
+	assert.Empty(t, resolveAntigravityProjectRoot(antigravityHookPayload{CWD: repoB}))
+}
+
+func TestRunAntigravityAgentHook_PhaseErrorEmitsSingleEmptyJSON(t *testing.T) {
+	repo := t.TempDir()
+	require.NoError(t, config.SaveProjectConfig(repo, &config.ProjectConfig{
+		ConfigVersion: config.CurrentConfigVersion,
+		RepoID:        "repo_test",
+	}))
+
+	origPrime := primeForHook
+	t.Cleanup(func() { primeForHook = origPrime })
+	primeForHook = func(_ string, _ *HookContext, _ io.Writer) error {
+		return errors.New("prime boom")
+	}
+
+	raw := []byte(`{"conversationId":"bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb","cwd":"` + repo + `"}`)
+	var out bytes.Buffer
+	err := runAntigravityAgentHook("SessionStart", &agentx.HookInput{RawBytes: raw}, &out)
+	require.NoError(t, err, "must exit 0 so the hook wrapper does not emit a second {}")
+	assert.Equal(t, "{}\n", out.String())
+}

@@ -21,7 +21,7 @@ import (
 // agentEnvPrefixes and agentEnvNames cover what agentx reads (and a few
 // orchestrators that wrap an agent) to decide a coding agent is driving.
 var (
-	agentEnvPrefixes = []string{"CLAUDE", "CONDUCTOR_", "CODEX_", "CURSOR_", "AMP_", "GC_", "PI_", "OMP_", "OPENCLAW_", "GEMINI", "DROID", "WINDSURF", "KIRO", "GOOSE", "OPENCODE", "CLINE", "CODY", "COPILOT", "CONTINUE", "AIDER", "CODE_PUPPY", "FACTORY_", "BUZZ_ACP"}
+	agentEnvPrefixes = []string{"CLAUDE", "CONDUCTOR_", "CODEX_", "CURSOR_", "AMP_", "GC_", "PI_", "OMP_", "OPENCLAW_", "GEMINI", "DROID", "WINDSURF", "KIRO", "GOOSE", "OPENCODE", "CLINE", "CODY", "COPILOT", "CONTINUE", "AIDER", "CODE_PUPPY", "FACTORY_", "BUZZ_ACP", "ANTIGRAVITY_"}
 	agentEnvNames    = []string{"AGENT_ENV", "AI_AGENT", "ORCHESTRATOR_ENV", "GASCITY", "CODEIUM_AGENT", "_"}
 )
 

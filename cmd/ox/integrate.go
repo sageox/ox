@@ -61,17 +61,18 @@ const (
 )
 
 var (
-	integrateUserFlag     bool
-	integrateOpenCodeFlag bool
-	integrateGeminiFlag   bool
-	integrateCodexFlag    bool
-	integrateAmpFlag      bool
-	integratePiFlag       bool
-	integrateOMPFlag      bool
-	integrateDroidFlag    bool
-	integrateCursorFlag   bool
-	integrateAllFlag      bool
-	integrateForceFlag    bool
+	integrateUserFlag        bool
+	integrateOpenCodeFlag    bool
+	integrateGeminiFlag      bool
+	integrateCodexFlag       bool
+	integrateAmpFlag         bool
+	integratePiFlag          bool
+	integrateOMPFlag         bool
+	integrateDroidFlag       bool
+	integrateCursorFlag      bool
+	integrateAntigravityFlag bool
+	integrateAllFlag         bool
+	integrateForceFlag       bool
 )
 
 var integrateCmd = &cobra.Command{
@@ -82,7 +83,7 @@ var integrateCmd = &cobra.Command{
 Supported agents:
   Claude Code (default)    JSON hooks in ~/.claude/settings.json
 
-Other agents (Codex, Cursor Agents Window, Gemini, Amp, OpenCode, Pi, OMP) can be installed with
+Other agents (Codex, Cursor Agents Window, Antigravity, Gemini, Amp, OpenCode, Pi, OMP) can be installed with
 their respective flags. Run 'ox init' to set up the project with appropriate
 guidance files.
 
@@ -109,8 +110,9 @@ Other agents can be installed with their respective flags:
   --opencode  OpenCode plugin
   --pi        Pi coding agent integration (AGENTS.md marker)
   --omp       OMP integration (.omp/AGENTS.md marker)
-  --droid     Factory Droid hooks
-  --cursor    Cursor Agents Window hooks`,
+  --droid        Factory Droid hooks
+  --cursor       Cursor Agents Window hooks
+  --antigravity  Antigravity (agy) hooks (.agents/hooks.json; --user for ~/.gemini/config/hooks.json)`,
 	RunE: runIntegrateInstall,
 }
 
@@ -135,7 +137,7 @@ var integrateListCmd = &cobra.Command{
 func hasAnyAgentFlag() bool {
 	return integratePiFlag || integrateOMPFlag || integrateAmpFlag ||
 		integrateCodexFlag || integrateGeminiFlag || integrateOpenCodeFlag ||
-		integrateDroidFlag || integrateCursorFlag || integrateUserFlag
+		integrateDroidFlag || integrateCursorFlag || integrateAntigravityFlag || integrateUserFlag
 }
 
 // integrateAgentInfo pairs adapter metadata with its current install status.
@@ -283,6 +285,27 @@ func runIntegrateInstall(cmd *cobra.Command, args []string) error {
 	// if no agent-specific flags, show interactive multi-select
 	if !hasAnyAgentFlag() && cli.IsInteractive() {
 		return runIntegrateInteractive()
+	}
+
+	// Antigravity installation
+	if integrateAntigravityFlag {
+		if err := installAntigravityHooks(integrateUserFlag); err != nil {
+			return fmt.Errorf("installing Antigravity integration: %w", err)
+		}
+		if !integrateUserFlag {
+			if err := installAdapterInventory(findGitRoot(), "antigravity"); err != nil {
+				return fmt.Errorf("installing Antigravity assets: %w", err)
+			}
+		}
+
+		location := "project"
+		if integrateUserFlag {
+			location = "user"
+		}
+		cli.PrintSuccess(fmt.Sprintf("Installed Antigravity %s-level integration", location))
+		userCfg, _ := config.LoadUserConfig()
+		tips.MaybeShow("hooks", tips.WhenMinimal, false, !userCfg.AreTipsEnabled(), false)
+		return nil
 	}
 
 	// Cursor Agents Window installation
@@ -467,6 +490,22 @@ func runIntegrateUninstall(cmd *cobra.Command, args []string) error {
 		if err := uninstallAllIntegrations(integrateForceFlag); err != nil {
 			return fmt.Errorf("uninstalling integrations: %w", err)
 		}
+		return nil
+	}
+
+	// Antigravity uninstallation
+	if integrateAntigravityFlag {
+		if err := uninstallAntigravityHooks(integrateUserFlag); err != nil {
+			return fmt.Errorf("uninstalling Antigravity integration: %w", err)
+		}
+
+		location := "project"
+		if integrateUserFlag {
+			location = "user"
+		}
+		fmt.Printf("✓ Antigravity %s-level integration uninstalled\n", location)
+		userCfg, _ := config.LoadUserConfig()
+		tips.MaybeShow("hooks", tips.WhenMinimal, false, !userCfg.AreTipsEnabled(), false)
 		return nil
 	}
 
@@ -754,6 +793,16 @@ func uninstallAllIntegrations(force bool) error {
 		installed = append(installed, "Cursor Agents Window (project)")
 	}
 
+	// check Antigravity
+	antigravityProjectRemovable := hasExternalAdapterHooksToRemove("antigravity", false)
+	if antigravityProjectRemovable {
+		installed = append(installed, "Antigravity (project)")
+	}
+	antigravityUserRemovable := hasExternalAdapterHooksToRemove("antigravity", true)
+	if antigravityUserRemovable {
+		installed = append(installed, "Antigravity (user)")
+	}
+
 	// check the Oxy pet (Claude Code, user scope)
 	petInstaller := newPetInstaller()
 	petEnabled, petErr := petPresent(petInstaller.Dir)
@@ -882,6 +931,16 @@ func uninstallAllIntegrations(force bool) error {
 			errors = append(errors, fmt.Sprintf("Cursor Agents Window (project): %v", err))
 		}
 	}
+	if antigravityProjectRemovable {
+		if err := uninstallAntigravityHooks(false); err != nil {
+			errors = append(errors, fmt.Sprintf("Antigravity (project): %v", err))
+		}
+	}
+	if antigravityUserRemovable {
+		if err := uninstallAntigravityHooks(true); err != nil {
+			errors = append(errors, fmt.Sprintf("Antigravity (user): %v", err))
+		}
+	}
 	var petSteps []string
 	if petEnabled {
 		res, err := petInstaller.Disable(context.Background())
@@ -1008,6 +1067,7 @@ func init() {
 	integrateInstallCmd.Flags().BoolVar(&integrateDroidFlag, "droid", false, "install Factory Droid hooks instead of Claude Code hooks")
 	_ = integrateInstallCmd.Flags().MarkHidden("droid")
 	integrateInstallCmd.Flags().BoolVar(&integrateCursorFlag, "cursor", false, "install Cursor Agents Window hooks instead of Claude Code hooks")
+	integrateInstallCmd.Flags().BoolVar(&integrateAntigravityFlag, "antigravity", false, "install Antigravity (agy) hooks instead of Claude Code hooks")
 
 	// uninstall flags
 	integrateUninstallCmd.Flags().BoolVar(&integrateUserFlag, "user", false, "uninstall from user-level config")
@@ -1028,6 +1088,7 @@ func init() {
 	integrateUninstallCmd.Flags().BoolVar(&integrateDroidFlag, "droid", false, "uninstall Factory Droid hooks instead of Claude Code hooks")
 	_ = integrateUninstallCmd.Flags().MarkHidden("droid")
 	integrateUninstallCmd.Flags().BoolVar(&integrateCursorFlag, "cursor", false, "uninstall Cursor Agents Window hooks instead of Claude Code hooks")
+	integrateUninstallCmd.Flags().BoolVar(&integrateAntigravityFlag, "antigravity", false, "uninstall Antigravity (agy) hooks instead of Claude Code hooks")
 	_ = integrateUninstallCmd.Flags().MarkHidden("all")
 	_ = integrateUninstallCmd.Flags().MarkHidden("force")
 

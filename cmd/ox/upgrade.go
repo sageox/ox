@@ -328,6 +328,7 @@ var adapterPackages = []string{
 	"github.com/sageox/ox/cmd/ox-adapter-aider",
 	"github.com/sageox/ox/cmd/ox-adapter-droid",
 	"github.com/sageox/ox/cmd/ox-adapter-goose",
+	"github.com/sageox/ox/cmd/ox-adapter-antigravity",
 }
 
 func upgradeViaGoInstallWithTarget(quiet bool, target string) error {

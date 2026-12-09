@@ -431,10 +431,14 @@ func cliMessage(output string) string {
 }
 
 func importLabel(agent nativeimport.Agent) string {
-	if agent == nativeimport.AgentCodex {
+	switch agent {
+	case nativeimport.AgentCodex:
 		return "Imported Codex session"
+	case nativeimport.AgentAntigravity:
+		return "Imported Antigravity session"
+	default:
+		return "Imported Claude Code session"
 	}
-	return "Imported Claude Code session"
 }
 
 // residualSecret scans every staged artifact after redaction, with the same

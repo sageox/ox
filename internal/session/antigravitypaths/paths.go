@@ -1,0 +1,481 @@
+// Package antigravitypaths resolves Antigravity (agy) session storage paths
+// and verifies repository ownership via Antigravity's conversation_summaries.db.
+//
+// Antigravity stores transcripts under its product-specific app data directory:
+//
+//   - CLI / Conductor ACP: ~/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl
+//   - Antigravity 2.0:     ~/.gemini/antigravity/brain/<uuid>/.system_generated/logs/transcript.jsonl
+//   - Antigravity IDE:     ~/.gemini/antigravity-ide/brain/<uuid>/.system_generated/logs/transcript.jsonl
+//   - Env override:        $ANTIGRAVITY_APP_DATA_DIR/brain/<uuid>/.system_generated/logs/transcript.jsonl
+//
+// The adapter, daemon allow-list, hook normalizer, and native importer share
+// this package so every component agrees on supported roots and workspace
+// ownership rules.
+package antigravitypaths
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite" // pure-Go SQLite; reads Antigravity conversation_summaries.db
+)
+
+// defaultRelativeAppDataDirs are the standard ~-relative Antigravity app data
+// directories across CLI, desktop, and IDE surfaces.
+var defaultRelativeAppDataDirs = []string{
+	".gemini/antigravity-cli",
+	".gemini/antigravity",
+	".gemini/antigravity-ide",
+}
+
+const (
+	// StatusRunning is the conversation_summaries.status value while a turn is active.
+	StatusRunning = "CASCADE_RUN_STATUS_RUNNING"
+)
+
+var (
+	// ErrInvalidConversationID reports a conversation ID that is not a canonical UUID.
+	ErrInvalidConversationID = errors.New("invalid Antigravity conversation ID")
+	// ErrInvalidSource reports a transcript path outside an allowed brain root or traversing a symlink.
+	ErrInvalidSource = errors.New("invalid Antigravity transcript source")
+)
+
+var canonicalUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// ConversationSummary holds the workspace and lifecycle metadata Antigravity
+// records for one conversation in conversation_summaries.db.
+type ConversationSummary struct {
+	ConversationID       string
+	Title                string
+	WorkspacePaths       []string
+	Status               string
+	ParentConversationID string
+	NestingDepth         int
+	LastModified         time.Time
+}
+
+// IsSubagent reports whether the conversation is a child subagent thread rather
+// than a top-level user conversation.
+func (s ConversationSummary) IsSubagent() bool {
+	return s.ParentConversationID != "" || s.NestingDepth > 0
+}
+
+// ValidateConversationID checks that id is Antigravity's canonical lowercase UUID form.
+func ValidateConversationID(id string) error {
+	if !canonicalUUID.MatchString(id) {
+		return ErrInvalidConversationID
+	}
+	return nil
+}
+
+// AppDataDirs returns Antigravity's candidate app data directories.
+// When $ANTIGRAVITY_APP_DATA_DIR is set to an absolute path, it acts as an
+// explicit store override (matching CODEX_HOME / CLAUDE_CONFIG_DIR semantics)
+// so callers and tests stay strictly isolated to that store. Otherwise all
+// standard ~-relative Antigravity directories are returned.
+func AppDataDirs(home string) []string {
+	if override := strings.TrimSpace(os.Getenv("ANTIGRAVITY_APP_DATA_DIR")); override != "" {
+		expanded := expandHome(override, home)
+		if filepath.IsAbs(expanded) {
+			return []string{filepath.Clean(expanded)}
+		}
+	}
+	if home == "" {
+		return nil
+	}
+	dirs := make([]string, 0, len(defaultRelativeAppDataDirs))
+	for _, rel := range defaultRelativeAppDataDirs {
+		dirs = append(dirs, filepath.Join(home, filepath.FromSlash(rel)))
+	}
+	return dedupePaths(dirs)
+}
+
+// BrainRoots returns the brain directories corresponding to AppDataDirs(home).
+// The daemon allowlist and adapter discovery both call this so overrides stay
+// aligned across process boundaries.
+func BrainRoots(home string) []string {
+	dirs := AppDataDirs(home)
+	roots := make([]string, 0, len(dirs))
+	for _, dir := range dirs {
+		roots = append(roots, filepath.Join(dir, "brain"))
+	}
+	return roots
+}
+
+// TranscriptPath returns the canonical compact JSONL transcript path for
+// conversationID inside appDataDir.
+func TranscriptPath(appDataDir, conversationID string) (string, error) {
+	if err := ValidateConversationID(conversationID); err != nil {
+		return "", err
+	}
+	if appDataDir == "" || !filepath.IsAbs(appDataDir) {
+		return "", fmt.Errorf("%w: app data dir must be absolute", ErrInvalidSource)
+	}
+	return filepath.Join(filepath.Clean(appDataDir), "brain", conversationID, ".system_generated", "logs", "transcript.jsonl"), nil
+}
+
+// ConversationIDFromTranscriptPath extracts and validates the conversation UUID
+// from a path shaped like <appDataDir>/brain/<uuid>/.system_generated/logs/transcript.jsonl.
+func ConversationIDFromTranscriptPath(path string) (string, bool) {
+	clean := filepath.Clean(path)
+	if filepath.Base(clean) != "transcript.jsonl" {
+		return "", false
+	}
+	logsDir := filepath.Dir(clean)
+	if filepath.Base(logsDir) != "logs" {
+		return "", false
+	}
+	sysDir := filepath.Dir(logsDir)
+	if filepath.Base(sysDir) != ".system_generated" {
+		return "", false
+	}
+	convDir := filepath.Dir(sysDir)
+	convID := filepath.Base(convDir)
+	if err := ValidateConversationID(convID); err != nil {
+		return "", false
+	}
+	brainDir := filepath.Dir(convDir)
+	if filepath.Base(brainDir) != "brain" {
+		return "", false
+	}
+	return convID, true
+}
+
+// AppDataDirFromTranscriptPath returns the app data directory containing path
+// when path has Antigravity's canonical brain/<uuid>/.system_generated/logs/transcript.jsonl layout.
+func AppDataDirFromTranscriptPath(path string) (string, bool) {
+	if _, ok := ConversationIDFromTranscriptPath(path); !ok {
+		return "", false
+	}
+	// transcript.jsonl -> logs -> .system_generated -> <uuid> -> brain -> <appDataDir>
+	appDir := filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(filepath.Clean(path))))))
+	if !filepath.IsAbs(appDir) {
+		return "", false
+	}
+	return appDir, true
+}
+
+// ValidateTranscriptNoSymlink ensures transcriptPath sits cleanly beneath
+// <appDataDir>/brain with no symlink components inside brain/.
+func ValidateTranscriptNoSymlink(appDataDir, transcriptPath string) error {
+	if !filepath.IsAbs(appDataDir) || !filepath.IsAbs(transcriptPath) {
+		return fmt.Errorf("%w: paths must be absolute", ErrInvalidSource)
+	}
+	brainRoot := filepath.Join(filepath.Clean(appDataDir), "brain")
+	cleanPath := filepath.Clean(transcriptPath)
+	rel, err := filepath.Rel(brainRoot, cleanPath)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("%w: transcript lies outside %s", ErrInvalidSource, brainRoot)
+	}
+
+	if info, lstatErr := os.Lstat(brainRoot); lstatErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%w: symlink component %s is not permitted", ErrInvalidSource, brainRoot)
+		}
+	} else if !errors.Is(lstatErr, fs.ErrNotExist) {
+		return fmt.Errorf("%w: inspect %s: %w", ErrInvalidSource, brainRoot, lstatErr)
+	}
+
+	cur := brainRoot
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		cur = filepath.Join(cur, part)
+		info, lstatErr := os.Lstat(cur)
+		if errors.Is(lstatErr, fs.ErrNotExist) {
+			// Remaining components not yet created (pending transcript).
+			return nil
+		}
+		if lstatErr != nil {
+			return fmt.Errorf("%w: inspect %s: %w", ErrInvalidSource, cur, lstatErr)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%w: symlink component %s is not permitted", ErrInvalidSource, cur)
+		}
+	}
+	return nil
+}
+
+// SummaryDBPath returns the path to conversation_summaries.db inside appDataDir.
+func SummaryDBPath(appDataDir string) string {
+	return filepath.Join(filepath.Clean(appDataDir), "conversation_summaries.db")
+}
+
+// LookupSummary reads one conversation's summary row from
+// <appDataDir>/conversation_summaries.db. If the database does not exist or has
+// no matching row, it returns (nil, false, nil).
+func LookupSummary(appDataDir, conversationID string) (*ConversationSummary, bool, error) {
+	if err := ValidateConversationID(conversationID); err != nil {
+		return nil, false, err
+	}
+	db, exists, err := openSummaryDB(appDataDir)
+	if err != nil || !exists {
+		return nil, false, err
+	}
+	defer func() { _ = db.Close() }()
+
+	row := db.QueryRow(`
+		SELECT conversation_id, title, workspace_uris, status,
+		       parent_conversation_id, nesting_depth, last_modified_time
+		FROM conversation_summaries
+		WHERE conversation_id = ?
+	`, conversationID)
+
+	summary, err := scanSummaryRow(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("query conversation summary %s: %w", conversationID, err)
+	}
+	return &summary, true, nil
+}
+
+// ListSummaries reads all conversation rows from
+// <appDataDir>/conversation_summaries.db ordered by last_modified_time descending.
+// If the database does not exist, it returns (nil, nil).
+func ListSummaries(appDataDir string) ([]ConversationSummary, error) {
+	db, exists, err := openSummaryDB(appDataDir)
+	if err != nil || !exists {
+		return nil, err
+	}
+	defer func() { _ = db.Close() }()
+
+	rows, err := db.Query(`
+		SELECT conversation_id, title, workspace_uris, status,
+		       parent_conversation_id, nesting_depth, last_modified_time
+		FROM conversation_summaries
+		ORDER BY last_modified_time DESC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list conversation summaries: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []ConversationSummary
+	for rows.Next() {
+		s, scanErr := scanSummaryRow(rows)
+		if scanErr != nil {
+			continue
+		}
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate conversation summaries: %w", err)
+	}
+	return out, nil
+}
+
+func openSummaryDB(appDataDir string) (*sql.DB, bool, error) {
+	dbPath := SummaryDBPath(appDataDir)
+	info, err := os.Stat(dbPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("stat %s: %w", dbPath, err)
+	}
+	if info.IsDir() {
+		return nil, false, fmt.Errorf("%s is a directory", dbPath)
+	}
+
+	dsn := (&url.URL{
+		Scheme:   "file",
+		Path:     filepath.ToSlash(dbPath),
+		RawQuery: "mode=ro&_pragma=busy_timeout(1500)&_pragma=query_only(ON)",
+	}).String()
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, false, fmt.Errorf("open %s: %w", dbPath, err)
+	}
+	return db, true, nil
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanSummaryRow(scanner rowScanner) (ConversationSummary, error) {
+	var (
+		s          ConversationSummary
+		urisJSON   string
+		lastModRaw any
+	)
+	if err := scanner.Scan(
+		&s.ConversationID,
+		&s.Title,
+		&urisJSON,
+		&s.Status,
+		&s.ParentConversationID,
+		&s.NestingDepth,
+		&lastModRaw,
+	); err != nil {
+		return ConversationSummary{}, err
+	}
+	s.WorkspacePaths = parseWorkspaceURIs(urisJSON)
+	s.LastModified = parseSQLiteTime(lastModRaw)
+	return s, nil
+}
+
+// parseWorkspaceURIs decodes Antigravity's JSON workspace_uris column into clean
+// absolute filesystem paths.
+func parseWorkspaceURIs(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var uris []string
+	if err := json.Unmarshal([]byte(raw), &uris); err != nil {
+		return nil
+	}
+	var out []string
+	for _, u := range uris {
+		if path, ok := decodeWorkspaceURI(u); ok {
+			out = append(out, path)
+		}
+	}
+	return dedupePaths(out)
+}
+
+// decodeWorkspaceURI converts a file:// URI or absolute path into a cleaned
+// local filesystem path. Non-file schemes and relative paths are rejected.
+func decodeWorkspaceURI(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", false
+	}
+	if strings.HasPrefix(raw, "file://") {
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "file" {
+			return "", false
+		}
+		if u.Host != "" && u.Host != "localhost" {
+			return "", false
+		}
+		p := u.Path
+		if p == "" {
+			return "", false
+		}
+		p = filepath.FromSlash(p)
+		if !filepath.IsAbs(p) {
+			return "", false
+		}
+		return filepath.Clean(p), true
+	}
+	if strings.Contains(raw, "://") {
+		return "", false
+	}
+	if !filepath.IsAbs(raw) {
+		return "", false
+	}
+	return filepath.Clean(raw), true
+}
+
+// WorkspacesMatchRepo reports whether workspacePaths strictly belong to
+// repoRoot. Every workspace path must equal repoRoot or lie beneath it so a
+// multi-root workspace spanning another repository is never attributed to this
+// repo's Ledger.
+func WorkspacesMatchRepo(workspacePaths []string, repoRoot string) bool {
+	if len(workspacePaths) == 0 || repoRoot == "" || !filepath.IsAbs(repoRoot) {
+		return false
+	}
+	canonRepo := canonicalPath(repoRoot)
+	for _, ws := range workspacePaths {
+		if ws == "" || !filepath.IsAbs(ws) {
+			return false
+		}
+		canonWS := canonicalPath(ws)
+		if !pathWithin(canonRepo, canonWS) {
+			return false
+		}
+	}
+	return true
+}
+
+func canonicalPath(p string) string {
+	clean := filepath.Clean(p)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return clean
+}
+
+func pathWithin(parent, child string) bool {
+	if child == parent {
+		return true
+	}
+	sep := string(filepath.Separator)
+	if !strings.HasSuffix(parent, sep) {
+		parent += sep
+	}
+	return strings.HasPrefix(child, parent)
+}
+
+func expandHome(p, home string) string {
+	if p == "~" && home != "" {
+		return home
+	}
+	if strings.HasPrefix(p, "~/") && home != "" {
+		return filepath.Join(home, p[2:])
+	}
+	return p
+}
+
+func dedupePaths(paths []string) []string {
+	seen := make(map[string]bool, len(paths))
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		clean := filepath.Clean(p)
+		if !seen[clean] {
+			seen[clean] = true
+			out = append(out, clean)
+		}
+	}
+	return out
+}
+
+func parseSQLiteTime(v any) time.Time {
+	switch t := v.(type) {
+	case time.Time:
+		if t.Year() <= 1 {
+			return time.Time{}
+		}
+		return t.UTC()
+	case string:
+		return parseSQLiteTimeString(t)
+	case []byte:
+		return parseSQLiteTimeString(string(t))
+	default:
+		return time.Time{}
+	}
+}
+
+func parseSQLiteTimeString(s string) time.Time {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return time.Time{}
+	}
+	layouts := []string{
+		time.RFC3339Nano,
+		"2006-01-02 15:04:05.999999999-07:00",
+		"2006-01-02 15:04:05-07:00",
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02 15:04:05",
+	}
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			if t.Year() <= 1 {
+				return time.Time{}
+			}
+			return t.UTC()
+		}
+	}
+	return time.Time{}
+}

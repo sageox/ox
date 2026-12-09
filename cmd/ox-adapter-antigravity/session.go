@@ -1,0 +1,562 @@
+// session.go handles Antigravity transcript reading, parsing, and workspace-scoped discovery.
+//
+// Format (observed across Antigravity CLI 1.5.22 / Conductor ACP transcripts at
+// ~/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl):
+//
+// Each line is an append-only JSON step record with a unique monotonic step_index:
+//
+//   - {"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"...","content":"..."}
+//   - {"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"...","model":"gemini-4-neon-xhigh","thinking":"...","content":"...","tool_calls":[{"name":"...","args":{...}}]}
+//   - {"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE"|"ERROR"|"RUNNING","created_at":"...","content":"...","error":"..."}
+//   - {"step_index":13,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"...","content":"..."}
+//   - {"step_index":60,"source":"SYSTEM","type":"CHECKPOINT","status":"DONE","created_at":"...","content":"..."}
+//   - {"step_index":123,"source":"SYSTEM","type":"ERROR_MESSAGE","status":"DONE","created_at":"...","error":"..."}
+//
+// Tool calls in PLANNER_RESPONSE carry no explicit call id; each tool call is
+// followed in exact FIFO order by one GENERIC step carrying its result. We
+// assign deterministic call IDs ("step-<plannerStep>-tool-<idx>") and pair each
+// GENERIC step to its originating tool call. On incremental read-from-offset, if
+// offset lands mid-batch between PLANNER_RESPONSE and its GENERIC results, we
+// lazily seed pending tool calls from the prefix before offset so pairing stays
+// identical to a full read.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/sageox/ox/internal/session/antigravitypaths"
+	"github.com/sageox/ox/pkg/adapterprotocol"
+	"github.com/sageox/ox/pkg/adapterruntime"
+)
+
+// errNoTranscript marks a completed lookup that found no transcript yet.
+// One-shot find-session returns an empty result for it so ox distinguishes
+// verified absence from an error or workspace refusal.
+var errNoTranscript = errors.New("not found")
+
+type agyRecord struct {
+	StepIndex int           `json:"step_index"`
+	Source    string        `json:"source"`
+	Type      string        `json:"type"`
+	Status    string        `json:"status"`
+	CreatedAt string        `json:"created_at"`
+	Model     string        `json:"model,omitempty"`
+	Content   string        `json:"content,omitempty"`
+	Thinking  string        `json:"thinking,omitempty"`
+	Error     string        `json:"error,omitempty"`
+	ToolCalls []agyToolCall `json:"tool_calls,omitempty"`
+}
+
+type agyToolCall struct {
+	Name string         `json:"name"`
+	Args map[string]any `json:"args,omitempty"`
+}
+
+type pendingTool struct {
+	callID string
+	name   string
+}
+
+type agyParser struct {
+	pending      []pendingTool
+	lastModel    string
+	seededPrefix bool
+	seedPath     string
+	seedOffset   int64
+}
+
+func newAgyParser(seedPath string, seedOffset int64) *agyParser {
+	return &agyParser{
+		seedPath:   seedPath,
+		seedOffset: seedOffset,
+	}
+}
+
+func (p *agyParser) ensureSeeded() {
+	if p.seededPrefix || p.seedOffset <= 0 || p.seedPath == "" {
+		return
+	}
+	p.seededPrefix = true
+	p.pending = seedPendingToolsBeforeOffset(p.seedPath, p.seedOffset)
+}
+
+func (p *agyParser) parseLine(line []byte) ([]adapterprotocol.RawEntry, error) {
+	var rec agyRecord
+	if err := json.Unmarshal(line, &rec); err != nil {
+		return nil, err
+	}
+	if rec.Type == "" {
+		return nil, fmt.Errorf("missing record type")
+	}
+
+	ts := parseAgyTime(rec.CreatedAt)
+
+	switch rec.Type {
+	case "USER_INPUT":
+		text := cleanAntigravityUserContent(rec.Content)
+		if text == "" {
+			return nil, nil
+		}
+		return []adapterprotocol.RawEntry{adapterruntime.UserEntry(ts, text)}, nil
+
+	case "PLANNER_RESPONSE":
+		if rec.Model != "" {
+			p.lastModel = rec.Model
+		}
+		// Any previous unfulfilled pending tool calls belong to an earlier turn;
+		// replace with this response's batch.
+		p.seededPrefix = true
+		p.pending = p.pending[:0]
+
+		// Thinking is model-internal reasoning and intentionally excluded from
+		// the shared Ledger.
+		var entries []adapterprotocol.RawEntry
+		if text := strings.TrimSpace(rec.Content); text != "" {
+			entries = append(entries, adapterruntime.AssistantEntry(ts, text))
+		}
+		for i, tc := range rec.ToolCalls {
+			if tc.Name == "" {
+				continue
+			}
+			callID := fmt.Sprintf("step-%d-tool-%d", rec.StepIndex, i)
+			inputJSON := marshalToolArgs(tc.Args)
+			entries = append(entries, adapterruntime.ToolUseWithID(ts, tc.Name, inputJSON, callID))
+			p.pending = append(p.pending, pendingTool{callID: callID, name: tc.Name})
+		}
+		return entries, nil
+
+	case "GENERIC":
+		if len(p.pending) == 0 {
+			p.ensureSeeded()
+		}
+		var callID, toolName string
+		if len(p.pending) > 0 {
+			callID = p.pending[0].callID
+			toolName = p.pending[0].name
+			p.pending = p.pending[1:]
+		} else {
+			callID = fmt.Sprintf("step-%d", rec.StepIndex)
+		}
+
+		isError := rec.Status == "ERROR" || rec.Error != ""
+		output := formatGenericOutput(rec.Content, rec.Error)
+		entry := adapterruntime.ToolResultWithID(ts, output, isError, callID)
+		entry.ToolName = toolName
+		return []adapterprotocol.RawEntry{entry}, nil
+
+	case "SYSTEM_MESSAGE", "CHECKPOINT":
+		text := strings.TrimSpace(rec.Content)
+		if text == "" {
+			return nil, nil
+		}
+		return []adapterprotocol.RawEntry{adapterruntime.SystemEntry(ts, text)}, nil
+
+	case "ERROR_MESSAGE":
+		text := strings.TrimSpace(rec.Error)
+		if text == "" {
+			text = strings.TrimSpace(rec.Content)
+		}
+		if text == "" {
+			return nil, nil
+		}
+		return []adapterprotocol.RawEntry{adapterruntime.SystemEntry(ts, text)}, nil
+
+	default:
+		return nil, nil
+	}
+}
+
+func formatGenericOutput(content, errMsg string) string {
+	content = strings.TrimSpace(content)
+	errMsg = strings.TrimSpace(errMsg)
+	switch {
+	case content == "":
+		return errMsg
+	case errMsg == "" || strings.Contains(content, errMsg):
+		return content
+	default:
+		return content + "\n" + errMsg
+	}
+}
+
+// cleanAntigravityUserContent extracts the human's actual request when
+// Antigravity wraps prompts in Conductor's <USER_REQUEST> and
+// <system_instruction> envelope. Plain CLI prompts pass through unchanged.
+func cleanAntigravityUserContent(content string) string {
+	trimmed := strings.TrimSpace(content)
+	if trimmed == "" {
+		return ""
+	}
+	const reqOpen = "<USER_REQUEST>"
+	const reqClose = "</USER_REQUEST>"
+	if strings.HasPrefix(trimmed, reqOpen) {
+		rest := trimmed[len(reqOpen):]
+		if end := strings.Index(rest, reqClose); end >= 0 {
+			inner := stripTagBlocks(rest[:end], "<system_instruction>", "</system_instruction>")
+			if cleaned := strings.TrimSpace(inner); cleaned != "" {
+				return cleaned
+			}
+		}
+	}
+	return trimmed
+}
+
+func stripTagBlocks(s, openTag, closeTag string) string {
+	for {
+		start := strings.Index(s, openTag)
+		if start < 0 {
+			return s
+		}
+		after := s[start+len(openTag):]
+		end := strings.Index(after, closeTag)
+		if end < 0 {
+			return s[:start]
+		}
+		s = s[:start] + after[end+len(closeTag):]
+	}
+}
+
+// marshalToolArgs normalizes Antigravity's tool argument map, where string
+// values are often double-encoded JSON scalars (e.g. "\"ox agent prime\"").
+func marshalToolArgs(args map[string]any) string {
+	if len(args) == 0 {
+		return ""
+	}
+	normalized := make(map[string]any, len(args))
+	for k, v := range args {
+		if s, ok := v.(string); ok {
+			var decoded any
+			if err := json.Unmarshal([]byte(s), &decoded); err == nil {
+				normalized[k] = decoded
+				continue
+			}
+		}
+		normalized[k] = v
+	}
+	b, err := json.Marshal(normalized)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func parseAgyTime(s string) time.Time {
+	if s == "" {
+		return time.Time{}
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t
+	}
+	return time.Time{}
+}
+
+// seedPendingToolsBeforeOffset scans the prefix of path up to offset to recover
+// any tool calls from a PLANNER_RESPONSE whose GENERIC results sit past offset.
+func seedPendingToolsBeforeOffset(path string, offset int64) []pendingTool {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+
+	lr := io.LimitReader(f, offset)
+	scanner := newAgyScanner(lr)
+	var pending []pendingTool
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var probe struct {
+			StepIndex int           `json:"step_index"`
+			Type      string        `json:"type"`
+			ToolCalls []agyToolCall `json:"tool_calls,omitempty"`
+		}
+		if err := json.Unmarshal(line, &probe); err != nil {
+			continue
+		}
+		switch probe.Type {
+		case "PLANNER_RESPONSE":
+			pending = pending[:0]
+			for i, tc := range probe.ToolCalls {
+				if tc.Name == "" {
+					continue
+				}
+				pending = append(pending, pendingTool{
+					callID: fmt.Sprintf("step-%d-tool-%d", probe.StepIndex, i),
+					name:   tc.Name,
+				})
+			}
+		case "GENERIC":
+			if len(pending) > 0 {
+				pending = pending[1:]
+			}
+		}
+	}
+	return pending
+}
+
+func newAgyScanner(r io.Reader) *bufio.Scanner {
+	s := bufio.NewScanner(r)
+	s.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
+	return s
+}
+
+func handleRead(p adapterprotocol.ReadParams) (*adapterprotocol.ReadResult, error) {
+	entries, meta, err := readAntigravityFile(p.SessionFile)
+	if err != nil {
+		return nil, err
+	}
+	return &adapterprotocol.ReadResult{Entries: entries, Metadata: meta}, nil
+}
+
+func handleReadMetadata(p adapterprotocol.ReadParams) (*adapterprotocol.ReadMetadataResult, error) {
+	meta, err := extractAntigravityMetadata(p.SessionFile)
+	if err != nil {
+		return nil, err
+	}
+	if meta == nil {
+		return &adapterprotocol.ReadMetadataResult{}, nil
+	}
+	return &adapterprotocol.ReadMetadataResult{
+		AgentVersion: meta.AgentVersion,
+		Model:        meta.Model,
+	}, nil
+}
+
+func readAntigravityFile(path string) ([]adapterprotocol.RawEntry, *adapterprotocol.SessionMetadata, error) {
+	parser := newAgyParser(path, 0)
+	entries, _, stats, err := adapterruntime.TailJSONLWithStats(path, 0, parser.parseLine)
+	if err != nil {
+		return nil, nil, err
+	}
+	if stats.AllLinesFailedToParse() {
+		return nil, nil, fmt.Errorf("antigravity transcript had %d records but produced no entries — parser may not match file format", stats.LinesRead)
+	}
+	return entries, buildSessionMetadata(parser.lastModel), nil
+}
+
+func readAntigravityFromOffset(path string, offset int64) ([]adapterprotocol.RawEntry, int64, error) {
+	parser := newAgyParser(path, offset)
+	return adapterruntime.TailJSONL(path, offset, parser.parseLine)
+}
+
+func extractAntigravityMetadata(path string) (*adapterprotocol.SessionMetadata, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open session file: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	scanner := newAgyScanner(f)
+	var model string
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var probe struct {
+			Model string `json:"model,omitempty"`
+		}
+		if err := json.Unmarshal(line, &probe); err == nil && probe.Model != "" {
+			model = probe.Model
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("error scanning session metadata: %w", err)
+	}
+	return buildSessionMetadata(model), nil
+}
+
+func buildSessionMetadata(model string) *adapterprotocol.SessionMetadata {
+	ver := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_VERSION"))
+	if model == "" && ver == "" {
+		return &adapterprotocol.SessionMetadata{}
+	}
+	return &adapterprotocol.SessionMetadata{
+		AgentVersion: ver,
+		Model:        model,
+	}
+}
+
+type sessionCandidate struct {
+	path    string
+	modTime time.Time
+}
+
+// findAntigravitySession locates the Antigravity transcript for this repo.
+//
+// Strict repository ownership (VERIA-83):
+//   - Every candidate returned from scanning must be backed by a
+//     conversation_summaries.db row whose workspace_uris strictly belong to
+//     repoRoot and whose parent_conversation_id is empty (top-level session).
+//   - When agentSessionID is supplied (e.g. from ANTIGRAVITY_CONVERSATION_ID or
+//     a hook payload), we still check conversation_summaries.db: if a row exists
+//     and points at a different repository, we refuse it instead of crossing
+//     repositories. Only if the DB has not flushed the new row yet is an
+//     explicit agentSessionID accepted directly.
+func findAntigravitySession(repoRoot, agentID, since, agentSessionID string) (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil && os.Getenv("ANTIGRAVITY_APP_DATA_DIR") == "" {
+		return "", fmt.Errorf("cannot determine home directory: %w", err)
+	}
+	appDirs := antigravitypaths.AppDataDirs(home)
+	if len(appDirs) == 0 {
+		return "", errNoTranscript
+	}
+
+	if agentSessionID != "" {
+		return findByConversationID(appDirs, repoRoot, agentSessionID)
+	}
+
+	if repoRoot == "" {
+		return "", fmt.Errorf("repo_root is required when session ID is not provided")
+	}
+
+	var sinceTime time.Time
+	if since != "" {
+		if t, err := time.Parse(time.RFC3339Nano, since); err == nil {
+			sinceTime = t
+		}
+	}
+
+	var candidates []sessionCandidate
+	var probeErrs []error
+	seen := make(map[string]bool)
+
+	for _, appDir := range appDirs {
+		summaries, listErr := antigravitypaths.ListSummaries(appDir)
+		if listErr != nil {
+			probeErrs = append(probeErrs, listErr)
+			continue
+		}
+		for _, s := range summaries {
+			if s.IsSubagent() {
+				continue
+			}
+			if !antigravitypaths.WorkspacesMatchRepo(s.WorkspacePaths, repoRoot) {
+				continue
+			}
+			tPath, pathErr := antigravitypaths.TranscriptPath(appDir, s.ConversationID)
+			if pathErr != nil || seen[tPath] {
+				continue
+			}
+			if symErr := antigravitypaths.ValidateTranscriptNoSymlink(appDir, tPath); symErr != nil {
+				continue
+			}
+			info, statErr := os.Stat(tPath)
+			if errors.Is(statErr, fs.ErrNotExist) {
+				continue
+			}
+			if statErr != nil {
+				probeErrs = append(probeErrs, statErr)
+				continue
+			}
+			if !info.Mode().IsRegular() {
+				continue
+			}
+			modTime := info.ModTime()
+			if !sinceTime.IsZero() && !modTime.After(sinceTime) {
+				continue
+			}
+			seen[tPath] = true
+			candidates = append(candidates, sessionCandidate{path: tPath, modTime: modTime})
+		}
+	}
+
+	if len(candidates) == 0 {
+		if len(probeErrs) > 0 {
+			return "", errors.Join(probeErrs...)
+		}
+		return "", errNoTranscript
+	}
+
+	sort.Slice(candidates, func(i, j int) bool {
+		return candidates[i].modTime.After(candidates[j].modTime)
+	})
+
+	if agentID != "" {
+		for _, c := range candidates {
+			if fileContains(c.path, agentID) {
+				return c.path, nil
+			}
+		}
+	}
+
+	return candidates[0].path, nil
+}
+
+func findByConversationID(appDirs []string, repoRoot, conversationID string) (string, error) {
+	if err := antigravitypaths.ValidateConversationID(conversationID); err != nil {
+		return "", err
+	}
+
+	var foreignErr error
+	for _, appDir := range appDirs {
+		tPath, err := antigravitypaths.TranscriptPath(appDir, conversationID)
+		if err != nil {
+			continue
+		}
+		if err := antigravitypaths.ValidateTranscriptNoSymlink(appDir, tPath); err != nil {
+			return "", err
+		}
+		info, statErr := os.Stat(tPath)
+		if errors.Is(statErr, fs.ErrNotExist) {
+			continue
+		}
+		if statErr != nil {
+			return "", fmt.Errorf("stat transcript %s: %w", tPath, statErr)
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+
+		// Verify workspace ownership when conversation_summaries.db knows about this conversation.
+		if repoRoot != "" {
+			summary, found, dbErr := antigravitypaths.LookupSummary(appDir, conversationID)
+			if dbErr != nil {
+				return "", fmt.Errorf("verify workspace ownership: %w", dbErr)
+			}
+			if found && len(summary.WorkspacePaths) > 0 && !antigravitypaths.WorkspacesMatchRepo(summary.WorkspacePaths, repoRoot) {
+				foreignErr = fmt.Errorf("antigravity session %s belongs to workspace %v, outside %s", conversationID, summary.WorkspacePaths, repoRoot)
+				continue
+			}
+		}
+		return tPath, nil
+	}
+
+	if foreignErr != nil {
+		return "", foreignErr
+	}
+	return "", errNoTranscript
+}
+
+func fileContains(path, needle string) bool {
+	if needle == "" {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+
+	want := []byte(needle)
+	scanner := newAgyScanner(f)
+	for scanner.Scan() {
+		if bytes.Contains(scanner.Bytes(), want) {
+			return true
+		}
+	}
+	return false
+}

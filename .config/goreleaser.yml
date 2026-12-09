@@ -308,6 +308,24 @@ builds:
     ldflags:
       - -s -w
 
+  - id: ox-adapter-antigravity
+    main: ./cmd/ox-adapter-antigravity
+    binary: ox-adapter-antigravity
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - freebsd
+    goarch:
+      - amd64
+      - arm64
+    ignore:
+      - goos: freebsd
+        goarch: arm64
+    ldflags:
+      - -s -w
+
 archives:
   - id: ox-archive
     formats:
@@ -346,7 +364,7 @@ release:
 
     Pre-compiled binaries for Linux, macOS (Intel & Apple Silicon), and FreeBSD.
 
-    Each tarball includes ox and bundled adapters (claude-code, gemini, codex, amp, opencode, pi, omp, aider, droid, goose, cursor).
+    Each tarball includes ox and bundled adapters (claude-code, gemini, codex, amp, opencode, pi, omp, aider, droid, goose, cursor, antigravity).
 
     ### Installation
 
@@ -382,6 +400,7 @@ brews:
       bin.install "ox-adapter-droid"
       bin.install "ox-adapter-goose"
       bin.install "ox-adapter-cursor"
+      bin.install "ox-adapter-antigravity"
 
 announce:
   skip: true
