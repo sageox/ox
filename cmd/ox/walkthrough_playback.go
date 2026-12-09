@@ -171,9 +171,10 @@ func renderWalkthroughTimeline(w io.Writer, d *read.WalkthroughData, withMoments
 	for _, p := range d.Pages {
 		entries = append(entries, timelineEntry{ms: p.AtMS, order: 0, lines: []string{pageLine(p)}})
 	}
+	dupNames := duplicateDisplayNames(d.Participants)
 	if withMoments {
 		for _, m := range d.Moments {
-			entries = append(entries, timelineEntry{ms: m.AtMS, order: 1, lines: joinedMomentLines(m)})
+			entries = append(entries, timelineEntry{ms: m.AtMS, order: 1, lines: joinedMomentLinesWithDups(m, dupNames)})
 		}
 	}
 	for _, sc := range d.Shortcuts {
@@ -204,6 +205,10 @@ func renderWalkthroughTimeline(w io.Writer, d *read.WalkthroughData, withMoments
 const subLineIndent = "      "
 
 func joinedMomentLines(m read.WalkthroughMoment) []string {
+	return joinedMomentLinesWithDups(m, nil)
+}
+
+func joinedMomentLinesWithDups(m read.WalkthroughMoment, dupNames map[string]bool) []string {
 	head := []string{walkthroughClock(m.AtMS)}
 	if m.Cue > 0 {
 		head = append(head, fmt.Sprintf("[%d]", m.Cue))
@@ -220,7 +225,7 @@ func joinedMomentLines(m read.WalkthroughMoment) []string {
 	}
 	lines := []string{line}
 	if a := m.Actor; a != nil {
-		lines = append(lines, fmt.Sprintf("%s%-8s%s", subLineIndent, "by:", personText(a.DisplayName, a.ParticipantKey, a.Role)))
+		lines = append(lines, fmt.Sprintf("%s%-8s%s", subLineIndent, "by:", personTextWithKey(a.DisplayName, a.ParticipantKey, a.Role, dupNames[a.DisplayName])))
 	}
 	if m.Said != "" {
 		said := fmt.Sprintf("%s%-8s%q", subLineIndent, "said:", m.Said)
@@ -244,9 +249,31 @@ func joinedMomentLines(m read.WalkthroughMoment) []string {
 	return lines
 }
 
+// duplicateDisplayNames returns display names shared by more than one
+// participant in the roster so text output disambiguates them with [key].
+func duplicateDisplayNames(parts []read.WalkthroughParticipant) map[string]bool {
+	counts := make(map[string]int, len(parts))
+	for _, p := range parts {
+		if p.DisplayName != "" {
+			counts[p.DisplayName]++
+		}
+	}
+	var dup map[string]bool
+	for name, n := range counts {
+		if n > 1 {
+			if dup == nil {
+				dup = make(map[string]bool)
+			}
+			dup[name] = true
+		}
+	}
+	return dup
+}
+
 // participantsLine names who was in a live session and what each brought:
 // their role, whether they had a pointer, and how many clicks it made.
 func participantsLine(parts []read.WalkthroughParticipant) string {
+	dupNames := duplicateDisplayNames(parts)
 	var each []string
 	for _, p := range parts {
 		var what []string
@@ -262,7 +289,11 @@ func participantsLine(parts []read.WalkthroughParticipant) string {
 		if p.ClickCount > 0 {
 			what = append(what, countWord(p.ClickCount, "click"))
 		}
-		each = append(each, fmt.Sprintf("%q (%s)", p.DisplayName, strings.Join(what, ", ")))
+		label := fmt.Sprintf("%q", p.DisplayName)
+		if dupNames[p.DisplayName] && p.Key != "" {
+			label += " [" + p.Key + "]"
+		}
+		each = append(each, fmt.Sprintf("%s (%s)", label, strings.Join(what, ", ")))
 	}
 	return "participants: " + strings.Join(each, ", ")
 }
@@ -270,9 +301,15 @@ func participantsLine(parts []read.WalkthroughParticipant) string {
 // personText names a participant by display name, else by key, with the role
 // when known.
 func personText(name, key, role string) string {
+	return personTextWithKey(name, key, role, false)
+}
+
+func personTextWithKey(name, key, role string, disambiguate bool) string {
 	text := fmt.Sprintf("%q", name)
 	if name == "" {
 		text = key
+	} else if disambiguate && key != "" {
+		text += " [" + key + "]"
 	}
 	if role != "" {
 		text += " (" + role + ")"

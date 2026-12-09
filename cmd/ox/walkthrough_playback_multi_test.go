@@ -380,3 +380,42 @@ func TestLiveWalkthroughOldOxIgnoresNothingItKnows(t *testing.T) {
 	require.Len(t, data.Chapters, 3)
 	require.Len(t, data.Shortcuts, 2)
 }
+
+func TestLiveWalkthroughMalformedAttributionPreservesMoments(t *testing.T) {
+	artifact := liveArtifact(t, func(doc map[string]any, ms []map[string]any) {
+		doc["participants"] = "not-an-array"
+		ms[0]["actor"] = "not-an-object"
+		ms[0]["speaker"] = 42
+	})
+	srv := startPlaybackServer(t, artifact)
+	usePlaybackProject(t, srv)
+	txt, d, _ := runWalkthrough(t)
+	require.NotContains(t, txt, "participants:")
+	require.NotContains(t, txt, "by:")
+	require.Len(t, d.Moments, 5, "malformed actor/speaker must not drop valid moments")
+}
+
+func TestLiveWalkthroughDuplicateDisplayNamesDisambiguated(t *testing.T) {
+	parts := []read.WalkthroughParticipant{
+		{Key: "p0", DisplayName: "Alex", Role: "presenter", HasPointer: true, ClickCount: 1},
+		{Key: "p1", DisplayName: "Alex", Role: "collaborator", HasPointer: true, ClickCount: 2},
+		{Key: "p2", DisplayName: "Dana", Role: "collaborator", HasPointer: true, ClickCount: 0},
+	}
+	require.Equal(t,
+		`participants: "Alex" [p0] (presenter, pointer, 1 click), "Alex" [p1] (collaborator, pointer, 2 clicks), "Dana" (collaborator, pointer)`,
+		participantsLine(parts),
+	)
+	var buf strings.Builder
+	renderWalkthroughTimeline(&buf, &read.WalkthroughData{
+		Participants: parts,
+		Moments: []read.WalkthroughMoment{
+			{AtMS: 1000, Kind: "click", Actor: &read.WalkthroughActor{ParticipantKey: "p0", DisplayName: "Alex", Role: "presenter"}},
+			{AtMS: 2000, Kind: "click", Actor: &read.WalkthroughActor{ParticipantKey: "p1", DisplayName: "Alex", Role: "collaborator"}},
+			{AtMS: 3000, Kind: "click", Actor: &read.WalkthroughActor{ParticipantKey: "p2", DisplayName: "Dana", Role: "collaborator"}},
+		},
+	}, true)
+	out := buf.String()
+	require.Contains(t, out, `by:     "Alex" [p0] (presenter)`)
+	require.Contains(t, out, `by:     "Alex" [p1] (collaborator)`)
+	require.Contains(t, out, `by:     "Dana" (collaborator)`)
+}
