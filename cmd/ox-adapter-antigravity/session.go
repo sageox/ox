@@ -49,7 +49,6 @@ const (
 	responseFramingBytes          int64 = 64
 	backwardChunkSize             int64 = 64 * 1024
 	maxPrefixLineBytes                  = 10 * 1024 * 1024
-	oversizedScanOverlap                = 64
 	omittedRecordText                   = "[ox: this transcript record was too large to capture]"
 	unverifiedToolOutputRedaction       = "[REDACTED:credential-output:unverified-planner]"
 )
@@ -393,51 +392,19 @@ func seedPendingToolsBeforeOffset(path string, offset int64) ([]pendingTool, boo
 	var (
 		tailChunks     [][]byte
 		tailLen        int
+		tailEndPos     int64
 		tailHasNewline bool
 		tailOversized  bool
-		oversizedType  string
-		oversizedCarry []byte
 		genericCount   int
 	)
+	tailEndPos = pos
 
-	scanOversizedChunk := func(b []byte) {
-		if oversizedType != "" || len(b) == 0 {
-			return
-		}
-		window := b
-		if len(oversizedCarry) > 0 {
-			window = make([]byte, len(b)+len(oversizedCarry))
-			copy(window, b)
-			copy(window[len(b):], oversizedCarry)
-		}
-		if t := detectOversizedRecordType(window); t != "" {
-			oversizedType = t
-			oversizedCarry = nil
-			return
-		}
-		keep := min(oversizedScanOverlap, len(window))
-		oversizedCarry = append(oversizedCarry[:0], window[:keep]...)
-	}
-
-	promoteTailOversized := func() {
-		if tailOversized {
-			return
-		}
-		tailOversized = true
-		for _, c := range tailChunks {
-			scanOversizedChunk(c)
-		}
+	resetTail := func(newEndPos int64) {
 		tailChunks = nil
 		tailLen = 0
-	}
-
-	resetTail := func() {
-		tailChunks = nil
-		tailLen = 0
+		tailEndPos = newEndPos
 		tailHasNewline = false
 		tailOversized = false
-		oversizedType = ""
-		oversizedCarry = nil
 	}
 
 	assembleLine := func(left []byte) []byte {
@@ -454,12 +421,11 @@ func seedPendingToolsBeforeOffset(path string, offset int64) ([]pendingTool, boo
 		if len(line) == 0 {
 			return nil, false, false, nil
 		}
-		var probe struct {
-			StepIndex int           `json:"step_index"`
-			Type      string        `json:"type"`
-			ToolCalls []agyToolCall `json:"tool_calls,omitempty"`
-		}
-		if json.Unmarshal(line, &probe) != nil {
+		// Decode with the exact same agyRecord schema as parseLineWithStart so
+		// malformed records (e.g. non-string content) are rejected consistently
+		// in both forward and backward passes.
+		var probe agyRecord
+		if json.Unmarshal(line, &probe) != nil || probe.Type == "" {
 			return nil, false, false, nil
 		}
 		switch probe.Type {
@@ -485,7 +451,8 @@ func seedPendingToolsBeforeOffset(path string, offset int64) ([]pendingTool, boo
 		return nil, false, false, nil
 	}
 
-	inspectOversized := func(recType string) ([]pendingTool, bool, bool, error) {
+	inspectOversized := func(lineStart, lineEnd int64) ([]pendingTool, bool, bool, error) {
+		recType := scanTopLevelRecordType(f, lineStart, lineEnd)
 		switch recType {
 		case "PLANNER_RESPONSE":
 			// TailJSONL skips oversized records, so this planner's command
@@ -499,11 +466,10 @@ func seedPendingToolsBeforeOffset(path string, offset int64) ([]pendingTool, boo
 			// Known non-tool records do not affect pending tool pairing.
 			return nil, false, false, nil
 		default:
-			// Unrecognized oversized record type: we cannot verify whether it
-			// was a planner or tool result, so clear pending calls and mark
-			// unverifiedPlanner=true to suppress subsequent tool outputs
-			// fail-closed until the next verified PLANNER_RESPONSE without
-			// aborting surrounding readable turns.
+			// Unrecognized or unverified oversized record type: clear pending
+			// calls and mark unverifiedPlanner=true to suppress subsequent tool
+			// outputs fail-closed until the next verified PLANNER_RESPONSE
+			// without aborting surrounding readable turns.
 			return nil, true, true, nil
 		}
 	}
@@ -523,8 +489,9 @@ func seedPendingToolsBeforeOffset(path string, offset int64) ([]pendingTool, boo
 				nlBytes = 1
 			}
 			if tailOversized || len(chunk)+tailLen+nlBytes > maxPrefixLineBytes {
-				promoteTailOversized()
-				scanOversizedChunk(chunk)
+				tailOversized = true
+				tailChunks = nil
+				tailLen = 0
 			} else {
 				tailChunks = append(tailChunks, chunk)
 				tailLen += len(chunk)
@@ -533,17 +500,16 @@ func seedPendingToolsBeforeOffset(path string, offset int64) ([]pendingTool, boo
 			continue
 		}
 
-		// Rightmost fragment completes the carried tail line.
+		// Rightmost fragment completes the carried tail line starting at lineStart.
 		right := chunk[lastNL+1:]
+		lineStart := readStart + int64(lastNL) + 1
 		if len(right) > 0 || tailLen > 0 || tailOversized {
 			nlBytes := 0
 			if tailHasNewline {
 				nlBytes = 1
 			}
 			if tailOversized || len(right)+tailLen+nlBytes > maxPrefixLineBytes {
-				promoteTailOversized()
-				scanOversizedChunk(right)
-				pending, unverified, done, inspectErr := inspectOversized(oversizedType)
+				pending, unverified, done, inspectErr := inspectOversized(lineStart, tailEndPos)
 				if done {
 					return pending, unverified, inspectErr
 				}
@@ -554,7 +520,6 @@ func seedPendingToolsBeforeOffset(path string, offset int64) ([]pendingTool, boo
 				}
 			}
 		}
-		resetTail()
 
 		// Walk remaining complete lines inside chunk from right to left.
 		end := lastNL
@@ -571,7 +536,8 @@ func seedPendingToolsBeforeOffset(path string, offset int64) ([]pendingTool, boo
 		}
 
 		// Slice before the first newline carries over to the next chunk left,
-		// and its terminating newline sits at chunk[end].
+		// and its terminating newline sits at readStart+end.
+		resetTail(readStart + int64(end))
 		tailHasNewline = true
 		if end > 0 {
 			prefix := append([]byte(nil), chunk[:end]...)
@@ -582,7 +548,7 @@ func seedPendingToolsBeforeOffset(path string, offset int64) ([]pendingTool, boo
 	}
 
 	if tailOversized {
-		pending, unverified, _, inspectErr := inspectOversized(oversizedType)
+		pending, unverified, _, inspectErr := inspectOversized(0, tailEndPos)
 		return pending, unverified, inspectErr
 	}
 	if tailLen > 0 {
@@ -591,8 +557,7 @@ func seedPendingToolsBeforeOffset(path string, offset int64) ([]pendingTool, boo
 			nlBytes = 1
 		}
 		if tailLen+nlBytes > maxPrefixLineBytes {
-			promoteTailOversized()
-			pending, unverified, _, inspectErr := inspectOversized(oversizedType)
+			pending, unverified, _, inspectErr := inspectOversized(0, tailEndPos)
 			return pending, unverified, inspectErr
 		}
 		pending, unverified, done, inspectErr := inspectNormal(assembleLine(nil))
@@ -603,40 +568,201 @@ func seedPendingToolsBeforeOffset(path string, offset int64) ([]pendingTool, boo
 	return nil, false, nil
 }
 
-func detectOversizedRecordType(b []byte) string {
-	const key = `"type"`
-	for off := 0; off < len(b); {
-		idx := bytes.Index(b[off:], []byte(key))
-		if idx < 0 {
-			return ""
-		}
-		pos := off + idx
-		off = pos + len(key)
-		if pos > 0 && b[pos-1] == '\\' {
-			continue
-		}
-		i := off
-		for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n') {
-			i++
-		}
-		if i >= len(b) || b[i] != ':' {
-			continue
-		}
-		i++
-		for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n') {
-			i++
-		}
-		if i >= len(b) || b[i] != '"' {
-			continue
-		}
-		i++
-		for _, recType := range []string{"PLANNER_RESPONSE", "GENERIC", "USER_INPUT", "SYSTEM_MESSAGE", "CHECKPOINT", "ERROR_MESSAGE"} {
-			if len(b)-i > len(recType) && string(b[i:i+len(recType)]) == recType && b[i+len(recType)] == '"' {
-				return recType
+func isKnownAntigravityType(recType string) bool {
+	switch recType {
+	case "USER_INPUT", "PLANNER_RESPONSE", "GENERIC", "SYSTEM_MESSAGE", "CHECKPOINT", "ERROR_MESSAGE":
+		return true
+	default:
+		return false
+	}
+}
+
+// scanTopLevelRecordType streams JSON bytes in [lineStart, lineEnd) forward in
+// bounded memory and returns the top-level (depth 1) string value of the
+// "type" field. Nested "type" fields and escaped string contents are ignored;
+// malformed JSON or missing top-level "type" returns "".
+func scanTopLevelRecordType(f *os.File, lineStart, lineEnd int64) string {
+	if lineEnd <= lineStart {
+		return ""
+	}
+	sr := io.NewSectionReader(f, lineStart, lineEnd-lineStart)
+	r := bufio.NewReaderSize(sr, 64*1024)
+
+	skipWS := func() (byte, bool) {
+		for {
+			b, err := r.ReadByte()
+			if err != nil {
+				return 0, false
+			}
+			switch b {
+			case ' ', '\t', '\r', '\n':
+				continue
+			default:
+				return b, true
 			}
 		}
 	}
-	return ""
+
+	readString := func(maxCapture int) (string, bool, bool) {
+		var buf []byte
+		truncated := false
+		escaped := false
+		for {
+			b, err := r.ReadByte()
+			if err != nil {
+				return "", false, false
+			}
+			if escaped {
+				escaped = false
+				if maxCapture > 0 {
+					if len(buf) < maxCapture {
+						buf = append(buf, b)
+					} else {
+						truncated = true
+					}
+				}
+				continue
+			}
+			if b == '\\' {
+				escaped = true
+				continue
+			}
+			if b == '"' {
+				return string(buf), truncated, true
+			}
+			if maxCapture > 0 {
+				if len(buf) < maxCapture {
+					buf = append(buf, b)
+				} else {
+					truncated = true
+				}
+			}
+		}
+	}
+
+	skipValue := func(first byte) bool {
+		switch first {
+		case '"':
+			_, _, ok := readString(0)
+			return ok
+		case '{', '[':
+			depth := 1
+			for depth > 0 {
+				b, err := r.ReadByte()
+				if err != nil {
+					return false
+				}
+				switch b {
+				case '"':
+					if _, _, ok := readString(0); !ok {
+						return false
+					}
+				case '{', '[':
+					depth++
+				case '}', ']':
+					depth--
+				}
+			}
+			return true
+		default:
+			for {
+				b, err := r.ReadByte()
+				if err != nil {
+					return errors.Is(err, io.EOF)
+				}
+				switch b {
+				case ',', '}', ']', ' ', '\t', '\r', '\n':
+					_ = r.UnreadByte()
+					return true
+				}
+			}
+		}
+	}
+
+	first, ok := skipWS()
+	if !ok || first != '{' {
+		return ""
+	}
+	for {
+		b, ok := skipWS()
+		if !ok || b == '}' {
+			return ""
+		}
+		if b == ',' {
+			continue
+		}
+		if b != '"' {
+			return ""
+		}
+		key, keyTrunc, ok := readString(32)
+		if !ok {
+			return ""
+		}
+		colon, ok := skipWS()
+		if !ok || colon != ':' {
+			return ""
+		}
+		valStart, ok := skipWS()
+		if !ok {
+			return ""
+		}
+		if !keyTrunc && key == "type" {
+			if valStart != '"' {
+				return ""
+			}
+			val, valTrunc, ok := readString(64)
+			if !ok || valTrunc {
+				return ""
+			}
+			return val
+		}
+		if !skipValue(valStart) {
+			return ""
+		}
+	}
+}
+
+// rangeHasRecognizedRecord checks whether any newline-delimited record in
+// [start, end) carries a known top-level Antigravity record type. Used when
+// TailJSONL skipped only oversized records without invoking the parser, so an
+// oversized-only page of unfamiliar records still surfaces a format error while
+// an oversized-only page of known Antigravity records succeeds cleanly.
+func rangeHasRecognizedRecord(path string, start, end int64) (bool, error) {
+	if end <= start {
+		return true, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = f.Close() }()
+
+	sr := io.NewSectionReader(f, start, end-start)
+	r := bufio.NewReaderSize(sr, 64*1024)
+	lineStart := start
+	cur := start
+	for cur < end {
+		frag, readErr := r.ReadSlice('\n')
+		cur += int64(len(frag))
+		if errors.Is(readErr, bufio.ErrBufferFull) {
+			continue
+		}
+		lineEnd := cur
+		if lineEnd > lineStart && len(frag) > 0 && frag[len(frag)-1] == '\n' {
+			lineEnd--
+		}
+		if lineEnd > lineStart && isKnownAntigravityType(scanTopLevelRecordType(f, lineStart, lineEnd)) {
+			return true, nil
+		}
+		lineStart = cur
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			return false, readErr
+		}
+	}
+	return false, nil
 }
 
 func readMetadataLine(r *bufio.Reader) ([]byte, bool, error) {
@@ -689,15 +815,26 @@ func handleReadMetadata(p adapterprotocol.ReadParams) (*adapterprotocol.ReadMeta
 
 func readAntigravityFile(path string) ([]adapterprotocol.RawEntry, *adapterprotocol.SessionMetadata, error) {
 	parser := newAgyParser(path, 0)
-	entries, _, err := adapterruntime.TailJSONLAt(path, 0, parser.parseLineAt)
+	entries, newOffset, err := adapterruntime.TailJSONLAt(path, 0, parser.parseLineAt)
 	if err != nil {
 		return nil, nil, err
 	}
 	if parser.seedErr != nil {
 		return nil, nil, parser.seedErr
 	}
-	if parser.linesRead > 0 && len(entries) == 0 && parser.recognized == 0 {
-		return nil, nil, fmt.Errorf("antigravity transcript had %d records but produced no entries — parser may not match file format", parser.linesRead)
+	if len(entries) == 0 && parser.recognized == 0 {
+		if parser.linesRead > 0 {
+			return nil, nil, fmt.Errorf("antigravity transcript had %d records but produced no entries — parser may not match file format", parser.linesRead)
+		}
+		if newOffset > 0 {
+			recognized, checkErr := rangeHasRecognizedRecord(path, 0, newOffset)
+			if checkErr != nil {
+				return nil, nil, checkErr
+			}
+			if !recognized {
+				return nil, nil, fmt.Errorf("antigravity transcript had only unrecognized oversized records — parser may not match file format")
+			}
+		}
 	}
 	return entries, buildSessionMetadata(parser.lastModel), nil
 }
@@ -751,8 +888,19 @@ func readAntigravityPage(path string, offset, limit int64) ([]adapterprotocol.Ra
 	if parser.seedErr != nil {
 		return nil, offset, parser.seedErr
 	}
-	if parser.linesRead > 0 && len(entries) == 0 && parser.recognized == 0 {
-		return nil, offset, fmt.Errorf("antigravity transcript had %d records but produced no entries — parser may not match file format", parser.linesRead)
+	if len(entries) == 0 && parser.recognized == 0 {
+		if parser.linesRead > 0 {
+			return nil, offset, fmt.Errorf("antigravity transcript had %d records but produced no entries — parser may not match file format", parser.linesRead)
+		}
+		if newOffset > seedOffset {
+			recognized, checkErr := rangeHasRecognizedRecord(path, seedOffset, newOffset)
+			if checkErr != nil {
+				return nil, offset, checkErr
+			}
+			if !recognized {
+				return nil, offset, fmt.Errorf("antigravity transcript had only unrecognized oversized records — parser may not match file format")
+			}
+		}
 	}
 	return entries, newOffset, nil
 }
@@ -1023,8 +1171,10 @@ func findByConversationID(appDirs []string, repoRoot, conversationID string) (st
 	return "", errNoTranscript
 }
 
-// fileContains performs a bounded streaming byte search so oversized (>10 MiB)
-// records never halt discovery and read errors propagate to the caller.
+// fileContains scans line-by-line past oversized (>10 MiB) records so a marker
+// copied into a huge tool output cannot spoof session identity, while still
+// finding the agent marker in subsequent normal-sized records and propagating
+// I/O errors to the caller.
 func fileContains(path, needle string) (bool, error) {
 	if needle == "" {
 		return false, nil
@@ -1036,23 +1186,11 @@ func fileContains(path, needle string) (bool, error) {
 	defer func() { _ = f.Close() }()
 
 	want := []byte(needle)
-	const chunkSize = 64 * 1024
-	buf := make([]byte, max(chunkSize, len(want)*2))
-	overlap := len(want) - 1
-	carry := 0
-
+	reader := bufio.NewReaderSize(f, 64*1024)
 	for {
-		n, readErr := f.Read(buf[carry:])
-		if n > 0 {
-			window := buf[:carry+n]
-			if bytes.Contains(window, want) {
-				return true, nil
-			}
-			if overlap > 0 {
-				keep := min(overlap, len(window))
-				copy(buf[:keep], window[len(window)-keep:])
-				carry = keep
-			}
+		line, oversize, readErr := readMetadataLine(reader)
+		if !oversize && len(line) > 0 && bytes.Contains(line, want) {
+			return true, nil
 		}
 		if errors.Is(readErr, io.EOF) {
 			return false, nil

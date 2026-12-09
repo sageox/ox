@@ -429,15 +429,15 @@ func WorkspacesMatchRepo(workspacePaths []string, repoRoot string) bool {
 	return true
 }
 
-// HasGitBoundary reports whether dir itself is a Git repository root (has a
-// .git directory or file) or cannot be inspected (fail closed so hook root
-// discovery never walks past an unreadable nested repository into an
+// HasGitBoundary reports whether dir itself has a .git entry (including a
+// dangling symlink) or cannot be inspected (fail closed so hook root discovery
+// never walks past an unreadable or broken nested repository into an
 // initialized enclosing repo).
 func HasGitBoundary(dir string) bool {
 	if dir == "" || !filepath.IsAbs(dir) {
 		return false
 	}
-	_, err := os.Stat(filepath.Join(filepath.Clean(dir), ".git"))
+	_, err := os.Lstat(filepath.Join(filepath.Clean(dir), ".git"))
 	if err == nil {
 		return true
 	}
@@ -450,7 +450,7 @@ func hasNestedGitBelow(parent, child string) (bool, error) {
 		return true, err
 	}
 	for cur := start; cur != "" && cur != parent; {
-		_, statErr := os.Stat(filepath.Join(filepath.Clean(cur), ".git"))
+		_, statErr := os.Lstat(filepath.Join(filepath.Clean(cur), ".git"))
 		if statErr == nil {
 			return true, nil
 		}
@@ -485,9 +485,9 @@ func nearestExistingDir(p string) (string, error) {
 
 // gitCommonDir walks up from dir to the nearest .git entry and returns its
 // resolved common directory (handling both normal repos and worktrees/submodules
-// whose .git is a gitdir pointer file). Non-ErrNotExist stat failures (such as
-// EACCES on a private nested repository) propagate so callers fail closed
-// instead of climbing into an enclosing repository.
+// whose .git is a gitdir pointer file). Unresolved existing .git entries
+// (e.g. dangling symlinks) and non-ErrNotExist stat failures (e.g. EACCES)
+// propagate so callers fail closed instead of climbing into an enclosing repo.
 func gitCommonDir(dir string) (string, bool, error) {
 	start, err := canonicalPathChecked(dir)
 	if err != nil {
@@ -495,28 +495,33 @@ func gitCommonDir(dir string) (string, bool, error) {
 	}
 	for cur := start; ; cur = filepath.Dir(cur) {
 		dotGit := filepath.Join(cur, ".git")
-		info, statErr := os.Stat(dotGit)
-		if statErr == nil {
-			if info.IsDir() {
-				c, cErr := canonicalPathChecked(dotGit)
-				if cErr != nil {
-					return "", false, cErr
-				}
-				return c, true, nil
+		_, lerr := os.Lstat(dotGit)
+		if lerr != nil {
+			if !errors.Is(lerr, fs.ErrNotExist) {
+				return "", false, lerr
 			}
-			common, ok := gitCommonDirFromFile(dotGit, cur)
-			if !ok {
-				return "", false, fmt.Errorf("invalid gitdir file %s", dotGit)
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				return "", false, nil
 			}
-			return common, true, nil
+			continue
 		}
-		if !errors.Is(statErr, fs.ErrNotExist) {
+		info, statErr := os.Stat(dotGit)
+		if statErr != nil {
 			return "", false, statErr
 		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return "", false, nil
+		if info.IsDir() {
+			c, cErr := canonicalPathChecked(dotGit)
+			if cErr != nil {
+				return "", false, cErr
+			}
+			return c, true, nil
 		}
+		common, ok := gitCommonDirFromFile(dotGit, cur)
+		if !ok {
+			return "", false, fmt.Errorf("invalid gitdir file %s", dotGit)
+		}
+		return common, true, nil
 	}
 }
 

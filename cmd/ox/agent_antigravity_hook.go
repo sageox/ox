@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -270,8 +271,12 @@ func findInitializedProjectRootFrom(startDir string) string {
 	// Resolve symlinks before walking ancestors so a symlink inside an
 	// initialized repo pointing into an unrelated Git repository checks that
 	// repository's real ancestors (and stops at its .git boundary) rather than
-	// walking lexically into the symlink's parent repo.
-	cur := resolveSymlinksForWalk(startDir)
+	// walking lexically into the symlink's parent repo. Refuse dangling
+	// symlinks instead of falling back to their lexical parent.
+	cur, ok := resolveSymlinksForWalk(startDir)
+	if !ok {
+		return ""
+	}
 	for {
 		if config.IsInitialized(cur) {
 			if evaled, err := filepath.EvalSymlinks(cur); err == nil {
@@ -293,16 +298,28 @@ func findInitializedProjectRootFrom(startDir string) string {
 	}
 }
 
-func resolveSymlinksForWalk(p string) string {
+func resolveSymlinksForWalk(p string) (string, bool) {
 	clean := filepath.Clean(p)
 	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
-		return filepath.Clean(resolved)
+		return filepath.Clean(resolved), true
+	}
+	// If the path itself is an existing symlink whose target cannot be
+	// resolved (dangling symlink), refuse rather than walking its lexical
+	// ancestor into an unrelated repository.
+	if info, lerr := os.Lstat(clean); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return "", false
+	} else if lerr != nil && !errors.Is(lerr, os.ErrNotExist) {
+		return "", false
 	}
 	parent, base := filepath.Dir(clean), filepath.Base(clean)
 	if parent == clean {
-		return clean
+		return clean, true
 	}
-	return filepath.Join(resolveSymlinksForWalk(parent), base)
+	resolvedParent, ok := resolveSymlinksForWalk(parent)
+	if !ok {
+		return "", false
+	}
+	return filepath.Join(resolvedParent, base), true
 }
 
 func writeAntigravityJSON(w io.Writer, v antigravityHookOutput) error {

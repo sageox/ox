@@ -204,6 +204,17 @@ func TestResolveAntigravityProjectRoot_RefusesMultiRepoWorkspace(t *testing.T) {
 	linkInsideA := filepath.Join(repoA, "link-to-private")
 	require.NoError(t, os.Symlink(filepath.Join(privateRepo, "sub"), linkInsideA))
 	assert.Empty(t, resolveAntigravityProjectRoot(antigravityHookPayload{CWD: filepath.Join(linkInsideA, "pkg")}))
+
+	// Dangling symlink inside initialized repoA must be refused rather than
+	// walking lexically into repoA.
+	danglingLink := filepath.Join(repoA, "dangling-link")
+	require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "missing-target"), danglingLink))
+	assert.Empty(t, resolveAntigravityProjectRoot(antigravityHookPayload{CWD: filepath.Join(danglingLink, "pkg")}))
+
+	// Ordinary non-existent descendant beneath initialized repoA still resolves to repoA.
+	wantRepoA, evalErr := filepath.EvalSymlinks(repoA)
+	require.NoError(t, evalErr)
+	assert.Equal(t, wantRepoA, resolveAntigravityProjectRoot(antigravityHookPayload{CWD: filepath.Join(repoA, "not-yet-created", "pkg")}))
 }
 
 func TestReplaceEnvVar_OverridesAmbientProjectRoot(t *testing.T) {

@@ -2,12 +2,16 @@ package nativeimport
 
 import (
 	"database/sql"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/sageox/ox/internal/session/antigravitypaths"
+	"github.com/sageox/ox/internal/session/claudesource/claudesourcetest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -122,9 +126,7 @@ func TestScopeClassifyStrict_RejectsClaudeSharedNotesFolder(t *testing.T) {
 	cmd.Dir = repo
 	require.NoError(t, cmd.Run())
 
-	cfgDir, err := os.UserConfigDir()
-	require.NoError(t, err)
-	notesDir := filepath.Join(cfgDir, "Claude", "side-session-notes", "private-antigravity-notes")
+	notesDir := claudesourcetest.SharedNotesFolder(t)
 
 	scope, err := NewScope(repo)
 	require.NoError(t, err)
@@ -134,4 +136,35 @@ func TestScopeClassifyStrict_RejectsClaudeSharedNotesFolder(t *testing.T) {
 	assert.Equal(t, ThisRepo, scope.Classify([]string{repo, notesDir}))
 	assert.Equal(t, MixedRepos, scope.ClassifyStrict([]string{repo, notesDir}))
 	assert.Equal(t, ThisRepo, scope.ClassifyStrict([]string{repo}))
+
+	// Vanished subdirectory inside a surviving nested checkout must NOT fall
+	// back to the enclosing checkout's prefix, while a vanished subdirectory of
+	// this repo itself stays eligible.
+	nestedRepo := filepath.Join(repo, "vendor", "nested")
+	require.NoError(t, os.MkdirAll(nestedRepo, 0o755))
+	nestedInit := exec.Command("git", "init", "-q")
+	nestedInit.Dir = nestedRepo
+	require.NoError(t, nestedInit.Run())
+	assert.Equal(t, OtherRepo, scope.ClassifyStrict([]string{filepath.Join(nestedRepo, "deleted-pkg")}))
+	assert.Equal(t, ThisRepo, scope.ClassifyStrict([]string{filepath.Join(repo, "deleted-pkg")}))
+
+	// Unreadable nested checkout (.git inspection returns EACCES) must fail
+	// closed instead of climbing to the enclosing repo's .git.
+	t.Run("unreadable nested checkout fails closed", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("chmod 000 does not deny directory search on Windows")
+		}
+		if os.Geteuid() == 0 {
+			t.Skip("root bypasses chmod 000")
+		}
+		locked := filepath.Join(repo, "vendor", "locked")
+		require.NoError(t, os.MkdirAll(filepath.Join(locked, ".git"), 0o755))
+		require.NoError(t, os.Chmod(locked, 0o000))
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+		_, statErr := os.Stat(filepath.Join(locked, ".git"))
+		if !errors.Is(statErr, fs.ErrPermission) {
+			t.Skipf("chmod 000 did not deny .git inspection in this environment: %v", statErr)
+		}
+		assert.Equal(t, OtherRepo, scope.ClassifyStrict([]string{locked}))
+	})
 }

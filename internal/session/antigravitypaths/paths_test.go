@@ -2,6 +2,8 @@ package antigravitypaths
 
 import (
 	"database/sql"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -179,9 +181,21 @@ func TestWorkspacesMatchRepo(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(lockedNested, ".git"), 0o755))
 		require.NoError(t, os.Chmod(lockedNested, 0o000))
 		t.Cleanup(func() { _ = os.Chmod(lockedNested, 0o755) })
+		_, statErr := os.Stat(filepath.Join(lockedNested, ".git"))
+		if !errors.Is(statErr, fs.ErrPermission) {
+			t.Skipf("chmod 000 did not deny .git inspection in this environment: %v", statErr)
+		}
 		assert.False(t, WorkspacesMatchRepo([]string{lockedNested}, repo))
 		assert.True(t, HasGitBoundary(lockedNested), "uninspectable directory must fail closed as a boundary")
 	})
+
+	// A dangling .git symlink in a nested directory must still be treated as a
+	// Git boundary (Lstat sees the entry) and fail ownership checks closed.
+	danglingGitDir := filepath.Join(repo, "dangling-nested")
+	require.NoError(t, os.MkdirAll(danglingGitDir, 0o755))
+	require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "missing-gitdir"), filepath.Join(danglingGitDir, ".git")))
+	assert.True(t, HasGitBoundary(danglingGitDir))
+	assert.False(t, WorkspacesMatchRepo([]string{danglingGitDir}, repo))
 }
 
 func TestParseWorkspaceURIs_RejectsAnyInvalidEntry(t *testing.T) {

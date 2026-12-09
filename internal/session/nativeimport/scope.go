@@ -2,7 +2,9 @@ package nativeimport
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -127,15 +129,36 @@ func (s *Scope) place(dir string) dirVerdict {
 }
 
 // resolve asks the directory itself when it still exists, because a nested
-// repository under this one's tree is not this repository. A directory that
-// no longer exists belongs here only if it was under one of our worktrees.
+// repository under this one's tree is not this repository. When a directory no
+// longer exists, it first checks the nearest existing ancestor's Git ownership
+// so a deleted subdirectory inside a surviving nested checkout cannot fall
+// back to the enclosing checkout's prefix; only vanished paths outside any
+// surviving Git checkout (such as a deleted linked worktree) fall back to
+// s.roots.
 func (s *Scope) resolve(dir string) bool {
 	if !filepath.IsAbs(dir) {
 		return false
 	}
-	if _, err := os.Stat(dir); err == nil {
-		common, ok := commonDirFor(dir)
-		return ok && common == s.commonDir
+	_, statErr := os.Stat(dir)
+	if statErr == nil {
+		common, ok, err := commonDirForChecked(dir)
+		return err == nil && ok && common == s.commonDir
+	}
+	if !errors.Is(statErr, fs.ErrNotExist) {
+		return false
+	}
+	ancestor, ancErr := nearestExistingAncestor(dir)
+	if ancErr != nil {
+		return false
+	}
+	if ancestor != "" {
+		common, ok, gitErr := commonDirForChecked(ancestor)
+		if gitErr != nil {
+			return false
+		}
+		if ok {
+			return common == s.commonDir
+		}
 	}
 	clean := resolvePath(dir)
 	for _, root := range s.roots {
@@ -146,22 +169,63 @@ func (s *Scope) resolve(dir string) bool {
 	return false
 }
 
+func nearestExistingAncestor(dir string) (string, error) {
+	for cur := filepath.Clean(dir); ; {
+		_, err := os.Stat(cur)
+		if err == nil {
+			return cur, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", nil
+		}
+		cur = parent
+	}
+}
+
 // commonDirFor walks up from dir to the nearest .git and returns its common
-// dir, without running git: a main checkout's .git directory is its own common
-// dir, and a worktree's .git file points at a gitdir whose commondir leads back.
+// dir, failing closed on inspection errors (e.g. EACCES or dangling .git).
 func commonDirFor(dir string) (string, bool) {
+	common, ok, err := commonDirForChecked(dir)
+	if err != nil {
+		return "", false
+	}
+	return common, ok
+}
+
+// commonDirForChecked walks up from dir to the nearest .git and returns its
+// common dir, without running git: a main checkout's .git directory is its own
+// common dir, and a worktree's .git file points at a gitdir whose commondir
+// leads back. Inspection errors (e.g. EACCES or a dangling .git symlink)
+// propagate so callers fail closed instead of climbing to an enclosing repo.
+func commonDirForChecked(dir string) (string, bool, error) {
 	for current := resolvePath(dir); ; current = filepath.Dir(current) {
 		dotGit := filepath.Join(current, ".git")
-		info, err := os.Stat(dotGit)
-		if err == nil {
-			if info.IsDir() {
-				return resolvePath(dotGit), true
+		_, lerr := os.Lstat(dotGit)
+		if lerr != nil {
+			if !errors.Is(lerr, fs.ErrNotExist) {
+				return "", false, lerr
 			}
-			return commonDirFromFile(dotGit, current)
+			if parent := filepath.Dir(current); parent == current {
+				return "", false, nil
+			}
+			continue
 		}
-		if parent := filepath.Dir(current); parent == current {
-			return "", false
+		info, err := os.Stat(dotGit)
+		if err != nil {
+			return "", false, err
 		}
+		if info.IsDir() {
+			return resolvePath(dotGit), true, nil
+		}
+		common, ok := commonDirFromFile(dotGit, current)
+		if !ok {
+			return "", false, fmt.Errorf("invalid gitdir file %s", dotGit)
+		}
+		return common, true, nil
 	}
 }
 

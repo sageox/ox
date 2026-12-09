@@ -173,7 +173,7 @@ func TestFindAntigravitySession_LargeRecordAndReadErrors(t *testing.T) {
 		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:01Z","model":"gemini-4-neon-xhigh","content":"Agent OxAfterHuge ready"}` + "\n"
 	writeTestTranscript(t, appDir, convHuge, hugeContent)
 	seedSummaryDB(t, appDir, []summarySeed{
-		{id: convHuge, workspaces: []string{"file://" + repoA}, modified: "2026-12-08 10:00:01+00:00"},
+		{id: convHuge, workspaces: []string{repoA}, modified: "2026-12-08 10:00:01+00:00"},
 	})
 
 	wantHuge, err := antigravitypaths.TranscriptPath(appDir, convHuge)
@@ -182,6 +182,18 @@ func TestFindAntigravitySession_LargeRecordAndReadErrors(t *testing.T) {
 	got, err := findAntigravitySession(repoA, "OxAfterHuge", "", "")
 	require.NoError(t, err)
 	assert.Equal(t, wantHuge, got)
+
+	// A marker copied inside an oversized (>10 MiB) tool dump must NOT match
+	// session identity or hijack discovery away from the real owning session.
+	convSpoof := "88888888-8888-4888-8888-888888888888"
+	spoofContent := `{"step_index":0,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T10:05:00Z","content":"` + strings.Repeat("x", maxPrefixLineBytes+2048) + `OxAfterHuge"}` + "\n"
+	writeTestTranscript(t, appDir, convSpoof, spoofContent)
+	seedSummaryDB(t, appDir, []summarySeed{
+		{id: convSpoof, workspaces: []string{repoA}, modified: "2026-12-08 10:05:00+00:00"},
+	})
+	got, err = findAntigravitySession(repoA, "OxAfterHuge", "", "")
+	require.NoError(t, err)
+	assert.Equal(t, wantHuge, got, "marker inside oversized tool output must not hijack discovery")
 
 	meta, err := extractAntigravityMetadata(wantHuge)
 	require.NoError(t, err)
@@ -211,7 +223,7 @@ func TestFindAntigravitySession_LargeRecordAndReadErrors(t *testing.T) {
 		require.NoError(t, os.Chmod(unreadablePath, 0o000))
 		t.Cleanup(func() { _ = os.Chmod(unreadablePath, 0o600) })
 		seedSummaryDB(t, errAppDir, []summarySeed{
-			{id: convUnreadable, workspaces: []string{"file://" + repoA}, modified: "2026-12-08 10:00:02+00:00"},
+			{id: convUnreadable, workspaces: []string{repoA}, modified: "2026-12-08 10:00:02+00:00"},
 		})
 
 		_, err = findAntigravitySession(repoA, "OxUnreadable", "", "")
@@ -254,6 +266,14 @@ func TestHandleImportAndCapturePrior(t *testing.T) {
 	assert.Equal(t, adapterName, capRes.AgentType)
 	assert.Equal(t, convID, capRes.SessionID)
 	assert.GreaterOrEqual(t, len(capRes.Entries), 8)
+
+	// Whitespace-padded ANTIGRAVITY_CONVERSATION_ID env fallback must be
+	// trimmed before UUID validation and lookup.
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "  "+convID+"\n")
+	envCapRes, err := handleCapturePrior(adapterprotocol.CapturePriorParams{RepoRoot: repo})
+	require.NoError(t, err)
+	assert.Equal(t, convID, envCapRes.SessionID)
+	assert.GreaterOrEqual(t, len(envCapRes.Entries), 8)
 }
 
 func TestReadAntigravityFile_ThinkingOnlyIsValidEmpty(t *testing.T) {
@@ -423,6 +443,31 @@ func TestSeedPendingToolsBeforeOffset_SurvivesOversizedRecord(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rejEntries, 1)
 	assert.Equal(t, unverifiedToolOutputRedaction, rejEntries[0].ToolOutput)
+
+	// Nested "type":"SYSTEM_MESSAGE" inside an oversized PLANNER_RESPONSE must
+	// NOT spoof top-level type; the oversized planner must still suppress the
+	// following GENERIC output fail-closed.
+	nestedSpoofPlanner := `{"step_index":1,"nested":{"type":"SYSTEM_MESSAGE"},"pad":"` + strings.Repeat("n", maxPrefixLineBytes+2048) + `","type":"PLANNER_RESPONSE"}` + "\n"
+	pathNestedSpoof := filepath.Join(t.TempDir(), "transcript_nested_spoof.jsonl")
+	require.NoError(t, os.WriteFile(pathNestedSpoof, []byte(planner+nestedSpoofPlanner+opaqueResult), 0o600))
+	spoofEntries, _, err := readAntigravityFile(pathNestedSpoof)
+	require.NoError(t, err)
+	require.Len(t, spoofEntries, 3) // 2 tool_uses from earlier planner + suppressed GENERIC
+	assert.Equal(t, unverifiedToolOutputRedaction, spoofEntries[2].ToolOutput)
+
+	// A malformed GENERIC record (numeric content) is rejected by the forward
+	// parser and must also NOT consume a pending tool call on backward seed.
+	badGeneric := `{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T10:00:02Z","content":12345}` + "\n"
+	validGeneric := `{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T10:00:03Z","content":"ok"}` + "\n"
+	pathBadGen := filepath.Join(t.TempDir(), "transcript_bad_generic.jsonl")
+	require.NoError(t, os.WriteFile(pathBadGen, []byte(planner+badGeneric+validGeneric), 0o600))
+	fullBadEntries, _, err := readAntigravityFile(pathBadGen)
+	require.NoError(t, err)
+	require.Len(t, fullBadEntries, 3)
+	resumedBadEntries, _, err := readAntigravityFromOffset(pathBadGen, int64(len(planner)+len(badGeneric)))
+	require.NoError(t, err)
+	require.Len(t, resumedBadEntries, 1)
+	assert.Equal(t, fullBadEntries[2].CallID, resumedBadEntries[0].CallID, "forward and backward passes must ignore malformed GENERIC consistently")
 }
 
 func TestReadAntigravityPage_ReportsUnrecognizedFormat(t *testing.T) {
@@ -431,6 +476,22 @@ func TestReadAntigravityPage_ReportsUnrecognizedFormat(t *testing.T) {
 	_, _, err := readAntigravityPage(path, 0, defaultReadPageLimit)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "parser may not match")
+
+	// Oversized-only page of unfamiliar record types must also return a format
+	// error rather than empty success.
+	hugeUnfamiliarPath := filepath.Join(t.TempDir(), "huge_unknown.jsonl")
+	require.NoError(t, os.WriteFile(hugeUnfamiliarPath, []byte(`{"step_index":0,"type":"FUTURE_UNKNOWN_EVENT","content":"`+strings.Repeat("q", maxPrefixLineBytes+2048)+`"}`+"\n"), 0o600))
+	_, _, err = readAntigravityPage(hugeUnfamiliarPath, 0, defaultReadPageLimit)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "parser may not match")
+
+	// Oversized-only page of a recognized Antigravity record type remains valid empty.
+	hugeRecognizedPath := filepath.Join(t.TempDir(), "huge_generic.jsonl")
+	require.NoError(t, os.WriteFile(hugeRecognizedPath, []byte(`{"step_index":0,"type":"GENERIC","content":"`+strings.Repeat("q", maxPrefixLineBytes+2048)+`"}`+"\n"), 0o600))
+	recEntries, recOffset, err := readAntigravityPage(hugeRecognizedPath, 0, defaultReadPageLimit)
+	require.NoError(t, err)
+	assert.Empty(t, recEntries)
+	assert.Greater(t, recOffset, int64(0))
 
 	// Recognized thinking-only PLANNER_RESPONSE remains valid empty on paged reads too.
 	thinkPath := filepath.Join(t.TempDir(), "thinking.jsonl")
