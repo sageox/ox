@@ -1,3 +1,5 @@
+//go:debug x509sslcertoverrideplatform=0
+
 package main
 
 import (
