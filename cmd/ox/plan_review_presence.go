@@ -136,6 +136,9 @@ type presencePeer struct {
 	Revision string       `json:"revision"`
 	At       *presenceAt  `json:"at"`
 	Sel      *presenceSel `json:"sel,omitempty"`
+	// Avatar is the person's picture, when the service names one. The page
+	// loads it, so only an https address without credentials reaches it.
+	Avatar string `json:"avatar,omitempty"`
 }
 
 func presenceText(s string, n int) bool { return s != "" && utf8.RuneCountInString(s) <= n }
@@ -148,7 +151,21 @@ func parsePresencePeer(raw []byte) (presencePeer, bool) {
 	}
 	ok := presenceText(p.ID, 128) && presenceText(p.Name, 200) && presenceText(p.User, 128) && presenceText(p.Revision, 128) &&
 		(p.At == nil || p.At.valid()) && (p.Sel == nil || p.Sel.valid())
+	// a picture the page should not load costs the peer its picture, not its place
+	if !presenceAvatar(p.Avatar) {
+		p.Avatar = ""
+	}
 	return p, ok
+}
+
+// presenceAvatar applies avatarOf's rules in packages/plan-review/src/cursor.ts:
+// an https address of at most 2048 bytes, with a host and no credentials.
+func presenceAvatar(s string) bool {
+	if s == "" || len(s) > 2048 {
+		return false
+	}
+	u, err := url.Parse(s)
+	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil
 }
 
 // presenceBridge joins one plan's room, once per open page.

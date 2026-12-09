@@ -1549,9 +1549,52 @@
     return view;
   }
 
+  // src/cursor.ts
+  var CURSOR_STYLE = "blend";
+  var TUCK_AFTER = 3e3;
+  var TUCK_AFTER_CROWD = 1200;
+  var CROWD = 15;
+  var FADE_AFTER = 3e4;
+  var NEAR = 36;
+  function tuckAfter(shown) {
+    return shown >= CROWD ? TUCK_AFTER_CROWD : TUCK_AFTER;
+  }
+  function stageOf(idle, style = CURSOR_STYLE, shown = 1) {
+    if (style === "original" || !(idle >= tuckAfter(shown))) return "move";
+    return idle < FADE_AFTER ? "still" : "faded";
+  }
+  function stageEndsIn(idle, style = CURSOR_STYLE, shown = 1) {
+    if (style === "original") return null;
+    const stage = stageOf(idle, style, shown);
+    if (stage === "faded") return null;
+    return Math.max(0, (stage === "move" ? tuckAfter(shown) : FADE_AFTER) - Math.max(0, idle));
+  }
+  function named(stage, near, style = CURSOR_STYLE) {
+    return style === "original" || stage === "move" || stage === "still" && near;
+  }
+  function isNear(px, py, x, y) {
+    return Math.hypot(px - (x + 21), py - (y + 25)) < NEAR;
+  }
+  function initialOf(name) {
+    return (Array.from(name.trim())[0] || "?").toUpperCase();
+  }
+  var MAX_AVATAR = 2048;
+  function avatarOf(v) {
+    if (typeof v !== "string" || !v || v.length > MAX_AVATAR) return null;
+    let url;
+    try {
+      url = new URL(v);
+    } catch {
+      return null;
+    }
+    return url.protocol === "https:" && !url.username && !url.password ? url.href : null;
+  }
+
   // src/presence.ts
   var SEND_EVERY = 200;
   var MAX_NAME = 200;
+  var SELF = "p0";
+  var NAME_MAX = 180;
   var ARROW = '<svg width="16" height="20" viewBox="0 0 16 20" aria-hidden="true"><path d="M1 1l13.5 10.2-6.1.9-3.3 6.4z" fill="currentColor" stroke="#111411" stroke-width="1.2" stroke-linejoin="round"/></svg>';
   var hue = (user) => parseInt(fnv1a(user), 16) % COLORS;
   var color = (user) => "rev-c" + hue(user);
@@ -1562,9 +1605,9 @@
     const at = p.at == null ? null : pointerAt(p.at);
     const sel = p.sel == null ? null : selectionAt(p.sel);
     if (p.at != null && !at || p.sel != null && !sel) return null;
-    return { id: p.id, name: p.name, user: p.user, revision: p.revision, at, sel };
+    return { id: p.id, name: p.name, user: p.user, revision: p.revision, at, sel, avatar: avatarOf(p.avatar) };
   }
-  function startPresence(port, transport, revision, here, frame) {
+  function startPresence(port, transport, revision, here, frame, style = CURSOR_STYLE) {
     let self = "";
     let live = false;
     let gone = false;
@@ -1573,11 +1616,24 @@
     let minted = 0;
     let placed = [];
     const glide = /* @__PURE__ */ new Set();
+    const movedAt = /* @__PURE__ */ new Map();
     const layer = document.createElement("div");
-    layer.className = "rev-cursors";
+    layer.className = "rev-cursors" + (style === "original" ? " rev-cursors-original" : "");
     layer.setAttribute("aria-hidden", "true");
     document.body.appendChild(layer);
     const cursors = /* @__PURE__ */ new Map();
+    let me = null;
+    let selfAsked = false;
+    let asking = 0;
+    let wake;
+    const fonts = typeof document.fonts?.addEventListener === "function" ? document.fonts : null;
+    const remeasure = () => {
+      cursors.forEach((c) => {
+        c.name = "";
+      });
+      draw();
+    };
+    fonts?.addEventListener("loadingdone", remeasure);
     let listed = "";
     let tinted = "";
     let mine = null, mySel = null, sent = "[null,null]", last = 0, moving = false;
@@ -1589,6 +1645,7 @@
         case "welcome":
           self = typeof e.self === "string" ? e.self : "";
           peers.clear();
+          movedAt.clear();
           (Array.isArray(e.peers) ? e.peers : []).forEach(add);
           live = true;
           sent = "";
@@ -1599,10 +1656,12 @@
           break;
         case "leave":
           peers.delete(e.id);
+          movedAt.delete(e.id);
           break;
         case "lost":
           live = false;
           peers.clear();
+          movedAt.clear();
           break;
       }
       update();
@@ -1611,7 +1670,9 @@
       const p = peerOf(v);
       if (!p || p.id === self) return;
       const was = peers.get(p.id);
-      if (was && JSON.stringify(was.at) !== JSON.stringify(p.at)) glide.add(keyOf(p.id));
+      const moved = !was || JSON.stringify(was.at) !== JSON.stringify(p.at);
+      if (was && moved) glide.add(keyOf(p.id));
+      if (moved && p.at) movedAt.set(p.id, performance.now());
       peers.set(p.id, p);
     }
     function keyOf(id) {
@@ -1650,26 +1711,44 @@
         }
       });
       renderHere();
-      const points = [];
       const sels = [];
       peers.forEach((p) => {
-        if (p.revision !== revision) return;
-        if (p.at && points.length < MAX_POINTERS) points.push({ key: keyOf(p.id), at: p.at });
-        if (p.sel && sels.length < MAX_POINTERS) sels.push({ color: hue(p.user), sel: p.sel });
+        if (p.revision === revision && p.sel && sels.length < MAX_POINTERS) sels.push({ color: hue(p.user), sel: p.sel });
       });
-      port.send({ type: "locate", points });
+      ask();
       const s = JSON.stringify(sels);
       if (s !== tinted) {
         tinted = s;
         port.send({ type: "selections", items: sels });
       }
-      cursors.forEach((el, k) => {
+      cursors.forEach((c, k) => {
         const id = ids.get(k), p = id ? peers.get(id) : void 0;
         if (!p || !p.at) {
-          el.remove();
+          c.el.remove();
           cursors.delete(k);
         }
       });
+    }
+    function ask() {
+      if (gone) return;
+      cancelAnimationFrame(asking);
+      asking = 0;
+      const points = [];
+      peers.forEach((p) => {
+        if (p.revision === revision && p.at && points.length < MAX_POINTERS) points.push({ key: keyOf(p.id), at: p.at });
+      });
+      selfAsked = !!mine && watching() && points.length < MAX_POINTERS;
+      if (selfAsked) points.push({ key: SELF, at: mine });
+      else me = null;
+      port.send({ type: "locate", points });
+    }
+    function askSoon() {
+      if (!asking && !gone) asking = requestAnimationFrame(ask);
+    }
+    function watching() {
+      if (style === "original") return false;
+      for (const c of cursors.values()) if (c.stage === "still") return true;
+      return false;
     }
     function renderHere() {
       const people = /* @__PURE__ */ new Map();
@@ -1709,42 +1788,88 @@
       }
       const clip2 = { left: Math.max(b.left, 0), top: Math.max(b.top, 0), right: Math.min(b.right, innerWidth), bottom: Math.min(b.bottom, innerHeight) };
       const drawn = /* @__PURE__ */ new Set();
+      const now = performance.now();
+      let next = null;
+      const shown = [];
       placed.forEach((p) => {
         const id = ids.get(p.key), peer = id ? peers.get(id) : void 0;
-        if (!peer || !peer.at) return;
+        if (!id || !peer || !peer.at) return;
         const x = b.left + p.x, y = b.top + p.y;
         if (x < clip2.left || y < clip2.top || x > clip2.right || y > clip2.bottom) return;
-        let el = cursors.get(p.key);
-        if (!el) {
-          el = document.createElement("div");
-          el.innerHTML = ARROW + '<span class="rev-cursor-name"></span>';
-          layer.appendChild(el);
-          cursors.set(p.key, el);
+        shown.push({ p, id, peer, x, y });
+      });
+      shown.forEach(({ p, id, peer, x, y }) => {
+        let c = cursors.get(p.key);
+        const fresh = !c;
+        if (!c) cursors.set(p.key, c = make());
+        label(c, peer);
+        const idle = now - (movedAt.get(id) ?? now);
+        const stage = stageOf(idle, style, shown.length);
+        const isNamed = named(stage, !!me && isNear(me.x, me.y, p.x, p.y), style);
+        c.el.className = "rev-cursor " + color(peer.user) + (isNamed ? " rev-named" : "") + (glide.has(p.key) ? " rev-glide" : "");
+        if (style !== "original" && stage !== "faded" && (fresh || c.stage === "faded")) {
+          c.bloom = !c.bloom;
+          c.el.dataset.bloom = c.bloom ? "a" : "b";
         }
-        el.className = "rev-cursor " + color(peer.user) + (glide.has(p.key) ? " rev-glide" : "");
-        el.lastChild.textContent = peer.name;
-        el.style.transform = "translate(" + x + "px," + y + "px)";
+        if (c.stage !== stage) c.el.dataset.stage = c.stage = stage;
+        c.el.style.transform = "translate(" + x + "px," + y + "px)";
         drawn.add(p.key);
+        const ends = stageEndsIn(idle, style, shown.length);
+        if (ends !== null && (next === null || ends < next)) next = ends;
       });
       glide.clear();
-      cursors.forEach((el, k) => {
+      cursors.forEach((c, k) => {
         if (!drawn.has(k)) {
-          el.remove();
+          c.el.remove();
           cursors.delete(k);
         }
       });
+      clearTimeout(wake);
+      wake = next === null ? void 0 : setTimeout(draw, next + 16);
+      if (mine && !selfAsked && watching()) askSoon();
+    }
+    function make() {
+      const el = document.createElement("div");
+      el.innerHTML = '<div class="rev-cursor-in">' + ARROW + '<span class="rev-cursor-tag"><span class="rev-cursor-av"></span><span class="rev-cursor-nm"><span class="rev-cursor-name"></span></span></span></div>';
+      layer.appendChild(el);
+      return { el, av: el.querySelector(".rev-cursor-av"), nm: el.querySelector(".rev-cursor-name"), name: "", avatar: null, stage: "", bloom: false };
+    }
+    function label(c, peer) {
+      if (c.name !== peer.name) {
+        c.name = peer.name;
+        c.nm.textContent = peer.name;
+        c.av.dataset.initial = initialOf(peer.name);
+        const w = c.nm.offsetWidth;
+        if (w) c.el.style.setProperty("--rev-nw", Math.min(w, NAME_MAX) + 1 + "px");
+        else c.el.style.removeProperty("--rev-nw");
+      }
+      const avatar = peer.avatar || null;
+      if (c.avatar === avatar) return;
+      c.avatar = avatar;
+      c.av.textContent = "";
+      if (!avatar) return;
+      const img = document.createElement("img");
+      img.alt = "";
+      img.decoding = "async";
+      img.referrerPolicy = "no-referrer";
+      img.onerror = () => img.remove();
+      img.src = avatar;
+      c.av.appendChild(img);
     }
     return {
       pointer(at) {
         mine = at;
         send(false);
+        if (at ? watching() : me) askSoon();
       },
       selection(sel) {
         mySel = sel;
         send(false);
       },
       located(points) {
-        placed = points;
+        const mineNow = selfAsked ? points.find((p) => p.key === SELF) : void 0;
+        me = mineNow && mine ? { x: mineNow.x, y: mineNow.y } : null;
+        placed = points.filter((p) => p.key !== SELF);
         draw();
       },
       ready() {
@@ -1756,6 +1881,9 @@
         if (gone) return;
         gone = true;
         clearTimeout(timer);
+        clearTimeout(wake);
+        cancelAnimationFrame(asking);
+        fonts?.removeEventListener("loadingdone", remeasure);
         link.leave();
         port.send({ type: "locate", points: [] });
         port.send({ type: "selections", items: [] });
@@ -2080,13 +2208,13 @@
       });
     }
     setCommitted(opts.committed);
-    let named = "";
+    let named2 = "";
     if (!opts.reviewer) try {
-      named = (localStorage.getItem("ox-plan-reviewer") || "").trim();
+      named2 = (localStorage.getItem("ox-plan-reviewer") || "").trim();
     } catch (e) {
     }
     function who() {
-      return opts.reviewer || named;
+      return opts.reviewer || named2;
     }
     let on = false;
     let offline = false;
@@ -2506,7 +2634,7 @@
         return;
       }
       const id = newId();
-      if (!store.freeze(act, id, build(id, named), stamps)) {
+      if (!store.freeze(act, id, build(id, named2), stamps)) {
         showSync("err", "Not sent — this browser could not store it, so nothing was sent. Free up browser storage, then try again.");
         return;
       }
@@ -2713,9 +2841,9 @@
       showSync("ask", q, [
         { label: "Save", fn: (n) => {
           if (!n) return;
-          named = n;
+          named2 = n;
           try {
-            localStorage.setItem("ox-plan-reviewer", named);
+            localStorage.setItem("ox-plan-reviewer", named2);
           } catch (e) {
           }
           hideSync();
@@ -2724,7 +2852,7 @@
           if (then) then();
         } },
         { label: "Cancel", fn: hideSync }
-      ], named);
+      ], named2);
     }
     let connEl = null, offlineBar = null, toastEl = null;
     function paintConn() {
@@ -2820,7 +2948,7 @@
     if (opts.presence && revision) presence = startPresence(port, opts.presence, revision, bar.querySelector(".rev-here"), opts.frame);
     const whoEl = bar.querySelector(".rev-who");
     function updateWho() {
-      if (whoEl) whoEl.textContent = named ? "You: " + named : "Set name";
+      if (whoEl) whoEl.textContent = named2 ? "You: " + named2 : "Set name";
     }
     updateWho();
     if (whoEl) whoEl.onclick = () => {

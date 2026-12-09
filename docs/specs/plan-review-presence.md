@@ -142,7 +142,7 @@ type PresenceEvent =
   | { type: 'peer'; peer: Peer }                     // someone joined or moved; the latest wins
   | { type: 'leave'; id: string }                    // someone left, or was expired
   | { type: 'lost' };                                // the connection dropped
-interface Peer { id: string; name: string; user: string; revision: string; at: PointerAt | null; sel?: SelectionAt | null }
+interface Peer { id: string; name: string; user: string; revision: string; at: PointerAt | null; sel?: SelectionAt | null; avatar?: string | null }
 ```
 
 The transport authenticates as the signed-in reviewer and keeps the
@@ -158,12 +158,37 @@ again. The controls own the rest:
   cursor glides between places over the same 200 ms.
 - **Color.** A peer's selection is tinted in their cursor's color, the color
   of their chip in the bar.
+- **Cursor.** A cursor is an arrow in the peer's color and a label holding
+  their avatar and name. The avatar is the peer's `avatar` picture, or their
+  initial when they have none or it does not load.
+- **Going still.** A cursor follows its peer's last move, timed on the page
+  that draws it:
+
+  | Still for | The cursor |
+  |---|---|
+  | under 3 s | shows the name |
+  | 3 s | tucks the name behind the avatar; pointing within 36 px of it shows the name again |
+  | 30 s | fades from this page; the peer's next move brings it back |
+
+  With 15 or more cursors on screen the name tucks away after 1.2 s. A peer
+  whose pointer leaves the plan, or whose tab is hidden, sends `at: null` and
+  its cursor goes at once. Nothing fades on the peer's own screen: their
+  pointer is the system's. The fade is display only and sends nothing.
+- **Motion.** The name eases open and shut, a cursor that arrives or returns
+  from a fade grows in from the arrow's tip, and a fade takes a second. With
+  `prefers-reduced-motion` nothing travels, grows or blurs: names and cursors
+  come and go by a short fade.
+- **Fallback.** `CURSOR_STYLE` in `packages/plan-review/src/cursor.ts` picks
+  the cursor. `original` draws the arrow and an always-on name, with no
+  avatar and no idle rule, as shipped through 0.12. It is a switch in code,
+  not an option a host or a reader can set.
 - **Transient.** Nothing is stored: no outbox, no `localStorage`, no Ledger
   record. On `lost` every peer is forgotten; on `welcome` the controls send
   where the pointer is now, never the moves made while disconnected.
 - **Self.** Events about the controls' own connection (`self`) are ignored.
 - **Identity.** A peer's `name` is shown as text, never as markup; a peer
-  whose fields are malformed, `sel` included, is dropped.
+  whose fields are malformed, `sel` included, is dropped. An `avatar` the
+  page will not load (section 4) costs the peer its picture, not its place.
 
 A host without a presence service passes no `presence`, and the controls
 behave exactly as before.
@@ -193,7 +218,7 @@ SageOx API base the CLI already uses.
 | `event:` | `data` |
 |---|---|
 | `welcome` | `{"self": "<connection id>", "peers": [Peer, …]}`, first on every stream |
-| `peer` | a Peer: `{"id", "name", "user", "revision", "at", "sel"}`, on every join and move; `sel` only while that connection has a selection |
+| `peer` | a Peer: `{"id", "name", "user", "revision", "at", "sel", "avatar"}`, on every join and move; `sel` only while that connection has a selection; `avatar` only for an account with a picture |
 | `leave` | `{"id": "<connection id>"}`, when a stream closes or the service expires it |
 
 `name` is the account's display name, never empty (the service supplies one
@@ -202,6 +227,13 @@ the token the connection joined with, never from anything a client sends. `id`, 
 200, an event's data at most 256 KiB. A client ignores events about its own
 `self`, and fields it does not know: one peer carrying a field a client
 predates must not fail the whole `welcome`.
+
+`avatar` is optional: the address of the account's picture, from the token
+like `name`. The page that draws the cursor requests it, so a client loads
+only an `https` address of at most 2048 characters with no credentials in it,
+sends no referrer, and draws the initial for anything else.
+`pkg/planreview/testdata/presence/avatars.json` holds the cases. A service
+that sends none changes nothing: every cursor shows an initial.
 
 **Move.** `POST /api/v1/plans/{plan_id}/presence/{connection}` with the same
 token and `{"at": PointerAt | null, "sel": SelectionAt | null}`. `sel` is
@@ -287,6 +319,9 @@ review` pages on one markdown plan see each other's pointers and selections.
 | `TestPresenceBridge_RetriesOnlyWhatMayRecover` | Declined joins are not retried soon; transient failures are; a silent stream is dropped and joined again |
 | `TestNewPresenceBridge_OnlyForASavedPlanAndASignedInUser` | No login or no `pln_` id: no bridge and no request; a refresh lost on the network is retried soon, a rejected login waits |
 | `TestPresence_SharedCases`, `protocol.test.mjs` | The Go bridge and the package apply the same pointer and selection rules |
+| `TestBrowser_LocalAndFramedReviewersSeeEachOthersPointers` (still cursors) | A cursor held still tucks its name behind an avatar showing its initial, and pointing near it shows the name again, on the local page and over a framed plan whose host cannot see where its reader points |
+| `cursor.test.mjs` | When a cursor is moving, still or faded, by how long it has been still and how many are on screen; the timer for the next change always lands in the next stage; the fallback has no idle rule |
+| `TestPresence_AvatarCases`, `cursor.test.mjs` | The Go bridge and the package load only an https avatar without credentials, and a bad one never costs a peer its cursor |
 
 `fakePresence` in `cmd/ox/plan_review_presence_test.go` is a section 4
 service for one plan, used by these tests.
@@ -298,6 +333,10 @@ service for one plan, used by these tests.
 - **Touch** pointers are not shared: a finger scrolls and taps, it does not
   hover.
 - **Off-screen peers** are listed in the bar but have no edge indicator.
+- **Clicks** are not shared: a peer's click draws nothing on other screens.
+  That needs a new move field and a service that relays it.
+- **How long a peer was still before this page met it** is unknown: a cursor
+  already on the plan when a reader joins starts as just moved.
 - **Words outside every markable element** at a selection's edge are not
   shared, the same content a pointer cannot name.
 - **A selection is one range.** Dragged across content collapsed on the
