@@ -1365,8 +1365,17 @@ func deliverPendingWhispers(cmd *cobra.Command, agentID string) {
 // Timeout is 100ms (vs 500ms for runAgentWhisper) because this runs in the
 // hot path of every hook invocation and must not add perceptible latency.
 func emitWhispers(w io.Writer, agentID string) {
+	emitWhispersForProject(w, "", agentID)
+}
+
+func emitWhispersForProject(w io.Writer, projectRoot, agentID string) {
 	// best-effort delivery — 100ms allows for daemon startup/load
-	client := daemon.NewClientForCurrentRepoWithTimeout(100 * time.Millisecond)
+	var client *daemon.Client
+	if projectRoot != "" {
+		client = daemon.NewClientForRepoWithTimeout(projectRoot, 100*time.Millisecond)
+	} else {
+		client = daemon.NewClientForCurrentRepoWithTimeout(100 * time.Millisecond)
+	}
 	resp, err := client.Whispers(agentID, "normal", nil)
 	if err != nil {
 		return
@@ -1376,7 +1385,9 @@ func emitWhispers(w io.Writer, agentID string) {
 	}
 
 	entries := capMurmurWhispers(resp.Entries)
-	projectRoot, _ := findProjectRoot()
+	if projectRoot == "" {
+		projectRoot, _ = findProjectRoot()
+	}
 	// filterMurmurReceive drops murmur entries when murmur_receive=off.
 	// cursor was already advanced by daemon — these are discarded, not deferred
 	entries = filterMurmurReceive(entries, projectRoot)

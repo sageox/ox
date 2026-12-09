@@ -3,6 +3,7 @@ package adapterruntime
 import (
 	"encoding/json"
 	"log"
+	"os"
 	"sync"
 	"time"
 
@@ -26,6 +27,10 @@ type FileWatcher struct {
 	// debounce rapid writes (e.g., multiple JSONL lines in one flush)
 	debounce time.Duration
 
+	// pagedByteOffsets tells readAndPush to continue reading subsequent
+	// bounded pages when readFn returns early before the snapshot file size.
+	pagedByteOffsets bool
+
 	// detector is the optional terminal-error pattern matcher. When
 	// non-nil and Enabled, every entries batch the watcher pushes is
 	// also fed to the detector; a heartbeat goroutine fires confirmed
@@ -36,10 +41,12 @@ type FileWatcher struct {
 }
 
 type watchedSession struct {
-	agentID     string
-	sessionFile string
-	offset      int64
-	timer       *time.Timer
+	agentID      string
+	sessionFile  string
+	offset       int64
+	timer        *time.Timer
+	draining     bool
+	pendingWrite bool
 	// seq is the monotonically increasing batch number for this session.
 	// Bumped before each entries event so terminal_error events can be
 	// tagged with the batch they originated from.
@@ -50,6 +57,16 @@ type watchedSession struct {
 // readFn is called to read new entries from the session file at a given offset.
 func NewFileWatcher(writer *Writer, readFn ReadFunc) (*FileWatcher, error) {
 	return NewFileWatcherWithDetector(writer, readFn, nil)
+}
+
+// SetPagedByteOffsets enables multi-page draining in readAndPush for adapters
+// whose ReadFunc bounds each page below a byte budget and uses byte-offset
+// cursors. Each page is emitted as its own bounded EventEntries event until
+// the file size at read start is reached or the cursor stops advancing.
+func (fw *FileWatcher) SetPagedByteOffsets(enabled bool) {
+	fw.mu.Lock()
+	fw.pagedByteOffsets = enabled
+	fw.mu.Unlock()
 }
 
 // NewFileWatcherWithDetector creates a watcher with an optional
@@ -190,6 +207,10 @@ func (fw *FileWatcher) scheduleRead(file string) {
 			continue
 		}
 		ws := ws // capture for closure
+		if ws.draining {
+			ws.pendingWrite = true
+			continue
+		}
 		if ws.timer != nil {
 			ws.timer.Reset(fw.debounce)
 		} else {
@@ -207,60 +228,132 @@ func (fw *FileWatcher) readAndPush(agentID string) {
 		fw.mu.Unlock()
 		return
 	}
+	if ws.draining {
+		ws.pendingWrite = true
+		fw.mu.Unlock()
+		return
+	}
+	ws.draining = true
+	ws.pendingWrite = false
+	ws.timer = nil
 	sessionFile := ws.sessionFile
 	offset := ws.offset
+	paged := fw.pagedByteOffsets
 	fw.mu.Unlock()
 
-	entries, newOffset, err := fw.readFn(sessionFile, offset)
-	if err != nil {
-		log.Printf("file watcher read error for %s: %v", agentID, err)
-		return
+	defer func() {
+		fw.mu.Lock()
+		if ws, ok := fw.sessions[agentID]; ok {
+			ws.draining = false
+			if ws.pendingWrite {
+				ws.pendingWrite = false
+				if ws.timer == nil {
+					ws.timer = time.AfterFunc(fw.debounce, func() {
+						fw.readAndPush(agentID)
+					})
+				}
+			}
+		}
+		fw.mu.Unlock()
+	}()
+
+	var targetEnd int64
+	if paged {
+		if info, statErr := os.Stat(sessionFile); statErr == nil {
+			targetEnd = info.Size()
+		}
 	}
 
-	if len(entries) == 0 {
-		return
-	}
+	for {
+		entries, newOffset, err := fw.readFn(sessionFile, offset)
+		if err != nil {
+			log.Printf("file watcher read error for %s: %v", agentID, err)
+			return
+		}
 
-	// Bump per-session sequence under the lock so the entries event
-	// and the detector's pending-match record agree on the batch
-	// identifier the daemon will later use to gate finalize.
-	fw.mu.Lock()
-	var seq int64
-	if ws, ok := fw.sessions[agentID]; ok {
-		ws.offset = newOffset
-		ws.timer = nil
-		ws.seq++
-		seq = ws.seq
-	}
-	fw.mu.Unlock()
+		if len(entries) == 0 {
+			if paged && newOffset > offset {
+				fw.mu.Lock()
+				if ws, ok := fw.sessions[agentID]; ok {
+					ws.offset = newOffset
+				}
+				fw.mu.Unlock()
+				offset = newOffset
+				if offset < targetEnd {
+					continue
+				}
+			}
+			return
+		}
 
-	data, err := json.Marshal(adapterprotocol.EntriesEventData{
-		Entries:   entries,
-		NewOffset: newOffset,
-		Seq:       seq,
-	})
-	if err != nil {
-		log.Printf("file watcher marshal error: %v", err)
-		return
-	}
+		// Bump per-session sequence under the lock so the entries event
+		// and the detector's pending-match record agree on the batch
+		// identifier the daemon will later use to gate finalize.
+		fw.mu.Lock()
+		var seq int64
+		stillWatched := false
+		if ws, ok := fw.sessions[agentID]; ok {
+			stillWatched = true
+			ws.offset = newOffset
+			ws.seq++
+			seq = ws.seq
+		}
+		fw.mu.Unlock()
 
-	// Ordering invariant: entries event MUST be pushed before the
-	// detector observes the batch. The daemon's terminal-error
-	// handler gates finalize on "entries with Seq <= EntrySeq have
-	// been persisted", which is only true if the entries event hits
-	// the wire first.
-	fw.writer.PushEvent(adapterprotocol.Event{
-		Event:   adapterprotocol.EventEntries,
-		AgentID: agentID,
-		Data:    data,
-	})
+		data, err := json.Marshal(adapterprotocol.EntriesEventData{
+			Entries:   entries,
+			NewOffset: newOffset,
+			Seq:       seq,
+		})
+		if err != nil {
+			log.Printf("file watcher marshal error: %v", err)
+			return
+		}
 
-	if fw.detector.Enabled() {
-		// rawLines parallel-to-entries is not currently surfaced by the
-		// ReadFunc contract; pass nil so structured-pass falls back to
-		// inspecting RawEntry fields. Adapters wanting full JSON-path
-		// access should extend the ReadFunc signature in a follow-up.
-		fw.detector.OnBatch(agentID, entries, seq, nil)
+		// Ordering invariant: entries event MUST be pushed before the
+		// detector observes the batch. The daemon's terminal-error
+		// handler gates finalize on "entries with Seq <= EntrySeq have
+		// been persisted", which is only true if the entries event hits
+		// the wire first.
+		fw.writer.PushEvent(adapterprotocol.Event{
+			Event:   adapterprotocol.EventEntries,
+			AgentID: agentID,
+			Data:    data,
+		})
+
+		if fw.detector.Enabled() {
+			// rawLines parallel-to-entries is not currently surfaced by the
+			// ReadFunc contract; pass nil so structured-pass falls back to
+			// inspecting RawEntry fields. Adapters wanting full JSON-path
+			// access should extend the ReadFunc signature in a follow-up.
+			fw.detector.OnBatch(agentID, entries, seq, nil)
+		}
+
+		if !stillWatched || newOffset <= offset {
+			return
+		}
+		offset = newOffset
+		if paged && offset < targetEnd {
+			continue
+		}
+		// If another write arrived while we were draining, continue under the
+		// same serialized drain with a refreshed snapshot size instead of
+		// allowing overlapping drains or dropping the write.
+		fw.mu.Lock()
+		recheck := false
+		if ws, ok := fw.sessions[agentID]; ok && ws.pendingWrite {
+			ws.pendingWrite = false
+			recheck = true
+		}
+		fw.mu.Unlock()
+		if !recheck {
+			return
+		}
+		if paged {
+			if info, statErr := os.Stat(sessionFile); statErr == nil {
+				targetEnd = info.Size()
+			}
+		}
 	}
 }
 

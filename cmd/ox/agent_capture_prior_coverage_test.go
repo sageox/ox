@@ -8,6 +8,7 @@ import (
 
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
+	"github.com/sageox/ox/pkg/adapterprotocol"
 )
 
 func TestParseCapturePriorFile(t *testing.T) {
@@ -221,6 +222,33 @@ func TestFindCapturePriorAdapter_NoneCapable(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "no installed adapter supports capture-prior") {
 		t.Errorf("error should mention missing capability, got: %v", err)
+	}
+}
+
+// TestFindCapturePriorAdapterForAgent_PrefersActiveCoworker prevents a
+// co-installed adapter that sorts earlier alphabetically (like "antigravity")
+// from intercepting capture-prior when Claude Code is the active coworker.
+func TestFindCapturePriorAdapterForAgent_PrefersActiveCoworker(t *testing.T) {
+	saveAdapterRegistry(t)
+	adapters.ResetRegistry()
+
+	agy := adapters.NewExternalAdapterWithInfo("/fake/ox-adapter-antigravity", &adapterprotocol.InfoResponse{
+		Name:         "antigravity",
+		Capabilities: []string{adapterprotocol.CapCapturePrior},
+	})
+	claude := adapters.NewExternalAdapterWithInfo("/fake/ox-adapter-claude-code", &adapterprotocol.InfoResponse{
+		Name:         "claude-code",
+		Capabilities: []string{adapterprotocol.CapCapturePrior},
+	})
+	adapters.Register(agy)
+	adapters.Register(claude)
+
+	got, err := findCapturePriorAdapterForAgent("", "claude")
+	if err != nil {
+		t.Fatalf("findCapturePriorAdapterForAgent failed: %v", err)
+	}
+	if got.Name() != "claude-code" {
+		t.Fatalf("got adapter %q, want claude-code", got.Name())
 	}
 }
 

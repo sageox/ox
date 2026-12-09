@@ -86,7 +86,7 @@ func TestBundledAdapters_Present(t *testing.T) {
 		t.Fatalf("LoadEmbeddedRegistry() error: %v", err)
 	}
 
-	expected := []string{"claude-code", "gemini", "codex", "amp", "opencode", "pi", "omp", "aider", "droid", "goose"}
+	expected := []string{"claude-code", "gemini", "codex", "amp", "opencode", "pi", "omp", "aider", "droid", "goose", "antigravity"}
 	for _, name := range expected {
 		entry := reg.Lookup(name)
 		if entry == nil {

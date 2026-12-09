@@ -61,17 +61,18 @@ const (
 )
 
 var (
-	integrateUserFlag     bool
-	integrateOpenCodeFlag bool
-	integrateGeminiFlag   bool
-	integrateCodexFlag    bool
-	integrateAmpFlag      bool
-	integratePiFlag       bool
-	integrateOMPFlag      bool
-	integrateDroidFlag    bool
-	integrateCursorFlag   bool
-	integrateAllFlag      bool
-	integrateForceFlag    bool
+	integrateUserFlag        bool
+	integrateOpenCodeFlag    bool
+	integrateGeminiFlag      bool
+	integrateCodexFlag       bool
+	integrateAmpFlag         bool
+	integratePiFlag          bool
+	integrateOMPFlag         bool
+	integrateDroidFlag       bool
+	integrateCursorFlag      bool
+	integrateAntigravityFlag bool
+	integrateAllFlag         bool
+	integrateForceFlag       bool
 )
 
 var integrateCmd = &cobra.Command{
@@ -82,7 +83,7 @@ var integrateCmd = &cobra.Command{
 Supported agents:
   Claude Code (default)    JSON hooks in ~/.claude/settings.json
 
-Other agents (Codex, Cursor Agents Window, Gemini, Amp, OpenCode, Pi, OMP) can be installed with
+Other agents (Codex, Cursor Agents Window, Antigravity, Gemini, Amp, OpenCode, Pi, OMP) can be installed with
 their respective flags. Run 'ox init' to set up the project with appropriate
 guidance files.
 
@@ -109,8 +110,9 @@ Other agents can be installed with their respective flags:
   --opencode  OpenCode plugin
   --pi        Pi coding agent integration (AGENTS.md marker)
   --omp       OMP integration (.omp/AGENTS.md marker)
-  --droid     Factory Droid hooks
-  --cursor    Cursor Agents Window hooks`,
+  --droid        Factory Droid hooks
+  --cursor       Cursor Agents Window hooks
+  --antigravity  Antigravity (agy) hooks (.agents/hooks.json; --user for ~/.gemini/config/hooks.json)`,
 	RunE: runIntegrateInstall,
 }
 
@@ -135,7 +137,7 @@ var integrateListCmd = &cobra.Command{
 func hasAnyAgentFlag() bool {
 	return integratePiFlag || integrateOMPFlag || integrateAmpFlag ||
 		integrateCodexFlag || integrateGeminiFlag || integrateOpenCodeFlag ||
-		integrateDroidFlag || integrateCursorFlag || integrateUserFlag
+		integrateDroidFlag || integrateCursorFlag || integrateAntigravityFlag || integrateUserFlag
 }
 
 // integrateAgentInfo pairs adapter metadata with its current install status.
@@ -283,6 +285,27 @@ func runIntegrateInstall(cmd *cobra.Command, args []string) error {
 	// if no agent-specific flags, show interactive multi-select
 	if !hasAnyAgentFlag() && cli.IsInteractive() {
 		return runIntegrateInteractive()
+	}
+
+	// Antigravity installation
+	if integrateAntigravityFlag {
+		if err := installAntigravityHooks(integrateUserFlag); err != nil {
+			return fmt.Errorf("installing Antigravity integration: %w", err)
+		}
+		if !integrateUserFlag {
+			if err := installAdapterInventory(findGitRoot(), "antigravity"); err != nil {
+				return fmt.Errorf("installing Antigravity assets: %w", err)
+			}
+		}
+
+		location := "project"
+		if integrateUserFlag {
+			location = "user"
+		}
+		cli.PrintSuccess(fmt.Sprintf("Installed Antigravity %s-level integration", location))
+		userCfg, _ := config.LoadUserConfig()
+		tips.MaybeShow("hooks", tips.WhenMinimal, false, !userCfg.AreTipsEnabled(), false)
+		return nil
 	}
 
 	// Cursor Agents Window installation
@@ -467,6 +490,22 @@ func runIntegrateUninstall(cmd *cobra.Command, args []string) error {
 		if err := uninstallAllIntegrations(integrateForceFlag); err != nil {
 			return fmt.Errorf("uninstalling integrations: %w", err)
 		}
+		return nil
+	}
+
+	// Antigravity uninstallation
+	if integrateAntigravityFlag {
+		if err := uninstallAntigravityHooks(integrateUserFlag); err != nil {
+			return fmt.Errorf("uninstalling Antigravity integration: %w", err)
+		}
+
+		location := "project"
+		if integrateUserFlag {
+			location = "user"
+		}
+		fmt.Printf("✓ Antigravity %s-level integration uninstalled\n", location)
+		userCfg, _ := config.LoadUserConfig()
+		tips.MaybeShow("hooks", tips.WhenMinimal, false, !userCfg.AreTipsEnabled(), false)
 		return nil
 	}
 
@@ -754,6 +793,23 @@ func uninstallAllIntegrations(force bool) error {
 		installed = append(installed, "Cursor Agents Window (project)")
 	}
 
+	// check Antigravity — record inspection errors without aborting discovery
+	// so unrelated integrations can still be removed, while still surfacing the
+	// failure instead of reporting "No integrations found" or full success.
+	var inspectionErrors []string
+	antigravityProjectRemovable, err := checkAntigravityRemovable(findGitRoot(), false)
+	if err != nil {
+		inspectionErrors = append(inspectionErrors, fmt.Sprintf("Antigravity (project): %v", err))
+	} else if antigravityProjectRemovable {
+		installed = append(installed, "Antigravity (project)")
+	}
+	antigravityUserRemovable, err := checkAntigravityRemovable("", true)
+	if err != nil {
+		inspectionErrors = append(inspectionErrors, fmt.Sprintf("Antigravity (user): %v", err))
+	} else if antigravityUserRemovable {
+		installed = append(installed, "Antigravity (user)")
+	}
+
 	// check the Oxy pet (Claude Code, user scope)
 	petInstaller := newPetInstaller()
 	petEnabled, petErr := petPresent(petInstaller.Dir)
@@ -805,6 +861,9 @@ func uninstallAllIntegrations(force bool) error {
 	}
 
 	if len(installed) == 0 {
+		if len(inspectionErrors) > 0 {
+			return fmt.Errorf("some integrations could not be inspected:\n  - %s", strings.Join(inspectionErrors, "\n  - "))
+		}
 		fmt.Println("No integrations found")
 		return nil
 	}
@@ -831,6 +890,7 @@ func uninstallAllIntegrations(force bool) error {
 
 	// uninstall all
 	var errors []string
+	errors = append(errors, inspectionErrors...)
 
 	if err := uninstallClaudeHooks(); err != nil {
 		errors = append(errors, fmt.Sprintf("Claude Code: %v", err))
@@ -882,6 +942,16 @@ func uninstallAllIntegrations(force bool) error {
 			errors = append(errors, fmt.Sprintf("Cursor Agents Window (project): %v", err))
 		}
 	}
+	if antigravityProjectRemovable {
+		if err := uninstallAntigravityHooks(false); err != nil {
+			errors = append(errors, fmt.Sprintf("Antigravity (project): %v", err))
+		}
+	}
+	if antigravityUserRemovable {
+		if err := uninstallAntigravityHooks(true); err != nil {
+			errors = append(errors, fmt.Sprintf("Antigravity (user): %v", err))
+		}
+	}
 	var petSteps []string
 	if petEnabled {
 		res, err := petInstaller.Disable(context.Background())
@@ -919,27 +989,61 @@ func uninstallAllIntegrations(force bool) error {
 		}
 	}
 
-	if len(errors) > 0 {
-		return fmt.Errorf("some uninstalls failed: %s", strings.Join(errors, "; "))
-	}
-
 	if len(petSteps) > 0 {
 		// Without the claude CLI ox can remove Oxy's files but not
 		// Claude Code's record of the plugin; say what is left.
-		printSteps(os.Stdout, "Integrations uninstalled. To finish removing Oxy, in Claude Code run:", petSteps)
+		intro := "Integrations uninstalled. To finish removing Oxy, in Claude Code run:"
+		if len(errors) > 0 {
+			intro = "To finish removing Oxy, in Claude Code run:"
+		}
+		printSteps(os.Stdout, intro, petSteps)
 	}
 	if len(paneSteps) > 0 {
 		intro := "To finish removing the session report pane, in Claude Code run:"
-		if len(petSteps) == 0 {
+		if len(petSteps) == 0 && len(errors) == 0 {
 			intro = "Integrations uninstalled. " + intro
 		}
 		printSteps(os.Stdout, intro, paneSteps)
 	}
+
+	if len(errors) > 0 {
+		return fmt.Errorf("some uninstalls failed: %s", strings.Join(errors, "; "))
+	}
+
 	if len(petSteps) > 0 || len(paneSteps) > 0 {
 		return nil
 	}
 	fmt.Println(ui.PassStyle.Render("✓") + " All integrations uninstalled")
 	return nil
+}
+
+// checkAntigravityRemovable checks whether Antigravity hooks are installed or
+// partially present at the given scope. If the hooks.json file does not exist
+// on disk it returns (false, nil) even if the adapter binary is unavailable;
+// otherwise adapter lookup or JSON parse errors are returned so uninstall --all
+// never misreports an unreadable/uninspectable hooks file as absent.
+func checkAntigravityRemovable(gitRoot string, user bool) (bool, error) {
+	var hooksPath string
+	if user {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return false, fmt.Errorf("resolve home directory: %w", err)
+		}
+		hooksPath = filepath.Join(home, ".gemini", "config", "hooks.json")
+	} else {
+		if gitRoot == "" {
+			return false, nil
+		}
+		hooksPath = filepath.Join(gitRoot, ".agents", "hooks.json")
+	}
+	if _, err := os.Lstat(hooksPath); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	res, err := externalAdapterHookStatusWithErr("antigravity", user)
+	if err != nil {
+		return false, err
+	}
+	return res != nil && (res.Installed || res.HasOwnedHooks), nil
 }
 
 // installAdapterInventory adds one selected adapter's native skill and rule
@@ -1008,6 +1112,7 @@ func init() {
 	integrateInstallCmd.Flags().BoolVar(&integrateDroidFlag, "droid", false, "install Factory Droid hooks instead of Claude Code hooks")
 	_ = integrateInstallCmd.Flags().MarkHidden("droid")
 	integrateInstallCmd.Flags().BoolVar(&integrateCursorFlag, "cursor", false, "install Cursor Agents Window hooks instead of Claude Code hooks")
+	integrateInstallCmd.Flags().BoolVar(&integrateAntigravityFlag, "antigravity", false, "install Antigravity (agy) hooks instead of Claude Code hooks")
 
 	// uninstall flags
 	integrateUninstallCmd.Flags().BoolVar(&integrateUserFlag, "user", false, "uninstall from user-level config")
@@ -1028,6 +1133,7 @@ func init() {
 	integrateUninstallCmd.Flags().BoolVar(&integrateDroidFlag, "droid", false, "uninstall Factory Droid hooks instead of Claude Code hooks")
 	_ = integrateUninstallCmd.Flags().MarkHidden("droid")
 	integrateUninstallCmd.Flags().BoolVar(&integrateCursorFlag, "cursor", false, "uninstall Cursor Agents Window hooks instead of Claude Code hooks")
+	integrateUninstallCmd.Flags().BoolVar(&integrateAntigravityFlag, "antigravity", false, "uninstall Antigravity (agy) hooks instead of Claude Code hooks")
 	_ = integrateUninstallCmd.Flags().MarkHidden("all")
 	_ = integrateUninstallCmd.Flags().MarkHidden("force")
 

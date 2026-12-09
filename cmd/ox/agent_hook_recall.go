@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -98,6 +99,9 @@ func emitLocalRecallPreamble(w io.Writer, projectRoot, agentID, prompt string) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), recallQueryTimeout)
 	defer cancel()
+	if projectRoot != "" {
+		ctx = withLocalQueryProjectRoot(ctx, projectRoot)
+	}
 
 	// Trim only the matching surface — never the user's actual prompt (the
 	// model still sees the full original text). Long planning preambles
@@ -336,6 +340,19 @@ func extractPromptText(raw []byte) string {
 //     idea through ox-8wmo's redaction-and-consent gate instead.
 type shellLocalQueryRunner struct{}
 
+type localQueryProjectRootKey struct{}
+
+func withLocalQueryProjectRoot(ctx context.Context, projectRoot string) context.Context {
+	return context.WithValue(ctx, localQueryProjectRootKey{}, projectRoot)
+}
+
+func localQueryProjectRoot(ctx context.Context) string {
+	if v, ok := ctx.Value(localQueryProjectRootKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
 func (s *shellLocalQueryRunner) Query(ctx context.Context, prompt string, limit int) ([]LocalQueryResult, error) {
 	oxPath, err := selfexec.Path()
 	if err != nil {
@@ -345,12 +362,28 @@ func (s *shellLocalQueryRunner) Query(ctx context.Context, prompt string, limit 
 	// latency contract, not an optimization. Do not change it to a remote
 	// mode without going through the ox-8wmo cloud-opt-in pipeline.
 	cmd := exec.CommandContext(ctx, oxPath, "query", "--local", prompt, "--json", "--limit", fmt.Sprintf("%d", limit))
+	if projectRoot := localQueryProjectRoot(ctx); projectRoot != "" {
+		cmd.Dir = projectRoot
+		cmd.Env = replaceEnvVar(os.Environ(), "OX_PROJECT_ROOT", projectRoot)
+	}
 	cmd.Stderr = io.Discard
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, err
 	}
 	return parseLocalQueryJSON(out)
+}
+
+func replaceEnvVar(env []string, key, value string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, prefix+value)
 }
 
 // parseLocalQueryJSON tolerates three shapes from `ox query --local --json`:

@@ -264,6 +264,10 @@ var adapterAliases = map[string]string{
 	"goose":           "goose",
 	"kiro":            "generic",
 	"droid":           "droid",
+	"antigravity":     "antigravity",
+	"agy":             "antigravity",
+	"antigravity-cli": "antigravity",
+	"antigravity cli": "antigravity",
 }
 
 // GetAdapter returns a specific adapter by name.

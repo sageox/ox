@@ -364,7 +364,10 @@ func (ea *ExternalAdapter) ReadFromOffsetWithContext(ctx context.Context, path s
 // response under the output limit. Only their cursors are byte offsets into
 // the transcript the size check above can compare; another adapter's cursor
 // may count rows or messages (opencode, gemini), and it always reads to the end.
-var pagedReadAdapters = map[string]bool{"claude-code": true}
+var pagedReadAdapters = map[string]bool{
+	"claude-code": true,
+	"antigravity": true,
+}
 
 // maxReadPages bounds one paged read. A page ends early only when the next
 // record would push the response past the adapter's budget (48 MiB for

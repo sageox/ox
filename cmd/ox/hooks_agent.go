@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/sageox/ox/internal/session/antigravitypaths"
 )
 
 // Agent represents an AI coding agent with hooks capability
@@ -410,6 +412,69 @@ func (a *OMPAgent) SupportsHooks() bool {
 	return false
 }
 
+// AntigravityAgent implements Agent interface for Antigravity (agy / Conductor ACP).
+type AntigravityAgent struct{}
+
+func (a *AntigravityAgent) Name() string {
+	return "Antigravity"
+}
+
+func (a *AntigravityAgent) Install(user bool) error {
+	return installAntigravityHooks(user)
+}
+
+func (a *AntigravityAgent) Uninstall(user bool) error {
+	return uninstallAntigravityHooks(user)
+}
+
+func (a *AntigravityAgent) HasHooks(user bool) bool {
+	return hasAntigravityHooks(user)
+}
+
+func (a *AntigravityAgent) List() map[string]bool {
+	return listAntigravityHooks()
+}
+
+func (a *AntigravityAgent) Detect() bool {
+	return a.DetectProject() || a.DetectCLI()
+}
+
+func (a *AntigravityAgent) DetectProject() bool {
+	gitRoot := findGitRoot()
+	if gitRoot == "" {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(gitRoot, ".agents", "hooks.json")); err == nil {
+		return true
+	}
+	return a.HasHooks(false)
+}
+
+func (a *AntigravityAgent) DetectCLI() bool {
+	if os.Getenv("ANTIGRAVITY_AGENT") != "" || os.Getenv("ANTIGRAVITY_CONVERSATION_ID") != "" {
+		return true
+	}
+	for _, bin := range []string{"agy", "antigravity"} {
+		if _, err := exec.LookPath(bin); err == nil {
+			return true
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil && os.Getenv("ANTIGRAVITY_APP_DATA_DIR") == "" {
+		return false
+	}
+	for _, dir := range antigravitypaths.AppDataDirs(home) {
+		if info, statErr := os.Stat(dir); statErr == nil && info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *AntigravityAgent) SupportsHooks() bool {
+	return true
+}
+
 // AgentRegistry holds all registered agents
 var AgentRegistry = []Agent{
 	&ClaudeAgent{},
@@ -419,6 +484,7 @@ var AgentRegistry = []Agent{
 	&AmpAgent{},
 	&PiAgent{},
 	&OMPAgent{},
+	&AntigravityAgent{},
 }
 
 // GetAgent returns the agent by name (case-insensitive)

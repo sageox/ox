@@ -18,8 +18,9 @@ import (
 type Agent string
 
 const (
-	AgentClaude Agent = "claude"
-	AgentCodex  Agent = "codex"
+	AgentClaude      Agent = "claude"
+	AgentCodex       Agent = "codex"
+	AgentAntigravity Agent = "antigravity"
 )
 
 // maxRecordBytes bounds one JSONL record. Native records can carry large tool
