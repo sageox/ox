@@ -1,0 +1,55 @@
+name: SageOx Attest publish
+description: Publish a frozen Attest run to SageOx with a pinned, checksum-verified ox release.
+author: SageOx
+
+inputs:
+  export:
+    description: Frozen Attest export directory. A relative path resolves from the step's starting directory (the workspace).
+    required: true
+  token:
+    description: SageOx token. Empty skips publishing with a visible notice and exits 0.
+    required: false
+    default: ''
+  ox-version:
+    description: Exact ox release to install, such as 0.29.0. There is no "latest".
+    required: true
+  out:
+    description: ox --out directory for the ZIP and resume journal. Empty means $RUNNER_TEMP/attest-publication.
+    required: false
+    default: ''
+  timeout:
+    description: Bound on the whole publish, passed to ox --timeout.
+    required: false
+    default: 10m
+  working-directory:
+    description: Checkout root holding .sageox/config.json.
+    required: false
+    default: .
+
+outputs:
+  status:
+    description: The run's terminal status (published, rejected, deleted); "skipped" without a token; empty when ox returned no result.
+    value: ${{ steps.publish.outputs.status }}
+  run-id:
+    description: The SageOx Attest run ID, when ox returned one.
+    value: ${{ steps.publish.outputs.run-id }}
+  url:
+    description: The report link, when SageOx returned one.
+    value: ${{ steps.publish.outputs.url }}
+
+runs:
+  using: composite
+  steps:
+    # Inputs reach the script only through env, never interpolated into it,
+    # so no input value can become shell code. The token goes to ox only as
+    # SAGEOX_TOKEN, never on a command line.
+    - id: publish
+      shell: bash
+      env:
+        INPUT_EXPORT: ${{ inputs.export }}
+        INPUT_OUT: ${{ inputs.out }}
+        INPUT_OX_VERSION: ${{ inputs.ox-version }}
+        INPUT_TIMEOUT: ${{ inputs.timeout }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        SAGEOX_TOKEN: ${{ inputs.token }}
+      run: bash "${GITHUB_ACTION_PATH}/publish.sh"

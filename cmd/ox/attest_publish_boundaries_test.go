@@ -27,6 +27,7 @@ func attestBoundaryCommand(from, out string) *cobra.Command {
 	cmd.Flags().String("out", out, "")
 	cmd.Flags().Bool("json", false, "")
 	cmd.Flags().Bool("open", false, "")
+	cmd.Flags().Duration("timeout", 0, "")
 	return cmd
 }
 
