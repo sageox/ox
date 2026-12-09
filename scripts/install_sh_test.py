@@ -408,6 +408,37 @@ class ZshenvPathTest(unittest.TestCase):
             timeout=60, env={"HOME": str(self.home), "PATH": "/usr/bin:/bin"})
         self.assertEqual(shown.stdout.strip(), f"[{self.install_dir}]", shown.stderr)
 
+    def run_sh(self, body, **extra_env):
+        env = {"PATH": str(self.bin), "HOME": str(self.home), "SHELL": "/bin/zsh"}
+        env.update(extra_env)
+        return subprocess.run([str(self.bin / "bash"), "-c", f'source "{INSTALL_SH}"\n{body}'],
+                              env=env, cwd=self.home, capture_output=True, text=True, timeout=60)
+
+    def test_under_sudo_no_zsh_startup_file_runs_or_changes(self):
+        # sudo can keep HOME, so zsh would run the person's files as root and a
+        # new ~/.zshenv would belong to root
+        marker = self.home / "ran"
+        zsh = self.bin / "zsh"
+        zsh.write_text(f"#!/bin/sh\n: > '{marker}'\n")
+        zsh.chmod(0o755)
+        result = self.run_sh(
+            'is_root() { return 0; }\n'
+            'rc=0; hook_shell_ox || rc=$?; echo "rc=$rc"\n'
+            f'add_zshenv_path "{self.install_dir}" || echo "skipped: $ZSHENV_SKIP_REASON"\n',
+            SUDO_USER="dev")
+        self.assertIn("rc=1", result.stdout, result.stdout + result.stderr)
+        self.assertIn("sudo", result.stdout)
+        self.assertFalse(marker.exists(), "zsh ran under sudo")
+        self.assertFalse(self.zshenv.exists(), "~/.zshenv was written under sudo")
+
+    def test_the_paste_command_is_printed_verbatim(self):
+        # with xpg_echo, echo rewrites backslash escapes after the quoting is done
+        zdot = f"{self.home}/z\\x27q"
+        result = self.run_sh(f'shopt -s xpg_echo\nprint_path_warning "{self.install_dir}/ox"\n',
+                             ZDOTDIR=zdot)
+        self.assertIn(f"    printf '\\n%s\\n' ", result.stdout)
+        self.assertIn(f">> '{zdot}/.zshenv'", result.stdout)
+
     def test_a_relative_zdotdir_never_sources_the_working_directory(self):
         # a relative ZDOTDIR names the current directory, which can be a checkout
         zsh = shutil.which("zsh")

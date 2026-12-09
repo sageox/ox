@@ -99,6 +99,17 @@ ZSHENV_SKIP_REASON=""
 # 1 when the last add_zshenv_path call appended the block.
 ZSHENV_WROTE=0
 
+is_root() {
+    [[ ${EUID:-1} -eq 0 ]]
+}
+
+# 0 when the installer runs under sudo. HOME and ZDOTDIR can then still name the
+# invoking person's files: running them would run their code as root, and a file
+# root writes there is one they cannot edit. Same rule as the Go writer.
+under_sudo() {
+    is_root && [[ -n "${SUDO_USER:-}" ]]
+}
+
 # Put a directory on PATH for every zsh by writing a marked block to
 # ~/.zshenv. A hook that runs in `zsh -c`, and any zsh that starts an AI coding
 # tool, reads ~/.zshenv; the line we used to print went unread, and sessions
@@ -120,6 +131,10 @@ add_zshenv_path() {
 
     if [[ -z "${HOME:-}" ]]; then
         ZSHENV_SKIP_REASON="the home directory is unknown"
+        return 1
+    fi
+    if under_sudo; then
+        ZSHENV_SKIP_REASON="this runs under sudo, so ~/.zshenv is left to your own account"
         return 1
     fi
     # Ask before judging or editing the file: the install is done when a
@@ -210,13 +225,16 @@ HOOK_PROBE_TIMEOUT=5
 
 # Print what a non-interactive zsh finds as ox, empty when it finds none.
 # The environment is scrubbed, so the answer is the one a `zsh -c` hook gets
-# (Codex), not the one this terminal gets. Returns 1 when zsh is missing or
-# ZDOTDIR is relative and nothing can be asked, and 2 when it did not answer within
+# (Codex), not the one this terminal gets. Returns 1 when nothing can be asked
+# (no zsh, a relative ZDOTDIR, or sudo), and 2 when it did not answer within
 # HOOK_PROBE_TIMEOUT seconds (the shell is stopped; the answer is unknown).
 # There is no `timeout` on a stock macOS, so a small watchdog does the stopping.
 hook_shell_ox() {
     local zsh_bin dir pid watchdog timed_out=0 found
     zsh_bin=$(command -v zsh 2>/dev/null) || return 1
+    if under_sudo; then
+        return 1
+    fi
     # zsh resolves a relative ZDOTDIR against the working directory, which can
     # be a checkout that ships its own .zshenv, so do not start it there
     if [[ -n "${ZDOTDIR:-}" && "$ZDOTDIR" != /* ]]; then
@@ -415,13 +433,13 @@ print_path_warning() {
     log_warning "$BINARY is installed at $binary_path but is not on PATH for non-interactive shells."
     echo "$explanation"
     echo "Add this line to $rc_file:"
-    echo "    $path_line"
+    printf '    %s\n' "$path_line"
     if [[ -n "$skip_note" ]]; then
         echo "$skip_note"
     fi
     if [[ -n "$one_liner" ]]; then
         echo "Or paste this into your terminal to add it for you:"
-        echo "    $one_liner"
+        printf '    %s\n' "$one_liner"
     fi
     if [[ -n "$restart_line" ]]; then
         echo "$restart_line"

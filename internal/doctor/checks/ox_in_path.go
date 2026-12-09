@@ -595,6 +595,10 @@ func probeShellPath(ctx context.Context, shellPath, binary string) (string, erro
 	if _, err := os.Stat(shellPath); err != nil {
 		return "", ErrShellProbeInconclusive
 	}
+	// startup files kept by sudo belong to another account; do not run them as root
+	if underSudo() {
+		return "", ErrShellProbeInconclusive
+	}
 	// zsh resolves a relative ZDOTDIR against the working directory, which can be
 	// a checkout that ships its own .zshenv, so do not start it there
 	if zdot := os.Getenv("ZDOTDIR"); zdot != "" && !filepath.IsAbs(zdot) {

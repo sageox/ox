@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -416,4 +417,36 @@ func TestZshenvWriters_LeaveAFileThatOthersCanWrite(t *testing.T) {
 			assert.Equal(t, legacy, string(data))
 		})
 	}
+}
+
+// sudo can keep HOME and ZDOTDIR, which then name the invoking person's files.
+// Failure prevented: their .zshenv runs as root, or root leaves them a startup
+// file they cannot edit.
+func TestZshStartupFiles_UntouchedUnderSudo(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sudo and the stub shell are unix-only")
+	}
+	original := geteuid
+	geteuid = func() int { return 0 }
+	t.Cleanup(func() { geteuid = original })
+	t.Setenv("ZDOTDIR", "")
+	t.Setenv(NoModifyPathEnv, "")
+	t.Setenv("SUDO_USER", "dev")
+	home := isolateHome(t)
+	marker := filepath.Join(t.TempDir(), "ran")
+	shell := filepath.Join(t.TempDir(), "zsh")
+	require.NoError(t, os.WriteFile(shell, []byte("#!/bin/sh\n: > '"+marker+"'\n"), 0o755))
+
+	_, err := probeShellPath(context.Background(), shell, "ox")
+	assert.ErrorIs(t, err, ErrShellProbeInconclusive)
+	assert.NoFileExists(t, marker)
+
+	outcome := EnsureZshenvPath(home, "/opt/ox/bin")
+	assert.False(t, outcome.Changed)
+	assert.Contains(t, outcome.Reason, "sudo")
+	assert.NoFileExists(t, filepath.Join(home, ".zshenv"))
+
+	// root in its own session, not through sudo, owns its home
+	t.Setenv("SUDO_USER", "")
+	assert.True(t, EnsureZshenvPath(home, "/opt/ox/bin").Changed)
 }

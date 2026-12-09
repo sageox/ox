@@ -101,12 +101,25 @@ func zshenvRefusal(home, dir string) string {
 	return zshenvOffLimits(filepath.Join(home, ".zshenv"))
 }
 
+// geteuid is a seam so tests can act as root.
+var geteuid = os.Geteuid
+
+// underSudo reports root acting through sudo. HOME and ZDOTDIR can then still
+// name the invoking person's files: running them would run their code as root,
+// and a file root writes there is one they cannot edit.
+func underSudo() bool {
+	return geteuid() == 0 && os.Getenv("SUDO_USER") != ""
+}
+
 // zshenvOffLimits says why ox must not edit the startup file at path, or ""
 // when it may: the person opted out, ZDOTDIR moves the file zsh reads, a
-// dotfile manager owns it, or others can write it.
+// dotfile manager owns it, others can write it, or this runs under sudo.
 func zshenvOffLimits(path string) string {
 	if v := os.Getenv(NoModifyPathEnv); v != "" && v != "0" {
 		return NoModifyPathEnv + " is set"
+	}
+	if underSudo() {
+		return "this runs under sudo, so ~/.zshenv is left to your own account"
 	}
 	// zsh reads $ZDOTDIR/.zshenv when ZDOTDIR is set, so ~/.zshenv may not be
 	// the file a hook shell reads.
