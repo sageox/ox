@@ -332,3 +332,19 @@ func TestSlowRetentionDoesNotBlockReadinessOrShutdown(t *testing.T) {
 		t.Fatal("shutdown waited on retention")
 	}
 }
+
+func TestIngestRejectsCraftedContentType(t *testing.T) {
+	t.Parallel()
+	r, _ := testReceiver(t)
+	body := payload("traces", sessionA)
+	for _, ct := range []string{
+		"",
+		"text/plain",
+		"application/json; a*0=1; a*1=2",
+		"application/json; foo=bar",
+		"application/json; charset=utf-8" + strings.Repeat("; a=b", 40),
+	} {
+		require.Equal(t, http.StatusUnsupportedMediaType, post(r, "traces", ct, "", body).Code, "ct=%q", ct)
+	}
+	require.Equal(t, http.StatusOK, post(r, "traces", `APPLICATION/JSON; CHARSET="UTF-8"`, "", body).Code)
+}
