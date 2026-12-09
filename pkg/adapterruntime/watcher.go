@@ -41,10 +41,12 @@ type FileWatcher struct {
 }
 
 type watchedSession struct {
-	agentID     string
-	sessionFile string
-	offset      int64
-	timer       *time.Timer
+	agentID      string
+	sessionFile  string
+	offset       int64
+	timer        *time.Timer
+	draining     bool
+	pendingWrite bool
 	// seq is the monotonically increasing batch number for this session.
 	// Bumped before each entries event so terminal_error events can be
 	// tagged with the batch they originated from.
@@ -205,6 +207,10 @@ func (fw *FileWatcher) scheduleRead(file string) {
 			continue
 		}
 		ws := ws // capture for closure
+		if ws.draining {
+			ws.pendingWrite = true
+			continue
+		}
 		if ws.timer != nil {
 			ws.timer.Reset(fw.debounce)
 		} else {
@@ -222,11 +228,34 @@ func (fw *FileWatcher) readAndPush(agentID string) {
 		fw.mu.Unlock()
 		return
 	}
+	if ws.draining {
+		ws.pendingWrite = true
+		fw.mu.Unlock()
+		return
+	}
+	ws.draining = true
+	ws.pendingWrite = false
+	ws.timer = nil
 	sessionFile := ws.sessionFile
 	offset := ws.offset
 	paged := fw.pagedByteOffsets
-	ws.timer = nil
 	fw.mu.Unlock()
+
+	defer func() {
+		fw.mu.Lock()
+		if ws, ok := fw.sessions[agentID]; ok {
+			ws.draining = false
+			if ws.pendingWrite {
+				ws.pendingWrite = false
+				if ws.timer == nil {
+					ws.timer = time.AfterFunc(fw.debounce, func() {
+						fw.readAndPush(agentID)
+					})
+				}
+			}
+		}
+		fw.mu.Unlock()
+	}()
 
 	var targetEnd int64
 	if paged {
@@ -300,10 +329,31 @@ func (fw *FileWatcher) readAndPush(agentID string) {
 			fw.detector.OnBatch(agentID, entries, seq, nil)
 		}
 
-		if !paged || !stillWatched || newOffset <= offset || newOffset >= targetEnd {
+		if !stillWatched || newOffset <= offset {
 			return
 		}
 		offset = newOffset
+		if paged && offset < targetEnd {
+			continue
+		}
+		// If another write arrived while we were draining, continue under the
+		// same serialized drain with a refreshed snapshot size instead of
+		// allowing overlapping drains or dropping the write.
+		fw.mu.Lock()
+		recheck := false
+		if ws, ok := fw.sessions[agentID]; ok && ws.pendingWrite {
+			ws.pendingWrite = false
+			recheck = true
+		}
+		fw.mu.Unlock()
+		if !recheck {
+			return
+		}
+		if paged {
+			if info, statErr := os.Stat(sessionFile); statErr == nil {
+				targetEnd = info.Size()
+			}
+		}
 	}
 }
 

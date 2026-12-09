@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -343,5 +344,124 @@ func TestFileWatcher_DrainsMultiplePagesWhenPagedByteOffsetsEnabled(t *testing.T
 	}
 	if got[1].NewOffset != 20 || got[1].Seq != 2 || got[1].Entries[0].Content != "page-2" {
 		t.Errorf("page 2 mismatch: %+v", got[1])
+	}
+}
+
+func TestFileWatcher_SerializesOverlappingDrainsAndCapturesConcurrentWrite(t *testing.T) {
+	dir := t.TempDir()
+	sessionFile := filepath.Join(dir, "session.jsonl")
+	if err := os.WriteFile(sessionFile, []byte("0123456789abcdefghij"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	inRead := 0
+	maxConcurrent := 0
+	var seenOffsets []int64
+	page1Entered := make(chan struct{})
+	releasePage1 := make(chan struct{})
+
+	readFn := func(file string, offset int64) ([]adapterprotocol.RawEntry, int64, error) {
+		mu.Lock()
+		inRead++
+		if inRead > maxConcurrent {
+			maxConcurrent = inRead
+		}
+		seenOffsets = append(seenOffsets, offset)
+		mu.Unlock()
+		defer func() {
+			mu.Lock()
+			inRead--
+			mu.Unlock()
+		}()
+
+		switch offset {
+		case 0:
+			close(page1Entered)
+			<-releasePage1
+			return []adapterprotocol.RawEntry{{Role: "user", Content: "page-1"}}, 10, nil
+		case 10:
+			return []adapterprotocol.RawEntry{{Role: "assistant", Content: "page-2"}}, 20, nil
+		case 20:
+			info, _ := os.Stat(file)
+			if info != nil && info.Size() >= 30 {
+				return []adapterprotocol.RawEntry{{Role: "user", Content: "page-3"}}, 30, nil
+			}
+			return nil, 20, nil
+		default:
+			return nil, offset, nil
+		}
+	}
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+
+	fw, err := NewFileWatcher(&Writer{w: w}, readFn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fw.SetPagedByteOffsets(true)
+	fw.debounce = 5 * time.Millisecond
+	defer fw.Close()
+
+	if err := fw.Watch("agent-serial", sessionFile, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start drain in background, wait until page 1 is in progress, then append
+	// page 3 and trigger another scheduleRead while drain is active.
+	go fw.readAndPush("agent-serial")
+	<-page1Entered
+
+	if err := os.WriteFile(sessionFile, []byte("0123456789abcdefghij0123456789"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fw.scheduleRead(sessionFile)
+	close(releasePage1)
+
+	events := make(chan adapterprotocol.EntriesEventData, 6)
+	go func() {
+		dec := json.NewDecoder(r)
+		for {
+			var ev adapterprotocol.Event
+			if err := dec.Decode(&ev); err != nil {
+				return
+			}
+			var d adapterprotocol.EntriesEventData
+			if err := json.Unmarshal(ev.Data, &d); err == nil {
+				events <- d
+			}
+		}
+	}()
+
+	var got []adapterprotocol.EntriesEventData
+	for range 3 {
+		select {
+		case d := <-events:
+			got = append(got, d)
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for 3 serialized pages; got %d", len(got))
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if maxConcurrent != 1 {
+		t.Errorf("concurrent readFn calls = %d, want 1 (drains must be serialized)", maxConcurrent)
+	}
+	if len(seenOffsets) < 3 || seenOffsets[0] != 0 || seenOffsets[1] != 10 || seenOffsets[2] != 20 {
+		t.Errorf("seenOffsets = %v, want prefix [0 10 20] with no duplicate page reads", seenOffsets)
+	}
+	for _, off := range seenOffsets[3:] {
+		if off < 30 {
+			t.Errorf("unexpected duplicate read at offset %d in %v", off, seenOffsets)
+		}
+	}
+	if got[0].NewOffset != 10 || got[1].NewOffset != 20 || got[2].NewOffset != 30 {
+		t.Errorf("event offsets = [%d %d %d], want [10 20 30]", got[0].NewOffset, got[1].NewOffset, got[2].NewOffset)
 	}
 }
