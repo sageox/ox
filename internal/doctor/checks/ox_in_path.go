@@ -198,6 +198,18 @@ func (c *OxInPathCheck) Run(ctx context.Context, fix bool) doctor.CheckResult {
 	case errors.Is(probeErr, ErrNotFoundInShell):
 		if exeErr == nil {
 			dir := pathDir(exePath)
+			if dir == "" {
+				return doctor.CheckResult{
+					Name:   c.Name(),
+					Status: doctor.StatusWarn,
+					Message: fmt.Sprintf(
+						"ox is installed at %s, a file not named `ox`, and non-interactive shells cannot find it.",
+						exePath,
+					),
+					Fix:        "Link it as `ox` in ~/.local/bin, then run `~/.local/bin/ox doctor --fix-slug ox-in-path`.",
+					ManualOnly: true,
+				}
+			}
 			fixText := offPathFixText(kind, dir)
 			if kind == shellZsh {
 				if fix {
@@ -337,11 +349,13 @@ func zshenvSkipReason(o ZshenvOutcome) string {
 // writable by someone else, and ~/.zshenv would keep it for every later shell.
 // A standard bin directory that links to the binary wins, because it stays
 // across upgrades. Otherwise it is where the binary really is; os.Executable
-// reports a symlink on macOS, so links are resolved first.
+// reports a symlink on macOS, so links are resolved first. It returns "" when no
+// directory offers this binary as `ox`: saving one would put no ox on PATH, or
+// someone else's.
 func pathDir(exePath string) string {
 	resolved, err := filepath.EvalSymlinks(exePath)
 	if err != nil {
-		return filepath.Dir(exePath)
+		resolved = exePath
 	}
 	name := "ox"
 	if runtime.GOOS == "windows" {
@@ -351,6 +365,9 @@ func pathDir(exePath string) string {
 		if samePath(filepath.Join(dir, name), resolved) {
 			return dir
 		}
+	}
+	if filepath.Base(resolved) != name {
+		return ""
 	}
 	return filepath.Dir(resolved)
 }

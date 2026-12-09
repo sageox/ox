@@ -1129,3 +1129,34 @@ func TestStableBinDirs_OnlyDirectoriesThatAlreadyControlOx(t *testing.T) {
 	assert.Equal(t, []string{"/opt/homebrew/bin", own},
 		stableBinDirs("/opt/homebrew/Cellar/ox/0.28.0/bin/ox"))
 }
+
+// A binary saved under another name leaves its directory with no `ox`, or with
+// a different one. The repair must not put that directory on PATH.
+// Failure prevented: hooks that call bare `ox` run whatever sits beside it.
+func TestOxInPathCheck_FixSavesNoDirectoryForABinaryNotNamedOx(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix executable names")
+	}
+	for name, planted := range map[string]bool{"nothing beside it": false, "another ox beside it": true} {
+		t.Run(name, func(t *testing.T) {
+			home := isolateHome(t)
+			dir, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			running := filepath.Join(dir, "ox-darwin-arm64")
+			require.NoError(t, os.WriteFile(running, []byte("#!/bin/sh\n"), 0o755))
+			if planted {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "ox"), []byte("#!/bin/sh\n"), 0o755))
+			}
+
+			result := NewOxInPathCheckForTest(nil, probeSequence(notFound),
+				func() (string, error) { return running, nil }).
+				WithCallerPath("").Run(context.Background(), true)
+
+			assert.NoFileExists(t, filepath.Join(home, ".zshenv"))
+			assert.Equal(t, doctor.StatusWarn, result.Status, result.Message)
+			assert.True(t, result.ManualOnly)
+			assert.Contains(t, result.Fix, "Link it as `ox` in ~/.local/bin")
+			assert.NotContains(t, result.Fix, "export PATH")
+		})
+	}
+}

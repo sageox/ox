@@ -93,6 +93,9 @@ func zshenvRefusal(home, dir string) string {
 	if home == "" {
 		return "the home directory is unknown"
 	}
+	if dir == "" {
+		return "no directory holds this binary as `ox`"
+	}
 	// the directory lands inside one line of a file every zsh runs, as one
 	// PATH entry: a newline ends the line and a colon makes a second entry
 	if strings.ContainsAny(dir, "\r\n:") {

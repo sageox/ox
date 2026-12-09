@@ -85,6 +85,7 @@ func skipIfSystemPathHasOx(t *testing.T) {
 
 func TestRunOxInPathCheck_FixSlugReachesTheFix(t *testing.T) {
 	skipIfSystemPathHasOx(t)
+	runAsInstalledOx(t)
 	zsh, err := exec.LookPath("zsh")
 	if err != nil {
 		t.Skip("zsh is required: the check probes the hook shell")
@@ -124,6 +125,7 @@ func TestRunOxInPathCheck_FixSlugReachesTheFix(t *testing.T) {
 // `ox doctor --fix-slug ox-in-path`, and it prints "Not inside a git repository".
 func TestDoctorFixSlugOxInPath_RunsOutsideAnyRepository(t *testing.T) {
 	skipIfSystemPathHasOx(t)
+	runAsInstalledOx(t)
 	zsh, err := exec.LookPath("zsh")
 	if err != nil {
 		t.Skip("zsh is required: the check probes the hook shell")
@@ -208,6 +210,23 @@ func TestDoctorFixSlugOxInPath_ShowsTheRepairWithoutVerbose(t *testing.T) {
 	assert.Contains(t, out.String(), "added "+binDir, "the default view must say what changed")
 	assert.Contains(t, out.String(), "restart your AI coding tool")
 	assert.Contains(t, out.String(), "To undo")
+}
+
+// runAsInstalledOx makes the command run the real check and the real probe as an
+// installed `ox`. The test binary is named otherwise, and the repair saves no
+// directory for a file that is not named `ox`.
+func runAsInstalledOx(t *testing.T) {
+	t.Helper()
+	ox := filepath.Join(t.TempDir(), "ox")
+	require.NoError(t, os.WriteFile(ox, []byte("#!/bin/sh\n"), 0o755))
+	old := newOxInPathCheck
+	newOxInPathCheck = func() *checks.OxInPathCheck {
+		return checks.NewOxInPathCheckForTest(
+			func(string) (string, error) { return "", exec.ErrNotFound },
+			nil,
+			func() (string, error) { return ox, nil })
+	}
+	t.Cleanup(func() { newOxInPathCheck = old })
 }
 
 // stubOxInPathCheck makes the command run the real check against an ox it
