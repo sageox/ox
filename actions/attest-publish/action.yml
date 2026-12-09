@@ -14,7 +14,7 @@ inputs:
     description: Exact ox release to install, such as 0.29.0. There is no "latest".
     required: true
   out:
-    description: ox --out directory for the ZIP and resume journal. Empty means $RUNNER_TEMP/attest-publication.
+    description: ox --out directory for the ZIP and resume journal. Give each export its own. Empty means a directory under $RUNNER_TEMP derived from the export path.
     required: false
     default: ''
   timeout:

@@ -58,6 +58,15 @@ sha256_of() {
     fi
 }
 
+# One default --out per export: a retry of the same export resumes its own
+# journal, and a second export in the same job can't adopt the first one's run
+# (ox resumes whatever journal it finds in --out).
+default_out_dir() {
+    local key
+    key=$(printf '%s' "$1" | sha256_of - | cut -c1-16)
+    printf '%s/attest-publication-%s' "${RUNNER_TEMP:?RUNNER_TEMP is not set}" "$key"
+}
+
 # Sets PLATFORM. Called directly, not through $(...), so an ::error:: it prints
 # reaches the log instead of a captured variable.
 release_platform() {
@@ -144,7 +153,7 @@ main() {
     if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
         usage_error "ox-version must be an exact release such as 0.29.0."
     fi
-    local timeout=${INPUT_TIMEOUT:-0}
+    local timeout=${INPUT_TIMEOUT:-10m}
     if [[ ! "$timeout" =~ ^(0|([0-9]+(\.[0-9]+)?(ns|us|ms|s|m|h))+)$ ]]; then
         usage_error "timeout must be a duration such as 10m, or 0 for no limit."
     fi
@@ -158,7 +167,11 @@ main() {
 
     local export_dir out_dir
     export_dir=$(absolute_path "$INPUT_EXPORT")
-    out_dir=$(absolute_path "${INPUT_OUT:-${RUNNER_TEMP:?RUNNER_TEMP is not set}/attest-publication}")
+    if [[ -n "${INPUT_OUT:-}" ]]; then
+        out_dir=$(absolute_path "$INPUT_OUT")
+    else
+        out_dir=$(default_out_dir "$export_dir")
+    fi
     [[ -d "$export_dir" ]] || usage_error "The export directory $INPUT_EXPORT does not exist."
 
     local work

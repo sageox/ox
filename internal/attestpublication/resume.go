@@ -19,7 +19,7 @@ func (publisher Publisher) PublishExport(ctx context.Context, repoID, exportDir,
 		journal, err := loadJournal(journalPath, state)
 		var archive Package
 		if errors.Is(err, os.ErrNotExist) {
-			archive, err = buildPackage(exportDir, filepath.Join(outputDir, "attest-run.zip"), state.root)
+			archive, err = buildPackage(ctx, exportDir, filepath.Join(outputDir, "attest-run.zip"), state.root)
 			if err == nil {
 				state.archive, err = state.root.Open("attest-run.zip")
 			}
@@ -31,7 +31,7 @@ func (publisher Publisher) PublishExport(ctx context.Context, repoID, exportDir,
 			}
 			state.archive, err = state.root.Open("attest-run.zip")
 			if err == nil {
-				archive, err = packageFromJournalFile(journal, state.archive)
+				archive, err = packageFromJournalFile(ctx, journal, state.archive)
 			}
 		}
 		if state.archive != nil {
@@ -75,11 +75,11 @@ func packageFromJournal(journal Journal) (Package, error) {
 		return Package{}, err
 	}
 	defer file.Close()
-	return packageFromJournalFile(journal, file)
+	return packageFromJournalFile(context.Background(), journal, file)
 }
 
-func packageFromJournalFile(journal Journal, file *os.File) (Package, error) {
-	archiveSHA, size, err := hashArchiveFile(file)
+func packageFromJournalFile(ctx context.Context, journal Journal, file *os.File) (Package, error) {
+	archiveSHA, size, err := hashArchiveFile(ctx, file)
 	if err != nil {
 		return Package{}, err
 	}

@@ -45,7 +45,7 @@ The checkout gives ox the committed `.sageox/config.json`, which names your repo
 | `export` | required | Frozen Attest export directory |
 | `token` | `''` | SageOx token. Empty skips with a notice and exits 0 |
 | `ox-version` | required | Exact ox release, such as `0.29.0` |
-| `out` | `$RUNNER_TEMP/attest-publication` | ZIP and resume journal |
+| `out` | `$RUNNER_TEMP/attest-publication-<hash of export path>` | ZIP and resume journal; one per export |
 | `timeout` | `10m` | Bound on the whole publish |
 | `working-directory` | `.` | Checkout root holding `.sageox/config.json` |
 
