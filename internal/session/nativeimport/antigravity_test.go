@@ -148,6 +148,25 @@ func TestScopeClassifyStrict_RejectsClaudeSharedNotesFolder(t *testing.T) {
 	assert.Equal(t, OtherRepo, scope.ClassifyStrict([]string{filepath.Join(nestedRepo, "deleted-pkg")}))
 	assert.Equal(t, ThisRepo, scope.ClassifyStrict([]string{filepath.Join(repo, "deleted-pkg")}))
 
+	// A deleted registered linked worktree that lived inside an unrelated
+	// checkout must remain eligible for its own repository (the surviving
+	// ancestor sits above the missing worktree root).
+	commitCmd := exec.Command("git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "init", "-q")
+	commitCmd.Dir = repo
+	require.NoError(t, commitCmd.Run())
+	otherCheckout := t.TempDir()
+	otherInit := exec.Command("git", "init", "-q")
+	otherInit.Dir = otherCheckout
+	require.NoError(t, otherInit.Run())
+	wtPath := filepath.Join(otherCheckout, "linked-wt")
+	wtAdd := exec.Command("git", "worktree", "add", "-q", "-b", "wt-branch", wtPath)
+	wtAdd.Dir = repo
+	require.NoError(t, wtAdd.Run())
+	require.NoError(t, os.RemoveAll(wtPath))
+	scopeWithDeletedWT, err := NewScope(repo)
+	require.NoError(t, err)
+	assert.Equal(t, ThisRepo, scopeWithDeletedWT.ClassifyStrict([]string{filepath.Join(wtPath, "sub")}))
+
 	// Unreadable nested checkout (.git inspection returns EACCES) must fail
 	// closed instead of climbing to the enclosing repo's .git.
 	t.Run("unreadable nested checkout fails closed", func(t *testing.T) {

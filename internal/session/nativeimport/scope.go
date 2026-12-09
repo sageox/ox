@@ -147,26 +147,35 @@ func (s *Scope) resolve(dir string) bool {
 	if !errors.Is(statErr, fs.ErrNotExist) {
 		return false
 	}
+	clean := resolvePath(dir)
+	sep := string(filepath.Separator)
+	matchedRoot := ""
+	for _, root := range s.roots {
+		if clean == root || strings.HasPrefix(clean, root+sep) {
+			if len(root) > len(matchedRoot) {
+				matchedRoot = root
+			}
+		}
+	}
+	if matchedRoot == "" {
+		return false
+	}
 	ancestor, ancErr := nearestExistingAncestor(dir)
 	if ancErr != nil {
 		return false
 	}
-	if ancestor != "" {
-		common, ok, gitErr := commonDirForChecked(ancestor)
-		if gitErr != nil {
-			return false
-		}
-		if ok {
-			return common == s.commonDir
-		}
+	resolvedAncestor := resolvePath(ancestor)
+	// If the nearest surviving ancestor is strictly above the deleted
+	// registered worktree root, the worktree itself was removed while still
+	// registered to this repo (even if it lived inside another checkout).
+	if resolvedAncestor != matchedRoot && !strings.HasPrefix(resolvedAncestor, matchedRoot+sep) {
+		return true
 	}
-	clean := resolvePath(dir)
-	for _, root := range s.roots {
-		if clean == root || strings.HasPrefix(clean, root+string(filepath.Separator)) {
-			return true
-		}
-	}
-	return false
+	// Otherwise the ancestor lies inside our surviving checkout: verify its
+	// Git ownership so a deleted subdirectory of a surviving nested foreign
+	// checkout fails closed instead of inheriting this checkout's prefix.
+	common, ok, gitErr := commonDirForChecked(ancestor)
+	return gitErr == nil && ok && common == s.commonDir
 }
 
 func nearestExistingAncestor(dir string) (string, error) {
