@@ -53,14 +53,36 @@ produces zero events, an eventful PR produces one event per transition.
 PR=<number>; OWNER=<owner>; REPO=<repo>
 last=""
 while true; do
-  total='?' failing='?' pending='?'
-  if checks=$(gh pr checks "$PR" --repo "$OWNER/$REPO" --json bucket 2>/dev/null) &&
+  head='?' total='?' failing='?' pending='?' required='?'
+  if checks=$(gh pr view "$PR" --repo "$OWNER/$REPO" --json headRefOid,statusCheckRollup 2>/dev/null) &&
     counts=$(jq -er '
-      select(type == "array" and all(.[]; .bucket | IN("pass", "fail", "pending", "skipping", "cancel")))
-      | [length, (map(select(.bucket == "fail" or .bucket == "cancel")) | length),
-                 (map(select(.bucket == "pending")) | length)]
+      def outcome:
+        if .__typename == "CheckRun" then
+          if .status == "COMPLETED" then
+            .conclusion | select(IN("SUCCESS", "SKIPPED", "NEUTRAL", "ACTION_REQUIRED",
+              "CANCELLED", "FAILURE", "STALE", "STARTUP_FAILURE", "TIMED_OUT"))
+          else
+            select(.status | IN("EXPECTED", "IN_PROGRESS", "PENDING", "QUEUED", "REQUESTED", "WAITING"))
+            | "PENDING"
+          end
+        elif .__typename == "StatusContext" then
+          .state | select(IN("SUCCESS", "ERROR", "EXPECTED", "FAILURE", "PENDING"))
+          | if . == "EXPECTED" then "PENDING" else . end
+        else empty end;
+      select(.headRefOid | type == "string" and test("^[0-9a-f]{40}$"))
+      | .headRefOid as $head
+      | .statusCheckRollup
+      | select(type == "array")
+      | map(. as $check | {check: $check, outcome: ([outcome] | first)})
+      | select(all(.[]; .outcome != null))
+      | map(select(.check.__typename == "CheckRun" and .check.workflowName == "CI"
+          and .check.name == "test")) as $required
+      | [$head, length,
+         (map(select(.outcome | IN("SUCCESS", "SKIPPED", "NEUTRAL", "PENDING") | not)) | length),
+         (map(select(.outcome == "PENDING")) | length),
+         (if ($required | length > 0 and all(.[]; .outcome == "SUCCESS")) then "pass" else "waiting" end)]
       | @tsv' <<<"$checks" 2>/dev/null); then
-    read -r total failing pending <<<"$counts"
+    read -r head total failing pending required <<<"$counts"
   fi
   unresolved=$(
     set -o pipefail
@@ -68,6 +90,7 @@ while true; do
     query($o:String!,$r:String!,$n:Int!,$endCursor:String){
       repository(owner:$o,name:$r){
         pullRequest(number:$n){
+          headRefOid
           reviewThreads(first:100, after:$endCursor){
             nodes{ isResolved }
             pageInfo{ hasNextPage endCursor }
@@ -75,17 +98,23 @@ while true; do
         }
       }
     }' -f o="$OWNER" -f r="$REPO" -F n="$PR" 2>/dev/null \
-    | jq -es '
-        select(length > 0 and all(.[]; .data.repository.pullRequest.reviewThreads.nodes
-          | type == "array" and all(.[]; (.isResolved | type) == "boolean")))
-        | [.[].data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved == false)]
+    | jq -es --arg head "$head" '
+        map(.data.repository.pullRequest)
+        | select(length > 0 and all(.[];
+            (.headRefOid | type == "string" and test("^[0-9a-f]{40}$"))
+            and ($head == "?" or .headRefOid == $head)
+            and (.reviewThreads.nodes | type == "array" and all(.[]; (.isResolved | type) == "boolean"))))
+        | map(.reviewThreads)
+        | select(.[-1].pageInfo.hasNextPage == false and all(.[:-1][];
+            .pageInfo.hasNextPage == true and (.pageInfo.endCursor | type == "string" and length > 0)))
+        | [.[].nodes[] | select(.isResolved == false)]
         | length' 2>/dev/null
   ) || unresolved='?'
-  state="checks=$total fail=$failing pending=$pending unresolved=$unresolved"
+  state="checks=$total fail=$failing pending=$pending required=$required unresolved=$unresolved head=$head"
   if [ "$state" != "$last" ]; then
-    if [[ "$total" =~ ^[1-9][0-9]*$ ]] &&
+    if [ "$required" = "pass" ] &&
       [ "$failing" = "0" ] && [ "$pending" = "0" ] && [ "$unresolved" = "0" ]; then
-      echo "clean: all checks pass, none pending, zero unresolved threads"
+      echo "clean: CI / test passed, no failing or pending checks, zero unresolved threads"
     else
       echo "change: $state — triage needed"
     fi
@@ -101,14 +130,15 @@ Monitor discipline:
 - **Only state transitions emit.** Stable state is silent.
 - **Incomplete polls keep watching.** `checks=0` means there are no checks
   reported in the response. `?` means the corresponding data could not be
-  read or validated. A clean poll needs at least one reported check and a
-  successful, complete review-thread fetch.
+  read or validated. A clean poll needs `CI / test` to pass on the current
+  PR head, no failing or pending checks, and a complete review-thread fetch
+  for that same head. A skipped check cannot satisfy the required check.
 - **One line per event** keeps notifications terse — Monitor turns every
   stdout line into a chat notification.
 
 ## Reacting to a `change:` event
 
-When the monitor emits `change: checks=T fail=N pending=P unresolved=M`, do the
+When the monitor emits `change:`, do the
 following. Keep the monitor running the whole time.
 
 ### 1. Failing checks
