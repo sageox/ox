@@ -232,8 +232,9 @@ type playbackDoc struct {
 	Chapters  []json.RawMessage `json:"chapters"`
 	Shortcuts []json.RawMessage `json:"shortcuts"`
 	// Participants is set only for a live session; absent on every
-	// single-presenter take.
-	Participants []json.RawMessage `json:"participants"`
+	// single-presenter take. Decoded lazily so a non-array value is ignored
+	// instead of rejecting the whole playback document.
+	Participants json.RawMessage `json:"participants"`
 	// Camera and Audio are read only for their presence: the tracks are not
 	// something an agent is given.
 	Camera       json.RawMessage `json:"camera"`
@@ -305,8 +306,8 @@ type playbackMomentDoc struct {
 		Label   string    `json:"label"`
 		Box     *ImageBox `json:"box"`
 	} `json:"then"`
-	Actor   *playbackActorDoc `json:"actor"`
-	Speaker *string           `json:"speaker"`
+	Actor   json.RawMessage `json:"actor"`
+	Speaker json.RawMessage `json:"speaker"`
 }
 
 type playbackParticipantDoc struct {
@@ -413,9 +414,9 @@ func ParsePlayback(raw []byte) (*Playback, error) {
 		if pm.kind == "" {
 			continue
 		}
-		pm.actor = playbackActor(m.Actor)
-		if m.Speaker != nil && pm.said != "" {
-			pm.speaker = cleanScreenTextN(*m.Speaker, maxSpeakerRunes)
+		pm.actor = playbackActorRaw(m.Actor)
+		if pm.said != "" {
+			pm.speaker = playbackSpeakerRaw(m.Speaker)
 		}
 		p.moments = append(p.moments, pm)
 	}
@@ -493,7 +494,11 @@ func playbackRole(role string) string {
 // playbackParticipants maps the live session's participants. One without a
 // key or a name cannot be told apart from the others and is dropped, as is a
 // repeated key.
-func playbackParticipants(raws []json.RawMessage) []WalkthroughParticipant {
+func playbackParticipants(raw json.RawMessage) []WalkthroughParticipant {
+	var raws []json.RawMessage
+	if len(bytes.TrimSpace(raw)) == 0 || json.Unmarshal(raw, &raws) != nil {
+		return nil
+	}
 	var out []WalkthroughParticipant
 	seen := map[string]bool{}
 	// Junk entries are dropped below, so decode a few more than the cap.
@@ -521,6 +526,32 @@ func playbackParticipants(raws []json.RawMessage) []WalkthroughParticipant {
 		out = append(out, part)
 	}
 	return out
+}
+
+// playbackActorRaw decodes an optional actor field, ignoring wrong JSON types
+// so malformed attribution never drops a valid moment.
+func playbackActorRaw(raw json.RawMessage) *WalkthroughActor {
+	if !isJSONObject(raw) {
+		return nil
+	}
+	var a playbackActorDoc
+	if json.Unmarshal(raw, &a) != nil {
+		return nil
+	}
+	return playbackActor(&a)
+}
+
+// playbackSpeakerRaw decodes an optional speaker string, ignoring wrong JSON
+// types so malformed attribution never drops a valid moment.
+func playbackSpeakerRaw(raw json.RawMessage) string {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return ""
+	}
+	return cleanScreenTextN(s, maxSpeakerRunes)
 }
 
 // playbackActor maps who made a moment. An actor with neither a key nor a
