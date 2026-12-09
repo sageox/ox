@@ -188,6 +188,11 @@ func renderWalkthroughTimeline(w io.Writer, d *read.WalkthroughData, withMoments
 		}
 		return entries[i].order < entries[j].order
 	})
+	// Only a live session has participants; a single-presenter take prints
+	// exactly as before.
+	if len(d.Participants) > 0 {
+		fmt.Fprintln(w, participantsLine(d.Participants))
+	}
 	for _, e := range entries {
 		for _, line := range e.lines {
 			fmt.Fprintln(w, line)
@@ -214,8 +219,17 @@ func joinedMomentLines(m read.WalkthroughMoment) []string {
 		line += "   cursor: " + m.Cursor
 	}
 	lines := []string{line}
+	if a := m.Actor; a != nil {
+		lines = append(lines, fmt.Sprintf("%s%-8s%s", subLineIndent, "by:", personText(a.DisplayName, a.ParticipantKey, a.Role)))
+	}
 	if m.Said != "" {
-		lines = append(lines, fmt.Sprintf("%s%-8s%q", subLineIndent, "said:", m.Said))
+		said := fmt.Sprintf("%s%-8s%q", subLineIndent, "said:", m.Said)
+		// The speaker is the transcript's voice for these words, never the
+		// actor: who clicked is not who spoke.
+		if m.Speaker != "" {
+			said += "   speaker: " + m.Speaker
+		}
+		lines = append(lines, said)
 	}
 	lines = append(lines, imageLines(m)...)
 	if t := m.Then; t != nil {
@@ -228,6 +242,49 @@ func joinedMomentLines(m read.WalkthroughMoment) []string {
 		lines = append(lines, fmt.Sprintf("%s%-8s%s %.1f s later", subLineIndent, "then:", label, float64(t.AfterMS)/1000))
 	}
 	return lines
+}
+
+// participantsLine names who was in a live session and what each brought:
+// their role, whether they had a pointer, and how many clicks it made.
+func participantsLine(parts []read.WalkthroughParticipant) string {
+	var each []string
+	for _, p := range parts {
+		var what []string
+		if p.Role != "" {
+			what = append(what, p.Role)
+		}
+		switch {
+		case p.HasPointer:
+			what = append(what, "pointer")
+		case p.ClickCount == 0:
+			what = append(what, "no pointer")
+		}
+		if p.ClickCount > 0 {
+			what = append(what, countWord(p.ClickCount, "click"))
+		}
+		each = append(each, fmt.Sprintf("%q (%s)", p.DisplayName, strings.Join(what, ", ")))
+	}
+	return "participants: " + strings.Join(each, ", ")
+}
+
+// personText names a participant by display name, else by key, with the role
+// when known.
+func personText(name, key, role string) string {
+	text := fmt.Sprintf("%q", name)
+	if name == "" {
+		text = key
+	}
+	if role != "" {
+		text += " (" + role + ")"
+	}
+	return text
+}
+
+func countWord(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return fmt.Sprintf("%d %ss", n, word)
 }
 
 // screenChangedLabel is the outcome label for a change the screen made that
