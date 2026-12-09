@@ -57,6 +57,7 @@ Outputs: `status`, `run-id` and `url`. `status` is `skipped` when no token was g
 |---|---|---|
 | 0 | Published, or skipped for want of a token | No need |
 | 1 | Not published: network, sign-in, timeout, or install failure | Yes |
+| 1 | The run ended `deleted` (`status` output) | No: the same `out` returns the same deleted run |
 | 2 | An input is invalid | Fix the input |
 | 3 | SageOx rejected the run; diagnostics are in the step summary | No: same bytes, same answer |
 

@@ -5,7 +5,7 @@
 # and the token as SAGEOX_TOKEN.
 #
 # Exit codes: ox's own (0 published, 1 not published and may succeed on a
-# rerun, 3 rejected and final); 2 when the action's inputs are invalid; 1 when
+# rerun unless status is deleted, 3 rejected and final); 2 when the action's inputs are invalid; 1 when
 # ox cannot be installed (download failure or checksum mismatch).
 
 set -euo pipefail
