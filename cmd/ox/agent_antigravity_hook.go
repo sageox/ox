@@ -84,7 +84,7 @@ func runAntigravityAgentHook(eventName string, input *agentx.HookInput, out io.W
 	}
 
 	var captured bytes.Buffer
-	ctxOut := io.Writer(io.Discard)
+	ctxOut := io.Discard
 	canInject := phase == phaseStart || phase == phasePrompt
 	if canInject {
 		ctxOut = &captured
