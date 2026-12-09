@@ -141,7 +141,7 @@ gh attestation verify sageox-plan-review-0.10.0.tgz -R sageox/ox \
    | `{type:'dismiss'}` | A click that picked nothing, in review mode or out of it: close your composer. In review mode a click on the plan's own form control, label or summary picks nothing and does its own job, such as switching a tab; a link stays a pick |
    | `{type:'placed', items}` | Every painted mark in reading order, with its section and label. A mark you painted that is not here has lost its text. Every drawing is here with its `outcome` (`exact`, `moved`, `reflowed`, `hidden`, `missing`, `ambiguous`); a missing or ambiguous one comes last and is not on the page. It is sent again when a resize, a toggle or a scrolled panel moves a drawing |
    | `{type:'key', key}` | `r` or `Escape`, pressed inside the frame |
-   | `{type:'pointer', at}` | Where the reviewer's pointer rests, as the content under it, or `null` once it leaves the plan |
+   | `{type:'pointer', at, x, y}` | Where the reviewer's pointer rests, as the content under it, or `null` once it leaves the plan. `x`, `y`: where it is in the frame's viewport, for your page's own drawing only |
    | `{type:'located', points}` | Where each pointer `locate` named lands, `{key, x, y}` in the frame's viewport pixels; one left out cannot be drawn here. Sent again whenever the layout moves one |
 
    A `PaintItem` is `{anchor, kind: 'unsent'|'committed', status, state?, glyph,
@@ -252,8 +252,14 @@ The controls hold to that:
 ### Live presence
 
 Pass `presence` with `revision`: the bar lists who else has the plan open,
-and the pointers of everyone on the same revision move over it with their
-names. A pointer travels as the content under it, so it lands on the same
+and the pointers of everyone on the same revision move over it, each a cursor
+labeled with that person's avatar and name. A cursor held still for 3 seconds
+tucks its name behind the avatar until you point near it, and one still for
+30 seconds fades from your screen until its owner moves. A peer may carry
+`avatar`, an `https` picture address on a host that allows cross-origin reads
+(`Access-Control-Allow-Origin`): a picture on another origin is requested
+without the reader's cookies.
+Without one the cursor shows their initial. A pointer travels as the content under it, so it lands on the same
 words at any width, zoom or scroll, and is hidden where this render collapses
 or lacks them. The frame sees only content locations under keys the controls
 mint; names stay in your page. Someone on another revision is listed without

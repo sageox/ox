@@ -151,7 +151,9 @@ export type DocumentMessage =
   | { type: 'dismiss' }
   | { type: 'placed'; items: Placed[] }
   | { type: 'key'; key: 'Escape' | 'r' }
-  | { type: 'pointer'; at: PointerAt | null }
+  // x, y: where the pointer is in the document's viewport, while it is over
+  // the document at all; the host draws with them and never sends them on
+  | { type: 'pointer'; at: PointerAt | null; x?: number; y?: number }
   | { type: 'located'; points: Located[] }
   | { type: 'selection'; sel: SelectionAt | null };
 
@@ -276,9 +278,10 @@ export function parseDocumentMessage(data: unknown, instance: string): DocumentM
     case 'key':
       return d.key === 'Escape' || d.key === 'r' ? { type: 'key', key: d.key } : null;
     case 'pointer': {
-      if (d.at === null) return { type: 'pointer', at: null };
-      const at = pointerAt(d.at);
-      return at ? { type: 'pointer', at } : null;
+      const at = d.at === null ? null : pointerAt(d.at);
+      if (d.at !== null && !at) return null;
+      // a place that is not two numbers is left out, not refused: the pointer still travels
+      return num(d.x) && num(d.y) ? { type: 'pointer', at, x: d.x, y: d.y } : { type: 'pointer', at };
     }
     case 'located': {
       if (!Array.isArray(d.points) || d.points.length > MAX_POINTERS) return null;
