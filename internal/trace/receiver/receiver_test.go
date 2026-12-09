@@ -342,9 +342,10 @@ func TestIngestRejectsCraftedContentType(t *testing.T) {
 		"text/plain",
 		"application/json; a*0=1; a*1=2",
 		"application/json; foo=bar",
+		"application/json; charset=latin1",
 		"application/json; charset=utf-8" + strings.Repeat("; a=b", 40),
 	} {
 		require.Equal(t, http.StatusUnsupportedMediaType, post(r, "traces", ct, "", body).Code, "ct=%q", ct)
 	}
-	require.Equal(t, http.StatusOK, post(r, "traces", `APPLICATION/JSON; CHARSET="UTF-8"`, "", body).Code)
+	require.Equal(t, http.StatusOK, post(r, "traces", `APPLICATION/JSON; ; CHARSET="UTF-8";`, "", body).Code)
 }
