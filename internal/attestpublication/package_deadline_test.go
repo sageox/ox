@@ -1,6 +1,7 @@
 package attestpublication
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -66,5 +67,59 @@ func TestPackageFromJournalFileStopsAtDeadline(t *testing.T) {
 	cancel()
 	if _, err := packageFromJournalFile(ctx, journal, file); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected cancellation to stop archive verification, got %v", err)
+	}
+}
+
+// largerThanCopyBuffer makes io.Copy read more than once, so a deadline that
+// passes after the first read lands mid-copy.
+var largerThanCopyBuffer = bytes.Repeat([]byte("x"), 256<<10)
+
+// Failure prevented: a deadline that passes while the ZIP is being written must
+// stop the copy and leave no temporary archive behind.
+func TestWriteArchiveStopsMidCopyAtDeadline(t *testing.T) {
+	export := testExport(t)
+	if err := os.WriteFile(filepath.Join(export, "report", "large.bin"), largerThanCopyBuffer, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	source, err := os.OpenRoot(export)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	dir := t.TempDir()
+	output, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer output.Close()
+	ctx := &expiresAfterFirstCheck{Context: context.Background()}
+	err = writeArchive(ctx, "archive.zip", output, source, []ManifestFile{{Path: "report/large.bin"}}, []byte("{}"))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected the deadline to stop the copy, got %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("stopped write left %d entries behind, first %q", len(entries), entries[0].Name())
+	}
+}
+
+// Failure prevented: a deadline that passes while a journaled archive is being
+// hashed must stop the hash, not finish reading a large file.
+func TestHashArchiveFileStopsMidReadAtDeadline(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "attest-run.zip")
+	if err := os.WriteFile(path, largerThanCopyBuffer, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	ctx := &expiresAfterFirstCheck{Context: context.Background()}
+	if _, _, err := hashArchiveFile(ctx, file); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected the deadline to stop hashing, got %v", err)
 	}
 }

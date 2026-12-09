@@ -166,14 +166,19 @@ main() {
     fi
 
     local export_dir out_dir
-    [[ -d "$INPUT_EXPORT" ]] || usage_error "The export directory $INPUT_EXPORT does not exist."
-    # Canonical, so attest-export, ./attest-export/ and a symlink to it share
-    # one default journal directory and a retry resumes.
-    export_dir=$(cd -- "$INPUT_EXPORT" && pwd -P)
+    export_dir=$(absolute_path "$INPUT_EXPORT")
+    [[ -d "$export_dir" ]] || usage_error "The export directory $INPUT_EXPORT does not exist."
     if [[ -n "${INPUT_OUT:-}" ]]; then
         out_dir=$(absolute_path "$INPUT_OUT")
     else
-        out_dir=$(default_out_dir "$export_dir")
+        # Key on the canonical path so attest-export, ./attest-export/ and a
+        # symlink to it share one journal and a retry resumes. ox still gets
+        # export_dir as given: canonicalizing only one of --from and --out
+        # would hide an overlap from older ox releases. The path is absolute,
+        # so CDPATH cannot redirect the cd.
+        local canonical_export
+        canonical_export=$(cd -- "$export_dir" && pwd -P)
+        out_dir=$(default_out_dir "$canonical_export")
     fi
 
     local work

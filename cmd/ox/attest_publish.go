@@ -77,7 +77,10 @@ func runAttestPublish(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	if rel, err := filepath.Rel(absFrom, absOut); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	// Compare resolved paths too: the output root later resolves aliases such as
+	// macOS /var -> /private/var, so a spelling-only check would miss an --out
+	// that lands inside the export.
+	if pathWithin(absFrom, absOut) || pathWithin(resolveExistingPrefix(absFrom), resolveExistingPrefix(absOut)) {
 		return errors.New("--out must be outside the frozen export so publication state cannot become package evidence")
 	}
 	timeout, _ := cmd.Flags().GetDuration("timeout")
@@ -170,6 +173,29 @@ func attestPublishStatusError(status string) error {
 		return errkind.WithDetail(errkind.Other, "attest_rejected", &commandExitError{ExitCode: attestPublishExitRejected, Message: "attest publication was rejected"})
 	default:
 		return errkind.WithDetail(errkind.Other, "attest_not_published", &commandExitError{ExitCode: 1, Message: "attest publication ended " + status})
+	}
+}
+
+func pathWithin(parent, path string) bool {
+	rel, err := filepath.Rel(parent, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// resolveExistingPrefix resolves symlinks in the longest existing prefix of
+// path and keeps the rest, so an --out that does not exist yet still compares
+// by its real location.
+func resolveExistingPrefix(path string) string {
+	existing, rest := path, ""
+	for {
+		if resolved, err := filepath.EvalSymlinks(existing); err == nil {
+			return filepath.Join(resolved, rest)
+		}
+		parent := filepath.Dir(existing)
+		if parent == existing {
+			return path
+		}
+		rest = filepath.Join(filepath.Base(existing), rest)
+		existing = parent
 	}
 }
 
