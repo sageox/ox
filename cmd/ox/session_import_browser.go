@@ -10,9 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -241,8 +241,7 @@ func (b *importBrowser) handler() http.Handler {
 		if !b.authorize(w, r, http.MethodPost) {
 			return
 		}
-		mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if err != nil || mediaType != "application/json" {
+		if !isImportBrowserJSONContentType(r.Header.Get("Content-Type")) {
 			importBrowserError(w, http.StatusUnsupportedMediaType, "Use a JSON selection.")
 			return
 		}
@@ -337,4 +336,37 @@ func importBrowserJSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(data)
+}
+
+const maxImportBrowserContentTypeBytes = 128
+
+// isImportBrowserJSONContentType validates Content-Type without
+// mime.ParseMediaType so crafted RFC 2231 continuations cannot trigger
+// unbounded allocations.
+func isImportBrowserJSONContentType(ct string) bool {
+	if len(ct) == 0 || len(ct) > maxImportBrowserContentTypeBytes {
+		return false
+	}
+	media, rest, hasParams := strings.Cut(ct, ";")
+	if !strings.EqualFold(strings.TrimSpace(media), "application/json") {
+		return false
+	}
+	if !hasParams {
+		return true
+	}
+	for param := range strings.SplitSeq(rest, ";") {
+		param = strings.TrimSpace(param)
+		if param == "" {
+			continue
+		}
+		key, val, ok := strings.Cut(param, "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(key), "charset") {
+			return false
+		}
+		val = strings.Trim(strings.TrimSpace(val), `"`)
+		if !strings.EqualFold(val, "utf-8") && !strings.EqualFold(val, "utf8") {
+			return false
+		}
+	}
+	return true
 }
