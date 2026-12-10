@@ -59,6 +59,10 @@ func ensureMurmurSection(root *os.Root) ([]string, error) {
 		if !changed {
 			continue
 		}
+		// a save that landed since the read wins; the next prime tries again
+		if cur, err := root.ReadFile(name); err != nil || string(cur) != string(content) {
+			continue
+		}
 		if err := fileutil.AtomicWriteBytesInRoot(root, name, []byte(updated), info.Mode().Perm()); err != nil {
 			return written, err
 		}
