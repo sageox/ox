@@ -9,9 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### New
 
+- **Publish Attest runs from GitHub Actions** — the `sageox/ox/actions/attest-publish` action installs the ox release you pin, checks it against that release's checksums, and publishes your frozen export. Without a token it skips with a visible notice instead of failing the job.
 - **Publish an Attest run to a repo you name** — `ox attest publish --repo repo_<uuid>` sends the run to that SageOx repo instead of the one the current checkout is registered to, and works outside any checkout. One repository holding several test suites can now publish each to its own team's repo. An interrupted publication resumes only against the repo it started with; without `--repo`, nothing changes.
 
 ### Improved
+
+- **Put a time limit on an Attest publish** — `ox attest publish --timeout 10m` stops a stuck publish instead of holding your CI job until its own limit. Rerun with the same `--out` to pick up where it left off.
 
 - **Teammates' cursors in a plan review show who they are, then get out of the way** — each cursor now carries that person's avatar and name. Held still, the name tucks behind the avatar until you point near it, and after 30 seconds the cursor fades from your screen until its owner moves again.
 - **ox adds less wait to every tool call** — after each tool call in a recorded session, ox started every installed agent adapter, eleven on a standard install, to find the one it needed. It now starts only that agent's adapter: about 100 ms less per tool call in Claude Code, Codex and the other agents ox records.
@@ -20,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A rejected Attest run fails your CI step, and says why** — `ox attest publish` exited 0 even when SageOx rejected the run. It now exits 3 for a rejection, which is final, and 1 when the run is not published for another reason. `--json` includes the reasons SageOx gave.
 - **`ox adapter remove` keeps the adapters that ship with ox when ox runs through a symlink** — on macOS, with `ox` installed as a symlink to the real binary, `ox adapter remove` deleted an adapter sitting beside the real binary, and `ox adapter info` did not call it bundled. It now refuses to remove those adapters, as it does for ones beside the symlink.
 - **An AI coworker on a team token shares a session only once ox judges it worth sharing** — with `SAGEOX_TOKEN` set to a team token, every turn of the AI coworker's session streamed to SageOx as it happened, idle check-ins included. The session now stays on its machine until ox's end-of-session check: one judged worth sharing is uploaded after the check, with its real start time, and one judged not worth sharing never leaves the machine.
 - **Sessions that start side by side are both recorded from the first prompt** — when two AI coworker sessions started at the same moment, most often in a new worktree where a tool starts a helper session beside yours, one failed at startup with "another ox process is reconciling this repository". It started without team context, and its recording missed your first prompt. It now waits a few seconds for the other to finish.

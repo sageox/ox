@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -161,6 +162,52 @@ func TestAttestPublishRepoFlagDoesNotMistakeBrokenCheckoutForNone(t *testing.T) 
 	require.NoError(t, cmd.Flags().Set("repo", attestFlagRepo))
 	require.ErrorContains(t, runAttestPublish(cmd, nil), "find repository")
 	require.Empty(t, *paths, "an unreadable checkout must not publish anywhere")
+}
+
+// Failure prevented: a checkout whose directories cannot be inspected reads as
+// "no checkout", and the publish moves to the fallback endpoint.
+func TestAttestPublishRepoFlagTreatsUninspectableCheckoutAsCheckout(t *testing.T) {
+	export, out, pkg := attestResumableOutput(t, "")
+	server, paths := attestStatusServer(t, pkg)
+	attestSignIn(t, server.URL)
+	t.Setenv("SAGEOX_ENDPOINT", server.URL)
+	locked := filepath.Join(t.TempDir(), "locked")
+	suite := filepath.Join(locked, "suite")
+	require.NoError(t, os.MkdirAll(suite, 0o755))
+	t.Chdir(suite)
+	require.NoError(t, os.Chmod(locked, 0))
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	// Removing search permission does nothing on Windows or for root. Assert
+	// the restriction took hold instead of assuming it.
+	if _, err := os.Lstat(filepath.Join(locked, ".git")); err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Skip("this platform or user can still inspect a directory without search permission")
+	}
+
+	cmd := attestBoundaryCommand(export, out)
+	require.NoError(t, cmd.Flags().Set("repo", attestFlagRepo))
+	require.ErrorContains(t, runAttestPublish(cmd, nil), "find repository")
+	require.Empty(t, *paths, "an uninspectable checkout must not publish anywhere")
+}
+
+// Failure prevented: a checkout on a private deployment has a config ox cannot
+// parse, and --repo sends its run to the default endpoint instead of stopping
+// as the same publish without --repo does.
+func TestAttestPublishRepoFlagStopsOnUnreadableCheckoutConfig(t *testing.T) {
+	export, out, pkg := attestResumableOutput(t, "")
+	server, paths := attestStatusServer(t, pkg)
+	// Signed in to the test server only, and no SAGEOX_ENDPOINT: were the
+	// default endpoint chosen, the publish would stop at sign-in, not here.
+	attestSignIn(t, server.URL)
+	t.Setenv("SAGEOX_ENDPOINT", "")
+	project := testGitRepo(t)
+	requireSageoxDir(t, project)
+	require.NoError(t, os.WriteFile(filepath.Join(project, ".sageox", "config.json"), []byte("{ not json"), 0o600))
+	t.Chdir(project)
+
+	cmd := attestBoundaryCommand(export, out)
+	require.NoError(t, cmd.Flags().Set("repo", attestFlagRepo))
+	require.ErrorContains(t, runAttestPublish(cmd, nil), "read this checkout's SageOx config")
+	require.Empty(t, *paths)
 }
 
 // --- B. A journal resumes only against its own destination ---

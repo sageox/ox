@@ -135,7 +135,7 @@ func TestArchiveWriteFailuresPreserveTargetAndRemoveTemporary(t *testing.T) {
 			case "closed output":
 				_ = output.Close()
 			}
-			if err := writeArchive(target, output, source, files, []byte("{}")); err == nil {
+			if err := writeArchive(context.Background(), target, output, source, files, []byte("{}")); err == nil {
 				t.Fatal("archive failure was accepted")
 			}
 			entries, err := os.ReadDir(dir)
@@ -171,7 +171,7 @@ func TestPublicationStateRejectsUnavailableDirectoryHandles(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = source.Close()
-	if _, _, err := hashArchiveFile(source); err == nil {
+	if _, _, err := hashArchiveFile(context.Background(), source); err == nil {
 		t.Fatal("closed archive accepted")
 	}
 	if _, err := lockPublicationFile(source); err == nil {
