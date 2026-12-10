@@ -64,7 +64,12 @@ func (publisher Publisher) publish(ctx context.Context, repoID, journalPath stri
 		if err := journal.Matches(archive); err != nil {
 			return PublishResult{}, err
 		}
-		if adopted {
+		// A journal with no run can still issue a create, so its adopted
+		// destination must be durable first. One that already names a run is
+		// stamped only once the service has answered for that run in this
+		// repo: stamping earlier would let one mistaken retry lock the journal
+		// out of the repo its run really lives in.
+		if adopted && journal.RunID == "" {
 			if err := SaveJournal(journalPath, journal); err != nil {
 				return PublishResult{}, err
 			}
@@ -99,6 +104,11 @@ func (publisher Publisher) publish(ctx context.Context, repoID, journalPath stri
 				if err != nil {
 					return PublishResult{}, err
 				}
+				if adopted {
+					if err := SaveJournal(journalPath, journal); err != nil {
+						return PublishResult{}, err
+					}
+				}
 				if run.Status == "uploading" {
 					// The multipart object is journaled before the control-plane
 					// completion. A process loss in that gap must retry the idempotent
@@ -118,6 +128,11 @@ func (publisher Publisher) publish(ctx context.Context, repoID, journalPath stri
 			}
 			if err := validateRenewal(journal, grant); err != nil {
 				return PublishResult{}, err
+			}
+			if adopted {
+				if err := SaveJournal(journalPath, journal); err != nil {
+					return PublishResult{}, err
+				}
 			}
 			run.Upload = &grant
 		}

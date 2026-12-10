@@ -73,9 +73,8 @@ var ErrDestinationMismatch = errors.New("attest resume journal belongs to a diff
 // continuing elsewhere could only fail later with a less specific error, or
 // create a second run from a journal that claims to describe the first.
 //
-// adopted reports a journal that had no destination and now has this one. The
-// caller must persist it before any request: a create the service accepts but
-// the process never sees answered would otherwise be retried against any repo.
+// adopted reports a journal that had no destination and now has this one, in
+// memory only; the caller decides when it is safe to persist.
 func (journal *Journal) bindDestination(repoID string) (adopted bool, err error) {
 	if journal.RepoID == "" {
 		journal.RepoID = repoID

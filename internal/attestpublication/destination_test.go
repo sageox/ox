@@ -190,3 +190,62 @@ func TestAdoptedDestinationIsDurableBeforeTheFirstRequest(t *testing.T) {
 		t.Errorf("refused retry still sent %d request(s)", requests-1)
 	}
 }
+
+// Failure prevented: a journal that already names a run is resumed once
+// against the wrong repo, the service says no, and the journal is left pinned
+// to that wrong repo, refusing the repo the run really lives in.
+func TestRejectedResumeDoesNotPinJournalWithRunToWrongRepo(t *testing.T) {
+	for _, state := range []string{"uploading", "completed"} {
+		t.Run(state, func(t *testing.T) {
+			pkg := testPackage(t)
+			grant := boundaryGrant(pkg)
+			journal, err := NewPendingJournal(pkg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			journal, err = journal.Bind(Run{RunID: boundaryRunID, Upload: &grant})
+			if err != nil {
+				t.Fatal(err)
+			}
+			journal.Completed = state == "completed"
+			journalPath := filepath.Join(t.TempDir(), "journal.json")
+			if err := SaveJournal(journalPath, journal); err != nil {
+				t.Fatal(err)
+			}
+			if _, present := journaledRepoID(t, journalPath); present {
+				t.Fatal("fixture is not a pre-destination journal")
+			}
+			// The run lives in repo A only.
+			client := boundaryClient(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case !strings.HasPrefix(r.URL.Path, "/api/v1/repos/"+destinationRepoA+"/"):
+					boundaryError(w, http.StatusNotFound)
+				case strings.HasSuffix(r.URL.Path, "/upload-grants"):
+					boundaryReply(t, w, grant)
+				default:
+					boundaryReply(t, w, boundaryRun(pkg, "published", nil))
+				}
+			})
+			publisher := Publisher{Control: client, Transfer: &fakeMultipart{}, Sleep: func(time.Duration) {}}
+
+			_, err = publisher.Publish(context.Background(), destinationRepoB, journalPath, pkg)
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
+				t.Fatalf("resume against the wrong repo: error = %v, want the service's 404", err)
+			}
+			if got, present := journaledRepoID(t, journalPath); present {
+				t.Fatalf("rejected resume pinned the journal to %s", got)
+			}
+			result, err := publisher.Publish(context.Background(), destinationRepoA, journalPath, pkg)
+			if err != nil {
+				t.Fatalf("resume against the run's own repo after a rejected one: %v", err)
+			}
+			if result.Run.Status != "published" {
+				t.Fatalf("status = %q, want published", result.Run.Status)
+			}
+			if got, _ := journaledRepoID(t, journalPath); got != destinationRepoA {
+				t.Fatalf("journal repo_id = %q after the service confirmed the run in %s", got, destinationRepoA)
+			}
+		})
+	}
+}

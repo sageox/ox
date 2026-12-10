@@ -158,14 +158,16 @@ func attestPublishDestination(cmd *cobra.Command) (repoID, ep string, err error)
 
 // insideGitCheckout reports whether the working directory or an ancestor holds
 // a .git entry. It separates "git found no repository" from "git failed inside
-// one" without depending on git's localized error text.
+// one" without depending on git's localized error text. Anything it cannot
+// inspect counts as a checkout: only a clean "nothing here" all the way up may
+// send the publish to the fallback endpoint.
 func insideGitCheckout() bool {
 	dir, err := os.Getwd()
 	if err != nil {
-		return false
+		return true
 	}
 	for {
-		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); !errors.Is(err, os.ErrNotExist) {
 			return true
 		}
 		parent := filepath.Dir(dir)
