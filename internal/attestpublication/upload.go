@@ -58,6 +58,32 @@ type Journal struct {
 	IntentExpiresAt time.Time       `json:"intent_expires_at"`
 	Completed       bool            `json:"completed"`
 	IdempotencyKey  string          `json:"idempotency_key"`
+	// RepoID is the SageOx repo this publication was created in. Empty in
+	// journals written before the destination was recorded; those resume
+	// against whatever destination the caller names and adopt it.
+	RepoID string `json:"repo_id,omitempty"`
+}
+
+// ErrDestinationMismatch reports a resume aimed at a different repo than the
+// one the journal was created for.
+var ErrDestinationMismatch = errors.New("attest resume journal belongs to a different destination repo")
+
+// bindDestination refuses to resume a journal against another repo. The run,
+// its idempotency key and its upload grant all live under the original repo, so
+// continuing elsewhere could only fail later with a less specific error, or
+// create a second run from a journal that claims to describe the first.
+//
+// adopted reports a journal that had no destination and now has this one, in
+// memory only; the caller decides when it is safe to persist.
+func (journal *Journal) bindDestination(repoID string) (adopted bool, err error) {
+	if journal.RepoID == "" {
+		journal.RepoID = repoID
+		return true, nil
+	}
+	if journal.RepoID != repoID {
+		return false, fmt.Errorf("%w: journal is for %s, this publish names %s; publish to the original repo or use a new --out directory", ErrDestinationMismatch, journal.RepoID, repoID)
+	}
+	return false, nil
 }
 
 func LoadJournal(path string) (Journal, error) { return loadJournal(path, nil) }
