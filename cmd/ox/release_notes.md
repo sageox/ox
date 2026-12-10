@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Improved
 
-- **Claude Code auto mode no longer blocks murmurs in a fresh clone or worktree** — `ox` now adds a short "Share What You're Working On" section to your `AGENTS.md` or `CLAUDE.md`, once, on `ox init` or the next `ox agent prime`. Commit it so your whole team gets it. It is skipped when the project sets murmuring to `manual`.
+- **Claude Code auto mode no longer blocks murmurs in a fresh clone or worktree** — `ox` now adds a short "Share What You're Working On" section to your `AGENTS.md` or `CLAUDE.md`, once, on `ox init` or the next `ox agent prime`, and links `CLAUDE.md` to `AGENTS.md` if you have no `CLAUDE.md`. Commit both so your whole team gets them. It is skipped when the project sets murmuring to `manual`.
 
 - **Put a time limit on an Attest publish** — `ox attest publish --timeout 10m` stops a stuck publish instead of holding your CI job until its own limit. Rerun with the same `--out` to pick up where it left off.
 

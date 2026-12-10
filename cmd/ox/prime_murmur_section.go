@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"io/fs"
+	"log/slog"
 	"os"
 	"strings"
 
@@ -16,7 +17,7 @@ import (
 const OxMurmurMarker = "<!-- ox:murmur -->"
 
 // ensureMurmurSection puts the request for murmurs into the repository's own
-// instruction files, and returns the files it wrote.
+// instruction files, and returns the files it wrote or linked.
 //
 // Claude Code's auto mode blocks a message that neither the user nor those files
 // asked for. The directive `ox agent prime` prints is hook output and does not
@@ -51,8 +52,8 @@ func ensureMurmurSection(root *os.Root) ([]string, error) {
 		}
 		if name == "AGENTS.md" {
 			hasAgentsFile = true
-		} else if hasAgentsFile && importsAgentsFile(string(content)) {
-			continue // Claude Code already reads the section through the import
+		} else if hasAgentsFile && pointsAtAgentsFile(string(content)) {
+			continue // the section is in AGENTS.md already
 		}
 		updated, changed := addMurmurSection(string(content), section)
 		if !changed {
@@ -63,7 +64,24 @@ func ensureMurmurSection(root *os.Root) ([]string, error) {
 		}
 		written = append(written, name)
 	}
+	if hasAgentsFile && linkClaudeFile(root) {
+		written = append(written, "CLAUDE.md")
+	}
 	return written, nil
+}
+
+// linkClaudeFile adds the CLAUDE.md link `ox init` makes, where it is missing:
+// Claude Code does not read AGENTS.md on its own. A link that cannot be made
+// (Windows without developer mode) is not fatal, so the markers still count.
+func linkClaudeFile(root *os.Root) bool {
+	if _, err := root.Lstat("CLAUDE.md"); !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	if err := root.Symlink("AGENTS.md", "CLAUDE.md"); err != nil {
+		slog.Warn("link CLAUDE.md to AGENTS.md", "error", err)
+		return false
+	}
+	return true
 }
 
 // addMurmurSection inserts section above the ox:prime footer, or at the end.
@@ -91,7 +109,13 @@ func addMurmurSection(content, section string) (string, bool) {
 	return out, true
 }
 
-func importsAgentsFile(content string) bool {
+// pointsAtAgentsFile reports a CLAUDE.md that imports AGENTS.md, or that is a
+// symlink git checked out as a text file holding its target. Writing into that
+// one would commit a broken link.
+func pointsAtAgentsFile(content string) bool {
+	if strings.TrimSpace(content) == "AGENTS.md" {
+		return true
+	}
 	for line := range strings.Lines(content) {
 		if strings.TrimSpace(line) == "@AGENTS.md" {
 			return true

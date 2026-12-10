@@ -21,9 +21,12 @@ func TestEnsureOxPrimeMarker_AsksForMurmurs(t *testing.T) {
 		files   map[string]string // "->X" makes a symlink to X
 		config  string
 		wantHas map[string]int // sections per file after two runs
+		linked  bool           // CLAUDE.md must end up a link to AGENTS.md
 	}{
-		{name: "new repo", wantHas: map[string]int{"AGENTS.md": 1}},
-		{name: "symlinked CLAUDE.md gets one copy", files: map[string]string{"AGENTS.md": own, "CLAUDE.md": "->AGENTS.md"}, wantHas: map[string]int{"AGENTS.md": 1}},
+		{name: "new repo", wantHas: map[string]int{"AGENTS.md": 1}, linked: true},
+		{name: "AGENTS.md without CLAUDE.md", files: map[string]string{"AGENTS.md": own}, wantHas: map[string]int{"AGENTS.md": 1}, linked: true},
+		{name: "link checked out as a text file", files: map[string]string{"AGENTS.md": own, "CLAUDE.md": "AGENTS.md"}, wantHas: map[string]int{"AGENTS.md": 1, "CLAUDE.md": 0}},
+		{name: "symlinked CLAUDE.md gets one copy", files: map[string]string{"AGENTS.md": own, "CLAUDE.md": "->AGENTS.md"}, wantHas: map[string]int{"AGENTS.md": 1}, linked: true},
 		{name: "two real files", files: map[string]string{"AGENTS.md": own, "CLAUDE.md": own}, wantHas: map[string]int{"AGENTS.md": 1, "CLAUDE.md": 1}},
 		{name: "CLAUDE.md that imports AGENTS.md", files: map[string]string{"AGENTS.md": own, "CLAUDE.md": "@AGENTS.md\n"}, wantHas: map[string]int{"AGENTS.md": 1, "CLAUDE.md": 0}},
 		{name: "team removed the text, kept the marker", files: map[string]string{"AGENTS.md": own + OxMurmurMarker + "\n"}, wantHas: map[string]int{"AGENTS.md": 0}},
@@ -61,10 +64,10 @@ func TestEnsureOxPrimeMarker_AsksForMurmurs(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, want, strings.Count(string(content), rulecatalog.MurmurHeading), "%s:\n%s", name, content)
 			}
-			if tt.files["CLAUDE.md"] == "->AGENTS.md" {
-				info, err := os.Lstat(filepath.Join(dir, "CLAUDE.md"))
+			if tt.linked {
+				target, err := os.Readlink(filepath.Join(dir, "CLAUDE.md"))
 				require.NoError(t, err)
-				assert.NotZero(t, info.Mode()&os.ModeSymlink, "CLAUDE.md must stay a symlink")
+				assert.Equal(t, "AGENTS.md", target)
 			}
 		})
 	}

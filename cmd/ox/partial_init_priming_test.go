@@ -172,6 +172,9 @@ func TestPartialInitPrimingMatrix(t *testing.T) {
 					content += OxPrimeLine + "\n"
 				}
 				require.NoError(t, os.WriteFile(agentsPath, []byte(content), 0644))
+				if tt.installHeader && tt.installFooter {
+					require.NoError(t, os.Symlink("AGENTS.md", filepath.Join(gitRoot, "CLAUDE.md")))
+				}
 			}
 
 			if tt.installUser {
