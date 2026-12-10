@@ -2404,7 +2404,7 @@ func (s *daemonServiceImpl) PublishMurmur(payload MurmurPayload) {
 		}
 		// The file is already staged, so nothing else would retry it. Queue it so
 		// the outbox drain commits it on a later sync cycle, once the cause is fixed.
-		if qerr := writeOutboxMurmur(MurmurOutboxDir(payload.TargetDir), payload); qerr != nil {
+		if qerr := writeOutboxMurmur(murmurOutboxCacheDir(murmurOutboxTarget(payload.TargetDir)), payload); qerr != nil {
 			s.d.logger.Warn("murmur outbox enqueue failed", "error", qerr, "rel_path", payload.RelPath)
 		}
 	}()

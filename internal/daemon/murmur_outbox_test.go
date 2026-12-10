@@ -509,6 +509,11 @@ func TestPublishMurmur_FailedCommitIsQueuedAndRetried(t *testing.T) {
 		return err == nil && len(entries) == 1
 	}, 10*time.Second, 20*time.Millisecond, "failed IPC murmur must be queued in the outbox")
 
+	// The fallback must live in the daemon cache, not the checkout's .git, so a
+	// GC clone swap cannot strand it.
+	require.NoFileExists(t, filepath.Join(ledgerDir, murmurOutboxGitDir, filepath.Base(p.RelPath)))
+	require.FileExists(t, filepath.Join(murmurOutboxCacheDir(murmurOutboxTarget(ledgerDir)), filepath.Base(p.RelPath)))
+
 	require.NoError(t, os.Remove(lockFile))
 	scheduler.drainMurmurOutbox(context.Background())
 
