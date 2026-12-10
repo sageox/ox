@@ -35,9 +35,26 @@ So if the export is missing, the answer is to re-run the producer, never to poin
 | `--out` | directory for the ZIP and resume journal (**required**) |
 | `--open` | open the published report when processing finishes |
 | `--json` | emit the credential-free publication result as JSON |
+| `--timeout` | bound the whole publish, e.g. `10m` (default `0`: no limit) |
 
 `--json` output is **credential-free** by construction, so it is safe to log or hand to
-another tool.
+another tool. When SageOx gives reasons (for example, why a run was rejected), they are
+in its `diagnostics` array as `code` and `message`.
+
+## Exit codes
+
+A terminal result (published, rejected, deleted) is printed before the exit code.
+Network, sign-in and `--timeout` failures print only an error.
+
+| Code | Meaning | Retry? |
+|---|---|---|
+| `0` | published | — |
+| `1` | not published: network, sign-in, conflict or `--timeout` | yes, with the same `--out` |
+| `1` | the run ended `deleted` | no: the same `--out` returns the same deleted run |
+| `3` | SageOx rejected the run | no: the same bytes get the same answer |
+
+In GitHub Actions, use `sageox/ox/actions/attest-publish` rather than scripting this
+command; it pins and verifies the ox release and reports the result in the step summary.
 
 ## When a publish is interrupted
 
@@ -45,6 +62,8 @@ another tool.
 than restartable. Before re-running from scratch, look there — and keep the same `--out`
 so the journal is found. Pointing at a fresh directory discards the progress record and
 makes a resumable failure into a full re-upload.
+
+A publish stopped by `--timeout` keeps its journal the same way.
 
 ## Reading the output
 
@@ -61,3 +80,4 @@ noise.
   guess a path; ask.
 - Report the publication result from `--json` rather than re-describing it from the human
   output; it is the stable contract.
+- When the run is not published, follow the `guidance` field in the `--json` result.

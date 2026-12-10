@@ -27,6 +27,7 @@ func attestBoundaryCommand(from, out string) *cobra.Command {
 	cmd.Flags().String("out", out, "")
 	cmd.Flags().Bool("json", false, "")
 	cmd.Flags().Bool("open", false, "")
+	cmd.Flags().Duration("timeout", 0, "")
 	return cmd
 }
 
@@ -45,6 +46,20 @@ func TestAttestPublishRejectsUnsafePathsAndMissingFlags(t *testing.T) {
 	entries, err := os.ReadDir(base)
 	require.NoError(t, err)
 	require.Empty(t, entries, "invalid arguments must not create publication state")
+}
+
+// Failure prevented: an --out spelled through a symlink but landing inside the
+// export would write the journal and ZIP into the frozen evidence.
+func TestAttestPublishRejectsDestinationInsideExportThroughSymlink(t *testing.T) {
+	base := t.TempDir()
+	export := filepath.Join(base, "real", "export")
+	require.NoError(t, os.MkdirAll(export, 0o755))
+	require.NoError(t, os.Symlink(filepath.Join(base, "real"), filepath.Join(base, "alias")))
+	out := filepath.Join(base, "alias", "export", "publication")
+	require.ErrorContains(t, runAttestPublish(attestBoundaryCommand(export, out), nil), "must be outside the frozen export")
+	entries, err := os.ReadDir(export)
+	require.NoError(t, err)
+	require.Empty(t, entries, "a rejected --out must not create publication state in the export")
 }
 
 func TestAttestPublishRequiresRepositoryAndAuthentication(t *testing.T) {
