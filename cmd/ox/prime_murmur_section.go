@@ -16,6 +16,9 @@ import (
 // team that deletes the text and keeps the marker does not get the text back.
 const OxMurmurMarker = "<!-- ox:murmur -->"
 
+// oxMurmurEndMarker closes the section, so uninstall can take out exactly it.
+const oxMurmurEndMarker = "<!-- /ox:murmur -->"
+
 // ensureMurmurSection puts the request for murmurs into the repository's own
 // instruction files, and returns the files it wrote or linked.
 //
@@ -97,7 +100,7 @@ func addMurmurSection(content, section string) (string, bool) {
 	if i := strings.Index(content, OxPrimeMarker); i >= 0 && (i == 0 || content[i-1] == '\n') {
 		before, footer = content[:i], content[i:]
 	}
-	block := OxMurmurMarker + "\n" + section
+	block := OxMurmurMarker + "\n" + section + oxMurmurEndMarker + "\n"
 	eol := "\n"
 	if strings.Contains(content, "\r\n") {
 		eol = "\r\n"
@@ -111,6 +114,22 @@ func addMurmurSection(content, section string) (string, bool) {
 		out += eol + footer
 	}
 	return out, true
+}
+
+// removeMurmurSection drops the block from the opening marker to the closing
+// one. With no closing marker only the opening line goes, because the text
+// below it may be the team's.
+func removeMurmurSection(content string) string {
+	i := strings.Index(content, OxMurmurMarker)
+	// a marker quoted inside a line of prose is not a section
+	if i < 0 || (i > 0 && content[i-1] != '\n') {
+		return content
+	}
+	rest := content[i+len(OxMurmurMarker):]
+	if _, after, found := strings.Cut(rest, oxMurmurEndMarker); found {
+		rest = after
+	}
+	return content[:i] + strings.TrimLeft(rest, "\r\n")
 }
 
 // pointsAtAgentsFile reports a CLAUDE.md that imports AGENTS.md, or that is a

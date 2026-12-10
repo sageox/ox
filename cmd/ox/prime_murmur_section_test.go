@@ -79,7 +79,7 @@ func TestAddMurmurSection(t *testing.T) {
 	t.Run("goes above the footer", func(t *testing.T) {
 		out, changed := addMurmurSection("# Notes\n\n"+OxPrimeLine+"\n", section)
 		require.True(t, changed)
-		assert.Equal(t, "# Notes\n\n"+OxMurmurMarker+"\n"+section+"\n"+OxPrimeLine+"\n", out)
+		assert.Equal(t, "# Notes\n\n"+OxMurmurMarker+"\n"+section+oxMurmurEndMarker+"\n\n"+OxPrimeLine+"\n", out)
 	})
 
 	t.Run("keeps CRLF line endings", func(t *testing.T) {
@@ -116,4 +116,75 @@ func TestDoctorFixAddsMurmurSection(t *testing.T) {
 	content, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Contains(t, string(content), rulecatalog.MurmurHeading)
+}
+
+// init force-adds what it reports as changed, so adding the section to a
+// gitignored file must not turn it into a change: that would publish it.
+func TestInjectOxPrime_MurmurSectionDoesNotStageIgnoredFile(t *testing.T) {
+	for name, ignored := range map[string]bool{"ignored": true, "not ignored": false} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			initGitRepo(t, dir)
+			if ignored {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("CLAUDE.md\n"), 0644))
+			}
+			path := filepath.Join(dir, "CLAUDE.md")
+			require.NoError(t, os.WriteFile(path, []byte(OxPrimeCheckBlock+"\nprivate note\n\n"+OxPrimeLine+"\n"), 0644))
+
+			results, err := injectOxPrime(dir)
+			require.NoError(t, err)
+
+			want := injectedUpgrade
+			if ignored {
+				want = alreadyPresent
+			}
+			require.NotEmpty(t, results)
+			assert.Equal(t, fileInjectionResult{file: "CLAUDE.md", status: want}, results[0])
+			content, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Contains(t, string(content), rulecatalog.MurmurHeading, "this machine still gets the section")
+		})
+	}
+}
+
+// Uninstall takes back what ox wrote and nothing the team wrote around it.
+func TestRemoveInstructionFileMarkers_RemovesMurmurSection(t *testing.T) {
+	const before, after = "# Team notes\n\nOurs.\n", "## Later\n\nAlso ours.\n"
+	section := rulecatalog.MurmurSection()
+	remove := func(t *testing.T, content string) string {
+		t.Helper()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "AGENTS.md")
+		require.NoError(t, os.WriteFile(path, []byte(content), 0644))
+		_, err := RemoveInstructionFileMarkers(dir)
+		require.NoError(t, err)
+		out, err := os.ReadFile(path)
+		require.NoError(t, err)
+		return string(out)
+	}
+
+	for _, eol := range []string{"\n", "\r\n"} {
+		t.Run("written then removed "+strings.NewReplacer("\r", "CR", "\n", "LF").Replace(eol), func(t *testing.T) {
+			written, changed := addMurmurSection(strings.ReplaceAll(before, "\n", eol), section)
+			require.True(t, changed)
+			out := remove(t, written+eol+strings.ReplaceAll(after, "\n", eol))
+			assert.NotContains(t, out, "ox:murmur")
+			assert.NotContains(t, out, rulecatalog.MurmurHeading)
+			plain := strings.ReplaceAll(out, "\r\n", "\n")
+			assert.Contains(t, plain, before)
+			assert.Contains(t, plain, after)
+		})
+	}
+
+	t.Run("a file that is mostly the section", func(t *testing.T) {
+		written, changed := addMurmurSection("# Notes\n", section)
+		require.True(t, changed)
+		assert.Equal(t, "# Notes\n", remove(t, written))
+	})
+
+	t.Run("no closing marker keeps the text", func(t *testing.T) {
+		out := remove(t, before+"\n"+OxMurmurMarker+"\n"+after)
+		assert.NotContains(t, out, OxMurmurMarker)
+		assert.Contains(t, out, after)
+	})
 }

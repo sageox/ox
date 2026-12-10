@@ -1663,6 +1663,11 @@ func injectOxPrime(gitRoot string) ([]fileInjectionResult, error) {
 		slog.Warn("add murmur section", "error", err)
 	}
 	for _, name := range written {
+		// init force-adds what it reports as changed. A gitignored file is
+		// private to this machine, and the section must not publish it.
+		if gitIgnoresPath(gitRoot, name) {
+			continue
+		}
 		for i := range results {
 			if results[i].file == name && results[i].status == alreadyPresent {
 				results[i].status = injectedUpgrade // init stages only what changed
