@@ -638,7 +638,7 @@ func outputAgentPrimeXML(cmd *cobra.Command, output agentPrimeOutput) (*prime.Co
 			sb.WriteString("\n")
 		}
 	}
-	// murmur directive — when auto-murmuring is configured, tell the agent to proactively publish WIP
+	// murmur directive — publish WIP proactively, or only when asked
 	if output.MurmurDirective != "" {
 		sb.WriteString(escapeXML(output.MurmurDirective))
 		sb.WriteString("\n")
