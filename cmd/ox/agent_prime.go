@@ -975,22 +975,8 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// murmur directive — behavioral instruction when auto-murmuring is configured
-	if config.MurmuringEnabled(projectRoot) {
-		output.MurmurDirective = "Murmuring is ENABLED. Proactively publish WIP to teammates:\n" +
-			"  • At START of significant work — say what you're about to do\n" +
-			"  • After architectural decisions — what you decided and why\n" +
-			// Say WHERE the write lands, not that there isn't one. A murmur is
-			// written — to the Ledger or Team Context checkout, which the daemon then
-			// commits — so calling it read-only would be false. What matters to an
-			// agent deciding whether it may run: your project is untouched. Agents in
-			// plan mode classify any unfamiliar command as a mutation and skip it, so
-			// the signal goes missing in exactly the sessions that are planning work
-			// other people need to know about.
-			"  • Command: ox murmur --topic=wip \"concise description (≤500 bytes)\" — the note goes to the Ledger, never your project's files or git history, so it is safe in plan mode\n" +
-			fmt.Sprintf("  • Stay in sync: run `ox agent %s heartbeat` every ~20 tool calls during long tasks\n", agentID) +
-			"Run your first murmur NOW: describe what the user asked and which code areas you expect to touch."
-	}
+	// murmur directive — when to publish WIP, or not to
+	output.MurmurDirective = murmurDirective(projectRoot, agentID)
 
 	// orchestrator directive — Buzz (block/buzz) spawns the agent through its
 	// buzz-acp ACP harness, which does not fire the lifecycle hooks SageOx uses
@@ -3394,4 +3380,27 @@ func ensureClaudeStatusLine(projectRoot string) {
 	if _, err := syncProjectStatusLine(projectRoot); err != nil {
 		slog.Warn("prime: update Claude Code status line failed", "error", err)
 	}
+}
+
+// murmurDirective says when to publish WIP. It speaks in the manual case too:
+// the murmur section in AGENTS.md is committed, so it reaches a teammate who
+// turned murmurs off, and only prime knows that they did.
+func murmurDirective(projectRoot, agentID string) string {
+	if !config.MurmuringEnabled(projectRoot) {
+		return "Murmuring is MANUAL here: do not run `ox murmur` unless the user asks, " +
+			"even where AGENTS.md, CLAUDE.md or a rule file says to."
+	}
+	return "Murmuring is ENABLED. Proactively publish WIP to teammates:\n" +
+		"  • At START of significant work — say what you're about to do\n" +
+		"  • After architectural decisions — what you decided and why\n" +
+		// Say WHERE the write lands, not that there isn't one. A murmur is
+		// written — to the Ledger or Team Context checkout, which the daemon then
+		// commits — so calling it read-only would be false. What matters to an
+		// agent deciding whether it may run: your project is untouched. Agents in
+		// plan mode classify any unfamiliar command as a mutation and skip it, so
+		// the signal goes missing in exactly the sessions that are planning work
+		// other people need to know about.
+		"  • Command: ox murmur --topic=wip \"concise description (≤500 bytes)\" — the note goes to the Ledger, never your project's files or git history, so it is safe in plan mode\n" +
+		fmt.Sprintf("  • Stay in sync: run `ox agent %s heartbeat` every ~20 tool calls during long tasks\n", agentID) +
+		"Run your first murmur NOW: describe what the user asked and which code areas you expect to touch."
 }

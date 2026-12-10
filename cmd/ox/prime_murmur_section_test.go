@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sageox/ox/extensions/rulecatalog"
+	"github.com/sageox/ox/internal/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -187,4 +188,26 @@ func TestRemoveInstructionFileMarkers_RemovesMurmurSection(t *testing.T) {
 		assert.NotContains(t, out, OxMurmurMarker)
 		assert.Contains(t, out, after)
 	})
+}
+
+// The committed section asks every clone to murmur, so prime has to take that
+// back for someone who turned murmurs off.
+func TestMurmurDirective(t *testing.T) {
+	for name, tt := range map[string]struct{ user, project, want string }{
+		"default":            {want: "Murmuring is ENABLED"},
+		"teammate opted out": {user: "murmur_send: manual\n", want: "do not run `ox murmur`"},
+		"project opted out":  {project: `{"murmur_send":"manual"}`, want: "do not run `ox murmur`"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			userConfig := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(userConfig, []byte(tt.user), 0600))
+			t.Setenv(config.EnvUserConfig, userConfig)
+			if tt.project != "" {
+				require.NoError(t, os.MkdirAll(filepath.Join(dir, ".sageox"), 0755))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, ".sageox", "config.json"), []byte(tt.project), 0644))
+			}
+			assert.Contains(t, murmurDirective(dir, "OxTest"), tt.want)
+		})
+	}
 }
