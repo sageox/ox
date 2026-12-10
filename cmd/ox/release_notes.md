@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Improved
 
+- **Claude Code auto mode no longer blocks murmurs in a fresh clone or worktree** — `ox` now adds a short "Share What You're Working On" section to your `AGENTS.md` or `CLAUDE.md`, once, on `ox init` or the next `ox agent prime`. Commit it so your whole team gets it. It is skipped when the project sets murmuring to `manual`.
+
 - **Put a time limit on an Attest publish** — `ox attest publish --timeout 10m` stops a stuck publish instead of holding your CI job until its own limit. Rerun with the same `--out` to pick up where it left off.
 
 - **Teammates' cursors in a plan review show who they are, then get out of the way** — each cursor now carries that person's avatar and name. Held still, the name tucks behind the avatar until you point near it, and after 30 seconds the cursor fades from your screen until its owner moves again.

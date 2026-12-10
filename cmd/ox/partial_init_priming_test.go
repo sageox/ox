@@ -165,6 +165,9 @@ func TestPartialInitPrimingMatrix(t *testing.T) {
 					content += OxPrimeCheckBlock + "\n"
 				}
 				content += "# Agent Instructions\n\n"
+				if tt.installHeader && tt.installFooter {
+					content += OxMurmurMarker + "\n\n" // a full init asks for murmurs too
+				}
 				if tt.installFooter {
 					content += OxPrimeLine + "\n"
 				}

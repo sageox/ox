@@ -178,9 +178,9 @@ func TestEnsureOxPrimeMarker_EmptyRoot(t *testing.T) {
 func TestEnsureOxPrimeMarker_AlreadyExists(t *testing.T) {
 	tmpDir := t.TempDir()
 
-	// both header AND footer must exist for "already exists" to return false
+	// header, footer AND murmur section must exist for "already exists" to return false
 	agentsPath := filepath.Join(tmpDir, "AGENTS.md")
-	content := OxPrimeCheckBlock + "\n# Instructions\n\n" + OxPrimeLine + "\n"
+	content := OxPrimeCheckBlock + "\n# Instructions\n\n" + OxMurmurMarker + "\n\n" + OxPrimeLine + "\n"
 	if err := os.WriteFile(agentsPath, []byte(content), 0644); err != nil {
 		t.Fatalf("failed to create AGENTS.md: %v", err)
 	}
