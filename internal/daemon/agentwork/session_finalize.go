@@ -3547,6 +3547,16 @@ func refusalFingerprint(dir string) (string, error) {
 	return b.String(), nil
 }
 
+// MarkPublicationRefusedForTest records a secret guard refusal of dir's
+// current files, as a refused publication attempt does.
+func MarkPublicationRefusedForTest(dir string) error {
+	fingerprint, err := refusalFingerprint(dir)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, publicationRefusedMarker), []byte(fingerprint), 0o644)
+}
+
 func markPublicationRefused(dir, fingerprint string, logger *slog.Logger) {
 	if err := os.WriteFile(filepath.Join(dir, publicationRefusedMarker), []byte(fingerprint), 0o644); err != nil {
 		logger.Warn("could not record the secret guard refusal; the session will be retried", "dir", dir, "err", err)

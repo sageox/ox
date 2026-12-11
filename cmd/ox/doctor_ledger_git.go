@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/sageox/ox/internal/api"
 	"github.com/sageox/ox/internal/auth"
 	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/daemon/agentwork"
 	"github.com/sageox/ox/internal/endpoint"
 	"github.com/sageox/ox/internal/gitserver"
 	"github.com/sageox/ox/internal/gitutil"
@@ -1051,8 +1053,9 @@ func checkLedgerCleanWorkdir(fix bool) checkResult {
 			"Resolve or abort the rebase first: git -C <ledger> rebase --abort")
 	}
 
-	// check for any uncommitted changes
-	statusCmd := exec.Command("git", append([]string{"-C", ledgerPath, "status", "--porcelain", "--"}, allButPlansPathspec...)...)
+	// check for any uncommitted changes but those of withheld sessions
+	withheld := findWithheldSessions(ledgerPath)
+	statusCmd := exec.Command("git", append([]string{"-C", ledgerPath, "status", "--porcelain", "--"}, withheld.commitPathspec()...)...)
 	output, err := statusCmd.Output()
 	if err != nil {
 		return SkippedCheck("Ledger clean workdir", "status check failed", "")
@@ -1110,10 +1113,13 @@ func checkLedgerCleanWorkdir(fix bool) checkResult {
 
 	if total > 0 {
 		if fix {
-			return fixLedgerDirtyWorkdir(ledgerPath, total)
+			return fixLedgerDirtyWorkdirWithheld(ledgerPath, total, withheld)
 		}
 		return WarningCheck("Ledger clean workdir", msg,
 			"Run `ox doctor --fix` to commit and sync ledger changes")
+	}
+	if withheld.pending() {
+		return withheld.result("")
 	}
 
 	// plan changes are reported by Ledger plan retries, Ledger plan saves and
@@ -1121,9 +1127,98 @@ func checkLedgerCleanWorkdir(fix bool) checkResult {
 	return PassedCheck("Ledger clean workdir", "clean")
 }
 
+// withheldSessions are the Ledger sessions this machine must not publish:
+// the secret guard refused them, or they are held here. Doctor's auto-commit,
+// which its branch-status check then pushes, leaves their files out, so a run
+// that reports "Publication refused" cannot also publish the session
+// (sageox/ox#1864).
+type withheldSessions struct {
+	names []string
+	// inspectErr means some session could not be inspected (one quarantined
+	// for source ownership review, say), so all of sessions/ is left out.
+	inspectErr error
+	// dirty lists the withheld paths with uncommitted Ledger changes.
+	dirty []string
+}
+
+func findWithheldSessions(ledgerPath string) withheldSessions {
+	handler := agentwork.NewSessionFinalizeHandler(slog.New(slog.DiscardHandler))
+	handler.SetProjectRoot(findGitRoot())
+	inspection, err := handler.Inspect(ledgerPath)
+	w := withheldSessions{inspectErr: err}
+	w.names = slices.Concat(inspection.Refused, inspection.Held, listUnpublishedCacheSessions(ledgerPath).Held)
+	slices.Sort(w.names)
+	w.names = slices.Compact(w.names)
+	if specs := w.sessionPathspecs(); len(specs) > 0 {
+		out, statusErr := exec.Command("git", append([]string{"-C", ledgerPath, "status", "--porcelain", "--untracked-files=normal", "--"}, specs...)...).Output()
+		if statusErr != nil {
+			w.dirty = []string{"sessions/"}
+		}
+		for line := range strings.Lines(string(out)) {
+			if len(line) > 3 {
+				w.dirty = append(w.dirty, strings.TrimSpace(line[3:]))
+			}
+		}
+	}
+	return w
+}
+
+// sessionPathspecs matches the withheld sessions' Ledger files.
+func (w withheldSessions) sessionPathspecs() []string {
+	if w.inspectErr != nil {
+		return []string{":(top)sessions"}
+	}
+	specs := make([]string, 0, len(w.names))
+	for _, name := range w.names {
+		specs = append(specs, ":(top,literal)sessions/"+name)
+	}
+	return specs
+}
+
+// commitPathspec is allButPlansPathspec without the withheld sessions.
+func (w withheldSessions) commitPathspec() []string {
+	return w.without(allButPlansPathspec...)
+}
+
+// without is specs minus the withheld sessions.
+func (w withheldSessions) without(specs ...string) []string {
+	specs = slices.Clone(specs)
+	for _, spec := range w.sessionPathspecs() {
+		specs = append(specs, ":(exclude,"+strings.TrimPrefix(spec, ":("))
+	}
+	return specs
+}
+
+func (w withheldSessions) pending() bool { return len(w.dirty) > 0 }
+
+// result reports the withheld sessions left uncommitted, after committed
+// (a message for what was committed, or "").
+func (w withheldSessions) result(committed string) checkResult {
+	return w.resultFor("Ledger clean workdir", committed)
+}
+
+func (w withheldSessions) resultFor(check, committed string) checkResult {
+	what := fmt.Sprintf("%d session(s) withheld from publication", len(w.names))
+	why := "Publication refused or held on this machine: " + strings.Join(w.names, ", ")
+	if w.inspectErr != nil {
+		what = "sessions/ (session inspection failed)"
+		why = fmt.Sprintf("inspect sessions: %v", w.inspectErr)
+	}
+	msg := "left out " + what
+	if committed != "" {
+		msg = committed + "; " + msg
+	}
+	return WarningCheck(check, msg,
+		why+"\n       Run `ox agent doctor` to see why, then remove the secret, `ox session upload <name>`, or delete the session")
+}
+
 // fixLedgerDirtyWorkdir stages and commits all changes in the ledger outside
-// data/plans/ (allButPlansPathspec).
+// data/plans/ (allButPlansPathspec) but those of withheld sessions.
 func fixLedgerDirtyWorkdir(ledgerPath string, fileCount int) checkResult {
+	return fixLedgerDirtyWorkdirWithheld(ledgerPath, fileCount, findWithheldSessions(ledgerPath))
+}
+
+func fixLedgerDirtyWorkdirWithheld(ledgerPath string, fileCount int, withheld withheldSessions) checkResult {
 	// Re-check for unmerged (U-state) paths immediately before staging.
 	// checkLedgerCleanWorkdir deliberately excludes U-state entries from the
 	// dirty count that triggers this fix — a lone conflict is
@@ -1180,7 +1275,7 @@ func fixLedgerDirtyWorkdir(ledgerPath string, fileCount int) checkResult {
 
 	// stage all changes but plans
 	// --sparse: ledger repos use sparse-checkout
-	addCmd := exec.Command("git", append([]string{"-C", ledgerPath, "add", "--sparse", "-A", "--"}, allButPlansPathspec...)...)
+	addCmd := exec.Command("git", append([]string{"-C", ledgerPath, "add", "--sparse", "-A", "--"}, withheld.commitPathspec()...)...)
 	if output, err := addCmd.CombinedOutput(); err != nil {
 		return FailedCheck("Ledger clean workdir",
 			"staging failed",
@@ -1229,13 +1324,16 @@ func fixLedgerDirtyWorkdir(ledgerPath string, fileCount int) checkResult {
 	// managed-git hardening (gpgsign off, non-interactive, cmd.Dir), runs its own
 	// snapshot scan, and refuses mid-rebase. It leaves data/plans/ out, so a plan
 	// file that was already staged stays staged.
-	committed, err := commitLedgerSnapshot(context.Background(), ledgerPath, "ox doctor: auto-commit ledger changes")
+	committed, err := gitutil.CommitLedgerSnapshot(context.Background(), ledgerPath, "ox doctor: auto-commit ledger changes", withheld.commitPathspec()...)
 	if err != nil {
 		return FailedCheck("Ledger clean workdir",
 			"commit failed",
 			fmt.Sprintf("git commit error: %s", strings.TrimSpace(err.Error())))
 	}
 	if !committed {
+		if withheld.pending() {
+			return withheld.result("")
+		}
 		// nothing to commit (race with session auto-stage) is fine.
 		return PassedCheck("Ledger clean workdir", "clean (already committed)")
 	}
@@ -1249,6 +1347,9 @@ func fixLedgerDirtyWorkdir(ledgerPath string, fileCount int) checkResult {
 			fmt.Sprintf("persist signing config: %v — rerun `ox doctor --fix` or set it manually: git -C %s config --local commit.gpgsign false", signErr, ledgerPath))
 	}
 
+	if withheld.pending() {
+		return withheld.result(fmt.Sprintf("committed %d file(s)", fileCount))
+	}
 	return PassedCheck("Ledger clean workdir",
 		fmt.Sprintf("committed %d file(s)", fileCount))
 }
