@@ -372,3 +372,73 @@ func TestSensitiveEnvPlaceholdersAreNotCredentialValues(t *testing.T) {
 		}
 	}
 }
+
+// TestRedactionMarkersInMarkdownAreNotCredentialValues verifies a redaction
+// marker that a summary quotes in inline code, bold, parentheses or at the end
+// of a sentence is not a credential value, while a literal value in the same
+// place, a placeholder with that punctuation glued to it, or a value that is
+// only punctuation still is.
+// Failure prevented: a summary row such as
+// | `POSTGRES_PASSWORD=[REDACTED_SECRET]` | Deleted | hands the guard the
+// marker with the closing backtick glued to it, and publication refuses the
+// summary over ox's own marker.
+func TestRedactionMarkersInMarkdownAreNotCredentialValues(t *testing.T) {
+	for _, shape := range []string{
+		"| `POSTGRES_PASSWORD=%s` | Deleted |",
+		"Set `POSTGRES_PASSWORD=%s` before the restore.",
+		"The restore reads it (POSTGRES_PASSWORD=%s).",
+		"The restore reads POSTGRES_PASSWORD=%s.",
+		"**POSTGRES_PASSWORD=%s**",
+		"`POSTGRES_PASSWORD='%s'`",
+		"Set POSTGRES_PASSWORD=`%s` first.",
+		"Set POSTGRES_PASSWORD=`\"%s\"` first.",
+	} {
+		for _, value := range []string{"[REDACTED_SECRET]", "[REDACTED]", "[REDACTED_DB_PASSWORD]"} {
+			input := fmt.Sprintf(shape, value)
+			assertPublishable(t, input, input)
+		}
+		literal := syntheticToken("markdown/"+shape, 24)
+		out, found := RedactText(fmt.Sprintf(shape, literal))
+		if !slices.Contains(found, "sensitive-env-value") || strings.Contains(out, literal) {
+			t.Errorf("%q: literal value accepted (%v)", shape, found)
+		}
+	}
+	// Only the ends are trimmed: a marker with more text glued on is checked
+	// whole, so it cannot excuse what follows it.
+	for _, input := range []string{
+		"`API_KEY=[REDACTED_SECRET]`" + syntheticToken("markdown/glued", 24),
+		"API_KEY=[REDACTED_SECRET])." + syntheticToken("markdown/after", 24),
+	} {
+		if _, found := RedactText(input); !slices.Contains(found, "sensitive-env-value") {
+			t.Errorf("%q: text glued to a marker accepted", input)
+		}
+	}
+	// Only a marker is accepted once that punctuation is trimmed. A placeholder
+	// can carry any identifier, so with any of it on the end it is checked
+	// whole: raw as in a printenv dump, quoted, quoted inside markdown, or as a
+	// JSON field.
+	ref := "${X" + syntheticAlnum("markdown/ref", 16) + "}"
+	for _, end := range []string{".", ")", "`", "*"} {
+		for _, input := range []string{
+			`POSTGRES_PASSWORD=` + ref + end,
+			"*POSTGRES_PASSWORD=" + ref + end + "*",
+			`{"POSTGRES_PASSWORD":"` + ref + end + `"}`,
+			`{"name":"POSTGRES_PASSWORD","value":"` + ref + end + `"}`,
+			`POSTGRES_PASSWORD="` + ref + end + `"`,
+			`POSTGRES_PASSWORD='` + ref + end + `'`,
+			"POSTGRES_PASSWORD=`\"" + ref + end + "\"`",
+			"POSTGRES_PASSWORD=**'" + ref + end + "'**",
+		} {
+			if _, found := RedactText(input); !slices.Contains(found, "sensitive-env-value") {
+				t.Errorf("%q: punctuation inside the value read as markdown", input)
+			}
+		}
+	}
+	// A value made of nothing but that punctuation is a literal password, not
+	// an empty one.
+	for _, input := range []string{"POSTGRES_PASSWORD=.", "POSTGRES_PASSWORD=***...)))***", "Set `POSTGRES_PASSWORD=)`"} {
+		if _, found := RedactText(input); !slices.Contains(found, "sensitive-env-value") {
+			t.Errorf("%q: punctuation-only value read as empty", input)
+		}
+	}
+}
