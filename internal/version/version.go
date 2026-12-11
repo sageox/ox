@@ -2,7 +2,7 @@ package version
 
 // Version information set via ldflags during build
 var (
-	Version   = "0.28.0"
+	Version   = "0.29.0"
 	BuildDate = "unknown"
 	GitCommit = "unknown"
 )
