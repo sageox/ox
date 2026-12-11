@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### New
 
+- **Turn Attest on for your team from the terminal** — `ox team preview attest on` turns Attest on for the whole team, `off` turns it off, and with no argument it shows where it stands. A team owner or admin can set it; any member can read it. Add `--team` to name a team, and `--json` for scripts and AI coworkers.
 - **Publish Attest runs from GitHub Actions** — the `sageox/ox/actions/attest-publish` action installs the ox release you pin, checks it against that release's checksums, and publishes your frozen export. Without a token it skips with a visible notice instead of failing the job.
 - **Publish an Attest run to a repo you name** — `ox attest publish --repo repo_<uuid>` sends the run to that SageOx repo instead of the one the current checkout is registered to, and works outside any checkout. One repository holding several test suites can now publish each to its own team's repo. An interrupted publication resumes only against the repo it started with; without `--repo`, nothing changes.
 

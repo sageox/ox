@@ -51,6 +51,7 @@ Commands:
   members    List a team's coworkers (humans and AI coworkers)
   show       Show one team's details
   open       Open a team's dashboard in the browser
+  preview    Turn team Feature Previews, such as Attest, on or off
   invite     Invite people to a team by email`,
 	Args: cobra.ArbitraryArgs,
 	RunE: runTeamDispatch,
