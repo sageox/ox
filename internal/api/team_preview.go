@@ -25,6 +25,11 @@ const (
 	// maxTeamPreviewBodyBytes caps what ox reads back: the list is a few KB and
 	// a hostile or misconfigured server must not be able to balloon the CLI.
 	maxTeamPreviewBodyBytes = 1 << 20
+
+	// routeNotRegistered is the router's own 404 message for a path it does
+	// not serve. It arrives in the same flat {"error": "..."} shape as a
+	// handler's 404, so only the wording tells "no such route" from "no such team".
+	routeNotRegistered = "route not registered"
 )
 
 // Team Feature Preview sentinels. Callers branch with errors.Is; the wrapped
@@ -41,9 +46,15 @@ var (
 	// which one it was.
 	ErrTeamPreviewNotFound = errors.New("not found")
 
-	// ErrTeamPreviewUnsupported is a 404 with no JSON error body: the route is
-	// not registered, so the server predates team Previews or has them off.
+	// ErrTeamPreviewUnsupported is a 404 the router answered rather than the
+	// handler: plain text, or {"error":"route not registered"}. The route does
+	// not exist, so the server predates team Previews or has them off.
 	ErrTeamPreviewUnsupported = errors.New("this SageOx server does not support team Feature Previews")
+
+	// ErrTeamPreviewIncomplete is a 2xx reply missing a field ox needs to
+	// report the state. Reading an absent effective_enabled as false would
+	// print "off" for a team that is on, or confirm a write nobody confirmed.
+	ErrTeamPreviewIncomplete = errors.New("the server's reply is incomplete")
 )
 
 // TeamPreviewError pairs a sentinel with the server's own explanation, kept as
@@ -84,9 +95,35 @@ type TeamPreviewState struct {
 	EffectiveEnabled bool   `json:"effective_enabled"`
 }
 
+// teamPreviewWire is TeamPreviewState as it arrives. EffectiveEnabled is a
+// pointer so a reply that omits it is told apart from an explicit false.
+type teamPreviewWire struct {
+	Key              string `json:"key"`
+	TeamID           string `json:"team_id"`
+	Enrollment       string `json:"enrollment"`
+	DefaultEnabled   bool   `json:"default_enabled"`
+	EffectiveEnabled *bool  `json:"effective_enabled"`
+}
+
+func (w teamPreviewWire) state() (*TeamPreviewState, error) {
+	if w.EffectiveEnabled == nil {
+		return nil, fmt.Errorf("%w: effective_enabled is missing", ErrTeamPreviewIncomplete)
+	}
+	return &TeamPreviewState{
+		Key:              w.Key,
+		TeamID:           w.TeamID,
+		Enrollment:       w.Enrollment,
+		DefaultEnabled:   w.DefaultEnabled,
+		EffectiveEnabled: *w.EffectiveEnabled,
+	}, nil
+}
+
+// teamPreviewList is the GET reply. Sets is a pointer so a body without it
+// ({} or null) is a broken reply, while an empty list stays a valid answer
+// that simply does not include the Preview.
 type teamPreviewList struct {
-	Sets []struct {
-		Items []TeamPreviewState `json:"items"`
+	Sets *[]struct {
+		Items []teamPreviewWire `json:"items"`
 	} `json:"sets"`
 }
 
@@ -107,11 +144,13 @@ func (c *RepoClient) GetTeamPreview(ctx context.Context, teamRef, key string) (*
 	if err := json.Unmarshal(body, &list); err != nil {
 		return nil, fmt.Errorf("decode team preview list: %w", err)
 	}
-	for _, set := range list.Sets {
-		for i := range set.Items {
-			if set.Items[i].Key == key {
-				item := set.Items[i]
-				return &item, nil
+	if list.Sets == nil {
+		return nil, fmt.Errorf("%w: sets is missing", ErrTeamPreviewIncomplete)
+	}
+	for _, set := range *list.Sets {
+		for _, item := range set.Items {
+			if item.Key == key {
+				return item.state()
 			}
 		}
 	}
@@ -142,11 +181,11 @@ func (c *RepoClient) SetTeamPreview(ctx context.Context, teamRef, key string, en
 		return nil, err
 	}
 
-	var state TeamPreviewState
-	if err := json.Unmarshal(body, &state); err != nil {
+	var wire teamPreviewWire
+	if err := json.Unmarshal(body, &wire); err != nil {
 		return nil, fmt.Errorf("decode team preview: %w", err)
 	}
-	return &state, nil
+	return wire.state()
 }
 
 // teamPreviewRequest sends one authenticated request and maps non-2xx answers
@@ -204,8 +243,9 @@ func parseTeamPreviewError(status int, body []byte) error {
 	case http.StatusForbidden:
 		return &TeamPreviewError{Kind: ErrTeamPreviewForbidden, Reason: msg}
 	case http.StatusNotFound:
-		// a deliberate 404 carries a JSON error body; an unrouted one does not
-		if !se.wasDecoded {
+		// the handler's 404 answers about the team; the router's 404 (plain
+		// text, or its flat "route not registered") means the route is missing
+		if !se.wasDecoded || (!se.nested && se.FlatMsg == routeNotRegistered) {
 			return ErrTeamPreviewUnsupported
 		}
 		return &TeamPreviewError{Kind: ErrTeamPreviewNotFound, Reason: msg}

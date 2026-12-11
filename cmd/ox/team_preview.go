@@ -13,6 +13,7 @@ import (
 	"github.com/sageox/ox/internal/api"
 	"github.com/sageox/ox/internal/auth"
 	"github.com/sageox/ox/internal/cli"
+	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/endpoint"
 	"github.com/sageox/ox/internal/errkind"
 )
@@ -100,45 +101,105 @@ func runTeamPreviewAttest(cmd *cobra.Command, args []string) error {
 		ctx = context.Background()
 	}
 
-	projectRoot, _ := findProjectRoot()
-	ep := endpoint.Get()
-	if projectRoot != "" {
-		ep = endpoint.GetForProject(projectRoot)
-	}
-
-	teamRef, label, err := resolveAttestTeam(cmd, projectRoot, teamFlag)
+	// resolved before any credential or network work, so a bad --team never
+	// reaches the server
+	target, err := resolveAttestTarget(initializedProjectRoot(), teamFlag, cmd.Flags().Changed("team"))
 	if err != nil {
 		return err
 	}
-	if !validTeamRef(teamRef) {
-		return fmt.Errorf("invalid team reference %q", teamRef)
-	}
 
-	token, err := auth.EnsureValidTokenForEndpoint(ep, 300)
+	token, err := auth.EnsureValidTokenForEndpoint(target.endpoint, 300)
 	if err != nil {
 		return fmt.Errorf("load credentials: %w", err)
 	}
 	if token == nil || token.AccessToken == "" {
 		return errkind.Errorf(errkind.NotLoggedIn, "not authenticated — run 'ox login' first")
 	}
-	client := api.NewRepoClientWithEndpoint(ep).WithAuthToken(token.AccessToken)
+	client := api.NewRepoClientWithEndpoint(target.endpoint).WithAuthToken(token.AccessToken)
 
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	return applyAttestPreview(ctx, cmd.OutOrStdout(), client, teamRef, label, set, enabled, jsonMode)
+	return applyAttestPreview(ctx, cmd.OutOrStdout(), client, target.teamRef, target.label, set, enabled, jsonMode)
 }
 
-// resolveAttestTeam picks the team: --team, else this repo's team. Outside a
-// repo --team is required.
-func resolveAttestTeam(cmd *cobra.Command, projectRoot, teamFlag string) (ref, label string, err error) {
+// attestTarget is the server and team one invocation acts on.
+type attestTarget struct {
+	endpoint string
+	teamRef  string // sent to the server as is; it resolves an id or a slug
+	label    string // what the user sees
+}
+
+var errNoAttestTeam = errors.New("no team configured; run 'ox init' or pass --team")
+
+// initializedProjectRoot returns this checkout's root, or "" outside an
+// initialized project. A bare .sageox directory does not count: it has no
+// endpoint or team to honor.
+func initializedProjectRoot() string {
+	root := config.FindProjectRoot()
+	if root == "" || !config.IsInitialized(root) {
+		return ""
+	}
+	return root
+}
+
+// resolveAttestTarget picks the server and the team. projectRoot is an
+// initialized project's root, or "" outside one.
+func resolveAttestTarget(projectRoot, teamFlag string, teamFlagSet bool) (attestTarget, error) {
+	ref, label, err := resolveAttestTeam(projectRoot, teamFlag, teamFlagSet)
+	if err != nil {
+		return attestTarget{}, err
+	}
+	if !validTeamRef(ref) {
+		return attestTarget{}, fmt.Errorf("invalid team reference %q", ref)
+	}
+
+	var ep string
 	if projectRoot != "" {
-		return resolveTeamRef(cmd, projectRoot)
+		ep = endpoint.GetForProject(projectRoot)
+	} else {
+		// GetForProject cannot be used here: outside a project there is no
+		// project endpoint, and it would fall back to production. Get() still
+		// honors SAGEOX_ENDPOINT and the sole signed-in login, so someone
+		// signed in only to a self-hosted server reaches it.
+		ep = endpoint.Get()
 	}
-	if teamFlag == "" {
-		return "", "", fmt.Errorf("no team configured; run 'ox init' in a repo or pass --team")
+	return attestTarget{endpoint: ep, teamRef: ref, label: label}, nil
+}
+
+// resolveAttestTeam picks the team: --team as typed, else the team saved in
+// this checkout's project config.
+//
+// An explicit --team is never matched against locally discovered teams. A
+// cached slug or display name can belong to a different team than the one the
+// server resolves, and an owner of both would switch Attest for the wrong one.
+// The project config is read directly rather than through the Team Context
+// registry, so a fresh clone with a saved team_id works before any sync.
+func resolveAttestTeam(projectRoot, teamFlag string, teamFlagSet bool) (ref, label string, err error) {
+	if teamFlagSet {
+		ref = strings.TrimSpace(teamFlag)
+		if ref == "" {
+			// treating it as omitted would change a team the caller did not name
+			return "", "", errors.New("--team requires a team ID or slug")
+		}
+		return ref, ref, nil
 	}
-	return teamFlag, teamFlag, nil
+	if projectRoot == "" {
+		return "", "", errNoAttestTeam
+	}
+	cfg, err := config.LoadProjectConfig(projectRoot)
+	if err != nil {
+		return "", "", fmt.Errorf("load project config: %w", err)
+	}
+	teamID := strings.TrimSpace(cfg.TeamID)
+	if teamID == "" {
+		return "", "", errNoAttestTeam
+	}
+	label = strings.TrimSpace(cfg.TeamName)
+	if label == "" {
+		label = teamID
+	}
+	return teamID, label, nil
 }
 
 type attestPreviewJSON struct {
@@ -236,6 +297,12 @@ func describeTeamPreviewError(err error, label string, set, enabled bool) error 
 		return fmt.Errorf("can't %s Attest for %s: no such team or you are not a member of it, or Attest is not available to it (%s); 'ox team list' shows your teams", verb, team, reason)
 	case errors.Is(err, api.ErrTeamPreviewUnsupported):
 		return fmt.Errorf("can't %s Attest for %s: %w; upgrade ox or ask your SageOx admin", verb, team, err)
+	case errors.Is(err, api.ErrTeamPreviewIncomplete):
+		// after a write the server may well have saved it; only its reply is unusable
+		if set {
+			return fmt.Errorf("can't confirm Attest is %s for %s: %w; read it back before relying on it", onOff(enabled), team, err)
+		}
+		return fmt.Errorf("can't read Attest for %s: %w", team, err)
 	}
 	return err
 }

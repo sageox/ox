@@ -91,7 +91,10 @@ func TestTeamPreviewErrors(t *testing.T) {
 		{"unauthorized", 401, `{"error":"Unauthorized"}`, ErrUnauthorized, ""},
 		{"forbidden keeps server reason", 403, `{"success":false,"error":"only a team owner or admin can change team Preview"}`, ErrTeamPreviewForbidden, "only a team owner or admin can change team Preview"},
 		{"not found with json body", 404, `{"success":false,"error":"team not found"}`, ErrTeamPreviewNotFound, "team not found"},
+		{"not found with nested json body", 404, `{"error":{"code":"NOT_FOUND","message":"team not found"}}`, ErrTeamPreviewNotFound, "team not found"},
 		{"unrouted 404", 404, `404 page not found`, ErrTeamPreviewUnsupported, ""},
+		// the live router answers an unknown path in the handler's flat JSON shape
+		{"router route not registered", 404, "{\"error\":\"route not registered\"}\n", ErrTeamPreviewUnsupported, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -133,4 +136,54 @@ func TestSetTeamPreviewDoesNotFollowRedirect(t *testing.T) {
 
 	_, err := previewTestClient(srv.URL).SetTeamPreview(context.Background(), "team_abc", "attest", true)
 	require.Error(t, err)
+}
+
+// a 2xx that omits the state must never read as "off", or as a confirmed write
+func TestTeamPreviewRejectsIncompleteReply(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		method  string
+		body    string
+		wantErr error
+		wantOn  bool
+	}{
+		{"put empty object", http.MethodPut, `{}`, ErrTeamPreviewIncomplete, false},
+		{"put null", http.MethodPut, `null`, ErrTeamPreviewIncomplete, false},
+		{"put without effective_enabled", http.MethodPut, `{"key":"attest","enrollment":"off"}`, ErrTeamPreviewIncomplete, false},
+		{"put explicit false is a real answer", http.MethodPut, `{"key":"attest","enrollment":"off","effective_enabled":false}`, nil, false},
+		{"get empty object", http.MethodGet, `{}`, ErrTeamPreviewIncomplete, false},
+		{"get null", http.MethodGet, `null`, ErrTeamPreviewIncomplete, false},
+		{"get item without effective_enabled", http.MethodGet, `{"sets":[{"items":[{"key":"attest","enrollment":"on"}]}]}`, ErrTeamPreviewIncomplete, false},
+		{"get empty list means not offered", http.MethodGet, `{"sets":[]}`, ErrTeamPreviewNotFound, false},
+		{"get explicit true", http.MethodGet, `{"sets":[{"items":[{"key":"attest","enrollment":"on","effective_enabled":true}]}]}`, nil, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, tt.method, r.Method)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer srv.Close()
+			c := previewTestClient(srv.URL)
+
+			var (
+				got *TeamPreviewState
+				err error
+			)
+			if tt.method == http.MethodPut {
+				got, err = c.SetTeamPreview(context.Background(), "team_abc", "attest", false)
+			} else {
+				got, err = c.GetTeamPreview(context.Background(), "team_abc", "attest")
+			}
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantOn, got.EffectiveEnabled)
+		})
+	}
 }
