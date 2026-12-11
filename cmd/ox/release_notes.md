@@ -23,7 +23,7 @@ Record sessions from Antigravity, publish Attest runs straight from CI, and see 
 - **Fewer blocked murmurs in Claude Code auto mode** — `ox init` and `ox agent prime` add a short murmur section to your `AGENTS.md` or `CLAUDE.md`; commit it so your whole team gets it. In an existing repo, run `ox doctor --fix` before your next session.
 - **Teammates' cursors in a plan review show who they are** — each carries the person's avatar and name. The name tucks away while the cursor is still, and an idle cursor fades after 30 seconds.
 - **Less wait on every tool call** — ox now starts only the adapter for the AI coworker you are using, about 100 ms faster per tool call in Claude Code, Codex and the others ox records.
-- **Code search finds more JavaScript and TypeScript** — functions in class fields, private methods and fields, type aliases and abstract classes now appear in symbol, caller and callee searches. Run `ox code index --full` to update an existing index.
+- **Code search finds more JavaScript and TypeScript** — symbol search now finds functions held in class fields, private methods, type aliases and abstract classes, and caller and callee searches see calls to those functions and methods. Run `ox code index --full` to update an existing index.
 - **Features turned on for your team reach you within an hour**, instead of up to two.
 
 ### Fixed
