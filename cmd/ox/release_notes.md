@@ -7,34 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-10
+
+Record sessions from Antigravity, publish Attest runs straight from CI, and see who did what in a walkthrough. More of your sessions reach your team, including resumed conversations and long sessions where you typed little.
+
 ### New
 
-- **Publish Attest runs from GitHub Actions** — the `sageox/ox/actions/attest-publish` action installs the ox release you pin, checks it against that release's checksums, and publishes your frozen export. Without a token it skips with a visible notice instead of failing the job.
-- **Publish an Attest run to a repo you name** — `ox attest publish --repo repo_<uuid>` sends the run to that SageOx repo instead of the one the current checkout is registered to, and works outside any checkout. One repository holding several test suites can now publish each to its own team's repo. An interrupted publication resumes only against the repo it started with; without `--repo`, nothing changes.
+- **Record Antigravity sessions** — ox detects and records Antigravity (`agy`) sessions, including Conductor chats. `ox integrate install --antigravity` sets up its hooks, and `ox session import --agent antigravity` brings in earlier sessions.
+- **Publish Attest runs from GitHub Actions** — the `sageox/ox/actions/attest-publish` action installs the ox release you pin, checks it against that release's checksums, and publishes your run.
+- **Publish an Attest run to the repo you choose** — `ox attest publish --repo repo_<uuid>` works outside any checkout, so one repository with several test suites can send each suite to its own team's repo.
+- **See who did what in a walkthrough** — `ox walkthrough` lists the people in a multi-person walkthrough, who clicked at each moment, and which speaker said each quote.
 
 ### Improved
 
-- **Fewer blocked murmurs in Claude Code auto mode** — `ox` now adds a short "Share What You're Working On" section to your `AGENTS.md` or `CLAUDE.md`, once, on `ox init` or the next `ox agent prime`, and links `CLAUDE.md` to `AGENTS.md` if you have no `CLAUDE.md`. Commit both so your whole team gets them. In an existing repo, run `ox doctor --fix` before your next session, or that first session can still be blocked. Projects with murmuring set to `manual` get no section, and when you or the project set it to `manual`, `ox agent prime` now tells your AI coworker not to murmur unless you ask.
-
-- **Put a time limit on an Attest publish** — `ox attest publish --timeout 10m` stops a stuck publish instead of holding your CI job until its own limit. Rerun with the same `--out` to pick up where it left off.
-
-- **Teammates' cursors in a plan review show who they are, then get out of the way** — each cursor now carries that person's avatar and name. Held still, the name tucks behind the avatar until you point near it, and after 30 seconds the cursor fades from your screen until its owner moves again.
-- **ox adds less wait to every tool call** — after each tool call in a recorded session, ox started every installed agent adapter, eleven on a standard install, to find the one it needed. It now starts only that agent's adapter: about 100 ms less per tool call in Claude Code, Codex and the other agents ox records.
-- **SageOx gets ox's verdict on your live sessions** — when ox's end-of-session check judges a session it streamed live, SageOx now receives that verdict (worth sharing or not) with the session.
-- **Code search finds class-field handlers, private methods and TypeScript type aliases** — JavaScript and TypeScript functions held in class fields (`handleClick = () => …`), private methods and fields (`#reset`), TypeScript type aliases and abstract classes now show up in `type:symbol`, and calls to them in `calls:` and `calledby:`. A call to a function that shares its name with a TypeScript type alias is no longer ambiguous. `ox code index --full` brings an existing index up to date.
+- **Fewer blocked murmurs in Claude Code auto mode** — `ox init` and `ox agent prime` add a short murmur section to your `AGENTS.md` or `CLAUDE.md`; commit it so your whole team gets it. In an existing repo, run `ox doctor --fix` before your next session.
+- **Teammates' cursors in a plan review show who they are** — each carries the person's avatar and name. The name tucks away while the cursor is still, and an idle cursor fades after 30 seconds.
+- **Less wait on every tool call** — ox now starts only the adapter for the AI coworker you are using, about 100 ms faster per tool call in Claude Code, Codex and the others ox records.
+- **Code search finds more JavaScript and TypeScript** — functions in class fields, private methods and fields, type aliases and abstract classes now appear in symbol, caller and callee searches. Run `ox code index --full` to update an existing index.
+- **Features turned on for your team reach you within an hour**, instead of up to two.
 
 ### Fixed
 
-- **A rejected Attest run fails your CI step, and says why** — `ox attest publish` exited 0 even when SageOx rejected the run. It now exits 3 for a rejection, which is final, and 1 when the run is not published for another reason. `--json` includes the reasons SageOx gave.
-- **`ox adapter remove` keeps the adapters that ship with ox when ox runs through a symlink** — on macOS, with `ox` installed as a symlink to the real binary, `ox adapter remove` deleted an adapter sitting beside the real binary, and `ox adapter info` did not call it bundled. It now refuses to remove those adapters, as it does for ones beside the symlink.
-- **An AI coworker on a team token shares a session only once ox judges it worth sharing** — with `SAGEOX_TOKEN` set to a team token, every turn of the AI coworker's session streamed to SageOx as it happened, idle check-ins included. The session now stays on its machine until ox's end-of-session check: one judged worth sharing is uploaded after the check, with its real start time, and one judged not worth sharing never leaves the machine.
-- **Sessions that start side by side are both recorded from the first prompt** — when two AI coworker sessions started at the same moment, most often in a new worktree where a tool starts a helper session beside yours, one failed at startup with "another ox process is reconciling this repository". It started without team context, and its recording missed your first prompt. It now waits a few seconds for the other to finish.
-- **A long session is kept even when you typed very little** — a session in which you typed fewer than 80 characters was treated as too short to summarize, and its recording was removed without being shared, however much work your AI coworker did. That now applies only to sessions of 20 entries or fewer; longer ones are summarized and judged like any other session.
-- **A session that failed to start no longer says it is being recorded** — when `ox agent prime` failed as a session began, the startup message still told your AI coworker that the session was being recorded and shared with your team. It now says that prime failed, that the session has no team context and may or may not be recorded, and to run `ox agent prime` again.
-- **A Claude session continued after 24 idle hours starts where the saved one stopped, even through a symlink** — when your `~/.claude` (or home folder) is a symlink, the next prompt in a Claude desktop app session that ox had saved after 24 idle hours started a recording that repeated earlier turns and lost the original title. ox now sees both spellings of the path as the same transcript.
-- **`ox code log <path>` lists the commits that changed that path** — it listed the repository's newest commits whatever path you gave it. It now lists commits to files under that path, and `file:` filters an `ox code search` for commits too. The index keeps the files each commit changed for 90 days, so older commits can be missing; the answer says so and points to `git log -- <path>`.
-- **A Claude Code conversation you resume in a SageOx repo is recorded, even if it began in another folder** — when a conversation started outside the repo (or in another repo) and was resumed inside a SageOx repo, ox refused the whole conversation because its earlier turns happened elsewhere, and nothing you did in the repo was shared. ox now records it from where the recording began; the turns before that are not recorded. A turn taken outside the repo after that still keeps the conversation out of this repo's Ledger. This works with ox's Claude Code hooks, which `ox init` installs, and a session that already ended this way is recovered once you upgrade.
-- **Settings changed for your team reach a running daemon within an hour** — the daemon checked SageOx for new settings, such as a feature turned on for your team, as rarely as every two hours. It now checks every hour.
+- **A Claude Code conversation you resume in a SageOx repo is recorded** — even if it began in another folder. ox records from where the recording began, and a session that already ended this way is recovered when you upgrade.
+- **Long sessions are no longer discarded because you typed little** — a session where your AI coworker did real work on a short prompt is now summarized and judged like any other.
+- **Sessions that start side by side both get team context** — most often in a new worktree, one used to fail with "another ox process is reconciling this repository" and miss your first prompt.
+- **A session that failed to start says so** — when `ox agent prime` fails, the startup message now says the session has no team context and to run `ox agent prime` again, instead of claiming it is being recorded.
+- **Claude desktop sessions continue cleanly when `~/.claude` is a symlink** — a session picked up after 24 idle hours no longer repeats earlier turns or loses its title.
+- **Attest publishing fails your CI step when it should** — a rejected run now exits non-zero (`--json` includes SageOx's reasons), and `--timeout 10m` stops a stuck publish. Rerun with the same `--out` to resume.
+- **`ox code log <path>` lists the commits that changed that path** — instead of the repository's newest commits, and `file:` now filters commit searches too.
+- **`ox adapter remove` keeps the adapters that ship with ox** — including when `ox` is installed as a symlink.
+
+### Security
+
+- **Built with Go 1.27.5**, which fixes a known denial-of-service issue in Go's web libraries.
 
 ## [0.28.0] - 2026-12-03
 
