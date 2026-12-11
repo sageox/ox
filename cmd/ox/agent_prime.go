@@ -985,8 +985,11 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 	// clean no-op for every other environment.
 	if useragent.OrchestratorType() == string(agentx.AgentTypeBuzz) {
 		output.OrchestratorDirective = "Running under Buzz (buzz-acp): SageOx push-whispers rely on agent lifecycle hooks that Buzz does not fire, so teammates' signals will NOT arrive automatically here. Stay in sync by hand:\n" +
-			fmt.Sprintf("  • Pull teammates' murmurs yourself — run `ox agent %s whisper` periodically (e.g. every ~20 tool calls)\n", agentID) +
-			"  • Publish your own WIP so teammates see it — ox murmur --topic=wip \"concise description (≤500 bytes)\""
+			fmt.Sprintf("  • Pull teammates' murmurs yourself — run `ox agent %s whisper` periodically (e.g. every ~20 tool calls)\n", agentID)
+		// opted-out sessions still pull signals, but are not asked to publish
+		if config.MurmuringEnabled(projectRoot) {
+			output.OrchestratorDirective += "  • Publish your own WIP so teammates see it — ox murmur --topic=wip \"concise description (≤500 bytes)\""
+		}
 	}
 
 	// build pre-assembled notification for JSON-consuming agents.
@@ -2376,6 +2379,12 @@ func outputAgentPrimeText(cmd *cobra.Command, output agentPrimeOutput) error {
 			fmt.Fprintf(cmd.OutOrStdout(), "   Stop: ox agent %s session stop\n", output.AgentID)
 			fmt.Fprintln(cmd.OutOrStdout(), "   Change mode: ox config set session_recording <none|infra|all>")
 		}
+	}
+
+	// without this, a --text agent never hears that murmurs are off
+	if output.MurmurDirective != "" {
+		fmt.Fprintln(cmd.OutOrStdout())
+		fmt.Fprintln(cmd.OutOrStdout(), output.MurmurDirective)
 	}
 
 	// knowledge sources disambiguation — always shown
