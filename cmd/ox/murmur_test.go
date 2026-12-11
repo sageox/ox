@@ -13,6 +13,7 @@ import (
 	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/daemon"
 	"github.com/sageox/ox/internal/daemon/testutil"
+	"github.com/sageox/ox/internal/endpoint"
 	"github.com/sageox/ox/internal/ledger"
 	"github.com/sageox/ox/internal/telemetry"
 	"github.com/spf13/cobra"
@@ -96,6 +97,7 @@ func TestMurmur_PostHogCaptureAfterDelivery(t *testing.T) {
 			require.NoError(t, os.MkdirAll(filepath.Join(root, ".sageox"), 0o755))
 			require.NoError(t, config.SaveProjectConfig(root, &config.ProjectConfig{RepoID: "repo_fixture", TeamID: "team_fixture"}))
 			target := t.TempDir()
+			initGitRepo(t, target)
 			require.NoError(t, config.SaveLocalConfig(root, &config.LocalConfig{Ledger: &config.LedgerConfig{Path: target}}))
 			t.Setenv(config.EnvProjectRoot, root)
 			t.Setenv("SAGEOX_DAEMON", "false")
@@ -406,6 +408,7 @@ func TestMurmurQueuesToOutboxWhenDaemonDown(t *testing.T) {
 
 	// ledger must exist for scope resolution; point local config at it
 	ledgerDir := t.TempDir()
+	initGitRepo(t, ledgerDir)
 	if err := config.SaveLocalConfig(projectDir, &config.LocalConfig{
 		Ledger: &config.LedgerConfig{Path: ledgerDir},
 	}); err != nil {
@@ -438,6 +441,81 @@ func TestMurmurQueuesToOutboxWhenDaemonDown(t *testing.T) {
 	}
 	if len(entries) != 1 {
 		t.Fatalf("expected 1 queued murmur, got %d", len(entries))
+	}
+}
+
+func TestMurmurBeforeLedgerClone(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		registered bool
+		daemon     bool
+		partial    bool
+		wantError  string
+	}{
+		{name: "daemon available", registered: true, daemon: true},
+		{name: "partial checkout", registered: true, daemon: true, partial: true},
+		{name: "daemon cannot run", registered: true, wantError: "daemon cannot run"},
+		{name: "unregistered", wantError: "ox init"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var svc *testutil.MockService
+			delivered := make(chan daemon.MurmurPayload, 1)
+			if tc.daemon {
+				svc = &testutil.MockService{PublishMurmurFunc: func(p daemon.MurmurPayload) { delivered <- p }}
+			}
+			startSyncTestDaemon(t, svc)
+			root, err := os.Getwd()
+			require.NoError(t, err)
+			initGitRepo(t, root)
+			t.Setenv(config.EnvProjectRoot, root)
+			t.Setenv("OX_XDG_ENABLE", "1")
+			t.Setenv("XDG_CACHE_HOME", t.TempDir())
+			t.Setenv("XDG_DATA_HOME", t.TempDir())
+			t.Setenv("SAGEOX_TOKEN", "")
+			const repoID = "repo_murmur_fixture"
+			if tc.registered {
+				require.NoError(t, os.MkdirAll(filepath.Join(root, ".sageox"), 0o755))
+				require.NoError(t, config.SaveProjectConfig(root, &config.ProjectConfig{RepoID: repoID}))
+			}
+			target := config.DefaultLedgerPath(repoID, endpoint.GetForProject(root))
+			require.NoDirExists(t, target)
+			if tc.partial {
+				require.NoError(t, os.MkdirAll(filepath.Dir(target), 0o755))
+			}
+			outbox := daemon.MurmurOutboxDir(target)
+			if tc.partial {
+				require.NoError(t, os.MkdirAll(filepath.Join(target, ".git"), 0o755))
+			}
+			resetMurmurFlags(t)
+			cmd := *murmurCmd
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+
+			err = runMurmur(&cmd, []string{"before clone"})
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+				require.NoDirExists(t, daemon.MurmurOutboxDir(target))
+				return
+			}
+			require.NoError(t, err)
+			require.Contains(t, out.String(), "after the Ledger is cloned")
+			require.Contains(t, out.String(), "24 hours")
+			require.Empty(t, delivered, "an IPC acknowledgement does not prove the daemon can write to an absent clone")
+			if tc.partial {
+				require.NoDirExists(t, daemon.MurmurOutboxDir(target), "a partial checkout could be discarded")
+			} else {
+				require.NoDirExists(t, target, "only the daemon should create the checkout")
+			}
+			entries, err := os.ReadDir(outbox)
+			require.NoError(t, err)
+			require.Len(t, entries, 1)
+			data, err := os.ReadFile(filepath.Join(outbox, entries[0].Name()))
+			require.NoError(t, err)
+			var payload daemon.MurmurPayload
+			require.NoError(t, json.Unmarshal(data, &payload))
+			assert.Equal(t, target, payload.TargetDir)
+			assert.Equal(t, "before clone", payload.Content)
+		})
 	}
 }
 
