@@ -3,7 +3,9 @@ package gitserver
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -194,4 +196,59 @@ func TestValidateTeamContextClone_DeniedPathNotPresent(t *testing.T) {
 
 	// should not warn when denied paths don't exist
 	ValidateTeamContextClone(dir, cfg)
+}
+
+// A failed second sparse set must not turn into a successful .sageox-only
+// checkout. Intercept only that command and let real git handle phase one.
+func TestTwoPhaseCloneTeamSparseFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	source := setupGitRepoWithSageox(t)
+	dir := t.TempDir()
+	log := filepath.Join(dir, "sparse-commands")
+	wrapper := `#!/bin/sh
+case " $* " in
+ *" sparse-checkout set --no-cone "*)
+  printf '%s\n' "$*" >> "$SPARSE_LOG"
+  if [ -e "$SPARSE_LOG.first" ]; then
+   echo "simulated stalled transfer" >&2
+   exit 28
+  fi
+  : > "$SPARSE_LOG.first"
+  ;;
+esac
+exec "$REAL_TEST_GIT" "$@"
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(wrapper), 0755))
+	t.Setenv("SPARSE_LOG", log)
+	t.Setenv("REAL_TEST_GIT", realGit)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	orig := TestAllowFileTransport
+	TestAllowFileTransport = true
+	t.Cleanup(func() { TestAllowFileTransport = orig })
+	result, err := TwoPhaseClone(t.Context(), source, filepath.Join(dir, "replacement"), manifest.RepoKindTeamContext)
+	require.ErrorContains(t, err, "phase 2 sparse-checkout")
+	require.Nil(t, result)
+	data, err := os.ReadFile(log)
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	require.Len(t, lines, 2)
+	require.Contains(t, lines[0], "http.lowSpeedTime=15 ")
+	require.NotContains(t, lines[0], "http.lowSpeedTime=120 ")
+	require.Contains(t, lines[1], "http.lowSpeedTime=120 ")
+
+	// Knowledge bubbles share the clone entry point. Keep their existing
+	// short stall window and fallback on a failed sparse-checkout.
+	log = filepath.Join(dir, "kb-sparse-commands")
+	t.Setenv("SPARSE_LOG", log)
+	result, err = TwoPhaseClone(t.Context(), source, filepath.Join(dir, "bubble"), manifest.RepoKindKB)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	data, err = os.ReadFile(log)
+	require.NoError(t, err)
+	require.Len(t, strings.Split(strings.TrimSpace(string(data)), "\n"), 2)
+	require.NotContains(t, string(data), "http.lowSpeedTime=120 ")
 }

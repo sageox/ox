@@ -317,6 +317,8 @@ func TestGC_FullCycle_TeamContext(t *testing.T) {
 
 	result := s.runBlueGreenGC(ctx, ws)
 	assert.Equal(t, gcSuccess, result, "full cycle should succeed")
+	// This team's empty project config cannot preserve last_gc across restarts.
+	assert.False(t, lastSuccessfulGC(cloneDir, time.Time{}).IsZero())
 
 	// the repo should still exist at the original path
 	assert.DirExists(t, cloneDir)
@@ -952,6 +954,7 @@ func TestGC_CloneFailure_Rollback(t *testing.T) {
 	result := s.runBlueGreenGC(ctx, ws)
 	// repo has no remote, so gcPushUnpushedCommits sees dirty state → gcSkippedDirty
 	assert.Equal(t, gcSkippedDirty, result, "should skip when repo has no remote to push to")
+	assert.True(t, lastSuccessfulGC(repoDir, time.Time{}).IsZero())
 
 	// original repo must be preserved regardless
 	assert.DirExists(t, repoDir)
@@ -1162,5 +1165,34 @@ fatal: Authentication failed for 'https://example.com/repo.git/': exit status 12
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, isNonFastForwardErr(tt.err))
 		})
+	}
+}
+
+func TestGCLastSuccessfulReplacement(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+	gitDir := filepath.Join(repo, ".git")
+	require.NoError(t, os.Mkdir(gitDir, 0755))
+	configured := time.Now().Add(-24 * time.Hour)
+	require.Equal(t, configured, lastSuccessfulGC(repo, configured))
+	require.NoError(t, markSuccessfulGC(repo))
+	fromDisk := lastSuccessfulGC(repo, time.Time{})
+	require.True(t, fromDisk.After(configured))
+	require.Equal(t, fromDisk, lastSuccessfulGC(repo, configured))
+	newer := time.Now()
+	require.Equal(t, newer, lastSuccessfulGC(repo, newer))
+	marker := filepath.Join(gitDir, lastGCMarker)
+	future := time.Now().Add(24 * time.Hour)
+	require.NoError(t, os.Chtimes(marker, future, future))
+	require.Equal(t, configured, lastSuccessfulGC(repo, configured))
+	require.NoError(t, os.Remove(marker))
+	other := filepath.Join(t.TempDir(), "sentinel")
+	require.NoError(t, os.WriteFile(other, []byte("keep"), 0600))
+	if os.Symlink(other, marker) == nil {
+		require.Error(t, markSuccessfulGC(repo))
+		require.Equal(t, configured, lastSuccessfulGC(repo, configured))
+		data, err := os.ReadFile(other)
+		require.NoError(t, err)
+		require.Equal(t, "keep", string(data))
 	}
 }
