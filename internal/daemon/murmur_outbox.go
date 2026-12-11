@@ -82,6 +82,12 @@ func WriteOutboxMurmur(targetDir string, p MurmurPayload) error {
 	return writeOutboxMurmur(MurmurOutboxDir(targetDir), p)
 }
 
+// WriteCachedOutboxMurmur keeps a note outside a checkout that is still cloning
+// or being swapped. A partial .git directory can disappear before the next drain.
+func WriteCachedOutboxMurmur(targetDir string, p MurmurPayload) error {
+	return writeOutboxMurmur(murmurOutboxCacheDir(murmurOutboxTarget(targetDir)), p)
+}
+
 func writeOutboxMurmur(dir string, p MurmurPayload) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create murmur outbox dir: %w", err)

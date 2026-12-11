@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sageox/ox/internal/errkind"
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/ledger"
 	"github.com/spf13/cobra"
@@ -38,9 +39,12 @@ func runMurmurDelete(cmd *cobra.Command, args []string) error {
 	murmurID := args[0]
 	scope, _ := cmd.Flags().GetString("scope")
 
-	targetDir, err := resolveMurmurTarget(projectRoot, scope)
+	targetDir, waitingForLedger, err := resolveMurmurTarget(projectRoot, scope)
 	if err != nil {
 		return err
+	}
+	if waitingForLedger {
+		return errkind.Errorf(errkind.NotInitialized, "Ledger is not cloned. Run 'ox doctor --fix' or wait for the daemon to clone it.")
 	}
 
 	relPath, err := ledger.FindMurmur(targetDir, murmurID)

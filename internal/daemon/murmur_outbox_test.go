@@ -427,16 +427,28 @@ func TestDrainMurmurOutbox_TeamSymlinks(t *testing.T) {
 }
 
 func TestMurmurOutbox_DrainsMurmursQueuedBeforeClone(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: local Ledger clone and commit")
+	}
 	isolateMurmurOutbox(t)
-	target := t.TempDir()
+	source, _ := initGitRepoWithCommit(t)
+	parent := t.TempDir()
+	target := filepath.Join(parent, "ledger")
 	p := makeOutboxMurmur(t, target, "queued before clone", time.Now().UTC())
 	require.NoError(t, WriteOutboxMurmur(target, p))
+	require.NoDirExists(t, target)
 
-	require.NoError(t, os.Mkdir(filepath.Join(target, ".git"), 0o755))
+	clone := exec.CommandContext(t.Context(), "git", "clone", source, target)
+	clone.Dir = parent
+	out, err := clone.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	newDrainScheduler(t, target).drainMurmurOutbox(t.Context())
+
+	require.FileExists(t, filepath.Join(target, p.RelPath))
+	require.Contains(t, gitLog(t, target, "data/murmurs/"), "murmur: queued before clone")
 	entries, err := ReadOutboxMurmurs(target)
 	require.NoError(t, err)
-	require.Len(t, entries, 1)
-	require.Equal(t, p.RelPath, entries[0].payload.RelPath)
+	require.Empty(t, entries, "the cached note is removed only after the commit")
 }
 
 func TestGCCarriesMurmurOutbox(t *testing.T) {

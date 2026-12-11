@@ -15,6 +15,7 @@ import (
 	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/daemon"
 	"github.com/sageox/ox/internal/endpoint"
+	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/identity"
 	"github.com/sageox/ox/internal/ledger"
 	"github.com/spf13/cobra"
@@ -154,7 +155,7 @@ func runMurmur(cmd *cobra.Command, args []string) error {
 	}
 
 	scope, _ := cmd.Flags().GetString("scope")
-	targetDir, err := resolveMurmurTarget(projectRoot, scope)
+	targetDir, waitingForLedger, err := resolveMurmurTarget(projectRoot, scope)
 	if err != nil {
 		return err
 	}
@@ -227,8 +228,14 @@ func runMurmur(cmd *cobra.Command, args []string) error {
 		MurmurJSON: murmurJSON,
 	}
 
-	// Fast path: deliver to a running daemon via IPC (it owns the file write + commit).
-	if client := daemon.TryConnect(); client != nil {
+	client := daemon.TryConnect()
+	if waitingForLedger && client == nil && daemon.IsDaemonDisabled() {
+		return errkind.Errorf(errkind.Daemon, "the Ledger is not cloned and the daemon cannot run here. Run 'ox murmur' from a checkout where the SageOx daemon can run.")
+	}
+	// IPC acknowledges before the daemon validates the target or writes the note.
+	// Before the clone exists, write to the outbox directly so that acknowledgement
+	// can never stand in for a durable write.
+	if client != nil && !waitingForLedger {
 		if err := client.Murmur(payload); err == nil {
 			captureMurmurPublished(projectRoot, murmur)
 			slog.Info("murmur published", "id", id.String(), "topic", topic, "importance", importance, "scope", scope)
@@ -241,39 +248,65 @@ func runMurmur(cmd *cobra.Command, args []string) error {
 
 	// Daemon unavailable: queue durably so the murmur is never lost, then kick a
 	// non-blocking daemon start. The daemon drains the outbox on its next sync.
-	if err := daemon.WriteOutboxMurmur(targetDir, payload); err != nil {
+	writeOutbox := daemon.WriteOutboxMurmur
+	if waitingForLedger {
+		writeOutbox = daemon.WriteCachedOutboxMurmur
+	}
+	if err := writeOutbox(targetDir, payload); err != nil {
 		slog.Error("murmur outbox write failed", "id", id.String(), "error", err)
 		return fmt.Errorf("queue murmur: %w", err)
 	}
 	captureMurmurPublished(projectRoot, murmur)
+	if waitingForLedger {
+		if client == nil {
+			if err := daemon.StartDaemonNoWait(); err != nil {
+				return errkind.Errorf(errkind.Daemon, "murmur %s is queued, but the daemon could not start: %w", id, err)
+			}
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "Murmur queued: %s. It will publish after the Ledger is cloned. Queued murmurs expire in %d hours.\n", id, ledger.MaxMurmurWindowHours)
+		return nil
+	}
 	_ = daemon.StartDaemonNoWait() // best-effort, non-blocking
 	slog.Info("murmur queued", "id", id.String(), "topic", topic, "importance", importance, "scope", scope)
 	fmt.Fprintf(cmd.OutOrStdout(), "Murmur queued (daemon starting, will sync shortly): %s\n", id.String())
 	return nil
 }
 
-// resolveMurmurTarget returns the git repo path where the murmur file should be written.
-func resolveMurmurTarget(projectRoot, scope string) (string, error) {
+// resolveMurmurTarget returns the checkout path and whether the Ledger still needs to be cloned.
+func resolveMurmurTarget(projectRoot, scope string) (path string, waitingForLedger bool, err error) {
 	switch scope {
 	case "ledger":
-		path := getLedgerPath()
+		local, err := config.LoadLocalConfig(projectRoot)
+		if err != nil {
+			return "", false, fmt.Errorf("load local config: %w", err)
+		}
+		if local.Ledger != nil {
+			path = local.Ledger.Path
+			if gitutil.IsGitRepo(path) {
+				return path, false, nil
+			}
+		}
+		project, err := config.LoadProjectConfig(projectRoot)
+		if err != nil {
+			return "", false, fmt.Errorf("load project config: %w", err)
+		}
+		if project.RepoID == "" {
+			return "", false, errkind.Errorf(errkind.NotInitialized, "no Ledger configured. Run 'ox init' first.")
+		}
 		if path == "" {
-			return "", errkind.Errorf(errkind.NotInitialized, "no ledger found — run 'ox doctor --fix' or wait for daemon to clone")
+			path = config.DefaultLedgerPath(project.RepoID, endpoint.GetForProject(projectRoot))
 		}
-		if _, err := os.Stat(path); os.IsNotExist(err) {
-			return "", errkind.Errorf(errkind.NotInitialized, "ledger not found at %s — run 'ox doctor --fix'", path)
-		}
-		return path, nil
+		return path, !gitutil.IsGitRepo(path), nil
 
 	case "team":
 		tc := config.FindRepoTeamContext(projectRoot)
 		if tc == nil {
-			return "", errkind.Errorf(errkind.NotInitialized, "no team context configured — run 'ox init' first")
+			return "", false, errkind.Errorf(errkind.NotInitialized, "no team context configured — run 'ox init' first")
 		}
-		return tc.Path, nil
+		return tc.Path, false, nil
 
 	default:
-		return "", fmt.Errorf("invalid scope %q: must be ledger or team", scope)
+		return "", false, fmt.Errorf("invalid scope %q: must be ledger or team", scope)
 	}
 }
 
