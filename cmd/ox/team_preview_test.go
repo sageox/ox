@@ -5,17 +5,23 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sageox/ox/internal/api"
+	"github.com/sageox/ox/internal/auth"
 	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/endpoint"
 )
@@ -146,17 +152,31 @@ func TestApplyAttestPreview(t *testing.T) {
 // as in a fresh clone.
 func attestProjectRoot(t *testing.T, cfg string) string {
 	t.Helper()
+	return attestCheckout(t, map[string]string{"config.json": cfg})
+}
+
+// attestCheckout makes a checkout whose .sageox holds exactly files.
+func attestCheckout(t *testing.T, files map[string]string) string {
+	t.Helper()
 	root := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root, ".sageox"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(root, ".sageox", "config.json"), []byte(cfg), 0o600))
+	for name, body := range files {
+		require.NoError(t, os.WriteFile(filepath.Join(root, ".sageox", name), []byte(body), 0o600))
+	}
 	return root
 }
 
 func TestResolveAttestTarget(t *testing.T) {
 	const (
 		projectEndpoint  = "https://ox.project.test"
+		markerEndpoint   = "https://ox.marker.test"
+		envEndpoint      = "https://ox.env.test"
 		signedInEndpoint = "https://ox.selfhosted.test"
 		savedTeam        = `{"team_id":"team_saved","team_name":"Saved Team","endpoint":"` + projectEndpoint + `"}`
+		// left behind when project config is lost, e.g. by switching away from
+		// the branch that ran 'ox init'
+		markerName = ".repo_0190a7d2-0000-7000-8000-000000000001"
+		marker     = `{"repo_id":"repo_0190a7d2-0000-7000-8000-000000000001","type":"git","endpoint":"` + markerEndpoint + `"}`
 	)
 	t.Setenv(endpoint.EnvVar, "")
 	oldLogins := endpoint.LoggedInEndpointsGetter
@@ -165,7 +185,9 @@ func TestResolveAttestTarget(t *testing.T) {
 
 	tests := []struct {
 		name    string
-		config  string // "" means outside any project
+		config  string            // project config; "" with no files means outside any checkout
+		files   map[string]string // other .sageox files, for a checkout without project config
+		env     string            // SAGEOX_ENDPOINT
 		team    string
 		teamSet bool
 		want    attestTarget
@@ -192,12 +214,30 @@ func TestResolveAttestTarget(t *testing.T) {
 			want: attestTarget{endpoint: signedInEndpoint, teamRef: "acme", label: "acme"},
 		},
 		{name: "team that would retarget the route", team: "acme/../other", teamSet: true, wantErr: "invalid team reference"},
+		{
+			name: "checkout without project config still uses its marker's server", files: map[string]string{markerName: marker}, team: "acme", teamSet: true,
+			want: attestTarget{endpoint: markerEndpoint, teamRef: "acme", label: "acme"},
+		},
+		{
+			name: "SAGEOX_ENDPOINT outranks a marker", files: map[string]string{markerName: marker}, env: envEndpoint, team: "acme", teamSet: true,
+			want: attestTarget{endpoint: envEndpoint, teamRef: "acme", label: "acme"},
+		},
+		{name: "checkout without project config has no team to default to", files: map[string]string{markerName: marker}, wantErr: "no team configured; run 'ox init' or pass --team"},
+		{
+			name: "bare .sageox saves no server, so the sole signed-in login is used", files: map[string]string{}, team: "acme", teamSet: true,
+			want: attestTarget{endpoint: signedInEndpoint, teamRef: "acme", label: "acme"},
+		},
+		{name: "bare .sageox is not an initialized project", files: map[string]string{}, wantErr: "no team configured; run 'ox init' or pass --team"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(endpoint.EnvVar, tt.env)
 			root := ""
-			if tt.config != "" {
+			switch {
+			case tt.config != "":
 				root = attestProjectRoot(t, tt.config)
+			case tt.files != nil:
+				root = attestCheckout(t, tt.files)
 			}
 			got, err := resolveAttestTarget(root, tt.team, tt.teamSet)
 			if tt.wantErr != "" {
@@ -255,36 +295,234 @@ func TestRunTeamPreviewAttestRejectsEmptyTeamBeforeAnyRequest(t *testing.T) {
 	}
 }
 
-// outside an initialized project there is no project endpoint or team; cwd
-// must not stand in for a project root
-func TestInitializedProjectRoot(t *testing.T) {
-	t.Setenv(config.EnvProjectRoot, "")
+// a report that never reached the terminal is a failure, and after a write
+// that landed the failure must not read as if the setting was not applied
+func TestApplyAttestPreviewReportsOutputFailure(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
-		name    string
-		setup   func(t *testing.T, dir string)
-		wantDir bool
+		name         string
+		set, enabled bool
+		jsonMode     bool
+		state        *api.TeamPreviewState
+		wantErr      string
 	}{
-		{name: "no .sageox", setup: func(*testing.T, string) {}},
-		{name: "bare .sageox is not initialized", setup: func(t *testing.T, dir string) {
-			require.NoError(t, os.MkdirAll(filepath.Join(dir, ".sageox"), 0o755))
-		}},
-		{name: "initialized", wantDir: true, setup: func(t *testing.T, dir string) {
-			require.NoError(t, os.MkdirAll(filepath.Join(dir, ".sageox"), 0o755))
-			require.NoError(t, os.WriteFile(filepath.Join(dir, ".sageox", "config.json"), []byte(`{"team_id":"team_saved"}`), 0o600))
-		}},
+		{name: "read text", state: &api.TeamPreviewState{Enrollment: "inherit"}, wantErr: "print Attest setting: "},
+		{name: "read json", jsonMode: true, state: &api.TeamPreviewState{Enrollment: "inherit"}, wantErr: "print Attest setting: "},
+		{name: "set text", set: true, enabled: true, state: &api.TeamPreviewState{Enrollment: "on", EffectiveEnabled: true}, wantErr: "saved Attest on for Acme, but could not print the result: "},
+		{name: "set json", set: true, jsonMode: true, state: &api.TeamPreviewState{Enrollment: "off"}, wantErr: "saved Attest off for Acme, but could not print the result: "},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dir, err := filepath.EvalSymlinks(t.TempDir())
-			require.NoError(t, err)
-			tt.setup(t, dir)
-			t.Chdir(dir)
-
-			want := ""
-			if tt.wantDir {
-				want = dir
+			t.Parallel()
+			fake := &fakePreviewClient{state: tt.state}
+			err := applyAttestPreview(context.Background(), failingWriter{}, fake, "team_1", "Acme", tt.set, tt.enabled, tt.jsonMode)
+			require.Error(t, err)
+			// the stream's own error is kept, after a message saying what was lost
+			assert.Equal(t, tt.wantErr+"write failed", err.Error())
+			if tt.set {
+				assert.Len(t, fake.setCalls, 1, "a failed report must not retry the write")
 			}
-			assert.Equal(t, want, initializedProjectRoot())
 		})
 	}
+}
+
+// a server's error text reaches stderr only with terminal control sequences
+// stripped (an OSC 52 sequence can write the clipboard), on every path, while
+// errors.Is still classifies the failure
+func TestAttestPreviewServerErrorsAreTerminalSafe(t *testing.T) {
+	t.Parallel()
+	hostile, err := json.Marshal(map[string]string{"error": "\x1b]52;c;ZXZpbA==\x07boom\x1b[2J"})
+	require.NoError(t, err)
+	tests := []struct {
+		name     string
+		status   int
+		wantText string
+		wantIs   error
+	}{
+		{name: "bad request", status: http.StatusBadRequest, wantText: "HTTP 400: boom"},
+		{name: "conflict", status: http.StatusConflict, wantText: "HTTP 409: boom"},
+		{name: "server error", status: http.StatusInternalServerError, wantText: "HTTP 500: boom"},
+		{name: "forbidden", status: http.StatusForbidden, wantText: "can't turn on Attest for Acme: boom"},
+		{name: "unauthorized keeps its kind", status: http.StatusUnauthorized, wantText: api.ErrUnauthorized.Error(), wantIs: api.ErrUnauthorized},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write(hostile)
+			}))
+			defer srv.Close()
+			client := api.NewRepoClientWithEndpoint(srv.URL).WithAuthToken("test-token")
+
+			err := applyAttestPreview(context.Background(), io.Discard, client, "team_1", "Acme", true, true, false)
+			require.Error(t, err)
+			assert.True(t, strings.HasPrefix(err.Error(), tt.wantText), "got %q", err.Error())
+			assert.NotContains(t, err.Error(), "\x1b")
+			assert.NotContains(t, err.Error(), "\x07")
+			if tt.wantIs != nil {
+				assert.ErrorIs(t, err, tt.wantIs)
+			}
+		})
+	}
+	t.Run("network error stays classifiable", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		client := api.NewRepoClientWithEndpoint("http://127.0.0.1:1").WithAuthToken("test-token")
+		err := applyAttestPreview(ctx, io.Discard, client, "team_1", "Acme", false, false, false)
+		assert.ErrorIs(t, err, context.Canceled)
+	})
+}
+
+// isolateAttestAuth points credentials and project discovery at temp dirs: no
+// real login, no live server, and cwd outside any checkout.
+func isolateAttestAuth(t *testing.T) {
+	t.Helper()
+	isolateStatusTestAuth(t)
+	t.Setenv(auth.EnvVarToken, "")
+	t.Setenv(endpoint.EnvVar, "")
+	t.Setenv(config.EnvProjectRoot, "")
+	t.Chdir(t.TempDir())
+}
+
+// attestCommand carries exactly the flags runTeamPreviewAttest reads.
+func attestCommand(t *testing.T, ctx context.Context, team string, jsonMode bool) (*cobra.Command, *bytes.Buffer) {
+	t.Helper()
+	cmd := &cobra.Command{}
+	cmd.Flags().String("team", "", "")
+	cmd.Flags().Bool("json", false, "")
+	require.NoError(t, cmd.Flags().Set("team", team))
+	require.NoError(t, cmd.Flags().Set("json", strconv.FormatBool(jsonMode)))
+	cmd.SetContext(ctx)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	return cmd, &out
+}
+
+// attestServer answers every request with status and body and counts requests.
+func attestServer(t *testing.T, status int, body string) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &hits
+}
+
+const attestOnReply = `{"key":"attest","enrollment":"on","default_enabled":false,"effective_enabled":true}`
+
+// --quiet silences the report but never the request or its failure: a script
+// running 'ox team preview attest on -q' must still see a refused write
+func TestRunTeamPreviewAttestQuiet(t *testing.T) {
+	tests := []struct {
+		name     string
+		quiet    bool
+		jsonMode bool
+		status   int
+		body     string
+		wantOut  string
+		wantJSON *attestPreviewJSON
+		wantErr  string
+	}{
+		{name: "quiet prints nothing", quiet: true, status: http.StatusOK, body: attestOnReply},
+		{
+			name: "quiet still returns a refused write", quiet: true, status: http.StatusForbidden,
+			body:    `{"error":"only a team owner or admin can change team Preview"}`,
+			wantErr: "can't turn on Attest for acme: only a team owner or admin can change team Preview",
+		},
+		{
+			name: "quiet does not silence an explicit --json", quiet: true, jsonMode: true, status: http.StatusOK, body: attestOnReply,
+			wantJSON: &attestPreviewJSON{Team: "acme", Preview: "attest", Enabled: true, Setting: "on"},
+		},
+		{name: "without quiet the result prints", status: http.StatusOK, body: attestOnReply, wantOut: "Attest is on for acme\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolateAttestAuth(t)
+			oldCfg := cfg
+			cfg = &config.Config{Quiet: tt.quiet}
+			t.Cleanup(func() { cfg = oldCfg })
+			srv, hits := attestServer(t, tt.status, tt.body)
+			t.Setenv(endpoint.EnvVar, srv.URL)
+			require.NoError(t, auth.SaveTokenForEndpoint(srv.URL, &auth.StoredToken{AccessToken: "test-token", ExpiresAt: time.Now().Add(time.Hour)}))
+
+			cmd, out := attestCommand(t, context.Background(), "acme", tt.jsonMode)
+			err := runTeamPreviewAttest(cmd, []string{"on"})
+
+			assert.Equal(t, int32(1), hits.Load(), "quiet must not skip the request")
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				assert.Empty(t, out.String())
+				return
+			}
+			require.NoError(t, err)
+			if tt.wantJSON == nil {
+				assert.Equal(t, tt.wantOut, out.String())
+				return
+			}
+			var got attestPreviewJSON
+			require.NoError(t, json.Unmarshal(out.Bytes(), &got))
+			assert.Equal(t, *tt.wantJSON, got)
+		})
+	}
+}
+
+// canceling the command, or its deadline passing, must stop a token refresh
+// before it reaches the network, not only the request after it
+func TestRunTeamPreviewAttestRefreshHonorsCancellation(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, cancelExpired := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelExpired()
+
+	tests := []struct {
+		name   string
+		ctx    context.Context
+		wantIs error
+	}{
+		{name: "canceled", ctx: canceled, wantIs: context.Canceled},
+		{name: "deadline passed", ctx: expired, wantIs: context.DeadlineExceeded},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolateAttestAuth(t)
+			srv, hits := attestServer(t, http.StatusBadRequest, `{"error":"invalid_grant"}`)
+			t.Setenv(endpoint.EnvVar, srv.URL)
+			require.NoError(t, auth.SaveTokenForEndpoint(srv.URL, &auth.StoredToken{
+				AccessToken: "expired-token", RefreshToken: "refresh-token", ExpiresAt: time.Now().Add(-time.Hour),
+			}))
+
+			cmd, _ := attestCommand(t, tt.ctx, "acme", false)
+			err := runTeamPreviewAttest(cmd, []string{"on"})
+
+			require.ErrorIs(t, err, tt.wantIs)
+			assert.Zero(t, hits.Load(), "a stopped command still sent a refresh")
+		})
+	}
+}
+
+// a checkout that lost its project config but kept its .repo_ marker still
+// names its server; ignoring it sent --team to production for anyone signed in
+// to production and a self-hosted server
+func TestRunTeamPreviewAttestUsesMarkerServer(t *testing.T) {
+	isolateAttestAuth(t)
+	markerSrv, markerHits := attestServer(t, http.StatusOK, attestOnReply)
+	otherSrv, otherHits := attestServer(t, http.StatusOK, attestOnReply)
+	for _, srv := range []*httptest.Server{markerSrv, otherSrv} {
+		require.NoError(t, auth.SaveTokenForEndpoint(srv.URL, &auth.StoredToken{AccessToken: "test-token", ExpiresAt: time.Now().Add(time.Hour)}))
+	}
+	t.Chdir(attestCheckout(t, map[string]string{
+		".repo_0190a7d2-0000-7000-8000-000000000001": `{"repo_id":"repo_0190a7d2-0000-7000-8000-000000000001","endpoint":"` + markerSrv.URL + `"}`,
+	}))
+
+	cmd, out := attestCommand(t, context.Background(), "acme", false)
+	require.NoError(t, runTeamPreviewAttest(cmd, []string{"on"}))
+
+	assert.Equal(t, int32(1), markerHits.Load())
+	assert.Zero(t, otherHits.Load())
+	assert.Equal(t, "Attest is on for acme\n", out.String())
 }

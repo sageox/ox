@@ -154,9 +154,16 @@ func TestTeamPreviewRejectsIncompleteReply(t *testing.T) {
 		{"put explicit false is a real answer", http.MethodPut, `{"key":"attest","enrollment":"off","effective_enabled":false}`, nil, false},
 		{"get empty object", http.MethodGet, `{}`, ErrTeamPreviewIncomplete, false},
 		{"get null", http.MethodGet, `null`, ErrTeamPreviewIncomplete, false},
-		{"get item without effective_enabled", http.MethodGet, `{"sets":[{"items":[{"key":"attest","enrollment":"on"}]}]}`, ErrTeamPreviewIncomplete, false},
+		{"get item without effective_enabled", http.MethodGet, `{"sets":[{"items":[{"key":"attest","enrollment":"on","default_enabled":false}]}]}`, ErrTeamPreviewIncomplete, false},
+		// a read reports the team's setting and its default; neither may be invented
+		{"get item with only effective_enabled", http.MethodGet, `{"sets":[{"items":[{"key":"attest","effective_enabled":false}]}]}`, ErrTeamPreviewIncomplete, false},
+		{"get item without enrollment", http.MethodGet, `{"sets":[{"items":[{"key":"attest","default_enabled":false,"effective_enabled":false}]}]}`, ErrTeamPreviewIncomplete, false},
+		{"get item with empty enrollment", http.MethodGet, `{"sets":[{"items":[{"key":"attest","enrollment":"","default_enabled":false,"effective_enabled":false}]}]}`, ErrTeamPreviewIncomplete, false},
+		{"get item without default_enabled", http.MethodGet, `{"sets":[{"items":[{"key":"attest","enrollment":"inherit","effective_enabled":false}]}]}`, ErrTeamPreviewIncomplete, false},
 		{"get empty list means not offered", http.MethodGet, `{"sets":[]}`, ErrTeamPreviewNotFound, false},
-		{"get explicit true", http.MethodGet, `{"sets":[{"items":[{"key":"attest","enrollment":"on","effective_enabled":true}]}]}`, nil, true},
+		{"get explicit false is a real answer", http.MethodGet, `{"sets":[{"items":[{"key":"attest","enrollment":"off","default_enabled":false,"effective_enabled":false}]}]}`, nil, false},
+		{"get explicit true", http.MethodGet, `{"sets":[{"items":[{"key":"attest","enrollment":"on","default_enabled":false,"effective_enabled":true}]}]}`, nil, true},
+		{"get ignores fields it does not know", http.MethodGet, `{"next":"x","sets":[{"items":[{"key":"attest","enrollment":"inherit","default_enabled":true,"effective_enabled":true,"rollout":{"stage":"beta"}}]}]}`, nil, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

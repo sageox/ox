@@ -103,12 +103,17 @@ func runTeamPreviewAttest(cmd *cobra.Command, args []string) error {
 
 	// resolved before any credential or network work, so a bad --team never
 	// reaches the server
-	target, err := resolveAttestTarget(initializedProjectRoot(), teamFlag, cmd.Flags().Changed("team"))
+	target, err := resolveAttestTarget(config.FindProjectRoot(), teamFlag, cmd.Flags().Changed("team"))
 	if err != nil {
 		return err
 	}
 
-	token, err := auth.EnsureValidTokenForEndpoint(target.endpoint, 300)
+	// one deadline covers a token refresh and the request, so canceling the
+	// command stops either one
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	token, err := auth.EnsureValidTokenForEndpointContext(ctx, target.endpoint, 300)
 	if err != nil {
 		return fmt.Errorf("load credentials: %w", err)
 	}
@@ -117,10 +122,13 @@ func runTeamPreviewAttest(cmd *cobra.Command, args []string) error {
 	}
 	client := api.NewRepoClientWithEndpoint(target.endpoint).WithAuthToken(token.AccessToken)
 
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-
-	return applyAttestPreview(ctx, cmd.OutOrStdout(), client, target.teamRef, target.label, set, enabled, jsonMode)
+	out := cmd.OutOrStdout()
+	// --quiet (or OX_QUIET=1) silences the report, never the request or its
+	// error; an explicit --json still prints, as it does for 'ox status'
+	if cfg != nil && cfg.Quiet && !jsonMode {
+		out = io.Discard
+	}
+	return applyAttestPreview(ctx, out, client, target.teamRef, target.label, set, enabled, jsonMode)
 }
 
 // attestTarget is the server and team one invocation acts on.
@@ -132,20 +140,17 @@ type attestTarget struct {
 
 var errNoAttestTeam = errors.New("no team configured; run 'ox init' or pass --team")
 
-// initializedProjectRoot returns this checkout's root, or "" outside an
-// initialized project. A bare .sageox directory does not count: it has no
-// endpoint or team to honor.
-func initializedProjectRoot() string {
-	root := config.FindProjectRoot()
-	if root == "" || !config.IsInitialized(root) {
-		return ""
+// resolveAttestTarget picks the server and the team. checkoutRoot is the
+// nearest directory holding .sageox, initialized or not, or "" outside one.
+//
+// The two need different things. Only an initialized project has a team to
+// default to, but a checkout that lost its project config can still name its
+// server in a .repo_* marker, and an explicit --team needs nothing more.
+func resolveAttestTarget(checkoutRoot, teamFlag string, teamFlagSet bool) (attestTarget, error) {
+	projectRoot := ""
+	if checkoutRoot != "" && config.IsInitialized(checkoutRoot) {
+		projectRoot = checkoutRoot
 	}
-	return root
-}
-
-// resolveAttestTarget picks the server and the team. projectRoot is an
-// initialized project's root, or "" outside one.
-func resolveAttestTarget(projectRoot, teamFlag string, teamFlagSet bool) (attestTarget, error) {
 	ref, label, err := resolveAttestTeam(projectRoot, teamFlag, teamFlagSet)
 	if err != nil {
 		return attestTarget{}, err
@@ -153,18 +158,25 @@ func resolveAttestTarget(projectRoot, teamFlag string, teamFlagSet bool) (attest
 	if !validTeamRef(ref) {
 		return attestTarget{}, fmt.Errorf("invalid team reference %q", ref)
 	}
+	return attestTarget{endpoint: attestEndpoint(checkoutRoot, projectRoot != ""), teamRef: ref, label: label}, nil
+}
 
-	var ep string
-	if projectRoot != "" {
-		ep = endpoint.GetForProject(projectRoot)
-	} else {
-		// GetForProject cannot be used here: outside a project there is no
-		// project endpoint, and it would fall back to production. Get() still
-		// honors SAGEOX_ENDPOINT and the sole signed-in login, so someone
-		// signed in only to a self-hosted server reaches it.
-		ep = endpoint.Get()
+// attestEndpoint picks the server: SAGEOX_ENDPOINT, else the project's saved
+// server (its config, then its marker), else the global choice.
+func attestEndpoint(checkoutRoot string, initialized bool) string {
+	if checkoutRoot != "" && (initialized || savedProjectEndpoint(checkoutRoot)) {
+		return endpoint.GetForProject(checkoutRoot)
 	}
-	return attestTarget{endpoint: ep, teamRef: ref, label: label}, nil
+	// GetForProject cannot be used here: with no saved server it falls back to
+	// production. Get() still honors SAGEOX_ENDPOINT and the sole signed-in
+	// login, so someone signed in only to a self-hosted server reaches it.
+	return endpoint.Get()
+}
+
+// savedProjectEndpoint reports whether the checkout saved a server, asking the
+// same lookup GetForProject uses so the two cannot disagree.
+func savedProjectEndpoint(checkoutRoot string) bool {
+	return endpoint.ProjectEndpointGetter != nil && endpoint.ProjectEndpointGetter(checkoutRoot) != ""
 }
 
 // resolveAttestTeam picks the team: --team as typed, else the team saved in
@@ -233,6 +245,20 @@ func applyAttestPreview(ctx context.Context, w io.Writer, client teamPreviewClie
 			onOff(enabled), cli.SanitizeTerminalText(label), onOff(state.EffectiveEnabled))
 	}
 
+	if err := renderAttestPreview(w, state, teamRef, label, set, jsonMode); err != nil {
+		if set {
+			// the write is saved and in force; only the report failed, so the
+			// message must not read as if the setting was not applied
+			return fmt.Errorf("saved Attest %s for %s, but could not print the result: %w",
+				onOff(enabled), cli.SanitizeTerminalText(label), err)
+		}
+		return fmt.Errorf("print Attest setting: %w", err)
+	}
+	return nil
+}
+
+// renderAttestPreview writes the result as JSON or as text.
+func renderAttestPreview(w io.Writer, state *api.TeamPreviewState, teamRef, label string, set, jsonMode bool) error {
 	setting := state.Enrollment
 	switch setting {
 	case "on", "off":
@@ -255,18 +281,21 @@ func applyAttestPreview(ctx context.Context, w io.Writer, client teamPreviewClie
 		})
 	}
 
-	_, _ = fmt.Fprintf(w, "Attest is %s for %s\n", onOff(state.EffectiveEnabled), cli.SanitizeTerminalText(label))
+	// built whole and written once, so one error check covers every line
+	var b strings.Builder
+	fmt.Fprintf(&b, "Attest is %s for %s\n", onOff(state.EffectiveEnabled), cli.SanitizeTerminalText(label))
 	if !set {
 		detail := setting
 		if setting == "default" {
 			detail = "default (" + onOff(state.DefaultEnabled) + ")"
 		}
-		_, _ = fmt.Fprintf(w, "  Setting  %s\n", detail)
+		fmt.Fprintf(&b, "  Setting  %s\n", detail)
 		if !state.EffectiveEnabled {
-			_, _ = fmt.Fprintf(w, "  Turn on  ox team preview attest on --team %s\n", cli.SanitizeTerminalText(teamRef))
+			fmt.Fprintf(&b, "  Turn on  ox team preview attest on --team %s\n", cli.SanitizeTerminalText(teamRef))
 		}
 	}
-	return nil
+	_, err := io.WriteString(w, b.String())
+	return err
 }
 
 func onOff(b bool) string {
@@ -304,5 +333,17 @@ func describeTeamPreviewError(err error, label string, set, enabled bool) error 
 		}
 		return fmt.Errorf("can't read Attest for %s: %w", team, err)
 	}
-	return err
+	// anything else can carry the server's own words (an HTTP 4xx/5xx reason),
+	// which main prints verbatim to stderr
+	return &terminalSafeError{msg: cli.SanitizeTerminalText(err.Error()), err: err}
 }
+
+// terminalSafeError shows err's text with terminal control sequences removed
+// and unwraps to err, so errors.Is and errors.As still classify it.
+type terminalSafeError struct {
+	msg string
+	err error
+}
+
+func (e *terminalSafeError) Error() string { return e.msg }
+func (e *terminalSafeError) Unwrap() error { return e.err }

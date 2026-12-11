@@ -95,27 +95,45 @@ type TeamPreviewState struct {
 	EffectiveEnabled bool   `json:"effective_enabled"`
 }
 
-// teamPreviewWire is TeamPreviewState as it arrives. EffectiveEnabled is a
-// pointer so a reply that omits it is told apart from an explicit false.
+// teamPreviewWire is TeamPreviewState as it arrives. The pointers tell a field
+// the reply omitted apart from an explicit false or "".
 type teamPreviewWire struct {
-	Key              string `json:"key"`
-	TeamID           string `json:"team_id"`
-	Enrollment       string `json:"enrollment"`
-	DefaultEnabled   bool   `json:"default_enabled"`
-	EffectiveEnabled *bool  `json:"effective_enabled"`
+	Key              string  `json:"key"`
+	TeamID           string  `json:"team_id"`
+	Enrollment       *string `json:"enrollment"`
+	DefaultEnabled   *bool   `json:"default_enabled"`
+	EffectiveEnabled *bool   `json:"effective_enabled"`
 }
 
 func (w teamPreviewWire) state() (*TeamPreviewState, error) {
 	if w.EffectiveEnabled == nil {
 		return nil, fmt.Errorf("%w: effective_enabled is missing", ErrTeamPreviewIncomplete)
 	}
-	return &TeamPreviewState{
-		Key:              w.Key,
-		TeamID:           w.TeamID,
-		Enrollment:       w.Enrollment,
-		DefaultEnabled:   w.DefaultEnabled,
-		EffectiveEnabled: *w.EffectiveEnabled,
-	}, nil
+	s := &TeamPreviewState{Key: w.Key, TeamID: w.TeamID, EffectiveEnabled: *w.EffectiveEnabled}
+	if w.Enrollment != nil {
+		s.Enrollment = *w.Enrollment
+	}
+	if w.DefaultEnabled != nil {
+		s.DefaultEnabled = *w.DefaultEnabled
+	}
+	return s, nil
+}
+
+// readState is state for a read, which reports the team's own setting and what
+// "inherit" resolves to. Without both, ox would print a default the server
+// never stated.
+func (w teamPreviewWire) readState() (*TeamPreviewState, error) {
+	s, err := w.state()
+	if err != nil {
+		return nil, err
+	}
+	if w.Enrollment == nil || strings.TrimSpace(*w.Enrollment) == "" {
+		return nil, fmt.Errorf("%w: enrollment is missing", ErrTeamPreviewIncomplete)
+	}
+	if w.DefaultEnabled == nil {
+		return nil, fmt.Errorf("%w: default_enabled is missing", ErrTeamPreviewIncomplete)
+	}
+	return s, nil
 }
 
 // teamPreviewList is the GET reply. Sets is a pointer so a body without it
@@ -150,7 +168,7 @@ func (c *RepoClient) GetTeamPreview(ctx context.Context, teamRef, key string) (*
 	for _, set := range *list.Sets {
 		for _, item := range set.Items {
 			if item.Key == key {
-				return item.state()
+				return item.readState()
 			}
 		}
 	}
