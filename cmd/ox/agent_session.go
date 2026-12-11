@@ -118,25 +118,27 @@ func runAgentSessionStart(inst *agentinstance.Instance, args []string) error {
 	// if missing, run prime as subprocess so its output reaches the agent's context.
 	ensurePrimeBeforeSession(inst.AgentID)
 
-	// explicit start re-enables recording — clear any stop breadcrumb
-	session.ConsumeExplicitStop(projectRoot, inst.AgentID)
-
-	// one-time session recording notice (returned to caller via JSON)
-	notice := getSessionTermsNotice()
-
-	// Ghost session handling and conflict resolution is delegated to
-	// StartRecording() which is the single authority for recording state.
-	// It handles: same-agent StopIncomplete, same-agent duplicate, and
-	// different-agent ghost sessions.
-
-	// parse optional title from args (simple parsing: --title "value" or --title=value)
-	title := parseTitle(args)
-
 	agentType := canonicalAgentType(inst.AgentType)
 	var agentSessionID string
 	if agent, ok := agentx.DefaultRegistry.Get(agentx.AgentType(agentType)); ok && agent.SupportsSession() {
 		agentSessionID = agent.SessionID(agentx.NewSystemEnvironment())
 	}
+	// Check before notices or adapter setup, which can write a generic drop
+	// file into the recording's existing directory.
+	existing, local, err := session.LoadAgentRecording(projectRoot, inst.AgentID)
+	if err != nil {
+		return fmt.Errorf("check recording state: %w", err)
+	}
+	if agentType != string(agentx.AgentTypeCursor) && local && sameLiveRecording(existing, agentSessionID) {
+		return reportAlreadyRecording(existing)
+	}
+
+	// explicit start re-enables recording — clear any stop breadcrumb
+	session.ConsumeExplicitStop(projectRoot, inst.AgentID)
+
+	notice := getSessionTermsNotice()
+	title := parseTitle(args)
+
 	adapterName := ""          // canonical adapter name for GetAdapter() lookup
 	agentTypeName := agentType // original type for metadata
 	sessionFile := ""
@@ -164,6 +166,9 @@ func runAgentSessionStart(inst *agentinstance.Instance, args []string) error {
 			return fmt.Errorf("workspace-mismatch: Cursor conversation is bound to another workspace")
 		}
 		agentSessionID = marker.AgentSessionID
+		if local && sameLiveRecording(existing, agentSessionID) {
+			return reportAlreadyRecording(existing)
+		}
 		if _, adapterErr := adapters.GetAdapter(string(agentx.AgentTypeCursor)); adapterErr != nil {
 			return fmt.Errorf("adapter-missing: Cursor adapter unavailable: %w", adapterErr)
 		}
@@ -324,7 +329,10 @@ func runAgentSessionStart(inst *agentinstance.Instance, args []string) error {
 	}
 	if err != nil {
 		if errors.Is(err, session.ErrAlreadyRecording) {
-			existing, _ := session.LoadRecordingStateForAgent(projectRoot, inst.AgentID)
+			existing, local, _ := session.LoadAgentRecording(projectRoot, inst.AgentID)
+			if local && sameLiveRecording(existing, agentSessionID) {
+				return reportAlreadyRecording(existing)
+			}
 			return errors.New(alreadyRecordingMessage(inst.AgentID, existing))
 		}
 		if errors.Is(err, session.ErrNoLedger) {
@@ -369,6 +377,40 @@ func runAgentSessionStart(inst *agentinstance.Instance, args []string) error {
 	}
 	confirmLiveSecretWithheldNotices(noticeDirs)
 	return nil
+}
+
+// A stale or held recording and a known different native conversation still
+// need the normal start/recovery checks.
+func sameLiveRecording(existing *session.RecordingState, nativeID string) bool {
+	return existing != nil && !existing.StopIncomplete && existing.StoppedAt == nil &&
+		existing.IsAgentAlive() &&
+		(nativeID == "" || existing.AgentSessionID == "" || existing.AgentSessionID == nativeID)
+}
+
+func reportAlreadyRecording(state *session.RecordingState) error {
+	if cfg.Review || cfg.Text {
+		if _, err := fmt.Fprintf(os.Stdout, "Session %s is already recording for %s (since %s).\n",
+			session.GetSessionName(state.SessionPath), state.AgentID, state.StartedAt.Format(time.RFC3339)); err != nil {
+			return err
+		}
+		if !cfg.Review {
+			return nil
+		}
+		if _, err := fmt.Fprintln(os.Stdout, "\n--- Machine Output ---"); err != nil {
+			return err
+		}
+	}
+	return cli.PrintJSONTo(os.Stdout, struct {
+		sessionStartOutput
+		AlreadyRecording bool   `json:"already_recording"`
+		SessionID        string `json:"session_id,omitempty"`
+		SessionName      string `json:"session_name"`
+	}{
+		sessionStartOutput: buildSessionStartOutput(state.AgentID, state.AdapterName, state.SessionFile, state.Title, "", state.StartedAt),
+		AlreadyRecording:   true,
+		SessionID:          state.SessionID,
+		SessionName:        session.GetSessionName(state.SessionPath),
+	})
 }
 
 // writeStartHeaderAndCollectOwedNotices writes a just-started recording's

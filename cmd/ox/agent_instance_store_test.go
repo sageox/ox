@@ -94,13 +94,18 @@ func TestAgentCommandsFindInstanceAcrossWorktrees(t *testing.T) {
 			require.NoError(t, json.Unmarshal(stdout, &primed), "prime output: %s", stdout)
 			require.NotEmpty(t, primed.AgentID, "prime output: %s", stdout)
 
-			output, code, _ := testguard.RunOx(t, oxBin, tc.useIn(mainRoot, worktree), env,
-				"agent", primed.AgentID, "heartbeat")
-			require.Equal(t, 0, code, "heartbeat from the other checkout must find the instance prime created:\n%s", output)
+			for _, args := range [][]string{
+				{"agent", primed.AgentID, "heartbeat"},
+				{"agent", "OxZzzz", "heartbeat"},
+				{"agent", "OxZzzz", "context", "used", "--none"},
+			} {
+				output, code, _ := testguard.RunOx(t, oxBin, tc.useIn(mainRoot, worktree), env, args...)
+				require.Equal(t, 0, code, "%v: %s", args, output)
+			}
 
-			// an unknown ID still fails, and says which store it searched
-			output, code, _ = testguard.RunOx(t, oxBin, tc.useIn(mainRoot, worktree), env,
-				"agent", "OxZzzz", "heartbeat")
+			// Recording controls still locate and require the stored instance.
+			output, code, _ := testguard.RunOx(t, oxBin, tc.useIn(mainRoot, worktree), env,
+				"agent", "OxZzzz", "session", "stop")
 			require.NotEqual(t, 0, code, output)
 			require.Contains(t, output, "instance not found: OxZzzz")
 			require.Contains(t, output, "Searched: "+filepath.Join(mainRoot, ".sageox", "agent_instances"))
