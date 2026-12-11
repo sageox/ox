@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -147,11 +148,16 @@ func repackManaged(ctx context.Context, repo string, threshold int) (bool, error
 		}
 		// A global opt-out alone does not opt a clone in. The managed-clone
 		// policy must be installed locally and be effective in this process.
+		// Read config directly. A managed-command wrapper can inject
+		// -c maintenance.auto=false and mask an effective override (#2120).
+		// git config --get only reads configuration, with no child jobs.
 		for _, args := range [][]string{
 			{"--git-dir=.git", "config", "--local", "--bool", "--get", "maintenance.auto"},
 			{"--git-dir=.git", "config", "--bool", "--get", "maintenance.auto"},
 		} {
-			if value, err := gitutil.RunGit(ctx, repo, args...); err != nil || value != "false" {
+			cmd := exec.CommandContext(ctx, "git", args...)
+			cmd.Dir = repo
+			if value, err := cmd.Output(); err != nil || strings.TrimSpace(string(value)) != "false" {
 				return nil
 			}
 		}
