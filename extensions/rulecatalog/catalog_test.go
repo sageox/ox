@@ -92,3 +92,20 @@ func mustDigest(t *testing.T) string {
 	require.NoError(t, err)
 	return digest
 }
+
+// ox copies this section into a repository's instruction file. Renaming either
+// heading in ox-cli.md would silently empty it.
+func TestMurmurSection(t *testing.T) {
+	section := MurmurSection()
+	if !strings.HasPrefix(section, MurmurHeading+"\n") {
+		t.Fatalf("section must start with its heading, got %q", section)
+	}
+	for _, want := range []string{"ox murmur --topic=wip", "safe to run from a plan-mode session"} {
+		if !strings.Contains(section, want) {
+			t.Errorf("section lacks %q:\n%s", want, section)
+		}
+	}
+	if strings.Contains(section, "Learn from Your Team") {
+		t.Error("section runs past its end")
+	}
+}
