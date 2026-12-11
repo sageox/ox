@@ -52,6 +52,34 @@ func (s *SyncScheduler) startPeriodicGC(ctx context.Context) <-chan struct{} {
 	return done
 }
 
+// A shared clone can be discovered through credentials or the API with
+// no entry in this project's config.local.toml. Remember a completed
+// replacement on the clone itself, without adding a membership row.
+// This timestamp affects the periodic trigger only. A wedge, full clone
+// or interrupted swap still needs independent recovery.
+const lastGCMarker = "ox-last-gc"
+
+func lastSuccessfulGC(repo string, configured time.Time) time.Time {
+	if !filepath.IsAbs(repo) {
+		return configured
+	}
+	info, err := os.Lstat(filepath.Join(repo, ".git", lastGCMarker))
+	if err == nil && info.Mode().IsRegular() && info.ModTime().After(configured) && !info.ModTime().After(time.Now()) {
+		return info.ModTime()
+	}
+	return configured
+}
+
+// Called only on a freshly swapped clone, while the GC lock is held.
+// Exclusive creation avoids following any pre-existing marker symlink.
+func markSuccessfulGC(repo string) error {
+	f, err := os.OpenFile(filepath.Join(repo, ".git", lastGCMarker), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
 func gcBackupPath(path string) string {
 	return filepath.Clean(path) + ".old"
 }
@@ -115,7 +143,8 @@ func (s *SyncScheduler) checkTeamContextGC(ctx context.Context, teamContexts []W
 			intervalDays = manifest.DefaultGCIntervalDays
 		}
 		interval := time.Duration(intervalDays) * 24 * time.Hour
-		intervalExceeded := ws.LastGCTime.IsZero() || time.Since(ws.LastGCTime) >= interval
+		lastGC := lastSuccessfulGC(ws.Path, ws.LastGCTime)
+		intervalExceeded := lastGC.IsZero() || time.Since(lastGC) >= interval
 
 		// trigger 2: full clone detected (upgrade pre-v4 installs to partial clone)
 		fullClone := !isPartialClone(ws.Path)
@@ -132,7 +161,7 @@ func (s *SyncScheduler) checkTeamContextGC(ctx context.Context, teamContexts []W
 			reason = "interrupted swap"
 		}
 		s.logger.Info("gc: workspace due for reclone", "team", ws.TeamName, "id", ws.ID,
-			"reason", reason, "interval_days", intervalDays, "last_gc", ws.LastGCTime)
+			"reason", reason, "interval_days", intervalDays, "last_gc", lastGC)
 
 		// Process one reclone at a time within the GC worker.
 		result := s.runBlueGreenGC(ctx, ws)
@@ -181,7 +210,8 @@ func (s *SyncScheduler) checkLedgerAndBubbleGC(ctx context.Context) {
 				intervalDays = manifest.DefaultGCIntervalDays
 			}
 			interval := time.Duration(intervalDays) * 24 * time.Hour
-			intervalExceeded := l.LastGCTime.IsZero() || time.Since(l.LastGCTime) >= interval
+			lastGC := lastSuccessfulGC(l.Path, l.LastGCTime)
+			intervalExceeded := lastGC.IsZero() || time.Since(lastGC) >= interval
 			fullClone := !isPartialClone(l.Path)
 			interruptedSwap := gitutil.IsGitRepo(gcBackupPath(l.Path))
 
@@ -231,7 +261,7 @@ func (s *SyncScheduler) checkLedgerAndBubbleGC(ctx context.Context) {
 					reason = "full clone upgrade"
 				}
 				s.logger.Info("gc: ledger due for reclone", "id", l.ID,
-					"reason", reason, "interval_days", intervalDays, "last_gc", l.LastGCTime, "wedge_age", wedgeAge)
+					"reason", reason, "interval_days", intervalDays, "last_gc", lastGC, "wedge_age", wedgeAge)
 
 				// A confirmed wedge asks the reclone to capture and
 				// carry forward unpushed commits that a plain push can't
@@ -1192,6 +1222,9 @@ func (s *SyncScheduler) recloneWorkspaceForGC(ctx context.Context, ws WorkspaceS
 		s.workspaceRegistry.ClearSyncFailures("ledger")
 	}
 
+	if err := markSuccessfulGC(ws.Path); err != nil {
+		s.logger.Warn("gc: failed to record clone replacement", "workspace", wsLabel, "error", err)
+	}
 	s.workspaceRegistry.UpdateLastGC(ws.ID)
 	if mCfg != nil {
 		if mCfg.SyncIntervalMin > 0 {
