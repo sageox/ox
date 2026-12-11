@@ -37,7 +37,7 @@ func TestFetchStdoutWritesBinaryBytesUnchanged(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(cache), 0o755))
 	require.NoError(t, os.WriteFile(cache, content, 0o644))
 
-	env := append(noInputCLIEnv(t), "FEATURE_CLOUD=false", "FEATURE_AUTH=false", "CLICOLOR_FORCE=0")
+	env := append(noInputCLIEnv(t), "FEATURE_CLOUD=false", "CLICOLOR_FORCE=0")
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	cmd := testguard.OxCmdContext(t, ctx, oxBin, repo, env, "fetch", "--stdout", pointer)

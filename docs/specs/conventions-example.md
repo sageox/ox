@@ -206,7 +206,7 @@ refreshable: true
 - Case-insensitive values: "true", "1", "yes"
 
 ### Implementation
-- Centralized functions: `IsAuthRequired()`, `IsCloudEnabled()`
+- Centralized functions: `IsCloudEnabled()`, `IsPostMVPEnabled()`
 - Graceful degradation when disabled
 - Visible in `ox status` output
 

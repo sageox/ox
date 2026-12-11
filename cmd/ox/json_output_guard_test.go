@@ -49,7 +49,7 @@ func TestJSONOutputModesCLI(t *testing.T) {
 			{"flag disables", "1", "--json=false", false},
 		} {
 			t.Run(command.name+"/"+mode.name, func(t *testing.T) {
-				env := append(noInputCLIEnv(t), "OX_NO_DAEMON=1", "FEATURE_CLOUD=false", "FEATURE_AUTH=false",
+				env := append(noInputCLIEnv(t), "OX_NO_DAEMON=1", "FEATURE_CLOUD=false",
 					"OX_JSON="+mode.env, "AGENT_ENV="+command.agentEnv)
 				args := append([]string(nil), command.args...)
 				if mode.flag != "" {

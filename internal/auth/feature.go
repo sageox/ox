@@ -37,12 +37,6 @@ import (
 // local persistence when disconnected, automatic sync when reconnected.
 // =============================================================================
 
-// IsAuthRequired checks if authentication is required based on the FEATURE_AUTH environment variable
-func IsAuthRequired() bool {
-	value := strings.ToLower(os.Getenv("FEATURE_AUTH"))
-	return value == "true" || value == "1" || value == "yes"
-}
-
 // IsCloudEnabled checks if cloud features are enabled based on the FEATURE_CLOUD environment variable
 func IsCloudEnabled() bool {
 	value := strings.ToLower(os.Getenv("FEATURE_CLOUD"))

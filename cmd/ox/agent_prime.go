@@ -121,6 +121,28 @@ func withAttributionGuidance(content string, loggedIn bool, attr config.Resolved
 	return prime.WithAttributionGuidance(content, loggedIn, attr)
 }
 
+// primeAuthNotice tells the coworker why SageOx cannot reach their account and
+// what fixes it. authErr is IsAuthCredentialValidForEndpoint's error: nil means
+// there was never a credential, non-nil means one exists but failed.
+//
+// An unusable SAGEOX_TOKEN must NOT advise `ox login`: an env token wins over
+// any disk credential, so the login would succeed and every command after it
+// would fail the same way, with nothing connecting the two.
+func primeAuthNotice(ep string, authErr error) string {
+	slug := endpoint.NormalizeSlug(ep)
+	const consequence = " Until then, live session streaming and other SageOx features that need an account are off; session recording continues locally and uploads after you sign in."
+	switch {
+	case errors.Is(authErr, auth.ErrEnvTokenMalformed):
+		return fmt.Sprintf("SAGEOX_TOKEN was refused for %s. %s", slug, malformedEnvTokenRemedy(ep))
+	case auth.EnvTokenIsTeamFamily(ep):
+		return fmt.Sprintf("SageOx authentication failed for %s. %s", slug, auth.ReauthenticationRemedy(ep))
+	case authErr != nil:
+		return fmt.Sprintf("Your SageOx login for %s has expired. Run 'ox login' to sign in again.", slug) + consequence
+	default:
+		return fmt.Sprintf("Not logged in to %s. Run 'ox login' to sign in.", slug) + consequence
+	}
+}
+
 // buildAttributionTextSection delegates to prime.BuildAttributionTextSection.
 func buildAttributionTextSection(attr config.ResolvedAttribution) string {
 	return prime.BuildAttributionTextSection(attr)
@@ -590,60 +612,6 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 	recordingSessionID := recordingSessionIDForMarker(projectRoot, agentID, continuedFromSessionID)
 	timing["session_start"] = time.Since(phaseStart).Milliseconds()
 
-	// check if user is authenticated — degraded mode if not (recording continues locally)
-	if auth.IsAuthRequired() {
-		authenticated, authErr := auth.IsAuthCredentialValidForEndpoint(projectEndpoint)
-		if !authenticated {
-			endpointSlug := endpoint.NormalizeSlug(projectEndpoint)
-
-			// write session marker so hooks can discover session file and continue recording
-			if agentSessionID != "" {
-				marker := &SessionMarker{
-					AgentID:            agentID,
-					RecordingSessionID: recordingSessionID,
-					AgentSessionID:     agentSessionID,
-					PrimedAt:           time.Now(),
-					ParentPID:          proc.FindAgentAncestorPID(),
-				}
-				if isCursor && hookInput != nil {
-					marker.PrimedAt = time.Time{} // completed by the successful hook parent
-					marker.ParentPID = 0
-				}
-				if writeErr := WriteSessionMarker(marker); writeErr != nil {
-					slog.Warn("failed to write session marker in degraded mode", "error", writeErr)
-				}
-			}
-
-			// Distinguish "never logged in" from "token expired/refresh failed"
-			// from "SAGEOX_TOKEN is set but unusable". The third case must NOT
-			// advise `ox login`: an env token wins over any disk credential, so
-			// the login would succeed and every command after it would fail the
-			// same way, with nothing connecting the two.
-			msg := fmt.Sprintf("Not logged in. Run 'ox login' to authenticate with %s.", endpointSlug)
-			switch {
-			case errors.Is(authErr, auth.ErrEnvTokenMalformed):
-				msg = fmt.Sprintf("SAGEOX_TOKEN was refused for %s. %s", endpointSlug, malformedEnvTokenRemedy(projectEndpoint))
-			case auth.EnvTokenIsTeamFamily(projectEndpoint):
-				msg = "Authentication failed. " + auth.ReauthenticationRemedy(projectEndpoint)
-			case authErr != nil:
-				msg = fmt.Sprintf("Authentication expired. Run 'ox login' to authenticate with %s.", endpointSlug)
-			}
-			output := agentPrimeOutput{
-				Status:             "degraded",
-				AgentID:            agentID,
-				Session:            sessionStat,
-				CurrentUserName:    currentUserName,
-				CurrentUserAliases: currentUserAliases,
-				CurrentUserKind:    currentUserKind,
-				Message:            msg + " Session recording is active locally — data will be uploaded after authentication.",
-			}
-			if sessionStat != nil && sessionStat.UserNotification != "" {
-				output.UserNotification = sessionStat.UserNotification
-			}
-			return outputAgentPrime(cmd, textMode, reviewMode, output)
-		}
-	}
-
 	// discover team context if configured
 	phaseStart = time.Now()
 	repoSlug := repoSlugFromRemoteOrDir(projectRoot)
@@ -692,7 +660,7 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 	capturePrior := buildCapturePriorGuidance(agentID)
 
 	// check auth status for attribution warning
-	isLoggedIn, _ := auth.IsAuthCredentialValidForEndpoint(projectEndpoint)
+	isLoggedIn, authErr := auth.IsAuthCredentialValidForEndpoint(projectEndpoint)
 
 	// check for .needs-doctor-agent marker
 	needsDoctorAgent := doctor.NeedsDoctorAgent(projectRoot)
@@ -1072,6 +1040,19 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 			} else {
 				output.UserNotification = notice + " " + output.UserNotification
 			}
+		}
+	}
+
+	// A coworker whose login lapsed keeps working locally, but nothing reaches
+	// SageOx: no sync, no streaming, no team updates. Say so on every prime
+	// until they sign in; nothing else will.
+	if !isLoggedIn {
+		notice := primeAuthNotice(projectEndpoint, authErr)
+		output.UserNotices = append(output.UserNotices, UserNotice{Type: "auth", Message: notice})
+		if output.UserNotification == "" {
+			output.UserNotification = notice
+		} else {
+			output.UserNotification = notice + " " + output.UserNotification
 		}
 	}
 
