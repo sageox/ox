@@ -165,6 +165,16 @@ func resolveTeamRef(cmd *cobra.Command, projectRoot string) (ref, label string, 
 	}
 	tc := config.FindRepoTeamContext(projectRoot)
 	if tc == nil {
+		// A server roster read only needs the committed team identity.
+		if projectRoot != "" {
+			cfg, err := config.LoadProjectConfig(projectRoot)
+			if err != nil {
+				return "", "", err
+			}
+			if cfg != nil && cfg.TeamID != "" {
+				return cfg.TeamID, teamLabelFor(&config.TeamContext{TeamID: cfg.TeamID, TeamName: cfg.TeamName}), nil
+			}
+		}
 		return "", "", fmt.Errorf("no team configured; run 'ox init' or pass --team")
 	}
 	return tc.TeamID, teamLabelFor(tc), nil

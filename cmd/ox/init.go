@@ -357,12 +357,29 @@ func runInit() error {
 		}
 	}
 
-	// A repo another machine already initialized and committed is joined, not
-	// initialized again. --force, --team and --agents each ask for something a
-	// join does not do (re-initialize, rebind, change the agent files), so they
-	// keep the first-run path.
-	if !initForce && initTeamFlag == "" && !initAgentsFlagWasSet() && joinableInitializedRepo(gitRoot) {
-		return runInitJoin(gitRoot)
+	// A committed registration can be joined without creating another one.
+	if !initForce && joinableInitializedRepo(gitRoot) {
+		if initTeamFlag != "" {
+			cfg, err := config.LoadProjectConfig(gitRoot)
+			if err != nil {
+				return err
+			}
+			if cfg == nil {
+				return fmt.Errorf("repository configuration vanished during init")
+			}
+			ref := strings.TrimSpace(initTeamFlag)
+			matchesTeam := strings.EqualFold(ref, cfg.TeamID) || (ref != "" && strings.EqualFold(ref, cfg.TeamName))
+			if !matchesTeam {
+				return errkind.Errorf(errkind.Usage, "this repo belongs to team %s; use --force to initialize it with a different team", formatTeamLabel(cfg.TeamName, cfg.TeamID))
+			}
+		}
+		if err := runInitJoin(gitRoot); err != nil {
+			return err
+		}
+		if explicitAgents != nil {
+			installAgentHooks(gitRoot, initQuiet, explicitAgents)
+		}
+		return nil
 	}
 
 	// check if remote already has .sageox/ (prevents duplicate init race condition)

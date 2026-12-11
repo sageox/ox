@@ -683,13 +683,19 @@ func runWithAgentID(cmd *cobra.Command, agentID string, args []string) error {
 	// quick health check - non-blocking if daemon unavailable
 	emitDaemonIssueWarnings()
 
-	// resolve instance from store
-	inst, err := resolveInstance(agentID)
-	if err != nil {
-		if handled, heldErr := runForExpiredQuarantineOwner(cmd, agentID, args, err); handled {
-			return heldErr
+	// Heartbeat and context attribution use only the validated ID. A resumed
+	// coworker may have that ID but no instance store on this machine.
+	identityOnly := args[0] == "heartbeat" || (args[0] == "context" && len(args) > 1 && args[1] == "used")
+	var inst *agentinstance.Instance
+	if !identityOnly {
+		var err error
+		inst, err = resolveInstance(agentID)
+		if err != nil {
+			if handled, heldErr := runForExpiredQuarantineOwner(cmd, agentID, args, err); handled {
+				return heldErr
+			}
+			return err
 		}
-		return err
 	}
 
 	// fire-and-forget heartbeat with agent ID (non-blocking)
@@ -802,7 +808,7 @@ func runWithAgentID(cmd *cobra.Command, agentID string, args []string) error {
 	case "context":
 		subargs = reinjectFlags(cmd, subargs, agentContextStrFlags...)
 		subargs = reinjectBoolFlags(cmd, subargs, agentContextBoolFlags...)
-		return runAgentContext(cmd.OutOrStdout(), inst, subargs)
+		return runAgentContext(cmd.OutOrStdout(), agentID, subargs)
 	case "heartbeat":
 		// noop: Heartbeat() and emitWhispers() already ran above for all
 		// ox agent <id> <cmd> invocations. Teammate activity is surfaced

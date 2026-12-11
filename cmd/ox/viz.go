@@ -121,7 +121,7 @@ func newVizPRCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().String("intent", "", "reviewer question or PR story to match against the catalog")
-	cmd.Flags().Bool("json", false, "emit PR-oriented suggestions as JSON (requires --intent)")
+	cmd.Flags().Bool("json", false, "emit PR visual guidance or suggestions as JSON")
 	return cmd
 }
 
@@ -249,9 +249,6 @@ type prVisualSuggestions struct {
 }
 
 func runVizPRIntent(cmd *cobra.Command, intent string, jsonOut bool) error {
-	if jsonOut && strings.TrimSpace(intent) == "" {
-		return fmt.Errorf("--json requires --intent")
-	}
 	if strings.TrimSpace(intent) != "" {
 		decision := viz.DecidePRMedium(intent)
 		if decision.Medium == viz.PRMediumRich && !config.PRVisualsRich(findGitRoot()) {
@@ -294,16 +291,28 @@ func runVizPRIntent(cmd *cobra.Command, intent string, jsonOut bool) error {
 	}
 
 	out := cmd.OutOrStdout()
-	projectRoot := findGitRoot()
+	if jsonOut {
+		var guidance strings.Builder
+		writePRVisualWorkflow(&guidance, "GitHub PR visual workflow", findGitRoot())
+		return cli.PrintJSONTo(out, prVisualSuggestions{
+			Suggestions: []viz.Suggestion{},
+			Guidance:    guidance.String(),
+		})
+	}
+	writePRVisualWorkflow(out, cli.StyleBrand.Render("GitHub PR visual workflow"), findGitRoot())
+	return nil
+}
+
+func writePRVisualWorkflow(out io.Writer, heading, projectRoot string) {
 	rich := config.PRVisualsRich(projectRoot)
 	theme := config.PRVisualsTheme(projectRoot)
-	fmt.Fprintln(out, cli.StyleBrand.Render("GitHub PR visual workflow"))
+	fmt.Fprintln(out, heading)
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "1. Conceptual clarity comes before design richness. Start with the minimum cognitive load: use no visual when one sentence answers the reviewer question; use GitHub-safe Mermaid for a 2–5-node linear flow; use a rich image only for data, parallel time, dense comparison, or a spatial relationship Mermaid cannot make clear. A polished image that weakens the reader's mental model is a failed visualization.")
 	fmt.Fprintln(out, "2. For a simple source-adjacent flow, put GitHub-safe Mermaid directly in the PR body. Keep it direct: one path, direct labels, restrained color/weight, and no Mermaid Live-only extensions. Run ox viz suggest with what needs explaining when the choice is unclear.")
 	if !rich {
 		fmt.Fprintln(out, "3. The automated rich PNG/SVG PR-image workflow is disabled by effective config. This does not disable the ox viz catalog or `ox viz suggest`; use them for plans, docs, reports, or manual authoring. For this PR, keep the image-export workflow off and use a small GitHub-safe Mermaid diagram only when it materially improves review. Enable generated rich PR visuals with `ox config set pr_visuals.rich on` at personal, repo, or team scope.")
-		return nil
+		return
 	}
 	fmt.Fprintf(out, "3. For a rich before/after, author a labeled HTML/SVG visual using the selected ox viz recipe (or Diagram Design when installed), in the %s theme, then export a 2x PNG under .context/pr-visuals/ — never add review-only media to the PR branch. Keep technical PR visuals unbranded by default: no SageOx wordmark, footer credit, or logo.\n", theme)
 	fmt.Fprintln(out, "4. Before polishing, compare the draft with the smallest truthful baseline using the same reviewer question. In five seconds, a new reader must identify the start, primary path, changed fact, and outcome at least as quickly. Preserve clear topology and stable names; do not split one lifecycle into decorative bands or demote its central transition to an exception lane. If Mermaid is clearer, use Mermaid and improve only its typography, spacing, direction, and restrained emphasis.")
@@ -317,7 +326,6 @@ func runVizPRIntent(cmd *cobra.Command, intent string, jsonOut bool) error {
 	fmt.Fprintln(out, "  ![Before: Orders validates the session. After: the Gateway verifies it before routing.](github-user-attachment-url)")
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "  Validation moves to the Gateway; Orders receives only verified requests.")
-	return nil
 }
 
 func runVizList(cmd *cobra.Command, jsonOut bool) error {
