@@ -106,6 +106,104 @@ ls -la "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"/sageox/daemon/daemon-*.sock
 cat "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"/sageox/daemon/registry.json
 ```
 
+### Git maintenance processes piling up in a managed clone
+
+Git 2.54 detaches the maintenance it starts after `fetch`, `pull` and `commit`
+and drops its lock as it does, so repeated syncs could leave dozens or hundreds
+of `git maintenance` and `git pack-objects` processes working in one Ledger or
+Team Context. ox now turns that automatic maintenance off for every git command
+it runs and writes `maintenance.auto=false` into each managed clone's own
+config (an existing clone gets it on its next daemon pull). Running
+`git maintenance run` or `git gc` by hand in those clones still works, and
+Git 2.55 fixes the lock itself.
+
+The setting stops new launches. It does not stop jobs that were already
+running. Each detached job leads its own process group, with its `gc`,
+`repack` and `pack-objects` work under it. To find those jobs, list the group
+leaders that run `git maintenance` or `git gc` inside a Ledger or Team
+Context, check the list, then stop each whole group with SIGTERM. Those clones
+live in the SageOx data directory, but a project set up before that layout can
+still sync a Ledger beside the project (`<repo>_sageox/ledger`,
+`<repo>_sageox/<endpoint>/ledger` or `<repo>_sageox_ledger`) or a Team Context
+in `sageox_team_<id>_context`, whichever path its `.sageox/config.local.toml`
+names, so the list covers those paths too:
+
+```bash
+(
+set -o noglob
+# $XDG_DATA_HOME/sageox (by default ~/.local/share/sageox), or
+# ~/.sageox/data when OX_XDG_DISABLE is set
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}/sageox"
+[ -n "${OX_XDG_DISABLE:-}" ] && DATA="$HOME/.sageox/data"
+# lsof reports the physical directory, so compare against one
+if [ -d "$DATA" ]; then
+  real=$(cd -P -- "$DATA" && pwd -P) || { echo "cannot enter $DATA" >&2; exit 1; }
+  DATA=$real
+fi
+command -v lsof >/dev/null || { echo "lsof is needed to read each process's directory" >&2; exit 1; }
+# only your own processes: run this as the user the ox daemon runs as
+seen=
+for pid in $(pgrep -u "$(id -u)" -x git); do
+  # A detached job has no terminal, leads its own process group and runs
+  # `git maintenance` or `git gc`. Its repack and pack-objects children, and a
+  # push's pack-objects, are not group leaders, and a `git gc` started by hand
+  # has a terminal.
+  set -- $(ps -o pgid= -o tty= -o args= -p "$pid")
+  # kill reads group 0 (one outside this PID namespace) as your own group and
+  # 1 as every process you own, so never list those
+  case "${1:-}" in '' | 0* | 1 | *[!0-9]*) continue ;; esac
+  case "${2:-}" in '?' | '??') ;; *) continue ;; esac
+  if [ "${1:-}" = "$pid" ]; then
+    case "${4:-}" in maintenance|gc) ;; *) continue ;; esac
+  else
+    # what a job left running after only its leader was stopped: a group
+    # with no leader, still running one of the maintenance steps
+    ps -p "$1" >/dev/null && continue
+    case "${4:-}" in
+      gc|repack|prune|prune-packed|commit-graph|multi-pack-index|pack-refs|reflog|worktree|rerere) ;;
+      *) continue ;;
+    esac
+    case " $seen " in *" $1 "*) continue ;; esac
+  fi
+  cwd=$(lsof -a -d cwd -p "$pid" -Fn 2>/dev/null | sed -n 's/^n//p')
+  if [ -z "$cwd" ]; then
+    kill -0 "$pid" 2>/dev/null && echo "could not read the directory of process $pid" >&2
+    continue
+  fi
+  case "$cwd" in
+    # add the physical path (pwd -P) of a Ledger or Team Context that a
+    # project's .sageox/config.local.toml places anywhere else
+    "$DATA"/* | */*_sageox/ledger | */*_sageox/*/ledger | */*_sageox_ledger | \
+      */sageox_team_*_context)
+      seen="$seen $1"; group=$1; shift 2; echo "$group $cwd $*" ;;
+  esac
+done
+)
+# after checking the list, stop each job together with its children by the
+# first number on its line:
+# kill -TERM -- -<number> ...
+```
+
+Stopping only a job's leader leaves its `repack` and `pack-objects` children
+running in the job's group, so the list also shows a group whose leader is
+gone, once, by a step still running in it. A `git fetch`, `pull` or `push` in
+the same clone is ordinary sync work and is not listed: it never runs as
+`git maintenance` or `git gc`, and a push's `pack-objects` belongs to the
+push's own group. A `git gc` or `git maintenance run` running in your
+terminal is not listed either, but one you detached yourself, with
+`setsid git gc` for example, looks just like an automatic job, so leave out
+any line that is a job you started. No pack or repository file needs deleting.
+
+The list matches directories by name, so a repository of your own named like
+one of those paths, such as `notes_sageox_ledger`, can show up as well, and a
+Ledger or Team Context that a project's config places anywhere else, or reaches
+through a symlink, is missed until you add its physical path to the `case`
+list. Before stopping a group, check that its directory is inside the data
+directory or is the Ledger or Team Context path a project's
+`.sageox/config.local.toml` names, and leave anything else alone. Run the
+snippet as the user the ox daemon runs as, not with `sudo`: it lists only that
+user's processes.
+
 ### Environment Variables
 
 | Variable | Purpose |

@@ -73,7 +73,14 @@ func NewNetworkCmd(ctx context.Context, args ...string) *exec.Cmd {
 // commandContext is exec.CommandContext with process-group kill on
 // cancellation (see setProcessGroupKill). Every git exec in this package goes
 // through it so a timeout can never orphan a child git process.
+//
+// It also turns off git's automatic maintenance for the command (see
+// NoAutoMaintenance), so NewNetworkCmd, RunGit and every other helper here
+// share one setting instead of each remembering it.
 func commandContext(ctx context.Context, name string, args ...string) *exec.Cmd {
+	if name == "git" {
+		args = append([]string{"-c", NoAutoMaintenance}, args...)
+	}
 	cmd := exec.CommandContext(ctx, name, args...)
 	setProcessGroupKill(cmd)
 	cmd.WaitDelay = gitWaitDelay

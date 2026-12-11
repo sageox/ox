@@ -471,6 +471,7 @@ func CloneWithSparseCheckout(path, remoteURL string) error {
 	// "--" guarantees remoteURL is treated as a positional, never a flag.
 	gitArgs = append(gitArgs,
 		"clone",
+		"--config", gitutil.NoAutoMaintenance,
 		"--filter=blob:none",
 		"--sparse",
 		"--",
