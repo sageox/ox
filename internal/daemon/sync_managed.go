@@ -377,6 +377,9 @@ func (s *SyncScheduler) pullManagedRepo(ctx context.Context, opts ManagedRepoPul
 	// Stamped AFTER classification, which replaces result wholesale on one
 	// branch — the field must describe this cycle, not survive by luck.
 	result.PullRan = pullRan
+	if pullRan && conflictErr == nil && result.Err == nil && result.Issue == nil && !result.Skipped && !result.CorruptRepo {
+		s.scheduleManagedRepack(path)
+	}
 	return result
 }
 
