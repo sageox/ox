@@ -437,11 +437,15 @@ func removeInstructionFileMarker(filePath, format string) (injectStatus, error) 
 	_, _, ptCheck, ptPrime := markersForFormat(markerFormatPlaintext)
 
 	hasAny := strings.Contains(s, mdCheck) || strings.Contains(s, mdPrime) ||
-		strings.Contains(s, ptCheck) || strings.Contains(s, ptPrime)
+		strings.Contains(s, ptCheck) || strings.Contains(s, ptPrime) ||
+		strings.Contains(s, OxMurmurMarker)
 	if !hasAny {
 		return alreadyPresent, nil
 	}
 
+	// the murmur section is ox's own, so it is taken out first and its size
+	// does not count against the safety check below
+	s = removeMurmurSection(s)
 	cleaned := s
 
 	// remove all markdown header blocks (loop for duplicates)

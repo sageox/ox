@@ -165,10 +165,16 @@ func TestPartialInitPrimingMatrix(t *testing.T) {
 					content += OxPrimeCheckBlock + "\n"
 				}
 				content += "# Agent Instructions\n\n"
+				if tt.installHeader && tt.installFooter {
+					content += OxMurmurMarker + "\n\n" // a full init asks for murmurs too
+				}
 				if tt.installFooter {
 					content += OxPrimeLine + "\n"
 				}
 				require.NoError(t, os.WriteFile(agentsPath, []byte(content), 0644))
+				if tt.installHeader && tt.installFooter {
+					require.NoError(t, os.Symlink("AGENTS.md", filepath.Join(gitRoot, "CLAUDE.md")))
+				}
 			}
 
 			if tt.installUser {
