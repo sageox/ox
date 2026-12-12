@@ -214,8 +214,8 @@ func TestAuthenticatedRequest_401RefreshFails(t *testing.T) {
 	_, err := client.Handle401Error(token)
 	require.Error(t, err, "want TokenRefreshError when refresh fails")
 
-	refreshErr, ok := err.(*TokenRefreshError)
-	require.True(t, ok, "error type = %T, want *TokenRefreshError", err)
+	var refreshErr *TokenRefreshError
+	require.ErrorAs(t, err, &refreshErr)
 
 	assert.Contains(t, refreshErr.Message, "re-authentication required")
 }
