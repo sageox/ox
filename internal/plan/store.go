@@ -39,6 +39,7 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/errkind"
 	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/lfs"
 	"github.com/sageox/ox/internal/paths"
@@ -856,7 +857,7 @@ func Load(gitRoot, slug string) (string, Result, PlanInfo, error) {
 	ledger := ledgerPathFor(gitRoot)
 	plansDir := paths.LedgerPlansDir(ledger)
 	if plansDir == "" {
-		return "", res, PlanInfo{}, fmt.Errorf("no ledger configured for %q", gitRoot)
+		return "", res, PlanInfo{}, errkind.Errorf(errkind.NotInitialized, "no ledger configured for %q", gitRoot)
 	}
 
 	dir, name, err := resolvePlanDir(plansDir, slug)
@@ -1245,7 +1246,7 @@ func planNotFound(ref, detail string) error {
 	if detail != "" {
 		msg += ": " + detail
 	}
-	return fmt.Errorf("%s (pass a slug or pln_ id from `ox plan list`)", msg)
+	return errkind.WithDetail(errkind.Usage, "plan not found", fmt.Errorf("%s (pass a slug or pln_ id from `ox plan list`)", msg))
 }
 
 // datedDirRe matches the YYYY-MM-DD- prefix of a plan directory name.

@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/errkind"
 )
 
 // ConfigLevel represents where a config setting can be stored.
@@ -1187,7 +1188,7 @@ func UnsetConfigValue(key string, level ConfigLevel, projectRoot string) error {
 func SetConfigValue(key, value string, level ConfigLevel, projectRoot string) error {
 	setting := GetSetting(key)
 	if setting == nil {
-		return fmt.Errorf("unknown setting: %s", key)
+		return errkind.Errorf(errkind.Usage, "unknown setting: %s", key)
 	}
 
 	// validate value — numeric settings use their range, others use ValidValues list

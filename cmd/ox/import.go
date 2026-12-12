@@ -1351,7 +1351,7 @@ func resolveImportTeam(projectRoot, ep string) (*config.TeamContext, error) {
 			tc = resolveTeamContextByEndpoint(importFlags.team, ep)
 		}
 		if tc == nil {
-			return nil, fmt.Errorf("team context not found: %q (use ox agent prime to see available teams)", importFlags.team)
+			return nil, errkind.Errorf(errkind.Usage, "team context not found: %q (use ox agent prime to see available teams)", importFlags.team)
 		}
 		return tc, nil
 	}
