@@ -46,6 +46,7 @@ type checkResult struct {
 	fixLevel      FixLevel      // how fix should behave (from DoctorCheck metadata)
 	slug          string        // unique identifier for programmatic reference
 	requiresAgent bool          // indicates this issue requires `ox agent doctor` to resolve
+	manualOnly    bool          // the check's repair cannot resolve this result; it is not offered
 }
 
 // PassedCheck creates a passed check result
@@ -134,8 +135,13 @@ func (opts doctorOptions) shouldFix(slug string) bool {
 		return slices.Contains(opts.fixSlugs, slug)
 	}
 	// auto-fix checks always apply their fix (they're non-destructive and always safe)
-	if check := GetDoctorCheck(slug); check != nil && check.IsAutoFixable() {
+	check := GetDoctorCheck(slug)
+	if check != nil && check.IsAutoFixable() {
 		return true
+	}
+	// no slug is named here, so a check that fixes only when named stays read-only
+	if check != nil && check.NamedFixOnly {
+		return false
 	}
 	return opts.fix
 }
@@ -178,6 +184,12 @@ read summary.has_failed for the result and the process exit code for scripting.`
 		gc, _ := cmd.Flags().GetBool("gc")
 		if gc {
 			return runGC(cmd)
+		}
+
+		// machine-level repairs (the PATH fix) need no repository, login or
+		// initialized project
+		if named, _ := cmd.Flags().GetStringSlice("fix-slug"); machineLevelFixOnly(named) {
+			return runMachineLevelDoctor(cmd, named)
 		}
 
 		gitRoot := findGitRoot()
@@ -1122,9 +1134,8 @@ func runDoctorChecksWithState(parent context.Context, opts doctorOptions, state 
 	// Category 7: Ecosystem Tools
 	// SageOx is multiplayer - no offline mode checks needed
 	progress.show("Ecosystem")
-	oxPathCheck := checks.NewOxInPathCheck(nil)
 	ecosystemChecks := []checkResult{
-		convertDoctorResult(oxPathCheck.Run(ctx, false)),
+		runOxInPathCheck(opts),
 		// runs unconditionally: the pre-existing adapter guard only fires
 		// during an active recording, i.e. after a symlinked or partially
 		// copied install has already silently skipped every hook
@@ -1361,6 +1372,12 @@ func enrichCheckResult(check *checkResult) {
 		if strings.EqualFold(dc.Name, check.name) {
 			check.slug = slug
 			check.fixLevel = dc.FixLevel
+			// the check said its repair cannot resolve this result: keep the slug
+			// that names the check, but do not offer the repair in the badge,
+			// the hint, or available_fixes
+			if check.manualOnly {
+				check.fixLevel = FixLevelCheckOnly
+			}
 			return
 		}
 	}
@@ -1933,7 +1950,22 @@ func fixableSlugsHint(slugs []fixSlugInfo) string {
 	if len(slugs) == 0 {
 		return ""
 	}
-	return "Run `ox doctor --fix` to repair"
+	// plain --fix skips a NamedFixOnly check (it edits files outside the repo),
+	// so those must be named
+	var named []string
+	for _, s := range slugs {
+		if check := GetDoctorCheck(s.slug); check != nil && check.NamedFixOnly {
+			named = append(named, "`ox doctor --fix-slug "+s.slug+"`")
+		}
+	}
+	switch {
+	case len(named) == 0:
+		return "Run `ox doctor --fix` to repair"
+	case len(named) == len(slugs):
+		return "Run " + strings.Join(named, " and ") + " to repair"
+	default:
+		return "Run `ox doctor --fix` to repair, and " + strings.Join(named, " and ") + " for the rest"
+	}
 }
 
 // displayVerboseResults shows full category-based output (ox doctor -v)
