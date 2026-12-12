@@ -484,3 +484,41 @@ func TestBlueGreenGCSharesLockWithWorkspacePathWithTrailingSeparator(t *testing.
 	workspace := WorkspaceState{ID: "ledger", Type: WorkspaceTypeLedger, Path: dir + string(filepath.Separator), Exists: true}
 	require.Equal(t, gcSkippedLocked, scheduler.runBlueGreenGC(t.Context(), workspace))
 }
+
+// TestPublishMurmur_FailedCommitIsQueuedAndRetried verifies a murmur whose IPC
+// commit fails is queued and committed by the next outbox drain once the cause
+// clears. Failure prevented: the file stays staged forever and no teammate ever
+// receives it.
+func TestPublishMurmur_FailedCommitIsQueuedAndRetried(t *testing.T) {
+	isolateMurmurOutbox(t)
+	if testing.Short() {
+		t.Skip("short: shells git")
+	}
+	ledgerDir, _ := initGitRepoWithCommit(t)
+	scheduler := newDrainScheduler(t, ledgerDir)
+	service := &daemonServiceImpl{d: &Daemon{scheduler: scheduler, logger: scheduler.logger}}
+	p := makeOutboxMurmur(t, ledgerDir, "commit fails once", time.Now().UTC())
+
+	// A stale index lock makes the git add/commit fail, like a broken ledger index.
+	lockFile := filepath.Join(ledgerDir, ".git", "index.lock")
+	require.NoError(t, os.WriteFile(lockFile, nil, 0o600))
+
+	service.PublishMurmur(p)
+	require.Eventually(t, func() bool {
+		entries, err := ReadOutboxMurmurs(ledgerDir)
+		return err == nil && len(entries) == 1
+	}, 10*time.Second, 20*time.Millisecond, "failed IPC murmur must be queued in the outbox")
+
+	// The fallback must live in the daemon cache, not the checkout's .git, so a
+	// GC clone swap cannot strand it.
+	require.NoFileExists(t, filepath.Join(ledgerDir, murmurOutboxGitDir, filepath.Base(p.RelPath)))
+	require.FileExists(t, filepath.Join(murmurOutboxCacheDir(murmurOutboxTarget(ledgerDir)), filepath.Base(p.RelPath)))
+
+	require.NoError(t, os.Remove(lockFile))
+	scheduler.drainMurmurOutbox(context.Background())
+
+	require.Contains(t, gitLog(t, ledgerDir, "data/murmurs/"), "murmur: commit fails once")
+	entries, err := ReadOutboxMurmurs(ledgerDir)
+	require.NoError(t, err)
+	require.Empty(t, entries, "outbox file must be removed after the retry commits")
+}
