@@ -1,7 +1,9 @@
 package session
 
 import (
+	"encoding/json"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -450,9 +452,27 @@ func TestRedactString_ConnectionStrings(t *testing.T) {
 			wantFind: false,
 		},
 		{
-			name:     "password with raw slash, question mark and hash still redacted",
-			input:    "DATABASE_URL=postgres://app:Xy/9?k#2@db.example.com/prod",
+			name:     "percent-encoded slash, question mark and hash in password are redacted",
+			input:    "DATABASE_URL=postgres://app:Xy%2F9%3Fk%23k@db.example.com/prod",
 			expected: "DATABASE_URL=[REDACTED_CONNECTION_STRING]",
+			wantFind: true,
+		},
+		{
+			name:     "unescaped slash in malformed password is still redacted",
+			input:    "postgres://app:secret/with/slashes@db.example.com",
+			expected: "[REDACTED_CONNECTION_STRING]",
+			wantFind: true,
+		},
+		{
+			name:     "unescaped question mark in malformed password is still redacted",
+			input:    "postgres://app:secret?with?questions@db.example.com",
+			expected: "[REDACTED_CONNECTION_STRING]",
+			wantFind: true,
+		},
+		{
+			name:     "unescaped hash in malformed password is still redacted",
+			input:    "postgres://app:secret#with#fragments@db.example.com",
+			expected: "[REDACTED_CONNECTION_STRING]",
 			wantFind: true,
 		},
 		{
@@ -552,8 +572,92 @@ func TestRedactString_ConnectionStrings(t *testing.T) {
 			wantFind: true,
 		},
 		{
-			name:     "host and port without password are redacted with a later email, as on main",
+			name:     "host and port without password do not capture a later JSON field email",
 			input:    `{"url":"postgres://localhost:5432","note":"ping ops@example.com"}`,
+			expected: `{"url":"postgres://localhost:5432","note":"ping ops@example.com"}`,
+			wantFind: false,
+		},
+		{
+			name:     "passwordless URL does not consume a credentialed URL in a later JSON field",
+			input:    `{"local":"postgres://localhost:5432/app","remote":"postgres://app:secret@db.example.com/prod"}`,
+			expected: `{"local":"postgres://localhost:5432/app","remote":"[REDACTED_CONNECTION_STRING]"}`,
+			wantFind: true,
+		},
+		{
+			name:     "prefixed JSON fields are structural",
+			input:    `Migration report: {"database":"postgres://localhost:5432/app","status":"migration failed","owner":"person@example.com (on call)"}`,
+			expected: `Migration report: {"database":"postgres://localhost:5432/app","status":"migration failed","owner":"person@example.com (on call)"}`,
+			wantFind: false,
+		},
+		{
+			name:     "passwordless URL between fields preserves all neighboring fields",
+			input:    `{"status":"migration failed","database":"postgres://localhost:5432/app","owner":"person@example.com (on call)"}`,
+			expected: `{"status":"migration failed","database":"postgres://localhost:5432/app","owner":"person@example.com (on call)"}`,
+			wantFind: false,
+		},
+		{
+			name:     "pathless credential ending before spaced JSON field comma is redacted alone",
+			input:    `{"database":"postgres://app:secret@db.example.com:5432" , "owner":"person@example.com"}`,
+			expected: `{"database":"[REDACTED_CONNECTION_STRING]" , "owner":"person@example.com"}`,
+			wantFind: true,
+		},
+		{
+			name:     "JSON-shaped password remains redacted without treating its commas as field boundaries",
+			input:    `{"database":"postgres://app:prefix{\"a\":1,\"b\":2}suffix@db.example.com/prod","owner":"person@example.com"}`,
+			expected: `{"database":"[REDACTED_CONNECTION_STRING]","owner":"person@example.com"}`,
+			wantFind: true,
+		},
+		{
+			name:     "prefixed JSON boundary still redacts a later credential URL",
+			input:    `Migration report: {"local":"postgres://localhost:5432/app","remote":"postgres://app:secret@db.example.com/prod","status":"migration failed"}`,
+			expected: `Migration report: {"local":"postgres://localhost:5432/app","remote":"[REDACTED_CONNECTION_STRING]","status":"migration failed"}`,
+			wantFind: true,
+		},
+		{
+			name:     "nested escaped prefixed JSON fields are structural",
+			input:    `{"output":"Migration report: {\"database\":\"postgres://localhost:5432/app\",\"status\":\"nested migration failed\",\"owner\":\"nested.person@example.com (on call)\"}"}`,
+			expected: `{"output":"Migration report: {\"database\":\"postgres://localhost:5432/app\",\"status\":\"nested migration failed\",\"owner\":\"nested.person@example.com (on call)\"}"}`,
+			wantFind: false,
+		},
+		{
+			name:     "nested JSON with escaped slash in log prefix preserves fields",
+			input:    `{"output":"Migration\\/report: {\"database\":\"postgres://localhost:5432/app\",\"status\":\"slash migration failed\",\"owner\":\"slash.person@example.com (on call)\"}"}`,
+			expected: `{"output":"Migration\\/report: {\"database\":\"postgres://localhost:5432/app\",\"status\":\"slash migration failed\",\"owner\":\"slash.person@example.com (on call)\"}"}`,
+			wantFind: false,
+		},
+		{
+			name:     "escaped tab field separator preserves neighboring fields",
+			input:    `{"database":"postgres://localhost:5432/app",\t"status":"tab migration failed",\t"owner":"tab.person@example.com (on call)"}`,
+			expected: `{"database":"postgres://localhost:5432/app",\t"status":"tab migration failed",\t"owner":"tab.person@example.com (on call)"}`,
+			wantFind: false,
+		},
+		{
+			name:     "escaped carriage return field separator preserves neighboring fields",
+			input:    `{"database":"postgres://localhost:5432/app",\r"status":"carriage migration failed",\r"owner":"carriage.person@example.com (on call)"}`,
+			expected: `{"database":"postgres://localhost:5432/app",\r"status":"carriage migration failed",\r"owner":"carriage.person@example.com (on call)"}`,
+			wantFind: false,
+		},
+		{
+			name:     "combined escaped carriage return and newline separator preserves neighboring fields",
+			input:    `{"database":"postgres://localhost:5432/app",\r\n"status":"crlf migration failed",\r\n"owner":"crlf.person@example.com (on call)"}`,
+			expected: `{"database":"postgres://localhost:5432/app",\r\n"status":"crlf migration failed",\r\n"owner":"crlf.person@example.com (on call)"}`,
+			wantFind: false,
+		},
+		{
+			name:     "escaped tab inside a credential remains part of the secret",
+			input:    `{"url":"postgres://app:secret\\tvalue@db.example.com/prod"}`,
+			expected: `{"url":"[REDACTED_CONNECTION_STRING]"}`,
+			wantFind: true,
+		},
+		{
+			name:     "field names may contain punctuation digits and unicode",
+			input:    `{"url":"postgres://localhost:5432","error.message":"ping ops@example.com","123":"keep","状態":"healthy"}`,
+			expected: `{"url":"postgres://localhost:5432","error.message":"ping ops@example.com","123":"keep","状態":"healthy"}`,
+			wantFind: false,
+		},
+		{
+			name:     "JSON-like password text remains redacted",
+			input:    `{"url":"postgres://app:pa,\"role\":literal@db.example.com/prod"}`,
 			expected: `{"url":"[REDACTED_CONNECTION_STRING]"}`,
 			wantFind: true,
 		},
@@ -574,6 +678,60 @@ func TestRedactString_ConnectionStrings(t *testing.T) {
 			assert.Equal(t, tt.wantFind, hasConnStr)
 		})
 	}
+}
+
+func TestPatternMatchSpans_PreservesLargeNestedReport(t *testing.T) {
+	var nested strings.Builder
+	nested.WriteByte('{')
+	for i := 0; i < 400; i++ {
+		if i > 0 {
+			nested.WriteByte(',')
+		}
+		nested.WriteString("\"field")
+		nested.WriteString(strconv.Itoa(i))
+		nested.WriteString("\":\"postgres://localhost:5432/app\"")
+	}
+	nested.WriteString(",\"owner\":\"person@example.com\",\"credential\":\"postgres://app:secret@db.example.com/prod\"}")
+	inputBytes, err := json.Marshal(map[string]string{"content": nested.String()})
+	require.NoError(t, err)
+	input := string(inputBytes)
+
+	output, found := NewRedactor().RedactString(input)
+	var decoded map[string]string
+	require.NoError(t, json.Unmarshal([]byte(output), &decoded))
+	assert.True(t, containsPattern(found, "connection_string"))
+	assert.Contains(t, decoded["content"], "\"field399\":\"postgres://localhost:5432/app\"")
+	assert.Contains(t, decoded["content"], "\"owner\":\"person@example.com\"")
+	assert.Contains(t, output, "[REDACTED_CONNECTION_STRING]")
+	assert.NotContains(t, output, "secret@")
+	assert.NotEqual(t, "[REDACTED_CONNECTION_STRING]", output)
+}
+
+func TestRedactString_NestedJSONCredentialPreservesNeighborFields(t *testing.T) {
+	input := `{"output":"Migration report: {\"database\":\"postgres://app:secret@db.example.com/prod\",\"owner\":\"person@example.com\"}"}`
+	output, found := NewRedactor().RedactString(input)
+
+	assert.True(t, containsPattern(found, "connection_string"))
+	assert.Contains(t, output, `\"database\":\"[REDACTED_CONNECTION_STRING]`)
+	assert.Contains(t, output, `\"owner\":\"person@example.com\"`)
+	assert.NotContains(t, output, "secret@")
+}
+
+func TestPatternMatchSpans_MalformedInputWorkIsLinear(t *testing.T) {
+	prefix := strings.Repeat("{malformed,", 12_000)
+	input := prefix + " report owner=person@example.com postgres://app:secret@db.example.com/prod"
+
+	output, found := NewRedactor().RedactString(input)
+	assert.True(t, containsPattern(found, "connection_string"))
+	assert.True(t, strings.HasPrefix(output, prefix))
+	assert.Contains(t, output, "owner=person@example.com")
+	assert.Contains(t, output, "[REDACTED_CONNECTION_STRING]")
+	assert.NotContains(t, output, "secret@")
+}
+
+func TestPatternMatchSpans_ZeroWidthConnectionStringPattern(t *testing.T) {
+	pattern := SecretPattern{Name: "connection_string", Pattern: regexp.MustCompile(``)}
+	assert.Empty(t, patternMatchSpans(pattern, "a credential-looking input"))
 }
 
 func TestRedactString_JWT(t *testing.T) {
@@ -1009,6 +1167,12 @@ func TestRedactStringWithDetails(t *testing.T) {
 		}
 	}
 	assert.True(t, found, "expected aws_access_key in results")
+
+	input = `{"local":"postgres://localhost:5432/app","remote":"postgres://app:secret@db.example.com/prod"}`
+	output, results = r.RedactStringWithDetails(input)
+	assert.Equal(t, `{"local":"postgres://localhost:5432/app","remote":"[REDACTED_CONNECTION_STRING]"}`, output)
+	assert.Len(t, results, 1)
+	assert.Equal(t, "connection_string", results[0].PatternName)
 }
 
 func TestRedactor_ConcurrentSafe(t *testing.T) {
@@ -1708,6 +1872,62 @@ func BenchmarkRedactString_LongText(b *testing.B) {
 	r := NewRedactor()
 	input := strings.Repeat("This is normal text. ", 1000) + "AKIAIOSFODNN7EXAMPLE"
 
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		r.RedactString(input)
+	}
+}
+
+func BenchmarkRedactString_ManyConnectionStringFields(b *testing.B) {
+	var builder strings.Builder
+	builder.WriteByte('{')
+	for i := 0; i < 1600; i++ {
+		if i > 0 {
+			builder.WriteByte(',')
+		}
+		builder.WriteString(`"field`)
+		builder.WriteString(strconv.Itoa(i))
+		builder.WriteString(`":"postgres://localhost:5432/app"`)
+	}
+	builder.WriteString(`,"note":"ops@example.com"}`)
+	input := builder.String()
+	r := NewRedactor()
+	b.SetBytes(int64(len(input)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		r.RedactString(input)
+	}
+}
+
+func BenchmarkRedactString_NestedManyConnectionStringFields(b *testing.B) {
+	var inner strings.Builder
+	inner.WriteByte('{')
+	for i := 0; i < 1600; i++ {
+		if i > 0 {
+			inner.WriteByte(',')
+		}
+		inner.WriteString(`"field`)
+		inner.WriteString(strconv.Itoa(i))
+		inner.WriteString(`":"postgres://localhost:5432/app"`)
+	}
+	inner.WriteString(`,"note":"ops@example.com"}`)
+	wrapped, err := json.Marshal(map[string]string{"content": inner.String()})
+	if err != nil {
+		b.Fatal(err)
+	}
+	input := string(wrapped)
+	r := NewRedactor()
+	b.SetBytes(int64(len(input)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		r.RedactString(input)
+	}
+}
+
+func BenchmarkRedactString_PathlessConnectionWithLongTrailingText(b *testing.B) {
+	input := "postgres://localhost:5432 " + strings.Repeat("status=ok ", 20_000)
+	r := NewRedactor()
+	b.SetBytes(int64(len(input)))
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		r.RedactString(input)
