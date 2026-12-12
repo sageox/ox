@@ -396,3 +396,28 @@ func TestPostHog_EverydayFailuresSayWhatWentWrong(t *testing.T) {
 		}
 	}
 }
+
+// Failure prevented: SessionStart reports only *exec.ExitError when its
+// nested prime fails, and the nested command emits no event of its own.
+func TestPostHog_SessionStartPrimeFailure(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: builds and runs a real ox binary")
+	}
+	e := newPostHogE2E(t)
+	initGitRepo(t, e.workDir)
+	dir := filepath.Join(e.workDir, ".sageox")
+	require.NoError(t, os.MkdirAll(dir, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"config_version":"2","repo_id":"test-repo-id"}`), 0600))
+	cmd := exec.Command(e.bin, "agent", "hook", "SessionStart")
+	cmd.Dir = e.workDir
+	// The hook defaults to Claude Code, but prime has no detected coworker.
+	cmd.Env = append(e.env, "OX_NO_DAEMON=1", "OX_PROJECT_ROOT="+e.workDir)
+	cmd.Stdin = strings.NewReader(`{"session_id":"private-hook-session"}`)
+	out, err := cmd.CombinedOutput()
+	require.Error(t, err, "%s", out)
+	require.Contains(t, string(out), "hook: prime failed")
+	props := e.props(t)
+	assert.Equal(t, "agent hook SessionStart", props["command"])
+	assert.Equal(t, "usage", props["error_kind"])
+	assert.Equal(t, "no supported AI coworker detected", props["error_detail"])
+}
