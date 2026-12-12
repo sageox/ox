@@ -27,6 +27,7 @@ import (
 	"github.com/sageox/ox/internal/doctor"
 	"github.com/sageox/ox/internal/endpoint"
 	"github.com/sageox/ox/internal/ephemeral"
+	"github.com/sageox/ox/internal/errkind"
 	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/flags"
 	gh "github.com/sageox/ox/internal/github"
@@ -205,7 +206,7 @@ func requireDetectedOrExplicitAgent(explicitAgent string) error {
 		return nil
 	}
 	if errMsg := agentx.RequireAgent("ox agent prime"); errMsg != "" {
-		return fmt.Errorf("%s", errMsg)
+		return errkind.WithDetail(errkind.Usage, "no supported AI coworker detected", errors.New(errMsg))
 	}
 	return nil
 }

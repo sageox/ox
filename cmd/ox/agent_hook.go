@@ -1275,7 +1275,7 @@ func runPrimeForHook(agentID string, ctx *HookContext, stdout io.Writer) error {
 	cmd.Stdout = stdout
 	cmd.Stderr = os.Stderr
 
-	if err := cmd.Run(); err != nil {
+	if err := runPrimeChild(cmd); err != nil {
 		return fmt.Errorf("hook: prime failed: %w", err)
 	}
 	return nil
