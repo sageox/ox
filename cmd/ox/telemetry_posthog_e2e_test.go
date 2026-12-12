@@ -369,6 +369,8 @@ func TestPostHog_EverydayFailuresSayWhatWentWrong(t *testing.T) {
 		kind    string
 		detail  string
 	}{
+		{repo, []string{"config", "set", "private-key", "private-value"}, "config set", "usage", "unknown setting: %s"},
+		{repo, []string{"plan", "view", "private-plan"}, "plan view", "not_initialized", "no ledger configured for %q"},
 		{repo, []string{"conversation", "list"}, "conversation list", "not_initialized", "no_team_context"},
 		{repo, []string{"murmur", "hello"}, "murmur", "not_initialized", "no ledger found — run 'ox doctor --fix' or wait for daemon to clone"},
 		{setUp, []string{"session", "download", "abc"}, "session download", "not_initialized", "no ledger path found (run 'ox doctor --fix' or wait for daemon to clone)"},

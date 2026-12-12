@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/errkind"
 	"github.com/sageox/ox/internal/lfs"
 )
 
@@ -659,6 +660,23 @@ func TestValidKind(t *testing.T) {
 	for _, bad := range []string{"sketch", "diagram", "notes"} {
 		if ValidKind(bad) {
 			t.Errorf("ValidKind(%q) = true, want false", bad)
+		}
+	}
+}
+
+func TestLoadFailureDetails(t *testing.T) {
+	for _, tc := range []struct {
+		ledger string
+		kind   errkind.Kind
+		detail string
+	}{
+		{"", errkind.NotInitialized, "no ledger configured for %q"},
+		{t.TempDir(), errkind.Usage, "plan not found"},
+	} {
+		withLedger(t, tc.ledger)
+		_, _, _, err := Load(t.TempDir(), "private-plan")
+		if errkind.Of(err) != tc.kind || errkind.DetailOf(err) != tc.detail {
+			t.Errorf("Load: got %q %q for %v", errkind.Of(err), errkind.DetailOf(err), err)
 		}
 	}
 }

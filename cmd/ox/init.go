@@ -343,7 +343,7 @@ func runInit() error {
 	// find git root
 	gitRoot, err := repotools.FindRepoRoot(repotools.VCSGit)
 	if err != nil {
-		return fmt.Errorf("not a git repository\n\nox init links a git repository to SageOx. Run it inside the repo you want to link:\n  cd <repo>\n  ox init\n\nTo start a new repository here instead:\n  git init\n  git commit --allow-empty -m \"Initial commit\"\n  ox init")
+		return errkind.Errorf(errkind.Usage, "not a git repository\n\nox init links a git repository to SageOx. Run it inside the repo you want to link:\n  cd <repo>\n  ox init\n\nTo start a new repository here instead:\n  git init\n  git commit --allow-empty -m \"Initial commit\"\n  ox init")
 	}
 
 	// Validate explicit agent names before init changes repository files or makes
@@ -396,7 +396,7 @@ func runInit() error {
 	if initEndpointFlag != "" {
 		resolvedEndpoint := endpoint.NormalizeEndpoint(initEndpointFlag)
 		if resolvedEndpoint == "" {
-			return fmt.Errorf("invalid --endpoint value: %q", initEndpointFlag)
+			return errkind.Errorf(errkind.Usage, "invalid --endpoint value: %q", initEndpointFlag)
 		}
 		_ = os.Setenv(endpoint.EnvVar, resolvedEndpoint) // Setenv fails only on an invalid name
 		if !initQuiet {
