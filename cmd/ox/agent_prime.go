@@ -549,6 +549,16 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("persist Cursor prime identity: %w", err)
 		}
 	}
+	if canonicalAgentType(agentType) == string(agentx.AgentTypeAmp) && agentSessionID != "" {
+		// The ox-bridge plugin and the model can prime a thread at the same
+		// time (sageox/ox#2247). Reserve the thread's AI coworker under the
+		// marker lock so both primes record as one coworker, and so one
+		// recording.
+		agentID, existingMarker, err = reserveAmpAgentID(agentSessionID, agentID)
+		if err != nil {
+			return fmt.Errorf("persist Amp prime identity: %w", err)
+		}
+	}
 
 	// detect parent agent early: if SAGEOX_AGENT_ID is already set, this is a subagent
 	// and the existing value identifies the parent (orchestrator inherits env vars).
@@ -1530,6 +1540,22 @@ func recordingSessionIDForMarker(projectRoot, agentID, prior string) string {
 }
 
 func startSessionRecording(projectRoot, agentID, agentType string, parent inheritedParent, continuedFromSessionID, agentSessionID string, cursorBoundaries ...*CursorSourceBoundary) *sessionStatus {
+	if canonicalAgentType(agentType) == string(agentx.AgentTypeAmp) && agentSessionID != "" {
+		// Two primes of one thread check for a live recording and start one
+		// in turn, so the second finds the first's (sageox/ox#2247).
+		var status *sessionStatus
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		err := fileutil.WithFileLock(ctx, markerPath(agentSessionID)+".recording-start", func() error {
+			status = startSessionRecordingUnlocked(projectRoot, agentID, agentType, parent, continuedFromSessionID, agentSessionID, nil, cursorBoundaries...)
+			return nil
+		})
+		if err != nil {
+			slog.Warn("amp recording start lock unavailable", "agent_id", agentID, "error", err)
+			return nil
+		}
+		return status
+	}
 	if canonicalAgentType(agentType) != "cursor" {
 		return startSessionRecordingUnlocked(projectRoot, agentID, agentType, parent, continuedFromSessionID, agentSessionID, nil, cursorBoundaries...)
 	}
@@ -1865,7 +1891,7 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 		opts.PreparedIdentity = cursorStartup.preparedIdentity
 	}
 	if canonicalAgentType(agentType) == string(agentx.AgentTypeAmp) {
-		if sidecar, offset, ok := ampRecordingStart(projectRoot, agentID, agentSessionID); ok {
+		if sidecar, offset, ok := ampRecordingStart(projectRoot, agentID, agentSessionID, continuedFromSessionID == ""); ok {
 			opts.SessionFile = sidecar
 			opts.StartOffset = offset
 			opts.StartOffsetKnown = true

@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -100,7 +102,8 @@ func TestSessionEnd_AmpThreadKeepsThePromptThatStartedIt(t *testing.T) {
 	f := newAmpThreadFixture(t)
 	now := time.Now().UTC()
 	f.appendSidecar(t,
-		// a turn that finished before anything primed belongs to no session
+		// a turn that finished before anything primed: no other session holds
+		// it, so the thread's first session must (sageox/ox#2247)
 		ampSidecarLine{Type: "user", Content: earlierPrompt, At: now.Add(-30 * time.Minute)},
 		ampSidecarLine{Type: "assistant", Content: "It retries on 429, 502 and 503.", At: now.Add(-29 * time.Minute)},
 		// ox-bridge.ts writes the prompt at agent.start; the model then primes
@@ -116,7 +119,7 @@ func TestSessionEnd_AmpThreadKeepsThePromptThatStartedIt(t *testing.T) {
 	raw := f.uploaded(t)[state.SessionID].raw
 	assert.Contains(t, raw, orbPrompt, "the session must hold the prompt that started the thread")
 	assert.Contains(t, raw, orbReply)
-	assert.NotContains(t, raw, earlierPrompt, "a turn from before the prime is not part of this session")
+	assert.Contains(t, raw, earlierPrompt, "a turn from before the first prime belongs to the thread's first session")
 }
 
 func TestSessionEnd_AmpReplyAfterIdleEndIsAContinuedSession(t *testing.T) {
@@ -165,9 +168,11 @@ func TestSessionEnd_AmpReplyAfterIdleEndIsAContinuedSession(t *testing.T) {
 		"the continued recording starts at the reply's prompt, got %q", sidecar[second.StartOffset:])
 }
 
-// A live summary of an Amp session covers what its stop will upload: the
-// prompt that started the thread, and no turn from before the prime.
-func TestSessionSummarize_AmpRecordingStartsAtItsPrompt(t *testing.T) {
+// A live summary of an Amp session covers what its stop will upload. The
+// thread's first recording holds every turn in the sidecar, including a
+// prompt written before anything primed (sageox/ox#2247): no earlier session
+// holds it, so leaving it out would lose it.
+func TestSessionSummarize_AmpFirstRecordingHoldsTheWholeThread(t *testing.T) {
 	f := newAmpThreadFixture(t)
 	now := time.Now().UTC()
 	f.appendSidecar(t,
@@ -185,9 +190,53 @@ func TestSessionSummarize_AmpRecordingStartsAtItsPrompt(t *testing.T) {
 	dec.DisallowUnknownFields()
 	var out pipeline.SummarizeOutput
 	require.NoError(t, dec.Decode(&out), "summarize prints its JSON result: %s", printed)
-	assert.Equal(t, 2, out.EntryCount, "the prompt and the reply")
-	assert.Contains(t, out.Summary, "1 user messages, 1 assistant responses")
-	assert.NotContains(t, out.Summary, "What does the billing", "the topic comes from this session's prompt")
+	assert.Equal(t, 3, out.EntryCount, "both prompts and the reply")
+	assert.Contains(t, out.Summary, "2 user messages, 1 assistant responses")
+	assert.Contains(t, out.Summary, "What does the billing", "the thread's first turn is in its first session")
+}
+
+// TestAgentPrime_AmpConcurrentPrimesShareOneCoworkerAndRecording: the
+// ox-bridge plugin and the model prime a thread at the same time. Both must
+// get the thread's one AI coworker, and only one recording may start.
+// Failure prevented: two recordings for one thread, the second marker write
+// orphaning the first (sageox/ox#2247).
+func TestAgentPrime_AmpConcurrentPrimesShareOneCoworkerAndRecording(t *testing.T) {
+	f := newAmpThreadFixture(t)
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: orbPrompt, At: time.Now().UTC()})
+
+	const primes = 8
+	ids := make([]string, primes)
+	errs := make([]error, primes)
+	var wg sync.WaitGroup
+	for i := range primes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ids[i], _, errs[i] = reserveAmpAgentID(orbThreadURL, fmt.Sprintf("OxRace%d", i))
+		}()
+	}
+	wg.Wait()
+	for i := range primes {
+		require.NoError(t, errs[i])
+		assert.Equal(t, ids[0], ids[i], "every prime of the thread records as one AI coworker")
+	}
+
+	statuses := make([]*sessionStatus, primes)
+	for i := range primes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			statuses[i] = startSessionRecording(f.projectRoot, ids[0], "amp", inheritedParent{}, "", orbThreadURL)
+		}()
+	}
+	wg.Wait()
+	for i := range primes {
+		require.NotNil(t, statuses[i])
+		assert.True(t, statuses[i].Recording, "a prime that finds the recording live reports it")
+	}
+	states, err := session.LoadLocalRecordingStates(f.projectRoot)
+	require.NoError(t, err)
+	assert.Len(t, states, 1, "one thread, one recording")
 }
 
 // runQuietPrime runs `ox agent prime --format json` the way ox-bridge.ts does

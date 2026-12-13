@@ -26,10 +26,31 @@ import (
 	"github.com/sageox/ox/internal/session/adapters"
 )
 
+// reserveAmpAgentID returns the AI coworker the thread's marker names, or
+// records candidate as that coworker when it names none. The read and the
+// write happen under the marker lock, so primes of one thread that run at
+// the same time all get the same coworker (sageox/ox#2247).
+func reserveAmpAgentID(threadURL, candidate string) (string, *SessionMarker, error) {
+	var agentID string
+	marker, err := UpdateSessionMarker(threadURL, func(m *SessionMarker) error {
+		if m.AgentID == "" {
+			m.AgentID = candidate
+		}
+		agentID = m.AgentID
+		return nil
+	})
+	return agentID, marker, err
+}
+
 // ampRecordingStart finds the thread's sidecar and the byte offset its
 // recording starts at. ok is false when either is unknown; the recording
 // then starts as before, and the stop looks the sidecar up itself.
-func ampRecordingStart(projectRoot, agentID, threadURL string) (sidecar string, offset int64, ok bool) {
+//
+// The thread's first recording (firstOfThread) starts at the sidecar's
+// beginning: no earlier session holds any of its turns, and a prime that runs
+// after a second prompt was written would otherwise drop the first turn
+// (sageox/ox#2247). A continued session starts at the prompt in progress.
+func ampRecordingStart(projectRoot, agentID, threadURL string, firstOfThread bool) (sidecar string, offset int64, ok bool) {
 	// Only a named thread can identify this recording's sidecar.
 	if threadURL == "" {
 		return "", 0, false
@@ -47,6 +68,9 @@ func ampRecordingStart(projectRoot, agentID, threadURL string) (sidecar string, 
 	if err != nil {
 		slog.Debug("amp sidecar not found at prime, the stop will look it up", "agent_id", agentID, "error", err)
 		return "", 0, false
+	}
+	if firstOfThread {
+		return sidecar, 0, true
 	}
 	offset, err = ampPromptOffset(sidecar)
 	if err != nil {
