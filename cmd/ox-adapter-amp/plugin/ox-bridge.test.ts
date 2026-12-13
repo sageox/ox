@@ -245,6 +245,37 @@ describe('createSessionEnder', () => {
     expect(resumed).toEqual(['T-1', 'T-2']);
   });
 
+  test('a first-prompt prime that fails after its turn ended is retried before the idle end', async () => {
+    const { clock, advanceTo } = fakeClock();
+    const firstResume = deferred();
+    const calls: string[] = [];
+    let resumes = 0;
+    const ender = createSessionEnder(
+      clock,
+      async (tid) => void calls.push(`end ${tid}`),
+      async (tid) => {
+        calls.push(`resume ${tid}`);
+        if (resumes++ === 0) {
+          await firstResume.promise;
+          return false;
+        }
+        return true;
+      }
+    );
+
+    ender.promptStarted('T-1'); // first-prompt prime starts, still running
+    await flush();
+    ender.turnEnded('T-1'); // a one-turn thread: no next prompt will come
+    firstResume.resolve(); // the prime fails after the turn ended
+    await flush();
+    expect(calls).toEqual(['resume T-1']);
+
+    advanceTo(14 * MIN); // idle end
+    await flush();
+    await flush();
+    expect(calls).toEqual(['resume T-1', 'resume T-1', 'end T-1']);
+  });
+
   test('a first-prompt prime that cannot record yet is tried again when the turn ends', async () => {
     const { clock } = fakeClock();
     const results = [false, true];

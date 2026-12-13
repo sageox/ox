@@ -187,6 +187,10 @@ export function createSessionEnder(
       pending.set(
         threadID,
         clock.setTimer(() => {
+          // A resume that failed after this turn ended was never retried: try
+          // it once more, ahead of the end, so a one-turn thread is still
+          // recorded (bounded by RESUME_ATTEMPTS).
+          tryResume(threadID);
           pending.delete(threadID);
           lastPrompt.delete(threadID);
           ended.add(threadID);
