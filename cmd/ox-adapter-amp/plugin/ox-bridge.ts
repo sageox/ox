@@ -25,6 +25,9 @@
  * itself, with the thread's URL and its output discarded, once the reply's
  * prompt is in the sidecar. ox starts that recording at the prompt's line and
  * links it as continued from the session that ended.
+ *
+ * The same quiet prime runs on a thread's first prompt in an orb
+ * (sageox/ox#2247), so a thread whose model never primes is still recorded.
  */
 
 import type { PluginAPI } from '@ampcode/plugin';
@@ -116,12 +119,13 @@ const realClock: Clock = {
 
 /**
  * Schedules one session end per thread: a turn ending (re)arms it, and the
- * thread's next prompt cancels it. The first prompt after an end resumes
- * recording. A thread's ends and resumes run one at a time, in order: a
- * prime while the stop still owns the recording would find it live and start
- * nothing, and an end before the resume it follows would end nothing. A
- * resume that fails leaves the thread ended, and is tried again when the turn
- * ends and on the next prompt (RESUME_ATTEMPTS).
+ * thread's next prompt cancels it. The thread's first prompt starts
+ * recording, and the first prompt after an end resumes it. A thread's ends
+ * and resumes run one at a time, in order: a prime while the stop still owns
+ * the recording would find it live and start nothing, and an end before the
+ * resume it follows would end nothing. A resume that fails leaves the thread
+ * ended, and is tried again when the turn ends and on the next prompt
+ * (RESUME_ATTEMPTS).
  */
 export function createSessionEnder(
   clock: Clock,
@@ -130,8 +134,10 @@ export function createSessionEnder(
 ) {
   const lastPrompt = new Map<string, number>();
   const pending = new Map<string, Timer>();
-  // threads whose session ended and has not been resumed
+  // threads whose session ended, or never started, and has not been resumed
   const ended = new Set<string>();
+  // threads whose first prompt this plugin has seen
+  const seen = new Set<string>();
   const attempts = new Map<string, number>();
   const queue = new Map<string, Promise<void>>();
   const settled = (): void => {};
@@ -162,6 +168,14 @@ export function createSessionEnder(
     promptStarted(threadID: string): void {
       cancel(threadID);
       lastPrompt.set(threadID, clock.now());
+      // A thread's first prompt starts recording the way a resume does, so
+      // the thread is recorded even when the model never primes
+      // (sageox/ox#2247). When the model primes too, ox finds the recording
+      // live and starts nothing.
+      if (!seen.has(threadID)) {
+        seen.add(threadID);
+        ended.add(threadID);
+      }
       tryResume(threadID);
     },
     turnEnded(threadID: string): void {

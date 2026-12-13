@@ -6,11 +6,12 @@
 // Customer promise (sageox/ox#1314): in an Amp orb, a thread's session is
 // ended, and so uploaded, before the orb's earliest pause; a coworker who
 // keeps working keeps one session; laptops are unchanged. And (sageox/ox#1318)
-// a coworker who replies after that end is recorded again.
+// a coworker who replies after that end is recorded again. And (sageox/ox#2247)
+// a thread is recorded from its first prompt even when the model never primes.
 
 import { describe, expect, test } from 'bun:test';
 import type { PluginAPI } from '@ampcode/plugin';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -227,18 +228,36 @@ describe('createSessionEnder', () => {
     expect(resumed).toEqual(['T-1']);
   });
 
-  test('a prompt before any idle end never resumes', async () => {
+  test("a thread's first prompt starts recording once; later prompts before an idle end start nothing (#2247)", async () => {
     const { clock, advanceTo } = fakeClock();
     const resumed: string[] = [];
     const ender = createSessionEnder(clock, async () => {}, async (tid) => (resumed.push(tid), true));
 
-    ender.promptStarted('T-1');
+    ender.promptStarted('T-1'); // the model may never prime
+    await flush();
+    expect(resumed).toEqual(['T-1']);
     advanceTo(1 * MIN);
     ender.turnEnded('T-1');
     advanceTo(10 * MIN);
     ender.promptStarted('T-1');
+    ender.promptStarted('T-2'); // another thread's first prompt
     await flush();
-    expect(resumed).toEqual([]);
+    expect(resumed).toEqual(['T-1', 'T-2']);
+  });
+
+  test('a first-prompt prime that cannot record yet is tried again when the turn ends', async () => {
+    const { clock } = fakeClock();
+    const results = [false, true];
+    const resumed: string[] = [];
+    const ender = createSessionEnder(clock, async () => {}, async (tid) => (resumed.push(tid), results.shift()!));
+
+    ender.promptStarted('T-1');
+    await flush();
+    ender.turnEnded('T-1');
+    await flush();
+    ender.promptStarted('T-1'); // recording: nothing to start
+    await flush();
+    expect(resumed).toEqual(['T-1', 'T-1']);
   });
 
   test('a failed end still resumes: the next prime records into whatever it left', async () => {
@@ -396,6 +415,28 @@ describe('bridge', () => {
     }
   });
 
+  test("in an orb a thread's first prompt runs `ox agent prime` for the thread, once its prompt is on disk (#2247)", async () => {
+    process.env.AMP_ORB = '1';
+    const ox = fakeOx();
+    try {
+      const { clock } = fakeClock();
+      const { amp, fire } = fakeAmp(workspace);
+      bridge(amp, clock);
+
+      fire('agent.start', { thread: { id: 'T-first' }, message: 'audit the open PRs' });
+
+      await waitFor(() => existsSync(ox.logOf('prime')), 'the first-prompt prime');
+      const call = readFileSync(ox.logOf('prime'), 'utf8');
+      expect(call).toContain('args=agent prime --format json\n');
+      expect(call).toContain('amp_thread_url=https://ampcode.com/threads/T-first\n');
+      const tail = JSON.parse(call.split('sidecar_tail=')[1].split('\n')[0]);
+      expect(tail).toMatchObject({ type: 'user', content: 'audit the open PRs' });
+    } finally {
+      ox.restore();
+      delete process.env.AMP_ORB;
+    }
+  });
+
   test('in an orb a reply after the idle end runs `ox agent prime` for the thread, once its prompt is on disk', async () => {
     process.env.AMP_ORB = '1';
     const ox = fakeOx();
@@ -405,6 +446,8 @@ describe('bridge', () => {
       bridge(amp, clock);
 
       fire('agent.start', { thread: { id: 'T-reply' }, message: 'rename the retry helper' });
+      await waitFor(() => existsSync(ox.logOf('prime')), 'the first-prompt prime');
+      rmSync(ox.logOf('prime'));
       advanceTo(30 * MIN);
       fire('agent.end', { thread: { id: 'T-reply' }, messages: [] });
       advanceTo(32 * MIN); // idle: the session ends
