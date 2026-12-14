@@ -57,3 +57,24 @@ func TestClearRecordingLiveFor_KeepsANewerRecordingsNoteInAnotherCache(t *testin
 	require.NoError(t, err, "the newer recording's note must survive")
 	assert.Equal(t, "ses_new", string(data))
 }
+
+// Failure prevented: a call without a project, agent or session ID wrote a
+// note no hook can match, or cleared the note of a recording that is still
+// live, so its later silent stop went unannounced.
+func TestRecordingLive_IncompleteInputsNeverWriteOrClear(t *testing.T) {
+	projectRoot, _ := setupRecordingTestWithSessionsBase(t, t.TempDir())
+	const agentID = "OxLive3"
+	require.NoError(t, MarkRecordingLive(projectRoot, agentID, "ses_live"))
+
+	assert.Error(t, MarkRecordingLive("", agentID, "ses_other"))
+	assert.Error(t, MarkRecordingLive(projectRoot, agentID, ""))
+	_, ok := RecordingLive("", agentID)
+	assert.False(t, ok, "a note was read without a project")
+	ClearRecordingLive("", agentID)
+	ClearRecordingLiveFor(projectRoot, agentID, "")
+	ClearRecordingLiveFor("", agentID, "ses_live")
+
+	id, ok := RecordingLive(projectRoot, agentID)
+	require.True(t, ok, "an incomplete clear removed the live note")
+	assert.Equal(t, "ses_live", id)
+}

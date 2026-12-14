@@ -214,3 +214,28 @@ func TestPromptAfterANamedAbortSaysNothing(t *testing.T) {
 
 	assert.NotContains(t, promptOutput(t, projectRoot, agentID), recordingStoppedText)
 }
+
+// Failure prevented: a live note left behind for an older recording, while a
+// newer recording for the same coworker runs, was announced as a stop, telling
+// a recorded coworker it was unrecorded.
+func TestPromptWithAStaleNoteBesideANewerRecordingSaysNothing(t *testing.T) {
+	projectRoot := primeLedgerFixture(t)
+	const agentID = "OxStaleNote"
+	older := startRecordingFor(t, projectRoot, agentID)
+	silentlyStop(t, projectRoot, agentID)
+	newer := startRecordingFor(t, projectRoot, agentID)
+	require.NotEqual(t, older.SessionID, newer.SessionID)
+	// a cache the hook reads still names the older recording
+	require.NoError(t, session.MarkRecordingLive(projectRoot, agentID, older.SessionID))
+
+	assert.NotContains(t, promptOutput(t, projectRoot, agentID), recordingStoppedText)
+}
+
+// Failure prevented: a prompt hook without a project or agent read some other
+// agent's note and announced its stop to the wrong conversation.
+func TestPromptWithoutProjectOrAgentSaysNothing(t *testing.T) {
+	var out bytes.Buffer
+	emitRecordingStoppedNotice(&out, "", "OxNoProject")
+	emitRecordingStoppedNotice(&out, t.TempDir(), "")
+	assert.Empty(t, out.String())
+}
