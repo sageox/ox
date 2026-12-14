@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Improved
+
+- New `ox init` repo markers omit your name and email. They include your verified GitHub username only when the repository's `origin` points to GitHub.
+
 ## [0.29.0] - 2026-12-10
 
 Record sessions from Antigravity, publish Attest runs straight from CI, and see who did what in a walkthrough. More of your sessions reach your team, including resumed conversations and long sessions where you typed little.
