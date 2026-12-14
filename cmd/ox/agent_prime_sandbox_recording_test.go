@@ -52,6 +52,9 @@ func TestPrimeReportsASandboxBlockedRecordingAndRecoversOutsideIt(t *testing.T) 
 	assert.Equal(t, prime.StartErrorWriteDenied, blocked.StartError)
 	assert.Contains(t, blocked.UserNotification, "outside the sandbox")
 	assert.Contains(t, blocked.UserNotification, "read-only mount", "a sandbox is not the only cause; the other remedy is named too")
+	// This fixture records into the ox cache, not the Ledger: advice that names
+	// only the Ledger sends the user to fix a folder that was never blocked.
+	assert.Contains(t, blocked.UserNotification, "ox cache", "the remedy names both places a recording can live")
 	assert.Contains(t, blocked.UserNotification, "Team context loaded")
 	active, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
 	require.NoError(t, err)

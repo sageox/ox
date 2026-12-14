@@ -2086,7 +2086,7 @@ func notRecordingNotice(err error) string {
 		// the sandbox, so the recovery is to rerun prime outside it. The errno
 		// cannot tell a sandbox from a read-only mount or plain permissions
 		// (Linux sandboxes report EACCES or EROFS too), so name both remedies.
-		return "[ox] Not recording: this process may not write the SageOx Ledger. Team context loaded; only recording failed. If an AI coworker sandbox blocks the write, run 'ox agent prime' again outside the sandbox (ask the user to approve it). Otherwise make the Ledger folder writable (it may be on a read-only mount) and prime again."
+		return "[ox] Not recording: this process may not write the SageOx session folder (in the Ledger, or in the ox cache under your home folder). Team context loaded; only recording failed. If an AI coworker sandbox blocks the write, run 'ox agent prime' again outside the sandbox (ask the user to approve it). Otherwise make that folder writable (it may be on a read-only mount) and prime again."
 	default:
 		// fixed words: the error can carry a path read from a marker in a
 		// repository-writable folder, and this notice becomes an agent instruction.
