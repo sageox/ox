@@ -1,0 +1,144 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"syscall"
+	"testing"
+
+	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/prime"
+	"github.com/sageox/ox/internal/session"
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// Failure prevented: under a Codex workspace-write sandbox the Ledger is
+// outside the writable roots, so recording cannot start, yet prime printed a
+// generic "startup failed, run ox doctor" (which fails the same way inside the
+// sandbox) and called recording "available" in the same breath (sageox/ox#2251).
+// Prime must name the cause and the recovery, and the recovery must work: the
+// same coworker primes again with write access and gets a recording.
+func TestPrimeReportsASandboxBlockedRecordingAndRecoversOutsideIt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("windows: chmod cannot make a directory unwritable")
+	}
+	projectRoot := primeLedgerFixture(t)
+	const agentID = "OxPrimeSandbox"
+
+	// the folder new recordings go in for this fixture (no explicit endpoint,
+	// so not the Ledger cache); a sandbox denies exactly this mkdir
+	repoID := config.GetRepoID(projectRoot)
+	require.NotEmpty(t, repoID)
+	sessionsDir := filepath.Join(session.GetContextPath(repoID), "sessions")
+	require.NoError(t, os.MkdirAll(sessionsDir, 0o755))
+	require.NoError(t, os.Chmod(sessionsDir, 0o555))
+	t.Cleanup(func() { _ = os.Chmod(sessionsDir, 0o755) })
+	// assert the isolation rather than assume it: root ignores mode bits
+	if probe := os.Mkdir(filepath.Join(sessionsDir, "probe"), 0o755); probe == nil {
+		t.Skip("this user can write a 0555 directory (root?); the sandbox cannot be simulated")
+	}
+
+	blocked := startSessionRecording(projectRoot, agentID, "codex", inheritedParent{}, "", "codex-thread-1")
+	require.NotNil(t, blocked, "a failed start must still report a status")
+	assert.False(t, blocked.Recording)
+	assert.Equal(t, prime.StartErrorWriteDenied, blocked.StartError)
+	assert.Contains(t, blocked.UserNotification, "outside the sandbox")
+	assert.Contains(t, blocked.UserNotification, "Team context loaded")
+	active, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	assert.Nil(t, active, "a blocked start must leave no recording behind")
+
+	// recovery: the same coworker primes again, now allowed to write
+	require.NoError(t, os.Chmod(sessionsDir, 0o755))
+	recovered := startSessionRecording(projectRoot, agentID, "codex", inheritedParent{}, "", "codex-thread-1")
+	require.NotNil(t, recovered)
+	assert.True(t, recovered.Recording, "priming again with write access must start the recording")
+	assert.Empty(t, recovered.StartError)
+	active, err = session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	require.NotNil(t, active, "the recovered recording must exist on disk")
+}
+
+// Failure prevented: a permission failure in any of its spellings fell to the
+// generic notice, which sends a sandboxed coworker to 'ox doctor', and that
+// fails for the same reason.
+func TestRecordingStartErrorCode_ClassifiesEveryWriteDenial(t *testing.T) {
+	path := "/data/sageox/ledgers/x/.sageox/cache/sessions/s"
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"EPERM from a sandbox", fmt.Errorf("create session dir=%s: %w", path, &fs.PathError{Op: "mkdir", Path: path, Err: syscall.EPERM}), prime.StartErrorWriteDenied},
+		{"EACCES from mode bits", fmt.Errorf("create session dir=%s: %w", path, &fs.PathError{Op: "mkdir", Path: path, Err: syscall.EACCES}), prime.StartErrorWriteDenied},
+		{"EROFS from a read-only mount", fmt.Errorf("create session dir=%s: %w", path, &fs.PathError{Op: "mkdir", Path: path, Err: syscall.EROFS}), prime.StartErrorWriteDenied},
+		{"held session folder", fmt.Errorf("%w: path=/y", session.ErrHeldSessionPath), prime.StartErrorHeldSessionPath},
+		{"quarantined session folder", fmt.Errorf("%w: path=/y", session.ErrQuarantinedSessionPath), prime.StartErrorQuarantinedPath},
+		{"anything else", errors.New("disk on fire"), prime.StartErrorStartupFailed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, recordingStartErrorCode(tc.err))
+			notice := notRecordingNotice(tc.err)
+			assert.Contains(t, notice, "Not recording")
+			assert.NotContains(t, notice, path, "the notice never carries error text")
+		})
+	}
+}
+
+// Failure prevented: when recording failed, <session-context> simply omitted
+// the recording attribute, which reads the same as a healthy prime, so a
+// coworker had no machine-readable sign that only priming succeeded.
+func TestPrimeXML_SessionContextStatesRecordingOutcome(t *testing.T) {
+	re := regexp.MustCompile(`<session-context[^>]*>`)
+	cases := []struct {
+		name    string
+		session *sessionStatus
+		want    []string
+		notWant []string
+	}{
+		{
+			name:    "start failed in a sandbox",
+			session: &sessionStatus{Recording: false, StartError: prime.StartErrorWriteDenied},
+			want:    []string{`recording="false"`, `recording_error="write_denied"`},
+			notWant: []string{`recording="true"`},
+		},
+		{
+			name:    "not recording, no failure",
+			session: &sessionStatus{Recording: false},
+			want:    []string{`recording="false"`},
+			notWant: []string{`recording="true"`, `recording_error=`},
+		},
+		{
+			name:    "recording",
+			session: &sessionStatus{Recording: true, Mode: "auto"},
+			want:    []string{`recording="true"`},
+			notWant: []string{`recording="false"`, `recording_error=`},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			cmd := &cobra.Command{}
+			cmd.SetOut(&buf)
+			_, err := outputAgentPrimeXML(cmd, agentPrimeOutput{AgentID: "Oxtest", Status: "fresh", Session: tc.session})
+			require.NoError(t, err)
+			tag := re.FindString(buf.String())
+			require.NotEmpty(t, tag, "prime must render <session-context>")
+			for _, w := range tc.want {
+				assert.Contains(t, tag, w)
+			}
+			for _, w := range tc.notWant {
+				assert.NotContains(t, tag, w)
+			}
+		})
+	}
+}

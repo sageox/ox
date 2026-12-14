@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/sageox/agentx"
@@ -1011,6 +1013,10 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 	}
 	if output.Session != nil && output.Session.Recording {
 		notifParts = append(notifParts, "Session recording: active — discussions may be shared with teammates")
+	} else if output.Session != nil && output.Session.StartError != "" {
+		// never "available" right after a failed start: the coworker relays
+		// this line, and "available" reads as "nothing went wrong"
+		notifParts = append(notifParts, "Session recording: failed to start")
 	} else {
 		notifParts = append(notifParts, "Session recording: available (ox agent session start)")
 	}
@@ -1972,6 +1978,7 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 			Mode:             resolved.Mode,
 			Source:           string(resolved.Source),
 			UserNotification: notRecordingNotice(err),
+			StartError:       recordingStartErrorCode(err),
 		}
 	}
 
@@ -2067,16 +2074,37 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 // notRecordingNotice words why a recording could not start, for the coworker.
 // Prime reports it and carries on: prime never depends on recording state.
 func notRecordingNotice(err error) string {
-	switch {
-	case errors.Is(err, session.ErrQuarantinedSessionPath):
+	switch recordingStartErrorCode(err) {
+	case prime.StartErrorQuarantinedPath:
 		return "[ox] Not recording: an earlier recording held back for review occupies this minute's session folder. Prime again in a minute, or run 'ox doctor' to review it."
-	case errors.Is(err, session.ErrHeldSessionPath):
+	case prime.StartErrorHeldSessionPath:
 		return "[ox] Not recording: a session you kept on this machine occupies this minute's session folder. Prime again in a minute, or run 'ox session list' to see it."
+	case prime.StartErrorWriteDenied:
+		// The usual cause is an AI coworker sandbox (Codex workspace-write)
+		// whose writable roots stop at the repository, while the Ledger lives
+		// under the user's data folder. 'ox doctor' fails the same way inside
+		// the sandbox, so the recovery is to rerun prime outside it.
+		return "[ox] Not recording: this process may not write the SageOx Ledger, usually because an AI coworker sandbox blocks it. Team context loaded; only recording failed. To record, run 'ox agent prime' again outside the sandbox (ask the user to approve it)."
 	default:
 		// fixed words: the error can carry a path read from a marker in a
 		// repository-writable folder, and this notice becomes an agent instruction.
 		// The detail is on stderr (see the caller) and in `ox doctor`.
 		return "[ox] Not recording: session startup failed. Run 'ox doctor' to diagnose."
+	}
+}
+
+// recordingStartErrorCode maps a recording start failure to a fixed code.
+// EROFS is listed apart because it does not match fs.ErrPermission.
+func recordingStartErrorCode(err error) string {
+	switch {
+	case errors.Is(err, session.ErrQuarantinedSessionPath):
+		return prime.StartErrorQuarantinedPath
+	case errors.Is(err, session.ErrHeldSessionPath):
+		return prime.StartErrorHeldSessionPath
+	case errors.Is(err, fs.ErrPermission), errors.Is(err, syscall.EROFS):
+		return prime.StartErrorWriteDenied
+	default:
+		return prime.StartErrorStartupFailed
 	}
 }
 
