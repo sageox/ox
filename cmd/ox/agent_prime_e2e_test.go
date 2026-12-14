@@ -492,3 +492,40 @@ func TestRunAgentPrime_RemindsOfHeldSessions(t *testing.T) {
 	require.NoError(t, os.RemoveAll(held.SessionPath))
 	assert.Empty(t, notices(prime()), "no reminder once none remain")
 }
+
+// Someone who turned murmurs off has to hear that from prime in every format,
+// because the committed AGENTS.md section asks for them. Buzz sessions get a
+// second request to publish, which must go quiet too.
+func TestRunAgentPrime_MurmurOptOut(t *testing.T) {
+	initializedE2E(t)
+	userConfig := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(userConfig, []byte("murmur_send: manual\n"), 0o600))
+	t.Setenv(config.EnvUserConfig, userConfig)
+	t.Setenv("ORCHESTRATOR_ENV", "buzz")
+
+	cmd := agentPrimeCmd
+	t.Cleanup(func() {
+		_ = cmd.Flags().Set("agent", "")
+		_ = cmd.Flags().Set("format", "")
+		_ = cmd.Flags().Set("text", "false")
+		cmd.SetOut(nil)
+		cmd.SetErr(nil)
+	})
+	prime := func(flag, value string) string {
+		var buf bytes.Buffer
+		cmd.SetOut(&buf)
+		cmd.SetErr(&buf)
+		require.NoError(t, cmd.Flags().Set("agent", "claude-code"))
+		require.NoError(t, cmd.Flags().Set("format", ""))
+		require.NoError(t, cmd.Flags().Set(flag, value))
+		require.NoError(t, runAgentPrime(cmd, nil))
+		return buf.String()
+	}
+
+	xml := prime("format", "xml")
+	assert.Contains(t, xml, "Murmuring is MANUAL")
+	assert.Contains(t, xml, "Running under Buzz")
+	assert.NotContains(t, xml, "Publish your own WIP")
+
+	assert.Contains(t, prime("text", "true"), "Murmuring is MANUAL")
+}

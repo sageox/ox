@@ -37,7 +37,7 @@ func TestFindSessionFile_ResumedSessionInOldBucket(t *testing.T) {
 	}
 
 	write(repo, filepath.Join(repo, "subdir"))
-	got, _, err := findSessionFile(repo, "", "", id)
+	got, _, err := findSessionFile(repo, "", "", id, time.Time{})
 	if err != nil || got != path {
 		t.Fatalf("resumed session: got %q, %v; want %q", got, err, path)
 	}
@@ -50,7 +50,7 @@ func TestFindSessionFile_ResumedSessionInOldBucket(t *testing.T) {
 	if err := os.WriteFile(duplicate, []byte(fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q}\n", id, repo)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, _, err := findSessionFile(repo, "", "", id); err == nil {
+	if got, _, err := findSessionFile(repo, "", "", id, time.Time{}); err == nil {
 		t.Fatalf("ambiguous native session returned %q", got)
 	}
 	if err := os.Remove(duplicate); err != nil {
@@ -59,11 +59,11 @@ func TestFindSessionFile_ResumedSessionInOldBucket(t *testing.T) {
 	// A transcript that also worked in the parent cannot be assigned wholesale
 	// to the child repo, even when its filename matches the exact session ID.
 	write(repo, filepath.Dir(repo))
-	if got, _, err := findSessionFile(repo, "", "", id); err == nil {
+	if got, _, err := findSessionFile(repo, "", "", id, time.Time{}); err == nil {
 		t.Fatalf("mixed-repo session returned %q", got)
 	}
 	write(filepath.Join(home, "work", "monorepo-other"))
-	if got, _, err := findSessionFile(repo, "", "", id); err == nil {
+	if got, _, err := findSessionFile(repo, "", "", id, time.Time{}); err == nil {
 		t.Fatalf("sibling repo session returned %q", got)
 	}
 }
@@ -91,11 +91,11 @@ func TestFindSessionFile_OwnBucketRejectsForeignAndMissingMetadata(t *testing.T)
 		if err := os.WriteFile(path, []byte(records), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got, _, err := findSessionFile(repo, "", "", id); err == nil {
+		if got, _, err := findSessionFile(repo, "", "", id, time.Time{}); err == nil {
 			t.Fatalf("own-bucket direct lookup accepted invalid metadata: %q", got)
 		}
 		// The timestamp fallback must enforce the same boundary.
-		if got, _, err := findSessionFile(repo, "", "", ""); err == nil {
+		if got, _, err := findSessionFile(repo, "", "", "", time.Time{}); err == nil {
 			t.Fatalf("own-bucket time lookup accepted invalid metadata: %q", got)
 		}
 	}
@@ -125,7 +125,7 @@ func TestFindSessionFile_TimestampFallbackSkipsForeignNewest(t *testing.T) {
 	if err := os.WriteFile(bad, []byte(fmt.Sprintf("{\"type\":\"user\",\"sessionId\":\"bad\",\"cwd\":%q}\n", filepath.Join(home, "repo-b"))), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, _, err := findSessionFile(repo, "", "", "")
+	got, _, err := findSessionFile(repo, "", "", "", time.Time{})
 	if err != nil || got != good {
 		t.Fatalf("time lookup chose %q, %v; want %q", got, err, good)
 	}
@@ -173,10 +173,10 @@ func TestFindSessionFile_ExactIDDoesNotFallBackToNewest(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ownDir, "other.jsonl"), []byte(other), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, _, err := findSessionFile(repo, "", "", ""); err != nil || filepath.Base(got) != "other.jsonl" {
+	if got, _, err := findSessionFile(repo, "", "", "", time.Time{}); err != nil || filepath.Base(got) != "other.jsonl" {
 		t.Fatalf("precondition: the unscoped lookup must accept the fixture, got %q, error %v", got, err)
 	}
-	if got, _, err := findSessionFile(repo, "", "", "missing"); err == nil {
+	if got, _, err := findSessionFile(repo, "", "", "missing", time.Time{}); err == nil {
 		t.Fatalf("different session returned %q", got)
 	}
 }
@@ -208,7 +208,7 @@ func TestFindSessionFile_AgentScopedLookupKeepsTheRecordingBoundary(t *testing.T
 	if err := os.WriteFile(other, []byte(fmt.Sprintf("{\"type\":\"user\",\"sessionId\":\"other\",\"cwd\":%q,\"message\":{\"role\":\"user\",\"content\":\"Agent OxOther\"}}\n", repo)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, offset, err := findSessionFile(repo, "OxSelected", since.Format(time.RFC3339), "")
+	got, offset, err := findSessionFile(repo, "OxSelected", since.Format(time.RFC3339), "", time.Time{})
 	if err != nil || got != owned || offset != int64(len(before)) {
 		t.Fatalf("agent-scoped lookup: got %q at %d, error %v; want %q at %d", got, offset, err, owned, len(before))
 	}
@@ -239,7 +239,7 @@ func TestFindSessionFile_AbsentProjectDirectoryDoesNotGuess(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"", "77b16b24-5b7d-4598-aacf-4c9afeb4b5ca"} {
-		got, _, err := findSessionFile(repo, "", "", id)
+		got, _, err := findSessionFile(repo, "", "", id, time.Time{})
 		if err == nil || got != "" {
 			t.Fatalf("missing Claude project directory returned %q for native ID %q: %v", got, id, err)
 		}
@@ -300,7 +300,7 @@ func TestFindSessionFile_SessionInALinkedWorktreeOfTheRepo(t *testing.T) {
 		}
 	}
 	writeTurns()
-	got, _, err := findSessionFile(repo, "", "", id)
+	got, _, err := findSessionFile(repo, "", "", id, time.Time{})
 	if err != nil || got != path {
 		t.Fatalf("worktree session: got %q, %v; want %q", got, err, path)
 	}
@@ -309,7 +309,7 @@ func TestFindSessionFile_SessionInALinkedWorktreeOfTheRepo(t *testing.T) {
 	git(repo, "worktree", "remove", "--force", wt)
 	git(other, "worktree", "add", "-q", "-b", "wt", wt)
 	writeTurns()
-	if got, _, err := findSessionFile(repo, "", "", id); err == nil {
+	if got, _, err := findSessionFile(repo, "", "", id, time.Time{}); err == nil {
 		t.Fatalf("another repository's worktree inside this one returned %q", got)
 	}
 }
@@ -356,7 +356,7 @@ func TestFindSessionFile_SessionInAWorktreeOutsideTheRepo(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, root := range []string{repo, wt} {
-		got, _, err := findSessionFile(root, "", "", id)
+		got, _, err := findSessionFile(root, "", "", id, time.Time{})
 		if err != nil || got != path {
 			t.Fatalf("from %s: got %q, %v; want %q", root, got, err, path)
 		}
@@ -373,7 +373,7 @@ func TestFindSessionFile_SessionInAWorktreeOutsideTheRepo(t *testing.T) {
 	if err := os.WriteFile(path, []byte(turns), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = findSessionFile(repo, "", "", id)
+	_, _, err = findSessionFile(repo, "", "", id, time.Time{})
 	if err == nil || !strings.Contains(err.Error(), "not accepted") || !strings.Contains(err.Error(), path) {
 		t.Fatalf("a refused transcript must be named with the reason, got %v", err)
 	}
@@ -453,13 +453,13 @@ func TestFindSessionFile_WorktreeSessionThatVisitsANotesFolder(t *testing.T) {
 	}
 	writeTurns(notes)
 	for _, root := range []string{repo, wt} {
-		if got, _, err := findSessionFile(root, "", "", id); err != nil || got != path {
+		if got, _, err := findSessionFile(root, "", "", id, time.Time{}); err != nil || got != path {
 			t.Fatalf("from %s: got %q, %v; want %q", root, got, err, path)
 		}
 	}
 
 	writeTurns(other)
-	_, _, err := findSessionFile(repo, "", "", id)
+	_, _, err := findSessionFile(repo, "", "", id, time.Time{})
 	if err == nil {
 		t.Fatal("a session that stepped into another repository was accepted")
 	}

@@ -139,11 +139,17 @@ func TestSettingsFetcher_Fetch_CachesResult(t *testing.T) {
 	}
 }
 
-func TestSettingsFetcher_Fetch_DeduplicatesWithinMaxAge(t *testing.T) {
+// The startup fetch and the first hourly tick must each reach the server.
+// Failure prevented: a skip window as long as the tick interval swallowed the
+// first tick, so a server-side flag change took two hours to reach the daemon.
+func TestSettingsFetcher_Fetch_EachCallRefreshes(t *testing.T) {
 	called := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called++
-		json.NewEncoder(w).Encode(flags.CLISettingsResponse{})
+		// the rollout flag turns on between the two fetches
+		json.NewEncoder(w).Encode(flags.CLISettingsResponse{
+			Features: flags.CLIFeatures{SessionStreaming: boolPtr(called > 1)},
+		})
 	}))
 	defer srv.Close()
 
@@ -154,14 +160,14 @@ func TestSettingsFetcher_Fetch_DeduplicatesWithinMaxAge(t *testing.T) {
 		return "test-token"
 	})
 
-	// first fetch succeeds
-	f.Fetch(context.Background())
-	// second fetch within CLISettingsMaxAge is deduped
-	f.Fetch(context.Background())
+	f.Fetch(context.Background()) // startup fetch
+	f.Fetch(context.Background()) // first tick
 
-	if called != 1 {
-		t.Fatalf("expected 1 API call (dedup), got %d", called)
-	}
+	require.Equal(t, 2, called)
+	cached, err := flags.LoadCachedSettings(srv.URL)
+	require.NoError(t, err)
+	require.NotNil(t, cached)
+	require.Equal(t, boolPtr(true), cached.Features.SessionStreaming)
 }
 
 func TestSettingsFetcher_Fetch_SkipsWithoutAuthToken(t *testing.T) {

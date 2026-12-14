@@ -787,11 +787,16 @@ func TestRunWithArgs_FindSession_AcceptsValid(t *testing.T) {
 			if p.RepoRoot != tmpDir {
 				t.Errorf("RepoRoot = %q, want %q", p.RepoRoot, tmpDir)
 			}
+			// where the recording began decides which records judge ownership
+			if p.StartedAt != "2026-01-01T00:05:00.123456789Z" {
+				t.Errorf("StartedAt = %q", p.StartedAt)
+			}
 			return &adapterprotocol.FindSessionResult{SessionFile: "/tmp/session.jsonl"}, nil
 		},
 	}
 	err := adapterruntime.RunWithArgs(cfg, []string{
 		"find-session", "--repo-root", tmpDir, "--agent-id", "test", "--since", "2026-01-01T00:00:00Z",
+		"--started-at", "2026-01-01T00:05:00.123456789Z",
 	}, nil, &stdout)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)

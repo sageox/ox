@@ -787,6 +787,51 @@ func TestPresence_SharedCases(t *testing.T) {
 	}
 }
 
+// TestPresence_AvatarCases runs the avatar cases every reader shares, through
+// the peer a service names.
+// Failure prevented: the review server hands the page a picture address the
+// package refuses (plain http, an inline image, one with credentials), or a
+// bad address costs a peer its cursor.
+func TestPresence_AvatarCases(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(packageDir, "..", "..", "pkg", "planreview", "testdata", "presence", "avatars.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases struct {
+		Valid   []string                   `json:"valid"`
+		Invalid map[string]json.RawMessage `json:"invalid"`
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	if len(cases.Valid) == 0 || len(cases.Invalid) == 0 {
+		t.Fatal("no cases")
+	}
+	peer := func(avatar json.RawMessage) []byte {
+		return []byte(`{"id":"c1","name":"Dana","user":"u1","revision":"r1","at":null,"avatar":` + string(avatar) + `}`)
+	}
+	for _, v := range cases.Valid {
+		quoted, _ := json.Marshal(v)
+		p, ok := parsePresencePeer(peer(quoted))
+		if !ok || string(p.Avatar) != v {
+			t.Errorf("valid avatar %q: kept=%v avatar=%q", v, ok, p.Avatar)
+		}
+	}
+	for name, v := range cases.Invalid {
+		// text it will not load, or no text at all: the avatar goes and the peer stays
+		p, ok := parsePresencePeer(peer(v))
+		if !ok {
+			t.Errorf("%s: a bad avatar cost the peer its place", name)
+		}
+		if p.Avatar != "" {
+			t.Errorf("%s: kept avatar %q", name, p.Avatar)
+		}
+		if out, _ := json.Marshal(p); bytes.Contains(out, []byte("avatar")) {
+			t.Errorf("%s: relayed an avatar field: %s", name, out)
+		}
+	}
+}
+
 // TestReadSSE_FramesEvents reads the event stream shapes a service can send.
 // Failure prevented: a keepalive, a CRLF line ending or a multi-line data
 // field is read as an event, or splits or drops one.

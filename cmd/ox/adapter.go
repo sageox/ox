@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	adapter "github.com/sageox/ox/internal/adapter"
@@ -80,23 +81,23 @@ func userLocalAdaptersDir() (string, error) {
 	}
 }
 
-// isBundledAdapter returns true if the adapter binary lives alongside the ox binary.
+// bundledAdapterDirs is a seam for tests, which need the directories of a
+// symlinked launcher; the test binary is not run through one.
+var bundledAdapterDirs = adapters.BundledAdapterDirs
+
+// isBundledAdapter returns true if the adapter binary lives in a directory
+// adapters.BundledAdapterDirs returns, which includes the real binary's
+// directory when ox is run through a symlinked launcher.
 func isBundledAdapter(binaryPath string) bool {
-	oxExe, err := os.Executable()
-	if err != nil {
-		return false
-	}
-	// resolve symlinks for accurate comparison
-	oxDir := filepath.Dir(oxExe)
-	adapterDir := filepath.Dir(binaryPath)
-
-	oxDirResolved, _ := filepath.EvalSymlinks(oxDir)
-	adapterDirResolved, _ := filepath.EvalSymlinks(adapterDir)
-
-	if oxDirResolved != "" && adapterDirResolved != "" {
-		return oxDirResolved == adapterDirResolved
-	}
-	return oxDir == adapterDir
+	// The directory as discovery listed it, which os.Remove resolves the same
+	// way: filepath.Dir would clean "link/.." away before following the link.
+	// Compared with SameFile, as EvalSymlinks leaves a relative entry like "."
+	// relative.
+	adapterDir, err := os.Stat(strings.TrimSuffix(binaryPath, filepath.Base(binaryPath)))
+	return err == nil && slices.ContainsFunc(bundledAdapterDirs(), func(dir string) bool {
+		fi, err := os.Stat(dir)
+		return err == nil && os.SameFile(fi, adapterDir)
+	})
 }
 
 // --- ox adapter list ---

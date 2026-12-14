@@ -637,6 +637,11 @@ type FindSessionParams struct {
 	RepoRoot       string `json:"repo_root"`
 	Since          string `json:"since"`                      // RFC3339
 	AgentSessionID string `json:"agent_session_id,omitempty"` // native session ID from agent, enables direct file lookup
+	// StartedAt is when the recording began (RFC3339 with fraction), for an
+	// adapter that judges a transcript by what the recording can capture: the
+	// records before the first one stamped after it predate the recording.
+	// Empty judges the whole transcript.
+	StartedAt string `json:"started_at,omitempty"`
 }
 
 // FindSessionResult is the result for the find-session serve method.

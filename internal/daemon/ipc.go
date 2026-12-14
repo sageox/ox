@@ -1943,6 +1943,16 @@ func NewClientForCurrentRepoWithTimeout(timeout time.Duration) *Client {
 	}
 }
 
+// NewClientForRepoWithTimeout creates an IPC client bound explicitly to
+// repoRoot's daemon (rather than the process working directory). When repoRoot
+// is empty it behaves identically to NewClientForCurrentRepoWithTimeout.
+func NewClientForRepoWithTimeout(repoRoot string, timeout time.Duration) *Client {
+	return &Client{
+		socketPath: resolveSocketPathForRepo(repoRoot),
+		timeout:    timeout,
+	}
+}
+
 // NewClientWithSocket creates an IPC client for a specific socket path.
 // Used when connecting to daemons for other workspaces.
 func NewClientWithSocket(socketPath string) *Client {

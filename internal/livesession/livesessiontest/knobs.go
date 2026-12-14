@@ -246,6 +246,22 @@ func (s *Server) ClosedWith(cnv string) (Closed, bool) {
 	return Closed{}, false
 }
 
+// Verdict is the quality category the newest accepted close of cnv carried, a
+// repeated close included; "" when none carried one.
+func (s *Server) Verdict(cnv string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c := s.convs[cnv]; c != nil {
+		return c.verdict
+	}
+	return ""
+}
+
+// AdmitOnlyShared answers, while on, every open whose quality_category is not
+// share 403 feature_off (action stop), creating nothing: api-go's rule for an
+// AI teammate's open, a repeat included.
+func (s *Server) AdmitOnlyShared(on bool) { s.set(func() { s.admitOnlyShared = on }) }
+
 // OpenedWith returns the newest open request the server accepted for cnv, as
 // it decoded it from the wire.
 func (s *Server) OpenedWith(cnv string) (sessionstream.OpenSessionRequest, bool) {

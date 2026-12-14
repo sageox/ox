@@ -53,4 +53,6 @@ func TestUpdateMarkerWithCachedURLs_WritesNoTeamURLs(t *testing.T) {
 	}
 	assert.Equal(t, ledgerURL, marker["ledger_url"])
 	assert.Equal(t, "octocat", marker["init_by_github"])
+	assert.NotContains(t, marker, "init_by_name")
+	assert.NotContains(t, marker, "init_by_email")
 }

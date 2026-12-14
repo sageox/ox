@@ -21,10 +21,9 @@ type SettingsFetcher struct {
 	endpoint     string // normalized project endpoint
 	getAuthToken func(destination string) string
 
-	mu        sync.Mutex
-	last      *flags.CLISettingsResponse
-	lastFetch time.Time
-	lastErr   error
+	mu      sync.Mutex
+	last    *flags.CLISettingsResponse
+	lastErr error
 }
 
 // NewSettingsFetcher creates a fetcher for the given project endpoint.
@@ -41,16 +40,8 @@ func (f *SettingsFetcher) SetAuthTokenGetter(fn func(destination string) string)
 }
 
 // Fetch calls GET /api/v1/cli/settings and caches the result to disk.
-// Safe to call concurrently; deduplicates within CLISettingsMaxAge.
+// Safe to call concurrently.
 func (f *SettingsFetcher) Fetch(ctx context.Context) {
-	f.mu.Lock()
-	if !f.lastFetch.IsZero() && time.Since(f.lastFetch) < flags.CLISettingsMaxAge {
-		f.mu.Unlock()
-		return // dedup: too soon since last fetch
-	}
-	f.lastFetch = time.Now()
-	f.mu.Unlock()
-
 	token := f.resolveAuthToken()
 	if token == "" {
 		f.logger.Debug("settings fetch skipped: no auth token")

@@ -300,9 +300,15 @@ present only for team-workspace sessions; adapters that don't need team scoping 
   "repo_id":   "a1b2c3d4e5f6...",
   "team_id":   "team_xyz",
   "repo_root": "/path/to/repo",
-  "since":     "2026-04-02T10:00:00Z"
+  "since":     "2026-04-02T10:00:00Z",
+  "started_at": "2026-04-02T10:05:00.123456789Z"
 }}
 ```
+
+`started_at` (optional; `--started-at` in one-shot mode) is when the recording began. The
+claude-code adapter, which checks that a transcript belongs to the repo, judges only what was
+written after it: a conversation resumed in this repo from another folder holds that folder's turns
+before then. With no `started_at` it judges the whole transcript.
 
 ```json
 {"id":1,"result":{"session_file":"/Users/user/.claude/projects/abc123/session.jsonl","offset":512}}

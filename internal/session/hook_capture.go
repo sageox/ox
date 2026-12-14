@@ -295,6 +295,7 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 			AgentID:        agentID,
 			AgentSessionID: state.AgentSessionID,
 			Since:          state.StartedAt.Add(-5 * time.Minute),
+			StartedAt:      state.StartedAt,
 		})
 		if findErr == nil && sf == "" || errors.Is(findErr, adapters.ErrSessionNotFound) {
 			slog.Info("hook: session file not found", "agentID", agentID, "adapter", state.AdapterName, "repo", repoRoot, "err", findErr)
@@ -368,9 +369,11 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 			// make every read skip the first bytes of the new transcript, and
 			// every ownership check start mid-record. Unpersisted, the append
 			// below would commit the new file's cursor against the old file.
-			// The new file has no start boundary: what it holds from before the
-			// recording is told apart by time alone, titles included. Positions
-			// recorded against the old file (pause spans) place nothing in it.
+			// The new file gets no start boundary, derived or otherwise
+			// (DeriveStartBoundary is for a recording's first transcript): what
+			// it holds from before the recording is told apart by time alone,
+			// titles included. Positions recorded against the old file (pause
+			// spans) place nothing in it.
 			if err := UpdateRecordingStateForAgent(projectRoot, agentID, func(s *RecordingState) {
 				s.SessionFile = sf
 				s.SourceOffset = 0 // reset offset for new file
@@ -386,6 +389,21 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 			state.StartOffset = 0
 			state.StartOffsetKnown = false
 			state.TranscriptEpoch++
+		}
+	}
+
+	// A recording reading its first transcript for the first time starts where
+	// it began, and keeps that start before any byte is read: a cursor committed
+	// past a start the recording does not keep would leave stop and recovery
+	// checking the turns before it from the top of the file.
+	if began, err := DeriveStartBoundary(projectRoot, state); err != nil {
+		slog.Info("hook: where the recording began in its transcript could not be read", "agentID", agentID, "file", state.SessionFile, "error", err)
+		markStatus("read-error")
+		return result, nil
+	} else if began {
+		if err := KeepStartBoundary(state); err != nil {
+			result.Status = "checkpoint-failed"
+			return result, fmt.Errorf("keep where the recording began in its transcript: %w", err)
 		}
 	}
 
@@ -632,16 +650,64 @@ func RecordingStartedBoundary(state *RecordingState) bool {
 	return state.StartOffset > 0 || state.StartOffsetKnown
 }
 
-// rawNeedsHeader reports whether raw.jsonl has no content yet, so its header
-// must be written before the first entry. A zero-byte file counts: a crash can
-// leave one behind.
+// DeriveStartBoundary gives a Claude Code recording that has no start boundary
+// and has read none of its first transcript (SessionFile, TranscriptEpoch 0)
+// the boundary it began at: the first record stamped after StartedAt
+// (claudesource.RecordingStart). A
+// conversation resumed here, from this folder or another, holds turns from
+// before then, which the recording never captures (CapturedAfterStart). With
+// the boundary its reads and ownership checks start past them, as from a
+// boundary measured when a recording starts, and the title in effect there
+// counts as already sent (seedTitle). A transcript with no record stamped at
+// or before StartedAt gets no boundary, so it keeps the whole-file check. It
+// reports whether it set one.
+func DeriveStartBoundary(projectRoot string, state *RecordingState) (bool, error) {
+	if adapters.CanonicalAdapterName(state.AdapterName) != "claude-code" || state.SessionFile == "" ||
+		RecordingStartedBoundary(state) || state.SourceOffset != 0 || state.TranscriptEpoch != 0 {
+		return false, nil
+	}
+	start, err := claudesource.RecordingStart(state.SessionFile, state.StartedAt)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil // gone: the stat each caller takes before its read reports it
+	}
+	if err != nil || start == 0 {
+		return false, err
+	}
+	// the cursor moves to the start, so it is pinned there as every commit that
+	// moves it is: a transcript later replaced under it is reconciled, not read
+	// from an offset that no longer names a record
+	mark, err := NewCursorMark(state, start)
+	if err != nil {
+		return false, err
+	}
+	state.StartOffset, state.StartOffsetKnown, state.SourceOffset, state.CursorMark = start, true, start, mark
+	seedTitle(projectRoot, state)
+	return true, nil
+}
+
+// KeepStartBoundary saves the transcript and start boundary DeriveStartBoundary
+// gave state to its recording on disk, which a batch reads and commits its
+// cursor against.
+func KeepStartBoundary(state *RecordingState) error {
+	return UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *RecordingState) {
+		s.SessionFile = state.SessionFile
+		s.StartOffset, s.StartOffsetKnown, s.SourceOffset = state.StartOffset, state.StartOffsetKnown, state.SourceOffset
+		s.CursorMark = state.CursorMark
+		s.LastTitleSHA256, s.StartTitleSHA256 = state.LastTitleSHA256, state.StartTitleSHA256
+	})
+}
+
 // bindHookTranscript binds the transcript Claude Code named on a hook's stdin
 // to state's recording, on every hook: a recording active before the binding
 // existed, one started by hand with its transcript already set, and one whose
 // last bind failed all bind at their next hook. It binds only a transcript
 // inside Claude Code's own root that passes Claude Code's ownership check for
-// this repository and stdin's session. Failures cost the recording its daemon
-// catch-up only, never this capture, so they are logged and the hook goes on.
+// this repository and stdin's session, over what the recording can capture:
+// from its start boundary when it began in this transcript, as finalize checks
+// it, else from the first record stamped after it started. A conversation
+// resumed here from another folder holds that folder's turns before then.
+// Failures cost the recording its daemon catch-up only, never this capture, so
+// they are logged and the hook goes on.
 func bindHookTranscript(ctx context.Context, state *RecordingState, repoRoot string, t HookTranscript) {
 	ids := []any{"session_id", state.SessionID, "agent_id", state.AgentID, "session", filepath.Base(state.SessionPath)}
 	if t.Path == "" {
@@ -668,7 +734,15 @@ func bindHookTranscript(ctx context.Context, state *RecordingState, repoRoot str
 	if entry.Source == canonicalPath(source) {
 		return // bound already: every hook after the first ends here
 	}
-	if err := claudesource.Validate(source, repoRoot, t.SessionID); err != nil {
+	if RecordingStartedBoundary(state) && canonicalPath(state.SessionFile) == canonicalPath(source) {
+		var snapshot os.FileInfo
+		if snapshot, err = claudesource.Snapshot(source); err == nil {
+			err = claudesource.ValidateRecorded(source, repoRoot, t.SessionID, state.StartOffset, snapshot)
+		}
+	} else {
+		err = claudesource.ValidateStartedAt(source, repoRoot, t.SessionID, state.StartedAt)
+	}
+	if err != nil {
 		slog.WarnContext(ctx, "session_source_bind_refused", append(ids, "transcript", source, "error", err)...)
 		return
 	}
@@ -679,6 +753,9 @@ func bindHookTranscript(ctx context.Context, state *RecordingState, repoRoot str
 	slog.InfoContext(ctx, "session_source_bound", append(ids, "transcript", source, "previous", entry.Source)...)
 }
 
+// rawNeedsHeader reports whether raw.jsonl has no content yet, so its header
+// must be written before the first entry. A zero-byte file counts: a crash can
+// leave one behind.
 func rawNeedsHeader(rawPath string) (bool, error) {
 	info, err := os.Stat(rawPath)
 	if errors.Is(err, fs.ErrNotExist) {

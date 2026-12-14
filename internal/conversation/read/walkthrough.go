@@ -112,6 +112,9 @@ type WalkthroughData struct {
 	// PointerGaps are spans in the window when the pointer was outside the
 	// captured window or area: nothing was pointed at there, as far as anyone knows.
 	PointerGaps []WalkthroughGap `json:"pointer_gaps,omitempty"`
+	// Participants lists who was in a live walkthrough session; empty for a
+	// single-presenter take. Playback data only.
+	Participants []WalkthroughParticipant `json:"participants,omitempty"`
 
 	// Joined is true when Moments came from playback data rather than the
 	// reader's own layers; the text renderer and the guidance read it.
@@ -197,6 +200,11 @@ type WalkthroughMoment struct {
 	Then     *MomentOutcome   `json:"then,omitempty"`
 	Focus    *PlaybackImage   `json:"focus_image,omitempty"`
 	Overview *PlaybackImage   `json:"overview_image,omitempty"`
+	// Actor is who made the moment with their pointer, in a live session.
+	Actor *WalkthroughActor `json:"actor,omitempty"`
+	// Speaker is the transcript's voice for Said (its Voice ID, or
+	// "Unknown"). It is never taken from Actor: who clicked is not who spoke.
+	Speaker string `json:"speaker,omitempty"`
 
 	// AtMS is At in milliseconds, for renderers that print a coarser clock.
 	AtMS int64 `json:"-"`

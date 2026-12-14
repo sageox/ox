@@ -274,9 +274,10 @@ func newImportFixture(t *testing.T) *importFixture {
 		t.Setenv(key, t.TempDir())
 	}
 	t.Setenv("SAGEOX_DAEMON", "false")
-	claudeDir, codexHome := t.TempDir(), t.TempDir()
+	claudeDir, codexHome, agyDir := t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
 	t.Setenv("CODEX_HOME", codexHome)
+	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", agyDir)
 	priorDir := gitserver.TestSetConfigDirOverride(t.TempDir())
 	t.Cleanup(func() { gitserver.TestSetConfigDirOverride(priorDir) })
 	priorStorage := gitserver.TestSetForceFileStorage(true)

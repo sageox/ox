@@ -312,6 +312,40 @@ func TestTheSweepFindsTheTranscriptOfAnOwedTailNoHookBound(t *testing.T) {
 	}
 }
 
+// An owed tail whose transcript no hook found is looked up, read and checked
+// from where the recording began: a conversation resumed in this repo from
+// another folder holds that folder's turns ahead of it. Failure prevented
+// (seen 2026-12-04): every sweep's lookup refused the transcript as "cwd
+// outside repo" and kept the marker for good.
+func TestTheSweepReadsAnOwedTailFromWhereTheRecordingBegan(t *testing.T) {
+	adapter := &tailAdapter{}
+	ledgerPath, recPath, rawPath, transcript := owedTailRecording(t, "claude-code", adapter, false)
+	found := unbindTranscript(t, "claude-code", recPath, rawPath, transcript)
+	stored, err := session.ReadRecordingStateFile(filepath.Dir(recPath))
+	require.NoError(t, err)
+	earlier := fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q,\"timestamp\":%q}\n",
+		owedTailNativeID, t.TempDir(), stored.StartedAt.Add(-time.Minute).Format(time.RFC3339Nano))
+	data, err := os.ReadFile(found)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(found, append([]byte(earlier), data...), 0o600))
+	start := int64(len(earlier))
+	tail, end := adapter.want, adapter.next // where the sixth turn lies in the transcript without the other folder's turn
+	adapter.entries[0].Start, adapter.entries[0].End = startAt(start+tail), start+end
+	adapter.want, adapter.next = start, start+end
+	var lookups []adapters.SessionLookup
+	adapter.find = func(lookup adapters.SessionLookup) (string, error) {
+		lookups = append(lookups, lookup)
+		return found, nil
+	}
+
+	NewSessionFinalizeHandlerForTest(nil).DetectOrphanedForAgent(ledgerPath, "OxOwedTail", 0)
+	require.Equal(t, []string{"turn 6, the owed tail"}, capturedTurns(t, rawPath))
+	require.NoFileExists(t, recPath, "drained, the marker is cleared")
+	require.Len(t, lookups, 1)
+	require.True(t, lookups[0].StartedAt.Equal(stored.StartedAt), "looked up from where the recording began")
+	require.Equal(t, []int64{start}, adapter.readAt(), "and read from there")
+}
+
 // The lookup an owed tail needs decides the marker: one that completes and
 // finds no transcript shows nothing is owed (the agent never wrote one), so
 // the captured file stands and the marker goes; one that fails keeps it; and

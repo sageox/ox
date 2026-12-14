@@ -505,7 +505,7 @@ type Output struct {
 	// learns feedback is waiting to be addressed.
 	OpenPlanFeedback int `json:"open_plan_feedback,omitempty"`
 	// Murmur directive (behavioral — set when murmuring: "auto")
-	MurmurDirective string `json:"murmur_directive,omitempty"` // proactive instruction to publish WIP status via ox murmur
+	MurmurDirective string `json:"murmur_directive,omitempty"` // when to publish WIP status via ox murmur, or not to
 	// Orchestrator directive (behavioral — set when the session runs under an
 	// orchestrator whose runtime changes how ox coordination reaches the agent,
 	// e.g. Buzz, where lifecycle hooks don't fire so push-whispers must be pulled)

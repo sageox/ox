@@ -113,6 +113,16 @@ adapters:
     capabilities: [session_reader, hook_installer, incremental_reader, serve_mode]
     detect_commands: [cursor]
 
+  - name: antigravity
+    display_name: Antigravity
+    description: Reads Antigravity (agy) JSONL sessions and installs hooks
+    type: session
+    bundled: true
+    binary: ox-adapter-antigravity
+    repo: sageox/ox
+    capabilities: [session_reader, hook_installer, skills_installer, incremental_reader, file_watcher, serve_mode, session_importer, capture_prior]
+    detect_commands: [agy, antigravity]
+
   # --- External (non-bundled) adapters ---
   #
   # SECURITY (ADR-022, ox-5ihl): the short-name install path treats SageOx as the

@@ -2,9 +2,11 @@
 package claudesource
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -132,6 +134,72 @@ func ValidateRecordedForRelease(path, repoRoot, sessionID string, startOffset in
 // file; a cursor alone cannot prove that the native file was not rewritten.
 func ValidateFrom(path, repoRoot, sessionID string, offset int64) error {
 	return validate(path, repoRoot, sessionID, offset, false, captureRule)
+}
+
+// ValidateStartedAt checks what a recording with no start boundary in this file,
+// only the time it began, can have captured: the records from RecordingStart
+// on, as ValidateRecorded checks them from a boundary. A conversation resumed
+// from another folder holds that folder's turns before then, which the
+// recording never imports. A recording that began at the top of the file, or a
+// zero startedAt, gets the whole-file check.
+func ValidateStartedAt(path, repoRoot, sessionID string, startedAt time.Time) error {
+	start, err := RecordingStart(path, startedAt)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: %w", ErrSourceGone, err)
+	}
+	if err != nil {
+		return err
+	}
+	return validate(path, repoRoot, sessionID, start, start <= 0, captureRule)
+}
+
+// RecordingStart returns where a recording that began at startedAt starts in
+// the Claude transcript at path: at the first complete record stamped after
+// startedAt, or past the last complete record when none is yet. It is 0, the
+// top of the file, when no record is stamped at or before startedAt (the
+// recording began before anything was stamped) and for the zero time. Records
+// with no timestamp (titles, bookkeeping) decide nothing: they fall on
+// whichever side of the start the stamped records around them put it.
+func RecordingStart(path string, startedAt time.Time) (int64, error) {
+	if startedAt.IsZero() {
+		return 0, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = f.Close() }() // read-only
+
+	// no line cap: a line holding a screenshot can pass 1 MiB, and stopping at
+	// it would start the recording there
+	reader := bufio.NewReaderSize(f, 64<<10)
+	var offset int64
+	stampedBefore := false
+	for {
+		line, err := reader.ReadBytes('\n')
+		if errors.Is(err, io.EOF) {
+			break // a record still being written is not complete
+		}
+		if err != nil {
+			return 0, err
+		}
+		var record struct {
+			Timestamp string `json:"timestamp"`
+		}
+		if json.Unmarshal(line, &record) == nil {
+			if at, err := time.Parse(time.RFC3339Nano, record.Timestamp); err == nil {
+				if at.After(startedAt) {
+					break
+				}
+				stampedBefore = true
+			}
+		}
+		offset += int64(len(line))
+	}
+	if !stampedBefore {
+		return 0, nil
+	}
+	return offset, nil
 }
 
 func validate(path, repoRoot, sessionID string, offset int64, requireInitialIdentity bool, rule ownershipRule) error {

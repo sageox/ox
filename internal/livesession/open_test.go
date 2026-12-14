@@ -111,3 +111,16 @@ func TestOpenAnsweredDeletedHoldsTheSession(t *testing.T) {
 		t.Fatalf("spool kept after the delete: %v", err)
 	}
 }
+
+// Failure prevented: an Open that made the state of a stream waiting for its
+// verdict (no Prepare before it) registered the key and opened it, unjudged.
+func TestOpenOfANewStreamAwaitingItsVerdictSendsNothing(t *testing.T) {
+	srv := livesessiontest.New(t)
+	_, err := livesession.Open(t.Context(), srv.Config(t), t.TempDir(), livesession.OpenParams{SessionID: sessionid.GenerateSessionID(), AwaitVerdict: true})
+	if !errors.Is(err, livesession.ErrAwaitingVerdict) {
+		t.Fatalf("open: %v, want ErrAwaitingVerdict", err)
+	}
+	if calls := srv.Calls(); len(calls) != 0 {
+		t.Fatalf("an unjudged stream sent %d requests: %+v", len(calls), calls)
+	}
+}

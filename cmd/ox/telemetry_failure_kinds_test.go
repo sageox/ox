@@ -33,7 +33,8 @@ func TestSetupFailures_CarryAKindAndDetail(t *testing.T) {
 		"CODEIUM_AGENT", "CODE_PUPPY", "CODE_PUPPY_AGENT", "CODY_AGENT", "CONTINUE_AGENT",
 		"COPILOT_AGENT", "CURSOR_AGENT", "DROID", "DROID_AGENT", "FACTORY_DROID",
 		"GEMINI", "GEMINI_AGENT", "GOOSE", "GOOSE_AGENT", "KIRO", "KIRO_AGENT",
-		"OPENCODE", "OPENCODE_AGENT", "WINDSURF_AGENT"} {
+		"OPENCODE", "OPENCODE_AGENT", "WINDSURF_AGENT",
+		"ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID"} {
 		// Unset, not empty: some detectors test presence (Pi reads
 		// PI_CODING_AGENT_DIR with LookupEnv). t.Setenv restores it after.
 		t.Setenv(v, "")

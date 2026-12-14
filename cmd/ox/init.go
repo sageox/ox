@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -1301,6 +1302,38 @@ type repoMarker struct {
 	Fingerprint  *repotools.RepoFingerprint `json:"fingerprint,omitempty"`
 }
 
+// A normalized GitHub URL could also be a local path like github.com/owner/repo.
+// Only accept unambiguous HTTPS and SSH forms with an owner and repository.
+var markerGitHubOrigin = regexp.MustCompile(`(?i)^(https://github\.com(:443)?/|ssh://git@github\.com(:22)?/|git@github\.com:)[a-z0-9][a-z0-9-]*/\.*[a-z0-9_-][a-z0-9._-]*/?$`)
+
+// Git can rewrite a configured URL or push somewhere else. Require a single
+// origin with matching fetch and push URLs. These commands only read local config.
+func hasGitHubMarkerOrigin(root string) bool {
+	read := func(args ...string) (string, error) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		out, err := cmd.Output()
+		return strings.TrimSuffix(string(out), "\n"), err
+	}
+	origin, err := read("config", "--get-all", "remote.origin.url")
+	if err != nil || !markerGitHubOrigin.MatchString(origin) {
+		return false
+	}
+	if fetch, err := read("remote", "get-url", "--all", "origin"); err != nil || fetch != origin {
+		return false
+	}
+	if push, err := read("remote", "get-url", "--push", "--all", "origin"); err != nil || push != origin {
+		return false
+	}
+	// An absent pushurl inherits the fetch URL (git config exits 1).
+	push, err := read("config", "--get-all", "remote.origin.pushurl")
+	if err != nil {
+		var exit *exec.ExitError
+		return errors.As(err, &exit) && exit.ExitCode() == 1
+	}
+	return push == origin
+}
+
 // createRepoMarker creates the .sageox/.repo_<uuid> marker file
 // This file contains repository initialization metadata including fingerprint
 func createRepoMarker(sageoxDir, repoID, repoSalt string, identities *identity.ResolvedIdentities, fingerprint *repotools.RepoFingerprint) error {
@@ -1319,8 +1352,10 @@ func createRepoMarker(sageoxDir, repoID, repoSalt string, identities *identity.R
 		Fingerprint: fingerprint,
 	}
 
-	// The marker is committed. Only the authenticated GitHub login is public attribution.
-	if identities != nil && identities.GitHub != nil && identities.GitHub.Verified {
+	// Identity resolution considers all remotes. Only attribute this committed
+	// marker when the project's own origin is on GitHub.
+	if identities != nil && identities.GitHub != nil && identities.GitHub.Verified &&
+		hasGitHubMarkerOrigin(filepath.Dir(sageoxDir)) {
 		marker.InitByGitHub = identities.GitHub.Username
 	}
 
@@ -1642,6 +1677,25 @@ func injectOxPrime(gitRoot string) ([]fileInjectionResult, error) {
 	} else if !agentsExists && (claudeIsRegularFile || claudeIsSymlink) {
 		if err := root.Symlink("CLAUDE.md", agentsPath); err == nil {
 			results = append(results, fileInjectionResult{file: "AGENTS.md", status: symlinkCreated})
+		}
+	}
+
+	// step 3: ask for murmurs in the same files
+	written, err := ensureMurmurSection(root)
+	if err != nil {
+		// not fatal: init must still stage the marker files written above
+		slog.Warn("add murmur section", "error", err)
+	}
+	for _, name := range written {
+		// init force-adds what it reports as changed. A gitignored file is
+		// private to this machine, and the section must not publish it.
+		if gitIgnoresPath(gitRoot, name) {
+			continue
+		}
+		for i := range results {
+			if results[i].file == name && results[i].status == alreadyPresent {
+				results[i].status = injectedUpgrade // init stages only what changed
+			}
 		}
 	}
 
