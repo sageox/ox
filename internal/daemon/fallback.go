@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/sageox/ox/internal/config"
@@ -292,7 +293,7 @@ func liveDaemonRegistered(workspaceID string) bool {
 		return false
 	}
 	info := reg.FindByWorkspaceID(workspaceID)
-	return info != nil && signalProcessFn(info.PID, 0) == nil
+	return info != nil && processAlive(info.PID)
 }
 
 // markDaemonStarting records the spawned PID so GetState reports Starting while
@@ -388,14 +389,22 @@ func KillStaleDaemon(workspaceID string) error {
 		return nil // no existing entry
 	}
 
-	// check if process is alive (signal 0)
-	if err := signalProcessFn(info.PID, 0); err != nil {
+	if !processAlive(info.PID) {
 		// process is dead — clean up stale registry entry and files
 		slog.Debug("stale daemon entry (process dead), cleaning up", "workspace_id", workspaceID, "pid", info.PID)
 		_ = reg.Unregister(workspaceID)
 		_ = os.Remove(PidPathForWorkspace(workspaceID))
 		_ = os.Remove(info.SocketPath)
 		return nil
+	}
+
+	// The incumbent is alive. Stop it only if this process could run its
+	// replacement (sageox/ox#2081): a sandboxed caller's failed ping says
+	// nothing about the incumbent, and the daemon it would spawn cannot serve.
+	if err := probeDaemonHostFn(); err != nil {
+		slog.Info("leaving the running daemon in place: this process cannot host a daemon",
+			"workspace_id", workspaceID, "pid", info.PID, "error", err)
+		return fmt.Errorf("daemon %d is running and this process cannot replace it: %w", info.PID, err)
 	}
 
 	// process is alive — try graceful IPC stop first (2s timeout for busy daemons)
@@ -416,7 +425,20 @@ func KillStaleDaemon(workspaceID string) error {
 
 	// IPC unreachable or stop didn't work — verify this is actually an ox daemon
 	// before sending SIGTERM (guards against PID reuse by an unrelated process)
-	if !isOxDaemonProcess(info.PID) {
+	isOx, known := identifyOxDaemon(info.PID)
+	if !known {
+		// "could not look" is not "looked and it is not ours": a sandbox can
+		// deny reading another process's arguments. Re-check liveness, since
+		// a process that exited mid-query also leaves nothing to read.
+		if processAlive(info.PID) {
+			return fmt.Errorf("cannot identify live process %d registered as the daemon; leaving it in place", info.PID)
+		}
+		_ = reg.Unregister(workspaceID)
+		_ = os.Remove(PidPathForWorkspace(workspaceID))
+		_ = os.Remove(info.SocketPath)
+		return nil
+	}
+	if !isOx {
 		slog.Info("PID is not an ox daemon, cleaning up stale entry", "workspace_id", workspaceID, "pid", info.PID)
 		_ = reg.Unregister(workspaceID)
 		_ = os.Remove(PidPathForWorkspace(workspaceID))
@@ -426,6 +448,10 @@ func KillStaleDaemon(workspaceID string) error {
 
 	slog.Info("sending SIGTERM to stale daemon", "workspace_id", workspaceID, "pid", info.PID)
 	if err := signalProcessFn(info.PID, sigTERM); err != nil {
+		if errors.Is(err, syscall.EPERM) {
+			// not ours to stop; waiting out the escalation cannot change that
+			return fmt.Errorf("not permitted to stop daemon %d: %w", info.PID, err)
+		}
 		slog.Warn("failed to SIGTERM stale daemon", "workspace_id", workspaceID, "pid", info.PID, "error", err)
 	}
 
@@ -457,12 +483,60 @@ func KillStaleDaemon(workspaceID string) error {
 func WaitForProcessExit(pid int, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if err := signalProcessFn(pid, 0); err != nil {
+		if !processAlive(pid) {
 			return true // process exited
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	return false
+}
+
+// processAlive reports whether pid names a live process. EPERM from signal 0
+// means the process exists but this caller may not signal it, the normal
+// answer inside a sandbox. Reading it as "dead" unregistered a healthy daemon
+// and deleted its socket (sageox/ox#2081). Only other errors (ESRCH) mean gone.
+func processAlive(pid int) bool {
+	err := signalProcessFn(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+// probeDaemonHostFn is the replace-ability check KillStaleDaemon runs before it
+// stops a live daemon. A seam so tests can stage a sandboxed caller.
+var probeDaemonHostFn = probeDaemonHost
+
+// probeDaemonHost proves this process may bind a Unix socket and connect to
+// it, the two things a sandbox denied while still allowing file writes. It
+// binds under the temp directory, not the daemon state directory: the sandbox's
+// denial does not depend on the path, and a test's long state directory can
+// exceed the socket path limit (104 bytes on macOS).
+func probeDaemonHost() error {
+	// a private directory: listen tightens its parent to 0700, which must
+	// never happen to the shared temp directory itself
+	dir, err := os.MkdirTemp("", "oxp")
+	if err != nil {
+		return fmt.Errorf("create probe directory: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	path := claimTempPath(dir)
+	l, err := listen(path)
+	if err != nil {
+		return fmt.Errorf("bind probe socket: %w", err)
+	}
+	defer func() { _ = l.Close() }()
+	accepted := make(chan struct{})
+	go func() {
+		defer close(accepted)
+		if c, err := l.Accept(); err == nil {
+			_ = c.Close()
+		}
+	}()
+	c, err := dial(path)
+	if err != nil {
+		return fmt.Errorf("connect probe socket: %w", err)
+	}
+	_ = c.Close()
+	<-accepted
+	return nil
 }
 
 // KillStaleDaemonForCurrentWorkspace is the public entry point for pre-start kill.

@@ -47,12 +47,25 @@ func listen(path string) (net.Listener, error) {
 	if err := os.Chmod(parent, 0700); err != nil {
 		return nil, fmt.Errorf("chmod socket directory: %w", err)
 	}
-	// remove existing socket file
-	os.Remove(path)
+	// Bind first, then claim the path (sageox/ox#2081). Unlinking the path
+	// before a bind that then fails (a sandbox denies bind but allows unlink)
+	// left the running daemon alive but unreachable. Binding at a private name
+	// in the same directory and renaming it over path means the path always
+	// names a socket that answers: the old one until the rename, ours after.
+	// A Unix socket stays bound across rename, on Linux and macOS alike.
+	tmp := claimTempPath(parent)
+	if len(tmp) > len(path) {
+		// The temporary name must not push a socket path that fits past the
+		// platform limit (104 bytes on macOS). Production socket names are
+		// longer than the temporary one; only an unusually short name lands
+		// here, and it keeps the old unlink-then-bind order.
+		tmp = path
+	}
+	_ = os.Remove(tmp)
 
 	// set restrictive umask before creating socket (mode 0600)
 	oldMask := syscall.Umask(0077)
-	listener, err := net.Listen("unix", path)
+	listener, err := net.Listen("unix", tmp)
 	syscall.Umask(oldMask)
 	if err != nil {
 		return nil, err
@@ -68,6 +81,13 @@ func listen(path string) (net.Listener, error) {
 		unixL.SetUnlinkOnClose(false)
 	}
 
+	if tmp != path {
+		if err := os.Rename(tmp, path); err != nil {
+			_ = listener.Close()
+			_ = os.Remove(tmp)
+			return nil, fmt.Errorf("claim socket path: %w", err)
+		}
+	}
 	return listener, nil
 }
 
