@@ -1712,16 +1712,21 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 	if session.HasExplicitStop(projectRoot, agentID) {
 		// A stop in progress or awaiting retry still owns the recording.
 		// Keep its signal until processing clears the state.
-		if state, err := session.LoadRecordingStateForAgent(projectRoot, agentID); agentType != "cursor" && err == nil && state == nil {
+		state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+		if agentType != "cursor" && err == nil && state == nil {
 			session.ConsumeExplicitStop(projectRoot, agentID)
 			session.ClearIdleEnded(projectRoot, agentID)
 		}
-		if canonicalAgentType(agentType) == string(agentx.AgentTypeCursor) {
-			return nil // Cursor's startup reads nil as "not started" and keeps its own retry contract
+		// A completed stop returns nothing: the marker is consumed, and the
+		// SessionStart hook starts recording again right after this prime, so
+		// "not recording" would be false by the next turn. Cursor reads nil as
+		// "not started" and keeps its own retry contract.
+		if state == nil || canonicalAgentType(agentType) == string(agentx.AgentTypeCursor) {
+			return nil
 		}
-		// say so instead of returning nothing: a prime that omits the recording
-		// state reads as healthy, and the coworker works on unrecorded with no
-		// hint how to resume (sageox/ox#1066)
+		// A stop still in progress owns the recording and blocks a restart:
+		// say so instead of returning nothing, which reads as healthy and
+		// leaves the coworker working unrecorded with no hint (sageox/ox#1066).
 		return &sessionStatus{
 			Recording:        false,
 			Mode:             resolved.Mode,

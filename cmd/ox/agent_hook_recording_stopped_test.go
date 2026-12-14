@@ -1,0 +1,141 @@
+package main
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+
+	"github.com/sageox/ox/internal/agentinstance"
+	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/session"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const recordingStoppedText = "Recording stopped: the session recording for this AI coworker ended although nobody stopped it"
+
+// promptOutput runs the real UserPromptSubmit hook and returns what reaches the model.
+func promptOutput(t *testing.T, projectRoot, agentID string) string {
+	t.Helper()
+	var out bytes.Buffer
+	require.NoError(t, handlePrompt(&HookContext{Phase: phasePrompt, AgentType: "claude-code", ProjectRoot: projectRoot,
+		Marker: &SessionMarker{AgentID: agentID}, Out: &out}))
+	return out.String()
+}
+
+func startRecordingFor(t *testing.T, projectRoot, agentID string) *session.RecordingState {
+	t.Helper()
+	status := startSessionRecording(projectRoot, agentID, "claude-code", inheritedParent{}, "", "claude-conversation-"+agentID)
+	require.NotNil(t, status)
+	require.True(t, status.Recording)
+	state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	return state
+}
+
+// silentlyStop removes the recording the way a crash or a cleanup that took
+// the owner for dead does: no stop, no abort, no idle end, no SessionEnd.
+func silentlyStop(t *testing.T, projectRoot, agentID string) {
+	t.Helper()
+	require.NoError(t, session.ClearRecordingStateForAgent(projectRoot, agentID))
+}
+
+// Failure prevented: a recording ended under a live conversation and nothing
+// said so; the coworker worked on unrecorded (sageox/ox#1066). The notice comes
+// on the prompt hook, the one Claude Code channel that reaches the model, and
+// only once.
+func TestPromptAfterASilentStopSaysRecordingStoppedOnce(t *testing.T) {
+	projectRoot := primeLedgerFixture(t)
+	const agentID = "OxSilentStop"
+	startRecordingFor(t, projectRoot, agentID)
+	assert.NotContains(t, promptOutput(t, projectRoot, agentID), recordingStoppedText, "a live recording is not announced")
+
+	silentlyStop(t, projectRoot, agentID)
+	got := promptOutput(t, projectRoot, agentID)
+	assert.Contains(t, got, recordingStoppedText)
+	assert.Contains(t, got, "ox agent "+agentID+" session start", "the notice says how to record again")
+	assert.NotContains(t, promptOutput(t, projectRoot, agentID), recordingStoppedText, "the notice is given once")
+}
+
+// Failure prevented: the notice was armed once per agent, so after the
+// coworker restarted recording, a second silent stop went unannounced.
+func TestPromptAnnouncesEverySilentStopAfterARestart(t *testing.T) {
+	projectRoot := primeLedgerFixture(t)
+	const agentID = "OxStopTwice"
+	startRecordingFor(t, projectRoot, agentID)
+	silentlyStop(t, projectRoot, agentID)
+	require.Contains(t, promptOutput(t, projectRoot, agentID), recordingStoppedText)
+
+	startRecordingFor(t, projectRoot, agentID)
+	silentlyStop(t, projectRoot, agentID)
+	assert.Contains(t, promptOutput(t, projectRoot, agentID), recordingStoppedText, "the restarted recording's stop is announced too")
+}
+
+// Failure prevented: the notice was queued when the recording vanished and
+// delivered later, after recording had already resumed, telling the coworker
+// it was unrecorded when it was not.
+func TestPromptAfterRecordingResumedSaysNothing(t *testing.T) {
+	projectRoot := primeLedgerFixture(t)
+	const agentID = "OxResumed"
+	startRecordingFor(t, projectRoot, agentID)
+	silentlyStop(t, projectRoot, agentID)
+	startRecordingFor(t, projectRoot, agentID) // e.g. the next prime started it again
+
+	assert.NotContains(t, promptOutput(t, projectRoot, agentID), recordingStoppedText)
+}
+
+// Failure prevented: every intended end was announced as a silent stop: the
+// coworker's own stop, an abort, an idle end (which resumes on its own), and a
+// normal exit followed by a resumed conversation.
+func TestPromptAfterAnIntendedEndSaysNothing(t *testing.T) {
+	projectRoot := primeLedgerFixture(t)
+	cases := []struct {
+		name string
+		end  func(t *testing.T, agentID string, state *session.RecordingState)
+	}{
+		{"explicit stop", func(t *testing.T, agentID string, _ *session.RecordingState) {
+			require.NoError(t, session.MarkExplicitStop(projectRoot, agentID))
+			silentlyStop(t, projectRoot, agentID)
+			session.ConsumeExplicitStop(projectRoot, agentID) // what the next prime does
+		}},
+		{"idle end", func(t *testing.T, agentID string, state *session.RecordingState) {
+			require.NoError(t, session.MarkIdleEnded(projectRoot, agentID, session.IdleEnd{SessionID: state.SessionID}))
+			silentlyStop(t, projectRoot, agentID)
+			session.ClearIdleEnded(projectRoot, agentID) // what a continuation does
+		}},
+		{"agent exit, then resume", func(t *testing.T, agentID string, _ *session.RecordingState) {
+			silentlyStop(t, projectRoot, agentID)
+			require.NoError(t, handleEnd(&HookContext{Phase: phaseEnd, AgentType: "claude-code", ProjectRoot: projectRoot, Marker: &SessionMarker{AgentID: agentID}}))
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			agentID := "OxEnd" + strings.ReplaceAll(strings.ReplaceAll(tc.name, " ", ""), ",", "")
+			state := startRecordingFor(t, projectRoot, agentID)
+			tc.end(t, agentID, state)
+			assert.NotContains(t, promptOutput(t, projectRoot, agentID), recordingStoppedText)
+		})
+	}
+}
+
+// Failure prevented: aborting a recording on purpose was announced on the next
+// prompt as a recording that stopped without a stop.
+func TestPromptAfterAnAbortSaysNothing(t *testing.T) {
+	f := newDraftLedgerFixture(t)
+	t.Chdir(f.projectRoot) // abort's active path resolves the project from cwd
+	cfg = &config.Config{}
+	const agentID = "OxAbortQuiet"
+	_, err := session.StartRecording(f.projectRoot, session.StartRecordingOptions{AgentID: agentID, AdapterName: "test"})
+	require.NoError(t, err)
+	_, armed := session.RecordingLive(f.projectRoot, agentID)
+	require.True(t, armed, "the start notes the live recording, or this test proves nothing")
+
+	setForceFlag(t, true)
+	var buf bytes.Buffer
+	agentCmd.SetOut(&buf)
+	t.Cleanup(func() { agentCmd.SetOut(nil) })
+	require.NoError(t, runAgentSessionAbort(&agentinstance.Instance{AgentID: agentID}, agentCmd, nil))
+
+	assert.NotContains(t, promptOutput(t, f.projectRoot, agentID), recordingStoppedText)
+}

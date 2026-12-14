@@ -90,14 +90,11 @@ func (s *RecordingReminderSource) Produce(_ context.Context) []whisperstore.Whis
 		}
 
 		state, err := session.LoadRecordingStateForAgent(s.projectRoot, agentID)
-		if err != nil {
-			continue // cannot tell; never claim a stop we did not see
+		if err != nil || state == nil {
+			continue // not recording
 		}
-		if state == nil || state.StoppedAt != nil {
-			if entry, ok := s.stoppedNotice(agentID, agent, now); ok {
-				entries = append(entries, entry)
-			}
-			continue
+		if state.StoppedAt != nil {
+			continue // recording already stopped
 		}
 
 		remind, isFirst := s.shouldRemind(agentID, agent, now)
@@ -134,61 +131,6 @@ func (s *RecordingReminderSource) Produce(_ context.Context) []whisperstore.Whis
 	}
 
 	return entries
-}
-
-// recordingStoppedTopic carries the one-time notice that a recording this
-// agent was told about has ended. It shares the reminder's Source so the
-// store routes it to this agent only (see the AgentID note above).
-const recordingStoppedTopic = "recording-stopped"
-
-// stoppedNotice tells an AI coworker, once, that the recording it was reminded
-// about has ended (sageox/ox#1066). The periodic reminder simply stops arriving
-// when a recording ends, and an absence is invisible: a coworker kept working
-// for hours unrecorded and learned only when 'session stop' failed.
-//
-// It fires only when all hold:
-//   - this agent got a recording-status reminder, so it believes it is recording;
-//   - no stopped notice has gone out since that reminder (once per stop);
-//   - the agent was active after that reminder, so it is still working;
-//   - nobody asked for the stop (an explicit stop marker means the coworker or
-//     its person ran 'session stop' and already knows);
-//   - the hook will not continue it on its own (an idle-end marker is picked
-//     up on the next prompt, sageox/ox#2115).
-func (s *RecordingReminderSource) stoppedNotice(agentID string, agent ActivityEntry, now time.Time) (whisperstore.WhisperEntry, bool) {
-	lastReminder, err := s.store.LatestWhisperTime(whisperstore.SourceRecordingReminder, "recording-status", agentID)
-	if err != nil || lastReminder.IsZero() {
-		return whisperstore.WhisperEntry{}, false
-	}
-	lastStopped, err := s.store.LatestWhisperTime(whisperstore.SourceRecordingReminder, recordingStoppedTopic, agentID)
-	if err != nil || !lastStopped.Before(lastReminder) {
-		return whisperstore.WhisperEntry{}, false
-	}
-	if !agent.Last.After(lastReminder) {
-		return whisperstore.WhisperEntry{}, false
-	}
-	if session.HasExplicitStop(s.projectRoot, agentID) {
-		return whisperstore.WhisperEntry{}, false
-	}
-	if _, continues := session.IdleEnded(s.projectRoot, agentID); continues {
-		return whisperstore.WhisperEntry{}, false
-	}
-
-	id, err := uuid.NewV7()
-	if err != nil {
-		id = uuid.New()
-	}
-	return whisperstore.WhisperEntry{
-		ID:     id.String(),
-		Scope:  "ledger",
-		Type:   whisperstore.WhisperTimeBased,
-		Source: whisperstore.SourceRecordingReminder,
-		Topic:  recordingStoppedTopic,
-		Content: fmt.Sprintf("Recording has stopped: your work from here on is not being recorded. "+
-			"Tell the user in one short line, and if they did not stop it, resume with: ox agent %s session start", agentID),
-		Importance: whisperstore.ImportanceNormal,
-		CreatedAt:  now,
-		AgentID:    agentID,
-	}, true
 }
 
 // claudeCodeMinHeartbeats is the heartbeat count threshold before producing

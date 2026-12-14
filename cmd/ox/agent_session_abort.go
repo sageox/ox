@@ -116,6 +116,8 @@ func runAgentSessionAbortActive(inst *agentinstance.Instance, cmd *cobra.Command
 		undoAbortRecord()
 		return fmt.Errorf("failed to clear recording state: %w", err)
 	}
+	// an abort is asked for; the next prompt must not call it a silent stop
+	session.ClearRecordingLive(projectRoot, inst.AgentID)
 
 	// remove entire session cache folder (raw.jsonl, plan.md, the live spool and
 	// stream state, etc.); the live delete above is already safe (C10)

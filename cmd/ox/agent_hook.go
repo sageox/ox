@@ -576,6 +576,9 @@ func handleEnd(ctx *HookContext) error {
 		slog.Debug("hook: end skipped, no agent ID")
 		return nil
 	}
+	// the agent's own exit ends its recording on purpose: a resumed
+	// conversation must not hear that it stopped unannounced
+	session.ClearRecordingLive(ctx.ProjectRoot, agentID)
 
 	state, err := session.LoadRecordingStateForAgent(ctx.ProjectRoot, agentID)
 	if err != nil || state == nil {
@@ -784,6 +787,7 @@ func handlePrompt(ctx *HookContext) error {
 	}
 	touchRecordingOnPrompt(ctx, agentID)
 	continueIdleEndedRecording(ctx, agentID)
+	emitRecordingStoppedNotice(out, ctx.ProjectRoot, agentID)
 
 	// ADR-020: emit a per-prompt nudge while the session is suspended. This
 	// fires on every UserPromptSubmit so the user cannot silently forget that

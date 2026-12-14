@@ -247,7 +247,7 @@ func TestConfigE2E_CodexReprimePreservesPendingStop(t *testing.T) {
 	require.NotNil(t, state)
 	require.NoError(t, session.MarkExplicitStop(f.projectRoot, agentID))
 
-	// prime reports the stop instead of omitting the status (sageox/ox#1066)
+	// prime reports a pending stop instead of omitting the status (sageox/ox#1066)
 	requireStoppedStatus := func() {
 		t.Helper()
 		status := startSessionRecording(f.projectRoot, agentID, "codex", inheritedParent{}, "", "codex-stop-retry")
@@ -265,7 +265,7 @@ func TestConfigE2E_CodexReprimePreservesPendingStop(t *testing.T) {
 	}
 
 	require.NoError(t, session.ClearRecordingStateForAgent(f.projectRoot, agentID))
-	requireStoppedStatus()
+	require.Nil(t, startSessionRecording(f.projectRoot, agentID, "codex", inheritedParent{}, "", "codex-stop-retry"))
 	require.False(t, session.HasExplicitStop(f.projectRoot, agentID), "completed stop retains its existing one-prime skip")
 }
 

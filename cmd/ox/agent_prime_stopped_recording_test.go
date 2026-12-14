@@ -8,27 +8,30 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Failure prevented: after a recording was stopped, re-priming the same
+// Failure prevented: while a stop is still in progress, re-priming the same
 // coworker returned no session status at all, so <session-context> carried no
 // recording state and no hint how to resume; the coworker read that as healthy
-// and its 'session stop' later failed with "not currently recording"
-// (sageox/ox#1066).
-func TestPrimeAfterAStopSaysNotRecordingAndHowToResume(t *testing.T) {
+// (sageox/ox#1066). Once the stop completes, prime stays quiet: the SessionStart
+// hook records again right after it, and "not recording" would be false.
+func TestPrimeDuringAPendingStopSaysNotRecordingAndHowToResume(t *testing.T) {
 	projectRoot := primeLedgerFixture(t)
 	const agentID = "OxPrimeStopped"
 
 	first := startSessionRecording(projectRoot, agentID, "claude-code", inheritedParent{}, "", "claude-conversation-1")
 	require.NotNil(t, first)
 	require.True(t, first.Recording)
-	// what 'ox agent <id> session stop' leaves behind once processing is done
+	// 'ox agent <id> session stop' marks the stop before processing clears the state
 	require.NoError(t, session.MarkExplicitStop(projectRoot, agentID))
-	require.NoError(t, session.ClearRecordingStateForAgent(projectRoot, agentID))
 
-	reprimed := startSessionRecording(projectRoot, agentID, "claude-code", inheritedParent{}, "", "claude-conversation-1")
-	require.NotNil(t, reprimed, "prime must report the recording state, not omit it")
-	assert.False(t, reprimed.Recording)
-	assert.Contains(t, reprimed.UserNotification, "Not recording")
-	assert.Contains(t, reprimed.UserNotification, "ox agent "+agentID+" session start")
+	pending := startSessionRecording(projectRoot, agentID, "claude-code", inheritedParent{}, "", "claude-conversation-1")
+	require.NotNil(t, pending, "prime must report the recording state, not omit it")
+	assert.False(t, pending.Recording)
+	assert.Contains(t, pending.UserNotification, "Not recording")
+	assert.Contains(t, pending.UserNotification, "ox agent "+agentID+" session start")
+
+	require.NoError(t, session.ClearRecordingStateForAgent(projectRoot, agentID))
+	assert.Nil(t, startSessionRecording(projectRoot, agentID, "claude-code", inheritedParent{}, "", "claude-conversation-1"),
+		"a completed stop is consumed silently; the SessionStart hook records again")
 	active, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
 	require.NoError(t, err)
 	assert.Nil(t, active, "a stop the coworker asked for is not undone by prime")
