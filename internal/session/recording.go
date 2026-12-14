@@ -1670,9 +1670,18 @@ func ClearRecordingLive(projectRoot, agentID string) {
 // ClearRecordingLiveFor removes the agent's live note only when it names
 // sessionID: a recording ended on purpose disarms its own note and never a
 // newer recording's.
+// Each cache is checked on its own: a custom cache root can hold an older
+// recording's copy while the default holds a newer one's.
 func ClearRecordingLiveFor(projectRoot, agentID, sessionID string) {
-	if live, ok := RecordingLive(projectRoot, agentID); ok && sessionID != "" && live == sessionID {
-		ClearRecordingLive(projectRoot, agentID)
+	name, ok := agentMarkerName(liveMarker, agentID)
+	if projectRoot == "" || !ok || sessionID == "" {
+		return
+	}
+	for _, dir := range oxOwnedSessionsPaths(projectRoot) {
+		data, err := readIdleEndedMarker(dir, name)
+		if err == nil && strings.TrimSpace(string(data)) == sessionID {
+			_ = os.Remove(filepath.Join(dir, name))
+		}
 	}
 }
 

@@ -34,3 +34,26 @@ func TestRecordingLive_FoundAcrossCacheRoots(t *testing.T) {
 	_, ok = RecordingLive(projectRoot, "OxLive1")
 	assert.False(t, ok, "a clear from either root removes every copy it can read")
 }
+
+// Failure prevented: discarding an older recording by name found its note in
+// a custom cache and then removed every copy, the default cache's note for the
+// newer recording included, so that recording's silent stop went unannounced.
+func TestClearRecordingLiveFor_KeepsANewerRecordingsNoteInAnotherCache(t *testing.T) {
+	projectRoot, sessionsBase := setupRecordingTestWithSessionsBase(t, t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	repoID := getRepoIDFromProject(projectRoot)
+	defaultDir := filepath.Join(paths.DefaultSessionCacheDir(repoID), "sessions")
+	require.NotEqual(t, canonicalPath(sessionsBase), canonicalPath(defaultDir), "the test needs a custom cache root")
+	t.Cleanup(func() { _ = os.RemoveAll(paths.DefaultSessionCacheDir(repoID)) })
+	const agentID = "OxLive2"
+	require.NoError(t, MarkRecordingLive(projectRoot, agentID, "ses_old"))
+	// the newer recording started under the default cache only
+	require.NoError(t, os.WriteFile(filepath.Join(defaultDir, liveMarker+"."+agentID), []byte("ses_new"), 0o600))
+
+	ClearRecordingLiveFor(projectRoot, agentID, "ses_old")
+
+	assert.NoFileExists(t, filepath.Join(sessionsBase, liveMarker+"."+agentID), "the discarded recording's note is removed")
+	data, err := os.ReadFile(filepath.Join(defaultDir, liveMarker+"."+agentID))
+	require.NoError(t, err, "the newer recording's note must survive")
+	assert.Equal(t, "ses_new", string(data))
+}
