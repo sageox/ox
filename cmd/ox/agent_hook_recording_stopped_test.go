@@ -180,3 +180,37 @@ func TestPromptAnnouncesASilentStopAfterAWithdrawnIdleStop(t *testing.T) {
 	silentlyStop(t, projectRoot, agentID)
 	assert.Contains(t, promptOutput(t, projectRoot, agentID), recordingStoppedText)
 }
+
+// Failure prevented: /clear ended the recording on purpose, yet in manual mode
+// (nothing restarts it) the next prompt told the coworker nobody stopped it.
+func TestPromptAfterClearSaysNothing(t *testing.T) {
+	projectRoot := primeLedgerFixture(t)
+	const agentID = "OxClearStop"
+	startRecordingFor(t, projectRoot, agentID)
+
+	stopSessionForClear(&HookContext{Phase: phaseStart, AgentType: "claude-code", ProjectRoot: projectRoot, Marker: &SessionMarker{AgentID: agentID}}, agentID)
+	state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	if state != nil {
+		// no transcript to drain here, so /clear left the stopped recording for
+		// recovery; recovery finalizes it and removes the state, as here
+		require.NotNil(t, state.StoppedAt, "test setup: /clear must have stopped the recording")
+		require.NoError(t, session.ClearRecordingStateAt(state.SessionPath, state.SessionID))
+	}
+
+	assert.NotContains(t, promptOutput(t, projectRoot, agentID), recordingStoppedText)
+}
+
+// Failure prevented: discarding a held recording by name left its live note,
+// so the owner's next prompt reported a stop nobody made.
+func TestPromptAfterANamedAbortSaysNothing(t *testing.T) {
+	projectRoot, state := setupAbortTest(t)
+	const agentID = "OxAbrt"
+	require.NoError(t, session.MarkRecordingLive(projectRoot, agentID, state.SessionID))
+	require.NoError(t, session.MarkSourceRejected(projectRoot, agentID))
+	setForceFlag(t, true)
+
+	require.NoError(t, runAgentSessionAbort(&agentinstance.Instance{AgentID: agentID}, agentCmd, []string{session.GetSessionName(state.SessionPath)}))
+
+	assert.NotContains(t, promptOutput(t, projectRoot, agentID), recordingStoppedText)
+}

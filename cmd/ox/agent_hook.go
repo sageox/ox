@@ -449,6 +449,9 @@ func stopSessionForClear(ctx *HookContext, agentID string) {
 		slog.Info("hook: clear left the recording untouched", "agent_id", agentID, "session_id", state.SessionID, "quarantined", quarantined, "error", updateErr)
 		return
 	}
+	// /clear ended this recording on purpose: the next prompt must not report
+	// it as stopped by nobody, which manual mode would otherwise do
+	session.ClearRecordingLiveFor(ctx.ProjectRoot, agentID, state.SessionID)
 
 	// the daemon finalizes this recording after the state file below is
 	// gone; hand it the native session ids and the stop time on a footer

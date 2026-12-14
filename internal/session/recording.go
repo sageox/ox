@@ -1667,6 +1667,15 @@ func ClearRecordingLive(projectRoot, agentID string) {
 	}
 }
 
+// ClearRecordingLiveFor removes the agent's live note only when it names
+// sessionID: a recording ended on purpose disarms its own note and never a
+// newer recording's.
+func ClearRecordingLiveFor(projectRoot, agentID, sessionID string) {
+	if live, ok := RecordingLive(projectRoot, agentID); ok && sessionID != "" && live == sessionID {
+		ClearRecordingLive(projectRoot, agentID)
+	}
+}
+
 // idleEndedWritePaths are this machine's own session caches, never where a
 // repository or Ledger writer can put files: this process's cache, then the
 // XDG default, which every process searches whatever cache root it resolved.
