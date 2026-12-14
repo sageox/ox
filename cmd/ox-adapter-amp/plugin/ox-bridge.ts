@@ -187,9 +187,11 @@ export function createSessionEnder(
     const tried = attempts.get(threadID) ?? 0;
     if (tried >= RESUME_ATTEMPTS || !ended.delete(threadID)) return;
     attempts.set(threadID, tried + 1);
-    const offset = from.get(threadID);
     inFlight.add(threadID);
     enqueue(threadID, async () => {
+      // read when it runs: a resume queued behind another may find that one
+      // recorded, and then starts at its own prompt instead
+      const offset = from.get(threadID);
       let resumed = false;
       try {
         resumed = await resume(threadID, offset);
@@ -241,10 +243,13 @@ export function createSessionEnder(
           // recorded (bounded by RESUME_ATTEMPTS).
           const notRecording = ended.has(threadID) || inFlight.has(threadID);
           const tried = attempts.get(threadID) ?? 0;
-          const offset = from.get(threadID);
-          // the next recording starts at the next prompt, not this one
-          from.delete(threadID);
-          publish(threadID, undefined);
+          // A recording holds this turn, so the next one starts at the next
+          // prompt. Without one, the start line stays: the next prompt's
+          // recording must still hold this turn.
+          if (!notRecording) {
+            from.delete(threadID);
+            publish(threadID, undefined);
+          }
           pending.delete(threadID);
           lastPrompt.delete(threadID);
           ended.add(threadID);
@@ -254,9 +259,17 @@ export function createSessionEnder(
               if (!failed.has(threadID)) return;
               // A prompt that arrived since the idle timer fired is already in
               // the sidecar: a recording started now would capture it, and the
-              // prompt's own resume would record it again.
+              // prompt's own resume would record it again. That resume starts
+              // at the kept line, so it records this turn too.
               if (lastPrompt.has(threadID)) return;
-              if (await resume(threadID, offset).catch(() => false)) failed.delete(threadID);
+              const offset = from.get(threadID);
+              if (await resume(threadID, offset).catch(() => false)) {
+                failed.delete(threadID);
+                if (from.get(threadID) === offset) {
+                  from.delete(threadID);
+                  publish(threadID, undefined);
+                }
+              }
             });
           }
           enqueue(threadID, () => end(threadID));

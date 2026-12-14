@@ -331,7 +331,7 @@ describe('createSessionEnder', () => {
     expect(published.at(-1)).toEqual(['T-1', 900]);
   });
 
-  test('a follow-up that arrives during the idle end is recorded once, from its own line', async () => {
+  test('a follow-up during the idle end keeps the unrecorded first turn, recorded once', async () => {
     const { clock, advanceTo } = fakeClock();
     const secondResume = deferred();
     const calls: Array<[string, number | undefined]> = [];
@@ -358,12 +358,49 @@ describe('createSessionEnder', () => {
     ender.promptStarted('T-1', 700); // a follow-up reaches the sidecar
     secondResume.resolve();
     for (let i = 0; i < 5; i++) await flush();
-    // no pre-end retry at the old prompt: only the follow-up's own resume
+    // no recording holds the first turn, so the follow-up's resume starts at
+    // the first prompt and records both turns, once
     expect(calls).toEqual([
       ['resume T-1', 0],
       ['resume T-1', 0],
       ['end T-1', undefined],
-      ['resume T-1', 700],
+      ['resume T-1', 0],
+    ]);
+  });
+
+  test('a follow-up during the idle end starts at its own line when the running prime recorded the first turn', async () => {
+    const { clock, advanceTo } = fakeClock();
+    const secondResume = deferred();
+    const calls: Array<[string, number | undefined]> = [];
+    let resumes = 0;
+    const ender = createSessionEnder(
+      clock,
+      async (tid) => void calls.push([`end ${tid}`, undefined]),
+      async (tid, offset) => {
+        calls.push([`resume ${tid}`, offset]);
+        resumes++;
+        if (resumes === 1) return false;
+        if (resumes === 2) {
+          await secondResume.promise;
+          return true; // the slow retry records the first turn
+        }
+        return true;
+      }
+    );
+
+    ender.promptStarted('T-1', 0);
+    await flush();
+    ender.turnEnded('T-1');
+    advanceTo(14 * MIN);
+    ender.promptStarted('T-1', 700);
+    secondResume.resolve();
+    for (let i = 0; i < 5; i++) await flush();
+    // the end uploads the first turn; the follow-up's recording leaves it out
+    expect(calls).toEqual([
+      ['resume T-1', 0],
+      ['resume T-1', 0],
+      ['end T-1', undefined],
+      ['resume T-1', undefined],
     ]);
   });
 
