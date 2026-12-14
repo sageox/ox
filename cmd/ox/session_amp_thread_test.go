@@ -221,6 +221,33 @@ func TestAgentPrime_AmpBridgeOffsetKeepsTheFirstTurn(t *testing.T) {
 		"got %q", sidecar[state.StartOffset:])
 }
 
+// TestAgentPrime_AmpModelPrimeUsesTheBridgeBoundary: the bridge's first prime
+// failed, and the model's own prime, which carries no offset, wins the
+// recording lock after a second prompt. It must still start at the first
+// prompt the bridge left beside the sidecar.
+// Failure prevented: the thread's first turn is silently left out when the
+// model primes before the bridge's retry (sageox/ox#2247).
+func TestAgentPrime_AmpModelPrimeUsesTheBridgeBoundary(t *testing.T) {
+	f := newAmpThreadFixture(t)
+	now := time.Now().UTC()
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: earlierPrompt, At: now.Add(-30 * time.Minute)})
+	before, err := os.ReadFile(f.sidecar)
+	require.NoError(t, err)
+	f.appendSidecar(t,
+		ampSidecarLine{Type: "user", Content: orbPrompt, At: now.Add(-20 * time.Second)},
+		ampSidecarLine{Type: "assistant", Content: orbReply, At: now.Add(-10 * time.Second)},
+		ampSidecarLine{Type: "user", Content: followUpPrompt, At: now},
+	)
+	boundary := strings.TrimSuffix(f.sidecar, ".jsonl") + ampPromptOffsetSuffix
+	require.NoError(t, os.WriteFile(boundary, []byte(fmt.Sprint(len(before))), 0o600))
+	t.Setenv(envAmpPromptOffset, "")
+
+	state := f.prime(t)
+
+	require.True(t, state.StartOffsetKnown)
+	assert.EqualValues(t, len(before), state.StartOffset, "the model's prime starts at the line the bridge left")
+}
+
 // TestBridgePromptOffset_FallsBackUnlessItNamesAPromptLine: an offset that is
 // not the start of a complete prompt line is ignored, and the recording
 // starts at the last prompt as before.

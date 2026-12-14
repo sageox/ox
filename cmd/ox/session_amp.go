@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sageox/agentx"
@@ -83,15 +84,27 @@ func ampRecordingStart(projectRoot, agentID, threadURL string) (sidecar string, 
 }
 
 // envAmpPromptOffset is internal: the ox-bridge plugin sets it for the prime
-// it runs, to the byte offset of the prompt line it wrote. Not a setting.
+// it runs, to the byte offset of the first prompt line since the thread's
+// last session ended. Not a setting.
 const envAmpPromptOffset = "OX_AMP_PROMPT_OFFSET"
+
+// ampPromptOffsetSuffix names the file the plugin keeps beside a thread's
+// sidecar with the same offset, for primes it does not run.
+const ampPromptOffsetSuffix = ".prompt-offset"
 
 // bridgePromptOffset returns the offset the plugin named, when it is the
 // start of a complete prompt line in the sidecar.
 func bridgePromptOffset(sidecar string) (int64, bool) {
 	v := os.Getenv(envAmpPromptOffset)
 	if v == "" {
-		return 0, false
+		// The model's own prime: the bridge leaves the pending start line
+		// beside the sidecar, so a model prime that wins the recording lock
+		// still keeps the first turn (sageox/ox#2247).
+		data, err := os.ReadFile(strings.TrimSuffix(sidecar, ".jsonl") + ampPromptOffsetSuffix)
+		if err != nil {
+			return 0, false
+		}
+		v = strings.TrimSpace(string(data))
 	}
 	offset, err := strconv.ParseInt(v, 10, 64)
 	if err != nil || offset < 0 {

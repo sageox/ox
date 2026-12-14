@@ -303,6 +303,70 @@ describe('createSessionEnder', () => {
     expect(calls).toEqual(['resume T-1', 'resume T-1', 'end T-1']);
   });
 
+  test("the pending start line is published for the model's prime until a resume or the idle end takes it (#2247)", async () => {
+    const { clock, advanceTo } = fakeClock();
+    const results = [false, true];
+    const published: Array<[string, number | undefined]> = [];
+    const ender = createSessionEnder(
+      clock,
+      async () => {},
+      async () => results.shift() ?? true,
+      (tid, offset) => published.push([tid, offset])
+    );
+
+    ender.promptStarted('T-1', 0); // the bridge's prime fails
+    await flush();
+    expect(published).toEqual([['T-1', 0]]); // left for the model's prime
+    ender.promptStarted('T-1', 500); // a later prompt keeps the first line
+    await flush();
+    expect(published).toEqual([
+      ['T-1', 0],
+      ['T-1', undefined], // recording: nothing pending
+    ]);
+
+    ender.turnEnded('T-1');
+    advanceTo(30 * MIN);
+    await flush();
+    ender.promptStarted('T-1', 900); // a reply after the end publishes its own line
+    expect(published.at(-1)).toEqual(['T-1', 900]);
+  });
+
+  test('a follow-up that arrives during the idle end is recorded once, from its own line', async () => {
+    const { clock, advanceTo } = fakeClock();
+    const secondResume = deferred();
+    const calls: Array<[string, number | undefined]> = [];
+    let resumes = 0;
+    const ender = createSessionEnder(
+      clock,
+      async (tid) => void calls.push([`end ${tid}`, undefined]),
+      async (tid, offset) => {
+        calls.push([`resume ${tid}`, offset]);
+        resumes++;
+        if (resumes === 1) return false;
+        if (resumes === 2) {
+          await secondResume.promise;
+          return false;
+        }
+        return true;
+      }
+    );
+
+    ender.promptStarted('T-1', 0);
+    await flush();
+    ender.turnEnded('T-1');
+    advanceTo(14 * MIN); // idle end fires while the retry runs
+    ender.promptStarted('T-1', 700); // a follow-up reaches the sidecar
+    secondResume.resolve();
+    for (let i = 0; i < 5; i++) await flush();
+    // no pre-end retry at the old prompt: only the follow-up's own resume
+    expect(calls).toEqual([
+      ['resume T-1', 0],
+      ['resume T-1', 0],
+      ['end T-1', undefined],
+      ['resume T-1', 700],
+    ]);
+  });
+
   test('a turn-end prime still running at the idle end is retried after it fails, before the end', async () => {
     const { clock, advanceTo } = fakeClock();
     const secondResume = deferred();
@@ -523,6 +587,10 @@ describe('bridge', () => {
       expect(tail).toMatchObject({ type: 'user', content: 'audit the open PRs' });
       // the plugin names the prompt's line; it is the sidecar's first line here
       expect(call).toContain('prompt_offset=0\n');
+      // the same line is left beside the sidecar for the model's own prime,
+      // then cleared once the bridge's prime records
+      const boundary = join(home, '.cache', 'amp', 'ox-sessions', 'T-first.prompt-offset');
+      await waitFor(() => !existsSync(boundary), 'the boundary to be cleared after recording');
     } finally {
       ox.restore();
       delete process.env.AMP_ORB;

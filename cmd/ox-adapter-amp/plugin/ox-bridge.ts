@@ -32,7 +32,7 @@
 
 import type { PluginAPI } from '@ampcode/plugin';
 import { spawn } from 'node:child_process';
-import { appendFileSync, mkdirSync, statSync } from 'node:fs';
+import { appendFileSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -81,6 +81,14 @@ const write = (tid: string, obj: Record<string, unknown>): number => {
   }
   appendFileSync(path, JSON.stringify({ ...obj, timestamp: new Date().toISOString() }) + '\n');
   return offset;
+};
+
+// The thread's pending start line, next to its sidecar, for a prime the
+// model runs itself: it has no OX_AMP_PROMPT_OFFSET (sageox/ox#2247).
+export const writeBoundary = (tid: string, offset: number | undefined): void => {
+  const path = join(DIR, `${tid}.prompt-offset`);
+  if (offset === undefined) rmSync(path, { force: true });
+  else writeFileSync(path, String(offset));
 };
 
 const str = (v: unknown): string =>
@@ -138,8 +146,18 @@ const realClock: Clock = {
 export function createSessionEnder(
   clock: Clock,
   end: (threadID: string) => Promise<void>,
-  resume: (threadID: string, promptOffset?: number) => Promise<boolean>
+  resume: (threadID: string, promptOffset?: number) => Promise<boolean>,
+  // publishes the pending start line so the model's own prime uses it too
+  // (sageox/ox#2247); undefined clears it
+  boundary: (threadID: string, promptOffset: number | undefined) => void = () => {}
 ) {
+  const publish = (threadID: string, offset: number | undefined): void => {
+    try {
+      boundary(threadID, offset);
+    } catch {
+      // the bridge's own prime still carries the offset
+    }
+  };
   const lastPrompt = new Map<string, number>();
   const pending = new Map<string, Timer>();
   // threads whose session ended, or never started, and has not been resumed
@@ -182,7 +200,10 @@ export function createSessionEnder(
           failed.add(threadID);
         } else {
           failed.delete(threadID);
-          if (from.get(threadID) === offset) from.delete(threadID);
+          if (from.get(threadID) === offset) {
+            from.delete(threadID);
+            publish(threadID, undefined);
+          }
         }
       }
     });
@@ -201,6 +222,7 @@ export function createSessionEnder(
       }
       if (ended.has(threadID) && !from.has(threadID) && promptOffset !== undefined) {
         from.set(threadID, promptOffset);
+        publish(threadID, promptOffset);
       }
       tryResume(threadID);
     },
@@ -222,6 +244,7 @@ export function createSessionEnder(
           const offset = from.get(threadID);
           // the next recording starts at the next prompt, not this one
           from.delete(threadID);
+          publish(threadID, undefined);
           pending.delete(threadID);
           lastPrompt.delete(threadID);
           ended.add(threadID);
@@ -229,6 +252,10 @@ export function createSessionEnder(
           if (notRecording && tried < RESUME_ATTEMPTS) {
             enqueue(threadID, async () => {
               if (!failed.has(threadID)) return;
+              // A prompt that arrived since the idle timer fired is already in
+              // the sidecar: a recording started now would capture it, and the
+              // prompt's own resume would record it again.
+              if (lastPrompt.has(threadID)) return;
               if (await resume(threadID, offset).catch(() => false)) failed.delete(threadID);
             });
           }
@@ -364,7 +391,8 @@ export function bridge(amp: PluginAPI, clock: Clock = realClock): void {
     ? createSessionEnder(
         clock,
         (threadID) => endSession(amp, threadID),
-        (threadID, promptOffset) => resumeSession(amp, threadID, promptOffset)
+        (threadID, promptOffset) => resumeSession(amp, threadID, promptOffset),
+        writeBoundary
       )
     : undefined;
 
