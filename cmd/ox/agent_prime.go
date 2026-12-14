@@ -1764,9 +1764,10 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 		}
 		// A completed stop returns nothing: the marker is consumed, and the
 		// SessionStart hook starts recording again right after this prime, so
-		// "not recording" would be false by the next turn. Cursor reads nil as
-		// "not started" and keeps its own retry contract.
-		if state == nil || canonicalAgentType(agentType) == string(agentx.AgentTypeCursor) {
+		// "not recording" would be false by the next turn. Cursor and the Amp
+		// bridge read nil as "not started, retry later" and keep that contract:
+		// the bridge keeps the follow-up's line until the stop finishes.
+		if state == nil || canonicalAgentType(agentType) == string(agentx.AgentTypeCursor) || canonicalAgentType(agentType) == string(agentx.AgentTypeAmp) {
 			return nil
 		}
 		// A stop still in progress owns the recording and blocks a restart:
