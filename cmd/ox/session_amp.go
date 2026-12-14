@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/sageox/agentx"
+	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
 )
 
@@ -136,6 +137,21 @@ func bridgePromptOffset(sidecar string) (int64, bool) {
 		return 0, false
 	}
 	return offset, true
+}
+
+// clearAmpPromptBoundary removes the start line the bridge left beside the
+// sidecar once a recording of the thread is live. The recording holds that
+// turn, so the bridge must not start a later recording there: it would repeat
+// turns already uploaded (sageox/ox#2247).
+func clearAmpPromptBoundary(projectRoot, agentID string) {
+	state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	if err != nil || state == nil || state.SessionFile == "" {
+		return
+	}
+	path := strings.TrimSuffix(state.SessionFile, ".jsonl") + ampPromptOffsetSuffix
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		slog.Debug("amp prompt boundary not removed", "agent_id", agentID, "error", err)
+	}
 }
 
 // ampPromptOffset returns the byte offset of the last prompt line in an

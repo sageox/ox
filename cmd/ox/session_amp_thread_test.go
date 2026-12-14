@@ -246,6 +246,7 @@ func TestAgentPrime_AmpModelPrimeUsesTheBridgeBoundary(t *testing.T) {
 
 	require.True(t, state.StartOffsetKnown)
 	assert.EqualValues(t, len(before), state.StartOffset, "the model's prime starts at the line the bridge left")
+	assert.NoFileExists(t, boundary, "a live recording holds that turn, so the bridge must not start there again")
 }
 
 // TestBridgePromptOffset_FallsBackUnlessItNamesAPromptLine: an offset that is

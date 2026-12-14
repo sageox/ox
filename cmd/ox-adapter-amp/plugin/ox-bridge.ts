@@ -32,7 +32,7 @@
 
 import type { PluginAPI } from '@ampcode/plugin';
 import { spawn } from 'node:child_process';
-import { appendFileSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -149,7 +149,10 @@ export function createSessionEnder(
   resume: (threadID: string, promptOffset?: number) => Promise<boolean>,
   // publishes the pending start line so the model's own prime uses it too
   // (sageox/ox#2247); undefined clears it
-  boundary: (threadID: string, promptOffset: number | undefined) => void = () => {}
+  boundary: (threadID: string, promptOffset: number | undefined) => void = () => {},
+  // whether the published start line is still pending; ox removes it once
+  // any prime, the model's included, records the thread
+  boundaryPending: (threadID: string) => boolean = () => true
 ) {
   const publish = (threadID: string, offset: number | undefined): void => {
     try {
@@ -241,7 +244,10 @@ export function createSessionEnder(
           // after this turn ended was never retried: try once more after it
           // settles and ahead of the end, so a one-turn thread is still
           // recorded (bounded by RESUME_ATTEMPTS).
-          const notRecording = ended.has(threadID) || inFlight.has(threadID);
+          // A prime the model ran itself may have recorded the thread even
+          // though the bridge's own primes failed: ox then removed the line.
+          const notRecording =
+            (ended.has(threadID) || inFlight.has(threadID)) && boundaryPending(threadID);
           const tried = attempts.get(threadID) ?? 0;
           // A recording holds this turn, so the next one starts at the next
           // prompt. Without one, the start line stays: the next prompt's
@@ -405,7 +411,8 @@ export function bridge(amp: PluginAPI, clock: Clock = realClock): void {
         clock,
         (threadID) => endSession(amp, threadID),
         (threadID, promptOffset) => resumeSession(amp, threadID, promptOffset),
-        writeBoundary
+        writeBoundary,
+        (threadID) => existsSync(join(DIR, `${threadID}.prompt-offset`))
       )
     : undefined;
 

@@ -368,6 +368,32 @@ describe('createSessionEnder', () => {
     ]);
   });
 
+  test("a turn the model's own prime recorded is not repeated after the bridge gives up (#2247)", async () => {
+    const { clock, advanceTo } = fakeClock();
+    const calls: Array<[string, number | undefined]> = [];
+    let pendingLine = true;
+    const ender = createSessionEnder(
+      clock,
+      async (tid) => void calls.push([`end ${tid}`, undefined]),
+      async (tid, offset) => (calls.push([`resume ${tid}`, offset]), false), // every bridge prime fails
+      () => {},
+      () => pendingLine
+    );
+
+    ender.promptStarted('T-1', 0);
+    await flush();
+    ender.turnEnded('T-1');
+    await flush();
+    pendingLine = false; // the model's prime recorded the turn; ox removed the line
+    advanceTo(14 * MIN); // idle end uploads that recording
+    await flush();
+    await flush();
+    calls.length = 0;
+    ender.promptStarted('T-1', 900);
+    await flush();
+    expect(calls).toEqual([['resume T-1', 900]]); // not 0: those turns are uploaded
+  });
+
   test('a follow-up during the idle end starts at its own line when the running prime recorded the first turn', async () => {
     const { clock, advanceTo } = fakeClock();
     const secondResume = deferred();
