@@ -361,6 +361,14 @@ func TestBridgePromptOffset_FallsBackUnlessItNamesAPromptLine(t *testing.T) {
 	}
 }
 
+// TestBridgePromptOffset_MissingSidecarFallsBack: an offset for a sidecar
+// that is gone names no prompt line.
+func TestBridgePromptOffset_MissingSidecarFallsBack(t *testing.T) {
+	t.Setenv(envAmpPromptOffset, "0")
+	_, ok := bridgePromptOffset(filepath.Join(t.TempDir(), "T-gone.jsonl"))
+	assert.False(t, ok)
+}
+
 // TestAgentPrime_AmpConcurrentPrimesShareOneCoworkerAndRecording: the
 // ox-bridge plugin and the model prime a thread at the same time. Both must
 // get the thread's one AI coworker, and only one recording may start.
