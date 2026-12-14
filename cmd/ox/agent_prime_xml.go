@@ -621,6 +621,13 @@ func outputAgentPrimeXML(cmd *cobra.Command, output agentPrimeOutput) (*prime.Co
 			if output.Session.SessionURL != "" {
 				fmt.Fprintf(&sb, " url=%q", output.Session.SessionURL)
 			}
+		} else {
+			// explicit: an absent attribute reads the same as "recording is
+			// fine", so a coworker never learns that recording did not start
+			sb.WriteString(" recording=\"false\"")
+			if output.Session.StartError != "" {
+				fmt.Fprintf(&sb, " recording_error=%q", output.Session.StartError)
+			}
 		}
 	}
 	sb.WriteString(">\n")
