@@ -1716,7 +1716,18 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 			session.ConsumeExplicitStop(projectRoot, agentID)
 			session.ClearIdleEnded(projectRoot, agentID)
 		}
-		return nil
+		if canonicalAgentType(agentType) == string(agentx.AgentTypeCursor) {
+			return nil // Cursor's startup reads nil as "not started" and keeps its own retry contract
+		}
+		// say so instead of returning nothing: a prime that omits the recording
+		// state reads as healthy, and the coworker works on unrecorded with no
+		// hint how to resume (sageox/ox#1066)
+		return &sessionStatus{
+			Recording:        false,
+			Mode:             resolved.Mode,
+			Source:           string(resolved.Source),
+			UserNotification: fmt.Sprintf("[ox] Not recording: recording was stopped for this AI coworker. To record again, run 'ox agent %s session start'.", agentID),
+		}
 	}
 
 	// ADR-020: subagent inheritance. When this prime call is for a subagent
