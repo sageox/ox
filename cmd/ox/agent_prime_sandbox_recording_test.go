@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -163,4 +164,38 @@ func TestPrimeText_FailedStartNeverReadsAvailable(t *testing.T) {
 	got := buf.String()
 	assert.Contains(t, got, "- Session recording: failed to start")
 	assert.NotContains(t, got, "Session recording: available")
+}
+
+// Failure prevented: signed out and sandboxed, prime said "Session recording is
+// active locally" in the same output as the notice that recording failed.
+func TestPrimeSignedOutWithAFailedStartNeverClaimsLocalRecording(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("windows: chmod cannot make a directory unwritable")
+	}
+	projectRoot := primeLedgerFixture(t)
+	sessionsDir := filepath.Join(session.GetContextPath(config.GetRepoID(projectRoot)), "sessions")
+	require.NoError(t, os.MkdirAll(sessionsDir, 0o755))
+	require.NoError(t, os.Chmod(sessionsDir, 0o555))
+	t.Cleanup(func() { _ = os.Chmod(sessionsDir, 0o755) })
+	if probe := os.Mkdir(filepath.Join(sessionsDir, "probe"), 0o755); probe == nil {
+		t.Skip("this user can write a 0555 directory (root?); the sandbox cannot be simulated")
+	}
+	t.Setenv("FEATURE_AUTH", "true")
+	t.Setenv("SAGEOX_TOKEN", "")
+	t.Setenv("CODEX_THREAD_ID", "codex-signed-out-thread")
+
+	cmd := &cobra.Command{}
+	cmd.Flags().String("agent", "codex", "")
+	cmd.Flags().String("format", "json", "")
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	withStdin(t, "", func() { require.NoError(t, runAgentPrime(cmd, nil)) })
+
+	var result agentPrimeOutput
+	require.NoError(t, json.Unmarshal(out.Bytes(), &result), out.String())
+	require.Equal(t, "degraded", result.Status, "the signed-out path is the one under test")
+	require.NotNil(t, result.Session)
+	assert.Equal(t, prime.StartErrorWriteDenied, result.Session.StartError)
+	assert.NotContains(t, result.Message, "active locally")
 }

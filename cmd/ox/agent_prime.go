@@ -630,6 +630,11 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 			case authErr != nil:
 				msg = fmt.Sprintf("Authentication expired. Run 'ox login' to authenticate with %s.", endpointSlug)
 			}
+			// claim local recording only when it started: a failed start
+			// carries its own notice, and both at once contradict each other
+			if sessionStat != nil && sessionStat.Recording {
+				msg += " Session recording is active locally — data will be uploaded after authentication."
+			}
 			output := agentPrimeOutput{
 				Status:             "degraded",
 				AgentID:            agentID,
@@ -637,7 +642,7 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 				CurrentUserName:    currentUserName,
 				CurrentUserAliases: currentUserAliases,
 				CurrentUserKind:    currentUserKind,
-				Message:            msg + " Session recording is active locally — data will be uploaded after authentication.",
+				Message:            msg,
 			}
 			if sessionStat != nil && sessionStat.UserNotification != "" {
 				output.UserNotification = sessionStat.UserNotification
