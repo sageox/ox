@@ -111,17 +111,10 @@ const envAmpEndOffset = "OX_AMP_END_OFFSET"
 func readAmpFromOffset(path string, offset int64) ([]adapterprotocol.RawEntry, int64, error) {
 	if tid, value, ok := strings.Cut(os.Getenv(envAmpEndOffset), ":"); ok && filepath.Base(path) == tid+".jsonl" {
 		limit, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || limit < offset {
+		if err != nil {
 			return nil, offset, fmt.Errorf("invalid Amp session end offset")
 		}
-		last := offset
-		entries, _, err := adapterruntime.TailJSONLAt(path, offset, func(line []byte, _, end int64) ([]adapterprotocol.RawEntry, error) {
-			if end > limit {
-				return nil, nil
-			}
-			last = end
-			return parseAmpJSONLLine(line)
-		})
+		entries, last, err := adapterruntime.TailJSONLThrough(path, offset, limit, parseAmpJSONLLine)
 		if err != nil {
 			return nil, offset, err
 		}
@@ -130,7 +123,17 @@ func readAmpFromOffset(path string, offset int64) ([]adapterprotocol.RawEntry, i
 		}
 		return entries, last, nil
 	}
-	return adapterruntime.TailJSONL(path, offset, parseAmpJSONLLine)
+	entries, next, err := adapterruntime.TailJSONL(path, offset, parseAmpJSONLLine)
+	// Check after reading: a read already in flight when the bridge starts
+	// its stop can see the following prompt too. Leave the cursor untouched
+	// for the hook's bounded drain. Outlive its four-minute timeout, but
+	// don't strand a thread if the plugin process dies without cleanup.
+	if err == nil && next > offset {
+		if info, statErr := os.Stat(path + ".ending"); statErr == nil && time.Since(info.ModTime()) < 5*time.Minute {
+			return nil, offset, nil
+		}
+	}
+	return entries, next, err
 }
 
 // parseAmpJSONLLine adapts parseAmpLine (single entry-or-nil, no error) to

@@ -264,14 +264,18 @@ export async function endSession(amp: PluginAPI, threadID: string): Promise<void
   // Freeze the end before awaiting the lease. A follow-up appended during
   // the stop belongs to the next recording, even if this stop reads it.
   const env: Record<string, string> = {};
+  const sidecar = join(DIR, `${threadID}.jsonl`);
+  const marker = `${sidecar}.ending`;
+  let lease: { unsubscribe(): void } | undefined;
   try {
-    const size = statSync(join(DIR, `${threadID}.jsonl`)).size;
-    env.OX_AMP_END_OFFSET = `${threadID}:${size}`;
-  } catch {
-    // The hook can still finalize a recording with no local sidecar.
-  }
-  const lease = await amp.system.executor.keepAlive().catch(() => undefined);
-  try {
+    // The daemon doesn't inherit the hook's environment. Fence its live
+    // reader synchronously, before the next agent.start can append a line.
+    if (existsSync(sidecar)) {
+      const size = statSync(sidecar).size;
+      writeFileSync(marker, '');
+      env.OX_AMP_END_OFFSET = `${threadID}:${size}`;
+    }
+    lease = await amp.system.executor.keepAlive().catch(() => undefined);
     const { code } = await runOx(['agent', 'hook', 'SessionEnd'], {
       cwd: workspaceDir(amp),
       env,
@@ -287,6 +291,7 @@ export async function endSession(amp: PluginAPI, threadID: string): Promise<void
     );
   } finally {
     lease?.unsubscribe();
+    if (env.OX_AMP_END_OFFSET) rmSync(marker, { force: true });
   }
 }
 

@@ -933,6 +933,23 @@ describe('primeResult', () => {
 describe('endSession', () => {
   const workspace = mkdtempSync(join(tmpdir(), 'ox-bridge-ws-'));
 
+  test('fences live reads before awaiting the lease and releases them after the hook', async () => {
+    const ox = fakeOx();
+    try {
+      const { amp } = fakeAmp(workspace);
+      const path = join(home, '.cache', 'amp', 'ox-sessions', 'T-live.jsonl');
+      writeFileSync(path, 'first\n');
+      const stopped = endSession(amp, 'T-live');
+      expect(existsSync(`${path}.ending`)).toBe(true);
+      writeFileSync(path, 'next\n', { flag: 'a' });
+      await stopped;
+      expect(readFileSync(ox.logOf('hook'), 'utf8')).toContain('end_offset=T-live:6\n');
+      expect(existsSync(`${path}.ending`)).toBe(false);
+    } finally {
+      ox.restore();
+    }
+  });
+
   test('ends the session even when keepAlive is unavailable', async () => {
     const ox = fakeOx();
     try {
