@@ -48,9 +48,9 @@ func emitRecordingStoppedNotice(w io.Writer, projectRoot, agentID string) {
 			return
 		}
 		// another recording this machine started for the agent: it restarted.
-		// An old held or superseded one does not count, or it would keep every
-		// later stop silent.
-		if m.Started && m.State.AgentID == agentID && !m.State.SourceRejected && !m.State.Superseded {
+		// An old held, superseded or recovery-only one does not count, or it
+		// would keep later stops silent.
+		if m.Started && m.State.AgentID == agentID && !m.State.SourceRejected && !m.State.Superseded && !m.State.OwesTailToRecovery() {
 			return
 		}
 	}

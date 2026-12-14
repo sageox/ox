@@ -1626,8 +1626,19 @@ func MarkRecordingLive(projectRoot, agentID, sessionID string) error {
 	if len(dirs) == 0 {
 		return fmt.Errorf("could not write live recording marker for project=%s agent=%s: no sessions directory", projectRoot, agentID)
 	}
-	// ox-owned folders only: this marker makes the hook speak to the model
-	return writeIdleEndedMarker(dirs[0], name, []byte(sessionID))
+	// ox-owned folders only: this marker makes the hook speak to the model.
+	// Every copy, as for the idle end marker: a hook that resolved another
+	// cache root (a custom XDG_CACHE_HOME) still finds the default one.
+	var errs []error
+	for _, dir := range dirs {
+		if err := writeIdleEndedMarker(dir, name, []byte(sessionID)); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) == len(dirs) {
+		return errors.Join(errs...)
+	}
+	return nil
 }
 
 // RecordingLive returns the session ID MarkRecordingLive noted for the agent.

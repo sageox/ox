@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sageox/ox/internal/agentinstance"
 	"github.com/sageox/ox/internal/config"
@@ -138,4 +139,30 @@ func TestPromptAfterAnAbortSaysNothing(t *testing.T) {
 	require.NoError(t, runAgentSessionAbort(&agentinstance.Instance{AgentID: agentID}, agentCmd, nil))
 
 	assert.NotContains(t, promptOutput(t, f.projectRoot, agentID), recordingStoppedText)
+}
+
+// Failure prevented: a stopped recording kept only so recovery can drain its
+// tail counted as "the agent recording again", so the next silent stop of its
+// successor went unannounced until recovery finished.
+func TestPromptAnnouncesASilentStopBesideARecoveryOnlyPredecessor(t *testing.T) {
+	projectRoot := primeLedgerFixture(t)
+	const agentID = "OxTailOwed"
+	startRecordingFor(t, projectRoot, agentID)
+	now := time.Now()
+	require.NoError(t, session.UpdateRecordingStateForAgent(projectRoot, agentID, func(s *session.RecordingState) {
+		s.StoppedAt, s.FinalDrainPending = &now, true
+	}))
+	predecessor, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	require.True(t, predecessor.OwesTailToRecovery(), "the predecessor owes its tail, or this test proves nothing")
+
+	status := startSessionRecording(projectRoot, agentID, "claude-code", inheritedParent{}, "", "claude-conversation-successor")
+	require.NotNil(t, status)
+	require.True(t, status.Recording, "a recovery-only predecessor does not block the successor")
+	successor, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	require.NotEqual(t, predecessor.SessionID, successor.SessionID)
+
+	require.NoError(t, session.ClearRecordingStateAt(successor.SessionPath, successor.SessionID))
+	assert.Contains(t, promptOutput(t, projectRoot, agentID), recordingStoppedText)
 }
