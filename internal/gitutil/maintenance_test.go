@@ -155,3 +155,27 @@ func TestDisableAutoMaintenance_ReportsAFailedWrite(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "maintenance.auto=false")
 }
+
+// An inherited GIT_DIR names some other repository, and git lets it win over
+// -C. Failure prevented: a daemon started from a git hook, or from a shell
+// with GIT_DIR set, switches off maintenance in the developer's own project
+// and leaves the managed clone as it was.
+func TestDisableAutoMaintenance_IgnoresInheritedGitDir(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	root := t.TempDir()
+	managed := filepath.Join(root, "managed")
+	user := filepath.Join(root, "user")
+	for _, dir := range []string{managed, user} {
+		run(t, "", "git", "init", "--quiet", dir)
+	}
+	t.Setenv("GIT_DIR", filepath.Join(user, ".git"))
+
+	require.NoError(t, DisableAutoMaintenance(context.Background(), managed))
+	require.NoError(t, os.Unsetenv("GIT_DIR"))
+
+	assert.Equal(t, "false", strings.TrimSpace(gitOut(t, managed, "config", "--local", "maintenance.auto")))
+	out, err := exec.Command("git", "-C", user, "config", "--local", "--get", "maintenance.auto").Output()
+	assert.Error(t, err, "the user's repository gained maintenance.auto=%s", strings.TrimSpace(string(out)))
+}

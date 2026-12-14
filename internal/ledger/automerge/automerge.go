@@ -215,10 +215,12 @@ func (r *Resolver) resolveOneStep(ctx context.Context, repoPath string, first bo
 //
 // GIT_EDITOR=true keeps git from opening an editor for the commit message.
 // LC_ALL/LANG pin git's output language, and gpgsign is disabled so a signing
-// prompt cannot block a loop that may run hundreds of times.
+// prompt cannot block a loop that may run hundreds of times. A finished rebase
+// starts automatic maintenance, so this call carries the same override as the
+// gitutil helpers, for a Ledger whose own config does not have it yet.
 func (r *Resolver) continueRebase(ctx context.Context, repoPath string) (bool, error) {
 	before := rebaseStepID(repoPath)
-	cmd := exec.CommandContext(ctx, "git", "-C", repoPath,
+	cmd := exec.CommandContext(ctx, "git", "-C", repoPath, "-c", gitutil.NoAutoMaintenance,
 		"-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "rebase", "--continue")
 	cmd.Dir = repoPath
 	cmd.Env = append(cmd.Environ(), "GIT_EDITOR=true", "LC_ALL=C", "LANG=C")

@@ -3,6 +3,8 @@ package gitutil
 import (
 	"context"
 	"fmt"
+	"os"
+	"slices"
 	"strings"
 )
 
@@ -29,13 +31,20 @@ const NoAutoMaintenance = "maintenance.auto=false"
 // is not already false.
 //
 // Only ox-managed clones (Ledgers, Team Contexts) belong here. A user's own
-// repository keeps its maintenance settings.
+// repository keeps its maintenance settings, so both git calls drop GIT_DIR
+// and its siblings: an inherited GIT_DIR wins over -C and would point them at
+// whatever repository it names.
 func DisableAutoMaintenance(ctx context.Context, repoPath string) error {
-	out, _ := commandContext(ctx, "git", "-C", repoPath, "config", "--local", "--type=bool", "--get", "maintenance.auto").Output()
+	env := slices.DeleteFunc(os.Environ(), isRepoLocationEntry)
+	get := commandContext(ctx, "git", "-C", repoPath, "config", "--local", "--type=bool", "--get", "maintenance.auto")
+	get.Env = env
+	out, _ := get.Output()
 	if strings.TrimSpace(string(out)) == "false" {
 		return nil
 	}
-	if out, err := commandContext(ctx, "git", "-C", repoPath, "config", "--local", "maintenance.auto", "false").CombinedOutput(); err != nil {
+	set := commandContext(ctx, "git", "-C", repoPath, "config", "--local", "maintenance.auto", "false")
+	set.Env = env
+	if out, err := set.CombinedOutput(); err != nil {
 		return fmt.Errorf("set maintenance.auto=false in %s: %w: %s", repoPath, err, strings.TrimSpace(string(out)))
 	}
 	return nil
