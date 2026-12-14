@@ -1304,7 +1304,7 @@ type repoMarker struct {
 
 // A normalized GitHub URL could also be a local path like github.com/owner/repo.
 // Only accept unambiguous HTTPS and SSH forms with an owner and repository.
-var markerGitHubOrigin = regexp.MustCompile(`(?i)^(https://github\.com(:443)?/|ssh://git@github\.com(:22)?/|git@github\.com:)[a-z0-9][a-z0-9-]*/\.*[a-z0-9_-][a-z0-9._-]*/?$`)
+var markerGitHubOrigin = regexp.MustCompile(`(?i)^(https://github\.com(:443)?/|ssh://git@github\.com(:22)?/|ssh://git@ssh\.github\.com:443/|git@github\.com:)[a-z0-9][a-z0-9-]*/\.*[a-z0-9_-][a-z0-9._-]*/?$`)
 
 // Git can rewrite a configured URL or push somewhere else. Require a single
 // origin with matching fetch and push URLs. These commands only read local config.
