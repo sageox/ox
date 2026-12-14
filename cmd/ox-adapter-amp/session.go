@@ -126,7 +126,7 @@ func readAmpFromOffset(path string, offset int64) ([]adapterprotocol.RawEntry, i
 			return nil, offset, err
 		}
 		if last != limit {
-			return nil, offset, fmt.Errorf("Amp session end is not a complete record")
+			return nil, offset, errors.New("incomplete record at Amp session end")
 		}
 		return entries, last, nil
 	}
