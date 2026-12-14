@@ -22,7 +22,7 @@ const home = realpathSync(homedir());
 if (!home.startsWith(realpathSync(tmpdir()))) {
   throw new Error(`refusing to write Amp sidecars into ${home}: run with HOME=$(mktemp -d) bun test`);
 }
-const { bridge, createSessionEnder, endSession, primeIsRecording, resumeSession, sessionEndDelay } = await import(
+const { bridge, createSessionEnder, endSession, primeResult, resumeSession, sessionEndDelay } = await import(
   './ox-bridge.ts'
 );
 type Clock = Parameters<typeof createSessionEnder>[0];
@@ -170,6 +170,87 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 describe('createSessionEnder', () => {
   const noResume = async () => true;
 
+  test('a decline survives a failed boundary write even when recording is enabled mid-turn', async () => {
+    const { clock, advanceTo } = fakeClock();
+    const ox = fakeOx();
+    try {
+      const { amp } = fakeAmp(home);
+      ox.primeOutput('{"session":{"recording":false,"declined":true}}');
+      const offsets: Array<number | undefined> = [];
+      const ender = createSessionEnder(clock, async () => {}, async (tid, offset) => {
+        const result = await resumeSession(amp, tid, offset);
+        offsets.push(offset);
+        return result;
+      }, () => { throw new Error('EACCES'); }, () => false);
+      ender.promptStarted('T-disabled', 120);
+      await waitFor(() => offsets.length === 1, 'disabled prime');
+      ox.primeOutput('{"session":{"recording":true}}');
+      ender.turnEnded('T-disabled');
+      advanceTo(14 * MIN);
+      await flush();
+      ender.promptStarted('T-disabled', 900);
+      await waitFor(() => offsets.length > 1, 'next prime');
+      expect(offsets).toEqual([120, 900]);
+    } finally {
+      ox.restore();
+    }
+  });
+
+  test('a follow-up queued before a decline gets its own policy check', async () => {
+    const { clock } = fakeClock();
+    const first = deferred();
+    const offsets: Array<number | undefined> = [];
+    let pending = false;
+    const ender = createSessionEnder(clock, async () => {}, async (_, offset) => {
+      offsets.push(offset);
+      if (offset !== 120) return true;
+      await first.promise;
+      pending = false;
+      return false;
+    }, (_, offset) => { pending = offset !== undefined; }, () => pending);
+    ender.promptStarted('T', 120);
+    await flush();
+    ender.turnEnded('T');
+    ender.promptStarted('T', 900);
+    first.resolve();
+    await flush();
+    expect(offsets).toEqual([120, 900]);
+  });
+
+  test('a follow-up during the final idle retry belongs to one drain only', async () => {
+    const { clock, advanceTo } = fakeClock();
+    const retry = deferred();
+    const lines = [120];
+    const uploaded: number[] = [];
+    let start: number | undefined;
+    let attempts = 0;
+    const ender = createSessionEnder(clock, async () => {
+      if (start !== undefined) uploaded.push(...lines.filter(line => line >= start!));
+      start = undefined;
+    }, async (_, offset) => {
+      if (++attempts < 3) return false;
+      if (attempts === 3) await retry.promise;
+      start = offset;
+      return true;
+    });
+    ender.promptStarted('T', 120);
+    await flush();
+    ender.turnEnded('T');
+    await flush();
+    advanceTo(14 * MIN);
+    await flush();
+    expect(attempts).toBe(3);
+    lines.push(900);
+    ender.promptStarted('T', 900);
+    retry.resolve();
+    await flush();
+    lines.push(950); // the follow-up reply arrives after the retry
+    ender.turnEnded('T');
+    advanceTo(28 * MIN);
+    await flush();
+    expect(uploaded).toEqual([120, 900, 950]);
+  });
+
   test('a coworker who keeps prompting keeps one session; idle ends it once', async () => {
     const { clock, advanceTo } = fakeClock();
     const ended: string[] = [];
@@ -214,6 +295,7 @@ describe('createSessionEnder', () => {
 
     ender.turnEnded('T-1');
     advanceTo(2 * MIN); // idle: the session end starts uploading
+    await flush(); // let the queued stop begin before the reply
     ender.promptStarted('T-1'); // Devon replies while it uploads
     await flush();
     expect(resumed).toEqual([]); // the stop still owns the recording
@@ -359,12 +441,15 @@ describe('createSessionEnder', () => {
     secondResume.resolve();
     for (let i = 0; i < 5; i++) await flush();
     // no recording holds the first turn, so the follow-up's resume starts at
-    // the first prompt and records both turns, once
+    // the first prompt and records both turns, once, at the next idle end
+    ender.turnEnded('T-1');
+    advanceTo(28 * MIN);
+    await flush();
     expect(calls).toEqual([
       ['resume T-1', 0],
       ['resume T-1', 0],
-      ['end T-1', undefined],
       ['resume T-1', 0],
+      ['end T-1', undefined],
     ]);
   });
 
@@ -376,7 +461,7 @@ describe('createSessionEnder', () => {
       clock,
       async (tid) => void calls.push([`end ${tid}`, undefined]),
       async (tid, offset) => (calls.push([`resume ${tid}`, offset]), false), // every bridge prime fails
-      () => {},
+      (_, offset) => { pendingLine = offset !== undefined; },
       () => pendingLine
     );
 
@@ -523,7 +608,7 @@ describe('createSessionEnder', () => {
     expect(calls).toEqual([['resume T-1', 900]]); // no turn from while it was off
   });
 
-  test('a follow-up during the idle end starts at its own line when the running prime recorded the first turn', async () => {
+  test('a follow-up during a successful turn-end retry stays in the same recording', async () => {
     const { clock, advanceTo } = fakeClock();
     const secondResume = deferred();
     const calls: Array<[string, number | undefined]> = [];
@@ -550,13 +635,13 @@ describe('createSessionEnder', () => {
     ender.promptStarted('T-1', 700);
     secondResume.resolve();
     for (let i = 0; i < 5; i++) await flush();
-    // the end uploads the first turn; the follow-up's recording leaves it
-    // out and starts at the follow-up, not at a prompt that came later
+    ender.turnEnded('T-1');
+    advanceTo(28 * MIN);
+    await flush();
     expect(calls).toEqual([
       ['resume T-1', 0],
       ['resume T-1', 0],
       ['end T-1', undefined],
-      ['resume T-1', 700],
     ]);
   });
 
@@ -639,6 +724,7 @@ describe('createSessionEnder', () => {
 
     ender.turnEnded('T-1');
     advanceTo(2 * MIN); // end #1 starts uploading
+    await flush();
     ender.promptStarted('T-1'); // Devon replies
     ender.turnEnded('T-1');
     advanceTo(16 * MIN); // end #2 is due before end #1 has returned
@@ -684,6 +770,7 @@ describe('createSessionEnder', () => {
     expect(resumed).toHaveLength(3); // not 8: one per prompt and turn end
 
     advanceTo(60 * MIN); // the next idle end allows 3 more
+    await flush();
     ender.promptStarted('T-1');
     await flush();
     expect(resumed).toHaveLength(4);
@@ -826,7 +913,7 @@ describe('bridge', () => {
   });
 });
 
-describe('primeIsRecording', () => {
+describe('primeResult', () => {
   test.each([
     ['recording', '{\n  "session": {\n    "recording": true\n  }\n}\n', true],
     ['a whisper before the JSON', '<whisper from="Avery">rebasing</whisper>\n{\n  "session": {"recording": true}\n}\n', true],
@@ -836,7 +923,7 @@ describe('primeIsRecording', () => {
     ['cut short', '{\n  "session": {"recor', false],
     ['a string, not true', '{"session": {"recording": "true"}}', false],
   ])('%s', (_name, stdout, want) => {
-    expect(primeIsRecording(stdout)).toBe(want);
+    expect(primeResult(stdout)).toBe(want);
   });
 });
 

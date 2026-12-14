@@ -146,7 +146,7 @@ const realClock: Clock = {
 export function createSessionEnder(
   clock: Clock,
   end: (threadID: string) => Promise<void>,
-  resume: (threadID: string, promptOffset?: number) => Promise<boolean>,
+  resume: (threadID: string, promptOffset?: number) => Promise<PrimeResult>,
   // publishes the pending start line so the model's own prime uses it too
   // (sageox/ox#2247); undefined clears it
   boundary: (threadID: string, promptOffset: number | undefined) => void = () => {},
@@ -155,164 +155,103 @@ export function createSessionEnder(
   // is off
   boundaryPending: (threadID: string) => boolean = () => true
 ) {
-  // threads whose start line is on disk for ox to remove
-  const published = new Set<string>();
-  const publish = (threadID: string, offset: number | undefined): void => {
-    published.delete(threadID);
-    try {
-      boundary(threadID, offset);
-      if (offset !== undefined) published.add(threadID);
-    } catch {
-      // the bridge's own prime still carries the offset
+  function createThread(id: string) {
+    let queue = Promise.resolve();
+    let timer: Timer | undefined;
+    let lastPrompt: number | undefined;
+    let from: number | undefined;
+    let published = false;
+    let recording = false;
+    let failures = 0;
+
+    function enqueue(step: () => Promise<void>) {
+      queue = queue.then(step).catch(() => {});
     }
-  };
-  const lastPrompt = new Map<string, number>();
-  const pending = new Map<string, Timer>();
-  // threads whose session ended, or never started, and has not been resumed
-  const ended = new Set<string>();
-  // threads whose first prompt this plugin has seen
-  const seen = new Set<string>();
-  // the sidecar offset of the first prompt since the thread ended: the line
-  // its next recording starts at, even when later prompts follow it
-  const from = new Map<string, number>();
-  const attempts = new Map<string, number>();
-  // threads with a resume running, and threads whose last resume failed
-  const inFlight = new Set<string>();
-  const failed = new Set<string>();
-  const queue = new Map<string, Promise<void>>();
-  const settled = (): void => {};
-  const enqueue = (threadID: string, step: () => Promise<unknown>): void => {
-    const prior = queue.get(threadID) ?? Promise.resolve();
-    queue.set(threadID, prior.then(step).then(settled, settled));
-  };
-  // ox removed the start line the bridge published: a recording holds that
-  // turn, or recording is off, and either way no later recording starts
-  // there. A line that was never written says nothing.
-  const dropSettled = (threadID: string): boolean => {
-    if (!published.has(threadID) || boundaryPending(threadID)) return false;
-    published.delete(threadID);
-    from.delete(threadID);
-    return true;
-  };
-  const cancel = (threadID: string): void => {
-    const timer = pending.get(threadID);
-    if (timer === undefined) return;
-    clock.clearTimer(timer);
-    pending.delete(threadID);
-  };
-  const tryResume = (threadID: string, promptOffset?: number): void => {
-    const tried = attempts.get(threadID) ?? 0;
-    if (tried >= RESUME_ATTEMPTS || !ended.delete(threadID)) return;
-    attempts.set(threadID, tried + 1);
-    inFlight.add(threadID);
-    enqueue(threadID, async () => {
-      // A retry of a turn ox settled has nothing left to start: its next
-      // prompt starts at its own line.
-      if (dropSettled(threadID) && promptOffset === undefined) {
-        inFlight.delete(threadID);
-        ended.add(threadID);
-        failed.delete(threadID);
+    function publish(offset: number | undefined) {
+      from = offset;
+      published = false;
+      try {
+        boundary(id, offset);
+        published = offset !== undefined;
+      } catch {
+        // The bridge's own prime still carries the offset.
+      }
+    }
+    // A separate model prime can consume a pending line between attempts.
+    function consumed() {
+      if (!published || boundaryPending(id)) return false;
+      published = false;
+      from = undefined;
+      failures = 0;
+      return true;
+    }
+    async function prime() {
+      if (failures >= RESUME_ATTEMPTS) return;
+      const result = await resume(id, from).catch(() => false);
+      if (result === false) {
+        if (!consumed()) failures++;
         return;
       }
-      // read when it runs: a resume queued behind another may find that one
-      // recorded, and then starts at its own prompt instead, not at a prompt
-      // that came later
-      const offset = from.get(threadID) ?? promptOffset;
-      let resumed = false;
-      try {
-        resumed = await resume(threadID, offset);
-      } finally {
-        inFlight.delete(threadID);
-        if (!resumed) {
-          ended.add(threadID);
-          // ox removed the line without recording: the coworker keeps this
-          // turn out. That is no failure to retry, and the next prompt's
-          // prime still runs to check its own turn.
-          if (dropSettled(threadID)) {
-            failed.delete(threadID);
-            attempts.set(threadID, tried);
-          } else {
-            failed.add(threadID);
-          }
-        } else {
-          failed.delete(threadID);
-          if (from.get(threadID) === offset) {
-            from.delete(threadID);
-            publish(threadID, undefined);
-          }
+      recording = result === true;
+      failures = 0;
+      publish(undefined);
+    }
+    function cancel() {
+      if (timer !== undefined) clock.clearTimer(timer);
+      timer = undefined;
+    }
+    return {
+      prompt(offset?: number) {
+        cancel();
+        lastPrompt = clock.now();
+        if (recording) return;
+        // Publish synchronously for the model. Keep each queued prompt's own
+        // line too: the preceding prime may still decline its turn.
+        if (from === undefined && offset !== undefined) publish(offset);
+        enqueue(async () => {
+          if (recording) return;
+          const ownLine = from === offset;
+          if (consumed() && ownLine) return;
+          if (from === undefined && offset !== undefined) publish(offset);
+          await prime();
+        });
+      },
+      turnEnded() {
+        if (failures) {
+          enqueue(async () => {
+            if (failures && !consumed()) await prime();
+          });
         }
-      }
-    });
-  };
+        cancel();
+        const idle = clock.setTimer(() => {
+          enqueue(async () => {
+            if (timer === idle && failures && !consumed()) await prime();
+            failures = 0;
+            // A new prompt is already in the sidecar. Keep this recording
+            // open for its reply rather than draining and replaying it.
+            if (timer !== idle) return;
+            timer = undefined;
+            lastPrompt = undefined;
+            recording = false;
+            await end(id);
+          });
+        }, sessionEndDelay(clock.now(), lastPrompt));
+        timer = idle;
+      },
+    };
+  }
+  const threads = new Map<string, ReturnType<typeof createThread>>();
+  function thread(id: string) {
+    let state = threads.get(id);
+    if (!state) {
+      state = createThread(id);
+      threads.set(id, state);
+    }
+    return state;
+  }
   return {
-    promptStarted(threadID: string, promptOffset?: number): void {
-      cancel(threadID);
-      lastPrompt.set(threadID, clock.now());
-      // A thread's first prompt starts recording the way a resume does, so
-      // the thread is recorded even when the model never primes
-      // (sageox/ox#2247). When the model primes too, ox finds the recording
-      // live and starts nothing.
-      if (!seen.has(threadID)) {
-        seen.add(threadID);
-        ended.add(threadID);
-      }
-      dropSettled(threadID);
-      if (ended.has(threadID) && !from.has(threadID) && promptOffset !== undefined) {
-        from.set(threadID, promptOffset);
-        publish(threadID, promptOffset);
-      }
-      tryResume(threadID, promptOffset);
-    },
-    turnEnded(threadID: string): void {
-      // A resume that failed starts at the same prompt's line when tried
-      // here, so the turn still lands whole. One ox declined is not retried.
-      if (failed.has(threadID)) tryResume(threadID);
-      cancel(threadID);
-      const delay = sessionEndDelay(clock.now(), lastPrompt.get(threadID));
-      pending.set(
-        threadID,
-        clock.setTimer(() => {
-          // A resume that failed, or that is still running and may fail,
-          // after this turn ended was never retried: try once more after it
-          // settles and ahead of the end, so a one-turn thread is still
-          // recorded (bounded by RESUME_ATTEMPTS).
-          // A prime the model ran itself may have recorded the thread even
-          // though the bridge's own primes failed: ox then removed the line.
-          const notRecording = (ended.has(threadID) || inFlight.has(threadID)) && !dropSettled(threadID);
-          const tried = attempts.get(threadID) ?? 0;
-          // A recording holds this turn, so the next one starts at the next
-          // prompt. Without one, the start line stays: the next prompt's
-          // recording must still hold this turn.
-          if (!notRecording) {
-            from.delete(threadID);
-            publish(threadID, undefined);
-          }
-          pending.delete(threadID);
-          lastPrompt.delete(threadID);
-          ended.add(threadID);
-          attempts.delete(threadID);
-          if (notRecording && tried < RESUME_ATTEMPTS) {
-            enqueue(threadID, async () => {
-              if (!failed.has(threadID)) return;
-              // A prompt that arrived since the idle timer fired is already in
-              // the sidecar: a recording started now would capture it, and the
-              // prompt's own resume would record it again. That resume starts
-              // at the kept line, so it records this turn too.
-              if (lastPrompt.has(threadID) || dropSettled(threadID)) return;
-              const offset = from.get(threadID);
-              if (await resume(threadID, offset).catch(() => false)) {
-                failed.delete(threadID);
-                if (from.get(threadID) === offset) {
-                  from.delete(threadID);
-                  publish(threadID, undefined);
-                }
-              }
-            });
-          }
-          enqueue(threadID, () => end(threadID));
-        }, delay)
-      );
-    },
+    promptStarted: (id: string, offset?: number) => thread(id).prompt(offset),
+    turnEnded: (id: string) => thread(id).turnEnded(),
   };
 }
 
@@ -348,7 +287,7 @@ export async function endSession(amp: PluginAPI, threadID: string): Promise<void
  * Its team context is for the model, which already has it, so only the
  * recording status is read. Resolves whether the thread is recording again.
  */
-export async function resumeSession(amp: PluginAPI, threadID: string, promptOffset?: number): Promise<boolean> {
+export async function resumeSession(amp: PluginAPI, threadID: string, promptOffset?: number): Promise<PrimeResult> {
   try {
     const env: Record<string, string> = { AMP_THREAD_URL: threadURL(amp, threadID) };
     // the prompt line the recording starts at (sageox/ox#2247); ox checks it
@@ -358,7 +297,8 @@ export async function resumeSession(amp: PluginAPI, threadID: string, promptOffs
       env,
       captureStdout: true,
     });
-    if (primeIsRecording(stdout)) return true;
+    const result = primeResult(stdout);
+    if (result !== false) return result;
     amp.logger.log(
       `ox-bridge event=session_resume_not_recording thread_id=${threadID} exit_code=${code ?? 'still_running'}`
     );
@@ -371,16 +311,16 @@ export async function resumeSession(amp: PluginAPI, threadID: string, promptOffs
   }
 }
 
-/**
- * Whether `ox agent prime --format json` reports the thread recording. Its
- * exit code cannot say: a prime that finds the last stop still uploading
- * starts nothing and still exits 0.
- */
-export function primeIsRecording(stdout: string): boolean {
+// false is retryable (e.g. the last stop is still uploading). A policy
+// decline excludes the turn even when the boundary file was never written.
+type PrimeResult = boolean | 'declined';
+
+export function primeResult(stdout: string): PrimeResult {
   const start = stdout.search(/^\{/m);
   if (start < 0) return false;
   try {
-    const output = JSON.parse(stdout.slice(start)) as { session?: { recording?: unknown } };
+    const output = JSON.parse(stdout.slice(start)) as { session?: { recording?: unknown; declined?: unknown } };
+    if (output.session?.declined === true) return 'declined';
     return output.session?.recording === true;
   } catch {
     return false;

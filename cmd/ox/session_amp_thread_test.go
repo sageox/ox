@@ -266,7 +266,9 @@ func TestAgentPrime_AmpRecordingTurnedOnSkipsTurnsFromWhileItWasOff(t *testing.T
 
 	status := startSessionRecording(f.projectRoot, f.agentID, "amp", inheritedParent{}, "", orbThreadURL)
 
-	require.Nil(t, status, "recording is off")
+	data, err := json.Marshal(prime.Output{Session: status})
+	require.NoError(t, err)
+	require.Contains(t, string(data), `"declined":true`, "the bridge must recognize a decline without a boundary file")
 	f.appendSidecar(t, ampSidecarLine{Type: "assistant", Content: orbReply, At: now.Add(-10 * time.Second)})
 	before, err := os.ReadFile(f.sidecar)
 	require.NoError(t, err)
@@ -316,7 +318,9 @@ func TestAgentPrime_AmpManualStopSkipsTheNextTurn(t *testing.T) {
 
 	status := startSessionRecording(f.projectRoot, f.agentID, "amp", inheritedParent{}, "", orbThreadURL)
 
-	require.Nil(t, status, "the stop keeps this turn out")
+	require.NotNil(t, status)
+	assert.True(t, status.Declined, "the bridge must not retry a consumed stop")
+	assert.False(t, status.Recording, "the stop keeps this turn out")
 	f.appendSidecar(t, ampSidecarLine{Type: "assistant", Content: orbReply, At: now.Add(-10 * time.Second)})
 	before, err := os.ReadFile(f.sidecar)
 	require.NoError(t, err)

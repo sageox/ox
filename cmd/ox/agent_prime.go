@@ -1554,18 +1554,16 @@ func startSessionRecording(projectRoot, agentID, agentType string, parent inheri
 		var status *sessionStatus
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		var declined bool
 		err := fileutil.WithFileLock(ctx, markerPath(agentSessionID)+".recording-start", func() error {
-			declined = ampDeclinesForGood(projectRoot, agentID)
 			status = startSessionRecordingUnlocked(projectRoot, agentID, agentType, parent, continuedFromSessionID, agentSessionID, nil, cursorBoundaries...)
+			if status != nil && (status.Recording || status.Declined) {
+				clearAmpPromptBoundary(projectRoot, agentID, agentSessionID)
+			}
 			return nil
 		})
 		if err != nil {
 			slog.Warn("amp recording start lock unavailable", "agent_id", agentID, "error", err)
 			return nil
-		}
-		if (status != nil && status.Recording) || declined {
-			clearAmpPromptBoundary(projectRoot, agentID, agentSessionID)
 		}
 		return status
 	}
@@ -1719,6 +1717,9 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 	// "manual" mode requires the user to run `ox session start` themselves
 	// "disabled" mode means no recording at all
 	if !resolved.IsAuto() {
+		if canonicalAgentType(agentType) == string(agentx.AgentTypeAmp) {
+			return &sessionStatus{Declined: true}
+		}
 		return nil
 	}
 	if canonicalAgentType(agentType) == string(agentx.AgentTypeCursor) && agentSessionID == "" {
@@ -1752,8 +1753,11 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 		// A stop in progress or awaiting retry still owns the recording.
 		// Keep its signal until processing clears the state.
 		if state, err := session.LoadRecordingStateForAgent(projectRoot, agentID); agentType != "cursor" && err == nil && state == nil {
-			session.ConsumeExplicitStop(projectRoot, agentID)
+			consumed := session.ConsumeExplicitStop(projectRoot, agentID)
 			session.ClearIdleEnded(projectRoot, agentID)
+			if consumed && canonicalAgentType(agentType) == string(agentx.AgentTypeAmp) {
+				return &sessionStatus{Declined: true}
+			}
 		}
 		return nil
 	}
