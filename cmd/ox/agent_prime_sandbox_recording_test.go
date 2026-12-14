@@ -198,4 +198,12 @@ func TestPrimeSignedOutWithAFailedStartNeverClaimsLocalRecording(t *testing.T) {
 	require.NotNil(t, result.Session)
 	assert.Equal(t, prime.StartErrorWriteDenied, result.Session.StartError)
 	assert.NotContains(t, result.Message, "active locally")
+
+	// --text prints UserNotices only: the recovery must be there, or the text
+	// relay says "see the notice below" and shows none
+	var lifted bool
+	for _, n := range result.UserNotices {
+		lifted = lifted || (n.Type == "session-skipped" && n.Message == result.Session.UserNotification)
+	}
+	assert.True(t, lifted, "the recovery notice reaches the text renderer: %+v", result.UserNotices)
 }

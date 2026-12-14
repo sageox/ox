@@ -646,6 +646,11 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 			}
 			if sessionStat != nil && sessionStat.UserNotification != "" {
 				output.UserNotification = sessionStat.UserNotification
+				// --text prints UserNotices, not UserNotification: lift a
+				// failed or skipped start there as the signed-in path does
+				if !sessionStat.Recording {
+					output.UserNotices = append(output.UserNotices, UserNotice{Type: "session-skipped", Message: sessionStat.UserNotification})
+				}
 			}
 			return outputAgentPrime(cmd, textMode, reviewMode, output)
 		}
