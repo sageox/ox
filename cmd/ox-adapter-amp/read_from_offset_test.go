@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -49,6 +50,76 @@ func TestDispatch_ReadFromOffset_Wired(t *testing.T) {
 	}
 	if len(result.Entries) != 1 {
 		t.Fatalf("got %d entries, want 1: %s", len(result.Entries), out.String())
+	}
+}
+
+// An idle stop must not claim the prompt appended while it was starting.
+func TestAmpIdleStopBoundsOnlyItsThread(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "T-1.jsonl")
+	first := `{"type":"user","content":"first"}` + "\n"
+	second := `{"type":"user","content":"follow-up"}` + "\n"
+	if err := os.WriteFile(path, []byte(first+second), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		thread             string
+		limit, count, next int
+		wantErr            bool
+	}{
+		{"T-1", len(first), 1, len(first), false},
+		{"T-2", len(first), 2, len(first + second), false},
+		{"T-1", len(first) - 1, 0, 0, true},
+		{"T-1", -1, 0, 0, true},
+	} {
+		t.Setenv(envAmpEndOffset, tc.thread+":"+strconv.Itoa(tc.limit))
+		entries, next, err := readAmpFromOffset(path, 0)
+		if (err != nil) != tc.wantErr || len(entries) != tc.count || next != int64(tc.next) {
+			t.Fatalf("%+v: got %d entries, next=%d, err=%v", tc, len(entries), next, err)
+		}
+	}
+}
+
+func TestAmpIdleStopAfterOversizeRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "T-big.jsonl")
+	before := `{"type":"user","content":"first"}` + "\n" + strings.Repeat("x", 11<<20) + "\n"
+	if err := os.WriteFile(path, []byte(before+`{"type":"user","content":"next"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envAmpEndOffset, "T-big:"+strconv.Itoa(len(before)))
+	entries, end, err := readAmpFromOffset(path, 0)
+	if err != nil || end != int64(len(before)) || len(entries) != 1 || entries[0].Content != "first" {
+		t.Fatalf("lost session before oversize record: end=%d entries=%v err=%v", end, entries, err)
+	}
+}
+
+func TestAmpLiveReaderDuringIdleStop(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "T-live.jsonl")
+	first := `{"type":"assistant","content":"first"}` + "\n"
+	second := `{"type":"user","content":"follow-up"}` + "\n"
+	limit := strconv.Itoa(len(first))
+	if err := os.WriteFile(path+".ending", []byte(limit), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(first+second), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envAmpEndOffset, "")
+	entries, cursor, err := readAmpFromOffset(path, 0)
+	if err != nil || cursor > int64(len(first)) || len(entries) > 1 {
+		t.Fatalf("live reader crossed the idle stop: cursor=%d entries=%v err=%v", cursor, entries, err)
+	}
+	t.Setenv(envAmpEndOffset, "T-live:"+limit)
+	tail, end, err := readAmpFromOffset(path, cursor)
+	if err != nil || end != int64(len(first)) || len(entries)+len(tail) != 1 {
+		t.Fatalf("stop failed to finish first turn: end=%d err=%v", end, err)
+	}
+	if err := os.Remove(path + ".ending"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envAmpEndOffset, "")
+	continued, _, err := readAmpFromOffset(path, end)
+	if err != nil || len(continued) != 1 || continued[0].Content != "follow-up" {
+		t.Fatalf("continuation lost follow-up: %v err=%v", continued, err)
 	}
 }
 

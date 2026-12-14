@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -119,6 +121,34 @@ func TestSessionEnd_AmpThreadKeepsThePromptThatStartedIt(t *testing.T) {
 	assert.NotContains(t, raw, earlierPrompt, "a turn from before the prime is not part of this session")
 }
 
+// The old recording may still be live when the model primes a new prompt.
+// Its stop must neither take that prompt nor lose the reply written later.
+func TestSessionEnd_AmpReplyDuringIdleStop(t *testing.T) {
+	f := newAmpThreadFixture(t)
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: orbPrompt, At: time.Now()})
+	first := f.prime(t)
+	f.appendSidecar(t, ampSidecarLine{Type: "assistant", Content: orbReply, At: time.Now()})
+	info, err := os.Stat(f.sidecar)
+	require.NoError(t, err)
+	boundary := strings.TrimSuffix(f.sidecar, ".jsonl") + ampPromptOffsetSuffix
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: followUpPrompt, At: time.Now()})
+	require.NoError(t, os.WriteFile(boundary, []byte(fmt.Sprint(info.Size())), 0o600))
+	require.Equal(t, first.SessionID, f.prime(t).SessionID)
+	assert.FileExists(t, boundary, "finding an old recording does not claim the next prompt")
+	t.Setenv("OX_AMP_END_OFFSET", fmt.Sprintf("%s:%d", nativeThreadKey(orbThreadURL), info.Size()))
+	f.sendSessionEnd(t)
+	t.Setenv("OX_AMP_END_OFFSET", "")
+	second := f.prime(t)
+	f.appendSidecar(t, ampSidecarLine{Type: "assistant", Content: followUpReply, At: time.Now()})
+	f.sendSessionEnd(t)
+	uploads := f.uploaded(t)
+	require.Len(t, uploads, 2)
+	assert.Contains(t, uploads[first.SessionID].raw, orbReply)
+	assert.NotContains(t, uploads[first.SessionID].raw, followUpPrompt)
+	assert.Contains(t, uploads[second.SessionID].raw, followUpPrompt)
+	assert.Contains(t, uploads[second.SessionID].raw, followUpReply)
+}
+
 func TestSessionEnd_AmpReplyAfterIdleEndIsAContinuedSession(t *testing.T) {
 	f := newAmpThreadFixture(t)
 	now := time.Now().UTC()
@@ -188,6 +218,231 @@ func TestSessionSummarize_AmpRecordingStartsAtItsPrompt(t *testing.T) {
 	assert.Equal(t, 2, out.EntryCount, "the prompt and the reply")
 	assert.Contains(t, out.Summary, "1 user messages, 1 assistant responses")
 	assert.NotContains(t, out.Summary, "What does the billing", "the topic comes from this session's prompt")
+}
+
+// TestAgentPrime_AmpBridgeOffsetKeepsTheFirstTurn: the ox-bridge plugin
+// primes a thread's first prompt, but a second prompt reaches the sidecar
+// before the prime starts the recording. The recording must start at the
+// prompt the plugin named, so the first turn is kept, and nothing before it.
+// Failure prevented: a thread whose model never primes loses its first turn
+// (sageox/ox#2247), or replays turns from before the plugin saw the thread.
+func TestAgentPrime_AmpBridgeOffsetKeepsTheFirstTurn(t *testing.T) {
+	f := newAmpThreadFixture(t)
+	now := time.Now().UTC()
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: earlierPrompt, At: now.Add(-30 * time.Minute)})
+	before, err := os.ReadFile(f.sidecar)
+	require.NoError(t, err)
+	f.appendSidecar(t,
+		ampSidecarLine{Type: "user", Content: orbPrompt, At: now.Add(-20 * time.Second)},
+		ampSidecarLine{Type: "assistant", Content: orbReply, At: now.Add(-10 * time.Second)},
+		ampSidecarLine{Type: "user", Content: followUpPrompt, At: now},
+	)
+	t.Setenv(envAmpPromptOffset, fmt.Sprint(len(before)))
+
+	state := f.prime(t)
+
+	sidecar, err := os.ReadFile(f.sidecar)
+	require.NoError(t, err)
+	require.True(t, state.StartOffsetKnown)
+	assert.EqualValues(t, len(before), state.StartOffset, "the recording starts at the prompt the plugin named")
+	assert.True(t, strings.HasPrefix(string(sidecar[state.StartOffset:]), `{"content":"`+orbPrompt),
+		"got %q", sidecar[state.StartOffset:])
+}
+
+// TestAgentPrime_AmpModelPrimeUsesTheBridgeBoundary: the bridge's first prime
+// failed, and the model's own prime, which carries no offset, wins the
+// recording lock after a second prompt. It must still start at the first
+// prompt the bridge left beside the sidecar.
+// Failure prevented: the thread's first turn is silently left out when the
+// model primes before the bridge's retry (sageox/ox#2247).
+func TestAgentPrime_AmpModelPrimeUsesTheBridgeBoundary(t *testing.T) {
+	f := newAmpThreadFixture(t)
+	now := time.Now().UTC()
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: earlierPrompt, At: now.Add(-30 * time.Minute)})
+	before, err := os.ReadFile(f.sidecar)
+	require.NoError(t, err)
+	f.appendSidecar(t,
+		ampSidecarLine{Type: "user", Content: orbPrompt, At: now.Add(-20 * time.Second)},
+		ampSidecarLine{Type: "assistant", Content: orbReply, At: now.Add(-10 * time.Second)},
+		ampSidecarLine{Type: "user", Content: followUpPrompt, At: now},
+	)
+	boundary := strings.TrimSuffix(f.sidecar, ".jsonl") + ampPromptOffsetSuffix
+	require.NoError(t, os.WriteFile(boundary, []byte(fmt.Sprint(len(before))), 0o600))
+	t.Setenv(envAmpPromptOffset, "")
+
+	state := f.prime(t)
+
+	require.True(t, state.StartOffsetKnown)
+	assert.EqualValues(t, len(before), state.StartOffset, "the model's prime starts at the line the bridge left")
+	assert.NoFileExists(t, boundary, "a live recording holds that turn, so the bridge must not start there again")
+}
+
+// TestAgentPrime_AmpRecordingTurnedOnSkipsTurnsFromWhileItWasOff: the
+// bridge left a turn's start line while recording was disabled, so prime
+// declined. Once recording is turned on, the next prime must start at the
+// current prompt, not the line from while recording was off.
+// Failure prevented: turning recording on uploads turns the coworker held
+// back while it was off (sageox/ox#2247).
+func TestAgentPrime_AmpRecordingTurnedOnSkipsTurnsFromWhileItWasOff(t *testing.T) {
+	f := newAmpThreadFixture(t)
+	now := time.Now().UTC()
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: orbPrompt, At: now.Add(-20 * time.Second)})
+	boundary := strings.TrimSuffix(f.sidecar, ".jsonl") + ampPromptOffsetSuffix
+	require.NoError(t, os.WriteFile(boundary, []byte("0"), 0o600))
+	t.Setenv(envAmpPromptOffset, "")
+	oxConfigSetRepo(t, "session_recording", "disabled")
+
+	status := startSessionRecording(f.projectRoot, f.agentID, "amp", inheritedParent{}, "", orbThreadURL)
+
+	data, err := json.Marshal(prime.Output{Session: status})
+	require.NoError(t, err)
+	require.Contains(t, string(data), `"declined":true`, "the bridge must recognize a decline without a boundary file")
+	f.appendSidecar(t, ampSidecarLine{Type: "assistant", Content: orbReply, At: now.Add(-10 * time.Second)})
+	before, err := os.ReadFile(f.sidecar)
+	require.NoError(t, err)
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: followUpPrompt, At: now})
+	oxConfigSetRepo(t, "session_recording", "auto")
+
+	state := f.prime(t)
+
+	require.True(t, state.StartOffsetKnown)
+	assert.EqualValues(t, len(before), state.StartOffset, "the recording starts at the prompt after recording was turned on")
+}
+
+// TestAgentPrime_AmpStopStillUploadingKeepsTheFollowUpLine: a follow-up
+// primes while the idle end's stop still owns the recording, so prime
+// declines for now. The follow-up's start line must stay for the bridge's
+// retry once the upload finishes.
+// Failure prevented: a follow-up during a slow idle upload belongs to neither
+// recording (sageox/ox#2247).
+func TestAgentPrime_AmpStopStillUploadingKeepsTheFollowUpLine(t *testing.T) {
+	f := newAmpThreadFixture(t)
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: orbPrompt, At: time.Now().UTC()})
+	f.prime(t)
+	require.NoError(t, session.MarkExplicitStop(f.projectRoot, f.agentID)) // the idle end's stop
+	boundary := strings.TrimSuffix(f.sidecar, ".jsonl") + ampPromptOffsetSuffix
+	require.NoError(t, os.WriteFile(boundary, []byte("0"), 0o600))
+
+	status := startSessionRecording(f.projectRoot, f.agentID, "amp", inheritedParent{}, "", orbThreadURL)
+
+	require.Nil(t, status, "the stop still owns the recording")
+	assert.FileExists(t, boundary, "the follow-up's line stays for the retry")
+}
+
+// TestAgentPrime_AmpManualStopSkipsTheNextTurn: the coworker stopped the
+// recording and it finished uploading, so the next prime consumes the stop
+// and declines. The prime after that must start at its own prompt, not at
+// the turn the stop kept out.
+// Failure prevented: the turn after a manual stop is recorded anyway
+// (sageox/ox#2247).
+func TestAgentPrime_AmpManualStopSkipsTheNextTurn(t *testing.T) {
+	f := newAmpThreadFixture(t)
+	now := time.Now().UTC()
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: orbPrompt, At: now.Add(-20 * time.Second)})
+	require.NoError(t, session.MarkExplicitStop(f.projectRoot, f.agentID))
+	boundary := strings.TrimSuffix(f.sidecar, ".jsonl") + ampPromptOffsetSuffix
+	require.NoError(t, os.WriteFile(boundary, []byte("0"), 0o600))
+	t.Setenv(envAmpPromptOffset, "")
+
+	status := startSessionRecording(f.projectRoot, f.agentID, "amp", inheritedParent{}, "", orbThreadURL)
+
+	require.NotNil(t, status)
+	assert.True(t, status.Declined, "the bridge must not retry a consumed stop")
+	assert.False(t, status.Recording, "the stop keeps this turn out")
+	f.appendSidecar(t, ampSidecarLine{Type: "assistant", Content: orbReply, At: now.Add(-10 * time.Second)})
+	before, err := os.ReadFile(f.sidecar)
+	require.NoError(t, err)
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: followUpPrompt, At: now})
+
+	state := f.prime(t)
+
+	require.True(t, state.StartOffsetKnown)
+	assert.EqualValues(t, len(before), state.StartOffset, "the recording starts at the prompt after the stopped turn")
+}
+
+// TestBridgePromptOffset_FallsBackUnlessItNamesAPromptLine: an offset that is
+// not the start of a complete prompt line is ignored, and the recording
+// starts at the last prompt as before.
+func TestBridgePromptOffset_FallsBackUnlessItNamesAPromptLine(t *testing.T) {
+	const meta = `{"type":"session_meta","session_id":"T-1"}` + "\n"
+	const prompt = `{"type":"user","content":"rename the retry helper"}` + "\n"
+	const reply = `{"type":"assistant","content":"done"}` + "\n"
+	sidecar := filepath.Join(t.TempDir(), "T-1.jsonl")
+	require.NoError(t, os.WriteFile(sidecar, []byte(meta+prompt+reply+`{"type":"user","con`), 0o600))
+	for _, tc := range []struct {
+		name   string
+		value  string
+		want   int64
+		wantOK bool
+	}{
+		{"the prompt's line", fmt.Sprint(len(meta)), int64(len(meta)), true},
+		{"unset", "", 0, false},
+		{"not a number", "abc", 0, false},
+		{"negative", "-1", 0, false},
+		{"inside a line", fmt.Sprint(len(meta) + 3), 0, false},
+		{"a reply's line", fmt.Sprint(len(meta + prompt)), 0, false},
+		{"a partial last line", fmt.Sprint(len(meta + prompt + reply)), 0, false},
+		{"past the end", "100000", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(envAmpPromptOffset, tc.value)
+			got, ok := bridgePromptOffset(sidecar)
+			assert.Equal(t, tc.wantOK, ok)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// TestBridgePromptOffset_MissingSidecarFallsBack: an offset for a sidecar
+// that is gone names no prompt line.
+func TestBridgePromptOffset_MissingSidecarFallsBack(t *testing.T) {
+	t.Setenv(envAmpPromptOffset, "0")
+	_, ok := bridgePromptOffset(filepath.Join(t.TempDir(), "T-gone.jsonl"))
+	assert.False(t, ok)
+}
+
+// TestAgentPrime_AmpConcurrentPrimesShareOneCoworkerAndRecording: the
+// ox-bridge plugin and the model prime a thread at the same time. Both must
+// get the thread's one AI coworker, and only one recording may start.
+// Failure prevented: two recordings for one thread, the second marker write
+// orphaning the first (sageox/ox#2247).
+func TestAgentPrime_AmpConcurrentPrimesShareOneCoworkerAndRecording(t *testing.T) {
+	f := newAmpThreadFixture(t)
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: orbPrompt, At: time.Now().UTC()})
+
+	const primes = 8
+	ids := make([]string, primes)
+	errs := make([]error, primes)
+	var wg sync.WaitGroup
+	for i := range primes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ids[i], _, errs[i] = reserveAmpAgentID(orbThreadURL, fmt.Sprintf("OxRace%d", i))
+		}()
+	}
+	wg.Wait()
+	for i := range primes {
+		require.NoError(t, errs[i])
+		assert.Equal(t, ids[0], ids[i], "every prime of the thread records as one AI coworker")
+	}
+
+	statuses := make([]*sessionStatus, primes)
+	for i := range primes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			statuses[i] = startSessionRecording(f.projectRoot, ids[0], "amp", inheritedParent{}, "", orbThreadURL)
+		}()
+	}
+	wg.Wait()
+	for i := range primes {
+		require.NotNil(t, statuses[i])
+		assert.True(t, statuses[i].Recording, "a prime that finds the recording live reports it")
+	}
+	states, err := session.LoadLocalRecordingStates(f.projectRoot)
+	require.NoError(t, err)
+	assert.Len(t, states, 1, "one thread, one recording")
 }
 
 // runQuietPrime runs `ox agent prime --format json` the way ox-bridge.ts does
