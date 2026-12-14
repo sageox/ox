@@ -55,7 +55,8 @@ func checkDaemonDeduplication(fix bool) checkResult {
 	// use the full IPC→wait→SIGTERM cleanup flow for each duplicate
 	var stopped, failed int
 	for _, d := range dupes {
-		if err := daemon.KillStaleDaemon(d.WorkspaceID); err != nil {
+		// stop-only: the kept daemon serves the repo, so no replacement follows
+		if err := daemon.StopDaemon(d.WorkspaceID); err != nil {
 			slog.Debug("failed to stop duplicate daemon", "workspace_id", d.WorkspaceID, "pid", d.PID, "error", err)
 			failed++
 			continue
