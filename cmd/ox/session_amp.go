@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"github.com/sageox/agentx"
-	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
 )
 
@@ -59,16 +58,7 @@ func ampRecordingStart(projectRoot, agentID, threadURL string) (sidecar string, 
 	if threadURL == "" {
 		return "", 0, false
 	}
-	adapter, err := adapters.GetAdapter(string(agentx.AgentTypeAmp))
-	if err != nil {
-		return "", 0, false
-	}
-	sidecar, err = adapter.FindSessionFile(adapters.SessionLookup{
-		RepoRoot:       projectRoot,
-		AgentID:        agentID,
-		AgentSessionID: threadURL,
-		Since:          time.Now().Add(-5 * time.Minute),
-	})
+	sidecar, err := ampSidecar(projectRoot, agentID, threadURL)
 	if err != nil {
 		slog.Debug("amp sidecar not found at prime, the stop will look it up", "agent_id", agentID, "error", err)
 		return "", 0, false
@@ -82,6 +72,20 @@ func ampRecordingStart(projectRoot, agentID, threadURL string) (sidecar string, 
 		return "", 0, false
 	}
 	return sidecar, offset, true
+}
+
+// ampSidecar finds the ox-bridge sidecar of the thread at threadURL.
+func ampSidecar(projectRoot, agentID, threadURL string) (string, error) {
+	adapter, err := adapters.GetAdapter(string(agentx.AgentTypeAmp))
+	if err != nil {
+		return "", err
+	}
+	return adapter.FindSessionFile(adapters.SessionLookup{
+		RepoRoot:       projectRoot,
+		AgentID:        agentID,
+		AgentSessionID: threadURL,
+		Since:          time.Now().Add(-5 * time.Minute),
+	})
 }
 
 // envAmpPromptOffset is internal: the ox-bridge plugin sets it for the prime
@@ -140,15 +144,18 @@ func bridgePromptOffset(sidecar string) (int64, bool) {
 }
 
 // clearAmpPromptBoundary removes the start line the bridge left beside the
-// sidecar once a recording of the thread is live. The recording holds that
-// turn, so the bridge must not start a later recording there: it would repeat
-// turns already uploaded (sageox/ox#2247).
-func clearAmpPromptBoundary(projectRoot, agentID string) {
-	state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
-	if err != nil || state == nil || state.SessionFile == "" {
+// thread's sidecar. Prime calls it once a recording of the thread is live, or
+// once it declines to record by choice: recording is off or manual, or the
+// coworker stopped it. A live recording holds that turn, and a declined one
+// must stay unrecorded, so the bridge must not start a later recording there:
+// it would repeat turns already uploaded, or record turns from while recording
+// was off (sageox/ox#2247).
+func clearAmpPromptBoundary(projectRoot, agentID, threadURL string) {
+	sidecar, err := ampSidecar(projectRoot, agentID, threadURL)
+	if err != nil {
 		return
 	}
-	path := strings.TrimSuffix(state.SessionFile, ".jsonl") + ampPromptOffsetSuffix
+	path := strings.TrimSuffix(sidecar, ".jsonl") + ampPromptOffsetSuffix
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		slog.Debug("amp prompt boundary not removed", "agent_id", agentID, "error", err)
 	}

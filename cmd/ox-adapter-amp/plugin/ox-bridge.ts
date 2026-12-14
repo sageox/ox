@@ -186,15 +186,16 @@ export function createSessionEnder(
     clock.clearTimer(timer);
     pending.delete(threadID);
   };
-  const tryResume = (threadID: string): void => {
+  const tryResume = (threadID: string, promptOffset?: number): void => {
     const tried = attempts.get(threadID) ?? 0;
     if (tried >= RESUME_ATTEMPTS || !ended.delete(threadID)) return;
     attempts.set(threadID, tried + 1);
     inFlight.add(threadID);
     enqueue(threadID, async () => {
       // read when it runs: a resume queued behind another may find that one
-      // recorded, and then starts at its own prompt instead
-      const offset = from.get(threadID);
+      // recorded, and then starts at its own prompt instead, not at a prompt
+      // that came later
+      const offset = from.get(threadID) ?? promptOffset;
       let resumed = false;
       try {
         resumed = await resume(threadID, offset);
@@ -225,11 +226,15 @@ export function createSessionEnder(
         seen.add(threadID);
         ended.add(threadID);
       }
+      // ox removed the start line: a recording holds that turn, or ox
+      // declined to record it (recording off, or stopped), and either way a
+      // later recording must not start there
+      if (ended.has(threadID) && !boundaryPending(threadID)) from.delete(threadID);
       if (ended.has(threadID) && !from.has(threadID) && promptOffset !== undefined) {
         from.set(threadID, promptOffset);
         publish(threadID, promptOffset);
       }
-      tryResume(threadID);
+      tryResume(threadID, promptOffset);
     },
     turnEnded(threadID: string): void {
       // A resume that failed starts at the same prompt's line when tried

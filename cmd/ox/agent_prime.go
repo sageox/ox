@@ -1562,8 +1562,9 @@ func startSessionRecording(projectRoot, agentID, agentType string, parent inheri
 			slog.Warn("amp recording start lock unavailable", "agent_id", agentID, "error", err)
 			return nil
 		}
-		if status != nil && status.Recording {
-			clearAmpPromptBoundary(projectRoot, agentID)
+		// nil: prime declined by choice (recording off or manual, or stopped)
+		if status == nil || status.Recording {
+			clearAmpPromptBoundary(projectRoot, agentID, agentSessionID)
 		}
 		return status
 	}

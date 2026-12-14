@@ -394,6 +394,36 @@ describe('createSessionEnder', () => {
     expect(calls).toEqual([['resume T-1', 900]]); // not 0: those turns are uploaded
   });
 
+  test('a turn ox declined to record is not recorded once recording is turned on (#2247)', async () => {
+    const { clock } = fakeClock();
+    const calls: Array<[string, number | undefined]> = [];
+    let pendingLine = true;
+    let recordingOn = false;
+    const ender = createSessionEnder(
+      clock,
+      async (tid) => void calls.push([`end ${tid}`, undefined]),
+      async (tid, offset) => {
+        calls.push([`resume ${tid}`, offset]);
+        if (!recordingOn) pendingLine = false; // ox declines and removes the line
+        return recordingOn;
+      },
+      (_tid, offset) => {
+        pendingLine = offset !== undefined;
+      },
+      () => pendingLine
+    );
+
+    ender.promptStarted('T-1', 0);
+    await flush();
+    ender.turnEnded('T-1');
+    await flush();
+    recordingOn = true; // the coworker turns recording on
+    calls.length = 0;
+    ender.promptStarted('T-1', 900);
+    await flush();
+    expect(calls).toEqual([['resume T-1', 900]]); // not 0: that turn stays unrecorded
+  });
+
   test('a follow-up during the idle end starts at its own line when the running prime recorded the first turn', async () => {
     const { clock, advanceTo } = fakeClock();
     const secondResume = deferred();
@@ -421,12 +451,13 @@ describe('createSessionEnder', () => {
     ender.promptStarted('T-1', 700);
     secondResume.resolve();
     for (let i = 0; i < 5; i++) await flush();
-    // the end uploads the first turn; the follow-up's recording leaves it out
+    // the end uploads the first turn; the follow-up's recording leaves it
+    // out and starts at the follow-up, not at a prompt that came later
     expect(calls).toEqual([
       ['resume T-1', 0],
       ['resume T-1', 0],
       ['end T-1', undefined],
-      ['resume T-1', undefined],
+      ['resume T-1', 700],
     ]);
   });
 
