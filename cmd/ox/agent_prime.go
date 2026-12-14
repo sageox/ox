@@ -1770,14 +1770,31 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 	if session.HasExplicitStop(projectRoot, agentID) {
 		// A stop in progress or awaiting retry still owns the recording.
 		// Keep its signal until processing clears the state.
-		if state, err := session.LoadRecordingStateForAgent(projectRoot, agentID); agentType != "cursor" && err == nil && state == nil {
+		state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+		if agentType != "cursor" && err == nil && state == nil {
 			consumed := session.ConsumeExplicitStop(projectRoot, agentID)
 			session.ClearIdleEnded(projectRoot, agentID)
 			if consumed && canonicalAgentType(agentType) == string(agentx.AgentTypeAmp) {
 				return &sessionStatus{Declined: true}
 			}
 		}
-		return nil
+		// A completed stop returns nothing: the marker is consumed, and the
+		// SessionStart hook starts recording again right after this prime, so
+		// "not recording" would be false by the next turn. Cursor and the Amp
+		// bridge read nil as "not started, retry later" and keep that contract:
+		// the bridge keeps the follow-up's line until the stop finishes.
+		if state == nil || canonicalAgentType(agentType) == string(agentx.AgentTypeCursor) || canonicalAgentType(agentType) == string(agentx.AgentTypeAmp) {
+			return nil
+		}
+		// A stop still in progress owns the recording and blocks a restart:
+		// say so instead of returning nothing, which reads as healthy and
+		// leaves the coworker working unrecorded with no hint (sageox/ox#1066).
+		return &sessionStatus{
+			Recording:        false,
+			Mode:             resolved.Mode,
+			Source:           string(resolved.Source),
+			UserNotification: fmt.Sprintf("[ox] Not recording: recording was stopped for this AI coworker. To record again, run 'ox agent %s session start'.", agentID),
+		}
 	}
 
 	// ADR-020: subagent inheritance. When this prime call is for a subagent
