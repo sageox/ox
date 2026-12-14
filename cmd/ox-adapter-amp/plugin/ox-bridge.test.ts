@@ -109,6 +109,7 @@ function fakeOx(): {
     `#!/bin/sh
 log="${bin}/$2.log"
 {
+  echo "end_offset=$OX_AMP_END_OFFSET"
   echo "args=$*"; echo "cwd=$(pwd -P)"; echo "agent_env=$AGENT_ENV"; echo "amp_thread_url=$AMP_THREAD_URL"; echo "prompt_offset=$OX_AMP_PROMPT_OFFSET"
   echo "sidecar_tail=$(tail -n 1 "$HOME/.cache/amp/ox-sessions/\${AMP_THREAD_URL##*/}.jsonl" 2>/dev/null)"
   printf 'stdin='; cat; echo
@@ -838,6 +839,8 @@ describe('bridge', () => {
       await waitFor(() => leases.released === 1, 'the keepAlive lease to be released');
       const call = readFileSync(ox.logOf('hook'), 'utf8');
       expect(call).toContain('args=agent hook SessionEnd');
+      const size = readFileSync(join(home, '.cache', 'amp', 'ox-sessions', 'T-orb.jsonl')).length;
+      expect(call).toContain(`end_offset=T-orb:${size}\n`);
       expect(call).toContain(`cwd=${realpathSync(workspace)}`);
       expect(call).toContain('agent_env=amp');
       const stdin = JSON.parse(call.split('stdin=')[1]);

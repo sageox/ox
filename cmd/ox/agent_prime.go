@@ -1556,7 +1556,9 @@ func startSessionRecording(projectRoot, agentID, agentType string, parent inheri
 		defer cancel()
 		err := fileutil.WithFileLock(ctx, markerPath(agentSessionID)+".recording-start", func() error {
 			status = startSessionRecordingUnlocked(projectRoot, agentID, agentType, parent, continuedFromSessionID, agentSessionID, nil, cursorBoundaries...)
-			if status != nil && (status.Recording || status.Declined) {
+			// Finding an existing recording does not claim a prompt queued
+			// behind its idle stop. Only the new recording owns that line.
+			if status != nil && (status.AutoStarted || status.Declined) {
 				clearAmpPromptBoundary(projectRoot, agentID, agentSessionID)
 			}
 			return nil

@@ -24,6 +24,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -97,6 +98,9 @@ func readAmpFile(path string) ([]adapterprotocol.RawEntry, error) {
 	return entries, nil
 }
 
+// The bridge sets this only for its SessionEnd child, scoped to one thread.
+const envAmpEndOffset = "OX_AMP_END_OFFSET"
+
 // readAmpFromOffset resumes a tail read of the ox-bridge JSONL sidecar at
 // offset. Delegates to the shared adapterruntime.TailJSONL rather than a
 // private seek-and-scan loop: the private version this replaced advanced
@@ -105,6 +109,27 @@ func readAmpFile(path string) ([]adapterprotocol.RawEntry, error) {
 // the agent finished writing it. TailJSONL stops at the last complete
 // newline instead.
 func readAmpFromOffset(path string, offset int64) ([]adapterprotocol.RawEntry, int64, error) {
+	if tid, value, ok := strings.Cut(os.Getenv(envAmpEndOffset), ":"); ok && filepath.Base(path) == tid+".jsonl" {
+		limit, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || limit < offset {
+			return nil, offset, fmt.Errorf("invalid Amp session end offset")
+		}
+		last := offset
+		entries, _, err := adapterruntime.TailJSONLAt(path, offset, func(line []byte, _, end int64) ([]adapterprotocol.RawEntry, error) {
+			if end > limit {
+				return nil, nil
+			}
+			last = end
+			return parseAmpJSONLLine(line)
+		})
+		if err != nil {
+			return nil, offset, err
+		}
+		if last != limit {
+			return nil, offset, fmt.Errorf("Amp session end is not a complete record")
+		}
+		return entries, last, nil
+	}
 	return adapterruntime.TailJSONL(path, offset, parseAmpJSONLLine)
 }
 

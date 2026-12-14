@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -49,6 +50,32 @@ func TestDispatch_ReadFromOffset_Wired(t *testing.T) {
 	}
 	if len(result.Entries) != 1 {
 		t.Fatalf("got %d entries, want 1: %s", len(result.Entries), out.String())
+	}
+}
+
+// An idle stop must not claim the prompt appended while it was starting.
+func TestAmpIdleStopBoundsOnlyItsThread(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "T-1.jsonl")
+	first := `{"type":"user","content":"first"}` + "\n"
+	second := `{"type":"user","content":"follow-up"}` + "\n"
+	if err := os.WriteFile(path, []byte(first+second), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		thread             string
+		limit, count, next int
+		wantErr            bool
+	}{
+		{"T-1", len(first), 1, len(first), false},
+		{"T-2", len(first), 2, len(first + second), false},
+		{"T-1", len(first) - 1, 0, 0, true},
+		{"T-1", -1, 0, 0, true},
+	} {
+		t.Setenv(envAmpEndOffset, tc.thread+":"+strconv.Itoa(tc.limit))
+		entries, next, err := readAmpFromOffset(path, 0)
+		if (err != nil) != tc.wantErr || len(entries) != tc.count || next != int64(tc.next) {
+			t.Fatalf("%+v: got %d entries, next=%d, err=%v", tc, len(entries), next, err)
+		}
 	}
 }
 

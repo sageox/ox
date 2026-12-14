@@ -261,10 +261,20 @@ export function createSessionEnder(
  * (Amp exports it to the agent's shell as AMP_THREAD_URL).
  */
 export async function endSession(amp: PluginAPI, threadID: string): Promise<void> {
+  // Freeze the end before awaiting the lease. A follow-up appended during
+  // the stop belongs to the next recording, even if this stop reads it.
+  const env: Record<string, string> = {};
+  try {
+    const size = statSync(join(DIR, `${threadID}.jsonl`)).size;
+    env.OX_AMP_END_OFFSET = `${threadID}:${size}`;
+  } catch {
+    // The hook can still finalize a recording with no local sidecar.
+  }
   const lease = await amp.system.executor.keepAlive().catch(() => undefined);
   try {
     const { code } = await runOx(['agent', 'hook', 'SessionEnd'], {
       cwd: workspaceDir(amp),
+      env,
       input: JSON.stringify({ session_id: threadURL(amp, threadID), hook_event_name: 'SessionEnd' }),
     });
     if (code !== 0)

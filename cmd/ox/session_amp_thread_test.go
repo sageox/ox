@@ -121,6 +121,34 @@ func TestSessionEnd_AmpThreadKeepsThePromptThatStartedIt(t *testing.T) {
 	assert.NotContains(t, raw, earlierPrompt, "a turn from before the prime is not part of this session")
 }
 
+// The old recording may still be live when the model primes a new prompt.
+// Its stop must neither take that prompt nor lose the reply written later.
+func TestSessionEnd_AmpReplyDuringIdleStop(t *testing.T) {
+	f := newAmpThreadFixture(t)
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: orbPrompt, At: time.Now()})
+	first := f.prime(t)
+	f.appendSidecar(t, ampSidecarLine{Type: "assistant", Content: orbReply, At: time.Now()})
+	info, err := os.Stat(f.sidecar)
+	require.NoError(t, err)
+	boundary := strings.TrimSuffix(f.sidecar, ".jsonl") + ampPromptOffsetSuffix
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: followUpPrompt, At: time.Now()})
+	require.NoError(t, os.WriteFile(boundary, []byte(fmt.Sprint(info.Size())), 0o600))
+	require.Equal(t, first.SessionID, f.prime(t).SessionID)
+	assert.FileExists(t, boundary, "finding an old recording does not claim the next prompt")
+	t.Setenv("OX_AMP_END_OFFSET", fmt.Sprintf("%s:%d", nativeThreadKey(orbThreadURL), info.Size()))
+	f.sendSessionEnd(t)
+	t.Setenv("OX_AMP_END_OFFSET", "")
+	second := f.prime(t)
+	f.appendSidecar(t, ampSidecarLine{Type: "assistant", Content: followUpReply, At: time.Now()})
+	f.sendSessionEnd(t)
+	uploads := f.uploaded(t)
+	require.Len(t, uploads, 2)
+	assert.Contains(t, uploads[first.SessionID].raw, orbReply)
+	assert.NotContains(t, uploads[first.SessionID].raw, followUpPrompt)
+	assert.Contains(t, uploads[second.SessionID].raw, followUpPrompt)
+	assert.Contains(t, uploads[second.SessionID].raw, followUpReply)
+}
+
 func TestSessionEnd_AmpReplyAfterIdleEndIsAContinuedSession(t *testing.T) {
 	f := newAmpThreadFixture(t)
 	now := time.Now().UTC()
