@@ -207,3 +207,50 @@ func TestPrimeSignedOutWithAFailedStartNeverClaimsLocalRecording(t *testing.T) {
 	}
 	assert.True(t, lifted, "the recovery notice reaches the text renderer: %+v", result.UserNotices)
 }
+
+// The --text relay names the recording state the coworker tells the user.
+// Failure prevented: a failed start relayed as "available", which reads as
+// "nothing went wrong", or a live recording not reported as active.
+func TestOutputAgentPrimeText_RecordingLineMatchesTheStart(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		session *sessionStatus
+		want    string
+	}{
+		{"recording", &sessionStatus{Recording: true}, "- Session recording: active\n"},
+		{"failed start", &sessionStatus{StartError: prime.StartErrorWriteDenied}, "- Session recording: failed to start (see the notice below)\n"},
+		{"not started", nil, "- Session recording: available (`ox agent session start`)\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			cmd := &cobra.Command{}
+			cmd.SetOut(&buf)
+			require.NoError(t, outputAgentPrimeText(cmd, agentPrimeOutput{AgentID: "Oxtest", Status: "fresh", Session: tt.session}))
+			assert.Contains(t, buf.String(), tt.want)
+		})
+	}
+}
+
+// The other half of the signed-out promise: a recording that did start is
+// still claimed, so the coworker knows its data waits for sign-in.
+func TestPrimeSignedOutWithAWorkingStartSaysRecordingIsLocal(t *testing.T) {
+	primeLedgerFixture(t)
+	t.Setenv("FEATURE_AUTH", "true")
+	t.Setenv("SAGEOX_TOKEN", "")
+	t.Setenv("CODEX_THREAD_ID", "codex-signed-out-working")
+
+	cmd := &cobra.Command{}
+	cmd.Flags().String("agent", "codex", "")
+	cmd.Flags().String("format", "json", "")
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	withStdin(t, "", func() { require.NoError(t, runAgentPrime(cmd, nil)) })
+
+	var result agentPrimeOutput
+	require.NoError(t, json.Unmarshal(out.Bytes(), &result), out.String())
+	require.Equal(t, "degraded", result.Status, "the signed-out path is the one under test")
+	require.NotNil(t, result.Session, out.String())
+	require.True(t, result.Session.Recording, "test setup: the start must succeed")
+	assert.Contains(t, result.Message, "Session recording is active locally")
+}
