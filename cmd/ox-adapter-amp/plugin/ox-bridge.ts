@@ -266,16 +266,21 @@ export async function endSession(amp: PluginAPI, threadID: string): Promise<void
   const env: Record<string, string> = {};
   const sidecar = join(DIR, `${threadID}.jsonl`);
   const marker = `${sidecar}.ending`;
-  let lease: { unsubscribe(): void } | undefined;
+  let marked = false;
   try {
     // The daemon doesn't inherit the hook's environment. Fence its live
     // reader synchronously, before the next agent.start can append a line.
     if (existsSync(sidecar)) {
-      const size = statSync(sidecar).size;
+      env.OX_AMP_END_OFFSET = `${threadID}:${statSync(sidecar).size}`;
       writeFileSync(marker, '');
-      env.OX_AMP_END_OFFSET = `${threadID}:${size}`;
+      marked = true;
     }
-    lease = await amp.system.executor.keepAlive().catch(() => undefined);
+  } catch (err) {
+    // The hook can still drain to its snapshot without a live reader fence.
+    amp.logger.log(`ox-bridge event=session_end_marker_error thread_id=${threadID} error=${JSON.stringify(String(err))}`);
+  }
+  const lease = await amp.system.executor.keepAlive().catch(() => undefined);
+  try {
     const { code } = await runOx(['agent', 'hook', 'SessionEnd'], {
       cwd: workspaceDir(amp),
       env,
@@ -291,7 +296,14 @@ export async function endSession(amp: PluginAPI, threadID: string): Promise<void
     );
   } finally {
     lease?.unsubscribe();
-    if (env.OX_AMP_END_OFFSET) rmSync(marker, { force: true });
+    if (marked) {
+      try {
+        rmSync(marker, { force: true });
+      } catch (err) {
+        // The adapter expires abandoned markers after five minutes.
+        amp.logger.log(`ox-bridge event=session_end_cleanup_error thread_id=${threadID} error=${JSON.stringify(String(err))}`);
+      }
+    }
   }
 }
 

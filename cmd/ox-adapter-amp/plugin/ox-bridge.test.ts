@@ -950,6 +950,23 @@ describe('endSession', () => {
     }
   });
 
+  test('still uploads through the frozen offset when the live marker cannot be written', async () => {
+    const ox = fakeOx();
+    try {
+      const { amp, logs, leases } = fakeAmp(workspace);
+      const path = join(home, '.cache', 'amp', 'ox-sessions', 'T-blocked.jsonl');
+      writeFileSync(path, 'first\n');
+      mkdirSync(`${path}.ending`);
+      await endSession(amp, 'T-blocked');
+      expect(readFileSync(ox.logOf('hook'), 'utf8')).toContain('end_offset=T-blocked:6\n');
+      expect(logs.join('\n')).toContain('event=session_end_marker_error');
+      expect(leases.released).toBe(1);
+      expect(existsSync(`${path}.ending`)).toBe(true);
+    } finally {
+      ox.restore();
+    }
+  });
+
   test('ends the session even when keepAlive is unavailable', async () => {
     const ox = fakeOx();
     try {
