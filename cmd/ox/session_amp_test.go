@@ -93,14 +93,11 @@ func TestAmpRecordingStart(t *testing.T) {
 				adapters.Register(tc.adapter)
 				t.Cleanup(func() { adapters.Unregister("amp") })
 			}
-			gotSidecar, offset, ok := ampRecordingStart(t.TempDir(), "OxAmp1", tc.threadURL, false)
+			gotSidecar, offset, ok := ampRecordingStart(t.TempDir(), "OxAmp1", tc.threadURL)
 			assert.Equal(t, tc.wantOK, ok)
 			if tc.wantOK {
 				assert.Equal(t, sidecar, gotSidecar)
-				assert.EqualValues(t, len(meta), offset, "a continued recording starts at the prompt's line")
-				_, offset, ok = ampRecordingStart(t.TempDir(), "OxAmp1", tc.threadURL, true)
-				assert.True(t, ok)
-				assert.Zero(t, offset, "the thread's first recording starts at the sidecar's beginning (#2247)")
+				assert.EqualValues(t, len(meta), offset, "the recording starts at the prompt's line")
 			}
 		})
 	}

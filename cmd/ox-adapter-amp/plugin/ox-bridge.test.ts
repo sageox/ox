@@ -109,7 +109,7 @@ function fakeOx(): {
     `#!/bin/sh
 log="${bin}/$2.log"
 {
-  echo "args=$*"; echo "cwd=$(pwd -P)"; echo "agent_env=$AGENT_ENV"; echo "amp_thread_url=$AMP_THREAD_URL"
+  echo "args=$*"; echo "cwd=$(pwd -P)"; echo "agent_env=$AGENT_ENV"; echo "amp_thread_url=$AMP_THREAD_URL"; echo "prompt_offset=$OX_AMP_PROMPT_OFFSET"
   echo "sidecar_tail=$(tail -n 1 "$HOME/.cache/amp/ox-sessions/\${AMP_THREAD_URL##*/}.jsonl" 2>/dev/null)"
   printf 'stdin='; cat; echo
 } > "$log.tmp"
@@ -243,6 +243,33 @@ describe('createSessionEnder', () => {
     ender.promptStarted('T-2'); // another thread's first prompt
     await flush();
     expect(resumed).toEqual(['T-1', 'T-2']);
+  });
+
+  test("each resume starts at the first prompt since the thread ended, even when later prompts follow (#2247)", async () => {
+    const { clock, advanceTo } = fakeClock();
+    const results = [false, true, true];
+    const calls: Array<[string, number | undefined]> = [];
+    const ender = createSessionEnder(
+      clock,
+      async () => {},
+      async (tid, offset) => (calls.push([tid, offset]), results.shift()!)
+    );
+
+    ender.promptStarted('T-1', 0); // the first prime fails
+    await flush();
+    ender.promptStarted('T-1', 500); // a second prompt: the retry still starts at the first
+    await flush();
+    expect(calls).toEqual([
+      ['T-1', 0],
+      ['T-1', 0],
+    ]);
+
+    ender.turnEnded('T-1');
+    advanceTo(30 * MIN); // idle end
+    await flush();
+    ender.promptStarted('T-1', 900); // a reply after the end starts at its own line
+    await flush();
+    expect(calls[2]).toEqual(['T-1', 900]);
   });
 
   test('a first-prompt prime that fails after its turn ended is retried before the idle end', async () => {
@@ -462,6 +489,8 @@ describe('bridge', () => {
       expect(call).toContain('amp_thread_url=https://ampcode.com/threads/T-first\n');
       const tail = JSON.parse(call.split('sidecar_tail=')[1].split('\n')[0]);
       expect(tail).toMatchObject({ type: 'user', content: 'audit the open PRs' });
+      // the plugin names the prompt's line; it is the sidecar's first line here
+      expect(call).toContain('prompt_offset=0\n');
     } finally {
       ox.restore();
       delete process.env.AMP_ORB;

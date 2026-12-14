@@ -554,9 +554,13 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 		// time (sageox/ox#2247). Reserve the thread's AI coworker under the
 		// marker lock so both primes record as one coworker, and so one
 		// recording.
-		agentID, existingMarker, err = reserveAmpAgentID(agentSessionID, agentID)
-		if err != nil {
-			return fmt.Errorf("persist Amp prime identity: %w", err)
+		// A marker that cannot be written (a thread URL's colon on Windows)
+		// leaves the prime as it was before: it still records and delivers
+		// context, only without the reservation.
+		if reserved, marker, rerr := reserveAmpAgentID(agentSessionID, agentID); rerr != nil {
+			slog.Warn("amp prime identity not reserved", "agent_id", agentID, "error", rerr)
+		} else {
+			agentID, existingMarker = reserved, marker
 		}
 	}
 
@@ -1891,7 +1895,7 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 		opts.PreparedIdentity = cursorStartup.preparedIdentity
 	}
 	if canonicalAgentType(agentType) == string(agentx.AgentTypeAmp) {
-		if sidecar, offset, ok := ampRecordingStart(projectRoot, agentID, agentSessionID, continuedFromSessionID == ""); ok {
+		if sidecar, offset, ok := ampRecordingStart(projectRoot, agentID, agentSessionID); ok {
 			opts.SessionFile = sidecar
 			opts.StartOffset = offset
 			opts.StartOffsetKnown = true

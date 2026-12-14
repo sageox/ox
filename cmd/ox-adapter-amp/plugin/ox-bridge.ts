@@ -32,7 +32,7 @@
 
 import type { PluginAPI } from '@ampcode/plugin';
 import { spawn } from 'node:child_process';
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -69,11 +69,19 @@ const PRIME_OUTPUT_MAX_BYTES = 1 << 20;
 // starts may hold the pipe open, so wait this long for it at most.
 const STDOUT_DRAIN_MS = 1_000;
 
-const write = (tid: string, obj: Record<string, unknown>): void =>
-  appendFileSync(
-    join(DIR, `${tid}.jsonl`),
-    JSON.stringify({ ...obj, timestamp: new Date().toISOString() }) + '\n'
-  );
+// Appends one line to the thread's sidecar and returns the byte offset it
+// starts at.
+const write = (tid: string, obj: Record<string, unknown>): number => {
+  const path = join(DIR, `${tid}.jsonl`);
+  let offset = 0;
+  try {
+    offset = statSync(path).size;
+  } catch {
+    // no sidecar yet: the line starts it
+  }
+  appendFileSync(path, JSON.stringify({ ...obj, timestamp: new Date().toISOString() }) + '\n');
+  return offset;
+};
 
 const str = (v: unknown): string =>
   v == null ? '' : typeof v === 'string' ? v : JSON.stringify(v);
@@ -130,7 +138,7 @@ const realClock: Clock = {
 export function createSessionEnder(
   clock: Clock,
   end: (threadID: string) => Promise<void>,
-  resume: (threadID: string) => Promise<boolean>
+  resume: (threadID: string, promptOffset?: number) => Promise<boolean>
 ) {
   const lastPrompt = new Map<string, number>();
   const pending = new Map<string, Timer>();
@@ -138,6 +146,9 @@ export function createSessionEnder(
   const ended = new Set<string>();
   // threads whose first prompt this plugin has seen
   const seen = new Set<string>();
+  // the sidecar offset of the first prompt since the thread ended: the line
+  // its next recording starts at, even when later prompts follow it
+  const from = new Map<string, number>();
   const attempts = new Map<string, number>();
   const queue = new Map<string, Promise<void>>();
   const settled = (): void => {};
@@ -155,17 +166,19 @@ export function createSessionEnder(
     const tried = attempts.get(threadID) ?? 0;
     if (tried >= RESUME_ATTEMPTS || !ended.delete(threadID)) return;
     attempts.set(threadID, tried + 1);
+    const offset = from.get(threadID);
     enqueue(threadID, async () => {
       let resumed = false;
       try {
-        resumed = await resume(threadID);
+        resumed = await resume(threadID, offset);
       } finally {
         if (!resumed) ended.add(threadID);
+        else if (from.get(threadID) === offset) from.delete(threadID);
       }
     });
   };
   return {
-    promptStarted(threadID: string): void {
+    promptStarted(threadID: string, promptOffset?: number): void {
       cancel(threadID);
       lastPrompt.set(threadID, clock.now());
       // A thread's first prompt starts recording the way a resume does, so
@@ -175,6 +188,9 @@ export function createSessionEnder(
       if (!seen.has(threadID)) {
         seen.add(threadID);
         ended.add(threadID);
+      }
+      if (ended.has(threadID) && !from.has(threadID) && promptOffset !== undefined) {
+        from.set(threadID, promptOffset);
       }
       tryResume(threadID);
     },
@@ -191,6 +207,8 @@ export function createSessionEnder(
           // it once more, ahead of the end, so a one-turn thread is still
           // recorded (bounded by RESUME_ATTEMPTS).
           tryResume(threadID);
+          // the next recording starts at the next prompt, not this one
+          from.delete(threadID);
           pending.delete(threadID);
           lastPrompt.delete(threadID);
           ended.add(threadID);
@@ -234,11 +252,14 @@ export async function endSession(amp: PluginAPI, threadID: string): Promise<void
  * Its team context is for the model, which already has it, so only the
  * recording status is read. Resolves whether the thread is recording again.
  */
-export async function resumeSession(amp: PluginAPI, threadID: string): Promise<boolean> {
+export async function resumeSession(amp: PluginAPI, threadID: string, promptOffset?: number): Promise<boolean> {
   try {
+    const env: Record<string, string> = { AMP_THREAD_URL: threadURL(amp, threadID) };
+    // the prompt line the recording starts at (sageox/ox#2247); ox checks it
+    if (promptOffset !== undefined) env.OX_AMP_PROMPT_OFFSET = String(promptOffset);
     const { code, stdout } = await runOx(['agent', 'prime', '--format', 'json'], {
       cwd: workspaceDir(amp),
-      env: { AMP_THREAD_URL: threadURL(amp, threadID) },
+      env,
       captureStdout: true,
     });
     if (primeIsRecording(stdout)) return true;
@@ -324,7 +345,7 @@ export function bridge(amp: PluginAPI, clock: Clock = realClock): void {
     ? createSessionEnder(
         clock,
         (threadID) => endSession(amp, threadID),
-        (threadID) => resumeSession(amp, threadID)
+        (threadID, promptOffset) => resumeSession(amp, threadID, promptOffset)
       )
     : undefined;
 
@@ -334,10 +355,11 @@ export function bridge(amp: PluginAPI, clock: Clock = realClock): void {
   amp.on('agent.start', (e) => {
     // The prompt goes in first: a resumed recording starts at its line. The
     // pending end is cancelled even if the write fails.
+    let offset: number | undefined;
     try {
-      write(e.thread.id, { type: 'user', content: e.message });
+      offset = write(e.thread.id, { type: 'user', content: e.message });
     } finally {
-      ender?.promptStarted(e.thread.id);
+      ender?.promptStarted(e.thread.id, offset);
     }
     return {};
   });

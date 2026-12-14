@@ -20,6 +20,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/sageox/agentx"
@@ -46,11 +47,12 @@ func reserveAmpAgentID(threadURL, candidate string) (string, *SessionMarker, err
 // recording starts at. ok is false when either is unknown; the recording
 // then starts as before, and the stop looks the sidecar up itself.
 //
-// The thread's first recording (firstOfThread) starts at the sidecar's
-// beginning: no earlier session holds any of its turns, and a prime that runs
-// after a second prompt was written would otherwise drop the first turn
-// (sageox/ox#2247). A continued session starts at the prompt in progress.
-func ampRecordingStart(projectRoot, agentID, threadURL string, firstOfThread bool) (sidecar string, offset int64, ok bool) {
+// When the ox-bridge plugin runs the prime, it names the line of the prompt
+// that triggered it in envAmpPromptOffset. A second prompt may already follow
+// that line, so the plugin's offset, not the last prompt, keeps the first
+// turn (sageox/ox#2247). Without it, or when it does not name a prompt line,
+// the recording starts at the last prompt as before.
+func ampRecordingStart(projectRoot, agentID, threadURL string) (sidecar string, offset int64, ok bool) {
 	// Only a named thread can identify this recording's sidecar.
 	if threadURL == "" {
 		return "", 0, false
@@ -69,8 +71,8 @@ func ampRecordingStart(projectRoot, agentID, threadURL string, firstOfThread boo
 		slog.Debug("amp sidecar not found at prime, the stop will look it up", "agent_id", agentID, "error", err)
 		return "", 0, false
 	}
-	if firstOfThread {
-		return sidecar, 0, true
+	if offset, ok := bridgePromptOffset(sidecar); ok {
+		return sidecar, offset, true
 	}
 	offset, err = ampPromptOffset(sidecar)
 	if err != nil {
@@ -78,6 +80,49 @@ func ampRecordingStart(projectRoot, agentID, threadURL string, firstOfThread boo
 		return "", 0, false
 	}
 	return sidecar, offset, true
+}
+
+// envAmpPromptOffset is internal: the ox-bridge plugin sets it for the prime
+// it runs, to the byte offset of the prompt line it wrote. Not a setting.
+const envAmpPromptOffset = "OX_AMP_PROMPT_OFFSET"
+
+// bridgePromptOffset returns the offset the plugin named, when it is the
+// start of a complete prompt line in the sidecar.
+func bridgePromptOffset(sidecar string) (int64, bool) {
+	v := os.Getenv(envAmpPromptOffset)
+	if v == "" {
+		return 0, false
+	}
+	offset, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || offset < 0 {
+		return 0, false
+	}
+	f, err := os.Open(sidecar)
+	if err != nil {
+		return 0, false
+	}
+	defer f.Close()
+	if offset > 0 {
+		// the byte before a line start ends the previous line
+		prev := make([]byte, 1)
+		if _, err := f.ReadAt(prev, offset-1); err != nil || prev[0] != '\n' {
+			return 0, false
+		}
+	}
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return 0, false
+	}
+	line, err := bufio.NewReader(f).ReadBytes('\n')
+	if err != nil {
+		return 0, false
+	}
+	var entry struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(line, &entry) != nil || entry.Type != "user" {
+		return 0, false
+	}
+	return offset, true
 }
 
 // ampPromptOffset returns the byte offset of the last prompt line in an

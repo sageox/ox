@@ -102,8 +102,7 @@ func TestSessionEnd_AmpThreadKeepsThePromptThatStartedIt(t *testing.T) {
 	f := newAmpThreadFixture(t)
 	now := time.Now().UTC()
 	f.appendSidecar(t,
-		// a turn that finished before anything primed: no other session holds
-		// it, so the thread's first session must (sageox/ox#2247)
+		// a turn that finished before anything primed belongs to no session
 		ampSidecarLine{Type: "user", Content: earlierPrompt, At: now.Add(-30 * time.Minute)},
 		ampSidecarLine{Type: "assistant", Content: "It retries on 429, 502 and 503.", At: now.Add(-29 * time.Minute)},
 		// ox-bridge.ts writes the prompt at agent.start; the model then primes
@@ -119,7 +118,7 @@ func TestSessionEnd_AmpThreadKeepsThePromptThatStartedIt(t *testing.T) {
 	raw := f.uploaded(t)[state.SessionID].raw
 	assert.Contains(t, raw, orbPrompt, "the session must hold the prompt that started the thread")
 	assert.Contains(t, raw, orbReply)
-	assert.Contains(t, raw, earlierPrompt, "a turn from before the first prime belongs to the thread's first session")
+	assert.NotContains(t, raw, earlierPrompt, "a turn from before the prime is not part of this session")
 }
 
 func TestSessionEnd_AmpReplyAfterIdleEndIsAContinuedSession(t *testing.T) {
@@ -168,11 +167,9 @@ func TestSessionEnd_AmpReplyAfterIdleEndIsAContinuedSession(t *testing.T) {
 		"the continued recording starts at the reply's prompt, got %q", sidecar[second.StartOffset:])
 }
 
-// A live summary of an Amp session covers what its stop will upload. The
-// thread's first recording holds every turn in the sidecar, including a
-// prompt written before anything primed (sageox/ox#2247): no earlier session
-// holds it, so leaving it out would lose it.
-func TestSessionSummarize_AmpFirstRecordingHoldsTheWholeThread(t *testing.T) {
+// A live summary of an Amp session covers what its stop will upload: the
+// prompt that started the thread, and no turn from before the prime.
+func TestSessionSummarize_AmpRecordingStartsAtItsPrompt(t *testing.T) {
 	f := newAmpThreadFixture(t)
 	now := time.Now().UTC()
 	f.appendSidecar(t,
@@ -190,9 +187,71 @@ func TestSessionSummarize_AmpFirstRecordingHoldsTheWholeThread(t *testing.T) {
 	dec.DisallowUnknownFields()
 	var out pipeline.SummarizeOutput
 	require.NoError(t, dec.Decode(&out), "summarize prints its JSON result: %s", printed)
-	assert.Equal(t, 3, out.EntryCount, "both prompts and the reply")
-	assert.Contains(t, out.Summary, "2 user messages, 1 assistant responses")
-	assert.Contains(t, out.Summary, "What does the billing", "the thread's first turn is in its first session")
+	assert.Equal(t, 2, out.EntryCount, "the prompt and the reply")
+	assert.Contains(t, out.Summary, "1 user messages, 1 assistant responses")
+	assert.NotContains(t, out.Summary, "What does the billing", "the topic comes from this session's prompt")
+}
+
+// TestAgentPrime_AmpBridgeOffsetKeepsTheFirstTurn: the ox-bridge plugin
+// primes a thread's first prompt, but a second prompt reaches the sidecar
+// before the prime starts the recording. The recording must start at the
+// prompt the plugin named, so the first turn is kept, and nothing before it.
+// Failure prevented: a thread whose model never primes loses its first turn
+// (sageox/ox#2247), or replays turns from before the plugin saw the thread.
+func TestAgentPrime_AmpBridgeOffsetKeepsTheFirstTurn(t *testing.T) {
+	f := newAmpThreadFixture(t)
+	now := time.Now().UTC()
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: earlierPrompt, At: now.Add(-30 * time.Minute)})
+	before, err := os.ReadFile(f.sidecar)
+	require.NoError(t, err)
+	f.appendSidecar(t,
+		ampSidecarLine{Type: "user", Content: orbPrompt, At: now.Add(-20 * time.Second)},
+		ampSidecarLine{Type: "assistant", Content: orbReply, At: now.Add(-10 * time.Second)},
+		ampSidecarLine{Type: "user", Content: followUpPrompt, At: now},
+	)
+	t.Setenv(envAmpPromptOffset, fmt.Sprint(len(before)))
+
+	state := f.prime(t)
+
+	sidecar, err := os.ReadFile(f.sidecar)
+	require.NoError(t, err)
+	require.True(t, state.StartOffsetKnown)
+	assert.EqualValues(t, len(before), state.StartOffset, "the recording starts at the prompt the plugin named")
+	assert.True(t, strings.HasPrefix(string(sidecar[state.StartOffset:]), `{"content":"`+orbPrompt),
+		"got %q", sidecar[state.StartOffset:])
+}
+
+// TestBridgePromptOffset_FallsBackUnlessItNamesAPromptLine: an offset that is
+// not the start of a complete prompt line is ignored, and the recording
+// starts at the last prompt as before.
+func TestBridgePromptOffset_FallsBackUnlessItNamesAPromptLine(t *testing.T) {
+	const meta = `{"type":"session_meta","session_id":"T-1"}` + "\n"
+	const prompt = `{"type":"user","content":"rename the retry helper"}` + "\n"
+	const reply = `{"type":"assistant","content":"done"}` + "\n"
+	sidecar := filepath.Join(t.TempDir(), "T-1.jsonl")
+	require.NoError(t, os.WriteFile(sidecar, []byte(meta+prompt+reply+`{"type":"user","con`), 0o600))
+	for _, tc := range []struct {
+		name   string
+		value  string
+		want   int64
+		wantOK bool
+	}{
+		{"the prompt's line", fmt.Sprint(len(meta)), int64(len(meta)), true},
+		{"unset", "", 0, false},
+		{"not a number", "abc", 0, false},
+		{"negative", "-1", 0, false},
+		{"inside a line", fmt.Sprint(len(meta) + 3), 0, false},
+		{"a reply's line", fmt.Sprint(len(meta + prompt)), 0, false},
+		{"a partial last line", fmt.Sprint(len(meta + prompt + reply)), 0, false},
+		{"past the end", "100000", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(envAmpPromptOffset, tc.value)
+			got, ok := bridgePromptOffset(sidecar)
+			assert.Equal(t, tc.wantOK, ok)
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
 
 // TestAgentPrime_AmpConcurrentPrimesShareOneCoworkerAndRecording: the
