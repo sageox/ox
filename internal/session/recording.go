@@ -1439,8 +1439,10 @@ func MarkExplicitStop(projectRoot, agentID string) error {
 	if err := os.WriteFile(markerPath, []byte(time.Now().UTC().Format(time.RFC3339)), 0600); err != nil {
 		return fmt.Errorf("write explicit stop marker: %w", err)
 	}
-	// a stopped recording is never continued on the next prompt
+	// a stopped recording is never continued on the next prompt, and its end
+	// was asked for, so it is not announced as a silent stop either
 	ClearIdleEnded(projectRoot, agentID)
+	ClearRecordingLive(projectRoot, agentID)
 	return nil
 }
 
@@ -1592,13 +1594,95 @@ func ClearIdleEnded(projectRoot, agentID string) {
 	}
 }
 
-// idleEndedMarkerName is the agent's idle end marker file name; an agent ID
-// that is not a plain name could point it outside the sessions directory.
+// idleEndedMarkerName is the agent's idle end marker file name.
 func idleEndedMarkerName(agentID string) (string, bool) {
+	return agentMarkerName(idleEndedMarker, agentID)
+}
+
+// agentMarkerName is a per-agent marker file name; an agent ID that is not a
+// plain name could point it outside the sessions directory.
+func agentMarkerName(prefix, agentID string) (string, bool) {
 	if agentID == "" || agentID == "." || agentID == ".." || filepath.Base(agentID) != agentID {
 		return "", false
 	}
-	return idleEndedMarker + "." + agentID, true
+	return prefix + "." + agentID, true
+}
+
+const liveMarker = ".session_live"
+
+// MarkRecordingLive notes which recording this agent started. Every way ox
+// ends a recording on purpose clears it (an explicit stop, an abort, the
+// agent's own exit) or marks it (an idle end), so the owner's next prompt can tell a recording
+// that went away unannounced from one that was never started (sageox/ox#1066).
+// Best effort: a missing note costs only that notice.
+func MarkRecordingLive(projectRoot, agentID, sessionID string) error {
+	name, ok := agentMarkerName(liveMarker, agentID)
+	if projectRoot == "" || !ok || sessionID == "" {
+		return fmt.Errorf("live recording marker needs a project, agent and session (project=%q agent=%q session=%q)", projectRoot, agentID, sessionID)
+	}
+	dirs := idleEndedWritePaths(projectRoot)
+	if len(dirs) == 0 {
+		return fmt.Errorf("could not write live recording marker for project=%s agent=%s: no sessions directory", projectRoot, agentID)
+	}
+	// ox-owned folders only: this marker makes the hook speak to the model.
+	// Every copy, as for the idle end marker: a hook that resolved another
+	// cache root (a custom XDG_CACHE_HOME) still finds the default one.
+	var errs []error
+	for _, dir := range dirs {
+		if err := writeIdleEndedMarker(dir, name, []byte(sessionID)); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) == len(dirs) {
+		return errors.Join(errs...)
+	}
+	return nil
+}
+
+// RecordingLive returns the session ID MarkRecordingLive noted for the agent.
+func RecordingLive(projectRoot, agentID string) (string, bool) {
+	name, ok := agentMarkerName(liveMarker, agentID)
+	if projectRoot == "" || !ok {
+		return "", false
+	}
+	for _, dir := range oxOwnedSessionsPaths(projectRoot) {
+		data, err := readIdleEndedMarker(dir, name)
+		if err != nil {
+			continue
+		}
+		return strings.TrimSpace(string(data)), true
+	}
+	return "", false
+}
+
+// ClearRecordingLive removes the agent's live recording note from every
+// folder a hook may read it from, so no stale copy outlives the recording.
+func ClearRecordingLive(projectRoot, agentID string) {
+	name, ok := agentMarkerName(liveMarker, agentID)
+	if projectRoot == "" || !ok {
+		return
+	}
+	for _, dir := range oxOwnedSessionsPaths(projectRoot) {
+		_ = os.Remove(filepath.Join(dir, name))
+	}
+}
+
+// ClearRecordingLiveFor removes the agent's live note only when it names
+// sessionID: a recording ended on purpose disarms its own note and never a
+// newer recording's.
+// Each cache is checked on its own: a custom cache root can hold an older
+// recording's copy while the default holds a newer one's.
+func ClearRecordingLiveFor(projectRoot, agentID, sessionID string) {
+	name, ok := agentMarkerName(liveMarker, agentID)
+	if projectRoot == "" || !ok || sessionID == "" {
+		return
+	}
+	for _, dir := range oxOwnedSessionsPaths(projectRoot) {
+		data, err := readIdleEndedMarker(dir, name)
+		if err == nil && strings.TrimSpace(string(data)) == sessionID {
+			_ = os.Remove(filepath.Join(dir, name))
+		}
+	}
 }
 
 // idleEndedWritePaths are this machine's own session caches, never where a
@@ -2353,6 +2437,9 @@ func StartRecording(projectRoot string, opts StartRecordingOptions) (*RecordingS
 	if err := SaveRecordingState(projectRoot, state); err != nil {
 		_ = forgetStartedRecording(state.SessionPath, state.SessionID)
 		return nil, err
+	}
+	if err := MarkRecordingLive(projectRoot, state.AgentID, state.SessionID); err != nil {
+		slog.Warn("session_live_marker_failed", "session_id", state.SessionID, "agent_id", state.AgentID, "error", err)
 	}
 
 	return state, nil
