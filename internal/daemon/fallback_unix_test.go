@@ -307,7 +307,9 @@ func TestKillStaleDaemon_AliveButUnreachable(t *testing.T) {
 		t.Skip("skipping process kill test in short mode")
 	}
 
-	tmpDir := t.TempDir()
+	// short: KillStaleDaemon's replacement preflight refuses a socket path
+	// too long to bind (t.TempDir() is under /var/folders on macOS)
+	tmpDir := recoveryRuntimeDir(t, "oxd-")
 	t.Setenv("XDG_RUNTIME_DIR", tmpDir)
 
 	childPID, childDone := startFakeOxDaemon(t, fakeDaemonExitsOnTerm)
@@ -459,7 +461,8 @@ func swallowSignals(t *testing.T, dropped ...syscall.Signal) *[]syscall.Signal {
 func registerStaleDaemon(t *testing.T, wsID string, pid int) {
 	t.Helper()
 
-	tmpDir := t.TempDir()
+	// short: the replacement preflight refuses a socket path too long to bind
+	tmpDir := recoveryRuntimeDir(t, "oxd-")
 	t.Setenv("XDG_RUNTIME_DIR", tmpDir)
 	regDir := filepath.Join(tmpDir, "sageox", "daemon")
 	require.NoError(t, os.MkdirAll(regDir, 0700))

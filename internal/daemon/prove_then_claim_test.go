@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -290,7 +291,22 @@ func TestKillStaleDaemon_UnprovenReplacementLeavesIncumbent(t *testing.T) {
 			restrict: func(t *testing.T) {
 				original := probeDaemonHostFn
 				t.Cleanup(func() { probeDaemonHostFn = original })
-				probeDaemonHostFn = func() error { return syscall.EPERM }
+				probeDaemonHostFn = func(string) error { return syscall.EPERM }
+			},
+		},
+		{
+			// Sockets work but the Ledger write is denied. The replacement
+			// would fail its own Ledger probe and exit, so stopping the
+			// incumbent first left the workspace with no daemon.
+			name:    "socket probe passes but the Ledger is not writable",
+			wantErr: "write probe in Ledger",
+			restrict: func(t *testing.T) {
+				origHost, origLedger := probeDaemonHostFn, replacementLedgerPathFn
+				t.Cleanup(func() { probeDaemonHostFn, replacementLedgerPathFn = origHost, origLedger })
+				probeDaemonHostFn = func(string) error { return nil }
+				ledger := filepath.Join(t.TempDir(), "ledger")
+				require.NoError(t, os.WriteFile(ledger, []byte("not a directory"), 0o600))
+				replacementLedgerPathFn = func() string { return ledger }
 			},
 		},
 		{
@@ -327,14 +343,121 @@ func TestKillStaleDaemon_UnprovenReplacementLeavesIncumbent(t *testing.T) {
 
 // TestProbeDaemonHost_SucceedsWhereSocketsWork is the negative control for the
 // cases above: outside a sandbox the probe passes, so a stuck daemon can still
-// be replaced, and it leaves no probe directory behind.
+// be replaced. It probes beside the real socket, leaves nothing behind, and
+// never touches the socket path itself.
 func TestProbeDaemonHost_SucceedsWhereSocketsWork(t *testing.T) {
-	tmp := recoveryRuntimeDir(t, "ox-probe-")
-	t.Setenv("TMPDIR", tmp)
+	dir := recoveryRuntimeDir(t, "ox-probe-")
+	socket := filepath.Join(dir, "daemon-probe.sock")
+	require.NoError(t, os.WriteFile(socket, []byte("incumbent"), 0o600))
 
-	require.NoError(t, probeDaemonHost())
+	require.NoError(t, probeDaemonHost(socket))
 
-	entries, err := os.ReadDir(tmp)
+	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
-	assert.Empty(t, entries, "the probe left files in the temp directory")
+	require.Len(t, entries, 1, "the probe left files beside the socket")
+	data, err := os.ReadFile(socket)
+	require.NoError(t, err)
+	assert.Equal(t, "incumbent", string(data), "the probe touched the socket path")
+}
+
+// deepRuntimeDir sets XDG_RUNTIME_DIR so the workspace socket path is exactly
+// one byte too long to bind or dial, while the short names bound beside it
+// still fit. Returns the socket path.
+func deepRuntimeDir(t *testing.T) string {
+	t.Helper()
+	limit := len(syscall.RawSockaddrUnix{}.Path) // Go also needs the NUL
+	base := recoveryRuntimeDir(t, "ox-deep-")
+	t.Setenv("XDG_RUNTIME_DIR", base)
+	pad := limit - len(SocketPath()) - 1
+	require.Positive(t, pad, "precondition: the base runtime directory is already too deep")
+	deep := filepath.Join(base, strings.Repeat("d", pad))
+	require.NoError(t, os.MkdirAll(deep, 0o700))
+	t.Setenv("XDG_RUNTIME_DIR", deep)
+
+	socket := SocketPath()
+	require.Len(t, socket, limit, "precondition: the socket path must be just too long")
+	require.Less(t, len(claimTempPath(filepath.Dir(socket))), limit,
+		"precondition: the temporary bind name must still fit")
+	return socket
+}
+
+// TestDaemonStart_SocketPathTooLongDoesNotClaim: under a deep runtime
+// directory the short temporary name bound, the rename published a socket
+// path too long to dial, and the daemon registered. GetState then reported an
+// unreachable daemon as running.
+func TestDaemonStart_SocketPathTooLongDoesNotClaim(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: runs a full daemon Start")
+	}
+	claimEnv(t)
+	socket := deepRuntimeDir(t)
+	cfg := DefaultConfig()
+	cfg.ProjectRoot = t.TempDir()
+	cfg.LedgerPath = t.TempDir()
+
+	err := startNewcomer(t, cfg)
+
+	require.ErrorContains(t, err, "socket path is")
+	reg, err := LoadRegistry()
+	require.NoError(t, err)
+	assert.Nil(t, reg.FindByWorkspaceID(CurrentWorkspaceID()), "a daemon no client can reach registered itself")
+	_, statErr := os.Lstat(socket)
+	assert.ErrorIs(t, statErr, os.ErrNotExist, "an undialable socket path was published")
+	_, statErr = os.Stat(PidPathForWorkspace(CurrentWorkspaceID()))
+	assert.ErrorIs(t, statErr, os.ErrNotExist, "a daemon no client can reach wrote its PID file")
+	assert.ErrorContains(t, PreflightReplacement(CurrentWorkspaceID()), "socket path is",
+		"the replacement preflight must refuse the same path")
+}
+
+// TestKillStaleDaemon_LongTMPDIRStillRecovers: the host probe used to bind
+// under TMPDIR, so a long TMPDIR failed it even though the workspace socket
+// lives in a short runtime directory, and a wedged daemon could not be
+// replaced.
+func TestKillStaleDaemon_LongTMPDIRStillRecovers(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: starts a stand-in daemon process")
+	}
+	claimEnv(t)
+	inc := startIncumbent(t, false)
+	require.NoError(t, os.WriteFile(inc.socketPath, nil, 0o600)) // wedged: does not answer
+	original := replacementLedgerPathFn
+	t.Cleanup(func() { replacementLedgerPathFn = original })
+	ledgerDir := t.TempDir()
+	replacementLedgerPathFn = func() string { return ledgerDir }
+
+	longTmp := filepath.Join(recoveryRuntimeDir(t, "ox-longtmp-"), strings.Repeat("t", len(syscall.RawSockaddrUnix{}.Path)))
+	require.NoError(t, os.MkdirAll(longTmp, 0o700))
+	t.Setenv("TMPDIR", longTmp)
+
+	require.NoError(t, KillStaleDaemon(CurrentWorkspaceID()))
+
+	assert.True(t, WaitForProcessExit(inc.pid, 5*time.Second), "the wedged daemon is still running")
+	reg, err := LoadRegistry()
+	require.NoError(t, err)
+	assert.Nil(t, reg.FindByWorkspaceID(CurrentWorkspaceID()), "the stopped daemon is still registered")
+}
+
+// TestGetState_SignalDeniedIsAlive: GetState read EPERM from signal 0 as a
+// dead owner, deleted the daemon's socket, and reported Stopped, so a
+// sandboxed caller went on to replace a healthy daemon. PID 1 is a real
+// process a non-root caller may not signal.
+func TestGetState_SignalDeniedIsAlive(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may signal PID 1, so EPERM cannot be staged")
+	}
+	claimEnv(t)
+	wsID := CurrentWorkspaceID()
+	socket := SocketPathForWorkspace(wsID)
+	pidPath := PidPathForWorkspace(wsID)
+	reg, err := LoadRegistry()
+	require.NoError(t, err)
+	require.NoError(t, reg.Register(DaemonInfo{WorkspaceID: wsID, PID: 1, SocketPath: socket}))
+	require.NoError(t, os.MkdirAll(filepath.Dir(pidPath), 0o700))
+	require.NoError(t, os.WriteFile(pidPath, []byte("1"), 0o600))
+	require.NoError(t, os.WriteFile(socket, nil, 0o600)) // exists, does not answer
+	require.ErrorIs(t, signalProcess(1, 0), syscall.EPERM, "precondition: signal 0 to PID 1 must be denied")
+
+	assert.Equal(t, DaemonStateRunning, GetState())
+	_, statErr := os.Stat(socket)
+	assert.NoError(t, statErr, "GetState deleted the socket of a daemon it may not signal")
 }

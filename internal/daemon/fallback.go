@@ -377,7 +377,27 @@ var signalProcessFn = signalProcess
 // Returns an error if the stale daemon could not be stopped (caller should not start a new one).
 // KillStaleDaemon stops a daemon by workspace ID using the full cleanup flow:
 // IPC stop → wait → SIGTERM (with PID-reuse guard) → wait → cleanup registry/files.
+//
+// A live daemon is stopped only after PreflightReplacement passes, because
+// the caller starts a replacement next.
 func KillStaleDaemon(workspaceID string) error {
+	return stopDaemon(workspaceID, true)
+}
+
+// StopDaemon is KillStaleDaemon for callers that only stop (`ox daemon stop`,
+// duplicate cleanup). No replacement follows, so it does not ask whether this
+// process could host one: a caller that cannot must still be able to stop a
+// wedged daemon.
+func StopDaemon(workspaceID string) error {
+	return stopDaemon(workspaceID, false)
+}
+
+// StopDaemonForCurrentWorkspace is StopDaemon for the current workspace.
+func StopDaemonForCurrentWorkspace() error {
+	return StopDaemon(CurrentWorkspaceID())
+}
+
+func stopDaemon(workspaceID string, replacing bool) error {
 	reg, err := LoadRegistry()
 	if err != nil {
 		slog.Debug("failed to load registry for stale daemon check", "error", err)
@@ -398,13 +418,11 @@ func KillStaleDaemon(workspaceID string) error {
 		return nil
 	}
 
-	// The incumbent is alive. Stop it only if this process could run its
+	// The incumbent is alive. Replace it only if this process could run its
 	// replacement (sageox/ox#2081): a sandboxed caller's failed ping says
 	// nothing about the incumbent, and the daemon it would spawn cannot serve.
-	if err := probeDaemonHostFn(); err != nil {
-		slog.Info("leaving the running daemon in place: this process cannot host a daemon",
-			"workspace_id", workspaceID, "pid", info.PID, "error", err)
-		return fmt.Errorf("daemon %d is running and this process cannot replace it: %w", info.PID, err)
+	if err := gateReplacement(replacing, workspaceID, info.PID); err != nil {
+		return err
 	}
 
 	// process is alive — try graceful IPC stop first (2s timeout for busy daemons)
@@ -478,6 +496,20 @@ func KillStaleDaemon(workspaceID string) error {
 	return fmt.Errorf("stale daemon %d did not exit after SIGKILL", info.PID)
 }
 
+// gateReplacement runs PreflightReplacement when the caller stops pid to
+// replace it; a stop-only caller passes.
+func gateReplacement(replacing bool, workspaceID string, pid int) error {
+	if !replacing {
+		return nil
+	}
+	if err := PreflightReplacement(workspaceID); err != nil {
+		slog.Info("leaving the running daemon in place: this process cannot host its replacement",
+			"workspace_id", workspaceID, "pid", pid, "error", err)
+		return fmt.Errorf("daemon %d is running and this process cannot replace it: %w", pid, err)
+	}
+	return nil
+}
+
 // WaitForProcessExit polls signal 0 until the process exits or timeout is reached.
 // Returns true if the process exited, false if it's still alive after timeout.
 func WaitForProcessExit(pid int, timeout time.Duration) bool {
@@ -500,28 +532,27 @@ func processAlive(pid int) bool {
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
-// probeDaemonHostFn is the replace-ability check KillStaleDaemon runs before it
-// stops a live daemon. A seam so tests can stage a sandboxed caller.
+// probeDaemonHostFn is the socket half of PreflightReplacement. A seam so
+// tests can stage a sandboxed caller.
 var probeDaemonHostFn = probeDaemonHost
 
-// probeDaemonHost proves this process may bind a Unix socket and connect to
-// it, the two things a sandbox denied while still allowing file writes. It
-// binds under the temp directory, not the daemon state directory: the sandbox's
-// denial does not depend on the path, and a test's long state directory can
-// exceed the socket path limit (104 bytes on macOS).
-func probeDaemonHost() error {
-	// a private directory: listen tightens its parent to 0700, which must
-	// never happen to the shared temp directory itself
-	dir, err := os.MkdirTemp("", "oxp")
-	if err != nil {
-		return fmt.Errorf("create probe directory: %w", err)
+// probeDaemonHost proves this process could bind the daemon socket at
+// socketPath and connect to it, the two things a sandbox denied while still
+// allowing file writes. It binds a short unused name beside socketPath, in the
+// directory the replacement binds in, and never touches socketPath itself: a
+// temp-directory probe failed on a long TMPDIR even where the real socket
+// fits, and passed where the real directory is denied.
+func probeDaemonHost(socketPath string) error {
+	if err := checkSocketPathFits(socketPath); err != nil {
+		return err
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	path := claimTempPath(dir)
+	path := claimTempPath(filepath.Dir(socketPath))
 	l, err := listen(path)
 	if err != nil {
 		return fmt.Errorf("bind probe socket: %w", err)
 	}
+	// the listener does not unlink on close (see listen)
+	defer cleanupSocket(path)
 	defer func() { _ = l.Close() }()
 	accepted := make(chan struct{})
 	go func() {

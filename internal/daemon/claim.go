@@ -8,6 +8,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync/atomic"
+
+	"github.com/sageox/ox/internal/gitutil"
+	"github.com/sageox/ox/internal/ledger"
 )
 
 // listenFn binds the daemon's IPC socket. A seam so tests can stage the
@@ -35,6 +38,42 @@ func (d *Daemon) proveCanServe() (net.Listener, error) {
 		return nil, fmt.Errorf("bind IPC socket: %w", err)
 	}
 	return l, nil
+}
+
+// PreflightReplacement shows that a daemon started from this process could
+// serve workspaceID, without touching the running one: no IPC stop, signal,
+// registry change, or write to its socket path. Callers that stop a live
+// daemon to replace it run this first (sageox/ox#2081). The replacement's own
+// proveCanServe still runs, since it may start in a different environment.
+func PreflightReplacement(workspaceID string) error {
+	if err := probeLedgerWritable(replacementLedgerPathFn()); err != nil {
+		return err
+	}
+	if err := probeDaemonHostFn(SocketPathForWorkspace(workspaceID)); err != nil {
+		return fmt.Errorf("probe IPC socket: %w", err)
+	}
+	return nil
+}
+
+// PreflightReplacementForCurrentWorkspace is PreflightReplacement for the
+// workspace of the current directory.
+func PreflightReplacementForCurrentWorkspace() error {
+	return PreflightReplacement(CurrentWorkspaceID())
+}
+
+// replacementLedgerPathFn is a seam so tests can point the preflight at a
+// Ledger this process cannot write.
+var replacementLedgerPathFn = ReplacementLedgerPath
+
+// ReplacementLedgerPath returns the Ledger a daemon started from the current
+// directory uses, or "" when none is cloned yet. `ox daemon start` and the
+// preflight share it, so the preflight probes the Ledger the replacement opens.
+func ReplacementLedgerPath() string {
+	p, err := ledger.DefaultPath()
+	if err != nil || !gitutil.IsGitRepo(p) {
+		return ""
+	}
+	return p
 }
 
 // probeLedgerWritable creates and removes a file in the Ledger's git

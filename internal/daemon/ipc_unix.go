@@ -47,6 +47,13 @@ func listen(path string) (net.Listener, error) {
 	if err := os.Chmod(parent, 0700); err != nil {
 		return nil, fmt.Errorf("chmod socket directory: %w", err)
 	}
+	// Checked before anything is bound or renamed: the short temporary name
+	// below binds fine under a deep runtime directory, and renaming it to a
+	// path too long to dial would publish a daemon no client can reach.
+	if err := checkSocketPathFits(path); err != nil {
+		return nil, err
+	}
+
 	// Bind first, then claim the path (sageox/ox#2081). Unlinking the path
 	// before a bind that then fails (a sandbox denies bind but allows unlink)
 	// left the running daemon alive but unreachable. Binding at a private name
@@ -89,6 +96,19 @@ func listen(path string) (net.Listener, error) {
 		}
 	}
 	return listener, nil
+}
+
+// sunPathLimit is the size of sockaddr_un.sun_path: 108 bytes on Linux, 104
+// on macOS and the BSDs.
+var sunPathLimit = len(syscall.RawSockaddrUnix{}.Path)
+
+// checkSocketPathFits fails when path is too long to bind or dial. Go needs
+// room for the trailing NUL on every Unix (syscall SockaddrUnix.sockaddr).
+func checkSocketPathFits(path string) error {
+	if len(path) >= sunPathLimit {
+		return fmt.Errorf("socket path is %d bytes, the limit is %d: %s", len(path), sunPathLimit-1, path)
+	}
+	return nil
 }
 
 // dial connects to a Unix socket and authenticates the server before any IPC data.

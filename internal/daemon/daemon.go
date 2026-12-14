@@ -1188,13 +1188,14 @@ func GetState() DaemonState {
 	// Cross-check with the registry: a stale socket from an ungraceful exit is NOT running.
 	if _, err := os.Stat(socketPath); err == nil {
 		if pid := pidForSocket(socketPath); pid > 0 {
-			if proc, pErr := os.FindProcess(pid); pErr == nil {
-				if proc.Signal(syscall.Signal(0)) == nil {
-					return DaemonStateRunning
-				}
-				// Registry positively identified a dead owner — safe to remove stale socket.
-				_ = os.Remove(socketPath)
+			// processAlive reads EPERM as alive: a sandboxed caller may not
+			// signal the daemon, and calling that "dead" deleted a healthy
+			// daemon's socket (sageox/ox#2081).
+			if processAlive(pid) {
+				return DaemonStateRunning
 			}
+			// Registry positively identified a dead owner — safe to remove stale socket.
+			_ = os.Remove(socketPath)
 		}
 		// pid == 0 means registry entry missing or unreadable — don't remove the socket
 		// since we can't confirm the owner is gone; treat as unknown state.
@@ -1209,11 +1210,7 @@ func GetState() DaemonState {
 	if _, err := fmt.Sscanf(string(data), "%d", &pid); err != nil {
 		return DaemonStateStopped
 	}
-	proc, err := os.FindProcess(pid)
-	if err != nil {
-		return DaemonStateStopped
-	}
-	if proc.Signal(syscall.Signal(0)) != nil {
+	if !processAlive(pid) {
 		return DaemonStateStopped // process is dead
 	}
 
