@@ -483,3 +483,94 @@ func TestEnsureDaemon_UnprovenCallerStopsNothingWithoutARegistryEntry(t *testing
 	require.ErrorContains(t, err, "write probe in Ledger")
 	assert.Equal(t, int32(0), spawns.Load(), "a caller that cannot run a daemon spawned one")
 }
+
+// --- B. Stop-only callers and probe failures ---
+
+// TestStopDaemon_StopOnlyCallerStopsADaemonItCannotReplace: `ox daemon stop`
+// and duplicate cleanup start nothing afterwards, so they must not be held to
+// the replacement preflight.
+// Failure prevented: a caller that cannot host a daemon could never stop a
+// wedged one, and `ox daemon stop` would report a daemon it left running.
+func TestStopDaemon_StopOnlyCallerStopsADaemonItCannotReplace(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: starts a stand-in daemon process")
+	}
+	claimEnv(t)
+	inc := startIncumbent(t, false)
+	original := probeDaemonHostFn
+	t.Cleanup(func() { probeDaemonHostFn = original })
+	probeDaemonHostFn = func(string) error { return syscall.EPERM }
+	require.Error(t, PreflightReplacementForCurrentWorkspace(), "precondition: this caller cannot host a daemon")
+
+	require.NoError(t, StopDaemonForCurrentWorkspace())
+
+	assert.False(t, processAlive(inc.pid), "the stop-only caller left the daemon running")
+	reg, err := LoadRegistry()
+	require.NoError(t, err)
+	assert.Nil(t, reg.FindByWorkspaceID(CurrentWorkspaceID()), "the stopped daemon is still registered")
+}
+
+// TestKillStaleDaemon_IncumbentExitsDuringIdentityCheck: the incumbent is
+// alive at the first check and gone when its command line is read. "Could not
+// look" plus "no longer alive" is a dead owner, so its entry is cleaned up.
+// Failure prevented: the workspace stays registered to a dead PID and every
+// later start refuses with "cannot identify live process".
+func TestKillStaleDaemon_IncumbentExitsDuringIdentityCheck(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: starts a stand-in daemon process")
+	}
+	claimEnv(t)
+	pid, done := startFakeOxDaemon(t, fakeDaemonExitsOnTerm)
+	wsID := CurrentWorkspaceID()
+	socket := SocketPathForWorkspace(wsID)
+	reg, err := LoadRegistry()
+	require.NoError(t, err)
+	require.NoError(t, reg.Register(DaemonInfo{WorkspaceID: wsID, PID: pid, SocketPath: socket}))
+	require.NoError(t, os.WriteFile(socket, nil, 0o600)) // exists, does not answer
+	origHost, origCmdline := probeDaemonHostFn, processCmdlineFn
+	t.Cleanup(func() { probeDaemonHostFn, processCmdlineFn = origHost, origCmdline })
+	probeDaemonHostFn = func(string) error { return nil }
+	processCmdlineFn = func(p int) (string, bool) {
+		_ = syscall.Kill(p, syscall.SIGKILL)
+		<-done // reaped, so signal 0 now fails
+		return "", false
+	}
+
+	require.NoError(t, KillStaleDaemon(wsID))
+
+	reg, err = LoadRegistry()
+	require.NoError(t, err)
+	assert.Nil(t, reg.FindByWorkspaceID(wsID), "the dead owner is still registered")
+	_, statErr := os.Stat(socket)
+	assert.ErrorIs(t, statErr, os.ErrNotExist, "the dead owner's socket file was left behind")
+}
+
+// TestProbeDaemonHost_UnbindableDirectoryFails: a socket directory this
+// process cannot bind in must fail the probe, not pass it.
+// Failure prevented: the preflight passes, the caller stops the incumbent,
+// and its replacement cannot bind.
+func TestProbeDaemonHost_UnbindableDirectoryFails(t *testing.T) {
+	dir := recoveryRuntimeDir(t, "ox-probe-")
+	// a regular file where the socket's directory should be: no bind can
+	// succeed there, whatever the permissions
+	parent := filepath.Join(dir, "not-a-dir")
+	require.NoError(t, os.WriteFile(parent, nil, 0o600))
+	socket := filepath.Join(parent, "daemon-probe.sock")
+
+	assert.ErrorContains(t, probeDaemonHost(socket), "bind probe socket")
+}
+
+// TestProbeLedgerWritable_ReadOnlyLedgerFails: a Ledger the caller cannot
+// write fails the preflight even though the directory exists.
+// Failure prevented: the replacement exits on its first Ledger write after
+// the incumbent was already stopped.
+func TestProbeLedgerWritable_ReadOnlyLedgerFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes through read-only permission bits")
+	}
+	ledger := t.TempDir()
+	require.NoError(t, os.Chmod(ledger, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(ledger, 0o700) })
+
+	assert.ErrorContains(t, probeLedgerWritable(ledger), "write probe in Ledger")
+}
