@@ -145,11 +145,10 @@ func bridgePromptOffset(sidecar string) (int64, bool) {
 
 // clearAmpPromptBoundary removes the start line the bridge left beside the
 // thread's sidecar. Prime calls it once a recording of the thread is live, or
-// once it declines to record by choice: recording is off or manual, or the
-// coworker stopped it. A live recording holds that turn, and a declined one
-// must stay unrecorded, so the bridge must not start a later recording there:
-// it would repeat turns already uploaded, or record turns from while recording
-// was off (sageox/ox#2247).
+// when recording is off or manual. A live recording holds that turn, and one
+// from while recording was off must stay unrecorded, so the bridge must not
+// start a later recording there: it would repeat turns already uploaded, or
+// record turns from while recording was off (sageox/ox#2247).
 func clearAmpPromptBoundary(projectRoot, agentID, threadURL string) {
 	sidecar, err := ampSidecar(projectRoot, agentID, threadURL)
 	if err != nil {

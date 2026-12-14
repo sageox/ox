@@ -424,6 +424,69 @@ describe('createSessionEnder', () => {
     expect(calls).toEqual([['resume T-1', 900]]); // not 0: that turn stays unrecorded
   });
 
+  test('a start line that could not be written is still retried at the idle end (#2247)', async () => {
+    const { clock, advanceTo } = fakeClock();
+    const calls: Array<[string, number | undefined]> = [];
+    let resumes = 0;
+    const ender = createSessionEnder(
+      clock,
+      async (tid) => void calls.push([`end ${tid}`, undefined]),
+      async (tid, offset) => (calls.push([`resume ${tid}`, offset]), ++resumes === 3), // the idle retry records
+      () => {
+        throw new Error('EACCES'); // the boundary file cannot be created
+      },
+      () => false // so it is not on disk
+    );
+
+    ender.promptStarted('T-1', 0);
+    await flush();
+    ender.turnEnded('T-1');
+    await flush();
+    advanceTo(14 * MIN);
+    for (let i = 0; i < 4; i++) await flush();
+    expect(calls).toEqual([
+      ['resume T-1', 0],
+      ['resume T-1', 0],
+      ['resume T-1', 0],
+      ['end T-1', undefined],
+    ]);
+  });
+
+  test('a turn ox declined is not retried at its end once recording is turned on (#2247)', async () => {
+    const { clock, advanceTo } = fakeClock();
+    const calls: Array<[string, number | undefined]> = [];
+    let pendingLine = true;
+    let recordingOn = false;
+    const ender = createSessionEnder(
+      clock,
+      async (tid) => void calls.push([`end ${tid}`, undefined]),
+      async (tid, offset) => {
+        calls.push([`resume ${tid}`, offset]);
+        if (!recordingOn) pendingLine = false; // ox declines and removes the line
+        return recordingOn;
+      },
+      (_tid, offset) => {
+        pendingLine = offset !== undefined;
+      },
+      () => pendingLine
+    );
+
+    ender.promptStarted('T-1', 0);
+    await flush();
+    recordingOn = true; // turned on before the turn ends
+    ender.turnEnded('T-1');
+    await flush();
+    advanceTo(14 * MIN);
+    for (let i = 0; i < 4; i++) await flush();
+    ender.promptStarted('T-1', 900);
+    await flush();
+    expect(calls).toEqual([
+      ['resume T-1', 0],
+      ['end T-1', undefined],
+      ['resume T-1', 900],
+    ]);
+  });
+
   test('a follow-up during the idle end starts at its own line when the running prime recorded the first turn', async () => {
     const { clock, advanceTo } = fakeClock();
     const secondResume = deferred();

@@ -279,6 +279,26 @@ func TestAgentPrime_AmpRecordingTurnedOnSkipsTurnsFromWhileItWasOff(t *testing.T
 	assert.EqualValues(t, len(before), state.StartOffset, "the recording starts at the prompt after recording was turned on")
 }
 
+// TestAgentPrime_AmpStopStillUploadingKeepsTheFollowUpLine: a follow-up
+// primes while the idle end's stop still owns the recording, so prime
+// declines for now. The follow-up's start line must stay for the bridge's
+// retry once the upload finishes.
+// Failure prevented: a follow-up during a slow idle upload belongs to neither
+// recording (sageox/ox#2247).
+func TestAgentPrime_AmpStopStillUploadingKeepsTheFollowUpLine(t *testing.T) {
+	f := newAmpThreadFixture(t)
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: orbPrompt, At: time.Now().UTC()})
+	f.prime(t)
+	require.NoError(t, session.MarkExplicitStop(f.projectRoot, f.agentID)) // the idle end's stop
+	boundary := strings.TrimSuffix(f.sidecar, ".jsonl") + ampPromptOffsetSuffix
+	require.NoError(t, os.WriteFile(boundary, []byte("0"), 0o600))
+
+	status := startSessionRecording(f.projectRoot, f.agentID, "amp", inheritedParent{}, "", orbThreadURL)
+
+	require.Nil(t, status, "the stop still owns the recording")
+	assert.FileExists(t, boundary, "the follow-up's line stays for the retry")
+}
+
 // TestBridgePromptOffset_FallsBackUnlessItNamesAPromptLine: an offset that is
 // not the start of a complete prompt line is ignored, and the recording
 // starts at the last prompt as before.

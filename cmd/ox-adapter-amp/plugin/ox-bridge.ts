@@ -151,12 +151,17 @@ export function createSessionEnder(
   // (sageox/ox#2247); undefined clears it
   boundary: (threadID: string, promptOffset: number | undefined) => void = () => {},
   // whether the published start line is still pending; ox removes it once
-  // any prime, the model's included, records the thread
+  // any prime, the model's included, records the thread, or when recording
+  // is off
   boundaryPending: (threadID: string) => boolean = () => true
 ) {
+  // threads whose start line is on disk for ox to remove
+  const published = new Set<string>();
   const publish = (threadID: string, offset: number | undefined): void => {
+    published.delete(threadID);
     try {
       boundary(threadID, offset);
+      if (offset !== undefined) published.add(threadID);
     } catch {
       // the bridge's own prime still carries the offset
     }
@@ -180,6 +185,15 @@ export function createSessionEnder(
     const prior = queue.get(threadID) ?? Promise.resolve();
     queue.set(threadID, prior.then(step).then(settled, settled));
   };
+  // ox removed the start line the bridge published: a recording holds that
+  // turn, or recording is off, and either way no later recording starts
+  // there. A line that was never written says nothing.
+  const dropSettled = (threadID: string): boolean => {
+    if (!published.has(threadID) || boundaryPending(threadID)) return false;
+    published.delete(threadID);
+    from.delete(threadID);
+    return true;
+  };
   const cancel = (threadID: string): void => {
     const timer = pending.get(threadID);
     if (timer === undefined) return;
@@ -192,6 +206,14 @@ export function createSessionEnder(
     attempts.set(threadID, tried + 1);
     inFlight.add(threadID);
     enqueue(threadID, async () => {
+      // A retry of a turn ox settled has nothing left to start: its next
+      // prompt starts at its own line.
+      if (dropSettled(threadID) && promptOffset === undefined) {
+        inFlight.delete(threadID);
+        ended.add(threadID);
+        failed.delete(threadID);
+        return;
+      }
       // read when it runs: a resume queued behind another may find that one
       // recorded, and then starts at its own prompt instead, not at a prompt
       // that came later
@@ -226,10 +248,7 @@ export function createSessionEnder(
         seen.add(threadID);
         ended.add(threadID);
       }
-      // ox removed the start line: a recording holds that turn, or ox
-      // declined to record it (recording off, or stopped), and either way a
-      // later recording must not start there
-      if (ended.has(threadID) && !boundaryPending(threadID)) from.delete(threadID);
+      dropSettled(threadID);
       if (ended.has(threadID) && !from.has(threadID) && promptOffset !== undefined) {
         from.set(threadID, promptOffset);
         publish(threadID, promptOffset);
@@ -251,8 +270,7 @@ export function createSessionEnder(
           // recorded (bounded by RESUME_ATTEMPTS).
           // A prime the model ran itself may have recorded the thread even
           // though the bridge's own primes failed: ox then removed the line.
-          const notRecording =
-            (ended.has(threadID) || inFlight.has(threadID)) && boundaryPending(threadID);
+          const notRecording = (ended.has(threadID) || inFlight.has(threadID)) && !dropSettled(threadID);
           const tried = attempts.get(threadID) ?? 0;
           // A recording holds this turn, so the next one starts at the next
           // prompt. Without one, the start line stays: the next prompt's
@@ -272,7 +290,7 @@ export function createSessionEnder(
               // the sidecar: a recording started now would capture it, and the
               // prompt's own resume would record it again. That resume starts
               // at the kept line, so it records this turn too.
-              if (lastPrompt.has(threadID)) return;
+              if (lastPrompt.has(threadID) || dropSettled(threadID)) return;
               const offset = from.get(threadID);
               if (await resume(threadID, offset).catch(() => false)) {
                 failed.delete(threadID);
