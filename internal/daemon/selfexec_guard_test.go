@@ -19,6 +19,11 @@ import (
 // and this test fails if that wiring is ever undone here.
 func TestEnsureDaemonImpl_RefusesToSpawnUnderTest(t *testing.T) {
 	setupIsolatedRegistry(t, map[string]DaemonInfo{})
+	// the temp dir's socket path is too long for macOS; this test is about the
+	// spawn guard, so let the host preflight pass and reach it
+	original := probeDaemonHostFn
+	t.Cleanup(func() { probeDaemonHostFn = original })
+	probeDaemonHostFn = func(string) error { return nil }
 
 	err := ensureDaemonImpl(false)
 

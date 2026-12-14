@@ -255,6 +255,12 @@ func startDaemonLocked(wait bool) error {
 	// Reached when: daemon stopped, daemon stuck (past startup window), or
 	// wait loop expired. IPC stop will likely fail; SIGTERM is the fallback.
 	workspaceID := CurrentWorkspaceID()
+	// The migration stops below never pass through KillStaleDaemon's gate, and
+	// a daemon this process cannot host fails its own checks anyway: prove the
+	// replacement can run before stopping or spawning anything.
+	if err := PreflightReplacement(workspaceID); err != nil {
+		return fmt.Errorf("this process cannot start a daemon here, leaving any running one in place: %w", err)
+	}
 	supersede := liveDaemonRegistered(workspaceID)
 	if err := KillStaleDaemon(workspaceID); err != nil {
 		return fmt.Errorf("failed to stop stale daemon: %w", err)

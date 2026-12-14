@@ -461,3 +461,25 @@ func TestGetState_SignalDeniedIsAlive(t *testing.T) {
 	_, statErr := os.Stat(socket)
 	assert.NoError(t, statErr, "GetState deleted the socket of a daemon it may not signal")
 }
+
+// TestEnsureDaemon_UnprovenCallerStopsNothingWithoutARegistryEntry covers the
+// start path when the registry names no daemon for this workspace. That path
+// skips KillStaleDaemon's gate, yet still stops legacy and pre-migration
+// daemons and spawns a replacement.
+// Failure prevented: a sandboxed caller stops a healthy legacy daemon and
+// spawns one that exits on its own Ledger probe, leaving no daemon at all.
+func TestEnsureDaemon_UnprovenCallerStopsNothingWithoutARegistryEntry(t *testing.T) {
+	claimEnv(t)
+	origLedger, origSpawn := replacementLedgerPathFn, spawnDaemonFn
+	t.Cleanup(func() { replacementLedgerPathFn, spawnDaemonFn = origLedger, origSpawn })
+	ledger := filepath.Join(t.TempDir(), "ledger")
+	require.NoError(t, os.WriteFile(ledger, []byte("not a directory"), 0o600))
+	replacementLedgerPathFn = func() string { return ledger }
+	var spawns atomic.Int32
+	spawnDaemonFn = func(bool) (int, error) { spawns.Add(1); return 0, nil }
+
+	err := ensureDaemonImpl(false)
+
+	require.ErrorContains(t, err, "write probe in Ledger")
+	assert.Equal(t, int32(0), spawns.Load(), "a caller that cannot run a daemon spawned one")
+}
