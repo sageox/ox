@@ -549,6 +549,20 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("persist Cursor prime identity: %w", err)
 		}
 	}
+	if canonicalAgentType(agentType) == string(agentx.AgentTypeAmp) && agentSessionID != "" {
+		// The ox-bridge plugin and the model can prime a thread at the same
+		// time (sageox/ox#2247). Reserve the thread's AI coworker under the
+		// marker lock so both primes record as one coworker, and so one
+		// recording.
+		// A marker that cannot be written (a thread URL's colon on Windows)
+		// leaves the prime as it was before: it still records and delivers
+		// context, only without the reservation.
+		if reserved, marker, rerr := reserveAmpAgentID(agentSessionID, agentID); rerr != nil {
+			slog.Warn("amp prime identity not reserved", "agent_id", agentID, "error", rerr)
+		} else {
+			agentID, existingMarker = reserved, marker
+		}
+	}
 
 	// detect parent agent early: if SAGEOX_AGENT_ID is already set, this is a subagent
 	// and the existing value identifies the parent (orchestrator inherits env vars).
@@ -782,10 +796,14 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 			ParentAgentID:   parentAgentID,
 			PrimeCallCount:  1,
 		}
-		if err := store.Add(inst); err != nil {
+		// another prime of this coworker may have registered it since the
+		// lookup above (the ox-bridge plugin and the model, sageox/ox#2247)
+		stored, _, err := store.AddOrReprime(inst)
+		if err != nil {
 			return fmt.Errorf("failed to store instance: %w", err)
 		}
-		primeCallCount = 1
+		inst = stored
+		primeCallCount = stored.PrimeCallCount
 	}
 	trackInstanceStart(inst)
 
@@ -1530,6 +1548,27 @@ func recordingSessionIDForMarker(projectRoot, agentID, prior string) string {
 }
 
 func startSessionRecording(projectRoot, agentID, agentType string, parent inheritedParent, continuedFromSessionID, agentSessionID string, cursorBoundaries ...*CursorSourceBoundary) *sessionStatus {
+	if canonicalAgentType(agentType) == string(agentx.AgentTypeAmp) && agentSessionID != "" {
+		// Two primes of one thread check for a live recording and start one
+		// in turn, so the second finds the first's (sageox/ox#2247).
+		var status *sessionStatus
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var declined bool
+		err := fileutil.WithFileLock(ctx, markerPath(agentSessionID)+".recording-start", func() error {
+			declined = ampDeclinesForGood(projectRoot, agentID)
+			status = startSessionRecordingUnlocked(projectRoot, agentID, agentType, parent, continuedFromSessionID, agentSessionID, nil, cursorBoundaries...)
+			return nil
+		})
+		if err != nil {
+			slog.Warn("amp recording start lock unavailable", "agent_id", agentID, "error", err)
+			return nil
+		}
+		if (status != nil && status.Recording) || declined {
+			clearAmpPromptBoundary(projectRoot, agentID, agentSessionID)
+		}
+		return status
+	}
 	if canonicalAgentType(agentType) != "cursor" {
 		return startSessionRecordingUnlocked(projectRoot, agentID, agentType, parent, continuedFromSessionID, agentSessionID, nil, cursorBoundaries...)
 	}

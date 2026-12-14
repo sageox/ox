@@ -6,11 +6,12 @@
 // Customer promise (sageox/ox#1314): in an Amp orb, a thread's session is
 // ended, and so uploaded, before the orb's earliest pause; a coworker who
 // keeps working keeps one session; laptops are unchanged. And (sageox/ox#1318)
-// a coworker who replies after that end is recorded again.
+// a coworker who replies after that end is recorded again. And (sageox/ox#2247)
+// a thread is recorded from its first prompt even when the model never primes.
 
 import { describe, expect, test } from 'bun:test';
 import type { PluginAPI } from '@ampcode/plugin';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -108,7 +109,7 @@ function fakeOx(): {
     `#!/bin/sh
 log="${bin}/$2.log"
 {
-  echo "args=$*"; echo "cwd=$(pwd -P)"; echo "agent_env=$AGENT_ENV"; echo "amp_thread_url=$AMP_THREAD_URL"
+  echo "args=$*"; echo "cwd=$(pwd -P)"; echo "agent_env=$AGENT_ENV"; echo "amp_thread_url=$AMP_THREAD_URL"; echo "prompt_offset=$OX_AMP_PROMPT_OFFSET"
   echo "sidecar_tail=$(tail -n 1 "$HOME/.cache/amp/ox-sessions/\${AMP_THREAD_URL##*/}.jsonl" 2>/dev/null)"
   printf 'stdin='; cat; echo
 } > "$log.tmp"
@@ -227,18 +228,381 @@ describe('createSessionEnder', () => {
     expect(resumed).toEqual(['T-1']);
   });
 
-  test('a prompt before any idle end never resumes', async () => {
+  test("a thread's first prompt starts recording once; later prompts before an idle end start nothing (#2247)", async () => {
     const { clock, advanceTo } = fakeClock();
     const resumed: string[] = [];
     const ender = createSessionEnder(clock, async () => {}, async (tid) => (resumed.push(tid), true));
 
-    ender.promptStarted('T-1');
+    ender.promptStarted('T-1'); // the model may never prime
+    await flush();
+    expect(resumed).toEqual(['T-1']);
     advanceTo(1 * MIN);
     ender.turnEnded('T-1');
     advanceTo(10 * MIN);
     ender.promptStarted('T-1');
+    ender.promptStarted('T-2'); // another thread's first prompt
     await flush();
-    expect(resumed).toEqual([]);
+    expect(resumed).toEqual(['T-1', 'T-2']);
+  });
+
+  test("each resume starts at the first prompt since the thread ended, even when later prompts follow (#2247)", async () => {
+    const { clock, advanceTo } = fakeClock();
+    const results = [false, true, true];
+    const calls: Array<[string, number | undefined]> = [];
+    const ender = createSessionEnder(
+      clock,
+      async () => {},
+      async (tid, offset) => (calls.push([tid, offset]), results.shift()!)
+    );
+
+    ender.promptStarted('T-1', 0); // the first prime fails
+    await flush();
+    ender.promptStarted('T-1', 500); // a second prompt: the retry still starts at the first
+    await flush();
+    expect(calls).toEqual([
+      ['T-1', 0],
+      ['T-1', 0],
+    ]);
+
+    ender.turnEnded('T-1');
+    advanceTo(30 * MIN); // idle end
+    await flush();
+    ender.promptStarted('T-1', 900); // a reply after the end starts at its own line
+    await flush();
+    expect(calls[2]).toEqual(['T-1', 900]);
+  });
+
+  test('a first-prompt prime that fails after its turn ended is retried before the idle end', async () => {
+    const { clock, advanceTo } = fakeClock();
+    const firstResume = deferred();
+    const calls: string[] = [];
+    let resumes = 0;
+    const ender = createSessionEnder(
+      clock,
+      async (tid) => void calls.push(`end ${tid}`),
+      async (tid) => {
+        calls.push(`resume ${tid}`);
+        if (resumes++ === 0) {
+          await firstResume.promise;
+          return false;
+        }
+        return true;
+      }
+    );
+
+    ender.promptStarted('T-1'); // first-prompt prime starts, still running
+    await flush();
+    ender.turnEnded('T-1'); // a one-turn thread: no next prompt will come
+    firstResume.resolve(); // the prime fails after the turn ended
+    await flush();
+    expect(calls).toEqual(['resume T-1']);
+
+    advanceTo(14 * MIN); // idle end
+    await flush();
+    await flush();
+    expect(calls).toEqual(['resume T-1', 'resume T-1', 'end T-1']);
+  });
+
+  test("the pending start line is published for the model's prime until a resume or the idle end takes it (#2247)", async () => {
+    const { clock, advanceTo } = fakeClock();
+    const results = [false, true];
+    const published: Array<[string, number | undefined]> = [];
+    const ender = createSessionEnder(
+      clock,
+      async () => {},
+      async () => results.shift() ?? true,
+      (tid, offset) => published.push([tid, offset])
+    );
+
+    ender.promptStarted('T-1', 0); // the bridge's prime fails
+    await flush();
+    expect(published).toEqual([['T-1', 0]]); // left for the model's prime
+    ender.promptStarted('T-1', 500); // a later prompt keeps the first line
+    await flush();
+    expect(published).toEqual([
+      ['T-1', 0],
+      ['T-1', undefined], // recording: nothing pending
+    ]);
+
+    ender.turnEnded('T-1');
+    advanceTo(30 * MIN);
+    await flush();
+    ender.promptStarted('T-1', 900); // a reply after the end publishes its own line
+    expect(published.at(-1)).toEqual(['T-1', 900]);
+  });
+
+  test('a follow-up during the idle end keeps the unrecorded first turn, recorded once', async () => {
+    const { clock, advanceTo } = fakeClock();
+    const secondResume = deferred();
+    const calls: Array<[string, number | undefined]> = [];
+    let resumes = 0;
+    const ender = createSessionEnder(
+      clock,
+      async (tid) => void calls.push([`end ${tid}`, undefined]),
+      async (tid, offset) => {
+        calls.push([`resume ${tid}`, offset]);
+        resumes++;
+        if (resumes === 1) return false;
+        if (resumes === 2) {
+          await secondResume.promise;
+          return false;
+        }
+        return true;
+      }
+    );
+
+    ender.promptStarted('T-1', 0);
+    await flush();
+    ender.turnEnded('T-1');
+    advanceTo(14 * MIN); // idle end fires while the retry runs
+    ender.promptStarted('T-1', 700); // a follow-up reaches the sidecar
+    secondResume.resolve();
+    for (let i = 0; i < 5; i++) await flush();
+    // no recording holds the first turn, so the follow-up's resume starts at
+    // the first prompt and records both turns, once
+    expect(calls).toEqual([
+      ['resume T-1', 0],
+      ['resume T-1', 0],
+      ['end T-1', undefined],
+      ['resume T-1', 0],
+    ]);
+  });
+
+  test("a turn the model's own prime recorded is not repeated after the bridge gives up (#2247)", async () => {
+    const { clock, advanceTo } = fakeClock();
+    const calls: Array<[string, number | undefined]> = [];
+    let pendingLine = true;
+    const ender = createSessionEnder(
+      clock,
+      async (tid) => void calls.push([`end ${tid}`, undefined]),
+      async (tid, offset) => (calls.push([`resume ${tid}`, offset]), false), // every bridge prime fails
+      () => {},
+      () => pendingLine
+    );
+
+    ender.promptStarted('T-1', 0);
+    await flush();
+    ender.turnEnded('T-1');
+    await flush();
+    pendingLine = false; // the model's prime recorded the turn; ox removed the line
+    advanceTo(14 * MIN); // idle end uploads that recording
+    await flush();
+    await flush();
+    calls.length = 0;
+    ender.promptStarted('T-1', 900);
+    await flush();
+    expect(calls).toEqual([['resume T-1', 900]]); // not 0: those turns are uploaded
+  });
+
+  test('a turn ox declined to record is not recorded once recording is turned on (#2247)', async () => {
+    const { clock } = fakeClock();
+    const calls: Array<[string, number | undefined]> = [];
+    let pendingLine = true;
+    let recordingOn = false;
+    const ender = createSessionEnder(
+      clock,
+      async (tid) => void calls.push([`end ${tid}`, undefined]),
+      async (tid, offset) => {
+        calls.push([`resume ${tid}`, offset]);
+        if (!recordingOn) pendingLine = false; // ox declines and removes the line
+        return recordingOn;
+      },
+      (_tid, offset) => {
+        pendingLine = offset !== undefined;
+      },
+      () => pendingLine
+    );
+
+    ender.promptStarted('T-1', 0);
+    await flush();
+    ender.turnEnded('T-1');
+    await flush();
+    recordingOn = true; // the coworker turns recording on
+    calls.length = 0;
+    ender.promptStarted('T-1', 900);
+    await flush();
+    expect(calls).toEqual([['resume T-1', 900]]); // not 0: that turn stays unrecorded
+  });
+
+  test('a start line that could not be written is still retried at the idle end (#2247)', async () => {
+    const { clock, advanceTo } = fakeClock();
+    const calls: Array<[string, number | undefined]> = [];
+    let resumes = 0;
+    const ender = createSessionEnder(
+      clock,
+      async (tid) => void calls.push([`end ${tid}`, undefined]),
+      async (tid, offset) => (calls.push([`resume ${tid}`, offset]), ++resumes === 3), // the idle retry records
+      () => {
+        throw new Error('EACCES'); // the boundary file cannot be created
+      },
+      () => false // so it is not on disk
+    );
+
+    ender.promptStarted('T-1', 0);
+    await flush();
+    ender.turnEnded('T-1');
+    await flush();
+    advanceTo(14 * MIN);
+    for (let i = 0; i < 4; i++) await flush();
+    expect(calls).toEqual([
+      ['resume T-1', 0],
+      ['resume T-1', 0],
+      ['resume T-1', 0],
+      ['end T-1', undefined],
+    ]);
+  });
+
+  test('a turn ox declined is not retried at its end once recording is turned on (#2247)', async () => {
+    const { clock, advanceTo } = fakeClock();
+    const calls: Array<[string, number | undefined]> = [];
+    let pendingLine = true;
+    let recordingOn = false;
+    const ender = createSessionEnder(
+      clock,
+      async (tid) => void calls.push([`end ${tid}`, undefined]),
+      async (tid, offset) => {
+        calls.push([`resume ${tid}`, offset]);
+        if (!recordingOn) pendingLine = false; // ox declines and removes the line
+        return recordingOn;
+      },
+      (_tid, offset) => {
+        pendingLine = offset !== undefined;
+      },
+      () => pendingLine
+    );
+
+    ender.promptStarted('T-1', 0);
+    await flush();
+    recordingOn = true; // turned on before the turn ends
+    ender.turnEnded('T-1');
+    await flush();
+    advanceTo(14 * MIN);
+    for (let i = 0; i < 4; i++) await flush();
+    ender.promptStarted('T-1', 900);
+    await flush();
+    expect(calls).toEqual([
+      ['resume T-1', 0],
+      ['end T-1', undefined],
+      ['resume T-1', 900],
+    ]);
+  });
+
+  test('every turn while recording is off is checked, however many there are (#2247)', async () => {
+    const { clock, advanceTo } = fakeClock();
+    const calls: Array<[string, number | undefined]> = [];
+    let pendingLine = true;
+    let recordingOn = false;
+    const ender = createSessionEnder(
+      clock,
+      async (tid) => void calls.push([`end ${tid}`, undefined]),
+      async (tid, offset) => {
+        calls.push([`resume ${tid}`, offset]);
+        if (!recordingOn) pendingLine = false; // ox declines and removes the line
+        return recordingOn;
+      },
+      (_tid, offset) => {
+        pendingLine = offset !== undefined;
+      },
+      () => pendingLine
+    );
+
+    for (const offset of [0, 100, 200, 300]) {
+      ender.promptStarted('T-1', offset);
+      await flush();
+      ender.turnEnded('T-1');
+      await flush();
+    }
+    advanceTo(14 * MIN);
+    for (let i = 0; i < 4; i++) await flush();
+    recordingOn = true;
+    calls.length = 0;
+    ender.promptStarted('T-1', 900);
+    await flush();
+    expect(calls).toEqual([['resume T-1', 900]]); // no turn from while it was off
+  });
+
+  test('a follow-up during the idle end starts at its own line when the running prime recorded the first turn', async () => {
+    const { clock, advanceTo } = fakeClock();
+    const secondResume = deferred();
+    const calls: Array<[string, number | undefined]> = [];
+    let resumes = 0;
+    const ender = createSessionEnder(
+      clock,
+      async (tid) => void calls.push([`end ${tid}`, undefined]),
+      async (tid, offset) => {
+        calls.push([`resume ${tid}`, offset]);
+        resumes++;
+        if (resumes === 1) return false;
+        if (resumes === 2) {
+          await secondResume.promise;
+          return true; // the slow retry records the first turn
+        }
+        return true;
+      }
+    );
+
+    ender.promptStarted('T-1', 0);
+    await flush();
+    ender.turnEnded('T-1');
+    advanceTo(14 * MIN);
+    ender.promptStarted('T-1', 700);
+    secondResume.resolve();
+    for (let i = 0; i < 5; i++) await flush();
+    // the end uploads the first turn; the follow-up's recording leaves it
+    // out and starts at the follow-up, not at a prompt that came later
+    expect(calls).toEqual([
+      ['resume T-1', 0],
+      ['resume T-1', 0],
+      ['end T-1', undefined],
+      ['resume T-1', 700],
+    ]);
+  });
+
+  test('a turn-end prime still running at the idle end is retried after it fails, before the end', async () => {
+    const { clock, advanceTo } = fakeClock();
+    const secondResume = deferred();
+    const calls: string[] = [];
+    let resumes = 0;
+    const ender = createSessionEnder(
+      clock,
+      async (tid) => void calls.push(`end ${tid}`),
+      async (tid) => {
+        calls.push(`resume ${tid}`);
+        resumes++;
+        if (resumes === 1) return false; // the first-prompt prime fails
+        if (resumes === 2) {
+          await secondResume.promise; // the turn-end retry outlasts the idle timer
+          return false;
+        }
+        return true;
+      }
+    );
+
+    ender.promptStarted('T-1');
+    await flush();
+    ender.turnEnded('T-1');
+    advanceTo(14 * MIN); // idle end fires while the retry runs
+    await flush();
+    secondResume.resolve();
+    await flush();
+    await flush();
+    await flush();
+    expect(calls).toEqual(['resume T-1', 'resume T-1', 'resume T-1', 'end T-1']);
+  });
+
+  test('a first-prompt prime that cannot record yet is tried again when the turn ends', async () => {
+    const { clock } = fakeClock();
+    const results = [false, true];
+    const resumed: string[] = [];
+    const ender = createSessionEnder(clock, async () => {}, async (tid) => (resumed.push(tid), results.shift()!));
+
+    ender.promptStarted('T-1');
+    await flush();
+    ender.turnEnded('T-1');
+    await flush();
+    ender.promptStarted('T-1'); // recording: nothing to start
+    await flush();
+    expect(resumed).toEqual(['T-1', 'T-1']);
   });
 
   test('a failed end still resumes: the next prime records into whatever it left', async () => {
@@ -396,6 +760,34 @@ describe('bridge', () => {
     }
   });
 
+  test("in an orb a thread's first prompt runs `ox agent prime` for the thread, once its prompt is on disk (#2247)", async () => {
+    process.env.AMP_ORB = '1';
+    const ox = fakeOx();
+    try {
+      const { clock } = fakeClock();
+      const { amp, fire } = fakeAmp(workspace);
+      bridge(amp, clock);
+
+      fire('agent.start', { thread: { id: 'T-first' }, message: 'audit the open PRs' });
+
+      await waitFor(() => existsSync(ox.logOf('prime')), 'the first-prompt prime');
+      const call = readFileSync(ox.logOf('prime'), 'utf8');
+      expect(call).toContain('args=agent prime --format json\n');
+      expect(call).toContain('amp_thread_url=https://ampcode.com/threads/T-first\n');
+      const tail = JSON.parse(call.split('sidecar_tail=')[1].split('\n')[0]);
+      expect(tail).toMatchObject({ type: 'user', content: 'audit the open PRs' });
+      // the plugin names the prompt's line; it is the sidecar's first line here
+      expect(call).toContain('prompt_offset=0\n');
+      // the same line is left beside the sidecar for the model's own prime,
+      // then cleared once the bridge's prime records
+      const boundary = join(home, '.cache', 'amp', 'ox-sessions', 'T-first.prompt-offset');
+      await waitFor(() => !existsSync(boundary), 'the boundary to be cleared after recording');
+    } finally {
+      ox.restore();
+      delete process.env.AMP_ORB;
+    }
+  });
+
   test('in an orb a reply after the idle end runs `ox agent prime` for the thread, once its prompt is on disk', async () => {
     process.env.AMP_ORB = '1';
     const ox = fakeOx();
@@ -405,6 +797,8 @@ describe('bridge', () => {
       bridge(amp, clock);
 
       fire('agent.start', { thread: { id: 'T-reply' }, message: 'rename the retry helper' });
+      await waitFor(() => existsSync(ox.logOf('prime')), 'the first-prompt prime');
+      rmSync(ox.logOf('prime'));
       advanceTo(30 * MIN);
       fire('agent.end', { thread: { id: 'T-reply' }, messages: [] });
       advanceTo(32 * MIN); // idle: the session ends
