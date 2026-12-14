@@ -512,6 +512,8 @@ describe('createSessionEnder', () => {
       ender.turnEnded('T-1');
       await flush();
     }
+    // a decline uses no retry, so the fourth turn is checked too
+    expect(calls).toEqual([0, 100, 200, 300].map((o) => ['resume T-1', o]));
     advanceTo(14 * MIN);
     for (let i = 0; i < 4; i++) await flush();
     recordingOn = true;
