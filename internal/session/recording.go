@@ -1512,8 +1512,6 @@ func MarkIdleEnded(projectRoot, agentID string, end IdleEnd) error {
 	if err := writeIdleEndedMarker(dirs[0], name, data); err != nil {
 		return err
 	}
-	// the idle end has its own resume path; it is not a silent stop
-	ClearRecordingLive(projectRoot, agentID)
 	for _, dir := range dirs[1:] {
 		err := writeIdleEndedMarker(dir, name, data)
 		if err == nil {
@@ -1613,8 +1611,8 @@ func agentMarkerName(prefix, agentID string) (string, bool) {
 const liveMarker = ".session_live"
 
 // MarkRecordingLive notes which recording this agent started. Every way ox
-// ends a recording on purpose clears it (an explicit stop, an abort, an idle
-// end, the agent's own exit), so the owner's next prompt can tell a recording
+// ends a recording on purpose clears it (an explicit stop, an abort, the
+// agent's own exit) or marks it (an idle end), so the owner's next prompt can tell a recording
 // that went away unannounced from one that was never started (sageox/ox#1066).
 // Best effort: a missing note costs only that notice.
 func MarkRecordingLive(projectRoot, agentID, sessionID string) error {

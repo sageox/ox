@@ -17,8 +17,10 @@ import (
 // It runs at UserPromptSubmit, the one Claude Code channel whose stdout reaches
 // the model, and checks the recording at that moment, so a recording that has
 // already resumed is never announced as stopped. Every intended end (explicit
-// stop, abort, idle end, the agent's own exit) clears the live note first, and
-// every start writes a fresh one, so each later silent stop is announced too.
+// stop, abort, the agent's own exit) clears the live note first, and every
+// start writes a fresh one, so each later silent stop is announced too. An idle
+// end keeps the note: its marker silences the notice until the continuation
+// starts a new recording, and a withdrawn idle stop keeps the recording live.
 // The text is a fixed template: the note is read from disk and must never put
 // free text in front of the model.
 func emitRecordingStoppedNotice(w io.Writer, projectRoot, agentID string) {

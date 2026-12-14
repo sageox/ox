@@ -101,9 +101,9 @@ func TestPromptAfterAnIntendedEndSaysNothing(t *testing.T) {
 			session.ConsumeExplicitStop(projectRoot, agentID) // what the next prime does
 		}},
 		{"idle end", func(t *testing.T, agentID string, state *session.RecordingState) {
+			// the daemon's idle finalize; the prompt below continues it
 			require.NoError(t, session.MarkIdleEnded(projectRoot, agentID, session.IdleEnd{SessionID: state.SessionID}))
 			silentlyStop(t, projectRoot, agentID)
-			session.ClearIdleEnded(projectRoot, agentID) // what a continuation does
 		}},
 		{"agent exit, then resume", func(t *testing.T, agentID string, _ *session.RecordingState) {
 			silentlyStop(t, projectRoot, agentID)
@@ -164,5 +164,19 @@ func TestPromptAnnouncesASilentStopBesideARecoveryOnlyPredecessor(t *testing.T) 
 	require.NotEqual(t, predecessor.SessionID, successor.SessionID)
 
 	require.NoError(t, session.ClearRecordingStateAt(successor.SessionPath, successor.SessionID))
+	assert.Contains(t, promptOutput(t, projectRoot, agentID), recordingStoppedText)
+}
+
+// Failure prevented: an idle stop the daemon withdrew (its final read failed)
+// had already erased the live note, so the recording it kept could later stop
+// with no notice at all.
+func TestPromptAnnouncesASilentStopAfterAWithdrawnIdleStop(t *testing.T) {
+	projectRoot := primeLedgerFixture(t)
+	const agentID = "OxIdleWithdrawn"
+	state := startRecordingFor(t, projectRoot, agentID)
+	require.NoError(t, session.MarkIdleEnded(projectRoot, agentID, session.IdleEnd{SessionID: state.SessionID}))
+	session.ClearIdleEnded(projectRoot, agentID) // the daemon withdraws the idle stop; the recording stays
+
+	silentlyStop(t, projectRoot, agentID)
 	assert.Contains(t, promptOutput(t, projectRoot, agentID), recordingStoppedText)
 }
