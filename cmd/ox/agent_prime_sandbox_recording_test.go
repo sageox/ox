@@ -55,7 +55,9 @@ func TestPrimeReportsASandboxBlockedRecordingAndRecoversOutsideIt(t *testing.T) 
 	// This fixture records into the ox cache, not the Ledger: advice that names
 	// only the Ledger sends the user to fix a folder that was never blocked.
 	assert.Contains(t, blocked.UserNotification, "ox cache", "the remedy names both places a recording can live")
-	assert.Contains(t, blocked.UserNotification, "Team context loaded")
+	assert.Contains(t, blocked.UserNotification, "affects recording only", "says the failure is limited to recording")
+	// recording starts before team context is discovered: never claim it loaded
+	assert.NotContains(t, blocked.UserNotification, "Team context loaded")
 	active, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
 	require.NoError(t, err)
 	assert.Nil(t, active, "a blocked start must leave no recording behind")
