@@ -225,7 +225,15 @@ export function createSessionEnder(
         inFlight.delete(threadID);
         if (!resumed) {
           ended.add(threadID);
-          failed.add(threadID);
+          // ox removed the line without recording: the coworker keeps this
+          // turn out. That is no failure to retry, and the next prompt's
+          // prime still runs to check its own turn.
+          if (dropSettled(threadID)) {
+            failed.delete(threadID);
+            attempts.set(threadID, tried);
+          } else {
+            failed.add(threadID);
+          }
         } else {
           failed.delete(threadID);
           if (from.get(threadID) === offset) {
@@ -257,8 +265,8 @@ export function createSessionEnder(
     },
     turnEnded(threadID: string): void {
       // A resume that failed starts at the same prompt's line when tried
-      // here, so the turn still lands whole.
-      tryResume(threadID);
+      // here, so the turn still lands whole. One ox declined is not retried.
+      if (failed.has(threadID)) tryResume(threadID);
       cancel(threadID);
       const delay = sessionEndDelay(clock.now(), lastPrompt.get(threadID));
       pending.set(

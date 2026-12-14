@@ -487,6 +487,40 @@ describe('createSessionEnder', () => {
     ]);
   });
 
+  test('every turn while recording is off is checked, however many there are (#2247)', async () => {
+    const { clock, advanceTo } = fakeClock();
+    const calls: Array<[string, number | undefined]> = [];
+    let pendingLine = true;
+    let recordingOn = false;
+    const ender = createSessionEnder(
+      clock,
+      async (tid) => void calls.push([`end ${tid}`, undefined]),
+      async (tid, offset) => {
+        calls.push([`resume ${tid}`, offset]);
+        if (!recordingOn) pendingLine = false; // ox declines and removes the line
+        return recordingOn;
+      },
+      (_tid, offset) => {
+        pendingLine = offset !== undefined;
+      },
+      () => pendingLine
+    );
+
+    for (const offset of [0, 100, 200, 300]) {
+      ender.promptStarted('T-1', offset);
+      await flush();
+      ender.turnEnded('T-1');
+      await flush();
+    }
+    advanceTo(14 * MIN);
+    for (let i = 0; i < 4; i++) await flush();
+    recordingOn = true;
+    calls.length = 0;
+    ender.promptStarted('T-1', 900);
+    await flush();
+    expect(calls).toEqual([['resume T-1', 900]]); // no turn from while it was off
+  });
+
   test('a follow-up during the idle end starts at its own line when the running prime recorded the first turn', async () => {
     const { clock, advanceTo } = fakeClock();
     const secondResume = deferred();

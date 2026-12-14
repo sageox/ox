@@ -1554,7 +1554,9 @@ func startSessionRecording(projectRoot, agentID, agentType string, parent inheri
 		var status *sessionStatus
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		var declined bool
 		err := fileutil.WithFileLock(ctx, markerPath(agentSessionID)+".recording-start", func() error {
+			declined = ampDeclinesForGood(projectRoot, agentID)
 			status = startSessionRecordingUnlocked(projectRoot, agentID, agentType, parent, continuedFromSessionID, agentSessionID, nil, cursorBoundaries...)
 			return nil
 		})
@@ -1562,9 +1564,7 @@ func startSessionRecording(projectRoot, agentID, agentType string, parent inheri
 			slog.Warn("amp recording start lock unavailable", "agent_id", agentID, "error", err)
 			return nil
 		}
-		// Recording off or manual declines the turn for good. A stop still
-		// uploading declines it only for now, so its line stays.
-		if (status != nil && status.Recording) || !config.ResolveSessionRecording(projectRoot).IsAuto() {
+		if (status != nil && status.Recording) || declined {
 			clearAmpPromptBoundary(projectRoot, agentID, agentSessionID)
 		}
 		return status

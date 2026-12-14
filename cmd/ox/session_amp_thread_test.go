@@ -299,6 +299,35 @@ func TestAgentPrime_AmpStopStillUploadingKeepsTheFollowUpLine(t *testing.T) {
 	assert.FileExists(t, boundary, "the follow-up's line stays for the retry")
 }
 
+// TestAgentPrime_AmpManualStopSkipsTheNextTurn: the coworker stopped the
+// recording and it finished uploading, so the next prime consumes the stop
+// and declines. The prime after that must start at its own prompt, not at
+// the turn the stop kept out.
+// Failure prevented: the turn after a manual stop is recorded anyway
+// (sageox/ox#2247).
+func TestAgentPrime_AmpManualStopSkipsTheNextTurn(t *testing.T) {
+	f := newAmpThreadFixture(t)
+	now := time.Now().UTC()
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: orbPrompt, At: now.Add(-20 * time.Second)})
+	require.NoError(t, session.MarkExplicitStop(f.projectRoot, f.agentID))
+	boundary := strings.TrimSuffix(f.sidecar, ".jsonl") + ampPromptOffsetSuffix
+	require.NoError(t, os.WriteFile(boundary, []byte("0"), 0o600))
+	t.Setenv(envAmpPromptOffset, "")
+
+	status := startSessionRecording(f.projectRoot, f.agentID, "amp", inheritedParent{}, "", orbThreadURL)
+
+	require.Nil(t, status, "the stop keeps this turn out")
+	f.appendSidecar(t, ampSidecarLine{Type: "assistant", Content: orbReply, At: now.Add(-10 * time.Second)})
+	before, err := os.ReadFile(f.sidecar)
+	require.NoError(t, err)
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: followUpPrompt, At: now})
+
+	state := f.prime(t)
+
+	require.True(t, state.StartOffsetKnown)
+	assert.EqualValues(t, len(before), state.StartOffset, "the recording starts at the prompt after the stopped turn")
+}
+
 // TestBridgePromptOffset_FallsBackUnlessItNamesAPromptLine: an offset that is
 // not the start of a complete prompt line is ignored, and the recording
 // starts at the last prompt as before.

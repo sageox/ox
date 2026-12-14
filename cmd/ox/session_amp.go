@@ -25,6 +25,8 @@ import (
 	"time"
 
 	"github.com/sageox/agentx"
+	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
 )
 
@@ -143,12 +145,27 @@ func bridgePromptOffset(sidecar string) (int64, bool) {
 	return offset, true
 }
 
+// ampDeclinesForGood reports whether prime will decline to record this turn
+// by the coworker's choice: recording is off or manual, or they stopped it
+// and no recording is left to upload, so prime consumes the stop. A stop
+// still uploading declines the turn only until it finishes.
+func ampDeclinesForGood(projectRoot, agentID string) bool {
+	if !config.ResolveSessionRecording(projectRoot).IsAuto() {
+		return true
+	}
+	if !session.HasExplicitStop(projectRoot, agentID) {
+		return false
+	}
+	state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	return err == nil && state == nil
+}
+
 // clearAmpPromptBoundary removes the start line the bridge left beside the
 // thread's sidecar. Prime calls it once a recording of the thread is live, or
-// when recording is off or manual. A live recording holds that turn, and one
-// from while recording was off must stay unrecorded, so the bridge must not
-// start a later recording there: it would repeat turns already uploaded, or
-// record turns from while recording was off (sageox/ox#2247).
+// once it declines the turn for good (ampDeclinesForGood). A live recording
+// holds that turn, and a declined one must stay unrecorded, so the bridge must
+// not start a later recording there: it would repeat turns already uploaded,
+// or record turns the coworker kept out (sageox/ox#2247).
 func clearAmpPromptBoundary(projectRoot, agentID, threadURL string) {
 	sidecar, err := ampSidecar(projectRoot, agentID, threadURL)
 	if err != nil {
