@@ -1290,3 +1290,56 @@ func TestSharedStoreConcurrentSessions(t *testing.T) {
 		t.Errorf("live instance lost: %v", err)
 	}
 }
+
+// TestStore_AddOrReprime_ConcurrentPrimesRegisterOnce: primes of one AI
+// coworker that run at the same time register it once, and every prime gets
+// the stored server session. Failure prevented: a duplicate instance, or a
+// prime handing out a server session the store does not hold (sageox/ox#2247).
+func TestStore_AddOrReprime_ConcurrentPrimesRegisterOnce(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const primes = 8
+	got := make([]*Instance, primes)
+	errs := make([]error, primes)
+	var wg sync.WaitGroup
+	for i := range primes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got[i], _, errs[i] = store.AddOrReprime(&Instance{
+				AgentID:         "OxRace",
+				ServerSessionID: fmt.Sprintf("srv_%d", i),
+				CreatedAt:       time.Now(),
+				ExpiresAt:       time.Now().Add(time.Hour),
+				PrimeCallCount:  1,
+			})
+		}()
+	}
+	wg.Wait()
+
+	stored, err := store.Get("OxRace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range primes {
+		if errs[i] != nil {
+			t.Fatalf("prime %d: %v", i, errs[i])
+		}
+		if got[i].ServerSessionID != stored.ServerSessionID {
+			t.Errorf("prime %d got server session %q, store holds %q: every prime gets the stored server session", i, got[i].ServerSessionID, stored.ServerSessionID)
+		}
+	}
+	all, err := store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 1 {
+		t.Errorf("one coworker, one instance: got %d instances", len(all))
+	}
+	if stored.PrimeCallCount != primes {
+		t.Errorf("prime count = %d, want %d", stored.PrimeCallCount, primes)
+	}
+}

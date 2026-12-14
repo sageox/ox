@@ -150,6 +150,9 @@ export function createSessionEnder(
   // its next recording starts at, even when later prompts follow it
   const from = new Map<string, number>();
   const attempts = new Map<string, number>();
+  // threads with a resume running, and threads whose last resume failed
+  const inFlight = new Set<string>();
+  const failed = new Set<string>();
   const queue = new Map<string, Promise<void>>();
   const settled = (): void => {};
   const enqueue = (threadID: string, step: () => Promise<unknown>): void => {
@@ -167,13 +170,20 @@ export function createSessionEnder(
     if (tried >= RESUME_ATTEMPTS || !ended.delete(threadID)) return;
     attempts.set(threadID, tried + 1);
     const offset = from.get(threadID);
+    inFlight.add(threadID);
     enqueue(threadID, async () => {
       let resumed = false;
       try {
         resumed = await resume(threadID, offset);
       } finally {
-        if (!resumed) ended.add(threadID);
-        else if (from.get(threadID) === offset) from.delete(threadID);
+        inFlight.delete(threadID);
+        if (!resumed) {
+          ended.add(threadID);
+          failed.add(threadID);
+        } else {
+          failed.delete(threadID);
+          if (from.get(threadID) === offset) from.delete(threadID);
+        }
       }
     });
   };
@@ -203,16 +213,25 @@ export function createSessionEnder(
       pending.set(
         threadID,
         clock.setTimer(() => {
-          // A resume that failed after this turn ended was never retried: try
-          // it once more, ahead of the end, so a one-turn thread is still
+          // A resume that failed, or that is still running and may fail,
+          // after this turn ended was never retried: try once more after it
+          // settles and ahead of the end, so a one-turn thread is still
           // recorded (bounded by RESUME_ATTEMPTS).
-          tryResume(threadID);
+          const notRecording = ended.has(threadID) || inFlight.has(threadID);
+          const tried = attempts.get(threadID) ?? 0;
+          const offset = from.get(threadID);
           // the next recording starts at the next prompt, not this one
           from.delete(threadID);
           pending.delete(threadID);
           lastPrompt.delete(threadID);
           ended.add(threadID);
           attempts.delete(threadID);
+          if (notRecording && tried < RESUME_ATTEMPTS) {
+            enqueue(threadID, async () => {
+              if (!failed.has(threadID)) return;
+              if (await resume(threadID, offset).catch(() => false)) failed.delete(threadID);
+            });
+          }
           enqueue(threadID, () => end(threadID));
         }, delay)
       );

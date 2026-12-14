@@ -303,6 +303,38 @@ describe('createSessionEnder', () => {
     expect(calls).toEqual(['resume T-1', 'resume T-1', 'end T-1']);
   });
 
+  test('a turn-end prime still running at the idle end is retried after it fails, before the end', async () => {
+    const { clock, advanceTo } = fakeClock();
+    const secondResume = deferred();
+    const calls: string[] = [];
+    let resumes = 0;
+    const ender = createSessionEnder(
+      clock,
+      async (tid) => void calls.push(`end ${tid}`),
+      async (tid) => {
+        calls.push(`resume ${tid}`);
+        resumes++;
+        if (resumes === 1) return false; // the first-prompt prime fails
+        if (resumes === 2) {
+          await secondResume.promise; // the turn-end retry outlasts the idle timer
+          return false;
+        }
+        return true;
+      }
+    );
+
+    ender.promptStarted('T-1');
+    await flush();
+    ender.turnEnded('T-1');
+    advanceTo(14 * MIN); // idle end fires while the retry runs
+    await flush();
+    secondResume.resolve();
+    await flush();
+    await flush();
+    await flush();
+    expect(calls).toEqual(['resume T-1', 'resume T-1', 'resume T-1', 'end T-1']);
+  });
+
   test('a first-prompt prime that cannot record yet is tried again when the turn ends', async () => {
     const { clock } = fakeClock();
     const results = [false, true];

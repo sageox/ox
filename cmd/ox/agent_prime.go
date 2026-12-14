@@ -796,10 +796,14 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 			ParentAgentID:   parentAgentID,
 			PrimeCallCount:  1,
 		}
-		if err := store.Add(inst); err != nil {
+		// another prime of this coworker may have registered it since the
+		// lookup above (the ox-bridge plugin and the model, sageox/ox#2247)
+		stored, _, err := store.AddOrReprime(inst)
+		if err != nil {
 			return fmt.Errorf("failed to store instance: %w", err)
 		}
-		primeCallCount = 1
+		inst = stored
+		primeCallCount = stored.PrimeCallCount
 	}
 	trackInstanceStart(inst)
 
