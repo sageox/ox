@@ -1013,7 +1013,7 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 	}
 	if output.Session != nil && output.Session.Recording {
 		notifParts = append(notifParts, "Session recording: active — discussions may be shared with teammates")
-	} else if output.Session != nil && output.Session.StartError != "" {
+	} else if recordingStartFailed(output.Session) {
 		// never "available" right after a failed start: the coworker relays
 		// this line, and "available" reads as "nothing went wrong"
 		notifParts = append(notifParts, "Session recording: failed to start")
@@ -2083,14 +2083,22 @@ func notRecordingNotice(err error) string {
 		// The usual cause is an AI coworker sandbox (Codex workspace-write)
 		// whose writable roots stop at the repository, while the Ledger lives
 		// under the user's data folder. 'ox doctor' fails the same way inside
-		// the sandbox, so the recovery is to rerun prime outside it.
-		return "[ox] Not recording: this process may not write the SageOx Ledger, usually because an AI coworker sandbox blocks it. Team context loaded; only recording failed. To record, run 'ox agent prime' again outside the sandbox (ask the user to approve it)."
+		// the sandbox, so the recovery is to rerun prime outside it. The errno
+		// cannot tell a sandbox from a read-only mount or plain permissions
+		// (Linux sandboxes report EACCES or EROFS too), so name both remedies.
+		return "[ox] Not recording: this process may not write the SageOx Ledger. Team context loaded; only recording failed. If an AI coworker sandbox blocks the write, run 'ox agent prime' again outside the sandbox (ask the user to approve it). Otherwise make the Ledger folder writable (it may be on a read-only mount) and prime again."
 	default:
 		// fixed words: the error can carry a path read from a marker in a
 		// repository-writable folder, and this notice becomes an agent instruction.
 		// The detail is on stderr (see the caller) and in `ox doctor`.
 		return "[ox] Not recording: session startup failed. Run 'ox doctor' to diagnose."
 	}
+}
+
+// recordingStartFailed reports whether prime tried to start a recording and
+// could not, as opposed to recording being off by configuration.
+func recordingStartFailed(s *sessionStatus) bool {
+	return s != nil && !s.Recording && s.StartError != ""
 }
 
 // recordingStartErrorCode maps a recording start failure to a fixed code.
@@ -2297,6 +2305,8 @@ func outputAgentPrimeText(cmd *cobra.Command, output agentPrimeOutput) error {
 	// session recording status
 	if output.Session != nil && output.Session.Recording {
 		fmt.Fprintf(cmd.OutOrStdout(), "- Session recording: active\n")
+	} else if recordingStartFailed(output.Session) {
+		fmt.Fprintln(cmd.OutOrStdout(), "- Session recording: failed to start (see the notice below)")
 	} else {
 		fmt.Fprintln(cmd.OutOrStdout(), "- Session recording: available (`ox agent session start`)")
 	}

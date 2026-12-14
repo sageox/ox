@@ -51,6 +51,7 @@ func TestPrimeReportsASandboxBlockedRecordingAndRecoversOutsideIt(t *testing.T) 
 	assert.False(t, blocked.Recording)
 	assert.Equal(t, prime.StartErrorWriteDenied, blocked.StartError)
 	assert.Contains(t, blocked.UserNotification, "outside the sandbox")
+	assert.Contains(t, blocked.UserNotification, "read-only mount", "a sandbox is not the only cause; the other remedy is named too")
 	assert.Contains(t, blocked.UserNotification, "Team context loaded")
 	active, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
 	require.NoError(t, err)
@@ -141,4 +142,20 @@ func TestPrimeXML_SessionContextStatesRecordingOutcome(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Failure prevented: --text output listed "Session recording: available" after
+// a failed start, above the notice saying it failed, so a coworker relaying the
+// summary line told the user nothing was wrong.
+func TestPrimeText_FailedStartNeverReadsAvailable(t *testing.T) {
+	var buf bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&buf)
+	require.NoError(t, outputAgentPrimeText(cmd, agentPrimeOutput{
+		AgentID: "Oxtest", Status: "fresh",
+		Session: &sessionStatus{Recording: false, StartError: prime.StartErrorWriteDenied},
+	}))
+	got := buf.String()
+	assert.Contains(t, got, "- Session recording: failed to start")
+	assert.NotContains(t, got, "Session recording: available")
 }
