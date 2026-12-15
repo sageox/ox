@@ -257,10 +257,11 @@ func runMurmur(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Daemon unavailable: queue durably so the murmur is never lost, then kick a
-	// non-blocking daemon start. The daemon drains the outbox on its next sync.
+	// The daemon drains these notes on its next sync. A shared Ledger may be
+	// swapped by its owner while this worktree is writing. Keep the note outside
+	// the checkout so the writer cannot recreate a path the swap needs vacant.
 	writeOutbox := daemon.WriteOutboxMurmur
-	if waitingForLedger {
+	if waitingForLedger || target.daemonRoot != "" {
 		writeOutbox = daemon.WritePendingOutboxMurmur
 	}
 	if err := writeOutbox(targetDir, payload); err != nil {

@@ -79,6 +79,15 @@ func TestMurmurFromPreInitWorktreeRoutesToOwnerDaemon(t *testing.T) {
 	require.NoError(t, os.Symlink(dataHome, dataAlias))
 	out, code, _ = testguard.RunOx(t, oxBin, worktree, append(env, "XDG_DATA_HOME="+dataAlias), "murmur", "aliased Ledger note")
 	require.Zero(t, code, "%s", out)
+	// A queue inside the checkout could recreate it during a clone swap.
+	entries, err := os.ReadDir(daemon.MurmurOutboxDir(ledgerPath))
+	if err != nil {
+		require.ErrorIs(t, err, os.ErrNotExist)
+	}
+	require.Empty(t, entries)
+	queued, err := daemon.ReadOutboxMurmurs(ledgerPath)
+	require.NoError(t, err)
+	require.Len(t, queued, 1)
 
 	// Trigger the owner's normal sync pass without waiting for its periodic tick.
 	client := daemon.NewClientForRepoWithTimeout(main, 10*time.Second)
