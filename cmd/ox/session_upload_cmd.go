@@ -20,6 +20,7 @@ import (
 	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/daemon/agentwork"
 	"github.com/sageox/ox/internal/endpoint"
+	"github.com/sageox/ox/internal/errkind"
 	"github.com/sageox/ox/internal/identity"
 	"github.com/sageox/ox/internal/lfs"
 	"github.com/sageox/ox/internal/livesession"
@@ -92,12 +93,12 @@ Example:
 
 		// verify session directory exists
 		if _, err := os.Stat(sessionPath); os.IsNotExist(err) {
-			return fmt.Errorf("session not found: %s", sessionName)
+			return errkind.Errorf(errkind.Usage, "session not found: %s", sessionName)
 		}
 
 		// verify at least one content file exists
 		if !hasContentFiles(sessionPath) {
-			return fmt.Errorf("no content files found in session %s\nExpected at least one of: raw.jsonl, summary.md, session.md", sessionName)
+			return errkind.Errorf(errkind.Usage, "no content files found in session %s\nExpected at least one of: raw.jsonl, summary.md, session.md", sessionName)
 		}
 
 		// validate raw.jsonl data quality before uploading
@@ -124,12 +125,12 @@ Example:
 		// misleading, since the transcript exists and is simply not local.
 		switch session.ClassifyRawFile(rawPath) {
 		case session.RawPointerStub:
-			return fmt.Errorf("session %s is already uploaded — its content lives in the ledger content store, "+
+			return errkind.Errorf(errkind.Usage, "session %s is already uploaded — its content lives in the ledger content store, "+
 				"not on disk. Run `ox session download %s` if you need a local copy", sessionName, sessionName)
 		case session.RawMissing:
-			return fmt.Errorf("session %s has no readable %s — nothing to upload", sessionName, ledgerFileRaw)
+			return errkind.Errorf(errkind.Usage, "session %s has no readable %s — nothing to upload", sessionName, ledgerFileRaw)
 		case session.RawHeaderOnly:
-			return fmt.Errorf("session %s holds no conversation entries (only header/footer lines) — nothing to upload", sessionName)
+			return errkind.Errorf(errkind.Usage, "session %s holds no conversation entries (only header/footer lines) — nothing to upload", sessionName)
 		case session.RawSubstantive:
 			// ok to upload
 		}

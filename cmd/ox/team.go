@@ -165,7 +165,7 @@ func resolveTeamRef(cmd *cobra.Command, projectRoot string) (ref, label string, 
 	}
 	tc := config.FindRepoTeamContext(projectRoot)
 	if tc == nil {
-		return "", "", fmt.Errorf("no team configured; run 'ox init' or pass --team")
+		return "", "", errkind.Errorf(errkind.NotInitialized, "no team configured; run 'ox init' or pass --team")
 	}
 	return tc.TeamID, teamLabelFor(tc), nil
 }
