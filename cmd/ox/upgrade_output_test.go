@@ -51,6 +51,99 @@ func captureUpgradeOutput(t *testing.T, result upgradeResult, jsonOut bool) stri
 	return buf.String() + string(piped)
 }
 
+// Route GitHub requests to a local TLS server without changing the URLs under test.
+func serveUpgradeGitHub(t *testing.T, handler http.HandlerFunc) {
+	t.Helper()
+	server := httptest.NewTLSServer(handler)
+	t.Cleanup(server.Close)
+	transport := server.Client().Transport.(*http.Transport).Clone()
+	transport.TLSClientConfig.ServerName = server.Certificate().DNSNames[0]
+	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+	}
+	oldTransport := http.DefaultTransport
+	http.DefaultTransport = transport
+	t.Cleanup(func() {
+		http.DefaultTransport = oldTransport
+		transport.CloseIdleConnections()
+	})
+}
+
+// An up-to-date install must work even when the shared IP's API quota is exhausted.
+func TestUpgradeCurrentWithoutAPIQuota(t *testing.T) {
+	useTestCacheDir(t)
+	tag := "v" + strings.TrimPrefix(version.Version, "v")
+	serveUpgradeGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodHead || r.Host != "github.com" || r.URL.Path != "/sageox/ox/releases/latest" {
+			t.Errorf("unexpected request %s %s%s", r.Method, r.Host, r.URL.Path)
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Location", "https://github.com/sageox/ox/releases/tag/"+tag)
+		w.WriteHeader(http.StatusFound)
+	})
+
+	var stdout bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.Flags().Bool("json", true, "")
+	cmd.SetOut(&stdout)
+	require.NoError(t, runUpgrade(cmd, nil))
+	var got upgradeResult
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &got))
+	assert.Equal(t, "up-to-date", got.Status)
+	cached := readVersionCache()
+	require.NotNil(t, cached)
+	assert.Equal(t, tag, cached.LatestVersion)
+}
+
+// A missing or untrusted redirect must fall back to the API, never select a version.
+func TestUpgradeReleaseFallback(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		location  string
+		apiStatus int
+		wantError string
+	}{
+		{"wrong repository", "https://github.com/other/ox/releases/tag/v9.9.9", 200, ""},
+		{"wrong host", "https://example.org/sageox/ox/releases/tag/v9.9.9", 200, ""},
+		{"invalid version", "https://github.com/sageox/ox/releases/tag/vmain", 200, ""},
+		{"exhausted quota", "", 403, "rate limit"},
+		{"too many requests", "", 429, "rate limit"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			serveUpgradeGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.Host + r.URL.Path {
+				case "HEAD github.com/sageox/ox/releases/latest":
+					if tt.location == "" {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
+					w.Header().Set("Location", tt.location)
+					w.WriteHeader(http.StatusFound)
+				case "GET api.github.com/repos/sageox/ox/releases/latest":
+					if tt.apiStatus == http.StatusForbidden {
+						w.Header().Set("X-RateLimit-Remaining", "0")
+					}
+					w.WriteHeader(tt.apiStatus)
+					_, _ = io.WriteString(w, `{"tag_name":"v0.30.0"}`)
+				default:
+					t.Errorf("unexpected request %s %s%s", r.Method, r.Host, r.URL.Path)
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			})
+			tag, err := getLatestGitHubRelease()
+			if tt.wantError != "" {
+				require.ErrorContains(t, err, tt.wantError)
+				assert.Empty(t, tag)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "v0.30.0", tag)
+		})
+	}
+}
+
 // Binary pins must reach the requested release independently of the latest
 // release cache/API, and failures must identify the release actually requested.
 func TestUpgradeBinaryTarget(t *testing.T) {
@@ -86,22 +179,10 @@ func TestUpgradeBinaryTarget(t *testing.T) {
 			t.Cleanup(func() { latestReleaseFetcher = oldFetcher })
 
 			requests := make(chan string, 1)
-			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			serveUpgradeGitHub(t, func(w http.ResponseWriter, r *http.Request) {
 				requests <- r.Host + r.URL.Path
 				// Refuse the download before staging or replacing any binary.
 				http.Error(w, "release unavailable", http.StatusNotFound)
-			}))
-			t.Cleanup(server.Close)
-			transport := server.Client().Transport.(*http.Transport).Clone()
-			transport.TLSClientConfig.ServerName = server.Certificate().DNSNames[0]
-			transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
-			}
-			oldTransport := http.DefaultTransport
-			http.DefaultTransport = transport
-			t.Cleanup(func() {
-				http.DefaultTransport = oldTransport
-				transport.CloseIdleConnections()
 			})
 
 			var stdout bytes.Buffer
