@@ -149,6 +149,13 @@ func TestReconcileSkillInventoryForPrime_TimeoutRefusesRevokedUntrackedScriptBes
 	gitOutput(t, repo, "add", "-f", "--", manifest)
 	gitOutput(t, repo, "commit", "-q", "-m", "check in the deploy manifest")
 	revokeDeploy(t, repo)
+	// The holder is mid-apply under the current policy. The planner cannot
+	// certify that policy, so the holder's journal records no revision and the
+	// gate refuses at the journal check. The certification check is what refuses
+	// when the holder's plan WAS certified and the files changed after it planned;
+	// the blind Team Context test covers that.
+	plan, blockDir := planWithOneCreate(t, repo)
+	holderMidApply(t, repo, plan, blockDir)
 
 	release, err := primeWhileLockHeld(t, repo)
 	require.ErrorIs(t, err, skillmanager.ErrApplyInProgress,
@@ -213,4 +220,50 @@ func TestReconcileSkillInventoryForPrime_TimeoutACrashedHolderDoesNotWedgePrime(
 	require.NoError(t, err)
 	require.NoFileExists(t, deployScript(repo))
 	require.NoFileExists(t, filepath.Join(installedSkillDir(repo, "deploy"), "SKILL.md"))
+}
+
+// firstBuiltinSkillDir is an installed skill other than the team skill
+// "deploy". Removing it gives a current-policy plan one Create, which is the
+// write a holderMidApply can be stopped at.
+func firstBuiltinSkillDir(t *testing.T, repo string) string {
+	t.Helper()
+	root := filepath.Join(repo, filepath.FromSlash(approvalTargetRoot))
+	entries, err := os.ReadDir(root)
+	require.NoError(t, err)
+	for _, e := range entries {
+		if e.IsDir() && e.Name() != "deploy"+skillmanager.TeamSuffix {
+			return filepath.Join(root, e.Name())
+		}
+	}
+	t.Fatal("fixture: no built-in skill installed")
+	return ""
+}
+
+// planWithOneCreate removes one built-in skill and returns the current-policy
+// plan that reinstalls it, plus that skill's directory for holderMidApply.
+func planWithOneCreate(t *testing.T, repo string) (*skillmanager.ReconcilePlan, string) {
+	t.Helper()
+	dir := firstBuiltinSkillDir(t, repo)
+	require.NoError(t, os.RemoveAll(dir))
+	plan := planAsHolder(t, repo)
+	require.NotEmpty(t, plan.Creates, "fixture: the holder must have a write to stop at")
+	return plan, dir
+}
+
+// The holder finishes, and deletes its journal, after prime's last attempt but
+// before the gate reads it. The gate sees "not started" and would refuse.
+// Failure prevented: the session loses its recording although the lock is free
+// and the inventory is current.
+func TestReconcileSkillInventoryForPrime_HolderFinishingAtTheDeadlineDoesNotRefuse(t *testing.T) {
+	repo, _ := stageApprovedInventory(t)
+	// stale, so prime must take the lock rather than return early as current
+	setLockRevision(t, repo, "revision-from-an-older-release")
+	release := holdFlock(t, filepath.Join(repo, ".sageox", "cache", "skills-apply.lock"))
+	prevWait, prevPoll, prevHook := skillReconcileWait, skillReconcilePoll, skillReconcileDeadline
+	t.Cleanup(func() { skillReconcileWait, skillReconcilePoll, skillReconcileDeadline = prevWait, prevPoll, prevHook })
+	skillReconcileWait, skillReconcilePoll = 50*time.Millisecond, 5*time.Millisecond
+	skillReconcileDeadline = release // the holder completes exactly at the deadline
+
+	_, _, err := reconcileSkillInventoryForPrime(repo)
+	require.NoError(t, err)
 }

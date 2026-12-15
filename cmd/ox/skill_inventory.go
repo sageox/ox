@@ -114,6 +114,10 @@ var (
 // ox process reconciling and is about to wait.
 var skillReconcileWaiting = func() {}
 
+// skillReconcileDeadline is a test hook, called once when prime's wait runs out,
+// just before it decides whether to proceed past the held lock.
+var skillReconcileDeadline = func() {}
+
 // reconcileSkillInventoryForPrime is reconcileSkillInventoryIfStale, tried
 // again for up to skillReconcileWait while it returns
 // skillmanager.ErrApplyInProgress.
@@ -142,12 +146,8 @@ func reconcileSkillInventoryForPrime(projectRoot string) (changed int, withheld 
 		changed, withheld, err = reconcileSkillInventoryIfStale(projectRoot)
 		if !errors.Is(err, skillmanager.ErrApplyInProgress) {
 			if !waitStart.IsZero() {
-				outcome := "reconciled"
-				if err != nil {
-					outcome = "failed"
-				}
 				slog.Info("skills: reconcile lock released during prime wait",
-					"waited_ms", time.Since(waitStart).Milliseconds(), "outcome", outcome, "err", err)
+					"waited_ms", time.Since(waitStart).Milliseconds(), "outcome", reconcileOutcome(err), "err", err)
 			}
 			return changed, withheld, err
 		}
@@ -155,7 +155,18 @@ func reconcileSkillInventoryForPrime(projectRoot string) (changed int, withheld 
 			waitStart = time.Now()
 			deadline = waitStart.Add(skillReconcileWait)
 		} else if !time.Now().Before(deadline) {
+			skillReconcileDeadline()
 			if unsafe := safeToProceedPastHeldLock(projectRoot); unsafe != nil {
+				// A holder that finished after the last attempt has deleted its
+				// journal, which the gate reads as "not started". One more attempt
+				// tells "just finished" from "still busy" before the session loses
+				// its recording to a refusal.
+				changed, withheld, err = reconcileSkillInventoryIfStale(projectRoot)
+				if !errors.Is(err, skillmanager.ErrApplyInProgress) {
+					slog.Info("skills: reconcile lock released at the prime deadline",
+						"waited_ms", time.Since(waitStart).Milliseconds(), "outcome", reconcileOutcome(err), "err", err)
+					return changed, withheld, err
+				}
 				slog.Warn("skills: reconcile lock still held after prime wait, refusing",
 					"waited_ms", time.Since(waitStart).Milliseconds(), "outcome", "refused", "reason", unsafe)
 				return changed, withheld, err
@@ -167,6 +178,13 @@ func reconcileSkillInventoryForPrime(projectRoot string) (changed int, withheld 
 		skillReconcileWaiting()
 		time.Sleep(skillReconcilePoll)
 	}
+}
+
+func reconcileOutcome(err error) string {
+	if err != nil {
+		return "failed"
+	}
+	return "reconciled"
 }
 
 // safeToProceedPastHeldLock returns nil only when starting the session before
