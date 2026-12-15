@@ -323,14 +323,7 @@ func runAgentSessionStart(inst *agentinstance.Instance, args []string) error {
 		state, err = session.StartRecording(projectRoot, opts)
 	}
 	if err != nil {
-		if errors.Is(err, session.ErrAlreadyRecording) {
-			existing, _ := session.LoadRecordingStateForAgent(projectRoot, inst.AgentID)
-			return errors.New(alreadyRecordingMessage(inst.AgentID, existing))
-		}
-		if errors.Is(err, session.ErrNoLedger) {
-			return fmt.Errorf("no ledger configured for this project\n\nTo enable session recording:\n  1. Run 'ox init' to set up this repository\n  2. This creates a ledger to store session history\n\nSee 'ox init --help' for options")
-		}
-		return fmt.Errorf("failed to start recording: %w", err)
+		return sessionStartFailure(projectRoot, inst.AgentID, err)
 	}
 	// an earlier recording's stream may owe its person the withheld notice;
 	// its mark is cleared only once this start's output is written
@@ -1209,6 +1202,17 @@ func rawEntryMap(entry session.Entry) map[string]any {
 		data["call_id"] = entry.CallID
 	}
 	return data
+}
+
+func sessionStartFailure(projectRoot, agentID string, err error) error {
+	if errors.Is(err, session.ErrAlreadyRecording) {
+		existing, _ := session.LoadRecordingStateForAgent(projectRoot, agentID)
+		return errkind.WithDetail(errkind.Usage, "session already recording", errors.New(alreadyRecordingMessage(agentID, existing)))
+	}
+	if errors.Is(err, session.ErrNoLedger) {
+		return errkind.Errorf(errkind.NotInitialized, "no ledger configured for this project\n\nTo enable session recording:\n  1. Run 'ox init' to set up this repository\n  2. This creates a ledger to store session history\n\nSee 'ox init --help' for options")
+	}
+	return fmt.Errorf("failed to start recording: %w", err)
 }
 
 // alreadyRecordingMessage refuses a start while the agent's recording stands:
