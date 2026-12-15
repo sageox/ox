@@ -38,6 +38,25 @@ func SessionsDir(userHome string) (string, error) {
 	return filepath.Join(home, "sessions"), nil
 }
 
+// HasProjectLayer checks whether Codex can discover a .codex directory here.
+// An inspection error is not evidence that a project needs installation.
+func HasProjectLayer(root string) (bool, error) {
+	if root == "" {
+		return false, nil
+	}
+	info, err := os.Stat(filepath.Join(root, ".codex"))
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.IsDir() {
+		return false, errors.New(".codex is not a directory")
+	}
+	return true, nil
+}
+
 // ProjectHookRoot returns the checkout Codex reads project hook declarations
 // from. In a linked worktree, ordinary settings still come from the worktree.
 // Only use this for diagnosis, never to redirect an install or uninstall.

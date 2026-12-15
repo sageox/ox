@@ -1,9 +1,6 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
-
 	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/sageox/ox/internal/session/codexpaths"
 )
@@ -33,25 +30,36 @@ func listCodexHooks() map[string]bool {
 // codexHookLocation reports installation for this checkout. Keep this separate
 // from hasCodexHooks, which uninstall uses to target a specific file.
 func codexHookLocation(adapter *adapters.ExternalAdapter, gitRoot string) (string, bool) {
-	if status, err := adapter.CheckHooks("", "user"); err == nil && status.Installed {
+	status, err := adapter.CheckHooks("", "user")
+	if err != nil {
+		return "cannot inspect user hooks", false
+	}
+	if status.Installed {
 		return "user", true
 	}
 	if gitRoot == "" {
 		return "", false
 	}
 	root := codexpaths.ProjectHookRoot(gitRoot)
-	status, err := adapter.CheckHooks(root, "project")
-	if err != nil || !status.Installed {
-		if root != gitRoot {
-			return "run ox integrate install --codex in the main checkout and ensure this worktree has a .codex directory, or run ox integrate install --codex --user", false
+	status, err = adapter.CheckHooks(root, "project")
+	if err != nil {
+		return "cannot inspect project hooks", false
+	}
+	if root == gitRoot {
+		if status.Installed {
+			return "project", true
 		}
 		return "", false
 	}
-	if root == gitRoot {
-		return "project", true
-	}
 	// Codex discovers a worktree layer before reading main's hooks.
-	if info, err := os.Stat(filepath.Join(gitRoot, ".codex")); err != nil || !info.IsDir() {
+	layer, err := codexpaths.HasProjectLayer(gitRoot)
+	if err != nil {
+		return "cannot inspect worktree .codex", false
+	}
+	if !status.Installed {
+		return "run ox integrate install --codex in the main checkout and ensure this worktree has a .codex directory, or run ox integrate install --codex --user", false
+	}
+	if !layer {
 		return "main checkout only, worktree missing .codex", false
 	}
 	return "main checkout", true

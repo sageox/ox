@@ -182,4 +182,11 @@ func TestDiagnoseWorktreeUsesMainCheckoutHooks(t *testing.T) {
 	assert.Contains(t, result.Issues[0].Detail, "worktree needs a .codex directory")
 	assert.Empty(t, result.Issues[0].FixArgv)
 	assert.NoDirExists(t, filepath.Join(worktree, ".codex"))
+
+	require.NoError(t, os.Symlink(".codex", filepath.Join(worktree, ".codex")))
+	result, err = handleDiagnose(params)
+	require.NoError(t, err)
+	require.Len(t, result.Issues, 1)
+	assert.Equal(t, "codex:project-unreadable", result.Issues[0].Slug)
+	assert.Empty(t, result.Issues[0].FixArgv)
 }

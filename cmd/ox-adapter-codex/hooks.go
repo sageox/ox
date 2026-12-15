@@ -161,10 +161,7 @@ func handleCheckHooks(p adapterprotocol.HookParams) (*adapterprotocol.CheckHooks
 
 	hooksMap, _, err := readHooksFile(hooksPath)
 	if err != nil {
-		return &adapterprotocol.CheckHooksResponse{
-			Installed: false,
-			Scope:     p.Scope,
-		}, nil
+		return nil, err
 	}
 
 	return &adapterprotocol.CheckHooksResponse{

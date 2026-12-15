@@ -32,14 +32,6 @@ func handleDetect() (*adapterprotocol.DetectResponse, error) {
 	return &adapterprotocol.DetectResponse{Detected: false, Reason: "codex executable and Codex sessions directory not found"}, nil
 }
 
-// projectUsesCodex reports whether a repo has opted into Codex, mirroring
-// CodexAgent.DetectProject() on the ox side: a `.codex/` directory in the repo
-// root. `ox init` creates it when the user configures Codex.
-func projectUsesCodex(repoRoot string) bool {
-	info, err := os.Stat(filepath.Join(repoRoot, codexProjectPath))
-	return err == nil && info.IsDir()
-}
-
 func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.DiagnoseResult, error) {
 	detected, err := handleDetect()
 	if err != nil {
@@ -65,11 +57,19 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 		}
 	}
 	prefs := readHookPreferences(userDir, p.RepoRoot, root)
-	localLayer := p.RepoRoot != "" && projectUsesCodex(p.RepoRoot)
+	localLayer, layerErr := codexpaths.HasProjectLayer(p.RepoRoot)
 	userInstalled := false
 	for _, scope := range []string{"user", "project"} {
 		hooksPath := filepath.Join(userDir, codexHooksFileName)
 		if scope == "project" {
+			if layerErr != nil {
+				issues = append(issues, adapterprotocol.DiagnoseIssue{
+					Slug: "codex:project-unreadable", Severity: "warning",
+					Title:  "Cannot inspect the project's .codex directory",
+					Detail: layerErr.Error(),
+				})
+				continue
+			}
 			if !localLayer && (root == p.RepoRoot || userInstalled) {
 				continue
 			}
