@@ -7,11 +7,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sageox/ox/internal/agentinstance"
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/sageox/ox/internal/session/pipeline"
+	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/stretchr/testify/require"
 )
 
@@ -64,9 +66,17 @@ func TestCapturePriorPreservesPauseMask(t *testing.T) {
 	require.NoError(t, os.WriteFile(prior, []byte(`{"_meta":{"schema_version":"1"}}
 {"seq":1,"type":"user","content":"private conversation during pause"}`), 0o600))
 	require.ErrorContains(t, runAgentSessionCapturePrior(inst, []string{"--file", prior}), "before recording started")
-	require.NoError(t, os.WriteFile(prior, []byte(`{"_meta":{"schema_version":"1"}}
-{"seq":1,"type":"user","ts":"2025-01-01T00:00:00Z","content":"earlier turn"}`), 0o600))
-	require.NoError(t, runAgentSessionCapturePrior(inst, []string{"--file", prior}))
+	earlier := state.StartedAt.Add(-time.Minute)
+	history := session.ConvertProtocolEntriesToHistory([]adapterprotocol.RawEntry{
+		{Role: "user", Timestamp: earlier.Format(time.RFC3339Nano), Content: "earlier turn"},
+		{Role: "user", Timestamp: state.StartedAt.Format(time.RFC3339Nano), Content: "already recorded"},
+		{Role: "user", Content: pausedPublicationContent},
+	}, state.AgentID, "claude-code")
+	result, err := session.CapturePriorFromHistory(history, session.CaptureOptions{AgentID: state.AgentID, MergeWithActive: true})
+	require.NoError(t, err)
+	require.Equal(t, 1, result.EntryCount)
+	require.NotNil(t, result.TimeRange)
+	require.True(t, result.TimeRange.Latest.Equal(earlier))
 	current, err := session.ReadRecordingStateFile(state.SessionPath)
 	require.NoError(t, err)
 	snapshot, _, err := stagePublicationMask(rawPath, root, current)
@@ -75,6 +85,7 @@ func TestCapturePriorPreservesPauseMask(t *testing.T) {
 	data, err := os.ReadFile(snapshot)
 	require.NoError(t, err)
 	require.Contains(t, string(data), "earlier turn")
+	require.NotContains(t, string(data), "already recorded")
 }
 
 func TestIncrementalPublicationMasksPausedRawAndArtifacts(t *testing.T) {

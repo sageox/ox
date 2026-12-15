@@ -201,10 +201,18 @@ func mergeHistoryLocked(rawPath string, history *CapturedHistory, projectRoot st
 		// An adapter can return the whole conversation, including paused
 		// turns. Only verifiable prior history belongs before the pause mask.
 		if len(BuildSegmentRanges(state.Lifecycle)) > 0 {
-			for _, entry := range history.Entries {
-				if entry.Timestamp.IsZero() || !entry.Timestamp.Before(state.StartedAt) {
+			for i, entry := range history.Entries {
+				if !entry.Timestamp.IsZero() && entry.Timestamp.Before(state.StartedAt) {
+					continue
+				}
+				if i == 0 || history.Meta.Source != HistorySourceAdapterImport {
 					return fmt.Errorf("after a pause, imported history must be dated before recording started")
 				}
+				// Keep the verified prefix and report only what we import.
+				history.Entries = history.Entries[:i]
+				history.Meta.MessageCount = i
+				history.Meta.TimeRange = history.ComputeTimeRange()
+				break
 			}
 		}
 		if err := recoverRawAppend(rawPath, state.SourceOffset, state.TranscriptEpoch); err != nil {
