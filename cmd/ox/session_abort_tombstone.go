@@ -172,8 +172,15 @@ type abortRecordKeys struct {
 // abortRecordChange is one entry an abort wrote, and the removal it replaced,
 // if any, which taking the abort back restores.
 type abortRecordChange struct {
-	id   string
-	prev *abortedSession
+	id    string
+	wrote abortedSession
+	prev  *abortedSession
+}
+
+// same reports whether two entries record the same discard.
+func (entry abortedSession) same(other abortedSession) bool {
+	return entry.Agent == other.Agent && entry.Recording == other.Recording &&
+		entry.Removed == other.Removed && entry.AbortedAt.Equal(other.AbortedAt)
 }
 
 // putDiscard writes entry under id unless an entry there already wins, and
@@ -183,7 +190,7 @@ func putDiscard(m map[string]abortedSession, id string, entry abortedSession, ch
 	if ok && !entry.supersedes(old) {
 		return
 	}
-	change := abortRecordChange{id: id}
+	change := abortRecordChange{id: id, wrote: entry}
 	if ok {
 		change.prev = &old
 	}
@@ -192,9 +199,13 @@ func putDiscard(m map[string]abortedSession, id string, entry abortedSession, ch
 }
 
 // undoDiscard takes back changes: a replaced removal comes back, anything
-// else is deleted.
+// else is deleted. An entry something newer has replaced since, such as an
+// abort that superseded a removal being taken back, is left alone.
 func undoDiscard(m map[string]abortedSession, changes []abortRecordChange) {
 	for _, c := range changes {
+		if cur, ok := m[c.id]; !ok || !cur.same(c.wrote) {
+			continue
+		}
 		if c.prev != nil {
 			m[c.id] = *c.prev
 		} else {
@@ -274,7 +285,7 @@ func rememberRemoval(ledgerPath, name string) (abortRecordKeys, error) {
 // a failure to record comes back as the warning the coworker needs.
 func rememberAbort(projectRoot, recording, sessionID string, natives []abortedNative) (string, func()) {
 	noUndo := func() {}
-	if len(natives) == 0 && sessionID == "" {
+	if len(natives) == 0 && sessionID == "" && recording == "" {
 		return "", noUndo
 	}
 	var targets []string

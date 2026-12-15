@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/nativeimport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -290,4 +291,79 @@ func TestCatFileMetas_MissingNameWithSpace(t *testing.T) {
 	require.Contains(t, metas, 1)
 	require.NotNil(t, metas[1])
 	assert.Equal(t, "2026-01-01T12-00-kept-OxAb12", metas[1].SessionName)
+}
+
+// Riley aborts, from a terminal, a local recording made by an ox released
+// before 2026-05-01: no recording state, no capture header, no published
+// draft. Only its name links it to the transcript, through the marker that ox
+// printed, and the abort records that name.
+//
+// Failure prevented: the abort records nothing because the recording names no
+// native session and no ses_ ID, so the import offers, and uploads, the
+// conversation Riley discarded.
+func TestImportE2E_NamedAbortOfLegacyLocalRecording(t *testing.T) {
+	f := newImportFixture(t)
+	t.Chdir(f.projectRoot)
+	cfg = &config.Config{}
+	recorded := "2026-04-01T10-00-riley-OxOLD3"
+	dir := filepath.Join(session.GetContextPath(e2eRepoID), "sessions", recorded)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ledgerFileRaw),
+		[]byte(`{"type":"user","content":"`+abortedPrompt+`","seq":1}`+"\n"), 0o600))
+
+	start := time.Date(2026, 4, 1, 9, 58, 0, 0, time.UTC)
+	f.add(t, pastSession{agent: nativeimport.AgentClaude, id: e2eClaudeB, start: start, prompt: abortedPrompt, reply: "Here is a first outline of the memo.",
+		hook: `<session-context agent_id="OxOLD3" recording="true" url="https://sageox.ai/repo/` + e2eRepoID + `/sessions/` + recorded + `/view">`})
+	f.add(t, pastSession{agent: nativeimport.AgentClaude, id: e2eClaudeA, start: start.Add(24 * time.Hour), prompt: loginPrompt, reply: "Fixed the cookie."})
+
+	abortAs(t, "OxOthr", recorded)
+	_, err := os.Stat(dir)
+	require.ErrorIs(t, err, os.ErrNotExist, "precondition: the abort removed the local recording")
+	record, err := loadAbortRecords(f.ledgerPath, e2eRepoID)
+	require.NoError(t, err)
+	assert.Contains(t, record.Names, recorded, "the abort must record the recording's name")
+
+	assertDiscardedHeld(t, f, e2eClaudeB, e2eClaudeA, `^you aborted its recording on \d{4}-\d{2}-\d{2}$`)
+	assert.Zero(t, f.store.holding(abortedPrompt), "the discarded conversation must never reach the LFS store")
+}
+
+// Kai's `ox session remove` wrote its removal entry, then Kai aborted a
+// resumed recording of the same conversation, replacing the entry, and only
+// then did the removal's git rm fail. Taking the removal back must keep the
+// abort that replaced it.
+//
+// Failure prevented: the rollback deletes the abort entry, so the import
+// offers the conversation Kai aborted and prime records it again.
+func TestAbortRecord_RemovalRollbackKeepsConcurrentAbort(t *testing.T) {
+	at := time.Date(2026, 10, 20, 9, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "aborted.json")
+	natives := []abortedNative{{agent: "claude-code", id: "native"}}
+	removal := abortedSession{Recording: "2026-10-20T08-00-kai-OxRmvd", AbortedAt: at, Removed: true}
+	removed, err := recordDiscardedSessions(path, removal, "ses_removed", natives)
+	require.NoError(t, err)
+
+	abort := abortedSession{Recording: "2026-10-20T08-00-kai-OxRmvd", AbortedAt: at.Add(time.Minute)}
+	_, err = recordDiscardedSessions(path, abort, "ses_removed", natives)
+	require.NoError(t, err)
+
+	undoAbortRecord(removed) // the removal's git rm failed
+	record, err := loadAbortRecordFile(path)
+	require.NoError(t, err)
+	want := abort
+	want.Agent = "claude-code"
+	assert.Equal(t, want, record.Sessions["native"], "the newer abort must survive the removal's rollback")
+	assert.Equal(t, abort, record.Recordings["ses_removed"])
+	assert.Equal(t, abort, record.Names[abort.Recording])
+
+	t.Run("a rollback that still owns its entry takes it back", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "aborted.json")
+		removed, err := recordDiscardedSessions(path, removal, "ses_removed", natives)
+		require.NoError(t, err)
+		undoAbortRecord(removed)
+		record, err := loadAbortRecordFile(path)
+		require.NoError(t, err)
+		assert.Empty(t, record.Sessions)
+		assert.Empty(t, record.Recordings)
+		assert.Empty(t, record.Names)
+	})
 }

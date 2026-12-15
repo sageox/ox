@@ -46,7 +46,7 @@ func abortCallsInScript(script string, depth int) []abortCall {
 // abortCallsOf returns the abort a simple command runs, given its words: ox
 // itself in command position, or a shell running a -c script.
 func abortCallsOf(words []string, depth int) []abortCall {
-	for len(words) > 0 && (isEnvAssignment(words[0]) || commandWrappers[words[0]]) {
+	for len(words) > 0 && (isEnvAssignment(words[0]) || commandWrappers[words[0]] || shellKeywords[words[0]]) {
 		words = words[1:]
 	}
 	if len(words) == 0 {
@@ -74,7 +74,9 @@ func abortCallsOf(words []string, depth int) []abortCall {
 var (
 	shells          = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true}
 	commandWrappers = map[string]bool{"env": true, "command": true, "exec": true, "time": true, "nohup": true, "sudo": true}
-	envAssignment   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+	// shellKeywords put the command after them in command position.
+	shellKeywords = map[string]bool{"if": true, "then": true, "elif": true, "else": true, "do": true, "while": true, "until": true, "!": true, "{": true}
+	envAssignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 )
 
 func isEnvAssignment(word string) bool { return envAssignment.MatchString(word) }
@@ -171,8 +173,22 @@ func shellCommands(line string) [][]string {
 		case c == '"':
 			inWord = true
 			for i++; i < len(runes) && runes[i] != '"'; i++ {
-				if runes[i] == '\\' && i+1 < len(runes) && strings.ContainsRune("\"\\$`", runes[i+1]) {
+				switch {
+				case runes[i] == '\\' && i+1 < len(runes) && strings.ContainsRune("\"\\$`", runes[i+1]):
 					i++
+				case runes[i] == '$' && i+1 < len(runes) && runes[i+1] == '(':
+					// a command substitution runs even inside double quotes
+					end := substitutionEnd(runes, i+2)
+					commands = append(commands, shellCommands(string(runes[i+2:end]))...)
+					word.WriteString(string(runes[i:min(end+1, len(runes))]))
+					i = min(end, len(runes)-1)
+					continue
+				case runes[i] == '`':
+					inner, end := backtickBody(runes, i+1)
+					commands = append(commands, shellCommands(inner)...)
+					word.WriteString(string(runes[i:min(end+1, len(runes))]))
+					i = min(end, len(runes)-1)
+					continue
 				}
 				word.WriteRune(runes[i])
 			}
@@ -201,6 +217,57 @@ func shellCommands(line string) [][]string {
 	}
 	endCommand()
 	return commands
+}
+
+// substitutionEnd returns the index of the ) that closes the command
+// substitution whose body starts at runes[start], or len(runes) when none
+// does. Quotes, escapes and nested parentheses inside the body do not close it.
+func substitutionEnd(runes []rune, start int) int {
+	depth := 1
+	for i := start; i < len(runes); i++ {
+		switch runes[i] {
+		case '\\':
+			i++
+		case '\'':
+			for i++; i < len(runes) && runes[i] != '\''; i++ {
+			}
+		case '"':
+			for i++; i < len(runes) && runes[i] != '"'; i++ {
+				switch {
+				case runes[i] == '\\':
+					i++
+				case runes[i] == '$' && i+1 < len(runes) && runes[i+1] == '(':
+					i = substitutionEnd(runes, i+2)
+				case runes[i] == '`':
+					_, i = backtickBody(runes, i+1)
+				}
+			}
+		case '`':
+			_, i = backtickBody(runes, i+1)
+		case '(':
+			depth++
+		case ')':
+			if depth--; depth == 0 {
+				return i
+			}
+		}
+	}
+	return len(runes)
+}
+
+// backtickBody returns the command text of the backtick substitution whose
+// body starts at runes[start], with its escapes removed, and the index of the
+// closing backtick (len(runes) when none closes it).
+func backtickBody(runes []rune, start int) (string, int) {
+	var body strings.Builder
+	i := start
+	for ; i < len(runes) && runes[i] != '`'; i++ {
+		if runes[i] == '\\' && i+1 < len(runes) && strings.ContainsRune("`\\$", runes[i+1]) {
+			i++
+		}
+		body.WriteRune(runes[i])
+	}
+	return body.String(), i
 }
 
 // abortsIn reads ox's abort results from the output of a tool call that ran

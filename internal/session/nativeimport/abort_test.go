@@ -235,6 +235,29 @@ func TestInspectClaude_AbortForms(t *testing.T) {
 			want: &Abort{AgentID: "OxAbrt", SessionName: abortedName, At: abortedAt},
 		},
 		{
+			name: "own abort inside a shell conditional", marker: ownMarker,
+			cmd: "if true; then ox agent OxAbrt session abort --force; fi", out: abortOutput(t, "OxAbrt", abortedName, true),
+			want: &Abort{AgentID: "OxAbrt", SessionName: abortedName, At: abortedAt},
+		},
+		{
+			name: "own abort in a double-quoted command substitution", marker: ownMarker,
+			cmd: `printf '%s\n' "$(ox agent OxAbrt session abort --force)"`, out: abortOutput(t, "OxAbrt", abortedName, true),
+			want: &Abort{AgentID: "OxAbrt", SessionName: abortedName, At: abortedAt},
+		},
+		{
+			name: "own abort in a double-quoted backtick substitution", marker: ownMarker,
+			cmd: "echo \"`ox agent OxAbrt session abort --force`\"", out: abortOutput(t, "OxAbrt", abortedName, true),
+			want: &Abort{AgentID: "OxAbrt", SessionName: abortedName, At: abortedAt},
+		},
+		{
+			name: "abort only quoted as a single-quoted substitution", marker: ownMarker,
+			cmd: `echo '$(ox agent OxAbrt session abort)' && cat /tmp/last-abort.json`, out: abortOutput(t, "OxAbrt", abortedName, true),
+		},
+		{
+			name: "abort only printed in double quotes", marker: ownMarker,
+			cmd: `echo "ox agent OxAbrt session abort" && cat /tmp/last-abort.json`, out: abortOutput(t, "OxAbrt", abortedName, true),
+		},
+		{
 			name: "own abort run by a shell script", marker: ownMarker,
 			cmd: `bash -c 'ox agent session abort --force' 2>&1`, out: abortOutput(t, "OxAbrt", abortedName, true),
 			want: &Abort{AgentID: "OxAbrt", SessionName: abortedName, At: abortedAt},
@@ -275,11 +298,39 @@ func TestInspectCodex_AbortForms(t *testing.T) {
 			`{"type":"event_msg","timestamp":"2026-09-20T10:05:00Z","payload":{"type":"item_completed","item":{"type":"CommandExecution","command":["/bin/zsh","-lc",` + jsonString(t, command) + `],"aggregated_output":` + jsonString(t, output) + `}}}`,
 		}
 	}
+	customCall := func(input, output string) []string {
+		return []string{
+			`{"type":"response_item","timestamp":"2026-09-20T10:04:59Z","payload":{"type":"custom_tool_call","name":"exec","call_id":"c1","input":` + jsonString(t, input) + `}}`,
+			`{"type":"response_item","timestamp":"2026-09-20T10:05:00Z","payload":{"type":"custom_tool_call_output","call_id":"c1","output":` + jsonString(t, output) + `}}`,
+		}
+	}
 	tests := []struct {
 		name  string
 		lines []string
 		want  bool
 	}{
+		{name: "code-mode exec_command", want: true,
+			lines: customCall("text(await tools.exec_command({cmd: 'ox agent OxCdxA session abort --force'}));", abortOutput(t, "OxCdxA", abortedName, true))},
+		{name: "code-mode exec_command with a quoted key and escapes", want: true,
+			lines: customCall(`const r = await tools.exec_command({"cmd": "cd /work/repo && ox agent session abort \"--force\"", workdir: '/work/repo'});`+"\ntext(r);", abortOutput(t, "OxCdxA", abortedName, true))},
+		{name: "code-mode exec_command of a template literal", want: true,
+			lines: customCall("text(await tools.exec_command({cmd: `ox agent OxCdxA session abort --force`}));", abortOutput(t, "OxCdxA", abortedName, true))},
+		{name: "code-mode abort only in a comment",
+			lines: customCall("// ox agent OxCdxA session abort --force\ntext(await tools.exec_command({cmd: 'cat /tmp/last-abort.json'}));", abortOutput(t, "OxCdxA", abortedName, true))},
+		{name: "code-mode abort only in a JS string",
+			lines: customCall("const note = 'ox agent OxCdxA session abort --force';\ntext(await tools.exec_command({cmd: 'cat /tmp/last-abort.json'}));", abortOutput(t, "OxCdxA", abortedName, true))},
+		{name: "code-mode abort in an exec_command field other than cmd",
+			lines: customCall("text(await tools.exec_command({cmd: 'cat /tmp/last-abort.json', justification: 'ox agent OxCdxA session abort'}));", abortOutput(t, "OxCdxA", abortedName, true))},
+		{name: "code-mode abort only printed",
+			lines: customCall(`text(await tools.exec_command({cmd: 'echo "ox agent OxCdxA session abort"; cat /tmp/last-abort.json'}));`, abortOutput(t, "OxCdxA", abortedName, true))},
+		{name: "shell call with a double-quoted command substitution", want: true,
+			lines: functionCall(`printf '%s\n' "$(ox agent OxCdxA session abort --force)"`, abortOutput(t, "OxCdxA", abortedName, true))},
+		{name: "shell call with a double-quoted backtick substitution", want: true,
+			lines: functionCall("echo \"`ox agent OxCdxA session abort --force`\"", abortOutput(t, "OxCdxA", abortedName, true))},
+		{name: "shell call with a single-quoted substitution",
+			lines: functionCall(`echo '$(ox agent OxCdxA session abort)'; cat /tmp/last-abort.json`, abortOutput(t, "OxCdxA", abortedName, true))},
+		{name: "shell call inside a shell loop", want: true,
+			lines: functionCall("for x in 1; do ox agent OxCdxA session abort --force; done", abortOutput(t, "OxCdxA", abortedName, true))},
 		{name: "shorthand function call", lines: functionCall("ox agent session abort --force", abortOutput(t, "OxCdxA", abortedName, true)), want: true},
 		{name: "shorthand command execution", lines: completed("ox agent session abort", abortOutput(t, "OxCdxA", abortedName, true)), want: true},
 		{name: "named function call", lines: functionCall("ox agent OxCdxA session abort "+orphan+" --force", abortOutput(t, "OxCdxA", orphan, true))},
@@ -326,6 +377,28 @@ func TestAbortCallsIn(t *testing.T) {
 		{command: "grep 'ox agent session abort' notes.md"},
 		{command: "ox agent session list"},
 		{command: "ox agent Oxbad! session abort"},
+		// shell keywords put a command after them
+		{command: "if true; then ox agent OxAbcd session abort --force; fi", want: []abortCall{{agentID: "OxAbcd"}}},
+		{command: "for x in 1; do ox agent OxAbcd session abort --force; done", want: []abortCall{{agentID: "OxAbcd"}}},
+		{command: "if ox agent OxAbcd session abort; then :; fi", want: []abortCall{{agentID: "OxAbcd"}}},
+		{command: "if false; then :; else ox agent OxAbcd session abort; fi", want: []abortCall{{agentID: "OxAbcd"}}},
+		{command: "while ! ox agent OxAbcd session abort; do sleep 1; done", want: []abortCall{{agentID: "OxAbcd"}}},
+		{command: "{ ox agent OxAbcd session abort; }", want: []abortCall{{agentID: "OxAbcd"}}},
+		{command: "if true; then echo ox agent OxAbcd session abort; fi"},
+		{command: "if true; then # ox agent OxAbcd session abort\nfi"},
+		{command: "echo then ox agent OxAbcd session abort"},
+		{command: "for ox in agent OxAbcd session abort; do :; done"},
+		// command substitutions inside double quotes run
+		{command: `printf '%s\n' "$(ox agent OxAbrt session abort --force)"`, want: []abortCall{{agentID: "OxAbrt"}}},
+		{command: "echo \"done: `ox agent OxAbrt session abort`\"", want: []abortCall{{agentID: "OxAbrt"}}},
+		{command: `echo "$(echo "$(ox agent OxAbrt session abort)") (ok)"`, want: []abortCall{{agentID: "OxAbrt"}}},
+		{command: `echo "$(printf ')'; ox agent OxAbrt session abort)"`, want: []abortCall{{agentID: "OxAbrt"}}},
+		{command: `echo "ran: ox agent OxAbrt session abort"`},
+		{command: `echo '$(ox agent OxAbrt session abort)'`},
+		{command: "echo '`ox agent OxAbrt session abort`'"},
+		{command: `echo "\$(ox agent OxAbrt session abort)"`},
+		{command: "echo \"\\`ox agent OxAbrt session abort\\`\""},
+		{command: `echo "$(echo 'ox agent OxAbrt session abort')"`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.command, func(t *testing.T) {

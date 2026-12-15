@@ -62,6 +62,7 @@ type codexPayload struct {
 	CWD       string          `json:"cwd"`
 	Source    json.RawMessage `json:"source"`
 	Role      string          `json:"role"`
+	Name      string          `json:"name"`
 	CallID    string          `json:"call_id"`
 	Arguments string          `json:"arguments"`
 	Input     string          `json:"input"`
@@ -212,7 +213,14 @@ func (s *Session) inspectCodexItem(rec codexRecord, p codexPayload, primeCalls m
 // arguments hold its command either as one shell line or as argv; a custom
 // tool's input is a shell line.
 func codexAbortCalls(p codexPayload) []abortCall {
-	calls := abortCallsIn(p.Input)
+	var calls []abortCall
+	if isCodexExec(p) {
+		for _, cmd := range execCommandsIn(p.Input) {
+			calls = append(calls, abortCallsIn(cmd)...)
+		}
+	} else {
+		calls = abortCallsIn(p.Input)
+	}
 	var args struct {
 		Command json.RawMessage `json:"command"`
 		Cmd     json.RawMessage `json:"cmd"`
