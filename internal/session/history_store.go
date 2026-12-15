@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sageox/ox/internal/config"
@@ -193,8 +196,10 @@ func mergeRecordingHistory(sessionPath string, history *CapturedHistory, project
 	})
 }
 
+const historyStagePrefix = ".history-import-"
+
 func historyStagePath(dir string, id int64) string {
-	return filepath.Join(dir, fmt.Sprintf(".history-import-%d", id))
+	return filepath.Join(dir, historyStagePrefix+strconv.FormatInt(id, 10))
 }
 
 func (state *RecordingState) shiftHistoryPositions(delta int) {
@@ -223,6 +228,28 @@ func mergeActiveHistory(rawPath string, history *CapturedHistory, projectRoot st
 	}
 	if err := recoverRawAppend(rawPath, state.SourceOffset, state.TranscriptEpoch); err != nil {
 		return err
+	}
+	// A stage's existence can still signal an uncommitted prefix. Save the
+	// recovered positions before deleting it, including for rollback below.
+	abandoned, err := fs.Glob(os.DirFS(expected.SessionPath), historyStagePrefix+"*")
+	if err != nil {
+		return err
+	}
+	if len(abandoned) > 0 {
+		if err := writeRecordingStateAtomically(marker, state, 0o600); err != nil {
+			return err
+		}
+		if before, err = os.ReadFile(marker); err != nil {
+			return err
+		}
+		for _, name := range abandoned {
+			if _, err := strconv.ParseInt(strings.TrimPrefix(name, historyStagePrefix), 10, 64); err != nil {
+				continue
+			}
+			if err := os.Remove(filepath.Join(expected.SessionPath, name)); err != nil {
+				return fmt.Errorf("remove interrupted history import: %w", err)
+			}
+		}
 	}
 	state.HistoryStage = time.Now().UnixNano()
 	staged := historyStagePath(expected.SessionPath, state.HistoryStage)

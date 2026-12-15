@@ -366,6 +366,7 @@ func TestMergeHistoryRollsBackFailedCheckpoint(t *testing.T) {
 	writeRecordingStateAtomically = save
 	_, err = StoreCapturedHistory(history, state.AgentID, true)
 	require.NoError(t, err)
+	require.NoFileExists(t, staged, "retry should reclaim the interrupted snapshot")
 	entries, _, err := readRawJSONLEntries(rawPath)
 	require.NoError(t, err)
 	require.Len(t, entries, 2)
