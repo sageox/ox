@@ -46,7 +46,8 @@ func runAgentSessionCapturePrior(inst *agentinstance.Instance, args []string) er
 	}
 	// Merging replaces raw.jsonl. Ask the watcher to release its writer
 	// before the merge takes the same lock and reopen it even on failure.
-	if state != nil && state.WatchMode == "tail" && state.AdapterName == "codex" {
+	// Native Cursor recordings reject history merges, so leave them alone.
+	if state != nil && state.WatchMode == "tail" && state.AdapterName != "cursor" {
 		stopSessionWatch(state)
 		defer func() {
 			current, err := session.LoadRecordingStateForAgent(projectRoot, inst.AgentID)
