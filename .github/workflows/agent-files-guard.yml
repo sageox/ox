@@ -23,3 +23,6 @@ jobs:
       pull-requests: write
     steps:
       - uses: sageox/.github/actions/agent-files-guard@main
+        with:
+          # Org secret with read:org, so commits by private SageOx members count as trusted.
+          members-token: ${{ secrets.AGENT_GUARD_MEMBERS_TOKEN }}
