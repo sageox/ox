@@ -2,6 +2,7 @@ package session
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/paths"
 )
 
@@ -175,8 +177,15 @@ func MergeHistoryWithRecordingForProject(sessionPath string, history *CapturedHi
 		return ErrHistoryEmptyEntries
 	}
 
+	// The watcher keeps an open descriptor for the lifetime of this lock.
+	// Never replace that file while it can still advance the recording cursor.
 	rawPath := filepath.Join(sessionPath, rawFilename)
+	return fileutil.WithFileLockTimeout(context.Background(), rawPath, time.Second, func() error {
+		return mergeHistoryLocked(rawPath, history, projectRoot)
+	})
+}
 
+func mergeHistoryLocked(rawPath string, history *CapturedHistory, projectRoot string) error {
 	// read existing entries from raw.jsonl
 	existingEntries, existingMeta, err := readRawJSONLEntries(rawPath)
 	if err != nil && !os.IsNotExist(err) {

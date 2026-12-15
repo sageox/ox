@@ -577,13 +577,33 @@ func TestConductorCodexPrimeWithInheritedClaudeSession(t *testing.T) {
 	assert.Equal(t, source, state.SessionFile)
 	assert.Equal(t, id, resolveImplicitAgentID())
 
+	// An upgrade should repair an existing silent hook recording in place.
+	require.NoError(t, session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
+		s.WatchMode = "hook"
+		s.SourceOffset = 42
+	}))
+	withStdin(t, "", func() { primeWithHookAs(t, "", "", "") })
+	repaired, err := session.LoadRecordingStateForAgent(root, id)
+	require.NoError(t, err)
+	require.NotNil(t, repaired)
+	assert.Equal(t, "tail", repaired.WatchMode)
+	assert.Equal(t, state.SessionID, repaired.SessionID)
+	assert.Equal(t, state.StartedAt, repaired.StartedAt)
+	assert.EqualValues(t, 42, repaired.SourceOffset)
+
 	// A second chat can inherit this ID under the same app-server PID.
+	require.NoError(t, session.MarkExplicitPause(root, id, 1, session.PersonProcessOf(state)))
 	t.Setenv("SAGEOX_AGENT_ID", id)
 	t.Setenv("CODEX_THREAD_ID", "second-codex-thread")
 	require.Empty(t, resolveImplicitAgentID())
 	withStdin(t, "", func() { primeWithHookAs(t, "", "", "") })
 	other, _ := nativeSessionAgentID(t, "second-codex-thread")
 	require.NotEqual(t, id, other)
+	sibling, err := session.LoadRecordingStateForAgent(root, other)
+	require.NoError(t, err)
+	require.NotNil(t, sibling, "a paused sibling is not a launcher")
+	assert.Empty(t, sibling.ParentSessionID)
+	require.True(t, session.ClearExplicitPause(root, id))
 	t.Setenv("CODEX_THREAD_ID", "codex-test-session")
 
 	// While the watcher owns raw.jsonl, a Stop still counts the turn
@@ -603,5 +623,7 @@ func TestConductorCodexPrimeWithInheritedClaudeSession(t *testing.T) {
 
 	t.Setenv("SAGEOX_AGENT_ID", "")
 	require.NoError(t, os.WriteFile(ps, []byte("#!/bin/sh\necho claude\n"), 0o755))
-	assert.Equal(t, "OxOld1", resolveImplicitAgentID())
+	for range 5 {
+		assert.Equal(t, "OxOld1", resolveImplicitAgentID())
+	}
 }

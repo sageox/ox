@@ -35,14 +35,28 @@ func runAgentSessionCapturePrior(inst *agentinstance.Instance, args []string) er
 
 	projectRoot := mustFindProjectRoot()
 
+	state, err := session.LoadRecordingStateForAgent(projectRoot, inst.AgentID)
+	if err != nil {
+		return fmt.Errorf("capture-prior: load recording: %w", err)
+	}
 	opts := session.CaptureOptions{
 		AgentID:         inst.AgentID,
 		Title:           title,
-		MergeWithActive: session.IsRecordingForAgent(projectRoot, inst.AgentID),
+		MergeWithActive: state != nil,
+	}
+	// Merging replaces raw.jsonl. Ask the watcher to release its writer
+	// before the merge takes the same lock and reopen it even on failure.
+	if state != nil && state.WatchMode == "tail" && state.AdapterName == "codex" {
+		stopSessionWatch(state)
+		defer func() {
+			current, err := session.LoadRecordingStateForAgent(projectRoot, inst.AgentID)
+			if err == nil && current != nil && current.SessionID == state.SessionID && current.StoppedAt == nil {
+				sendSessionWatchStart(current, projectRoot)
+			}
+		}()
 	}
 
 	var result *session.CaptureResult
-	var err error
 
 	// try adapter-based capture first (unless explicit --file was given)
 	if filePath == "" && !isStdinPiped() {

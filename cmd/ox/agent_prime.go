@@ -580,7 +580,7 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 	// Only trust the env value if it maps to a currently-alive recording — a stale
 	// SAGEOX_AGENT_ID from a previous, unrelated session would otherwise cross-link
 	// this session as a child of a dead parent (#528).
-	parent := inheritedParentOf(projectRoot, agentID)
+	parent := inheritedParentOf(projectRoot, agentID, agentType, agentSessionID)
 	parentAgentID := parent.AgentID
 
 	// Reconcile before exposing session context. Approval-only changes must retire
@@ -1336,7 +1336,7 @@ type inheritedParent struct {
 // launched its process: that agent's recording, when SAGEOX_AGENT_ID names
 // another agent that is still recording, or a pause it still holds. A stale
 // value from an unrelated, ended session names nothing (#528).
-func inheritedParentOf(projectRoot, agentID string) inheritedParent {
+func inheritedParentOf(projectRoot, agentID, agentType, nativeID string) inheritedParent {
 	launcher := os.Getenv("SAGEOX_AGENT_ID")
 	if launcher == "" || launcher == agentID {
 		return inheritedParent{}
@@ -1346,6 +1346,12 @@ func inheritedParentOf(projectRoot, agentID string) inheritedParent {
 			// a recording kept only for recovery to drain its tail is not the
 			// launcher's: its live one, beside it, is
 			if s.AgentID == launcher && s.IsAgentAlive() && !s.OwesTailToRecovery() {
+				// Two Codex chats hosted by one app-server are siblings.
+				// A separate launcher process still passes on its pause.
+				if agentType == "codex" && s.AdapterName == "codex" && nativeID != "" &&
+					s.AgentSessionID != "" && s.AgentSessionID != nativeID && s.ParentPID == agentProcessPID() {
+					return inheritedParent{}
+				}
 				return inheritedParent{AgentID: launcher, SessionID: s.SessionID, SessionPath: s.SessionPath,
 					PauseAnchor: session.LaunchedPauseAnchor(projectRoot, launcher, s.ParentPID)}
 			}
@@ -1528,11 +1534,15 @@ func repoSlugFromRemoteOrDir(projectRoot string) string {
 	return repotools.RepoSlug(projectRoot)
 }
 
+// Conductor may have all six Codex hooks installed without ever invoking
+// them. Tail only the identified thread, never a sibling.
+func conductorCodexThread(agentType, nativeID string) bool {
+	return agentType == "codex" && nativeID != "" && detectOrchestrator() == string(agentx.AgentTypeConductor)
+}
+
 // sessionWatchMode chooses between hook capture and the daemon watcher.
 func sessionWatchMode(agentType, nativeID string) string {
-	// Conductor may have all six Codex hooks installed without ever
-	// invoking them. Tail only the identified thread, never a sibling.
-	if agentType == "codex" && nativeID != "" && detectOrchestrator() == string(agentx.AgentTypeConductor) {
+	if conductorCodexThread(agentType, nativeID) {
 		return "tail"
 	}
 	if canonicalAgentType(agentType) == string(agentx.AgentTypeCursor) {
@@ -1857,7 +1867,22 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 		if agentType == "cursor" && (existing.AgentSessionID != agentSessionID || existing.AdapterName != "cursor" || existing.StoppedAt != nil) {
 			return nil
 		}
-		if existing.WatchMode == "tail" && existing.SessionFile == "" {
+		// Repair a recording started before Conductor used the watcher.
+		// Keep the original boundary and cursor, even on a resumed thread.
+		if existing.WatchMode == "hook" && existing.StoppedAt == nil && !existing.SourceRejected &&
+			existing.AdapterName == "codex" && existing.AgentSessionID == agentSessionID && conductorCodexThread(agentType, agentSessionID) {
+			err := session.UpdateRecordingStateAt(existing.SessionPath, existing.SessionID, func(s *session.RecordingState) {
+				if s.StoppedAt == nil && !s.SourceRejected && s.AgentSessionID == agentSessionID {
+					s.WatchMode = "tail"
+					existing = s
+				}
+			})
+			if err != nil {
+				slog.Warn("failed to enable Codex watcher", "agent_id", agentID, "error", err)
+			} else if existing.WatchMode == "tail" {
+				sendSessionWatchStart(existing, projectRoot)
+			}
+		} else if existing.WatchMode == "tail" && existing.SessionFile == "" {
 			if canonicalAgentType(agentType) == string(agentx.AgentTypeCursor) {
 				if existing.AgentSessionID != agentSessionID {
 					slog.Warn("Cursor recording identity conflict", "agent_id", agentID)

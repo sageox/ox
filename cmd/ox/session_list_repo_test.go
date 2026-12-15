@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/session"
@@ -351,4 +352,12 @@ func TestSessionListWithoutMetaUsesDisplayName(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, out.Sessions, 1)
 	assert.Equal(t, "Taylor T.", out.Sessions[0].User)
+}
+
+func TestSessionListDisplayNameInTable(t *testing.T) {
+	for _, name := range []string{"Sam @ Home", "André André André"} {
+		out := captureConfirmOutput(t, func() { printSessionRow(session.SessionInfo{}, false, name) })
+		assert.Contains(t, out, truncateCell(name, 14))
+		assert.True(t, utf8.ValidString(out))
+	}
 }

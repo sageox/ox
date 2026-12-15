@@ -383,12 +383,21 @@ func runAgentDispatcher(cmd *cobra.Command, args []string) error {
 // Claude launched inside Codex can inherit the opposite set of variables.
 func currentSessionAgent() agentx.Agent {
 	agent := agentx.CurrentAgent()
-	if agent == nil || agent.Type() != agentx.AgentTypeClaudeCode || os.Getenv("CODEX_THREAD_ID") == "" {
+	if agent == nil || os.Getenv("CODEX_THREAD_ID") == "" {
 		return agent
 	}
-	if _, name := proc.FindAgentAncestor(); name == "codex" {
-		if codex, ok := agentx.DefaultRegistry.Get(agentx.AgentTypeCodex); ok {
-			return codex
+	if agent.Type() != agentx.AgentTypeClaudeCode && agent.Type() != agentx.AgentTypeCodex {
+		return agent
+	}
+	if agent.Type() == agentx.AgentTypeCodex && os.Getenv("CLAUDE_CODE_SESSION_ID") == "" &&
+		os.Getenv("CLAUDECODE") != "1" && os.Getenv("CLAUDE_CODE_ENTRYPOINT") == "" {
+		return agent
+	}
+	_, name := proc.FindAgentAncestor()
+	host := agentx.AgentType(strings.ToLower(name))
+	if host == agentx.AgentTypeCodex || host == agentx.AgentTypeClaudeCode {
+		if nearest, ok := agentx.DefaultRegistry.Get(host); ok {
+			return nearest
 		}
 	}
 	return agent

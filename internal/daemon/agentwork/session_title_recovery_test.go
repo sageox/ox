@@ -274,12 +274,15 @@ func TestRecoverySuppressesTheResultOfAMaskedCredentialCommand(t *testing.T) {
 		ToolInput: `{"command":"op item get vault-login --fields password --reveal"}`}
 	result := adapters.RawEntry{Timestamp: after, Role: adapterprotocol.RoleTool, ToolOutput: secret, CallID: "toolu_op"}
 	callLine := `{"type":"tool","tool_name":"Bash","call_id":"toolu_op","tool_input":"{\"command\":\"op item get vault-login --fields password --reveal\"}"}`
+	beforeStart := call
+	beforeStart.Timestamp = after.Add(-2 * time.Hour)
 	tests := map[string]struct {
 		captured string
 		read     []adapters.RawEntry
 	}{
 		"the call already captured": {captured: callLine + "\n", read: []adapters.RawEntry{result}},
 		"the call read now":         {read: []adapters.RawEntry{call, result}},
+		"the call before recording": {read: []adapters.RawEntry{beforeStart, result}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

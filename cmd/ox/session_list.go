@@ -524,19 +524,16 @@ func printSessionRow(t session.SessionInfo, uploaded bool, localUser string) {
 
 	// user display: prefer meta.json username, fallback to local user
 	userStr := t.Username
-	if userStr == "" && localUser != "" {
+	if userStr == "" {
 		userStr = localUser
+	} else if idx := strings.IndexByte(userStr, '@'); idx > 0 && !strings.ContainsAny(userStr, " \t") {
+		// Older metadata can contain an email. The fallback is a display name.
+		userStr = userStr[:idx]
 	}
 	if userStr == "" {
 		userStr = "-"
 	}
-	// show identity before @ (e.g., "ryan" from "ryan@sageox.ai")
-	if idx := strings.Index(userStr, "@"); idx > 0 {
-		userStr = userStr[:idx]
-	}
-	if len(userStr) > 14 {
-		userStr = userStr[:11] + "..."
-	}
+	userStr = truncateCell(userStr, 14)
 
 	// build row
 	dateCol := fmt.Sprintf("%-12s", dateStr)

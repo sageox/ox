@@ -203,10 +203,15 @@ func TestSessionCapture_UploadsNativeEntries(t *testing.T) {
 
 				firstBatch, lastBatch := tc.firstBatch, tc.lastBatch
 				var sourceContent string
+				wantEntries := tc.entryCount
 				stream := tc.name == "codex" && mode.name == "finalize"
 				if stream {
 					// A resumed thread includes turns from before recording began.
 					sourceContent = `{"type":"response_item","timestamp":"2020-01-01T00:00:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"previous private turn"}]}}` + "\n"
+					// A call started before recording can finish after it begins.
+					sourceContent += `{"type":"response_item","timestamp":"2020-01-01T00:00:01Z","payload":{"type":"custom_tool_call","name":"functions.exec","input":"private command","call_id":"before"}}` + "\n"
+					firstBatch = `{"type":"response_item","timestamp":"STAMP","payload":{"type":"custom_tool_call_output","output":"new result","call_id":"before"}}` + "\n" + firstBatch
+					wantEntries++
 					prepareLive(t, state.SessionPath, state.SessionID)
 				}
 				if tc.name == "claude-code" {
@@ -250,12 +255,14 @@ func TestSessionCapture_UploadsNativeEntries(t *testing.T) {
 				if stream {
 					spool := spoolOf(t, state.SessionPath)
 					assert.NotContains(t, spool, "previous private turn")
+					assert.NotContains(t, spool, "private command")
+					assert.Equal(t, 1, strings.Count(spool, "new result"))
 					assert.Equal(t, 1, strings.Count(spool, userPrompt))
 					assert.Equal(t, 1, strings.Count(spool, finalResponse))
 				}
 				captured, err := session.ReadSessionFromPath(rawPath)
 				require.NoError(t, err)
-				require.Len(t, captured.Entries, tc.entryCount, "restart must preserve all entries without duplicates")
+				require.Len(t, captured.Entries, wantEntries, "restart must preserve all entries without duplicates")
 				// The finalizer owns the finished cache after the recording marker is
 				// removed, as in the explicit stop/SessionEnd handoff.
 				require.NoError(t, os.Remove(filepath.Join(state.SessionPath, recordingMarker)))

@@ -1084,7 +1084,7 @@ func continueIdleEndedRecording(ctx *HookContext, agentID string) {
 	if ctx.Input != nil && ctx.Input.SessionID != "" {
 		agentSessionID = ctx.Input.SessionID
 	}
-	status := startSessionRecording(ctx.ProjectRoot, agentID, ctx.AgentType, inheritedParentOf(ctx.ProjectRoot, agentID), end.ContinuesFrom(), agentSessionID)
+	status := startSessionRecording(ctx.ProjectRoot, agentID, ctx.AgentType, inheritedParentOf(ctx.ProjectRoot, agentID, ctx.AgentType, agentSessionID), end.ContinuesFrom(), agentSessionID)
 	if status == nil || !status.Recording {
 		return
 	}
@@ -1353,7 +1353,7 @@ func startSessionRecordingIfConfigured(ctx *HookContext) {
 	// still knows which session's shell launched this agent
 	var parent inheritedParent
 	if agentID != "" {
-		parent = inheritedParentOf(ctx.ProjectRoot, agentID)
+		parent = inheritedParentOf(ctx.ProjectRoot, agentID, ctx.AgentType, agentSessionID)
 	}
 	startSessionRecording(ctx.ProjectRoot, agentID, ctx.AgentType, parent, recordingSessionIDFromMarker(ctx.Marker), agentSessionID, boundary)
 
