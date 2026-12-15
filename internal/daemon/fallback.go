@@ -151,10 +151,33 @@ func ensureDaemonInternal() error {
 // callers (e.g. `ox murmur`) that must not block the foreground — the spawned
 // daemon picks up any queued work (e.g. the murmur outbox) once it boots.
 func StartDaemonNoWait() error {
+	return StartDaemonNoWaitForRepo("")
+}
+
+// StartDaemonNoWaitForRepo starts the daemon for repoRoot even when the caller
+// is in a different checkout. An empty root uses the current workspace.
+func StartDaemonNoWaitForRepo(repoRoot string) error {
 	if IsDaemonDisabled() {
 		return nil
 	}
-	return ensureDaemonImpl(false)
+	if repoRoot == "" {
+		return ensureDaemonImpl(false)
+	}
+	return daemonStartTarget{
+		repoRoot:    repoRoot,
+		workspaceID: RepoBasedWorkspaceID(repoRoot),
+		legacyID:    WorkspaceID(repoRoot),
+	}.ensure(false)
+}
+
+type daemonStartTarget struct {
+	repoRoot    string
+	workspaceID string
+	legacyID    string
+}
+
+func (t daemonStartTarget) state() DaemonState {
+	return getState(resolveSocketPathForRepo(t.repoRoot), PidPathForWorkspace(t.workspaceID))
 }
 
 // startLockTimeout bounds how long a caller waits for another process that is
@@ -181,7 +204,11 @@ func startLockTarget(workspaceID string) string {
 	return filepath.Join(filepath.Dir(PidPathForWorkspace(workspaceID)), "start-"+workspaceID)
 }
 
-// ensureDaemonImpl starts the daemon if it's not already running. When wait is
+func ensureDaemonImpl(wait bool) error {
+	return daemonStartTarget{workspaceID: CurrentWorkspaceID(), legacyID: LegacyWorkspaceID()}.ensure(wait)
+}
+
+// ensure starts the daemon if it's not already running. When wait is
 // true it blocks up to 2 seconds for the daemon to become responsive; when
 // false it returns as soon as the process is spawned (or a startup is already
 // in flight).
@@ -190,16 +217,16 @@ func startLockTarget(workspaceID string) string {
 // N hook processes observing "not running" in the same window each spawned a
 // daemon and the new daemons killed each other. A caller that cannot get the
 // lock never spawns: it waits (bounded) for the holder's daemon to come up.
-func ensureDaemonImpl(wait bool) error {
-	if IsRunning() {
+func (t daemonStartTarget) ensure(wait bool) error {
+	if t.state() == DaemonStateRunning {
 		return nil // already running on new (repo-based) socket
 	}
 
-	target := startLockTarget(CurrentWorkspaceID())
+	target := startLockTarget(t.workspaceID)
 	deadline := time.Now().Add(startLockTimeout)
 	for {
 		err := fileutil.WithFileLockTimeout(context.Background(), target, startLockPollTimeout, func() error {
-			return startDaemonLocked(wait)
+			return t.startLocked(wait)
 		})
 		var lockErr *fileutil.ErrLockTimeout
 		if !errors.As(err, &lockErr) {
@@ -209,7 +236,7 @@ func ensureDaemonImpl(wait bool) error {
 		if !wait {
 			return nil
 		}
-		if IsRunning() {
+		if t.state() == DaemonStateRunning {
 			return nil
 		}
 		if time.Now().After(deadline) {
@@ -218,24 +245,24 @@ func ensureDaemonImpl(wait bool) error {
 	}
 }
 
-// startDaemonLocked is the check-then-spawn sequence; callers must hold the
-// workspace start lock.
-func startDaemonLocked(wait bool) error {
+// startLocked is the check-then-spawn sequence. The caller holds the workspace start lock.
+func (t daemonStartTarget) startLocked(wait bool) error {
 	// re-check under the lock: the previous holder may have just finished
-	if IsRunning() {
+	state := t.state()
+	if state == DaemonStateRunning {
 		return nil
 	}
 
 	// A daemon may be alive but not yet listening on its socket (startup/throttle).
 	// Wait for it rather than killing it. Skip the wait if it's stuck (past the
 	// startup window) — that process needs to be killed and restarted.
-	if state := GetState(); state == DaemonStateStarting {
+	if state == DaemonStateStarting {
 		if !wait {
 			return nil // coming up — don't block, don't kill
 		}
 		for i := 0; i < 20; i++ {
 			time.Sleep(100 * time.Millisecond)
-			if state := GetState(); state != DaemonStateStarting {
+			if state := t.state(); state != DaemonStateStarting {
 				if state == DaemonStateRunning {
 					return nil
 				}
@@ -253,21 +280,24 @@ func startDaemonLocked(wait bool) error {
 	// Kill any stale daemon for this workspace before starting a new one.
 	// Reached when: daemon stopped, daemon stuck (past startup window), or
 	// wait loop expired. IPC stop will likely fail; SIGTERM is the fallback.
-	workspaceID := CurrentWorkspaceID()
-	supersede := liveDaemonRegistered(workspaceID)
-	if err := KillStaleDaemon(workspaceID); err != nil {
+	supersede := liveDaemonRegistered(t.workspaceID)
+	if err := KillStaleDaemon(t.workspaceID); err != nil {
 		return fmt.Errorf("failed to stop stale daemon: %w", err)
 	}
 
 	// migration: stop old path-based daemon if one exists on a legacy socket
-	stopLegacyDaemon()
-	stopPreMigrationDaemons()
+	stopLegacyDaemon(t.workspaceID, t.legacyID)
+	stopPreMigrationDaemons(t.workspaceID, t.legacyID)
 
-	pid, err := spawnDaemonFn(supersede)
+	spawn := spawnDaemonFn
+	if t.repoRoot != "" {
+		spawn = func(supersede bool) (int, error) { return spawnDaemonForRepo(t.repoRoot, supersede) }
+	}
+	pid, err := spawn(supersede)
 	if err != nil {
 		return err // nothing was marked, so state stays Stopped
 	}
-	markDaemonStarting(workspaceID, pid)
+	markDaemonStarting(t.workspaceID, pid)
 
 	if !wait {
 		return nil // spawned — caller does not need readiness
@@ -276,7 +306,7 @@ func startDaemonLocked(wait bool) error {
 	// wait for daemon to be ready (up to 2 seconds)
 	for i := 0; i < 20; i++ {
 		time.Sleep(100 * time.Millisecond)
-		if IsRunning() {
+		if t.state() == DaemonStateRunning {
 			return nil
 		}
 	}
@@ -316,25 +346,32 @@ func markDaemonStarting(workspaceID string, pid int) {
 // spawnDaemonProcess execs a detached daemon and returns its PID. supersede is
 // passed to the child so it skips the restart-loop history.
 func spawnDaemonProcess(supersede bool) (int, error) {
+	return spawnDaemonForRepo("", supersede)
+}
+
+func spawnDaemonForRepo(repoRoot string, supersede bool) (int, error) {
 	// get the path to the current executable
 	exe, err := selfexec.Path()
 	if err != nil {
 		return 0, fmt.Errorf("failed to get executable path: %w", err)
 	}
-	return startDaemonProcess(exe, supersede)
+	return startDaemonProcess(exe, repoRoot, supersede)
 }
 
 // startDaemonProcess execs exe as a detached daemon. Split from
 // spawnDaemonProcess so tests can drive it with a stand-in executable; the real
 // os.Executable() under `go test` is the test binary, which selfexec refuses.
-func startDaemonProcess(exe string, supersede bool) (int, error) {
-	logFile, err := OpenLog()
+func startDaemonProcess(exe, repoRoot string, supersede bool) (int, error) {
+	if repoRoot == "" {
+		repoRoot = findProjectRootForDaemon()
+	}
+	logFile, err := openLog(logPathsForRepo(repoRoot))
 	if err != nil {
 		return 0, err
 	}
 
 	// start daemon process
-	cmd := exec.Command(exe, buildDaemonArgs(resolveRepoName())...)
+	cmd := exec.Command(exe, buildDaemonArgs(repotools.GetRepoName(repoRoot))...)
 	proc.Detach(cmd)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
@@ -344,9 +381,7 @@ func startDaemonProcess(exe string, supersede bool) (int, error) {
 	// set CWD to project root so daemon computes correct repo-based workspace ID
 	// from .sageox/config.json (without this, subdirectory CWDs cause fallback
 	// to path-based hashing, creating duplicate daemons per clone/worktree)
-	if root := findProjectRootForDaemon(); root != "" {
-		cmd.Dir = root
-	}
+	cmd.Dir = repoRoot
 
 	if err := cmd.Start(); err != nil {
 		logFile.Close()
@@ -481,15 +516,6 @@ func buildDaemonArgs(repoName string) []string {
 	return args
 }
 
-// resolveRepoName returns the human-readable repo name (e.g., "owner/repo") for the CWD.
-func resolveRepoName() string {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return ""
-	}
-	return repotools.GetRepoName(cwd)
-}
-
 // findProjectRootForDaemon returns the project root for setting daemon CWD.
 // Uses canonical config.FindProjectRoot; falls back to os.Getwd if no .sageox/ found.
 // NOTE: must be called BEFORE StabilizeCWD() which changes cwd to $HOME.
@@ -508,9 +534,9 @@ func findProjectRootForDaemon() string {
 // stopPreMigrationDaemons stops daemons an older ox left listening in the
 // shared temp directory. dial authenticates the peer UID, so another user's
 // socket planted there is never trusted.
-func stopPreMigrationDaemons() {
-	ids := []string{CurrentWorkspaceID()}
-	if legacyID := LegacyWorkspaceID(); legacyID != ids[0] {
+func stopPreMigrationDaemons(currentID, legacyID string) {
+	ids := []string{currentID}
+	if legacyID != currentID {
 		ids = append(ids, legacyID)
 	}
 	for _, id := range ids {
@@ -551,10 +577,7 @@ var preMigrationStopWait = 500 * time.Millisecond
 // This handles migration from path-hash to repo_id-hash identity: when the new
 // repo-based ID differs from the old path-based ID, we stop the old daemon so
 // the new one can take over.
-func stopLegacyDaemon() {
-	legacyID := LegacyWorkspaceID()
-	currentID := CurrentWorkspaceID()
-
+func stopLegacyDaemon(currentID, legacyID string) {
 	// same hash means no migration needed (non-initialized repo, or hash collision)
 	if legacyID == currentID {
 		return

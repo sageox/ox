@@ -54,13 +54,13 @@ func TestStopPreMigrationDaemons_StopsConfirmedWorkspace(t *testing.T) {
 	cwd, err := os.Getwd()
 	require.NoError(t, err)
 	stops := startPreMigrationServer(t, cwd)
-	stopPreMigrationDaemons()
+	stopPreMigrationDaemons(CurrentWorkspaceID(), LegacyWorkspaceID())
 	require.Eventually(t, func() bool { return stops.Load() == 1 }, 2*time.Second, 20*time.Millisecond)
 }
 
 func TestStopPreMigrationDaemons_LeavesUnconfirmedWorkspace(t *testing.T) {
 	stops := startPreMigrationServer(t, "/somewhere/else")
-	stopPreMigrationDaemons()
+	stopPreMigrationDaemons(CurrentWorkspaceID(), LegacyWorkspaceID())
 	time.Sleep(100 * time.Millisecond)
 	require.Zero(t, stops.Load(), "a daemon reporting another workspace must not be stopped")
 }
@@ -75,7 +75,7 @@ func TestStopPreMigrationDaemons_IgnoresSymlinkedSocket(t *testing.T) {
 	real := socket + ".real"
 	require.NoError(t, os.Rename(socket, real))
 	require.NoError(t, os.Symlink(real, socket))
-	stopPreMigrationDaemons()
+	stopPreMigrationDaemons(CurrentWorkspaceID(), LegacyWorkspaceID())
 	time.Sleep(100 * time.Millisecond)
 	require.Zero(t, stops.Load(), "a symlinked pre-migration socket must not be stopped")
 }
@@ -91,6 +91,6 @@ func TestStopPreMigrationDaemons_SkipsDeadSocket(t *testing.T) {
 	ln.SetUnlinkOnClose(false)
 	require.NoError(t, ln.Close())
 
-	stopPreMigrationDaemons()
+	stopPreMigrationDaemons(CurrentWorkspaceID(), LegacyWorkspaceID())
 	require.Zero(t, stops.Load(), "a socket nobody answers on must be left alone")
 }

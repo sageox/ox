@@ -18,6 +18,7 @@ import (
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/identity"
 	"github.com/sageox/ox/internal/ledger"
+	"github.com/sageox/ox/internal/repotools"
 	"github.com/spf13/cobra"
 )
 
@@ -155,9 +156,14 @@ func runMurmur(cmd *cobra.Command, args []string) error {
 	}
 
 	scope, _ := cmd.Flags().GetString("scope")
-	targetDir, waitingForLedger, err := resolveMurmurTarget(projectRoot, scope)
+	target, err := resolveMurmurTarget(projectRoot, scope)
 	if err != nil {
 		return err
+	}
+
+	targetDir, waitingForLedger := target.path, target.waitingForLedger
+	if target.daemonRoot != "" {
+		projectRoot = target.daemonRoot
 	}
 
 	// resolve agent ID: flag > env > empty
@@ -228,7 +234,7 @@ func runMurmur(cmd *cobra.Command, args []string) error {
 		MurmurJSON: murmurJSON,
 	}
 
-	client := daemon.TryConnect()
+	client := daemon.TryConnectForRepo(target.daemonRoot)
 	if waitingForLedger && client == nil && daemon.IsDaemonDisabled() {
 		return errkind.Errorf(errkind.Daemon, "the Ledger is not cloned and the daemon cannot run here. Run 'ox murmur' from a checkout where the SageOx daemon can run.")
 	}
@@ -259,63 +265,74 @@ func runMurmur(cmd *cobra.Command, args []string) error {
 	captureMurmurPublished(projectRoot, murmur)
 	if waitingForLedger {
 		if client == nil {
-			if err := daemon.StartDaemonNoWait(); err != nil {
+			if err := daemon.StartDaemonNoWaitForRepo(target.daemonRoot); err != nil {
 				return errkind.Errorf(errkind.Daemon, "murmur %s is queued, but the daemon could not start: %w", id, err)
 			}
 		}
 		fmt.Fprintf(cmd.OutOrStdout(), "Murmur queued: %s. It will publish after the Ledger is cloned. Queued murmurs expire in %d hours.\n", id, ledger.MaxMurmurWindowHours)
 		return nil
 	}
-	_ = daemon.StartDaemonNoWait() // best-effort, non-blocking
+	_ = daemon.StartDaemonNoWaitForRepo(target.daemonRoot) // best-effort, non-blocking
 	slog.Info("murmur queued", "id", id.String(), "topic", topic, "importance", importance, "scope", scope)
 	fmt.Fprintf(cmd.OutOrStdout(), "Murmur queued (daemon starting, will sync shortly): %s\n", id.String())
 	return nil
 }
 
-// resolveMurmurTarget returns the checkout path and whether the Ledger still needs to be cloned.
-func resolveMurmurTarget(projectRoot, scope string) (path string, waitingForLedger bool, err error) {
+type murmurTarget struct {
+	path             string
+	waitingForLedger bool
+	// Empty uses the current workspace. Older linked worktrees need the owner
+	// explicitly because they have no repo ID to discover its daemon.
+	daemonRoot string
+}
+
+func resolveMurmurTarget(projectRoot, scope string) (murmurTarget, error) {
 	switch scope {
 	case "ledger":
 		local, err := config.LoadLocalConfig(projectRoot)
 		if err != nil {
-			return "", false, fmt.Errorf("load local config: %w", err)
+			return murmurTarget{}, fmt.Errorf("load local config: %w", err)
 		}
+		var path string
 		if local.Ledger != nil {
 			path = local.Ledger.Path
 			if gitutil.IsGitRepo(path) {
-				return path, false, nil
+				return murmurTarget{path: path}, nil
 			}
 		}
 		project, err := config.LoadProjectConfig(projectRoot)
 		if err != nil {
-			return "", false, fmt.Errorf("load project config: %w", err)
+			return murmurTarget{}, fmt.Errorf("load project config: %w", err)
 		}
 		if project.RepoID == "" {
 			// Older linked worktrees can predate SageOx registration and still
 			// share the main checkout's Ledger. The default resolver follows Git's
 			// common directory from the current checkout, so skip it for an
 			// explicit project override and require the Ledger to already exist.
-			if config.ResolveProjectRootOverride() == "" && findGitRoot() != "" {
-				if shared, err := ledger.DefaultPath(); err == nil && gitutil.IsGitRepo(shared) {
-					return shared, false, nil
+			if config.ResolveProjectRootOverride() == "" {
+				if owner, err := repotools.FindMainRepoRoot(repotools.VCSGit); err == nil {
+					shared := config.DefaultLedgerPath(config.GetRepoID(owner), endpoint.GetForProject(owner))
+					if shared != "" && gitutil.IsGitRepo(shared) {
+						return murmurTarget{path: shared, daemonRoot: owner}, nil
+					}
 				}
 			}
-			return "", false, errkind.Errorf(errkind.NotInitialized, "no Ledger configured. Run 'ox init' first.")
+			return murmurTarget{}, errkind.Errorf(errkind.NotInitialized, "no Ledger configured. Run 'ox init' first.")
 		}
 		if path == "" {
 			path = config.DefaultLedgerPath(project.RepoID, endpoint.GetForProject(projectRoot))
 		}
-		return path, !gitutil.IsGitRepo(path), nil
+		return murmurTarget{path: path, waitingForLedger: !gitutil.IsGitRepo(path)}, nil
 
 	case "team":
 		tc := config.FindRepoTeamContext(projectRoot)
 		if tc == nil {
-			return "", false, errkind.Errorf(errkind.NotInitialized, "no team context configured — run 'ox init' first")
+			return murmurTarget{}, errkind.Errorf(errkind.NotInitialized, "no team context configured — run 'ox init' first")
 		}
-		return tc.Path, false, nil
+		return murmurTarget{path: tc.Path}, nil
 
 	default:
-		return "", false, fmt.Errorf("invalid scope %q: must be ledger or team", scope)
+		return murmurTarget{}, fmt.Errorf("invalid scope %q: must be ledger or team", scope)
 	}
 }
 

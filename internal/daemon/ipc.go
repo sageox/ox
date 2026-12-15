@@ -2830,7 +2830,13 @@ func TryConnectForCheckout() *Client {
 // TryConnect attempts to connect to the daemon.
 // Returns the client if connected, nil otherwise.
 func TryConnect() *Client {
-	client := NewClientForCurrentRepo()
+	return TryConnectForRepo("")
+}
+
+// TryConnectForRepo attempts to connect to the daemon for repoRoot.
+// An empty root uses the current workspace.
+func TryConnectForRepo(repoRoot string) *Client {
+	client := NewClientForRepoWithTimeout(repoRoot, 50*time.Millisecond)
 	if err := client.Ping(); err != nil {
 		return nil
 	}

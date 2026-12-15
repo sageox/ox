@@ -50,7 +50,7 @@ func TestSetupFailures_CarryAKindAndDetail(t *testing.T) {
 	})
 
 	t.Run("murmur to a team with no Team Context", func(t *testing.T) {
-		_, _, err := resolveMurmurTarget(t.TempDir(), "team")
+		_, err := resolveMurmurTarget(t.TempDir(), "team")
 		assertFailureKind(t, err, errkind.NotInitialized, "no team context configured — run 'ox init' first")
 	})
 

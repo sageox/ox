@@ -39,22 +39,22 @@ func runMurmurDelete(cmd *cobra.Command, args []string) error {
 	murmurID := args[0]
 	scope, _ := cmd.Flags().GetString("scope")
 
-	targetDir, waitingForLedger, err := resolveMurmurTarget(projectRoot, scope)
+	target, err := resolveMurmurTarget(projectRoot, scope)
 	if err != nil {
 		return err
 	}
-	if waitingForLedger {
+	if target.waitingForLedger {
 		return errkind.Errorf(errkind.NotInitialized, "Ledger is not cloned. Run 'ox doctor --fix' or wait for the daemon to clone it.")
 	}
 
-	relPath, err := ledger.FindMurmur(targetDir, murmurID)
+	relPath, err := ledger.FindMurmur(target.path, murmurID)
 	if err != nil {
 		return err
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := commitMurmurDeletion(ctx, targetDir, relPath, murmurID); err != nil {
+	if err := commitMurmurDeletion(ctx, target.path, relPath, murmurID); err != nil {
 		return err
 	}
 

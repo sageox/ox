@@ -1156,9 +1156,12 @@ func pidForSocket(socketPath string) int {
 // This is the canonical way to check daemon status — prefer it over
 // the boolean helpers IsRunning/IsStarting, which are thin wrappers.
 func GetState() DaemonState {
+	return getState(resolveSocketPath(), PidPath())
+}
+
+func getState(socketPath, pidPath string) DaemonState {
 	// IPC ping is the authoritative check for a fully-running daemon.
 	// Uses resolveSocketPath to handle workspace ID drift across binary versions.
-	socketPath := resolveSocketPath()
 	client := &Client{socketPath: socketPath, timeout: 2 * time.Second}
 	if client.Ping() == nil {
 		return DaemonStateRunning
@@ -1183,7 +1186,7 @@ func GetState() DaemonState {
 	}
 
 	// No socket — check whether a process is alive via PID file.
-	data, err := os.ReadFile(PidPath())
+	data, err := os.ReadFile(pidPath)
 	if err != nil {
 		return DaemonStateStopped
 	}
@@ -1201,7 +1204,7 @@ func GetState() DaemonState {
 
 	// Process is alive but no socket yet (still initializing).
 	// Use PID file mtime to distinguish legitimate startup from stuck.
-	if info, err := os.Stat(PidPath()); err == nil {
+	if info, err := os.Stat(pidPath); err == nil {
 		if time.Since(info.ModTime()) > startupStuckThreshold {
 			return DaemonStateStuck
 		}
