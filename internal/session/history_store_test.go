@@ -306,6 +306,52 @@ func splitJSONL(data []byte) []string {
 
 // A watcher keeps its descriptor open. Replacing raw.jsonl while it holds
 // the lock would send all future turns to the old, unlinked file.
+func TestMergeHistoryOnlyPrependsVerifiableTurnsAfterPause(t *testing.T) {
+	root := setupRecordingTest(t, t.TempDir())
+	t.Chdir(root)
+	state, err := StartRecording(root, StartRecordingOptions{AgentID: "OxPrior", AdapterName: "generic"})
+	require.NoError(t, err)
+	require.NoError(t, UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *RecordingState) {
+		s.Lifecycle = []LifecycleEvent{{Action: LifecycleActionPause}}
+	}))
+	history := validCursorGuardHistory(state.AgentID)
+	earlier := state.StartedAt.Add(-time.Second)
+	history.Entries[0].Timestamp = earlier
+	history.Entries = append(history.Entries, HistoryEntry{Seq: 2, Type: "user", Content: "undated private turn"})
+
+	// An explicit import must succeed in full or leave the recording alone.
+	_, err = StoreCapturedHistory(history, state.AgentID, true)
+	require.ErrorContains(t, err, "before recording started")
+	require.Len(t, history.Entries, 2)
+
+	// A native adapter returns the whole conversation. Count and date only
+	// the verified prefix, and keep the pause after that prefix.
+	history.Meta.Source = HistorySourceAdapterImport
+	path, err := StoreCapturedHistory(history, state.AgentID, true)
+	require.NoError(t, err)
+	require.Equal(t, 1, history.Meta.MessageCount)
+	require.True(t, history.Meta.TimeRange.Latest.Equal(earlier))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(data), "prior planning")
+	require.NotContains(t, string(data), "undated private turn")
+	current, err := ReadRecordingStateFile(state.SessionPath)
+	require.NoError(t, err)
+	require.Equal(t, 1, current.Lifecycle[0].Seq)
+}
+
+func TestMergeHistoryRejectsChangedRecording(t *testing.T) {
+	dir := t.TempDir()
+	expected := &RecordingState{SessionPath: dir, SessionID: "original"}
+	for _, marker := range []string{"", "{", `{"session_id":"replacement"}`, `{"session_id":"original","entry_count":1,"history_stage":42,"history_entries":2}`} {
+		if marker != "" {
+			require.NoError(t, os.WriteFile(recordingStatePath(dir), []byte(marker), 0o600))
+		}
+		require.Error(t, mergeRecordingHistory(dir, validCursorGuardHistory("OxPrior"), t.TempDir(), expected))
+		require.NoFileExists(t, filepath.Join(dir, rawFilename))
+	}
+}
+
 func TestMergeHistoryRollsBackFailedCheckpoint(t *testing.T) {
 	root := setupRecordingTest(t, t.TempDir())
 	t.Chdir(root)

@@ -355,6 +355,10 @@ func TestSessionListWithoutMetaUsesDisplayName(t *testing.T) {
 }
 
 func TestSessionListDisplayNameInTable(t *testing.T) {
+	out := captureConfirmOutput(t, func() { printSessionRow(session.SessionInfo{Username: "sam@example.com"}, false, "Local User") })
+	assert.Contains(t, out, "sam")
+	assert.NotContains(t, out, "@example.com")
+	assert.NotContains(t, out, "Local User")
 	for _, name := range []string{"Sam @ Home", "André André André"} {
 		out := captureConfirmOutput(t, func() { printSessionRow(session.SessionInfo{}, false, name) })
 		assert.Contains(t, out, truncateCell(name, 14))
