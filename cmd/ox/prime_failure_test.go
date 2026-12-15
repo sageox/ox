@@ -57,3 +57,11 @@ func TestPrimeChildWithoutReport(t *testing.T) {
 	require.Contains(t, stderr.String(), "private")
 	require.Equal(t, "*exec.ExitError", postHogErrorDetail(err))
 }
+
+// A stale descriptor must never redirect a report to an unrelated file.
+func TestPrimeFailureInvalidDescriptor(t *testing.T) {
+	t.Setenv(primeFailureFD, "not-a-descriptor")
+	require.Nil(t, takePrimePipe())
+	require.Empty(t, os.Getenv(primeFailureFD))
+	require.Nil(t, openPrimePipe(^uintptr(0)))
+}
