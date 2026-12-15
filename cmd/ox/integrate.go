@@ -175,7 +175,7 @@ func runIntegrateInteractive() error {
 	}
 
 	// discover external adapters that are detected on this machine
-	var inactiveCodex bool
+	var codexWarning bool
 	for _, ea := range adapters.DiscoverExternalAdapters() {
 		if !ea.Detect() {
 			continue
@@ -188,12 +188,14 @@ func runIntegrateInteractive() error {
 		}
 		var installed bool
 		if adapterName == "codex" {
-			var location string
-			location, installed = codexHookLocation(ea, gitRoot)
-			if !installed && location != "" {
-				inactiveCodex = true
-				cli.PrintWarning("Codex hooks (" + location + "). Run ox doctor for details.")
-				continue
+			location, warning := codexHookLocation(ea, gitRoot)
+			installed = location != ""
+			if warning != "" {
+				codexWarning = true
+				cli.PrintWarning("Codex hooks (" + warning + "). Run ox doctor for details.")
+				if !installed {
+					continue
+				}
 			}
 			if installed {
 				defer cli.PrintInfo(codexHookTrustHint)
@@ -262,7 +264,7 @@ func runIntegrateInteractive() error {
 		}
 	}
 	if allInstalled {
-		if !inactiveCodex {
+		if !codexWarning {
 			fmt.Println("All detected AI coworkers are already integrated.")
 		}
 		for _, a := range agents {
@@ -709,13 +711,13 @@ func runIntegrateList(cmd *cobra.Command, args []string) error {
 		}
 		installed := false
 		if ea.Name() == "codex" {
-			var location string
-			location, installed = codexHookLocation(ea, gitRoot)
-			if location != "" {
-				label += " (" + location + ")"
-			}
+			location, warning := codexHookLocation(ea, gitRoot)
+			installed = location != ""
 			if installed {
-				label += " — installed, check hook trust with ox doctor"
+				label += " (" + location + ") — installed, check hook trust with ox doctor"
+			}
+			if warning != "" {
+				label += " (" + warning + ")"
 			}
 		} else if gitRoot != "" {
 			installed = checkExternalAdapterHooks(ea.Name(), false)

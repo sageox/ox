@@ -90,6 +90,17 @@ func TestIntegrateCodex_WorktreeAndUserHooks(t *testing.T) {
 	assert.NotContains(t, out, "check hook trust with ox doctor")
 	require.NoError(t, os.Mkdir(".codex", 0o755))
 	assert.Contains(t, list(), "(main checkout) — installed")
+
+	// Either file can fail inspection independently of the other.
+	userHooks := filepath.Join(home, "hooks.json")
+	require.NoError(t, os.WriteFile(userHooks, []byte("{"), 0o600))
+	out = list()
+	assert.Contains(t, out, "(main checkout) — installed")
+	assert.Contains(t, out, "cannot inspect user hooks")
+	warning = captureStderr(t, func() { out = interactive() })
+	assert.Contains(t, warning, "cannot inspect user hooks")
+	assert.Contains(t, out, "project skills")
+	require.NoError(t, os.Remove(userHooks))
 	require.NoError(t, os.Remove(".codex"))
 
 	// A symlink loop fails inspection even for a privileged test runner.
@@ -97,10 +108,6 @@ func TestIntegrateCodex_WorktreeAndUserHooks(t *testing.T) {
 	assert.Contains(t, list(), "cannot inspect worktree .codex")
 	assert.Contains(t, captureStderr(t, func() { interactive() }), "cannot inspect worktree .codex")
 	require.NoError(t, os.Remove(".codex"))
-	userHooks := filepath.Join(home, "hooks.json")
-	require.NoError(t, os.Mkdir(userHooks, 0o755))
-	assert.Contains(t, list(), "cannot inspect user hooks")
-	require.NoError(t, os.Remove(userHooks))
 
 	require.NoError(t, installCodexHooks(true))
 	assert.Contains(t, list(), "(user) — installed")
@@ -110,4 +117,11 @@ func TestIntegrateCodex_WorktreeAndUserHooks(t *testing.T) {
 	require.NoError(t, installAdapterInventory(worktree, "codex"))
 	assert.Contains(t, interactive(), "All detected AI coworkers are already integrated")
 	assert.NoDirExists(t, ".codex")
+
+	t.Chdir(mainRoot)
+	assert.Contains(t, list(), "(user and project) — installed")
+	require.NoError(t, os.WriteFile(filepath.Join(".codex", "hooks.json"), []byte("{"), 0o600))
+	out = list()
+	assert.Contains(t, out, "(user) — installed")
+	assert.Contains(t, out, "cannot inspect project hooks")
 }
