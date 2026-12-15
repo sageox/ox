@@ -125,22 +125,37 @@ var skillReconcileWaiting = func() {}
 // stopped on the error left its session unprimed and unrecorded, because
 // handleStart runs prime once and no later hook phase runs it. The holder is
 // reconciling the same repository, so once it finishes this call finds the
-// inventory current or brings it current itself. Past skillReconcileWait prime
-// still refuses, as it does for every other reconcile error.
+// inventory current or brings it current itself.
+//
+// Past skillReconcileWait prime PROCEEDS rather than refuses. Refusing cost the
+// session its recording: the SessionStart hook failed after the full wait and
+// every prompt up to the next manual prime was lost. The holder is reconciling
+// this same repository to the same policy, so it is the process that retires
+// any revoked content; losing a whole session's capture to its slowness is the
+// worse trade. Every other reconcile error still refuses. The outcome is logged
+// so a persistently slow holder is visible.
 //
 // The wait is counted from the first attempt that finds the other process, not
 // from the call: a slow first attempt must not use it up.
 func reconcileSkillInventoryForPrime(projectRoot string) (changed int, withheld []skillmanager.TeamSkillDecision, err error) {
 	var deadline time.Time
+	var waitStart time.Time
 	for {
 		changed, withheld, err = reconcileSkillInventoryIfStale(projectRoot)
 		if !errors.Is(err, skillmanager.ErrApplyInProgress) {
+			if !waitStart.IsZero() {
+				slog.Info("skills: reconcile lock released during prime wait",
+					"waited_ms", time.Since(waitStart).Milliseconds(), "outcome", "reconciled", "err", err)
+			}
 			return changed, withheld, err
 		}
 		if deadline.IsZero() {
-			deadline = time.Now().Add(skillReconcileWait)
+			waitStart = time.Now()
+			deadline = waitStart.Add(skillReconcileWait)
 		} else if !time.Now().Before(deadline) {
-			return changed, withheld, err
+			slog.Warn("skills: reconcile lock still held after prime wait, proceeding without reconcile",
+				"waited_ms", time.Since(waitStart).Milliseconds(), "outcome", "proceed_unreconciled")
+			return 0, nil, nil
 		}
 		skillReconcileWaiting()
 		time.Sleep(skillReconcilePoll)

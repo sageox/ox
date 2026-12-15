@@ -28,11 +28,12 @@ func holdFlock(t *testing.T, lockPath string) (release func()) {
 	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }
 }
 
-// TestReconcileSkillInventoryForPrime_StillRefusesWhenTheLockStaysHeld holds
-// the apply lock for longer than prime waits.
-// Failure prevented: prime waits forever on a stuck holder, or gives up
-// waiting and starts the session on an inventory nobody verified.
-func TestReconcileSkillInventoryForPrime_StillRefusesWhenTheLockStaysHeld(t *testing.T) {
+// TestReconcileSkillInventoryForPrime_ProceedsWhenTheLockStaysHeld holds the
+// apply lock for longer than prime waits.
+// Failure prevented: a session that starts while a peer ox process is slow to
+// finish reconciling is refused, so it never primes and never records, and
+// every prompt before the next manual prime is lost.
+func TestReconcileSkillInventoryForPrime_ProceedsWhenTheLockStaysHeld(t *testing.T) {
 	repoRoot, managedFile := installSkillsForTest(t)
 	removeManaged(t, managedFile)
 	setLockRevision(t, repoRoot, "revision-from-an-older-release")
@@ -46,11 +47,12 @@ func TestReconcileSkillInventoryForPrime_StillRefusesWhenTheLockStaysHeld(t *tes
 	waits := 0
 	skillReconcileWaiting = func() { waits++ }
 
-	changed, _, err := reconcileSkillInventoryForPrime(repoRoot)
-	require.ErrorIs(t, err, skillmanager.ErrApplyInProgress)
+	changed, withheld, err := reconcileSkillInventoryForPrime(repoRoot)
+	require.NoError(t, err, "a peer holding the reconcile lock must not refuse the prime")
 	assert.Zero(t, changed)
-	assert.Positive(t, waits, "prime must wait before it gives up")
-	assert.False(t, managedExists(t, managedFile), "a refused prime wrote managed files while another process held the lock")
+	assert.Empty(t, withheld)
+	assert.Positive(t, waits, "prime must wait before it proceeds")
+	assert.False(t, managedExists(t, managedFile), "prime wrote managed files while another process held the lock")
 }
 
 // TestReconcileSkillInventoryIfStale_FailsWhenAnotherProcessHoldsTheLock covers
