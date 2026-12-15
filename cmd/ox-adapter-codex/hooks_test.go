@@ -53,8 +53,25 @@ model = "gpt-5-codex"
 	hooksMap, _, err := readHooksFile(hooksPath)
 	require.NoError(t, err)
 	for _, event := range codexHookEvents {
-		assert.Truef(t, eventHasOxHook(hooksMap[event]), "%s is missing an ox hook", event)
+		assert.Truef(t, eventHasOxHook(event, hooksMap[event]), "%s is missing an ox hook", event)
 	}
+}
+
+// A current label can hide a command for the wrong event.
+func TestHandleInstallHooks_RepairsMisplacedCommand(t *testing.T) {
+	repo := t.TempDir()
+	installProject(t, repo)
+	path := resolveHooksPath(repo, "project")
+	hooks, raw, err := readHooksFile(path)
+	require.NoError(t, err)
+	hooks["SessionStart"][0].Hooks[0].Command = hookCommand("Stop")
+	require.NoError(t, writeHooksFile(path, hooks, raw, "project"))
+
+	resp := installProject(t, repo)
+	assert.Contains(t, resp.FilesWritten, path)
+	hooks, _, err = readHooksFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, hookCommand("SessionStart"), hooks["SessionStart"][0].Hooks[0].Command)
 }
 
 func TestHandleInstallHooks_PreservesTOMLFormattingDuringLegacyMigration(t *testing.T) {

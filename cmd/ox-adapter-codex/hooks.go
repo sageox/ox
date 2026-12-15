@@ -189,7 +189,7 @@ func handleCheckHooks(p adapterprotocol.HookParams) (*adapterprotocol.CheckHooks
 
 func hasAllHooks(hooks map[string][]codexHookEntry) bool {
 	for _, event := range codexHookEvents {
-		if !eventHasOxHook(hooks[event]) {
+		if !eventHasOxHook(event, hooks[event]) {
 			return false
 		}
 	}
@@ -434,15 +434,21 @@ func hookLabelsOutdated(hooks map[string][]codexHookEntry) bool {
 	return false
 }
 
-func eventHasOxHook(entries []codexHookEntry) bool {
+func eventHasOxHook(event string, entries []codexHookEntry) bool {
+	found := false
 	for _, entry := range entries {
 		for _, hook := range entry.Hooks {
-			if isOxCommand(hook.Command) {
-				return true
+			if !isOxCommand(hook.Command) {
+				continue
 			}
+			// A misplaced command needs repair even alongside a correct one.
+			if hook.Type != "command" || hook.Command != hookCommand(event) {
+				return false
+			}
+			found = true
 		}
 	}
-	return false
+	return found
 }
 
 func isOxCommand(cmd string) bool {
