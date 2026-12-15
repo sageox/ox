@@ -69,7 +69,9 @@ func TestIntegrateCodex_WorktreeAndUserHooks(t *testing.T) {
 		require.NoError(t, err)
 		return out
 	}
-	warning := captureStderr(t, func() { interactive() })
+	var out string
+	warning := captureStderr(t, func() { out = interactive() })
+	assert.NotContains(t, out, "[ ] OpenAI Codex CLI")
 	assert.Contains(t, warning, "ox integrate install --codex in the main checkout")
 	assert.Contains(t, warning, "this worktree has a .codex directory")
 	assert.Contains(t, warning, "ox integrate install --codex --user")
@@ -85,7 +87,7 @@ func TestIntegrateCodex_WorktreeAndUserHooks(t *testing.T) {
 		require.NoError(t, err)
 		return out
 	}
-	out := list()
+	out = list()
 	assert.Contains(t, out, "worktree missing .codex")
 	assert.NotContains(t, out, "check hook trust with ox doctor")
 	require.NoError(t, os.Mkdir(".codex", 0o755))
@@ -99,20 +101,22 @@ func TestIntegrateCodex_WorktreeAndUserHooks(t *testing.T) {
 	assert.Contains(t, out, "cannot inspect user hooks")
 	warning = captureStderr(t, func() { out = interactive() })
 	assert.Contains(t, warning, "cannot inspect user hooks")
-	assert.Contains(t, out, "project skills")
+	assert.Contains(t, out, "[ ] OpenAI Codex CLI project skills")
 	require.NoError(t, os.Remove(userHooks))
 	require.NoError(t, os.Remove(".codex"))
 
 	// A file where Codex expects a directory must not prompt a reinstall.
 	require.NoError(t, os.WriteFile(".codex", nil, 0o600))
 	assert.Contains(t, list(), "cannot inspect worktree .codex")
-	assert.Contains(t, captureStderr(t, func() { interactive() }), "cannot inspect worktree .codex")
+	warning = captureStderr(t, func() { out = interactive() })
+	assert.Contains(t, warning, "cannot inspect worktree .codex")
+	assert.NotContains(t, out, "[ ] OpenAI Codex CLI")
 	require.NoError(t, os.Remove(".codex"))
 
 	require.NoError(t, installCodexHooks(true))
 	assert.Contains(t, list(), "(user) — installed")
 	out = interactive()
-	assert.Contains(t, out, "project skills")
+	assert.Contains(t, out, "[ ] OpenAI Codex CLI project skills")
 	assert.Contains(t, out, "/hooks")
 	require.NoError(t, installAdapterInventory(worktree, "codex"))
 	assert.Contains(t, interactive(), "All detected AI coworkers are already integrated")
