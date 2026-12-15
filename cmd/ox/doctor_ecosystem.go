@@ -75,6 +75,7 @@ func latestReleaseRedirect(ctx context.Context) string {
 	}
 	req.Header.Set("User-Agent", useragent.String())
 	client := http.Client{
+		Timeout:       500 * time.Millisecond, // reserve half the deadline for the API
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	resp, err := client.Do(req)

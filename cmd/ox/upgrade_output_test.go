@@ -97,6 +97,26 @@ func TestUpgradeCurrentWithoutAPIQuota(t *testing.T) {
 	assert.Equal(t, tag, cached.LatestVersion)
 }
 
+// A stalled github.com must leave time to reach api.github.com.
+func TestUpgradeReleaseFallbackAfterTimeout(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits for the public release lookup to time out")
+	}
+	serveUpgradeGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Host {
+		case "github.com":
+			<-r.Context().Done()
+		case "api.github.com":
+			_, _ = io.WriteString(w, `{"tag_name":"v0.30.0"}`)
+		default:
+			t.Errorf("unexpected host %q", r.Host)
+		}
+	})
+	tag, err := getLatestGitHubRelease()
+	require.NoError(t, err)
+	assert.Equal(t, "v0.30.0", tag)
+}
+
 // A missing or untrusted redirect must fall back to the API, never select a version.
 func TestUpgradeReleaseFallback(t *testing.T) {
 	for _, tt := range []struct {
