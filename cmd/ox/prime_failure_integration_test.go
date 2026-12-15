@@ -18,6 +18,7 @@ import (
 // Failure prevented: the hook receives only an exit status, or a child writes
 // the telemetry report into the coworker's context instead of the private pipe.
 func TestPrimeFailureCLI(t *testing.T) {
+	skipIntegration(t)
 	bin := testguard.BuildOxBinary(t, repoPath("..", ".."))
 	dir := t.TempDir()
 	initGitRepo(t, dir)
