@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -67,9 +68,18 @@ func ProjectHookRoot(root string) string {
 	if info, err := os.Lstat(filepath.Join(root, ".git")); err != nil || !info.Mode().IsRegular() {
 		return root
 	}
-	out, err := exec.Command("git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
-	common := strings.TrimSpace(string(out))
-	if err != nil || !filepath.IsAbs(common) || filepath.Base(common) != ".git" {
+	cmd := exec.Command("git", "-C", root, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+	// An inherited GIT_DIR (for example from a Git hook) overrides -C.
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		return key == "GIT_DIR" || key == "GIT_COMMON_DIR" || key == "GIT_WORK_TREE" ||
+			key == "GIT_OBJECT_DIRECTORY" || key == "GIT_INDEX_FILE"
+	})
+	out, err := cmd.Output()
+	// A standalone --separate-git-dir checkout has a .git file too, but
+	// only a linked worktree has a private directory distinct from common.
+	private, common, ok := strings.Cut(strings.TrimSuffix(string(out), "\n"), "\n")
+	if err != nil || !ok || private == common || !filepath.IsAbs(common) || filepath.Base(common) != ".git" {
 		return root
 	}
 	return filepath.Dir(common)

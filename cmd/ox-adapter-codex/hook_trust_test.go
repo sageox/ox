@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/sageox/ox/internal/testguard"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -153,9 +154,12 @@ func TestDiagnoseWorktreeUsesMainCheckoutHooks(t *testing.T) {
 	} {
 		cmd := exec.Command("git", args...)
 		cmd.Dir = repo
+		cmd.Env = testguard.MinimalEnv([]string{"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1"})
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, string(out))
 	}
+	// A Git hook for another checkout must not redirect this diagnosis.
+	t.Setenv("GIT_DIR", filepath.Join(t.TempDir(), "other.git"))
 	installProject(t, worktree)
 	params := adapterprotocol.DiagnoseParams{RepoRoot: worktree, Scope: "project"}
 	result, err := handleDiagnose(params)

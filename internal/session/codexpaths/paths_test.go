@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/sageox/ox/internal/testguard"
 	"github.com/stretchr/testify/require"
 )
 
@@ -76,10 +77,14 @@ func TestProjectHookRootKeepsSeparateGitDirLocal(t *testing.T) {
 	require.Empty(t, ProjectHookRoot(""))
 	require.Equal(t, root, ProjectHookRoot(root))
 
-	cmd := exec.Command("git", "init", "-q", "--separate-git-dir", filepath.Join(t.TempDir(), "repo.git"))
-	cmd.Dir = root
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "%s", out)
-	require.FileExists(t, filepath.Join(root, ".git"))
-	require.Equal(t, root, ProjectHookRoot(root))
+	for _, name := range []string{"repo.git", ".git"} {
+		root := t.TempDir()
+		cmd := exec.Command("git", "--git-dir", filepath.Join(root, ".git"), "init", "-q", "--separate-git-dir", filepath.Join(t.TempDir(), name))
+		cmd.Dir = root
+		cmd.Env = testguard.MinimalEnv([]string{"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1"})
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		require.FileExists(t, filepath.Join(root, ".git"))
+		require.Equal(t, root, ProjectHookRoot(root), name)
+	}
 }
