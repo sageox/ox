@@ -30,6 +30,16 @@ const (
 	UnplaceableAfterCompaction
 )
 
+// CodexTailStart is the boundary a watcher, hook drain and recovery must
+// all use when reading a Codex tail. Retain earlier calls for redaction,
+// but never pair them with a new result or write them to the recording.
+func (r *RecordingState) CodexTailStart() time.Time {
+	if r.AdapterName == "codex" && r.WatchMode == "tail" {
+		return r.StartedAt
+	}
+	return time.Time{}
+}
+
 // Place decides where e falls against state's recording. It is the one
 // decision every capture path takes (the live batch, its hook and daemon
 // callers and the stop drain, and a writer replaying a recording,
@@ -50,6 +60,11 @@ const (
 func Place(state *RecordingState, e SessionEntry) Placement {
 	if state == nil {
 		return Recorded
+	}
+	// A Codex watcher may discover a resumed rollout after prime, without
+	// a starting offset. Honor the same time boundary as hook capture.
+	if start := state.CodexTailStart(); !start.IsZero() && !e.Timestamp.After(start) {
+		return OffTheRecord
 	}
 	if e.SourceEnd > 0 && e.SourceEnd <= state.StartOffset {
 		return OffTheRecord

@@ -151,6 +151,23 @@ func TestCustomToolResultsPairAcrossReads(t *testing.T) {
 	if newOffset != int64(len(calls)+len(outputs)) {
 		t.Fatalf("offset = %d, want %d", newOffset, len(calls)+len(outputs))
 	}
+
+	// A restart reads both batches at once. The first call was already
+	// present at recording start, so its new result needs its own timestamp.
+	params := adapterprotocol.ReadFromOffsetParams{SessionFile: path, RecordingStart: "2026-09-07T16:50:00Z"}
+	got, err := handleReadFromOffset(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.NewOffset != newOffset || len(got.Entries) != 3 || got.Entries[0].ToolOutput != "" ||
+		got.Entries[1].ToolOutput != "tests still running" || got.Entries[2].CallID != "custom-1" ||
+		got.Entries[2].Timestamp != "2026-09-07T16:50:03Z" || got.Entries[2].ToolOutput != "Script completed\nPASS" {
+		t.Fatalf("unexpected tool pairing across recording start: %+v", got)
+	}
+	params.RecordingStart = "invalid"
+	if _, err := handleReadFromOffset(params); err == nil {
+		t.Fatal("invalid recording boundary accepted")
+	}
 }
 
 // --- A. Direct lookup via agent_session_id ---

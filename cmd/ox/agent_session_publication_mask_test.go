@@ -7,11 +7,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sageox/ox/internal/agentinstance"
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/sageox/ox/internal/session/pipeline"
+	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/stretchr/testify/require"
 )
 
@@ -49,6 +51,41 @@ func requirePublicationMask(t *testing.T, path string, resume bool) {
 	} else {
 		require.NotContains(t, string(data), "public after resume")
 	}
+}
+
+func TestCapturePriorPreservesPauseMask(t *testing.T) {
+	root, state := setupLogTest(t)
+	rawPath := filepath.Join(state.SessionPath, ledgerFileRaw)
+	require.NoError(t, os.WriteFile(rawPath, []byte(pausedPublicationRaw), 0o600))
+	require.NoError(t, session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
+		s.EntryCount = 3
+		s.Lifecycle = publicationPauseLifecycle(true)
+	}))
+	prior := filepath.Join(root, "prior.jsonl")
+	inst := &agentinstance.Instance{AgentID: state.AgentID}
+	require.NoError(t, os.WriteFile(prior, []byte(`{"_meta":{"schema_version":"1"}}
+{"seq":1,"type":"user","content":"private conversation during pause"}`), 0o600))
+	require.ErrorContains(t, runAgentSessionCapturePrior(inst, []string{"--file", prior}), "before recording started")
+	earlier := state.StartedAt.Add(-time.Minute)
+	history := session.ConvertProtocolEntriesToHistory([]adapterprotocol.RawEntry{
+		{Role: "user", Timestamp: earlier.Format(time.RFC3339Nano), Content: "earlier turn"},
+		{Role: "user", Timestamp: state.StartedAt.Format(time.RFC3339Nano), Content: "already recorded"},
+		{Role: "user", Content: pausedPublicationContent},
+	}, state.AgentID, "claude-code")
+	result, err := session.CapturePriorFromHistory(history, session.CaptureOptions{AgentID: state.AgentID, MergeWithActive: true})
+	require.NoError(t, err)
+	require.Equal(t, 1, result.EntryCount)
+	require.NotNil(t, result.TimeRange)
+	require.True(t, result.TimeRange.Latest.Equal(earlier))
+	current, err := session.ReadRecordingStateFile(state.SessionPath)
+	require.NoError(t, err)
+	snapshot, _, err := stagePublicationMask(rawPath, root, current)
+	require.NoError(t, err)
+	requirePublicationMask(t, snapshot, true)
+	data, err := os.ReadFile(snapshot)
+	require.NoError(t, err)
+	require.Contains(t, string(data), "earlier turn")
+	require.NotContains(t, string(data), "already recorded")
 }
 
 func TestIncrementalPublicationMasksPausedRawAndArtifacts(t *testing.T) {

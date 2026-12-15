@@ -35,14 +35,29 @@ func runAgentSessionCapturePrior(inst *agentinstance.Instance, args []string) er
 
 	projectRoot := mustFindProjectRoot()
 
+	state, err := session.LoadRecordingStateForAgent(projectRoot, inst.AgentID)
+	if err != nil {
+		return fmt.Errorf("capture-prior: load recording: %w", err)
+	}
 	opts := session.CaptureOptions{
 		AgentID:         inst.AgentID,
 		Title:           title,
-		MergeWithActive: session.IsRecordingForAgent(projectRoot, inst.AgentID),
+		MergeWithActive: state != nil,
+	}
+	// Merging replaces raw.jsonl. Ask the watcher to release its writer
+	// before the merge takes the same lock and reopen it even on failure.
+	// Native Cursor recordings reject history merges, so leave them alone.
+	if state != nil && state.WatchMode == "tail" && state.AdapterName != "cursor" {
+		stopSessionWatch(state)
+		defer func() {
+			current, err := session.LoadRecordingStateForAgent(projectRoot, inst.AgentID)
+			if err == nil && current != nil && current.SessionID == state.SessionID && current.StoppedAt == nil {
+				sendSessionWatchStart(current, projectRoot)
+			}
+		}()
 	}
 
 	var result *session.CaptureResult
-	var err error
 
 	// try adapter-based capture first (unless explicit --file was given)
 	if filePath == "" && !isStdinPiped() {
@@ -78,7 +93,7 @@ func runAgentSessionCapturePrior(inst *agentinstance.Instance, args []string) er
 func capturePriorViaAdapter(inst *agentinstance.Instance, projectRoot string, opts session.CaptureOptions, sessionID, adapterName string) (*session.CaptureResult, error) {
 	// resolve native session ID and active coworker type from environment / instance
 	var preferredAgent string
-	if agent := agentx.CurrentAgent(); agent != nil {
+	if agent := currentSessionAgent(); agent != nil {
 		preferredAgent = string(agent.Type())
 		if sessionID == "" && agent.SupportsSession() {
 			sessionID = agent.SessionID(agentx.NewSystemEnvironment())

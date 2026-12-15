@@ -148,7 +148,7 @@ func TestChildKeepsTheParentSessionChosenWhenTheParentIsReplaced(t *testing.T) {
 	t.Setenv("SAGEOX_AGENT_ID", "OxParent")
 	t.Setenv("OX_PARENT_PID", strconv.Itoa(os.Getpid()))
 
-	parent := inheritedParentOf(projectRoot, "OxChild")
+	parent := inheritedParentOf(projectRoot, "OxChild", "claude-code", "child-session")
 	require.Equal(t, chosenID, parent.SessionID, "harness: the parent is chosen with its session id")
 	// /clear replaces the parent's recording before the child's recording starts
 	require.NoError(t, session.UpdateRecordingStateForAgent(projectRoot, "OxParent", func(s *session.RecordingState) { s.SessionID = replacementID }))
@@ -179,7 +179,7 @@ func TestAPauseReachesEveryAgentDownTheLaunchChain(t *testing.T) {
 			// the child, launched from the paused parent, runs as this process
 			t.Setenv("SAGEOX_AGENT_ID", "OxParent")
 			t.Setenv("OX_PARENT_PID", strconv.Itoa(os.Getpid()))
-			child := startSessionRecordingUnlocked(projectRoot, "OxChild", childAgent, inheritedParentOf(projectRoot, "OxChild"), "", "child-session", nil)
+			child := startSessionRecordingUnlocked(projectRoot, "OxChild", childAgent, inheritedParentOf(projectRoot, "OxChild", childAgent, "child-session"), "", "child-session", nil)
 			require.NotNil(t, child)
 			require.False(t, child.Recording, "harness: a paused parent's child skips recording")
 
@@ -191,7 +191,7 @@ func TestAPauseReachesEveryAgentDownTheLaunchChain(t *testing.T) {
 				grandchildPID = os.Getpid()
 			}
 			t.Setenv("OX_PARENT_PID", strconv.Itoa(grandchildPID))
-			grandchild := startSessionRecording(projectRoot, "OxGrandchild", "claude-code", inheritedParentOf(projectRoot, "OxGrandchild"), "", "grandchild-session")
+			grandchild := startSessionRecording(projectRoot, "OxGrandchild", "claude-code", inheritedParentOf(projectRoot, "OxGrandchild", "claude-code", "grandchild-session"), "", "grandchild-session")
 
 			require.NotNil(t, grandchild)
 			assert.False(t, grandchild.Recording, "the grandchild of a paused parent recorded")
@@ -213,7 +213,7 @@ func TestAnEndedLaunchersPauseReachesNobody(t *testing.T) {
 	t.Setenv("SAGEOX_AGENT_ID", "OxEnded")
 	t.Setenv("OX_PARENT_PID", strconv.Itoa(os.Getpid()))
 
-	status := startSessionRecording(projectRoot, "OxLater", "claude-code", inheritedParentOf(projectRoot, "OxLater"), "", "later-session")
+	status := startSessionRecording(projectRoot, "OxLater", "claude-code", inheritedParentOf(projectRoot, "OxLater", "claude-code", "later-session"), "", "later-session")
 
 	require.NotNil(t, status)
 	require.True(t, status.Recording, "a dead launcher's pause stopped an unrelated agent from recording")
@@ -248,7 +248,7 @@ func TestAPausedParentsPauseHoldsDownTheChainUntilUnpaused(t *testing.T) {
 
 			t.Setenv("SAGEOX_AGENT_ID", "OxParent")
 			t.Setenv("OX_PARENT_PID", strconv.Itoa(os.Getpid()))
-			child := startSessionRecordingUnlocked(projectRoot, "OxChild", tc.childAgent, inheritedParentOf(projectRoot, "OxChild"), "", "child-conversation", nil)
+			child := startSessionRecordingUnlocked(projectRoot, "OxChild", tc.childAgent, inheritedParentOf(projectRoot, "OxChild", tc.childAgent, "child-conversation"), "", "child-conversation", nil)
 			require.NotNil(t, child)
 			require.False(t, child.Recording, "harness: a paused parent's child skips recording")
 
@@ -256,7 +256,7 @@ func TestAPausedParentsPauseHoldsDownTheChainUntilUnpaused(t *testing.T) {
 				t.Helper()
 				t.Setenv("SAGEOX_AGENT_ID", "OxChild")
 				t.Setenv("OX_PARENT_PID", strconv.Itoa(os.Getpid()))
-				return startSessionRecording(projectRoot, agentID, "claude-code", inheritedParentOf(projectRoot, agentID), "", agentID+"-session")
+				return startSessionRecording(projectRoot, agentID, "claude-code", inheritedParentOf(projectRoot, agentID, "claude-code", agentID+"-session"), "", agentID+"-session")
 			}
 			paused := launch("OxGrandchild")
 			require.NotNil(t, paused)
@@ -283,7 +283,7 @@ func TestARootsPauseHoldsThroughItsClearHandoff(t *testing.T) {
 
 	t.Setenv("SAGEOX_AGENT_ID", "OxParent")
 	t.Setenv("OX_PARENT_PID", strconv.Itoa(os.Getpid()))
-	child := startSessionRecordingUnlocked(projectRoot, "OxChild", "claude-code", inheritedParentOf(projectRoot, "OxChild"), "", "child-session", nil)
+	child := startSessionRecordingUnlocked(projectRoot, "OxChild", "claude-code", inheritedParentOf(projectRoot, "OxChild", "claude-code", "child-session"), "", "child-session", nil)
 	require.NotNil(t, child)
 	require.False(t, child.Recording, "harness: a paused parent's child skips recording")
 
@@ -291,7 +291,7 @@ func TestARootsPauseHoldsThroughItsClearHandoff(t *testing.T) {
 	// its pause marker and its agent process remain
 	require.NoError(t, session.ClearRecordingStateForAgent(projectRoot, "OxParent"))
 	t.Setenv("SAGEOX_AGENT_ID", "OxChild")
-	grandchild := startSessionRecording(projectRoot, "OxGrandchild", "claude-code", inheritedParentOf(projectRoot, "OxGrandchild"), "", "grandchild-session")
+	grandchild := startSessionRecording(projectRoot, "OxGrandchild", "claude-code", inheritedParentOf(projectRoot, "OxGrandchild", "claude-code", "grandchild-session"), "", "grandchild-session")
 
 	require.NotNil(t, grandchild)
 	assert.False(t, grandchild.Recording, "an agent launched during the root's /clear handoff recorded")
