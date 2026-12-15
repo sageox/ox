@@ -69,6 +69,7 @@ func (m *SessionWatcherManager) SetLiveDrainer(fn func(sessionDir string)) {
 // activeWatcher tracks a running TailWatcher goroutine.
 type activeWatcher struct {
 	cancel      context.CancelFunc
+	stopping    bool // protected by the manager mutex
 	done        chan struct{}
 	drain       chan struct{} // coalesced best-effort drain requests
 	sessionName string
@@ -126,6 +127,13 @@ func (m *SessionWatcherManager) startWatchAt(
 	sessionName, sessionFile, adapterName, ledgerPath, cachePath string, offset int64,
 ) error {
 	m.mu.Lock()
+	// A one-way IPC stop can still be draining when the restart arrives.
+	// Let the canceled writer exit before reloading its final checkpoint.
+	for old := m.watchers[sessionName]; old != nil && old.stopping; old = m.watchers[sessionName] {
+		m.mu.Unlock()
+		<-old.done
+		m.mu.Lock()
+	}
 	defer m.mu.Unlock()
 
 	if m.stopped {
@@ -248,6 +256,9 @@ func (m *SessionWatcherManager) startWatchAt(
 func (m *SessionWatcherManager) StopWatch(sessionName string) {
 	m.mu.Lock()
 	aw, ok := m.watchers[sessionName]
+	if ok {
+		aw.stopping = true
+	}
 	m.mu.Unlock()
 
 	if ok {
