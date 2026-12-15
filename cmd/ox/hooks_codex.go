@@ -1,6 +1,6 @@
 package main
 
-const codexHookTrustHint = "In Codex, run /hooks to review and trust the SageOx hooks before they can run."
+const codexHookTrustHint = "In Codex, run /hooks to review and trust the SageOx hooks you approve. With auto-recording on, start a new Codex session and check ox session status."
 
 // installCodexHooks delegates to the external ox-adapter-codex binary.
 func installCodexHooks(user bool) error {

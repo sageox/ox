@@ -7,7 +7,9 @@ package codexpaths
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 )
 
 // ErrNoHome is a Codex home that cannot be resolved: no CODEX_HOME, and no
@@ -34,4 +36,22 @@ func SessionsDir(userHome string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(home, "sessions"), nil
+}
+
+// ProjectHookRoot returns the checkout Codex reads project hook declarations
+// from. In a linked worktree, ordinary settings still come from the worktree.
+// Only use this for diagnosis, never to redirect an install or uninstall.
+func ProjectHookRoot(root string) string {
+	if root == "" {
+		return root
+	}
+	if info, err := os.Lstat(filepath.Join(root, ".git")); err != nil || !info.Mode().IsRegular() {
+		return root
+	}
+	out, err := exec.Command("git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+	common := strings.TrimSpace(string(out))
+	if err != nil || !filepath.IsAbs(common) || filepath.Base(common) != ".git" {
+		return root
+	}
+	return filepath.Dir(common)
 }

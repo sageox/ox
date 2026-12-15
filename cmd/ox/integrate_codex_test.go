@@ -45,6 +45,11 @@ func TestIntegrateCodex_TrustGuidanceRequiresSuccessfulInstall(t *testing.T) {
 			assert.FileExists(t, filepath.Join(root, ".codex", "hooks.json"))
 			assert.Contains(t, output, "Installed Codex hooks")
 			assert.Contains(t, output, "/hooks to review and trust the SageOx hooks")
+			assert.Contains(t, output, "new Codex session")
+			assert.Contains(t, output, "ox session status")
+			output = captureStdoutForPlanCLI(t, func() { err = runIntegrateList(integrateListCmd, nil) })
+			require.NoError(t, err)
+			assert.Contains(t, output, "check hook trust with ox doctor")
 		})
 	}
 }

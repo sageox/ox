@@ -129,11 +129,12 @@ func TestHookLabels_DoctorOffersScopedRefresh(t *testing.T) {
 					slug += "-user"
 					argv = append(argv, "--user")
 				}
-				require.Len(t, result.Issues, 1)
-				assert.Equal(t, slug, result.Issues[0].Slug)
-				assert.Equal(t, argv, result.Issues[0].FixArgv)
-				assert.True(t, result.Issues[0].FixSafe)
-				assert.Contains(t, result.Issues[0].Detail, "review")
+				require.Len(t, result.Issues, 2)
+				assert.Equal(t, "codex:hook-readiness-"+scope, result.Issues[0].Slug)
+				assert.Equal(t, slug, result.Issues[1].Slug)
+				assert.Equal(t, argv, result.Issues[1].FixArgv)
+				assert.True(t, result.Issues[1].FixSafe)
+				assert.Contains(t, result.Issues[1].Detail, "review")
 				after, err := os.ReadFile(path)
 				require.NoError(t, err)
 				assert.Equal(t, before, after, "diagnosis must be read-only")
@@ -141,8 +142,8 @@ func TestHookLabels_DoctorOffersScopedRefresh(t *testing.T) {
 				require.NoError(t, err)
 				result, err = handleDiagnose(adapterprotocol.DiagnoseParams{RepoRoot: params.RepoRoot, Scope: scope})
 				require.NoError(t, err)
-				assert.True(t, result.OK)
-				assert.Empty(t, result.Issues)
+				require.Len(t, result.Issues, 1)
+				assert.Equal(t, "codex:hook-readiness-"+scope, result.Issues[0].Slug, "refresh must not grant trust")
 			})
 		}
 	}

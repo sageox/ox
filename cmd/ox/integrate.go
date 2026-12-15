@@ -15,6 +15,7 @@ import (
 	"github.com/sageox/ox/internal/constants"
 	"github.com/sageox/ox/internal/pet"
 	"github.com/sageox/ox/internal/session/adapters"
+	"github.com/sageox/ox/internal/session/codexpaths"
 	"github.com/sageox/ox/internal/tips"
 	"github.com/sageox/ox/internal/ui"
 	"github.com/sageox/ox/internal/version"
@@ -681,10 +682,26 @@ func runIntegrateList(cmd *cobra.Command, args []string) error {
 			label = info.DisplayName
 		}
 		installed := false
-		if gitRoot != "" {
+		if ea.Name() == "codex" {
+			if gitRoot != "" && (&CodexAgent{}).DetectProject() {
+				root := codexpaths.ProjectHookRoot(gitRoot)
+				status, err := ea.CheckHooks(root, "project")
+				installed = err == nil && status.Installed
+				if installed && root != gitRoot {
+					label += " (main checkout)"
+				}
+			}
+			if !installed && hasCodexHooks(true) {
+				installed = true
+				label += " (user)"
+			}
+			if installed {
+				label += " — installed, check hook trust with ox doctor"
+			}
+		} else if gitRoot != "" {
 			installed = checkExternalAdapterHooks(ea.Name(), false)
 		}
-		printAgentStatus(label, installed, gitRoot == "")
+		printAgentStatus(label, installed, gitRoot == "" && !installed)
 	}
 
 	// OpenCode (built-in detection)

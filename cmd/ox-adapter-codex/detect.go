@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 
+	"github.com/sageox/ox/internal/session/codexpaths"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 )
 
@@ -15,17 +16,16 @@ func handleDetect() (*adapterprotocol.DetectResponse, error) {
 		return &adapterprotocol.DetectResponse{Detected: true, Reason: "found codex in PATH"}, nil
 	}
 
-	home, err := os.UserHomeDir()
+	sessionsDir, err := codexSessionsDir()
 	if err != nil {
 		return &adapterprotocol.DetectResponse{Detected: false, Reason: "cannot determine home directory"}, nil
 	}
 
-	sessionsDir := filepath.Join(home, ".codex", "sessions")
 	if info, err := os.Stat(sessionsDir); err == nil && info.IsDir() {
-		return &adapterprotocol.DetectResponse{Detected: true, Reason: "found ~/.codex/sessions/"}, nil
+		return &adapterprotocol.DetectResponse{Detected: true, Reason: "found Codex sessions directory"}, nil
 	}
 
-	return &adapterprotocol.DetectResponse{Detected: false, Reason: "codex executable and ~/.codex/sessions/ not found"}, nil
+	return &adapterprotocol.DetectResponse{Detected: false, Reason: "codex executable and Codex sessions directory not found"}, nil
 }
 
 // projectUsesCodex reports whether a repo has opted into Codex, mirroring
@@ -51,11 +51,32 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 	}
 
 	var issues []adapterprotocol.DiagnoseIssue
-	for _, scope := range []string{"project", "user"} {
-		if scope == "project" && p.RepoRoot == "" {
+	root := codexpaths.ProjectHookRoot(p.RepoRoot)
+	home, _ := os.UserHomeDir()
+	userDir, _ := codexpaths.Home(home)
+	// Codex canonicalizes an explicit CODEX_HOME before building state keys.
+	if os.Getenv("CODEX_HOME") != "" {
+		if resolved, err := filepath.EvalSymlinks(userDir); err == nil {
+			userDir = resolved
+		}
+	}
+	states, problem := hookPreferences(userDir, p.RepoRoot)
+	userInstalled := false
+	for _, scope := range []string{"user", "project"} {
+		hooksPath := filepath.Join(userDir, codexHooksFileName)
+		if scope == "project" {
+			if root == "" || !projectUsesCodex(p.RepoRoot) {
+				continue
+			}
+			hooksPath = resolveHooksPath(root, scope)
+		} else if userDir == "" {
 			continue
 		}
-		hooksPath := resolveHooksPath(p.RepoRoot, scope)
+		linked := scope == "project" && root != p.RepoRoot
+		location := scope
+		if linked {
+			location = "main checkout"
+		}
 		hooks, _, err := readHooksFile(hooksPath)
 		if err != nil {
 			slug := "codex:hooks-invalid"
@@ -65,31 +86,31 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 			issues = append(issues, adapterprotocol.DiagnoseIssue{
 				Slug:     slug,
 				Severity: "warning",
-				Title:    "Codex hook file could not be parsed (" + scope + ")",
+				Title:    "Codex hook file could not be parsed (" + location + ")",
 				Detail:   fmt.Sprintf("Repair %s before refreshing SageOx hooks: %v", hooksPath, err),
 			})
 			continue
 		}
-		// A CLI on PATH is not consent to create project configuration.
-		if scope == "project" && projectUsesCodex(p.RepoRoot) {
-			hooksOK := true
-			for _, event := range codexHookEvents {
-				if !eventHasOxHook(hooks[event]) {
-					hooksOK = false
-					break
-				}
+		if issue := hookReadiness(hooksPath, location, hooks, states, problem); issue != nil {
+			issues = append(issues, *issue)
+		}
+		if scope == "user" {
+			userInstalled = hasAllHooks(hooks)
+		} else if !userInstalled && !hasAllHooks(hooks) {
+			issue := adapterprotocol.DiagnoseIssue{
+				Slug:     "codex:hooks-missing",
+				Severity: "warning",
+				Title:    "ox hooks not installed for Codex CLI",
+				Detail:   "Codex CLI hooks are not configured for this project.",
 			}
-			if !hooksOK {
-				issues = append(issues, adapterprotocol.DiagnoseIssue{
-					Slug:     "codex:hooks-missing",
-					Severity: "warning",
-					Title:    "ox hooks not installed for Codex CLI",
-					Detail:   "Codex CLI hooks are not configured for this project.",
-					Fix:      "ox integrate install --codex",
-					FixArgv:  []string{"ox", "integrate", "install", "--codex"},
-					FixSafe:  true,
-				})
+			if linked {
+				issue.Detail = "Codex reads " + hooksPath + ". Run ox integrate install --codex in the main checkout, then review the hooks with /hooks."
+			} else {
+				issue.Fix = "ox integrate install --codex"
+				issue.FixArgv = []string{"ox", "integrate", "install", "--codex"}
+				issue.FixSafe = true
 			}
+			issues = append(issues, issue)
 		}
 		if !hookLabelsOutdated(hooks) {
 			continue
@@ -102,14 +123,19 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 			fix += " --user"
 			argv = append(argv, "--user")
 		}
+		detail := "Refresh the labels so Codex explains each SageOx hook. Updated definitions require review and trust in Codex again."
+		if linked {
+			detail = "Run ox integrate install --codex in the main checkout, then review the updated labels with /hooks."
+			fix, argv = "", nil
+		}
 		issues = append(issues, adapterprotocol.DiagnoseIssue{
 			Slug:     slug,
 			Severity: "warning",
-			Title:    "SageOx hook labels need updating (" + scope + ")",
-			Detail:   "Refresh the labels so Codex explains each SageOx hook. Updated definitions require review and trust in Codex again.",
+			Title:    "SageOx hook labels need updating (" + location + ")",
+			Detail:   detail,
 			Fix:      fix,
 			FixArgv:  argv,
-			FixSafe:  true,
+			FixSafe:  !linked,
 		})
 	}
 	if p.RepoRoot != "" {

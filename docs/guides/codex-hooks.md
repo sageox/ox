@@ -1,7 +1,7 @@
 # SageOx hooks in Codex
 
 SageOx installs six local lifecycle hooks in `.codex/hooks.json` (project
-scope) or `~/.codex/hooks.json` (user scope). Each runs
+scope) or `$CODEX_HOME/hooks.json` (user scope, normally `~/.codex/hooks.json`). Each runs
 `AGENT_ENV=codex ox agent hook <event>`. These are local commands, not incoming
 webhooks.
 
@@ -30,15 +30,39 @@ is available. The inactive pre-tool phase exits before that step. All hooks
 exit quietly if SageOx is not initialized. A label does not change any of these
 behaviors.
 
+## Install and verify recording
+
+Choose one scope. Codex can run duplicate hooks if both scopes register the
+same command.
+
+- **Project** — Run `ox integrate install --codex` in the main checkout.
+  In a linked Git worktree such as a Conductor workspace, Codex can load the
+  main checkout's hooks for the trusted project layer. Review the source path
+  shown by `ox doctor` and open Codex in the main checkout for review.
+- **User** — Run `ox integrate install --codex --user` once for the Codex
+  home your client uses. Review the user hooks once with `/hooks`. Unchanged
+  user hooks then apply across repositories and worktrees using that home.
+  This leaves project hooks and their separate trust decisions in place.
+
+`ox integrate list` reports installation. Automatic recording also requires
+Codex to run `SessionStart`. Even with recording and publishing set to
+`auto`, an untrusted or disabled hook can leave nothing to publish.
+
+1. Run `ox doctor` in the affected checkout with the same `CODEX_HOME` as
+   your client. It checks the installed SageOx commands against saved user
+   trust and flags changed definitions and disabled hooks. Review any
+   `features.hooks = false` setting in the file it identifies.
+2. In Codex, open `/hooks` and review the source and commands. Enable and
+   trust only the hooks you approve. Project hooks also require a trusted
+   project. Session overrides and managed policies can affect what runs.
+3. **Start a new Codex session** in the affected checkout. With automatic
+   recording on, send a prompt and run `ox session status` there to confirm
+   an active recording. After closing the session, check `ox session list`.
+
 ## Updating existing installations
 
-After installing an updated `ox` **and its bundled Codex adapter**, run:
-
-```sh
-ox integrate install --codex
-# For an existing user-wide installation:
-ox integrate install --codex --user
-```
+After updating `ox` and its bundled Codex adapter, repeat the install command
+for your chosen scope.
 
 The installer replaces existing SageOx handlers in place and adds missing
 events. Repeated installs produce the same configuration. Other integrations'
@@ -77,10 +101,10 @@ asks to run it outside the sandbox, up front, instead of failing inside it.
 | `ox session push-summary` | It takes arbitrary `--session-dir` paths. |
 | `ox agent prime` | It rewrites a file under `.sageox/agent_instances`, inside a workspace the agent controls. Allow it only once that store refuses symlinks. |
 
-Codex applies the strictest matching rule, so another rules file cannot loosen
-this one. To allow priming without a prompt, delete the `ox-managed` line at the
-top of the file and change `decision` to `"allow"`: ox then never touches the
-file again.
+A client with `approval_policy = "never"` cannot approve the prompt for
+a direct `ox agent prime` command. Hook trust and command approval are
+separate. Reviewing hooks does not change that policy. Unattended priming
+needs separate hardening of the instance store before relaxing the rule.
 
 Codex reads rules at startup, so restart Codex after installing. It loads
 project rules only for a trusted project. A rule matches the word `ox`, so Codex

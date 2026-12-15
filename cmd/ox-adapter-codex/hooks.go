@@ -167,21 +167,20 @@ func handleCheckHooks(p adapterprotocol.HookParams) (*adapterprotocol.CheckHooks
 		}, nil
 	}
 
-	for _, event := range codexHookEvents {
-		if !eventHasOxHook(hooksMap[event]) {
-			return &adapterprotocol.CheckHooksResponse{
-				Installed: false,
-				Scope:     p.Scope,
-				HookFiles: []string{hooksPath},
-			}, nil
-		}
-	}
-
 	return &adapterprotocol.CheckHooksResponse{
-		Installed: true,
+		Installed: hasAllHooks(hooksMap),
 		Scope:     p.Scope,
 		HookFiles: []string{hooksPath},
 	}, nil
+}
+
+func hasAllHooks(hooks map[string][]codexHookEntry) bool {
+	for _, event := range codexHookEvents {
+		if !eventHasOxHook(hooks[event]) {
+			return false
+		}
+	}
+	return true
 }
 
 // --- uninstall ---
@@ -446,7 +445,9 @@ func isOxCommand(cmd string) bool {
 
 // --- config.toml legacy feature migration ---
 
-var legacyFeatureFlagAssignment = regexp.MustCompile(`^codex_hooks\s*=\s*(?:true|false)\s*(?:#.*)?$`)
+// Older installers enabled hooks. Removing an explicit false would silently
+// re-enable hooks on refresh or doctor --fix.
+var legacyFeatureFlagAssignment = regexp.MustCompile(`^codex_hooks\s*=\s*true\s*(?:#.*)?$`)
 
 // removeLegacyFeatureFlag removes only the single-line legacy assignment that
 // older SageOx versions wrote under [features]. It never creates config.toml,
