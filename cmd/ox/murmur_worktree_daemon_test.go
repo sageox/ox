@@ -34,6 +34,7 @@ func TestMurmurFromPreInitWorktreeRoutesToOwnerDaemon(t *testing.T) {
 	t.Setenv("OX_XDG_DISABLE", "")
 	t.Setenv("OX_XDG_ENABLE", "1")
 	t.Setenv("XDG_DATA_HOME", dataHome)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
 
 	main, worktree := setupPreInitMurmurWorktree(t, filepath.Base(runtimeDir), "http://127.0.0.1:1")

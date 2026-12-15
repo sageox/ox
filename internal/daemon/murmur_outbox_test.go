@@ -24,6 +24,7 @@ func isolateMurmurOutbox(t *testing.T) {
 	t.Setenv("OX_XDG_DISABLE", "")
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 }
 
 // makeOutboxMurmur builds a MurmurPayload whose RelPath/MurmurJSON match what the
@@ -69,13 +70,11 @@ func TestMurmurOutbox_SharedAcrossCacheEnvironments(t *testing.T) {
 	require.True(t, strings.HasPrefix(entries[0].path, filepath.Join(target, ".git")+string(filepath.Separator)))
 }
 
-func TestMurmurOutbox_PreCloneQueueSurvivesDifferentProcessCache(t *testing.T) {
+func TestMurmurOutbox_PreCloneQueueSurvivesDifferentCacheAndDataHomes(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: starts a second process")
 	}
 	isolateMurmurOutbox(t)
-	dataHome := t.TempDir()
-	t.Setenv("XDG_DATA_HOME", dataHome)
 	target := filepath.Join(t.TempDir(), "ledger")
 	p := makeOutboxMurmur(t, target, "queued before clone", time.Now().UTC())
 	require.NoError(t, WritePendingOutboxMurmur(target, p))
@@ -88,7 +87,8 @@ func TestMurmurOutbox_PreCloneQueueSurvivesDifferentProcessCache(t *testing.T) {
 	cmd.Dir = t.TempDir()
 	cmd.Env = append(os.Environ(), // safe: re-executes only the isolated test binary
 		"XDG_CACHE_HOME="+t.TempDir(),
-		"OX_TEST_MURMUR_DATA_HOME="+dataHome,
+		"OX_TEST_MURMUR_STATE_HOME="+os.Getenv("XDG_STATE_HOME"),
+		"OX_TEST_MURMUR_DATA_HOME="+t.TempDir(),
 		"OX_TEST_MURMUR_TARGET="+target,
 		"OX_TEST_MURMUR_REL_PATH="+p.RelPath,
 	)
@@ -101,12 +101,12 @@ func TestMurmurOutboxReadHelper(t *testing.T) {
 	if target == "" {
 		t.Skip("subprocess helper")
 	}
-	// TestMain isolates the data home in each process. Share only the parent
-	// test's sandbox so the fixture models a CLI and daemon on the same host.
+	// Model a daemon sharing only persistent state with the CLI.
+	t.Setenv("XDG_STATE_HOME", os.Getenv("OX_TEST_MURMUR_STATE_HOME"))
 	t.Setenv("XDG_DATA_HOME", os.Getenv("OX_TEST_MURMUR_DATA_HOME"))
 	entries, err := ReadOutboxMurmurs(target)
 	require.NoError(t, err)
-	require.Len(t, entries, 1, "the daemon must see a pre-clone note regardless of its cache home")
+	require.Len(t, entries, 1, "the daemon must see a pre-clone note regardless of its cache and data homes")
 	require.Equal(t, os.Getenv("OX_TEST_MURMUR_REL_PATH"), entries[0].payload.RelPath)
 }
 
@@ -130,7 +130,7 @@ func TestMurmurOutbox_RoundTrip(t *testing.T) {
 
 	// file lives outside the checkout in daemon-owned state, named "<id>.json"
 	require.Equal(t, filepath.Base(p.RelPath), filepath.Base(entries[0].path))
-	require.True(t, strings.HasPrefix(entries[0].path, filepath.Join(paths.DataDir(), "murmur-outbox")+string(filepath.Separator)))
+	require.True(t, strings.HasPrefix(entries[0].path, filepath.Join(paths.PersistentStateDir(), "murmur-outbox")+string(filepath.Separator)))
 	require.False(t, strings.HasPrefix(entries[0].path, target+string(filepath.Separator)))
 	require.NotEqual(t, MurmurOutboxDir(target), MurmurOutboxDir(t.TempDir()))
 
@@ -518,7 +518,7 @@ func TestMurmurOutboxReadsLegacyCacheAfterCloningThroughAlias(t *testing.T) {
 	target := filepath.Join(alias, "ledger")
 	p := makeOutboxMurmur(t, target, "queued before clone", time.Now().UTC())
 	require.NoError(t, writeOutboxMurmur(murmurOutboxCacheDir(target), p))
-	require.Equal(t, murmurOutboxDataDir(filepath.Join(root, "ledger")), MurmurOutboxDir(target))
+	require.Equal(t, murmurPendingDir(filepath.Join(root, "ledger")), MurmurOutboxDir(target))
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "ledger", ".git"), 0o755))
 
 	entries, err := ReadOutboxMurmurs(target)

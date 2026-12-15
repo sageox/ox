@@ -471,6 +471,7 @@ func TestMurmurBeforeLedgerClone(t *testing.T) {
 			t.Setenv("OX_XDG_ENABLE", "1")
 			t.Setenv("XDG_CACHE_HOME", t.TempDir())
 			t.Setenv("XDG_DATA_HOME", t.TempDir())
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
 			t.Setenv("SAGEOX_TOKEN", "")
 			const repoID = "repo_murmur_fixture"
 			if tc.registered {

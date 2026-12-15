@@ -25,14 +25,14 @@ type outboxEntry struct {
 // materializes tracked content there, so remote repository content cannot plant
 // queue entries, and the CLI and daemon agree on it whatever their cache
 // environment. Checkouts without a real .git directory use a pending queue in
-// the data home that holds the default Ledger checkouts. Do not read or migrate
+// persistent daemon state. Do not read or migrate
 // the old .sageox/cache/murmur-outbox queue inside the checkout.
 func MurmurOutboxDir(targetDir string) string {
 	targetDir = murmurOutboxTarget(targetDir)
 	if info, err := os.Lstat(filepath.Join(targetDir, ".git")); err == nil && info.IsDir() {
 		return filepath.Join(targetDir, murmurOutboxGitDir)
 	}
-	return murmurOutboxDataDir(targetDir)
+	return murmurPendingDir(targetDir)
 }
 
 func murmurOutboxTarget(targetDir string) string {
@@ -56,6 +56,10 @@ func murmurOutboxCacheDir(cleanTarget string) string {
 	return murmurOutboxDirUnder(paths.DaemonCacheDir(), cleanTarget)
 }
 
+func murmurPendingDir(cleanTarget string) string {
+	return murmurOutboxDirUnder(paths.PersistentStateDir(), cleanTarget)
+}
+
 func murmurOutboxDataDir(cleanTarget string) string {
 	return murmurOutboxDirUnder(paths.DataDir(), cleanTarget)
 }
@@ -65,8 +69,8 @@ func murmurOutboxDirUnder(dir, cleanTarget string) string {
 	return filepath.Join(dir, "murmur-outbox", fmt.Sprintf("%x", sum))
 }
 
-// murmurOutboxDirs also reads the former cache queue until its entries drain.
-// Both fallback locations may have used the absolute alias before the clone
+// murmurOutboxDirs also reads the former data and cache queues until its entries drain.
+// All fallback locations may have used the absolute alias before the clone
 // created the target's parent and made symlink resolution possible.
 func murmurOutboxDirs(targetDir string) []string {
 	dirs := []string{MurmurOutboxDir(targetDir)}
@@ -76,6 +80,7 @@ func murmurOutboxDirs(targetDir string) []string {
 		absolute = filepath.Clean(targetDir)
 	}
 	for _, candidate := range []string{
+		murmurPendingDir(resolved), murmurPendingDir(absolute),
 		murmurOutboxDataDir(resolved), murmurOutboxDataDir(absolute),
 		murmurOutboxCacheDir(resolved), murmurOutboxCacheDir(absolute),
 	} {
@@ -94,10 +99,10 @@ func WriteOutboxMurmur(targetDir string, p MurmurPayload) error {
 }
 
 // WritePendingOutboxMurmur keeps a note outside a checkout that is still cloning
-// or being swapped. Use the data home because a CLI and daemon sharing a Ledger
-// can have different cache homes; a partial .git can disappear before drain.
+// or being swapped. The CLI and daemon may have different cache and data
+// homes even when sharing a configured Ledger.
 func WritePendingOutboxMurmur(targetDir string, p MurmurPayload) error {
-	return writeOutboxMurmur(murmurOutboxDataDir(murmurOutboxTarget(targetDir)), p)
+	return writeOutboxMurmur(murmurPendingDir(murmurOutboxTarget(targetDir)), p)
 }
 
 func writeOutboxMurmur(dir string, p MurmurPayload) error {
