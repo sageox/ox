@@ -2,6 +2,7 @@ package session
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/paths"
 )
 
@@ -61,26 +63,21 @@ func StoreCapturedHistory(history *CapturedHistory, agentID string, activeRecord
 	}
 	if activeRecording {
 		state, err := LoadRecordingStateForAgent(projectRoot, agentID)
-		if err != nil {
+		if err != nil || state == nil {
 			return "", fmt.Errorf("%w: recording state unavailable", ErrHistoryStorageFailed)
 		}
-		if state != nil && state.AdapterName == "cursor" {
+		if state.AdapterName == "cursor" {
 			return "", fmt.Errorf("%w: unsupported-scope: capture-prior cannot merge into a native Cursor recording", ErrHistoryStorageFailed)
 		}
-	}
-
-	storagePath = GetHistoryStoragePath(agentID, activeRecording)
-	if storagePath == "" {
-		return "", fmt.Errorf("%w: unable to determine storage path", ErrHistoryStorageFailed)
-	}
-
-	if activeRecording {
-		// merge into active recording's raw.jsonl
-		sessionPath := filepath.Dir(storagePath)
-		if err := MergeHistoryWithRecordingForProject(sessionPath, history, projectRoot); err != nil {
+		if err := mergeRecordingHistory(state.SessionPath, history, projectRoot, state); err != nil {
 			return "", fmt.Errorf("%w: merge failed: %w", ErrHistoryStorageFailed, err)
 		}
-		return storagePath, nil
+		return filepath.Join(state.SessionPath, rawFilename), nil
+	}
+
+	storagePath = GetHistoryStoragePath(agentID, false)
+	if storagePath == "" {
+		return "", fmt.Errorf("%w: unable to determine storage path", ErrHistoryStorageFailed)
 	}
 
 	// create new session folder and write history
@@ -168,6 +165,10 @@ func MergeHistoryWithRecording(sessionPath string, history *CapturedHistory) err
 // MergeHistoryWithRecordingForProject applies the workspace policy to both imported
 // history and existing records before atomically replacing the recording.
 func MergeHistoryWithRecordingForProject(sessionPath string, history *CapturedHistory, projectRoot string) error {
+	return mergeRecordingHistory(sessionPath, history, projectRoot, nil)
+}
+
+func mergeRecordingHistory(sessionPath string, history *CapturedHistory, projectRoot string, expected *RecordingState) error {
 	if history == nil {
 		return ErrHistoryNilHistory
 	}
@@ -175,8 +176,49 @@ func MergeHistoryWithRecordingForProject(sessionPath string, history *CapturedHi
 		return ErrHistoryEmptyEntries
 	}
 
+	// The watcher keeps an open descriptor for the lifetime of this lock.
+	// Never replace that file while it can still advance the recording cursor.
 	rawPath := filepath.Join(sessionPath, rawFilename)
+	return fileutil.WithFileLockTimeout(context.Background(), rawPath, time.Second, func() error {
+		if expected == nil {
+			return mergeHistoryLocked(rawPath, history, projectRoot, nil)
+		}
+		// Match AppendRecordingBatch's lock order. A pause must see either
+		// the old positions or the entire new prefix.
+		return withRawAppendLock(rawPath, func() error {
+			return MutateRecordingStateFile(recordingStatePath(sessionPath), func(state *RecordingState) error {
+				if state.SessionID != expected.SessionID || state.StoppedAt != nil {
+					return ErrRecordingChanged
+				}
+				return mergeHistoryLocked(rawPath, history, projectRoot, state)
+			})
+		})
+	})
+}
 
+func mergeHistoryLocked(rawPath string, history *CapturedHistory, projectRoot string, state *RecordingState) error {
+	if state != nil {
+		// An adapter can return the whole conversation, including paused
+		// turns. Only verifiable prior history belongs before the pause mask.
+		if len(BuildSegmentRanges(state.Lifecycle)) > 0 {
+			for i, entry := range history.Entries {
+				if !entry.Timestamp.IsZero() && entry.Timestamp.Before(state.StartedAt) {
+					continue
+				}
+				if i == 0 || history.Meta.Source != HistorySourceAdapterImport {
+					return fmt.Errorf("after a pause, imported history must be dated before recording started")
+				}
+				// Keep the verified prefix and report only what we import.
+				history.Entries = history.Entries[:i]
+				history.Meta.MessageCount = i
+				history.Meta.TimeRange = history.ComputeTimeRange()
+				break
+			}
+		}
+		if err := recoverRawAppend(rawPath, state.SourceOffset, state.TranscriptEpoch); err != nil {
+			return err
+		}
+	}
 	// read existing entries from raw.jsonl
 	existingEntries, existingMeta, err := readRawJSONLEntries(rawPath)
 	if err != nil && !os.IsNotExist(err) {
@@ -218,6 +260,14 @@ func MergeHistoryWithRecordingForProject(sessionPath string, history *CapturedHi
 
 	// adjust seq numbers for existing entries and append
 	seqOffset := len(history.Entries)
+	if state != nil {
+		state.EntryCount += seqOffset
+		for i, event := range state.Lifecycle {
+			if event.Action != LifecycleActionStart {
+				state.Lifecycle[i].Seq += seqOffset
+			}
+		}
+	}
 	for _, entry := range existingEntries {
 		// adjust seq number if present
 		if seq, ok := entry["seq"].(float64); ok {

@@ -652,10 +652,12 @@ type FindSessionResult struct {
 
 // ReadFromOffsetParams are the params for read-from-offset.
 type ReadFromOffsetParams struct {
-	AgentID     string `json:"agent_id"`
-	RepoID      string `json:"repo_id"`
-	SessionFile string `json:"session_file"`
-	Offset      int64  `json:"offset"`
+	// RecordingStart keeps Codex from joining a result to an earlier, private call.
+	RecordingStart string `json:"recording_start,omitempty"`
+	AgentID        string `json:"agent_id"`
+	RepoID         string `json:"repo_id"`
+	SessionFile    string `json:"session_file"`
+	Offset         int64  `json:"offset"`
 }
 
 // ReadFromOffsetResult is the result for read-from-offset.

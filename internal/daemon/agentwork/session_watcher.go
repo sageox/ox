@@ -545,7 +545,7 @@ func (m *SessionWatcherManager) runWatcher(
 				readErr   error
 			)
 			if plan.from >= 0 {
-				entries, newOffset, readErr = reader.ReadFromOffset(aw.sessionFile, plan.from)
+				entries, newOffset, readErr = adapters.ReadForRecording(reader, aw.sessionFile, plan.from, plan.startedAt)
 			}
 			switch {
 			case readErr != nil:
@@ -779,7 +779,7 @@ func (m *SessionWatcherManager) pollSession(
 			continue
 		}
 		atRead, readFrom := plan.atRead, plan.from
-		entries, newOffset, err := reader.ReadFromOffset(aw.sessionFile, readFrom)
+		entries, newOffset, err := adapters.ReadForRecording(reader, aw.sessionFile, readFrom, plan.startedAt)
 		if err != nil {
 			m.logger.Warn("handle-based session read failed",
 				"session", aw.sessionName, "adapter", aw.adapterName, "offset", offset, "error", err,
@@ -893,6 +893,7 @@ func (m *SessionWatcherManager) persistOffset(aw *activeWatcher, offset int64, e
 // ReconcileCompactedTail). An error wraps session.ErrCaptureDeferred: the
 // cursor could not be checked, so nothing is read from it.
 type watcherRead struct {
+	startedAt      time.Time
 	atRead         session.TranscriptCheck
 	from           int64
 	reconcileAfter *time.Time
@@ -904,6 +905,7 @@ func watcherReadFrom(aw *activeWatcher, cursor int64) (watcherRead, error) {
 	if err != nil || state == nil {
 		return read, nil // untaken: the commit counts it as changed wherever a position is untrusted
 	}
+	read.startedAt = state.CodexTailStart()
 	after, err := session.ReconcileMovedCursor(state, filepath.Join(aw.cachePath, "raw.jsonl"))
 	if err != nil {
 		return read, err

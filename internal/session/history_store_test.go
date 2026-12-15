@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/sageox/ox/internal/fileutil"
+	"github.com/stretchr/testify/require"
 )
 
 func TestStoreCapturedHistory_NilHistory(t *testing.T) {
@@ -299,4 +302,26 @@ func splitJSONL(data []byte) []string {
 		lines = append(lines, string(data[start:]))
 	}
 	return lines
+}
+
+// A watcher keeps its descriptor open. Replacing raw.jsonl while it holds
+// the lock would send all future turns to the old, unlinked file.
+func TestMergeHistoryRespectsLiveWriter(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits for the writer lock timeout")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, rawFilename)
+	history := &CapturedHistory{Entries: []HistoryEntry{{Type: "user", Content: "earlier turn"}}}
+	require.NoError(t, os.WriteFile(path, []byte(`{"type":"user","content":"live turn"}`+"\n"), 0600))
+	require.NoError(t, fileutil.WithFileLock(t.Context(), path, func() error {
+		var busy *fileutil.ErrLockTimeout
+		require.ErrorAs(t, MergeHistoryWithRecording(dir, history), &busy)
+		return nil
+	}))
+	require.NoError(t, MergeHistoryWithRecording(dir, history))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(data), "live turn")
+	require.Contains(t, string(data), "earlier turn")
 }
