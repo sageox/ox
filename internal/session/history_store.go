@@ -2,15 +2,20 @@ package session
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/paths"
 )
 
@@ -61,26 +66,21 @@ func StoreCapturedHistory(history *CapturedHistory, agentID string, activeRecord
 	}
 	if activeRecording {
 		state, err := LoadRecordingStateForAgent(projectRoot, agentID)
-		if err != nil {
+		if err != nil || state == nil {
 			return "", fmt.Errorf("%w: recording state unavailable", ErrHistoryStorageFailed)
 		}
-		if state != nil && state.AdapterName == "cursor" {
+		if state.AdapterName == "cursor" {
 			return "", fmt.Errorf("%w: unsupported-scope: capture-prior cannot merge into a native Cursor recording", ErrHistoryStorageFailed)
 		}
-	}
-
-	storagePath = GetHistoryStoragePath(agentID, activeRecording)
-	if storagePath == "" {
-		return "", fmt.Errorf("%w: unable to determine storage path", ErrHistoryStorageFailed)
-	}
-
-	if activeRecording {
-		// merge into active recording's raw.jsonl
-		sessionPath := filepath.Dir(storagePath)
-		if err := MergeHistoryWithRecordingForProject(sessionPath, history, projectRoot); err != nil {
+		if err := mergeRecordingHistory(state.SessionPath, history, projectRoot, state); err != nil {
 			return "", fmt.Errorf("%w: merge failed: %w", ErrHistoryStorageFailed, err)
 		}
-		return storagePath, nil
+		return filepath.Join(state.SessionPath, rawFilename), nil
+	}
+
+	storagePath = GetHistoryStoragePath(agentID, false)
+	if storagePath == "" {
+		return "", fmt.Errorf("%w: unable to determine storage path", ErrHistoryStorageFailed)
 	}
 
 	// create new session folder and write history
@@ -168,6 +168,10 @@ func MergeHistoryWithRecording(sessionPath string, history *CapturedHistory) err
 // MergeHistoryWithRecordingForProject applies the workspace policy to both imported
 // history and existing records before atomically replacing the recording.
 func MergeHistoryWithRecordingForProject(sessionPath string, history *CapturedHistory, projectRoot string) error {
+	return mergeRecordingHistory(sessionPath, history, projectRoot, nil)
+}
+
+func mergeRecordingHistory(sessionPath string, history *CapturedHistory, projectRoot string, expected *RecordingState) error {
 	if history == nil {
 		return ErrHistoryNilHistory
 	}
@@ -175,8 +179,116 @@ func MergeHistoryWithRecordingForProject(sessionPath string, history *CapturedHi
 		return ErrHistoryEmptyEntries
 	}
 
+	// The watcher keeps an open descriptor for the lifetime of this lock.
+	// Never replace that file while it can still advance the recording cursor.
 	rawPath := filepath.Join(sessionPath, rawFilename)
+	return fileutil.WithFileLockTimeout(context.Background(), rawPath, time.Second, func() error {
+		if expected == nil {
+			return mergeHistoryLocked(rawPath, rawPath, history, projectRoot, nil)
+		}
+		// Match AppendRecordingBatch's lock order. A pause must see either
+		// the old positions or the entire new prefix.
+		return withRawAppendLock(rawPath, func() error {
+			return WithRecordingStateLock(context.Background(), sessionPath, func() error {
+				return mergeActiveHistory(rawPath, history, projectRoot, expected)
+			})
+		})
+	})
+}
 
+const historyStagePrefix = ".history-import-"
+
+func historyStagePath(dir string, id int64) string {
+	return filepath.Join(dir, historyStagePrefix+strconv.FormatInt(id, 10))
+}
+
+func (state *RecordingState) shiftHistoryPositions(delta int) {
+	state.EntryCount += delta
+	for i, event := range state.Lifecycle {
+		if event.Action != LifecycleActionStart {
+			state.Lifecycle[i].Seq += delta
+		}
+	}
+}
+
+// The marker names a unique stage so a retry cannot make a previous
+// import look committed or roll back its positions.
+func mergeActiveHistory(rawPath string, history *CapturedHistory, projectRoot string, expected *RecordingState) error {
+	marker := recordingStatePath(expected.SessionPath)
+	before, err := os.ReadFile(marker)
+	if err != nil {
+		return err
+	}
+	state, _, err := decodeRecordingState(before)
+	if err != nil {
+		return err
+	}
+	if state.SessionID != expected.SessionID || state.StoppedAt != nil {
+		return ErrRecordingChanged
+	}
+	if err := recoverRawAppend(rawPath, state.SourceOffset, state.TranscriptEpoch); err != nil {
+		return err
+	}
+	// A stage's existence can still signal an uncommitted prefix. Save the
+	// recovered positions before deleting it, including for rollback below.
+	abandoned, err := fs.Glob(os.DirFS(expected.SessionPath), historyStagePrefix+"*")
+	if err != nil {
+		return err
+	}
+	if len(abandoned) > 0 {
+		if err := writeRecordingStateAtomically(marker, state, 0o600); err != nil {
+			return err
+		}
+		if before, err = os.ReadFile(marker); err != nil {
+			return err
+		}
+		for _, name := range abandoned {
+			if _, err := strconv.ParseInt(strings.TrimPrefix(name, historyStagePrefix), 10, 64); err != nil {
+				continue
+			}
+			if err := os.Remove(filepath.Join(expected.SessionPath, name)); err != nil {
+				return fmt.Errorf("remove interrupted history import: %w", err)
+			}
+		}
+	}
+	state.HistoryStage = time.Now().UnixNano()
+	staged := historyStagePath(expected.SessionPath, state.HistoryStage)
+	if err := mergeHistoryLocked(rawPath, staged, history, projectRoot, state); err != nil {
+		return err
+	}
+	state.HistoryEntries = len(history.Entries)
+	if err := writeRecordingStateAtomically(marker, state, 0o600); err != nil {
+		_ = os.Remove(staged)
+		return err
+	}
+	if err := os.Rename(staged, rawPath); err != nil {
+		if restoreErr := fileutil.AtomicWriteBytes(marker, before, 0o600); restoreErr != nil {
+			return errors.Join(err, restoreErr)
+		}
+		_ = os.Remove(staged)
+		return err
+	}
+	return nil
+}
+
+func mergeHistoryLocked(rawPath, destination string, history *CapturedHistory, projectRoot string, state *RecordingState) error {
+	// An adapter can return the whole conversation, including paused
+	// turns. Only verifiable prior history belongs before the pause mask.
+	if state != nil && len(BuildSegmentRanges(state.Lifecycle)) > 0 {
+		for i, entry := range history.Entries {
+			if !entry.Timestamp.IsZero() && entry.Timestamp.Before(state.StartedAt) {
+				continue
+			}
+			if i == 0 || history.Meta.Source != HistorySourceAdapterImport {
+				return fmt.Errorf("after a pause, imported history must be dated before recording started")
+			}
+			// Keep the verified prefix and report only what we import.
+			history.Entries = history.Entries[:i]
+			history.Meta.MessageCount = i
+			history.Meta.TimeRange = history.ComputeTimeRange()
+			break
+		}
+	}
 	// read existing entries from raw.jsonl
 	existingEntries, existingMeta, err := readRawJSONLEntries(rawPath)
 	if err != nil && !os.IsNotExist(err) {
@@ -218,6 +330,9 @@ func MergeHistoryWithRecordingForProject(sessionPath string, history *CapturedHi
 
 	// adjust seq numbers for existing entries and append
 	seqOffset := len(history.Entries)
+	if state != nil {
+		state.shiftHistoryPositions(seqOffset)
+	}
 	for _, entry := range existingEntries {
 		// adjust seq number if present
 		if seq, ok := entry["seq"].(float64); ok {
@@ -227,7 +342,7 @@ func MergeHistoryWithRecordingForProject(sessionPath string, history *CapturedHi
 	}
 
 	// write merged file
-	return writeMergedRawJSONLForProject(rawPath, existingMeta, mergedEntries, projectRoot)
+	return writeMergedRawJSONLForProject(destination, existingMeta, mergedEntries, projectRoot)
 }
 
 // readRawJSONLEntries reads entries from a raw.jsonl file.
@@ -301,7 +416,7 @@ func writeSessionSnapshot(path, projectRoot string, write func(*RawWriter) error
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return fmt.Errorf("create directory: %w", err)
 	}
-	tmpFile, err := os.CreateTemp(dir, "raw-*.jsonl.tmp")
+	tmpFile, err := os.CreateTemp(dir, ".raw-*.jsonl.tmp")
 	if err != nil {
 		return fmt.Errorf("create temp file: %w", err)
 	}

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sageox/ox/internal/config"
@@ -352,6 +353,48 @@ func TestSessionWatcherManager_StartWatch_Idempotent(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Len(t, mgr.ActiveSessions(), 1)
+}
+
+// An import can time out on the writer lock while the previous watcher is
+// still finishing an adapter read. Its restart must survive that overlap.
+func TestSessionWatcherManager_RestartDuringStop(t *testing.T) {
+	mgr := newTestWatcherManager(t)
+	dir := t.TempDir()
+	source := mgr.codexSessionPath(t, "restart.jsonl")
+	require.NoError(t, os.WriteFile(source, nil, 0o600))
+	writeRecordingState(t, filepath.Join(dir, recordingMarker), session.RecordingState{
+		WatchMode: "tail", AdapterName: "codex", SessionFile: source, ParentPID: os.Getpid(),
+	})
+	original, err := adapters.GetAdapter("codex")
+	require.NoError(t, err)
+	adapters.Unregister("codex")
+	defer func() {
+		adapters.Unregister("codex")
+		adapters.Register(original)
+	}()
+	synctest.Test(t, func(t *testing.T) {
+		defer mgr.StopAll()
+		release := make(chan struct{})
+		var calls int
+		adapters.Register(struct{ adapters.Adapter }{&testAdapter{name: "codex", watch: func(context.Context, string) (<-chan adapters.RawEntry, error) {
+			calls++
+			<-release
+			return make(chan adapters.RawEntry), nil
+		}}})
+		start := func() error { return mgr.StartWatch("restart", source, "codex", "/ledger", dir) }
+		require.NoError(t, start())
+		synctest.Wait()
+		require.Equal(t, 1, calls)
+		go mgr.StopWatch("restart")
+		synctest.Wait()
+		started := make(chan error, 1)
+		go func() { started <- start() }()
+		synctest.Wait()
+		close(release)
+		require.NoError(t, <-started)
+		synctest.Wait()
+		require.Equal(t, 2, calls, "restart must start a new watcher after the first one exits")
+	})
 }
 
 // TestSessionWatcherManager_StopWatch_RemovesWatcher verifies stopping removes

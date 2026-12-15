@@ -295,6 +295,19 @@ func (ea *ExternalAdapter) Watch(ctx context.Context, sessionPath string) (<-cha
 	return ch, nil
 }
 
+// ReadForRecording tells Codex where to stop pairing tool calls across the
+// recording boundary. Older adapters ignore the flag, so the writer must
+// still enforce the boundary for every entry.
+func ReadForRecording(reader IncrementalReader, path string, offset int64, startedAt time.Time) ([]RawEntry, int64, error) {
+	ea, ok := reader.(*ExternalAdapter)
+	if !ok || ea.Name() != "codex" || startedAt.IsZero() {
+		return reader.ReadFromOffset(path, offset)
+	}
+	entries, next, _, err := ea.readFromOffsetPage(context.Background(), path, offset, ea.oneShotTimeout,
+		"--recording-start", startedAt.Format(time.RFC3339Nano))
+	return entries, next, err
+}
+
 // ReadFromOffset implements IncrementalReader via one-shot subprocess call.
 func (ea *ExternalAdapter) ReadFromOffset(path string, offset int64) ([]RawEntry, int64, error) {
 	return ea.ReadFromOffsetWithContext(context.Background(), path, offset, ea.oneShotTimeout)
@@ -377,11 +390,9 @@ const maxReadPages = 64
 
 // readFromOffsetPage is one read-from-offset subprocess call, returning the
 // response size for the read's summary log.
-func (ea *ExternalAdapter) readFromOffsetPage(ctx context.Context, path string, offset int64, timeout time.Duration) ([]RawEntry, int64, int, error) {
-	out, err := ea.execOneShotContext(ctx, timeout, "read-from-offset",
-		"--session-file", path,
-		"--offset", fmt.Sprintf("%d", offset),
-	)
+func (ea *ExternalAdapter) readFromOffsetPage(ctx context.Context, path string, offset int64, timeout time.Duration, extra ...string) ([]RawEntry, int64, int, error) {
+	args := []string{"--session-file", path, "--offset", fmt.Sprintf("%d", offset)}
+	out, err := ea.execOneShotContext(ctx, timeout, "read-from-offset", append(args, extra...)...)
 	if err != nil {
 		return nil, offset, 0, err
 	}

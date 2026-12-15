@@ -67,16 +67,16 @@ func TestMatchesAgent(t *testing.T) {
 		{"antigravity-cli", "antigravity", true},
 	}
 	for _, tc := range cases {
-		got := matchesAgent(tc.name, tc.hint, known)
+		got := matchAgent(tc.name, tc.hint, known) != ""
 		if got != tc.want {
-			t.Errorf("matchesAgent(%q, %q, ...) = %v, want %v", tc.name, tc.hint, got, tc.want)
+			t.Errorf("matchAgent(%q, %q, ...) matched = %v, want %v", tc.name, tc.hint, got, tc.want)
 		}
 	}
 
 	// knownAgentBinaries must include Antigravity binary names even without a hint.
 	knownWithAliases := knownAgentBinaries()
 	for _, name := range []string{"agy", "antigravity"} {
-		if !matchesAgent(name, "", knownWithAliases) {
+		if matchAgent(name, "", knownWithAliases) == "" {
 			t.Errorf("knownAgentBinaries() should match %q", name)
 		}
 	}
@@ -86,10 +86,10 @@ func TestMatchesAgent(t *testing.T) {
 	if got := agentEnvHint("sh"); got != "" {
 		t.Errorf("agentEnvHint(%q) = %q, want empty", "sh", got)
 	}
-	if matchesAgent("sh", agentEnvHint("sh"), knownWithAliases) {
+	if matchAgent("sh", agentEnvHint("sh"), knownWithAliases) != "" {
 		t.Errorf("unresolved AGENT_ENV=sh must not match transient shell process")
 	}
-	if !matchesAgent("claude", agentEnvHint("sh"), knownWithAliases) {
+	if matchAgent("claude", agentEnvHint("sh"), knownWithAliases) != "claude" {
 		t.Errorf("known agent higher in ancestor chain must still match when AGENT_ENV is unresolved")
 	}
 	if got := agentEnvHint("antigravity"); got != "antigravity" {
