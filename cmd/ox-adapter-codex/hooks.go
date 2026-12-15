@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -229,14 +231,11 @@ func hasAllHooks(hooks map[string][]codexHookEntry) bool {
 // --- uninstall ---
 
 func handleUninstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.UninstallHooksResponse, error) {
-	resp, err := uninstallHooksFile(p)
-	if err != nil {
-		return nil, err
-	}
-	// The rules go whether or not a hooks file was left to edit.
+	// A linked hooks file does not prevent cleanup of a separate stock rule.
+	resp, hooksErr := uninstallHooksFile(p)
 	rulesPath, rulesErr := uninstallRules(p.RepoRoot, p.Scope)
-	if rulesErr != nil {
-		return nil, rulesErr
+	if err := errors.Join(hooksErr, rulesErr); err != nil {
+		return nil, err
 	}
 	if rulesPath != "" {
 		resp.FilesModified = append(resp.FilesModified, rulesPath)
@@ -397,8 +396,8 @@ func writeHooksFile(path string, hooksMap map[string][]codexHookEntry, rawMap ma
 	return os.WriteFile(path, data, perm)
 }
 
-// Only stage a previous install when it matches fresh output. Comparing the
-// original bytes also excludes custom fields the hook parser doesn't know.
+// Compare the full JSON so key order can change but any custom field,
+// including one the hook parser doesn't know, keeps the file out of staging.
 func stockHooksFile(path string) bool {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -408,8 +407,9 @@ func stockHooksFile(path string) bool {
 	for _, event := range codexHookEvents {
 		hooks[event] = mergeHookEntries(nil, hookCommand(event), event)
 	}
-	stock, err := json.MarshalIndent(map[string]any{"hooks": hooks}, "", "  ")
-	return err == nil && bytes.Equal(data, stock)
+	stock, err := json.Marshal(map[string]any{"hooks": hooks})
+	got, want := jsontext.Value(data), jsontext.Value(stock)
+	return err == nil && got.Canonicalize() == nil && want.Canonicalize() == nil && bytes.Equal(got, want)
 }
 
 func mergeHookEntries(existing []codexHookEntry, oxCmd string, event string) []codexHookEntry {

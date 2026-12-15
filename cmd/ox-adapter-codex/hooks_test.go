@@ -57,6 +57,22 @@ model = "gpt-5-codex"
 	}
 }
 
+// Repaired hooks can have different JSON key order from a fresh install.
+func TestHandleInstallHooks_StagesRepairedStockHooks(t *testing.T) {
+	repo := t.TempDir()
+	installProject(t, repo)
+	path := resolveHooksPath(repo, "project")
+	hooks, raw, err := readHooksFile(path)
+	require.NoError(t, err)
+	hooks["SessionStart"][0].Hooks[0].StatusMessage = "Old label"
+	require.NoError(t, writeHooksFile(path, hooks, raw, "project"))
+	require.Contains(t, installProject(t, repo).FilesWritten, path)
+
+	resp := installProject(t, repo)
+	assert.Empty(t, resp.FilesWritten)
+	assert.Equal(t, []string{path}, resp.StageOnly)
+}
+
 // A file can have all current Ox hooks and still contain private settings.
 func TestHandleInstallHooks_DoesNotStageCustomizedHooks(t *testing.T) {
 	repo := t.TempDir()
