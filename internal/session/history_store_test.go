@@ -322,7 +322,11 @@ func TestMergeHistoryRollsBackFailedCheckpoint(t *testing.T) {
 	history.Entries[0].Timestamp = state.StartedAt.Add(-time.Minute)
 	save := writeRecordingStateAtomically
 	t.Cleanup(func() { writeRecordingStateAtomically = save })
-	writeRecordingStateAtomically = func(string, any, os.FileMode) error { return os.ErrPermission }
+	var staged string
+	writeRecordingStateAtomically = func(_ string, value any, _ os.FileMode) error {
+		staged = historyStagePath(state.SessionPath, value.(*RecordingState).HistoryStage)
+		return os.ErrPermission
+	}
 	_, err = StoreCapturedHistory(history, state.AgentID, true)
 	require.ErrorIs(t, err, os.ErrPermission)
 	data, err := os.ReadFile(rawPath)
@@ -331,10 +335,10 @@ func TestMergeHistoryRollsBackFailedCheckpoint(t *testing.T) {
 
 	// Lose the staged file after the checkpoint is written. The marker
 	// must roll back before the watcher or the next import can use it.
-	staged := filepath.Join(state.SessionPath, ".history-import")
 	require.NoFileExists(t, staged)
 	writeRecordingStateAtomically = func(path string, value any, mode os.FileMode) error {
 		require.NoError(t, save(path, value, mode))
+		staged = historyStagePath(state.SessionPath, value.(*RecordingState).HistoryStage)
 		return os.Remove(staged)
 	}
 	_, err = StoreCapturedHistory(history, state.AgentID, true)
@@ -344,12 +348,24 @@ func TestMergeHistoryRollsBackFailedCheckpoint(t *testing.T) {
 	require.Equal(t, 1, before.EntryCount)
 	require.Equal(t, 1, before.Lifecycle[0].Seq)
 
-	// A stage left by an interrupted preparation must never be installed.
-	require.NoError(t, os.WriteFile(staged, []byte("stale"), 0o600))
+	// Simulate termination after the new marker is durable, before rename.
+	// A fresh reader and the next import must both see the old positions.
+	writeRecordingStateAtomically = func(path string, value any, mode os.FileMode) error {
+		require.NoError(t, save(path, value, mode))
+		staged = historyStagePath(state.SessionPath, value.(*RecordingState).HistoryStage)
+		panic("interrupted")
+	}
+	require.PanicsWithValue(t, "interrupted", func() {
+		_, _ = StoreCapturedHistory(history, state.AgentID, true)
+	})
+	require.FileExists(t, staged)
+	interrupted, err := ReadRecordingStateFile(state.SessionPath)
+	require.NoError(t, err)
+	require.Equal(t, 1, interrupted.EntryCount)
+	require.Equal(t, 1, interrupted.Lifecycle[0].Seq)
 	writeRecordingStateAtomically = save
 	_, err = StoreCapturedHistory(history, state.AgentID, true)
 	require.NoError(t, err)
-	require.NoFileExists(t, staged)
 	entries, _, err := readRawJSONLEntries(rawPath)
 	require.NoError(t, err)
 	require.Len(t, entries, 2)

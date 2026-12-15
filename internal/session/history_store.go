@@ -193,9 +193,21 @@ func mergeRecordingHistory(sessionPath string, history *CapturedHistory, project
 	})
 }
 
-// Only install a guarded snapshot once its checkpoint has been saved.
-// A failed marker write leaves the original bytes untouched. A stale stage
-// is private to this cache and the next import replaces it under the locks.
+func historyStagePath(dir string, id int64) string {
+	return filepath.Join(dir, fmt.Sprintf(".history-import-%d", id))
+}
+
+func (state *RecordingState) shiftHistoryPositions(delta int) {
+	state.EntryCount += delta
+	for i, event := range state.Lifecycle {
+		if event.Action != LifecycleActionStart {
+			state.Lifecycle[i].Seq += delta
+		}
+	}
+}
+
+// The marker names a unique stage so a retry cannot make a previous
+// import look committed or roll back its positions.
 func mergeActiveHistory(rawPath string, history *CapturedHistory, projectRoot string, expected *RecordingState) error {
 	marker := recordingStatePath(expected.SessionPath)
 	before, err := os.ReadFile(marker)
@@ -212,16 +224,22 @@ func mergeActiveHistory(rawPath string, history *CapturedHistory, projectRoot st
 	if err := recoverRawAppend(rawPath, state.SourceOffset, state.TranscriptEpoch); err != nil {
 		return err
 	}
-	staged := filepath.Join(expected.SessionPath, ".history-import")
+	state.HistoryStage = time.Now().UnixNano()
+	staged := historyStagePath(expected.SessionPath, state.HistoryStage)
 	if err := mergeHistoryLocked(rawPath, staged, history, projectRoot, state); err != nil {
 		return err
 	}
-	defer os.Remove(staged)
+	state.HistoryEntries = len(history.Entries)
 	if err := writeRecordingStateAtomically(marker, state, 0o600); err != nil {
+		_ = os.Remove(staged)
 		return err
 	}
 	if err := os.Rename(staged, rawPath); err != nil {
-		return errors.Join(err, fileutil.AtomicWriteBytes(marker, before, 0o600))
+		if restoreErr := fileutil.AtomicWriteBytes(marker, before, 0o600); restoreErr != nil {
+			return errors.Join(err, restoreErr)
+		}
+		_ = os.Remove(staged)
+		return err
 	}
 	return nil
 }
@@ -286,12 +304,7 @@ func mergeHistoryLocked(rawPath, destination string, history *CapturedHistory, p
 	// adjust seq numbers for existing entries and append
 	seqOffset := len(history.Entries)
 	if state != nil {
-		state.EntryCount += seqOffset
-		for i, event := range state.Lifecycle {
-			if event.Action != LifecycleActionStart {
-				state.Lifecycle[i].Seq += seqOffset
-			}
-		}
+		state.shiftHistoryPositions(seqOffset)
 	}
 	for _, entry := range existingEntries {
 		// adjust seq number if present

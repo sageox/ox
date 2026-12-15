@@ -334,7 +334,7 @@ func TestStageSessionInLedger_LeavesDotfilesBehind(t *testing.T) {
 	runGitCmd(t, f.ledgerPath, "init")
 	f.transcript(t)
 	f.write(t, "summary.md", "summary")
-	for _, local := range []string{".upload-retry-pending", ".needs-summary", ".held", ".tmp-123", ".history-import", ".raw-123.jsonl.tmp"} {
+	for _, local := range []string{".upload-retry-pending", ".needs-summary", ".held", ".tmp-123", ".history-import-456", ".raw-123.jsonl.tmp"} {
 		f.write(t, local, "{}")
 	}
 
