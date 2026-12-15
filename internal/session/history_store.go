@@ -186,37 +186,62 @@ func mergeRecordingHistory(sessionPath string, history *CapturedHistory, project
 		// Match AppendRecordingBatch's lock order. A pause must see either
 		// the old positions or the entire new prefix.
 		return withRawAppendLock(rawPath, func() error {
-			return MutateRecordingStateFile(recordingStatePath(sessionPath), func(state *RecordingState) error {
-				if state.SessionID != expected.SessionID || state.StoppedAt != nil {
-					return ErrRecordingChanged
-				}
-				return mergeHistoryLocked(rawPath, history, projectRoot, state)
-			})
+			return mergeActiveHistory(rawPath, history, projectRoot, expected)
 		})
 	})
 }
 
-func mergeHistoryLocked(rawPath string, history *CapturedHistory, projectRoot string, state *RecordingState) error {
-	if state != nil {
-		// An adapter can return the whole conversation, including paused
-		// turns. Only verifiable prior history belongs before the pause mask.
-		if len(BuildSegmentRanges(state.Lifecycle)) > 0 {
-			for i, entry := range history.Entries {
-				if !entry.Timestamp.IsZero() && entry.Timestamp.Before(state.StartedAt) {
-					continue
-				}
-				if i == 0 || history.Meta.Source != HistorySourceAdapterImport {
-					return fmt.Errorf("after a pause, imported history must be dated before recording started")
-				}
-				// Keep the verified prefix and report only what we import.
-				history.Entries = history.Entries[:i]
-				history.Meta.MessageCount = i
-				history.Meta.TimeRange = history.ComputeTimeRange()
-				break
-			}
+// Preserve the original inode until the marker acknowledges the new prefix.
+// Rolling back a failed marker write needs no copy or second redaction pass.
+func mergeActiveHistory(rawPath string, history *CapturedHistory, projectRoot string, expected *RecordingState) error {
+	backup := rawPath + ".pre-import"
+	var linked, replaced bool
+	err := MutateRecordingStateFile(recordingStatePath(expected.SessionPath), func(state *RecordingState) error {
+		if state.SessionID != expected.SessionID || state.StoppedAt != nil {
+			return ErrRecordingChanged
 		}
 		if err := recoverRawAppend(rawPath, state.SourceOffset, state.TranscriptEpoch); err != nil {
 			return err
+		}
+		if err := os.Link(rawPath, backup); err == nil {
+			linked = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("preserve recording before history import: %w", err)
+		}
+		if err := mergeHistoryLocked(rawPath, history, projectRoot, state); err != nil {
+			return err
+		}
+		replaced = true
+		return nil
+	})
+	if err != nil && replaced {
+		if linked {
+			return errors.Join(err, os.Rename(backup, rawPath))
+		}
+		return errors.Join(err, os.Remove(rawPath))
+	}
+	if linked {
+		_ = os.Remove(backup)
+	}
+	return err
+}
+
+func mergeHistoryLocked(rawPath string, history *CapturedHistory, projectRoot string, state *RecordingState) error {
+	// An adapter can return the whole conversation, including paused
+	// turns. Only verifiable prior history belongs before the pause mask.
+	if state != nil && len(BuildSegmentRanges(state.Lifecycle)) > 0 {
+		for i, entry := range history.Entries {
+			if !entry.Timestamp.IsZero() && entry.Timestamp.Before(state.StartedAt) {
+				continue
+			}
+			if i == 0 || history.Meta.Source != HistorySourceAdapterImport {
+				return fmt.Errorf("after a pause, imported history must be dated before recording started")
+			}
+			// Keep the verified prefix and report only what we import.
+			history.Entries = history.Entries[:i]
+			history.Meta.MessageCount = i
+			history.Meta.TimeRange = history.ComputeTimeRange()
+			break
 		}
 	}
 	// read existing entries from raw.jsonl

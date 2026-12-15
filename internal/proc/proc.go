@@ -82,7 +82,7 @@ func FindAgentAncestorPID() int {
 	return pid
 }
 
-// FindAgentAncestor also returns the executable name, empty for a fallback PID.
+// FindAgentAncestor also returns the matched binary prefix, empty for a fallback PID.
 func FindAgentAncestor() (int, string) {
 	// If AGENT_ENV is set, resolve it to a binary name and use as a hint.
 	// This avoids scanning all known agent names on every hook call.
@@ -103,9 +103,9 @@ func findAgentAncestorFrom(startPID int, hint string) (int, string) {
 			break
 		}
 		name := processName(pid)
-		if name != "" && matchesAgent(name, hint, known) {
+		if matched := matchAgent(name, hint, known); matched != "" {
 			slog.Debug("proc: found agent ancestor", "pid", pid, "name", name, "provenance", "ancestor")
-			return pid, name
+			return pid, matched
 		}
 		ppid, err := parentPID(pid)
 		if err != nil || ppid <= 1 || ppid == pid {
@@ -118,26 +118,25 @@ func findAgentAncestorFrom(startPID int, hint string) (int, string) {
 	return fallback, ""
 }
 
-// matchesAgent returns true if name matches the hint (checked first, including
-// executable aliases) or any known agent.
-func matchesAgent(name, hint string, known []string) bool {
+// matchAgent returns the matching hint or known binary name without platform suffixes.
+func matchAgent(name, hint string, known []string) string {
 	lower := strings.ToLower(name)
 	if hint != "" {
 		if strings.HasPrefix(lower, hint) {
-			return true
+			return hint
 		}
 		for _, alias := range agentBinaryAliases[hint] {
 			if strings.HasPrefix(lower, alias) {
-				return true
+				return hint
 			}
 		}
 	}
 	for _, agent := range known {
 		if strings.HasPrefix(lower, agent) {
-			return true
+			return agent
 		}
 	}
-	return false
+	return ""
 }
 
 // StartTime returns a value that identifies when pid started, so a process

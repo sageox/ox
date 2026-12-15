@@ -306,6 +306,43 @@ func splitJSONL(data []byte) []string {
 
 // A watcher keeps its descriptor open. Replacing raw.jsonl while it holds
 // the lock would send all future turns to the old, unlinked file.
+func TestMergeHistoryRollsBackFailedCheckpoint(t *testing.T) {
+	root := setupRecordingTest(t, t.TempDir())
+	t.Chdir(root)
+	state, err := StartRecording(root, StartRecordingOptions{AgentID: "OxPrior", AdapterName: "generic"})
+	require.NoError(t, err)
+	rawPath := filepath.Join(state.SessionPath, rawFilename)
+	original := []byte(`{"type":"user","content":"live turn","seq":1}` + "\n")
+	require.NoError(t, os.WriteFile(rawPath, original, 0o600))
+	require.NoError(t, UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *RecordingState) {
+		s.EntryCount = 1
+		s.Lifecycle = []LifecycleEvent{{Action: LifecycleActionPause, Seq: 1}}
+	}))
+	history := validCursorGuardHistory(state.AgentID)
+	history.Entries[0].Timestamp = state.StartedAt.Add(-time.Minute)
+	save := writeRecordingStateAtomically
+	t.Cleanup(func() { writeRecordingStateAtomically = save })
+	writeRecordingStateAtomically = func(string, any, os.FileMode) error { return os.ErrPermission }
+	_, err = StoreCapturedHistory(history, state.AgentID, true)
+	require.ErrorIs(t, err, os.ErrPermission)
+	data, err := os.ReadFile(rawPath)
+	require.NoError(t, err)
+	require.Equal(t, original, data)
+
+	writeRecordingStateAtomically = save
+	_, err = StoreCapturedHistory(history, state.AgentID, true)
+	require.NoError(t, err)
+	entries, _, err := readRawJSONLEntries(rawPath)
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+	require.Equal(t, "prior planning", entries[0]["content"])
+	require.Equal(t, "live turn", entries[1]["content"])
+	current, err := ReadRecordingStateFile(state.SessionPath)
+	require.NoError(t, err)
+	require.Equal(t, 2, current.EntryCount)
+	require.Equal(t, 2, current.Lifecycle[0].Seq)
+}
+
 func TestMergeHistoryRespectsLiveWriter(t *testing.T) {
 	if testing.Short() {
 		t.Skip("waits for the writer lock timeout")

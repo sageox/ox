@@ -394,7 +394,7 @@ func currentSessionAgent() agentx.Agent {
 		return agent
 	}
 	_, name := proc.FindAgentAncestor()
-	host := agentx.AgentType(strings.ToLower(name))
+	host := agentx.AgentType(name)
 	if host == agentx.AgentTypeCodex || host == agentx.AgentTypeClaudeCode {
 		if nearest, ok := agentx.DefaultRegistry.Get(host); ok {
 			return nearest

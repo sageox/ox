@@ -562,6 +562,8 @@ func TestConductorCodexPrimeWithInheritedClaudeSession(t *testing.T) {
 	// Simulate the nearest AI coworker process in either nesting order.
 	ps := filepath.Join(filepath.Dir(bin), "ps")
 	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	require.NoError(t, os.WriteFile(ps, []byte("#!/bin/sh\necho codex-x86_64-unknown-linux-musl\n"), 0o755))
+	require.Equal(t, "codex", string(currentSessionAgent().Type()))
 	require.NoError(t, os.WriteFile(ps, []byte("#!/bin/sh\necho codex\n"), 0o755))
 	t.Setenv("SAGEOX_AGENT_ID", "OxOld1")
 	require.Empty(t, resolveImplicitAgentID(), "must not control the inherited recording before prime")
