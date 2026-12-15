@@ -103,8 +103,8 @@ func TestIntegrateCodex_WorktreeAndUserHooks(t *testing.T) {
 	require.NoError(t, os.Remove(userHooks))
 	require.NoError(t, os.Remove(".codex"))
 
-	// A symlink loop fails inspection even for a privileged test runner.
-	require.NoError(t, os.Symlink(".codex", ".codex"))
+	// A file where Codex expects a directory must not prompt a reinstall.
+	require.NoError(t, os.WriteFile(".codex", nil, 0o600))
 	assert.Contains(t, list(), "cannot inspect worktree .codex")
 	assert.Contains(t, captureStderr(t, func() { interactive() }), "cannot inspect worktree .codex")
 	require.NoError(t, os.Remove(".codex"))

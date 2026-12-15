@@ -1,11 +1,14 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/sageox/ox/pkg/adapterprotocol"
@@ -183,10 +186,16 @@ func TestDiagnoseWorktreeUsesMainCheckoutHooks(t *testing.T) {
 	assert.Empty(t, result.Issues[0].FixArgv)
 	assert.NoDirExists(t, filepath.Join(worktree, ".codex"))
 
-	require.NoError(t, os.Symlink(".codex", filepath.Join(worktree, ".codex")))
-	result, err = handleDiagnose(params)
-	require.NoError(t, err)
-	require.Len(t, result.Issues, 1)
-	assert.Equal(t, "codex:project-unreadable", result.Issues[0].Slug)
-	assert.Empty(t, result.Issues[0].FixArgv)
+	t.Run("unreadable worktree layer", func(t *testing.T) {
+		err := os.Symlink(".codex", filepath.Join(worktree, ".codex"))
+		if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
+			t.Skip("Windows did not grant symlink privilege")
+		}
+		require.NoError(t, err)
+		result, err := handleDiagnose(params)
+		require.NoError(t, err)
+		require.Len(t, result.Issues, 1)
+		assert.Equal(t, "codex:project-unreadable", result.Issues[0].Slug)
+		assert.Empty(t, result.Issues[0].FixArgv)
+	})
 }
