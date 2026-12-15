@@ -329,9 +329,27 @@ func TestMergeHistoryRollsBackFailedCheckpoint(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, original, data)
 
+	// Lose the staged file after the checkpoint is written. The marker
+	// must roll back before the watcher or the next import can use it.
+	staged := filepath.Join(state.SessionPath, ".history-import")
+	require.NoFileExists(t, staged)
+	writeRecordingStateAtomically = func(path string, value any, mode os.FileMode) error {
+		require.NoError(t, save(path, value, mode))
+		return os.Remove(staged)
+	}
+	_, err = StoreCapturedHistory(history, state.AgentID, true)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	before, err := ReadRecordingStateFile(state.SessionPath)
+	require.NoError(t, err)
+	require.Equal(t, 1, before.EntryCount)
+	require.Equal(t, 1, before.Lifecycle[0].Seq)
+
+	// A stage left by an interrupted preparation must never be installed.
+	require.NoError(t, os.WriteFile(staged, []byte("stale"), 0o600))
 	writeRecordingStateAtomically = save
 	_, err = StoreCapturedHistory(history, state.AgentID, true)
 	require.NoError(t, err)
+	require.NoFileExists(t, staged)
 	entries, _, err := readRawJSONLEntries(rawPath)
 	require.NoError(t, err)
 	require.Len(t, entries, 2)

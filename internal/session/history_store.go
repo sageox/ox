@@ -181,52 +181,52 @@ func mergeRecordingHistory(sessionPath string, history *CapturedHistory, project
 	rawPath := filepath.Join(sessionPath, rawFilename)
 	return fileutil.WithFileLockTimeout(context.Background(), rawPath, time.Second, func() error {
 		if expected == nil {
-			return mergeHistoryLocked(rawPath, history, projectRoot, nil)
+			return mergeHistoryLocked(rawPath, rawPath, history, projectRoot, nil)
 		}
 		// Match AppendRecordingBatch's lock order. A pause must see either
 		// the old positions or the entire new prefix.
 		return withRawAppendLock(rawPath, func() error {
-			return mergeActiveHistory(rawPath, history, projectRoot, expected)
+			return WithRecordingStateLock(context.Background(), sessionPath, func() error {
+				return mergeActiveHistory(rawPath, history, projectRoot, expected)
+			})
 		})
 	})
 }
 
-// Preserve the original inode until the marker acknowledges the new prefix.
-// Rolling back a failed marker write needs no copy or second redaction pass.
+// Only install a guarded snapshot once its checkpoint has been saved.
+// A failed marker write leaves the original bytes untouched. A stale stage
+// is private to this cache and the next import replaces it under the locks.
 func mergeActiveHistory(rawPath string, history *CapturedHistory, projectRoot string, expected *RecordingState) error {
-	backup := rawPath + ".pre-import"
-	var linked, replaced bool
-	err := MutateRecordingStateFile(recordingStatePath(expected.SessionPath), func(state *RecordingState) error {
-		if state.SessionID != expected.SessionID || state.StoppedAt != nil {
-			return ErrRecordingChanged
-		}
-		if err := recoverRawAppend(rawPath, state.SourceOffset, state.TranscriptEpoch); err != nil {
-			return err
-		}
-		if err := os.Link(rawPath, backup); err == nil {
-			linked = true
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("preserve recording before history import: %w", err)
-		}
-		if err := mergeHistoryLocked(rawPath, history, projectRoot, state); err != nil {
-			return err
-		}
-		replaced = true
-		return nil
-	})
-	if err != nil && replaced {
-		if linked {
-			return errors.Join(err, os.Rename(backup, rawPath))
-		}
-		return errors.Join(err, os.Remove(rawPath))
+	marker := recordingStatePath(expected.SessionPath)
+	before, err := os.ReadFile(marker)
+	if err != nil {
+		return err
 	}
-	if linked {
-		_ = os.Remove(backup)
+	state, _, err := decodeRecordingState(before)
+	if err != nil {
+		return err
 	}
-	return err
+	if state.SessionID != expected.SessionID || state.StoppedAt != nil {
+		return ErrRecordingChanged
+	}
+	if err := recoverRawAppend(rawPath, state.SourceOffset, state.TranscriptEpoch); err != nil {
+		return err
+	}
+	staged := filepath.Join(expected.SessionPath, ".history-import")
+	if err := mergeHistoryLocked(rawPath, staged, history, projectRoot, state); err != nil {
+		return err
+	}
+	defer os.Remove(staged)
+	if err := writeRecordingStateAtomically(marker, state, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(staged, rawPath); err != nil {
+		return errors.Join(err, fileutil.AtomicWriteBytes(marker, before, 0o600))
+	}
+	return nil
 }
 
-func mergeHistoryLocked(rawPath string, history *CapturedHistory, projectRoot string, state *RecordingState) error {
+func mergeHistoryLocked(rawPath, destination string, history *CapturedHistory, projectRoot string, state *RecordingState) error {
 	// An adapter can return the whole conversation, including paused
 	// turns. Only verifiable prior history belongs before the pause mask.
 	if state != nil && len(BuildSegmentRanges(state.Lifecycle)) > 0 {
@@ -302,7 +302,7 @@ func mergeHistoryLocked(rawPath string, history *CapturedHistory, projectRoot st
 	}
 
 	// write merged file
-	return writeMergedRawJSONLForProject(rawPath, existingMeta, mergedEntries, projectRoot)
+	return writeMergedRawJSONLForProject(destination, existingMeta, mergedEntries, projectRoot)
 }
 
 // readRawJSONLEntries reads entries from a raw.jsonl file.
@@ -376,7 +376,7 @@ func writeSessionSnapshot(path, projectRoot string, write func(*RawWriter) error
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return fmt.Errorf("create directory: %w", err)
 	}
-	tmpFile, err := os.CreateTemp(dir, "raw-*.jsonl.tmp")
+	tmpFile, err := os.CreateTemp(dir, ".raw-*.jsonl.tmp")
 	if err != nil {
 		return fmt.Errorf("create temp file: %w", err)
 	}
