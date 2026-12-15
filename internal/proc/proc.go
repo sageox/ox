@@ -49,16 +49,6 @@ func knownAgentBinaries() []string {
 	return names
 }
 
-// FindAgentAncestorPID walks the process tree from the current process's parent
-// upward, looking for the first ancestor whose name matches a known agent binary.
-//
-// This is necessary because hooks run inside a transient bash shell spawned by
-// the agent, so os.Getppid() returns the bash PID (which dies), not the agent PID.
-//
-// If AGENT_ENV is set in the environment, its resolved binary name is searched first
-// so we find the correct agent quickly without scanning all known names.
-//
-// Returns the matching ancestor PID, or os.Getppid() as fallback if no agent found.
 func agentEnvHint(agentEnv string) string {
 	agentEnv = strings.TrimSpace(agentEnv)
 	if agentEnv == "" {
@@ -77,7 +67,23 @@ func agentEnvHint(agentEnv string) string {
 	return ""
 }
 
+// FindAgentAncestorPID walks the process tree from the current process's parent
+// upward, looking for the first ancestor whose name matches a known agent binary.
+//
+// This is necessary because hooks run inside a transient bash shell spawned by
+// the agent, so os.Getppid() returns the bash PID (which dies), not the agent PID.
+//
+// If AGENT_ENV is set in the environment, its resolved binary name is searched first
+// so we find the correct agent quickly without scanning all known names.
+//
+// Returns the matching ancestor PID, or os.Getppid() as fallback if no agent found.
 func FindAgentAncestorPID() int {
+	pid, _ := FindAgentAncestor()
+	return pid
+}
+
+// FindAgentAncestor also returns the matched binary prefix, empty for a fallback PID.
+func FindAgentAncestor() (int, string) {
 	// If AGENT_ENV is set, resolve it to a binary name and use as a hint.
 	// This avoids scanning all known agent names on every hook call.
 	hint := agentEnvHint(os.Getenv("AGENT_ENV"))
@@ -87,7 +93,7 @@ func FindAgentAncestorPID() int {
 // findAgentAncestorFrom walks from startPID upward (max 10 levels) looking for a
 // process whose name matches a known agent binary.
 // hint, if non-empty, is checked first before scanning all known agent names.
-func findAgentAncestorFrom(startPID int, hint string) int {
+func findAgentAncestorFrom(startPID int, hint string) (int, string) {
 	pid := startPID
 	fallback := startPID
 
@@ -97,9 +103,9 @@ func findAgentAncestorFrom(startPID int, hint string) int {
 			break
 		}
 		name := processName(pid)
-		if name != "" && matchesAgent(name, hint, known) {
+		if matched := matchAgent(name, hint, known); matched != "" {
 			slog.Debug("proc: found agent ancestor", "pid", pid, "name", name, "provenance", "ancestor")
-			return pid
+			return pid, matched
 		}
 		ppid, err := parentPID(pid)
 		if err != nil || ppid <= 1 || ppid == pid {
@@ -109,29 +115,28 @@ func findAgentAncestorFrom(startPID int, hint string) int {
 	}
 
 	slog.Debug("proc: no agent ancestor found, using ppid fallback", "pid", fallback, "provenance", "fallback_ppid")
-	return fallback
+	return fallback, ""
 }
 
-// matchesAgent returns true if name matches the hint (checked first, including
-// executable aliases) or any known agent.
-func matchesAgent(name, hint string, known []string) bool {
+// matchAgent returns the matching hint or known binary name without platform suffixes.
+func matchAgent(name, hint string, known []string) string {
 	lower := strings.ToLower(name)
 	if hint != "" {
 		if strings.HasPrefix(lower, hint) {
-			return true
+			return hint
 		}
 		for _, alias := range agentBinaryAliases[hint] {
 			if strings.HasPrefix(lower, alias) {
-				return true
+				return hint
 			}
 		}
 	}
 	for _, agent := range known {
 		if strings.HasPrefix(lower, agent) {
-			return true
+			return agent
 		}
 	}
-	return false
+	return ""
 }
 
 // StartTime returns a value that identifies when pid started, so a process
