@@ -70,7 +70,9 @@ func TestIntegrateCodex_WorktreeAndUserHooks(t *testing.T) {
 		return out
 	}
 	warning := captureStderr(t, func() { interactive() })
-	assert.Contains(t, warning, "run ox integrate install --codex in the main checkout or use --user")
+	assert.Contains(t, warning, "ox integrate install --codex in the main checkout")
+	assert.Contains(t, warning, "this worktree has a .codex directory")
+	assert.Contains(t, warning, "ox integrate install --codex --user")
 	assert.NoDirExists(t, ".codex")
 	t.Chdir(mainRoot)
 	require.NoError(t, installCodexHooks(false))
