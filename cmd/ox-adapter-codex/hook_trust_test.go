@@ -40,13 +40,13 @@ func TestDiagnoseHookReadiness(t *testing.T) {
 	for _, tc := range []struct {
 		name, userConfig, projectConfig, want string
 	}{
-		{"no user config", "", "", "SessionStart untrusted"},
-		{"project cannot grant trust", "", trusted, "SessionStart untrusted"},
+		{"no user config", "", "", "No saved trust for SessionStart"},
+		{"project cannot grant trust", "", trusted, "No saved trust for SessionStart"},
 		{"approved", trusted, "", ""},
 		{"project trust absent", trustedFixture(project), "", "trust this project"},
 		{"changed", strings.Replace(trusted, "d1eb", "ffff", 1), "", "SessionStart changed"},
 		{"disabled handler", strings.Replace(trusted, "[projects.", "enabled = false\n[projects.", 1), "", "SessionEnd disabled"},
-		{"wrong file", trustedFixture(t.TempDir()), "", "Stop untrusted"},
+		{"wrong file", trustedFixture(t.TempDir()), "", "No saved trust for"},
 		{"disabled globally", "features.hooks = false\n" + trusted, "", "features.hooks = false"},
 		{"disabled in project", trusted, "[features]\nhooks = false", "features.hooks = false"},
 		{"disabled by legacy alias", trusted, "[features]\ncodex_hooks = false", "features.codex_hooks = false"},
@@ -85,7 +85,7 @@ func TestDiagnoseHookReadiness(t *testing.T) {
 			assert.False(t, issue.FixSafe)
 			assert.Empty(t, issue.FixArgv)
 			assert.Empty(t, issue.Fix)
-			for _, part := range []string{tc.want, "/hooks", "new Codex session", "ox session status"} {
+			for _, part := range []string{tc.want, "/hooks", "manage trust at launch", "new Codex session", "start time", "ox session status"} {
 				assert.Contains(t, issue.Detail, part)
 			}
 		})
@@ -132,7 +132,7 @@ func TestDiagnoseUserHooksInCustomHome(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, result.Issues, 1)
 	assert.Contains(t, result.Issues[0].Detail, "Stop changed")
-	assert.NotContains(t, result.Issues[0].Detail, "untrusted")
+	assert.NotContains(t, result.Issues[0].Detail, "No saved trust")
 }
 
 func TestDiagnoseWorktreeUsesMainCheckoutHooks(t *testing.T) {
@@ -167,7 +167,7 @@ func TestDiagnoseWorktreeUsesMainCheckoutHooks(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, result.Issues, 1)
 	assert.Contains(t, result.Issues[0].Detail, resolveHooksPath(repo, "project"))
-	assert.Contains(t, result.Issues[0].Detail, "SessionStart untrusted")
+	assert.Contains(t, result.Issues[0].Detail, "No saved trust for SessionStart")
 	assert.Contains(t, result.Issues[0].Detail, "from the main checkout")
 	approved := trustedFixture(filepath.Join(repo, ".codex")) + fmt.Sprintf("[projects.%q]\ntrust_level = 'trusted'\n", repo)
 	require.NoError(t, os.WriteFile(config, []byte(approved), 0600))

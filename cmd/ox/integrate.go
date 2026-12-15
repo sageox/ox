@@ -15,7 +15,6 @@ import (
 	"github.com/sageox/ox/internal/constants"
 	"github.com/sageox/ox/internal/pet"
 	"github.com/sageox/ox/internal/session/adapters"
-	"github.com/sageox/ox/internal/session/codexpaths"
 	"github.com/sageox/ox/internal/tips"
 	"github.com/sageox/ox/internal/ui"
 	"github.com/sageox/ox/internal/version"
@@ -156,12 +155,6 @@ func runIntegrateInteractive() error {
 	if gitRoot == "" {
 		return fmt.Errorf("not in a git repository — run from a project directory")
 	}
-	// Existing Codex hooks still need trust when other integrations are missing.
-	defer func() {
-		if hasCodexHooks(false) {
-			cli.PrintInfo(codexHookTrustHint)
-		}
-	}()
 
 	// build the list of agents with their install status
 	agents := []integrateAgentInfo{
@@ -182,6 +175,7 @@ func runIntegrateInteractive() error {
 	}
 
 	// discover external adapters that are detected on this machine
+	var inactiveCodex bool
 	for _, ea := range adapters.DiscoverExternalAdapters() {
 		if !ea.Detect() {
 			continue
@@ -191,10 +185,24 @@ func runIntegrateInteractive() error {
 		if info := ea.Info(); info != nil && info.DisplayName != "" {
 			label = info.DisplayName
 		}
+		var installed bool
+		if adapterName == "codex" {
+			var location string
+			location, installed = codexHookLocation(ea, gitRoot)
+			if installed {
+				defer cli.PrintInfo(codexHookTrustHint)
+			} else if location != "" {
+				inactiveCodex = true
+				cli.PrintWarning("Codex hooks (" + location + "). Run ox doctor for details.")
+				continue
+			}
+		} else {
+			installed = checkExternalAdapterHooks(adapterName, false)
+		}
 		agents = append(agents, integrateAgentInfo{
 			name:        adapterName,
 			displayName: label,
-			installed:   checkExternalAdapterHooks(adapterName, false),
+			installed:   installed,
 			installFn: func() error {
 				if err := installExternalAdapterHooks(adapterName, false); err != nil {
 					return err
@@ -241,7 +249,9 @@ func runIntegrateInteractive() error {
 		}
 	}
 	if allInstalled {
-		fmt.Println("All detected AI coworkers are already integrated.")
+		if !inactiveCodex {
+			fmt.Println("All detected AI coworkers are already integrated.")
+		}
 		for _, a := range agents {
 			fmt.Printf("  %s %s\n", ui.PassStyle.Render("✓"), a.displayName)
 		}
@@ -271,6 +281,9 @@ func runIntegrateInteractive() error {
 			cli.PrintWarning(fmt.Sprintf("Could not install %s: %v", a.displayName, err))
 		} else {
 			cli.PrintSuccess(fmt.Sprintf("Installed %s integration", a.displayName))
+			if a.name == "codex" {
+				cli.PrintInfo(codexHookTrustHint)
+			}
 			installed++
 		}
 	}
@@ -683,17 +696,10 @@ func runIntegrateList(cmd *cobra.Command, args []string) error {
 		}
 		installed := false
 		if ea.Name() == "codex" {
-			if gitRoot != "" {
-				root := codexpaths.ProjectHookRoot(gitRoot)
-				status, err := ea.CheckHooks(root, "project")
-				installed = err == nil && status.Installed
-				if installed && root != gitRoot {
-					label += " (main checkout)"
-				}
-			}
-			if !installed && hasCodexHooks(true) {
-				installed = true
-				label += " (user)"
+			var location string
+			location, installed = codexHookLocation(ea, gitRoot)
+			if location != "" {
+				label += " (" + location + ")"
 			}
 			if installed {
 				label += " — installed, check hook trust with ox doctor"

@@ -290,8 +290,8 @@ func resolveConfigPath(repoRoot, scope string) string {
 
 func readHooksFile(path string) (map[string][]codexHookEntry, map[string]json.RawMessage, error) {
 	data, err := os.ReadFile(path)
-	if err != nil {
-		return make(map[string][]codexHookEntry), make(map[string]json.RawMessage), nil
+	if err != nil && !os.IsNotExist(err) {
+		return nil, nil, err
 	}
 	if len(data) == 0 {
 		return make(map[string][]codexHookEntry), make(map[string]json.RawMessage), nil

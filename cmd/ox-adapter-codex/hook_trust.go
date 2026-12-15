@@ -118,7 +118,7 @@ var hookEventKeys = map[string]string{
 }
 
 func (prefs hookPreferences) hookReadiness(path, scope string, hooks map[string][]codexHookEntry) *adapterprotocol.DiagnoseIssue {
-	var blocked []string
+	var findings, missing []string
 	found := false
 	for _, event := range codexHookEvents {
 		for i, group := range hooks[event] {
@@ -131,11 +131,11 @@ func (prefs hookPreferences) hookReadiness(path, scope string, hooks map[string]
 				state := prefs.states[fmt.Sprintf("%s:%s:%d:%d", path, name, i, j)]
 				switch {
 				case state.Enabled != nil && !*state.Enabled:
-					blocked = append(blocked, event+" disabled")
+					findings = append(findings, event+" disabled")
 				case state.TrustedHash == "":
-					blocked = append(blocked, event+" untrusted")
+					missing = append(missing, event)
 				case state.TrustedHash != hookHash(name, group, hook):
-					blocked = append(blocked, event+" changed")
+					findings = append(findings, event+" changed")
 				}
 			}
 		}
@@ -143,15 +143,18 @@ func (prefs hookPreferences) hookReadiness(path, scope string, hooks map[string]
 	if !found {
 		return nil
 	}
+	if len(missing) > 0 {
+		findings = append(findings, "No saved trust for "+strings.Join(missing, ", ")+".")
+	}
 	if prefs.problem != "" {
-		blocked = []string{prefs.problem}
+		findings = []string{prefs.problem}
 	}
 	if prefs.missingLayer {
-		blocked = append(blocked, "This worktree needs a .codex directory to load the main checkout's hooks. Restore it or choose user hooks with ox integrate install --codex --user.")
+		findings = append(findings, "This worktree needs a .codex directory to load the main checkout's hooks. Restore it or choose user hooks with ox integrate install --codex --user.")
 	} else if scope != "user" && !prefs.projectTrusted {
-		blocked = append(blocked, "Check that you trust this project in Codex.")
+		findings = append(findings, "Check that you trust this project in Codex.")
 	}
-	if len(blocked) == 0 {
+	if len(findings) == 0 {
 		return nil
 	}
 	review := "Run /hooks in Codex"
@@ -161,9 +164,9 @@ func (prefs hookPreferences) hookReadiness(path, scope string, hooks map[string]
 	return &adapterprotocol.DiagnoseIssue{
 		Slug:     "codex:hook-readiness-" + strings.ReplaceAll(scope, " ", "-"),
 		Severity: "warning",
-		Title:    "Installed SageOx hooks need review (" + scope + ")",
-		Detail: path + "\n" + strings.Join(blocked, "\n") +
-			"\n" + review + " to review, trust and enable the SageOx hooks you approve." +
-			"\nWith auto-recording on, start a new Codex session and check ox session status.",
+		Title:    "Check SageOx hooks (" + scope + ")",
+		Detail: path + "\n" + strings.Join(findings, "\n") +
+			"\n" + review + " to review and enable the hooks you trust." +
+			"\nA runner may manage trust at launch. With auto-recording on, start a new Codex session and match its start time in ox session status.",
 	}
 }

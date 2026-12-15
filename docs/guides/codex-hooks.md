@@ -55,10 +55,13 @@ Codex to run `SessionStart`. Even with recording and publishing set to
    `features.hooks = false` setting in the file it identifies.
 2. In Codex, open `/hooks` and review the source and commands. Enable and
    trust only the hooks you approve. Project hooks also require a trusted
-   project. Session overrides and managed policies can affect what runs.
+   project. A cloud runner may handle trust at launch. If it does, missing
+   saved approvals alone cannot tell you whether the hooks ran.
 3. **Start a new Codex session** in the affected checkout. With automatic
-   recording on, send a prompt and run `ox session status` there to confirm
-   an active recording. After closing the session, check `ox session list`.
+   recording on, send a prompt and run `ox session status` there. Look for
+   a Codex recording with the new session's start time and workspace (when
+   shown). Other sessions may already be recording. After closing the
+   session, check `ox session list` for the same recording.
 
 ## Updating existing installations
 

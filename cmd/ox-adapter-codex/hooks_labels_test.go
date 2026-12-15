@@ -154,12 +154,14 @@ func TestHookLabels_DoctorOffersScopedRefresh(t *testing.T) {
 func TestHookLabels_DoctorDistinguishesMalformedFromMissing(t *testing.T) {
 	for _, scope := range []string{"project", "user"} {
 		for _, tc := range []struct {
-			name    string
-			data    string
-			missing bool
-			invalid bool
+			name      string
+			data      string
+			missing   bool
+			directory bool
+			invalid   bool
 		}{
 			{name: "absent", missing: true},
+			{name: "unreadable", directory: true, invalid: true},
 			{name: "empty"},
 			{name: "unconfigured", data: `{}`},
 			{name: "malformed-json", data: `{`, invalid: true},
@@ -172,7 +174,9 @@ func TestHookLabels_DoctorDistinguishesMalformedFromMissing(t *testing.T) {
 				params := adapterprotocol.DiagnoseParams{RepoRoot: t.TempDir(), Scope: scope}
 				path := resolveHooksPath(params.RepoRoot, scope)
 				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-				if !tc.missing {
+				if tc.directory {
+					require.NoError(t, os.Mkdir(path, 0o755))
+				} else if !tc.missing {
 					require.NoError(t, os.WriteFile(path, []byte(tc.data), 0o600))
 				}
 				result, err := handleDiagnose(params)
@@ -199,7 +203,9 @@ func TestHookLabels_DoctorDistinguishesMalformedFromMissing(t *testing.T) {
 					assert.True(t, result.OK)
 					assert.Empty(t, result.Issues)
 				}
-				if tc.missing {
+				if tc.directory {
+					assert.DirExists(t, path)
+				} else if tc.missing {
 					assert.NoFileExists(t, path)
 				} else {
 					data, err := os.ReadFile(path)

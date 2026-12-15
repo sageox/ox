@@ -91,7 +91,7 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 			issues = append(issues, adapterprotocol.DiagnoseIssue{
 				Slug:     slug,
 				Severity: "warning",
-				Title:    "Codex hook file could not be parsed (" + location + ")",
+				Title:    "Codex hook file could not be read (" + location + ")",
 				Detail:   fmt.Sprintf("Repair %s before refreshing SageOx hooks: %v", hooksPath, err),
 			})
 			continue

@@ -1,6 +1,14 @@
 package main
 
-const codexHookTrustHint = "In Codex, run /hooks to review and trust the SageOx hooks you approve. With auto-recording on, start a new Codex session and check ox session status."
+import (
+	"os"
+	"path/filepath"
+
+	"github.com/sageox/ox/internal/session/adapters"
+	"github.com/sageox/ox/internal/session/codexpaths"
+)
+
+const codexHookTrustHint = "In Codex, run /hooks to review and trust the SageOx hooks you approve. With auto-recording on, start a new Codex session and look for its start time in ox session status."
 
 // installCodexHooks delegates to the external ox-adapter-codex binary.
 func installCodexHooks(user bool) error {
@@ -20,4 +28,28 @@ func hasCodexHooks(user bool) bool {
 // listCodexHooks returns the installation status of Codex CLI hooks.
 func listCodexHooks() map[string]bool {
 	return listExternalAdapterHooks("codex")
+}
+
+// codexHookLocation reports installation for this checkout. Keep this separate
+// from hasCodexHooks, which uninstall uses to target a specific file.
+func codexHookLocation(adapter *adapters.ExternalAdapter, gitRoot string) (string, bool) {
+	if status, err := adapter.CheckHooks("", "user"); err == nil && status.Installed {
+		return "user", true
+	}
+	if gitRoot == "" {
+		return "", false
+	}
+	root := codexpaths.ProjectHookRoot(gitRoot)
+	status, err := adapter.CheckHooks(root, "project")
+	if err != nil || !status.Installed {
+		return "", false
+	}
+	if root == gitRoot {
+		return "project", true
+	}
+	// Codex discovers a worktree layer before reading main's hooks.
+	if info, err := os.Stat(filepath.Join(gitRoot, ".codex")); err != nil || !info.IsDir() {
+		return "main checkout only, worktree missing .codex", false
+	}
+	return "main checkout", true
 }

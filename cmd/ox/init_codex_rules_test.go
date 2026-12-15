@@ -45,3 +45,42 @@ func TestInstallAgentHooks_CodexGetsTheSandboxRulesFromTheRealAdapter(t *testing
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `pattern = ["ox", "agent", "prime"]`)
 }
+
+// A linked checkout needs its own .codex layer to load main's hooks. A user
+// install works without that layer and must not prompt for a second copy.
+func TestIntegrateCodex_WorktreeAndUserHooks(t *testing.T) {
+	t.Setenv("OX_ADAPTER_PATH", filepath.Dir(buildCodexCaptureAdapter(t)))
+	adapters.Unregister("codex")
+	t.Cleanup(func() { adapters.Unregister("codex") })
+	mainRoot, worktree := newWorktreeRepo(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CODEX_HOME", t.TempDir())
+	t.Chdir(mainRoot)
+	require.NoError(t, installCodexHooks(false))
+	t.Chdir(worktree)
+
+	var err error
+	list := func() string {
+		t.Helper()
+		out := captureStdoutForPlanCLI(t, func() { err = runIntegrateList(integrateListCmd, nil) })
+		require.NoError(t, err)
+		return out
+	}
+	out := list()
+	assert.Contains(t, out, "worktree missing .codex")
+	assert.NotContains(t, out, "check hook trust with ox doctor")
+	require.NoError(t, os.Mkdir(".codex", 0o755))
+	assert.Contains(t, list(), "(main checkout) — installed")
+	require.NoError(t, os.Remove(".codex"))
+
+	require.NoError(t, installCodexHooks(true))
+	assert.Contains(t, list(), "(user) — installed")
+	require.NoError(t, InstallProjectClaudeHooks(worktree))
+	withStdin(t, "", func() {
+		out = captureStdoutForPlanCLI(t, func() { err = runIntegrateInteractive() })
+	})
+	require.NoError(t, err)
+	assert.Contains(t, out, "All detected AI coworkers are already integrated")
+	assert.Contains(t, out, "/hooks")
+	assert.NoDirExists(t, ".codex")
+}
