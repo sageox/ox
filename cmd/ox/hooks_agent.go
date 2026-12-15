@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sageox/ox/internal/session/antigravitypaths"
+	"github.com/sageox/ox/internal/session/codexpaths"
 )
 
 // Agent represents an AI coding agent with hooks capability
@@ -245,13 +246,8 @@ func (c *CodexAgent) Detect() bool {
 }
 
 func (c *CodexAgent) DetectProject() bool {
-	gitRoot := findGitRoot()
-	if gitRoot == "" {
-		return false
-	}
-	projectDir := filepath.Join(gitRoot, ".codex")
-	_, err := os.Stat(projectDir)
-	return err == nil
+	present, _ := codexpaths.HasProjectLayer(findGitRoot())
+	return present
 }
 
 func (c *CodexAgent) DetectCLI() bool {

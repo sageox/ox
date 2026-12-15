@@ -12,6 +12,7 @@ import (
 // SessionStatus represents the state of session recording
 type SessionStatus struct {
 	Recording        bool   `json:"recording"`
+	Declined         bool   `json:"declined,omitempty"` // recording policy excludes this turn; do not retry it
 	File             string `json:"file,omitempty"`
 	Mode             string `json:"mode,omitempty"`              // "infra" or "all"
 	Source           string `json:"source,omitempty"`            // "repo", "team", "user", or "default"
@@ -20,7 +21,21 @@ type SessionStatus struct {
 	UserNotification string `json:"user_notification,omitempty"` // message for agent to relay to user
 	SessionURL       string `json:"session_url,omitempty"`       // web URL to view this session recording
 	PRDirective      string `json:"pr_directive,omitempty"`      // exact-literal instruction: end PR bodies with the SageOx-Session trailer
+	// StartError is a fixed code, never error text, set when auto-start was
+	// attempted and failed, so a caller can tell "primed, not recording" apart
+	// from "recording off by config". One of the StartError* constants.
+	StartError string `json:"start_error,omitempty"`
 }
+
+// Recording start failure codes for SessionStatus.StartError.
+const (
+	// StartErrorWriteDenied: the process may not write the Ledger session
+	// folder, typically an AI coworker sandbox (Codex workspace-write).
+	StartErrorWriteDenied     = "write_denied"
+	StartErrorHeldSessionPath = "held_session_path"
+	StartErrorQuarantinedPath = "quarantined_session_path"
+	StartErrorStartupFailed   = "startup_failed"
+)
 
 // LedgerInfo represents discovered ledger state for prime output.
 //

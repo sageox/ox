@@ -24,6 +24,12 @@ func isOxDaemonProcess(pid int) bool {
 	return true
 }
 
+// identifyOxDaemon mirrors the Unix check; Windows has no identity lookup yet,
+// so the optimistic answer above counts as known.
+func identifyOxDaemon(pid int) (isOx, known bool) {
+	return isOxDaemonProcess(pid), true
+}
+
 // signalProcess sends a signal to the given PID.
 // On Windows, only signal 0 (liveness check) and termination are supported.
 //

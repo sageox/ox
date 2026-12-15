@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/sageox/agentx"
@@ -549,6 +551,20 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("persist Cursor prime identity: %w", err)
 		}
 	}
+	if canonicalAgentType(agentType) == string(agentx.AgentTypeAmp) && agentSessionID != "" {
+		// The ox-bridge plugin and the model can prime a thread at the same
+		// time (sageox/ox#2247). Reserve the thread's AI coworker under the
+		// marker lock so both primes record as one coworker, and so one
+		// recording.
+		// A marker that cannot be written (a thread URL's colon on Windows)
+		// leaves the prime as it was before: it still records and delivers
+		// context, only without the reservation.
+		if reserved, marker, rerr := reserveAmpAgentID(agentSessionID, agentID); rerr != nil {
+			slog.Warn("amp prime identity not reserved", "agent_id", agentID, "error", rerr)
+		} else {
+			agentID, existingMarker = reserved, marker
+		}
+	}
 
 	// detect parent agent early: if SAGEOX_AGENT_ID is already set, this is a subagent
 	// and the existing value identifies the parent (orchestrator inherits env vars).
@@ -628,6 +644,11 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 			case authErr != nil:
 				msg = fmt.Sprintf("Authentication expired. Run 'ox login' to authenticate with %s.", endpointSlug)
 			}
+			// claim local recording only when it started: a failed start
+			// carries its own notice, and both at once contradict each other
+			if sessionStat != nil && sessionStat.Recording {
+				msg += " Session recording is active locally — data will be uploaded after authentication."
+			}
 			output := agentPrimeOutput{
 				Status:             "degraded",
 				AgentID:            agentID,
@@ -635,10 +656,15 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 				CurrentUserName:    currentUserName,
 				CurrentUserAliases: currentUserAliases,
 				CurrentUserKind:    currentUserKind,
-				Message:            msg + " Session recording is active locally — data will be uploaded after authentication.",
+				Message:            msg,
 			}
 			if sessionStat != nil && sessionStat.UserNotification != "" {
 				output.UserNotification = sessionStat.UserNotification
+				// --text prints UserNotices, not UserNotification: lift a
+				// failed or skipped start there as the signed-in path does
+				if !sessionStat.Recording {
+					output.UserNotices = append(output.UserNotices, UserNotice{Type: "session-skipped", Message: sessionStat.UserNotification})
+				}
 			}
 			return outputAgentPrime(cmd, textMode, reviewMode, output)
 		}
@@ -782,10 +808,14 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 			ParentAgentID:   parentAgentID,
 			PrimeCallCount:  1,
 		}
-		if err := store.Add(inst); err != nil {
+		// another prime of this coworker may have registered it since the
+		// lookup above (the ox-bridge plugin and the model, sageox/ox#2247)
+		stored, _, err := store.AddOrReprime(inst)
+		if err != nil {
 			return fmt.Errorf("failed to store instance: %w", err)
 		}
-		primeCallCount = 1
+		inst = stored
+		primeCallCount = stored.PrimeCallCount
 	}
 	trackInstanceStart(inst)
 
@@ -1011,6 +1041,10 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 	}
 	if output.Session != nil && output.Session.Recording {
 		notifParts = append(notifParts, "Session recording: active — discussions may be shared with teammates")
+	} else if recordingStartFailed(output.Session) {
+		// never "available" right after a failed start: the coworker relays
+		// this line, and "available" reads as "nothing went wrong"
+		notifParts = append(notifParts, "Session recording: failed to start")
 	} else {
 		notifParts = append(notifParts, "Session recording: available (ox agent session start)")
 	}
@@ -1530,6 +1564,27 @@ func recordingSessionIDForMarker(projectRoot, agentID, prior string) string {
 }
 
 func startSessionRecording(projectRoot, agentID, agentType string, parent inheritedParent, continuedFromSessionID, agentSessionID string, cursorBoundaries ...*CursorSourceBoundary) *sessionStatus {
+	if canonicalAgentType(agentType) == string(agentx.AgentTypeAmp) && agentSessionID != "" {
+		// Two primes of one thread check for a live recording and start one
+		// in turn, so the second finds the first's (sageox/ox#2247).
+		var status *sessionStatus
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		err := fileutil.WithFileLock(ctx, markerPath(agentSessionID)+".recording-start", func() error {
+			status = startSessionRecordingUnlocked(projectRoot, agentID, agentType, parent, continuedFromSessionID, agentSessionID, nil, cursorBoundaries...)
+			// Finding an existing recording does not claim a prompt queued
+			// behind its idle stop. Only the new recording owns that line.
+			if status != nil && (status.AutoStarted || status.Declined) {
+				clearAmpPromptBoundary(projectRoot, agentID, agentSessionID)
+			}
+			return nil
+		})
+		if err != nil {
+			slog.Warn("amp recording start lock unavailable", "agent_id", agentID, "error", err)
+			return nil
+		}
+		return status
+	}
 	if canonicalAgentType(agentType) != "cursor" {
 		return startSessionRecordingUnlocked(projectRoot, agentID, agentType, parent, continuedFromSessionID, agentSessionID, nil, cursorBoundaries...)
 	}
@@ -1680,6 +1735,9 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 	// "manual" mode requires the user to run `ox session start` themselves
 	// "disabled" mode means no recording at all
 	if !resolved.IsAuto() {
+		if canonicalAgentType(agentType) == string(agentx.AgentTypeAmp) {
+			return &sessionStatus{Declined: true}
+		}
 		return nil
 	}
 	if canonicalAgentType(agentType) == string(agentx.AgentTypeCursor) && agentSessionID == "" {
@@ -1712,11 +1770,31 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 	if session.HasExplicitStop(projectRoot, agentID) {
 		// A stop in progress or awaiting retry still owns the recording.
 		// Keep its signal until processing clears the state.
-		if state, err := session.LoadRecordingStateForAgent(projectRoot, agentID); agentType != "cursor" && err == nil && state == nil {
-			session.ConsumeExplicitStop(projectRoot, agentID)
+		state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+		if agentType != "cursor" && err == nil && state == nil {
+			consumed := session.ConsumeExplicitStop(projectRoot, agentID)
 			session.ClearIdleEnded(projectRoot, agentID)
+			if consumed && canonicalAgentType(agentType) == string(agentx.AgentTypeAmp) {
+				return &sessionStatus{Declined: true}
+			}
 		}
-		return nil
+		// A completed stop returns nothing: the marker is consumed, and the
+		// SessionStart hook starts recording again right after this prime, so
+		// "not recording" would be false by the next turn. Cursor and the Amp
+		// bridge read nil as "not started, retry later" and keep that contract:
+		// the bridge keeps the follow-up's line until the stop finishes.
+		if state == nil || canonicalAgentType(agentType) == string(agentx.AgentTypeCursor) || canonicalAgentType(agentType) == string(agentx.AgentTypeAmp) {
+			return nil
+		}
+		// A stop still in progress owns the recording and blocks a restart:
+		// say so instead of returning nothing, which reads as healthy and
+		// leaves the coworker working unrecorded with no hint (sageox/ox#1066).
+		return &sessionStatus{
+			Recording:        false,
+			Mode:             resolved.Mode,
+			Source:           string(resolved.Source),
+			UserNotification: fmt.Sprintf("[ox] Not recording: recording was stopped for this AI coworker. To record again, run 'ox agent %s session start'.", agentID),
+		}
 	}
 
 	// ADR-020: subagent inheritance. When this prime call is for a subagent
@@ -1972,6 +2050,7 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 			Mode:             resolved.Mode,
 			Source:           string(resolved.Source),
 			UserNotification: notRecordingNotice(err),
+			StartError:       recordingStartErrorCode(err),
 		}
 	}
 
@@ -2067,16 +2146,45 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 // notRecordingNotice words why a recording could not start, for the coworker.
 // Prime reports it and carries on: prime never depends on recording state.
 func notRecordingNotice(err error) string {
-	switch {
-	case errors.Is(err, session.ErrQuarantinedSessionPath):
+	switch recordingStartErrorCode(err) {
+	case prime.StartErrorQuarantinedPath:
 		return "[ox] Not recording: an earlier recording held back for review occupies this minute's session folder. Prime again in a minute, or run 'ox doctor' to review it."
-	case errors.Is(err, session.ErrHeldSessionPath):
+	case prime.StartErrorHeldSessionPath:
 		return "[ox] Not recording: a session you kept on this machine occupies this minute's session folder. Prime again in a minute, or run 'ox session list' to see it."
+	case prime.StartErrorWriteDenied:
+		// The usual cause is an AI coworker sandbox (Codex workspace-write)
+		// whose writable roots stop at the repository, while the Ledger lives
+		// under the user's data folder. 'ox doctor' fails the same way inside
+		// the sandbox, so the recovery is to rerun prime outside it. The errno
+		// cannot tell a sandbox from a read-only mount or plain permissions
+		// (Linux sandboxes report EACCES or EROFS too), so name both remedies.
+		return "[ox] Not recording: this process may not write the SageOx session folder (in the Ledger, or in the ox cache under your home folder). This affects recording only, not the rest of this prime. If an AI coworker sandbox blocks the write, run 'ox agent prime' again outside the sandbox (ask the user to approve it). Otherwise make that folder writable (it may be on a read-only mount) and prime again."
 	default:
 		// fixed words: the error can carry a path read from a marker in a
 		// repository-writable folder, and this notice becomes an agent instruction.
 		// The detail is on stderr (see the caller) and in `ox doctor`.
 		return "[ox] Not recording: session startup failed. Run 'ox doctor' to diagnose."
+	}
+}
+
+// recordingStartFailed reports whether prime tried to start a recording and
+// could not, as opposed to recording being off by configuration.
+func recordingStartFailed(s *sessionStatus) bool {
+	return s != nil && !s.Recording && s.StartError != ""
+}
+
+// recordingStartErrorCode maps a recording start failure to a fixed code.
+// EROFS is listed apart because it does not match fs.ErrPermission.
+func recordingStartErrorCode(err error) string {
+	switch {
+	case errors.Is(err, session.ErrQuarantinedSessionPath):
+		return prime.StartErrorQuarantinedPath
+	case errors.Is(err, session.ErrHeldSessionPath):
+		return prime.StartErrorHeldSessionPath
+	case errors.Is(err, fs.ErrPermission), errors.Is(err, syscall.EROFS):
+		return prime.StartErrorWriteDenied
+	default:
+		return prime.StartErrorStartupFailed
 	}
 }
 
@@ -2269,6 +2377,8 @@ func outputAgentPrimeText(cmd *cobra.Command, output agentPrimeOutput) error {
 	// session recording status
 	if output.Session != nil && output.Session.Recording {
 		fmt.Fprintf(cmd.OutOrStdout(), "- Session recording: active\n")
+	} else if recordingStartFailed(output.Session) {
+		fmt.Fprintln(cmd.OutOrStdout(), "- Session recording: failed to start (see the notice below)")
 	} else {
 		fmt.Fprintln(cmd.OutOrStdout(), "- Session recording: available (`ox agent session start`)")
 	}

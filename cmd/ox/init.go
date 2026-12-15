@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -343,7 +344,7 @@ func runInit() error {
 	// find git root
 	gitRoot, err := repotools.FindRepoRoot(repotools.VCSGit)
 	if err != nil {
-		return fmt.Errorf("not a git repository\n\nox init links a git repository to SageOx. Run it inside the repo you want to link:\n  cd <repo>\n  ox init\n\nTo start a new repository here instead:\n  git init\n  git commit --allow-empty -m \"Initial commit\"\n  ox init")
+		return errkind.Errorf(errkind.Usage, "not a git repository\n\nox init links a git repository to SageOx. Run it inside the repo you want to link:\n  cd <repo>\n  ox init\n\nTo start a new repository here instead:\n  git init\n  git commit --allow-empty -m \"Initial commit\"\n  ox init")
 	}
 
 	// Validate explicit agent names before init changes repository files or makes
@@ -413,7 +414,7 @@ func runInit() error {
 	if initEndpointFlag != "" {
 		resolvedEndpoint := endpoint.NormalizeEndpoint(initEndpointFlag)
 		if resolvedEndpoint == "" {
-			return fmt.Errorf("invalid --endpoint value: %q", initEndpointFlag)
+			return errkind.Errorf(errkind.Usage, "invalid --endpoint value: %q", initEndpointFlag)
 		}
 		_ = os.Setenv(endpoint.EnvVar, resolvedEndpoint) // Setenv fails only on an invalid name
 		if !initQuiet {
@@ -630,19 +631,10 @@ func runInit() error {
 		slog.Debug("failed to resolve identities", "error", err)
 	}
 
-	// convert primary identity to repotools.GitIdentity for backward compatibility
-	var gitIdentity *repotools.GitIdentity
-	if identities != nil && identities.Primary != nil {
-		gitIdentity = &repotools.GitIdentity{
-			Email: identities.Primary.Email,
-			Name:  identities.Primary.Name,
-		}
-	}
-
 	// create .repo_<uuid> marker file only if none exists
 	if !markerAlreadyExists {
 		markerPath := filepath.Join(sageoxDir, ".repo_"+extractUUIDSuffix(repoID))
-		if err := createRepoMarker(sageoxDir, repoID, repoSalt, gitIdentity, fingerprint); err != nil {
+		if err := createRepoMarker(sageoxDir, repoID, repoSalt, identities, fingerprint); err != nil {
 			cli.PrintWarning(fmt.Sprintf("Could not create repo marker: %v", err))
 		} else {
 			tracker.trackCreatedFile(markerPath)
@@ -1318,19 +1310,50 @@ func fetchAndSaveGitCredentials(client *api.RepoClient) error {
 
 // repoMarker represents the .sageox/.repo_<uuid> marker file contents
 type repoMarker struct {
-	RepoID      string                     `json:"repo_id"`
-	Type        string                     `json:"type"`
-	InitAt      string                     `json:"init_at"`
-	InitByEmail string                     `json:"init_by_email,omitempty"`
-	InitByName  string                     `json:"init_by_name,omitempty"`
-	RepoSalt    string                     `json:"repo_salt"`
-	Endpoint    string                     `json:"endpoint"` // SageOx endpoint URL
-	Fingerprint *repotools.RepoFingerprint `json:"fingerprint,omitempty"`
+	RepoID       string                     `json:"repo_id"`
+	Type         string                     `json:"type"`
+	InitAt       string                     `json:"init_at"`
+	InitByGitHub string                     `json:"init_by_github,omitempty"`
+	RepoSalt     string                     `json:"repo_salt"`
+	Endpoint     string                     `json:"endpoint"` // SageOx endpoint URL
+	Fingerprint  *repotools.RepoFingerprint `json:"fingerprint,omitempty"`
+}
+
+// A normalized GitHub URL could also be a local path like github.com/owner/repo.
+// Only accept unambiguous HTTPS and SSH forms with an owner and repository.
+var markerGitHubOrigin = regexp.MustCompile(`(?i)^(https://github\.com(:443)?/|ssh://git@github\.com(:22)?/|ssh://git@ssh\.github\.com:443/|git@github\.com:)[a-z0-9][a-z0-9-]*/\.*[a-z0-9_-][a-z0-9._-]*/?$`)
+
+// Git can rewrite a configured URL or push somewhere else. Require a single
+// origin with matching fetch and push URLs. These commands only read local config.
+func hasGitHubMarkerOrigin(root string) bool {
+	read := func(args ...string) (string, error) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		out, err := cmd.Output()
+		return strings.TrimSuffix(string(out), "\n"), err
+	}
+	origin, err := read("config", "--get-all", "remote.origin.url")
+	if err != nil || !markerGitHubOrigin.MatchString(origin) {
+		return false
+	}
+	if fetch, err := read("remote", "get-url", "--all", "origin"); err != nil || fetch != origin {
+		return false
+	}
+	if push, err := read("remote", "get-url", "--push", "--all", "origin"); err != nil || push != origin {
+		return false
+	}
+	// An absent pushurl inherits the fetch URL (git config exits 1).
+	push, err := read("config", "--get-all", "remote.origin.pushurl")
+	if err != nil {
+		var exit *exec.ExitError
+		return errors.As(err, &exit) && exit.ExitCode() == 1
+	}
+	return push == origin
 }
 
 // createRepoMarker creates the .sageox/.repo_<uuid> marker file
 // This file contains repository initialization metadata including fingerprint
-func createRepoMarker(sageoxDir, repoID, repoSalt string, gitIdentity *repotools.GitIdentity, fingerprint *repotools.RepoFingerprint) error {
+func createRepoMarker(sageoxDir, repoID, repoSalt string, identities *identity.ResolvedIdentities, fingerprint *repotools.RepoFingerprint) error {
 	// extract UUID portion from repo_id (everything after "repo_")
 	uuidPart := extractUUIDSuffix(repoID)
 
@@ -1346,10 +1369,11 @@ func createRepoMarker(sageoxDir, repoID, repoSalt string, gitIdentity *repotools
 		Fingerprint: fingerprint,
 	}
 
-	// add git identity if available
-	if gitIdentity != nil {
-		marker.InitByEmail = gitIdentity.Email
-		marker.InitByName = gitIdentity.Name
+	// Identity resolution considers all remotes. Only attribute this committed
+	// marker when the project's own origin is on GitHub.
+	if identities != nil && identities.GitHub != nil && identities.GitHub.Verified &&
+		hasGitHubMarkerOrigin(filepath.Dir(sageoxDir)) {
+		marker.InitByGitHub = identities.GitHub.Username
 	}
 
 	// marshal to JSON
