@@ -354,6 +354,40 @@ func TestSessionWatcherManager_StartWatch_Idempotent(t *testing.T) {
 	assert.Len(t, mgr.ActiveSessions(), 1)
 }
 
+// An import can time out on the writer lock while the previous watcher is
+// still finishing an adapter read. Its restart must survive that overlap.
+func TestSessionWatcherManager_RestartDuringStop(t *testing.T) {
+	mgr := newTestWatcherManager(t)
+	defer mgr.StopAll()
+	dir := t.TempDir()
+	source := mgr.codexSessionPath(t, "restart.jsonl")
+	require.NoError(t, os.WriteFile(source, nil, 0o600))
+	writeRecordingState(t, filepath.Join(dir, recordingMarker), session.RecordingState{
+		WatchMode: "tail", AdapterName: "codex", SessionFile: source, ParentPID: os.Getpid(),
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	old := &activeWatcher{cancel: cancel, done: make(chan struct{})}
+	mgr.watchers["restart"] = old
+	go mgr.StopWatch("restart")
+	<-ctx.Done()
+
+	started := make(chan error, 1)
+	go func() { started <- mgr.StartWatch("restart", source, "codex", "/ledger", dir) }()
+	select {
+	case err := <-started:
+		close(old.done)
+		t.Fatalf("restart returned before the old watcher exited: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	mgr.mu.Lock()
+	delete(mgr.watchers, "restart")
+	close(old.done)
+	mgr.mu.Unlock()
+	require.NoError(t, <-started)
+	require.Equal(t, []string{"restart"}, mgr.ActiveSessions())
+}
+
 // TestSessionWatcherManager_StopWatch_RemovesWatcher verifies stopping removes
 // the session from the active set.
 // Failure prevented: stopped watchers linger, preventing re-start.
