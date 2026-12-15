@@ -58,6 +58,7 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 	}
 	prefs := readHookPreferences(userDir, p.RepoRoot, root)
 	localLayer, layerErr := codexpaths.HasProjectLayer(p.RepoRoot)
+	var projectErr error
 	userInstalled := false
 	for _, scope := range []string{"user", "project"} {
 		hooksPath := filepath.Join(userDir, codexHooksFileName)
@@ -71,6 +72,16 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 				continue
 			}
 			if !localLayer && (root == p.RepoRoot || userInstalled) {
+				continue
+			}
+			projectErr = checkProjectHookPaths(root)
+			if projectErr != nil {
+				issues = append(issues, adapterprotocol.DiagnoseIssue{
+					Slug:     "codex:hooks-invalid",
+					Severity: "warning",
+					Title:    "Cannot safely refresh project hooks",
+					Detail:   projectErr.Error(),
+				})
 				continue
 			}
 			hooksPath = resolveHooksPath(root, scope)
@@ -177,7 +188,7 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 			FixSafe:  !linked,
 		})
 	}
-	if p.RepoRoot != "" {
+	if p.RepoRoot != "" && projectErr == nil {
 		legacyFeatureFlag, err := hasLegacyFeatureFlag(p.RepoRoot, p.Scope)
 		if err != nil {
 			issues = append(issues, adapterprotocol.DiagnoseIssue{

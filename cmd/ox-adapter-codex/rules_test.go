@@ -351,3 +351,75 @@ func TestInstallHooks_UserScopeWithoutAHomeWritesNothing(t *testing.T) {
 	assert.Nil(t, resp)
 	assert.NoDirExists(t, filepath.Join(cwd, ".codex"))
 }
+
+// A rule refresh must leave a trusted, customized hook byte-for-byte intact.
+func TestPrimeRuleRefreshPreservesHookTrust(t *testing.T) {
+	fakeCodexOnPath(t)
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	t.Setenv("CODEX_HOME", home)
+	params := adapterprotocol.HookParams{Scope: "user", RepoRoot: t.TempDir()}
+	_, err = handleInstallHooks(params)
+	require.NoError(t, err)
+	path := resolveHooksPath("", "user")
+	hooks, raw, err := readHooksFile(path)
+	require.NoError(t, err)
+	hooks["SessionStart"][0].Hooks[0].Timeout = 30
+	require.NoError(t, writeHooksFile(path, hooks, raw, "user"))
+	before, err := os.ReadFile(path)
+	require.NoError(t, err)
+	// SessionStart with the same command and label, but a 30-second timeout.
+	trusted := strings.Replace(trustedFixture(home),
+		"d1eb6a7ef1e5c2679391592a4ac2541dad7e21baaf8fd880437d389ce649cc70",
+		"f5c1faa42f26c2786de8de873065fa847e736fb5726a593a803f730d00a6a8ff", 1)
+	require.NoError(t, os.WriteFile(resolveConfigPath("", "user"), []byte(trusted), 0o600))
+	writeLegacyRules(t, filepath.Join(home, "rules", codexRulesFile))
+
+	probe := adapterprotocol.DiagnoseParams{RepoRoot: params.RepoRoot, Scope: "project"}
+	result, err := handleDiagnose(probe)
+	require.NoError(t, err)
+	require.Len(t, result.Issues, 1)
+	require.Equal(t, "codex:prime-prompt-user", result.Issues[0].Slug)
+	require.True(t, result.Issues[0].FixSafe)
+	_, err = handleInstallHooks(params)
+	require.NoError(t, err)
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, string(before), string(after))
+	result, err = handleDiagnose(probe)
+	require.NoError(t, err)
+	assert.Empty(t, result.Issues)
+}
+
+// A project reinstall must never change settings through a link into the user scope.
+func TestPrimeRuleRefreshRefusesSymlinkedProjectFiles(t *testing.T) {
+	for _, file := range []string{codexHooksFileName, codexConfigFile} {
+		t.Run(file, func(t *testing.T) {
+			fakeCodexOnPath(t)
+			repo := t.TempDir()
+			installProject(t, repo)
+			writeLegacyRules(t, rulesPath(repo))
+			target := filepath.Join(t.TempDir(), file)
+			path := filepath.Join(repo, ".codex", file)
+			if file == codexHooksFileName {
+				require.NoError(t, os.Rename(path, target))
+			} else {
+				require.NoError(t, os.WriteFile(target, []byte("[features]\ncodex_hooks = true\n"), 0o600))
+			}
+			require.NoError(t, os.Symlink(target, path))
+			before, err := os.ReadFile(target)
+			require.NoError(t, err)
+			result, err := handleDiagnose(adapterprotocol.DiagnoseParams{RepoRoot: repo, Scope: "project"})
+			require.NoError(t, err)
+			require.NotEmpty(t, result.Issues)
+			for _, issue := range result.Issues {
+				assert.Empty(t, issue.FixArgv)
+			}
+			_, err = handleInstallHooks(adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"})
+			require.ErrorContains(t, err, "symlink")
+			after, err := os.ReadFile(target)
+			require.NoError(t, err)
+			assert.Equal(t, string(before), string(after))
+		})
+	}
+}

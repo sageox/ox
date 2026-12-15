@@ -124,3 +124,24 @@ func TestIntegrateCodex_WorktreeAndUserHooks(t *testing.T) {
 	assert.Contains(t, out, "(user) — installed")
 	assert.Contains(t, out, "cannot inspect project hooks")
 }
+
+// The adapter's stderr is discarded on success. A failed rule refresh must
+// reach the CLI even when hook installation succeeded and init can stage it.
+func TestIntegrateCodex_ReportsRuleRefreshFailure(t *testing.T) {
+	adapter := buildCodexCaptureAdapter(t)
+	repo := setupUninstallAllTest(t, nil)
+	t.Setenv("OX_ADAPTER_PATH", filepath.Dir(adapter))
+	adapters.Unregister("codex")
+	t.Cleanup(func() { adapters.Unregister("codex") })
+	rules := filepath.Join(repo, ".codex", "rules", "sageox.rules")
+	require.NoError(t, os.MkdirAll(rules, 0o755)) // a directory where a file is expected
+	require.ErrorContains(t, installCodexHooks(false), "sageox.rules")
+	hooks := filepath.Join(repo, ".codex", "hooks.json")
+	assert.FileExists(t, hooks)
+	warning := captureStderr(t, func() {
+		installed := installAgentHooks(repo, true, map[string]bool{"codex": true})
+		assert.Contains(t, installed, hooks)
+		assert.NotContains(t, installed, rules)
+	})
+	assert.Contains(t, warning, "sageox.rules")
+}

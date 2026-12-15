@@ -151,6 +151,8 @@ type InstallHooksResponse struct {
 	// dropped by ox and never staged.
 	FilesWritten []string `json:"files_written"`
 	Hooks        []string `json:"hooks"`
+	// Warning reports a partial failure without losing the installed paths.
+	Warning string `json:"warning,omitempty"`
 }
 
 // CheckHooksResponse is returned by `check-hooks`.

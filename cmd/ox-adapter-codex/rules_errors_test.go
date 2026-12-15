@@ -122,11 +122,11 @@ func TestInstallRules_ReportsAFileItCannotWrite(t *testing.T) {
 	writeLegacyRules(t, rulesPath(repoRoot))
 	lockDir(t, filepath.Dir(rulesPath(repoRoot)))
 
-	path, err := installRules(repoRoot, "project")
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "writing")
-	assert.Empty(t, path)
+	resp := installProject(t, repoRoot)
+	assert.True(t, resp.Installed)
+	assert.Contains(t, resp.Warning, "writing")
+	assert.Contains(t, resp.Warning, rulesPath(repoRoot))
+	assert.Equal(t, []string{resolveHooksPath(repoRoot, "project")}, resp.FilesWritten)
 	got, err := os.ReadFile(rulesPath(repoRoot))
 	require.NoError(t, err)
 	assert.Equal(t, legacyCodexRules, string(got))

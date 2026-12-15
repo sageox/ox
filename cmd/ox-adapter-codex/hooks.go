@@ -104,6 +104,23 @@ func (e codexHookEntry) MarshalJSON() ([]byte, error) {
 	return json.Marshal(fields)
 }
 
+// Project hook repair must not write through a link into the user scope.
+// Check both files before changing either one.
+func checkProjectHookPaths(root string) error {
+	if root == "" {
+		root = "." // same working-directory fallback as resolveHooksPath
+	}
+	for _, name := range []string{codexHooksFileName, codexConfigFile} {
+		path := filepath.Join(root, codexProjectPath, name)
+		if escaped, err := escapesScope(root, path); err != nil {
+			return fmt.Errorf("checking %s: %w", path, err)
+		} else if escaped {
+			return fmt.Errorf("refusing to modify %s through a symlink", path)
+		}
+	}
+	return nil
+}
+
 // --- install ---
 
 func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallHooksResponse, error) {
@@ -113,6 +130,8 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 		if _, err := codexUserDir(); err != nil {
 			return nil, fmt.Errorf("cannot install user-wide Codex hooks: %w", err)
 		}
+	} else if err := checkProjectHookPaths(p.RepoRoot); err != nil {
+		return nil, err
 	}
 	hooksPath := resolveHooksPath(p.RepoRoot, p.Scope)
 
@@ -121,36 +140,37 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 		return nil, err
 	}
 
-	for _, event := range codexHookEvents {
-		cmd := hookCommand(event)
-		hooksMap[event] = mergeHookEntries(hooksMap[event], cmd, event)
-	}
-
-	if err := writeHooksFile(hooksPath, hooksMap, rawMap, p.Scope); err != nil {
-		return nil, err
+	// Codex binds trust to the entire handler, including custom timeouts.
+	// A rule-only refresh must leave current hook definitions untouched.
+	if !hasAllHooks(hooksMap) || hookLabelsOutdated(hooksMap) {
+		for _, event := range codexHookEvents {
+			hooksMap[event] = mergeHookEntries(hooksMap[event], hookCommand(event), event)
+		}
+		if err := writeHooksFile(hooksPath, hooksMap, rawMap, p.Scope); err != nil {
+			return nil, err
+		}
 	}
 
 	// Codex hooks are stable and enabled by default. Clean up the legacy
 	// codex_hooks alias that older ox versions installed, but never create or
 	// change the current features.hooks setting.
 	if _, err := removeLegacyFeatureFlag(p.RepoRoot, p.Scope); err != nil {
-		return nil, fmt.Errorf("hooks.json written but failed to remove legacy feature flag: %w", err)
+		return nil, fmt.Errorf("failed to remove legacy hook feature flag: %w", err)
 	}
 
-	// Retiring the old prompt is independent of hook installation.
-	files := []string{hooksPath}
+	// Preserve the paths init needs for rollback even if the rule refresh fails.
+	resp := &adapterprotocol.InstallHooksResponse{
+		Installed:    true,
+		FilesWritten: []string{hooksPath},
+		Hooks:        codexHookEvents,
+	}
 	rulesPath, err := installRules(p.RepoRoot, p.Scope)
 	if err != nil {
-		log.Printf("WARN: could not retire the old Codex prime prompt: %v", err)
+		resp.Warning = fmt.Sprintf("could not retire the old Codex prime prompt: %v", err)
 	} else if rulesPath != "" {
-		files = append(files, rulesPath)
+		resp.FilesWritten = append(resp.FilesWritten, rulesPath)
 	}
-
-	return &adapterprotocol.InstallHooksResponse{
-		Installed:    true,
-		FilesWritten: files,
-		Hooks:        codexHookEvents,
-	}, nil
+	return resp, nil
 }
 
 // --- check ---

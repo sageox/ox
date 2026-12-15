@@ -2699,7 +2699,9 @@ func installAgentHooks(gitRoot string, quiet bool, selectedAgents map[string]boo
 					cli.PrintWarning(fmt.Sprintf("Could not install %s hooks: %v", ea.Name(), err))
 				}
 			} else if result.Installed {
-				if !quiet {
+				if result.Warning != "" {
+					cli.PrintWarning(fmt.Sprintf("Installed %s hooks, but %s", ea.Name(), result.Warning))
+				} else if !quiet {
 					cli.PrintSuccess(fmt.Sprintf("Installed %s hooks", ea.Name()))
 				}
 				installedHooks = append(installedHooks, result.FilesWritten...)
