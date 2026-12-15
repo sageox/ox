@@ -1,0 +1,25 @@
+# Blocks PRs where anyone outside SageOx changes agent instruction files.
+# pull_request_target runs this file from the base branch and never checks out
+# PR code, so a fork cannot edit the check to pass.
+name: Agent files guard
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+  merge_group:
+
+permissions: {}
+
+concurrency:
+  group: agent-files-guard-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  agent-files-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: sageox/.github/actions/agent-files-guard@main
