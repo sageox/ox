@@ -51,6 +51,11 @@ func Place(state *RecordingState, e SessionEntry) Placement {
 	if state == nil {
 		return Recorded
 	}
+	// A Codex watcher may discover a resumed rollout after prime, without
+	// a starting offset. Honor the same time boundary as hook capture.
+	if state.AdapterName == "codex" && state.WatchMode == "tail" && !state.StartedAt.IsZero() && !e.Timestamp.After(state.StartedAt) {
+		return OffTheRecord
+	}
 	if e.SourceEnd > 0 && e.SourceEnd <= state.StartOffset {
 		return OffTheRecord
 	}

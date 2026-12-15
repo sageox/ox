@@ -378,6 +378,22 @@ func runAgentDispatcher(cmd *cobra.Command, args []string) error {
 	return errkind.Errorf(errkind.Usage, "unknown command or invalid agent_id: %s\nRun 'ox agent --help' for usage", firstArg)
 }
 
+// Conductor can launch Codex with Claude's runtime variables still set.
+// Only break the tie when the nearest coding process is actually Codex:
+// Claude launched inside Codex can inherit the opposite set of variables.
+func currentSessionAgent() agentx.Agent {
+	agent := agentx.CurrentAgent()
+	if agent == nil || agent.Type() != agentx.AgentTypeClaudeCode || os.Getenv("CODEX_THREAD_ID") == "" {
+		return agent
+	}
+	if _, name := proc.FindAgentAncestor(); name == "codex" {
+		if codex, ok := agentx.DefaultRegistry.Get(agentx.AgentTypeCodex); ok {
+			return codex
+		}
+	}
+	return agent
+}
+
 // resolveImplicitAgentID resolves `ox agent session ...` and the other
 // agent-ID-free shorthands to the AI coworker that owns the calling process.
 //
@@ -395,11 +411,14 @@ func resolveImplicitAgentID() string {
 	if cursorRequiresExplicitAgentID() {
 		return ""
 	}
-	if envID := os.Getenv("SAGEOX_AGENT_ID"); agentinstance.IsValidAgentID(envID) {
+	agent := currentSessionAgent()
+	// A Codex thread can share a process with another thread and inherit
+	// its launcher's ox ID. Only its own marker can identify it.
+	codexThread := agent != nil && agent.Type() == agentx.AgentTypeCodex && os.Getenv("CODEX_THREAD_ID") != ""
+	if envID := os.Getenv("SAGEOX_AGENT_ID"); !codexThread && agentinstance.IsValidAgentID(envID) {
 		return envID
 	}
 
-	agent := agentx.CurrentAgent()
 	if agent == nil {
 		return ""
 	}
@@ -408,6 +427,9 @@ func resolveImplicitAgentID() string {
 			marker, err := ReadSessionMarker(nativeSessionID)
 			if err == nil && marker != nil && agentinstance.IsValidAgentID(marker.AgentID) {
 				return marker.AgentID
+			}
+			if codexThread {
+				return ""
 			}
 		}
 	}

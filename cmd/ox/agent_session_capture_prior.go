@@ -78,7 +78,7 @@ func runAgentSessionCapturePrior(inst *agentinstance.Instance, args []string) er
 func capturePriorViaAdapter(inst *agentinstance.Instance, projectRoot string, opts session.CaptureOptions, sessionID, adapterName string) (*session.CaptureResult, error) {
 	// resolve native session ID and active coworker type from environment / instance
 	var preferredAgent string
-	if agent := agentx.CurrentAgent(); agent != nil {
+	if agent := currentSessionAgent(); agent != nil {
 		preferredAgent = string(agent.Type())
 		if sessionID == "" && agent.SupportsSession() {
 			sessionID = agent.SessionID(agentx.NewSystemEnvironment())

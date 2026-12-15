@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `ox upgrade` can still check for updates when GitHub limits requests from your shared network.
+- Codex chats in Conductor keep separate recordings even when they inherit Claude Code settings or share a process. Once recording starts, ox can capture new turns even if installed hooks never run.
+- `ox session list` shows your display name while a local session is waiting for author metadata.
 
 ## [0.29.0] - 2026-12-10
 

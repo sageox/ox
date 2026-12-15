@@ -203,6 +203,12 @@ func TestSessionCapture_UploadsNativeEntries(t *testing.T) {
 
 				firstBatch, lastBatch := tc.firstBatch, tc.lastBatch
 				var sourceContent string
+				stream := tc.name == "codex" && mode.name == "finalize"
+				if stream {
+					// A resumed thread includes turns from before recording began.
+					sourceContent = `{"type":"response_item","timestamp":"2020-01-01T00:00:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"previous private turn"}]}}` + "\n"
+					prepareLive(t, state.SessionPath, state.SessionID)
+				}
 				if tc.name == "claude-code" {
 					cwd, err := json.Marshal(projectRoot)
 					require.NoError(t, err)
@@ -230,6 +236,7 @@ func TestSessionCapture_UploadsNativeEntries(t *testing.T) {
 					require.NoError(t, os.WriteFile(source, []byte(sourceContent), 0o600))
 					manager := NewSessionWatcherManager(slog.Default())
 					manager.SetHomeDirForTest(sessionHome)
+					wireLiveStreaming(manager)
 					t.Cleanup(manager.StopAll)
 					require.Equal(t, 1, manager.DetectAndRestart(ledgerPath), "recording created by StartRecording must be discoverable")
 					require.Eventually(t, func() bool {
@@ -240,6 +247,12 @@ func TestSessionCapture_UploadsNativeEntries(t *testing.T) {
 					manager.StopAll()
 				}
 
+				if stream {
+					spool := spoolOf(t, state.SessionPath)
+					assert.NotContains(t, spool, "previous private turn")
+					assert.Equal(t, 1, strings.Count(spool, userPrompt))
+					assert.Equal(t, 1, strings.Count(spool, finalResponse))
+				}
 				captured, err := session.ReadSessionFromPath(rawPath)
 				require.NoError(t, err)
 				require.Len(t, captured.Entries, tc.entryCount, "restart must preserve all entries without duplicates")
@@ -325,7 +338,11 @@ func TestSessionCapture_UploadsNativeEntries(t *testing.T) {
 						assert.Contains(t, content, "capture canary", "tool input must survive upload")
 					}
 				}
-				assert.NoDirExists(t, state.SessionPath, "cache is pruned only after successful publication")
+				if stream {
+					assert.DirExists(t, state.SessionPath, "an undelivered stream still needs its spool after Ledger upload")
+				} else {
+					assert.NoDirExists(t, state.SessionPath, "cache is pruned only after successful publication")
+				}
 				remaining, err := handler.Detect(ledgerPath)
 				require.NoError(t, err)
 				assert.Empty(t, remaining, "the completed upload must not be queued again")

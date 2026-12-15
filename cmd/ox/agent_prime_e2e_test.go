@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/ledger"
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
@@ -528,4 +529,79 @@ func TestRunAgentPrime_MurmurOptOut(t *testing.T) {
 	assert.NotContains(t, xml, "Publish your own WIP")
 
 	assert.Contains(t, prime("text", "true"), "Murmuring is MANUAL")
+}
+
+// Conductor can launch Codex with Claude's session environment still set.
+// Even a complete project hooks file does not mean this client runs hooks.
+func TestConductorCodexPrimeWithInheritedClaudeSession(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses ps to identify the calling process")
+	}
+	bin := buildCodexCaptureAdapter(t)
+	root := primeLedgerFixture(t)
+	isolateAgentDetection(t)
+	isolateSessionMarkerDir(t)
+	t.Setenv("FEATURE_AUTH", "true")
+	t.Setenv("SAGEOX_TOKEN", "")
+	t.Setenv("AGENT_ENV", "")
+	t.Setenv("CONDUCTOR_WORKSPACE_NAME", "example")
+	t.Setenv("CLAUDECODE", "1")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "old-claude-session")
+	t.Setenv("CODEX_THREAD_ID", "codex-test-session")
+	t.Setenv("CODEX_HOME", filepath.Join(os.Getenv("HOME"), ".codex"))
+	t.Setenv("OX_ADAPTER_PATH", filepath.Dir(bin))
+	adapters.Unregister("codex")
+	t.Cleanup(func() { adapters.Unregister("codex") })
+	require.NoError(t, installCodexHooks(false))
+	require.True(t, hasCodexHooks(false))
+	source := writeCodexSessionFile(t, os.Getenv("HOME"), root)
+	require.NoError(t, WriteSessionMarker(&SessionMarker{
+		AgentID: "OxOld1", AgentSessionID: "old-claude-session", PrimedAt: time.Now(),
+	}))
+
+	// Simulate the nearest AI coworker process in either nesting order.
+	ps := filepath.Join(filepath.Dir(bin), "ps")
+	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	require.NoError(t, os.WriteFile(ps, []byte("#!/bin/sh\necho codex\n"), 0o755))
+	t.Setenv("SAGEOX_AGENT_ID", "OxOld1")
+	require.Empty(t, resolveImplicitAgentID(), "must not control the inherited recording before prime")
+	withStdin(t, "", func() { primeWithHookAs(t, "", "", "") })
+	id, _ := nativeSessionAgentID(t, "codex-test-session")
+	require.NotEqual(t, "OxOld1", id)
+	state, err := session.LoadRecordingStateForAgent(root, id)
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	assert.Equal(t, "codex", state.AdapterName)
+	assert.Equal(t, "codex-test-session", state.AgentSessionID)
+	assert.Equal(t, "tail", state.WatchMode)
+	assert.Equal(t, source, state.SessionFile)
+	assert.Equal(t, id, resolveImplicitAgentID())
+
+	// A second chat can inherit this ID under the same app-server PID.
+	t.Setenv("SAGEOX_AGENT_ID", id)
+	t.Setenv("CODEX_THREAD_ID", "second-codex-thread")
+	require.Empty(t, resolveImplicitAgentID())
+	withStdin(t, "", func() { primeWithHookAs(t, "", "", "") })
+	other, _ := nativeSessionAgentID(t, "second-codex-thread")
+	require.NotEqual(t, id, other)
+	t.Setenv("CODEX_THREAD_ID", "codex-test-session")
+
+	// While the watcher owns raw.jsonl, a Stop still counts the turn
+	// and an end that cannot drain leaves the tail for recovery.
+	ctx := &HookContext{AgentType: "codex", Phase: phaseStop, ProjectRoot: root, Marker: &SessionMarker{AgentID: id}}
+	require.NoError(t, fileutil.WithFileLock(t.Context(), filepath.Join(state.SessionPath, "raw.jsonl"), func() error {
+		require.NoError(t, handleStop(ctx))
+		ctx.Phase = phaseEnd
+		return handleEnd(ctx)
+	}))
+	ended, err := session.ReadRecordingStateFile(state.SessionPath)
+	require.NoError(t, err)
+	require.NotNil(t, ended)
+	assert.Equal(t, 1, ended.TurnCount)
+	assert.NotNil(t, ended.StoppedAt)
+	assert.True(t, ended.FinalDrainPending)
+
+	t.Setenv("SAGEOX_AGENT_ID", "")
+	require.NoError(t, os.WriteFile(ps, []byte("#!/bin/sh\necho claude\n"), 0o755))
+	assert.Equal(t, "OxOld1", resolveImplicitAgentID())
 }

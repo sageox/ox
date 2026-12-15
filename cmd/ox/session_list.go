@@ -385,9 +385,9 @@ func runSessionList(cmd *cobra.Command, args []string) error {
 		sessions = sessions[:limit]
 	}
 
-	// get local username for sessions without meta.json
+	// Use the same display name as finalized sessions while meta.json is absent.
 	listEndpoint := endpoint.GetForProject(projectRoot)
-	localUser := identity.AttributionUsername(listEndpoint, config.GetDisplayName())
+	localUser := identity.AttributionDisplayName(listEndpoint, config.GetDisplayName())
 
 	// JSON output
 	if jsonOutput {
