@@ -155,8 +155,8 @@ func StartDaemonNoWait() error {
 	return StartDaemonNoWaitForRepo("")
 }
 
-// StartDaemonNoWaitForRepo starts the daemon for the main checkout of the
-// current Git worktree. An empty root uses the current workspace.
+// StartDaemonNoWaitForRepo starts the daemon for the given checkout. An empty
+// root uses the current workspace or its explicit project override.
 func StartDaemonNoWaitForRepo(repoRoot string) error {
 	if IsDaemonDisabled() {
 		return nil
@@ -164,17 +164,21 @@ func StartDaemonNoWaitForRepo(repoRoot string) error {
 	if repoRoot == "" {
 		return ensureDaemonImpl(false)
 	}
-	return daemonStartTarget{
-		repoRoot:    repoRoot,
-		workspaceID: RepoBasedWorkspaceID(repoRoot),
-		legacyID:    WorkspaceID(repoRoot),
-	}.ensure(false)
+	return daemonTargetForRepo(repoRoot).ensure(false)
 }
 
 type daemonStartTarget struct {
 	repoRoot    string
 	workspaceID string
 	legacyID    string
+}
+
+func daemonTargetForRepo(repoRoot string) daemonStartTarget {
+	return daemonStartTarget{
+		repoRoot:    repoRoot,
+		workspaceID: RepoBasedWorkspaceID(repoRoot),
+		legacyID:    WorkspaceID(repoRoot),
+	}
 }
 
 func (t daemonStartTarget) state() DaemonState {
@@ -206,6 +210,9 @@ func startLockTarget(workspaceID string) string {
 }
 
 func ensureDaemonImpl(wait bool) error {
+	if root := config.ResolveProjectRootOverride(); root != "" {
+		return daemonTargetForRepo(root).ensure(wait)
+	}
 	return daemonStartTarget{workspaceID: CurrentWorkspaceID(), legacyID: LegacyWorkspaceID()}.ensure(wait)
 }
 

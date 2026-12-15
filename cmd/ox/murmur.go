@@ -270,10 +270,10 @@ func runMurmur(cmd *cobra.Command, args []string) error {
 	}
 	captureMurmurPublished(projectRoot, murmur)
 	if waitingForLedger {
-		if client == nil {
-			if err := daemon.StartDaemonNoWaitForRepo(target.daemonRoot); err != nil {
-				return errkind.Errorf(errkind.Daemon, "murmur %s is queued, but the daemon could not start: %w", id, err)
-			}
+		// The start path checks the chosen workspace again, including a project
+		// override. A daemon in the caller's checkout cannot clone its Ledger.
+		if err := daemon.StartDaemonNoWaitForRepo(target.daemonRoot); err != nil {
+			return errkind.Errorf(errkind.Daemon, "murmur %s is queued, but the daemon could not start: %w", id, err)
 		}
 		fmt.Fprintf(cmd.OutOrStdout(), "Murmur queued: %s. It will publish after the Ledger is cloned. Queued murmurs expire in %d hours.\n", id, ledger.MaxMurmurWindowHours)
 		return nil
