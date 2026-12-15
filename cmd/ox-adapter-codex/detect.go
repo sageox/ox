@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/sageox/ox/internal/session/codexpaths"
 	"github.com/sageox/ox/pkg/adapterprotocol"
@@ -58,13 +59,11 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 	}
 	prefs := readHookPreferences(userDir, p.RepoRoot, root)
 	localLayer, layerErr := codexpaths.HasProjectLayer(p.RepoRoot)
-	canCheckFeature := true
 	userInstalled := false
 	for _, scope := range []string{"user", "project"} {
 		hooksPath := filepath.Join(userDir, codexHooksFileName)
 		if scope == "project" {
 			if layerErr != nil {
-				canCheckFeature = false
 				issues = append(issues, adapterprotocol.DiagnoseIssue{
 					Slug: "codex:project-unreadable", Severity: "warning",
 					Title:  "Cannot inspect the project's .codex directory",
@@ -100,7 +99,6 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 		}
 		if scope == "project" {
 			if projectErr := checkProjectHookPaths(root, codexHooksFileName, codexConfigFile); projectErr != nil {
-				canCheckFeature = false
 				issues = append(issues, adapterprotocol.DiagnoseIssue{
 					Slug:     "codex:hooks-invalid",
 					Severity: "warning",
@@ -117,9 +115,6 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 		}
 		hooks, _, err := readHooksFile(hooksPath)
 		if err != nil {
-			if scope == "project" || scope == p.Scope {
-				canCheckFeature = false // the legacy feature fix uses the same installer
-			}
 			slug := "codex:hooks-invalid"
 			if scope == "user" {
 				slug += "-user"
@@ -197,7 +192,13 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 			FixSafe:  !linked,
 		})
 	}
-	if p.RepoRoot != "" && canCheckFeature {
+	// Codex can load hooks from the main checkout, but the feature repair
+	// reinstalls in the current worktree. Validate the files it will touch.
+	canCheckFeature := p.Scope == "user" && userDir != ""
+	if p.Scope != "user" && p.RepoRoot != "" && localLayer {
+		canCheckFeature = checkProjectHookPaths(p.RepoRoot, codexHooksFileName, codexConfigFile) == nil
+	}
+	if canCheckFeature {
 		legacyFeatureFlag, err := hasLegacyFeatureFlag(p.RepoRoot, p.Scope)
 		if err != nil {
 			issues = append(issues, adapterprotocol.DiagnoseIssue{
@@ -207,15 +208,21 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 				Detail:   fmt.Sprintf("failed to read Codex config: %v", err),
 			})
 		} else if legacyFeatureFlag {
-			issues = append(issues, adapterprotocol.DiagnoseIssue{
-				Slug:     "codex:legacy-hooks-feature",
-				Severity: "warning",
-				Title:    "Codex deprecated hook feature is configured",
-				Detail:   "features.codex_hooks is deprecated; Codex hooks are stable and enabled by default.",
-				Fix:      "ox integrate install --codex",
-				FixArgv:  []string{"ox", "integrate", "install", "--codex"},
-				FixSafe:  true,
-			})
+			if _, _, err := readHooksFile(resolveHooksPath(p.RepoRoot, p.Scope)); err == nil {
+				argv := []string{"ox", "integrate", "install", "--codex"}
+				if p.Scope == "user" {
+					argv = append(argv, "--user")
+				}
+				issues = append(issues, adapterprotocol.DiagnoseIssue{
+					Slug:     "codex:legacy-hooks-feature",
+					Severity: "warning",
+					Title:    "Codex deprecated hook feature is configured",
+					Detail:   "features.codex_hooks is deprecated; Codex hooks are stable and enabled by default.",
+					Fix:      strings.Join(argv, " "),
+					FixArgv:  argv,
+					FixSafe:  true,
+				})
+			}
 		}
 	}
 

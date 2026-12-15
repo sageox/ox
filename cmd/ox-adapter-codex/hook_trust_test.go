@@ -182,6 +182,32 @@ func TestDiagnoseWorktreeUsesMainCheckoutHooks(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, result.Issues)
 
+	t.Run("local flag repair is independent of main's hooks", func(t *testing.T) {
+		mainHooks := resolveHooksPath(repo, "project")
+		original, err := os.ReadFile(mainHooks)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, os.WriteFile(mainHooks, original, 0o644)) })
+		require.NoError(t, os.WriteFile(mainHooks, []byte("{"), 0o644))
+		localConfig := resolveConfigPath(worktree, "project")
+		t.Cleanup(func() { require.NoError(t, os.Remove(localConfig)) })
+		for _, value := range []string{"true", "false"} {
+			require.NoError(t, os.WriteFile(localConfig, []byte("[features]\ncodex_hooks = "+value+"\n"), 0o600))
+			result, err := handleDiagnose(params)
+			require.NoError(t, err)
+			require.NotEmpty(t, result.Issues)
+			assert.Equal(t, "codex:hooks-invalid", result.Issues[0].Slug)
+			assert.Empty(t, result.Issues[0].FixArgv)
+			if value == "true" {
+				require.Len(t, result.Issues, 2)
+				assert.Equal(t, "codex:legacy-hooks-feature", result.Issues[1].Slug)
+				assert.True(t, result.Issues[1].FixSafe)
+				assert.Equal(t, []string{"ox", "integrate", "install", "--codex"}, result.Issues[1].FixArgv)
+			} else {
+				assert.Len(t, result.Issues, 1, "an explicit opt-out must stay in place")
+			}
+		}
+	})
+
 	require.NoError(t, os.Rename(filepath.Join(worktree, ".codex"), filepath.Join(worktree, "saved")))
 	result, err = handleDiagnose(params)
 	require.NoError(t, err)
