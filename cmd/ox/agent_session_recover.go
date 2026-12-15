@@ -18,6 +18,7 @@ import (
 	"github.com/sageox/ox/internal/daemon"
 	"github.com/sageox/ox/internal/doctor"
 	"github.com/sageox/ox/internal/endpoint"
+	"github.com/sageox/ox/internal/errkind"
 	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/identity"
 	"github.com/sageox/ox/internal/lfs"
@@ -288,7 +289,7 @@ func recoverAgentSessionNamed(inst *agentinstance.Instance, releaseQuarantine bo
 		if held, heldErr := session.LoadQuarantinedRecordingsForAgent(projectRoot, inst.AgentID); heldErr == nil && len(held) > 0 {
 			return errors.New(quarantineHeldMessage(inst.AgentID))
 		}
-		return fmt.Errorf("no stale recording to recover\nRun 'ox agent %s session start' to begin a new recording", inst.AgentID)
+		return errkind.Errorf(errkind.Usage, "no stale recording to recover\nRun 'ox agent %s session start' to begin a new recording", inst.AgentID)
 	}
 	return recoverRecording(inst, projectRoot, state)
 }
