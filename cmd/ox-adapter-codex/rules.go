@@ -1,6 +1,7 @@
 package main
 
 import (
+	_ "embed"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -15,66 +16,20 @@ import (
 const (
 	codexRulesDir  = "rules"
 	codexRulesFile = "sageox.rules"
-
-	// codexRulesMarker is the first line of the file ox owns. Uninstall and
-	// refresh touch a file of this name only when it carries the marker, so a
-	// person's own rules in the same file are never overwritten or deleted.
-	codexRulesMarker = "ox-managed: sageox-codex-rules v1"
 )
 
-// codexRulesContent is the command rule ox installs for Codex.
+// Exact output from #2093, for comparison only. The marker alone cannot
+// distinguish a stock install from a coworker's added or changed rules.
 //
-// Codex's default sandbox blocks writes outside the workspace, and `ox agent
-// prime` writes to ~/.local/share/sageox and .sageox/agent_instances. So it
-// worked on some runs and failed on others, with no sign why. A rule with
-// decision "prompt" makes Codex ask to run it outside the sandbox, up front,
-// instead of failing inside it.
-//
-// Nothing is allowed outright, on purpose. Review found that every allow rule
-// ox could write is unsafe today:
-//   - `ox agent <id> ...` carries a session id that a rule cannot wildcard, and
-//     the `ox agent` prefix would also approve `session delete`.
-//   - `ox murmur` reaches `delete` through flags placed before the subcommand,
-//     which a prefix rule cannot see.
-//   - `ox session push-summary` takes arbitrary `--session-dir` paths.
-//   - `ox agent prime` rewrites a file in a workspace the agent controls
-//     without checking for symlinks, so it must stay approval-gated until that
-//     store is confined.
-//
-// The match and not_match lists are checked by Codex when it loads the file, so
-// a prefix that stops matching shows up as a load error, not as a silent gap.
-const codexRulesContent = "# " + codexRulesMarker + `
-# Written by ox (ox init, ox integrate install --codex). ox replaces this file
-# when it refreshes the Codex integration and removes it on uninstall; put your
-# own rules in another file in this directory.
-#
-# Why: Codex's default sandbox blocks the writes "ox agent prime" makes to
-# ~/.local/share/sageox and .sageox/agent_instances, so priming worked on some
-# runs and failed on others. This rule makes Codex ask to run it outside the
-# sandbox, up front. Nothing here allows a command without a prompt: the
-# strictest matching rule wins, so a rule in another file cannot loosen this
-# one. To allow priming without a prompt, delete the ox-managed line above and
-# change decision to "allow"; ox then leaves this file alone.
-#
-# Commands that carry a session id ("ox agent <id> session stop") and "ox murmur"
-# are left on Codex's normal handling. Test with:
-#   codex execpolicy check --rules <this file> -- ox agent prime
+//go:embed sageox-v1.rules
+var legacyCodexRules string
 
-prefix_rule(
-    pattern = ["ox", "agent", "prime"],
-    decision = "prompt",
-    justification = "SageOx: load team context and register this session",
-    match = [
-        "ox agent prime",
-        "ox agent prime --idempotent",
-    ],
-    not_match = [
-        "ox agent Oxa7b3 session stop",
-        "ox agent Oxa7b3 session delete abc",
-        "ox murmur --topic=wip hello",
-        "ox login",
-    ],
-)
+// A prompt overrides saved approvals and fails under approval_policy=never.
+// An allow would grant unsandboxed execution. Leave both decisions to Codex.
+// Init only stages and restores paths that still exist, so replace v1 with
+// comments instead of deleting it. Fresh installs need no file.
+const codexRulesContent = `# ox-managed: sageox-codex-rules v2
+# SageOx retired its prompt for ox agent prime. Codex applies your normal policy.
 `
 
 // codexUserDir is the directory Codex reads user-wide hooks, config and rules
@@ -132,88 +87,62 @@ func escapesScope(root, path string) (bool, error) {
 		if info.Mode()&os.ModeSymlink != 0 {
 			return true, nil
 		}
+		if current == path && !info.Mode().IsRegular() {
+			return false, fmt.Errorf("not a regular file")
+		}
 	}
 	return false, nil
 }
 
-// isOxRulesFile reports whether data is a rules file ox wrote.
-func isOxRulesFile(data []byte) bool {
-	return strings.Contains(firstLine(string(data)), codexRulesMarker)
-}
-
-func firstLine(s string) string {
-	line, _, _ := strings.Cut(s, "\n")
-	return line
-}
-
-// installRules writes the command rules and returns their path, whether it
-// wrote the file or found it current, so init stages it with the hooks. It
-// returns "" when a person owns the file or a link leads out of the scope, and
-// leaves both alone.
-func installRules(repoRoot, scope string) (string, error) {
+// managedRules returns a path only for an unmodified file ox owns.
+func managedRules(repoRoot, scope string) (path string, legacy bool, err error) {
 	path, root, err := resolveRulesPath(repoRoot, scope)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if escaped, err := escapesScope(root, path); err != nil {
-		return "", fmt.Errorf("checking %s: %w", path, err)
+		return "", false, fmt.Errorf("checking %s: %w", path, err)
 	} else if escaped {
-		log.Printf("WARN: %s is or sits under a symlink; not writing Codex rules", path)
-		return "", nil
+		return "", false, nil
 	}
-
-	existing, err := os.ReadFile(path)
-	switch {
-	case err == nil:
-		if !isOxRulesFile(existing) {
-			log.Printf("WARN: %s exists and is not managed by ox; leaving it alone", path)
-			return "", nil
-		}
-		if string(existing) == codexRulesContent {
-			return path, nil
-		}
-	case !errors.Is(err, fs.ErrNotExist):
-		return "", fmt.Errorf("reading %s: %w", path, err)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", false, nil
 	}
+	if err != nil {
+		return "", false, fmt.Errorf("reading %s: %w", path, err)
+	}
+	// Git can check out the same project rules with CRLF line endings.
+	switch strings.ReplaceAll(string(data), "\r\n", "\n") {
+	case strings.ReplaceAll(legacyCodexRules, "\r\n", "\n"):
+		return path, true, nil
+	case codexRulesContent:
+		return path, false, nil
+	default:
+		return "", false, nil
+	}
+}
 
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return "", fmt.Errorf("creating %s: %w", filepath.Dir(path), err)
+// Report an already migrated file too, so init can stage an earlier refresh.
+func installRules(repoRoot, scope string) (string, error) {
+	path, legacy, err := managedRules(repoRoot, scope)
+	if err != nil || !legacy {
+		return path, err
 	}
 	perm := os.FileMode(0o644)
 	if scope == "user" {
 		perm = 0o600
 	}
-	// replaced atomically: a refresh that stopped halfway must not leave a
-	// truncated file that the next install rejects as not ours
 	if err := fileutil.AtomicWriteBytes(path, []byte(codexRulesContent), perm); err != nil {
 		return "", fmt.Errorf("writing %s: %w", path, err)
 	}
 	return path, nil
 }
 
-// uninstallRules removes the command rules ox wrote and returns the path when
-// it did. A file of the same name without the ox marker, or one reached through
-// a symlink, is left in place.
 func uninstallRules(repoRoot, scope string) (string, error) {
-	path, root, err := resolveRulesPath(repoRoot, scope)
-	if err != nil {
-		return "", err
-	}
-	if escaped, err := escapesScope(root, path); err != nil {
-		return "", fmt.Errorf("checking %s: %w", path, err)
-	} else if escaped {
-		log.Printf("WARN: %s is or sits under a symlink; not removing Codex rules", path)
-		return "", nil
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return "", nil
-		}
-		return "", fmt.Errorf("reading %s: %w", path, err)
-	}
-	if !isOxRulesFile(data) {
-		return "", nil
+	path, _, err := managedRules(repoRoot, scope)
+	if err != nil || path == "" {
+		return path, err
 	}
 	if err := os.Remove(path); err != nil {
 		return "", fmt.Errorf("removing %s: %w", path, err)

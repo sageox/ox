@@ -125,8 +125,16 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 			}
 			issues = append(issues, issue)
 		}
-		if !hookLabelsOutdated(hooks) {
-			continue
+		// Rules belong to the local config layer, even when Codex reads
+		// hook declarations from the main checkout.
+		path, legacy, rulesErr := managedRules(p.RepoRoot, scope)
+		if rulesErr != nil {
+			issues = append(issues, adapterprotocol.DiagnoseIssue{
+				Slug:     "codex:rules-unreadable-" + scope,
+				Severity: "warning",
+				Title:    "Cannot inspect SageOx command rules (" + scope + ")",
+				Detail:   rulesErr.Error(),
+			})
 		}
 		slug := "codex:hook-labels-outdated"
 		fix := "ox integrate install --codex"
@@ -135,6 +143,24 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 			slug += "-user"
 			fix += " --user"
 			argv = append(argv, "--user")
+		}
+		labelsOutdated := hookLabelsOutdated(hooks)
+		if legacy {
+			issue := adapterprotocol.DiagnoseIssue{
+				Slug:     "codex:prime-prompt-" + scope,
+				Severity: "warning",
+				Title:    "An old SageOx rule requires approval for every ox agent prime (" + scope + ")",
+				Detail:   path + " overrides saved approvals and blocks the command when Codex cannot prompt. Run " + fix + " and restart Codex.",
+			}
+			// Only refresh existing hooks. An outdated label already
+			// triggers the same reinstall, and linked checkouts need review.
+			if !linked && hasAllHooks(hooks) && !labelsOutdated {
+				issue.FixArgv, issue.FixSafe = argv, true
+			}
+			issues = append(issues, issue)
+		}
+		if !labelsOutdated {
+			continue
 		}
 		detail := "Refresh the labels so Codex explains each SageOx hook. Updated definitions require review and trust in Codex again."
 		if linked {

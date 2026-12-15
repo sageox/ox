@@ -137,12 +137,11 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 		return nil, fmt.Errorf("hooks.json written but failed to remove legacy feature flag: %w", err)
 	}
 
-	// The command rule lets ox write its state outside Codex's sandbox. A
-	// failure here must not undo the hooks, which already work without it.
+	// Retiring the old prompt is independent of hook installation.
 	files := []string{hooksPath}
 	rulesPath, err := installRules(p.RepoRoot, p.Scope)
 	if err != nil {
-		log.Printf("WARN: Codex command rules not installed: %v", err)
+		log.Printf("WARN: could not retire the old Codex prime prompt: %v", err)
 	} else if rulesPath != "" {
 		files = append(files, rulesPath)
 	}
