@@ -74,7 +74,7 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 			if !localLayer && (root == p.RepoRoot || userInstalled) {
 				continue
 			}
-			projectErr = checkProjectHookPaths(root)
+			projectErr = checkProjectHookPaths(root, codexHooksFileName, codexConfigFile)
 			if projectErr != nil {
 				issues = append(issues, adapterprotocol.DiagnoseIssue{
 					Slug:     "codex:hooks-invalid",

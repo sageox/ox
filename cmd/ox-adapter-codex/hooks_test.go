@@ -79,14 +79,26 @@ func TestHandleInstallHooks_RepairsMisplacedCommand(t *testing.T) {
 	path := resolveHooksPath(repo, "project")
 	hooks, raw, err := readHooksFile(path)
 	require.NoError(t, err)
-	hooks["SessionStart"][0].Hooks[0].Command = hookCommand("Stop")
+	hooks["SessionStart"][0].Hooks[0].Timeout = 30
+	hooks["SessionStart"][0].Hooks[0].raw = json.RawMessage(`{"async":true}`)
+	hooks["Stop"][0].Hooks[0].Command = hookCommand("SessionStart")
+	hooks["Stop"][0].Hooks[0].Timeout = 15
 	require.NoError(t, writeHooksFile(path, hooks, raw, "project"))
+	hooks, _, err = readHooksFile(path)
+	require.NoError(t, err)
+	start := hooks["SessionStart"][0]
+	require.Contains(t, string(start.Hooks[0].raw), `"async": true`)
+	trusted := hookHash("session_start", start, start.Hooks[0])
+	require.NotEmpty(t, trusted)
 
 	resp := installProject(t, repo)
 	assert.Contains(t, resp.FilesWritten, path)
 	hooks, _, err = readHooksFile(path)
 	require.NoError(t, err)
-	assert.Equal(t, hookCommand("SessionStart"), hooks["SessionStart"][0].Hooks[0].Command)
+	assert.Equal(t, hookCommand("Stop"), hooks["Stop"][0].Hooks[0].Command)
+	assert.Equal(t, 15, hooks["Stop"][0].Hooks[0].Timeout)
+	start = hooks["SessionStart"][0]
+	assert.Equal(t, trusted, hookHash("session_start", start, start.Hooks[0]))
 }
 
 func TestHandleInstallHooks_PreservesTOMLFormattingDuringLegacyMigration(t *testing.T) {

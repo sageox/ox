@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -39,6 +40,29 @@ func TestInstallAgentHooks_CodexLeavesCommandApprovalToCodex(t *testing.T) {
 	hooks := filepath.Join(repoRoot, ".codex", "hooks.json")
 	assert.FileExists(t, hooks)
 	assert.Contains(t, installed, hooks)
+}
+
+// A misplaced hook is unhealthy but still owned by Ox. It can be the only
+// integration bulk uninstall has to discover.
+func TestUninstallAll_CodexMisplacedHook(t *testing.T) {
+	adapter := buildCodexCaptureAdapter(t)
+	repo := setupUninstallAllTest(t, map[string]string{
+		"amp": ".amp", "codex": ".codex", "gemini": ".gemini", "opencode": ".opencode",
+	})
+	t.Setenv("CODEX_HOME", t.TempDir())
+	data, err := os.ReadFile(adapter)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("OX_ADAPTER_PATH"), "ox-adapter-codex"), data, 0o755))
+	require.NoError(t, installCodexHooks(false))
+	path := filepath.Join(repo, ".codex", "hooks.json")
+	data, err = os.ReadFile(path)
+	require.NoError(t, err)
+	data = bytes.Replace(data, []byte("ox agent hook Stop "), []byte("ox agent hook SessionStart "), 1)
+	require.NoError(t, os.WriteFile(path, data, 0o644))
+	assert.False(t, hasCodexHooks(false))
+	assert.True(t, hasExternalAdapterHooksToRemove("codex", false))
+	require.NoError(t, uninstallAllIntegrations(true))
+	assert.NoFileExists(t, path)
 }
 
 // A linked checkout needs its own .codex layer to load main's hooks. A user

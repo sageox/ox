@@ -31,7 +31,7 @@ func listCodexHooks() map[string]bool {
 
 // Report installation and inspection problems independently: a broken user
 // file must not hide project hooks, or vice versa. Uninstall checks one file
-// at a time with hasCodexHooks instead.
+// at a time with hasExternalAdapterHooksToRemove instead.
 func codexHookLocation(adapter *adapters.ExternalAdapter, gitRoot string) (location, warning string) {
 	var installed, problems []string
 	for _, scope := range []string{"user", "project"} {

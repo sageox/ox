@@ -426,6 +426,10 @@ func TestPrimeRuleRefreshRefusesSymlinkedProjectFiles(t *testing.T) {
 			}
 			_, err = handleInstallHooks(adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"})
 			require.ErrorContains(t, err, "symlink")
+			if file == codexHooksFileName {
+				_, err = handleUninstallHooks(adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"})
+				require.ErrorContains(t, err, "symlink")
+			}
 			after, err := os.ReadFile(target)
 			require.NoError(t, err)
 			assert.Equal(t, string(before), string(after))

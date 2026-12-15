@@ -78,7 +78,20 @@ func (h codexHook) MarshalJSON() ([]byte, error) {
 		return h.raw, nil
 	}
 	type plain codexHook
-	return json.Marshal(plain(h))
+	data, err := json.Marshal(plain(h))
+	if err != nil || len(h.raw) == 0 {
+		return data, err
+	}
+	// Codex includes options such as async in the trust hash. Overlay the
+	// fields we understand without discarding the rest of the handler.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(h.raw, &fields); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, err
+	}
+	return json.Marshal(fields)
 }
 
 func (e *codexHookEntry) UnmarshalJSON(data []byte) error {
@@ -106,12 +119,12 @@ func (e codexHookEntry) MarshalJSON() ([]byte, error) {
 }
 
 // Project hook repair must not write through a link into the user scope.
-// Check both files before changing either one.
-func checkProjectHookPaths(root string) error {
+// Check every file the operation can change before writing any of them.
+func checkProjectHookPaths(root string, names ...string) error {
 	if root == "" {
 		root = "." // same working-directory fallback as resolveHooksPath
 	}
-	for _, name := range []string{codexHooksFileName, codexConfigFile} {
+	for _, name := range names {
 		path := filepath.Join(root, codexProjectPath, name)
 		if escaped, err := escapesScope(root, path); err != nil {
 			return fmt.Errorf("checking %s: %w", path, err)
@@ -131,7 +144,7 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 		if _, err := codexUserDir(); err != nil {
 			return nil, fmt.Errorf("cannot install user-wide Codex hooks: %w", err)
 		}
-	} else if err := checkProjectHookPaths(p.RepoRoot); err != nil {
+	} else if err := checkProjectHookPaths(p.RepoRoot, codexHooksFileName, codexConfigFile); err != nil {
 		return nil, err
 	}
 	hooksPath := resolveHooksPath(p.RepoRoot, p.Scope)
@@ -185,11 +198,23 @@ func handleCheckHooks(p adapterprotocol.HookParams) (*adapterprotocol.CheckHooks
 		return nil, err
 	}
 
-	return &adapterprotocol.CheckHooksResponse{
+	resp := &adapterprotocol.CheckHooksResponse{
 		Installed: hasAllHooks(hooksMap),
 		Scope:     p.Scope,
 		HookFiles: []string{hooksPath},
-	}, nil
+	}
+	// Bulk uninstall also needs to find incomplete or misplaced hooks.
+	for _, entries := range hooksMap {
+		for _, entry := range entries {
+			for _, hook := range entry.Hooks {
+				if isOxCommand(hook.Command) {
+					resp.HasOwnedHooks = true
+					return resp, nil
+				}
+			}
+		}
+	}
+	return resp, nil
 }
 
 func hasAllHooks(hooks map[string][]codexHookEntry) bool {
@@ -220,6 +245,11 @@ func handleUninstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.Uninst
 }
 
 func uninstallHooksFile(p adapterprotocol.HookParams) (*adapterprotocol.UninstallHooksResponse, error) {
+	if p.Scope != "user" {
+		if err := checkProjectHookPaths(p.RepoRoot, codexHooksFileName); err != nil {
+			return nil, err
+		}
+	}
 	hooksPath := resolveHooksPath(p.RepoRoot, p.Scope)
 
 	hooksMap, rawMap, err := readHooksFile(hooksPath)
@@ -392,13 +422,16 @@ func mergeHookEntries(existing []codexHookEntry, oxCmd string, event string) []c
 	for i, entry := range existing {
 		for j, hook := range entry.Hooks {
 			if isOxCommand(hook.Command) {
-				existing[i].Hooks[j] = codexHook{
-					Type:          "command",
-					Command:       oxCmd,
-					StatusMessage: statusMessageForEvent(event),
-					Timeout:       timeout,
-				}
 				hasOx = true
+				// Unlabelled legacy hooks used Codex's 600-second default.
+				// Preserve custom timeouts when repairing another field.
+				if hook.StatusMessage == "" && (hook.Timeout == 0 || hook.Timeout == 600) {
+					hook.Timeout = timeout
+				}
+				hook.Type = "command"
+				hook.Command = oxCmd
+				hook.StatusMessage = statusMessageForEvent(event)
+				existing[i].Hooks[j] = hook
 			}
 		}
 	}
