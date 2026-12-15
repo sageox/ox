@@ -435,10 +435,12 @@ func catFileMetas(ctx context.Context, ledgerPath string, objects []string) (map
 		if err != nil {
 			return nil, fmt.Errorf("read Ledger metas: %w", err)
 		}
-		fields := strings.Fields(header)
-		if len(fields) == 2 && fields[1] == "missing" {
+		// A missing object echoes the requested name, which may hold spaces;
+		// a found one ends with its numeric size, never "missing".
+		if strings.HasSuffix(strings.TrimRight(header, "\n"), " missing") {
 			continue
 		}
+		fields := strings.Fields(header)
 		if len(fields) != 3 {
 			return nil, fmt.Errorf("read Ledger metas: unexpected %q", strings.TrimSpace(header))
 		}
@@ -508,6 +510,9 @@ func ledgerDiscards(ctx context.Context, ledgerPath string) (*abortedSessions, e
 			continue
 		}
 		entry := abortedSession{Recording: d.name, AbortedAt: d.at}
+		if _, ok := out.Names[d.name]; !ok {
+			out.Names[d.name] = entry
+		}
 		if id := meta.EffectiveSessionID(); id != "" {
 			if _, ok := out.Recordings[id]; !ok {
 				out.Recordings[id] = entry
@@ -580,8 +585,10 @@ func (idx *importIndex) classify(s nativeimport.Session, now time.Time) (importS
 
 // abortedMatch recognizes a session the coworker discarded by aborting a
 // recording of it: by its native ID, by the aborted recording's link in its
-// transcript, or by ox's own abort result for one of its recordings, which an
-// ox that kept no record still wrote into the transcript. It runs after the checks that say what the Ledger already
+// transcript (its ses_ link, or the name link an older ox wrote, as
+// markerMatch reads them), or by ox's own abort result for one of its
+// recordings, which an ox that kept no record still wrote into the
+// transcript. It runs after the checks that say what the Ledger already
 // holds, and matches the native ID alone, so an agent spelled differently by
 // another recording can never reopen a discarded session.
 func (idx *importIndex) abortedMatch(s nativeimport.Session) (abortedSession, bool) {
@@ -590,6 +597,9 @@ func (idx *importIndex) abortedMatch(s nativeimport.Session) (abortedSession, bo
 	}
 	for _, m := range s.Markers {
 		if a, ok := idx.aborted.Recordings[m.SessionID()]; ok && m.SessionID() != "" {
+			return a, true
+		}
+		if a, ok := idx.aborted.Names[m.SessionName()]; ok && m.SessionName() != "" {
 			return a, true
 		}
 	}

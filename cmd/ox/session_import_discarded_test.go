@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -157,4 +159,135 @@ func TestImportE2E_RemovedSessionIsNotOfferedAgain(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, ok, "a removal holds the import only, not prime: %+v", a)
 	})
+}
+
+// Kai removed a session from the Ledger, resumed the conversation, then
+// aborted the new recording. The abort outranks the removal: prime must not
+// record the conversation again, while a failed abort takes back only its own
+// entry and leaves the removal the import still holds.
+//
+// Failure prevented: the older removal entry wins, so prime records the
+// conversation Kai aborted when it resumes again.
+func TestAbort_AfterRemovalStopsPrime(t *testing.T) {
+	f, _ := newAbortFixture(t)
+	cfg = &config.Config{}
+	first := f.run(t, importOptions{yes: true, jsonOut: true, agentCtx: true, sessions: []string{e2eClaudeA}})
+	require.NoError(t, first.err, first.out)
+	uploaded := first.session(t, e2eClaudeA)
+	require.Equal(t, "uploaded", uploaded.Outcome)
+	removed, err := batchDeleteSessionsFromLedger(f.ledgerPath, []string{uploaded.SessionName})
+	require.NoError(t, err)
+	require.Equal(t, 1, removed)
+	_, ok, err := abortedNativeSession(f.projectRoot, e2eClaudeA)
+	require.NoError(t, err)
+	require.False(t, ok, "precondition: a removal alone leaves prime recording")
+
+	const resumed = "2026-10-21T09-00-kai-OxResm"
+	warning, undo := rememberAbort(f.projectRoot, resumed, "", []abortedNative{{agent: "claude-code", id: e2eClaudeA}})
+	require.Empty(t, warning)
+	a, ok, err := abortedNativeSession(f.projectRoot, e2eClaudeA)
+	require.NoError(t, err)
+	assert.True(t, ok, "an abort after a removal must stop prime recording the conversation")
+	assert.Equal(t, resumed, a.Recording)
+
+	undo() // the abort failed
+	_, ok, err = abortedNativeSession(f.projectRoot, e2eClaudeA)
+	require.NoError(t, err)
+	assert.False(t, ok, "a failed abort must take its entry back")
+	record, err := loadAbortRecords(f.ledgerPath, e2eRepoID)
+	require.NoError(t, err)
+	assert.True(t, record.Sessions[e2eClaudeA].Removed, "taking back the abort must restore the removal it replaced")
+	assert.Equal(t, uploaded.SessionName, record.Sessions[e2eClaudeA].Recording)
+	assertDiscardedHeld(t, f, e2eClaudeA, e2eCodexA, `^you removed it from the Ledger on \d{4}-\d{2}-\d{2}$`)
+}
+
+// A removal never replaces an abort, and an abort in one record outranks a
+// removal in the other, whichever file holds which.
+func TestAbortRecord_AbortOutranksRemoval(t *testing.T) {
+	at := time.Date(2026, 10, 20, 9, 0, 0, 0, time.UTC)
+	removal := abortedSession{Agent: "claude-code", Recording: "removed", AbortedAt: at, Removed: true}
+	abort := abortedSession{Agent: "claude-code", Recording: "aborted", AbortedAt: at.Add(time.Hour)}
+	recordOf := func(a abortedSession) *abortedSessions {
+		r := newAbortedSessions()
+		r.Sessions["native"] = a
+		return r
+	}
+	for _, tt := range []struct{ name, first, second string }{
+		{"removal then abort", "removal", "abort"},
+		{"abort then removal", "abort", "removal"},
+	} {
+		entries := map[string]abortedSession{"removal": removal, "abort": abort}
+		t.Run("merge: "+tt.name, func(t *testing.T) {
+			r := recordOf(entries[tt.first])
+			r.merge(recordOf(entries[tt.second]))
+			assert.Equal(t, abort, r.Sessions["native"])
+		})
+		t.Run("one file: "+tt.name, func(t *testing.T) {
+			path := t.TempDir() + "/aborted.json"
+			for _, which := range []string{tt.first, tt.second} {
+				_, err := recordDiscardedSessions(path, entries[which], "", []abortedNative{{agent: "claude-code", id: "native"}})
+				require.NoError(t, err)
+			}
+			r, err := loadAbortRecordFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, abort, r.Sessions["native"])
+		})
+	}
+}
+
+// Riley removed a recording made by an ox released before 2026-05-01. Its
+// meta.json names no native session and no ses_ ID; the only link to the
+// transcript is the name in the marker that ox printed. The import must still
+// hold the conversation Riley removed.
+//
+// Failure prevented: a removed legacy recording is offered, and uploaded,
+// again.
+func TestImportE2E_RemovedLegacyRecordingIsNotOfferedAgain(t *testing.T) {
+	f := newImportFixture(t)
+	t.Chdir(f.projectRoot)
+	cfg = &config.Config{}
+	recorded := "2026-04-01T10-00-riley-OxOLD2"
+	dir := filepath.Join(f.ledgerPath, "sessions", recorded)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "meta.json"), []byte(`{"version":"1.0","session_name":"`+recorded+
+		`","agent_id":"OxOLD2","agent_type":"claude-code","username":"Riley","created_at":"2026-04-01T10:00:00Z","title":"Tune the retry backoff"}`), 0o644))
+	runGit(t, f.ledgerPath, "add", "sessions/"+recorded)
+	runGit(t, f.ledgerPath, "commit", "--no-verify", "-m", "session: "+recorded)
+	runGit(t, f.ledgerPath, "push")
+
+	start := time.Date(2026, 4, 1, 9, 58, 0, 0, time.UTC)
+	f.add(t, pastSession{agent: nativeimport.AgentClaude, id: e2eClaudeB, start: start, prompt: pushPrompt, reply: "Tuned the backoff.",
+		hook: `<session-context agent_id="OxOLD2" recording="true" url="https://sageox.ai/repo/` + e2eRepoID + `/sessions/` + recorded + `/view">`})
+	f.add(t, pastSession{agent: nativeimport.AgentClaude, id: e2eClaudeA, start: start.Add(24 * time.Hour), prompt: loginPrompt, reply: "Fixed the cookie."})
+
+	removed, err := batchDeleteSessionsFromLedger(f.ledgerPath, []string{recorded})
+	require.NoError(t, err)
+	require.Equal(t, 1, removed)
+	require.NotContains(t, remoteSessionDirs(t, f.barePath), recorded, "precondition: the removal reached the remote")
+
+	assertDiscardedHeld(t, f, e2eClaudeB, e2eClaudeA, `^you removed it from the Ledger on \d{4}-\d{2}-\d{2}$`)
+	assert.Zero(t, f.store.holding(pushPrompt), "the removed conversation's transcript is never uploaded")
+}
+
+// A Ledger name may hold a space, and git echoes a missing object's name
+// back in its header: a meta that history no longer holds, as in a shallow
+// clone, is skipped rather than failing the whole import.
+func TestCatFileMetas_MissingNameWithSpace(t *testing.T) {
+	ledger := t.TempDir()
+	runGit(t, ledger, "init", "-q")
+	dir := filepath.Join(ledger, "sessions", "2026-01-01T12-00-kept-OxAb12")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "meta.json"), []byte(`{"session_name":"2026-01-01T12-00-kept-OxAb12"}`), 0o644))
+	runGit(t, ledger, "add", ".")
+	runGit(t, ledger, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--no-verify", "-m", "session")
+
+	metas, err := catFileMetas(context.Background(), ledger, []string{
+		"HEAD:sessions/2026-01-01T12-00-Jane Doe-OxAb12/meta.json",
+		"HEAD:sessions/2026-01-01T12-00-kept-OxAb12/meta.json",
+	})
+	require.NoError(t, err)
+	assert.NotContains(t, metas, 0, "a missing meta is skipped")
+	require.Contains(t, metas, 1)
+	require.NotNil(t, metas[1])
+	assert.Equal(t, "2026-01-01T12-00-kept-OxAb12", metas[1].SessionName)
 }

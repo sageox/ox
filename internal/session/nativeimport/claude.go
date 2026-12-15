@@ -128,7 +128,7 @@ func InspectClaude(path string) (Session, error) {
 	s := Session{Agent: AgentClaude, NativeID: id, Path: path}
 	cwds := cwdSet{}
 	primeCalls := map[string]bool{}
-	abortCalls := map[string]string{} // tool_use ID to the agent it aborts
+	abortCalls := map[string][]abortCall{} // tool_use ID to the aborts it ran
 	inspect := func(rec claudeRecord, line []byte) {
 		s.observe(parseTimestamp(rec.Timestamp))
 		cwds.add(rec.CWD)
@@ -205,7 +205,7 @@ func InspectClaude(path string) (Session, error) {
 	return s, nil
 }
 
-func (s *Session) inspectClaudeUser(rec claudeRecord, primeCalls map[string]bool, abortCalls map[string]string) {
+func (s *Session) inspectClaudeUser(rec claudeRecord, primeCalls map[string]bool, abortCalls map[string][]abortCall) {
 	if rec.IsSidechain || rec.IsCompact {
 		return
 	}
@@ -236,10 +236,10 @@ func (s *Session) inspectClaudeUser(rec claudeRecord, primeCalls map[string]bool
 					s.Markers = append(s.Markers, markersIn(content)...)
 				}
 			}
-			if agentID := abortCalls[part.ToolUseID]; agentID != "" {
+			if calls := abortCalls[part.ToolUseID]; len(calls) > 0 {
 				var content any
 				if json.Unmarshal(part.Content, &content) == nil {
-					s.Aborts = append(s.Aborts, abortsIn(content, agentID, parseTimestamp(rec.Timestamp).UTC())...)
+					s.Aborts = append(s.Aborts, abortsIn(content, calls, parseTimestamp(rec.Timestamp).UTC())...)
 				}
 			}
 		}
@@ -249,7 +249,7 @@ func (s *Session) inspectClaudeUser(rec claudeRecord, primeCalls map[string]bool
 	}
 }
 
-func (s *Session) inspectClaudeAssistant(rec claudeRecord, primeCalls map[string]bool, abortCalls map[string]string) {
+func (s *Session) inspectClaudeAssistant(rec claudeRecord, primeCalls map[string]bool, abortCalls map[string][]abortCall) {
 	if rec.IsSidechain {
 		return
 	}
@@ -276,8 +276,8 @@ func (s *Session) inspectClaudeAssistant(rec claudeRecord, primeCalls map[string
 			if strings.Contains(input.Command, "ox agent prime") {
 				primeCalls[part.ID] = true
 			}
-			if agentID := abortCallAgent(input.Command); agentID != "" {
-				abortCalls[part.ID] = agentID
+			if calls := abortCallsIn(input.Command); len(calls) > 0 {
+				abortCalls[part.ID] = calls
 			}
 		}
 	}

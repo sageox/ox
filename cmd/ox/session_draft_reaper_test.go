@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -309,6 +310,15 @@ func TestCheckSessionDraftOrphan_FixRemovesFromRemote(t *testing.T) {
 	assert.Contains(t, tree, "sessions/"+live+"/meta.json",
 		"a live session's placeholder must survive the reaper")
 	gitFsckClean(t, f.barePath)
+
+	// The cleanup is a retraction, as the daemon's sweep commits it, never the
+	// "discard" an abort commits: the import reads a discard as the coworker
+	// discarding the conversation, and a crashed recording was not discarded.
+	assert.Equal(t, "session-draft: retract "+orphan, runGit(t, f.ledgerPath, "log", "-1", "--format=%s"))
+	discards, err := ledgerDiscards(context.Background(), f.ledgerPath)
+	require.NoError(t, err)
+	assert.NotContains(t, discards.Names, orphan, "an orphan cleanup must not read as an abort")
+	assert.Empty(t, discards.Recordings, "an orphan cleanup must not read as an abort")
 }
 
 // Nonconforming Ledger names are left for manual repair, not expanded by Git.

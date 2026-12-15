@@ -74,8 +74,9 @@ type codexPayload struct {
 }
 
 type codexItem struct {
-	Type    string   `json:"type"`
-	Command []string `json:"command"`
+	Type             string   `json:"type"`
+	Command          []string `json:"command"`
+	AggregatedOutput string   `json:"aggregated_output"`
 }
 
 // InspectCodex reads one Codex rollout structurally. The first record must be
@@ -88,7 +89,7 @@ func InspectCodex(path string) (Session, error) {
 	s := Session{Agent: AgentCodex, NativeID: match[1], Path: path}
 	cwds := cwdSet{}
 	primeCalls := map[string]bool{}
-	abortCalls := map[string]string{} // call ID to the agent it aborts
+	abortCalls := map[string][]abortCall{} // call ID to the aborts it ran
 	userMessages, eventMessages := 0, 0
 	assistantMessages, eventReplies := 0, 0
 	info, err := readRecords(path, func(lineNo int, line []byte) error {
@@ -140,7 +141,11 @@ func InspectCodex(path string) (Session, error) {
 				if strings.Contains(command, "ox agent prime") {
 					s.Markers = append(s.Markers, markersIn(payload)...)
 				}
-				s.Aborts = append(s.Aborts, abortsIn(payload, abortCallAgent(command), parseTimestamp(rec.Timestamp).UTC())...)
+				// Only the command's own output holds its result; the command
+				// line itself may quote one.
+				if calls := abortCallsOf(p.Item.Command, 0); len(calls) > 0 {
+					s.Aborts = append(s.Aborts, abortsIn(p.Item.AggregatedOutput, calls, parseTimestamp(rec.Timestamp).UTC())...)
+				}
 			}
 		case "response_item":
 			s.inspectCodexItem(rec, p, primeCalls, abortCalls, &userMessages, &assistantMessages)
@@ -163,7 +168,7 @@ func InspectCodex(path string) (Session, error) {
 	return s, nil
 }
 
-func (s *Session) inspectCodexItem(rec codexRecord, p codexPayload, primeCalls map[string]bool, abortCalls map[string]string, users, assistants *int) {
+func (s *Session) inspectCodexItem(rec codexRecord, p codexPayload, primeCalls map[string]bool, abortCalls map[string][]abortCall, users, assistants *int) {
 	switch p.Type {
 	case "message":
 		switch p.Role {
@@ -181,11 +186,13 @@ func (s *Session) inspectCodexItem(rec codexRecord, p codexPayload, primeCalls m
 		if strings.Contains(p.Arguments+p.Input, "ox agent prime") {
 			primeCalls[p.CallID] = true
 		}
-		if agentID := abortCallAgent(p.Arguments + p.Input); agentID != "" {
-			abortCalls[p.CallID] = agentID
+		if calls := codexAbortCalls(p); len(calls) > 0 {
+			abortCalls[p.CallID] = calls
 		}
 	case "function_call_output", "custom_tool_call_output":
-		if !primeCalls[p.CallID] && abortCalls[p.CallID] == "" {
+		calls := abortCalls[p.CallID]
+		aborted := len(calls) > 0
+		if !primeCalls[p.CallID] && !aborted {
 			return
 		}
 		var payload any
@@ -195,8 +202,35 @@ func (s *Session) inspectCodexItem(rec codexRecord, p codexPayload, primeCalls m
 		if primeCalls[p.CallID] {
 			s.Markers = append(s.Markers, markersIn(payload)...)
 		}
-		s.Aborts = append(s.Aborts, abortsIn(payload, abortCalls[p.CallID], parseTimestamp(rec.Timestamp).UTC())...)
+		if aborted {
+			s.Aborts = append(s.Aborts, abortsIn(payload, calls, parseTimestamp(rec.Timestamp).UTC())...)
+		}
 	}
+}
+
+// codexAbortCalls returns the aborts a Codex tool call runs. A shell call's
+// arguments hold its command either as one shell line or as argv; a custom
+// tool's input is a shell line.
+func codexAbortCalls(p codexPayload) []abortCall {
+	calls := abortCallsIn(p.Input)
+	var args struct {
+		Command json.RawMessage `json:"command"`
+		Cmd     json.RawMessage `json:"cmd"`
+	}
+	if json.Unmarshal([]byte(p.Arguments), &args) != nil {
+		return append(calls, abortCallsIn(p.Arguments)...)
+	}
+	for _, raw := range []json.RawMessage{args.Command, args.Cmd} {
+		var line string
+		var argv []string
+		switch {
+		case json.Unmarshal(raw, &line) == nil:
+			calls = append(calls, abortCallsIn(line)...)
+		case json.Unmarshal(raw, &argv) == nil:
+			calls = append(calls, abortCallsOf(argv, 0)...)
+		}
+	}
+	return calls
 }
 
 // markersFromPrime keeps a marker from an injected message only when the
