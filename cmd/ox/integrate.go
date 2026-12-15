@@ -155,12 +155,6 @@ func runIntegrateInteractive() error {
 	if gitRoot == "" {
 		return fmt.Errorf("not in a git repository — run from a project directory")
 	}
-	// Existing Codex hooks still need trust when other integrations are missing.
-	defer func() {
-		if hasCodexHooks(false) {
-			cli.PrintInfo(codexHookTrustHint)
-		}
-	}()
 
 	// build the list of agents with their install status
 	agents := []integrateAgentInfo{
@@ -181,19 +175,49 @@ func runIntegrateInteractive() error {
 	}
 
 	// discover external adapters that are detected on this machine
+	var codexWarning bool
 	for _, ea := range adapters.DiscoverExternalAdapters() {
 		if !ea.Detect() {
 			continue
 		}
 		adapterName := ea.Name()
 		label := adapterName
-		if info := ea.Info(); info != nil && info.DisplayName != "" {
+		info := ea.Info()
+		if info != nil && info.DisplayName != "" {
 			label = info.DisplayName
+		}
+		var installed bool
+		if adapterName == "codex" {
+			location, warning := codexHookLocation(ea, gitRoot)
+			installed = location != ""
+			if warning != "" {
+				codexWarning = true
+				cli.PrintWarning("Codex hooks (" + warning + "). Run ox doctor for details.")
+				if !installed {
+					continue
+				}
+			}
+			if installed {
+				defer cli.PrintInfo(codexHookTrustHint)
+			}
+			// Hooks can cover many checkouts. Skills belong to this project.
+			if installed && info != nil && len(info.SkillTargets) > 0 {
+				skills, err := ea.CheckSkills(gitRoot, version.Version)
+				agents = append(agents, integrateAgentInfo{
+					name:        "codex-skills",
+					displayName: label + " project skills",
+					installed:   err == nil && skills.Installed,
+					installFn:   func() error { return installAdapterInventory(gitRoot, adapterName) },
+				})
+				continue
+			}
+		} else {
+			installed = checkExternalAdapterHooks(adapterName, false)
 		}
 		agents = append(agents, integrateAgentInfo{
 			name:        adapterName,
 			displayName: label,
-			installed:   checkExternalAdapterHooks(adapterName, false),
+			installed:   installed,
 			installFn: func() error {
 				if err := installExternalAdapterHooks(adapterName, false); err != nil {
 					return err
@@ -240,7 +264,9 @@ func runIntegrateInteractive() error {
 		}
 	}
 	if allInstalled {
-		fmt.Println("All detected AI coworkers are already integrated.")
+		if !codexWarning {
+			fmt.Println("All detected AI coworkers are already integrated.")
+		}
 		for _, a := range agents {
 			fmt.Printf("  %s %s\n", ui.PassStyle.Render("✓"), a.displayName)
 		}
@@ -270,6 +296,9 @@ func runIntegrateInteractive() error {
 			cli.PrintWarning(fmt.Sprintf("Could not install %s: %v", a.displayName, err))
 		} else {
 			cli.PrintSuccess(fmt.Sprintf("Installed %s integration", a.displayName))
+			if a.name == "codex" {
+				cli.PrintInfo(codexHookTrustHint)
+			}
 			installed++
 		}
 	}
@@ -681,10 +710,19 @@ func runIntegrateList(cmd *cobra.Command, args []string) error {
 			label = info.DisplayName
 		}
 		installed := false
-		if gitRoot != "" {
+		if ea.Name() == "codex" {
+			location, warning := codexHookLocation(ea, gitRoot)
+			installed = location != ""
+			if installed {
+				label += " (" + location + ") — installed, check hook trust with ox doctor"
+			}
+			if warning != "" {
+				label += " (" + warning + ")"
+			}
+		} else if gitRoot != "" {
 			installed = checkExternalAdapterHooks(ea.Name(), false)
 		}
-		printAgentStatus(label, installed, gitRoot == "")
+		printAgentStatus(label, installed, gitRoot == "" && !installed)
 	}
 
 	// OpenCode (built-in detection)
