@@ -123,7 +123,7 @@ func TestDiagnose_OffersScopedPrimeRuleRefresh(t *testing.T) {
 			before, err := handleDiagnose(probe)
 			require.NoError(t, err)
 			require.Len(t, before.Issues, 2)
-			issue := before.Issues[1]
+			issue := before.Issues[0]
 			assert.Equal(t, "codex:prime-prompt-"+scope, issue.Slug)
 			argv := []string{"ox", "integrate", "install", "--codex"}
 			if scope == "user" {
@@ -400,6 +400,33 @@ func TestPrimeRuleRefreshPreservesHookTrust(t *testing.T) {
 	assert.Empty(t, result.Issues)
 }
 
+// The command rule remains active even when Codex hooks need manual repair.
+func TestDiagnose_PrimePromptWithInvalidHooks(t *testing.T) {
+	for _, scope := range []string{"project", "user"} {
+		t.Run(scope, func(t *testing.T) {
+			fakeCodexOnPath(t)
+			repo := t.TempDir()
+			path, _, err := resolveRulesPath(repo, scope)
+			require.NoError(t, err)
+			writeLegacyRules(t, path)
+			require.NoError(t, os.WriteFile(resolveHooksPath(repo, scope), []byte("{"), 0o600))
+			require.NoError(t, os.WriteFile(resolveConfigPath(repo, scope), []byte("[features]\ncodex_hooks = true\n"), 0o600))
+
+			result, err := handleDiagnose(adapterprotocol.DiagnoseParams{RepoRoot: repo, Scope: scope})
+			require.NoError(t, err)
+			require.Len(t, result.Issues, 2)
+			assert.Equal(t, "codex:prime-prompt-"+scope, result.Issues[0].Slug)
+			assert.Contains(t, result.Issues[0].Detail, path)
+			assert.Contains(t, result.Issues[1].Slug, "hooks-invalid")
+			for _, issue := range result.Issues {
+				assert.False(t, issue.FixSafe)
+				assert.Empty(t, issue.FixArgv)
+				assert.NotContains(t, issue.Detail, "ox integrate install")
+			}
+		})
+	}
+}
+
 // A project reinstall must never change settings through a link into the user scope.
 func TestPrimeRuleRefreshRefusesSymlinkedProjectFiles(t *testing.T) {
 	for _, file := range []string{codexHooksFileName, codexConfigFile} {
@@ -420,9 +447,12 @@ func TestPrimeRuleRefreshRefusesSymlinkedProjectFiles(t *testing.T) {
 			require.NoError(t, err)
 			result, err := handleDiagnose(adapterprotocol.DiagnoseParams{RepoRoot: repo, Scope: "project"})
 			require.NoError(t, err)
-			require.NotEmpty(t, result.Issues)
+			require.Len(t, result.Issues, 2)
+			assert.Equal(t, "codex:prime-prompt-project", result.Issues[0].Slug)
+			assert.Equal(t, "codex:hooks-invalid", result.Issues[1].Slug)
 			for _, issue := range result.Issues {
 				assert.Empty(t, issue.FixArgv)
+				assert.NotContains(t, issue.Detail, "ox integrate install")
 			}
 			_, err = handleInstallHooks(adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"})
 			require.ErrorContains(t, err, "symlink")

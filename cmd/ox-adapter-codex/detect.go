@@ -58,12 +58,13 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 	}
 	prefs := readHookPreferences(userDir, p.RepoRoot, root)
 	localLayer, layerErr := codexpaths.HasProjectLayer(p.RepoRoot)
-	var projectErr error
+	canCheckFeature := true
 	userInstalled := false
 	for _, scope := range []string{"user", "project"} {
 		hooksPath := filepath.Join(userDir, codexHooksFileName)
 		if scope == "project" {
 			if layerErr != nil {
+				canCheckFeature = false
 				issues = append(issues, adapterprotocol.DiagnoseIssue{
 					Slug: "codex:project-unreadable", Severity: "warning",
 					Title:  "Cannot inspect the project's .codex directory",
@@ -74,8 +75,32 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 			if !localLayer && (root == p.RepoRoot || userInstalled) {
 				continue
 			}
-			projectErr = checkProjectHookPaths(root, codexHooksFileName, codexConfigFile)
-			if projectErr != nil {
+			hooksPath = resolveHooksPath(root, scope)
+		} else if userDir == "" {
+			continue
+		}
+		// Command rules belong to the local layer and remain active even if
+		// the hook file is broken. Only suggest a refresh after validating it.
+		path, legacy, rulesErr := managedRules(p.RepoRoot, scope)
+		primeIndex := len(issues)
+		if rulesErr != nil {
+			issues = append(issues, adapterprotocol.DiagnoseIssue{
+				Slug:     "codex:rules-unreadable-" + scope,
+				Severity: "warning",
+				Title:    "Cannot inspect SageOx command rules (" + scope + ")",
+				Detail:   rulesErr.Error(),
+			})
+		} else if legacy {
+			issues = append(issues, adapterprotocol.DiagnoseIssue{
+				Slug:     "codex:prime-prompt-" + scope,
+				Severity: "warning",
+				Title:    "An old SageOx rule requires approval for every ox agent prime (" + scope + ")",
+				Detail:   path + " overrides saved approvals and blocks the command when Codex cannot prompt.",
+			})
+		}
+		if scope == "project" {
+			if projectErr := checkProjectHookPaths(root, codexHooksFileName, codexConfigFile); projectErr != nil {
+				canCheckFeature = false
 				issues = append(issues, adapterprotocol.DiagnoseIssue{
 					Slug:     "codex:hooks-invalid",
 					Severity: "warning",
@@ -84,9 +109,6 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 				})
 				continue
 			}
-			hooksPath = resolveHooksPath(root, scope)
-		} else if userDir == "" {
-			continue
 		}
 		linked := scope == "project" && root != p.RepoRoot
 		location := scope
@@ -95,6 +117,9 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 		}
 		hooks, _, err := readHooksFile(hooksPath)
 		if err != nil {
+			if scope == "project" || scope == p.Scope {
+				canCheckFeature = false // the legacy feature fix uses the same installer
+			}
 			slug := "codex:hooks-invalid"
 			if scope == "user" {
 				slug += "-user"
@@ -136,17 +161,6 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 			}
 			issues = append(issues, issue)
 		}
-		// Rules belong to the local config layer, even when Codex reads
-		// hook declarations from the main checkout.
-		path, legacy, rulesErr := managedRules(p.RepoRoot, scope)
-		if rulesErr != nil {
-			issues = append(issues, adapterprotocol.DiagnoseIssue{
-				Slug:     "codex:rules-unreadable-" + scope,
-				Severity: "warning",
-				Title:    "Cannot inspect SageOx command rules (" + scope + ")",
-				Detail:   rulesErr.Error(),
-			})
-		}
 		slug := "codex:hook-labels-outdated"
 		fix := "ox integrate install --codex"
 		argv := []string{"ox", "integrate", "install", "--codex"}
@@ -157,18 +171,13 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 		}
 		labelsOutdated := hookLabelsOutdated(hooks)
 		if legacy {
-			issue := adapterprotocol.DiagnoseIssue{
-				Slug:     "codex:prime-prompt-" + scope,
-				Severity: "warning",
-				Title:    "An old SageOx rule requires approval for every ox agent prime (" + scope + ")",
-				Detail:   path + " overrides saved approvals and blocks the command when Codex cannot prompt. Run " + fix + " and restart Codex.",
-			}
+			issue := &issues[primeIndex]
+			issue.Detail += " Run " + fix + " and restart Codex."
 			// Only refresh existing hooks. An outdated label already
 			// triggers the same reinstall, and linked checkouts need review.
 			if !linked && hasAllHooks(hooks) && !labelsOutdated {
 				issue.FixArgv, issue.FixSafe = argv, true
 			}
-			issues = append(issues, issue)
 		}
 		if !labelsOutdated {
 			continue
@@ -188,7 +197,7 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 			FixSafe:  !linked,
 		})
 	}
-	if p.RepoRoot != "" && projectErr == nil {
+	if p.RepoRoot != "" && canCheckFeature {
 		legacyFeatureFlag, err := hasLegacyFeatureFlag(p.RepoRoot, p.Scope)
 		if err != nil {
 			issues = append(issues, adapterprotocol.DiagnoseIssue{
