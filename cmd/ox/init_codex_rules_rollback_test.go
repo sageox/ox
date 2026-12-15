@@ -91,6 +91,47 @@ func TestInit_FailedRunKeepsCodexRulesThatExistedBefore(t *testing.T) {
 	}
 }
 
+// A previous install left current files on disk. Edits saved while init waits
+// for confirmation must survive cancellation, even for a file staged by init.
+func TestInit_RollbackPreservesEditsToCurrentCodexFiles(t *testing.T) {
+	adapter := buildCodexCaptureAdapter(t)
+	previous, err := os.ReadFile(filepath.Join(findModuleRoot(t), "cmd", "ox-adapter-codex", "sageox-v1.rules"))
+	require.NoError(t, err)
+	repo := setupUninstallAllTest(t, nil)
+	t.Setenv("OX_ADAPTER_PATH", filepath.Dir(adapter))
+	adapters.Unregister("codex")
+	t.Cleanup(func() { adapters.Unregister("codex") })
+	hooks := filepath.Join(repo, ".codex", "hooks.json")
+	rules := filepath.Join(repo, ".codex", "rules", "sageox.rules")
+	require.NoError(t, os.MkdirAll(filepath.Dir(rules), 0o755))
+	require.NoError(t, os.WriteFile(rules, previous, 0o644))
+	require.NoError(t, installCodexHooks(false))
+
+	selected := map[string]bool{"codex": true}
+	tracker := newInitTracker(repo)
+	existed := snapshotPreexistingCodexFiles(tracker, repo, selected)
+	installed := installAgentHooks(repo, true, selected)
+	assert.NotContains(t, installed, hooks)
+	require.Contains(t, installed, rules, "init stages an earlier rule migration")
+	tracker.forgetUnreportedSnapshots(installed, existed)
+	for _, path := range installed {
+		tracker.trackForceStage(path)
+		git(t, repo, "add", "--force", "--", path)
+	}
+
+	edits := map[string]string{hooks: `{"hooks":{}}`, rules: "# my policy\n"}
+	for path, edit := range edits {
+		require.NoError(t, os.WriteFile(path, []byte(edit), 0o644))
+	}
+	tracker.rollback(true)
+	for path, edit := range edits {
+		got, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, edit, string(got))
+	}
+	assert.Empty(t, git(t, repo, "ls-files", "--", ".codex"))
+}
+
 // A repository can point .codex/rules at a directory outside the checkout. The
 // adapter then writes nothing, and rollback must not "restore" a snapshot of a
 // file it never touched.

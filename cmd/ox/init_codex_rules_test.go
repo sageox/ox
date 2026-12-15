@@ -137,7 +137,8 @@ func TestIntegrateCodex_ReportsRuleRefreshFailure(t *testing.T) {
 	require.NoError(t, os.MkdirAll(rules, 0o755)) // a directory where a file is expected
 	require.ErrorContains(t, installCodexHooks(false), "sageox.rules")
 	hooks := filepath.Join(repo, ".codex", "hooks.json")
-	assert.FileExists(t, hooks)
+	require.FileExists(t, hooks)
+	require.NoError(t, os.Remove(hooks)) // exercise a fresh write through init too
 	warning := captureStderr(t, func() {
 		installed := installAgentHooks(repo, true, map[string]bool{"codex": true})
 		assert.Contains(t, installed, hooks)

@@ -140,6 +140,7 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 		return nil, err
 	}
 
+	resp := &adapterprotocol.InstallHooksResponse{Installed: true, Hooks: codexHookEvents}
 	// Codex binds trust to the entire handler, including custom timeouts.
 	// A rule-only refresh must leave current hook definitions untouched.
 	if !hasAllHooks(hooksMap) || hookLabelsOutdated(hooksMap) {
@@ -149,6 +150,7 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 		if err := writeHooksFile(hooksPath, hooksMap, rawMap, p.Scope); err != nil {
 			return nil, err
 		}
+		resp.FilesWritten = []string{hooksPath}
 	}
 
 	// Codex hooks are stable and enabled by default. Clean up the legacy
@@ -159,11 +161,6 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 	}
 
 	// Preserve the paths init needs for rollback even if the rule refresh fails.
-	resp := &adapterprotocol.InstallHooksResponse{
-		Installed:    true,
-		FilesWritten: []string{hooksPath},
-		Hooks:        codexHookEvents,
-	}
 	rulesPath, err := installRules(p.RepoRoot, p.Scope)
 	if err != nil {
 		resp.Warning = fmt.Sprintf("could not retire the old Codex prime prompt: %v", err)

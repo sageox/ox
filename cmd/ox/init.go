@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -855,9 +856,7 @@ func runInit() error {
 		tracker.trackModifiedFile(devinConfig)
 	}
 
-	// The Codex adapter reports its hooks and command rules on every install,
-	// changed or not, so init stages them. A file that already existed must be
-	// restored, not deleted, if init fails after this point.
+	// Snapshot existing Codex files before the adapter can change them.
 	preexistingCodexFiles := snapshotPreexistingCodexFiles(tracker, gitRoot, selectedAgents)
 
 	// detect and install agent hooks
@@ -2133,9 +2132,9 @@ func (t *initTracker) trackModifiedFile(absPath string) {
 	}
 }
 
-// forgetUnreportedSnapshots drops the snapshot of each pre-existing file that
-// the adapter did not report. Restoring it on rollback would overwrite edits the
-// user saved while init waited on a prompt, for a file init never touched.
+// Keep working-tree snapshots only for files the adapter changed. Codex also
+// reports an earlier rule migration for staging. Restoring those unchanged
+// bytes on rollback would overwrite edits saved while init waited on a prompt.
 func (t *initTracker) forgetUnreportedSnapshots(installed []string, preexisting map[string]bool) {
 	reported := make(map[string]bool, len(installed))
 	for _, f := range installed {
@@ -2143,6 +2142,10 @@ func (t *initTracker) forgetUnreportedSnapshots(installed []string, preexisting 
 	}
 	for f := range preexisting {
 		if !reported[f] {
+			delete(t.modifiedFiles, f)
+			continue
+		}
+		if current, err := os.ReadFile(f); err == nil && bytes.Equal(current, t.modifiedFiles[f]) {
 			delete(t.modifiedFiles, f)
 		}
 	}
@@ -2268,6 +2271,10 @@ func (t *initTracker) rollback(quiet bool) {
 		dirsToRollback = nil
 	}
 	if len(t.createdFiles) == 0 && len(dirsToRollback) == 0 && len(t.modifiedFiles) == 0 {
+		// An unchanged file may still have been staged.
+		if len(t.forceStage) > 0 || len(t.indexOnly) > 0 {
+			t.unstageAll(quiet)
+		}
 		return
 	}
 
