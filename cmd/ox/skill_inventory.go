@@ -127,13 +127,15 @@ var skillReconcileWaiting = func() {}
 // reconciling the same repository, so once it finishes this call finds the
 // inventory current or brings it current itself.
 //
-// Past skillReconcileWait prime PROCEEDS rather than refuses. Refusing cost the
-// session its recording: the SessionStart hook failed after the full wait and
-// every prompt up to the next manual prime was lost. The holder is reconciling
-// this same repository to the same policy, so it is the process that retires
-// any revoked content; losing a whole session's capture to its slowness is the
-// worse trade. Every other reconcile error still refuses. The outcome is logged
-// so a persistently slow holder is visible.
+// Past skillReconcileWait prime proceeds ONLY when a read-only plan against the
+// current policy finds nothing installed to remove or rewrite. Refusing every
+// time cost sessions their recording: the SessionStart hook failed after the
+// full wait and every prompt up to the next manual prime was lost. But the
+// holder may have planned before an approval was revoked, so its lock proves
+// nothing about revoked content; only the files on disk do. A missing skill
+// exposes nothing, so absence is tolerated. Anything the current policy would
+// remove or rewrite may be content whose approval was revoked, and prime still
+// refuses, as it does for every other reconcile error.
 //
 // The wait is counted from the first attempt that finds the other process, not
 // from the call: a slow first attempt must not use it up.
@@ -144,8 +146,12 @@ func reconcileSkillInventoryForPrime(projectRoot string) (changed int, withheld 
 		changed, withheld, err = reconcileSkillInventoryIfStale(projectRoot)
 		if !errors.Is(err, skillmanager.ErrApplyInProgress) {
 			if !waitStart.IsZero() {
+				outcome := "reconciled"
+				if err != nil {
+					outcome = "failed"
+				}
 				slog.Info("skills: reconcile lock released during prime wait",
-					"waited_ms", time.Since(waitStart).Milliseconds(), "outcome", "reconciled", "err", err)
+					"waited_ms", time.Since(waitStart).Milliseconds(), "outcome", outcome, "err", err)
 			}
 			return changed, withheld, err
 		}
@@ -153,11 +159,43 @@ func reconcileSkillInventoryForPrime(projectRoot string) (changed int, withheld 
 			waitStart = time.Now()
 			deadline = waitStart.Add(skillReconcileWait)
 		} else if !time.Now().Before(deadline) {
-			slog.Warn("skills: reconcile lock still held after prime wait, proceeding without reconcile",
+			if unsafe := installedSkillsExposeOnlyApprovedContent(projectRoot); unsafe != nil {
+				slog.Warn("skills: reconcile lock still held after prime wait, refusing",
+					"waited_ms", time.Since(waitStart).Milliseconds(), "outcome", "refused", "reason", unsafe)
+				return changed, withheld, err
+			}
+			slog.Warn("skills: reconcile lock still held after prime wait, proceeding: nothing installed to retire",
 				"waited_ms", time.Since(waitStart).Milliseconds(), "outcome", "proceed_unreconciled")
 			return 0, nil, nil
 		}
 		skillReconcileWaiting()
 		time.Sleep(skillReconcilePoll)
 	}
+}
+
+// installedSkillsExposeOnlyApprovedContent plans against the current policy
+// without taking the apply lock (Plan never writes) and returns an error when
+// any installed managed file would be removed or rewritten, or when planning
+// itself fails or is refused. Only Creates are tolerated: they mean a skill is
+// absent, which exposes nothing. A file mid-write by the lock holder reads as an
+// Update, which errs toward refusing.
+func installedSkillsExposeOnlyApprovedContent(projectRoot string) error {
+	desired, targets, err := committedSkillState(projectRoot)
+	if err != nil {
+		return fmt.Errorf("load skill selection: %w", err)
+	}
+	plan, err := skillmanager.Plan(projectRoot, version.Version, desired, targets)
+	if err != nil {
+		return fmt.Errorf("plan against current policy: %w", err)
+	}
+	if plan == nil {
+		return errors.New("planning returned no plan")
+	}
+	if len(plan.Warnings) > 0 {
+		return fmt.Errorf("planning refused: %v", plan.Warnings)
+	}
+	if pending := len(plan.Removes) + len(plan.Updates); pending > 0 {
+		return fmt.Errorf("%d installed skill files differ from current policy", pending)
+	}
+	return nil
 }

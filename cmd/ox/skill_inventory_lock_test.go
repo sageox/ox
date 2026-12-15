@@ -12,6 +12,7 @@ import (
 
 	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/skillmanager"
+	"github.com/sageox/ox/internal/teamskills"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -148,4 +149,26 @@ func TestReconcileSkillInventoryIfStale_NeverWaitsOnTheReconcileLock(t *testing.
 	if elapsed > 2*time.Second {
 		t.Errorf("prime waited %v on a held reconcile lock; it must fail fast, not poll", elapsed)
 	}
+}
+
+// TestReconcileSkillInventoryForPrime_RefusesRevokedContentWhenTheLockStaysHeld
+// pulls an approval revocation, then holds the apply lock past prime's wait.
+// Failure prevented: a peer slow to reconcile lets prime start a session while
+// the revoked skill's runnable SKILL.md and scripts are still on disk.
+func TestReconcileSkillInventoryForPrime_RefusesRevokedContentWhenTheLockStaysHeld(t *testing.T) {
+	repo, _ := stageApprovedInventory(t)
+	store, err := teamskills.LoadApprovals(repo)
+	require.NoError(t, err)
+	require.True(t, store.Revoke("deploy"))
+	require.NoError(t, store.Save(repo))
+	holdFlock(t, filepath.Join(repo, ".sageox", "cache", "skills-apply.lock"))
+
+	prevWait, prevPoll := skillReconcileWait, skillReconcilePoll
+	t.Cleanup(func() { skillReconcileWait, skillReconcilePoll = prevWait, prevPoll })
+	skillReconcileWait, skillReconcilePoll = 50*time.Millisecond, 5*time.Millisecond
+
+	_, _, err = reconcileSkillInventoryForPrime(repo)
+	require.ErrorIs(t, err, skillmanager.ErrApplyInProgress, "revoked content is still installed, so prime must refuse")
+	require.FileExists(t, filepath.Join(installedSkillDir(repo, "deploy"), "SKILL.md"),
+		"prime must not touch managed files while another process holds the lock")
 }
