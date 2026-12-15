@@ -283,13 +283,11 @@ func (t daemonStartTarget) startLocked(wait bool) error {
 	// wait loop expired. IPC stop will likely fail; SIGTERM is the fallback.
 	// The migration stops below never pass through KillStaleDaemon's gate.
 	// Prove the replacement can run before stopping or spawning anything.
-	// The Ledger probe follows the Git common directory, so it already uses
-	// the main checkout's Ledger when the caller is in a linked worktree.
-	if err := PreflightReplacement(t.workspaceID); err != nil {
+	if err := preflightReplacement(t.workspaceID, t.repoRoot); err != nil {
 		return fmt.Errorf("this process cannot start a daemon here, leaving any running one in place: %w", err)
 	}
 	supersede := liveDaemonRegistered(t.workspaceID)
-	if err := KillStaleDaemon(t.workspaceID); err != nil {
+	if err := stopDaemon(t.workspaceID, t.repoRoot, true); err != nil {
 		return fmt.Errorf("failed to stop stale daemon: %w", err)
 	}
 
@@ -423,7 +421,7 @@ var signalProcessFn = signalProcess
 // A live daemon is stopped only after PreflightReplacement passes, because
 // the caller starts a replacement next.
 func KillStaleDaemon(workspaceID string) error {
-	return stopDaemon(workspaceID, true)
+	return stopDaemon(workspaceID, "", true)
 }
 
 // StopDaemon is KillStaleDaemon for callers that only stop (`ox daemon stop`,
@@ -431,7 +429,7 @@ func KillStaleDaemon(workspaceID string) error {
 // process could host one: a caller that cannot must still be able to stop a
 // wedged daemon.
 func StopDaemon(workspaceID string) error {
-	return stopDaemon(workspaceID, false)
+	return stopDaemon(workspaceID, "", false)
 }
 
 // StopDaemonForCurrentWorkspace is StopDaemon for the current workspace.
@@ -439,7 +437,7 @@ func StopDaemonForCurrentWorkspace() error {
 	return StopDaemon(CurrentWorkspaceID())
 }
 
-func stopDaemon(workspaceID string, replacing bool) error {
+func stopDaemon(workspaceID, repoRoot string, replacing bool) error {
 	reg, err := LoadRegistry()
 	if err != nil {
 		slog.Debug("failed to load registry for stale daemon check", "error", err)
@@ -463,7 +461,7 @@ func stopDaemon(workspaceID string, replacing bool) error {
 	// The incumbent is alive. Replace it only if this process could run its
 	// replacement (sageox/ox#2081): a sandboxed caller's failed ping says
 	// nothing about the incumbent, and the daemon it would spawn cannot serve.
-	if err := gateReplacement(replacing, workspaceID, info.PID); err != nil {
+	if err := gateReplacement(replacing, workspaceID, repoRoot, info.PID); err != nil {
 		return err
 	}
 
@@ -538,13 +536,13 @@ func stopDaemon(workspaceID string, replacing bool) error {
 	return fmt.Errorf("stale daemon %d did not exit after SIGKILL", info.PID)
 }
 
-// gateReplacement runs PreflightReplacement when the caller stops pid to
+// gateReplacement runs the target preflight when the caller stops pid to
 // replace it; a stop-only caller passes.
-func gateReplacement(replacing bool, workspaceID string, pid int) error {
+func gateReplacement(replacing bool, workspaceID, repoRoot string, pid int) error {
 	if !replacing {
 		return nil
 	}
-	if err := PreflightReplacement(workspaceID); err != nil {
+	if err := preflightReplacement(workspaceID, repoRoot); err != nil {
 		slog.Info("leaving the running daemon in place: this process cannot host its replacement",
 			"workspace_id", workspaceID, "pid", pid, "error", err)
 		return fmt.Errorf("daemon %d is running and this process cannot replace it: %w", pid, err)

@@ -17,7 +17,7 @@ import (
 )
 
 // An older worktree has no repo ID. Its first murmur must wake the registered
-// checkout's daemon, and notes queued through a path alias must still publish.
+// checkout's daemon and publish to its configured Ledger, even outside the data home.
 func TestMurmurFromPreInitWorktreeRoutesToOwnerDaemon(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: builds ox and starts a real daemon")
@@ -38,7 +38,7 @@ func TestMurmurFromPreInitWorktreeRoutesToOwnerDaemon(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
 
 	main, worktree := setupPreInitMurmurWorktree(t, filepath.Base(runtimeDir), "http://127.0.0.1:1")
-	ledgerPath := config.DefaultLedgerPath(filepath.Base(runtimeDir), "http://127.0.0.1:1")
+	ledgerPath := filepath.Join(t.TempDir(), "custom-ledger")
 	require.NoError(t, os.MkdirAll(ledgerPath, 0o755))
 	initGitRepo(t, ledgerPath)
 	require.NoError(t, config.SaveLocalConfig(main, &config.LocalConfig{Ledger: &config.LedgerConfig{Path: ledgerPath}}))
@@ -74,11 +74,8 @@ func TestMurmurFromPreInitWorktreeRoutesToOwnerDaemon(t *testing.T) {
 		return err == nil && strings.TrimSpace(string(out)) == "murmur: cold-start note"
 	}, 25*time.Second, 100*time.Millisecond, "the cold-start note must reach the Ledger remote")
 
-	// Keep the daemon's registered Ledger path physical and give only the
-	// CLI an alias, so one-way IPC would drop the note on target validation.
-	dataAlias := filepath.Join(home, "data-alias")
-	require.NoError(t, os.Symlink(dataHome, dataAlias))
-	out, code, _ = testguard.RunOx(t, oxBin, worktree, append(env, "XDG_DATA_HOME="+dataAlias), "murmur", "aliased Ledger note")
+	// A running owner daemon can have a different data home from the CLI.
+	out, code, _ = testguard.RunOx(t, oxBin, worktree, append(env, "XDG_DATA_HOME="+t.TempDir()), "murmur", "second data home note")
 	require.Zero(t, code, "%s", out)
 	// A queue inside the checkout could recreate it during a clone swap.
 	entries, err := os.ReadDir(daemon.MurmurOutboxDir(ledgerPath))
@@ -93,6 +90,6 @@ func TestMurmurFromPreInitWorktreeRoutesToOwnerDaemon(t *testing.T) {
 	// Trigger the owner's normal sync pass without waiting for its periodic tick.
 	client := daemon.NewClientForRepoWithTimeout(main, 10*time.Second)
 	require.NoError(t, client.SyncWithProgress(nil))
-	require.Equal(t, "murmur: aliased Ledger note", strings.TrimSpace(runGit(t, remote, "log", "-1", "--format=%s")))
+	require.Equal(t, "murmur: second data home note", strings.TrimSpace(runGit(t, remote, "log", "-1", "--format=%s")))
 	require.Contains(t, out, "Murmur queued")
 }

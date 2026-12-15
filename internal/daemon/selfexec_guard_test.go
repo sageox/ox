@@ -25,7 +25,7 @@ func TestEnsureDaemonImpl_RefusesToSpawnUnderTest(t *testing.T) {
 	origHost, origLedger := probeDaemonHostFn, replacementLedgerPathFn
 	t.Cleanup(func() { probeDaemonHostFn, replacementLedgerPathFn = origHost, origLedger })
 	probeDaemonHostFn = func(string) error { return nil }
-	replacementLedgerPathFn = func() string { return "" }
+	replacementLedgerPathFn = func(string) (string, error) { return "", nil }
 
 	err := ensureDaemonImpl(false)
 

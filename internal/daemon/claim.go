@@ -11,6 +11,7 @@ import (
 
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/ledger"
+	"github.com/sageox/ox/internal/repotools"
 )
 
 // listenFn binds the daemon's IPC socket. A seam so tests can stage the
@@ -46,7 +47,15 @@ func (d *Daemon) proveCanServe() (net.Listener, error) {
 // daemon to replace it run this first (sageox/ox#2081). The replacement's own
 // proveCanServe still runs, since it may start in a different environment.
 func PreflightReplacement(workspaceID string) error {
-	if err := probeLedgerWritable(replacementLedgerPathFn()); err != nil {
+	return preflightReplacement(workspaceID, "")
+}
+
+func preflightReplacement(workspaceID, repoRoot string) error {
+	path, err := replacementLedgerPathFn(repoRoot)
+	if err != nil {
+		return err
+	}
+	if err := probeLedgerWritable(path); err != nil {
 		return err
 	}
 	if err := probeDaemonHostFn(SocketPathForWorkspace(workspaceID)); err != nil {
@@ -63,17 +72,38 @@ func PreflightReplacementForCurrentWorkspace() error {
 
 // replacementLedgerPathFn is a seam so tests can point the preflight at a
 // Ledger this process cannot write.
-var replacementLedgerPathFn = ReplacementLedgerPath
+var replacementLedgerPathFn = resolveReplacementLedgerPath
 
 // ReplacementLedgerPath returns the Ledger a daemon started from the current
 // directory uses, or "" when none is cloned yet. `ox daemon start` and the
 // preflight share it, so the preflight probes the Ledger the replacement opens.
 func ReplacementLedgerPath() string {
-	p, err := ledger.DefaultPath()
-	if err != nil || !gitutil.IsGitRepo(p) {
-		return ""
+	path, _ := resolveReplacementLedgerPath("")
+	return path
+}
+
+func resolveReplacementLedgerPath(repoRoot string) (string, error) {
+	if repoRoot != "" {
+		// A scoped launch changes the child's working directory. Resolve its
+		// Ledger explicitly before deciding whether we can replace its daemon.
+		return clonedLedgerPath(ledger.ConfiguredPath(repoRoot))
 	}
-	return p
+	if root, err := repotools.FindRepoRoot(repotools.VCSGit); err == nil {
+		path, err := ledger.ConfiguredPath(root)
+		if path != "" || err != nil {
+			return clonedLedgerPath(path, err)
+		}
+	}
+	// Keep the legacy fallback when the current checkout lacks registration.
+	path, _ := ledger.DefaultPath()
+	return clonedLedgerPath(path, nil)
+}
+
+func clonedLedgerPath(path string, err error) (string, error) {
+	if err != nil || !gitutil.IsGitRepo(path) {
+		return "", err
+	}
+	return path, nil
 }
 
 // probeLedgerWritable creates and removes a file in the Ledger's git

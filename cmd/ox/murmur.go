@@ -312,13 +312,16 @@ func resolveMurmurTarget(projectRoot, scope string) (murmurTarget, error) {
 		}
 		if project.RepoID == "" {
 			// Older linked worktrees can predate SageOx registration and still
-			// share the main checkout's Ledger. The default resolver follows Git's
+			// share the main checkout's Ledger. Resolve its config through Git's
 			// common directory from the current checkout, so skip it for an
 			// explicit project override and require the Ledger to already exist.
 			if config.ResolveProjectRootOverride() == "" {
-				if owner, err := repotools.FindMainRepoRoot(repotools.VCSGit); err == nil {
-					shared := config.DefaultLedgerPath(config.GetRepoID(owner), endpoint.GetForProject(owner))
-					if shared != "" && gitutil.IsGitRepo(shared) {
+				if owner, err := repotools.FindMainRepoRoot(repotools.VCSGit); err == nil && config.GetRepoID(owner) != "" {
+					shared, err := ledger.ConfiguredPath(owner)
+					if err != nil {
+						return murmurTarget{}, fmt.Errorf("resolve the main checkout's Ledger: %w", err)
+					}
+					if gitutil.IsGitRepo(shared) {
 						return murmurTarget{path: shared, daemonRoot: owner}, nil
 					}
 				}

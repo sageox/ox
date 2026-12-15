@@ -112,7 +112,7 @@ func TestEnsureDaemon_UnprovenCallerLeavesPreMigrationDaemonRunning(t *testing.T
 	probeDaemonHostFn = func(string) error { return nil }
 	ledger := filepath.Join(t.TempDir(), "ledger")
 	require.NoError(t, os.WriteFile(ledger, []byte("not a directory"), 0o600))
-	replacementLedgerPathFn = func() string { return ledger }
+	replacementLedgerPathFn = func(string) (string, error) { return ledger, nil }
 	var spawns atomic.Int32
 	spawnDaemonFn = func(bool) (int, error) { spawns.Add(1); return 0, nil }
 
