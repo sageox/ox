@@ -36,21 +36,23 @@ func TestDiagnoseHookReadiness(t *testing.T) {
 	repo := t.TempDir()
 	installProject(t, repo)
 	project := filepath.Join(repo, ".codex")
-	trusted := trustedFixture(project)
+	trusted := trustedFixture(project) + fmt.Sprintf("[projects.%q]\ntrust_level = 'trusted'\n", repo)
 	for _, tc := range []struct {
 		name, userConfig, projectConfig, want string
 	}{
 		{"no user config", "", "", "SessionStart untrusted"},
 		{"project cannot grant trust", "", trusted, "SessionStart untrusted"},
 		{"approved", trusted, "", ""},
+		{"project trust absent", trustedFixture(project), "", "trust this project"},
 		{"changed", strings.Replace(trusted, "d1eb", "ffff", 1), "", "SessionStart changed"},
-		{"disabled handler", trusted + "enabled = false\n", "", "SessionEnd disabled"},
+		{"disabled handler", strings.Replace(trusted, "[projects.", "enabled = false\n[projects.", 1), "", "SessionEnd disabled"},
 		{"wrong file", trustedFixture(t.TempDir()), "", "Stop untrusted"},
 		{"disabled globally", "features.hooks = false\n" + trusted, "", "features.hooks = false"},
 		{"disabled in project", trusted, "[features]\nhooks = false", "features.hooks = false"},
 		{"disabled by legacy alias", trusted, "[features]\ncodex_hooks = false", "features.codex_hooks = false"},
 		{"current key wins", trusted, "[features]\ncodex_hooks = false\nhooks = true", ""},
 		{"project override", "features.hooks = false\n" + trusted, "features.hooks = true", ""},
+		{"untrusted override ignored", "features.hooks = false\n" + trustedFixture(project), "features.hooks = true", "features.hooks = false"},
 		{"invalid user config", "[broken", "", "Cannot verify"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -90,14 +92,13 @@ func TestDiagnoseHookReadiness(t *testing.T) {
 	}
 }
 
-// A desktop client may have sessions but no CLI on PATH. A user install
+// A desktop client may have no sessions yet and no CLI on PATH. A user install
 // covers a project with a .codex directory and no project hooks.
 func TestDiagnoseUserHooksInCustomHome(t *testing.T) {
 	isolateHome(t)
 	t.Setenv("PATH", t.TempDir())
 	home := t.TempDir()
 	t.Setenv("CODEX_HOME", home)
-	require.NoError(t, os.Mkdir(filepath.Join(home, "sessions"), 0755))
 	repo := t.TempDir()
 	require.NoError(t, os.Mkdir(filepath.Join(repo, ".codex"), 0755))
 	_, err := handleInstallHooks(adapterprotocol.HookParams{Scope: "user"})
@@ -117,6 +118,8 @@ func TestDiagnoseUserHooksInCustomHome(t *testing.T) {
 	require.NoError(t, writeHooksFile(path, hooks, raw, "user"))
 	canonicalHome, err := filepath.EvalSymlinks(home)
 	require.NoError(t, err)
+	// Project config does not affect user hooks until the project is trusted.
+	require.NoError(t, os.WriteFile(resolveConfigPath(repo, "project"), []byte("features.hooks = false"), 0600))
 	fixture := strings.Replace(trustedFixture(canonicalHome), "stop:0:0", "stop:1:1", 1)
 	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte(fixture), 0600))
 	result, err = handleDiagnose(params)
@@ -166,8 +169,17 @@ func TestDiagnoseWorktreeUsesMainCheckoutHooks(t *testing.T) {
 	assert.Contains(t, result.Issues[0].Detail, resolveHooksPath(repo, "project"))
 	assert.Contains(t, result.Issues[0].Detail, "SessionStart untrusted")
 	assert.Contains(t, result.Issues[0].Detail, "from the main checkout")
-	require.NoError(t, os.WriteFile(config, []byte(trustedFixture(filepath.Join(repo, ".codex"))), 0600))
+	approved := trustedFixture(filepath.Join(repo, ".codex")) + fmt.Sprintf("[projects.%q]\ntrust_level = 'trusted'\n", repo)
+	require.NoError(t, os.WriteFile(config, []byte(approved), 0600))
 	result, err = handleDiagnose(params)
 	require.NoError(t, err)
 	assert.Empty(t, result.Issues)
+
+	require.NoError(t, os.Rename(filepath.Join(worktree, ".codex"), filepath.Join(worktree, "saved")))
+	result, err = handleDiagnose(params)
+	require.NoError(t, err)
+	require.Len(t, result.Issues, 1)
+	assert.Contains(t, result.Issues[0].Detail, "worktree needs a .codex directory")
+	assert.Empty(t, result.Issues[0].FixArgv)
+	assert.NoDirExists(t, filepath.Join(worktree, ".codex"))
 }

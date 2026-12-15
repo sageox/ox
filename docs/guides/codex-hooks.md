@@ -37,8 +37,9 @@ same command.
 
 - **Project** — Run `ox integrate install --codex` in the main checkout.
   In a linked Git worktree such as a Conductor workspace, Codex can load the
-  main checkout's hooks for the trusted project layer. Review the source path
-  shown by `ox doctor` and open Codex in the main checkout for review.
+  main checkout's hooks when the worktree has a `.codex` directory and the
+  project is trusted. Check the path in `ox doctor` and review the hooks in
+  Codex from the main checkout.
 - **User** — Run `ox integrate install --codex --user` once for the Codex
   home your client uses. Review the user hooks once with `/hooks`. Unchanged
   user hooks then apply across repositories and worktrees using that home.

@@ -18,19 +18,25 @@ type hookState struct {
 	TrustedHash string `toml:"trusted_hash"`
 }
 
+type hookPreferences struct {
+	states         map[string]hookState
+	problem        string
+	projectTrusted bool
+	missingLayer   bool
+}
+
 // Only the user layer can persist trust. Project features can override the
 // user default, but a repository must never be able to vouch for its hooks.
-func hookPreferences(userDir, repoRoot string) (map[string]hookState, string) {
+func readHookPreferences(userDir, repoRoot, mainRoot string) hookPreferences {
+	var prefs hookPreferences
 	if userDir == "" {
-		return nil, "Cannot locate Codex user settings."
+		return hookPreferences{problem: "Cannot locate Codex user settings."}
 	}
-	var states map[string]hookState
-	var disabled string
 	var hasCurrentFlag bool
 	for _, scope := range []string{"user", "project"} {
 		path := filepath.Join(userDir, codexConfigFile)
 		if scope == "project" {
-			if repoRoot == "" {
+			if repoRoot == "" || !prefs.projectTrusted {
 				continue
 			}
 			path = resolveConfigPath(repoRoot, scope)
@@ -40,6 +46,9 @@ func hookPreferences(userDir, repoRoot string) (map[string]hookState, string) {
 			continue
 		}
 		var cfg struct {
+			Projects map[string]struct {
+				TrustLevel string `toml:"trust_level"`
+			}
 			Features struct {
 				Hooks  *bool `toml:"hooks"`
 				Legacy *bool `toml:"codex_hooks"`
@@ -49,10 +58,17 @@ func hookPreferences(userDir, repoRoot string) (map[string]hookState, string) {
 			}
 		}
 		if err != nil || toml.Unmarshal(data, &cfg) != nil {
-			return nil, "Cannot verify hook settings in " + path + "."
+			prefs.problem = "Cannot verify hook settings in " + path + "."
+			return prefs
 		}
 		if scope == "user" {
-			states = cfg.Hooks.State
+			prefs.states = cfg.Hooks.State
+			// Codex looks up the worktree first, then the shared repository.
+			level := cfg.Projects[repoRoot].TrustLevel
+			if level == "" {
+				level = cfg.Projects[mainRoot].TrustLevel
+			}
+			prefs.projectTrusted = level == "trusted"
 		}
 		// Codex gives the current key priority over the deprecated alias.
 		key, enabled := "hooks", cfg.Features.Hooks
@@ -62,13 +78,13 @@ func hookPreferences(userDir, repoRoot string) (map[string]hookState, string) {
 			key, enabled = "codex_hooks", cfg.Features.Legacy
 		}
 		if enabled != nil {
-			disabled = ""
+			prefs.problem = ""
 			if !*enabled {
-				disabled = "Hooks disabled. Review features." + key + " = false in " + path + "."
+				prefs.problem = "Hooks disabled. Review features." + key + " = false in " + path + "."
 			}
 		}
 	}
-	return states, disabled
+	return prefs
 }
 
 // Match codex-rs/hooks/src/engine/discovery.rs (hook_hash, 0.177.4) for
@@ -101,20 +117,18 @@ var hookEventKeys = map[string]string{
 	"Stop": "stop", "SessionEnd": "session_end",
 }
 
-func hookReadiness(path, scope string, hooks map[string][]codexHookEntry, states map[string]hookState, problem string) *adapterprotocol.DiagnoseIssue {
+func (prefs hookPreferences) hookReadiness(path, scope string, hooks map[string][]codexHookEntry) *adapterprotocol.DiagnoseIssue {
 	var blocked []string
+	found := false
 	for _, event := range codexHookEvents {
-		if problem != "" && eventHasOxHook(hooks[event]) {
-			blocked = append(blocked, problem)
-			break
-		}
 		for i, group := range hooks[event] {
 			for j, hook := range group.Hooks {
 				if !isOxCommand(hook.Command) {
 					continue
 				}
+				found = true
 				name := hookEventKeys[event]
-				state := states[fmt.Sprintf("%s:%s:%d:%d", path, name, i, j)]
+				state := prefs.states[fmt.Sprintf("%s:%s:%d:%d", path, name, i, j)]
 				switch {
 				case state.Enabled != nil && !*state.Enabled:
 					blocked = append(blocked, event+" disabled")
@@ -125,6 +139,17 @@ func hookReadiness(path, scope string, hooks map[string][]codexHookEntry, states
 				}
 			}
 		}
+	}
+	if !found {
+		return nil
+	}
+	if prefs.problem != "" {
+		blocked = []string{prefs.problem}
+	}
+	if prefs.missingLayer {
+		blocked = append(blocked, "This worktree needs a .codex directory to load the main checkout's hooks. Restore it or choose user hooks with ox integrate install --codex --user.")
+	} else if scope != "user" && !prefs.projectTrusted {
+		blocked = append(blocked, "Check that you trust this project in Codex.")
 	}
 	if len(blocked) == 0 {
 		return nil
@@ -137,8 +162,8 @@ func hookReadiness(path, scope string, hooks map[string][]codexHookEntry, states
 		Slug:     "codex:hook-readiness-" + strings.ReplaceAll(scope, " ", "-"),
 		Severity: "warning",
 		Title:    "Installed SageOx hooks need review (" + scope + ")",
-		Detail: path + "\n" + strings.Join(blocked, ", ") +
-			"\n" + review + " to review and enable only the SageOx hooks you trust." +
+		Detail: path + "\n" + strings.Join(blocked, "\n") +
+			"\n" + review + " to review, trust and enable the SageOx hooks you approve." +
 			"\nWith auto-recording on, start a new Codex session and check ox session status.",
 	}
 }

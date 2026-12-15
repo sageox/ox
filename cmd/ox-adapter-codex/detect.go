@@ -25,6 +25,10 @@ func handleDetect() (*adapterprotocol.DetectResponse, error) {
 		return &adapterprotocol.DetectResponse{Detected: true, Reason: "found Codex sessions directory"}, nil
 	}
 
+	// A desktop installation can have user hooks before the first session.
+	if info, err := os.Stat(resolveHooksPath("", "user")); err == nil && info.Mode().IsRegular() {
+		return &adapterprotocol.DetectResponse{Detected: true, Reason: "found Codex user hooks"}, nil
+	}
 	return &adapterprotocol.DetectResponse{Detected: false, Reason: "codex executable and Codex sessions directory not found"}, nil
 }
 
@@ -60,12 +64,13 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 			userDir = resolved
 		}
 	}
-	states, problem := hookPreferences(userDir, p.RepoRoot)
+	prefs := readHookPreferences(userDir, p.RepoRoot, root)
+	localLayer := p.RepoRoot != "" && projectUsesCodex(p.RepoRoot)
 	userInstalled := false
 	for _, scope := range []string{"user", "project"} {
 		hooksPath := filepath.Join(userDir, codexHooksFileName)
 		if scope == "project" {
-			if root == "" || !projectUsesCodex(p.RepoRoot) {
+			if !localLayer && (root == p.RepoRoot || userInstalled) {
 				continue
 			}
 			hooksPath = resolveHooksPath(root, scope)
@@ -91,7 +96,15 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 			})
 			continue
 		}
-		if issue := hookReadiness(hooksPath, location, hooks, states, problem); issue != nil {
+		if scope == "project" && !localLayer {
+			// Codex discovers the layer in the worktree before substituting
+			// main's declarations. Never offer to write either checkout here.
+			if !hasAllHooks(hooks) {
+				continue
+			}
+			prefs.missingLayer = true
+		}
+		if issue := prefs.hookReadiness(hooksPath, location, hooks); issue != nil {
 			issues = append(issues, *issue)
 		}
 		if scope == "user" {

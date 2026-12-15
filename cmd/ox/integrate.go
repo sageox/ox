@@ -683,7 +683,7 @@ func runIntegrateList(cmd *cobra.Command, args []string) error {
 		}
 		installed := false
 		if ea.Name() == "codex" {
-			if gitRoot != "" && (&CodexAgent{}).DetectProject() {
+			if gitRoot != "" {
 				root := codexpaths.ProjectHookRoot(gitRoot)
 				status, err := ea.CheckHooks(root, "project")
 				installed = err == nil && status.Installed
