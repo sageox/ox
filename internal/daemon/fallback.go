@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/sageox/ox/internal/config"
@@ -154,8 +155,8 @@ func StartDaemonNoWait() error {
 	return StartDaemonNoWaitForRepo("")
 }
 
-// StartDaemonNoWaitForRepo starts the daemon for repoRoot even when the caller
-// is in a different checkout. An empty root uses the current workspace.
+// StartDaemonNoWaitForRepo starts the daemon for the main checkout of the
+// current Git worktree. An empty root uses the current workspace.
 func StartDaemonNoWaitForRepo(repoRoot string) error {
 	if IsDaemonDisabled() {
 		return nil
@@ -280,6 +281,13 @@ func (t daemonStartTarget) startLocked(wait bool) error {
 	// Kill any stale daemon for this workspace before starting a new one.
 	// Reached when: daemon stopped, daemon stuck (past startup window), or
 	// wait loop expired. IPC stop will likely fail; SIGTERM is the fallback.
+	// The migration stops below never pass through KillStaleDaemon's gate.
+	// Prove the replacement can run before stopping or spawning anything.
+	// The Ledger probe follows the Git common directory, so it already uses
+	// the main checkout's Ledger when the caller is in a linked worktree.
+	if err := PreflightReplacement(t.workspaceID); err != nil {
+		return fmt.Errorf("this process cannot start a daemon here, leaving any running one in place: %w", err)
+	}
 	supersede := liveDaemonRegistered(t.workspaceID)
 	if err := KillStaleDaemon(t.workspaceID); err != nil {
 		return fmt.Errorf("failed to stop stale daemon: %w", err)
@@ -322,7 +330,7 @@ func liveDaemonRegistered(workspaceID string) bool {
 		return false
 	}
 	info := reg.FindByWorkspaceID(workspaceID)
-	return info != nil && signalProcessFn(info.PID, 0) == nil
+	return info != nil && processAlive(info.PID)
 }
 
 // markDaemonStarting records the spawned PID so GetState reports Starting while
@@ -411,7 +419,27 @@ var signalProcessFn = signalProcess
 // Returns an error if the stale daemon could not be stopped (caller should not start a new one).
 // KillStaleDaemon stops a daemon by workspace ID using the full cleanup flow:
 // IPC stop → wait → SIGTERM (with PID-reuse guard) → wait → cleanup registry/files.
+//
+// A live daemon is stopped only after PreflightReplacement passes, because
+// the caller starts a replacement next.
 func KillStaleDaemon(workspaceID string) error {
+	return stopDaemon(workspaceID, true)
+}
+
+// StopDaemon is KillStaleDaemon for callers that only stop (`ox daemon stop`,
+// duplicate cleanup). No replacement follows, so it does not ask whether this
+// process could host one: a caller that cannot must still be able to stop a
+// wedged daemon.
+func StopDaemon(workspaceID string) error {
+	return stopDaemon(workspaceID, false)
+}
+
+// StopDaemonForCurrentWorkspace is StopDaemon for the current workspace.
+func StopDaemonForCurrentWorkspace() error {
+	return StopDaemon(CurrentWorkspaceID())
+}
+
+func stopDaemon(workspaceID string, replacing bool) error {
 	reg, err := LoadRegistry()
 	if err != nil {
 		slog.Debug("failed to load registry for stale daemon check", "error", err)
@@ -423,14 +451,20 @@ func KillStaleDaemon(workspaceID string) error {
 		return nil // no existing entry
 	}
 
-	// check if process is alive (signal 0)
-	if err := signalProcessFn(info.PID, 0); err != nil {
+	if !processAlive(info.PID) {
 		// process is dead — clean up stale registry entry and files
 		slog.Debug("stale daemon entry (process dead), cleaning up", "workspace_id", workspaceID, "pid", info.PID)
 		_ = reg.Unregister(workspaceID)
 		_ = os.Remove(PidPathForWorkspace(workspaceID))
 		_ = os.Remove(info.SocketPath)
 		return nil
+	}
+
+	// The incumbent is alive. Replace it only if this process could run its
+	// replacement (sageox/ox#2081): a sandboxed caller's failed ping says
+	// nothing about the incumbent, and the daemon it would spawn cannot serve.
+	if err := gateReplacement(replacing, workspaceID, info.PID); err != nil {
+		return err
 	}
 
 	// process is alive — try graceful IPC stop first (2s timeout for busy daemons)
@@ -451,7 +485,20 @@ func KillStaleDaemon(workspaceID string) error {
 
 	// IPC unreachable or stop didn't work — verify this is actually an ox daemon
 	// before sending SIGTERM (guards against PID reuse by an unrelated process)
-	if !isOxDaemonProcess(info.PID) {
+	isOx, known := identifyOxDaemon(info.PID)
+	if !known {
+		// "could not look" is not "looked and it is not ours": a sandbox can
+		// deny reading another process's arguments. Re-check liveness, since
+		// a process that exited mid-query also leaves nothing to read.
+		if processAlive(info.PID) {
+			return fmt.Errorf("cannot identify live process %d registered as the daemon; leaving it in place", info.PID)
+		}
+		_ = reg.Unregister(workspaceID)
+		_ = os.Remove(PidPathForWorkspace(workspaceID))
+		_ = os.Remove(info.SocketPath)
+		return nil
+	}
+	if !isOx {
 		slog.Info("PID is not an ox daemon, cleaning up stale entry", "workspace_id", workspaceID, "pid", info.PID)
 		_ = reg.Unregister(workspaceID)
 		_ = os.Remove(PidPathForWorkspace(workspaceID))
@@ -461,6 +508,10 @@ func KillStaleDaemon(workspaceID string) error {
 
 	slog.Info("sending SIGTERM to stale daemon", "workspace_id", workspaceID, "pid", info.PID)
 	if err := signalProcessFn(info.PID, sigTERM); err != nil {
+		if errors.Is(err, syscall.EPERM) {
+			// not ours to stop; waiting out the escalation cannot change that
+			return fmt.Errorf("not permitted to stop daemon %d: %w", info.PID, err)
+		}
 		slog.Warn("failed to SIGTERM stale daemon", "workspace_id", workspaceID, "pid", info.PID, "error", err)
 	}
 
@@ -487,17 +538,78 @@ func KillStaleDaemon(workspaceID string) error {
 	return fmt.Errorf("stale daemon %d did not exit after SIGKILL", info.PID)
 }
 
+// gateReplacement runs PreflightReplacement when the caller stops pid to
+// replace it; a stop-only caller passes.
+func gateReplacement(replacing bool, workspaceID string, pid int) error {
+	if !replacing {
+		return nil
+	}
+	if err := PreflightReplacement(workspaceID); err != nil {
+		slog.Info("leaving the running daemon in place: this process cannot host its replacement",
+			"workspace_id", workspaceID, "pid", pid, "error", err)
+		return fmt.Errorf("daemon %d is running and this process cannot replace it: %w", pid, err)
+	}
+	return nil
+}
+
 // WaitForProcessExit polls signal 0 until the process exits or timeout is reached.
 // Returns true if the process exited, false if it's still alive after timeout.
 func WaitForProcessExit(pid int, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if err := signalProcessFn(pid, 0); err != nil {
+		if !processAlive(pid) {
 			return true // process exited
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	return false
+}
+
+// processAlive reports whether pid names a live process. EPERM from signal 0
+// means the process exists but this caller may not signal it, the normal
+// answer inside a sandbox. Reading it as "dead" unregistered a healthy daemon
+// and deleted its socket (sageox/ox#2081). Only other errors (ESRCH) mean gone.
+func processAlive(pid int) bool {
+	err := signalProcessFn(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+// probeDaemonHostFn is the socket half of PreflightReplacement. A seam so
+// tests can stage a sandboxed caller.
+var probeDaemonHostFn = probeDaemonHost
+
+// probeDaemonHost proves this process could bind the daemon socket at
+// socketPath and connect to it, the two things a sandbox denied while still
+// allowing file writes. It binds a short unused name beside socketPath, in the
+// directory the replacement binds in, and never touches socketPath itself: a
+// temp-directory probe failed on a long TMPDIR even where the real socket
+// fits, and passed where the real directory is denied.
+func probeDaemonHost(socketPath string) error {
+	if err := checkSocketPathFits(socketPath); err != nil {
+		return err
+	}
+	path := claimTempPath(filepath.Dir(socketPath))
+	l, err := listen(path)
+	if err != nil {
+		return fmt.Errorf("bind probe socket: %w", err)
+	}
+	// the listener does not unlink on close (see listen)
+	defer cleanupSocket(path)
+	defer func() { _ = l.Close() }()
+	accepted := make(chan struct{})
+	go func() {
+		defer close(accepted)
+		if c, err := l.Accept(); err == nil {
+			_ = c.Close()
+		}
+	}()
+	c, err := dial(path)
+	if err != nil {
+		return fmt.Errorf("connect probe socket: %w", err)
+	}
+	_ = c.Close()
+	<-accepted
+	return nil
 }
 
 // KillStaleDaemonForCurrentWorkspace is the public entry point for pre-start kill.

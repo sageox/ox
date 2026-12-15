@@ -210,9 +210,9 @@ directory up to the repo root, so context primes even before hooks are installed
   conversation is archived or deleted, when Codex closes normally, or after 30
   minutes idle with no connected client. A hard kill of the Codex process skips
   the hook; the daemon's dead-process sweep finalizes those recordings instead.
-  Project-scope hooks (`.codex/hooks.json`) load only once the project `.codex/`
-  layer is trusted via `/hooks`; user-scope `~/.codex/hooks.json` needs no per-repo
-  trust. Installs made before `SessionEnd` was added are completed by `ox doctor`.
+  Project hooks require a trusted project. Review both project and user hooks
+  in `/hooks`. User hooks need review once per Codex home and again if changed.
+  See [install and verify recording](codex-hooks.md#install-and-verify-recording).
 - **Pi**: instruction-file marker only, no lifecycle hooks. Session recording also only
   understands transcript format version 3. Pi 0.84+ introduced a v4 lane-based session
   model that ox does not yet parse — `ox doctor` reports `pi:format-unsupported` when it

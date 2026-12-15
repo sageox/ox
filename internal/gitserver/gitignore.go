@@ -362,7 +362,9 @@ func commitCheckoutGitignore(ctx context.Context, repoPath string) error {
 	// snapshotted the whole index: on 2026-08-25 it recorded 10,373 deletions
 	// (every plan + session on the Ox Dot ledger) under this very message and
 	// pushed them. See ADR-024 and the assertNoSacredMassDeletion backstop.
-	commitCmd := exec.CommandContext(ctx, "git", "-C", repoPath,
+	// NoAutoMaintenance: doctor runs this on a Ledger the daemon may not have
+	// pulled yet, before the clone's own config turns maintenance off (#2057).
+	commitCmd := exec.CommandContext(ctx, "git", "-C", repoPath, "-c", gitutil.NoAutoMaintenance,
 		"commit", "-m", "chore: add .sageox/.gitignore to exclude daemon cache files",
 		"--", checkoutGitignorePath)
 	if output, err := commitCmd.CombinedOutput(); err != nil {

@@ -24,6 +24,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -97,6 +98,9 @@ func readAmpFile(path string) ([]adapterprotocol.RawEntry, error) {
 	return entries, nil
 }
 
+// The bridge sets this only for its SessionEnd child, scoped to one thread.
+const envAmpEndOffset = "OX_AMP_END_OFFSET"
+
 // readAmpFromOffset resumes a tail read of the ox-bridge JSONL sidecar at
 // offset. Delegates to the shared adapterruntime.TailJSONL rather than a
 // private seek-and-scan loop: the private version this replaced advanced
@@ -105,7 +109,31 @@ func readAmpFile(path string) ([]adapterprotocol.RawEntry, error) {
 // the agent finished writing it. TailJSONL stops at the last complete
 // newline instead.
 func readAmpFromOffset(path string, offset int64) ([]adapterprotocol.RawEntry, int64, error) {
-	return adapterruntime.TailJSONL(path, offset, parseAmpJSONLLine)
+	if tid, value, ok := strings.Cut(os.Getenv(envAmpEndOffset), ":"); ok && filepath.Base(path) == tid+".jsonl" {
+		limit, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			return nil, offset, fmt.Errorf("invalid Amp session end offset")
+		}
+		entries, last, err := adapterruntime.TailJSONLThrough(path, offset, limit, parseAmpJSONLLine)
+		if err != nil {
+			return nil, offset, err
+		}
+		if last != limit {
+			return nil, offset, errors.New("incomplete record at Amp session end")
+		}
+		return entries, last, nil
+	}
+	entries, next, err := adapterruntime.TailJSONL(path, offset, parseAmpJSONLLine)
+	// Check after reading: a read already in flight when the bridge starts
+	// its stop can see the following prompt too. Leave the cursor untouched
+	// for the hook's bounded drain. Outlive its four-minute timeout, but
+	// don't strand a thread if the plugin process dies without cleanup.
+	if err == nil && next > offset {
+		if info, statErr := os.Stat(path + ".ending"); statErr == nil && time.Since(info.ModTime()) < 5*time.Minute {
+			return nil, offset, nil
+		}
+	}
+	return entries, next, err
 }
 
 // parseAmpJSONLLine adapts parseAmpLine (single entry-or-nil, no error) to

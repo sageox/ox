@@ -449,6 +449,9 @@ func stopSessionForClear(ctx *HookContext, agentID string) {
 		slog.Info("hook: clear left the recording untouched", "agent_id", agentID, "session_id", state.SessionID, "quarantined", quarantined, "error", updateErr)
 		return
 	}
+	// /clear ended this recording on purpose: the next prompt must not report
+	// it as stopped by nobody, which manual mode would otherwise do
+	session.ClearRecordingLiveFor(ctx.ProjectRoot, agentID, state.SessionID)
 
 	// the daemon finalizes this recording after the state file below is
 	// gone; hand it the native session ids and the stop time on a footer
@@ -576,6 +579,9 @@ func handleEnd(ctx *HookContext) error {
 		slog.Debug("hook: end skipped, no agent ID")
 		return nil
 	}
+	// the agent's own exit ends its recording on purpose: a resumed
+	// conversation must not hear that it stopped unannounced
+	session.ClearRecordingLive(ctx.ProjectRoot, agentID)
 
 	state, err := session.LoadRecordingStateForAgent(ctx.ProjectRoot, agentID)
 	if err != nil || state == nil {
@@ -784,6 +790,7 @@ func handlePrompt(ctx *HookContext) error {
 	}
 	touchRecordingOnPrompt(ctx, agentID)
 	continueIdleEndedRecording(ctx, agentID)
+	emitRecordingStoppedNotice(out, ctx.ProjectRoot, agentID)
 
 	// ADR-020: emit a per-prompt nudge while the session is suspended. This
 	// fires on every UserPromptSubmit so the user cannot silently forget that
@@ -1275,7 +1282,7 @@ func runPrimeForHook(agentID string, ctx *HookContext, stdout io.Writer) error {
 	cmd.Stdout = stdout
 	cmd.Stderr = os.Stderr
 
-	if err := cmd.Run(); err != nil {
+	if err := runPrimeChild(cmd); err != nil {
 		return fmt.Errorf("hook: prime failed: %w", err)
 	}
 	return nil

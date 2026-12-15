@@ -2807,7 +2807,7 @@ func (s *SyncScheduler) Checkout(payload CheckoutPayload, progress *ProgressWrit
 		// cannot follow one out of the clone. See ledger.DisableSymlinks.
 		cloneArgs = append(cloneArgs,
 			"-c", "protocol.ext.allow=never",
-			"clone", "--quiet", "--config", "core.symlinks=false", "--", cloneURL, tempPath,
+			"clone", "--quiet", "--config", "core.symlinks=false", "--config", gitutil.NoAutoMaintenance, "--", cloneURL, tempPath,
 		)
 		// NewNetworkCmd sets GIT_TERMINAL_PROMPT=0 so a credential gap fails
 		// fast instead of EOFing on a username prompt in the daemon's TTY-less
@@ -2958,8 +2958,13 @@ func (s *SyncScheduler) remoteRefCheck(ctx context.Context, repoPath string) boo
 	}
 	remoteSHA := fields[0]
 
-	// git rev-parse HEAD — local-only, instant
+	// A missing tip in a partial clone can make merge-base fetch its entire
+	// history without negotiation. Keep both probes local so a miss falls
+	// through to the regular fetch. Deny transports for older Git versions
+	// that ignore GIT_NO_LAZY_FETCH. Never pass these limits to sync itself.
+	localEnv := append(os.Environ(), "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=")
 	localCmd := exec.CommandContext(ctx, "git", "-C", repoPath, "rev-parse", "HEAD")
+	localCmd.Env = localEnv
 	localOut, err := localCmd.Output()
 	if err != nil {
 		return false
@@ -2972,6 +2977,7 @@ func (s *SyncScheduler) remoteRefCheck(ctx context.Context, repoPath string) boo
 		// only tips would fetch on every poll until those local commits are pushed.
 		// Missing objects or incomplete history fall through to the normal fetch.
 		ancestorCmd := exec.CommandContext(lsCtx, "git", "-C", repoPath, "merge-base", "--is-ancestor", remoteSHA, localSHA)
+		ancestorCmd.Env = localEnv
 		match = ancestorCmd.Run() == nil
 	}
 	if match {
