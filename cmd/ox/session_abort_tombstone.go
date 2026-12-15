@@ -42,6 +42,10 @@ type abortedSession struct {
 	Agent     string    `json:"agent,omitempty"`
 	Recording string    `json:"recording,omitempty"` // the ox session that was aborted
 	AbortedAt time.Time `json:"aborted_at"`
+	// Removed marks a session the coworker removed from the Ledger with
+	// `ox session remove`: the import holds it like an aborted one, but prime
+	// still records the conversation when it resumes.
+	Removed bool `json:"removed,omitempty"`
 }
 
 // abortedNative is a native session an aborted recording covered.
@@ -85,18 +89,23 @@ func loadAbortRecords(ledgerPath, repoID string) (*abortedSessions, error) {
 		if err != nil {
 			return nil, err
 		}
-		for id, a := range record.Sessions {
-			if _, ok := merged.Sessions[id]; !ok {
-				merged.Sessions[id] = a
-			}
-		}
-		for id, a := range record.Recordings {
-			if _, ok := merged.Recordings[id]; !ok {
-				merged.Recordings[id] = a
-			}
-		}
+		merged.merge(record)
 	}
 	return merged, nil
+}
+
+// merge adds other's entries, keeping those already in the record.
+func (record *abortedSessions) merge(other *abortedSessions) {
+	for id, a := range other.Sessions {
+		if _, ok := record.Sessions[id]; !ok {
+			record.Sessions[id] = a
+		}
+	}
+	for id, a := range other.Recordings {
+		if _, ok := record.Recordings[id]; !ok {
+			record.Recordings[id] = a
+		}
+	}
 }
 
 func newAbortedSessions() *abortedSessions {
@@ -157,6 +166,13 @@ func updateAbortRecord(path string, change func(*abortedSessions)) error {
 // recordAbortedSessions adds an aborted recording to the record at path and
 // returns the entries it added.
 func recordAbortedSessions(path, recording, sessionID string, natives []abortedNative, at time.Time) (abortRecordKeys, error) {
+	return recordDiscardedSessions(path, abortedSession{Recording: recording, AbortedAt: at.UTC()}, sessionID, natives)
+}
+
+// recordDiscardedSessions adds entry for the recording's ses_ ID and each
+// native session to the record at path, keeping entries already there, and
+// returns the entries it added.
+func recordDiscardedSessions(path string, entry abortedSession, sessionID string, natives []abortedNative) (abortRecordKeys, error) {
 	added := abortRecordKeys{path: path}
 	if len(natives) == 0 && sessionID == "" {
 		return added, nil
@@ -164,16 +180,33 @@ func recordAbortedSessions(path, recording, sessionID string, natives []abortedN
 	err := updateAbortRecord(path, func(record *abortedSessions) {
 		for _, n := range natives {
 			if _, ok := record.Sessions[n.id]; !ok {
-				record.Sessions[n.id] = abortedSession{Agent: n.agent, Recording: recording, AbortedAt: at.UTC()}
+				native := entry
+				native.Agent = n.agent
+				record.Sessions[n.id] = native
 				added.natives = append(added.natives, n.id)
 			}
 		}
 		if _, ok := record.Recordings[sessionID]; sessionID != "" && !ok {
-			record.Recordings[sessionID] = abortedSession{Recording: recording, AbortedAt: at.UTC()}
+			record.Recordings[sessionID] = entry
 			added.recordings = append(added.recordings, sessionID)
 		}
 	})
 	return added, err
+}
+
+// rememberRemoval records a Ledger session the coworker is removing, so the
+// import does not offer its native sessions again. It reads the session's
+// meta.json, so it runs before the removal deletes it.
+func rememberRemoval(ledgerPath, name string) (abortRecordKeys, error) {
+	meta, err := lfs.ReadSessionMeta(filepath.Join(ledgerPath, "sessions", name))
+	if errors.Is(err, fs.ErrNotExist) {
+		return abortRecordKeys{}, nil // nothing names its native sessions
+	}
+	if err != nil {
+		return abortRecordKeys{}, err
+	}
+	entry := abortedSession{Recording: name, AbortedAt: time.Now().UTC(), Removed: true}
+	return recordDiscardedSessions(abortedSessionsPath(ledgerPath), entry, meta.EffectiveSessionID(), nativeSessionsOfMeta(meta))
 }
 
 // rememberAbort records, before abort deletes anything, the recording's ses_
@@ -234,6 +267,9 @@ func abortedNativeSession(projectRoot, nativeID string) (abortedSession, bool, e
 		return abortedSession{}, false, err
 	}
 	a, ok := record.Sessions[nativeID]
+	if a.Removed {
+		return abortedSession{}, false, nil
+	}
 	return a, ok, nil
 }
 

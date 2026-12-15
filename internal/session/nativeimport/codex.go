@@ -88,6 +88,7 @@ func InspectCodex(path string) (Session, error) {
 	s := Session{Agent: AgentCodex, NativeID: match[1], Path: path}
 	cwds := cwdSet{}
 	primeCalls := map[string]bool{}
+	abortCalls := map[string]string{} // call ID to the agent it aborts
 	userMessages, eventMessages := 0, 0
 	assistantMessages, eventReplies := 0, 0
 	info, err := readRecords(path, func(lineNo int, line []byte) error {
@@ -128,15 +129,21 @@ func InspectCodex(path string) (Session, error) {
 			case "agent_message":
 				eventReplies++
 			case "item_completed":
-				if p.Item != nil && p.Item.Type == "CommandExecution" && strings.Contains(strings.Join(p.Item.Command, " "), "ox agent prime") {
-					var payload any
-					if json.Unmarshal(rec.Payload, &payload) == nil {
-						s.Markers = append(s.Markers, markersIn(payload)...)
-					}
+				if p.Item == nil || p.Item.Type != "CommandExecution" {
+					break
 				}
+				command := strings.Join(p.Item.Command, " ")
+				var payload any
+				if json.Unmarshal(rec.Payload, &payload) != nil {
+					break
+				}
+				if strings.Contains(command, "ox agent prime") {
+					s.Markers = append(s.Markers, markersIn(payload)...)
+				}
+				s.Aborts = append(s.Aborts, abortsIn(payload, abortCallAgent(command), parseTimestamp(rec.Timestamp).UTC())...)
 			}
 		case "response_item":
-			s.inspectCodexItem(rec, p, primeCalls, &userMessages, &assistantMessages)
+			s.inspectCodexItem(rec, p, primeCalls, abortCalls, &userMessages, &assistantMessages)
 		}
 		return nil
 	})
@@ -156,7 +163,7 @@ func InspectCodex(path string) (Session, error) {
 	return s, nil
 }
 
-func (s *Session) inspectCodexItem(rec codexRecord, p codexPayload, primeCalls map[string]bool, users, assistants *int) {
+func (s *Session) inspectCodexItem(rec codexRecord, p codexPayload, primeCalls map[string]bool, abortCalls map[string]string, users, assistants *int) {
 	switch p.Type {
 	case "message":
 		switch p.Role {
@@ -174,13 +181,21 @@ func (s *Session) inspectCodexItem(rec codexRecord, p codexPayload, primeCalls m
 		if strings.Contains(p.Arguments+p.Input, "ox agent prime") {
 			primeCalls[p.CallID] = true
 		}
-	case "function_call_output", "custom_tool_call_output":
-		if primeCalls[p.CallID] {
-			var payload any
-			if json.Unmarshal(rec.Payload, &payload) == nil {
-				s.Markers = append(s.Markers, markersIn(payload)...)
-			}
+		if agentID := abortCallAgent(p.Arguments + p.Input); agentID != "" {
+			abortCalls[p.CallID] = agentID
 		}
+	case "function_call_output", "custom_tool_call_output":
+		if !primeCalls[p.CallID] && abortCalls[p.CallID] == "" {
+			return
+		}
+		var payload any
+		if json.Unmarshal(rec.Payload, &payload) != nil {
+			return
+		}
+		if primeCalls[p.CallID] {
+			s.Markers = append(s.Markers, markersIn(payload)...)
+		}
+		s.Aborts = append(s.Aborts, abortsIn(payload, abortCalls[p.CallID], parseTimestamp(rec.Timestamp).UTC())...)
 	}
 }
 

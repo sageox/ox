@@ -55,9 +55,10 @@ Up to 3 sessions are summarized at once; --parallel 1 runs one at a time.
 Running the import again uploads nothing twice: sessions already imported,
 and sessions ox recorded live, are recognized and skipped.
 
-A session whose ox recording you aborted is listed as aborted and never
-uploaded. To upload one anyway, name it with --session and add
---include-aborted; the confirmation says it was aborted.
+A session whose ox recording you aborted, or that you removed from the
+Ledger with ox session remove, is listed as aborted and never uploaded. To
+upload one anyway, name it with --session and add --include-aborted; the
+confirmation says it was aborted.
 
 With --json, each session's state is one of ready, in_progress,
 already_imported, recorded_live, aborted, not_shared, needs_summarizer or
@@ -208,7 +209,7 @@ const (
 	importNothingGuidance = "Nothing to upload. Tell the coworker why each session was skipped; " +
 		"a session in progress can be imported once it finishes."
 	// importAbortedGuidance is added only when the preview lists an aborted session.
-	importAbortedGuidance = " A session listed as aborted is one the coworker discarded by aborting its recording: " +
+	importAbortedGuidance = " A session listed as aborted is one the coworker discarded by aborting its recording or removing it from the Ledger: " +
 		"never offer it for upload, and never add --include-aborted on your own."
 )
 
@@ -807,6 +808,11 @@ func planImport(ctx context.Context, opts importOptions, env *importEnv) ([]*imp
 			Guidance: "It lists sessions a coworker aborted on this machine. Run ox doctor to repair it; the repair keeps every session it names. " +
 				"Never delete the file to proceed: that offers those sessions for upload again."}
 	}
+	discards, err := ledgerDiscards(ctx, env.ledgerPath)
+	if err != nil {
+		return nil, ignored, &importFailure{Code: importErrLedgerUnreadable, Message: err.Error(), Guidance: "Run ox doctor, then retry."}
+	}
+	idx.aborted.merge(discards)
 	sessions, err := discoverImportSessions(opts, scope, &ignored)
 	if err != nil {
 		return nil, ignored, &importFailure{Code: importErrNativeUnreadable, Message: err.Error()}

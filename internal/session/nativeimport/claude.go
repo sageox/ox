@@ -128,6 +128,7 @@ func InspectClaude(path string) (Session, error) {
 	s := Session{Agent: AgentClaude, NativeID: id, Path: path}
 	cwds := cwdSet{}
 	primeCalls := map[string]bool{}
+	abortCalls := map[string]string{} // tool_use ID to the agent it aborts
 	inspect := func(rec claudeRecord, line []byte) {
 		s.observe(parseTimestamp(rec.Timestamp))
 		cwds.add(rec.CWD)
@@ -136,9 +137,9 @@ func InspectClaude(path string) (Session, error) {
 		}
 		switch rec.Type {
 		case "user":
-			s.inspectClaudeUser(rec, primeCalls)
+			s.inspectClaudeUser(rec, primeCalls, abortCalls)
 		case "assistant":
-			s.inspectClaudeAssistant(rec, primeCalls)
+			s.inspectClaudeAssistant(rec, primeCalls, abortCalls)
 		case "attachment", "system":
 			s.inspectClaudeHookOutput(line, filepath.Dir(path))
 		}
@@ -204,7 +205,7 @@ func InspectClaude(path string) (Session, error) {
 	return s, nil
 }
 
-func (s *Session) inspectClaudeUser(rec claudeRecord, primeCalls map[string]bool) {
+func (s *Session) inspectClaudeUser(rec claudeRecord, primeCalls map[string]bool, abortCalls map[string]string) {
 	if rec.IsSidechain || rec.IsCompact {
 		return
 	}
@@ -235,6 +236,12 @@ func (s *Session) inspectClaudeUser(rec claudeRecord, primeCalls map[string]bool
 					s.Markers = append(s.Markers, markersIn(content)...)
 				}
 			}
+			if agentID := abortCalls[part.ToolUseID]; agentID != "" {
+				var content any
+				if json.Unmarshal(part.Content, &content) == nil {
+					s.Aborts = append(s.Aborts, abortsIn(content, agentID, parseTimestamp(rec.Timestamp).UTC())...)
+				}
+			}
 		}
 	}
 	if prompt {
@@ -242,7 +249,7 @@ func (s *Session) inspectClaudeUser(rec claudeRecord, primeCalls map[string]bool
 	}
 }
 
-func (s *Session) inspectClaudeAssistant(rec claudeRecord, primeCalls map[string]bool) {
+func (s *Session) inspectClaudeAssistant(rec claudeRecord, primeCalls map[string]bool, abortCalls map[string]string) {
 	if rec.IsSidechain {
 		return
 	}
@@ -263,8 +270,14 @@ func (s *Session) inspectClaudeAssistant(rec claudeRecord, primeCalls map[string
 			var input struct {
 				Command string `json:"command"`
 			}
-			if json.Unmarshal(part.Input, &input) == nil && strings.Contains(input.Command, "ox agent prime") {
+			if json.Unmarshal(part.Input, &input) != nil {
+				break
+			}
+			if strings.Contains(input.Command, "ox agent prime") {
 				primeCalls[part.ID] = true
+			}
+			if agentID := abortCallAgent(input.Command); agentID != "" {
+				abortCalls[part.ID] = agentID
 			}
 		}
 	}

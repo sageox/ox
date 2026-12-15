@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ox doctor` warns when installed SageOx hooks in Codex need trust, have changed, or are disabled. It shows where to review them and how to verify recording in a new session.
 - New `ox init` repo markers omit your name and email. They include your verified GitHub username only when the repository's `origin` points to GitHub.
 
+### Fixed
+
+- **`ox session import` no longer uploads sessions you discarded** — a session whose recording you aborted with an older ox, or one you removed with `ox session remove`, is listed as aborted instead of ready. Pass `--include-aborted` with `--session` to upload one anyway.
+
 ## [0.29.0] - 2026-12-10
 
 Record sessions from Antigravity, publish Attest runs straight from CI, and see who did what in a walkthrough. More of your sessions reach your team, including resumed conversations and long sessions where you typed little.
