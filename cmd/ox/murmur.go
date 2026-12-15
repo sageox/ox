@@ -234,7 +234,12 @@ func runMurmur(cmd *cobra.Command, args []string) error {
 		MurmurJSON: murmurJSON,
 	}
 
-	client := daemon.TryConnectForRepo(target.daemonRoot)
+	// Older worktrees can resolve a different spelling of the same Ledger.
+	// Queue before reporting success because the daemon validates IPC targets after receipt.
+	var client *daemon.Client
+	if target.daemonRoot == "" {
+		client = daemon.TryConnect()
+	}
 	if waitingForLedger && client == nil && daemon.IsDaemonDisabled() {
 		return errkind.Errorf(errkind.Daemon, "the Ledger is not cloned and the daemon cannot run here. Run 'ox murmur' from a checkout where the SageOx daemon can run.")
 	}
@@ -274,7 +279,7 @@ func runMurmur(cmd *cobra.Command, args []string) error {
 	}
 	_ = daemon.StartDaemonNoWaitForRepo(target.daemonRoot) // best-effort, non-blocking
 	slog.Info("murmur queued", "id", id.String(), "topic", topic, "importance", importance, "scope", scope)
-	fmt.Fprintf(cmd.OutOrStdout(), "Murmur queued (daemon starting, will sync shortly): %s\n", id.String())
+	fmt.Fprintf(cmd.OutOrStdout(), "Murmur queued: %s. It will publish on the next daemon sync.\n", id.String())
 	return nil
 }
 

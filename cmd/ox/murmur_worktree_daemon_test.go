@@ -11,12 +11,13 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/daemon"
 	"github.com/sageox/ox/internal/testguard"
 	"github.com/stretchr/testify/require"
 )
 
 // An older worktree has no repo ID. Its first murmur must wake the registered
-// checkout's daemon, and subsequent murmurs must reach that daemon over IPC.
+// checkout's daemon, and notes queued through a path alias must still publish.
 func TestMurmurFromPreInitWorktreeRoutesToOwnerDaemon(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: builds ox and starts a real daemon")
@@ -33,6 +34,7 @@ func TestMurmurFromPreInitWorktreeRoutesToOwnerDaemon(t *testing.T) {
 	t.Setenv("OX_XDG_DISABLE", "")
 	t.Setenv("OX_XDG_ENABLE", "1")
 	t.Setenv("XDG_DATA_HOME", dataHome)
+	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
 
 	main, worktree := setupPreInitMurmurWorktree(t, filepath.Base(runtimeDir), "http://127.0.0.1:1")
 	ledgerPath := config.DefaultLedgerPath(filepath.Base(runtimeDir), "http://127.0.0.1:1")
@@ -71,7 +73,16 @@ func TestMurmurFromPreInitWorktreeRoutesToOwnerDaemon(t *testing.T) {
 		return err == nil && strings.TrimSpace(string(out)) == "murmur: cold-start note"
 	}, 25*time.Second, 100*time.Millisecond, "the cold-start note must reach the Ledger remote")
 
-	out, code, _ = testguard.RunOx(t, oxBin, worktree, env, "murmur", "warm-daemon note")
+	// Keep the daemon's registered Ledger path physical and give only the
+	// CLI an alias, so one-way IPC would drop the note on target validation.
+	dataAlias := filepath.Join(home, "data-alias")
+	require.NoError(t, os.Symlink(dataHome, dataAlias))
+	out, code, _ = testguard.RunOx(t, oxBin, worktree, append(env, "XDG_DATA_HOME="+dataAlias), "murmur", "aliased Ledger note")
 	require.Zero(t, code, "%s", out)
-	require.Contains(t, out, "Murmur published")
+
+	// Trigger the owner's normal sync pass without waiting for its periodic tick.
+	client := daemon.NewClientForRepoWithTimeout(main, 10*time.Second)
+	require.NoError(t, client.SyncWithProgress(nil))
+	require.Equal(t, "murmur: aliased Ledger note", strings.TrimSpace(runGit(t, remote, "log", "-1", "--format=%s")))
+	require.Contains(t, out, "Murmur queued")
 }
