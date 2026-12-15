@@ -1,6 +1,8 @@
 package codexpaths
 
 import (
+	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -41,4 +43,43 @@ func TestHome(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A missing project root must never pick up the caller's own .codex layer.
+func TestHasProjectLayer(t *testing.T) {
+	root := t.TempDir()
+	layer := filepath.Join(root, ".codex")
+	present, err := HasProjectLayer(root)
+	require.NoError(t, err)
+	require.False(t, present)
+
+	require.NoError(t, os.WriteFile(layer, nil, 0o600))
+	present, err = HasProjectLayer(root)
+	require.Error(t, err)
+	require.False(t, present)
+	require.NoError(t, os.Remove(layer))
+	require.NoError(t, os.Mkdir(layer, 0o755))
+	present, err = HasProjectLayer(root)
+	require.NoError(t, err)
+	require.True(t, present)
+
+	t.Chdir(root)
+	present, err = HasProjectLayer("")
+	require.NoError(t, err)
+	require.False(t, present)
+}
+
+// A .git file can also point to a standalone Git directory. Its parent is
+// not a checkout and must never supply hook definitions.
+func TestProjectHookRootKeepsSeparateGitDirLocal(t *testing.T) {
+	root := t.TempDir()
+	require.Empty(t, ProjectHookRoot(""))
+	require.Equal(t, root, ProjectHookRoot(root))
+
+	cmd := exec.Command("git", "init", "-q", "--separate-git-dir", filepath.Join(t.TempDir(), "repo.git"))
+	cmd.Dir = root
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	require.FileExists(t, filepath.Join(root, ".git"))
+	require.Equal(t, root, ProjectHookRoot(root))
 }
