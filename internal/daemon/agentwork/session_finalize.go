@@ -4134,7 +4134,7 @@ func recoverRawReadTo(logger *slog.Logger, recPath, sessionDir, rawPath string, 
 			offset = state.SourceOffset
 		}
 		var nextOffset int64
-		rawEntries, nextOffset, err = reader.ReadFromOffset(state.SessionFile, offset)
+		rawEntries, nextOffset, err = adapters.ReadForRecording(reader, state.SessionFile, offset, state.CodexTailStart())
 		if err == nil && (nextOffset < offset || (len(rawEntries) > 0 && nextOffset == offset)) {
 			return false, fmt.Errorf("native recovery cursor did not advance: offset=%d returned=%d", offset, nextOffset)
 		}
@@ -4170,7 +4170,9 @@ func recoverRawReadTo(logger *slog.Logger, recPath, sessionDir, rawPath string, 
 	var filtered []adapters.RawEntry
 	for _, e := range rawEntries {
 		byPosition := titlesByPosition && e.Role == adapterprotocol.RoleTitle
-		if !byPosition && !startsAtPrompt && !e.Timestamp.IsZero() && e.Timestamp.Before(state.StartedAt) {
+		// A Codex tail leaves earlier calls for the guarded writer to skip,
+		// so a credential result after the start still gets suppressed.
+		if state.CodexTailStart().IsZero() && !byPosition && !startsAtPrompt && !e.Timestamp.IsZero() && e.Timestamp.Before(state.StartedAt) {
 			continue
 		}
 		filtered = append(filtered, e)

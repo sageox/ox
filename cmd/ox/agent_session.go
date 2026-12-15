@@ -300,7 +300,7 @@ func runAgentSessionStart(inst *agentinstance.Instance, args []string) error {
 		StartOffset:        startOffset,
 		StartOffsetKnown:   startOffsetKnown,
 		SourcePrefixSHA256: sourcePrefixSHA256,
-		WatchMode:          sessionWatchMode(adapterName),
+		WatchMode:          sessionWatchMode(adapterName, agentSessionID),
 	}
 
 	var state *session.RecordingState
@@ -448,7 +448,7 @@ func isManualSessionAgent(agentType string) bool {
 func ensurePrimeBeforeSession(agentID string) {
 	// get agent session ID from env var (same detection as prime itself)
 	var agentSessionID string
-	if agent := agentx.CurrentAgent(); agent != nil && agent.SupportsSession() {
+	if agent := currentSessionAgent(); agent != nil && agent.SupportsSession() {
 		agentSessionID = agent.SessionID(agentx.NewSystemEnvironment())
 	}
 
@@ -496,6 +496,18 @@ func ensurePrimeBeforeSession(agentID string) {
 	if err := cmd.Run(); err != nil {
 		slog.Warn("session start: inline prime failed", "error", err)
 		// non-fatal: proceed with session start anyway
+	}
+}
+
+// A tail watcher owns the raw file lock until it exits. Ask it to
+// release the file before a stop tries to read the final entries.
+func stopSessionWatch(state *session.RecordingState) {
+	if state.WatchMode == "tail" {
+		if client := daemon.TryConnect(); client != nil {
+			_ = client.SessionWatchStop(daemon.SessionWatchStopPayload{
+				SessionName: filepath.Base(state.SessionPath),
+			})
+		}
 	}
 }
 
@@ -598,14 +610,7 @@ func runAgentSessionStop(inst *agentinstance.Instance) error {
 		return fmt.Errorf("mark session stopped: %w", err)
 	}
 
-	// for tail-mode sessions: tell the daemon to stop tailing before we process
-	if state.WatchMode == "tail" {
-		if client := daemon.TryConnect(); client != nil {
-			_ = client.SessionWatchStop(daemon.SessionWatchStopPayload{
-				SessionName: filepath.Base(state.SessionPath),
-			})
-		}
-	}
+	stopSessionWatch(state)
 
 	// where the transcript ends as this stop begins: the boundary a stop that
 	// recovery has to finish drains up to (RecordingState.StopMark)
