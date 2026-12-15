@@ -54,7 +54,24 @@ func TestIntegrateCodex_WorktreeAndUserHooks(t *testing.T) {
 	t.Cleanup(func() { adapters.Unregister("codex") })
 	mainRoot, worktree := newWorktreeRepo(t)
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("CODEX_HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	require.NoError(t, os.Mkdir(filepath.Join(home, "sessions"), 0o755))
+	t.Chdir(worktree)
+	require.NoError(t, InstallProjectClaudeHooks(worktree))
+	interactive := func() string {
+		t.Helper()
+		var out string
+		var err error
+		withStdin(t, "", func() {
+			out = captureStdoutForPlanCLI(t, func() { err = runIntegrateInteractive() })
+		})
+		require.NoError(t, err)
+		return out
+	}
+	warning := captureStderr(t, func() { interactive() })
+	assert.Contains(t, warning, "run ox integrate install --codex in the main checkout or use --user")
+	assert.NoDirExists(t, ".codex")
 	t.Chdir(mainRoot)
 	require.NoError(t, installCodexHooks(false))
 	t.Chdir(worktree)
@@ -75,12 +92,10 @@ func TestIntegrateCodex_WorktreeAndUserHooks(t *testing.T) {
 
 	require.NoError(t, installCodexHooks(true))
 	assert.Contains(t, list(), "(user) — installed")
-	require.NoError(t, InstallProjectClaudeHooks(worktree))
-	withStdin(t, "", func() {
-		out = captureStdoutForPlanCLI(t, func() { err = runIntegrateInteractive() })
-	})
-	require.NoError(t, err)
-	assert.Contains(t, out, "All detected AI coworkers are already integrated")
+	out = interactive()
+	assert.Contains(t, out, "project skills")
 	assert.Contains(t, out, "/hooks")
+	require.NoError(t, installAdapterInventory(worktree, "codex"))
+	assert.Contains(t, interactive(), "All detected AI coworkers are already integrated")
 	assert.NoDirExists(t, ".codex")
 }

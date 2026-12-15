@@ -42,6 +42,9 @@ func codexHookLocation(adapter *adapters.ExternalAdapter, gitRoot string) (strin
 	root := codexpaths.ProjectHookRoot(gitRoot)
 	status, err := adapter.CheckHooks(root, "project")
 	if err != nil || !status.Installed {
+		if root != gitRoot {
+			return "run ox integrate install --codex in the main checkout or use --user", false
+		}
 		return "", false
 	}
 	if root == gitRoot {

@@ -182,18 +182,31 @@ func runIntegrateInteractive() error {
 		}
 		adapterName := ea.Name()
 		label := adapterName
-		if info := ea.Info(); info != nil && info.DisplayName != "" {
+		info := ea.Info()
+		if info != nil && info.DisplayName != "" {
 			label = info.DisplayName
 		}
 		var installed bool
 		if adapterName == "codex" {
 			var location string
 			location, installed = codexHookLocation(ea, gitRoot)
-			if installed {
-				defer cli.PrintInfo(codexHookTrustHint)
-			} else if location != "" {
+			if !installed && location != "" {
 				inactiveCodex = true
 				cli.PrintWarning("Codex hooks (" + location + "). Run ox doctor for details.")
+				continue
+			}
+			if installed {
+				defer cli.PrintInfo(codexHookTrustHint)
+			}
+			// Hooks can cover many checkouts. Skills belong to this project.
+			if installed && info != nil && len(info.SkillTargets) > 0 {
+				skills, err := ea.CheckSkills(gitRoot, version.Version)
+				agents = append(agents, integrateAgentInfo{
+					name:        "codex-skills",
+					displayName: label + " project skills",
+					installed:   err == nil && skills.Installed,
+					installFn:   func() error { return installAdapterInventory(gitRoot, adapterName) },
+				})
 				continue
 			}
 		} else {
