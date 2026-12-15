@@ -9,6 +9,7 @@ import (
 
 	lipgloss "charm.land/lipgloss/v2"
 	"github.com/sageox/agentx"
+	"github.com/sageox/ox/internal/session/codexpaths"
 	"github.com/sageox/ox/internal/ui"
 )
 
@@ -453,7 +454,14 @@ func detectCodex() bool {
 
 // checkCodexHooks checks if Codex CLI hooks are properly installed
 func checkCodexHooks(fix bool) checkResult {
-	return checkAgentHooks(&CodexAgent{}, "Codex", "codex", fix)
+	// A local install check (or repair) targets the wrong file in a linked
+	// worktree. The Codex adapter diagnoses the main checkout and user hooks.
+	if root := findGitRoot(); codexpaths.ProjectHookRoot(root) != root {
+		return SkippedCheck("Codex hooks", "checked by the Codex adapter in the main checkout", "")
+	}
+	result := checkAgentHooks(&CodexAgent{}, "Codex", "codex", fix)
+	result.name = "Codex hook files"
+	return result
 }
 
 // detectAmp checks if Amp CLI is installed or configured

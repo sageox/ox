@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Improved
 
+- `ox doctor` warns when installed SageOx hooks in Codex need trust, have changed, or are disabled. It shows where to review them and how to verify recording in a new session.
 - New `ox init` repo markers omit your name and email. They include your verified GitHub username only when the repository's `origin` points to GitHub.
 
 ## [0.29.0] - 2026-12-10
