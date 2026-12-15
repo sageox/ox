@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -151,6 +152,8 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 			return nil, err
 		}
 		resp.FilesWritten = []string{hooksPath}
+	} else if p.Scope != "user" && stockHooksFile(hooksPath) {
+		resp.StageOnly = []string{hooksPath}
 	}
 
 	// Codex hooks are stable and enabled by default. Clean up the legacy
@@ -161,11 +164,13 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 	}
 
 	// Preserve the paths init needs for rollback even if the rule refresh fails.
-	rulesPath, err := installRules(p.RepoRoot, p.Scope)
+	rulesPath, written, err := installRules(p.RepoRoot, p.Scope)
 	if err != nil {
 		resp.Warning = fmt.Sprintf("could not retire the old Codex prime prompt: %v", err)
-	} else if rulesPath != "" {
+	} else if written {
 		resp.FilesWritten = append(resp.FilesWritten, rulesPath)
+	} else if rulesPath != "" && p.Scope != "user" {
+		resp.StageOnly = append(resp.StageOnly, rulesPath)
 	}
 	return resp, nil
 }
@@ -360,6 +365,21 @@ func writeHooksFile(path string, hooksMap map[string][]codexHookEntry, rawMap ma
 		perm = 0600
 	}
 	return os.WriteFile(path, data, perm)
+}
+
+// Only stage a previous install when it matches fresh output. Comparing the
+// original bytes also excludes custom fields the hook parser doesn't know.
+func stockHooksFile(path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	hooks := make(map[string][]codexHookEntry)
+	for _, event := range codexHookEvents {
+		hooks[event] = mergeHookEntries(nil, hookCommand(event), event)
+	}
+	stock, err := json.MarshalIndent(map[string]any{"hooks": hooks}, "", "  ")
+	return err == nil && bytes.Equal(data, stock)
 }
 
 func mergeHookEntries(existing []codexHookEntry, oxCmd string, event string) []codexHookEntry {

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -52,7 +53,7 @@ func TestInit_FailedRunKeepsCodexRulesThatExistedBefore(t *testing.T) {
 			// the same steps runInit takes around the adapter install
 			tracker := newInitTracker(repoRoot)
 			existed := snapshotPreexistingCodexFiles(tracker, repoRoot, map[string]bool{"codex": true})
-			installed := installAgentHooks(repoRoot, true, map[string]bool{"codex": true})
+			installed, _ := installAgentHooks(repoRoot, true, map[string]bool{"codex": true})
 			tracker.forgetUnreportedSnapshots(installed, existed)
 			trackCreatedHookFiles(tracker, installed, existed)
 			if preexisting {
@@ -110,14 +111,17 @@ func TestInit_RollbackPreservesEditsToCurrentCodexFiles(t *testing.T) {
 	selected := map[string]bool{"codex": true}
 	tracker := newInitTracker(repo)
 	existed := snapshotPreexistingCodexFiles(tracker, repo, selected)
-	installed := installAgentHooks(repo, true, selected)
+	installed, stageOnly := installAgentHooks(repo, true, selected)
 	assert.NotContains(t, installed, hooks)
-	require.Contains(t, installed, rules, "init stages an earlier rule migration")
+	assert.NotContains(t, installed, rules)
+	require.ElementsMatch(t, []string{hooks, rules}, stageOnly)
 	tracker.forgetUnreportedSnapshots(installed, existed)
-	for _, path := range installed {
+	trackCreatedHookFiles(tracker, installed, existed)
+	for _, path := range stageableInstalledPaths(repo, slices.Concat(installed, stageOnly)) {
 		tracker.trackForceStage(path)
-		git(t, repo, "add", "--force", "--", path)
 	}
+	tracker.stageAll()
+	assert.Equal(t, ".codex/hooks.json\n.codex/rules/sageox.rules", git(t, repo, "ls-files", "--", ".codex"))
 
 	edits := map[string]string{hooks: `{"hooks":{}}`, rules: "# my policy\n"}
 	for path, edit := range edits {

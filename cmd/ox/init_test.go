@@ -425,7 +425,7 @@ esac`, counter)
 	adapters.Unregister("opencode")
 	t.Cleanup(func() { adapters.Unregister("opencode") })
 
-	installed := installAgentHooks(gitRoot, true, map[string]bool{"opencode": true})
+	installed, _ := installAgentHooks(gitRoot, true, map[string]bool{"opencode": true})
 
 	data, err := os.ReadFile(counter)
 	require.NoError(t, err, "adapter install-hooks was never invoked")

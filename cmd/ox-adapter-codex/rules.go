@@ -123,20 +123,20 @@ func managedRules(repoRoot, scope string) (path string, legacy bool, err error) 
 	}
 }
 
-// Report an already migrated file too, so init can stage an earlier refresh.
-func installRules(repoRoot, scope string) (string, error) {
+// An earlier migration is eligible for staging but needs no working-tree undo.
+func installRules(repoRoot, scope string) (path string, written bool, err error) {
 	path, legacy, err := managedRules(repoRoot, scope)
 	if err != nil || !legacy {
-		return path, err
+		return path, false, err
 	}
 	perm := os.FileMode(0o644)
 	if scope == "user" {
 		perm = 0o600
 	}
 	if err := fileutil.AtomicWriteBytes(path, []byte(codexRulesContent), perm); err != nil {
-		return "", fmt.Errorf("writing %s: %w", path, err)
+		return "", false, fmt.Errorf("writing %s: %w", path, err)
 	}
-	return path, nil
+	return path, true, nil
 }
 
 func uninstallRules(repoRoot, scope string) (string, error) {

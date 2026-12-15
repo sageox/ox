@@ -31,7 +31,7 @@ func TestInstallAgentHooks_CodexLeavesCommandApprovalToCodex(t *testing.T) {
 	adapters.Unregister("codex")
 	t.Cleanup(func() { adapters.Unregister("codex") })
 
-	installed := installAgentHooks(repoRoot, true, map[string]bool{"codex": true})
+	installed, _ := installAgentHooks(repoRoot, true, map[string]bool{"codex": true})
 
 	rules := filepath.Join(repoRoot, ".codex", "rules", "sageox.rules")
 	assert.NoFileExists(t, rules)
@@ -140,7 +140,7 @@ func TestIntegrateCodex_ReportsRuleRefreshFailure(t *testing.T) {
 	require.FileExists(t, hooks)
 	require.NoError(t, os.Remove(hooks)) // exercise a fresh write through init too
 	warning := captureStderr(t, func() {
-		installed := installAgentHooks(repo, true, map[string]bool{"codex": true})
+		installed, _ := installAgentHooks(repo, true, map[string]bool{"codex": true})
 		assert.Contains(t, installed, hooks)
 		assert.NotContains(t, installed, rules)
 	})

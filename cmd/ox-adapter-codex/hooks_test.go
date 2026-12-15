@@ -57,6 +57,21 @@ model = "gpt-5-codex"
 	}
 }
 
+// A file can have all current Ox hooks and still contain private settings.
+func TestHandleInstallHooks_DoesNotStageCustomizedHooks(t *testing.T) {
+	repo := t.TempDir()
+	installProject(t, repo)
+	path := resolveHooksPath(repo, "project")
+	hooks, raw, err := readHooksFile(path)
+	require.NoError(t, err)
+	hooks["Stop"][0].Hooks = append(hooks["Stop"][0].Hooks, codexHook{Type: "command", Command: "echo mine"})
+	require.NoError(t, writeHooksFile(path, hooks, raw, "project"))
+
+	resp := installProject(t, repo)
+	assert.Empty(t, resp.FilesWritten)
+	assert.Empty(t, resp.StageOnly)
+}
+
 // A current label can hide a command for the wrong event.
 func TestHandleInstallHooks_RepairsMisplacedCommand(t *testing.T) {
 	repo := t.TempDir()

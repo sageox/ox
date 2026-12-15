@@ -68,7 +68,7 @@ func TestRules_ACodexFileInsteadOfADirectoryIsAnError(t *testing.T) {
 	repoRoot := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(repoRoot, codexProjectPath), []byte("not a dir"), 0o644))
 
-	path, err := installRules(repoRoot, "project")
+	path, _, err := installRules(repoRoot, "project")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "checking")
 	assert.Empty(t, path)
@@ -83,7 +83,7 @@ func TestRules_ARulesPathThatIsADirectoryIsAnError(t *testing.T) {
 	repoRoot := t.TempDir()
 	require.NoError(t, os.MkdirAll(rulesPath(repoRoot), 0o755))
 
-	path, err := installRules(repoRoot, "project")
+	path, _, err := installRules(repoRoot, "project")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not a regular file")
 	assert.Empty(t, path)

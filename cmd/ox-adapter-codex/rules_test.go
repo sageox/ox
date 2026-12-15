@@ -77,10 +77,19 @@ func TestInstallHooks_RetiresManagedPrimePrompt(t *testing.T) {
 			}
 			writeLegacyRules(t, path)
 
-			for range 2 {
+			for pass := range 2 {
 				resp, err := handleInstallHooks(params)
 				require.NoError(t, err)
-				require.Contains(t, resp.FilesWritten, path)
+				if pass == 0 {
+					require.Contains(t, resp.FilesWritten, path)
+				} else {
+					assert.Empty(t, resp.FilesWritten)
+					if scope == "project" {
+						assert.Contains(t, resp.StageOnly, path)
+					} else {
+						assert.Empty(t, resp.StageOnly)
+					}
+				}
 				data, err := os.ReadFile(path)
 				require.NoError(t, err)
 				assert.Equal(t, codexRulesContent, string(data))
@@ -204,7 +213,7 @@ func TestInstallRules_UserScopeWithoutAHomeWritesNothing(t *testing.T) {
 	t.Setenv("HOME", "")
 	t.Setenv("USERPROFILE", "")
 
-	path, err := installRules("", "user")
+	path, _, err := installRules("", "user")
 
 	require.Error(t, err)
 	assert.Empty(t, path)
