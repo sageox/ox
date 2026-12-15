@@ -51,6 +51,32 @@ func requirePublicationMask(t *testing.T, path string, resume bool) {
 	}
 }
 
+func TestCapturePriorPreservesPauseMask(t *testing.T) {
+	root, state := setupLogTest(t)
+	rawPath := filepath.Join(state.SessionPath, ledgerFileRaw)
+	require.NoError(t, os.WriteFile(rawPath, []byte(pausedPublicationRaw), 0o600))
+	require.NoError(t, session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
+		s.EntryCount = 3
+		s.Lifecycle = publicationPauseLifecycle(true)
+	}))
+	prior := filepath.Join(root, "prior.jsonl")
+	inst := &agentinstance.Instance{AgentID: state.AgentID}
+	require.NoError(t, os.WriteFile(prior, []byte(`{"_meta":{"schema_version":"1"}}
+{"seq":1,"type":"user","content":"private conversation during pause"}`), 0o600))
+	require.ErrorContains(t, runAgentSessionCapturePrior(inst, []string{"--file", prior}), "before recording started")
+	require.NoError(t, os.WriteFile(prior, []byte(`{"_meta":{"schema_version":"1"}}
+{"seq":1,"type":"user","ts":"2025-01-01T00:00:00Z","content":"earlier turn"}`), 0o600))
+	require.NoError(t, runAgentSessionCapturePrior(inst, []string{"--file", prior}))
+	current, err := session.ReadRecordingStateFile(state.SessionPath)
+	require.NoError(t, err)
+	snapshot, _, err := stagePublicationMask(rawPath, root, current)
+	require.NoError(t, err)
+	requirePublicationMask(t, snapshot, true)
+	data, err := os.ReadFile(snapshot)
+	require.NoError(t, err)
+	require.Contains(t, string(data), "earlier turn")
+}
+
 func TestIncrementalPublicationMasksPausedRawAndArtifacts(t *testing.T) {
 	adapters.Register(&testClaudeCodeAdapter{})
 	t.Cleanup(func() { adapters.Unregister("claude-code") })

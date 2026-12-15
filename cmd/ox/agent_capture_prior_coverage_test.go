@@ -37,6 +37,10 @@ func TestCapturePriorRestartsTailWatcher(t *testing.T) {
 {"seq":1,"type":"user","content":"earlier turn"}`), 0o600))
 	inst := &agentinstance.Instance{AgentID: state.AgentID}
 	require.NoError(t, runAgentSessionCapturePrior(inst, []string{"--file", prior}))
+	current, err := session.ReadRecordingStateFile(state.SessionPath)
+	require.NoError(t, err)
+	require.Equal(t, 1, current.EntryCount, "a later pause must start after the imported turn")
+	require.Equal(t, state.SourceOffset, current.SourceOffset)
 	require.Eventually(t, func() bool {
 		msgs := received()
 		return slices.Contains(msgs, daemon.MsgTypeSessionWatchStop) && slices.Contains(msgs, daemon.MsgTypeSessionWatchStart)
