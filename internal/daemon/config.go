@@ -305,7 +305,10 @@ func LogPath() string {
 // fallback, both named after config.FindProjectRoot, so a start from a
 // subdirectory logs where `ox daemon logs` at the root looks.
 func logPaths() (persistent, temp string) {
-	root := config.FindProjectRoot()
+	return logPathsForRepo(config.FindProjectRoot())
+}
+
+func logPathsForRepo(root string) (persistent, temp string) {
 	if root == "" {
 		root, _ = os.Getwd()
 	}

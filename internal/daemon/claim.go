@@ -9,8 +9,11 @@ import (
 	"strconv"
 	"sync/atomic"
 
+	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/endpoint"
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/ledger"
+	"github.com/sageox/ox/internal/repotools"
 )
 
 // listenFn binds the daemon's IPC socket. A seam so tests can stage the
@@ -46,7 +49,15 @@ func (d *Daemon) proveCanServe() (net.Listener, error) {
 // daemon to replace it run this first (sageox/ox#2081). The replacement's own
 // proveCanServe still runs, since it may start in a different environment.
 func PreflightReplacement(workspaceID string) error {
-	if err := probeLedgerWritable(replacementLedgerPathFn()); err != nil {
+	return preflightReplacement(workspaceID, "")
+}
+
+func preflightReplacement(workspaceID, repoRoot string) error {
+	path, err := replacementLedgerPathFn(repoRoot)
+	if err != nil {
+		return err
+	}
+	if err := probeLedgerWritable(path); err != nil {
 		return err
 	}
 	if err := probeDaemonHostFn(SocketPathForWorkspace(workspaceID)); err != nil {
@@ -63,17 +74,45 @@ func PreflightReplacementForCurrentWorkspace() error {
 
 // replacementLedgerPathFn is a seam so tests can point the preflight at a
 // Ledger this process cannot write.
-var replacementLedgerPathFn = ReplacementLedgerPath
+var replacementLedgerPathFn = resolveReplacementLedgerPath
 
 // ReplacementLedgerPath returns the Ledger a daemon started from the current
 // directory uses, or "" when none is cloned yet. `ox daemon start` and the
 // preflight share it, so the preflight probes the Ledger the replacement opens.
-func ReplacementLedgerPath() string {
-	p, err := ledger.DefaultPath()
-	if err != nil || !gitutil.IsGitRepo(p) {
+func ReplacementLedgerPath() (string, error) {
+	return resolveReplacementLedgerPath("")
+}
+
+func resolveReplacementLedgerPath(repoRoot string) (string, error) {
+	explicit := repoRoot != ""
+	if !explicit {
+		repoRoot, _ = repotools.FindRepoRoot(repotools.VCSGit)
+	}
+	if repoRoot != "" {
+		path, err := ledger.ConfiguredPath(repoRoot)
+		if err != nil {
+			// A malformed local config must not disable an existing default
+			// Ledger. Surface the config error if there is nothing usable.
+			fallback := config.DefaultLedgerPath(config.GetRepoID(repoRoot), endpoint.GetForProject(repoRoot))
+			if gitutil.IsGitRepo(fallback) {
+				return fallback, nil
+			}
+			return "", err
+		}
+		if explicit || path != "" {
+			return clonedLedgerPath(path), nil
+		}
+	}
+	// Keep the legacy fallback when the current checkout lacks registration.
+	path, _ := ledger.DefaultPath()
+	return clonedLedgerPath(path), nil
+}
+
+func clonedLedgerPath(path string) string {
+	if !gitutil.IsGitRepo(path) {
 		return ""
 	}
-	return p
+	return path
 }
 
 // probeLedgerWritable creates and removes a file in the Ledger's git
