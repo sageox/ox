@@ -250,7 +250,7 @@ func runMurmur(cmd *cobra.Command, args []string) error {
 	// non-blocking daemon start. The daemon drains the outbox on its next sync.
 	writeOutbox := daemon.WriteOutboxMurmur
 	if waitingForLedger {
-		writeOutbox = daemon.WriteCachedOutboxMurmur
+		writeOutbox = daemon.WritePendingOutboxMurmur
 	}
 	if err := writeOutbox(targetDir, payload); err != nil {
 		slog.Error("murmur outbox write failed", "id", id.String(), "error", err)
@@ -291,6 +291,15 @@ func resolveMurmurTarget(projectRoot, scope string) (path string, waitingForLedg
 			return "", false, fmt.Errorf("load project config: %w", err)
 		}
 		if project.RepoID == "" {
+			// Older linked worktrees can predate SageOx registration and still
+			// share the main checkout's Ledger. The default resolver follows Git's
+			// common directory from the current checkout, so skip it for an
+			// explicit project override and require the Ledger to already exist.
+			if config.ResolveProjectRootOverride() == "" && findGitRoot() != "" {
+				if shared, err := ledger.DefaultPath(); err == nil && gitutil.IsGitRepo(shared) {
+					return shared, false, nil
+				}
+			}
 			return "", false, errkind.Errorf(errkind.NotInitialized, "no Ledger configured. Run 'ox init' first.")
 		}
 		if path == "" {

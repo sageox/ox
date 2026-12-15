@@ -2436,9 +2436,9 @@ func (s *daemonServiceImpl) commitMurmur(ctx context.Context, payload MurmurPayl
 	}
 	if err := writeAndCommitMurmur(ctx, payload.TargetDir, payload); err != nil {
 		if errors.Is(err, errMurmurWorkspaceBusy) {
-			// IPC already acknowledged the publish. Use the existing cache
+			// IPC already acknowledged the publish. Use the pending outbox
 			// fallback so a concurrent checkout swap cannot discard the entry.
-			return WriteCachedOutboxMurmur(payload.TargetDir, payload)
+			return WritePendingOutboxMurmur(payload.TargetDir, payload)
 		}
 		return err
 	}

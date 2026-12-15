@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/paths"
@@ -23,15 +24,15 @@ type outboxEntry struct {
 // checkout root. It lives in the checkout's own .git directory: git never
 // materializes tracked content there, so remote repository content cannot plant
 // queue entries, and the CLI and daemon agree on it whatever their cache
-// environment. Checkouts without a real .git directory fall back to daemon-owned
-// cache state keyed by the canonical path. Deliberately do not read or migrate
-// the old .sageox/cache/murmur-outbox queue.
+// environment. Checkouts without a real .git directory use a pending queue in
+// the data home that holds the default Ledger checkouts. Do not read or migrate
+// the old .sageox/cache/murmur-outbox queue inside the checkout.
 func MurmurOutboxDir(targetDir string) string {
 	targetDir = murmurOutboxTarget(targetDir)
 	if info, err := os.Lstat(filepath.Join(targetDir, ".git")); err == nil && info.IsDir() {
 		return filepath.Join(targetDir, murmurOutboxGitDir)
 	}
-	return murmurOutboxCacheDir(targetDir)
+	return murmurOutboxDataDir(targetDir)
 }
 
 func murmurOutboxTarget(targetDir string) string {
@@ -52,25 +53,35 @@ func murmurOutboxTarget(targetDir string) string {
 const murmurOutboxGitDir = ".git/sageox-murmur-outbox"
 
 func murmurOutboxCacheDir(cleanTarget string) string {
-	sum := sha256.Sum256([]byte(cleanTarget))
-	return filepath.Join(paths.DaemonCacheDir(), "murmur-outbox", fmt.Sprintf("%x", sum))
+	return murmurOutboxDirUnder(paths.DaemonCacheDir(), cleanTarget)
 }
 
-// murmurOutboxDirs includes cache queues written before cloning. Older
-// versions keyed that queue by the absolute alias if the checkout was absent.
+func murmurOutboxDataDir(cleanTarget string) string {
+	return murmurOutboxDirUnder(paths.DataDir(), cleanTarget)
+}
+
+func murmurOutboxDirUnder(dir, cleanTarget string) string {
+	sum := sha256.Sum256([]byte(cleanTarget))
+	return filepath.Join(dir, "murmur-outbox", fmt.Sprintf("%x", sum))
+}
+
+// murmurOutboxDirs also reads the former cache queue until its entries drain.
+// Both fallback locations may have used the absolute alias before the clone
+// created the target's parent and made symlink resolution possible.
 func murmurOutboxDirs(targetDir string) []string {
-	dir := MurmurOutboxDir(targetDir)
-	dirs := []string{dir}
-	cache := murmurOutboxCacheDir(murmurOutboxTarget(targetDir))
-	if cache != dir {
-		dirs = append(dirs, cache)
-	}
-	legacyTarget, err := filepath.Abs(targetDir)
+	dirs := []string{MurmurOutboxDir(targetDir)}
+	resolved := murmurOutboxTarget(targetDir)
+	absolute, err := filepath.Abs(targetDir)
 	if err != nil {
-		legacyTarget = filepath.Clean(targetDir)
+		absolute = filepath.Clean(targetDir)
 	}
-	if legacy := murmurOutboxCacheDir(legacyTarget); legacy != cache {
-		dirs = append(dirs, legacy)
+	for _, candidate := range []string{
+		murmurOutboxDataDir(resolved), murmurOutboxDataDir(absolute),
+		murmurOutboxCacheDir(resolved), murmurOutboxCacheDir(absolute),
+	} {
+		if !slices.Contains(dirs, candidate) {
+			dirs = append(dirs, candidate)
+		}
 	}
 	return dirs
 }
@@ -82,10 +93,11 @@ func WriteOutboxMurmur(targetDir string, p MurmurPayload) error {
 	return writeOutboxMurmur(MurmurOutboxDir(targetDir), p)
 }
 
-// WriteCachedOutboxMurmur keeps a note outside a checkout that is still cloning
-// or being swapped. A partial .git directory can disappear before the next drain.
-func WriteCachedOutboxMurmur(targetDir string, p MurmurPayload) error {
-	return writeOutboxMurmur(murmurOutboxCacheDir(murmurOutboxTarget(targetDir)), p)
+// WritePendingOutboxMurmur keeps a note outside a checkout that is still cloning
+// or being swapped. Use the data home because a CLI and daemon sharing a Ledger
+// can have different cache homes; a partial .git can disappear before drain.
+func WritePendingOutboxMurmur(targetDir string, p MurmurPayload) error {
+	return writeOutboxMurmur(murmurOutboxDataDir(murmurOutboxTarget(targetDir)), p)
 }
 
 func writeOutboxMurmur(dir string, p MurmurPayload) error {
