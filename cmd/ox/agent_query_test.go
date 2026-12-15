@@ -10,6 +10,7 @@ import (
 	"github.com/sageox/ox/internal/api"
 	"github.com/sageox/ox/internal/auth"
 	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/errkind"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -441,8 +442,52 @@ func TestQueryTeamContext_GivesUpIfRetryAlso401s(t *testing.T) {
 	require.Error(t, err)
 	assert.Nil(t, resp)
 	assert.Contains(t, err.Error(), "not authenticated")
+	assert.ErrorContains(t, err, "ox login")
+	assert.Equal(t, errkind.Auth, errkind.Of(err))
 
 	assert.Equal(t, 2, queryCallCount, "expected exactly one retry, not a loop")
+}
+
+func TestQueryTeamContext_NoCredentialNamesBrowserAndHeadlessSignIn(t *testing.T) {
+	t.Setenv("SAGEOX_ENDPOINT", "http://127.0.0.1:1")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv(auth.EnvVarToken, "")
+
+	_, err := queryTeamContext(&queryArgs{query: "test query"}, t.TempDir(), "", "")
+	require.ErrorContains(t, err, "ox login")
+	assert.Equal(t, errkind.NotLoggedIn, errkind.Of(err))
+	assert.ErrorContains(t, err, "SAGEOX_TOKEN")
+}
+
+func TestQueryTeamContext_RejectedTeamTokenNamesTokenReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		team string
+		path string
+	}{
+		{name: "query", team: "team_test", path: "/api/v1/query"},
+		{name: "team lookup", path: auth.IntrospectEndpoint},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, tc.path, r.URL.Path)
+				assert.Equal(t, "Bearer "+validTeamToken, r.Header.Get("Authorization"))
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":"invalid_token"}`))
+			}))
+			defer srv.Close()
+			t.Setenv("SAGEOX_ENDPOINT", srv.URL)
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			t.Setenv(auth.EnvVarToken, validTeamToken)
+
+			qa := &queryArgs{query: "test query", teamID: tc.team}
+			_, err := queryTeamContext(qa, t.TempDir(), "", "")
+			require.ErrorContains(t, err, "update SAGEOX_TOKEN")
+			assert.NotContains(t, err.Error(), "ox login")
+			assert.NotContains(t, err.Error(), validTeamToken)
+		})
+	}
 }
 
 // --- team defaulted from a team-scoped credential (GH #840) ---
