@@ -30,7 +30,8 @@ func holdFlock(t *testing.T, lockPath string) (release func()) {
 }
 
 // TestReconcileSkillInventoryForPrime_ProceedsWhenTheLockStaysHeld holds the
-// apply lock for longer than prime waits.
+// apply lock for longer than prime waits, while the holder is mid-apply under
+// the current policy.
 // Failure prevented: a session that starts while a peer ox process is slow to
 // finish reconciling is refused, so it never primes and never records, and
 // every prompt before the next manual prime is lost.
@@ -38,6 +39,7 @@ func TestReconcileSkillInventoryForPrime_ProceedsWhenTheLockStaysHeld(t *testing
 	repoRoot, managedFile := installSkillsForTest(t)
 	removeManaged(t, managedFile)
 	setLockRevision(t, repoRoot, "revision-from-an-older-release")
+	holderMidApply(t, repoRoot, planAsHolder(t, repoRoot), filepath.Dir(managedFile))
 	holdFlock(t, filepath.Join(repoRoot, ".sageox", "cache", "skills-apply.lock"))
 
 	prevWait, prevPoll, prevWaiting := skillReconcileWait, skillReconcilePoll, skillReconcileWaiting
@@ -155,12 +157,16 @@ func TestReconcileSkillInventoryIfStale_NeverWaitsOnTheReconcileLock(t *testing.
 // pulls an approval revocation, then holds the apply lock past prime's wait.
 // Failure prevented: a peer slow to reconcile lets prime start a session while
 // the revoked skill's runnable SKILL.md and scripts are still on disk.
+//
+// The holder is mid-apply under the current policy, so only the files still on
+// disk can refuse here.
 func TestReconcileSkillInventoryForPrime_RefusesRevokedContentWhenTheLockStaysHeld(t *testing.T) {
 	repo, _ := stageApprovedInventory(t)
 	store, err := teamskills.LoadApprovals(repo)
 	require.NoError(t, err)
 	require.True(t, store.Revoke("deploy"))
 	require.NoError(t, store.Save(repo))
+	holderMidApply(t, repo, planAsHolder(t, repo), installedSkillDir(repo, "deploy"))
 	holdFlock(t, filepath.Join(repo, ".sageox", "cache", "skills-apply.lock"))
 
 	prevWait, prevPoll := skillReconcileWait, skillReconcilePoll
