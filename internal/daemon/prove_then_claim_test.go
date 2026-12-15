@@ -306,7 +306,7 @@ func TestKillStaleDaemon_UnprovenReplacementLeavesIncumbent(t *testing.T) {
 				probeDaemonHostFn = func(string) error { return nil }
 				ledger := filepath.Join(t.TempDir(), "ledger")
 				require.NoError(t, os.WriteFile(ledger, []byte("not a directory"), 0o600))
-				replacementLedgerPathFn = func() string { return ledger }
+				replacementLedgerPathFn = func(string) (string, error) { return ledger, nil }
 			},
 		},
 		{
@@ -423,7 +423,7 @@ func TestKillStaleDaemon_LongTMPDIRStillRecovers(t *testing.T) {
 	original := replacementLedgerPathFn
 	t.Cleanup(func() { replacementLedgerPathFn = original })
 	ledgerDir := t.TempDir()
-	replacementLedgerPathFn = func() string { return ledgerDir }
+	replacementLedgerPathFn = func(string) (string, error) { return ledgerDir, nil }
 
 	longTmp := filepath.Join(recoveryRuntimeDir(t, "ox-longtmp-"), strings.Repeat("t", len(syscall.RawSockaddrUnix{}.Path)))
 	require.NoError(t, os.MkdirAll(longTmp, 0o700))
@@ -474,13 +474,23 @@ func TestEnsureDaemon_UnprovenCallerStopsNothingWithoutARegistryEntry(t *testing
 	t.Cleanup(func() { replacementLedgerPathFn, spawnDaemonFn = origLedger, origSpawn })
 	ledger := filepath.Join(t.TempDir(), "ledger")
 	require.NoError(t, os.WriteFile(ledger, []byte("not a directory"), 0o600))
-	replacementLedgerPathFn = func() string { return ledger }
+	var probedRoot string
+	replacementLedgerPathFn = func(root string) (string, error) {
+		probedRoot = root
+		return ledger, nil
+	}
 	var spawns atomic.Int32
 	spawnDaemonFn = func(bool) (int, error) { spawns.Add(1); return 0, nil }
 
 	err := ensureDaemonImpl(false)
 
 	require.ErrorContains(t, err, "write probe in Ledger")
+	assert.Empty(t, probedRoot)
+
+	owner := t.TempDir()
+	target := daemonStartTarget{repoRoot: owner, workspaceID: RepoBasedWorkspaceID(owner), legacyID: WorkspaceID(owner)}
+	require.ErrorContains(t, target.ensure(false), "write probe in Ledger")
+	assert.Equal(t, owner, probedRoot, "the scoped preflight must probe the replacement checkout")
 	assert.Equal(t, int32(0), spawns.Load(), "a caller that cannot run a daemon spawned one")
 }
 

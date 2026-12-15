@@ -487,7 +487,7 @@ func TestStartDaemonProcess(t *testing.T) {
 	}
 
 	t.Run("supersede marker is passed to the child", func(t *testing.T) {
-		pid, err := startDaemonProcess(script, true)
+		pid, err := startDaemonProcess(script, "", true)
 		require.NoError(t, err)
 		assert.Positive(t, pid)
 		assert.Equal(t, "1", readMarker(t))
@@ -495,14 +495,14 @@ func TestStartDaemonProcess(t *testing.T) {
 
 	t.Run("no marker when not superseding", func(t *testing.T) {
 		t.Setenv(supersedeEnvVar, "")
-		pid, err := startDaemonProcess(script, false)
+		pid, err := startDaemonProcess(script, "", false)
 		require.NoError(t, err)
 		assert.Positive(t, pid)
 		assert.Equal(t, "", readMarker(t))
 	})
 
 	t.Run("missing executable is an error", func(t *testing.T) {
-		_, err := startDaemonProcess(filepath.Join(dir, "absent"), false)
+		_, err := startDaemonProcess(filepath.Join(dir, "absent"), "", false)
 		require.ErrorContains(t, err, "failed to start daemon")
 	})
 
@@ -514,7 +514,7 @@ func TestStartDaemonProcess(t *testing.T) {
 		require.NoError(t, os.WriteFile(logDir, []byte("x"), 0600))
 		t.Cleanup(func() { _ = os.Remove(logDir) })
 
-		pid, err := startDaemonProcess(script, false)
+		pid, err := startDaemonProcess(script, "", false)
 		require.NoError(t, err, "a log ox cannot write must never stop the daemon from starting")
 		assert.Positive(t, pid)
 		assert.Equal(t, "", readMarker(t))
@@ -533,7 +533,7 @@ func TestStartDaemonProcess(t *testing.T) {
 			_ = os.Remove(tempDir)
 		})
 
-		_, err := startDaemonProcess(script, false)
+		_, err := startDaemonProcess(script, "", false)
 		require.ErrorContains(t, err, "failed to create log directory")
 	})
 }
