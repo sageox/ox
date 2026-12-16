@@ -25,5 +25,5 @@ A user without the secret isn't recorded; Devin tells them once per session how 
 - **One SageOx session per turn:** cloud Devin never sends `SessionEnd` and may delete a sleeping VM, so every turn end uploads.
 - **Ledger clone:** a fresh VM clones the Ledger first. If it isn't ready at turn end, the recording stays open and uploads at the next turn end.
 - **Which repo:** the session's repo comes from the `save-token` command's working directory, Devin's project dir, or a command's working directory, never from other checkouts on the VM. A repo without `.sageox/` is not recorded.
-- **Opt-outs:** recording only happens where `ox config get session_recording` is `auto` (the default in `ox init`ed repos). `manual` or `disabled`, at any level or via `OX_SESSION_RECORDING`, turns it off.
+- **Opt-outs:** capture, including local buffering, only happens where `ox config get session_recording` is `auto` (the default in `ox init`ed repos). `manual` or `disabled`, at any level or via `OX_SESSION_RECORDING`, turns it off. An unknown repo or unreadable policy also drops the event and clears pending events. Buffered events retain their capture timestamps; events from before recording started are excluded at stop, not replayed as new events.
 - **Fails open:** any error is logged to `~/.ox-devin/hook.log` and never blocks Devin.

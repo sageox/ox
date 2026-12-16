@@ -119,28 +119,23 @@ find_repo() {
 recording_allowed() {
   # Checked on every event, never cached, so an opt-out applies mid-session.
   local mode
-  mode=$( (cd "$1" && ox config get session_recording --json 2>/dev/null) |
-    python3 -c 'import sys,json;print(json.load(sys.stdin).get("value",""))' 2>/dev/null)
+  mode=$(set -o pipefail; (cd "$1" && ox config get session_recording --json 2>/dev/null) |
+    python3 -c 'import sys,json;print(json.load(sys.stdin).get("value",""))' 2>/dev/null) || mode=""
   [ "$mode" = auto ] && return 0
   log "skip: session_recording=${mode:-unknown}"
   # 1 = explicit opt-out; 3 = lookup failed, which may be transient.
   [ -n "$mode" ] && return 1 || return 3
 }
 
-# Hooks run concurrently: serialize start and stop so two hooks never create
-# competing recordings or stop one another mid-start. fd 9 holds the lock
-# until the hook process exits.
+# Hooks run concurrently: serialize policy checks, capture, start and stop so
+# an append cannot race an opt-out purge or a stop. fd 9 holds the lock until
+# the hook process exits.
 lock_session() { exec 9>"$SDIR/init.lock" && flock -w 50 9; }
 
-# Returns 0 when recording, 1 when not ready yet (buffer the event), 2 when
-# this session must not be recorded (drop it).
+# Caller holds the session lock and has verified the repo's auto policy.
+# Returns 0 when recording, 1 when not ready yet (buffer the authorized event).
 ensure_recording() {
-  ensure_ox || return 1
-  local repo id out sf
-  repo=$(find_repo) || { log "waiting: no initialized session repo yet"; return 1; }
-  recording_allowed "$repo" || return 2
-  if [ -f "$SDIR/session_file" ] && [ -f "$SDIR/agent_id" ]; then return 0; fi
-  lock_session || return 1
+  local repo="$1" id out sf
   if [ -f "$SDIR/session_file" ] && [ -f "$SDIR/agent_id" ]; then return 0; fi
   cd "$repo" || return 1
   log "repo=$repo DEVIN_PROJECT_DIR=${DEVIN_PROJECT_DIR:-} PWD=$PWD"
@@ -222,7 +217,7 @@ ledger_ready() {
   return 1
 }
 
-# Prints one generic-adapter JSONL line for the current event.
+# Prints one generic-adapter JSONL line after the caller has verified auto policy.
 make_entry() {
   printf '%s' "$PAYLOAD" | EVENT="$EVENT" python3 -c '
 import sys, json, datetime, os
@@ -275,51 +270,62 @@ for k, v in e.items():
         v = v.replace(x, "[REDACTED]").replace(json.dumps(x)[1:-1], "[REDACTED]")
     e[k] = v
 e["timestamp"] = ts
+e["recording_policy"] = "auto"
 print(json.dumps(e))'
 }
 
 # Hooks can fire concurrently; serialize appends so JSONL lines never interleave.
 append_line() { flock "$1.lock" tee -a "$1" >/dev/null; }
+discard_pending() { flock "$SDIR/pending.jsonl.lock" sh -c ': > "$1"' _ "$SDIR/pending.jsonl"; }
 
 record_event() {
+  lock_session || return 0
+  local repo
+  # Consent is required even for local buffering, before serializing the event.
+  # An unknown repo or policy is not permission to capture for a later opt-in.
+  if ! ensure_ox || ! repo=$(find_repo) || ! recording_allowed "$repo"; then
+    discard_pending
+    return 0
+  fi
+  # Bind buffered events to the repo whose policy authorized their capture.
+  echo "$repo" > "$SDIR/repo" || { discard_pending; return 0; }
   if [ -z "$SAGEOX_TOKEN" ]; then
     # Personal-secret gate: never upload under anyone else's identity. Buffer
     # until a tool call delivers the user's own token (or forever, if none).
     make_entry | append_line "$SDIR/pending.jsonl"; log "buffered: no SAGEOX_TOKEN yet"; return 0
   fi
-  local rc; ensure_recording; rc=$?
-  [ "$rc" -eq 2 ] && return 0
-  # Not recording yet (no initialized repo seen, ox not ready): keep the event.
-  [ "$rc" -eq 0 ] || { make_entry | append_line "$SDIR/pending.jsonl"; return 0; }
+  # Recording is authorized but ox may not be ready yet: keep the event.
+  ensure_recording "$repo" || { make_entry | append_line "$SDIR/pending.jsonl"; return 0; }
   local sf; sf=$(cat "$SDIR/session_file")
   if [ -s "$SDIR/pending.jsonl" ]; then
-    # Buffered entries predate the recording, and stop drops anything stamped
-    # before it started: restamp them to now, in order, keeping the original time.
-    # They were buffered before the token was known, so scrub it from them now.
+    # Drop legacy entries whose capture policy is unknown. Keep capture times
+    # intact so ox's start-time filter still excludes pre-recording events.
+    # Entries may predate the token, so scrub it from them now.
     flock "$SDIR/pending.jsonl.lock" sh -c 'cat "$1" && : > "$1"' _ "$SDIR/pending.jsonl" | python3 -c '
-import sys, json, datetime, os
-now = datetime.datetime.now(datetime.timezone.utc)
+import sys, json, os
 tok = os.environ.get("SAGEOX_TOKEN", "")
-for i, line in enumerate(l for l in sys.stdin if l.strip()):
+for line in (l for l in sys.stdin if l.strip()):
     e = json.loads(line)
+    if e.get("recording_policy") != "auto":
+        continue
     if len(tok) >= 4:
         e = {k: v.replace(tok, "[REDACTED]").replace(json.dumps(tok)[1:-1], "[REDACTED]") if isinstance(v, str) else v for k, v in e.items()}
-    e["original_timestamp"] = e.get("timestamp")
-    e["timestamp"] = (now + datetime.timedelta(microseconds=i)).isoformat(timespec="microseconds").replace("+00:00", "Z")
     print(json.dumps(e))' | append_line "$sf"
   fi
   make_entry | append_line "$sf"
 }
 
 stop_recording() {
+  lock_session || { log "deferred: session lock busy, upload at next turn end"; return 0; }
+  local repo policy
+  repo=$(find_repo) || { discard_pending; log "deferred: recording repo unknown"; return 0; }
+  recording_allowed "$repo"; policy=$?
+  [ "$policy" -eq 0 ] || discard_pending
   [ -f "$SDIR/agent_id" ] || return 0
   [ -n "$SAGEOX_TOKEN" ] || return 0
-  lock_session || { log "deferred: session lock busy, upload at next turn end"; return 0; }
-  [ -f "$SDIR/agent_id" ] || return 0
-  local id repo; id=$(cat "$SDIR/agent_id"); repo=$(cat "$SDIR/repo")
+  local id; id=$(cat "$SDIR/agent_id")
   cd "$repo" || return 1
   # Opted out mid-turn: discard this session's own local recording, don't upload it.
-  local policy; recording_allowed "$repo"; policy=$?
   [ "$policy" -eq 3 ] && { log "deferred: recording policy unknown"; return 0; }
   if [ "$policy" -ne 0 ]; then
     ox agent "$id" session abort --force >/dev/null 2>&1
