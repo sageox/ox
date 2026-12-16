@@ -1379,6 +1379,9 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 	}
 
 	if len(rawEntries) == 0 {
+		// prompts were sent and none were read back: say so before the
+		// empty-session return, as incremental finalize does
+		notePromptCapture(context.Background(), state, result, 0)
 		return result, nil // nothing to process
 	}
 

@@ -66,7 +66,8 @@ func TestClaudeDesktopIdleSession_IsFinalizedAndItsNextPromptContinuesIt(t *test
 
 	// the conversation resumes in the same process: no SessionStart, a prompt
 	marker := &SessionMarker{AgentID: agentID, AgentSessionID: native, RecordingSessionID: first.SessionID}
-	stdin, err := json.Marshal(map[string]string{"session_id": native, "transcript_path": filepath.Join(r.bucket, native+".jsonl"), "hook_event_name": "UserPromptSubmit"})
+	stdin, err := json.Marshal(map[string]string{"session_id": native, "transcript_path": filepath.Join(r.bucket, native+".jsonl"),
+		"hook_event_name": "UserPromptSubmit", "prompt": "SECOND-PROMPT: now cap it per host"})
 	require.NoError(t, err)
 	prompt := &HookContext{Phase: phasePrompt, AgentType: "claude-code", ProjectRoot: r.projectRoot, Marker: marker,
 		Input: &agentx.HookInput{SessionID: native, RawBytes: stdin}}
@@ -81,6 +82,7 @@ func TestClaudeDesktopIdleSession_IsFinalizedAndItsNextPromptContinuesIt(t *test
 	require.NotNil(t, second, "the next prompt starts a recording")
 	assert.NotEqual(t, first.SessionID, second.SessionID)
 	assert.Equal(t, first.SessionID, second.ContinuedFromSessionID, "the new recording continues the finalized one")
+	assert.Equal(t, 1, second.PromptsSeen, "the prompt that opened the continuation is counted on it")
 	assert.NotEmpty(t, second.LastTitleSHA256, "the title in effect at the boundary is not new to the continuation")
 	assert.Equal(t, second.StartTitleSHA256, second.LastTitleSHA256)
 	r.requireCaptured(agentID, []string{"SECOND-PROMPT", "SECOND-REPLY"}, []string{"FIRST-PROMPT", "FIRST-REPLY", "FIRST-TAIL"})

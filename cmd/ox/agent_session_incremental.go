@@ -311,7 +311,13 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 
 	// reconstruct session entries from stored raw for event generation and summary
 	sessionEntries := make([]session.Entry, 0, len(storedSession.Entries))
+	// user turns imported by capture-prior were never seen by the prompt
+	// hook: counted as captured, they would hide a gap of the same size
+	importedUserTurns := 0
 	for _, rawMap := range storedSession.Entries {
+		if rawMap["type"] == string(session.EntryTypeUser) && rawMap["source"] == session.HistorySourcePlanningHistory {
+			importedUserTurns++
+		}
 		entry := session.Entry{}
 		if ts, ok := rawMap["timestamp"]; ok {
 			if tsStr, ok := ts.(string); ok {
@@ -367,7 +373,7 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 	}
 	// read back from what is published (paused turns masked), the same range
 	// the prompt hook counted
-	notePromptCapture(context.Background(), state, result, session.CountUserTurns(sessionEntries))
+	notePromptCapture(context.Background(), state, result, session.CountUserTurns(sessionEntries)-importedUserTurns)
 
 	sessionName := session.GetSessionName(state.SessionPath)
 	result.SessionName = sessionName

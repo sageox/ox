@@ -1100,6 +1100,9 @@ func continueIdleEndedRecording(ctx *HookContext, agentID string) {
 	}
 	session.ClearIdleEnded(ctx.ProjectRoot, agentID)
 	bindContinuationStart(ctx, agentID, end)
+	// the prompt that opened the continuation found no recording to be
+	// counted on (touchRecordingOnPrompt ran first): count it on this one
+	touchRecordingOnPrompt(ctx, agentID)
 	slog.Info("hook: continued an idle-finalized recording", "agentID", agentID, "continued_from", end.SessionID)
 }
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -165,4 +166,70 @@ func gapWarnings(logs string) []string {
 		}
 	}
 	return lines
+}
+
+// A stop that reads nothing back still compares. Failure prevented: prompts
+// were sent, the recording's read-back held no turns, and the stop reported
+// success in silence.
+func TestClaudePromptCapture_NothingCapturedStillWarns(t *testing.T) {
+	logs := captureSlog(t, slog.LevelWarn)
+	r := newClaudeRecordingFixture(t)
+	const native = "8e2f3a4b-2302-4d6a-9c3e-0d1e2f3a4b5c"
+	// a turn from before the recording began: the transcript names this
+	// repository, and the recording reads nothing of it
+	r.write(native, r.title(native), r.turn(native, "user", "EARLIER-PROMPT: before recording", time.Now().UTC().Add(-time.Hour)))
+	agentID := r.prime(native)
+
+	// two prompts are sent and the transcript holds neither
+	r.submitPrompt(agentID, native, "fix the flaky upload test")
+	r.submitPrompt(agentID, native, "also check the retry path")
+
+	stop := r.stop(agentID)
+	require.True(t, stop.Success, "%+v", stop)
+	lines := gapWarnings(logs.String())
+	require.Len(t, lines, 1, "the total loss is said once")
+	assert.Contains(t, lines[0], "prompts_seen=2")
+	assert.Contains(t, lines[0], "prompts_captured=0")
+}
+
+// Turns imported with capture-prior belong to the session but were never
+// counted by the prompt hook. Failure prevented: an imported prompt made up
+// for one the reader dropped, and the stop reported a smaller gap than the
+// real one, or none.
+func TestClaudePromptCapture_ImportedHistoryDoesNotHideAGap(t *testing.T) {
+	logs := captureSlog(t, slog.LevelWarn)
+	r := newClaudeRecordingFixture(t)
+	const native = "9f3a4b5c-2302-4d6a-9c3e-0d1e2f3a4b5c"
+	r.write(native, r.title(native))
+	agentID := r.prime(native)
+
+	now := time.Now().UTC()
+	r.submitPrompt(agentID, native, "fix the flaky upload test")
+	r.append(native,
+		r.turn(native, "user", "fix the flaky upload test", now.Add(time.Second)),
+		r.turn(native, "assistant", "Looking at the upload test.", now.Add(2*time.Second)))
+	r.afterTool(agentID)
+	// two more prompts are sent and the transcript holds neither: the loss
+	r.submitPrompt(agentID, native, "also check the retry path")
+	r.submitPrompt(agentID, native, "and the lock timeout")
+	// one prompt and its reply imported into the live recording
+	r.capturePrior(agentID)
+
+	state := r.recording(agentID)
+	require.NotNil(t, state)
+	name := session.GetSessionName(state.SessionPath)
+	raw, err := os.ReadFile(filepath.Join(state.SessionPath, "raw.jsonl"))
+	require.NoError(t, err)
+	require.Contains(t, string(raw), "CAPTURED-PROMPT", "precondition: the imported prompt is in the recording")
+	stop := r.stop(agentID)
+	require.True(t, stop.Success, "%+v", stop)
+
+	meta, err := lfs.ReadSessionMeta(filepath.Join(r.ledgerPath, "sessions", name))
+	require.NoError(t, err)
+	require.NotNil(t, meta.PromptsCaptured)
+	assert.Equal(t, 3, meta.PromptsSeen)
+	assert.Equal(t, 1, *meta.PromptsCaptured, "only the live prompt the reader kept is captured; the imported one was never seen")
+	lines := gapWarnings(logs.String())
+	require.Len(t, lines, 1, "two of three prompts lost is a gap")
+	assert.Contains(t, lines[0], "prompts_captured=1")
 }
