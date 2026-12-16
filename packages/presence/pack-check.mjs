@@ -12,17 +12,17 @@ import { fileURLToPath } from 'node:url';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const tmp = mkdtempSync(join(tmpdir(), 'presence-pack-'));
-// On Windows npm is npm.cmd, which Node runs only through a shell; quote what
-// the shell would split.
+const run = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+// On Windows npm is npm.cmd, which Node runs only through cmd.exe. Every argument is quoted there,
+// so a space or an & in a path is never read as syntax; nothing else goes through a shell.
 const windows = process.platform === 'win32';
-const quote = (a) => (windows && /\s/.test(a) ? `"${a}"` : a);
-const run = (cmd, args, cwd) => execFileSync(quote(cmd), args.map(quote), { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], shell: windows });
+const npm = (args, cwd) => execFileSync(windows ? 'npm.cmd' : 'npm', windows ? args.map((a) => `"${a}"`) : args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], shell: windows });
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 function pack(name) {
   const dest = join(tmp, name);
   mkdirSync(dest);
   // npm versions return either an array or an object keyed by package name.
-  const [r] = Object.values(JSON.parse(run('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', dest], root)));
+  const [r] = Object.values(JSON.parse(npm(['pack', '--json', '--ignore-scripts', '--pack-destination', dest], root)));
   return join(dest, r.filename);
 }
 
@@ -54,9 +54,9 @@ try {
   const app = join(tmp, 'app');
   mkdirSync(app);
   writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'consumer', private: true, type: 'module' }));
-  run('npm', ['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', a], app);
+  npm(['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', a], app);
   writeFileSync(join(app, 'check.mjs'), consumerJS);
-  run('node', ['check.mjs'], app);
+  run(process.execPath, ['check.mjs'], app);
   writeFileSync(join(app, 'check.ts'), consumerTS);
   writeFileSync(join(app, 'tsconfig.json'), JSON.stringify({
     compilerOptions: { module: 'nodenext', moduleResolution: 'nodenext', target: 'es2020', lib: ['es2020', 'dom'], strict: true, noEmit: true, skipLibCheck: false },
