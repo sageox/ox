@@ -1,9 +1,12 @@
 package secretguard
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -183,6 +186,194 @@ func TestPathOnlyRuleAndErrorPrivacy(t *testing.T) {
 		t.Fatal("error exposed content, accepted a secret, or was not reported as a refusal")
 	}
 }
+
+func gzipForScanTest(t *testing.T, content, comment string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	w.Comment = comment
+	if _, err := w.Write([]byte(content)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestValidateGzipContent(t *testing.T) {
+	current, err := NewRules(append(bytes.Clone(bundledCatalog), "\n[[rules]]\nid='future-format'\nregex='future_[a-z]{8}'\n"...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, secret string
+		rules        *RuleSet
+	}{
+		{"bundled", "AKIA" + "QWERTYUIOPASDFGH", bundled},
+		{"current-only", "future_qzxwvjkp", current.Delta(bundled)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Repetition forces compression rather than a stored DEFLATE block
+			// that would leave this short credential visible in the wire bytes.
+			plain := strings.Repeat("{\"content\":\"ordinary notes\"}\n", 16) + fmt.Sprintf("{\"content\":%q}\n", tc.secret)
+			if tc.rules.ValidateContent("blob", []byte(plain)) == nil {
+				t.Fatal("fixture must contain a detected plaintext credential")
+			}
+			data := gzipForScanTest(t, plain, "")
+			if _, found := tc.rules.RedactText(string(data)); len(found) != 0 {
+				t.Fatal("fixture must hide the credential from the wire-byte scan")
+			}
+			for _, name := range []string{"trace-spans.jsonl.gz", "trace-events.jsonl.gz", "blob", "attachment.bin"} {
+				var refused *RefusedError
+				if err := tc.rules.ValidateContent(name, data); !errors.As(err, &refused) || strings.Contains(err.Error(), tc.secret) {
+					t.Fatalf("%s: compressed credential accepted or exposed: %v", name, err)
+				}
+			}
+		})
+	}
+	clean := gzipForScanTest(t, "ordinary notes\n", "")
+	if err := ValidateContent("blob", clean); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateContent("not-really-gzip.gz", []byte("ordinary notes")); err != nil {
+		t.Fatal(err)
+	}
+	secret := "AKIA" + "QWERTYUIOPASDFGH"
+	for _, data := range [][]byte{
+		// Retain the original-byte scan, including optional gzip headers.
+		gzipForScanTest(t, "ordinary notes", secret),
+		// Scan every member, not just the clean first one.
+		append(bytes.Clone(clean), gzipForScanTest(t, strings.Repeat("ordinary notes\n", 16)+secret, "")...),
+	} {
+		var refused *RefusedError
+		if err := ValidateContent("blob", data); !errors.As(err, &refused) {
+			t.Fatalf("gzip credential accepted: %v", err)
+		}
+	}
+}
+
+func TestValidateGzipFailsClosed(t *testing.T) {
+	clean := gzipForScanTest(t, "ordinary notes", "private header text")
+	badChecksum := bytes.Clone(clean)
+	badChecksum[len(badChecksum)-8] ^= 1
+	for name, data := range map[string][]byte{
+		"header":      {0x1f, 0x8b},
+		"truncated":   clean[:len(clean)-1],
+		"checksum":    badChecksum,
+		"trailing":    append(bytes.Clone(clean), "junk"...),
+		"late member": append(bytes.Clone(clean), clean[:len(clean)-1]...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, validate := range []func(string, []byte) error{ValidateContent, ValidateTraceContent} {
+				var refused *RefusedError
+				if err := validate("blob", data); !errors.As(err, &refused) || strings.Contains(err.Error(), "private header text") {
+					t.Fatalf("malformed gzip accepted or exposed: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestValidateTraceAttributes(t *testing.T) {
+	for _, tc := range []struct {
+		name, attribute string
+		refuse          bool
+	}{
+		{"session label", `{"key":"session.id","value":{"stringValue":"recording-id"}}`, false},
+		{"array", `{"key":"http.methods","value":{"arrayValue":{"values":[{"stringValue":"GET"},{"stringValue":"POST"}]}}}`, false},
+		{"map", `{"key":"metadata","value":{"kvlistValue":{"values":[{"key":"session.id","value":{"stringValue":"recording-id"}}]}}}`, false},
+		{"credential label", `{"key":"AKIAQWERTYUIOPASDFGH","value":{"stringValue":"ordinary"}}`, true},
+		{"credential value", `{"key":"session.id","value":{"stringValue":"AKIAQWERTYUIOPASDFGH"}}`, true},
+		{"escaped credential", `{"key":"session.id","value":{"stringValue":"\u0041KIAQWERTYUIOPASDFGH"}}`, true},
+		{"sensitive attribute", `{"key":"api.key","value":{"stringValue":"opaque-value"}}`, true},
+		{"sensitive array", `{"key":"access_token","value":{"arrayValue":{"values":[{"stringValue":"opaque-value"}]}}}`, true},
+		{"sensitive array with extra metadata", `{"key":"access_token","value":{"arrayValue":{"values":[{"stringValue":"opaque-value"}],"extra":"meta"}}}`, true},
+		{"sensitive outer map", `{"key":"password","value":{"kvlistValue":{"values":[{"key":"ordinary","value":{"stringValue":"opaque-value"}}]}}}`, true},
+		{"sensitive outer map with extra metadata", `{"key":"password","value":{"kvlistValue":{"values":[{"key":"ordinary","value":{"stringValue":"opaque-value"}}],"extra":"meta"}}}`, true},
+		{"sensitive inner map", `{"key":"metadata","value":{"kvlistValue":{"values":[{"key":"api_key","value":{"stringValue":"opaque-value"}}]}}}`, true},
+		{"nested generic JSON", `{"key":"metadata","value":{"stringValue":"{\"key\":\"opaque-value\"}"}}`, true},
+		{"generic key field", `{"key":"opaque-value"}`, true},
+		{"unknown typed value", `{"key":"opaque-value","value":{"unknown":"ordinary"}}`, true},
+		{"duplicate attribute key", `{"key":"api_key","key":"session.id","value":{"stringValue":"opaque-value"}}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plain := `{"resourceSpans":[{"scopeSpans":[{"spans":[{"attributes":[` + tc.attribute + `]}]}]}]}` + "\n"
+			for _, data := range [][]byte{[]byte(plain), gzipForScanTest(t, plain+plain, "")} {
+				err := ValidateTraceContent("blob", data)
+				if tc.refuse {
+					var refused *RefusedError
+					if !errors.As(err, &refused) {
+						t.Fatalf("credential or ambiguous content accepted: %v", err)
+					}
+				} else if err != nil {
+					t.Fatalf("ordinary trace attribute refused: %v", err)
+				}
+				// Neither a filename nor an OTLP-shaped object selects trusted
+				// trace context for generic content.
+				if err := ValidateContent("trace-spans.jsonl.gz", data); err == nil {
+					t.Fatal("generic JSON key handling changed")
+				}
+			}
+		})
+	}
+
+	t.Run("non-OTLP and non-attribute objects stay refused", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, payload string
+		}{
+			{"bare attributes envelope", `{"attributes":[{"key":"session.id","value":{"stringValue":"recording-id"}}]}` + "\n"},
+			{"bare key-value object", `{"key":"session.id","value":{"stringValue":"recording-id"}}` + "\n"},
+			{"extra top-level field", `{"resourceSpans":[],"extra":{"key":"session.id","value":{"stringValue":"recording-id"}}}` + "\n"},
+			{"custom field inside resourceSpans", `{"resourceSpans":[{"custom":{"key":"session.id","value":{"stringValue":"recording-id"}}}]}` + "\n"},
+			{"custom field inside span", `{"resourceSpans":[{"scopeSpans":[{"spans":[{"custom":{"key":"session.id","value":{"stringValue":"recording-id"}}}]}]}]}` + "\n"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				for _, data := range [][]byte{[]byte(tc.payload), gzipForScanTest(t, tc.payload, "")} {
+					var refused *RefusedError
+					if err := ValidateTraceContent("blob", data); !errors.As(err, &refused) {
+						t.Fatalf("non-OTLP structure accepted by ValidateTraceContent: %v", err)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("resourceLogs and nested OTLP containers", func(t *testing.T) {
+		plain := `{"resourceLogs":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"ox"}}]},"scopeLogs":[{"scope":{"attributes":[{"key":"scope.name","value":{"stringValue":"test"}}]},"logRecords":[{"attributes":[{"key":"session.id","value":{"stringValue":"recording-id"}}],"body":{"kvlistValue":{"values":[{"key":"event.name","value":{"stringValue":"turn"}}]}}}]}]}]}` + "\n"
+		for _, data := range [][]byte{[]byte(plain), gzipForScanTest(t, plain, "")} {
+			if err := ValidateTraceContent("trace-events.jsonl.gz", data); err != nil {
+				t.Fatalf("valid resourceLogs refused: %v", err)
+			}
+		}
+	})
+
+	t.Run("sanitized prototype fixture", func(t *testing.T) {
+		fixture, err := os.ReadFile("../trace/materialize/testdata/prototype-443.jsonl.gz")
+		if err != nil {
+			t.Fatalf("read fixture: %v", err)
+		}
+		if err := ValidateTraceContent("trace-spans.jsonl.gz", fixture); err != nil {
+			t.Fatalf("sanitized prototype fixture refused: %v", err)
+		}
+	})
+}
+
+func TestDecodeGzipScanLimit(t *testing.T) {
+	// Concatenated members must share a single decoded-size budget.
+	member := gzipForScanTest(t, strings.Repeat(" ", maxDecodedScanBytes/2), "")
+	data := append(bytes.Clone(member), member...)
+	decoded, err := decodeGzipForScan(data)
+	if err != nil || len(decoded) != maxDecodedScanBytes {
+		t.Fatalf("content at the scan limit refused: %v", err)
+	}
+	data = append(data, gzipForScanTest(t, " ", "")...)
+	var refused *RefusedError
+	if decoded, err := decodeGzipForScan(data); !errors.As(err, &refused) || decoded != nil {
+		t.Fatalf("oversized gzip accepted or partially returned: %v", err)
+	}
+}
+
 func TestBenignJSONFramingAndNumbersPreserved(t *testing.T) {
 	input := `{"seq":9007199254740993,"type":"tool","call_id":"call-1","name":"REGION","value":"us-example-1"}`
 	out, found := RedactText(input)

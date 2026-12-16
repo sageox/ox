@@ -206,6 +206,16 @@ func prepareUpload(ctx context.Context, name string, content []byte) (guardedUpl
 	return proofs[name], nil
 }
 func prepareUploads(ctx context.Context, files map[string][]byte) (map[string]guardedUpload, error) {
+	return prepareUploadsForContext(ctx, files, false)
+}
+
+func prepareUploadsForContext(ctx context.Context, files map[string][]byte, traceArtifact bool) (map[string]guardedUpload, error) {
+	validate := func(rules *secretguard.RuleSet, name string, content []byte) error {
+		if traceArtifact {
+			return rules.ValidateTraceContent(name, content)
+		}
+		return rules.ValidateContent(name, content)
+	}
 	// Copy before validation; hashing, network requests and retries all use these
 	// exact private buffers, independent of subsequent caller slice mutation.
 	proofs := make(map[string]guardedUpload, len(files))
@@ -214,7 +224,7 @@ func prepareUploads(ctx context.Context, files map[string][]byte) (map[string]gu
 		if pointerShaped(content) {
 			return nil, ErrPointerContent
 		}
-		if err := secretguard.ValidateContent(name, content); err != nil {
+		if err := validate(secretguard.Bundled(), name, content); err != nil {
 			return nil, refusedUpload(name, err)
 		}
 		proofs[name] = guardedUpload{content: content}
@@ -227,7 +237,7 @@ func prepareUploads(ctx context.Context, files map[string][]byte) (map[string]gu
 	// bundled catalog lacks can still refuse them.
 	rules = rules.Delta(secretguard.Bundled())
 	for name, proof := range proofs {
-		if err := rules.ValidateContent(name, proof.content); err != nil {
+		if err := validate(rules, name, proof.content); err != nil {
 			return nil, refusedUpload(name, err)
 		}
 	}

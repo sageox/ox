@@ -3,6 +3,7 @@ package secretguard
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
@@ -258,8 +259,23 @@ func (s *RuleSet) RuleCount() int { return len(s.rules) }
 func RedactText(text string) (string, []string) { return bundled.RedactText(text) }
 
 // ValidateContent rejects detected secrets without returning their values.
+// Gzip content is checked both as stored and after bounded decompression.
 func ValidateContent(name string, data []byte) error { return bundled.ValidateContent(name, data) }
 func (s *RuleSet) ValidateContent(name string, data []byte) error {
+	return s.validateContent(name, data, false)
+}
+
+// ValidateTraceContent scans a trusted, materialized OTLP trace artifact. Only
+// this entry point interprets KeyValue labels as schema rather than credentials.
+// A filename or gzip header alone must never select this interpretation.
+func ValidateTraceContent(name string, data []byte) error {
+	return bundled.ValidateTraceContent(name, data)
+}
+func (s *RuleSet) ValidateTraceContent(name string, data []byte) error {
+	return s.validateContent(name, data, true)
+}
+
+func (s *RuleSet) validateContent(name string, data []byte, traceArtifact bool) error {
 	// An empty Delta: every rule was already checked by its base.
 	if s != nil && s.noBuiltins && len(s.rules) == 0 {
 		return nil
@@ -272,16 +288,353 @@ func (s *RuleSet) ValidateContent(name string, data []byte) error {
 			return &RefusedError{msg: "secret guard: sensitive file content refused"}
 		}
 	}
-	_, found := s.RedactText(string(data))
+	scan := func(data []byte) []string {
+		text := string(data)
+		if traceArtifact {
+			text = traceTextForScan(text)
+		}
+		_, found := s.RedactText(text)
+		return found
+	}
+	found := scan(data)
+	decoded, err := decodeGzipForScan(data)
+	if err != nil {
+		return err
+	}
+	if decoded != nil {
+		found = append(found, scan(decoded)...)
+	}
 	if len(found) > 0 {
 		return &RefusedError{msg: fmt.Sprintf("secret guard: content contains credentials (%d detectors)", len(found))}
 	}
 	return nil
 }
 
-// RefusedError reports content the guard refused: a sensitive file, or detected
-// credentials. Unlike a missing or invalid rule catalog, the same bytes under
-// the same rules are refused every time.
+// Project OTLP KeyValue objects into ordinary JSON for the existing scanners.
+// This is a scan-only copy: uploaded bytes, token rules and generic JSON string
+// contents are unchanged. Invalid JSON and duplicate keys keep generic handling.
+func traceTextForScan(text string) string {
+	d := json.NewDecoder(strings.NewReader(text))
+	var out strings.Builder
+	encoder := json.NewEncoder(&out)
+	for {
+		var raw json.RawMessage
+		err := d.Decode(&raw)
+		if err == io.EOF {
+			return out.String()
+		}
+		if err != nil || duplicateKeys(string(raw)) {
+			return text
+		}
+		valueDecoder := json.NewDecoder(bytes.NewReader(raw))
+		valueDecoder.UseNumber()
+		var value any
+		if valueDecoder.Decode(&value) != nil || encoder.Encode(traceRecordForScan(value)) != nil {
+			return text
+		}
+	}
+}
+
+var traceNameSeparators = strings.NewReplacer(".", "_", "-", "_")
+
+// traceRecordForScan projects OTLP KeyValue objects only at canonical OTLP
+// trace/log schema positions (resourceSpans / resourceLogs). Any object outside
+// those schema paths is returned untouched so generic JSON credential rules
+// still apply.
+func traceRecordForScan(value any) any {
+	top, ok := value.(map[string]any)
+	if !ok || len(top) == 0 {
+		return value
+	}
+	for k := range top {
+		if k != "resourceSpans" && k != "resourceLogs" {
+			return value
+		}
+	}
+	out := maps.Clone(top)
+	if rs, ok := out["resourceSpans"].([]any); ok {
+		out["resourceSpans"] = traceMapSlice(rs, traceResourceSpanForScan)
+	}
+	if rl, ok := out["resourceLogs"].([]any); ok {
+		out["resourceLogs"] = traceMapSlice(rl, traceResourceLogForScan)
+	}
+	return out
+}
+
+func traceMapSlice(items []any, fn func(map[string]any) map[string]any) []any {
+	out := make([]any, len(items))
+	for i, item := range items {
+		if m, ok := item.(map[string]any); ok {
+			out[i] = fn(m)
+		} else {
+			out[i] = item
+		}
+	}
+	return out
+}
+
+func traceResourceSpanForScan(rs map[string]any) map[string]any {
+	out := maps.Clone(rs)
+	if res, ok := out["resource"].(map[string]any); ok {
+		out["resource"] = traceAttrsContainer(res)
+	}
+	if ss, ok := out["scopeSpans"].([]any); ok {
+		out["scopeSpans"] = traceMapSlice(ss, traceScopeSpanForScan)
+	}
+	return out
+}
+
+func traceScopeSpanForScan(ss map[string]any) map[string]any {
+	out := maps.Clone(ss)
+	if scope, ok := out["scope"].(map[string]any); ok {
+		out["scope"] = traceAttrsContainer(scope)
+	}
+	if spans, ok := out["spans"].([]any); ok {
+		out["spans"] = traceMapSlice(spans, traceSpanForScan)
+	}
+	return out
+}
+
+func traceSpanForScan(span map[string]any) map[string]any {
+	out := traceAttrsContainer(span)
+	if events, ok := out["events"].([]any); ok {
+		out["events"] = traceMapSlice(events, traceAttrsContainer)
+	}
+	if links, ok := out["links"].([]any); ok {
+		out["links"] = traceMapSlice(links, traceAttrsContainer)
+	}
+	return out
+}
+
+func traceResourceLogForScan(rl map[string]any) map[string]any {
+	out := maps.Clone(rl)
+	if res, ok := out["resource"].(map[string]any); ok {
+		out["resource"] = traceAttrsContainer(res)
+	}
+	if sl, ok := out["scopeLogs"].([]any); ok {
+		out["scopeLogs"] = traceMapSlice(sl, traceScopeLogForScan)
+	}
+	return out
+}
+
+func traceScopeLogForScan(sl map[string]any) map[string]any {
+	out := maps.Clone(sl)
+	if scope, ok := out["scope"].(map[string]any); ok {
+		out["scope"] = traceAttrsContainer(scope)
+	}
+	if records, ok := out["logRecords"].([]any); ok {
+		out["logRecords"] = traceMapSlice(records, traceLogRecordForScan)
+	}
+	return out
+}
+
+func traceLogRecordForScan(rec map[string]any) map[string]any {
+	out := traceAttrsContainer(rec)
+	if body, ok := out["body"].(map[string]any); ok {
+		out["body"] = traceAnyValueForScan(body, "", 0)
+	}
+	return out
+}
+
+func traceAttrsContainer(m map[string]any) map[string]any {
+	out := maps.Clone(m)
+	if attrs, ok := out["attributes"].([]any); ok {
+		out["attributes"] = traceKeyValuesForScan(attrs, "", 0)
+	}
+	return out
+}
+
+func traceKeyValuesForScan(items []any, context string, depth int) []any {
+	if depth > 64 {
+		// Leave deeper content to the existing fail-closed nesting limit.
+		return items
+	}
+	sensitiveCtx := sensitiveName(context)
+	out := make([]any, len(items))
+	for i, item := range items {
+		x, ok := item.(map[string]any)
+		if !ok || len(x) != 2 {
+			if sensitiveCtx {
+				out[i] = tagStringsUnderContext(item, context, depth+1)
+			} else {
+				out[i] = item
+			}
+			continue
+		}
+		key, hasKey := x["key"].(string)
+		typed, hasValue := x["value"].(map[string]any)
+		if !hasKey || !hasValue || !isOTLPAnyValue(typed) {
+			if sensitiveCtx {
+				out[i] = tagStringsUnderContext(item, context, depth+1)
+			} else {
+				out[i] = item
+			}
+			continue
+		}
+		name := traceNameSeparators.Replace(key)
+		if sensitiveCtx {
+			name = context // sensitive outer arrays/maps stay sensitive
+		}
+		// Scan the label itself for tokens, and typed strings under
+		// the real attribute name, not the schema field "key".
+		out[i] = []any{key, traceAnyValueForScan(typed, name, depth+1)}
+	}
+	return out
+}
+
+func tagStringsUnderContext(v any, context string, depth int) any {
+	if depth > 64 {
+		return v
+	}
+	switch x := v.(type) {
+	case string:
+		return map[string]any{context: x}
+	case []any:
+		out := make([]any, len(x))
+		for i, elem := range x {
+			out[i] = tagStringsUnderContext(elem, context, depth+1)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			out[k] = tagStringsUnderContext(val, context, depth+1)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func isOTLPAnyValue(v map[string]any) bool {
+	if len(v) == 0 {
+		return true
+	}
+	if len(v) != 1 {
+		return false
+	}
+	for kind := range v {
+		switch kind {
+		case "stringValue", "boolValue", "intValue", "doubleValue", "bytesValue", "arrayValue", "kvlistValue":
+			return true
+		}
+	}
+	return false
+}
+
+func traceAnyValueForScan(typed map[string]any, context string, depth int) any {
+	if depth > 64 {
+		return typed
+	}
+	sensitiveCtx := sensitiveName(context)
+	if !isOTLPAnyValue(typed) {
+		if sensitiveCtx {
+			return tagStringsUnderContext(typed, context, depth+1)
+		}
+		return typed
+	}
+	if len(typed) == 0 {
+		return typed
+	}
+	out := make(map[string]any, 1)
+	for kind, child := range typed {
+		switch kind {
+		case "stringValue", "boolValue", "intValue", "doubleValue", "bytesValue":
+			outKey := kind
+			if context != "" {
+				outKey = context
+			}
+			out[outKey] = child
+		case "arrayValue":
+			if arr, ok := child.(map[string]any); ok {
+				arrOut := make(map[string]any, len(arr))
+				for k, v := range arr {
+					if k == "values" {
+						if vals, ok := v.([]any); ok {
+							proj := make([]any, len(vals))
+							for i, elem := range vals {
+								if m, ok := elem.(map[string]any); ok {
+									proj[i] = traceAnyValueForScan(m, context, depth+1)
+								} else if sensitiveCtx {
+									proj[i] = tagStringsUnderContext(elem, context, depth+1)
+								} else {
+									proj[i] = elem
+								}
+							}
+							arrOut[k] = proj
+							continue
+						}
+					}
+					if sensitiveCtx {
+						arrOut[k] = tagStringsUnderContext(v, context, depth+1)
+					} else {
+						arrOut[k] = v
+					}
+				}
+				out[kind] = arrOut
+				continue
+			}
+			if sensitiveCtx {
+				out[kind] = tagStringsUnderContext(child, context, depth+1)
+			} else {
+				out[kind] = child
+			}
+		case "kvlistValue":
+			if kv, ok := child.(map[string]any); ok {
+				kvOut := make(map[string]any, len(kv))
+				for k, v := range kv {
+					if k == "values" {
+						if vals, ok := v.([]any); ok {
+							kvOut[k] = traceKeyValuesForScan(vals, context, depth+1)
+							continue
+						}
+					}
+					if sensitiveCtx {
+						kvOut[k] = tagStringsUnderContext(v, context, depth+1)
+					} else {
+						kvOut[k] = v
+					}
+				}
+				out[kind] = kvOut
+				continue
+			}
+			if sensitiveCtx {
+				out[kind] = tagStringsUnderContext(child, context, depth+1)
+			} else {
+				out[kind] = child
+			}
+		}
+	}
+	return out
+}
+
+// Bound the total decoded content, including concatenated gzip members. Never
+// treat a truncated scan as clean, even when the compressed input is small.
+const maxDecodedScanBytes = 64 << 20
+
+func decodeGzipForScan(data []byte) ([]byte, error) {
+	// UploadBlob has no filename, and extensions are not a content boundary.
+	if len(data) < 2 || data[0] != 0x1f || data[1] != 0x8b {
+		return nil, nil
+	}
+	reader, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, &RefusedError{msg: "secret guard: invalid gzip content refused"}
+	}
+	defer reader.Close()
+	decoded, err := io.ReadAll(io.LimitReader(reader, maxDecodedScanBytes+1))
+	if len(decoded) > maxDecodedScanBytes {
+		return nil, &RefusedError{msg: "secret guard: decoded gzip content exceeds scan limit"}
+	}
+	if err != nil {
+		return nil, &RefusedError{msg: "secret guard: invalid gzip content refused"}
+	}
+	return decoded, nil
+}
+
+// RefusedError reports content the guard refused: sensitive files, detected
+// credentials, or gzip content that cannot be fully scanned. Unlike a missing or
+// invalid rule catalog, the same bytes under the same rules are refused every time.
 type RefusedError struct{ msg string }
 
 func (e *RefusedError) Error() string { return e.msg }
