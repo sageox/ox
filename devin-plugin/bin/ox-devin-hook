@@ -21,7 +21,10 @@ ox() { command ox "$@" 9>&- 3>&-; }
 # start and stop so an append cannot race a selection, opt-out purge or stop.
 # fd 9 holds the lock until the hook or save-token process exits.
 lock_session() { exec 9>"$SDIR/init.lock" && flock -w 50 9; }
-discard_pending() { flock "$SDIR/pending.jsonl.lock" sh -c ': > "$1"' _ "$SDIR/pending.jsonl"; }
+discard_pending() {
+  flock "$SDIR/pending.jsonl.lock" sh -c ': > "$1"' _ "$SDIR/pending.jsonl"
+  rm -f "$SDIR/pending_repo"
+}
 
 # Devin gives secrets only to the commands it runs, never to hooks: a gated
 # personal secret bound with exec's env reaches the hook payload as the
@@ -41,9 +44,12 @@ if [ "$EVENT" = save-token ]; then
   if [ -n "$top" ] && [ -f "$top/.sageox/config.json" ] && [ ! -s "$SDIR/repo" ]; then echo "$top" > "$SDIR/repo"; fi
   printf '%s %s saved token for %s repo=%s\n' "$(date -u +%FT%TZ)" "$EVENT" "$sid" "$(cat "$SDIR/repo" 2>/dev/null)" >> "$LOG"
   repo=$(cat "$SDIR/repo" 2>/dev/null)
-  if [ "$(cat "$SDIR/pending_repo" 2>/dev/null)" != "$repo" ]; then discard_pending; fi
-  mode=$( (cd "${repo:-/}" && ox config get session_recording --json 2>/dev/null) |
-    python3 -c 'import sys,json;print(json.load(sys.stdin).get("value",""))' 2>/dev/null)
+  mode=""
+  if [ -n "$repo" ]; then
+    mode=$(set -o pipefail; (cd "$repo" && ox config get session_recording --json 2>/dev/null) |
+      python3 -c 'import sys,json;print(json.load(sys.stdin).get("value",""))' 2>/dev/null) || mode=""
+  fi
+  if [ -z "$repo" ] || [ "$mode" != auto ] || [ "$(cat "$SDIR/pending_repo" 2>/dev/null)" != "$repo" ]; then discard_pending; fi
   if [ -z "$repo" ]; then
     echo "SageOx: token saved, but this directory is not a SageOx-initialized repo, so nothing is being recorded yet."
   elif [ -z "$mode" ]; then
@@ -113,7 +119,7 @@ ensure_ox() {
 find_repo() {
   local d top wd pending=""
   wd=$(printf '%s' "$PAYLOAD" | python3 -c 'import sys,json;i=json.load(sys.stdin).get("tool_input") or {};print(i.get("workdir") or i.get("cwd") or "" if isinstance(i,dict) else "")' 2>/dev/null)
-  [ -n "$SAGEOX_TOKEN" ] && pending=$(cat "$SDIR/pending_repo" 2>/dev/null)
+  [ -n "$SAGEOX_TOKEN" ] && [ -s "$SDIR/pending.jsonl" ] && pending=$(cat "$SDIR/pending_repo" 2>/dev/null)
   for d in "$(cat "$SDIR/repo" 2>/dev/null)" "${OX_PROJECT_ROOT:-}" "${DEVIN_PROJECT_DIR:-}" "${CLAUDE_PROJECT_DIR:-}" "$wd" "$pending"; do
     [ -n "$d" ] || continue
     top=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null) || continue
@@ -318,6 +324,7 @@ for line in (l for l in sys.stdin if l.strip()):
         e = {k: v.replace(tok, "[REDACTED]").replace(json.dumps(tok)[1:-1], "[REDACTED]") if isinstance(v, str) else v for k, v in e.items()}
     print(json.dumps(e))' | append_line "$sf"
   fi
+  rm -f "$SDIR/pending_repo"
   make_entry | append_line "$sf"
 }
 

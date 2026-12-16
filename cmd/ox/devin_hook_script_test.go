@@ -315,6 +315,41 @@ func TestDevinHookPlaintextTokenUsesPendingRepo(t *testing.T) {
 	}
 }
 
+// TestDevinHookSaveTokenInUninitializedRepoClearsPendingRepo verifies that
+// after buffering in one checkout, running save-token in an uninitialized
+// checkout clears pending_repo so a later tool call without a workdir does
+// not start or stop a recording in the old checkout.
+func TestDevinHookSaveTokenInUninitializedRepoClearsPendingRepo(t *testing.T) {
+	e := newHookEnv(t)
+	uninit := filepath.Join(e.home, "repos", "uninitialized-app")
+	require.NoError(t, os.MkdirAll(uninit, 0o755))
+	out, err := exec.Command("git", "init", "-q", uninit).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+
+	env := []string{"DEVIN_PROJECT_DIR=/"}
+	payload, err := json.Marshal(map[string]any{
+		"session_id":    "devin-hooktest",
+		"tool_name":     "exec",
+		"tool_input":    map[string]string{"workdir": e.repo},
+		"tool_response": map[string]string{"output": "buffered-in-shared-lib"},
+	})
+	require.NoError(t, err)
+	e.run("/", env, string(payload), "PostToolUse")
+
+	status, code := e.run(uninit, []string{"SAGEOX_TOKEN=" + hookTestToken}, "", "save-token", "devin-hooktest")
+	require.Zero(t, code, "%s", status)
+	require.Contains(t, status, "not a SageOx-initialized repo")
+	e.requireNoPending()
+
+	e.run("/", env, postToolUse(t, "hintless-after-save-token"), "PostToolUse")
+	e.run("/", env, `{"session_id":"devin-hooktest"}`, "Stop")
+
+	_, err = os.Stat(e.sf)
+	require.True(t, os.IsNotExist(err), "purged checkout must not receive recordings")
+	_, err = os.Stat(e.sf + ".calls")
+	require.True(t, os.IsNotExist(err), "purged checkout must not start or stop recordings")
+}
+
 // TestDevinHookSaveTokenReportsRecordingStatus verifies save-token's one-line
 // status, which Devin relays to the user, matches what will actually happen.
 // Failure prevented: the user is told the session is recording when it was run
