@@ -770,7 +770,7 @@ func reviewStaticFallback(cmd *cobra.Command, gitRoot, slug, planDir string, in 
 		return fmt.Errorf("write render: %w", err)
 	}
 	if len(companions) > 0 {
-		if _, cerr := plan.CopyCompanions(companions, os.TempDir()); cerr != nil {
+		if _, cerr := plan.CopyCompanionsLocal(companions, os.TempDir()); cerr != nil {
 			cli.PrintHint("could not place companion(s) next to the render: " + cerr.Error())
 		}
 	}

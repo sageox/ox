@@ -442,3 +442,38 @@ func TestRedactionMarkersInMarkdownAreNotCredentialValues(t *testing.T) {
 		}
 	}
 }
+
+// TestBenignJavaScriptKeyDeclarationsAreNotCredentials verifies interactive
+// HTML companions with benign JS key declarations (e.g. const cache_key = "active-tab")
+// pass validation while credential-bearing JS declarations and real credentials
+// inside scripts remain refused.
+func TestBenignJavaScriptKeyDeclarationsAreNotCredentials(t *testing.T) {
+	for name, input := range map[string]string{
+		"const cache_key":   `<script>const cache_key = "active-tab";</script>`,
+		"let storage_key":   `<script>let storage_key = 'ox-plan-tab';</script>`,
+		"var sort_key":      `<script>var sort_key = "updated_at";</script>`,
+		"upper CACHE_KEY":   `<script>const CACHE_KEY = "active-tab";</script>`,
+		"inline block decl": `<script>function init(){const cache_key="active-tab";}</script>`,
+	} {
+		assertPublishable(t, name, input)
+	}
+	opaque := syntheticToken("js/opaque", 20)
+	for name, input := range map[string]string{
+		"js api_key":            `<script>const api_key = "` + opaque + `";</script>`,
+		"js internal_key":       `<script>const internal_key = "` + opaque + `";</script>`,
+		"js stripe_key":         `<script>const stripe_key = "live-token-value";</script>`,
+		"js cache_key opaque":   `<script>const cache_key = "` + opaque + `";</script>`,
+		"js db_password":        `<script>const db_password = "` + opaque + `";</script>`,
+		"js auth_token":         `<script>let auth_token = "` + opaque + `";</script>`,
+		"js client_secret":      `<script>var client_secret = "` + opaque + `";</script>`,
+		"js signing_key":        `<script>const signing_key = "` + opaque + `";</script>`,
+		"js aws in cache":       `<script>const cache_key = "AKIA` + `QWERTYUIOPASDFGH";</script>`,
+		"js oxp in cache":       `<script>const cache_key = "oxp_` + opaque + `";</script>`,
+		"env CACHE_KEY":         `CACHE_KEY=` + opaque,
+		"env CACHE_KEY literal": `CACHE_KEY="active-tab"`,
+	} {
+		if err := ValidateContent("data/plans/draft/companions/view.html", []byte(input)); err == nil {
+			t.Errorf("%s: credential-bearing input was accepted", name)
+		}
+	}
+}
