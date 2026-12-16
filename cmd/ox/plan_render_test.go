@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -175,6 +177,46 @@ func TestPlanFileRenderAndReviewConfineCompanions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPlanFileReviewRecordsCleanCompanionsAfterRefusal(t *testing.T) {
+	root := newPlanCaptureTestRepo(t)
+	src := t.TempDir()
+	for _, name := range []string{"overview.html", "private.html", "timeline.html"} {
+		data := "<p>" + name + "</p>"
+		if name == "private.html" {
+			data = "<p>AKIA" + "QWERTYUIOPASDFGH</p>"
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(src, name), []byte(data), 0o600))
+	}
+	file := filepath.Join(src, "plan.md")
+	require.NoError(t, os.WriteFile(file, []byte("# Mixed companions\n\n[overview](overview.html) [private](private.html) [timeline](timeline.html)\n"), 0o600))
+	cmd := &cobra.Command{}
+	cmd.SetOut(&bytes.Buffer{})
+	slug, err := reviewSaveDraft(cmd, file)
+	require.NoError(t, err)
+	_, _, info, err := plan.Load(root, slug)
+	require.NoError(t, err)
+	planDir := info.Dir
+	meta, err := plan.LoadMeta(planDir)
+	require.NoError(t, err)
+	require.Equal(t, []string{"overview.html", "timeline.html"}, meta.Companions)
+	require.NoFileExists(t, filepath.Join(planDir, "companions", "private.html"))
+	require.NoFileExists(t, filepath.Join(planDir, "private.html"))
+	srv, _, _ := newTestReviewServer(t, planDir)
+	for _, name := range []string{"overview.html", "private.html", "timeline.html"} {
+		resp, err := http.Get(srv.URL + "/companions/" + name)
+		require.NoError(t, err)
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		require.NoError(t, err)
+		if name == "private.html" {
+			require.Equal(t, http.StatusNotFound, resp.StatusCode)
+		} else {
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			require.Equal(t, "<p>"+name+"</p>", string(body))
+		}
 	}
 }
 

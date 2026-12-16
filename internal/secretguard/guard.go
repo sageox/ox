@@ -260,6 +260,10 @@ func (s *RuleSet) RuleCount() int { return len(s.rules) }
 // RedactText applies the complete bundled guard.
 func RedactText(text string) (string, []string) { return bundled.RedactText(text) }
 
+// PublicationScanLimit is the largest plain-Git blob the immutable publication
+// scan accepts. Artifact writers must refuse larger blobs before committing them.
+const PublicationScanLimit = 8 << 20
+
 // ValidateContent rejects detected secrets without returning their values.
 func ValidateContent(name string, data []byte) error { return bundled.ValidateContent(name, data) }
 func (s *RuleSet) ValidateContent(name string, data []byte) error {

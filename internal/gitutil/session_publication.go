@@ -15,7 +15,7 @@ import (
 )
 
 // A scan bound is a refusal threshold, never a reason to silently skip data.
-const sessionPublicationScanLimit = 8 << 20
+const sessionPublicationScanLimit = secretguard.PublicationScanLimit
 
 // Match all plan artifacts, including both copies of each companion.
 const planArtifactPathspec = "data/plans/"

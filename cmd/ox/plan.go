@@ -586,9 +586,11 @@ func savePlanArtifacts(gitRoot string, in plan.Input, result plan.Result, html [
 		// Companions too: the commit's `git add --sparse <dir>` then carries
 		// companions/ with the meta.json list that names them.
 		if len(opts.companions) > 0 {
-			if names, cerr := plan.CopyCompanions(opts.companions, dir); cerr != nil {
+			names, cerr := plan.CopyCompanions(opts.companions, dir)
+			if cerr != nil {
 				cli.PrintHint("could not bundle companion(s): " + cerr.Error())
-			} else if rerr := plan.RecordCompanions(dir, names); rerr != nil {
+			}
+			if rerr := plan.RecordCompanions(dir, names); rerr != nil {
 				cli.PrintHint("could not record companion(s) in plan meta: " + rerr.Error())
 			}
 		}

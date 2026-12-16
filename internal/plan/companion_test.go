@@ -1,8 +1,10 @@
 package plan
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -155,6 +157,65 @@ func TestCopyCompanionsRefusesSecrets(t *testing.T) {
 		require.Empty(t, names)
 		require.NoFileExists(t, filepath.Join(dst, CompanionsDir, "details.html"))
 		require.NoFileExists(t, filepath.Join(dst, "details.html"))
+	}
+}
+
+func TestCopyCompanions_PublicationSizeLimit(t *testing.T) {
+	const limit = 8 << 20
+	for _, size := range []int{limit, limit + 1} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			src, dest := t.TempDir(), t.TempDir()
+			data := strings.Repeat("a", size)
+			path := filepath.Join(src, "large.html")
+			require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
+			names, err := CopyCompanions([]CompanionFile{{Name: "large.html", SrcPath: path, SrcRoot: src, RelPath: "docs/large.html"}}, dest)
+			if size > limit {
+				require.ErrorContains(t, err, "large.html")
+				require.ErrorContains(t, err, "publication scan limit")
+				require.Empty(t, names)
+				require.NoFileExists(t, filepath.Join(dest, "companions", "large.html"))
+				require.NoFileExists(t, filepath.Join(dest, "docs", "large.html"))
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, []string{"large.html"}, names)
+			for _, rel := range []string{"companions/large.html", "docs/large.html"} {
+				got, err := os.ReadFile(filepath.Join(dest, rel))
+				require.NoError(t, err)
+				require.Equal(t, data, string(got))
+			}
+		})
+	}
+}
+
+func TestCopyCompanions_ContinuesAfterRefusals(t *testing.T) {
+	src, dest := t.TempDir(), t.TempDir()
+	names := []string{"overview.html", "private.html", "other-private.html", "timeline.html"}
+	var files []CompanionFile
+	for _, name := range names {
+		data := "<p>" + name + "</p>"
+		if strings.Contains(name, "private") {
+			data = "<p>AKIA" + "QWERTYUIOPASDFGH</p>"
+		}
+		path := filepath.Join(src, name)
+		require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
+		files = append(files, CompanionFile{Name: name, SrcPath: path, SrcRoot: src, RelPath: "docs/" + name})
+	}
+	got, err := CopyCompanions(files, dest)
+	require.ErrorContains(t, err, "private.html")
+	require.ErrorContains(t, err, "other-private.html")
+	require.Equal(t, []string{"overview.html", "timeline.html"}, got)
+	for _, name := range names {
+		for _, dir := range []string{"companions", "docs"} {
+			path := filepath.Join(dest, dir, name)
+			if strings.Contains(name, "private") {
+				require.NoFileExists(t, path)
+			} else {
+				data, err := os.ReadFile(path)
+				require.NoError(t, err)
+				require.Equal(t, "<p>"+name+"</p>", string(data))
+			}
+		}
 	}
 }
 

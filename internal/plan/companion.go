@@ -149,13 +149,25 @@ func readCompanion(f CompanionFile) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("companion is not a regular file")
 	}
-	return io.ReadAll(src)
+	if info.Size() > secretguard.PublicationScanLimit {
+		return nil, fmt.Errorf("companion exceeds publication scan limit (%d bytes)", secretguard.PublicationScanLimit)
+	}
+	// Bound the read too: a regular file can grow after Stat.
+	data, err := io.ReadAll(io.LimitReader(src, secretguard.PublicationScanLimit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > secretguard.PublicationScanLimit {
+		return nil, fmt.Errorf("companion exceeds publication scan limit (%d bytes)", secretguard.PublicationScanLimit)
+	}
+	return data, nil
 }
 
 // CopyCompanions copies companion files into destDir/companions/, creating
 // the subdir on first use. Returns the stored basenames in input order.
-// Copies are byte-for-byte — a companion's HTML is never rewritten. Secrets
-// are refused before either the bundled or preserved-relative copy is written.
+// Copies are byte-for-byte — a companion's HTML is never rewritten. Secrets and
+// oversized files are refused before either copy is written. Unreadable/refused
+// files are skipped, with their errors returned alongside the successful names.
 func CopyCompanions(files []CompanionFile, destDir string) ([]string, error) {
 	if len(files) == 0 {
 		return nil, nil
@@ -165,42 +177,46 @@ func CopyCompanions(files []CompanionFile, destDir string) ([]string, error) {
 		return nil, fmt.Errorf("create companions dir: %w", err)
 	}
 	var names []string
+	var copyErr error
+companions:
 	for _, f := range files {
 		data, err := readCompanion(f)
 		if err != nil {
-			return names, fmt.Errorf("read companion %q: %w", f.SrcPath, err)
+			copyErr = errors.Join(copyErr, fmt.Errorf("read companion %q: %w", f.SrcPath, err))
+			continue
 		}
 		for _, path := range []string{CompanionsDir + "/" + f.Name, f.RelPath} {
 			if path != "" {
 				if err := secretguard.ValidateContent(path, data); err != nil {
-					return names, fmt.Errorf("companion %q refused: %w", path, err)
+					copyErr = errors.Join(copyErr, fmt.Errorf("companion %q refused: %w", path, err))
+					continue companions
 				}
 			}
 		}
 		if err := os.WriteFile(filepath.Join(dir, f.Name), data, 0o644); err != nil {
-			return names, fmt.Errorf("write companion %q: %w", f.Name, err)
+			return names, errors.Join(copyErr, fmt.Errorf("write companion %q: %w", f.Name, err))
 		}
 		if f.RelPath != "" && f.RelPath != CompanionsDir+"/"+f.Name {
 			rel := filepath.Clean(filepath.FromSlash(f.RelPath))
 			if rel != "." && !filepath.IsAbs(rel) && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 				dst := filepath.Join(destDir, rel)
 				if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-					return names, fmt.Errorf("create companion link dir %q: %w", f.RelPath, err)
+					return names, errors.Join(copyErr, fmt.Errorf("create companion link dir %q: %w", f.RelPath, err))
 				}
 				if _, err := os.Stat(dst); err == nil {
 					names = append(names, f.Name)
 					continue
 				} else if !errors.Is(err, os.ErrNotExist) {
-					return names, fmt.Errorf("stat companion link %q: %w", f.RelPath, err)
+					return names, errors.Join(copyErr, fmt.Errorf("stat companion link %q: %w", f.RelPath, err))
 				}
 				if err := os.WriteFile(dst, data, 0o644); err != nil {
-					return names, fmt.Errorf("write companion link %q: %w", f.RelPath, err)
+					return names, errors.Join(copyErr, fmt.Errorf("write companion link %q: %w", f.RelPath, err))
 				}
 			}
 		}
 		names = append(names, f.Name)
 	}
-	return names, nil
+	return names, copyErr
 }
 
 // RecordCompanions merges companion basenames into a saved plan's meta.json
