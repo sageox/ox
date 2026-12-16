@@ -273,7 +273,12 @@ func TestRunAntigravityAgentHook_SessionStartInstallsStatusLine(t *testing.T) {
 	t.Cleanup(func() { primeForHook = origPrime })
 	primeForHook = func(_ string, _ *HookContext, _ io.Writer) error { return nil }
 
-	raw := []byte(`{"conversationId":"cccccccc-3333-4333-8333-cccccccccccc","cwd":"` + repo + `"}`)
+	// Marshaled, not concatenated: a Windows temp path holds backslashes.
+	raw, err := json.Marshal(map[string]string{
+		"conversationId": "cccccccc-3333-4333-8333-cccccccccccc",
+		"cwd":            repo,
+	})
+	require.NoError(t, err)
 	var out bytes.Buffer
 	require.NoError(t, runAntigravityAgentHook("SessionStart", &agentx.HookInput{RawBytes: raw}, &out))
 	assert.Equal(t, "{}\n", out.String(), "the hook's stdout must stay one JSON object")
