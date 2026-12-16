@@ -1,6 +1,9 @@
 package lfs
 
 import (
+	"bytes"
+	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,11 +11,109 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/sageox/ox/internal/secretguard"
 	"github.com/sageox/ox/internal/session/pipeline"
 	"github.com/stretchr/testify/require"
 )
+
+func TestGzipCredentialsRefusedAcrossUploadPaths(t *testing.T) {
+	useBundledSessionRules(t)
+	catalog, err := os.ReadFile("../secretguard/gitleaks.toml")
+	require.NoError(t, err)
+	rules, err := secretguard.NewRules(append(catalog, "\n[[rules]]\nid='future-format'\nregex='future_[a-z]{8}'\n"...))
+	require.NoError(t, err)
+	currentSessionRules = func(context.Context) (*secretguard.RuleSet, error) { return rules, nil }
+	compress := func(text string) []byte {
+		var buf bytes.Buffer
+		w := gzip.NewWriter(&buf)
+		_, err := w.Write([]byte(text))
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+		return buf.Bytes()
+	}
+	clean := compress("ordinary trace notes\n")
+	for _, secret := range []string{"AKIA" + "QWERTYUIOPASDFGH", "future_qzxwvjkp"} {
+		plain := strings.Repeat("{\"content\":\"ordinary notes\"}\n", 16) + fmt.Sprintf("{\"content\":%q}\n", secret)
+		require.Error(t, rules.ValidateContent("blob", []byte(plain)))
+		content := compress(plain)
+		_, found := rules.RedactText(string(content))
+		require.Empty(t, found, "fixture must hide the credential from the wire-byte scan")
+		for _, path := range []string{"blob", "object", "all", "session", "publish spans", "publish events", "daemon spans", "daemon events"} {
+			t.Run(secret[:4]+"/"+path, func(t *testing.T) {
+				requests := 0
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					requests++
+					// Only the clean first sidecar may reach the batch API when
+					// the credential is in the second (events) sidecar.
+					var req struct {
+						Objects []BatchObject `json:"objects"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+						t.Error(err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					response := BatchResponse{Transfer: "basic"}
+					for _, obj := range req.Objects {
+						if obj.OID != NewFileRef(clean).BareOID() {
+							t.Error("credential-bearing content reached the batch API")
+							w.WriteHeader(http.StatusBadRequest)
+							return
+						}
+						response.Objects = append(response.Objects, BatchResponseObject{OID: obj.OID, Size: obj.Size})
+					}
+					_ = json.NewEncoder(w).Encode(response)
+				}))
+				defer server.Close()
+				client := NewClient(server.URL, "test", "test")
+				cache, ledger := t.TempDir(), t.TempDir()
+				var uploadErr error
+				wantRequests := 0
+				switch path {
+				case "blob":
+					_, uploadErr = UploadBlob(client, content)
+				case "object":
+					uploadErr = UploadObject(&Action{Href: server.URL}, content)
+				case "all":
+					oid := NewFileRef(content).BareOID()
+					results := UploadAll(&BatchResponse{Objects: []BatchResponseObject{{OID: oid}}}, map[string][]byte{oid: content}, 1)
+					require.Len(t, results, 1)
+					uploadErr = results[0].Error
+				case "session":
+					require.NoError(t, os.WriteFile(filepath.Join(cache, "raw.jsonl"), content, 0600))
+					_, uploadErr = UploadSessionFiles(client, cache, nil)
+				default:
+					spans, events := content, clean
+					if path == "publish events" || path == "daemon events" {
+						spans, events = clean, content
+						wantRequests = 2 // clean spans upload and persistence probe
+					}
+					require.NoError(t, os.WriteFile(filepath.Join(cache, pipeline.LedgerFileTraceSpans), spans, 0600))
+					require.NoError(t, os.WriteFile(filepath.Join(cache, pipeline.LedgerFileTraceEvents), events, 0600))
+					upload := func(data []byte) (UploadedRef, error) { return UploadBlob(client, data) }
+					if path == "publish spans" || path == "publish events" {
+						_, uploadErr = PublishTraceFiles(cache, ledger, upload)
+					} else {
+						_, uploadErr = UploadTraceFiles(cache, upload)
+					}
+					for name, want := range map[string][]byte{pipeline.LedgerFileTraceSpans: spans, pipeline.LedgerFileTraceEvents: events} {
+						got, err := os.ReadFile(filepath.Join(cache, name))
+						require.NoError(t, err)
+						require.Equal(t, want, got, "refused content must stay in the private cache")
+						require.NoFileExists(t, filepath.Join(ledger, name))
+					}
+				}
+				var refused *secretguard.RefusedError
+				require.ErrorAs(t, uploadErr, &refused)
+				require.NotContains(t, uploadErr.Error(), secret)
+				require.Equal(t, wantRequests, requests)
+			})
+		}
+	}
+}
 
 // An upload failure must never leave compressed trace content in the git tree,
 // even while the first blob succeeds and the second is being transferred.

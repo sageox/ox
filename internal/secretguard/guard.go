@@ -3,6 +3,7 @@ package secretguard
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
@@ -261,6 +262,7 @@ func (s *RuleSet) RuleCount() int { return len(s.rules) }
 func RedactText(text string) (string, []string) { return bundled.RedactText(text) }
 
 // ValidateContent rejects detected secrets without returning their values.
+// Gzip content is checked both as stored and after bounded decompression.
 func ValidateContent(name string, data []byte) error { return bundled.ValidateContent(name, data) }
 func (s *RuleSet) ValidateContent(name string, data []byte) error {
 	// An empty Delta: every rule was already checked by its base.
@@ -276,15 +278,47 @@ func (s *RuleSet) ValidateContent(name string, data []byte) error {
 		}
 	}
 	_, found := s.RedactText(string(data))
+	decoded, err := decodeGzipForScan(data)
+	if err != nil {
+		return err
+	}
+	if decoded != nil {
+		_, decodedFound := s.RedactText(string(decoded))
+		found = append(found, decodedFound...)
+	}
 	if len(found) > 0 {
 		return &RefusedError{msg: fmt.Sprintf("secret guard: content contains credentials (%d detectors)", len(found))}
 	}
 	return nil
 }
 
-// RefusedError reports content the guard refused: a sensitive file, or detected
-// credentials. Unlike a missing or invalid rule catalog, the same bytes under
-// the same rules are refused every time.
+// Bound the total decoded content, including concatenated gzip members. Never
+// treat a truncated scan as clean, even when the compressed input is small.
+const maxDecodedScanBytes = 64 << 20
+
+func decodeGzipForScan(data []byte) ([]byte, error) {
+	// UploadBlob has no filename, and extensions are not a content boundary.
+	if len(data) < 2 || data[0] != 0x1f || data[1] != 0x8b {
+		return nil, nil
+	}
+	reader, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, &RefusedError{msg: "secret guard: invalid gzip content refused"}
+	}
+	defer reader.Close()
+	decoded, err := io.ReadAll(io.LimitReader(reader, maxDecodedScanBytes+1))
+	if len(decoded) > maxDecodedScanBytes {
+		return nil, &RefusedError{msg: "secret guard: decoded gzip content exceeds scan limit"}
+	}
+	if err != nil {
+		return nil, &RefusedError{msg: "secret guard: invalid gzip content refused"}
+	}
+	return decoded, nil
+}
+
+// RefusedError reports content the guard refused: sensitive files, detected
+// credentials, or gzip content that cannot be fully scanned. Unlike a missing or
+// invalid rule catalog, the same bytes under the same rules are refused every time.
 type RefusedError struct{ msg string }
 
 func (e *RefusedError) Error() string { return e.msg }
