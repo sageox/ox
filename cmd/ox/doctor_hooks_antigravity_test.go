@@ -184,9 +184,13 @@ func TestCheckAntigravityHooks_DoctorInstallsHooksAndStatusLine(t *testing.T) {
 // install without naming the broken file.
 func TestCheckAntigravityHooks_UnreadableUserHooks(t *testing.T) {
 	isolateAgy(t, true) // HOME is a temp dir: the real ~/.gemini is never read
+	// os.UserHomeDir reads USERPROFILE on Windows, which isolateAgy leaves set
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	buildAgyAdapter(t)
 	home, err := os.UserHomeDir()
 	require.NoError(t, err)
+	// this test writes a broken hooks file: never into a real home directory
+	require.Equal(t, os.Getenv("HOME"), home, "home must be the isolated temp dir")
 	userHooks := filepath.Join(home, ".gemini", "config", "hooks.json")
 	require.NoError(t, os.MkdirAll(filepath.Dir(userHooks), 0o755))
 	require.NoError(t, os.WriteFile(userHooks, []byte(`{"sageox": {`), 0o600))
