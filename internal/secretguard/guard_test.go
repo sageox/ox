@@ -73,6 +73,76 @@ func TestContextualSecretsAndJSONEncoding(t *testing.T) {
 		t.Fatal("benign Helm field lost")
 	}
 }
+
+func TestJSONPropertyContext(t *testing.T) {
+	for _, tc := range []struct{ key, value string }{
+		{"sentryAuthToken", strings.Repeat("0123456789abcdef", 4)},
+		{"apiKey", "q7W9e2R4t6Y8u1I3o5P0a2S4d6F8g0H2"},
+		// Contextual detection must not depend on a sensitive-name heuristic
+		// or the generic API-key rule's entropy threshold.
+		{"sentry", strings.Repeat("01234567", 8)},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			plain := fmt.Sprintf(`{%q:%q,"region":"us-example-1"}`, tc.key, tc.value)
+			escaped := fmt.Sprintf(`{"\u%04x%s":"\u%04x%s","region":"us-example-1"}`, tc.key[0], tc.key[1:], tc.value[0], tc.value[1:])
+			nested := `{"results":[` + escaped + `]}`
+			encoded, err := json.Marshal(map[string]string{"content": nested})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, input := range []string{plain, escaped, nested, string(encoded)} {
+				out, found := RedactText(input)
+				if len(found) == 0 || strings.Contains(out, tc.value[1:]) || !strings.Contains(out, replacement) {
+					t.Errorf("case %d: contextual credential survived", i)
+				}
+				if !json.Valid([]byte(out)) || !strings.Contains(out, "us-example-1") {
+					t.Errorf("case %d: JSON framing or benign sibling lost", i)
+				}
+				if ValidateContent("raw.jsonl", []byte(input)) == nil {
+					t.Errorf("case %d: publication accepted", i)
+				}
+				if err := ValidateContent("raw.jsonl", []byte(out)); err != nil {
+					t.Errorf("case %d: redacted output rejected: %v", i, err)
+				}
+			}
+		})
+	}
+	benign := `{"apiKey":"documented-placeholder","sentryAuthToken":"<token>","note":"sentry discussion","buildHash":"` + strings.Repeat("0123456789abcdef", 4) + `"}`
+	if out, found := RedactText(benign); out != benign || len(found) != 0 {
+		t.Fatal("benign values changed or a sibling supplied credential context")
+	}
+}
+
+func TestJSONPropertyContextInCatalogDelta(t *testing.T) {
+	rules, err := NewRules([]byte(`[[rules]]
+id = 'contextual-provider'
+regex = 'providerLabel":"(opaque"segment\\tail|documented)"'
+[[rules.allowlists]]
+regexes = ['^documented$']
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Both the key and the quoted/backslashed value need escape normalization.
+	input := `{"provider\u004cabel":"opaque\"segment\\tail","region":"us-example-1"}`
+	if err := ValidateContent("raw.jsonl", []byte(input)); err != nil {
+		t.Fatal("fixture must require the added contextual rule")
+	}
+	for _, s := range []*RuleSet{rules, rules.Delta(Bundled())} {
+		out, found := s.RedactText(input)
+		if !slices.Contains(found, "contextual-provider") || strings.Contains(out, "opaque") || !json.Valid([]byte(out)) {
+			t.Fatal("decoded contextual rule bypassed")
+		}
+		if s.ValidateContent("raw.jsonl", []byte(input)) == nil || s.ValidateContent("raw.jsonl", []byte(out)) != nil {
+			t.Fatal("contextual capture and publication disagree")
+		}
+		benign := `{"providerLabel":"documented"}`
+		if out, found := s.RedactText(benign); out != benign || len(found) != 0 {
+			t.Fatal("contextual scan ignored the rule allowlist")
+		}
+	}
+}
+
 func TestUpstreamKeywordsCannotSuppressBareToken(t *testing.T) {
 	token := "patABCDEFGHIJKLMN." + strings.Repeat("0123456789abcdef", 4)
 	out, names := RedactText("standalone " + token)

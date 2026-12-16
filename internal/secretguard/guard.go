@@ -440,15 +440,8 @@ func (s *RuleSet) redact(text string, found map[string]bool, depth int, values m
 		}
 		indexes := r.expression.FindAllStringSubmatchIndex(out, -1)
 		for i := len(indexes) - 1; i >= 0; i-- {
-			m := indexes[i]
-			a, b := m[0], m[1]
-			if r.group > 0 {
-				a, b = m[2*r.group], m[2*r.group+1]
-			}
-			if a < 0 || b <= a || masked(out[a:b]) || r.entropy > 0 && shannonEntropy(out[a:b]) < r.entropy {
-				continue
-			}
-			if r.excused(out, m[0], m[1], out[a:b]) {
+			a, b := r.secretRange(out, indexes[i])
+			if b <= a {
 				continue
 			}
 			rememberValue(values, out[a:b])
@@ -457,6 +450,50 @@ func (s *RuleSet) redact(text string, found map[string]bool, depth int, values m
 		}
 	}
 	return out
+}
+
+// secretRange applies the same catalog filters to plaintext and decoded JSON
+// property matches. An empty range means the match is not a credential.
+func (r rule) secretRange(text string, m []int) (int, int) {
+	a, b := m[0], m[1]
+	if r.group > 0 {
+		a, b = m[2*r.group], m[2*r.group+1]
+	}
+	if a < 0 || b <= a || masked(text[a:b]) || r.entropy > 0 && shannonEntropy(text[a:b]) < r.entropy {
+		return 0, 0
+	}
+	if r.excused(text, m[0], m[1], text[a:b]) {
+		return 0, 0
+	}
+	return a, b
+}
+
+// sensitiveProperty scans a decoded property and value together. This fragment
+// is only detector input, never output: re-escaping it as JSON could hide a
+// contextual match. The object walk replaces the value and marshals valid JSON.
+func (s *RuleSet) sensitiveProperty(key, value string, found, values map[string]bool) bool {
+	if masked(value) {
+		return false
+	}
+	prefix := `"` + key + `":"`
+	text := prefix + value + `"`
+	lower := unmarkedLower(text)
+	for _, r := range s.rules {
+		if r.expression == nil || !screened(lower, r.keywords) || !screened(lower, r.gate) {
+			continue
+		}
+		for _, m := range r.expression.FindAllStringSubmatchIndex(text, -1) {
+			a, b := r.secretRange(text, m)
+			// A match in the key alone must not redact an unrelated value.
+			if b <= len(prefix) || a >= len(prefix)+len(value) {
+				continue
+			}
+			rememberValue(values, value)
+			found[r.id] = true
+			return true
+		}
+	}
+	return false
 }
 
 // redactHelmEnv pairs by the complete indexed Helm path, never by adjacency or
@@ -542,6 +579,7 @@ func (s *RuleSet) walk(v any, found map[string]bool, depth int, values map[strin
 		// every time instead of one silently overwriting the other.
 		for _, k := range slices.Sorted(maps.Keys(x)) {
 			val := x[k]
+			contextKey := k
 			sensitiveKey := sensitiveName(k)
 			safeKey := s.redact(k, found, depth+1, values)
 			if safeKey != k {
@@ -560,6 +598,9 @@ func (s *RuleSet) walk(v any, found map[string]bool, depth int, values map[strin
 				}
 			}
 			out, c := s.walk(val, found, depth+1, values)
+			if str, ok := out.(string); ok && s.sensitiveProperty(contextKey, str, found, values) {
+				out, c = replacement, true
+			}
 			x[k] = out
 			changed = changed || c
 		}
@@ -580,8 +621,8 @@ func (s *RuleSet) walk(v any, found map[string]bool, depth int, values map[strin
 // when the expression proved no literal, then its allowlists. The keyword
 // fragment is the matched line, so a mention elsewhere in a long session
 // cannot arm a bare-token rule. A JSON record line is left to its decoded
-// strings, already scanned under the same filters, so publication of a JSONL
-// file agrees with capture redacting it entry by entry.
+// strings and property/value pairs, already scanned under the same filters,
+// so publication of a JSONL file agrees with capture redacting it entry by entry.
 func (r rule) excused(text string, start, end int, secret string) bool {
 	if len(r.gate) == 0 && len(r.allowlists) == 0 {
 		return false

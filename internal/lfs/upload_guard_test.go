@@ -2,7 +2,9 @@ package lfs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +14,35 @@ import (
 	"github.com/sageox/ox/internal/secretguard"
 	"github.com/stretchr/testify/require"
 )
+
+func TestJSONPropertyCredentialsRefusedBeforeUpload(t *testing.T) {
+	useBundledSessionRules(t)
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests.Add(1) }))
+	defer server.Close()
+	for _, tc := range []struct{ key, value string }{
+		{"sentryAuthToken", strings.Repeat("0123456789abcdef", 4)},
+		{"apiKey", "q7W9e2R4t6Y8u1I3o5P0a2S4d6F8g0H2"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			plain := fmt.Sprintf(`{%q:%q}`, tc.key, tc.value)
+			escaped := fmt.Sprintf(`{"\u%04x%s":"\u%04x%s"}`, tc.key[0], tc.key[1:], tc.value[0], tc.value[1:])
+			entry, err := json.Marshal(map[string]any{"type": "user", "content": escaped})
+			require.NoError(t, err)
+			jsonl := "{\"type\":\"user\",\"content\":\"ordinary notes\"}\n" + string(entry) + "\n"
+			for _, input := range []string{plain, escaped, jsonl} {
+				err := UploadObject(&Action{Href: server.URL}, []byte(input))
+				var refused *secretguard.RefusedError
+				require.ErrorAs(t, err, &refused)
+				require.NotContains(t, err.Error(), tc.value)
+				redacted, _ := secretguard.RedactText(input)
+				_, err = prepareUploads(context.Background(), map[string][]byte{"raw.jsonl": []byte(redacted)})
+				require.NoError(t, err)
+			}
+		})
+	}
+	require.Zero(t, requests.Load(), "refused JSON must never reach PUT")
+}
 
 func TestEveryUploadBoundaryRefusesSecretsBeforeNetwork(t *testing.T) {
 	for _, name := range []string{"single-blob", "single-object", "batch-upload", "batch-existing", "recovery", "recovery-direct"} {
