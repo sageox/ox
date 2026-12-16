@@ -581,14 +581,25 @@ func (r *Redactor) redactPatterns(input string) (string, map[string]bool) {
 		}
 
 		matched := false
-		output = p.Pattern.ReplaceAllStringFunc(output, func(match string) string {
+		spans := patternMatchSpans(p, output)
+		if len(spans) == 0 {
+			continue
+		}
+		var builder strings.Builder
+		last := 0
+		for _, span := range spans {
+			match := output[span[0]:span[1]]
 			if matchSkipped(match, p.SkipIf) {
-				return match
+				continue
 			}
+			builder.WriteString(output[last:span[0]])
+			builder.WriteString(p.Redact)
+			last = span[1]
 			matched = true
-			return p.Redact
-		})
+		}
 		if matched {
+			builder.WriteString(output[last:])
+			output = builder.String()
 			foundMap[p.Name] = true
 		}
 	}
@@ -616,7 +627,7 @@ func (r *Redactor) RedactStringWithDetails(input string) (output string, results
 		}
 
 		// find all matches with positions; record only those not skipped
-		matches := p.Pattern.FindAllStringIndex(output, -1)
+		matches := patternMatchSpans(p, output)
 		for _, match := range matches {
 			matched := output[match[0]:match[1]]
 			if matchSkipped(matched, p.SkipIf) {
@@ -629,12 +640,7 @@ func (r *Redactor) RedactStringWithDetails(input string) (output string, results
 			})
 		}
 
-		output = p.Pattern.ReplaceAllStringFunc(output, func(match string) string {
-			if matchSkipped(match, p.SkipIf) {
-				return match
-			}
-			return p.Redact
-		})
+		output = replacePatternMatches(output, matches, p.Redact, p.SkipIf)
 	}
 
 	var mandatory []string
@@ -968,8 +974,9 @@ func (r *Redactor) guardWithLegacy(input string, keys [][2]int) (string, map[str
 		if pattern.Pattern == nil || !pattern.MatchesKeyword(lower) || !secretguard.IsFixedRedactionMarker(pattern.Redact) {
 			continue
 		}
-		for _, span := range pattern.Pattern.FindAllStringIndex(input, -1) {
-			if span[0] == span[1] || matchSkipped(input[span[0]:span[1]], pattern.SkipIf) || overlapsAny(span, keys) {
+		for _, span := range patternMatchSpans(pattern, input) {
+			match := input[span[0]:span[1]]
+			if span[0] == span[1] || matchSkipped(match, pattern.SkipIf) || overlapsAny(span, keys) {
 				continue
 			}
 			overlap := false
@@ -1001,6 +1008,265 @@ func (r *Redactor) guardWithLegacy(input string, keys [][2]int) (string, map[str
 	}
 	return output, found, details
 }
+
+var connectionSchemes = []string{
+	"mongodb+srv://",
+	"mongodb://",
+	"postgresql://",
+	"postgres://",
+	"mysql://",
+	"redis://",
+	"amqp://",
+	"mssql://",
+}
+
+var jsonFieldBoundaryPattern = regexp.MustCompile(`,\s*(?:\\{1,8}[ntr]\\{0,8})*\s*\\{0,8}"(?:\\.|[^"\\])*?\\{0,8}"\s*:`)
+
+// patternMatchSpans avoids parsing arbitrary tool output as JSON. A single
+// scan keeps passwordless URLs from borrowing a later field's @ sign.
+func patternMatchSpans(pattern SecretPattern, input string) [][]int {
+	if pattern.Name != "connection_string" {
+		return pattern.Pattern.FindAllStringIndex(input, -1)
+	}
+
+	boundaries := connectionFieldBoundaryIndex(input)
+	var spans [][]int
+	for scan := 0; scan < len(input); {
+		start := nextConnectionScheme(input, scan)
+		if start < 0 {
+			break
+		}
+		end, resume, ok := connectionStringEnd(input, start, boundaries)
+		if ok {
+			spans = append(spans, []int{start, end})
+			scan = end
+		} else {
+			scan = resume
+		}
+	}
+	return spans
+}
+
+func nextConnectionScheme(input string, start int) int {
+	for i := start; i < len(input); i++ {
+		if isConnectionSchemeAt(input, i) {
+			return i
+		}
+	}
+	return -1
+}
+
+func isConnectionSchemeAt(input string, position int) bool {
+	for _, scheme := range connectionSchemes {
+		if len(input)-position >= len(scheme) && strings.EqualFold(input[position:position+len(scheme)], scheme) {
+			return true
+		}
+	}
+	return false
+}
+
+func connectionStringEnd(input string, start int, boundaries map[int]struct{}) (int, int, bool) {
+	schemeEnd := start
+	for schemeEnd < len(input) && input[schemeEnd] != ':' {
+		schemeEnd++
+	}
+	if schemeEnd+2 >= len(input) || input[schemeEnd:schemeEnd+3] != "://" {
+		return 0, start + 1, false
+	}
+
+	userInfoStart := schemeEnd + 3
+	braces := 0
+	colon, at := -1, -1
+	resume := len(input)
+	checkedPreAtPrefix := false
+	passwordlessPrefix := false
+	for i := userInfoStart; i < len(input); i++ {
+		c := input[i]
+		if i > userInfoStart && at < 0 && isConnectionSchemeAt(input, i) {
+			return 0, i, false
+		}
+		if c == '\\' && i+1 < len(input) && input[i+1] != '@' {
+			if strings.ContainsRune("nrt", rune(input[i+1])) && looksLikePasswordlessAuthority(input[userInfoStart:i]) {
+				return 0, i + 2, false
+			}
+			if strings.ContainsRune("/?#", rune(input[i+1])) {
+				return 0, i + 2, false
+			}
+			i++
+			continue
+		}
+		switch c {
+		case '/', '?', '#':
+			if at < 0 {
+				// These characters normally end a URL authority, but malformed
+				// pasted credentials can contain them unescaped in the password.
+				// Keep scanning those candidates so a later @ still gets redacted.
+				if !checkedPreAtPrefix {
+					checkedPreAtPrefix = true
+					passwordlessPrefix = colon < userInfoStart || looksLikePasswordlessAuthority(input[userInfoStart:i])
+				}
+				if passwordlessPrefix {
+					return 0, i + 1, false
+				}
+				continue
+			}
+			resume = i + 1
+			goto authorityEnd
+		case '{', '[':
+			braces++
+		case '}', ']':
+			if braces > 0 {
+				braces--
+			}
+		case ',':
+			if _, ok := boundaries[i]; braces == 0 && ok {
+				return 0, i + 1, false
+			}
+		case '\n', '\r', '"', '\'':
+			if c == '"' && i+1 < len(input) && input[i+1] != ',' && input[i+1] != '}' && input[i+1] != ']' {
+				continue
+			}
+			if c == '\'' && i+1 < len(input) && input[i+1] != ',' && input[i+1] != '}' && input[i+1] != ']' {
+				continue
+			}
+			resume = i + 1
+			goto authorityEnd
+		case ' ', '\t':
+			if i == userInfoStart || input[i-1] != '\\' {
+				// Once a credential delimiter is found, whitespace ends the
+				// authority so a later email's @ cannot be mistaken for userinfo.
+				if colon >= userInfoStart && at > colon {
+					resume = i + 1
+					goto authorityEnd
+				}
+				// Preserve legacy passwords with spaces, but detect a passwordless
+				// host:port followed by prose only once. Rechecking the growing
+				// prefix at every space made long tool output quadratic.
+				if !checkedPreAtPrefix && colon >= userInfoStart {
+					checkedPreAtPrefix = true
+					passwordlessPrefix = looksLikePasswordlessAuthority(input[userInfoStart:i])
+				}
+				if passwordlessPrefix {
+					return 0, i + 1, false
+				}
+			}
+		case ':':
+			if colon < 0 {
+				colon = i
+			}
+		case '@':
+			at = i
+		}
+	}
+authorityEnd:
+	if colon < userInfoStart || at <= colon || at+1 >= len(input) {
+		return 0, resume, false
+	}
+	hostStart := at + 1
+	hostEnd := hostStart
+	for hostEnd < len(input) {
+		switch input[hostEnd] {
+		case '/', '?', '#', ',', '"', '\'', ' ', '\t', '\r', '\n', '}', ']':
+			goto hostDone
+		}
+		hostEnd++
+	}
+hostDone:
+	if hostEnd == hostStart {
+		return 0, hostEnd + 1, false
+	}
+	end := hostEnd
+	for end < len(input) {
+		switch input[end] {
+		case '"', '\'', ' ', '\t', '\r', '\n', ',', '}', ']':
+			if input[end] == '"' {
+				end = escapedQuoteStart(input, end)
+			}
+			return end, end, true
+		}
+		end++
+	}
+	return end, end, true
+}
+
+func looksLikePasswordlessAuthority(authority string) bool {
+	if strings.ContainsAny(authority, "/?#") {
+		return true
+	}
+	colon := strings.LastIndexByte(authority, ':')
+	if colon < 0 {
+		return strings.Contains(authority, ".") || strings.EqualFold(authority, "localhost")
+	}
+	if colon == len(authority)-1 || (!strings.ContainsAny(authority[:colon], ".") && !strings.EqualFold(authority[:colon], "localhost")) {
+		return false
+	}
+	for i := colon + 1; i < len(authority); i++ {
+		if authority[i] < '0' || authority[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func escapedQuoteStart(input string, quote int) int {
+	// Keep the escape when a URL ends inside a JSON-escaped string.
+	start := quote
+	for start > 0 && input[start-1] == '\\' {
+		start--
+	}
+	if (quote-start)%2 == 1 {
+		return start
+	}
+	return quote
+}
+
+func connectionFieldBoundaryIndex(input string) map[int]struct{} {
+	// The value check rejects JSON-shaped text with an invalid field value.
+	result := make(map[int]struct{})
+	for _, match := range jsonFieldBoundaryPattern.FindAllStringIndex(input, -1) {
+		i := match[1]
+		for i < len(input) {
+			switch input[i] {
+			case ' ', '\t', '\r', '\n':
+				i++
+			case '\\':
+				if i+1 < len(input) && strings.ContainsRune("nrt", rune(input[i+1])) {
+					i += 2
+				} else {
+					i++
+				}
+			default:
+				goto valueStart
+			}
+		}
+
+	valueStart:
+		if i < len(input) && strings.ContainsRune("\"{[-0123456789tfn", rune(input[i])) {
+			result[match[0]] = struct{}{}
+		}
+	}
+	return result
+}
+
+func replacePatternMatches(input string, spans [][]int, replacement string, skipIf []string) string {
+	var builder strings.Builder
+	last := 0
+	for _, span := range spans {
+		match := input[span[0]:span[1]]
+		if matchSkipped(match, skipIf) {
+			continue
+		}
+		builder.WriteString(input[last:span[0]])
+		builder.WriteString(replacement)
+		last = span[1]
+	}
+	if last == 0 {
+		return input
+	}
+	builder.WriteString(input[last:])
+	return builder.String()
+}
+
 func (r *Redactor) redactStructuredMapWithLegacy(data map[string]any) bool {
 	encoded, err := json.Marshal(data)
 	if err != nil {
