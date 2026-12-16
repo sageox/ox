@@ -28,8 +28,10 @@ func TestCheckAntigravityStatusLine(t *testing.T) {
 		current = `{"statusLine":{"type":"command","command":"` + constants.OxStatuslineCommandAntigravity + `","padding":0,"enabled":true,"stack_with_default":true},"model":"gemini-3-pro"}`
 		stale   = `{"statusLine":{"type":"command","command":"ox statusline","padding":2},"model":"gemini-3-pro"}`
 		foreign = `{"statusLine":{"type":"command","command":"starship statusline"},"model":"gemini-3-pro"}`
-		none    = `{"model":"gemini-3-pro","futureSetting":{"nested":[1]}}`
-		broken  = `{"statusLine": {`
+		// a coworker's own command that also calls ox is theirs, not ox's
+		composite = `{"statusLine":{"type":"command","command":"starship prompt; ox statusline"},"model":"gemini-3-pro"}`
+		none      = `{"model":"gemini-3-pro","futureSetting":{"nested":[1]}}`
+		broken    = `{"statusLine": {`
 	)
 
 	tests := []struct {
@@ -61,6 +63,8 @@ func TestCheckAntigravityStatusLine(t *testing.T) {
 
 		{name: "foreign", file: foreign, want: agyResult{passed: true, message: "custom statusLine kept"}, after: agyhooks.StatusLineForeign, keepFile: true},
 		{name: "foreign, fix", file: foreign, fix: true, want: agyResult{passed: true, message: "custom statusLine kept"}, after: agyhooks.StatusLineForeign, keepFile: true},
+		{name: "composite with ox, fix", file: composite, fix: true, want: agyResult{passed: true, message: "custom statusLine kept"}, after: agyhooks.StatusLineForeign, keepFile: true},
+		{name: "off, composite with ox, fix", file: composite, off: true, fix: true, want: agyResult{passed: true, message: "custom statusLine kept"}, after: agyhooks.StatusLineForeign, keepFile: true},
 		{name: "off, foreign, fix", file: foreign, off: true, fix: true, want: agyResult{passed: true, message: "custom statusLine kept"}, after: agyhooks.StatusLineForeign, keepFile: true},
 
 		{name: "off, absent", file: none, off: true, want: agyResult{passed: true, message: "statusline on to show it"}, after: agyhooks.StatusLineMissing, keepFile: true},
