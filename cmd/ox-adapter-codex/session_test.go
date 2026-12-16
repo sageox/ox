@@ -297,6 +297,22 @@ func TestFindCodexSession_PrefersExactCWDBeforeSubdirectoryFallback(t *testing.T
 			}
 		})
 	}
+
+	// A session recorded through a symlink alias to repoRoot still has root priority.
+	symlinkRoot := filepath.Join(t.TempDir(), "current")
+	if err := os.Symlink(repo, symlinkRoot); err != nil {
+		t.Fatal(err)
+	}
+	symlinkSession := filepath.Join(sessionsDir, "symlink-root.jsonl")
+	writeCodexSession(t, symlinkSession, "symlink-root-thread", symlinkRoot)
+	later := now.Add(time.Minute)
+	if err := os.Chtimes(symlinkSession, later, later); err != nil {
+		t.Fatal(err)
+	}
+	got, err := findCodexSession(repo, "OxMissing", "", "")
+	if err != nil || got != symlinkSession {
+		t.Fatalf("symlinked root priority = %q, %v; want %q", got, err, symlinkSession)
+	}
 }
 
 func TestFindCodexSession_DefersAmbiguousSubdirectoryFallback(t *testing.T) {

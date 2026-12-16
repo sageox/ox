@@ -451,10 +451,17 @@ func findCodexSession(repoRoot, agentID, since, agentSessionID string) (string, 
 	}
 
 	// Preserve the exact-CWD timestamp fallback: a newer conversation in a
-	// subdirectory must not displace a session recorded at the lookup root.
+	// subdirectory must not displace a session recorded at the lookup root
+	// (including when the root was reached via a symlink alias).
+	resolvedRoot, rootErr := filepath.EvalSymlinks(repoRoot)
 	for _, c := range cwdMatches {
 		if c.cwd == repoRoot {
 			return c.path, nil
+		}
+		if rootErr == nil {
+			if resolvedCWD, err := filepath.EvalSymlinks(c.cwd); err == nil && resolvedCWD == resolvedRoot {
+				return c.path, nil
+			}
 		}
 	}
 	if len(cwdMatches) > 1 {
