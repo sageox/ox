@@ -86,7 +86,8 @@ type oxCall struct {
 }
 
 // findOxCall finds the first invocation of the `ox` subcommand named by
-// prefix ("ox plan view") in cmd. The binary may be named by path (./bin/ox),
+// prefix ("ox plan view") in cmd. ox must be in command position, so
+// `echo ox query auth` is not a query. The binary may be named by path (./bin/ox),
 // and an agent id may sit between `agent` and its subcommand
 // (`ox agent Ox1a2b team-ctx` matches "ox agent team-ctx").
 func findOxCall(cmd, prefix string) (oxCall, bool) {
@@ -96,7 +97,7 @@ func findOxCall(cmd, prefix string) (oxCall, bool) {
 	}
 	words := lexShell(cmd)
 	for i, w := range words {
-		if w.sep || filepath.Base(w.text) != "ox" {
+		if w.sep || filepath.Base(w.text) != "ox" || !atCommandPosition(words, i) {
 			continue
 		}
 		j, ok := matchSubcommand(words, i+1, want[1:])
@@ -114,6 +115,39 @@ func findOxCall(cmd, prefix string) (oxCall, bool) {
 		return call, true
 	}
 	return oxCall{}, false
+}
+
+// atCommandPosition reports whether words[i] is the command of its simple
+// command: only shell keywords, `VAR=value` words and `env` precede it since
+// the last separator. Anything else makes it an argument (`echo ox query x`).
+func atCommandPosition(words []shellWord, i int) bool {
+	for k := i - 1; k >= 0 && !words[k].sep; k-- {
+		t := words[k].text
+		if !commandPrefixWords[t] && !isAssignmentWord(t) {
+			return false
+		}
+	}
+	return true
+}
+
+// commandPrefixWords may precede a command without being it.
+var commandPrefixWords = map[string]bool{
+	"if": true, "then": true, "else": true, "elif": true, "do": true, "while": true,
+	"until": true, "!": true, "time": true, "{": true, "(": true, "env": true,
+}
+
+// isAssignmentWord reports a `NAME=value` word.
+func isAssignmentWord(t string) bool {
+	eq := strings.IndexByte(t, '=')
+	if eq <= 0 {
+		return false
+	}
+	for j, c := range t[:eq] {
+		if c != '_' && (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (j == 0 || c < '0' || c > '9') {
+			return false
+		}
+	}
+	return true
 }
 
 // matchSubcommand matches want against words from index j, allowing one

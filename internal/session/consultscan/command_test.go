@@ -52,6 +52,11 @@ func TestFindOxCall(t *testing.T) {
 		{"flag is not an agent id", "ox agent --json team-ctx", "ox agent team-ctx", false, nil},
 		{"separator inside subcommand", "ox plan && view", "ox plan view", false, nil},
 		{"command ends early", "ox plan", "ox plan view", false, nil},
+		{"ox as an echo argument is not a call", "echo ox query auth", "ox query", false, nil},
+		{"ox as a later argument is not a call", "printf '%s' x ox plan view slug", "ox plan view", false, nil},
+		{"argument ox skipped, real call after separator found", "echo ox plan view a && ox plan view b", "ox plan view", true, []string{"b"}},
+		{"after keywords and assignments", "if OX_X=1 env ox plan view slug; then :; fi", "ox plan view", true, []string{"slug"}},
+		{"after a path-qualified binary", "./bin/ox plan view slug", "ox plan view", true, []string{"slug"}},
 		{"prefix not starting with ox", "git log", "git log", false, nil},
 		{"empty prefix", "ox", "", false, nil},
 	}

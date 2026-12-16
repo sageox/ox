@@ -243,23 +243,55 @@ var shellNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // ClassifyCommandAll classifies every ox call in a shell line, in order —
 // `date; ox conversation show <id>` is one call, though ClassifyCommand,
-// which needs ox first, sees none. Non-ox commands are skipped, a command
-// after `||` is skipped as a fallback that normally does not run, and an ox
-// call inside `for NAME in W…; do … done` that names $NAME is counted once per
-// loop word. An unresolvable variable stays literal and so never becomes a
-// Ref. Nothing classifiable yields nil.
+// which needs ox first, sees none. Non-ox commands are skipped. A command that
+// is an alternative which normally does not run is skipped too: one after
+// `||`, and the `elif`/`else` arms of an `if`, so a line that reads one plan
+// in each arm counts the one it reads when its condition holds. An ox call
+// inside `for NAME in W…; do … done` that names $NAME is counted once per loop
+// word, the body in order for each word. An unresolvable variable stays
+// literal and so never becomes a Ref. Nothing classifiable yields nil.
 func ClassifyCommandAll(command string) []Activity {
 	var (
-		out       []Activity
-		loopVar   string   // the one loop level expanded; "" outside a loop
-		loopWords []string // nil when the word list is not literal
-		depth     int      // for-loop nesting; only depth 1 is expanded
+		out   []Activity
+		depth int        // for-loop nesting; only depth 1 is expanded
+		loop  *shellLoop // the depth-1 loop with a literal word list, if any
+		arms  []bool     // per open `if`: true once its elif/else is reached
 	)
-	for _, c := range splitSimpleCommands(command) {
+	add := func(args []string) {
 		if len(out) >= maxActivitiesPerLine {
-			break
+			return
 		}
-		words := stripKeywordsAndAssignments(c.words)
+		if act, ok := classifyOxArgs(args); ok {
+			out = append(out, act)
+		}
+	}
+	flush := func() {
+		if loop == nil {
+			return
+		}
+		for i, w := range loop.words {
+			for _, args := range loop.body {
+				switch {
+				case usesVar(args, loop.name):
+					add(substituteVar(args, loop.name, w))
+				case i == 0: // names no loop word: counted once
+					add(args)
+				}
+			}
+		}
+		loop = nil
+	}
+	for _, c := range splitSimpleCommands(command) {
+		words := stripKeywordsAndAssignments(c.words, func(kw string) {
+			switch kw {
+			case "if":
+				arms = append(arms, false)
+			case "elif", "else":
+				if len(arms) > 0 {
+					arms[len(arms)-1] = true
+				}
+			}
+		})
 		if len(words) == 0 {
 			continue
 		}
@@ -267,7 +299,9 @@ func ClassifyCommandAll(command string) []Activity {
 		case "for":
 			depth++
 			if depth == 1 && len(words) >= 3 && words[2] == "in" && shellNameRe.MatchString(words[1]) {
-				loopVar, loopWords = words[1], literalLoopWords(words[3:])
+				if lw := literalLoopWords(words[3:]); lw != nil {
+					loop = &shellLoop{name: words[1], words: lw}
+				}
 			}
 			continue
 		case "done":
@@ -275,40 +309,55 @@ func ClassifyCommandAll(command string) []Activity {
 				depth--
 			}
 			if depth == 0 {
-				loopVar, loopWords = "", nil
+				flush()
+			}
+			continue
+		case "fi":
+			if len(arms) > 0 {
+				arms = arms[:len(arms)-1]
 			}
 			continue
 		}
-		if c.afterOr || path.Base(words[0]) != "ox" {
+		if c.afterOr || inAlternativeArm(arms) || path.Base(words[0]) != "ox" {
 			continue
 		}
-		args := words[1:]
-		if loopVar != "" && loopWords != nil && usesVar(args, loopVar) {
-			for _, w := range loopWords {
-				if len(out) >= maxActivitiesPerLine {
-					break
-				}
-				if act, ok := classifyOxArgs(substituteVar(args, loopVar, w)); ok {
-					out = append(out, act)
-				}
-			}
+		if loop != nil {
+			loop.body = append(loop.body, words[1:])
 			continue
 		}
-		if act, ok := classifyOxArgs(args); ok {
-			out = append(out, act)
-		}
+		add(words[1:])
 	}
+	flush() // a loop the line never closed
 	return out
 }
 
+// shellLoop is a `for NAME in W…` loop whose body's ox calls are expanded
+// once per word when the loop closes.
+type shellLoop struct {
+	name  string
+	words []string
+	body  [][]string // the ox args of each ox call in the body, in order
+}
+
+func inAlternativeArm(arms []bool) bool {
+	for _, alt := range arms {
+		if alt {
+			return true
+		}
+	}
+	return false
+}
+
 // stripKeywordsAndAssignments drops leading shell keywords, `VAR=value`
-// words and `env`, in any order (`if FOO=1 ox status`).
-func stripKeywordsAndAssignments(words []string) []string {
+// words and `env`, in any order (`if FOO=1 ox status`), reporting each
+// keyword dropped to onKeyword.
+func stripKeywordsAndAssignments(words []string, onKeyword func(string)) []string {
 	for range maxShellKeywordStrips {
 		words = stripAssignments(words)
 		if len(words) == 0 || !shellKeywords[words[0]] {
 			return words
 		}
+		onKeyword(words[0])
 		words = words[1:]
 	}
 	return words
@@ -363,7 +412,8 @@ func stripAssignments(words []string) []string {
 // splitCommands tokenizes a shell line into simple commands. Quotes and
 // backslash escapes are honored; `&&`, `||`, `;`, `&` and newlines separate
 // commands; everything after a `|` in a command is dropped (pipe tail); and
-// redirections (`>`, `>>`, `<`, `2>&1`, `&>`) are removed with their targets.
+// redirections (`>`, `>>`, `<`, `2>&1`, `&>`) are removed with their targets;
+// a here-document's body (`<<EOF` … `EOF`) is data and yields no command.
 // It is a classifier, not a shell: subshells and substitutions stay literal.
 func splitCommands(line string) [][]string {
 	split := splitSimpleCommands(line)
@@ -389,8 +439,11 @@ func splitSimpleCommands(line string) []simpleCommand {
 		cur       []string
 		word      strings.Builder
 		inWord    bool
-		piped     bool // inside a pipe tail: drop words until the next separator
-		skipNext  bool // next word is a redirection target
+		piped     bool      // inside a pipe tail: drop words until the next separator
+		skipNext  bool      // next word is a redirection target
+		hereNext  bool      // ...and it is a here-document delimiter
+		hereStrip bool      // that here-document is `<<-`: its lines may be tab-indented
+		heredocs  []hereDoc // here-documents whose bodies start at the next newline
 		runes     = []rune(line)
 		emitWord  func()
 		endSimple func()
@@ -405,6 +458,10 @@ func splitSimpleCommands(line string) []simpleCommand {
 		switch {
 		case skipNext:
 			skipNext = false
+			if hereNext {
+				heredocs = append(heredocs, hereDoc{delim: w, stripTabs: hereStrip})
+				hereNext = false
+			}
 		case piped:
 		default:
 			cur = append(cur, w)
@@ -419,6 +476,7 @@ func splitSimpleCommands(line string) []simpleCommand {
 		cur = nil
 		piped = false
 		skipNext = false
+		hereNext = false
 	}
 	redirect := func(i int) int {
 		// A pending all-digit word is a file descriptor ("2>"), not an argument.
@@ -430,6 +488,14 @@ func splitSimpleCommands(line string) []simpleCommand {
 		j := i + 1
 		if j < len(runes) && runes[j] == runes[i] { // >> or <<
 			j++
+			// << (not the <<< here-string) opens a here-document.
+			if runes[i] == '<' && (j >= len(runes) || runes[j] != '<') {
+				hereNext = true
+				hereStrip = j < len(runes) && runes[j] == '-'
+				if hereStrip {
+					j++
+				}
+			}
 		}
 		if j < len(runes) && runes[j] == '&' { // >&1
 			j++
@@ -467,8 +533,12 @@ func splitSimpleCommands(line string) []simpleCommand {
 				inWord = true
 				word.WriteRune(runes[i])
 			}
-		case ';', '\n':
+		case ';':
 			endSimple()
+		case '\n':
+			endSimple()
+			i = skipHereDocBodies(runes, i, heredocs)
+			heredocs = nil
 		case '&':
 			if i+1 < len(runes) && runes[i+1] == '>' { // &> file
 				emitWord()
@@ -499,6 +569,38 @@ func splitSimpleCommands(line string) []simpleCommand {
 	}
 	endSimple()
 	return cmds
+}
+
+// hereDoc is a pending here-document: its delimiter word (quotes removed)
+// and whether `<<-` lets its lines, delimiter included, be tab-indented.
+type hereDoc struct {
+	delim     string
+	stripTabs bool
+}
+
+// skipHereDocBodies skips the bodies of docs, which start after the newline
+// at runes[nl], and returns the index of the newline that ends the last
+// delimiter line (or the end of input when one is never closed). A body is
+// data, not commands: `ox plan view x` written into a file never runs.
+func skipHereDocBodies(runes []rune, nl int, docs []hereDoc) int {
+	i := nl
+	for _, d := range docs {
+		for i < len(runes) {
+			end := i + 1
+			for end < len(runes) && runes[end] != '\n' {
+				end++
+			}
+			text := strings.TrimRight(string(runes[i+1:end]), "\r")
+			if d.stripTabs {
+				text = strings.TrimLeft(text, "\t")
+			}
+			i = end
+			if text == d.delim {
+				break
+			}
+		}
+	}
+	return i
 }
 
 func isDigits(s string) bool {

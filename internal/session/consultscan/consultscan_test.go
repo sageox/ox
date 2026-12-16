@@ -299,3 +299,19 @@ func TestScan_TagsAntigravityCommandLine(t *testing.T) {
 		})
 	}
 }
+
+// TestScan_IgnoresOxAsAnArgument keeps a printed or written ox example from
+// being tagged as a consultation. Failure prevented: Antigravity's
+// `echo ox query auth` (now that its CommandLine is read) records a search
+// that never ran.
+func TestScan_IgnoresOxAsAnArgument(t *testing.T) {
+	for _, input := range []string{
+		`{"CommandLine":"echo ox query auth"}`,
+		`{"CommandLine":"\"printf '%s' ox code search auth\""}`,
+		`{"command":"echo ox agent team-ctx && ls"}`,
+	} {
+		if got := Scan([]Entry{{ToolName: "run_command", ToolInput: input}}, testRoots()); len(got) != 0 {
+			t.Errorf("%s: tagged %d consultations, want 0", input, len(got))
+		}
+	}
+}

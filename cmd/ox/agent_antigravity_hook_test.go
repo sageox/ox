@@ -280,6 +280,12 @@ func TestRunAntigravityAgentHook_PostToolUseCountsOxReadsOnStatusline(t *testing
 			0, 1, "● ox  1 plan\n"},
 		{"transcript-style JSON string literal", `"ox conversation show ` + cnvB + `"`,
 			1, 0, "● ox  1 discussion\n"},
+		{"if/else reads one plan per arm: only the then arm counts",
+			"if test -f local.flag; then ox plan view local-plan; else ox plan view default-plan; fi",
+			0, 1, "● ox  1 plan\n"},
+		{"here-document example is written, not run",
+			"cat >README.md <<'EOF'\nox plan view auth-plan\nEOF\nox conversation show " + cnvA,
+			1, 0, "● ox  1 discussion\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
