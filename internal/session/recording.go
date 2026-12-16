@@ -355,6 +355,19 @@ type RecordingState struct {
 	// round-trip unchanged.
 	TurnCount int `json:"turn_count,omitempty"`
 
+	// PromptsSeen counts the prompts a person sent while this recording ran
+	// unpaused, as the agent's own prompt hook reported them (CountPrompt).
+	// Finalize compares it with the user turns the recording holds: a reader
+	// that drops a record shape writes a smaller session, not an error, and
+	// this count is the only thing that knows how many there should be.
+	// Counts only, never prompt text or hashes. LastPromptAt and
+	// LastPromptSize (the last counted prompt's byte length) let CountPrompt
+	// skip a second copy of the same hook. omitempty so older .recording.json
+	// files round-trip unchanged.
+	PromptsSeen    int        `json:"prompts_seen,omitempty"`
+	LastPromptAt   *time.Time `json:"last_prompt_at,omitempty"`
+	LastPromptSize int        `json:"last_prompt_size,omitempty"`
+
 	// DraftPublishedAt is set only after a draft placeholder has actually been
 	// handed off — the daemon accepted the IPC, or the local commit landed.
 	// Nil alongside a non-zero DraftPublishedTurn is the "we tried and it
