@@ -33,9 +33,11 @@ import (
 const teamItemMetaMaxBytes = 64 << 10
 
 // recordTeamFileRead counts a plan or discussion the AI coworker opened as a
-// file. Best-effort: every failure is logged at debug and counts nothing.
+// file. Best-effort: every failure is logged at debug and counts nothing. A
+// read the harness reports as failed (Antigravity sets ToolError) counts
+// nothing: the AI coworker never received the content.
 func recordTeamFileRead(projectRoot, agentID string, input *agentx.HookInput) {
-	if input == nil || projectRoot == "" || agentID == "" {
+	if input == nil || input.ToolError != "" || projectRoot == "" || agentID == "" {
 		return
 	}
 	// Cheap exit: decided from the tool call alone, before any config,

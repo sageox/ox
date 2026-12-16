@@ -458,7 +458,7 @@ func classify(path string, roots Roots) (root, refType string) {
 // ledgerRefType classifies a read inside the ledger. Session recordings live
 // under sessions/; everything else (plans, data) is a doc for now.
 func ledgerRefType(path, ledger string) string {
-	rel := relOrBase(ledger, path)
+	rel := filepath.ToSlash(relOrBase(ledger, path)) // Windows: native separators
 	switch {
 	case strings.HasPrefix(rel, "sessions/"):
 		return "session"
@@ -471,7 +471,7 @@ func ledgerRefType(path, ledger string) string {
 
 // teamContextRefType classifies a read inside a team-context repo by subpath.
 func teamContextRefType(path, tc string) string {
-	rel := relOrBase(tc, path)
+	rel := filepath.ToSlash(relOrBase(tc, path)) // Windows: native separators
 	switch {
 	case strings.HasPrefix(rel, "discussions/"):
 		return "discussion"

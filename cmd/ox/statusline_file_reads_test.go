@@ -404,3 +404,47 @@ func TestTeamFileRead_AntigravityHookShowsOnStatusline(t *testing.T) {
 
 	assert.Equal(t, "● ox  1 discussion · 1 plan\n", fileReadStatusline(t, f.root, sid))
 }
+
+// TestTeamFileRead_FailedReadCountsNothing runs a read the harness reports as
+// failed through the real hook entries. Failure prevented: the status line
+// credits a plan or discussion the AI coworker never received, because its
+// metadata was readable even though the read itself errored.
+func TestTeamFileRead_FailedReadCountsNothing(t *testing.T) {
+	const sid = "7d6839f2-51fc-40e4-b601-0000f11e0002"
+	tests := []struct {
+		name string
+		run  func(t *testing.T, f *fileReadFixture, path string)
+	}{
+		{"antigravity read_file with an error", func(t *testing.T, f *fileReadFixture, path string) {
+			literal, err := json.Marshal(path)
+			require.NoError(t, err)
+			raw, err := json.Marshal(map[string]any{
+				"conversationId": sid,
+				"cwd":            f.root,
+				"hookEventName":  "PostToolUse",
+				"toolCall": map[string]any{
+					"id": "call_failed", "name": "read_file",
+					"args": map[string]any{"Path": string(literal)},
+				},
+				"error": "made-up read failure",
+			})
+			require.NoError(t, err)
+			var out bytes.Buffer
+			require.NoError(t, runAntigravityAgentHook("PostToolUse", &agentx.HookInput{RawBytes: raw}, &out))
+		}},
+		{"claude code Read with a tool error", func(t *testing.T, f *fileReadFixture, path string) {
+			in := claudeReadInput(t, sid, path)
+			in.ToolError = "made-up read failure"
+			afterTool(t, f.root, in)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFileReadFixture(t)
+			require.NoError(t, WriteSessionMarker(&SessionMarker{AgentID: fileReadAgentID, AgentSessionID: sid, PrimedAt: time.Now()}))
+			p := writePlan(t, f.ledger, "2026-11-02-auth-rollout", "auth-rollout")
+			tt.run(t, f, filepath.Join(p, "plan.md"))
+			assert.NoFileExists(t, oxactivity.StatePath(f.root, oxactivity.StateKey(fileReadAgentID, sid)))
+		})
+	}
+}

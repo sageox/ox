@@ -2,6 +2,7 @@ package consultscan
 
 import (
 	"encoding/json"
+	"runtime"
 	"testing"
 )
 
@@ -82,6 +83,33 @@ func TestExtractPath_KeysIgnoreCaseAndUnwrapLiterals(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := extractPath(tt.input); got != tt.want {
 				t.Fatalf("extractPath(%s) = %q, want %q", tt.input, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestReadTarget_ClassifiesNativeWindowsPaths reads a plan and a discussion by
+// their native Windows paths. Failure prevented: on Windows the relative path
+// keeps its backslashes, so a plan or discussion is classified as a generic
+// doc and never reaches the status line. Windows only: elsewhere a backslash
+// is an ordinary file-name character, so the case cannot be expressed.
+func TestReadTarget_ClassifiesNativeWindowsPaths(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("native Windows separators exist only on Windows")
+	}
+	roots := Roots{Ledger: `C:\x\ledger`, TeamContext: []string{`C:\x\team`}}
+	tests := []struct {
+		name, path, wantRel, wantRefType string
+	}{
+		{"plan", `C:\x\ledger\data\plans\2026-11-02-p\plan.md`, "data/plans/2026-11-02-p/plan.md", "plan"},
+		{"discussion", `C:\x\team\discussions\d1\transcript.vtt`, "discussions/d1/transcript.vtt", "discussion"},
+		{"session", `C:\x\ledger\sessions\s1\raw.jsonl`, "sessions/s1/raw.jsonl", "session"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, rel, refType, ok := ReadTarget("Read", readInput(tt.path), roots)
+			if !ok || rel != tt.wantRel || refType != tt.wantRefType {
+				t.Fatalf("got (%q, %q, %v), want (%q, %q, true)", rel, refType, ok, tt.wantRel, tt.wantRefType)
 			}
 		})
 	}
