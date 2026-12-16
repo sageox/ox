@@ -35,7 +35,7 @@ export interface PointerLayer {
 // What is not the plan's own: marks the review layer paints in, and markup
 // that never renders. anchorText leaves out the same.
 const SKIP = '.rev-glyph, script, style, noscript, template';
-const STEP = 50; // ms between captures of a moving pointer
+const STEP = 33; // ms between captures of a moving pointer (about 30 a second)
 const NOWHERE = '[null,null]'; // no pointer over the document, as share() remembers it
 const REHASH_EVERY = 250; // ms: the most often a plan that keeps changing has its anchors hashed again
 const SETTLE = 24; // px: a pointer at rest further than this from where its words are here was sent from another layout, and moves to its words

@@ -10,11 +10,12 @@
 // clocks' difference, so no clock sync is needed. `delay` covers the worst
 // lateness recent samples needed to arrive in time, plus a margin. Kyber
 // doubles it, which a drawing canvas can afford; a cursor someone is talking
-// over cannot: at 5 sends a second doubling puts it 530 ms behind the hand
-// instead of 330 (test/pointer-playout.vectors.mjs scenarios, measured
-// 2026-12-15), with no fewer stalls. Playback reaches its
-// target by running at most `pace` faster or slower than real time, never by
-// jumping back or stopping.
+// over cannot: at 5 sends a second doubling puts it about 530 ms behind the
+// hand instead of 300 (the presence-5hz-batched scenario, median real lag,
+// measured 2026-12-16). `delayMax` then caps it: a sample later than the cap
+// is a brief hold and a catch-up, which beats a cursor that lags for seconds.
+// Playback reaches its target by running at most `pace` faster or slower than
+// real time, never by jumping back or stopping.
 //
 // A sender keeps the last TRAIL_KEEP ms of samples and sends them all each
 // time (record, encode). A send dropped or replaced by a newer one then loses
@@ -32,8 +33,14 @@ export interface Sample {
 }
 
 export interface PlayoutOptions {
-  /** The delay before any sample has said how late samples come, ms. */
+  /** The delay before any sample has said how late samples come, ms. Held to `delayMax`. */
   readonly delayStart: number;
+  /**
+   * The most playback ever runs behind its offset, ms. A sample later than this shows as a brief hold, then a
+   * catch-up at `pace`, never a backwards step. Without a cap one late burst holds a cursor someone is talking
+   * over a long way behind the hand for as long as `memory`; each surface picks the lag it will trade for stalls.
+   */
+  readonly delayMax: number;
   /** How many times over the recent lateness the delay covers, so a burst later than any lately still lands in time. */
   readonly delayScale: number;
   /** Kept over that, ms. */
@@ -56,12 +63,13 @@ export interface PlayoutOptions {
 
 export const PLAYOUT: PlayoutOptions = {
   delayStart: 120,
+  delayMax: 150,
   delayScale: 1,
-  delayMargin: 30,
-  memory: 5000,
+  delayMargin: 10,
+  memory: 1000,
   pace: 0.12,
   paceOff: 50,
-  ease: 40,
+  ease: 16,
   pause: 100,
   setOff: 16,
   resync: 250,
@@ -127,7 +135,7 @@ export interface Played {
 export function track(opts: Partial<PlayoutOptions> = {}): Track {
   const merged = { ...PLAYOUT, ...opts };
   const o: PlayoutOptions = { ...merged, setOff: Math.min(merged.setOff, merged.pause / 2) };
-  return { opts: o, path: [], trips: [], needs: [], offset: 0, delay: o.delayStart, s: undefined, at: 0 };
+  return { opts: o, path: [], trips: [], needs: [], offset: 0, delay: Math.min(o.delayStart, o.delayMax), s: undefined, at: 0 };
 }
 
 const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n);
@@ -159,7 +167,8 @@ export function arrive(tr: Track, samples: readonly Sample[], arrived: number): 
   trim(tr.trips, old);
   trim(tr.needs, old);
   tr.offset = least(tr.trips);
-  tr.delay = tr.needs.length > 0 ? (most(tr.needs) - tr.offset) * opts.delayScale + opts.delayMargin : opts.delayStart;
+  const wanted = tr.needs.length > 0 ? (most(tr.needs) - tr.offset) * opts.delayScale + opts.delayMargin : opts.delayStart;
+  tr.delay = Math.min(wanted, opts.delayMax);
   return taken;
 }
 

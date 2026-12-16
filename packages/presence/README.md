@@ -68,7 +68,11 @@ flowchart LR
 
 - **On the sender's clock.** A track plays one peer a little behind real time,
   so a burst comes out as the motion the hand made. No clock sync is needed.
-- **Adaptive delay.** How far behind follows recent lateness, plus a margin.
+- **Adaptive delay.** How far behind follows recent lateness, plus a margin,
+  and never more than `delayMax` (150 ms by default). A sample later than the
+  cap is a brief hold, then a catch-up, never a step back. Pass your own
+  `delayMax` to `track` to trade lag for stalls (a screen people talk over
+  wants a small one).
 - **Never a jump back.** Playback catches up by running slightly faster or
   slower, never by jumping back or stopping.
 - **At rest, it says so.** `play` returns `moving: false` once it reaches the

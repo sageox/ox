@@ -61,10 +61,21 @@ func AssertUploadedManifest(files map[string]FileRef) map[string]UploadedRef {
 // A blob the server reports as already present (UploadAll skips it) is a success
 // — it is in the store, which is all UploadedRef attests.
 func UploadBlob(client *Client, content []byte) (UploadedRef, error) {
-	proof, err := prepareUpload(context.Background(), "blob", content)
+	return uploadBlob(client, content, false)
+}
+
+// UploadTraceBlob uploads a trusted materialized OTLP sidecar, using trace
+// attribute context with both mandatory catalogs. Generic blobs use UploadBlob.
+func UploadTraceBlob(client *Client, content []byte) (UploadedRef, error) {
+	return uploadBlob(client, content, true)
+}
+
+func uploadBlob(client *Client, content []byte, traceArtifact bool) (UploadedRef, error) {
+	proofs, err := prepareUploadsForContext(context.Background(), map[string][]byte{"blob": content}, traceArtifact)
 	if err != nil {
 		return UploadedRef{}, err
 	}
+	proof := proofs["blob"]
 	ref := NewFileRef(proof.content)
 	resp, err := client.BatchUpload([]BatchObject{{OID: ref.BareOID(), Size: ref.Size}})
 	if err != nil {

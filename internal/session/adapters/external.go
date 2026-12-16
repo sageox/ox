@@ -130,7 +130,7 @@ func (ea *ExternalAdapter) FindSessionFile(lookup SessionLookup) (string, error)
 	if err := lookup.Validate(); err != nil {
 		return "", fmt.Errorf("invalid session lookup: %w", err)
 	}
-	if err := adapterruntime.ValidateSessionSource(CanonicalAdapterName(ea.Name()), "", lookup.AgentSessionID); err != nil {
+	if err := adapterruntime.ValidateSessionSource(CanonicalAdapterName(ea.Name()), "", lookup.AgentSessionID, lookup.RepoRoot); err != nil {
 		return "", err
 	}
 	args := []string{
@@ -157,7 +157,7 @@ func (ea *ExternalAdapter) FindSessionFile(lookup SessionLookup) (string, error)
 	if result.SessionFile == "" {
 		return "", ErrSessionNotFound
 	}
-	if err := adapterruntime.ValidateSessionSource(CanonicalAdapterName(ea.Name()), result.SessionFile, lookup.AgentSessionID); err != nil {
+	if err := adapterruntime.ValidateSessionSource(CanonicalAdapterName(ea.Name()), result.SessionFile, lookup.AgentSessionID, lookup.RepoRoot); err != nil {
 		return "", err
 	}
 	return result.SessionFile, nil
@@ -407,7 +407,7 @@ func (ea *ExternalAdapter) readFromOffsetPage(ctx context.Context, path string, 
 
 // ImportSession reads an entire session by its native session ID.
 func (ea *ExternalAdapter) ImportSession(sessionID, repoRoot string) (*adapterprotocol.ImportSessionResult, error) {
-	if err := adapterruntime.ValidateSessionSource(CanonicalAdapterName(ea.Name()), "", sessionID); err != nil {
+	if err := adapterruntime.ValidateSessionSource(CanonicalAdapterName(ea.Name()), "", sessionID, repoRoot); err != nil {
 		return nil, err
 	}
 	out, err := ea.execOneShot("import-session",
@@ -427,7 +427,7 @@ func (ea *ExternalAdapter) ImportSession(sessionID, repoRoot string) (*adapterpr
 // CapturePrior delegates session capture to the adapter, which owns the
 // agent-specific session discovery and parsing logic.
 func (ea *ExternalAdapter) CapturePrior(params adapterprotocol.CapturePriorParams) (*adapterprotocol.CapturePriorResult, error) {
-	if err := adapterruntime.ValidateSessionSource(CanonicalAdapterName(ea.Name()), "", params.SessionID); err != nil {
+	if err := adapterruntime.ValidateSessionSource(CanonicalAdapterName(ea.Name()), "", params.SessionID, params.RepoRoot); err != nil {
 		return nil, err
 	}
 	args := []string{

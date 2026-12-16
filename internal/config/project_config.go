@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -351,8 +352,39 @@ func LoadProjectConfig(gitRoot string) (*ProjectConfig, error) {
 
 	applyDefaults(&cfg)
 	cfg.Endpoint = endpoint.NormalizeEndpoint(cfg.Endpoint)
+	// Repo IDs are used as directory components, including in alternate session
+	// caches. Validate the final merged value before any caller can use it.
+	if err := ValidateRepoIDPathSafe(cfg.RepoID); err != nil {
+		return nil, err
+	}
 
 	return &cfg, nil
+}
+
+// ErrInvalidRepoID is returned when a project configuration specifies a repo_id
+// that is unsafe for use as a single path component or collides with a reserved
+// internal bucket name.
+var ErrInvalidRepoID = errors.New("invalid repo_id")
+
+// safeRepoIDPattern admits single path-safe filename segments (the IDs ox mints
+// such as repo_<uuid>, ULIDs, and legacy IDs) and rejects separators, dots,
+// drive prefixes, whitespace, and control characters.
+var safeRepoIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// ValidateRepoIDPathSafe checks that repoID is either empty or a single
+// path-safe segment that cannot escape a parent directory or collide with the
+// internal "default" session cache bucket.
+func ValidateRepoIDPathSafe(repoID string) error {
+	if repoID == "" {
+		return nil
+	}
+	if strings.EqualFold(repoID, "default") {
+		return fmt.Errorf("%w: %q is reserved", ErrInvalidRepoID, repoID)
+	}
+	if !safeRepoIDPattern.MatchString(repoID) {
+		return fmt.Errorf("%w: must match %s", ErrInvalidRepoID, safeRepoIDPattern.String())
+	}
+	return nil
 }
 
 func mergeProjectConfigYAML(data []byte, cfg *ProjectConfig) error {

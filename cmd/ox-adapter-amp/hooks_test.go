@@ -62,6 +62,37 @@ func TestAmpMarkers_AreUniqueToAmp(t *testing.T) {
 		"Amp and Pi must not share a marker")
 }
 
+func TestAmpHooksRejectEscapingSymlink(t *testing.T) {
+	repo := t.TempDir()
+	target := filepath.Join(t.TempDir(), "private.md")
+	require.NoError(t, os.WriteFile(target, []byte("private\n"), 0600))
+	before, err := os.Stat(target)
+	require.NoError(t, err)
+	if err := os.Symlink(target, filepath.Join(repo, "AGENTS.md")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	params := adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"}
+	_, err = handleInstallHooks(params)
+	require.Error(t, err)
+	data, err := os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Equal(t, "private\n", string(data))
+
+	content := "private\n\n" + ampPrimeBlock + "\n"
+	require.NoError(t, os.WriteFile(target, []byte(content), 0600))
+	status, err := handleCheckHooks(params)
+	require.NoError(t, err)
+	assert.False(t, status.Installed)
+	_, err = handleUninstallHooks(params)
+	require.Error(t, err)
+	data, err = os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Equal(t, content, string(data))
+	after, err := os.Stat(target)
+	require.NoError(t, err)
+	assert.Equal(t, before.Mode(), after.Mode())
+}
+
 func TestAmpInstall_IdempotentForCurrentMarker(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", t.TempDir())

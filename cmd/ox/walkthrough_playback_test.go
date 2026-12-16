@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -19,6 +20,45 @@ import (
 	"github.com/sageox/ox/internal/conversation/read"
 	"github.com/stretchr/testify/require"
 )
+
+func TestDownloadPlaybackImage_CacheSymlinks(t *testing.T) {
+	srv := startPlaybackServer(t, "")
+	for _, component := range []string{".sageox", ".sageox/cache", ".sageox/cache/images", ".sageox/cache/images/frame.jpg"} {
+		t.Run(component, func(t *testing.T) {
+			repo, outside := t.TempDir(), t.TempDir()
+			victim := filepath.Join(outside, "victim")
+			require.NoError(t, os.WriteFile(victim, []byte("keep"), 0o600))
+			link := filepath.Join(repo, filepath.FromSlash(component))
+			require.NoError(t, os.MkdirAll(filepath.Dir(link), 0o755))
+			leaf := strings.HasSuffix(component, ".jpg")
+			target := outside
+			if leaf {
+				target = victim
+			}
+			if err := os.Symlink(target, link); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			path := filepath.Join(repo, ".sageox", "cache", "images", "frame.jpg")
+			err := downloadPlaybackImage(context.Background(), &read.PlaybackImage{
+				URL: srv.URL + "/objects/frame.jpg", CachePath: path, CacheRepoRoot: repo,
+			})
+			if leaf {
+				require.NoError(t, err)
+				data, err := os.ReadFile(path)
+				require.NoError(t, err)
+				require.NoError(t, read.CheckPlaybackJPEG(data))
+			} else {
+				require.Error(t, err)
+			}
+			data, err := os.ReadFile(victim)
+			require.NoError(t, err)
+			require.Equal(t, "keep", string(data))
+			entries, err := os.ReadDir(outside)
+			require.NoError(t, err)
+			require.Len(t, entries, 1, "cache writes must not escape")
+		})
+	}
+}
 
 const playbackTestToken = "walkthrough-test-token"
 

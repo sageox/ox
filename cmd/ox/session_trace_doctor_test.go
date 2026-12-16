@@ -262,3 +262,50 @@ func TestTraceDoctorHookStampFailureOmitsPausedTrace(t *testing.T) {
 		})
 	}
 }
+
+func TestPruneRetriedSessionCache_PreservesUnpublishedTraces(t *testing.T) {
+	t.Run("unpublished traces kept and session not requeued", func(t *testing.T) {
+		ledger := t.TempDir()
+		cacheRoot := filepath.Join(ledger, ".sageox", "cache", "sessions")
+		cacheDir := filepath.Join(cacheRoot, "retry-unpublished")
+		ledgerSessionDir := filepath.Join(ledger, "sessions", "retry-unpublished")
+		require.NoError(t, os.MkdirAll(cacheDir, 0o700))
+		require.NoError(t, os.MkdirAll(ledgerSessionDir, 0o700))
+
+		require.NoError(t, os.WriteFile(filepath.Join(cacheDir, "raw.jsonl"), []byte(`{"type":"header"}`+"\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(cacheDir, materialize.SpansFile), []byte("spans-gz"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(cacheDir, materialize.EventsFile), []byte("events-gz"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(ledgerSessionDir, "meta.json"), []byte(`{"files":{"raw.jsonl":{"oid":"sha256:abc","size":10}}}`), 0o600))
+
+		pruneRetriedSessionCache(cacheDir, ledgerSessionDir)
+
+		require.NoFileExists(t, filepath.Join(cacheDir, "raw.jsonl"))
+		gotSpans, err := os.ReadFile(filepath.Join(cacheDir, materialize.SpansFile))
+		require.NoError(t, err)
+		require.Equal(t, "spans-gz", string(gotSpans))
+		gotEvents, err := os.ReadFile(filepath.Join(cacheDir, materialize.EventsFile))
+		require.NoError(t, err)
+		require.Equal(t, "events-gz", string(gotEvents))
+
+		orphans, err := findOrphanedSessionsInDir(cacheRoot, ledger)
+		require.NoError(t, err)
+		require.Empty(t, orphans)
+	})
+
+	t.Run("published traces pruned normally", func(t *testing.T) {
+		ledger := t.TempDir()
+		cacheDir := filepath.Join(ledger, ".sageox", "cache", "sessions", "retry-published")
+		ledgerSessionDir := filepath.Join(ledger, "sessions", "retry-published")
+		require.NoError(t, os.MkdirAll(cacheDir, 0o700))
+		require.NoError(t, os.MkdirAll(ledgerSessionDir, 0o700))
+
+		require.NoError(t, os.WriteFile(filepath.Join(cacheDir, "raw.jsonl"), []byte(`{"type":"header"}`+"\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(cacheDir, materialize.SpansFile), []byte("spans-gz"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(cacheDir, materialize.EventsFile), []byte("events-gz"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(ledgerSessionDir, "meta.json"), []byte(`{"files":{"raw.jsonl":{"oid":"sha256:abc","size":10},"trace-spans.jsonl.gz":{"oid":"sha256:def","size":8},"trace-events.jsonl.gz":{"oid":"sha256:ghi","size":9}}}`), 0o600))
+
+		pruneRetriedSessionCache(cacheDir, ledgerSessionDir)
+
+		require.NoDirExists(t, cacheDir)
+	})
+}

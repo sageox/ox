@@ -85,6 +85,139 @@ func TestCopyCompanions(t *testing.T) {
 	}
 }
 
+func TestCopyCompanionsRejectsEscapingSymlinks(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "a.html")
+	if err := os.WriteFile(src, []byte("<html>companion</html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		link    string
+		target  string
+		relPath string
+	}{
+		{"companions directory", "companions", ".", ""},
+		{"companion leaf", "companions/a.html", "a.html", ""},
+		{"dangling companion leaf", "companions/a.html", "missing.html", ""},
+		{"inline directory", "docs", ".", "docs/a.html"},
+		{"inline directory creation", "docs", ".", "docs/nested/a.html"},
+		{"inline leaf", "docs/a.html", "a.html", "docs/a.html"},
+		{"dangling inline leaf", "docs/a.html", "missing.html", "docs/a.html"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, linkType := range []string{"absolute", "relative"} {
+				t.Run(linkType, func(t *testing.T) {
+					base := t.TempDir()
+					dst := filepath.Join(base, "output")
+					outside := filepath.Join(base, "outside")
+					if err := os.Mkdir(outside, 0o755); err != nil {
+						t.Fatal(err)
+					}
+					victim := filepath.Join(outside, "a.html")
+					if err := os.WriteFile(victim, []byte("original"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+					link := filepath.Join(dst, filepath.FromSlash(tc.link))
+					if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					target := filepath.Join(outside, tc.target)
+					if linkType == "relative" {
+						var err error
+						target, err = filepath.Rel(filepath.Dir(link), target)
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err := os.Symlink(target, link); err != nil {
+						t.Skipf("symlinks unavailable: %v", err)
+					}
+
+					files := []CompanionFile{{Name: "a.html", SrcPath: src, RelPath: tc.relPath}}
+					if _, err := CopyCompanions(files, dst); err == nil {
+						t.Error("CopyCompanions accepted an escaping symlink")
+					}
+					data, err := os.ReadFile(victim)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if string(data) != "original" {
+						t.Errorf("file outside output directory overwritten: %q", data)
+					}
+					entries, err := os.ReadDir(outside)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(entries) != 1 || entries[0].Name() != "a.html" {
+						t.Errorf("created files or directories outside output directory: %v", entries)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestCopyCompanionsRejectsInvalidPaths(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "a.html")
+	if err := os.WriteFile(src, []byte("<html>companion</html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		label   string
+		name    string
+		relPath string
+	}{
+		{"empty name", "", ""},
+		{"dot name", ".", ""},
+		{"parent name", "..", ""},
+		{"nested name", "docs/a.html", ""},
+		{"traversal name", "../a.html", ""},
+		{"absolute name", src, ""},
+		{"backslash name", `docs\a.html`, ""},
+		{"nul name", "a\x00.html", ""},
+		{"dot link", "a.html", "."},
+		{"parent link", "a.html", ".."},
+		{"traversal link", "a.html", "../a.html"},
+		{"embedded traversal link", "a.html", "docs/../a.html"},
+		{"absolute link", "a.html", src},
+		{"backslash link", "a.html", `docs\a.html`},
+		{"nul link", "a.html", "docs/a\x00.html"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			files := []CompanionFile{{Name: tc.name, SrcPath: src, RelPath: tc.relPath}}
+			names, err := CopyCompanions(files, t.TempDir())
+			if err == nil {
+				t.Fatal("CopyCompanions accepted an invalid destination path")
+			}
+			if len(names) != 0 {
+				t.Errorf("invalid companion recorded as copied: %v", names)
+			}
+		})
+	}
+}
+
+func TestCopyCompanionsPreservesExistingInlineFile(t *testing.T) {
+	dst := t.TempDir()
+	src := filepath.Join(t.TempDir(), "a.html")
+	if err := os.WriteFile(src, []byte("<html>companion</html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	inline := filepath.Join(dst, "a.html")
+	if err := os.WriteFile(inline, []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CopyCompanions([]CompanionFile{{Name: "a.html", SrcPath: src, RelPath: "a.html"}}, dst); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(inline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "original" {
+		t.Errorf("existing inline file overwritten: %q", data)
+	}
+}
+
 func TestCompanionRefs(t *testing.T) {
 	refs := CompanionRefs([]string{"a.html", "", "../evil.html", "b.html"})
 	if len(refs) != 2 {
