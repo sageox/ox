@@ -124,3 +124,14 @@ test('text from the Ledger cannot close an attribute', async () => {
   // a state names a class only through STATE_TAG, never as Ledger text
   pins('host-controls.ts', ['data-status="\' + esc(row.status)', 'rev-rail-tag \' + STATE_TAG[row.state]']);
 });
+
+// Failure prevented: the controls stay dark on a light host, or set their
+// labels in mono instead of the host's body face.
+test('the controls follow the host theme and use its body face', () => {
+  pins('host.css', [
+    'html[data-theme="light"]{--rev-bg:var(--bg, #ffffff)', // a light host gets the light ramp…
+    '@media (prefers-color-scheme:light){html:not([data-theme]){', // …and an unthemed one follows the OS
+    '--rev-font:var(--font-sans, Inter, system-ui, sans-serif)',
+  ]);
+  assert.doesNotMatch(src('host.css'), /monospace|Spline Sans Mono/);
+});
