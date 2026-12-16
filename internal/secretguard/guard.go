@@ -700,6 +700,21 @@ func unassigned(v string) bool {
 	return masked(v) || envPlaceholder.MatchString(strings.Trim(v, "\"'"))
 }
 
+// markedInText reports a redaction marker as the value of a NAME=value found
+// in text. An unquoted value there runs to the next space, so a summary's
+// "| `API_KEY=[REDACTED_SECRET]` |" or "(API_KEY=[REDACTED_SECRET])." hands
+// over the marker with a backtick, bold asterisks, a closing parenthesis or a
+// full stop glued to it. Those are trimmed from the ends of the value, and
+// what is left must be a marker: a marker is what already replaced the
+// credential, while a placeholder such as ${NAME} can carry any identifier, so
+// in a raw env dump the punctuation after it can be part of the password. A
+// placeholder, a decoded JSON field and a catalog match are checked whole, and
+// a value made of nothing but that punctuation is a literal.
+func markedInText(v string) bool {
+	t := strings.TrimRight(strings.TrimLeft(v, "`*"), "`*).")
+	return t != "" && masked(t)
+}
+
 func sensitiveName(n string) bool {
 	return envName.MatchString(n)
 }
@@ -992,7 +1007,7 @@ func redactDirectEnv(text string, found, values map[string]bool) string {
 			// Preserve protection for flags such as --token and --api-token.
 			checkName = strings.ReplaceAll(name, "-", "_")
 		}
-		if !sensitiveName(checkName) || skipDirectEnv(name, sep, value) || unassigned(value) || isBenignJSDecl(out, m[0], name, value) || jsonRecord(matchLines(out, m[0], m[1])) {
+		if !sensitiveName(checkName) || skipDirectEnv(name, sep, value) || unassigned(value) || markedInText(value) || isBenignJSDecl(out, m[0], name, value) || jsonRecord(matchLines(out, m[0], m[1])) {
 			continue
 		}
 		rememberValue(values, strings.Trim(value, "\"'"))
