@@ -472,7 +472,9 @@ func (r rule) secretRange(text string, m []int) (int, int) {
 // is only detector input, never output: re-escaping it as JSON could hide a
 // contextual match. The object walk replaces the value and marshals valid JSON.
 func (s *RuleSet) sensitiveProperty(key, value string, found, values map[string]bool) bool {
-	if masked(value) {
+	// Embedded objects and arrays were already walked with their own property
+	// boundaries. Flattening them here lets unrelated fields supply context.
+	if masked(value) || jsonContainer(value) {
 		return false
 	}
 	prefix := `"` + key + `":"`
@@ -486,6 +488,12 @@ func (s *RuleSet) sensitiveProperty(key, value string, found, values map[string]
 			a, b := r.secretRange(text, m)
 			// A match in the key alone must not redact an unrelated value.
 			if b <= len(prefix) || a >= len(prefix)+len(value) {
+				continue
+			}
+			// JSONL records also keep their own boundaries, including the first
+			// and last lines whose framing the synthetic property would change.
+			start, end := max(0, a-len(prefix)), min(len(value), b-len(prefix))
+			if jsonContainer(matchLines(value, start, end)) {
 				continue
 			}
 			rememberValue(values, value)
@@ -692,6 +700,13 @@ func duplicateKeys(text string) bool {
 			stack = append(stack, f)
 		}
 	}
+}
+
+// jsonContainer distinguishes structured values from JSON-encoded scalars,
+// which still need their enclosing property's credential context.
+func jsonContainer(text string) bool {
+	trim := strings.TrimSpace(text)
+	return (strings.HasPrefix(trim, "{") || strings.HasPrefix(trim, "[")) && json.Valid([]byte(trim))
 }
 
 // jsonRecord reports a line the JSONL pass decodes and scans string by string.

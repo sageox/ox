@@ -90,7 +90,19 @@ func TestJSONPropertyContext(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for i, input := range []string{plain, escaped, nested, string(encoded)} {
+			jsonl, err := json.Marshal(map[string]string{"tool_output": escaped + "\n" + escaped + "\n"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			quoted, err := json.Marshal(map[string]string{tc.key: `"` + tc.value + `"`, "region": "us-example-1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mixed, err := json.Marshal(map[string]string{tc.key: tc.value + "\n" + `{"region":"us-example-1"}`, "region": "us-example-1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, input := range []string{plain, escaped, nested, string(encoded), string(jsonl), string(quoted), string(mixed)} {
 				out, found := RedactText(input)
 				if len(found) == 0 || strings.Contains(out, tc.value[1:]) || !strings.Contains(out, replacement) {
 					t.Errorf("case %d: contextual credential survived", i)
@@ -110,6 +122,35 @@ func TestJSONPropertyContext(t *testing.T) {
 	benign := `{"apiKey":"documented-placeholder","sentryAuthToken":"<token>","note":"sentry discussion","buildHash":"` + strings.Repeat("0123456789abcdef", 4) + `"}`
 	if out, found := RedactText(benign); out != benign || len(found) != 0 {
 		t.Fatal("benign values changed or a sibling supplied credential context")
+	}
+}
+
+func TestJSONPropertyContextKeepsEmbeddedJSONStructured(t *testing.T) {
+	record, err := json.Marshal(map[string]string{"input": "check the sourcegraph rule", "output": "commit " + commitSHA("elsewhere")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pretty, err := json.MarshalIndent(json.RawMessage(record), "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, input := range map[string]string{
+		"object":           string(record),
+		"formatted object": string(pretty),
+		"array":            "[" + string(record) + "]",
+		"JSONL":            string(record) + "\n" + string(record) + "\n",
+		"mixed lines":      string(record) + "\ncompleted\n" + string(record),
+	} {
+		t.Run(name, func(t *testing.T) {
+			for depth := 0; depth < 3; depth++ {
+				encoded, err := json.Marshal(map[string]string{"type": "tool", "tool_output": input})
+				if err != nil {
+					t.Fatal(err)
+				}
+				input = string(encoded)
+				assertPublishable(t, fmt.Sprintf("depth %d", depth), input)
+			}
+		})
 	}
 }
 
