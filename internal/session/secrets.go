@@ -514,6 +514,12 @@ func matchSkipped(match string, skipIf []string) bool {
 	return false
 }
 
+// connectionStringDecodedPattern matches connection strings inside already
+// JSON-decoded text, where JSON \n/\r/\t escapes have become whitespace bytes.
+// A literal backslash before n, r, or t there is part of the value (such as a
+// domain-qualified username like CORP\nathan, CORP\root, or CORP\thomas).
+var connectionStringDecodedPattern = regexp.MustCompile(`(?i)(mongodb\+srv|mongodb|postgres|postgresql|mysql|redis|amqp|mssql):\/\/(?:[^:/?#\s"\\',]|[',]+[^:/?#\s"\\',]|\\[^\s"/?#,])*[',]*:(?:(?:[^@\r\n\\]|\\[^\r\n])+\\?|\\)@[^\s'"]+`)
+
 // findAllStringIndex keeps connection-string matches inside independently
 // decoded JSON strings (keys included), including JSON embedded in tool output.
 // Other patterns retain their existing whole-text matching behavior.
@@ -531,11 +537,15 @@ func (p SecretPattern) connectionStringMatches(input string, depth int) [][]int 
 	}
 	var matches [][]int
 	if !json.Valid([]byte(input)) {
+		pattern := p.Pattern
+		if depth > 0 {
+			pattern = connectionStringDecodedPattern
+		}
 		// Find overlapping URIs too: a host/path match may have consumed a
 		// comma and the next URI's scheme before stopping at its apostrophe.
 		// Merge their spans so neither credential can survive replacement.
 		for offset := 0; offset < len(input); {
-			span := p.Pattern.FindStringIndex(input[offset:])
+			span := pattern.FindStringIndex(input[offset:])
 			if span == nil {
 				break
 			}
@@ -582,7 +592,7 @@ func (p SecretPattern) connectionStringMatches(input string, depth int) [][]int 
 // string token. This preserves framing, whitespace and unrelated text without
 // reserializing JSON, even with Unicode escapes or several encoding layers.
 func jsonStringOffsets(quoted, decoded string) []int {
-	offsets := make([]int, len(decoded)+1)
+	offsets := make([]int, len(decoded))
 	for raw, pos := 1, 0; pos < len(decoded); {
 		offsets[pos] = raw
 		_, size := utf8.DecodeRuneInString(decoded[pos:])
@@ -598,8 +608,7 @@ func jsonStringOffsets(quoted, decoded string) []int {
 		}
 		raw, pos = raw+width, pos+size
 	}
-	offsets[len(decoded)] = len(quoted) - 1
-	return offsets
+	return append(offsets, len(quoted)-1)
 }
 
 func (p SecretPattern) matchString(input string) bool {

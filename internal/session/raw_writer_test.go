@@ -107,6 +107,21 @@ func TestRawWriter_ConnectionStringBoundaries(t *testing.T) {
 			input: `{"url":"postgres://reader',team:Synth\"etic\\Pass!@db.example.test/app","note":"ops@example.test"}`,
 			want:  `{"url":"[REDACTED_CONNECTION_STRING]","note":"ops@example.test"}`,
 		},
+		{
+			name:  "domain-qualified username with backslash n",
+			input: `postgres://CORP\nathan:SyntheticDomainPass!1@db.example.test/app`,
+			want:  "[REDACTED_CONNECTION_STRING]",
+		},
+		{
+			name:  "domain-qualified username with backslash r",
+			input: `postgres://CORP\root:SyntheticDomainPass!2@db.example.test/app`,
+			want:  "[REDACTED_CONNECTION_STRING]",
+		},
+		{
+			name:  "domain-qualified username with backslash t in JSON",
+			input: `{"url":"postgres://CORP\\thomas:SyntheticDomainPass!3@db.example.test/app","note":"ops@example.test"}`,
+			want:  `{"url":"[REDACTED_CONNECTION_STRING]","note":"ops@example.test"}`,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "raw.jsonl")

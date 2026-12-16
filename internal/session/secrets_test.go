@@ -673,6 +673,11 @@ func TestRedactString_ConnectionStringsJSONEscaping(t *testing.T) {
 			input: `{"postgres://reader',team:SyntheticPass!9@db.example.test/app":9007199254740993}`,
 			want:  `{"[REDACTED_CONNECTION_STRING]":9007199254740993}`,
 		},
+		{
+			name:  "domain-qualified usernames with backslash n, r, and t",
+			input: `{"n":"postgres://CORP\\nathan:SyntheticPass!1@db.example.test/app","r":"postgres://CORP\\root:SyntheticPass!2@db.example.test/app","t":"postgres://CORP\\thomas:SyntheticPass!3@db.example.test/app"}`,
+			want:  `{"n":"[REDACTED_CONNECTION_STRING]","r":"[REDACTED_CONNECTION_STRING]","t":"[REDACTED_CONNECTION_STRING]"}`,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			output, found := r.RedactString(tt.input)
