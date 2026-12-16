@@ -167,3 +167,17 @@ func TestProjectHooksRejectSymlinks(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveSettingsPath_UserScopeUnchanged(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	got, err := resolveSettingsPath(t.TempDir(), "user")
+	if err != nil {
+		t.Fatalf("resolveSettingsPath(user): %v", err)
+	}
+	want := filepath.Join(home, ".factory", "settings.json")
+	if got != want {
+		t.Fatalf("resolveSettingsPath(user) = %q, want %q", got, want)
+	}
+}

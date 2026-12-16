@@ -150,15 +150,6 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 		return nil, err
 	}
 	hooksPath := resolveHooksPath(p.RepoRoot, p.Scope)
-	if p.Scope != "user" {
-		// Check config too before writing hooks, rather than discovering an
-		// unsafe config path only after a partial installation.
-		for _, path := range []string{hooksPath, resolveConfigPath(p.RepoRoot, p.Scope)} {
-			if err := adapterruntime.ValidateProjectPath(p.RepoRoot, path); err != nil {
-				return nil, err
-			}
-		}
-	}
 
 	hooksMap, rawMap, err := readHooksFile(hooksPath)
 	if err != nil {
@@ -262,11 +253,6 @@ func uninstallHooksFile(p adapterprotocol.HookParams) (*adapterprotocol.Uninstal
 		return nil, err
 	}
 	hooksPath := resolveHooksPath(p.RepoRoot, p.Scope)
-	if p.Scope != "user" {
-		if err := adapterruntime.ValidateProjectPath(p.RepoRoot, hooksPath); err != nil {
-			return nil, err
-		}
-	}
 
 	hooksMap, rawMap, err := readHooksFile(hooksPath)
 	if err != nil {

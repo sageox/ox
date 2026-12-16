@@ -421,7 +421,8 @@ func TestProjectHooksRejectSymlinks(t *testing.T) {
 		t.Run(component, func(t *testing.T) {
 			repo, outside := t.TempDir(), t.TempDir()
 			victim := filepath.Join(outside, codexHooksFileName)
-			hooks := map[string][]codexHookEntry{"Stop": mergeHookEntries(nil, hookCommand("Stop"), "Stop")}
+			stopEntries, _ := mergeHookEntries(nil, hookCommand("Stop"), "Stop")
+			hooks := map[string][]codexHookEntry{"Stop": stopEntries}
 			require.NoError(t, writeHooksFile(victim, hooks, map[string]json.RawMessage{"keep": json.RawMessage(`true`)}, "user"))
 			before, err := os.ReadFile(victim)
 			require.NoError(t, err)
@@ -460,6 +461,8 @@ func TestProjectHooksRejectConfigSymlinkBeforeWriting(t *testing.T) {
 	_, err := handleInstallHooks(adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"})
 	require.ErrorContains(t, err, "symlink")
 	assert.NoFileExists(t, resolveHooksPath(repo, "project"))
+	_, err = hasLegacyFeatureFlag(repo, "project")
+	require.ErrorContains(t, err, "symlink")
 	_, err = removeLegacyFeatureFlag(repo, "project")
 	require.ErrorContains(t, err, "symlink")
 	after, err := os.ReadFile(victim)
