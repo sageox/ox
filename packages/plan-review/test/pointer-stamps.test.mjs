@@ -271,6 +271,20 @@ test('a pointer that crosses into another element after a nested scroll does not
   assert.ok(Math.abs(first.y - (before.y - 20)) < 2, `starts where it was shown (${first.y}), not back where the box was`);
 });
 
+test('a pointer whose old element scrolled out of view starts afresh, not from stale pixels', () => {
+  const l = layout();
+  const pb = playback(l);
+  const moves = sweep(400);
+  run(pb, moves, { until: 1500 });
+  // a nested scroll moves A's child [0] up 20 px and clips A itself out of view
+  l.boxes[A + '/0'] = { ...l.boxes[A + '/0'], top: l.boxes[A + '/0'].top - 20 };
+  delete l.boxes[A];
+  const into = { key: 'p1', at: { anchor: A, path: [0], x: 0.5, y: 0.5 } };
+  pb.feed([{ ...into, t: moves.at(-1)[1].t + 200, trail: [] }], 1550, false);
+  const first = pb.frame([into], 1560).out[0];
+  assert.deepEqual([first.x, first.y], [325, 50], 'drawn where its new sample is, not gliding from where A was');
+});
+
 test('a document that loads after a move shows where the pointer rests, not a replay', () => {
   const move = sweep(400).at(-1)[1];
   const pb = playback(layout());

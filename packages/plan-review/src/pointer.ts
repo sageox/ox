@@ -221,6 +221,9 @@ export function playback(layout: Layout) {
         // boxes: crossing into another element moves nothing already placed.
         const then = run.at && (boxKeyOf(run.at) === boxKeyOf(p.at) ? b : layout.box(run.at));
         if (then) for (const s of run.tr.path) { s.x += then.left + sx - run.origin[0]; s.y += then.top + sy - run.origin[1]; }
+        // that box is out of view now (scrolled out of its panel): where its
+        // samples belong is unknown, so playback starts afresh from this feed
+        else if (run.at) run.tr = track();
         run.at = p.at;
         run.origin = [left, top];
         arrive(run.tr, samples.map((s) => ({ x: left + s.x * b.width, y: top + s.y * b.height, t: s.t })), now - (p.age && p.age > 0 ? p.age : 0));
