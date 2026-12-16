@@ -379,6 +379,17 @@ func init() {
 	})
 
 	RegisterDoctorCheck(&DoctorCheck{
+		Slug:        CheckSlugAgyStatusLine,
+		Name:        antigravityStatusLineCheckName,
+		Category:    "Integration",
+		FixLevel:    FixLevelAuto,
+		Description: "Ensures the Antigravity CLI's user-wide settings.json runs the ox status line, leaving a custom statusLine in place",
+		Run: func(fix bool) checkResult {
+			return checkAntigravityStatusLine(fix)
+		},
+	})
+
+	RegisterDoctorCheck(&DoctorCheck{
 		Slug:        CheckSlugConductorStatusLine,
 		Name:        conductorRunScriptCheck,
 		Category:    "Integration",

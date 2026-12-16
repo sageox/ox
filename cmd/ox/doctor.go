@@ -900,6 +900,11 @@ func runDoctorChecksWithState(parent context.Context, opts doctorOptions, state 
 	if detectCodex() {
 		integrationChecks = append(integrationChecks, checkCodexHooks(opts.shouldFix(CheckSlugCodexHooks)))
 	}
+	// agy reads its status line from user-wide settings, so this runs for any
+	// coworker with agy installed, not only when agy is the detected AI coworker.
+	if agyCheck := checkAntigravityStatusLine(opts.shouldFix(CheckSlugAgyStatusLine)); !agyCheck.skipped {
+		integrationChecks = append(integrationChecks, agyCheck)
+	}
 	// Conductor has no status bar: ox's line lives in its Run pane.
 	if conductorCheck := checkConductorRunScript(opts.shouldFix(CheckSlugConductorStatusLine)); !conductorCheck.skipped {
 		integrationChecks = append(integrationChecks, conductorCheck)
