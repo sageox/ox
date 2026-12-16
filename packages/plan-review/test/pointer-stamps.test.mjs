@@ -256,6 +256,21 @@ test('a stamp sent again after a nested scroll leaves the pointer with its words
   assert.equal(after.y, before.y - 20, 'not back where the box was');
 });
 
+test('a pointer that crosses into another element after a nested scroll does not jump back', () => {
+  const l = layout();
+  const pb = playback(l);
+  const moves = sweep(400);
+  const frames = run(pb, moves, { until: 1500 });
+  const before = frames.at(-1).out[0];
+  l.boxes[A] = { ...l.boxes[A], top: l.boxes[A].top - 20 };
+  l.boxes[A + '/0'] = { ...l.boxes[A + '/0'], top: l.boxes[A + '/0'].top - 20 };
+  // the next sample is over a word in bold, A's child [0]: a different box, scrolled with A
+  const last = moves.at(-1)[1];
+  pb.feed([{ key: 'p1', at: { anchor: A, path: [0], x: 0.5, y: 0.5 }, t: last.t + 200, trail: [] }], 1550, false);
+  const first = pb.frame([{ key: 'p1', at: { anchor: A, path: [0], x: 0.5, y: 0.5 } }], 1560).out[0];
+  assert.ok(Math.abs(first.y - (before.y - 20)) < 2, `starts where it was shown (${first.y}), not back where the box was`);
+});
+
 test('a document that loads after a move shows where the pointer rests, not a replay', () => {
   const move = sweep(400).at(-1)[1];
   const pb = playback(layout());

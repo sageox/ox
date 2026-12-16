@@ -196,9 +196,9 @@ export interface Layout {
  * as before.
  */
 export function playback(layout: Layout) {
-  // by key: the track, its newest sample's time, and the document-pixel origin
-  // of the box its newest samples were placed through
-  const runs = new Map<string, { tr: Track; newest: number; box: string; origin: [number, number] }>();
+  // by key: the track, its newest sample's time, and the location its held
+  // samples were placed through, with that box's document-pixel origin then
+  const runs = new Map<string, { tr: Track; newest: number; at: PointerAt | null; origin: [number, number] }>();
   return {
     /** Takes the stamps of these pointers, received `age` ms before now. Any other pointer's playback ends. */
     feed(points: readonly Locate[], now: number, still: boolean): void {
@@ -209,16 +209,19 @@ export function playback(layout: Layout) {
         kept.add(p.key);
         let run = runs.get(p.key);
         // a clock that ran back is another sender's: two clocks never share a track
-        if (!run || p.t! < run.newest) runs.set(p.key, run = { tr: track(), newest: -Infinity, box: '', origin: [0, 0] });
+        if (!run || p.t! < run.newest) runs.set(p.key, run = { tr: track(), newest: -Infinity, at: null, origin: [0, 0] });
         const b = layout.box(p.at);
         if (!b) continue; // not shown here: nothing to play until it is
         const [sx, sy] = layout.scroll();
-        const left = b.left + sx, top = b.top + sy, box = boxKeyOf(p.at);
-        // the samples held were placed through this box where it was: carry
-        // them to where it is now, so all of them share the one origin frame
-        // measures from, even when this feed adds none (a stamp sent again)
-        if (box === run.box) for (const s of run.tr.path) { s.x += left - run.origin[0]; s.y += top - run.origin[1]; }
-        run.box = box;
+        const left = b.left + sx, top = b.top + sy;
+        // the samples held were placed through a box where it was then: carry
+        // them by how far that box has moved since (a nested scroll), so all
+        // of them share the one origin frame measures from, even when this
+        // feed adds none (a stamp sent again). Never by the gap between two
+        // boxes: crossing into another element moves nothing already placed.
+        const then = run.at && (boxKeyOf(run.at) === boxKeyOf(p.at) ? b : layout.box(run.at));
+        if (then) for (const s of run.tr.path) { s.x += then.left + sx - run.origin[0]; s.y += then.top + sy - run.origin[1]; }
+        run.at = p.at;
         run.origin = [left, top];
         arrive(run.tr, samples.map((s) => ({ x: left + s.x * b.width, y: top + s.y * b.height, t: s.t })), now - (p.age && p.age > 0 ? p.age : 0));
         run.newest = Math.max(run.newest, p.t!);
