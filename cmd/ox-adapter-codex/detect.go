@@ -99,15 +99,22 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 			location = "main checkout"
 		}
 		var hooks map[string][]codexHookEntry
-		err := checkHookPaths(root, scope, codexHooksFileName, codexConfigFile)
+		err := checkHookPaths(root, scope, codexHooksFileName)
 		if err == nil {
 			hooks, _, err = readHooksFile(hooksPath)
+		}
+		// A linked config blocks reinstall, but says nothing about whether
+		// user hooks exist. Decide that from hooks.json alone.
+		if scope == "user" {
+			skipProjectInstall = err != nil || hasAllHooks(hooks)
+		}
+		if err == nil && (scope == "project" || len(hooks) > 0) {
+			err = checkHookPaths(root, scope, codexConfigFile)
 		}
 		if err != nil {
 			slug := "codex:hooks-invalid"
 			if scope == "user" {
 				slug += "-user"
-				skipProjectInstall = true // an unreadable user install may already provide the hooks
 			}
 			issues = append(issues, adapterprotocol.DiagnoseIssue{
 				Slug:     slug,
@@ -128,9 +135,7 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 		if issue := prefs.hookReadiness(hooksPath, location, hooks); issue != nil {
 			issues = append(issues, *issue)
 		}
-		if scope == "user" {
-			skipProjectInstall = hasAllHooks(hooks)
-		} else if !skipProjectInstall && !hasAllHooks(hooks) {
+		if scope == "project" && !skipProjectInstall && !hasAllHooks(hooks) {
 			issue := adapterprotocol.DiagnoseIssue{
 				Slug:     "codex:hooks-missing",
 				Severity: "warning",
