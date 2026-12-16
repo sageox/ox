@@ -692,11 +692,17 @@ func runInit() error {
 	// create .repo_<uuid> marker file only after config writes succeed so a
 	// refused read-only config never leaves a stray marker behind
 	if !markerAlreadyExists {
-		markerPath := filepath.Join(sageoxDir, ".repo_"+extractUUIDSuffix(repoID))
-		if err := createRepoMarker(sageoxDir, repoID, repoSalt, identities, fingerprint); err != nil {
-			cli.PrintWarning(fmt.Sprintf("Could not create repo marker: %v", err))
-		} else {
-			tracker.trackCreatedFile(markerPath)
+		markerID := repoID
+		if cfg.RepoID != "" && joinRepoIDPattern.MatchString(cfg.RepoID) {
+			markerID = cfg.RepoID
+		}
+		markerPath := filepath.Join(sageoxDir, ".repo_"+extractUUIDSuffix(markerID))
+		if _, err := os.Lstat(markerPath); errors.Is(err, os.ErrNotExist) {
+			if err := createRepoMarker(sageoxDir, markerID, repoSalt, identities, fingerprint); err != nil {
+				cli.PrintWarning(fmt.Sprintf("Could not create repo marker: %v", err))
+			} else {
+				tracker.trackCreatedFile(markerPath)
+			}
 		}
 	}
 
