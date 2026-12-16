@@ -855,9 +855,7 @@ func runInit() error {
 		tracker.trackModifiedFile(devinConfig)
 	}
 
-	// The Codex adapter reports its hooks and command rules on every install,
-	// changed or not, so init stages them. A file that already existed must be
-	// restored, not deleted, if init fails after this point.
+	// Snapshot existing Codex files before the adapter can change them.
 	preexistingCodexFiles := snapshotPreexistingCodexFiles(tracker, gitRoot, selectedAgents)
 
 	// detect and install agent hooks
@@ -866,7 +864,7 @@ func runInit() error {
 	// GH #731: adapters that already returned absolute paths became
 	// <root><root>/.codex/hooks.json, and one such entry failed the whole
 	// `git add`, leaving even .claude/settings.json unstaged.
-	installedHooks := installAgentHooks(gitRoot, true, selectedAgents) // quiet — summarized below
+	installedHooks, stageOnly := installAgentHooks(gitRoot, true, selectedAgents) // quiet — summarized below
 	if selectedAgents["claude-code"] {
 		// user-scope Claude Code plugin, not a repo file: nothing to stage or roll back
 		ensureUsagePane(initQuiet)
@@ -917,7 +915,7 @@ func runInit() error {
 		preexisting[devinConfig] = true
 	}
 	trackCreatedHookFiles(tracker, installedHooks, preexisting)
-	for _, hookFile := range stageableInstalledPaths(gitRoot, installedHooks) {
+	for _, hookFile := range stageableInstalledPaths(gitRoot, slices.Concat(installedHooks, stageOnly)) {
 		// A pre-existing .devin/config.json the user keeps out of git may hold
 		// local secrets (e.g. mcpServers env): never force-add it.
 		if devinConfigExisted && hookFile == devinConfig && gitPathIsIgnoredRespectingIndex(gitRoot, devinConfig) {
@@ -2133,9 +2131,8 @@ func (t *initTracker) trackModifiedFile(absPath string) {
 	}
 }
 
-// forgetUnreportedSnapshots drops the snapshot of each pre-existing file that
-// the adapter did not report. Restoring it on rollback would overwrite edits the
-// user saved while init waited on a prompt, for a file init never touched.
+// Keep working-tree snapshots only for files the adapter wrote. Restoring
+// unchanged files would overwrite edits saved while init waited on a prompt.
 func (t *initTracker) forgetUnreportedSnapshots(installed []string, preexisting map[string]bool) {
 	reported := make(map[string]bool, len(installed))
 	for _, f := range installed {
@@ -2268,6 +2265,10 @@ func (t *initTracker) rollback(quiet bool) {
 		dirsToRollback = nil
 	}
 	if len(t.createdFiles) == 0 && len(dirsToRollback) == 0 && len(t.modifiedFiles) == 0 {
+		// An unchanged file may still have been staged.
+		if len(t.forceStage) > 0 || len(t.indexOnly) > 0 {
+			t.unstageAll(quiet)
+		}
 		return
 	}
 
@@ -2637,12 +2638,9 @@ func parseInitAgentsFlag(value string, externalAdapters []*adapters.ExternalAdap
 // installAgentHooks installs project-level hooks for selected AI coding agents.
 // Only agents present in selectedAgents are installed.
 //
-// Returns ABSOLUTE paths to files that exist inside gitRoot, normalized by
-// normalizeAdapterFilesWritten. Adapters report FilesWritten in whatever
-// convention they like (see the contract in pkg/adapterprotocol); callers
-// of this function get one that is safe to hand to git.
-func installAgentHooks(gitRoot string, quiet bool, selectedAgents map[string]bool) []string {
-	var installedHooks []string
+// Both lists contain verified absolute paths inside gitRoot. Only this run's
+// writes belong in working-tree rollback, even when init stages both lists.
+func installAgentHooks(gitRoot string, quiet bool, selectedAgents map[string]bool) (installedHooks, stageOnly []string) {
 
 	// install Claude Code hooks only if selected
 	if selectedAgents["claude-code"] {
@@ -2695,14 +2693,17 @@ func installAgentHooks(gitRoot string, quiet bool, selectedAgents map[string]boo
 		if ea.HasCapability(adapterprotocol.CapHookInstaller) && ea.Name() != "opencode" {
 			result, err := ea.InstallHooks(gitRoot, "project")
 			if err != nil {
-				if !quiet {
+				if !quiet || ea.Name() == "codex" {
 					cli.PrintWarning(fmt.Sprintf("Could not install %s hooks: %v", ea.Name(), err))
 				}
 			} else if result.Installed {
-				if !quiet {
+				if result.Warning != "" {
+					cli.PrintWarning(fmt.Sprintf("Installed %s hooks, but %s", ea.Name(), result.Warning))
+				} else if !quiet {
 					cli.PrintSuccess(fmt.Sprintf("Installed %s hooks", ea.Name()))
 				}
 				installedHooks = append(installedHooks, result.FilesWritten...)
+				stageOnly = append(stageOnly, result.StageOnly...)
 			}
 		}
 
@@ -2811,7 +2812,7 @@ func installAgentHooks(gitRoot string, quiet bool, selectedAgents map[string]boo
 	// install git commit hooks (prepare-commit-msg for trailers)
 	ensureGitCommitHooks(gitRoot, quiet)
 
-	return normalizeAdapterFilesWritten(gitRoot, installedHooks)
+	return normalizeAdapterFilesWritten(gitRoot, installedHooks), normalizeAdapterFilesWritten(gitRoot, stageOnly)
 }
 
 // normalizeAdapterFilesWritten turns adapter-reported FilesWritten entries

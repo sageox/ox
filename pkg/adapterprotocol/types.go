@@ -150,7 +150,12 @@ type InstallHooksResponse struct {
 	// fileswritten.go. Entries that don't resolve inside the repo are
 	// dropped by ox and never staged.
 	FilesWritten []string `json:"files_written"`
-	Hooks        []string `json:"hooks"`
+	// StageOnly lists unchanged, adapter-owned files from an earlier install.
+	// The same path constraints apply. Rollback restores only the Git index.
+	StageOnly []string `json:"stage_only,omitempty"`
+	Hooks     []string `json:"hooks"`
+	// Warning reports a partial failure without losing the installed paths.
+	Warning string `json:"warning,omitempty"`
 }
 
 // CheckHooksResponse is returned by `check-hooks`.
