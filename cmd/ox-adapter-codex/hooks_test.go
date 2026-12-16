@@ -57,6 +57,66 @@ model = "gpt-5-codex"
 	}
 }
 
+// Repaired hooks can have different JSON key order from a fresh install.
+func TestHandleInstallHooks_StagesRepairedStockHooks(t *testing.T) {
+	repo := t.TempDir()
+	installProject(t, repo)
+	path := resolveHooksPath(repo, "project")
+	hooks, raw, err := readHooksFile(path)
+	require.NoError(t, err)
+	hooks["SessionStart"][0].Hooks[0].StatusMessage = "Old label"
+	require.NoError(t, writeHooksFile(path, hooks, raw, "project"))
+	require.Contains(t, installProject(t, repo).FilesWritten, path)
+
+	resp := installProject(t, repo)
+	assert.Empty(t, resp.FilesWritten)
+	assert.Equal(t, []string{path}, resp.StageOnly)
+}
+
+// A file can have all current Ox hooks and still contain private settings.
+func TestHandleInstallHooks_DoesNotStageCustomizedHooks(t *testing.T) {
+	repo := t.TempDir()
+	installProject(t, repo)
+	path := resolveHooksPath(repo, "project")
+	hooks, raw, err := readHooksFile(path)
+	require.NoError(t, err)
+	hooks["Stop"][0].Hooks = append(hooks["Stop"][0].Hooks, codexHook{Type: "command", Command: "echo mine"})
+	require.NoError(t, writeHooksFile(path, hooks, raw, "project"))
+
+	resp := installProject(t, repo)
+	assert.Empty(t, resp.FilesWritten)
+	assert.Empty(t, resp.StageOnly)
+}
+
+// A current label can hide a command for the wrong event.
+func TestHandleInstallHooks_RepairsMisplacedCommand(t *testing.T) {
+	repo := t.TempDir()
+	installProject(t, repo)
+	path := resolveHooksPath(repo, "project")
+	hooks, raw, err := readHooksFile(path)
+	require.NoError(t, err)
+	hooks["SessionStart"][0].Hooks[0].Timeout = 30
+	hooks["SessionStart"][0].Hooks[0].raw = json.RawMessage(`{"async":true}`)
+	hooks["Stop"][0].Hooks[0].Command = hookCommand("SessionStart")
+	hooks["Stop"][0].Hooks[0].Timeout = 15
+	require.NoError(t, writeHooksFile(path, hooks, raw, "project"))
+	hooks, _, err = readHooksFile(path)
+	require.NoError(t, err)
+	start := hooks["SessionStart"][0]
+	require.Contains(t, string(start.Hooks[0].raw), `"async": true`)
+	trusted := hookHash("session_start", start, start.Hooks[0])
+	require.NotEmpty(t, trusted)
+
+	resp := installProject(t, repo)
+	assert.Contains(t, resp.FilesWritten, path)
+	hooks, _, err = readHooksFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, hookCommand("Stop"), hooks["Stop"][0].Hooks[0].Command)
+	assert.Equal(t, 15, hooks["Stop"][0].Hooks[0].Timeout)
+	start = hooks["SessionStart"][0]
+	assert.Equal(t, trusted, hookHash("session_start", start, start.Hooks[0]))
+}
+
 func TestHandleInstallHooks_PreservesTOMLFormattingDuringLegacyMigration(t *testing.T) {
 	repoRoot := t.TempDir()
 	configPath := filepath.Join(repoRoot, codexProjectPath, codexConfigFile)
@@ -328,7 +388,7 @@ func TestHandleInstallHooks_AddsSessionEndToExistingInstall(t *testing.T) {
 	hooksPath := filepath.Join(repoRoot, codexProjectPath, codexHooksFileName)
 	legacy := map[string][]codexHookEntry{}
 	for _, event := range []string{"SessionStart", "PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop"} {
-		legacy[event] = mergeHookEntries(nil, hookCommand(event), event)
+		legacy[event], _ = mergeHookEntries(nil, hookCommand(event), event)
 	}
 	legacy["Stop"] = append(legacy["Stop"], codexHookEntry{Hooks: []codexHook{{Type: "command", Command: "echo user-hook"}}})
 	require.NoError(t, writeHooksFile(hooksPath, legacy, map[string]json.RawMessage{}, "project"))
