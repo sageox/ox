@@ -849,7 +849,7 @@ Verifies the adapter correctly implements info, detect, and serve-mode commands.
 	RunE: runAdapterVerify,
 }
 
-func runAdapterVerify(_ *cobra.Command, args []string) error {
+func runAdapterVerify(cmd *cobra.Command, args []string) error {
 	name := args[0]
 
 	discovered := adapters.ListExternalAdapters()
@@ -868,7 +868,7 @@ func runAdapterVerify(_ *cobra.Command, args []string) error {
 	fmt.Printf("Running compliance suite against %s (%s)...\n\n", found.Name, found.BinaryPath)
 
 	// Run only the suite compiled into ox, never Go code from the checkout.
-	if err := compliance.Verify(found.BinaryPath, os.Stdout); err != nil {
+	if err := compliance.Verify(cmd.Context(), found.BinaryPath, os.Stdout); err != nil {
 		return fmt.Errorf("compliance suite failed: %w", err)
 	}
 

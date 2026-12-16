@@ -1,6 +1,7 @@
 package compliance
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"runtime"
@@ -21,8 +22,8 @@ type TestContext interface {
 // Verify runs the compiled-in suite against binary. Only the adapter is executed
 // as a subprocess, with a sanitized environment; no runner is resolved from the
 // working directory or PATH.
-func Verify(binary string, output io.Writer) error {
-	suite := &Suite{Binary: binary, AgentID: "compliance-test-OxA1b2"}
+func Verify(ctx context.Context, binary string, output io.Writer) error {
+	suite := &Suite{Binary: binary, Context: ctx, AgentID: "compliance-test-OxA1b2"}
 	ran, failed := 0, 0
 	suite.RunAll(func(name string, test func(TestContext)) {
 		fmt.Fprintf(output, "=== RUN   %s\n", name)

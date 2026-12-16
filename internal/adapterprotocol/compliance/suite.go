@@ -10,10 +10,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"sync"
 	"time"
 
 	"github.com/sageox/ox/internal/envutil"
@@ -25,6 +27,9 @@ import (
 type Suite struct {
 	// Binary is the path to the adapter binary under test.
 	Binary string
+
+	// Context cancels adapter subprocesses. If nil, context.Background is used.
+	Context context.Context
 
 	// SessionFile is a path to a real or fake session file for read tests.
 	// If empty, read-related tests are skipped.
@@ -165,15 +170,20 @@ func (s *Suite) TestFindSessionBadRepoRoot(t TestContext) {
 
 // serveSession manages a serve-mode adapter process for testing.
 type serveSession struct {
-	cmd    *exec.Cmd
+	ctx    context.Context
 	stdin  io.WriteCloser
 	stdout *ndjson.Scanner
 	enc    *ndjson.Encoder
+	wait   func() error
 }
 
 func (s *Suite) startServe(t TestContext) *serveSession {
 	t.Helper()
-	cmd := envutil.SafeCommand(s.Binary, "--serve")
+	// Allow time for the 30s subagent event check, but bound all protocol I/O.
+	ctx, cancel := s.commandContext(time.Minute)
+	t.Cleanup(cancel)
+	cmd := exec.CommandContext(ctx, s.Binary, "--serve")
+	cmd.Env = envutil.SanitizedEnv(os.Environ(), nil)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -191,30 +201,47 @@ func (s *Suite) startServe(t TestContext) *serveSession {
 		t.Fatalf("start serve: %v", err)
 	}
 
+	// Cancellation must unblock pipe I/O even if a descendant keeps stdout open.
+	closePipes := func() {
+		_ = stdin.Close()
+		_ = stdout.Close()
+	}
+	context.AfterFunc(ctx, closePipes)
+	// Shutdown and cleanup may both wait, but only one may call cmd.Wait.
+	wait := sync.OnceValue(cmd.Wait)
 	t.Cleanup(func() {
-		stdin.Close()
-		cmd.Process.Kill()
-		_ = cmd.Wait()
+		cancel()
+		closePipes()
+		_ = wait()
 	})
 
 	return &serveSession{
-		cmd:    cmd,
+		ctx:    ctx,
 		stdin:  stdin,
 		stdout: ndjson.NewScanner(stdout),
 		enc:    ndjson.NewEncoder(stdin),
+		wait:   wait,
 	}
 }
 
 func (ss *serveSession) send(t TestContext, req adapterprotocol.Request) {
 	t.Helper()
-	if err := ss.enc.Encode(req); err != nil {
+	err := ss.enc.Encode(req)
+	if ctxErr := ss.ctx.Err(); ctxErr != nil {
+		t.Fatalf("send request: %v", ctxErr)
+	}
+	if err != nil {
 		t.Fatalf("send request: %v", err)
 	}
 }
 
 func (ss *serveSession) read(t TestContext) adapterprotocol.Response {
 	t.Helper()
-	if !ss.stdout.Scan() {
+	ok := ss.stdout.Scan()
+	if err := ss.ctx.Err(); err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	if !ok {
 		err := ss.stdout.Err()
 		if err != nil {
 			t.Fatalf("read response failed: %v", err)
@@ -262,10 +289,6 @@ func (ss *serveSession) readWithTimeout(t TestContext, timeout time.Duration) ([
 	}
 }
 
-func (ss *serveSession) wait() error {
-	return ss.cmd.Wait()
-}
-
 // TestServeStartup verifies the adapter can start in serve mode.
 func (s *Suite) TestServeStartup(t TestContext) {
 	ss := s.startServe(t)
@@ -290,14 +313,16 @@ func (s *Suite) TestServeShutdown(t TestContext) {
 	}
 
 	// process should exit within 2s
-	done := make(chan struct{})
+	done := make(chan error, 1)
+	_ = ss.stdin.Close()
 	go func() {
-		ss.stdin.Close()
-		_ = ss.wait()
-		close(done)
+		done <- ss.wait()
 	}()
 	select {
-	case <-done:
+	case err := <-done:
+		if err != nil {
+			t.Errorf("adapter did not exit cleanly after shutdown: %v", err)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("adapter did not exit after shutdown within 2s")
 	}
@@ -635,9 +660,17 @@ func (s *Suite) TestSpawnSubagentMethodNotFound(t TestContext) {
 
 // --- Helpers ---
 
+func (s *Suite) commandContext(timeout time.Duration) (context.Context, context.CancelFunc) {
+	ctx := s.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithTimeout(ctx, timeout)
+}
+
 func (s *Suite) execOnce(t TestContext, subcommand string, args ...string) []byte {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := s.commandContext(30 * time.Second)
 	defer cancel()
 
 	cmdArgs := append([]string{subcommand}, args...)
@@ -648,7 +681,11 @@ func (s *Suite) execOnce(t TestContext, subcommand string, args ...string) []byt
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
+	err := cmd.Run()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		t.Fatalf("%s: %v", subcommand, ctxErr)
+	}
+	if err != nil {
 		t.Fatalf("%s %s failed: %v\nstderr: %s", s.Binary, subcommand, err, stderr.String())
 	}
 
@@ -656,10 +693,11 @@ func (s *Suite) execOnce(t TestContext, subcommand string, args ...string) []byt
 }
 
 // execOnceAllowError runs a one-shot subcommand, returning stdout, stderr,
-// and any execution error. Unlike execOnce, it does not fatal on non-zero exit.
+// and any execution error. Unlike execOnce, it allows an adapter's non-zero exit;
+// launch failures and cancellation still fail the check.
 func (s *Suite) execOnceAllowError(t TestContext, subcommand string, args ...string) (stdout, stderr []byte, err error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := s.commandContext(30 * time.Second)
 	defer cancel()
 
 	cmdArgs := append([]string{subcommand}, args...)
@@ -671,6 +709,15 @@ func (s *Suite) execOnceAllowError(t TestContext, subcommand string, args ...str
 	cmd.Stderr = &stderrBuf
 
 	err = cmd.Run()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		t.Fatalf("%s: %v", subcommand, ctxErr)
+	}
+	if err != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			t.Fatalf("run %s: %v", subcommand, err)
+		}
+	}
 	return bytes.TrimSpace(stdoutBuf.Bytes()), bytes.TrimSpace(stderrBuf.Bytes()), err
 }
 
