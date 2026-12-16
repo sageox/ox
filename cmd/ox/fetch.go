@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -157,11 +158,13 @@ func runFetch(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("create output directory: %w", err)
 	}
 
-	f, err := os.CreateTemp(filepath.Dir(outPath), ".tmp-*")
+	// Preserve normal export permissions (including umask and inherited ACLs)
+	// while keeping temporary-file creation random and exclusive.
+	tmpPath := filepath.Join(filepath.Dir(outPath), ".tmp-"+rand.Text())
+	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
 	if err != nil {
 		return fmt.Errorf("create temp file: %w", err)
 	}
-	tmpPath := f.Name()
 
 	if err := lfs.DownloadToFile(obj.Actions.Download, f, fetchVerifyFlag, oid); err != nil {
 		f.Close()
