@@ -11,7 +11,7 @@
 // So a paint names what to mark and how, never who marked it or what they
 // wrote.
 
-import { decode, encode } from '@sageox/cursors';
+import { COLORS as PEER_COLORS, decode, encode } from '@sageox/presence';
 import { all, captureOf, DRAWING, LIMITS, type Box, type Capture, type Ellipse } from './region.js';
 
 /** Version of these messages and of the review requests the package freezes. */
@@ -141,7 +141,7 @@ export interface Located {
 }
 
 /**
- * A pointer's motion (WireTrail in @sageox/cursors): `t`, when its location
+ * A pointer's motion (WireTrail in @sageox/presence): `t`, when its location
  * was sampled, in ms on its sender's clock, and `trail`, the samples before
  * it, oldest first, each [x, y, ms before t] in fractions of the location's
  * box. Declared here, the same shape, so this package's types stand alone.
@@ -218,8 +218,8 @@ const DRAW_REFUSALS = ['no-target', 'too-large', 'too-small', 'layout-changed', 
 export const MAX_POINTERS = 64;
 /** The deepest child path a pointer location carries. */
 export const MAX_PATH = 16;
-/** How many cursor colors a host gives reviewers: host.css .rev-c0 … .rev-c7, document.css rev-sel-c0 … rev-sel-c7. */
-export const COLORS = 8;
+/** How many cursor colors a host gives reviewers: @sageox/presence's cursor.css .rev-c0 … .rev-c7, document.css rev-sel-c0 … rev-sel-c7. */
+export const COLORS = PEER_COLORS;
 const MAX_TEXT_OFFSET = 1 << 20;
 const KEY = /^[A-Za-z0-9_-]{1,32}$/;
 

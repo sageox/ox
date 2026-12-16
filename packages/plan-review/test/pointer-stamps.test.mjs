@@ -12,7 +12,7 @@ import { load } from './load.mjs';
 
 const { parseDocumentMessage, parseHostMessage, envelope } = await load('protocol.ts');
 const { trailer, playback } = await load('pointer.ts');
-const { TRAIL_KEEP, TRAIL_MAX } = await load('../../cursors/src/index.ts');
+const { TRAIL_KEEP, TRAIL_MAX } = await load('../../presence/src/index.ts');
 
 const I = 'inst-0001';
 const doc = (m) => envelope(m, I);

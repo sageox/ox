@@ -1,5 +1,8 @@
 # @sageox/plan-review
 
+**You don't need this to use SageOx: install the ox CLI.** This package is a
+building block of SageOx's own apps and plan pages.
+
 Plan review in the browser, shared by the ox CLI and any host that shows
 SageOx plans. It has two halves that talk only through a small message
 protocol:
@@ -19,7 +22,7 @@ The ox CLI does not install this package. It builds the same source into
 
 | Export | What it is |
 |---|---|
-| `@sageox/plan-review` | `PROTOCOL`, the message types, `parseDocumentMessage`, `parseHostMessage`, `pointerAt`, `stampOf` (checks a pointer's stamp), `connectFrame` (the host's end of a framed plan), `mountHostControls` (the review controls, their outbox, and live presence), the `PresenceTransport` types, and `forgetAccount` (clears an account's review from storage). A host that draws pointers of its own imports the playout from `@sageox/cursors` |
+| `@sageox/plan-review` | `PROTOCOL`, the message types, `parseDocumentMessage`, `parseHostMessage`, `pointerAt`, `stampOf` (checks a pointer's stamp), `connectFrame` (the host's end of a framed plan), `mountHostControls` (the review controls, their outbox, and live presence), the `PresenceTransport` types, and `forgetAccount` (clears an account's review from storage). A host that draws pointers of its own imports the playout from `@sageox/presence` |
 | `@sageox/plan-review/host.css` | The review controls' styles |
 | `@sageox/plan-review/document-tools-script` | The document tools for a framed plan, as a string to inline (default export) |
 | `@sageox/plan-review/document-tools.iife.js` | The same script, as a file |

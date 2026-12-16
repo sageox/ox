@@ -7,7 +7,7 @@
 // gave them. The host draws the cursors and the names; like the rest of the
 // document tools, this reads no storage and makes no request.
 //
-// Motion travels as a stamp inside each location (@sageox/cursors): when
+// Motion travels as a stamp inside each location (@sageox/presence): when
 // it was sampled, and the samples before it, so another reviewer's page plays
 // the hand's path back instead of hopping between sends. The playback runs
 // here, not in the host, because only this document can turn a location into
@@ -17,7 +17,7 @@
 // stamps gets no `live` places and eases between locations as before.
 
 import { markables, shownBox } from './draw.js';
-import { arrive, decode, encode, play, record, track, type Sample, type Track } from '@sageox/cursors';
+import { arrive, decode, encode, play, record, track, type Sample, type Track } from '@sageox/presence';
 import { COLORS, MAX_PATH, type Locate, type Located, type PointerAt, type SelectionAt, type Stamp, type TextAt, type Tinted } from './protocol.js';
 import { r1 } from './region.js';
 

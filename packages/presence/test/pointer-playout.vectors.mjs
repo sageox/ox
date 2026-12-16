@@ -96,5 +96,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     deliveries: deliveries(sc).map(([arrived, batch]) => [arrived, batch.map((s) => [s.x, s.y, s.t])]),
     frames: run(mod, sc),
   }));
-  process.stdout.write(JSON.stringify({ version: 1, about: 'pointer-playout shared scenarios: see test/pointer-playout.vectors.mjs in @sageox/cursors', scenarios }) + '\n');
+  process.stdout.write(JSON.stringify({ version: 1, about: 'pointer-playout shared scenarios: see test/pointer-playout.vectors.mjs in @sageox/presence', scenarios }) + '\n');
 }
