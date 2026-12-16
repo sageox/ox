@@ -17,6 +17,12 @@ export AGENT_ENV="${AGENT_ENV:-devin}"
 # (fd 9) and hold it forever, and Devin's hook stdout (fd 3).
 ox() { command ox "$@" 9>&- 3>&-; }
 
+# Hooks run concurrently: serialize repo selection, policy checks, capture,
+# start and stop so an append cannot race a selection, opt-out purge or stop.
+# fd 9 holds the lock until the hook or save-token process exits.
+lock_session() { exec 9>"$SDIR/init.lock" && flock -w 50 9; }
+discard_pending() { flock "$SDIR/pending.jsonl.lock" sh -c ': > "$1"' _ "$SDIR/pending.jsonl"; }
+
 # Devin gives secrets only to the commands it runs, never to hooks: a gated
 # personal secret bound with exec's env reaches the hook payload as the
 # reference string, not its value. So the hook asks Devin (request_token_once)
@@ -28,12 +34,14 @@ if [ "$EVENT" = save-token ]; then
   case "${SAGEOX_TOKEN:-}" in
     "" | secret:*) echo "SageOx: SAGEOX_TOKEN is not set in this command; bind it with env {\"SAGEOX_TOKEN\": \"secret:personal:SAGEOX_TOKEN\"}." >&2; exit 1 ;;
   esac
-  dir="$STATE_ROOT/$sid"; mkdir -p "$dir"
-  printf '%s' "$SAGEOX_TOKEN" > "$dir/token"
+  SDIR="$STATE_ROOT/$sid"; mkdir -p "$SDIR"
+  lock_session || exit 1
+  printf '%s' "$SAGEOX_TOKEN" > "$SDIR/token"
   top=$(git rev-parse --show-toplevel 2>/dev/null)
-  if [ -n "$top" ] && [ -f "$top/.sageox/config.json" ] && [ ! -s "$dir/repo" ]; then echo "$top" > "$dir/repo"; fi
-  printf '%s %s saved token for %s repo=%s\n' "$(date -u +%FT%TZ)" "$EVENT" "$sid" "$(cat "$dir/repo" 2>/dev/null)" >> "$LOG"
-  repo=$(cat "$dir/repo" 2>/dev/null)
+  if [ -n "$top" ] && [ -f "$top/.sageox/config.json" ] && [ ! -s "$SDIR/repo" ]; then echo "$top" > "$SDIR/repo"; fi
+  printf '%s %s saved token for %s repo=%s\n' "$(date -u +%FT%TZ)" "$EVENT" "$sid" "$(cat "$SDIR/repo" 2>/dev/null)" >> "$LOG"
+  repo=$(cat "$SDIR/repo" 2>/dev/null)
+  if [ "$(cat "$SDIR/pending_repo" 2>/dev/null)" != "$repo" ]; then discard_pending; fi
   mode=$( (cd "${repo:-/}" && ox config get session_recording --json 2>/dev/null) |
     python3 -c 'import sys,json;print(json.load(sys.stdin).get("value",""))' 2>/dev/null)
   if [ -z "$repo" ]; then
@@ -126,11 +134,6 @@ recording_allowed() {
   # 1 = explicit opt-out; 3 = lookup failed, which may be transient.
   [ -n "$mode" ] && return 1 || return 3
 }
-
-# Hooks run concurrently: serialize policy checks, capture, start and stop so
-# an append cannot race an opt-out purge or a stop. fd 9 holds the lock until
-# the hook process exits.
-lock_session() { exec 9>"$SDIR/init.lock" && flock -w 50 9; }
 
 # Caller holds the session lock and has verified the repo's auto policy.
 # Returns 0 when recording, 1 when not ready yet (buffer the authorized event).
@@ -276,7 +279,6 @@ print(json.dumps(e))'
 
 # Hooks can fire concurrently; serialize appends so JSONL lines never interleave.
 append_line() { flock "$1.lock" tee -a "$1" >/dev/null; }
-discard_pending() { flock "$SDIR/pending.jsonl.lock" sh -c ': > "$1"' _ "$SDIR/pending.jsonl"; }
 
 record_event() {
   lock_session || return 0
@@ -288,7 +290,9 @@ record_event() {
     return 0
   fi
   # Bind buffered events to the repo whose policy authorized their capture.
-  echo "$repo" > "$SDIR/repo" || { discard_pending; return 0; }
+  # Buffering must not preempt save-token's choice of the recording repo.
+  if [ "$(cat "$SDIR/pending_repo" 2>/dev/null)" != "$repo" ]; then discard_pending; fi
+  echo "$repo" > "$SDIR/pending_repo" || { discard_pending; return 0; }
   if [ -z "$SAGEOX_TOKEN" ]; then
     # Personal-secret gate: never upload under anyone else's identity. Buffer
     # until a tool call delivers the user's own token (or forever, if none).

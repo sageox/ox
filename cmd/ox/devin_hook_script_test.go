@@ -67,8 +67,8 @@ case "$1 $2" in
   "agent prime") sleep 120 </dev/null >/dev/null 2>&1 & echo 'agent_id="OxTest1"' ;;
   "status --json") echo '{}' ;;
   "agent OxTest1") case "$3 $4" in
-    "session start") printf '{"session_file":"%s"}\n' "$FAKE_SESSION_FILE" ;;
-    "session stop") if [ -n "${FAKE_STOP_OUT:-}" ]; then printf '%s\n' "$FAKE_STOP_OUT"; else echo '"entry_count": 2,'; fi ;;
+    "session start") printf 'start %s\n' "$PWD" >> "$FAKE_SESSION_FILE.calls"; printf '{"session_file":"%s"}\n' "$FAKE_SESSION_FILE" ;;
+    "session stop") printf 'stop %s\n' "$PWD" >> "$FAKE_SESSION_FILE.calls"; if [ -n "${FAKE_STOP_OUT:-}" ]; then printf '%s\n' "$FAKE_STOP_OUT"; else echo '"entry_count": 2,'; fi ;;
   esac ;;
 esac
 `
@@ -178,6 +178,70 @@ func TestDevinHookSaveTokenCachesTokenAndRepo(t *testing.T) {
 	want, _ := filepath.EvalSymlinks(e.repo)
 	if got, _ := filepath.EvalSymlinks(strings.TrimSpace(string(repo))); got != want {
 		t.Fatalf("repo = %q, want %q", repo, e.repo)
+	}
+}
+
+// A tokenless tool call may run in a secondary checkout. Its buffering policy
+// must not prevent save-token from choosing the intended recording repo.
+func TestDevinHookSaveTokenSelectsRepoAfterBuffering(t *testing.T) {
+	for _, sameRepo := range []bool{false, true} {
+		name := "different repo"
+		if sameRepo {
+			name = "same repo"
+		}
+		t.Run(name, func(t *testing.T) {
+			e := newHookEnv(t)
+			secondary := filepath.Join(e.home, "repos", "shared-lib")
+			require.NoError(t, os.MkdirAll(filepath.Join(secondary, ".sageox"), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(secondary, ".sageox", "config.json"), []byte("{}"), 0o644))
+			out, err := exec.Command("git", "init", "-q", secondary).CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			captureRepo := secondary
+			if sameRepo {
+				captureRepo = e.repo
+			}
+			payload, err := json.Marshal(map[string]any{
+				"session_id":    "devin-hooktest",
+				"tool_name":     "exec",
+				"tool_input":    map[string]string{"workdir": captureRepo},
+				"tool_response": map[string]string{"output": "buffered-checkout-content"},
+			})
+			require.NoError(t, err)
+			e.run("/", nil, string(payload), "PostToolUse")
+			dir := filepath.Join(e.state, "devin-hooktest")
+			pending, err := os.ReadFile(filepath.Join(dir, "pending.jsonl"))
+			require.NoError(t, err)
+			require.Contains(t, string(pending), "buffered-checkout-content")
+
+			status, code := e.run(e.repo, []string{"SAGEOX_TOKEN=" + hookTestToken}, "", "save-token", "devin-hooktest")
+			require.Zero(t, code, "%s", status)
+			repo, err := os.ReadFile(filepath.Join(dir, "repo"))
+			require.NoError(t, err)
+			want, err := filepath.EvalSymlinks(e.repo)
+			require.NoError(t, err)
+			require.Equal(t, want, strings.TrimSpace(string(repo)))
+			if !sameRepo {
+				e.requireNoPending()
+			}
+
+			e.run("/", nil, postToolUse(t, "live-primary-content"), "PostToolUse")
+			recording, err := os.ReadFile(e.sf)
+			require.NoError(t, err)
+			require.Contains(t, string(recording), "live-primary-content")
+			if sameRepo {
+				require.Contains(t, string(recording), "buffered-checkout-content")
+			} else {
+				require.NotContains(t, string(recording), "buffered-checkout-content")
+			}
+
+			// Refreshing credentials elsewhere must not retarget an active recording.
+			status, code = e.run(secondary, []string{"SAGEOX_TOKEN=" + hookTestToken}, "", "save-token", "devin-hooktest")
+			require.Zero(t, code, "%s", status)
+			e.run("/", nil, `{"session_id":"devin-hooktest"}`, "Stop")
+			calls, err := os.ReadFile(e.sf + ".calls")
+			require.NoError(t, err)
+			require.Equal(t, "start "+want+"\nstop "+want+"\n", string(calls))
+		})
 	}
 }
 
@@ -340,6 +404,7 @@ func TestDevinHookDropsPendingEventsWithoutAutoConsent(t *testing.T) {
 		require.NoError(t, json.NewEncoder(&pending).Encode(entry))
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "pending.jsonl"), pending.Bytes(), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "pending_repo"), []byte(e.repo), 0o600))
 	env := []string{"DEVIN_PROJECT_DIR=" + e.repo, "SAGEOX_TOKEN=" + hookTestToken}
 	e.run("/", env, postToolUse(t, "authorized live event"), "PostToolUse")
 	rec, err := os.ReadFile(e.sf)
