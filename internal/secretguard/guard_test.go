@@ -80,6 +80,73 @@ func TestUpstreamKeywordsCannotSuppressBareToken(t *testing.T) {
 		t.Fatal("keyword hint bypassed detector")
 	}
 }
+
+func TestSecretGroupSelection(t *testing.T) {
+	const alternatives = `left:(left[a-z]+)|right:(right[a-z]+)`
+	for _, tc := range []struct {
+		name, regex, input, want string
+		group                    int
+	}{
+		{"implicit alternatives", alternatives, "left:leftvalue right:rightvalue", "left:" + replacement + " right:" + replacement, 0},
+		{"explicit first", alternatives, "left:leftvalue right:rightvalue", "left:" + replacement + " right:rightvalue", 1},
+		{"explicit second", alternatives, "left:leftvalue right:rightvalue", "left:leftvalue right:" + replacement, 2},
+		{"explicit unmatched", alternatives, "right:rightvalue", "right:rightvalue", 1},
+		{"empty capture", `(a*)(b+)`, "bbb", replacement, 0},
+		{"no captures", `wholematch`, "wholematch", replacement, 0},
+		{"no participating captures", `(absent)?present`, "present", replacement, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := NewRules([]byte(fmt.Sprintf("[[rules]]\nid='capture-test'\nregex='''%s'''\nsecretGroup=%d\n", tc.regex, tc.group)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, found := s.RedactText(tc.input)
+			if out != tc.want || (len(found) > 0) != (tc.want != tc.input) {
+				t.Fatalf("unexpected capture selection: output %q, findings %v", out, found)
+			}
+		})
+	}
+}
+
+func TestAtlassianTokens(t *testing.T) {
+	standalone := "ATATT3" + syntheticToken("atlassian", 186)
+	legacy := syntheticAlnum("atlassian-legacy", 20) + syntheticHex("atlassian-legacy", 4)
+	for _, tc := range []struct {
+		name, input, secret string
+	}{
+		{"standalone", standalone, standalone},
+		{"prose", "before " + standalone + " after", standalone},
+		{"quoted", "'" + standalone + "';", standalone},
+		{"escaped newline", standalone + `\n`, standalone},
+		{"atlassian assignment", "Atlassian = '" + legacy + "';", legacy},
+		{"confluence assignment", "Confluence = '" + legacy + "';", legacy},
+		{"jira assignment", "JIRA = '" + legacy + "';", legacy},
+		{"JSONL content", fmt.Sprintf("{\"content\":%q}\n{\"content\":\"ordinary notes\"}\n", standalone), standalone},
+		{"JSONL tool output", fmt.Sprintf("{\"tool_output\":%q}\n", standalone), standalone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, found := RedactText(tc.input)
+			if strings.Contains(out, tc.secret) || !slices.Contains(found, "atlassian-api-token") {
+				t.Fatalf("Atlassian credential not redacted: findings %v", found)
+			}
+			if tc.name != "JSONL content" && tc.name != "JSONL tool output" && out != strings.ReplaceAll(tc.input, tc.secret, replacement) {
+				t.Fatal("redaction changed surrounding text")
+			}
+			err := ValidateContent("raw.jsonl", []byte(tc.input))
+			var refused *RefusedError
+			if !errors.As(err, &refused) {
+				t.Fatalf("expected credential refusal, got %v", err)
+			}
+			if strings.Contains(err.Error(), tc.secret) {
+				t.Fatal("refusal exposed credential")
+			}
+			if err := ValidateContent("raw.jsonl", []byte(out)); err != nil {
+				t.Fatalf("redacted content refused: %v", err)
+			}
+		})
+	}
+}
+
 func TestRefreshedCatalogIsAdditiveAndImmutable(t *testing.T) {
 	rule := []byte("[[rules]]\nid='new-provider'\nregex='newkey_[A-Z0-9]{12}'\n")
 	s, err := NewRules(rule)

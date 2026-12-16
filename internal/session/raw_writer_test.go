@@ -50,6 +50,51 @@ func TestRawWriter_RedactsBuiltinPatterns(t *testing.T) {
 	assert.Contains(t, out, "[REDACTED_BEARER_TOKEN]")
 }
 
+func TestRawWriter_RedactsAtlassianTokens(t *testing.T) {
+	standalone := "ATATT3" + strings.Repeat("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 3)
+	legacy := "0123456789abcdefghij" + "abcd"
+	for _, tc := range []struct {
+		name, input, secret string
+	}{
+		{"standalone", standalone, standalone},
+		{"labeled", "JIRA = '" + legacy + "'", legacy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "raw.jsonl")
+			w, err := NewRawWriter(path, "")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = w.Close() })
+			content := SessionEntry{Type: EntryTypeUser, Content: tc.input}
+			output := SessionEntry{Type: EntryTypeToolResult, ToolOutput: tc.input}
+			require.NoError(t, w.WriteEntry(&content))
+			require.NoError(t, w.WriteEntry(&output))
+			require.NoError(t, w.CloseAndSync())
+			assert.NotContains(t, content.Content, tc.secret)
+			assert.NotContains(t, output.ToolOutput, tc.secret)
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.NotContains(t, string(data), tc.secret)
+			assert.Contains(t, string(data), "[REDACTED_")
+		})
+	}
+}
+
+func TestAtlassianDetectorIndependentOfCatalog(t *testing.T) {
+	token := "ATATT3" + strings.Repeat("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 3)
+	r := NewRedactor()
+	// Exercise only the active session patterns, without the mandatory guard.
+	for _, input := range []string{token, strings.ToLower(token)} {
+		out, found := r.redactPatterns(input)
+		assert.Equal(t, "[REDACTED_ATLASSIAN_API_TOKEN]", out)
+		assert.True(t, found["atlassian_api_token"])
+	}
+	for _, input := range []string{token[:len(token)-1], token + "a", "x" + token, "ordinary notes"} {
+		out, found := r.redactPatterns(input)
+		assert.Equal(t, input, out)
+		assert.Empty(t, found)
+	}
+}
+
 // TestRawWriter_RedactsGitleaksPatterns verifies the third layer
 // (gitleaks-derived extras) fires for patterns not covered by the
 // built-in set. OpenAI keys are a good representative because the

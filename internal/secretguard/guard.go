@@ -117,9 +117,6 @@ func NewRules(data []byte) (*RuleSet, error) {
 				return nil, errors.New("secret guard: unsupported rule expression")
 			}
 		}
-		if r.expression != nil && r.group == 0 && r.expression.NumSubexp() > 0 {
-			r.group = 1
-		}
 		if cfg.Path != "" {
 			r.path, err = regexp.Compile(cfg.Path)
 			if err != nil {
@@ -444,6 +441,17 @@ func (s *RuleSet) redact(text string, found map[string]bool, depth int, values m
 			a, b := m[0], m[1]
 			if r.group > 0 {
 				a, b = m[2*r.group], m[2*r.group+1]
+			} else {
+				// Without an explicit secretGroup, use the first nonempty
+				// capture, not necessarily group 1: alternate token forms
+				// (e.g. Atlassian) can populate different groups. With no
+				// participating capture, retain the whole match.
+				for group := 2; group < len(m); group += 2 {
+					if m[group] >= 0 && m[group+1] > m[group] {
+						a, b = m[group], m[group+1]
+						break
+					}
+				}
 			}
 			if a < 0 || b <= a || masked(out[a:b]) || r.entropy > 0 && shannonEntropy(out[a:b]) < r.entropy {
 				continue
