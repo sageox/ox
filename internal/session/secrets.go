@@ -965,20 +965,30 @@ func generatePlaceholder(index int) string {
 // Useful for redacting raw JSON entries before storage.
 // Returns true if any secrets were found and redacted.
 func (r *Redactor) RedactMap(data map[string]any) bool {
+	return r.redactMapWithScope(data, scopeLine)
+}
+
+// RedactSummaryMap redacts secrets from a decoded summary.json object while
+// preserving known SummarizeResponse schema keys at every nesting level.
+func (r *Redactor) RedactSummaryMap(data map[string]any) bool {
+	return r.redactMapWithScope(data, summarySchemaScope)
+}
+
+func (r *Redactor) redactMapWithScope(data map[string]any, scope shapeScope) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	// One full mandatory scan per serialized object retains sibling context and
 	// avoids running the upstream catalog again for every already-scanned leaf.
-	changed := r.redactStructuredMapWithLegacy(data)
-	additiveChanged := r.redactMapPatterns(data, scopeLine)
+	changed := r.redactStructuredMapWithLegacy(data, scope)
+	additiveChanged := r.redactMapPatterns(data, scope)
 	finalChanged := redactStructuredMap(data)
 	return changed || additiveChanged || finalChanged
 }
 
 // redactMapPatterns applies every rule to values, and to keys outside the
-// line's shape. Keys go in sorted order (as the line is written), so two keys
+// document's shape. Keys go in sorted order (as the line is written), so two keys
 // redacted to one name are numbered the same way every time.
-func (r *Redactor) redactMapPatterns(value any, scope keyScope) bool {
+func (r *Redactor) redactMapPatterns(value any, scope shapeScope) bool {
 	changed := false
 	switch data := value.(type) {
 	case map[string]any:
@@ -1129,12 +1139,12 @@ func (r *Redactor) guardWithLegacy(input string, keys [][2]int) (string, map[str
 	}
 	return output, found, details
 }
-func (r *Redactor) redactStructuredMapWithLegacy(data map[string]any) bool {
+func (r *Redactor) redactStructuredMapWithLegacy(data map[string]any, scope shapeScope) bool {
 	encoded, err := json.Marshal(data)
 	if err != nil {
 		return false
 	}
-	out, _, _ := r.guardWithLegacy(string(encoded), shapeKeySpans(string(encoded)))
+	out, _, _ := r.guardWithLegacy(string(encoded), shapeKeySpansWithScope(string(encoded), scope))
 	if out == string(encoded) {
 		return false
 	}
