@@ -114,6 +114,10 @@ var (
 // ox process reconciling and is about to wait.
 var skillReconcileWaiting = func() {}
 
+// skillReconcileDeadline is a test hook, called once when prime's wait runs out,
+// just before it decides whether to proceed past the held lock.
+var skillReconcileDeadline = func() {}
+
 // reconcileSkillInventoryForPrime is reconcileSkillInventoryIfStale, tried
 // again for up to skillReconcileWait while it returns
 // skillmanager.ErrApplyInProgress.
@@ -127,15 +131,11 @@ var skillReconcileWaiting = func() {}
 // reconciling the same repository, so once it finishes this call finds the
 // inventory current or brings it current itself.
 //
-// Past skillReconcileWait prime proceeds ONLY when a read-only plan against the
-// current policy finds nothing installed to remove or rewrite. Refusing every
+// Past skillReconcileWait prime proceeds only when safeToProceedPastHeldLock
+// proves the inventory both now and after the holder finishes. Refusing every
 // time cost sessions their recording: the SessionStart hook failed after the
-// full wait and every prompt up to the next manual prime was lost. But the
-// holder may have planned before an approval was revoked, so its lock proves
-// nothing about revoked content; only the files on disk do. A missing skill
-// exposes nothing, so absence is tolerated. Anything the current policy would
-// remove or rewrite may be content whose approval was revoked, and prime still
-// refuses, as it does for every other reconcile error.
+// full wait and every prompt up to the next manual prime was lost. Otherwise
+// prime still refuses, as it does for every other reconcile error.
 //
 // The wait is counted from the first attempt that finds the other process, not
 // from the call: a slow first attempt must not use it up.
@@ -146,12 +146,8 @@ func reconcileSkillInventoryForPrime(projectRoot string) (changed int, withheld 
 		changed, withheld, err = reconcileSkillInventoryIfStale(projectRoot)
 		if !errors.Is(err, skillmanager.ErrApplyInProgress) {
 			if !waitStart.IsZero() {
-				outcome := "reconciled"
-				if err != nil {
-					outcome = "failed"
-				}
 				slog.Info("skills: reconcile lock released during prime wait",
-					"waited_ms", time.Since(waitStart).Milliseconds(), "outcome", outcome, "err", err)
+					"waited_ms", time.Since(waitStart).Milliseconds(), "outcome", reconcileOutcome(err), "err", err)
 			}
 			return changed, withheld, err
 		}
@@ -159,12 +155,23 @@ func reconcileSkillInventoryForPrime(projectRoot string) (changed int, withheld 
 			waitStart = time.Now()
 			deadline = waitStart.Add(skillReconcileWait)
 		} else if !time.Now().Before(deadline) {
-			if unsafe := installedSkillsExposeOnlyApprovedContent(projectRoot); unsafe != nil {
+			skillReconcileDeadline()
+			if unsafe := safeToProceedPastHeldLock(projectRoot); unsafe != nil {
+				// A holder that finished after the last attempt has deleted its
+				// journal, which the gate reads as "not started". One more attempt
+				// tells "just finished" from "still busy" before the session loses
+				// its recording to a refusal.
+				changed, withheld, err = reconcileSkillInventoryIfStale(projectRoot)
+				if !errors.Is(err, skillmanager.ErrApplyInProgress) {
+					slog.Info("skills: reconcile lock released at the prime deadline",
+						"waited_ms", time.Since(waitStart).Milliseconds(), "outcome", reconcileOutcome(err), "err", err)
+					return changed, withheld, err
+				}
 				slog.Warn("skills: reconcile lock still held after prime wait, refusing",
 					"waited_ms", time.Since(waitStart).Milliseconds(), "outcome", "refused", "reason", unsafe)
 				return changed, withheld, err
 			}
-			slog.Warn("skills: reconcile lock still held after prime wait, proceeding: nothing installed to retire",
+			slog.Warn("skills: reconcile lock still held after prime wait, proceeding: holder applies current policy",
 				"waited_ms", time.Since(waitStart).Milliseconds(), "outcome", "proceed_unreconciled")
 			return 0, nil, nil
 		}
@@ -173,13 +180,48 @@ func reconcileSkillInventoryForPrime(projectRoot string) (changed int, withheld 
 	}
 }
 
-// installedSkillsExposeOnlyApprovedContent plans against the current policy
-// without taking the apply lock (Plan never writes) and returns an error when
-// any installed managed file would be removed or rewritten, or when planning
-// itself fails or is refused. Only Creates are tolerated: they mean a skill is
-// absent, which exposes nothing. A file mid-write by the lock holder reads as an
-// Update, which errs toward refusing.
-func installedSkillsExposeOnlyApprovedContent(projectRoot string) error {
+func reconcileOutcome(err error) string {
+	if err != nil {
+		return "failed"
+	}
+	return "reconciled"
+}
+
+// safeToProceedPastHeldLock returns nil only when starting the session before
+// the lock holder finishes cannot expose content the current policy forbids,
+// neither now nor once the holder's writes land. Each check closes a way a
+// timed-out prime once reported success with revoked content installed:
+//
+//   - the holder must already be applying the current policy revision. Its
+//     future writes are invisible to any read-only check, and a holder that
+//     planned before a revocation was pulled installs the revoked skill after
+//     this returns. A holder still planning has committed to no policy yet.
+//   - the files on disk must need nothing removed or rewritten. Creates are
+//     tolerated: a missing skill exposes nothing.
+//   - the planner must certify the current policy, the same predicate the
+//     uncontended path checks after Apply. Revoked content can be retained
+//     without appearing as a Remove: behind a blind Team Context, or as an
+//     untracked script beside a checked-in manifest.
+//
+// Plan never writes, so it runs without the lock.
+func safeToProceedPastHeldLock(projectRoot string) error {
+	want, err := skillmanager.ExpectedRevision(projectRoot)
+	if err != nil {
+		return fmt.Errorf("verify skill inventory policy: %w", err)
+	}
+	if want == "" {
+		return errors.New("current policy has no revision")
+	}
+	converging, writing, err := skillmanager.InFlightRevision(projectRoot)
+	if err != nil {
+		return fmt.Errorf("read the holder's apply journal: %w", err)
+	}
+	if !writing {
+		return errors.New("the holder has not started applying, so the policy it applies is unknown")
+	}
+	if converging != want {
+		return fmt.Errorf("the holder is applying policy revision %q, not the current %q", converging, want)
+	}
 	desired, targets, err := committedSkillState(projectRoot)
 	if err != nil {
 		return fmt.Errorf("load skill selection: %w", err)
@@ -196,6 +238,9 @@ func installedSkillsExposeOnlyApprovedContent(projectRoot string) error {
 	}
 	if pending := len(plan.Removes) + len(plan.Updates); pending > 0 {
 		return fmt.Errorf("%d installed skill files differ from current policy", pending)
+	}
+	if plan.RecordedRevision() != want {
+		return errors.New("the installed skills cannot be certified against current policy")
 	}
 	return nil
 }
