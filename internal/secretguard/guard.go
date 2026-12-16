@@ -644,8 +644,14 @@ func (e *RefusedError) Error() string { return e.msg }
 var sageoxToken = regexp.MustCompile(`\box[a-z]_[A-Za-z0-9_\-]{8,}`)
 var sageoxAPIKey = regexp.MustCompile(`\bmk_[A-Za-z0-9]{20,}`)
 
-var envName = regexp.MustCompile(`(?i)(?:^|_)(?:key|token|secret|password|passwd|credential|credentials)(?:_|$)`)
-var directEnv = regexp.MustCompile(`(?i)\b([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS)[A-Z0-9_]*)\s*[:=]\s*('[^']*'|"[^"]*"|[^\s,;]+)`)
+// Share sensitive words between classification and matching, including bare names.
+const sensitiveEnvWord = `(?:key|token|secret|password|passwd|credentials?)`
+
+var envName = regexp.MustCompile(`(?i)(?:^|_)` + sensitiveEnvWord + `(?:_|$)`)
+
+// Capture whole hyphenated fields for classification, and never let separator
+// whitespace consume the next line's credential label.
+var directEnv = regexp.MustCompile(`(?i)\b((?:[A-Z][A-Z0-9_-]*)?` + sensitiveEnvWord + `[A-Z0-9_-]*)[ \t]*[:=][ \t]*('[^']*'|"[^"]*"|[^\s,;]+)`)
 var helmEnv = regexp.MustCompile(`(?i)([A-Za-z0-9_.-]*extraEnv\[[0-9]+\])\.(name|value)=('[^']*'|"[^"]*"|[^\s,]+)`)
 
 const replacement = "[REDACTED_SECRET]"
@@ -849,8 +855,18 @@ func redactDirectEnv(text string, found, values map[string]bool) string {
 	envMatches := directEnv.FindAllStringSubmatchIndex(out, -1)
 	for i := len(envMatches) - 1; i >= 0; i-- {
 		m := envMatches[i]
-		name, value := out[m[2]:m[3]], out[m[4]:m[5]]
-		if !sensitiveName(name) || unassigned(value) || jsonRecord(matchLines(out, m[0], m[1])) {
+		name, sep, value := out[m[2]:m[3]], out[m[3]:m[4]], out[m[4]:m[5]]
+		// Only assignment syntax makes these quote pairs empty; a structured
+		// JSON value containing literal quote characters is not empty.
+		if value == `""` || value == `''` {
+			continue
+		}
+		checkName := name
+		if m[2] > 0 && out[m[2]-1] == '-' {
+			// Preserve protection for flags such as --token and --api-token.
+			checkName = strings.ReplaceAll(name, "-", "_")
+		}
+		if !sensitiveName(checkName) || skipDirectEnv(name, sep, value) || unassigned(value) || jsonRecord(matchLines(out, m[0], m[1])) {
 			continue
 		}
 		rememberValue(values, strings.Trim(value, "\"'"))
@@ -858,6 +874,48 @@ func redactDirectEnv(text string, found, values map[string]bool) string {
 		out = out[:m[0]] + name + "=" + replacement + out[m[1]:]
 	}
 	return out
+}
+
+func skipDirectEnv(name, sep, value string) bool {
+	// Skip equality comparisons (==, ===) and Go short declarations (:=)
+	// without skipping credential values that begin with '=' (e.g. PASSWORD==secret).
+	if strings.HasSuffix(sep, "=") {
+		if value == "=" || value == "==" {
+			return true
+		}
+		if !isAllUpperASCII(name) && (strings.HasPrefix(value, "==") || strings.HasPrefix(value, "='") || strings.HasPrefix(value, "=\"")) {
+			return true
+		}
+	}
+	if strings.HasSuffix(sep, ":") && value == "=" {
+		return true
+	}
+	// Bare key/token/secret appear in ordinary JS/YAML/prose (e.g. `{ key: "Escape" }`,
+	// `{secret:1}`, `const KEY = "prefix:"`). Require tight `=` or ALL-CAPS with `:`.
+	if isBareAmbiguousWord(name) {
+		if strings.Contains(sep, "=") {
+			return sep != "="
+		}
+		return !isAllUpperASCII(name)
+	}
+	return false
+}
+
+func isBareAmbiguousWord(name string) bool {
+	switch strings.ToLower(name) {
+	case "key", "token", "secret":
+		return true
+	}
+	return false
+}
+
+func isAllUpperASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'a' && s[i] <= 'z' {
+			return false
+		}
+	}
+	return true
 }
 
 // tokenRedactor masks every standalone match of a SageOx-issued format.

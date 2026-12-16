@@ -417,6 +417,77 @@ func TestRawWriter_WriteRawMapRedacts(t *testing.T) {
 	assert.Contains(t, string(data), "[REDACTED_AWS_KEY]")
 }
 
+// Ordinary tool output must redact short, low-entropy assignments even without
+// a credential-producing command or a sensitive structured key.
+func TestRawWriter_RedactsBareCredentialAssignments(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "raw.jsonl")
+	w, err := NewRawWriter(path, "")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = w.Close() })
+
+	names := []string{"PASSWORD", "TOKEN", "API_TOKEN", "DATABASE_PASSWORD"}
+	values := []string{"bud", "fablefable"}
+	for _, name := range names {
+		for _, value := range values {
+			entry := map[string]any{
+				"type":        "tool_result",
+				"tool_input":  "cat result.txt",
+				"tool_output": "command output:\n" + name + "=" + value + "\nfinished",
+			}
+			require.NoError(t, w.WriteRaw(entry))
+			assert.Equal(t, "command output:\n"+name+"=[REDACTED_SECRET]\nfinished", entry["tool_output"])
+		}
+	}
+	require.NoError(t, w.CloseAndSync())
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	for _, value := range values {
+		assert.NotContains(t, string(data), value)
+	}
+	for _, name := range names {
+		assert.Contains(t, string(data), name+"=[REDACTED_SECRET]")
+	}
+	require.NoError(t, secretguard.ValidateContent("raw.jsonl", data))
+}
+
+func TestRawWriter_DirectAssignmentBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, want string
+	}{
+		{"heading", "TOKEN:\nPASSWORD: fablefable", "TOKEN:\nPASSWORD=[REDACTED_SECRET]"},
+		{"empty quotes", `TOKEN="" PASSWORD=''`, `TOKEN="" PASSWORD=''`},
+		{"nonempty quotes", `TOKEN="''" PASSWORD='""'`, `TOKEN=[REDACTED_SECRET] PASSWORD=[REDACTED_SECRET]`},
+		{"structured single quotes", `{"TOKEN":"''"}`, `{"TOKEN":"[REDACTED_SECRET]"}`},
+		{"structured double quotes", `{"PASSWORD":"\"\""}`, `{"PASSWORD":"[REDACTED_SECRET]"}`},
+		{"permissions and flag", "permissions:\n  id-token: write\nTOKEN=bud --api-token=bud", "permissions:\n  id-token: write\nTOKEN=[REDACTED_SECRET] --api-token=[REDACTED_SECRET]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.input != tc.want {
+				require.Error(t, secretguard.ValidateContent("raw.jsonl", []byte(tc.input)))
+			}
+			path := filepath.Join(t.TempDir(), "raw.jsonl")
+			w, err := NewRawWriter(path, "")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = w.Close() })
+			entry := map[string]any{
+				"type":        "tool_result",
+				"tool_input":  "cat result.txt",
+				"tool_output": tc.input,
+			}
+			require.NoError(t, w.WriteRaw(entry))
+			assert.Equal(t, tc.want, entry["tool_output"])
+			require.NoError(t, w.CloseAndSync())
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			var recorded map[string]any
+			require.NoError(t, json.Unmarshal(data, &recorded))
+			assert.Equal(t, tc.want, recorded["tool_output"])
+			require.NoError(t, secretguard.ValidateContent("raw.jsonl", data))
+		})
+	}
+}
+
 // TestRawWriter_ClosedRejectsFurtherWrites verifies the Closed contract.
 // Important because a leaked file descriptor could otherwise write
 // post-close, racing the next opener.

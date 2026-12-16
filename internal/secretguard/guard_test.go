@@ -76,6 +76,173 @@ func TestContextualSecretsAndJSONEncoding(t *testing.T) {
 		t.Fatal("benign Helm field lost")
 	}
 }
+func TestDirectEnvBareAndPrefixedNames(t *testing.T) {
+	if directEnv.NumSubexp() != 2 {
+		t.Fatal("assignment matcher must capture only name and value")
+	}
+	for _, name := range []string{
+		"KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "CREDENTIALS",
+		"API_TOKEN", "DATABASE_PASSWORD", "SERVICE_CREDENTIAL", "PASSWORD_FILE",
+		"password", "ToKeN", "SERVICE_SECRET_KEY",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !sensitiveName(name) {
+				t.Fatal("fixture must be a sensitive name")
+			}
+			for _, value := range []string{"bud", "fablefable"} {
+				assignments := []string{
+					name + "=" + value,
+					name + "='" + value + "'", name + `="` + value + `"`,
+				}
+				if !isBareAmbiguousWord(name) {
+					assignments = append(assignments, name+" \t=\t "+value)
+				}
+				if !isBareAmbiguousWord(name) || isAllUpperASCII(name) {
+					assignments = append(assignments, name+": "+value, name+"\t :\t"+value)
+				}
+				for _, assignment := range assignments {
+					text := "command output: " + assignment + "\nfinished"
+					encoded, err := json.Marshal(map[string]any{"tool_output": text})
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, input := range []string{text, string(encoded)} {
+						out, found := RedactText(input)
+						if strings.Contains(out, value) || !slices.Contains(found, "sensitive-env-value") {
+							t.Errorf("assignment not redacted: %q (%v)", input, found)
+						}
+						if ValidateContent("raw.jsonl", []byte(input)) == nil {
+							t.Errorf("publication accepted assignment: %q", input)
+						}
+						if err := ValidateContent("raw.jsonl", []byte(out)); err != nil {
+							t.Errorf("redacted assignment refused: %v", err)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestDirectEnvHeadingsDoNotConsumeAssignments(t *testing.T) {
+	for _, newline := range []string{"\n", "\r\n"} {
+		for _, heading := range []string{"KEY:", "TOKEN:", "SECRET:", "PASSWORD:", "CREDENTIAL=", "API_TOKEN:"} {
+			text := heading + newline + "  PASSWORD: fablefable" + newline + "  TOKEN=bud"
+			want := heading + newline + "  PASSWORD=[REDACTED_SECRET]" + newline + "  TOKEN=[REDACTED_SECRET]"
+			encoded, err := json.Marshal(map[string]any{"tool_output": text})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, input := range []string{text, string(encoded)} {
+				out, found := RedactText(input)
+				if input != text {
+					var record map[string]string
+					if err := json.Unmarshal([]byte(out), &record); err != nil {
+						t.Fatal(err)
+					}
+					if record["tool_output"] != want {
+						t.Errorf("heading consumed an assignment: %q", record["tool_output"])
+					}
+				} else if out != want {
+					t.Errorf("heading consumed an assignment: %q", out)
+				}
+				if !slices.Contains(found, "sensitive-env-value") {
+					t.Errorf("assignment not detected: %q", input)
+				}
+				if ValidateContent("raw.jsonl", []byte(input)) == nil {
+					t.Errorf("publication accepted assignment: %q", input)
+				}
+				if err := ValidateContent("raw.jsonl", []byte(out)); err != nil {
+					t.Errorf("redacted assignment refused: %v", err)
+				}
+			}
+		}
+	}
+}
+
+func TestDirectEnvWorkflowPermissionsAndFlags(t *testing.T) {
+	for _, assignment := range []string{
+		"TOKEN=bud", "--token=bud", "--password=bud", "--api-token=bud", "--access_token=bud",
+	} {
+		text := "permissions:\n  id-token: write\n  contents: read\n" + assignment
+		encoded, err := json.Marshal(map[string]any{"tool_output": text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, input := range []string{text, string(encoded)} {
+			out, found := RedactText(input)
+			if !strings.Contains(out, "id-token: write") {
+				t.Errorf("workflow permission changed: %q", out)
+			}
+			if strings.Contains(out, "bud") || !slices.Contains(found, "sensitive-env-value") {
+				t.Errorf("assignment not redacted: %q (%v)", input, found)
+			}
+			if ValidateContent("raw.jsonl", []byte(input)) == nil {
+				t.Errorf("publication accepted assignment: %q", input)
+			}
+			if err := ValidateContent("raw.jsonl", []byte(out)); err != nil {
+				t.Errorf("redacted assignment refused: %v", err)
+			}
+		}
+	}
+}
+
+func TestDirectEnvPlaceholdersAndUnrelatedText(t *testing.T) {
+	for _, input := range []string{
+		`PASSWORD=<password> TOKEN=${TOKEN} KEY=$KEY SECRET=[REDACTED_SECRET]`,
+		`PASSWD=${PASSWD} CREDENTIAL=[REDACTED] CREDENTIALS=<credentials>`,
+		`TOKEN="" PASSWORD='' API_TOKEN='' DATABASE_PASSWORD=""`,
+		`{"tool_output":"TOKEN=\"\" PASSWORD=''"}`,
+		"permissions:\n  id-token: write\n  contents: read",
+		`monkey=bud tokenizer=bud secretive=bud PASSWORDS=bud`,
+		`{"tool_output":"PASSWORD=<password> TOKEN=${TOKEN}"}`,
+		`{"name":"PASSWORD","value":"${PASSWORD}"}`,
+		`{"TOKEN":"<token>"}`,
+		`if (e.key === "Escape") {}`,
+		`if (e.key == "Escape") {}`,
+		`if(e.key==='Escape'){}`,
+		`if(e.key=="Escape"){closeDialog();}`,
+		`{"tool_output":"if(e.key==\"Escape\"){closeDialog();}"}`,
+		`e.key===null`,
+		`{"tool_output":"e.key===null"}`,
+		`key := newId()`,
+		`const KEY = "ox-plan-fb:" + slug;`,
+		`const MAP={secret:1};`,
+		`port.send({ type: "key", key: "Escape" });`,
+		`<body data-review-token="">`,
+	} {
+		if out, found := RedactText(input); out != input || len(found) != 0 {
+			t.Errorf("benign input changed: %q (%v)", input, found)
+		}
+		if err := ValidateContent("raw.jsonl", []byte(input)); err != nil {
+			t.Errorf("benign input refused: %v", err)
+		}
+	}
+}
+
+func TestDirectEnvLeadingEqualsCredentialValues(t *testing.T) {
+	const secret = "opaqueLeadingEq93xY"
+	for _, input := range []string{
+		"PASSWORD==" + secret,
+		"PASSWORD = =" + secret,
+		"PASSWORD: =" + secret,
+		"TOKEN==" + secret,
+		"API_KEY==" + secret,
+		"password==" + secret,
+	} {
+		out, found := RedactText(input)
+		if strings.Contains(out, secret) || !slices.Contains(found, "sensitive-env-value") {
+			t.Errorf("leading-equals credential not redacted: %q -> %q (%v)", input, out, found)
+		}
+		if ValidateContent("raw.jsonl", []byte(input)) == nil {
+			t.Errorf("publication accepted leading-equals credential: %q", input)
+		}
+		if err := ValidateContent("raw.jsonl", []byte(out)); err != nil {
+			t.Errorf("redacted leading-equals credential refused: %v", err)
+		}
+	}
+}
+
 func TestUpstreamKeywordsCannotSuppressBareToken(t *testing.T) {
 	token := "patABCDEFGHIJKLMN." + strings.Repeat("0123456789abcdef", 4)
 	out, names := RedactText("standalone " + token)
@@ -503,7 +670,7 @@ func TestGuardedRenderingCannotSuppressUncoveredOrEncodedSecret(t *testing.T) {
 func TestBuiltinScreensStayProvable(t *testing.T) {
 	want := [][]string{
 		{"extraenv["},
-		{"key", "token", "secret", "passw", "credentials"},
+		{"key", "token", "secret", "passw", "credential"},
 		{"ox"},
 		{"mk_"},
 	}
