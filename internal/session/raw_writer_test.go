@@ -85,6 +85,50 @@ func TestRawWriter_RedactsMixedPunctuationConnectionStrings(t *testing.T) {
 	}
 }
 
+func TestRawWriter_ConnectionStringBoundaries(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name: "adjacent credentials",
+			input: "postgres://reader',team:FirstAdjacentPass!7@db.example.test/app," +
+				"postgres://o'brien:SecondAdjacentPass!8@db.example.test/app",
+			want: "[REDACTED_CONNECTION_STRING]",
+		},
+		{
+			name:  "passwordless JSON fields",
+			input: `{"url":"postgres://reader',team@db.example.test:5432","note":"ops@example.test"}`,
+			want:  `{"url":"postgres://reader',team@db.example.test:5432","note":"ops@example.test"}`,
+		},
+		{
+			name:  "credential-bearing JSON fields",
+			input: `{"url":"postgres://reader',team:Synth\"etic\\Pass!@db.example.test/app","note":"ops@example.test"}`,
+			want:  `{"url":"[REDACTED_CONNECTION_STRING]","note":"ops@example.test"}`,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "raw.jsonl")
+			w, err := NewRawWriter(path, "")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = w.Close() })
+			require.NoError(t, w.WriteEntry(&SessionEntry{
+				Type: EntryTypeTool, ToolOutput: tt.input, Content: "unrelated content",
+			}))
+			require.NoError(t, w.CloseAndSync())
+
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			var entry SessionEntry
+			require.NoError(t, json.Unmarshal(data, &entry))
+			assert.Equal(t, tt.want, entry.ToolOutput)
+			assert.Equal(t, "unrelated content", entry.Content)
+			assert.NoError(t, secretguard.ValidateContent("raw.jsonl", data))
+		})
+	}
+}
+
 // TestRawWriter_RedactsGitleaksPatterns verifies the third layer
 // (gitleaks-derived extras) fires for patterns not covered by the
 // built-in set. OpenAI keys are a good representative because the
