@@ -67,9 +67,9 @@ export function deliveries(sc) {
 
 const r6 = (n) => Math.round(n * 1e6) / 1e6;
 
-/** Plays a scenario through a track from `mod` (a pointer-playout module); every frame as [x, y, moving]. */
-export function run(mod, sc) {
-  const tr = mod.track();
+/** Plays a scenario through a track from `mod` (a pointer-playout module); every frame as [x, y, moving]. `opts` overrides the defaults, which the shared JSON uses. */
+export function run(mod, sc, opts) {
+  const tr = mod.track(opts);
   const queue = deliveries(sc);
   const frames = [];
   let q = 0;

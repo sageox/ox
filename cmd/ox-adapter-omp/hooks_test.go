@@ -11,6 +11,56 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestOMPHooksRejectEscapingSymlinks(t *testing.T) {
+	for _, linkName := range []string{".omp", filepath.Join(".omp", "AGENTS.md")} {
+		t.Run(linkName, func(t *testing.T) {
+			repo, outside := t.TempDir(), t.TempDir()
+			target := filepath.Join(outside, "AGENTS.md")
+			require.NoError(t, os.WriteFile(target, []byte("private\n"), 0600))
+			before, err := os.Stat(target)
+			require.NoError(t, err)
+			link := filepath.Join(repo, linkName)
+			linkTarget := target
+			if linkName == ".omp" {
+				linkTarget = outside
+			} else {
+				require.NoError(t, os.Mkdir(filepath.Dir(link), 0755))
+			}
+			rel, err := filepath.Rel(filepath.Dir(link), linkTarget)
+			require.NoError(t, err)
+			if err := os.Symlink(rel, link); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			params := adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"}
+			_, err = handleInstallHooks(params)
+			require.Error(t, err)
+			data, err := os.ReadFile(target)
+			require.NoError(t, err)
+			assert.Equal(t, "private\n", string(data))
+
+			// Both legacy-block refresh and uninstall must also stay in the checkout.
+			content := ompPrimeMarkerStart + "\n**BLOCKING**\n" + ompPrimeMarkerEnd + "\n\nprivate\n"
+			require.NoError(t, os.WriteFile(target, []byte(content), 0600))
+			_, err = handleInstallHooks(params)
+			require.Error(t, err)
+			status, err := handleCheckHooks(params)
+			require.NoError(t, err)
+			assert.False(t, status.Installed)
+			_, err = handleUninstallHooks(params)
+			require.Error(t, err)
+			data, err = os.ReadFile(target)
+			require.NoError(t, err)
+			assert.Equal(t, content, string(data))
+			after, err := os.Stat(target)
+			require.NoError(t, err)
+			assert.Equal(t, before.Mode(), after.Mode())
+			entries, err := os.ReadDir(outside)
+			require.NoError(t, err)
+			assert.Len(t, entries, 1, "no temporary files outside the checkout")
+		})
+	}
+}
+
 func TestOMPMarkerUsesUniqueNamespace(t *testing.T) {
 	assert.Contains(t, ompPrimeMarkerStart, ":omp:")
 	assert.NotEqual(t, "<!-- ox:prime:start -->", ompPrimeMarkerStart)

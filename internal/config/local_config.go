@@ -86,6 +86,8 @@ func (c *TeamContext) HasLastSync() bool {
 
 // LoadLocalConfig loads the local configuration from .sageox/config.local.toml
 // relative to projectRoot. Returns an empty config if the file does not exist.
+// Tracked files and symlinks are rejected: repository content must not supply
+// machine-local paths used for ledger repairs or team-context deletion.
 func LoadLocalConfig(projectRoot string) (*LocalConfig, error) {
 	if projectRoot == "" {
 		return nil, errors.New("project root cannot be empty")
@@ -94,8 +96,12 @@ func LoadLocalConfig(projectRoot string) (*LocalConfig, error) {
 	configPath := filepath.Join(projectRoot, sageoxDir, localConfigFilename)
 
 	// return empty config if file doesn't exist
-	if _, err := os.Stat(configPath); os.IsNotExist(err) {
+	if _, err := os.Lstat(configPath); os.IsNotExist(err) {
 		return &LocalConfig{}, nil
+	}
+
+	if err := validateLocalConfigSource(projectRoot); err != nil {
+		return nil, err
 	}
 
 	data, err := os.ReadFile(configPath)

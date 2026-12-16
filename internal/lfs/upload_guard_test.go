@@ -110,3 +110,48 @@ func TestUploadProofOwnsExactBufferAndRefreshesOncePerBatch(t *testing.T) {
 	require.Equal(t, "benign buffer", string(proofs["first"].content))
 	require.EqualValues(t, 1, fetches.Load())
 }
+
+func TestValidatePublicationContent(t *testing.T) {
+	t.Run("benign content passes", func(t *testing.T) {
+		useBundledSessionRules(t)
+		require.NoError(t, ValidatePublicationContent(context.Background(), "standup.vtt", []byte("WEBVTT\n\nPerson A: hello\n")))
+	})
+
+	t.Run("bundled credential refused without disclosure", func(t *testing.T) {
+		useBundledSessionRules(t)
+		secret := "MAILLAB_API_KEY=syntheticOpaqueLFSBoundarySentinel39xyAZ"
+		err := ValidatePublicationContent(context.Background(), "standup.vtt", []byte(secret))
+		require.ErrorContains(t, err, "content contains credentials")
+		require.NotContains(t, err.Error(), "Sentinel39")
+	})
+
+	t.Run("current catalog credential refused", func(t *testing.T) {
+		rules, err := secretguard.NewRules([]byte("[[rules]]\nid='future-provider'\nregex='futurekey_[A-Z0-9]{12}'\n"))
+		require.NoError(t, err)
+		original := currentSessionRules
+		currentSessionRules = func(context.Context) (*secretguard.RuleSet, error) { return rules, nil }
+		t.Cleanup(func() { currentSessionRules = original })
+
+		err = ValidatePublicationContent(context.Background(), "standup.vtt", []byte("futurekey_ABCDEFGHIJ12"))
+		require.ErrorContains(t, err, "content contains credentials")
+		require.NotContains(t, err.Error(), "ABCDEFGHIJ12")
+	})
+
+	t.Run("unavailable current rules fail closed", func(t *testing.T) {
+		original := currentSessionRules
+		currentSessionRules = func(context.Context) (*secretguard.RuleSet, error) {
+			return nil, errors.New("current rules unavailable")
+		}
+		t.Cleanup(func() { currentSessionRules = original })
+
+		err := ValidatePublicationContent(context.Background(), "standup.vtt", []byte("benign content"))
+		require.ErrorContains(t, err, "current rules unavailable")
+	})
+
+	t.Run("LFS pointer refused", func(t *testing.T) {
+		useBundledSessionRules(t)
+		pointer := []byte("version https://git-lfs.github.com/spec/v1\noid sha256:" + strings.Repeat("a", 64) + "\nsize 42\n")
+		err := ValidatePublicationContent(context.Background(), "standup.vtt", pointer)
+		require.ErrorIs(t, err, ErrPointerContent)
+	})
+}

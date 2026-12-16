@@ -585,32 +585,29 @@ func (s *Store) scanInstancesNoLock(visit func(*Instance)) ([]*Instance, int, in
 
 // rewriteInstances atomically rewrites the instances file with the given instances
 func (s *Store) rewriteInstances(instances []*Instance) error {
-	tempPath := s.instancesPath + ".tmp"
-
-	f, err := os.Create(tempPath)
+	f, err := os.CreateTemp(filepath.Dir(s.instancesPath), ".agent-instances-*")
 	if err != nil {
 		return fmt.Errorf("failed to create temp file: %w", err)
 	}
+	tempPath := f.Name()
+	defer os.Remove(tempPath)
 
 	encoder := json.NewEncoder(f)
 	for _, inst := range instances {
 		if err := encoder.Encode(inst); err != nil {
 			f.Close()
-			os.Remove(tempPath)
 			return fmt.Errorf("failed to encode instance: %w", err)
 		}
 	}
 
 	if err := f.Sync(); err != nil {
 		f.Close()
-		os.Remove(tempPath)
 		return fmt.Errorf("failed to sync temp file: %w", err)
 	}
 
 	f.Close()
 
 	if err := os.Rename(tempPath, s.instancesPath); err != nil {
-		os.Remove(tempPath)
 		return fmt.Errorf("failed to replace instances file: %w", err)
 	}
 

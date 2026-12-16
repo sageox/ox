@@ -69,6 +69,10 @@ func runImportTranscript(ctx context.Context, cmd *cobra.Command, m mediaImport,
 		}
 	}
 
+	if err := lfs.ValidatePublicationContent(ctx, m.srcPath, content); err != nil {
+		return fmt.Errorf("transcript publication refused: %w", err)
+	}
+
 	accessToken, err := mediaImportAccessToken(ctx, m.ep)
 	if err != nil {
 		return err

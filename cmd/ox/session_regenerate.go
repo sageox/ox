@@ -183,6 +183,12 @@ func readSessionViaCache(projectRoot string, store *session.Store, sessionName s
 		// (e.g. tests or detached project state).
 		return store.ReadSession(sessionName)
 	}
+	return readLedgerSessionViaCache(projectRoot, ledgerPath, sessionName)
+}
+
+// readLedgerSessionViaCache resolves and validates the cached transcript before
+// parsing it, rehydrating stale content so regeneration cannot undo a redaction.
+func readLedgerSessionViaCache(projectRoot, ledgerPath, sessionName string) (*session.StoredSession, error) {
 	rawPath, err := openSessionContent(projectRoot, ledgerPath, sessionName, ledgerFileRaw)
 	if err != nil {
 		return nil, err
@@ -636,13 +642,8 @@ func regenerateSingleSessionSummary(nameArg string) error {
 
 	sessionPath := filepath.Join(sessionsDir, sessionName)
 
-	// Cache-only resolution — see openSessionContent for the load-bearing invariant.
-	rawPath, err := openSessionContent(projectRoot, ledgerPath, sessionName, ledgerFileRaw)
-	if err != nil {
-		return err
-	}
-
-	rawSession, err := session.ReadSessionFromPath(rawPath)
+	// Check freshness before building the prompt, not just before publication.
+	rawSession, err := readLedgerSessionViaCache(projectRoot, ledgerPath, sessionName)
 	if err != nil {
 		return fmt.Errorf("read raw.jsonl: %w", err)
 	}
