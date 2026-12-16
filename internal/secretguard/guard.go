@@ -522,7 +522,7 @@ func skipDirectEnv(name, sep, value string) bool {
 		if value == "=" || value == "==" {
 			return true
 		}
-		if !isAllUpperASCII(name) && (strings.HasPrefix(value, "=='") || strings.HasPrefix(value, "==\"")) {
+		if !isAllUpperASCII(name) && (strings.HasPrefix(value, "==") || strings.HasPrefix(value, "='") || strings.HasPrefix(value, "=\"")) {
 			return true
 		}
 	}
