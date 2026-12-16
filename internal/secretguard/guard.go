@@ -452,21 +452,30 @@ func traceKeyValuesForScan(items []any, context string, depth int) []any {
 		// Leave deeper content to the existing fail-closed nesting limit.
 		return items
 	}
+	sensitiveCtx := sensitiveName(context)
 	out := make([]any, len(items))
 	for i, item := range items {
 		x, ok := item.(map[string]any)
 		if !ok || len(x) != 2 {
-			out[i] = item
+			if sensitiveCtx {
+				out[i] = tagStringsUnderContext(item, context, depth+1)
+			} else {
+				out[i] = item
+			}
 			continue
 		}
 		key, hasKey := x["key"].(string)
 		typed, hasValue := x["value"].(map[string]any)
 		if !hasKey || !hasValue || !isOTLPAnyValue(typed) {
-			out[i] = item
+			if sensitiveCtx {
+				out[i] = tagStringsUnderContext(item, context, depth+1)
+			} else {
+				out[i] = item
+			}
 			continue
 		}
 		name := traceNameSeparators.Replace(key)
-		if sensitiveName(context) {
+		if sensitiveCtx {
 			name = context // sensitive outer arrays/maps stay sensitive
 		}
 		// Scan the label itself for tokens, and typed strings under
@@ -474,6 +483,30 @@ func traceKeyValuesForScan(items []any, context string, depth int) []any {
 		out[i] = []any{key, traceAnyValueForScan(typed, name, depth+1)}
 	}
 	return out
+}
+
+func tagStringsUnderContext(v any, context string, depth int) any {
+	if depth > 64 {
+		return v
+	}
+	switch x := v.(type) {
+	case string:
+		return map[string]any{context: x}
+	case []any:
+		out := make([]any, len(x))
+		for i, elem := range x {
+			out[i] = tagStringsUnderContext(elem, context, depth+1)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			out[k] = tagStringsUnderContext(val, context, depth+1)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 func isOTLPAnyValue(v map[string]any) bool {
@@ -493,7 +526,14 @@ func isOTLPAnyValue(v map[string]any) bool {
 }
 
 func traceAnyValueForScan(typed map[string]any, context string, depth int) any {
-	if depth > 64 || !isOTLPAnyValue(typed) {
+	if depth > 64 {
+		return typed
+	}
+	sensitiveCtx := sensitiveName(context)
+	if !isOTLPAnyValue(typed) {
+		if sensitiveCtx {
+			return tagStringsUnderContext(typed, context, depth+1)
+		}
 		return typed
 	}
 	if len(typed) == 0 {
@@ -509,29 +549,63 @@ func traceAnyValueForScan(typed map[string]any, context string, depth int) any {
 			}
 			out[outKey] = child
 		case "arrayValue":
-			if arr, ok := child.(map[string]any); ok && len(arr) == 1 {
-				if vals, ok := arr["values"].([]any); ok {
-					proj := make([]any, len(vals))
-					for i, elem := range vals {
-						if m, ok := elem.(map[string]any); ok {
-							proj[i] = traceAnyValueForScan(m, context, depth+1)
-						} else {
-							proj[i] = elem
+			if arr, ok := child.(map[string]any); ok {
+				arrOut := make(map[string]any, len(arr))
+				for k, v := range arr {
+					if k == "values" {
+						if vals, ok := v.([]any); ok {
+							proj := make([]any, len(vals))
+							for i, elem := range vals {
+								if m, ok := elem.(map[string]any); ok {
+									proj[i] = traceAnyValueForScan(m, context, depth+1)
+								} else if sensitiveCtx {
+									proj[i] = tagStringsUnderContext(elem, context, depth+1)
+								} else {
+									proj[i] = elem
+								}
+							}
+							arrOut[k] = proj
+							continue
 						}
 					}
-					out[kind] = map[string]any{"values": proj}
-					continue
+					if sensitiveCtx {
+						arrOut[k] = tagStringsUnderContext(v, context, depth+1)
+					} else {
+						arrOut[k] = v
+					}
 				}
+				out[kind] = arrOut
+				continue
 			}
-			out[kind] = child
+			if sensitiveCtx {
+				out[kind] = tagStringsUnderContext(child, context, depth+1)
+			} else {
+				out[kind] = child
+			}
 		case "kvlistValue":
-			if kv, ok := child.(map[string]any); ok && len(kv) == 1 {
-				if vals, ok := kv["values"].([]any); ok {
-					out[kind] = map[string]any{"values": traceKeyValuesForScan(vals, context, depth+1)}
-					continue
+			if kv, ok := child.(map[string]any); ok {
+				kvOut := make(map[string]any, len(kv))
+				for k, v := range kv {
+					if k == "values" {
+						if vals, ok := v.([]any); ok {
+							kvOut[k] = traceKeyValuesForScan(vals, context, depth+1)
+							continue
+						}
+					}
+					if sensitiveCtx {
+						kvOut[k] = tagStringsUnderContext(v, context, depth+1)
+					} else {
+						kvOut[k] = v
+					}
 				}
+				out[kind] = kvOut
+				continue
 			}
-			out[kind] = child
+			if sensitiveCtx {
+				out[kind] = tagStringsUnderContext(child, context, depth+1)
+			} else {
+				out[kind] = child
+			}
 		}
 	}
 	return out
