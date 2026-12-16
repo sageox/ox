@@ -137,3 +137,84 @@ func TestUploadSessionTraces_ConfirmsPublicationThroughLocalLFS(t *testing.T) {
 		})
 	}
 }
+
+// A materialized OTLP trace carrying normal attributes like session.id must
+// upload unchanged, while a credential-bearing trace must still be refused.
+func TestUploadSessionTraces_AllowsOTLPAttributes(t *testing.T) {
+	fixture := newDraftLedgerFixture(t)
+	t.Chdir(fixture.projectRoot)
+	oldCfg := cfg
+	cfg = &config.Config{}
+	t.Cleanup(func() { cfg = oldCfg })
+	for _, key := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"} {
+		t.Setenv(key, t.TempDir())
+	}
+	priorDir := gitserver.TestSetConfigDirOverride(t.TempDir())
+	t.Cleanup(func() { gitserver.TestSetConfigDirOverride(priorDir) })
+	priorStorage := gitserver.TestSetForceFileStorage(true)
+	t.Cleanup(func() { gitserver.TestSetForceFileStorage(priorStorage) })
+
+	cacheDir := filepath.Join(fixture.ledgerPath, ".sageox", "cache", "sessions", "otlp-trace")
+	sessionDir := filepath.Join(fixture.ledgerPath, "sessions", "otlp-trace")
+	require.NoError(t, os.MkdirAll(cacheDir, 0o700))
+	require.NoError(t, os.MkdirAll(sessionDir, 0o700))
+
+	otlpSpan := `{"resourceSpans":[{"scopeSpans":[{"spans":[{"name":"turn","attributes":[{"key":"session.id","value":{"stringValue":"ses_12345"}},{"key":"app.entrypoint","value":{"stringValue":"cli"}}]}]}]}]}` + "\n"
+	artifacts := make(map[string][]byte)
+	for _, name := range []string{pipeline.LedgerFileTraceSpans, pipeline.LedgerFileTraceEvents} {
+		var compressed bytes.Buffer
+		writer := gzip.NewWriter(&compressed)
+		_, err := writer.Write([]byte(otlpSpan))
+		require.NoError(t, err)
+		require.NoError(t, writer.Close())
+		artifacts[name] = append([]byte(nil), compressed.Bytes()...)
+		require.NoError(t, os.WriteFile(filepath.Join(cacheDir, name), artifacts[name], 0o600))
+	}
+
+	var uploaded sync.Map
+	var serverURL string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/objects/batch"):
+			var request struct {
+				Objects []lfs.BatchObject `json:"objects"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&request))
+			response := lfs.BatchResponse{Transfer: "basic"}
+			for _, obj := range request.Objects {
+				response.Objects = append(response.Objects, lfs.BatchResponseObject{
+					OID: obj.OID, Size: obj.Size,
+					Actions: &lfs.Actions{Upload: &lfs.Action{Href: serverURL + "/upload/" + obj.OID}},
+				})
+			}
+			w.Header().Set("Content-Type", "application/vnd.git-lfs+json")
+			_ = json.NewEncoder(w).Encode(response)
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/upload/"):
+			data, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			uploaded.Store(lfs.ComputeOID(data), data)
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	serverURL = server.URL
+	t.Setenv("SAGEOX_ENDPOINT", server.URL)
+	runGit(t, fixture.ledgerPath, "remote", "set-url", "origin", server.URL+"/ledger.git")
+	require.NoError(t, gitserver.SaveCredentialsForEndpoint(server.URL, gitserver.GitCredentials{
+		Username: "testuser", Token: "test-token", ServerURL: server.URL, ExpiresAt: time.Now().Add(time.Hour),
+	}))
+
+	refs, err := uploadSessionTraces(fixture.projectRoot, cacheDir, sessionDir)
+	require.NoError(t, err)
+	require.Len(t, refs, 2)
+	for name, original := range artifacts {
+		ref, err := lfs.ReadPointerFile(filepath.Join(sessionDir, name))
+		require.NoError(t, err)
+		assert.Equal(t, lfs.NewFileRef(original), ref)
+		blob, found := uploaded.Load(ref.BareOID())
+		require.True(t, found)
+		assert.Equal(t, original, blob)
+	}
+}

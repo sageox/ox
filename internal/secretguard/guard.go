@@ -332,7 +332,7 @@ func traceTextForScan(text string) string {
 		valueDecoder := json.NewDecoder(bytes.NewReader(raw))
 		valueDecoder.UseNumber()
 		var value any
-		if valueDecoder.Decode(&value) != nil || encoder.Encode(traceValueForScan(value, "", 0)) != nil {
+		if valueDecoder.Decode(&value) != nil || encoder.Encode(traceRecordForScan(value)) != nil {
 			return text
 		}
 	}
@@ -340,49 +340,201 @@ func traceTextForScan(text string) string {
 
 var traceNameSeparators = strings.NewReplacer(".", "_", "-", "_")
 
-func traceValueForScan(value any, context string, depth int) any {
+// traceRecordForScan projects OTLP KeyValue objects only at canonical OTLP
+// trace/log schema positions (resourceSpans / resourceLogs). Any object outside
+// those schema paths is returned untouched so generic JSON credential rules
+// still apply.
+func traceRecordForScan(value any) any {
+	top, ok := value.(map[string]any)
+	if !ok || len(top) == 0 {
+		return value
+	}
+	for k := range top {
+		if k != "resourceSpans" && k != "resourceLogs" {
+			return value
+		}
+	}
+	out := maps.Clone(top)
+	if rs, ok := out["resourceSpans"].([]any); ok {
+		out["resourceSpans"] = traceMapSlice(rs, traceResourceSpanForScan)
+	}
+	if rl, ok := out["resourceLogs"].([]any); ok {
+		out["resourceLogs"] = traceMapSlice(rl, traceResourceLogForScan)
+	}
+	return out
+}
+
+func traceMapSlice(items []any, fn func(map[string]any) map[string]any) []any {
+	out := make([]any, len(items))
+	for i, item := range items {
+		if m, ok := item.(map[string]any); ok {
+			out[i] = fn(m)
+		} else {
+			out[i] = item
+		}
+	}
+	return out
+}
+
+func traceResourceSpanForScan(rs map[string]any) map[string]any {
+	out := maps.Clone(rs)
+	if res, ok := out["resource"].(map[string]any); ok {
+		out["resource"] = traceAttrsContainer(res)
+	}
+	if ss, ok := out["scopeSpans"].([]any); ok {
+		out["scopeSpans"] = traceMapSlice(ss, traceScopeSpanForScan)
+	}
+	return out
+}
+
+func traceScopeSpanForScan(ss map[string]any) map[string]any {
+	out := maps.Clone(ss)
+	if scope, ok := out["scope"].(map[string]any); ok {
+		out["scope"] = traceAttrsContainer(scope)
+	}
+	if spans, ok := out["spans"].([]any); ok {
+		out["spans"] = traceMapSlice(spans, traceSpanForScan)
+	}
+	return out
+}
+
+func traceSpanForScan(span map[string]any) map[string]any {
+	out := traceAttrsContainer(span)
+	if events, ok := out["events"].([]any); ok {
+		out["events"] = traceMapSlice(events, traceAttrsContainer)
+	}
+	if links, ok := out["links"].([]any); ok {
+		out["links"] = traceMapSlice(links, traceAttrsContainer)
+	}
+	return out
+}
+
+func traceResourceLogForScan(rl map[string]any) map[string]any {
+	out := maps.Clone(rl)
+	if res, ok := out["resource"].(map[string]any); ok {
+		out["resource"] = traceAttrsContainer(res)
+	}
+	if sl, ok := out["scopeLogs"].([]any); ok {
+		out["scopeLogs"] = traceMapSlice(sl, traceScopeLogForScan)
+	}
+	return out
+}
+
+func traceScopeLogForScan(sl map[string]any) map[string]any {
+	out := maps.Clone(sl)
+	if scope, ok := out["scope"].(map[string]any); ok {
+		out["scope"] = traceAttrsContainer(scope)
+	}
+	if records, ok := out["logRecords"].([]any); ok {
+		out["logRecords"] = traceMapSlice(records, traceLogRecordForScan)
+	}
+	return out
+}
+
+func traceLogRecordForScan(rec map[string]any) map[string]any {
+	out := traceAttrsContainer(rec)
+	if body, ok := out["body"].(map[string]any); ok {
+		out["body"] = traceAnyValueForScan(body, "", 0)
+	}
+	return out
+}
+
+func traceAttrsContainer(m map[string]any) map[string]any {
+	out := maps.Clone(m)
+	if attrs, ok := out["attributes"].([]any); ok {
+		out["attributes"] = traceKeyValuesForScan(attrs, "", 0)
+	}
+	return out
+}
+
+func traceKeyValuesForScan(items []any, context string, depth int) []any {
 	if depth > 64 {
 		// Leave deeper content to the existing fail-closed nesting limit.
-		return value
+		return items
 	}
-	switch x := value.(type) {
-	case map[string]any:
+	out := make([]any, len(items))
+	for i, item := range items {
+		x, ok := item.(map[string]any)
+		if !ok || len(x) != 2 {
+			out[i] = item
+			continue
+		}
 		key, hasKey := x["key"].(string)
 		typed, hasValue := x["value"].(map[string]any)
-		if len(x) == 2 && hasKey && hasValue && len(typed) == 1 {
-			for kind := range typed {
-				switch kind {
-				case "stringValue", "boolValue", "intValue", "doubleValue", "bytesValue", "arrayValue", "kvlistValue":
-					name := traceNameSeparators.Replace(key)
-					if sensitiveName(context) {
-						name = context // sensitive outer arrays/maps stay sensitive
-					}
-					// Scan the label itself for tokens, and typed strings under
-					// the real attribute name, not the schema field "key".
-					return []any{key, traceValueForScan(typed, name, depth+1)}
-				}
-			}
+		if !hasKey || !hasValue || !isOTLPAnyValue(typed) {
+			out[i] = item
+			continue
 		}
-		out := make(map[string]any, len(x))
-		for key, child := range x {
-			if len(x) == 1 && context != "" {
-				switch key {
-				case "stringValue", "boolValue", "intValue", "doubleValue", "bytesValue":
-					key = context
-				}
-			}
-			out[key] = traceValueForScan(child, context, depth+1)
+		name := traceNameSeparators.Replace(key)
+		if sensitiveName(context) {
+			name = context // sensitive outer arrays/maps stay sensitive
 		}
-		return out
-	case []any:
-		out := make([]any, len(x))
-		for i, child := range x {
-			out[i] = traceValueForScan(child, context, depth+1)
-		}
-		return out
-	default:
-		return value
+		// Scan the label itself for tokens, and typed strings under
+		// the real attribute name, not the schema field "key".
+		out[i] = []any{key, traceAnyValueForScan(typed, name, depth+1)}
 	}
+	return out
+}
+
+func isOTLPAnyValue(v map[string]any) bool {
+	if len(v) == 0 {
+		return true
+	}
+	if len(v) != 1 {
+		return false
+	}
+	for kind := range v {
+		switch kind {
+		case "stringValue", "boolValue", "intValue", "doubleValue", "bytesValue", "arrayValue", "kvlistValue":
+			return true
+		}
+	}
+	return false
+}
+
+func traceAnyValueForScan(typed map[string]any, context string, depth int) any {
+	if depth > 64 || !isOTLPAnyValue(typed) {
+		return typed
+	}
+	if len(typed) == 0 {
+		return typed
+	}
+	out := make(map[string]any, 1)
+	for kind, child := range typed {
+		switch kind {
+		case "stringValue", "boolValue", "intValue", "doubleValue", "bytesValue":
+			outKey := kind
+			if context != "" {
+				outKey = context
+			}
+			out[outKey] = child
+		case "arrayValue":
+			if arr, ok := child.(map[string]any); ok && len(arr) == 1 {
+				if vals, ok := arr["values"].([]any); ok {
+					proj := make([]any, len(vals))
+					for i, elem := range vals {
+						if m, ok := elem.(map[string]any); ok {
+							proj[i] = traceAnyValueForScan(m, context, depth+1)
+						} else {
+							proj[i] = elem
+						}
+					}
+					out[kind] = map[string]any{"values": proj}
+					continue
+				}
+			}
+			out[kind] = child
+		case "kvlistValue":
+			if kv, ok := child.(map[string]any); ok && len(kv) == 1 {
+				if vals, ok := kv["values"].([]any); ok {
+					out[kind] = map[string]any{"values": traceKeyValuesForScan(vals, context, depth+1)}
+					continue
+				}
+			}
+			out[kind] = child
+		}
+	}
+	return out
 }
 
 // Bound the total decoded content, including concatenated gzip members. Never

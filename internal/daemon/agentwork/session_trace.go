@@ -28,7 +28,7 @@ func (h *SessionFinalizeHandler) prepareTraces(payload *SessionFinalizePayload, 
 	return cache, meta
 }
 
-func (h *SessionFinalizeHandler) uploadPreparedTraces(client *lfs.Client, cache string, meta *model.Metadata, refs map[string]lfs.FileRef) *model.Metadata {
+func (h *SessionFinalizeHandler) uploadPreparedTraces(payload *SessionFinalizePayload, client *lfs.Client, cache string, meta *model.Metadata, refs map[string]lfs.FileRef) *model.Metadata {
 	if meta == nil {
 		return nil
 	}
@@ -36,6 +36,9 @@ func (h *SessionFinalizeHandler) uploadPreparedTraces(client *lfs.Client, cache 
 		return lfs.UploadTraceBlob(client, data)
 	})
 	if err != nil {
+		if payload != nil {
+			payload.keepUnpublishedTraces = true
+		}
 		h.logger.Warn("trace upload skipped", "error", err)
 		return nil
 	}

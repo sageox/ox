@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -228,7 +229,7 @@ func TestValidateTraceAttributes(t *testing.T) {
 		{"duplicate attribute key", `{"key":"api_key","key":"session.id","value":{"stringValue":"opaque-value"}}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			plain := `{"attributes":[` + tc.attribute + "]}\n"
+			plain := `{"resourceSpans":[{"scopeSpans":[{"spans":[{"attributes":[` + tc.attribute + `]}]}]}]}` + "\n"
 			for _, data := range [][]byte{[]byte(plain), gzipForScanTest(t, plain+plain, "")} {
 				err := ValidateTraceContent("blob", data)
 				if tc.refuse {
@@ -247,6 +248,46 @@ func TestValidateTraceAttributes(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("non-OTLP and non-attribute objects stay refused", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, payload string
+		}{
+			{"bare attributes envelope", `{"attributes":[{"key":"session.id","value":{"stringValue":"recording-id"}}]}` + "\n"},
+			{"bare key-value object", `{"key":"session.id","value":{"stringValue":"recording-id"}}` + "\n"},
+			{"extra top-level field", `{"resourceSpans":[],"extra":{"key":"session.id","value":{"stringValue":"recording-id"}}}` + "\n"},
+			{"custom field inside resourceSpans", `{"resourceSpans":[{"custom":{"key":"session.id","value":{"stringValue":"recording-id"}}}]}` + "\n"},
+			{"custom field inside span", `{"resourceSpans":[{"scopeSpans":[{"spans":[{"custom":{"key":"session.id","value":{"stringValue":"recording-id"}}}]}]}]}` + "\n"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				for _, data := range [][]byte{[]byte(tc.payload), gzipForScanTest(t, tc.payload, "")} {
+					var refused *RefusedError
+					if err := ValidateTraceContent("blob", data); !errors.As(err, &refused) {
+						t.Fatalf("non-OTLP structure accepted by ValidateTraceContent: %v", err)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("resourceLogs and nested OTLP containers", func(t *testing.T) {
+		plain := `{"resourceLogs":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"ox"}}]},"scopeLogs":[{"scope":{"attributes":[{"key":"scope.name","value":{"stringValue":"test"}}]},"logRecords":[{"attributes":[{"key":"session.id","value":{"stringValue":"recording-id"}}],"body":{"kvlistValue":{"values":[{"key":"event.name","value":{"stringValue":"turn"}}]}}}]}]}]}` + "\n"
+		for _, data := range [][]byte{[]byte(plain), gzipForScanTest(t, plain, "")} {
+			if err := ValidateTraceContent("trace-events.jsonl.gz", data); err != nil {
+				t.Fatalf("valid resourceLogs refused: %v", err)
+			}
+		}
+	})
+
+	t.Run("sanitized prototype fixture", func(t *testing.T) {
+		fixture, err := os.ReadFile("../trace/materialize/testdata/prototype-443.jsonl.gz")
+		if err != nil {
+			t.Fatalf("read fixture: %v", err)
+		}
+		if err := ValidateTraceContent("trace-spans.jsonl.gz", fixture); err != nil {
+			t.Fatalf("sanitized prototype fixture refused: %v", err)
+		}
+	})
 }
 
 func TestDecodeGzipScanLimit(t *testing.T) {

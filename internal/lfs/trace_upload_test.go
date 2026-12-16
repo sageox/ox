@@ -377,3 +377,73 @@ func TestTracePublishRefusesUnsafeOrMissingArtifacts(t *testing.T) {
 		})
 	}
 }
+
+func TestReconcile_RestoresMaterializedTraceFromRecoveryCache(t *testing.T) {
+	useBundledSessionRules(t)
+	for _, secret := range []bool{false, true} {
+		name := "clean"
+		if secret {
+			name = "credential-refused"
+		}
+		t.Run(name, func(t *testing.T) {
+			const native = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+			ledger, _ := initLedgerWithRemote(t)
+			sessionName := "trace-recover-" + name
+			spool := t.TempDir()
+			cacheDir := filepath.Join(ledger, ".sageox", "cache", "sessions", sessionName)
+			sessionDir := filepath.Join(ledger, "sessions", sessionName)
+			require.NoError(t, os.MkdirAll(filepath.Join(spool, native), 0o700))
+			require.NoError(t, os.MkdirAll(sessionDir, 0o700))
+
+			body := func(signal string) string {
+				resource, scope, records := "resourceSpans", "scopeSpans", "spans"
+				if signal == "events" {
+					resource, scope, records = "resourceLogs", "scopeLogs", "logRecords"
+				}
+				attrs := `{"key":"session.id","value":{"stringValue":"` + native + `"}}`
+				if secret && signal == "spans" {
+					attrs += `,{"key":"api.key","value":{"stringValue":"opaque-private-value"}}`
+				}
+				return fmt.Sprintf(`{%q:[{%q:[{%q:[{"attributes":[%s]}]}]}]}`+"\n", resource, scope, records, attrs)
+			}
+			spans, events := body("spans"), body("events")
+			require.NoError(t, os.WriteFile(filepath.Join(spool, native, "traces.jsonl"), []byte(spans), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(spool, native, "logs.jsonl"), []byte(events), 0o600))
+			now := time.Now()
+			_, err := materialize.Build(spool, cacheDir, &model.Capture{Boundaries: []model.Boundary{
+				{Action: "start", At: now, Offsets: map[string]model.Offsets{native: {}}},
+				{Action: "stop", At: now, Offsets: map[string]model.Offsets{native: {Spans: int64(len(spans)), Events: int64(len(events))}}},
+			}})
+			require.NoError(t, err)
+
+			originals := map[string][]byte{}
+			missing := map[string]bool{}
+			metaFiles := map[string]FileRef{}
+			for _, file := range []string{pipeline.LedgerFileTraceSpans, pipeline.LedgerFileTraceEvents} {
+				raw, err := os.ReadFile(filepath.Join(cacheDir, file))
+				require.NoError(t, err)
+				ref := NewFileRef(raw)
+				originals[ref.BareOID()] = raw
+				missing[ref.BareOID()] = true
+				metaFiles[file] = ref
+				require.NoError(t, os.WriteFile(filepath.Join(sessionDir, file), []byte(FormatPointer(ref.OID, ref.Size)), 0o600))
+			}
+			meta := NewSessionMeta(sessionName, "tester", "agent", "claude", time.Now().UTC()).WithFiles(metaFiles).Build()
+			require.NoError(t, WriteSessionMeta(sessionDir, meta))
+			git(t, ledger, "add", "sessions/"+sessionName)
+			git(t, ledger, "commit", "-m", "session with trace pointers")
+
+			client, uploaded := recoveryLFSServer(t, missing, 0)
+			result, err := reconcileUnpushedPointers(context.Background(), ledger, nil, func() (*Client, error) { return client, nil })
+			if secret {
+				var refused *secretguard.RefusedError
+				require.ErrorAs(t, err, &refused)
+				require.Empty(t, uploaded)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, 2, result.RecoveredUploads)
+			require.Equal(t, originals, uploaded)
+		})
+	}
+}
