@@ -379,6 +379,17 @@ func init() {
 	})
 
 	RegisterDoctorCheck(&DoctorCheck{
+		Slug:        CheckSlugAgyHooks,
+		Name:        antigravityHooksCheckName,
+		Category:    "Integration",
+		FixLevel:    FixLevelAuto,
+		Description: "Installs ox's Antigravity CLI hooks (.agents/hooks.json) in a SageOx project when Antigravity is installed",
+		Run: func(fix bool) checkResult {
+			return checkAntigravityHooks(fix)
+		},
+	})
+
+	RegisterDoctorCheck(&DoctorCheck{
 		Slug:        CheckSlugAgyStatusLine,
 		Name:        antigravityStatusLineCheckName,
 		Category:    "Integration",
