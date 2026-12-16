@@ -125,7 +125,7 @@ func CompanionName(srcPath string) string {
 // readCompanion rechecks confinement at open time, not just during discovery.
 // OpenInRoot prevents symlink swaps (including parent components) from escaping
 // the source directory. Stat and read use the same descriptor.
-func readCompanion(f CompanionFile) ([]byte, error) {
+func readCompanion(f CompanionFile, maxBytes int64) ([]byte, error) {
 	var src *os.File
 	var err error
 	if f.SrcRoot != "" {
@@ -149,18 +149,48 @@ func readCompanion(f CompanionFile) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("companion is not a regular file")
 	}
-	if info.Size() > secretguard.PublicationScanLimit {
-		return nil, fmt.Errorf("companion exceeds publication scan limit (%d bytes)", secretguard.PublicationScanLimit)
+	if maxBytes > 0 {
+		if info.Size() > maxBytes {
+			return nil, fmt.Errorf("companion exceeds publication scan limit (%d bytes)", maxBytes)
+		}
+		// Bound the read too: a regular file can grow after Stat.
+		data, err := io.ReadAll(io.LimitReader(src, maxBytes+1))
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(data)) > maxBytes {
+			return nil, fmt.Errorf("companion exceeds publication scan limit (%d bytes)", maxBytes)
+		}
+		return data, nil
 	}
-	// Bound the read too: a regular file can grow after Stat.
-	data, err := io.ReadAll(io.LimitReader(src, secretguard.PublicationScanLimit+1))
+	return io.ReadAll(src)
+}
+
+func validateCompanion(f CompanionFile, maxBytes int64) ([]byte, error) {
+	data, err := readCompanion(f, maxBytes)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read companion %q: %w", f.SrcPath, err)
 	}
-	if len(data) > secretguard.PublicationScanLimit {
-		return nil, fmt.Errorf("companion exceeds publication scan limit (%d bytes)", secretguard.PublicationScanLimit)
+	for _, path := range []string{CompanionsDir + "/" + f.Name, f.RelPath} {
+		if path != "" {
+			if err := secretguard.ValidateContent(path, data); err != nil {
+				return nil, fmt.Errorf("companion %q refused: %w", path, err)
+			}
+		}
 	}
 	return data, nil
+}
+
+// FilterCompanions returns the subset of files accepted under maxBytes
+// (0 disables the size cap, as in CopyCompanionsLocal).
+func FilterCompanions(files []CompanionFile, maxBytes int64) []CompanionFile {
+	var accepted []CompanionFile
+	for _, f := range files {
+		if _, err := validateCompanion(f, maxBytes); err == nil {
+			accepted = append(accepted, f)
+		}
+	}
+	return accepted
 }
 
 // CopyCompanions copies companion files into destDir/companions/, creating
@@ -169,6 +199,17 @@ func readCompanion(f CompanionFile) ([]byte, error) {
 // oversized files are refused before either copy is written. Unreadable/refused
 // files are skipped, with their errors returned alongside the successful names.
 func CopyCompanions(files []CompanionFile, destDir string) ([]string, error) {
+	return copyCompanions(files, destDir, secretguard.PublicationScanLimit)
+}
+
+// CopyCompanionsLocal copies companion files next to a local render output.
+// It keeps rooted reads and secret validation without applying the Ledger
+// publication size limit.
+func CopyCompanionsLocal(files []CompanionFile, destDir string) ([]string, error) {
+	return copyCompanions(files, destDir, 0)
+}
+
+func copyCompanions(files []CompanionFile, destDir string, maxBytes int64) ([]string, error) {
 	if len(files) == 0 {
 		return nil, nil
 	}
@@ -178,20 +219,11 @@ func CopyCompanions(files []CompanionFile, destDir string) ([]string, error) {
 	}
 	var names []string
 	var copyErr error
-companions:
 	for _, f := range files {
-		data, err := readCompanion(f)
+		data, err := validateCompanion(f, maxBytes)
 		if err != nil {
-			copyErr = errors.Join(copyErr, fmt.Errorf("read companion %q: %w", f.SrcPath, err))
+			copyErr = errors.Join(copyErr, err)
 			continue
-		}
-		for _, path := range []string{CompanionsDir + "/" + f.Name, f.RelPath} {
-			if path != "" {
-				if err := secretguard.ValidateContent(path, data); err != nil {
-					copyErr = errors.Join(copyErr, fmt.Errorf("companion %q refused: %w", path, err))
-					continue companions
-				}
-			}
 		}
 		if err := os.WriteFile(filepath.Join(dir, f.Name), data, 0o644); err != nil {
 			return names, errors.Join(copyErr, fmt.Errorf("write companion %q: %w", f.Name, err))

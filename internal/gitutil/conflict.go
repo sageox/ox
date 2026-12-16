@@ -110,6 +110,9 @@ func validateLedgerBlob(path string, data []byte, storage string) error {
 	// Inspect immutable tree bytes, including plain-Git plan artifacts, storage=git
 	// imports and session metadata. Pointer-only checks cannot protect these.
 	if isSessionPath(path) || IsPlanArtifactPath(path) {
+		if len(data) > sessionPublicationScanLimit {
+			return fmt.Errorf("%s exceeds publication scan limit (%d bytes)", path, sessionPublicationScanLimit)
+		}
 		if err := secretguard.ValidateContent(path, secretScanView(path, data)); err != nil {
 			return fmt.Errorf("%s refused: %w", path, err)
 		}

@@ -1,6 +1,7 @@
 package gitutil
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -90,4 +91,23 @@ func TestPushWithRetryCannotOmitPlanSecretGuard(t *testing.T) {
 	opts := PushOpts{ValidatePush: func(context.Context, string) (bool, error) { return false, nil }}
 	require.ErrorContains(t, PushWithRetry(context.Background(), ledger, opts), "content refused")
 	require.Equal(t, remoteBefore, gitInRepo(t, bare, "rev-parse", "HEAD"))
+}
+
+func TestPlanSnapshotRejectsOversizedCompanionBeforeCommit(t *testing.T) {
+	const rel = "data/plans/draft/companions/large.html"
+	oversized := bytes.Repeat([]byte("a"), sessionPublicationScanLimit+1)
+	require.ErrorContains(t, ValidateLedgerBlob(rel, oversized), "scan limit")
+
+	repo := newSnapshotRepo(t)
+	writeGitutilFixture(t, repo, rel, string(oversized))
+	gitInRepo(t, repo, "add", "--", rel)
+	head := gitInRepo(t, repo, "rev-parse", "HEAD")
+	ctx := context.Background()
+	require.NoError(t, WithRepoLock(ctx, repo, func() error {
+		committed, err := CommitLedgerSnapshot(ctx, repo, "save oversized companion", rel)
+		require.ErrorContains(t, err, "scan limit")
+		require.False(t, committed)
+		return nil
+	}))
+	require.Equal(t, head, gitInRepo(t, repo, "rev-parse", "HEAD"))
 }

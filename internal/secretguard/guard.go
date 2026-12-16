@@ -483,6 +483,22 @@ func redactHelmEnv(text string, found, values map[string]bool) string {
 	})
 }
 
+// jsDeclPrefix matches a JavaScript variable declaration immediately preceding
+// an assignment on the same line (including inline inside <script> or a block).
+var jsDeclPrefix = regexp.MustCompile(`(?:^|[;{}>])\s*(?:export\s+)?(?:const|let|var)\s+$`)
+
+// credentialJSName matches names that remain credential-bearing even in a
+// JavaScript variable declaration (const/let/var). Generic *_key identifiers
+// such as cache_key or storage_key are common UI state names in interactive
+// HTML companions, whereas explicit credential nouns and credential-qualified
+// keys stay sensitive.
+var credentialJSName = regexp.MustCompile(`(?i)(?:^|_)(?:token|secret|password|passwd|credential|credentials|(?:api|access|auth|bearer|client|consumer|deploy|decrypt|encrypt|encryption|hmac|jwt|license|master|oauth|private|root|service|session|signing|ssh|webhook)_key)(?:_|$)`)
+
+func isBenignJSDecl(text string, matchStart int, name string) bool {
+	lineStart := strings.LastIndexByte(text[:matchStart], '\n') + 1
+	return jsDeclPrefix.MatchString(text[lineStart:matchStart]) && !credentialJSName.MatchString(name)
+}
+
 // redactDirectEnv masks NAME=value pairs. Such a pair lives inside one JSON
 // string, which the record pass has already scanned decoded. The raw record
 // line only adds escapes glued to the value (\" or \n after [REDACTED_SECRET]),
@@ -493,7 +509,7 @@ func redactDirectEnv(text string, found, values map[string]bool) string {
 	for i := len(envMatches) - 1; i >= 0; i-- {
 		m := envMatches[i]
 		name, value := out[m[2]:m[3]], out[m[4]:m[5]]
-		if !sensitiveName(name) || unassigned(value) || jsonRecord(matchLines(out, m[0], m[1])) {
+		if !sensitiveName(name) || unassigned(value) || isBenignJSDecl(out, m[0], name) || jsonRecord(matchLines(out, m[0], m[1])) {
 			continue
 		}
 		rememberValue(values, strings.Trim(value, "\"'"))

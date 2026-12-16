@@ -102,6 +102,7 @@ func TestDetectCompanionFilesConfinement(t *testing.T) {
 	require.NoError(t, os.Symlink("safe.html", filepath.Join(src, "local.html")))
 	require.NoError(t, os.Mkdir(filepath.Join(src, "directory.html"), 0o700))
 	raw := "[file](escape.html) [directory](nested/details.html) [not regular](directory.html) [local](local.html)"
+	require.Nil(t, DetectCompanionFiles(raw, filepath.Join(src, "does-not-exist")))
 	files := DetectCompanionFiles(raw, src)
 	require.Len(t, files, 1)
 	require.Equal(t, "local.html", files[0].Name)
@@ -217,6 +218,46 @@ func TestCopyCompanions_ContinuesAfterRefusals(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestCopyCompanionsLocalAllowsOversizedAndRefusesSecrets(t *testing.T) {
+	src, dest := t.TempDir(), t.TempDir()
+	const canary = "AKIA" + "QWERTYUIOPASDFGH"
+	large := strings.Repeat("a", (8<<20)+1)
+	require.NoError(t, os.WriteFile(filepath.Join(src, "large.html"), []byte(large), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(src, "secret.html"), []byte("<p>"+canary+"</p>"), 0o600))
+	files := DetectCompanionFiles("[large](large.html) [secret](secret.html)", src)
+	require.Len(t, files, 2)
+	require.Len(t, FilterCompanions(files, 0), 1)
+	require.Empty(t, FilterCompanions(files, 8<<20))
+
+	got, err := CopyCompanionsLocal(files, dest)
+	require.ErrorContains(t, err, "refused")
+	require.Equal(t, []string{"large.html"}, got)
+	require.FileExists(t, filepath.Join(dest, CompanionsDir, "large.html"))
+	require.NoFileExists(t, filepath.Join(dest, CompanionsDir, "secret.html"))
+}
+
+func TestCopyCompanionsAllowsBenignJSAndRefusesScriptCredentials(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	const canary = "AKIA" + "QWERTYUIOPASDFGH"
+	benignHTML := `<!doctype html><script>const cache_key = "active-tab";</script>`
+	credHTML := `<!doctype html><script>const api_key = "opaqueSentinel99xZ";</script>`
+	awsHTML := `<!doctype html><script>const cache_key = "` + canary + `";</script>`
+	require.NoError(t, os.WriteFile(filepath.Join(src, "tabs.html"), []byte(benignHTML), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(src, "cred.html"), []byte(credHTML), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(src, "aws.html"), []byte(awsHTML), 0o600))
+
+	files := DetectCompanionFiles("[tabs](tabs.html) [cred](cred.html) [aws](aws.html)", src)
+	require.Len(t, files, 3)
+
+	names, err := CopyCompanions(files, dst)
+	require.ErrorContains(t, err, "refused")
+	require.NotContains(t, err.Error(), canary)
+	require.Equal(t, []string{"tabs.html"}, names)
+	require.FileExists(t, filepath.Join(dst, CompanionsDir, "tabs.html"))
+	require.NoFileExists(t, filepath.Join(dst, CompanionsDir, "cred.html"))
+	require.NoFileExists(t, filepath.Join(dst, CompanionsDir, "aws.html"))
 }
 
 func TestCompanionRefs(t *testing.T) {

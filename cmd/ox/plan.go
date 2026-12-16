@@ -22,6 +22,7 @@ import (
 	"github.com/sageox/ox/internal/identity"
 	"github.com/sageox/ox/internal/lfs"
 	"github.com/sageox/ox/internal/plan"
+	"github.com/sageox/ox/internal/secretguard"
 	"github.com/sageox/ox/internal/session/contexttrace"
 	"github.com/sageox/ox/internal/session/contextuse"
 	"github.com/spf13/cobra"
@@ -1346,12 +1347,15 @@ func runPlanRenderFresh(cmd *cobra.Command, file, outPath string, open, artifact
 	// in the plan markdown (a hand-crafted interactive page linked from the plan
 	// travels WITH it instead of dying as a broken relative href in a temp file).
 	companions := gatherCompanions(cmd, in)
-	var companionNames []string
-	for _, c := range companions {
-		companionNames = append(companionNames, c.Name)
+	renderOpts := plan.RenderOptions{
+		Slug:        plan.Slugify(planTopic(in)),
+		PriorArtURL: priorArtURLResolver(gitRoot),
+		Artifact:    artifact,
+		SessionURL:  liveSessionConversationURL(gitRoot),
+		Companions:  plan.CompanionRefs(companionNamesOf(plan.FilterCompanions(companions, 0))),
 	}
 
-	htmlBytes, err := plan.RenderHTMLOpts(in, result, plan.RenderOptions{Slug: plan.Slugify(planTopic(in)), PriorArtURL: priorArtURLResolver(gitRoot), Artifact: artifact, SessionURL: liveSessionConversationURL(gitRoot), Companions: plan.CompanionRefs(companionNames)})
+	htmlBytes, err := plan.RenderHTMLOpts(in, result, renderOpts)
 	if err != nil {
 		return fmt.Errorf("render plan: %w", err)
 	}
@@ -1380,7 +1384,18 @@ func runPlanRenderFresh(cmd *cobra.Command, file, outPath string, open, artifact
 		// Persist into the ledger when capture is on, so the render is
 		// re-openable, with its companions bundled so the plan CARRIES its
 		// interactive deep-dives (re-opens, review loop, teammate clones).
-		savedDir = savePlanArtifacts(gitRoot, in, result, htmlBytes, "", withCompanions(companions))
+		// Build the saved page's companion cards from the Ledger-accepted set so
+		// refused or oversized companions do not leave broken cards in plan.html.
+		savedHTML := htmlBytes
+		ledgerRefs := plan.CompanionRefs(companionNamesOf(plan.FilterCompanions(companions, secretguard.PublicationScanLimit)))
+		if len(ledgerRefs) != len(renderOpts.Companions) {
+			savedOpts := renderOpts
+			savedOpts.Companions = ledgerRefs
+			if reRendered, rerr := plan.RenderHTMLOpts(in, result, savedOpts); rerr == nil {
+				savedHTML = reRendered
+			}
+		}
+		savedDir = savePlanArtifacts(gitRoot, in, result, savedHTML, "", withCompanions(companions))
 	}
 	name := "plan"
 	if in.Path != "" {
@@ -1616,12 +1631,20 @@ func savedCompanionFiles(planDir string) []plan.CompanionFile {
 // path instead of opening. companions are placed in a companions/ subdir next
 // to every emitted copy for card links, and auto-detected markdown links also
 // preserve their original relative paths beside the render.
+func companionNamesOf(files []plan.CompanionFile) []string {
+	var names []string
+	for _, f := range files {
+		names = append(names, f.Name)
+	}
+	return names
+}
+
 func emitRenderedHTML(cmd *cobra.Command, htmlBytes []byte, savedDir, outPath string, open bool, name string, companions []plan.CompanionFile) {
 	placeCompanions := func(dir string) {
 		if len(companions) == 0 || dir == "" {
 			return
 		}
-		if _, cerr := plan.CopyCompanions(companions, dir); cerr != nil {
+		if _, cerr := plan.CopyCompanionsLocal(companions, dir); cerr != nil {
 			cli.PrintHint("could not place companion(s) next to the render: " + cerr.Error())
 		}
 	}
