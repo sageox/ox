@@ -688,7 +688,7 @@ func (m *SessionWatcherManager) rejectWatcherSource(aw *activeWatcher, err error
 // validateWatcherSource checks what the recording can have captured. Turns
 // before startOffset predate the recording and are never imported.
 func validateWatcherSource(aw *activeWatcher, startOffset int64) error {
-	if err := adapterruntime.ValidateSessionSource(adapters.CanonicalAdapterName(aw.adapterName), aw.sessionFile, aw.nativeID); err != nil {
+	if err := adapterruntime.ValidateSessionSource(adapters.CanonicalAdapterName(aw.adapterName), aw.sessionFile, aw.nativeID, aw.projectRoot); err != nil {
 		return err
 	}
 	if aw.adapterName != "claude-code" {
@@ -701,7 +701,7 @@ func validateWatcherSource(aw *activeWatcher, startOffset int64) error {
 }
 
 func validateWatcherSourceFrom(aw *activeWatcher, offset int64, snapshot os.FileInfo) error {
-	if err := adapterruntime.ValidateSessionSource(adapters.CanonicalAdapterName(aw.adapterName), aw.sessionFile, aw.nativeID); err != nil {
+	if err := adapterruntime.ValidateSessionSource(adapters.CanonicalAdapterName(aw.adapterName), aw.sessionFile, aw.nativeID, aw.projectRoot); err != nil {
 		return err
 	}
 	if aw.adapterName != "claude-code" {
@@ -767,7 +767,7 @@ func (m *SessionWatcherManager) pollSession(
 			return
 		}
 
-		if err := adapterruntime.ValidateSessionSource(adapters.CanonicalAdapterName(aw.adapterName), aw.sessionFile, aw.nativeID); err != nil {
+		if err := adapterruntime.ValidateSessionSource(adapters.CanonicalAdapterName(aw.adapterName), aw.sessionFile, aw.nativeID, aw.projectRoot); err != nil {
 			m.rejectWatcherSource(aw, err)
 			return
 		}

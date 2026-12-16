@@ -222,8 +222,8 @@ func ampThreadID(id string) string {
 // the process boundary an error is only text, so it could not tell them.
 var errNoTranscript = errors.New("not found")
 
-func findAmpSession(_, agentID, since, agentSessionID string) (string, error) {
-	if err := adapterruntime.ValidateSessionSource(adapterName, "", agentSessionID); err != nil {
+func findAmpSession(repoRoot, agentID, since, agentSessionID string) (string, error) {
+	if err := adapterruntime.ValidateSessionSource(adapterName, "", agentSessionID, repoRoot); err != nil {
 		return "", err
 	}
 	home, err := os.UserHomeDir()
@@ -247,7 +247,7 @@ func findAmpSession(_, agentID, since, agentSessionID string) (string, error) {
 			probeErrs = append(probeErrs, err)
 			continue
 		}
-		if err := adapterruntime.ValidateSessionSource(adapterName, direct, agentSessionID); err != nil {
+		if err := adapterruntime.ValidateSessionSource(adapterName, direct, agentSessionID, repoRoot); err != nil {
 			return "", err
 		}
 		return direct, nil

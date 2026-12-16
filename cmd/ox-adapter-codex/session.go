@@ -404,7 +404,14 @@ func findCodexSession(repoRoot, agentID, since, agentSessionID string) (string, 
 		}
 		// The requested file may not exist yet. Wait for that session instead
 		// of attaching this recording to another conversation in the workspace.
-		return findCodexBySessionID(sessionsDir, agentSessionID)
+		path, err := findCodexBySessionID(sessionsDir, agentSessionID)
+		if err != nil {
+			return "", err
+		}
+		if err := adapterruntime.ValidateSessionSource(adapterName, path, agentSessionID, repoRoot); err != nil {
+			return "", err
+		}
+		return path, nil
 	}
 
 	sinceTime := time.Time{}

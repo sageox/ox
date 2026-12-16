@@ -2,6 +2,7 @@ package session
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -82,6 +83,34 @@ func TestCheckNativeSourceBinding_FallsBackToAgentType(t *testing.T) {
 	}
 	if !state.SourceRejected {
 		t.Fatal("legacy rejection not recorded")
+	}
+}
+
+func TestCheckNativeSourceBinding_QuarantinesCodexFromAnotherRepository(t *testing.T) {
+	project := setupRecordingTest(t, t.TempDir())
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	header := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":\"thread\",\"cwd\":%q}}\n", t.TempDir())
+	if err := os.WriteFile(path, []byte(header), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, err := StartRecording(project, StartRecordingOptions{
+		AgentID: "OxBind", AdapterName: "codex", Username: "testuser",
+		SessionFile: path, AgentSessionID: "thread", WorkspacePath: project,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Reopen the persisted source as a restart or finalize would.
+	state, err = LoadRecordingStateForAgent(project, state.AgentID)
+	if err != nil || state == nil {
+		t.Fatalf("load recording = %v, %v", state, err)
+	}
+	if err := CheckNativeSourceBinding(state); !errors.Is(err, adapterruntime.ErrUnboundSource) || !state.SourceRejected {
+		t.Fatalf("foreign Codex source accepted: %v", err)
+	}
+	quarantined, err := LoadQuarantinedRecordingsForAgent(project, state.AgentID)
+	if err != nil || len(quarantined) != 1 {
+		t.Fatalf("source quarantine not persisted: %v, %v", quarantined, err)
 	}
 }
 

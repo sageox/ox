@@ -31,7 +31,7 @@ func CheckNativeSourceBinding(state *RecordingState) error {
 		}
 		nativeID = boundAmpThreadID(state)
 	}
-	err := adapterruntime.ValidateSessionSource(adapter, state.SessionFile, nativeID)
+	err := adapterruntime.ValidateSessionSource(adapter, state.SessionFile, nativeID, state.WorkspacePath)
 	if err == nil {
 		return nil
 	}

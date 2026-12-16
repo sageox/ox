@@ -206,6 +206,32 @@ func TestFindCodexSession_DirectLookup(t *testing.T) {
 	}
 }
 
+func TestFindCodexSession_DirectLookup_RequiresRecordingRepository(t *testing.T) {
+	const sessionID = "019c7c5d-dfd9-7fe1-9eca-760c459affec"
+	repo := t.TempDir()
+	t.Setenv("CODEX_HOME", t.TempDir())
+	sessionsDir, err := codexSessionsDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A different, valid conversation in the recording repo is not a fallback.
+	writeCodexSession(t, filepath.Join(sessionsDir, "local.jsonl"), "other-thread", repo)
+	path := filepath.Join(sessionsDir, "requested.jsonl")
+	for _, cwd := range []string{t.TempDir(), "", repo} {
+		t.Run("cwd="+cwd, func(t *testing.T) {
+			writeCodexSession(t, path, sessionID, cwd)
+			got, err := findCodexSession(repo, "", "", sessionID)
+			if cwd == repo {
+				if err != nil || got != path {
+					t.Fatalf("bound lookup = %q, %v", got, err)
+				}
+			} else if got != "" || !errors.Is(err, adapterruntime.ErrUnboundSource) || errors.Is(err, errNoTranscript) {
+				t.Fatalf("unbound lookup = %q, %v; want ownership failure", got, err)
+			}
+		})
+	}
+}
+
 func TestFindCodexSession_ResumedOldConversation(t *testing.T) {
 	for _, tc := range []struct{ exactID, symlinkRoot bool }{{true, false}, {false, false}, {true, true}, {false, true}} {
 		t.Run(fmt.Sprintf("exact_id=%t/symlink_root=%t", tc.exactID, tc.symlinkRoot), func(t *testing.T) {

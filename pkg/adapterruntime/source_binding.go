@@ -1,10 +1,13 @@
 package adapterruntime
 
 import (
+	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -12,11 +15,13 @@ import (
 // ErrUnboundSource means native discovery cannot establish source ownership.
 var ErrUnboundSource = errors.New("native session source is not bound to the recording")
 
-// ValidateSessionSource enforces the identity requirements for Gemini and Amp.
+// ValidateSessionSource enforces the identity requirements for Gemini, Amp and Codex.
 // An empty path checks discovery prerequisites; a discovered or persisted path
 // must be checked again before use. Other adapters retain their own validators.
-func ValidateSessionSource(adapter, path, nativeID string) error {
+func ValidateSessionSource(adapter, path, nativeID, repoRoot string) error {
 	switch adapter {
+	case "codex":
+		return validateCodexSource(path, repoRoot)
 	case "gemini":
 		// Gemini's projectHash is opaque: neither its bucket name, recency,
 		// nor an Ox AgentID in conversation text proves repository ownership.
@@ -50,6 +55,41 @@ func ValidateSessionSource(adapter, path, nativeID string) error {
 		}
 	}
 	return nil
+}
+
+// Codex thread IDs are inherited by child shells even when they change repos.
+// Only the transcript's leading session_meta binds it to the recording repo.
+func validateCodexSource(path, repoRoot string) error {
+	if path == "" {
+		return nil // discovery has not found a transcript yet
+	}
+	if repoRoot == "" {
+		return fmt.Errorf("%w: Codex requires a recording repository", ErrUnboundSource)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("%w: open Codex session: %w", ErrUnboundSource, err)
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	if scanner.Scan() {
+		var meta struct {
+			Type    string `json:"type"`
+			Payload *struct {
+				CWD string `json:"cwd"`
+			} `json:"payload"`
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &meta); err == nil &&
+			meta.Type == "session_meta" && meta.Payload != nil && meta.Payload.CWD == repoRoot {
+			return nil
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return fmt.Errorf("%w: read Codex session metadata: %w", ErrUnboundSource, err)
+	}
+	return fmt.Errorf("%w: Codex session is not bound to repository %s", ErrUnboundSource, repoRoot)
 }
 
 // AmpThreadID reduces AMP_THREAD_URL to the ID used to name its sidecar.

@@ -14,9 +14,27 @@ import (
 	"github.com/sageox/ox/internal/paths"
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
+	"github.com/sageox/ox/pkg/adapterruntime"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestValidateWatcherSource_CodexRepository(t *testing.T) {
+	repo := t.TempDir()
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	aw := &activeWatcher{adapterName: "codex", projectRoot: repo, sessionFile: path, nativeID: "thread"}
+	for _, cwd := range []string{repo, t.TempDir()} {
+		header := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":\"thread\",\"cwd\":%q}}\n", cwd)
+		require.NoError(t, os.WriteFile(path, []byte(header), 0o600))
+		for _, err := range []error{validateWatcherSource(aw, 0), validateWatcherSource(aw, int64(len(header))), validateWatcherSourceFrom(aw, int64(len(header)), nil)} {
+			if cwd == repo {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, adapterruntime.ErrUnboundSource)
+			}
+		}
+	}
+}
 
 func TestValidateWatcherSource_RejectsAppendedForeignTurn(t *testing.T) {
 	repo := t.TempDir()
