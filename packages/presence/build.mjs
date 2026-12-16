@@ -16,7 +16,8 @@ const dist = join(root, 'dist');
 
 rmSync(dist, { recursive: true, force: true });
 mkdirSync(dist);
-execFileSync(join(root, 'node_modules', '.bin', 'tsc'), ['-p', join(root, 'tsconfig.build.json')], { stdio: 'inherit' }); // dist/*.d.ts
+// tsc's JavaScript entry through node: Windows cannot run the extensionless .bin/tsc shim
+execFileSync(process.execPath, [join(root, 'node_modules', 'typescript', 'bin', 'tsc'), '-p', join(root, 'tsconfig.build.json')], { stdio: 'inherit' }); // dist/*.d.ts
 await build({
   entryPoints: [join(root, 'src', 'index.ts')],
   outfile: join(dist, 'index.js'),

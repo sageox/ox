@@ -12,7 +12,11 @@ import { fileURLToPath } from 'node:url';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const tmp = mkdtempSync(join(tmpdir(), 'presence-pack-'));
-const run = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+// On Windows npm is npm.cmd, which Node runs only through a shell; quote what
+// the shell would split.
+const windows = process.platform === 'win32';
+const quote = (a) => (windows && /\s/.test(a) ? `"${a}"` : a);
+const run = (cmd, args, cwd) => execFileSync(quote(cmd), args.map(quote), { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], shell: windows });
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 function pack(name) {
   const dest = join(tmp, name);
@@ -58,7 +62,7 @@ try {
     compilerOptions: { module: 'nodenext', moduleResolution: 'nodenext', target: 'es2020', lib: ['es2020', 'dom'], strict: true, noEmit: true, skipLibCheck: false },
     files: ['check.ts'],
   }));
-  run(join(root, 'node_modules', '.bin', 'tsc'), ['-p', join(app, 'tsconfig.json')], app);
+  run(process.execPath, [join(root, 'node_modules', 'typescript', 'bin', 'tsc'), '-p', join(app, 'tsconfig.json')], app);
   console.log('packed ' + a.split('/').pop() + ' (sha256 ' + sha256(readFileSync(a)) + '): reproducible, installs offline, loads and type-checks');
 } finally {
   rmSync(tmp, { recursive: true, force: true });
