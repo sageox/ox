@@ -220,7 +220,10 @@ var daemonStartCmd = &cobra.Command{
 		}
 
 		// the same resolution the preflight probed
-		ledgerPath := daemon.ReplacementLedgerPath()
+		ledgerPath, err := daemon.ReplacementLedgerPath()
+		if err != nil {
+			return fmt.Errorf("resolve daemon Ledger: %w", err)
+		}
 
 		if foreground {
 			// run in foreground (for debugging)
@@ -268,7 +271,10 @@ var daemonRestartCmd = &cobra.Command{
 		}
 
 		// the same resolution the preflight probed
-		ledgerPath := daemon.ReplacementLedgerPath()
+		ledgerPath, err := daemon.ReplacementLedgerPath()
+		if err != nil {
+			return fmt.Errorf("resolve daemon Ledger: %w", err)
+		}
 
 		// start in background
 		return startDaemonBackground(ledgerPath)

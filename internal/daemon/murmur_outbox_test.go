@@ -23,6 +23,8 @@ func isolateMurmurOutbox(t *testing.T) {
 	t.Helper()
 	t.Setenv("OX_XDG_DISABLE", "")
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 }
 
 // makeOutboxMurmur builds a MurmurPayload whose RelPath/MurmurJSON match what the
@@ -68,6 +70,46 @@ func TestMurmurOutbox_SharedAcrossCacheEnvironments(t *testing.T) {
 	require.True(t, strings.HasPrefix(entries[0].path, filepath.Join(target, ".git")+string(filepath.Separator)))
 }
 
+func TestMurmurOutbox_PreCloneQueueSurvivesDifferentCacheAndDataHomes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: starts a second process")
+	}
+	isolateMurmurOutbox(t)
+	target := filepath.Join(t.TempDir(), "ledger")
+	p := makeOutboxMurmur(t, target, "queued before clone", time.Now().UTC())
+	require.NoError(t, WritePendingOutboxMurmur(target, p))
+	require.NoDirExists(t, target)
+	require.NoError(t, os.MkdirAll(filepath.Join(target, ".git"), 0o755))
+
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestMurmurOutboxReadHelper$")
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(os.Environ(), // safe: re-executes only the isolated test binary
+		"XDG_CACHE_HOME="+t.TempDir(),
+		"OX_TEST_MURMUR_STATE_HOME="+os.Getenv("XDG_STATE_HOME"),
+		"OX_TEST_MURMUR_DATA_HOME="+t.TempDir(),
+		"OX_TEST_MURMUR_TARGET="+target,
+		"OX_TEST_MURMUR_REL_PATH="+p.RelPath,
+	)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+}
+
+func TestMurmurOutboxReadHelper(t *testing.T) {
+	target := os.Getenv("OX_TEST_MURMUR_TARGET")
+	if target == "" {
+		t.Skip("subprocess helper")
+	}
+	// Model a daemon sharing only persistent state with the CLI.
+	t.Setenv("XDG_STATE_HOME", os.Getenv("OX_TEST_MURMUR_STATE_HOME"))
+	t.Setenv("XDG_DATA_HOME", os.Getenv("OX_TEST_MURMUR_DATA_HOME"))
+	entries, err := ReadOutboxMurmurs(target)
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "the daemon must see a pre-clone note regardless of its cache and data homes")
+	require.Equal(t, os.Getenv("OX_TEST_MURMUR_REL_PATH"), entries[0].payload.RelPath)
+}
+
 // TestMurmurOutbox_RoundTrip verifies a queued murmur can be written, read back
 // intact, and removed. Failure prevented: a serialization or path bug silently
 // drops queued murmurs the daemon was supposed to drain.
@@ -88,7 +130,7 @@ func TestMurmurOutbox_RoundTrip(t *testing.T) {
 
 	// file lives outside the checkout in daemon-owned state, named "<id>.json"
 	require.Equal(t, filepath.Base(p.RelPath), filepath.Base(entries[0].path))
-	require.True(t, strings.HasPrefix(entries[0].path, filepath.Join(paths.DaemonCacheDir(), "murmur-outbox")+string(filepath.Separator)))
+	require.True(t, strings.HasPrefix(entries[0].path, filepath.Join(paths.PersistentStateDir(), "murmur-outbox")+string(filepath.Separator)))
 	require.False(t, strings.HasPrefix(entries[0].path, target+string(filepath.Separator)))
 	require.NotEqual(t, MurmurOutboxDir(target), MurmurOutboxDir(t.TempDir()))
 
@@ -427,16 +469,28 @@ func TestDrainMurmurOutbox_TeamSymlinks(t *testing.T) {
 }
 
 func TestMurmurOutbox_DrainsMurmursQueuedBeforeClone(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: local Ledger clone and commit")
+	}
 	isolateMurmurOutbox(t)
-	target := t.TempDir()
+	source, _ := initGitRepoWithCommit(t)
+	parent := t.TempDir()
+	target := filepath.Join(parent, "ledger")
 	p := makeOutboxMurmur(t, target, "queued before clone", time.Now().UTC())
 	require.NoError(t, WriteOutboxMurmur(target, p))
+	require.NoDirExists(t, target)
 
-	require.NoError(t, os.Mkdir(filepath.Join(target, ".git"), 0o755))
+	clone := exec.CommandContext(t.Context(), "git", "clone", source, target)
+	clone.Dir = parent
+	out, err := clone.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	newDrainScheduler(t, target).drainMurmurOutbox(t.Context())
+
+	require.FileExists(t, filepath.Join(target, p.RelPath))
+	require.Contains(t, gitLog(t, target, "data/murmurs/"), "murmur: queued before clone")
 	entries, err := ReadOutboxMurmurs(target)
 	require.NoError(t, err)
-	require.Len(t, entries, 1)
-	require.Equal(t, p.RelPath, entries[0].payload.RelPath)
+	require.Empty(t, entries, "the cached note is removed only after the commit")
 }
 
 func TestGCCarriesMurmurOutbox(t *testing.T) {
@@ -464,7 +518,7 @@ func TestMurmurOutboxReadsLegacyCacheAfterCloningThroughAlias(t *testing.T) {
 	target := filepath.Join(alias, "ledger")
 	p := makeOutboxMurmur(t, target, "queued before clone", time.Now().UTC())
 	require.NoError(t, writeOutboxMurmur(murmurOutboxCacheDir(target), p))
-	require.Equal(t, murmurOutboxCacheDir(filepath.Join(root, "ledger")), MurmurOutboxDir(target))
+	require.Equal(t, murmurPendingDir(filepath.Join(root, "ledger")), MurmurOutboxDir(target))
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "ledger", ".git"), 0o755))
 
 	entries, err := ReadOutboxMurmurs(target)
