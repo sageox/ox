@@ -469,9 +469,9 @@ func (r rule) secretRange(text string, m []int) (int, int) {
 }
 
 // arrayCredentialKey restricts the broad generic-api-key detector on array
-// properties to credential/auth/access keys (e.g. apiKeys, X-Auth, X-Access),
-// excluding bare api* lists like Kubernetes apiGroups/apiGroupNames.
-var arrayCredentialKey = regexp.MustCompile(`(?i)(?:access|auth|key|token|secret|passw(?:or)?d|cred(?:ential)?s?)`)
+// properties to credential/auth keys (plus the X-Access header), avoiding false
+// positives on non-credential lists like apiGroups or NetworkInsightsAccessScopeIds.
+var arrayCredentialKey = regexp.MustCompile(`(?i)(?:^x-access$|auth|key|token|secret|passw(?:or)?d|cred(?:ential)?s?)`)
 
 // redactPropertyValue applies the enclosing property key to scalar string
 // values, including elements of JSON arrays and JSON-encoded array strings.
