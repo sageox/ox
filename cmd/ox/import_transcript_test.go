@@ -338,6 +338,82 @@ func TestImportTranscript_RejectsNonUTF8(t *testing.T) {
 	f.assertNoDocumentPath(t)
 }
 
+type transcriptTestTransport func(*http.Request) (*http.Response, error)
+
+func (f transcriptTestTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+// A refused publication must not reach even an unsupported transcript route:
+// falling back after sending the original bytes would already expose secrets.
+func TestImportTranscript_RefusesUnsafePublication(t *testing.T) {
+	// This current catalog deliberately lacks the bundled credential detectors.
+	const catalog = "[[rules]]\nid='future-provider'\nregex='futurekey_[A-Z0-9]{12}'\n"
+	tests := []struct {
+		name    string
+		text    string
+		catalog string
+		status  int
+		wantErr string
+	}{
+		{
+			name: "bundled credential", text: "MAILLAB_API_KEY=syntheticOpaqueLFSBoundarySentinel39xyAZ",
+			catalog: catalog, status: http.StatusOK, wantErr: "content contains credentials",
+		},
+		{
+			name: "current credential", text: "futurekey_ABCDEFGHIJ12",
+			catalog: catalog, status: http.StatusOK, wantErr: "content contains credentials",
+		},
+		{
+			name: "unavailable rules", text: "nothing sensitive",
+			status: http.StatusServiceUnavailable, wantErr: "current rules unavailable",
+		},
+		{
+			name: "invalid rules", text: "nothing sensitive",
+			catalog: "not a rule catalog", status: http.StatusOK, wantErr: "current rules unsupported",
+		},
+	}
+	for _, transcript := range transcriptCases {
+		for _, tt := range tests {
+			t.Run(transcript.file+"/"+tt.name, func(t *testing.T) {
+				content := transcript.content + tt.text + "\n"
+				f := newTranscriptFixture(t, transcript.file, content)
+				srv := newFakeRecordingServer(t, f.importRetryFixture, "unsupported")
+
+				original := http.DefaultTransport
+				http.DefaultTransport = transcriptTestTransport(func(r *http.Request) (*http.Response, error) {
+					if r.URL.Host == "raw.githubusercontent.com" && r.URL.Path == "/gitleaks/gitleaks/master/config/gitleaks.toml" {
+						return &http.Response{
+							StatusCode: tt.status,
+							Header:     make(http.Header),
+							Body:       io.NopCloser(strings.NewReader(tt.catalog)),
+							Request:    r,
+						}, nil
+					}
+					return original.RoundTrip(r)
+				})
+				t.Cleanup(func() { http.DefaultTransport = original })
+
+				for _, force := range []bool{false, true} {
+					stdout, stderr, err := f.importMedia(force, false)
+					require.ErrorContains(t, err, "transcript publication refused")
+					assert.Contains(t, err.Error(), tt.wantErr)
+					assert.NotContains(t, err.Error()+stdout+stderr, tt.text, "refusal must not disclose the transcript")
+				}
+				snap := srv.snapshot()
+				assert.Empty(t, snap.transcripts, "scan before sending any transcript request")
+				assert.Empty(t, snap.notifies, "a scan refusal must not fall back to document import")
+				f.assertNoDocumentPath(t)
+				_, found := findMediaImportByOID(f.tcPath(), f.sha256Hex())
+				assert.False(t, found, "a refused import must not be recorded as published")
+				got, err := os.ReadFile(f.media)
+				require.NoError(t, err)
+				assert.Equal(t, content, string(got), "refusal must leave the source unchanged")
+			})
+		}
+	}
+}
+
 // TestTranscriptImportRouting pins which files take the transcript route.
 func TestTranscriptImportRouting(t *testing.T) {
 	for _, tt := range transcriptCases {

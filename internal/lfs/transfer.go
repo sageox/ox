@@ -190,6 +190,14 @@ func UploadObject(action *Action, content []byte) error {
 // upload path cannot accidentally bypass validation or mutate a scanned slice.
 type guardedUpload struct{ content []byte }
 
+// ValidatePublicationContent applies the same mandatory bundled and current
+// credential rules as LFS uploads to content published through another transport.
+// Callers must publish these exact bytes without further mutation.
+func ValidatePublicationContent(ctx context.Context, name string, content []byte) error {
+	_, err := prepareUpload(ctx, name, content)
+	return err
+}
+
 func prepareUpload(ctx context.Context, name string, content []byte) (guardedUpload, error) {
 	proofs, err := prepareUploads(ctx, map[string][]byte{name: content})
 	if err != nil {
