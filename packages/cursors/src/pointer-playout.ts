@@ -222,7 +222,8 @@ function positionAt(path: readonly Point[], s: number): { x: number; y: number }
   for (let i = 0; i + 1 < path.length; i++) {
     const a = path[i]!;
     const b = path[i + 1]!;
-    if (s <= b.t) {
+    // later point wins a shared time (setOff 0 puts a rest point and a sample at one t)
+    if (s < b.t) {
       const f = (s - a.t) / (b.t - a.t);
       return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
     }
@@ -242,16 +243,18 @@ const tenth = (n: number) => Math.round(n * 10) / 10;
  * The latest call is where the pointer is, whatever its time says. A coarse
  * clock (Firefox rounds to whole ms, or more when resisting fingerprinting)
  * stamps two places alike, and a caller mixing `event.timeStamp` with
- * `performance.now()` stamps a later place earlier. Such a sample is dated a
- * tenth of a ms after the newest, the wire's resolution, so a receiver, which
- * skips a sample not newer than the last it holds, still plays where the
- * pointer stopped. Only a repeat of the newest place is ignored.
+ * `performance.now()` stamps a later place earlier. Times compare at the wire's
+ * resolution, a tenth of a ms, because `encode` rounds to it and a receiver
+ * skips a sample not newer than the last it holds. A sample that would not be
+ * newer after rounding is dated a tenth after the newest, so the receiver
+ * still plays where the pointer stopped. Only a repeat of the newest place is
+ * ignored; distinct times keep their own.
  */
 export function record(trail: Sample[], s: Sample, keep = TRAIL_KEEP, max = TRAIL_MAX, gap = TRAIL_GAP): void {
   if (!finite(s.x) || !finite(s.y) || !finite(s.t)) return;
   const n = trail.length;
   const last = trail[n - 1];
-  if (last && s.t <= last.t) {
+  if (last && tenth(s.t) <= tenth(last.t)) {
     if (s.x === last.x && s.y === last.y) return;
     s = { x: s.x, y: s.y, t: tenth(last.t) + 0.1 };
   }
@@ -279,7 +282,16 @@ export function encode(trail: readonly Sample[]): WireTrail | null {
   const newest = trail[trail.length - 1];
   if (!newest) return null;
   const t = tenth(newest.t);
-  return { t, trail: trail.slice(0, -1).map((s) => [s.x, s.y, tenth(t - s.t)]) };
+  // only what `decode` takes back unchanged: rounding can leave an age of 0, or two entries alike, which it drops
+  const out: Array<[number, number, number]> = [];
+  let previous = Infinity;
+  for (const s of trail.slice(0, -1)) {
+    const ago = tenth(t - s.t);
+    if (!(ago > 0 && ago <= TRAIL_AGE_MAX && ago < previous)) continue;
+    out.push([s.x, s.y, ago]);
+    previous = ago;
+  }
+  return { t, trail: out };
 }
 
 /**

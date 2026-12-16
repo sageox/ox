@@ -185,7 +185,8 @@ test('at rest, a reflow that brings the words into view brings the pointer with 
   l.scrollAt = [0, 105]; // where the hand stopped is now 5 px above the viewport
   assert.equal(pb.frame([last], 1600).out.length, 0, 'out of view, not drawn');
   l.boxes[A] = { ...l.boxes[A], top: 65 }; // a reflow moves its words 15 px down, into view
-  assert.deepEqual(pb.frame([last], 1700).out[0], { key: 'p1', x: l.place(last.at)[0], y: 10 });
+  // the hand moved with its words, and the words are where it is: still the hand's
+  assert.deepEqual(pb.frame([last], 1700).out[0], { key: 'p1', x: l.place(last.at)[0], y: 10, live: true });
 });
 
 test('playback moves with the page when it scrolls', () => {
@@ -213,6 +214,32 @@ test('a pointer that leaves, or whose clock runs back, starts a new run', () => 
   pb.feed([], 3100, false);
   const plain = { key: 'p1', at: back.at };
   assert.deepEqual(pb.frame([plain], 3200).out[0], { key: 'p1', x: 300, y: 210 });
+});
+
+test('a pointer whose location this render cannot show is hidden, moving or at rest', () => {
+  const l = layout();
+  const pb = playback(l);
+  const moves = sweep(400);
+  const frames = run(pb, moves, { until: 500, trip: 30 });
+  const mid = frames.find((f) => f.moving);
+  assert.ok(mid && mid.out[0].live, 'playing before the section closes');
+  const wanted = [moves.at(-1)[1]];
+  delete l.boxes[A]; // a closed section: the track still holds its old pixels
+  assert.equal(pb.frame(wanted, 100).out.length, 0, 'hidden while moving');
+  assert.equal(pb.frame(wanted, 5000).out.length, 0, 'hidden at rest');
+});
+
+test('a nested scroll moves a settled pointer with its words, even by less than SETTLE', () => {
+  const l = layout();
+  const pb = playback(l);
+  const moves = sweep(400);
+  const frames = run(pb, moves, { until: 1500 });
+  const before = frames.at(-1).out[0];
+  l.boxes[A] = { ...l.boxes[A], top: l.boxes[A].top - 20 }; // a scrolling panel; the window did not move
+  const after = pb.frame([moves.at(-1)[1]], 1600).out[0];
+  assert.equal(after.live, true, 'still the hand, not snapped to its words');
+  assert.equal(after.x, before.x);
+  assert.equal(after.y, before.y - 20);
 });
 
 test('a document that loads after a move shows where the pointer rests, not a replay', () => {
@@ -329,4 +356,71 @@ test("this reader's stamp is sent once, with its location, and never stale", asy
   assert.deepEqual(h.moves.at(-1)[0], { anchor: A, x: 0.4, y: 0.5 });
   // and a stamp in a snapshot of who is here is not motion either
   assert.equal(h.locate()[0].t, undefined);
+});
+
+test('a stamp located before the layer starts plays from when it arrived, not from static placement', async () => {
+  const { anchorFor } = await load('anchor.ts');
+  const { pointerLayer } = await load('pointer.ts');
+  const el = {
+    parentElement: null,
+    closest: () => null,
+    cloneNode: () => ({ querySelectorAll: () => ({ forEach() {} }), textContent: 'hello' }),
+    checkVisibility: () => true,
+    getBoundingClientRect: () => ({ left: 100, top: 50, width: 400, height: 100, right: 500, bottom: 150 }),
+  };
+  const saved = ['window', 'MutationObserver', 'scrollX', 'scrollY', 'matchMedia'].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
+  const doc = globalThis.document;
+  const onWindow = {};
+  Object.assign(globalThis, { window: { addEventListener: (type, fn) => { onWindow[type] = fn; } }, MutationObserver: class { observe() {} }, scrollX: 0, scrollY: 0, matchMedia: () => ({ matches: false }) });
+  globalThis.document = { ...doc, addEventListener() {}, querySelectorAll: () => [el], documentElement: {}, hidden: false };
+  try {
+    const out = [];
+    const layer = pointerLayer('p', '.none', () => {}, (pts) => out.push(pts), () => {});
+    const at = { anchor: anchorFor(el), x: 0.5, y: 0.5 };
+    layer.locate([{ key: 'p1', at, t: 5000, trail: [[0.2, 0.5, 100]], age: 0 }]);
+    clock.t += 20;
+    layer.start();
+    assert.equal(out.at(-1)[0].live, true, 'played from the stamp');
+    onWindow.pagehide(); // start() armed a share timer: cancel it before the fakes go
+  } finally {
+    globalThis.document = doc;
+    for (const [k, d] of saved) { if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k]; }
+  }
+});
+
+test('a reconnect resends the location only: motion from the dropped connection is stale', async (t) => {
+  const h = host(t);
+  await settle();
+  const at = { anchor: A, x: 0.2, y: 0.5 };
+  clock.t += 1000;
+  h.presence.pointer(at, null, { t: 900, trail: [[0.1, 0.5, 30]] });
+  await settle(250);
+  h.on({ type: 'lost' });
+  const away = { anchor: A, x: 0.6, y: 0.5 };
+  h.presence.pointer(away, null, { t: 2000, trail: [[0.3, 0.5, 40]] }); // moved while down
+  h.on({ type: 'welcome', self: 'me', peers: [] });
+  await settle(250);
+  assert.deepEqual(h.moves.at(-1)[0], away, 'the location, with no stamp');
+  // the next fresh stamp after the reconnect goes as normal
+  h.presence.pointer({ anchor: A, x: 0.7, y: 0.5 }, null, { t: 2100, trail: [[0.6, 0.5, 50]] });
+  await settle(250);
+  assert.deepEqual(h.moves.at(-1)[0], { anchor: A, x: 0.7, y: 0.5, t: 2100, trail: [[0.6, 0.5, 50]] });
+});
+
+test('a faded cursor wakes for a fresh stamp that carries motion, even back at its last place', (t) => {
+  const h = host(t);
+  const place = { anchor: A, x: 0.2, y: 0.5 };
+  h.on(dana(place, { t: 5000, trail: [] }));
+  h.presence.located([{ key: 'p1', x: 180, y: 100, live: true }]);
+  clock.t += 60000;
+  h.presence.located([{ key: 'p1', x: 180, y: 100, live: true }]);
+  assert.equal(h.cursor().dataset.stage, 'faded');
+  // a repeated stamp is not news
+  h.on(dana(place, { t: 5000, trail: [] }));
+  h.presence.located([{ key: 'p1', x: 180, y: 100, live: true }]);
+  assert.equal(h.cursor().dataset.stage, 'faded');
+  // an excursion that ended where it began is
+  h.on(dana(place, { t: 5200, trail: [[0.6, 0.5, 40], [0.4, 0.5, 100]] }));
+  h.presence.located([{ key: 'p1', x: 180, y: 100, live: true }]);
+  assert.notEqual(h.cursor().dataset.stage, 'faded');
 });

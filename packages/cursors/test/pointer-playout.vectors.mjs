@@ -7,7 +7,11 @@
 //
 //   node test/pointer-playout.vectors.mjs > test/pointer-playout.vectors.json
 
+import { pathToFileURL } from 'node:url';
+
 const FRAME = 1000 / 60;
+/** n rounded to a tenth of a ms, the resolution sample times are kept at. */
+const tenth = (n) => Math.round(n * 10) / 10;
 
 /** A seeded generator, so jitter is the same on every run and in every repository. */
 function lcg(seed) {
@@ -41,13 +45,19 @@ export const SCENARIOS = [
 export function deliveries(sc) {
   const rnd = lcg(sc.seed);
   const paused = (t) => sc.pauses.some(([a, b]) => t >= a && t < b);
+  // the hand's own clock stops during a pause and resumes where it left off, so a pause ends without a leap;
+  // sample times stay on the sender's clock
+  const stopped = (t) => sc.pauses.reduce((sum, [a, b]) => sum + Math.max(0, Math.min(t, b) - a), 0);
   const samples = [];
-  for (let t = 0; t <= sc.until; t += sc.every) if (!paused(t)) samples.push({ ...hand(t), t: Math.round(t * 10) / 10 });
+  for (let t = 0; t <= sc.until; t += sc.every) if (!paused(t)) samples.push({ ...hand(t - stopped(t)), t: tenth(t) });
   const out = [];
   for (let send = 0; send <= sc.until; send += sc.sendEvery) {
     const late = sc.trip + rnd() * sc.jitter;
     if (rnd() < sc.loss) continue;
-    const batch = samples.filter((s) => s.t <= send && s.t > send - Math.max(sc.keep, sc.sendEvery));
+    // sample and send times compared rounded alike, or a sample sampled at the send is deferred by float noise
+    const sentAt = tenth(send);
+    const from = tenth(send - Math.max(sc.keep, sc.sendEvery));
+    const batch = samples.filter((s) => s.t <= sentAt && s.t > from);
     if (batch.length === 0) continue;
     out.push([send + late, batch]);
   }
@@ -74,7 +84,7 @@ export function run(mod, sc) {
   return frames;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { load } = await import('./load.mjs');
   const mod = await load('pointer-playout.ts');
   // Self-contained, so a copy elsewhere replays it without this generator: for

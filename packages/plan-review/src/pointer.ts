@@ -194,8 +194,9 @@ export interface Layout {
  * as before.
  */
 export function playback(layout: Layout) {
-  // by key: the track, and its newest sample's time
-  const runs = new Map<string, { tr: Track; newest: number }>();
+  // by key: the track, its newest sample's time, and the document-pixel origin
+  // of the box its newest samples were placed through
+  const runs = new Map<string, { tr: Track; newest: number; origin: [number, number] }>();
   return {
     /** Takes the stamps of these pointers, received `age` ms before now. Any other pointer's playback ends. */
     feed(points: readonly Locate[], now: number, still: boolean): void {
@@ -206,13 +207,14 @@ export function playback(layout: Layout) {
         kept.add(p.key);
         let run = runs.get(p.key);
         // a clock that ran back is another sender's: two clocks never share a track
-        if (!run || p.t! < run.newest) runs.set(p.key, run = { tr: track(), newest: -Infinity });
+        if (!run || p.t! < run.newest) runs.set(p.key, run = { tr: track(), newest: -Infinity, origin: [0, 0] });
         const b = layout.box(p.at);
         if (!b) continue; // not shown here: nothing to play until it is
         const [sx, sy] = layout.scroll();
         const left = b.left + sx, top = b.top + sy;
         arrive(run.tr, samples.map((s) => ({ x: left + s.x * b.width, y: top + s.y * b.height, t: s.t })), now - (p.age && p.age > 0 ? p.age : 0));
         run.newest = Math.max(run.newest, p.t!);
+        run.origin = [left, top];
       }
       for (const k of [...runs.keys()]) if (!kept.has(k)) runs.delete(k);
     },
@@ -225,12 +227,18 @@ export function playback(layout: Layout) {
       for (const p of points) {
         const run = runs.get(p.key);
         const played = run ? play(run.tr, now) : null;
-        if (!played) {
+        const b = played ? layout.box(p.at) : null;
+        // a location this render cannot show (a closed section) hides the
+        // pointer, moving or not: its cached track still holds old pixels
+        if (played && !b) continue;
+        if (!played || !run || !b) {
           const pt = layout.place(p.at);
           if (pt) out.push({ key: p.key, x: pt[0], y: pt[1] });
           continue;
         }
-        let x = played.x - sx, y = played.y - sy;
+        // the box moved since the samples were placed (a nested scroll, a
+        // reflow): the cursor goes with its words, even by less than SETTLE
+        let x = played.x + (b.left + sx - run.origin[0]) - sx, y = played.y + (b.top + sy - run.origin[1]) - sy;
         let live = true;
         if (played.moving) moving = true;
         else {
@@ -401,6 +409,8 @@ export function pointerLayer(selector: string, exclude: string, moved: (at: Poin
 
   // --- placing: where another reviewer's pointer lands on this render ---
   let wanted: Locate[] = [];
+  let wantedAt = 0; // when locate last ran before start, on performance.now()
+  const reducedMotion = () => !!window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
   let told = '[]'; // the answer last sent, as JSON
   let frame = 0;
   const playing = playback({ box: boxOf, place, scroll: () => [scrollX, scrollY], size: () => [innerWidth, innerHeight] });
@@ -545,7 +555,8 @@ export function pointerLayer(selector: string, exclude: string, moved: (at: Poin
     locate(points) {
       wanted = points;
       // before start the anchors may still name a diagram's source: nothing is played until they do not
-      if (started) playing.feed(points, performance.now(), !!window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+      if (started) playing.feed(points, performance.now(), reducedMotion());
+      else wantedAt = performance.now();
       if (frame) cancelAnimationFrame(frame);
       told = ''; // always answered, so the host knows which placements are current
       answer();
@@ -562,6 +573,8 @@ export function pointerLayer(selector: string, exclude: string, moved: (at: Poin
     start() {
       started = true;
       index = null; // answer() then tints with the rebuilt index
+      // stamps that arrived before the page was ready play from when they arrived
+      playing.feed(wanted, wantedAt, reducedMotion());
       selDirty = true; // words selected before the page was ready
       answer();
       share();

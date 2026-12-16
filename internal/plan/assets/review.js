@@ -774,7 +774,7 @@
     for (let i = 0; i + 1 < path.length; i++) {
       const a = path[i];
       const b = path[i + 1];
-      if (s <= b.t) {
+      if (s < b.t) {
         const f = (s - a.t) / (b.t - a.t);
         return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
       }
@@ -786,7 +786,7 @@
     if (!finite(s.x) || !finite(s.y) || !finite(s.t)) return;
     const n = trail.length;
     const last = trail[n - 1];
-    if (last && s.t <= last.t) {
+    if (last && tenth(s.t) <= tenth(last.t)) {
       if (s.x === last.x && s.y === last.y) return;
       s = { x: s.x, y: s.y, t: tenth(last.t) + 0.1 };
     }
@@ -801,7 +801,15 @@
     const newest = trail[trail.length - 1];
     if (!newest) return null;
     const t = tenth(newest.t);
-    return { t, trail: trail.slice(0, -1).map((s) => [s.x, s.y, tenth(t - s.t)]) };
+    const out = [];
+    let previous = Infinity;
+    for (const s of trail.slice(0, -1)) {
+      const ago = tenth(t - s.t);
+      if (!(ago > 0 && ago <= TRAIL_AGE_MAX && ago < previous)) continue;
+      out.push([s.x, s.y, ago]);
+      previous = ago;
+    }
+    return { t, trail: out };
   }
   function decode(x, y, t, trail, max = TRAIL_MAX) {
     if (!finite(x) || !finite(y) || !finite(t)) return null;
@@ -1085,13 +1093,14 @@
           if (!samples) continue;
           kept.add(p.key);
           let run = runs.get(p.key);
-          if (!run || p.t < run.newest) runs.set(p.key, run = { tr: track(), newest: -Infinity });
+          if (!run || p.t < run.newest) runs.set(p.key, run = { tr: track(), newest: -Infinity, origin: [0, 0] });
           const b = layout.box(p.at);
           if (!b) continue;
           const [sx, sy] = layout.scroll();
           const left = b.left + sx, top = b.top + sy;
           arrive(run.tr, samples.map((s) => ({ x: left + s.x * b.width, y: top + s.y * b.height, t: s.t })), now - (p.age && p.age > 0 ? p.age : 0));
           run.newest = Math.max(run.newest, p.t);
+          run.origin = [left, top];
         }
         for (const k of [...runs.keys()]) if (!kept.has(k)) runs.delete(k);
       },
@@ -1104,12 +1113,14 @@
         for (const p of points) {
           const run = runs.get(p.key);
           const played = run ? play(run.tr, now) : null;
-          if (!played) {
+          const b = played ? layout.box(p.at) : null;
+          if (played && !b) continue;
+          if (!played || !run || !b) {
             const pt = layout.place(p.at);
             if (pt) out.push({ key: p.key, x: pt[0], y: pt[1] });
             continue;
           }
-          let x = played.x - sx, y = played.y - sy;
+          let x = played.x + (b.left + sx - run.origin[0]) - sx, y = played.y + (b.top + sy - run.origin[1]) - sy;
           let live = true;
           if (played.moving) moving = true;
           else {
@@ -1261,6 +1272,8 @@
       return t;
     }
     let wanted = [];
+    let wantedAt = 0;
+    const reducedMotion = () => !!window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
     let told = "[]";
     let frame = 0;
     const playing = playback({ box: boxOf, place, scroll: () => [scrollX, scrollY], size: () => [innerWidth, innerHeight] });
@@ -1400,7 +1413,8 @@
     return {
       locate(points) {
         wanted = points;
-        if (started) playing.feed(points, performance.now(), !!window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches);
+        if (started) playing.feed(points, performance.now(), reducedMotion());
+        else wantedAt = performance.now();
         if (frame) cancelAnimationFrame(frame);
         told = "";
         answer();
@@ -1417,6 +1431,7 @@
       start() {
         started = true;
         index = null;
+        playing.feed(wanted, wantedAt, reducedMotion());
         selDirty = true;
         answer();
         share();
@@ -1920,6 +1935,7 @@
           (Array.isArray(e.peers) ? e.peers : []).forEach((p) => add(p, true));
           live = true;
           sent = "";
+          stampedSent = myStamp ? myStamp.t : null;
           send(true);
           break;
         case "peer":
@@ -1948,14 +1964,15 @@
       }
       const was = peers.get(p.id);
       const moved = !was || JSON.stringify(was.at) !== JSON.stringify(p.at);
+      const fresh = p.t !== void 0 && p.t !== was?.t;
       if (was && !moved && p.t === void 0 && was.t !== void 0) {
         p.t = was.t;
         p.trail = was.trail;
       }
-      if (p.t !== void 0 && p.t !== was?.t) stampedAt.set(p.id, performance.now());
+      if (fresh) stampedAt.set(p.id, performance.now());
       if (p.t === void 0) stampedAt.delete(p.id);
       if (was && moved) glide.add(keyOf(p.id));
-      if (moved && p.at) movedAt.set(p.id, performance.now());
+      if ((moved || fresh && p.trail?.length) && p.at) movedAt.set(p.id, performance.now());
       peers.set(p.id, p);
     }
     function keyOf(id) {

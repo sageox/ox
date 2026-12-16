@@ -207,6 +207,9 @@ export function startPresence(port: HostPort, transport: PresenceTransport, revi
         live = true;
         // the service knows nothing of this connection yet: tell it where the pointer is now
         sent = '';
+        // the resend carries the location only: motion recorded while the
+        // connection was down is stale; the next fresh stamp goes as normal
+        stampedSent = myStamp ? myStamp.t : null;
         send(true);
         break;
       case 'peer':
@@ -232,16 +235,20 @@ export function startPresence(port: HostPort, transport: PresenceTransport, revi
     if (snapshot) { delete p.t; delete p.trail; }
     const was = peers.get(p.id);
     const moved = !was || JSON.stringify(was.at) !== JSON.stringify(p.at);
+    // read before any stamp is inherited: a fresh stamp is news
+    const fresh = p.t !== undefined && p.t !== was?.t;
     // a move with no stamp to a place unchanged (a selection, a snapshot)
     // is no news about motion: the stamp the place came with stands
     if (was && !moved && p.t === undefined && was.t !== undefined) { p.t = was.t; p.trail = was.trail; }
-    if (p.t !== undefined && p.t !== was?.t) stampedAt.set(p.id, performance.now());
+    if (fresh) stampedAt.set(p.id, performance.now());
     if (p.t === undefined) stampedAt.delete(p.id);
     if (was && moved) glide.add(keyOf(p.id));
     // a pointer that arrives or moves is awake; one that only changed its
     // selection has not moved. How long a peer was still before this page
-    // met it is unknown, so it starts awake.
-    if (moved && p.at) movedAt.set(p.id, performance.now());
+    // met it is unknown, so it starts awake. A fresh stamp with motion wakes
+    // it too, even back at its last place: that excursion is played, so it
+    // must be seen.
+    if ((moved || (fresh && p.trail?.length)) && p.at) movedAt.set(p.id, performance.now());
     peers.set(p.id, p);
   }
   function keyOf(id: string) {

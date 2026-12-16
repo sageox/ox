@@ -272,8 +272,8 @@ that sends none changes nothing: every cursor shows an initial.
 
 **Move.** `POST /api/v1/plans/{plan_id}/presence/{connection}` with the same
 token and `{"at": StampedAt | null, "sel": SelectionAt | null}`. `sel` is
-optional, and a client omits it while nothing is selected, so a pointer-only
-move is the same bytes as before selections. The service checks the token
+optional, and a client omits it while nothing is selected, so a move with
+neither a selection nor a stamp is the same bytes as before selections. The service checks the token
 owns the connection, checks `at` and `sel` by section 1, and relays them as a
 `peer` event, a stamp inside `at` untouched. A client whose stamped move is
 refused (a service from before stamps) sends that connection locations

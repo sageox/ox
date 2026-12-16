@@ -66,11 +66,22 @@ flowchart LR
 ```ts
 import { arrive, decode, play, track } from '@sageox/cursors';
 
-const tr = track(); // one per peer, new when its frame of reference changes
+let tr = track(); // one per peer, new when its frame of reference changes
+let stamped = true;
 // on every message:
-const samples = decode(msg.x, msg.y, msg.t, msg.trail) ?? [{ x: msg.x, y: msg.y, t: performance.now() }];
-arrive(tr, samples, performance.now());
-// every animation frame:
+const samples = decode(msg.x, msg.y, msg.t, msg.trail);
+if (samples) {
+  // the sender's clock and this page's differ by far more than a frame: never mix them in one track
+  if (!stamped) tr = track();
+  stamped = true;
+  arrive(tr, samples, performance.now());
+} else {
+  // an older peer sends no t: draw x, y as they are, with no playback
+  stamped = false;
+  tr = track();
+  draw(msg.x, msg.y);
+}
+// every animation frame, while the peer sends stamps:
 const p = play(tr, performance.now()); // {x, y, moving} or null
 ```
 
@@ -91,7 +102,7 @@ optional fields beside them:
   reference (an anchor, a window, a canvas). The sender clears its trail
   when that changes.
 - **Additive.** A reader that knows neither field draws `x`, `y` as before. A
-  message without `t` is drawn from its arrival time.
+  message without `t` is drawn as it lands, never mixed into a stamped track.
 - **Relayed, never kept.** A server checks the shape and size and relays both
   untouched. It never stores or logs a position.
 
