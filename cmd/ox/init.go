@@ -627,24 +627,13 @@ func runInit() error {
 		slog.Debug("failed to resolve identities", "error", err)
 	}
 
-	// create .repo_<uuid> marker file only if none exists
-	if !markerAlreadyExists {
-		markerPath := filepath.Join(sageoxDir, ".repo_"+extractUUIDSuffix(repoID))
-		if err := createRepoMarker(sageoxDir, repoID, repoSalt, identities, fingerprint); err != nil {
-			cli.PrintWarning(fmt.Sprintf("Could not create repo marker: %v", err))
-		} else {
-			tracker.trackCreatedFile(markerPath)
-		}
-	}
-
 	// create or upgrade config.json
 	// This logic is shared with ox doctor --fix via ensureSageoxConfig()
 	configPath := filepath.Join(sageoxDir, "config.json")
-	// snapshot an existing config before ensureSageoxConfig upgrades it in
-	// place, or a refused registration keeps the upgrade (GH #2028)
-	// os.Stat like ensureSageoxConfig, so a dangling symlink counts as absent
-	_, statErr := os.Stat(configPath)
-	configExisted := statErr == nil
+	// snapshot an existing regular config before ensureSageoxConfig upgrades it
+	// in place, or a refused registration keeps the upgrade (GH #2028)
+	statInfo, statErr := os.Lstat(configPath)
+	configExisted := statErr == nil && statInfo.Mode().IsRegular()
 	if configExisted {
 		tracker.trackModifiedFile(configPath)
 	}
@@ -663,33 +652,55 @@ func runInit() error {
 		}
 	}
 	if configResult == configError {
+		delete(tracker.modifiedFiles, configPath)
+		tracker.rollback(initQuiet)
 		return errors.New("could not update .sageox/config.json")
 	}
 
 	// update config.json with repo_id and repo_remote_hashes only if changed
 	cfg, err := config.LoadProjectConfig(gitRoot)
 	if err != nil {
+		delete(tracker.modifiedFiles, configPath)
+		tracker.rollback(initQuiet)
 		return fmt.Errorf("could not load project config: %w", err)
-	} else {
-		metadataChanged := false
+	}
+	metadataChanged := false
 
-		// only update repo_id if not already set (preserve existing IDs)
-		if cfg.RepoID == "" {
-			cfg.RepoID = repoID
-			metadataChanged = true
-		}
+	// only update repo_id if not already set (preserve existing IDs)
+	if cfg.RepoID == "" {
+		cfg.RepoID = repoID
+		metadataChanged = true
+	}
 
-		// only update remote hashes if they changed
-		if !stringSlicesEqual(cfg.RepoRemoteHashes, repoRemoteHashes) {
-			cfg.RepoRemoteHashes = repoRemoteHashes
-			metadataChanged = true
-		}
+	// only update remote hashes if they changed
+	if !stringSlicesEqual(cfg.RepoRemoteHashes, repoRemoteHashes) {
+		cfg.RepoRemoteHashes = repoRemoteHashes
+		metadataChanged = true
+	}
 
-		if metadataChanged {
-			tracker.trackModifiedFile(configPath)
-			if err := config.SaveProjectConfig(gitRoot, cfg); err != nil {
-				return fmt.Errorf("could not save project config: %w", err)
+	if metadataChanged {
+		tracker.trackModifiedFile(configPath)
+		if err := config.SaveProjectConfig(gitRoot, cfg); err != nil {
+			if configResult == configPreserved {
+				delete(tracker.modifiedFiles, configPath)
 			}
+			tracker.rollback(initQuiet)
+			return fmt.Errorf("could not save project config: %w", err)
+		}
+	}
+
+	// create .repo_<uuid> marker file only after config writes succeed so a
+	// refused read-only config never leaves a stray marker behind
+	if !markerAlreadyExists {
+		markerID := repoID
+		if cfg.RepoID != "" {
+			markerID = cfg.RepoID
+		}
+		markerPath := filepath.Join(sageoxDir, ".repo_"+extractUUIDSuffix(markerID))
+		if err := createRepoMarker(sageoxDir, markerID, repoSalt, identities, fingerprint); err != nil {
+			cli.PrintWarning(fmt.Sprintf("Could not create repo marker: %v", err))
+		} else {
+			tracker.trackCreatedFile(markerPath)
 		}
 	}
 

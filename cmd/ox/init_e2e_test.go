@@ -233,6 +233,40 @@ func TestRunInit_RejectsYAMLSymlinkPreservesJSON(t *testing.T) {
 	assert.Empty(t, env.InitRequests())
 }
 
+func TestRunInit_ReadOnlyConfigDoesNotLeaveStrayRepoMarker(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{
+			name:    "version 1 needing upgrade",
+			content: `{"config_version":"1","update_frequency_hours":24}`,
+		},
+		{
+			name:    "current version needing metadata save",
+			content: `{"config_version":"2","update_frequency_hours":24}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newOxE2E(t)
+			withInitFlags(t, env.TeamID)
+			dir := filepath.Join(env.Root, ".sageox")
+			require.NoError(t, os.Mkdir(dir, 0755))
+			jsonPath := filepath.Join(dir, "config.json")
+			require.NoError(t, os.WriteFile(jsonPath, []byte(tc.content), 0444))
+			t.Cleanup(func() { _ = os.Chmod(jsonPath, 0644) })
+
+			err := runInit()
+			require.Error(t, err)
+			assert.Empty(t, env.InitRequests())
+
+			markers, globErr := filepath.Glob(filepath.Join(dir, ".repo_*"))
+			require.NoError(t, globErr)
+			assert.Empty(t, markers, "failed config write must not leave a stray repo marker")
+		})
+	}
+}
+
 // withInitFlags sets runInit's package-level flag vars and restores them, so a
 // test cannot leak flag state into the rest of the package.
 func withInitFlags(t *testing.T, team string) {
