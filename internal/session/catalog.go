@@ -23,8 +23,8 @@ import (
 //     hash is what proves alignment.
 //
 //   - CatalogHash is a sha256 over the canonicalized pattern set:
-//     name + regex source + sorted SkipIf + sorted Keywords for each
-//     pattern, then sorted across patterns so declaration order in
+//     name + regex source + capture group + sorted SkipIf + sorted Keywords
+//     for each pattern, then sorted across patterns so declaration order in
 //     source doesn't drift the hash. Tampering with the rule set
 //     in-process (AddPattern, removing the heroku Keywords guard,
 //     etc.) changes the hash even when the count and names match.
@@ -51,8 +51,8 @@ func canonicalPattern(p SecretPattern) string {
 	if p.Pattern != nil {
 		regex = p.Pattern.String()
 	}
-	return fmt.Sprintf("name=%s\nregex=%s\nredact=%s\nsource=%s\nskip=%s\nkeywords=%s\n",
-		p.Name, regex, p.Redact, p.Source, strings.Join(skip, ","), strings.Join(kws, ","))
+	return fmt.Sprintf("name=%s\nregex=%s\nredact=%s\nsource=%s\ngroup=%d\nskip=%s\nkeywords=%s\n",
+		p.Name, regex, p.Redact, p.Source, p.SecretGroup, strings.Join(skip, ","), strings.Join(kws, ","))
 }
 
 // computeCatalogIdentity returns (version, hash) for the given pattern

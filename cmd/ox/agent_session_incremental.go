@@ -290,6 +290,8 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 	result.EntryCount = len(storedSession.Entries)
 
 	if result.EntryCount == 0 {
+		// prompts were sent and none were captured: the loss that most needs saying
+		notePromptCapture(context.Background(), state, result, 0)
 		// no close runs below, yet a refused batch may already have set the
 		// flag (a first batch that is not a JSON line keeps no entry), and the
 		// stream may still withhold one: settle the notice here too
@@ -309,7 +311,13 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 
 	// reconstruct session entries from stored raw for event generation and summary
 	sessionEntries := make([]session.Entry, 0, len(storedSession.Entries))
+	// user turns imported by capture-prior were never seen by the prompt
+	// hook: counted as captured, they would hide a gap of the same size
+	importedUserTurns := 0
 	for _, rawMap := range storedSession.Entries {
+		if rawMap["type"] == string(session.EntryTypeUser) && rawMap["source"] == session.HistorySourcePlanningHistory {
+			importedUserTurns++
+		}
 		entry := session.Entry{}
 		if ts, ok := rawMap["timestamp"]; ok {
 			if tsStr, ok := ts.(string); ok {
@@ -363,6 +371,9 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 	if result.Model == "" && state.Model != "" {
 		result.Model = state.Model
 	}
+	// read back from what is published (paused turns masked), the same range
+	// the prompt hook counted
+	notePromptCapture(context.Background(), state, result, session.CountUserTurns(sessionEntries)-importedUserTurns)
 
 	sessionName := session.GetSessionName(state.SessionPath)
 	result.SessionName = sessionName
@@ -507,6 +518,30 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 	}
 
 	return result, nil
+}
+
+// notePromptCapture keeps how many user turns the finalized recording holds,
+// for meta.json, and says so once, loudly, when that falls short of the
+// prompts the agent's prompt hook counted. Without it a reader that drops a
+// record shape writes a smaller, well-formed session and nothing objects
+// (sageox/ox#2290 lost 41% of one machine's prompts that way). A recording
+// no prompt hook counted (older recordings, agents without one) is never
+// compared.
+func notePromptCapture(ctx context.Context, state *session.RecordingState, result *agentSessionResult, captured int) {
+	result.PromptsCaptured = captured
+	if !session.PromptCaptureGap(state.PromptsSeen, captured) {
+		return
+	}
+	agent := state.AgentType
+	if agent == "" {
+		agent = state.AdapterName
+	}
+	attrs := []any{"session_id", state.SessionID, "agent", agent}
+	if result.AgentVersion != "" {
+		attrs = append(attrs, "agent_version", result.AgentVersion)
+	}
+	attrs = append(attrs, "prompts_seen", state.PromptsSeen, "prompts_captured", captured)
+	slog.WarnContext(ctx, "session capture gap", attrs...)
 }
 
 // finalDrainAttempts and finalDrainBackoff bound how long a stop waits for a

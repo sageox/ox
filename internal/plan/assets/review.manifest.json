@@ -1,10 +1,10 @@
 {
   "package": "@sageox/plan-review",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "protocol": 3,
-  "source_sha256": "73bd5a435f2755629ad25f4a35bc80b8059013979ef57af379166707a4c2a3ec",
+  "source_sha256": "b76740cb650e805f1b20b799eb86ecec7d63d217eb73cabe0240f95537fc26be",
   "files": {
-    "review.css": "e13e7c3fd3213a28ad01b3edd172198ca28ba34fc09081f7d6077748f864859c",
-    "review.js": "11eda75272591588c6675eadf4ed3ece89ff3eb795ae2b2e835c4572124347bb"
+    "review.css": "1156a6b17998ae4577818cfd42e99ac2a3af14d8b93087d2dee86aea81a8c124",
+    "review.js": "2475f23316650d8d96f9bdbf615dbb3c8020d63184308daa1e3a9e2fc72539e2"
   }
 }

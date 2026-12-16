@@ -11,6 +11,7 @@
 // So a paint names what to mark and how, never who marked it or what they
 // wrote.
 
+import { COLORS as PEER_COLORS, decode, encode } from '@sageox/presence';
 import { all, captureOf, DRAWING, LIMITS, type Box, type Capture, type Ellipse } from './region.js';
 
 /** Version of these messages and of the review requests the package freezes. */
@@ -126,11 +127,48 @@ export interface Tinted {
   sel: SelectionAt;
 }
 
-/** Where a pointer lands, in the document's viewport pixels. `key` is the host's name for it, never a person's. */
+/**
+ * Where a pointer lands, in the document's viewport pixels. `key` is the
+ * host's name for it, never a person's. `live`: the place is a frame of
+ * playback, sent again every frame while it moves, so the host draws it as
+ * it is and never eases toward it.
+ */
 export interface Located {
   key: string;
   x: number;
   y: number;
+  live?: boolean;
+}
+
+/**
+ * A pointer's motion (WireTrail in @sageox/presence): `t`, when its location
+ * was sampled, in ms on its sender's clock, and `trail`, the samples before
+ * it, oldest first, each [x, y, ms before t] in fractions of the location's
+ * box. Declared here, the same shape, so this package's types stand alone.
+ */
+export interface Stamp {
+  t: number;
+  trail: Array<[number, number, number]>;
+}
+
+/**
+ * A pointer location as a client that stamps its moves sends it: its stamp
+ * rides inside, beside the x and y it extends. A reader that knows neither
+ * field reads the location as before.
+ */
+export type StampedAt = PointerAt & Partial<Stamp>;
+
+/**
+ * A pointer the host asks the document to place. From a peer that stamps its
+ * moves it also carries the stamp, and `age`, how long ago the host received
+ * it, in ms, so a document that loads later still knows when it arrived.
+ */
+export interface Locate {
+  key: string;
+  at: PointerAt;
+  t?: number;
+  trail?: Stamp['trail'];
+  age?: number;
 }
 
 export type HostMessage =
@@ -138,7 +176,7 @@ export type HostMessage =
   | { type: 'paint'; items: PaintItem[]; drawings: DrawingPaint[] }
   | { type: 'focus'; anchor: string | null }
   | { type: 'reveal'; anchor: string; nth: number }
-  | { type: 'locate'; points: Array<{ key: string; at: PointerAt }> }
+  | { type: 'locate'; points: Locate[] }
   | { type: 'selections'; items: Tinted[] };
 
 export type DocumentMessage =
@@ -152,8 +190,9 @@ export type DocumentMessage =
   | { type: 'placed'; items: Placed[] }
   | { type: 'key'; key: 'Escape' | 'r' }
   // x, y: where the pointer is in the document's viewport, while it is over
-  // the document at all; the host draws with them and never sends them on
-  | { type: 'pointer'; at: PointerAt | null; x?: number; y?: number }
+  // the document at all; the host draws with them and never sends them on.
+  // t, trail: the stamp the host sends on with at (Locate says what they are)
+  | { type: 'pointer'; at: PointerAt | null; x?: number; y?: number; t?: number; trail?: Stamp['trail'] }
   | { type: 'located'; points: Located[] }
   | { type: 'selection'; sel: SelectionAt | null };
 
@@ -179,8 +218,8 @@ const DRAW_REFUSALS = ['no-target', 'too-large', 'too-small', 'layout-changed', 
 export const MAX_POINTERS = 64;
 /** The deepest child path a pointer location carries. */
 export const MAX_PATH = 16;
-/** How many cursor colors a host gives reviewers: host.css .rev-c0 … .rev-c7, document.css rev-sel-c0 … rev-sel-c7. */
-export const COLORS = 8;
+/** How many cursor colors a host gives reviewers: @sageox/presence's cursor.css .rev-c0 … .rev-c7, document.css rev-sel-c0 … rev-sel-c7. */
+export const COLORS = PEER_COLORS;
 const MAX_TEXT_OFFSET = 1 << 20;
 const KEY = /^[A-Za-z0-9_-]{1,32}$/;
 
@@ -280,15 +319,18 @@ export function parseDocumentMessage(data: unknown, instance: string): DocumentM
     case 'pointer': {
       const at = d.at === null ? null : pointerAt(d.at);
       if (d.at !== null && !at) return null;
-      // a place that is not two numbers is left out, not refused: the pointer still travels
-      return num(d.x) && num(d.y) ? { type: 'pointer', at, x: d.x, y: d.y } : { type: 'pointer', at };
+      // a place or a stamp that is malformed is left out, not refused: the pointer still travels
+      const m: Extract<DocumentMessage, { type: 'pointer' }> = num(d.x) && num(d.y) ? { type: 'pointer', at, x: d.x, y: d.y } : { type: 'pointer', at };
+      const stamp = at && stampOf(at, d.t, d.trail);
+      if (stamp) { m.t = stamp.t; m.trail = stamp.trail; }
+      return m;
     }
     case 'located': {
       if (!Array.isArray(d.points) || d.points.length > MAX_POINTERS) return null;
       const points: Located[] = [];
       for (const p of d.points) {
         if (!obj(p) || typeof p.key !== 'string' || !KEY.test(p.key) || !num(p.x) || !num(p.y)) return null;
-        points.push({ key: p.key, x: p.x, y: p.y });
+        points.push(p.live === true ? { key: p.key, x: p.x, y: p.y, live: true } : { key: p.key, x: p.x, y: p.y });
       }
       return { type: 'located', points };
     }
@@ -332,11 +374,19 @@ export function parseHostMessage(data: unknown, instance: string): HostMessage |
     }
     case 'locate': {
       if (!Array.isArray(d.points) || d.points.length > MAX_POINTERS) return null;
-      const points: Array<{ key: string; at: PointerAt }> = [];
+      const points: Locate[] = [];
       for (const p of d.points) {
         const at = obj(p) && typeof p.key === 'string' && KEY.test(p.key) ? pointerAt(p.at) : null;
         if (!at) return null;
-        points.push({ key: p.key as string, at });
+        const point: Locate = { key: p.key as string, at };
+        // a malformed stamp costs the pointer its playback, not its place
+        const stamp = stampOf(at, p.t, p.trail);
+        if (stamp) {
+          point.t = stamp.t;
+          point.trail = stamp.trail;
+          if (num(p.age) && p.age >= 0) point.age = p.age;
+        }
+        points.push(point);
       }
       return { type: 'locate', points };
     }
@@ -371,6 +421,20 @@ export function pointerAt(v: unknown): PointerAt | null {
     at.text = v.text;
   }
   return at;
+}
+
+/**
+ * stampOf validates the stamp a pointer at carries, as a fresh Stamp; null
+ * when it has no usable t. The trail is held to decode's rules, the ones every
+ * receiver applies: at most TRAIL_MAX entries, each three finite numbers with
+ * a positive age, in order; the rest are dropped. A host checks each one a
+ * presence service relays, reading t and trail from inside the location
+ * (StampedAt). Trail x and y are fractions of at's box, like at's own; this
+ * package sends them inside [0, 1], and reads any finite ones.
+ */
+export function stampOf(at: PointerAt, t: unknown, trail: unknown): Stamp | null {
+  const samples = decode(at.x, at.y, t, trail);
+  return samples && encode(samples);
 }
 
 /** selectionAt validates a selection, as a fresh object; null when it is not one. A host checks each one a presence service relays. */

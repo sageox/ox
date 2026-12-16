@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"log/slog"
 	"os"
 )
@@ -278,6 +279,14 @@ func ResolveSessionPublishing(projectRoot string) *ResolvedSessionPublishing {
 	// project config (.sageox/config.json)
 	if projectRoot != "" {
 		projectCfg, err := LoadProjectConfig(projectRoot)
+		if errors.Is(err, ErrInvalidRepoID) {
+			// Fail closed: a rejected repo_id must never bypass a repo's
+			// manual publishing policy and fall through to auto-upload.
+			return &ResolvedSessionPublishing{
+				Mode:   SessionPublishingManual,
+				Source: SessionRecordingSourceRepo,
+			}
+		}
 		if err == nil && projectCfg != nil && projectCfg.SessionPublishing != "" {
 			return &ResolvedSessionPublishing{
 				Mode:   NormalizeSessionPublishing(projectCfg.SessionPublishing),

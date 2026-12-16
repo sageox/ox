@@ -192,6 +192,7 @@ func main() {
 	// Read before setting: this process was started by another ox only if
 	// the marker was already there.
 	startedByOx = os.Getenv(envStartedByOx) != ""
+	primePipe := takePrimePipe()
 	_ = os.Setenv(envStartedByOx, "1") // Setenv fails only on an invalid name
 
 	// Do not load dotenv files from the working directory. A checkout must not
@@ -223,6 +224,12 @@ func main() {
 	}
 	// Before the trace flush below, which can take seconds and must not count
 	// toward the command's reported duration.
+	if primePipe != nil {
+		if cliCtx != nil {
+			reportPrimeFailure(primePipe, cliCtx.Err, exitCode)
+		}
+		primePipe.Close()
+	}
 	capturePostHogCommand(exitCode, os.Stderr)
 
 	// Right after the command's own output, before the trace flush below, so

@@ -80,8 +80,9 @@ func checkSessionUploadRetry() checkResult {
 			failed++
 		} else {
 			// all files copied and committed to ledger — prune local cache; an
-			// unfinished live stream keeps its files for the daemon to close
-			agentwork.PruneSessionCache(slog.Default(), orphan.CachePath)
+			// unfinished live stream keeps its files for the daemon to close,
+			// and unpublished trace sidecars stay in the private cache.
+			pruneRetriedSessionCache(orphan.CachePath, filepath.Join(ledgerPath, "sessions", orphan.SessionName))
 			succeeded++
 		}
 	}
@@ -101,9 +102,50 @@ func checkSessionUploadRetry() checkResult {
 	return PassedCheck(name, fmt.Sprintf("retried %d session(s)", succeeded))
 }
 
+func pruneRetriedSessionCache(cacheDir, ledgerSessionDir string) {
+	if hasUnpublishedTraces(cacheDir, ledgerSessionDir) {
+		agentwork.PruneSessionCacheKeepTraces(slog.Default(), cacheDir)
+		return
+	}
+	agentwork.PruneSessionCache(slog.Default(), cacheDir)
+}
+
+func hasUnpublishedTraces(cacheDir, ledgerSessionDir string) bool {
+	present := false
+	for _, name := range []string{pipeline.LedgerFileTraceSpans, pipeline.LedgerFileTraceEvents} {
+		if _, err := os.Lstat(filepath.Join(cacheDir, name)); err == nil {
+			present = true
+			break
+		}
+	}
+	if !present {
+		return false
+	}
+	meta, err := lfs.ReadSessionMeta(ledgerSessionDir)
+	if err != nil || meta == nil {
+		return true
+	}
+	for _, name := range []string{pipeline.LedgerFileTraceSpans, pipeline.LedgerFileTraceEvents} {
+		if _, err := os.Lstat(filepath.Join(cacheDir, name)); err != nil {
+			continue
+		}
+		if _, ok := meta.Files[name]; !ok {
+			return true
+		}
+	}
+	return false
+}
+
 // findOrphanedSessions scans the session cache for completed sessions missing from the ledger.
 func findOrphanedSessions(projectRoot, ledgerPath string) ([]orphanedSession, error) {
-	repoID := getRepoIDOrDefault(projectRoot)
+	projCfg, err := config.LoadProjectConfig(projectRoot)
+	if err != nil {
+		return nil, err
+	}
+	repoID := projCfg.RepoID
+	if repoID == "" {
+		repoID = "default"
+	}
 	contextPath := session.GetContextPath(repoID)
 	if contextPath == "" {
 		return nil, nil

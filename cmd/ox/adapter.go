@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	adapter "github.com/sageox/ox/internal/adapter"
+	"github.com/sageox/ox/internal/adapterprotocol/compliance"
 	"github.com/sageox/ox/internal/cli"
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/session/adapters"
@@ -848,7 +849,7 @@ Verifies the adapter correctly implements info, detect, and serve-mode commands.
 	RunE: runAdapterVerify,
 }
 
-func runAdapterVerify(_ *cobra.Command, args []string) error {
+func runAdapterVerify(cmd *cobra.Command, args []string) error {
 	name := args[0]
 
 	discovered := adapters.ListExternalAdapters()
@@ -866,26 +867,8 @@ func runAdapterVerify(_ *cobra.Command, args []string) error {
 
 	fmt.Printf("Running compliance suite against %s (%s)...\n\n", found.Name, found.BinaryPath)
 
-	// run compliance via go test with the adapter binary set as an env var
-	projectRoot, err := findProjectRoot()
-	if err != nil {
-		return fmt.Errorf("find project root: %w", err)
-	}
-
-	cmd := exec.Command("go", "test",
-		"./internal/adapterprotocol/compliance/",
-		"-tags", "compliance",
-		"-v",
-		"-count=1",
-	)
-	cmd.Dir = projectRoot
-	cmd.Env = append(os.Environ(),
-		"OX_ADAPTER_BINARY="+found.BinaryPath,
-	)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-
-	if err := cmd.Run(); err != nil {
+	// Run only the suite compiled into ox, never Go code from the checkout.
+	if err := compliance.Verify(cmd.Context(), found.BinaryPath, os.Stdout); err != nil {
 		return fmt.Errorf("compliance suite failed: %w", err)
 	}
 

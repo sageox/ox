@@ -265,6 +265,11 @@ func GuidanceCacheDir() string {
 	return filepath.Join(CacheDir(), "guidance")
 }
 
+// TelemetryCacheDir returns the private directory for per-project telemetry queues.
+func TelemetryCacheDir() string {
+	return filepath.Join(CacheDir(), "telemetry")
+}
+
 // SessionCacheDir returns the directory for session cache.
 // If repoID is empty, returns the base sessions directory.
 // Otherwise returns the repo-specific session directory.
@@ -372,6 +377,15 @@ func TempDir() string {
 	return filepath.Join(base, username, "sageox")
 }
 
+// PersistentStateDir holds local state that must survive logout and reboot.
+// Unlike StateDir, it never uses the ephemeral runtime directory.
+func PersistentStateDir() string {
+	if !useXDGMode() {
+		return StateDir()
+	}
+	return filepath.Join(xdgStateHome(), "sageox")
+}
+
 // DaemonLogFile returns the path to a specific daemon's log file. Logs are XDG
 // state data, kept across reboots, unlike TempDir and an XDG runtime directory:
 //
@@ -382,10 +396,7 @@ func TempDir() string {
 //   - repo_id makes logs debuggable (can see which repo)
 //   - workspace_id ensures uniqueness (supports multiple worktrees)
 func DaemonLogFile(repoID, workspaceID string) string {
-	dir := filepath.Join(xdgStateHome(), "sageox", "logs")
-	if !useXDGMode() {
-		dir = filepath.Join(StateDir(), "logs")
-	}
+	dir := filepath.Join(PersistentStateDir(), "logs")
 	return filepath.Join(dir, daemonLogName(repoID, workspaceID))
 }
 

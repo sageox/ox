@@ -355,6 +355,19 @@ type RecordingState struct {
 	// round-trip unchanged.
 	TurnCount int `json:"turn_count,omitempty"`
 
+	// PromptsSeen counts the prompts a person sent while this recording ran
+	// unpaused, as the agent's own prompt hook reported them (CountPrompt).
+	// Finalize compares it with the user turns the recording holds: a reader
+	// that drops a record shape writes a smaller session, not an error, and
+	// this count is the only thing that knows how many there should be.
+	// Counts only, never prompt text or hashes. LastPromptAt and
+	// LastPromptSize (the last counted prompt's byte length) let CountPrompt
+	// skip a second copy of the same hook. omitempty so older .recording.json
+	// files round-trip unchanged.
+	PromptsSeen    int        `json:"prompts_seen,omitempty"`
+	LastPromptAt   *time.Time `json:"last_prompt_at,omitempty"`
+	LastPromptSize int        `json:"last_prompt_size,omitempty"`
+
 	// DraftPublishedAt is set only after a draft placeholder has actually been
 	// handed off — the daemon accepted the IPC, or the local commit landed.
 	// Nil alongside a non-zero DraftPublishedTurn is the "we tried and it
@@ -376,6 +389,11 @@ type RecordingState struct {
 	// "the most recent attempt did not land" signal that `ox doctor` and
 	// `ox session status` report.
 	DraftAttemptTurn int `json:"draft_attempt_turn,omitempty"`
+
+	// Only an import writes these. The rename of that exact stage commits
+	// the prefix. Reading the marker settles it before any caller sees it.
+	HistoryStage   int64 `json:"history_stage,omitempty"`
+	HistoryEntries int   `json:"history_entries,omitempty"`
 }
 
 // UnmarshalJSON reads a recording state, spelling its adapter the way the
@@ -392,6 +410,19 @@ func (r *RecordingState) UnmarshalJSON(data []byte) error {
 	}
 	r.AdapterName = canonicalRecordingAdapter(r.AdapterName)
 	r.migrateResumeOffset(wire.ResumeOffset)
+	if r.HistoryStage != 0 {
+		if r.HistoryEntries <= 0 || r.HistoryEntries > r.EntryCount {
+			return fmt.Errorf("invalid history import checkpoint")
+		}
+		if _, err := os.Lstat(historyStagePath(r.SessionPath, r.HistoryStage)); err == nil {
+			// The importer exited before replacing raw.jsonl. The original
+			// positions still govern appends, pauses, retries and publication.
+			r.shiftHistoryPositions(-r.HistoryEntries)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("check history import: %w", err)
+		}
+		r.HistoryStage, r.HistoryEntries = 0, 0
+	}
 	return nil
 }
 

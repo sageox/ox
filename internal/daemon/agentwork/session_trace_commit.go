@@ -30,6 +30,7 @@ func (h *SessionFinalizeHandler) prepareSessionPointers(payload *SessionFinalize
 		if _, err := lfs.WritePointerFiles(payload.SessionDir, lfs.AssertUploadedManifest(traces)); err != nil {
 			h.logger.Warn("trace pointer preparation skipped", "session", filepath.Base(payload.SessionDir), "error", err)
 			payload.omitTraces = true
+			payload.keepUnpublishedTraces = true
 		}
 	}
 	if !payload.omitTraces {

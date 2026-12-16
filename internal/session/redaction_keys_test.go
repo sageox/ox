@@ -241,3 +241,59 @@ literal "ProjectFalcon" -> [REDACTED_CODENAME]`,
 	require.NoError(t, json.Unmarshal(lines[3], &call))
 	require.Equal(t, map[string]any{"[REDACTED_ID]": "kept out"}, call.ToolInput)
 }
+
+func TestRedactSummaryMap_PreservesSchemaKeysAtAllLevels(t *testing.T) {
+	t.Parallel()
+	r, parseErrs := NewRedactorWithCustomRules(writeStoragePolicy(t, `literal "plan" -> [REDACTED]
+literal "what" -> [REDACTED_WHAT]`))
+	require.Empty(t, parseErrs)
+
+	doc := map[string]any{
+		"title":      "Session title",
+		"final_plan": "Review the plan, then rotate the staging certificate.",
+		"agent_summary": map[string]any{
+			"decisions": []any{
+				map[string]any{"what": "keep what matters", "why": "security"},
+			},
+			"technical_context": map[string]any{
+				"architecture": []any{"plan-driven pipeline"},
+			},
+		},
+		"custom_ext": map[string]any{
+			"plan_note": "custom plan value",
+			"note":      "safe",
+		},
+		"custom_list": []any{
+			map[string]any{"plan_item": "item"},
+		},
+	}
+
+	require.True(t, r.RedactSummaryMap(doc))
+	require.Equal(t, "Review the [REDACTED], then rotate the staging certificate.", doc["final_plan"])
+
+	agentSummary, ok := doc["agent_summary"].(map[string]any)
+	require.True(t, ok)
+	decisions, ok := agentSummary["decisions"].([]any)
+	require.True(t, ok)
+	decision, ok := decisions[0].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "keep [REDACTED_WHAT] matters", decision["what"])
+	require.Equal(t, "security", decision["why"])
+
+	techCtx, ok := agentSummary["technical_context"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, []any{"[REDACTED]-driven pipeline"}, techCtx["architecture"])
+
+	ext, ok := doc["custom_ext"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "safe", ext["note"])
+	require.NotContains(t, ext, "plan_note")
+	require.Equal(t, "custom [REDACTED] value", ext["[REDACTED]_note"])
+
+	list, ok := doc["custom_list"].([]any)
+	require.True(t, ok)
+	listItem, ok := list[0].(map[string]any)
+	require.True(t, ok)
+	require.NotContains(t, listItem, "plan_item")
+	require.Equal(t, "item", listItem["[REDACTED]_item"])
+}

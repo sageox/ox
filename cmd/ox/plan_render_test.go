@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +12,7 @@ import (
 	"github.com/sageox/ox/internal/lfs"
 	"github.com/sageox/ox/internal/plan"
 	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/require"
 )
 
 // TestRenderFreshHTML_ArtifactVerbatim pins the --artifact contract for an
@@ -134,6 +137,198 @@ func TestRenderFresh_BundlesCompanionNextToOutput(t *testing.T) {
 	if string(inline) != "<html>rich</html>" {
 		t.Errorf("inline companion content rewritten: %q", inline)
 	}
+}
+
+func TestPlanFileRenderAndReviewConfineCompanions(t *testing.T) {
+	for _, mode := range []string{"render", "review"} {
+		t.Run(mode, func(t *testing.T) {
+			root := newPlanCaptureTestRepo(t)
+			t.Setenv("SSH_CONNECTION", "test")
+			src, outside, outDir := t.TempDir(), t.TempDir(), t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(outside, "details.html"), []byte("private local bytes"), 0o600))
+			if err := os.Symlink(filepath.Join(outside, "details.html"), filepath.Join(src, "escape.html")); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			require.NoError(t, os.Symlink(outside, filepath.Join(src, "nested")))
+			require.NoError(t, os.WriteFile(filepath.Join(src, "safe.html"), []byte("<p>safe</p>"), 0o600))
+			file := filepath.Join(src, "plan.md")
+			require.NoError(t, os.WriteFile(file, []byte("# Confined companions\n\n[file](escape.html) [nested](nested/details.html) [safe](safe.html)\n"), 0o600))
+			cmd := &cobra.Command{}
+			cmd.SetOut(&bytes.Buffer{})
+			if mode == "render" {
+				require.NoError(t, runPlanRenderFresh(cmd, file, filepath.Join(outDir, "render.html"), false, false, ""))
+			} else {
+				_, err := reviewSaveDraft(cmd, file)
+				require.NoError(t, err)
+			}
+			plans, err := plan.List(root)
+			require.NoError(t, err)
+			require.Len(t, plans, 1, "file-backed path must actually save a plan")
+			dirs := []string{plans[0].Dir}
+			if mode == "render" {
+				dirs = append(dirs, outDir)
+			}
+			for _, dir := range dirs {
+				data, err := os.ReadFile(filepath.Join(dir, plan.CompanionsDir, "safe.html"))
+				require.NoError(t, err)
+				require.Equal(t, "<p>safe</p>", string(data))
+				for _, rel := range []string{"companions/escape.html", "companions/details.html", "escape.html", "nested/details.html"} {
+					require.NoFileExists(t, filepath.Join(dir, filepath.FromSlash(rel)))
+				}
+			}
+		})
+	}
+}
+
+func TestPlanFileReviewRecordsCleanCompanionsAfterRefusal(t *testing.T) {
+	root := newPlanCaptureTestRepo(t)
+	src := t.TempDir()
+	for _, name := range []string{"overview.html", "private.html", "timeline.html"} {
+		data := "<p>" + name + "</p>"
+		if name == "private.html" {
+			data = "<p>AKIA" + "QWERTYUIOPASDFGH</p>"
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(src, name), []byte(data), 0o600))
+	}
+	file := filepath.Join(src, "plan.md")
+	require.NoError(t, os.WriteFile(file, []byte("# Mixed companions\n\n[overview](overview.html) [private](private.html) [timeline](timeline.html)\n"), 0o600))
+	cmd := &cobra.Command{}
+	cmd.SetOut(&bytes.Buffer{})
+	slug, err := reviewSaveDraft(cmd, file)
+	require.NoError(t, err)
+	_, _, info, err := plan.Load(root, slug)
+	require.NoError(t, err)
+	planDir := info.Dir
+	meta, err := plan.LoadMeta(planDir)
+	require.NoError(t, err)
+	require.Equal(t, []string{"overview.html", "timeline.html"}, meta.Companions)
+	require.NoFileExists(t, filepath.Join(planDir, "companions", "private.html"))
+	require.NoFileExists(t, filepath.Join(planDir, "private.html"))
+	srv, _, _ := newTestReviewServer(t, planDir)
+	for _, name := range []string{"overview.html", "private.html", "timeline.html"} {
+		resp, err := http.Get(srv.URL + "/companions/" + name)
+		require.NoError(t, err)
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		require.NoError(t, err)
+		if name == "private.html" {
+			require.Equal(t, http.StatusNotFound, resp.StatusCode)
+		} else {
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			require.Equal(t, "<p>"+name+"</p>", string(body))
+		}
+	}
+}
+
+func TestRenderFresh_LocalExportAllowsOversizedCompanion(t *testing.T) {
+	t.Setenv("SSH_CONNECTION", "test")
+	t.Chdir(t.TempDir()) // outside any git repo: capture disabled
+
+	srcDir, outDir := t.TempDir(), t.TempDir()
+	large := strings.Repeat("a", (8<<20)+1)
+	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "timeline.html"), []byte(large), 0o600))
+	planPath := filepath.Join(srcDir, "plan.md")
+	require.NoError(t, os.WriteFile(planPath, []byte("# Local Export\n\nSee [timeline](timeline.html).\n"), 0o600))
+	outPath := filepath.Join(outDir, "render.html")
+
+	cmd := &cobra.Command{}
+	cmd.SetOut(&bytes.Buffer{})
+	require.NoError(t, runPlanRenderFresh(cmd, planPath, outPath, false, false, ""))
+
+	html, err := os.ReadFile(outPath)
+	require.NoError(t, err)
+	require.Contains(t, string(html), `href="companions/timeline.html"`)
+	require.FileExists(t, filepath.Join(outDir, plan.CompanionsDir, "timeline.html"))
+	require.FileExists(t, filepath.Join(outDir, "timeline.html"))
+}
+
+func TestRenderFresh_SavedRenderOmitsOversizedCompanionCard(t *testing.T) {
+	root := newPlanCaptureTestRepo(t)
+	t.Setenv("SSH_CONNECTION", "test")
+
+	srcDir, outDir := t.TempDir(), t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "overview.html"), []byte("<p>overview</p>"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "timeline.html"), []byte(strings.Repeat("a", (8<<20)+1)), 0o600))
+	planPath := filepath.Join(srcDir, "plan.md")
+	require.NoError(t, os.WriteFile(planPath, []byte("# Captured Render\n\n[overview](overview.html) [timeline](timeline.html)\n"), 0o600))
+	outPath := filepath.Join(outDir, "render.html")
+
+	cmd := &cobra.Command{}
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	require.NoError(t, runPlanRenderFresh(cmd, planPath, outPath, true, false, ""))
+
+	plans, err := plan.List(root)
+	require.NoError(t, err)
+	require.Len(t, plans, 1)
+	planDir := plans[0].Dir
+
+	// In headless mode with --open and an explicit -o export whose companions
+	// exceed the Ledger limit, the opened path must be the complete local export,
+	// not the Ledger copy that omitted the oversized companion.
+	require.Equal(t, 2, strings.Count(stdout.String(), "Rendered HTML: "+outPath))
+	require.NotContains(t, stdout.String(), "Plan HTML:")
+
+	meta, err := plan.LoadMeta(planDir)
+	require.NoError(t, err)
+	require.Equal(t, []string{"overview.html"}, meta.Companions)
+
+	savedHTML, err := os.ReadFile(filepath.Join(planDir, "plan.html"))
+	require.NoError(t, err)
+	require.Contains(t, string(savedHTML), `href="companions/overview.html"`)
+	require.NotContains(t, string(savedHTML), `href="companions/timeline.html"`)
+	require.FileExists(t, filepath.Join(planDir, plan.CompanionsDir, "overview.html"))
+	require.NoFileExists(t, filepath.Join(planDir, plan.CompanionsDir, "timeline.html"))
+
+	// Local -o export still includes both companions.
+	localHTML, err := os.ReadFile(outPath)
+	require.NoError(t, err)
+	require.Contains(t, string(localHTML), `href="companions/overview.html"`)
+	require.Contains(t, string(localHTML), `href="companions/timeline.html"`)
+	require.FileExists(t, filepath.Join(outDir, plan.CompanionsDir, "timeline.html"))
+}
+
+func TestRenderFresh_FailedExportFallsBackToSavedPlan(t *testing.T) {
+	root := newPlanCaptureTestRepo(t)
+	t.Setenv("SSH_CONNECTION", "test")
+
+	srcDir, outDir := t.TempDir(), t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "overview.html"), []byte("<p>overview</p>"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "timeline.html"), []byte(strings.Repeat("a", (8<<20)+1)), 0o600))
+	planPath := filepath.Join(srcDir, "plan.md")
+	require.NoError(t, os.WriteFile(planPath, []byte("# Fallback Render\n\n[overview](overview.html) [timeline](timeline.html)\n"), 0o600))
+	missingOut := filepath.Join(outDir, "missing-dir", "render.html")
+
+	cmd := &cobra.Command{}
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	require.NoError(t, runPlanRenderFresh(cmd, planPath, missingOut, true, false, ""))
+
+	plans, err := plan.List(root)
+	require.NoError(t, err)
+	require.Len(t, plans, 1)
+	savedPath := filepath.Join(plans[0].Dir, "plan.html")
+
+	// When the explicit -o export cannot be written, --open falls back to the
+	// saved Ledger copy rather than reporting the nonexistent export path.
+	require.Contains(t, stdout.String(), "Rendered HTML: "+savedPath)
+	require.NotContains(t, stdout.String(), missingOut)
+}
+
+func TestSavedCompanionFilesConfinesToPlanDir(t *testing.T) {
+	planDir, outside := t.TempDir(), t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(planDir, plan.CompanionsDir), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(planDir, plan.CompanionsDir, "good.html"), []byte("<p>ok</p>"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "secret.html"), []byte("outside"), 0o600))
+	if err := os.Symlink(filepath.Join(outside, "secret.html"), filepath.Join(planDir, plan.CompanionsDir, "escape.html")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(planDir, "meta.json"), []byte(`{"companions":["good.html","escape.html","../bad.html"]}`), 0o600))
+
+	got := savedCompanionFiles(planDir)
+	require.Len(t, got, 1)
+	require.Equal(t, "good.html", got[0].Name)
+	require.Equal(t, planDir, got[0].SrcRoot)
 }
 
 // TestEmitRenderedHTML_FallsBackFromPointerToFreshBytes verifies `ox plan render

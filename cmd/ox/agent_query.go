@@ -345,7 +345,8 @@ func teamIDFromCredential(ep, accessToken string) (string, error) {
 		// 401 so a caller cannot enumerate which credentials exist), so name
 		// the likely remedy conditionally rather than assert the wrong one for
 		// what may be a protocol fault. Its message is already redacted.
-		return "", fmt.Errorf("could not read the team your credential is bound to: %w (run 'ox login' if it is stale)", err)
+		return "", fmt.Errorf("could not read the team your credential is bound to: %w. Your credential may be stale. %s",
+			err, auth.ReauthenticationRemedy(ep))
 	}
 	if res.Team == nil || res.Team.TeamID == "" {
 		return "", errNoTeamOrRepoID
@@ -388,7 +389,7 @@ func queryTeamContext(qa *queryArgs, projectRoot, agentID, agentType string) (*a
 		return nil, fmt.Errorf("load credentials: %w", err)
 	}
 	if token == nil || token.AccessToken == "" {
-		return nil, errkind.Errorf(errkind.NotLoggedIn, "not authenticated. Run 'ox login' first")
+		return nil, errkind.Errorf(errkind.NotLoggedIn, "not authenticated. Run 'ox login'. On a machine with no browser, set SAGEOX_TOKEN.")
 	}
 
 	// Outside an initialized repo the credential is the only identity there
@@ -431,7 +432,7 @@ func queryTeamContext(qa *queryArgs, projectRoot, agentID, agentType string) (*a
 	}
 	if err != nil {
 		if errors.Is(err, api.ErrUnauthorized) {
-			return nil, errkind.Errorf(errkind.Auth, "not authenticated. Run 'ox login' first")
+			return nil, errkind.Errorf(errkind.Auth, "not authenticated. %s", auth.ReauthenticationRemedy(ep))
 		}
 		if errors.Is(err, api.ErrVersionUnsupported) {
 			return nil, fmt.Errorf("CLI version too old. Run 'ox version' and update")

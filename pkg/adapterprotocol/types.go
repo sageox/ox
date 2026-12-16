@@ -150,7 +150,12 @@ type InstallHooksResponse struct {
 	// fileswritten.go. Entries that don't resolve inside the repo are
 	// dropped by ox and never staged.
 	FilesWritten []string `json:"files_written"`
-	Hooks        []string `json:"hooks"`
+	// StageOnly lists unchanged, adapter-owned files from an earlier install.
+	// The same path constraints apply. Rollback restores only the Git index.
+	StageOnly []string `json:"stage_only,omitempty"`
+	Hooks     []string `json:"hooks"`
+	// Warning reports a partial failure without losing the installed paths.
+	Warning string `json:"warning,omitempty"`
 }
 
 // CheckHooksResponse is returned by `check-hooks`.
@@ -652,10 +657,12 @@ type FindSessionResult struct {
 
 // ReadFromOffsetParams are the params for read-from-offset.
 type ReadFromOffsetParams struct {
-	AgentID     string `json:"agent_id"`
-	RepoID      string `json:"repo_id"`
-	SessionFile string `json:"session_file"`
-	Offset      int64  `json:"offset"`
+	// RecordingStart keeps Codex from joining a result to an earlier, private call.
+	RecordingStart string `json:"recording_start,omitempty"`
+	AgentID        string `json:"agent_id"`
+	RepoID         string `json:"repo_id"`
+	SessionFile    string `json:"session_file"`
+	Offset         int64  `json:"offset"`
 }
 
 // ReadFromOffsetResult is the result for read-from-offset.

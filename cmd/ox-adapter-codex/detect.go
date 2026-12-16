@@ -58,7 +58,7 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 	}
 	prefs := readHookPreferences(userDir, p.RepoRoot, root)
 	localLayer, layerErr := codexpaths.HasProjectLayer(p.RepoRoot)
-	userInstalled := false
+	skipProjectInstall := false
 	for _, scope := range []string{"user", "project"} {
 		hooksPath := filepath.Join(userDir, codexHooksFileName)
 		if scope == "project" {
@@ -70,19 +70,47 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 				})
 				continue
 			}
-			if !localLayer && (root == p.RepoRoot || userInstalled) {
+			if !localLayer && (root == p.RepoRoot || skipProjectInstall) {
 				continue
 			}
 			hooksPath = resolveHooksPath(root, scope)
 		} else if userDir == "" {
 			continue
 		}
+		// Command policy is independent of hook health. A legacy rule is
+		// never consent to reinstall hooks (especially in the user scope).
+		path, legacy, rulesErr := managedRules(p.RepoRoot, scope)
+		if rulesErr != nil {
+			issues = append(issues, adapterprotocol.DiagnoseIssue{
+				Slug: "codex:rules-unreadable-" + scope, Severity: "warning",
+				Title:  "Cannot inspect SageOx command rules (" + scope + ")",
+				Detail: rulesErr.Error(),
+			})
+		} else if legacy {
+			issues = append(issues, adapterprotocol.DiagnoseIssue{
+				Slug: "codex:prime-prompt-" + scope, Severity: "warning",
+				Title:  "An old SageOx rule requires approval for every ox agent prime (" + scope + ")",
+				Detail: path + " overrides saved approvals. Review and remove this stock rule file, then restart Codex.",
+			})
+		}
 		linked := scope == "project" && root != p.RepoRoot
 		location := scope
 		if linked {
 			location = "main checkout"
 		}
-		hooks, _, err := readHooksFile(hooksPath)
+		var hooks map[string][]codexHookEntry
+		err := checkHookPaths(root, scope, codexHooksFileName)
+		if err == nil {
+			hooks, _, err = readHooksFile(hooksPath)
+		}
+		// A linked config blocks reinstall, but says nothing about whether
+		// user hooks exist. Decide that from hooks.json alone.
+		if scope == "user" {
+			skipProjectInstall = err != nil || hasAllHooks(hooks)
+		}
+		if err == nil && (scope == "project" || len(hooks) > 0) {
+			err = checkHookPaths(root, scope, codexConfigFile)
+		}
 		if err != nil {
 			slug := "codex:hooks-invalid"
 			if scope == "user" {
@@ -91,8 +119,8 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 			issues = append(issues, adapterprotocol.DiagnoseIssue{
 				Slug:     slug,
 				Severity: "warning",
-				Title:    "Codex hook file could not be read (" + location + ")",
-				Detail:   fmt.Sprintf("Repair %s before refreshing SageOx hooks: %v", hooksPath, err),
+				Title:    "Cannot safely refresh Codex hooks (" + location + ")",
+				Detail:   fmt.Sprintf("Check %s and its configuration: %v", hooksPath, err),
 			})
 			continue
 		}
@@ -107,9 +135,7 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 		if issue := prefs.hookReadiness(hooksPath, location, hooks); issue != nil {
 			issues = append(issues, *issue)
 		}
-		if scope == "user" {
-			userInstalled = hasAllHooks(hooks)
-		} else if !userInstalled && !hasAllHooks(hooks) {
+		if scope == "project" && !skipProjectInstall && !hasAllHooks(hooks) {
 			issue := adapterprotocol.DiagnoseIssue{
 				Slug:     "codex:hooks-missing",
 				Severity: "warning",
@@ -151,7 +177,9 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 			FixSafe:  !linked,
 		})
 	}
-	if p.RepoRoot != "" {
+	// The feature repair targets the local checkout even if Codex reads
+	// hook declarations from the main checkout.
+	if p.Scope != "user" && localLayer && checkHookPaths(p.RepoRoot, "project", codexHooksFileName, codexConfigFile) == nil {
 		legacyFeatureFlag, err := hasLegacyFeatureFlag(p.RepoRoot, p.Scope)
 		if err != nil {
 			issues = append(issues, adapterprotocol.DiagnoseIssue{
@@ -161,15 +189,17 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 				Detail:   fmt.Sprintf("failed to read Codex config: %v", err),
 			})
 		} else if legacyFeatureFlag {
-			issues = append(issues, adapterprotocol.DiagnoseIssue{
-				Slug:     "codex:legacy-hooks-feature",
-				Severity: "warning",
-				Title:    "Codex deprecated hook feature is configured",
-				Detail:   "features.codex_hooks is deprecated; Codex hooks are stable and enabled by default.",
-				Fix:      "ox integrate install --codex",
-				FixArgv:  []string{"ox", "integrate", "install", "--codex"},
-				FixSafe:  true,
-			})
+			if _, _, err := readHooksFile(resolveHooksPath(p.RepoRoot, "project")); err == nil {
+				issues = append(issues, adapterprotocol.DiagnoseIssue{
+					Slug:     "codex:legacy-hooks-feature",
+					Severity: "warning",
+					Title:    "Codex deprecated hook feature is configured",
+					Detail:   "features.codex_hooks is deprecated; Codex hooks are stable and enabled by default.",
+					Fix:      "ox integrate install --codex",
+					FixArgv:  []string{"ox", "integrate", "install", "--codex"},
+					FixSafe:  true,
+				})
+			}
 		}
 	}
 

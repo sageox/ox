@@ -138,7 +138,8 @@ func uploadSessionLFS(projectRoot, sessionPath string) (map[string]lfs.FileRef, 
 	return uploadSessionLFSContext(context.Background(), projectRoot, sessionPath)
 }
 
-func uploadSessionLFSContext(ctx context.Context, projectRoot, sessionPath string) (map[string]lfs.FileRef, error) {
+// A nonempty filenames selection limits upload to those artifacts.
+func uploadSessionLFSContext(ctx context.Context, projectRoot, sessionPath string, filenames ...string) (map[string]lfs.FileRef, error) {
 	// Every automatic caller (regenerate, migrate, recover, retry) ends here, so
 	// this is the one place that keeps a held session's content out of the
 	// Ledger (GH #1093). The explicit publish goes through publishSessionLFS.
@@ -146,7 +147,7 @@ func uploadSessionLFSContext(ctx context.Context, projectRoot, sessionPath strin
 		name := filepath.Base(sessionPath)
 		return nil, fmt.Errorf("session %s is held on this machine (session_publishing: manual) and was not uploaded; publish it with 'ox session upload %s'", name, name)
 	}
-	return publishSessionLFSContext(ctx, projectRoot, sessionPath)
+	return publishSessionLFSContext(ctx, projectRoot, sessionPath, filenames...)
 }
 
 // publishSessionLFS uploads session content for an explicit publish. It honors
@@ -156,7 +157,7 @@ func publishSessionLFS(projectRoot, sessionPath string) (map[string]lfs.FileRef,
 	return publishSessionLFSContext(context.Background(), projectRoot, sessionPath)
 }
 
-func publishSessionLFSContext(ctx context.Context, projectRoot, sessionPath string) (map[string]lfs.FileRef, error) {
+func publishSessionLFSContext(ctx context.Context, projectRoot, sessionPath string, filenames ...string) (map[string]lfs.FileRef, error) {
 	// Every caller ends here, so this is the one place that keeps a
 	// quarantined recording's content out of the Ledger.
 	if recording, readErr := session.ReadRecordingStateFile(sessionPath); readErr == nil && recording != nil && recording.SourceRejected {
@@ -167,7 +168,7 @@ func publishSessionLFSContext(ctx context.Context, projectRoot, sessionPath stri
 		return nil, fmt.Errorf("create LFS client: %w", err)
 	}
 
-	return lfs.UploadSessionFilesContext(ctx, client, sessionPath, slog.Default())
+	return lfs.UploadSessionFilesContext(ctx, client, sessionPath, slog.Default(), filenames...)
 }
 
 // getLFSClient creates an LFS client using project credentials.

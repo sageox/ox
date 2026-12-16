@@ -171,6 +171,13 @@ func TestHandleAfterTool_CodexDiscoveryUsesRecordingIdentity(t *testing.T) {
 					sibling = strings.ReplaceAll(sibling, "requested conversation", "sibling conversation")
 					require.NoError(t, os.WriteFile(filepath.Join(dateDir, "sibling.jsonl"), []byte(sibling), 0o600))
 				}
+				if sourceState == "truncated" {
+					// A stale Codex source still needs its repository-binding header.
+					previousSource = filepath.Join(dateDir, "previous.jsonl")
+					header := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":\"previous-thread\",\"cwd\":%q}}\n", projectRoot)
+					require.NoError(t, os.WriteFile(previousSource, []byte(header), 0o600))
+					require.NoError(t, os.Chtimes(previousSource, beforePrime.Add(-time.Minute), beforePrime.Add(-time.Minute)))
+				}
 				require.NoError(t, session.UpdateRecordingStateForAgent(projectRoot, agentID, func(s *session.RecordingState) {
 					s.AdapterName = "codex"
 					s.WorkspacePath = projectRoot

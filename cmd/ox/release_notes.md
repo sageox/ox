@@ -9,8 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Improved
 
+- In a live plan review, other reviewers' cursors move the way their hand moved instead of jumping between updates, and an update lost while the pointer moves no longer leaves a gap. A pointer that comes to rest stays where it stopped.
 - `ox doctor` warns when installed SageOx hooks in Codex need trust, have changed, or are disabled. It shows where to review them and how to verify recording in a new session.
 - New `ox init` repo markers omit your name and email. They include your verified GitHub username only when the repository's `origin` points to GitHub.
+
+### Fixed
+
+- `ox agent prime` respects your Codex approval settings, including in Conductor. To retire the old prompt, rerun `ox integrate install --codex` (add `--user` for a user install) and restart Codex.
+- `ox upgrade` can still check for updates when GitHub limits requests from your shared network.
+- Codex chats in Conductor keep separate recordings even when they inherit Claude Code settings or share a process. Once recording starts, ox can capture new turns even if installed hooks never run.
+- `ox session list` shows your display name while a local session is waiting for author metadata.
 
 ## [0.29.0] - 2026-12-10
 

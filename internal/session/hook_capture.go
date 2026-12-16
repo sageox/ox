@@ -230,7 +230,16 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 		return HookCapture{Status: HookStatusRawRefused}, err
 	}
 	if err := CheckNativeSourceBinding(state); err != nil {
-		return HookCapture{}, err
+		if adapters.CanonicalAdapterName(state.AdapterName) != "codex" || !errors.Is(err, fs.ErrNotExist) {
+			return HookCapture{}, err
+		}
+		// Rediscovery is safe before any turns have been captured. Otherwise a
+		// different source cannot prove ownership of the saved turns: wait for
+		// the original source to return instead of making them publishable.
+		kind := ClassifyRawFile(rawPath)
+		if state.EntryCount > 0 || (kind != RawMissing && kind != RawHeaderOnly) {
+			return HookCapture{}, err
+		}
 	}
 	// Claude Code's ownership checks below must cover every spelling of the
 	// adapter that resolves to it ("claude" is an accepted alias).
@@ -392,6 +401,10 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 		}
 	}
 
+	if err := CheckNativeSourceBinding(state); err != nil {
+		return result, err
+	}
+
 	// A recording reading its first transcript for the first time starts where
 	// it began, and keeps that start before any byte is read: a cursor committed
 	// past a start the recording does not keep would leave stop and recovery
@@ -452,7 +465,8 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 	// content: a rewrite in place within that size passes it, so the
 	// positions are checked before the read too, and again at commit
 	atRead := CheckTranscript(checked)
-	entries, newOffset, readErr := reader.ReadFromOffset(state.SessionFile, readOffset)
+	codexStart := state.CodexTailStart()
+	entries, newOffset, readErr := adapters.ReadForRecording(reader, state.SessionFile, readOffset, codexStart)
 	if readErr != nil {
 		slog.Info("hook: incremental read failed", "agentID", agentID, "adapter", state.AdapterName, "file", state.SessionFile, "offset", readOffset, "error", readErr)
 		markStatus("read-error")
@@ -498,7 +512,9 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 
 	// filter entries by timestamp — strict After() to prevent boundary leaks
 	// for legacy states (StartOffset=0) where offset-based filtering isn't available
-	if !state.StartedAt.IsZero() {
+	// For a Codex tail, Place enforces the start inside the writer so a
+	// skipped credential command can still mask a later result.
+	if codexStart.IsZero() && !state.StartedAt.IsZero() {
 		filtered := make([]adapters.RawEntry, 0, len(entries))
 		fromBoundary := RecordingStartedBoundary(state) && !reconciling
 		for _, e := range entries {

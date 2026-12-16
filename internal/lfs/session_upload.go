@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/sageox/ox/internal/secretguard"
 	"github.com/sageox/ox/internal/session/pipeline"
@@ -47,7 +48,8 @@ func UploadSessionFiles(client *Client, sessionPath string, logger *slog.Logger)
 
 // UploadSessionFilesContext honors the caller's cancellation during batch setup
 // and any Git credential refresh caused by a rejected PAT.
-func UploadSessionFilesContext(ctx context.Context, client *Client, sessionPath string, logger *slog.Logger) (map[string]FileRef, error) {
+// A nonempty filenames selection restricts eligible ContentFiles to that set.
+func UploadSessionFilesContext(ctx context.Context, client *Client, sessionPath string, logger *slog.Logger, filenames ...string) (map[string]FileRef, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -61,6 +63,9 @@ func UploadSessionFilesContext(ctx context.Context, client *Client, sessionPath 
 	var batchObjects []BatchObject
 
 	for _, name := range ContentFiles {
+		if len(filenames) > 0 && !slices.Contains(filenames, name) {
+			continue
+		}
 		filePath := filepath.Join(sessionPath, name)
 
 		// if file is already an LFS pointer, extract its ref directly —

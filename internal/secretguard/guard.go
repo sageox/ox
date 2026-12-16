@@ -3,6 +3,7 @@ package secretguard
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
@@ -116,9 +117,6 @@ func NewRules(data []byte) (*RuleSet, error) {
 			if err != nil || r.group < 0 || r.group > r.expression.NumSubexp() {
 				return nil, errors.New("secret guard: unsupported rule expression")
 			}
-		}
-		if r.expression != nil && r.group == 0 && r.expression.NumSubexp() > 0 {
-			r.group = 1
 		}
 		if cfg.Path != "" {
 			r.path, err = regexp.Compile(cfg.Path)
@@ -260,9 +258,28 @@ func (s *RuleSet) RuleCount() int { return len(s.rules) }
 // RedactText applies the complete bundled guard.
 func RedactText(text string) (string, []string) { return bundled.RedactText(text) }
 
+// PublicationScanLimit is the largest plain-Git blob the immutable publication
+// scan accepts. Artifact writers must refuse larger blobs before committing them.
+const PublicationScanLimit = 8 << 20
+
 // ValidateContent rejects detected secrets without returning their values.
+// Gzip content is checked both as stored and after bounded decompression.
 func ValidateContent(name string, data []byte) error { return bundled.ValidateContent(name, data) }
 func (s *RuleSet) ValidateContent(name string, data []byte) error {
+	return s.validateContent(name, data, false)
+}
+
+// ValidateTraceContent scans a trusted, materialized OTLP trace artifact. Only
+// this entry point interprets KeyValue labels as schema rather than credentials.
+// A filename or gzip header alone must never select this interpretation.
+func ValidateTraceContent(name string, data []byte) error {
+	return bundled.ValidateTraceContent(name, data)
+}
+func (s *RuleSet) ValidateTraceContent(name string, data []byte) error {
+	return s.validateContent(name, data, true)
+}
+
+func (s *RuleSet) validateContent(name string, data []byte, traceArtifact bool) error {
 	// An empty Delta: every rule was already checked by its base.
 	if s != nil && s.noBuiltins && len(s.rules) == 0 {
 		return nil
@@ -275,16 +292,353 @@ func (s *RuleSet) ValidateContent(name string, data []byte) error {
 			return &RefusedError{msg: "secret guard: sensitive file content refused"}
 		}
 	}
-	_, found := s.RedactText(string(data))
+	scan := func(data []byte) []string {
+		text := string(data)
+		if traceArtifact {
+			text = traceTextForScan(text)
+		}
+		_, found := s.RedactText(text)
+		return found
+	}
+	found := scan(data)
+	decoded, err := decodeGzipForScan(data)
+	if err != nil {
+		return err
+	}
+	if decoded != nil {
+		found = append(found, scan(decoded)...)
+	}
 	if len(found) > 0 {
 		return &RefusedError{msg: fmt.Sprintf("secret guard: content contains credentials (%d detectors)", len(found))}
 	}
 	return nil
 }
 
-// RefusedError reports content the guard refused: a sensitive file, or detected
-// credentials. Unlike a missing or invalid rule catalog, the same bytes under
-// the same rules are refused every time.
+// Project OTLP KeyValue objects into ordinary JSON for the existing scanners.
+// This is a scan-only copy: uploaded bytes, token rules and generic JSON string
+// contents are unchanged. Invalid JSON and duplicate keys keep generic handling.
+func traceTextForScan(text string) string {
+	d := json.NewDecoder(strings.NewReader(text))
+	var out strings.Builder
+	encoder := json.NewEncoder(&out)
+	for {
+		var raw json.RawMessage
+		err := d.Decode(&raw)
+		if err == io.EOF {
+			return out.String()
+		}
+		if err != nil || duplicateKeys(string(raw)) {
+			return text
+		}
+		valueDecoder := json.NewDecoder(bytes.NewReader(raw))
+		valueDecoder.UseNumber()
+		var value any
+		if valueDecoder.Decode(&value) != nil || encoder.Encode(traceRecordForScan(value)) != nil {
+			return text
+		}
+	}
+}
+
+var traceNameSeparators = strings.NewReplacer(".", "_", "-", "_")
+
+// traceRecordForScan projects OTLP KeyValue objects only at canonical OTLP
+// trace/log schema positions (resourceSpans / resourceLogs). Any object outside
+// those schema paths is returned untouched so generic JSON credential rules
+// still apply.
+func traceRecordForScan(value any) any {
+	top, ok := value.(map[string]any)
+	if !ok || len(top) == 0 {
+		return value
+	}
+	for k := range top {
+		if k != "resourceSpans" && k != "resourceLogs" {
+			return value
+		}
+	}
+	out := maps.Clone(top)
+	if rs, ok := out["resourceSpans"].([]any); ok {
+		out["resourceSpans"] = traceMapSlice(rs, traceResourceSpanForScan)
+	}
+	if rl, ok := out["resourceLogs"].([]any); ok {
+		out["resourceLogs"] = traceMapSlice(rl, traceResourceLogForScan)
+	}
+	return out
+}
+
+func traceMapSlice(items []any, fn func(map[string]any) map[string]any) []any {
+	out := make([]any, len(items))
+	for i, item := range items {
+		if m, ok := item.(map[string]any); ok {
+			out[i] = fn(m)
+		} else {
+			out[i] = item
+		}
+	}
+	return out
+}
+
+func traceResourceSpanForScan(rs map[string]any) map[string]any {
+	out := maps.Clone(rs)
+	if res, ok := out["resource"].(map[string]any); ok {
+		out["resource"] = traceAttrsContainer(res)
+	}
+	if ss, ok := out["scopeSpans"].([]any); ok {
+		out["scopeSpans"] = traceMapSlice(ss, traceScopeSpanForScan)
+	}
+	return out
+}
+
+func traceScopeSpanForScan(ss map[string]any) map[string]any {
+	out := maps.Clone(ss)
+	if scope, ok := out["scope"].(map[string]any); ok {
+		out["scope"] = traceAttrsContainer(scope)
+	}
+	if spans, ok := out["spans"].([]any); ok {
+		out["spans"] = traceMapSlice(spans, traceSpanForScan)
+	}
+	return out
+}
+
+func traceSpanForScan(span map[string]any) map[string]any {
+	out := traceAttrsContainer(span)
+	if events, ok := out["events"].([]any); ok {
+		out["events"] = traceMapSlice(events, traceAttrsContainer)
+	}
+	if links, ok := out["links"].([]any); ok {
+		out["links"] = traceMapSlice(links, traceAttrsContainer)
+	}
+	return out
+}
+
+func traceResourceLogForScan(rl map[string]any) map[string]any {
+	out := maps.Clone(rl)
+	if res, ok := out["resource"].(map[string]any); ok {
+		out["resource"] = traceAttrsContainer(res)
+	}
+	if sl, ok := out["scopeLogs"].([]any); ok {
+		out["scopeLogs"] = traceMapSlice(sl, traceScopeLogForScan)
+	}
+	return out
+}
+
+func traceScopeLogForScan(sl map[string]any) map[string]any {
+	out := maps.Clone(sl)
+	if scope, ok := out["scope"].(map[string]any); ok {
+		out["scope"] = traceAttrsContainer(scope)
+	}
+	if records, ok := out["logRecords"].([]any); ok {
+		out["logRecords"] = traceMapSlice(records, traceLogRecordForScan)
+	}
+	return out
+}
+
+func traceLogRecordForScan(rec map[string]any) map[string]any {
+	out := traceAttrsContainer(rec)
+	if body, ok := out["body"].(map[string]any); ok {
+		out["body"] = traceAnyValueForScan(body, "", 0)
+	}
+	return out
+}
+
+func traceAttrsContainer(m map[string]any) map[string]any {
+	out := maps.Clone(m)
+	if attrs, ok := out["attributes"].([]any); ok {
+		out["attributes"] = traceKeyValuesForScan(attrs, "", 0)
+	}
+	return out
+}
+
+func traceKeyValuesForScan(items []any, context string, depth int) []any {
+	if depth > 64 {
+		// Leave deeper content to the existing fail-closed nesting limit.
+		return items
+	}
+	sensitiveCtx := sensitiveName(context)
+	out := make([]any, len(items))
+	for i, item := range items {
+		x, ok := item.(map[string]any)
+		if !ok || len(x) != 2 {
+			if sensitiveCtx {
+				out[i] = tagStringsUnderContext(item, context, depth+1)
+			} else {
+				out[i] = item
+			}
+			continue
+		}
+		key, hasKey := x["key"].(string)
+		typed, hasValue := x["value"].(map[string]any)
+		if !hasKey || !hasValue || !isOTLPAnyValue(typed) {
+			if sensitiveCtx {
+				out[i] = tagStringsUnderContext(item, context, depth+1)
+			} else {
+				out[i] = item
+			}
+			continue
+		}
+		name := traceNameSeparators.Replace(key)
+		if sensitiveCtx {
+			name = context // sensitive outer arrays/maps stay sensitive
+		}
+		// Scan the label itself for tokens, and typed strings under
+		// the real attribute name, not the schema field "key".
+		out[i] = []any{key, traceAnyValueForScan(typed, name, depth+1)}
+	}
+	return out
+}
+
+func tagStringsUnderContext(v any, context string, depth int) any {
+	if depth > 64 {
+		return v
+	}
+	switch x := v.(type) {
+	case string:
+		return map[string]any{context: x}
+	case []any:
+		out := make([]any, len(x))
+		for i, elem := range x {
+			out[i] = tagStringsUnderContext(elem, context, depth+1)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			out[k] = tagStringsUnderContext(val, context, depth+1)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func isOTLPAnyValue(v map[string]any) bool {
+	if len(v) == 0 {
+		return true
+	}
+	if len(v) != 1 {
+		return false
+	}
+	for kind := range v {
+		switch kind {
+		case "stringValue", "boolValue", "intValue", "doubleValue", "bytesValue", "arrayValue", "kvlistValue":
+			return true
+		}
+	}
+	return false
+}
+
+func traceAnyValueForScan(typed map[string]any, context string, depth int) any {
+	if depth > 64 {
+		return typed
+	}
+	sensitiveCtx := sensitiveName(context)
+	if !isOTLPAnyValue(typed) {
+		if sensitiveCtx {
+			return tagStringsUnderContext(typed, context, depth+1)
+		}
+		return typed
+	}
+	if len(typed) == 0 {
+		return typed
+	}
+	out := make(map[string]any, 1)
+	for kind, child := range typed {
+		switch kind {
+		case "stringValue", "boolValue", "intValue", "doubleValue", "bytesValue":
+			outKey := kind
+			if context != "" {
+				outKey = context
+			}
+			out[outKey] = child
+		case "arrayValue":
+			if arr, ok := child.(map[string]any); ok {
+				arrOut := make(map[string]any, len(arr))
+				for k, v := range arr {
+					if k == "values" {
+						if vals, ok := v.([]any); ok {
+							proj := make([]any, len(vals))
+							for i, elem := range vals {
+								if m, ok := elem.(map[string]any); ok {
+									proj[i] = traceAnyValueForScan(m, context, depth+1)
+								} else if sensitiveCtx {
+									proj[i] = tagStringsUnderContext(elem, context, depth+1)
+								} else {
+									proj[i] = elem
+								}
+							}
+							arrOut[k] = proj
+							continue
+						}
+					}
+					if sensitiveCtx {
+						arrOut[k] = tagStringsUnderContext(v, context, depth+1)
+					} else {
+						arrOut[k] = v
+					}
+				}
+				out[kind] = arrOut
+				continue
+			}
+			if sensitiveCtx {
+				out[kind] = tagStringsUnderContext(child, context, depth+1)
+			} else {
+				out[kind] = child
+			}
+		case "kvlistValue":
+			if kv, ok := child.(map[string]any); ok {
+				kvOut := make(map[string]any, len(kv))
+				for k, v := range kv {
+					if k == "values" {
+						if vals, ok := v.([]any); ok {
+							kvOut[k] = traceKeyValuesForScan(vals, context, depth+1)
+							continue
+						}
+					}
+					if sensitiveCtx {
+						kvOut[k] = tagStringsUnderContext(v, context, depth+1)
+					} else {
+						kvOut[k] = v
+					}
+				}
+				out[kind] = kvOut
+				continue
+			}
+			if sensitiveCtx {
+				out[kind] = tagStringsUnderContext(child, context, depth+1)
+			} else {
+				out[kind] = child
+			}
+		}
+	}
+	return out
+}
+
+// Bound the total decoded content, including concatenated gzip members. Never
+// treat a truncated scan as clean, even when the compressed input is small.
+const maxDecodedScanBytes = 64 << 20
+
+func decodeGzipForScan(data []byte) ([]byte, error) {
+	// UploadBlob has no filename, and extensions are not a content boundary.
+	if len(data) < 2 || data[0] != 0x1f || data[1] != 0x8b {
+		return nil, nil
+	}
+	reader, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, &RefusedError{msg: "secret guard: invalid gzip content refused"}
+	}
+	defer reader.Close()
+	decoded, err := io.ReadAll(io.LimitReader(reader, maxDecodedScanBytes+1))
+	if len(decoded) > maxDecodedScanBytes {
+		return nil, &RefusedError{msg: "secret guard: decoded gzip content exceeds scan limit"}
+	}
+	if err != nil {
+		return nil, &RefusedError{msg: "secret guard: invalid gzip content refused"}
+	}
+	return decoded, nil
+}
+
+// RefusedError reports content the guard refused: sensitive files, detected
+// credentials, or gzip content that cannot be fully scanned. Unlike a missing or
+// invalid rule catalog, the same bytes under the same rules are refused every time.
 type RefusedError struct{ msg string }
 
 func (e *RefusedError) Error() string { return e.msg }
@@ -294,8 +648,14 @@ func (e *RefusedError) Error() string { return e.msg }
 var sageoxToken = regexp.MustCompile(`\box[a-z]_[A-Za-z0-9_\-]{8,}`)
 var sageoxAPIKey = regexp.MustCompile(`\bmk_[A-Za-z0-9]{20,}`)
 
-var envName = regexp.MustCompile(`(?i)(?:^|_)(?:key|token|secret|password|passwd|credential|credentials)(?:_|$)`)
-var directEnv = regexp.MustCompile(`(?i)\b([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS)[A-Z0-9_]*)\s*[:=]\s*('[^']*'|"[^"]*"|[^\s,;]+)`)
+// Share sensitive words between classification and matching, including bare names.
+const sensitiveEnvWord = `(?:key|token|secret|password|passwd|credentials?)`
+
+var envName = regexp.MustCompile(`(?i)(?:^|_)` + sensitiveEnvWord + `(?:_|$)`)
+
+// Capture whole hyphenated fields for classification, and never let separator
+// whitespace consume the next line's credential label.
+var directEnv = regexp.MustCompile(`(?i)\b((?:[A-Z][A-Z0-9_-]*)?` + sensitiveEnvWord + `[A-Z0-9_-]*)[ \t]*[:=][ \t]*('[^']*'|"[^"]*"|[^\s,;]+)`)
 var helmEnv = regexp.MustCompile(`(?i)([A-Za-z0-9_.-]*extraEnv\[[0-9]+\])\.(name|value)=('[^']*'|"[^"]*"|[^\s,]+)`)
 
 const replacement = "[REDACTED_SECRET]"
@@ -338,6 +698,21 @@ var envPlaceholder = regexp.MustCompile(`^(?:<[A-Za-z]+(?:[ _.-][A-Za-z]+)*>|\$\
 // unassigned reports a sensitive environment value that carries no credential.
 func unassigned(v string) bool {
 	return masked(v) || envPlaceholder.MatchString(strings.Trim(v, "\"'"))
+}
+
+// markedInText reports a redaction marker as the value of a NAME=value found
+// in text. An unquoted value there runs to the next space, so a summary's
+// "| `API_KEY=[REDACTED_SECRET]` |" or "(API_KEY=[REDACTED_SECRET])." hands
+// over the marker with a backtick, bold asterisks, a closing parenthesis or a
+// full stop glued to it. Those are trimmed from the ends of the value, and
+// what is left must be a marker: a marker is what already replaced the
+// credential, while a placeholder such as ${NAME} can carry any identifier, so
+// in a raw env dump the punctuation after it can be part of the password. A
+// placeholder, a decoded JSON field and a catalog match are checked whole, and
+// a value made of nothing but that punctuation is a literal.
+func markedInText(v string) bool {
+	t := strings.TrimRight(strings.TrimLeft(v, "`*"), "`*).")
+	return t != "" && masked(t)
 }
 
 func sensitiveName(n string) bool {
@@ -440,15 +815,8 @@ func (s *RuleSet) redact(text string, found map[string]bool, depth int, values m
 		}
 		indexes := r.expression.FindAllStringSubmatchIndex(out, -1)
 		for i := len(indexes) - 1; i >= 0; i-- {
-			m := indexes[i]
-			a, b := m[0], m[1]
-			if r.group > 0 {
-				a, b = m[2*r.group], m[2*r.group+1]
-			}
-			if a < 0 || b <= a || masked(out[a:b]) || r.entropy > 0 && shannonEntropy(out[a:b]) < r.entropy {
-				continue
-			}
-			if r.excused(out, m[0], m[1], out[a:b]) {
+			a, b := r.secretRange(out, indexes[i])
+			if b <= a {
 				continue
 			}
 			rememberValue(values, out[a:b])
@@ -457,6 +825,119 @@ func (s *RuleSet) redact(text string, found map[string]bool, depth int, values m
 		}
 	}
 	return out
+}
+
+// secretRange applies the same catalog filters to plaintext and decoded JSON
+// property matches. An empty range means the match is not a credential.
+func (r rule) secretRange(text string, m []int) (int, int) {
+	a, b := m[0], m[1]
+	if r.group > 0 {
+		a, b = m[2*r.group], m[2*r.group+1]
+	} else {
+		// Without an explicit secretGroup, use the first nonempty
+		// capture, not necessarily group 1: alternate token forms
+		// (e.g. Atlassian) can populate different groups. With no
+		// participating capture, retain the whole match.
+		for group := 2; group < len(m); group += 2 {
+			if m[group] >= 0 && m[group+1] > m[group] {
+				a, b = m[group], m[group+1]
+				break
+			}
+		}
+	}
+	if a < 0 || b <= a || masked(text[a:b]) || r.entropy > 0 && shannonEntropy(text[a:b]) < r.entropy {
+		return 0, 0
+	}
+	if r.excused(text, m[0], m[1], text[a:b]) {
+		return 0, 0
+	}
+	return a, b
+}
+
+// arrayCredentialKey restricts the broad generic-api-key detector on array
+// properties to credential/auth keys (plus the X-Access header), avoiding false
+// positives on non-credential lists like apiGroups or NetworkInsightsAccessScopeIds.
+var arrayCredentialKey = regexp.MustCompile(`(?i)(?:^x-access$|auth|key|token|secret|passw(?:or)?d|cred(?:ential)?s?)`)
+
+// redactPropertyValue applies the enclosing property key to scalar string
+// values, including elements of JSON arrays and JSON-encoded array strings.
+// Embedded JSON objects keep their own property boundaries.
+func (s *RuleSet) redactPropertyValue(key string, v any, found map[string]bool, depth int, values map[string]bool, inArray bool) (any, bool) {
+	switch x := v.(type) {
+	case string:
+		trim := strings.TrimSpace(x)
+		if strings.HasPrefix(trim, "[") && depth <= 64 {
+			var arr []any
+			d := json.NewDecoder(strings.NewReader(trim))
+			d.UseNumber()
+			if d.Decode(&arr) == nil {
+				var extra any
+				if d.Decode(&extra) == io.EOF {
+					out, changed := s.redactPropertyValue(key, arr, found, depth+1, values, true)
+					if !changed {
+						return x, false
+					}
+					if b, err := json.Marshal(out); err == nil {
+						return string(b), true
+					}
+					found["invalid-json"] = true
+					return replacement, true
+				}
+			}
+		}
+		if s.sensitiveProperty(key, x, found, values, inArray) {
+			return replacement, true
+		}
+		return x, false
+	case []any:
+		changed := false
+		for i, elem := range x {
+			out, c := s.redactPropertyValue(key, elem, found, depth+1, values, true)
+			x[i] = out
+			changed = changed || c
+		}
+		return x, changed
+	}
+	return v, false
+}
+
+// sensitiveProperty scans a decoded property and value together. This fragment
+// is only detector input, never output: re-escaping it as JSON could hide a
+// contextual match. The object walk replaces the value and marshals valid JSON.
+func (s *RuleSet) sensitiveProperty(key, value string, found, values map[string]bool, inArray bool) bool {
+	// Embedded objects and arrays were already walked with their own property
+	// boundaries. Flattening them here lets unrelated fields supply context.
+	if masked(value) || jsonContainer(value) {
+		return false
+	}
+	prefix := `"` + key + `":"`
+	text := prefix + value + `"`
+	lower := unmarkedLower(text)
+	for _, r := range s.rules {
+		if r.expression == nil || !screened(lower, r.keywords) || !screened(lower, r.gate) {
+			continue
+		}
+		if inArray && r.id == "generic-api-key" && !arrayCredentialKey.MatchString(key) {
+			continue
+		}
+		for _, m := range r.expression.FindAllStringSubmatchIndex(text, -1) {
+			a, b := r.secretRange(text, m)
+			// A match in the key alone must not redact an unrelated value.
+			if b <= len(prefix) || a >= len(prefix)+len(value) {
+				continue
+			}
+			// JSONL records also keep their own boundaries, including the first
+			// and last lines whose framing the synthetic property would change.
+			start, end := max(0, a-len(prefix)), min(len(value), b-len(prefix))
+			if jsonContainer(matchLines(value, start, end)) {
+				continue
+			}
+			rememberValue(values, value)
+			found[r.id] = true
+			return true
+		}
+	}
+	return false
 }
 
 // redactHelmEnv pairs by the complete indexed Helm path, never by adjacency or
@@ -479,6 +960,33 @@ func redactHelmEnv(text string, found, values map[string]bool) string {
 	})
 }
 
+// jsDeclPrefix matches a JavaScript variable declaration immediately preceding
+// an assignment on the same line (including inline inside <script> or a block).
+var jsDeclPrefix = regexp.MustCompile(`(?:^|[;{}>])\s*(?:export\s+)?(?:const|let|var)\s+$`)
+
+// benignJSKeyName is a strict allowlist of UI/storage state key names commonly
+// declared in interactive HTML companions (e.g. const cache_key = "active-tab").
+// Anything outside this allowlist — including arbitrary *_key names such as
+// stripe_key or internal_key — remains fail-closed.
+var benignJSKeyName = regexp.MustCompile(`(?i)^(?:cache|storage|local_storage|session_storage|sort|tab|active_tab|state|view|filter|theme|panel|pref)_key$`)
+
+// benignJSKeyValue matches only short, lowercase word/kebab/snake identifiers
+// (no digits, uppercase, or token punctuation), preventing credentials from
+// passing even under an allowlisted UI key name.
+var benignJSKeyValue = regexp.MustCompile(`^[a-z][a-z_-]{1,31}$`)
+
+func isBenignJSDecl(text string, matchStart int, name, value string) bool {
+	if !benignJSKeyName.MatchString(name) {
+		return false
+	}
+	unquoted := strings.Trim(value, "\"'")
+	if unquoted == value || !benignJSKeyValue.MatchString(unquoted) {
+		return false
+	}
+	lineStart := strings.LastIndexByte(text[:matchStart], '\n') + 1
+	return jsDeclPrefix.MatchString(text[lineStart:matchStart])
+}
+
 // redactDirectEnv masks NAME=value pairs. Such a pair lives inside one JSON
 // string, which the record pass has already scanned decoded. The raw record
 // line only adds escapes glued to the value (\" or \n after [REDACTED_SECRET]),
@@ -488,8 +996,18 @@ func redactDirectEnv(text string, found, values map[string]bool) string {
 	envMatches := directEnv.FindAllStringSubmatchIndex(out, -1)
 	for i := len(envMatches) - 1; i >= 0; i-- {
 		m := envMatches[i]
-		name, value := out[m[2]:m[3]], out[m[4]:m[5]]
-		if !sensitiveName(name) || unassigned(value) || jsonRecord(matchLines(out, m[0], m[1])) {
+		name, sep, value := out[m[2]:m[3]], out[m[3]:m[4]], out[m[4]:m[5]]
+		// Only assignment syntax makes these quote pairs empty; a structured
+		// JSON value containing literal quote characters is not empty.
+		if value == `""` || value == `''` {
+			continue
+		}
+		checkName := name
+		if m[2] > 0 && out[m[2]-1] == '-' {
+			// Preserve protection for flags such as --token and --api-token.
+			checkName = strings.ReplaceAll(name, "-", "_")
+		}
+		if !sensitiveName(checkName) || skipDirectEnv(name, sep, value) || unassigned(value) || markedInText(value) || isBenignJSDecl(out, m[0], name, value) || jsonRecord(matchLines(out, m[0], m[1])) {
 			continue
 		}
 		rememberValue(values, strings.Trim(value, "\"'"))
@@ -497,6 +1015,48 @@ func redactDirectEnv(text string, found, values map[string]bool) string {
 		out = out[:m[0]] + name + "=" + replacement + out[m[1]:]
 	}
 	return out
+}
+
+func skipDirectEnv(name, sep, value string) bool {
+	// Skip equality comparisons (==, ===) and Go short declarations (:=)
+	// without skipping credential values that begin with '=' (e.g. PASSWORD==secret).
+	if strings.HasSuffix(sep, "=") {
+		if value == "=" || value == "==" {
+			return true
+		}
+		if !isAllUpperASCII(name) && (strings.HasPrefix(value, "==") || strings.HasPrefix(value, "='") || strings.HasPrefix(value, "=\"")) {
+			return true
+		}
+	}
+	if strings.HasSuffix(sep, ":") && value == "=" {
+		return true
+	}
+	// Bare key/token/secret appear in ordinary JS/YAML/prose (e.g. `{ key: "Escape" }`,
+	// `{secret:1}`, `const KEY = "prefix:"`). Require tight `=` or ALL-CAPS with `:`.
+	if isBareAmbiguousWord(name) {
+		if strings.Contains(sep, "=") {
+			return sep != "="
+		}
+		return !isAllUpperASCII(name)
+	}
+	return false
+}
+
+func isBareAmbiguousWord(name string) bool {
+	switch strings.ToLower(name) {
+	case "key", "token", "secret":
+		return true
+	}
+	return false
+}
+
+func isAllUpperASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'a' && s[i] <= 'z' {
+			return false
+		}
+	}
+	return true
 }
 
 // tokenRedactor masks every standalone match of a SageOx-issued format.
@@ -542,6 +1102,7 @@ func (s *RuleSet) walk(v any, found map[string]bool, depth int, values map[strin
 		// every time instead of one silently overwriting the other.
 		for _, k := range slices.Sorted(maps.Keys(x)) {
 			val := x[k]
+			contextKey := k
 			sensitiveKey := sensitiveName(k)
 			safeKey := s.redact(k, found, depth+1, values)
 			if safeKey != k {
@@ -560,8 +1121,9 @@ func (s *RuleSet) walk(v any, found map[string]bool, depth int, values map[strin
 				}
 			}
 			out, c := s.walk(val, found, depth+1, values)
+			out, pc := s.redactPropertyValue(contextKey, out, found, depth+1, values, false)
 			x[k] = out
-			changed = changed || c
+			changed = changed || c || pc
 		}
 		return x, changed
 	case []any:
@@ -580,8 +1142,8 @@ func (s *RuleSet) walk(v any, found map[string]bool, depth int, values map[strin
 // when the expression proved no literal, then its allowlists. The keyword
 // fragment is the matched line, so a mention elsewhere in a long session
 // cannot arm a bare-token rule. A JSON record line is left to its decoded
-// strings, already scanned under the same filters, so publication of a JSONL
-// file agrees with capture redacting it entry by entry.
+// strings and property/value pairs, already scanned under the same filters,
+// so publication of a JSONL file agrees with capture redacting it entry by entry.
 func (r rule) excused(text string, start, end int, secret string) bool {
 	if len(r.gate) == 0 && len(r.allowlists) == 0 {
 		return false
@@ -651,6 +1213,13 @@ func duplicateKeys(text string) bool {
 			stack = append(stack, f)
 		}
 	}
+}
+
+// jsonContainer distinguishes structured values from JSON-encoded scalars,
+// which still need their enclosing property's credential context.
+func jsonContainer(text string) bool {
+	trim := strings.TrimSpace(text)
+	return (strings.HasPrefix(trim, "{") || strings.HasPrefix(trim, "[")) && json.Valid([]byte(trim))
 }
 
 // jsonRecord reports a line the JSONL pass decodes and scans string by string.

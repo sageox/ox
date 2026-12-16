@@ -268,14 +268,31 @@ func reconcileUnpushedPointers(ctx context.Context, ledgerPath string, logger *s
 	}
 
 	recoveryFiles := make(map[string][]byte, len(recoverable))
+	traceRecoveryFiles := make(map[string][]byte)
 	for _, upload := range recoverable {
-		recoveryFiles[upload.entry.relPath] = upload.content
+		if isCanonicalSessionTracePath(upload.entry.relPath) {
+			traceRecoveryFiles[upload.entry.relPath] = upload.content
+		} else {
+			recoveryFiles[upload.entry.relPath] = upload.content
+		}
 	}
-	var recoveryProofs map[string]guardedUpload
+	recoveryProofs := make(map[string]guardedUpload, len(recoverable))
 	if len(recoveryFiles) > 0 {
-		recoveryProofs, err = prepareUploads(ctx, recoveryFiles)
+		proofs, err := prepareUploadsForContext(ctx, recoveryFiles, false)
 		if err != nil {
 			return result, fmt.Errorf("restore LFS objects: %w", err)
+		}
+		for k, v := range proofs {
+			recoveryProofs[k] = v
+		}
+	}
+	if len(traceRecoveryFiles) > 0 {
+		proofs, err := prepareUploadsForContext(ctx, traceRecoveryFiles, true)
+		if err != nil {
+			return result, fmt.Errorf("restore LFS objects: %w", err)
+		}
+		for k, v := range proofs {
+			recoveryProofs[k] = v
 		}
 	}
 
@@ -426,6 +443,11 @@ func readRecoveryCandidate(cachePath string, p pointerEntry, session bool) ([]by
 		return nil, fmt.Errorf("refusing to restore %s: %w", p.relPath, errRecoveryCacheMismatch)
 	}
 	return content, nil
+}
+
+func isCanonicalSessionTracePath(relPath string) bool {
+	parts := strings.Split(filepath.ToSlash(relPath), "/")
+	return len(parts) == 3 && parts[0] == "sessions" && parts[1] != "" && pipeline.IsTraceFile(parts[2])
 }
 
 // uploadRecoveryBlob restores one exact cache object through context-bound

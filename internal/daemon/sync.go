@@ -1414,14 +1414,21 @@ func escalateSessionConflictSeverity(tracker *IssueTracker, issue *DaemonIssue, 
 func (s *SyncScheduler) doPull(ctx context.Context, progress *ProgressWriter, forceSync bool, refreshSparse bool) error {
 	ctx, span := perf.Start(ctx, "daemon:do_pull")
 	defer span.End()
-	if s.config.LedgerPath == "" {
-		return nil
+	ledgerPath := s.config.LedgerPath
+	if ledgerPath == "" {
+		// The registry records the first clone even when the daemon started
+		// without a Ledger path. Read it per pull without mutating startup config.
+		workspace := s.workspaceRegistry.GetLedger()
+		if workspace == nil || !workspace.Exists || workspace.Path == "" {
+			return nil
+		}
+		ledgerPath = workspace.Path
 	}
-	s.reportLedgerPushWedge(s.config.LedgerPath)
+	s.reportLedgerPushWedge(ledgerPath)
 
 	// check if ledger is a valid git repo - if not, try to auto-clone
 	// handles both missing directories and directories left behind by failed clones
-	if !pathIsGitRepo(s.config.LedgerPath) {
+	if !pathIsGitRepo(ledgerPath) {
 		// reload workspace registry to get clone URL
 		if err := s.workspaceRegistry.LoadFromConfig(); err == nil {
 			if ledger := s.workspaceRegistry.GetLedger(); ledger != nil {
@@ -1457,13 +1464,13 @@ func (s *SyncScheduler) doPull(ctx context.Context, progress *ProgressWriter, fo
 
 	// corruption check: move aside for re-clone on next cycle, keeping the
 	// local cache (session recordings) where its writers expect it
-	if !isValidGitRepo(s.config.LedgerPath) {
-		backupPath := fmt.Sprintf("%s.bak.%d", s.config.LedgerPath, time.Now().Unix())
+	if !isValidGitRepo(ledgerPath) {
+		backupPath := fmt.Sprintf("%s.bak.%d", ledgerPath, time.Now().Unix())
 		s.logger.Warn("ledger repo corrupt, moving aside for re-clone",
-			"path", s.config.LedgerPath, "backup", backupPath)
-		if err := s.moveAsideKeepingCache(s.config.LedgerPath, backupPath); err != nil {
+			"path", ledgerPath, "backup", backupPath)
+		if err := s.moveAsideKeepingCache(ledgerPath, backupPath); err != nil {
 			s.logger.Error("failed to move corrupt ledger aside", "error", err)
-			return fmt.Errorf("corrupt ledger at %s but rename failed: %w", s.config.LedgerPath, err)
+			return fmt.Errorf("corrupt ledger at %s but rename failed: %w", ledgerPath, err)
 		}
 		return nil
 	}
@@ -1507,7 +1514,7 @@ func (s *SyncScheduler) doPull(ctx context.Context, progress *ProgressWriter, fo
 		// Without this, hourly directories computed at clone time go stale and
 		// new murmur files pulled from remote are not materialized on disk.
 		if refreshSparse {
-			if err := ledger.RefreshSparseCheckout(ctx, s.config.LedgerPath); err != nil {
+			if err := ledger.RefreshSparseCheckout(ctx, ledgerPath); err != nil {
 				s.logger.Warn("failed to refresh ledger sparse checkout", "error", err)
 			}
 		}
@@ -1517,7 +1524,7 @@ func (s *SyncScheduler) doPull(ctx context.Context, progress *ProgressWriter, fo
 		return s.pullManagedRepo(ctx, ManagedRepoPullOpts{
 			ImmutablePaths:     true, // the Ledger: session and plan dirs never move
 			NoSymlinks:         true,
-			RepoPath:           s.config.LedgerPath,
+			RepoPath:           ledgerPath,
 			RepoName:           "ledger",
 			ProjectRoot:        s.config.ProjectRoot,
 			SyncInterval:       s.config.SyncIntervalRead,
@@ -1559,7 +1566,7 @@ func (s *SyncScheduler) doPull(ctx context.Context, progress *ProgressWriter, fo
 			if err := s.workspaceRegistry.UpdateConfigLastSync("ledger"); err != nil {
 				s.logger.Warn("failed to update ledger config last sync", "error", err)
 			}
-			s.recordSyncState(ctx, s.config.LedgerPath)
+			s.recordSyncState(ctx, ledgerPath)
 			s.syncLedgerMurmurs(ctx)
 		}
 
@@ -1579,7 +1586,7 @@ func (s *SyncScheduler) doPull(ctx context.Context, progress *ProgressWriter, fo
 		s.recordError("ledger", result.Err.Error())
 		s.metrics.RecordPullFailure()
 		s.workspaceRegistry.RecordSyncFailure("ledger")
-		s.recordSyncStateFailure(s.config.LedgerPath)
+		s.recordSyncStateFailure(ledgerPath)
 
 		if result.Issue != nil {
 			if result.Issue.Type == IssueTypeMergeConflict {
@@ -1661,7 +1668,7 @@ func (s *SyncScheduler) doPull(ctx context.Context, progress *ProgressWriter, fo
 	if err := s.workspaceRegistry.UpdateConfigLastSync("ledger"); err != nil {
 		s.logger.Warn("failed to update ledger config last sync", "error", err)
 	}
-	s.recordSyncState(ctx, s.config.LedgerPath)
+	s.recordSyncState(ctx, ledgerPath)
 
 	// notify agent work manager that new ledger content may be available
 	if s.agentWorkSignal != nil {

@@ -3,6 +3,7 @@ package agentwork
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -263,20 +264,23 @@ func stoppedWithPendingDrain(t *testing.T, adapter *tailAdapter) (recPath, rawPa
 	require.NoError(t, os.MkdirAll(sessionDir, 0o700))
 	sourceDir := filepath.Join(home, ".codex", "sessions")
 	require.NoError(t, os.MkdirAll(sourceDir, 0o700))
+	projectRoot := t.TempDir()
 	source := filepath.Join(sourceDir, "native.jsonl")
 	now := time.Now()
 	stoppedAt = now.Add(-time.Minute)
-	measure := session.RecordingState{AdapterName: "codex", SessionFile: source}
-	require.NoError(t, os.WriteFile(source, bytes.Repeat([]byte("a"), 200), 0o600))
+	meta := []byte(fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":\"pending\",\"cwd\":%q}}\n", projectRoot))
+	require.Less(t, len(meta), 200)
+	measure := session.RecordingState{AdapterName: "codex", SessionFile: source, WorkspacePath: projectRoot}
+	require.NoError(t, os.WriteFile(source, append(append([]byte{}, meta...), bytes.Repeat([]byte("a"), 200-len(meta))...), 0o600))
 	pause, pauseMark, err := session.MeasureTranscript(&measure)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(source, bytes.Repeat([]byte("a"), 300), 0o600))
+	require.NoError(t, os.WriteFile(source, append(append([]byte{}, meta...), bytes.Repeat([]byte("a"), 300-len(meta))...), 0o600))
 	resume, resumeMark, err := session.MeasureTranscript(&measure)
 	require.NoError(t, err)
 	pausedAt := now.Add(-40 * time.Minute)
 	recPath, rawPath = filepath.Join(sessionDir, recordingMarker), filepath.Join(sessionDir, artifactRaw)
 	writeRecordingState(t, recPath, session.RecordingState{
-		AgentID: "OxPendingDrain", AdapterName: "codex", WatchMode: "tail",
+		AgentID: "OxPendingDrain", AdapterName: "codex", WatchMode: "tail", WorkspacePath: projectRoot,
 		SessionFile: source, SessionPath: sessionDir, ParentPID: 99999999,
 		StartedAt: now.Add(-time.Hour), SourceOffset: 300, EntryCount: 1, CommandRedactionVersion: 1,
 		StoppedAt: &stoppedAt, FinalDrainPending: true,
@@ -318,7 +322,13 @@ func TestRecoveryKeepsTheMarkerWhileThePendingTailWillNotReadSettled(t *testing.
 	reads := 0
 	adapter := &tailAdapter{during: func(path string) {
 		reads++
-		require.NoError(t, os.WriteFile(path, append(bytes.Repeat([]byte{byte('m' + reads)}, 10+reads), bytes.Repeat([]byte("a"), 400)...), 0o600))
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		idx := bytes.IndexByte(data, '\n')
+		require.GreaterOrEqual(t, idx, 0)
+		header := append([]byte{}, data[:idx+1]...)
+		rewritten := append(header, append(bytes.Repeat([]byte{byte('m' + reads)}, 10+reads), bytes.Repeat([]byte("a"), 400)...)...)
+		require.NoError(t, os.WriteFile(path, rewritten, 0o600))
 	}}
 	recPath, rawPath, stoppedAt := stoppedWithPendingDrain(t, adapter)
 	adapter.entries = []adapters.RawEntry{{Timestamp: stoppedAt.Add(-10 * time.Second), Role: adapterprotocol.RoleUser, Content: "the unread tail"}}
