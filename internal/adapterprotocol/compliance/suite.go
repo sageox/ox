@@ -1,13 +1,9 @@
-//go:build compliance
-
 // Package compliance provides a black-box test suite that validates any
 // ox adapter binary against the protocol spec. Tests spawn the binary,
 // exercise subcommands, and verify responses conform to the protocol.
 //
-// Usage:
-//
-//	OX_ADAPTER_BINARY=./bin/ox-adapter-claude-code \
-//	  go test ./internal/adapterprotocol/compliance/ -tags compliance -v
+// The suite is compiled into ox and invoked by ox adapter verify. It does not
+// require a Go toolchain or load any test code from the current project.
 package compliance
 
 import (
@@ -18,9 +14,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/envutil"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/sageox/ox/pkg/ndjson"
 )
@@ -39,7 +35,7 @@ type Suite struct {
 }
 
 // NewSuiteFromEnv creates a Suite using the OX_ADAPTER_BINARY environment variable.
-func NewSuiteFromEnv(t *testing.T) *Suite {
+func NewSuiteFromEnv(t TestContext) *Suite {
 	t.Helper()
 	binary := os.Getenv("OX_ADAPTER_BINARY")
 	if binary == "" {
@@ -52,31 +48,35 @@ func NewSuiteFromEnv(t *testing.T) *Suite {
 	}
 }
 
-// RunAll runs the full compliance suite.
-func (s *Suite) RunAll(t *testing.T) {
-	t.Run("info", s.TestInfo)
-	t.Run("info/protocol_version", s.TestInfoProtocolVersion)
-	t.Run("detect", s.TestDetect)
-	t.Run("serve/startup", s.TestServeStartup)
-	t.Run("serve/shutdown", s.TestServeShutdown)
-	t.Run("serve/unknown-method", s.TestServeUnknownMethod)
+// RunAll runs the full compliance suite using the supplied test runner.
+func (s *Suite) RunAll(run func(string, func(TestContext))) {
+	run("info", s.TestInfo)
+	run("info/protocol_version", s.TestInfoProtocolVersion)
+	run("detect", s.TestDetect)
+	run("serve/startup", s.TestServeStartup)
+	run("serve/shutdown", s.TestServeShutdown)
+	run("serve/unknown-method", s.TestServeUnknownMethod)
 
-	t.Run("find-session/bad-repo-root", s.TestFindSessionBadRepoRoot)
+	run("find-session/bad-repo-root", s.TestFindSessionBadRepoRoot)
 
 	// subagent tests only run if the adapter declares the capability
-	if s.hasCapability(t, adapterprotocol.CapSubagentController) {
-		t.Run("serve/spawn-subagent", s.TestSpawnSubagent)
-		t.Run("serve/subagent-status", s.TestSubagentStatus)
-		t.Run("serve/cancel-subagent", s.TestCancelSubagent)
+	var hasSubagents bool
+	run("capabilities", func(t TestContext) {
+		hasSubagents = s.hasCapability(t, adapterprotocol.CapSubagentController)
+	})
+	if hasSubagents {
+		run("serve/spawn-subagent", s.TestSpawnSubagent)
+		run("serve/subagent-status", s.TestSubagentStatus)
+		run("serve/cancel-subagent", s.TestCancelSubagent)
 	} else {
-		t.Run("serve/spawn-subagent-method-not-found", s.TestSpawnSubagentMethodNotFound)
+		run("serve/spawn-subagent-method-not-found", s.TestSpawnSubagentMethodNotFound)
 	}
 }
 
 // --- One-shot tests ---
 
 // TestInfo verifies the info subcommand returns valid metadata.
-func (s *Suite) TestInfo(t *testing.T) {
+func (s *Suite) TestInfo(t TestContext) {
 	out := s.execOnce(t, "info")
 	var resp adapterprotocol.InfoResponse
 	if err := json.Unmarshal(out, &resp); err != nil {
@@ -94,7 +94,7 @@ func (s *Suite) TestInfo(t *testing.T) {
 }
 
 // TestInfoProtocolVersion verifies the protocol version is current.
-func (s *Suite) TestInfoProtocolVersion(t *testing.T) {
+func (s *Suite) TestInfoProtocolVersion(t TestContext) {
 	out := s.execOnce(t, "info")
 	var resp adapterprotocol.InfoResponse
 	if err := json.Unmarshal(out, &resp); err != nil {
@@ -107,7 +107,7 @@ func (s *Suite) TestInfoProtocolVersion(t *testing.T) {
 }
 
 // TestDetect verifies the detect subcommand returns valid JSON.
-func (s *Suite) TestDetect(t *testing.T) {
+func (s *Suite) TestDetect(t TestContext) {
 	out := s.execOnce(t, "detect")
 	var resp adapterprotocol.DetectResponse
 	if err := json.Unmarshal(out, &resp); err != nil {
@@ -123,7 +123,7 @@ func (s *Suite) TestDetect(t *testing.T) {
 // repo root returns a structured error, not empty output or a panic.
 // Failure prevented: adapter silently returns empty result for bad repoRoot,
 // causing session recording to fail without any error message.
-func (s *Suite) TestFindSessionBadRepoRoot(t *testing.T) {
+func (s *Suite) TestFindSessionBadRepoRoot(t TestContext) {
 	stdout, stderr, err := s.execOnceAllowError(t, "find-session",
 		"--repo-root", "/nonexistent/path/compliance-test",
 		"--agent-id", s.AgentID,
@@ -171,12 +171,9 @@ type serveSession struct {
 	enc    *ndjson.Encoder
 }
 
-func (s *Suite) startServe(t *testing.T) *serveSession {
+func (s *Suite) startServe(t TestContext) *serveSession {
 	t.Helper()
-	cmd := exec.Command(s.Binary, "--serve")
-	cmd.Env = append(os.Environ(),
-		fmt.Sprintf("OX_PROTOCOL_VERSION=%d", adapterprotocol.ProtocolVersion),
-	)
+	cmd := envutil.SafeCommand(s.Binary, "--serve")
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -197,7 +194,7 @@ func (s *Suite) startServe(t *testing.T) *serveSession {
 	t.Cleanup(func() {
 		stdin.Close()
 		cmd.Process.Kill()
-		cmd.Wait()
+		_ = cmd.Wait()
 	})
 
 	return &serveSession{
@@ -208,14 +205,14 @@ func (s *Suite) startServe(t *testing.T) *serveSession {
 	}
 }
 
-func (ss *serveSession) send(t *testing.T, req adapterprotocol.Request) {
+func (ss *serveSession) send(t TestContext, req adapterprotocol.Request) {
 	t.Helper()
 	if err := ss.enc.Encode(req); err != nil {
 		t.Fatalf("send request: %v", err)
 	}
 }
 
-func (ss *serveSession) read(t *testing.T) adapterprotocol.Response {
+func (ss *serveSession) read(t TestContext) adapterprotocol.Response {
 	t.Helper()
 	if !ss.stdout.Scan() {
 		err := ss.stdout.Err()
@@ -234,7 +231,7 @@ func (ss *serveSession) read(t *testing.T) adapterprotocol.Response {
 // readWithTimeout reads from stdout with a deadline. Returns the raw bytes
 // or an error if the timeout expires. Useful for reading push events that
 // may arrive at unpredictable times.
-func (ss *serveSession) readWithTimeout(t *testing.T, timeout time.Duration) ([]byte, error) {
+func (ss *serveSession) readWithTimeout(t TestContext, timeout time.Duration) ([]byte, error) {
 	t.Helper()
 	type scanResult struct {
 		data []byte
@@ -270,7 +267,7 @@ func (ss *serveSession) wait() error {
 }
 
 // TestServeStartup verifies the adapter can start in serve mode.
-func (s *Suite) TestServeStartup(t *testing.T) {
+func (s *Suite) TestServeStartup(t TestContext) {
 	ss := s.startServe(t)
 	// send shutdown immediately to verify clean startup/shutdown cycle
 	ss.send(t, adapterprotocol.Request{ID: 1, Method: adapterprotocol.MethodShutdown})
@@ -281,7 +278,7 @@ func (s *Suite) TestServeStartup(t *testing.T) {
 }
 
 // TestServeShutdown verifies the adapter exits cleanly after shutdown.
-func (s *Suite) TestServeShutdown(t *testing.T) {
+func (s *Suite) TestServeShutdown(t TestContext) {
 	ss := s.startServe(t)
 	ss.send(t, adapterprotocol.Request{ID: 1, Method: adapterprotocol.MethodShutdown})
 	resp := ss.read(t)
@@ -296,7 +293,7 @@ func (s *Suite) TestServeShutdown(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		ss.stdin.Close()
-		ss.wait()
+		_ = ss.wait()
 		close(done)
 	}()
 	select {
@@ -307,7 +304,7 @@ func (s *Suite) TestServeShutdown(t *testing.T) {
 }
 
 // TestServeUnknownMethod verifies unknown methods return method_not_found.
-func (s *Suite) TestServeUnknownMethod(t *testing.T) {
+func (s *Suite) TestServeUnknownMethod(t TestContext) {
 	ss := s.startServe(t)
 
 	ss.send(t, adapterprotocol.Request{ID: 5, Method: "some-future-method", Params: json.RawMessage(`{}`)})
@@ -318,6 +315,7 @@ func (s *Suite) TestServeUnknownMethod(t *testing.T) {
 	}
 	if resp.Error == nil {
 		t.Fatal("expected error for unknown method")
+		return
 	}
 	if resp.Error.Code != adapterprotocol.ErrCodeMethodNotFound {
 		t.Errorf("error code = %q, want %q", resp.Error.Code, adapterprotocol.ErrCodeMethodNotFound)
@@ -332,7 +330,7 @@ func (s *Suite) TestServeUnknownMethod(t *testing.T) {
 
 // TestSpawnSubagent verifies the adapter can spawn a subagent worker and
 // that the worker eventually sends a completion or failure event.
-func (s *Suite) TestSpawnSubagent(t *testing.T) {
+func (s *Suite) TestSpawnSubagent(t TestContext) {
 	ss := s.startServe(t)
 
 	workerID := "w-compliance-0001"
@@ -419,7 +417,7 @@ func (s *Suite) TestSpawnSubagent(t *testing.T) {
 }
 
 // TestSubagentStatus verifies the adapter returns valid status after spawning.
-func (s *Suite) TestSubagentStatus(t *testing.T) {
+func (s *Suite) TestSubagentStatus(t TestContext) {
 	ss := s.startServe(t)
 
 	workerID := "w-compliance-0002"
@@ -492,12 +490,12 @@ func (s *Suite) TestSubagentStatus(t *testing.T) {
 	// clean up
 	ss.send(t, adapterprotocol.Request{ID: 99, Method: adapterprotocol.MethodShutdown})
 	// drain remaining events/responses
-	ss.readWithTimeout(t, 2*time.Second)
+	_, _ = ss.readWithTimeout(t, 2*time.Second)
 }
 
 // TestCancelSubagent verifies the adapter can cancel a running worker and
 // that a failed event with exit_reason "canceled" is emitted.
-func (s *Suite) TestCancelSubagent(t *testing.T) {
+func (s *Suite) TestCancelSubagent(t TestContext) {
 	ss := s.startServe(t)
 
 	workerID := "w-compliance-0003"
@@ -601,12 +599,12 @@ func (s *Suite) TestCancelSubagent(t *testing.T) {
 
 	// clean up
 	ss.send(t, adapterprotocol.Request{ID: 99, Method: adapterprotocol.MethodShutdown})
-	ss.readWithTimeout(t, 2*time.Second)
+	_, _ = ss.readWithTimeout(t, 2*time.Second)
 }
 
 // TestSpawnSubagentMethodNotFound verifies adapters without subagent_controller
 // capability return method_not_found for subagent methods.
-func (s *Suite) TestSpawnSubagentMethodNotFound(t *testing.T) {
+func (s *Suite) TestSpawnSubagentMethodNotFound(t TestContext) {
 	ss := s.startServe(t)
 
 	params, _ := json.Marshal(adapterprotocol.SpawnSubagentParams{
@@ -624,6 +622,7 @@ func (s *Suite) TestSpawnSubagentMethodNotFound(t *testing.T) {
 	}
 	if resp.Error == nil {
 		t.Fatal("expected error for spawn-subagent on adapter without capability")
+		return
 	}
 	if resp.Error.Code != adapterprotocol.ErrCodeMethodNotFound {
 		t.Errorf("error code = %q, want %q", resp.Error.Code, adapterprotocol.ErrCodeMethodNotFound)
@@ -636,16 +635,14 @@ func (s *Suite) TestSpawnSubagentMethodNotFound(t *testing.T) {
 
 // --- Helpers ---
 
-func (s *Suite) execOnce(t *testing.T, subcommand string, args ...string) []byte {
+func (s *Suite) execOnce(t TestContext, subcommand string, args ...string) []byte {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	cmdArgs := append([]string{subcommand}, args...)
 	cmd := exec.CommandContext(ctx, s.Binary, cmdArgs...)
-	cmd.Env = append(os.Environ(),
-		fmt.Sprintf("OX_PROTOCOL_VERSION=%d", adapterprotocol.ProtocolVersion),
-	)
+	cmd.Env = envutil.SanitizedEnv(os.Environ(), nil)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -660,16 +657,14 @@ func (s *Suite) execOnce(t *testing.T, subcommand string, args ...string) []byte
 
 // execOnceAllowError runs a one-shot subcommand, returning stdout, stderr,
 // and any execution error. Unlike execOnce, it does not fatal on non-zero exit.
-func (s *Suite) execOnceAllowError(t *testing.T, subcommand string, args ...string) (stdout, stderr []byte, err error) {
+func (s *Suite) execOnceAllowError(t TestContext, subcommand string, args ...string) (stdout, stderr []byte, err error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	cmdArgs := append([]string{subcommand}, args...)
 	cmd := exec.CommandContext(ctx, s.Binary, cmdArgs...)
-	cmd.Env = append(os.Environ(),
-		fmt.Sprintf("OX_PROTOCOL_VERSION=%d", adapterprotocol.ProtocolVersion),
-	)
+	cmd.Env = envutil.SanitizedEnv(os.Environ(), nil)
 
 	var stdoutBuf, stderrBuf bytes.Buffer
 	cmd.Stdout = &stdoutBuf
@@ -680,7 +675,7 @@ func (s *Suite) execOnceAllowError(t *testing.T, subcommand string, args ...stri
 }
 
 // hasCapability checks if the adapter under test declares a given capability.
-func (s *Suite) hasCapability(t *testing.T, cap string) bool {
+func (s *Suite) hasCapability(t TestContext, cap string) bool {
 	t.Helper()
 	out := s.execOnce(t, "info")
 	var resp adapterprotocol.InfoResponse
