@@ -36,7 +36,6 @@ export interface PointerLayer {
 // that never renders. anchorText leaves out the same.
 const SKIP = '.rev-glyph, script, style, noscript, template';
 const STEP = 33; // ms between captures of a moving pointer (about 30 a second)
-const TRAIL_MS = 200; // ms of path each share carries: at 30 shares a second it covers several lost ones
 const NOWHERE = '[null,null]'; // no pointer over the document, as share() remembers it
 const REHASH_EVERY = 250; // ms: the most often a plan that keeps changing has its anchors hashed again
 const SETTLE = 24; // px: a pointer at rest further than this from where its words are here was sent from another layout, and moves to its words
@@ -139,7 +138,7 @@ export function trailer() {
   return {
     /** A pointer sample; record thins them, so a fast mouse still fills the whole window. */
     add(x: number, y: number, t: number): void {
-      record(raw, { x, y, t }, TRAIL_MS);
+      record(raw, { x, y, t });
     },
     /**
      * The stamp for at, located from the sample `now`: its time, and the
@@ -152,7 +151,7 @@ export function trailer() {
      * holds the earlier sends.
      */
     stamp(at: PointerAt, now: { x: number; y: number; t: number }, box: PageBox): Stamp | null {
-      record(raw, now, TRAIL_MS);
+      record(raw, now);
       if (runOf(at) !== run) {
         raw.splice(0, raw.length - 1);
         run = runOf(at);

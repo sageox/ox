@@ -132,7 +132,7 @@ test('a fast mouse still sends the whole window of motion, in at most TRAIL_MAX 
   for (let t = 1; t <= 2000; t += 1) tr.add(t, 100, t); // a 1000 Hz mouse
   const s = tr.stamp({ anchor: A, x: 0.5, y: 0.5 }, { x: 2000, y: 100, t: 2000 }, { left: 0, top: 0, width: 4000, height: 200 });
   assert.ok(s.trail.length <= TRAIL_MAX, s.trail.length + ' samples');
-  assert.ok(s.trail[0][2] >= 200 - 50, 'reaches back ' + s.trail[0][2] + ' ms');
+  assert.ok(s.trail[0][2] >= TRAIL_KEEP - 50, 'reaches back ' + s.trail[0][2] + ' ms');
 });
 
 test('a stamped pointer is placed from playback: it moves every frame, never hops to each send', () => {

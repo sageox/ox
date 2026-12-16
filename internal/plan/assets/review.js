@@ -983,7 +983,6 @@
   // src/pointer.ts
   var SKIP = ".rev-glyph, script, style, noscript, template";
   var STEP = 33;
-  var TRAIL_MS = 200;
   var NOWHERE = "[null,null]";
   var REHASH_EVERY = 250;
   var SETTLE2 = 24;
@@ -1056,7 +1055,7 @@
     return {
       /** A pointer sample; record thins them, so a fast mouse still fills the whole window. */
       add(x, y, t) {
-        record(raw, { x, y, t }, TRAIL_MS);
+        record(raw, { x, y, t });
       },
       /**
        * The stamp for at, located from the sample `now`: its time, and the
@@ -1069,7 +1068,7 @@
        * holds the earlier sends.
        */
       stamp(at, now, box2) {
-        record(raw, now, TRAIL_MS);
+        record(raw, now);
         if (runOf(at) !== run) {
           raw.splice(0, raw.length - 1);
           run = runOf(at);

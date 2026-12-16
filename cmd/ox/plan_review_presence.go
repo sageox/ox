@@ -39,8 +39,10 @@ const presenceMaxEvent = 256 << 10
 // Timings; variables so tests can shorten them.
 var (
 	// presenceMoveEvery is the most often one page's pointer is sent to the
-	// service: a moving pointer is coalesced to its latest place.
-	presenceMoveEvery = 200 * time.Millisecond
+	// service: a moving pointer is coalesced to its latest place. About 30 a
+	// second, the review page's own send rate: remote playback waits for the
+	// next move, so a slower relay adds its whole interval to the lag.
+	presenceMoveEvery = 33 * time.Millisecond
 	// A dropped connection is joined again after presenceRetryFirst, doubling
 	// to presenceRetryMax while it keeps failing.
 	presenceRetryFirst = time.Second
