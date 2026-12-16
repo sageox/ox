@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sageox/ox/pkg/adapterprotocol"
 )
@@ -56,6 +57,21 @@ func contents(entries []RawEntry) string {
 		out = append(out, e.Content)
 	}
 	return strings.Join(out, ",")
+}
+
+func TestReadForRecordingPassesStartOnlyToCodex(t *testing.T) {
+	start := time.Date(2026, 12, 1, 12, 0, 0, 123456789, time.UTC)
+	for _, name := range []string{"codex", "claude-code"} {
+		want := ""
+		if name == "codex" {
+			want = "--recording-start 2026-12-01T12:00:00.123456789Z"
+		}
+		ea, _ := pagingAdapter(t, name, `42) shift 5; [ "$*" = "`+want+`" ] || exit 1; `+page("result", "90")+";;")
+		entries, next, err := ReadForRecording(ea, transcriptOfSize(t, 90), 42, start)
+		if err != nil || contents(entries) != "result" || next != 90 {
+			t.Fatalf("%s read = %q to %d, error %v", name, contents(entries), next, err)
+		}
+	}
 }
 
 // One ReadFromOffset is what a stop, a recovery and a finalize make, so a

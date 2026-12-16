@@ -128,7 +128,7 @@ func TestInstallAgentHooksDevin(t *testing.T) {
 	want := devinConfigPath(root)
 	devin := map[string]bool{"devin": true}
 
-	installed := installAgentHooks(root, false, devin)
+	installed, _ := installAgentHooks(root, false, devin)
 	if !slices.Contains(installed, want) {
 		t.Fatalf("first install must report %s, got %v", want, installed)
 	}
@@ -136,7 +136,7 @@ func TestInstallAgentHooksDevin(t *testing.T) {
 		t.Fatal("plugin not written")
 	}
 
-	if again := installAgentHooks(root, false, devin); slices.Contains(again, want) {
+	if again, _ := installAgentHooks(root, false, devin); slices.Contains(again, want) {
 		t.Fatalf("re-install must be a no-op, got %v", again)
 	}
 
@@ -147,7 +147,7 @@ func TestInstallAgentHooksDevin(t *testing.T) {
 	if err := os.WriteFile(devinConfigPath(broken), []byte(`{not json`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := installAgentHooks(broken, false, devin); slices.Contains(got, devinConfigPath(broken)) {
+	if got, _ := installAgentHooks(broken, false, devin); slices.Contains(got, devinConfigPath(broken)) {
 		t.Fatalf("invalid config must not be reported as installed, got %v", got)
 	}
 }

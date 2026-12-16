@@ -184,6 +184,13 @@ type OpenSessionRequest struct {
 	// client older than the field, so ox sends it only when false. The server
 	// then refuses every note to the layer and the web offers no note box.
 	AcceptsNotes *bool `json:"accepts_notes,omitempty"`
+	// QualityCategory is ox's quality verdict on the whole session
+	// (CloseRequest.QualityCategory's values), optional. An AI teammate's
+	// every open, a repeat included, is refused feature_off unless it is
+	// share, and nothing is created: a teammate's session is stored only
+	// once ox judged it worth sharing. A person's open ignores it. Never
+	// stored: usefulness still comes from the close.
+	QualityCategory string `json:"quality_category,omitempty"`
 }
 
 // SessionStatus is a streamed session's lifecycle as readers see it.
@@ -269,6 +276,11 @@ type CloseRequest struct {
 	// Summary is the client-written session summary (markdown), optional.
 	// Client-first: the server generates one only when it is missing.
 	Summary string `json:"summary,omitempty"`
+	// QualityCategory is the quality category of ox's session summary
+	// (share|skip), optional. The server takes a known one as the session's
+	// usefulness; an unknown value is ignored, never refused. A repeated close
+	// may carry it, so ox can send it once its summary is ready.
+	QualityCategory string `json:"quality_category,omitempty"`
 }
 
 // MaxSummaryBytes caps CloseRequest.Summary.

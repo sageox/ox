@@ -459,6 +459,49 @@ func (d *Daemon) Start() error {
 
 	d.logger.Info("daemon starting", "ledger", d.config.LedgerPath, "version", Version())
 
+	// register in daemon registry for multi-daemon support
+	// use ProjectRoot (the actual workspace), not LedgerPath
+	// NOTE: must happen BEFORE StabilizeCWD() which changes cwd to $HOME
+	workspacePath := d.config.ProjectRoot
+	if workspacePath == "" {
+		d.logger.Warn("daemon config missing ProjectRoot, falling back to cwd")
+		workspacePath, _ = os.Getwd()
+	}
+	// cache for later use (after StabilizeCWD, os.Getwd returns $HOME)
+	d.cachedWorkspacePath = workspacePath
+
+	// Self-heal "init was reverted from git" before we cache the workspace ID.
+	// If .sageox/config.json is missing but the surviving local state still
+	// encodes a repo_id (config.local.toml ledger path or .repo_<uuid> marker),
+	// write it back so RegisterDaemon → CurrentWorkspaceID picks the
+	// repo-id-derived workspace_id the CLI will also compute. Without this,
+	// the daemon registers under a path-hash workspace_id the CLI provably
+	// cannot recompute, and every IPC call sees "daemon unavailable".
+	if backfilled, err := config.BackfillProjectConfigFromLocalState(workspacePath); err != nil {
+		d.logger.Warn("config.json backfill failed", "error", err, "workspace", workspacePath)
+	} else if backfilled {
+		d.logger.Info("recovered .sageox/config.json from local state",
+			"workspace", workspacePath,
+			"reason", "init artifacts likely reverted from git")
+	}
+
+	// Prove, then claim (sageox/ox#2081). The registry entry, PID file and
+	// socket path are how a running daemon learns it was replaced, so a daemon
+	// that cannot serve must touch none of them. One spawned inside an AI
+	// coworker's sandbox registered first, then could neither bind nor write
+	// the Ledger, and the healthy daemon shut down as "superseded".
+	listener, err := d.proveCanServe()
+	if err != nil {
+		d.logger.Error("daemon cannot serve this workspace from here, exiting without claiming it",
+			"workspace", workspacePath, "ledger", d.config.LedgerPath, "error", err)
+		d.mu.Lock()
+		d.running = false
+		cancel := d.cancel
+		d.mu.Unlock()
+		cancel()
+		return fmt.Errorf("daemon cannot serve workspace %s: %w", workspacePath, err)
+	}
+
 	// Memory footprint: CodeDB indexing is allocation-heavy (tree-sitter parsing
 	// churns multiple GB). At the default GOGC=100 the heap grows to ~2x live
 	// before a collection, which roughly doubled the daemon's RSS high-water
@@ -488,32 +531,6 @@ func (d *Daemon) Start() error {
 		d.logger.Warn("failed to write pid file", "error", err)
 	}
 
-	// register in daemon registry for multi-daemon support
-	// use ProjectRoot (the actual workspace), not LedgerPath
-	// NOTE: must happen BEFORE StabilizeCWD() which changes cwd to $HOME
-	workspacePath := d.config.ProjectRoot
-	if workspacePath == "" {
-		d.logger.Warn("daemon config missing ProjectRoot, falling back to cwd")
-		workspacePath, _ = os.Getwd()
-	}
-	// cache for later use (after StabilizeCWD, os.Getwd returns $HOME)
-	d.cachedWorkspacePath = workspacePath
-
-	// Self-heal "init was reverted from git" before we cache the workspace ID.
-	// If .sageox/config.json is missing but the surviving local state still
-	// encodes a repo_id (config.local.toml ledger path or .repo_<uuid> marker),
-	// write it back so RegisterDaemon → CurrentWorkspaceID picks the
-	// repo-id-derived workspace_id the CLI will also compute. Without this,
-	// the daemon registers under a path-hash workspace_id the CLI provably
-	// cannot recompute, and every IPC call sees "daemon unavailable".
-	if backfilled, err := config.BackfillProjectConfigFromLocalState(workspacePath); err != nil {
-		d.logger.Warn("config.json backfill failed", "error", err, "workspace", workspacePath)
-	} else if backfilled {
-		d.logger.Info("recovered .sageox/config.json from local state",
-			"workspace", workspacePath,
-			"reason", "init artifacts likely reverted from git")
-	}
-
 	if err := RegisterDaemon(workspacePath, Version()); err != nil {
 		d.logger.Warn("failed to register daemon", "error", err)
 	}
@@ -528,6 +545,7 @@ func (d *Daemon) Start() error {
 	// initialized below, so all methods guard against nil receivers.
 	d.service = &daemonServiceImpl{d}
 	d.server = NewServerWithService(d.logger, d.service)
+	d.server.adoptListener(listener)
 
 	setupDuration := d.initComponents()
 
@@ -1098,15 +1116,29 @@ const startupStuckThreshold = 3 * time.Minute
 // repo_id to handle workspace ID drift between binary versions (e.g., when the
 // workspace ID computation changes but an older daemon is still running).
 func resolveSocketPath() string {
-	sock := SocketPath()
+	return resolveSocketPathForRepo("")
+}
+
+// resolveSocketPathForRepo returns the socket path for repoRoot's running
+// daemon. When repoRoot is empty it falls back to the current working directory
+// (and config.FindProjectRoot), preserving resolveSocketPath's behavior.
+func resolveSocketPathForRepo(repoRoot string) string {
+	var sock, dir string
+	if repoRoot != "" {
+		sock = SocketPathForWorkspace(RepoBasedWorkspaceID(repoRoot))
+		dir = repoRoot
+	} else {
+		sock = SocketPath()
+	}
 	if _, err := os.Stat(sock); err == nil {
-		return sock // fast path: current workspace socket exists
+		return sock // fast path: workspace socket exists
 	}
 
-	// Socket missing for current workspace ID — check registry for a daemon
+	// Socket missing for workspace ID — check registry for a daemon
 	// registered under the same repo_id with a different workspace ID.
-	// Use config.FindProjectRoot() so subdirectory invocations find the config.
-	dir := config.FindProjectRoot()
+	if dir == "" {
+		dir = config.FindProjectRoot()
+	}
 	if dir == "" {
 		return sock
 	}
@@ -1114,7 +1146,7 @@ func resolveSocketPath() string {
 	if info := FindDaemonForRepo(repoID); info != nil {
 		if _, err := os.Stat(info.SocketPath); err == nil {
 			slog.Debug("resolved daemon via registry fallback",
-				"computed_workspace", CurrentWorkspaceID(),
+				"workspace_dir", dir,
 				"registry_workspace", info.WorkspaceID,
 				"repo_id", repoID)
 			return info.SocketPath
@@ -1142,9 +1174,12 @@ func pidForSocket(socketPath string) int {
 // This is the canonical way to check daemon status — prefer it over
 // the boolean helpers IsRunning/IsStarting, which are thin wrappers.
 func GetState() DaemonState {
+	return getState(resolveSocketPath(), PidPath())
+}
+
+func getState(socketPath, pidPath string) DaemonState {
 	// IPC ping is the authoritative check for a fully-running daemon.
 	// Uses resolveSocketPath to handle workspace ID drift across binary versions.
-	socketPath := resolveSocketPath()
 	client := &Client{socketPath: socketPath, timeout: 2 * time.Second}
 	if client.Ping() == nil {
 		return DaemonStateRunning
@@ -1156,20 +1191,21 @@ func GetState() DaemonState {
 	// Cross-check with the registry: a stale socket from an ungraceful exit is NOT running.
 	if _, err := os.Stat(socketPath); err == nil {
 		if pid := pidForSocket(socketPath); pid > 0 {
-			if proc, pErr := os.FindProcess(pid); pErr == nil {
-				if proc.Signal(syscall.Signal(0)) == nil {
-					return DaemonStateRunning
-				}
-				// Registry positively identified a dead owner — safe to remove stale socket.
-				_ = os.Remove(socketPath)
+			// processAlive reads EPERM as alive: a sandboxed caller may not
+			// signal the daemon, and calling that "dead" deleted a healthy
+			// daemon's socket (sageox/ox#2081).
+			if processAlive(pid) {
+				return DaemonStateRunning
 			}
+			// Registry positively identified a dead owner — safe to remove stale socket.
+			_ = os.Remove(socketPath)
 		}
 		// pid == 0 means registry entry missing or unreadable — don't remove the socket
 		// since we can't confirm the owner is gone; treat as unknown state.
 	}
 
 	// No socket — check whether a process is alive via PID file.
-	data, err := os.ReadFile(PidPath())
+	data, err := os.ReadFile(pidPath)
 	if err != nil {
 		return DaemonStateStopped
 	}
@@ -1177,17 +1213,13 @@ func GetState() DaemonState {
 	if _, err := fmt.Sscanf(string(data), "%d", &pid); err != nil {
 		return DaemonStateStopped
 	}
-	proc, err := os.FindProcess(pid)
-	if err != nil {
-		return DaemonStateStopped
-	}
-	if proc.Signal(syscall.Signal(0)) != nil {
+	if !processAlive(pid) {
 		return DaemonStateStopped // process is dead
 	}
 
 	// Process is alive but no socket yet (still initializing).
 	// Use PID file mtime to distinguish legitimate startup from stuck.
-	if info, err := os.Stat(PidPath()); err == nil {
+	if info, err := os.Stat(pidPath); err == nil {
 		if time.Since(info.ModTime()) > startupStuckThreshold {
 			return DaemonStateStuck
 		}
@@ -1556,6 +1588,11 @@ func (d *Daemon) initComponents() time.Duration {
 		d.sessionWatcher.SetLiveDrainer(func(sessionDir string) {
 			d.liveSessions.Spooled(d.ctx, sessionDir)
 		})
+		if d.sessionFinalizeHandler != nil {
+			d.sessionFinalizeHandler.SetLiveVerdict(func(dir, sessionID, category string) error {
+				return d.liveSessions.RecordVerdict(d.ctx, dir, sessionID, category)
+			})
+		}
 	}
 
 	return time.Since(startSetup)
@@ -2417,9 +2454,9 @@ func (s *daemonServiceImpl) commitMurmur(ctx context.Context, payload MurmurPayl
 	}
 	if err := writeAndCommitMurmur(ctx, payload.TargetDir, payload); err != nil {
 		if errors.Is(err, errMurmurWorkspaceBusy) {
-			// IPC already acknowledged the publish. Use the existing cache
+			// IPC already acknowledged the publish. Use the pending outbox
 			// fallback so a concurrent checkout swap cannot discard the entry.
-			return writeOutboxMurmur(murmurOutboxCacheDir(murmurOutboxTarget(payload.TargetDir)), payload)
+			return WritePendingOutboxMurmur(payload.TargetDir, payload)
 		}
 		return err
 	}

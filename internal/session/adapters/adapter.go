@@ -37,6 +37,10 @@ type SessionLookup struct {
 	AgentID        string    // agent identifier (required)
 	Since          time.Time // filter to sessions created after this time (required)
 	AgentSessionID string    // adapter-native session UUID if known (optional)
+	// StartedAt is when the recording began (optional): an adapter that judges
+	// a transcript's ownership judges only what the recording can capture, what
+	// was written after it. The zero time judges the whole transcript.
+	StartedAt time.Time
 }
 
 // Validate checks that SessionLookup fields are well-formed.
@@ -153,6 +157,12 @@ type IncrementalReader interface {
 var (
 	registry   = make(map[string]Adapter)
 	registryMu sync.RWMutex
+
+	// named holds the adapters GetAdapter found by binary name
+	// (findNamedExternalAdapter), keyed by the name asked for. They stay out
+	// of the registry, which DetectAdapter and ListAdapters read: what those
+	// see must not depend on which adapter the process asked for first.
+	named = make(map[string]Adapter)
 )
 
 // Register adds an adapter to the registry
@@ -254,6 +264,10 @@ var adapterAliases = map[string]string{
 	"goose":           "goose",
 	"kiro":            "generic",
 	"droid":           "droid",
+	"antigravity":     "antigravity",
+	"agy":             "antigravity",
+	"antigravity-cli": "antigravity",
+	"antigravity cli": "antigravity",
 }
 
 // GetAdapter returns a specific adapter by name.
@@ -263,6 +277,13 @@ var adapterAliases = map[string]string{
 // Returns ErrAdapterNotFound if no adapter with that name is registered.
 func GetAdapter(name string) (Adapter, error) {
 	if a := lookupAdapter(name); a != nil {
+		return a, nil
+	}
+
+	// Discovery runs info on every adapter binary, a subprocess each, and
+	// GetAdapter runs on every hook that captures: ask the binary named for
+	// the adapter first.
+	if a := findNamedExternalAdapter(name); a != nil {
 		return a, nil
 	}
 
@@ -313,6 +334,7 @@ func ResetRegistry() {
 	registryMu.Lock()
 	defer registryMu.Unlock()
 	registry = make(map[string]Adapter)
+	named = make(map[string]Adapter)
 }
 
 // Unregister removes a specific adapter from the registry by name.
@@ -321,4 +343,9 @@ func Unregister(name string) {
 	registryMu.Lock()
 	defer registryMu.Unlock()
 	delete(registry, name)
+	for key, a := range named {
+		if key == name || a.Name() == name {
+			delete(named, key)
+		}
+	}
 }

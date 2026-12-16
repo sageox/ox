@@ -1703,18 +1703,32 @@ func (s *Server) mustCallbackService(method string) *CallbackService {
 	return s.svc
 }
 
+// adoptListener hands the server a socket the daemon already bound, so Start
+// serves it instead of binding again. The daemon binds before it registers
+// (sageox/ox#2081): a daemon that cannot bind must never claim the workspace.
+func (s *Server) adoptListener(l net.Listener) {
+	s.mu.Lock()
+	s.listener = l
+	s.mu.Unlock()
+}
+
 // Start starts the IPC server.
 func (s *Server) Start(ctx context.Context) error {
 	socketPath := SocketPath()
 
-	listener, err := listen(socketPath)
-	if err != nil {
-		return fmt.Errorf("listen: %w", err)
-	}
-
 	s.mu.Lock()
-	s.listener = listener
+	listener := s.listener
 	s.mu.Unlock()
+	if listener == nil {
+		bound, err := listen(socketPath)
+		if err != nil {
+			return fmt.Errorf("listen: %w", err)
+		}
+		listener = bound
+		s.mu.Lock()
+		s.listener = listener
+		s.mu.Unlock()
+	}
 
 	s.logger.Info("ipc server started", "socket", socketPath)
 
@@ -1939,6 +1953,16 @@ func NewClientForCurrentRepo() *Client {
 func NewClientForCurrentRepoWithTimeout(timeout time.Duration) *Client {
 	return &Client{
 		socketPath: resolveSocketPath(),
+		timeout:    timeout,
+	}
+}
+
+// NewClientForRepoWithTimeout creates an IPC client bound explicitly to
+// repoRoot's daemon (rather than the process working directory). When repoRoot
+// is empty it behaves identically to NewClientForCurrentRepoWithTimeout.
+func NewClientForRepoWithTimeout(repoRoot string, timeout time.Duration) *Client {
+	return &Client{
+		socketPath: resolveSocketPathForRepo(repoRoot),
 		timeout:    timeout,
 	}
 }

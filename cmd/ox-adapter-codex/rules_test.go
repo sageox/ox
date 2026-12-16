@@ -6,18 +6,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// Codex's default sandbox blocks the writes ox makes to ~/.local/share/sageox
-// and .sageox/agent_instances, so recording worked on some runs and failed on
-// others. A command rule lets those few ox commands run outside the sandbox.
-// Failure prevented: a coworker on Codex gets sessions that record or not at
-// random, with no sign why.
 
 // isolateHome points every home lookup at a temp directory, on Windows too
 // (os.UserHomeDir reads USERPROFILE there), and clears CODEX_HOME, so a test
@@ -35,6 +30,12 @@ func rulesPath(repoRoot string) string {
 	return filepath.Join(repoRoot, codexProjectPath, codexRulesDir, codexRulesFile)
 }
 
+func writeLegacyRules(t *testing.T, path string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(legacyCodexRules), 0o600))
+}
+
 func installProject(t *testing.T, repoRoot string) *adapterprotocol.InstallHooksResponse {
 	t.Helper()
 	resp, err := handleInstallHooks(adapterprotocol.HookParams{RepoRoot: repoRoot, Scope: "project"})
@@ -42,89 +43,85 @@ func installProject(t *testing.T, repoRoot string) *adapterprotocol.InstallHooks
 	return resp
 }
 
-func TestInstallHooks_WritesTheCommandRulesAndReportsThemForStaging(t *testing.T) {
-	repoRoot := t.TempDir()
-
-	resp := installProject(t, repoRoot)
-
-	data, err := os.ReadFile(rulesPath(repoRoot))
-	require.NoError(t, err)
-	rules := string(data)
-	assert.Contains(t, rules, codexRulesMarker)
-	assert.Contains(t, rules, `["ox", "agent", "prime"]`)
-	// Priming asks first. Nothing here may allow a command outright: `ox murmur`
-	// reaches `delete` through flags placed before the subcommand, and priming
-	// rewrites a file inside a workspace the agent controls.
-	assert.NotContains(t, rules, `decision = "allow"`)
-	assert.NotContains(t, rules, `pattern = ["ox", "murmur"`)
-	// ids sit in the third word of every other `ox agent` command and a rule
-	// cannot wildcard them; a broad `ox agent` prefix would also approve
-	// `session delete`, so it must not appear
-	assert.NotContains(t, rules, `pattern = ["ox", "agent"]`)
-	assert.NotContains(t, rules, `pattern = ["ox", "session"`)
-	// init stages and rolls back what the adapter reports
-	assert.Contains(t, resp.FilesWritten, rulesPath(repoRoot))
-	assert.Contains(t, resp.FilesWritten, filepath.Join(repoRoot, codexProjectPath, codexHooksFileName))
+// A forced prompt blocks even a standalone prime when approval_policy is never.
+// Installing hooks must not decide which commands can leave the sandbox.
+func TestInstallHooks_LeavesCommandPolicyToCodex(t *testing.T) {
+	for _, scope := range []string{"project", "user"} {
+		t.Run(scope, func(t *testing.T) {
+			home := isolateHome(t)
+			params := adapterprotocol.HookParams{RepoRoot: t.TempDir(), Scope: scope}
+			root := params.RepoRoot
+			if scope == "user" {
+				root = home
+			}
+			resp, err := handleInstallHooks(params)
+			require.NoError(t, err)
+			assert.Equal(t, []string{filepath.Join(root, ".codex", "hooks.json")}, resp.FilesWritten)
+			assert.NoDirExists(t, filepath.Dir(rulesPath(root)))
+		})
+	}
 }
 
-func TestInstallHooks_UserScopeWritesUnderTheCodexHome(t *testing.T) {
-	home := isolateHome(t)
+// A legacy prompt can outlive perfectly current hooks. Doctor should locate
+// the exact stock file, never turn the warning into a full auto-reinstall.
+func TestInstallHooks_RetiresManagedPrimePrompt(t *testing.T) {
+	for _, scope := range []string{"project", "user"} {
+		t.Run(scope, func(t *testing.T) {
+			fakeCodexOnPath(t)
+			home := os.Getenv("HOME")
+			codexHome := t.TempDir()
+			t.Setenv("CODEX_HOME", codexHome)
+			params := adapterprotocol.HookParams{RepoRoot: t.TempDir(), Scope: scope}
+			path := rulesPath(params.RepoRoot)
+			if scope == "user" {
+				path = filepath.Join(codexHome, "rules", codexRulesFile)
+			}
+			_, err := handleInstallHooks(params)
+			require.NoError(t, err)
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+			old := strings.ReplaceAll(legacyCodexRules, "\r\n", "\n")
+			old = strings.ReplaceAll(old, "\n", "\r\n")
+			require.NoError(t, os.WriteFile(path, []byte(old), 0o600))
 
-	resp, err := handleInstallHooks(adapterprotocol.HookParams{Scope: "user"})
-	require.NoError(t, err)
+			probe := adapterprotocol.DiagnoseParams{RepoRoot: params.RepoRoot, Scope: "project"}
+			before, err := handleDiagnose(probe)
+			require.NoError(t, err)
+			require.Len(t, before.Issues, 2)
+			issue := before.Issues[0]
+			assert.Equal(t, "codex:prime-prompt-"+scope, issue.Slug)
+			assert.Contains(t, issue.Detail, path)
+			assert.Empty(t, issue.Fix)
+			assert.Empty(t, issue.FixArgv)
+			assert.False(t, issue.FixSafe)
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, old, string(data), "diagnosis must be read-only")
 
-	want := filepath.Join(home, ".codex", codexRulesDir, codexRulesFile)
-	assert.FileExists(t, want)
-	assert.Contains(t, resp.FilesWritten, want)
-}
-
-// init stages what the adapter reports, so an install that finds the rules
-// already current must still report them: a file created by an earlier
-// `ox integrate install --codex` and never committed would otherwise stay
-// out of the commit. Init snapshots a pre-existing file so a failed run
-// restores it instead of deleting it.
-func TestInstallHooks_ReportsTheRulesEveryTimeSoInitStagesThem(t *testing.T) {
-	repoRoot := t.TempDir()
-
-	first := installProject(t, repoRoot)
-	second := installProject(t, repoRoot)
-
-	assert.Contains(t, first.FilesWritten, rulesPath(repoRoot))
-	assert.Contains(t, second.FilesWritten, rulesPath(repoRoot))
-}
-
-// Codex reads hooks and rules from CODEX_HOME when it is set. Installing them in
-// different places would report success while Codex loads neither.
-func TestInstallHooks_UserScopeKeepsHooksAndRulesTogetherUnderCodexHome(t *testing.T) {
-	home := isolateHome(t)
-	codexHome := filepath.Join(t.TempDir(), "elsewhere")
-	t.Setenv("CODEX_HOME", codexHome)
-
-	resp, err := handleInstallHooks(adapterprotocol.HookParams{Scope: "user"})
-	require.NoError(t, err)
-
-	assert.FileExists(t, filepath.Join(codexHome, codexHooksFileName))
-	assert.FileExists(t, filepath.Join(codexHome, codexRulesDir, codexRulesFile))
-	assert.NoDirExists(t, filepath.Join(home, ".codex"))
-	assert.Contains(t, resp.FilesWritten, filepath.Join(codexHome, codexHooksFileName))
-}
-
-// Codex reads user rules from CODEX_HOME when it is set.
-func TestInstallRules_UserScopeHonorsCodexHome(t *testing.T) {
-	home := isolateHome(t)
-	codexHome := filepath.Join(t.TempDir(), "elsewhere")
-	t.Setenv("CODEX_HOME", codexHome)
-
-	path, err := installRules("", "user")
-
-	require.NoError(t, err)
-	assert.Equal(t, filepath.Join(codexHome, codexRulesDir, codexRulesFile), path)
-	assert.FileExists(t, path)
-	assert.NoDirExists(t, filepath.Join(home, ".codex"))
-
-	removed, err := uninstallRules("", "user")
-	require.NoError(t, err)
-	assert.Equal(t, path, removed)
+			first, err := handleInstallHooks(params)
+			require.NoError(t, err)
+			require.Equal(t, []string{path}, first.FilesWritten)
+			data, err = os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, codexRulesContent, string(data))
+			assert.NotContains(t, string(data), "prefix_rule")
+			second, err := handleInstallHooks(params)
+			require.NoError(t, err)
+			assert.Empty(t, second.FilesWritten)
+			if scope == "project" {
+				assert.Contains(t, second.StageOnly, path)
+			} else {
+				assert.Empty(t, second.StageOnly)
+			}
+			after, err := handleDiagnose(probe)
+			require.NoError(t, err)
+			require.Len(t, after.Issues, 1)
+			assert.Equal(t, "codex:hook-readiness-"+scope, after.Issues[0].Slug, "refresh must not grant hook trust")
+			assert.NoDirExists(t, filepath.Join(home, ".codex"))
+			_, err = handleUninstallHooks(params)
+			require.NoError(t, err)
+			assert.NoFileExists(t, path)
+		})
+	}
 }
 
 // A repository can point .codex/rules anywhere, including at the user's own
@@ -140,18 +137,18 @@ func TestRules_RefuseASymlinkedRulesDirectory(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(repoRoot, codexProjectPath), 0o755))
 	require.NoError(t, os.Symlink(outside, filepath.Join(repoRoot, codexProjectPath, codexRulesDir)))
 
+	planted := filepath.Join(outside, codexRulesFile)
+	require.NoError(t, os.WriteFile(planted, []byte(legacyCodexRules), 0o644))
 	resp := installProject(t, repoRoot)
-
 	assert.True(t, resp.Installed, "the hooks still install")
-	assert.NoFileExists(t, filepath.Join(outside, codexRulesFile))
 	assert.NotContains(t, resp.FilesWritten, rulesPath(repoRoot))
 
 	// and uninstall must not delete through the link
-	planted := filepath.Join(outside, codexRulesFile)
-	require.NoError(t, os.WriteFile(planted, []byte("# "+codexRulesMarker+"\n"), 0o644))
 	_, err := handleUninstallHooks(adapterprotocol.HookParams{RepoRoot: repoRoot, Scope: "project"})
 	require.NoError(t, err)
-	assert.FileExists(t, planted)
+	got, err := os.ReadFile(planted)
+	require.NoError(t, err)
+	assert.Equal(t, legacyCodexRules, string(got))
 }
 
 func TestRules_RefuseASymlinkedRulesFile(t *testing.T) {
@@ -160,9 +157,7 @@ func TestRules_RefuseASymlinkedRulesFile(t *testing.T) {
 	}
 	repoRoot := t.TempDir()
 	victim := filepath.Join(t.TempDir(), "victim")
-	// stale but ours: without the symlink check, install would overwrite it
-	stale := "# " + codexRulesMarker + "\nstale\n"
-	require.NoError(t, os.WriteFile(victim, []byte(stale), 0o644))
+	writeLegacyRules(t, victim)
 	require.NoError(t, os.MkdirAll(filepath.Dir(rulesPath(repoRoot)), 0o755))
 	require.NoError(t, os.Symlink(victim, rulesPath(repoRoot)))
 
@@ -170,7 +165,7 @@ func TestRules_RefuseASymlinkedRulesFile(t *testing.T) {
 
 	got, err := os.ReadFile(victim)
 	require.NoError(t, err)
-	assert.Equal(t, stale, string(got))
+	assert.Equal(t, legacyCodexRules, string(got))
 }
 
 // Without a home directory a user-scope path would be relative, and the rules
@@ -182,7 +177,7 @@ func TestInstallRules_UserScopeWithoutAHomeWritesNothing(t *testing.T) {
 	t.Setenv("HOME", "")
 	t.Setenv("USERPROFILE", "")
 
-	path, err := installRules("", "user")
+	path, _, err := installRules("", "user")
 
 	require.Error(t, err)
 	assert.Empty(t, path)
@@ -194,8 +189,7 @@ func TestInstallRules_UserScopeWithoutAHomeWritesNothing(t *testing.T) {
 func TestInstallHooks_RulesRefreshLeavesNoTemporaryFiles(t *testing.T) {
 	repoRoot := t.TempDir()
 	path := rulesPath(repoRoot)
-	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	require.NoError(t, os.WriteFile(path, []byte("# "+codexRulesMarker+"\nstale\n"), 0o644))
+	writeLegacyRules(t, path)
 
 	installProject(t, repoRoot)
 
@@ -211,45 +205,38 @@ func TestInstallHooks_RulesRefreshLeavesNoTemporaryFiles(t *testing.T) {
 	assert.Equal(t, codexRulesContent, string(got))
 }
 
-func TestInstallHooks_RulesRefreshWhenStaleAndStayStableWhenCurrent(t *testing.T) {
-	repoRoot := t.TempDir()
-	path := rulesPath(repoRoot)
-	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	stale := "# " + codexRulesMarker + "\nprefix_rule(pattern = [\"ox\"], decision = \"allow\")\n"
-	require.NoError(t, os.WriteFile(path, []byte(stale), 0o644))
+// A coworker can edit the generated policy without removing its marker.
+// Neither reinstall nor uninstall may silently erase that decision.
+func TestHooks_PreserveCustomRules(t *testing.T) {
+	const mine = `prefix_rule(pattern = ["ox"], decision = "forbidden")` + "\n"
+	for name, content := range map[string]string{
+		"own file":           mine,
+		"added rule":         legacyCodexRules + mine,
+		"changed decision":   strings.Replace(legacyCodexRules, `decision = "prompt"`, `decision = "forbidden"`, 1),
+		"removed marker":     strings.SplitN(legacyCodexRules, "\n", 2)[1],
+		"edited replacement": codexRulesContent + mine,
+	} {
+		t.Run(name, func(t *testing.T) {
+			repoRoot := t.TempDir()
+			path := rulesPath(repoRoot)
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+			require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 
-	installProject(t, repoRoot)
-	first, err := os.ReadFile(path)
-	require.NoError(t, err)
-	installProject(t, repoRoot)
-	second, err := os.ReadFile(path)
-	require.NoError(t, err)
-
-	assert.Equal(t, codexRulesContent, string(first), "a stale ox-owned file must be replaced")
-	assert.Equal(t, string(first), string(second), "a second install must change nothing")
-}
-
-// The file name is ours, but a person may have put their own rules there.
-// Overwriting them would silently delete a security decision.
-func TestInstallHooks_NeverOverwritesARulesFileTheUserOwns(t *testing.T) {
-	repoRoot := t.TempDir()
-	path := rulesPath(repoRoot)
-	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	mine := "prefix_rule(pattern = [\"git\", \"status\"], decision = \"allow\")\n"
-	require.NoError(t, os.WriteFile(path, []byte(mine), 0o644))
-
-	resp := installProject(t, repoRoot)
-
-	got, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.Equal(t, mine, string(got))
-	assert.True(t, resp.Installed, "the hooks still install")
-	assert.NotContains(t, resp.FilesWritten, path)
+			resp := installProject(t, repoRoot)
+			assert.True(t, resp.Installed)
+			assert.NotContains(t, resp.FilesWritten, path)
+			_, err := handleUninstallHooks(adapterprotocol.HookParams{RepoRoot: repoRoot, Scope: "project"})
+			require.NoError(t, err)
+			got, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, content, string(got))
+		})
+	}
 }
 
 func TestUninstallHooks_RemovesOnlyTheRulesOxWrote(t *testing.T) {
 	repoRoot := t.TempDir()
-	installProject(t, repoRoot)
+	writeLegacyRules(t, rulesPath(repoRoot))
 	other := filepath.Join(repoRoot, codexProjectPath, codexRulesDir, "default.rules")
 	require.NoError(t, os.WriteFile(other, []byte("# someone else\n"), 0o644))
 
@@ -258,34 +245,16 @@ func TestUninstallHooks_RemovesOnlyTheRulesOxWrote(t *testing.T) {
 
 	assert.NoFileExists(t, rulesPath(repoRoot))
 	assert.FileExists(t, other)
-
-	// a same-named file without our marker is not ours to delete
-	mine := []byte("prefix_rule(pattern = [\"ls\"], decision = \"allow\")\n")
-	require.NoError(t, os.WriteFile(rulesPath(repoRoot), mine, 0o644))
-	_, err = handleUninstallHooks(adapterprotocol.HookParams{RepoRoot: repoRoot, Scope: "project"})
-	require.NoError(t, err)
-	assert.FileExists(t, rulesPath(repoRoot))
 }
 
-// Uninstall must find the rules even when the hooks file is already gone, e.g.
-// after the user deleted .codex/hooks.json by hand.
-func TestUninstallHooks_RemovesRulesWhenHooksFileIsGone(t *testing.T) {
-	repoRoot := t.TempDir()
-	installProject(t, repoRoot)
-	require.NoError(t, os.Remove(filepath.Join(repoRoot, codexProjectPath, codexHooksFileName)))
-
-	_, err := handleUninstallHooks(adapterprotocol.HookParams{RepoRoot: repoRoot, Scope: "project"})
-	require.NoError(t, err)
-
-	assert.NoFileExists(t, rulesPath(repoRoot))
-}
-
-// codexDecision asks the real Codex what it would do with a command under the
-// rules file. Its answer is the only proof that the Starlark loads and that
-// each prefix matches the way the person expects.
-func codexDecision(t *testing.T, rulesFile string, command ...string) string {
+// Ask Codex to evaluate the rules without executing the target command.
+func codexDecision(t *testing.T, rulesFiles []string, command ...string) string {
 	t.Helper()
-	args := append([]string{"execpolicy", "check", "--rules", rulesFile, "--"}, command...)
+	args := []string{"execpolicy", "check"}
+	for _, file := range rulesFiles {
+		args = append(args, "--rules", file)
+	}
+	args = append(append(args, "--"), command...)
 	out, err := exec.Command("codex", args...).Output()
 	require.NoError(t, err, "codex execpolicy check %v", command)
 	var result struct {
@@ -295,24 +264,27 @@ func codexDecision(t *testing.T, rulesFile string, command ...string) string {
 	return result.Decision
 }
 
-func TestCodexRules_RealCodexAsksBeforePrimingAndDecidesNothingElse(t *testing.T) {
+func TestCodexRules_RealCodexRespectsExistingDecisions(t *testing.T) {
 	if _, err := exec.LookPath("codex"); err != nil {
 		t.Skip("codex is not installed; its rule engine is the only judge of these rules")
 	}
 	repoRoot := t.TempDir()
-	installProject(t, repoRoot)
 	rules := rulesPath(repoRoot)
+	isolateHome(t)
+	writeLegacyRules(t, rules)
+	saved := filepath.Join(filepath.Dir(rules), "default.rules")
+	prime := []string{"ox", "agent", "prime"}
+	require.NoError(t, os.WriteFile(saved, []byte(`prefix_rule(pattern = ["ox", "agent", "prime"], decision = "allow")`), 0o600))
+	// The strictest match wins, even if the coworker saved an approval.
+	require.Equal(t, "prompt", codexDecision(t, []string{rules, saved}, prime...))
+	installProject(t, repoRoot)
+	assert.Equal(t, "allow", codexDecision(t, []string{rules, saved}, prime...))
+	require.NoError(t, os.WriteFile(saved, []byte(`prefix_rule(pattern = ["ox"], decision = "forbidden")`), 0o600))
+	assert.Equal(t, "forbidden", codexDecision(t, []string{rules, saved}, prime...))
 
-	// priming asks to run outside the sandbox instead of failing inside it
 	for _, cmd := range [][]string{
-		{"ox", "agent", "prime"},
+		prime,
 		{"ox", "agent", "prime", "--idempotent"},
-	} {
-		assert.Equal(t, "prompt", codexDecision(t, rules, cmd...), "%v", cmd)
-	}
-
-	// nothing is allowed outright, and every other command keeps Codex's default
-	for _, cmd := range [][]string{
 		{"ox", "login"},
 		{"ox", "init"},
 		{"ox", "uninstall"},
@@ -332,7 +304,7 @@ func TestCodexRules_RealCodexAsksBeforePrimingAndDecidesNothingElse(t *testing.T
 		{"rm", "-rf", "."},
 		{"curl", "https://example.com"},
 	} {
-		assert.Empty(t, codexDecision(t, rules, cmd...), "%v must keep Codex's default handling", cmd)
+		assert.Empty(t, codexDecision(t, []string{rules}, cmd...), "%v must keep Codex's default handling", cmd)
 	}
 }
 
@@ -351,4 +323,125 @@ func TestInstallHooks_UserScopeWithoutAHomeWritesNothing(t *testing.T) {
 	require.Error(t, err)
 	assert.Nil(t, resp)
 	assert.NoDirExists(t, filepath.Join(cwd, ".codex"))
+}
+
+// A rule refresh must leave a trusted, customized hook byte-for-byte intact.
+func TestPrimeRuleRefreshPreservesHookTrust(t *testing.T) {
+	fakeCodexOnPath(t)
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	t.Setenv("CODEX_HOME", home)
+	params := adapterprotocol.HookParams{Scope: "user", RepoRoot: t.TempDir()}
+	_, err = handleInstallHooks(params)
+	require.NoError(t, err)
+	path := resolveHooksPath("", "user")
+	hooks, raw, err := readHooksFile(path)
+	require.NoError(t, err)
+	hooks["SessionStart"][0].Hooks[0].Timeout = 30
+	require.NoError(t, writeHooksFile(path, hooks, raw, "user"))
+	before, err := os.ReadFile(path)
+	require.NoError(t, err)
+	// SessionStart with the same command and label, but a 30-second timeout.
+	trusted := strings.Replace(trustedFixture(home),
+		"d1eb6a7ef1e5c2679391592a4ac2541dad7e21baaf8fd880437d389ce649cc70",
+		"f5c1faa42f26c2786de8de873065fa847e736fb5726a593a803f730d00a6a8ff", 1)
+	require.NoError(t, os.WriteFile(resolveConfigPath("", "user"), []byte(trusted), 0o600))
+	writeLegacyRules(t, filepath.Join(home, "rules", codexRulesFile))
+
+	probe := adapterprotocol.DiagnoseParams{RepoRoot: params.RepoRoot, Scope: "project"}
+	result, err := handleDiagnose(probe)
+	require.NoError(t, err)
+	require.Len(t, result.Issues, 1)
+	require.Equal(t, "codex:prime-prompt-user", result.Issues[0].Slug)
+	require.False(t, result.Issues[0].FixSafe)
+	_, err = handleInstallHooks(params)
+	require.NoError(t, err)
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, string(before), string(after))
+	result, err = handleDiagnose(probe)
+	require.NoError(t, err)
+	assert.Empty(t, result.Issues)
+}
+
+// The command rule remains active even when Codex hooks need manual repair.
+func TestDiagnose_PrimePromptWithInvalidHooks(t *testing.T) {
+	for _, scope := range []string{"project", "user"} {
+		t.Run(scope, func(t *testing.T) {
+			fakeCodexOnPath(t)
+			repo := t.TempDir()
+			path, _, err := resolveRulesPath(repo, scope)
+			require.NoError(t, err)
+			writeLegacyRules(t, path)
+			require.NoError(t, os.WriteFile(resolveHooksPath(repo, scope), []byte("{"), 0o600))
+			require.NoError(t, os.WriteFile(resolveConfigPath(repo, scope), []byte("[features]\ncodex_hooks = true\n"), 0o600))
+
+			result, err := handleDiagnose(adapterprotocol.DiagnoseParams{RepoRoot: repo, Scope: scope})
+			require.NoError(t, err)
+			require.Len(t, result.Issues, 2)
+			assert.Equal(t, "codex:prime-prompt-"+scope, result.Issues[0].Slug)
+			assert.Contains(t, result.Issues[0].Detail, path)
+			assert.Contains(t, result.Issues[1].Slug, "hooks-invalid")
+			for _, issue := range result.Issues {
+				assert.False(t, issue.FixSafe)
+				assert.Empty(t, issue.FixArgv)
+				assert.NotContains(t, issue.Detail, "ox integrate install")
+			}
+		})
+	}
+}
+
+// A scoped reinstall must never change settings through a link.
+func TestPrimeRuleRefreshRefusesSymlinkedFiles(t *testing.T) {
+	for _, tc := range []struct{ scope, file string }{
+		{"project", codexHooksFileName}, {"project", codexConfigFile}, {"user", codexConfigFile},
+	} {
+		t.Run(tc.scope+"/"+tc.file, func(t *testing.T) {
+			fakeCodexOnPath(t)
+			repo := t.TempDir()
+			params := adapterprotocol.HookParams{RepoRoot: repo, Scope: tc.scope}
+			_, err := handleInstallHooks(params)
+			require.NoError(t, err)
+			rule, _, err := resolveRulesPath(repo, tc.scope)
+			require.NoError(t, err)
+			writeLegacyRules(t, rule)
+			file := tc.file
+			target := filepath.Join(t.TempDir(), file)
+			path := filepath.Join(filepath.Dir(resolveHooksPath(repo, tc.scope)), file)
+			if tc.scope == "user" {
+				require.NoError(t, os.Mkdir(filepath.Join(repo, ".codex"), 0o755))
+			}
+			if file == codexHooksFileName {
+				require.NoError(t, os.Rename(path, target))
+			} else {
+				require.NoError(t, os.WriteFile(target, []byte("[features]\ncodex_hooks = true\n"), 0o600))
+			}
+			require.NoError(t, os.Symlink(target, path))
+			before, err := os.ReadFile(target)
+			require.NoError(t, err)
+			result, err := handleDiagnose(adapterprotocol.DiagnoseParams{RepoRoot: repo, Scope: "project"})
+			require.NoError(t, err)
+			require.Len(t, result.Issues, 2)
+			assert.Equal(t, "codex:prime-prompt-"+tc.scope, result.Issues[0].Slug)
+			assert.Contains(t, result.Issues[1].Slug, "codex:hooks-invalid")
+			for _, issue := range result.Issues {
+				assert.Empty(t, issue.FixArgv)
+				assert.NotContains(t, issue.Detail, "ox integrate install")
+			}
+			_, err = handleInstallHooks(params)
+			require.ErrorContains(t, err, "symlink")
+			if file == codexHooksFileName {
+				_, err = handleUninstallHooks(adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"})
+				require.ErrorContains(t, err, "symlink")
+				assert.NoFileExists(t, rulesPath(repo))
+				require.NoError(t, os.Mkdir(rulesPath(repo), 0o755))
+				_, err = handleUninstallHooks(adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"})
+				require.ErrorContains(t, err, "symlink")
+				require.ErrorContains(t, err, "not a regular file")
+			}
+			after, err := os.ReadFile(target)
+			require.NoError(t, err)
+			assert.Equal(t, string(before), string(after))
+		})
+	}
 }

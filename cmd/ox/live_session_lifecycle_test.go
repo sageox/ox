@@ -184,3 +184,26 @@ func TestLiveManualRecordingStillClosesThePreviousStream(t *testing.T) {
 	_, err := livesession.ReadState(next.SessionPath)
 	assert.ErrorIs(t, err, livesession.ErrNotStreaming, "a manual recording never streams itself")
 }
+
+// Failure prevented: an AI teammate's session streamed to SageOx as it
+// happened, before ox's quality check could keep it out, or its stop ran the
+// summary model for a close that waits for the verdict. A recording under a
+// team token keeps its stream on this machine through its hooks and its stop;
+// finalize's verdict is what opens it (internal/daemon tests).
+func TestLiveTeamTokenRecordingSendsNothingBeforeItsVerdict(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: hook-recorded turns and a stop against the fake server")
+	}
+	t.Setenv("SAGEOX_TOKEN", "oxt_test_1ljPfr")
+	f := newLiveFixture(t, liveOpts{streaming: true})
+	f.turn("check the deploy status")
+	summarized := 0
+	liveSessionFinish(f.projectRoot, f.state, func() string { summarized++; return "# Checked" }, 5*time.Second) // the stop's live step
+
+	st := f.liveState()
+	assert.True(t, st.AwaitVerdict, "a team token's recording waits for its verdict")
+	assert.Equal(t, livesession.StatusPending, st.Status)
+	assert.True(t, st.CloseRequested, "the stop's close is kept for after the verdict")
+	assert.Empty(t, f.srv.Calls(), "nothing reached the server")
+	assert.Zero(t, summarized, "no summary is written for a close that waits for the verdict")
+}

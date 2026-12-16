@@ -43,6 +43,7 @@ func TestPhaseOneCloneArgs_IncludesCredentialHelper(t *testing.T) {
 	configIdx := indexOf(args, "--config")
 	require.Greater(t, configIdx, cloneIdx)
 	assert.Equal(t, "core.symlinks=false", args[configIdx+1])
+	assert.Contains(t, args, gitutil.NoAutoMaintenance)
 
 	// `--` terminates options; URL and path are the trailing positionals
 	assert.Equal(t, "https://git.sageox.ai/team/ctx.git", args[len(args)-2])
@@ -86,6 +87,10 @@ func TestTwoPhaseClone_SymlinksAreFilesInBothPhases(t *testing.T) {
 		require.True(t, info.Mode().IsRegular(), "symlink materialized at %s", rel)
 	}
 	setting, err := gitutil.RunGit(context.Background(), clone, "config", "--local", "--get", "core.symlinks")
+	require.NoError(t, err)
+	require.Equal(t, "false", strings.TrimSpace(setting))
+	// A new clone starts with background maintenance off (#2057).
+	setting, err = gitutil.RunGit(context.Background(), clone, "config", "--local", "--get", "maintenance.auto")
 	require.NoError(t, err)
 	require.Equal(t, "false", strings.TrimSpace(setting))
 	got, err := os.ReadFile(victim)

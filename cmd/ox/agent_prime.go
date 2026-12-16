@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/sageox/agentx"
@@ -27,6 +29,7 @@ import (
 	"github.com/sageox/ox/internal/doctor"
 	"github.com/sageox/ox/internal/endpoint"
 	"github.com/sageox/ox/internal/ephemeral"
+	"github.com/sageox/ox/internal/errkind"
 	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/flags"
 	gh "github.com/sageox/ox/internal/github"
@@ -205,7 +208,7 @@ func requireDetectedOrExplicitAgent(explicitAgent string) error {
 		return nil
 	}
 	if errMsg := agentx.RequireAgent("ox agent prime"); errMsg != "" {
-		return fmt.Errorf("%s", errMsg)
+		return errkind.WithDetail(errkind.Usage, "no supported AI coworker detected", errors.New(errMsg))
 	}
 	return nil
 }
@@ -277,12 +280,16 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 	// Resolve the type before marker lookup. Cursor's native conversation ID is
 	// required to key markers, and a GUI process can host several chats, so its
 	// PID is never a safe identity fallback.
+	var agent agentx.Agent
+	agentType = canonicalAgentType(agentType)
 	if agentType == "" {
-		if agent := agentx.CurrentAgent(); agent != nil {
+		agent = currentSessionAgent()
+		if agent != nil {
 			agentType = string(agent.Type())
 		}
+	} else {
+		agent, _ = agentx.DefaultRegistry.Get(agentx.AgentType(agentType))
 	}
-	agentType = canonicalAgentType(agentType)
 	isCursor := agentType == string(agentx.AgentTypeCursor)
 
 	var projectRoot string
@@ -312,7 +319,7 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 	// fallback: if no session ID from hook stdin, try agent's native env var
 	// (e.g., CODEX_THREAD_ID, AMP_THREAD_URL, CLAUDE_CODE_SESSION_ID)
 	if agentSessionID == "" {
-		if agent := agentx.CurrentAgent(); agent != nil && agent.SupportsSession() {
+		if agent != nil && agent.SupportsSession() {
 			agentSessionID = agent.SessionID(agentx.NewSystemEnvironment())
 		}
 	}
@@ -388,7 +395,7 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 		useragent.SetAgentVersion(agentVer)
 	} else if agentType != "" {
 		// auto-detect agent version: try agentx first, then flexible fallback
-		if agent := agentx.CurrentAgent(); agent != nil {
+		if agent != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			if ver := agent.DetectVersion(ctx, agentx.NewSystemEnvironment()); ver != "" {
@@ -508,7 +515,10 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 	// with the env var passed explicitly by runPrimeForHook.
 	// An agent launched from a recorded session's shell inherits the same
 	// variable, so it is not reused when it names another agent process.
-	if agentID == "" && !isCursor {
+	// A Codex app-server can pass the same ID to a different thread under
+	// the same PID. A known thread must use its own marker, as above.
+	codexThread := agentType == "codex" && agentSessionID != ""
+	if agentID == "" && !isCursor && !codexThread {
 		if states, loadErr := session.LoadLocalRecordingStates(projectRoot); loadErr == nil {
 			envID := os.Getenv("SAGEOX_AGENT_ID")
 			if !launchedByAnotherAgent(states, envID, agentSessionID, agentProcessPID()) {
@@ -549,6 +559,20 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("persist Cursor prime identity: %w", err)
 		}
 	}
+	if canonicalAgentType(agentType) == string(agentx.AgentTypeAmp) && agentSessionID != "" {
+		// The ox-bridge plugin and the model can prime a thread at the same
+		// time (sageox/ox#2247). Reserve the thread's AI coworker under the
+		// marker lock so both primes record as one coworker, and so one
+		// recording.
+		// A marker that cannot be written (a thread URL's colon on Windows)
+		// leaves the prime as it was before: it still records and delivers
+		// context, only without the reservation.
+		if reserved, marker, rerr := reserveAmpAgentID(agentSessionID, agentID); rerr != nil {
+			slog.Warn("amp prime identity not reserved", "agent_id", agentID, "error", rerr)
+		} else {
+			agentID, existingMarker = reserved, marker
+		}
+	}
 
 	// detect parent agent early: if SAGEOX_AGENT_ID is already set, this is a subagent
 	// and the existing value identifies the parent (orchestrator inherits env vars).
@@ -556,7 +580,7 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 	// Only trust the env value if it maps to a currently-alive recording — a stale
 	// SAGEOX_AGENT_ID from a previous, unrelated session would otherwise cross-link
 	// this session as a child of a dead parent (#528).
-	parent := inheritedParentOf(projectRoot, agentID)
+	parent := inheritedParentOf(projectRoot, agentID, agentType, agentSessionID)
 	parentAgentID := parent.AgentID
 
 	// Reconcile before exposing session context. Approval-only changes must retire
@@ -628,6 +652,11 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 			case authErr != nil:
 				msg = fmt.Sprintf("Authentication expired. Run 'ox login' to authenticate with %s.", endpointSlug)
 			}
+			// claim local recording only when it started: a failed start
+			// carries its own notice, and both at once contradict each other
+			if sessionStat != nil && sessionStat.Recording {
+				msg += " Session recording is active locally — data will be uploaded after authentication."
+			}
 			output := agentPrimeOutput{
 				Status:             "degraded",
 				AgentID:            agentID,
@@ -635,10 +664,15 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 				CurrentUserName:    currentUserName,
 				CurrentUserAliases: currentUserAliases,
 				CurrentUserKind:    currentUserKind,
-				Message:            msg + " Session recording is active locally — data will be uploaded after authentication.",
+				Message:            msg,
 			}
 			if sessionStat != nil && sessionStat.UserNotification != "" {
 				output.UserNotification = sessionStat.UserNotification
+				// --text prints UserNotices, not UserNotification: lift a
+				// failed or skipped start there as the signed-in path does
+				if !sessionStat.Recording {
+					output.UserNotices = append(output.UserNotices, UserNotice{Type: "session-skipped", Message: sessionStat.UserNotification})
+				}
 			}
 			return outputAgentPrime(cmd, textMode, reviewMode, output)
 		}
@@ -782,10 +816,14 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 			ParentAgentID:   parentAgentID,
 			PrimeCallCount:  1,
 		}
-		if err := store.Add(inst); err != nil {
+		// another prime of this coworker may have registered it since the
+		// lookup above (the ox-bridge plugin and the model, sageox/ox#2247)
+		stored, _, err := store.AddOrReprime(inst)
+		if err != nil {
 			return fmt.Errorf("failed to store instance: %w", err)
 		}
-		primeCallCount = 1
+		inst = stored
+		primeCallCount = stored.PrimeCallCount
 	}
 	trackInstanceStart(inst)
 
@@ -975,22 +1013,8 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// murmur directive — behavioral instruction when auto-murmuring is configured
-	if config.MurmuringEnabled(projectRoot) {
-		output.MurmurDirective = "Murmuring is ENABLED. Proactively publish WIP to teammates:\n" +
-			"  • At START of significant work — say what you're about to do\n" +
-			"  • After architectural decisions — what you decided and why\n" +
-			// Say WHERE the write lands, not that there isn't one. A murmur is
-			// written — to the Ledger or Team Context checkout, which the daemon then
-			// commits — so calling it read-only would be false. What matters to an
-			// agent deciding whether it may run: your project is untouched. Agents in
-			// plan mode classify any unfamiliar command as a mutation and skip it, so
-			// the signal goes missing in exactly the sessions that are planning work
-			// other people need to know about.
-			"  • Command: ox murmur --topic=wip \"concise description (≤500 bytes)\" — the note goes to the Ledger, never your project's files or git history, so it is safe in plan mode\n" +
-			fmt.Sprintf("  • Stay in sync: run `ox agent %s heartbeat` every ~20 tool calls during long tasks\n", agentID) +
-			"Run your first murmur NOW: describe what the user asked and which code areas you expect to touch."
-	}
+	// murmur directive — when to publish WIP, or not to
+	output.MurmurDirective = murmurDirective(projectRoot, agentID)
 
 	// orchestrator directive — Buzz (block/buzz) spawns the agent through its
 	// buzz-acp ACP harness, which does not fire the lifecycle hooks SageOx uses
@@ -999,8 +1023,11 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 	// clean no-op for every other environment.
 	if useragent.OrchestratorType() == string(agentx.AgentTypeBuzz) {
 		output.OrchestratorDirective = "Running under Buzz (buzz-acp): SageOx push-whispers rely on agent lifecycle hooks that Buzz does not fire, so teammates' signals will NOT arrive automatically here. Stay in sync by hand:\n" +
-			fmt.Sprintf("  • Pull teammates' murmurs yourself — run `ox agent %s whisper` periodically (e.g. every ~20 tool calls)\n", agentID) +
-			"  • Publish your own WIP so teammates see it — ox murmur --topic=wip \"concise description (≤500 bytes)\""
+			fmt.Sprintf("  • Pull teammates' murmurs yourself — run `ox agent %s whisper` periodically (e.g. every ~20 tool calls)\n", agentID)
+		// opted-out sessions still pull signals, but are not asked to publish
+		if config.MurmuringEnabled(projectRoot) {
+			output.OrchestratorDirective += "  • Publish your own WIP so teammates see it — ox murmur --topic=wip \"concise description (≤500 bytes)\""
+		}
 	}
 
 	// build pre-assembled notification for JSON-consuming agents.
@@ -1022,6 +1049,10 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 	}
 	if output.Session != nil && output.Session.Recording {
 		notifParts = append(notifParts, "Session recording: active — discussions may be shared with teammates")
+	} else if recordingStartFailed(output.Session) {
+		// never "available" right after a failed start: the coworker relays
+		// this line, and "available" reads as "nothing went wrong"
+		notifParts = append(notifParts, "Session recording: failed to start")
 	} else {
 		notifParts = append(notifParts, "Session recording: available (ox agent session start)")
 	}
@@ -1305,7 +1336,7 @@ type inheritedParent struct {
 // launched its process: that agent's recording, when SAGEOX_AGENT_ID names
 // another agent that is still recording, or a pause it still holds. A stale
 // value from an unrelated, ended session names nothing (#528).
-func inheritedParentOf(projectRoot, agentID string) inheritedParent {
+func inheritedParentOf(projectRoot, agentID, agentType, nativeID string) inheritedParent {
 	launcher := os.Getenv("SAGEOX_AGENT_ID")
 	if launcher == "" || launcher == agentID {
 		return inheritedParent{}
@@ -1315,6 +1346,12 @@ func inheritedParentOf(projectRoot, agentID string) inheritedParent {
 			// a recording kept only for recovery to drain its tail is not the
 			// launcher's: its live one, beside it, is
 			if s.AgentID == launcher && s.IsAgentAlive() && !s.OwesTailToRecovery() {
+				// Two Codex chats hosted by one app-server are siblings.
+				// A separate launcher process still passes on its pause.
+				if agentType == "codex" && s.AdapterName == "codex" && nativeID != "" &&
+					s.AgentSessionID != "" && s.AgentSessionID != nativeID && s.ParentPID == agentProcessPID() {
+					return inheritedParent{}
+				}
 				return inheritedParent{AgentID: launcher, SessionID: s.SessionID, SessionPath: s.SessionPath,
 					PauseAnchor: session.LaunchedPauseAnchor(projectRoot, launcher, s.ParentPID)}
 			}
@@ -1497,10 +1534,17 @@ func repoSlugFromRemoteOrDir(projectRoot string) string {
 	return repotools.RepoSlug(projectRoot)
 }
 
-// startSessionRecording attempts to start session recording if enabled.
-// Returns the session status for inclusion in prime output.
-// Errors are logged but not fatal - session recording is optional.
-func sessionWatchMode(agentType string) string {
+// Conductor may have all six Codex hooks installed without ever invoking
+// them. Tail only the identified thread, never a sibling.
+func conductorCodexThread(agentType, nativeID string) bool {
+	return agentType == "codex" && nativeID != "" && detectOrchestrator() == string(agentx.AgentTypeConductor)
+}
+
+// sessionWatchMode chooses between hook capture and the daemon watcher.
+func sessionWatchMode(agentType, nativeID string) string {
+	if conductorCodexThread(agentType, nativeID) {
+		return "tail"
+	}
 	if canonicalAgentType(agentType) == string(agentx.AgentTypeCursor) {
 		// Cursor's hook channels deliver model context, while daemon polling owns
 		// JSONL capture and final drains.
@@ -1541,6 +1585,27 @@ func recordingSessionIDForMarker(projectRoot, agentID, prior string) string {
 }
 
 func startSessionRecording(projectRoot, agentID, agentType string, parent inheritedParent, continuedFromSessionID, agentSessionID string, cursorBoundaries ...*CursorSourceBoundary) *sessionStatus {
+	if canonicalAgentType(agentType) == string(agentx.AgentTypeAmp) && agentSessionID != "" {
+		// Two primes of one thread check for a live recording and start one
+		// in turn, so the second finds the first's (sageox/ox#2247).
+		var status *sessionStatus
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		err := fileutil.WithFileLock(ctx, markerPath(agentSessionID)+".recording-start", func() error {
+			status = startSessionRecordingUnlocked(projectRoot, agentID, agentType, parent, continuedFromSessionID, agentSessionID, nil, cursorBoundaries...)
+			// Finding an existing recording does not claim a prompt queued
+			// behind its idle stop. Only the new recording owns that line.
+			if status != nil && (status.AutoStarted || status.Declined) {
+				clearAmpPromptBoundary(projectRoot, agentID, agentSessionID)
+			}
+			return nil
+		})
+		if err != nil {
+			slog.Warn("amp recording start lock unavailable", "agent_id", agentID, "error", err)
+			return nil
+		}
+		return status
+	}
 	if canonicalAgentType(agentType) != "cursor" {
 		return startSessionRecordingUnlocked(projectRoot, agentID, agentType, parent, continuedFromSessionID, agentSessionID, nil, cursorBoundaries...)
 	}
@@ -1691,6 +1756,9 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 	// "manual" mode requires the user to run `ox session start` themselves
 	// "disabled" mode means no recording at all
 	if !resolved.IsAuto() {
+		if canonicalAgentType(agentType) == string(agentx.AgentTypeAmp) {
+			return &sessionStatus{Declined: true}
+		}
 		return nil
 	}
 	if canonicalAgentType(agentType) == string(agentx.AgentTypeCursor) && agentSessionID == "" {
@@ -1723,11 +1791,31 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 	if session.HasExplicitStop(projectRoot, agentID) {
 		// A stop in progress or awaiting retry still owns the recording.
 		// Keep its signal until processing clears the state.
-		if state, err := session.LoadRecordingStateForAgent(projectRoot, agentID); agentType != "cursor" && err == nil && state == nil {
-			session.ConsumeExplicitStop(projectRoot, agentID)
+		state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+		if agentType != "cursor" && err == nil && state == nil {
+			consumed := session.ConsumeExplicitStop(projectRoot, agentID)
 			session.ClearIdleEnded(projectRoot, agentID)
+			if consumed && canonicalAgentType(agentType) == string(agentx.AgentTypeAmp) {
+				return &sessionStatus{Declined: true}
+			}
 		}
-		return nil
+		// A completed stop returns nothing: the marker is consumed, and the
+		// SessionStart hook starts recording again right after this prime, so
+		// "not recording" would be false by the next turn. Cursor and the Amp
+		// bridge read nil as "not started, retry later" and keep that contract:
+		// the bridge keeps the follow-up's line until the stop finishes.
+		if state == nil || canonicalAgentType(agentType) == string(agentx.AgentTypeCursor) || canonicalAgentType(agentType) == string(agentx.AgentTypeAmp) {
+			return nil
+		}
+		// A stop still in progress owns the recording and blocks a restart:
+		// say so instead of returning nothing, which reads as healthy and
+		// leaves the coworker working unrecorded with no hint (sageox/ox#1066).
+		return &sessionStatus{
+			Recording:        false,
+			Mode:             resolved.Mode,
+			Source:           string(resolved.Source),
+			UserNotification: fmt.Sprintf("[ox] Not recording: recording was stopped for this AI coworker. To record again, run 'ox agent %s session start'.", agentID),
+		}
 	}
 
 	// ADR-020: subagent inheritance. When this prime call is for a subagent
@@ -1779,7 +1867,22 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 		if agentType == "cursor" && (existing.AgentSessionID != agentSessionID || existing.AdapterName != "cursor" || existing.StoppedAt != nil) {
 			return nil
 		}
-		if existing.WatchMode == "tail" && existing.SessionFile == "" {
+		// Repair a recording started before Conductor used the watcher.
+		// Keep the original boundary and cursor, even on a resumed thread.
+		if existing.WatchMode == "hook" && existing.StoppedAt == nil && !existing.SourceRejected &&
+			existing.AdapterName == "codex" && existing.AgentSessionID == agentSessionID && conductorCodexThread(agentType, agentSessionID) {
+			err := session.UpdateRecordingStateAt(existing.SessionPath, existing.SessionID, func(s *session.RecordingState) {
+				if s.StoppedAt == nil && !s.SourceRejected && s.AgentSessionID == agentSessionID {
+					s.WatchMode = "tail"
+					existing = s
+				}
+			})
+			if err != nil {
+				slog.Warn("failed to enable Codex watcher", "agent_id", agentID, "error", err)
+			} else if existing.WatchMode == "tail" {
+				sendSessionWatchStart(existing, projectRoot)
+			}
+		} else if existing.WatchMode == "tail" && existing.SessionFile == "" {
 			if canonicalAgentType(agentType) == string(agentx.AgentTypeCursor) {
 				if existing.AgentSessionID != agentSessionID {
 					slog.Warn("Cursor recording identity conflict", "agent_id", agentID)
@@ -1849,7 +1952,7 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 	}
 	// A transient Cursor hook shell is not the native conversation owner.
 
-	watchMode := sessionWatchMode(agentType)
+	watchMode := sessionWatchMode(agentType, agentSessionID)
 	username, branch := "", ""
 	if cursorStartup != nil {
 		username, branch = cursorStartup.username, cursorStartup.branch
@@ -1983,6 +2086,7 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 			Mode:             resolved.Mode,
 			Source:           string(resolved.Source),
 			UserNotification: notRecordingNotice(err),
+			StartError:       recordingStartErrorCode(err),
 		}
 	}
 
@@ -2078,16 +2182,45 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 // notRecordingNotice words why a recording could not start, for the coworker.
 // Prime reports it and carries on: prime never depends on recording state.
 func notRecordingNotice(err error) string {
-	switch {
-	case errors.Is(err, session.ErrQuarantinedSessionPath):
+	switch recordingStartErrorCode(err) {
+	case prime.StartErrorQuarantinedPath:
 		return "[ox] Not recording: an earlier recording held back for review occupies this minute's session folder. Prime again in a minute, or run 'ox doctor' to review it."
-	case errors.Is(err, session.ErrHeldSessionPath):
+	case prime.StartErrorHeldSessionPath:
 		return "[ox] Not recording: a session you kept on this machine occupies this minute's session folder. Prime again in a minute, or run 'ox session list' to see it."
+	case prime.StartErrorWriteDenied:
+		// The usual cause is an AI coworker sandbox (Codex workspace-write)
+		// whose writable roots stop at the repository, while the Ledger lives
+		// under the user's data folder. 'ox doctor' fails the same way inside
+		// the sandbox, so the recovery is to rerun prime outside it. The errno
+		// cannot tell a sandbox from a read-only mount or plain permissions
+		// (Linux sandboxes report EACCES or EROFS too), so name both remedies.
+		return "[ox] Not recording: this process may not write the SageOx session folder (in the Ledger, or in the ox cache under your home folder). This affects recording only, not the rest of this prime. If an AI coworker sandbox blocks the write, run 'ox agent prime' again outside the sandbox (ask the user to approve it). Otherwise make that folder writable (it may be on a read-only mount) and prime again."
 	default:
 		// fixed words: the error can carry a path read from a marker in a
 		// repository-writable folder, and this notice becomes an agent instruction.
 		// The detail is on stderr (see the caller) and in `ox doctor`.
 		return "[ox] Not recording: session startup failed. Run 'ox doctor' to diagnose."
+	}
+}
+
+// recordingStartFailed reports whether prime tried to start a recording and
+// could not, as opposed to recording being off by configuration.
+func recordingStartFailed(s *sessionStatus) bool {
+	return s != nil && !s.Recording && s.StartError != ""
+}
+
+// recordingStartErrorCode maps a recording start failure to a fixed code.
+// EROFS is listed apart because it does not match fs.ErrPermission.
+func recordingStartErrorCode(err error) string {
+	switch {
+	case errors.Is(err, session.ErrQuarantinedSessionPath):
+		return prime.StartErrorQuarantinedPath
+	case errors.Is(err, session.ErrHeldSessionPath):
+		return prime.StartErrorHeldSessionPath
+	case errors.Is(err, fs.ErrPermission), errors.Is(err, syscall.EROFS):
+		return prime.StartErrorWriteDenied
+	default:
+		return prime.StartErrorStartupFailed
 	}
 }
 
@@ -2280,6 +2413,8 @@ func outputAgentPrimeText(cmd *cobra.Command, output agentPrimeOutput) error {
 	// session recording status
 	if output.Session != nil && output.Session.Recording {
 		fmt.Fprintf(cmd.OutOrStdout(), "- Session recording: active\n")
+	} else if recordingStartFailed(output.Session) {
+		fmt.Fprintln(cmd.OutOrStdout(), "- Session recording: failed to start (see the notice below)")
 	} else {
 		fmt.Fprintln(cmd.OutOrStdout(), "- Session recording: available (`ox agent session start`)")
 	}
@@ -2390,6 +2525,12 @@ func outputAgentPrimeText(cmd *cobra.Command, output agentPrimeOutput) error {
 			fmt.Fprintf(cmd.OutOrStdout(), "   Stop: ox agent %s session stop\n", output.AgentID)
 			fmt.Fprintln(cmd.OutOrStdout(), "   Change mode: ox config set session_recording <none|infra|all>")
 		}
+	}
+
+	// without this, a --text agent never hears that murmurs are off
+	if output.MurmurDirective != "" {
+		fmt.Fprintln(cmd.OutOrStdout())
+		fmt.Fprintln(cmd.OutOrStdout(), output.MurmurDirective)
 	}
 
 	// knowledge sources disambiguation — always shown
@@ -3394,4 +3535,27 @@ func ensureClaudeStatusLine(projectRoot string) {
 	if _, err := syncProjectStatusLine(projectRoot); err != nil {
 		slog.Warn("prime: update Claude Code status line failed", "error", err)
 	}
+}
+
+// murmurDirective says when to publish WIP. It speaks in the manual case too:
+// the murmur section in AGENTS.md is committed, so it reaches a teammate who
+// turned murmurs off, and only prime knows that they did.
+func murmurDirective(projectRoot, agentID string) string {
+	if !config.MurmuringEnabled(projectRoot) {
+		return "Murmuring is MANUAL here: do not run `ox murmur` unless the user asks, " +
+			"even where AGENTS.md, CLAUDE.md or a rule file says to."
+	}
+	return "Murmuring is ENABLED. Proactively publish WIP to teammates:\n" +
+		"  • At START of significant work — say what you're about to do\n" +
+		"  • After architectural decisions — what you decided and why\n" +
+		// Say WHERE the write lands, not that there isn't one. A murmur is
+		// written — to the Ledger or Team Context checkout, which the daemon then
+		// commits — so calling it read-only would be false. What matters to an
+		// agent deciding whether it may run: your project is untouched. Agents in
+		// plan mode classify any unfamiliar command as a mutation and skip it, so
+		// the signal goes missing in exactly the sessions that are planning work
+		// other people need to know about.
+		"  • Command: ox murmur --topic=wip \"concise description (≤500 bytes)\" — the note goes to the Ledger, never your project's files or git history, so it is safe in plan mode\n" +
+		fmt.Sprintf("  • Stay in sync: run `ox agent %s heartbeat` every ~20 tool calls during long tasks\n", agentID) +
+		"Run your first murmur NOW: describe what the user asked and which code areas you expect to touch."
 }

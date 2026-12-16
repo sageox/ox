@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/sageox/ox/pkg/adapterruntime"
@@ -67,7 +68,21 @@ func handleReadFromOffset(p adapterprotocol.ReadFromOffsetParams) (*adapterproto
 	if err != nil {
 		return nil, err
 	}
-	merged := mergeToolEntries(entries, nil)
+	// Leave pre-recording calls separate. The writer still needs them to
+	// suppress credential results, but a later result has its own timestamp.
+	start := 0
+	if p.RecordingStart != "" {
+		at, err := time.Parse(time.RFC3339Nano, p.RecordingStart)
+		if err != nil {
+			return nil, fmt.Errorf("invalid recording start: %w", err)
+		}
+		for i, e := range entries {
+			if !parseTS(e.Timestamp).After(at) {
+				start = i + 1
+			}
+		}
+	}
+	merged := append(entries[:start], mergeToolEntries(entries[start:], nil)...)
 	return &adapterprotocol.ReadFromOffsetResult{Entries: merged, NewOffset: newOffset}, nil
 }
 

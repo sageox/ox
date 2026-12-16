@@ -196,6 +196,21 @@ func EnsureOxPrimeMarker(gitRoot string) (bool, error) {
 		return false, err
 	}
 	defer root.Close()
+
+	changed, err := ensurePrimeMarkers(root)
+	if err != nil {
+		return false, err
+	}
+	// after the markers: the section goes above the footer they add
+	written, err := ensureMurmurSection(root)
+	if err != nil {
+		return false, err
+	}
+	return changed || len(written) > 0, nil
+}
+
+// ensurePrimeMarkers refreshes the header body and adds missing prime markers.
+func ensurePrimeMarkers(root *os.Root) (bool, error) {
 	agentsPath, claudePath := "AGENTS.md", "CLAUDE.md"
 
 	// anti-entropy: refresh a stale prime-check header body (e.g. the old BLOCKING wording)

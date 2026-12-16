@@ -15,9 +15,9 @@ import (
 	"github.com/sageox/ox/internal/agentinstance"
 	"github.com/sageox/ox/internal/cli"
 	"github.com/sageox/ox/internal/config"
-	"github.com/sageox/ox/internal/daemon"
 	"github.com/sageox/ox/internal/doctor"
 	"github.com/sageox/ox/internal/endpoint"
+	"github.com/sageox/ox/internal/errkind"
 	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/identity"
 	"github.com/sageox/ox/internal/lfs"
@@ -288,7 +288,7 @@ func recoverAgentSessionNamed(inst *agentinstance.Instance, releaseQuarantine bo
 		if held, heldErr := session.LoadQuarantinedRecordingsForAgent(projectRoot, inst.AgentID); heldErr == nil && len(held) > 0 {
 			return errors.New(quarantineHeldMessage(inst.AgentID))
 		}
-		return fmt.Errorf("no stale recording to recover\nRun 'ox agent %s session start' to begin a new recording", inst.AgentID)
+		return errkind.Errorf(errkind.Usage, "no stale recording to recover\nRun 'ox agent %s session start' to begin a new recording", inst.AgentID)
 	}
 	return recoverRecording(inst, projectRoot, state)
 }
@@ -322,11 +322,7 @@ func recoverRecording(inst *agentinstance.Instance, projectRoot string, state *s
 		if err := session.MarkExplicitStop(projectRoot, state.AgentID); err != nil {
 			return fmt.Errorf("mark Cursor recovery stopped: %w", err)
 		}
-		if state.WatchMode == "tail" {
-			if client := daemon.TryConnect(); client != nil {
-				_ = client.SessionWatchStop(daemon.SessionWatchStopPayload{SessionName: filepath.Base(state.SessionPath)})
-			}
-		}
+		stopSessionWatch(state)
 		return recoverViaNormalStop(inst, projectRoot, state)
 	}
 	// An undiscovered source does not prove a header-only recording empty, so it

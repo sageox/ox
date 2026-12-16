@@ -506,3 +506,62 @@ func TestExternalAdapter_FindSessionFileAcceptsMatchingAmpSidecar(t *testing.T) 
 		t.Fatalf("FindSessionFile = %q, %v", got, err)
 	}
 }
+
+// A lookup that knows when its recording began tells the adapter, which then
+// judges a transcript only by what the recording can capture; one that does
+// not leaves the flag out, and the adapter judges the whole transcript.
+// Failure prevented: the start never crossing the process boundary, so every
+// conversation resumed here from another folder stayed refused.
+func TestExternalAdapter_FindSessionFilePassesWhenTheRecordingBegan(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: drives an external adapter subprocess")
+	}
+	dir := t.TempDir()
+	argsFile := filepath.Join(dir, "args")
+	script := "#!/bin/sh\ncase \"$1\" in\n" +
+		"  info) echo '{\"protocol_version\":1,\"name\":\"claude-code\",\"version\":\"0.1.0\",\"type\":\"session\"}';;\n" +
+		"  find-session) printf '%s\\n' \"$@\" > '" + argsFile + "'; echo '{\"session_file\":\"/tmp/5e1f2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b.jsonl\"}';;\n" +
+		"esac\n"
+	binary := filepath.Join(dir, "ox-adapter-claude-code")
+	if err := os.WriteFile(binary, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ea, err := NewExternalAdapter(binary)
+	if err != nil {
+		t.Fatalf("NewExternalAdapter: %v", err)
+	}
+	repo := t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".sageox"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	startedAt := time.Date(2026, 12, 4, 20, 0, 0, 123456789, time.UTC)
+	for name, tc := range map[string]struct {
+		startedAt time.Time
+		want      string // the flag's value; "" for no flag
+	}{
+		"the recording's start": {startedAt: startedAt, want: "2026-12-04T20:00:00.123456789Z"},
+		"no start":              {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ea.FindSessionFile(SessionLookup{RepoRoot: repo, AgentID: "OxA1", AgentSessionID: "5e1f2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b",
+				Since: startedAt.Add(-5 * time.Minute), StartedAt: tc.startedAt})
+			if err != nil {
+				t.Fatalf("FindSessionFile: %v", err)
+			}
+			data, err := os.ReadFile(argsFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := strings.Split(strings.TrimSpace(string(data)), "\n")
+			got := ""
+			for i := 0; i+1 < len(args); i++ {
+				if args[i] == "--started-at" {
+					got = args[i+1]
+				}
+			}
+			if got != tc.want {
+				t.Fatalf("--started-at = %q, want %q (args %q)", got, tc.want, args)
+			}
+		})
+	}
+}

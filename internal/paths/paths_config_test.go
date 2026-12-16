@@ -38,7 +38,6 @@ func TestConfigFiles(t *testing.T) {
 		wantFile string
 	}{
 		{"GitCredentialsFile", GitCredentialsFile, "git-credentials.json"},
-		{"VerificationCacheFile", VerificationCacheFile, "verification-cache.json"},
 		{"MachineIDFile", MachineIDFile, "machine-id"},
 		{"UserConfigFile", UserConfigFile, "config.yaml"},
 		{"AuthFile", AuthFile, "auth.json"},

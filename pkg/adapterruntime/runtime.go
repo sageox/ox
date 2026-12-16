@@ -445,6 +445,9 @@ func parseFindSessionParams(args []string) adapterprotocol.FindSessionParams {
 		case "--agent-session-id":
 			p.AgentSessionID = args[i+1]
 			i++
+		case "--started-at":
+			p.StartedAt = args[i+1]
+			i++
 		}
 	}
 	return p
@@ -456,6 +459,9 @@ func parseReadFromOffsetParams(args []string) adapterprotocol.ReadFromOffsetPara
 		switch args[i] {
 		case "--session-file":
 			p.SessionFile = args[i+1]
+			i++
+		case "--recording-start":
+			p.RecordingStart = args[i+1]
 			i++
 		case "--offset":
 			if v, err := strconv.ParseInt(args[i+1], 10, 64); err == nil {

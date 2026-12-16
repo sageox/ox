@@ -10,6 +10,7 @@ import (
 
 	"github.com/sageox/ox/internal/cli"
 	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/errkind"
 	"github.com/sageox/ox/internal/lfs"
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/contexttrace"
@@ -89,7 +90,7 @@ func runSessionView(cmd *cobra.Command, args []string) error {
 		flagCount++
 	}
 	if flagCount > 1 {
-		return fmt.Errorf("specify only one of --text or --json")
+		return errkind.Errorf(errkind.Usage, "specify only one of --text or --json")
 	}
 	if format == "" {
 		cfg, err := config.LoadUserConfig()
@@ -175,7 +176,7 @@ func runSessionView(cmd *cobra.Command, args []string) error {
 							fmt.Fprintln(cmd.OutOrStdout(), msg)
 							return nil
 						} else {
-							return fmt.Errorf("session %q not found\nRun 'ox session list' to see available sessions", args[0])
+							return errkind.Errorf(errkind.Usage, "session %q not found\nRun 'ox session list' to see available sessions", args[0])
 						}
 					}
 				} else {

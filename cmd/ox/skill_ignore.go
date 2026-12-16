@@ -84,6 +84,11 @@ func isReservedManagedPath(repoRoot, absPath string) bool {
 func stageableInstalledPaths(repoRoot string, paths []string) []string {
 	out := make([]string, 0, len(paths))
 	for _, p := range paths {
+		// Shared Codex hooks can contain local settings even when ox
+		// rewrites one handler. Keep ignored files out of the index.
+		if p == filepath.Join(repoRoot, ".codex", "hooks.json") && gitPathIsIgnoredRespectingIndex(repoRoot, p) {
+			continue
+		}
 		if isReservedManagedPath(repoRoot, p) {
 			continue
 		}

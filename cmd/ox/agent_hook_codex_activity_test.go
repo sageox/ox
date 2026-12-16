@@ -72,7 +72,7 @@ func codexActivityEnv(t *testing.T, whispers []whisperstore.WhisperEntry) string
 	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".sageox"), 0o755))
 	require.NoError(t, exec.Command("git", "-C", repo, "init", "-q").Run())
 	t.Chdir(repo)
-	startFakeWhisperDaemon(t, whispers)
+	startFakeWhisperDaemonForRepo(t, repo, whispers)
 	return repo
 }
 
@@ -80,35 +80,55 @@ func codexActivityEnv(t *testing.T, whispers []whisperstore.WhisperEntry) string
 // everything else with success.
 func startFakeWhisperDaemon(t *testing.T, entries []whisperstore.WhisperEntry) {
 	t.Helper()
-	sock := daemon.SocketPath()
-	require.NoError(t, os.MkdirAll(filepath.Dir(sock), 0o700))
-	_ = os.Remove(sock)
-	ln, err := net.Listen("unix", sock)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = ln.Close() })
+	cwd, _ := os.Getwd()
+	startFakeWhisperDaemonForRepo(t, cwd, entries)
+}
+
+// startFakeWhisperDaemonForRepo listens on both daemon.SocketPath() (which
+// caches CurrentWorkspaceID across tests in one binary) and the repo-specific
+// socket used by TryConnectForRepo(repo).
+func startFakeWhisperDaemonForRepo(t *testing.T, repo string, entries []whisperstore.WhisperEntry) {
+	t.Helper()
+	sockets := []string{daemon.SocketPath()}
+	if repo != "" {
+		if repoSock := daemon.SocketPathForWorkspace(daemon.RepoBasedWorkspaceID(repo)); repoSock != "" && repoSock != sockets[0] {
+			sockets = append(sockets, repoSock)
+		}
+	}
 
 	whispersData, err := json.Marshal(daemon.WhispersResponse{Entries: entries})
 	require.NoError(t, err)
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				defer conn.Close()
-				_ = conn.SetDeadline(time.Now().Add(time.Second))
-				line, _ := bufio.NewReader(conn).ReadBytes('\n')
-				var msg daemon.Message
-				resp := daemon.Response{Success: true}
-				if json.Unmarshal(line, &msg) == nil && msg.Type == daemon.MsgTypeWhispers {
-					resp.Data = whispersData
+	for _, sock := range sockets {
+		require.NoError(t, os.MkdirAll(filepath.Dir(sock), 0o700))
+		_ = os.Remove(sock)
+		ln, err := net.Listen("unix", sock)
+		require.NoError(t, err)
+		sockPath := sock
+		t.Cleanup(func() {
+			_ = ln.Close()
+			_ = os.Remove(sockPath)
+		})
+		go func(ln net.Listener) {
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
 				}
-				data, _ := json.Marshal(resp)
-				_, _ = conn.Write(append(data, '\n'))
-			}()
-		}
-	}()
+				go func() {
+					defer conn.Close()
+					_ = conn.SetDeadline(time.Now().Add(time.Second))
+					line, _ := bufio.NewReader(conn).ReadBytes('\n')
+					var msg daemon.Message
+					resp := daemon.Response{Success: true}
+					if json.Unmarshal(line, &msg) == nil && msg.Type == daemon.MsgTypeWhispers {
+						resp.Data = whispersData
+					}
+					data, _ := json.Marshal(resp)
+					_, _ = conn.Write(append(data, '\n'))
+				}()
+			}
+		}(ln)
+	}
 }
 
 func setStatusline(t *testing.T, on bool) {

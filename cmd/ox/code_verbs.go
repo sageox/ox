@@ -9,7 +9,6 @@ package main
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 )
@@ -160,26 +159,53 @@ Examples:
 	},
 }
 
-// codeLogCmd — "what changed in <path>?" Wraps `search "" file:<path> type:commit`.
+// codeLogCmd — "what changed in <path>?" Wraps `search "" file:<path>* type:commit`,
+// or `file:<path>` when <path> is a glob.
 // Author/before/after flags compose into the DSL so agents don't have to type
 // the grammar.
 var codeLogCmd = &cobra.Command{
 	Use:   "log <path>",
 	Short: "Commits touching <path> (git history via the index)",
-	Long: `Show commits that touched <path> using the indexed git history.
+	Long: fmt.Sprintf(`Show commits that changed a file under <path>, using the indexed git history.
 
-Equivalent DSL:  ox code search "" file:<path> type:commit [author:...] [after:...] [before:...]
+<path> is relative to the repository root and matches from its start: docs/
+lists commits to docs/guide.md, not to internal/teamdocs/. A <path> with * or ?
+is a glob and is used as given, for example '*.md'.
+
+The index keeps the list of files a commit changed for %d days, so older
+commits can be missing. For those, run: git log -- <path>
+
+Equivalent DSL:  ox code search "" file:<path>* type:commit [author:...] [after:...] [before:...]
+                 (file:<path>, with no * added, when <path> is a glob)
 
 Examples:
   ox code log internal/codedb/
-  ox code log cmd/ox/code.go --author rupak --after 2026-04-01`,
+  ox code log cmd/ox/code.go --author rupak --after 2026-04-01`, diffRetentionDays),
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := validatePathArg("log", args[0]); err != nil {
 			return err
 		}
+		// The index stores paths relative to the repository root with no "./"
+		// in front, and "." is the root itself, which every path is under.
+		path := args[0]
+		for strings.HasPrefix(path, "./") {
+			path = strings.TrimPrefix(path, "./")
+		}
+		if path == "." {
+			path = ""
+		}
+		// A path with * or ? is a glob and is used as given. Any other path gets
+		// a trailing *, which makes file: match from the start of the path:
+		// without a wildcard it matches a substring, and docs/ would list
+		// commits to internal/teamdocs/. "[" opens a character class in that
+		// glob, so a literal one is written "[[]".
+		pattern := path
+		if !strings.ContainsAny(path, "*?") {
+			pattern = strings.ReplaceAll(path, "[", "[[]") + "*"
+		}
 		var parts []string
-		parts = append(parts, fmt.Sprintf(`file:%s`, args[0]))
+		parts = append(parts, fmt.Sprintf(`file:%s`, pattern))
 		parts = append(parts, "type:commit")
 		author, _ := cmd.Flags().GetString("author")
 		after, _ := cmd.Flags().GetString("after")
@@ -202,16 +228,6 @@ Examples:
 			if verr != nil {
 				return verr
 			}
-		}
-
-		// The CodeDB commit-search executor requires at least one of
-		// author:/before:/after:/message: alongside file: (the file filter
-		// alone does not satisfy the "give the planner some bound" check in
-		// translate.go). When the agent passes no filters, default --after
-		// to one year ago so `ox code log <path>` always returns something
-		// useful instead of erroring.
-		if author == "" && after == "" && before == "" {
-			after = time.Now().AddDate(-1, 0, 0).Format("2006-01-02")
 		}
 
 		if author != "" {

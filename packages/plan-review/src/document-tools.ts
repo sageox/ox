@@ -80,7 +80,7 @@ export function startDocumentTools(port: DocumentPort, opts: DocumentToolsOption
   // them, place the pointers the host sends, which the host names and draws,
   // and tint the selections in the colors it gives.
   const pointers = pointerLayer(SELECTOR, NOT_PLAN,
-    (at) => port.send({ type: 'pointer', at }),
+    (at, view) => port.send(view ? { type: 'pointer', at, x: view[0], y: view[1] } : { type: 'pointer', at }),
     (points) => port.send({ type: 'located', points }),
     (sel) => port.send({ type: 'selection', sel }));
 

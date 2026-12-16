@@ -79,7 +79,7 @@ func SageoxDir() string {
 // ConfigDir returns the configuration directory per XDG Base Directory Specification.
 // https://specifications.freedesktop.org/basedir-spec/latest/
 //
-// Contains: config.yaml, auth.json, git-credentials.json, verification-cache.json, machine-id
+// Contains: config.yaml, auth.json, git-credentials.json, machine-id
 //
 // XDG mode (default): $XDG_CONFIG_HOME/sageox (default: ~/.config/sageox)
 // Legacy mode (OX_XDG_DISABLE=1): ~/.sageox/config
@@ -249,12 +249,6 @@ func GitCredentialsFile() string {
 	return filepath.Join(ConfigDir(), "git-credentials.json")
 }
 
-// VerificationCacheFile returns the path to the signature verification cache.
-// Contains HMAC-protected cache entries for guidance signature verification.
-func VerificationCacheFile() string {
-	return filepath.Join(ConfigDir(), "verification-cache.json")
-}
-
 // MachineIDFile returns the path to the machine identifier file.
 // Contains a unique machine ID used for HMAC operations.
 func MachineIDFile() string {
@@ -378,6 +372,15 @@ func TempDir() string {
 	return filepath.Join(base, username, "sageox")
 }
 
+// PersistentStateDir holds local state that must survive logout and reboot.
+// Unlike StateDir, it never uses the ephemeral runtime directory.
+func PersistentStateDir() string {
+	if !useXDGMode() {
+		return StateDir()
+	}
+	return filepath.Join(xdgStateHome(), "sageox")
+}
+
 // DaemonLogFile returns the path to a specific daemon's log file. Logs are XDG
 // state data, kept across reboots, unlike TempDir and an XDG runtime directory:
 //
@@ -388,10 +391,7 @@ func TempDir() string {
 //   - repo_id makes logs debuggable (can see which repo)
 //   - workspace_id ensures uniqueness (supports multiple worktrees)
 func DaemonLogFile(repoID, workspaceID string) string {
-	dir := filepath.Join(xdgStateHome(), "sageox", "logs")
-	if !useXDGMode() {
-		dir = filepath.Join(StateDir(), "logs")
-	}
+	dir := filepath.Join(PersistentStateDir(), "logs")
 	return filepath.Join(dir, daemonLogName(repoID, workspaceID))
 }
 

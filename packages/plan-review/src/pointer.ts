@@ -26,6 +26,7 @@ export interface PointerLayer {
 // that never renders. anchorText leaves out the same.
 const SKIP = '.rev-glyph, script, style, noscript, template';
 const STEP = 50; // ms between captures of a moving pointer
+const NOWHERE = '[null,null]'; // no pointer over the document, as share() remembers it
 const REHASH_EVERY = 250; // ms: the most often a plan that keeps changing has its anchors hashed again
 
 const kids = (el: Element): Element[] => Array.prototype.filter.call(el.children, (c: Element) => !c.matches(SKIP)) as Element[];
@@ -107,7 +108,7 @@ function charOf(host: Element, k: number): { t: Text; i: number; past: boolean }
  * tints their selections, among the elements markables(selector, exclude)
  * lists.
  */
-export function pointerLayer(selector: string, exclude: string, moved: (at: PointerAt | null) => void, located: (points: Located[]) => void, selected: (sel: SelectionAt | null) => void): PointerLayer {
+export function pointerLayer(selector: string, exclude: string, moved: (at: PointerAt | null, view: [number, number] | null) => void, located: (points: Located[]) => void, selected: (sel: SelectionAt | null) => void): PointerLayer {
   // the CSS Custom Highlight API tints ranges without touching the page's
   // DOM; without it, other reviewers' selections are not shown
   const HL = !!(window.CSS && CSS.highlights && window.Highlight);
@@ -146,7 +147,7 @@ export function pointerLayer(selector: string, exclude: string, moved: (at: Poin
 
   // --- sharing: the content under this reviewer's pointer, and the words they selected ---
   let point: [number, number] | null = null; // the pointer, in viewport pixels, while it is over this document
-  let sent = 'null'; // the location last shared, as JSON
+  let sent = NOWHERE; // the location and viewport place last shared, as JSON
   let selDirty = false; // the selection may have changed since it was last shared
   let selSent = 'null'; // the selection last shared, as JSON
   let held: Range | null = null; // the words the open note is about
@@ -158,8 +159,10 @@ export function pointerLayer(selector: string, exclude: string, moved: (at: Poin
       timer = undefined;
       last = Date.now();
       const at = point ? locationAt(point[0], point[1]) : null;
-      const s = JSON.stringify(at);
-      if (s !== sent) { sent = s; moved(at); }
+      // the viewport place goes too, so the host can tell what this reader
+      // points near even over a gap that names no content
+      const s = JSON.stringify([at, point]);
+      if (s !== sent) { sent = s; moved(at, point); }
       if (!selDirty) return;
       const sel = selectionNow(), j = JSON.stringify(sel);
       // read through an anchor index still waiting to be rebuilt, the
@@ -340,7 +343,7 @@ export function pointerLayer(selector: string, exclude: string, moved: (at: Poin
     point = null;
     clearTimeout(timer);
     timer = undefined;
-    if (sent !== 'null') { sent = 'null'; moved(null); }
+    if (sent !== NOWHERE) { sent = NOWHERE; moved(null, null); }
     if (selSent !== 'null') { selSent = 'null'; selected(null); }
   });
   document.addEventListener('scroll', relayout, { capture: true, passive: true });

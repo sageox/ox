@@ -54,13 +54,13 @@ func TestStopPreMigrationDaemons_StopsConfirmedWorkspace(t *testing.T) {
 	cwd, err := os.Getwd()
 	require.NoError(t, err)
 	stops := startPreMigrationServer(t, cwd)
-	stopPreMigrationDaemons()
+	stopPreMigrationDaemons(CurrentWorkspaceID(), LegacyWorkspaceID())
 	require.Eventually(t, func() bool { return stops.Load() == 1 }, 2*time.Second, 20*time.Millisecond)
 }
 
 func TestStopPreMigrationDaemons_LeavesUnconfirmedWorkspace(t *testing.T) {
 	stops := startPreMigrationServer(t, "/somewhere/else")
-	stopPreMigrationDaemons()
+	stopPreMigrationDaemons(CurrentWorkspaceID(), LegacyWorkspaceID())
 	time.Sleep(100 * time.Millisecond)
 	require.Zero(t, stops.Load(), "a daemon reporting another workspace must not be stopped")
 }
@@ -75,7 +75,7 @@ func TestStopPreMigrationDaemons_IgnoresSymlinkedSocket(t *testing.T) {
 	real := socket + ".real"
 	require.NoError(t, os.Rename(socket, real))
 	require.NoError(t, os.Symlink(real, socket))
-	stopPreMigrationDaemons()
+	stopPreMigrationDaemons(CurrentWorkspaceID(), LegacyWorkspaceID())
 	time.Sleep(100 * time.Millisecond)
 	require.Zero(t, stops.Load(), "a symlinked pre-migration socket must not be stopped")
 }
@@ -91,6 +91,35 @@ func TestStopPreMigrationDaemons_SkipsDeadSocket(t *testing.T) {
 	ln.SetUnlinkOnClose(false)
 	require.NoError(t, ln.Close())
 
-	stopPreMigrationDaemons()
+	stopPreMigrationDaemons(CurrentWorkspaceID(), LegacyWorkspaceID())
 	require.Zero(t, stops.Load(), "a socket nobody answers on must be left alone")
+}
+
+// A caller that fails the replacement preflight must stop nothing, not even a
+// pre-migration daemon, which the start path stops outside KillStaleDaemon's
+// gate. Failure prevented: a sandboxed caller stops a healthy older daemon,
+// then cannot run its own, and the workspace is left with none.
+func TestEnsureDaemon_UnprovenCallerLeavesPreMigrationDaemonRunning(t *testing.T) {
+	orig := preMigrationStopWait
+	preMigrationStopWait = 0
+	t.Cleanup(func() { preMigrationStopWait = orig })
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+	stops := startPreMigrationServer(t, cwd)
+
+	origHost, origLedger, origSpawn := probeDaemonHostFn, replacementLedgerPathFn, spawnDaemonFn
+	t.Cleanup(func() { probeDaemonHostFn, replacementLedgerPathFn, spawnDaemonFn = origHost, origLedger, origSpawn })
+	probeDaemonHostFn = func(string) error { return nil }
+	ledger := filepath.Join(t.TempDir(), "ledger")
+	require.NoError(t, os.WriteFile(ledger, []byte("not a directory"), 0o600))
+	replacementLedgerPathFn = func(string) (string, error) { return ledger, nil }
+	var spawns atomic.Int32
+	spawnDaemonFn = func(bool) (int, error) { spawns.Add(1); return 0, nil }
+
+	err = ensureDaemonImpl(false)
+
+	require.ErrorContains(t, err, "write probe in Ledger")
+	require.Zero(t, spawns.Load(), "a caller that cannot run a daemon spawned one")
+	require.Zero(t, stops.Load(), "a caller that cannot run a daemon stopped the pre-migration one")
+	require.NoError(t, NewClientWithSocket(paths.PreMigrationDaemonSocketFile(CurrentWorkspaceID())).Ping(), "the pre-migration daemon is no longer reachable")
 }
