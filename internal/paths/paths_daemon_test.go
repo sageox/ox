@@ -78,6 +78,20 @@ func TestGuidanceCacheDir(t *testing.T) {
 	}
 }
 
+func TestTelemetryCacheDir(t *testing.T) {
+	saved := saveEnv("OX_XDG_ENABLE", "OX_XDG_DISABLE")
+	defer restoreEnv(saved)
+
+	clearXDGEnv()
+	dir := TelemetryCacheDir()
+	if !strings.HasSuffix(dir, "telemetry") {
+		t.Errorf("TelemetryCacheDir() = %q, want suffix telemetry", dir)
+	}
+	if !strings.HasPrefix(dir, CacheDir()) {
+		t.Errorf("TelemetryCacheDir() = %q, want prefix %q", dir, CacheDir())
+	}
+}
+
 func TestSessionCacheDir(t *testing.T) {
 	saved := saveEnv("OX_XDG_ENABLE")
 	defer restoreEnv(saved)
