@@ -197,9 +197,53 @@ func TestValidateGzipFailsClosed(t *testing.T) {
 		"late member": append(bytes.Clone(clean), clean[:len(clean)-1]...),
 	} {
 		t.Run(name, func(t *testing.T) {
-			var refused *RefusedError
-			if err := ValidateContent("blob", data); !errors.As(err, &refused) || strings.Contains(err.Error(), "private header text") {
-				t.Fatalf("malformed gzip accepted or exposed: %v", err)
+			for _, validate := range []func(string, []byte) error{ValidateContent, ValidateTraceContent} {
+				var refused *RefusedError
+				if err := validate("blob", data); !errors.As(err, &refused) || strings.Contains(err.Error(), "private header text") {
+					t.Fatalf("malformed gzip accepted or exposed: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestValidateTraceAttributes(t *testing.T) {
+	for _, tc := range []struct {
+		name, attribute string
+		refuse          bool
+	}{
+		{"session label", `{"key":"session.id","value":{"stringValue":"recording-id"}}`, false},
+		{"array", `{"key":"http.methods","value":{"arrayValue":{"values":[{"stringValue":"GET"},{"stringValue":"POST"}]}}}`, false},
+		{"map", `{"key":"metadata","value":{"kvlistValue":{"values":[{"key":"session.id","value":{"stringValue":"recording-id"}}]}}}`, false},
+		{"credential label", `{"key":"AKIAQWERTYUIOPASDFGH","value":{"stringValue":"ordinary"}}`, true},
+		{"credential value", `{"key":"session.id","value":{"stringValue":"AKIAQWERTYUIOPASDFGH"}}`, true},
+		{"escaped credential", `{"key":"session.id","value":{"stringValue":"\u0041KIAQWERTYUIOPASDFGH"}}`, true},
+		{"sensitive attribute", `{"key":"api.key","value":{"stringValue":"opaque-value"}}`, true},
+		{"sensitive array", `{"key":"access_token","value":{"arrayValue":{"values":[{"stringValue":"opaque-value"}]}}}`, true},
+		{"sensitive outer map", `{"key":"password","value":{"kvlistValue":{"values":[{"key":"ordinary","value":{"stringValue":"opaque-value"}}]}}}`, true},
+		{"sensitive inner map", `{"key":"metadata","value":{"kvlistValue":{"values":[{"key":"api_key","value":{"stringValue":"opaque-value"}}]}}}`, true},
+		{"nested generic JSON", `{"key":"metadata","value":{"stringValue":"{\"key\":\"opaque-value\"}"}}`, true},
+		{"generic key field", `{"key":"opaque-value"}`, true},
+		{"unknown typed value", `{"key":"opaque-value","value":{"unknown":"ordinary"}}`, true},
+		{"duplicate attribute key", `{"key":"api_key","key":"session.id","value":{"stringValue":"opaque-value"}}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plain := `{"attributes":[` + tc.attribute + "]}\n"
+			for _, data := range [][]byte{[]byte(plain), gzipForScanTest(t, plain+plain, "")} {
+				err := ValidateTraceContent("blob", data)
+				if tc.refuse {
+					var refused *RefusedError
+					if !errors.As(err, &refused) {
+						t.Fatalf("credential or ambiguous content accepted: %v", err)
+					}
+				} else if err != nil {
+					t.Fatalf("ordinary trace attribute refused: %v", err)
+				}
+				// Neither a filename nor an OTLP-shaped object selects trusted
+				// trace context for generic content.
+				if err := ValidateContent("trace-spans.jsonl.gz", data); err == nil {
+					t.Fatal("generic JSON key handling changed")
+				}
 			}
 		})
 	}

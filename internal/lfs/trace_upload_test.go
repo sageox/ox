@@ -7,15 +7,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sageox/ox/internal/secretguard"
 	"github.com/sageox/ox/internal/session/pipeline"
+	"github.com/sageox/ox/internal/trace/materialize"
+	"github.com/sageox/ox/internal/trace/model"
 	"github.com/stretchr/testify/require"
 )
 
@@ -93,7 +97,7 @@ func TestGzipCredentialsRefusedAcrossUploadPaths(t *testing.T) {
 					}
 					require.NoError(t, os.WriteFile(filepath.Join(cache, pipeline.LedgerFileTraceSpans), spans, 0600))
 					require.NoError(t, os.WriteFile(filepath.Join(cache, pipeline.LedgerFileTraceEvents), events, 0600))
-					upload := func(data []byte) (UploadedRef, error) { return UploadBlob(client, data) }
+					upload := func(data []byte) (UploadedRef, error) { return UploadTraceBlob(client, data) }
 					if path == "publish spans" || path == "publish events" {
 						_, uploadErr = PublishTraceFiles(cache, ledger, upload)
 					} else {
@@ -112,6 +116,112 @@ func TestGzipCredentialsRefusedAcrossUploadPaths(t *testing.T) {
 				require.Equal(t, wantRequests, requests)
 			})
 		}
+	}
+}
+
+func TestMaterializedTraceAttributesUploadUnchanged(t *testing.T) {
+	useBundledSessionRules(t)
+	for _, secretSidecar := range []string{"", "spans", "events"} {
+		t.Run("secret="+secretSidecar, func(t *testing.T) {
+			const native = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+			spool, cache, ledger := t.TempDir(), filepath.Join(t.TempDir(), ".sageox", "cache", "sessions", "recording"), t.TempDir()
+			require.NoError(t, os.Mkdir(filepath.Join(spool, native), 0700))
+			body := func(signal string) string {
+				resource, scope, records := "resourceSpans", "scopeSpans", "spans"
+				if signal == "events" {
+					resource, scope, records = "resourceLogs", "scopeLogs", "logRecords"
+				}
+				attrs := `{"key":"session.id","value":{"stringValue":"` + native + `"}}`
+				if signal == secretSidecar {
+					attrs += `,{"key":"api.key","value":{"stringValue":"opaque-private-value"}}`
+				}
+				return fmt.Sprintf(`{%q:[{%q:[{%q:[{"attributes":[%s]}]}]}]}`+"\n", resource, scope, records, attrs)
+			}
+			spans, events := body("spans"), body("events")
+			require.NoError(t, os.WriteFile(filepath.Join(spool, native, "traces.jsonl"), []byte(spans), 0600))
+			require.NoError(t, os.WriteFile(filepath.Join(spool, native, "logs.jsonl"), []byte(events), 0600))
+			now := time.Now()
+			_, err := materialize.Build(spool, cache, &model.Capture{Boundaries: []model.Boundary{
+				{Action: "start", At: now, Offsets: map[string]model.Offsets{native: {}}},
+				{Action: "stop", At: now, Offsets: map[string]model.Offsets{native: {Spans: int64(len(spans)), Events: int64(len(events))}}},
+			}})
+			require.NoError(t, err)
+			originals := map[string][]byte{}
+			allowed := map[string][]byte{}
+			for _, name := range []string{pipeline.LedgerFileTraceSpans, pipeline.LedgerFileTraceEvents} {
+				originals[name], err = os.ReadFile(filepath.Join(cache, name))
+				require.NoError(t, err)
+				if secretSidecar == "" || (secretSidecar == "events" && name == pipeline.LedgerFileTraceSpans) {
+					allowed[ComputeOID(originals[name])] = originals[name]
+				}
+			}
+			uploaded := map[string][]byte{}
+			var server *httptest.Server
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPut {
+					oid := filepath.Base(r.URL.Path)
+					data, err := io.ReadAll(r.Body)
+					if err != nil || !bytes.Equal(allowed[oid], data) || allowed[oid] == nil {
+						t.Error("unexpected or altered trace upload")
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					uploaded[oid] = data
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				var req struct {
+					Operation string        `json:"operation"`
+					Objects   []BatchObject `json:"objects"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				resp := BatchResponse{Transfer: "basic"}
+				for _, obj := range req.Objects {
+					if allowed[obj.OID] == nil {
+						t.Error("credential-bearing trace reached the batch API")
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					result := BatchResponseObject{OID: obj.OID, Size: obj.Size}
+					if req.Operation == "upload" {
+						result.Actions = &Actions{Upload: &Action{Href: server.URL + "/upload/" + obj.OID}}
+					}
+					resp.Objects = append(resp.Objects, result)
+				}
+				_ = json.NewEncoder(w).Encode(resp)
+			}))
+			defer server.Close()
+			client := NewClient(server.URL, "test", "test")
+			refs, err := PublishTraceFiles(cache, ledger, func(data []byte) (UploadedRef, error) { return UploadTraceBlob(client, data) })
+			if secretSidecar == "" {
+				require.NoError(t, err)
+				require.Len(t, refs, 2)
+				require.Equal(t, allowed, uploaded)
+			} else {
+				var refused *secretguard.RefusedError
+				require.ErrorAs(t, err, &refused)
+				require.Nil(t, refs)
+			}
+			for name, original := range originals {
+				got, err := os.ReadFile(filepath.Join(cache, name))
+				require.NoError(t, err)
+				require.Equal(t, original, got, "private materialized bytes must not change")
+				if secretSidecar != "" {
+					require.NoFileExists(t, filepath.Join(ledger, name))
+					continue
+				}
+				pointer, err := os.ReadFile(filepath.Join(ledger, name))
+				require.NoError(t, err)
+				oid, size, err := ParsePointer(string(pointer))
+				require.NoError(t, err)
+				require.Equal(t, NewFileRef(original).OID, oid)
+				require.EqualValues(t, len(original), size)
+			}
+		})
 	}
 }
 

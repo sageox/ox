@@ -265,6 +265,20 @@ func RedactText(text string) (string, []string) { return bundled.RedactText(text
 // Gzip content is checked both as stored and after bounded decompression.
 func ValidateContent(name string, data []byte) error { return bundled.ValidateContent(name, data) }
 func (s *RuleSet) ValidateContent(name string, data []byte) error {
+	return s.validateContent(name, data, false)
+}
+
+// ValidateTraceContent scans a trusted, materialized OTLP trace artifact. Only
+// this entry point interprets KeyValue labels as schema rather than credentials.
+// A filename or gzip header alone must never select this interpretation.
+func ValidateTraceContent(name string, data []byte) error {
+	return bundled.ValidateTraceContent(name, data)
+}
+func (s *RuleSet) ValidateTraceContent(name string, data []byte) error {
+	return s.validateContent(name, data, true)
+}
+
+func (s *RuleSet) validateContent(name string, data []byte, traceArtifact bool) error {
 	// An empty Delta: every rule was already checked by its base.
 	if s != nil && s.noBuiltins && len(s.rules) == 0 {
 		return nil
@@ -277,19 +291,98 @@ func (s *RuleSet) ValidateContent(name string, data []byte) error {
 			return &RefusedError{msg: "secret guard: sensitive file content refused"}
 		}
 	}
-	_, found := s.RedactText(string(data))
+	scan := func(data []byte) []string {
+		text := string(data)
+		if traceArtifact {
+			text = traceTextForScan(text)
+		}
+		_, found := s.RedactText(text)
+		return found
+	}
+	found := scan(data)
 	decoded, err := decodeGzipForScan(data)
 	if err != nil {
 		return err
 	}
 	if decoded != nil {
-		_, decodedFound := s.RedactText(string(decoded))
-		found = append(found, decodedFound...)
+		found = append(found, scan(decoded)...)
 	}
 	if len(found) > 0 {
 		return &RefusedError{msg: fmt.Sprintf("secret guard: content contains credentials (%d detectors)", len(found))}
 	}
 	return nil
+}
+
+// Project OTLP KeyValue objects into ordinary JSON for the existing scanners.
+// This is a scan-only copy: uploaded bytes, token rules and generic JSON string
+// contents are unchanged. Invalid JSON and duplicate keys keep generic handling.
+func traceTextForScan(text string) string {
+	d := json.NewDecoder(strings.NewReader(text))
+	var out strings.Builder
+	encoder := json.NewEncoder(&out)
+	for {
+		var raw json.RawMessage
+		err := d.Decode(&raw)
+		if err == io.EOF {
+			return out.String()
+		}
+		if err != nil || duplicateKeys(string(raw)) {
+			return text
+		}
+		valueDecoder := json.NewDecoder(bytes.NewReader(raw))
+		valueDecoder.UseNumber()
+		var value any
+		if valueDecoder.Decode(&value) != nil || encoder.Encode(traceValueForScan(value, "", 0)) != nil {
+			return text
+		}
+	}
+}
+
+var traceNameSeparators = strings.NewReplacer(".", "_", "-", "_")
+
+func traceValueForScan(value any, context string, depth int) any {
+	if depth > 64 {
+		// Leave deeper content to the existing fail-closed nesting limit.
+		return value
+	}
+	switch x := value.(type) {
+	case map[string]any:
+		key, hasKey := x["key"].(string)
+		typed, hasValue := x["value"].(map[string]any)
+		if len(x) == 2 && hasKey && hasValue && len(typed) == 1 {
+			for kind := range typed {
+				switch kind {
+				case "stringValue", "boolValue", "intValue", "doubleValue", "bytesValue", "arrayValue", "kvlistValue":
+					name := traceNameSeparators.Replace(key)
+					if sensitiveName(context) {
+						name = context // sensitive outer arrays/maps stay sensitive
+					}
+					// Scan the label itself for tokens, and typed strings under
+					// the real attribute name, not the schema field "key".
+					return []any{key, traceValueForScan(typed, name, depth+1)}
+				}
+			}
+		}
+		out := make(map[string]any, len(x))
+		for key, child := range x {
+			if len(x) == 1 && context != "" {
+				switch key {
+				case "stringValue", "boolValue", "intValue", "doubleValue", "bytesValue":
+					key = context
+				}
+			}
+			out[key] = traceValueForScan(child, context, depth+1)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, child := range x {
+			out[i] = traceValueForScan(child, context, depth+1)
+		}
+		return out
+	default:
+		return value
+	}
 }
 
 // Bound the total decoded content, including concatenated gzip members. Never

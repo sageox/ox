@@ -33,7 +33,7 @@ func (h *SessionFinalizeHandler) uploadPreparedTraces(client *lfs.Client, cache 
 		return nil
 	}
 	uploaded, err := lfs.UploadTraceFiles(cache, func(data []byte) (lfs.UploadedRef, error) {
-		return lfs.UploadBlob(client, data)
+		return lfs.UploadTraceBlob(client, data)
 	})
 	if err != nil {
 		h.logger.Warn("trace upload skipped", "error", err)
