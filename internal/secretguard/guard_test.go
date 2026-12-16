@@ -196,6 +196,8 @@ func TestDirectEnvPlaceholdersAndUnrelatedText(t *testing.T) {
 		`{"name":"PASSWORD","value":"${PASSWORD}"}`,
 		`{"TOKEN":"<token>"}`,
 		`if (e.key === "Escape") {}`,
+		`if (e.key == "Escape") {}`,
+		`if(e.key==='Escape'){}`,
 		`key := newId()`,
 		`const KEY = "ox-plan-fb:" + slug;`,
 		`const MAP={secret:1};`,
@@ -207,6 +209,29 @@ func TestDirectEnvPlaceholdersAndUnrelatedText(t *testing.T) {
 		}
 		if err := ValidateContent("raw.jsonl", []byte(input)); err != nil {
 			t.Errorf("benign input refused: %v", err)
+		}
+	}
+}
+
+func TestDirectEnvLeadingEqualsCredentialValues(t *testing.T) {
+	const secret = "opaqueLeadingEq93xY"
+	for _, input := range []string{
+		"PASSWORD==" + secret,
+		"PASSWORD = =" + secret,
+		"PASSWORD: =" + secret,
+		"TOKEN==" + secret,
+		"API_KEY==" + secret,
+		"password==" + secret,
+	} {
+		out, found := RedactText(input)
+		if strings.Contains(out, secret) || !slices.Contains(found, "sensitive-env-value") {
+			t.Errorf("leading-equals credential not redacted: %q -> %q (%v)", input, out, found)
+		}
+		if ValidateContent("raw.jsonl", []byte(input)) == nil {
+			t.Errorf("publication accepted leading-equals credential: %q", input)
+		}
+		if err := ValidateContent("raw.jsonl", []byte(out)); err != nil {
+			t.Errorf("redacted leading-equals credential refused: %v", err)
 		}
 	}
 }

@@ -516,11 +516,17 @@ func redactDirectEnv(text string, found, values map[string]bool) string {
 }
 
 func skipDirectEnv(name, sep, value string) bool {
-	// Skip equality comparisons (==, ===) and Go short declarations (:=).
-	if strings.Contains(sep, "=") && strings.HasPrefix(value, "=") {
-		return true
+	// Skip equality comparisons (==, ===) and Go short declarations (:=)
+	// without skipping credential values that begin with '=' (e.g. PASSWORD==secret).
+	if strings.HasSuffix(sep, "=") {
+		if value == "=" || value == "==" {
+			return true
+		}
+		if !isAllUpperASCII(name) && (strings.HasPrefix(value, "=='") || strings.HasPrefix(value, "==\"")) {
+			return true
+		}
 	}
-	if strings.Contains(sep, ":") && value == "=" {
+	if strings.HasSuffix(sep, ":") && value == "=" {
 		return true
 	}
 	// Bare key/token/secret appear in ordinary JS/YAML/prose (e.g. `{ key: "Escape" }`,
