@@ -117,6 +117,8 @@ const thousandth = (n: number) => Math.round(n * 1000) / 1000;
 // runOf names the content a trail is taken over: a new anchor, or another
 // occurrence of a repeated one, starts a new trail.
 const runOf = (at: PointerAt) => at.anchor + ':' + (at.nth || 0) + ':' + (at.of || 1);
+/** The element whose box a location's x and y are fractions of: its anchor's occurrence, and the path inside it. */
+const boxKeyOf = (at: PointerAt) => runOf(at) + ':' + (at.path ? at.path.join('.') : '');
 
 /** A box in document pixels: the viewport box plus the scroll. */
 export interface PageBox {
@@ -196,7 +198,7 @@ export interface Layout {
 export function playback(layout: Layout) {
   // by key: the track, its newest sample's time, and the document-pixel origin
   // of the box its newest samples were placed through
-  const runs = new Map<string, { tr: Track; newest: number; origin: [number, number] }>();
+  const runs = new Map<string, { tr: Track; newest: number; box: string; origin: [number, number] }>();
   return {
     /** Takes the stamps of these pointers, received `age` ms before now. Any other pointer's playback ends. */
     feed(points: readonly Locate[], now: number, still: boolean): void {
@@ -207,14 +209,19 @@ export function playback(layout: Layout) {
         kept.add(p.key);
         let run = runs.get(p.key);
         // a clock that ran back is another sender's: two clocks never share a track
-        if (!run || p.t! < run.newest) runs.set(p.key, run = { tr: track(), newest: -Infinity, origin: [0, 0] });
+        if (!run || p.t! < run.newest) runs.set(p.key, run = { tr: track(), newest: -Infinity, box: '', origin: [0, 0] });
         const b = layout.box(p.at);
         if (!b) continue; // not shown here: nothing to play until it is
         const [sx, sy] = layout.scroll();
-        const left = b.left + sx, top = b.top + sy;
+        const left = b.left + sx, top = b.top + sy, box = boxKeyOf(p.at);
+        // the samples held were placed through this box where it was: carry
+        // them to where it is now, so all of them share the one origin frame
+        // measures from, even when this feed adds none (a stamp sent again)
+        if (box === run.box) for (const s of run.tr.path) { s.x += left - run.origin[0]; s.y += top - run.origin[1]; }
+        run.box = box;
+        run.origin = [left, top];
         arrive(run.tr, samples.map((s) => ({ x: left + s.x * b.width, y: top + s.y * b.height, t: s.t })), now - (p.age && p.age > 0 ? p.age : 0));
         run.newest = Math.max(run.newest, p.t!);
-        run.origin = [left, top];
       }
       for (const k of [...runs.keys()]) if (!kept.has(k)) runs.delete(k);
     },
@@ -305,6 +312,7 @@ export function pointerLayer(selector: string, exclude: string, moved: (at: Poin
   let pointT = 0; // when point was last sampled, or last moved over the content by a scroll, on this page's clock
   const trail = trailer();
   let sent = NOWHERE; // the location and viewport place last shared, as JSON
+  let moves = 0, movesSent = 0; // pointer events seen, and how many had been when the location was last shared
   let selDirty = false; // the selection may have changed since it was last shared
   let selSent = 'null'; // the selection last shared, as JSON
   let held: Range | null = null; // the words the open note is about
@@ -319,8 +327,11 @@ export function pointerLayer(selector: string, exclude: string, moved: (at: Poin
       // the viewport place goes too, so the host can tell what this reader
       // points near even over a gap that names no content
       const s = JSON.stringify([at, point]);
-      if (s !== sent) {
+      // a pointer that went and came back between two shares is at the place
+      // last shared, but its motion is news
+      if (s !== sent || (at && moves !== movesSent)) {
         sent = s;
+        movesSent = moves;
         let stamp: Stamp | null = null;
         if (loc && point) {
           const r = loc.box;
@@ -514,6 +525,7 @@ export function pointerLayer(selector: string, exclude: string, moved: (at: Poin
     // every position the hand passed through since the last event, not only the last
     const all = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [];
     for (const c of all.length ? all : [e]) trail.add(c.clientX + scrollX, c.clientY + scrollY, performance.timeOrigin + c.timeStamp);
+    moves++;
     point = [e.clientX, e.clientY];
     // never back: a scroll may have stamped a later time than an event still queued
     pointT = Math.max(pointT, performance.timeOrigin + Math.max(e.timeStamp, all.length ? all[all.length - 1].timeStamp : 0));

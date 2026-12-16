@@ -1044,6 +1044,7 @@
   }
   var thousandth = (n) => Math.round(n * 1e3) / 1e3;
   var runOf = (at) => at.anchor + ":" + (at.nth || 0) + ":" + (at.of || 1);
+  var boxKeyOf = (at) => runOf(at) + ":" + (at.path ? at.path.join(".") : "");
   function trailer() {
     let raw = [];
     let run = "";
@@ -1093,14 +1094,19 @@
           if (!samples) continue;
           kept.add(p.key);
           let run = runs.get(p.key);
-          if (!run || p.t < run.newest) runs.set(p.key, run = { tr: track(), newest: -Infinity, origin: [0, 0] });
+          if (!run || p.t < run.newest) runs.set(p.key, run = { tr: track(), newest: -Infinity, box: "", origin: [0, 0] });
           const b = layout.box(p.at);
           if (!b) continue;
           const [sx, sy] = layout.scroll();
-          const left = b.left + sx, top = b.top + sy;
+          const left = b.left + sx, top = b.top + sy, box2 = boxKeyOf(p.at);
+          if (box2 === run.box) for (const s of run.tr.path) {
+            s.x += left - run.origin[0];
+            s.y += top - run.origin[1];
+          }
+          run.box = box2;
+          run.origin = [left, top];
           arrive(run.tr, samples.map((s) => ({ x: left + s.x * b.width, y: top + s.y * b.height, t: s.t })), now - (p.age && p.age > 0 ? p.age : 0));
           run.newest = Math.max(run.newest, p.t);
-          run.origin = [left, top];
         }
         for (const k of [...runs.keys()]) if (!kept.has(k)) runs.delete(k);
       },
@@ -1177,6 +1183,7 @@
     let pointT = 0;
     const trail = trailer();
     let sent = NOWHERE;
+    let moves = 0, movesSent = 0;
     let selDirty = false;
     let selSent = "null";
     let held = null;
@@ -1189,8 +1196,9 @@
         last = Date.now();
         const loc = point ? locationAt(point[0], point[1]) : null, at = loc ? loc.at : null;
         const s = JSON.stringify([at, point]);
-        if (s !== sent) {
+        if (s !== sent || at && moves !== movesSent) {
           sent = s;
+          movesSent = moves;
           let stamp = null;
           if (loc && point) {
             const r = loc.box;
@@ -1362,6 +1370,7 @@
       if (e.pointerType === "touch") return;
       const all2 = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
       for (const c of all2.length ? all2 : [e]) trail.add(c.clientX + scrollX, c.clientY + scrollY, performance.timeOrigin + c.timeStamp);
+      moves++;
       point = [e.clientX, e.clientY];
       pointT = Math.max(pointT, performance.timeOrigin + Math.max(e.timeStamp, all2.length ? all2[all2.length - 1].timeStamp : 0));
       share();

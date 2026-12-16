@@ -242,6 +242,20 @@ test('a nested scroll moves a settled pointer with its words, even by less than 
   assert.equal(after.y, before.y - 20);
 });
 
+test('a stamp sent again after a nested scroll leaves the pointer with its words', () => {
+  const l = layout();
+  const pb = playback(l);
+  const moves = sweep(400);
+  const frames = run(pb, moves, { until: 1500 });
+  const before = frames.at(-1).out[0];
+  l.boxes[A] = { ...l.boxes[A], top: l.boxes[A].top - 20 };
+  // another peer's update makes the host locate everyone again: this stamp adds no sample
+  pb.feed([moves.at(-1)[1]], 1550, false);
+  const after = pb.frame([moves.at(-1)[1]], 1600).out[0];
+  assert.equal(after.x, before.x);
+  assert.equal(after.y, before.y - 20, 'not back where the box was');
+});
+
 test('a document that loads after a move shows where the pointer rests, not a replay', () => {
   const move = sweep(400).at(-1)[1];
   const pb = playback(layout());
@@ -382,6 +396,45 @@ test('a stamp located before the layer starts plays from when it arrived, not fr
     layer.start();
     assert.equal(out.at(-1)[0].live, true, 'played from the stamp');
     onWindow.pagehide(); // start() armed a share timer: cancel it before the fakes go
+  } finally {
+    globalThis.document = doc;
+    for (const [k, d] of saved) { if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k]; }
+  }
+});
+
+test('a pointer that goes and comes back between two shares still shares that motion', async () => {
+  const { anchorFor } = await load('anchor.ts');
+  const { pointerLayer } = await load('pointer.ts');
+  const el = {
+    parentElement: null,
+    closest: (sel) => (sel === 'p' ? el : null),
+    cloneNode: () => ({ querySelectorAll: () => ({ forEach() {} }), textContent: 'hello' }),
+    checkVisibility: () => true,
+    getBoundingClientRect: () => ({ left: 100, top: 50, width: 400, height: 100, right: 500, bottom: 150 }),
+  };
+  const saved = ['window', 'MutationObserver', 'scrollX', 'scrollY', 'matchMedia', 'getSelection'].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
+  const doc = globalThis.document;
+  const onWindow = {}, onDoc = {};
+  Object.assign(globalThis, { window: { addEventListener: (type, fn) => { onWindow[type] = fn; } }, MutationObserver: class { observe() {} }, scrollX: 0, scrollY: 0, matchMedia: () => ({ matches: false }), getSelection: () => null });
+  globalThis.document = { ...doc, addEventListener: (type, fn) => { onDoc[type] = fn; }, querySelectorAll: () => [el], elementsFromPoint: () => [el], documentElement: {}, hidden: false };
+  try {
+    anchorFor(el);
+    const shared = [];
+    const layer = pointerLayer('p', '.none', (at, _view, stamp) => shared.push({ at, stamp }), () => {}, () => {});
+    layer.start();
+    const move = (x, ts) => onDoc.pointermove({ pointerType: 'mouse', clientX: x, clientY: 100, timeStamp: ts });
+    move(200, 10);
+    await settle(80);
+    const n = shared.length;
+    assert.ok(n > 0 && shared.at(-1).at, 'the first place is shared');
+    move(300, 30);
+    move(200, 60); // back to the place last shared, within one share's wait
+    await settle(80);
+    assert.equal(shared.length, n + 1, 'the round trip is shared');
+    assert.ok(shared.at(-1).stamp.trail.length > 0, 'with the motion it made');
+    await settle(80);
+    assert.equal(shared.length, n + 1, 'a pointer that has not moved shares nothing');
+    onWindow.pagehide();
   } finally {
     globalThis.document = doc;
     for (const [k, d] of saved) { if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k]; }
