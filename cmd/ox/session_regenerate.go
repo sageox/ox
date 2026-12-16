@@ -913,7 +913,7 @@ func regenerateAllSessionsRedact(projectRoot, ledgerPath, sessionsDir string, re
 
 // regenerateSessionRedact re-redacts a single session and optionally uploads/commits.
 // When batchMode is true, skips per-session commit/push (caller handles batch commit).
-func regenerateSessionRedact(projectRoot, ledgerPath, sessionsDir, nameArg string, redactor *session.Redactor, dryRun, batchMode bool) (*regenerateResult, error) {
+func regenerateSessionRedact(projectRoot, ledgerPath, sessionsDir, nameArg string, redactor *session.Redactor, dryRun, batchMode bool) (_ *regenerateResult, err error) {
 	sessionName, err := resolveSessionInDir(sessionsDir, nameArg)
 	if err != nil {
 		return nil, err
@@ -1000,21 +1000,25 @@ func regenerateSessionRedact(projectRoot, ledgerPath, sessionsDir, nameArg strin
 	// redact summary.json if it exists (before early return so summary-only secrets are caught)
 	summaryRedacted := false
 	summaryPath := filepath.Join(sessionPath, "summary.json")
-	if _, err := os.Stat(summaryPath); err == nil {
+	summaryBefore, summaryReadErr := os.ReadFile(summaryPath)
+	inputsReady := false
+	defer func() {
+		// Keep the original inputs retryable when artifact generation fails.
+		// Never restore old Markdown, which may contain stale confidential prose.
+		if summaryRedacted && !inputsReady {
+			if restoreErr := fileutil.AtomicWriteBytes(summaryPath, summaryBefore, 0o644); restoreErr != nil {
+				err = errors.Join(err, fmt.Errorf("restore summary.json for %s: %w", sessionName, restoreErr))
+			}
+		}
+	}()
+	if summaryReadErr == nil {
 		var sumErr error
 		summaryRedacted, sumErr = redactSummaryJSON(summaryPath, redactor)
 		if sumErr != nil {
 			slog.Warn("summary.json redaction failed", "session", sessionName, "error", sumErr)
 		}
-		// Refresh manifest entry: redaction can change summary.json's size,
-		// so meta.Files[summary.json].Size would otherwise drift. Also lifts
-		// the entry to Storage=git for legacy meta.json that predates the
-		// manifest refactor.
-		if summaryRedacted {
-			if info, statErr := os.Stat(summaryPath); statErr == nil {
-				_ = backfillGitArtifactInMeta(sessionPath, "summary.json", info.Size())
-			}
-		}
+	} else if !errors.Is(summaryReadErr, fs.ErrNotExist) {
+		slog.Warn("summary.json redaction failed", "session", sessionName, "error", summaryReadErr)
 	}
 
 	if entriesRedacted == 0 && !summaryRedacted {
@@ -1022,22 +1026,44 @@ func regenerateSessionRedact(projectRoot, ledgerPath, sessionsDir, nameArg strin
 		return result, nil
 	}
 
-	// re-write raw.jsonl with redacted content
+	// Generate from the redacted in-memory entries before replacing raw.jsonl,
+	// so a Markdown write failure cannot make the next attempt skip redaction.
+	if err := regenerateArtifacts(sessionPath, rawSession); err != nil {
+		return nil, fmt.Errorf("regenerate artifacts for %s: %w", sessionName, err)
+	}
+
+	// Planning history can publish summary.md without summary.json. Rebuild
+	// such a summary from redacted entries, never from the previous Markdown.
+	if _, hasSummary := meta.Files[ledgerFileSummaryMD]; hasSummary && errors.Is(summaryReadErr, fs.ErrNotExist) {
+		summaryBytes, err := session.NewSummaryMarkdownGenerator().Generate(rawSession.Meta, nil, rawSession.Entries)
+		if err != nil {
+			return nil, fmt.Errorf("regenerate summary.md for %s: %w", sessionName, err)
+		}
+		if err := os.WriteFile(filepath.Join(sessionPath, ledgerFileSummaryMD), summaryBytes, 0o644); err != nil {
+			return nil, fmt.Errorf("write summary.md for %s: %w", sessionName, err)
+		}
+	}
+
+	// re-write raw.jsonl only after every Markdown artifact is ready
 	if entriesRedacted > 0 {
 		if err := rewriteRawJSONL(rawPath, rawSession); err != nil {
 			return nil, fmt.Errorf("rewrite raw.jsonl for %s: %w", sessionName, err)
 		}
 	}
-
-	// regenerate downstream artifacts
-	if err := regenerateArtifacts(sessionPath, rawSession); err != nil {
-		return nil, fmt.Errorf("regenerate artifacts for %s: %w", sessionName, err)
-	}
+	inputsReady = true
 
 	// upload all content files to LFS
 	fileRefs, err := uploadSessionLFS(projectRoot, sessionPath)
 	if err != nil {
 		return nil, fmt.Errorf("LFS upload for %s: %w", sessionName, err)
+	}
+
+	// Record the redacted git artifact in the replacement manifest, so it is
+	// staged alongside its Markdown rather than left as an unpublished edit.
+	if summaryRedacted {
+		if info, statErr := os.Stat(summaryPath); statErr == nil {
+			fileRefs["summary.json"] = lfs.NewGitFileRef(info.Size())
+		}
 	}
 
 	// update meta.json with new OIDs (old blobs orphaned; purge via /api/v1/git/lfs/purge)

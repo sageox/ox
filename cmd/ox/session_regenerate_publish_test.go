@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -188,6 +189,145 @@ func TestRegenerateSession_DoesNotRepublishStaleCachedSummary(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(metaJSON), &meta))
 	assert.NotContains(t, meta.Files, ledgerFileSummaryMD)
 	assert.NoFileExists(t, filepath.Join(sessionDir, ledgerFileSummaryMD))
+}
+
+func TestRegenerateSessionRedact_RetriesAfterArtifactFailure(t *testing.T) {
+	const confidential = "confidential merger proposal"
+	for _, secretsIn := range []string{"raw", "summary", "both"} {
+		t.Run(secretsIn, func(t *testing.T) {
+			f := newRegenerateLedgerFixture(t)
+			name := recentSessionName("OxRgnRetry")
+			prompt, summary := "Review the proposal", "Reviewed the proposal"
+			if secretsIn != "summary" {
+				prompt = confidential
+			}
+			if secretsIn != "raw" {
+				summary = confidential
+			}
+			f.publishSession(t, name, prompt)
+			sessionsDir := filepath.Join(f.ledgerPath, "sessions")
+			sessionDir := filepath.Join(sessionsDir, name)
+			summaryPath := filepath.Join(sessionDir, "summary.json")
+			summaryBefore, err := json.Marshal(session.SummarizeResponse{Summary: summary})
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(summaryPath, summaryBefore, 0o644))
+			_ = backfillGitArtifactInMeta(sessionDir, "summary.json", int64(len(summaryBefore)))
+			runGit(t, f.ledgerPath, "add", "sessions")
+			runGit(t, f.ledgerPath, "commit", "--no-verify", "-q", "-m", "add summary")
+			runGit(t, f.ledgerPath, "push", "-q", "origin", "HEAD")
+			head := runGit(t, f.barePath, "rev-parse", "HEAD")
+			metaBefore, err := lfs.ReadSessionMeta(sessionDir)
+			require.NoError(t, err)
+			rawBefore := f.store.object(metaBefore.Files[ledgerFileRaw].OID)
+			objectsBefore := f.store.count()
+
+			// A directory forces a Markdown write failure even when running as root.
+			mdPath := filepath.Join(sessionDir, ledgerFileSessionMD)
+			pointerBefore, err := os.ReadFile(mdPath)
+			require.NoError(t, err)
+			require.NoError(t, os.Remove(mdPath))
+			require.NoError(t, os.Mkdir(mdPath, 0o700))
+			redactor := session.NewRedactorWithPatterns([]session.SecretPattern{{
+				Name: "confidential", Pattern: regexp.MustCompile(confidential), Redact: "[REDACTED]",
+			}})
+
+			_, err = regenerateSessionRedact(f.projectRoot, f.ledgerPath, sessionsDir, name, redactor, false, false)
+
+			require.ErrorContains(t, err, ledgerFileSessionMD)
+			rawAfter, err := os.ReadFile(filepath.Join(sessionDir, ledgerFileRaw))
+			require.NoError(t, err)
+			assert.Equal(t, rawBefore, rawAfter, "a retry must still see the original raw input")
+			summaryAfter, err := os.ReadFile(summaryPath)
+			require.NoError(t, err)
+			assert.Equal(t, summaryBefore, summaryAfter, "summary-only redactions must also be retryable")
+			metaAfter, err := lfs.ReadSessionMeta(sessionDir)
+			require.NoError(t, err)
+			assert.Equal(t, metaBefore, metaAfter)
+			assert.Equal(t, head, runGit(t, f.barePath, "rev-parse", "HEAD"))
+			assert.Equal(t, objectsBefore, f.store.count(), "failed generation must not upload")
+
+			require.NoError(t, os.Remove(mdPath))
+			require.NoError(t, os.WriteFile(mdPath, pointerBefore, 0o644))
+			result, err := regenerateSessionRedact(f.projectRoot, f.ledgerPath, sessionsDir, name, redactor, false, false)
+
+			require.NoError(t, err)
+			assert.False(t, result.Skipped)
+			assert.NotEqual(t, head, runGit(t, f.barePath, "rev-parse", "HEAD"))
+			var remoteMeta lfs.SessionMeta
+			require.NoError(t, json.Unmarshal([]byte(runGit(t, f.barePath, "show", "HEAD:sessions/"+name+"/meta.json")), &remoteMeta))
+			assert.NotContains(t, string(f.store.object(remoteMeta.Files[ledgerFileRaw].OID)), confidential)
+			assert.NotContains(t, f.remoteSessionMD(t, name), confidential)
+			if secretsIn != "raw" {
+				remoteSummary := runGit(t, f.barePath, "show", "HEAD:sessions/"+name+"/summary.json")
+				assert.Contains(t, remoteSummary, "[REDACTED]")
+				assert.NotContains(t, remoteSummary, confidential)
+				assert.True(t, remoteMeta.Files["summary.json"].IsGit())
+				assert.Equal(t, int64(len(remoteSummary)), remoteMeta.Files["summary.json"].Size)
+				content := f.store.object(remoteMeta.Files[ledgerFileSummaryMD].OID)
+				require.NotNil(t, content)
+				assert.Contains(t, string(content), "[REDACTED]")
+				assert.NotContains(t, string(content), confidential)
+			}
+		})
+	}
+}
+
+func TestRegenerateSessionRedact_PreservesMarkdownOnlySummary(t *testing.T) {
+	f := newRegenerateLedgerFixture(t)
+	name := recentSessionName("OxRgnPlanning")
+	f.publishSession(t, name, "Review the deployment plan")
+	sessionsDir := filepath.Join(f.ledgerPath, "sessions")
+	sessionDir := filepath.Join(sessionsDir, name)
+
+	// Planning history generates summary.md directly, with no summary.json.
+	rawPath := filepath.Join(t.TempDir(), ledgerFileRaw)
+	require.NoError(t, writePlanHistoryRaw(rawPath, []planHistoryEntry{{
+		Type: "assistant", Source: "planning_history",
+		Content: "```mermaid\ngraph TD\n  A[confidential proposal] --> B[Review]\n```\n",
+	}}, nil, "OxRgnPlanning"))
+	raw, err := os.ReadFile(rawPath)
+	require.NoError(t, err)
+	stored, err := session.ReadSessionFromPath(rawPath)
+	require.NoError(t, err)
+	summary, err := session.NewSummaryMarkdownGenerator().Generate(stored.Meta, nil, stored.Entries)
+	require.NoError(t, err)
+	meta, err := lfs.ReadSessionMeta(sessionDir)
+	require.NoError(t, err)
+	for filename, data := range map[string][]byte{ledgerFileRaw: raw, ledgerFileSummaryMD: summary} {
+		meta.Files[filename] = lfs.NewFileRef(data)
+		f.store.mu.Lock()
+		f.store.objects[meta.Files[filename].BareOID()] = data
+		f.store.mu.Unlock()
+	}
+	require.NoError(t, lfs.WriteSessionMetaOnly(sessionDir, meta))
+	_, err = lfs.WritePointerFiles(sessionDir, lfs.AssertUploadedManifest(meta.Files))
+	require.NoError(t, err)
+	runGit(t, f.ledgerPath, "add", "sessions")
+	runGit(t, f.ledgerPath, "commit", "--no-verify", "-q", "-m", "publish planning summary")
+	runGit(t, f.ledgerPath, "push", "-q", "origin", "HEAD")
+	redactor := session.NewRedactorWithPatterns([]session.SecretPattern{{
+		Name: "confidential", Pattern: regexp.MustCompile("confidential proposal"), Redact: "[REDACTED]",
+	}})
+
+	result, err := regenerateSessionRedact(f.projectRoot, f.ledgerPath, sessionsDir, name, redactor, false, false)
+
+	require.NoError(t, err)
+	assert.False(t, result.Skipped)
+	freshLedger := filepath.Join(t.TempDir(), "ledger")
+	runGit(t, t.TempDir(), "clone", "-q", f.barePath, freshLedger)
+	freshSessionDir := filepath.Join(freshLedger, "sessions", name)
+	freshMeta, err := lfs.ReadSessionMeta(freshSessionDir)
+	require.NoError(t, err)
+	require.Contains(t, freshMeta.Files, ledgerFileSummaryMD, "the summary must remain downloadable")
+	require.NoError(t, hydrateFromLedger(f.projectRoot, filepath.Join(freshLedger, "sessions"), name, true))
+	downloaded, err := os.ReadFile(filepath.Join(ledgerSessionCacheDir(freshLedger, name), ledgerFileSummaryMD))
+	require.NoError(t, err)
+	assert.Contains(t, string(downloaded), "[REDACTED]")
+	assert.NotContains(t, string(downloaded), "confidential proposal")
+	pointer, err := lfs.ReadPointerFile(filepath.Join(freshSessionDir, ledgerFileSummaryMD))
+	require.NoError(t, err)
+	assert.Equal(t, freshMeta.Files[ledgerFileSummaryMD], pointer)
+	assert.NoFileExists(t, filepath.Join(freshSessionDir, "summary.json"))
 }
 
 // A failed upload fails the command and leaves the Ledger as it was.
