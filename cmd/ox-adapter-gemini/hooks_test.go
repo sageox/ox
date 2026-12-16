@@ -218,6 +218,56 @@ func TestDiagnoseHooks_FlagsTheInvalidShapeAsAnError(t *testing.T) {
 	}
 }
 
+func TestHandleDiagnose_ReportsUnsafeHookPaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.Mkdir(filepath.Join(home, ".gemini"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, component := range []string{".gemini", filepath.Join(".gemini", "settings.json")} {
+		t.Run(component, func(t *testing.T) {
+			repo, outside := t.TempDir(), t.TempDir()
+			target := filepath.Join(outside, "settings.json")
+			if err := os.WriteFile(target, []byte(`{"hooks":{"PostToolUse":"outside-hook"}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if component == ".gemini" {
+				target = outside
+			}
+			link := filepath.Join(repo, component)
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, link); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+
+			result, err := handleDiagnose(adapterprotocol.DiagnoseParams{RepoRoot: repo})
+			if err != nil {
+				t.Fatalf("diagnose: %v", err)
+			}
+			if result.OK {
+				t.Error("diagnose reported OK with an unsafe project settings path")
+			}
+			if len(result.Issues) != 1 {
+				t.Fatalf("want only the unsafe-path issue, got %+v", result.Issues)
+			}
+			issue := result.Issues[0]
+			if issue.Slug != "gemini:hooks-unsafe-path" || issue.Severity != "warning" {
+				t.Errorf("unexpected unsafe-path issue: %+v", issue)
+			}
+			settingsPath := filepath.Join(repo, ".gemini", "settings.json")
+			if !strings.Contains(issue.Detail, settingsPath) || !strings.Contains(issue.Detail, "symlink") {
+				t.Errorf("detail must include the project settings path and validation error: %q", issue.Detail)
+			}
+			if issue.FixSafe || issue.Fix != "" || len(issue.FixArgv) != 0 {
+				t.Errorf("unsafe paths must not offer a reinstall fix: %+v", issue)
+			}
+		})
+	}
+}
+
 // TestDiagnoseHooks_OffersSafeFixViaOx verifies both repairable gemini hook
 // issues (invalid shape and missing) are repairable via the "ox" dispatch
 // path, not the external adapter binary — ox-adapter-gemini as argv[0] is
