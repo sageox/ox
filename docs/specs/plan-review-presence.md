@@ -73,7 +73,9 @@ trail of `@sageox/cursors`):
 
 - **Optional.** A reader that knows neither reads the location as before.
 - **Checked by shape and size** (`stampOf`): a numeric `t`, at most 24
-  entries, each three numbers with an age above 0.
+  entries, each three numbers with an age above 0 and at most 1000 ms
+  (`TRAIL_AGE_MAX`). An older sample would hold other pages' playback on it
+  for as long as it claims.
 - **One frame.** The sender clears its trail when the anchor or occurrence
   changes, and sends only the samples inside the box `x`, `y` are fractions of.
 

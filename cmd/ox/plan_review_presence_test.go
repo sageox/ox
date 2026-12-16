@@ -536,6 +536,7 @@ func TestReviewLoop_PresenceMovesAreCheckedAndScoped(t *testing.T) {
 		"a long sample":     {"secret", `{"key":"page-devon-1","at":` + stamped(`"t":1,"trail":[[0.1,0.5,40,7]]`) + `}`, http.StatusBadRequest},
 		"a hole in one":     {"secret", `{"key":"page-devon-1","at":` + stamped(`"t":1,"trail":[[0.1,null,40]]`) + `}`, http.StatusBadRequest},
 		"a sample now":      {"secret", `{"key":"page-devon-1","at":` + stamped(`"t":1,"trail":[[0.1,0.5,0]]`) + `}`, http.StatusBadRequest},
+		"a sample too old":  {"secret", `{"key":"page-devon-1","at":` + stamped(`"t":1,"trail":[[0.1,0.5,1000.5]]`) + `}`, http.StatusBadRequest},
 		"too long a trail":  {"secret", `{"key":"page-devon-1","at":` + stamped(`"t":1,"trail":`+trailOf(presenceTrailMax+1)) + `}`, http.StatusBadRequest},
 		"words in sel":      {"secret", `{"key":"page-devon-1","at":null,"sel":{"start":{"anchor":"h1234abcd","text":0},"end":{"anchor":"h1234abcd","text":4},"quote":"retry"}}`, http.StatusBadRequest},
 		"half a selection":  {"secret", `{"key":"page-devon-1","at":null,"sel":{"start":{"anchor":"h1234abcd","text":0}}}`, http.StatusBadRequest},

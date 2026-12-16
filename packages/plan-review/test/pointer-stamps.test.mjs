@@ -176,6 +176,18 @@ test('at rest a pointer stays where the hand stopped, unless its words are elsew
   assert.deepEqual(frames.at(-1).out[0], { key: 'p1', x: hand.x - 200, y: hand.y + 40 });
 });
 
+test('at rest, a reflow that brings the words into view brings the pointer with them', () => {
+  const l = layout();
+  const pb = playback(l);
+  const moves = sweep(400);
+  run(pb, moves, { until: 1500 });
+  const last = moves.at(-1)[1];
+  l.scrollAt = [0, 105]; // where the hand stopped is now 5 px above the viewport
+  assert.equal(pb.frame([last], 1600).out.length, 0, 'out of view, not drawn');
+  l.boxes[A] = { ...l.boxes[A], top: 65 }; // a reflow moves its words 15 px down, into view
+  assert.deepEqual(pb.frame([last], 1700).out[0], { key: 'p1', x: l.place(last.at)[0], y: 10 });
+});
+
 test('playback moves with the page when it scrolls', () => {
   const l = layout();
   const pb = playback(l);
@@ -296,6 +308,18 @@ test("this reader's stamp is sent once, with its location, and never stale", asy
   h.presence.selection({ start: { anchor: A, text: 0 }, end: { anchor: A, text: 4 } });
   await settle(250);
   assert.deepEqual(h.moves.at(-1)[0], at);
+  // the pointer went and came back between two sends: the motion still goes, though the location is the one last sent
+  const away = { anchor: A, x: 0.6, y: 0.5 };
+  h.presence.pointer(away, null, { t: 2000, trail: [[0.2, 0.5, 40]] });
+  h.presence.pointer(at, null, { t: 2040, trail: [[0.6, 0.5, 40], [0.2, 0.5, 80]] });
+  await settle(250);
+  assert.deepEqual(h.moves.at(-1), [{ ...at, t: 2040, trail: [[0.6, 0.5, 40], [0.2, 0.5, 80]] }, { start: { anchor: A, text: 0 }, end: { anchor: A, text: 4 } }]);
+  const count = h.moves.length;
+  clock.t += 300;
+  h.presence.selection(null);
+  await settle(250);
+  assert.deepEqual(h.moves.at(-1)[0], at, 'a sent stamp does not go again with the next selection');
+  assert.equal(h.moves.length, count + 1);
   // a location the document gave long before it could be sent is where the pointer stopped, not motion
   h.presence.pointer({ anchor: A, x: 0.4, y: 0.5 }, null, { t: 1900, trail: [] });
   clock.t += 5000;

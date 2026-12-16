@@ -221,6 +221,7 @@ export function playback(layout: Layout) {
       const out: Located[] = [];
       let moving = false;
       const [sx, sy] = layout.scroll(), [w, h] = layout.size();
+      const outside = (x: number, y: number) => x < 0 || y < 0 || x > w || y > h;
       for (const p of points) {
         const run = runs.get(p.key);
         const played = run ? play(run.tr, now) : null;
@@ -234,12 +235,13 @@ export function playback(layout: Layout) {
         if (played.moving) moving = true;
         else {
           // at rest: where the hand stopped, unless its words are elsewhere
-          // here (the sender's page was laid out at another width)
+          // here (the sender's page was laid out at another width), or a
+          // reflow since moved them into view while that place stayed out
           const pt = layout.place(p.at);
           if (!pt) continue;
-          if (Math.hypot(pt[0] - x, pt[1] - y) > SETTLE) { x = pt[0]; y = pt[1]; live = false; }
+          if (Math.hypot(pt[0] - x, pt[1] - y) > SETTLE || outside(x, y)) { x = pt[0]; y = pt[1]; live = false; }
         }
-        if (x < 0 || y < 0 || x > w || y > h) continue;
+        if (outside(x, y)) continue;
         out.push(live ? { key: p.key, x: r1(x), y: r1(y), live: true } : { key: p.key, x, y });
       }
       return { out, moving };

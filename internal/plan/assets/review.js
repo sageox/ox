@@ -694,6 +694,7 @@
   var TRAIL_KEEP = 500;
   var TRAIL_GAP = 22;
   var TRAIL_MAX = 24;
+  var TRAIL_AGE_MAX = 2 * TRAIL_KEEP;
   var SETTLE = 0.5;
   var MAX_PATH = 600;
   var MAX_LOG = 512;
@@ -809,7 +810,7 @@
       for (const e of trail.slice(-Math.max(0, max))) {
         if (!Array.isArray(e) || e.length !== 3) continue;
         const [ex, ey, ago] = e;
-        if (!finite(ex) || !finite(ey) || !finite(ago) || ago <= 0) continue;
+        if (!finite(ex) || !finite(ey) || !finite(ago) || ago <= 0 || ago > TRAIL_AGE_MAX) continue;
         const st = t - ago;
         const last = out[out.length - 1];
         if (last && st <= last.t) continue;
@@ -1099,6 +1100,7 @@
         const out = [];
         let moving = false;
         const [sx, sy] = layout.scroll(), [w, h] = layout.size();
+        const outside = (x, y) => x < 0 || y < 0 || x > w || y > h;
         for (const p of points) {
           const run = runs.get(p.key);
           const played = run ? play(run.tr, now) : null;
@@ -1113,13 +1115,13 @@
           else {
             const pt = layout.place(p.at);
             if (!pt) continue;
-            if (Math.hypot(pt[0] - x, pt[1] - y) > SETTLE2) {
+            if (Math.hypot(pt[0] - x, pt[1] - y) > SETTLE2 || outside(x, y)) {
               x = pt[0];
               y = pt[1];
               live = false;
             }
           }
-          if (x < 0 || y < 0 || x > w || y > h) continue;
+          if (outside(x, y)) continue;
           out.push(live ? { key: p.key, x: r1(x), y: r1(y), live: true } : { key: p.key, x, y });
         }
         return { out, moving };
@@ -1904,7 +1906,7 @@
     let listed = "";
     let tinted = "";
     let mine = null, mySel = null, sent = "[null,null]", last = 0, moving = false;
-    let myStamp = null, myStampAt = 0, stampedSent = "null";
+    let myStamp = null, myStampAt = 0, stampedSent = null;
     let timer;
     const link = transport.join(revision, on);
     function on(e) {
@@ -1973,13 +1975,12 @@
     function flush() {
       timer = void 0;
       const at = mine, sel = mySel, s = JSON.stringify([at, sel]);
-      if (!live || gone || moving || s === sent) return;
+      const stamp = at && myStamp && myStamp.t !== stampedSent && performance.now() - myStampAt < STAMP_FRESH ? myStamp : void 0;
+      if (!live || gone || moving || s === sent && !stamp) return;
       sent = s;
       last = Date.now();
       moving = true;
-      const place = JSON.stringify(at);
-      const stamp = myStamp && place !== stampedSent && performance.now() - myStampAt < STAMP_FRESH ? myStamp : void 0;
-      if (stamp) stampedSent = place;
+      if (stamp) stampedSent = stamp.t;
       const stamped = at && stamp ? { ...at, t: stamp.t, trail: stamp.trail } : at;
       Promise.resolve().then(() => link.move(stamped, sel)).catch(() => {
       }).then(() => {

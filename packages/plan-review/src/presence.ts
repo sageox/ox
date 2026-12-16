@@ -188,8 +188,8 @@ export function startPresence(port: HostPort, transport: PresenceTransport, revi
   let tinted = ''; // the selections the document was last asked to tint, as JSON
 
   let mine: PointerAt | null = null, mySel: SelectionAt | null = null, sent = '[null,null]', last = 0, moving = false;
-  // mine's stamp and when the document tools gave it; and the location last sent with a stamp
-  let myStamp: Stamp | null = null, myStampAt = 0, stampedSent = 'null';
+  // mine's stamp and when the document tools gave it; and the t of the last stamp sent
+  let myStamp: Stamp | null = null, myStampAt = 0, stampedSent: number | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const link = transport.join(revision, on);
 
@@ -264,15 +264,16 @@ export function startPresence(port: HostPort, transport: PresenceTransport, revi
   function flush() {
     timer = undefined;
     const at = mine, sel = mySel, s = JSON.stringify([at, sel]);
-    if (!live || gone || moving || s === sent) return;
+    // a stamp goes once, known by its t, and only while fresh: a selection
+    // alone, or a resend after a reconnect, moves nothing. A fresh one goes
+    // even to the location last sent: the pointer went and came back between
+    // two sends, and that motion is news.
+    const stamp = at && myStamp && myStamp.t !== stampedSent && performance.now() - myStampAt < STAMP_FRESH ? myStamp : undefined;
+    if (!live || gone || moving || (s === sent && !stamp)) return;
     sent = s;
     last = Date.now();
     moving = true;
-    // a stamp goes once, with the location it came with, and only while
-    // fresh: a selection alone, or a resend after a reconnect, moves nothing
-    const place = JSON.stringify(at);
-    const stamp = myStamp && place !== stampedSent && performance.now() - myStampAt < STAMP_FRESH ? myStamp : undefined;
-    if (stamp) stampedSent = place;
+    if (stamp) stampedSent = stamp.t;
     const stamped: StampedAt | null = at && stamp ? { ...at, t: stamp.t, trail: stamp.trail } : at;
     Promise.resolve().then(() => link.move(stamped, sel)).catch(() => {}).then(() => { moving = false; send(false); });
   }

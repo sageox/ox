@@ -88,14 +88,20 @@ type presenceAt struct {
 }
 
 // presenceTrailMax is the most samples a stamp's trail carries (TRAIL_MAX in
-// packages/cursors).
-const presenceTrailMax = 24
+// packages/cursors), and presenceTrailAgeMax the oldest one may be, in ms
+// before T (TRAIL_AGE_MAX): an older one would hold other pages' playback on
+// motion that long.
+const (
+	presenceTrailMax    = 24
+	presenceTrailAgeMax = 1000
+)
 
 // stampValid applies stampOf's rules in packages/plan-review/src/protocol.ts:
 // no stamp at all, or a numeric T with at most presenceTrailMax entries, each
-// three numbers with an age above zero. JSON numbers are always finite. The
-// entries' x and y are not range-checked: like x and y, they are fractions of
-// the element under the pointer, and the receiver places any finite one.
+// three numbers with an age above zero and at most presenceTrailAgeMax. JSON
+// numbers are always finite. The entries' x and y are not range-checked: like
+// x and y, they are fractions of the element under the pointer, and the
+// receiver places any finite one.
 func (a *presenceAt) stampValid() bool {
 	if a.T == nil {
 		return a.Trail == nil
@@ -112,7 +118,7 @@ func (a *presenceAt) stampValid() bool {
 		return false
 	}
 	for _, s := range trail {
-		if len(s) != 3 || s[0] == nil || s[1] == nil || s[2] == nil || *s[2] <= 0 {
+		if len(s) != 3 || s[0] == nil || s[1] == nil || s[2] == nil || *s[2] <= 0 || *s[2] > presenceTrailAgeMax {
 			return false
 		}
 	}

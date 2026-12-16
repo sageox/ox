@@ -10,7 +10,7 @@ import { load } from './load.mjs';
 import { SCENARIOS, deliveries, run } from './pointer-playout.vectors.mjs';
 
 const mod = await load('pointer-playout.ts');
-const { track, arrive, play, record, encode, decode, PLAYOUT, TRAIL_KEEP, TRAIL_MAX, TRAIL_GAP } = mod;
+const { track, arrive, play, record, encode, decode, PLAYOUT, TRAIL_KEEP, TRAIL_MAX, TRAIL_GAP, TRAIL_AGE_MAX } = mod;
 const scenario = (name) => SCENARIOS.find((s) => s.name === name);
 const step = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
 
@@ -249,6 +249,8 @@ test('a trail survives the wire, and decode drops what it cannot trust', () => {
   // hostile entries cost the entry, never the message
   const hostile = decode(5, 6, 2000, ['x', [1, 2], [1, 2, -5], [1, 2, 0], [NaN, 1, 5], [1, 1, 10], [2, 2, 20]], 10);
   assert.deepEqual(hostile.map((s) => s.t), [1990, 2000]);
+  // a sample claiming more than TRAIL_AGE_MAX of motion would hold the cursor on it that long
+  assert.deepEqual(decode(5, 6, 5000, [[1, 1, 1e9], [2, 2, TRAIL_AGE_MAX + 1], [3, 3, TRAIL_AGE_MAX]]).map((s) => s.t), [5000 - TRAIL_AGE_MAX, 5000]);
   // past max the oldest go
   const many = Array.from({ length: 100 }, (_, i) => [i, i, 100 - i]);
   assert.equal(decode(0, 0, 1000, many, 8).length, 9);

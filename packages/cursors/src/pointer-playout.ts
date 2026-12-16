@@ -77,6 +77,13 @@ export const TRAIL_KEEP = 500;
 export const TRAIL_GAP = 22;
 /** The most samples a sender keeps; past it the oldest go. TRAIL_KEEP / TRAIL_GAP fits. About 600 bytes as JSON. */
 export const TRAIL_MAX = 24;
+/**
+ * The oldest a trail sample may be, ms before its message's t. A sender keeps
+ * TRAIL_KEEP; twice that is slack. Playback runs near real time, so a sample
+ * much older would hold a cursor on old motion for as long as it claims to
+ * have been moving: a peer could freeze everyone's view of its pointer.
+ */
+export const TRAIL_AGE_MAX = 2 * TRAIL_KEEP;
 
 /** How close to its newest sample playback counts as there, ms. */
 const SETTLE = 0.5;
@@ -288,7 +295,7 @@ export function decode(x: unknown, y: unknown, t: unknown, trail: unknown, max =
     for (const e of trail.slice(-Math.max(0, max))) {
       if (!Array.isArray(e) || e.length !== 3) continue;
       const [ex, ey, ago] = e as unknown[];
-      if (!finite(ex) || !finite(ey) || !finite(ago) || ago <= 0) continue;
+      if (!finite(ex) || !finite(ey) || !finite(ago) || ago <= 0 || ago > TRAIL_AGE_MAX) continue;
       const st = t - ago;
       const last = out[out.length - 1];
       if (last && st <= last.t) continue;
