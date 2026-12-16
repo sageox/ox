@@ -32,15 +32,17 @@ func TestNativeRecovery_WaitsForCaptureLock(t *testing.T) {
 			require.NoError(t, os.MkdirAll(sessionDir, 0700))
 			sourceDir := filepath.Join(home, ".codex", "sessions")
 			require.NoError(t, os.MkdirAll(sourceDir, 0700))
+			projectRoot := t.TempDir()
 			source := filepath.Join(sourceDir, "native.jsonl")
+			meta := codexMeta(projectRoot)
 			const first = "first response\n"
 			const second = "watcher flush\n"
 			const last = "final unread response\n"
-			require.NoError(t, os.WriteFile(source, []byte(first+second+last), 0600))
+			require.NoError(t, os.WriteFile(source, []byte(meta+first+second+last), 0600))
 			state := session.RecordingState{
-				AgentID: "OxLocked", AdapterName: "codex", WatchMode: "tail",
+				AgentID: "OxLocked", AdapterName: "codex", WatchMode: "tail", WorkspacePath: projectRoot,
 				SessionFile: source, SessionPath: sessionDir, ParentPID: 99999999,
-				StartedAt: time.Now().Add(-time.Hour), SourceOffset: int64(len(first)), EntryCount: 1,
+				StartedAt: time.Now().Add(-time.Hour), SourceOffset: int64(len(meta) + len(first)), EntryCount: 1,
 			}
 			recPath := filepath.Join(sessionDir, recordingMarker)
 			writeRecordingState(t, recPath, state)
@@ -184,10 +186,11 @@ func TestNativeRecovery_BusyCaptureDefersWithoutLosingState(t *testing.T) {
 			require.NoError(t, os.MkdirAll(sessionDir, 0700))
 			sourceDir := filepath.Join(home, ".codex", "sessions")
 			require.NoError(t, os.MkdirAll(sourceDir, 0700))
+			projectRoot := t.TempDir()
 			source := filepath.Join(sourceDir, "native.jsonl")
-			require.NoError(t, os.WriteFile(source, []byte("recover after release\n"), 0600))
+			require.NoError(t, os.WriteFile(source, []byte(codexMeta(projectRoot)+"recover after release\n"), 0600))
 			state := session.RecordingState{
-				AgentID: "OxBusy", AdapterName: "codex", WatchMode: "tail",
+				AgentID: "OxBusy", AdapterName: "codex", WatchMode: "tail", WorkspacePath: projectRoot,
 				SessionFile: source, SessionPath: sessionDir, ParentPID: 99999999,
 				StartedAt: time.Now().Add(-time.Hour),
 			}
@@ -282,13 +285,15 @@ func TestNativeRecovery_ReachesFinalization(t *testing.T) {
 				require.NoError(t, os.MkdirAll(sessionDir, 0700))
 				sourceDir := filepath.Join(home, ".codex", "sessions")
 				require.NoError(t, os.MkdirAll(sourceDir, 0700))
+				projectRoot := t.TempDir()
 				source := filepath.Join(sourceDir, "native.jsonl")
+				meta := codexMeta(projectRoot)
 				const first = "first captured response\n"
 				const last = "last response before process exit\n"
-				require.NoError(t, os.WriteFile(source, []byte(first+last), 0600))
+				require.NoError(t, os.WriteFile(source, []byte(meta+first+last), 0600))
 				state := session.RecordingState{
 					AgentID: "OxTail", SessionID: "ses_01890a5d-ac96-774b-bcce-b302099a8057",
-					AdapterName: "codex", WatchMode: "tail", SessionFile: source,
+					AdapterName: "codex", WatchMode: "tail", SessionFile: source, WorkspacePath: projectRoot,
 					SessionPath: sessionDir, ParentPID: 99999999,
 					StartedAt:              time.Now().Add(-72 * time.Hour),
 					ContinuedFromSessionID: "ses_01890a5d-ac96-774b-bcce-b302099a8000",
@@ -303,7 +308,7 @@ func TestNativeRecovery_ReachesFinalization(t *testing.T) {
 				raw := header
 				if rawState == "partial" || rawState == "caught-up" || rawState == "legacy" {
 					raw += `{"type":"assistant","content":"first captured response","seq":1}` + "\n"
-					state.SourceOffset = int64(len(first))
+					state.SourceOffset = int64(len(meta) + len(first))
 					state.EntryCount = 1
 				}
 				if rawState == "caught-up" {
@@ -383,21 +388,23 @@ func TestNativeRecovery_SourceFailurePreservesRecording(t *testing.T) {
 				require.NoError(t, os.MkdirAll(sessionDir, 0700))
 				sourceDir := filepath.Join(home, ".codex", "sessions")
 				require.NoError(t, os.MkdirAll(sourceDir, 0700))
+				projectRoot := t.TempDir()
+				meta := codexMeta(projectRoot)
 				source := filepath.Join(sourceDir, "missing.jsonl")
 				switch sourceState {
 				case "missing":
 				case "outside-root":
 					source = filepath.Join(home, "private.jsonl")
-					require.NoError(t, os.WriteFile(source, []byte("private data\n"), 0600))
+					require.NoError(t, os.WriteFile(source, []byte(meta+"private data\n"), 0600))
 				case "deferred-discovery":
 					source = ""
 				default:
-					require.NoError(t, os.WriteFile(source, []byte("prefix line\nnative tail\n"), 0600))
+					require.NoError(t, os.WriteFile(source, []byte(meta+"prefix line\nnative tail\n"), 0600))
 				}
 				state := session.RecordingState{
-					AgentID: "OxRetry", AdapterName: "codex", WatchMode: "tail",
+					AgentID: "OxRetry", AdapterName: "codex", WatchMode: "tail", WorkspacePath: projectRoot,
 					SessionFile: source, SessionPath: sessionDir, ParentPID: 99999999,
-					StartedAt: time.Now().Add(-time.Hour), SourceOffset: 12, EntryCount: 1,
+					StartedAt: time.Now().Add(-time.Hour), SourceOffset: int64(len(meta)) + 12, EntryCount: 1,
 				}
 				switch sourceState {
 				case "missing-cursor":
@@ -527,14 +534,16 @@ func TestNativeRecovery_DiscoveryAndInterruptedRepair(t *testing.T) {
 			require.NoError(t, os.MkdirAll(sessionDir, 0700))
 			sourceDir := filepath.Join(home, ".codex", "sessions")
 			require.NoError(t, os.MkdirAll(sourceDir, 0700))
+			projectRoot := t.TempDir()
 			source := filepath.Join(sourceDir, "native.jsonl")
+			meta := codexMeta(projectRoot)
 			const first = "captured prefix\n"
-			require.NoError(t, os.WriteFile(source, []byte(first+"recovered tail\n"), 0600))
+			require.NoError(t, os.WriteFile(source, []byte(meta+first+"recovered tail\n"), 0600))
 			state := session.RecordingState{
 				AgentID: "OxLookup", AgentSessionID: "matching-native-session",
-				WorkspacePath: t.TempDir(), AdapterName: "codex", WatchMode: "tail",
+				WorkspacePath: projectRoot, AdapterName: "codex", WatchMode: "tail",
 				SessionPath: sessionDir, ParentPID: 99999999,
-				StartedAt: time.Now().Add(-time.Hour), SourceOffset: int64(len(first)), EntryCount: 1,
+				StartedAt: time.Now().Add(-time.Hour), SourceOffset: int64(len(meta) + len(first)), EntryCount: 1,
 			}
 			recPath := filepath.Join(sessionDir, recordingMarker)
 			writeRecordingState(t, recPath, state)
@@ -616,15 +625,17 @@ func TestNativeRecovery_HonorsPauseAndRedaction(t *testing.T) {
 			require.NoError(t, os.MkdirAll(sessionDir, 0700))
 			sourceDir := filepath.Join(home, ".codex", "sessions")
 			require.NoError(t, os.MkdirAll(sourceDir, 0700))
+			projectRoot := t.TempDir()
 			source := filepath.Join(sourceDir, "native.jsonl")
+			meta := codexMeta(projectRoot)
 			const public = "public response\n"
 			const private = "paused content\n"
 			const secret = "ghp_1234567890abcdefghijklmnopqrstuvwxyz1234"
-			require.NoError(t, os.WriteFile(source, []byte(public+private+secret+"\n"), 0600))
+			require.NoError(t, os.WriteFile(source, []byte(meta+public+private+secret+"\n"), 0600))
 			state := session.RecordingState{
-				AgentID: "OxPrivacy", AdapterName: "codex", WatchMode: "tail",
+				AgentID: "OxPrivacy", AdapterName: "codex", WatchMode: "tail", WorkspacePath: projectRoot,
 				SessionFile: source, SessionPath: sessionDir, ParentPID: 99999999,
-				StartedAt: time.Now().Add(-time.Hour), SourceOffset: int64(len(public + private)), EntryCount: 2,
+				StartedAt: time.Now().Add(-time.Hour), SourceOffset: int64(len(meta) + len(public) + len(private)), EntryCount: 2,
 			}
 			if paused {
 				at := time.Now().Add(-time.Minute)
@@ -711,9 +722,10 @@ func TestNativeRecovery_EmptySourceCanBeCleaned(t *testing.T) {
 	require.NoError(t, os.MkdirAll(sessionDir, 0700))
 	sourceDir := filepath.Join(home, ".codex", "sessions")
 	require.NoError(t, os.MkdirAll(sourceDir, 0700))
+	projectRoot := t.TempDir()
 	source := filepath.Join(sourceDir, "empty.jsonl")
-	require.NoError(t, os.WriteFile(source, nil, 0600))
-	state := session.RecordingState{AgentID: "OxEmpty", AdapterName: "codex", WatchMode: "tail", SessionFile: source, SessionPath: sessionDir, ParentPID: 99999999, StartedAt: time.Now().Add(-72 * time.Hour)}
+	require.NoError(t, os.WriteFile(source, []byte(codexMeta(projectRoot)), 0600))
+	state := session.RecordingState{AgentID: "OxEmpty", AdapterName: "codex", WatchMode: "tail", WorkspacePath: projectRoot, SessionFile: source, SessionPath: sessionDir, ParentPID: 99999999, StartedAt: time.Now().Add(-72 * time.Hour)}
 	writeRecordingState(t, filepath.Join(sessionDir, recordingMarker), state)
 	header, err := json.Marshal(map[string]any{"_meta": map[string]any{"agent_type": "codex"}})
 	require.NoError(t, err)

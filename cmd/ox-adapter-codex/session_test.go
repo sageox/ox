@@ -206,6 +206,141 @@ func TestFindCodexSession_DirectLookup(t *testing.T) {
 	}
 }
 
+func TestFindCodexSession_DirectLookup_RequiresRecordingRepository(t *testing.T) {
+	const sessionID = "019c7c5d-dfd9-7fe1-9eca-760c459affec"
+	repo := t.TempDir()
+	t.Setenv("CODEX_HOME", t.TempDir())
+	sessionsDir, err := codexSessionsDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A different, valid conversation in the recording repo is not a fallback.
+	writeCodexSession(t, filepath.Join(sessionsDir, "local.jsonl"), "other-thread", repo)
+	path := filepath.Join(sessionsDir, "requested.jsonl")
+	for _, cwd := range []string{t.TempDir(), "", repo} {
+		t.Run("cwd="+cwd, func(t *testing.T) {
+			writeCodexSession(t, path, sessionID, cwd)
+			got, err := findCodexSession(repo, "", "", sessionID)
+			if cwd == repo {
+				if err != nil || got != path {
+					t.Fatalf("bound lookup = %q, %v", got, err)
+				}
+			} else if got != "" || !errors.Is(err, adapterruntime.ErrUnboundSource) || errors.Is(err, errNoTranscript) {
+				t.Fatalf("unbound lookup = %q, %v; want ownership failure", got, err)
+			}
+		})
+	}
+}
+
+func TestFindCodexSession_StartedInSubdirectory(t *testing.T) {
+	t.Setenv("CODEX_HOME", t.TempDir())
+	repo := t.TempDir()
+	subdir := filepath.Join(repo, "services", "payments")
+	if err := os.MkdirAll(subdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, ".sageox"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sessionsDir, err := codexSessionsDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "subdirectory-thread"
+	path := filepath.Join(sessionsDir, "requested.jsonl")
+	writeCodexSession(t, path, id, subdir)
+	for _, nativeID := range []string{id, ""} {
+		found, err := findCodexSession(repo, "", "", nativeID)
+		if err != nil || found != path {
+			t.Fatalf("subdirectory lookup with native ID %q = %q, %v", nativeID, found, err)
+		}
+	}
+}
+
+func TestFindCodexSession_PrefersExactCWDBeforeSubdirectoryFallback(t *testing.T) {
+	t.Setenv("CODEX_HOME", t.TempDir())
+	repo := t.TempDir()
+	subdir := filepath.Join(repo, "services", "payments")
+	if err := os.MkdirAll(subdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sessionsDir, err := codexSessionsDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootSession := filepath.Join(sessionsDir, "root.jsonl")
+	subdirSession := filepath.Join(sessionsDir, "subdir.jsonl")
+	writeCodexSession(t, rootSession, "root-thread", repo)
+	content := fmt.Sprintf(`{"type":"session_meta","payload":{"id":"subdirectory-thread","cwd":%q}}`+"\n"+
+		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Recording agent OxSubdir"}]}}`+"\n", subdir)
+	if err := os.WriteFile(subdirSession, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for path, at := range map[string]time.Time{rootSession: now.Add(-time.Minute), subdirSession: now} {
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, nativeID, agentID, want string
+	}{
+		{name: "no identity", want: rootSession},
+		{name: "unmatched agent ID", agentID: "OxMissing", want: rootSession},
+		{name: "native ID wins", nativeID: "subdirectory-thread", want: subdirSession},
+		{name: "agent ID wins", agentID: "OxSubdir", want: subdirSession},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := findCodexSession(repo, tc.agentID, "", tc.nativeID)
+			if err != nil || got != tc.want {
+				t.Fatalf("findCodexSession = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+
+	// A session recorded through a symlink alias to repoRoot still has root priority.
+	symlinkRoot := filepath.Join(t.TempDir(), "current")
+	if err := os.Symlink(repo, symlinkRoot); err != nil {
+		t.Fatal(err)
+	}
+	symlinkSession := filepath.Join(sessionsDir, "symlink-root.jsonl")
+	writeCodexSession(t, symlinkSession, "symlink-root-thread", symlinkRoot)
+	later := now.Add(time.Minute)
+	if err := os.Chtimes(symlinkSession, later, later); err != nil {
+		t.Fatal(err)
+	}
+	got, err := findCodexSession(repo, "OxMissing", "", "")
+	if err != nil || got != symlinkSession {
+		t.Fatalf("symlinked root priority = %q, %v; want %q", got, err, symlinkSession)
+	}
+}
+
+func TestFindCodexSession_DefersAmbiguousSubdirectoryFallback(t *testing.T) {
+	t.Setenv("CODEX_HOME", t.TempDir())
+	repo := t.TempDir()
+	sessionsDir, err := codexSessionsDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for i, name := range []string{"payments", "shipping"} {
+		subdir := filepath.Join(repo, "services", name)
+		if err := os.MkdirAll(subdir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(sessionsDir, name+".jsonl")
+		writeCodexSession(t, path, name+"-thread", subdir)
+		at := now.Add(time.Duration(i) * time.Minute)
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := handleFindSession(adapterprotocol.FindSessionParams{RepoRoot: repo, AgentID: "OxMissing"})
+	if result != nil || err == nil || errors.Is(err, errNoTranscript) || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("ambiguous lookup = %+v, %v; want discovery failure, not an absent transcript", result, err)
+	}
+}
+
 func TestFindCodexSession_ResumedOldConversation(t *testing.T) {
 	for _, tc := range []struct{ exactID, symlinkRoot bool }{{true, false}, {false, false}, {true, true}, {false, true}} {
 		t.Run(fmt.Sprintf("exact_id=%t/symlink_root=%t", tc.exactID, tc.symlinkRoot), func(t *testing.T) {

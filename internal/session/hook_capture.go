@@ -230,7 +230,16 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 		return HookCapture{Status: HookStatusRawRefused}, err
 	}
 	if err := CheckNativeSourceBinding(state); err != nil {
-		return HookCapture{}, err
+		if adapters.CanonicalAdapterName(state.AdapterName) != "codex" || !errors.Is(err, fs.ErrNotExist) {
+			return HookCapture{}, err
+		}
+		// Rediscovery is safe before any turns have been captured. Otherwise a
+		// different source cannot prove ownership of the saved turns: wait for
+		// the original source to return instead of making them publishable.
+		kind := ClassifyRawFile(rawPath)
+		if state.EntryCount > 0 || (kind != RawMissing && kind != RawHeaderOnly) {
+			return HookCapture{}, err
+		}
 	}
 	// Claude Code's ownership checks below must cover every spelling of the
 	// adapter that resolves to it ("claude" is an accepted alias).
@@ -390,6 +399,10 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 			state.StartOffsetKnown = false
 			state.TranscriptEpoch++
 		}
+	}
+
+	if err := CheckNativeSourceBinding(state); err != nil {
+		return result, err
 	}
 
 	// A recording reading its first transcript for the first time starts where
