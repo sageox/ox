@@ -159,6 +159,56 @@ func TestPublisherBoundaryRejectsUnusableJournal(t *testing.T) {
 	}
 }
 
+// Failure prevented: required identifier fields must not make clean runs unpublishable.
+func TestPublisherBoundaryPublishesCleanArchive(t *testing.T) {
+	for _, mode := range []string{"fresh", "resume", "package"} {
+		t.Run(mode, func(t *testing.T) {
+			export, output := testExport(t), t.TempDir()
+			pkg, err := BuildPackage(export, filepath.Join(output, "attest-run.zip"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			journalPath := filepath.Join(output, "attest-upload.json")
+			if mode == "resume" {
+				journal, err := NewPendingJournal(pkg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := SaveJournal(journalPath, journal); err != nil {
+					t.Fatal(err)
+				}
+				export = filepath.Join(t.TempDir(), "missing-export")
+			}
+			grant := boundaryGrant(pkg)
+			client := boundaryClient(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/runs"):
+					boundaryReply(t, w, boundaryRun(pkg, "uploading", &grant))
+				case strings.HasSuffix(r.URL.Path, "/completions"):
+					boundaryReply(t, w, boundaryRun(pkg, "published", nil))
+				default:
+					t.Errorf("unexpected request %s", r.URL.Path)
+					boundaryError(w, http.StatusNotFound)
+				}
+			})
+			transfer := &boundaryMultipart{}
+			publisher := Publisher{Control: client, Transfer: transfer}
+			var result PublishResult
+			if mode == "package" {
+				result, err = publisher.Publish(context.Background(), "repo_test", journalPath, pkg)
+			} else {
+				result, err = publisher.PublishExport(context.Background(), "repo_test", export, output)
+			}
+			if err != nil || result.Run.Status != "published" || !transfer.completed || len(transfer.parts) == 0 {
+				t.Fatalf("clean fixture did not publish: run=%+v err=%v", result.Run, err)
+			}
+			if result.Package.ArchiveSHA256 != pkg.ArchiveSHA256 || result.Package.Run.Corpus.Key != "payments" {
+				t.Fatal("secret scan changed the published archive or its identity")
+			}
+		})
+	}
+}
+
 // Failure prevented: neither new publications nor journaled resumes may send
 // credentials, even when the producer export has since been cleaned.
 func TestPublisherBoundaryRejectsArchiveSecrets(t *testing.T) {
@@ -166,13 +216,36 @@ func TestPublisherBoundaryRejectsArchiveSecrets(t *testing.T) {
 	for _, mode := range []string{"fresh", "resume", "package"} {
 		for _, evidence := range []struct {
 			name, content string
+			mutate        func(map[string]any)
 		}{
-			{"evidence.bin", "\x00" + secret + "\x00"},
-			{"credentials.p12", "opaque binary"},
+			{name: "evidence.bin", content: "\x00" + secret + "\x00"},
+			{name: "credentials.p12", content: "opaque binary"},
+			{name: "context.json", content: `{"key":"opaque-credential"}`},
+			{name: "corpus-key", mutate: func(run map[string]any) {
+				run["corpus"].(map[string]any)["key"] = secret
+				for _, capability := range run["corpus"].(map[string]any)["capabilities"].([]any) {
+					for _, feature := range capability.(map[string]any)["features"].([]any) {
+						feature.(map[string]any)["scenarios"] = []any{}
+						feature.(map[string]any)["rules"] = []any{}
+					}
+				}
+				run["outcomes"] = []any{}
+			}},
+			{name: "capability-key", mutate: func(run map[string]any) {
+				run["corpus"].(map[string]any)["capabilities"].([]any)[0].(map[string]any)["key"] = secret
+			}},
+			{name: "extension-key", mutate: func(run map[string]any) {
+				run["extensions"] = map[string]any{"key": "opaque-credential"}
+			}},
+			{name: "extension-scenario-key", mutate: func(run map[string]any) {
+				run["extensions"] = map[string]any{"scenario_key": "opaque-credential"}
+			}},
 		} {
 			t.Run(mode+"/"+evidence.name, func(t *testing.T) {
 				export, output := testExport(t), t.TempDir()
-				if err := os.WriteFile(filepath.Join(export, "report", evidence.name), []byte(evidence.content), 0o600); err != nil {
+				if evidence.mutate != nil {
+					mutateBoundaryRun(t, export, evidence.mutate)
+				} else if err := os.WriteFile(filepath.Join(export, "report", evidence.name), []byte(evidence.content), 0o600); err != nil {
 					t.Fatal(err)
 				}
 				journalPath := filepath.Join(output, "attest-upload.json")
@@ -209,7 +282,7 @@ func TestPublisherBoundaryRejectsArchiveSecrets(t *testing.T) {
 				if !errors.As(err, &refused) {
 					t.Fatalf("got %v, want secret guard refusal", err)
 				}
-				if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), evidence.name) {
+				if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "opaque-credential") || strings.Contains(err.Error(), evidence.name) {
 					t.Fatal("refusal exposed archive content or entry name")
 				}
 				if transfer.completed || len(transfer.parts) != 0 {
@@ -217,6 +290,44 @@ func TestPublisherBoundaryRejectsArchiveSecrets(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestRunSecretScanContent(t *testing.T) {
+	for _, fixture := range []string{"run-all-outcomes.json", "run-bare-rule.json"} {
+		t.Run(fixture, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join("contract/testdata/conformance/valid", fixture))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := strings.NewReplacer(`"key"`, `"identifier"`, `"scenario_key"`, `"identifier"`).Replace(string(raw))
+			for _, content := range []string{
+				string(raw),
+				strings.NewReplacer(`"key"`, `"\u006bey"`, `"scenario_key"`, `"scenario_\u006bey"`).Replace(string(raw)),
+			} {
+				scanned, err := runSecretScanContent([]byte(content))
+				if err != nil || string(scanned) != want {
+					t.Fatalf("scan copy changed more than identifier field names: %v", err)
+				}
+				if err := secretguard.ValidateContent(runFilename, scanned); err != nil {
+					t.Fatalf("clean run refused: %v", err)
+				}
+			}
+			secret := "oxb_" + strings.Repeat("Ab3zQ9", 6)
+			// Keep the earlier duplicate's bytes even though JSON decoding uses the last value.
+			duplicate := strings.Replace(string(raw), `"source_run_id":`, `"source_run_id":"`+secret+`","source_run_id":`, 1)
+			scanned, err := runSecretScanContent([]byte(duplicate))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(scanned), secret) || secretguard.ValidateContent(runFilename, scanned) == nil {
+				t.Fatal("scan copy lost a credential in a duplicate field")
+			}
+		})
+	}
+	invalid := `{"schema_version":"credential-bearing-invalid-version"}`
+	if _, err := runSecretScanContent([]byte(invalid)); err == nil || strings.Contains(err.Error(), "credential-bearing-invalid-version") {
+		t.Fatalf("invalid schema was accepted or exposed content: %v", err)
 	}
 }
 
