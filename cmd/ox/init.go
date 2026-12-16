@@ -91,6 +91,10 @@ func ensureSageoxConfig(gitRoot string) configResult {
 	// file exists - load and check if it needs upgrade
 	cfg, err := config.LoadProjectConfig(gitRoot)
 	if err != nil {
+		if errors.Is(err, config.ErrInvalidRepoID) {
+			_ = doctor.SetNeedsDoctorHuman(gitRoot)
+			return configError
+		}
 		// couldn't load existing file (likely corrupt JSON), try to recreate
 		defaultConfig := config.GetDefaultProjectConfig()
 		if err := config.SaveProjectConfig(gitRoot, defaultConfig); err != nil {

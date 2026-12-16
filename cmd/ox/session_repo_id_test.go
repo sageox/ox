@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sageox/ox/internal/agentinstance"
+	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/paths"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -59,4 +60,44 @@ func TestSessionCommandsRejectInvalidRepoID(t *testing.T) {
 			assert.NoDirExists(t, paths.SessionCacheDir("default"))
 		})
 	}
+}
+
+func TestEnsureSageoxConfig_PreservesConfigOnInvalidRepoID(t *testing.T) {
+	projectRoot := t.TempDir()
+	sageoxDir := filepath.Join(projectRoot, ".sageox")
+	require.NoError(t, os.MkdirAll(sageoxDir, 0o755))
+
+	cfgPath := filepath.Join(sageoxDir, "config.json")
+	original := []byte(`{"repo_id":"../../outside","session_publishing":"manual"}`)
+	require.NoError(t, os.WriteFile(cfgPath, original, 0o600))
+
+	got := ensureSageoxConfig(projectRoot)
+	assert.Equal(t, configError, got)
+
+	after, err := os.ReadFile(cfgPath)
+	require.NoError(t, err)
+	assert.Equal(t, original, after, "invalid repo_id must not overwrite existing config.json with defaults")
+}
+
+func TestFindOrphanedSessions_RejectsInvalidRepoID(t *testing.T) {
+	t.Setenv("OX_XDG_DISABLE", "")
+	sandboxSessionCache(t)
+
+	projectRoot := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(projectRoot, ".sageox"), 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(projectRoot, ".sageox", "config.json"),
+		[]byte(`{"repo_id":"../../outside","session_publishing":"manual"}`),
+		0o600,
+	))
+
+	// Put a completed session in the shared "default" bucket to ensure doctor
+	// does not fall back to scanning it when project config has an invalid repo_id.
+	defaultSession := filepath.Join(paths.SessionCacheDir("default"), "sessions", "2026-01-01T00-00-user-OxTest")
+	require.NoError(t, os.MkdirAll(defaultSession, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(defaultSession, "raw.jsonl"), []byte("{}\n"), 0o600))
+
+	orphans, err := findOrphanedSessions(projectRoot, t.TempDir())
+	require.ErrorIs(t, err, config.ErrInvalidRepoID)
+	assert.Empty(t, orphans)
 }

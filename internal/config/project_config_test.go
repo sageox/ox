@@ -215,7 +215,7 @@ func TestLoadProjectConfig_YAMLOnlyPreservesProjectFields(t *testing.T) {
 	RequireSageoxDir(t, tmpDir)
 
 	yamlBody := `config_version: "2"
-repo_id: repo_01234567-89ab-cdef-0123-456789abcdef
+repo_id: repo_abc
 kb_id: kb_repo_abc
 endpoint: https://test.sageox.ai
 session_recording: auto
@@ -233,7 +233,7 @@ update_frequency_hours: 12
 	require.NotNil(t, cfg)
 
 	assert.Equal(t, "yaml", cfg.Format)
-	assert.Equal(t, "repo_01234567-89ab-cdef-0123-456789abcdef", cfg.RepoID)
+	assert.Equal(t, "repo_abc", cfg.RepoID)
 	// kb_id keys are ignored since the ADR-017 binding was removed (ox
 	// ADR-028 / epic ox-6hvs); presence in the YAML must not error.
 	assert.Equal(t, "https://test.sageox.ai", cfg.Endpoint)
@@ -244,11 +244,12 @@ update_frequency_hours: 12
 
 func TestLoadProjectConfig_ValidatesRepoID(t *testing.T) {
 	const validID = "repo_01234567-89ab-cdef-0123-456789abcdef"
+	const legacyID = "repo_abc"
 	for _, format := range []string{"json", "yaml", "both"} {
 		for _, id := range []string{
-			"", validID, "default", ".", "..", "../../outside",
+			"", validID, legacyID, "default", ".", "..", "../../outside",
 			"repo_../../outside", validID + "/../../outside",
-			`..\..\outside`, "/tmp/outside", `C:\outside`, "repo_invalid",
+			`..\..\outside`, "/tmp/outside", `C:\outside`, "repo.dot", "repo space",
 		} {
 			t.Run(format+"/"+id, func(t *testing.T) {
 				root := t.TempDir()
@@ -268,11 +269,12 @@ func TestLoadProjectConfig_ValidatesRepoID(t *testing.T) {
 				}
 
 				cfg, err := LoadProjectConfig(root)
-				if id == "" || id == validID {
+				if id == "" || id == validID || id == legacyID {
 					require.NoError(t, err)
 					assert.Equal(t, id, cfg.RepoID)
 					assert.Equal(t, id, GetRepoID(root))
 				} else {
+					require.ErrorIs(t, err, ErrInvalidRepoID)
 					require.ErrorContains(t, err, "invalid repo_id")
 					assert.Nil(t, cfg)
 					assert.Empty(t, GetRepoID(root), "invalid IDs must not reach cache path construction")
