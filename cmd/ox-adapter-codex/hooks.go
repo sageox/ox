@@ -15,6 +15,7 @@ import (
 	toml "github.com/pelletier/go-toml/v2"
 
 	"github.com/sageox/ox/pkg/adapterprotocol"
+	"github.com/sageox/ox/pkg/adapterruntime"
 )
 
 const (
@@ -149,6 +150,15 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 		return nil, err
 	}
 	hooksPath := resolveHooksPath(p.RepoRoot, p.Scope)
+	if p.Scope != "user" {
+		// Check config too before writing hooks, rather than discovering an
+		// unsafe config path only after a partial installation.
+		for _, path := range []string{hooksPath, resolveConfigPath(p.RepoRoot, p.Scope)} {
+			if err := adapterruntime.ValidateProjectPath(p.RepoRoot, path); err != nil {
+				return nil, err
+			}
+		}
+	}
 
 	hooksMap, rawMap, err := readHooksFile(hooksPath)
 	if err != nil {
@@ -205,6 +215,11 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 
 func handleCheckHooks(p adapterprotocol.HookParams) (*adapterprotocol.CheckHooksResponse, error) {
 	hooksPath := resolveHooksPath(p.RepoRoot, p.Scope)
+	if p.Scope != "user" {
+		if err := adapterruntime.ValidateProjectPath(p.RepoRoot, hooksPath); err != nil {
+			return nil, err
+		}
+	}
 
 	hooksMap, _, err := readHooksFile(hooksPath)
 	if err != nil {
@@ -247,6 +262,11 @@ func uninstallHooksFile(p adapterprotocol.HookParams) (*adapterprotocol.Uninstal
 		return nil, err
 	}
 	hooksPath := resolveHooksPath(p.RepoRoot, p.Scope)
+	if p.Scope != "user" {
+		if err := adapterruntime.ValidateProjectPath(p.RepoRoot, hooksPath); err != nil {
+			return nil, err
+		}
+	}
 
 	hooksMap, rawMap, err := readHooksFile(hooksPath)
 	if err != nil {
@@ -521,6 +541,11 @@ var legacyFeatureFlagAssignment = regexp.MustCompile(`^codex_hooks\s*=\s*true\s*
 // re-marshals the user's TOML, or changes an explicit features.hooks choice.
 func removeLegacyFeatureFlag(repoRoot, scope string) (bool, error) {
 	path := resolveConfigPath(repoRoot, scope)
+	if scope != "user" {
+		if err := adapterruntime.ValidateProjectPath(repoRoot, path); err != nil {
+			return false, err
+		}
+	}
 
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
@@ -552,6 +577,11 @@ func removeLegacyFeatureFlag(repoRoot, scope string) (bool, error) {
 
 func hasLegacyFeatureFlag(repoRoot, scope string) (bool, error) {
 	path := resolveConfigPath(repoRoot, scope)
+	if scope != "user" {
+		if err := adapterruntime.ValidateProjectPath(repoRoot, path); err != nil {
+			return false, err
+		}
+	}
 
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) || (err == nil && len(data) == 0) {

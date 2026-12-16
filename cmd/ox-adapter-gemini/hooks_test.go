@@ -414,3 +414,40 @@ func TestInstallHooks_RefusesToClobberAForeignNonArrayValue(t *testing.T) {
 		t.Errorf("foreign value was modified: %v", hooks["Stop"])
 	}
 }
+
+func TestProjectHooksRejectSymlinks(t *testing.T) {
+	for _, component := range []string{".gemini", filepath.Join(".gemini", "settings.json")} {
+		t.Run(component, func(t *testing.T) {
+			repo, outside := t.TempDir(), t.TempDir()
+			victim := filepath.Join(outside, "settings.json")
+			before := []byte(`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"ox agent hook SessionStart"}]}]}}`)
+			if err := os.WriteFile(victim, before, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			link, target := filepath.Join(repo, component), victim
+			if component == ".gemini" {
+				target = outside
+			}
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, link); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			p := adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"}
+			if _, err := handleInstallHooks(p); err == nil {
+				t.Error("install accepted a symlink")
+			}
+			if _, err := handleCheckHooks(p); err == nil {
+				t.Error("check accepted a symlink")
+			}
+			if _, err := handleUninstallHooks(p); err == nil {
+				t.Error("uninstall accepted a symlink")
+			}
+			after, err := os.ReadFile(victim)
+			if err != nil || string(after) != string(before) {
+				t.Fatalf("outside settings changed: %q, %v", after, err)
+			}
+		})
+	}
+}

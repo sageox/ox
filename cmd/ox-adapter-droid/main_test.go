@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -122,5 +124,46 @@ func TestSkillTargets_SingleCanonicalRoot(t *testing.T) {
 	}
 	if !declared {
 		t.Error("SkillTargets are declared but CapSkillsInstaller is not, so ox init routes to the legacy RPC and installs nothing")
+	}
+}
+
+func TestProjectHooksRejectSymlinks(t *testing.T) {
+	for _, component := range []string{".factory", filepath.Join(".factory", "settings.json")} {
+		t.Run(component, func(t *testing.T) {
+			repo, outside := t.TempDir(), t.TempDir()
+			victim := filepath.Join(outside, "settings.json")
+			link, target := filepath.Join(repo, component), victim
+			if component == ".factory" {
+				target = outside
+			}
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, link); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			p := adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"}
+			for _, before := range []string{
+				"not JSON: do not replace this file",
+				`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"ox agent hook Stop"}]}]}}`,
+			} {
+				if err := os.WriteFile(victim, []byte(before), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := handleInstallHooks(p); err == nil {
+					t.Error("install accepted a symlink")
+				}
+				if _, err := handleCheckHooks(p); err == nil {
+					t.Error("check accepted a symlink")
+				}
+				if _, err := handleUninstallHooks(p); err == nil {
+					t.Error("uninstall accepted a symlink")
+				}
+				after, err := os.ReadFile(victim)
+				if err != nil || string(after) != before {
+					t.Fatalf("outside settings changed: %q, %v", after, err)
+				}
+			}
+		})
 	}
 }
