@@ -131,7 +131,9 @@ func TestCheckAntigravityHooks(t *testing.T) {
 // TestCheckAntigravityHooks_DoctorInstallsHooksAndStatusLine drives the real
 // adapter. Customer promise: in a repo already on SageOx, a coworker with agy
 // installed runs `ox doctor` and gets ox's agy hooks and ox's status line in
-// agy, with no `ox integrate install --antigravity`.
+// agy, with no `ox integrate install --antigravity`. Failure also prevented:
+// `ox doctor --fix-slug antigravity-hooks` rewrites agy's user-wide settings,
+// which only the antigravity-status-line check may change.
 func TestCheckAntigravityHooks_DoctorInstallsHooksAndStatusLine(t *testing.T) {
 	settings := isolateAgy(t, true)
 	buildAgyAdapter(t)
@@ -149,6 +151,14 @@ func TestCheckAntigravityHooks_DoctorInstallsHooksAndStatusLine(t *testing.T) {
 	require.True(t, res.passed, "%s / %s", res.message, res.detail)
 	assert.FileExists(t, filepath.Join(gitRoot, ".agents", "hooks.json"),
 		"ox doctor must install ox's agy hooks in a SageOx project")
+	before, err := os.ReadFile(settings)
+	require.NoError(t, err)
+	assert.Equal(t, realAgySettings, string(before),
+		"the hooks repair leaves agy's user-wide settings to the status line check")
+
+	// plain `ox doctor` runs the status line check next, now that hooks exist
+	res = checkAntigravityStatusLine(true)
+	require.True(t, res.passed, "%s / %s", res.message, res.detail)
 	got := readAgySettings(t, settings)
 	assert.Equal(t, agyhooks.StatusLineCurrent, agyhooks.ClassifyStatusLine(got),
 		"ox doctor must show ox's status line in agy")

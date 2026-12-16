@@ -10,7 +10,8 @@ const antigravityStatusLineCheckName = "Antigravity status line"
 
 // checkAntigravityStatusLine verifies ox's status line in the Antigravity CLI
 // (agy) matches the coworker's statusline setting. agy reads statusLine only
-// from its user-wide settings.json, so this check runs in or out of a repo.
+// from its user-wide settings.json, so the check does not depend on agy
+// config in the repo; ox's hooks, in the project or user-wide, gate it.
 func checkAntigravityStatusLine(fix bool) checkResult {
 	gitRoot := findGitRoot()
 	return checkAntigravityStatusLineAt(fix, func() bool { return antigravityHooksInstalledFor(gitRoot) })

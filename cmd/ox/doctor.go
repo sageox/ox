@@ -900,7 +900,7 @@ func runDoctorChecksWithState(parent context.Context, opts doctorOptions, state 
 	if detectCodex() {
 		integrationChecks = append(integrationChecks, checkCodexHooks(opts.shouldFix(CheckSlugCodexHooks)))
 	}
-	// Runs before the status-line check: installing the hooks installs the line.
+	// Runs before the status-line check, which acts only once the hooks exist.
 	if agyHooks := checkAntigravityHooks(opts.shouldFix(CheckSlugAgyHooks)); !agyHooks.skipped {
 		integrationChecks = append(integrationChecks, agyHooks)
 	}

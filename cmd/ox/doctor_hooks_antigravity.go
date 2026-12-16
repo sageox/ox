@@ -13,13 +13,24 @@ const antigravityHooksCheckName = "Antigravity hooks"
 // checks, it does not wait for agy config in the repo: agy keeps none there
 // until ox writes .agents/hooks.json, so a coworker who starts using agy in a
 // repo that is already on SageOx would otherwise have to know to run
-// `ox integrate install --antigravity`. Installing the hooks also installs
-// ox's status line in agy (installAntigravityHooks).
+// `ox integrate install --antigravity`. It writes only the hooks: ox's status
+// line in agy's user-wide settings belongs to the antigravity-status-line
+// check, which runs after this one.
 func checkAntigravityHooks(fix bool) checkResult {
-	return checkAntigravityHooksFor(&AntigravityAgent{}, findGitRoot(), fix, func() error {
+	return checkAntigravityHooksFor(&agyHooksOnlyAgent{}, findGitRoot(), fix, func() error {
 		_, err := resolveExternalAdapter("antigravity")
 		return err
 	})
+}
+
+// agyHooksOnlyAgent is AntigravityAgent whose Install writes only ox's agy
+// hooks. AntigravityAgent.Install also writes ox's status line into agy's
+// user-wide settings, which a repair scoped to `--fix-slug antigravity-hooks`
+// must not do.
+type agyHooksOnlyAgent struct{ AntigravityAgent }
+
+func (*agyHooksOnlyAgent) Install(user bool) error {
+	return installExternalAdapterHooks("antigravity", user)
 }
 
 // checkAntigravityHooksFor is the check with the agent, the repo and the
