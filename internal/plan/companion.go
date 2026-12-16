@@ -111,39 +111,49 @@ func CompanionName(srcPath string) string {
 // CopyCompanions copies companion files into destDir/companions/, creating
 // the subdir on first use. Returns the stored basenames in input order.
 // Copies are byte-for-byte — a companion's HTML is never rewritten.
+// destDir must exist; all destination operations are confined to it, even
+// when an existing directory or file is a symlink.
 func CopyCompanions(files []CompanionFile, destDir string) ([]string, error) {
 	if len(files) == 0 {
 		return nil, nil
 	}
-	dir := filepath.Join(destDir, CompanionsDir)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	root, err := os.OpenRoot(destDir)
+	if err != nil {
+		return nil, fmt.Errorf("open companion destination: %w", err)
+	}
+	defer root.Close()
+	if err := root.MkdirAll(CompanionsDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create companions dir: %w", err)
 	}
 	var names []string
 	for _, f := range files {
+		if !filepath.IsLocal(f.Name) || f.Name == "." || strings.ContainsAny(f.Name, "/\\\x00") {
+			return names, fmt.Errorf("invalid companion name %q: must be a simple basename", f.Name)
+		}
+		rel := filepath.FromSlash(f.RelPath)
+		if rel != "" && (!filepath.IsLocal(rel) || rel == "." || filepath.Clean(rel) != rel || strings.ContainsAny(f.RelPath, "\\\x00")) {
+			return names, fmt.Errorf("invalid companion link %q: must be a clean relative path", f.RelPath)
+		}
 		data, err := os.ReadFile(f.SrcPath)
 		if err != nil {
 			return names, fmt.Errorf("read companion %q: %w", f.SrcPath, err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, f.Name), data, 0o644); err != nil {
+		dst := filepath.Join(CompanionsDir, f.Name)
+		if err := root.WriteFile(dst, data, 0o644); err != nil {
 			return names, fmt.Errorf("write companion %q: %w", f.Name, err)
 		}
-		if f.RelPath != "" && f.RelPath != CompanionsDir+"/"+f.Name {
-			rel := filepath.Clean(filepath.FromSlash(f.RelPath))
-			if rel != "." && !filepath.IsAbs(rel) && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				dst := filepath.Join(destDir, rel)
-				if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-					return names, fmt.Errorf("create companion link dir %q: %w", f.RelPath, err)
-				}
-				if _, err := os.Stat(dst); err == nil {
-					names = append(names, f.Name)
-					continue
-				} else if !errors.Is(err, os.ErrNotExist) {
-					return names, fmt.Errorf("stat companion link %q: %w", f.RelPath, err)
-				}
-				if err := os.WriteFile(dst, data, 0o644); err != nil {
-					return names, fmt.Errorf("write companion link %q: %w", f.RelPath, err)
-				}
+		if rel != "" && rel != dst {
+			if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
+				return names, fmt.Errorf("create companion link dir %q: %w", f.RelPath, err)
+			}
+			if _, err := root.Stat(rel); err == nil {
+				names = append(names, f.Name)
+				continue
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return names, fmt.Errorf("stat companion link %q: %w", f.RelPath, err)
+			}
+			if err := root.WriteFile(rel, data, 0o644); err != nil {
+				return names, fmt.Errorf("write companion link %q: %w", f.RelPath, err)
 			}
 		}
 		names = append(names, f.Name)
