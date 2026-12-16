@@ -468,6 +468,48 @@ func (r rule) secretRange(text string, m []int) (int, int) {
 	return a, b
 }
 
+// redactPropertyValue applies the enclosing property key to scalar string
+// values, including elements of JSON arrays and JSON-encoded array strings.
+// Embedded JSON objects keep their own property boundaries.
+func (s *RuleSet) redactPropertyValue(key string, v any, found map[string]bool, depth int, values map[string]bool) (any, bool) {
+	switch x := v.(type) {
+	case string:
+		trim := strings.TrimSpace(x)
+		if strings.HasPrefix(trim, "[") && depth <= 64 {
+			var arr []any
+			d := json.NewDecoder(strings.NewReader(trim))
+			d.UseNumber()
+			if d.Decode(&arr) == nil {
+				var extra any
+				if d.Decode(&extra) == io.EOF {
+					out, changed := s.redactPropertyValue(key, arr, found, depth+1, values)
+					if !changed {
+						return x, false
+					}
+					if b, err := json.Marshal(out); err == nil {
+						return string(b), true
+					}
+					found["invalid-json"] = true
+					return replacement, true
+				}
+			}
+		}
+		if s.sensitiveProperty(key, x, found, values) {
+			return replacement, true
+		}
+		return x, false
+	case []any:
+		changed := false
+		for i, elem := range x {
+			out, c := s.redactPropertyValue(key, elem, found, depth+1, values)
+			x[i] = out
+			changed = changed || c
+		}
+		return x, changed
+	}
+	return v, false
+}
+
 // sensitiveProperty scans a decoded property and value together. This fragment
 // is only detector input, never output: re-escaping it as JSON could hide a
 // contextual match. The object walk replaces the value and marshals valid JSON.
@@ -606,11 +648,9 @@ func (s *RuleSet) walk(v any, found map[string]bool, depth int, values map[strin
 				}
 			}
 			out, c := s.walk(val, found, depth+1, values)
-			if str, ok := out.(string); ok && s.sensitiveProperty(contextKey, str, found, values) {
-				out, c = replacement, true
-			}
+			out, pc := s.redactPropertyValue(contextKey, out, found, depth+1, values)
 			x[k] = out
-			changed = changed || c
+			changed = changed || c || pc
 		}
 		return x, changed
 	case []any:

@@ -125,6 +125,53 @@ func TestJSONPropertyContext(t *testing.T) {
 	}
 }
 
+func TestJSONPropertyContextInArrays(t *testing.T) {
+	for _, tc := range []struct{ key, value string }{
+		{"sourcegraphTokens", strings.Repeat("0123456789abcdef", 2) + "01234567"},
+		{"sentryAuthTokens", strings.Repeat("0123456789abcdef", 4)},
+		{"apiKeys", "q7W9e2R4t6Y8u1I3o5P0a2S4d6F8g0H2"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			direct, err := json.Marshal(map[string]any{tc.key: []string{tc.value, "us-example-1"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			encodedList, err := json.Marshal([]string{tc.value, "us-example-1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			jsonEncoded, err := json.Marshal(map[string]any{tc.key: string(encodedList)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			nested, err := json.Marshal(map[string]any{tc.key: [][]string{{tc.value, "us-example-1"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, input := range []string{string(direct), string(jsonEncoded), string(nested)} {
+				out, found := RedactText(input)
+				if len(found) == 0 || strings.Contains(out, tc.value[1:]) || !strings.Contains(out, replacement) {
+					t.Errorf("case %d: array contextual credential survived", i)
+				}
+				if !json.Valid([]byte(out)) || !strings.Contains(out, "us-example-1") {
+					t.Errorf("case %d: JSON framing or benign sibling lost", i)
+				}
+				if ValidateContent("raw.jsonl", []byte(input)) == nil {
+					t.Errorf("case %d: publication accepted", i)
+				}
+				if err := ValidateContent("raw.jsonl", []byte(out)); err != nil {
+					t.Errorf("case %d: redacted output rejected: %v", i, err)
+				}
+			}
+		})
+	}
+	benignCommits, _ := json.Marshal(map[string]any{"produced_commits": []string{commitSHA("arr")}})
+	assertPublishable(t, "benign commit array", string(benignCommits))
+	benignEncodedList, _ := json.Marshal([]string{commitSHA("arr-encoded")})
+	benignEncodedCommits, _ := json.Marshal(map[string]any{"produced_commits": string(benignEncodedList)})
+	assertPublishable(t, "benign encoded commit array", string(benignEncodedCommits))
+}
+
 func TestJSONPropertyContextKeepsEmbeddedJSONStructured(t *testing.T) {
 	record, err := json.Marshal(map[string]string{"input": "check the sourcegraph rule", "output": "commit " + commitSHA("elsewhere")})
 	if err != nil {
