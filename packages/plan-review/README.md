@@ -290,14 +290,14 @@ const presence = {
 };
 ```
 
-The controls send the pointer at most every 200 ms, only its latest place,
+The controls send the pointer at most 30 times a second, only its latest place,
 and never store it: after a reconnect they send where it is now, not where it
 went.
 
 A pointer that just moved carries a stamp inside `at`, beside its x and y:
 
-- **`t`** is when it was sampled; **`trail`** its path over the last half
-  second, `[x, y, ms before t]`, fractions of the same box, each in [0, 1].
+- **`t`** is when it was sampled; **`trail`** its path over the last 200 ms,
+  `[x, y, ms before t]`, fractions of the same box, each in [0, 1].
 - **Relay both untouched** on the peer, after checking them with `stampOf`.
   Never store or log them.
 - **A service that refuses a stamped `at`** (one from before stamps) gets

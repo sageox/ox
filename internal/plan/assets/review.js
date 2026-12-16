@@ -4,12 +4,13 @@
   // ../presence/dist/index.js
   var PLAYOUT = {
     delayStart: 120,
+    delayMax: 150,
     delayScale: 1,
-    delayMargin: 30,
-    memory: 5e3,
+    delayMargin: 10,
+    memory: 1e3,
     pace: 0.12,
     paceOff: 50,
-    ease: 40,
+    ease: 16,
     pause: 100,
     setOff: 16,
     resync: 250
@@ -24,7 +25,7 @@
   function track(opts = {}) {
     const merged = { ...PLAYOUT, ...opts };
     const o = { ...merged, setOff: Math.min(merged.setOff, merged.pause / 2) };
-    return { opts: o, path: [], trips: [], needs: [], offset: 0, delay: o.delayStart, s: void 0, at: 0 };
+    return { opts: o, path: [], trips: [], needs: [], offset: 0, delay: Math.min(o.delayStart, o.delayMax), s: void 0, at: 0 };
   }
   var finite = (n) => typeof n === "number" && Number.isFinite(n);
   function arrive(tr, samples, arrived) {
@@ -48,7 +49,8 @@
     trim(tr.trips, old);
     trim(tr.needs, old);
     tr.offset = least(tr.trips);
-    tr.delay = tr.needs.length > 0 ? (most(tr.needs) - tr.offset) * opts.delayScale + opts.delayMargin : opts.delayStart;
+    const wanted = tr.needs.length > 0 ? (most(tr.needs) - tr.offset) * opts.delayScale + opts.delayMargin : opts.delayStart;
+    tr.delay = Math.min(wanted, opts.delayMax);
     return taken;
   }
   function trim(log, old) {
@@ -980,7 +982,8 @@
 
   // src/pointer.ts
   var SKIP = ".rev-glyph, script, style, noscript, template";
-  var STEP = 50;
+  var STEP = 33;
+  var TRAIL_MS = 200;
   var NOWHERE = "[null,null]";
   var REHASH_EVERY = 250;
   var SETTLE2 = 24;
@@ -1053,7 +1056,7 @@
     return {
       /** A pointer sample; record thins them, so a fast mouse still fills the whole window. */
       add(x, y, t) {
-        record(raw, { x, y, t });
+        record(raw, { x, y, t }, TRAIL_MS);
       },
       /**
        * The stamp for at, located from the sample `now`: its time, and the
@@ -1066,7 +1069,7 @@
        * holds the earlier sends.
        */
       stamp(at, now, box2) {
-        record(raw, now);
+        record(raw, now, TRAIL_MS);
         if (runOf(at) !== run) {
           raw.splice(0, raw.length - 1);
           run = runOf(at);
@@ -1880,7 +1883,7 @@
   }
 
   // src/presence.ts
-  var SEND_EVERY = 200;
+  var SEND_EVERY = 33;
   var MAX_NAME = 200;
   var GLIDE = 200;
   var STAMP_FRESH = 1e3;
