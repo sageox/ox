@@ -257,6 +257,74 @@ func TestFindCodexSession_StartedInSubdirectory(t *testing.T) {
 	}
 }
 
+func TestFindCodexSession_PrefersExactCWDBeforeSubdirectoryFallback(t *testing.T) {
+	t.Setenv("CODEX_HOME", t.TempDir())
+	repo := t.TempDir()
+	subdir := filepath.Join(repo, "services", "payments")
+	if err := os.MkdirAll(subdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sessionsDir, err := codexSessionsDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootSession := filepath.Join(sessionsDir, "root.jsonl")
+	subdirSession := filepath.Join(sessionsDir, "subdir.jsonl")
+	writeCodexSession(t, rootSession, "root-thread", repo)
+	content := fmt.Sprintf(`{"type":"session_meta","payload":{"id":"subdirectory-thread","cwd":%q}}`+"\n"+
+		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Recording agent OxSubdir"}]}}`+"\n", subdir)
+	if err := os.WriteFile(subdirSession, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for path, at := range map[string]time.Time{rootSession: now.Add(-time.Minute), subdirSession: now} {
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, nativeID, agentID, want string
+	}{
+		{name: "no identity", want: rootSession},
+		{name: "unmatched agent ID", agentID: "OxMissing", want: rootSession},
+		{name: "native ID wins", nativeID: "subdirectory-thread", want: subdirSession},
+		{name: "agent ID wins", agentID: "OxSubdir", want: subdirSession},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := findCodexSession(repo, tc.agentID, "", tc.nativeID)
+			if err != nil || got != tc.want {
+				t.Fatalf("findCodexSession = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestFindCodexSession_DefersAmbiguousSubdirectoryFallback(t *testing.T) {
+	t.Setenv("CODEX_HOME", t.TempDir())
+	repo := t.TempDir()
+	sessionsDir, err := codexSessionsDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for i, name := range []string{"payments", "shipping"} {
+		subdir := filepath.Join(repo, "services", name)
+		if err := os.MkdirAll(subdir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(sessionsDir, name+".jsonl")
+		writeCodexSession(t, path, name+"-thread", subdir)
+		at := now.Add(time.Duration(i) * time.Minute)
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := handleFindSession(adapterprotocol.FindSessionParams{RepoRoot: repo, AgentID: "OxMissing"})
+	if result != nil || err == nil || errors.Is(err, errNoTranscript) || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("ambiguous lookup = %+v, %v; want discovery failure, not an absent transcript", result, err)
+	}
+}
+
 func TestFindCodexSession_ResumedOldConversation(t *testing.T) {
 	for _, tc := range []struct{ exactID, symlinkRoot bool }{{true, false}, {false, false}, {true, true}, {false, true}} {
 		t.Run(fmt.Sprintf("exact_id=%t/symlink_root=%t", tc.exactID, tc.symlinkRoot), func(t *testing.T) {
