@@ -314,3 +314,221 @@ func TestFileQueue_AppendSkipsWhenSageoxNotInstalled(t *testing.T) {
 	_, err := os.Stat(q.Path())
 	assert.ErrorIs(t, err, os.ErrNotExist)
 }
+
+func TestFileQueue_MigratesLegacyQueueOnReadAll(t *testing.T) {
+	project := t.TempDir()
+	setupTestProject(t, project)
+
+	legacyDir := filepath.Join(project, ".sageox", "cache")
+	require.NoError(t, os.MkdirAll(legacyDir, 0755))
+	legacyPath := filepath.Join(legacyDir, "telemetry.jsonl")
+	legacyData := strings.Join([]string{
+		`{"type":"session_start","agent_id":"a1","success":true}`,
+		`not valid json`,
+		`{"success":true}`, // missing type
+		`{"type":"guidance_fetch","path":"infra/aws","success":true}`,
+	}, "\n") + "\n"
+	require.NoError(t, os.WriteFile(legacyPath, []byte(legacyData), 0644))
+
+	q := NewFileQueue(project)
+	require.NotNil(t, q)
+
+	events, err := q.ReadAll()
+	require.NoError(t, err)
+	require.Len(t, events, 2)
+	assert.Equal(t, EventSessionStart, events[0].Type)
+	assert.Equal(t, "a1", events[0].AgentID)
+	assert.Equal(t, EventGuidanceFetch, events[1].Type)
+	assert.Equal(t, "infra/aws", events[1].Path)
+
+	// Legacy file is removed after migration; new queue exists with private permissions.
+	_, err = os.Stat(legacyPath)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	info, err := os.Stat(q.Path())
+	require.NoError(t, err)
+	assert.True(t, queuePrivateMode(info))
+
+	// Subsequent reads do not duplicate events.
+	again, err := NewFileQueue(project).ReadAll()
+	require.NoError(t, err)
+	assert.Len(t, again, 2)
+}
+
+func TestFileQueue_MigratesLegacyQueueOnAppendPreservesOrder(t *testing.T) {
+	project := t.TempDir()
+	setupTestProject(t, project)
+
+	legacyDir := filepath.Join(project, ".sageox", "cache")
+	require.NoError(t, os.MkdirAll(legacyDir, 0755))
+	legacyPath := filepath.Join(legacyDir, "telemetry.jsonl")
+	legacyData := `{"type":"session_start","agent_id":"old1","success":true}` + "\n" +
+		`{"type":"guidance_fetch","path":"old2","success":true}` + "\n"
+	require.NoError(t, os.WriteFile(legacyPath, []byte(legacyData), 0644))
+
+	q := NewFileQueue(project)
+	require.NotNil(t, q)
+	require.NoError(t, q.Append(Event{Type: EventCommandComplete, Command: "status", Success: true}))
+
+	events, err := q.ReadAll()
+	require.NoError(t, err)
+	require.Len(t, events, 3)
+	assert.Equal(t, EventSessionStart, events[0].Type)
+	assert.Equal(t, EventGuidanceFetch, events[1].Type)
+	assert.Equal(t, EventCommandComplete, events[2].Type)
+	assert.Equal(t, "status", events[2].Command)
+
+	_, err = os.Stat(legacyPath)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestFileQueue_MigratesEmptyLegacyQueueCleansUp(t *testing.T) {
+	project := t.TempDir()
+	setupTestProject(t, project)
+
+	legacyDir := filepath.Join(project, ".sageox", "cache")
+	require.NoError(t, os.MkdirAll(legacyDir, 0755))
+	legacyPath := filepath.Join(legacyDir, "telemetry.jsonl")
+	require.NoError(t, os.WriteFile(legacyPath, []byte(""), 0644))
+
+	q := NewFileQueue(project)
+	require.NotNil(t, q)
+
+	events, err := q.ReadAll()
+	require.NoError(t, err)
+	assert.Empty(t, events)
+
+	_, err = os.Stat(legacyPath)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	_, err = os.Stat(q.Path())
+	assert.ErrorIs(t, err, os.ErrNotExist, "empty legacy queue must not create empty cache file")
+}
+
+func TestFileQueue_LegacyMigrationRejectsSymlinksAndNonRegular(t *testing.T) {
+	validEvent := []byte(`{"type":"session_start","agent_id":"secret","success":true}` + "\n")
+
+	for _, component := range []string{"file", "cache", "sageox", "dir"} {
+		t.Run(component, func(t *testing.T) {
+			project := t.TempDir()
+			setupTestProject(t, project)
+			sageoxDir := filepath.Join(project, ".sageox")
+			cacheDir := filepath.Join(sageoxDir, "cache")
+			require.NoError(t, os.Mkdir(cacheDir, 0755))
+			outside := t.TempDir()
+			sentinel := filepath.Join(outside, "telemetry.jsonl")
+
+			switch component {
+			case "file":
+				require.NoError(t, os.WriteFile(sentinel, validEvent, 0600))
+				require.NoError(t, os.Symlink(sentinel, filepath.Join(cacheDir, "telemetry.jsonl")))
+			case "cache":
+				require.NoError(t, os.WriteFile(sentinel, validEvent, 0600))
+				require.NoError(t, os.Remove(cacheDir))
+				require.NoError(t, os.Symlink(outside, cacheDir))
+			case "sageox":
+				moved := filepath.Join(outside, ".sageox")
+				require.NoError(t, os.Rename(sageoxDir, moved))
+				require.NoError(t, os.Symlink(moved, sageoxDir))
+				sentinel = filepath.Join(moved, "cache", "telemetry.jsonl")
+				require.NoError(t, os.WriteFile(sentinel, validEvent, 0600))
+			case "dir":
+				require.NoError(t, os.Mkdir(filepath.Join(cacheDir, "telemetry.jsonl"), 0755))
+			}
+
+			q := NewFileQueue(project)
+			require.NotNil(t, q)
+
+			events, err := q.ReadAll()
+			require.NoError(t, err)
+			assert.Empty(t, events, "symlinked or non-regular legacy queue must not be migrated")
+
+			if component != "dir" {
+				got, err := os.ReadFile(sentinel)
+				require.NoError(t, err)
+				assert.Equal(t, validEvent, got, "external symlink target must remain untouched")
+			} else {
+				info, err := os.Lstat(filepath.Join(cacheDir, "telemetry.jsonl"))
+				require.NoError(t, err)
+				assert.True(t, info.IsDir(), "directory at legacy path must remain untouched")
+			}
+		})
+	}
+}
+
+func TestFileQueue_LegacyMigrationCapsOversizedFile(t *testing.T) {
+	project := t.TempDir()
+	setupTestProject(t, project)
+
+	legacyDir := filepath.Join(project, ".sageox", "cache")
+	require.NoError(t, os.MkdirAll(legacyDir, 0755))
+	legacyPath := filepath.Join(legacyDir, "telemetry.jsonl")
+	line := `{"type":"command_complete","command":"status","success":true}` + "\n"
+	count := (maxFileSize / len(line)) + 100
+	require.NoError(t, os.WriteFile(legacyPath, []byte(strings.Repeat(line, count)), 0644))
+
+	q := NewFileQueue(project)
+	require.NotNil(t, q)
+
+	events, err := q.ReadAll()
+	require.NoError(t, err)
+	assert.NotEmpty(t, events)
+	info, err := os.Stat(q.Path())
+	require.NoError(t, err)
+	assert.LessOrEqual(t, info.Size(), int64(maxFileSize))
+	_, err = os.Stat(legacyPath)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestFileQueue_LegacyMigrationPreservesLegacyOnUnsafeDestination(t *testing.T) {
+	project := t.TempDir()
+	setupTestProject(t, project)
+
+	legacyDir := filepath.Join(project, ".sageox", "cache")
+	require.NoError(t, os.MkdirAll(legacyDir, 0755))
+	legacyPath := filepath.Join(legacyDir, "telemetry.jsonl")
+	legacyData := `{"type":"session_start","agent_id":"keepme","success":true}` + "\n"
+	require.NoError(t, os.WriteFile(legacyPath, []byte(legacyData), 0644))
+
+	q := NewFileQueue(project)
+	require.NotNil(t, q)
+
+	// Make destination cache directory a symlink so openQueueFile rejects it.
+	outside := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Dir(q.Path())), 0700))
+	require.NoError(t, os.Symlink(outside, filepath.Dir(q.Path())))
+
+	_, err := q.ReadAll()
+	assert.Error(t, err)
+	got, err := os.ReadFile(legacyPath)
+	require.NoError(t, err)
+	assert.Equal(t, legacyData, string(got), "legacy file must not be removed if destination write fails")
+}
+
+func TestFileQueue_LegacyMigrationRespectsRemainingDestinationCapacity(t *testing.T) {
+	project := t.TempDir()
+	setupTestProject(t, project)
+
+	q := NewFileQueue(project)
+	require.NotNil(t, q)
+
+	// Pre-populate destination close to maxFileSize.
+	line := `{"type":"command_complete","command":"status","success":true}` + "\n"
+	destDir := filepath.Dir(q.Path())
+	require.NoError(t, os.MkdirAll(destDir, 0700))
+	preCount := (maxFileSize / len(line)) - 2
+	require.NoError(t, os.WriteFile(q.Path(), []byte(strings.Repeat(line, preCount)), 0600))
+
+	// Create a legacy file with 10 events — only the events fitting within maxFileSize should be appended.
+	legacyDir := filepath.Join(project, ".sageox", "cache")
+	require.NoError(t, os.MkdirAll(legacyDir, 0755))
+	legacyPath := filepath.Join(legacyDir, "telemetry.jsonl")
+	require.NoError(t, os.WriteFile(legacyPath, []byte(strings.Repeat(line, 10)), 0644))
+
+	events, err := q.ReadAll()
+	require.NoError(t, err)
+	assert.Greater(t, len(events), preCount)
+	info, err := os.Stat(q.Path())
+	require.NoError(t, err)
+	assert.LessOrEqual(t, info.Size(), int64(maxFileSize))
+	_, err = os.Stat(legacyPath)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}

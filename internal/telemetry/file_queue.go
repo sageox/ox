@@ -2,10 +2,12 @@ package telemetry
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,9 +37,11 @@ import (
 // and could handle retries, backoff, and batching more intelligently. For now, the
 // lazy flush approach is simpler and sufficient for our needs.
 type FileQueue struct {
-	path      string
-	sageoxDir string
-	mu        sync.Mutex
+	path        string
+	projectRoot string
+	sageoxDir   string
+	migrated    bool
+	mu          sync.Mutex
 }
 
 const (
@@ -53,7 +57,8 @@ const (
 
 // NewFileQueue creates a new file-based event queue.
 // Queues live in the per-user cache, keyed by the canonical project root.
-// Repository-local queues are deliberately neither read nor migrated.
+// Any regular legacy repo-local queue (.sageox/cache/telemetry.jsonl) is
+// migrated once into the per-user cache without following symlinks.
 // Returns nil if the project or cache location cannot be resolved safely.
 func NewFileQueue(projectRoot string) *FileQueue {
 	if projectRoot == "" {
@@ -74,9 +79,76 @@ func NewFileQueue(projectRoot string) *FileQueue {
 	}
 	key := sha256.Sum256([]byte(root))
 	return &FileQueue{
-		path:      filepath.Join(cacheDir, hex.EncodeToString(key[:])+".jsonl"),
-		sageoxDir: filepath.Join(root, ".sageox"),
+		path:        filepath.Join(cacheDir, hex.EncodeToString(key[:])+".jsonl"),
+		projectRoot: root,
+		sageoxDir:   filepath.Join(root, ".sageox"),
 	}
+}
+
+// migrateLegacyLocked performs a best-effort, symlink-safe one-time migration
+// of a legacy repository-local queue (<projectRoot>/.sageox/cache/telemetry.jsonl)
+// into the private per-user cache queue. Caller must hold q.mu.
+func (q *FileQueue) migrateLegacyLocked() {
+	if q.migrated {
+		return
+	}
+	q.migrated = true
+
+	cacheRoot, src, err := openLegacyQueueFile(q.projectRoot)
+	if err != nil {
+		return
+	}
+	defer func() { _ = cacheRoot.Close() }()
+
+	var buf bytes.Buffer
+	scanner := bufio.NewScanner(io.LimitReader(src, maxFileSize))
+	for scanner.Scan() {
+		var event Event
+		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil || event.Type == "" {
+			continue
+		}
+		line, err := json.Marshal(event)
+		if err != nil {
+			continue
+		}
+		if buf.Len()+len(line)+1 > maxFileSize {
+			break
+		}
+		buf.Write(line)
+		buf.WriteByte('\n')
+	}
+	_ = src.Close()
+
+	if buf.Len() > 0 {
+		dst, err := openQueueFile(q.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY)
+		if err != nil {
+			return
+		}
+		info, statErr := dst.Stat()
+		if statErr != nil {
+			_ = dst.Close()
+			return
+		}
+		payload := buf.Bytes()
+		if avail := int64(maxFileSize) - info.Size(); avail <= 0 {
+			payload = nil
+		} else if int64(len(payload)) > avail {
+			if cut := bytes.LastIndexByte(payload[:avail], '\n'); cut >= 0 {
+				payload = payload[:cut+1]
+			} else {
+				payload = nil
+			}
+		}
+		var writeErr error
+		if len(payload) > 0 {
+			_, writeErr = dst.Write(payload)
+		}
+		if closeErr := dst.Close(); writeErr != nil || closeErr != nil {
+			return
+		}
+	}
+
+	_ = cacheRoot.Remove(legacyQueueFileName)
 }
 
 // Append adds an event to the queue file.
@@ -94,6 +166,7 @@ func (q *FileQueue) Append(event Event) error {
 	if !isSageoxInstalled(q.sageoxDir) {
 		return nil // silently skip - SageOx not installed or was uninstalled
 	}
+	q.migrateLegacyLocked()
 
 	// set timestamp if not already set
 	if event.Timestamp.IsZero() {
@@ -137,6 +210,10 @@ func (q *FileQueue) ReadAll() ([]Event, error) {
 
 	q.mu.Lock()
 	defer q.mu.Unlock()
+
+	if isSageoxInstalled(q.sageoxDir) {
+		q.migrateLegacyLocked()
+	}
 
 	f, err := openQueueFile(q.path, os.O_RDONLY)
 	if err != nil {

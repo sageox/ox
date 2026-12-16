@@ -209,4 +209,20 @@ func TestOpenQueueFile_RejectsUnsafeInputsAndPermissions(t *testing.T) {
 			}
 		}
 	}
+
+	// openLegacyQueueFile rejects relative paths and missing project roots.
+	if root, f, err := openLegacyQueueFile("relative/project"); !errors.Is(err, errUnsafeQueue) {
+		if f != nil {
+			_ = f.Close()
+		}
+		if root != nil {
+			_ = root.Close()
+		}
+		t.Fatalf("relative legacy root: got err=%v, want %v", err, errUnsafeQueue)
+	}
+	if root, f, err := openLegacyQueueFile(filepath.Join(dir, "missing-project")); err == nil {
+		_ = f.Close()
+		_ = root.Close()
+		t.Fatal("expected error for missing legacy project root")
+	}
 }

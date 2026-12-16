@@ -10,6 +10,64 @@ import (
 
 var errUnsafeQueue = errors.New("telemetry queue is not a private regular file in a real directory")
 
+const legacyQueueFileName = "telemetry.jsonl"
+
+// openLegacyQueueFile opens <projectRoot>/.sageox/cache/telemetry.jsonl without
+// following symlinks at any component below projectRoot. The caller owns both
+// returned handles and must close them.
+func openLegacyQueueFile(projectRoot string) (*os.Root, *os.File, error) {
+	if !filepath.IsAbs(projectRoot) || runtime.GOOS == "js" || runtime.GOOS == "plan9" {
+		return nil, nil, errUnsafeQueue
+	}
+	root, err := os.OpenRoot(projectRoot)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, part := range []string{".sageox", "cache"} {
+		before, err := root.Lstat(part)
+		if err != nil {
+			_ = root.Close()
+			return nil, nil, err
+		}
+		if !before.IsDir() {
+			_ = root.Close()
+			return nil, nil, errUnsafeQueue
+		}
+		child, err := root.OpenRoot(part)
+		_ = root.Close()
+		if err != nil {
+			return nil, nil, err
+		}
+		actual, err := child.Stat(".")
+		if err != nil || !os.SameFile(before, actual) {
+			_ = child.Close()
+			return nil, nil, errUnsafeQueue
+		}
+		root = child
+	}
+	before, err := root.Lstat(legacyQueueFileName)
+	if err != nil {
+		_ = root.Close()
+		return nil, nil, err
+	}
+	if !before.Mode().IsRegular() {
+		_ = root.Close()
+		return nil, nil, errUnsafeQueue
+	}
+	f, err := root.OpenFile(legacyQueueFileName, os.O_RDONLY, 0)
+	if err != nil {
+		_ = root.Close()
+		return nil, nil, err
+	}
+	actual, err := f.Stat()
+	if err != nil || !actual.Mode().IsRegular() || !os.SameFile(before, actual) {
+		_ = f.Close()
+		_ = root.Close()
+		return nil, nil, errUnsafeQueue
+	}
+	return root, f, nil
+}
+
 // openQueueFile never truncates at open time. Directory and file identities are
 // checked against pinned handles before reading or mutating anything, so a
 // symlink substitution between Lstat and Open cannot redirect queue I/O.
