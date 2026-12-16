@@ -17,6 +17,9 @@ type SecretPattern struct {
 	Pattern *regexp.Regexp   // compiled regex
 	Redact  string           // replacement text, e.g., "[REDACTED_AWS_KEY]"
 	Source  RedactRuleSource // origin: builtin, team, repo, or user (zero = builtin)
+	// SecretGroup selects the capture to replace, preserving surrounding context.
+	// Zero (or an invalid group) replaces the whole match.
+	SecretGroup int
 	// SkipIf lists substrings that, if present in a match, suppress redaction.
 	// Used to whitelist already-masked or known-safe shapes (e.g. ":x-oauth-basic@"
 	// for GitHub-style URLs, ":****@" for already-masked URLs) without writing
@@ -512,6 +515,49 @@ func matchSkipped(match string, skipIf []string) bool {
 	return false
 }
 
+// redactionSpans shares capture selection across additive and guarded rendering.
+// SkipIf still tests the whole match, including any surrounding context.
+func (p *SecretPattern) redactionSpans(input string) [][]int {
+	group := p.SecretGroup
+	var matches [][]int
+	if group > 0 && group <= p.Pattern.NumSubexp() {
+		matches = p.Pattern.FindAllStringSubmatchIndex(input, -1)
+	} else {
+		group = 0
+		matches = p.Pattern.FindAllStringIndex(input, -1)
+	}
+	spans := matches[:0]
+	for _, match := range matches {
+		if matchSkipped(input[match[0]:match[1]], p.SkipIf) {
+			continue
+		}
+		span := match[2*group : 2*group+2]
+		if span[0] < 0 || group > 0 && span[0] == span[1] {
+			continue
+		}
+		spans = append(spans, span)
+	}
+	return spans
+}
+
+func (p *SecretPattern) redact(input string) (string, []RedactionResult) {
+	spans := p.redactionSpans(input)
+	if len(spans) == 0 {
+		return input, nil
+	}
+	var output strings.Builder
+	results := make([]RedactionResult, 0, len(spans))
+	previous := 0
+	for _, span := range spans {
+		output.WriteString(input[previous:span[0]])
+		output.WriteString(p.Redact)
+		results = append(results, RedactionResult{PatternName: p.Name, Original: input[span[0]:span[1]], Position: span[0]})
+		previous = span[1]
+	}
+	output.WriteString(input[previous:])
+	return output.String(), results
+}
+
 // RedactPrompt scans and redacts secrets from a free-form user prompt
 // string before it is transmitted off-machine. Returns the redacted text
 // and the count of distinct patterns that matched (suitable for
@@ -580,15 +626,9 @@ func (r *Redactor) redactPatterns(input string) (string, map[string]bool) {
 			continue
 		}
 
-		matched := false
-		output = p.Pattern.ReplaceAllStringFunc(output, func(match string) string {
-			if matchSkipped(match, p.SkipIf) {
-				return match
-			}
-			matched = true
-			return p.Redact
-		})
-		if matched {
+		var results []RedactionResult
+		output, results = p.redact(output)
+		if len(results) > 0 {
 			foundMap[p.Name] = true
 		}
 	}
@@ -615,26 +655,9 @@ func (r *Redactor) RedactStringWithDetails(input string) (output string, results
 			continue
 		}
 
-		// find all matches with positions; record only those not skipped
-		matches := p.Pattern.FindAllStringIndex(output, -1)
-		for _, match := range matches {
-			matched := output[match[0]:match[1]]
-			if matchSkipped(matched, p.SkipIf) {
-				continue
-			}
-			results = append(results, RedactionResult{
-				PatternName: p.Name,
-				Original:    matched,
-				Position:    match[0],
-			})
-		}
-
-		output = p.Pattern.ReplaceAllStringFunc(output, func(match string) string {
-			if matchSkipped(match, p.SkipIf) {
-				return match
-			}
-			return p.Redact
-		})
+		var additive []RedactionResult
+		output, additive = p.redact(output)
+		results = append(results, additive...)
 	}
 
 	var mandatory []string
@@ -968,8 +991,8 @@ func (r *Redactor) guardWithLegacy(input string, keys [][2]int) (string, map[str
 		if pattern.Pattern == nil || !pattern.MatchesKeyword(lower) || !secretguard.IsFixedRedactionMarker(pattern.Redact) {
 			continue
 		}
-		for _, span := range pattern.Pattern.FindAllStringIndex(input, -1) {
-			if span[0] == span[1] || matchSkipped(input[span[0]:span[1]], pattern.SkipIf) || overlapsAny(span, keys) {
+		for _, span := range pattern.redactionSpans(input) {
+			if span[0] == span[1] || overlapsAny(span, keys) {
 				continue
 			}
 			overlap := false
