@@ -208,6 +208,38 @@ func TestSyncAntigravityStatusLine_OffRemoves(t *testing.T) {
 	assert.False(t, changed, "off installs nothing")
 }
 
+// TestSyncAntigravityStatusLine_CoworkerCommandCallingOxKept drives the sync
+// both ways over a status line the coworker wrote that also calls ox. Customer
+// promise: ox never replaces or removes a status line you set yourself, even
+// one that runs ox next to your own prompt.
+func TestSyncAntigravityStatusLine_CoworkerCommandCallingOxKept(t *testing.T) {
+	path := isolateAgy(t, true)
+	doc := []byte(`{"model":"gemini","statusLine":{"type":"command","command":"starship prompt; ox statusline","padding":1}}`)
+	require.NoError(t, os.WriteFile(path, doc, 0o600))
+	same := func(when string) {
+		t.Helper()
+		got, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, string(doc), string(got), "%s must leave the coworker's status line as it is", when)
+	}
+
+	changed, err := syncAntigravityStatusLine("", agyHooksInstalled)
+	require.NoError(t, err)
+	assert.False(t, changed)
+	same("installing ox's agy hooks")
+
+	require.NoError(t, SetConfigValue("statusline", "off", ConfigLevelUser, ""))
+	changed, err = syncAntigravityStatusLine("", agyHooksInstalled)
+	require.NoError(t, err)
+	assert.False(t, changed)
+	same("turning ox's status line off")
+
+	changed, err = removeAntigravityStatusLine()
+	require.NoError(t, err)
+	assert.False(t, changed)
+	same("uninstalling ox's agy hooks")
+}
+
 // TestSyncAntigravityStatusLine_StaleUpgraded proves an older ox line is
 // brought current with the coworker's own choices kept.
 func TestSyncAntigravityStatusLine_StaleUpgraded(t *testing.T) {

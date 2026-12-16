@@ -53,6 +53,12 @@ func TestClassifyStatusLine(t *testing.T) {
 		{name: "foreign: command mentions ox as argument", set: true, want: StatusLineForeign, raw: statusLineJSON(t, map[string]any{
 			"type": "command", "command": "echo ox statusline",
 		})},
+		{name: "stale: ox by path", set: true, want: StatusLineStale, raw: statusLineJSON(t, map[string]any{
+			"type": "command", "command": "/usr/local/bin/ox statusline",
+		})},
+		{name: "stale: guarded ox command with a flag", set: true, want: StatusLineStale, raw: statusLineJSON(t, map[string]any{
+			"type": "command", "command": "if command -v ox >/dev/null 2>&1; then ox statusline --agy 2>/dev/null || true; fi",
+		})},
 		{name: "deprecated boolean form", raw: json.RawMessage(`true`), set: true, want: StatusLineForeign},
 		{name: "string", raw: json.RawMessage(`"ox statusline"`), set: true, want: StatusLineForeign},
 	}
@@ -64,6 +70,49 @@ func TestClassifyStatusLine(t *testing.T) {
 			}
 			assert.Equal(t, tc.want, ClassifyStatusLine(rawMap))
 			assert.Equal(t, tc.want.String(), ClassifyStatusLine(rawMap).String())
+		})
+	}
+}
+
+// coworkerCommandsCallingOx are status line commands a coworker wrote that
+// run ox next to something else. agy has one user-wide statusLine, so this is
+// how a coworker keeps their own line and ox's.
+var coworkerCommandsCallingOx = []string{
+	"starship prompt; ox statusline",
+	"ox statusline; starship prompt",
+	"ox statusline && echo done",
+	"ox statusline | sed 's/ox/OX/'",
+	"cd /repo && ox statusline",
+	"ox statusline\nstarship prompt",
+	"ox statusline $(date)",
+	"ox statusline > /tmp/line",
+	"(ox statusline)",
+	constants.OxStatuslineCommandAntigravity + "; starship prompt",
+	"starship prompt; " + constants.OxStatuslineCommandAntigravity,
+	"if command -v ox >/dev/null 2>&1; then ox statusline",
+	"if command -v ox >/dev/null 2>&1; then ox statusline 2>/dev/null || starship prompt; fi",
+}
+
+// TestStatusLine_CoworkerCommandCallingOxIsNeverTouched prevents ox from
+// rewriting or deleting a status line the coworker wrote just because it calls
+// ox. Failure prevented: installing ox's agy hooks drops the Starship half of
+// "starship prompt; ox statusline", and `ox config set statusline off` deletes
+// the coworker's whole status line.
+func TestStatusLine_CoworkerCommandCallingOxIsNeverTouched(t *testing.T) {
+	for _, command := range coworkerCommandsCallingOx {
+		t.Run(command, func(t *testing.T) {
+			raw := statusLineJSON(t, map[string]any{"type": "command", "command": command, "padding": 1})
+			rawMap := map[string]json.RawMessage{StatusLineKey: raw, "model": json.RawMessage(`"x"`)}
+
+			assert.Equal(t, StatusLineForeign, ClassifyStatusLine(rawMap))
+
+			changed, err := EnsureOxStatusLine(rawMap)
+			require.NoError(t, err)
+			assert.False(t, changed, "an install must not rewrite it")
+			assert.Equal(t, string(raw), string(rawMap[StatusLineKey]))
+
+			assert.False(t, RemoveOxStatusLine(rawMap), "turning ox's line off must not delete it")
+			assert.Equal(t, string(raw), string(rawMap[StatusLineKey]))
 		})
 	}
 }

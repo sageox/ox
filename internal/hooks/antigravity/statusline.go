@@ -14,6 +14,7 @@ package antigravity
 import (
 	"bytes"
 	"encoding/json"
+	"regexp"
 
 	"github.com/sageox/ox/internal/constants"
 	claude "github.com/sageox/ox/internal/hooks/claude"
@@ -42,7 +43,8 @@ const (
 	// installs now (an older command, a different type).
 	StatusLineStale
 	// StatusLineForeign means the statusLine belongs to someone else, or is a
-	// shape ox does not recognize (agy's deprecated boolean form). ox never
+	// shape ox does not recognize (agy's deprecated boolean form). A coworker's
+	// own command that calls ox next to something else is foreign too. ox never
 	// replaces or removes it.
 	StatusLineForeign
 )
@@ -68,6 +70,32 @@ type statusLineFields struct {
 	Command string `json:"command"`
 }
 
+// oxStatuslineCall is one `ox statusline` call, optionally by path and with
+// flags, and no other shell syntax.
+const oxStatuslineCall = `(?:[\w.~+@%-]*/)*ox\s+statusline(?:\s+--?[A-Za-z][\w-]*(?:=[\w./:~+@%-]*)?)*`
+
+var (
+	// oxBareStatuslineRe is the whole command being that one call.
+	oxBareStatuslineRe = regexp.MustCompile(`^\s*` + oxStatuslineCall + `\s*$`)
+	// oxGuardedStatuslineRe is that call inside the `command -v ox` guard ox
+	// installs (constants.OxStatuslineCommandAntigravity).
+	oxGuardedStatuslineRe = regexp.MustCompile(
+		`^\s*if command -v ox >/dev/null 2>&1; then\s+` + oxStatuslineCall + `\s+2>/dev/null \|\| true; fi\s*$`)
+)
+
+// isOxOnlyStatuslineCommand reports whether cmd runs ox's status line and
+// nothing else.
+//
+// agy has one user-wide statusLine, so a coworker who wants ox's line next to
+// their own writes a command of their own that calls ox, such as
+// "starship prompt; ox statusline". That command is theirs: upgrading it would
+// drop their half, and removing it would delete their status line. So unlike
+// claude.IsOxStatuslineCommand, which finds ox anywhere in command position,
+// this matches the whole command.
+func isOxOnlyStatuslineCommand(cmd string) bool {
+	return oxBareStatuslineRe.MatchString(cmd) || oxGuardedStatuslineRe.MatchString(cmd)
+}
+
 // ClassifyStatusLine reports the state of rawMap's statusLine. A value that is
 // not an object is foreign: ox cannot tell what it is, so it leaves it alone.
 func ClassifyStatusLine(rawMap map[string]json.RawMessage) StatusLineState {
@@ -83,7 +111,8 @@ func ClassifyStatusLine(rawMap map[string]json.RawMessage) StatusLineState {
 	if err := json.Unmarshal(trimmed, &f); err != nil {
 		return StatusLineForeign
 	}
-	if !claude.IsOxStatuslineCommand(f.Command) {
+	if !isOxOnlyStatuslineCommand(f.Command) {
+		// someone else's command, including one that also calls ox
 		return StatusLineForeign
 	}
 	if f.Type == statusLineType && f.Command == constants.OxStatuslineCommandAntigravity {
