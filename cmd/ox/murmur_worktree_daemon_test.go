@@ -92,4 +92,12 @@ func TestMurmurFromPreInitWorktreeRoutesToOwnerDaemon(t *testing.T) {
 	require.NoError(t, client.SyncWithProgress(nil))
 	require.Equal(t, "murmur: second data home note", strings.TrimSpace(runGit(t, remote, "log", "-1", "--format=%s")))
 	require.Contains(t, out, "Murmur queued")
+
+	// Deletion from the same worktree must select the registered Ledger too.
+	committed := runGit(t, remote, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD")
+	murmurID := strings.TrimSuffix(filepath.Base(strings.TrimSpace(committed)), ".json")
+	require.NotEmpty(t, murmurID)
+	out, code, _ = testguard.RunOx(t, oxBin, worktree, env, "murmur", "delete", murmurID)
+	require.Zero(t, code, "%s", out)
+	require.Equal(t, "murmur: delete "+murmurID, strings.TrimSpace(runGit(t, ledgerPath, "log", "-1", "--format=%s")))
 }
