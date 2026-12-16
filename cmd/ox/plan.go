@@ -1404,13 +1404,10 @@ func runPlanRenderFresh(cmd *cobra.Command, file, outPath string, open, artifact
 		name = strings.TrimSuffix(filepath.Base(in.Path), filepath.Ext(in.Path))
 	}
 	// When an explicit -o export carries companions omitted from the Ledger copy
-	// (e.g. clean companions above the publication scan limit), open the complete
-	// local export rather than the truncated Ledger copy.
-	openDir := savedDir
-	if ledgerDiffers && outPath != "" {
-		openDir = ""
-	}
-	emitRenderedHTML(cmd, htmlBytes, openDir, outPath, open, name, companions)
+	// (e.g. clean companions above the publication scan limit), prefer opening
+	// the complete local export once written, falling back to the saved Ledger
+	// copy if the export write fails.
+	emitRenderedHTMLWithPreference(cmd, htmlBytes, savedDir, outPath, open, name, companions, ledgerDiffers)
 	return nil
 }
 
@@ -1649,6 +1646,10 @@ func companionNamesOf(files []plan.CompanionFile) []string {
 }
 
 func emitRenderedHTML(cmd *cobra.Command, htmlBytes []byte, savedDir, outPath string, open bool, name string, companions []plan.CompanionFile) {
+	emitRenderedHTMLWithPreference(cmd, htmlBytes, savedDir, outPath, open, name, companions, false)
+}
+
+func emitRenderedHTMLWithPreference(cmd *cobra.Command, htmlBytes []byte, savedDir, outPath string, open bool, name string, companions []plan.CompanionFile, preferOutPath bool) {
 	placeCompanions := func(dir string) {
 		if len(companions) == 0 || dir == "" {
 			return
@@ -1657,10 +1658,12 @@ func emitRenderedHTML(cmd *cobra.Command, htmlBytes []byte, savedDir, outPath st
 			cli.PrintHint("could not place companion(s) next to the render: " + cerr.Error())
 		}
 	}
+	outWritten := false
 	if outPath != "" {
 		if werr := os.WriteFile(outPath, htmlBytes, 0o644); werr != nil {
 			cli.PrintHint("Could not write render to " + outPath + ": " + werr.Error())
 		} else {
+			outWritten = true
 			placeCompanions(filepath.Dir(outPath))
 			fmt.Fprintf(cmd.OutOrStdout(), "Rendered HTML: %s\n", outPath)
 		}
@@ -1673,14 +1676,14 @@ func emitRenderedHTML(cmd *cobra.Command, htmlBytes []byte, savedDir, outPath st
 	if savedDir != "" && !cli.IsHeadless() {
 		cli.PrintHint("Start a live review loop: `ox plan review " + filepath.Base(savedDir) + "` — mark it up in the browser; your AI coworker receives it via `ox plan review await " + filepath.Base(savedDir) + "` and addresses each item live (it blocks for feedback — the coworker should confirm before entering that wait).")
 	}
-	if savedDir != "" {
+	if savedDir != "" && (!preferOutPath || !outWritten) {
 		if _, _, isPointer, exists := plan.PlanHTMLPath(savedDir); exists && !isPointer {
 			openSavedPlanHTML(cmd, savedDir)
 			return
 		}
 	}
 	target := outPath
-	if target == "" {
+	if !outWritten {
 		target = filepath.Join(os.TempDir(), "ox-plan-"+plan.Slugify(name)+".html")
 		if werr := os.WriteFile(target, htmlBytes, 0o644); werr != nil {
 			cli.PrintHint("Could not write render: " + werr.Error())

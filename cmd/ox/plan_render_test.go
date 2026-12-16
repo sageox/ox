@@ -288,6 +288,33 @@ func TestRenderFresh_SavedRenderOmitsOversizedCompanionCard(t *testing.T) {
 	require.FileExists(t, filepath.Join(outDir, plan.CompanionsDir, "timeline.html"))
 }
 
+func TestRenderFresh_FailedExportFallsBackToSavedPlan(t *testing.T) {
+	root := newPlanCaptureTestRepo(t)
+	t.Setenv("SSH_CONNECTION", "test")
+
+	srcDir, outDir := t.TempDir(), t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "overview.html"), []byte("<p>overview</p>"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "timeline.html"), []byte(strings.Repeat("a", (8<<20)+1)), 0o600))
+	planPath := filepath.Join(srcDir, "plan.md")
+	require.NoError(t, os.WriteFile(planPath, []byte("# Fallback Render\n\n[overview](overview.html) [timeline](timeline.html)\n"), 0o600))
+	missingOut := filepath.Join(outDir, "missing-dir", "render.html")
+
+	cmd := &cobra.Command{}
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	require.NoError(t, runPlanRenderFresh(cmd, planPath, missingOut, true, false, ""))
+
+	plans, err := plan.List(root)
+	require.NoError(t, err)
+	require.Len(t, plans, 1)
+	savedPath := filepath.Join(plans[0].Dir, "plan.html")
+
+	// When the explicit -o export cannot be written, --open falls back to the
+	// saved Ledger copy rather than reporting the nonexistent export path.
+	require.Contains(t, stdout.String(), "Rendered HTML: "+savedPath)
+	require.NotContains(t, stdout.String(), missingOut)
+}
+
 func TestSavedCompanionFilesConfinesToPlanDir(t *testing.T) {
 	planDir, outside := t.TempDir(), t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(planDir, plan.CompanionsDir), 0o755))
