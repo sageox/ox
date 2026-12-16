@@ -2,6 +2,7 @@ package agentwork
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -84,8 +85,17 @@ func (a *testAdapter) ReadFromOffset(path string, offset int64) ([]adapters.RawE
 	return entries, fi.Size(), scanner.Err()
 }
 
-// testParseLine treats each JSONL line as a generic assistant entry.
+// codexMeta returns a valid Codex session_meta header bound to repoRoot.
+func codexMeta(repoRoot string) string {
+	return fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":\"codex-test\",\"cwd\":%q}}\n", repoRoot)
+}
+
+// testParseLine treats each JSONL line as a generic assistant entry,
+// skipping Codex session_meta headers just like the real Codex adapter.
 func testParseLine(line []byte) ([]adapters.RawEntry, error) {
+	if bytes.Contains(line, []byte(`"type":"session_meta"`)) {
+		return nil, nil
+	}
 	return []adapters.RawEntry{
 		{
 			Role:      "assistant",
@@ -162,7 +172,7 @@ func TestSessionWatcherManager_QueuedStartRechecksRecording(t *testing.T) {
 			require.NoError(t, config.SaveProjectConfig(projectRoot, &config.ProjectConfig{RepoID: "repo_queued_start", Endpoint: "https://test.sageox.ai"}))
 			cachePath := t.TempDir()
 			source := mgr.codexSessionPath(t, "queued.jsonl")
-			require.NoError(t, os.WriteFile(source, []byte("must not be captured\n"), 0600))
+			require.NoError(t, os.WriteFile(source, []byte(fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":\"queued\",\"cwd\":%q}}\nmust not be captured\n", projectRoot)), 0600))
 			rawPath := filepath.Join(cachePath, "raw.jsonl")
 			recPath := filepath.Join(cachePath, recordingMarker)
 			state := session.RecordingState{
@@ -220,7 +230,7 @@ func TestSessionWatcherManager_CaptureReleasesLock(t *testing.T) {
 			require.NoError(t, config.SaveProjectConfig(projectRoot, &config.ProjectConfig{RepoID: "repo_capture_stop", Endpoint: "https://test.sageox.ai"}))
 			cachePath := t.TempDir()
 			source := mgr.codexSessionPath(t, "stream.jsonl")
-			require.NoError(t, os.WriteFile(source, nil, 0600))
+			require.NoError(t, os.WriteFile(source, []byte(fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":\"stream\",\"cwd\":%q}}\n", projectRoot)), 0600))
 			state := session.RecordingState{
 				AgentID: "OxStream", WorkspacePath: projectRoot, SessionPath: cachePath,
 				SessionFile: source, AdapterName: "codex", WatchMode: "tail", ParentPID: os.Getpid(),
@@ -362,8 +372,10 @@ func TestSessionWatcherManager_RestartDuringStop(t *testing.T) {
 	dir := t.TempDir()
 	source := mgr.codexSessionPath(t, "restart.jsonl")
 	require.NoError(t, os.WriteFile(source, nil, 0o600))
+	projectRoot := t.TempDir()
+	require.NoError(t, os.WriteFile(source, []byte(fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":\"restart\",\"cwd\":%q}}\n", projectRoot)), 0o600))
 	writeRecordingState(t, filepath.Join(dir, recordingMarker), session.RecordingState{
-		WatchMode: "tail", AdapterName: "codex", SessionFile: source, ParentPID: os.Getpid(),
+		WatchMode: "tail", AdapterName: "codex", SessionFile: source, WorkspacePath: projectRoot, ParentPID: os.Getpid(),
 	})
 	original, err := adapters.GetAdapter("codex")
 	require.NoError(t, err)
@@ -580,7 +592,7 @@ func TestSessionWatcherManager_DetectAndRestart_RetriesMissingSource(t *testing.
 	require.NoError(t, err)
 	require.NotNil(t, before)
 	assert.Empty(t, before.SessionFile)
-	require.NoError(t, os.WriteFile(source, []byte("late message\n"), 0o600))
+	require.NoError(t, os.WriteFile(source, []byte(fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":\"native-thread\",\"cwd\":%q}}\nlate message\n", projectRoot)), 0o600))
 	require.Equal(t, 1, mgr.DetectAndRestart(ledgerPath))
 	after, err := session.LoadRecordingStateForAgent(projectRoot, state.AgentID)
 	require.NoError(t, err)

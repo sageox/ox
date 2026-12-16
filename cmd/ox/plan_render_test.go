@@ -254,13 +254,20 @@ func TestRenderFresh_SavedRenderOmitsOversizedCompanionCard(t *testing.T) {
 	outPath := filepath.Join(outDir, "render.html")
 
 	cmd := &cobra.Command{}
-	cmd.SetOut(&bytes.Buffer{})
-	require.NoError(t, runPlanRenderFresh(cmd, planPath, outPath, false, false, ""))
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	require.NoError(t, runPlanRenderFresh(cmd, planPath, outPath, true, false, ""))
 
 	plans, err := plan.List(root)
 	require.NoError(t, err)
 	require.Len(t, plans, 1)
 	planDir := plans[0].Dir
+
+	// In headless mode with --open and an explicit -o export whose companions
+	// exceed the Ledger limit, the opened path must be the complete local export,
+	// not the Ledger copy that omitted the oversized companion.
+	require.Equal(t, 2, strings.Count(stdout.String(), "Rendered HTML: "+outPath))
+	require.NotContains(t, stdout.String(), "Plan HTML:")
 
 	meta, err := plan.LoadMeta(planDir)
 	require.NoError(t, err)

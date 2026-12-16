@@ -29,8 +29,8 @@ func wholeRead(adapter *tailAdapter, next int64, turns map[string]time.Time, ord
 func lengthenFirstRecord(t *testing.T, transcript string) int64 {
 	t.Helper()
 	data := mustReadFile(t, transcript)
-	lines := strings.SplitAfterN(string(data), "\n", 2)
-	longer := strings.Replace(lines[0], `"content":"turn 1"`, `"content":"turn 1","padding":"`+strings.Repeat("x", 250)+`"`, 1) + lines[1]
+	longer := strings.Replace(string(data), `"content":"turn 1"`, `"content":"turn 1","padding":"`+strings.Repeat("x", 250)+`"`, 1)
+	require.NotEqual(t, string(data), longer)
 	require.NoError(t, os.WriteFile(transcript, []byte(longer), 0o600))
 	return int64(len(longer))
 }
@@ -87,7 +87,7 @@ func TestThePollReconcilesATranscriptReplacedUnderItsCursor(t *testing.T) {
 	require.NoError(t, err)
 	defer rw.Close()
 	m := NewSessionWatcherManager(slog.New(slog.DiscardHandler))
-	aw := &activeWatcher{sessionName: "s", adapterName: "codex", sessionFile: transcript, cachePath: dir, nativeID: owedTailNativeID}
+	aw := &activeWatcher{sessionName: "s", adapterName: "codex", projectRoot: state.WorkspacePath, sessionFile: transcript, cachePath: dir, nativeID: owedTailNativeID}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); m.pollSession(ctx, aw, adapter, rw, state.SourceOffset) }()
@@ -350,7 +350,8 @@ func TestRecoveryDoesNotTrustAReplacementBetweenTheCursorCheckAndTheRead(t *test
 	recoveryAfterCursorCheck = func() {
 		// a complete record inserted before the captured turns
 		data := mustReadFile(t, transcript)
-		inserted := append([]byte(`{"type":"event_msg"}`+"\n"), data...)
+		lines := strings.SplitAfterN(string(data), "\n", 2)
+		inserted := []byte(lines[0] + `{"type":"event_msg"}` + "\n" + lines[1])
 		require.NoError(t, os.WriteFile(transcript, inserted, 0o600))
 		next = int64(len(inserted))
 		wholeTranscript(adapter, at, next)

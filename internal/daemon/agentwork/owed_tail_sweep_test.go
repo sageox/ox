@@ -51,6 +51,9 @@ func owedTailRecording(t *testing.T, adapterName string, adapter *tailAdapter, f
 	stoppedAt := startedAt.Add(30 * time.Minute)
 	transcript = filepath.Join(t.TempDir(), owedTailNativeID+".jsonl")
 	var native bytes.Buffer
+	if adapterName == "codex" {
+		fmt.Fprintf(&native, "{\"type\":\"session_meta\",\"payload\":{\"id\":%q,\"cwd\":%q}}\n", owedTailNativeID, project)
+	}
 	cursor := int64(0)
 	for i := 1; i <= 6; i++ {
 		cwd := project
@@ -160,7 +163,9 @@ func TestTheSweepRetriesAnOwedTailUntilItReadsSettled(t *testing.T) {
 		if reads == 1 {
 			data, err := os.ReadFile(transcript)
 			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(transcript, append([]byte("{}\n"), data...), 0o600)) // rewritten in place
+			lines := strings.SplitAfterN(string(data), "\n", 2)
+			rewritten := lines[0] + "{}\n" + lines[1]
+			require.NoError(t, os.WriteFile(transcript, []byte(rewritten), 0o600)) // rewritten in place
 		}
 	}
 	handler := NewSessionFinalizeHandlerForTest(nil)
@@ -239,7 +244,9 @@ func TestTheSweepKeepsAnOwedTailItReadAsNothingDuringARewrite(t *testing.T) {
 		if reads == 1 {
 			data, err := os.ReadFile(transcript)
 			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(transcript, append([]byte("{}\n"), data...), 0o600)) // rewritten in place
+			lines := strings.SplitAfterN(string(data), "\n", 2)
+			rewritten := lines[0] + "{}\n" + lines[1]
+			require.NoError(t, os.WriteFile(transcript, []byte(rewritten), 0o600)) // rewritten in place
 		}
 	}
 	handler := NewSessionFinalizeHandlerForTest(nil)
@@ -466,9 +473,12 @@ func TestRecoveryReconcilesATranscriptCompactedBelowTheCursor(t *testing.T) {
 				fmt.Fprintf(&raw, "{\"type\":\"user\",\"content\":\"turn %d\",\"seq\":%d,\"ts\":%q}\n", i, i-1, at(i).Format(time.RFC3339Nano))
 			}
 			require.NoError(t, os.WriteFile(rawPath, raw.Bytes(), 0o600))
-			require.NoError(t, os.WriteFile(transcript, []byte("{\"compacted\":true}\n"), 0o600)) // far below the cursor
-			adapter.want = 0                                                                      // whatever offset is read, the compacted transcript's turns come back
-			adapter.next = 19
+			data := mustReadFile(t, transcript)
+			lines := strings.SplitAfterN(string(data), "\n", 2)
+			compacted := lines[0] + "{\"compacted\":true}\n"
+			require.NoError(t, os.WriteFile(transcript, []byte(compacted), 0o600)) // far below the cursor
+			adapter.want = 0                                                       // whatever offset is read, the compacted transcript's turns come back
+			adapter.next = int64(len(compacted))
 			adapter.entries = []adapters.RawEntry{
 				{Timestamp: at(3), Role: adapterprotocol.RoleUser, Content: "turn 3, compacted"},
 				{Role: adapterprotocol.RoleAssistant, Content: "PRIVATE, untimed"},
@@ -525,9 +535,12 @@ func TestRecoveryHoldsAPausedTitleACompactionMovedFirst(t *testing.T) {
 				fmt.Fprintf(&raw, "{\"type\":\"user\",\"content\":\"turn %d\",\"seq\":%d,\"ts\":%q}\n", i, i-1, at(i).Format(time.RFC3339Nano))
 			}
 			require.NoError(t, os.WriteFile(rawPath, raw.Bytes(), 0o600))
-			require.NoError(t, os.WriteFile(transcript, bytes.Repeat([]byte("c"), 60), 0o600)) // far below the cursor
+			data := mustReadFile(t, transcript)
+			lines := strings.SplitAfterN(string(data), "\n", 2)
+			compacted := lines[0] + strings.Repeat("c", 60)
+			require.NoError(t, os.WriteFile(transcript, []byte(compacted), 0o600)) // far below the cursor
 			start := func(n int64) *int64 { return &n }
-			adapter.want, adapter.next = 0, 60
+			adapter.want, adapter.next = 0, int64(len(compacted))
 			if shared {
 				adapter.entries = []adapters.RawEntry{
 					{Timestamp: at(22), Role: adapterprotocol.RoleUser, Content: "the first turn after the resume", Start: start(0), End: 20},

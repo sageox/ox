@@ -668,6 +668,9 @@ func (m *SessionWatcherManager) runWatcher(
 
 func (m *SessionWatcherManager) rejectWatcherSource(aw *activeWatcher, err error) {
 	m.logger.Warn("session source failed ownership check; leaving cursor unchanged", "session", aw.sessionName, "error", err)
+	if adapters.CanonicalAdapterName(aw.adapterName) == "codex" && errors.Is(err, os.ErrNotExist) {
+		return // unavailable, not foreign; a restarted watcher may retry
+	}
 	if errors.Is(err, claudesource.ErrUntrustedSource) || errors.Is(err, adapterruntime.ErrUnboundSource) {
 		// by the watched recording's own folder: once quarantined it leaves the
 		// agent's active slot, and an agent lookup could find a newer recording
@@ -688,7 +691,7 @@ func (m *SessionWatcherManager) rejectWatcherSource(aw *activeWatcher, err error
 // validateWatcherSource checks what the recording can have captured. Turns
 // before startOffset predate the recording and are never imported.
 func validateWatcherSource(aw *activeWatcher, startOffset int64) error {
-	if err := adapterruntime.ValidateSessionSource(adapters.CanonicalAdapterName(aw.adapterName), aw.sessionFile, aw.nativeID); err != nil {
+	if err := adapterruntime.ValidateSessionSource(adapters.CanonicalAdapterName(aw.adapterName), aw.sessionFile, aw.nativeID, aw.projectRoot); err != nil {
 		return err
 	}
 	if aw.adapterName != "claude-code" {
@@ -701,7 +704,7 @@ func validateWatcherSource(aw *activeWatcher, startOffset int64) error {
 }
 
 func validateWatcherSourceFrom(aw *activeWatcher, offset int64, snapshot os.FileInfo) error {
-	if err := adapterruntime.ValidateSessionSource(adapters.CanonicalAdapterName(aw.adapterName), aw.sessionFile, aw.nativeID); err != nil {
+	if err := adapterruntime.ValidateSessionSource(adapters.CanonicalAdapterName(aw.adapterName), aw.sessionFile, aw.nativeID, aw.projectRoot); err != nil {
 		return err
 	}
 	if aw.adapterName != "claude-code" {
@@ -767,7 +770,7 @@ func (m *SessionWatcherManager) pollSession(
 			return
 		}
 
-		if err := adapterruntime.ValidateSessionSource(adapters.CanonicalAdapterName(aw.adapterName), aw.sessionFile, aw.nativeID); err != nil {
+		if err := adapterruntime.ValidateSessionSource(adapters.CanonicalAdapterName(aw.adapterName), aw.sessionFile, aw.nativeID, aw.projectRoot); err != nil {
 			m.rejectWatcherSource(aw, err)
 			return
 		}

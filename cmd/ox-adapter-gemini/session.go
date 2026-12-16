@@ -78,7 +78,7 @@ func handleReadMetadata(p adapterprotocol.ReadParams) (*adapterprotocol.ReadMeta
 }
 
 func findGeminiSession(repoRoot, agentID, since, agentSessionID string) (string, error) {
-	return "", adapterruntime.ValidateSessionSource(adapterName, "", agentSessionID)
+	return "", adapterruntime.ValidateSessionSource(adapterName, "", agentSessionID, repoRoot)
 }
 
 type geminiSessionFile struct {

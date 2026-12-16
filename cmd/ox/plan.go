@@ -1375,6 +1375,7 @@ func runPlanRenderFresh(cmd *cobra.Command, file, outPath string, open, artifact
 	// (review-capable) render untouched, and check the page is CSP-clean.
 	// Companions are dropped too: an artifact is one self-contained page.
 	savedDir := ""
+	ledgerDiffers := false
 	if artifact {
 		companions = nil
 		for _, f := range plan.LintArtifact(htmlBytes) {
@@ -1388,7 +1389,8 @@ func runPlanRenderFresh(cmd *cobra.Command, file, outPath string, open, artifact
 		// refused or oversized companions do not leave broken cards in plan.html.
 		savedHTML := htmlBytes
 		ledgerRefs := plan.CompanionRefs(companionNamesOf(plan.FilterCompanions(companions, secretguard.PublicationScanLimit)))
-		if len(ledgerRefs) != len(renderOpts.Companions) {
+		ledgerDiffers = len(ledgerRefs) != len(renderOpts.Companions)
+		if ledgerDiffers {
 			savedOpts := renderOpts
 			savedOpts.Companions = ledgerRefs
 			if reRendered, rerr := plan.RenderHTMLOpts(in, result, savedOpts); rerr == nil {
@@ -1401,7 +1403,14 @@ func runPlanRenderFresh(cmd *cobra.Command, file, outPath string, open, artifact
 	if in.Path != "" {
 		name = strings.TrimSuffix(filepath.Base(in.Path), filepath.Ext(in.Path))
 	}
-	emitRenderedHTML(cmd, htmlBytes, savedDir, outPath, open, name, companions)
+	// When an explicit -o export carries companions omitted from the Ledger copy
+	// (e.g. clean companions above the publication scan limit), open the complete
+	// local export rather than the truncated Ledger copy.
+	openDir := savedDir
+	if ledgerDiffers && outPath != "" {
+		openDir = ""
+	}
+	emitRenderedHTML(cmd, htmlBytes, openDir, outPath, open, name, companions)
 	return nil
 }
 
