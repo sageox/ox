@@ -660,6 +660,8 @@ func (s *Suite) TestSpawnSubagentMethodNotFound(t TestContext) {
 
 // --- Helpers ---
 
+const oneShotPipeDrainDelay = 500 * time.Millisecond
+
 func (s *Suite) commandContext(timeout time.Duration) (context.Context, context.CancelFunc) {
 	ctx := s.Context
 	if ctx == nil {
@@ -676,6 +678,7 @@ func (s *Suite) execOnce(t TestContext, subcommand string, args ...string) []byt
 	cmdArgs := append([]string{subcommand}, args...)
 	cmd := exec.CommandContext(ctx, s.Binary, cmdArgs...)
 	cmd.Env = envutil.SanitizedEnv(os.Environ(), nil)
+	cmd.WaitDelay = oneShotPipeDrainDelay
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -703,6 +706,7 @@ func (s *Suite) execOnceAllowError(t TestContext, subcommand string, args ...str
 	cmdArgs := append([]string{subcommand}, args...)
 	cmd := exec.CommandContext(ctx, s.Binary, cmdArgs...)
 	cmd.Env = envutil.SanitizedEnv(os.Environ(), nil)
+	cmd.WaitDelay = oneShotPipeDrainDelay
 
 	var stdoutBuf, stderrBuf bytes.Buffer
 	cmd.Stdout = &stdoutBuf

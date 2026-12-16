@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -145,5 +146,48 @@ func TestVerifyCancelledContext(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "context canceled") {
 		t.Fatalf("verification did not propagate cancellation: %s", &output)
+	}
+}
+
+func TestOneShotCancellationWithInheritedPipes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  func(*Suite) func(TestContext)
+	}{
+		{name: "execOnce", run: func(s *Suite) func(TestContext) { return s.TestDetect }},
+		{name: "execOnceAllowError", run: func(s *Suite) func(TestContext) { return s.TestFindSessionBadRepoRoot }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pidFile := filepath.Join(t.TempDir(), "helper.pid")
+			// Spawn a background helper that inherits stdout and stderr, then wait.
+			// Killing only the direct adapter leaves the pipe write ends open until WaitDelay.
+			binary := scriptAdapter(t, "sleep 30 &\necho $! > '"+pidFile+"'\nwait\n")
+			t.Cleanup(func() {
+				data, err := os.ReadFile(pidFile)
+				if err != nil {
+					return
+				}
+				if p, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && p > 0 {
+					if proc, err := os.FindProcess(p); err == nil {
+						_ = proc.Kill()
+					}
+				}
+			})
+
+			ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+			defer cancel()
+
+			suite := &Suite{Binary: binary, Context: ctx}
+			start := time.Now()
+			failed, output := runCheckForTest(t, tc.run(suite))
+			elapsed := time.Since(start)
+
+			if !failed || !strings.Contains(output, "context deadline exceeded") {
+				t.Fatalf("failed = %v, output = %q; want context deadline exceeded", failed, output)
+			}
+			if elapsed > 2*time.Second {
+				t.Fatalf("cancellation took %v, blocked on inherited output pipes", elapsed)
+			}
+		})
 	}
 }
