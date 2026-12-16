@@ -2,8 +2,10 @@ package telemetry
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -105,6 +107,106 @@ func TestOpenQueueFile_RejectsNonRegularFile(t *testing.T) {
 		if f, err := openQueueFile(path, flag); err == nil {
 			f.Close()
 			t.Fatal("opened a non-regular queue")
+		}
+	}
+}
+
+func TestOpenQueueFile_RejectsUnsafeInputsAndPermissions(t *testing.T) {
+	dir := queueTestDir(t)
+	privateDir := filepath.Join(dir, "private")
+	if err := os.Mkdir(privateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Relative path and O_TRUNC are always rejected.
+	if f, err := openQueueFile("relative/queue.jsonl", os.O_RDONLY); !errors.Is(err, errUnsafeQueue) {
+		if f != nil {
+			f.Close()
+		}
+		t.Fatalf("relative path: got err=%v, want %v", err, errUnsafeQueue)
+	}
+	if f, err := openQueueFile(filepath.Join(privateDir, "queue.jsonl"), os.O_WRONLY|os.O_TRUNC); !errors.Is(err, errUnsafeQueue) {
+		if f != nil {
+			f.Close()
+		}
+		t.Fatalf("O_TRUNC: got err=%v, want %v", err, errUnsafeQueue)
+	}
+
+	// Missing file in an existing private directory returns os.ErrNotExist.
+	if f, err := openQueueFile(filepath.Join(privateDir, "missing.jsonl"), os.O_RDONLY); !errors.Is(err, os.ErrNotExist) {
+		if f != nil {
+			f.Close()
+		}
+		t.Fatalf("missing file: got err=%v, want os.ErrNotExist", err)
+	}
+
+	// Redundant separators in directory path still open cleanly.
+	subDir := privateDir + string(filepath.Separator) + string(filepath.Separator) + "sub"
+	if root, err := openQueueDir(subDir, true); err != nil {
+		t.Fatalf("openQueueDir with redundant separator failed: %v", err)
+	} else {
+		_ = root.Close()
+	}
+
+	if runtime.GOOS != "windows" {
+		// Non-private file permissions (0644) must be rejected.
+		worldReadable := filepath.Join(privateDir, "public.jsonl")
+		if err := os.WriteFile(worldReadable, []byte("{}\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(worldReadable, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if f, err := openQueueFile(worldReadable, os.O_RDONLY); !errors.Is(err, errUnsafeQueue) {
+			if f != nil {
+				f.Close()
+			}
+			t.Fatalf("world-readable file: got err=%v, want %v", err, errUnsafeQueue)
+		}
+
+		// Non-private directory permissions (0755) must be rejected.
+		publicDir := filepath.Join(privateDir, "publicdir")
+		if err := os.Mkdir(publicDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(publicDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if f, err := openQueueFile(filepath.Join(publicDir, "queue.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND); !errors.Is(err, errUnsafeQueue) {
+			if f != nil {
+				f.Close()
+			}
+			t.Fatalf("public dir: got err=%v, want %v", err, errUnsafeQueue)
+		}
+
+		// Read-only parent directory propagates Mkdir / OpenFile permission errors.
+		if os.Geteuid() != 0 {
+			roDir := filepath.Join(privateDir, "readonly")
+			if err := os.Mkdir(roDir, 0500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(roDir, 0700) })
+
+			if f, err := openQueueFile(filepath.Join(roDir, "nested", "queue.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND); err == nil {
+				f.Close()
+				t.Fatal("expected Mkdir error in read-only parent dir")
+			}
+			if f, err := openQueueFile(filepath.Join(roDir, "queue.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND); err == nil {
+				f.Close()
+				t.Fatal("expected OpenFile error in read-only dir")
+			}
+
+			// Inaccessible directory (0000) passes Lstat but fails OpenRoot.
+			noAccessDir := filepath.Join(privateDir, "noaccess")
+			if err := os.Mkdir(noAccessDir, 0000); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(noAccessDir, 0700) })
+
+			if f, err := openQueueFile(filepath.Join(noAccessDir, "queue.jsonl"), os.O_RDONLY); err == nil {
+				f.Close()
+				t.Fatal("expected OpenRoot error on 0000 dir")
+			}
 		}
 	}
 }

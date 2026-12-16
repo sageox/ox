@@ -303,3 +303,14 @@ func TestFileQueue_FlushRejectsSymlinkSubstitution(t *testing.T) {
 		})
 	}
 }
+
+func TestFileQueue_AppendSkipsWhenSageoxNotInstalled(t *testing.T) {
+	setupTestQueueCache(t)
+	project := t.TempDir()
+	q := NewFileQueue(project)
+	require.NotNil(t, q)
+
+	require.NoError(t, q.Append(Event{Type: EventCommandComplete}))
+	_, err := os.Stat(q.Path())
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
