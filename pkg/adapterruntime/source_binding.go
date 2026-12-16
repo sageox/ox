@@ -82,8 +82,14 @@ func validateCodexSource(path, repoRoot string) error {
 			} `json:"payload"`
 		}
 		if err := json.Unmarshal(scanner.Bytes(), &meta); err == nil &&
-			meta.Type == "session_meta" && meta.Payload != nil && codexCWDInRepository(meta.Payload.CWD, repoRoot) {
-			return nil
+			meta.Type == "session_meta" && meta.Payload != nil {
+			ok, cwdErr := codexCWDInRepository(meta.Payload.CWD, repoRoot)
+			if ok {
+				return nil
+			}
+			if cwdErr != nil {
+				return fmt.Errorf("%w: verify Codex working directory: %w", ErrUnboundSource, cwdErr)
+			}
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -95,40 +101,54 @@ func validateCodexSource(path, repoRoot string) error {
 // A subdirectory belongs to this recording only if walking its physical path
 // reaches the recording root without crossing another checkout/project boundary.
 // Resolve symlinks before walking so a link into another repo cannot bind it.
-func codexCWDInRepository(cwd, repoRoot string) bool {
+// If a historical subdirectory under repoRoot no longer exists on disk (e.g.
+// after a rename), return the underlying fs.ErrNotExist so callers fail closed
+// without permanently quarantining the recording.
+func codexCWDInRepository(cwd, repoRoot string) (bool, error) {
 	if !filepath.IsAbs(cwd) || !filepath.IsAbs(repoRoot) {
-		return false
+		return false, nil
 	}
 	if cwd == repoRoot {
-		return true
+		return true, nil
 	}
 	root, err := filepath.EvalSymlinks(repoRoot)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	dir, err := filepath.EvalSymlinks(cwd)
 	if err != nil {
-		return false
+		if errors.Is(err, fs.ErrNotExist) && (lexicalSubpath(cwd, repoRoot) || lexicalSubpath(cwd, root)) {
+			return false, err
+		}
+		return false, nil
 	}
 	info, err := os.Stat(dir)
 	if err != nil || !info.IsDir() {
-		return false
+		return false, nil
 	}
 	for {
 		if dir == root {
-			return true
+			return true, nil
 		}
 		for _, marker := range []string{".git", ".sageox"} {
 			if _, err := os.Lstat(filepath.Join(dir, marker)); !errors.Is(err, fs.ErrNotExist) {
-				return false // another checkout, or a boundary we cannot examine
+				return false, nil // another checkout, or a boundary we cannot examine
 			}
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return false
+			return false, nil
 		}
 		dir = parent
 	}
+}
+
+func lexicalSubpath(path, base string) bool {
+	rel, err := filepath.Rel(filepath.Clean(base), filepath.Clean(path))
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
 // AmpThreadID reduces AMP_THREAD_URL to the ID used to name its sidecar.

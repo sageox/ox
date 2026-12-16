@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,7 +47,12 @@ func (a *checkpointRecoveryAdapter) ReadFromOffset(path string, offset int64) ([
 	nextOffset := offset
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
-		entries = append(entries, adapters.RawEntry{Role: "assistant", Content: scanner.Text(), Timestamp: a.timestamp})
+		line := scanner.Text()
+		if strings.Contains(line, `"type":"session_meta"`) {
+			nextOffset += int64(len(scanner.Bytes()) + 1)
+			continue
+		}
+		entries = append(entries, adapters.RawEntry{Role: "assistant", Content: line, Timestamp: a.timestamp})
 		if a.single {
 			nextOffset += int64(len(scanner.Bytes()) + 1)
 			break
@@ -77,7 +83,9 @@ func TestSessionWatcherRestart_RollsBackSealedUncheckpointedFirstBatch(t *testin
 	sourceDir := filepath.Join(home, ".codex", "sessions")
 	require.NoError(t, os.MkdirAll(sourceDir, 0700))
 	source := filepath.Join(sourceDir, "native.jsonl")
-	require.NoError(t, os.WriteFile(source, []byte("first\nsecond\n"), 0600))
+	projectRoot := t.TempDir()
+	meta := codexMeta(projectRoot)
+	require.NoError(t, os.WriteFile(source, []byte(meta+"first\nsecond\n"), 0600))
 	cachePath := t.TempDir()
 	rawPath := filepath.Join(cachePath, artifactRaw)
 	entries := []session.Entry{
@@ -85,12 +93,12 @@ func TestSessionWatcherRestart_RollsBackSealedUncheckpointedFirstBatch(t *testin
 		{Type: session.EntryTypeAssistant, Content: "second", Timestamp: adapter.timestamp},
 	}
 	state := session.RecordingState{
-		AgentID: "OxWatcherRecover", AdapterName: "codex", WatchMode: "tail",
+		AgentID: "OxWatcherRecover", AdapterName: "codex", WatchMode: "tail", WorkspacePath: projectRoot,
 		SessionFile: source, SessionPath: cachePath, ParentPID: os.Getpid(),
 		StartedAt: time.Now().Add(-time.Hour), SourceOffset: 0, StartOffset: 0, EntryCount: 0,
 	}
 	writeRecordingState(t, filepath.Join(cachePath, recordingMarker), state)
-	writeSealedUncheckpointedBatch(t, rawPath, 0, int64(len("first\nsecond\n")), entries)
+	writeSealedUncheckpointedBatch(t, rawPath, 0, int64(len(meta+"first\nsecond\n")), entries)
 	require.FileExists(t, rawPath+".append.json")
 
 	mgr := NewSessionWatcherManager(slog.Default())
@@ -103,7 +111,7 @@ func TestSessionWatcherRestart_RollsBackSealedUncheckpointedFirstBatch(t *testin
 			return false
 		}
 		var got session.RecordingState
-		return json.Unmarshal(data, &got) == nil && got.SourceOffset == int64(len("first\nsecond\n")) && got.EntryCount == 2
+		return json.Unmarshal(data, &got) == nil && got.SourceOffset == int64(len(meta+"first\nsecond\n")) && got.EntryCount == 2
 	}, 5*time.Second, 10*time.Millisecond)
 	assert.Equal(t, 2, countRawJSONLEntries(t, rawPath))
 	require.Eventually(t, func() bool {
@@ -128,14 +136,15 @@ func TestCursorWatcher_RejectsNativeEntriesWithoutSourceProgress(t *testing.T) {
 
 func TestSessionWatcherRestart_RollsBackSealedUncheckpointedLaterBatch(t *testing.T) {
 	home, source, cachePath, _ := checkpointWatcherFixture(t, true)
-	require.NoError(t, os.WriteFile(source, []byte("first\nsecond\nthird\n"), 0600))
+	meta := codexMeta(loadCheckpointState(t, cachePath).WorkspacePath)
+	require.NoError(t, os.WriteFile(source, []byte(meta+"first\nsecond\nthird\n"), 0600))
 
 	mgr := NewSessionWatcherManager(slog.Default())
 	mgr.SetHomeDirForTest(home)
 	t.Cleanup(mgr.StopAll)
 	const watcher = "later-checkpoint-retry"
 	require.NoError(t, mgr.StartWatch(watcher, source, "codex", t.TempDir(), cachePath))
-	firstOffset := int64(len("first\n"))
+	firstOffset := int64(len(meta + "first\n"))
 	require.Eventually(t, func() bool {
 		got := loadCheckpointState(t, cachePath)
 		return got.SourceOffset == firstOffset && got.EntryCount == 1
@@ -143,12 +152,12 @@ func TestSessionWatcherRestart_RollsBackSealedUncheckpointedLaterBatch(t *testin
 	mgr.StopWatch(watcher)
 
 	writeSealedUncheckpointedBatch(t, filepath.Join(cachePath, artifactRaw), firstOffset,
-		int64(len("first\nsecond\n")), []session.Entry{{Type: session.EntryTypeAssistant, Content: "second"}})
+		int64(len(meta+"first\nsecond\n")), []session.Entry{{Type: session.EntryTypeAssistant, Content: "second"}})
 	require.FileExists(t, filepath.Join(cachePath, artifactRaw)+".append.json")
 	require.NoError(t, mgr.StartWatch(watcher, source, "codex", t.TempDir(), cachePath))
 	require.Eventually(t, func() bool {
 		got := loadCheckpointState(t, cachePath)
-		return got.SourceOffset == int64(len("first\nsecond\nthird\n")) && got.EntryCount == 3
+		return got.SourceOffset == int64(len(meta+"first\nsecond\nthird\n")) && got.EntryCount == 3
 	}, 10*time.Second, 10*time.Millisecond)
 	assert.Equal(t, 3, countRawJSONLEntries(t, filepath.Join(cachePath, artifactRaw)))
 	require.Eventually(t, func() bool {
@@ -173,10 +182,11 @@ func checkpointWatcherFixture(t *testing.T, single ...bool) (home, source, cache
 	sourceDir := filepath.Join(home, ".codex", "sessions")
 	require.NoError(t, os.MkdirAll(sourceDir, 0700))
 	source = filepath.Join(sourceDir, "native.jsonl")
-	require.NoError(t, os.WriteFile(source, []byte("first\nsecond\n"), 0600))
+	projectRoot := t.TempDir()
+	require.NoError(t, os.WriteFile(source, []byte(codexMeta(projectRoot)+"first\nsecond\n"), 0600))
 	cachePath = t.TempDir()
 	writeRecordingState(t, filepath.Join(cachePath, recordingMarker), session.RecordingState{
-		AgentID: "OxWatcherFailure", AdapterName: "codex", WatchMode: "tail",
+		AgentID: "OxWatcherFailure", AdapterName: "codex", WatchMode: "tail", WorkspacePath: projectRoot,
 		SessionFile: source, SessionPath: cachePath, ParentPID: os.Getpid(),
 		StartedAt: time.Now().Add(-time.Hour), SourceOffset: 0, StartOffset: 0,
 	})

@@ -165,6 +165,44 @@ func TestCheckNativeSourceBinding_MissingCodexSourceCanRecover(t *testing.T) {
 	}
 }
 
+func TestCheckNativeSourceBinding_RenamedCodexSubdirDoesNotQuarantine(t *testing.T) {
+	project := setupRecordingTest(t, t.TempDir())
+	subdir := filepath.Join(project, "services", "payments")
+	renamed := filepath.Join(project, "services", "billing")
+	if err := os.MkdirAll(subdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	header := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"cwd\":%q}}\n", subdir)
+	if err := os.WriteFile(path, []byte(header), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, err := StartRecording(project, StartRecordingOptions{
+		AgentID: "OxRename", AdapterName: "codex", Username: "testuser",
+		SessionFile: path, AgentSessionID: "thread", WorkspacePath: project,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(subdir, renamed); err != nil {
+		t.Fatal(err)
+	}
+	err = CheckNativeSourceBinding(state)
+	if !errors.Is(err, adapterruntime.ErrUnboundSource) || !errors.Is(err, os.ErrNotExist) || state.SourceRejected {
+		t.Fatalf("renamed subdir = %v (rejected=%v); want fail-closed ErrNotExist without quarantine", err, state.SourceRejected)
+	}
+	quarantined, err := LoadQuarantinedRecordingsForAgent(project, state.AgentID)
+	if err != nil || len(quarantined) != 0 {
+		t.Fatalf("renamed subdir must not persist quarantine: %v, %v", quarantined, err)
+	}
+	if err := os.Rename(renamed, subdir); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckNativeSourceBinding(state); err != nil {
+		t.Fatalf("restored subdir rejected: %v", err)
+	}
+}
+
 func TestCheckNativeSourceBinding_MissingCodexRediscoveryWithoutReplacement(t *testing.T) {
 	adapter := &titleReplayAdapter{name: "codex"}
 	original, _ := adapters.GetAdapter("codex")
