@@ -1379,6 +1379,9 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 	}
 
 	if len(rawEntries) == 0 {
+		// prompts were sent and none were read back: say so before the
+		// empty-session return, as incremental finalize does
+		notePromptCapture(context.Background(), state, result, 0)
 		return result, nil // nothing to process
 	}
 
@@ -1505,6 +1508,7 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 		return nil, fmt.Errorf("failed to close raw session: %w", err)
 	}
 	result.RawPath = rawWriter.FilePath()
+	notePromptCapture(context.Background(), state, result, session.CountUserTurns(entries))
 
 	// generate local summary (no server API call - the calling agent will summarize via prompt)
 	localSummary := session.LocalSummary(entries)
@@ -1871,6 +1875,7 @@ func uploadSessionToLedgerWithEffects(projectRoot string, result *agentSessionRe
 		Model(result.Model).
 		Title(state.Title).
 		EntryCount(result.EntryCount).
+		PromptCapture(state.PromptsSeen, result.PromptsCaptured).
 		Summary(result.Summary).
 		StopReason(session.StopReasonStopped).
 		ContinuedFromSessionID(state.ContinuedFromSessionID).

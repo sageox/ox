@@ -1026,10 +1026,11 @@ func captureHookEntriesFor(ctx *HookContext, agentID, expectedSessionPath, expec
 	})
 }
 
-// touchRecordingOnPrompt marks a Claude recording active as its prompt lands.
-// It holds the capture lock the daemon's idle recheck takes, so the daemon
-// either sees this turn and keeps the recording, or has already ended it and
-// left the marker continueIdleEndedRecording reads next.
+// touchRecordingOnPrompt marks a Claude recording active as its prompt lands,
+// and counts the prompt (RecordingState.CountPrompt). It holds the capture
+// lock the daemon's idle recheck takes, so the daemon either sees this turn
+// and keeps the recording, or has already ended it and left the marker
+// continueIdleEndedRecording reads next.
 func touchRecordingOnPrompt(ctx *HookContext, agentID string) {
 	if ctx.AgentType != "claude-code" {
 		return
@@ -1040,10 +1041,19 @@ func touchRecordingOnPrompt(ctx *HookContext, agentID string) {
 	if err != nil || state == nil || !local {
 		return
 	}
+	// the prompt is counted (never kept) so finalize can tell a reader that
+	// dropped prompts from a quiet session. Its time is taken before the lock:
+	// a second copy of this hook starts at the same moment however long either
+	// waits, and CountPrompt tells the two apart by it.
+	prompt, submittedAt := "", time.Now().UTC()
+	if ctx.Input != nil {
+		prompt = extractPromptText(ctx.Input.RawBytes)
+	}
 	err = fileutil.WithFileLock(context.Background(), filepath.Join(state.SessionPath, "raw.jsonl"), func() error {
 		return session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
 			now := time.Now().UTC()
 			s.LastHookAt = &now
+			s.CountPrompt(prompt, submittedAt)
 		})
 	})
 	if err != nil {
@@ -1090,6 +1100,9 @@ func continueIdleEndedRecording(ctx *HookContext, agentID string) {
 	}
 	session.ClearIdleEnded(ctx.ProjectRoot, agentID)
 	bindContinuationStart(ctx, agentID, end)
+	// the prompt that opened the continuation found no recording to be
+	// counted on (touchRecordingOnPrompt ran first): count it on this one
+	touchRecordingOnPrompt(ctx, agentID)
 	slog.Info("hook: continued an idle-finalized recording", "agentID", agentID, "continued_from", end.SessionID)
 }
 
