@@ -87,11 +87,17 @@ func TestDirectEnvBareAndPrefixedNames(t *testing.T) {
 				t.Fatal("fixture must be a sensitive name")
 			}
 			for _, value := range []string{"bud", "fablefable"} {
-				for _, assignment := range []string{
-					name + "=" + value, name + ": " + value,
-					name + " \t=\t " + value, name + "\t :\t" + value,
+				assignments := []string{
+					name + "=" + value,
 					name + "='" + value + "'", name + `="` + value + `"`,
-				} {
+				}
+				if !isBareAmbiguousWord(name) {
+					assignments = append(assignments, name+" \t=\t "+value)
+				}
+				if !isBareAmbiguousWord(name) || isAllUpperASCII(name) {
+					assignments = append(assignments, name+": "+value, name+"\t :\t"+value)
+				}
+				for _, assignment := range assignments {
 					text := "command output: " + assignment + "\nfinished"
 					encoded, err := json.Marshal(map[string]any{"tool_output": text})
 					if err != nil {
@@ -118,7 +124,7 @@ func TestDirectEnvBareAndPrefixedNames(t *testing.T) {
 func TestDirectEnvHeadingsDoNotConsumeAssignments(t *testing.T) {
 	for _, newline := range []string{"\n", "\r\n"} {
 		for _, heading := range []string{"KEY:", "TOKEN:", "SECRET:", "PASSWORD:", "CREDENTIAL=", "API_TOKEN:"} {
-			text := heading + newline + "  PASSWORD: fablefable" + newline + "  TOKEN = bud"
+			text := heading + newline + "  PASSWORD: fablefable" + newline + "  TOKEN=bud"
 			want := heading + newline + "  PASSWORD=[REDACTED_SECRET]" + newline + "  TOKEN=[REDACTED_SECRET]"
 			encoded, err := json.Marshal(map[string]any{"tool_output": text})
 			if err != nil {
@@ -189,6 +195,12 @@ func TestDirectEnvPlaceholdersAndUnrelatedText(t *testing.T) {
 		`{"tool_output":"PASSWORD=<password> TOKEN=${TOKEN}"}`,
 		`{"name":"PASSWORD","value":"${PASSWORD}"}`,
 		`{"TOKEN":"<token>"}`,
+		`if (e.key === "Escape") {}`,
+		`key := newId()`,
+		`const KEY = "ox-plan-fb:" + slug;`,
+		`const MAP={secret:1};`,
+		`port.send({ type: "key", key: "Escape" });`,
+		`<body data-review-token="">`,
 	} {
 		if out, found := RedactText(input); out != input || len(found) != 0 {
 			t.Errorf("benign input changed: %q (%v)", input, found)

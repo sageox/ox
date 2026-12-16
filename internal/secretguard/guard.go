@@ -494,7 +494,7 @@ func redactDirectEnv(text string, found, values map[string]bool) string {
 	envMatches := directEnv.FindAllStringSubmatchIndex(out, -1)
 	for i := len(envMatches) - 1; i >= 0; i-- {
 		m := envMatches[i]
-		name, value := out[m[2]:m[3]], out[m[4]:m[5]]
+		name, sep, value := out[m[2]:m[3]], out[m[3]:m[4]], out[m[4]:m[5]]
 		// Only assignment syntax makes these quote pairs empty; a structured
 		// JSON value containing literal quote characters is not empty.
 		if value == `""` || value == `''` {
@@ -505,7 +505,7 @@ func redactDirectEnv(text string, found, values map[string]bool) string {
 			// Preserve protection for flags such as --token and --api-token.
 			checkName = strings.ReplaceAll(name, "-", "_")
 		}
-		if !sensitiveName(checkName) || unassigned(value) || jsonRecord(matchLines(out, m[0], m[1])) {
+		if !sensitiveName(checkName) || skipDirectEnv(name, sep, value) || unassigned(value) || jsonRecord(matchLines(out, m[0], m[1])) {
 			continue
 		}
 		rememberValue(values, strings.Trim(value, "\"'"))
@@ -513,6 +513,42 @@ func redactDirectEnv(text string, found, values map[string]bool) string {
 		out = out[:m[0]] + name + "=" + replacement + out[m[1]:]
 	}
 	return out
+}
+
+func skipDirectEnv(name, sep, value string) bool {
+	// Skip equality comparisons (==, ===) and Go short declarations (:=).
+	if strings.Contains(sep, "=") && strings.HasPrefix(value, "=") {
+		return true
+	}
+	if strings.Contains(sep, ":") && value == "=" {
+		return true
+	}
+	// Bare key/token/secret appear in ordinary JS/YAML/prose (e.g. `{ key: "Escape" }`,
+	// `{secret:1}`, `const KEY = "prefix:"`). Require tight `=` or ALL-CAPS with `:`.
+	if isBareAmbiguousWord(name) {
+		if strings.Contains(sep, "=") {
+			return sep != "="
+		}
+		return !isAllUpperASCII(name)
+	}
+	return false
+}
+
+func isBareAmbiguousWord(name string) bool {
+	switch strings.ToLower(name) {
+	case "key", "token", "secret":
+		return true
+	}
+	return false
+}
+
+func isAllUpperASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'a' && s[i] <= 'z' {
+			return false
+		}
+	}
+	return true
 }
 
 // tokenRedactor masks every standalone match of a SageOx-issued format.
