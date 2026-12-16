@@ -294,8 +294,11 @@ func (e *RefusedError) Error() string { return e.msg }
 var sageoxToken = regexp.MustCompile(`\box[a-z]_[A-Za-z0-9_\-]{8,}`)
 var sageoxAPIKey = regexp.MustCompile(`\bmk_[A-Za-z0-9]{20,}`)
 
-var envName = regexp.MustCompile(`(?i)(?:^|_)(?:key|token|secret|password|passwd|credential|credentials)(?:_|$)`)
-var directEnv = regexp.MustCompile(`(?i)\b([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS)[A-Z0-9_]*)\s*[:=]\s*('[^']*'|"[^"]*"|[^\s,;]+)`)
+// Share sensitive words between classification and matching, including bare names.
+const sensitiveEnvWord = `(?:key|token|secret|password|passwd|credentials?)`
+
+var envName = regexp.MustCompile(`(?i)(?:^|_)` + sensitiveEnvWord + `(?:_|$)`)
+var directEnv = regexp.MustCompile(`(?i)\b((?:[A-Z][A-Z0-9_]*)?` + sensitiveEnvWord + `[A-Z0-9_]*)\s*[:=]\s*('[^']*'|"[^"]*"|[^\s,;]+)`)
 var helmEnv = regexp.MustCompile(`(?i)([A-Za-z0-9_.-]*extraEnv\[[0-9]+\])\.(name|value)=('[^']*'|"[^"]*"|[^\s,]+)`)
 
 const replacement = "[REDACTED_SECRET]"

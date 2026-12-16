@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sageox/ox/internal/fileutil"
+	"github.com/sageox/ox/internal/secretguard"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -226,6 +227,40 @@ func TestRawWriter_WriteRawMapRedacts(t *testing.T) {
 	data, _ := os.ReadFile(path)
 	assert.NotContains(t, string(data), "AKIA")
 	assert.Contains(t, string(data), "[REDACTED_AWS_KEY]")
+}
+
+// Ordinary tool output must redact short, low-entropy assignments even without
+// a credential-producing command or a sensitive structured key.
+func TestRawWriter_RedactsBareCredentialAssignments(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "raw.jsonl")
+	w, err := NewRawWriter(path, "")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = w.Close() })
+
+	names := []string{"PASSWORD", "TOKEN", "API_TOKEN", "DATABASE_PASSWORD"}
+	values := []string{"bud", "fablefable"}
+	for _, name := range names {
+		for _, value := range values {
+			entry := map[string]any{
+				"type":        "tool_result",
+				"tool_input":  "cat result.txt",
+				"tool_output": "command output:\n" + name + "=" + value + "\nfinished",
+			}
+			require.NoError(t, w.WriteRaw(entry))
+			assert.Equal(t, "command output:\n"+name+"=[REDACTED_SECRET]\nfinished", entry["tool_output"])
+		}
+	}
+	require.NoError(t, w.CloseAndSync())
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	for _, value := range values {
+		assert.NotContains(t, string(data), value)
+	}
+	for _, name := range names {
+		assert.Contains(t, string(data), name+"=[REDACTED_SECRET]")
+	}
+	require.NoError(t, secretguard.ValidateContent("raw.jsonl", data))
 }
 
 // TestRawWriter_ClosedRejectsFurtherWrites verifies the Closed contract.
