@@ -751,6 +751,8 @@ func TestThrottleWait(t *testing.T) {
 		{"absent", "", 0, 10 * time.Second},
 		{"garbage", "soon", 0, 10 * time.Second},
 		{"huge clamps to 120s", "99999", 0, 120 * time.Second},
+		{"past 32 bits clamps to 120s", "4294967296", 0, 120 * time.Second},
+		{"past 64 bits clamps to 120s", "99999999999999999999999", 0, 120 * time.Second},
 		{"zero clamps to 1s", "0", 0, time.Second},
 		{"http date", now.Add(30 * time.Second).UTC().Format(http.TimeFormat), 0, 30 * time.Second},
 		{"past http date clamps to 1s", now.Add(-time.Hour).UTC().Format(http.TimeFormat), 0, time.Second},
