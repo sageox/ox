@@ -258,6 +258,10 @@ func (s *RuleSet) RuleCount() int { return len(s.rules) }
 // RedactText applies the complete bundled guard.
 func RedactText(text string) (string, []string) { return bundled.RedactText(text) }
 
+// PublicationScanLimit is the largest plain-Git blob the immutable publication
+// scan accepts. Artifact writers must refuse larger blobs before committing them.
+const PublicationScanLimit = 8 << 20
+
 // ValidateContent rejects detected secrets without returning their values.
 // Gzip content is checked both as stored and after bounded decompression.
 func ValidateContent(name string, data []byte) error { return bundled.ValidateContent(name, data) }
@@ -941,6 +945,33 @@ func redactHelmEnv(text string, found, values map[string]bool) string {
 	})
 }
 
+// jsDeclPrefix matches a JavaScript variable declaration immediately preceding
+// an assignment on the same line (including inline inside <script> or a block).
+var jsDeclPrefix = regexp.MustCompile(`(?:^|[;{}>])\s*(?:export\s+)?(?:const|let|var)\s+$`)
+
+// benignJSKeyName is a strict allowlist of UI/storage state key names commonly
+// declared in interactive HTML companions (e.g. const cache_key = "active-tab").
+// Anything outside this allowlist — including arbitrary *_key names such as
+// stripe_key or internal_key — remains fail-closed.
+var benignJSKeyName = regexp.MustCompile(`(?i)^(?:cache|storage|local_storage|session_storage|sort|tab|active_tab|state|view|filter|theme|panel|pref)_key$`)
+
+// benignJSKeyValue matches only short, lowercase word/kebab/snake identifiers
+// (no digits, uppercase, or token punctuation), preventing credentials from
+// passing even under an allowlisted UI key name.
+var benignJSKeyValue = regexp.MustCompile(`^[a-z][a-z_-]{1,31}$`)
+
+func isBenignJSDecl(text string, matchStart int, name, value string) bool {
+	if !benignJSKeyName.MatchString(name) {
+		return false
+	}
+	unquoted := strings.Trim(value, "\"'")
+	if unquoted == value || !benignJSKeyValue.MatchString(unquoted) {
+		return false
+	}
+	lineStart := strings.LastIndexByte(text[:matchStart], '\n') + 1
+	return jsDeclPrefix.MatchString(text[lineStart:matchStart])
+}
+
 // redactDirectEnv masks NAME=value pairs. Such a pair lives inside one JSON
 // string, which the record pass has already scanned decoded. The raw record
 // line only adds escapes glued to the value (\" or \n after [REDACTED_SECRET]),
@@ -961,7 +992,7 @@ func redactDirectEnv(text string, found, values map[string]bool) string {
 			// Preserve protection for flags such as --token and --api-token.
 			checkName = strings.ReplaceAll(name, "-", "_")
 		}
-		if !sensitiveName(checkName) || skipDirectEnv(name, sep, value) || unassigned(value) || jsonRecord(matchLines(out, m[0], m[1])) {
+		if !sensitiveName(checkName) || skipDirectEnv(name, sep, value) || unassigned(value) || isBenignJSDecl(out, m[0], name, value) || jsonRecord(matchLines(out, m[0], m[1])) {
 			continue
 		}
 		rememberValue(values, strings.Trim(value, "\"'"))
