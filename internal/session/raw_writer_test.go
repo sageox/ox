@@ -263,6 +263,43 @@ func TestRawWriter_RedactsBareCredentialAssignments(t *testing.T) {
 	require.NoError(t, secretguard.ValidateContent("raw.jsonl", data))
 }
 
+func TestRawWriter_DirectAssignmentBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, want string
+	}{
+		{"heading", "TOKEN:\nPASSWORD: fablefable", "TOKEN:\nPASSWORD=[REDACTED_SECRET]"},
+		{"empty quotes", `TOKEN="" PASSWORD=''`, `TOKEN="" PASSWORD=''`},
+		{"nonempty quotes", `TOKEN="''" PASSWORD='""'`, `TOKEN=[REDACTED_SECRET] PASSWORD=[REDACTED_SECRET]`},
+		{"structured single quotes", `{"TOKEN":"''"}`, `{"TOKEN":"[REDACTED_SECRET]"}`},
+		{"structured double quotes", `{"PASSWORD":"\"\""}`, `{"PASSWORD":"[REDACTED_SECRET]"}`},
+		{"permissions and flag", "permissions:\n  id-token: write\nTOKEN=bud --api-token=bud", "permissions:\n  id-token: write\nTOKEN=[REDACTED_SECRET] --api-token=[REDACTED_SECRET]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.input != tc.want {
+				require.Error(t, secretguard.ValidateContent("raw.jsonl", []byte(tc.input)))
+			}
+			path := filepath.Join(t.TempDir(), "raw.jsonl")
+			w, err := NewRawWriter(path, "")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = w.Close() })
+			entry := map[string]any{
+				"type":        "tool_result",
+				"tool_input":  "cat result.txt",
+				"tool_output": tc.input,
+			}
+			require.NoError(t, w.WriteRaw(entry))
+			assert.Equal(t, tc.want, entry["tool_output"])
+			require.NoError(t, w.CloseAndSync())
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			var recorded map[string]any
+			require.NoError(t, json.Unmarshal(data, &recorded))
+			assert.Equal(t, tc.want, recorded["tool_output"])
+			require.NoError(t, secretguard.ValidateContent("raw.jsonl", data))
+		})
+	}
+}
+
 // TestRawWriter_ClosedRejectsFurtherWrites verifies the Closed contract.
 // Important because a leaked file descriptor could otherwise write
 // post-close, racing the next opener.

@@ -298,7 +298,10 @@ var sageoxAPIKey = regexp.MustCompile(`\bmk_[A-Za-z0-9]{20,}`)
 const sensitiveEnvWord = `(?:key|token|secret|password|passwd|credentials?)`
 
 var envName = regexp.MustCompile(`(?i)(?:^|_)` + sensitiveEnvWord + `(?:_|$)`)
-var directEnv = regexp.MustCompile(`(?i)\b((?:[A-Z][A-Z0-9_]*)?` + sensitiveEnvWord + `[A-Z0-9_]*)\s*[:=]\s*('[^']*'|"[^"]*"|[^\s,;]+)`)
+
+// Capture whole hyphenated fields for classification, and never let separator
+// whitespace consume the next line's credential label.
+var directEnv = regexp.MustCompile(`(?i)\b((?:[A-Z][A-Z0-9_-]*)?` + sensitiveEnvWord + `[A-Z0-9_-]*)[ \t]*[:=][ \t]*('[^']*'|"[^"]*"|[^\s,;]+)`)
 var helmEnv = regexp.MustCompile(`(?i)([A-Za-z0-9_.-]*extraEnv\[[0-9]+\])\.(name|value)=('[^']*'|"[^"]*"|[^\s,]+)`)
 
 const replacement = "[REDACTED_SECRET]"
@@ -492,7 +495,17 @@ func redactDirectEnv(text string, found, values map[string]bool) string {
 	for i := len(envMatches) - 1; i >= 0; i-- {
 		m := envMatches[i]
 		name, value := out[m[2]:m[3]], out[m[4]:m[5]]
-		if !sensitiveName(name) || unassigned(value) || jsonRecord(matchLines(out, m[0], m[1])) {
+		// Only assignment syntax makes these quote pairs empty; a structured
+		// JSON value containing literal quote characters is not empty.
+		if value == `""` || value == `''` {
+			continue
+		}
+		checkName := name
+		if m[2] > 0 && out[m[2]-1] == '-' {
+			// Preserve protection for flags such as --token and --api-token.
+			checkName = strings.ReplaceAll(name, "-", "_")
+		}
+		if !sensitiveName(checkName) || unassigned(value) || jsonRecord(matchLines(out, m[0], m[1])) {
 			continue
 		}
 		rememberValue(values, strings.Trim(value, "\"'"))

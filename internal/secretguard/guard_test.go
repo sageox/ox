@@ -89,6 +89,7 @@ func TestDirectEnvBareAndPrefixedNames(t *testing.T) {
 			for _, value := range []string{"bud", "fablefable"} {
 				for _, assignment := range []string{
 					name + "=" + value, name + ": " + value,
+					name + " \t=\t " + value, name + "\t :\t" + value,
 					name + "='" + value + "'", name + `="` + value + `"`,
 				} {
 					text := "command output: " + assignment + "\nfinished"
@@ -114,10 +115,76 @@ func TestDirectEnvBareAndPrefixedNames(t *testing.T) {
 	}
 }
 
+func TestDirectEnvHeadingsDoNotConsumeAssignments(t *testing.T) {
+	for _, newline := range []string{"\n", "\r\n"} {
+		for _, heading := range []string{"KEY:", "TOKEN:", "SECRET:", "PASSWORD:", "CREDENTIAL=", "API_TOKEN:"} {
+			text := heading + newline + "  PASSWORD: fablefable" + newline + "  TOKEN = bud"
+			want := heading + newline + "  PASSWORD=[REDACTED_SECRET]" + newline + "  TOKEN=[REDACTED_SECRET]"
+			encoded, err := json.Marshal(map[string]any{"tool_output": text})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, input := range []string{text, string(encoded)} {
+				out, found := RedactText(input)
+				if input != text {
+					var record map[string]string
+					if err := json.Unmarshal([]byte(out), &record); err != nil {
+						t.Fatal(err)
+					}
+					if record["tool_output"] != want {
+						t.Errorf("heading consumed an assignment: %q", record["tool_output"])
+					}
+				} else if out != want {
+					t.Errorf("heading consumed an assignment: %q", out)
+				}
+				if !slices.Contains(found, "sensitive-env-value") {
+					t.Errorf("assignment not detected: %q", input)
+				}
+				if ValidateContent("raw.jsonl", []byte(input)) == nil {
+					t.Errorf("publication accepted assignment: %q", input)
+				}
+				if err := ValidateContent("raw.jsonl", []byte(out)); err != nil {
+					t.Errorf("redacted assignment refused: %v", err)
+				}
+			}
+		}
+	}
+}
+
+func TestDirectEnvWorkflowPermissionsAndFlags(t *testing.T) {
+	for _, assignment := range []string{
+		"TOKEN=bud", "--token=bud", "--password=bud", "--api-token=bud", "--access_token=bud",
+	} {
+		text := "permissions:\n  id-token: write\n  contents: read\n" + assignment
+		encoded, err := json.Marshal(map[string]any{"tool_output": text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, input := range []string{text, string(encoded)} {
+			out, found := RedactText(input)
+			if !strings.Contains(out, "id-token: write") {
+				t.Errorf("workflow permission changed: %q", out)
+			}
+			if strings.Contains(out, "bud") || !slices.Contains(found, "sensitive-env-value") {
+				t.Errorf("assignment not redacted: %q (%v)", input, found)
+			}
+			if ValidateContent("raw.jsonl", []byte(input)) == nil {
+				t.Errorf("publication accepted assignment: %q", input)
+			}
+			if err := ValidateContent("raw.jsonl", []byte(out)); err != nil {
+				t.Errorf("redacted assignment refused: %v", err)
+			}
+		}
+	}
+}
+
 func TestDirectEnvPlaceholdersAndUnrelatedText(t *testing.T) {
 	for _, input := range []string{
 		`PASSWORD=<password> TOKEN=${TOKEN} KEY=$KEY SECRET=[REDACTED_SECRET]`,
 		`PASSWD=${PASSWD} CREDENTIAL=[REDACTED] CREDENTIALS=<credentials>`,
+		`TOKEN="" PASSWORD='' API_TOKEN='' DATABASE_PASSWORD=""`,
+		`{"tool_output":"TOKEN=\"\" PASSWORD=''"}`,
+		"permissions:\n  id-token: write\n  contents: read",
 		`monkey=bud tokenizer=bud secretive=bud PASSWORDS=bud`,
 		`{"tool_output":"PASSWORD=<password> TOKEN=${TOKEN}"}`,
 		`{"name":"PASSWORD","value":"${PASSWORD}"}`,
