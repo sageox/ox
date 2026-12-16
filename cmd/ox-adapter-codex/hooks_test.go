@@ -415,3 +415,57 @@ func TestHandleInstallHooks_AddsSessionEndToExistingInstall(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, check.Installed)
 }
+
+func TestProjectHooksRejectSymlinks(t *testing.T) {
+	for _, component := range []string{codexProjectPath, filepath.Join(codexProjectPath, codexHooksFileName)} {
+		t.Run(component, func(t *testing.T) {
+			repo, outside := t.TempDir(), t.TempDir()
+			victim := filepath.Join(outside, codexHooksFileName)
+			stopEntries, _ := mergeHookEntries(nil, hookCommand("Stop"), "Stop")
+			hooks := map[string][]codexHookEntry{"Stop": stopEntries}
+			require.NoError(t, writeHooksFile(victim, hooks, map[string]json.RawMessage{"keep": json.RawMessage(`true`)}, "user"))
+			before, err := os.ReadFile(victim)
+			require.NoError(t, err)
+			link, target := filepath.Join(repo, component), victim
+			if component == codexProjectPath {
+				target = outside
+			}
+			require.NoError(t, os.MkdirAll(filepath.Dir(link), 0o755))
+			if err := os.Symlink(target, link); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			p := adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"}
+			_, err = handleInstallHooks(p)
+			require.ErrorContains(t, err, "symlink")
+			_, err = handleCheckHooks(p)
+			require.ErrorContains(t, err, "symlink")
+			_, err = handleUninstallHooks(p)
+			require.ErrorContains(t, err, "symlink")
+			after, err := os.ReadFile(victim)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+		})
+	}
+}
+
+func TestProjectHooksRejectConfigSymlinkBeforeWriting(t *testing.T) {
+	repo := t.TempDir()
+	victim := filepath.Join(t.TempDir(), "config.toml")
+	before := []byte("[features]\ncodex_hooks = true\n")
+	require.NoError(t, os.WriteFile(victim, before, 0o600))
+	path := resolveConfigPath(repo, "project")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	if err := os.Symlink(victim, path); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	_, err := handleInstallHooks(adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"})
+	require.ErrorContains(t, err, "symlink")
+	assert.NoFileExists(t, resolveHooksPath(repo, "project"))
+	_, err = hasLegacyFeatureFlag(repo, "project")
+	require.ErrorContains(t, err, "symlink")
+	_, err = removeLegacyFeatureFlag(repo, "project")
+	require.ErrorContains(t, err, "symlink")
+	after, err := os.ReadFile(victim)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}

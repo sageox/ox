@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,33 +37,41 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 	}
 
 	if p.RepoRoot != "" {
-		settingsPath := filepath.Join(p.RepoRoot, ".factory", "settings.json")
-		hooksInstalled := false
+		settingsPath, err := resolveSettingsPath(p.RepoRoot, "project")
+		if err != nil {
+			issues = append(issues, adapterprotocol.DiagnoseIssue{
+				Slug:     "droid:hooks-unsafe-path",
+				Severity: "warning",
+				Title:    "Factory Droid project hooks blocked by unsafe settings path",
+				Detail:   fmt.Sprintf("%s: %v", settingsPath, err),
+			})
+		} else {
+			hooksInstalled := false
 
-		// check for ox hook marker in the structured hooks format
-		if data, err := os.ReadFile(settingsPath); err == nil {
-			if strings.Contains(string(data), oxHookMarker) {
-				hooksInstalled = true
+			// check for ox hook marker in the structured hooks format
+			if data, err := os.ReadFile(settingsPath); err == nil {
+				if strings.Contains(string(data), oxHookMarker) {
+					hooksInstalled = true
+				}
+			}
+
+			if !hooksInstalled {
+				issues = append(issues, adapterprotocol.DiagnoseIssue{
+					Slug:     "droid:hooks-missing",
+					Severity: "warning",
+					Title:    "ox hooks not installed for Factory Droid",
+					Detail:   "Factory Droid hooks are not configured for this project. Session recording is disabled.",
+					Fix:      "ox integrate install --droid",
+					// "ox" is the only allowlisted argv[0] for the doctor
+					// auto-fix path (ox-adapter-droid itself is rejected by
+					// adapterFixArgvAllowlist), so route through the in-process
+					// `ox integrate install --droid` command rather than the
+					// external adapter binary.
+					FixArgv: []string{"ox", "integrate", "install", "--droid"},
+					FixSafe: true,
+				})
 			}
 		}
-
-		if !hooksInstalled {
-			issues = append(issues, adapterprotocol.DiagnoseIssue{
-				Slug:     "droid:hooks-missing",
-				Severity: "warning",
-				Title:    "ox hooks not installed for Factory Droid",
-				Detail:   "Factory Droid hooks are not configured for this project. Session recording is disabled.",
-				Fix:      "ox integrate install --droid",
-				// "ox" is the only allowlisted argv[0] for the doctor
-				// auto-fix path (ox-adapter-droid itself is rejected by
-				// adapterFixArgvAllowlist), so route through the in-process
-				// `ox integrate install --droid` command rather than the
-				// external adapter binary.
-				FixArgv: []string{"ox", "integrate", "install", "--droid"},
-				FixSafe: true,
-			})
-		}
-
 	}
 
 	return &adapterprotocol.DiagnoseResult{
