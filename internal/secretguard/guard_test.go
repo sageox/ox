@@ -76,6 +76,172 @@ func TestContextualSecretsAndJSONEncoding(t *testing.T) {
 		t.Fatal("benign Helm field lost")
 	}
 }
+
+func TestJSONPropertyContext(t *testing.T) {
+	for _, tc := range []struct{ key, value string }{
+		{"sentryAuthToken", strings.Repeat("0123456789abcdef", 4)},
+		{"apiKey", "q7W9e2R4t6Y8u1I3o5P0a2S4d6F8g0H2"},
+		// Contextual detection must not depend on a sensitive-name heuristic
+		// or the generic API-key rule's entropy threshold.
+		{"sentry", strings.Repeat("01234567", 8)},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			plain := fmt.Sprintf(`{%q:%q,"region":"us-example-1"}`, tc.key, tc.value)
+			escaped := fmt.Sprintf(`{"\u%04x%s":"\u%04x%s","region":"us-example-1"}`, tc.key[0], tc.key[1:], tc.value[0], tc.value[1:])
+			nested := `{"results":[` + escaped + `]}`
+			encoded, err := json.Marshal(map[string]string{"content": nested})
+			if err != nil {
+				t.Fatal(err)
+			}
+			jsonl, err := json.Marshal(map[string]string{"tool_output": escaped + "\n" + escaped + "\n"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			quoted, err := json.Marshal(map[string]string{tc.key: `"` + tc.value + `"`, "region": "us-example-1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mixed, err := json.Marshal(map[string]string{tc.key: tc.value + "\n" + `{"region":"us-example-1"}`, "region": "us-example-1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, input := range []string{plain, escaped, nested, string(encoded), string(jsonl), string(quoted), string(mixed)} {
+				out, found := RedactText(input)
+				if len(found) == 0 || strings.Contains(out, tc.value[1:]) || !strings.Contains(out, replacement) {
+					t.Errorf("case %d: contextual credential survived", i)
+				}
+				if !json.Valid([]byte(out)) || !strings.Contains(out, "us-example-1") {
+					t.Errorf("case %d: JSON framing or benign sibling lost", i)
+				}
+				if ValidateContent("raw.jsonl", []byte(input)) == nil {
+					t.Errorf("case %d: publication accepted", i)
+				}
+				if err := ValidateContent("raw.jsonl", []byte(out)); err != nil {
+					t.Errorf("case %d: redacted output rejected: %v", i, err)
+				}
+			}
+		})
+	}
+	benign := `{"apiKey":"documented-placeholder","sentryAuthToken":"<token>","note":"sentry discussion","buildHash":"` + strings.Repeat("0123456789abcdef", 4) + `"}`
+	if out, found := RedactText(benign); out != benign || len(found) != 0 {
+		t.Fatal("benign values changed or a sibling supplied credential context")
+	}
+}
+
+func TestJSONPropertyContextInArrays(t *testing.T) {
+	for _, tc := range []struct{ key, value string }{
+		{"sourcegraphTokens", strings.Repeat("0123456789abcdef", 2) + "01234567"},
+		{"sentryAuthTokens", strings.Repeat("0123456789abcdef", 4)},
+		{"apiKeys", "q7W9e2R4t6Y8u1I3o5P0a2S4d6F8g0H2"},
+		{"X-Auth", "q7W9e2R4t6Y8u1I3o5P0a2S4d6F8g0H2"},
+		{"X-Access", "q7W9e2R4t6Y8u1I3o5P0a2S4d6F8g0H2"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			direct, err := json.Marshal(map[string]any{tc.key: []string{tc.value, "us-example-1"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			encodedList, err := json.Marshal([]string{tc.value, "us-example-1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			jsonEncoded, err := json.Marshal(map[string]any{tc.key: string(encodedList)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			nested, err := json.Marshal(map[string]any{tc.key: [][]string{{tc.value, "us-example-1"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, input := range []string{string(direct), string(jsonEncoded), string(nested)} {
+				out, found := RedactText(input)
+				if len(found) == 0 || strings.Contains(out, tc.value[1:]) || !strings.Contains(out, replacement) {
+					t.Errorf("case %d: array contextual credential survived", i)
+				}
+				if !json.Valid([]byte(out)) || !strings.Contains(out, "us-example-1") {
+					t.Errorf("case %d: JSON framing or benign sibling lost", i)
+				}
+				if ValidateContent("raw.jsonl", []byte(input)) == nil {
+					t.Errorf("case %d: publication accepted", i)
+				}
+				if err := ValidateContent("raw.jsonl", []byte(out)); err != nil {
+					t.Errorf("case %d: redacted output rejected: %v", i, err)
+				}
+			}
+		})
+	}
+	benignCommits, _ := json.Marshal(map[string]any{"produced_commits": []string{commitSHA("arr")}})
+	assertPublishable(t, "benign commit array", string(benignCommits))
+	benignEncodedList, _ := json.Marshal([]string{commitSHA("arr-encoded")})
+	benignEncodedCommits, _ := json.Marshal(map[string]any{"produced_commits": string(benignEncodedList)})
+	assertPublishable(t, "benign encoded commit array", string(benignEncodedCommits))
+	rbac := `{"apiGroups":["scheduling.k8s.io"],"resources":["priorityclasses"]}`
+	assertPublishable(t, "kubernetes RBAC apiGroups", rbac)
+	rbacWrapped, _ := json.Marshal(map[string]any{"type": "tool", "tool_output": rbac})
+	assertPublishable(t, "kubernetes RBAC apiGroups in tool_output", string(rbacWrapped))
+	assertPublishable(t, "kubernetes apiGroupNames", `{"apiGroupNames":["scheduling.k8s.io"]}`)
+	assertPublishable(t, "EC2 NetworkInsightsAccessScopeIds", `{"NetworkInsightsAccessScopeIds":["nis-07e26bc3fa980d415"]}`)
+}
+
+func TestJSONPropertyContextKeepsEmbeddedJSONStructured(t *testing.T) {
+	record, err := json.Marshal(map[string]string{"input": "check the sourcegraph rule", "output": "commit " + commitSHA("elsewhere")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pretty, err := json.MarshalIndent(json.RawMessage(record), "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, input := range map[string]string{
+		"object":           string(record),
+		"formatted object": string(pretty),
+		"array":            "[" + string(record) + "]",
+		"JSONL":            string(record) + "\n" + string(record) + "\n",
+		"mixed lines":      string(record) + "\ncompleted\n" + string(record),
+	} {
+		t.Run(name, func(t *testing.T) {
+			for depth := 0; depth < 3; depth++ {
+				encoded, err := json.Marshal(map[string]string{"type": "tool", "tool_output": input})
+				if err != nil {
+					t.Fatal(err)
+				}
+				input = string(encoded)
+				assertPublishable(t, fmt.Sprintf("depth %d", depth), input)
+			}
+		})
+	}
+}
+
+func TestJSONPropertyContextInCatalogDelta(t *testing.T) {
+	rules, err := NewRules([]byte(`[[rules]]
+id = 'contextual-provider'
+regex = 'providerLabel":"(opaque"segment\\tail|documented)"'
+[[rules.allowlists]]
+regexes = ['^documented$']
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Both the key and the quoted/backslashed value need escape normalization.
+	input := `{"provider\u004cabel":"opaque\"segment\\tail","region":"us-example-1"}`
+	if err := ValidateContent("raw.jsonl", []byte(input)); err != nil {
+		t.Fatal("fixture must require the added contextual rule")
+	}
+	for _, s := range []*RuleSet{rules, rules.Delta(Bundled())} {
+		out, found := s.RedactText(input)
+		if !slices.Contains(found, "contextual-provider") || strings.Contains(out, "opaque") || !json.Valid([]byte(out)) {
+			t.Fatal("decoded contextual rule bypassed")
+		}
+		if s.ValidateContent("raw.jsonl", []byte(input)) == nil || s.ValidateContent("raw.jsonl", []byte(out)) != nil {
+			t.Fatal("contextual capture and publication disagree")
+		}
+		benign := `{"providerLabel":"documented"}`
+		if out, found := s.RedactText(benign); out != benign || len(found) != 0 {
+			t.Fatal("contextual scan ignored the rule allowlist")
+		}
+	}
+}
+
 func TestDirectEnvBareAndPrefixedNames(t *testing.T) {
 	if directEnv.NumSubexp() != 2 {
 		t.Fatal("assignment matcher must capture only name and value")
