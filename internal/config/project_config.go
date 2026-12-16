@@ -268,6 +268,10 @@ func GetDefaultProjectConfig() *ProjectConfig {
 	}
 }
 
+// ErrInvalidProjectConfigJSON identifies JSON content errors, not filesystem or
+// YAML overlay failures. Only this error permits init to recreate corrupt JSON.
+var ErrInvalidProjectConfigJSON = errors.New("failed to parse JSON config file")
+
 // LoadProjectConfig loads the project configuration from .sageox/config.json,
 // then merges in .sageox/config.yaml when present.
 //
@@ -323,7 +327,7 @@ func LoadProjectConfig(gitRoot string) (*ProjectConfig, error) {
 
 	if jsonExists {
 		if err := json.Unmarshal(jsonData, &cfg); err != nil {
-			return nil, fmt.Errorf("failed to parse config file: %w", err)
+			return nil, fmt.Errorf("%w: %w", ErrInvalidProjectConfigJSON, err)
 		}
 	}
 

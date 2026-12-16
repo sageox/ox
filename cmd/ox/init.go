@@ -64,8 +64,16 @@ const (
 func ensureSageoxConfig(gitRoot string) configResult {
 	configPath := filepath.Join(gitRoot, ".sageox", "config.json")
 
+	// Validate both config files before creating or replacing JSON. Filesystem
+	// and YAML failures must not discard otherwise valid project settings.
+	cfg, err := config.LoadProjectConfig(gitRoot)
+	if err != nil && !errors.Is(err, config.ErrInvalidProjectConfigJSON) {
+		_ = doctor.SetNeedsDoctorHuman(gitRoot)
+		return configError
+	}
+
 	// check if file actually exists on disk
-	if _, err := os.Stat(configPath); os.IsNotExist(err) {
+	if _, statErr := os.Lstat(configPath); os.IsNotExist(statErr) {
 		// file doesn't exist - create it.
 		// Recover repo_id (and endpoint) from surviving local state if possible.
 		// This is the "init was reverted from git" path: the user ran 'ox init'
@@ -88,10 +96,9 @@ func ensureSageoxConfig(gitRoot string) configResult {
 		return configCreated
 	}
 
-	// file exists - load and check if it needs upgrade
-	cfg, err := config.LoadProjectConfig(gitRoot)
+	// file exists - check if it needs repair or upgrade
 	if err != nil {
-		// couldn't load existing file (likely corrupt JSON), try to recreate
+		// Only explicitly identified JSON content errors may be recreated.
 		defaultConfig := config.GetDefaultProjectConfig()
 		if err := config.SaveProjectConfig(gitRoot, defaultConfig); err != nil {
 			_ = doctor.SetNeedsDoctorHuman(gitRoot) // config corruption needs doctor
@@ -356,6 +363,12 @@ func runInit() error {
 		if err != nil {
 			return err
 		}
+	}
+
+	// Reject unsafe config paths before creating setup files or touching the
+	// index. Corrupt JSON remains repairable by ensureSageoxConfig below.
+	if _, err := config.LoadProjectConfig(gitRoot); err != nil && !errors.Is(err, config.ErrInvalidProjectConfigJSON) {
+		return fmt.Errorf("could not load project config: %w", err)
 	}
 
 	// A repo another machine already initialized and committed is joined, not
@@ -649,14 +662,14 @@ func runInit() error {
 			tracker.trackCreatedFile(configPath)
 		}
 	}
-	if !initQuiet && configResult == configError {
-		cli.PrintWarning("Could not update .sageox/config.json")
+	if configResult == configError {
+		return errors.New("could not update .sageox/config.json")
 	}
 
 	// update config.json with repo_id and repo_remote_hashes only if changed
 	cfg, err := config.LoadProjectConfig(gitRoot)
 	if err != nil {
-		cli.PrintWarning(fmt.Sprintf("Could not load config: %v", err))
+		return fmt.Errorf("could not load project config: %w", err)
 	} else {
 		metadataChanged := false
 
@@ -675,7 +688,7 @@ func runInit() error {
 		if metadataChanged {
 			tracker.trackModifiedFile(configPath)
 			if err := config.SaveProjectConfig(gitRoot, cfg); err != nil {
-				cli.PrintWarning(fmt.Sprintf("Could not save config: %v", err))
+				return fmt.Errorf("could not save project config: %w", err)
 			}
 		}
 	}

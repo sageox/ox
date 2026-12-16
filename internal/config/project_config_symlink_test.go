@@ -33,6 +33,7 @@ func TestProjectConfig_RejectsSymlinkFiles(t *testing.T) {
 
 				cfg, err := LoadProjectConfig(repo)
 				require.ErrorContains(t, err, "symlink")
+				assert.NotErrorIs(t, err, ErrInvalidProjectConfigJSON)
 				assert.Nil(t, cfg)
 				if name == projectConfigFilename {
 					require.ErrorContains(t, SaveProjectConfig(repo, GetDefaultProjectConfig()), "symlink")

@@ -161,17 +161,11 @@ func TestRunInit_RefusedRegistrationLeavesCommittedSageoxFilesAlone(t *testing.T
 	}
 }
 
-// A config.json symlink whose target is missing: init writes the default config
-// through the link, so a refused registration has to remove the file it created
-// and keep the user's link, not the other way round. The staged link points
-// somewhere else than the working-tree one, and rollback must put that staged
-// version back rather than leave init's `git add` of the link in the index.
-func TestRunInit_RefusedRegistrationKeepsDanglingConfigSymlink(t *testing.T) {
+// A dangling config symlink must fail before setup or staging. Its staged
+// version may differ from the working tree, and both must remain untouched.
+func TestRunInit_RejectsDanglingConfigSymlinkBeforeSetup(t *testing.T) {
 	env := newOxE2E(t)
 	withInitFlags(t, env.TeamID)
-	env.OnRegister(func(api.RepoInitRequest) (int, any) {
-		return http.StatusForbidden, map[string]any{"success": false, "error": "you don't have access to this repository"}
-	})
 
 	git := func(args ...string) string {
 		t.Helper()
@@ -194,19 +188,49 @@ func TestRunInit_RefusedRegistrationKeepsDanglingConfigSymlink(t *testing.T) {
 	require.NoError(t, os.Remove(linkPath))
 	require.NoError(t, os.Symlink("../settings/local.json", linkPath))
 	stagedBefore := git("ls-files", "--stage", "--", ".sageox/config.json")
+	indexBefore, err := os.ReadFile(filepath.Join(env.Root, ".git", "index"))
+	require.NoError(t, err)
 
-	err := runInit()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "not a member of the SageOx team")
+	err = runInit()
+	require.ErrorContains(t, err, "could not load project config")
+	assert.ErrorContains(t, err, "symlink")
+	assert.Empty(t, env.InitRequests(), "unsafe config must fail before registration")
+	indexAfter, err := os.ReadFile(filepath.Join(env.Root, ".git", "index"))
+	require.NoError(t, err)
+	assert.Equal(t, indexBefore, indexAfter, "config rejection must not change the index")
 
 	dest, linkErr := os.Readlink(linkPath)
-	require.NoError(t, linkErr, "a refused init must keep the config symlink")
+	require.NoError(t, linkErr, "a rejected init must keep the config symlink")
 	assert.Equal(t, "../settings/local.json", dest)
-	assert.NoFileExists(t, targetPath, "a refused init must remove the config it wrote through the link")
+	assert.NoFileExists(t, targetPath, "a rejected init must not create the symlink target")
 	assert.Equal(t, stagedBefore, git("ls-files", "--stage", "--", ".sageox/config.json"),
-		"a refused init must put the staged link back, not leave its own git add of the link")
+		"a rejected init must preserve the staged link")
 	assert.Empty(t, git("status", "--porcelain", "--", "settings"),
-		"a refused init must leave the link's directory as committed")
+		"a rejected init must leave the link's directory as committed")
+	entries, err := os.ReadDir(filepath.Join(env.Root, ".sageox"))
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "config rejection must not create setup files")
+	assert.Equal(t, "config.json", entries[0].Name())
+}
+
+func TestRunInit_RejectsYAMLSymlinkPreservesJSON(t *testing.T) {
+	env := newOxE2E(t)
+	withInitFlags(t, env.TeamID)
+	dir := filepath.Join(env.Root, ".sageox")
+	require.NoError(t, os.Mkdir(dir, 0755))
+	jsonPath := filepath.Join(dir, "config.json")
+	const content = `{"config_version":"1","repo_id":"repo-preserved","session_recording":"manual","update_frequency_hours":12}`
+	require.NoError(t, os.WriteFile(jsonPath, []byte(content), 0600))
+	if err := os.Symlink("missing.yaml", filepath.Join(dir, "config.yaml")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	require.ErrorContains(t, runInit(), "symlink")
+	data, err := os.ReadFile(jsonPath)
+	require.NoError(t, err)
+	assert.Equal(t, content, string(data), "rejected YAML must not reset or upgrade valid JSON")
+	assert.Empty(t, stagedPaths(t, env.Root))
+	assert.Empty(t, env.InitRequests())
 }
 
 // withInitFlags sets runInit's package-level flag vars and restores them, so a

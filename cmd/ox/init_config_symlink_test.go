@@ -31,6 +31,41 @@ func TestEnsureSageoxConfig_RejectsSymlink(t *testing.T) {
 	}
 }
 
+func TestEnsureSageoxConfig_PreservesJSONOnYAMLError(t *testing.T) {
+	for _, kind := range []string{"symlink", "dangling-symlink", "invalid-yaml"} {
+		t.Run(kind, func(t *testing.T) {
+			repo := t.TempDir()
+			dir := filepath.Join(repo, ".sageox")
+			require.NoError(t, os.Mkdir(dir, 0755))
+			jsonPath := filepath.Join(dir, "config.json")
+			const content = `{"config_version":"2","repo_id":"repo-preserved","session_recording":"manual","update_frequency_hours":12}`
+			require.NoError(t, os.WriteFile(jsonPath, []byte(content), 0600))
+			yamlPath := filepath.Join(dir, "config.yaml")
+			target := filepath.Join(t.TempDir(), "overlay")
+			if kind == "invalid-yaml" {
+				require.NoError(t, os.WriteFile(yamlPath, []byte("team: ["), 0600))
+			} else {
+				if kind == "symlink" {
+					require.NoError(t, os.WriteFile(target, []byte("team: example\n"), 0600))
+				}
+				if err := os.Symlink(target, yamlPath); err != nil {
+					t.Skipf("symlinks unavailable: %v", err)
+				}
+			}
+
+			assert.Equal(t, configError, ensureSageoxConfig(repo))
+			data, err := os.ReadFile(jsonPath)
+			require.NoError(t, err)
+			assert.Equal(t, content, string(data), "YAML failures must not replace JSON settings")
+			if kind != "invalid-yaml" {
+				link, err := os.Readlink(yamlPath)
+				require.NoError(t, err)
+				assert.Equal(t, target, link)
+			}
+		})
+	}
+}
+
 func TestCheckConfigFile_FixRejectsLinkedOldVersion(t *testing.T) {
 	repo := testGitRepoWithSageox(t)
 	t.Chdir(repo)
