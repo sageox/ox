@@ -290,25 +290,26 @@ func LoadProjectConfig(gitRoot string) (*ProjectConfig, error) {
 		return nil, errors.New("git root cannot be empty")
 	}
 
-	jsonPath := filepath.Join(gitRoot, sageoxDir, projectConfigFilename)
-	yamlPath := filepath.Join(gitRoot, sageoxDir, projectConfigYAMLFilename)
-
-	// Distinguish ENOENT (file genuinely missing) from EACCES / other
-	// stat failures (parent dir unreadable, broken symlink, etc.). The
-	// legacy LoadProjectConfig used os.IsNotExist; mirroring that here
-	// keeps ensureSageoxConfig's "permission-denied → configError"
-	// contract intact under hostile filesystem state.
-	jsonExists := false
-	if _, err := os.Stat(jsonPath); err == nil {
-		jsonExists = true
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("failed to stat config file: %w", err)
+	dir, err := openProjectConfigDir(gitRoot, false)
+	if errors.Is(err, os.ErrNotExist) {
+		return GetDefaultProjectConfig(), nil
 	}
-	yamlExists := false
-	if _, err := os.Stat(yamlPath); err == nil {
-		yamlExists = true
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("failed to stat yaml config: %w", err)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open .sageox directory: %w", err)
+	}
+	defer dir.Close()
+
+	// Only genuinely missing files get defaults; symlinks and other unsafe
+	// filesystem entries must fail even when their targets do not exist.
+	jsonData, err := readProjectConfigFile(dir, projectConfigFilename)
+	jsonExists := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("failed to read config file: %w", err)
+	}
+	yamlData, err := readProjectConfigFile(dir, projectConfigYAMLFilename)
+	yamlExists := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("failed to read yaml config: %w", err)
 	}
 
 	// Neither file exists — preserve the legacy "return defaults" contract so
@@ -321,21 +322,13 @@ func LoadProjectConfig(gitRoot string) (*ProjectConfig, error) {
 	cfg := ProjectConfig{}
 
 	if jsonExists {
-		data, err := os.ReadFile(jsonPath)
-		if err != nil {
-			return nil, fmt.Errorf("failed to read config file: %w", err)
-		}
-		if err := json.Unmarshal(data, &cfg); err != nil {
+		if err := json.Unmarshal(jsonData, &cfg); err != nil {
 			return nil, fmt.Errorf("failed to parse config file: %w", err)
 		}
 	}
 
 	if yamlExists {
-		data, err := os.ReadFile(yamlPath)
-		if err != nil {
-			return nil, fmt.Errorf("failed to read yaml config: %w", err)
-		}
-		if err := mergeProjectConfigYAML(data, &cfg); err != nil {
+		if err := mergeProjectConfigYAML(yamlData, &cfg); err != nil {
 			return nil, fmt.Errorf("failed to parse yaml config: %w", err)
 		}
 	}
@@ -400,11 +393,12 @@ func SaveProjectConfig(gitRoot string, cfg *ProjectConfig) error {
 	// normalize endpoint before persisting
 	cfg.Endpoint = endpoint.NormalizeEndpoint(cfg.Endpoint)
 
-	// ensure .sageox directory exists
-	sageoxPath := filepath.Join(gitRoot, sageoxDir)
-	if err := os.MkdirAll(sageoxPath, 0755); err != nil {
-		return fmt.Errorf("failed to create .sageox directory: %w", err)
+	// Pin the real .sageox directory beneath the checkout before writing.
+	dir, err := openProjectConfigDir(gitRoot, true)
+	if err != nil {
+		return fmt.Errorf("failed to open .sageox directory: %w", err)
 	}
+	defer dir.Close()
 
 	// marshal to JSON with indentation
 	data, err := json.MarshalIndent(cfg, "", "  ")
@@ -412,9 +406,7 @@ func SaveProjectConfig(gitRoot string, cfg *ProjectConfig) error {
 		return fmt.Errorf("failed to marshal config: %w", err)
 	}
 
-	// write to file
-	configPath := filepath.Join(sageoxPath, projectConfigFilename)
-	if err := os.WriteFile(configPath, data, 0600); err != nil {
+	if err := writeProjectConfigFile(dir, projectConfigFilename, data); err != nil {
 		return fmt.Errorf("failed to write config file: %w", err)
 	}
 
