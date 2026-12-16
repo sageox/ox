@@ -1332,7 +1332,7 @@ func redactSummaryJSON(path string, redactor *session.Redactor) (bool, error) {
 		return false, fmt.Errorf("parse summary.json: expected JSON object")
 	}
 
-	if !redactor.RedactMap(doc) {
+	if !redactor.RedactSummaryMap(doc) {
 		return false, nil
 	}
 

@@ -1048,3 +1048,46 @@ func TestRedactSummaryJSON_EdgeCases(t *testing.T) {
 	require.ErrorContains(t, err, "parse summary.json")
 	assert.False(t, changed)
 }
+
+// A redaction rule matching a summary.json schema key (such as "plan" in
+// "final_plan") must redact matched text inside values without renaming the
+// schema key and dropping the section from regenerated summary.md.
+func TestRegenerateSessionRedact_PreservesSummarySchemaKeysMatchingRule(t *testing.T) {
+	f := newRegenerateLedgerFixture(t)
+	name := recentSessionName("OxRgnKey")
+	f.publishSession(t, name, "Discuss rollout steps")
+	sessionsDir := filepath.Join(f.ledgerPath, "sessions")
+	sessionDir := filepath.Join(sessionsDir, name)
+
+	summaryJSON := `{
+  "title": "Rollout session",
+  "summary": "Prepared rollout steps.",
+  "final_plan": "Review the plan, then rotate the staging certificate.",
+  "agent_summary": {
+    "decisions": [
+      {"what": "Follow the plan carefully", "why": "avoid outage"}
+    ]
+  }
+}`
+	require.NoError(t, os.WriteFile(filepath.Join(sessionDir, "summary.json"), []byte(summaryJSON), 0o600))
+
+	redactor := session.NewRedactorWithPatterns([]session.SecretPattern{
+		{Name: "plan_word", Pattern: regexp.MustCompile(`plan`), Redact: "[REDACTED]"},
+	})
+
+	result, err := regenerateSessionRedact(f.projectRoot, f.ledgerPath, sessionsDir, name, redactor, false, false)
+	require.NoError(t, err)
+	assert.False(t, result.Skipped)
+
+	updatedSummary, err := os.ReadFile(filepath.Join(sessionDir, "summary.json"))
+	require.NoError(t, err)
+	assert.Contains(t, string(updatedSummary), `"final_plan": "Review the [REDACTED], then rotate the staging certificate."`)
+	assert.Contains(t, string(updatedSummary), `"what": "Follow the [REDACTED] carefully"`)
+
+	summaryPointer := runGit(t, f.barePath, "show", "HEAD:sessions/"+name+"/"+ledgerFileSummaryMD)
+	summaryOID, _, err := lfs.ParsePointer(summaryPointer + "\n")
+	require.NoError(t, err)
+	summaryMD := string(f.store.object(summaryOID))
+	assert.Contains(t, summaryMD, "then rotate the staging certificate.", "unmatched text in final_plan must survive Markdown regeneration")
+	assert.NotContains(t, summaryMD, "Review the plan")
+}
