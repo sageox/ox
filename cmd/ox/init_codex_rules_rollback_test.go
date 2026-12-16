@@ -48,6 +48,7 @@ func TestInit_FailedRunKeepsCodexRulesThatExistedBefore(t *testing.T) {
 				require.NoError(t, os.MkdirAll(filepath.Dir(rules), 0o755))
 				require.NoError(t, os.WriteFile(rules, previous, 0o644))
 				require.NoError(t, os.WriteFile(hooks, []byte(userHooks), 0o644))
+				require.NoError(t, os.WriteFile(filepath.Join(repoRoot, ".gitignore"), []byte(".codex/hooks.json\n"), 0o644))
 			}
 
 			// the same steps runInit takes around the adapter install
@@ -57,6 +58,7 @@ func TestInit_FailedRunKeepsCodexRulesThatExistedBefore(t *testing.T) {
 			tracker.forgetUnreportedSnapshots(installed, existed)
 			trackCreatedHookFiles(tracker, installed, existed)
 			if preexisting {
+				require.Contains(t, installed, hooks)
 				require.Contains(t, installed, rules)
 				migrated, err := os.ReadFile(rules)
 				require.NoError(t, err)
@@ -66,9 +68,13 @@ func TestInit_FailedRunKeepsCodexRulesThatExistedBefore(t *testing.T) {
 			}
 
 			// init stages what the adapter reports, before it registers with the server
-			for _, path := range installed {
+			for _, path := range stageableInstalledPaths(repoRoot, installed) {
 				tracker.trackForceStage(path)
-				git(t, repoRoot, "add", "--force", "--", path)
+			}
+			tracker.stageAll()
+			if preexisting {
+				assert.Equal(t, ".codex/rules/sageox.rules", git(t, repoRoot, "ls-files", "--", ".codex"),
+					"repairing a shared hooks file must not force-stage private handlers")
 			}
 
 			tracker.rollback(true)

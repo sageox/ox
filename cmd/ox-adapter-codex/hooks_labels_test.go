@@ -232,7 +232,7 @@ func TestHookLabels_PreserveCommandsMentioningOx(t *testing.T) {
 				require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
 				hooks, _, err := readHooksFile(path)
 				require.NoError(t, err)
-				assert.False(t, eventHasOxHook("Stop", hooks["Stop"]))
+				assert.False(t, eventHasOxHook(hooks["Stop"]))
 				assert.False(t, hookLabelsOutdated(hooks))
 				diagnosis, err := handleDiagnose(adapterprotocol.DiagnoseParams{RepoRoot: params.RepoRoot, Scope: scope})
 				require.NoError(t, err)

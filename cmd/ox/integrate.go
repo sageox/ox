@@ -784,10 +784,10 @@ func uninstallAllIntegrations(force bool) error {
 	}
 
 	// check Codex CLI
-	if hasExternalAdapterHooksToRemove("codex", false) {
+	if hasCodexHooks(false) {
 		installed = append(installed, "Codex CLI (project)")
 	}
-	if hasExternalAdapterHooksToRemove("codex", true) {
+	if hasCodexHooks(true) {
 		installed = append(installed, "Codex CLI (user)")
 	}
 

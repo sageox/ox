@@ -104,7 +104,10 @@ any request for additional access before approving it.
 ### Refresh an existing installation
 
 After upgrading the Codex adapter, run `ox doctor` to locate old managed
-rules. Refresh each affected scope, then restart Codex so it reloads the rules.
+rules. This warning never triggers an automatic reinstall. To update only
+command policy, review and remove the unmodified v1 file that doctor identifies.
+To refresh the integration too, choose the command for its existing scope
+below. Restart Codex after either change.
 
 | File | Refresh command |
 | --- | --- |

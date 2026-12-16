@@ -53,7 +53,7 @@ model = "gpt-5-codex"
 	hooksMap, _, err := readHooksFile(hooksPath)
 	require.NoError(t, err)
 	for _, event := range codexHookEvents {
-		assert.Truef(t, eventHasOxHook(event, hooksMap[event]), "%s is missing an ox hook", event)
+		assert.Truef(t, eventHasOxHook(hooksMap[event]), "%s is missing an ox hook", event)
 	}
 }
 
@@ -388,7 +388,7 @@ func TestHandleInstallHooks_AddsSessionEndToExistingInstall(t *testing.T) {
 	hooksPath := filepath.Join(repoRoot, codexProjectPath, codexHooksFileName)
 	legacy := map[string][]codexHookEntry{}
 	for _, event := range []string{"SessionStart", "PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop"} {
-		legacy[event] = mergeHookEntries(nil, hookCommand(event), event)
+		legacy[event], _ = mergeHookEntries(nil, hookCommand(event), event)
 	}
 	legacy["Stop"] = append(legacy["Stop"], codexHookEntry{Hooks: []codexHook{{Type: "command", Command: "echo user-hook"}}})
 	require.NoError(t, writeHooksFile(hooksPath, legacy, map[string]json.RawMessage{}, "project"))

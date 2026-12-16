@@ -2693,7 +2693,7 @@ func installAgentHooks(gitRoot string, quiet bool, selectedAgents map[string]boo
 		if ea.HasCapability(adapterprotocol.CapHookInstaller) && ea.Name() != "opencode" {
 			result, err := ea.InstallHooks(gitRoot, "project")
 			if err != nil {
-				if !quiet {
+				if !quiet || ea.Name() == "codex" {
 					cli.PrintWarning(fmt.Sprintf("Could not install %s hooks: %v", ea.Name(), err))
 				}
 			} else if result.Installed {
