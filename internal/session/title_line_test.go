@@ -579,6 +579,7 @@ type titleReplayAdapter struct {
 	rediscov string // FindSessionFile's answer
 	findErr  error  // FindSessionFile's error, when it fails
 	reads    map[int64]titleReplay
+	lookups  []adapters.SessionLookup // each lookup FindSessionFile was asked
 }
 
 type titleReplay struct {
@@ -589,7 +590,8 @@ type titleReplay struct {
 
 func (a *titleReplayAdapter) Name() string { return a.name }
 func (a *titleReplayAdapter) Detect() bool { return false }
-func (a *titleReplayAdapter) FindSessionFile(adapters.SessionLookup) (string, error) {
+func (a *titleReplayAdapter) FindSessionFile(lookup adapters.SessionLookup) (string, error) {
+	a.lookups = append(a.lookups, lookup)
 	if a.findErr != nil {
 		return "", a.findErr
 	}

@@ -17,6 +17,7 @@ var SupportedAgents = map[string]bool{
 	string(agentx.AgentTypePi):         true,
 	string(agentx.AgentTypeOMP):        true,
 	string(agentx.AgentTypeGoose):      true,
+	string(AgentTypeAntigravity):       true,
 }
 
 // CanonicalAgentType normalizes display names and legacy aliases to canonical agent type slugs.
@@ -39,6 +40,8 @@ func CanonicalAgentType(agentType string) string {
 		return string(agentx.AgentTypeOMP)
 	case "goose":
 		return string(agentx.AgentTypeGoose)
+	case "antigravity", "agy", "antigravity-cli", "antigravity cli":
+		return string(AgentTypeAntigravity)
 	}
 
 	// If the input is a display name from registry (e.g., "Cursor"), map to slug.
@@ -83,7 +86,7 @@ func ClassifyAgentTier(agentType string) AgentTier {
 	// hooks. It is strictly ahead of Codex on SessionEnd (which Codex lacks) and
 	// strictly behind everything else here on compaction — Goose fires no
 	// compaction event, so primed context does not survive a Goose compaction.
-	case string(agentx.AgentTypeCodex), string(agentx.AgentTypeGemini), string(agentx.AgentTypeGoose):
+	case string(agentx.AgentTypeCodex), string(agentx.AgentTypeGemini), string(agentx.AgentTypeGoose), string(AgentTypeAntigravity):
 		return TierSilver
 	case string(agentx.AgentTypeAmp), string(agentx.AgentTypeOpenCode), string(agentx.AgentTypePi), string(agentx.AgentTypeOMP):
 		return TierBronze

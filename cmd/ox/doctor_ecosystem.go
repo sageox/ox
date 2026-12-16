@@ -11,6 +11,7 @@ import (
 	"github.com/sageox/ox/internal/auth"
 	"github.com/sageox/ox/internal/endpoint"
 	"github.com/sageox/ox/internal/logger"
+	"github.com/sageox/ox/internal/upgrade"
 	"github.com/sageox/ox/internal/useragent"
 	"github.com/sageox/ox/internal/version"
 )
@@ -63,10 +64,40 @@ func checkForUpdates() checkResult {
 	}
 }
 
-// getLatestGitHubRelease fetches the latest release version from GitHub
+// Like scripts/install.sh, read the public release redirect first. Shared IPs
+// can exhaust GitHub's anonymous API quota. Never follow the redirect or use
+// its destination as a download URL.
+func latestReleaseRedirect(ctx context.Context) string {
+	const releases = "https://github.com/sageox/ox/releases/"
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, releases+"latest", nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", useragent.String())
+	client := http.Client{
+		Timeout:       500 * time.Millisecond, // reserve half the deadline for the API
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	v, ok := strings.CutPrefix(resp.Header.Get("Location"), releases+"tag/v")
+	if resp.StatusCode != http.StatusFound || !ok || !upgrade.IsValidVersion(v) {
+		return ""
+	}
+	return "v" + v
+}
+
+// getLatestGitHubRelease shares one deadline across the redirect and API fallback.
 func getLatestGitHubRelease() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
 	defer cancel()
+
+	if tag := latestReleaseRedirect(ctx); tag != "" {
+		return tag, nil
+	}
 
 	url := "https://api.github.com/repos/sageox/ox/releases/latest"
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
@@ -90,6 +121,10 @@ func getLatestGitHubRelease() (string, error) {
 
 	logger.LogHTTPResponse("GET", url, resp.StatusCode, duration)
 
+	if resp.StatusCode == http.StatusTooManyRequests ||
+		(resp.StatusCode == http.StatusForbidden && resp.Header.Get("X-RateLimit-Remaining") == "0") {
+		return "", fmt.Errorf("GitHub API rate limit exceeded (HTTP %d), try again later", resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("github api returned %d", resp.StatusCode)
 	}

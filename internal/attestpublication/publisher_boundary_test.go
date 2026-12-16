@@ -1,6 +1,7 @@
 package attestpublication
 
 import (
+	"archive/zip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/aws/smithy-go"
+	"github.com/sageox/ox/internal/secretguard"
 )
 
 const boundaryRunID = "bdd_00000000-0000-7000-8000-000000000001"
@@ -158,6 +160,295 @@ func TestPublisherBoundaryRejectsUnusableJournal(t *testing.T) {
 	}
 }
 
+// Failure prevented: required identifier fields must not make clean runs unpublishable.
+func TestPublisherBoundaryPublishesCleanArchive(t *testing.T) {
+	for _, mode := range []string{"fresh", "resume", "package"} {
+		t.Run(mode, func(t *testing.T) {
+			export, output := testExport(t), t.TempDir()
+			pkg, err := BuildPackage(export, filepath.Join(output, "attest-run.zip"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			journalPath := filepath.Join(output, "attest-upload.json")
+			if mode == "resume" {
+				journal, err := NewPendingJournal(pkg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := SaveJournal(journalPath, journal); err != nil {
+					t.Fatal(err)
+				}
+				export = filepath.Join(t.TempDir(), "missing-export")
+			}
+			grant := boundaryGrant(pkg)
+			client := boundaryClient(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/runs"):
+					boundaryReply(t, w, boundaryRun(pkg, "uploading", &grant))
+				case strings.HasSuffix(r.URL.Path, "/completions"):
+					boundaryReply(t, w, boundaryRun(pkg, "published", nil))
+				default:
+					t.Errorf("unexpected request %s", r.URL.Path)
+					boundaryError(w, http.StatusNotFound)
+				}
+			})
+			transfer := &boundaryMultipart{}
+			publisher := Publisher{Control: client, Transfer: transfer}
+			var result PublishResult
+			if mode == "package" {
+				result, err = publisher.Publish(context.Background(), "repo_test", journalPath, pkg)
+			} else {
+				result, err = publisher.PublishExport(context.Background(), "repo_test", export, output)
+			}
+			if err != nil || result.Run.Status != "published" || !transfer.completed || len(transfer.parts) == 0 {
+				t.Fatalf("clean fixture did not publish: run=%+v err=%v", result.Run, err)
+			}
+			if result.Package.ArchiveSHA256 != pkg.ArchiveSHA256 || result.Package.Run.Corpus.Key != "payments" {
+				t.Fatal("secret scan changed the published archive or its identity")
+			}
+		})
+	}
+}
+
+// Failure prevented: neither new publications nor journaled resumes may send
+// credentials, even when the producer export has since been cleaned.
+func TestPublisherBoundaryRejectsArchiveSecrets(t *testing.T) {
+	secret := "oxb_" + strings.Repeat("Ab3zQ9", 6)
+	for _, mode := range []string{"fresh", "resume", "package"} {
+		for _, evidence := range []struct {
+			name, content string
+			mutate        func(map[string]any)
+		}{
+			{name: "evidence.bin", content: "\x00" + secret + "\x00"},
+			{name: "credentials.p12", content: "opaque binary"},
+			{name: "context.json", content: `{"key":"opaque-credential"}`},
+			{name: "corpus-key", mutate: func(run map[string]any) {
+				run["corpus"].(map[string]any)["key"] = secret
+				for _, capability := range run["corpus"].(map[string]any)["capabilities"].([]any) {
+					for _, feature := range capability.(map[string]any)["features"].([]any) {
+						feature.(map[string]any)["scenarios"] = []any{}
+						feature.(map[string]any)["rules"] = []any{}
+					}
+				}
+				run["outcomes"] = []any{}
+			}},
+			{name: "capability-key", mutate: func(run map[string]any) {
+				run["corpus"].(map[string]any)["capabilities"].([]any)[0].(map[string]any)["key"] = secret
+			}},
+			{name: "extension-key", mutate: func(run map[string]any) {
+				run["extensions"] = map[string]any{"key": "opaque-credential"}
+			}},
+			{name: "extension-scenario-key", mutate: func(run map[string]any) {
+				run["extensions"] = map[string]any{"scenario_key": "opaque-credential"}
+			}},
+		} {
+			t.Run(mode+"/"+evidence.name, func(t *testing.T) {
+				export, output := testExport(t), t.TempDir()
+				if evidence.mutate != nil {
+					mutateBoundaryRun(t, export, evidence.mutate)
+				} else if err := os.WriteFile(filepath.Join(export, "report", evidence.name), []byte(evidence.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				journalPath := filepath.Join(output, "attest-upload.json")
+				var pkg Package
+				var err error
+				if mode != "fresh" {
+					pkg, err = BuildPackage(export, filepath.Join(output, "attest-run.zip"))
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if mode == "resume" {
+					journal, err := NewPendingJournal(pkg)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := SaveJournal(journalPath, journal); err != nil {
+						t.Fatal(err)
+					}
+					export = testExport(t) // Only the journaled ZIP still contains the secret.
+				}
+				client := boundaryClient(t, func(w http.ResponseWriter, _ *http.Request) {
+					t.Error("unsafe archive reached the API")
+					boundaryError(w, http.StatusForbidden)
+				})
+				transfer := &fakeMultipart{}
+				publisher := Publisher{Control: client, Transfer: transfer}
+				if mode == "package" {
+					_, err = publisher.Publish(context.Background(), "repo_test", journalPath, pkg)
+				} else {
+					_, err = publisher.PublishExport(context.Background(), "repo_test", export, output)
+				}
+				var refused *secretguard.RefusedError
+				if !errors.As(err, &refused) {
+					t.Fatalf("got %v, want secret guard refusal", err)
+				}
+				if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "opaque-credential") || strings.Contains(err.Error(), evidence.name) {
+					t.Fatal("refusal exposed archive content or entry name")
+				}
+				if transfer.completed || len(transfer.parts) != 0 {
+					t.Fatal("unsafe archive reached multipart upload")
+				}
+			})
+		}
+	}
+}
+
+func TestRunSecretScanContent(t *testing.T) {
+	for _, fixture := range []string{"run-all-outcomes.json", "run-bare-rule.json"} {
+		t.Run(fixture, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join("contract/testdata/conformance/valid", fixture))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := strings.NewReplacer(`"key"`, `"identifier"`, `"scenario_key"`, `"identifier"`).Replace(string(raw))
+			for _, content := range []string{
+				string(raw),
+				strings.NewReplacer(`"key"`, `"\u006bey"`, `"scenario_key"`, `"scenario_\u006bey"`).Replace(string(raw)),
+			} {
+				scanned, err := runSecretScanContent([]byte(content))
+				if err != nil || string(scanned) != want {
+					t.Fatalf("scan copy changed more than identifier field names: %v", err)
+				}
+				if err := secretguard.ValidateContent(runFilename, scanned); err != nil {
+					t.Fatalf("clean run refused: %v", err)
+				}
+			}
+			secret := "oxb_" + strings.Repeat("Ab3zQ9", 6)
+			// Keep the earlier duplicate's bytes even though JSON decoding uses the last value.
+			duplicate := strings.Replace(string(raw), `"source_run_id":`, `"source_run_id":"`+secret+`","source_run_id":`, 1)
+			scanned, err := runSecretScanContent([]byte(duplicate))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(scanned), secret) || secretguard.ValidateContent(runFilename, scanned) == nil {
+				t.Fatal("scan copy lost a credential in a duplicate field")
+			}
+		})
+	}
+	invalid := `{"schema_version":"credential-bearing-invalid-version"}`
+	if _, err := runSecretScanContent([]byte(invalid)); err == nil || strings.Contains(err.Error(), "credential-bearing-invalid-version") {
+		t.Fatalf("invalid schema was accepted or exposed content: %v", err)
+	}
+}
+
+// Failure prevented: archive secret scanning must fail closed on unreadable
+// files, corrupt archives, canceled contexts, and schema-invalid run documents.
+func TestValidateArchiveSecretsFailsClosed(t *testing.T) {
+	t.Run("closed-file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "closed.zip")
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Close()
+		if err := validateArchiveSecrets(context.Background(), f); err == nil {
+			t.Fatal("expected error for closed archive handle")
+		}
+	})
+
+	t.Run("corrupt-zip", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "corrupt.zip")
+		if err := os.WriteFile(path, []byte("not a zip"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := validateArchiveSecrets(context.Background(), f); err == nil {
+			t.Fatal("expected error for corrupt archive")
+		}
+	})
+
+	t.Run("canceled-context", func(t *testing.T) {
+		pkg := testPackage(t)
+		f, err := os.Open(pkg.ArchivePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := validateArchiveSecrets(ctx, f); !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("invalid-run-json-in-archive", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "invalid-run.zip")
+		out, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zw := zip.NewWriter(out)
+		w, err := zw.Create(runFilename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(`{"schema_version":"bad"}`)); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := out.Close(); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := validateArchiveSecrets(context.Background(), f); err == nil || !strings.Contains(err.Error(), "invalid Attest run document") {
+			t.Fatalf("got %v, want invalid Attest run document error", err)
+		}
+	})
+
+	t.Run("corrupt-entry-payload", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "corrupt-entry.zip")
+		out, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zw := zip.NewWriter(out)
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: "report/data.txt", Method: zip.Deflate})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(strings.Repeat("payload-", 64))); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := out.Close(); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Corrupt the deflated stream right after the local file header + filename.
+		raw[30+len("report/data.txt")] ^= 0xff
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := validateArchiveSecrets(context.Background(), f); err == nil || !strings.Contains(err.Error(), "read archive entry for secret scan") {
+			t.Fatalf("got %v, want read archive entry error", err)
+		}
+	})
+}
+
 // Failure prevented: API outages during resume must preserve the journal for the next invocation.
 func TestPublisherBoundaryResumeControlFailuresPreserveJournal(t *testing.T) {
 	for _, state := range []string{"pending", "uploading", "completed"} {
@@ -175,6 +466,10 @@ func TestPublisherBoundaryResumeControlFailuresPreserveJournal(t *testing.T) {
 				}
 			}
 			journal.Completed = state == "completed"
+			// A journal already bound to this destination. One without a
+			// destination is rewritten once on resume to adopt it, which is
+			// covered separately and is not the loss this test guards.
+			journal.RepoID = "repo_test"
 			path := filepath.Join(t.TempDir(), "journal.json")
 			if err := SaveJournal(path, journal); err != nil {
 				t.Fatal(err)

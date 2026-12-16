@@ -75,12 +75,22 @@ func (s TailStats) AllLinesFailedToParse() bool {
 
 // TailJSONLWithStats is TailJSONL plus the read counts.
 func TailJSONLWithStats(path string, offset int64, parse LineParser) ([]adapterprotocol.RawEntry, int64, TailStats, error) {
-	return tailJSONL(path, offset, parserAt(parse), nil)
+	return tailJSONL(path, offset, parserAt(parse), nil, -1)
+}
+
+// TailJSONLThrough reads as if the file ended at the given byte offset.
+// The returned cursor still counts skipped records, but never partial ones.
+func TailJSONLThrough(path string, offset, end int64, parse LineParser) ([]adapterprotocol.RawEntry, int64, error) {
+	if end < offset || offset < 0 {
+		return nil, offset, errors.New("invalid JSONL range")
+	}
+	entries, next, _, err := tailJSONL(path, offset, parserAt(parse), nil, end)
+	return entries, next, err
 }
 
 // TailJSONLAt is TailJSONL with a parser that learns each record's position.
 func TailJSONLAt(path string, offset int64, parse LineParserAt) ([]adapterprotocol.RawEntry, int64, error) {
-	entries, newOffset, _, err := tailJSONL(path, offset, parse, nil)
+	entries, newOffset, _, err := tailJSONL(path, offset, parse, nil, -1)
 	return entries, newOffset, err
 }
 
@@ -107,13 +117,13 @@ func TailJSONLUntilAt(path string, offset int64, parse LineParserAt, fits func([
 	if fits == nil {
 		return nil, offset, errors.New("TailJSONLUntil requires a fits check")
 	}
-	entries, newOffset, _, err := tailJSONL(path, offset, parse, fits)
+	entries, newOffset, _, err := tailJSONL(path, offset, parse, fits, -1)
 	return entries, newOffset, err
 }
 
 // tailJSONL is TailJSONLWithStats with an optional fits check; a nil one reads
 // every complete record, which is what TailJSONL promises.
-func tailJSONL(path string, offset int64, parse LineParserAt, fits func([]adapterprotocol.RawEntry) bool) ([]adapterprotocol.RawEntry, int64, TailStats, error) {
+func tailJSONL(path string, offset int64, parse LineParserAt, fits func([]adapterprotocol.RawEntry) bool, end int64) ([]adapterprotocol.RawEntry, int64, TailStats, error) {
 	var stats TailStats
 	if parse == nil {
 		return nil, offset, stats, errors.New("TailJSONL requires a line parser")
@@ -145,11 +155,15 @@ func tailJSONL(path string, offset int64, parse LineParserAt, fits func([]adapte
 		}
 	}
 
+	var source io.Reader = f
+	if end >= 0 {
+		source = io.LimitReader(f, end-offset)
+	}
 	var (
 		entries  []adapterprotocol.RawEntry
 		consumed = offset
 		start    = offset
-		reader   = bufio.NewReaderSize(f, 64*1024)
+		reader   = bufio.NewReaderSize(source, 64*1024)
 	)
 
 	for {

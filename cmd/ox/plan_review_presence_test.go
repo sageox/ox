@@ -40,12 +40,18 @@ type fakePresence struct {
 	mu        sync.Mutex
 	refuse    int       // answer every join with this status, when set
 	refuseSel bool      // refuse every move carrying sel, as a service from before selections does
+	throttle  int       // answer this many next moves with 429, as a service over its move rate does
 	refused   int       // moves refused for carrying sel
 	refusedAt time.Time // when the last of them came
 	conns     map[string]*fakeConn
 	seq       int
 	joins     int
 	moves     []fakeMove
+
+	// refuseStamp refuses every pointer carrying t or trail, as a service
+	// from before stamps that refuses fields it does not know does
+	refuseStamp    bool
+	refusedStamped int // moves refused for a stamp
 }
 
 type fakePerson struct{ name, user string }
@@ -180,6 +186,20 @@ func (f *fakePresence) move(w http.ResponseWriter, r *http.Request) {
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil || body.At == nil {
 		http.Error(w, "at", http.StatusBadRequest)
+		return
+	}
+	var stamp struct {
+		T     json.RawMessage `json:"t"`
+		Trail json.RawMessage `json:"trail"`
+	}
+	if f.refuseStamp && json.Unmarshal(body.At, &stamp) == nil && (stamp.T != nil || stamp.Trail != nil) {
+		f.refusedStamped++
+		http.Error(w, `invalid request body: json: unknown field "t"`, http.StatusBadRequest)
+		return
+	}
+	if f.throttle > 0 {
+		f.throttle--
+		http.Error(w, "rate limit", http.StatusTooManyRequests)
 		return
 	}
 	if f.refuseSel && body.Sel != nil {
@@ -392,6 +412,78 @@ func TestReviewLoop_PresenceRelaysTheRoomBothWays(t *testing.T) {
 	nextEvent(t, avery, "closing the page leaving the room", func(e sseEvent) bool { return e.name == "leave" && e.data["id"] == self })
 }
 
+// stamped is a pointer over h1234abcd carrying the stamp fields given, as
+// JSON members without braces.
+func stamped(fields string) string {
+	return `{"anchor":"h1234abcd","x":0.5,"y":0.5,` + fields + `}`
+}
+
+// trailOf is a well-formed trail of n samples.
+func trailOf(n int) string {
+	samples := make([]string, n)
+	for i := range samples {
+		samples[i] = fmt.Sprintf("[0.1,0.5,%d]", (n-i)*20)
+	}
+	return "[" + strings.Join(samples, ",") + "]"
+}
+
+// TestReviewLoop_PresenceRelaysStamps sends a stamped pointer each way
+// between a local review page and a hosted viewer: the page's to the room,
+// and the viewer's to the page, once well formed and once not.
+// Failure prevented: the review server refuses, reshapes or drops a stamp
+// (t and trail inside at), so pointers between a local reviewer and a hosted
+// one hop between sends instead of playing back; or a service that relays a
+// malformed stamp costs the page a peer's cursor instead of its playback.
+func TestReviewLoop_PresenceRelaysStamps(t *testing.T) {
+	fake, base := newFakePresence(t, presenceTestPlan, map[string]fakePerson{"tok-devon": {"Devon", "u-devon"}, "tok-avery": {"Avery", "u-avery"}})
+	review, _ := presenceReview(t, base, "tok-devon")
+	avery, _ := sseStream(t, roomURL(base)+"?revision="+presenceTestRevision, "tok-avery")
+	nextEvent(t, avery, "Avery's welcome", func(e sseEvent) bool { return e.name == "welcome" })
+	page, _ := pageEvents(t, review.URL, "page-devon-1")
+	nextEvent(t, page, "the page's welcome", presenceOf("welcome"))
+
+	// x and y of a sample are not range-checked: they are fractions of the
+	// element under the pointer, as at's own are, and the receiver decides
+	mine := stamped(`"t":1734300000123.4,"trail":[[0.1,0.5,60],[-0.25,1.5,40],[0.4,0.5,20]]`)
+	if code := pointerPOST(t, review.URL, "page-devon-1", mine); code != http.StatusNoContent {
+		t.Fatalf("a stamped pointer: HTTP %d", code)
+	}
+	waitFor(t, "the stamped pointer to reach the room", func() bool { _, m := fake.count(); return len(m) == 1 })
+	if _, moves := fake.count(); !jsonEqual(t, moves[0].at, mine) {
+		t.Fatalf("the room must get the page's stamp as it was sent:\n got %s\nwant %s", moves[0].at, mine)
+	}
+	// and with the stamp gone, the next move carries none
+	if code := pointerPOST(t, review.URL, "page-devon-1", stamped(`"text":3`)); code != http.StatusNoContent {
+		t.Fatalf("an unstamped pointer: HTTP %d", code)
+	}
+	waitFor(t, "the unstamped pointer to reach the room", func() bool {
+		_, m := fake.count()
+		return len(m) == 2 && !strings.Contains(m[1].at, `"t"`) && !strings.Contains(m[1].at, "trail")
+	})
+
+	averyMoves := func(at string) map[string]any {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, roomURL(base)+"/"+peerID(t, fake, "Avery"), strings.NewReader(`{"at":`+at+`}`))
+		req.Header.Set("Authorization", "Bearer tok-avery")
+		if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("Avery's move: %v %v", resp, err)
+		}
+		seen := nextEvent(t, page, "Avery's pointer", func(e sseEvent) bool {
+			p, _ := e.data["peer"].(map[string]any)
+			return presenceOf("peer")(e) && p["name"] == "Avery" && p["at"] != nil
+		})
+		return seen.data["peer"].(map[string]any)["at"].(map[string]any)
+	}
+	theirs := stamped(`"t":88.5,"trail":[[0.2,0.5,30]]`)
+	if got, _ := json.Marshal(averyMoves(theirs)); !jsonEqual(t, string(got), theirs) {
+		t.Fatalf("the page must hear the hosted viewer's stamp as it was sent:\n got %s\nwant %s", got, theirs)
+	}
+	at := averyMoves(stamped(`"t":90,"trail":[[0.2,0.5,0]]`))
+	if _, ok := at["t"]; ok || at["trail"] != nil || at["anchor"] != "h1234abcd" {
+		t.Fatalf("a malformed stamp must cost the peer its playback, not its pointer: %v", at)
+	}
+}
+
 // jsonEqual reports whether two JSON documents hold the same value.
 func jsonEqual(t *testing.T, a, b string) bool {
 	t.Helper()
@@ -442,6 +534,16 @@ func TestReviewLoop_PresenceMovesAreCheckedAndScoped(t *testing.T) {
 		"a name of its own": {"secret", `{"key":"page-devon-1","at":` + good + `,"name":"Mallory"}`, http.StatusBadRequest},
 		"a field in at":     {"secret", `{"key":"page-devon-1","at":{"anchor":"h1234abcd","x":0.5,"y":0.5,"note":"hi"}}`, http.StatusBadRequest},
 		"off the element":   {"secret", `{"key":"page-devon-1","at":{"anchor":"h1234abcd","x":2,"y":0.5}}`, http.StatusBadRequest},
+		"a trail with no t": {"secret", `{"key":"page-devon-1","at":` + stamped(`"trail":[[0.1,0.5,40]]`) + `}`, http.StatusBadRequest},
+		"a t of words":      {"secret", `{"key":"page-devon-1","at":` + stamped(`"t":"soon"`) + `}`, http.StatusBadRequest},
+		"a null t":          {"secret", `{"key":"page-devon-1","at":` + stamped(`"t":null,"trail":[]`) + `}`, http.StatusBadRequest},
+		"a trail of words":  {"secret", `{"key":"page-devon-1","at":` + stamped(`"t":1,"trail":"left"`) + `}`, http.StatusBadRequest},
+		"a short sample":    {"secret", `{"key":"page-devon-1","at":` + stamped(`"t":1,"trail":[[0.1,0.5]]`) + `}`, http.StatusBadRequest},
+		"a long sample":     {"secret", `{"key":"page-devon-1","at":` + stamped(`"t":1,"trail":[[0.1,0.5,40,7]]`) + `}`, http.StatusBadRequest},
+		"a hole in one":     {"secret", `{"key":"page-devon-1","at":` + stamped(`"t":1,"trail":[[0.1,null,40]]`) + `}`, http.StatusBadRequest},
+		"a sample now":      {"secret", `{"key":"page-devon-1","at":` + stamped(`"t":1,"trail":[[0.1,0.5,0]]`) + `}`, http.StatusBadRequest},
+		"a sample too old":  {"secret", `{"key":"page-devon-1","at":` + stamped(`"t":1,"trail":[[0.1,0.5,1000.5]]`) + `}`, http.StatusBadRequest},
+		"too long a trail":  {"secret", `{"key":"page-devon-1","at":` + stamped(`"t":1,"trail":`+trailOf(presenceTrailMax+1)) + `}`, http.StatusBadRequest},
 		"words in sel":      {"secret", `{"key":"page-devon-1","at":null,"sel":{"start":{"anchor":"h1234abcd","text":0},"end":{"anchor":"h1234abcd","text":4},"quote":"retry"}}`, http.StatusBadRequest},
 		"half a selection":  {"secret", `{"key":"page-devon-1","at":null,"sel":{"start":{"anchor":"h1234abcd","text":0}}}`, http.StatusBadRequest},
 		"no open stream":    {"secret", `{"key":"page-avery-9","at":` + good + `}`, http.StatusNotFound},
@@ -534,6 +636,35 @@ func TestPresenceBridge_RejoinSendsOnlyTheCurrentPointer(t *testing.T) {
 	}
 }
 
+// TestPresenceBridge_ThrottledMoveSendsTheLatestPlaceAgain moves the pointer
+// once against a service that turns that move away for its rate.
+// Failure prevented: a service that allows fewer moves a second than ox sends
+// drops the place a pointer stopped at, and peers keep seeing it where it was.
+func TestPresenceBridge_ThrottledMoveSendsTheLatestPlaceAgain(t *testing.T) {
+	setPresenceTimings(t, 20*time.Millisecond, time.Hour, time.Hour)
+	fake, base := newFakePresence(t, presenceTestPlan, map[string]fakePerson{"tok-devon": {"Devon", "u-devon"}})
+	fake.mu.Lock()
+	fake.throttle = 2
+	fake.mu.Unlock()
+	review, _ := presenceReview(t, base, "tok-devon")
+	page, _ := pageEvents(t, review.URL, "page-devon-1")
+	nextEvent(t, page, "the page's welcome", presenceOf("welcome"))
+
+	last := `{"anchor":"h1234abcd","x":0.7,"y":0.5}`
+	if got := pointerPOST(t, review.URL, "page-devon-1", last); got != http.StatusNoContent {
+		t.Fatalf("move: HTTP %d", got)
+	}
+	waitFor(t, "the stopped pointer in the room", func() bool {
+		_, m := fake.count()
+		return len(m) == 1 && m[0].at == last
+	})
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.throttle != 0 {
+		t.Fatalf("both throttled answers must have been spent: %d left", fake.throttle)
+	}
+}
+
 // TestPresenceBridge_SelectionsFallBackOnAnOlderService selects words on a
 // page whose room is served by a service that refuses every move carrying
 // sel, as one from before selections does.
@@ -569,6 +700,55 @@ func TestPresenceBridge_SelectionsFallBackOnAnOlderService(t *testing.T) {
 	}
 	if gap := moves[0].when.Sub(fake.refusedAt); gap < presenceMoveEvery {
 		t.Fatalf("the pointer resent %v after the refused move; moves are at least %v apart", gap, presenceMoveEvery)
+	}
+}
+
+// TestPresenceBridge_StampsFallBackOnAnOlderService moves a stamped pointer,
+// then a stamped pointer with words selected, against a service from before
+// stamps, and one from before both stamps and selections.
+// Failure prevented: every stamped move is refused by a service that decodes
+// pointers strictly, so a local reviewer's cursor never reaches the room; or
+// the fallback drops the selection a service accepts along with the stamp it
+// refuses.
+func TestPresenceBridge_StampsFallBackOnAnOlderService(t *testing.T) {
+	sel := `{"start":{"anchor":"h1234abcd","text":0},"end":{"anchor":"h1234abcd","text":4}}`
+	for name, c := range map[string]struct {
+		refuseSel bool
+		wantSel   string
+	}{
+		"before stamps":                {false, sel},
+		"before stamps and selections": {true, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setPresenceTimings(t, 20*time.Millisecond, time.Hour, time.Hour)
+			fake, base := newFakePresence(t, presenceTestPlan, map[string]fakePerson{"tok-devon": {"Devon", "u-devon"}})
+			fake.mu.Lock()
+			fake.refuseStamp, fake.refuseSel = true, c.refuseSel
+			fake.mu.Unlock()
+			review, _ := presenceReview(t, base, "tok-devon")
+			page, _ := pageEvents(t, review.URL, "page-devon-1")
+			nextEvent(t, page, "the page's welcome", presenceOf("welcome"))
+
+			for i := 1; i <= 2; i++ {
+				bare := fmt.Sprintf(`{"anchor":"h1234abcd","x":0.%d,"y":0.5}`, i)
+				at := fmt.Sprintf(`{"anchor":"h1234abcd","x":0.%d,"y":0.5,"t":%d,"trail":[[0.1,0.5,20]]}`, i, 1000*i)
+				if code := reviewPOST(t, review.URL+"/presence", "secret", `{"key":"page-devon-1","at":`+at+`,"sel":`+sel+`}`); code != http.StatusNoContent {
+					t.Fatalf("stamped move %d: HTTP %d", i, code)
+				}
+				waitFor(t, fmt.Sprintf("stamped move %d in the room, without its stamp", i), func() bool {
+					_, m := fake.count()
+					return len(m) == i && m[i-1].at == bare && m[i-1].sel == c.wantSel
+				})
+			}
+			fake.mu.Lock()
+			defer fake.mu.Unlock()
+			if fake.refusedStamped != 1 {
+				t.Fatalf("an older service must be offered a stamp once per connection, then sent pointers without one: %d refused", fake.refusedStamped)
+			}
+			if want := map[bool]int{false: 0, true: 1}[c.refuseSel]; fake.refused != want {
+				t.Fatalf("the selection must be dropped only when the service refuses it too: %d refused, want %d", fake.refused, want)
+			}
+		})
 	}
 }
 
@@ -784,6 +964,51 @@ func TestPresence_SharedCases(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestPresence_AvatarCases runs the avatar cases every reader shares, through
+// the peer a service names.
+// Failure prevented: the review server hands the page a picture address the
+// package refuses (plain http, an inline image, one with credentials), or a
+// bad address costs a peer its cursor.
+func TestPresence_AvatarCases(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(packageDir, "..", "..", "pkg", "planreview", "testdata", "presence", "avatars.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases struct {
+		Valid   []string                   `json:"valid"`
+		Invalid map[string]json.RawMessage `json:"invalid"`
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	if len(cases.Valid) == 0 || len(cases.Invalid) == 0 {
+		t.Fatal("no cases")
+	}
+	peer := func(avatar json.RawMessage) []byte {
+		return []byte(`{"id":"c1","name":"Dana","user":"u1","revision":"r1","at":null,"avatar":` + string(avatar) + `}`)
+	}
+	for _, v := range cases.Valid {
+		quoted, _ := json.Marshal(v)
+		p, ok := parsePresencePeer(peer(quoted))
+		if !ok || string(p.Avatar) != v {
+			t.Errorf("valid avatar %q: kept=%v avatar=%q", v, ok, p.Avatar)
+		}
+	}
+	for name, v := range cases.Invalid {
+		// text it will not load, or no text at all: the avatar goes and the peer stays
+		p, ok := parsePresencePeer(peer(v))
+		if !ok {
+			t.Errorf("%s: a bad avatar cost the peer its place", name)
+		}
+		if p.Avatar != "" {
+			t.Errorf("%s: kept avatar %q", name, p.Avatar)
+		}
+		if out, _ := json.Marshal(p); bytes.Contains(out, []byte("avatar")) {
+			t.Errorf("%s: relayed an avatar field: %s", name, out)
+		}
 	}
 }
 

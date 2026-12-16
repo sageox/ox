@@ -53,6 +53,21 @@ func line(text string) string {
 	return `{"type":"message","text":"` + text + `"}` + "\n"
 }
 
+func TestTailJSONLThroughUsesAbsoluteEnd(t *testing.T) {
+	prefix, wanted, next := line("already read"), line("wanted"), line("next")
+	path := writeFile(t, prefix+wanted+next)
+	start := int64(len(prefix))
+	end := start + int64(len(wanted))
+	// The last record is complete on disk, but not in the snapshot.
+	entries, cursor, err := TailJSONLThrough(path, start, end+3, testParse)
+	if err != nil || cursor != end || len(entries) != 1 || entries[0].Content != "wanted" {
+		t.Fatalf("snapshot: entries=%v cursor=%d err=%v", entries, cursor, err)
+	}
+	if _, cursor, err := TailJSONLThrough(path, end, start, testParse); err == nil || cursor != end {
+		t.Fatalf("reversed range: cursor=%d err=%v", cursor, err)
+	}
+}
+
 func texts(entries []adapterprotocol.RawEntry) []string {
 	out := make([]string, 0, len(entries))
 	for _, e := range entries {

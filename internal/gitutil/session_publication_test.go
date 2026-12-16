@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/sageox/ox/internal/secretguard"
@@ -49,6 +50,15 @@ func TestCommittedSessionScanFreshnessAndPositiveControl(t *testing.T) {
 	require.NoError(t, ValidateSessionPublication(context.Background(), ledger))
 	freshSessionPublicationRules = func(context.Context) (*secretguard.RuleSet, error) { return nil, errors.New("catalog unavailable") }
 	require.ErrorContains(t, ValidateSessionPublication(context.Background(), ledger), "current session/plan rules required")
+}
+
+func TestCommittedSessionScanRefusesAtlassianToken(t *testing.T) {
+	useFreshFixtureRules(t)
+	token := "ATATT3" + strings.Repeat("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 3)
+	ledger := publicationLedger(t, "sessions/synthetic/raw.jsonl", `{"content":"`+token+`"}`+"\n")
+	err := ValidateSessionPublication(context.Background(), ledger)
+	require.ErrorContains(t, err, "committed session/plan content refused")
+	require.NotContains(t, err.Error(), token)
 }
 
 func TestCommittedSessionScanRejectsNewUpstreamFormat(t *testing.T) {

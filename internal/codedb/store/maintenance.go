@@ -10,6 +10,11 @@ import (
 	"time"
 )
 
+// DiffRetention is how long a commit keeps its diffs rows, which are also the
+// list of files it changed. Maintain deletes them for an older commit unless a
+// ref points at it.
+const DiffRetention = 90 * 24 * time.Hour
+
 // vacuumFreelistPercent is the share of the database file that must be free
 // pages before VACUUM is worth its cost. VACUUM rewrites every live page under
 // an exclusive lock (33 minutes observed on a 1.7 GB index), so it only runs
@@ -115,12 +120,12 @@ func (s *Store) maintain(ctx context.Context, now time.Time) (result Maintenance
 	result.StaleSymbolsCount = symbolsPruned
 	result.OrphanBlobsPruned = blobsPruned
 
-	// prune old diffs: diffs for commits older than 90 days that aren't
+	// prune old diffs: diffs for commits older than DiffRetention that aren't
 	// referenced by any ref (stale history)
 	if ctx.Err() != nil {
 		return result
 	}
-	cutoff := now.Add(-90 * 24 * time.Hour).Unix()
+	cutoff := now.Add(-DiffRetention).Unix()
 	res, err := s.db.ExecContext(ctx, `DELETE FROM diffs WHERE commit_id IN (
 		SELECT c.id FROM commits c
 		WHERE c.timestamp < ?

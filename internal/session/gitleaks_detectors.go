@@ -239,6 +239,16 @@ func DefaultExtraDetectors() []SecretPattern {
 
 		// --- Misc developer tools ---
 
+		// gitleaks: atlassian-api-token (standalone form). Capture only the
+		// token so the required trailing delimiter survives replacement.
+		{
+			Name:        "atlassian_standalone_api_token",
+			Pattern:     regexp.MustCompile(`(?i)\b(ATATT3[A-Za-z0-9_\-=]{186})(?:[\x60'"\s;]|\\[nr]|$)`),
+			SecretGroup: 1,
+			Redact:      "[REDACTED_ATLASSIAN_API_TOKEN]",
+			Keywords:    []string{"atatt3"},
+		},
+
 		// gitleaks: cloudflare-api-key (heuristic)
 		{
 			Name:     "cloudflare_api_token",

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -63,8 +64,16 @@ const (
 func ensureSageoxConfig(gitRoot string) configResult {
 	configPath := filepath.Join(gitRoot, ".sageox", "config.json")
 
+	// Validate both config files before creating or replacing JSON. Filesystem
+	// and YAML failures must not discard otherwise valid project settings.
+	cfg, err := config.LoadProjectConfig(gitRoot)
+	if err != nil && !errors.Is(err, config.ErrInvalidProjectConfigJSON) {
+		_ = doctor.SetNeedsDoctorHuman(gitRoot)
+		return configError
+	}
+
 	// check if file actually exists on disk
-	if _, err := os.Stat(configPath); os.IsNotExist(err) {
+	if _, statErr := os.Lstat(configPath); os.IsNotExist(statErr) {
 		// file doesn't exist - create it.
 		// Recover repo_id (and endpoint) from surviving local state if possible.
 		// This is the "init was reverted from git" path: the user ran 'ox init'
@@ -87,10 +96,9 @@ func ensureSageoxConfig(gitRoot string) configResult {
 		return configCreated
 	}
 
-	// file exists - load and check if it needs upgrade
-	cfg, err := config.LoadProjectConfig(gitRoot)
+	// file exists - check if it needs repair or upgrade
 	if err != nil {
-		// couldn't load existing file (likely corrupt JSON), try to recreate
+		// Only explicitly identified JSON content errors may be recreated.
 		defaultConfig := config.GetDefaultProjectConfig()
 		if err := config.SaveProjectConfig(gitRoot, defaultConfig); err != nil {
 			_ = doctor.SetNeedsDoctorHuman(gitRoot) // config corruption needs doctor
@@ -343,7 +351,7 @@ func runInit() error {
 	// find git root
 	gitRoot, err := repotools.FindRepoRoot(repotools.VCSGit)
 	if err != nil {
-		return fmt.Errorf("not a git repository\n\nox init links a git repository to SageOx. Run it inside the repo you want to link:\n  cd <repo>\n  ox init\n\nTo start a new repository here instead:\n  git init\n  git commit --allow-empty -m \"Initial commit\"\n  ox init")
+		return errkind.Errorf(errkind.Usage, "not a git repository\n\nox init links a git repository to SageOx. Run it inside the repo you want to link:\n  cd <repo>\n  ox init\n\nTo start a new repository here instead:\n  git init\n  git commit --allow-empty -m \"Initial commit\"\n  ox init")
 	}
 
 	// Validate explicit agent names before init changes repository files or makes
@@ -355,6 +363,12 @@ func runInit() error {
 		if err != nil {
 			return err
 		}
+	}
+
+	// Reject unsafe config paths before creating setup files or touching the
+	// index. Corrupt JSON remains repairable by ensureSageoxConfig below.
+	if _, err := config.LoadProjectConfig(gitRoot); err != nil && !errors.Is(err, config.ErrInvalidProjectConfigJSON) {
+		return fmt.Errorf("could not load project config: %w", err)
 	}
 
 	// A repo another machine already initialized and committed is joined, not
@@ -396,7 +410,7 @@ func runInit() error {
 	if initEndpointFlag != "" {
 		resolvedEndpoint := endpoint.NormalizeEndpoint(initEndpointFlag)
 		if resolvedEndpoint == "" {
-			return fmt.Errorf("invalid --endpoint value: %q", initEndpointFlag)
+			return errkind.Errorf(errkind.Usage, "invalid --endpoint value: %q", initEndpointFlag)
 		}
 		_ = os.Setenv(endpoint.EnvVar, resolvedEndpoint) // Setenv fails only on an invalid name
 		if !initQuiet {
@@ -613,33 +627,13 @@ func runInit() error {
 		slog.Debug("failed to resolve identities", "error", err)
 	}
 
-	// convert primary identity to repotools.GitIdentity for backward compatibility
-	var gitIdentity *repotools.GitIdentity
-	if identities != nil && identities.Primary != nil {
-		gitIdentity = &repotools.GitIdentity{
-			Email: identities.Primary.Email,
-			Name:  identities.Primary.Name,
-		}
-	}
-
-	// create .repo_<uuid> marker file only if none exists
-	if !markerAlreadyExists {
-		markerPath := filepath.Join(sageoxDir, ".repo_"+extractUUIDSuffix(repoID))
-		if err := createRepoMarker(sageoxDir, repoID, repoSalt, gitIdentity, fingerprint); err != nil {
-			cli.PrintWarning(fmt.Sprintf("Could not create repo marker: %v", err))
-		} else {
-			tracker.trackCreatedFile(markerPath)
-		}
-	}
-
 	// create or upgrade config.json
 	// This logic is shared with ox doctor --fix via ensureSageoxConfig()
 	configPath := filepath.Join(sageoxDir, "config.json")
-	// snapshot an existing config before ensureSageoxConfig upgrades it in
-	// place, or a refused registration keeps the upgrade (GH #2028)
-	// os.Stat like ensureSageoxConfig, so a dangling symlink counts as absent
-	_, statErr := os.Stat(configPath)
-	configExisted := statErr == nil
+	// snapshot an existing regular config before ensureSageoxConfig upgrades it
+	// in place, or a refused registration keeps the upgrade (GH #2028)
+	statInfo, statErr := os.Lstat(configPath)
+	configExisted := statErr == nil && statInfo.Mode().IsRegular()
 	if configExisted {
 		tracker.trackModifiedFile(configPath)
 	}
@@ -657,33 +651,57 @@ func runInit() error {
 			tracker.trackCreatedFile(configPath)
 		}
 	}
-	if !initQuiet && configResult == configError {
-		cli.PrintWarning("Could not update .sageox/config.json")
+	if configResult == configError {
+		delete(tracker.modifiedFiles, configPath)
+		tracker.rollback(initQuiet)
+		return errors.New("could not update .sageox/config.json")
 	}
 
 	// update config.json with repo_id and repo_remote_hashes only if changed
 	cfg, err := config.LoadProjectConfig(gitRoot)
 	if err != nil {
-		cli.PrintWarning(fmt.Sprintf("Could not load config: %v", err))
-	} else {
-		metadataChanged := false
+		delete(tracker.modifiedFiles, configPath)
+		tracker.rollback(initQuiet)
+		return fmt.Errorf("could not load project config: %w", err)
+	}
+	metadataChanged := false
 
-		// only update repo_id if not already set (preserve existing IDs)
-		if cfg.RepoID == "" {
-			cfg.RepoID = repoID
-			metadataChanged = true
+	// only update repo_id if not already set (preserve existing IDs)
+	if cfg.RepoID == "" {
+		cfg.RepoID = repoID
+		metadataChanged = true
+	}
+
+	// only update remote hashes if they changed
+	if !stringSlicesEqual(cfg.RepoRemoteHashes, repoRemoteHashes) {
+		cfg.RepoRemoteHashes = repoRemoteHashes
+		metadataChanged = true
+	}
+
+	if metadataChanged {
+		tracker.trackModifiedFile(configPath)
+		if err := config.SaveProjectConfig(gitRoot, cfg); err != nil {
+			if configResult == configPreserved {
+				delete(tracker.modifiedFiles, configPath)
+			}
+			tracker.rollback(initQuiet)
+			return fmt.Errorf("could not save project config: %w", err)
 		}
+	}
 
-		// only update remote hashes if they changed
-		if !stringSlicesEqual(cfg.RepoRemoteHashes, repoRemoteHashes) {
-			cfg.RepoRemoteHashes = repoRemoteHashes
-			metadataChanged = true
+	// create .repo_<uuid> marker file only after config writes succeed so a
+	// refused read-only config never leaves a stray marker behind
+	if !markerAlreadyExists {
+		markerID := repoID
+		if cfg.RepoID != "" && joinRepoIDPattern.MatchString(cfg.RepoID) {
+			markerID = cfg.RepoID
 		}
-
-		if metadataChanged {
-			tracker.trackModifiedFile(configPath)
-			if err := config.SaveProjectConfig(gitRoot, cfg); err != nil {
-				cli.PrintWarning(fmt.Sprintf("Could not save config: %v", err))
+		markerPath := filepath.Join(sageoxDir, ".repo_"+extractUUIDSuffix(markerID))
+		if _, err := os.Lstat(markerPath); errors.Is(err, os.ErrNotExist) {
+			if err := createRepoMarker(sageoxDir, markerID, repoSalt, identities, fingerprint); err != nil {
+				cli.PrintWarning(fmt.Sprintf("Could not create repo marker: %v", err))
+			} else {
+				tracker.trackCreatedFile(markerPath)
 			}
 		}
 	}
@@ -863,9 +881,7 @@ func runInit() error {
 		tracker.trackModifiedFile(devinConfig)
 	}
 
-	// The Codex adapter reports its hooks and command rules on every install,
-	// changed or not, so init stages them. A file that already existed must be
-	// restored, not deleted, if init fails after this point.
+	// Snapshot existing Codex files before the adapter can change them.
 	preexistingCodexFiles := snapshotPreexistingCodexFiles(tracker, gitRoot, selectedAgents)
 
 	// detect and install agent hooks
@@ -874,7 +890,7 @@ func runInit() error {
 	// GH #731: adapters that already returned absolute paths became
 	// <root><root>/.codex/hooks.json, and one such entry failed the whole
 	// `git add`, leaving even .claude/settings.json unstaged.
-	installedHooks := installAgentHooks(gitRoot, true, selectedAgents) // quiet — summarized below
+	installedHooks, stageOnly := installAgentHooks(gitRoot, true, selectedAgents) // quiet — summarized below
 	if selectedAgents["claude-code"] {
 		// user-scope Claude Code plugin, not a repo file: nothing to stage or roll back
 		ensureUsagePane(initQuiet)
@@ -925,7 +941,7 @@ func runInit() error {
 		preexisting[devinConfig] = true
 	}
 	trackCreatedHookFiles(tracker, installedHooks, preexisting)
-	for _, hookFile := range stageableInstalledPaths(gitRoot, installedHooks) {
+	for _, hookFile := range stageableInstalledPaths(gitRoot, slices.Concat(installedHooks, stageOnly)) {
 		// A pre-existing .devin/config.json the user keeps out of git may hold
 		// local secrets (e.g. mcpServers env): never force-add it.
 		if devinConfigExisted && hookFile == devinConfig && gitPathIsIgnoredRespectingIndex(gitRoot, devinConfig) {
@@ -1301,19 +1317,50 @@ func fetchAndSaveGitCredentials(client *api.RepoClient) error {
 
 // repoMarker represents the .sageox/.repo_<uuid> marker file contents
 type repoMarker struct {
-	RepoID      string                     `json:"repo_id"`
-	Type        string                     `json:"type"`
-	InitAt      string                     `json:"init_at"`
-	InitByEmail string                     `json:"init_by_email,omitempty"`
-	InitByName  string                     `json:"init_by_name,omitempty"`
-	RepoSalt    string                     `json:"repo_salt"`
-	Endpoint    string                     `json:"endpoint"` // SageOx endpoint URL
-	Fingerprint *repotools.RepoFingerprint `json:"fingerprint,omitempty"`
+	RepoID       string                     `json:"repo_id"`
+	Type         string                     `json:"type"`
+	InitAt       string                     `json:"init_at"`
+	InitByGitHub string                     `json:"init_by_github,omitempty"`
+	RepoSalt     string                     `json:"repo_salt"`
+	Endpoint     string                     `json:"endpoint"` // SageOx endpoint URL
+	Fingerprint  *repotools.RepoFingerprint `json:"fingerprint,omitempty"`
+}
+
+// A normalized GitHub URL could also be a local path like github.com/owner/repo.
+// Only accept unambiguous HTTPS and SSH forms with an owner and repository.
+var markerGitHubOrigin = regexp.MustCompile(`(?i)^(https://github\.com(:443)?/|ssh://git@github\.com(:22)?/|ssh://git@ssh\.github\.com:443/|git@github\.com:)[a-z0-9][a-z0-9-]*/\.*[a-z0-9_-][a-z0-9._-]*/?$`)
+
+// Git can rewrite a configured URL or push somewhere else. Require a single
+// origin with matching fetch and push URLs. These commands only read local config.
+func hasGitHubMarkerOrigin(root string) bool {
+	read := func(args ...string) (string, error) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		out, err := cmd.Output()
+		return strings.TrimSuffix(string(out), "\n"), err
+	}
+	origin, err := read("config", "--get-all", "remote.origin.url")
+	if err != nil || !markerGitHubOrigin.MatchString(origin) {
+		return false
+	}
+	if fetch, err := read("remote", "get-url", "--all", "origin"); err != nil || fetch != origin {
+		return false
+	}
+	if push, err := read("remote", "get-url", "--push", "--all", "origin"); err != nil || push != origin {
+		return false
+	}
+	// An absent pushurl inherits the fetch URL (git config exits 1).
+	push, err := read("config", "--get-all", "remote.origin.pushurl")
+	if err != nil {
+		var exit *exec.ExitError
+		return errors.As(err, &exit) && exit.ExitCode() == 1
+	}
+	return push == origin
 }
 
 // createRepoMarker creates the .sageox/.repo_<uuid> marker file
 // This file contains repository initialization metadata including fingerprint
-func createRepoMarker(sageoxDir, repoID, repoSalt string, gitIdentity *repotools.GitIdentity, fingerprint *repotools.RepoFingerprint) error {
+func createRepoMarker(sageoxDir, repoID, repoSalt string, identities *identity.ResolvedIdentities, fingerprint *repotools.RepoFingerprint) error {
 	// extract UUID portion from repo_id (everything after "repo_")
 	uuidPart := extractUUIDSuffix(repoID)
 
@@ -1329,10 +1376,11 @@ func createRepoMarker(sageoxDir, repoID, repoSalt string, gitIdentity *repotools
 		Fingerprint: fingerprint,
 	}
 
-	// add git identity if available
-	if gitIdentity != nil {
-		marker.InitByEmail = gitIdentity.Email
-		marker.InitByName = gitIdentity.Name
+	// Identity resolution considers all remotes. Only attribute this committed
+	// marker when the project's own origin is on GitHub.
+	if identities != nil && identities.GitHub != nil && identities.GitHub.Verified &&
+		hasGitHubMarkerOrigin(filepath.Dir(sageoxDir)) {
+		marker.InitByGitHub = identities.GitHub.Username
 	}
 
 	// marshal to JSON
@@ -1653,6 +1701,25 @@ func injectOxPrime(gitRoot string) ([]fileInjectionResult, error) {
 	} else if !agentsExists && (claudeIsRegularFile || claudeIsSymlink) {
 		if err := root.Symlink("CLAUDE.md", agentsPath); err == nil {
 			results = append(results, fileInjectionResult{file: "AGENTS.md", status: symlinkCreated})
+		}
+	}
+
+	// step 3: ask for murmurs in the same files
+	written, err := ensureMurmurSection(root)
+	if err != nil {
+		// not fatal: init must still stage the marker files written above
+		slog.Warn("add murmur section", "error", err)
+	}
+	for _, name := range written {
+		// init force-adds what it reports as changed. A gitignored file is
+		// private to this machine, and the section must not publish it.
+		if gitIgnoresPath(gitRoot, name) {
+			continue
+		}
+		for i := range results {
+			if results[i].file == name && results[i].status == alreadyPresent {
+				results[i].status = injectedUpgrade // init stages only what changed
+			}
 		}
 	}
 
@@ -2090,9 +2157,8 @@ func (t *initTracker) trackModifiedFile(absPath string) {
 	}
 }
 
-// forgetUnreportedSnapshots drops the snapshot of each pre-existing file that
-// the adapter did not report. Restoring it on rollback would overwrite edits the
-// user saved while init waited on a prompt, for a file init never touched.
+// Keep working-tree snapshots only for files the adapter wrote. Restoring
+// unchanged files would overwrite edits saved while init waited on a prompt.
 func (t *initTracker) forgetUnreportedSnapshots(installed []string, preexisting map[string]bool) {
 	reported := make(map[string]bool, len(installed))
 	for _, f := range installed {
@@ -2225,6 +2291,10 @@ func (t *initTracker) rollback(quiet bool) {
 		dirsToRollback = nil
 	}
 	if len(t.createdFiles) == 0 && len(dirsToRollback) == 0 && len(t.modifiedFiles) == 0 {
+		// An unchanged file may still have been staged.
+		if len(t.forceStage) > 0 || len(t.indexOnly) > 0 {
+			t.unstageAll(quiet)
+		}
 		return
 	}
 
@@ -2594,12 +2664,9 @@ func parseInitAgentsFlag(value string, externalAdapters []*adapters.ExternalAdap
 // installAgentHooks installs project-level hooks for selected AI coding agents.
 // Only agents present in selectedAgents are installed.
 //
-// Returns ABSOLUTE paths to files that exist inside gitRoot, normalized by
-// normalizeAdapterFilesWritten. Adapters report FilesWritten in whatever
-// convention they like (see the contract in pkg/adapterprotocol); callers
-// of this function get one that is safe to hand to git.
-func installAgentHooks(gitRoot string, quiet bool, selectedAgents map[string]bool) []string {
-	var installedHooks []string
+// Both lists contain verified absolute paths inside gitRoot. Only this run's
+// writes belong in working-tree rollback, even when init stages both lists.
+func installAgentHooks(gitRoot string, quiet bool, selectedAgents map[string]bool) (installedHooks, stageOnly []string) {
 
 	// install Claude Code hooks only if selected
 	if selectedAgents["claude-code"] {
@@ -2652,14 +2719,17 @@ func installAgentHooks(gitRoot string, quiet bool, selectedAgents map[string]boo
 		if ea.HasCapability(adapterprotocol.CapHookInstaller) && ea.Name() != "opencode" {
 			result, err := ea.InstallHooks(gitRoot, "project")
 			if err != nil {
-				if !quiet {
+				if !quiet || ea.Name() == "codex" {
 					cli.PrintWarning(fmt.Sprintf("Could not install %s hooks: %v", ea.Name(), err))
 				}
 			} else if result.Installed {
-				if !quiet {
+				if result.Warning != "" {
+					cli.PrintWarning(fmt.Sprintf("Installed %s hooks, but %s", ea.Name(), result.Warning))
+				} else if !quiet {
 					cli.PrintSuccess(fmt.Sprintf("Installed %s hooks", ea.Name()))
 				}
 				installedHooks = append(installedHooks, result.FilesWritten...)
+				stageOnly = append(stageOnly, result.StageOnly...)
 			}
 		}
 
@@ -2768,7 +2838,7 @@ func installAgentHooks(gitRoot string, quiet bool, selectedAgents map[string]boo
 	// install git commit hooks (prepare-commit-msg for trailers)
 	ensureGitCommitHooks(gitRoot, quiet)
 
-	return normalizeAdapterFilesWritten(gitRoot, installedHooks)
+	return normalizeAdapterFilesWritten(gitRoot, installedHooks), normalizeAdapterFilesWritten(gitRoot, stageOnly)
 }
 
 // normalizeAdapterFilesWritten turns adapter-reported FilesWritten entries

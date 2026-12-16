@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,13 +16,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A failed `ox init` must put things back. A Codex rules file init CREATED goes
-// away; one that ALREADY EXISTED is restored to its old bytes, never deleted.
-// Failure prevented: init fails after the adapter step and removes command
-// rules that were already working on this machine.
+// A failed init must restore the v1 prompt and any pre-existing hooks.
+// A fresh install must leave neither a rules file nor staged hooks behind.
 func TestInit_FailedRunKeepsCodexRulesThatExistedBefore(t *testing.T) {
 	adapterBin := buildCodexCaptureAdapter(t)
-	for name, preexisting := range map[string]bool{"created by this run": false, "existed before": true} {
+	previous, err := os.ReadFile(filepath.Join(findModuleRoot(t), "cmd", "ox-adapter-codex", "sageox-v1.rules"))
+	require.NoError(t, err)
+	for name, preexisting := range map[string]bool{"fresh": false, "migrated": true} {
 		t.Run(name, func(t *testing.T) {
 			repoRoot := t.TempDir()
 			gitInit := exec.Command("git", "init")
@@ -41,36 +42,50 @@ func TestInit_FailedRunKeepsCodexRulesThatExistedBefore(t *testing.T) {
 			t.Cleanup(func() { adapters.Unregister("codex") })
 
 			rules := filepath.Join(repoRoot, ".codex", "rules", "sageox.rules")
-			// the previous install's bytes: ours, but not byte-identical to the current file
-			previous := "# ox-managed: sageox-codex-rules v1\n# an older version of the rules\n"
 			hooks := filepath.Join(repoRoot, ".codex", "hooks.json")
 			userHooks := `{"hooks":{"PreToolUse":[{"matcher":"","hooks":[{"type":"command","command":"echo mine"}]}]}}` + "\n"
 			if preexisting {
 				require.NoError(t, os.MkdirAll(filepath.Dir(rules), 0o755))
-				require.NoError(t, os.WriteFile(rules, []byte(previous), 0o644))
+				require.NoError(t, os.WriteFile(rules, previous, 0o644))
 				require.NoError(t, os.WriteFile(hooks, []byte(userHooks), 0o644))
+				require.NoError(t, os.WriteFile(filepath.Join(repoRoot, ".gitignore"), []byte(".codex/hooks.json\n"), 0o644))
 			}
 
 			// the same steps runInit takes around the adapter install
 			tracker := newInitTracker(repoRoot)
 			existed := snapshotPreexistingCodexFiles(tracker, repoRoot, map[string]bool{"codex": true})
-			installed := installAgentHooks(repoRoot, true, map[string]bool{"codex": true})
+			installed, _ := installAgentHooks(repoRoot, true, map[string]bool{"codex": true})
+			tracker.forgetUnreportedSnapshots(installed, existed)
 			trackCreatedHookFiles(tracker, installed, existed)
-			require.Contains(t, installed, rules, "init stages what the adapter reports")
+			if preexisting {
+				require.Contains(t, installed, hooks)
+				require.Contains(t, installed, rules)
+				migrated, err := os.ReadFile(rules)
+				require.NoError(t, err)
+				require.NotContains(t, string(migrated), "prefix_rule")
+			} else {
+				require.NotContains(t, installed, rules)
+			}
 
 			// init stages what the adapter reports, before it registers with the server
-			tracker.trackForceStage(rules)
-			git(t, repoRoot, "add", "--force", "--", rules)
+			for _, path := range stageableInstalledPaths(repoRoot, installed) {
+				tracker.trackForceStage(path)
+			}
+			tracker.stageAll()
+			if preexisting {
+				assert.Equal(t, ".codex/rules/sageox.rules", git(t, repoRoot, "ls-files", "--", ".codex"),
+					"repairing a shared hooks file must not force-stage private handlers")
+			}
 
 			tracker.rollback(true)
 
-			staged := git(t, repoRoot, "ls-files", "--", ".codex/rules/sageox.rules")
-			assert.Empty(t, strings.TrimSpace(staged), "an aborted init must not leave the rules staged")
+			staged := git(t, repoRoot, "ls-files", "--", ".codex")
+			assert.Empty(t, strings.TrimSpace(staged), "an aborted init must not leave Codex files staged")
 
 			if preexisting {
 				got, err := os.ReadFile(rules)
 				require.NoError(t, err, "rollback must not delete a rules file that existed")
-				assert.Equal(t, previous, string(got))
+				assert.Equal(t, previous, got)
 				// the hooks file holds the user's own hooks too
 				gotHooks, err := os.ReadFile(hooks)
 				require.NoError(t, err, "rollback must not delete a hooks file that existed")
@@ -81,6 +96,50 @@ func TestInit_FailedRunKeepsCodexRulesThatExistedBefore(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A previous install left current files on disk. Edits saved while init waits
+// for confirmation must survive cancellation, even for a file staged by init.
+func TestInit_RollbackPreservesEditsToCurrentCodexFiles(t *testing.T) {
+	adapter := buildCodexCaptureAdapter(t)
+	previous, err := os.ReadFile(filepath.Join(findModuleRoot(t), "cmd", "ox-adapter-codex", "sageox-v1.rules"))
+	require.NoError(t, err)
+	repo := setupUninstallAllTest(t, nil)
+	t.Setenv("OX_ADAPTER_PATH", filepath.Dir(adapter))
+	adapters.Unregister("codex")
+	t.Cleanup(func() { adapters.Unregister("codex") })
+	hooks := filepath.Join(repo, ".codex", "hooks.json")
+	rules := filepath.Join(repo, ".codex", "rules", "sageox.rules")
+	require.NoError(t, os.MkdirAll(filepath.Dir(rules), 0o755))
+	require.NoError(t, os.WriteFile(rules, previous, 0o644))
+	require.NoError(t, installCodexHooks(false))
+
+	selected := map[string]bool{"codex": true}
+	tracker := newInitTracker(repo)
+	existed := snapshotPreexistingCodexFiles(tracker, repo, selected)
+	installed, stageOnly := installAgentHooks(repo, true, selected)
+	assert.NotContains(t, installed, hooks)
+	assert.NotContains(t, installed, rules)
+	require.ElementsMatch(t, []string{hooks, rules}, stageOnly)
+	tracker.forgetUnreportedSnapshots(installed, existed)
+	trackCreatedHookFiles(tracker, installed, existed)
+	for _, path := range stageableInstalledPaths(repo, slices.Concat(installed, stageOnly)) {
+		tracker.trackForceStage(path)
+	}
+	tracker.stageAll()
+	assert.Equal(t, ".codex/hooks.json\n.codex/rules/sageox.rules", git(t, repo, "ls-files", "--", ".codex"))
+
+	edits := map[string]string{hooks: `{"hooks":{}}`, rules: "# my policy\n"}
+	for path, edit := range edits {
+		require.NoError(t, os.WriteFile(path, []byte(edit), 0o644))
+	}
+	tracker.rollback(true)
+	for path, edit := range edits {
+		got, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, edit, string(got))
+	}
+	assert.Empty(t, git(t, repo, "ls-files", "--", ".codex"))
 }
 
 // A repository can point .codex/rules at a directory outside the checkout. The

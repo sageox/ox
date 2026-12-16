@@ -61,7 +61,12 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 
 	// Project: AGENTS.md marker block (idempotent).
 	agentsPath := resolveAgentsMDPath(p.RepoRoot)
-	existing, err := os.ReadFile(agentsPath)
+	root, err := os.OpenRoot(filepath.Dir(agentsPath))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	existing, err := root.ReadFile("AGENTS.md")
 	if err != nil && !os.IsNotExist(err) {
 		return nil, fmt.Errorf("failed to read AGENTS.md: %w", err)
 	}
@@ -73,7 +78,7 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 		} else {
 			newContent = strings.TrimRight(content, "\n") + "\n\n" + ampPrimeBlock + "\n"
 		}
-		if err := fileutil.AtomicWriteBytes(agentsPath, []byte(newContent), 0644); err != nil {
+		if err := fileutil.AtomicWriteBytesInRoot(root, "AGENTS.md", []byte(newContent), 0644); err != nil {
 			return nil, fmt.Errorf("failed to write AGENTS.md: %w", err)
 		}
 	}
@@ -106,7 +111,12 @@ func handleCheckHooks(p adapterprotocol.HookParams) (*adapterprotocol.CheckHooks
 	}
 
 	agentsPath := resolveAgentsMDPath(p.RepoRoot)
-	data, err := os.ReadFile(agentsPath)
+	root, err := os.OpenRoot(filepath.Dir(agentsPath))
+	if err != nil {
+		return &adapterprotocol.CheckHooksResponse{Installed: false, Scope: p.Scope}, nil
+	}
+	defer root.Close()
+	data, err := root.ReadFile("AGENTS.md")
 	if err != nil {
 		return &adapterprotocol.CheckHooksResponse{Installed: false, Scope: p.Scope}, nil
 	}
@@ -127,7 +137,12 @@ func handleUninstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.Uninst
 	// plugin is intentionally left in place — other repos on the same
 	// machine may still be using it.
 	agentsPath := resolveAgentsMDPath(p.RepoRoot)
-	data, err := os.ReadFile(agentsPath)
+	root, err := os.OpenRoot(filepath.Dir(agentsPath))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	data, err := root.ReadFile("AGENTS.md")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return &adapterprotocol.UninstallHooksResponse{Uninstalled: true}, nil
@@ -144,11 +159,11 @@ func handleUninstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.Uninst
 	}
 
 	if strings.TrimSpace(cleaned) == "" {
-		if err := os.Remove(agentsPath); err != nil {
+		if err := root.Remove("AGENTS.md"); err != nil {
 			return nil, fmt.Errorf("failed to remove empty AGENTS.md: %w", err)
 		}
 	} else {
-		if err := fileutil.AtomicWriteBytes(agentsPath, []byte(cleaned), 0644); err != nil {
+		if err := fileutil.AtomicWriteBytesInRoot(root, "AGENTS.md", []byte(cleaned), 0644); err != nil {
 			return nil, fmt.Errorf("failed to write AGENTS.md: %w", err)
 		}
 	}

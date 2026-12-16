@@ -272,7 +272,7 @@ func TestCompactionNeverOutlivesOrStallsItsCaller(t *testing.T) {
 			if storeHolds(t, store, "OxOld3") {
 				t.Error("the expired record must be compacted away by the time the read returns")
 			}
-			if leftovers, _ := filepath.Glob(store.Path() + ".tmp"); len(leftovers) > 0 {
+			if leftovers, _ := filepath.Glob(filepath.Join(filepath.Dir(store.Path()), ".agent-instances-*")); len(leftovers) > 0 {
 				t.Errorf("compaction left %v behind", leftovers)
 			}
 		})
@@ -1001,6 +1001,49 @@ func TestListFiltersExpired(t *testing.T) {
 	}
 }
 
+func TestListCompactionDoesNotFollowTempSymlink(t *testing.T) {
+	store := newTestStore(t)
+	expired := activeInstance("OxDead")
+	expired.ExpiresAt = time.Now().Add(-time.Hour)
+	if err := store.Add(expired); err != nil {
+		t.Fatalf("add expired: %v", err)
+	}
+
+	// A tracked symlink at the old temp path must not let compaction
+	// truncate a file outside the project.
+	target := filepath.Join(t.TempDir(), "auth.json")
+	const contents = `{"token":"keep-me"}`
+	if err := os.WriteFile(target, []byte(contents), 0600); err != nil {
+		t.Fatalf("write target: %v", err)
+	}
+	if err := os.Symlink(target, store.Path()+".tmp"); err != nil {
+		t.Fatalf("create temp symlink: %v", err)
+	}
+
+	instances, err := store.List()
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(instances) != 0 {
+		t.Errorf("expected no active instances, got %d", len(instances))
+	}
+
+	data, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read target: %v", err)
+	}
+	if string(data) != contents {
+		t.Errorf("compaction modified symlink target: got %q, want %q", data, contents)
+	}
+	data, err = os.ReadFile(store.Path())
+	if err != nil {
+		t.Fatalf("read store: %v", err)
+	}
+	if len(data) != 0 {
+		t.Errorf("expired instance was not compacted away: %s", data)
+	}
+}
+
 func TestShouldCompact(t *testing.T) {
 	store := newTestStore(t)
 
@@ -1288,5 +1331,101 @@ func TestSharedStoreConcurrentSessions(t *testing.T) {
 	}
 	if _, err := check.Get("OxLive"); err != nil {
 		t.Errorf("live instance lost: %v", err)
+	}
+}
+
+// TestStore_AddOrReprime_ConcurrentPrimesRegisterOnce: primes of one AI
+// coworker that run at the same time register it once, and every prime gets
+// the stored server session. Failure prevented: a duplicate instance, or a
+// prime handing out a server session the store does not hold (sageox/ox#2247).
+func TestStore_AddOrReprime_ConcurrentPrimesRegisterOnce(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const primes = 8
+	got := make([]*Instance, primes)
+	errs := make([]error, primes)
+	var wg sync.WaitGroup
+	for i := range primes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got[i], _, errs[i] = store.AddOrReprime(&Instance{
+				AgentID:         "OxRace",
+				ServerSessionID: fmt.Sprintf("srv_%d", i),
+				CreatedAt:       time.Now(),
+				ExpiresAt:       time.Now().Add(time.Hour),
+				PrimeCallCount:  1,
+			})
+		}()
+	}
+	wg.Wait()
+
+	stored, err := store.Get("OxRace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range primes {
+		if errs[i] != nil {
+			t.Fatalf("prime %d: %v", i, errs[i])
+		}
+		if got[i].ServerSessionID != stored.ServerSessionID {
+			t.Errorf("prime %d got server session %q, store holds %q: every prime gets the stored server session", i, got[i].ServerSessionID, stored.ServerSessionID)
+		}
+	}
+	all, err := store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 1 {
+		t.Errorf("one coworker, one instance: got %d instances", len(all))
+	}
+	if stored.PrimeCallCount != primes {
+		t.Errorf("prime count = %d, want %d", stored.PrimeCallCount, primes)
+	}
+}
+
+// TestStore_AddOrReprime_RefusesWhatItCannotRegister: an instance missing its
+// identity, or a store that cannot be locked or read, is refused with an
+// error and nothing is registered. Failure prevented: a prime registering an
+// AI coworker it cannot find again, or reporting one registered that is not.
+func TestStore_AddOrReprime_RefusesWhatItCannotRegister(t *testing.T) {
+	valid := func() *Instance {
+		return &Instance{AgentID: "OxAmp1", ServerSessionID: "srv-1", ExpiresAt: time.Now().Add(time.Hour)}
+	}
+	for _, tc := range []struct {
+		name  string
+		inst  func() *Instance
+		setup func(t *testing.T, s *Store) // a directory where a file is expected
+	}{
+		{"nil instance", func() *Instance { return nil }, nil},
+		{"no agent_id", func() *Instance { i := valid(); i.AgentID = ""; return i }, nil},
+		{"no server session", func() *Instance { i := valid(); i.ServerSessionID = ""; return i }, nil},
+		{"store lock unavailable", valid, func(t *testing.T, s *Store) {
+			if err := os.MkdirAll(s.instancesPath+".lock", 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"store unreadable", valid, func(t *testing.T, s *Store) {
+			if err := os.MkdirAll(s.instancesPath, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, err := NewStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.setup != nil {
+				tc.setup(t, store)
+			}
+			got, existed, err := store.AddOrReprime(tc.inst())
+			if err == nil || got != nil || existed {
+				t.Fatalf("AddOrReprime = %v, %v, %v; want refused", got, existed, err)
+			}
+		})
 	}
 }

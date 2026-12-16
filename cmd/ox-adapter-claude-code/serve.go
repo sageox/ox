@@ -31,7 +31,7 @@ func handleServe(srv *adapterruntime.Server) {
 	}
 
 	srv.OnFindSession(func(ctx context.Context, p adapterprotocol.FindSessionParams) (*adapterprotocol.FindSessionResult, error) {
-		sessionFile, offset, err := findSessionFile(p.RepoRoot, p.AgentID, p.Since, p.AgentSessionID)
+		sessionFile, offset, err := findSessionFile(p.RepoRoot, p.AgentID, p.Since, p.AgentSessionID, parseSessionSince(p.StartedAt))
 		if err != nil {
 			return nil, fmt.Errorf("session not found: %w", err)
 		}

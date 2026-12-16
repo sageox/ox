@@ -238,11 +238,13 @@ func TestRecoveryNeverWritesATitleReadDuringAnOpenPause(t *testing.T) {
 	require.NoError(t, os.MkdirAll(sessionDir, 0o700))
 	sourceDir := filepath.Join(home, ".codex", "sessions")
 	require.NoError(t, os.MkdirAll(sourceDir, 0o700))
+	projectRoot := t.TempDir()
 	source := filepath.Join(sourceDir, "native.jsonl")
-	require.NoError(t, os.WriteFile(source, bytes.Repeat([]byte("x"), 400), 0o600))
+	meta := []byte(codexMeta(projectRoot))
+	require.NoError(t, os.WriteFile(source, append(meta, bytes.Repeat([]byte("x"), 400-len(meta))...), 0o600))
 	pausedAt := after.Add(-time.Minute)
 	state := session.RecordingState{
-		AgentID: "OxPaused", AdapterName: "codex", WatchMode: "tail",
+		AgentID: "OxPaused", AdapterName: "codex", WatchMode: "tail", WorkspacePath: projectRoot,
 		SessionFile: source, SessionPath: sessionDir, ParentPID: 99999999,
 		StartedAt: after.Add(-time.Hour), SourceOffset: 300, EntryCount: 1, SuspendedAt: &pausedAt,
 		Lifecycle: []session.LifecycleEvent{{Action: session.LifecycleActionPause, At: pausedAt, Seq: 1}},
@@ -274,12 +276,15 @@ func TestRecoverySuppressesTheResultOfAMaskedCredentialCommand(t *testing.T) {
 		ToolInput: `{"command":"op item get vault-login --fields password --reveal"}`}
 	result := adapters.RawEntry{Timestamp: after, Role: adapterprotocol.RoleTool, ToolOutput: secret, CallID: "toolu_op"}
 	callLine := `{"type":"tool","tool_name":"Bash","call_id":"toolu_op","tool_input":"{\"command\":\"op item get vault-login --fields password --reveal\"}"}`
+	beforeStart := call
+	beforeStart.Timestamp = after.Add(-2 * time.Hour)
 	tests := map[string]struct {
 		captured string
 		read     []adapters.RawEntry
 	}{
 		"the call already captured": {captured: callLine + "\n", read: []adapters.RawEntry{result}},
 		"the call read now":         {read: []adapters.RawEntry{call, result}},
+		"the call before recording": {read: []adapters.RawEntry{beforeStart, result}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -298,11 +303,13 @@ func TestRecoverySuppressesTheResultOfAMaskedCredentialCommand(t *testing.T) {
 			require.NoError(t, os.MkdirAll(sessionDir, 0o700))
 			sourceDir := filepath.Join(home, ".codex", "sessions")
 			require.NoError(t, os.MkdirAll(sourceDir, 0o700))
+			projectRoot := t.TempDir()
 			source := filepath.Join(sourceDir, "native.jsonl")
-			require.NoError(t, os.WriteFile(source, bytes.Repeat([]byte("x"), 400), 0o600))
+			meta := []byte(codexMeta(projectRoot))
+			require.NoError(t, os.WriteFile(source, append(meta, bytes.Repeat([]byte("x"), 400-len(meta))...), 0o600))
 			pausedAt := after.Add(-2 * time.Minute)
 			state := session.RecordingState{
-				AgentID: "OxSecret", AdapterName: "codex", WatchMode: "tail",
+				AgentID: "OxSecret", AdapterName: "codex", WatchMode: "tail", WorkspacePath: projectRoot,
 				SessionFile: source, SessionPath: sessionDir, ParentPID: 99999999,
 				StartedAt: after.Add(-time.Hour), SourceOffset: 300, EntryCount: 1 + strings.Count(tt.captured, "\n"),
 				// the line after the public turn is the pause's
@@ -361,11 +368,13 @@ func TestRecoveryRestoresTheCheckpointsPendingCredentialCalls(t *testing.T) {
 		require.NoError(t, os.MkdirAll(sessionDir, 0o700))
 		sourceDir := filepath.Join(home, ".codex", "sessions")
 		require.NoError(t, os.MkdirAll(sourceDir, 0o700))
+		projectRoot := t.TempDir()
 		source := filepath.Join(sourceDir, "native.jsonl")
-		require.NoError(t, os.WriteFile(source, bytes.Repeat([]byte("x"), 400), 0o600))
+		meta := []byte(codexMeta(projectRoot))
+		require.NoError(t, os.WriteFile(source, append(meta, bytes.Repeat([]byte("x"), 400-len(meta))...), 0o600))
 		recPath, rawPath := filepath.Join(sessionDir, recordingMarker), filepath.Join(sessionDir, artifactRaw)
 		writeRecordingState(t, recPath, session.RecordingState{
-			AgentID: "OxCheckpoint", AdapterName: "codex", WatchMode: "tail",
+			AgentID: "OxCheckpoint", AdapterName: "codex", WatchMode: "tail", WorkspacePath: projectRoot,
 			SessionFile: source, SessionPath: sessionDir, ParentPID: 99999999,
 			StartedAt: now.Add(-time.Hour), CommandRedactionVersion: 1, Lifecycle: lifecycle,
 		})

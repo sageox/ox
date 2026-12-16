@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/sageox/ox/internal/session/adapters"
 )
 
 // --- A. List behavior ---
@@ -100,8 +102,116 @@ func TestAdapterRemove_RefusesBundled(t *testing.T) {
 	if err == nil {
 		t.Fatal("remove should refuse bundled adapters")
 	}
-	if !strings.Contains(err.Error(), "bundled") {
-		t.Errorf("error should mention 'bundled', got: %s", err.Error())
+	// the fixture's name holds "bundled" too, which a not-found error repeats
+	if !strings.Contains(err.Error(), "cannot remove bundled adapter") {
+		t.Errorf("error should come from the bundled guard, got: %s", err.Error())
+	}
+}
+
+// TestAdapterRemove_RefusesBundledReachedThroughAnEntry verifies remove refuses
+// a bundled adapter that discovery reached through an OX_ADAPTER_PATH entry
+// naming the ox directory indirectly. Discovery keeps such an entry as listed.
+// Failure prevented: the bundled check cleans "link/.." away or compares "."
+// with an absolute path, misses the ox directory, and the bundled binary is deleted.
+func TestAdapterRemove_RefusesBundledReachedThroughAnEntry(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symlink needs privileges on Windows")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Skip("cannot determine test executable path")
+	}
+	exeDir := filepath.Dir(exe)
+	child, err := os.MkdirTemp(exeDir, "link-target-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(child) })
+	checkout := t.TempDir()
+	if err := os.Symlink(child, filepath.Join(checkout, "link")); err != nil {
+		t.Fatal(err)
+	}
+	sep := string(filepath.Separator)
+
+	for _, tc := range []struct{ name, entry, cwd string }{
+		// not filepath.Join, which would clean the entry to the checkout
+		{"a symlink followed by ..", checkout + sep + "link" + sep + "..", ""},
+		{"the working directory", ".", exeDir},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binaryPath := createFakeAdapter(t, exeDir, "bundled-entry-test", "1.0.0", "session")
+			t.Cleanup(func() { os.Remove(binaryPath) })
+			t.Setenv("OX_ADAPTER_PATH", tc.entry)
+			if tc.cwd != "" {
+				t.Chdir(tc.cwd)
+			}
+			// the bundled directory lists the fixture too, and finding it
+			// there would pass this test without the entry
+			var found string
+			for _, a := range adapters.ListExternalAdapters() {
+				if a.Name == "bundled-entry-test" {
+					found = a.BinaryPath
+					break
+				}
+			}
+			if want := tc.entry + sep + "ox-adapter-bundled-entry-test"; found != want {
+				t.Fatalf("discovery should reach the adapter through the entry: got %q, want %q", found, want)
+			}
+
+			err := adapterRemoveCmd.RunE(adapterRemoveCmd, []string{"bundled-entry-test"})
+			if err == nil || !strings.Contains(err.Error(), "cannot remove bundled adapter") {
+				t.Errorf("remove should refuse a bundled adapter, got: %v", err)
+			}
+			if _, err := os.Stat(binaryPath); err != nil {
+				t.Errorf("bundled adapter should survive remove: %v", err)
+			}
+		})
+	}
+}
+
+// TestAdapterRemove_GuardsEveryBundledDir verifies remove refuses an adapter in
+// any bundled directory, including the real binary's directory behind a
+// symlinked launcher, and still removes one installed elsewhere.
+// Failure prevented: on macOS os.Executable returns the launcher as invoked, so
+// a guard comparing only its directory let remove delete an adapter beside the
+// real binary, one that ships with ox.
+func TestAdapterRemove_GuardsEveryBundledDir(t *testing.T) {
+	launcherDir, realDir, otherDir := t.TempDir(), t.TempDir(), t.TempDir()
+	// what adapters.BundledAdapterDirs returns for a symlinked launcher; see
+	// TestAdapterDirs_ResolvesSymlinkedExecutable
+	old := bundledAdapterDirs
+	bundledAdapterDirs = func() []string { return []string{launcherDir, realDir} }
+	t.Cleanup(func() { bundledAdapterDirs = old })
+
+	for _, tc := range []struct {
+		name, dir   string
+		wantRefused bool
+	}{
+		{"beside the real binary", realDir, true},
+		{"outside the bundled directories", otherDir, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binaryPath := createFakeAdapter(t, tc.dir, "guard-test", "1.0.0", "session")
+			t.Setenv("OX_ADAPTER_PATH", tc.dir)
+
+			err := adapterRemoveCmd.RunE(adapterRemoveCmd, []string{"guard-test"})
+			_, statErr := os.Stat(binaryPath)
+			if tc.wantRefused {
+				if err == nil || !strings.Contains(err.Error(), "cannot remove bundled adapter") {
+					t.Errorf("remove should refuse a bundled adapter, got: %v", err)
+				}
+				if statErr != nil {
+					t.Errorf("bundled adapter should survive remove: %v", statErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Errorf("remove should delete an adapter installed elsewhere: %v", err)
+			}
+			if !os.IsNotExist(statErr) {
+				t.Errorf("adapter installed elsewhere should be gone, stat: %v", statErr)
+			}
+		})
 	}
 }
 
@@ -249,6 +359,56 @@ func TestDeriveAdapterBinaryName(t *testing.T) {
 }
 
 // --- H. Verify adapter binary ---
+
+// TestAdapterVerify_UsesBundledSuite prevents checkout-controlled Go execution,
+// false success without protocol checks, and credential inheritance by checks.
+func TestAdapterVerify_UsesBundledSuite(t *testing.T) {
+	if testing.Short() {
+		t.Skip("adapter verification executes subprocesses")
+	}
+
+	dir := t.TempDir()
+	binary := createFakeAdapter(t, dir, "verify-test", "1.0.0", "session")
+	calls := filepath.Join(dir, "adapter-calls")
+	leak := filepath.Join(dir, "credential-leaked")
+	projectRan := filepath.Join(dir, "project-code-ran")
+	// This adapter is discoverable, but only implements info. All verification
+	// subprocesses record their invocation and flag any inherited credential.
+	script := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$1" >> %q
+if [ -n "$SAGEOX_TOKEN" ]; then printf leaked > %q; fi
+%s`, calls, leak, strings.TrimPrefix(fakeAdapterScript("verify-test", "1.0.0", "session"), "#!/bin/sh\n"))
+	if err := os.WriteFile(binary, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// A project-controlled go command pretends that its suite passed. The
+	// bundled runner must not invoke it, even when it is first on PATH.
+	if err := os.WriteFile(filepath.Join(dir, "go"), []byte(fmt.Sprintf("#!/bin/sh\nprintf ran > %q\nexit 0\n", projectRan)), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	t.Setenv("PATH", dir)
+	t.Setenv("OX_ADAPTER_PATH", dir)
+	t.Setenv("SAGEOX_TOKEN", "verify-test-secret")
+
+	if err := runAdapterVerify(adapterVerifyCmd, []string{"verify-test"}); err == nil {
+		t.Error("info-only adapter must fail the bundled compliance checks")
+	}
+	for _, path := range []string{projectRan, leak} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("unexpected project execution or credential inheritance: %s (stat: %v)", path, err)
+		}
+	}
+	got, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, subcommand := range []string{"detect\n", "--serve\n", "find-session\n"} {
+		if !strings.Contains(string(got), subcommand) {
+			t.Errorf("compliance check %q did not run; calls: %s", subcommand, got)
+		}
+	}
+}
 
 // TestVerifyAdapterBinary_InvalidBinary verifies verification rejects bad binaries.
 // Failure prevented: broken adapter gets installed without validation catching it.

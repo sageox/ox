@@ -23,6 +23,7 @@ type importJSONSession struct {
 	CoveredBy    string `json:"covered_by,omitempty"`
 	SessionName  string `json:"session_name"`
 	SessionID    string `json:"session_id"`
+	Summarizer   string `json:"summarizer,omitempty"`
 	Selected     bool   `json:"selected"`
 	// IncludedAborted: aborted by the coworker, ready only through --include-aborted.
 	IncludedAborted bool   `json:"included_aborted,omitempty"`
@@ -56,12 +57,16 @@ func importJSON(status string, dest importDestination, cands []*importCandidate,
 
 func jsonImportSession(c *importCandidate) importJSONSession {
 	s := c.Session
+	summarizer := ""
+	if c.Summarizer != "" && c.Summarizer != s.Agent {
+		summarizer = string(c.Summarizer)
+	}
 	return importJSONSession{
 		Agent: string(s.Agent), NativeID: s.NativeID,
 		StartedAt: s.StartedAt.Format("2006-01-02T15:04:05Z"), LastActivity: s.LastActivity.Format("2006-01-02T15:04:05Z"),
 		Messages: s.Messages(), SizeBytes: s.Size, Branch: s.Branch,
 		State: string(c.State), Reason: c.Reason, CoveredBy: c.Covered,
-		SessionName: c.Name, SessionID: c.SessionID, Selected: c.Selected, IncludedAborted: c.IncludedAborted,
+		SessionName: c.Name, SessionID: c.SessionID, Summarizer: summarizer, Selected: c.Selected, IncludedAborted: c.IncludedAborted,
 		Outcome: c.Outcome, Detail: c.Detail, URL: c.URL, Retry: c.Retry,
 	}
 }

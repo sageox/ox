@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/ledger"
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
@@ -491,4 +492,140 @@ func TestRunAgentPrime_RemindsOfHeldSessions(t *testing.T) {
 
 	require.NoError(t, os.RemoveAll(held.SessionPath))
 	assert.Empty(t, notices(prime()), "no reminder once none remain")
+}
+
+// Someone who turned murmurs off has to hear that from prime in every format,
+// because the committed AGENTS.md section asks for them. Buzz sessions get a
+// second request to publish, which must go quiet too.
+func TestRunAgentPrime_MurmurOptOut(t *testing.T) {
+	initializedE2E(t)
+	userConfig := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(userConfig, []byte("murmur_send: manual\n"), 0o600))
+	t.Setenv(config.EnvUserConfig, userConfig)
+	t.Setenv("ORCHESTRATOR_ENV", "buzz")
+
+	cmd := agentPrimeCmd
+	t.Cleanup(func() {
+		_ = cmd.Flags().Set("agent", "")
+		_ = cmd.Flags().Set("format", "")
+		_ = cmd.Flags().Set("text", "false")
+		cmd.SetOut(nil)
+		cmd.SetErr(nil)
+	})
+	prime := func(flag, value string) string {
+		var buf bytes.Buffer
+		cmd.SetOut(&buf)
+		cmd.SetErr(&buf)
+		require.NoError(t, cmd.Flags().Set("agent", "claude-code"))
+		require.NoError(t, cmd.Flags().Set("format", ""))
+		require.NoError(t, cmd.Flags().Set(flag, value))
+		require.NoError(t, runAgentPrime(cmd, nil))
+		return buf.String()
+	}
+
+	xml := prime("format", "xml")
+	assert.Contains(t, xml, "Murmuring is MANUAL")
+	assert.Contains(t, xml, "Running under Buzz")
+	assert.NotContains(t, xml, "Publish your own WIP")
+
+	assert.Contains(t, prime("text", "true"), "Murmuring is MANUAL")
+}
+
+// Conductor can launch Codex with Claude's session environment still set.
+// Even a complete project hooks file does not mean this client runs hooks.
+func TestConductorCodexPrimeWithInheritedClaudeSession(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses ps to identify the calling process")
+	}
+	bin := buildCodexCaptureAdapter(t)
+	root := primeLedgerFixture(t)
+	isolateAgentDetection(t)
+	isolateSessionMarkerDir(t)
+	t.Setenv("FEATURE_AUTH", "true")
+	t.Setenv("SAGEOX_TOKEN", "")
+	t.Setenv("AGENT_ENV", "")
+	t.Setenv("CONDUCTOR_WORKSPACE_NAME", "example")
+	t.Setenv("CLAUDECODE", "1")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "old-claude-session")
+	t.Setenv("CODEX_THREAD_ID", "codex-test-session")
+	t.Setenv("CODEX_HOME", filepath.Join(os.Getenv("HOME"), ".codex"))
+	t.Setenv("OX_ADAPTER_PATH", filepath.Dir(bin))
+	adapters.Unregister("codex")
+	t.Cleanup(func() { adapters.Unregister("codex") })
+	require.NoError(t, installCodexHooks(false))
+	require.True(t, hasCodexHooks(false))
+	source := writeCodexSessionFile(t, os.Getenv("HOME"), root)
+	require.NoError(t, WriteSessionMarker(&SessionMarker{
+		AgentID: "OxOld1", AgentSessionID: "old-claude-session", PrimedAt: time.Now(),
+	}))
+
+	// Simulate the nearest AI coworker process in either nesting order.
+	ps := filepath.Join(filepath.Dir(bin), "ps")
+	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	require.NoError(t, os.WriteFile(ps, []byte("#!/bin/sh\necho codex-x86_64-unknown-linux-musl\n"), 0o755))
+	require.Equal(t, "codex", string(currentSessionAgent().Type()))
+	require.NoError(t, os.WriteFile(ps, []byte("#!/bin/sh\necho codex\n"), 0o755))
+	t.Setenv("SAGEOX_AGENT_ID", "OxOld1")
+	require.Empty(t, resolveImplicitAgentID(), "must not control the inherited recording before prime")
+	withStdin(t, "", func() { primeWithHookAs(t, "", "", "") })
+	id, _ := nativeSessionAgentID(t, "codex-test-session")
+	require.NotEqual(t, "OxOld1", id)
+	state, err := session.LoadRecordingStateForAgent(root, id)
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	assert.Equal(t, "codex", state.AdapterName)
+	assert.Equal(t, "codex-test-session", state.AgentSessionID)
+	assert.Equal(t, "tail", state.WatchMode)
+	assert.Equal(t, source, state.SessionFile)
+	assert.Equal(t, id, resolveImplicitAgentID())
+
+	// An upgrade should repair an existing silent hook recording in place.
+	require.NoError(t, session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
+		s.WatchMode = "hook"
+		s.SourceOffset = 42
+	}))
+	withStdin(t, "", func() { primeWithHookAs(t, "", "", "") })
+	repaired, err := session.LoadRecordingStateForAgent(root, id)
+	require.NoError(t, err)
+	require.NotNil(t, repaired)
+	assert.Equal(t, "tail", repaired.WatchMode)
+	assert.Equal(t, state.SessionID, repaired.SessionID)
+	assert.Equal(t, state.StartedAt, repaired.StartedAt)
+	assert.EqualValues(t, 42, repaired.SourceOffset)
+
+	// A second chat can inherit this ID under the same app-server PID.
+	require.NoError(t, session.MarkExplicitPause(root, id, 1, session.PersonProcessOf(state)))
+	t.Setenv("SAGEOX_AGENT_ID", id)
+	t.Setenv("CODEX_THREAD_ID", "second-codex-thread")
+	require.Empty(t, resolveImplicitAgentID())
+	withStdin(t, "", func() { primeWithHookAs(t, "", "", "") })
+	other, _ := nativeSessionAgentID(t, "second-codex-thread")
+	require.NotEqual(t, id, other)
+	sibling, err := session.LoadRecordingStateForAgent(root, other)
+	require.NoError(t, err)
+	require.NotNil(t, sibling, "a paused sibling is not a launcher")
+	assert.Empty(t, sibling.ParentSessionID)
+	require.True(t, session.ClearExplicitPause(root, id))
+	t.Setenv("CODEX_THREAD_ID", "codex-test-session")
+
+	// While the watcher owns raw.jsonl, a Stop still counts the turn
+	// and an end that cannot drain leaves the tail for recovery.
+	ctx := &HookContext{AgentType: "codex", Phase: phaseStop, ProjectRoot: root, Marker: &SessionMarker{AgentID: id}}
+	require.NoError(t, fileutil.WithFileLock(t.Context(), filepath.Join(state.SessionPath, "raw.jsonl"), func() error {
+		require.NoError(t, handleStop(ctx))
+		ctx.Phase = phaseEnd
+		return handleEnd(ctx)
+	}))
+	ended, err := session.ReadRecordingStateFile(state.SessionPath)
+	require.NoError(t, err)
+	require.NotNil(t, ended)
+	assert.Equal(t, 1, ended.TurnCount)
+	assert.NotNil(t, ended.StoppedAt)
+	assert.True(t, ended.FinalDrainPending)
+
+	t.Setenv("SAGEOX_AGENT_ID", "")
+	require.NoError(t, os.WriteFile(ps, []byte("#!/bin/sh\necho claude\n"), 0o755))
+	for range 5 {
+		assert.Equal(t, "OxOld1", resolveImplicitAgentID())
+	}
 }

@@ -130,7 +130,7 @@ func (ea *ExternalAdapter) FindSessionFile(lookup SessionLookup) (string, error)
 	if err := lookup.Validate(); err != nil {
 		return "", fmt.Errorf("invalid session lookup: %w", err)
 	}
-	if err := adapterruntime.ValidateSessionSource(CanonicalAdapterName(ea.Name()), "", lookup.AgentSessionID); err != nil {
+	if err := adapterruntime.ValidateSessionSource(CanonicalAdapterName(ea.Name()), "", lookup.AgentSessionID, lookup.RepoRoot); err != nil {
 		return "", err
 	}
 	args := []string{
@@ -140,6 +140,9 @@ func (ea *ExternalAdapter) FindSessionFile(lookup SessionLookup) (string, error)
 	}
 	if lookup.AgentSessionID != "" {
 		args = append(args, "--agent-session-id", lookup.AgentSessionID)
+	}
+	if !lookup.StartedAt.IsZero() {
+		args = append(args, "--started-at", lookup.StartedAt.UTC().Format(time.RFC3339Nano))
 	}
 	out, err := ea.execOneShot("find-session", args...)
 	if err != nil {
@@ -154,7 +157,7 @@ func (ea *ExternalAdapter) FindSessionFile(lookup SessionLookup) (string, error)
 	if result.SessionFile == "" {
 		return "", ErrSessionNotFound
 	}
-	if err := adapterruntime.ValidateSessionSource(CanonicalAdapterName(ea.Name()), result.SessionFile, lookup.AgentSessionID); err != nil {
+	if err := adapterruntime.ValidateSessionSource(CanonicalAdapterName(ea.Name()), result.SessionFile, lookup.AgentSessionID, lookup.RepoRoot); err != nil {
 		return "", err
 	}
 	return result.SessionFile, nil
@@ -292,6 +295,19 @@ func (ea *ExternalAdapter) Watch(ctx context.Context, sessionPath string) (<-cha
 	return ch, nil
 }
 
+// ReadForRecording tells Codex where to stop pairing tool calls across the
+// recording boundary. Older adapters ignore the flag, so the writer must
+// still enforce the boundary for every entry.
+func ReadForRecording(reader IncrementalReader, path string, offset int64, startedAt time.Time) ([]RawEntry, int64, error) {
+	ea, ok := reader.(*ExternalAdapter)
+	if !ok || ea.Name() != "codex" || startedAt.IsZero() {
+		return reader.ReadFromOffset(path, offset)
+	}
+	entries, next, _, err := ea.readFromOffsetPage(context.Background(), path, offset, ea.oneShotTimeout,
+		"--recording-start", startedAt.Format(time.RFC3339Nano))
+	return entries, next, err
+}
+
 // ReadFromOffset implements IncrementalReader via one-shot subprocess call.
 func (ea *ExternalAdapter) ReadFromOffset(path string, offset int64) ([]RawEntry, int64, error) {
 	return ea.ReadFromOffsetWithContext(context.Background(), path, offset, ea.oneShotTimeout)
@@ -361,7 +377,10 @@ func (ea *ExternalAdapter) ReadFromOffsetWithContext(ctx context.Context, path s
 // response under the output limit. Only their cursors are byte offsets into
 // the transcript the size check above can compare; another adapter's cursor
 // may count rows or messages (opencode, gemini), and it always reads to the end.
-var pagedReadAdapters = map[string]bool{"claude-code": true}
+var pagedReadAdapters = map[string]bool{
+	"claude-code": true,
+	"antigravity": true,
+}
 
 // maxReadPages bounds one paged read. A page ends early only when the next
 // record would push the response past the adapter's budget (48 MiB for
@@ -371,11 +390,9 @@ const maxReadPages = 64
 
 // readFromOffsetPage is one read-from-offset subprocess call, returning the
 // response size for the read's summary log.
-func (ea *ExternalAdapter) readFromOffsetPage(ctx context.Context, path string, offset int64, timeout time.Duration) ([]RawEntry, int64, int, error) {
-	out, err := ea.execOneShotContext(ctx, timeout, "read-from-offset",
-		"--session-file", path,
-		"--offset", fmt.Sprintf("%d", offset),
-	)
+func (ea *ExternalAdapter) readFromOffsetPage(ctx context.Context, path string, offset int64, timeout time.Duration, extra ...string) ([]RawEntry, int64, int, error) {
+	args := []string{"--session-file", path, "--offset", fmt.Sprintf("%d", offset)}
+	out, err := ea.execOneShotContext(ctx, timeout, "read-from-offset", append(args, extra...)...)
 	if err != nil {
 		return nil, offset, 0, err
 	}
@@ -390,7 +407,7 @@ func (ea *ExternalAdapter) readFromOffsetPage(ctx context.Context, path string, 
 
 // ImportSession reads an entire session by its native session ID.
 func (ea *ExternalAdapter) ImportSession(sessionID, repoRoot string) (*adapterprotocol.ImportSessionResult, error) {
-	if err := adapterruntime.ValidateSessionSource(CanonicalAdapterName(ea.Name()), "", sessionID); err != nil {
+	if err := adapterruntime.ValidateSessionSource(CanonicalAdapterName(ea.Name()), "", sessionID, repoRoot); err != nil {
 		return nil, err
 	}
 	out, err := ea.execOneShot("import-session",
@@ -410,7 +427,7 @@ func (ea *ExternalAdapter) ImportSession(sessionID, repoRoot string) (*adapterpr
 // CapturePrior delegates session capture to the adapter, which owns the
 // agent-specific session discovery and parsing logic.
 func (ea *ExternalAdapter) CapturePrior(params adapterprotocol.CapturePriorParams) (*adapterprotocol.CapturePriorResult, error) {
-	if err := adapterruntime.ValidateSessionSource(CanonicalAdapterName(ea.Name()), "", params.SessionID); err != nil {
+	if err := adapterruntime.ValidateSessionSource(CanonicalAdapterName(ea.Name()), "", params.SessionID, params.RepoRoot); err != nil {
 		return nil, err
 	}
 	args := []string{

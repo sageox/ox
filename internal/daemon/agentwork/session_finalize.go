@@ -93,6 +93,10 @@ type SessionFinalizePayload struct {
 	// Ordinary session files remain subject to the normal upload/commit checks.
 	omitTraces bool
 
+	// keepUnpublishedTraces preserves materialized trace sidecars in the private
+	// session cache when the main recording publishes without them.
+	keepUnpublishedTraces bool
+
 	// useExistingLedgerCopy lets a stale empty-session retry push an existing
 	// Ledger commit without staging files or pointers from the retry cache.
 	useExistingLedgerCopy bool
@@ -224,6 +228,10 @@ type SessionFinalizeHandler struct {
 	// uploadProbed maps each .upload-retry-pending marker HasNewOrphanedUpload
 	// has settled to the marker's mod time, so a marker is reported once.
 	uploadProbed sync.Map
+	// liveVerdict records the quality verdict on the live stream in a session
+	// folder (the daemon's LiveSessions.RecordVerdict); nil when the daemon
+	// streams nothing.
+	liveVerdict func(dir, sessionID, category string) error
 	// afterStageTestHook is called right after `git add` stages the session
 	// path, before the commit. Nil in production; tests use it to perturb the
 	// worktree between staging and commit and confirm the commit still
@@ -258,6 +266,13 @@ func (h *SessionFinalizeHandler) SetQualityDiscardThreshold(discard float64) {
 // This enables PID-based liveness detection for recordings that predate the ParentPID field.
 func (h *SessionFinalizeHandler) SetPIDLookup(fn func(agentID string) int) {
 	h.pidLookup = fn
+}
+
+// SetLiveVerdict installs what records finalize's quality verdict on a
+// session's live stream: an AI teammate's stream opens only once judged
+// share, and a person's close carries the verdict.
+func (h *SessionFinalizeHandler) SetLiveVerdict(fn func(dir, sessionID, category string) error) {
+	h.liveVerdict = fn
 }
 
 // SetLedgerMu sets the shared ledger mutex for git operation serialization.
@@ -1537,6 +1552,7 @@ func (h *SessionFinalizeHandler) ProcessResult(item *WorkItem, result *RunResult
 	}
 
 	payload.omitTraces = false
+	payload.keepUnpublishedTraces = false
 
 	// Nothing below can reach git while the ledger index holds unmerged entries,
 	// but LFS upload comes first. Refuse before it: a wedged ledger once caused
@@ -1805,6 +1821,14 @@ func (h *SessionFinalizeHandler) ProcessResult(item *WorkItem, result *RunResult
 		disposition = session.EvaluateQuality(summaryResp.QualityScore, h.qualityDiscardThreshold)
 	default:
 		disposition = session.QualityUpload
+	}
+	// before the discard below prunes the folder, which holds the live stream
+	h.recordLiveVerdict(payload, liveVerdict(summaryResp, scored, disposition))
+	// again after the verdict: its repeated close can hear that the session was
+	// deleted on SageOx, which holds it here
+	if sessionHeldLocally(payload) {
+		h.logger.Info("session finalize dropped: session is held on this machine", "session", sessionName)
+		return nil
 	}
 
 	if disposition == session.QualityDiscard {
@@ -2179,7 +2203,7 @@ func (h *SessionFinalizeHandler) writeMetaAndUploadLFS(payload *SessionFinalizeP
 	if err != nil {
 		return nil, fmt.Errorf("upload session content: %w", err)
 	}
-	traceMeta = h.uploadPreparedTraces(client, traceCache, traceMeta, fileRefs)
+	traceMeta = h.uploadPreparedTraces(payload, client, traceCache, traceMeta, fileRefs)
 
 	// update meta.json with LFS file references under the shared advisory
 	// flock. The CLI may concurrently register a git-stored artifact
@@ -2751,6 +2775,7 @@ func (h *SessionFinalizeHandler) checkLedgerResolved(ledgerPath string) error {
 func (h *SessionFinalizeHandler) processUploadOnly(payload *SessionFinalizePayload) error {
 	sessionName := filepath.Base(payload.SessionDir)
 	payload.omitTraces = false
+	payload.keepUnpublishedTraces = false
 	traceCache, traceMeta := h.prepareTraces(payload, nil)
 
 	// Before staging: if any content files are already LFS pointer stubs, verify
@@ -2809,7 +2834,9 @@ func (h *SessionFinalizeHandler) processUploadOnly(payload *SessionFinalizePaylo
 			} else {
 				fileRefs = refs
 				if !payload.omitTraces {
-					traceMeta = h.uploadPreparedTraces(client, traceCache, traceMeta, fileRefs)
+					traceMeta = h.uploadPreparedTraces(payload, client, traceCache, traceMeta, fileRefs)
+				} else if traceMeta != nil {
+					payload.keepUnpublishedTraces = true
 				}
 			}
 		}
@@ -2957,7 +2984,7 @@ func (h *SessionFinalizeHandler) gitCommitAndPush(payload *SessionFinalizePayloa
 			return false, err
 		}
 		if cacheDir != "" {
-			PruneSessionCache(h.logger, cacheDir) // treat skip as success so tests can prune cache
+			pruneSessionCache(h.logger, cacheDir, payload.keepUnpublishedTraces) // treat skip as success so tests can prune cache
 		}
 		return true, nil
 	}
@@ -3107,7 +3134,7 @@ func (h *SessionFinalizeHandler) gitCommitAndPush(payload *SessionFinalizePayloa
 	payload.pushedMeta = h.pushedSessionMeta(ctx, ledgerPath, payload.SessionDir)
 	// prune only after the push: until then the cache is the only full copy
 	if cacheDir != "" {
-		PruneSessionCache(h.logger, cacheDir)
+		pruneSessionCache(h.logger, cacheDir, payload.keepUnpublishedTraces)
 	}
 	return true, nil
 }
@@ -3994,13 +4021,15 @@ func recoverRawReadTo(logger *slog.Logger, recPath, sessionDir, rawPath string, 
 		}
 		return false, fmt.Errorf("resolve recovery adapter: %w", err)
 	}
-	if state.SessionFile == "" {
+	lookedUp := state.SessionFile == ""
+	if lookedUp {
 		if state.WatchMode != "tail" && !discover {
 			return hasRaw, nil
 		}
 		found, findErr := adapter.FindSessionFile(adapters.SessionLookup{
 			RepoRoot: repoRoot, AgentID: state.AgentID,
 			Since: state.StartedAt.Add(-5 * time.Minute), AgentSessionID: state.AgentSessionID,
+			StartedAt: state.StartedAt,
 		})
 		switch {
 		case discover && (errors.Is(findErr, adapters.ErrSessionNotFound) || findErr == nil && found == ""):
@@ -4035,6 +4064,11 @@ func recoverRawReadTo(logger *slog.Logger, recPath, sessionDir, rawPath string, 
 
 	if err := session.CheckNativeSourceBinding(&state); err != nil {
 		return false, err
+	}
+	// a transcript the recording has read none of is read, and checked, from
+	// where the recording began in it (DeriveStartBoundary)
+	if _, err := session.DeriveStartBoundary(repoRoot, &state); err != nil {
+		return false, fmt.Errorf("find where the recording began in its transcript: %w", err)
 	}
 	var sourceSnapshot os.FileInfo
 	if state.AdapterName == "claude-code" {
@@ -4095,14 +4129,20 @@ func recoverRawReadTo(logger *slog.Logger, recPath, sessionDir, rawPath string, 
 	}
 	if reader, ok := adapter.(adapters.IncrementalReader); ok {
 		offset := state.StartOffset
-		if len(captured) > 0 && reconcileAfter == nil {
+		// A transcript this recovery just looked up, with its cursor still at the
+		// recording's start, was never read: what the cache holds came from
+		// elsewhere (capture-prior), so the turns are read from that start. A
+		// named transcript with its cursor at the start proves nothing: its turns
+		// may be in the cache under a cursor that was lost.
+		neverRead := lookedUp && state.SourceOffset == state.StartOffset
+		if len(captured) > 0 && reconcileAfter == nil && !neverRead {
 			if state.SourceOffset <= state.StartOffset {
 				return false, fmt.Errorf("captured session has no reliable native recovery cursor")
 			}
 			offset = state.SourceOffset
 		}
 		var nextOffset int64
-		rawEntries, nextOffset, err = reader.ReadFromOffset(state.SessionFile, offset)
+		rawEntries, nextOffset, err = adapters.ReadForRecording(reader, state.SessionFile, offset, state.CodexTailStart())
 		if err == nil && (nextOffset < offset || (len(rawEntries) > 0 && nextOffset == offset)) {
 			return false, fmt.Errorf("native recovery cursor did not advance: offset=%d returned=%d", offset, nextOffset)
 		}
@@ -4138,7 +4178,9 @@ func recoverRawReadTo(logger *slog.Logger, recPath, sessionDir, rawPath string, 
 	var filtered []adapters.RawEntry
 	for _, e := range rawEntries {
 		byPosition := titlesByPosition && e.Role == adapterprotocol.RoleTitle
-		if !byPosition && !startsAtPrompt && !e.Timestamp.IsZero() && e.Timestamp.Before(state.StartedAt) {
+		// A Codex tail leaves earlier calls for the guarded writer to skip,
+		// so a credential result after the start still gets suppressed.
+		if state.CodexTailStart().IsZero() && !byPosition && !startsAtPrompt && !e.Timestamp.IsZero() && e.Timestamp.Before(state.StartedAt) {
 			continue
 		}
 		filtered = append(filtered, e)
@@ -4718,6 +4760,40 @@ func (h *SessionFinalizeHandler) keepLocal(p *SessionFinalizePayload) bool {
 	return sessionHeldLocally(p) || (h.manualPublishing() && h.holdIfUnpublished(p.SessionDir, p.LedgerPath, true))
 }
 
+// liveVerdict is finalize's verdict as the live stream takes it: share only
+// when the model said share, skip when it said skip or a scored result fell
+// under the discard threshold (the prefilter's included), else "". The Ledger
+// still keeps a fallback stub, an unknown category and a passing score with no
+// category, but none of them may send an AI teammate's session.
+func liveVerdict(resp *session.SummarizeResponse, scored bool, disposition session.QualityDisposition) string {
+	switch {
+	case resp.QualityCategory == sessionsummary.QualityCategoryShare, resp.QualityCategory == sessionsummary.QualityCategorySkip:
+		return resp.QualityCategory
+	case resp.QualityCategory == "" && scored && disposition == session.QualityDiscard:
+		return sessionsummary.QualityCategorySkip
+	}
+	return ""
+}
+
+// recordLiveVerdict records category, finalize's verdict or "" for none, on
+// the live stream in the session's folder, for the recording whose transcript
+// BuildPrompt read (a recording that took the folder since is not judged). A
+// failure is logged, never a failed finalize: an AI teammate's stream then
+// stays on this machine, and a person's session has no verdict on SageOx.
+func (h *SessionFinalizeHandler) recordLiveVerdict(payload *SessionFinalizePayload, category string) {
+	if h.liveVerdict == nil {
+		return
+	}
+	recordingID := ""
+	if payload.storedSession != nil && payload.storedSession.Meta != nil {
+		recordingID = payload.storedSession.Meta.SessionID
+	}
+	if err := h.liveVerdict(payload.SessionDir, recordingID, category); err != nil {
+		h.logger.Warn("live stream verdict not recorded",
+			"session", filepath.Base(payload.SessionDir), "quality_category", category, "err", err)
+	}
+}
+
 // PruneSessionCache removes a session's cache folder once its content is safe
 // in the Ledger, or discarded. A live stream (ADR-247) the server has not
 // finished yet keeps its own files there: the daemon's live tick scans only
@@ -4726,10 +4802,23 @@ func (h *SessionFinalizeHandler) keepLocal(p *SessionFinalizePayload) bool {
 // for Detect to queue again. It reports whether live files were kept; the
 // folder is then reclaimed with the rest of the cache once the stream ends.
 func PruneSessionCache(logger *slog.Logger, dir string) (keptLive bool) {
+	return pruneSessionCache(logger, dir, false)
+}
+
+// PruneSessionCacheKeepTraces is like PruneSessionCache, but retains
+// unpublished trace sidecars in dir while removing raw.jsonl and all other
+// session files so the already-published recording is not requeued.
+func PruneSessionCacheKeepTraces(logger *slog.Logger, dir string) (keptLive bool) {
+	return pruneSessionCache(logger, dir, true)
+}
+
+func pruneSessionCache(logger *slog.Logger, dir string, keepTraces bool) (keptLive bool) {
 	if dir == "" || dir == "." {
 		return false
 	}
-	if !liveStreamUnfinished(dir) {
+	keptLive = liveStreamUnfinished(dir)
+	keptTraces := keepTraces && hasTraceFiles(dir)
+	if !keptLive && !keptTraces {
 		if err := os.RemoveAll(dir); err != nil {
 			logger.Debug("prune session cache", "dir", dir, "err", err)
 		}
@@ -4738,11 +4827,14 @@ func PruneSessionCache(logger *slog.Logger, dir string) (keptLive bool) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		logger.Debug("prune session cache", "dir", dir, "err", err)
-		return true
+		return keptLive
 	}
 	removed := 0
 	for _, e := range entries {
-		if livesession.IsLocalFile(e.Name()) {
+		if keptLive && livesession.IsLocalFile(e.Name()) {
+			continue
+		}
+		if keptTraces && pipeline.IsTraceFile(e.Name()) {
 			continue
 		}
 		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
@@ -4751,8 +4843,21 @@ func PruneSessionCache(logger *slog.Logger, dir string) (keptLive bool) {
 		}
 		removed++
 	}
-	logger.Info("session cache pruned, live stream files kept until the stream ends", "session", filepath.Base(dir), "removed", removed)
-	return true
+	if keptLive {
+		logger.Info("session cache pruned, live stream files kept until the stream ends", "session", filepath.Base(dir), "removed", removed)
+	} else if keptTraces {
+		logger.Info("session cache pruned, unpublished trace files kept locally", "session", filepath.Base(dir), "removed", removed)
+	}
+	return keptLive
+}
+
+func hasTraceFiles(dir string) bool {
+	for _, name := range []string{pipeline.LedgerFileTraceSpans, pipeline.LedgerFileTraceEvents} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // liveStreamUnfinished reports whether the session's live stream still owes the

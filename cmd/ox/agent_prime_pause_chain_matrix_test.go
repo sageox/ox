@@ -138,7 +138,7 @@ func runPauseChainCell(t *testing.T, cell matrixCell) {
 		t.Helper()
 		t.Setenv("SAGEOX_AGENT_ID", launcherID)
 		t.Setenv("OX_PARENT_PID", strconv.Itoa(os.Getpid()))
-		parent := inheritedParentOf(projectRoot, agentID)
+		parent := inheritedParentOf(projectRoot, agentID, agentType, agentID+"-session")
 		return startSessionRecordingUnlocked(projectRoot, agentID, agentType, parent, "", agentID+"-session", nil)
 	}
 

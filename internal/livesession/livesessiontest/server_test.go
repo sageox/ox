@@ -826,3 +826,50 @@ func TestServerKeepsItsRowWhenStoredObjectsDisagreeOrCannotFormAStream(t *testin
 		wantRefusal(t, err, http.StatusServiceUnavailable, sessionstream.ReasonUnavailable, sessionstream.ActionRetry)
 	})
 }
+
+// AdmitOnlyShared refuses, as api-go does for an AI teammate, every open
+// without the share verdict and creates nothing, so a client test that sends
+// a teammate's open without it fails instead of passing on a lenient fake.
+func TestServerAdmitOnlySharedRefusesAnOpenWithoutTheShareVerdict(t *testing.T) {
+	f := newFixture(t)
+	f.register()
+	f.s.AdmitOnlyShared(true)
+
+	for _, verdict := range []string{"", "skip"} {
+		req := f.openReq()
+		req.QualityCategory = verdict
+		_, err := f.c.Open(context.Background(), testCnv, req)
+		wantRefusal(t, err, http.StatusForbidden, sessionstream.ReasonFeatureOff, sessionstream.ActionStop)
+	}
+	if got := f.s.Layers(testCnv); len(got) != 0 || f.s.Verdict(testCnv) != "" {
+		t.Fatalf("a refused open created layers %v", got)
+	}
+
+	req := f.openReq()
+	req.QualityCategory = "share"
+	if _, err := f.c.Open(context.Background(), testCnv, req); err != nil {
+		t.Fatalf("an open judged share: %v", err)
+	}
+}
+
+// A close's quality category is kept as the session's verdict only when it is
+// share or skip; api-go ignores any other value, so the fake must too, or a
+// client test could pass on a verdict the server would drop.
+func TestServerKeepsOnlyAKnownVerdictFromAClose(t *testing.T) {
+	f := newFixture(t)
+	f.register()
+	if _, err := f.open(); err != nil {
+		t.Fatal(err)
+	}
+	for _, category := range []string{"share", "future_value"} {
+		err := f.c.Close(context.Background(), testCnv, sessionstream.CloseRequest{
+			LayerID: testLayer, StoredThrough: 0, StreamSHA256: sessionstream.EmptyStreamSHA256, QualityCategory: category,
+		})
+		if err != nil {
+			t.Fatalf("close with %q: %v", category, err)
+		}
+	}
+	if got := f.s.Verdict(testCnv); got != "share" {
+		t.Fatalf("verdict %q, want share kept over an unknown value", got)
+	}
+}

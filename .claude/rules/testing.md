@@ -21,6 +21,7 @@ paths:
 | Release | `make test-release` | Enforceable in-repo full + ratchet + slow + acceptance + twin gate |
 | Pre-PR gate | `make test-preflight` | lint + full + slow (~3-5min) |
 | Eval (agent behavior) | `make eval` / `make eval-smoke` | Opt-in, paid. Same task WITH vs WITHOUT the ox plugin, scored, reported as Δ. See `docs/specs/agent-evals.md` |
+| Benchmarks | `make bench` / `make bench-compare` | Scheduled vs the last release; advisory, never gates. See `docs/guides/benchmarks.md` |
 
 **Output:** Makefile is quiet by default. Use `V=1 make test` for verbose.
 
@@ -167,6 +168,10 @@ Every bug fix MUST include a regression test that **fails without the fix and pa
 - Where a true end-to-end belongs above the unit layer, put the integration regression in `sageox/ox-test-harness`.
 
 **The intent is what's under test — the durable behavior the user relies on — across the whole class of bugs, not a snapshot of one code path.** Optimize each regression test to catch the *next* variant of the same mistake, not just a re-run of the exact one already fixed.
+
+## Performance Fixes
+
+A change that makes something faster or smaller adds a test that fails when the change is reverted, in the normal tiers. Assert what does not depend on the machine: a count (daemon dials, rebuilds, subprocesses, queries), a ratio of two timings in one process, or live heap — never a fixed number of milliseconds. Then add or extend a benchmark with the input that shows the cost, so the scheduled comparison tracks it (`docs/guides/benchmarks.md`).
 
 ## Handling Test Failures
 

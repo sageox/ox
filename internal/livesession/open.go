@@ -29,6 +29,12 @@ var ErrKeyConflict = errors.New("login already has a different signing key: run 
 // the drain that opens it; a stop before that ends it as StatusEmpty.
 var ErrAwaitingPrompt = errors.New("live stream not opened: no human prompt captured yet")
 
+// ErrAwaitingVerdict means a stream that waits for finalize's verdict
+// (State.AwaitVerdict) was not opened because it has not been judged share.
+// Nothing was sent. RecordVerdict ends it on anything but share, or requests
+// its close on share, which the daemon's next step finishes.
+var ErrAwaitingVerdict = errors.New("live stream not opened: waiting for the session's quality verdict")
+
 // OpenParams names the session being streamed.
 type OpenParams struct {
 	// SessionID is the ox ses_ id; the conversation id is derived from it.
@@ -44,6 +50,8 @@ type OpenParams struct {
 	// continues. Both optional: empty sends neither.
 	ParentSessionID        string
 	ContinuedFromSessionID string
+	// AwaitVerdict holds the stream until finalize judges it (State.AwaitVerdict).
+	AwaitVerdict bool
 }
 
 // newState is the stream state of a session this machine has not streamed yet.
@@ -53,6 +61,7 @@ func newState(cfg Config, cnv string, status Status, p OpenParams) State {
 		Endpoint: cfg.Endpoint, Status: status,
 		SessionID: p.SessionID, SessionName: p.SessionName, RepoID: p.RepoID, Agent: p.Agent, StartedAt: p.StartedAt,
 		ParentSessionID: p.ParentSessionID, ContinuedFromSessionID: p.ContinuedFromSessionID,
+		AwaitVerdict: p.AwaitVerdict,
 	}
 }
 
@@ -150,6 +159,11 @@ func openLocked(ctx context.Context, cfg Config, dir, cnv string, p OpenParams) 
 		}
 	default:
 		return State{}, err
+	}
+	if st.AwaitingVerdict() {
+		// before the key registration below, and for a state made just now
+		// too: the stream sends nothing until judged
+		return st, ErrAwaitingVerdict
 	}
 	// A state read from disk may be a forgery pulled with the Ledger: nothing,
 	// not even the key registration, is sent for one ox did not mint here.
@@ -433,6 +447,7 @@ func openRequest(cfg Config, st State) sessionstream.OpenSessionRequest {
 		LayerID: st.LayerID, RepoID: st.RepoID, SessionID: sessionID, Reopen: st.Reopen,
 		SessionName: st.SessionName, Agent: st.Agent, StartedAt: st.StartedAt,
 		ParentSessionID: st.ParentSessionID, ContinuedFromSessionID: st.ContinuedFromSessionID,
+		QualityCategory: st.QualityCategory,
 	}
 	if !cfg.acceptsNotes() {
 		refused := false

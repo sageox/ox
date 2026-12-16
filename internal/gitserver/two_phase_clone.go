@@ -174,8 +174,9 @@ func phaseOneCloneArgs(cloneURL, repoPath string) []string {
 	args = append(args,
 		"-c", "protocol.ext.allow=never",
 		"clone",
-		// clone --config persists this before either phase checks files out.
+		// clone --config persists these before either phase checks files out.
 		"--config", "core.symlinks=false",
+		"--config", gitutil.NoAutoMaintenance,
 		"--filter=blob:none",
 		"--depth=1",
 		"--sparse",

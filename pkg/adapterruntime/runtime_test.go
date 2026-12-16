@@ -242,6 +242,23 @@ func TestWriter_ThreadSafety(t *testing.T) {
 	}
 }
 
+func TestRunWithArgs_RecordingStartPreservesOffset(t *testing.T) {
+	const start = "2026-12-01T12:00:00.123456789Z"
+	var got adapterprotocol.ReadFromOffsetParams
+	cfg := adapterruntime.Config{ReadFromOffset: func(p adapterprotocol.ReadFromOffsetParams) (*adapterprotocol.ReadFromOffsetResult, error) {
+		got = p
+		return &adapterprotocol.ReadFromOffsetResult{}, nil
+	}}
+	args := []string{"read-from-offset", "--session-file", "session.jsonl", "--recording-start", start, "--offset", "42"}
+	var out bytes.Buffer
+	if err := adapterruntime.RunWithArgs(cfg, args, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	if got.RecordingStart != start || got.Offset != 42 || got.SessionFile != "session.jsonl" {
+		t.Fatalf("read parameters = %+v", got)
+	}
+}
+
 func TestRunWithArgs_Info(t *testing.T) {
 	var stdout bytes.Buffer
 	cfg := adapterruntime.Config{
@@ -787,11 +804,16 @@ func TestRunWithArgs_FindSession_AcceptsValid(t *testing.T) {
 			if p.RepoRoot != tmpDir {
 				t.Errorf("RepoRoot = %q, want %q", p.RepoRoot, tmpDir)
 			}
+			// where the recording began decides which records judge ownership
+			if p.StartedAt != "2026-01-01T00:05:00.123456789Z" {
+				t.Errorf("StartedAt = %q", p.StartedAt)
+			}
 			return &adapterprotocol.FindSessionResult{SessionFile: "/tmp/session.jsonl"}, nil
 		},
 	}
 	err := adapterruntime.RunWithArgs(cfg, []string{
 		"find-session", "--repo-root", tmpDir, "--agent-id", "test", "--since", "2026-01-01T00:00:00Z",
+		"--started-at", "2026-01-01T00:05:00.123456789Z",
 	}, nil, &stdout)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)

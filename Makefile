@@ -2,7 +2,7 @@
 
 .PHONY: check-no-git-lfs-shell check-raw-writer-chokepoint check-session-meta-rmw check-codedb-guarded-open check-test-tiers test-tiers
 .PHONY: test-all-split test-split-slots test-split-slot test-fast-split-slots test-fast-split-slot coverage-merge-unit warm-test-cache coverage-integration-profile coverage-merge
-.PHONY: help build build-ox build-adapters build-acceptance install install-adapters uninstall uninstall-ox uninstall-adapters clean dev run test test-cover test-timings test-all test-slow test-fuzz test-browser test-integration test-acceptance test-acceptance-cover test-acceptance-run test-release test-release-coverage test-release-unit test-release-acceptance test-release-twins test-release-slow test-slow-slot check-release-stages release-stages release-final-stage test-agents test-agents-scoping test-preflight test-digital-twin test-digital-twin-cover test-cloud-api-twin test-ledger-twin eval eval-smoke eval-no-bash eval-scaffold-check test-sequential test-profile test-watch coverage coverage-report coverage-func coverage-baseline coverage-diff coverage-check coverage-ratchet coverage-ratchet-diff coverage-ratchet-test build-cover coverage-integration smoke-test lint lint-test-env format release release-snapshot dist install-hooks docs docs-check docs-publish plan-review plan-review-check refresh-friction-catalog bump-version verify-version check-release-drift beads-setup
+.PHONY: help build build-ox build-adapters build-acceptance install install-adapters uninstall uninstall-ox uninstall-adapters clean dev run test test-cover test-timings test-all test-slow test-fuzz test-browser test-integration test-acceptance test-acceptance-cover test-acceptance-run test-release test-release-coverage test-release-unit test-release-acceptance test-release-twins test-release-slow test-slow-slot check-release-stages release-stages release-final-stage test-agents test-agents-scoping test-preflight test-digital-twin test-digital-twin-cover test-cloud-api-twin test-ledger-twin eval eval-smoke eval-no-bash eval-scaffold-check bench bench-compare test-sequential test-profile test-watch coverage coverage-report coverage-func coverage-baseline coverage-diff coverage-check coverage-ratchet coverage-ratchet-diff coverage-ratchet-test build-cover coverage-integration smoke-test lint lint-test-env format release release-snapshot dist install-hooks docs docs-check docs-publish plan-review plan-review-check presence-check presence-dist refresh-friction-catalog bump-version verify-version check-release-drift beads-setup
 
 # Variables
 GO := go
@@ -52,7 +52,7 @@ GOTESTSUM_LEAN = $(if $(filter 1,$(V)),,--hide-summary skipped --format-hide-emp
 TIME_CMD = $(if $(filter 1,$(V)),time,)
 
 # Bundled adapters (shipped in release tarballs alongside ox)
-ADAPTERS := ox-adapter-claude-code ox-adapter-gemini ox-adapter-codex ox-adapter-amp ox-adapter-opencode ox-adapter-pi ox-adapter-omp ox-adapter-aider ox-adapter-droid ox-adapter-goose ox-adapter-cursor
+ADAPTERS := ox-adapter-claude-code ox-adapter-gemini ox-adapter-codex ox-adapter-amp ox-adapter-opencode ox-adapter-pi ox-adapter-omp ox-adapter-aider ox-adapter-droid ox-adapter-goose ox-adapter-cursor ox-adapter-antigravity
 empty :=
 space := $(empty) $(empty)
 comma := ,
@@ -66,8 +66,9 @@ ACCEPTANCE_GO_COVER_DIR ?=
 ACCEPTANCE_INTEGRATION_COVER_FLAGS = $(if $(strip $(ACCEPTANCE_GO_COVER_DIR)),-coverprofile=$(ACCEPTANCE_GO_COVER_DIR)/integration-test.out -covermode=atomic,)
 ACCEPTANCE_SLOW_COVER_FLAGS = $(if $(strip $(ACCEPTANCE_GO_COVER_DIR)),-coverprofile=$(ACCEPTANCE_GO_COVER_DIR)/slow-test.out -covermode=atomic,)
 ACCEPTANCE_INTEGRATION_TESTS := TestCodeActivityE2E TestFreshInstall_MockServer_InitThenDoctor TestFreshInstall_MockServer_SyncUnavailableThenDoctorStillWorks TestNoInputCLI TestUnexpectedArgumentsCLI TestUpgradeCLI TestDoctorExitCLI TestJSONOutputModesCLI TestCLIOutputWriteFailures TestCLIInvalidSubcommands
+ACCEPTANCE_INTEGRATION_TESTS += TestPrimeFailureCLI
 ifneq ($(filter darwin linux freebsd,$(shell $(GO) env GOOS)),)
-ACCEPTANCE_INTEGRATION_TESTS += TestBackgroundDaemonSurvivesCommandCleanup TestDaemonUpgradeRetainsProject
+ACCEPTANCE_INTEGRATION_TESTS += TestBackgroundDaemonSurvivesCommandCleanup TestDaemonUpgradeRetainsProject TestMurmurFromPreInitWorktreeRoutesToOwnerDaemon
 endif
 ifneq ($(filter darwin linux,$(shell $(GO) env GOOS)),)
 # Exercise terminal output modes against the instrumented binary in CI.
@@ -810,6 +811,22 @@ eval-no-bash: build-ox ## Cases that need no Bash grant (tag: no-bash) — for m
 eval-scaffold-check: build-ox ## Prove the eval sandbox seeds and `ox agent prime` runs offline in it (free)
 	@bash claude-plugin/evals/scaffold/check.sh "$(CURDIR)/bin/ox"
 
+# Benchmarks of paths people and AI coworkers wait on: CodeDB indexing and
+# search, symbol extraction, secret redaction, session capture, Ledger search,
+# and the ox binary itself (tests/bench). docs/guides/benchmarks.md.
+BENCH_PACKAGES := ./internal/codedb/index ./internal/codedb/search ./internal/codedb/store ./internal/codedb/symbols \
+	./internal/secretguard ./internal/session ./internal/ledgersearch ./tests/bench
+BENCH_COUNT ?= 6
+BENCH_BASE ?=
+BENCH_OUT ?=
+BENCH_ARGS ?=
+
+bench: ## Run the benchmarks once on this checkout, built as releases are (BENCH_ARGS="--bench Hook")
+	@python3 scripts/bench_compare.py --head-only --count 1 --packages "$(BENCH_PACKAGES)" --adapters "$(ADAPTERS)" $(if $(BENCH_OUT),--out "$(BENCH_OUT)") $(BENCH_ARGS)
+
+bench-compare: ## Compare benchmarks with the last release (BENCH_BASE=<rev>); fails on a regression, see summary.json status
+	@python3 scripts/bench_compare.py --packages "$(BENCH_PACKAGES)" --adapters "$(ADAPTERS)" --count $(BENCH_COUNT) $(if $(BENCH_BASE),--base "$(BENCH_BASE)") $(if $(BENCH_OUT),--out "$(BENCH_OUT)") $(BENCH_ARGS)
+
 test-sequential: ## Run tests sequentially (for debugging race conditions)
 	$(call say,"Running tests sequentially...")
 	@$(TIME_CMD) $(GOTESTSUM) --format $(GOTESTSUM_FMT) $(GOTESTSUM_LEAN) -- -race -p 1 -parallel 1 -coverprofile=coverage.out -covermode=atomic ./...
@@ -873,7 +890,7 @@ coverage-ratchet-diff: test-all ## Enforce package + changed-line coverage vs CO
 	@python3 scripts/coverage_ratchet.py coverage.out --require-provenance coverage.out.provenance.json --diff-base $(COVERAGE_BASE)
 
 coverage-ratchet-test: ## Test the coverage ratchet parser and failure semantics
-	@cd scripts && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest $(if $(or $(filter 1,$(V)),$(filter 1,$(RUNNER_DEBUG))),-v,) coverage_ratchet_test.py test_tiers_test.py test_metrics_test.py test_split_test.py session_import_testbed_test.py session_import_fixture_test.py make_install_test.py install_sh_test.py
+	@cd scripts && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest $(if $(or $(filter 1,$(V)),$(filter 1,$(RUNNER_DEBUG))),-v,) coverage_ratchet_test.py test_tiers_test.py test_metrics_test.py test_split_test.py session_import_testbed_test.py session_import_fixture_test.py make_install_test.py install_sh_test.py bench_compare_test.py
 
 # The instrumented binary lands in its OWN directory, not shared bin/, because
 # ox discovers adapters as siblings of the running binary. In bin/ it saw every
@@ -1023,14 +1040,26 @@ docs-check: ## Fail when committed CLI reference docs differ from Cobra
 # @sageox/plan-review (packages/plan-review) builds the review page's
 # internal/plan/assets/review.{js,css} from its TypeScript source. The built
 # assets are committed so that building ox never needs node.
-plan-review: ## Build packages/plan-review and regenerate internal/plan/assets/review.*
+plan-review: presence-dist ## Build packages/plan-review and regenerate internal/plan/assets/review.*
 	cd packages/plan-review && npm ci --ignore-scripts && npm run build
 
 # failures-only reporter unless V=1; the reporter itself goes verbose under RUNNER_DEBUG=1
 # (not an npm script: package.json is hashed into the committed asset manifest)
 PLAN_REVIEW_TEST = $(if $(filter 1,$(V)),npm test,node --test --test-reporter=./test/quiet-reporter.mjs test/*.test.mjs)
-plan-review-check: ## Fail when internal/plan/assets/review.* is stale; test and clean-install the package
+plan-review-check: presence-dist ## Fail when internal/plan/assets/review.* is stale; test and clean-install the package
 	cd packages/plan-review && npm ci --ignore-scripts && npm run check && npm run build && $(PLAN_REVIEW_TEST) && node pack-check.mjs
+
+# @sageox/presence (packages/presence) is the multiplayer code more than one
+# surface draws. It ships compiled, so its gate is a strict type-check, the
+# build, its tests (one loads the built dist/) and a pack check. plan-review
+# bundles it.
+PRESENCE_TEST = $(if $(filter 1,$(V)),npm test,node --test --test-reporter=../plan-review/test/quiet-reporter.mjs test/*.test.mjs)
+# plan-review resolves @sageox/presence through its exports, which point at dist/
+presence-dist:
+	cd packages/presence && npm ci --ignore-scripts && npm run build
+
+presence-check: ## Type-check, build, test and pack-check packages/presence
+	cd packages/presence && npm ci --ignore-scripts && npm run check && npm run build && $(PRESENCE_TEST) && node pack-check.mjs
 
 docs-publish: docs ## Publish docs to GitHub Packages
 	@echo "Publishing docs to GitHub Packages..."

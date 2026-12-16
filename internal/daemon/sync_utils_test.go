@@ -266,3 +266,42 @@ func TestRemoteRefCheck_ErrorFallsThrough(t *testing.T) {
 	ctx := context.Background()
 	assert.False(t, scheduler.remoteRefCheck(ctx, repoDir), "should fall through on ls-remote error")
 }
+
+// A partial clone can satisfy an ancestry query by fetching the missing
+// commit without negotiation, duplicating most of its history before sync.
+func TestRemoteRefCheck_MissingTipDoesNotFetch(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	t.Setenv("GIT_NO_LAZY_FETCH", "0") // a caller's environment must not mask the regression
+	bare, writer := initBareRepo(t, "ledger")
+	gitInDir(t, bare, "config", "uploadpack.allowAnySHA1InWant", "true")
+	gitInDir(t, writer, "commit", "--allow-empty", "-m", "base")
+	gitInDir(t, writer, "push", "origin", "HEAD:main")
+	root := t.TempDir()
+	repo := filepath.Join(root, "partial")
+	gitInDir(t, root, "clone", "--no-local", "--filter=blob:none", bare, repo)
+	gitInDir(t, repo, "config", "maintenance.auto", "false")
+	require.Equal(t, "true", gitCmd(t, repo, "config", "remote.origin.promisor"))
+	gitInDir(t, writer, "commit", "--allow-empty", "-m", "new tip")
+	gitInDir(t, writer, "push", "origin", "HEAD:main")
+	tip := gitCmd(t, writer, "rev-parse", "HEAD")
+
+	packs := func() []string {
+		files, err := filepath.Glob(filepath.Join(repo, ".git", "objects", "pack", "*.pack"))
+		require.NoError(t, err)
+		return files
+	}
+	before := packs()
+	require.NotEmpty(t, before)
+	s := newPullTestScheduler(t, repo)
+	require.False(t, s.remoteRefCheck(t.Context(), repo))
+	require.Equal(t, before, packs(), "ancestry probe downloaded a pack")
+	gitInDir(t, repo, "fetch", "origin")
+	require.Equal(t, tip, gitCmd(t, repo, "rev-parse", "origin/main"))
+
+	// A local commit ahead of the remote must still avoid redundant syncs.
+	gitInDir(t, repo, "merge", "--ff-only", "origin/main")
+	gitInDir(t, repo, "commit", "--allow-empty", "-m", "local")
+	require.True(t, s.remoteRefCheck(t.Context(), repo))
+}

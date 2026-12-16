@@ -27,7 +27,7 @@ func TestUnsupportedExplicitAgentDoesNotAutoPass(t *testing.T) {
 }
 
 func TestSessionWatchModeUsesTailForOMP(t *testing.T) {
-	if got := sessionWatchMode("omp"); got != "tail" {
+	if got := sessionWatchMode("omp", ""); got != "tail" {
 		t.Fatalf("sessionWatchMode(omp) = %q, want tail", got)
 	}
 }

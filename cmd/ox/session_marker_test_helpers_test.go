@@ -94,6 +94,8 @@ func isolateAgentDetection(t *testing.T) {
 		"CODEX_THREAD_ID", "AMP_THREAD_URL", "CURSOR_SESSION_ID",
 		// Pi exports a runtime marker as well as a native session ID to subprocesses.
 		"PI_CODING_AGENT", "PI_SESSION_ID",
+		// Antigravity exports its runtime marker and conversation ID.
+		"ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID",
 	} {
 		t.Setenv(v, "")
 	}

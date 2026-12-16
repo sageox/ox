@@ -138,7 +138,7 @@ func TestDoctorFix_DirectLedgerCloneKilledMidDownloadLeavesNoLedger(t *testing.T
 	wait := startDoctorRepair(t, root, ledgerURL, ledgerPath)
 	waitForDownload(t, ledgerPath, 64<<10)
 
-	out, err := exec.Command("pgrep", "-P", strconv.Itoa(os.Getpid()), "-f", "clone --quiet").Output()
+	out, err := exec.Command("pgrep", "-P", strconv.Itoa(os.Getpid()), "-f", "clone( --config [^ ]+)* --quiet").Output()
 	require.NoError(t, err, "the clone's git process must be running")
 	pids := strings.Fields(string(out))
 	require.Len(t, pids, 1, "exactly one git clone: %q", out)

@@ -65,7 +65,7 @@ stdout contains only the result; installer logs are written to stderr.`,
 func init() {
 	upgradeCmd.Flags().Bool("json", false, "output as JSON")
 	upgradeCmd.Flags().String("target", "",
-		"pin upgrade to a specific version tag (e.g. v0.18.0); empty = latest from GitHub releases API")
+		"pin upgrade to a specific version tag (e.g. v0.18.0); empty = latest GitHub release")
 }
 
 func runUpgrade(cmd *cobra.Command, _ []string) error {
@@ -328,6 +328,7 @@ var adapterPackages = []string{
 	"github.com/sageox/ox/cmd/ox-adapter-aider",
 	"github.com/sageox/ox/cmd/ox-adapter-droid",
 	"github.com/sageox/ox/cmd/ox-adapter-goose",
+	"github.com/sageox/ox/cmd/ox-adapter-antigravity",
 }
 
 func upgradeViaGoInstallWithTarget(quiet bool, target string) error {

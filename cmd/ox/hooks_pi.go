@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/sageox/ox/internal/fileutil"
@@ -80,7 +81,12 @@ func hasPiHooks(user bool) bool {
 		return false
 	}
 
-	content, err := os.ReadFile(agentsPath)
+	root, err := os.OpenRoot(filepath.Dir(agentsPath))
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	content, err := root.ReadFile(agentsMDFileName)
 	if err != nil {
 		return false
 	}
@@ -102,8 +108,14 @@ func installPiHooks(user bool) error {
 		return err
 	}
 
+	// Keep reads and writes inside the checkout, including symlink targets.
+	root, err := os.OpenRoot(filepath.Dir(agentsPath))
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	// read existing content if file exists
-	existing, err := os.ReadFile(agentsPath)
+	existing, err := root.ReadFile(agentsMDFileName)
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to read %s: %w", agentsMDFileName, err)
 	}
@@ -125,7 +137,7 @@ func installPiHooks(user bool) error {
 		newContent = strings.TrimRight(content, "\n") + "\n\n" + piPrimeBlock + "\n"
 	}
 
-	if err := fileutil.AtomicWriteBytes(agentsPath, []byte(newContent), sharedSettingsPerm); err != nil {
+	if err := fileutil.AtomicWriteBytesInRoot(root, agentsMDFileName, []byte(newContent), sharedSettingsPerm); err != nil {
 		return fmt.Errorf("failed to write %s: %w", agentsMDFileName, err)
 	}
 
@@ -146,7 +158,12 @@ func uninstallPiHooks(user bool) error {
 		return err
 	}
 
-	data, err := os.ReadFile(agentsPath)
+	root, err := os.OpenRoot(filepath.Dir(agentsPath))
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	data, err := root.ReadFile(agentsMDFileName)
 	if err != nil {
 		if os.IsNotExist(err) {
 			fmt.Println("Pi integration not found (no " + agentsMDFileName + ")")
@@ -170,14 +187,14 @@ func uninstallPiHooks(user bool) error {
 
 	// if file is empty after removal, delete it
 	if strings.TrimSpace(cleaned) == "" {
-		if err := os.Remove(agentsPath); err != nil {
+		if err := root.Remove(agentsMDFileName); err != nil {
 			return fmt.Errorf("failed to remove empty %s: %w", agentsMDFileName, err)
 		}
 		fmt.Println(ui.PassStyle.Render("✓") + " Pi integration removed (deleted empty " + agentsMDFileName + ")")
 		return nil
 	}
 
-	if err := fileutil.AtomicWriteBytes(agentsPath, []byte(cleaned), sharedSettingsPerm); err != nil {
+	if err := fileutil.AtomicWriteBytesInRoot(root, agentsMDFileName, []byte(cleaned), sharedSettingsPerm); err != nil {
 		return fmt.Errorf("failed to write %s: %w", agentsMDFileName, err)
 	}
 
