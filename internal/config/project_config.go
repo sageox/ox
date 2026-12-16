@@ -378,7 +378,7 @@ func ValidateRepoIDPathSafe(repoID string) error {
 	if repoID == "" {
 		return nil
 	}
-	if repoID == "default" {
+	if strings.EqualFold(repoID, "default") {
 		return fmt.Errorf("%w: %q is reserved", ErrInvalidRepoID, repoID)
 	}
 	if !safeRepoIDPattern.MatchString(repoID) {

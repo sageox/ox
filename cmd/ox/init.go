@@ -660,6 +660,10 @@ func runInit() error {
 	// update config.json with repo_id and repo_remote_hashes only if changed
 	cfg, err := config.LoadProjectConfig(gitRoot)
 	if err != nil {
+		if errors.Is(err, config.ErrInvalidRepoID) {
+			tracker.rollback(initQuiet)
+			return fmt.Errorf("cannot initialize with invalid .sageox/config.json: %w", err)
+		}
 		cli.PrintWarning(fmt.Sprintf("Could not load config: %v", err))
 	} else {
 		metadataChanged := false

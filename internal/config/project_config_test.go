@@ -247,7 +247,7 @@ func TestLoadProjectConfig_ValidatesRepoID(t *testing.T) {
 	const legacyID = "repo_abc"
 	for _, format := range []string{"json", "yaml", "both"} {
 		for _, id := range []string{
-			"", validID, legacyID, "default", ".", "..", "../../outside",
+			"", validID, legacyID, "default", "Default", "DEFAULT", ".", "..", "../../outside",
 			"repo_../../outside", validID + "/../../outside",
 			`..\..\outside`, "/tmp/outside", `C:\outside`, "repo.dot", "repo space",
 		} {
