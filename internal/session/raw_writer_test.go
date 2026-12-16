@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sageox/ox/internal/fileutil"
+	"github.com/sageox/ox/internal/secretguard"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -48,6 +49,40 @@ func TestRawWriter_RedactsBuiltinPatterns(t *testing.T) {
 	assert.Contains(t, out, "[REDACTED_GITLAB_TOKEN]")
 	assert.Contains(t, out, "[REDACTED_GITHUB_TOKEN]")
 	assert.Contains(t, out, "[REDACTED_BEARER_TOKEN]")
+}
+
+func TestRawWriter_RedactsMixedPunctuationConnectionStrings(t *testing.T) {
+	for _, username := range []string{"reader',team", "reader,'team", "reader','team"} {
+		t.Run(username, func(t *testing.T) {
+			const password = "synthetic-pass"
+			path := filepath.Join(t.TempDir(), "raw.jsonl")
+			w, err := NewRawWriter(path, "")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = w.Close() })
+
+			entry := SessionEntry{
+				Type:       EntryTypeTool,
+				ToolName:   "Read",
+				ToolOutput: "postgres://" + username + ":" + password + "@db.example.test/app",
+				Content:    "benign session content",
+			}
+			require.NoError(t, w.WriteEntry(&entry))
+			require.NoError(t, w.CloseAndSync())
+			assert.Equal(t, "[REDACTED_CONNECTION_STRING]", entry.ToolOutput)
+
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.NotContains(t, string(data), username)
+			assert.NotContains(t, string(data), password)
+			var persisted SessionEntry
+			require.NoError(t, json.Unmarshal(data, &persisted))
+			assert.Equal(t, "[REDACTED_CONNECTION_STRING]", persisted.ToolOutput)
+			assert.Equal(t, entry.Content, persisted.Content)
+
+			// LFS and Git validate these serialized bytes before Ledger publication.
+			require.NoError(t, secretguard.ValidateContent("sessions/example/raw.jsonl", data))
+		})
+	}
 }
 
 // TestRawWriter_RedactsGitleaksPatterns verifies the third layer

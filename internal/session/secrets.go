@@ -348,10 +348,11 @@ func DefaultPatterns() []SecretPattern {
 			Keywords: []string{"export"},
 		},
 
-		// Connection strings with embedded credentials (DB protocols)
+		// Connection strings with embedded credentials (DB protocols).
+		// Apostrophes and commas in usernames may occur in the same run.
 		{
 			Name:     "connection_string",
-			Pattern:  regexp.MustCompile(`(?i)(mongodb\+srv|mongodb|postgres|postgresql|mysql|redis|amqp|mssql):\/\/(?:[^:/?#\s"\\',]|'+[^:/?#\s"\\',]|,+[^:/?#\s"\\',]|\\[^\s"nrt/?#,])*[',]*:(?:(?:[^@\r\n\\]|\\[^\r\n])+\\?|\\)@[^\s'"]+`),
+			Pattern:  regexp.MustCompile(`(?i)(mongodb\+srv|mongodb|postgres|postgresql|mysql|redis|amqp|mssql):\/\/(?:[^:/?#\s"\\',]|[',]+[^:/?#\s"\\',]|\\[^\s"nrt/?#,])*[',]*:(?:(?:[^@\r\n\\]|\\[^\r\n])+\\?|\\)@[^\s'"]+`),
 			Redact:   "[REDACTED_CONNECTION_STRING]",
 			Keywords: []string{"mongodb", "postgres", "mysql", "redis", "amqp", "mssql"},
 		},

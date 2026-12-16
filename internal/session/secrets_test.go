@@ -534,9 +534,17 @@ func TestRedactString_ConnectionStrings(t *testing.T) {
 			wantFind: true,
 		},
 		{
-			name:     "mongodb+srv without password keeps the next single-quoted field",
+			// The field separator is also valid username punctuation, so this
+			// ambiguous shape must be treated as a credential-bearing URI.
+			name:     "ambiguous single-quoted fields are conservatively redacted",
 			input:    `{'url':'mongodb+srv://db.internal','note':'ops@example.com'}`,
-			expected: `{'url':'mongodb+srv://db.internal','note':'ops@example.com'}`,
+			expected: `{'url':'[REDACTED_CONNECTION_STRING]'}`,
+			wantFind: true,
+		},
+		{
+			name:     "mongodb+srv path without password keeps the next single-quoted field",
+			input:    `{'url':'mongodb+srv://db.internal/app','note':'ops@example.com'}`,
+			expected: `{'url':'mongodb+srv://db.internal/app','note':'ops@example.com'}`,
 			wantFind: false,
 		},
 		{
@@ -573,6 +581,26 @@ func TestRedactString_ConnectionStrings(t *testing.T) {
 			hasConnStr := containsPattern(found, "connection_string")
 			assert.Equal(t, tt.wantFind, hasConnStr)
 		})
+	}
+}
+
+func TestRedactString_ConnectionStringsMixedUsernamePunctuation(t *testing.T) {
+	r := NewRedactor()
+	for _, scheme := range []string{"postgres", "postgresql", "POSTGRES", "mongodb", "mongodb+srv", "mysql", "redis", "amqp", "mssql"} {
+		for _, username := range []string{"reader',team", "reader,'team", "reader',,'team", "reader','team", "',reader", "reader',", "',"} {
+			t.Run(scheme+"/"+username, func(t *testing.T) {
+				uri := scheme + "://" + username + ":synthetic-pass@db.example.test/app"
+				output, found := r.RedactString(uri)
+				assert.Equal(t, "[REDACTED_CONNECTION_STRING]", output)
+				assert.Contains(t, found, "connection_string")
+
+				// Preserve JSON framing and unrelated fields when scanning serialized content.
+				input := `{"url":"` + uri + `","note":"benign"}`
+				output, found = r.RedactString(input)
+				assert.Equal(t, `{"url":"[REDACTED_CONNECTION_STRING]","note":"benign"}`, output)
+				assert.Contains(t, found, "connection_string")
+			})
+		}
 	}
 }
 
