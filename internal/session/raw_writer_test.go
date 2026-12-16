@@ -51,6 +51,101 @@ func TestRawWriter_RedactsBuiltinPatterns(t *testing.T) {
 	assert.Contains(t, out, "[REDACTED_BEARER_TOKEN]")
 }
 
+func TestRawWriter_RedactsAtlassianTokens(t *testing.T) {
+	standalone := "ATATT3" + strings.Repeat("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 3)
+	legacy := "0123456789abcdefghij" + "abcd"
+	for _, tc := range []struct {
+		name, input, secret string
+	}{
+		{"standalone", standalone, standalone},
+		{"labeled", "JIRA = '" + legacy + "'", legacy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "raw.jsonl")
+			w, err := NewRawWriter(path, "")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = w.Close() })
+			content := SessionEntry{Type: EntryTypeUser, Content: tc.input}
+			output := SessionEntry{Type: EntryTypeTool, ToolOutput: tc.input}
+			require.NoError(t, w.WriteEntry(&content))
+			require.NoError(t, w.WriteEntry(&output))
+			require.NoError(t, w.CloseAndSync())
+			assert.NotContains(t, content.Content, tc.secret)
+			assert.NotContains(t, output.ToolOutput, tc.secret)
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.NotContains(t, string(data), tc.secret)
+			assert.Contains(t, string(data), "[REDACTED_")
+		})
+	}
+}
+
+func TestRawWriter_PreservesAtlassianDelimiters(t *testing.T) {
+	token := "ATATT3" + strings.Repeat("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 3)
+	for _, tc := range []struct{ name, suffix string }{
+		{"newline", "\nStatus: OK"},
+		{"CRLF", "\r\nStatus: OK"},
+		{"semicolon", "; Status: OK"},
+		{"quote", "' next"},
+		{"backtick", "` next"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "raw.jsonl")
+			w, err := NewRawWriter(path, "")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = w.Close() })
+			input := "Observed: " + token + tc.suffix
+			want := "Observed: [REDACTED_ATLASSIAN_API_TOKEN]" + tc.suffix
+			content := SessionEntry{Type: EntryTypeUser, Content: input}
+			output := SessionEntry{Type: EntryTypeTool, ToolOutput: input}
+			require.NoError(t, w.WriteEntry(&content))
+			require.NoError(t, w.WriteEntry(&output))
+			require.NoError(t, w.CloseAndSync())
+			assert.Equal(t, want, content.Content)
+			assert.Equal(t, want, output.ToolOutput)
+
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+			require.Len(t, lines, 2)
+			var savedContent, savedOutput SessionEntry
+			require.NoError(t, json.Unmarshal([]byte(lines[0]), &savedContent))
+			require.NoError(t, json.Unmarshal([]byte(lines[1]), &savedOutput))
+			assert.Equal(t, want, savedContent.Content)
+			assert.Equal(t, want, savedOutput.ToolOutput)
+		})
+	}
+}
+
+func TestAtlassianDetectorIndependentOfCatalog(t *testing.T) {
+	token := "ATATT3" + strings.Repeat("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 3)
+	r := NewRedactor()
+	// Exercise only the active session patterns, without the mandatory guard.
+	for _, input := range []string{token, strings.ToLower(token)} {
+		out, found := r.redactPatterns(input)
+		assert.Equal(t, "[REDACTED_ATLASSIAN_API_TOKEN]", out)
+		assert.True(t, found["atlassian_standalone_api_token"])
+	}
+	for _, suffix := range []string{"\nnext", "\r\nnext", "; next", "'", `"`, "`", `\nnext`, `\rnext`, " next"} {
+		input := "before " + token + suffix
+		want := "before [REDACTED_ATLASSIAN_API_TOKEN]" + suffix
+		out, found := r.redactPatterns(input)
+		assert.Equal(t, want, out)
+		assert.True(t, found["atlassian_standalone_api_token"])
+
+		out, details := r.RedactStringWithDetails(input)
+		assert.Equal(t, want, out)
+		require.Len(t, details, 1)
+		assert.Equal(t, token, details[0].Original)
+		assert.Equal(t, len("before "), details[0].Position)
+	}
+	for _, input := range []string{token[:len(token)-1], token + "a", "x" + token, "ordinary notes"} {
+		out, found := r.redactPatterns(input)
+		assert.Equal(t, input, out)
+		assert.Empty(t, found)
+	}
+}
+
 func TestRawWriter_RedactsMixedPunctuationConnectionStrings(t *testing.T) {
 	for _, username := range []string{"reader',team", "reader,'team", "reader','team"} {
 		t.Run(username, func(t *testing.T) {

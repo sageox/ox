@@ -52,6 +52,26 @@ func TestEveryUploadBoundaryRefusesSecretsBeforeNetwork(t *testing.T) {
 		})
 	}
 }
+func TestAtlassianUploadRefusedBeforeNetwork(t *testing.T) {
+	useBundledSessionRules(t)
+	token := "ATATT3" + strings.Repeat("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 3)
+	content := []byte(`{"type":"tool_result","tool_output":"` + token + `"}` + "\n")
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	_, err := prepareUpload(context.Background(), "raw.jsonl", content)
+	require.ErrorContains(t, err, "publication refused")
+	require.NotContains(t, err.Error(), token)
+	err = UploadObject(&Action{Href: server.URL + "/objects/synthetic"}, content)
+	require.ErrorContains(t, err, "publication refused")
+	require.NotContains(t, err.Error(), token)
+	require.Zero(t, requests.Load(), "credential-bearing bytes must never reach storage")
+}
+
 func TestEveryUploadBoundaryWaitsForFreshRules(t *testing.T) {
 	original := currentSessionRules
 	currentSessionRules = func(context.Context) (*secretguard.RuleSet, error) {
