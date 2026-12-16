@@ -1683,13 +1683,15 @@ func emitRenderedHTMLWithPreference(cmd *cobra.Command, htmlBytes []byte, savedD
 		}
 	}
 	target := outPath
-	if !outWritten {
+	if target == "" {
 		target = filepath.Join(os.TempDir(), "ox-plan-"+plan.Slugify(name)+".html")
 		if werr := os.WriteFile(target, htmlBytes, 0o644); werr != nil {
 			cli.PrintHint("Could not write render: " + werr.Error())
 			return
 		}
 		placeCompanions(filepath.Dir(target))
+	} else if !outWritten {
+		return
 	}
 	if cli.IsHeadless() {
 		fmt.Fprintf(cmd.OutOrStdout(), "Rendered HTML: %s\n", target)
