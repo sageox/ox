@@ -163,6 +163,33 @@ func TestRegenerateSession_PublishesArtifactsAsPointers(t *testing.T) {
 	assert.Contains(t, string(cached), "Fix the login redirect loop", "the real bytes stay readable in the Ledger cache")
 }
 
+// An unusable tracked summary must not resurrect an older cached summary,
+// even when the removed content is ordinary prose that passes secret scanning.
+func TestRegenerateSession_DoesNotRepublishStaleCachedSummary(t *testing.T) {
+	f := newRegenerateLedgerFixture(t)
+	name := recentSessionName("OxRgnStale")
+	f.publishSession(t, name, "Fix the login redirect loop")
+	sessionDir := filepath.Join(f.ledgerPath, "sessions", name)
+	require.NoError(t, os.WriteFile(filepath.Join(sessionDir, "summary.json"), []byte("{"), 0o644))
+	runGit(t, f.ledgerPath, "add", "sessions")
+	runGit(t, f.ledgerPath, "commit", "--no-verify", "-q", "-m", "unusable summary")
+	runGit(t, f.ledgerPath, "push", "-q", "origin", "HEAD")
+	stale := []byte("# Confidential acquisition plans removed from the shared summary\n")
+	cachedSummary := filepath.Join(ledgerSessionCacheDir(f.ledgerPath, name), ledgerFileSummaryMD)
+	require.NoError(t, os.WriteFile(cachedSummary, stale, 0o600))
+
+	require.NoError(t, regenerateSingleSessionArtifacts(f.newStore(t), f.projectRoot, name))
+
+	assert.NoFileExists(t, cachedSummary)
+	assert.Nil(t, f.store.object(lfs.ComputeOID(stale)), "the stale summary must not even be uploaded")
+	assert.Contains(t, f.remoteSessionMD(t, name), "Fix the login redirect loop")
+	var meta lfs.SessionMeta
+	metaJSON := runGit(t, f.barePath, "show", "HEAD:sessions/"+name+"/meta.json")
+	require.NoError(t, json.Unmarshal([]byte(metaJSON), &meta))
+	assert.NotContains(t, meta.Files, ledgerFileSummaryMD)
+	assert.NoFileExists(t, filepath.Join(sessionDir, ledgerFileSummaryMD))
+}
+
 // A failed upload fails the command and leaves the Ledger as it was.
 // Failure prevented: a WARN followed by a success line and exit 0.
 func TestRegenerateSession_FailedUploadFailsAndLeavesLedgerClean(t *testing.T) {
@@ -272,13 +299,46 @@ func TestPrepareRegeneratedArtifacts_SkipsSessionsWithNothingToPublish(t *testin
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ok, err := prepareRegeneratedArtifacts(f.projectRoot, f.ledgerPath, tt.session, tt.dir)
+			ok, err := prepareRegeneratedArtifacts(f.projectRoot, f.ledgerPath, tt.session, tt.dir, []string{ledgerFileSessionMD})
 			require.NoError(t, err)
 			assert.False(t, ok)
 		})
 	}
 	assert.Empty(t, f.staged(t))
 	assert.Empty(t, runGit(t, f.ledgerPath, "status", "--porcelain", "--", filepath.Join("sessions", published)))
+}
+
+func TestPrepareRegeneratedArtifacts_UploadsOnlyCurrentOutputs(t *testing.T) {
+	f := newRegenerateLedgerFixture(t)
+	name := recentSessionName("OxRgnSelected")
+	f.publishSession(t, name, "Publish only this run's artifacts")
+	dir := t.TempDir()
+	fresh := []byte("# Regenerated transcript\n")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ledgerFileSessionMD), fresh, 0o600))
+	stale := []byte("Confidential acquisition plans from an older cache\n")
+	for _, filename := range []string{ledgerFileSummaryMD, ledgerFileRaw, "plan.md"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, filename), stale, 0o600))
+	}
+	sessionDir := filepath.Join(f.ledgerPath, "sessions", name)
+	before, err := lfs.ReadSessionMeta(sessionDir)
+	require.NoError(t, err)
+
+	ok, err := prepareRegeneratedArtifacts(f.projectRoot, f.ledgerPath, name, dir, nil)
+	require.NoError(t, err)
+	assert.False(t, ok, "an empty output set must not discover existing files")
+	assert.Nil(t, f.store.object(lfs.ComputeOID(fresh)))
+	assert.Nil(t, f.store.object(lfs.ComputeOID(stale)))
+
+	ok, err = prepareRegeneratedArtifacts(f.projectRoot, f.ledgerPath, name, dir, []string{ledgerFileSessionMD})
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.Equal(t, fresh, f.store.object(lfs.ComputeOID(fresh)))
+	assert.Nil(t, f.store.object(lfs.ComputeOID(stale)), "unselected content must not reach LFS")
+	after, err := lfs.ReadSessionMeta(sessionDir)
+	require.NoError(t, err)
+	before.Files[ledgerFileSessionMD] = lfs.NewFileRef(fresh)
+	assert.Equal(t, before.Files, after.Files, "only the generated artifact's ref may change")
+	assert.NoFileExists(t, filepath.Join(sessionDir, ledgerFileSummaryMD))
 }
 
 // A pointer that cannot be written fails and leaves meta.json naming the old
@@ -309,7 +369,7 @@ func TestPrepareRegeneratedArtifacts_FailedPointerWriteRevertsRefs(t *testing.T)
 			require.NoError(t, os.WriteFile(filepath.Join(dir, ledgerFileSessionMD), []byte("# new session\n"), 0o600))
 			require.NoError(t, os.WriteFile(filepath.Join(dir, ledgerFileSummaryMD), []byte("# new summary\n"), 0o600))
 
-			ok, err := prepareRegeneratedArtifacts(f.projectRoot, f.ledgerPath, name, dir)
+			ok, err := prepareRegeneratedArtifacts(f.projectRoot, f.ledgerPath, name, dir, []string{ledgerFileSessionMD, ledgerFileSummaryMD})
 
 			require.ErrorContains(t, err, tt.wantErr)
 			assert.False(t, ok)
@@ -426,7 +486,7 @@ func TestRegenerate_NoLedgerKeepsArtifactsLocal(t *testing.T) {
 	src, out = artifactDirs(store, "s")
 	assert.Equal(t, store.GetSessionPath("s"), src)
 	assert.Equal(t, src, out)
-	ok, err := publishRegeneratedSession(t.TempDir(), "s", t.TempDir())
+	ok, err := publishRegeneratedSession(t.TempDir(), "s", t.TempDir(), nil)
 	require.NoError(t, err)
 	assert.False(t, ok)
 	n, err := publishRegeneratedSessions(t.TempDir(), []regeneratedSession{{name: "s", dir: t.TempDir()}})
@@ -489,7 +549,7 @@ func TestPrepareRegeneratedArtifacts_FailsOnUnusableInputs(t *testing.T) {
 			f.publishSession(t, session, "Unusable input")
 			dir := tt.setup(t, session)
 
-			ok, err := prepareRegeneratedArtifacts(f.projectRoot, f.ledgerPath, session, dir)
+			ok, err := prepareRegeneratedArtifacts(f.projectRoot, f.ledgerPath, session, dir, []string{ledgerFileSessionMD})
 
 			require.ErrorContains(t, err, tt.wantErr)
 			assert.False(t, ok)
@@ -498,11 +558,64 @@ func TestPrepareRegeneratedArtifacts_FailsOnUnusableInputs(t *testing.T) {
 	}
 }
 
+func TestRegenerateArtifactsInto_TracksCurrentOutputs(t *testing.T) {
+	for _, state := range []string{"missing", "malformed", "unreadable", "valid"} {
+		t.Run(state, func(t *testing.T) {
+			sourceDir, outDir := t.TempDir(), t.TempDir()
+			summaryPath := filepath.Join(sourceDir, "summary.json")
+			switch state {
+			case "malformed":
+				require.NoError(t, os.WriteFile(summaryPath, []byte("{"), 0o600))
+			case "unreadable":
+				require.NoError(t, os.Mkdir(summaryPath, 0o700))
+			case "valid":
+				require.NoError(t, os.WriteFile(summaryPath, []byte(`{"summary":"Current shared summary"}`), 0o600))
+			}
+			cachedSummary := filepath.Join(outDir, ledgerFileSummaryMD)
+			require.NoError(t, os.WriteFile(cachedSummary, []byte("Stale confidential prose\n"), 0o600))
+			raw := &session.StoredSession{
+				Meta:    &session.StoreMeta{Version: "1"},
+				Entries: []map[string]any{{"type": "user", "content": "Current transcript"}},
+			}
+
+			files, err := regenerateArtifactsInto(sourceDir, outDir, raw)
+
+			require.NoError(t, err)
+			want := []string{ledgerFileSessionMD}
+			if state == "valid" {
+				want = append(want, ledgerFileSummaryMD)
+				data, err := os.ReadFile(cachedSummary)
+				require.NoError(t, err)
+				assert.Contains(t, string(data), "Current shared summary")
+				assert.NotContains(t, string(data), "Stale confidential prose")
+			} else {
+				assert.NoFileExists(t, cachedSummary)
+			}
+			assert.Equal(t, want, files)
+		})
+	}
+}
+
+func TestRegenerateArtifactsInto_FailsWhenStaleSummaryCannotBeRemoved(t *testing.T) {
+	outDir := t.TempDir()
+	// A nonempty directory fails removal even when tests run as root.
+	blocked := filepath.Join(outDir, ledgerFileSummaryMD)
+	require.NoError(t, os.Mkdir(blocked, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(blocked, "old"), nil, 0o600))
+
+	files, err := regenerateArtifactsInto(t.TempDir(), outDir, &session.StoredSession{})
+
+	require.ErrorContains(t, err, "remove old summary")
+	assert.Empty(t, files)
+	assert.NoFileExists(t, filepath.Join(outDir, ledgerFileSessionMD), "cleanup must precede generation")
+}
+
 // Unusable directories and indexes fail with an error instead of being skipped.
 func TestRegenerateHelpers_ReportUnusablePaths(t *testing.T) {
 	blocked := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(blocked, nil, 0o600))
-	require.ErrorContains(t, regenerateArtifactsInto(t.TempDir(), filepath.Join(blocked, "out"), &session.StoredSession{}), "create")
+	_, err := regenerateArtifactsInto(t.TempDir(), filepath.Join(blocked, "out"), &session.StoredSession{})
+	require.ErrorContains(t, err, "create")
 
 	corrupt := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(corrupt, "meta.json"), []byte("{"), 0o600))
@@ -510,7 +623,7 @@ func TestRegenerateHelpers_ReportUnusablePaths(t *testing.T) {
 
 	notRepo := t.TempDir()
 	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(notRepo))
-	_, err := ledgerIndexEntries(notRepo, []string{"meta.json"})
+	_, err = ledgerIndexEntries(notRepo, []string{"meta.json"})
 	require.ErrorContains(t, err, "read Ledger index")
 	restoreLedgerIndex(notRepo, []string{"meta.json"}, nil) // logs and returns
 
