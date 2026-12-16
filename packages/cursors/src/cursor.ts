@@ -1,6 +1,6 @@
 // How another person's cursor behaves once it stops moving, and what its
-// label shows. presence.ts draws with these; nothing here touches the page,
-// so every rule is tested without one.
+// label shows. @sageox/plan-review's presence.ts draws with these; nothing
+// here touches the page, so every rule is tested without one.
 //
 // A cursor is the arrow, and a label holding the person's avatar and name.
 // While it moves, the name shows. Held still, the name tucks away behind the
@@ -11,8 +11,8 @@
 
 /**
  * Which cursor is drawn. `blend` is the one above. `original` is the cursor
- * shipped through 0.12: the arrow and an always-on name, no avatar and no
- * idle rule. It stays so the new cursor can be turned off in code if it
+ * @sageox/plan-review shipped through 0.12: the arrow and an always-on name,
+ * no avatar and no idle rule. It stays so the new cursor can be turned off in code if it
  * misbehaves; it is deliberately not something a host or a reader can set.
  */
 export type CursorStyle = 'blend' | 'original';

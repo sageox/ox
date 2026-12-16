@@ -2,9 +2,9 @@
   "package": "@sageox/plan-review",
   "version": "0.13.0",
   "protocol": 3,
-  "source_sha256": "73bd5a435f2755629ad25f4a35bc80b8059013979ef57af379166707a4c2a3ec",
+  "source_sha256": "b4ab2b111165ea8d1e524ea77f9fb56c5ff197171de6c87cadd654d630e76c33",
   "files": {
     "review.css": "e13e7c3fd3213a28ad01b3edd172198ca28ba34fc09081f7d6077748f864859c",
-    "review.js": "11eda75272591588c6675eadf4ed3ece89ff3eb795ae2b2e835c4572124347bb"
+    "review.js": "77055a0e31483d24e6309500129d96d1c6dd9e923a36f0d5456cd5418f2d78a8"
   }
 }

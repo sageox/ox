@@ -2,7 +2,7 @@
 
 .PHONY: check-no-git-lfs-shell check-raw-writer-chokepoint check-session-meta-rmw check-codedb-guarded-open check-test-tiers test-tiers
 .PHONY: test-all-split test-split-slots test-split-slot test-fast-split-slots test-fast-split-slot coverage-merge-unit warm-test-cache coverage-integration-profile coverage-merge
-.PHONY: help build build-ox build-adapters build-acceptance install install-adapters uninstall uninstall-ox uninstall-adapters clean dev run test test-cover test-timings test-all test-slow test-fuzz test-browser test-integration test-acceptance test-acceptance-cover test-acceptance-run test-release test-release-coverage test-release-unit test-release-acceptance test-release-twins test-release-slow test-slow-slot check-release-stages release-stages release-final-stage test-agents test-agents-scoping test-preflight test-digital-twin test-digital-twin-cover test-cloud-api-twin test-ledger-twin eval eval-smoke eval-no-bash eval-scaffold-check bench bench-compare test-sequential test-profile test-watch coverage coverage-report coverage-func coverage-baseline coverage-diff coverage-check coverage-ratchet coverage-ratchet-diff coverage-ratchet-test build-cover coverage-integration smoke-test lint lint-test-env format release release-snapshot dist install-hooks docs docs-check docs-publish plan-review plan-review-check refresh-friction-catalog bump-version verify-version check-release-drift beads-setup
+.PHONY: help build build-ox build-adapters build-acceptance install install-adapters uninstall uninstall-ox uninstall-adapters clean dev run test test-cover test-timings test-all test-slow test-fuzz test-browser test-integration test-acceptance test-acceptance-cover test-acceptance-run test-release test-release-coverage test-release-unit test-release-acceptance test-release-twins test-release-slow test-slow-slot check-release-stages release-stages release-final-stage test-agents test-agents-scoping test-preflight test-digital-twin test-digital-twin-cover test-cloud-api-twin test-ledger-twin eval eval-smoke eval-no-bash eval-scaffold-check bench bench-compare test-sequential test-profile test-watch coverage coverage-report coverage-func coverage-baseline coverage-diff coverage-check coverage-ratchet coverage-ratchet-diff coverage-ratchet-test build-cover coverage-integration smoke-test lint lint-test-env format release release-snapshot dist install-hooks docs docs-check docs-publish plan-review plan-review-check cursors-check refresh-friction-catalog bump-version verify-version check-release-drift beads-setup
 
 # Variables
 GO := go
@@ -1048,6 +1048,12 @@ plan-review: ## Build packages/plan-review and regenerate internal/plan/assets/r
 PLAN_REVIEW_TEST = $(if $(filter 1,$(V)),npm test,node --test --test-reporter=./test/quiet-reporter.mjs test/*.test.mjs)
 plan-review-check: ## Fail when internal/plan/assets/review.* is stale; test and clean-install the package
 	cd packages/plan-review && npm ci --ignore-scripts && npm run check && npm run build && $(PLAN_REVIEW_TEST) && node pack-check.mjs
+
+# @sageox/cursors (packages/cursors) ships TypeScript source with no build, so
+# its gate is a strict type-check, its tests and a pack. plan-review bundles it.
+CURSORS_TEST = $(if $(filter 1,$(V)),npm test,node --test --test-reporter=../plan-review/test/quiet-reporter.mjs test/*.test.mjs)
+cursors-check: ## Type-check, test and pack packages/cursors
+	cd packages/cursors && npm ci --ignore-scripts && npm run check && $(CURSORS_TEST) && npm pack --dry-run --ignore-scripts > /dev/null
 
 docs-publish: docs ## Publish docs to GitHub Packages
 	@echo "Publishing docs to GitHub Packages..."

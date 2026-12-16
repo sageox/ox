@@ -678,6 +678,198 @@
     };
   }
 
+  // ../cursors/src/pointer-playout.ts
+  var PLAYOUT = {
+    delayStart: 120,
+    delayScale: 1,
+    delayMargin: 30,
+    memory: 5e3,
+    pace: 0.12,
+    paceOff: 50,
+    ease: 40,
+    pause: 100,
+    setOff: 16,
+    resync: 250
+  };
+  var TRAIL_KEEP = 500;
+  var TRAIL_GAP = 22;
+  var TRAIL_MAX = 24;
+  var TRAIL_AGE_MAX = 2 * TRAIL_KEEP;
+  var SETTLE = 0.5;
+  var MAX_PATH = 600;
+  var MAX_LOG = 512;
+  function track(opts = {}) {
+    const merged = { ...PLAYOUT, ...opts };
+    const o = { ...merged, setOff: Math.min(merged.setOff, merged.pause / 2) };
+    return { opts: o, path: [], trips: [], needs: [], offset: 0, delay: o.delayStart, s: void 0, at: 0 };
+  }
+  var finite = (n) => typeof n === "number" && Number.isFinite(n);
+  function arrive(tr, samples, arrived) {
+    const { path, opts } = tr;
+    let taken = 0;
+    for (const { x, y, t } of samples) {
+      if (!finite(x) || !finite(y) || !finite(t)) continue;
+      const last = path[path.length - 1];
+      if (last && t <= last.t) continue;
+      if (last && t - last.t >= opts.pause) path.push({ x: last.x, y: last.y, t: t - opts.setOff, rest: true });
+      path.push({ x, y, t, rest: false });
+      tr.trips.push([arrived, arrived - t]);
+      const n = path.length;
+      const before = path[n - 2]?.rest ? path[n - 2] : path[n - 3];
+      if (before) tr.needs.push([arrived, arrived - before.t]);
+      taken++;
+    }
+    if (taken === 0) return 0;
+    if (path.length > MAX_PATH) path.splice(0, path.length - MAX_PATH);
+    const old = arrived - opts.memory;
+    trim(tr.trips, old);
+    trim(tr.needs, old);
+    tr.offset = least(tr.trips);
+    tr.delay = tr.needs.length > 0 ? (most(tr.needs) - tr.offset) * opts.delayScale + opts.delayMargin : opts.delayStart;
+    return taken;
+  }
+  function trim(log, old) {
+    let drop = 0;
+    while (drop < log.length - 1 && log[drop][0] < old) drop++;
+    drop = Math.max(drop, log.length - MAX_LOG);
+    if (drop > 0) log.splice(0, drop);
+  }
+  function least(log) {
+    let v = Infinity;
+    for (const [, d] of log) if (d < v) v = d;
+    return v;
+  }
+  function most(log) {
+    let v = -Infinity;
+    for (const [, d] of log) if (d > v) v = d;
+    return v;
+  }
+  function play(tr, now) {
+    const { path, opts } = tr;
+    if (path.length === 0 || !finite(now)) return null;
+    const newest = path[path.length - 1].t;
+    const target = now - tr.offset - tr.delay;
+    if (tr.s === void 0 || now - tr.at > opts.resync) {
+      tr.s = tr.s === void 0 ? target : Math.max(tr.s, target);
+      tr.at = now;
+    } else if (now > tr.at) {
+      const off = Math.max(-1, Math.min(1, (target - tr.s) / opts.paceOff));
+      const step = (now - tr.at) * (1 + opts.pace * off);
+      tr.s += step * Math.min(1, Math.max(0, newest - tr.s) / opts.ease);
+      if (newest - tr.s < SETTLE) tr.s = newest;
+      tr.at = now;
+    }
+    let i = 0;
+    while (i + 1 < path.length && path[i + 1].t <= tr.s) i++;
+    const next = path[i + 1];
+    if (next?.rest) tr.s = Math.max(tr.s, Math.min(target, next.t));
+    tr.s = Math.min(tr.s, newest);
+    while (path.length > 3 && path[2].t <= tr.s) path.shift();
+    const p = positionAt(path, tr.s);
+    return { x: p.x, y: p.y, moving: tr.s < newest };
+  }
+  function positionAt(path, s) {
+    const first = path[0];
+    if (s <= first.t) return first;
+    for (let i = 0; i + 1 < path.length; i++) {
+      const a = path[i];
+      const b = path[i + 1];
+      if (s < b.t) {
+        const f = (s - a.t) / (b.t - a.t);
+        return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
+      }
+    }
+    return path[path.length - 1];
+  }
+  var tenth = (n) => Math.round(n * 10) / 10;
+  function record(trail, s, keep = TRAIL_KEEP, max = TRAIL_MAX, gap = TRAIL_GAP) {
+    if (!finite(s.x) || !finite(s.y) || !finite(s.t)) return;
+    const n = trail.length;
+    const last = trail[n - 1];
+    if (last && tenth(s.t) <= tenth(last.t)) {
+      if (s.x === last.x && s.y === last.y) return;
+      s = { x: s.x, y: s.y, t: tenth(last.t) + 0.1 };
+    }
+    if (n >= 2 && last.t - trail[n - 2].t < gap) trail[n - 1] = s;
+    else trail.push(s);
+    let drop = 0;
+    while (drop < trail.length - 1 && trail[drop].t < s.t - keep) drop++;
+    drop = Math.max(drop, trail.length - Math.max(1, max));
+    if (drop > 0) trail.splice(0, drop);
+  }
+  function encode(trail) {
+    const newest = trail[trail.length - 1];
+    if (!newest) return null;
+    const t = tenth(newest.t);
+    const out = [];
+    let previous = Infinity;
+    for (const s of trail.slice(0, -1)) {
+      const ago = tenth(t - s.t);
+      if (!(ago > 0 && ago <= TRAIL_AGE_MAX && ago < previous)) continue;
+      out.push([s.x, s.y, ago]);
+      previous = ago;
+    }
+    return { t, trail: out };
+  }
+  function decode(x, y, t, trail, max = TRAIL_MAX) {
+    if (!finite(x) || !finite(y) || !finite(t)) return null;
+    const out = [];
+    if (Array.isArray(trail)) {
+      for (const e of trail.slice(-Math.max(0, max))) {
+        if (!Array.isArray(e) || e.length !== 3) continue;
+        const [ex, ey, ago] = e;
+        if (!finite(ex) || !finite(ey) || !finite(ago) || ago <= 0 || ago > TRAIL_AGE_MAX) continue;
+        const st = t - ago;
+        const last = out[out.length - 1];
+        if (last && st <= last.t) continue;
+        out.push({ x: ex, y: ey, t: st });
+      }
+    }
+    out.push({ x, y, t });
+    return out;
+  }
+
+  // ../cursors/src/cursor.ts
+  var CURSOR_STYLE = "blend";
+  var TUCK_AFTER = 3e3;
+  var TUCK_AFTER_CROWD = 1200;
+  var CROWD = 15;
+  var FADE_AFTER = 3e4;
+  var NEAR = 36;
+  function tuckAfter(shown) {
+    return shown >= CROWD ? TUCK_AFTER_CROWD : TUCK_AFTER;
+  }
+  function stageOf(idle, style = CURSOR_STYLE, shown = 1) {
+    if (style === "original" || !(idle >= tuckAfter(shown))) return "move";
+    return idle < FADE_AFTER ? "still" : "faded";
+  }
+  function stageEndsIn(idle, style = CURSOR_STYLE, shown = 1) {
+    if (style === "original") return null;
+    const stage = stageOf(idle, style, shown);
+    if (stage === "faded") return null;
+    return Math.max(0, (stage === "move" ? tuckAfter(shown) : FADE_AFTER) - Math.max(0, idle));
+  }
+  function named(stage, near, style = CURSOR_STYLE) {
+    return style === "original" || stage === "move" || stage === "still" && near;
+  }
+  function isNear(px, py, x, y) {
+    return Math.hypot(px - (x + 21), py - (y + 25)) < NEAR;
+  }
+  function initialOf(name) {
+    return (Array.from(name.trim())[0] || "?").toUpperCase();
+  }
+  var MAX_AVATAR = 2048;
+  function avatarOf(v) {
+    if (typeof v !== "string" || !v || v.length > MAX_AVATAR) return null;
+    let url;
+    try {
+      url = new URL(v);
+    } catch {
+      return null;
+    }
+    return url.protocol === "https:" && !url.username && !url.password ? url.href : null;
+  }
+
   // src/protocol.ts
   var MAX_TEXT = 65536;
   var MAX_ITEMS = 1e4;
@@ -686,7 +878,7 @@
   var STATES = ["open", "addressed", "verified", "wontfix"];
   var TINTS = ["sage", "amber", "red", "gold", "faint"];
   var MAX_POINTERS = 64;
-  var MAX_PATH = 16;
+  var MAX_PATH2 = 16;
   var COLORS = 8;
   var MAX_TEXT_OFFSET = 1 << 20;
   function obj2(v) {
@@ -714,7 +906,7 @@
     const at = { anchor: v.anchor, x: v.x, y: v.y };
     if (!occurrence(v, at)) return null;
     if (v.path !== void 0) {
-      if (!Array.isArray(v.path) || !v.path.length || v.path.length > MAX_PATH || !all(v.path, (i) => whole(i, MAX_ITEMS))) return null;
+      if (!Array.isArray(v.path) || !v.path.length || v.path.length > MAX_PATH2 || !all(v.path, (i) => whole(i, MAX_ITEMS))) return null;
       at.path = v.path.slice();
     }
     if (v.text !== void 0) {
@@ -722,6 +914,10 @@
       at.text = v.text;
     }
     return at;
+  }
+  function stampOf(at, t, trail) {
+    const samples = decode(at.x, at.y, t, trail);
+    return samples && encode(samples);
   }
   function selectionAt(v) {
     const start = obj2(v) ? textAt(v.start) : null, end = obj2(v) ? textAt(v.end) : null;
@@ -785,6 +981,7 @@
   var STEP = 50;
   var NOWHERE = "[null,null]";
   var REHASH_EVERY = 250;
+  var SETTLE2 = 24;
   var kids = (el) => Array.prototype.filter.call(el.children, (c) => !c.matches(SKIP));
   var nonSpace = (s) => s.replace(/\s+/g, "").length;
   var frac = (d, size) => size >= 1 ? Math.round(Math.min(1, Math.max(0, d / size)) * 1e3) / 1e3 : 0.5;
@@ -813,7 +1010,7 @@
     for (let n = el; n !== host; ) {
       const p = n.parentElement;
       const i = p ? kids(p).indexOf(n) : -1;
-      if (!p || i < 0 || path.length === MAX_PATH) return null;
+      if (!p || i < 0 || path.length === MAX_PATH2) return null;
       path.unshift(i);
       n = p;
     }
@@ -844,6 +1041,111 @@
       }
     }
     return n === k ? last : null;
+  }
+  var thousandth = (n) => Math.round(n * 1e3) / 1e3;
+  var runOf = (at) => at.anchor + ":" + (at.nth || 0) + ":" + (at.of || 1);
+  var boxKeyOf = (at) => runOf(at) + ":" + (at.path ? at.path.join(".") : "");
+  function trailer() {
+    let raw = [];
+    let run = "";
+    return {
+      /** A pointer sample; record thins them, so a fast mouse still fills the whole window. */
+      add(x, y, t) {
+        record(raw, { x, y, t });
+      },
+      /**
+       * The stamp for at, located from the sample `now`: its time, and the
+       * samples before it as fractions of box, the element at's x and y are
+       * fractions of. A trail shares its anchor: when at names another, only
+       * `now` is kept. Within one anchor it survives the pointer crossing into
+       * another element (a word in bold, a node of a diagram), but only the
+       * samples inside box travel: a fraction outside [0, 1] is no place in
+       * at's frame, which at's own x and y never leave. The receiver already
+       * holds the earlier sends.
+       */
+      stamp(at, now, box2) {
+        record(raw, now);
+        if (runOf(at) !== run) {
+          raw.splice(0, raw.length - 1);
+          run = runOf(at);
+        }
+        const newest = raw[raw.length - 1];
+        if (!newest) return null;
+        const sized = box2.width >= 1 && box2.height >= 1;
+        const inside = (n) => n >= 0 && n <= 1;
+        const older = sized ? raw.slice(0, -1).map((s) => ({ x: thousandth((s.x - box2.left) / box2.width), y: thousandth((s.y - box2.top) / box2.height), t: s.t })).filter((s) => inside(s.x) && inside(s.y)) : [];
+        return encode([...older, { x: at.x, y: at.y, t: newest.t }]);
+      },
+      /** The pointer left the plan: the next trail starts afresh. */
+      clear() {
+        raw = [];
+        run = "";
+      }
+    };
+  }
+  function playback(layout) {
+    const runs = /* @__PURE__ */ new Map();
+    return {
+      /** Takes the stamps of these pointers, received `age` ms before now. Any other pointer's playback ends. */
+      feed(points, now, still) {
+        const kept = /* @__PURE__ */ new Set();
+        for (const p of points) {
+          const samples = still ? null : decode(p.at.x, p.at.y, p.t, p.trail);
+          if (!samples) continue;
+          kept.add(p.key);
+          let run = runs.get(p.key);
+          if (!run || p.t < run.newest) runs.set(p.key, run = { tr: track(), newest: -Infinity, at: null, origin: [0, 0] });
+          const b = layout.box(p.at);
+          if (!b) continue;
+          const [sx, sy] = layout.scroll();
+          const left = b.left + sx, top = b.top + sy;
+          const then = run.at && (boxKeyOf(run.at) === boxKeyOf(p.at) ? b : layout.box(run.at));
+          if (then) for (const s of run.tr.path) {
+            s.x += then.left + sx - run.origin[0];
+            s.y += then.top + sy - run.origin[1];
+          }
+          else if (run.at) run.tr = track();
+          run.at = p.at;
+          run.origin = [left, top];
+          arrive(run.tr, samples.map((s) => ({ x: left + s.x * b.width, y: top + s.y * b.height, t: s.t })), now - (p.age && p.age > 0 ? p.age : 0));
+          run.newest = Math.max(run.newest, p.t);
+        }
+        for (const k of [...runs.keys()]) if (!kept.has(k)) runs.delete(k);
+      },
+      /** Where each pointer is drawn on the frame at `now`, and whether any is still moving. */
+      frame(points, now) {
+        const out = [];
+        let moving = false;
+        const [sx, sy] = layout.scroll(), [w, h] = layout.size();
+        const outside = (x, y) => x < 0 || y < 0 || x > w || y > h;
+        for (const p of points) {
+          const run = runs.get(p.key);
+          const played = run ? play(run.tr, now) : null;
+          const b = played ? layout.box(p.at) : null;
+          if (played && !b) continue;
+          if (!played || !run || !b) {
+            const pt = layout.place(p.at);
+            if (pt) out.push({ key: p.key, x: pt[0], y: pt[1] });
+            continue;
+          }
+          let x = played.x + (b.left + sx - run.origin[0]) - sx, y = played.y + (b.top + sy - run.origin[1]) - sy;
+          let live = true;
+          if (played.moving) moving = true;
+          else {
+            const pt = layout.place(p.at);
+            if (!pt) continue;
+            if (Math.hypot(pt[0] - x, pt[1] - y) > SETTLE2 || outside(x, y)) {
+              x = pt[0];
+              y = pt[1];
+              live = false;
+            }
+          }
+          if (outside(x, y)) continue;
+          out.push(live ? { key: p.key, x: r1(x), y: r1(y), live: true } : { key: p.key, x, y });
+        }
+        return { out, moving };
+      }
+    };
   }
   function pointerLayer(selector, exclude, moved, located, selected) {
     const HL = !!(window.CSS && CSS.highlights && window.Highlight);
@@ -880,7 +1182,10 @@
       return same.length > 1 ? { host, anchor, nth: same.indexOf(host), of: same.length } : { host, anchor };
     }
     let point = null;
+    let pointT = 0;
+    const trail = trailer();
     let sent = NOWHERE;
+    let moves = 0, movesSent = 0;
     let selDirty = false;
     let selSent = "null";
     let held = null;
@@ -891,11 +1196,17 @@
       timer = setTimeout(() => {
         timer = void 0;
         last = Date.now();
-        const at = point ? locationAt(point[0], point[1]) : null;
+        const loc = point ? locationAt(point[0], point[1]) : null, at = loc ? loc.at : null;
         const s = JSON.stringify([at, point]);
-        if (s !== sent) {
+        if (s !== sent || at && moves !== movesSent) {
           sent = s;
-          moved(at, point);
+          movesSent = moves;
+          let stamp = null;
+          if (loc && point) {
+            const r = loc.box;
+            stamp = trail.stamp(loc.at, { x: point[0] + scrollX, y: point[1] + scrollY, t: pointT }, { left: r.left + scrollX, top: r.top + scrollY, width: r.width, height: r.height });
+          } else trail.clear();
+          moved(at, point, stamp);
         }
         if (!selDirty) return;
         const sel = selectionNow(), j = JSON.stringify(sel);
@@ -927,7 +1238,7 @@
       at.y = frac(cy - r.top, r.height);
       const t = textAt2(host, cx, cy);
       if (t !== void 0) at.text = t;
-      return at;
+      return { at, box: r };
     }
     function textAt2(host, cx, cy) {
       const c = caretAt(cx, cy);
@@ -971,22 +1282,30 @@
       return t;
     }
     let wanted = [];
+    let wantedAt = 0;
+    const reducedMotion = () => !!window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
     let told = "[]";
     let frame = 0;
+    const playing = playback({ box: boxOf, place, scroll: () => [scrollX, scrollY], size: () => [innerWidth, innerHeight] });
     function answer() {
       frame = 0;
       if (!started) return;
       if (tinted.length && idx() !== tintedOn) tint();
-      const out = [];
-      wanted.forEach((p) => {
-        const pt = place(p.at);
-        if (pt) out.push({ key: p.key, x: pt[0], y: pt[1] });
-      });
+      const { out, moving } = playing.frame(wanted, performance.now());
       const s = JSON.stringify(out);
       if (s !== told) {
         told = s;
         located(out);
       }
+      if (moving) frame = requestAnimationFrame(answer);
+    }
+    function boxOf(at) {
+      const same = idx().by[at.anchor] || [];
+      if (same.length !== (at.of || 1)) return null;
+      const host = same[at.nth || 0];
+      if (!shownBox(host)) return null;
+      const el = at.path ? follow(host, at.path) : host;
+      return el && (el === host || shownBox(el)) ? el.getBoundingClientRect() : null;
     }
     function place(at) {
       const same = idx().by[at.anchor] || [];
@@ -1046,11 +1365,16 @@
     }
     function relayout() {
       if ((wanted.length || tinted.length) && !frame) frame = requestAnimationFrame(answer);
+      if (point) pointT = performance.timeOrigin + performance.now();
       if (point || selDirty) share();
     }
     document.addEventListener("pointermove", (e) => {
       if (e.pointerType === "touch") return;
+      const all2 = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
+      for (const c of all2.length ? all2 : [e]) trail.add(c.clientX + scrollX, c.clientY + scrollY, performance.timeOrigin + c.timeStamp);
+      moves++;
       point = [e.clientX, e.clientY];
+      pointT = Math.max(pointT, performance.timeOrigin + Math.max(e.timeStamp, all2.length ? all2[all2.length - 1].timeStamp : 0));
       share();
     }, { capture: true, passive: true });
     document.addEventListener("pointerout", (e) => {
@@ -1075,7 +1399,7 @@
       timer = void 0;
       if (sent !== NOWHERE) {
         sent = NOWHERE;
-        moved(null, null);
+        moved(null, null, null);
       }
       if (selSent !== "null") {
         selSent = "null";
@@ -1100,6 +1424,8 @@
     return {
       locate(points) {
         wanted = points;
+        if (started) playing.feed(points, performance.now(), reducedMotion());
+        else wantedAt = performance.now();
         if (frame) cancelAnimationFrame(frame);
         told = "";
         answer();
@@ -1116,6 +1442,7 @@
       start() {
         started = true;
         index = null;
+        playing.feed(wanted, wantedAt, reducedMotion());
         selDirty = true;
         answer();
         share();
@@ -1175,7 +1502,7 @@
     const pointers = pointerLayer(
       SELECTOR,
       NOT_PLAN,
-      (at, view) => port.send(view ? { type: "pointer", at, x: view[0], y: view[1] } : { type: "pointer", at }),
+      (at, view, stamp) => port.send({ type: "pointer", at, ...view ? { x: view[0], y: view[1] } : {}, ...stamp ? { t: stamp.t, trail: stamp.trail } : {} }),
       (points) => port.send({ type: "located", points }),
       (sel) => port.send({ type: "selection", sel })
     );
@@ -1550,51 +1877,11 @@
     return view;
   }
 
-  // src/cursor.ts
-  var CURSOR_STYLE = "blend";
-  var TUCK_AFTER = 3e3;
-  var TUCK_AFTER_CROWD = 1200;
-  var CROWD = 15;
-  var FADE_AFTER = 3e4;
-  var NEAR = 36;
-  function tuckAfter(shown) {
-    return shown >= CROWD ? TUCK_AFTER_CROWD : TUCK_AFTER;
-  }
-  function stageOf(idle, style = CURSOR_STYLE, shown = 1) {
-    if (style === "original" || !(idle >= tuckAfter(shown))) return "move";
-    return idle < FADE_AFTER ? "still" : "faded";
-  }
-  function stageEndsIn(idle, style = CURSOR_STYLE, shown = 1) {
-    if (style === "original") return null;
-    const stage = stageOf(idle, style, shown);
-    if (stage === "faded") return null;
-    return Math.max(0, (stage === "move" ? tuckAfter(shown) : FADE_AFTER) - Math.max(0, idle));
-  }
-  function named(stage, near, style = CURSOR_STYLE) {
-    return style === "original" || stage === "move" || stage === "still" && near;
-  }
-  function isNear(px, py, x, y) {
-    return Math.hypot(px - (x + 21), py - (y + 25)) < NEAR;
-  }
-  function initialOf(name) {
-    return (Array.from(name.trim())[0] || "?").toUpperCase();
-  }
-  var MAX_AVATAR = 2048;
-  function avatarOf(v) {
-    if (typeof v !== "string" || !v || v.length > MAX_AVATAR) return null;
-    let url;
-    try {
-      url = new URL(v);
-    } catch {
-      return null;
-    }
-    return url.protocol === "https:" && !url.username && !url.password ? url.href : null;
-  }
-
   // src/presence.ts
   var SEND_EVERY = 200;
   var MAX_NAME = 200;
   var GLIDE = 200;
+  var STAMP_FRESH = 1e3;
   var NAME_MAX = 180;
   var ARROW = '<svg width="16" height="20" viewBox="0 0 16 20" aria-hidden="true"><path d="M1 1l13.5 10.2-6.1.9-3.3 6.4z" fill="currentColor" stroke="#111411" stroke-width="1.2" stroke-linejoin="round"/></svg>';
   var hue = (user) => parseInt(fnv1a(user), 16) % COLORS;
@@ -1606,7 +1893,14 @@
     const at = p.at == null ? null : pointerAt(p.at);
     const sel = p.sel == null ? null : selectionAt(p.sel);
     if (p.at != null && !at || p.sel != null && !sel) return null;
-    return { id: p.id, name: p.name, user: p.user, revision: p.revision, at, sel, avatar: avatarOf(p.avatar) };
+    const peer = { id: p.id, name: p.name, user: p.user, revision: p.revision, at, sel, avatar: avatarOf(p.avatar) };
+    const raw = p.at;
+    const stamp = at && raw && stampOf(at, raw.t, raw.trail);
+    if (stamp) {
+      peer.t = stamp.t;
+      peer.trail = stamp.trail;
+    }
+    return peer;
   }
   function startPresence(port, transport, revision, here, frame, style = CURSOR_STYLE) {
     let self = "";
@@ -1618,6 +1912,7 @@
     let placed = [];
     const glide = /* @__PURE__ */ new Set();
     const movedAt = /* @__PURE__ */ new Map();
+    const stampedAt = /* @__PURE__ */ new Map();
     const layer = document.createElement("div");
     layer.className = "rev-cursors" + (style === "original" ? " rev-cursors-original" : "");
     layer.setAttribute("aria-hidden", "true");
@@ -1637,6 +1932,7 @@
     let listed = "";
     let tinted = "";
     let mine = null, mySel = null, sent = "[null,null]", last = 0, moving = false;
+    let myStamp = null, myStampAt = 0, stampedSent = null;
     let timer;
     const link = transport.join(revision, on);
     function on(e) {
@@ -1646,9 +1942,11 @@
           self = typeof e.self === "string" ? e.self : "";
           peers.clear();
           movedAt.clear();
-          (Array.isArray(e.peers) ? e.peers : []).forEach(add);
+          stampedAt.clear();
+          (Array.isArray(e.peers) ? e.peers : []).forEach((p) => add(p, true));
           live = true;
           sent = "";
+          stampedSent = myStamp ? myStamp.t : null;
           send(true);
           break;
         case "peer":
@@ -1657,22 +1955,35 @@
         case "leave":
           peers.delete(e.id);
           movedAt.delete(e.id);
+          stampedAt.delete(e.id);
           break;
         case "lost":
           live = false;
           peers.clear();
           movedAt.clear();
+          stampedAt.clear();
           break;
       }
       update();
     }
-    function add(v) {
+    function add(v, snapshot = false) {
       const p = peerOf(v);
       if (!p || p.id === self) return;
+      if (snapshot) {
+        delete p.t;
+        delete p.trail;
+      }
       const was = peers.get(p.id);
       const moved = !was || JSON.stringify(was.at) !== JSON.stringify(p.at);
+      const fresh = p.t !== void 0 && p.t !== was?.t;
+      if (was && !moved && p.t === void 0 && was.t !== void 0) {
+        p.t = was.t;
+        p.trail = was.trail;
+      }
+      if (fresh) stampedAt.set(p.id, performance.now());
+      if (p.t === void 0) stampedAt.delete(p.id);
       if (was && moved) glide.add(keyOf(p.id));
-      if (moved && p.at) movedAt.set(p.id, performance.now());
+      if ((moved || fresh && p.trail?.length) && p.at) movedAt.set(p.id, performance.now());
       peers.set(p.id, p);
     }
     function keyOf(id) {
@@ -1692,11 +2003,14 @@
     function flush() {
       timer = void 0;
       const at = mine, sel = mySel, s = JSON.stringify([at, sel]);
-      if (!live || gone || moving || s === sent) return;
+      const stamp = at && myStamp && myStamp.t !== stampedSent && performance.now() - myStampAt < STAMP_FRESH ? myStamp : void 0;
+      if (!live || gone || moving || s === sent && !stamp) return;
       sent = s;
       last = Date.now();
       moving = true;
-      Promise.resolve().then(() => link.move(at, sel)).catch(() => {
+      if (stamp) stampedSent = stamp.t;
+      const stamped = at && stamp ? { ...at, t: stamp.t, trail: stamp.trail } : at;
+      Promise.resolve().then(() => link.move(stamped, sel)).catch(() => {
       }).then(() => {
         moving = false;
         send(false);
@@ -1713,9 +2027,18 @@
       renderHere();
       const points = [];
       const sels = [];
+      const now = performance.now();
       peers.forEach((p) => {
         if (p.revision !== revision) return;
-        if (p.at && points.length < MAX_POINTERS) points.push({ key: keyOf(p.id), at: p.at });
+        if (p.at && points.length < MAX_POINTERS) {
+          const point = { key: keyOf(p.id), at: p.at };
+          if (p.t !== void 0) {
+            point.t = p.t;
+            point.trail = p.trail || [];
+            point.age = Math.round(now - (stampedAt.get(p.id) ?? now));
+          }
+          points.push(point);
+        }
         if (p.sel && sels.length < MAX_POINTERS) sels.push({ color: hue(p.user), sel: p.sel });
       });
       port.send({ type: "locate", points });
@@ -1793,7 +2116,8 @@
         const idle = now - (movedAt.get(id) ?? now);
         const stage = stageOf(idle, style, shown.length);
         const isNamed = named(stage, !!me && isNear(me.x, me.y, p.x, p.y), style);
-        if (applied && glide.has(p.key)) c.glideUntil = now + GLIDE;
+        if (p.live) c.glideUntil = 0;
+        else if (applied && glide.has(p.key)) c.glideUntil = now + GLIDE;
         c.el.className = "rev-cursor " + color(peer.user) + (isNamed ? " rev-named" : "") + (now < c.glideUntil ? " rev-glide" : "");
         if (style !== "original" && stage !== "faded" && (fresh || c.stage === "faded")) {
           c.bloom = !c.bloom;
@@ -1845,8 +2169,10 @@
       c.av.appendChild(img);
     }
     return {
-      pointer(at, view) {
+      pointer(at, view, stamp) {
         mine = at;
+        myStamp = at && stamp ? stamp : null;
+        myStampAt = performance.now();
         send(false);
         me = view || null;
         if (watching() && !redraw) redraw = requestAnimationFrame(() => {
@@ -3150,7 +3476,7 @@
           else setReview(!on);
           break;
         case "pointer":
-          if (presence) presence.pointer(m.at, m.x !== void 0 && m.y !== void 0 ? { x: m.x, y: m.y } : null);
+          if (presence) presence.pointer(m.at, m.x !== void 0 && m.y !== void 0 ? { x: m.x, y: m.y } : null, m.t !== void 0 ? { t: m.t, trail: m.trail || [] } : null);
           break;
         case "located":
           if (presence) presence.located(m.points);
@@ -3312,7 +3638,8 @@
         stream.addEventListener("error", () => on({ type: "lost" }));
         return {
           // a pointer that cannot reach the server is dropped: the stream's
-          // own error already says the server is gone
+          // own error already says the server is gone. at carries its stamp,
+          // which the server checks and relays as it is
           move(at, sel) {
             return fetch(base + "/presence", { method: "POST", headers: { "Content-Type": "application/json", "X-Review-Token": token }, body: JSON.stringify({ key, at, sel }) }).catch(() => {
             });
