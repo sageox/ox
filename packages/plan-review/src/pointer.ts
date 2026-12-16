@@ -6,14 +6,24 @@
 // and their selection back into the same words, tinted in the color the host
 // gave them. The host draws the cursors and the names; like the rest of the
 // document tools, this reads no storage and makes no request.
+//
+// Motion travels as a stamp inside each location (@sageox/cursors): when
+// it was sampled, and the samples before it, so another reviewer's page plays
+// the hand's path back instead of hopping between sends. The playback runs
+// here, not in the host, because only this document can turn a location into
+// a place: each sample is placed once, on arrival, into this document's own
+// coordinates, and every frame of playback is then a subtraction of the
+// scroll, with no message per sample. A host whose document tools predate
+// stamps gets no `live` places and eases between locations as before.
 
 import { markables, shownBox } from './draw.js';
-import { COLORS, MAX_PATH, type Located, type PointerAt, type SelectionAt, type TextAt, type Tinted } from './protocol.js';
+import { arrive, decode, encode, play, record, track, type Sample, type Track } from '@sageox/cursors';
+import { COLORS, MAX_PATH, type Locate, type Located, type PointerAt, type SelectionAt, type Stamp, type TextAt, type Tinted } from './protocol.js';
 import { r1 } from './region.js';
 
 export interface PointerLayer {
-  /** Places these pointers: answered now, and again whenever the layout moves one. A pointer this render cannot show is left out. */
-  locate(points: Array<{ key: string; at: PointerAt }>): void;
+  /** Places these pointers: answered now, again whenever the layout moves one, and every frame while a stamped one plays back. A pointer this render cannot show is left out. */
+  locate(points: Locate[]): void;
   /** Tints these selections, each in its color, until the next call. A selection this render cannot find is left out. */
   selections(items: Tinted[]): void;
   /** The words the reviewer's open note is about, or null: shared as their selection while the page has none of its own. */
@@ -28,6 +38,7 @@ const SKIP = '.rev-glyph, script, style, noscript, template';
 const STEP = 50; // ms between captures of a moving pointer
 const NOWHERE = '[null,null]'; // no pointer over the document, as share() remembers it
 const REHASH_EVERY = 250; // ms: the most often a plan that keeps changing has its anchors hashed again
+const SETTLE = 24; // px: a pointer at rest further than this from where its words are here was sent from another layout, and moves to its words
 
 const kids = (el: Element): Element[] => Array.prototype.filter.call(el.children, (c: Element) => !c.matches(SKIP)) as Element[];
 const nonSpace = (s: string) => s.replace(/\s+/g, '').length;
@@ -102,13 +113,147 @@ function charOf(host: Element, k: number): { t: Text; i: number; past: boolean }
   return n === k ? last : null;
 }
 
+const thousandth = (n: number) => Math.round(n * 1000) / 1000;
+// runOf names the content a trail is taken over: a new anchor, or another
+// occurrence of a repeated one, starts a new trail.
+const runOf = (at: PointerAt) => at.anchor + ':' + (at.nth || 0) + ':' + (at.of || 1);
+
+/** A box in document pixels: the viewport box plus the scroll. */
+export interface PageBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * trailer keeps this reader's own pointer lately, in document pixels on this
+ * page's clock, and stamps each location shared with it.
+ */
+export function trailer() {
+  let raw: Sample[] = [];
+  let run = '';
+  return {
+    /** A pointer sample; record thins them, so a fast mouse still fills the whole window. */
+    add(x: number, y: number, t: number): void {
+      record(raw, { x, y, t });
+    },
+    /**
+     * The stamp for at, located from the sample `now`: its time, and the
+     * samples before it as fractions of box, the element at's x and y are
+     * fractions of. A trail shares its anchor: when at names another, only
+     * `now` is kept. Within one anchor it survives the pointer crossing into
+     * another element (a word in bold, a node of a diagram), but only the
+     * samples inside box travel: a fraction outside [0, 1] is no place in
+     * at's frame, which at's own x and y never leave. The receiver already
+     * holds the earlier sends.
+     */
+    stamp(at: PointerAt, now: { x: number; y: number; t: number }, box: PageBox): Stamp | null {
+      record(raw, now);
+      if (runOf(at) !== run) {
+        raw.splice(0, raw.length - 1);
+        run = runOf(at);
+      }
+      const newest = raw[raw.length - 1];
+      if (!newest) return null;
+      const sized = box.width >= 1 && box.height >= 1;
+      const inside = (n: number) => n >= 0 && n <= 1;
+      const older = sized
+        ? raw.slice(0, -1).map((s) => ({ x: thousandth((s.x - box.left) / box.width), y: thousandth((s.y - box.top) / box.height), t: s.t })).filter((s) => inside(s.x) && inside(s.y))
+        : [];
+      return encode([...older, { x: at.x, y: at.y, t: newest.t }]);
+    },
+    /** The pointer left the plan: the next trail starts afresh. */
+    clear(): void {
+      raw = [];
+      run = '';
+    },
+  };
+}
+
+/** How playback reaches this render's layout; pointerLayer passes the page's own, tests a model of one. */
+export interface Layout {
+  /** The viewport box at's x and y are fractions of, or null when this render cannot show at. */
+  box(at: PointerAt): { left: number; top: number; width: number; height: number } | null;
+  /** Where at lands on this render, in viewport pixels: on its words when it names them; null when it cannot be shown. */
+  place(at: PointerAt): [number, number] | null;
+  /** How far the page is scrolled, in pixels. */
+  scroll(): [number, number];
+  /** The viewport's width and height: a place outside it is not shown. */
+  size(): [number, number];
+}
+
+/**
+ * playback plays stamped pointers back on this render. Each sample is placed
+ * once, as it arrives, in document pixels through the box of the location it
+ * came with; a frame subtracts the scroll. Placed here, the anchors of one
+ * page share one frame, so a pointer that crosses from one to the next keeps
+ * its one track and its one clock rather than starting again, as playing in
+ * each anchor's fractions would have to. A pointer with no stamp, or any
+ * pointer while the reader asks for reduced motion, is placed where it rests,
+ * as before.
+ */
+export function playback(layout: Layout) {
+  // by key: the track, and its newest sample's time
+  const runs = new Map<string, { tr: Track; newest: number }>();
+  return {
+    /** Takes the stamps of these pointers, received `age` ms before now. Any other pointer's playback ends. */
+    feed(points: readonly Locate[], now: number, still: boolean): void {
+      const kept = new Set<string>();
+      for (const p of points) {
+        const samples = still ? null : decode(p.at.x, p.at.y, p.t, p.trail);
+        if (!samples) continue;
+        kept.add(p.key);
+        let run = runs.get(p.key);
+        // a clock that ran back is another sender's: two clocks never share a track
+        if (!run || p.t! < run.newest) runs.set(p.key, run = { tr: track(), newest: -Infinity });
+        const b = layout.box(p.at);
+        if (!b) continue; // not shown here: nothing to play until it is
+        const [sx, sy] = layout.scroll();
+        const left = b.left + sx, top = b.top + sy;
+        arrive(run.tr, samples.map((s) => ({ x: left + s.x * b.width, y: top + s.y * b.height, t: s.t })), now - (p.age && p.age > 0 ? p.age : 0));
+        run.newest = Math.max(run.newest, p.t!);
+      }
+      for (const k of [...runs.keys()]) if (!kept.has(k)) runs.delete(k);
+    },
+    /** Where each pointer is drawn on the frame at `now`, and whether any is still moving. */
+    frame(points: readonly Locate[], now: number): { out: Located[]; moving: boolean } {
+      const out: Located[] = [];
+      let moving = false;
+      const [sx, sy] = layout.scroll(), [w, h] = layout.size();
+      for (const p of points) {
+        const run = runs.get(p.key);
+        const played = run ? play(run.tr, now) : null;
+        if (!played) {
+          const pt = layout.place(p.at);
+          if (pt) out.push({ key: p.key, x: pt[0], y: pt[1] });
+          continue;
+        }
+        let x = played.x - sx, y = played.y - sy;
+        let live = true;
+        if (played.moving) moving = true;
+        else {
+          // at rest: where the hand stopped, unless its words are elsewhere
+          // here (the sender's page was laid out at another width)
+          const pt = layout.place(p.at);
+          if (!pt) continue;
+          if (Math.hypot(pt[0] - x, pt[1] - y) > SETTLE) { x = pt[0]; y = pt[1]; live = false; }
+        }
+        if (x < 0 || y < 0 || x > w || y > h) continue;
+        out.push(live ? { key: p.key, x: r1(x), y: r1(y), live: true } : { key: p.key, x, y });
+      }
+      return { out, moving };
+    },
+  };
+}
+
 /**
  * pointerLayer shares this document's pointer through moved and its selection
  * through selected, places other reviewers' pointers through located, and
  * tints their selections, among the elements markables(selector, exclude)
  * lists.
  */
-export function pointerLayer(selector: string, exclude: string, moved: (at: PointerAt | null, view: [number, number] | null) => void, located: (points: Located[]) => void, selected: (sel: SelectionAt | null) => void): PointerLayer {
+export function pointerLayer(selector: string, exclude: string, moved: (at: PointerAt | null, view: [number, number] | null, stamp: Stamp | null) => void, located: (points: Located[]) => void, selected: (sel: SelectionAt | null) => void): PointerLayer {
   // the CSS Custom Highlight API tints ranges without touching the page's
   // DOM; without it, other reviewers' selections are not shown
   const HL = !!(window.CSS && CSS.highlights && window.Highlight);
@@ -147,6 +292,8 @@ export function pointerLayer(selector: string, exclude: string, moved: (at: Poin
 
   // --- sharing: the content under this reviewer's pointer, and the words they selected ---
   let point: [number, number] | null = null; // the pointer, in viewport pixels, while it is over this document
+  let pointT = 0; // when point was last sampled, or last moved over the content by a scroll, on this page's clock
+  const trail = trailer();
   let sent = NOWHERE; // the location and viewport place last shared, as JSON
   let selDirty = false; // the selection may have changed since it was last shared
   let selSent = 'null'; // the selection last shared, as JSON
@@ -158,11 +305,19 @@ export function pointerLayer(selector: string, exclude: string, moved: (at: Poin
     timer = setTimeout(() => {
       timer = undefined;
       last = Date.now();
-      const at = point ? locationAt(point[0], point[1]) : null;
+      const loc = point ? locationAt(point[0], point[1]) : null, at = loc ? loc.at : null;
       // the viewport place goes too, so the host can tell what this reader
       // points near even over a gap that names no content
       const s = JSON.stringify([at, point]);
-      if (s !== sent) { sent = s; moved(at, point); }
+      if (s !== sent) {
+        sent = s;
+        let stamp: Stamp | null = null;
+        if (loc && point) {
+          const r = loc.box;
+          stamp = trail.stamp(loc.at, { x: point[0] + scrollX, y: point[1] + scrollY, t: pointT }, { left: r.left + scrollX, top: r.top + scrollY, width: r.width, height: r.height });
+        } else trail.clear();
+        moved(at, point, stamp);
+      }
       if (!selDirty) return;
       const sel = selectionNow(), j = JSON.stringify(sel);
       // read through an anchor index still waiting to be rebuilt, the
@@ -172,7 +327,8 @@ export function pointerLayer(selector: string, exclude: string, moved: (at: Poin
       if (j !== selSent) { selSent = j; selected(sel); }
     }, Math.max(0, last + STEP - Date.now()));
   }
-  function locationAt(cx: number, cy: number): PointerAt | null {
+  // locationAt is the content under a point, and the box its x and y are fractions of
+  function locationAt(cx: number, cy: number): { at: PointerAt; box: DOMRect } | null {
     // what the reader sees there, looking through the ink layer
     let hit: Element | null = null;
     for (const e of document.elementsFromPoint(cx, cy)) if (!e.closest('.rev-ink')) { hit = e; break; }
@@ -189,7 +345,7 @@ export function pointerLayer(selector: string, exclude: string, moved: (at: Poin
     at.y = frac(cy - r.top, r.height);
     const t = textAt(host, cx, cy);
     if (t !== undefined) at.text = t;
-    return at;
+    return { at, box: r };
   }
   // textAt is how many non-space characters of host precede the pointer when
   // it rests on host's words; undefined beside or between them, where a caret
@@ -242,18 +398,30 @@ export function pointerLayer(selector: string, exclude: string, moved: (at: Poin
   }
 
   // --- placing: where another reviewer's pointer lands on this render ---
-  let wanted: Array<{ key: string; at: PointerAt }> = [];
+  let wanted: Locate[] = [];
   let told = '[]'; // the answer last sent, as JSON
   let frame = 0;
+  const playing = playback({ box: boxOf, place, scroll: () => [scrollX, scrollY], size: () => [innerWidth, innerHeight] });
   function answer() {
     frame = 0;
     if (!started) return;
     // the plan's content changed under the tints: find their words again
     if (tinted.length && idx() !== tintedOn) tint();
-    const out: Located[] = [];
-    wanted.forEach((p) => { const pt = place(p.at); if (pt) out.push({ key: p.key, x: pt[0], y: pt[1] }); });
+    const { out, moving } = playing.frame(wanted, performance.now());
     const s = JSON.stringify(out);
     if (s !== told) { told = s; located(out); }
+    // a pointer playing back is placed again next frame, until it rests
+    if (moving) frame = requestAnimationFrame(answer);
+  }
+  // boxOf is the viewport box at's x and y are fractions of on this render,
+  // found as place finds it; null when it cannot be shown
+  function boxOf(at: PointerAt): DOMRect | null {
+    const same = idx().by[at.anchor] || [];
+    if (same.length !== (at.of || 1)) return null;
+    const host = same[at.nth || 0];
+    if (!shownBox(host)) return null;
+    const el = at.path ? follow(host, at.path) : host;
+    return el && (el === host || shownBox(el)) ? el.getBoundingClientRect() : null;
   }
   // place is where at lands on this render, in viewport pixels; null when its
   // element is gone, repeats a different number of times than for the
@@ -324,12 +492,19 @@ export function pointerLayer(selector: string, exclude: string, moved: (at: Poin
   // or a selection the content may have moved, is shared again.
   function relayout() {
     if ((wanted.length || tinted.length) && !frame) frame = requestAnimationFrame(answer);
+    // content that moves under a still pointer moves the pointer over the content, now
+    if (point) pointT = performance.timeOrigin + performance.now();
     if (point || selDirty) share();
   }
 
   document.addEventListener('pointermove', (e) => {
     if (e.pointerType === 'touch') return; // a finger scrolls and taps; it does not point
+    // every position the hand passed through since the last event, not only the last
+    const all = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [];
+    for (const c of all.length ? all : [e]) trail.add(c.clientX + scrollX, c.clientY + scrollY, performance.timeOrigin + c.timeStamp);
     point = [e.clientX, e.clientY];
+    // never back: a scroll may have stamped a later time than an event still queued
+    pointT = Math.max(pointT, performance.timeOrigin + Math.max(e.timeStamp, all.length ? all[all.length - 1].timeStamp : 0));
     share();
   }, { capture: true, passive: true });
   // the pointer left the window, or the frame
@@ -343,7 +518,7 @@ export function pointerLayer(selector: string, exclude: string, moved: (at: Poin
     point = null;
     clearTimeout(timer);
     timer = undefined;
-    if (sent !== NOWHERE) { sent = NOWHERE; moved(null, null); }
+    if (sent !== NOWHERE) { sent = NOWHERE; moved(null, null, null); }
     if (selSent !== 'null') { selSent = 'null'; selected(null); }
   });
   document.addEventListener('scroll', relayout, { capture: true, passive: true });
@@ -367,6 +542,8 @@ export function pointerLayer(selector: string, exclude: string, moved: (at: Poin
   return {
     locate(points) {
       wanted = points;
+      // before start the anchors may still name a diagram's source: nothing is played until they do not
+      if (started) playing.feed(points, performance.now(), !!window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
       if (frame) cancelAnimationFrame(frame);
       told = ''; // always answered, so the host knows which placements are current
       answer();

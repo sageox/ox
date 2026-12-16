@@ -562,7 +562,8 @@ jobs:
   # @sageox/plan-review (packages/plan-review): the committed review assets in
   # internal/plan/assets match their TypeScript source, the package's tests
   # pass, and its tarball is reproducible, installs offline and type-checks.
-  # Node only here: building ox needs none.
+  # @sageox/cursors (packages/cursors), which it bundles, type-checks and
+  # passes its tests first. Node only here: building ox needs none.
   plan-review:
     needs: plan
     if: needs.plan.outputs.tier == 'full'
@@ -575,6 +576,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
+
+      - name: Check, test and pack @sageox/cursors
+        run: make cursors-check
 
       - name: Check, test and pack the package
         run: make plan-review-check

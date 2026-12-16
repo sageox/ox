@@ -437,7 +437,7 @@ func liveReviewHandlerWithActivity(gitRoot, slug, planDir, base, token string, b
 		}
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 		dec.DisallowUnknownFields() // strict-reader-ok: the page and this server ship in one binary
-		if err := dec.Decode(&q); err != nil || (q.At != nil && !q.At.valid()) || (q.Sel != nil && !q.Sel.valid()) {
+		if err := dec.Decode(&q); err != nil || (q.At != nil && (!q.At.valid() || !q.At.stampValid())) || (q.Sel != nil && !q.Sel.valid()) {
 			http.Error(w, "not a pointer location", http.StatusBadRequest)
 			return
 		}

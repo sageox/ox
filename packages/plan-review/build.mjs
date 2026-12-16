@@ -30,14 +30,16 @@ const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 const tsc = (config) => execFileSync(join(root, 'node_modules', '.bin', 'tsc'), ['-p', join(root, config)], { stdio: 'inherit' });
 
-// sourceDigest covers every file that decides the output bytes.
+// sourceDigest covers every file that decides the output bytes, @sageox/cursors'
+// source included: the bundles carry it.
 function sourceDigest() {
-  const files = ['build.mjs', 'package-lock.json', 'package.json', 'tsconfig.build.json', 'tsconfig.json', mermaid];
+  const files = ['build.mjs', 'package-lock.json', 'package.json', 'tsconfig.build.json', 'tsconfig.json', mermaid, '../cursors/package.json'];
   const walk = (dir) => readdirSync(join(root, dir), { withFileTypes: true }).forEach((e) => {
     if (e.isDirectory()) walk(dir + '/' + e.name);
     else files.push(dir + '/' + e.name);
   });
   walk('src');
+  walk('../cursors/src');
   const h = createHash('sha256');
   files.sort().forEach((f) => h.update(f + '\0').update(readFileSync(join(root, f))).update('\0'));
   return h.digest('hex');

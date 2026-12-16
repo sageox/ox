@@ -7,7 +7,9 @@ package main
 // only this server, with the review token, and this server joins only the
 // plan it serves, by its pln_ id. Pointers and selections are transient:
 // nothing is written to disk or the Ledger, and only the latest of each is
-// sent. The wire contract is docs/specs/plan-review-presence.md.
+// sent. A pointer may carry its stamp (its recent motion, for smooth playback
+// on other pages), which is checked and relayed as it is, never logged. The
+// wire contract is docs/specs/plan-review-presence.md.
 
 import (
 	"bufio"
@@ -56,9 +58,10 @@ var (
 	presenceRevisionRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	presenceAnchorRE   = regexp.MustCompile(`^h[0-9a-f]{8}$`)
 	errPresenceRefused = errors.New("presence refused")
-	// errPresenceSelRefused is a move carrying a selection the service
-	// refused, as one from before selections refuses every such move.
-	errPresenceSelRefused = errors.New("presence refused the selection")
+	// errPresenceMoveRefused is a move the service refused as malformed, as
+	// one from before stamps refuses every pointer carrying one, and one from
+	// before selections every move carrying a selection.
+	errPresenceMoveRefused = errors.New("presence refused the move")
 	// presenceStream reads the room's event stream, which stays open for the
 	// whole review; presenceSilence ends a dead one instead of a timeout.
 	presenceStream = &http.Client{}
@@ -75,6 +78,59 @@ type presenceAt struct {
 	X      *float64 `json:"x"`
 	Y      *float64 `json:"y"`
 	Text   *int     `json:"text,omitempty"`
+	// T and Trail are the pointer's stamp (Stamp in packages/plan-review), its
+	// motion for smooth playback on other pages: T is when x and y were
+	// sampled, in ms on the sender's clock, and Trail the samples before them,
+	// oldest first, each [x, y, ms before T]. Both are absent from a page that
+	// does not stamp its moves. Held as they came, so they relay unchanged.
+	T     json.RawMessage `json:"t,omitempty"`
+	Trail json.RawMessage `json:"trail,omitempty"`
+}
+
+// presenceTrailMax is the most samples a stamp's trail carries (TRAIL_MAX in
+// packages/cursors).
+const presenceTrailMax = 24
+
+// stampValid applies stampOf's rules in packages/plan-review/src/protocol.ts:
+// no stamp at all, or a numeric T with at most presenceTrailMax entries, each
+// three numbers with an age above zero. JSON numbers are always finite. The
+// entries' x and y are not range-checked: like x and y, they are fractions of
+// the element under the pointer, and the receiver places any finite one.
+func (a *presenceAt) stampValid() bool {
+	if a.T == nil {
+		return a.Trail == nil
+	}
+	var t float64
+	if json.Unmarshal(a.T, &t) != nil || string(a.T) == "null" {
+		return false
+	}
+	if a.Trail == nil {
+		return true
+	}
+	var trail [][]*float64
+	if json.Unmarshal(a.Trail, &trail) != nil || trail == nil || len(trail) > presenceTrailMax {
+		return false
+	}
+	for _, s := range trail {
+		if len(s) != 3 || s[0] == nil || s[1] == nil || s[2] == nil || *s[2] <= 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// presenceUnstamped returns at without its stamp, and whether it had one.
+func presenceUnstamped(at json.RawMessage) (json.RawMessage, bool) {
+	var a presenceAt
+	if json.Unmarshal(at, &a) != nil || (a.T == nil && a.Trail == nil) {
+		return at, false
+	}
+	a.T, a.Trail = nil, nil
+	b, err := json.Marshal(&a)
+	if err != nil {
+		return at, false
+	}
+	return b, true
 }
 
 // valid applies pointerAt's rules in packages/plan-review/src/protocol.ts;
@@ -164,6 +220,10 @@ func parsePresencePeer(raw []byte) (presencePeer, bool) {
 	}
 	ok := presenceText(p.ID, 128) && presenceText(p.Name, 200) && presenceText(p.User, 128) && presenceText(p.Revision, 128) &&
 		(p.At == nil || p.At.valid()) && (p.Sel == nil || p.Sel.valid())
+	// a stamp the page would not play costs the peer its playback, not its place
+	if p.At != nil && !p.At.stampValid() {
+		p.At.T, p.At.Trail = nil, nil
+	}
 	// a picture the page should not load costs the peer its picture, not its place
 	if !presenceAvatar(string(p.Avatar)) {
 		p.Avatar = ""
@@ -257,6 +317,8 @@ type presenceTab struct {
 	sel   json.RawMessage // the words the page has selected
 	fresh bool            // at and sel are not yet sent on conn
 	bare  bool            // conn refused a selection: send it pointers alone
+	// unstamped: conn refused a stamped pointer: send it pointers without one
+	unstamped bool
 }
 
 // open joins the room for a page that shows revision and names itself key,
@@ -413,10 +475,10 @@ func (t *presenceTab) forward(v any) {
 }
 
 // setConn records the service's id for this page's connection; a new
-// connection is asked to take selections again.
+// connection is asked to take selections and stamps again.
 func (t *presenceTab) setConn(id string) {
 	t.mu.Lock()
-	t.conn, t.bare = id, false
+	t.conn, t.bare, t.unstamped = id, false, false
 	t.mu.Unlock()
 }
 
@@ -438,18 +500,28 @@ func (t *presenceTab) send(ctx context.Context) {
 		if t.bare {
 			sel = json.RawMessage("null")
 		}
+		unstamped, stamped := presenceUnstamped(at)
+		if t.unstamped {
+			at, stamped = unstamped, false
+		}
 		t.mu.Unlock()
 		if conn == "" || !fresh {
 			continue
 		}
 		err := t.b.post(ctx, conn, at, sel)
-		if errors.Is(err, errPresenceSelRefused) {
-			// a service from before selections refuses every move carrying
-			// one: from the next interval on, this connection gets the
-			// pointer alone, as it did before them, this move included
+		if errors.Is(err, errPresenceMoveRefused) && (stamped || string(sel) != "null") {
+			// a service from before stamps refuses every pointer carrying one,
+			// and one from before selections every move carrying one: from the
+			// next interval on, this connection gets the move without the
+			// newer of the two, as moves were before it, this move included
 			t.mu.Lock()
 			if t.conn == conn {
-				t.bare, t.fresh = true, true
+				if stamped {
+					t.unstamped = true
+				} else {
+					t.bare = true
+				}
+				t.fresh = true
 			}
 			t.mu.Unlock()
 			select {
@@ -492,8 +564,8 @@ func (b *presenceBridge) post(ctx context.Context, conn string, at, sel json.Raw
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	resp.Body.Close()
-	if resp.StatusCode == http.StatusBadRequest && string(sel) != "null" {
-		return errPresenceSelRefused
+	if resp.StatusCode == http.StatusBadRequest {
+		return errPresenceMoveRefused
 	}
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)

@@ -8,11 +8,19 @@
 // selects what. Nothing here is stored or queued: only this reviewer's latest
 // pointer and selection are sent, every peer is forgotten when the connection
 // drops, and a reconnect starts from the service's own word on who is here now.
+//
+// A location may carry a stamp (StampedAt in protocol.ts): when the pointer
+// was sampled, and its path over the last moments. The document tools play a
+// stamped pointer back along that path (pointer.ts says why there) and say so
+// with `live` places, which are drawn as they come; a pointer without one
+// eases to each new place as before.
 
 import { fnv1a } from './anchor.js';
-import { CURSOR_STYLE, avatarOf, initialOf, isNear, named, stageEndsIn, stageOf, type CursorStage, type CursorStyle } from './cursor.js';
+// the published types name no type of @sageox/cursors, whose source this
+// package's bundle carries but its installs never fetch
+import { CURSOR_STYLE, avatarOf, initialOf, isNear, named, stageEndsIn, stageOf, type CursorStage } from '@sageox/cursors';
 import type { HostPort } from './ports.js';
-import { COLORS, MAX_POINTERS, pointerAt, selectionAt, type Located, type PointerAt, type SelectionAt, type Tinted } from './protocol.js';
+import { COLORS, MAX_POINTERS, pointerAt, selectionAt, stampOf, type Locate, type Located, type PointerAt, type SelectionAt, type Stamp, type StampedAt, type Tinted } from './protocol.js';
 
 /** Another connection to the plan, as the presence service describes it. */
 export interface Peer {
@@ -24,8 +32,12 @@ export interface Peer {
   user: string;
   /** The revision that connection shows: "sha256:" and the hex SHA-256 of its plan bytes. */
   revision: string;
-  /** Where its pointer rests on the plan, or null. */
-  at: PointerAt | null;
+  /**
+   * Where its pointer rests on the plan, or null. From a client that stamps
+   * its moves it carries their `t` and `trail` too, and this page plays the
+   * pointer's path back; without them, the cursor eases to each new place.
+   */
+  at: StampedAt | null;
   /** The words it has selected; absent or null when none. */
   sel?: SelectionAt | null;
   /** The account's picture, an https address; absent or null when it has none, and its initial is drawn. */
@@ -60,8 +72,12 @@ export interface PresenceLink {
    * selected, each null when there is none. Only the latest matters: drop
    * any not yet sent. A promise returned holds the next move until it
    * settles, so moves never overlap and cannot arrive out of order.
+   * `at` carries a stamp (`t` and `trail`) when the pointer moved just now,
+   * so other pages play its path back. A service from before stamps may
+   * refuse a location that has one: send it pointerAt(at), which drops
+   * both, and only that smoothness is lost.
    */
-  move(at: PointerAt | null, sel: SelectionAt | null): void | Promise<unknown>;
+  move(at: StampedAt | null, sel: SelectionAt | null): void | Promise<unknown>;
   /** Leave the room. */
   leave(): void;
 }
@@ -71,8 +87,9 @@ export interface Presence {
    * This reviewer's pointer, as the document tools located it, and where it
    * is in the document's viewport: view is set even over a gap that names
    * no content, stays on this page, and decides which still cursor it is near.
+   * stamp is at's, from document tools that stamp.
    */
-  pointer(at: PointerAt | null, view?: { x: number; y: number } | null): void;
+  pointer(at: PointerAt | null, view?: { x: number; y: number } | null, stamp?: Stamp | null): void;
   /** The words this reviewer has selected, as the document tools located them. */
   selection(sel: SelectionAt | null): void;
   /** Where the document placed the peers' pointers. */
@@ -84,9 +101,13 @@ export interface Presence {
   leave(): void;
 }
 
-const SEND_EVERY = 200; // ms: the most often a moving pointer is sent (5 a second; host.css glides a cursor that long)
+const SEND_EVERY = 200; // ms: the most often a moving pointer is sent (5 a second; host.css glides an unstamped cursor that long)
 const MAX_NAME = 200;
-const GLIDE = 200; // ms a cursor takes to reach its peer's new place (host.css)
+const GLIDE = 200; // ms an unstamped cursor takes to reach its peer's new place (host.css)
+// ms: a stamp the document tools gave longer ago than this is where the
+// pointer stopped, not motion; sent as motion, it would read to every other
+// page as a burst that came very late, and hold their playback back
+const STAMP_FRESH = 1000;
 const NAME_MAX = 180; // px: the widest a name is drawn before it is cut short (host.css)
 const ARROW = '<svg width="16" height="20" viewBox="0 0 16 20" aria-hidden="true"><path d="M1 1l13.5 10.2-6.1.9-3.3 6.4z" fill="currentColor" stroke="#111411" stroke-width="1.2" stroke-linejoin="round"/></svg>';
 
@@ -94,10 +115,13 @@ const hue = (user: string) => parseInt(fnv1a(user), 16) % COLORS;
 const color = (user: string) => 'rev-c' + hue(user);
 const short = (v: unknown, n: number): v is string => typeof v === 'string' && v.length > 0 && v.length <= n;
 
+/** A peer as this page holds it: its location plain, and the stamp it came with beside it. */
+type Seen = Omit<Peer, 'at'> & { at: PointerAt | null; t?: number; trail?: Stamp['trail'] };
+
 // peerOf checks one peer the transport delivered; the service is trusted, but
 // its words still reach this page's markup, and a location the document
 // would refuse drops the whole locate.
-function peerOf(v: unknown): Peer | null {
+function peerOf(v: unknown): Seen | null {
   const p = v as Record<string, unknown> | null;
   if (!p || typeof p !== 'object' || !short(p.id, 128) || !short(p.name, MAX_NAME) || !short(p.user, 128) || !short(p.revision, 128)) return null;
   // no location, or null: pointing nowhere; the same for a selection
@@ -105,7 +129,12 @@ function peerOf(v: unknown): Peer | null {
   const sel = p.sel == null ? null : selectionAt(p.sel);
   if ((p.at != null && !at) || (p.sel != null && !sel)) return null;
   // a picture this page should not load costs the peer its picture, not its place
-  return { id: p.id, name: p.name, user: p.user, revision: p.revision, at, sel, avatar: avatarOf(p.avatar) };
+  const peer: Seen = { id: p.id, name: p.name, user: p.user, revision: p.revision, at, sel, avatar: avatarOf(p.avatar) };
+  // and a malformed stamp its playback
+  const raw = p.at as Record<string, unknown> | null;
+  const stamp = at && raw && stampOf(at, raw.t, raw.trail);
+  if (stamp) { peer.t = stamp.t; peer.trail = stamp.trail; }
+  return peer;
 }
 
 /** One drawn cursor: its elements, and what they were last told to show. */
@@ -127,11 +156,11 @@ interface Drawn {
  * place each pointer. style is cursor.ts's fallback switch: hosts never pass
  * it, and mountHostControls offers no way to.
  */
-export function startPresence(port: HostPort, transport: PresenceTransport, revision: string, here: HTMLElement, frame?: HTMLIFrameElement, style: CursorStyle = CURSOR_STYLE): Presence {
+export function startPresence(port: HostPort, transport: PresenceTransport, revision: string, here: HTMLElement, frame?: HTMLIFrameElement, style: 'blend' | 'original' = CURSOR_STYLE): Presence {
   let self = '';
   let live = false;
   let gone = false;
-  const peers = new Map<string, Peer>();
+  const peers = new Map<string, Seen>();
   // The document places pointers under keys minted here, never the
   // service's connection ids
   const keys = new Map<string, string>(), ids = new Map<string, string>();
@@ -139,6 +168,7 @@ export function startPresence(port: HostPort, transport: PresenceTransport, revi
   let placed: Located[] = [];
   const glide = new Set<string>(); // keys whose peer moved since the last placement: they ease to the new spot
   const movedAt = new Map<string, number>(); // by connection: when its pointer last moved, on this page's clock
+  const stampedAt = new Map<string, number>(); // by connection: when its latest stamp arrived, on this page's clock
   const layer = document.createElement('div');
   layer.className = 'rev-cursors' + (style === 'original' ? ' rev-cursors-original' : '');
   layer.setAttribute('aria-hidden', 'true');
@@ -158,6 +188,8 @@ export function startPresence(port: HostPort, transport: PresenceTransport, revi
   let tinted = ''; // the selections the document was last asked to tint, as JSON
 
   let mine: PointerAt | null = null, mySel: SelectionAt | null = null, sent = '[null,null]', last = 0, moving = false;
+  // mine's stamp and when the document tools gave it; and the location last sent with a stamp
+  let myStamp: Stamp | null = null, myStampAt = 0, stampedSent = 'null';
   let timer: ReturnType<typeof setTimeout> | undefined;
   const link = transport.join(revision, on);
 
@@ -168,7 +200,10 @@ export function startPresence(port: HostPort, transport: PresenceTransport, revi
         self = typeof e.self === 'string' ? e.self : '';
         peers.clear();
         movedAt.clear();
-        (Array.isArray(e.peers) ? e.peers : []).forEach(add);
+        stampedAt.clear();
+        // where each peer is now, not motion: a stamp in it is however old
+        // its last move is, so the next move starts playback afresh
+        (Array.isArray(e.peers) ? e.peers : []).forEach((p) => add(p, true));
         live = true;
         // the service knows nothing of this connection yet: tell it where the pointer is now
         sent = '';
@@ -180,20 +215,28 @@ export function startPresence(port: HostPort, transport: PresenceTransport, revi
       case 'leave':
         peers.delete(e.id);
         movedAt.delete(e.id);
+        stampedAt.delete(e.id);
         break;
       case 'lost':
         live = false;
         peers.clear();
         movedAt.clear();
+        stampedAt.clear();
         break;
     }
     update();
   }
-  function add(v: unknown) {
+  function add(v: unknown, snapshot = false) {
     const p = peerOf(v);
     if (!p || p.id === self) return;
+    if (snapshot) { delete p.t; delete p.trail; }
     const was = peers.get(p.id);
     const moved = !was || JSON.stringify(was.at) !== JSON.stringify(p.at);
+    // a move with no stamp to a place unchanged (a selection, a snapshot)
+    // is no news about motion: the stamp the place came with stands
+    if (was && !moved && p.t === undefined && was.t !== undefined) { p.t = was.t; p.trail = was.trail; }
+    if (p.t !== undefined && p.t !== was?.t) stampedAt.set(p.id, performance.now());
+    if (p.t === undefined) stampedAt.delete(p.id);
     if (was && moved) glide.add(keyOf(p.id));
     // a pointer that arrives or moves is awake; one that only changed its
     // selection has not moved. How long a peer was still before this page
@@ -225,7 +268,13 @@ export function startPresence(port: HostPort, transport: PresenceTransport, revi
     sent = s;
     last = Date.now();
     moving = true;
-    Promise.resolve().then(() => link.move(at, sel)).catch(() => {}).then(() => { moving = false; send(false); });
+    // a stamp goes once, with the location it came with, and only while
+    // fresh: a selection alone, or a resend after a reconnect, moves nothing
+    const place = JSON.stringify(at);
+    const stamp = myStamp && place !== stampedSent && performance.now() - myStampAt < STAMP_FRESH ? myStamp : undefined;
+    if (stamp) stampedSent = place;
+    const stamped: StampedAt | null = at && stamp ? { ...at, t: stamp.t, trail: stamp.trail } : at;
+    Promise.resolve().then(() => link.move(stamped, sel)).catch(() => {}).then(() => { moving = false; send(false); });
   }
 
   // update lists who is here and asks the document to place every pointer,
@@ -235,11 +284,17 @@ export function startPresence(port: HostPort, transport: PresenceTransport, revi
     if (gone) return;
     keys.forEach((k, id) => { if (!peers.has(id)) { keys.delete(id); ids.delete(k); } });
     renderHere();
-    const points: Array<{ key: string; at: PointerAt }> = [];
+    const points: Locate[] = [];
     const sels: Tinted[] = [];
+    const now = performance.now();
     peers.forEach((p) => {
       if (p.revision !== revision) return;
-      if (p.at && points.length < MAX_POINTERS) points.push({ key: keyOf(p.id), at: p.at });
+      if (p.at && points.length < MAX_POINTERS) {
+        const point: Locate = { key: keyOf(p.id), at: p.at };
+        // the document places each sample once, on arrival; resent, it skips the ones it has
+        if (p.t !== undefined) { point.t = p.t; point.trail = p.trail || []; point.age = Math.round(now - (stampedAt.get(p.id) ?? now)); }
+        points.push(point);
+      }
       if (p.sel && sels.length < MAX_POINTERS) sels.push({ color: hue(p.user), sel: p.sel });
     });
     port.send({ type: 'locate', points });
@@ -330,8 +385,11 @@ export function startPresence(port: HostPort, transport: PresenceTransport, revi
       const stage = stageOf(idle, style, shown.length);
       // p and me are both in the document's viewport, so the frame's offset cancels
       const isNamed = named(stage, !!me && isNear(me.x, me.y, p.x, p.y), style);
-      // a glide outlasts this draw: a later redraw must not cut it short
-      if (applied && glide.has(p.key)) c.glideUntil = now + GLIDE;
+      // a glide outlasts this draw: a later redraw must not cut it short. A
+      // place from playback is already in motion: easing toward it as well
+      // would lag it, so it is drawn as it comes, and ends any glide
+      if (p.live) c.glideUntil = 0;
+      else if (applied && glide.has(p.key)) c.glideUntil = now + GLIDE;
       c.el.className = 'rev-cursor ' + color(peer.user) + (isNamed ? ' rev-named' : '') + (now < c.glideUntil ? ' rev-glide' : '');
       // a cursor that arrives, or comes back from a fade, blooms in from the arrow's tip
       if (style !== 'original' && stage !== 'faded' && (fresh || c.stage === 'faded')) {
@@ -390,8 +448,10 @@ export function startPresence(port: HostPort, transport: PresenceTransport, revi
   }
 
   return {
-    pointer(at, view) {
+    pointer(at, view, stamp) {
       mine = at;
+      myStamp = at && stamp ? stamp : null;
+      myStampAt = performance.now();
       send(false);
       me = view || null;
       // only a still cursor cares where this reader points
