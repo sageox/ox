@@ -98,11 +98,10 @@ statusLine already set there is never replaced. If your own
 ~/.claude/settings.json sets a statusLine, ox runs it and prints its line
 beneath ox's, since the project setting would otherwise hide yours.
 
-The Antigravity CLI (agy) runs the same command as its statusLine and draws
-ox's line below the prompt, under agy's built-in line. ox installs it in the
-user-wide ~/.gemini/antigravity-cli/settings.json. Inside agy, ox never runs
-your Claude Code statusLine, and it fits the line to agy's terminal_width
-when COLUMNS is unset.
+The Antigravity CLI (agy) can run the same command as its statusLine, which
+is set in its user-wide ~/.gemini/antigravity-cli/settings.json. agy draws the
+line below the prompt. Inside agy, ox never runs your Claude Code statusLine,
+and it fits the line to agy's terminal_width when COLUMNS is unset.
 
 The Claude desktop app has no status bar. There, the ox session report pane plugin
 runs ` + "`ox statusline --json`" + ` and draws the same line as a band above the
