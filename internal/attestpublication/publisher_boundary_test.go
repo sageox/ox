@@ -1,6 +1,7 @@
 package attestpublication
 
 import (
+	"archive/zip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -329,6 +330,123 @@ func TestRunSecretScanContent(t *testing.T) {
 	if _, err := runSecretScanContent([]byte(invalid)); err == nil || strings.Contains(err.Error(), "credential-bearing-invalid-version") {
 		t.Fatalf("invalid schema was accepted or exposed content: %v", err)
 	}
+}
+
+// Failure prevented: archive secret scanning must fail closed on unreadable
+// files, corrupt archives, canceled contexts, and schema-invalid run documents.
+func TestValidateArchiveSecretsFailsClosed(t *testing.T) {
+	t.Run("closed-file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "closed.zip")
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Close()
+		if err := validateArchiveSecrets(context.Background(), f); err == nil {
+			t.Fatal("expected error for closed archive handle")
+		}
+	})
+
+	t.Run("corrupt-zip", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "corrupt.zip")
+		if err := os.WriteFile(path, []byte("not a zip"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := validateArchiveSecrets(context.Background(), f); err == nil {
+			t.Fatal("expected error for corrupt archive")
+		}
+	})
+
+	t.Run("canceled-context", func(t *testing.T) {
+		pkg := testPackage(t)
+		f, err := os.Open(pkg.ArchivePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := validateArchiveSecrets(ctx, f); !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("invalid-run-json-in-archive", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "invalid-run.zip")
+		out, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zw := zip.NewWriter(out)
+		w, err := zw.Create(runFilename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(`{"schema_version":"bad"}`)); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := out.Close(); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := validateArchiveSecrets(context.Background(), f); err == nil || !strings.Contains(err.Error(), "invalid Attest run document") {
+			t.Fatalf("got %v, want invalid Attest run document error", err)
+		}
+	})
+
+	t.Run("corrupt-entry-payload", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "corrupt-entry.zip")
+		out, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zw := zip.NewWriter(out)
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: "report/data.txt", Method: zip.Deflate})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(strings.Repeat("payload-", 64))); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := out.Close(); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Corrupt the deflated stream right after the local file header + filename.
+		raw[30+len("report/data.txt")] ^= 0xff
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := validateArchiveSecrets(context.Background(), f); err == nil || !strings.Contains(err.Error(), "read archive entry for secret scan") {
+			t.Fatalf("got %v, want read archive entry error", err)
+		}
+	})
 }
 
 // Failure prevented: API outages during resume must preserve the journal for the next invocation.
