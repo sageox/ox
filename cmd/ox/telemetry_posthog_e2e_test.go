@@ -372,7 +372,7 @@ func TestPostHog_EverydayFailuresSayWhatWentWrong(t *testing.T) {
 		{repo, []string{"config", "set", "private-key", "private-value"}, "config set", "usage", "unknown setting: %s"},
 		{repo, []string{"plan", "view", "private-plan"}, "plan view", "not_initialized", "no ledger configured for %q"},
 		{repo, []string{"conversation", "list"}, "conversation list", "not_initialized", "no_team_context"},
-		{repo, []string{"murmur", "hello"}, "murmur", "not_initialized", "no ledger found — run 'ox doctor --fix' or wait for daemon to clone"},
+		{repo, []string{"murmur", "hello"}, "murmur", "not_initialized", "no Ledger configured. Run 'ox init' first."},
 		{setUp, []string{"session", "download", "abc"}, "session download", "not_initialized", "no ledger path found (run 'ox doctor --fix' or wait for daemon to clone)"},
 		{e.workDir, []string{"session", "upload", "abc"}, "session upload", "not_initialized", "not in a SageOx project (no .sageox directory found)"},
 		{repo, []string{"session", "score", "0.5"}, "session score", "other", "SAGEOX_AGENT_ID not set -- run 'ox agent prime' first"},

@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/endpoint"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -306,7 +308,7 @@ func TestKillStaleDaemon_UnprovenReplacementLeavesIncumbent(t *testing.T) {
 				probeDaemonHostFn = func(string) error { return nil }
 				ledger := filepath.Join(t.TempDir(), "ledger")
 				require.NoError(t, os.WriteFile(ledger, []byte("not a directory"), 0o600))
-				replacementLedgerPathFn = func() string { return ledger }
+				replacementLedgerPathFn = func(string) (string, error) { return ledger, nil }
 			},
 		},
 		{
@@ -423,7 +425,7 @@ func TestKillStaleDaemon_LongTMPDIRStillRecovers(t *testing.T) {
 	original := replacementLedgerPathFn
 	t.Cleanup(func() { replacementLedgerPathFn = original })
 	ledgerDir := t.TempDir()
-	replacementLedgerPathFn = func() string { return ledgerDir }
+	replacementLedgerPathFn = func(string) (string, error) { return ledgerDir, nil }
 
 	longTmp := filepath.Join(recoveryRuntimeDir(t, "ox-longtmp-"), strings.Repeat("t", len(syscall.RawSockaddrUnix{}.Path)))
 	require.NoError(t, os.MkdirAll(longTmp, 0o700))
@@ -474,14 +476,68 @@ func TestEnsureDaemon_UnprovenCallerStopsNothingWithoutARegistryEntry(t *testing
 	t.Cleanup(func() { replacementLedgerPathFn, spawnDaemonFn = origLedger, origSpawn })
 	ledger := filepath.Join(t.TempDir(), "ledger")
 	require.NoError(t, os.WriteFile(ledger, []byte("not a directory"), 0o600))
-	replacementLedgerPathFn = func() string { return ledger }
+	var probedRoot string
+	replacementLedgerPathFn = func(root string) (string, error) {
+		probedRoot = root
+		return ledger, nil
+	}
 	var spawns atomic.Int32
 	spawnDaemonFn = func(bool) (int, error) { spawns.Add(1); return 0, nil }
 
 	err := ensureDaemonImpl(false)
 
 	require.ErrorContains(t, err, "write probe in Ledger")
+	assert.Empty(t, probedRoot)
+
+	owner := t.TempDir()
+	target := daemonStartTarget{repoRoot: owner, workspaceID: RepoBasedWorkspaceID(owner), legacyID: WorkspaceID(owner)}
+	require.ErrorContains(t, target.ensure(false), "write probe in Ledger")
+	assert.Equal(t, owner, probedRoot, "the scoped preflight must probe the replacement checkout")
 	assert.Equal(t, int32(0), spawns.Load(), "a caller that cannot run a daemon spawned one")
+}
+
+func TestEnsureDaemon_ProjectOverrideProvesSelectedCheckout(t *testing.T) {
+	claimEnv(t)
+	t.Chdir(t.TempDir())
+	owner := t.TempDir()
+	require.NoError(t, config.SaveProjectConfig(owner, &config.ProjectConfig{RepoID: "repo_override"}))
+	t.Setenv(config.EnvProjectRoot, owner)
+	root := config.ResolveProjectRootOverride()
+	require.NotEmpty(t, root)
+
+	origLedger, origHost := replacementLedgerPathFn, probeDaemonHostFn
+	t.Cleanup(func() { replacementLedgerPathFn, probeDaemonHostFn = origLedger, origHost })
+	replacementLedgerPathFn = func(probedRoot string) (string, error) {
+		assert.Equal(t, root, probedRoot)
+		return "", nil // The selected project's first clone is still pending.
+	}
+	probeDaemonHostFn = func(socket string) error {
+		assert.Equal(t, SocketPathForWorkspace(RepoBasedWorkspaceID(root)), socket)
+		return syscall.EPERM // Stop after proving the target without launching a child.
+	}
+	require.ErrorContains(t, ensureDaemonImpl(false), "probe IPC socket")
+}
+
+func TestReplacementLedgerPath_MalformedLocalConfigKeepsDefaultClone(t *testing.T) {
+	const repoID = "repo_malformed_local_config"
+	const endpointURL = "http://127.0.0.1:1"
+	t.Setenv(endpoint.EnvVar, endpointURL)
+	t.Setenv("OX_XDG_DISABLE", "")
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	project := t.TempDir()
+	initGitRepo(t, project)
+	t.Chdir(project)
+	require.NoError(t, config.SaveProjectConfig(project, &config.ProjectConfig{RepoID: repoID, Endpoint: endpointURL}))
+	require.NoError(t, os.WriteFile(filepath.Join(project, ".sageox", "config.local.toml"), []byte("[ledger\n"), 0o600))
+
+	_, err := ReplacementLedgerPath()
+	require.ErrorContains(t, err, "parse local config")
+	path := config.DefaultLedgerPath(repoID, endpointURL)
+	require.NoError(t, os.MkdirAll(path, 0o755))
+	initGitRepo(t, path)
+	got, err := ReplacementLedgerPath()
+	require.NoError(t, err)
+	require.Equal(t, path, got)
 }
 
 // --- B. Stop-only callers and probe failures ---
