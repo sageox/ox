@@ -3,6 +3,7 @@ package doctor
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -68,25 +69,63 @@ func GetDoctorNeeds(gitRoot string) (human, agent bool) {
 	return NeedsDoctorHuman(gitRoot), NeedsDoctorAgent(gitRoot)
 }
 
+// openSageoxDir pins .sageox beneath the checkout without following symlinks.
+func openSageoxDir(gitRoot string) (*os.Root, error) {
+	if gitRoot == "" {
+		return nil, errors.New("git root cannot be empty")
+	}
+	repo, err := os.OpenRoot(gitRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer repo.Close()
+
+	info, err := repo.Lstat(sageoxDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, errors.New(".sageox directory does not exist")
+		}
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, errors.New("refusing non-directory or symlink .sageox")
+	}
+	dir, err := repo.OpenRoot(sageoxDir)
+	if err != nil {
+		return nil, err
+	}
+	actual, err := dir.Stat(".")
+	if err != nil || !os.SameFile(info, actual) {
+		_ = dir.Close()
+		return nil, errors.New(".sageox directory changed while opening")
+	}
+	return dir, nil
+}
+
 // touchMarker creates or updates a marker file in .sageox/ directory.
 // Creates an empty file if it doesn't exist, updates mtime if it does.
+// Refuses symlinks and non-regular entries so marker writes stay inside .sageox.
 func touchMarker(gitRoot, markerName string) error {
-	sageoxPath := filepath.Join(gitRoot, sageoxDir)
-	if _, err := os.Stat(sageoxPath); os.IsNotExist(err) {
-		return errors.New(".sageox directory does not exist")
+	dir, err := openSageoxDir(gitRoot)
+	if err != nil {
+		return err
 	}
+	defer dir.Close()
 
-	markerPath := filepath.Join(sageoxPath, markerName)
-
-	// check if file exists
-	if _, err := os.Stat(markerPath); err == nil {
-		// file exists, update mtime
+	info, err := dir.Lstat(markerName)
+	if err == nil {
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("refusing non-regular or symlink marker file %q", markerName)
+		}
 		now := time.Now()
-		return os.Chtimes(markerPath, now, now)
+		return dir.Chtimes(markerName, now, now)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 
-	// create empty file
-	f, err := os.Create(markerPath)
+	// Create exclusively so a symlink installed after Lstat cannot be followed.
+	f, err := dir.OpenFile(markerName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return err
 	}
