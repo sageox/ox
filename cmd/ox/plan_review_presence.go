@@ -109,13 +109,14 @@ func (e *presenceThrottle) Is(target error) bool { return target == errPresenceM
 // unparseable, zero for a date already past.
 func parseRetryAfter(v string, now time.Time) time.Duration {
 	v = strings.TrimSpace(v)
-	secs, err := strconv.ParseUint(v, 10, 64)
-	// all digits but too large to hold is still a wait, the longest there is
-	if errors.Is(err, strconv.ErrRange) || (err == nil && secs > uint64(presenceThrottleMax/time.Second)) {
-		return presenceThrottleMax
-	}
+	// 32 bits of seconds always fits a Duration; throttleWait clamps it
+	secs, err := strconv.ParseUint(v, 10, 32)
 	if err == nil {
 		return time.Duration(secs) * time.Second
+	}
+	// all digits but too large to hold is still a wait, the longest there is
+	if errors.Is(err, strconv.ErrRange) {
+		return presenceThrottleMax
 	}
 	if at, err := http.ParseTime(v); err == nil {
 		return max(at.Sub(now), 0)
