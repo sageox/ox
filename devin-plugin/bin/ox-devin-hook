@@ -106,13 +106,15 @@ ensure_ox() {
 
 # Record into the repo this Devin session works in: the one already chosen
 # this session, an explicit override, Devin's project dir, then the tool call's
-# workdir. Never guess from other checkouts on the VM: with an org-wide plugin
-# that could upload one team's session into another team's Ledger. A git repo
-# without .sageox/ is the real project and is not initialized, so stop there.
+# workdir. Authenticated hooks may fall back to the buffered repo. Never guess
+# from other checkouts on the VM: with an org-wide plugin that could upload one
+# team's session into another team's Ledger. A git repo without .sageox/ is the
+# real project and is not initialized, so stop there.
 find_repo() {
-  local d top wd
+  local d top wd pending=""
   wd=$(printf '%s' "$PAYLOAD" | python3 -c 'import sys,json;i=json.load(sys.stdin).get("tool_input") or {};print(i.get("workdir") or i.get("cwd") or "" if isinstance(i,dict) else "")' 2>/dev/null)
-  for d in "$(cat "$SDIR/repo" 2>/dev/null)" "${OX_PROJECT_ROOT:-}" "${DEVIN_PROJECT_DIR:-}" "${CLAUDE_PROJECT_DIR:-}" "$wd"; do
+  [ -n "$SAGEOX_TOKEN" ] && pending=$(cat "$SDIR/pending_repo" 2>/dev/null)
+  for d in "$(cat "$SDIR/repo" 2>/dev/null)" "${OX_PROJECT_ROOT:-}" "${DEVIN_PROJECT_DIR:-}" "${CLAUDE_PROJECT_DIR:-}" "$wd" "$pending"; do
     [ -n "$d" ] || continue
     top=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null) || continue
     [ -f "$top/.sageox/config.json" ] && { echo "$top"; return 0; }

@@ -245,6 +245,76 @@ func TestDevinHookSaveTokenSelectsRepoAfterBuffering(t *testing.T) {
 	}
 }
 
+// Plaintext credentials without a workdir must start and stop in the buffered
+// checkout, but cannot override an uninitialized project or a current opt-out.
+func TestDevinHookPlaintextTokenUsesPendingRepo(t *testing.T) {
+	for _, tc := range []struct {
+		name, policy         string
+		uninitializedProject bool
+		wantRecording        bool
+	}{
+		{"authorized", "auto", false, true},
+		{"uninitialized project", "auto", true, false},
+		{"manual", "manual", false, false},
+		{"disabled", "disabled", false, false},
+		{"unreadable", "unreadable", false, false},
+		{"failed lookup", "failed", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newHookEnv(t)
+			payload, err := json.Marshal(map[string]any{
+				"session_id":    "devin-hooktest",
+				"tool_name":     "exec",
+				"tool_input":    map[string]string{"workdir": e.repo},
+				"tool_response": map[string]string{"output": "buffered-checkout-content"},
+			})
+			require.NoError(t, err)
+			e.run("/", []string{"DEVIN_PROJECT_DIR=/"}, string(payload), "PostToolUse")
+			dir := filepath.Join(e.state, "devin-hooktest")
+			pending, err := os.ReadFile(filepath.Join(dir, "pending.jsonl"))
+			require.NoError(t, err)
+			require.Contains(t, string(pending), "buffered-checkout-content")
+			_, err = os.Stat(filepath.Join(dir, "repo"))
+			require.True(t, os.IsNotExist(err), "buffering must not select the recording repo")
+
+			project := "/"
+			if tc.uninitializedProject {
+				project = filepath.Join(e.home, "repos", "uninitialized")
+				out, err := exec.Command("git", "init", "-q", project).CombinedOutput()
+				require.NoError(t, err, "%s", out)
+			}
+			env := []string{"DEVIN_PROJECT_DIR=" + project, "OX_SESSION_RECORDING=" + tc.policy}
+			payload, err = json.Marshal(map[string]any{
+				"session_id":    "devin-hooktest",
+				"tool_name":     "exec",
+				"tool_input":    map[string]any{"injected_env": map[string]string{"SAGEOX_TOKEN": hookTestToken}},
+				"tool_response": map[string]string{"output": "live-checkout-content " + hookTestToken},
+			})
+			require.NoError(t, err)
+			e.run("/", env, string(payload), "PostToolUse")
+			e.run("/", env, `{"session_id":"devin-hooktest"}`, "Stop")
+			e.requireNoPending()
+			if !tc.wantRecording {
+				_, err := os.Stat(e.sf)
+				require.True(t, os.IsNotExist(err), "a denied or uninitialized repo must not record")
+				_, err = os.Stat(e.sf + ".calls")
+				require.True(t, os.IsNotExist(err), "a denied or uninitialized repo must not start")
+				return
+			}
+			recording, err := os.ReadFile(e.sf)
+			require.NoError(t, err)
+			require.Contains(t, string(recording), "buffered-checkout-content")
+			require.Contains(t, string(recording), "live-checkout-content [REDACTED]")
+			require.NotContains(t, string(recording), hookTestToken)
+			want, err := filepath.EvalSymlinks(e.repo)
+			require.NoError(t, err)
+			calls, err := os.ReadFile(e.sf + ".calls")
+			require.NoError(t, err)
+			require.Equal(t, "start "+want+"\nstop "+want+"\n", string(calls))
+		})
+	}
+}
+
 // TestDevinHookSaveTokenReportsRecordingStatus verifies save-token's one-line
 // status, which Devin relays to the user, matches what will actually happen.
 // Failure prevented: the user is told the session is recording when it was run
