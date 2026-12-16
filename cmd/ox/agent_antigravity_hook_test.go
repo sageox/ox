@@ -8,9 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/sageox/agentx"
 	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/oxactivity"
 	"github.com/sageox/ox/internal/session/antigravitypaths"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -241,4 +243,83 @@ func TestRunAntigravityAgentHook_PhaseErrorEmitsSingleEmptyJSON(t *testing.T) {
 	err := runAntigravityAgentHook("SessionStart", &agentx.HookInput{RawBytes: raw}, &out)
 	require.NoError(t, err, "must exit 0 so the hook wrapper does not emit a second {}")
 	assert.Equal(t, "{}\n", out.String())
+}
+
+// --- Status line counts from Antigravity tool calls ---
+
+// TestRunAntigravityAgentHook_PostToolUseCountsOxReadsOnStatusline is the
+// customer promise: an AI coworker in the Antigravity CLI that reads
+// discussions or plans through run_command sees them counted on the ox status
+// line. Failure prevented: agy names the shell field CommandLine (not
+// command), so every agy ox read was dropped and the line stayed "● ox"; and
+// a line that runs anything before ox, or loops over several ids, counted
+// nothing in any harness.
+func TestRunAntigravityAgentHook_PostToolUseCountsOxReadsOnStatusline(t *testing.T) {
+	const (
+		convID = "5b1e0c3a-0000-4000-8000-00000000a9e1" // made-up agy conversationId
+		cnvA   = "cnv_01a20000-0000-7000-8000-000000000001"
+		cnvB   = "cnv_01a20000-0000-7000-8000-000000000002"
+		cnvC   = "cnv_01a20000-0000-7000-8000-000000000003"
+	)
+	tests := []struct {
+		name        string
+		commandLine string
+		discussions int
+		plans       int
+		wantLine    string
+	}{
+		{"one discussion", "ox conversation show " + cnvA + " --json",
+			1, 0, "● ox  1 discussion\n"},
+		{"for loop over several discussions",
+			"for id in \\\n  " + cnvA + " \\\n  " + cnvB + " \\\n  " + cnvC + "; do\n  echo \"=== $id ===\"\n  ox conversation show \"$id\" --json 2>&1\ndone",
+			3, 0, "● ox  3 discussions\n"},
+		{"leading non-ox command and a fallback",
+			"date; ox conversation show " + cnvA + " --json 2>&1 || ox conversation --help",
+			1, 0, "● ox  1 discussion\n"},
+		{"one plan", "ox plan view auth-rollout-plan",
+			0, 1, "● ox  1 plan\n"},
+		{"transcript-style JSON string literal", `"ox conversation show ` + cnvB + `"`,
+			1, 0, "● ox  1 discussion\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("ANTIGRAVITY_APP_DATA_DIR", t.TempDir())
+			f := newStatuslineFixture(t)
+			// The fixture primed a Claude Code session; this one is agy's.
+			require.NoError(t, DeleteSessionMarker(f.sessionID))
+			f.sessionID = convID
+			require.NoError(t, WriteSessionMarker(&SessionMarker{
+				AgentID: f.agentID, AgentSessionID: convID, PrimedAt: time.Now(),
+			}))
+
+			// agy's documented PostToolUse stdin: no tool result, extra args.
+			raw, err := json.Marshal(map[string]any{
+				"conversationId": convID,
+				"hookEventName":  "PostToolUse",
+				"cwd":            f.root,
+				"workspacePaths": []string{f.root},
+				"toolCall": map[string]any{
+					"id":   "toolu_01",
+					"name": "run_command",
+					"args": map[string]any{
+						"CommandLine":       tt.commandLine,
+						"WaitMsBeforeAsync": 500,
+						"toolSummary":       "read team context",
+					},
+				},
+				"stepIdx": 5,
+			})
+			require.NoError(t, err)
+			var out bytes.Buffer
+			require.NoError(t, runAntigravityAgentHook("PostToolUse", &agentx.HookInput{RawBytes: raw}, &out))
+			assert.Equal(t, "{}\n", out.String(), "PostToolUse must print one empty JSON object")
+
+			state := oxactivity.LoadState(f.root, oxactivity.StateKey(f.agentID, convID))
+			assert.Equal(t, tt.discussions, state.Discussions, "discussions counted")
+			assert.Equal(t, tt.plans, state.Plans, "plans counted")
+
+			line := renderStatusline(f.stdin(), testStatuslineOptions())
+			assert.Equal(t, tt.wantLine, line)
+		})
+	}
 }

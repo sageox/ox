@@ -118,15 +118,36 @@ func ClassifyCommand(command string) (Activity, bool) {
 	return classifyOxArgs(words)
 }
 
+// ClassifyAll maps a harness tool call to every ox call it made, in order. A
+// SageOx MCP tool yields its one activity; a shell line yields one activity
+// per ox call it runs (see ClassifyCommandAll). Nothing classifiable is nil.
+func ClassifyAll(toolName string, toolInput json.RawMessage) []Activity {
+	if isSageoxMCPTool(toolName) {
+		if act, ok := classifyMCP(toolName, toolInput); ok {
+			return []Activity{act}
+		}
+		return nil
+	}
+	if !shellToolNames[toolName] {
+		return nil
+	}
+	cmd, ok := shellCommand(toolInput)
+	if !ok {
+		return nil
+	}
+	return ClassifyCommandAll(cmd)
+}
+
 // --- shell input ------------------------------------------------------------
 
 // shellCommand extracts the command line from a shell tool's input. It accepts
-// {"command": "..."}, {"cmd": "..."}, and Codex's argv form
-// {"command": ["bash", "-lc", "..."]}.
+// {"command": "..."}, {"cmd": "..."}, Codex's argv form
+// {"command": ["bash", "-lc", "..."]}, and Antigravity's {"CommandLine": "..."}.
 func shellCommand(input json.RawMessage) (string, bool) {
 	var fields struct {
-		Command json.RawMessage `json:"command"`
-		Cmd     string          `json:"cmd"`
+		Command     json.RawMessage `json:"command"`
+		Cmd         string          `json:"cmd"`
+		CommandLine json.RawMessage `json:"CommandLine"` // raw: a non-string must not void the other fields
 	}
 	if err := json.Unmarshal(input, &fields); err != nil {
 		return "", false
@@ -144,7 +165,30 @@ func shellCommand(input json.RawMessage) (string, bool) {
 	if fields.Cmd != "" {
 		return fields.Cmd, true
 	}
+	var line string
+	if json.Unmarshal(fields.CommandLine, &line) == nil {
+		if s := unwrapJSONStringLiteral(line); s != "" {
+			return s, true
+		}
+	}
 	return "", false
+}
+
+// unwrapJSONStringLiteral returns the decoded string when s, trimmed, is
+// exactly one complete JSON string literal, and s unchanged otherwise.
+// Antigravity's transcript stores each tool arg JSON-encoded
+// ("CommandLine":"\"ox query x\""), while its hook payload sends a plain
+// string; both must read as the same command.
+func unwrapJSONStringLiteral(s string) string {
+	t := strings.TrimSpace(s)
+	if len(t) < 2 || t[0] != '"' {
+		return s
+	}
+	var decoded string
+	if err := json.Unmarshal([]byte(t), &decoded); err != nil {
+		return s // e.g. `"a" "b"`: two words, not one literal
+	}
+	return decoded
 }
 
 // argvCommand unwraps `bash -lc "<script>"` style argv into the script, and
@@ -181,6 +225,131 @@ func oxArgs(command string) ([]string, bool) {
 	return nil, false
 }
 
+// Bounds on one line's expansion, so a pathological loop cannot flood the
+// status line or the usage trace.
+const (
+	maxLoopWords          = 32
+	maxActivitiesPerLine  = 64
+	maxShellKeywordStrips = 16
+)
+
+// shellKeywords may precede a command without being one; `if ox status` runs ox.
+var shellKeywords = map[string]bool{
+	"do": true, "then": true, "else": true, "elif": true, "if": true, "while": true,
+	"until": true, "!": true, "time": true, "{": true, "(": true,
+}
+
+var shellNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// ClassifyCommandAll classifies every ox call in a shell line, in order —
+// `date; ox conversation show <id>` is one call, though ClassifyCommand,
+// which needs ox first, sees none. Non-ox commands are skipped, a command
+// after `||` is skipped as a fallback that normally does not run, and an ox
+// call inside `for NAME in W…; do … done` that names $NAME is counted once per
+// loop word. An unresolvable variable stays literal and so never becomes a
+// Ref. Nothing classifiable yields nil.
+func ClassifyCommandAll(command string) []Activity {
+	var (
+		out       []Activity
+		loopVar   string   // the one loop level expanded; "" outside a loop
+		loopWords []string // nil when the word list is not literal
+		depth     int      // for-loop nesting; only depth 1 is expanded
+	)
+	for _, c := range splitSimpleCommands(command) {
+		if len(out) >= maxActivitiesPerLine {
+			break
+		}
+		words := stripKeywordsAndAssignments(c.words)
+		if len(words) == 0 {
+			continue
+		}
+		switch words[0] {
+		case "for":
+			depth++
+			if depth == 1 && len(words) >= 3 && words[2] == "in" && shellNameRe.MatchString(words[1]) {
+				loopVar, loopWords = words[1], literalLoopWords(words[3:])
+			}
+			continue
+		case "done":
+			if depth > 0 {
+				depth--
+			}
+			if depth == 0 {
+				loopVar, loopWords = "", nil
+			}
+			continue
+		}
+		if c.afterOr || path.Base(words[0]) != "ox" {
+			continue
+		}
+		args := words[1:]
+		if loopVar != "" && loopWords != nil && usesVar(args, loopVar) {
+			for _, w := range loopWords {
+				if len(out) >= maxActivitiesPerLine {
+					break
+				}
+				if act, ok := classifyOxArgs(substituteVar(args, loopVar, w)); ok {
+					out = append(out, act)
+				}
+			}
+			continue
+		}
+		if act, ok := classifyOxArgs(args); ok {
+			out = append(out, act)
+		}
+	}
+	return out
+}
+
+// stripKeywordsAndAssignments drops leading shell keywords, `VAR=value`
+// words and `env`, in any order (`if FOO=1 ox status`).
+func stripKeywordsAndAssignments(words []string) []string {
+	for range maxShellKeywordStrips {
+		words = stripAssignments(words)
+		if len(words) == 0 || !shellKeywords[words[0]] {
+			return words
+		}
+		words = words[1:]
+	}
+	return words
+}
+
+// literalLoopWords returns a for loop's word list, capped, or nil when any
+// word is not literal (`$(cat ids)`, `$IDS`, a glob): such a list cannot be
+// expanded without being a shell.
+func literalLoopWords(words []string) []string {
+	if len(words) > maxLoopWords {
+		words = words[:maxLoopWords]
+	}
+	for _, w := range words {
+		if strings.ContainsAny(w, "$`*?[(") {
+			return nil
+		}
+	}
+	return words
+}
+
+func usesVar(args []string, name string) bool {
+	for _, a := range args {
+		if a == "$"+name || a == "${"+name+"}" {
+			return true
+		}
+	}
+	return false
+}
+
+// substituteVar replaces whole-word $name / ${name} with value.
+func substituteVar(args []string, name, value string) []string {
+	out := make([]string, len(args))
+	for i, a := range args {
+		if a == "$"+name || a == "${"+name+"}" {
+			a = value
+		}
+		out[i] = a
+	}
+	return out
+}
+
 var assignmentRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 
 // stripAssignments drops leading `VAR=value` words and an `env` prefix.
@@ -197,8 +366,26 @@ func stripAssignments(words []string) []string {
 // redirections (`>`, `>>`, `<`, `2>&1`, `&>`) are removed with their targets.
 // It is a classifier, not a shell: subshells and substitutions stay literal.
 func splitCommands(line string) [][]string {
+	split := splitSimpleCommands(line)
+	cmds := make([][]string, 0, len(split))
+	for _, c := range split {
+		cmds = append(cmds, c.words)
+	}
+	return cmds
+}
+
+// simpleCommand is one command of a shell line and whether `||` introduced
+// it, i.e. it is a fallback that runs only when the command before it failed.
+type simpleCommand struct {
+	words   []string
+	afterOr bool
+}
+
+// splitSimpleCommands is splitCommands that also keeps the `||` separator.
+func splitSimpleCommands(line string) []simpleCommand {
 	var (
-		cmds      [][]string
+		cmds      []simpleCommand
+		orNext    bool // the next non-empty command follows `||`
 		cur       []string
 		word      strings.Builder
 		inWord    bool
@@ -226,7 +413,8 @@ func splitCommands(line string) [][]string {
 	endSimple = func() {
 		emitWord()
 		if len(cur) > 0 {
-			cmds = append(cmds, cur)
+			cmds = append(cmds, simpleCommand{words: cur, afterOr: orNext})
+			orNext = false
 		}
 		cur = nil
 		piped = false
@@ -295,6 +483,7 @@ func splitCommands(line string) [][]string {
 			if i+1 < len(runes) && runes[i+1] == '|' {
 				i++
 				endSimple()
+				orNext = true
 				continue
 			}
 			emitWord()
