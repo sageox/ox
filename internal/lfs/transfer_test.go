@@ -7,14 +7,45 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/fileutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestDownloadToCache_DigestMismatch(t *testing.T) {
+	useBundledSessionRules(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("unverified download"))
+	}))
+	defer server.Close()
+	repo := t.TempDir()
+	path := filepath.Join(repo, ".sageox", "cache", "frame.jpg")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	victim := filepath.Join(t.TempDir(), "victim")
+	require.NoError(t, os.WriteFile(victim, []byte("keep"), 0o600))
+	if err := os.Symlink(victim, path); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	err := fileutil.WriteCacheFile(repo, path, func(w io.Writer) error {
+		return DownloadToFile(&Action{Href: server.URL}, w, true, ComputeOID([]byte("expected content")))
+	})
+	require.ErrorIs(t, err, ErrOIDMismatch)
+	data, err := os.ReadFile(victim)
+	require.NoError(t, err)
+	require.Equal(t, "keep", string(data))
+	_, err = os.Readlink(path)
+	require.NoError(t, err, "a failed verification must not publish the download")
+	entries, err := os.ReadDir(filepath.Dir(path))
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "failed download must remove its temporary file")
+}
 
 func TestComputeOID(t *testing.T) {
 	useBundledSessionRules(t)

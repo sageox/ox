@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/sageox/ox/internal/endpoint"
+	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/gitserver"
 	"github.com/sageox/ox/internal/lfs"
 	"github.com/spf13/cobra"
@@ -135,13 +136,20 @@ func runFetch(cmd *cobra.Command, args []string) error {
 		return lfs.DownloadToFile(obj.Actions.Download, fetchStdout(cmd), fetchVerifyFlag, oid)
 	}
 
-	// determine output path
-	outPath := cachePath
-	if fetchOutputFlag != "" {
-		outPath, err = filepath.Abs(fetchOutputFlag)
-		if err != nil {
-			return fmt.Errorf("resolve output path: %w", err)
+	if fetchOutputFlag == "" {
+		if err := fileutil.WriteCacheFile(repoRoot, cachePath, func(w io.Writer) error {
+			return lfs.DownloadToFile(obj.Actions.Download, w, fetchVerifyFlag, oid)
+		}); err != nil {
+			return fmt.Errorf("download to cache: %w", err)
 		}
+		fmt.Fprintln(cmd.OutOrStdout(), cachePath)
+		return nil
+	}
+
+	// An explicit output path is user-selected, not confined to the cache.
+	outPath, err := filepath.Abs(fetchOutputFlag)
+	if err != nil {
+		return fmt.Errorf("resolve output path: %w", err)
 	}
 
 	// stream to file (no full-blob buffering)
@@ -149,11 +157,11 @@ func runFetch(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("create output directory: %w", err)
 	}
 
-	tmpPath := outPath + ".tmp"
-	f, err := os.Create(tmpPath)
+	f, err := os.CreateTemp(filepath.Dir(outPath), ".tmp-*")
 	if err != nil {
 		return fmt.Errorf("create temp file: %w", err)
 	}
+	tmpPath := f.Name()
 
 	if err := lfs.DownloadToFile(obj.Actions.Download, f, fetchVerifyFlag, oid); err != nil {
 		f.Close()
