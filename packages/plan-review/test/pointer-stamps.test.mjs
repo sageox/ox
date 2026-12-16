@@ -44,14 +44,16 @@ function layout() {
 // A sender sweeping across anchor A at 300 px a second, sampled every 8 ms,
 // sharing every 50 ms (the document tools' step) and sending every 200 ms
 // (the host's): the moves another page receives, each [sent at, Locate].
-function sweep(until = 1200, key = 'p1') {
+// every: ms between shares. 32 is about the 30 a second presence.ts sends while a pointer
+// moves; 200 is an older peer's 5 a second.
+function sweep(until = 1200, key = 'p1', every = 200) {
   const tr = trailer();
   const box = { left: 100, top: 50, width: 400, height: 100 };
   const moves = [];
   for (let t = 0; t <= until; t += 8) {
     const x = 120 + t * 0.3, y = 100;
     tr.add(x, y, t);
-    if (t % 200 === 0 && t > 0) {
+    if (t % every === 0 && t > 0) {
       const at = { anchor: A, x: Math.round(((x - box.left) / box.width) * 1000) / 1000, y: 0.5 };
       moves.push([t, { key, at, ...tr.stamp(at, { x, y, t }, box) }]);
     }
@@ -134,8 +136,9 @@ test('a fast mouse still sends the whole window of motion, in at most TRAIL_MAX 
 });
 
 test('a stamped pointer is placed from playback: it moves every frame, never hops to each send', () => {
-  const frames = run(playback(layout()), sweep());
-  const live = frames.slice(30, 80).map((f) => f.out[0]);
+  const frames = run(playback(layout()), sweep(1200, 'p1', 32));
+  // 0.33 s to 1.17 s: after the first share, before the hand stops at 1.2 s
+  const live = frames.slice(20, 70).map((f) => f.out[0]);
   for (const p of live) assert.equal(p.live, true, 'every frame of playback says so, so the host does not glide it');
   for (let i = 1; i < live.length; i++) {
     const step = live[i].x - live[i - 1].x;
