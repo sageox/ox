@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sageox/ox/internal/fileutil"
+	"github.com/sageox/ox/internal/secretguard"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -48,6 +49,99 @@ func TestRawWriter_RedactsBuiltinPatterns(t *testing.T) {
 	assert.Contains(t, out, "[REDACTED_GITLAB_TOKEN]")
 	assert.Contains(t, out, "[REDACTED_GITHUB_TOKEN]")
 	assert.Contains(t, out, "[REDACTED_BEARER_TOKEN]")
+}
+
+func TestRawWriter_RedactsMixedPunctuationConnectionStrings(t *testing.T) {
+	for _, username := range []string{"reader',team", "reader,'team", "reader','team"} {
+		t.Run(username, func(t *testing.T) {
+			const password = "synthetic-pass"
+			path := filepath.Join(t.TempDir(), "raw.jsonl")
+			w, err := NewRawWriter(path, "")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = w.Close() })
+
+			entry := SessionEntry{
+				Type:       EntryTypeTool,
+				ToolName:   "Read",
+				ToolOutput: "postgres://" + username + ":" + password + "@db.example.test/app",
+				Content:    "benign session content",
+			}
+			require.NoError(t, w.WriteEntry(&entry))
+			require.NoError(t, w.CloseAndSync())
+			assert.Equal(t, "[REDACTED_CONNECTION_STRING]", entry.ToolOutput)
+
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.NotContains(t, string(data), username)
+			assert.NotContains(t, string(data), password)
+			var persisted SessionEntry
+			require.NoError(t, json.Unmarshal(data, &persisted))
+			assert.Equal(t, "[REDACTED_CONNECTION_STRING]", persisted.ToolOutput)
+			assert.Equal(t, entry.Content, persisted.Content)
+
+			// LFS and Git validate these serialized bytes before Ledger publication.
+			require.NoError(t, secretguard.ValidateContent("sessions/example/raw.jsonl", data))
+		})
+	}
+}
+
+func TestRawWriter_ConnectionStringBoundaries(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name: "adjacent credentials",
+			input: "postgres://reader',team:FirstAdjacentPass!7@db.example.test/app," +
+				"postgres://o'brien:SecondAdjacentPass!8@db.example.test/app",
+			want: "[REDACTED_CONNECTION_STRING]",
+		},
+		{
+			name:  "passwordless JSON fields",
+			input: `{"url":"postgres://reader',team@db.example.test:5432","note":"ops@example.test"}`,
+			want:  `{"url":"postgres://reader',team@db.example.test:5432","note":"ops@example.test"}`,
+		},
+		{
+			name:  "credential-bearing JSON fields",
+			input: `{"url":"postgres://reader',team:Synth\"etic\\Pass!@db.example.test/app","note":"ops@example.test"}`,
+			want:  `{"url":"[REDACTED_CONNECTION_STRING]","note":"ops@example.test"}`,
+		},
+		{
+			name:  "domain-qualified username with backslash n",
+			input: `postgres://CORP\nathan:SyntheticDomainPass!1@db.example.test/app`,
+			want:  "[REDACTED_CONNECTION_STRING]",
+		},
+		{
+			name:  "domain-qualified username with backslash r",
+			input: `postgres://CORP\root:SyntheticDomainPass!2@db.example.test/app`,
+			want:  "[REDACTED_CONNECTION_STRING]",
+		},
+		{
+			name:  "domain-qualified username with backslash t in JSON",
+			input: `{"url":"postgres://CORP\\thomas:SyntheticDomainPass!3@db.example.test/app","note":"ops@example.test"}`,
+			want:  `{"url":"[REDACTED_CONNECTION_STRING]","note":"ops@example.test"}`,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "raw.jsonl")
+			w, err := NewRawWriter(path, "")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = w.Close() })
+			require.NoError(t, w.WriteEntry(&SessionEntry{
+				Type: EntryTypeTool, ToolOutput: tt.input, Content: "unrelated content",
+			}))
+			require.NoError(t, w.CloseAndSync())
+
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			var entry SessionEntry
+			require.NoError(t, json.Unmarshal(data, &entry))
+			assert.Equal(t, tt.want, entry.ToolOutput)
+			assert.Equal(t, "unrelated content", entry.Content)
+			assert.NoError(t, secretguard.ValidateContent("raw.jsonl", data))
+		})
+	}
 }
 
 // TestRawWriter_RedactsGitleaksPatterns verifies the third layer
