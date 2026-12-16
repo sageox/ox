@@ -131,6 +131,7 @@ func TestJSONPropertyContextInArrays(t *testing.T) {
 		{"sentryAuthTokens", strings.Repeat("0123456789abcdef", 4)},
 		{"apiKeys", "q7W9e2R4t6Y8u1I3o5P0a2S4d6F8g0H2"},
 		{"X-Auth", "q7W9e2R4t6Y8u1I3o5P0a2S4d6F8g0H2"},
+		{"X-Access", "q7W9e2R4t6Y8u1I3o5P0a2S4d6F8g0H2"},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
 			direct, err := json.Marshal(map[string]any{tc.key: []string{tc.value, "us-example-1"}})
