@@ -290,7 +290,7 @@ const presence = {
 };
 ```
 
-The controls send the pointer at most every 200 ms, only its latest place,
+The controls send the pointer at most 30 times a second, only its latest place,
 and never store it: after a reconnect they send where it is now, not where it
 went.
 

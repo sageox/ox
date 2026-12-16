@@ -35,8 +35,9 @@ test('every copy of the playout plays the shared scenarios to the same frames', 
   }
 });
 
-test('a burst every 200 ms plays back as even motion, with no frame standing still', () => {
-  const frames = run(mod, scenario('presence-5hz-batched'));
+test('a burst every 200 ms plays back as even motion, with no frame standing still, when the cap allows the delay it needs', () => {
+  // the default cap (150 ms) is shorter than a 5 Hz send's lateness: that trade is the cap's, tested below
+  const frames = run(mod, scenario('presence-5hz-batched'), { delayMax: 1000 });
   // once playing, the hand never stops, so neither may the cursor
   const live = frames.slice(30, 220);
   for (let i = 1; i < live.length; i++) assert.ok(step(live[i - 1], live[i]) > 0.05, 'frame ' + i + ' stood still');
@@ -67,7 +68,7 @@ test('the two clocks need not agree: a skewed sender plays back the same', () =>
 });
 
 test('playback never moves backward on the sender clock, even when a late burst raises the delay', () => {
-  const tr = track();
+  const tr = track({ delayMax: 1000 });
   let t = 0;
   let now = 0;
   let last = -Infinity;
@@ -93,7 +94,7 @@ test('playback never moves backward on the sender clock, even when a late burst 
 });
 
 test('a late burst raises the delay, and it comes back down once lateness has been gone a while', () => {
-  const tr = track();
+  const tr = track({ delayMax: 1000 });
   let now = 0;
   const feed = (late, n) => {
     for (let i = 0; i < n; i++) {
@@ -336,4 +337,37 @@ test('the fixtures themselves are clean: no burst without jitter, no leap across
   // the hand resumes where it stopped, so the only big steps would be a playback fault
   const frames = run(mod, scenario('pause-then-move')).filter(Boolean);
   for (let i = 1; i < frames.length; i++) assert.ok(step(frames[i - 1], frames[i]) < 100, 'frame ' + i);
+});
+
+test('delayMax: a burst of late samples never pushes playback more than the cap behind its offset', () => {
+  const cap = 50;
+  const capped = track({ delayMax: cap, delayStart: 400 });
+  const free = track({ delayMax: Infinity, delayStart: 400 });
+  assert.equal(capped.delay, cap, 'the starting delay is held to the cap');
+  let now = 0;
+  let held = [];
+  let ahead = 0;
+  let last = -Infinity;
+  for (let i = 0; i < 600; i++) {
+    now += 1000 / 60;
+    const sample = { x: now, y: 0, t: now };
+    // every 100 frames the network stalls for 20 frames, then the whole stall lands at once, 330 ms behind its newest sample
+    if (i % 100 >= 80) held.push(sample);
+    else for (const tr of [capped, free]) arrive(tr, [sample], now + 20);
+    if (i % 100 === 99) {
+      for (const tr of [capped, free]) arrive(tr, held, now + 20);
+      held = [];
+    }
+    const a = play(capped, now);
+    const b = play(free, now);
+    assert.ok(capped.delay <= cap, 'delay ' + capped.delay + ' at frame ' + i);
+    assert.ok(capped.s >= last, 'never backward, frame ' + i);
+    last = capped.s;
+    if (a && b) {
+      assert.ok(capped.s >= free.s - 1e-9, 'capped is never further behind than uncapped, frame ' + i);
+      ahead = Math.max(ahead, capped.s - free.s);
+    }
+  }
+  assert.ok(free.delay > cap, 'the uncapped track did take the lateness: ' + free.delay);
+  assert.ok(ahead > 20, 'and the cap kept playback closer to the hand: ahead by ' + ahead.toFixed(1) + ' ms');
 });
