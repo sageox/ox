@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -531,4 +532,41 @@ func TestFileQueue_LegacyMigrationRespectsRemainingDestinationCapacity(t *testin
 	assert.LessOrEqual(t, info.Size(), int64(maxFileSize))
 	_, err = os.Stat(legacyPath)
 	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestFileQueue_LegacyMigrationIdempotentOnReadOnlyCheckout(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires non-root POSIX permissions")
+	}
+
+	project := t.TempDir()
+	setupTestProject(t, project)
+
+	legacyDir := filepath.Join(project, ".sageox", "cache")
+	require.NoError(t, os.MkdirAll(legacyDir, 0755))
+	legacyPath := filepath.Join(legacyDir, "telemetry.jsonl")
+	legacyData := `{"type":"session_start","agent_id":"ro1","success":true}` + "\n"
+	require.NoError(t, os.WriteFile(legacyPath, []byte(legacyData), 0644))
+
+	// Make .sageox/cache read-only so Remove fails, simulating a read-only checkout.
+	require.NoError(t, os.Chmod(legacyDir, 0555))
+	t.Cleanup(func() { _ = os.Chmod(legacyDir, 0755) })
+
+	// First queue instance migrates the legacy event and writes the private marker.
+	q1 := NewFileQueue(project)
+	require.NotNil(t, q1)
+	events, err := q1.ReadAll()
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	assert.Equal(t, "ro1", events[0].AgentID)
+
+	// Simulate successful flush & truncate.
+	require.NoError(t, q1.Truncate())
+
+	// Second fresh queue instance must not re-import the same legacy file.
+	q2 := NewFileQueue(project)
+	require.NotNil(t, q2)
+	events, err = q2.ReadAll()
+	require.NoError(t, err)
+	assert.Empty(t, events, "read-only legacy file must not be re-imported on subsequent invocations")
 }

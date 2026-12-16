@@ -54,7 +54,7 @@ func openLegacyQueueFile(projectRoot string) (*os.Root, *os.File, error) {
 		_ = root.Close()
 		return nil, nil, errUnsafeQueue
 	}
-	f, err := root.OpenFile(legacyQueueFileName, os.O_RDONLY, 0)
+	f, err := root.OpenFile(legacyQueueFileName, os.O_RDONLY|legacyOpenFlags, 0)
 	if err != nil {
 		_ = root.Close()
 		return nil, nil, err

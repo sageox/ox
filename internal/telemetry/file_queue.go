@@ -85,6 +85,8 @@ func NewFileQueue(projectRoot string) *FileQueue {
 	}
 }
 
+const legacyMigratedSuffix = ".migrated"
+
 // migrateLegacyLocked performs a best-effort, symlink-safe one-time migration
 // of a legacy repository-local queue (<projectRoot>/.sageox/cache/telemetry.jsonl)
 // into the private per-user cache queue. Caller must hold q.mu.
@@ -93,6 +95,12 @@ func (q *FileQueue) migrateLegacyLocked() {
 		return
 	}
 	q.migrated = true
+
+	markerPath := q.path + legacyMigratedSuffix
+	if marker, err := openQueueFile(markerPath, os.O_RDONLY); err == nil {
+		_ = marker.Close()
+		return
+	}
 
 	cacheRoot, src, err := openLegacyQueueFile(q.projectRoot)
 	if err != nil {
@@ -148,7 +156,13 @@ func (q *FileQueue) migrateLegacyLocked() {
 		}
 	}
 
-	_ = cacheRoot.Remove(legacyQueueFileName)
+	if err := cacheRoot.Remove(legacyQueueFileName); err != nil {
+		// Checkout may be read-only; persist a private marker so future CLI
+		// invocations do not re-import the same legacy events.
+		if marker, mErr := openQueueFile(markerPath, os.O_CREATE|os.O_WRONLY); mErr == nil {
+			_ = marker.Close()
+		}
+	}
 }
 
 // Append adds an event to the queue file.
