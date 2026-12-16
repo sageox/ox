@@ -55,7 +55,14 @@ func runAgentSessionDelete(inst *agentinstance.Instance, cmd *cobra.Command, arg
 	}
 
 	// build session store to verify the session exists locally
-	repoID := getRepoIDOrDefault(projectRoot)
+	cfg, err := config.LoadProjectConfig(projectRoot)
+	if err != nil {
+		return err
+	}
+	repoID := cfg.RepoID
+	if repoID == "" {
+		repoID = "default"
+	}
 	contextPath := session.GetContextPath(repoID)
 
 	var store *session.Store

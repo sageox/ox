@@ -351,6 +351,11 @@ func LoadProjectConfig(gitRoot string) (*ProjectConfig, error) {
 
 	applyDefaults(&cfg)
 	cfg.Endpoint = endpoint.NormalizeEndpoint(cfg.Endpoint)
+	// Repo IDs are used as directory components, including in alternate session
+	// caches. Validate the final merged value before any caller can use it.
+	if err := NewValidator().ValidateRepoID(cfg.RepoID); err != nil {
+		return nil, fmt.Errorf("invalid repo_id: %w", err)
+	}
 
 	return &cfg, nil
 }
