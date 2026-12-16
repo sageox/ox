@@ -1000,13 +1000,17 @@ func regenerateSessionRedact(projectRoot, ledgerPath, sessionsDir, nameArg strin
 	// redact summary.json if it exists (before early return so summary-only secrets are caught)
 	summaryRedacted := false
 	summaryPath := filepath.Join(sessionPath, "summary.json")
+	summaryPerm := os.FileMode(0o600)
+	if info, statErr := os.Stat(summaryPath); statErr == nil {
+		summaryPerm = info.Mode().Perm()
+	}
 	summaryBefore, summaryReadErr := os.ReadFile(summaryPath)
 	inputsReady := false
 	defer func() {
 		// Keep the original inputs retryable when artifact generation fails.
 		// Never restore old Markdown, which may contain stale confidential prose.
 		if summaryRedacted && !inputsReady {
-			if restoreErr := fileutil.AtomicWriteBytes(summaryPath, summaryBefore, 0o644); restoreErr != nil {
+			if restoreErr := fileutil.AtomicWriteBytes(summaryPath, summaryBefore, summaryPerm); restoreErr != nil {
 				err = errors.Join(err, fmt.Errorf("restore summary.json for %s: %w", sessionName, restoreErr))
 			}
 		}
@@ -1026,7 +1030,28 @@ func regenerateSessionRedact(projectRoot, ledgerPath, sessionsDir, nameArg strin
 		return result, nil
 	}
 
-	// Generate from the redacted in-memory entries before replacing raw.jsonl,
+	// Stage the RawWriter-guarded raw.jsonl before generating Markdown so that
+	// command-output suppression in RawWriter applies to Markdown too, while
+	// keeping raw.jsonl untouched if Markdown generation fails.
+	stagedRawPath := ""
+	if entriesRedacted > 0 {
+		stagedRawPath = rawPath + ".redact.tmp"
+		defer func() {
+			if stagedRawPath != "" {
+				_ = os.Remove(stagedRawPath)
+			}
+		}()
+		if err := rewriteRawJSONL(stagedRawPath, rawSession); err != nil {
+			return nil, fmt.Errorf("rewrite raw.jsonl for %s: %w", sessionName, err)
+		}
+		guardedSession, err := session.ReadSessionFromPath(stagedRawPath)
+		if err != nil {
+			return nil, fmt.Errorf("read guarded %s for %s: %w", ledgerFileRaw, sessionName, err)
+		}
+		rawSession = guardedSession
+	}
+
+	// Generate from the guarded entries before replacing raw.jsonl,
 	// so a Markdown write failure cannot make the next attempt skip redaction.
 	if err := regenerateArtifacts(sessionPath, rawSession); err != nil {
 		return nil, fmt.Errorf("regenerate artifacts for %s: %w", sessionName, err)
@@ -1044,11 +1069,12 @@ func regenerateSessionRedact(projectRoot, ledgerPath, sessionsDir, nameArg strin
 		}
 	}
 
-	// re-write raw.jsonl only after every Markdown artifact is ready
-	if entriesRedacted > 0 {
-		if err := rewriteRawJSONL(rawPath, rawSession); err != nil {
-			return nil, fmt.Errorf("rewrite raw.jsonl for %s: %w", sessionName, err)
+	// Replace raw.jsonl only after every Markdown artifact is ready.
+	if stagedRawPath != "" {
+		if err := os.Rename(stagedRawPath, rawPath); err != nil {
+			return nil, fmt.Errorf("replace raw.jsonl for %s: %w", sessionName, err)
 		}
+		stagedRawPath = ""
 	}
 	inputsReady = true
 
@@ -1283,101 +1309,39 @@ func downloadFileFromLFS(projectRoot, sessionPath string, meta *lfs.SessionMeta,
 	return os.WriteFile(filePath, r.Content, 0644)
 }
 
-// redactSummaryJSON reads summary.json, redacts text fields, and re-writes it.
-// Returns true if any changes were made.
+// redactSummaryJSON reads summary.json, recursively redacts all string fields
+// (including nested AgentSummary fields while preserving unknown keys and file
+// permissions), and re-writes it atomically. Returns true if any changes were made.
 func redactSummaryJSON(path string, redactor *session.Redactor) (bool, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false, err
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return false, err
 	}
 
-	var summary session.SummarizeResponse
-	if err := json.Unmarshal(data, &summary); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var doc map[string]any
+	if err := decoder.Decode(&doc); err != nil {
 		return false, fmt.Errorf("parse summary.json: %w", err)
 	}
-
-	changed := false
-
-	if out, found := redactor.RedactString(summary.Title); len(found) > 0 {
-		summary.Title = out
-		changed = true
-	}
-	if out, found := redactor.RedactString(summary.Summary); len(found) > 0 {
-		summary.Summary = out
-		changed = true
-	}
-	if out, found := redactor.RedactString(summary.Outcome); len(found) > 0 {
-		summary.Outcome = out
-		changed = true
-	}
-	if out, found := redactor.RedactString(summary.FinalPlan); len(found) > 0 {
-		summary.FinalPlan = out
-		changed = true
+	if doc == nil {
+		return false, fmt.Errorf("parse summary.json: expected JSON object")
 	}
 
-	for i, action := range summary.KeyActions {
-		if out, found := redactor.RedactString(action); len(found) > 0 {
-			summary.KeyActions[i] = out
-			changed = true
-		}
-	}
-	for i, topic := range summary.TopicsFound {
-		if out, found := redactor.RedactString(topic); len(found) > 0 {
-			summary.TopicsFound[i] = out
-			changed = true
-		}
-	}
-	for i := range summary.AhaMoments {
-		if out, found := redactor.RedactString(summary.AhaMoments[i].Highlight); len(found) > 0 {
-			summary.AhaMoments[i].Highlight = out
-			changed = true
-		}
-		if out, found := redactor.RedactString(summary.AhaMoments[i].Why); len(found) > 0 {
-			summary.AhaMoments[i].Why = out
-			changed = true
-		}
-	}
-	for i, diagram := range summary.Diagrams {
-		if out, found := redactor.RedactString(diagram); len(found) > 0 {
-			summary.Diagrams[i] = out
-			changed = true
-		}
-	}
-	for i, title := range summary.ChapterTitles {
-		if out, found := redactor.RedactString(title); len(found) > 0 {
-			summary.ChapterTitles[i] = out
-			changed = true
-		}
-	}
-	for i := range summary.SageoxInsights {
-		if out, found := redactor.RedactString(summary.SageoxInsights[i].Topic); len(found) > 0 {
-			summary.SageoxInsights[i].Topic = out
-			changed = true
-		}
-		if out, found := redactor.RedactString(summary.SageoxInsights[i].Insight); len(found) > 0 {
-			summary.SageoxInsights[i].Insight = out
-			changed = true
-		}
-		if out, found := redactor.RedactString(summary.SageoxInsights[i].Impact); len(found) > 0 {
-			summary.SageoxInsights[i].Impact = out
-			changed = true
-		}
-	}
-
-	if !changed {
+	if !redactor.RedactMap(doc) {
 		return false, nil
 	}
 
-	outData, err := json.MarshalIndent(summary, "", "  ")
+	outData, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return false, fmt.Errorf("marshal summary.json: %w", err)
 	}
 
-	tmpPath := path + ".tmp"
-	if err := os.WriteFile(tmpPath, outData, 0644); err != nil {
-		return false, err
-	}
-	return true, os.Rename(tmpPath, path)
+	return true, fileutil.AtomicWriteBytes(path, outData, info.Mode().Perm())
 }
 
 // commitAndPushLedgerBatch commits the named sessions in one commit and pushes.

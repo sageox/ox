@@ -909,3 +909,142 @@ func TestRegenerateSession_RehydratesStaleCachedTranscript(t *testing.T) {
 	require.NoError(t, err, "the stale cache must be moved aside, not deleted")
 	assert.Equal(t, stale, kept)
 }
+
+func TestRegenerateSessionRedact_RedactsNestedAgentSummaryAndUnknownFields(t *testing.T) {
+	f := newRegenerateLedgerFixture(t)
+	name := recentSessionName("OxRgnNested")
+	f.publishSession(t, name, "Review architecture")
+	sessionsDir := filepath.Join(f.ledgerPath, "sessions")
+	sessionDir := filepath.Join(sessionsDir, name)
+	summaryPath := filepath.Join(sessionDir, "summary.json")
+
+	const phrase = "confidential-project-zephyr"
+	const nestedSecret = "ghp_1234567890abcdef1234567890abcdef1234"
+	summaryJSON := []byte(`{
+  "title": "Architecture",
+  "summary": "Discussed ` + phrase + `",
+  "agent_summary": {
+    "decisions": [
+      {"what": "Rotate token", "why": "Found ` + nestedSecret + ` in config"}
+    ]
+  },
+  "custom_extra": "preserve-me"
+}`)
+	require.NoError(t, os.WriteFile(summaryPath, summaryJSON, 0o600))
+	runGit(t, f.ledgerPath, "add", "sessions")
+	runGit(t, f.ledgerPath, "commit", "--no-verify", "-q", "-m", "add nested summary")
+	runGit(t, f.ledgerPath, "push", "-q", "origin", "HEAD")
+
+	redactor := session.NewRedactorWithPatterns([]session.SecretPattern{
+		{Name: "phrase", Pattern: regexp.MustCompile(phrase), Redact: "[REDACTED]"},
+	})
+
+	result, err := regenerateSessionRedact(f.projectRoot, f.ledgerPath, sessionsDir, name, redactor, false, false)
+	require.NoError(t, err)
+	assert.False(t, result.Skipped)
+
+	remoteSummary := runGit(t, f.barePath, "show", "HEAD:sessions/"+name+"/summary.json")
+	assert.NotContains(t, remoteSummary, phrase)
+	assert.NotContains(t, remoteSummary, nestedSecret)
+	assert.Contains(t, remoteSummary, "preserve-me")
+}
+
+func TestRegenerateSessionRedact_SuppressesCommandOutputInMarkdown(t *testing.T) {
+	f := newRegenerateLedgerFixture(t)
+	name := recentSessionName("OxRgnCmdOut")
+	f.publishSession(t, name, "placeholder")
+	sessionsDir := filepath.Join(f.ledgerPath, "sessions")
+	sessionDir := filepath.Join(sessionsDir, name)
+
+	// Legacy raw.jsonl containing an env command output that RawWriter suppresses
+	// by command context (not by secret pattern) plus a phrase matching a custom rule.
+	const phrase = "confidential-project-vega"
+	const envSecret = "INTERNAL_CUSTOM_VAR=alpha-beta-gamma-not-a-token"
+	legacyRaw := strings.Join([]string{
+		`{"type":"header","metadata":{"version":"1","agent_type":"claude-code","username":"Devon"}}`,
+		`{"type":"user","content":"Check ` + phrase + `"}`,
+		`{"type":"tool","tool_name":"Bash","tool_input":"{\"command\":\"printenv\"}","tool_output":"` + envSecret + `"}`,
+	}, "\n") + "\n"
+	rawBytes := []byte(legacyRaw)
+	rawRef := lfs.NewFileRef(rawBytes)
+	f.store.mu.Lock()
+	f.store.objects[rawRef.BareOID()] = rawBytes
+	f.store.mu.Unlock()
+	meta, err := lfs.ReadSessionMeta(sessionDir)
+	require.NoError(t, err)
+	meta.Files[ledgerFileRaw] = rawRef
+	require.NoError(t, lfs.WriteSessionMetaOnly(sessionDir, meta))
+	_, err = lfs.WritePointerFiles(sessionDir, lfs.AssertUploadedManifest(map[string]lfs.FileRef{ledgerFileRaw: rawRef}))
+	require.NoError(t, err)
+	runGit(t, f.ledgerPath, "add", "sessions")
+	runGit(t, f.ledgerPath, "commit", "--no-verify", "-q", "-m", "legacy session with printenv")
+	runGit(t, f.ledgerPath, "push", "-q", "origin", "HEAD")
+
+	redactor := session.NewRedactorWithPatterns([]session.SecretPattern{
+		{Name: "phrase", Pattern: regexp.MustCompile(phrase), Redact: "[REDACTED]"},
+	})
+
+	result, err := regenerateSessionRedact(f.projectRoot, f.ledgerPath, sessionsDir, name, redactor, false, false)
+	require.NoError(t, err)
+	assert.False(t, result.Skipped)
+
+	md := f.remoteSessionMD(t, name)
+	assert.NotContains(t, md, phrase)
+	assert.NotContains(t, md, envSecret, "session.md must not expose command output suppressed by RawWriter")
+}
+
+func TestRegenerateSessionRedact_RestoresSummaryPermissionsOnFailure(t *testing.T) {
+	f := newRegenerateLedgerFixture(t)
+	name := recentSessionName("OxRgnPerm")
+	f.publishSession(t, name, "Normal prompt")
+	sessionsDir := filepath.Join(f.ledgerPath, "sessions")
+	sessionDir := filepath.Join(sessionsDir, name)
+	summaryPath := filepath.Join(sessionDir, "summary.json")
+
+	const phrase = "private-summary-secret"
+	require.NoError(t, os.WriteFile(summaryPath, []byte(`{"summary":"`+phrase+`"}`), 0o600))
+	require.NoError(t, os.Chmod(summaryPath, 0o600))
+
+	mdPath := filepath.Join(sessionDir, ledgerFileSessionMD)
+	require.NoError(t, os.Remove(mdPath))
+	require.NoError(t, os.Mkdir(mdPath, 0o700))
+
+	redactor := session.NewRedactorWithPatterns([]session.SecretPattern{
+		{Name: "phrase", Pattern: regexp.MustCompile(phrase), Redact: "[REDACTED]"},
+	})
+
+	_, err := regenerateSessionRedact(f.projectRoot, f.ledgerPath, sessionsDir, name, redactor, false, false)
+	require.Error(t, err)
+
+	info, err := os.Stat(summaryPath)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "restored summary.json must preserve original private permissions")
+}
+
+func TestRedactSummaryJSON_EdgeCases(t *testing.T) {
+	redactor := session.NewRedactor()
+
+	// Missing file returns error.
+	changed, err := redactSummaryJSON(filepath.Join(t.TempDir(), "missing.json"), redactor)
+	require.Error(t, err)
+	assert.False(t, changed)
+
+	// Directory fails ReadFile.
+	changed, err = redactSummaryJSON(t.TempDir(), redactor)
+	require.Error(t, err)
+	assert.False(t, changed)
+
+	// JSON null is rejected as non-object.
+	nullPath := filepath.Join(t.TempDir(), "summary.json")
+	require.NoError(t, os.WriteFile(nullPath, []byte("null"), 0o600))
+	changed, err = redactSummaryJSON(nullPath, redactor)
+	require.ErrorContains(t, err, "expected JSON object")
+	assert.False(t, changed)
+
+	// Malformed JSON returns parse error.
+	badPath := filepath.Join(t.TempDir(), "summary.json")
+	require.NoError(t, os.WriteFile(badPath, []byte("{"), 0o600))
+	changed, err = redactSummaryJSON(badPath, redactor)
+	require.ErrorContains(t, err, "parse summary.json")
+	assert.False(t, changed)
+}
