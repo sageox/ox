@@ -374,10 +374,10 @@ func TestInPrePushScannerScope(t *testing.T) {
 			assert.Equal(t, want, inPrePushScannerScope(path))
 		})
 	}
-	for _, path := range []string{"data/plans/draft/plan.md", "data/plans/group/draft/plan.md", "data/plans/plan.md"} {
+	for _, path := range []string{"data/plans/draft/plan.md", "data/plans/group/draft/plan.md", "data/plans/plan.md", "data/plans/draft/annotations.json", "data/plans/draft/companions/details.html", "data/plans/draft/docs/details.html"} {
 		assert.True(t, inPrePushScannerScope(path), path)
 	}
-	for _, path := range []string{"data/plans/draft/annotations.json", "data/plans-other/draft/plan.md", "docs/plan.md"} {
+	for _, path := range []string{"data/plans-other/draft/plan.md", "docs/plan.md"} {
 		assert.False(t, inPrePushScannerScope(path), path)
 	}
 }
@@ -396,31 +396,34 @@ func TestFormatPrePushFindings_RecoveryMatchesScannerScope(t *testing.T) {
 		"recovery message must reference the audit command that covers sessions/")
 	assert.Contains(t, msg, "ox session redact",
 		"recovery message must reference the redact command that covers sessions/")
-	assert.Contains(t, msg, "data/plans/**/plan.md")
+	assert.Contains(t, msg, "data/plans/** (including companions)")
 	assert.Contains(t, msg, "unpushed history")
-	// Whole-prefix scanning remains session-only; plans use a Markdown predicate.
+	// Plans use the shared artifact predicate rather than a separate prefix list.
 	assert.Equal(t, []string{"sessions/"}, prePushScannerScopePrefixes,
 		"scope widened without updating recovery message; see ox-cqdo")
 }
 
 func TestPrePushPlanFindingsHoldPublicationWithoutSessionRepair(t *testing.T) {
-	const rel = "data/plans/draft/plan.md"
-	const canary = "AKIA" + "QWERTYUIOPASDFGH"
-	work := makeLedgerWithCommit(t, map[string]string{rel: "# Plan\n" + canary + "\n"})
-	result, err := scanPrePushForSecrets(context.Background(), work)
-	require.NoError(t, err)
-	require.Equal(t, 1, result.FilesScanned)
-	require.NotEmpty(t, result.Findings)
-	for _, finding := range result.Findings {
-		require.Equal(t, rel, finding.Path)
-		require.Equal(t, 2, finding.Line)
+	for _, rel := range []string{"data/plans/draft/plan.md", "data/plans/draft/companions/details.html", "data/plans/draft/docs/details.html"} {
+		t.Run(rel, func(t *testing.T) {
+			const canary = "AKIA" + "QWERTYUIOPASDFGH"
+			work := makeLedgerWithCommit(t, map[string]string{rel: "# Plan\n" + canary + "\n"})
+			result, err := scanPrePushForSecrets(context.Background(), work)
+			require.NoError(t, err)
+			require.Equal(t, 1, result.FilesScanned)
+			require.NotEmpty(t, result.Findings)
+			for _, finding := range result.Findings {
+				require.Equal(t, rel, finding.Path)
+				require.Equal(t, 2, finding.Line)
+			}
+			head := mustGitCapture(t, work, "rev-parse", "HEAD")
+			err = runPrePushSecretGate(context.Background(), work)
+			require.ErrorContains(t, err, "unpushed history")
+			require.NotContains(t, err.Error(), canary)
+			require.Equal(t, head, mustGitCapture(t, work, "rev-parse", "HEAD"))
+			data, err := os.ReadFile(filepath.Join(work, rel))
+			require.NoError(t, err)
+			require.Contains(t, string(data), canary, "session repair must not rewrite or quarantine a plan")
+		})
 	}
-	head := mustGitCapture(t, work, "rev-parse", "HEAD")
-	err = runPrePushSecretGate(context.Background(), work)
-	require.ErrorContains(t, err, "unpushed history")
-	require.NotContains(t, err.Error(), canary)
-	require.Equal(t, head, mustGitCapture(t, work, "rev-parse", "HEAD"))
-	data, err := os.ReadFile(filepath.Join(work, rel))
-	require.NoError(t, err)
-	require.Contains(t, string(data), canary, "session repair must not rewrite or quarantine a plan")
 }

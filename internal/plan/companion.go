@@ -15,20 +15,24 @@ package plan
 // uniform relative href ("companions/<name>") that works from file://, from
 // a saved ledger render, and from the `ox plan review` server alike.
 //
-// TRUST BOUNDARY: a companion is the developer's own local file, copied
-// byte-for-byte (never rewritten or sanitized) and rendered locally for that
-// same developer — the same posture as the plan markdown itself (see
-// newMarkdown). Artifact mode omits companion links: an artifact is a single
-// self-contained page and a relative link would dangle.
+// TRUST BOUNDARY: automatically discovered companions must be regular files
+// confined to the plan source directory. All companions are checked for
+// secrets before copying, but accepted HTML is otherwise carried byte-for-byte
+// (never rewritten or sanitized), like plan markdown (see newMarkdown).
+// Artifact mode omits companion links: an artifact is a single self-contained
+// page and a relative link would dangle.
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/sageox/ox/internal/secretguard"
 )
 
 // CompanionsDir is the subdirectory (of a plan dir or a render output dir)
@@ -48,6 +52,7 @@ type Companion struct {
 type CompanionFile struct {
 	Name    string // sanitized basename, e.g. "deep-dive.html"
 	SrcPath string // absolute path of the file to copy
+	SrcRoot string // confinement directory for automatic sources; empty for explicit flags
 	RelPath string // optional sanitized markdown href path to preserve beside renders
 }
 
@@ -58,8 +63,8 @@ var mdLinkRe = regexp.MustCompile(`\[[^\]]*\]\(([^()\s]+\.html?)\)`)
 
 // DetectCompanionLinks scans plan markdown for relative links to local .html
 // files and resolves them against baseDir (the plan file's directory). Only
-// links whose target actually exists on disk are returned — a dangling link
-// is prose, not a companion. Returns absolute paths, deduped, in document
+// links to regular files confined to baseDir are returned — a dangling or
+// escaping link is not a companion. Returns absolute paths, deduped, in document
 // order. baseDir == "" (stdin plans have no directory) yields nil.
 func DetectCompanionLinks(raw, baseDir string) []string {
 	var out []string
@@ -76,6 +81,15 @@ func DetectCompanionFiles(raw, baseDir string) []CompanionFile {
 	if baseDir == "" {
 		return nil
 	}
+	baseDir, err := filepath.Abs(baseDir)
+	if err != nil {
+		return nil
+	}
+	root, err := os.OpenRoot(baseDir)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
 	seen := make(map[string]struct{})
 	var out []CompanionFile
 	for _, m := range mdLinkRe.FindAllStringSubmatch(raw, -1) {
@@ -88,14 +102,14 @@ func DetectCompanionFiles(raw, baseDir string) []CompanionFile {
 			continue
 		}
 		abs := filepath.Join(baseDir, rel)
-		if info, err := os.Stat(abs); err != nil || info.IsDir() {
+		if info, err := root.Stat(rel); err != nil || !info.Mode().IsRegular() {
 			continue
 		}
 		if _, ok := seen[abs]; ok {
 			continue
 		}
 		seen[abs] = struct{}{}
-		out = append(out, CompanionFile{Name: CompanionName(abs), SrcPath: abs, RelPath: filepath.ToSlash(rel)})
+		out = append(out, CompanionFile{Name: CompanionName(abs), SrcPath: abs, SrcRoot: baseDir, RelPath: filepath.ToSlash(rel)})
 	}
 	return out
 }
@@ -108,9 +122,40 @@ func CompanionName(srcPath string) string {
 	return filepath.Base(filepath.Clean(srcPath))
 }
 
+// readCompanion rechecks confinement at open time, not just during discovery.
+// OpenInRoot prevents symlink swaps (including parent components) from escaping
+// the source directory. Stat and read use the same descriptor.
+func readCompanion(f CompanionFile) ([]byte, error) {
+	var src *os.File
+	var err error
+	if f.SrcRoot != "" {
+		rel, relErr := filepath.Rel(f.SrcRoot, f.SrcPath)
+		if relErr != nil {
+			return nil, relErr
+		}
+		src, err = os.OpenInRoot(f.SrcRoot, rel)
+	} else {
+		// Explicit --companion paths are user-selected, not repository links.
+		src, err = os.Open(f.SrcPath)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer src.Close()
+	info, err := src.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("companion is not a regular file")
+	}
+	return io.ReadAll(src)
+}
+
 // CopyCompanions copies companion files into destDir/companions/, creating
 // the subdir on first use. Returns the stored basenames in input order.
-// Copies are byte-for-byte — a companion's HTML is never rewritten.
+// Copies are byte-for-byte — a companion's HTML is never rewritten. Secrets
+// are refused before either the bundled or preserved-relative copy is written.
 func CopyCompanions(files []CompanionFile, destDir string) ([]string, error) {
 	if len(files) == 0 {
 		return nil, nil
@@ -121,9 +166,16 @@ func CopyCompanions(files []CompanionFile, destDir string) ([]string, error) {
 	}
 	var names []string
 	for _, f := range files {
-		data, err := os.ReadFile(f.SrcPath)
+		data, err := readCompanion(f)
 		if err != nil {
 			return names, fmt.Errorf("read companion %q: %w", f.SrcPath, err)
+		}
+		for _, path := range []string{CompanionsDir + "/" + f.Name, f.RelPath} {
+			if path != "" {
+				if err := secretguard.ValidateContent(path, data); err != nil {
+					return names, fmt.Errorf("companion %q refused: %w", path, err)
+				}
+			}
 		}
 		if err := os.WriteFile(filepath.Join(dir, f.Name), data, 0o644); err != nil {
 			return names, fmt.Errorf("write companion %q: %w", f.Name, err)

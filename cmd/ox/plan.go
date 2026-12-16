@@ -1456,7 +1456,7 @@ func gatherCompanions(cmd *cobra.Command, in plan.Input) []plan.CompanionFile {
 		if err != nil {
 			continue
 		}
-		if info, serr := os.Stat(abs); serr != nil || info.IsDir() {
+		if info, serr := os.Stat(abs); serr != nil || !info.Mode().IsRegular() {
 			cli.PrintHint("companion not found (skipped): " + p)
 			continue
 		}
@@ -1588,16 +1588,21 @@ func savedCompanionFiles(planDir string) []plan.CompanionFile {
 	if err != nil {
 		return nil
 	}
+	root, err := os.OpenRoot(planDir)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
 	var out []plan.CompanionFile
 	for _, n := range meta.Companions {
 		if n == "" || n != filepath.Base(n) {
 			continue
 		}
 		p := filepath.Join(planDir, plan.CompanionsDir, n)
-		if info, serr := os.Stat(p); serr != nil || info.IsDir() {
+		if info, serr := root.Stat(filepath.Join(plan.CompanionsDir, n)); serr != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		out = append(out, plan.CompanionFile{Name: n, SrcPath: p})
+		out = append(out, plan.CompanionFile{Name: n, SrcPath: p, SrcRoot: planDir})
 	}
 	return out
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/sageox/ox/internal/lfs"
 	"github.com/sageox/ox/internal/plan"
 	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/require"
 )
 
 // TestRenderFreshHTML_ArtifactVerbatim pins the --artifact contract for an
@@ -133,6 +134,47 @@ func TestRenderFresh_BundlesCompanionNextToOutput(t *testing.T) {
 	}
 	if string(inline) != "<html>rich</html>" {
 		t.Errorf("inline companion content rewritten: %q", inline)
+	}
+}
+
+func TestPlanFileRenderAndReviewConfineCompanions(t *testing.T) {
+	for _, mode := range []string{"render", "review"} {
+		t.Run(mode, func(t *testing.T) {
+			root := newPlanCaptureTestRepo(t)
+			t.Setenv("SSH_CONNECTION", "test")
+			src, outside, outDir := t.TempDir(), t.TempDir(), t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(outside, "details.html"), []byte("private local bytes"), 0o600))
+			if err := os.Symlink(filepath.Join(outside, "details.html"), filepath.Join(src, "escape.html")); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			require.NoError(t, os.Symlink(outside, filepath.Join(src, "nested")))
+			require.NoError(t, os.WriteFile(filepath.Join(src, "safe.html"), []byte("<p>safe</p>"), 0o600))
+			file := filepath.Join(src, "plan.md")
+			require.NoError(t, os.WriteFile(file, []byte("# Confined companions\n\n[file](escape.html) [nested](nested/details.html) [safe](safe.html)\n"), 0o600))
+			cmd := &cobra.Command{}
+			cmd.SetOut(&bytes.Buffer{})
+			if mode == "render" {
+				require.NoError(t, runPlanRenderFresh(cmd, file, filepath.Join(outDir, "render.html"), false, false, ""))
+			} else {
+				_, err := reviewSaveDraft(cmd, file)
+				require.NoError(t, err)
+			}
+			plans, err := plan.List(root)
+			require.NoError(t, err)
+			require.Len(t, plans, 1, "file-backed path must actually save a plan")
+			dirs := []string{plans[0].Dir}
+			if mode == "render" {
+				dirs = append(dirs, outDir)
+			}
+			for _, dir := range dirs {
+				data, err := os.ReadFile(filepath.Join(dir, plan.CompanionsDir, "safe.html"))
+				require.NoError(t, err)
+				require.Equal(t, "<p>safe</p>", string(data))
+				for _, rel := range []string{"companions/escape.html", "companions/details.html", "escape.html", "nested/details.html"} {
+					require.NoFileExists(t, filepath.Join(dir, filepath.FromSlash(rel)))
+				}
+			}
+		})
 	}
 }
 

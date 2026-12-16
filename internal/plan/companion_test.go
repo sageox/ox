@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestDetectCompanionLinks(t *testing.T) {
@@ -82,6 +84,77 @@ func TestCopyCompanions(t *testing.T) {
 	}
 	if string(inline) != "<html>A</html>" {
 		t.Errorf("inline companion content rewritten: %q", inline)
+	}
+}
+
+func TestDetectCompanionFilesConfinement(t *testing.T) {
+	src, outside := t.TempDir(), t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(src, "safe.html"), []byte("<p>safe</p>"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "details.html"), []byte("private local bytes"), 0o600))
+	if err := os.Symlink(filepath.Join(outside, "details.html"), filepath.Join(src, "escape.html")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	relativeOutside, err := filepath.Rel(src, outside)
+	require.NoError(t, err)
+	require.NoError(t, os.Symlink(relativeOutside, filepath.Join(src, "nested")))
+	require.NoError(t, os.Symlink("safe.html", filepath.Join(src, "local.html")))
+	require.NoError(t, os.Mkdir(filepath.Join(src, "directory.html"), 0o700))
+	raw := "[file](escape.html) [directory](nested/details.html) [not regular](directory.html) [local](local.html)"
+	files := DetectCompanionFiles(raw, src)
+	require.Len(t, files, 1)
+	require.Equal(t, "local.html", files[0].Name)
+	dst := t.TempDir()
+	_, err = CopyCompanions(files, dst)
+	require.NoError(t, err)
+	data, err := os.ReadFile(filepath.Join(dst, CompanionsDir, "local.html"))
+	require.NoError(t, err)
+	require.Equal(t, "<p>safe</p>", string(data))
+}
+
+func TestCopyCompanionsRechecksConfinement(t *testing.T) {
+	for _, swap := range []string{"file", "parent", "non-regular"} {
+		t.Run(swap, func(t *testing.T) {
+			src, outside, dst := t.TempDir(), t.TempDir(), t.TempDir()
+			require.NoError(t, os.Mkdir(filepath.Join(src, "nested"), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(src, "nested", "details.html"), []byte("<p>safe</p>"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(outside, "details.html"), []byte("private local bytes"), 0o600))
+			files := DetectCompanionFiles("[details](nested/details.html)", src)
+			require.Len(t, files, 1)
+			link, target := filepath.Join(src, "nested", "details.html"), filepath.Join(outside, "details.html")
+			if swap == "parent" {
+				link, target = filepath.Join(src, "nested"), outside
+			}
+			require.NoError(t, os.Rename(link, link+".old"))
+			if swap == "non-regular" {
+				require.NoError(t, os.Mkdir(link, 0o700))
+			} else if err := os.Symlink(target, link); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			names, err := CopyCompanions(files, dst)
+			require.Error(t, err)
+			require.Empty(t, names)
+			require.NoFileExists(t, filepath.Join(dst, CompanionsDir, "details.html"))
+			require.NoFileExists(t, filepath.Join(dst, "nested", "details.html"))
+		})
+	}
+}
+
+func TestCopyCompanionsRefusesSecrets(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		src, dst := t.TempDir(), t.TempDir()
+		const canary = "AKIA" + "QWERTYUIOPASDFGH"
+		require.NoError(t, os.WriteFile(filepath.Join(src, "details.html"), []byte("<p>"+canary+"</p>"), 0o600))
+		files := DetectCompanionFiles("[details](details.html)", src)
+		require.Len(t, files, 1)
+		if explicit {
+			files[0].SrcRoot = ""
+		}
+		names, err := CopyCompanions(files, dst)
+		require.ErrorContains(t, err, "refused")
+		require.NotContains(t, err.Error(), canary)
+		require.Empty(t, names)
+		require.NoFileExists(t, filepath.Join(dst, CompanionsDir, "details.html"))
+		require.NoFileExists(t, filepath.Join(dst, "details.html"))
 	}
 }
 
