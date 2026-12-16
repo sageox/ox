@@ -33,10 +33,24 @@ func (*agyHooksOnlyAgent) Install(user bool) error {
 	return installExternalAdapterHooks("antigravity", user)
 }
 
+// UserHooksErr reports why the adapter could not read agy's user-wide hooks
+// file, or nil. HasHooks(true) alone reads an unreadable file as "no hooks".
+func (*agyHooksOnlyAgent) UserHooksErr() error {
+	_, err := externalAdapterHookStatusWithErr("antigravity", true)
+	return err
+}
+
+// agyDoctorAgent is the Agent the hooks check drives, plus the user-scope
+// lookup error that HasHooks hides.
+type agyDoctorAgent interface {
+	Agent
+	UserHooksErr() error
+}
+
 // checkAntigravityHooksFor is the check with the agent, the repo and the
 // adapter lookup injected. adapterErr reports why ox's Antigravity adapter
 // cannot be loaded, or nil.
-func checkAntigravityHooksFor(agent Agent, gitRoot string, fix bool, adapterErr func() error) checkResult {
+func checkAntigravityHooksFor(agent agyDoctorAgent, gitRoot string, fix bool, adapterErr func() error) checkResult {
 	// DetectCLI first: DetectProject may ask the adapter subprocess.
 	if !agent.DetectCLI() && !agent.DetectProject() {
 		return SkippedCheck(antigravityHooksCheckName, "Antigravity not detected", "")
@@ -62,6 +76,12 @@ func checkAntigravityHooksFor(agent Agent, gitRoot string, fix bool, adapterErr 
 	if !inSageoxProject {
 		// Project hooks belong to a repo on SageOx; `ox init` installs them.
 		return SkippedCheck(antigravityHooksCheckName, "not in a SageOx project", "")
+	}
+	// An unreadable user hooks file may hold ox's hooks: installing project
+	// hooks over it would report a clean install the coworker never sees.
+	if err := agent.UserHooksErr(); err != nil {
+		return WarningCheck(antigravityHooksCheckName, "cannot read user hooks",
+			err.Error()+"\n       ox leaves this file untouched; fix or remove it, then run `ox doctor`")
 	}
 	if fix {
 		if err := agent.Install(false); err != nil {
