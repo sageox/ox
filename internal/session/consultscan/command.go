@@ -27,6 +27,11 @@ func lexShell(cmd string) []shellWord {
 	var words []shellWord
 	for i := 0; i < len(cmd); {
 		c := cmd[i]
+		switch {
+		case c == '\\' && i+1 < len(cmd) && cmd[i+1] == '\n': // line continuation
+			i += 2
+			continue
+		}
 		switch c {
 		case ' ', '\t', '\r':
 			i++
@@ -60,7 +65,9 @@ func lexShell(cmd string) []shellWord {
 					if i+1 < len(cmd) {
 						i++
 					}
-					b.WriteByte(cmd[i])
+					if cmd[i] != '\n' { // a continuation joins, it adds no byte
+						b.WriteByte(cmd[i])
+					}
 					i++
 				default:
 					b.WriteByte(cmd[i])
@@ -118,22 +125,43 @@ func findOxCall(cmd, prefix string) (oxCall, bool) {
 }
 
 // atCommandPosition reports whether words[i] is the command of its simple
-// command: only shell keywords, `VAR=value` words and `env` precede it since
-// the last separator. Anything else makes it an argument (`echo ox query x`).
+// command: only shell keywords, `VAR=value` words, `env`, `command` and
+// redirections (`</dev/null`, `2> err.log`) precede it since the last
+// separator. Anything else makes it an argument (`echo ox query x`,
+// `command -v ox`).
 func atCommandPosition(words []shellWord, i int) bool {
-	for k := i - 1; k >= 0 && !words[k].sep; k-- {
-		t := words[k].text
-		if !commandPrefixWords[t] && !isAssignmentWord(t) {
+	start := i
+	for start > 0 && !words[start-1].sep {
+		start--
+	}
+	operand := false // the previous word was a bare redirection operator
+	for _, w := range words[start:i] {
+		t := w.text
+		switch {
+		case operand:
+			operand = false
+		case commandPrefixWords[t] || isAssignmentWord(t):
+		case isRedirection(t):
+			operand = strings.Trim(t, "0123456789<>") == ""
+		default:
 			return false
 		}
 	}
-	return true
+	return !operand
 }
 
 // commandPrefixWords may precede a command without being it.
 var commandPrefixWords = map[string]bool{
 	"if": true, "then": true, "else": true, "elif": true, "do": true, "while": true,
 	"until": true, "!": true, "time": true, "{": true, "(": true, "env": true,
+	"command": true,
+}
+
+// isRedirection reports a redirection word: an optional fd number, then
+// `<` or `>` (`<file`, `2>`, `>>log`).
+func isRedirection(t string) bool {
+	t = strings.TrimLeft(t, "0123456789")
+	return t != "" && (t[0] == '<' || t[0] == '>')
 }
 
 // isAssignmentWord reports a `NAME=value` word.

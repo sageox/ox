@@ -558,6 +558,16 @@ func splitSimpleCommands(line string) []simpleCommand {
 			}
 			emitWord()
 			piped = true
+		case '#':
+			if inWord { // a#b: part of a word
+				word.WriteRune(r)
+				continue
+			}
+			// A comment runs to the end of the line; the newline still ends
+			// the command and opens any pending here-document.
+			for i+1 < len(runes) && runes[i+1] != '\n' {
+				i++
+			}
 		case '>', '<':
 			i = redirect(i)
 		case ' ', '\t', '\r':
