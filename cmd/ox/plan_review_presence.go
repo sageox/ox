@@ -88,7 +88,7 @@ type presenceAt struct {
 }
 
 // presenceTrailMax is the most samples a stamp's trail carries (TRAIL_MAX in
-// packages/cursors), and presenceTrailAgeMax the oldest one may be, in ms
+// packages/presence), and presenceTrailAgeMax the oldest one may be, in ms
 // before T (TRAIL_AGE_MAX): an older one would hold other pages' playback on
 // motion that long.
 const (

@@ -1,7 +1,195 @@
 // Generated from packages/plan-review by `make plan-review`. Edit the source there, not this file.
 "use strict";
 (() => {
-  // src/anchor.ts
+  // ../presence/dist/index.js
+  var PLAYOUT = {
+    delayStart: 120,
+    delayScale: 1,
+    delayMargin: 30,
+    memory: 5e3,
+    pace: 0.12,
+    paceOff: 50,
+    ease: 40,
+    pause: 100,
+    setOff: 16,
+    resync: 250
+  };
+  var TRAIL_KEEP = 500;
+  var TRAIL_GAP = 22;
+  var TRAIL_MAX = 24;
+  var TRAIL_AGE_MAX = 2 * TRAIL_KEEP;
+  var SETTLE = 0.5;
+  var MAX_PATH = 600;
+  var MAX_LOG = 512;
+  function track(opts = {}) {
+    const merged = { ...PLAYOUT, ...opts };
+    const o = { ...merged, setOff: Math.min(merged.setOff, merged.pause / 2) };
+    return { opts: o, path: [], trips: [], needs: [], offset: 0, delay: o.delayStart, s: void 0, at: 0 };
+  }
+  var finite = (n) => typeof n === "number" && Number.isFinite(n);
+  function arrive(tr, samples, arrived) {
+    const { path, opts } = tr;
+    let taken = 0;
+    for (const { x, y, t } of samples) {
+      if (!finite(x) || !finite(y) || !finite(t)) continue;
+      const last = path[path.length - 1];
+      if (last && t <= last.t) continue;
+      if (last && t - last.t >= opts.pause) path.push({ x: last.x, y: last.y, t: t - opts.setOff, rest: true });
+      path.push({ x, y, t, rest: false });
+      tr.trips.push([arrived, arrived - t]);
+      const n = path.length;
+      const before = path[n - 2]?.rest ? path[n - 2] : path[n - 3];
+      if (before) tr.needs.push([arrived, arrived - before.t]);
+      taken++;
+    }
+    if (taken === 0) return 0;
+    if (path.length > MAX_PATH) path.splice(0, path.length - MAX_PATH);
+    const old = arrived - opts.memory;
+    trim(tr.trips, old);
+    trim(tr.needs, old);
+    tr.offset = least(tr.trips);
+    tr.delay = tr.needs.length > 0 ? (most(tr.needs) - tr.offset) * opts.delayScale + opts.delayMargin : opts.delayStart;
+    return taken;
+  }
+  function trim(log, old) {
+    let drop = 0;
+    while (drop < log.length - 1 && log[drop][0] < old) drop++;
+    drop = Math.max(drop, log.length - MAX_LOG);
+    if (drop > 0) log.splice(0, drop);
+  }
+  function least(log) {
+    let v = Infinity;
+    for (const [, d] of log) if (d < v) v = d;
+    return v;
+  }
+  function most(log) {
+    let v = -Infinity;
+    for (const [, d] of log) if (d > v) v = d;
+    return v;
+  }
+  function play(tr, now) {
+    const { path, opts } = tr;
+    if (path.length === 0 || !finite(now)) return null;
+    const newest = path[path.length - 1].t;
+    const target = now - tr.offset - tr.delay;
+    if (tr.s === void 0 || now - tr.at > opts.resync) {
+      tr.s = tr.s === void 0 ? target : Math.max(tr.s, target);
+      tr.at = now;
+    } else if (now > tr.at) {
+      const off = Math.max(-1, Math.min(1, (target - tr.s) / opts.paceOff));
+      const step = (now - tr.at) * (1 + opts.pace * off);
+      tr.s += step * Math.min(1, Math.max(0, newest - tr.s) / opts.ease);
+      if (newest - tr.s < SETTLE) tr.s = newest;
+      tr.at = now;
+    }
+    let i = 0;
+    while (i + 1 < path.length && path[i + 1].t <= tr.s) i++;
+    const next = path[i + 1];
+    if (next?.rest) tr.s = Math.max(tr.s, Math.min(target, next.t));
+    tr.s = Math.min(tr.s, newest);
+    while (path.length > 3 && path[2].t <= tr.s) path.shift();
+    const p = positionAt(path, tr.s);
+    return { x: p.x, y: p.y, moving: tr.s < newest };
+  }
+  function positionAt(path, s) {
+    const first = path[0];
+    if (s <= first.t) return first;
+    for (let i = 0; i + 1 < path.length; i++) {
+      const a = path[i];
+      const b = path[i + 1];
+      if (s < b.t) {
+        const f = (s - a.t) / (b.t - a.t);
+        return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
+      }
+    }
+    return path[path.length - 1];
+  }
+  var tenth = (n) => Math.round(n * 10) / 10;
+  function record(trail, s, keep = TRAIL_KEEP, max = TRAIL_MAX, gap = TRAIL_GAP) {
+    if (!finite(s.x) || !finite(s.y) || !finite(s.t)) return;
+    const n = trail.length;
+    const last = trail[n - 1];
+    if (last && tenth(s.t) <= tenth(last.t)) {
+      if (s.x === last.x && s.y === last.y) return;
+      s = { x: s.x, y: s.y, t: tenth(last.t) + 0.1 };
+    }
+    if (n >= 2 && last.t - trail[n - 2].t < gap) trail[n - 1] = s;
+    else trail.push(s);
+    let drop = 0;
+    while (drop < trail.length - 1 && trail[drop].t < s.t - keep) drop++;
+    drop = Math.max(drop, trail.length - Math.max(1, max));
+    if (drop > 0) trail.splice(0, drop);
+  }
+  function encode(trail) {
+    const newest = trail[trail.length - 1];
+    if (!newest) return null;
+    const t = tenth(newest.t);
+    const out = [];
+    let previous = Infinity;
+    for (const s of trail.slice(0, -1)) {
+      const ago = tenth(t - s.t);
+      if (!(ago > 0 && ago <= TRAIL_AGE_MAX && ago < previous)) continue;
+      out.push([s.x, s.y, ago]);
+      previous = ago;
+    }
+    return { t, trail: out };
+  }
+  function decode(x, y, t, trail, max = TRAIL_MAX) {
+    if (!finite(x) || !finite(y) || !finite(t)) return null;
+    const out = [];
+    if (Array.isArray(trail)) {
+      for (const e of trail.slice(-Math.max(0, max))) {
+        if (!Array.isArray(e) || e.length !== 3) continue;
+        const [ex, ey, ago] = e;
+        if (!finite(ex) || !finite(ey) || !finite(ago) || ago <= 0 || ago > TRAIL_AGE_MAX) continue;
+        const st = t - ago;
+        const last = out[out.length - 1];
+        if (last && st <= last.t) continue;
+        out.push({ x: ex, y: ey, t: st });
+      }
+    }
+    out.push({ x, y, t });
+    return out;
+  }
+  var CURSOR_STYLE = "blend";
+  var TUCK_AFTER = 3e3;
+  var TUCK_AFTER_CROWD = 1200;
+  var CROWD = 15;
+  var FADE_AFTER = 3e4;
+  var NEAR = 36;
+  function tuckAfter(shown) {
+    return shown >= CROWD ? TUCK_AFTER_CROWD : TUCK_AFTER;
+  }
+  function stageOf(idle, style = CURSOR_STYLE, shown = 1) {
+    if (style === "original" || !(idle >= tuckAfter(shown))) return "move";
+    return idle < FADE_AFTER ? "still" : "faded";
+  }
+  function stageEndsIn(idle, style = CURSOR_STYLE, shown = 1) {
+    if (style === "original") return null;
+    const stage = stageOf(idle, style, shown);
+    if (stage === "faded") return null;
+    return Math.max(0, (stage === "move" ? tuckAfter(shown) : FADE_AFTER) - Math.max(0, idle));
+  }
+  function named(stage, near, style = CURSOR_STYLE) {
+    return style === "original" || stage === "move" || stage === "still" && near;
+  }
+  function isNear(px, py, x, y) {
+    return Math.hypot(px - (x + 21), py - (y + 25)) < NEAR;
+  }
+  function initialOf(name) {
+    return (Array.from(name.trim())[0] || "?").toUpperCase();
+  }
+  var MAX_AVATAR = 2048;
+  function avatarOf(v) {
+    if (typeof v !== "string" || !v || v.length > MAX_AVATAR) return null;
+    let url;
+    try {
+      url = new URL(v);
+    } catch {
+      return null;
+    }
+    return url.protocol === "https:" && !url.username && !url.password ? url.href : null;
+  }
   function fnv1a(s) {
     let h = 2166136261;
     for (let i = 0; i < s.length; i++) {
@@ -10,6 +198,12 @@
     }
     return ("0000000" + h.toString(16)).slice(-8);
   }
+  var COLORS = 8;
+  function colorOf(user) {
+    return parseInt(fnv1a(user), 16) % COLORS;
+  }
+
+  // src/anchor.ts
   function norm(s) {
     return (s || "").replace(/\s+/g, " ").trim().toLowerCase();
   }
@@ -678,198 +872,6 @@
     };
   }
 
-  // ../cursors/src/pointer-playout.ts
-  var PLAYOUT = {
-    delayStart: 120,
-    delayScale: 1,
-    delayMargin: 30,
-    memory: 5e3,
-    pace: 0.12,
-    paceOff: 50,
-    ease: 40,
-    pause: 100,
-    setOff: 16,
-    resync: 250
-  };
-  var TRAIL_KEEP = 500;
-  var TRAIL_GAP = 22;
-  var TRAIL_MAX = 24;
-  var TRAIL_AGE_MAX = 2 * TRAIL_KEEP;
-  var SETTLE = 0.5;
-  var MAX_PATH = 600;
-  var MAX_LOG = 512;
-  function track(opts = {}) {
-    const merged = { ...PLAYOUT, ...opts };
-    const o = { ...merged, setOff: Math.min(merged.setOff, merged.pause / 2) };
-    return { opts: o, path: [], trips: [], needs: [], offset: 0, delay: o.delayStart, s: void 0, at: 0 };
-  }
-  var finite = (n) => typeof n === "number" && Number.isFinite(n);
-  function arrive(tr, samples, arrived) {
-    const { path, opts } = tr;
-    let taken = 0;
-    for (const { x, y, t } of samples) {
-      if (!finite(x) || !finite(y) || !finite(t)) continue;
-      const last = path[path.length - 1];
-      if (last && t <= last.t) continue;
-      if (last && t - last.t >= opts.pause) path.push({ x: last.x, y: last.y, t: t - opts.setOff, rest: true });
-      path.push({ x, y, t, rest: false });
-      tr.trips.push([arrived, arrived - t]);
-      const n = path.length;
-      const before = path[n - 2]?.rest ? path[n - 2] : path[n - 3];
-      if (before) tr.needs.push([arrived, arrived - before.t]);
-      taken++;
-    }
-    if (taken === 0) return 0;
-    if (path.length > MAX_PATH) path.splice(0, path.length - MAX_PATH);
-    const old = arrived - opts.memory;
-    trim(tr.trips, old);
-    trim(tr.needs, old);
-    tr.offset = least(tr.trips);
-    tr.delay = tr.needs.length > 0 ? (most(tr.needs) - tr.offset) * opts.delayScale + opts.delayMargin : opts.delayStart;
-    return taken;
-  }
-  function trim(log, old) {
-    let drop = 0;
-    while (drop < log.length - 1 && log[drop][0] < old) drop++;
-    drop = Math.max(drop, log.length - MAX_LOG);
-    if (drop > 0) log.splice(0, drop);
-  }
-  function least(log) {
-    let v = Infinity;
-    for (const [, d] of log) if (d < v) v = d;
-    return v;
-  }
-  function most(log) {
-    let v = -Infinity;
-    for (const [, d] of log) if (d > v) v = d;
-    return v;
-  }
-  function play(tr, now) {
-    const { path, opts } = tr;
-    if (path.length === 0 || !finite(now)) return null;
-    const newest = path[path.length - 1].t;
-    const target = now - tr.offset - tr.delay;
-    if (tr.s === void 0 || now - tr.at > opts.resync) {
-      tr.s = tr.s === void 0 ? target : Math.max(tr.s, target);
-      tr.at = now;
-    } else if (now > tr.at) {
-      const off = Math.max(-1, Math.min(1, (target - tr.s) / opts.paceOff));
-      const step = (now - tr.at) * (1 + opts.pace * off);
-      tr.s += step * Math.min(1, Math.max(0, newest - tr.s) / opts.ease);
-      if (newest - tr.s < SETTLE) tr.s = newest;
-      tr.at = now;
-    }
-    let i = 0;
-    while (i + 1 < path.length && path[i + 1].t <= tr.s) i++;
-    const next = path[i + 1];
-    if (next?.rest) tr.s = Math.max(tr.s, Math.min(target, next.t));
-    tr.s = Math.min(tr.s, newest);
-    while (path.length > 3 && path[2].t <= tr.s) path.shift();
-    const p = positionAt(path, tr.s);
-    return { x: p.x, y: p.y, moving: tr.s < newest };
-  }
-  function positionAt(path, s) {
-    const first = path[0];
-    if (s <= first.t) return first;
-    for (let i = 0; i + 1 < path.length; i++) {
-      const a = path[i];
-      const b = path[i + 1];
-      if (s < b.t) {
-        const f = (s - a.t) / (b.t - a.t);
-        return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
-      }
-    }
-    return path[path.length - 1];
-  }
-  var tenth = (n) => Math.round(n * 10) / 10;
-  function record(trail, s, keep = TRAIL_KEEP, max = TRAIL_MAX, gap = TRAIL_GAP) {
-    if (!finite(s.x) || !finite(s.y) || !finite(s.t)) return;
-    const n = trail.length;
-    const last = trail[n - 1];
-    if (last && tenth(s.t) <= tenth(last.t)) {
-      if (s.x === last.x && s.y === last.y) return;
-      s = { x: s.x, y: s.y, t: tenth(last.t) + 0.1 };
-    }
-    if (n >= 2 && last.t - trail[n - 2].t < gap) trail[n - 1] = s;
-    else trail.push(s);
-    let drop = 0;
-    while (drop < trail.length - 1 && trail[drop].t < s.t - keep) drop++;
-    drop = Math.max(drop, trail.length - Math.max(1, max));
-    if (drop > 0) trail.splice(0, drop);
-  }
-  function encode(trail) {
-    const newest = trail[trail.length - 1];
-    if (!newest) return null;
-    const t = tenth(newest.t);
-    const out = [];
-    let previous = Infinity;
-    for (const s of trail.slice(0, -1)) {
-      const ago = tenth(t - s.t);
-      if (!(ago > 0 && ago <= TRAIL_AGE_MAX && ago < previous)) continue;
-      out.push([s.x, s.y, ago]);
-      previous = ago;
-    }
-    return { t, trail: out };
-  }
-  function decode(x, y, t, trail, max = TRAIL_MAX) {
-    if (!finite(x) || !finite(y) || !finite(t)) return null;
-    const out = [];
-    if (Array.isArray(trail)) {
-      for (const e of trail.slice(-Math.max(0, max))) {
-        if (!Array.isArray(e) || e.length !== 3) continue;
-        const [ex, ey, ago] = e;
-        if (!finite(ex) || !finite(ey) || !finite(ago) || ago <= 0 || ago > TRAIL_AGE_MAX) continue;
-        const st = t - ago;
-        const last = out[out.length - 1];
-        if (last && st <= last.t) continue;
-        out.push({ x: ex, y: ey, t: st });
-      }
-    }
-    out.push({ x, y, t });
-    return out;
-  }
-
-  // ../cursors/src/cursor.ts
-  var CURSOR_STYLE = "blend";
-  var TUCK_AFTER = 3e3;
-  var TUCK_AFTER_CROWD = 1200;
-  var CROWD = 15;
-  var FADE_AFTER = 3e4;
-  var NEAR = 36;
-  function tuckAfter(shown) {
-    return shown >= CROWD ? TUCK_AFTER_CROWD : TUCK_AFTER;
-  }
-  function stageOf(idle, style = CURSOR_STYLE, shown = 1) {
-    if (style === "original" || !(idle >= tuckAfter(shown))) return "move";
-    return idle < FADE_AFTER ? "still" : "faded";
-  }
-  function stageEndsIn(idle, style = CURSOR_STYLE, shown = 1) {
-    if (style === "original") return null;
-    const stage = stageOf(idle, style, shown);
-    if (stage === "faded") return null;
-    return Math.max(0, (stage === "move" ? tuckAfter(shown) : FADE_AFTER) - Math.max(0, idle));
-  }
-  function named(stage, near, style = CURSOR_STYLE) {
-    return style === "original" || stage === "move" || stage === "still" && near;
-  }
-  function isNear(px, py, x, y) {
-    return Math.hypot(px - (x + 21), py - (y + 25)) < NEAR;
-  }
-  function initialOf(name) {
-    return (Array.from(name.trim())[0] || "?").toUpperCase();
-  }
-  var MAX_AVATAR = 2048;
-  function avatarOf(v) {
-    if (typeof v !== "string" || !v || v.length > MAX_AVATAR) return null;
-    let url;
-    try {
-      url = new URL(v);
-    } catch {
-      return null;
-    }
-    return url.protocol === "https:" && !url.username && !url.password ? url.href : null;
-  }
-
   // src/protocol.ts
   var MAX_TEXT = 65536;
   var MAX_ITEMS = 1e4;
@@ -879,7 +881,7 @@
   var TINTS = ["sage", "amber", "red", "gold", "faint"];
   var MAX_POINTERS = 64;
   var MAX_PATH2 = 16;
-  var COLORS = 8;
+  var COLORS2 = COLORS;
   var MAX_TEXT_OFFSET = 1 << 20;
   function obj2(v) {
     return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -1337,7 +1339,7 @@
         const r = rangeOf(s.sel);
         if (r) (by[s.color] = by[s.color] || []).push(r);
       });
-      for (let c = 0; c < COLORS; c++) {
+      for (let c = 0; c < COLORS2; c++) {
         if (!by[c]) {
           CSS.highlights.delete("rev-sel-c" + c);
           continue;
@@ -1884,8 +1886,7 @@
   var STAMP_FRESH = 1e3;
   var NAME_MAX = 180;
   var ARROW = '<svg width="16" height="20" viewBox="0 0 16 20" aria-hidden="true"><path d="M1 1l13.5 10.2-6.1.9-3.3 6.4z" fill="currentColor" stroke="#111411" stroke-width="1.2" stroke-linejoin="round"/></svg>';
-  var hue = (user) => parseInt(fnv1a(user), 16) % COLORS;
-  var color = (user) => "rev-c" + hue(user);
+  var color = (user) => "rev-c" + colorOf(user);
   var short = (v, n) => typeof v === "string" && v.length > 0 && v.length <= n;
   function peerOf(v) {
     const p = v;
@@ -2039,7 +2040,7 @@
           }
           points.push(point);
         }
-        if (p.sel && sels.length < MAX_POINTERS) sels.push({ color: hue(p.user), sel: p.sel });
+        if (p.sel && sels.length < MAX_POINTERS) sels.push({ color: colorOf(p.user), sel: p.sel });
       });
       port.send({ type: "locate", points });
       const s = JSON.stringify(sels);

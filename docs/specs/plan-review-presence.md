@@ -64,7 +64,7 @@ and a presence service.
 
 A location sent just after the pointer moved carries a stamp inside it,
 beside the `x` and `y` it extends (`StampedAt` in `protocol.ts`; the wire
-trail of `@sageox/cursors`):
+trail of `@sageox/presence`):
 
 | Field | Meaning |
 |---|---|
@@ -178,7 +178,7 @@ again. The controls own the rest:
   stamp goes once, with the location it came with, and only while under a
   second old: a selection alone or a resend after a reconnect carries none.
 - **Playback.** A stamped peer is played back along its path, a little
-  behind real time (the playout in `@sageox/cursors`), so its cursor moves
+  behind real time (the playout in `@sageox/presence`), so its cursor moves
   every frame instead of hopping between sends.
   - The document tools play it: each sample is placed once, on arrival, in
     the document's own coordinates, so a frame is a subtraction of the scroll.
@@ -208,7 +208,7 @@ again. The controls own the rest:
   from a fade grows in from the arrow's tip, and a fade takes a second. With
   `prefers-reduced-motion` nothing travels, grows or blurs: names and cursors
   come and go by a short fade.
-- **Fallback.** `CURSOR_STYLE` in `packages/cursors/src/cursor.ts` picks
+- **Fallback.** `CURSOR_STYLE` in `packages/presence/src/cursor.ts` picks
   the cursor. `original` draws the arrow and an always-on name, with no
   avatar and no idle rule, as shipped through 0.12. It is a switch in code,
   not an option a host or a reader can set.
@@ -354,7 +354,7 @@ review` pages on one markdown plan see each other's pointers and selections.
 | `TestReviewLoop_PresenceRelaysStamps` | A page's stamp reaches the room as sent, and a hosted viewer's reaches the page; a malformed one from the service costs the peer its playback, not its pointer |
 | `TestPresenceBridge_StampsFallBackOnAnOlderService` | A service that refuses stamps gets every pointer without one, keeps the selection it accepts, and is offered a stamp once per connection |
 | `pointer-stamps.test.mjs` | The sender's trail, its anchor and box rules; playback moving every frame, scrolling, settling, restarting and honoring reduced motion; the host sending a stamp once, inside `at`, and drawing a stamped peer without a glide |
-| `pointer-playout.test.mjs` (`@sageox/cursors`) | Playback of the shared scenarios, frame for frame, in every copy that replays `pointer-playout.vectors.json` |
+| `pointer-playout.test.mjs` (`@sageox/presence`) | Playback of the shared scenarios, frame for frame, in every copy that replays `pointer-playout.vectors.json` |
 | `TestBrowser_SelectionFollowsARewrittenParagraph` | A selection is shared again under its paragraph's new anchor after each rewrite, including one that lands while the anchor index waits to be rebuilt |
 | `TestPresenceBridge_ReconnectingPageReplacesItsConnection` | A page reconnecting under its key leaves the room once, not twice |
 | `TestPresenceBridge_JoinsWithTheCurrentLogin` | A rejoin uses the login on disk, so signing in anew takes effect |
@@ -365,7 +365,7 @@ review` pages on one markdown plan see each other's pointers and selections.
 | `TestNewPresenceBridge_OnlyForASavedPlanAndASignedInUser` | No login or no `pln_` id: no bridge and no request; a refresh lost on the network is retried soon, a rejected login waits |
 | `TestPresence_SharedCases`, `protocol.test.mjs` | The Go bridge and the package apply the same pointer and selection rules |
 | `TestBrowser_LocalAndFramedReviewersSeeEachOthersPointers` (still cursors) | A cursor held still tucks its name behind an avatar showing its initial, and pointing near it shows the name again: on the local page, over a framed plan whose host cannot see where its reader points, and at an avatar that hangs over no plan content |
-| `cursor.test.mjs` (`@sageox/cursors`) | When a cursor is moving, still or faded, by how long it has been still and how many are on screen; the timer for the next change always lands in the next stage; the fallback has no idle rule |
+| `cursor.test.mjs` (`@sageox/presence`) | When a cursor is moving, still or faded, by how long it has been still and how many are on screen; the timer for the next change always lands in the next stage; the fallback has no idle rule |
 | `TestPresence_AvatarCases`, `cursor.test.mjs` | The Go bridge and the package load only an https avatar without credentials, and a bad one never costs a peer its cursor |
 
 `fakePresence` in `cmd/ox/plan_review_presence_test.go` is a section 4

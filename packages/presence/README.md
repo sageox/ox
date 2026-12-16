@@ -1,7 +1,10 @@
-# @sageox/cursors
+# @sageox/presence
 
-Other people's cursors, shared by every SageOx surface that draws them, so a
-cursor moves and rests the same way wherever one is shown.
+**You don't need this to use SageOx: install the ox CLI.** This package is a
+building block of SageOx's own apps and plan pages.
+
+Everything multiplayer that more than one SageOx surface draws, so another
+person's cursor moves, rests and is colored the same way wherever it is shown.
 
 | Part | What it does |
 |---|---|
@@ -10,20 +13,23 @@ cursor moves and rests the same way wherever one is shown.
 | Receiving | `decode`: checks a trail from the wire and turns it back into samples |
 | Resting | `stageOf`, `stageEndsIn`, `named`, `isNear`: when a still cursor tucks its name away and fades |
 | Labels | `initialOf`, `avatarOf`: the initial drawn without a picture, and which picture addresses a page may load |
+| Color | `colorOf`, `COLORS`, `fnv1a`: one of eight peer colors per person, the same on every surface |
+| Look | `@sageox/presence/cursor.css`: the cursor, its label and the eight `.rev-c0` … `.rev-c7` colors |
 
 Pure functions and constants: no DOM, timers or clock, and no dependencies.
 
-## Bundler-only
+## Compiled, importable anywhere
 
-- **Source, no build.** `exports` points at `src/index.ts`. Node cannot
-  import it without a bundler.
-- **Your bundle compiles it** (esbuild, Vite), and your type-check covers it.
+- **Compiled ESM plus types.** `exports` points at `dist/`, so Node, Vite and
+  Next.js import it as it is, with no TypeScript step.
 - **Strict as it ships:** checked under `strict`, `noUncheckedIndexedAccess`
   and `exactOptionalPropertyTypes`.
 - **Import it, never copy it.** A copy drifts, and two surfaces whose cursors
   move differently are the bug this package exists to prevent.
 - **Another language** replays `test/pointer-playout.vectors.json` and must
   draw the same frames.
+- **Colors are a wire format.** `colorOf` and `fnv1a` must keep returning what
+  they returned, or a person changes color between surfaces.
 
 ## Install
 
@@ -37,7 +43,14 @@ Published to GitHub Packages under the `@sageox` scope, like
 ```
 
 ```sh
-npm install @sageox/cursors
+npm install @sageox/presence
+```
+
+```ts
+import '@sageox/presence/cursor.css';
+import { colorOf } from '@sageox/presence';
+
+el.className = 'rev-cursor rev-c' + colorOf(user.id);
 ```
 
 ## The playback model
@@ -64,7 +77,7 @@ flowchart LR
   sample and skip playback.
 
 ```ts
-import { arrive, decode, play, track } from '@sageox/cursors';
+import { arrive, decode, play, track } from '@sageox/presence';
 
 let tr = track(); // one per peer, new when its frame of reference changes
 let stamped = true;
@@ -107,7 +120,7 @@ optional fields beside them:
   untouched. It never stores or logs a position.
 
 ```ts
-import { encode, record, type Sample } from '@sageox/cursors';
+import { encode, record, type Sample } from '@sageox/presence';
 
 const trail: Sample[] = [];
 addEventListener('pointermove', (e) => {
@@ -118,24 +131,25 @@ addEventListener('pointermove', (e) => {
 
 ## Developing
 
-- `make cursors-check` is what CI runs: a strict type-check, the tests and a
-  dry-run pack.
-- `npm test` runs the tests alone, after `npm ci`.
-- `@sageox/plan-review` bundles this source. After a change here, run
+- `make presence-check` is what CI runs: a strict type-check, the build, the
+  tests (including one that loads the built `dist/index.js`) and a pack check
+  that installs the tarball into an empty project.
+- `npm run build && npm test` runs the tests alone, after `npm ci`.
+- `@sageox/plan-review` bundles this package. After a change here, run
   `make plan-review` so the ox CLI's committed review assets match.
 
 ## Releasing
 
 1. Raise `version` in `package.json` and merge it.
-2. Tag that commit `packages/cursors/v<version>` and push the tag.
-3. Run the **Publish @sageox/cursors** workflow on the tag:
-   `gh workflow run "Publish @sageox/cursors" --ref packages/cursors/v<version>`.
+2. Tag that commit `packages/presence/v<version>` and push the tag.
+3. Run the **Publish @sageox/presence** workflow on the tag:
+   `gh workflow run "Publish @sageox/presence" --ref packages/presence/v<version>`.
 
 <details>
 <summary>What the workflow checks</summary>
 
 - **Build job (read-only):** refuses a tag whose commit is not on `main` or
-  whose version differs from `package.json`, runs `make cursors-check`, and
+  whose version differs from `package.json`, runs `make presence-check`, and
   packs the tarball.
 - **Publish job:** runs none of the package's code. It checks the tarball's
   SHA-256, attests it, and publishes it with no lifecycle scripts.

@@ -1,30 +1,34 @@
 {
-  "name": "@sageox/cursors",
+  "name": "@sageox/presence",
   "version": "0.1.0",
-  "description": "Other people's cursors, shared: smooth playback of a remote pointer from timestamped samples, and the rules a cursor follows once it stops moving.",
+  "description": "Multiplayer presence shared by SageOx surfaces: smooth playback of another person's pointer, the rules and look of their cursor, and the color each person gets.",
   "license": "MIT",
   "type": "module",
   "repository": {
     "type": "git",
     "url": "https://github.com/sageox/ox.git",
-    "directory": "packages/cursors"
+    "directory": "packages/presence"
   },
   "publishConfig": {
     "registry": "https://npm.pkg.github.com"
   },
-  "sideEffects": false,
+  "sideEffects": [
+    "*.css"
+  ],
   "exports": {
     ".": {
-      "types": "./src/index.ts",
-      "default": "./src/index.ts"
-    }
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./cursor.css": "./dist/cursor.css"
   },
   "files": [
-    "src",
+    "dist",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
+    "build": "node build.mjs",
     "check": "tsc -p .",
     "test": "node --test test/*.test.mjs"
   },
