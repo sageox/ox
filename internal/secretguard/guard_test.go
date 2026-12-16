@@ -170,6 +170,10 @@ func TestJSONPropertyContextInArrays(t *testing.T) {
 	benignEncodedList, _ := json.Marshal([]string{commitSHA("arr-encoded")})
 	benignEncodedCommits, _ := json.Marshal(map[string]any{"produced_commits": string(benignEncodedList)})
 	assertPublishable(t, "benign encoded commit array", string(benignEncodedCommits))
+	rbac := `{"apiGroups":["scheduling.k8s.io"],"resources":["priorityclasses"]}`
+	assertPublishable(t, "kubernetes RBAC apiGroups", rbac)
+	rbacWrapped, _ := json.Marshal(map[string]any{"type": "tool", "tool_output": rbac})
+	assertPublishable(t, "kubernetes RBAC apiGroups in tool_output", string(rbacWrapped))
 }
 
 func TestJSONPropertyContextKeepsEmbeddedJSONStructured(t *testing.T) {

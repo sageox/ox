@@ -468,10 +468,15 @@ func (r rule) secretRange(text string, m []int) (int, int) {
 	return a, b
 }
 
+// arrayCredentialKey restricts the broad generic-api-key detector on array
+// properties to keys that actually name credentials, avoiding false positives
+// on non-credential lists like Kubernetes RBAC apiGroups.
+var arrayCredentialKey = regexp.MustCompile(`(?i)(?:key|token|secret|passw(?:or)?d|cred(?:ential)?s?)`)
+
 // redactPropertyValue applies the enclosing property key to scalar string
 // values, including elements of JSON arrays and JSON-encoded array strings.
 // Embedded JSON objects keep their own property boundaries.
-func (s *RuleSet) redactPropertyValue(key string, v any, found map[string]bool, depth int, values map[string]bool) (any, bool) {
+func (s *RuleSet) redactPropertyValue(key string, v any, found map[string]bool, depth int, values map[string]bool, inArray bool) (any, bool) {
 	switch x := v.(type) {
 	case string:
 		trim := strings.TrimSpace(x)
@@ -482,7 +487,7 @@ func (s *RuleSet) redactPropertyValue(key string, v any, found map[string]bool, 
 			if d.Decode(&arr) == nil {
 				var extra any
 				if d.Decode(&extra) == io.EOF {
-					out, changed := s.redactPropertyValue(key, arr, found, depth+1, values)
+					out, changed := s.redactPropertyValue(key, arr, found, depth+1, values, true)
 					if !changed {
 						return x, false
 					}
@@ -494,14 +499,14 @@ func (s *RuleSet) redactPropertyValue(key string, v any, found map[string]bool, 
 				}
 			}
 		}
-		if s.sensitiveProperty(key, x, found, values) {
+		if s.sensitiveProperty(key, x, found, values, inArray) {
 			return replacement, true
 		}
 		return x, false
 	case []any:
 		changed := false
 		for i, elem := range x {
-			out, c := s.redactPropertyValue(key, elem, found, depth+1, values)
+			out, c := s.redactPropertyValue(key, elem, found, depth+1, values, true)
 			x[i] = out
 			changed = changed || c
 		}
@@ -513,7 +518,7 @@ func (s *RuleSet) redactPropertyValue(key string, v any, found map[string]bool, 
 // sensitiveProperty scans a decoded property and value together. This fragment
 // is only detector input, never output: re-escaping it as JSON could hide a
 // contextual match. The object walk replaces the value and marshals valid JSON.
-func (s *RuleSet) sensitiveProperty(key, value string, found, values map[string]bool) bool {
+func (s *RuleSet) sensitiveProperty(key, value string, found, values map[string]bool, inArray bool) bool {
 	// Embedded objects and arrays were already walked with their own property
 	// boundaries. Flattening them here lets unrelated fields supply context.
 	if masked(value) || jsonContainer(value) {
@@ -524,6 +529,9 @@ func (s *RuleSet) sensitiveProperty(key, value string, found, values map[string]
 	lower := unmarkedLower(text)
 	for _, r := range s.rules {
 		if r.expression == nil || !screened(lower, r.keywords) || !screened(lower, r.gate) {
+			continue
+		}
+		if inArray && r.id == "generic-api-key" && !arrayCredentialKey.MatchString(key) {
 			continue
 		}
 		for _, m := range r.expression.FindAllStringSubmatchIndex(text, -1) {
@@ -648,7 +656,7 @@ func (s *RuleSet) walk(v any, found map[string]bool, depth int, values map[strin
 				}
 			}
 			out, c := s.walk(val, found, depth+1, values)
-			out, pc := s.redactPropertyValue(contextKey, out, found, depth+1, values)
+			out, pc := s.redactPropertyValue(contextKey, out, found, depth+1, values, false)
 			x[k] = out
 			changed = changed || c || pc
 		}
