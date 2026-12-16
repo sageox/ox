@@ -39,8 +39,10 @@ const presenceMaxEvent = 256 << 10
 // Timings; variables so tests can shorten them.
 var (
 	// presenceMoveEvery is the most often one page's pointer is sent to the
-	// service: a moving pointer is coalesced to its latest place.
-	presenceMoveEvery = 200 * time.Millisecond
+	// service: a moving pointer is coalesced to its latest place. About 30 a
+	// second, the review page's own send rate: remote playback waits for the
+	// next move, so a slower relay adds its whole interval to the lag.
+	presenceMoveEvery = 33 * time.Millisecond
 	// A dropped connection is joined again after presenceRetryFirst, doubling
 	// to presenceRetryMax while it keeps failing.
 	presenceRetryFirst = time.Second
@@ -62,6 +64,9 @@ var (
 	// one from before stamps refuses every pointer carrying one, and one from
 	// before selections every move carrying a selection.
 	errPresenceMoveRefused = errors.New("presence refused the move")
+	// errPresenceMoveThrottled is a move the service turned away for its rate
+	// (HTTP 429), as one that allows fewer moves a second than this ox sends does.
+	errPresenceMoveThrottled = errors.New("presence throttled the move")
 	// presenceStream reads the room's event stream, which stays open for the
 	// whole review; presenceSilence ends a dead one instead of a timeout.
 	presenceStream = &http.Client{}
@@ -535,6 +540,20 @@ func (t *presenceTab) send(ctx context.Context) {
 			default:
 			}
 		}
+		if errors.Is(err, errPresenceMoveThrottled) {
+			// a throttled move is sent again, as the latest place, on the next
+			// interval: otherwise the place a pointer stops at, or leaves from,
+			// can be the one move the room never gets
+			t.mu.Lock()
+			if t.conn == conn {
+				t.fresh = true
+			}
+			t.mu.Unlock()
+			select {
+			case t.wake <- struct{}{}:
+			default:
+			}
+		}
 		if err != nil {
 			slog.Debug("plan review: presence move not sent", "plan_id", t.b.planID, "error", err)
 		}
@@ -572,6 +591,9 @@ func (b *presenceBridge) post(ctx context.Context, conn string, at, sel json.Raw
 	resp.Body.Close()
 	if resp.StatusCode == http.StatusBadRequest {
 		return errPresenceMoveRefused
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return errPresenceMoveThrottled
 	}
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)

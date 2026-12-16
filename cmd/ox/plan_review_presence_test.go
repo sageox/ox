@@ -40,6 +40,7 @@ type fakePresence struct {
 	mu        sync.Mutex
 	refuse    int       // answer every join with this status, when set
 	refuseSel bool      // refuse every move carrying sel, as a service from before selections does
+	throttle  int       // answer this many next moves with 429, as a service over its move rate does
 	refused   int       // moves refused for carrying sel
 	refusedAt time.Time // when the last of them came
 	conns     map[string]*fakeConn
@@ -194,6 +195,11 @@ func (f *fakePresence) move(w http.ResponseWriter, r *http.Request) {
 	if f.refuseStamp && json.Unmarshal(body.At, &stamp) == nil && (stamp.T != nil || stamp.Trail != nil) {
 		f.refusedStamped++
 		http.Error(w, `invalid request body: json: unknown field "t"`, http.StatusBadRequest)
+		return
+	}
+	if f.throttle > 0 {
+		f.throttle--
+		http.Error(w, "rate limit", http.StatusTooManyRequests)
 		return
 	}
 	if f.refuseSel && body.Sel != nil {
@@ -627,6 +633,35 @@ func TestPresenceBridge_RejoinSendsOnlyTheCurrentPointer(t *testing.T) {
 	waitFor(t, "the current pointer", func() bool { _, m := fake.count(); return len(m) == 1 })
 	if _, moves := fake.count(); moves[0].conn != again || moves[0].at != current {
 		t.Fatalf("the rejoined connection must get the current pointer, once: %v", moves)
+	}
+}
+
+// TestPresenceBridge_ThrottledMoveSendsTheLatestPlaceAgain moves the pointer
+// once against a service that turns that move away for its rate.
+// Failure prevented: a service that allows fewer moves a second than ox sends
+// drops the place a pointer stopped at, and peers keep seeing it where it was.
+func TestPresenceBridge_ThrottledMoveSendsTheLatestPlaceAgain(t *testing.T) {
+	setPresenceTimings(t, 20*time.Millisecond, time.Hour, time.Hour)
+	fake, base := newFakePresence(t, presenceTestPlan, map[string]fakePerson{"tok-devon": {"Devon", "u-devon"}})
+	fake.mu.Lock()
+	fake.throttle = 2
+	fake.mu.Unlock()
+	review, _ := presenceReview(t, base, "tok-devon")
+	page, _ := pageEvents(t, review.URL, "page-devon-1")
+	nextEvent(t, page, "the page's welcome", presenceOf("welcome"))
+
+	last := `{"anchor":"h1234abcd","x":0.7,"y":0.5}`
+	if got := pointerPOST(t, review.URL, "page-devon-1", last); got != http.StatusNoContent {
+		t.Fatalf("move: HTTP %d", got)
+	}
+	waitFor(t, "the stopped pointer in the room", func() bool {
+		_, m := fake.count()
+		return len(m) == 1 && m[0].at == last
+	})
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.throttle != 0 {
+		t.Fatalf("both throttled answers must have been spent: %d left", fake.throttle)
 	}
 }
 
