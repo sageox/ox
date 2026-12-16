@@ -61,31 +61,40 @@ func validateLocalConfigSource(projectRoot string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	configDir := filepath.ToSlash(filepath.Dir(configPath))
-	cmd := exec.CommandContext(ctx, "git", "-C", gitRoot,
-		"ls-files", "--cached", "-z", "--", ":(icase,literal)"+configDir)
-	cmd.Dir = gitRoot
-	cmd.WaitDelay = time.Second
 	// Hooks can inherit GIT_DIR, GIT_WORK_TREE or an alternate GIT_INDEX_FILE.
-	// This check must inspect the repository's own on-disk index instead.
-	cmd.Env = []string{}
+	// These checks must inspect the repository's own index and HEAD instead.
+	env := []string{}
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
 		switch key {
 		case "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES":
 		case "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS":
 		default:
-			cmd.Env = append(cmd.Env, entry)
+			env = append(env, entry)
 		}
 	}
-	output, err := cmd.Output()
-	if err != nil {
-		return fmt.Errorf("check whether local config is tracked: %w", err)
-	}
-	for _, tracked := range strings.Split(string(output), "\x00") {
-		// A gitlink at .sageox can supply config.local.toml via a submodule,
-		// even though the parent index does not list that file individually.
-		if strings.EqualFold(tracked, filepath.ToSlash(configPath)) || strings.EqualFold(tracked, configDir) {
-			return fmt.Errorf("refusing tracked local config %s: remove it from Git's index; local configuration must remain machine-local", configPath)
+	for _, args := range [][]string{
+		{"ls-files", "--cached", "-z"},
+		// Include HEAD paths removed from the index by git rm --cached. Until
+		// that removal is committed, the file can still be repository-supplied.
+		// Unlike a direct HEAD query, diff --cached also supports unborn repos.
+		{"diff", "--cached", "--name-only", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", "-z"},
+	} {
+		args = append(args, "--", ":(icase,literal)"+configDir)
+		cmd := exec.CommandContext(ctx, "git", append([]string{"-C", gitRoot}, args...)...)
+		cmd.Dir = gitRoot
+		cmd.WaitDelay = time.Second
+		cmd.Env = env
+		output, err := cmd.Output()
+		if err != nil {
+			return fmt.Errorf("check whether local config is tracked: %w", err)
+		}
+		for _, tracked := range strings.Split(string(output), "\x00") {
+			// A gitlink at .sageox can supply config.local.toml via a submodule,
+			// even though the parent index does not list that file individually.
+			if strings.EqualFold(tracked, filepath.ToSlash(configPath)) || strings.EqualFold(tracked, configDir) {
+				return fmt.Errorf("refusing tracked local config %s: remove it from Git's index and commit the removal; local configuration must remain machine-local", configPath)
+			}
 		}
 	}
 	return nil

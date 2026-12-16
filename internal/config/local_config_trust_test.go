@@ -64,6 +64,36 @@ func TestLoadLocalConfig_RejectsTrackedConfigInWorktree(t *testing.T) {
 	require.Nil(t, cfg)
 }
 
+func TestLoadLocalConfig_RejectsStagedDeletion(t *testing.T) {
+	for _, trackedPath := range []string{
+		filepath.Join(sageoxDir, localConfigFilename),
+		filepath.Join(".SAGEOX", "config.LOCAL.toml"),
+	} {
+		t.Run(trackedPath, func(t *testing.T) {
+			root := localConfigRepo(t)
+			require.NoError(t, SaveLocalConfig(root, &LocalConfig{Ledger: &LedgerConfig{Path: "."}}))
+			path := filepath.Join(root, trackedPath)
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0755))
+			require.NoError(t, os.WriteFile(path, []byte("[ledger]\npath = '.'\n"), 0644))
+			localConfigGit(t, root, "add", "-f", "--", trackedPath)
+			localConfigGit(t, root, "commit", "-m", "tracked local config")
+			localConfigGit(t, root, "rm", "--cached", "--", trackedPath)
+			require.FileExists(t, path)
+
+			cfg, err := LoadLocalConfig(root)
+			require.ErrorContains(t, err, "refusing tracked local config")
+			require.Nil(t, cfg)
+
+			// Once the removal is committed, the remaining ignored file can be
+			// used as machine-local configuration again.
+			localConfigGit(t, root, "commit", "-m", "stop tracking local config")
+			cfg, err = LoadLocalConfig(root)
+			require.NoError(t, err)
+			require.Equal(t, ".", cfg.Ledger.Path)
+		})
+	}
+}
+
 func TestLoadLocalConfig_RejectsSubmoduleSource(t *testing.T) {
 	root := localConfigRepo(t)
 	require.NoError(t, SaveLocalConfig(root, &LocalConfig{Ledger: &LedgerConfig{Path: "."}}))
@@ -73,6 +103,12 @@ func TestLoadLocalConfig_RejectsSubmoduleSource(t *testing.T) {
 	localConfigGit(t, submodule, "commit", "-m", "tracked local config")
 	localConfigGit(t, root, "add", "--", sageoxDir)
 	cfg, err := LoadLocalConfig(root)
+	require.ErrorContains(t, err, "refusing tracked local config")
+	require.Nil(t, cfg)
+
+	localConfigGit(t, root, "commit", "-m", "tracked sageox submodule")
+	localConfigGit(t, root, "rm", "--cached", "--", sageoxDir)
+	cfg, err = LoadLocalConfig(root)
 	require.ErrorContains(t, err, "refusing tracked local config")
 	require.Nil(t, cfg)
 }
