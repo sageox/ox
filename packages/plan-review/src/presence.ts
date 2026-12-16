@@ -15,12 +15,11 @@
 // with `live` places, which are drawn as they come; a pointer without one
 // eases to each new place as before.
 
-import { fnv1a } from './anchor.js';
-// the published types name no type of @sageox/cursors, whose source this
+// the published types name no type of @sageox/presence, whose source this
 // package's bundle carries but its installs never fetch
-import { CURSOR_STYLE, avatarOf, initialOf, isNear, named, stageEndsIn, stageOf, type CursorStage } from '@sageox/cursors';
+import { CURSOR_STYLE, avatarOf, colorOf, initialOf, isNear, named, stageEndsIn, stageOf, type CursorStage } from '@sageox/presence';
 import type { HostPort } from './ports.js';
-import { COLORS, MAX_POINTERS, pointerAt, selectionAt, stampOf, type Locate, type Located, type PointerAt, type SelectionAt, type Stamp, type StampedAt, type Tinted } from './protocol.js';
+import { MAX_POINTERS, pointerAt, selectionAt, stampOf, type Locate, type Located, type PointerAt, type SelectionAt, type Stamp, type StampedAt, type Tinted } from './protocol.js';
 
 /** Another connection to the plan, as the presence service describes it. */
 export interface Peer {
@@ -111,8 +110,7 @@ const STAMP_FRESH = 1000;
 const NAME_MAX = 180; // px: the widest a name is drawn before it is cut short (host.css)
 const ARROW = '<svg width="16" height="20" viewBox="0 0 16 20" aria-hidden="true"><path d="M1 1l13.5 10.2-6.1.9-3.3 6.4z" fill="currentColor" stroke="#111411" stroke-width="1.2" stroke-linejoin="round"/></svg>';
 
-const hue = (user: string) => parseInt(fnv1a(user), 16) % COLORS;
-const color = (user: string) => 'rev-c' + hue(user);
+const color = (user: string) => 'rev-c' + colorOf(user);
 const short = (v: unknown, n: number): v is string => typeof v === 'string' && v.length > 0 && v.length <= n;
 
 /** A peer as this page holds it: its location plain, and the stamp it came with beside it. */
@@ -303,7 +301,7 @@ export function startPresence(port: HostPort, transport: PresenceTransport, revi
         if (p.t !== undefined) { point.t = p.t; point.trail = p.trail || []; point.age = Math.round(now - (stampedAt.get(p.id) ?? now)); }
         points.push(point);
       }
-      if (p.sel && sels.length < MAX_POINTERS) sels.push({ color: hue(p.user), sel: p.sel });
+      if (p.sel && sels.length < MAX_POINTERS) sels.push({ color: colorOf(p.user), sel: p.sel });
     });
     port.send({ type: 'locate', points });
     // unlike pointers, which glide, a selection changes rarely: the document

@@ -43,7 +43,7 @@
     "test": "node --test test/*.test.mjs"
   },
   "devDependencies": {
-    "@sageox/cursors": "file:../cursors",
+    "@sageox/presence": "file:../presence",
     "esbuild": "0.28.2",
     "typescript": "7.0.2"
   }
