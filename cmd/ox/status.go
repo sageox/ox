@@ -1824,7 +1824,10 @@ daemon health, and a tree view of all SageOx directory locations.`,
 		if projectInitialized {
 			if gitRoot != "" {
 				// load local config for git repos section
-				localCfg, _ = config.LoadLocalConfig(gitRoot)
+				localCfg, err = config.LoadLocalConfig(gitRoot)
+				if err != nil {
+					return fmt.Errorf("load local config: %w", err)
+				}
 
 				// if no ledger path in config, try to get info from cloud API or default path
 				if localCfg.Ledger == nil || localCfg.Ledger.Path == "" {

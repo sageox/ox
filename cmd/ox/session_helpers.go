@@ -43,7 +43,15 @@ func newSessionStore() (*session.Store, string, error) {
 		return nil, "", err
 	}
 
-	repoID := getRepoIDOrDefault(projectRoot)
+	// Invalid configuration must not select the shared default cache bucket.
+	cfg, err := config.LoadProjectConfig(projectRoot)
+	if err != nil {
+		return nil, "", err
+	}
+	repoID := cfg.RepoID
+	if repoID == "" {
+		repoID = "default"
+	}
 	contextPath := session.GetContextPath(repoID)
 	if contextPath == "" {
 		return nil, "", fmt.Errorf("failed to get context path")

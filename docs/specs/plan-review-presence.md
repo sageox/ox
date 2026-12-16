@@ -279,9 +279,11 @@ owns the connection, checks `at` and `sel` by section 1, and relays them as a
 refused (a service from before stamps) sends that connection locations
 without one. A move replaces the connection's whole state: one without `sel`
 clears its selection. A
-client sends at most 5 moves a second per connection; a service may drop
-faster ones. A move is fire-and-forget: a client ignores its failures, since
-the next move or the next `welcome` carries the pointer again.
+client sends at most 30 moves a second per connection. A service may turn
+faster ones away with HTTP 429; the client then sends its latest place again
+on its next interval, so the place a pointer stops at always arrives. Any
+other failed move is fire-and-forget: the next move or the next `welcome`
+carries the pointer again.
 
 **Lifecycle.** The stream is the connection: it lasts while its stream is
 open, and a service that ends a connection, on expiry or lost access, closes

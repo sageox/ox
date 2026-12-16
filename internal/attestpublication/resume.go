@@ -2,6 +2,7 @@ package attestpublication
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/sageox/ox/internal/secretguard"
 )
 
 // PublishExport holds publication ownership before reading either the journal or
@@ -76,6 +79,102 @@ func packageFromJournal(journal Journal) (Package, error) {
 	}
 	defer file.Close()
 	return packageFromJournalFile(context.Background(), journal, file)
+}
+
+func validateArchiveSecrets(ctx context.Context, file *os.File) error {
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	archive, err := zip.NewReader(file, info.Size())
+	if err != nil {
+		return err
+	}
+	for _, entry := range archive.File {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		reader, err := entry.Open()
+		if err != nil {
+			return fmt.Errorf("open archive entry for secret scan: %w", err)
+		}
+		raw, err := io.ReadAll(contextReader{ctx: ctx, r: reader})
+		closeErr := reader.Close()
+		if err != nil {
+			return fmt.Errorf("read archive entry for secret scan: %w", err)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("close archive entry after secret scan: %w", closeErr)
+		}
+		if entry.Name == runFilename {
+			raw, err = runSecretScanContent(raw)
+			if err != nil {
+				return err
+			}
+		}
+		// Do not include entry names or content in errors: either may hold a secret.
+		if err := secretguard.ValidateContent(entry.Name, raw); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+// runSecretScanContent gives schema-defined identifiers non-sensitive field
+// names in the scan copy only. Their values still receive the full token scan;
+// extensions and evidence retain the sensitive-field-name heuristic. Rewrite
+// only field-name tokens so no value bytes, duplicate fields, or escapes are lost.
+func runSecretScanContent(raw []byte) ([]byte, error) {
+	invalid := errors.New("invalid Attest run document for secret scan")
+	if err := validateJSON(runSchema, raw); err != nil {
+		return nil, invalid
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var scanned bytes.Buffer
+	var copied int64
+	var walk func(string) error
+	walk = func(path string) error {
+		token, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		switch token {
+		case json.Delim('{'), json.Delim('['):
+			for decoder.More() {
+				childPath := path + "/*"
+				if token == json.Delim('{') {
+					start := decoder.InputOffset()
+					key, err := decoder.Token()
+					if err != nil {
+						return err
+					}
+					childPath = path + "/" + key.(string)
+					switch childPath {
+					case "/corpus/key", "/corpus/capabilities/*/key",
+						"/corpus/capabilities/*/features/*/scenarios/*/key",
+						"/corpus/capabilities/*/features/*/rules/*/scenarios/*/key",
+						"/outcomes/*/instance/scenario_key":
+						end := decoder.InputOffset()
+						start += int64(bytes.IndexByte(raw[start:end], '"'))
+						scanned.Write(raw[copied:start])
+						scanned.WriteString(`"identifier"`)
+						copied = end
+					}
+				}
+				if err := walk(childPath); err != nil {
+					return err
+				}
+			}
+			_, err = decoder.Token()
+		}
+		return err
+	}
+	if err := walk(""); err != nil {
+		return nil, invalid
+	}
+	scanned.Write(raw[copied:])
+	return scanned.Bytes(), nil
 }
 
 func packageFromJournalFile(ctx context.Context, journal Journal, file *os.File) (Package, error) {

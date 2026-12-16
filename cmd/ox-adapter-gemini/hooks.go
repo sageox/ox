@@ -41,6 +41,7 @@ import (
 	"strings"
 
 	"github.com/sageox/ox/pkg/adapterprotocol"
+	"github.com/sageox/ox/pkg/adapterruntime"
 )
 
 // hookEvents are Gemini's real event names for the lifecycle phases ox records.
@@ -362,7 +363,8 @@ func resolveSettingsPath(repoRoot, scope string) (string, error) {
 		}
 		return filepath.Join(home, ".gemini", "settings.json"), nil
 	}
-	return filepath.Join(repoRoot, ".gemini", "settings.json"), nil
+	path := filepath.Join(repoRoot, ".gemini", "settings.json")
+	return path, adapterruntime.ValidateProjectPath(repoRoot, path)
 }
 
 func loadSettings(path string) (map[string]any, error) {

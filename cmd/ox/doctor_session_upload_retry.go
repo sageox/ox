@@ -103,7 +103,14 @@ func checkSessionUploadRetry() checkResult {
 
 // findOrphanedSessions scans the session cache for completed sessions missing from the ledger.
 func findOrphanedSessions(projectRoot, ledgerPath string) ([]orphanedSession, error) {
-	repoID := getRepoIDOrDefault(projectRoot)
+	projCfg, err := config.LoadProjectConfig(projectRoot)
+	if err != nil {
+		return nil, err
+	}
+	repoID := projCfg.RepoID
+	if repoID == "" {
+		repoID = "default"
+	}
 	contextPath := session.GetContextPath(repoID)
 	if contextPath == "" {
 		return nil, nil
