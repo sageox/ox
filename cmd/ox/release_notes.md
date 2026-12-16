@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **See how much team context shaped your Antigravity session** — ox's status line now appears below Antigravity's own once ox is set up for it, through `ox init`, `ox integrate install --antigravity`, or your first session in a repo that already uses ox. `ox config set statusline off` removes it.
 - In a live plan review, other reviewers' cursors move the way their hand moved instead of jumping between updates, and an update lost while the pointer moves no longer leaves a gap. A pointer that comes to rest stays where it stopped.
+- `ox doctor` sets up Antigravity in a repo that already uses ox: when Antigravity is installed it adds ox's hooks and status line, so there is no separate install command to run.
 - `ox doctor` warns when installed SageOx hooks in Codex need trust, have changed, or are disabled. It shows where to review them and how to verify recording in a new session.
 - New `ox init` repo markers omit your name and email. They include your verified GitHub username only when the repository's `origin` points to GitHub.
 
