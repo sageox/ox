@@ -175,6 +175,7 @@ func TestJSONPropertyContextInArrays(t *testing.T) {
 	assertPublishable(t, "kubernetes RBAC apiGroups", rbac)
 	rbacWrapped, _ := json.Marshal(map[string]any{"type": "tool", "tool_output": rbac})
 	assertPublishable(t, "kubernetes RBAC apiGroups in tool_output", string(rbacWrapped))
+	assertPublishable(t, "kubernetes apiGroupNames", `{"apiGroupNames":["scheduling.k8s.io"]}`)
 }
 
 func TestJSONPropertyContextKeepsEmbeddedJSONStructured(t *testing.T) {
