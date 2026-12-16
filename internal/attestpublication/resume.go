@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/sageox/ox/internal/secretguard"
 )
 
 // PublishExport holds publication ownership before reading either the journal or
@@ -76,6 +78,39 @@ func packageFromJournal(journal Journal) (Package, error) {
 	}
 	defer file.Close()
 	return packageFromJournalFile(context.Background(), journal, file)
+}
+
+func validateArchiveSecrets(ctx context.Context, file *os.File) error {
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	archive, err := zip.NewReader(file, info.Size())
+	if err != nil {
+		return err
+	}
+	for _, entry := range archive.File {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		reader, err := entry.Open()
+		if err != nil {
+			return fmt.Errorf("open archive entry for secret scan: %w", err)
+		}
+		raw, err := io.ReadAll(contextReader{ctx: ctx, r: reader})
+		closeErr := reader.Close()
+		if err != nil {
+			return fmt.Errorf("read archive entry for secret scan: %w", err)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("close archive entry after secret scan: %w", closeErr)
+		}
+		// Do not include entry names or content in errors: either may hold a secret.
+		if err := secretguard.ValidateContent(entry.Name, raw); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
 }
 
 func packageFromJournalFile(ctx context.Context, journal Journal, file *os.File) (Package, error) {

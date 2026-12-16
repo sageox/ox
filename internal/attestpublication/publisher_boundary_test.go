@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/aws/smithy-go"
+	"github.com/sageox/ox/internal/secretguard"
 )
 
 const boundaryRunID = "bdd_00000000-0000-7000-8000-000000000001"
@@ -155,6 +156,67 @@ func TestPublisherBoundaryRejectsUnusableJournal(t *testing.T) {
 				t.Fatalf("got %v, want %q", err, want)
 			}
 		})
+	}
+}
+
+// Failure prevented: neither new publications nor journaled resumes may send
+// credentials, even when the producer export has since been cleaned.
+func TestPublisherBoundaryRejectsArchiveSecrets(t *testing.T) {
+	secret := "oxb_" + strings.Repeat("Ab3zQ9", 6)
+	for _, mode := range []string{"fresh", "resume", "package"} {
+		for _, evidence := range []struct {
+			name, content string
+		}{
+			{"evidence.bin", "\x00" + secret + "\x00"},
+			{"credentials.p12", "opaque binary"},
+		} {
+			t.Run(mode+"/"+evidence.name, func(t *testing.T) {
+				export, output := testExport(t), t.TempDir()
+				if err := os.WriteFile(filepath.Join(export, "report", evidence.name), []byte(evidence.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				journalPath := filepath.Join(output, "attest-upload.json")
+				var pkg Package
+				var err error
+				if mode != "fresh" {
+					pkg, err = BuildPackage(export, filepath.Join(output, "attest-run.zip"))
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if mode == "resume" {
+					journal, err := NewPendingJournal(pkg)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := SaveJournal(journalPath, journal); err != nil {
+						t.Fatal(err)
+					}
+					export = testExport(t) // Only the journaled ZIP still contains the secret.
+				}
+				client := boundaryClient(t, func(w http.ResponseWriter, _ *http.Request) {
+					t.Error("unsafe archive reached the API")
+					boundaryError(w, http.StatusForbidden)
+				})
+				transfer := &fakeMultipart{}
+				publisher := Publisher{Control: client, Transfer: transfer}
+				if mode == "package" {
+					_, err = publisher.Publish(context.Background(), "repo_test", journalPath, pkg)
+				} else {
+					_, err = publisher.PublishExport(context.Background(), "repo_test", export, output)
+				}
+				var refused *secretguard.RefusedError
+				if !errors.As(err, &refused) {
+					t.Fatalf("got %v, want secret guard refusal", err)
+				}
+				if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), evidence.name) {
+					t.Fatal("refusal exposed archive content or entry name")
+				}
+				if transfer.completed || len(transfer.parts) != 0 {
+					t.Fatal("unsafe archive reached multipart upload")
+				}
+			})
+		}
 	}
 }
 
