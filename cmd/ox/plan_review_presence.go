@@ -19,10 +19,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -39,10 +41,32 @@ const presenceMaxEvent = 256 << 10
 // Timings; variables so tests can shorten them.
 var (
 	// presenceMoveEvery is the most often one page's pointer is sent to the
-	// service: a moving pointer is coalesced to its latest place. About 30 a
-	// second, the review page's own send rate: remote playback waits for the
-	// next move, so a slower relay adds its whole interval to the lag.
-	presenceMoveEvery = 33 * time.Millisecond
+	// service: a moving pointer is coalesced to its latest place. A service
+	// may count every request, refused ones too, against a budget per
+	// address, and a whole office can share one address, so 5 a second is
+	// the ceiling for an HTTP relay. Faster pointers wait for a socket.
+	presenceMoveEvery = 200 * time.Millisecond
+	// A throttled move pauses every move for the wait the service asked for
+	// (Retry-After), clamped to [presenceThrottleMin, presenceThrottleMax],
+	// presenceThrottleDefault when it named none, plus up to 20% jitter so
+	// an office's clients do not come back in the same instant.
+	presenceThrottleMin     = time.Second
+	presenceThrottleMax     = 120 * time.Second
+	presenceThrottleDefault = 10 * time.Second
+	// Injectable so tests need not sleep: the clock that reads an HTTP-date,
+	// a jitter fraction in [0,1), and the wait itself (false: ctx ended).
+	presenceNow    = time.Now
+	presenceJitter = rand.Float64
+	presenceWait   = func(ctx context.Context, d time.Duration) bool {
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-timer.C:
+			return true
+		}
+	}
 	// A dropped connection is joined again after presenceRetryFirst, doubling
 	// to presenceRetryMax while it keeps failing.
 	presenceRetryFirst = time.Second
@@ -72,6 +96,42 @@ var (
 	presenceStream = &http.Client{}
 	presenceMoves  = &http.Client{Timeout: 5 * time.Second}
 )
+
+// presenceThrottle is a throttled move with the service's Retry-After, negative
+// when it named none or none that parses. It matches errPresenceMoveThrottled.
+type presenceThrottle struct{ retryAfter time.Duration }
+
+func (e *presenceThrottle) Error() string { return errPresenceMoveThrottled.Error() }
+
+func (e *presenceThrottle) Is(target error) bool { return target == errPresenceMoveThrottled }
+
+// parseRetryAfter reads delta-seconds or an HTTP-date; negative when absent or
+// unparseable, zero for a date already past.
+func parseRetryAfter(v string, now time.Time) time.Duration {
+	v = strings.TrimSpace(v)
+	if secs, err := strconv.ParseUint(v, 10, 32); err == nil {
+		return time.Duration(secs) * time.Second
+	}
+	if at, err := http.ParseTime(v); err == nil {
+		return max(at.Sub(now), 0)
+	}
+	return -1
+}
+
+// throttleWait is how long every move waits after a throttled one.
+func throttleWait(retryAfter time.Duration) time.Duration {
+	wait := retryAfter
+	if wait < 0 {
+		wait = presenceThrottleDefault
+	}
+	if wait < presenceThrottleMin {
+		wait = presenceThrottleMin
+	}
+	if wait > presenceThrottleMax {
+		wait = presenceThrottleMax
+	}
+	return wait + time.Duration(float64(wait)*0.2*presenceJitter())
+}
 
 // presenceAt is a pointer location (PointerAt in packages/plan-review): the
 // content under a reviewer's pointer, never screen coordinates.
@@ -541,18 +601,30 @@ func (t *presenceTab) send(ctx context.Context) {
 			}
 		}
 		if errors.Is(err, errPresenceMoveThrottled) {
-			// a throttled move is sent again, as the latest place, on the next
-			// interval: otherwise the place a pointer stops at, or leaves from,
-			// can be the one move the room never gets
+			// no move is sent until the service's wait is over, then the latest
+			// place once: otherwise the place a pointer stops at, or leaves
+			// from, can be the one move the room never gets. Resending on the
+			// next tick instead would keep a shared office over its budget.
+			var th *presenceThrottle
+			retryAfter := time.Duration(-1)
+			if errors.As(err, &th) {
+				retryAfter = th.retryAfter
+			}
+			wait := throttleWait(retryAfter)
+			slog.Info("plan review: presence moves paused", "plan_id", t.b.planID, "wait", wait.Round(time.Millisecond))
 			t.mu.Lock()
 			if t.conn == conn {
 				t.fresh = true
 			}
 			t.mu.Unlock()
+			if !presenceWait(ctx, wait) {
+				return
+			}
 			select {
 			case t.wake <- struct{}{}:
 			default:
 			}
+			continue
 		}
 		if err != nil {
 			slog.Debug("plan review: presence move not sent", "plan_id", t.b.planID, "error", err)
@@ -593,7 +665,7 @@ func (b *presenceBridge) post(ctx context.Context, conn string, at, sel json.Raw
 		return errPresenceMoveRefused
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
-		return errPresenceMoveThrottled
+		return &presenceThrottle{retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), presenceNow())}
 	}
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
