@@ -2730,6 +2730,13 @@ func installAgentHooks(gitRoot string, quiet bool, selectedAgents map[string]boo
 				}
 				installedHooks = append(installedHooks, result.FilesWritten...)
 				stageOnly = append(stageOnly, result.StageOnly...)
+				if ea.Name() == "antigravity" {
+					// agy's status line lives in its user-wide settings, outside
+					// the repo, so it is never staged.
+					if _, err := syncAntigravityStatusLine(gitRoot, agyHooksInstalled); err != nil {
+						cli.PrintWarning(fmt.Sprintf("Could not set up the ox status line in Antigravity: %v", err))
+					}
+				}
 			}
 		}
 
