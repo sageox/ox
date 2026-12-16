@@ -232,6 +232,31 @@ func TestFindCodexSession_DirectLookup_RequiresRecordingRepository(t *testing.T)
 	}
 }
 
+func TestFindCodexSession_StartedInSubdirectory(t *testing.T) {
+	t.Setenv("CODEX_HOME", t.TempDir())
+	repo := t.TempDir()
+	subdir := filepath.Join(repo, "services", "payments")
+	if err := os.MkdirAll(subdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, ".sageox"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sessionsDir, err := codexSessionsDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "subdirectory-thread"
+	path := filepath.Join(sessionsDir, "requested.jsonl")
+	writeCodexSession(t, path, id, subdir)
+	for _, nativeID := range []string{id, ""} {
+		found, err := findCodexSession(repo, "", "", nativeID)
+		if err != nil || found != path {
+			t.Fatalf("subdirectory lookup with native ID %q = %q, %v", nativeID, found, err)
+		}
+	}
+}
+
 func TestFindCodexSession_ResumedOldConversation(t *testing.T) {
 	for _, tc := range []struct{ exactID, symlinkRoot bool }{{true, false}, {false, false}, {true, true}, {false, true}} {
 		t.Run(fmt.Sprintf("exact_id=%t/symlink_root=%t", tc.exactID, tc.symlinkRoot), func(t *testing.T) {

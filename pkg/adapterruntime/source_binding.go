@@ -82,7 +82,7 @@ func validateCodexSource(path, repoRoot string) error {
 			} `json:"payload"`
 		}
 		if err := json.Unmarshal(scanner.Bytes(), &meta); err == nil &&
-			meta.Type == "session_meta" && meta.Payload != nil && meta.Payload.CWD == repoRoot {
+			meta.Type == "session_meta" && meta.Payload != nil && codexCWDInRepository(meta.Payload.CWD, repoRoot) {
 			return nil
 		}
 	}
@@ -90,6 +90,45 @@ func validateCodexSource(path, repoRoot string) error {
 		return fmt.Errorf("%w: read Codex session metadata: %w", ErrUnboundSource, err)
 	}
 	return fmt.Errorf("%w: Codex session is not bound to repository %s", ErrUnboundSource, repoRoot)
+}
+
+// A subdirectory belongs to this recording only if walking its physical path
+// reaches the recording root without crossing another checkout/project boundary.
+// Resolve symlinks before walking so a link into another repo cannot bind it.
+func codexCWDInRepository(cwd, repoRoot string) bool {
+	if !filepath.IsAbs(cwd) || !filepath.IsAbs(repoRoot) {
+		return false
+	}
+	if cwd == repoRoot {
+		return true
+	}
+	root, err := filepath.EvalSymlinks(repoRoot)
+	if err != nil {
+		return false
+	}
+	dir, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	for {
+		if dir == root {
+			return true
+		}
+		for _, marker := range []string{".git", ".sageox"} {
+			if _, err := os.Lstat(filepath.Join(dir, marker)); !errors.Is(err, fs.ErrNotExist) {
+				return false // another checkout, or a boundary we cannot examine
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
 }
 
 // AmpThreadID reduces AMP_THREAD_URL to the ID used to name its sidecar.

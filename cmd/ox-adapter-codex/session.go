@@ -569,11 +569,7 @@ func filterCodexByCWD(candidates []candidate, cwd string) ([]candidate, error) {
 			unreadable = append(unreadable, err)
 			continue
 		}
-		recorded := ""
-		if meta != nil {
-			recorded = meta.CWD
-		}
-		if recorded == cwd {
+		if meta != nil && adapterruntime.ValidateSessionSource(adapterName, c.path, meta.ID, cwd) == nil {
 			matches = append(matches, c)
 		}
 	}

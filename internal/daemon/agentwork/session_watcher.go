@@ -668,6 +668,9 @@ func (m *SessionWatcherManager) runWatcher(
 
 func (m *SessionWatcherManager) rejectWatcherSource(aw *activeWatcher, err error) {
 	m.logger.Warn("session source failed ownership check; leaving cursor unchanged", "session", aw.sessionName, "error", err)
+	if adapters.CanonicalAdapterName(aw.adapterName) == "codex" && errors.Is(err, os.ErrNotExist) {
+		return // unavailable, not foreign; a restarted watcher may retry
+	}
 	if errors.Is(err, claudesource.ErrUntrustedSource) || errors.Is(err, adapterruntime.ErrUnboundSource) {
 		// by the watched recording's own folder: once quarantined it leaves the
 		// agent's active slot, and an agent lookup could find a newer recording

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/sageox/ox/pkg/adapterruntime"
 )
 
@@ -111,6 +112,85 @@ func TestCheckNativeSourceBinding_QuarantinesCodexFromAnotherRepository(t *testi
 	quarantined, err := LoadQuarantinedRecordingsForAgent(project, state.AgentID)
 	if err != nil || len(quarantined) != 1 {
 		t.Fatalf("source quarantine not persisted: %v, %v", quarantined, err)
+	}
+}
+
+func TestCheckNativeSourceBinding_MissingCodexSourceCanRecover(t *testing.T) {
+	project := setupRecordingTest(t, t.TempDir())
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	header := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"cwd\":%q}}\n", project)
+	if err := os.WriteFile(path, []byte(header), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, err := StartRecording(project, StartRecordingOptions{
+		AgentID: "OxBind", AdapterName: "codex", Username: "testuser",
+		SessionFile: path, AgentSessionID: "thread", WorkspacePath: project,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	// Even a recording with previously captured entries must remain blocked
+	// from publication until its source's repository can be verified.
+	state.EntryCount = 2
+	err = CheckNativeSourceBinding(state)
+	if !errors.Is(err, adapterruntime.ErrUnboundSource) || !errors.Is(err, os.ErrNotExist) || state.SourceRejected {
+		t.Fatalf("missing source must be refused without quarantine: %v, rejected %v", err, state.SourceRejected)
+	}
+	active, err := LoadRecordingStateForAgent(project, state.AgentID)
+	if err != nil || active == nil || active.SourceRejected {
+		t.Fatalf("missing source removed active recording: %+v, %v", active, err)
+	}
+	// A stale count must not allow rediscovery to launder turns already on
+	// disk into a recording whose original source cannot be verified.
+	rawPath := filepath.Join(state.SessionPath, "raw.jsonl")
+	raw := "{\"type\":\"header\"}\n{\"type\":\"user\",\"content\":\"previously captured turn\"}\n"
+	if err := os.WriteFile(rawPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CaptureHookEntries(t.Context(), project, state.AgentID, state.SessionPath, state.SessionID, HookCaptureOptions{}); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unverified captured turns allowed rediscovery: %v", err)
+	}
+	active, err = LoadRecordingStateForAgent(project, state.AgentID)
+	if err != nil || active == nil || active.SourceRejected || active.SessionFile != path {
+		t.Fatalf("missing source binding was not preserved: %+v, %v", active, err)
+	}
+	if err := os.WriteFile(path, []byte(header), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckNativeSourceBinding(state); err != nil {
+		t.Fatalf("restored source rejected: %v", err)
+	}
+}
+
+func TestCheckNativeSourceBinding_MissingCodexRediscoveryWithoutReplacement(t *testing.T) {
+	adapter := &titleReplayAdapter{name: "codex"}
+	original, _ := adapters.GetAdapter("codex")
+	adapters.Unregister("codex")
+	t.Cleanup(func() {
+		if original != nil {
+			adapters.Register(original)
+		}
+	})
+	project, state := startTitleReplayRecording(t, adapter, 1, 0, "")
+	if err := UpdateRecordingStateForAgent(project, state.AgentID, func(s *RecordingState) { s.WorkspacePath = project }); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(state.SessionFile); err != nil {
+		t.Fatal(err)
+	}
+	capture, err := CaptureHookEntries(t.Context(), project, state.AgentID, state.SessionPath, state.SessionID, HookCaptureOptions{})
+	if !errors.Is(err, os.ErrNotExist) || capture.Entries != 0 || len(adapter.lookups) != 1 {
+		t.Fatalf("missing source must allow lookup but not complete capture: %+v, %v, lookups %d", capture, err, len(adapter.lookups))
+	}
+	kept, err := LoadRecordingStateForAgent(project, state.AgentID)
+	if err != nil || kept == nil || kept.SourceRejected || kept.SessionFile != state.SessionFile {
+		t.Fatalf("missing source reference not preserved: %+v, %v", kept, err)
+	}
+	if err := CheckNativeSourceBinding(kept); !errors.Is(err, adapterruntime.ErrUnboundSource) {
+		t.Fatalf("missing source allowed publication: %v", err)
 	}
 }
 

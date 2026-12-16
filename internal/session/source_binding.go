@@ -1,7 +1,9 @@
 package session
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"strings"
 
@@ -32,8 +34,11 @@ func CheckNativeSourceBinding(state *RecordingState) error {
 		nativeID = boundAmpThreadID(state)
 	}
 	err := adapterruntime.ValidateSessionSource(adapter, state.SessionFile, nativeID, state.WorkspacePath)
-	if err == nil {
-		return nil
+	if err == nil || (adapter == "codex" && errors.Is(err, fs.ErrNotExist)) {
+		// A missing transcript cannot prove ownership for publication, but is
+		// not evidence of a foreign source. Allow hooks to rediscover it and
+		// retry validation without permanently quarantining the recording.
+		return err
 	}
 	state.SourceRejected = true
 	if state.SessionPath != "" {

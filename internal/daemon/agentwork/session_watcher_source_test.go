@@ -21,19 +21,43 @@ import (
 
 func TestValidateWatcherSource_CodexRepository(t *testing.T) {
 	repo := t.TempDir()
+	subdir := filepath.Join(repo, "services", "payments")
+	require.NoError(t, os.MkdirAll(subdir, 0o755))
+	foreign := t.TempDir()
 	path := filepath.Join(t.TempDir(), "session.jsonl")
 	aw := &activeWatcher{adapterName: "codex", projectRoot: repo, sessionFile: path, nativeID: "thread"}
-	for _, cwd := range []string{repo, t.TempDir()} {
+	for _, cwd := range []string{repo, subdir, foreign} {
 		header := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":\"thread\",\"cwd\":%q}}\n", cwd)
 		require.NoError(t, os.WriteFile(path, []byte(header), 0o600))
 		for _, err := range []error{validateWatcherSource(aw, 0), validateWatcherSource(aw, int64(len(header))), validateWatcherSourceFrom(aw, int64(len(header)), nil)} {
-			if cwd == repo {
+			if cwd != foreign {
 				require.NoError(t, err)
 			} else {
 				require.ErrorIs(t, err, adapterruntime.ErrUnboundSource)
 			}
 		}
 	}
+}
+
+func TestValidateWatcherSource_MissingCodexIsNotQuarantined(t *testing.T) {
+	repo := t.TempDir()
+	cache := t.TempDir()
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	state := session.RecordingState{AgentID: "OxWatcher", AdapterName: "codex", WorkspacePath: repo,
+		SessionPath: cache, SessionFile: path, EntryCount: 2}
+	writeRecordingState(t, filepath.Join(cache, recordingMarker), state)
+	aw := &activeWatcher{adapterName: "codex", projectRoot: repo, sessionFile: path, cachePath: cache}
+	err := validateWatcherSource(aw, 0)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	newTestWatcherManager(t).rejectWatcherSource(aw, err)
+	kept, err := session.ReadRecordingStateFile(cache)
+	require.NoError(t, err)
+	require.False(t, kept.SourceRejected)
+	require.True(t, sessionQuarantined(cache), "publication must remain blocked without source ownership evidence")
+	header := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"cwd\":%q}}\n", repo)
+	require.NoError(t, os.WriteFile(path, []byte(header), 0o600))
+	require.NoError(t, validateWatcherSource(aw, 0))
+	require.False(t, sessionQuarantined(cache), "a restored, verified source can resume publication")
 }
 
 func TestValidateWatcherSource_RejectsAppendedForeignTurn(t *testing.T) {

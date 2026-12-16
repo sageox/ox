@@ -103,6 +103,50 @@ func TestValidateSessionSource_CodexRepository(t *testing.T) {
 	}
 }
 
+func TestValidateSessionSource_CodexCheckout(t *testing.T) {
+	repo := t.TempDir()
+	subdir := filepath.Join(repo, "services", "payments")
+	nested := filepath.Join(repo, "nested")
+	worktree := filepath.Join(repo, "worktree")
+	outside := t.TempDir()
+	for _, dir := range []string{subdir, filepath.Join(repo, ".sageox"), filepath.Join(nested, ".git"), worktree} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(worktree, ".git"), []byte("gitdir: /elsewhere"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(repo, "outside-link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	for _, tc := range []struct {
+		name string
+		cwd  string
+		ok   bool
+	}{
+		{"root", repo, true},
+		{"subdirectory", subdir, true},
+		{"nested repository", nested, false},
+		{"nested worktree", worktree, false},
+		{"symlink outside checkout", link, false},
+		{"another checkout", outside, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			header := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"cwd\":%q}}\n", tc.cwd)
+			if err := os.WriteFile(path, []byte(header), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			err := ValidateSessionSource("codex", path, "thread", repo)
+			if (err == nil) != tc.ok || (err != nil && !errors.Is(err, ErrUnboundSource)) {
+				t.Fatalf("ValidateSessionSource = %v, want accepted %v", err, tc.ok)
+			}
+		})
+	}
+}
+
 func TestAmpThreadID_URLWithoutThreadPathPassesThrough(t *testing.T) {
 	const raw = "https://ampcode.com/settings"
 	if got := AmpThreadID(raw); got != raw {
