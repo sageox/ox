@@ -62,7 +62,7 @@ type Activity struct {
 	// the conversation ID of `ox conversation show <id>`, the plan_id of the
 	// GetPlan MCP tool, the conversation_id of the Conversation* MCP tools —
 	// so a counter can tell one item read twice from two items. It is only
-	// ever an ID or slug (see itemRef, PlanRef, mcpRef), never free text, and empty for
+	// ever an ID or slug (see itemRef, planRef, mcpRef), never free text, and empty for
 	// every other call.
 	Ref string
 }
@@ -450,7 +450,7 @@ func classifyWords(words, args []string) (Activity, bool) {
 			if rule.ref {
 				arg := querySubject(args, rule.words)
 				if rule.words[0] == "plan" {
-					act.Ref = PlanRef(arg)
+					act.Ref = planRef(arg)
 				} else {
 					act.Ref = itemRef(arg)
 				}
@@ -541,17 +541,21 @@ func itemRef(arg string) string {
 	return ""
 }
 
-// PlanRef turns a plan-read argument into the plan's own name: the argument
+// planRef turns a plan-read argument into the plan's own name: the argument
 // when it looks like a slug or ID, else "". Unlike itemRef it never pulls a
 // conversation ID out of the name, so two plans whose names hold the same
-// cnv_ id stay two plans. Exported so a plan reached another way (its file
-// read from the Ledger) is validated and named exactly as `ox plan view`.
-func PlanRef(arg string) string {
+// cnv_ id stay two plans.
+func planRef(arg string) string {
 	if slugRe.MatchString(arg) {
 		return arg
 	}
 	return ""
 }
+
+// PlanRef is planRef for callers outside the package, so a plan reached
+// another way (its file read from the Ledger) is validated and named exactly
+// as `ox plan view` names it.
+func PlanRef(arg string) string { return planRef(arg) }
 
 func truncateQuery(s string) string {
 	if len(s) <= MaxQueryLen {
@@ -657,7 +661,7 @@ func classifyMCP(name string, input json.RawMessage) (Activity, bool) {
 // so it must look like a bare ID or slug (slugRe) as a whole — anything with
 // spaces, control characters or path separators yields "". A conversation id
 // is then normalized by itemRef (rec_<u> → cnv_<u>); a plan id is kept as it
-// is (PlanRef). Every other tool, and missing, unparseable or non-string
+// is (planRef). Every other tool, and missing, unparseable or non-string
 // input, yields "".
 func mcpRef(tool string, input json.RawMessage) string {
 	var key string
@@ -686,7 +690,7 @@ func mcpRef(tool string, input json.RawMessage) string {
 		return ""
 	}
 	if tool == "GetPlan" {
-		return PlanRef(v)
+		return planRef(v)
 	}
 	return itemRef(v)
 }
