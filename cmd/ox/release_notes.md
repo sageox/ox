@@ -11,13 +11,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The status line counts the discussions and plans your AI coworker reads with `ox` in Antigravity, where it showed none, and in any AI coworker when the `ox` command is not first on its line, such as inside a loop.
 
+## [0.30.1] - 2026-12-16
+
+Make recording more dependable across Codex, Conductor, Claude Code, Amp and Devin. Improved security after much deeper Mythos and Daybreak Red pentesting and security scans than in the past.
+
+### Since 0.30.0
+
+- **You can install it** — 0.30.0 was published without downloadable binaries, so `ox upgrade` could not install it. 0.30.1 ships the same changes. Everything below is new since 0.29.0.
+
+### Improved
+
+- In a live plan review, teammates' cursors move smoothly instead of jumping between updates.
+- `ox doctor` warns when SageOx hooks in Codex need trust, have changed, or are disabled, and shows how to fix them.
+- New `ox init` repo markers no longer include your name or email.
+
+### Fixed
+
+- `ox agent prime` respects your Codex approval settings. To retire the old prompt, rerun `ox integrate install --codex` and restart Codex.
+- `ox upgrade` can check for updates even when GitHub rate-limits your network.
+- Codex chats in Conductor each keep their own recording.
+- Recording captures prompts sent while Claude Code is working, starts on an Amp thread's first prompt, and no longer repeats turns when a Devin recording resumes.
+- When recording can't start or stops, ox tells you why and how to recover.
+- Murmurs sent before your Ledger finishes cloning are delivered.
+- `ox` shows the right sign-in steps when your sign-in expires or you use `SAGEOX_TOKEN`.
+- `ox session list` shows your display name on local sessions right away.
+
 ## [0.30.0] - 2026-12-16
 
-A security release with critical fixes: upgrade now. It also makes recording more dependable across Codex, Conductor, Claude Code, Amp and Devin.
-
-### Security
-
-- **Critical security fixes — upgrade now.** We continuously scan ox's open source code with Mythos and Daybreak Red, and this release fixes the issues those scans found.
+Make recording more dependable across Codex, Conductor, Claude Code, Amp and Devin. Improved security after much deeper Mythos and Daybreak Red pentesting and security scans than in the past.
 
 ### Improved
 
