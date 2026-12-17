@@ -134,7 +134,10 @@ func detectRetrievalCommand(toolInput string) (refType, query string, ok bool) {
 }
 
 // extractCommand pulls the shell command out of a tool input (JSON object with a
-// "command"/"cmd" key, or a bare command string).
+// "command"/"cmd"/"CommandLine" key, or a bare command string). Antigravity
+// names the key "CommandLine", and its transcript stores the value
+// JSON-encoded ("\"ox query x\""), so one complete JSON string literal there
+// is decoded.
 func extractCommand(toolInput string) string {
 	s := strings.TrimSpace(toolInput)
 	if strings.HasPrefix(s, "{") {
@@ -144,6 +147,13 @@ func extractCommand(toolInput string) string {
 				if v, ok := m[k].(string); ok && v != "" {
 					return v
 				}
+			}
+			if v, ok := m["CommandLine"].(string); ok && v != "" {
+				var decoded string
+				if t := strings.TrimSpace(v); strings.HasPrefix(t, `"`) && json.Unmarshal([]byte(t), &decoded) == nil {
+					return decoded
+				}
+				return v
 			}
 			return ""
 		}
