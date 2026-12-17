@@ -642,3 +642,8 @@ jobs:
       # catch a regression; the timeout turns a hang into a fast, named failure.
       - name: Terminal UI tests
         run: go test ./internal/ui/... -count=1 -timeout 5m
+
+      # Windows process detachment, Toolhelp snapshots, and liveness checks live
+      # behind //go:build windows and are skipped by Linux CI runners.
+      - name: Process utility tests
+        run: go test ./internal/proc/... -count=1
