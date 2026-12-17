@@ -39,7 +39,10 @@ const STEP = 33; // ms between captures of a moving pointer (about 30 a second)
 // Playback options for a peer's pointer. Hosts send a moving pointer every 200 ms
 // (presence.ts SEND_EVERY); a cap on how far behind playback runs that is under
 // that interval holds the cursor still before each send arrives, then jumps.
-const PLAYOUT = { delayMax: 200 };
+// At 5 a second, 0.2.0's quicker easing (16 ms) stops the cursor on about 15%
+// of moving frames over a lossy link; 40 ms brings that near 0.1's level at
+// the same lag.
+const PLAYOUT = { delayMax: 200, ease: 40 };
 const NOWHERE = '[null,null]'; // no pointer over the document, as share() remembers it
 const REHASH_EVERY = 250; // ms: the most often a plan that keeps changing has its anchors hashed again
 const SETTLE = 24; // px: a pointer at rest further than this from where its words are here was sent from another layout, and moves to its words

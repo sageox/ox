@@ -983,7 +983,7 @@
   // src/pointer.ts
   var SKIP = ".rev-glyph, script, style, noscript, template";
   var STEP = 33;
-  var PLAYOUT2 = { delayMax: 200 };
+  var PLAYOUT2 = { delayMax: 200, ease: 40 };
   var NOWHERE = "[null,null]";
   var REHASH_EVERY = 250;
   var SETTLE2 = 24;

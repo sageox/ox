@@ -743,12 +743,18 @@ func TestPresenceBridge_ClosedReviewEndsThePause(t *testing.T) {
 // The real pause, which the bridge tests replace: it waits out its duration,
 // and gives up as soon as the review ends.
 func TestPresenceWait(t *testing.T) {
-	if !presenceWait(context.Background(), time.Millisecond) {
+	const pause = 50 * time.Millisecond
+	start := time.Now()
+	if !presenceWait(context.Background(), pause) {
 		t.Fatal("a pause that ran its course reported the review ended")
+	}
+	// a pause that ends early resends into the service's wait and keeps the office over budget
+	if waited := time.Since(start); waited < pause {
+		t.Fatalf("a %s pause returned after %s", pause, waited)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	start := time.Now()
+	start = time.Now()
 	if presenceWait(ctx, time.Minute) {
 		t.Fatal("a pause in an ended review reported it ran its course")
 	}
