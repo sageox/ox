@@ -395,6 +395,7 @@ func TestDirectEnvProseAfterPasswordColon(t *testing.T) {
 		"Fix forgot password: send the email again",
 		"Rotating deploy credentials: traced the problem to its cause, made the fix",
 		"Password: Explain how the reset works",
+		"Reset password: handle expired links",
 		"# Credentials: document how each one rotates\nPlain notes",
 	} {
 		encoded, err := json.MarshalIndent(map[string]any{"title": input}, "", "  ")
@@ -415,6 +416,9 @@ func TestDirectEnvProseAfterPasswordColon(t *testing.T) {
 		{"words that can follow a password", "password: fablefable on staging", "fablefable"},
 		{"a clause about the password", "password: fablefable that still works", "fablefable"},
 		{"second credential", "password: fablefable and user: bob", "fablefable"},
+		{"an article after the password", "password: fablefable the old one", "fablefable"},
+		{"an annotated password", "password: swordfish the current production login", "swordfish"},
+		{"a listed verb alone", "password: explain\nthe next line", "explain"},
 		{"digits", "password: fable99 the old one", "fable99"},
 		{"mixed case", "password: FableFable the old one", "FableFable"},
 		{"quoted", `password: "fablefable" the old one`, "fablefable"},

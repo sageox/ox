@@ -1025,14 +1025,14 @@ func redactDirectEnv(text string, found, values map[string]bool) string {
 // prefixed name (PASSWORD, db_password) is an assignment and never prose.
 var proseName = regexp.MustCompile(`^(?:[Pp]assw(?:or)?d|[Cc]redentials?)$`)
 
-// proseVerb is one plain word. Digits, punctuation, quotes and inner capitals
-// can all belong to a credential, so they stay sensitive.
-var proseVerb = regexp.MustCompile(`^[A-Z]?[a-z]+$`)
+// proseVerb is a verb that session titles put after the colon. The list is
+// closed on purpose: a letters-only password has the shape of any other word,
+// so a word outside it stays sensitive, whatever follows.
+var proseVerb = regexp.MustCompile(`^(?i:add(?:ed)?|describe[ds]?|document(?:ed)?|explain(?:ed|s)?|fix(?:ed|es)?|handled?|investigated?|removed?|renamed?|replaced?|sen[dt]|trac(?:e|ed|ing)|updated?|validated?|verif(?:y|ied))$`)
 
-// proseObject matches what follows a verb and does not follow a password. Words
-// that do ("on staging", "and user", "that works") are left out on purpose:
-// a letters-only password looks like a verb, so the next word decides.
-var proseObject = regexp.MustCompile(`^[ \t]+(?:the|an?|its|our|your|their|how|why|what|whether)[ \t]`)
+// proseObject requires the sentence to go on: a verb alone on its line could
+// still be the value.
+var proseObject = regexp.MustCompile(`^[ \t]+[A-Za-z]`)
 
 // proseAfterName reports a sentence such as "Reset password: explain the flow",
 // which session titles and summaries use and which assigns nothing.
