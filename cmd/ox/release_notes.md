@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In a live plan review, other reviewers' cursors move the way their hand moved instead of jumping between updates, and an update lost while the pointer moves no longer leaves a gap. A pointer that comes to rest stays where it stopped.
 - `ox doctor` warns when installed SageOx hooks in Codex need trust, have changed, or are disabled. It shows where to review them and how to verify recording in a new session.
 - New `ox init` repo markers omit your name and email. They include your verified GitHub username only when the repository's `origin` points to GitHub.
+- The status line also counts a plan or discussion your AI coworker opens as a file from the Ledger or Team Context folder, not only one it reads with an `ox` command.
 
 ### Fixed
 
