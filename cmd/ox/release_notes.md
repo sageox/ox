@@ -13,7 +13,9 @@ Make recording more dependable across Codex, Conductor, Claude Code, Amp and Dev
 
 ### Since 0.30.0
 
-- **You can install it** — 0.30.0 was published without downloadable binaries, so `ox upgrade` could not install it. 0.30.1 ships the same changes. Everything below is new since 0.29.0.
+- **You can install it** — 0.30.0 was published without downloadable binaries, so `ox upgrade` could not install it. 0.30.1 ships all of its changes. Everything below is new since 0.29.0.
+- **See your team context in the Antigravity CLI** — set `ox statusline` as `agy`'s status line to see the same line as in Claude Code.
+- **Writing about passwords no longer holds a session back** — ordinary prose after "password:" publishes instead of being mistaken for a credential.
 
 ### Improved
 
