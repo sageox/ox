@@ -15,7 +15,7 @@ func init() {
 		Exports: []string{"RenderWordmark", "WriteWordmark", "RenderMark"},
 		Since:   "0.4.0",
 		WhenToUse: "Branded headers for commands that own a moment — `ox doctor`, " +
-			"`ox init` success, release-notes banners. Two-tone color (Sage/Ox) keys the wordmark to the brand palette.",
+			"`ox init` success, release-notes banners. One green, the logo's own, keys it to the brand palette.",
 		WhenNotTo: "Routine command output. The wordmark earns its vertical space " +
 			"only when the command is a destination, not a step in a pipeline.",
 		Render: func() string {
