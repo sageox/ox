@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -2475,12 +2476,14 @@ var errMurmurDequeued = errors.New("queued murmur was deleted")
 // writeAndCommitMurmur writes the murmur file to disk (the daemon owns all I/O)
 // and commits it, scoped to the murmur's own path. The caller MUST have already
 // validated targetDir and payload.RelPath. Shared by the IPC path and the
-// outbox drain.
+// outbox drain. queued is the drained outbox entry, or "" for a note that was
+// never queued; a missing entry means `ox murmur delete` removed the note, and
+// it returns errMurmurDequeued without writing anything.
 //
 // The commit is scoped to payload.RelPath, not the whole data/murmurs/ tree: a
 // neighbor's valid but unrelated staged edit under that directory must not
 // ride along into this murmur's commit.
-func writeAndCommitMurmur(ctx context.Context, targetDir string, payload MurmurPayload) error {
+func writeAndCommitMurmur(ctx context.Context, targetDir string, payload MurmurPayload, queued string) error {
 	if _, err := decodeMurmurPayload(payload); err != nil {
 		return fmt.Errorf("%w: %w", errMurmurRejected, err)
 	}
@@ -2502,6 +2505,11 @@ func writeAndCommitMurmur(ctx context.Context, targetDir string, payload MurmurP
 		summary = summary[:50] + "..."
 	}
 	return gitutil.WithRepoLock(ctx, targetDir, func() error {
+		if queued != "" {
+			if _, err := os.Lstat(queued); errors.Is(err, fs.ErrNotExist) {
+				return errMurmurDequeued
+			}
+		}
 		// The commit refuses mid-rebase too, but by then the note is staged,
 		// and staging during a paused rebase can resolve its conflict.
 		if err := gitutil.IsSafeForGitOps(targetDir); err != nil {

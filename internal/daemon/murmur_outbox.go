@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"syscall"
 
 	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/gitutil"
@@ -192,6 +194,28 @@ func readOutboxDir(dir string) ([]outboxEntry, error) {
 		entries = append(entries, outboxEntry{path: full, payload: p})
 	}
 	return entries, nil
+}
+
+// RemoveQueuedMurmur deletes every queued copy of murmur id for targetDir and
+// reports whether it found one. The caller must hold gitutil.WithRepoLock on
+// targetDir: the drain checks its entry under that lock before it writes, so a
+// note removed here can never be committed afterwards.
+func RemoveQueuedMurmur(targetDir, id string) (bool, error) {
+	if id == "" || id != filepath.Base(id) || strings.HasPrefix(id, ".") {
+		return false, fmt.Errorf("invalid murmur id %q", id)
+	}
+	removed := false
+	var errs []error
+	for _, dir := range murmurOutboxDirs(targetDir) {
+		err := os.Remove(filepath.Join(dir, id+".json"))
+		switch {
+		case err == nil:
+			removed = true
+		case !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR):
+			errs = append(errs, fmt.Errorf("remove queued murmur: %w", err))
+		}
+	}
+	return removed, errors.Join(errs...)
 }
 
 // RemoveOutboxMurmur deletes a drained outbox file. A missing file is not an error.

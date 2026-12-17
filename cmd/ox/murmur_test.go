@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -719,4 +720,57 @@ func TestResolveMurmurFiles(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Failure prevented: `ox murmur delete` reports "not found" for a note that
+// is still queued, or leaves the queued copy for the daemon to publish later.
+func TestMurmurDeleteRemovesQueuedNote(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: shells git")
+	}
+	projectDir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(projectDir, ".sageox"), 0o755))
+	initGitRepo(t, projectDir)
+	ledgerDir := t.TempDir()
+	initGitRepo(t, ledgerDir)
+	require.NoError(t, config.SaveLocalConfig(projectDir, &config.LocalConfig{Ledger: &config.LedgerConfig{Path: ledgerDir}}))
+	t.Setenv(config.EnvProjectRoot, projectDir)
+	t.Setenv("SAGEOX_DAEMON", "false")
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Chdir(projectDir)
+
+	resetMurmurFlags(t)
+	cmd := *murmurCmd
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	require.NoError(t, runMurmur(&cmd, []string{"queued then deleted"}))
+	queued, err := daemon.ReadOutboxMurmurs(ledgerDir)
+	require.NoError(t, err)
+	require.Len(t, queued, 1)
+	id := strings.TrimSuffix(strings.Fields(out.String())[2], ".")
+
+	del := *murmurDeleteCmd
+	out.Reset()
+	del.SetOut(&out)
+	require.NoError(t, runMurmurDelete(&del, []string{id}))
+	assert.Contains(t, out.String(), "Murmur deleted: "+id)
+	queued, err = daemon.ReadOutboxMurmurs(ledgerDir)
+	require.NoError(t, err)
+	assert.Empty(t, queued, "the daemon must find nothing left to publish")
+
+	// Control: a note that exists nowhere is still reported missing.
+	require.ErrorContains(t, runMurmurDelete(&del, []string{id}), "not found")
+
+	// A failed Ledger lookup must not pass for a queue-only delete: the
+	// Ledger copy it could not see would survive a reported deletion.
+	out.Reset()
+	cmd.SetOut(&out)
+	require.NoError(t, runMurmur(&cmd, []string{"lookup fails"}))
+	id = strings.TrimSuffix(strings.Fields(out.String())[2], ".")
+	lookupErr := errors.New("permission denied")
+	err = commitMurmurDeletion(t.Context(), ledgerDir, id, func() (string, error) { return "", lookupErr })
+	require.ErrorIs(t, err, lookupErr)
+	queued, err = daemon.ReadOutboxMurmurs(ledgerDir)
+	require.NoError(t, err)
+	assert.Len(t, queued, 1, "a failed delete leaves the note queued")
 }

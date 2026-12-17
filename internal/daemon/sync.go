@@ -1776,7 +1776,7 @@ func (s *SyncScheduler) drainMurmurOutbox(ctx context.Context) {
 				continue
 			}
 
-			commit := func() error { return writeAndCommitMurmur(ctx, ws.Path, payload) }
+			commit := func() error { return writeAndCommitMurmur(ctx, ws.Path, payload, e.path) }
 			var commitErr error
 			if ws.Type == WorkspaceTypeTeamContext {
 				var acquired bool
@@ -1786,6 +1786,10 @@ func (s *SyncScheduler) drainMurmurOutbox(ctx context.Context) {
 				}
 			} else {
 				commitErr = commit()
+			}
+			if errors.Is(commitErr, errMurmurDequeued) {
+				s.logger.Debug("skipping deleted queued murmur", "path", e.path)
+				continue
 			}
 			if commitErr != nil {
 				s.logger.Warn("queued murmur commit failed (will retry)", "path", e.path, "error", commitErr)

@@ -149,6 +149,14 @@ func TestFindMurmur_NonExistentID(t *testing.T) {
 	assert.Error(t, err, "must return error for non-existent murmur")
 	assert.Empty(t, path, "path must be empty when murmur not found")
 	assert.Contains(t, err.Error(), "not found")
+	assert.ErrorIs(t, err, ErrMurmurNotFound)
+
+	// A lookup that cannot tell is not a miss: delete must not treat it as one.
+	blocked := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(blocked, "data"), nil, 0o644))
+	_, err = FindMurmur(blocked, "does-not-exist-xyz")
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrMurmurNotFound)
 }
 
 // TestFindMurmur_TimeWindow verifies that FindMurmur searches the correct

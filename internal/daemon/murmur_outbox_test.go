@@ -206,6 +206,74 @@ func TestDrainMurmurOutbox_CommitsAndRemoves(t *testing.T) {
 	require.Empty(t, entries, "outbox file must be removed after a confirmed commit")
 }
 
+// deleteMurmurLikeCLI deletes a murmur the way `ox murmur delete` does: under
+// the repo lock, dequeue every copy first, then remove and commit the file.
+func deleteMurmurLikeCLI(t *testing.T, ledgerDir string, p MurmurPayload) {
+	t.Helper()
+	id := strings.TrimSuffix(filepath.Base(p.RelPath), ".json")
+	require.NoError(t, gitutil.WithRepoLock(t.Context(), ledgerDir, func() error {
+		removed, err := RemoveQueuedMurmur(ledgerDir, id)
+		require.True(t, removed, "the failed commit must have left the note queued")
+		if err != nil {
+			return err
+		}
+		gitInDir(t, ledgerDir, "rm", "-f", "--", p.RelPath)
+		_, err = gitutil.CommitLedgerSnapshot(t.Context(), ledgerDir, "murmur: delete "+id)
+		return err
+	}))
+}
+
+// Failure prevented: a deleted murmur comes back. The drain stages a note, its
+// commit fails, the coworker deletes the note, and the next drain rewrites
+// and publishes it from the queued copy.
+func TestDrainMurmurOutbox_DeletedAfterFailedCommitStaysDeleted(t *testing.T) {
+	isolateMurmurOutbox(t)
+	ledgerDir, _ := initGitRepoWithCommit(t)
+	p := makeOutboxMurmur(t, ledgerDir, "regret this note", time.Now().UTC())
+	require.NoError(t, WriteOutboxMurmur(ledgerDir, p))
+
+	// A held branch ref lock makes the drain's commit fail after it staged the note.
+	branch := strings.TrimSpace(gitCmd(t, ledgerDir, "symbolic-ref", "--short", "HEAD"))
+	refLock := filepath.Join(ledgerDir, ".git", "refs", "heads", branch+".lock")
+	require.NoError(t, os.WriteFile(refLock, nil, 0o644))
+	s := newDrainScheduler(t, ledgerDir)
+	s.drainMurmurOutbox(t.Context())
+	require.FileExists(t, filepath.Join(ledgerDir, p.RelPath), "the failed drain staged the note")
+	require.NotContains(t, gitLog(t, ledgerDir, "data/murmurs/"), "murmur: regret this note")
+	require.NoError(t, os.Remove(refLock))
+
+	deleteMurmurLikeCLI(t, ledgerDir, p)
+	s.drainMurmurOutbox(t.Context())
+
+	require.NotContains(t, gitLog(t, ledgerDir, "data/murmurs/"), "murmur: regret this note")
+	require.NoFileExists(t, filepath.Join(ledgerDir, p.RelPath))
+	entries, err := ReadOutboxMurmurs(ledgerDir)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+}
+
+// Failure prevented: a drain that read a note before the coworker deleted it
+// still commits its in-memory copy.
+func TestWriteAndCommitMurmur_SkipsNoteDequeuedAfterRead(t *testing.T) {
+	isolateMurmurOutbox(t)
+	ledgerDir, _ := initGitRepoWithCommit(t)
+	p := makeOutboxMurmur(t, ledgerDir, "read then deleted", time.Now().UTC())
+	require.NoError(t, WriteOutboxMurmur(ledgerDir, p))
+	entries, err := ReadOutboxMurmurs(ledgerDir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+
+	id := strings.TrimSuffix(filepath.Base(p.RelPath), ".json")
+	removed, err := RemoveQueuedMurmur(ledgerDir, id)
+	require.NoError(t, err)
+	require.True(t, removed)
+
+	err = writeAndCommitMurmur(t.Context(), ledgerDir, entries[0].payload, entries[0].path)
+	require.ErrorIs(t, err, errMurmurDequeued)
+	require.NoFileExists(t, filepath.Join(ledgerDir, p.RelPath))
+	require.Empty(t, strings.TrimSpace(gitLog(t, ledgerDir, "data/murmurs/")))
+}
+
 func TestMurmurOutbox_RetriesAfterGCLockReleases(t *testing.T) {
 	isolateMurmurOutbox(t)
 	bare, dir, _ := setupRacingLedger(t)
@@ -285,7 +353,7 @@ func TestWriteAndCommitMurmur_RefusesConflictMarkers(t *testing.T) {
 	p := makeOutboxMurmur(t, ledgerDir, "do not publish", time.Now().UTC())
 	p.MurmurJSON = []byte("<<<<<<< Updated upstream\n{}\n=======\n{}\n>>>>>>> Stashed changes\n")
 
-	err := writeAndCommitMurmur(context.Background(), ledgerDir, p)
+	err := writeAndCommitMurmur(context.Background(), ledgerDir, p, "")
 	require.ErrorContains(t, err, "invalid murmur JSON")
 	require.NoFileExists(t, filepath.Join(ledgerDir, p.RelPath), "reject malformed JSON before writing")
 	require.Equal(t, before, getGitSHA(t, ledgerDir), "validation failure must not advance HEAD")
@@ -313,7 +381,7 @@ func TestWriteAndCommitMurmur_ScopesCommitToOwnPath(t *testing.T) {
 	out, err := exec.Command("git", "-C", ledgerDir, "add", "--sparse", "--", unrelatedRel).CombinedOutput()
 	require.NoError(t, err, "git add unrelated file failed: %s", out)
 
-	require.NoError(t, writeAndCommitMurmur(context.Background(), ledgerDir, p))
+	require.NoError(t, writeAndCommitMurmur(context.Background(), ledgerDir, p, ""))
 
 	committedFiles := strings.TrimSpace(mustGitOutput(t, ledgerDir, "show", "--name-only", "--format=", "HEAD"))
 	require.Equal(t, filepath.ToSlash(p.RelPath), filepath.ToSlash(committedFiles),
@@ -414,7 +482,7 @@ func TestDrainMurmurOutbox_DropsMalformedInnerJSON(t *testing.T) {
 			entries, err := ReadOutboxMurmurs(target)
 			require.NoError(t, err)
 			require.Empty(t, entries)
-			require.Error(t, writeAndCommitMurmur(context.Background(), target, p))
+			require.Error(t, writeAndCommitMurmur(context.Background(), target, p, ""))
 		})
 	}
 }
@@ -667,6 +735,26 @@ func TestPublishMurmur_RejectedPayloadIsNotQueued(t *testing.T) {
 	require.Len(t, entries, 1)
 }
 
+// Failure prevented: a note saved to the pending queue because the checkout
+// queue is broken is never drained, because the broken queue hides it.
+func TestDrainMurmurOutbox_BrokenCheckoutQueueDoesNotHidePendingNotes(t *testing.T) {
+	isolateMurmurOutbox(t)
+	ledgerDir, _ := initGitRepoWithCommit(t)
+	require.NoError(t, os.WriteFile(filepath.Join(ledgerDir, murmurOutboxGitDir), []byte("blocked"), 0o600))
+	p := makeOutboxMurmur(t, ledgerDir, "saved beside a broken queue", time.Now().UTC())
+	require.NoError(t, WriteOutboxMurmur(ledgerDir, p))
+
+	newDrainScheduler(t, ledgerDir).drainMurmurOutbox(t.Context())
+	require.Contains(t, gitLog(t, ledgerDir, "data/murmurs/"), "murmur: saved beside a broken queue")
+
+	// The delete path must reach the pending copy past the broken queue too.
+	q := makeOutboxMurmur(t, ledgerDir, "deleted beside a broken queue", time.Now().UTC())
+	require.NoError(t, WriteOutboxMurmur(ledgerDir, q))
+	removed, err := RemoveQueuedMurmur(ledgerDir, strings.TrimSuffix(filepath.Base(q.RelPath), ".json"))
+	require.NoError(t, err)
+	require.True(t, removed)
+}
+
 // Failure prevented: a file-watcher note is dropped when its GC lock cannot
 // be created, because the watcher already cleared its batch.
 func TestQueueMurmur_LockFailureUsesPendingQueue(t *testing.T) {
@@ -690,7 +778,7 @@ func TestWriteAndCommitMurmur_RefusesBeforeStagingMidRebase(t *testing.T) {
 	require.NoError(t, os.Mkdir(filepath.Join(ledgerDir, ".git", "rebase-merge"), 0o755))
 	p := makeOutboxMurmur(t, ledgerDir, "during rebase", time.Now().UTC())
 
-	require.Error(t, writeAndCommitMurmur(t.Context(), ledgerDir, p))
+	require.Error(t, writeAndCommitMurmur(t.Context(), ledgerDir, p, ""))
 	require.NoFileExists(t, filepath.Join(ledgerDir, p.RelPath))
 	require.Empty(t, strings.TrimSpace(gitCmd(t, ledgerDir, "diff", "--cached", "--name-only")))
 }
