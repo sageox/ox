@@ -196,6 +196,16 @@ func TestTeamFileRead_CountsPlansAndDiscussionsOpenedAsFiles(t *testing.T) {
 				claudeReadInput(t, sid, filepath.Join(b, "plan.md")),
 			}
 		}, oxactivity.Counts{Plans: 2}},
+		{"plan path with a dot segment counts", func(t *testing.T, f *fileReadFixture) []*agentx.HookInput {
+			writePlan(t, f.ledger, "2026-11-02-auth-rollout", "auth-rollout")
+			path := f.ledger + "/data/./plans/2026-11-02-auth-rollout/plan.md"
+			return []*agentx.HookInput{claudeReadInput(t, sid, path)}
+		}, oxactivity.Counts{Plans: 1}},
+		{"plan path with a repeated separator counts", func(t *testing.T, f *fileReadFixture) []*agentx.HookInput {
+			writePlan(t, f.ledger, "2026-11-02-auth-rollout", "auth-rollout")
+			path := f.ledger + "/data//plans/2026-11-02-auth-rollout/plan.md"
+			return []*agentx.HookInput{claudeReadInput(t, sid, path)}
+		}, oxactivity.Counts{Plans: 1}},
 		{"agy read_file counts the same as Claude Code's Read", func(t *testing.T, f *fileReadFixture) []*agentx.HookInput {
 			p := writePlan(t, f.ledger, "2026-11-02-auth-rollout", "auth-rollout")
 			d := writeDiscussion(t, f.team, "2026-11-02-pricing-sync", "rec_"+fileReadUUID)
@@ -445,6 +455,35 @@ func TestTeamFileRead_FailedReadCountsNothing(t *testing.T) {
 			p := writePlan(t, f.ledger, "2026-11-02-auth-rollout", "auth-rollout")
 			tt.run(t, f, filepath.Join(p, "plan.md"))
 			assert.NoFileExists(t, oxactivity.StatePath(f.root, oxactivity.StateKey(fileReadAgentID, sid)))
+		})
+	}
+}
+
+// TestTeamFileRead_RejectedNameStaysOutOfTheError checks the error a rejected
+// slug or recording_id produces, which the hook writes to the debug log.
+// Failure prevented: a credential pasted into a plan's slug or a discussion's
+// recording_id is copied into ox's log when the value fails validation.
+func TestTeamFileRead_RejectedNameStaysOutOfTheError(t *testing.T) {
+	const sid = "claude-session-rejected-name"
+	const planted = "made-up-token-ZXhhbXBsZQ"
+	tests := []struct {
+		name string
+		path func(t *testing.T, f *fileReadFixture) string
+	}{
+		{"plan slug", func(t *testing.T, f *fileReadFixture) string {
+			return filepath.Join(writePlan(t, f.ledger, "2026-11-02-p", "not a slug "+planted), "plan.md")
+		}},
+		{"discussion recording_id", func(t *testing.T, f *fileReadFixture) string {
+			return filepath.Join(writeDiscussion(t, f.team, "2026-11-02-d", "not an id "+planted), "transcript.vtt")
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFileReadFixture(t)
+			refType, ref, err := teamFileReadItem(f.root, claudeReadInput(t, sid, tt.path(t, f)))
+			require.Error(t, err, "a rejected name must be an error, not an empty ref")
+			assert.Empty(t, refType+ref)
+			assert.NotContains(t, err.Error(), planted)
 		})
 	}
 }

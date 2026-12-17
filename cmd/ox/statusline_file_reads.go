@@ -46,7 +46,9 @@ func recordTeamFileRead(projectRoot, agentID string, input *agentx.HookInput) {
 	if !ok {
 		return
 	}
-	slashed := strings.ReplaceAll(path, `\`, "/")
+	// Cleaned first, as ReadTarget cleans it, so data/./plans or data//plans
+	// is not dropped here and recognized there.
+	slashed := strings.ReplaceAll(filepath.Clean(path), `\`, "/")
 	if !strings.Contains(slashed, "/data/plans/") && !strings.Contains(slashed, "/discussions/") {
 		return
 	}
@@ -89,7 +91,9 @@ func teamFileReadItem(projectRoot string, input *agentx.HookInput) (refType, ref
 		}
 		ref := teamItemRef(kind, raw)
 		if ref == "" {
-			return "", "", fmt.Errorf("%s %q in %s is not a valid ref", key, raw, filepath.Base(metaPath))
+			// The rejected value stays out: the error is logged, and a
+			// malformed field may hold anything, a pasted credential included.
+			return "", "", fmt.Errorf("%s in %s is not a valid ref", key, filepath.Base(metaPath))
 		}
 		return kind, ref, nil
 	}
