@@ -93,10 +93,11 @@ func TestManager_ForceDetect_QuiescesFinishedCaptureWhenDisabled(t *testing.T) {
 			m.RegisterHandler(NewSessionFinalizeHandlerForTest(nil))
 
 			source := watcher.codexSessionPath(t, "finished.jsonl")
-			content := []byte("Keep this captured response.\n")
+			projectRoot := t.TempDir()
+			content := []byte(codexMeta(projectRoot) + "Keep this captured response.\n")
 			require.NoError(t, os.WriteFile(source, content, 0600))
 			state := session.RecordingState{
-				AgentID: "OxFinish", WorkspacePath: t.TempDir(),
+				AgentID: "OxFinish", WorkspacePath: projectRoot,
 				SessionPath: filepath.Join(m.ledgerPath, ".sageox", "cache", "sessions", "finished"),
 				AdapterName: "codex", WatchMode: "tail", SessionFile: source,
 				ParentPID: os.Getpid(), StartedAt: time.Now(),
