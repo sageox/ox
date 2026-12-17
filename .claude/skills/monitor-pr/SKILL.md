@@ -275,8 +275,16 @@ When the monitor emits `clean: ...`:
 1. Check that step 7 covered the head named in the `clean:` event. If it
    has not covered that head, follow step 7 and wait for the review of
    that commit. If it opens new threads, go back to step 3.
-2. `TaskStop` the monitor.
-3. Report a summary: what was fixed, what was intentionally skipped and
+2. After the review finishes, verify the current state before stopping.
+   Run one fresh iteration of the polling script in Bash with the same PR
+   and repository, an empty `last`, and `break` in place of `sleep 60 || exit 0`.
+   Respect the 60s poll floor. The persistent monitor stays running and
+   may be silent when nothing changed.
+3. Only `TaskStop` if that fresh poll emits `clean:` for the reviewed head
+   and no newer change has arrived. Otherwise keep watching, triage any
+   changes, and repeat step 7 for a new head. If the poll fails or reports
+   unknown data, retry verification even if the monitor stays silent.
+4. Report a summary: what was fixed, what was intentionally skipped and
    why (one bullet per skipped thread), final check + thread counts, and
    whether the final Greptile re-trigger came back clean.
 
