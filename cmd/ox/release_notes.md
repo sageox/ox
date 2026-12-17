@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Sessions record in Claude Code, and commits get their `SageOx-Session` link, when ox is installed in `~/.local/bin` but your AI coding tool's PATH doesn't include it. In a repo set up with an older ox, run `ox doctor --fix` once to update its hooks.
 - `ox agent prime` respects your Codex approval settings, including in Conductor. To retire the old prompt, rerun `ox integrate install --codex` (add `--user` for a user install) and restart Codex.
 - `ox upgrade` can still check for updates when GitHub limits requests from your shared network.
 - Codex chats in Conductor keep separate recordings even when they inherit Claude Code settings or share a process. Once recording starts, ox can capture new turns even if installed hooks never run.

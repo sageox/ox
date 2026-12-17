@@ -85,6 +85,28 @@ const RecordingDocsURL = "sageox.ai/rec"
 // and cannot be edited there. See issue #937.
 const oxNotOnPathFallback = `else _ox_p=""; _ox_home="${HOME:-}"; [ -n "${GOBIN:-}" ] && [ -x "${GOBIN:-}/ox" ] && _ox_p="${GOBIN:-}"; [ -z "$_ox_p" ] && if command -v go >/dev/null 2>&1; then _ox_gb="$(go env GOBIN 2>/dev/null)"; [ -n "$_ox_gb" ] && [ -x "$_ox_gb/ox" ] && _ox_p="$_ox_gb"; if [ -z "$_ox_p" ]; then _ox_gp="$(go env GOPATH 2>/dev/null)/bin"; [ -x "$_ox_gp/ox" ] && _ox_p="$_ox_gp"; fi; fi; [ -n "$_ox_home" ] && [ -z "$_ox_p" ] && [ -x "$_ox_home/go/bin/ox" ] && _ox_p="$_ox_home/go/bin"; [ -n "$_ox_home" ] && [ -z "$_ox_p" ] && [ -x "$_ox_home/.local/bin/ox" ] && _ox_p="$_ox_home/.local/bin"; [ -z "$_ox_p" ] && [ -x "/usr/local/bin/ox" ] && _ox_p="/usr/local/bin"; [ -z "$_ox_p" ] && [ -x "/opt/homebrew/bin/ox" ] && _ox_p="/opt/homebrew/bin"; if [ -n "$_ox_p" ]; then printf '%s\n' 'ox is installed at '"$_ox_p"'/ox but is not on PATH for non-interactive shells.'; _ox_sh="${SHELL:-}"; _ox_e='s/[\\"$` + "`" + `]/\\&/g'; if [ "${_ox_sh##*/}" = fish ]; then _ox_e='s/[\\"$]/\\&/g'; fi; _ox_q="$(printf '%s' "$_ox_p" | sed "$_ox_e" 2>/dev/null)" || _ox_q=""; case "${_ox_sh##*/}" in zsh) echo 'AI coding tools run hooks in a non-interactive shell, which reads ~/.zshenv but not ~/.zshrc.'; echo 'Add this line to ~/.zshenv:'; if [ -n "$_ox_q" ]; then printf '%s\n' '    export PATH="$PATH:'"$_ox_q"'"'; fi;; bash) _ox_rc='~/.bashrc'; if [ "$(uname -s 2>/dev/null)" = Darwin ]; then _ox_rc='~/.bash_profile'; for _ox_f in .bash_profile .bash_login .profile; do if [ -n "$_ox_home" ] && [ -f "$_ox_home/$_ox_f" ]; then _ox_rc="~/$_ox_f"; break; fi; done; fi; echo 'AI coding tools inherit the environment of the terminal they were started from, not any change made after they launched.'; echo 'Add this line to '"$_ox_rc"':'; if [ -n "$_ox_q" ]; then printf '%s\n' '    export PATH="$PATH:'"$_ox_q"'"'; fi; echo 'Then restart your AI coding tool from a new terminal so it picks up the change.';; fish) echo 'AI coding tools inherit the environment of the terminal they were started from, not any change made after they launched.'; echo 'Add this line to ~/.config/fish/config.fish:'; if [ -n "$_ox_q" ]; then printf '%s\n' '    fish_add_path -- "'"$_ox_q"'"'; fi; echo 'Then restart your AI coding tool from a new terminal so it picks up the change.';; *) echo 'AI coding tools inherit the environment of the terminal they were started from, not any change made after they launched.'; echo 'Add this line to the startup file for your shell:'; if [ -n "$_ox_q" ]; then printf '%s\n' '    export PATH="$PATH:'"$_ox_q"'"'; fi; echo 'Then restart your AI coding tool from a new terminal so it picks up the change.';; esac; else echo 'ox is not installed. Install a release: brew install sageox/tap/ox, or download from https://github.com/sageox/ox/releases/latest'; fi; fi`
 
+// OxFindOffPath goes in front of the Claude Code lifecycle hooks and inside
+// ox's git hook sections. When `ox` does not resolve, it appends ox's install
+// directory to the shell's PATH, so the `command -v ox` check that follows
+// succeeds and the hook runs as it would with ox on PATH. A hook gets the PATH
+// its AI coding tool was started with, which often has no ~/.local/bin (issue
+// #1280). When `ox` resolves, or no directory below holds one, it changes
+// nothing.
+//
+//   - The first directory with an ox wins. ~/.local/bin is first: install.sh
+//     installs there, and a leftover `go install` build must not beat it. That
+//     includes a leftover reached through GOBIN=~/go/bin.
+//   - /usr/local/bin and /opt/homebrew/bin also need ox-adapter-claude-code
+//     beside ox, which releases install: homebrew-core's `ox` is an unrelated
+//     text editor.
+//   - Absolute directories without a colon only. A relative GOBIN, or a colon
+//     in HOME, would put a directory of the checkout on PATH.
+//   - Appended, so nothing already on PATH is shadowed.
+//   - No command in it may fail: a git hook can run under set -e.
+//   - No apostrophe and no %s: see the doctor scan in the comment above, and
+//     HookCommand, which fills the first %s.
+const OxFindOffPath = `command -v ox >/dev/null 2>&1 || for _ox_d in "${HOME:+$HOME/.local/bin}" "${GOBIN:-}" "${HOME:+$HOME/go/bin}" /usr/local/bin /opt/homebrew/bin; do case "$_ox_d" in *:*) continue;; /usr/local/bin|/opt/homebrew/bin) [ -x "$_ox_d/ox-adapter-claude-code" ] || continue;; /*) ;; *) continue;; esac; if [ -f "$_ox_d/ox" ] && [ -x "$_ox_d/ox" ]; then PATH="${PATH:+$PATH:}$_ox_d"; export PATH; break; fi; done`
+
 const (
 	// OxPrimeCommand is the legacy command without AGENT_ENV prefix.
 	// Kept for backwards compatibility detection of existing hooks.
@@ -120,7 +142,7 @@ const (
 const (
 	// OxHookCommandClaudeCode is the template for Claude Code lifecycle hooks.
 	// The first %s placeholder is replaced with the native event name (e.g., SessionStart).
-	OxHookCommandClaudeCodeTemplate = "if command -v ox >/dev/null 2>&1; then AGENT_ENV=claude-code ox agent hook %s 2>&1 || true; " + oxNotOnPathFallback
+	OxHookCommandClaudeCodeTemplate = OxFindOffPath + "; if command -v ox >/dev/null 2>&1; then AGENT_ENV=claude-code ox agent hook %s 2>&1 || true; " + oxNotOnPathFallback
 
 	// OxHookCommandCodexTemplate is the template for Codex CLI lifecycle hooks.
 	// The first %s placeholder is replaced with the native event name (e.g., SessionStart).
