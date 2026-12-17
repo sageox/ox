@@ -137,6 +137,11 @@ const (
 // it stays silent when ox is missing or fails.
 const OxStatuslineCommandClaudeCode = "if command -v ox >/dev/null 2>&1; then ox statusline 2>/dev/null || true; fi"
 
+// OxStatuslineCommandAntigravity is the statusLine command ox installs in the
+// Antigravity CLI's user-wide settings.json. Like the Claude Code command it
+// stays silent when ox is missing or fails, since agy draws whatever it prints.
+const OxStatuslineCommandAntigravity = "if command -v ox >/dev/null 2>&1; then ox statusline 2>/dev/null || true; fi"
+
 // OxStatuslineRefreshSeconds is the statusLine refreshInterval ox installs, so
 // a teammate's murmur appears even while the AI coworker is idle.
 const OxStatuslineRefreshSeconds = 15
