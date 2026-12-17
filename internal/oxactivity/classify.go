@@ -552,6 +552,11 @@ func planRef(arg string) string {
 	return ""
 }
 
+// PlanRef is planRef for callers outside the package, so a plan reached
+// another way (its file read from the Ledger) is validated and named exactly
+// as `ox plan view` names it.
+func PlanRef(arg string) string { return planRef(arg) }
+
 func truncateQuery(s string) string {
 	if len(s) <= MaxQueryLen {
 		return s
