@@ -131,31 +131,22 @@ func EnsureOxStatusLine(rawMap map[string]json.RawMessage) (bool, error) {
 	if state == StatusLineCurrent || state == StatusLineForeign {
 		return false, nil
 	}
-	obj := map[string]json.RawMessage{}
+	// Kept fields stay raw; ox's are plain values, encoded once below.
+	obj := map[string]any{}
 	if state == StatusLineStale {
 		// keep fields ox does not own; the value is an object or it would be foreign
-		if err := json.Unmarshal(rawMap[StatusLineKey], &obj); err != nil {
+		var kept map[string]json.RawMessage
+		if err := json.Unmarshal(rawMap[StatusLineKey], &kept); err != nil {
 			return false, err
 		}
-	}
-	set := func(key string, v any) error {
-		b, err := marshalNoHTMLEscape(v)
-		if err != nil {
-			return err
+		for k, v := range kept {
+			obj[k] = v
 		}
-		obj[key] = b
-		return nil
 	}
-	if err := set("type", statusLineType); err != nil {
-		return false, err
-	}
-	if err := set("command", constants.OxStatuslineCommandAntigravity); err != nil {
-		return false, err
-	}
+	obj["type"] = statusLineType
+	obj["command"] = constants.OxStatuslineCommandAntigravity
 	if state == StatusLineMissing {
-		if err := set(stackWithDefaultKey, true); err != nil {
-			return false, err
-		}
+		obj[stackWithDefaultKey] = true
 	}
 	b, err := marshalNoHTMLEscape(obj)
 	if err != nil {

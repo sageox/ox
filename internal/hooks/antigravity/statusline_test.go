@@ -61,6 +61,10 @@ func TestClassifyStatusLine(t *testing.T) {
 		})},
 		{name: "deprecated boolean form", raw: json.RawMessage(`true`), set: true, want: StatusLineForeign},
 		{name: "string", raw: json.RawMessage(`"ox statusline"`), set: true, want: StatusLineForeign},
+		// an object ox cannot decode is not ox's to replace, even when the
+		// field that did decode names ox's command
+		{name: "object with a field of another type", set: true, want: StatusLineForeign,
+			raw: json.RawMessage(`{"type":5,"command":"ox statusline"}`)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -224,4 +228,28 @@ func TestParseSettings_TolerantReader(t *testing.T) {
 	assert.Error(t, err)
 	_, err = ParseSettings([]byte(`[1]`))
 	assert.Error(t, err)
+}
+
+// TestMarshalSettings_RoundTripsWithShellSyntaxUnescaped prevents ox from
+// writing its guarded command's "&&" and ">" HTML-escaped, unreadable to a
+// coworker who opens agy's settings, and from losing any of agy's own keys on
+// the way back to disk.
+func TestMarshalSettings_RoundTripsWithShellSyntaxUnescaped(t *testing.T) {
+	rawMap, err := ParseSettings([]byte(`{"model":"gemini","futureKey":{"a":[1,"<b>"]}}`))
+	require.NoError(t, err)
+	changed, err := EnsureOxStatusLine(rawMap)
+	require.NoError(t, err)
+	require.True(t, changed)
+
+	out, err := MarshalSettings(rawMap)
+	require.NoError(t, err)
+	assert.Contains(t, string(out), ">/dev/null 2>&1", "shell syntax is written as is")
+	assert.NotContains(t, string(out), "\\u003e")
+	assert.NotContains(t, string(out), "\\u0026")
+
+	back, err := ParseSettings(out)
+	require.NoError(t, err)
+	assert.Equal(t, StatusLineCurrent, ClassifyStatusLine(back))
+	assert.Equal(t, `"gemini"`, string(back["model"]))
+	assert.JSONEq(t, `{"a":[1,"<b>"]}`, string(back["futureKey"]))
 }
