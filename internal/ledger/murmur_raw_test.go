@@ -157,6 +157,19 @@ func TestFindMurmur_NonExistentID(t *testing.T) {
 	_, err = FindMurmur(blocked, "does-not-exist-xyz")
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, ErrMurmurNotFound)
+
+	// An unreadable newer hour must not hide a note in an older, readable one.
+	mixed := t.TempDir()
+	now := time.Now().UTC()
+	older := MurmurFilePath(now.Add(-2*time.Hour), "in-older-hour")
+	require.NoError(t, os.MkdirAll(filepath.Join(mixed, filepath.Dir(older)), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(mixed, older), []byte("{}"), 0o644))
+	newest := filepath.Join(mixed, MurmurDateHourDir(now))
+	require.NoError(t, os.MkdirAll(filepath.Dir(newest), 0o755))
+	require.NoError(t, os.WriteFile(newest, nil, 0o644)) // a file where the hour dir belongs
+	found, err := FindMurmur(mixed, "in-older-hour")
+	require.NoError(t, err)
+	assert.Equal(t, older, found)
 }
 
 // TestFindMurmur_TimeWindow verifies that FindMurmur searches the correct

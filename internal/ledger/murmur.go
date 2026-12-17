@@ -271,9 +271,11 @@ var ErrMurmurNotFound = errors.New("not found")
 
 // FindMurmur locates a murmur file by ID within the last 24 hours.
 // Returns the relative path of the file, an error wrapping ErrMurmurNotFound
-// when no such file exists, or the lookup error when it cannot tell.
+// when no such file exists, or the lookup error when it cannot tell. An
+// unreadable hour does not stop the search: the note may be in another one.
 func FindMurmur(baseDir, murmurID string) (string, error) {
 	now := time.Now().UTC()
+	var lookupErr error
 	for i := 0; i < MaxMurmurWindowHours; i++ {
 		t := now.Add(-time.Duration(i) * time.Hour)
 		relPath := MurmurFilePath(t, murmurID)
@@ -282,9 +284,12 @@ func FindMurmur(baseDir, murmurID string) (string, error) {
 		if err == nil {
 			return relPath, nil
 		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			return "", fmt.Errorf("look up murmur %s: %w", murmurID, err)
+		if lookupErr == nil && !errors.Is(err, fs.ErrNotExist) {
+			lookupErr = fmt.Errorf("look up murmur %s: %w", murmurID, err)
 		}
+	}
+	if lookupErr != nil {
+		return "", lookupErr
 	}
 	return "", fmt.Errorf("murmur %s %w in the last %d hours", murmurID, ErrMurmurNotFound, MaxMurmurWindowHours)
 }
