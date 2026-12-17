@@ -71,8 +71,9 @@ type statusLineFields struct {
 }
 
 // oxStatuslineCall is one `ox statusline` call, optionally by path and with
-// flags, and no other shell syntax.
-const oxStatuslineCall = `(?:[\w.~+@%-]*/)*ox\s+statusline(?:\s+--?[A-Za-z][\w-]*(?:=[\w./:~+@%-]*)?)*`
+// flags, and no other shell syntax. Words are separated by spaces and tabs
+// only: a newline ends a shell command, so "ox\nstatusline" is two commands.
+const oxStatuslineCall = `(?:[\w.~+@%-]*/)*ox[ \t]+statusline(?:[ \t]+--?[A-Za-z][\w-]*(?:=[\w./:~+@%-]*)?)*`
 
 var (
 	// oxBareStatuslineRe is the whole command being that one call.
@@ -80,7 +81,7 @@ var (
 	// oxGuardedStatuslineRe is that call inside the `command -v ox` guard ox
 	// installs (constants.OxStatuslineCommandAntigravity).
 	oxGuardedStatuslineRe = regexp.MustCompile(
-		`^\s*if command -v ox >/dev/null 2>&1; then\s+` + oxStatuslineCall + `\s+2>/dev/null \|\| true; fi\s*$`)
+		`^\s*if command -v ox >/dev/null 2>&1; then[ \t]+` + oxStatuslineCall + `[ \t]+2>/dev/null \|\| true; fi\s*$`)
 )
 
 // isOxOnlyStatuslineCommand reports whether cmd runs ox's status line and

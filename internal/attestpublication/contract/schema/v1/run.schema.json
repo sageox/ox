@@ -23,6 +23,7 @@
     "label": {"type": "string", "minLength": 1, "maxLength": 4096, "pattern": "^[^\\x00-\\x1f\\x7f]+$"},
     "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "relativePath": {"type": "string", "minLength": 1, "maxLength": 1024, "pattern": "^(?:[^./\\\\%?#:\u0000-\u001f\u007f-\u009f]|\\.[^./\\\\%?#:\u0000-\u001f\u007f-\u009f]|\\.\\.[^./\\\\%?#:\u0000-\u001f\u007f-\u009f]|\\.{3,})[^/\\\\%?#:\u0000-\u001f\u007f-\u009f]*(?:/(?:[^./\\\\%?#:\u0000-\u001f\u007f-\u009f]|\\.[^./\\\\%?#:\u0000-\u001f\u007f-\u009f]|\\.\\.[^./\\\\%?#:\u0000-\u001f\u007f-\u009f]|\\.{3,})[^/\\\\%?#:\u0000-\u001f\u007f-\u009f]*)*$"},
+    "device": {"type": "string", "pattern": "^[a-z0-9-]{1,32}$"},
     "tagList": {"type": "array", "items": {"$ref": "#/$defs/label"}},
     "producer": {
       "type": "object", "additionalProperties": false, "required": ["name", "version"],
@@ -108,8 +109,8 @@
     },
     "instance": {
       "oneOf": [
-        {"type": "object", "additionalProperties": false, "required": ["scenario_key"], "properties": {"scenario_key": {"$ref": "#/$defs/sha256"}}},
-        {"type": "object", "additionalProperties": false, "required": ["scenario_key", "examples_block_ordinal", "row_ordinal"], "properties": {"scenario_key": {"$ref": "#/$defs/sha256"}, "examples_block_ordinal": {"type": "integer", "minimum": 0}, "row_ordinal": {"type": "integer", "minimum": 0}}}
+        {"type": "object", "additionalProperties": false, "required": ["scenario_key"], "properties": {"scenario_key": {"$ref": "#/$defs/sha256"}, "device": {"$ref": "#/$defs/device"}}},
+        {"type": "object", "additionalProperties": false, "required": ["scenario_key", "examples_block_ordinal", "row_ordinal"], "properties": {"scenario_key": {"$ref": "#/$defs/sha256"}, "examples_block_ordinal": {"type": "integer", "minimum": 0}, "row_ordinal": {"type": "integer", "minimum": 0}, "device": {"$ref": "#/$defs/device"}}}
       ]
     },
     "failure": {

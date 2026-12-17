@@ -3,6 +3,7 @@ package attestpublication
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -161,5 +162,48 @@ func TestPublisherDoesNotCompleteJournalForMalformedCreate(t *testing.T) {
 	}
 	if journal.Completed || journal.RunID != "" {
 		t.Fatal("malformed response committed completed journal state")
+	}
+}
+
+// TestControlAcceptsAHeldRunWithAFullScanSummary covers a published run whose
+// evidence scan held the schema's maximum of findings. Its response is larger
+// than a control request may be, and it still reports the run as published.
+// Failure prevented: `ox attest publish` reports an error for a run that published.
+func TestControlAcceptsAHeldRunWithAFullScanSummary(t *testing.T) {
+	response, _ := controlResponseFixture(t)
+	data := response["data"].(map[string]any)
+	delete(data, "upload")
+	data["status"] = "published"
+	data["details_held_back"] = true
+	data["source_run_id"] = ""
+	data["corpus_key"] = ""
+	findings := make([]map[string]any, 100)
+	for i := range findings {
+		findings[i] = map[string]any{
+			"entry":    fmt.Sprintf("evidence/scenarios/checkout-%03d/screens/step-%03d-after.png", i, i),
+			"detector": "generic-api-key",
+			"kind":     "secret",
+		}
+	}
+	data["evidence_scan"] = map[string]any{"verdict": "held", "findings": findings}
+	raw, err := json.Marshal(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) <= maxControlBytes {
+		t.Fatalf("fixture is %d bytes; it must exceed the %d-byte request limit to test this", len(raw), maxControlBytes)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(raw)
+	}))
+	t.Cleanup(server.Close)
+	client := &ControlClient{BaseURL: server.URL, HTTP: server.Client()}
+	run, err := client.Get(context.Background(), "repo_test", data["run_id"].(string))
+	if err != nil {
+		t.Fatalf("a published run with a full scan summary failed: %v", err)
+	}
+	if run.Status != "published" {
+		t.Fatalf("status = %q, want published", run.Status)
 	}
 }

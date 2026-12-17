@@ -95,6 +95,13 @@ var coworkerCommandsCallingOx = []string{
 	"starship prompt; " + constants.OxStatuslineCommandAntigravity,
 	"if command -v ox >/dev/null 2>&1; then ox statusline",
 	"if command -v ox >/dev/null 2>&1; then ox statusline 2>/dev/null || starship prompt; fi",
+	// a newline ends a shell command, so each of these runs more than ox's call
+	"ox\nstatusline",
+	"ox statusline\n--compact",
+	"ox\r\nstatusline",
+	"ox\fstatusline",
+	"if command -v ox >/dev/null 2>&1; then ox\nstatusline 2>/dev/null || true; fi",
+	"if command -v ox >/dev/null 2>&1; then ox statusline\n2>/dev/null || true; fi",
 }
 
 // TestStatusLine_CoworkerCommandCallingOxIsNeverTouched prevents ox from
