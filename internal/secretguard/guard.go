@@ -1003,9 +1003,13 @@ func redactDirectEnv(text string, found, values map[string]bool) string {
 			continue
 		}
 		checkName := name
-		if m[2] > 0 && out[m[2]-1] == '-' {
+		isFlag := m[2] > 0 && out[m[2]-1] == '-'
+		if isFlag {
 			// Preserve protection for flags such as --token and --api-token.
 			checkName = strings.ReplaceAll(name, "-", "_")
+		}
+		if !isFlag && proseAfterName(name, sep, value, out[m[5]:]) {
+			continue
 		}
 		if !sensitiveName(checkName) || skipDirectEnv(name, sep, value) || unassigned(value) || markedInText(value) || isBenignJSDecl(out, m[0], name, value) || jsonRecord(matchLines(out, m[0], m[1])) {
 			continue
@@ -1015,6 +1019,26 @@ func redactDirectEnv(text string, found, values map[string]bool) string {
 		out = out[:m[0]] + name + "=" + replacement + out[m[1]:]
 	}
 	return out
+}
+
+// proseName is a credential word as a sentence spells it. An all-caps or
+// prefixed name (PASSWORD, db_password) is an assignment and never prose.
+var proseName = regexp.MustCompile(`^(?:[Pp]assw(?:or)?d|[Cc]redentials?)$`)
+
+// proseVerb is a verb that session titles put after the colon. The list is
+// closed on purpose: a letters-only password has the shape of any other word,
+// so a word outside it stays sensitive, whatever follows.
+var proseVerb = regexp.MustCompile(`^(?i:add(?:ed)?|describe[ds]?|document(?:ed)?|explain(?:ed|s)?|fix(?:ed|es)?|handled?|investigated?|removed?|renamed?|replaced?|sen[dt]|trac(?:e|ed|ing)|updated?|validated?|verif(?:y|ied))$`)
+
+// proseObject requires the sentence to go on: a verb alone on its line could
+// still be the value.
+var proseObject = regexp.MustCompile(`^[ \t]+[A-Za-z]`)
+
+// proseAfterName reports a sentence such as "Reset password: explain the flow",
+// which session titles and summaries use and which assigns nothing.
+func proseAfterName(name, sep, value, rest string) bool {
+	return (sep == ": " || sep == ":\t") &&
+		proseName.MatchString(name) && proseVerb.MatchString(value) && proseObject.MatchString(rest)
 }
 
 func skipDirectEnv(name, sep, value string) bool {
