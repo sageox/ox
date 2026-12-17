@@ -100,7 +100,11 @@ export interface Presence {
   leave(): void;
 }
 
-const SEND_EVERY = 33; // ms: the most often a moving pointer is sent (about 30 a second)
+// ms: the most often a moving pointer is sent (5 a second). Each move is an HTTP
+// request, and a service's edge may count requests per address, an address a
+// whole office shares, so faster pointers wait for a socket. host.css glides an
+// unstamped cursor this long.
+const SEND_EVERY = 200;
 const MAX_NAME = 200;
 const GLIDE = 200; // ms an unstamped cursor takes to reach its peer's new place (host.css)
 // ms: a stamp the document tools gave longer ago than this is where the

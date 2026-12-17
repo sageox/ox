@@ -44,8 +44,8 @@ function layout() {
 // A sender sweeping across anchor A at 300 px a second, sampled every 8 ms,
 // sharing every 50 ms (the document tools' step) and sending every 200 ms
 // (the host's): the moves another page receives, each [sent at, Locate].
-// every: ms between shares. 32 is about the 30 a second presence.ts sends while a pointer
-// moves; 200 is an older peer's 5 a second.
+// every: ms between sends. 200 is the 5 a second presence.ts sends while a pointer
+// moves; 32 is a faster peer's, about 30 a second.
 function sweep(until = 1200, key = 'p1', every = 200) {
   const tr = trailer();
   const box = { left: 100, top: 50, width: 400, height: 100 };
