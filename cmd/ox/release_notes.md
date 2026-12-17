@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-16
+
+A security release with critical fixes: upgrade now. It also makes recording more dependable across Codex, Conductor, Claude Code, Amp and Devin.
+
+### Security
+
+- **Critical security fixes — upgrade now.** We continuously scan ox's open source code with Mythos and Daybreak Red, and this release fixes the issues those scans found.
+
 ### Improved
 
 - In a live plan review, other reviewers' cursors move the way their hand moved instead of jumping between updates, and an update lost while the pointer moves no longer leaves a gap. A pointer that comes to rest stays where it stopped.
@@ -19,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ox upgrade` can still check for updates when GitHub limits requests from your shared network.
 - Codex chats in Conductor keep separate recordings even when they inherit Claude Code settings or share a process. Once recording starts, ox can capture new turns even if installed hooks never run.
 - `ox session list` shows your display name while a local session is waiting for author metadata.
+- Prompts you send while Claude Code is still working are recorded, Amp records from a thread's first prompt, and a resumed Devin recording no longer repeats earlier turns.
+- When recording can't start or stops partway, ox tells you and your AI coworker why and how to recover, including when a sandbox blocks it.
+- Murmurs sent before your Ledger finishes cloning are kept and delivered.
+- When your sign-in can't be refreshed, ox tells you to run `ox login`, and `ox query` shows the right sign-in steps when you use `SAGEOX_TOKEN`.
 
 ## [0.29.0] - 2026-12-10
 
