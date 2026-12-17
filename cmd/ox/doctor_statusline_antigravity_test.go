@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -133,6 +134,57 @@ func TestCheckAntigravityStatusLine(t *testing.T) {
 				assert.Equal(t, !tt.noHooks, again.passed, "a repaired line passes the next run: %s", again.message)
 				assert.Equal(t, tt.noHooks, again.skipped, again.message)
 			}
+		})
+	}
+}
+
+// TestCheckAntigravityStatusLine_RepairFailsOnReadOnlySettings proves a
+// repair that cannot write agy's settings is reported as failed. Failure
+// prevented: `ox doctor` reports ox's line installed (or removed) when agy's
+// settings directory is read-only, so the coworker never learns why agy does
+// not show it, or still runs it after `ox config set statusline off`.
+func TestCheckAntigravityStatusLine_RepairFailsOnReadOnlySettings(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory permission bits do not stop writes on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	const (
+		current = `{"statusLine":{"type":"command","command":"` + constants.OxStatuslineCommandAntigravity + `","padding":0,"enabled":true,"stack_with_default":true},"model":"gemini-3-pro"}`
+		none    = `{"model":"gemini-3-pro"}`
+	)
+	tests := []struct {
+		name  string
+		file  string
+		off   bool
+		after agyhooks.StatusLineState
+	}{
+		{name: "install with the setting on", file: none, after: agyhooks.StatusLineMissing},
+		{name: "remove with the setting off", file: current, off: true, after: agyhooks.StatusLineCurrent},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := isolateAgy(t, true)
+			if tt.off {
+				require.NoError(t, SetConfigValue("statusline", "off", ConfigLevelUser, ""))
+			}
+			require.NoError(t, os.WriteFile(path, []byte(tt.file), 0o600))
+			store := filepath.Dir(path)
+			require.NoError(t, os.Chmod(store, 0o500))
+			t.Cleanup(func() { _ = os.Chmod(store, 0o700) })
+
+			res := checkAntigravityStatusLineAt(true, func() bool { return true })
+
+			assert.False(t, res.passed, "a repair that wrote nothing must not pass: %s", res.message)
+			assert.False(t, res.skipped, res.message)
+			assert.False(t, res.warning, res.message)
+			assert.Equal(t, "repair failed", res.message)
+			assert.NotEmpty(t, res.detail, "the failure says why")
+			got, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, tt.file, string(got), "settings are untouched")
+			assert.Equal(t, tt.after, agyhooks.ClassifyStatusLine(readAgySettings(t, path)))
 		})
 	}
 }

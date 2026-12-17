@@ -152,12 +152,18 @@ func TestCheckAntigravityHooks_DoctorInstallsHooksAndStatusLine(t *testing.T) {
 	initTestGitRepo(t, gitRoot)
 	t.Chdir(gitRoot)
 
-	res := checkAntigravityHooks(false)
+	// the registered checks are what `ox doctor --fix-slug <slug>` runs
+	hooksCheck := GetDoctorCheck(CheckSlugAgyHooks)
+	statusLineCheck := GetDoctorCheck(CheckSlugAgyStatusLine)
+	require.NotNil(t, hooksCheck)
+	require.NotNil(t, statusLineCheck)
+
+	res := hooksCheck.Run(false)
 	require.False(t, res.skipped, "agy's data directory exists, so agy is detected: %s", res.message)
 	assert.False(t, res.passed, "no hooks yet: %s", res.message)
 	assert.NoFileExists(t, filepath.Join(gitRoot, ".agents", "hooks.json"), "a check without fix writes nothing")
 
-	silenceStdout(t, func() { res = checkAntigravityHooks(true) })
+	silenceStdout(t, func() { res = hooksCheck.Run(true) })
 	require.True(t, res.passed, "%s / %s", res.message, res.detail)
 	assert.FileExists(t, filepath.Join(gitRoot, ".agents", "hooks.json"),
 		"ox doctor must install ox's agy hooks in a SageOx project")
@@ -167,7 +173,7 @@ func TestCheckAntigravityHooks_DoctorInstallsHooksAndStatusLine(t *testing.T) {
 		"the hooks repair leaves agy's user-wide settings to the status line check")
 
 	// plain `ox doctor` runs the status line check next, now that hooks exist
-	res = checkAntigravityStatusLine(true)
+	res = statusLineCheck.Run(true)
 	require.True(t, res.passed, "%s / %s", res.message, res.detail)
 	got := readAgySettings(t, settings)
 	assert.Equal(t, agyhooks.StatusLineCurrent, agyhooks.ClassifyStatusLine(got),
