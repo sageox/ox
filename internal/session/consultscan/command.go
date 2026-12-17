@@ -84,21 +84,22 @@ func lexShell(cmd string) []shellWord {
 					i++
 				}
 			}
-			text := b.String()
-			words = append(words, shellWord{text: text, start: start, end: i})
+			words = append(words, shellWord{text: b.String(), start: start, end: i})
 			switch raw := cmd[start:i]; {
 			case delimArg != nil:
-				delimArg.delim = text
+				delimArg.delim = hereDocDelimiter(raw)
 				heredocs = append(heredocs, *delimArg)
 				delimArg = nil
 			case strings.HasPrefix(raw, "<<") && !strings.HasPrefix(raw, "<<<"):
-				d := hereDoc{delim: strings.TrimPrefix(text, "<<")}
-				if strings.HasPrefix(d.delim, "-") {
-					d.delim, d.stripTabs = d.delim[1:], true
+				rest := raw[2:]
+				d := hereDoc{stripTabs: strings.HasPrefix(rest, "-")} // unquoted `<<-` only
+				if d.stripTabs {
+					rest = rest[1:]
 				}
-				if d.delim == "" {
+				if rest == "" { // `<< EOF`: the delimiter is the next word
 					delimArg = &d
 				} else {
+					d.delim = hereDocDelimiter(rest)
 					heredocs = append(heredocs, d)
 				}
 			}
@@ -112,6 +113,32 @@ func lexShell(cmd string) []shellWord {
 type hereDoc struct {
 	delim     string
 	stripTabs bool
+}
+
+// hereDocDelimiter decodes a here-document delimiter word as written: quotes
+// and backslashes removed, ending at an unquoted `<` or `>` that starts the
+// next redirection (`<<EOF>/dev/null` is delimiter EOF). A quoted empty word
+// (`<<”`) is the empty delimiter, closed by an empty line.
+func hereDocDelimiter(raw string) string {
+	var b strings.Builder
+	for i := 0; i < len(raw); i++ {
+		switch c := raw[i]; c {
+		case '<', '>':
+			return b.String()
+		case '\'', '"':
+			for i++; i < len(raw) && raw[i] != c; i++ {
+				b.WriteByte(raw[i])
+			}
+		case '\\':
+			if i+1 < len(raw) {
+				i++
+				b.WriteByte(raw[i])
+			}
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
 }
 
 // skipHereDocBodies skips the bodies of docs, which start after the newline
