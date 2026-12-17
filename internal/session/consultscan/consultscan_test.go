@@ -273,3 +273,29 @@ func TestTagSessionReads_UnaffectedByInvokedEvents(t *testing.T) {
 		}
 	}
 }
+
+// TestScan_TagsAntigravityCommandLine detects ox retrievals in Antigravity's
+// run_command input, whose shell field is "CommandLine" and whose transcript
+// stores it as a JSON-encoded string literal. Failure prevented: every
+// `ox query` an AI coworker ran in the Antigravity CLI goes untagged at stop.
+func TestScan_TagsAntigravityCommandLine(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		query string
+	}{
+		{"hook shape, plain string", `{"CommandLine":"ox query \"auth plan\" --json","WaitMsBeforeAsync":500}`, "auth plan"},
+		{"transcript shape, JSON string literal", `{"CommandLine":"\"ox query \\\"auth plan\\\"\"","toolSummary":"search"}`, "auth plan"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := Scan([]Entry{{ToolName: "run_command", ToolInput: tt.input}}, testRoots())
+			if len(got) != 1 {
+				t.Fatalf("expected 1 tag, got %d", len(got))
+			}
+			if got[0].RefType != "query" || got[0].Query != tt.query {
+				t.Errorf("ref_type/query = %q/%q, want query/%q", got[0].RefType, got[0].Query, tt.query)
+			}
+		})
+	}
+}
