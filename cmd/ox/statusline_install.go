@@ -85,15 +85,18 @@ func syncProjectStatusLineInRoot(root *os.Root) (bool, error) {
 }
 
 // applyStatuslineSetting is run after `ox config set|unset statusline` so the
-// change shows in the current project without waiting for `ox doctor`. It is
-// best-effort: outside a project with ox's Claude Code hooks there is nothing
-// to update.
+// change shows without waiting for `ox doctor`. It is best-effort. Claude
+// Code's line is per project, so it is updated only inside a project with ox's
+// Claude Code hooks. Antigravity's line is user-wide, so it is updated from
+// anywhere.
 func applyStatuslineSetting() {
 	gitRoot := findGitRoot()
-	if gitRoot == "" || !HasProjectClaudeHooks(gitRoot) {
-		return
+	if gitRoot != "" && HasProjectClaudeHooks(gitRoot) {
+		if _, err := syncProjectStatusLine(gitRoot); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not update %s: %v\n", getLocalClaudeSettingsPath(gitRoot), err)
+		}
 	}
-	if _, err := syncProjectStatusLine(gitRoot); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: could not update %s: %v\n", getLocalClaudeSettingsPath(gitRoot), err)
+	if _, err := syncAntigravityStatusLine(gitRoot, agyHooksCheck); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not update the Antigravity status line: %v\n", err)
 	}
 }
