@@ -42,9 +42,9 @@ func TestControlRejectsBrokenHTTPResponses(t *testing.T) {
 		{
 			name: "oversized",
 			serve: func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = io.WriteString(w, strings.Repeat("x", maxControlBytes+1))
+				_, _ = io.WriteString(w, strings.Repeat("x", maxControlResponseBytes+1))
 			},
-			check: func(err error) bool { return strings.Contains(err.Error(), "response exceeds 7168-byte limit") },
+			check: func(err error) bool { return strings.Contains(err.Error(), "response exceeds 262144-byte limit") },
 		},
 		{
 			name: "truncated",
