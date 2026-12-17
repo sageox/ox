@@ -64,7 +64,8 @@ func TestSessionWatchStart_CapturesInRecordingCache(t *testing.T) {
 			require.NoError(t, err)
 			// A resumed rollout discovered at IPC startup spans the recording boundary.
 			const turn = `{"timestamp":%q,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":%q}]}}` + "\n"
-			rollout := fmt.Sprintf(turn, state.StartedAt.Add(-time.Second).Format(time.RFC3339Nano), "Private turn before recording.") +
+			rollout := fmt.Sprintf(`{"type":"session_meta","payload":{"id":"session","cwd":%q}}`+"\n", projectRoot) +
+				fmt.Sprintf(turn, state.StartedAt.Add(-time.Second).Format(time.RFC3339Nano), "Private turn before recording.") +
 				fmt.Sprintf(turn, state.StartedAt.Add(time.Second).Format(time.RFC3339Nano), "Capture this Codex session through IPC.")
 			require.NoError(t, os.WriteFile(source, []byte(rollout), 0o600))
 			sessionName := filepath.Base(state.SessionPath)
