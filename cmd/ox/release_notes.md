@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Improved
 
+- **See how much team context shaped your Antigravity session** — ox's status line now appears below Antigravity's own once ox is set up for it, through `ox init`, `ox integrate install --antigravity`, or your first session in a repo that already uses ox. `ox config set statusline off` removes it.
 - The status line also counts a plan or discussion your AI coworker opens as a file from the Ledger or Team Context folder, not only one it reads with an `ox` command.
 
 ### Fixed
