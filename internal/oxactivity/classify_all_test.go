@@ -247,6 +247,10 @@ func TestClassifyAll_ToolShapes(t *testing.T) {
 			[]string{"conversation show[" + cnvA + "]", "conversation show[" + cnvB + "]"}},
 		{"agy json literal", "run_command", `{"CommandLine":"\"date; ox plan view auth-plan\""}`,
 			[]string{"plan view[auth-plan]"}},
+		{"codex direct argv: ; in a word is not a separator", "local_shell", `{"command":["ox","plan","view","a;ox plan view b"]}`,
+			[]string{"plan view"}},
+		{"codex shell-wrapper argv is shell source", "shell", `{"command":["bash","-lc","ox plan view a # note\nox plan view b"]}`,
+			[]string{"plan view[a]", "plan view[b]"}},
 		{"sageox mcp", "mcp__claude_ai_sageox__GetPlan", `{"plan_id":"auth-plan"}`, []string{"mcp GetPlan[auth-plan]"}},
 		{"other vendor mcp", "mcp__github__get_issue", `{}`, nil},
 		{"non-shell tool", "Read", `{"command":"ox plan view auth-plan"}`, nil},
@@ -257,5 +261,24 @@ func TestClassifyAll_ToolShapes(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, tt.want, summarize(ClassifyAll(tt.tool, json.RawMessage(tt.input))))
 		})
+	}
+}
+
+// TestClassifyAll_DirectArgvWordsAreLiteral pins that a direct argv word is
+// one argument, never shell syntax. Failure prevented: Codex's
+// {"command":["ox","query","#2340"]} is recorded with an empty query because
+// the joined line read "#2340" as a comment.
+func TestClassifyAll_DirectArgvWordsAreLiteral(t *testing.T) {
+	t.Parallel()
+
+	for _, q := range []string{"#2340", "a b", "it's", `say "hi"`, "x|y", "$HOME"} {
+		input, err := json.Marshal(map[string]any{"command": []string{"ox", "query", q, "--json"}})
+		require.NoError(t, err)
+		acts := ClassifyAll("local_shell", input)
+		require.Len(t, acts, 1, q)
+		assert.Equal(t, q, acts[0].Query)
+		act, ok := Classify("local_shell", input)
+		require.True(t, ok, q)
+		assert.Equal(t, q, act.Query)
 	}
 }

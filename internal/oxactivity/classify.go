@@ -192,7 +192,7 @@ func unwrapJSONStringLiteral(s string) string {
 }
 
 // argvCommand unwraps `bash -lc "<script>"` style argv into the script, and
-// otherwise joins argv words (none of which need re-quoting for classification).
+// otherwise joins argv words, quoting each that the tokenizer would split.
 func argvCommand(argv []string) string {
 	if len(argv) >= 3 {
 		switch path.Base(argv[0]) {
@@ -202,7 +202,22 @@ func argvCommand(argv []string) string {
 			}
 		}
 	}
-	return strings.Join(argv, " ")
+	quoted := make([]string, len(argv))
+	for i, w := range argv {
+		quoted[i] = shellQuote(w)
+	}
+	return strings.Join(quoted, " ")
+}
+
+var shellSafeRe = regexp.MustCompile(`^[A-Za-z0-9_./:=@%+,-]+$`)
+
+// shellQuote single-quotes w unless it is plainly one word, so a direct argv
+// word (`#2340`, `a b`, `x|y`) is read back as the one literal argument it is.
+func shellQuote(w string) string {
+	if shellSafeRe.MatchString(w) {
+		return w
+	}
+	return "'" + strings.ReplaceAll(w, "'", `'\''`) + "'"
 }
 
 // oxArgs finds the first real command in a shell line and, when it is ox,

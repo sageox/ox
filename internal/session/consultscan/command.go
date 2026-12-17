@@ -22,9 +22,14 @@ type shellWord struct {
 // lexShell splits a shell command into words and separators. It understands
 // single and double quotes and backslash escapes — enough to read the
 // arguments of an `ox` call — and nothing more (no expansion, no subshells).
-// An unterminated quote runs to the end of the command.
+// An unterminated quote runs to the end of the command. A here-document's
+// body (`<<EOF` … `EOF`) is data and yields no words.
 func lexShell(cmd string) []shellWord {
-	var words []shellWord
+	var (
+		words    []shellWord
+		heredocs []hereDoc // here-documents whose bodies start at the next newline
+		delimArg *hereDoc  // a bare `<<` whose delimiter is the next word
+	)
 	for i := 0; i < len(cmd); {
 		c := cmd[i]
 		switch {
@@ -37,6 +42,10 @@ func lexShell(cmd string) []shellWord {
 			i++
 		case '\n', ';':
 			words = append(words, shellWord{text: cmd[i : i+1], start: i, end: i + 1, sep: true})
+			if c == '\n' && len(heredocs) > 0 {
+				i = skipHereDocBodies(cmd, i, heredocs)
+				heredocs = nil
+			}
 			i++
 		case '&', '|':
 			j := i + 1
@@ -48,7 +57,8 @@ func lexShell(cmd string) []shellWord {
 		default:
 			start := i
 			var b strings.Builder
-			for i < len(cmd) && !isWordBreak(cmd[i]) {
+			// `&` right after `>`/`<` is part of the redirection (`2>&1`).
+			for i < len(cmd) && (!isWordBreak(cmd[i]) || cmd[i] == '&' && i > start && (cmd[i-1] == '>' || cmd[i-1] == '<')) {
 				switch cmd[i] {
 				case '"', '\'':
 					q := cmd[i]
@@ -74,10 +84,58 @@ func lexShell(cmd string) []shellWord {
 					i++
 				}
 			}
-			words = append(words, shellWord{text: b.String(), start: start, end: i})
+			text := b.String()
+			words = append(words, shellWord{text: text, start: start, end: i})
+			switch raw := cmd[start:i]; {
+			case delimArg != nil:
+				delimArg.delim = text
+				heredocs = append(heredocs, *delimArg)
+				delimArg = nil
+			case strings.HasPrefix(raw, "<<") && !strings.HasPrefix(raw, "<<<"):
+				d := hereDoc{delim: strings.TrimPrefix(text, "<<")}
+				if strings.HasPrefix(d.delim, "-") {
+					d.delim, d.stripTabs = d.delim[1:], true
+				}
+				if d.delim == "" {
+					delimArg = &d
+				} else {
+					heredocs = append(heredocs, d)
+				}
+			}
 		}
 	}
 	return words
+}
+
+// hereDoc is a pending here-document: its delimiter (quotes removed) and
+// whether `<<-` lets its lines, delimiter included, be tab-indented.
+type hereDoc struct {
+	delim     string
+	stripTabs bool
+}
+
+// skipHereDocBodies skips the bodies of docs, which start after the newline
+// at cmd[nl], and returns the index of the newline that ends the last
+// delimiter line (or the end of input when one is never closed).
+func skipHereDocBodies(cmd string, nl int, docs []hereDoc) int {
+	i := nl
+	for _, d := range docs {
+		for i < len(cmd) {
+			end := i + 1
+			for end < len(cmd) && cmd[end] != '\n' {
+				end++
+			}
+			line := strings.TrimRight(cmd[min(i+1, end):end], "\r")
+			if d.stripTabs {
+				line = strings.TrimLeft(line, "\t")
+			}
+			i = end
+			if line == d.delim {
+				break
+			}
+		}
+	}
+	return i
 }
 
 func isWordBreak(c byte) bool {
@@ -142,7 +200,7 @@ func atCommandPosition(words []shellWord, i int) bool {
 			operand = false
 		case commandPrefixWords[t] || isAssignmentWord(t):
 		case isRedirection(t):
-			operand = strings.Trim(t, "0123456789<>") == ""
+			operand = strings.Trim(strings.TrimLeft(t, "0123456789"), "<>&") == ""
 		default:
 			return false
 		}
