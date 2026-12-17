@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -50,7 +51,9 @@ func TestDaemon_DeadAgentQuiescesCaptureBeforeFinalizing(t *testing.T) {
 	ledgerPath := paths.LedgersDataDir(cfg.RepoID, cfg.Endpoint)
 	source := filepath.Join(home, ".codex", "sessions", "session.jsonl")
 	require.NoError(t, os.MkdirAll(filepath.Dir(source), 0700))
-	first := `{"timestamp":"2026-09-07T16:50:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Remember the initial Codex request."}]}}` + "\n"
+	// The session_meta line binds the transcript to this repository.
+	first := fmt.Sprintf(`{"type":"session_meta","payload":{"id":"session","cwd":%q}}`+"\n", projectRoot) +
+		`{"timestamp":"2026-09-07T16:50:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Remember the initial Codex request."}]}}` + "\n"
 	last := `{"timestamp":"2026-09-07T16:51:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Preserve the final Codex response."}]}}` + "\n"
 	require.NoError(t, os.WriteFile(source, []byte(first), 0600))
 	state, err := session.StartRecording(projectRoot, session.StartRecordingOptions{

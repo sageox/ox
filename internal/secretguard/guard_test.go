@@ -386,6 +386,60 @@ func TestDirectEnvPlaceholdersAndUnrelatedText(t *testing.T) {
 	}
 }
 
+// Session titles and summaries put a colon after "password" or "credentials"
+// with no credential behind it. Refusing that prose holds an ordinary session
+// back from the Ledger; the second half pins what must stay refused.
+func TestDirectEnvProseAfterPasswordColon(t *testing.T) {
+	for _, input := range []string{
+		"Reset password: explain the flow",
+		"Fix forgot password: send the email again",
+		"Rotating deploy credentials: traced the problem to its cause, made the fix",
+		"Password: Explain how the reset works",
+		"Reset password: handle expired links",
+		"# Credentials: document how each one rotates\nPlain notes",
+	} {
+		encoded, err := json.MarshalIndent(map[string]any{"title": input}, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, text := range []string{input, string(encoded)} {
+			if out, found := RedactText(text); out != text || len(found) != 0 {
+				t.Errorf("prose changed: %q -> %q (%v)", text, out, found)
+			}
+			if err := ValidateContent("meta.json", []byte(text)); err != nil {
+				t.Errorf("prose refused: %q: %v", text, err)
+			}
+		}
+	}
+	for _, tc := range []struct{ name, input, secret string }{
+		{"value ends the line", "password: fablefable\nthe next line", "fablefable"},
+		{"words that can follow a password", "password: fablefable on staging", "fablefable"},
+		{"a clause about the password", "password: fablefable that still works", "fablefable"},
+		{"second credential", "password: fablefable and user: bob", "fablefable"},
+		{"an article after the password", "password: fablefable the old one", "fablefable"},
+		{"an annotated password", "password: swordfish the current production login", "swordfish"},
+		{"a listed verb alone", "password: explain\nthe next line", "explain"},
+		{"digits", "password: fable99 the old one", "fable99"},
+		{"mixed case", "password: FableFable the old one", "FableFable"},
+		{"quoted", `password: "fablefable" the old one`, "fablefable"},
+		{"equals sign", "password=fablefable the old one", "fablefable"},
+		{"no space after the colon", "password:fablefable the old one", "fablefable"},
+		{"upper-case name", "PASSWORD: fablefable the old one", "fablefable"},
+		{"prefixed name", "db_password: fablefable the old one", "fablefable"},
+		{"flag", "--password: fablefable the old one", "fablefable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, found := RedactText(tc.input)
+			if strings.Contains(out, tc.secret) || !slices.Contains(found, "sensitive-env-value") {
+				t.Errorf("assignment not redacted: %q -> %q (%v)", tc.input, out, found)
+			}
+			if ValidateContent("raw.jsonl", []byte(tc.input)) == nil {
+				t.Errorf("publication accepted assignment: %q", tc.input)
+			}
+		})
+	}
+}
+
 func TestDirectEnvLeadingEqualsCredentialValues(t *testing.T) {
 	const secret = "opaqueLeadingEq93xY"
 	for _, input := range []string{
