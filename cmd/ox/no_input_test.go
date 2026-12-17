@@ -338,6 +338,7 @@ func TestNoInputCLI(t *testing.T) {
 			{name: "unborn", unborn: true},
 			{name: "unborn with explicit team", unborn: true, explicitTeam: true},
 			{name: "seed path blocked", unborn: true, explicitTeam: true, failure: "seed"},
+			{name: "config path blocked", unborn: true, explicitTeam: true, failure: "config"},
 			{name: "missing commit object", explicitTeam: true, failure: "fingerprint"},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
@@ -359,6 +360,9 @@ func TestNoInputCLI(t *testing.T) {
 				}
 				switch tt.failure {
 				case "seed":
+					// A folder where the seed commit writes its README.
+					require.NoError(t, os.MkdirAll(filepath.Join(repo, ".sageox", "README.md"), 0o700))
+				case "config":
 					require.NoError(t, os.WriteFile(filepath.Join(repo, ".sageox"), userContent, 0o600))
 				case "fingerprint":
 					ref, err := runIsolatedGit(t, repo, "symbolic-ref", "HEAD")
@@ -423,6 +427,8 @@ func TestNoInputCLI(t *testing.T) {
 				switch tt.failure {
 				case "seed":
 					assert.Contains(t, output, "failed to create initial commit")
+				case "config":
+					assert.Contains(t, output, "could not load project config")
 					blockedFile, err := os.ReadFile(filepath.Join(repo, ".sageox"))
 					require.NoError(t, err)
 					assert.Equal(t, userContent, blockedFile)
@@ -432,16 +438,21 @@ func TestNoInputCLI(t *testing.T) {
 					assert.Contains(t, output, "no teams available; create a team first")
 					assert.Contains(t, output, "omit --no-input")
 				}
-				assert.Positive(t, introspections.Load(), "fixture must reach authenticated initialization")
-				// An explicit --team missing from the empty list makes init re-fetch once.
-				wantRepoRequests := 1
-				if tt.explicitTeam {
-					wantRepoRequests = 2
+				if tt.failure == "config" {
+					assert.Zero(t, introspections.Load(), "an unsafe config path must stop init before it signs in")
+					assert.Zero(t, repoRequests.Load())
+				} else {
+					assert.Positive(t, introspections.Load(), "fixture must reach authenticated initialization")
+					// An explicit --team missing from the empty list makes init re-fetch once.
+					wantRepoRequests := 1
+					if tt.explicitTeam {
+						wantRepoRequests = 2
+					}
+					assert.EqualValues(t, wantRepoRequests, repoRequests.Load(), "fixture must reach the actual zero-team response")
 				}
-				assert.EqualValues(t, wantRepoRequests, repoRequests.Load(), "fixture must reach the actual zero-team response")
 				assert.Zero(t, registrations.Load(), "failed initialization must not register the project")
 				assert.False(t, config.IsInitialized(repo))
-				if tt.failure != "seed" {
+				if tt.failure != "config" {
 					assert.NoFileExists(t, filepath.Join(repo, ".sageox", "config.json"))
 					assert.NoFileExists(t, filepath.Join(repo, ".sageox", "README.md"))
 				}

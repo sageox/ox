@@ -1003,9 +1003,13 @@ func redactDirectEnv(text string, found, values map[string]bool) string {
 			continue
 		}
 		checkName := name
-		if m[2] > 0 && out[m[2]-1] == '-' {
+		isFlag := m[2] > 0 && out[m[2]-1] == '-'
+		if isFlag {
 			// Preserve protection for flags such as --token and --api-token.
 			checkName = strings.ReplaceAll(name, "-", "_")
+		}
+		if !isFlag && proseAfterName(name, sep, value, out[m[5]:]) {
+			continue
 		}
 		if !sensitiveName(checkName) || skipDirectEnv(name, sep, value) || unassigned(value) || markedInText(value) || isBenignJSDecl(out, m[0], name, value) || jsonRecord(matchLines(out, m[0], m[1])) {
 			continue
@@ -1015,6 +1019,26 @@ func redactDirectEnv(text string, found, values map[string]bool) string {
 		out = out[:m[0]] + name + "=" + replacement + out[m[1]:]
 	}
 	return out
+}
+
+// proseName is a credential word as a sentence spells it. An all-caps or
+// prefixed name (PASSWORD, db_password) is an assignment and never prose.
+var proseName = regexp.MustCompile(`^(?:[Pp]assw(?:or)?d|[Cc]redentials?)$`)
+
+// proseVerb is one plain word. Digits, punctuation, quotes and inner capitals
+// can all belong to a credential, so they stay sensitive.
+var proseVerb = regexp.MustCompile(`^[A-Z]?[a-z]+$`)
+
+// proseObject matches what follows a verb and does not follow a password. Words
+// that do ("on staging", "and user", "that works") are left out on purpose:
+// a letters-only password looks like a verb, so the next word decides.
+var proseObject = regexp.MustCompile(`^[ \t]+(?:the|an?|its|our|your|their|how|why|what|whether)[ \t]`)
+
+// proseAfterName reports a sentence such as "Reset password: explain the flow",
+// which session titles and summaries use and which assigns nothing.
+func proseAfterName(name, sep, value, rest string) bool {
+	return (sep == ": " || sep == ":\t") &&
+		proseName.MatchString(name) && proseVerb.MatchString(value) && proseObject.MatchString(rest)
 }
 
 func skipDirectEnv(name, sep, value string) bool {
