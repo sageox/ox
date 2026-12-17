@@ -156,6 +156,17 @@ func (m *SessionWatcherManager) codexSessionPath(t *testing.T, name string) stri
 	return filepath.Join(dir, name)
 }
 
+// codexSessionFile creates a Codex transcript holding only the session_meta
+// header that binds it to a fresh project root, and returns both. A watcher
+// refuses a Codex source with no such header, so fixtures start from this.
+func (m *SessionWatcherManager) codexSessionFile(t *testing.T, name string) (path, projectRoot string) {
+	t.Helper()
+	path = m.codexSessionPath(t, name)
+	projectRoot = t.TempDir()
+	require.NoError(t, os.WriteFile(path, []byte(codexMeta(projectRoot)), 0o644))
+	return path, projectRoot
+}
+
 // --- A. Lifecycle ---
 
 // A queued start can pass validation before CLI stop finishes under the raw lock.
@@ -349,11 +360,10 @@ func TestSessionWatcherManager_StartWatch_Idempotent(t *testing.T) {
 	defer mgr.StopAll()
 
 	dir := t.TempDir()
-	sessionFile := mgr.codexSessionPath(t, "session.jsonl")
-	require.NoError(t, os.WriteFile(sessionFile, []byte{}, 0644))
+	sessionFile, projectRoot := mgr.codexSessionFile(t, "session.jsonl")
 
 	writeRecordingState(t, filepath.Join(dir, recordingMarker), session.RecordingState{
-		WatchMode: "tail", AdapterName: "codex", SessionFile: sessionFile, ParentPID: os.Getpid(),
+		WatchMode: "tail", AdapterName: "codex", WorkspacePath: projectRoot, SessionFile: sessionFile, ParentPID: os.Getpid(),
 	})
 	err := mgr.StartWatch("test-session", sessionFile, "codex", "/ledger", dir)
 	require.NoError(t, err)
@@ -421,11 +431,10 @@ func TestSessionWatcherManager_StopWatch_RemovesWatcher(t *testing.T) {
 	defer mgr.StopAll()
 
 	dir := t.TempDir()
-	sessionFile := mgr.codexSessionPath(t, "session.jsonl")
-	require.NoError(t, os.WriteFile(sessionFile, []byte{}, 0644))
+	sessionFile, projectRoot := mgr.codexSessionFile(t, "session.jsonl")
 
 	writeRecordingState(t, filepath.Join(dir, recordingMarker), session.RecordingState{
-		WatchMode: "tail", AdapterName: "codex", SessionFile: sessionFile, ParentPID: os.Getpid(),
+		WatchMode: "tail", AdapterName: "codex", WorkspacePath: projectRoot, SessionFile: sessionFile, ParentPID: os.Getpid(),
 	})
 	require.NoError(t, mgr.StartWatch("s1", sessionFile, "codex", "/ledger", dir))
 	assert.Len(t, mgr.ActiveSessions(), 1)
@@ -453,12 +462,11 @@ func TestSessionWatcherManager_StopAll_CleansUp(t *testing.T) {
 
 	dir := t.TempDir()
 	for _, name := range []string{"s1", "s2", "s3"} {
-		f := mgr.codexSessionPath(t, name+".jsonl")
-		require.NoError(t, os.WriteFile(f, []byte{}, 0644))
+		f, projectRoot := mgr.codexSessionFile(t, name+".jsonl")
 		cachePath := filepath.Join(dir, name)
 		require.NoError(t, os.MkdirAll(cachePath, 0700))
 		writeRecordingState(t, filepath.Join(cachePath, recordingMarker), session.RecordingState{
-			WatchMode: "tail", AdapterName: "codex", SessionFile: f, ParentPID: os.Getpid(),
+			WatchMode: "tail", AdapterName: "codex", WorkspacePath: projectRoot, SessionFile: f, ParentPID: os.Getpid(),
 		})
 		require.NoError(t, mgr.StartWatch(name, f, "codex", "/ledger", cachePath))
 	}
@@ -535,13 +543,13 @@ func TestSessionWatcherManager_DetectAndRestart_FindsTailRecordings(t *testing.T
 	sessionDir := filepath.Join(sessionsDir, "2026-03-31T10-00-test")
 	require.NoError(t, os.MkdirAll(sessionDir, 0755))
 
-	sessionFile := mgr.codexSessionPath(t, "agent-session.jsonl")
-	require.NoError(t, os.WriteFile(sessionFile, []byte{}, 0644))
+	sessionFile, projectRoot := mgr.codexSessionFile(t, "agent-session.jsonl")
 
 	state := session.RecordingState{
-		WatchMode:   "tail",
-		AdapterName: "codex",
-		SessionFile: sessionFile,
+		WatchMode:     "tail",
+		AdapterName:   "codex",
+		WorkspacePath: projectRoot,
+		SessionFile:   sessionFile,
 	}
 	data, _ := json.Marshal(state)
 	require.NoError(t, os.WriteFile(filepath.Join(sessionDir, ".recording.json"), data, 0644))
@@ -744,13 +752,13 @@ func TestSessionWatcherManager_DetectAndRestart_SkipsAlreadyWatched(t *testing.T
 	sessionDir := filepath.Join(sessionsDir, "active-session")
 	require.NoError(t, os.MkdirAll(sessionDir, 0755))
 
-	sessionFile := mgr.codexSessionPath(t, "session.jsonl")
-	require.NoError(t, os.WriteFile(sessionFile, []byte{}, 0644))
+	sessionFile, projectRoot := mgr.codexSessionFile(t, "session.jsonl")
 
 	state := session.RecordingState{
-		WatchMode:   "tail",
-		AdapterName: "codex",
-		SessionFile: sessionFile,
+		WatchMode:     "tail",
+		AdapterName:   "codex",
+		WorkspacePath: projectRoot,
+		SessionFile:   sessionFile,
 	}
 	data, _ := json.Marshal(state)
 	require.NoError(t, os.WriteFile(filepath.Join(sessionDir, ".recording.json"), data, 0644))
@@ -801,16 +809,19 @@ func TestSessionWatcherManager_DetectAndRestart_CatchUpFromPersistedOffset(t *te
 	// create a Codex session file with two entries:
 	// entry1 (already processed before daemon crash) + entry2 (written while daemon was down)
 	sessionFile := mgr.codexSessionPath(t, "codex-session.jsonl")
+	projectRoot := t.TempDir()
+	meta := codexMeta(projectRoot)
 	entry1 := `{"timestamp":"2026-03-31T10:00:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"first message"}]}}` + "\n"
 	entry2 := `{"timestamp":"2026-03-31T10:01:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"second message"}]}}` + "\n"
-	require.NoError(t, os.WriteFile(sessionFile, []byte(entry1+entry2), 0644))
+	require.NoError(t, os.WriteFile(sessionFile, []byte(meta+entry1+entry2), 0644))
 
 	// set SourceOffset to after entry1 (simulating daemon crashed after processing entry1)
 	state := session.RecordingState{
-		WatchMode:    "tail",
-		AdapterName:  "codex",
-		SessionFile:  sessionFile,
-		SourceOffset: int64(len(entry1)), // entry2 is the unprocessed part
+		WatchMode:     "tail",
+		AdapterName:   "codex",
+		WorkspacePath: projectRoot,
+		SessionFile:   sessionFile,
+		SourceOffset:  int64(len(meta) + len(entry1)), // entry2 is the unprocessed part
 	}
 	data, _ := json.Marshal(state)
 	require.NoError(t, os.WriteFile(filepath.Join(sessionDir, ".recording.json"), data, 0644))
@@ -879,15 +890,17 @@ func TestSessionWatcherManager_WritePath_RedactsCredentials(t *testing.T) {
 	bearerLine := `Authorization: Bearer ya29.thisIsATokenValue1234567890abc`
 
 	sessionFile := mgr.codexSessionPath(t, "session.jsonl")
+	projectRoot := t.TempDir()
 	entry1 := `aws_access_key_id=` + awsCanary + "\n"
 	entry2 := gitlabCanary + " " + bearerLine + "\n"
 	require.NoError(t, os.WriteFile(sessionFile, []byte(entry1+entry2), 0644))
 
 	state := session.RecordingState{
-		WatchMode:    "tail",
-		AdapterName:  "codex",
-		SessionFile:  sessionFile,
-		SourceOffset: 0, // catch-up from start of file
+		WatchMode:     "tail",
+		AdapterName:   "codex",
+		WorkspacePath: projectRoot,
+		SessionFile:   sessionFile,
+		SourceOffset:  0, // catch-up from start of file
 	}
 	// SourceOffset of 0 means runWatcher's catch-up block is skipped — but we
 	// want the canary entries to flow through the SAME redactor path. To force
@@ -899,8 +912,9 @@ func TestSessionWatcherManager_WritePath_RedactsCredentials(t *testing.T) {
 	// Instead: pre-populate offset such that catch-up reads from 0 by setting
 	// offset to 1 (>0 so catch-up branch runs) and rely on the fact that the
 	// testAdapter's ReadFromOffset seeks to that byte and reads forward. Use a
-	// dummy first character to absorb the offset.
-	preamble := "X"
+	// session_meta header to absorb the offset; the header also binds the
+	// transcript to the recording repository.
+	preamble := codexMeta(projectRoot)
 	require.NoError(t, os.WriteFile(sessionFile, []byte(preamble+entry1+entry2), 0644))
 	state.SourceOffset = int64(len(preamble))
 	data, _ := json.Marshal(state)
@@ -965,16 +979,18 @@ func TestSessionWatcherManager_WritePath_WholeOutputRedactsAwsSso(t *testing.T) 
 	// test asserts the regex backstop on raw Content fields (which the
 	// generic adapter populates with the full JSON line).
 	canarySecret := "ASIATESTTESTTESTTEST"
-	preamble := "X"
+	projectRoot := t.TempDir()
+	preamble := codexMeta(projectRoot)
 	awsLine := `aws_credentials="ASIATESTTESTTESTTEST + wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"` + "\n"
 	sessionFile := mgr.codexSessionPath(t, "session.jsonl")
 	require.NoError(t, os.WriteFile(sessionFile, []byte(preamble+awsLine), 0644))
 
 	state := session.RecordingState{
-		WatchMode:    "tail",
-		AdapterName:  "codex",
-		SessionFile:  sessionFile,
-		SourceOffset: int64(len(preamble)),
+		WatchMode:     "tail",
+		AdapterName:   "codex",
+		WorkspacePath: projectRoot,
+		SessionFile:   sessionFile,
+		SourceOffset:  int64(len(preamble)),
 	}
 	data, _ := json.Marshal(state)
 	require.NoError(t, os.WriteFile(filepath.Join(sessionDir, ".recording.json"), data, 0644))
@@ -1009,10 +1025,9 @@ func TestSessionWatcherManager_LiveTail_RedactsCredentials(t *testing.T) {
 	defer mgr.StopAll()
 
 	cacheDir := t.TempDir()
-	sessionFile := mgr.codexSessionPath(t, "session.jsonl")
-	require.NoError(t, os.WriteFile(sessionFile, []byte{}, 0644))
+	sessionFile, projectRoot := mgr.codexSessionFile(t, "session.jsonl")
 
-	state := session.RecordingState{WatchMode: "tail", EntryCount: 0}
+	state := session.RecordingState{WatchMode: "tail", EntryCount: 0, WorkspacePath: projectRoot}
 	recData, _ := json.Marshal(state)
 	require.NoError(t, os.WriteFile(filepath.Join(cacheDir, ".recording.json"), recData, 0644))
 
@@ -1082,11 +1097,10 @@ func TestSessionWatcherManager_LiveTail_EntryCountLinear(t *testing.T) {
 	defer mgr.StopAll()
 
 	dir := t.TempDir()
-	sessionFile := mgr.codexSessionPath(t, "session.jsonl")
-	require.NoError(t, os.WriteFile(sessionFile, []byte{}, 0644))
+	sessionFile, projectRoot := mgr.codexSessionFile(t, "session.jsonl")
 
 	// write initial .recording.json with EntryCount=0
-	state := session.RecordingState{WatchMode: "tail", EntryCount: 0}
+	state := session.RecordingState{WatchMode: "tail", EntryCount: 0, WorkspacePath: projectRoot}
 	recData, _ := json.Marshal(state)
 	recPath := filepath.Join(dir, ".recording.json")
 	require.NoError(t, os.WriteFile(recPath, recData, 0644))
@@ -1248,10 +1262,9 @@ func TestSessionWatcherManager_Cleanup_StopsStopped(t *testing.T) {
 	defer mgr.StopAll()
 
 	dir := t.TempDir()
-	sessionFile := mgr.codexSessionPath(t, "session.jsonl")
-	require.NoError(t, os.WriteFile(sessionFile, []byte{}, 0644))
+	sessionFile, projectRoot := mgr.codexSessionFile(t, "session.jsonl")
 	writeRecordingState(t, filepath.Join(dir, recordingMarker), session.RecordingState{
-		WatchMode: "tail", AdapterName: "codex", SessionFile: sessionFile, ParentPID: os.Getpid(),
+		WatchMode: "tail", AdapterName: "codex", WorkspacePath: projectRoot, SessionFile: sessionFile, ParentPID: os.Getpid(),
 	})
 	require.NoError(t, mgr.StartWatch("s1", sessionFile, "codex", "/ledger", dir))
 
@@ -1280,10 +1293,9 @@ func TestSessionWatcherManager_Cleanup_StopsOrphaned(t *testing.T) {
 	defer mgr.StopAll()
 
 	dir := t.TempDir()
-	sessionFile := mgr.codexSessionPath(t, "session.jsonl")
-	require.NoError(t, os.WriteFile(sessionFile, []byte{}, 0644))
+	sessionFile, projectRoot := mgr.codexSessionFile(t, "session.jsonl")
 	writeRecordingState(t, filepath.Join(dir, recordingMarker), session.RecordingState{
-		WatchMode: "tail", AdapterName: "codex", SessionFile: sessionFile, ParentPID: os.Getpid(),
+		WatchMode: "tail", AdapterName: "codex", WorkspacePath: projectRoot, SessionFile: sessionFile, ParentPID: os.Getpid(),
 	})
 	require.NoError(t, mgr.StartWatch("s1", sessionFile, "codex", "/ledger", dir))
 
@@ -1307,10 +1319,9 @@ func TestSessionWatcherManager_Cleanup_SkipsCorruptRecording(t *testing.T) {
 	mgr := newTestWatcherManager(t)
 
 	dir := t.TempDir()
-	sessionFile := mgr.codexSessionPath(t, "session.jsonl")
-	require.NoError(t, os.WriteFile(sessionFile, []byte{}, 0644))
+	sessionFile, projectRoot := mgr.codexSessionFile(t, "session.jsonl")
 	writeRecordingState(t, filepath.Join(dir, recordingMarker), session.RecordingState{
-		WatchMode: "tail", AdapterName: "codex", SessionFile: sessionFile, ParentPID: os.Getpid(),
+		WatchMode: "tail", AdapterName: "codex", WorkspacePath: projectRoot, SessionFile: sessionFile, ParentPID: os.Getpid(),
 	})
 	require.NoError(t, mgr.StartWatch("s1", sessionFile, "codex", "/ledger", dir))
 	require.Eventually(t, func() bool {
@@ -1373,15 +1384,17 @@ func TestSessionWatcherManager_DetectAndRestart_OffsetBeyondEOF(t *testing.T) {
 
 	// small session file — only a few bytes
 	sessionFile := mgr.codexSessionPath(t, "small-session.jsonl")
-	smallContent := `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}}` + "\n"
+	projectRoot := t.TempDir()
+	smallContent := codexMeta(projectRoot) + `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}}` + "\n"
 	require.NoError(t, os.WriteFile(sessionFile, []byte(smallContent), 0644))
 
 	// persisted offset way beyond actual file size
 	state := session.RecordingState{
-		WatchMode:    "tail",
-		AdapterName:  "codex",
-		SessionFile:  sessionFile,
-		SourceOffset: 99999,
+		WatchMode:     "tail",
+		AdapterName:   "codex",
+		WorkspacePath: projectRoot,
+		SessionFile:   sessionFile,
+		SourceOffset:  99999,
 	}
 	data, _ := json.Marshal(state)
 	require.NoError(t, os.WriteFile(filepath.Join(sessionDir, ".recording.json"), data, 0644))
@@ -1417,14 +1430,14 @@ func TestSessionWatcherManager_CatchUpReadFailure_LiveTailStillStarts(t *testing
 	// SourceOffset > 0 means catch-up read will try to read from a position
 	// that has no data — the ReadFromOffset call will either return an error
 	// or return zero entries, but the watcher should still start
-	sessionFile := mgr.codexSessionPath(t, "session.jsonl")
-	require.NoError(t, os.WriteFile(sessionFile, []byte{}, 0644))
+	sessionFile, projectRoot := mgr.codexSessionFile(t, "session.jsonl")
 
 	state := session.RecordingState{
-		WatchMode:    "tail",
-		AdapterName:  "codex",
-		SessionFile:  sessionFile,
-		SourceOffset: 5000, // points beyond EOF of empty file
+		WatchMode:     "tail",
+		AdapterName:   "codex",
+		WorkspacePath: projectRoot,
+		SessionFile:   sessionFile,
+		SourceOffset:  5000, // points beyond EOF of empty file
 	}
 	data, _ := json.Marshal(state)
 	require.NoError(t, os.WriteFile(filepath.Join(sessionDir, ".recording.json"), data, 0644))
@@ -1451,11 +1464,10 @@ func TestSessionWatcherManager_PersistOffset_MissingRecordingJSON(t *testing.T) 
 	mgr := newTestWatcherManager(t)
 
 	dir := t.TempDir()
-	sessionFile := mgr.codexSessionPath(t, "session.jsonl")
-	require.NoError(t, os.WriteFile(sessionFile, []byte{}, 0644))
+	sessionFile, projectRoot := mgr.codexSessionFile(t, "session.jsonl")
 
 	// write a valid .recording.json so StartWatch succeeds
-	state := session.RecordingState{WatchMode: "tail", AdapterName: "codex", SessionFile: sessionFile}
+	state := session.RecordingState{WatchMode: "tail", AdapterName: "codex", WorkspacePath: projectRoot, SessionFile: sessionFile}
 	recData, _ := json.Marshal(state)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, ".recording.json"), recData, 0644))
 
@@ -1496,11 +1508,10 @@ func TestSessionWatcherManager_PersistOffset_CorruptRecordingJSON(t *testing.T) 
 	mgr := newTestWatcherManager(t)
 
 	dir := t.TempDir()
-	sessionFile := mgr.codexSessionPath(t, "session.jsonl")
-	require.NoError(t, os.WriteFile(sessionFile, []byte{}, 0644))
+	sessionFile, projectRoot := mgr.codexSessionFile(t, "session.jsonl")
 
 	// write a valid .recording.json so StartWatch succeeds
-	state := session.RecordingState{WatchMode: "tail", AdapterName: "codex", SessionFile: sessionFile}
+	state := session.RecordingState{WatchMode: "tail", AdapterName: "codex", WorkspacePath: projectRoot, SessionFile: sessionFile}
 	recData, _ := json.Marshal(state)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, ".recording.json"), recData, 0644))
 

@@ -225,8 +225,10 @@ func e2eTitleFor(prompt string) string {
 
 func e2eSummaryFor(prompt string) string {
 	out, _ := json.Marshal(map[string]any{
-		"title":       e2eTitleFor(prompt),
-		"summary":     e2eTitleFor(prompt) + ": traced the problem to its cause, made the fix, and confirmed it with a test run.",
+		"title": e2eTitleFor(prompt),
+		// not "<title>: ...": a title ending in a word like "credentials" would read as a
+		// bare credential assignment and hold the import on its own summary
+		"summary":     e2eTitleFor(prompt) + " - traced the problem to its cause, made the fix, and confirmed it with a test run.",
 		"key_actions": []string{"Reproduced the problem", "Found the cause", "Verified the fix"},
 		"outcome":     "success",
 	})

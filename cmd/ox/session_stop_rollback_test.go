@@ -17,6 +17,7 @@ import (
 	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
+	"github.com/sageox/ox/pkg/adapterruntime"
 	"github.com/stretchr/testify/require"
 )
 
@@ -254,9 +255,10 @@ func TestCacheOnlyRecoveryKeepsARecordingThatOwesItsTail(t *testing.T) {
 	t.Run("refused, the recording kept, then the daemon recovers the tail", func(t *testing.T) {
 		projectRoot, sourceFile, inst, sessionPath := stoppedWithTheTranscriptGone(t)
 
+		// A Codex transcript that is gone cannot prove the cache belongs to this
+		// repository, so recovery refuses before it reaches the owed-tail check.
 		err := runAgentSessionRecover(inst)
-		require.ErrorContains(t, err, "still owes turns")
-		require.ErrorContains(t, err, "--abandon-unread-tail")
+		require.ErrorIs(t, err, adapterruntime.ErrUnboundSource)
 		kept, loadErr := session.LoadRecordingStateForAgent(projectRoot, inst.AgentID)
 		require.NoError(t, loadErr)
 		require.NotNil(t, kept, "the marker is kept")
@@ -267,14 +269,18 @@ func TestCacheOnlyRecoveryKeepsARecordingThatOwesItsTail(t *testing.T) {
 		require.Equal(t, []string{"captured turn", "pre-pause turn"}, rawContents(t, filepath.Join(sessionPath, "raw.jsonl")))
 	})
 
-	t.Run("an explicit opt-in publishes the prefix and gives the tail up", func(t *testing.T) {
+	// Giving the tail up never overrides source binding: with the Codex
+	// transcript gone nothing proves the prefix is this repository's, so the
+	// opt-in publishes nothing and the recording is kept.
+	t.Run("an explicit opt-in does not publish a prefix whose transcript is gone", func(t *testing.T) {
 		projectRoot, _, inst, sessionPath := stoppedWithTheTranscriptGone(t)
 		abandonUnreadTail = true
 		t.Cleanup(func() { abandonUnreadTail = false })
 
-		captureStdoutForPlanCLI(t, func() { require.NoError(t, runAgentSessionRecover(inst)) })
+		err := runAgentSessionRecover(inst)
 
-		require.False(t, session.IsRecordingForAgent(projectRoot, inst.AgentID))
+		require.ErrorIs(t, err, adapterruntime.ErrUnboundSource)
+		require.True(t, session.IsRecordingForAgent(projectRoot, inst.AgentID), "the recording is kept")
 		require.Equal(t, []string{"captured turn"}, rawContents(t, filepath.Join(sessionPath, "raw.jsonl")))
 	})
 }

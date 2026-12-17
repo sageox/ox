@@ -359,7 +359,11 @@ func TestNoInputCLI(t *testing.T) {
 				}
 				switch tt.failure {
 				case "seed":
-					require.NoError(t, os.WriteFile(filepath.Join(repo, ".sageox"), userContent, 0o600))
+					// A directory where the seed README belongs makes the write fail.
+					// A file at .sageox itself no longer gets this far: init refuses
+					// an unsafe .sageox before it touches the repository.
+					require.NoError(t, os.MkdirAll(filepath.Join(repo, ".sageox", "README.md"), 0o700))
+					require.NoError(t, os.WriteFile(filepath.Join(repo, ".sageox", "README.md", "notes.txt"), userContent, 0o600))
 				case "fingerprint":
 					ref, err := runIsolatedGit(t, repo, "symbolic-ref", "HEAD")
 					require.NoError(t, err)
@@ -423,7 +427,7 @@ func TestNoInputCLI(t *testing.T) {
 				switch tt.failure {
 				case "seed":
 					assert.Contains(t, output, "failed to create initial commit")
-					blockedFile, err := os.ReadFile(filepath.Join(repo, ".sageox"))
+					blockedFile, err := os.ReadFile(filepath.Join(repo, ".sageox", "README.md", "notes.txt"))
 					require.NoError(t, err)
 					assert.Equal(t, userContent, blockedFile)
 				case "fingerprint":

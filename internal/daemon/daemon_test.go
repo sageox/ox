@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -52,7 +53,9 @@ func TestDaemon_DeadAgentQuiescesCaptureBeforeFinalizing(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(source), 0700))
 	first := `{"timestamp":"2026-09-07T16:50:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Remember the initial Codex request."}]}}` + "\n"
 	last := `{"timestamp":"2026-09-07T16:51:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Preserve the final Codex response."}]}}` + "\n"
-	require.NoError(t, os.WriteFile(source, []byte(first), 0600))
+	// Codex binds a transcript to the recording only through its leading session_meta.
+	meta := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":\"dead-capture\",\"cwd\":%q}}\n", projectRoot)
+	require.NoError(t, os.WriteFile(source, []byte(meta+first), 0600))
 	state, err := session.StartRecording(projectRoot, session.StartRecordingOptions{
 		AgentID: "OxDeadCapture", AdapterName: "codex", SessionFile: source,
 		WorkspacePath: projectRoot, ParentPID: os.Getpid(), WatchMode: "tail",
@@ -79,7 +82,7 @@ func TestDaemon_DeadAgentQuiescesCaptureBeforeFinalizing(t *testing.T) {
 	require.Eventually(t, func() bool {
 		data, readErr := os.ReadFile(recPath)
 		var current session.RecordingState
-		return readErr == nil && json.Unmarshal(data, &current) == nil && current.SourceOffset == int64(len(first))
+		return readErr == nil && json.Unmarshal(data, &current) == nil && current.SourceOffset == int64(len(meta)+len(first))
 	}, 5*time.Second, 10*time.Millisecond, "capture must own the raw writer before process death")
 	data, err := os.ReadFile(recPath)
 	require.NoError(t, err)

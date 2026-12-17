@@ -20,12 +20,18 @@ import (
 // it commits. It returns what the tests need to replace the transcript.
 func pinnedOwedTail(t *testing.T, adapter *tailAdapter) (ledgerPath, recPath, rawPath, transcript string, at func(int) time.Time) {
 	t.Helper()
-	ledgerPath, recPath, rawPath, transcript = owedTailRecording(t, "codex", adapter, false)
+	return pinnedOwedTailFor(t, "codex", adapter)
+}
+
+// pinnedOwedTailFor is pinnedOwedTail for any adapter's recording.
+func pinnedOwedTailFor(t *testing.T, adapterName string, adapter *tailAdapter) (ledgerPath, recPath, rawPath, transcript string, at func(int) time.Time) {
+	t.Helper()
+	ledgerPath, recPath, rawPath, transcript = owedTailRecording(t, adapterName, adapter, false)
 	state, err := session.ReadRecordingStateFile(filepath.Dir(recPath))
 	require.NoError(t, err)
 	at = func(i int) time.Time { return state.StartedAt.Add(time.Duration(i) * time.Minute) }
 	var raw bytes.Buffer
-	raw.WriteString(`{"_meta":{"agent_type":"codex"}}` + "\n")
+	raw.WriteString(`{"_meta":{"agent_type":"` + adapterName + `"}}` + "\n")
 	for i := 1; i <= 5; i++ {
 		fmt.Fprintf(&raw, "{\"type\":\"user\",\"content\":\"turn %d\",\"seq\":%d,\"ts\":%q}\n", i, i-1, at(i).Format(time.RFC3339Nano))
 	}

@@ -66,7 +66,9 @@ func TestSessionWatchStart_CapturesInRecordingCache(t *testing.T) {
 			const turn = `{"timestamp":%q,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":%q}]}}` + "\n"
 			rollout := fmt.Sprintf(turn, state.StartedAt.Add(-time.Second).Format(time.RFC3339Nano), "Private turn before recording.") +
 				fmt.Sprintf(turn, state.StartedAt.Add(time.Second).Format(time.RFC3339Nano), "Capture this Codex session through IPC.")
-			require.NoError(t, os.WriteFile(source, []byte(rollout), 0o600))
+			// Codex binds a transcript to the recording only through its leading session_meta.
+			meta := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":\"ipc-watch\",\"cwd\":%q}}\n", projectRoot)
+			require.NoError(t, os.WriteFile(source, []byte(meta+rollout), 0o600))
 			sessionName := filepath.Base(state.SessionPath)
 			require.Equal(t, filepath.Join(ledgerPath, ".sageox", "cache", "sessions", sessionName), state.SessionPath)
 			rawPath := filepath.Join(state.SessionPath, "raw.jsonl")

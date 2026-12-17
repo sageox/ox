@@ -203,11 +203,15 @@ func TestSessionCapture_UploadsNativeEntries(t *testing.T) {
 
 				firstBatch, lastBatch := tc.firstBatch, tc.lastBatch
 				var sourceContent string
+				if tc.name == "codex" {
+					// a Codex transcript binds to the recording repo by its leading session_meta
+					sourceContent = codexMeta(projectRoot)
+				}
 				wantEntries := tc.entryCount
 				stream := tc.name == "codex" && mode.name == "finalize"
 				if stream {
 					// A resumed thread includes turns from before recording began.
-					sourceContent = `{"type":"response_item","timestamp":"2020-01-01T00:00:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"previous private turn"}]}}` + "\n"
+					sourceContent += `{"type":"response_item","timestamp":"2020-01-01T00:00:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"previous private turn"}]}}` + "\n"
 					// A call started before recording can finish after it begins.
 					sourceContent += `{"type":"response_item","timestamp":"2020-01-01T00:00:01Z","payload":{"type":"custom_tool_call","name":"functions.exec","input":"private command","call_id":"before"}}` + "\n"
 					firstBatch = `{"type":"response_item","timestamp":"STAMP","payload":{"type":"custom_tool_call_output","output":"new result","call_id":"before"}}` + "\n" + firstBatch

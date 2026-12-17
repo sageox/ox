@@ -178,15 +178,20 @@ func TestARestartedWatcherReconcilesAReplacedTranscript(t *testing.T) {
 
 // A watcher whose cursor cannot be checked against the transcript reads
 // nothing from it, at catch-up or on any poll, and writes nothing.
+//
+// The recording is for an adapter with no source-binding check: Codex's
+// binding reads the transcript's first line before a watcher starts, so an
+// unreadable Codex transcript is refused there and never reaches the cursor
+// check this test is about.
 func TestAWatcherThatCannotCheckItsCursorReadsNothing(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: fsnotify watcher test")
 	}
 	adapter := &tailAdapter{}
-	ledgerPath, recPath, rawPath, transcript, _ := pinnedOwedTail(t, adapter)
+	ledgerPath, recPath, rawPath, transcript, _ := pinnedOwedTailFor(t, "aider", adapter)
 	home, err := os.UserHomeDir()
 	require.NoError(t, err)
-	root := filepath.Join(home, ".codex", "sessions")
+	root := filepath.Join(home, ".sageox", "cache", "sessions")
 	require.NoError(t, os.MkdirAll(root, 0o755))
 	moved := filepath.Join(root, filepath.Base(transcript))
 	require.NoError(t, os.Remove(transcript))
