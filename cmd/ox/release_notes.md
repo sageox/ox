@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Sessions record in Claude Code, and commits get their `SageOx-Session` link, when ox is installed in `~/.local/bin` but your AI coding tool's PATH doesn't include it. In a repo set up with an older ox, run `ox doctor --fix` once to update its hooks.
+
 ## [0.30.2] - 2026-12-17
 
 Publish Attest runs that test each scenario on several devices, and get ox's status line in Antigravity without editing its settings yourself.

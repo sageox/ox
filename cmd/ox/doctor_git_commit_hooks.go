@@ -31,21 +31,38 @@ func checkGitCommitHooks(fix bool) checkResult {
 	}
 
 	missing := missingGitHooks(gitRoot)
+	outdated := outdatedGitHooks(gitRoot)
 	var names []string
 	for _, spec := range allHookSpecs() {
 		names = append(names, spec.name)
 	}
 	installedMessage := strings.Join(names, ", ") + " hooks installed"
-	if len(missing) == 0 {
+	if len(missing) == 0 && len(outdated) == 0 {
 		return PassedCheck("Git commit hooks", installedMessage)
 	}
 
 	if fix {
+		if err := updateGitHooks(gitRoot); err != nil {
+			return FailedCheck("Git commit hooks", "repair failed", err.Error())
+		}
 		if err := InstallGitHooks(gitRoot); err != nil {
 			return FailedCheck("Git commit hooks", "repair failed", err.Error())
 		}
-		// name what the repair added, so a fixed run reads differently from a clean one
-		return PassedCheck("Git commit hooks", "installed "+hookNames(missing))
+		// name what the repair did, so a fixed run reads differently from a clean one
+		var done []string
+		if len(missing) > 0 {
+			done = append(done, "installed "+hookNames(missing))
+		}
+		if len(outdated) > 0 {
+			done = append(done, "updated "+hookNames(outdated))
+		}
+		return PassedCheck("Git commit hooks", strings.Join(done, "; "))
+	}
+
+	if len(missing) == 0 {
+		return WarningCheck("Git commit hooks",
+			hookNames(outdated)+" out of date",
+			"An older ox wrote them, and they run ox only when it is on PATH. Run `ox doctor --fix` to update")
 	}
 
 	return FailedCheck("Git commit hooks",
