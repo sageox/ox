@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/sageox/ox/internal/daemon/agentwork"
 	"io"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
+	"github.com/sageox/ox/pkg/adapterruntime"
 	"github.com/stretchr/testify/require"
 )
 
@@ -44,6 +46,21 @@ func appendCodexAt(t *testing.T, sessionPath, role, content string, when time.Ti
 // an uncaptured turn from before a real `session pause`, and the instance.
 func pausedCodexRecording(t *testing.T) (projectRoot, sourceFile, rawPath string, inst *agentinstance.Instance) {
 	t.Helper()
+	return pausedRecordingOf(t, &testCodexAdapter{})
+}
+
+// unboundAdapter reads the Codex fixture under the name of a coworker whose
+// transcripts carry no repository binding, so a missing one can still be
+// recovered from the cache.
+type unboundAdapter struct{ testCodexAdapter }
+
+func (a *unboundAdapter) Name() string { return "droid" }
+
+func pausedRecordingOf(t *testing.T, adapter interface {
+	adapters.Adapter
+	adapters.IncrementalReader
+}) (projectRoot, sourceFile, rawPath string, inst *agentinstance.Instance) {
+	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 	t.Setenv("OX_XDG_DISABLE", "")
@@ -53,13 +70,20 @@ func pausedCodexRecording(t *testing.T) (projectRoot, sourceFile, rawPath string
 	previousCfg := cfg
 	cfg = &config.Config{Text: true}
 	t.Cleanup(func() { cfg = previousCfg })
-	adapter := &testCodexAdapter{}
 	adapters.Register(adapter)
-	t.Cleanup(func() { adapters.Unregister("codex") })
+	t.Cleanup(func() { adapters.Unregister(adapter.Name()) })
 	sourceFile = writeCodexSessionFile(t, os.Getenv("HOME"), projectRoot)
-	inst = &agentinstance.Instance{AgentID: "OxPaused", AgentType: "codex"}
+	if adapter.Name() == "droid" {
+		// recovery reads a transcript only from under its own adapter's root
+		dir := filepath.Join(os.Getenv("HOME"), ".factory", "sessions")
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		moved := filepath.Join(dir, filepath.Base(sourceFile))
+		require.NoError(t, os.Rename(sourceFile, moved))
+		sourceFile = moved
+	}
+	inst = &agentinstance.Instance{AgentID: "OxPaused", AgentType: adapter.Name()}
 	state, err := session.StartRecording(projectRoot, session.StartRecordingOptions{
-		AgentID: inst.AgentID, AdapterName: "codex", SessionFile: sourceFile,
+		AgentID: inst.AgentID, AdapterName: adapter.Name(), SessionFile: sourceFile,
 		WorkspacePath: projectRoot, WatchMode: "tail", ParentPID: os.Getpid(),
 	})
 	require.NoError(t, err)
@@ -243,7 +267,7 @@ func TestResumeAfterAFailedStopRefusesAndStartRecordsAgain(t *testing.T) {
 // coworker may explicitly give the tail up; otherwise the daemon finishes it.
 func TestCacheOnlyRecoveryKeepsARecordingThatOwesItsTail(t *testing.T) {
 	stoppedWithTheTranscriptGone := func(t *testing.T) (projectRoot, sourceFile string, inst *agentinstance.Instance, sessionPath string) {
-		projectRoot, sourceFile, _, inst = pausedCodexRecording(t)
+		projectRoot, sourceFile, _, inst = pausedRecordingOf(t, &unboundAdapter{})
 		state, err := session.LoadRecordingStateForAgent(projectRoot, inst.AgentID)
 		require.NoError(t, err)
 		require.NoError(t, os.Rename(sourceFile, sourceFile+".unavailable"))
@@ -277,6 +301,36 @@ func TestCacheOnlyRecoveryKeepsARecordingThatOwesItsTail(t *testing.T) {
 		require.False(t, session.IsRecordingForAgent(projectRoot, inst.AgentID))
 		require.Equal(t, []string{"captured turn"}, rawContents(t, filepath.Join(sessionPath, "raw.jsonl")))
 	})
+}
+
+// A Codex transcript binds its recording to a repository, so with the
+// transcript gone nothing proves who owns the captured turns. Giving the tail
+// up does not answer that: the cache stays on this machine, unquarantined, and
+// the daemon finishes the recording when the transcript is back.
+func TestCacheOnlyRecoveryOfCodexWaitsForItsTranscript(t *testing.T) {
+	for _, abandon := range []bool{false, true} {
+		t.Run(fmt.Sprintf("abandon the tail %v", abandon), func(t *testing.T) {
+			projectRoot, sourceFile, rawPath, inst := pausedCodexRecording(t)
+			require.NoError(t, os.Rename(sourceFile, sourceFile+".unavailable"))
+			require.Error(t, runAgentSessionStop(inst))
+			abandonUnreadTail = abandon
+			t.Cleanup(func() { abandonUnreadTail = false })
+
+			err := runAgentSessionRecover(inst)
+			require.ErrorIs(t, err, adapterruntime.ErrUnboundSource)
+			require.ErrorContains(t, err, "cache preserved for manual review")
+			require.Equal(t, []string{"captured turn"}, rawContents(t, rawPath))
+			kept, loadErr := session.LoadRecordingStateForAgent(projectRoot, inst.AgentID)
+			require.NoError(t, loadErr)
+			require.NotNil(t, kept, "the marker is kept")
+			require.True(t, kept.FinalDrainPending)
+			require.False(t, kept.SourceRejected, "a missing transcript is not a foreign one")
+
+			require.NoError(t, os.Rename(sourceFile+".unavailable", sourceFile))
+			recoverySweep(t, inst, filepath.Dir(rawPath))
+			require.Equal(t, []string{"captured turn", "pre-pause turn"}, rawContents(t, rawPath))
+		})
+	}
 }
 
 // A one-pass (generic) recording whose session was written complete and whose
