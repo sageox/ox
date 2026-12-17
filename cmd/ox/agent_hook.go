@@ -907,6 +907,7 @@ func handleAfterTool(ctx *HookContext) error {
 	}
 
 	recordOxToolCall(ctx.ProjectRoot, agentID, ctx.Input)
+	recordTeamFileRead(ctx.ProjectRoot, agentID, ctx.Input)
 
 	// Plan-exit nudge (Gold tier): the closest plan-exit signal Claude Code
 	// exposes is this PostToolUse firing after ExitPlanMode. Strictly gated on

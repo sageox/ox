@@ -160,6 +160,8 @@ const (
 	CheckSlugSharedHookValues    = "shared-hook-values"
 	CheckSlugStaleLocalHooks     = "stale-local-hooks"
 	CheckSlugClaudeStatusLine    = "claude-status-line"
+	CheckSlugAgyHooks            = "antigravity-hooks"
+	CheckSlugAgyStatusLine       = "antigravity-status-line"
 	CheckSlugConductorStatusLine = "conductor-status-line"
 	CheckSlugSessionStartHookBug = "session-start-hook-bug"
 	CheckSlugGitCommitHooks      = "git-commit-hooks"
