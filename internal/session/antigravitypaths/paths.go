@@ -101,6 +101,33 @@ func AppDataDirs(home string) []string {
 	return dedupePaths(dirs)
 }
 
+// CLISettingsPath returns the Antigravity CLI's (agy) user-wide settings.json,
+// the only file agy reads its statusLine from. When $ANTIGRAVITY_APP_DATA_DIR
+// is set to an absolute path, that directory is the store, as in AppDataDirs.
+// It returns "" when neither the override nor home is available.
+func CLISettingsPath(home string) string {
+	if dir := CLIAppDataDir(home); dir != "" {
+		return filepath.Join(dir, "settings.json")
+	}
+	return ""
+}
+
+// CLIAppDataDir returns the Antigravity CLI's app data directory, honoring
+// $ANTIGRAVITY_APP_DATA_DIR as AppDataDirs does. It returns "" when neither the
+// override nor home is available.
+func CLIAppDataDir(home string) string {
+	if override := strings.TrimSpace(os.Getenv("ANTIGRAVITY_APP_DATA_DIR")); override != "" {
+		expanded := expandHome(override, home)
+		if filepath.IsAbs(expanded) {
+			return filepath.Clean(expanded)
+		}
+	}
+	if home == "" {
+		return ""
+	}
+	return filepath.Join(home, filepath.FromSlash(defaultRelativeAppDataDirs[0]))
+}
+
 // BrainRoots returns the brain directories corresponding to AppDataDirs(home).
 // The daemon allowlist and adapter discovery both call this so overrides stay
 // aligned across process boundaries.
