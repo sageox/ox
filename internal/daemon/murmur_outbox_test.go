@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -755,6 +756,52 @@ func TestDrainMurmurOutbox_BrokenCheckoutQueueDoesNotHidePendingNotes(t *testing
 	require.True(t, removed)
 }
 
+// Failure prevented: repairing a corrupt Ledger either never moves it aside,
+// so it is never recloned, or strands a note queued while the repair ran.
+func TestDoPull_CorruptLedgerRepairKeepsQueuedNotes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: runs git to classify the corrupt repo")
+	}
+	tests := []struct {
+		name    string
+		corrupt func(t *testing.T, ledgerDir string)
+		late    bool // queue a note between the first pass and the move
+	}{
+		{"broken worktree link", func(t *testing.T, ledgerDir string) {
+			require.NoError(t, os.WriteFile(filepath.Join(ledgerDir, ".git"), []byte("gitdir: /nowhere\n"), 0o644))
+		}, false},
+		{"note queued during the repair", fakeCheckout, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolateMurmurOutbox(t)
+			ledgerDir := filepath.Join(t.TempDir(), "ledger")
+			require.NoError(t, os.Mkdir(ledgerDir, 0o755))
+			tt.corrupt(t, ledgerDir)
+			cfg := DefaultConfig()
+			cfg.LedgerPath = ledgerDir
+			scheduler := NewSyncScheduler(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			p := makeOutboxMurmur(t, ledgerDir, "queued during repair", time.Now().UTC())
+			if tt.late {
+				scheduler.ledgerRepairTestHook = func() {
+					require.NoError(t, WriteOutboxMurmur(ledgerDir, p))
+					require.FileExists(t, filepath.Join(ledgerDir, murmurOutboxGitDir, filepath.Base(p.RelPath)))
+				}
+			}
+
+			require.NoError(t, scheduler.doPull(t.Context(), nil, true, true))
+			backups, _ := filepath.Glob(ledgerDir + ".bak.*")
+			require.Len(t, backups, 1, "the corrupt Ledger must move aside for a reclone")
+			if tt.late {
+				entries, err := ReadOutboxMurmurs(ledgerDir)
+				require.NoError(t, err)
+				require.Len(t, entries, 1, "the note must wait for the reclone, not stay in the backup")
+				require.Equal(t, p.RelPath, entries[0].payload.RelPath)
+			}
+		})
+	}
+}
+
 // Failure prevented: a file-watcher note is dropped when its GC lock cannot
 // be created, because the watcher already cleared its batch.
 func TestQueueMurmur_LockFailureUsesPendingQueue(t *testing.T) {
@@ -781,4 +828,26 @@ func TestWriteAndCommitMurmur_RefusesBeforeStagingMidRebase(t *testing.T) {
 	require.Error(t, writeAndCommitMurmur(t.Context(), ledgerDir, p, ""))
 	require.NoFileExists(t, filepath.Join(ledgerDir, p.RelPath))
 	require.Empty(t, strings.TrimSpace(gitCmd(t, ledgerDir, "diff", "--cached", "--name-only")))
+}
+
+// Failure prevented: repairing a corrupt Ledger moves its queued notes into
+// the backup, and the re-cloned Ledger never publishes them.
+func TestMovePendingMurmursOutOfCheckout_KeepsNotesForTheReclone(t *testing.T) {
+	isolateMurmurOutbox(t)
+	ledgerDir := filepath.Join(t.TempDir(), "ledger")
+	require.NoError(t, os.Mkdir(ledgerDir, 0o755))
+	fakeCheckout(t, ledgerDir)
+	p := makeOutboxMurmur(t, ledgerDir, "queued in a corrupt Ledger", time.Now().UTC())
+	require.NoError(t, WriteOutboxMurmur(ledgerDir, p))
+	require.FileExists(t, filepath.Join(ledgerDir, murmurOutboxGitDir, filepath.Base(p.RelPath)))
+
+	require.NoError(t, movePendingMurmursOutOfCheckout(ledgerDir, ledgerDir))
+	require.NoError(t, os.Rename(ledgerDir, ledgerDir+".bak"))
+	require.NoError(t, os.Mkdir(ledgerDir, 0o755))
+	fakeCheckout(t, ledgerDir) // the re-clone
+
+	entries, err := ReadOutboxMurmurs(ledgerDir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, p.RelPath, entries[0].payload.RelPath)
 }

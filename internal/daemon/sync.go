@@ -209,6 +209,7 @@ type SyncScheduler struct {
 	cloneSemTimeoutOverride time.Duration // override cloneSemTimeout for tests (0 = use default)
 	gcAsyncTestHook         func()        // called at the start of TriggerGCAsync's goroutine, before runTriggerGC; tests use this to hold the goroutine open deterministically
 	gcSwapWindowTestHook    func()        // called right after runBlueGreenGCOpts writes .gc-swap-lock, before the rename; tests use this to observe the lock file mid-swap
+	ledgerRepairTestHook    func()        // called after doPull moves a corrupt Ledger's queued murmurs out, before it moves the checkout aside
 	retractLockedTestHook   func()        // called on entry to retractOrphanedDrafts' locked closure; tests use it to prove the reaper reached locked revalidation rather than timing out on the lock
 
 	// disableSymlinksTestHook replaces ledger.DisableSymlinks in
@@ -1479,9 +1480,24 @@ func (s *SyncScheduler) doPull(ctx context.Context, progress *ProgressWriter, fo
 		backupPath := fmt.Sprintf("%s.bak.%d", ledgerPath, time.Now().Unix())
 		s.logger.Warn("ledger repo corrupt, moving aside for re-clone",
 			"path", ledgerPath, "backup", backupPath)
+		// The re-clone gets a fresh .git, so its queued notes must not stay
+		// behind in the backup.
+		if err := movePendingMurmursOutOfCheckout(ledgerPath, ledgerPath); err != nil {
+			s.logger.Error("failed to keep queued murmurs from the corrupt ledger", "error", err)
+			return fmt.Errorf("corrupt ledger at %s: keep queued murmurs: %w", ledgerPath, err)
+		}
+		if s.ledgerRepairTestHook != nil {
+			s.ledgerRepairTestHook()
+		}
 		if err := s.moveAsideKeepingCache(ledgerPath, backupPath); err != nil {
 			s.logger.Error("failed to move corrupt ledger aside", "error", err)
 			return fmt.Errorf("corrupt ledger at %s but rename failed: %w", ledgerPath, err)
+		}
+		// A writer that checked the checkout before the move may have queued
+		// a note in it since the first pass; once moved, new notes go to the
+		// pending queue on their own.
+		if err := movePendingMurmursOutOfCheckout(backupPath, ledgerPath); err != nil {
+			s.logger.Error("queued murmurs left in the corrupt ledger backup", "backup", backupPath, "error", err)
 		}
 		return nil
 	}

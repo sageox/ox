@@ -171,7 +171,9 @@ func ReadOutboxMurmurs(targetDir string) ([]outboxEntry, error) {
 func readOutboxDir(dir string) ([]outboxEntry, error) {
 	files, err := os.ReadDir(dir)
 	if err != nil {
-		if os.IsNotExist(err) {
+		// A file in the queue's place, or a .git that is a worktree link,
+		// cannot hold queued notes.
+		if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("read murmur outbox dir: %w", err)
@@ -216,6 +218,28 @@ func RemoveQueuedMurmur(targetDir, id string) (bool, error) {
 		}
 	}
 	return removed, errors.Join(errs...)
+}
+
+// movePendingMurmursOutOfCheckout moves the notes queued inside checkoutDir's
+// .git to targetDir's pending queue, for a checkout replaced without GC's
+// carry-over. checkoutDir is targetDir itself, or the backup it was moved to.
+// Each note is written to the pending queue before its source is removed, so
+// a failure leaves at most a duplicate, which the id-named queue absorbs.
+func movePendingMurmursOutOfCheckout(checkoutDir, targetDir string) error {
+	src := filepath.Join(murmurOutboxTarget(checkoutDir), murmurOutboxGitDir)
+	entries, err := readOutboxDir(src)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if err := WritePendingOutboxMurmur(targetDir, e.payload); err != nil {
+			return err
+		}
+		if err := RemoveOutboxMurmur(e.path); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // RemoveOutboxMurmur deletes a drained outbox file. A missing file is not an error.
