@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Improved
+
+- **See how much team context shaped your Antigravity session** — ox's status line now appears below Antigravity's own once ox is set up for it, through `ox init`, `ox integrate install --antigravity`, or your first session in a repo that already uses ox. `ox config set statusline off` removes it.
+
 ## [0.30.0] - 2026-12-16
 
 A security release with critical fixes: upgrade now. It also makes recording more dependable across Codex, Conductor, Claude Code, Amp and Devin.

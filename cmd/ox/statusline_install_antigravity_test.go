@@ -1,0 +1,371 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"testing"
+
+	"github.com/sageox/agentx"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/constants"
+	agyhooks "github.com/sageox/ox/internal/hooks/antigravity"
+	"github.com/sageox/ox/internal/session/adapters"
+)
+
+// isolateAgy gives the test its own home, user config and agy store, and
+// returns agy's settings.json path. The store directory exists unless
+// withStore is false, which is a coworker who does not use agy.
+func isolateAgy(t *testing.T, withStore bool) string {
+	t.Helper()
+	isolateUserConfig(t)
+	t.Setenv("HOME", t.TempDir())
+	store := filepath.Join(t.TempDir(), "antigravity-cli")
+	if withStore {
+		require.NoError(t, os.MkdirAll(store, 0o700))
+	}
+	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", store)
+	// no adapter: a hooks check must not find a developer's real one
+	t.Setenv("OX_ADAPTER_PATH", t.TempDir())
+	adapters.Unregister("antigravity")
+	t.Cleanup(func() { adapters.Unregister("antigravity") })
+	return filepath.Join(store, "settings.json")
+}
+
+func readAgySettings(t *testing.T, path string) map[string]json.RawMessage {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	m, err := agyhooks.ParseSettings(data)
+	require.NoError(t, err)
+	return m
+}
+
+// realAgySettings is shaped like a settings.json agy writes, with a key no
+// current agy has, as a newer agy would add.
+const realAgySettings = `{
+  "$schema": "https://antigravity.google/schemas/cli-settings.json",
+  "model": "gemini-3-pro",
+  "permissions": {"allow": ["run_command(go test *)"], "deny": []},
+  "trustedWorkspaces": ["/Users/devon/src/app"],
+  "usageIndicators": true,
+  "futureSetting": {"nested": [1, "two", {"three": 3}]}
+}
+`
+
+// --- A. Install and idempotence ---
+
+// TestSyncAntigravityStatusLine_InstallsOnce proves the sync installs ox's
+// line and a second run writes nothing. Failure prevented: no status line in
+// agy, or a rewrite of agy's settings on every session start.
+func TestSyncAntigravityStatusLine_InstallsOnce(t *testing.T) {
+	path := isolateAgy(t, true)
+
+	changed, err := syncAntigravityStatusLine("", agyHooksInstalled)
+	require.NoError(t, err)
+	assert.True(t, changed)
+	m := readAgySettings(t, path)
+	assert.Equal(t, agyhooks.StatusLineCurrent, agyhooks.ClassifyStatusLine(m))
+	var line map[string]any
+	require.NoError(t, json.Unmarshal(m[agyhooks.StatusLineKey], &line))
+	assert.Equal(t, map[string]any{
+		"type": "command", "command": constants.OxStatuslineCommandAntigravity, "stack_with_default": true,
+	}, line)
+	assert.NotContains(t, string(mustRead(t, path)), "\\u0026", "the shell command must be written unescaped")
+
+	if runtime.GOOS != "windows" { // Windows has no POSIX mode bits
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	}
+
+	before := mustRead(t, path)
+	changed, err = syncAntigravityStatusLine("", agyHooksInstalled)
+	require.NoError(t, err)
+	assert.False(t, changed)
+	assert.Equal(t, before, mustRead(t, path))
+}
+
+// TestSyncAntigravityStatusLine_NeedsOxHooks proves ox does not install its
+// line for a coworker whose agy has no ox hooks. Failure prevented: an ox row
+// in agy for someone who never set ox up there.
+func TestSyncAntigravityStatusLine_NeedsOxHooks(t *testing.T) {
+	path := isolateAgy(t, true)
+	changed, err := syncAntigravityStatusLine("", agyHooksCheck)
+	require.NoError(t, err)
+	assert.False(t, changed)
+	assert.NoFileExists(t, path)
+}
+
+// TestSyncAntigravityStatusLine_NoAgyNoFile proves ox never creates agy
+// config for a coworker who does not use agy.
+func TestSyncAntigravityStatusLine_NoAgyNoFile(t *testing.T) {
+	path := isolateAgy(t, false)
+	changed, err := syncAntigravityStatusLine("", agyHooksInstalled)
+	require.NoError(t, err)
+	assert.False(t, changed)
+	assert.NoDirExists(t, filepath.Dir(path))
+
+	state, _, agyInstalled, err := antigravityStatusLineState()
+	require.NoError(t, err)
+	assert.False(t, agyInstalled)
+	assert.Equal(t, agyhooks.StatusLineMissing, state)
+}
+
+// --- B. The coworker's settings survive ---
+
+// TestSyncAntigravityStatusLine_PreservesUnknownKeys is the tolerant-reader
+// test: agy's file with a key ox has never seen keeps every key and value.
+// Failure prevented: ox wiping a coworker's agy permissions or model.
+func TestSyncAntigravityStatusLine_PreservesUnknownKeys(t *testing.T) {
+	path := isolateAgy(t, true)
+	require.NoError(t, os.WriteFile(path, []byte(realAgySettings), 0o600))
+	want, err := agyhooks.ParseSettings([]byte(realAgySettings))
+	require.NoError(t, err)
+
+	changed, err := syncAntigravityStatusLine("", agyHooksInstalled)
+	require.NoError(t, err)
+	require.True(t, changed)
+
+	got := readAgySettings(t, path)
+	for k, v := range want {
+		assert.JSONEq(t, string(v), string(got[k]), "key %s", k)
+	}
+	assert.Len(t, got, len(want)+1, "only statusLine is added")
+}
+
+// TestSyncAntigravityStatusLine_ForeignKept proves a status line ox did not
+// write survives install and removal.
+func TestSyncAntigravityStatusLine_ForeignKept(t *testing.T) {
+	path := isolateAgy(t, true)
+	for _, body := range []string{
+		`{"statusLine":{"type":"command","command":"~/bin/mine.sh","padding":1},"model":"x"}`,
+		`{"statusLine":true}`,
+	} {
+		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+		changed, err := syncAntigravityStatusLine("", agyHooksInstalled)
+		require.NoError(t, err)
+		assert.False(t, changed)
+		changed, err = removeAntigravityStatusLine()
+		require.NoError(t, err)
+		assert.False(t, changed)
+		assert.Equal(t, body, string(mustRead(t, path)))
+	}
+}
+
+// TestSyncAntigravityStatusLine_MalformedLeftAlone proves a file ox cannot
+// parse is reported and left byte-identical. Failure prevented: ox replacing
+// a half-written agy settings file with only its own key.
+func TestSyncAntigravityStatusLine_MalformedLeftAlone(t *testing.T) {
+	path := isolateAgy(t, true)
+	body := []byte(`{"model": "gemini", "permissions": {`)
+	require.NoError(t, os.WriteFile(path, body, 0o600))
+
+	_, err := syncAntigravityStatusLine("", agyHooksInstalled)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), path)
+	_, err = removeAntigravityStatusLine()
+	require.Error(t, err)
+	assert.Equal(t, body, mustRead(t, path))
+
+	_, _, _, err = antigravityStatusLineState()
+	assert.Error(t, err, "classify must not report an unreadable file as missing")
+}
+
+// TestSyncAntigravityStatusLine_UnreadableIsAnError proves a settings path ox
+// cannot read is an error, not "no status line".
+func TestSyncAntigravityStatusLine_UnreadableIsAnError(t *testing.T) {
+	path := isolateAgy(t, true)
+	require.NoError(t, os.MkdirAll(path, 0o700)) // a directory where the file belongs
+	_, err := syncAntigravityStatusLine("", agyHooksInstalled)
+	require.Error(t, err)
+	_, _, _, err = antigravityStatusLineState()
+	require.Error(t, err)
+}
+
+// --- C. The statusline setting ---
+
+// TestSyncAntigravityStatusLine_OffRemoves proves `statusline off` removes
+// ox's line (and only it), and installs nothing.
+func TestSyncAntigravityStatusLine_OffRemoves(t *testing.T) {
+	path := isolateAgy(t, true)
+	_, err := syncAntigravityStatusLine("", agyHooksInstalled)
+	require.NoError(t, err)
+
+	require.NoError(t, SetConfigValue("statusline", "off", ConfigLevelUser, ""))
+	m := readAgySettings(t, path)
+	assert.Equal(t, agyhooks.StatusLineMissing, agyhooks.ClassifyStatusLine(m))
+
+	changed, err := syncAntigravityStatusLine("", agyHooksInstalled)
+	require.NoError(t, err)
+	assert.False(t, changed, "off installs nothing")
+}
+
+// TestSyncAntigravityStatusLine_CoworkerCommandCallingOxKept drives the sync
+// both ways over a status line the coworker wrote that also calls ox. Customer
+// promise: ox never replaces or removes a status line you set yourself, even
+// one that runs ox next to your own prompt.
+func TestSyncAntigravityStatusLine_CoworkerCommandCallingOxKept(t *testing.T) {
+	path := isolateAgy(t, true)
+	doc := []byte(`{"model":"gemini","statusLine":{"type":"command","command":"starship prompt; ox statusline","padding":1}}`)
+	require.NoError(t, os.WriteFile(path, doc, 0o600))
+	same := func(when string) {
+		t.Helper()
+		got, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, string(doc), string(got), "%s must leave the coworker's status line as it is", when)
+	}
+
+	changed, err := syncAntigravityStatusLine("", agyHooksInstalled)
+	require.NoError(t, err)
+	assert.False(t, changed)
+	same("installing ox's agy hooks")
+
+	require.NoError(t, SetConfigValue("statusline", "off", ConfigLevelUser, ""))
+	changed, err = syncAntigravityStatusLine("", agyHooksInstalled)
+	require.NoError(t, err)
+	assert.False(t, changed)
+	same("turning ox's status line off")
+
+	changed, err = removeAntigravityStatusLine()
+	require.NoError(t, err)
+	assert.False(t, changed)
+	same("uninstalling ox's agy hooks")
+}
+
+// TestSyncAntigravityStatusLine_StaleUpgraded proves an older ox line is
+// brought current with the coworker's own choices kept.
+func TestSyncAntigravityStatusLine_StaleUpgraded(t *testing.T) {
+	path := isolateAgy(t, true)
+	require.NoError(t, os.WriteFile(path,
+		[]byte(`{"statusLine":{"type":"command","command":"ox statusline","padding":2,"enabled":true,"stack_with_default":false}}`), 0o600))
+	changed, err := syncAntigravityStatusLine("", agyHooksInstalled)
+	require.NoError(t, err)
+	assert.True(t, changed)
+	var line map[string]any
+	require.NoError(t, json.Unmarshal(readAgySettings(t, path)[agyhooks.StatusLineKey], &line))
+	assert.Equal(t, constants.OxStatuslineCommandAntigravity, line["command"])
+	assert.Equal(t, float64(2), line["padding"])
+	assert.Equal(t, false, line["stack_with_default"])
+}
+
+// --- D. Session start ---
+
+// TestRunAntigravityAgentHook_SessionStartInstallsStatusLine proves a
+// teammate who clones a repo with ox's agy hooks gets the line on their first
+// agy session, and the hook's stdout stays a single JSON object.
+func TestRunAntigravityAgentHook_SessionStartInstallsStatusLine(t *testing.T) {
+	path := isolateAgy(t, true)
+	require.NoError(t, os.WriteFile(path, []byte(realAgySettings), 0o600))
+	repo := t.TempDir()
+	require.NoError(t, config.SaveProjectConfig(repo, &config.ProjectConfig{
+		ConfigVersion: config.CurrentConfigVersion,
+		RepoID:        "repo_test",
+	}))
+	origPrime := primeForHook
+	t.Cleanup(func() { primeForHook = origPrime })
+	primeForHook = func(_ string, _ *HookContext, _ io.Writer) error { return nil }
+
+	// Marshaled, not concatenated: a Windows temp path holds backslashes.
+	raw, err := json.Marshal(map[string]string{
+		"conversationId": "cccccccc-3333-4333-8333-cccccccccccc",
+		"cwd":            repo,
+	})
+	require.NoError(t, err)
+	var out bytes.Buffer
+	require.NoError(t, runAntigravityAgentHook("SessionStart", &agentx.HookInput{RawBytes: raw}, &out))
+	assert.Equal(t, "{}\n", out.String(), "the hook's stdout must stay one JSON object")
+	assert.Equal(t, agyhooks.StatusLineCurrent, agyhooks.ClassifyStatusLine(readAgySettings(t, path)))
+}
+
+// --- E. The real command surface ---
+
+// buildAgyAdapter builds the real ox-adapter-antigravity into its own
+// OX_ADAPTER_PATH directory.
+func buildAgyAdapter(t *testing.T) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("short: builds the real Antigravity adapter")
+	}
+	dir := t.TempDir()
+	build := exec.Command("go", "build", "-o", filepath.Join(dir, "ox-adapter-antigravity"), "./cmd/ox-adapter-antigravity")
+	build.Dir = repoPath("..", "..")
+	out, err := build.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	t.Setenv("OX_ADAPTER_PATH", dir)
+	adapters.Unregister("antigravity")
+}
+
+// TestIntegrateAntigravity_StatusLineFollowsInstallAndSetting drives the
+// commands a coworker runs. Customer promise: after `ox integrate install
+// --antigravity` the ox status line shows in agy below agy's own, `ox config
+// set statusline off|on` takes it away and back at once, and uninstalling
+// ox's agy hooks removes it, all without disturbing the rest of agy's
+// settings.
+func TestIntegrateAntigravity_StatusLineFollowsInstallAndSetting(t *testing.T) {
+	path := isolateAgy(t, true)
+	buildAgyAdapter(t)
+	require.NoError(t, os.WriteFile(path, []byte(realAgySettings), 0o600))
+
+	origAgy, origUser := integrateAntigravityFlag, integrateUserFlag
+	t.Cleanup(func() { integrateAntigravityFlag, integrateUserFlag = origAgy, origUser })
+	integrateAntigravityFlag, integrateUserFlag = true, true
+
+	silenceStdout(t, func() {
+		require.NoError(t, runIntegrateInstall(integrateInstallCmd, nil))
+	})
+	require.Equal(t, agyhooks.StatusLineCurrent, agyhooks.ClassifyStatusLine(readAgySettings(t, path)),
+		"ox integrate install --antigravity must show ox's status line in agy")
+	assert.Contains(t, string(readAgySettings(t, path)["permissions"]), "go test", "agy's own settings survive")
+
+	silenceStdout(t, func() {
+		require.NoError(t, configSetCmd.RunE(configSetCmd, []string{"statusline", "off"}))
+	})
+	assert.Equal(t, agyhooks.StatusLineMissing, agyhooks.ClassifyStatusLine(readAgySettings(t, path)),
+		"ox config set statusline off must remove the line at once")
+
+	silenceStdout(t, func() {
+		require.NoError(t, configSetCmd.RunE(configSetCmd, []string{"statusline", "on"}))
+	})
+	assert.Equal(t, agyhooks.StatusLineCurrent, agyhooks.ClassifyStatusLine(readAgySettings(t, path)),
+		"ox config set statusline on must bring it back while ox's agy hooks are installed")
+
+	silenceStdout(t, func() {
+		require.NoError(t, runIntegrateUninstall(integrateUninstallCmd, nil))
+	})
+	got := readAgySettings(t, path)
+	assert.Equal(t, agyhooks.StatusLineMissing, agyhooks.ClassifyStatusLine(got),
+		"uninstalling ox's user-wide agy hooks removes its line")
+	assert.Contains(t, string(got["futureSetting"]), "three", "agy's own settings survive")
+}
+
+// TestInitAntigravity_InstallsStatusLineOutsideRepo drives `ox init`'s hook
+// step with agy selected. Customer promise: choosing Antigravity in ox init
+// shows ox's status line in agy, and agy's user-wide settings file is never
+// staged into the repo.
+func TestInitAntigravity_InstallsStatusLineOutsideRepo(t *testing.T) {
+	path := isolateAgy(t, true)
+	buildAgyAdapter(t)
+	require.NoError(t, os.WriteFile(path, []byte(realAgySettings), 0o600))
+	gitRoot := t.TempDir()
+	initTestGitRepo(t, gitRoot)
+	t.Chdir(gitRoot)
+
+	var installed, stageOnly []string
+	silenceStdout(t, func() {
+		installed, stageOnly = installAgentHooks(gitRoot, true, map[string]bool{"antigravity": true})
+	})
+	assert.FileExists(t, filepath.Join(gitRoot, ".agents", "hooks.json"))
+	assert.Equal(t, agyhooks.StatusLineCurrent, agyhooks.ClassifyStatusLine(readAgySettings(t, path)),
+		"ox init with Antigravity selected must show ox's status line in agy")
+	for _, p := range append(installed, stageOnly...) {
+		assert.NotContains(t, p, "settings.json", "agy's settings are outside the repo and never staged")
+	}
+}
