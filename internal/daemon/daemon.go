@@ -2496,6 +2496,11 @@ func writeAndCommitMurmur(ctx context.Context, targetDir string, payload MurmurP
 		summary = summary[:50] + "..."
 	}
 	return gitutil.WithRepoLock(ctx, targetDir, func() error {
+		// The commit refuses mid-rebase too, but by then the note is staged,
+		// and staging during a paused rebase can resolve its conflict.
+		if err := gitutil.IsSafeForGitOps(targetDir); err != nil {
+			return fmt.Errorf("murmur write: %w", err)
+		}
 		if err := ledger.WriteMurmurRaw(targetDir, payload.RelPath, payload.MurmurJSON); err != nil {
 			return fmt.Errorf("write murmur: %w", err)
 		}
@@ -2507,6 +2512,19 @@ func writeAndCommitMurmur(ctx context.Context, targetDir string, payload MurmurP
 		}
 		return nil
 	})
+}
+
+// MurmurQueued publishes the notes the CLI queued without waiting for the
+// next sync tick. A note that cannot be committed yet stays queued.
+func (s *daemonServiceImpl) MurmurQueued() {
+	if s.d.scheduler == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(s.d.ctx, 30*time.Second)
+		defer cancel()
+		s.d.scheduler.PublishQueuedMurmurs(ctx)
+	}()
 }
 
 func (s *daemonServiceImpl) PauseMurmuring(agentID string) {

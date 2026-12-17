@@ -3,13 +3,16 @@ package daemon
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 
 	"github.com/sageox/ox/internal/fileutil"
+	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/paths"
 )
 
@@ -29,10 +32,17 @@ type outboxEntry struct {
 // the old .sageox/cache/murmur-outbox queue inside the checkout.
 func MurmurOutboxDir(targetDir string) string {
 	targetDir = murmurOutboxTarget(targetDir)
-	if info, err := os.Lstat(filepath.Join(targetDir, ".git")); err == nil && info.IsDir() {
+	if hasCheckoutGitDir(targetDir) {
 		return filepath.Join(targetDir, murmurOutboxGitDir)
 	}
 	return murmurPendingDir(targetDir)
+}
+
+// hasCheckoutGitDir reports whether dir has a real .git directory, the
+// condition for using the checkout's own queue.
+func hasCheckoutGitDir(dir string) bool {
+	info, err := os.Lstat(filepath.Join(dir, ".git"))
+	return err == nil && info.IsDir()
 }
 
 func murmurOutboxTarget(targetDir string) string {
@@ -60,18 +70,14 @@ func murmurPendingDir(cleanTarget string) string {
 	return murmurOutboxDirUnder(paths.PersistentStateDir(), cleanTarget)
 }
 
-func murmurOutboxDataDir(cleanTarget string) string {
-	return murmurOutboxDirUnder(paths.DataDir(), cleanTarget)
-}
-
 func murmurOutboxDirUnder(dir, cleanTarget string) string {
 	sum := sha256.Sum256([]byte(cleanTarget))
 	return filepath.Join(dir, "murmur-outbox", fmt.Sprintf("%x", sum))
 }
 
-// murmurOutboxDirs also reads the former data and cache queues until its entries drain.
-// All fallback locations may have used the absolute alias before the clone
-// created the target's parent and made symlink resolution possible.
+// murmurOutboxDirs also reads the pending queue and the cache queue older
+// releases wrote. Either may be keyed by the absolute alias, because a note
+// queued before the clone created the target's parent could not resolve it.
 func murmurOutboxDirs(targetDir string) []string {
 	dirs := []string{MurmurOutboxDir(targetDir)}
 	resolved := murmurOutboxTarget(targetDir)
@@ -81,7 +87,6 @@ func murmurOutboxDirs(targetDir string) []string {
 	}
 	for _, candidate := range []string{
 		murmurPendingDir(resolved), murmurPendingDir(absolute),
-		murmurOutboxDataDir(resolved), murmurOutboxDataDir(absolute),
 		murmurOutboxCacheDir(resolved), murmurOutboxCacheDir(absolute),
 	} {
 		if !slices.Contains(dirs, candidate) {
@@ -94,8 +99,23 @@ func murmurOutboxDirs(targetDir string) []string {
 // WriteOutboxMurmur persists a murmur payload to the outbox so it survives a
 // daemon-unavailable miss. The file is named after the murmur id (the base of
 // RelPath, e.g. "<id>.json"), so re-queuing the same murmur is idempotent.
+//
+// The queue goes inside .git only for a cloned checkout (a partial clone may
+// be deleted and retried), and only the queue
+// directory itself is created there. GC can move the checkout aside at any
+// moment, and recreating its path would block the swap that installs the new
+// clone. Anything that cannot use the checkout queue uses the pending queue.
 func WriteOutboxMurmur(targetDir string, p MurmurPayload) error {
-	return writeOutboxMurmur(MurmurOutboxDir(targetDir), p)
+	target := murmurOutboxTarget(targetDir)
+	if hasCheckoutGitDir(target) && gitutil.IsGitRepo(target) {
+		dir := filepath.Join(target, murmurOutboxGitDir)
+		if err := os.Mkdir(dir, 0o700); err == nil || errors.Is(err, fs.ErrExist) {
+			if err := writeOutboxFile(dir, p); err == nil {
+				return nil
+			}
+		}
+	}
+	return WritePendingOutboxMurmur(targetDir, p)
 }
 
 // WritePendingOutboxMurmur keeps a note outside a checkout that is still cloning
@@ -109,6 +129,10 @@ func writeOutboxMurmur(dir string, p MurmurPayload) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create murmur outbox dir: %w", err)
 	}
+	return writeOutboxFile(dir, p)
+}
+
+func writeOutboxFile(dir string, p MurmurPayload) error {
 	data, err := json.Marshal(p)
 	if err != nil {
 		return fmt.Errorf("marshal outbox murmur: %w", err)
@@ -122,23 +146,24 @@ func writeOutboxMurmur(dir string, p MurmurPayload) error {
 
 // ReadOutboxMurmurs returns all queued murmurs for a target. Unreadable or
 // malformed files are skipped (best-effort) rather than failing the whole drain.
+// An unreadable queue does not hide the others: a writer that cannot use the
+// checkout queue falls back to the pending queue, which must still drain. The
+// error reports the first queue that could not be read.
 func ReadOutboxMurmurs(targetDir string) ([]outboxEntry, error) {
-	dirs := murmurOutboxDirs(targetDir)
-	entries, err := readOutboxDir(dirs[0])
-	if err != nil {
-		return nil, err
-	}
-	// The pre-clone fallback is secondary: a damaged one must not hold back
-	// the checkout's own queue.
-	for _, dir := range dirs[1:] {
+	var entries []outboxEntry
+	var firstErr error
+	for _, dir := range murmurOutboxDirs(targetDir) {
 		found, err := readOutboxDir(dir)
 		if err != nil {
-			slog.Warn("skipping unreadable murmur outbox fallback", "dir", dir, "error", err)
+			slog.Warn("skipping unreadable murmur outbox", "dir", dir, "error", err)
+			if firstErr == nil {
+				firstErr = err
+			}
 			continue
 		}
 		entries = append(entries, found...)
 	}
-	return entries, nil
+	return entries, firstErr
 }
 
 func readOutboxDir(dir string) ([]outboxEntry, error) {

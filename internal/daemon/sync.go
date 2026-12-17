@@ -170,6 +170,9 @@ type SyncScheduler struct {
 	// channels
 	triggerChan chan struct{}
 
+	// serializes outbox drains so a queued note is committed once
+	murmurDrainMu sync.Mutex
+
 	// worker pool for bounded clone concurrency
 	cloneSem      chan struct{}  // semaphore limiting concurrent clones
 	cloneInFlight sync.Map       // tracks workspace IDs with clone in progress (dedup)
@@ -1144,6 +1147,14 @@ func (s *SyncScheduler) TriggerSync() {
 	}
 }
 
+// PublishQueuedMurmurs commits the notes the CLI queued, then starts a sync
+// that pushes them. Committing first keeps a note visible locally even when
+// the pull that carries the push fails.
+func (s *SyncScheduler) PublishQueuedMurmurs(ctx context.Context) {
+	s.drainMurmurOutbox(ctx)
+	s.TriggerSync()
+}
+
 // TriggerAntiEntropy triggers self-healing checks for missing workspaces.
 // This is called by IPC when doctor or other commands want to ensure
 // ledgers and team contexts are cloned.
@@ -1725,15 +1736,19 @@ func (s *SyncScheduler) drainMurmurOutbox(ctx context.Context) {
 	if s.workspaceRegistry == nil {
 		return
 	}
+	s.murmurDrainMu.Lock()
+	defer s.murmurDrainMu.Unlock()
 	cutoff := time.Now().UTC().Add(-time.Duration(ledger.MaxMurmurWindowHours) * time.Hour)
 	for _, ws := range s.workspaceRegistry.GetAllWorkspaces() {
-		if ws.Path == "" {
+		// Notes for a checkout that is not cloned yet wait in the pending
+		// queue. Committing now would create the path the clone needs.
+		if ws.Path == "" || !gitutil.IsGitRepo(ws.Path) {
 			continue
 		}
+		// A queue that cannot be read must not hold back the readable ones.
 		entries, err := ReadOutboxMurmurs(ws.Path)
 		if err != nil {
-			s.logger.Debug("murmur outbox read failed", "path", ws.Path, "error", err)
-			continue
+			s.logger.Warn("murmur outbox partly unreadable", "path", ws.Path, "error", err)
 		}
 		for _, e := range entries {
 			// trust the registry path, not the file's stored TargetDir
