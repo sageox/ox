@@ -79,6 +79,11 @@ func runAntigravityAgentHook(eventName string, input *agentx.HookInput, out io.W
 		return writeAntigravityJSON(out, antigravityHookOutput{})
 	}
 
+	if phase == phaseStart {
+		// Writes only agy's settings file, never out: stdout stays one JSON object.
+		ensureAntigravityStatusLine()
+	}
+
 	var marker *SessionMarker
 	if normalized != nil && normalized.SessionID != "" {
 		marker, _ = ReadSessionMarker(normalized.SessionID)
