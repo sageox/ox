@@ -53,36 +53,19 @@
 //     aligned cannot both be had, and aligned wins. Do not "fix" this by reaching
 //     for <small> — GitHub deletes it, and the code would be claiming a hierarchy
 //     the reader never sees.
-//   - The v4 wordmark carries NO align attribute (i.e. vertical-align:baseline).
-//     Measured against a 14px system-font line with the mark at 16px:
-//     align="middle" sinks the mark 4.5px below the text baseline; the default
-//     baseline alignment leaves it 3.5px high. Two legacy values (absmiddle,
-//     texttop) measure closer but are not in the HTML rendering spec and map
-//     differently across engines, and align="top"/"bottom" are positioned
-//     against the LINE BOX, so their offset would move the moment a taller
-//     element joined the row. Only baseline and middle are both spec-defined and
-//     text-relative; baseline is the closer of the two.
+//   - The wordmark carries align="middle", and its asset is cut for it.
+//     align="middle" puts an image's vertical MIDPOINT on the text baseline, so
+//     the files are cut with the word's baseline exactly at mid-height (empty
+//     canvas below the word balances the cap height above it). Measured in
+//     headless Chrome, the word then sits on the baseline of the text beside
+//     it. The price is a row about 5px taller than a plain text row (26px
+//     against 21px), because the image extends as far below the baseline as
+//     above it. The asset is the only place this can be fixed: the previous
+//     (v4) wordmark's ink baseline sat ~77% down its canvas, and no
+//     vertical-align keyword could land it on the text baseline.
 //
-// The residual 3.5px is an ASSET defect, not one this package can fix: the
-// wordmark PNG's own ink baseline sits ~77% down its canvas, so no vertical-align
-// keyword can land it on the text baseline.
-//
-// The v5 wordmark fixes it in the asset, which is the only place it can be
-// fixed. align="middle" puts an image's vertical MIDPOINT on the text baseline,
-// so the v5 files are cut with the word's baseline exactly at mid-height (empty
-// canvas below the word balances the cap height above it) and the v5 <img>
-// carries align="middle". Measured in headless Chrome, the word then sits on the
-// baseline of the text beside it. The price is a row about 5px taller than a
-// plain text row (26px against 21px), because the image now extends as far
-// below the baseline as above it. The v4 wordmark keeps no align attribute: its
-// canvas is not cut this way, and middle would sink it.
-//
-// # Two logos during the brand rollout
-//
-// The v4 wordmark is the default. Under the `new_logo` rollout (Input.NewLogo,
-// resolved by the command from the server flag) the mark is the v5 wordmark
-// in green instead. A PR body is a snapshot:
-// a header pasted before the flip keeps the logo it was rendered with.
+// A PR body is a snapshot: a header pasted while the v4 wordmark was current
+// keeps that logo.
 package prheader
 
 import (
@@ -90,40 +73,20 @@ import (
 	"strings"
 )
 
-// Brand wordmark assets. These are public, immutable, camo-fetchable PNGs served
-// from the apex host, so they render even for a PR on a PRIVATE repo and are the
-// same across dev/test/prod (a brand asset is environment-independent). Pairing:
-// "-dark.png" is the light-ink variant intended FOR a dark canvas and therefore
-// belongs in <source media="(prefers-color-scheme: dark)">; "-light.png" is the
-// dark-ink default <img>. VERIFY this direction by eye before shipping — a
-// backwards pairing renders clean and only vanishes in the "wrong" mode.
-//
-// KNOWN ASSET DEFECT (tracked for sageox-design, which owns brand assets): the
-// two files are not one artwork at two inks. Light is 313x86 (ratio 3.640, 2px
-// padding, ink baseline 76.7% down); dark is 512x133 (ratio 3.850, ink flush to
-// all four edges, baseline 78.2%). At a fixed height the mark therefore changes
-// width by ~6% when a reader switches theme. The height below is tuned to the
-// light asset.
-const (
-	wordmarkLightURL = "https://sageox.ai/sageox-wordmark-light.png"
-	wordmarkDarkURL  = "https://sageox.ai/sageox-wordmark-dark.png"
-	// 16px reads as a wordmark next to ~14px GitHub body text without dominating
-	// the row. Deliberately no align attribute — see the package doc.
-	wordmarkHeight = "16"
-	// brandName is the wordmark's own name. The team-name segment is suppressed
-	// when it equals this (case-insensitively), so a team literally named "SageOx"
-	// (the dogfood team) doesn't render the brand twice — mark then bold text.
-	brandName = "SageOx"
-)
+// brandName is the wordmark's own name. The team-name segment is suppressed
+// when it equals this (case-insensitively), so a team literally named "SageOx"
+// (the dogfood team) doesn't render the brand twice — mark then bold text.
+const brandName = "SageOx"
 
-// The v5 wordmark: the word "SageOx" in the new typeface, green colourway, shown
-// under the `new_logo` rollout. The artwork is the design system's flat green
+// The v5 wordmark: the word "SageOx" in the new typeface, green colourway. These
+// are public, camo-fetchable files, so they render even for a PR on a PRIVATE
+// repo and are the same across dev/test/prod. The artwork is the design system's flat green
 // wordmark, unchanged; only the canvas is recut for this row, so that the word's
 // baseline sits at mid-height (see "Vertical alignment" in the package doc). The
 // on-light green (sage-700) is the default <img>; the on-dark green (sage-400)
 // goes in <source media="(prefers-color-scheme: dark)">. Neither green holds on
-// the other's background, so the pairing direction matters as much as it does
-// for v4.
+// the other's background, so the pairing direction matters: a backwards pairing
+// renders clean and only vanishes in the "wrong" mode.
 //
 // The word alone, not the lockup with the mark: a product call for this one
 // inline row, where the logo sits mid-sentence after "guided by" at text size.
@@ -133,7 +96,7 @@ const (
 // The URLs are content-addressed on the asset CDN: the 16-hex suffix is the
 // SHA-256 prefix of the file's bytes, so re-exported art is a new URL and a
 // stale one can never serve the wrong logo. Both files share one viewBox
-// (2899 x 1208), which ends v4's width change on a theme switch.
+// (2899 x 1208), so the mark keeps its width on a theme switch.
 const (
 	wordmarkV5LightURL = "https://i.sageoxcontent.com/brand/sageox-wordmark-v5-inline-green-on-light-bac62693983d1ca0.svg"
 	wordmarkV5DarkURL  = "https://i.sageoxcontent.com/brand/sageox-wordmark-v5-inline-green-on-dark-a0c628b08b27860e.svg"
@@ -174,7 +137,6 @@ type Input struct {
 	Sessions    []Session    // 0..N; ordered as displayed
 	Plans       []Plan       // 0..N; ordered as displayed
 	Discussions []Discussion // 0..N; ordered as displayed
-	NewLogo     bool         // the `new_logo` brand rollout: the v5 green wordmark instead of the v4 one
 }
 
 // HasLinks reports whether the header carries at least one artifact link a
@@ -212,7 +174,7 @@ func Render(in Input) string {
 
 	// Anchor: the theme-adaptive wordmark <picture>, linked (as an image, so it
 	// keeps its brand color) to the team page.
-	row.WriteString(wordmark(in.TeamURL, in.NewLogo))
+	row.WriteString(wordmark(in.TeamURL))
 
 	// Team name as plain muted <b> text, not a link: a reviewer reads it as chrome
 	// and the wordmark already routes to the team page. Non-breaking so it never
@@ -254,15 +216,10 @@ func hierSep() string { return "&nbsp;/&nbsp;" }
 
 // wordmark builds the theme-adaptive <picture>, wrapped in an <a> to the team
 // page when one is known. An unlinked wordmark (teamURL == "") still renders.
-// newLogo picks the v5 green wordmark over the v4 one.
-// The v4 wordmark takes no align attribute (baseline alignment measured closest
-// for its canvas); the v5 one takes align="middle", which its canvas is cut for.
-// See the package doc.
-func wordmark(teamURL string, newLogo bool) string {
-	light, dark, height, align := wordmarkLightURL, wordmarkDarkURL, wordmarkHeight, ""
-	if newLogo {
-		light, dark, height, align = wordmarkV5LightURL, wordmarkV5DarkURL, wordmarkV5Height, wordmarkV5Align
-	}
+// The <img> takes align="middle", which its canvas is cut for. See the package
+// doc.
+func wordmark(teamURL string) string {
+	light, dark, height, align := wordmarkV5LightURL, wordmarkV5DarkURL, wordmarkV5Height, wordmarkV5Align
 	pic := "<picture>" +
 		`<source media="(prefers-color-scheme: dark)" srcset="` + escapeHTML(dark) + `">` +
 		`<img alt="` + escapeHTML(brandName) + `" height="` + height + `"` + align + ` src="` + escapeHTML(light) + `">` +

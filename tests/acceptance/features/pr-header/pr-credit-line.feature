@@ -85,41 +85,29 @@ Feature: A SageOx Credit Line on a Pull Request
       Then ox emits no line
       And ox tells Devon how to turn it back on
 
-  Rule: The credit line carries the SageOx logo of the moment
+  Rule: The credit line carries the green SageOx logo
 
-    The logo is part of the brand rollout every SageOx surface follows at once.
-    Until the new logo is on, the line shows the current SageOx wordmark; once it
-    is on, the line shows the new green SageOx logo, in the shade made for the
-    reader's light or dark theme. A PR body is a snapshot, so a line pasted
-    earlier keeps the logo it was pasted with.
+    The line shows the green SageOx logo, in the shade made for the reader's
+    light or dark theme. A PR body is a snapshot, so a line pasted while the
+    earlier wordmark was current keeps the logo it was pasted with.
 
     # What is proven, and what is not. Two tests cover which logo ox WRITES into
-    # the line: TestPRHeaderCommand_LogoFollowsNewLogoRollout in the ox CLI's PR
-    # header command tests, and TestRender_logoFollowsNewLogoRollout in the credit
+    # the line: TestPRHeaderCommand_LogoIsTheGreenWordmark in the ox CLI's PR
+    # header command tests, and TestRender_logoIsTheGreenWordmark in the credit
     # line renderer's unit tests, which also pins which shade is offered to which
     # theme. That is the whole of Devon's scenario. Neither test opens a PR, loads
     # an image or observes a theme, so Avery's scenario is covered only as far as
     # the line ox emits; what Avery sees is a specification pending end-to-end
-    # proof. The third scenario is a specification too: no test pastes a line and
-    # flips the rollout afterwards.
+    # proof.
 
-    Scenario: Devon pastes the credit line before the new logo rolls out
-      Given the new SageOx logo has not rolled out to Devon's team
+    Scenario: Devon pastes the credit line and it carries the green logo
       When Devon asks ox for the PR header
-      Then the line shows the current SageOx wordmark
-      And the line does not show the new logo
+      Then the line shows the green SageOx logo
+      And the line does not show the earlier wordmark
 
-    Scenario: Avery reads a credit line pasted after the new logo rolled out
-      Given the new SageOx logo has rolled out to Devon's team
-      And Devon pasted the PR header into his PR
+    Scenario: Avery reads the credit line in either theme
+      Given Devon pasted the PR header into a PR
       When Avery reads the PR
-      Then the line shows the new green SageOx logo
+      Then the line shows the green SageOx logo
       And in a light theme the logo is in the shade made for a light page
       And in a dark theme the logo is in the shade made for a dark page
-      And the line no longer shows the old wordmark
-
-    Scenario: A credit line pasted before the rollout keeps its logo
-      Given Devon pasted the PR header into a PR before the new logo rolled out
-      When the new SageOx logo rolls out to Devon's team
-      Then the line already in that PR still shows the logo it was pasted with
-      And only credit lines Devon asks ox for from then on show the new logo

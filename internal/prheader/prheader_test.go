@@ -48,8 +48,8 @@ func TestRender_full(t *testing.T) {
 		"<!-- /sageox:pr-header -->",
 		"guided&nbsp;by&nbsp;",
 		`<a href="https://sageox.ai/t/acme">`,
-		`<source media="(prefers-color-scheme: dark)" srcset="https://sageox.ai/sageox-wordmark-dark.png">`,
-		`<img alt="SageOx" height="16" src="https://sageox.ai/sageox-wordmark-light.png">`,
+		`<source media="(prefers-color-scheme: dark)" srcset="https://i.sageoxcontent.com/brand/sageox-wordmark-v5-inline-green-on-dark-a0c628b08b27860e.svg">`,
+		`<img alt="SageOx" height="21" align="middle" src="https://i.sageoxcontent.com/brand/sageox-wordmark-v5-inline-green-on-light-bac62693983d1ca0.svg">`,
 		"&nbsp;/&nbsp;<b>Acme&nbsp;Rockets</b>",
 		`<a href="https://sageox.ai/c/ses_9f2a3c">Session&nbsp;1</a>`,
 		`<a href="https://sageox.ai/c/ses_7c1b8d">Session&nbsp;2</a>`,
@@ -69,45 +69,18 @@ func TestRender_full(t *testing.T) {
 	}
 }
 
-// TestRender_logoFollowsNewLogoRollout pins which artwork the credit line shows.
-// Off (the default) it is the v4 wordmark; under the `new_logo` rollout it is the
+// TestRender_logoIsTheGreenWordmark pins the artwork the credit line shows: the
 // v5 green wordmark, with the on-dark file in the dark <source> and the on-light
 // file as the default <img>.
-// Failure prevented: the new logo reaches PR bodies before the rollout, or the
-// pair is wired backwards — each green is built for one background and fades
-// into the other, a mistake that renders clean in whichever theme the author uses.
-func TestRender_logoFollowsNewLogoRollout(t *testing.T) {
-	const (
-		v4Dark  = `srcset="https://sageox.ai/sageox-wordmark-dark.png"`
-		v4Light = `src="https://sageox.ai/sageox-wordmark-light.png"`
-		v5Dark  = `<source media="(prefers-color-scheme: dark)" srcset="https://i.sageoxcontent.com/brand/sageox-wordmark-v5-inline-green-on-dark-a0c628b08b27860e.svg">`
-		v5Light = `<img alt="SageOx" height="21" align="middle" src="https://i.sageoxcontent.com/brand/sageox-wordmark-v5-inline-green-on-light-bac62693983d1ca0.svg">`
-	)
-	tests := []struct {
-		name    string
-		newLogo bool
-		want    []string
-		absent  []string
-	}{
-		{name: "rollout off keeps the v4 wordmark", newLogo: false, want: []string{v4Dark, v4Light}, absent: []string{"sageox-wordmark-v5", "sageoxcontent"}},
-		{name: "rollout on shows the v5 green wordmark", newLogo: true, want: []string{v5Dark, v5Light}, absent: []string{"sageox.ai/sageox-wordmark"}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			in := baseInput()
-			in.NewLogo = tt.newLogo
-			got := Render(in)
-			mustContain(t, got, tt.want...)
-			mustNotContain(t, got, tt.absent...)
-			// The logo still links to the team page.
-			mustContain(t, got, `<a href="https://sageox.ai/t/acme"><picture>`)
-			// Alignment belongs to the canvas: the v5 files are cut for
-			// align="middle" and sit high without it; the v4 PNGs sink with it.
-			if got := strings.Count(got, `align="middle"`); (got == 1) != tt.newLogo {
-				t.Errorf(`align="middle" appears %d time(s) with newLogo=%v; want it on the v5 <img> only`, got, tt.newLogo)
-			}
-		})
-	}
+// Failure prevented: the retired v4 wordmark comes back, or the pair is wired
+// backwards — each green is built for one background and fades into the other,
+// a mistake that renders clean in whichever theme the author uses.
+func TestRender_logoIsTheGreenWordmark(t *testing.T) {
+	got := Render(baseInput())
+	mustContain(t, got, `<source media="(prefers-color-scheme: dark)" srcset="https://i.sageoxcontent.com/brand/sageox-wordmark-v5-inline-green-on-dark-a0c628b08b27860e.svg">`, `<img alt="SageOx" height="21" align="middle" src="https://i.sageoxcontent.com/brand/sageox-wordmark-v5-inline-green-on-light-bac62693983d1ca0.svg">`)
+	mustNotContain(t, got, "sageox.ai/sageox-wordmark")
+	// The logo still links to the team page.
+	mustContain(t, got, `<a href="https://sageox.ai/t/acme"><picture>`)
 }
 
 // TestRender_kickerIsUnwrappedPlainText is the alignment regression guard.
@@ -124,17 +97,17 @@ func TestRender_kickerIsUnwrappedPlainText(t *testing.T) {
 	mustNotContain(t, got, "<sub>", "<sup>", "<small>", "<span")
 }
 
-// TestRender_wordmarkHasNoAlignAttribute is the other half of the alignment
-// guard, for the v4 wordmark (the v5 one is cut for align="middle"; see
-// TestRender_logoFollowsNewLogoRollout). align="middle" — what shipped before — sinks the mark 4.5px below the
-// text baseline; the default (no attribute) leaves it 3.5px high, the closest of
-// the spec-defined, text-relative options.
-// Failure prevented: an align attribute is added back "to center it" and the mark
-// sinks, or a line-box-relative value is used whose offset shifts whenever a
-// taller element joins the row.
-func TestRender_wordmarkHasNoAlignAttribute(t *testing.T) {
+// TestRender_wordmarkIsAlignedMiddle is the other half of the alignment guard.
+// The wordmark's canvas is cut with the word's baseline at mid-height, so the
+// <img> must carry align="middle" and nothing else may.
+// Failure prevented: the attribute is dropped and the mark sits high, or a
+// line-box-relative value is used whose offset shifts whenever a taller element
+// joins the row.
+func TestRender_wordmarkIsAlignedMiddle(t *testing.T) {
 	got := Render(baseInput())
-	mustNotContain(t, got, "align=")
+	if n := strings.Count(got, "align="); n != 1 || !strings.Contains(got, `align="middle"`) {
+		t.Errorf(`want exactly one align attribute, align="middle" on the wordmark; got %d in:\n%s`, n, got)
+	}
 }
 
 // TestRender_gateRequiresALinkableArtifact is the headline behavior change: a
