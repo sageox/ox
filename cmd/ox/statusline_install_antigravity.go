@@ -52,6 +52,23 @@ func antigravityStatusLineSettingsPath() (string, error) {
 	return path, nil
 }
 
+// agyStoreExists reports whether agy's data directory exists. Only a
+// directory that does not exist is absence: one ox cannot inspect, or a file
+// in its place, is an error, so it never reads as "agy not installed".
+func agyStoreExists(dir string) (bool, error) {
+	info, err := os.Stat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("inspect %s: %w", dir, err)
+	}
+	if !info.IsDir() {
+		return false, fmt.Errorf("%s is not a directory", dir)
+	}
+	return true, nil
+}
+
 // antigravityStatusLineState classifies ox's status line in agy's settings.
 // agyInstalled is false when agy's data directory does not exist; the state is
 // then StatusLineMissing and nothing should be done about it. A settings file
@@ -61,8 +78,8 @@ func antigravityStatusLineState() (state agyhooks.StatusLineState, path string, 
 	if err != nil {
 		return agyhooks.StatusLineMissing, "", false, err
 	}
-	if !dirExists(filepath.Dir(path)) {
-		return agyhooks.StatusLineMissing, path, false, nil
+	if exists, err := agyStoreExists(filepath.Dir(path)); err != nil || !exists {
+		return agyhooks.StatusLineMissing, path, false, err
 	}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -113,8 +130,8 @@ func updateAntigravityStatusLine(want func(agyhooks.StatusLineState) bool, insta
 	if err != nil {
 		return false, err
 	}
-	if !dirExists(filepath.Dir(path)) {
-		return false, nil
+	if exists, err := agyStoreExists(filepath.Dir(path)); err != nil || !exists {
+		return false, err
 	}
 	changed := false
 	err = fileutil.WithFileLock(context.Background(), path, func() error {
