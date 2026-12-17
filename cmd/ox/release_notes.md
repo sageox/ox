@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Improved
+
+- The status line also counts a plan or discussion your AI coworker opens as a file from the Ledger or Team Context folder, not only one it reads with an `ox` command.
+
 ### Fixed
 
 - The status line counts the discussions and plans your AI coworker reads with `ox` in Antigravity, where it showed none, and in any AI coworker when the `ox` command is not first on its line, such as inside a loop.

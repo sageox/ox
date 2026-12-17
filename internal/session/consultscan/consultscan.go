@@ -368,6 +368,11 @@ func eventKey(ev contexttrace.Event) string {
 	return fmt.Sprintf("%s\x00%s\x00%s\x00%d", ev.Type, ev.Ref, ev.Evidence, ev.Seq)
 }
 
+// pathKeys are the tool-input keys that name the file a read tool opened, in
+// priority order. They match without regard to case: Antigravity CLI sends
+// "Path".
+var pathKeys = []string{"file_path", "path", "notebook_path", "filePath"}
+
 // extractPath pulls the target file path out of a tool input. Tool inputs are
 // recorded as strings; most are JSON objects carrying file_path/path/
 // notebook_path, but some agents record the bare path — both are handled.
@@ -379,8 +384,8 @@ func extractPath(toolInput string) string {
 	if strings.HasPrefix(s, "{") {
 		var m map[string]any
 		if err := json.Unmarshal([]byte(s), &m); err == nil {
-			for _, k := range []string{"file_path", "path", "notebook_path", "filePath"} {
-				if v, ok := m[k].(string); ok && v != "" {
+			for _, k := range pathKeys {
+				if v := pathValue(m, k); v != "" {
 					return v
 				}
 			}
@@ -388,6 +393,59 @@ func extractPath(toolInput string) string {
 		}
 	}
 	return s // bare path
+}
+
+// pathValue returns m's string value for key, an exact match winning over a
+// case-insensitive one. A value that is itself one complete JSON string
+// literal is decoded: Antigravity CLI's transcript stores each argument that
+// way ("Path":"\"/abs/path\"").
+func pathValue(m map[string]any, key string) string {
+	v, ok := m[key].(string)
+	if !ok || v == "" {
+		for k, raw := range m {
+			if s, isStr := raw.(string); isStr && s != "" && strings.EqualFold(k, key) {
+				v, ok = s, true
+				break
+			}
+		}
+	}
+	if !ok || v == "" {
+		return ""
+	}
+	if strings.HasPrefix(v, `"`) {
+		var inner string
+		if err := json.Unmarshal([]byte(v), &inner); err == nil {
+			return inner
+		}
+	}
+	return v
+}
+
+// ReadPath returns the file a read tool call opened, or false when the tool
+// is not a file reader or names no path. Pure and cheap: no file system
+// access, so a hook can call it on every tool call.
+func ReadPath(toolName, toolInput string) (string, bool) {
+	if !readToolNames[toolName] {
+		return "", false
+	}
+	path := extractPath(toolInput)
+	return path, path != ""
+}
+
+// ReadTarget reports which SageOx root a read tool call opened a file in:
+// the root, the file's path relative to it (slash-separated), and the
+// knowledge kind (see classify). ok is false for a non-read tool, a call
+// naming no path, and a path outside every root. It does no I/O.
+func ReadTarget(toolName, toolInput string, roots Roots) (root, rel, refType string, ok bool) {
+	path, isRead := ReadPath(toolName, toolInput)
+	if !isRead {
+		return "", "", "", false
+	}
+	root, refType = classify(path, roots)
+	if root == "" {
+		return "", "", "", false
+	}
+	return root, filepath.ToSlash(relOrBase(root, filepath.Clean(path))), refType, true
 }
 
 // classify returns the SageOx root a path lives under and the knowledge kind it
@@ -410,7 +468,7 @@ func classify(path string, roots Roots) (root, refType string) {
 // ledgerRefType classifies a read inside the ledger. Session recordings live
 // under sessions/; everything else (plans, data) is a doc for now.
 func ledgerRefType(path, ledger string) string {
-	rel := relOrBase(ledger, path)
+	rel := filepath.ToSlash(relOrBase(ledger, path)) // Windows: native separators
 	switch {
 	case strings.HasPrefix(rel, "sessions/"):
 		return "session"
@@ -423,7 +481,7 @@ func ledgerRefType(path, ledger string) string {
 
 // teamContextRefType classifies a read inside a team-context repo by subpath.
 func teamContextRefType(path, tc string) string {
-	rel := relOrBase(tc, path)
+	rel := filepath.ToSlash(relOrBase(tc, path)) // Windows: native separators
 	switch {
 	case strings.HasPrefix(rel, "discussions/"):
 		return "discussion"
