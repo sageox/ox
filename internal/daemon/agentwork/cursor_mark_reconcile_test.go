@@ -183,10 +183,12 @@ func TestAWatcherThatCannotCheckItsCursorReadsNothing(t *testing.T) {
 		t.Skip("short: fsnotify watcher test")
 	}
 	adapter := &tailAdapter{}
-	ledgerPath, recPath, rawPath, transcript, _ := pinnedOwedTail(t, adapter)
+	// Not Codex: its binding check reads the transcript first and refuses an
+	// unreadable one before the cursor is looked at.
+	ledgerPath, recPath, rawPath, transcript, _ := pinnedOwedTailOf(t, "droid", adapter)
 	home, err := os.UserHomeDir()
 	require.NoError(t, err)
-	root := filepath.Join(home, ".codex", "sessions")
+	root := filepath.Join(home, ".factory", "sessions")
 	require.NoError(t, os.MkdirAll(root, 0o755))
 	moved := filepath.Join(root, filepath.Base(transcript))
 	require.NoError(t, os.Remove(transcript))
