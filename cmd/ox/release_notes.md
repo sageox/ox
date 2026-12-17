@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `ox agent prime` respects your Codex approval settings, including in Conductor. To retire the old prompt, rerun `ox integrate install --codex` (add `--user` for a user install) and restart Codex.
 - `ox upgrade` can still check for updates when GitHub limits requests from your shared network.
+- The status line counts the discussions and plans your AI coworker reads with `ox` in Antigravity, where it showed none, and in any AI coworker when the `ox` command is not first on its line, such as inside a loop.
 - Codex chats in Conductor keep separate recordings even when they inherit Claude Code settings or share a process. Once recording starts, ox can capture new turns even if installed hooks never run.
 - `ox session list` shows your display name while a local session is waiting for author metadata.
 
