@@ -268,7 +268,7 @@ var shellNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 func ClassifyCommandAll(command string) []Activity {
 	var (
 		out   []Activity
-		depth int        // for-loop nesting; only depth 1 is expanded
+		depth int        // for/while/until nesting; only a depth-1 for is expanded
 		loop  *shellLoop // the depth-1 loop with a literal word list, if any
 		arms  []bool     // per open `if`: true once its elif/else is reached
 	)
@@ -285,12 +285,12 @@ func ClassifyCommandAll(command string) []Activity {
 			return
 		}
 		for i, w := range loop.words {
-			for _, args := range loop.body {
+			for _, c := range loop.body {
 				switch {
-				case usesVar(args, loop.name):
-					add(substituteVar(args, loop.name, w))
-				case i == 0: // names no loop word: counted once
-					add(args)
+				case !c.nested && usesVar(c.args, loop.name):
+					add(substituteVar(c.args, loop.name, w))
+				case i == 0: // names no loop word, or is in a nested loop: counted once
+					add(c.args)
 				}
 			}
 		}
@@ -301,6 +301,8 @@ func ClassifyCommandAll(command string) []Activity {
 			switch kw {
 			case "if":
 				arms = append(arms, false)
+			case "while", "until": // a loop: its done must not close an outer for
+				depth++
 			case "elif", "else":
 				if len(arms) > 0 {
 					arms[len(arms)-1] = true
@@ -337,7 +339,7 @@ func ClassifyCommandAll(command string) []Activity {
 			continue
 		}
 		if loop != nil {
-			loop.body = append(loop.body, words[1:])
+			loop.body = append(loop.body, loopCall{args: words[1:], nested: depth > 1})
 			continue
 		}
 		add(words[1:])
@@ -351,7 +353,14 @@ func ClassifyCommandAll(command string) []Activity {
 type shellLoop struct {
 	name  string
 	words []string
-	body  [][]string // the ox args of each ox call in the body, in order
+	body  []loopCall // each ox call in the body, in order
+}
+
+// loopCall is one ox call in a loop body. A call in a nested loop is never
+// expanded: its variable may be the inner loop's, so it stays literal.
+type loopCall struct {
+	args   []string
+	nested bool
 }
 
 func inAlternativeArm(arms []bool) bool {
