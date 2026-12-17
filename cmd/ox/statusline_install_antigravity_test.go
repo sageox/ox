@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -194,6 +195,67 @@ func TestSyncAntigravityStatusLine_UnreadableIsAnError(t *testing.T) {
 	require.Error(t, err)
 	_, _, _, err = antigravityStatusLineState()
 	require.Error(t, err)
+}
+
+// TestAntigravityStatusLine_UninspectableStoreIsAnError proves that agy's data
+// directory ox cannot inspect is an error, not "agy not installed". Failure
+// prevented: doctor skipping with "Antigravity CLI not installed", and the
+// install or removal silently doing nothing, when ox never looked.
+func TestAntigravityStatusLine_UninspectableStoreIsAnError(t *testing.T) {
+	cases := []struct {
+		name       string
+		breakStore func(t *testing.T, store string)
+	}{
+		{
+			// portable: a stray file where agy's directory belongs
+			name: "a file where the store belongs",
+			breakStore: func(t *testing.T, store string) {
+				require.NoError(t, os.WriteFile(store, []byte("not a directory"), 0o600))
+			},
+		},
+		{
+			name: "a parent ox may not search",
+			breakStore: func(t *testing.T, store string) {
+				// os.Chmod does not deny access on Windows, and root ignores it
+				if runtime.GOOS == "windows" {
+					t.Skip("os.Chmod cannot make a directory unsearchable on Windows")
+				}
+				if os.Geteuid() == 0 {
+					t.Skip("root ignores directory permissions")
+				}
+				require.NoError(t, os.MkdirAll(store, 0o700))
+				parent := filepath.Dir(store)
+				require.NoError(t, os.Chmod(parent, 0o000))
+				t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
+				_, err := os.Stat(store)
+				require.ErrorIs(t, err, fs.ErrPermission, "the store must really be unreadable")
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateAgy(t, false)
+			t.Setenv("USERPROFILE", os.Getenv("HOME"))
+			store := filepath.Join(t.TempDir(), "locked", "antigravity-cli")
+			require.NoError(t, os.MkdirAll(filepath.Dir(store), 0o700))
+			t.Setenv("ANTIGRAVITY_APP_DATA_DIR", store)
+			tc.breakStore(t, store)
+
+			_, _, agyInstalled, err := antigravityStatusLineState()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), store, "the error names agy's directory")
+			assert.False(t, agyInstalled)
+
+			_, err = syncAntigravityStatusLine("", agyHooksInstalled)
+			require.Error(t, err, "an install must not report success")
+			_, err = removeAntigravityStatusLine()
+			require.Error(t, err, "a removal must not report success")
+
+			res := checkAntigravityStatusLineAt(false, func() bool { return true })
+			assert.True(t, res.warning, "doctor warns instead of skipping: %s", res.message)
+			assert.False(t, res.skipped, res.message)
+		})
+	}
 }
 
 // --- C. The statusline setting ---

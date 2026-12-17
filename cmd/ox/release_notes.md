@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The status line counts the discussions and plans your AI coworker reads with `ox` in Antigravity, where it showed none, and in any AI coworker when the `ox` command is not first on its line, such as inside a loop.
+- ox no longer replaces or removes an Antigravity status line you wrote over several lines, and `ox doctor` warns when it cannot read Antigravity's folder instead of reporting Antigravity as not installed.
 
 ## [0.30.1] - 2026-12-16
 
