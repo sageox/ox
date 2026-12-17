@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The status line also counts a plan or discussion your AI coworker opens as a file from the Ledger or Team Context folder, not only one it reads with an `ox` command.
 
+### Fixed
+
+- The status line counts the discussions and plans your AI coworker reads with `ox` in Antigravity, where it showed none, and in any AI coworker when the `ox` command is not first on its line, such as inside a loop.
+
 ## [0.30.1] - 2026-12-16
 
 Make recording more dependable across Codex, Conductor, Claude Code, Amp and Devin. Improved security after much deeper Mythos and Daybreak Red pentesting and security scans than in the past.

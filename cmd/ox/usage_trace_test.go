@@ -173,6 +173,59 @@ func TestAfterTool_RecordsRetrievalQueryAndFailure(t *testing.T) {
 	assert.NotContains(t, lines[len(lines)-1], "inline_tokens")
 }
 
+// TestAfterTool_EveryOxCallInALineIsTraced records one `invoked` event per ox
+// call in a shell line, so `ox session report` counts what the status line
+// counts. Failure prevented: a line that runs anything before ox, or two ox
+// calls, is reported as zero or one call; one response's size is billed to
+// each of several calls; or a prime in the line drops the calls after it.
+func TestAfterTool_EveryOxCallInALineIsTraced(t *testing.T) {
+	const cnv = "cnv_01a20000-0000-7000-8000-000000000001"
+	out := strings.Repeat("r", 777)
+	tests := []struct {
+		name      string
+		command   string
+		commands  []string
+		queries   []string
+		refs      []string
+		withBytes bool // the response is attributable: one ox call only
+	}{
+		{"two ox calls", `ox query "auth plan" --json; ox conversation show ` + cnv,
+			[]string{"query", "conversation show"}, []string{"auth plan", ""}, []string{"", cnv}, false},
+		{"prime is skipped, the read after it is kept", "ox agent OxAb12 prime && ox plan view my-plan",
+			[]string{"plan view"}, []string{""}, []string{""}, false},
+		{"one ox call after a non-ox command", "date; ox plan view my-plan",
+			[]string{"plan view"}, []string{""}, []string{""}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := usageTraceEnv(t, nil)
+			state := startUsageRecording(t, root)
+
+			runAfterTool(t, root, "claude-code", usageAgentID, &agentx.HookInput{
+				ToolName: "Bash", ToolInput: shellInput(t, "command", tt.command), ToolResponse: bashStdout(t, out),
+			})
+
+			events := invokedEvents(t, sessionTracePath(state))
+			var got, queries, refs []string
+			for _, ev := range events {
+				got = append(got, ev.Command)
+				queries = append(queries, ev.Query)
+				refs = append(refs, ev.Ref)
+				if tt.withBytes {
+					assert.Equal(t, len(out), ev.OutputBytes)
+					assert.Equal(t, (len(out)+3)/4, ev.InlineTokens)
+				} else {
+					assert.Zero(t, ev.OutputBytes, "%s: one response cannot be split between calls", ev.Command)
+					assert.Zero(t, ev.InlineTokens, ev.Command)
+				}
+			}
+			assert.Equal(t, tt.commands, got)
+			assert.Equal(t, tt.queries, queries)
+			assert.Equal(t, tt.refs, refs, "a discussion read still names its discussion")
+		})
+	}
+}
+
 // TestAfterTool_NoInvokedEventForNonOxWork keeps the trace to ox calls.
 // Failure prevented: every `ls` or heartbeat is billed as an ox call, or a
 // prime run through Bash is counted twice (prime records its own event).
