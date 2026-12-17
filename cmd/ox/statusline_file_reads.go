@@ -125,17 +125,14 @@ func teamFileReadRoots(projectRoot string, input *agentx.HookInput) []consultsca
 // checkoutUnder returns the checkout directly under base that path lies in,
 // or "" when path is not inside one.
 func checkoutUnder(base, path string) string {
-	if base == "" || path == "" {
-		return ""
-	}
+	// base is a data-dir helper's absolute path and path a cleaned, non-empty
+	// read path, so a clean rel that is not "." and does not climb out names
+	// the checkout in its first element.
 	rel, err := filepath.Rel(filepath.Clean(base), filepath.Clean(path))
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return ""
 	}
 	first, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
-	if first == "" || first == "." {
-		return ""
-	}
 	return filepath.Join(base, first)
 }
 
@@ -174,9 +171,8 @@ func readTeamItemMetaField(metaPath, key string) (string, error) {
 	if !info.Mode().IsRegular() {
 		return "", fmt.Errorf("%s is not a regular file", filepath.Base(metaPath))
 	}
-	if info.Size() > teamItemMetaMaxBytes {
-		return "", fmt.Errorf("%s is larger than %d bytes", filepath.Base(metaPath), teamItemMetaMaxBytes)
-	}
+	// One size check, on what was read: it also holds for a file that grew
+	// after the Stat.
 	f, err := os.Open(metaPath)
 	if err != nil {
 		return "", err

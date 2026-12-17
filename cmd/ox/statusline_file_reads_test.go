@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/sageox/ox/internal/endpoint"
 	"github.com/sageox/ox/internal/oxactivity"
 	"github.com/sageox/ox/internal/paths"
+	"github.com/sageox/ox/internal/session"
 )
 
 // Made-up identities: nothing here names a real repo, team or recording.
@@ -269,6 +271,17 @@ func TestTeamFileRead_NonItemFilesCountNothing(t *testing.T) {
 		{name: "look-alike discussion in the project itself", path: func(t *testing.T, f *fileReadFixture) string {
 			return filepath.Join(writeDiscussion(t, f.root, "2026-11-02-d", "rec_"+fileReadUUID), "transcript.vtt")
 		}},
+		{name: "project source file", path: func(t *testing.T, f *fileReadFixture) string {
+			p := filepath.Join(f.root, "main.go")
+			require.NoError(t, os.WriteFile(p, []byte("package main\n"), 0o644))
+			return p
+		}},
+		{name: "session file in the Ledger", path: func(t *testing.T, f *fileReadFixture) string {
+			p := filepath.Join(f.ledger, "sessions", "2026-11-02-made-up", "summary.md")
+			require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+			require.NoError(t, os.WriteFile(p, []byte("made-up summary"), 0o644))
+			return p
+		}},
 		{name: "statusline off", statusline: "off", path: func(t *testing.T, f *fileReadFixture) string {
 			return filepath.Join(writePlan(t, f.ledger, "2026-11-02-p", "p"), "plan.md")
 		}},
@@ -318,6 +331,11 @@ func TestTeamFileRead_BrokenMetadataCountsNothing(t *testing.T) {
 		}},
 		{"plan slug is a path, not a slug", func(t *testing.T, f *fileReadFixture) string {
 			return filepath.Join(writePlan(t, f.ledger, "2026-11-02-p", "../../etc/passwd"), "plan.md")
+		}},
+		{"plan meta.json has no slug", func(t *testing.T, f *fileReadFixture) string {
+			p := writePlan(t, f.ledger, "2026-11-02-p", "p")
+			require.NoError(t, os.WriteFile(filepath.Join(p, "meta.json"), []byte(`{"plan_id":"pln_p","title":"Made-up plan"}`), 0o644))
+			return filepath.Join(p, "plan.md")
 		}},
 		{"plan slug is not a string", func(t *testing.T, f *fileReadFixture) string {
 			p := writePlan(t, f.ledger, "2026-11-02-p", "p")
@@ -486,4 +504,82 @@ func TestTeamFileRead_RejectedNameStaysOutOfTheError(t *testing.T) {
 			assert.NotContains(t, err.Error(), planted)
 		})
 	}
+}
+
+// TestTeamFileRead_BindsToTheLiveRecording reads a plan during a live ox
+// recording. Failure prevented: a file read counts under no recording, so the
+// next recording adopts it and the bar shows a plan `ox session report` does
+// not count for that recording.
+func TestTeamFileRead_BindsToTheLiveRecording(t *testing.T) {
+	f := newFileReadFixture(t)
+	const sid = "claude-session-file-read-recording"
+	rec, err := session.StartRecording(f.root, session.StartRecordingOptions{
+		AgentID: fileReadAgentID, AdapterName: "claude-code", AgentSessionID: sid,
+	})
+	require.NoError(t, err)
+	p := writePlan(t, f.ledger, "2026-11-02-auth-rollout", "auth-rollout")
+
+	afterTool(t, f.root, claudeReadInput(t, sid, filepath.Join(p, "plan.md")))
+
+	got := oxactivity.LoadState(f.root, oxactivity.StateKey(fileReadAgentID, sid))
+	assert.Equal(t, oxactivity.Counts{Plans: 1}, got.Counts())
+	assert.Equal(t, rec.SessionID, got.Recording)
+}
+
+// TestTeamFileRead_UnwritableStateCountsNothing makes the status-line state
+// unwritable (a file where its folder belongs). Failure prevented: a failed
+// state write fails the tool-call hook, interrupting the AI coworker's turn,
+// instead of counting nothing.
+func TestTeamFileRead_UnwritableStateCountsNothing(t *testing.T) {
+	f := newFileReadFixture(t)
+	const sid = "claude-session-unwritable-state"
+	cache := filepath.Join(f.root, ".sageox", "cache")
+	require.NoError(t, os.MkdirAll(cache, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(cache, "statusline"), []byte("not a folder"), 0o644))
+	p := writePlan(t, f.ledger, "2026-11-02-auth-rollout", "auth-rollout")
+
+	afterTool(t, f.root, claudeReadInput(t, sid, filepath.Join(p, "plan.md"))) // requires no error
+
+	assert.Equal(t, oxactivity.Counts{}, oxactivity.LoadState(f.root, oxactivity.StateKey(fileReadAgentID, sid)).Counts())
+}
+
+// TestTeamFileRead_BlankEndpointDoesNotPanic sets the endpoint to blanks,
+// which normalizes to "". Failure prevented: the Ledger and Team Context
+// data-dir helpers panic on an empty endpoint, so the hook crashes on every
+// read of a plan; with no endpoint another repo's Ledger cannot be located,
+// so its plan counts nothing.
+func TestTeamFileRead_BlankEndpointDoesNotPanic(t *testing.T) {
+	f := newFileReadFixture(t)
+	const sid = "claude-session-blank-endpoint"
+	other := writePlan(t, f.otherLedger, "2026-10-30-billing", "billing")
+	t.Setenv(endpoint.EnvVar, "   ")
+	require.Empty(t, endpoint.GetForProject(f.root), "the fixture must reach the empty-endpoint branch")
+
+	in := claudeReadInput(t, sid, filepath.Join(other, "plan.md"))
+	assert.NotPanics(t, func() { recordTeamFileRead(f.root, fileReadAgentID, in) })
+	assert.NoFileExists(t, oxactivity.StatePath(f.root, oxactivity.StateKey(fileReadAgentID, sid)))
+}
+
+// TestTeamFileRead_UnreadableMetadataCountsNothing makes the plan's meta.json
+// unreadable. Failure prevented: a metadata file the hook can see but not
+// open fails the hook or is counted. Unix only: os.Chmod does not deny reads
+// on Windows, and root reads any file.
+func TestTeamFileRead_UnreadableMetadataCountsNothing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("os.Chmod(0) does not make a file unreadable on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-0 file")
+	}
+	f := newFileReadFixture(t)
+	const sid = "claude-session-unreadable-meta"
+	p := writePlan(t, f.ledger, "2026-11-02-p", "p")
+	meta := filepath.Join(p, "meta.json")
+	require.NoError(t, os.Chmod(meta, 0))
+	t.Cleanup(func() { _ = os.Chmod(meta, 0o644) })
+	_, err := os.ReadFile(meta)
+	require.Error(t, err, "the fixture must make meta.json unreadable")
+
+	afterTool(t, f.root, claudeReadInput(t, sid, filepath.Join(p, "plan.md")))
+	assert.NoFileExists(t, oxactivity.StatePath(f.root, oxactivity.StateKey(fileReadAgentID, sid)))
 }
