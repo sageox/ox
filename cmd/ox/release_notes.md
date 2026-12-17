@@ -7,18 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-16
+
+A security release with critical fixes: upgrade now. It also makes recording more dependable across Codex, Conductor, Claude Code, Amp and Devin.
+
+### Security
+
+- **Critical security fixes — upgrade now.** We continuously scan ox's open source code with Mythos and Daybreak Red, and this release fixes the issues those scans found.
+
 ### Improved
 
-- In a live plan review, other reviewers' cursors move the way their hand moved instead of jumping between updates, and an update lost while the pointer moves no longer leaves a gap. A pointer that comes to rest stays where it stopped.
-- `ox doctor` warns when installed SageOx hooks in Codex need trust, have changed, or are disabled. It shows where to review them and how to verify recording in a new session.
-- New `ox init` repo markers omit your name and email. They include your verified GitHub username only when the repository's `origin` points to GitHub.
+- In a live plan review, teammates' cursors move smoothly instead of jumping between updates.
+- `ox doctor` warns when SageOx hooks in Codex need trust, have changed, or are disabled, and shows how to fix them.
+- New `ox init` repo markers no longer include your name or email.
 
 ### Fixed
 
-- `ox agent prime` respects your Codex approval settings, including in Conductor. To retire the old prompt, rerun `ox integrate install --codex` (add `--user` for a user install) and restart Codex.
-- `ox upgrade` can still check for updates when GitHub limits requests from your shared network.
-- Codex chats in Conductor keep separate recordings even when they inherit Claude Code settings or share a process. Once recording starts, ox can capture new turns even if installed hooks never run.
-- `ox session list` shows your display name while a local session is waiting for author metadata.
+- `ox agent prime` respects your Codex approval settings. To retire the old prompt, rerun `ox integrate install --codex` and restart Codex.
+- `ox upgrade` can check for updates even when GitHub rate-limits your network.
+- Codex chats in Conductor each keep their own recording.
+- Recording captures prompts sent while Claude Code is working, starts on an Amp thread's first prompt, and no longer repeats turns when a Devin recording resumes.
+- When recording can't start or stops, ox tells you why and how to recover.
+- Murmurs sent before your Ledger finishes cloning are delivered.
+- `ox` shows the right sign-in steps when your sign-in expires or you use `SAGEOX_TOKEN`.
+- `ox session list` shows your display name on local sessions right away.
 
 ## [0.29.0] - 2026-12-10
 
