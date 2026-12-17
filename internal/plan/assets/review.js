@@ -983,6 +983,7 @@
   // src/pointer.ts
   var SKIP = ".rev-glyph, script, style, noscript, template";
   var STEP = 33;
+  var PLAYOUT2 = { delayMax: 200 };
   var NOWHERE = "[null,null]";
   var REHASH_EVERY = 250;
   var SETTLE2 = 24;
@@ -1098,7 +1099,7 @@
           if (!samples) continue;
           kept.add(p.key);
           let run = runs.get(p.key);
-          if (!run || p.t < run.newest) runs.set(p.key, run = { tr: track(), newest: -Infinity, at: null, origin: [0, 0] });
+          if (!run || p.t < run.newest) runs.set(p.key, run = { tr: track(PLAYOUT2), newest: -Infinity, at: null, origin: [0, 0] });
           const b = layout.box(p.at);
           if (!b) continue;
           const [sx, sy] = layout.scroll();
@@ -1108,7 +1109,7 @@
             s.x += then.left + sx - run.origin[0];
             s.y += then.top + sy - run.origin[1];
           }
-          else if (run.at) run.tr = track();
+          else if (run.at) run.tr = track(PLAYOUT2);
           run.at = p.at;
           run.origin = [left, top];
           arrive(run.tr, samples.map((s) => ({ x: left + s.x * b.width, y: top + s.y * b.height, t: s.t })), now - (p.age && p.age > 0 ? p.age : 0));
@@ -1882,7 +1883,7 @@
   }
 
   // src/presence.ts
-  var SEND_EVERY = 33;
+  var SEND_EVERY = 200;
   var MAX_NAME = 200;
   var GLIDE = 200;
   var STAMP_FRESH = 1e3;

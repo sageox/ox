@@ -37,16 +37,18 @@ type fakePresence struct {
 	people map[string]fakePerson // by token
 	mux    *http.ServeMux
 
-	mu        sync.Mutex
-	refuse    int       // answer every join with this status, when set
-	refuseSel bool      // refuse every move carrying sel, as a service from before selections does
-	throttle  int       // answer this many next moves with 429, as a service over its move rate does
-	refused   int       // moves refused for carrying sel
-	refusedAt time.Time // when the last of them came
-	conns     map[string]*fakeConn
-	seq       int
-	joins     int
-	moves     []fakeMove
+	mu         sync.Mutex
+	refuse     int       // answer every join with this status, when set
+	refuseSel  bool      // refuse every move carrying sel, as a service from before selections does
+	throttle   int       // answer this many next moves with 429, as a service over its move rate does
+	retryAfter string    // Retry-After header on a throttled answer, when set
+	requests   int       // move requests received, answered or not
+	refused    int       // moves refused for carrying sel
+	refusedAt  time.Time // when the last of them came
+	conns      map[string]*fakeConn
+	seq        int
+	joins      int
+	moves      []fakeMove
 
 	// refuseStamp refuses every pointer carrying t or trail, as a service
 	// from before stamps that refuses fields it does not know does
@@ -171,6 +173,7 @@ func (f *fakePresence) join(w http.ResponseWriter, r *http.Request) {
 func (f *fakePresence) move(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.requests++
 	c := f.conns[r.PathValue("conn")]
 	if c == nil {
 		http.NotFound(w, r)
@@ -199,6 +202,9 @@ func (f *fakePresence) move(w http.ResponseWriter, r *http.Request) {
 	}
 	if f.throttle > 0 {
 		f.throttle--
+		if f.retryAfter != "" {
+			w.Header().Set("Retry-After", f.retryAfter)
+		}
 		http.Error(w, "rate limit", http.StatusTooManyRequests)
 		return
 	}
@@ -636,32 +642,133 @@ func TestPresenceBridge_RejoinSendsOnlyTheCurrentPointer(t *testing.T) {
 	}
 }
 
-// TestPresenceBridge_ThrottledMoveSendsTheLatestPlaceAgain moves the pointer
-// once against a service that turns that move away for its rate.
-// Failure prevented: a service that allows fewer moves a second than ox sends
-// drops the place a pointer stopped at, and peers keep seeing it where it was.
-func TestPresenceBridge_ThrottledMoveSendsTheLatestPlaceAgain(t *testing.T) {
+// pausedBridge joins a page to a fake service that answers the next move with
+// 429 and the given Retry-After ("" for none). Waits are not slept: each one is
+// reported on waits and held until the test sends on release.
+func pausedBridge(t *testing.T, retryAfter string) (fake *fakePresence, reviewURL string, waits chan time.Duration, release chan struct{}) {
+	t.Helper()
 	setPresenceTimings(t, 20*time.Millisecond, time.Hour, time.Hour)
+	waits, release = make(chan time.Duration, 8), make(chan struct{}, 8)
+	prevWait, prevJitter := presenceWait, presenceJitter
+	presenceJitter = func() float64 { return 0 }
+	presenceWait = func(ctx context.Context, d time.Duration) bool {
+		waits <- d
+		select {
+		case <-ctx.Done():
+			return false
+		case <-release:
+			return true
+		}
+	}
+	t.Cleanup(func() { presenceWait, presenceJitter = prevWait, prevJitter })
 	fake, base := newFakePresence(t, presenceTestPlan, map[string]fakePerson{"tok-devon": {"Devon", "u-devon"}})
 	fake.mu.Lock()
-	fake.throttle = 2
+	fake.throttle, fake.retryAfter = 1, retryAfter
 	fake.mu.Unlock()
 	review, _ := presenceReview(t, base, "tok-devon")
 	page, _ := pageEvents(t, review.URL, "page-devon-1")
 	nextEvent(t, page, "the page's welcome", presenceOf("welcome"))
+	return fake, review.URL, waits, release
+}
 
-	last := `{"anchor":"h1234abcd","x":0.7,"y":0.5}`
-	if got := pointerPOST(t, review.URL, "page-devon-1", last); got != http.StatusNoContent {
-		t.Fatalf("move: HTTP %d", got)
+func nextWait(t *testing.T, waits chan time.Duration) time.Duration {
+	t.Helper()
+	select {
+	case d := <-waits:
+		return d
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the pause to begin")
+		return 0
 	}
-	waitFor(t, "the stopped pointer in the room", func() bool {
+}
+
+// TestPresenceBridge_ThrottledMovePausesThenSendsOnlyTheLatestPlace moves the
+// pointer, is told 429 with Retry-After 2, and moves it twice more.
+// Failure prevented: a refused move is resent on the next tick, and the edge,
+// which counts blocked requests too, keeps a whole office locked out.
+func TestPresenceBridge_ThrottledMovePausesThenSendsOnlyTheLatestPlace(t *testing.T) {
+	fake, review, waits, release := pausedBridge(t, "2")
+	pointerPOST(t, review, "page-devon-1", `{"anchor":"h1234abcd","x":0.1,"y":0.5}`)
+	if got := nextWait(t, waits); got != 2*time.Second {
+		t.Fatalf("pause = %v, want 2s", got)
+	}
+	pointerPOST(t, review, "page-devon-1", `{"anchor":"h1234abcd","x":0.2,"y":0.5}`)
+	last := `{"anchor":"h1234abcd","x":0.3,"y":0.5}`
+	pointerPOST(t, review, "page-devon-1", last)
+	time.Sleep(10 * presenceMoveEvery) // many send intervals: nothing may go out in the pause
+	fake.mu.Lock()
+	requests := fake.requests
+	fake.mu.Unlock()
+	if requests != 1 {
+		t.Fatalf("no move request may be sent during the pause: %d requests", requests)
+	}
+	release <- struct{}{}
+	waitFor(t, "the latest place after the pause", func() bool {
 		_, m := fake.count()
 		return len(m) == 1 && m[0].at == last
 	})
+	time.Sleep(5 * presenceMoveEvery)
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	if fake.throttle != 0 {
-		t.Fatalf("both throttled answers must have been spent: %d left", fake.throttle)
+	if fake.requests != 2 {
+		t.Fatalf("one throttled move and one latest place: %d requests", fake.requests)
+	}
+}
+
+// TestPresenceBridge_ThrottleWithoutRetryAfterPausesTenSeconds checks the
+// default wait, and that a withdrawal made in the pause is what is sent after.
+func TestPresenceBridge_ThrottleWithoutRetryAfterPausesTenSeconds(t *testing.T) {
+	fake, review, waits, release := pausedBridge(t, "")
+	pointerPOST(t, review, "page-devon-1", `{"anchor":"h1234abcd","x":0.1,"y":0.5}`)
+	if got := nextWait(t, waits); got != 10*time.Second {
+		t.Fatalf("pause = %v, want 10s", got)
+	}
+	pointerPOST(t, review, "page-devon-1", `null`)
+	release <- struct{}{}
+	waitFor(t, "the withdrawal after the pause", func() bool {
+		_, m := fake.count()
+		return len(m) == 1 && m[0].at == "null"
+	})
+}
+
+// TestPresenceBridge_ClosedReviewEndsThePause: a pause must not outlive the page.
+func TestPresenceBridge_ClosedReviewEndsThePause(t *testing.T) {
+	_, review, waits, _ := pausedBridge(t, "60")
+	pointerPOST(t, review, "page-devon-1", `{"anchor":"h1234abcd","x":0.1,"y":0.5}`)
+	nextWait(t, waits)
+	// the review server is closed by t.Cleanup; a pause that ignored ctx would
+	// hang the bridge's shutdown and fail the test run by timeout
+}
+
+func TestThrottleWait(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name, header string
+		jitter       float64
+		want         time.Duration
+	}{
+		{"seconds", "2", 0, 2 * time.Second},
+		{"absent", "", 0, 10 * time.Second},
+		{"garbage", "soon", 0, 10 * time.Second},
+		{"huge clamps to 120s", "99999", 0, 120 * time.Second},
+		{"past 32 bits clamps to 120s", "4294967296", 0, 120 * time.Second},
+		{"past 64 bits clamps to 120s", "99999999999999999999999", 0, 120 * time.Second},
+		{"zero clamps to 1s", "0", 0, time.Second},
+		{"http date", now.Add(30 * time.Second).UTC().Format(http.TimeFormat), 0, 30 * time.Second},
+		{"past http date clamps to 1s", now.Add(-time.Hour).UTC().Format(http.TimeFormat), 0, time.Second},
+		{"jitter adds up to 20%", "10", 0.5, 11 * time.Second},
+		{"jitter on the clamp", "99999", 0.99999, 144 * time.Second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			prev := presenceJitter
+			presenceJitter = func() float64 { return tt.jitter }
+			t.Cleanup(func() { presenceJitter = prev })
+			got := throttleWait(parseRetryAfter(tt.header, now))
+			if diff := got - tt.want; diff < -time.Millisecond || diff > time.Millisecond {
+				t.Fatalf("wait = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

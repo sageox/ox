@@ -36,6 +36,10 @@ export interface PointerLayer {
 // that never renders. anchorText leaves out the same.
 const SKIP = '.rev-glyph, script, style, noscript, template';
 const STEP = 33; // ms between captures of a moving pointer (about 30 a second)
+// Playback options for a peer's pointer. Hosts send a moving pointer every 200 ms
+// (presence.ts SEND_EVERY); a cap on how far behind playback runs that is under
+// that interval holds the cursor still before each send arrives, then jumps.
+const PLAYOUT = { delayMax: 200 };
 const NOWHERE = '[null,null]'; // no pointer over the document, as share() remembers it
 const REHASH_EVERY = 250; // ms: the most often a plan that keeps changing has its anchors hashed again
 const SETTLE = 24; // px: a pointer at rest further than this from where its words are here was sent from another layout, and moves to its words
@@ -209,7 +213,7 @@ export function playback(layout: Layout) {
         kept.add(p.key);
         let run = runs.get(p.key);
         // a clock that ran back is another sender's: two clocks never share a track
-        if (!run || p.t! < run.newest) runs.set(p.key, run = { tr: track(), newest: -Infinity, at: null, origin: [0, 0] });
+        if (!run || p.t! < run.newest) runs.set(p.key, run = { tr: track(PLAYOUT), newest: -Infinity, at: null, origin: [0, 0] });
         const b = layout.box(p.at);
         if (!b) continue; // not shown here: nothing to play until it is
         const [sx, sy] = layout.scroll();
@@ -223,7 +227,7 @@ export function playback(layout: Layout) {
         if (then) for (const s of run.tr.path) { s.x += then.left + sx - run.origin[0]; s.y += then.top + sy - run.origin[1]; }
         // that box is out of view now (scrolled out of its panel): where its
         // samples belong is unknown, so playback starts afresh from this feed
-        else if (run.at) run.tr = track();
+        else if (run.at) run.tr = track(PLAYOUT);
         run.at = p.at;
         run.origin = [left, top];
         arrive(run.tr, samples.map((s) => ({ x: left + s.x * b.width, y: top + s.y * b.height, t: s.t })), now - (p.age && p.age > 0 ? p.age : 0));
