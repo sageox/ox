@@ -227,7 +227,7 @@ func TestMurmurOutbox_RetriesAfterGCLockReleases(t *testing.T) {
 		require.NoError(t, err)
 		defer releaseGCLock(lock, lockPath)
 
-		require.NoError(t, service.commitMurmur(t.Context(), live))
+		require.NoError(t, service.queueMurmur(live))
 		scheduler.drainMurmurOutbox(t.Context())
 		require.Equal(t, before, getGitSHA(t, dir), "GC is already preserving this checkout")
 		require.NoFileExists(t, filepath.Join(dir, queued.RelPath))
@@ -236,7 +236,7 @@ func TestMurmurOutbox_RetriesAfterGCLockReleases(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, entries, 2, "both murmurs must survive for another drain")
 		require.NoFileExists(t, filepath.Join(MurmurOutboxDir(dir), filepath.Base(live.RelPath)),
-			"the IPC publish must queue outside the checkout being swapped")
+			"a publish during GC must queue outside the checkout being swapped")
 	}()
 
 	require.Equal(t, before, gitCmd(t, bare, "rev-parse", "refs/heads/main"))
@@ -588,6 +588,98 @@ func TestBlueGreenGCSharesLockWithWorkspacePathWithTrailingSeparator(t *testing.
 	scheduler := newPullTestScheduler(t, dir)
 	workspace := WorkspaceState{ID: "ledger", Type: WorkspaceTypeLedger, Path: dir + string(filepath.Separator), Exists: true}
 	require.Equal(t, gcSkippedLocked, scheduler.runBlueGreenGC(t.Context(), workspace))
+}
+
+// waitForBackgroundDrain waits until a drain started by PublishMurmur has
+// written the note to the checkout, then until that drain has finished.
+func waitForBackgroundDrain(t *testing.T, s *SyncScheduler, ledgerDir string, p MurmurPayload) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(filepath.Join(ledgerDir, p.RelPath))
+		return err == nil
+	}, 10*time.Second, 10*time.Millisecond, "the background drain must reach the note")
+	s.murmurDrainMu.Lock()
+	s.murmurDrainMu.Unlock() //nolint:staticcheck // waits out the running drain
+}
+
+// Failure prevented (#1863): a file-watcher murmur whose commit fails stays
+// staged with nothing to retry it, so no teammate ever receives it.
+func TestPublishMurmur_FailedCommitIsQueuedAndRetried(t *testing.T) {
+	isolateMurmurOutbox(t)
+	if testing.Short() {
+		t.Skip("short: shells git")
+	}
+	ledgerDir, _ := initGitRepoWithCommit(t)
+	scheduler := newDrainScheduler(t, ledgerDir)
+	service := &daemonServiceImpl{d: &Daemon{scheduler: scheduler, logger: scheduler.logger}}
+	p := makeOutboxMurmur(t, ledgerDir, "commit fails once", time.Now().UTC())
+
+	// A held branch ref lock makes the commit fail after the note is staged.
+	branch := strings.TrimSpace(gitCmd(t, ledgerDir, "symbolic-ref", "--short", "HEAD"))
+	lockFile := filepath.Join(ledgerDir, ".git", "refs", "heads", branch+".lock")
+	require.NoError(t, os.WriteFile(lockFile, nil, 0o600))
+
+	service.PublishMurmur(p)
+	waitForBackgroundDrain(t, scheduler, ledgerDir, p)
+	require.NotContains(t, gitLog(t, ledgerDir, "data/murmurs/"), "murmur: commit fails once")
+	// In the checkout's own queue, which every process and `ox murmur delete` see.
+	require.FileExists(t, filepath.Join(MurmurOutboxDir(ledgerDir), filepath.Base(p.RelPath)))
+
+	require.NoError(t, os.Remove(lockFile))
+	scheduler.drainMurmurOutbox(t.Context())
+
+	require.Contains(t, gitLog(t, ledgerDir, "data/murmurs/"), "murmur: commit fails once")
+	entries, err := ReadOutboxMurmurs(ledgerDir)
+	require.NoError(t, err)
+	require.Empty(t, entries, "the retry removes the queued copy")
+}
+
+// Failure prevented: an invalid or untrusted payload is queued and retried
+// every sync for 24 hours.
+func TestPublishMurmur_RejectedPayloadIsNotQueued(t *testing.T) {
+	isolateMurmurOutbox(t)
+	if testing.Short() {
+		t.Skip("short: shells git")
+	}
+	ledgerDir, _ := initGitRepoWithCommit(t)
+	scheduler := newDrainScheduler(t, ledgerDir)
+	service := &daemonServiceImpl{d: &Daemon{scheduler: scheduler, logger: scheduler.logger}}
+	outside := t.TempDir()
+	unregistered := makeOutboxMurmur(t, outside, "not a registered workspace", time.Now().UTC())
+	malformed := makeOutboxMurmur(t, ledgerDir, "malformed", time.Now().UTC())
+	malformed.MurmurJSON = []byte("not JSON")
+
+	for _, p := range []MurmurPayload{unregistered, malformed} {
+		require.ErrorIs(t, service.queueMurmur(p), errMurmurRejected)
+		service.PublishMurmur(p) // validates and queues synchronously
+	}
+	for _, dir := range []string{ledgerDir, outside} {
+		entries, err := ReadOutboxMurmurs(dir)
+		require.NoError(t, err)
+		require.Empty(t, entries, "a rejected payload must not be queued")
+	}
+
+	// Control: a valid note is queued and committed.
+	control := makeOutboxMurmur(t, ledgerDir, "control", time.Now().UTC())
+	require.NoError(t, service.queueMurmur(control))
+	entries, err := ReadOutboxMurmurs(ledgerDir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+}
+
+// Failure prevented: a file-watcher note is dropped when its GC lock cannot
+// be created, because the watcher already cleared its batch.
+func TestQueueMurmur_LockFailureUsesPendingQueue(t *testing.T) {
+	isolateMurmurOutbox(t)
+	ledgerDir := filepath.Join(t.TempDir(), "gone", "ledger") // no parent for the lock
+	scheduler := newDrainScheduler(t, ledgerDir)
+	service := &daemonServiceImpl{d: &Daemon{scheduler: scheduler, logger: scheduler.logger}}
+	p := makeOutboxMurmur(t, ledgerDir, "lock unavailable", time.Now().UTC())
+
+	require.NoError(t, service.queueMurmur(p))
+	entries, err := ReadOutboxMurmurs(ledgerDir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
 }
 
 // Failure prevented: a drain stages a note during a paused rebase, and the
