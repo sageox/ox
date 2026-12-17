@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.2] - 2026-12-17
+
+Publish Attest runs that test each scenario on several devices, and get ox's status line in Antigravity without editing its settings yourself.
+
+### Since 0.30.1
+
+- **A small release on top of 0.30.1** — everything below is new since 0.30.1.
+
+### New
+
+- **Publish a run that tested each scenario on several devices** — `ox attest publish` accepts a result for each device, such as desktop and phone, instead of refusing the run.
+
 ### Improved
 
 - **See how much team context shaped your Antigravity session** — ox's status line now appears below Antigravity's own once ox is set up for it, through `ox init`, `ox integrate install --antigravity`, or your first session in a repo that already uses ox. `ox config set statusline off` removes it.
@@ -17,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The status line counts the discussions and plans your AI coworker reads with `ox` in Antigravity, where it showed none, and in any AI coworker when the `ox` command is not first on its line, such as inside a loop.
 - ox no longer replaces or removes an Antigravity status line you wrote over several lines, and `ox doctor` warns when it cannot read Antigravity's folder instead of reporting Antigravity as not installed.
+- `ox plan review` sends cursor moves less often and waits when asked to slow down, so teammates reviewing from one office network no longer keep it over SageOx's request limit.
 
 ## [0.30.1] - 2026-12-16
 
