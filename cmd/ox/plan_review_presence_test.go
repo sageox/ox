@@ -740,6 +740,30 @@ func TestPresenceBridge_ClosedReviewEndsThePause(t *testing.T) {
 	// hang the bridge's shutdown and fail the test run by timeout
 }
 
+// The real pause, which the bridge tests replace: it waits out its duration,
+// and gives up as soon as the review ends.
+func TestPresenceWait(t *testing.T) {
+	if !presenceWait(context.Background(), time.Millisecond) {
+		t.Fatal("a pause that ran its course reported the review ended")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	if presenceWait(ctx, time.Minute) {
+		t.Fatal("a pause in an ended review reported it ran its course")
+	}
+	if waited := time.Since(start); waited > 5*time.Second {
+		t.Fatalf("a pause in an ended review waited %s", waited)
+	}
+}
+
+func TestPresenceThrottleIsTheThrottledError(t *testing.T) {
+	err := error(&presenceThrottle{retryAfter: time.Second})
+	if !errors.Is(err, errPresenceMoveThrottled) || err.Error() != errPresenceMoveThrottled.Error() {
+		t.Fatalf("throttle error = %q, want it to be %q", err, errPresenceMoveThrottled)
+	}
+}
+
 func TestThrottleWait(t *testing.T) {
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	tests := []struct {
