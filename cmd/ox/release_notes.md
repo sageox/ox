@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.3] - 2026-12-18
+
+Publish your Attest runs again: `ox attest publish` no longer refuses exports with screenshots or OAuth sign-in steps, and it catches credentials it used to miss.
+
+### Since 0.30.2
+
+- **A small release on top of 0.30.2** — everything below is new since 0.30.2.
+
+### Fixed
+
+- **Attest runs with screenshots publish again** — since 0.30.0, `ox attest publish` refused every export with screenshots as holding a credential. Their scenario keys are now read as the identifiers they are.
+- **Suites that sign in through OAuth publish** — standard OAuth fields such as `token_type: "Bearer"` and a plain `token_endpoint` are no longer read as credentials. A real token, client secret or credential-bearing URL beside them is still refused.
+- **Credentials in escaped report text are caught** — a token shown HTML-escaped in a report, or backslash-escaped in a command log, is now refused before upload, as it already was in plain text.
+- **A duplicate field can no longer hide a credential** when the document also holds a number too large to read.
+
 ## [0.30.2] - 2026-12-17
 
 Publish Attest runs that test each scenario on several devices, and get ox's status line in Antigravity without editing its settings yourself.
