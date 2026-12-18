@@ -1276,6 +1276,8 @@ func duplicateKeys(text string) bool {
 	}
 	var stack []*frame
 	d := json.NewDecoder(strings.NewReader(text))
+	// Numbers stay text: one no float holds (1e400) must not end the check early.
+	d.UseNumber()
 	for {
 		token, err := d.Token()
 		if err != nil {

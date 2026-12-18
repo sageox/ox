@@ -1047,3 +1047,14 @@ func TestOAuthDescriptorFields(t *testing.T) {
 		})
 	}
 }
+
+// Failure prevented: a number no float holds ended the duplicate-member check,
+// and the decoded document kept only the last of two members, so a credential
+// in the first was never scanned.
+func TestDuplicateMemberBesideAHugeNumberIsRefused(t *testing.T) {
+	secret := "k3J9sLq0Zp2Xw8Vn4Tb6Yc1Rm5Hd7FgQ"
+	doc := `{"measurement":1e400,"access_token":"` + secret + `","access_token":"[REDACTED_SECRET]"}`
+	if _, rules := RedactText(doc); len(rules) == 0 {
+		t.Fatal("a credential hidden by a later duplicate member was let through")
+	}
+}
