@@ -1,0 +1,12 @@
+# subproc invocation
+tag: oauth step 2
+command: node -e process.stdin.pipe(process.stdout)
+cwd: /
+env_keys: 
+exit_code: 0
+timed_out: false
+duration_ms: 63
+
+--- stdout ---
+{"access_token":"<redacted>","expires_in":900,"refresh_token":"<redacted>","scope":"notes","token_type":"Bearer"}
+--- stderr ---
