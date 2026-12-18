@@ -20,19 +20,20 @@ type Abort struct {
 // sessionNameAgent is the agent ID a recording's name ends with.
 var sessionNameAgent = regexp.MustCompile(`-(Ox[0-9A-Za-z]{4})$`)
 
-// abortRan matches a tool call's text that runs `ox agent session abort`, in
-// any form the call can take: a shell line, a shell's -c script, an argv array
-// or code mode's JavaScript. It is deliberately loose, like the `ox agent
-// prime` check beside it. The proof an abort happened is ox's own result in the
-// call's output, and only for the session's own agent; the call text only
-// rules out output some other command merely printed, so a call that quotes
-// the words without running them can at worst mark a session aborted that the
-// coworker had already aborted, which is the safe side to err on.
+// abortRan matches a tool call's text that mentions `ox agent session abort`,
+// in any form the call can take: a shell line, a shell's -c script, an argv
+// array or code mode's JavaScript. It is deliberately loose, like the `ox agent
+// prime` check beside it, and only picks the calls whose output to read: a
+// comment or a quoted string that names the command matches too. What proves an
+// abort is ox's own result in that output, for one of the session's own
+// recordings. A saved copy of such a result still counts, because ox printed it
+// when it discarded that recording.
 var abortRan = regexp.MustCompile(`\bsession[\s"',\\]+abort\b`)
 
 // abortsIn reads ox's abort results from the output of a tool call whose text
-// ran an abort. Only a successful result counts, so a failed abort leaves no
-// abort.
+// mentions an abort. Only a successful result counts, so a failed abort leaves
+// no abort. Every ox release prints a message with the result, so JSON without
+// one is not ox's.
 //
 // The result names the agent that ran the command and the recording it
 // discarded. A recording's name ends with the agent that recorded it, so an
@@ -51,10 +52,11 @@ func abortsIn(value any, at time.Time) []Abort {
 				Type        string `json:"type"`
 				AgentID     string `json:"agent_id"`
 				SessionName string `json:"session_name"`
+				Message     string `json:"message"`
 			}
 			dec := json.NewDecoder(strings.NewReader(text[i:]))
 			if dec.Decode(&result) == nil {
-				if result.Success && result.Type == "session_abort" && agentIDFormat.MatchString(result.AgentID) {
+				if result.Success && result.Type == "session_abort" && result.Message != "" && agentIDFormat.MatchString(result.AgentID) {
 					a := Abort{SessionName: result.SessionName, At: at}
 					if m := sessionNameAgent.FindStringSubmatch(result.SessionName); m != nil {
 						a.AgentID = m[1]

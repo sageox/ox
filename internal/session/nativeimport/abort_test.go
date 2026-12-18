@@ -353,6 +353,86 @@ func TestInspectCodex_AbortForms(t *testing.T) {
 	}
 }
 
+// A call can name the abort without running it: in a comment, a quoted string
+// or another field. Such a call only gets its output read, so what it printed
+// decides: ox's saved result for the session's own recording means ox did
+// discard it earlier, and nothing else counts.
+func TestInspect_AbortNamedButNotRun(t *testing.T) {
+	outputs := func(agentID, name string) map[string]struct {
+		out  string
+		want bool
+	} {
+		return map[string]struct {
+			out  string
+			want bool
+		}{
+			"no result":               {out: "ok"},
+			"made-up result":          {out: `{"success":true,"type":"session_abort","agent_id":"` + agentID + `"}`},
+			"made-up named result":    {out: `{"success":true,"type":"session_abort","agent_id":"` + agentID + `","session_name":"` + name + `"}`},
+			"saved failure":           {out: abortOutput(t, agentID, name, false)},
+			"another agent's result":  {out: abortOutput(t, "OxOthr", "2026-10-20T09-00-devon-OxOthr", true)},
+			"its own saved ox result": {out: abortOutput(t, agentID, name, true), want: true},
+		}
+	}
+
+	marker := claudeLine("attachment", `,"attachment":{"type":"hook_success","hookEvent":"SessionStart","content":"<session-context agent_id=\"OxAbrt\" recording=\"true\" url=\"`+sesURL+`\">"}`)
+	for name, command := range map[string]string{
+		"shell comment":              "cat /tmp/last-abort.json # ox agent session abort",
+		"printed":                    `printf '%s\n' "ox agent session abort" && cat /tmp/last-abort.json`,
+		"single-quoted substitution": `echo '$(ox agent OxAbrt session abort)' && cat /tmp/last-abort.json`,
+		"printed in double quotes":   `echo "ox agent OxAbrt session abort" && cat /tmp/last-abort.json`,
+	} {
+		for kind, o := range outputs("OxAbrt", abortedName) {
+			t.Run("claude/"+name+"/"+kind, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "-work-repo", claudeID+".jsonl")
+				writeLines(t, path, marker,
+					claudeLine("user", `,"message":{"content":"what did the last abort print?"}`),
+					claudeLine("assistant", `,"message":{"content":[{"type":"tool_use","id":"toolu_a","input":{"command":`+jsonString(t, command)+`}}]}`),
+					`{"type":"user","sessionId":"`+claudeID+`","timestamp":"2026-09-12T14:30:00Z","cwd":"/work/repo","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_a","content":`+jsonString(t, o.out)+`}]}}`)
+				s, err := InspectClaude(path)
+				require.NoError(t, err)
+				_, ok := s.AbortedRecording()
+				assert.Equal(t, o.want, ok, "aborts: %+v", s.Aborts)
+			})
+		}
+	}
+
+	functionCall := func(command string) string {
+		return `{"type":"function_call","call_id":"c1","arguments":` + jsonString(t, `{"command":["bash","-lc",`+jsonString(t, command)+`],"workdir":"/work/repo"}`) + `}`
+	}
+	codeMode := func(input string) string {
+		return `{"type":"custom_tool_call","name":"exec","call_id":"c1","input":` + jsonString(t, input) + `}`
+	}
+	prime := `<ox-prime><session-context agent_id=\"OxCdxA\" recording=\"true\" url=\"` + sesURL + `\"></ox-prime>`
+	for name, call := range map[string]string{
+		"single-quoted substitution": functionCall(`echo '$(ox agent OxCdxA session abort)'; cat /tmp/last-abort.json`),
+		"code-mode comment":          codeMode("// ox agent OxCdxA session abort --force\ntext(await tools.exec_command({cmd: 'cat /tmp/last-abort.json'}));"),
+		"code-mode string":           codeMode("const note = 'ox agent OxCdxA session abort --force';\ntext(await tools.exec_command({cmd: 'cat /tmp/last-abort.json'}));"),
+		"code-mode field not cmd":    codeMode("text(await tools.exec_command({cmd: 'cat /tmp/last-abort.json', justification: 'ox agent OxCdxA session abort'}));"),
+		"code-mode printed":          codeMode(`text(await tools.exec_command({cmd: 'echo "ox agent OxCdxA session abort"; cat /tmp/last-abort.json'}));`),
+	} {
+		for kind, o := range outputs("OxCdxA", cdxAbortedName) {
+			t.Run("codex/"+name+"/"+kind, func(t *testing.T) {
+				output := `{"type":"function_call_output","call_id":"c1","output":` + jsonString(t, o.out) + `}`
+				if strings.Contains(call, "custom_tool_call") {
+					output = strings.Replace(output, "function_call_output", "custom_tool_call_output", 1)
+				}
+				path := filepath.Join(t.TempDir(), "rollout-2026-09-20T10-00-00-"+codexID+".jsonl")
+				writeLines(t, path,
+					codexHeader(codexID, `"cli"`),
+					`{"type":"response_item","timestamp":"2026-09-20T10:00:03Z","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"`+prime+`"}]}}`,
+					`{"type":"response_item","timestamp":"2026-09-20T10:00:04Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"draft the memo"}]}}`,
+					`{"type":"response_item","timestamp":"2026-09-20T10:04:59Z","payload":`+call+`}`,
+					`{"type":"response_item","timestamp":"2026-09-20T10:05:00Z","payload":`+output+`}`)
+				s, err := InspectCodex(path)
+				require.NoError(t, err)
+				_, ok := s.AbortedRecording()
+				assert.Equal(t, o.want, ok, "aborts: %+v", s.Aborts)
+			})
+		}
+	}
+}
+
 // abortRan is only a gate on whose output to read; the proof of an abort is
 // ox's own result. It must match every form a call can take, and must not
 // match a call that has nothing to do with aborting.
