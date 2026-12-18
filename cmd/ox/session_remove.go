@@ -386,12 +386,17 @@ func batchDeleteSessionsFromLedger(ledgerPath string, sessionNames []string) (in
 			commitMsg = fmt.Sprintf("session: delete %s", staged[0])
 		}
 		_, err := gitutil.CommitLedgerSessionDeletion(ctx, ledgerPath, commitMsg, staged, allButPlansPathspec...)
+		if err != nil {
+			// nothing was removed, so take back what was remembered, before
+			// the lock is released: another removal that takes it next must
+			// see the record as this one left it, not as this one is about
+			// to undo it
+			for _, added := range remembered {
+				undoAbortRecord(added)
+			}
+		}
 		return err
 	}); err != nil {
-		// nothing was removed, so take back what was remembered
-		for _, added := range remembered {
-			undoAbortRecord(added)
-		}
 		return 0, err
 	}
 

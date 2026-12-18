@@ -162,6 +162,32 @@ func TestImportE2E_RemovedSessionIsNotOfferedAgain(t *testing.T) {
 	})
 }
 
+// Devon's `ox session remove` fails at the commit: the session stays in the
+// Ledger, so the import must not hold it as removed.
+//
+// Failure prevented: a removal that never happened leaves a removal entry
+// behind, and the import lists the session as removed while the Ledger still
+// holds it. The entry is taken back before the repo lock is released, so a
+// removal that takes the lock next cannot see, skip and then lose it.
+func TestImportE2E_FailedRemovalLeavesNoRemovalEntry(t *testing.T) {
+	f, _ := newAbortFixture(t)
+	cfg = &config.Config{}
+	first := f.run(t, importOptions{yes: true, jsonOut: true, agentCtx: true, sessions: []string{e2eClaudeA}})
+	require.NoError(t, first.err, first.out)
+	uploaded := first.session(t, e2eClaudeA)
+	require.Equal(t, "uploaded", uploaded.Outcome)
+
+	hook := filepath.Join(f.ledgerPath, ".git", "hooks", "reference-transaction")
+	require.NoError(t, os.MkdirAll(filepath.Dir(hook), 0o755))
+	require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\n[ \"$1\" = prepared ] && exit 1\nexit 0\n"), 0o755))
+
+	removed, err := batchDeleteSessionsFromLedger(f.ledgerPath, []string{uploaded.SessionName})
+	require.Error(t, err)
+	require.Zero(t, removed)
+	require.DirExists(t, filepath.Join(f.ledgerPath, "sessions", uploaded.SessionName), "the failed removal restored the session")
+	requireNoAbortRecord(t, f)
+}
+
 // Kai removed a session from the Ledger, resumed the conversation, then
 // aborted the new recording. The abort outranks the removal: prime must not
 // record the conversation again, while a failed abort takes back only its own

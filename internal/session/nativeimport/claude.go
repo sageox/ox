@@ -128,7 +128,7 @@ func InspectClaude(path string) (Session, error) {
 	s := Session{Agent: AgentClaude, NativeID: id, Path: path}
 	cwds := cwdSet{}
 	primeCalls := map[string]bool{}
-	abortCalls := map[string][]abortCall{} // tool_use ID to the aborts it ran
+	abortCalls := map[string]bool{} // tool_use IDs of calls that ran an abort
 	inspect := func(rec claudeRecord, line []byte) {
 		s.observe(parseTimestamp(rec.Timestamp))
 		cwds.add(rec.CWD)
@@ -205,7 +205,7 @@ func InspectClaude(path string) (Session, error) {
 	return s, nil
 }
 
-func (s *Session) inspectClaudeUser(rec claudeRecord, primeCalls map[string]bool, abortCalls map[string][]abortCall) {
+func (s *Session) inspectClaudeUser(rec claudeRecord, primeCalls map[string]bool, abortCalls map[string]bool) {
 	if rec.IsSidechain || rec.IsCompact {
 		return
 	}
@@ -236,10 +236,10 @@ func (s *Session) inspectClaudeUser(rec claudeRecord, primeCalls map[string]bool
 					s.Markers = append(s.Markers, markersIn(content)...)
 				}
 			}
-			if calls := abortCalls[part.ToolUseID]; len(calls) > 0 {
+			if abortCalls[part.ToolUseID] {
 				var content any
 				if json.Unmarshal(part.Content, &content) == nil {
-					s.Aborts = append(s.Aborts, abortsIn(content, calls, parseTimestamp(rec.Timestamp).UTC())...)
+					s.Aborts = append(s.Aborts, abortsIn(content, parseTimestamp(rec.Timestamp).UTC())...)
 				}
 			}
 		}
@@ -249,7 +249,7 @@ func (s *Session) inspectClaudeUser(rec claudeRecord, primeCalls map[string]bool
 	}
 }
 
-func (s *Session) inspectClaudeAssistant(rec claudeRecord, primeCalls map[string]bool, abortCalls map[string][]abortCall) {
+func (s *Session) inspectClaudeAssistant(rec claudeRecord, primeCalls map[string]bool, abortCalls map[string]bool) {
 	if rec.IsSidechain {
 		return
 	}
@@ -276,8 +276,8 @@ func (s *Session) inspectClaudeAssistant(rec claudeRecord, primeCalls map[string
 			if strings.Contains(input.Command, "ox agent prime") {
 				primeCalls[part.ID] = true
 			}
-			if calls := abortCallsIn(input.Command); len(calls) > 0 {
-				abortCalls[part.ID] = calls
+			if abortRan.MatchString(input.Command) {
+				abortCalls[part.ID] = true
 			}
 		}
 	}
