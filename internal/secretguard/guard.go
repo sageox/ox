@@ -13,6 +13,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"net/url"
 	"regexp"
 	"regexp/syntax"
 	"slices"
@@ -718,6 +719,43 @@ func markedInText(v string) bool {
 func sensitiveName(n string) bool {
 	return envName.MatchString(n)
 }
+
+// OAuth's descriptor fields carry "token" in their names and sit beside its
+// credentials in every token response, server metadata document and client
+// registration (RFC 6749 section 5.1, RFC 8414 section 2, RFC 7591 section 2).
+// Only the values those registries define pass under them: a registered token
+// type or client authentication method, or an endpoint with no userinfo, query
+// or fragment whose decoded path is plain. Any other value is still refused.
+var oauthDescriptor = regexp.MustCompile(`(?i)(?:^|_)token_(type|endpoint|endpoint_auth_method)$`)
+
+var oauthRegistered = map[string]map[string]bool{
+	"type": {"bearer": true, "dpop": true, "mac": true, "n_a": true},
+	"endpoint_auth_method": {
+		"none": true, "client_secret_basic": true, "client_secret_post": true, "client_secret_jwt": true,
+		"private_key_jwt": true, "tls_client_auth": true, "self_signed_tls_client_auth": true,
+	},
+}
+
+var endpointPath = regexp.MustCompile(`^(?:/[A-Za-z0-9._~-]*)*$`)
+
+func oauthDescriptorValue(name, value string) bool {
+	m := oauthDescriptor.FindStringSubmatch(name)
+	if m == nil {
+		return false
+	}
+	v := strings.Trim(value, "\"'")
+	kind := strings.ToLower(m[1])
+	if kind != "endpoint" {
+		return oauthRegistered[kind][strings.ToLower(v)]
+	}
+	// A recorder that masked the origin leaves its marker before the path.
+	if i := strings.IndexByte(v, '/'); i > 0 && (masked(v[:i]) || envPlaceholder.MatchString(v[:i])) {
+		return endpointPath.MatchString(v[i:])
+	}
+	u, err := url.Parse(v)
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" && u.User == nil &&
+		u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && endpointPath.MatchString(u.Path)
+}
 func (s *RuleSet) RedactText(text string) (string, []string) {
 	if s == nil || len(s.rules) == 0 {
 		return "[REDACTED_INVALID_SECRET_GUARD]", []string{"invalid-secret-guard"}
@@ -943,15 +981,16 @@ func (s *RuleSet) sensitiveProperty(key, value string, found, values map[string]
 // redactHelmEnv pairs by the complete indexed Helm path, never by adjacency or
 // provider prefix; opaque service keys are just as sensitive as recognizable tokens.
 func redactHelmEnv(text string, found, values map[string]bool) string {
-	names := map[string]bool{}
+	names := map[string]string{}
 	for _, m := range helmEnv.FindAllStringSubmatch(text, -1) {
-		if strings.EqualFold(m[2], "name") && sensitiveName(strings.Trim(m[3], "\"'")) {
-			names[strings.ToLower(m[1])] = true
+		if name := strings.Trim(m[3], "\"'"); strings.EqualFold(m[2], "name") && sensitiveName(name) {
+			names[strings.ToLower(m[1])] = name
 		}
 	}
 	return helmEnv.ReplaceAllStringFunc(text, func(m string) string {
 		p := helmEnv.FindStringSubmatch(m)
-		if strings.EqualFold(p[2], "value") && names[strings.ToLower(p[1])] && !unassigned(p[3]) {
+		name, sensitive := names[strings.ToLower(p[1])]
+		if strings.EqualFold(p[2], "value") && sensitive && !unassigned(p[3]) && !oauthDescriptorValue(name, p[3]) {
 			rememberValue(values, strings.Trim(p[3], "\"'"))
 			found["sensitive-env-value"] = true
 			return p[1] + ".value=" + replacement
@@ -1011,7 +1050,7 @@ func redactDirectEnv(text string, found, values map[string]bool) string {
 		if !isFlag && proseAfterName(name, sep, value, out[m[5]:]) {
 			continue
 		}
-		if !sensitiveName(checkName) || skipDirectEnv(name, sep, value) || unassigned(value) || markedInText(value) || isBenignJSDecl(out, m[0], name, value) || jsonRecord(matchLines(out, m[0], m[1])) {
+		if !sensitiveName(checkName) || skipDirectEnv(name, sep, value) || unassigned(value) || oauthDescriptorValue(name, value) || markedInText(value) || isBenignJSDecl(out, m[0], name, value) || jsonRecord(matchLines(out, m[0], m[1])) {
 			continue
 		}
 		rememberValue(values, strings.Trim(value, "\"'"))
@@ -1115,7 +1154,7 @@ func (s *RuleSet) walk(v any, found map[string]bool, depth int, values map[strin
 		changed := false
 		name, _ := x["name"].(string)
 		if sensitiveName(name) {
-			if val, ok := x["value"].(string); ok && !unassigned(val) {
+			if val, ok := x["value"].(string); ok && !unassigned(val) && !oauthDescriptorValue(name, val) {
 				rememberValue(values, val)
 				x["value"] = replacement
 				found["sensitive-env-value"] = true
@@ -1136,7 +1175,7 @@ func (s *RuleSet) walk(v any, found map[string]bool, depth int, values map[strin
 				changed = true
 			}
 			if sensitiveKey {
-				if str, ok := val.(string); ok && !unassigned(str) {
+				if str, ok := val.(string); ok && !unassigned(str) && !oauthDescriptorValue(contextKey, str) {
 					rememberValue(values, str)
 					x[k] = replacement
 					found["sensitive-env-value"] = true
