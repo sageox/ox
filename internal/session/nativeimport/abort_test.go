@@ -369,9 +369,14 @@ func TestInspect_AbortNamedButNotRun(t *testing.T) {
 			"no result":               {out: "ok"},
 			"made-up result":          {out: `{"success":true,"type":"session_abort","agent_id":"` + agentID + `"}`},
 			"made-up named result":    {out: `{"success":true,"type":"session_abort","agent_id":"` + agentID + `","session_name":"` + name + `"}`},
+			"made-up message":         {out: `{"success":true,"type":"session_abort","agent_id":"` + agentID + `","session_name":"` + name + `","message":"unrelated"}`},
 			"saved failure":           {out: abortOutput(t, agentID, name, false)},
 			"another agent's result":  {out: abortOutput(t, "OxOthr", "2026-10-20T09-00-devon-OxOthr", true)},
 			"its own saved ox result": {out: abortOutput(t, agentID, name, true), want: true},
+			"its own saved ox result with a draft removed": {
+				out:  strings.Replace(abortOutput(t, agentID, name, true), `discarded"`, `discarded; published draft placeholder removed from the ledger"`, 1),
+				want: true,
+			},
 		}
 	}
 

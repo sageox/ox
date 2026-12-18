@@ -30,10 +30,14 @@ var sessionNameAgent = regexp.MustCompile(`-(Ox[0-9A-Za-z]{4})$`)
 // when it discarded that recording.
 var abortRan = regexp.MustCompile(`\bsession[\s"',\\]+abort\b`)
 
+// abortMessage starts the message of every successful abort result. An abort
+// that also removed a published draft placeholder adds that after it.
+const abortMessage = "session aborted and discarded"
+
 // abortsIn reads ox's abort results from the output of a tool call whose text
 // mentions an abort. Only a successful result counts, so a failed abort leaves
-// no abort. Every ox release prints a message with the result, so JSON without
-// one is not ox's.
+// no abort. Every ox release starts the result's message with abortMessage, so
+// JSON without it is not ox's.
 //
 // The result names the agent that ran the command and the recording it
 // discarded. A recording's name ends with the agent that recorded it, so an
@@ -56,7 +60,7 @@ func abortsIn(value any, at time.Time) []Abort {
 			}
 			dec := json.NewDecoder(strings.NewReader(text[i:]))
 			if dec.Decode(&result) == nil {
-				if result.Success && result.Type == "session_abort" && result.Message != "" && agentIDFormat.MatchString(result.AgentID) {
+				if result.Success && result.Type == "session_abort" && strings.HasPrefix(result.Message, abortMessage) && agentIDFormat.MatchString(result.AgentID) {
 					a := Abort{SessionName: result.SessionName, At: at}
 					if m := sessionNameAgent.FindStringSubmatch(result.SessionName); m != nil {
 						a.AgentID = m[1]
