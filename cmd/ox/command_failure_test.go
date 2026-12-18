@@ -30,7 +30,8 @@ func TestCommandFailureDetails(t *testing.T) {
 	checkCommandFailure(t, SetConfigValue(private, private, ConfigLevelUser, root), errkind.Usage, "unknown setting: %s")
 	checkCommandFailure(t, sessionStartFailure(root, private, session.ErrAlreadyRecording), errkind.Usage, "session already recording")
 	checkCommandFailure(t, sessionStartFailure(root, private, session.ErrNoLedger), errkind.NotInitialized, "no ledger configured for this project")
-	checkCommandFailure(t, runAgentSessionRecover(&agentinstance.Instance{AgentID: private}), errkind.Usage, "no stale recording to recover")
+	// Nothing to recover is a healthy no-op, not a failure (sageox/ox#2235).
+	require.NoError(t, runAgentSessionRecover(&agentinstance.Instance{AgentID: private}))
 	cmd := &cobra.Command{}
 	cmd.Flags().Bool("text", true, "")
 	cmd.Flags().Bool("json", true, "")

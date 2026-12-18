@@ -42,6 +42,11 @@ func init() {
 func runSessionScore(cmd *cobra.Command, _ []string) error {
 	agentID := os.Getenv("SAGEOX_AGENT_ID")
 	if agentID == "" {
+		// Cursor requires an explicit identity, while other agents can recover
+		// theirs from a native-session marker.
+		agentID = resolveImplicitAgentID()
+	}
+	if agentID == "" {
 		return errkind.Errorf(errkind.Other, "SAGEOX_AGENT_ID not set -- run 'ox agent prime' first")
 	}
 

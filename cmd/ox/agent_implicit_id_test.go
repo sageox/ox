@@ -72,3 +72,27 @@ func TestFindUnambiguousSessionMarkerByPID_DoesNotGuessAmongAgentIDs(t *testing.
 
 	assert.Nil(t, FindUnambiguousSessionMarkerByPID(pid))
 }
+
+func TestRunSessionScore_UsesNativeSessionMarker(t *testing.T) {
+	isolateSessionMarkerDir(t)
+	isolateAgentDetection(t)
+	t.Setenv("SAGEOX_AGENT_ID", "")
+	t.Setenv("AGENT_ENV", "codex")
+	t.Setenv("CODEX_THREAD_ID", "codex-native-session-score")
+	require.NoError(t, WriteSessionMarker(&SessionMarker{
+		AgentID:        "OxScor",
+		AgentSessionID: "codex-native-session-score",
+		PrimedAt:       time.Now(),
+	}))
+
+	require.NoError(t, runSessionScore(&cobra.Command{}, nil))
+}
+
+func TestRunSessionScore_PreservesExplicitCursorIdentity(t *testing.T) {
+	isolateSessionMarkerDir(t)
+	isolateAgentDetection(t)
+	t.Setenv("SAGEOX_AGENT_ID", "OxScor")
+	t.Setenv("AGENT_ENV", "cursor")
+
+	require.NoError(t, runSessionScore(&cobra.Command{}, nil))
+}
