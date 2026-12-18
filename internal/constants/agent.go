@@ -94,18 +94,20 @@ const oxNotOnPathFallback = `else _ox_p=""; _ox_home="${HOME:-}"; [ -n "${GOBIN:
 // nothing.
 //
 //   - The first directory with an ox wins. ~/.local/bin is first: install.sh
-//     installs there, and a leftover `go install` build must not beat it. That
-//     includes a leftover reached through GOBIN=~/go/bin.
+//     installs there, and a leftover `go install` build must not beat it.
+//   - GOBIN is not searched: a project can set it (direnv, an env block) to a
+//     directory inside its checkout, and the hook would run an ox committed
+//     there.
 //   - /usr/local/bin and /opt/homebrew/bin also need ox-adapter-claude-code
 //     beside ox, which releases install: homebrew-core's `ox` is an unrelated
 //     text editor.
-//   - Absolute directories without a colon only. A relative GOBIN, or a colon
-//     in HOME, would put a directory of the checkout on PATH.
+//   - Absolute directories without a colon only. A relative HOME, or a colon
+//     in it, would put a directory of the checkout on PATH.
 //   - Appended, so nothing already on PATH is shadowed.
 //   - No command in it may fail: a git hook can run under set -e.
 //   - No apostrophe and no %s: see the doctor scan in the comment above, and
 //     HookCommand, which fills the first %s.
-const OxFindOffPath = `command -v ox >/dev/null 2>&1 || for _ox_d in "${HOME:+$HOME/.local/bin}" "${GOBIN:-}" "${HOME:+$HOME/go/bin}" /usr/local/bin /opt/homebrew/bin; do case "$_ox_d" in *:*) continue;; /usr/local/bin|/opt/homebrew/bin) [ -x "$_ox_d/ox-adapter-claude-code" ] || continue;; /*) ;; *) continue;; esac; if [ -f "$_ox_d/ox" ] && [ -x "$_ox_d/ox" ]; then PATH="${PATH:+$PATH:}$_ox_d"; export PATH; break; fi; done`
+const OxFindOffPath = `command -v ox >/dev/null 2>&1 || for _ox_d in "${HOME:+$HOME/.local/bin}" "${HOME:+$HOME/go/bin}" /usr/local/bin /opt/homebrew/bin; do case "$_ox_d" in *:*) continue;; /usr/local/bin|/opt/homebrew/bin) [ -x "$_ox_d/ox-adapter-claude-code" ] || continue;; /*) ;; *) continue;; esac; if [ -f "$_ox_d/ox" ] && [ -x "$_ox_d/ox" ]; then PATH="${PATH:+$PATH:}$_ox_d"; export PATH; break; fi; done`
 
 const (
 	// OxPrimeCommand is the legacy command without AGENT_ENV prefix.

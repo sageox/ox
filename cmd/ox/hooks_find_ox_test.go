@@ -42,17 +42,12 @@ func TestHooksRunOxThatIsOffPATH(t *testing.T) {
 	}{
 		{name: "installer directory", files: stubs("home/.local/bin/ox"), want: "home/.local/bin/ox"},
 		{name: "go install directory", files: stubs("home/go/bin/ox"), want: "home/go/bin/ox"},
-		{name: "GOBIN", files: stubs("gobin/ox"), env: env{gobin: "gobin"}, want: "gobin/ox"},
-		{name: "directory with a space", files: stubs("go tools/ox"), env: env{gobin: "go tools"}, want: "go tools/ox"},
+		{name: "directory with a space", files: stubs("my home/.local/bin/ox"), env: env{home: "my home"}, want: "my home/.local/bin/ox"},
+		// A project can set GOBIN, so it must not choose what a hook runs.
+		{name: "GOBIN is not searched", files: stubs("gobin/ox"), env: env{gobin: "gobin"}},
 		{
 			name:  "current installer build beats a leftover go build",
 			files: stubs("home/.local/bin/ox", "home/go/bin/ox"),
-			want:  "home/.local/bin/ox",
-		},
-		{
-			name:  "current installer build beats a leftover go build reached through GOBIN",
-			files: stubs("home/.local/bin/ox", "home/go/bin/ox"),
-			env:   env{gobin: "home/go/bin"},
 			want:  "home/.local/bin/ox",
 		},
 		{
@@ -73,7 +68,7 @@ func TestHooksRunOxThatIsOffPATH(t *testing.T) {
 		},
 		{name: "unrelated ox in usr-local", files: stubs("usr-local/ox")},
 		{name: "unrelated ox in homebrew", files: stubs("homebrew/ox")},
-		{name: "relative GOBIN", files: stubs("cwd/bin/ox"), env: env{gobin: "RELATIVE:bin"}},
+		{name: "relative HOME", files: stubs("cwd/rel/.local/bin/ox"), env: env{home: "RELATIVE:rel"}},
 		{name: "colon in HOME", files: stubs("a:b/.local/bin/ox", "cwd/b/.local/bin/ox"), env: env{home: "a:b"}},
 		{name: "no HOME", files: stubs("home/.local/bin/ox"), env: env{home: "UNSET"}},
 		{name: "ox is not executable", files: map[string]os.FileMode{"home/.local/bin/ox": 0o644}},
@@ -121,16 +116,16 @@ func TestHooksRunOxThatIsOffPATH(t *testing.T) {
 					path = filepath.Join(root, tc.env.path) + ":" + path
 				}
 				vars := []string{"PATH=" + path, "SHELL=/bin/zsh"}
-				switch tc.env.home {
-				case "":
+				rel, relative := strings.CutPrefix(tc.env.home, "RELATIVE:")
+				switch {
+				case relative:
+					vars = append(vars, "HOME="+rel)
+				case tc.env.home == "":
 					vars = append(vars, "HOME="+filepath.Join(root, "home"))
-				case "UNSET":
-				default:
+				case tc.env.home != "UNSET":
 					vars = append(vars, "HOME="+filepath.Join(root, tc.env.home))
 				}
-				if rel, ok := strings.CutPrefix(tc.env.gobin, "RELATIVE:"); ok {
-					vars = append(vars, "GOBIN="+rel)
-				} else if tc.env.gobin != "" {
+				if tc.env.gobin != "" {
 					vars = append(vars, "GOBIN="+filepath.Join(root, tc.env.gobin))
 				}
 
