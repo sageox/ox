@@ -301,7 +301,7 @@ func TestRunSecretScanContent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := strings.NewReplacer(`"key"`, scanIdentifierName, `"scenario_key"`, scanIdentifierName).Replace(string(raw))
+			want := strings.NewReplacer(`"key"`, `"`+scanIdentifierName+`"`, `"scenario_key"`, `"`+scanIdentifierName+`"`).Replace(string(raw))
 			for _, content := range []string{
 				string(raw),
 				strings.NewReplacer(`"key"`, `"\u006bey"`, `"scenario_key"`, `"scenario_\u006bey"`).Replace(string(raw)),
@@ -338,7 +338,7 @@ func TestRunSecretScanContent(t *testing.T) {
 // not become a way past the guard: only one JSON document whose keys are
 // SHA-256 is renamed, and a credential anywhere else is still refused.
 func TestScreensSecretScanContent(t *testing.T) {
-	want := strings.ReplaceAll(testScreens, `"scenario_key"`, scanIdentifierName)
+	want := strings.ReplaceAll(testScreens, `"scenario_key"`, `"`+scanIdentifierName+`"`)
 	for _, content := range []string{testScreens, strings.ReplaceAll(testScreens, `"scenario_key"`, `"scenario_\u006bey"`)} {
 		scanned, err := screensSecretScanContent([]byte(content))
 		if err != nil || string(scanned) != want {
@@ -402,13 +402,25 @@ func TestScreensScanCopyRenamesOnlySchemaLocations(t *testing.T) {
 			}
 		})
 	}
-	sibling := strings.Replace(testScreens, `"id": "c000001",`, `"id": "c000001", "identifier": "capture-1",`, 1)
-	scanned, err := screensSecretScanContent([]byte(sibling))
-	if err != nil {
-		t.Fatal(err)
+	// A capture's own fields, whatever they are named, never collide with the
+	// scan copy's neutral name; a duplicate the document itself holds is refused.
+	for _, fields := range [][]string{{"identifier"}, {scanIdentifierName}, {scanIdentifierName, scanIdentifierName + "_2"}} {
+		extra := ""
+		for _, field := range fields {
+			extra += `"` + field + `": "capture-1", `
+		}
+		sibling := strings.Replace(testScreens, `"id": "c000001",`, `"id": "c000001", `+extra, 1)
+		scanned, err := screensSecretScanContent([]byte(sibling))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := secretguard.ValidateContent(screensFilename, scanned); err != nil {
+			t.Fatalf("a capture with its own %v fields was refused: %v", fields, err)
+		}
 	}
-	if err := secretguard.ValidateContent(screensFilename, scanned); err != nil {
-		t.Fatalf("a capture with its own identifier field was refused: %v", err)
+	duplicate := strings.Replace(testScreens, `"id": "c000001",`, `"id": "c000001", "extra": "a", "extra": "b",`, 1)
+	if scanned, err := screensSecretScanContent([]byte(duplicate)); err == nil && secretguard.ValidateContent(screensFilename, scanned) == nil {
+		t.Fatal("a duplicate member in the document itself was accepted")
 	}
 }
 

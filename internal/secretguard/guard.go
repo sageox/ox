@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -738,6 +739,21 @@ var oauthRegistered = map[string]map[string]bool{
 
 var endpointPath = regexp.MustCompile(`^(?:/[A-Za-z0-9._~-]*)*$`)
 
+// plainPath reports a path whose every segment reads as a word: a segment a
+// generator could have written (16 or more characters mixing letters and
+// digits, or past 32 characters) may be a credential no rule can screen.
+func plainPath(path string) bool {
+	if !endpointPath.MatchString(path) {
+		return false
+	}
+	for _, segment := range strings.Split(path, "/") {
+		if len(segment) > 32 || len(segment) >= 16 && strings.ContainsAny(segment, "0123456789") && strings.IndexFunc(segment, unicode.IsLetter) >= 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func oauthDescriptorValue(name, value string) bool {
 	m := oauthDescriptor.FindStringSubmatch(name)
 	if m == nil {
@@ -750,11 +766,11 @@ func oauthDescriptorValue(name, value string) bool {
 	}
 	// A recorder that masked the origin leaves its marker before the path.
 	if i := strings.IndexByte(v, '/'); i > 0 && (masked(v[:i]) || envPlaceholder.MatchString(v[:i])) {
-		return endpointPath.MatchString(v[i:])
+		return plainPath(v[i:])
 	}
 	u, err := url.Parse(v)
 	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" && u.User == nil &&
-		u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && endpointPath.MatchString(u.Path)
+		u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && plainPath(u.Path)
 }
 func (s *RuleSet) RedactText(text string) (string, []string) {
 	if s == nil || len(s.rules) == 0 {

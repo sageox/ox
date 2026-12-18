@@ -197,12 +197,46 @@ func screensSecretScanContent(raw []byte) ([]byte, error) {
 // with a sibling and reads as a duplicate.
 var pathSegment = strings.NewReplacer("~", "~0", "/", "~1")
 
-const scanIdentifierName = `"ox_scan_identifier"`
+const scanIdentifierName = "ox_scan_identifier"
+
+// unusedMemberName is scanIdentifierName, or its first numbered variant, that
+// no object in the document already uses as a member name.
+func unusedMemberName(raw []byte) (string, error) {
+	var document any
+	if err := json.Unmarshal(raw, &document); err != nil {
+		return "", err
+	}
+	used := map[string]bool{}
+	var collect func(any)
+	collect = func(value any) {
+		switch v := value.(type) {
+		case map[string]any:
+			for name, member := range v {
+				used[name] = true
+				collect(member)
+			}
+		case []any:
+			for _, item := range v {
+				collect(item)
+			}
+		}
+	}
+	collect(document)
+	name := scanIdentifierName
+	for n := 2; used[name]; n++ {
+		name = fmt.Sprintf("%s_%d", scanIdentifierName, n)
+	}
+	return name, nil
+}
 
 // identifierScanCopy renames the field-name tokens at the given paths and
 // copies every other byte, so no value bytes, duplicate fields, or escapes are
 // lost.
 func identifierScanCopy(raw []byte, identifiers map[string]*regexp.Regexp) ([]byte, error) {
+	neutral, err := unusedMemberName(raw)
+	if err != nil {
+		return nil, err
+	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	var scanned bytes.Buffer
@@ -228,7 +262,7 @@ func identifierScanCopy(raw []byte, identifiers map[string]*regexp.Regexp) ([]by
 						end := decoder.InputOffset()
 						start += int64(bytes.IndexByte(raw[start:end], '"'))
 						scanned.Write(raw[copied:start])
-						scanned.WriteString(scanIdentifierName)
+						scanned.WriteString(`"` + neutral + `"`)
 						copied = end
 						if shape != nil {
 							// The renamed value is read here, so walk does not see it again.
