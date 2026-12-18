@@ -111,6 +111,10 @@ func (s *Scope) ClassifyStrict(cwds []string) Membership {
 	}
 }
 
+// Elsewhere reports a working directory that is another project's. A session
+// that starts there is never wholly this repository's.
+func (s *Scope) Elsewhere(dir string) bool { return s.place(dir) == dirOther }
+
 func (s *Scope) place(dir string) dirVerdict {
 	if v, ok := s.cache[dir]; ok {
 		return v

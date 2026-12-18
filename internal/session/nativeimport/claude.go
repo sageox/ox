@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/sageox/ox/internal/constants"
 )
 
 // ClaudeProjectsDir is where Claude Code keeps transcripts:
@@ -90,6 +92,7 @@ type claudeRecord struct {
 	SessionID   string          `json:"sessionId"`
 	Timestamp   string          `json:"timestamp"`
 	CWD         string          `json:"cwd"`
+	Entrypoint  string          `json:"entrypoint"`
 	GitBranch   string          `json:"gitBranch"`
 	IsMeta      bool            `json:"isMeta"`
 	IsSidechain bool            `json:"isSidechain"`
@@ -134,12 +137,16 @@ func InspectClaude(path string) (Session, error) {
 		if rec.GitBranch != "" {
 			s.Branch = rec.GitBranch
 		}
+		if rec.Entrypoint != "" {
+			s.Entrypoint = rec.Entrypoint
+		}
 		switch rec.Type {
 		case "user":
 			s.inspectClaudeUser(rec, primeCalls)
 		case "assistant":
 			s.inspectClaudeAssistant(rec, primeCalls)
 		case "attachment", "system":
+			s.inspectClaudeHookRun(rec)
 			s.inspectClaudeHookOutput(line, filepath.Dir(path))
 		}
 	}
@@ -270,6 +277,29 @@ func (s *Session) inspectClaudeAssistant(rec claudeRecord, primeCalls map[string
 	}
 	if replied {
 		s.Replies++
+	}
+}
+
+// inspectClaudeHookRun reads one run of an ox hook: whether it could run ox.
+func (s *Session) inspectClaudeHookRun(rec claudeRecord) {
+	var run struct {
+		Type    string `json:"type"`
+		Command string `json:"command"`
+		Stdout  string `json:"stdout"`
+	}
+	if json.Unmarshal(rec.Attachment, &run) != nil || run.Type != "hook_success" || !strings.Contains(run.Command, "ox agent ") {
+		return
+	}
+	out := strings.TrimSpace(run.Stdout)
+	switch {
+	case strings.HasPrefix(out, "ox is installed at ") && strings.Contains(out, constants.OxOffPathLine):
+		s.NoOx = NoOxOffPath
+	case strings.HasPrefix(out, constants.OxNotInstalledLine):
+		s.NoOx = NoOxNotInstalled
+	case out == constants.OxNotFoundLine:
+		s.NoOx = NoOxNotFound
+	default:
+		s.OxRan = true
 	}
 }
 

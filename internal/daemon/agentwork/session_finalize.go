@@ -1857,6 +1857,7 @@ func (h *SessionFinalizeHandler) ProcessResult(item *WorkItem, result *RunResult
 				"threshold", h.qualityDiscardThreshold,
 				"reason", summaryResp.ScoreReason,
 			)
+			h.recordDropped(payload)
 			PruneSessionCache(h.logger, payload.SessionDir)
 			return nil
 		}
@@ -4791,6 +4792,21 @@ func (h *SessionFinalizeHandler) recordLiveVerdict(payload *SessionFinalizePaylo
 	if err := h.liveVerdict(payload.SessionDir, recordingID, category); err != nil {
 		h.logger.Warn("live stream verdict not recorded",
 			"session", filepath.Base(payload.SessionDir), "quality_category", category, "err", err)
+	}
+}
+
+// recordDropped remembers which native sessions a discarded recording held.
+// Best effort: the discard goes ahead either way.
+func (h *SessionFinalizeHandler) recordDropped(payload *SessionFinalizePayload) {
+	stored := payload.storedSession
+	if stored == nil {
+		stored, _ = session.ReadSessionFromPath(payload.RawPath)
+	}
+	if stored == nil || stored.Meta == nil {
+		return
+	}
+	if err := session.RecordDroppedSessions(payload.LedgerPath, stored.Meta.NativeSessions); err != nil {
+		h.logger.Warn("could not remember a discarded session", "session", filepath.Base(payload.SessionDir), "error", err)
 	}
 }
 
