@@ -1008,6 +1008,7 @@ func TestOAuthDescriptorFields(t *testing.T) {
 		"endpoint with an encoded path":               `{"token_endpoint":"https://auth.example.test/oauth/%74oken"}`,
 		"endpoint with a realm path":                  `{"token_endpoint":"https://auth.example.test/realms/my-realm/protocol/openid-connect/token"}`,
 		"endpoint with a versioned path":              `{"token_endpoint":"https://auth.example.test/tenant/oauth2/v2.0/token"}`,
+		"Entra tenant endpoint":                       `{"token_endpoint":"https://login.microsoftonline.com/7f3c2a10-9b4d-4e8f-a1c2-3d4e5f6a7b8c/oauth2/v2.0/token"}`,
 		"token type in a name/value record":           `{"env":[{"name":"TOKEN_TYPE","value":"Bearer"}]}`,
 		"auth method in Helm arguments":               "--set extraEnv[0].name=TOKEN_ENDPOINT_AUTH_METHOD --set extraEnv[0].value=none",
 	}
@@ -1032,6 +1033,8 @@ func TestOAuthDescriptorFields(t *testing.T) {
 		"secret behind an encoded query mark":        `{"token_endpoint":"https://auth.example.test/oauth/token%3Fclient_secret%3D` + generated + `"}`,
 		"secret as an endpoint path segment":         `{"token_endpoint":"https://auth.example.test/oauth/` + generated + `/token"}`,
 		"key-shaped GUID in an endpoint path":        `{"token_endpoint":"https://auth.example.test/7f3c2a10-9b4d-4e8f-a1c2-3d4e5f6a7b8c/oauth2/token"}`,
+		"tenant-shaped path on another host":         `{"token_endpoint":"https://login.microsoftonline.example/7f3c2a10-9b4d-4e8f-a1c2-3d4e5f6a7b8c/oauth2/v2.0/token"}`,
+		"GUID beside Entra's path shape":             `{"token_endpoint":"https://login.microsoftonline.com/7f3c2a10-9b4d-4e8f-a1c2-3d4e5f6a7b8c/oauth2/v2.0/token/7f3c2a10-9b4d-4e8f-a1c2-3d4e5f6a7b8d"}`,
 		"secret segment after a masked origin":       `{"token_endpoint":"<redacted-secret>/oauth/` + generated + `"}`,
 		"secret as a token type in a record":         `{"env":[{"name":"TOKEN_TYPE","value":"` + generated + `"}]}`,
 		"secret as an auth method in Helm":           "--set extraEnv[0].name=TOKEN_ENDPOINT_AUTH_METHOD --set extraEnv[0].value=" + generated,

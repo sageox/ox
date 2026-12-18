@@ -202,8 +202,11 @@ const scanIdentifierName = "ox_scan_identifier"
 // unusedMemberName is scanIdentifierName, or its first numbered variant, that
 // no object in the document already uses as a member name.
 func unusedMemberName(raw []byte) (string, error) {
+	// Numbers stay text, so a value no float holds (1e400) is not an error here.
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
 	var document any
-	if err := json.Unmarshal(raw, &document); err != nil {
+	if err := decoder.Decode(&document); err != nil {
 		return "", err
 	}
 	used := map[string]bool{}

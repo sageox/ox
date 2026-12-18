@@ -739,6 +739,19 @@ var oauthRegistered = map[string]map[string]bool{
 
 var endpointPath = regexp.MustCompile(`^(?:/[A-Za-z0-9._~-]*)*$`)
 
+// Microsoft Entra puts the public directory (tenant) ID in its token endpoint's
+// path. Only that endpoint, on Microsoft's own sign-in hosts, passes with one.
+var entraTenantPath = regexp.MustCompile(`^/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/oauth2(?:/v2\.0)?/token$`)
+
+var entraHosts = map[string]bool{
+	"login.microsoftonline.com": true, "login.microsoftonline.us": true,
+	"login.partner.microsoftonline.cn": true, "login.chinacloudapi.cn": true,
+}
+
+func entraTenantEndpoint(u *url.URL) bool {
+	return u.Scheme == "https" && entraHosts[strings.ToLower(u.Host)] && entraTenantPath.MatchString(strings.ToLower(u.Path))
+}
+
 // plainPath reports a path whose every segment reads as a word: a segment a
 // generator could have written (16 or more characters mixing letters and
 // digits, or past 32 characters) may be a credential no rule can screen.
@@ -770,7 +783,7 @@ func oauthDescriptorValue(name, value string) bool {
 	}
 	u, err := url.Parse(v)
 	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" && u.User == nil &&
-		u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && plainPath(u.Path)
+		u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && (plainPath(u.Path) || entraTenantEndpoint(u))
 }
 func (s *RuleSet) RedactText(text string) (string, []string) {
 	if s == nil || len(s.rules) == 0 {

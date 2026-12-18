@@ -418,6 +418,10 @@ func TestScreensScanCopyRenamesOnlySchemaLocations(t *testing.T) {
 			t.Fatalf("a capture with its own %v fields was refused: %v", fields, err)
 		}
 	}
+	huge := strings.Replace(testScreens, `"id": "c000001",`, `"id": "c000001", "measurement": 1e400,`, 1)
+	if scanned, err := screensSecretScanContent([]byte(huge)); err != nil || secretguard.ValidateContent(screensFilename, scanned) != nil {
+		t.Fatalf("a capture with a number no float holds was refused: %v", err)
+	}
 	duplicate := strings.Replace(testScreens, `"id": "c000001",`, `"id": "c000001", "extra": "a", "extra": "b",`, 1)
 	if scanned, err := screensSecretScanContent([]byte(duplicate)); err == nil && secretguard.ValidateContent(screensFilename, scanned) == nil {
 		t.Fatal("a duplicate member in the document itself was accepted")
