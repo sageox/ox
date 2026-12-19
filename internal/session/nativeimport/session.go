@@ -53,6 +53,8 @@ type Session struct {
 	CWDs   []string // every working directory the session used
 	Branch string   // last git branch the native tool recorded, if any
 
+	Entrypoint string // Claude Code: how it was started, such as cli or claude-desktop
+
 	Prompts int // user prompts
 	Replies int // assistant text replies
 
@@ -60,7 +62,17 @@ type Session struct {
 	Internal bool // Codex: a subagent or internal thread, not user history
 
 	Markers []Marker // ox's own session-context markers, in file order
+
+	NoOx  string // what a hook said when it could not run ox: NoOxOffPath, NoOxNotInstalled or NoOxNotFound
+	OxRan bool   // a hook's record or output shows it did run ox
 }
+
+// What a hook reports when it cannot run ox.
+const (
+	NoOxOffPath      = "off_path"
+	NoOxNotInstalled = "not_installed"
+	NoOxNotFound     = "not_found"
+)
 
 // HasConversation reports whether the session holds at least one prompt and
 // one reply. A transcript without both is never imported (#1106).

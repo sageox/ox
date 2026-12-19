@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -95,11 +96,18 @@ func newImportIndex() *importIndex {
 // never the worktree, so a sparse or dehydrated checkout reads the same, then
 // adds this machine's recordings and captures not yet uploaded.
 func buildImportIndex(ctx context.Context, projectRoot, ledgerPath, repoID string) (*importIndex, error) {
+	return buildImportIndexSince(ctx, projectRoot, ledgerPath, repoID, "")
+}
+
+// buildImportIndexSince leaves out Ledger sessions and captures named before
+// since, a date such as 2026-12-01; names begin with the date they were made.
+func buildImportIndexSince(ctx context.Context, projectRoot, ledgerPath, repoID, since string) (*importIndex, error) {
 	idx := newImportIndex()
 	names, err := ledgerSessionNames(ctx, ledgerPath)
 	if err != nil {
 		return nil, err
 	}
+	names = slices.DeleteFunc(names, func(name string) bool { return name < since })
 	for _, name := range names {
 		idx.names[name] = true
 	}
@@ -123,7 +131,7 @@ func buildImportIndex(ctx context.Context, projectRoot, ledgerPath, repoID strin
 		// Their sessions cannot be recognized; ox doctor repairs such metas.
 		slog.Warn("session import: unreadable Ledger metas", "count", unreadable)
 	}
-	idx.addLocalCaptures(projectRoot, ledgerPath, repoID)
+	idx.addLocalCaptures(projectRoot, ledgerPath, repoID, since)
 	return idx, nil
 }
 
@@ -223,7 +231,7 @@ func (idx *importIndex) coverageNote(s nativeimport.Session, state importState) 
 
 // addLocalCaptures covers recordings this machine has not uploaded yet: active
 // recordings (in progress) and captures still waiting in the session caches.
-func (idx *importIndex) addLocalCaptures(projectRoot, ledgerPath, repoID string) {
+func (idx *importIndex) addLocalCaptures(projectRoot, ledgerPath, repoID, since string) {
 	if states, err := session.LoadAllRecordingStates(projectRoot); err == nil {
 		for _, st := range states {
 			name := filepath.Base(st.SessionPath)
@@ -263,7 +271,7 @@ func (idx *importIndex) addLocalCaptures(projectRoot, ledgerPath, repoID string)
 			continue
 		}
 		for _, e := range entries {
-			if e.IsDir() {
+			if e.IsDir() && e.Name() >= since {
 				idx.addCapture(e.Name(), filepath.Join(dir, e.Name(), "raw.jsonl"))
 			}
 		}
@@ -387,6 +395,10 @@ func ledgerSessionNames(ctx context.Context, ledgerPath string) ([]string, error
 }
 
 func ledgerHasHead(ctx context.Context, ledgerPath string) bool {
+	// git reads -C "" as the current directory, which is not the Ledger.
+	if ledgerPath == "" {
+		return false
+	}
 	return exec.CommandContext(ctx, "git", "-C", ledgerPath, "rev-parse", "--verify", "--quiet", "HEAD").Run() == nil
 }
 

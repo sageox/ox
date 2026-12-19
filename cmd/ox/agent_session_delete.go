@@ -122,6 +122,19 @@ func runAgentSessionDelete(inst *agentinstance.Instance, cmd *cobra.Command, arg
 	var localDeleted, ledgerDeleted bool
 	var warning string
 
+	// read before deleting: which native sessions this recording held
+	var natives []lfs.NativeSession
+	if ledgerExists {
+		if meta, metaErr := lfs.ReadSessionMeta(ledgerSessionDir); metaErr == nil {
+			natives = meta.NativeSessions
+		}
+	}
+	if len(natives) == 0 && localExists && store != nil {
+		if stored, readErr := store.ReadSession(sessionName); readErr == nil && stored.Meta != nil {
+			natives = stored.Meta.NativeSessions
+		}
+	}
+
 	// delete from local cache
 	if localExists && store != nil {
 		if deleteErr := store.DeleteSession(sessionName); deleteErr != nil {
@@ -142,6 +155,12 @@ func runAgentSessionDelete(inst *agentinstance.Instance, cmd *cobra.Command, arg
 			warning += fmt.Sprintf("ledger delete failed: %v", deleteErr)
 		} else {
 			ledgerDeleted = true
+		}
+	}
+
+	if localDeleted || ledgerDeleted {
+		if err := session.RecordDroppedSessions(ledgerPath, natives); err != nil {
+			slog.Warn("could not remember a deleted session", "session", sessionName, "error", err)
 		}
 	}
 

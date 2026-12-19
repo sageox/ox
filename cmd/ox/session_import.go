@@ -132,18 +132,22 @@ type importIgnored struct {
 }
 
 type importOptions struct {
-	agent      nativeimport.Agent
-	since      time.Time
-	sessions   []string
-	summarizer nativeimport.Agent
-	parallel   int
-	dryRun     bool
-	yes        bool
-	jsonOut    bool
-	agentCtx   bool
-	testData   string // absolute; stands in for this machine's native stores when set
-	browse     bool
-	preview    bool
+	agent nativeimport.Agent
+	since time.Time
+	// modifiedSince skips files last written before it, unread.
+	modifiedSince time.Time
+	// skipElsewhere skips a file that starts in another project, unread.
+	skipElsewhere bool
+	sessions      []string
+	summarizer    nativeimport.Agent
+	parallel      int
+	dryRun        bool
+	yes           bool
+	jsonOut       bool
+	agentCtx      bool
+	testData      string // absolute; stands in for this machine's native stores when set
+	browse        bool
+	preview       bool
 	// includeAborted lets the sessions named with --session through although
 	// the coworker aborted their recording. Never set by default or by --yes.
 	includeAborted bool
@@ -983,6 +987,16 @@ func discoverImportSessions(opts importOptions, scope *nativeimport.Scope, ignor
 	for _, p := range files {
 		var s nativeimport.Session
 		var err error
+		if !opts.modifiedSince.IsZero() {
+			if info, statErr := os.Stat(p.path); statErr != nil || info.ModTime().Before(opts.modifiedSince) {
+				continue
+			}
+		}
+		if opts.skipElsewhere {
+			if cwd := nativeimport.FirstCWD(p.path); cwd != "" && scope.Elsewhere(cwd) {
+				continue
+			}
+		}
 		switch p.agent {
 		case nativeimport.AgentClaude:
 			s, err = nativeimport.InspectClaude(p.path)
