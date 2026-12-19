@@ -12,6 +12,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// proveAllLedgerPointers vouches for every pointer, for tests whose subject is
+// not the upload proof; the real verifier fails closed with no LFS server.
+func proveAllLedgerPointers(t *testing.T) {
+	t.Helper()
+	prev := ledgerPointerVerifier
+	t.Cleanup(func() { ledgerPointerVerifier = prev })
+	ledgerPointerVerifier = func() gitutil.PointerVerifier {
+		return func(context.Context, string, []gitutil.LedgerPointer) (map[string]string, error) {
+			return map[string]string{}, nil
+		}
+	}
+}
+
 func heldTestPointer(digit string) string {
 	return "version https://git-lfs.github.com/spec/v1\noid sha256:" + strings.Repeat(digit, 64) + "\nsize 42\n"
 }
@@ -71,4 +84,58 @@ func TestFixLedgerDirtyWorkdir_HoldsBadSessionAndCommitsTheRest(t *testing.T) {
 	assert.Contains(t, tracked, "sessions/clean/raw.jsonl")
 	assert.NotContains(t, tracked, "sessions/bad/")
 	assert.NotContains(t, tracked, "sessions/orphan/")
+}
+
+// A unit the clean-workdir repair holds stays staged. Every later repair in
+// the same `ox doctor --fix` run that commits the index (.rej untrack, staged
+// session commit, uncommitted-session recovery) used to commit it through the
+// strict path, putting a pointer the server lacks into history and wedging the
+// push. It must stay out of every commit the run makes.
+func TestDoctorFix_HeldUnitStaysOutOfEveryLaterRepair(t *testing.T) {
+	ledgerPath := newDoctorLedgerProject(t)
+	writeSessionFile(t, ledgerPath, "stale.rej", "patch reject\n")
+	mustRunGit(t, ledgerPath, "add", "stale.rej")
+	mustRunGit(t, ledgerPath, "commit", "-m", "tracked reject")
+
+	const clean, orphan = "sessions/2026-09-24T12-00-dana-OxCCCC", "sessions/2026-09-24T12-30-jordan-OxDDDD"
+	writeSessionFile(t, ledgerPath, clean+"/meta.json", `{"title":"clean"}`+"\n")
+	writeSessionFile(t, ledgerPath, clean+"/raw.jsonl", heldTestPointer("a"))
+	writeSessionFile(t, ledgerPath, orphan+"/meta.json", `{"title":"orphan"}`+"\n")
+	writeSessionFile(t, ledgerPath, orphan+"/raw.jsonl", heldTestPointer("d")) // object never uploaded
+	mustRunGit(t, ledgerPath, "add", "--sparse", "sessions/")
+
+	prev := ledgerPointerVerifier
+	t.Cleanup(func() { ledgerPointerVerifier = prev })
+	ledgerPointerVerifier = func() gitutil.PointerVerifier {
+		return func(_ context.Context, _ string, pointers []gitutil.LedgerPointer) (map[string]string, error) {
+			unproven := map[string]string{}
+			for _, p := range pointers {
+				if strings.Contains(p.OID, strings.Repeat("d", 64)) {
+					unproven[p.Path] = "not on the store"
+				}
+			}
+			return unproven, nil
+		}
+	}
+
+	results := map[string]checkResult{
+		"clean workdir":         fixLedgerDirtyWorkdir(ledgerPath, 4),
+		".rej untrack":          checkLedgerRejTracked(true),
+		"staged session commit": checkSessionCommit(true),
+		"uncommitted sessions":  checkSessionUncommitted(true),
+	}
+	for name, r := range results {
+		assert.True(t, r.passed || r.warning || r.skipped, "%s failed: %+v", name, r)
+	}
+
+	history, err := runIsolatedGit(t, ledgerPath, "log", "--all", "--format=", "--name-only")
+	require.NoError(t, err)
+	assert.Contains(t, history, clean+"/raw.jsonl", "the provable session must still be committed")
+	assert.NotContains(t, history, orphan+"/", "a held unit must stay out of every commit the run makes")
+	staged, err := runIsolatedGit(t, ledgerPath, "diff", "--cached", "--name-only")
+	require.NoError(t, err)
+	assert.Contains(t, staged, orphan+"/raw.jsonl", "the held unit stays staged for a later run")
+	tracked, err := runIsolatedGit(t, ledgerPath, "ls-files", "stale.rej")
+	require.NoError(t, err)
+	assert.Empty(t, strings.TrimSpace(tracked), "the .rej repair still did its own job")
 }

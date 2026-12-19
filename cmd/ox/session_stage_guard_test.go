@@ -118,6 +118,7 @@ func TestFixSessionUncommitted_GuardsHydratedArtifacts(t *testing.T) {
 	own := lfs.NewFileRef([]byte(ownContent))
 	writeSessionFixture(t, filepath.Join(ledger, "sessions"), "2026-10-06T11-00-ryan-OxRRRR", ownContent, &own)
 	writeSessionFixture(t, filepath.Join(ledger, "sessions"), "2026-10-06T12-00-cy-OxUUUU", unknownContent2, nil)
+	proveAllLedgerPointers(t) // this test is about the stage guard, not the upload proof
 
 	result := fixSessionUncommitted(ledger, 4)
 

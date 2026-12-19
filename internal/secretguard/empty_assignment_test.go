@@ -34,11 +34,15 @@ func TestProseClosingAnEmptyAssignmentIsNotACredential(t *testing.T) {
 		{"brackets", "[?room_token=]", false},
 		{"braces", "{token=}", false},
 		{"two closers for two openers", "((token=))", false},
+		{"nested closers innermost first", "( [token=])", false},
 
 		// A mark that closes nothing is part of the value.
 		{"closer with no opener", "token=)", true},
 		{"closer whose opener is already closed", "(a) token=)", true},
 		{"more closers than openers", "(token=))", true},
+		{"closers out of order", "([ token=)]", true},
+		{"punctuation password after a closed aside", "[ok] (db) PASSWORD=)", true},
+		{"stray closer earlier on the line", "1) step (token=)", true},
 		{"code span already closed", "`a` then token=`", true},
 		{"opener on an earlier line", "(\n?room_token=)", true},
 		{"opener beyond the lookback", "(" + strings.Repeat("x ", 300) + "?room_token=)", true},

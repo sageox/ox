@@ -725,40 +725,86 @@ var proseOpeners = map[byte]byte{')': '(', ']': '[', '}': '{', '`': '`', '*': '*
 // so one long line of assignments costs linear time, not quadratic.
 const proseLookback = 256
 
-// closesProse reports an unquoted value that is nothing but marks closing
-// what the same line opened before the name, then at most a full stop:
-// "(?room_token=)" and "`api_token=`." assign nothing, and their ")" and
-// backtick belong to the sentence. A mark that closes nothing stays part of
-// the value, as markedInText's literals do ("POSTGRES_PASSWORD=)", a lone
-// full stop), and any other character makes the whole value a credential.
+// closesProse reports an unquoted value that is nothing but marks closing,
+// innermost first, what the same line left open before the name, then at most
+// a full stop: "(?room_token=)" and "`api_token=`." assign nothing, and their
+// ")" and backtick belong to the sentence. A mark that closes nothing, or
+// closes out of order ("([ token=)]"), stays part of the value, as
+// markedInText's literals do ("POSTGRES_PASSWORD=)", a lone full stop), and
+// any other character makes the whole value a credential.
 func closesProse(text string, nameStart int, value string) bool {
 	core := strings.TrimRight(value, ".")
-	need := map[byte]int{}
+	if core == "" {
+		return false
+	}
 	for i := range len(core) {
 		if _, ok := proseOpeners[core[i]]; !ok {
 			return false
 		}
-		need[core[i]]++
-	}
-	if len(need) == 0 {
-		return false
 	}
 	before := text[max(0, nameStart-proseLookback):nameStart]
 	before = before[strings.LastIndexByte(before, '\n')+1:]
-	for closer, n := range need {
-		opener := proseOpeners[closer]
-		open := strings.Count(before, string(opener))
-		if opener != closer {
-			open -= strings.Count(before, string(closer))
-		} else if (open-n)%2 != 0 {
-			// a code span or emphasis closes only a run the line left open
+	open, ok := unclosedProseMarks(before)
+	if !ok {
+		return false
+	}
+	for _, closer := range proseMarks(core) {
+		n := len(open)
+		if n == 0 || open[n-1] != proseOpenerOf(closer) {
 			return false
 		}
-		if open < n {
-			return false
-		}
+		open = open[:n-1]
 	}
 	return true
+}
+
+// proseMarks splits s into marks: one bracket, or a whole run of one code-span
+// or emphasis character, so "**" opens and closes as one mark.
+func proseMarks(s string) []string {
+	var marks []string
+	for i := 0; i < len(s); {
+		j := i + 1
+		if s[i] == '`' || s[i] == '*' {
+			for j < len(s) && s[j] == s[i] {
+				j++
+			}
+		}
+		marks = append(marks, s[i:j])
+		i = j
+	}
+	return marks
+}
+
+func proseOpenerOf(closer string) string {
+	if len(closer) == 1 {
+		return string(proseOpeners[closer[0]])
+	}
+	return closer // a run of backticks or asterisks closes the same run
+}
+
+// unclosedProseMarks returns the marks line leaves open, innermost last. A
+// closing bracket that matches nothing open makes the line's marks unreadable
+// as prose, so ok is false.
+func unclosedProseMarks(line string) (open []string, ok bool) {
+	for _, mark := range proseMarks(line) {
+		n := len(open)
+		switch mark[0] {
+		case '(', '[', '{':
+			open = append(open, mark)
+		case ')', ']', '}':
+			if n == 0 || open[n-1] != proseOpenerOf(mark) {
+				return nil, false
+			}
+			open = open[:n-1]
+		case '`', '*':
+			if n > 0 && open[n-1] == mark {
+				open = open[:n-1]
+			} else {
+				open = append(open, mark)
+			}
+		}
+	}
+	return open, true
 }
 
 func sensitiveName(n string) bool {
