@@ -1372,7 +1372,7 @@ func checkLedgerRejTracked(fix bool) checkResult {
 		return SkippedCheck(name, "ledger not a git repo", "")
 	}
 
-	tracked, err := gitserver.RejFilesTracked(ledgerPath)
+	tracked, err := rejFilesTrackedOrCommitted(ledgerPath)
 	if err != nil {
 		return FailedCheck(name, ".rej detection failed",
 			fmt.Sprintf("could not check tracked .rej files: %v", err))
@@ -1418,7 +1418,9 @@ func checkLedgerRejTracked(fix bool) checkResult {
 			fmt.Sprintf("git add error: %s", strings.TrimSpace(string(out))))
 	}
 
-	report, err := commitDoctorLedger(context.Background(), ledgerPath, "chore: untrack and ignore .rej patch-reject artifacts", allButPlansPathspec...)
+	// commit only the untrack and its ignore rule: a .rej inside a session whose
+	// other staged changes are held must still leave history
+	report, err := commitDoctorLedger(context.Background(), ledgerPath, "chore: untrack and ignore .rej patch-reject artifacts", "*.rej", ".gitignore")
 	if err != nil {
 		return FailedCheck(name, "commit failed after untracking",
 			fmt.Sprintf("git commit error: %s", strings.TrimSpace(err.Error())))
@@ -1428,7 +1430,7 @@ func checkLedgerRejTracked(fix bool) checkResult {
 	// deletion walk, and the commit all tolerate individual failures, so a
 	// tracked .rej could survive every step. Without this guard `ox doctor
 	// --fix` would report a clean repair while the artifacts remain in history.
-	stillTracked, err := gitserver.RejFilesTracked(ledgerPath)
+	stillTracked, err := rejFilesTrackedOrCommitted(ledgerPath)
 	if err != nil {
 		return FailedCheck(name, ".rej verification failed",
 			fmt.Sprintf("could not re-check tracked .rej files after commit: %v", err))
@@ -1442,6 +1444,28 @@ func checkLedgerRejTracked(fix bool) checkResult {
 	}
 
 	return PassedCheck(name, "untracked .rej files from ledger")
+}
+
+// rejFilesTrackedOrCommitted reports a .rej in the index or in HEAD. The index
+// alone misses one whose deletion is staged but was never committed, which
+// would let doctor report a clean ledger while history still carries it.
+func rejFilesTrackedOrCommitted(ledgerPath string) (bool, error) {
+	if tracked, err := gitserver.RejFilesTracked(ledgerPath); err != nil || tracked {
+		return tracked, err
+	}
+	out, err := exec.Command("git", "-C", ledgerPath, "ls-tree", "-r", "--name-only", "-z", "HEAD").Output()
+	if err != nil {
+		if exec.Command("git", "-C", ledgerPath, "rev-parse", "--verify", "--quiet", "HEAD").Run() != nil {
+			return false, nil // no commit yet, so nothing committed
+		}
+		return false, fmt.Errorf("git ls-tree HEAD: %w", err)
+	}
+	for _, path := range strings.Split(string(out), "\x00") {
+		if strings.HasSuffix(path, ".rej") {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // checkLedgerURLAPIMatch compares the local ledger's git remote URL path against

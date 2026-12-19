@@ -784,10 +784,17 @@ func proseOpenerOf(closer string) string {
 
 // unclosedProseMarks returns the marks line leaves open, innermost last. A
 // closing bracket that matches nothing open makes the line's marks unreadable
-// as prose, so ok is false.
+// as prose, so ok is false. Inside a code span every mark but the run that
+// closes it is literal, as Markdown reads it: "`)`" closes nothing.
 func unclosedProseMarks(line string) (open []string, ok bool) {
 	for _, mark := range proseMarks(line) {
 		n := len(open)
+		if n > 0 && open[n-1][0] == '`' {
+			if mark == open[n-1] {
+				open = open[:n-1]
+			}
+			continue
+		}
 		switch mark[0] {
 		case '(', '[', '{':
 			open = append(open, mark)

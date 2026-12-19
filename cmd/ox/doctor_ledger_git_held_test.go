@@ -87,15 +87,13 @@ func TestFixLedgerDirtyWorkdir_HoldsBadSessionAndCommitsTheRest(t *testing.T) {
 }
 
 // A unit the clean-workdir repair holds stays staged. Every later repair in
-// the same `ox doctor --fix` run that commits the index (.rej untrack, staged
-// session commit, uncommitted-session recovery) used to commit it through the
-// strict path, putting a pointer the server lacks into history and wedging the
-// push. It must stay out of every commit the run makes.
+// the same `ox doctor --fix` run that commits the index (staged session commit,
+// uncommitted-session recovery) used to commit it through the strict path,
+// putting a pointer the server lacks into history and wedging the push. It must
+// stay out of every commit the run makes. The .rej repair has its own fixture
+// below, because the clean-workdir repair already untracks any .rej.
 func TestDoctorFix_HeldUnitStaysOutOfEveryLaterRepair(t *testing.T) {
 	ledgerPath := newDoctorLedgerProject(t)
-	writeSessionFile(t, ledgerPath, "stale.rej", "patch reject\n")
-	mustRunGit(t, ledgerPath, "add", "stale.rej")
-	mustRunGit(t, ledgerPath, "commit", "-m", "tracked reject")
 
 	const clean, orphan = "sessions/2026-09-24T12-00-dana-OxCCCC", "sessions/2026-09-24T12-30-jordan-OxDDDD"
 	writeSessionFile(t, ledgerPath, clean+"/meta.json", `{"title":"clean"}`+"\n")
@@ -120,7 +118,6 @@ func TestDoctorFix_HeldUnitStaysOutOfEveryLaterRepair(t *testing.T) {
 
 	results := map[string]checkResult{
 		"clean workdir":         fixLedgerDirtyWorkdir(ledgerPath, 4),
-		".rej untrack":          checkLedgerRejTracked(true),
 		"staged session commit": checkSessionCommit(true),
 		"uncommitted sessions":  checkSessionUncommitted(true),
 	}
@@ -135,7 +132,53 @@ func TestDoctorFix_HeldUnitStaysOutOfEveryLaterRepair(t *testing.T) {
 	staged, err := runIsolatedGit(t, ledgerPath, "diff", "--cached", "--name-only")
 	require.NoError(t, err)
 	assert.Contains(t, staged, orphan+"/raw.jsonl", "the held unit stays staged for a later run")
-	tracked, err := runIsolatedGit(t, ledgerPath, "ls-files", "stale.rej")
+}
+
+// A tracked .rej inside a session whose new pointer is held used to ride the
+// held unit: the deletion stayed staged, HEAD kept the .rej, and the index-only
+// check reported it untracked, so no later run looked again.
+func TestDoctorFix_RejInsideHeldSessionLeavesHistory(t *testing.T) {
+	ledgerPath := newDoctorLedgerProject(t)
+	const held = "sessions/2026-09-24T13-00-dana-OxEEEE"
+	writeSessionFile(t, ledgerPath, held+"/meta.json", `{"title":"held"}`+"\n")
+	writeSessionFile(t, ledgerPath, held+"/meta.json.rej", "patch reject\n")
+	mustRunGit(t, ledgerPath, "add", "--sparse", "sessions/")
+	mustRunGit(t, ledgerPath, "commit", "-m", "tracked reject in a session")
+	writeSessionFile(t, ledgerPath, held+"/raw.jsonl", heldTestPointer("d")) // object never uploaded
+	mustRunGit(t, ledgerPath, "add", "--sparse", "sessions/")
+
+	prev := ledgerPointerVerifier
+	t.Cleanup(func() { ledgerPointerVerifier = prev })
+	ledgerPointerVerifier = func() gitutil.PointerVerifier {
+		return func(_ context.Context, _ string, pointers []gitutil.LedgerPointer) (map[string]string, error) {
+			unproven := map[string]string{}
+			for _, p := range pointers {
+				unproven[p.Path] = "not on the store"
+			}
+			return unproven, nil
+		}
+	}
+
+	r := checkLedgerRejTracked(true)
+	assert.True(t, r.passed, "%+v", r)
+
+	head, err := runIsolatedGit(t, ledgerPath, "ls-tree", "-r", "--name-only", "HEAD")
 	require.NoError(t, err)
-	assert.Empty(t, strings.TrimSpace(tracked), "the .rej repair still did its own job")
+	assert.NotContains(t, head, held+"/meta.json.rej", "the .rej must leave history even though its session is held")
+	assert.NotContains(t, head, held+"/raw.jsonl", "the held pointer must stay out of the commit")
+	assert.True(t, checkLedgerRejTracked(false).passed, "a rerun must see a clean ledger")
+}
+
+// The index alone cannot tell a committed .rej whose deletion is only staged
+// from a clean ledger; detection must look at HEAD too.
+func TestRejFilesTrackedOrCommitted_SeesStagedDeletion(t *testing.T) {
+	ledgerPath := newDoctorLedgerProject(t)
+	writeSessionFile(t, ledgerPath, "stale.rej", "patch reject\n")
+	mustRunGit(t, ledgerPath, "add", "stale.rej")
+	mustRunGit(t, ledgerPath, "commit", "-m", "tracked reject")
+	mustRunGit(t, ledgerPath, "rm", "--cached", "--quiet", "stale.rej")
+
+	tracked, err := rejFilesTrackedOrCommitted(ledgerPath)
+	require.NoError(t, err)
+	assert.True(t, tracked)
 }

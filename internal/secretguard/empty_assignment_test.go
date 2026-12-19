@@ -35,12 +35,15 @@ func TestProseClosingAnEmptyAssignmentIsNotACredential(t *testing.T) {
 		{"braces", "{token=}", false},
 		{"two closers for two openers", "((token=))", false},
 		{"nested closers innermost first", "( [token=])", false},
+		{"literal bracket in an earlier code span", "Use `)` as the delimiter and leave `?room_token=` empty.", false},
+		{"opener in an earlier code span", "Use `f(` and set `api_token=` later.", false},
 
 		// A mark that closes nothing is part of the value.
 		{"closer with no opener", "token=)", true},
 		{"closer whose opener is already closed", "(a) token=)", true},
 		{"more closers than openers", "(token=))", true},
 		{"closers out of order", "([ token=)]", true},
+		{"bracket inside an open code span is literal", "`( token=)", true},
 		{"punctuation password after a closed aside", "[ok] (db) PASSWORD=)", true},
 		{"stray closer earlier on the line", "1) step (token=)", true},
 		{"code span already closed", "`a` then token=`", true},
