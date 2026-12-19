@@ -2238,6 +2238,32 @@ func StartRecording(projectRoot string, opts StartRecordingOptions) (*RecordingS
 	if projectRoot == "" {
 		return nil, fmt.Errorf("%w: project root", ErrEmptyPath)
 	}
+	if opts.AgentID == "" {
+		return startRecordingLocked(projectRoot, opts)
+	}
+	// Two SessionStart hooks of one conversation (a user-level and a repo-level
+	// entry) run at once. Without one lock over "is this agent recording?" and
+	// "publish the state", both see nothing, and the loser's folder or ID is
+	// orphaned while a later continued_from_session_id still names it. Held per
+	// agent, so unrelated agents never wait on each other; the loser then finds
+	// the winner's recording and returns ErrAlreadyRecording, which callers
+	// treat as "attached".
+	var state *RecordingState
+	lockKey := filepath.Join(projectRoot, ".sageox", "recording-start", opts.AgentID)
+	err := fileutil.WithFileLock(context.Background(), lockKey, func() error {
+		var startErr error
+		state, startErr = startRecordingLocked(projectRoot, opts)
+		return startErr
+	})
+	return state, err
+}
+
+// startRecordingLocked is StartRecording's body; the caller holds the agent's
+// start lock.
+func startRecordingLocked(projectRoot string, opts StartRecordingOptions) (*RecordingState, error) {
+	if projectRoot == "" {
+		return nil, fmt.Errorf("%w: project root", ErrEmptyPath)
+	}
 	if opts.StartOffsetKnown && opts.StartOffset < 0 {
 		return nil, fmt.Errorf("known start offset must not be negative")
 	}

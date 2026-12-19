@@ -717,6 +717,50 @@ func markedInText(v string) bool {
 	return t != "" && masked(t)
 }
 
+// proseOpeners maps each mark prose wraps around a name it only mentions to
+// the mark that opens it: parentheses, brackets, braces, a code span, emphasis.
+var proseOpeners = map[byte]byte{')': '(', ']': '[', '}': '{', '`': '`', '*': '*'}
+
+// proseLookback bounds how far before a name closesProse looks for openers,
+// so one long line of assignments costs linear time, not quadratic.
+const proseLookback = 256
+
+// closesProse reports an unquoted value that is nothing but marks closing
+// what the same line opened before the name, then at most a full stop:
+// "(?room_token=)" and "`api_token=`." assign nothing, and their ")" and
+// backtick belong to the sentence. A mark that closes nothing stays part of
+// the value, as markedInText's literals do ("POSTGRES_PASSWORD=)", a lone
+// full stop), and any other character makes the whole value a credential.
+func closesProse(text string, nameStart int, value string) bool {
+	core := strings.TrimRight(value, ".")
+	need := map[byte]int{}
+	for i := range len(core) {
+		if _, ok := proseOpeners[core[i]]; !ok {
+			return false
+		}
+		need[core[i]]++
+	}
+	if len(need) == 0 {
+		return false
+	}
+	before := text[max(0, nameStart-proseLookback):nameStart]
+	before = before[strings.LastIndexByte(before, '\n')+1:]
+	for closer, n := range need {
+		opener := proseOpeners[closer]
+		open := strings.Count(before, string(opener))
+		if opener != closer {
+			open -= strings.Count(before, string(closer))
+		} else if (open-n)%2 != 0 {
+			// a code span or emphasis closes only a run the line left open
+			return false
+		}
+		if open < n {
+			return false
+		}
+	}
+	return true
+}
+
 func sensitiveName(n string) bool {
 	return envName.MatchString(n)
 }
@@ -1079,7 +1123,7 @@ func redactDirectEnv(text string, found, values map[string]bool) string {
 		if !isFlag && proseAfterName(name, sep, value, out[m[5]:]) {
 			continue
 		}
-		if !sensitiveName(checkName) || skipDirectEnv(name, sep, value) || unassigned(value) || oauthDescriptorValue(name, value) || markedInText(value) || isBenignJSDecl(out, m[0], name, value) || jsonRecord(matchLines(out, m[0], m[1])) {
+		if !sensitiveName(checkName) || skipDirectEnv(name, sep, value) || unassigned(value) || oauthDescriptorValue(name, value) || markedInText(value) || closesProse(out, m[2], value) || isBenignJSDecl(out, m[0], name, value) || jsonRecord(matchLines(out, m[0], m[1])) {
 			continue
 		}
 		rememberValue(values, strings.Trim(value, "\"'"))

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sageox/ox/internal/lfs/pointer"
 	"github.com/sageox/ox/internal/sacred"
 )
 
@@ -435,4 +436,237 @@ func shortOID(oid string) string {
 		return oid[:8]
 	}
 	return oid
+}
+
+// LedgerPointer is one LFS pointer a Ledger commit would introduce.
+type LedgerPointer struct {
+	Path string
+	OID  string
+	Size int64
+}
+
+// PointerVerifier decides which pointers ox may commit. It returns, keyed by
+// pointer Path, a reason for every pointer it cannot vouch for as uploaded;
+// pointers absent from the map are proven. A non-nil error means it could not
+// decide at all, and every unit that carries a pointer is then held, because a
+// commit ox makes must always be pushable. It lives behind a function type
+// because internal/lfs imports this package.
+type PointerVerifier func(ctx context.Context, repoPath string, pointers []LedgerPointer) (unproven map[string]string, err error)
+
+// HeldLedgerUnit is a session directory (or, outside sessions/, one file) the
+// automatic commit left staged and uncommitted.
+type HeldLedgerUnit struct {
+	Unit   string // "sessions/<name>" or the file path
+	Reason string
+	Files  int // changed files in the unit
+}
+
+// LedgerCommitReport accounts for every unit the automatic commit was offered:
+// Offered == Included + len(Held). Units are whole session directories or
+// single non-session files; deletions ride along and are not counted.
+type LedgerCommitReport struct {
+	Committed bool // a commit was created
+	Offered   int
+	Included  int // units in the commit
+	Held      []HeldLedgerUnit
+}
+
+// CommitLedgerSnapshotHolding is the automatic-writer form of
+// CommitLedgerSnapshot: one unit that cannot be committed never blocks the
+// rest. Every changed unit is validated from the immutable tree; a unit with a
+// refused file, or a session LFS pointer the verifier cannot vouch for, is
+// reverted to its parent state inside the committed tree (the whole session
+// directory, never half a session) and stays staged in the index. The remainder
+// is committed through the same validate, mass-deletion and compare-and-swap
+// path as CommitLedgerSnapshot, so every existing guarantee holds. Operational
+// failures (a git error, a mid-rebase repo, an unresolved conflict) still fail
+// the call. verify == nil holds every unit that carries a pointer.
+func CommitLedgerSnapshotHolding(ctx context.Context, repoPath, message string, verify PointerVerifier, pathspecs ...string) (*LedgerCommitReport, error) {
+	report := &LedgerCommitReport{}
+	if err := IsSafeForGitOps(repoPath); err != nil {
+		return report, fmt.Errorf("unsafe Ledger commit: %w", err)
+	}
+	tree, err := writeIndexTree(ctx, repoPath, nil)
+	if err != nil {
+		return report, err
+	}
+	parent, err := currentBranchTip(ctx, repoPath)
+	if err != nil {
+		return report, err
+	}
+	if len(pathspecs) > 0 {
+		if tree, err = writeScopedIndexTree(ctx, repoPath, parent, pathspecs); err != nil {
+			return report, err
+		}
+	}
+	if same, err := sameTreeAsParent(ctx, repoPath, parent, tree); err != nil || same {
+		return report, err
+	}
+
+	entries, err := changedTreeEntries(ctx, repoPath, parent, tree)
+	if err != nil {
+		return report, err
+	}
+	units := map[string][]treeEntry{}
+	var order []string
+	for _, entry := range entries {
+		unit := ledgerUnit(entry.path)
+		if _, ok := units[unit]; !ok {
+			order = append(order, unit)
+		}
+		units[unit] = append(units[unit], entry)
+	}
+	report.Offered = len(order)
+
+	held := map[string]string{}
+	pointers := map[string][]LedgerPointer{}
+	for _, unit := range order {
+		for _, entry := range units[unit] {
+			refusal, err := validateLedgerEntry(ctx, repoPath, tree, entry)
+			if err != nil {
+				return report, err
+			}
+			if refusal != nil {
+				held[unit] = refusal.Error()
+				break
+			}
+			if !isSessionContentPath(entry.path) {
+				continue
+			}
+			blob, err := cleanGitOutput(ctx, repoPath, "cat-file", "blob", entry.oid)
+			if err != nil {
+				return report, fmt.Errorf("inspect staged Ledger blob %s: %w", entry.path, err)
+			}
+			// a non-pointer here is a storage=git file (validated above)
+			if oid, size, perr := pointer.Parse(string(blob)); perr == nil {
+				pointers[unit] = append(pointers[unit], LedgerPointer{Path: entry.path, OID: oid, Size: size})
+			}
+		}
+	}
+
+	var toVerify []LedgerPointer
+	for _, unit := range order {
+		if _, bad := held[unit]; !bad {
+			toVerify = append(toVerify, pointers[unit]...)
+		}
+	}
+	if len(toVerify) > 0 {
+		var unproven map[string]string
+		var verifyErr error
+		if verify == nil {
+			verifyErr = errors.New("no LFS upload verifier")
+		} else {
+			unproven, verifyErr = verify(ctx, repoPath, toVerify)
+		}
+		for _, unit := range order {
+			if _, bad := held[unit]; bad {
+				continue
+			}
+			for _, ptr := range pointers[unit] {
+				if verifyErr != nil {
+					held[unit] = fmt.Sprintf("%s: LFS upload could not be verified: %v", ptr.Path, verifyErr)
+					break
+				}
+				if reason, ok := unproven[ptr.Path]; ok {
+					held[unit] = fmt.Sprintf("%s: LFS object not known to be uploaded: %s", ptr.Path, reason)
+					break
+				}
+			}
+		}
+	}
+
+	var heldPrefixes []string
+	for _, unit := range order {
+		reason, bad := held[unit]
+		if !bad {
+			continue
+		}
+		report.Held = append(report.Held, HeldLedgerUnit{Unit: unit, Reason: reason, Files: len(units[unit])})
+		heldPrefixes = append(heldPrefixes, unit)
+		slog.WarnContext(ctx, "ledger.commit.held", "unit", unit, "files", len(units[unit]), "reason", reason)
+	}
+	report.Included = report.Offered - len(report.Held)
+
+	if len(heldPrefixes) > 0 {
+		if tree, err = revertUnitsInTree(ctx, repoPath, tree, parent, heldPrefixes); err != nil {
+			return report, err
+		}
+		if same, err := sameTreeAsParent(ctx, repoPath, parent, tree); err != nil || same {
+			return report, err
+		}
+	}
+	if err := commitLedgerTree(ctx, repoPath, tree, parent, parent, message, nil); err != nil {
+		return report, err
+	}
+	report.Committed = true
+	return report, nil
+}
+
+func sameTreeAsParent(ctx context.Context, repoPath, parent, tree string) (bool, error) {
+	if parent == "" {
+		return false, nil
+	}
+	parentTree, err := cleanGitOutput(ctx, repoPath, "rev-parse", "--verify", parent+"^{tree}")
+	if err != nil {
+		return false, fmt.Errorf("resolve parent tree: %w", err)
+	}
+	return strings.TrimSpace(string(parentTree)) == tree, nil
+}
+
+// ledgerUnit names the unit of exclusion for path: the whole session
+// directory for session content, the file itself otherwise.
+func ledgerUnit(path string) string {
+	parts := strings.Split(filepath.ToSlash(filepath.Clean(path)), "/")
+	if len(parts) >= 3 && parts[0] == "sessions" && parts[1] != "" {
+		return "sessions/" + parts[1]
+	}
+	return strings.Join(parts, "/")
+}
+
+// revertUnitsInTree returns tree with every path under the given units put
+// back to parent's state (absent when parent lacks it). Units are a session
+// directory or a single file path, matched literally.
+func revertUnitsInTree(ctx context.Context, repoPath, tree, parent string, units []string) (string, error) {
+	tmpDir, err := os.MkdirTemp("", "ox-ledger-hold-")
+	if err != nil {
+		return "", fmt.Errorf("create temporary index: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+	env := []string{"GIT_INDEX_FILE=" + filepath.Join(tmpDir, "index")}
+	if _, err := runPlumbing(ctx, repoPath, nil, env, "read-tree", tree); err != nil {
+		return "", fmt.Errorf("read tree into temporary index: %w", err)
+	}
+	var info []byte
+	for _, unit := range units {
+		spec := ":(top,literal)" + unit
+		current, err := runPlumbing(ctx, repoPath, nil, env, "ls-files", "-z", "--", spec, ":(top,literal)"+unit+"/")
+		if err != nil {
+			return "", fmt.Errorf("list held unit %s: %w", unit, err)
+		}
+		for _, path := range splitNUL(current) {
+			info = append(info, "0 0000000000000000000000000000000000000000 0\t"+path+"\x00"...)
+		}
+		if parent == "" {
+			continue
+		}
+		prior, err := cleanGitOutput(ctx, repoPath, "ls-tree", "-r", "-z", parent, "--", spec, ":(top,literal)"+unit+"/")
+		if err != nil {
+			return "", fmt.Errorf("read held unit %s from parent: %w", unit, err)
+		}
+		// ls-tree: "<mode> SP <type> SP <oid> TAB <path>"; index-info wants "<mode> SP <oid> SP <stage> TAB <path>"
+		for _, rec := range splitNUL(prior) {
+			tab := strings.IndexByte(rec, '\t')
+			fields := strings.Fields(rec[:max(tab, 0)])
+			if tab < 0 || len(fields) < 3 {
+				return "", fmt.Errorf("unexpected ls-tree record %q", rec)
+			}
+			info = append(info, fields[0]+" "+fields[2]+" 0\t"+rec[tab+1:]+"\x00"...)
+		}
+	}
+	if len(info) > 0 {
+		if _, err := runPlumbing(ctx, repoPath, info, env, "update-index", "-z", "--index-info"); err != nil {
+			return "", fmt.Errorf("revert held units: %w", err)
+		}
+	}
+	return writeIndexTree(ctx, repoPath, env)
 }
