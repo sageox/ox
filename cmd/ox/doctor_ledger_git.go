@@ -21,6 +21,7 @@ import (
 	"github.com/sageox/ox/internal/gitserver"
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/ledger"
+	"github.com/sageox/ox/internal/lfs"
 )
 
 // Ledger Git Health check slug constants
@@ -1229,12 +1230,23 @@ func fixLedgerDirtyWorkdir(ledgerPath string, fileCount int) checkResult {
 	// managed-git hardening (gpgsign off, non-interactive, cmd.Dir), runs its own
 	// snapshot scan, and refuses mid-rebase. It leaves data/plans/ out, so a plan
 	// file that was already staged stays staged.
-	committed, err := commitLedgerSnapshot(context.Background(), ledgerPath, "ox doctor: auto-commit ledger changes")
+	//
+	// One unit that cannot be committed (a session with a guard-refused file, or
+	// an LFS pointer whose object is not known to be uploaded) is held back and
+	// named below; it never blocks the rest, and ox never makes a commit the
+	// remote would refuse.
+	report, err := gitutil.CommitLedgerSnapshotHolding(context.Background(), ledgerPath,
+		"ox doctor: auto-commit ledger changes", ledgerPointerVerifier(), allButPlansPathspec...)
 	if err != nil {
 		return FailedCheck("Ledger clean workdir",
 			"commit failed",
 			fmt.Sprintf("git commit error: %s", strings.TrimSpace(err.Error())))
 	}
+	slog.Info("doctor.ledger_commit", "offered", report.Offered, "committed", report.Included, "held", len(report.Held), "created_commit", report.Committed)
+	if len(report.Held) > 0 {
+		return WarningCheck("Ledger clean workdir", heldSummary(report), heldDetail(report, ledgerPath))
+	}
+	committed := report.Committed
 	if !committed {
 		// nothing to commit (race with session auto-stage) is fine.
 		return PassedCheck("Ledger clean workdir", "clean (already committed)")
@@ -1251,6 +1263,34 @@ func fixLedgerDirtyWorkdir(ledgerPath string, fileCount int) checkResult {
 
 	return PassedCheck("Ledger clean workdir",
 		fmt.Sprintf("committed %d file(s)", fileCount))
+}
+
+// ledgerPointerVerifier is how the automatic commit proves an LFS pointer's
+// object is uploaded; a variable so tests can supply a deterministic proof.
+var ledgerPointerVerifier = func() gitutil.PointerVerifier {
+	return lfs.NewPushableVerifier(endpoint.GetForProject(findGitRoot()))
+}
+
+func heldSummary(report *gitutil.LedgerCommitReport) string {
+	return fmt.Sprintf("committed %d of %d unit(s); %d held back (not committed): %s",
+		report.Included, report.Offered, len(report.Held), heldNames(report))
+}
+
+func heldNames(report *gitutil.LedgerCommitReport) string {
+	names := make([]string, 0, len(report.Held))
+	for _, held := range report.Held {
+		names = append(names, held.Unit)
+	}
+	return strings.Join(names, ", ")
+}
+
+func heldDetail(report *gitutil.LedgerCommitReport, ledgerPath string) string {
+	var b strings.Builder
+	for _, held := range report.Held {
+		fmt.Fprintf(&b, "%s (%d file(s)): %s\n       ", held.Unit, held.Files, held.Reason)
+	}
+	fmt.Fprintf(&b, "held units stay staged in %s; the rest of the ledger was committed and can push", ledgerPath)
+	return b.String()
 }
 
 // checkLedgerCacheTracked detects .sageox/cache/ files that are tracked by git in the ledger.

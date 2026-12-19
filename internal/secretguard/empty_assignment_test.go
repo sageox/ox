@@ -1,0 +1,81 @@
+package secretguard
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+// TestProseClosingAnEmptyAssignmentIsNotACredential verifies that a sensitive
+// name whose value is only the punctuation closing what the same line opened
+// before it (a parenthesis, bracket, brace, code span or emphasis, optionally
+// followed by a full stop) is an empty assignment, while a closer that closes
+// nothing, any other character, a quoted value or a decoded JSON field is
+// still a credential.
+// Failure prevented: a session summary describing "URL-based feature flags
+// (?tv=1, ?fps=10, ?room_token=)" is refused as a credential, and the refusal
+// blocks the automatic Ledger commit.
+func TestProseClosingAnEmptyAssignmentIsNotACredential(t *testing.T) {
+	secret := syntheticAlnum("empty-assignment/secret", 16)
+	for _, tc := range []struct {
+		name    string
+		input   string
+		refused bool
+	}{
+		// Prose that mentions an empty assignment.
+		{"reported summary prose", "URL-based feature flags (?tv=1, ?fps=10, ?room_token=)", false},
+		{"reported summary as a JSON string", `"URL-based feature flags (?tv=1, ?fps=10, ?room_token=)"`, false},
+		{"prose inside a JSON field", `{"summary":"flags (?session_token=)"}`, false},
+		{"closer then full stop", "The page reads it (?api_token=).", false},
+		{"closer before a comma", "Flags (?room_token=), then ?fps=10.", false},
+		{"code span", "Set `api_token=` before the restore.", false},
+		{"code span inside parentheses", "Flags (`room_token=`) stay empty.", false},
+		{"bold", "**API_TOKEN=**", false},
+		{"brackets", "[?room_token=]", false},
+		{"braces", "{token=}", false},
+		{"two closers for two openers", "((token=))", false},
+
+		// A mark that closes nothing is part of the value.
+		{"closer with no opener", "token=)", true},
+		{"closer whose opener is already closed", "(a) token=)", true},
+		{"more closers than openers", "(token=))", true},
+		{"code span already closed", "`a` then token=`", true},
+		{"opener on an earlier line", "(\n?room_token=)", true},
+		{"opener beyond the lookback", "(" + strings.Repeat("x ", 300) + "?room_token=)", true},
+		{"lone full stop", "room_token=.", true},
+		{"full stop before the closer", "(room_token=.)", true},
+
+		// Any other character makes the whole value a credential.
+		{"text after the closer", "(token=).x", true},
+		{"symbol password", "PASSWORD=)(*&^%x", true},
+		{"symbol password in parentheses", "(PASSWORD=)(*&^%x)", true},
+		{"secret", "api_token=" + secret, true},
+		{"secret with closer and full stop glued on", "(token=" + secret + ").", true},
+		{"secret before the closer", "(?room_token=" + secret + ")", true},
+
+		// Quoted values and decoded JSON fields are checked whole.
+		{"double-quoted closer", `(token=")")`, true},
+		{"single-quoted closer", `(token=')')`, true},
+		{"decoded JSON field", `{"room_token":")"}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !tc.refused {
+				assertPublishable(t, tc.name, tc.input)
+				if err := ValidateContent("sessions/2026-12-19T10-00-devon-OxAbCd/summary.json", []byte(tc.input)); err != nil {
+					t.Errorf("%s: summary refused: %v", tc.name, err)
+				}
+				return
+			}
+			out, found := RedactText(tc.input)
+			if !slices.Contains(found, "sensitive-env-value") {
+				t.Errorf("%s: value accepted as an empty assignment (%v)", tc.name, found)
+			}
+			if strings.Contains(out, secret) {
+				t.Errorf("%s: secret survived redaction", tc.name)
+			}
+			if err := ValidateContent("sessions/2026-12-19T10-00-devon-OxAbCd/summary.json", []byte(tc.input)); err == nil {
+				t.Errorf("%s: summary published", tc.name)
+			}
+		})
+	}
+}
