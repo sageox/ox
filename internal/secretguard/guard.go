@@ -717,6 +717,114 @@ func markedInText(v string) bool {
 	return t != "" && masked(t)
 }
 
+// proseOpeners maps each mark prose wraps around a name it only mentions to
+// the mark that opens it: parentheses, brackets, braces, a code span, emphasis.
+var proseOpeners = map[byte]byte{')': '(', ']': '[', '}': '{', '`': '`', '*': '*'}
+
+// proseLookback bounds how far before a name closesProse looks for openers,
+// so one long line of assignments costs linear time, not quadratic.
+const proseLookback = 256
+
+// closesProse reports an unquoted value that is nothing but marks closing,
+// innermost first, what the same line left open before the name, then at most
+// a full stop: "(?room_token=)" and "`api_token=`." assign nothing, and their
+// ")" and backtick belong to the sentence. A mark that closes nothing, or
+// closes out of order ("([ token=)]"), stays part of the value, as
+// markedInText's literals do ("POSTGRES_PASSWORD=)", a lone full stop), and
+// any other character makes the whole value a credential.
+func closesProse(text string, nameStart int, value string) bool {
+	core := strings.TrimRight(value, ".")
+	if core == "" {
+		return false
+	}
+	for i := range len(core) {
+		if _, ok := proseOpeners[core[i]]; !ok {
+			return false
+		}
+	}
+	before := text[max(0, nameStart-proseLookback):nameStart]
+	before = before[strings.LastIndexByte(before, '\n')+1:]
+	open, ok := unclosedProseMarks(before)
+	if !ok {
+		return false
+	}
+	for _, closer := range proseMarks(core) {
+		n := len(open)
+		if n == 0 || open[n-1] != proseOpenerOf(closer) {
+			return false
+		}
+		open = open[:n-1]
+	}
+	return true
+}
+
+// proseMarks splits s into marks: one bracket, or a whole run of one code-span
+// or emphasis character, so "**" opens and closes as one mark.
+func proseMarks(s string) []string {
+	var marks []string
+	for i := 0; i < len(s); {
+		j := i + 1
+		if s[i] == '`' || s[i] == '*' {
+			for j < len(s) && s[j] == s[i] {
+				j++
+			}
+		}
+		marks = append(marks, s[i:j])
+		i = j
+	}
+	return marks
+}
+
+func proseOpenerOf(closer string) string {
+	if len(closer) == 1 {
+		return string(proseOpeners[closer[0]])
+	}
+	return closer // a run of backticks or asterisks closes the same run
+}
+
+// unclosedProseMarks returns the marks line leaves open, innermost last. A
+// closing bracket that matches nothing open makes the line's marks unreadable
+// as prose, so ok is false. Inside a code span every mark but the run that
+// closes it is literal, as Markdown reads it: "`)`" closes nothing. Outside
+// one, a backslash makes the next character literal: "\\`" opens no span.
+func unclosedProseMarks(line string) (open []string, ok bool) {
+	escaped := false
+	for _, mark := range proseMarks(line) {
+		n := len(open)
+		if n > 0 && open[n-1][0] == '`' {
+			if mark == open[n-1] {
+				open = open[:n-1]
+			}
+			continue
+		}
+		if escaped {
+			escaped = false
+			if mark = mark[1:]; mark == "" {
+				continue
+			}
+		} else if mark == "\\" {
+			escaped = true
+			continue
+		}
+		switch mark[0] {
+		case '(', '[', '{':
+			open = append(open, mark)
+		case ')', ']', '}':
+			if n == 0 || open[n-1] != proseOpenerOf(mark) {
+				return nil, false
+			}
+			open = open[:n-1]
+		case '`', '*':
+			if n > 0 && open[n-1] == mark {
+				open = open[:n-1]
+			} else {
+				open = append(open, mark)
+			}
+		}
+	}
+	return open, true
+}
+
 func sensitiveName(n string) bool {
 	return envName.MatchString(n)
 }
@@ -1079,7 +1187,7 @@ func redactDirectEnv(text string, found, values map[string]bool) string {
 		if !isFlag && proseAfterName(name, sep, value, out[m[5]:]) {
 			continue
 		}
-		if !sensitiveName(checkName) || skipDirectEnv(name, sep, value) || unassigned(value) || oauthDescriptorValue(name, value) || markedInText(value) || isBenignJSDecl(out, m[0], name, value) || jsonRecord(matchLines(out, m[0], m[1])) {
+		if !sensitiveName(checkName) || skipDirectEnv(name, sep, value) || unassigned(value) || oauthDescriptorValue(name, value) || markedInText(value) || closesProse(out, m[2], value) || isBenignJSDecl(out, m[0], name, value) || jsonRecord(matchLines(out, m[0], m[1])) {
 			continue
 		}
 		rememberValue(values, strings.Trim(value, "\"'"))
