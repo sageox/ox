@@ -454,8 +454,10 @@ func purgeDraftSessionDir(ledgerPath, sessionName string) error {
 
 // commitDraftRemoval commits a staged draft deletion, scoped to that session's
 // path. verb distinguishes the reason in history: "supersede" (a real recording
-// is replacing it), "retract" (the session ended with no entries), "discard"
-// (the user aborted).
+// is replacing it), "retract" (the session ended with no entries, or its
+// recording no longer exists), "discard" (the user aborted). The import reads
+// "discard" as the coworker discarding the conversation, so only an abort may
+// commit it.
 //
 // A no-op when nothing is staged, so every caller is safe to invoke blindly.
 func commitDraftRemoval(ledgerPath, sessionName, verb string) error {
@@ -590,6 +592,21 @@ type draftDeleteResult struct {
 // discarded. Failing the abort here would leave the user's session data deleted
 // locally with no clean way to retry.
 func deleteDraftFromLedger(ledgerPath, sessionName string) (draftDeleteResult, error) {
+	return removeDraftFromLedger(ledgerPath, sessionName, "discard")
+}
+
+// retractOrphanedDraft removes a draft placeholder whose recording no longer
+// exists, as deleteDraftFromLedger does, but commits it as a retraction, the
+// verb the daemon's own orphan sweep uses. Only an abort commits "discard",
+// which the import reads as the coworker discarding the conversation; a crashed
+// recording's cleanup must never hold back the conversation it recorded.
+func retractOrphanedDraft(ledgerPath, sessionName string) (draftDeleteResult, error) {
+	return removeDraftFromLedger(ledgerPath, sessionName, "retract")
+}
+
+// removeDraftFromLedger is deleteDraftFromLedger with the commit's verb, as
+// commitDraftRemoval names them.
+func removeDraftFromLedger(ledgerPath, sessionName, verb string) (draftDeleteResult, error) {
 	var res draftDeleteResult
 
 	// Validate the name BEFORE anything reads or removes a path built from it.
@@ -625,7 +642,7 @@ func deleteDraftFromLedger(ledgerPath, sessionName string) (draftDeleteResult, e
 			return fmt.Errorf("git rm draft %s: %s: %w", sessionName, strings.TrimSpace(string(out)), err)
 		}
 		_ = os.RemoveAll(sessionDir)
-		return commitDraftRemoval(ledgerPath, sessionName, "discard")
+		return commitDraftRemoval(ledgerPath, sessionName, verb)
 	}); err != nil {
 		return res, err
 	}

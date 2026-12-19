@@ -36,12 +36,20 @@ type abortedSessions struct {
 	// recording's link into the native transcript, so this still recognizes a
 	// session whose native ID the recording never stored.
 	Recordings map[string]abortedSession `json:"recordings,omitempty"`
+	// Names holds the discarded recordings' names. An ox released before
+	// 2026-05-01 linked a recording by name, not ses_ ID, and stored no native
+	// IDs, so this is all that still ties its transcript to the discard.
+	Names map[string]abortedSession `json:"names,omitempty"`
 }
 
 type abortedSession struct {
 	Agent     string    `json:"agent,omitempty"`
 	Recording string    `json:"recording,omitempty"` // the ox session that was aborted
 	AbortedAt time.Time `json:"aborted_at"`
+	// Removed marks a session the coworker removed from the Ledger with
+	// `ox session remove`: the import holds it like an aborted one, but prime
+	// still records the conversation when it resumes.
+	Removed bool `json:"removed,omitempty"`
 }
 
 // abortedNative is a native session an aborted recording covered.
@@ -85,22 +93,42 @@ func loadAbortRecords(ledgerPath, repoID string) (*abortedSessions, error) {
 		if err != nil {
 			return nil, err
 		}
-		for id, a := range record.Sessions {
-			if _, ok := merged.Sessions[id]; !ok {
-				merged.Sessions[id] = a
-			}
-		}
-		for id, a := range record.Recordings {
-			if _, ok := merged.Recordings[id]; !ok {
-				merged.Recordings[id] = a
-			}
-		}
+		merged.merge(record)
 	}
 	return merged, nil
 }
 
+// merge adds other's entries. An entry already in the record is kept, except
+// that an abort replaces a removal: see supersedes.
+func (record *abortedSessions) merge(other *abortedSessions) {
+	for _, m := range [][2]map[string]abortedSession{
+		{record.Sessions, other.Sessions},
+		{record.Recordings, other.Recordings},
+		{record.Names, other.Names},
+	} {
+		for id, a := range m[1] {
+			if old, ok := m[0][id]; !ok || a.supersedes(old) {
+				m[0][id] = a
+			}
+		}
+	}
+}
+
+// supersedes reports whether entry should replace old for the same ID. A
+// removal holds only the import, while an abort also stops prime recording
+// the conversation again, so an abort made after a removal (the coworker
+// resumed the removed conversation, then aborted its new recording) must
+// win, in one file and across files.
+func (entry abortedSession) supersedes(old abortedSession) bool {
+	return old.Removed && !entry.Removed
+}
+
 func newAbortedSessions() *abortedSessions {
-	return &abortedSessions{Sessions: map[string]abortedSession{}, Recordings: map[string]abortedSession{}}
+	return &abortedSessions{
+		Sessions:   map[string]abortedSession{},
+		Recordings: map[string]abortedSession{},
+		Names:      map[string]abortedSession{},
+	}
 }
 
 func loadAbortRecordFile(path string) (*abortedSessions, error) {
@@ -126,15 +154,64 @@ func loadAbortRecordFile(path string) (*abortedSessions, error) {
 	if record.Recordings == nil {
 		record.Recordings = map[string]abortedSession{}
 	}
+	if record.Names == nil {
+		record.Names = map[string]abortedSession{}
+	}
 	return record, nil
 }
 
-// abortRecordKeys are the entries one abort added, so a failed abort can take
+// abortRecordKeys are the entries one abort wrote, so a failed abort can take
 // back exactly those and leave earlier aborts alone.
 type abortRecordKeys struct {
 	path       string
-	natives    []string
-	recordings []string
+	natives    []abortRecordChange
+	recordings []abortRecordChange
+	names      []abortRecordChange
+}
+
+// abortRecordChange is one entry an abort wrote, and the removal it replaced,
+// if any, which taking the abort back restores.
+type abortRecordChange struct {
+	id    string
+	wrote abortedSession
+	prev  *abortedSession
+}
+
+// same reports whether two entries record the same discard.
+func (entry abortedSession) same(other abortedSession) bool {
+	return entry.Agent == other.Agent && entry.Recording == other.Recording &&
+		entry.Removed == other.Removed && entry.AbortedAt.Equal(other.AbortedAt)
+}
+
+// putDiscard writes entry under id unless an entry there already wins, and
+// notes what it wrote.
+func putDiscard(m map[string]abortedSession, id string, entry abortedSession, changes *[]abortRecordChange) {
+	old, ok := m[id]
+	if ok && !entry.supersedes(old) {
+		return
+	}
+	change := abortRecordChange{id: id, wrote: entry}
+	if ok {
+		change.prev = &old
+	}
+	m[id] = entry
+	*changes = append(*changes, change)
+}
+
+// undoDiscard takes back changes: a replaced removal comes back, anything
+// else is deleted. An entry something newer has replaced since, such as an
+// abort that superseded a removal being taken back, is left alone.
+func undoDiscard(m map[string]abortedSession, changes []abortRecordChange) {
+	for _, c := range changes {
+		if cur, ok := m[c.id]; !ok || !cur.same(c.wrote) {
+			continue
+		}
+		if c.prev != nil {
+			m[c.id] = *c.prev
+		} else {
+			delete(m, c.id)
+		}
+	}
 }
 
 // updateAbortRecord rewrites one record under a file lock, so two AI
@@ -157,23 +234,46 @@ func updateAbortRecord(path string, change func(*abortedSessions)) error {
 // recordAbortedSessions adds an aborted recording to the record at path and
 // returns the entries it added.
 func recordAbortedSessions(path, recording, sessionID string, natives []abortedNative, at time.Time) (abortRecordKeys, error) {
+	return recordDiscardedSessions(path, abortedSession{Recording: recording, AbortedAt: at.UTC()}, sessionID, natives)
+}
+
+// recordDiscardedSessions adds entry for the recording's ses_ ID, its name
+// and each native session to the record at path, keeping entries already
+// there unless entry supersedes them, and returns what it wrote.
+func recordDiscardedSessions(path string, entry abortedSession, sessionID string, natives []abortedNative) (abortRecordKeys, error) {
 	added := abortRecordKeys{path: path}
-	if len(natives) == 0 && sessionID == "" {
+	if len(natives) == 0 && sessionID == "" && entry.Recording == "" {
 		return added, nil
 	}
 	err := updateAbortRecord(path, func(record *abortedSessions) {
 		for _, n := range natives {
-			if _, ok := record.Sessions[n.id]; !ok {
-				record.Sessions[n.id] = abortedSession{Agent: n.agent, Recording: recording, AbortedAt: at.UTC()}
-				added.natives = append(added.natives, n.id)
-			}
+			native := entry
+			native.Agent = n.agent
+			putDiscard(record.Sessions, n.id, native, &added.natives)
 		}
-		if _, ok := record.Recordings[sessionID]; sessionID != "" && !ok {
-			record.Recordings[sessionID] = abortedSession{Recording: recording, AbortedAt: at.UTC()}
-			added.recordings = append(added.recordings, sessionID)
+		if sessionID != "" {
+			putDiscard(record.Recordings, sessionID, entry, &added.recordings)
+		}
+		if entry.Recording != "" {
+			putDiscard(record.Names, entry.Recording, entry, &added.names)
 		}
 	})
 	return added, err
+}
+
+// rememberRemoval records a Ledger session the coworker is removing, so the
+// import does not offer its native sessions again. It reads the session's
+// meta.json, so it runs before the removal deletes it.
+func rememberRemoval(ledgerPath, name string) (abortRecordKeys, error) {
+	meta, err := lfs.ReadSessionMeta(filepath.Join(ledgerPath, "sessions", name))
+	if errors.Is(err, fs.ErrNotExist) {
+		return abortRecordKeys{}, nil // nothing names its native sessions
+	}
+	if err != nil {
+		return abortRecordKeys{}, err
+	}
+	entry := abortedSession{Recording: name, AbortedAt: time.Now().UTC(), Removed: true}
+	return recordDiscardedSessions(abortedSessionsPath(ledgerPath), entry, meta.EffectiveSessionID(), nativeSessionsOfMeta(meta))
 }
 
 // rememberAbort records, before abort deletes anything, the recording's ses_
@@ -185,7 +285,7 @@ func recordAbortedSessions(path, recording, sessionID string, natives []abortedN
 // a failure to record comes back as the warning the coworker needs.
 func rememberAbort(projectRoot, recording, sessionID string, natives []abortedNative) (string, func()) {
 	noUndo := func() {}
-	if len(natives) == 0 && sessionID == "" {
+	if len(natives) == 0 && sessionID == "" && recording == "" {
 		return "", noUndo
 	}
 	var targets []string
@@ -206,18 +306,16 @@ func rememberAbort(projectRoot, recording, sessionID string, natives []abortedNa
 	return fmt.Sprintf("could not record the abort for 'ox session import', which may offer this session again: %v", err), noUndo
 }
 
-// undoAbortRecord removes what one abort added.
+// undoAbortRecord takes back what one abort wrote, restoring any removal it
+// replaced.
 func undoAbortRecord(added abortRecordKeys) {
-	if len(added.natives) == 0 && len(added.recordings) == 0 {
+	if len(added.natives) == 0 && len(added.recordings) == 0 && len(added.names) == 0 {
 		return
 	}
 	if err := updateAbortRecord(added.path, func(record *abortedSessions) {
-		for _, id := range added.natives {
-			delete(record.Sessions, id)
-		}
-		for _, id := range added.recordings {
-			delete(record.Recordings, id)
-		}
+		undoDiscard(record.Sessions, added.natives)
+		undoDiscard(record.Recordings, added.recordings)
+		undoDiscard(record.Names, added.names)
 	}); err != nil {
 		slog.Warn("could not take back the abort record of a failed abort", "path", added.path, "error", err)
 	}
@@ -234,6 +332,9 @@ func abortedNativeSession(projectRoot, nativeID string) (abortedSession, bool, e
 		return abortedSession{}, false, err
 	}
 	a, ok := record.Sessions[nativeID]
+	if a.Removed {
+		return abortedSession{}, false, nil
+	}
 	return a, ok, nil
 }
 

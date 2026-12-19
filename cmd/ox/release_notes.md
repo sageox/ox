@@ -94,6 +94,10 @@ Make recording more dependable across Codex, Conductor, Claude Code, Amp and Dev
 - `ox` shows the right sign-in steps when your sign-in expires or you use `SAGEOX_TOKEN`.
 - `ox session list` shows your display name on local sessions right away.
 
+### Fixed
+
+- **`ox session import` no longer uploads sessions you discarded** — a session whose recording you aborted with an older ox, or one you removed with `ox session remove`, is listed as aborted instead of ready. Pass `--include-aborted` with `--session` to upload one anyway.
+
 ## [0.29.0] - 2026-12-10
 
 Record sessions from Antigravity, publish Attest runs straight from CI, and see who did what in a walkthrough. More of your sessions reach your team, including resumed conversations and long sessions where you typed little.
