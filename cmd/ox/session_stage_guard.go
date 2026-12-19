@@ -27,9 +27,31 @@ import (
 // sessionStageGuard classifies session artifacts for one repository before
 // they are staged.
 type sessionStageGuard struct {
-	repoDir     string // directory git commands run in; session paths are relative to it
-	sessionsDir string // absolute sessions directory: <sessionsDir>/<session>/<file>
-	cacheRoot   string // where hydrated content is preserved when a pointer is restored
+	repoDir     string          // directory git commands run in; session paths are relative to it
+	sessionsDir string          // absolute sessions directory: <sessionsDir>/<session>/<file>
+	cacheRoot   string          // where hydrated content is preserved when a pointer is restored
+	withheld    map[string]bool // sessions stage leaves alone: not to be published from here
+}
+
+// withhold makes stage leave the named sessions' files unstaged.
+func (g *sessionStageGuard) withhold(names []string) *sessionStageGuard {
+	g.withheld = make(map[string]bool, len(names))
+	for _, name := range names {
+		g.withheld[name] = true
+	}
+	return g
+}
+
+func (g *sessionStageGuard) isWithheld(rel string) bool {
+	if len(g.withheld) == 0 {
+		return false
+	}
+	inSessions, err := filepath.Rel(g.sessionsDir, filepath.Join(g.repoDir, rel))
+	if err != nil {
+		return false
+	}
+	name, _, _ := strings.Cut(filepath.ToSlash(inSessions), "/")
+	return g.withheld[name]
 }
 
 func newSessionStageGuard(repoDir, sessionsDir string) *sessionStageGuard {
@@ -166,6 +188,9 @@ func (g *sessionStageGuard) stage(ctx context.Context) (sessionGuardOutcome, err
 	// `git add` would commit conflict markers as if resolved (#1055, #1189); leave them for a human
 	var clean, marked []string
 	for _, rel := range rels {
+		if g.isWithheld(rel) {
+			continue
+		}
 		abs := filepath.Join(g.repoDir, rel)
 		// a symlink is staged as its target path, so reading through it would scan unrelated bytes
 		if info, err := os.Lstat(abs); err == nil && info.Mode().IsRegular() {

@@ -77,11 +77,17 @@ func fixSessionUncommitted(ledgerPath string, count int) checkResult {
 	// ensure .gitignore is in place before any commit to prevent cache file leakage
 	gitserver.EnsureGitignoreBeforeCommit(ledgerPath)
 
+	// a session refused publication or held here is never staged or pushed (#1864)
+	withheld := findWithheldSessions(ledgerPath)
+	if withheld.inspectErr != nil {
+		return withheld.resultFor(name, "")
+	}
+
 	// stage per file through the pointer guard: hydrated artifacts must not be committed as raw content (#1174)
 	ctx := context.Background()
 	var committed bool
 	err := gitutil.WithRepoLock(ctx, ledgerPath, func() error {
-		staged, err := newSessionStageGuard(ledgerPath, filepath.Join(ledgerPath, "sessions")).stage(ctx)
+		staged, err := newSessionStageGuard(ledgerPath, filepath.Join(ledgerPath, "sessions")).withhold(withheld.names).stage(ctx)
 		if err != nil {
 			return err
 		}
@@ -89,7 +95,7 @@ func fixSessionUncommitted(ledgerPath string, count int) checkResult {
 			return nil
 		}
 		var commitErr error
-		committed, commitErr = gitutil.CommitLedgerSnapshot(ctx, ledgerPath, "recover uncommitted sessions", "sessions/")
+		committed, commitErr = gitutil.CommitLedgerSnapshot(ctx, ledgerPath, "recover uncommitted sessions", withheld.without("sessions/")...)
 		return commitErr
 	})
 	if gitutil.IsRepoLockBusy(err) {
@@ -99,6 +105,9 @@ func fixSessionUncommitted(ledgerPath string, count int) checkResult {
 		return FailedCheck(name, "commit failed", fmt.Sprintf("session commit error: %s", err))
 	}
 	if !committed {
+		if withheld.pending() {
+			return withheld.resultFor(name, "")
+		}
 		return PassedCheck(name, "nothing safe to commit after staging")
 	}
 
@@ -111,5 +120,8 @@ func fixSessionUncommitted(ledgerPath string, count int) checkResult {
 			fmt.Sprintf("push error: %s", err))
 	}
 
+	if withheld.pending() {
+		return withheld.resultFor(name, "committed and pushed the other session files")
+	}
 	return PassedCheck(name, fmt.Sprintf("committed and pushed %d session file(s)", count))
 }
