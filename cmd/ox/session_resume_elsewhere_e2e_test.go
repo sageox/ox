@@ -169,21 +169,30 @@ func TestClaudeConversationResumedHereFromAnotherFolder_StillRefusesTurnsOutside
 	}
 }
 
-// Once the resumed session has stood in the repo, a later turn in another
-// SageOx repository is the same session's turn: captured, not held back.
-// Failure prevented (ox 0.30.3, seen 2026-12-20): one cd out of the repo held
-// the whole recording back, and nothing after it reached the Ledger.
+// Once the resumed session has stood in the repo, a later cd never holds it
+// back. A turn in a folder of no project is the session's own and is
+// published; a turn in another SageOx repository is that repository's work and
+// is passed over, by the hook and by stop's replay alike, and capture resumes
+// when the session comes back. Failure prevented (ox 0.30.3, seen 2026-12-20):
+// one cd out of the repo held the whole recording back, and nothing after it
+// reached the Ledger; and, the other way, another SageOx repository's turns
+// reaching this repo's team Ledger (sageox/ox#1065).
 func TestClaudeConversationResumedHereFromAnotherFolder_KeepsCapturingAfterACdOutOfTheRepo(t *testing.T) {
 	r := newClaudeRecordingFixture(t)
 	transcript := r.conversationBegunElsewhere(false, time.Now().UTC().Add(-time.Minute))
 	agentID := r.prime(resumedHereID)
 	at := time.Now().UTC().Add(time.Second)
 	r.appendTo(transcript, append(r.resumedTurns(at),
-		r.turnIn(r.folderOutside(true), resumedHereID, "user", "STRAYED-PROMPT: fix it over there too", at.Add(2*time.Second)))...)
+		r.turnIn(r.folderOutside(false), resumedHereID, "user", "SCRATCH-PROMPT: try it in a scratch folder", at.Add(2*time.Second)),
+		r.turnIn(r.folderOutside(true), resumedHereID, "user", "OTHER-REPO-PROMPT: fix it over there too", at.Add(3*time.Second)),
+		r.turn(resumedHereID, "user", "BACK-PROMPT: back in the repo", at.Add(4*time.Second)))...)
 	r.afterToolNaming(agentID, transcript)
 
-	r.requireCaptured(agentID, []string{"RESUMED-PROMPT", "RESUMED-REPLY", "STRAYED-PROMPT"}, []string{"EARLIER-PROMPT", "EARLIER-REPLY"})
-	r.stopAndRequirePublished(agentID, 3)
+	r.requireCaptured(agentID, []string{"RESUMED-PROMPT", "RESUMED-REPLY", "SCRATCH-PROMPT", "BACK-PROMPT"},
+		[]string{"EARLIER-PROMPT", "EARLIER-REPLY", "OTHER-REPO-PROMPT"})
+	// four entries published: stop's replay from the start passed over the
+	// other repository's turn too
+	r.stopAndRequirePublished(agentID, 4)
 }
 
 // A recording ox 0.28.0 left owing its tail with no transcript found: every

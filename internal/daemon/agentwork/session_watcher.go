@@ -82,6 +82,10 @@ type activeWatcher struct {
 	ledgerPath  string
 	startOffset int64 // byte offset in source file to resume from (0 for fresh start)
 	startedAt   time.Time
+	// recordingStart is where the recording began in the source file, from its
+	// state: only its own turns from there can vouch for a later read. Set and
+	// read by the watcher's goroutine alone.
+	recordingStart int64
 }
 
 // NewSessionWatcherManager creates a manager for tail-mode session watchers.
@@ -496,6 +500,7 @@ func (m *SessionWatcherManager) runWatcher(
 		}
 		// A restarted watcher may inherit an unverified cached path/offset. Check
 		// its entire source once before trusting only appended ranges in this run.
+		aw.recordingStart = state.StartOffset
 		if err := validateWatcherSource(aw, state.StartOffset); err != nil {
 			m.rejectWatcherSource(aw, err)
 			return nil
@@ -710,7 +715,7 @@ func validateWatcherSourceFrom(aw *activeWatcher, offset int64, snapshot os.File
 	if aw.adapterName != "claude-code" {
 		return nil
 	}
-	return claudesource.ValidateRead(aw.sessionFile, aw.projectRoot, "", offset, false, snapshot)
+	return claudesource.ValidateRead(aw.sessionFile, aw.projectRoot, "", aw.recordingStart, offset, false, snapshot)
 }
 
 // pollInterval is how often a session is re-read to advance its resume cursor.

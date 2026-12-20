@@ -45,8 +45,16 @@ func TestValidateAppendedForeignCwd(t *testing.T) {
 	if err := Validate(path, repo, id); err != nil {
 		t.Fatalf("a turn outside the repo after the session began in it stopped capture: %v", err)
 	}
-	if err := ValidateFrom(path, repo, id, int64(len(first))); err != nil {
+	snapshot, err := Snapshot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateRead(path, repo, id, 0, int64(len(first)), false, snapshot); err != nil {
 		t.Fatalf("an incremental read of that turn stopped capture: %v", err)
+	}
+	// a recording that began at that turn has no turn of its own in the repo
+	if err := ValidateFrom(path, repo, id, int64(len(first))); !errors.Is(err, ErrUntrustedSource) {
+		t.Fatalf("a recording begun outside the repo must be refused, got %v", err)
 	}
 	if err := os.WriteFile(path, []byte(foreign+first), 0o600); err != nil {
 		t.Fatal(err)
@@ -256,7 +264,7 @@ func TestValidateReadRejectsReplacedOrRewrittenSource(t *testing.T) {
 	if err := os.Rename(replacement, path); err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateRead(path, repo, id, 0, true, before); err == nil || errors.Is(err, ErrUntrustedSource) {
+	if err := ValidateRead(path, repo, id, 0, 0, true, before); err == nil || errors.Is(err, ErrUntrustedSource) {
 		t.Fatalf("replacement must retry without quarantine: %v", err)
 	}
 	before, err = Snapshot(path)
@@ -266,7 +274,7 @@ func TestValidateReadRejectsReplacedOrRewrittenSource(t *testing.T) {
 	if err := os.Chtimes(path, before.ModTime().Add(time.Second), before.ModTime().Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateRead(path, repo, id, 0, true, before); err == nil {
+	if err := ValidateRead(path, repo, id, 0, 0, true, before); err == nil {
 		t.Fatal("same-size rewrite must retry")
 	}
 	before, err = Snapshot(path)
@@ -283,7 +291,7 @@ func TestValidateReadRejectsReplacedOrRewrittenSource(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateRead(path, repo, id, 0, true, before); err != nil {
+	if err := ValidateRead(path, repo, id, 0, 0, true, before); err != nil {
 		t.Fatalf("ordinary append should remain capturable: %v", err)
 	}
 }
@@ -345,7 +353,11 @@ func TestValidateFromSkipsUnreadableLinesButRejectsOwnershipChanges(t *testing.T
 	if err := os.WriteFile(path, []byte(first+outside), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateFrom(path, repo, id, offset); err != nil {
+	snapshot, err := Snapshot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateRead(path, repo, id, 0, offset, false, snapshot); err != nil {
 		t.Fatalf("a later cd out of the repo stopped capture: %v", err)
 	}
 	for _, bad := range []string{

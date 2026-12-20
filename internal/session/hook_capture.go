@@ -496,14 +496,18 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 		}
 		// Only the newly read records can be appended by this capture. Require
 		// ownership on each captured turn; finalization rechecks the whole file.
-		report, err := claudesource.ValidateReadReport(state.SessionFile, repoRoot, state.AgentSessionID, readOffset, false, sourceSnapshot)
+		// only this recording's own turns, from where it began, can vouch that
+		// the session stood in the repo before this read
+		report, err := claudesource.ValidateReadReport(state.SessionFile, repoRoot, state.AgentSessionID, state.StartOffset, readOffset, false, sourceSnapshot)
 		if err == nil && report.OutsideRepo > 0 {
 			// captured, not refused: the session began in the repo, so a later cd
-			// is its own turn. Said once per read, so a capture never goes quiet
-			// about where its turns stood.
+			// to a folder of no project is its own turn. Said once per read, so a
+			// capture never goes quiet about where its turns stood. Turns inside
+			// another project are passed over by the writer, which says so
+			// (session_source_other_project_skipped).
 			slog.InfoContext(ctx, "session_source_outside_repo_captured", "session_id", state.SessionID, "agent_id", agentID,
-				"records_outside_repo", report.OutsideRepo, "entries_read", len(entries), "first_outside", report.FirstOutside,
-				"from_offset", readOffset, "to_offset", newOffset)
+				"records_outside_repo", report.OutsideRepo, "records_in_other_project", report.InOtherProject, "entries_read", len(entries),
+				"first_outside", report.FirstOutside, "from_offset", readOffset, "to_offset", newOffset)
 		}
 		if err != nil {
 			// none of this read is captured: say how much, so a held-back session

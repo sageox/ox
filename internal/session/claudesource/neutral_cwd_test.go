@@ -130,19 +130,20 @@ func TestValidateSharedNotesFolderVisit(t *testing.T) {
 			visited := fmt.Sprintf("{\"type\":\"assistant\",\"sessionId\":%q,\"cwd\":%q,\"timestamp\":\"2026-11-25T10:00:00Z\"}\n", id, visit)
 			for _, root := range []string{repo, wt} {
 				if !tt.homeless {
-					// begun in the repo: a visit anywhere afterwards is the session's own
-					// turn, and only a folder outside the repo is counted as one
+					// begun in the repo: a visit anywhere afterwards does not stop
+					// capture, and only a folder outside the repo is counted, as the
+					// session's own turn or as another project's
 					path := transcript(begun + visited)
 					snapshot, err := Snapshot(path)
 					if err != nil {
 						t.Fatal(err)
 					}
-					report, err := ValidateReadReport(path, root, id, 0, true, snapshot)
+					report, err := ValidateReadReport(path, root, id, 0, 0, true, snapshot)
 					if err != nil {
 						t.Fatalf("Validate(root=%s): a visit after the session began in the repo must not reject it: %v", root, err)
 					}
-					if outside := report.OutsideRepo == 1; outside != tt.foreign {
-						t.Fatalf("Validate(root=%s): reported %d turns outside the repo", root, report.OutsideRepo)
+					if outside := report.OutsideRepo+report.InOtherProject == 1; outside != tt.foreign {
+						t.Fatalf("Validate(root=%s): reported %d turns outside the repo and %d in another project", root, report.OutsideRepo, report.InOtherProject)
 					}
 				}
 				if !tt.foreign {

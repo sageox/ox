@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -711,12 +712,12 @@ func TestAppendEntries_DataOnDiskAfterReturn(t *testing.T) {
 // "no-new-entries", and a 226 MB conversation was published as 42 entries.
 func TestHandleAfterTool_CapturesEveryTurnAfterACdOutOfTheRepo(t *testing.T) {
 	projectRoot, agentID, sourceFile := setupHandleAfterToolTest(t)
+	usePositionedClaudeAdapter(t)
 	state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
 	require.NoError(t, err)
-	nested := filepath.Join(projectRoot, ".context", "tmp", "other-repo")
-	require.NoError(t, os.MkdirAll(nested, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(nested, ".git"), []byte("gitdir: /elsewhere/.git/worktrees/other-repo\n"), 0o600))
-	cwds := []string{projectRoot, nested, nested, filepath.Dir(projectRoot), projectRoot, nested}
+	subdir, scratch := filepath.Join(projectRoot, "src"), t.TempDir()
+	require.NoError(t, os.MkdirAll(subdir, 0o755))
+	cwds := []string{projectRoot, subdir, filepath.Dir(projectRoot), scratch, scratch, projectRoot, filepath.Dir(projectRoot)}
 
 	ctx := &HookContext{Phase: phaseAfterTool, ProjectRoot: projectRoot, Marker: &SessionMarker{AgentID: agentID}}
 	at := state.StartedAt.Add(time.Second)
@@ -751,6 +752,102 @@ func TestHandleAfterTool_CapturesEveryTurnAfterACdOutOfTheRepo(t *testing.T) {
 		}
 	}
 	assert.Equal(t, want, got, "entries written == turns read, in order")
+}
+
+// A session that began in the repo and cds into another project (a git
+// worktree of another repository nested in the workspace, another Ox project,
+// another checkout) is not held back: those turns are passed over one by one,
+// and capture resumes when the session comes back. A folder of no project is
+// captured as before. Failure prevented: another project's work landing in
+// this repo's team-visible Ledger (sageox/ox#1065), or the boundary stopping
+// the whole session as the old guard did.
+func TestHandleAfterTool_SkipsAnotherProjectsTurnsAndResumesWhenTheSessionReturns(t *testing.T) {
+	projectRoot, agentID, sourceFile := setupHandleAfterToolTest(t)
+	usePositionedClaudeAdapter(t)
+	state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	nested := filepath.Join(projectRoot, ".context", "tmp", "other-repo")
+	require.NoError(t, os.MkdirAll(nested, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(nested, ".git"), []byte("gitdir: /elsewhere/.git/worktrees/other-repo\n"), 0o600))
+	elsewhere := t.TempDir()
+	otherOx, otherGit, plain := filepath.Join(elsewhere, "other-ox"), filepath.Join(elsewhere, "other-git"), filepath.Join(elsewhere, "plain")
+	require.NoError(t, os.MkdirAll(filepath.Join(otherOx, ".sageox"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(otherOx, ".sageox", "config.json"), []byte(`{"config_version":"2","repo_id":"repo-other"}`), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(otherGit, ".git"), 0o755))
+	require.NoError(t, os.MkdirAll(plain, 0o755))
+	another := map[string]bool{nested: true, otherOx: true, otherGit: true}
+	cwds := []string{projectRoot, nested, nested, otherOx, projectRoot, plain, otherGit, projectRoot}
+
+	ctx := &HookContext{Phase: phaseAfterTool, ProjectRoot: projectRoot, Marker: &SessionMarker{AgentID: agentID}}
+	at := state.StartedAt.Add(time.Second)
+	var want []string
+	for i, cwd := range cwds {
+		at = at.Add(time.Second)
+		content := fmt.Sprintf("turn %d", i)
+		line := fmt.Sprintf(`{"type":"user","sessionId":"session","cwd":%q,"timestamp":%q,"message":{"role":"user","content":%q}}`+"\n", cwd, at.Format(time.RFC3339Nano), content)
+		f, err := os.OpenFile(sourceFile, os.O_APPEND|os.O_WRONLY, 0)
+		require.NoError(t, err)
+		_, err = f.WriteString(line)
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		if !another[cwd] {
+			want = append(want, content)
+		}
+		require.NoError(t, handleAfterTool(ctx))
+
+		held, err := session.LoadQuarantinedRecordingsForAgent(projectRoot, agentID)
+		require.NoError(t, err)
+		require.Empty(t, held, "turn %d in %s held the recording back", i, cwd)
+	}
+
+	current, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	require.NotNil(t, current, "the recording keeps its agent's active slot")
+	source, err := os.Stat(sourceFile)
+	require.NoError(t, err)
+	assert.Equal(t, source.Size(), current.SourceOffset, "every byte of the transcript was read")
+	var got []string
+	for _, line := range readJSONLFile(t, filepath.Join(state.SessionPath, "raw.jsonl")) {
+		if c, ok := line["content"].(string); ok && strings.HasPrefix(c, "turn ") {
+			got = append(got, c)
+		}
+	}
+	assert.Equal(t, want, got, "every turn but another project's is captured, in order")
+}
+
+// usePositionedClaudeAdapter swaps the test adapter for one that places each
+// entry at its record, as the real adapter does: the writer passes over
+// another project's turns by where their records begin.
+func usePositionedClaudeAdapter(t *testing.T) {
+	t.Helper()
+	adapters.Unregister("claude-code")
+	adapters.Register(&positionedClaudeAdapter{})
+}
+
+// positionedClaudeAdapter reads as testClaudeCodeAdapter does, and places each
+// entry at the transcript record it came from, as the real adapter does.
+type positionedClaudeAdapter struct{ testClaudeCodeAdapter }
+
+func (a *positionedClaudeAdapter) ReadFromOffset(path string, offset int64) ([]adapters.RawEntry, int64, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, offset, err
+	}
+	var entries []adapters.RawEntry
+	at := offset
+	for at < int64(len(data)) {
+		n := bytes.IndexByte(data[at:], '\n')
+		if n < 0 {
+			break // an unterminated record is left for the next read
+		}
+		start, end := at, at+int64(n)+1
+		for _, e := range a.parseLine(data[start : end-1]) {
+			e.Start, e.End = &start, end
+			entries = append(entries, e)
+		}
+		at = end
+	}
+	return entries, at, nil
 }
 
 // A session that began outside the repo is still held back, whatever it does

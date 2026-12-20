@@ -85,38 +85,45 @@ func Snapshot(path string) (os.FileInfo, error) { return os.Stat(path) }
 // ValidateRead checks ownership and that the path still names the read source.
 // Growth on the same inode is normal while Claude appends; a rewrite or
 // replacement is not, so callers retry rather than attribute unchecked bytes.
-func ValidateRead(path, repoRoot, sessionID string, offset int64, full bool, before os.FileInfo) error {
-	return validateRead(path, repoRoot, sessionID, offset, full, before, captureRule)
+// recordingStart is where the recording began in the file: only a turn of the
+// conversation from there on can show it stood in the repo before offset.
+func ValidateRead(path, repoRoot, sessionID string, recordingStart, offset int64, full bool, before os.FileInfo) error {
+	return validateRead(path, repoRoot, sessionID, recordingStart, offset, full, before, captureRule)
 }
 
-// Report is what a check saw that did not stop it.
+// Report is what a check saw that did not stop it. Both counts are of records
+// after the recording's conversation had already stood in the repository.
 type Report struct {
-	// OutsideRepo counts the records whose cwd stood outside the repository
-	// after the conversation had already stood in it: the session's own turns
-	// after a cd elsewhere, which are captured like any other.
+	// OutsideRepo counts the records whose cwd stood outside the repository and
+	// outside any other project (a parent folder, /tmp): the session's own
+	// turns after a cd elsewhere, which are captured like any other.
 	OutsideRepo int
 	// FirstOutside names the first such cwd, and when the session stood there.
 	FirstOutside string
+	// InOtherProject counts the records whose cwd stood inside another project
+	// (another checkout, another Ox project): that project's work, which
+	// capture passes over record by record (OtherProjectRecords).
+	InOtherProject int
 }
 
-// ValidateReadReport is ValidateRead that also reports the turns it accepted
-// whose cwd stood outside the repository, so capture can say so.
-func ValidateReadReport(path, repoRoot, sessionID string, offset int64, full bool, before os.FileInfo) (Report, error) {
-	return validateReadReport(path, repoRoot, sessionID, offset, full, before, captureRule)
+// ValidateReadReport is ValidateRead that also reports the turns outside the
+// repository it accepted, so capture can say so.
+func ValidateReadReport(path, repoRoot, sessionID string, recordingStart, offset int64, full bool, before os.FileInfo) (Report, error) {
+	return validateReadReport(path, repoRoot, sessionID, recordingStart, offset, full, before, captureRule)
 }
 
-func validateRead(path, repoRoot, sessionID string, offset int64, full bool, before os.FileInfo, rule ownershipRule) error {
-	_, err := validateReadReport(path, repoRoot, sessionID, offset, full, before, rule)
+func validateRead(path, repoRoot, sessionID string, recordingStart, offset int64, full bool, before os.FileInfo, rule ownershipRule) error {
+	_, err := validateReadReport(path, repoRoot, sessionID, recordingStart, offset, full, before, rule)
 	return err
 }
 
-func validateReadReport(path, repoRoot, sessionID string, offset int64, full bool, before os.FileInfo, rule ownershipRule) (Report, error) {
+func validateReadReport(path, repoRoot, sessionID string, recordingStart, offset int64, full bool, before os.FileInfo, rule ownershipRule) (Report, error) {
 	var report Report
 	var err error
 	if full {
-		report, err = validateReport(path, repoRoot, sessionID, 0, true, rule)
+		report, err = validateReport(path, repoRoot, sessionID, 0, 0, true, rule)
 	} else {
-		report, err = validateReport(path, repoRoot, sessionID, offset, false, rule)
+		report, err = validateReport(path, repoRoot, sessionID, recordingStart, offset, false, rule)
 	}
 	if err != nil {
 		return report, err
@@ -141,7 +148,7 @@ func validateReadReport(path, repoRoot, sessionID string, offset int64, full boo
 // recording. A recording that began at the top of the file also requires the
 // file to carry repository metadata at all.
 func ValidateRecorded(path, repoRoot, sessionID string, startOffset int64, before os.FileInfo) error {
-	return validateRead(path, repoRoot, sessionID, startOffset, startOffset <= 0, before, captureRule)
+	return validateRead(path, repoRoot, sessionID, startOffset, startOffset, startOffset <= 0, before, captureRule)
 }
 
 // ValidateRecordedForRelease is ValidateRecorded for a person's explicit release
@@ -149,7 +156,7 @@ func ValidateRecorded(path, repoRoot, sessionID string, startOffset int64, befor
 // repository's own a git clone nested in it that is not an Ox project (see
 // releaseRule). It asks git nothing.
 func ValidateRecordedForRelease(path, repoRoot, sessionID string, startOffset int64, before os.FileInfo) error {
-	return validateRead(path, repoRoot, sessionID, startOffset, startOffset <= 0, before, releaseRule)
+	return validateRead(path, repoRoot, sessionID, startOffset, startOffset, startOffset <= 0, before, releaseRule)
 }
 
 // ValidateFrom checks only records read since offset before they are written to
@@ -225,12 +232,15 @@ func RecordingStart(path string, startedAt time.Time) (int64, error) {
 	return offset, nil
 }
 
+// validate checks from offset, which is where the recording began or a point
+// no earlier turn may vouch for: the check judges the session by its own
+// records from there.
 func validate(path, repoRoot, sessionID string, offset int64, requireInitialIdentity bool, rule ownershipRule) error {
-	_, err := validateReport(path, repoRoot, sessionID, offset, requireInitialIdentity, rule)
+	_, err := validateReport(path, repoRoot, sessionID, offset, offset, requireInitialIdentity, rule)
 	return err
 }
 
-func validateReport(path, repoRoot, sessionID string, offset int64, requireInitialIdentity bool, rule ownershipRule) (Report, error) {
+func validateReport(path, repoRoot, sessionID string, recordingStart, offset int64, requireInitialIdentity bool, rule ownershipRule) (Report, error) {
 	var report Report
 	if !filepath.IsAbs(repoRoot) {
 		return report, fmt.Errorf("claude source repository root must be absolute")
@@ -260,15 +270,21 @@ func validateReport(path, repoRoot, sessionID string, offset int64, requireIniti
 	// an offset cannot see where the block ended, so it allows none.
 	inherited, sawInherited := offset == 0, false
 	checkedCwd := make(map[string]cwdVerdict)
-	// Ownership is decided where the conversation began: once one of its own
-	// turns has stood in the repo, a later cd (a subdirectory, a nested
-	// worktree of another repository, /tmp) is the same person's session and
-	// never stops its capture. Before then, a turn outside the repo is refused
-	// as always: the session began elsewhere, or the file opens with turns a
-	// resumed conversation brought from another folder. stoodInRepo is learned
-	// from this scan, or once, from the records before offset, when the scan
-	// starts past them and meets a turn outside the repo.
-	stoodInRepo, lookedBack := false, offset == 0
+	otherProject := make(map[string]bool) // by foreign cwd
+	// Ownership is decided where the recording began: once one of its own turns
+	// has stood in the repo, a later cd is the same person's session and never
+	// stops its capture. A turn in a folder of no project (a parent folder,
+	// /tmp) is captured; one inside another project (another checkout, another
+	// Ox project) is that project's work, kept out of this repo's Ledger record
+	// by record (OtherProjectRecords) without holding back the rest. Before
+	// then, a turn outside the repo is refused as always: the session began
+	// elsewhere, or the file opens with turns a resumed conversation brought
+	// from another folder. stoodInRepo is learned from this scan, or once, from
+	// the recording's own records before offset (never an earlier recording's
+	// in the same file), when the scan starts past them and meets a turn
+	// outside the repo. A person's release (releaseRule) has no such allowance:
+	// it widens nothing an automatic check would refuse.
+	stoodInRepo, lookedBack := false, offset <= recordingStart
 	var lookBackErr error
 	// ownershipErr is proof the source is foreign and ends the scan. A cwd that
 	// cannot be checked only defers: the scan goes on, because a later turn may
@@ -321,14 +337,17 @@ func validateReport(path, repoRoot, sessionID string, offset int64, requireIniti
 				if verdict == cwdUnknown && deferredErr == nil {
 					deferredErr = judgeErr
 				}
+				if verdict == cwdForeign {
+					otherProject[cwd] = inOtherProject(repoRoot, cwd, rule)
+				}
 			}
 			switch verdict {
 			case cwdForeign:
-				if !stoodInRepo && !lookedBack {
+				if rule == captureRule && !stoodInRepo && !lookedBack {
 					lookedBack = true
-					stoodInRepo, lookBackErr = stoodInRepoBefore(path, repoRoot, fileID, offset, rule, checkedCwd)
+					stoodInRepo, lookBackErr = stoodInRepoBefore(path, repoRoot, fileID, recordingStart, offset, rule, checkedCwd)
 				}
-				if !stoodInRepo && lookBackErr != nil {
+				if rule == captureRule && !stoodInRepo && lookBackErr != nil {
 					// where the session began cannot be told right now: retry
 					// rather than hold back a session that may be this repo's
 					if deferredErr == nil {
@@ -337,10 +356,14 @@ func validateReport(path, repoRoot, sessionID string, offset int64, requireIniti
 					return nil, nil
 				}
 				where := describeCwd(cwd, meta.Timestamp)
-				if stoodInRepo {
-					report.OutsideRepo++
-					if report.FirstOutside == "" {
-						report.FirstOutside = where
+				if rule == captureRule && stoodInRepo {
+					if otherProject[cwd] {
+						report.InOtherProject++
+					} else {
+						report.OutsideRepo++
+						if report.FirstOutside == "" {
+							report.FirstOutside = where
+						}
 					}
 					break
 				}
@@ -399,7 +422,10 @@ func validateReport(path, repoRoot, sessionID string, offset int64, requireIniti
 // copied turns, which carry the earlier session's ID, are skipped unparsed.
 // Its error is set only when it found no such turn and a directory it met
 // could not be judged, or the file could not be read.
-func stoodInRepoBefore(path, repoRoot, fileID string, end int64, rule ownershipRule, checkedCwd map[string]cwdVerdict) (bool, error) {
+func stoodInRepoBefore(path, repoRoot, fileID string, from, end int64, rule ownershipRule, checkedCwd map[string]cwdVerdict) (bool, error) {
+	if end <= from {
+		return false, nil
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return false, err
@@ -407,7 +433,7 @@ func stoodInRepoBefore(path, repoRoot, fileID string, end int64, rule ownershipR
 	defer func() { _ = f.Close() }() // read-only
 
 	needle := []byte(strconv.Quote(fileID))
-	reader := bufio.NewReaderSize(io.LimitReader(f, end), 64<<10)
+	reader := bufio.NewReaderSize(io.NewSectionReader(f, from, end-from), 64<<10)
 	var uncheckable error
 	for {
 		// no line cap: a line holding a screenshot can pass 1 MiB

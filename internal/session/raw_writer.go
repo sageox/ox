@@ -55,6 +55,12 @@ type RawWriter struct {
 	// recording whose span places them (DecideEntriesFor); nil places none.
 	lastTitle string
 	recording *RecordingState
+	// fence is the records of the replayed read that stood inside another
+	// project (DecideEntriesFor): passed over like a pause.
+	fence otherProjectFence
+	// projectRoot is the repo the writer records for, when its caller said:
+	// the fence's repo for a recording that does not name its own.
+	projectRoot string
 	// placeErr is why the recording cannot be placed against (a transcript
 	// DecideEntriesFor could not read): every entry decided after it fails.
 	placeErr error
@@ -225,6 +231,7 @@ func newRawWriterFromFile(f *os.File, projectRoot string) *RawWriter {
 		encoder:     json.NewEncoder(f),
 		cmdRedactor: NewCommandRedactor(),
 		redactor:    redactor,
+		projectRoot: projectRoot,
 	}
 }
 
@@ -328,7 +335,13 @@ func (w *RawWriter) DecideEntriesFor(state *RecordingState, seen string, read []
 		return err
 	}
 	BoundTitleTimes(read)
-	w.lastTitle, w.recording = seen, &scope
+	fence, err := readOtherProjectFence(&scope, w.projectRoot, read)
+	if err != nil {
+		w.placeErr = err
+		return err
+	}
+	fence.logSkipped(&scope, read)
+	w.lastTitle, w.recording, w.fence = seen, &scope, fence
 	return nil
 }
 
@@ -338,10 +351,11 @@ func (w *RawWriter) replayPlace(e SessionEntry) (Placement, error) {
 	if w.placeErr != nil {
 		return Recorded, w.placeErr
 	}
-	if p, reconciled := w.reconcile(e); reconciled {
-		return p, nil
+	p, reconciled := w.reconcile(e)
+	if !reconciled {
+		p = Place(w.recording, e)
 	}
-	return Place(w.recording, e), nil
+	return w.fence.place(e, p), nil
 }
 
 // SkipEntry passes over an entry its recording does not capture (masked by a
@@ -795,6 +809,7 @@ func newRawFileWriter(path, projectRoot string, flags int) (*RawWriter, error) {
 	}
 	w.file = f
 	w.encoder = json.NewEncoder(rawFileSink{w})
+	w.projectRoot = projectRoot
 	return w, nil
 }
 
@@ -1138,6 +1153,12 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 		if pinErr != nil { // after the check, which says more about why
 			return pinErr
 		}
+		// read against the transcript the check just vouched for; a read that
+		// fails defers the batch, and the next capture asks again
+		fence, err := readOtherProjectFence(state, w.projectRoot, entries)
+		if err != nil {
+			return err
+		}
 		if err := w.RestoreCaptureRedaction(state, w.file.Name()); err != nil {
 			return err
 		}
@@ -1176,6 +1197,9 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 				} else if !suspended {
 					placement = Place(state, entries[i])
 				}
+				// paused or not: another project's turn is never written, so no
+				// publication mask is trusted to hide it
+				placement = fence.place(entries[i], placement)
 				if placement != Recorded {
 					if err := w.passOver(entries[i], placement); err != nil {
 						return err
@@ -1205,6 +1229,7 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 			}
 		}
 		written := w.lines - before
+		fence.logSkipped(state, entries)
 		if err := w.SealAppend(); err != nil {
 			return err
 		}
