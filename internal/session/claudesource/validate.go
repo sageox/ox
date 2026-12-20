@@ -307,7 +307,9 @@ func validateReport(path, repoRoot, sessionID string, recordingStart, offset int
 		}
 		var cwd, id string
 		if len(meta.Cwd) > 0 && string(meta.Cwd) != "null" {
-			if err := json.Unmarshal(meta.Cwd, &cwd); err != nil || cwd == "" {
+			// a cwd is where a process stood, so it is absolute; a relative one
+			// is malformed metadata, never a folder a later turn may cd to
+			if err := json.Unmarshal(meta.Cwd, &cwd); err != nil || cwd == "" || !filepath.IsAbs(cwd) {
 				ownershipErr = fmt.Errorf("%w: invalid cwd metadata", ErrUntrustedSource)
 				return nil, nil
 			}
@@ -455,12 +457,18 @@ func stoodInRepoBefore(path, repoRoot, fileID string, from, end int64, rule owne
 			continue
 		}
 		verdict, checked := checkedCwd[meta.Cwd]
+		var judgeErr error
 		if !checked {
-			var judgeErr error
 			verdict, judgeErr = judgeCwd(repoRoot, meta.Cwd, rule)
 			checkedCwd[meta.Cwd] = verdict
-			if verdict == cwdUnknown && uncheckable == nil {
-				uncheckable = judgeErr
+		}
+		if verdict == cwdUnknown && uncheckable == nil {
+			// a verdict the forward scan cached as unknown is just as unknown
+			// here: where the session stood cannot be told, so the check retries
+			// rather than hold back a session that may have stood in the repo
+			uncheckable = judgeErr
+			if uncheckable == nil {
+				uncheckable = fmt.Errorf("%w: cannot verify Claude source cwd %q", ErrUncheckable, meta.Cwd)
 			}
 		}
 		if verdict == cwdOwned {

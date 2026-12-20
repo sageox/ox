@@ -64,6 +64,26 @@ func TestValidateAppendedForeignCwd(t *testing.T) {
 	}
 }
 
+// A relative cwd is malformed metadata, refused wherever it appears. Failure
+// prevented: once the session had stood in the repo, a relative cwd passed as
+// one more folder the session had cd'd to.
+func TestValidateRefusesARelativeCwdAfterTheSessionStoodInTheRepo(t *testing.T) {
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "77b16b24-5b7d-4598-aacf-4c9afeb4b5ca"
+	path := filepath.Join(t.TempDir(), id+".jsonl")
+	body := fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q}\n{\"type\":\"user\",\"sessionId\":%q,\"cwd\":\"relative/path\"}\n", id, repo, id)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = Validate(path, repo, id)
+	if !errors.Is(err, ErrUntrustedSource) || !strings.Contains(err.Error(), "invalid cwd metadata") {
+		t.Fatalf("a relative cwd must be refused as invalid metadata, got %v", err)
+	}
+}
+
 func TestValidateIgnoresPartialFinalRecordUntilComplete(t *testing.T) {
 	repo := t.TempDir()
 	repo, err := filepath.EvalSymlinks(repo)
@@ -629,6 +649,35 @@ func TestValidateDefersWhenAMarkerCannotBeInspected(t *testing.T) {
 		err := Validate(write(t, sub), root, id)
 		if !errors.Is(err, ErrUncheckable) || errors.Is(err, ErrUntrustedSource) {
 			t.Fatalf("an unreadable gitlink defers, got %v", err)
+		}
+	})
+
+	// Failure prevented: the forward scan caches the unsearchable directory as
+	// unknown, the look-back reuses that verdict as if it were settled, finds
+	// no turn in the repo, and the next turn outside the repo holds the whole
+	// session back instead of retrying.
+	t.Run("a look-back over a directory the scan could not check", func(t *testing.T) {
+		locked := filepath.Join(root, "locked-before")
+		if err := os.Mkdir(locked, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(locked, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+		path := filepath.Join(t.TempDir(), id+".jsonl")
+		first := fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q}\n", id, locked)
+		body := first + first + fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q}\n", id, filepath.Dir(root))
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		snapshot, err := Snapshot(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = ValidateRead(path, root, id, 0, int64(len(first)), false, snapshot)
+		if !errors.Is(err, ErrUncheckable) || errors.Is(err, ErrUntrustedSource) {
+			t.Fatalf("where the session began cannot be told: want a retry, got %v", err)
 		}
 	})
 
