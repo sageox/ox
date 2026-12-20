@@ -5,69 +5,157 @@ import (
 	"compress/zlib"
 	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"io"
 	"regexp"
+	"slices"
 )
 
 // A screenshot's pixel data is deflate output, effectively random bytes. At
 // full-HD sizes a run's screenshots routinely contain short ASCII runs such as
 // `keY=` that a text rule reads as an assignment, so scanning them refused clean
-// runs at random. A credential can be in pixels only as rendered glyphs, which
-// no byte rule reads, compressed or not, so compressed bytes are skipped. Every
-// place a PNG carries text is still scanned: each chunk's readable bytes,
-// compressed text inflated, and anything appended after IEND.
+// runs at random. Pixel data is skipped only once it is proven to be pixels: the
+// IDAT chunks of a well-formed PNG form one zlib stream that decodes to exactly
+// the image IHDR declares, with nothing left over. Anything else in the file is
+// scanned: every other chunk, compressed text inflated in full, and bytes after
+// IEND. A file that fails any check is scanned whole, as before.
 var (
 	pngEntry     = regexp.MustCompile(`(?i)\.png$`)
 	pngSignature = []byte("\x89PNG\r\n\x1a\n")
 )
 
-// Bound inflated text per image. A screenshot's metadata is a few hundred bytes;
-// a larger decode is refused rather than scanned partially.
-const maxPNGTextScanBytes = 8 << 20
+const (
+	// A screenshot's metadata is a few hundred bytes; a larger text decode is
+	// refused rather than scanned partially.
+	maxPNGTextScanBytes = 8 << 20
+	// Decoded pixels of a 2560x1320 RGBA screenshot are about 13 MiB. A larger
+	// image is scanned whole rather than decoded.
+	maxPNGPixelBytes = 256 << 20
+)
 
 var errPNGText = errors.New("secret scan: PNG text chunk cannot be read in full")
 
+type pngChunk struct {
+	kind string
+	data []byte
+}
+
 // pngSecretScanContent returns the bytes of a .png entry the secret guard must
-// read. Content that does not parse as PNG chunks is returned whole, so a
-// misnamed or truncated file is scanned exactly as before.
+// read.
 func pngSecretScanContent(raw []byte) ([]byte, error) {
-	if !bytes.HasPrefix(raw, pngSignature) {
+	chunks, trailer, ok := parsePNG(raw)
+	if !ok || !pixelsVerified(chunks) {
 		return raw, nil
 	}
 	var scan bytes.Buffer
 	budget := maxPNGTextScanBytes
-	rest := raw[len(pngSignature):]
-	for len(rest) > 0 {
-		// length, type, data, CRC
-		if len(rest) < 12 {
-			return raw, nil
+	for _, chunk := range chunks {
+		if chunk.kind == "IDAT" {
+			continue
 		}
-		size := binary.BigEndian.Uint32(rest[:4])
-		if uint64(size) > uint64(len(rest)-12) {
-			return raw, nil
-		}
-		kind := string(rest[4:8])
-		data := rest[8 : 8+size]
-		rest = rest[12+size:]
-		readable, err := pngChunkText(kind, data, &budget)
+		readable, err := pngChunkText(chunk.kind, chunk.data, &budget)
 		if err != nil {
 			return nil, err
 		}
 		scan.Write(readable)
 		scan.WriteByte('\n')
-		if kind == "IEND" {
-			scan.Write(rest)
-			break
+	}
+	scan.Write(trailer)
+	return scan.Bytes(), nil
+}
+
+// parsePNG splits a PNG into its chunks through IEND, and returns the bytes
+// after it. It reports false for anything but a signature, IHDR first, chunks
+// with valid lengths and CRCs, and an IEND.
+func parsePNG(raw []byte) ([]pngChunk, []byte, bool) {
+	if !bytes.HasPrefix(raw, pngSignature) {
+		return nil, nil, false
+	}
+	var chunks []pngChunk
+	rest := raw[len(pngSignature):]
+	for len(rest) >= 12 {
+		size := binary.BigEndian.Uint32(rest[:4])
+		if uint64(size) > uint64(len(rest)-12) {
+			return nil, nil, false
+		}
+		typed := rest[4 : 8+size]
+		if crc32.ChecksumIEEE(typed) != binary.BigEndian.Uint32(rest[8+size:12+size]) {
+			return nil, nil, false
+		}
+		chunk := pngChunk{kind: string(rest[4:8]), data: rest[8 : 8+size]}
+		chunks = append(chunks, chunk)
+		rest = rest[12+size:]
+		if chunk.kind == "IEND" {
+			return chunks, rest, chunks[0].kind == "IHDR" && len(chunks[0].data) == 13
 		}
 	}
-	return scan.Bytes(), nil
+	return nil, nil, false
+}
+
+// Bit depths each PNG color type allows, and its samples per pixel.
+var pngColorTypes = map[byte]struct {
+	depths   []byte
+	channels uint64
+}{
+	0: {[]byte{1, 2, 4, 8, 16}, 1}, // grayscale
+	2: {[]byte{8, 16}, 3},          // RGB
+	3: {[]byte{1, 2, 4, 8}, 1},     // palette
+	4: {[]byte{8, 16}, 2},          // grayscale and alpha
+	6: {[]byte{8, 16}, 4},          // RGBA
+}
+
+// pixelsVerified reports whether the IDAT chunks are consecutive and inflate,
+// checksum included, to exactly the filtered scanlines IHDR declares, with no
+// bytes after the stream. Interlaced images are not decoded and are scanned whole.
+func pixelsVerified(chunks []pngChunk) bool {
+	ihdr := chunks[0].data
+	width := uint64(binary.BigEndian.Uint32(ihdr[0:4]))
+	height := uint64(binary.BigEndian.Uint32(ihdr[4:8]))
+	depth, colorType := ihdr[8], ihdr[9]
+	color, known := pngColorTypes[colorType]
+	if !known || !slices.Contains(color.depths, depth) || ihdr[10] != 0 || ihdr[11] != 0 || ihdr[12] != 0 {
+		return false
+	}
+	if width == 0 || height == 0 || width > 1<<20 || height > 1<<20 {
+		return false
+	}
+	// each scanline is a filter byte plus its packed samples
+	expected := height * (1 + (width*color.channels*uint64(depth)+7)/8)
+	if expected > maxPNGPixelBytes {
+		return false
+	}
+	var stream []byte
+	first, last := -1, -1
+	for i, chunk := range chunks {
+		if chunk.kind == "IDAT" {
+			if first < 0 {
+				first = i
+			}
+			last = i
+			stream = append(stream, chunk.data...)
+		}
+	}
+	if first < 0 {
+		return false
+	}
+	for _, chunk := range chunks[first : last+1] {
+		if chunk.kind != "IDAT" {
+			return false
+		}
+	}
+	source := bytes.NewReader(stream)
+	reader, err := zlib.NewReader(source)
+	if err != nil {
+		return false
+	}
+	defer reader.Close()
+	decoded, err := io.Copy(io.Discard, io.LimitReader(reader, int64(expected)+1))
+	return err == nil && uint64(decoded) == expected && source.Len() == 0
 }
 
 // pngChunkText returns the bytes of one chunk a reader could see as text.
 func pngChunkText(kind string, data []byte, budget *int) ([]byte, error) {
 	switch kind {
-	case "IDAT", "fdAT": // image and animation frame data: compressed pixels
-		return nil, nil
 	case "zTXt": // keyword\0, method, zlib text
 		keyword := bytes.IndexByte(data, 0)
 		if keyword < 0 || keyword+2 > len(data) {
@@ -97,16 +185,17 @@ func pngChunkText(kind string, data []byte, budget *int) ([]byte, error) {
 }
 
 // inflatedText returns a text chunk's readable header followed by its inflated
-// text. Text that cannot be inflated in full fails the publish: a partial scan
-// is never treated as clean.
+// text. A stream that cannot be inflated in full, or that leaves bytes unread
+// in the chunk, fails the publish: a partial scan is never treated as clean.
 func inflatedText(header, stream []byte, budget *int) ([]byte, error) {
-	reader, err := zlib.NewReader(bytes.NewReader(stream))
+	source := bytes.NewReader(stream)
+	reader, err := zlib.NewReader(source)
 	if err != nil {
 		return nil, errPNGText
 	}
 	defer reader.Close()
 	text, err := io.ReadAll(io.LimitReader(reader, int64(*budget)+1))
-	if err != nil || len(text) > *budget {
+	if err != nil || len(text) > *budget || source.Len() != 0 {
 		return nil, errPNGText
 	}
 	*budget -= len(text)
