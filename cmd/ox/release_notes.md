@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **One session, one recording** — when two session-start hooks fire at once (for example a user-level and a project-level hook), ox now makes one recording instead of two, so a session's link and its "continued from" chain point at a recording that exists.
 - **One bad session no longer blocks the rest** — `ox doctor --fix` commits every pending Ledger session it can, and holds back only the ones that fail a check or whose stored content never reached the Ledger, naming them. Before, one bad session held back every other session's upload.
 - **Prose that closes an empty assignment is not a credential** — a summary line such as "(dropped `?room_token=`)" no longer reads as a secret and blocks publication. A real value after the name is still refused.
+- **Attest runs with large screenshots publish every time** — `ox attest publish` no longer refuses a clean run at random because a screenshot's image data happened to look like a credential. Text stored inside an image, including compressed text, is now checked.
 
 ## [0.30.3] - 2026-12-18
 
