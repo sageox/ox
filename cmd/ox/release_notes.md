@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Long Claude Code sessions are captured end to end again: changing directory no longer stops capture, and another project's work stays out of your Ledger.
 
+### Since 0.30.3
+
+- **A small fix release on top of 0.30.3** — everything below is new since 0.30.3.
+
 ### Fixed
 
 - **Long coding sessions are captured end to end** — a Claude Code session that began in the repo keeps recording after it changes directory, and through truncation, compaction, stop and publish. Before, its first turn outside the repo stopped capture for the rest of the session.
