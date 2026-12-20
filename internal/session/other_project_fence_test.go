@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -70,6 +71,7 @@ func TestAnotherProjectsTurnsAreNeverWritten(t *testing.T) {
 
 	t.Run("live batch", func(t *testing.T) {
 		t.Parallel()
+		entries := slices.Clone(entries) // a batch rewrites the entries it is handed
 		raw, statePath := writeAppendFixture(t, state)
 		batch := writeTitleBatch(t, raw, statePath, "", size, entries...)
 		requireOnly(t, string(batch.Bytes))
@@ -80,6 +82,7 @@ func TestAnotherProjectsTurnsAreNeverWritten(t *testing.T) {
 
 	t.Run("batch read while paused", func(t *testing.T) {
 		t.Parallel()
+		entries := slices.Clone(entries) // a batch rewrites the entries it is handed
 		raw, statePath := writeAppendFixture(t, state)
 		setSuspended(t, statePath, true)
 		batch := writeTitleBatch(t, raw, statePath, "", size, entries...)
@@ -90,6 +93,7 @@ func TestAnotherProjectsTurnsAreNeverWritten(t *testing.T) {
 
 	t.Run("replay from the start", func(t *testing.T) {
 		t.Parallel()
+		entries := slices.Clone(entries) // a batch rewrites the entries it is handed
 		path := filepath.Join(t.TempDir(), "raw.jsonl")
 		w, err := NewRawWriter(path, "")
 		require.NoError(t, err)
@@ -108,6 +112,7 @@ func TestAnotherProjectsTurnsAreNeverWritten(t *testing.T) {
 
 	t.Run("a stop that rebuilds the recording from its transcript", func(t *testing.T) {
 		t.Parallel()
+		entries := slices.Clone(entries) // a batch rewrites the entries it is handed
 		store, err := NewStore(t.TempDir())
 		require.NoError(t, err)
 		w, err := store.CreateRawForProject("rebuilt", repo)
@@ -126,6 +131,7 @@ func TestAnotherProjectsTurnsAreNeverWritten(t *testing.T) {
 
 	t.Run("a recording that does not name its repo is fenced by its writer's", func(t *testing.T) {
 		t.Parallel()
+		entries := slices.Clone(entries) // a batch rewrites the entries it is handed
 		unnamed := state
 		unnamed.WorkspacePath = ""
 		raw, statePath := writeAppendFixture(t, unnamed)
@@ -189,12 +195,14 @@ func TestATitleRevisedInAnotherProjectIsNeverWritten(t *testing.T) {
 
 	t.Run("live batch", func(t *testing.T) {
 		t.Parallel()
+		entries := slices.Clone(entries) // a batch rewrites the entries it is handed
 		raw, statePath := writeAppendFixture(t, state)
 		requireTitles(t, string(writeTitleBatch(t, raw, statePath, "", size, entries...).Bytes))
 	})
 
 	t.Run("a read that opens on the title", func(t *testing.T) {
 		t.Parallel()
+		entries := slices.Clone(entries) // a batch rewrites the entries it is handed
 		opening := state
 		opening.SourceOffset = entries[2].SourceStart // the read before ended on another project's turn
 		raw, statePath := writeAppendFixture(t, opening)
@@ -203,6 +211,7 @@ func TestATitleRevisedInAnotherProjectIsNeverWritten(t *testing.T) {
 
 	t.Run("replay from the start", func(t *testing.T) {
 		t.Parallel()
+		entries := slices.Clone(entries) // a batch rewrites the entries it is handed
 		path := filepath.Join(t.TempDir(), "raw.jsonl")
 		w, err := NewRawWriter(path, "")
 		require.NoError(t, err)

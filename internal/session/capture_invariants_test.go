@@ -512,6 +512,12 @@ func (w *invWorld) rawPath() string { return filepath.Join(w.sessionPath, "raw.j
 // lock it takes (handleAfterTool).
 func (w *invWorld) hookCapture() (HookCapture, error) {
 	w.staleCursor = false
+	return w.runHook()
+}
+
+// runHook is hookCapture without touching the model, so twin hooks can run it
+// at once.
+func (w *invWorld) runHook() (HookCapture, error) {
 	var capture HookCapture
 	err := fileutil.WithFileLock(w.ctx, w.rawPath(), func() error {
 		var err error
@@ -975,8 +981,9 @@ func (w *invWorld) step(r *rand.Rand, op invOp, screenshotLeft *bool) {
 		note("twin hooks at once (user- and project-level entries)")
 		var wg sync.WaitGroup
 		errs := make([]error, 2)
+		w.staleCursor = false
 		for i := range 2 {
-			wg.Go(func() { _, errs[i] = w.hookCapture() })
+			wg.Go(func() { _, errs[i] = w.runHook() })
 		}
 		wg.Wait()
 		for _, err := range errs {
