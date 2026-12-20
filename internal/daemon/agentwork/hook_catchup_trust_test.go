@@ -186,22 +186,6 @@ func TestHookCatchUpLeavesCursorRecordingsToTheirOwnDrain(t *testing.T) {
 	assert.Zero(t, f.recording().SourceOffset, "the catch-up moved a Cursor recording's cursor")
 }
 
-// sayFrom appends a turn Claude Code recorded in another working directory.
-func (f *catchUpFixture) sayFrom(cwd, role, text string) {
-	f.t.Helper()
-	f.turns++
-	rec, err := json.Marshal(map[string]string{
-		"type": role, "role": role, "content": text, "sessionId": "session", "cwd": cwd,
-		"timestamp": f.state.StartedAt.Add(time.Duration(f.turns) * time.Second).Format(time.RFC3339Nano),
-	})
-	require.NoError(f.t, err)
-	file, err := os.OpenFile(f.source, os.O_WRONLY|os.O_APPEND, 0o600)
-	require.NoError(f.t, err)
-	_, err = file.Write(append(rec, '\n'))
-	require.NoError(f.t, err)
-	require.NoError(f.t, file.Close())
-}
-
 // spellAdapter rewrites the marker's adapter_name as an older ox wrote it.
 func (f *catchUpFixture) spellAdapter(name string) {
 	f.t.Helper()
@@ -218,17 +202,26 @@ func (f *catchUpFixture) spellAdapter(name string) {
 
 // `ox agent prime` once recorded Claude Code as "claude", an alias the adapter
 // registry accepts. A recording spelled that way is Claude Code and gets
-// Claude Code's ownership check: a turn from another repository is never
+// Claude Code's ownership check: a turn of another conversation is never
 // appended, and the recording is quarantined for review.
 func TestHookCatchUpChecksTheClaudeAliasAsClaudeCode(t *testing.T) {
 	f := newCatchUpFixture(t)
 	f.spellAdapter("claude")
 	m := f.watcher(slog.Default())
-	f.sayFrom(t.TempDir(), "assistant", "a turn from another repository")
+	rec, err := json.Marshal(map[string]string{
+		"type": "assistant", "role": "assistant", "content": "a turn from another conversation", "sessionId": "another-conversation",
+		"cwd": f.projectRoot, "timestamp": f.state.StartedAt.Add(time.Second).Format(time.RFC3339Nano),
+	})
+	require.NoError(t, err)
+	file, err := os.OpenFile(f.source, os.O_WRONLY|os.O_APPEND, 0o600)
+	require.NoError(t, err)
+	_, err = file.Write(append(rec, '\n'))
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
 	f.settle()
 
 	assert.Equal(t, 0, m.CatchUpHookRecordings(context.Background(), f.projectRoot))
-	assert.NotContains(t, f.raw(), "a turn from another repository", "an alias skipped Claude Code's ownership check")
+	assert.NotContains(t, f.raw(), "a turn from another conversation", "an alias skipped Claude Code's ownership check")
 	quarantined, err := session.LoadQuarantinedRecordingsForAgent(f.projectRoot, f.agentID)
 	require.NoError(t, err)
 	assert.Len(t, quarantined, 1, "the foreign turn did not quarantine the recording")

@@ -62,9 +62,10 @@ func TestFindSessionFile_ResumedSessionOpensWithItsParentsTurns(t *testing.T) {
 // A conversation begun in another folder and resumed in the repo holds that
 // folder's turns before the recording began. Each way of finding a transcript
 // judges it from where the recording began, given that time, and returns that
-// start; with no time it judges the whole transcript, as import does, and a
-// turn outside the repo after the start is refused either way. Failure
-// prevented: every lookup refused the transcript as "cwd outside repo".
+// start; with no time it judges the whole transcript, as import does. A turn
+// outside the repo after the start is the same session's cd and is accepted.
+// Failure prevented: every lookup refused the transcript as "cwd outside
+// repo", or a later cd stopped its capture.
 func TestFindSessionFile_JudgesATranscriptFromWhereTheRecordingBegan(t *testing.T) {
 	const id, agentID = "5e1f2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b", "Oxab12"
 	startedAt := time.Now().UTC().Truncate(time.Second)
@@ -118,8 +119,8 @@ func TestFindSessionFile_JudgesATranscriptFromWhereTheRecordingBegan(t *testing.
 				t.Fatalf("with no start time the whole transcript is judged; it was accepted: %q", got)
 			}
 			write(earlier + turn(repo, startedAt.Add(time.Second)) + turn(elsewhere, startedAt.Add(2*time.Second)))
-			if got, _, err := findSessionFile(repo, tc.agentID, since, tc.session, startedAt); err == nil {
-				t.Fatalf("a turn outside the repo after the start was accepted: %q", got)
+			if got, offset, err := findSessionFile(repo, tc.agentID, since, tc.session, startedAt); err != nil || got != path || offset != int64(len(earlier)) {
+				t.Fatalf("a cd out of the repo after the start: got %q at %d, %v; want %q at %d", got, offset, err, path, len(earlier))
 			}
 		})
 	}

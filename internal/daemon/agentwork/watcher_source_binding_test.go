@@ -10,6 +10,7 @@ import (
 
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
+	"github.com/sageox/ox/internal/session/claudesource"
 	"github.com/sageox/ox/pkg/adapterruntime"
 )
 
@@ -27,7 +28,7 @@ func TestValidateWatcherSource_RefusesUnboundSources(t *testing.T) {
 		if err := validateWatcherSource(aw, 0); !errors.Is(err, adapterruntime.ErrUnboundSource) {
 			t.Errorf("%s: validateWatcherSource accepted %s: %v", aw.adapterName, aw.sessionFile, err)
 		}
-		if err := validateWatcherSourceFrom(aw, 0, nil); !errors.Is(err, adapterruntime.ErrUnboundSource) {
+		if _, err := validateWatcherSourceFrom(aw, claudesource.Recording{}, 0, nil); !errors.Is(err, adapterruntime.ErrUnboundSource) {
 			t.Errorf("%s: validateWatcherSourceFrom accepted %s: %v", aw.adapterName, aw.sessionFile, err)
 		}
 	}
