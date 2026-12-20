@@ -802,16 +802,7 @@ func (w *invWorld) drain() {
 	}
 	if w.holdIndex() >= 0 && !w.warnedNotCaptured() {
 		// a recording that began outside the repo is not captured, by design,
-		// but it must say so: one whose transcript the hook's lookup refused is
-		// never held back, so the warning is all a person ever gets
-		if w.mode == startDiscovered {
-			// Known gap, older than #2386: a transcript the hook's lookup refuses
-			// is retried as "session-file-discovery-failed" at Info, and only the
-			// bind's WARN (no counts) says anything. The follow-up PR makes that
-			// refusal log session_source_not_captured with counts; delete this
-			// skip with it.
-			w.t.Skip("known gap: discovery refusal is silent; fixed in the follow-up PR")
-		}
+		// but it must say so, at warning level, with how much it did not capture
 		w.fail("silent stop: the recording began outside the repo (%s) and captured nothing, with no WARN session_source_not_captured carrying entries_not_captured",
 			w.records[w.holdIndex()].place)
 	}
@@ -1223,10 +1214,8 @@ func TestCaptureEdgeInputs(t *testing.T) {
 			w.hookAct()
 		}},
 		{"a transcript truncated while the session stands outside the repo", startNamed, prefixNone, func(w *invWorld) {
-			// the recording's proof that it stood in the repo lives in the old
-			// file's bytes, so a truncation followed by an outside turn holds the
-			// whole recording back. The fix persists that proof on the recording.
-			w.t.Skip("known gap: a truncated transcript loses the recording's in-repo proof; fixed in the follow-up PR")
+			// the proof that the recording stood in the repo was in the old
+			// file's bytes; the recording keeps it, so the outside turn is its own
 			w.turnAct("repo")
 			w.hookAct()
 			w.trace = append(w.trace, "transcript truncated to nothing")
