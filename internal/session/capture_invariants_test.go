@@ -824,6 +824,31 @@ func (w *invWorld) drain() {
 	}
 }
 
+// deleteDir deletes a place's folder. A folder outside the repo takes its
+// project markers with it, so capture can no longer tell a plain folder from
+// a checkout and passes over its turns as another project's (inOtherProject
+// fails closed): those no capture has read yet count as such from now on.
+// One inside the repo is still the repo's.
+func (w *invWorld) deleteDir(name string) {
+	w.t.Helper()
+	require.NoError(w.t, os.RemoveAll(w.place(name).dir))
+	w.gone[name] = true
+	if w.place(name).class != invPlain {
+		return
+	}
+	state, err := ReadRecordingStateFile(w.sessionPath)
+	require.NoError(w.t, err)
+	read := state.SourceOffset
+	if w.staleCursor {
+		read = 0 // the cursor names the truncated file: nothing of this one was read
+	}
+	for i := range w.records {
+		if r := &w.records[i]; r.place == name && r.end > read {
+			r.class = invOtherProject
+		}
+	}
+}
+
 // --- the random sequence -----------------------------------------------------
 
 type invOp int
@@ -1028,8 +1053,7 @@ func (w *invWorld) step(r *rand.Rand, op invOp, screenshotLeft *bool) {
 		}
 		name := used[r.IntN(len(used))]
 		note("folder %s deleted after the session stood there", name)
-		require.NoError(w.t, os.RemoveAll(w.place(name).dir))
-		w.gone[name] = true
+		w.deleteDir(name)
 	}
 	w.check(before)
 }
@@ -1179,9 +1203,8 @@ func TestCaptureEdgeInputs(t *testing.T) {
 			w.turnAct("tmp-scratch")
 			w.turnAct("build-scratch")
 			w.act("both folders deleted", func() {
-				require.NoError(w.t, os.RemoveAll(w.place("tmp-scratch").dir))
-				require.NoError(w.t, os.RemoveAll(w.place("build-scratch").dir))
-				w.gone["tmp-scratch"], w.gone["build-scratch"] = true, true
+				w.deleteDir("tmp-scratch")
+				w.deleteDir("build-scratch")
 			})
 			w.hookAct()
 			w.turnAct("repo")

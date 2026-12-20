@@ -80,3 +80,46 @@ func TestCapturePriorPassesOverAnotherProjectsTurns(t *testing.T) {
 		}
 	}
 }
+
+// Failure prevented: the transcript is rewritten between capture-prior's read
+// and the fence's, so the fence judges the offsets of another file and lets an
+// entry of the one read through. A rewrite in between refuses the history.
+func TestCapturePriorRefusesATranscriptRewrittenWhileItIsFenced(t *testing.T) {
+	const id = "7b3c4d5e-6f70-4b8c-9d0e-1f2a3b4c5d6e"
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	repo := filepath.Join(home, "repo")
+	if err := os.Mkdir(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	repo, _ = filepath.EvalSymlinks(repo)
+	at := time.Now().UTC().Add(-time.Hour)
+	turn := func(text string, minute int) string {
+		return fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q,\"timestamp\":%q,\"message\":{\"role\":\"user\",\"content\":%q}}\n",
+			id, repo, at.Add(time.Duration(minute)*time.Minute).Format(time.RFC3339Nano), text)
+	}
+	bucket := filepath.Join(home, ".claude", "projects", claudeProjectHash(repo))
+	if err := os.MkdirAll(bucket, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(bucket, id+".jsonl")
+	if err := os.WriteFile(path, []byte(turn("first", 0)+turn("second", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fence := otherProjectRecords
+	t.Cleanup(func() { otherProjectRecords = fence })
+	otherProjectRecords = func(p, root string, from, to int64, released bool) (map[int64]bool, error) {
+		// replaced, as an editor or a resumed conversation replaces it
+		if err := os.Remove(p); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(p, []byte(turn("rewritten", 2)), 0o600); err != nil {
+			return nil, err
+		}
+		return fence(p, root, from, to, released)
+	}
+
+	if result, err := handleCapturePrior(adapterprotocol.CapturePriorParams{RepoRoot: repo, SessionID: id}); err == nil {
+		t.Fatalf("capture-prior returned %d entries fenced against a rewritten transcript", len(result.Entries))
+	}
+}

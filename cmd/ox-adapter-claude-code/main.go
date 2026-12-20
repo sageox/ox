@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -132,6 +133,12 @@ func handleCapturePrior(p adapterprotocol.CapturePriorParams) (*adapterprotocol.
 		return nil, fmt.Errorf("session not found: %w", err)
 	}
 
+	// taken before the read: the fence below reads the file again by path, and
+	// must have judged the same file the entries came from
+	before, err := claudesource.Snapshot(path)
+	if err != nil {
+		return nil, fmt.Errorf("reading session: %w", err)
+	}
 	entries, meta, err := readSessionFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading session: %w", err)
@@ -142,6 +149,9 @@ func handleCapturePrior(p adapterprotocol.CapturePriorParams) (*adapterprotocol.
 	// passed over here, by the same evidence live capture uses
 	entries, err = withoutOtherProjects(path, p.RepoRoot, entries)
 	if err != nil {
+		return nil, err
+	}
+	if err := sameTranscript(path, before); err != nil {
 		return nil, err
 	}
 
@@ -176,7 +186,7 @@ func withoutOtherProjects(path, repoRoot string, entries []adapterprotocol.RawEn
 	for _, e := range entries {
 		to = max(to, e.End)
 	}
-	records, err := claudesource.OtherProjectRecords(path, repoRoot, 0, to, false)
+	records, err := otherProjectRecords(path, repoRoot, 0, to, false)
 	if err != nil {
 		return nil, fmt.Errorf("check the session for another project's turns: %w", err)
 	}
@@ -192,4 +202,24 @@ func withoutOtherProjects(path, repoRoot string, entries []adapterprotocol.RawEn
 	}
 	log.Printf("capture-prior: passed over another project's turns: entries_read=%d entries_skipped=%d records_skipped=%d", len(entries), len(entries)-len(kept), len(records))
 	return kept, nil
+}
+
+// otherProjectRecords is claudesource.OtherProjectRecords. It is a variable
+// only so a test can rewrite the transcript while the fence reads it.
+var otherProjectRecords = claudesource.OtherProjectRecords
+
+// sameTranscript refuses a transcript rewritten or replaced since before was
+// taken: the entries and the fence that filtered them would then describe two
+// files, and offsets of one say nothing about the records of the other. Growth
+// of the same file is Claude Code appending and leaves the read prefix alone.
+func sameTranscript(path string, before os.FileInfo) error {
+	after, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("recheck session: %w", err)
+	}
+	if !os.SameFile(before, after) || after.Size() < before.Size() ||
+		(after.Size() == before.Size() && !after.ModTime().Equal(before.ModTime())) {
+		return fmt.Errorf("session file changed while it was read; try again")
+	}
+	return nil
 }

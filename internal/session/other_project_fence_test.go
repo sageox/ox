@@ -228,3 +228,58 @@ func TestATitleRevisedInAnotherProjectIsNeverWritten(t *testing.T) {
 		requireTitles(t, string(data))
 	})
 }
+
+// Failure prevented: a session that began in the repo visits a sibling
+// checkout, and that checkout is deleted (or moved) before the repo's next
+// capture reads those turns. With its .git gone, nothing on disk says it was
+// a project any more, and its turns reached this repo's Ledger as if taken in
+// a plain folder. A folder that has vanished counts as another project's.
+func TestADeletedCheckoutsTurnsAreNeverWritten(t *testing.T) {
+	t.Parallel()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	repo, sibling := filepath.Join(root, "repo"), filepath.Join(root, "sibling")
+	writeOxConfig(t, repo)
+	require.NoError(t, os.MkdirAll(filepath.Join(sibling, ".git"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(sibling, "pkg"), 0o755))
+	source := filepath.Join(root, "s.jsonl")
+	entries := projectTranscript(t, source, []string{repo, sibling, filepath.Join(sibling, "pkg"), repo})
+	// deleted after the turns ran, before any capture read them
+	require.NoError(t, os.RemoveAll(sibling))
+	size := entries[len(entries)-1].SourceEnd
+	state := RecordingState{CommandRedactionVersion: 1, AdapterName: "claude-code", SessionFile: source, WorkspacePath: repo}
+	requireOnly := func(t *testing.T, written string) {
+		t.Helper()
+		require.Contains(t, written, `"turn 0"`)
+		require.Contains(t, written, `"turn 3"`, "capture stopped at the deleted checkout")
+		require.NotContains(t, written, `"turn 1"`, "a deleted checkout's turn was written")
+		require.NotContains(t, written, `"turn 2"`, "a deleted checkout's turn was written")
+	}
+
+	t.Run("live batch", func(t *testing.T) {
+		t.Parallel()
+		entries := slices.Clone(entries) // a batch rewrites the entries it is handed
+		raw, statePath := writeAppendFixture(t, state)
+		batch := writeTitleBatch(t, raw, statePath, "", size, entries...)
+		requireOnly(t, string(batch.Bytes))
+		require.Equal(t, size, loadFixtureState(t, statePath).SourceOffset, "the cursor moves past the skipped turns")
+	})
+
+	t.Run("replay from the start", func(t *testing.T) {
+		t.Parallel()
+		entries := slices.Clone(entries) // a batch rewrites the entries it is handed
+		path := filepath.Join(t.TempDir(), "raw.jsonl")
+		w, err := NewRawWriter(path, "")
+		require.NoError(t, err)
+		replayed := state
+		require.NoError(t, w.DecideEntriesFor(&replayed, "", entries, CheckTranscript(&replayed)))
+		for i := range entries {
+			e := entries[i]
+			require.NoError(t, w.WriteEntry(&e))
+		}
+		require.NoError(t, w.Close())
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		requireOnly(t, string(data))
+	})
+}

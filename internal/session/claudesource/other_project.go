@@ -27,6 +27,13 @@ func inOtherProject(repoRoot, cwd string, rule ownershipRule) bool {
 	if err != nil {
 		return true
 	}
+	if _, err := os.Lstat(resolved); err != nil {
+		// deleted or moved since the turn ran: its markers went with it, so
+		// finding none now says nothing about whether it was a checkout then.
+		// Nothing recorded at the time says it was a plain folder, so it
+		// counts as another project's, like a marker that cannot be read.
+		return true
+	}
 	for dir := resolved; ; {
 		if mayBeProject(dir) {
 			// the nearest marker decides: this repo's own checkout (the repo
