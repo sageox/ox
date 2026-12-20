@@ -186,22 +186,6 @@ func TestHookCatchUpLeavesCursorRecordingsToTheirOwnDrain(t *testing.T) {
 	assert.Zero(t, f.recording().SourceOffset, "the catch-up moved a Cursor recording's cursor")
 }
 
-// sayFrom appends a turn Claude Code recorded in another working directory.
-func (f *catchUpFixture) sayFrom(cwd, role, text string) {
-	f.t.Helper()
-	f.turns++
-	rec, err := json.Marshal(map[string]string{
-		"type": role, "role": role, "content": text, "sessionId": "session", "cwd": cwd,
-		"timestamp": f.state.StartedAt.Add(time.Duration(f.turns) * time.Second).Format(time.RFC3339Nano),
-	})
-	require.NoError(f.t, err)
-	file, err := os.OpenFile(f.source, os.O_WRONLY|os.O_APPEND, 0o600)
-	require.NoError(f.t, err)
-	_, err = file.Write(append(rec, '\n'))
-	require.NoError(f.t, err)
-	require.NoError(f.t, file.Close())
-}
-
 // spellAdapter rewrites the marker's adapter_name as an older ox wrote it.
 func (f *catchUpFixture) spellAdapter(name string) {
 	f.t.Helper()
