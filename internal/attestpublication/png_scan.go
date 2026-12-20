@@ -16,9 +16,9 @@ import (
 // `keY=` that a text rule reads as an assignment, so scanning them refused clean
 // runs at random. Pixel data is skipped only once it is proven to be pixels: the
 // IDAT chunks of a well-formed PNG form one zlib stream that decodes to exactly
-// the image IHDR declares, with nothing left over. Anything else in the file is
-// scanned: every other chunk, compressed text inflated in full, and bytes after
-// IEND. A file that fails any check is scanned whole, as before.
+// the image IHDR declares, with nothing left over. Every other byte is scanned
+// as stored, and compressed text is inflated and scanned too. A file that fails
+// the proof is scanned whole.
 var (
 	pngEntry     = regexp.MustCompile(`(?i)\.png$`)
 	pngSignature = []byte("\x89PNG\r\n\x1a\n")
@@ -36,31 +36,43 @@ const (
 var errPNGText = errors.New("secret scan: PNG text chunk cannot be read in full")
 
 type pngChunk struct {
-	kind string
-	data []byte
+	kind   string
+	data   []byte
+	stored []byte // the whole chunk as stored: length, type, data and CRC
 }
 
 // pngSecretScanContent returns the bytes of a .png entry the secret guard must
 // read.
 func pngSecretScanContent(raw []byte) ([]byte, error) {
 	chunks, trailer, ok := parsePNG(raw)
-	if !ok || !pixelsVerified(chunks) {
+	if !ok {
 		return raw, nil
 	}
 	var scan bytes.Buffer
+	if pixelsVerified(chunks) {
+		// Chunks keep their framing and stay adjacent, so a credential that spans
+		// a chunk's type and data reads as it does in the file.
+		scan.Write(pngSignature)
+		for _, chunk := range chunks {
+			if chunk.kind != "IDAT" {
+				scan.Write(chunk.stored)
+			}
+		}
+		scan.Write(trailer)
+	} else {
+		scan.Write(raw)
+	}
 	budget := maxPNGTextScanBytes
 	for _, chunk := range chunks {
-		if chunk.kind == "IDAT" {
-			continue
-		}
-		readable, err := pngChunkText(chunk.kind, chunk.data, &budget)
+		text, err := compressedPNGText(chunk.kind, chunk.data, &budget)
 		if err != nil {
 			return nil, err
 		}
-		scan.Write(readable)
-		scan.WriteByte('\n')
+		if text != nil {
+			scan.WriteByte('\n')
+			scan.Write(text)
+		}
 	}
-	scan.Write(trailer)
 	return scan.Bytes(), nil
 }
 
@@ -82,7 +94,7 @@ func parsePNG(raw []byte) ([]pngChunk, []byte, bool) {
 		if crc32.ChecksumIEEE(typed) != binary.BigEndian.Uint32(rest[8+size:12+size]) {
 			return nil, nil, false
 		}
-		chunk := pngChunk{kind: string(rest[4:8]), data: rest[8 : 8+size]}
+		chunk := pngChunk{kind: string(rest[4:8]), data: rest[8 : 8+size], stored: rest[:12+size]}
 		chunks = append(chunks, chunk)
 		rest = rest[12+size:]
 		if chunk.kind == "IEND" {
@@ -153,15 +165,16 @@ func pixelsVerified(chunks []pngChunk) bool {
 	return err == nil && uint64(decoded) == expected && source.Len() == 0
 }
 
-// pngChunkText returns the bytes of one chunk a reader could see as text.
-func pngChunkText(kind string, data []byte, budget *int) ([]byte, error) {
+// compressedPNGText inflates a zTXt chunk, or an iTXt chunk whose compressed
+// flag is set. Other chunks are read as stored and return nil.
+func compressedPNGText(kind string, data []byte, budget *int) ([]byte, error) {
 	switch kind {
 	case "zTXt": // keyword\0, method, zlib text
 		keyword := bytes.IndexByte(data, 0)
 		if keyword < 0 || keyword+2 > len(data) {
 			return nil, errPNGText
 		}
-		return inflatedText(data[:keyword+1], data[keyword+2:], budget)
+		return inflatedText(data[keyword+2:], budget)
 	case "iTXt": // keyword\0, compressed flag, method, language\0, translated keyword\0, text
 		keyword := bytes.IndexByte(data, 0)
 		if keyword < 0 || keyword+3 > len(data) {
@@ -177,17 +190,17 @@ func pngChunkText(kind string, data []byte, budget *int) ([]byte, error) {
 			header += end + 1
 		}
 		if !compressed {
-			return data, nil
+			return nil, nil
 		}
-		return inflatedText(data[:header], data[header:], budget)
+		return inflatedText(data[header:], budget)
 	}
-	return data, nil
+	return nil, nil
 }
 
-// inflatedText returns a text chunk's readable header followed by its inflated
-// text. A stream that cannot be inflated in full, or that leaves bytes unread
-// in the chunk, fails the publish: a partial scan is never treated as clean.
-func inflatedText(header, stream []byte, budget *int) ([]byte, error) {
+// inflatedText inflates a text chunk's stream. A stream that cannot be inflated
+// in full, or that leaves bytes unread in the chunk, fails the publish: a
+// partial scan is never treated as clean.
+func inflatedText(stream []byte, budget *int) ([]byte, error) {
 	source := bytes.NewReader(stream)
 	reader, err := zlib.NewReader(source)
 	if err != nil {
@@ -199,5 +212,5 @@ func inflatedText(header, stream []byte, budget *int) ([]byte, error) {
 		return nil, errPNGText
 	}
 	*budget -= len(text)
-	return append(append(append([]byte{}, header...), '\n'), text...), nil
+	return text, nil
 }

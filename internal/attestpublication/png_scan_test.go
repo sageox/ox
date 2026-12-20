@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/sageox/ox/internal/secretguard"
@@ -91,6 +92,19 @@ func screenshotPixels(t *testing.T) []byte {
 	return stream
 }
 
+// compressedCredential is a zlib text stream holding a credential. Padded so
+// deflate truly compresses it: Go stores a short input verbatim, which would let
+// a raw scan find the credential and hide whether the text was inflated.
+func compressedCredential(t *testing.T) []byte {
+	t.Helper()
+	text := strings.Repeat("a screenshot of the workflows page. ", 8) + pngCredential
+	stream := zlibBytes(t, zlib.BestCompression, []byte(text))
+	if secretguard.ValidateContent("stream.bin", stream) != nil || secretguard.ValidateContent("text.txt", []byte(text)) == nil {
+		t.Fatal("fixture must hide the credential when compressed and show it when inflated")
+	}
+	return stream
+}
+
 // publishWithEvidence publishes an export holding one extra evidence file and
 // reports whether the archive got past the secret guard to the API.
 func publishWithEvidence(t *testing.T, rel string, content []byte) (bool, error) {
@@ -141,6 +155,7 @@ func TestCredentialsAnywhereElseInAPNGAreRefused(t *testing.T) {
 	stream := screenshotPixels(t)
 	pixels := encodeChunk("IDAT", stream)
 	plainScanline := append([]byte{0}, bytes.Repeat([]byte{0x7f}, testScanlineBytes-1)...)
+	cleanPixels := encodeChunk("IDAT", zlibBytes(t, zlib.NoCompression, plainScanline))
 	longer := zlibBytes(t, zlib.NoCompression, append(plainScanline, pngCredential...))
 	samples, err := hex.DecodeString(screenshotDeflateBytes)
 	if err != nil {
@@ -153,7 +168,7 @@ func TestCredentialsAnywhereElseInAPNGAreRefused(t *testing.T) {
 	badCRC := testPNG("", pixels)
 	badCRC[len(pngSignature)+8+13] ^= 0xff // the IHDR chunk's CRC
 	iTXtHeader := []byte("Comment\x00\x01\x00en\x00\x00")
-	compressed := zlibBytes(t, zlib.DefaultCompression, []byte(pngCredential))
+	compressed := compressedCredential(t)
 	for name, entry := range map[string]struct {
 		path    string
 		content []byte
@@ -163,6 +178,8 @@ func TestCredentialsAnywhereElseInAPNGAreRefused(t *testing.T) {
 		"compressed iTXt chunk":        {screenshotPath, testPNG("", encodeChunk("iTXt", append(iTXtHeader, compressed...)), pixels)},
 		"uncompressed iTXt chunk":      {screenshotPath, testPNG("", encodeChunk("iTXt", []byte("Comment\x00\x00\x00en\x00\x00"+pngCredential)), pixels)},
 		"private chunk":                {screenshotPath, testPNG("", encodeChunk("prVt", []byte(pngCredential)), pixels)},
+		"spanning chunk type and data": {screenshotPath, testPNG("", encodeChunk("paSs", []byte("word=RoseQuartz23!\n")), pixels)},
+		"compressed text, interlaced":  {screenshotPath, assemblePNG(testIHDR(1), "", encodeChunk("zTXt", append([]byte("Comment\x00\x00"), compressed...)), cleanPixels)},
 		"bytes after IEND":             {screenshotPath, testPNG(pngCredential, pixels)},
 		"pixel chunk that is not zlib": {screenshotPath, testPNG("", encodeChunk("IDAT", []byte(pngCredential)))},
 		"bytes after the pixel stream": {screenshotPath, testPNG("", encodeChunk("IDAT", append(append([]byte{}, stream...), pngCredential...)))},
