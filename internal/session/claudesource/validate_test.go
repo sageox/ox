@@ -12,6 +12,10 @@ import (
 	"time"
 )
 
+// A turn outside the repo appended after the session began in it is the same
+// session's turn and is captured; the same turn opening a transcript is not.
+// Failure prevented (ox 0.4.1): this test once required the appended turn to
+// be refused, which held back every session that ever cd'd out of its repo.
 func TestValidateAppendedForeignCwd(t *testing.T) {
 	repo := t.TempDir()
 	repo, err := filepath.EvalSymlinks(repo)
@@ -38,8 +42,17 @@ func TestValidateAppendedForeignCwd(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := Validate(path, repo, id); err == nil {
-		t.Fatal("foreign turn appended after discovery was accepted")
+	if err := Validate(path, repo, id); err != nil {
+		t.Fatalf("a turn outside the repo after the session began in it stopped capture: %v", err)
+	}
+	if err := ValidateFrom(path, repo, id, int64(len(first))); err != nil {
+		t.Fatalf("an incremental read of that turn stopped capture: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(foreign+first), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Validate(path, repo, id); !errors.Is(err, ErrUntrustedSource) {
+		t.Fatalf("a session that began outside the repo must be refused, got %v", err)
 	}
 }
 
@@ -327,8 +340,15 @@ func TestValidateFromSkipsUnreadableLinesButRejectsOwnershipChanges(t *testing.T
 	if err := ValidateFrom(path, repo, id, offset); err != nil {
 		t.Fatalf("skipped lines cannot strand later valid turns: %v", err)
 	}
+	// a cwd outside the repo after the session began in it is not an ownership change
+	outside := fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q}\n", id, filepath.Dir(repo))
+	if err := os.WriteFile(path, []byte(first+outside), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateFrom(path, repo, id, offset); err != nil {
+		t.Fatalf("a later cd out of the repo stopped capture: %v", err)
+	}
 	for _, bad := range []string{
-		fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q}\n", id, filepath.Dir(repo)),
 		fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q}\n", "other-id", repo),
 		fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":123}\n", id),
 		`{"type":"user","message":{"content":"no identity"}}` + "\n",
@@ -412,9 +432,11 @@ func TestValidateRecordedIgnoresTurnsBeforeTheRecordingStarted(t *testing.T) {
 	if err := ValidateRecorded(path, repo, id, int64(len(earlier)), snapshot); err != nil {
 		t.Fatalf("a directory visited before the recording began must not condemn it: %v", err)
 	}
-	// the recorded range itself is still checked
+	// the recorded range itself is still checked: a recording whose first turn
+	// stood outside the repo is refused, and one that began in it keeps
+	// capturing after a later cd elsewhere
 	later := fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q}\n", id, filepath.Dir(repo))
-	if err := os.WriteFile(path, []byte(earlier+recorded+later), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(earlier+later+recorded), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	snapshot, err = Snapshot(path)
@@ -422,7 +444,17 @@ func TestValidateRecordedIgnoresTurnsBeforeTheRecordingStarted(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := ValidateRecorded(path, repo, id, int64(len(earlier)), snapshot); !errors.Is(err, ErrUntrustedSource) {
-		t.Fatalf("a foreign turn inside the recorded range must still be refused: %v", err)
+		t.Fatalf("a recording that began outside the repo must still be refused: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(earlier+recorded+later), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err = Snapshot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateRecorded(path, repo, id, int64(len(earlier)), snapshot); err != nil {
+		t.Fatalf("a later cd out of the repo stopped capture: %v", err)
 	}
 }
 

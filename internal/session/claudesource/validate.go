@@ -3,6 +3,7 @@ package claudesource
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -88,28 +89,50 @@ func ValidateRead(path, repoRoot, sessionID string, offset int64, full bool, bef
 	return validateRead(path, repoRoot, sessionID, offset, full, before, captureRule)
 }
 
+// Report is what a check saw that did not stop it.
+type Report struct {
+	// OutsideRepo counts the records whose cwd stood outside the repository
+	// after the conversation had already stood in it: the session's own turns
+	// after a cd elsewhere, which are captured like any other.
+	OutsideRepo int
+	// FirstOutside names the first such cwd, and when the session stood there.
+	FirstOutside string
+}
+
+// ValidateReadReport is ValidateRead that also reports the turns it accepted
+// whose cwd stood outside the repository, so capture can say so.
+func ValidateReadReport(path, repoRoot, sessionID string, offset int64, full bool, before os.FileInfo) (Report, error) {
+	return validateReadReport(path, repoRoot, sessionID, offset, full, before, captureRule)
+}
+
 func validateRead(path, repoRoot, sessionID string, offset int64, full bool, before os.FileInfo, rule ownershipRule) error {
+	_, err := validateReadReport(path, repoRoot, sessionID, offset, full, before, rule)
+	return err
+}
+
+func validateReadReport(path, repoRoot, sessionID string, offset int64, full bool, before os.FileInfo, rule ownershipRule) (Report, error) {
+	var report Report
 	var err error
 	if full {
-		err = validate(path, repoRoot, sessionID, 0, true, rule)
+		report, err = validateReport(path, repoRoot, sessionID, 0, true, rule)
 	} else {
-		err = validate(path, repoRoot, sessionID, offset, false, rule)
+		report, err = validateReport(path, repoRoot, sessionID, offset, false, rule)
 	}
 	if err != nil {
-		return err
+		return report, err
 	}
 	after, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("%w: %w", ErrSourceGone, err)
+		return report, fmt.Errorf("%w: %w", ErrSourceGone, err)
 	}
 	if err != nil {
-		return err
+		return report, err
 	}
 	if before == nil || !os.SameFile(before, after) || after.Size() < before.Size() ||
 		(after.Size() == before.Size() && !after.ModTime().Equal(before.ModTime())) {
-		return fmt.Errorf("%w: %w; retry without advancing cursor", ErrUncheckable, ErrSourceChanged)
+		return report, fmt.Errorf("%w: %w; retry without advancing cursor", ErrUncheckable, ErrSourceChanged)
 	}
-	return nil
+	return report, nil
 }
 
 // ValidateRecorded checks the part of a native file a recording can have
@@ -203,8 +226,14 @@ func RecordingStart(path string, startedAt time.Time) (int64, error) {
 }
 
 func validate(path, repoRoot, sessionID string, offset int64, requireInitialIdentity bool, rule ownershipRule) error {
+	_, err := validateReport(path, repoRoot, sessionID, offset, requireInitialIdentity, rule)
+	return err
+}
+
+func validateReport(path, repoRoot, sessionID string, offset int64, requireInitialIdentity bool, rule ownershipRule) (Report, error) {
+	var report Report
 	if !filepath.IsAbs(repoRoot) {
-		return fmt.Errorf("claude source repository root must be absolute")
+		return report, fmt.Errorf("claude source repository root must be absolute")
 	}
 	// A workspace that has since been archived or deleted is placed where it
 	// stood, like a deleted cwd: its absence is not a reason to stop checking.
@@ -212,11 +241,11 @@ func validate(path, repoRoot, sessionID string, offset int64, requireInitialIden
 	if err != nil {
 		// the cause is quoted as text on purpose: wrapping it would carry
 		// fs.ErrNotExist (or a permission error) up as if the native file were gone
-		return fmt.Errorf("%w: resolve Claude source repository root: %s", ErrUncheckable, err.Error())
+		return report, fmt.Errorf("%w: resolve Claude source repository root: %s", ErrUncheckable, err.Error())
 	}
 	fileID := strings.TrimSuffix(filepath.Base(path), ".jsonl")
 	if sessionID != "" && fileID != sessionID {
-		return fmt.Errorf("%w: session ID does not match filename", ErrUntrustedSource)
+		return report, fmt.Errorf("%w: session ID does not match filename", ErrUntrustedSource)
 	}
 
 	seenCwd, seenID := false, false
@@ -231,6 +260,16 @@ func validate(path, repoRoot, sessionID string, offset int64, requireInitialIden
 	// an offset cannot see where the block ended, so it allows none.
 	inherited, sawInherited := offset == 0, false
 	checkedCwd := make(map[string]cwdVerdict)
+	// Ownership is decided where the conversation began: once one of its own
+	// turns has stood in the repo, a later cd (a subdirectory, a nested
+	// worktree of another repository, /tmp) is the same person's session and
+	// never stops its capture. Before then, a turn outside the repo is refused
+	// as always: the session began elsewhere, or the file opens with turns a
+	// resumed conversation brought from another folder. stoodInRepo is learned
+	// from this scan, or once, from the records before offset, when the scan
+	// starts past them and meets a turn outside the repo.
+	stoodInRepo, lookedBack := false, offset == 0
+	var lookBackErr error
 	// ownershipErr is proof the source is foreign and ends the scan. A cwd that
 	// cannot be checked only defers: the scan goes on, because a later turn may
 	// still prove the session crossed repositories.
@@ -285,7 +324,26 @@ func validate(path, repoRoot, sessionID string, offset int64, requireInitialIden
 			}
 			switch verdict {
 			case cwdForeign:
+				if !stoodInRepo && !lookedBack {
+					lookedBack = true
+					stoodInRepo, lookBackErr = stoodInRepoBefore(path, repoRoot, fileID, offset, rule, checkedCwd)
+				}
+				if !stoodInRepo && lookBackErr != nil {
+					// where the session began cannot be told right now: retry
+					// rather than hold back a session that may be this repo's
+					if deferredErr == nil {
+						deferredErr = lookBackErr
+					}
+					return nil, nil
+				}
 				where := describeCwd(cwd, meta.Timestamp)
+				if stoodInRepo {
+					report.OutsideRepo++
+					if report.FirstOutside == "" {
+						report.FirstOutside = where
+					}
+					break
+				}
 				if _, statErr := os.Lstat(cwd); errors.Is(statErr, fs.ErrNotExist) {
 					where += ", " + GoneCwdNote
 				}
@@ -293,6 +351,9 @@ func validate(path, repoRoot, sessionID string, offset int64, requireInitialIden
 				return nil, nil
 			case cwdOwned:
 				seenCwd = true
+				if id == fileID {
+					stoodInRepo = true
+				}
 			case cwdNeutral:
 				if neutralCwd == "" {
 					neutralCwd = describeCwd(cwd, meta.Timestamp)
@@ -305,29 +366,81 @@ func validate(path, repoRoot, sessionID string, offset int64, requireInitialIden
 		return nil, nil
 	})
 	if errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("%w: %w", ErrSourceGone, err)
+		return report, fmt.Errorf("%w: %w", ErrSourceGone, err)
 	}
 	if err != nil {
-		return err
+		return report, err
 	}
 	if ownershipErr != nil {
-		return ownershipErr
+		return report, ownershipErr
 	}
 	if deferredErr != nil {
-		return deferredErr
+		return report, deferredErr
 	}
 	if sawInherited && !seenID {
 		// a copy with nothing after it may be the start of a resumed session,
 		// or another session's file under this name: wait for a turn of its own
-		return fmt.Errorf("claude source holds only the conversation it continues")
+		return report, fmt.Errorf("claude source holds only the conversation it continues")
 	}
 	if requireInitialIdentity && !seenCwd && neutralCwd != "" {
-		return fmt.Errorf("%w: %s: %s, and never in the repo", ErrUntrustedSource, ForeignCwdReason, neutralCwd)
+		return report, fmt.Errorf("%w: %s: %s, and never in the repo", ErrUntrustedSource, ForeignCwdReason, neutralCwd)
 	}
 	if requireInitialIdentity && (!seenCwd || (sessionID != "" && !seenID)) {
-		return fmt.Errorf("claude source has invalid or missing repository metadata")
+		return report, fmt.Errorf("claude source has invalid or missing repository metadata")
 	}
-	return nil
+	return report, nil
+}
+
+// stoodInRepoBefore reports whether a turn of the conversation in path (one
+// carrying the file's own session ID) stood in the repository in the complete
+// records that end at or before end. It stops at the first such turn, so a
+// check deep in a long transcript reads only up to where the session began,
+// and it parses only lines that name the file's ID: a resumed conversation's
+// copied turns, which carry the earlier session's ID, are skipped unparsed.
+// Its error is set only when it found no such turn and a directory it met
+// could not be judged, or the file could not be read.
+func stoodInRepoBefore(path, repoRoot, fileID string, end int64, rule ownershipRule, checkedCwd map[string]cwdVerdict) (bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = f.Close() }() // read-only
+
+	needle := []byte(strconv.Quote(fileID))
+	reader := bufio.NewReaderSize(io.LimitReader(f, end), 64<<10)
+	var uncheckable error
+	for {
+		// no line cap: a line holding a screenshot can pass 1 MiB
+		line, err := reader.ReadBytes('\n')
+		if errors.Is(err, io.EOF) {
+			return false, uncheckable // a record cut by end is not complete
+		}
+		if err != nil {
+			return false, err
+		}
+		if !bytes.Contains(line, needle) {
+			continue
+		}
+		var meta struct {
+			Cwd       string `json:"cwd"`
+			SessionID string `json:"sessionId"`
+		}
+		if json.Unmarshal(line, &meta) != nil || meta.SessionID != fileID || meta.Cwd == "" {
+			continue
+		}
+		verdict, checked := checkedCwd[meta.Cwd]
+		if !checked {
+			var judgeErr error
+			verdict, judgeErr = judgeCwd(repoRoot, meta.Cwd, rule)
+			checkedCwd[meta.Cwd] = verdict
+			if verdict == cwdUnknown && uncheckable == nil {
+				uncheckable = judgeErr
+			}
+		}
+		if verdict == cwdOwned {
+			return true, nil
+		}
+	}
 }
 
 type cwdVerdict int

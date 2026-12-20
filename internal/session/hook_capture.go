@@ -496,8 +496,26 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 		}
 		// Only the newly read records can be appended by this capture. Require
 		// ownership on each captured turn; finalization rechecks the whole file.
-		if err := claudesource.ValidateRead(state.SessionFile, repoRoot, state.AgentSessionID, readOffset, false, sourceSnapshot); err != nil {
-			slog.Info("hook: Claude source crossed repository boundary", "agentID", agentID, "error", err)
+		report, err := claudesource.ValidateReadReport(state.SessionFile, repoRoot, state.AgentSessionID, readOffset, false, sourceSnapshot)
+		if err == nil && report.OutsideRepo > 0 {
+			// captured, not refused: the session began in the repo, so a later cd
+			// is its own turn. Said once per read, so a capture never goes quiet
+			// about where its turns stood.
+			slog.InfoContext(ctx, "session_source_outside_repo_captured", "session_id", state.SessionID, "agent_id", agentID,
+				"records_outside_repo", report.OutsideRepo, "entries_read", len(entries), "first_outside", report.FirstOutside,
+				"from_offset", readOffset, "to_offset", newOffset)
+		}
+		if err != nil {
+			// none of this read is captured: say how much, so a held-back session
+			// is never mistaken for a short one. A source that changed mid-read is
+			// retried on the next hook, so only a hold-back is a warning.
+			heldBack := errors.Is(err, claudesource.ErrUntrustedSource)
+			level := slog.LevelInfo
+			if heldBack {
+				level = slog.LevelWarn
+			}
+			slog.Log(ctx, level, "session_source_not_captured", "session_id", state.SessionID, "agent_id", agentID,
+				"held_back", heldBack, "entries_not_captured", len(entries), "from_offset", readOffset, "to_offset", newOffset, "error", err)
 			// record the status first: once quarantined the recording leaves the
 			// agent's active slot, which markStatus looks it up by
 			markStatus("source-repo-mismatch")

@@ -121,9 +121,9 @@ func TestClaudeConversationResumedHereFromAnotherFolder_IsRecordedFromWhereItsRe
 }
 
 // Only what came before the recording is set aside. Failure prevented: a
-// transcript that stood outside the repo after the recording began, or whose
-// recording began before the other folder's turns, captured into this repo's
-// recording, or bound for the daemon's catch-up to read.
+// transcript whose first turn since the recording began stood outside the
+// repo, or whose recording began before the other folder's turns, captured
+// into this repo's recording, or bound for the daemon's catch-up to read.
 func TestClaudeConversationResumedHereFromAnotherFolder_StillRefusesTurnsOutsideTheRepo(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -135,12 +135,13 @@ func TestClaudeConversationResumedHereFromAnotherFolder_StillRefusesTurnsOutside
 			r.appendTo(transcript, r.resumedTurns(time.Now().UTC().Add(3*time.Second))...)
 			return agentID, transcript
 		}},
-		{"a turn since the recording began stood in another SageOx repository", func(r *claudeRecordingFixture) (string, string) {
+		{"the first turn since the recording began stood in another SageOx repository", func(r *claudeRecordingFixture) (string, string) {
 			transcript := r.conversationBegunElsewhere(false, time.Now().UTC().Add(-time.Minute))
 			agentID := r.prime(resumedHereID)
 			at := time.Now().UTC().Add(time.Second)
-			r.appendTo(transcript, append(r.resumedTurns(at),
-				r.turnIn(r.folderOutside(true), resumedHereID, "user", "STRAYED-PROMPT: fix it over there too", at.Add(2*time.Second)))...)
+			r.appendTo(transcript, append([]string{
+				r.turnIn(r.folderOutside(true), resumedHereID, "user", "STRAYED-PROMPT: fix it over there too", at)},
+				r.resumedTurns(at.Add(2*time.Second))...)...)
 			return agentID, transcript
 		}},
 	} {
@@ -166,6 +167,23 @@ func TestClaudeConversationResumedHereFromAnotherFolder_StillRefusesTurnsOutside
 			}
 		})
 	}
+}
+
+// Once the resumed session has stood in the repo, a later turn in another
+// SageOx repository is the same session's turn: captured, not held back.
+// Failure prevented (ox 0.30.3, seen 2026-12-20): one cd out of the repo held
+// the whole recording back, and nothing after it reached the Ledger.
+func TestClaudeConversationResumedHereFromAnotherFolder_KeepsCapturingAfterACdOutOfTheRepo(t *testing.T) {
+	r := newClaudeRecordingFixture(t)
+	transcript := r.conversationBegunElsewhere(false, time.Now().UTC().Add(-time.Minute))
+	agentID := r.prime(resumedHereID)
+	at := time.Now().UTC().Add(time.Second)
+	r.appendTo(transcript, append(r.resumedTurns(at),
+		r.turnIn(r.folderOutside(true), resumedHereID, "user", "STRAYED-PROMPT: fix it over there too", at.Add(2*time.Second)))...)
+	r.afterToolNaming(agentID, transcript)
+
+	r.requireCaptured(agentID, []string{"RESUMED-PROMPT", "RESUMED-REPLY", "STRAYED-PROMPT"}, []string{"EARLIER-PROMPT", "EARLIER-REPLY"})
+	r.stopAndRequirePublished(agentID, 3)
 }
 
 // A recording ox 0.28.0 left owing its tail with no transcript found: every

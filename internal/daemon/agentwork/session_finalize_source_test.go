@@ -293,7 +293,9 @@ func TestRecoverClaudeWithoutWorkspacePathRequiresMatchingHeaderRepo(t *testing.
 			startedAt := time.Now().Add(-time.Hour)
 			turn := fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q,\"role\":\"user\",\"content\":\"safe\",\"timestamp\":%q}\n", nativeID, project, startedAt.Add(time.Minute).UTC().Format(time.RFC3339))
 			if tt.foreign {
-				turn += fmt.Sprintf("{\"type\":\"assistant\",\"sessionId\":%q,\"cwd\":%q}\n", nativeID, filepath.Dir(project))
+				// a turn of another conversation; a cd out of the repo after the safe
+				// turn would be this session's own, and recovered with it
+				turn += fmt.Sprintf("{\"type\":\"assistant\",\"sessionId\":%q,\"cwd\":%q}\n", "another-conversation", project)
 			}
 			if err := os.WriteFile(source, []byte(turn), 0o600); err != nil {
 				t.Fatal(err)

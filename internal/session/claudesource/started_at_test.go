@@ -13,8 +13,8 @@ import (
 // Claude Code appends a conversation resumed in another folder to the
 // transcript it began in, every record stamped with the folder it ran in: the
 // turns before the recording began stood elsewhere. ValidateStartedAt judges
-// only the records stamped after the recording began, and still refuses any of
-// those that stood outside the repo.
+// only the records stamped after the recording began, and still refuses a
+// recording whose turns stood outside the repo before any stood in it.
 //
 // Failure prevented: a conversation begun outside a repo and resumed inside a
 // SageOx repo was refused whole as "cwd outside repo", so nothing it did in
@@ -54,11 +54,12 @@ func TestValidateStartedAtJudgesOnlyWhatTheRecordingCanCapture(t *testing.T) {
 		{name: "nothing written since the recording began", body: earlier, startedAt: started, start: len(earlier)},
 		{name: "the recording began before those turns", body: earlier + resumed, startedAt: before.Add(-time.Hour), want: ErrUntrustedSource},
 		{name: "no start time judges the whole transcript", body: earlier + resumed, want: ErrUntrustedSource},
-		{name: "a turn since the start in a folder that is no repository", body: earlier + turn(repo, after) + turn(folder, after.Add(time.Second)),
-			startedAt: started, start: len(earlier), want: ErrUntrustedSource},
+		// once the session stood in the repo, a later cd elsewhere is its own turn
+		{name: "a turn in a folder that is no repository, after one in the repo", body: earlier + turn(repo, after) + turn(folder, after.Add(time.Second)),
+			startedAt: started, start: len(earlier)},
 		{name: "a turn since the start in another repository", body: earlier + turn(otherRepo, after), startedAt: started, start: len(earlier), want: ErrUntrustedSource},
 		// a record written after the start is judged, whatever time it carries
-		{name: "a record written since the start, stamped before it", body: earlier + turn(repo, after) + turn(folder, before),
+		{name: "a record written since the start, stamped before it", body: earlier + fmt.Sprintf("{\"type\":\"system\",\"sessionId\":%q,\"timestamp\":%q}\n", id, after.Format(time.RFC3339Nano)) + turn(folder, before),
 			startedAt: started, start: len(earlier), want: ErrUntrustedSource},
 		// untimed bookkeeping before the first stamped record predates nothing
 		{name: "a transcript begun at the top keeps the whole-file check", body: untimed + fmt.Sprintf("{\"type\":\"system\",\"timestamp\":%q}\n", after.Format(time.RFC3339Nano)),
