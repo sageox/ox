@@ -7,9 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.4] - 2026-12-20
+
+Long Claude Code sessions are captured end to end again: changing directory no longer stops capture, and another project's work stays out of your Ledger.
+
+### Since 0.30.3
+
+- **A small fix release on top of 0.30.3** — everything below is new since 0.30.3.
+
 ### Fixed
 
-- **Long coding sessions are captured end to end** — a Claude Code session that began in the repo keeps recording after it changes directory. Turns in a subfolder or a folder outside any project (such as `/tmp`) are captured. Turns inside another project (another git checkout, a nested worktree of another repository, another Ox project) are skipped one by one, so that project's work stays out of this repo's Ledger, and capture resumes when the session comes back. A folder outside the repo that is deleted before capture reads its turns counts as another project. A title Claude Code gives the session while it works in another project is skipped too, and so are that project's turns in the session summary and in history brought in with `ox session capture-prior`. Capture keeps going after the transcript is truncated, through stop and publish, and after a compaction in tail mode. Before, the first turn outside the repo held back the whole session, and nothing after it was captured. A session that began outside the repo is still held back, and now says so with a warning.
+- **Long coding sessions are captured end to end** — a Claude Code session that began in the repo keeps recording after it changes directory, and through truncation, compaction, stop and publish. Before, its first turn outside the repo stopped capture for the rest of the session.
+- **Another project's work stays out of your Ledger** — turns taken inside another git checkout or Ox project are skipped one by one, along with any title or summary text from them, including in history brought in with `ox session capture-prior`. Turns in a plain folder such as `/tmp` are captured, unless the folder is deleted before capture reads them. A session that began outside the repo is still held back, and now says so with a warning.
 - **One session, one recording** — when two session-start hooks fire at once (for example a user-level and a project-level hook), ox now makes one recording instead of two, so a session's link and its "continued from" chain point at a recording that exists.
 - **One bad session no longer blocks the rest** — `ox doctor --fix` commits every pending Ledger session it can, and holds back only the ones that fail a check or whose stored content never reached the Ledger, naming them. Before, one bad session held back every other session's upload.
 - **Prose that closes an empty assignment is not a credential** — a summary line such as "(dropped `?room_token=`)" no longer reads as a secret and blocks publication. A real value after the name is still refused.
