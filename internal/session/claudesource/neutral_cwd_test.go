@@ -119,23 +119,38 @@ func TestValidateSharedNotesFolderVisit(t *testing.T) {
 			gitRun(t, repo, "worktree", "add", "-q", wt)
 			visit := tt.visit(t, outer, repo)
 
-			var body strings.Builder
-			if !tt.homeless {
-				fmt.Fprintf(&body, "{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q}\n", id, wt)
+			transcript := func(body string) string {
+				path := filepath.Join(t.TempDir(), id+".jsonl")
+				if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return path
 			}
-			fmt.Fprintf(&body, "{\"type\":\"assistant\",\"sessionId\":%q,\"cwd\":%q,\"timestamp\":\"2026-11-25T10:00:00Z\"}\n", id, visit)
-			path := filepath.Join(t.TempDir(), id+".jsonl")
-			if err := os.WriteFile(path, []byte(body.String()), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			begun := fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q}\n", id, wt)
+			visited := fmt.Sprintf("{\"type\":\"assistant\",\"sessionId\":%q,\"cwd\":%q,\"timestamp\":\"2026-11-25T10:00:00Z\"}\n", id, visit)
 			for _, root := range []string{repo, wt} {
-				err := Validate(path, root, id)
-				if !tt.foreign {
+				if !tt.homeless {
+					// begun in the repo: a visit anywhere afterwards does not stop
+					// capture, and only a folder outside the repo is counted, as the
+					// session's own turn or as another project's
+					path := transcript(begun + visited)
+					snapshot, err := Snapshot(path)
 					if err != nil {
-						t.Fatalf("Validate(root=%s): a visit to the shared notes folder must not reject the session: %v", root, err)
+						t.Fatal(err)
 					}
+					report, err := ValidateReadReport(path, root, id, Recording{}, 0, true, snapshot)
+					if err != nil {
+						t.Fatalf("Validate(root=%s): a visit after the session began in the repo must not reject it: %v", root, err)
+					}
+					if outside := report.OutsideRepo+report.InOtherProject == 1; outside != tt.foreign {
+						t.Fatalf("Validate(root=%s): reported %d turns outside the repo and %d in another project", root, report.OutsideRepo, report.InOtherProject)
+					}
+				}
+				if !tt.foreign {
 					continue
 				}
+				// begun there: refused, and the refusal names the folder
+				err := Validate(transcript(visited), root, id)
 				if !errors.Is(err, ErrUntrustedSource) {
 					t.Fatalf("Validate(root=%s): must be refused as foreign, got %v", root, err)
 				}
@@ -176,8 +191,9 @@ func TestDescribeCwdShowsOnlyAValidTimestamp(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(other, ".git"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	body := fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q}\n", id, repo) +
-		fmt.Sprintf("{\"type\":\"assistant\",\"sessionId\":%q,\"cwd\":%q,\"timestamp\":1795634424}\n", id, other)
+	// the session begins there: a later cd would be captured, not refused
+	body := fmt.Sprintf("{\"type\":\"assistant\",\"sessionId\":%q,\"cwd\":%q,\"timestamp\":1795634424}\n", id, other) +
+		fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q}\n", id, repo)
 	path := filepath.Join(t.TempDir(), id+".jsonl")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)

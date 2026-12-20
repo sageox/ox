@@ -209,6 +209,15 @@ type RecordingState struct {
 	// is set once the agent has been told, so the warning is given once.
 	SourceRejectedReason  string `json:"source_rejected_reason,omitempty"`
 	SourceRejectedNoticed bool   `json:"source_rejected_noticed,omitempty"`
+	// StoodInRepo is committed with the cursor once a capture's ownership
+	// check has shown one of the recording's own turns standing in the repo
+	// (claudesource.Report). Ownership is decided where the recording began,
+	// and this keeps that decision when no byte left can show it: a transcript
+	// truncated or replaced since holds none of those turns, and a later turn
+	// in /tmp is still this session's. It widens nothing else: another
+	// project's turns are passed over one by one whatever it says, and a
+	// person's release ignores it.
+	StoodInRepo bool `json:"stood_in_repo,omitempty"`
 	// Superseded marks a recording whose owner exited and whose agent ID a
 	// later conversation took over. It stays on disk for finalization but is no
 	// longer the agent's active recording, whatever the started-here registry

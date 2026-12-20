@@ -55,9 +55,18 @@ type RawWriter struct {
 	// recording whose span places them (DecideEntriesFor); nil places none.
 	lastTitle string
 	recording *RecordingState
+	// fence is the records of the replayed read that stood inside another
+	// project (DecideEntriesFor): passed over like a pause.
+	fence otherProjectFence
+	// projectRoot is the repo the writer records for, when its caller said:
+	// the fence's repo for a recording that does not name its own.
+	projectRoot string
 	// placeErr is why the recording cannot be placed against (a transcript
 	// DecideEntriesFor could not read): every entry decided after it fails.
 	placeErr error
+	// stoodInRepo, set by MarkStoodInRepo, is committed to the recording with
+	// the next batch's cursor (RecordingState.StoodInRepo).
+	stoodInRepo bool
 	// reconcileAfter, set by ReconcileCompactedTail, is the newest captured
 	// turn's own time: a transcript read whole after it was compacted below
 	// the capture cursor holds nothing new up to it.
@@ -86,6 +95,14 @@ type RawWriter struct {
 // leaves a gap (unplaceable_after_compaction). Titles are decided as always.
 func (w *RawWriter) ReconcileCompactedTail(capturedThrough time.Time) {
 	w.reconcileAfter, w.reconcileTies, w.reconcileCalls, w.reconcileClaims = &capturedThrough, nil, reconcileCallState{}, nil
+}
+
+// MarkStoodInRepo has the next batch commit, with its cursor, that the
+// recording stood in the repo: its caller's ownership check of the read
+// showed it (claudesource.Report.StoodInRepo). Committed with the cursor, it
+// covers exactly the turns the recording has read.
+func (w *RawWriter) MarkStoodInRepo() {
+	w.stoodInRepo = true
 }
 
 // EndReconcile returns a writer that reconciled one read (a watcher's
@@ -225,6 +242,7 @@ func newRawWriterFromFile(f *os.File, projectRoot string) *RawWriter {
 		encoder:     json.NewEncoder(f),
 		cmdRedactor: NewCommandRedactor(),
 		redactor:    redactor,
+		projectRoot: projectRoot,
 	}
 }
 
@@ -328,7 +346,18 @@ func (w *RawWriter) DecideEntriesFor(state *RecordingState, seen string, read []
 		return err
 	}
 	BoundTitleTimes(read)
-	w.lastTitle, w.recording = seen, &scope
+	fence, err := readOtherProjectFence(&scope, w.projectRoot, read)
+	if err == nil {
+		// as in a capture batch: the fence read by path must have read the
+		// transcript the entries came from
+		err = before.stillRead(&scope)
+	}
+	if err != nil {
+		w.placeErr = err
+		return err
+	}
+	fence.logSkipped(&scope, read)
+	w.lastTitle, w.recording, w.fence = seen, &scope, fence
 	return nil
 }
 
@@ -338,10 +367,31 @@ func (w *RawWriter) replayPlace(e SessionEntry) (Placement, error) {
 	if w.placeErr != nil {
 		return Recorded, w.placeErr
 	}
-	if p, reconciled := w.reconcile(e); reconciled {
-		return p, nil
+	p, reconciled := w.reconcile(e)
+	if !reconciled {
+		p = Place(w.recording, e)
 	}
-	return Place(w.recording, e), nil
+	return w.fence.place(e, p), nil
+}
+
+// WriteReplayedRaw writes data, the line of a turn read in a replay
+// DecideEntriesFor decided, as WriteRaw does, unless the turn was taken inside
+// another project: that one is passed over as live capture passes it (read,
+// never written), so a stop that rebuilds a recording from its transcript
+// cannot write what capture kept out. It reports whether it wrote the line.
+func (w *RawWriter) WriteReplayedRaw(entry SessionEntry, data map[string]any) (bool, error) {
+	wrote := false
+	err := w.withAppendLock(func() error {
+		if w.placeErr != nil {
+			return w.placeErr
+		}
+		if p := w.fence.place(entry, Recorded); p != Recorded {
+			return w.passOver(entry, p)
+		}
+		wrote = true
+		return w.writeRaw(data)
+	})
+	return wrote, err
 }
 
 // SkipEntry passes over an entry its recording does not capture (masked by a
@@ -795,6 +845,7 @@ func newRawFileWriter(path, projectRoot string, flags int) (*RawWriter, error) {
 	}
 	w.file = f
 	w.encoder = json.NewEncoder(rawFileSink{w})
+	w.projectRoot = projectRoot
 	return w, nil
 }
 
@@ -1138,6 +1189,19 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 		if pinErr != nil { // after the check, which says more about why
 			return pinErr
 		}
+		// read against the transcript the check just vouched for; a read that
+		// fails defers the batch, and the next capture asks again
+		fence, err := readOtherProjectFence(state, w.projectRoot, entries)
+		if err != nil {
+			return err
+		}
+		// the fence reads the transcript by path, after the check: one replaced
+		// in between would judge these entries by another file's records, and
+		// a turn taken in another project could be written. The pinned bytes
+		// still holding proves the fence read the file the entries came from.
+		if err := atRead.stillRead(state); err != nil {
+			return err
+		}
 		if err := w.RestoreCaptureRedaction(state, w.file.Name()); err != nil {
 			return err
 		}
@@ -1176,6 +1240,9 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 				} else if !suspended {
 					placement = Place(state, entries[i])
 				}
+				// paused or not: another project's turn is never written, so no
+				// publication mask is trusted to hide it
+				placement = fence.place(entries[i], placement)
 				if placement != Recorded {
 					if err := w.passOver(entries[i], placement); err != nil {
 						return err
@@ -1194,7 +1261,7 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 			// never written, so Claude Code rewriting it unchanged later does
 			// not publish it either. Only a title that then changes is.
 			line := TitleLine(entries[i])
-			hidden := suspended || OutsideRecording(state, entries[i])
+			hidden := suspended || OutsideRecording(state, entries[i]) || fence.place(entries[i], Recorded) != Recorded
 			wrote, err := w.putTitle(line, titleDecision{seen: &state.LastTitleSHA256, hidden: hidden})
 			if err != nil {
 				return err
@@ -1205,6 +1272,7 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 			}
 		}
 		written := w.lines - before
+		fence.logSkipped(state, entries)
 		if err := w.SealAppend(); err != nil {
 			return err
 		}
@@ -1214,6 +1282,7 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 		state.SourceOffset = newOffset
 		state.CursorMark = cursorMark
 		state.EntryCount += written
+		state.StoodInRepo = state.StoodInRepo || w.stoodInRepo
 		return nil
 	})
 	if err != nil {

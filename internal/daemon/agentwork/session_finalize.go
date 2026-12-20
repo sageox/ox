@@ -4376,7 +4376,8 @@ func recheckClaudeHookSource(state *session.RecordingState, repoRoot, sessionDir
 }
 
 func validateClaudeRecoverySource(state *session.RecordingState, repoRoot, sessionDir string, snapshot os.FileInfo) error {
-	err := claudesource.ValidateRecorded(state.SessionFile, repoRoot, state.AgentSessionID, state.StartOffset, snapshot)
+	rec := claudesource.Recording{Start: state.StartOffset, StoodInRepo: state.StoodInRepo}
+	err := claudesource.ValidateRecorded(state.SessionFile, repoRoot, state.AgentSessionID, rec, snapshot)
 	if errors.Is(err, claudesource.ErrUntrustedSource) {
 		state.SourceRejected = true
 		state.SessionPath = sessionDir
