@@ -114,6 +114,10 @@ func validateArchiveSecrets(ctx context.Context, file *os.File) error {
 			raw, err = runSecretScanContent(raw)
 		case screensFilename:
 			raw, err = screensSecretScanContent(raw)
+		default:
+			if pngEntry.MatchString(entry.Name) {
+				raw, err = pngSecretScanContent(raw)
+			}
 		}
 		if err != nil {
 			return err
