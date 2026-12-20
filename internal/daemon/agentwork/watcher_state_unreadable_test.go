@@ -61,9 +61,19 @@ func TestAWatcherWaitsForAnUnreadableRecordingStateInsteadOfHoldingItBack(t *tes
 	recPath, rawPath := filepath.Join(cache, recordingMarker), filepath.Join(cache, "raw.jsonl")
 	writeRecordingState(t, recPath, session.RecordingState{AgentID: "OxStateUnreadable", AdapterName: "claude-code", WatchMode: "tail",
 		WorkspacePath: repo, SessionPath: cache, SessionFile: transcript, SourceOffset: int64(len(captured)), StoodInRepo: true})
-	require.NoError(t, os.Chmod(recPath, 0o000))
-	t.Cleanup(func() { _ = os.Chmod(recPath, 0o600) })
-	restore := func() { _ = os.Chmod(recPath, 0o600) }
+	// a directory where the state file is expected fails the read on every
+	// platform; chmod 0o000 would not on Windows, nor for root
+	aside := recPath + ".aside"
+	require.NoError(t, os.Rename(recPath, aside))
+	require.NoError(t, os.Mkdir(recPath, 0o700))
+	var restored sync.Once
+	restore := func() {
+		restored.Do(func() {
+			_ = os.Remove(recPath)
+			_ = os.Rename(aside, recPath)
+		})
+	}
+	t.Cleanup(restore)
 
 	rw, err := session.NewRawWriter(rawPath, repo)
 	require.NoError(t, err)
