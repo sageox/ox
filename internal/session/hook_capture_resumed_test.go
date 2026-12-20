@@ -100,28 +100,41 @@ func boundSourceOf(t *testing.T, projectRoot string, state *RecordingState) stri
 
 // A conversation begun in another folder and resumed in this repo holds that
 // folder's turns ahead of the recording. The first hook to read its transcript
-// starts the recording where it began, whether a lookup found the transcript
-// (told when the recording began) or the recording was named it at its start:
-// the start is kept on the recording, and the hook binds, reads and checks the
-// transcript from there. Failure prevented (seen 2026-12-04): every hook
-// refused the transcript as "cwd outside repo".
+// starts the recording where it began, whether the hook named the transcript,
+// a lookup found it (told when the recording began), or the recording was
+// named it at its start: the start is kept on the recording, and the hook
+// binds, reads and checks the transcript from there. Failure prevented (seen
+// 2026-12-04): every hook refused the transcript as "cwd outside repo".
 func TestHookStartsAResumedTranscriptWhereItsRecordingBegan(t *testing.T) {
-	for name, known := range map[string]int{"found by the hook's lookup": transcriptUnknown, "named when the recording started": transcriptNamed} {
+	tests := map[string]struct {
+		known       int
+		hookSession string // the session the hook's stdin names
+		lookup      bool
+	}{
+		// the hook names the recording's own session's transcript: it is read
+		// as named, with no lookup
+		"named by the hook":                {known: transcriptUnknown, hookSession: resumedNativeID},
+		"found by the hook's lookup":       {known: transcriptUnknown, lookup: true},
+		"named when the recording started": {known: transcriptNamed, hookSession: resumedNativeID},
+	}
+	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			adapter := &titleReplayAdapter{name: "claude-code"}
-			projectRoot, state, transcript, start := resumedHookRecording(t, adapter, known)
+			projectRoot, state, transcript, start := resumedHookRecording(t, adapter, tt.known)
 			adapter.rediscov = transcript
 			appendResumedTurn(t, projectRoot, state, transcript, start, adapter)
 
 			capture, err := CaptureHookEntries(t.Context(), projectRoot, "OxResumed", state.SessionPath, state.SessionID,
-				HookCaptureOptions{Transcript: &HookTranscript{Path: transcript, SessionID: resumedNativeID}})
+				HookCaptureOptions{Transcript: &HookTranscript{Path: transcript, SessionID: tt.hookSession}})
 			require.NoError(t, err)
 			require.Equal(t, HookStatusOK, capture.Status)
 			assert.Equal(t, start, capture.FromOffset, "read from where the recording began")
 			assert.Equal(t, 1, capture.Entries)
-			if known == transcriptUnknown {
+			if tt.lookup {
 				require.Len(t, adapter.lookups, 1)
 				assert.True(t, adapter.lookups[0].StartedAt.Equal(state.StartedAt), "the lookup judges the transcript from where the recording began")
+			} else {
+				assert.Empty(t, adapter.lookups, "a transcript the hook named for this session needs no lookup")
 			}
 			assert.Equal(t, canonicalPath(transcript), boundSourceOf(t, projectRoot, state), "bound for the daemon's catch-up")
 

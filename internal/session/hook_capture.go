@@ -299,13 +299,23 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 		if repoRoot == "" {
 			repoRoot = projectRoot
 		}
-		sf, findErr := adapter.FindSessionFile(adapters.SessionLookup{
-			RepoRoot:       repoRoot,
-			AgentID:        agentID,
-			AgentSessionID: state.AgentSessionID,
-			Since:          state.StartedAt.Add(-5 * time.Minute),
-			StartedAt:      state.StartedAt,
-		})
+		// The hook names this session's transcript itself. Read, it is checked
+		// below like any other, so one whose session began outside the repo is
+		// held back with a warning that says how much was not captured; the
+		// lookup would refuse it at Info, on every hook, and say nothing more.
+		sf, findErr := "", error(nil)
+		if claudeCode {
+			sf = hookTranscriptFor(state, opts.Transcript)
+		}
+		if sf == "" {
+			sf, findErr = adapter.FindSessionFile(adapters.SessionLookup{
+				RepoRoot:       repoRoot,
+				AgentID:        agentID,
+				AgentSessionID: state.AgentSessionID,
+				Since:          state.StartedAt.Add(-5 * time.Minute),
+				StartedAt:      state.StartedAt,
+			})
+		}
 		if findErr == nil && sf == "" || errors.Is(findErr, adapters.ErrSessionNotFound) {
 			slog.Info("hook: session file not found", "agentID", agentID, "adapter", state.AdapterName, "repo", repoRoot, "err", findErr)
 			markStatus("session-file-not-found")
@@ -489,6 +499,7 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 		markStatus("no-new-entries")
 		return result, nil
 	}
+	var report claudesource.Report
 	if claudeCode {
 		repoRoot := state.WorkspacePath
 		if repoRoot == "" {
@@ -497,8 +508,10 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 		// Only the newly read records can be appended by this capture. Require
 		// ownership on each captured turn; finalization rechecks the whole file.
 		// only this recording's own turns, from where it began, can vouch that
-		// the session stood in the repo before this read
-		report, err := claudesource.ValidateReadReport(state.SessionFile, repoRoot, state.AgentSessionID, state.StartOffset, readOffset, false, sourceSnapshot)
+		// the session stood in the repo before this read, or the recording's
+		// proof that they did, kept from a transcript since truncated
+		report, err = claudesource.ValidateReadReport(state.SessionFile, repoRoot, state.AgentSessionID,
+			claudesource.Recording{Start: checked.StartOffset, StoodInRepo: state.StoodInRepo}, readOffset, false, sourceSnapshot)
 		if err == nil && report.OutsideRepo > 0 {
 			// captured, not refused: the session began in the repo, so a later cd
 			// to a folder of no project is its own turn. Said once per read, so a
@@ -575,6 +588,7 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 		if err := UpdateRecordingStateForAgent(projectRoot, agentID, func(s *RecordingState) {
 			s.SourceOffset = newOffset
 			s.CursorMark = cursorMark
+			s.StoodInRepo = s.StoodInRepo || report.StoodInRepo
 			if opts.MarkStatus != nil {
 				opts.MarkStatus(s, "no-entries-after-filter")
 			}
@@ -630,6 +644,9 @@ func CaptureHookEntries(ctx context.Context, projectRoot, agentID, expectedSessi
 	if reconciling {
 		writer.ReconcileCompactedTail(*reconcileAfter)
 		writer.SetReconcileContext(readEntries)
+	}
+	if report.StoodInRepo {
+		writer.MarkStoodInRepo()
 	}
 	batch, appendErr := writer.AppendRecordingBatch(filepath.Join(state.SessionPath, ".recording.json"), sessionEntries, newOffset, atRead)
 	closeErr := writer.Close()
@@ -789,6 +806,35 @@ func bindHookTranscript(ctx context.Context, state *RecordingState, repoRoot str
 		return
 	}
 	slog.InfoContext(ctx, "session_source_bound", append(ids, "transcript", source, "previous", entry.Source)...)
+}
+
+// hookTranscriptFor is the transcript a Claude Code hook named for the
+// recording's own session (its stdin's transcript_path and session_id), or ""
+// when the hook named another session's, none, or one outside Claude Code's
+// root: discovery then falls back to the lookup. The file must be named for
+// the session, as Claude Code names it, or the ownership check would refuse
+// it for the name alone. It is kept as the hook named it, as the lookup
+// returns one: later checks of the path against Claude Code's root
+// (SafeSessionFilePath) compare it with the home it is under.
+func hookTranscriptFor(state *RecordingState, t *HookTranscript) string {
+	if t == nil || !filepath.IsAbs(t.Path) || state.AgentSessionID == "" || t.SessionID != state.AgentSessionID {
+		return ""
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	source, err := adapters.SafeSessionFilePath("claude-code", t.Path, home)
+	want := state.AgentSessionID + ".jsonl"
+	if err != nil || filepath.Base(source) != want || filepath.Base(t.Path) != want {
+		return ""
+	}
+	// one Claude Code has not written yet is left to the lookup, which waits
+	// for it; bound, a missing transcript would be sent to rediscovery instead
+	if info, err := os.Stat(source); err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	return filepath.Clean(t.Path)
 }
 
 // rawNeedsHeader reports whether raw.jsonl has no content yet, so its header

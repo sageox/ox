@@ -64,6 +64,9 @@ type RawWriter struct {
 	// placeErr is why the recording cannot be placed against (a transcript
 	// DecideEntriesFor could not read): every entry decided after it fails.
 	placeErr error
+	// stoodInRepo, set by MarkStoodInRepo, is committed to the recording with
+	// the next batch's cursor (RecordingState.StoodInRepo).
+	stoodInRepo bool
 	// reconcileAfter, set by ReconcileCompactedTail, is the newest captured
 	// turn's own time: a transcript read whole after it was compacted below
 	// the capture cursor holds nothing new up to it.
@@ -92,6 +95,14 @@ type RawWriter struct {
 // leaves a gap (unplaceable_after_compaction). Titles are decided as always.
 func (w *RawWriter) ReconcileCompactedTail(capturedThrough time.Time) {
 	w.reconcileAfter, w.reconcileTies, w.reconcileCalls, w.reconcileClaims = &capturedThrough, nil, reconcileCallState{}, nil
+}
+
+// MarkStoodInRepo has the next batch commit, with its cursor, that the
+// recording stood in the repo: its caller's ownership check of the read
+// showed it (claudesource.Report.StoodInRepo). Committed with the cursor, it
+// covers exactly the turns the recording has read.
+func (w *RawWriter) MarkStoodInRepo() {
+	w.stoodInRepo = true
 }
 
 // EndReconcile returns a writer that reconciled one read (a watcher's
@@ -356,6 +367,26 @@ func (w *RawWriter) replayPlace(e SessionEntry) (Placement, error) {
 		p = Place(w.recording, e)
 	}
 	return w.fence.place(e, p), nil
+}
+
+// WriteReplayedRaw writes data, the line of a turn read in a replay
+// DecideEntriesFor decided, as WriteRaw does, unless the turn was taken inside
+// another project: that one is passed over as live capture passes it (read,
+// never written), so a stop that rebuilds a recording from its transcript
+// cannot write what capture kept out. It reports whether it wrote the line.
+func (w *RawWriter) WriteReplayedRaw(entry SessionEntry, data map[string]any) (bool, error) {
+	wrote := false
+	err := w.withAppendLock(func() error {
+		if w.placeErr != nil {
+			return w.placeErr
+		}
+		if p := w.fence.place(entry, Recorded); p != Recorded {
+			return w.passOver(entry, p)
+		}
+		wrote = true
+		return w.writeRaw(data)
+	})
+	return wrote, err
 }
 
 // SkipEntry passes over an entry its recording does not capture (masked by a
@@ -1218,7 +1249,7 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 			// never written, so Claude Code rewriting it unchanged later does
 			// not publish it either. Only a title that then changes is.
 			line := TitleLine(entries[i])
-			hidden := suspended || OutsideRecording(state, entries[i])
+			hidden := suspended || OutsideRecording(state, entries[i]) || fence.place(entries[i], Recorded) != Recorded
 			wrote, err := w.putTitle(line, titleDecision{seen: &state.LastTitleSHA256, hidden: hidden})
 			if err != nil {
 				return err
@@ -1239,6 +1270,7 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 		state.SourceOffset = newOffset
 		state.CursorMark = cursorMark
 		state.EntryCount += written
+		state.StoodInRepo = state.StoodInRepo || w.stoodInRepo
 		return nil
 	})
 	if err != nil {

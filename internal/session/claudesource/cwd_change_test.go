@@ -161,7 +161,7 @@ func TestCwdChangesNeverStopCaptureOnceTheSessionStoodInTheRepo(t *testing.T) {
 				check("ValidateFrom", k, !seq[k].owned, ValidateFrom(path, root, id, offset))
 				check("ValidateRecorded", k, !seq[k].owned, ValidateRecorded(path, root, id, offset, snapshot))
 				// the recording began at the top; a hook reads on from record k
-				check("ValidateRead", k, k < firstOwned, ValidateRead(path, root, id, 0, offset, offset == 0, snapshot))
+				check("ValidateRead", k, k < firstOwned, ValidateRead(path, root, id, Recording{}, offset, offset == 0, snapshot))
 			}
 
 			// another project's records are exactly the ones capture passes over
@@ -180,7 +180,7 @@ func TestCwdChangesNeverStopCaptureOnceTheSessionStoodInTheRepo(t *testing.T) {
 
 			// every turn outside the repo that capture keeps is counted
 			if firstOwned == 0 {
-				report, err := ValidateReadReport(path, root, id, 0, 0, true, snapshot)
+				report, err := ValidateReadReport(path, root, id, Recording{}, 0, true, snapshot)
 				if err != nil {
 					t.Fatalf("whole-file read: %v", err)
 				}
@@ -223,13 +223,13 @@ func TestStoodInRepoBeforeLooksOnlyAtTheRecordingsOwnTurns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateRead(path, root, id, 0, cursor, false, snapshot); err != nil {
+	if err := ValidateRead(path, root, id, Recording{}, cursor, false, snapshot); err != nil {
 		t.Fatalf("a read from deep in a recording that began in the repo: %v", err)
 	}
 	// a later recording of the same conversation began outside the repo: the
 	// earlier recording's turn in the repo vouches for nothing it reads
 	start := int64(len(first))
-	if err := ValidateRead(path, root, id, start, cursor, false, snapshot); !errors.Is(err, ErrUntrustedSource) {
+	if err := ValidateRead(path, root, id, Recording{Start: start}, cursor, false, snapshot); !errors.Is(err, ErrUntrustedSource) {
 		t.Fatalf("a recording begun outside the repo borrowed an earlier recording's turn: %v", err)
 	}
 	if err := ValidateFrom(path, root, id, cursor); !errors.Is(err, ErrUntrustedSource) {

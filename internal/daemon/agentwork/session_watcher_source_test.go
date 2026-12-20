@@ -14,6 +14,7 @@ import (
 	"github.com/sageox/ox/internal/paths"
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
+	"github.com/sageox/ox/internal/session/claudesource"
 	"github.com/sageox/ox/pkg/adapterruntime"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,7 +30,10 @@ func TestValidateWatcherSource_CodexRepository(t *testing.T) {
 	for _, cwd := range []string{repo, subdir, foreign} {
 		header := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":\"thread\",\"cwd\":%q}}\n", cwd)
 		require.NoError(t, os.WriteFile(path, []byte(header), 0o600))
-		for _, err := range []error{validateWatcherSource(aw, 0), validateWatcherSource(aw, int64(len(header))), validateWatcherSourceFrom(aw, int64(len(header)), nil)} {
+		for _, err := range []error{validateWatcherSource(aw, 0), validateWatcherSource(aw, int64(len(header))), func() error {
+			_, err := validateWatcherSourceFrom(aw, claudesource.Recording{}, int64(len(header)), nil)
+			return err
+		}()} {
 			if cwd != foreign {
 				require.NoError(t, err)
 			} else {

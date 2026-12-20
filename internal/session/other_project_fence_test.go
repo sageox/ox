@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -105,6 +106,24 @@ func TestAnotherProjectsTurnsAreNeverWritten(t *testing.T) {
 		require.Equal(t, len(want), strings.Count(string(data), `"turn `))
 	})
 
+	t.Run("a stop that rebuilds the recording from its transcript", func(t *testing.T) {
+		t.Parallel()
+		store, err := NewStore(t.TempDir())
+		require.NoError(t, err)
+		w, err := store.CreateRawForProject("rebuilt", repo)
+		require.NoError(t, err)
+		replayed := state
+		require.NoError(t, w.DecideEntriesFor(&replayed, "", entries, CheckTranscript(&replayed)))
+		for _, e := range entries { // as the stop's rebuild writes each turn
+			require.NoError(t, w.WriteReplayed(e, map[string]any{"type": string(e.Type), "content": e.Content}))
+		}
+		require.NoError(t, w.Close())
+		require.Equal(t, len(want), w.Count(), "a turn passed over takes no sequence number")
+		data, err := os.ReadFile(w.FilePath())
+		require.NoError(t, err)
+		requireOnly(t, string(data))
+	})
+
 	t.Run("a recording that does not name its repo is fenced by its writer's", func(t *testing.T) {
 		t.Parallel()
 		unnamed := state
@@ -126,4 +145,76 @@ func loadFixtureState(t *testing.T, statePath string) *RecordingState {
 	state, err := ParseRecordingState(statePath, data)
 	require.NoError(t, err)
 	return state
+}
+
+// Failure prevented: Claude Code revises the session's title while it stands
+// in another project. The title names that project's work, and it reached this
+// repo's Ledger through the live batch or a replay although the turns around it
+// were passed over. A title revised back in the repo is still written.
+func TestATitleRevisedInAnotherProjectIsNeverWritten(t *testing.T) {
+	t.Parallel()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	repo, other := filepath.Join(root, "repo"), filepath.Join(root, "other")
+	writeOxConfig(t, repo)
+	writeOxConfig(t, other)
+	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	var body []byte
+	var entries []Entry
+	turn := func(cwd, text string) {
+		start := int64(len(body))
+		body = fmt.Appendf(body, "{\"type\":\"user\",\"sessionId\":\"s\",\"cwd\":%q,\"message\":{\"role\":\"user\",\"content\":%q}}\n", cwd, text)
+		at = at.Add(time.Second)
+		entries = append(entries, Entry{Type: EntryTypeUser, Timestamp: at, Content: text, SourceStart: start, SourceEnd: int64(len(body))})
+	}
+	title := func(text string) {
+		start := int64(len(body))
+		body = fmt.Appendf(body, "{\"type\":\"ai-title\",\"aiTitle\":%q,\"sessionId\":\"s\"}\n", text)
+		entries = append(entries, Entry{Type: EntryTypeTitle, Timestamp: at, Content: text, SourceStart: start, SourceEnd: int64(len(body))})
+	}
+	turn(repo, "turn 0")
+	turn(other, "turn 1")
+	title("Other project title")
+	turn(repo, "turn 2")
+	title("Repo title")
+	source := filepath.Join(root, "s.jsonl")
+	require.NoError(t, os.WriteFile(source, body, 0o600))
+	size := int64(len(body))
+	state := RecordingState{CommandRedactionVersion: 1, AdapterName: "claude-code", SessionFile: source, WorkspacePath: repo}
+	requireTitles := func(t *testing.T, written string) {
+		t.Helper()
+		require.NotContains(t, written, "Other project title", "a title revised in another project was written")
+		require.Contains(t, written, "Repo title", "a title revised back in the repo was not written")
+	}
+
+	t.Run("live batch", func(t *testing.T) {
+		t.Parallel()
+		raw, statePath := writeAppendFixture(t, state)
+		requireTitles(t, string(writeTitleBatch(t, raw, statePath, "", size, entries...).Bytes))
+	})
+
+	t.Run("a read that opens on the title", func(t *testing.T) {
+		t.Parallel()
+		opening := state
+		opening.SourceOffset = entries[2].SourceStart // the read before ended on another project's turn
+		raw, statePath := writeAppendFixture(t, opening)
+		requireTitles(t, string(writeTitleBatch(t, raw, statePath, "", size, entries[2:]...).Bytes))
+	})
+
+	t.Run("replay from the start", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "raw.jsonl")
+		w, err := NewRawWriter(path, "")
+		require.NoError(t, err)
+		replayed := state
+		require.NoError(t, w.DecideEntriesFor(&replayed, "", entries, CheckTranscript(&replayed)))
+		for i := range entries {
+			e := entries[i]
+			require.NoError(t, w.WriteEntry(&e))
+		}
+		require.NoError(t, w.Close())
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		requireTitles(t, string(data))
+	})
 }

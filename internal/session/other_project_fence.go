@@ -64,19 +64,20 @@ func readOtherProjectFence(state *RecordingState, projectRoot string, entries []
 }
 
 // place is p, unless e was written in one of the fence's records: then it is
-// OffTheRecord, passed over like a paused turn. One with no position, read
-// beside such records, may be one of them: Unplaceable, so its loss is
-// declared with a gap line. Titles are decided by the title rules alone.
+// OffTheRecord, passed over like a paused turn. A title too: one revised while
+// the session stood in another project names that project's work, so it is
+// seen, never written. A turn with no position, read beside such records, may
+// be one of them: Unplaceable, so its loss is declared with a gap line.
 func (f otherProjectFence) place(e SessionEntry, p Placement) Placement {
-	if p != Recorded || len(f.records) == 0 || e.Type == SessionEntryTypeTitle {
+	if p != Recorded || len(f.records) == 0 {
 		return p
 	}
 	start, placed := e.sourceStart()
 	switch {
-	case !placed:
-		return Unplaceable
-	case f.records[start]:
+	case placed && f.records[start]:
 		return OffTheRecord
+	case !placed && e.Type != SessionEntryTypeTitle:
+		return Unplaceable
 	}
 	return p
 }

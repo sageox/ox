@@ -138,7 +138,7 @@ func TestValidateSharedNotesFolderVisit(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					report, err := ValidateReadReport(path, root, id, 0, 0, true, snapshot)
+					report, err := ValidateReadReport(path, root, id, Recording{}, 0, true, snapshot)
 					if err != nil {
 						t.Fatalf("Validate(root=%s): a visit after the session began in the repo must not reject it: %v", root, err)
 					}

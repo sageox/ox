@@ -304,6 +304,33 @@ func (w *SessionWriter) WriteRaw(data map[string]any) error {
 	return nil
 }
 
+// WriteReplayed writes data, the line of a turn read in a replay the writer
+// decides (DecideEntriesFor), as WriteRaw does, unless the recording never
+// captured it: a turn taken inside another project is passed over
+// (RawWriter.WriteReplayedRaw) and takes no sequence number.
+func (w *SessionWriter) WriteReplayed(entry SessionEntry, data map[string]any) error {
+	if data == nil {
+		return ErrNilData
+	}
+	if _, ok := data["timestamp"]; !ok {
+		data["timestamp"] = time.Now()
+	}
+	if _, ok := data["seq"]; !ok {
+		data["seq"] = w.count
+	}
+	if _, ok := data["eid"]; !ok {
+		data["eid"] = GenerateEntryID()
+	}
+	wrote, err := w.raw.WriteReplayedRaw(entry, data)
+	if err != nil {
+		return fmt.Errorf("write replayed entry seq=%d file=%s: %w", w.count, w.filePath, err)
+	}
+	if wrote {
+		w.count++
+	}
+	return nil
+}
+
 // DecideEntriesFor makes the writer decide entries as state's recording would
 // (RawWriter.DecideEntriesFor): for a writer rebuilding that recording from
 // the agent's transcript.

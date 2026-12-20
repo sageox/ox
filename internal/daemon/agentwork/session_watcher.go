@@ -82,9 +82,11 @@ type activeWatcher struct {
 	ledgerPath  string
 	startOffset int64 // byte offset in source file to resume from (0 for fresh start)
 	startedAt   time.Time
-	// recordingStart is where the recording began in the source file, from its
-	// state: only its own turns from there can vouch for a later read. Set and
-	// read by the watcher's goroutine alone.
+	// recordingStart is where the recording began in the source file, as its
+	// state last said: only its own turns from there can vouch for a later
+	// read. Each read takes it from the state afresh (watcherReadFrom), since
+	// a compaction the commit rebased moves it; this is the fallback when the
+	// state cannot be read. Set and read by the watcher's goroutine alone.
 	recordingStart int64
 }
 
@@ -501,7 +503,7 @@ func (m *SessionWatcherManager) runWatcher(
 		// A restarted watcher may inherit an unverified cached path/offset. Check
 		// its entire source once before trusting only appended ranges in this run.
 		aw.recordingStart = state.StartOffset
-		if err := validateWatcherSource(aw, state.StartOffset); err != nil {
+		if err := validateWatcherRecording(aw, state); err != nil {
 			m.rejectWatcherSource(aw, err)
 			return nil
 		}
@@ -568,7 +570,8 @@ func (m *SessionWatcherManager) runWatcher(
 				m.logger.Warn("catch-up read failed; continuing from the persisted offset",
 					"session", aw.sessionName, "offset", cursor, "error", readErr)
 			case len(entries) > 0:
-				if err := validateWatcherSourceFrom(aw, plan.from, sourceSnapshot); err != nil {
+				report, err := validateWatcherSourceFrom(aw, plan.recording, plan.from, sourceSnapshot)
+				if err != nil {
 					m.rejectWatcherSource(aw, err)
 					if errors.Is(err, claudesource.ErrUntrustedSource) || errors.Is(err, adapterruntime.ErrUnboundSource) {
 						return nil
@@ -585,6 +588,9 @@ func (m *SessionWatcherManager) runWatcher(
 				if plan.reconcileAfter != nil {
 					rw.ReconcileCompactedTail(*plan.reconcileAfter)
 					rw.SetReconcileContext(entries)
+				}
+				if report.StoodInRepo {
+					rw.MarkStoodInRepo()
 				}
 				writeErr := m.appendBatch(aw, rw, converted, newOffset, atRead)
 				rw.EndReconcile()
@@ -693,6 +699,23 @@ func (m *SessionWatcherManager) rejectWatcherSource(aw *activeWatcher, err error
 	}
 }
 
+// validateWatcherRecording checks what the recording on disk can have
+// captured (validateWatcherSource). One already shown to have stood in the
+// repo (RecordingState.StoodInRepo) is checked as its reads are, so a
+// transcript truncated since cannot hold it back for a later turn outside the
+// repo that no byte left can vouch for.
+func validateWatcherRecording(aw *activeWatcher, state *session.RecordingState) error {
+	if aw.adapterName != "claude-code" || !state.StoodInRepo {
+		return validateWatcherSource(aw, state.StartOffset)
+	}
+	snapshot, err := claudesource.Snapshot(aw.sessionFile)
+	if err != nil {
+		return err
+	}
+	_, err = validateWatcherSourceFrom(aw, claudesource.Recording{Start: state.StartOffset, StoodInRepo: true}, state.StartOffset, snapshot)
+	return err
+}
+
 // validateWatcherSource checks what the recording can have captured. Turns
 // before startOffset predate the recording and are never imported.
 func validateWatcherSource(aw *activeWatcher, startOffset int64) error {
@@ -708,14 +731,16 @@ func validateWatcherSource(aw *activeWatcher, startOffset int64) error {
 	return claudesource.Validate(aw.sessionFile, aw.projectRoot, "")
 }
 
-func validateWatcherSourceFrom(aw *activeWatcher, offset int64, snapshot os.FileInfo) error {
+// validateWatcherSourceFrom checks a read from offset of the recording rec
+// describes, as the read plan took it from the recording's state.
+func validateWatcherSourceFrom(aw *activeWatcher, rec claudesource.Recording, offset int64, snapshot os.FileInfo) (claudesource.Report, error) {
 	if err := adapterruntime.ValidateSessionSource(adapters.CanonicalAdapterName(aw.adapterName), aw.sessionFile, aw.nativeID, aw.projectRoot); err != nil {
-		return err
+		return claudesource.Report{}, err
 	}
 	if aw.adapterName != "claude-code" {
-		return nil
+		return claudesource.Report{}, nil
 	}
-	return claudesource.ValidateRead(aw.sessionFile, aw.projectRoot, "", aw.recordingStart, offset, false, snapshot)
+	return claudesource.ValidateReadReport(aw.sessionFile, aw.projectRoot, "", rec, offset, false, snapshot)
 }
 
 // pollInterval is how often a session is re-read to advance its resume cursor.
@@ -810,7 +835,8 @@ func (m *SessionWatcherManager) pollSession(
 			// stalled cannot be written over a good one
 			continue
 		}
-		if err := validateWatcherSourceFrom(aw, readFrom, sourceSnapshot); err != nil {
+		report, err := validateWatcherSourceFrom(aw, plan.recording, readFrom, sourceSnapshot)
+		if err != nil {
 			if errors.Is(err, claudesource.ErrUntrustedSource) || errors.Is(err, adapterruntime.ErrUnboundSource) {
 				m.rejectWatcherSource(aw, err)
 				return
@@ -844,6 +870,9 @@ func (m *SessionWatcherManager) pollSession(
 		if plan.reconcileAfter != nil {
 			rw.ReconcileCompactedTail(*plan.reconcileAfter)
 			rw.SetReconcileContext(entries)
+		}
+		if report.StoodInRepo {
+			rw.MarkStoodInRepo()
 		}
 		writeErr := m.appendBatch(aw, rw, converted, newOffset, atRead)
 		rw.EndReconcile()
@@ -916,14 +945,21 @@ type watcherRead struct {
 	atRead         session.TranscriptCheck
 	from           int64
 	reconcileAfter *time.Time
+	// recording is what the read's ownership check knows of the recording,
+	// taken from its state with the cursor: where it began, which a commit
+	// that reconciled a compaction moved to the top of the new transcript,
+	// and whether it already stood in the repo.
+	recording claudesource.Recording
 }
 
 func watcherReadFrom(aw *activeWatcher, cursor int64) (watcherRead, error) {
-	read := watcherRead{from: cursor}
+	read := watcherRead{from: cursor, recording: claudesource.Recording{Start: aw.recordingStart}}
 	state, err := session.ReadRecordingStateFile(aw.cachePath)
 	if err != nil || state == nil {
 		return read, nil // untaken: the commit counts it as changed wherever a position is untrusted
 	}
+	aw.recordingStart = state.StartOffset
+	read.recording = claudesource.Recording{Start: state.StartOffset, StoodInRepo: state.StoodInRepo}
 	read.startedAt = state.CodexTailStart()
 	after, err := session.ReconcileMovedCursor(state, filepath.Join(aw.cachePath, "raw.jsonl"))
 	if err != nil {
@@ -936,6 +972,7 @@ func watcherReadFrom(aw *activeWatcher, cursor int64) (watcherRead, error) {
 	rebased := *state
 	rebased.SourceOffset, rebased.StartOffset = 0, 0
 	read.atRead, read.from, read.reconcileAfter = session.CheckTranscript(&rebased), 0, after
+	read.recording.Start = 0 // read whole, as the commit rebases it
 	return read, nil
 }
 
