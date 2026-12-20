@@ -792,7 +792,8 @@ func bindHookTranscript(ctx context.Context, state *RecordingState, repoRoot str
 	if RecordingStartedBoundary(state) && canonicalPath(state.SessionFile) == canonicalPath(source) {
 		var snapshot os.FileInfo
 		if snapshot, err = claudesource.Snapshot(source); err == nil {
-			err = claudesource.ValidateRecorded(source, repoRoot, t.SessionID, state.StartOffset, snapshot)
+			rec := claudesource.Recording{Start: state.StartOffset, StoodInRepo: state.StoodInRepo}
+			err = claudesource.ValidateRecorded(source, repoRoot, t.SessionID, rec, snapshot)
 		}
 	} else {
 		err = claudesource.ValidateStartedAt(source, repoRoot, t.SessionID, state.StartedAt)

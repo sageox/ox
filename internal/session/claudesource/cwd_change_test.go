@@ -159,7 +159,7 @@ func TestCwdChangesNeverStopCaptureOnceTheSessionStoodInTheRepo(t *testing.T) {
 			for k, offset := range offsets {
 				// the recording began at record k: only its own records vouch
 				check("ValidateFrom", k, !seq[k].owned, ValidateFrom(path, root, id, offset))
-				check("ValidateRecorded", k, !seq[k].owned, ValidateRecorded(path, root, id, offset, snapshot))
+				check("ValidateRecorded", k, !seq[k].owned, ValidateRecorded(path, root, id, Recording{Start: offset}, snapshot))
 				// the recording began at the top; a hook reads on from record k
 				check("ValidateRead", k, k < firstOwned, ValidateRead(path, root, id, Recording{}, offset, offset == 0, snapshot))
 			}
@@ -254,7 +254,7 @@ func TestReleaseHasNoAllowanceForALaterCd(t *testing.T) {
 		if err := ValidateRecordedForRelease(path, root, id, 0, snapshot); !errors.Is(err, ErrUntrustedSource) {
 			t.Errorf("a release of a session that cd'd to %s: got %v, want it refused", where, err)
 		}
-		if err := ValidateRecorded(path, root, id, 0, snapshot); err != nil {
+		if err := ValidateRecorded(path, root, id, Recording{}, snapshot); err != nil {
 			t.Errorf("capture of a session that cd'd to %s: %v", where, err)
 		}
 	}

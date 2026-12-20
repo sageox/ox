@@ -44,7 +44,10 @@ func TestReleaseNeverPublishesATurnOutsideTheRepo(t *testing.T) {
 	plainClone := mkdirAll(t, filepath.Join(repo, ".context", "tmp", "plain-clone"))
 	git(t, plainClone, "init", "-q")
 	otherWorktree := mkdirAll(t, filepath.Join(repo, ".context", "tmp", "other-worktree"))
-	writeFile(t, filepath.Join(otherWorktree, ".git"), "gitdir: "+filepath.Join(outer, "other", ".git", "worktrees", "wt")+"\n")
+	// its git dir exists, so the case is refused by the ownership check itself,
+	// not by a gitlink to nowhere
+	otherGitdir := mkdirAll(t, filepath.Join(outer, "other", ".git", "worktrees", "wt"))
+	writeFile(t, filepath.Join(otherWorktree, ".git"), "gitdir: "+otherGitdir+"\n")
 	checkoutBeside := mkdirAll(t, filepath.Join(outer, "other-checkout"))
 	git(t, checkoutBeside, "init", "-q")
 

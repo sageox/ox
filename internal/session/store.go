@@ -307,10 +307,13 @@ func (w *SessionWriter) WriteRaw(data map[string]any) error {
 // WriteReplayed writes data, the line of a turn read in a replay the writer
 // decides (DecideEntriesFor), as WriteRaw does, unless the recording never
 // captured it: a turn taken inside another project is passed over
-// (RawWriter.WriteReplayedRaw) and takes no sequence number.
-func (w *SessionWriter) WriteReplayed(entry SessionEntry, data map[string]any) error {
+// (RawWriter.WriteReplayedRaw) and takes no sequence number. It reports
+// whether it wrote the line: whatever the caller derives from the turns (a
+// summary, a count) must come from the written ones only, or a turn passed
+// over here still reaches the Ledger through it.
+func (w *SessionWriter) WriteReplayed(entry SessionEntry, data map[string]any) (bool, error) {
 	if data == nil {
-		return ErrNilData
+		return false, ErrNilData
 	}
 	if _, ok := data["timestamp"]; !ok {
 		data["timestamp"] = time.Now()
@@ -323,12 +326,12 @@ func (w *SessionWriter) WriteReplayed(entry SessionEntry, data map[string]any) e
 	}
 	wrote, err := w.raw.WriteReplayedRaw(entry, data)
 	if err != nil {
-		return fmt.Errorf("write replayed entry seq=%d file=%s: %w", w.count, w.filePath, err)
+		return false, fmt.Errorf("write replayed entry seq=%d file=%s: %w", w.count, w.filePath, err)
 	}
 	if wrote {
 		w.count++
 	}
-	return nil
+	return wrote, nil
 }
 
 // DecideEntriesFor makes the writer decide entries as state's recording would

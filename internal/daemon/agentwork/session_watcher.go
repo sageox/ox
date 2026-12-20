@@ -552,7 +552,7 @@ func (m *SessionWatcherManager) runWatcher(
 			plan, planErr := watcherReadFrom(aw, cursor)
 			if planErr != nil {
 				// the poll loop below checks it again, and reads nothing from it
-				m.logger.Warn("catch-up deferred: the capture cursor could not be checked against the transcript",
+				m.logger.WarnContext(ctx, "catch-up deferred: the capture cursor could not be checked against the transcript",
 					"session", aw.sessionName, "offset", cursor, "error", planErr)
 				plan = watcherRead{from: -1}
 			}
@@ -817,7 +817,7 @@ func (m *SessionWatcherManager) pollSession(
 		if planErr != nil {
 			if !deferring {
 				deferring = true
-				m.logger.Warn("capture deferred: the capture cursor could not be checked against the transcript",
+				m.logger.WarnContext(ctx, "capture deferred: the capture cursor could not be checked against the transcript",
 					"session", aw.sessionName, "adapter", aw.adapterName, "offset", offset, "error", planErr)
 			}
 			continue
@@ -939,7 +939,8 @@ func (m *SessionWatcherManager) persistOffset(aw *activeWatcher, offset int64, e
 // under the persisted cursor (session.CursorMark), the newest captured turn's
 // time it is reconciled against, read whole from 0 (RawWriter
 // ReconcileCompactedTail). An error wraps session.ErrCaptureDeferred: the
-// cursor could not be checked, so nothing is read from it.
+// cursor, or a Claude recording's state, could not be checked, so nothing is
+// read from it.
 type watcherRead struct {
 	startedAt      time.Time
 	atRead         session.TranscriptCheck
@@ -955,6 +956,17 @@ type watcherRead struct {
 func watcherReadFrom(aw *activeWatcher, cursor int64) (watcherRead, error) {
 	read := watcherRead{from: cursor, recording: claudesource.Recording{Start: aw.recordingStart}}
 	state, err := session.ReadRecordingStateFile(aw.cachePath)
+	if (err != nil || state == nil) && aw.adapterName == "claude-code" {
+		// A Claude read is checked against the recording's proof that it stood
+		// in the repo (RecordingState.StoodInRepo). Checked without it, the
+		// session's next turn in a plain folder looks foreign and the whole
+		// recording is held back for a state read that failed for a moment.
+		// Wait for the state; a removed one ends the watcher (Cleanup).
+		if err == nil {
+			err = os.ErrNotExist
+		}
+		return read, fmt.Errorf("%w: recording state unavailable: %w", session.ErrCaptureDeferred, err)
+	}
 	if err != nil || state == nil {
 		return read, nil // untaken: the commit counts it as changed wherever a position is untrusted
 	}

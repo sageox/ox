@@ -9,10 +9,12 @@ package main
 import (
 	"errors"
 	"fmt"
+	"log"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/sageox/ox/internal/session/claudesource"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/sageox/ox/pkg/adapterruntime"
 )
@@ -134,6 +136,14 @@ func handleCapturePrior(p adapterprotocol.CapturePriorParams) (*adapterprotocol.
 	if err != nil {
 		return nil, fmt.Errorf("reading session: %w", err)
 	}
+	// the ownership check accepts a session that stood in the repo and later cd'd
+	// into another project; that project's turns are merged into this repo's
+	// recording through WriteRaw, past the raw writer's fence, so they are
+	// passed over here, by the same evidence live capture uses
+	entries, err = withoutOtherProjects(path, p.RepoRoot, entries)
+	if err != nil {
+		return nil, err
+	}
 
 	if len(entries) == 0 {
 		return nil, fmt.Errorf("no entries found in session")
@@ -152,4 +162,34 @@ func handleCapturePrior(p adapterprotocol.CapturePriorParams) (*adapterprotocol.
 		AgentType: adapterName,
 		SessionID: resolvedID,
 	}, nil
+}
+
+// withoutOtherProjects drops the entries written in a record of the transcript
+// at path that stood inside another project (claudesource.OtherProjectRecords).
+// A title rides with the place the session last stood, so one revised during
+// another project's work goes with it. Once any record is passed over, an entry
+// with no record position cannot be placed, so it is dropped too. A transcript
+// that cannot be judged right now is an error: history is never handed back
+// unfenced.
+func withoutOtherProjects(path, repoRoot string, entries []adapterprotocol.RawEntry) ([]adapterprotocol.RawEntry, error) {
+	var to int64
+	for _, e := range entries {
+		to = max(to, e.End)
+	}
+	records, err := claudesource.OtherProjectRecords(path, repoRoot, 0, to, false)
+	if err != nil {
+		return nil, fmt.Errorf("check the session for another project's turns: %w", err)
+	}
+	if len(records) == 0 {
+		return entries, nil
+	}
+	kept := make([]adapterprotocol.RawEntry, 0, len(entries))
+	for _, e := range entries {
+		if e.Start == nil || records[*e.Start] {
+			continue
+		}
+		kept = append(kept, e)
+	}
+	log.Printf("capture-prior: passed over another project's turns: entries_read=%d entries_skipped=%d records_skipped=%d", len(entries), len(entries)-len(kept), len(records))
+	return kept, nil
 }

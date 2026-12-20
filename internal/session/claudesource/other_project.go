@@ -56,9 +56,13 @@ func inOtherProject(repoRoot, cwd string, rule ownershipRule) bool {
 // session last stood: the newest record before it that has one, looked for
 // before from too (cwdBefore). A title revised during an excursion names that
 // project's work, so it is passed over with the excursion's turns. With no
-// such record behind it, the next record with a cwd decides; with none at
-// all, it is passed over: a lost title costs a name, a kept one could disclose
-// another project's work. A line that is not JSON names no place and is kept:
+// such record anywhere behind it, the next record with a cwd decides; with
+// none at all, or when the look behind gives up before the top of the file,
+// it is passed over: a lost title costs a name, a kept one could disclose
+// another project's work. The look behind runs only for such records at the
+// start of the read: a read that opens on a turn naming its own cwd never
+// depends on a folder the session left before it, which may since have become
+// impossible to look at. A line that is not JSON names no place and is kept:
 // every capture path has already refused a read whose turn lacks a valid cwd.
 // A cwd that cannot be judged right now is an error, as it is for the checks,
 // so the caller retries instead of keeping or dropping a turn it cannot place.
@@ -102,15 +106,38 @@ func OtherProjectRecords(path, repoRoot string, from, to int64, released bool) (
 	}
 	// where the session stands: placed once a record with a cwd is met
 	inOther, placed := false, false
-	if cwd, err := cwdBefore(f, from); err != nil {
-		return nil, fmt.Errorf("read Claude source: %w", err)
-	} else if cwd != "" {
-		if inOther, err = judge(cwd); err != nil {
-			return nil, err
-		}
-		placed = true
-	}
 	var unplaced []int64 // records with no cwd met before the session was placed
+	// placeOpening decides the records with no cwd that open the read, once one
+	// with a cwd is met (next says whether it is another project's; hasNext is
+	// false at the end of the read). Where the session stood before from
+	// decides; failing that, next does, but only when nothing at all came
+	// before: a look behind that gave up at its bound knows nothing of where
+	// the session stood, and a later turn in the repo must not vouch for them.
+	placeOpening := func(next, hasNext bool) error {
+		if len(unplaced) == 0 {
+			return nil
+		}
+		cwd, exhausted, err := cwdBefore(f, from)
+		if err != nil {
+			return fmt.Errorf("read Claude source: %w", err)
+		}
+		pass := true
+		switch {
+		case cwd != "":
+			if pass, err = judge(cwd); err != nil {
+				return err
+			}
+		case !exhausted && hasNext:
+			pass = next
+		}
+		if pass {
+			for _, s := range unplaced {
+				skip(s)
+			}
+		}
+		unplaced = nil
+		return nil
+	}
 	r := bufio.NewReaderSize(io.NewSectionReader(f, from, to-from), 64<<10)
 	for at := from; ; {
 		// no line cap: a line holding a screenshot can pass 1 MiB
@@ -126,13 +153,12 @@ func OtherProjectRecords(path, repoRoot string, from, to int64, released bool) (
 				if inOther, err = judge(meta.Cwd); err != nil {
 					return nil, err
 				}
-				placed = true
-				for _, s := range unplaced {
-					if inOther {
-						skip(s)
+				if !placed {
+					if err := placeOpening(inOther, true); err != nil {
+						return nil, err
 					}
+					placed = true
 				}
-				unplaced = nil
 				if inOther {
 					skip(start)
 				}
@@ -143,8 +169,8 @@ func OtherProjectRecords(path, repoRoot string, from, to int64, released bool) (
 			}
 		}
 		if errors.Is(readErr, io.EOF) {
-			for _, s := range unplaced {
-				skip(s)
+			if err := placeOpening(false, false); err != nil {
+				return nil, err
 			}
 			return skipped, nil
 		}
@@ -157,22 +183,28 @@ func OtherProjectRecords(path, repoRoot string, from, to int64, released bool) (
 // maxStandingLookBehind bounds how far before a read cwdBefore looks for the
 // session's last place. Claude Code stamps a cwd on every turn, so it is
 // almost always the record just before; 8 MiB still reaches past a turn
-// carrying pasted screenshots. Past it, the next record decides.
+// carrying pasted screenshots. Past it, where the session stood is unknown,
+// and the records that needed it are passed over (OtherProjectRecords).
 const maxStandingLookBehind = 8 << 20
 
 // cwdBefore returns the cwd of the newest record that ends at or before
-// offset, a record boundary, and has one; "" when none does within
-// maxStandingLookBehind bytes. It reads backward in growing steps, parsing
-// only whole lines that name a cwd.
-func cwdBefore(f io.ReaderAt, offset int64) (string, error) {
+// offset, a record boundary, and has one. With none, exhausted tells the two
+// reasons apart: false when the search reached the top of the file (nothing
+// before names a place), true when it gave up after maxStandingLookBehind
+// bytes (something before may, unread). It reads backward in growing steps,
+// parsing only whole lines that name a cwd.
+func cwdBefore(f io.ReaderAt, offset int64) (cwd string, exhausted bool, err error) {
 	step := int64(64 << 10)
 	var buf []byte // [pos, offset) minus the lines already looked at; whole lines but the first
-	for pos := offset; pos > 0 && offset-pos < maxStandingLookBehind; step *= 2 {
-		n := min(step, pos)
+	for pos := offset; pos > 0; step *= 2 {
+		if offset-pos >= maxStandingLookBehind {
+			return "", true, nil
+		}
+		n := min(step, pos, maxStandingLookBehind-(offset-pos))
 		pos -= n
 		chunk := make([]byte, n, n+int64(len(buf)))
 		if _, err := f.ReadAt(chunk, pos); err != nil {
-			return "", err
+			return "", false, err
 		}
 		buf = append(chunk, buf...)
 		for len(buf) > 0 {
@@ -187,11 +219,11 @@ func cwdBefore(f io.ReaderAt, offset int64) (string, error) {
 					Cwd string `json:"cwd"`
 				}
 				if json.Unmarshal(line, &meta) == nil && meta.Cwd != "" {
-					return meta.Cwd, nil
+					return meta.Cwd, false, nil
 				}
 			}
 			buf = buf[:i+1]
 		}
 	}
-	return "", nil
+	return "", false, nil
 }

@@ -458,10 +458,10 @@ func TestValidateRecordedIgnoresTurnsBeforeTheRecordingStarted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateRecorded(path, repo, id, 0, snapshot); !errors.Is(err, ErrUntrustedSource) {
+	if err := ValidateRecorded(path, repo, id, Recording{}, snapshot); !errors.Is(err, ErrUntrustedSource) {
 		t.Fatalf("a recording that began at the top of the file owns every turn in it: %v", err)
 	}
-	if err := ValidateRecorded(path, repo, id, int64(len(earlier)), snapshot); err != nil {
+	if err := ValidateRecorded(path, repo, id, Recording{Start: int64(len(earlier))}, snapshot); err != nil {
 		t.Fatalf("a directory visited before the recording began must not condemn it: %v", err)
 	}
 	// the recorded range itself is still checked: a recording whose first turn
@@ -475,7 +475,7 @@ func TestValidateRecordedIgnoresTurnsBeforeTheRecordingStarted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateRecorded(path, repo, id, int64(len(earlier)), snapshot); !errors.Is(err, ErrUntrustedSource) {
+	if err := ValidateRecorded(path, repo, id, Recording{Start: int64(len(earlier))}, snapshot); !errors.Is(err, ErrUntrustedSource) {
 		t.Fatalf("a recording that began outside the repo must still be refused: %v", err)
 	}
 	if err := os.WriteFile(path, []byte(earlier+recorded+later), 0o600); err != nil {
@@ -485,7 +485,7 @@ func TestValidateRecordedIgnoresTurnsBeforeTheRecordingStarted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateRecorded(path, repo, id, int64(len(earlier)), snapshot); err != nil {
+	if err := ValidateRecorded(path, repo, id, Recording{Start: int64(len(earlier))}, snapshot); err != nil {
 		t.Fatalf("a later cd out of the repo stopped capture: %v", err)
 	}
 }

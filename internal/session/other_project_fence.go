@@ -17,6 +17,11 @@ type otherProjectFence struct {
 	records map[int64]bool
 }
 
+// otherProjectRecords reads a transcript's other-project records. It is a
+// variable only so a test can replace the transcript during the read, which
+// the check after it (TranscriptCheck.stillRead) must catch.
+var otherProjectRecords = claudesource.OtherProjectRecords
+
 // readOtherProjectFence reads the fence for the records entries were read from,
 // in state's Claude transcript, judged as the recording is: a person's release
 // (ReleasedByCoworker) counts a clone nested in the repo that is no Ox project
@@ -56,7 +61,7 @@ func readOtherProjectFence(state *RecordingState, projectRoot string, entries []
 	if from < 0 {
 		return otherProjectFence{}, nil
 	}
-	records, err := claudesource.OtherProjectRecords(state.SessionFile, repoRoot, from, to, state.ReleasedByCoworker)
+	records, err := otherProjectRecords(state.SessionFile, repoRoot, from, to, state.ReleasedByCoworker)
 	if err != nil {
 		return otherProjectFence{}, fmt.Errorf("check the Claude transcript for another project's turns: %w", err)
 	}

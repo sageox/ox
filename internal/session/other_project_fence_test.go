@@ -120,7 +120,8 @@ func TestAnotherProjectsTurnsAreNeverWritten(t *testing.T) {
 		replayed := state
 		require.NoError(t, w.DecideEntriesFor(&replayed, "", entries, CheckTranscript(&replayed)))
 		for _, e := range entries { // as the stop's rebuild writes each turn
-			require.NoError(t, w.WriteReplayed(e, map[string]any{"type": string(e.Type), "content": e.Content}))
+			_, err := w.WriteReplayed(e, map[string]any{"type": string(e.Type), "content": e.Content})
+			require.NoError(t, err)
 		}
 		require.NoError(t, w.Close())
 		require.Equal(t, len(want), w.Count(), "a turn passed over takes no sequence number")

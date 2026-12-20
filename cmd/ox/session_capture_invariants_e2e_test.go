@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sageox/agentx"
+	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/lfs"
 	"github.com/sageox/ox/internal/session"
 	"github.com/stretchr/testify/assert"
@@ -97,6 +98,8 @@ type capInvSession struct {
 	transcript string
 	at         time.Time
 	turns      int
+	cwd        string   // where the session stands now: where Claude Code runs its hooks
+	idleHooks  int      // hooks that resolved to no project of this repo, so captured nothing
 	want       []string // turns that must be published, in order
 	never      []string // turns taken in another project
 }
@@ -116,6 +119,7 @@ func (s *capInvSession) turn(cwd string, published bool) {
 	text := fmt.Sprintf("E2E-TURN-%02d", s.turns)
 	role := [...]string{"assistant", "user"}[s.turns%2]
 	s.r.appendTo(s.transcript, s.r.turnIn(cwd, capInvNativeID, role, text, s.at))
+	s.cwd = cwd
 	if published {
 		s.want = append(s.want, text)
 	} else {
@@ -132,19 +136,39 @@ func (s *capInvSession) compact(cwd string) {
 		s.r.recordIn(cwd, capInvNativeID, map[string]any{"type": "user", "isCompactSummary": true, "timestamp": s.at.Add(time.Millisecond).Format(time.RFC3339Nano),
 			"message": map[string]any{"role": "user", "content": "This session is being continued from a previous conversation that ran out of context."}}))
 	s.at = s.at.Add(time.Second)
+	s.cwd = cwd
 }
 
 // hooks runs n PostToolUse hooks at once, as Claude Code does when ox's
-// hooks are wired at both the user and the project level.
+// hooks are wired at both the user and the project level. Claude Code runs
+// them where the session stands, and they resolve their project there as
+// runAgentHook does: in a plain folder or another Ox project they capture
+// nothing for this repo, and the turns taken there wait for the next hook
+// that runs in it, which reads on from the cursor.
 func (s *capInvSession) hooks(n int) {
 	s.r.t.Helper()
+	root := s.r.repo
+	if s.cwd != "" {
+		// only the resolution runs there: the steps around it (a re-prime, a
+		// stop) run where the fixture put the process, in the repo
+		back, err := os.Getwd()
+		require.NoError(s.r.t, err)
+		s.r.t.Chdir(s.cwd)
+		root, err = findProjectRoot()
+		require.NoError(s.r.t, err)
+		s.r.t.Chdir(back)
+	}
+	if !config.IsInitialized(root) || root != s.r.repo {
+		s.idleHooks += n
+		return
+	}
 	stdin, err := json.Marshal(map[string]string{"session_id": capInvNativeID, "transcript_path": s.transcript, "hook_event_name": "PostToolUse"})
 	require.NoError(s.r.t, err)
 	errs := make([]error, n)
 	var wg sync.WaitGroup
 	for i := range n {
 		wg.Go(func() {
-			errs[i] = handleAfterTool(&HookContext{Phase: phaseAfterTool, AgentType: "claude-code", ProjectRoot: s.r.projectRoot,
+			errs[i] = handleAfterTool(&HookContext{Phase: phaseAfterTool, AgentType: "claude-code", ProjectRoot: root,
 				Marker: &SessionMarker{AgentID: s.agentID}, Input: &agentx.HookInput{SessionID: capInvNativeID, RawBytes: stdin}})
 		})
 	}
@@ -194,7 +218,12 @@ func requireNeverStored(t *testing.T, turns []string, dirs ...string) {
 		}
 	}
 	for _, dir := range dirs {
-		require.NoError(t, filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		// WalkDir does not follow a root that is a symlink (the fixture's
+		// Ledger is one): it would visit the link alone and scan nothing
+		root, err := filepath.EvalSymlinks(dir)
+		require.NoError(t, err)
+		scanned := 0
+		require.NoError(t, filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !d.Type().IsRegular() {
 				return err
 			}
@@ -202,9 +231,11 @@ func requireNeverStored(t *testing.T, turns []string, dirs ...string) {
 			if err != nil {
 				return err
 			}
+			scanned++
 			scan(path, data)
 			return nil
 		}))
+		require.Positive(t, scanned, "the leak scan of %s read no file, so it proves nothing", dir)
 	}
 }
 
@@ -265,6 +296,9 @@ func TestClaudeSessionCapture_E2E_EveryTurnPublishedOnceAndNoOtherProjectTurnAny
 	s.turn(ownWorktree, true)
 	s.turn(otherOx, false)
 	s.hooks(2)
+	// the hooks fired in /tmp and in the other Ox project resolved no project
+	// of this repo: the four turns since the last capture wait for the next
+	require.Equal(t, 3, s.idleHooks, "hooks fired outside the repo capture nothing")
 
 	// /compact: SessionStart fires again and re-primes; the recording goes on
 	recording := r.recording(agentID)

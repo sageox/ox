@@ -158,12 +158,14 @@ func validateReadReport(path, repoRoot, sessionID string, rec Recording, offset 
 }
 
 // ValidateRecorded checks the part of a native file a recording can have
-// captured: everything from the offset where the recording began. Turns before
+// captured: everything from rec.Start, where the recording began. Turns before
 // it were never imported, so a directory visited then says nothing about this
 // recording. A recording that began at the top of the file also requires the
-// file to carry repository metadata at all.
-func ValidateRecorded(path, repoRoot, sessionID string, startOffset int64, before os.FileInfo) error {
-	return validateRead(path, repoRoot, sessionID, Recording{Start: startOffset}, startOffset, startOffset <= 0, before, captureRule)
+// file to carry repository metadata at all, unless rec.StoodInRepo already
+// proves the recording stood there: a stop or finalize after the transcript
+// was truncated must judge the recording as its live capture did.
+func ValidateRecorded(path, repoRoot, sessionID string, rec Recording, before os.FileInfo) error {
+	return validateRead(path, repoRoot, sessionID, rec, rec.Start, rec.Start <= 0, before, captureRule)
 }
 
 // ValidateRecordedForRelease is ValidateRecorded for a person's explicit release
@@ -357,9 +359,12 @@ func validateReport(path, repoRoot, sessionID string, rec Recording, offset int6
 				if verdict == cwdUnknown && deferredErr == nil {
 					deferredErr = judgeErr
 				}
-				if verdict == cwdForeign {
-					otherProject[cwd] = inOtherProject(repoRoot, cwd, rule)
-				}
+			}
+			// classified apart from the verdict: the look back (stoodInRepoBefore)
+			// caches verdicts too, and a cwd it judged first must still count as
+			// another project's when it is one
+			if _, classified := otherProject[cwd]; verdict == cwdForeign && !classified {
+				otherProject[cwd] = inOtherProject(repoRoot, cwd, rule)
 			}
 			switch verdict {
 			case cwdForeign:

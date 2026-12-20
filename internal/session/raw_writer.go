@@ -347,6 +347,11 @@ func (w *RawWriter) DecideEntriesFor(state *RecordingState, seen string, read []
 	}
 	BoundTitleTimes(read)
 	fence, err := readOtherProjectFence(&scope, w.projectRoot, read)
+	if err == nil {
+		// as in a capture batch: the fence read by path must have read the
+		// transcript the entries came from
+		err = before.stillRead(&scope)
+	}
 	if err != nil {
 		w.placeErr = err
 		return err
@@ -1188,6 +1193,13 @@ func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newO
 		// fails defers the batch, and the next capture asks again
 		fence, err := readOtherProjectFence(state, w.projectRoot, entries)
 		if err != nil {
+			return err
+		}
+		// the fence reads the transcript by path, after the check: one replaced
+		// in between would judge these entries by another file's records, and
+		// a turn taken in another project could be written. The pinned bytes
+		// still holding proves the fence read the file the entries came from.
+		if err := atRead.stillRead(state); err != nil {
 			return err
 		}
 		if err := w.RestoreCaptureRedaction(state, w.file.Name()); err != nil {
