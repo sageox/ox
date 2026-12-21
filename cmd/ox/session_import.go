@@ -116,7 +116,6 @@ type importCandidate struct {
 	Detail          string
 	Retry           string
 	URL             string
-	meta            *lfs.SessionMeta
 	// Filled only by an actual content preview, then carried across the final
 	// replan. The immutable pointer is safe for concurrent visible-row reads.
 	reviewedSnapshot atomic.Pointer[importSourceSnapshot]
@@ -690,9 +689,33 @@ func runLockedImport(ctx context.Context, out io.Writer, opts importOptions, env
 		if pushErr = env.deps.push(pushCtx, env.ledgerPath); pushErr != nil {
 			return // they stay pending: the next push carries their commits too
 		}
+		// A successful push can omit sessions deleted upstream. Check the
+		// pushed revision, not a worktree another writer may already be editing.
+		rev, err := gitutil.UpstreamTip(pushCtx, env.ledgerPath)
+		if err != nil {
+			pushErr = err
+			return
+		}
 		for _, c := range pending {
+			path := "sessions/" + c.Name + "/meta.json"
+			blob, err := gitutil.ReadBlob(pushCtx, env.ledgerPath, rev, path)
+			if err != nil {
+				if entry, lookupErr := gitutil.RunGit(pushCtx, env.ledgerPath, "ls-tree", rev, "--", ":(literal)"+path); lookupErr == nil && entry == "" {
+					c.Outcome, c.Detail = "skipped", "session absent from the pushed Ledger"
+					continue
+				}
+				fail("verify session push", err)
+				c.Outcome, c.Detail = "failed", "could not verify the pushed session"
+				continue
+			}
+			meta, err := lfs.ParseSessionMeta(blob)
+			if err != nil || meta.SessionID != c.SessionID || meta.IsDraft() {
+				fail("verify session push", errors.New("pushed session metadata does not match import"))
+				c.Outcome, c.Detail = "failed", "could not verify the pushed session"
+				continue
+			}
 			c.Outcome, c.URL = "uploaded", env.deps.urlFor(c.SessionID)
-			env.deps.notify(c.meta, c.Name)
+			env.deps.notify(meta, c.Name)
 		}
 		pending = nil
 	}
@@ -835,6 +858,7 @@ func planImport(ctx context.Context, opts importOptions, env *importEnv) ([]*imp
 		return s.Agent
 	}
 	var cands []*importCandidate
+	var ready []string
 	for _, group := range sessions {
 		s := group.session
 		c := &importCandidate{Session: s, Summarizer: summarizerFor(s)}
@@ -863,12 +887,27 @@ func planImport(ctx context.Context, opts importOptions, env *importEnv) ([]*imp
 			}
 		}
 		if c.State == stateReady {
-			if !isUsable(c.Summarizer) {
-				c.State = stateNeedsSummarizer
-				c.Reason = fmt.Sprintf("the %s CLI is not installed or not logged in; use --summarizer", c.Summarizer)
-			}
+			ready = append(ready, c.Name)
 		}
 		cands = append(cands, c)
+	}
+	// HEAD alone cannot distinguish a first import from one a coworker
+	// removed. Check before selection, including explicit --session requests.
+	deleted, err := gitutil.DeletedImportNames(ctx, env.ledgerPath, ready)
+	if err != nil {
+		return nil, ignored, &importFailure{Code: importErrLedgerUnreadable, Message: err.Error(), Guidance: "Run ox doctor, then retry."}
+	}
+	for _, c := range cands {
+		if c.State != stateReady {
+			continue
+		}
+		if deleted[c.Name] {
+			c.State, c.Reason = stateIneligible, "session deleted from the Ledger"
+			c.Outcome, c.Detail = "skipped", c.Reason
+		} else if !isUsable(c.Summarizer) {
+			c.State = stateNeedsSummarizer
+			c.Reason = fmt.Sprintf("the %s CLI is not installed or not logged in; use --summarizer", c.Summarizer)
+		}
 	}
 	if err := applyImportSelection(cands, opts); err != nil {
 		return nil, ignored, &importFailure{Code: importErrBadFlag, Message: err.Error()}

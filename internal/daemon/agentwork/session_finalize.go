@@ -35,6 +35,7 @@ import (
 	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/sageox/ox/internal/session/claudesource"
 	"github.com/sageox/ox/internal/session/pipeline"
+	"github.com/sageox/ox/internal/sessionid"
 	"github.com/sageox/ox/internal/sessionupload"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/sageox/ox/pkg/sessionsummary"
@@ -1381,6 +1382,10 @@ func (h *SessionFinalizeHandler) BuildPrompt(item *WorkItem) (RunRequest, error)
 		return RunRequest{SkipLLM: true}, nil
 	}
 
+	if h.skipDeletedSession(payload, false) {
+		return RunRequest{SkipLLM: true}, nil
+	}
+
 	if payload.UploadOnly {
 		return RunRequest{SkipLLM: true}, nil
 	}
@@ -1548,6 +1553,12 @@ func (h *SessionFinalizeHandler) ProcessResult(item *WorkItem, result *RunResult
 	if h.keepLocal(payload) {
 		h.logger.Info("session finalize dropped: session is held on this machine",
 			"session", filepath.Base(payload.SessionDir))
+		return nil
+	}
+
+	// Deleted from the Ledger upstream: publishing it again would undo the
+	// delete (#1103). Check before any LFS upload.
+	if h.skipDeletedSession(payload, true) {
 		return nil
 	}
 
@@ -2903,6 +2914,9 @@ func (h *SessionFinalizeHandler) processUploadOnly(payload *SessionFinalizePaylo
 	}
 
 	pushed, pushErr := h.gitCommitAndPush(payload, fileRefs, finishStaged)
+	if errors.Is(pushErr, errSessionDeletedUpstream) {
+		return nil
+	}
 	if pushed {
 		h.announceUploaded(payload)
 		h.logger.Info("session uploaded via anti-entropy (upload-only)", "session", sessionName)
@@ -2949,6 +2963,8 @@ func (h *SessionFinalizeHandler) announceUploaded(payload *SessionFinalizePayloa
 func isLedgerWideBlocker(err error) bool {
 	return errors.Is(err, ErrLedgerUnresolved) || errors.Is(err, ErrLedgerPushWedged)
 }
+
+var errSessionDeletedUpstream = errors.New("session deleted upstream")
 
 // gitCommitAndPush copies the session into sessions/<name>/, commits, and
 // pushes it. Returns true if the push succeeded, false otherwise. The error
@@ -3106,8 +3122,13 @@ func (h *SessionFinalizeHandler) gitCommitAndPush(payload *SessionFinalizePayloa
 
 	// push with retry (best-effort — failures are non-fatal)
 	ep := endpoint.GetForProject(h.projectRoot)
+	dropped := false
 	if err := gitutil.PushWithRetry(ctx, ledgerPath, gitutil.PushOpts{
 		ImmutablePaths:      true, // the Ledger never renames paths
+		DropDeletedSessions: true, // a session deleted upstream stays deleted (#1103)
+		OnSessionsDropped: func(names []string) {
+			dropped = dropped || slices.Contains(names, sessionName)
+		},
 		AutoResolvePrefixes: ledger.AutoResolvePrefixes,
 		Logger:              h.logger,
 		SuspendWhenWedged:   true,
@@ -3131,11 +3152,14 @@ func (h *SessionFinalizeHandler) gitCommitAndPush(payload *SessionFinalizePayloa
 		h.logger.Warn("git push failed (non-fatal)", "err", err)
 		return false, fmt.Errorf("git push: %w", err)
 	}
-	payload.pushedMeta = h.pushedSessionMeta(ctx, ledgerPath, payload.SessionDir)
 	// prune only after the push: until then the cache is the only full copy
 	if cacheDir != "" {
 		pruneSessionCache(h.logger, cacheDir, payload.keepUnpublishedTraces)
 	}
+	if dropped {
+		return false, errSessionDeletedUpstream
+	}
+	payload.pushedMeta = h.pushedSessionMeta(ctx, ledgerPath, payload.SessionDir)
 	return true, nil
 }
 
@@ -4722,6 +4746,47 @@ func deletedOnServerAnywhere(sessionDir, ledgerPath string) bool {
 		}
 	}
 	return false
+}
+
+// skipDeletedSession skips both confirmed and ambiguous deletions. Only
+// ProcessResult may prune the cache, and only for a confirmed deletion.
+func (h *SessionFinalizeHandler) skipDeletedSession(p *SessionFinalizePayload, prune bool) bool {
+	if h.skipGit || p.LedgerPath == "" {
+		return false
+	}
+	name := filepath.Base(filepath.Clean(p.SessionDir))
+	id := session.ReadHeaderSessionID(p.RawPath)
+	if id == "" {
+		id, _ = lfs.PreservedSessionID(p.SessionDir)
+	}
+	if id == "" {
+		id = p.PreservedSessionID
+	}
+	deleted, err := gitutil.SessionDeletedUpstream(h.rootContext(), p.LedgerPath, name, id)
+	// Even a legacy name-only deletion bars publication, but it cannot
+	// establish that an unidentified cache is safe to erase.
+	if errors.Is(err, gitutil.ErrAmbiguousRecording) || (deleted && !sessionid.IsValidSessionID(id)) {
+		h.logger.Info("session kept locally: cannot distinguish recording from deleted session", "session", name)
+		return true
+	}
+	if err != nil {
+		h.logger.Debug("could not check whether session was deleted from the Ledger", "session", name, "err", err)
+		return false
+	}
+	if deleted && prune {
+		h.dropDeletedSession(p)
+	}
+	return deleted
+}
+
+// Only retire the job's own cache. A same-named sibling can be another
+// recording, and the Ledger worktree can contain uncommitted edits.
+func (h *SessionFinalizeHandler) dropDeletedSession(p *SessionFinalizePayload) {
+	name := filepath.Base(filepath.Clean(p.SessionDir))
+	h.logger.Info("session finalize dropped: session was deleted from the Ledger", "session", name)
+	if slices.Contains(session.HeldSessionDirs(p.LedgerPath), filepath.Dir(filepath.Clean(p.SessionDir))) {
+		pruneSessionCache(h.logger, p.SessionDir, false)
+	}
 }
 
 // manualPublishing reports whether this project publishes sessions manually,

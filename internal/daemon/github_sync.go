@@ -407,6 +407,7 @@ func (m *GitHubSyncManager) pushLedger(ctx context.Context, ledgerPath string) e
 	ep := endpoint.GetForProject(m.projectRoot)
 	return gitutil.PushWithRetry(ctx, ledgerPath, gitutil.PushOpts{
 		ImmutablePaths:      true, // the Ledger never renames paths
+		DropDeletedSessions: true, // a session deleted upstream stays deleted (#1103)
 		AutoResolvePrefixes: ledger.AutoResolvePrefixes,
 		Logger:              m.logger,
 		SuspendWhenWedged:   true,

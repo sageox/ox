@@ -230,6 +230,7 @@ func deleteSessionFromLedger(ledgerPath, sessionName, sessionDir string) error {
 	// push with retry — no --force: ledger history must never be rewritten
 	if err := gitutil.PushWithRetry(context.Background(), ledgerPath, gitutil.PushOpts{
 		ImmutablePaths:      true, // the Ledger never renames paths
+		DropDeletedSessions: true, // a session deleted upstream stays deleted (#1103)
 		AutoResolvePrefixes: ledger.AutoResolvePrefixes,
 	}); err != nil {
 		return fmt.Errorf("git push: %w", err)

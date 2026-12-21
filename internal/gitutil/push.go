@@ -19,6 +19,15 @@ type PushOpts struct {
 	// where a rename can race an add under the old name.
 	ImmutablePaths bool
 
+	// DropDeletedSessions removes sessions the upstream deleted from the
+	// unpushed commits before pushing (DropSessionsDeletedUpstream). Set it
+	// for Ledgers only: elsewhere sessions/ is not Ledger session data, and a
+	// Team Context's or project's files must never be discarded.
+	DropDeletedSessions bool
+	// OnSessionsDropped reports removals across all attempts, even when a
+	// later retry succeeds without the original session.
+	OnSessionsDropped func([]string)
+
 	// AutoResolvePrefixes lists path prefixes where accept-theirs conflict
 	// resolution is safe (e.g., "data/github/", "data/murmurs/").
 	// Empty means no auto-resolve — rebase failures abort immediately.
@@ -345,6 +354,19 @@ func PushWithRetry(ctx context.Context, repoPath string, opts PushOpts) error {
 				}
 				if alreadyPublished {
 					return nil
+				}
+			}
+			// Before validation, so the scan sees the commits that will be pushed.
+			if opts.DropDeletedSessions {
+				dropped, dropErr := DropSessionsDeletedUpstream(attemptCtx, repoPath)
+				if dropErr != nil {
+					return dropErr
+				}
+				if len(dropped) > 0 {
+					if opts.OnSessionsDropped != nil {
+						opts.OnSessionsDropped(dropped)
+					}
+					log.Warn("dropped sessions deleted from the Ledger upstream out of unpushed commits", "sessions", dropped)
 				}
 			}
 			if err := ValidateSessionPublication(attemptCtx, repoPath); err != nil {
