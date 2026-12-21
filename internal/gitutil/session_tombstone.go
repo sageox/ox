@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,31 +43,35 @@ var ErrAmbiguousRecording = errors.New("cannot identify local recording in a reu
 
 // SessionDeletedUpstream checks the recording as of the last fetch.
 func SessionDeletedUpstream(ctx context.Context, repoPath, name, id string) (bool, error) {
-	deleted, err := SessionsDeletedUpstream(ctx, repoPath, map[string]string{name: id})
-	return deleted[name], err
+	upstream, err := UpstreamTip(ctx, repoPath)
+	if err != nil {
+		return false, err
+	}
+	removed, err := sessionsDeletedAt(ctx, repoPath, upstream, []string{name})
+	if err != nil {
+		return false, err
+	}
+	return removed[name].matches(id)
 }
 
-// SessionsDeletedUpstream checks a batch of directory names and recording IDs
-// in one history walk, even when an import discovers many new sessions.
-func SessionsDeletedUpstream(ctx context.Context, repoPath string, ids map[string]string) (map[string]bool, error) {
-	if len(ids) == 0 {
+// DeletedImportNames checks all native imports in one history walk. Unlike
+// live recordings, their names include the full native UUID and never stand
+// for drafts. An offline preview needs only trees, not deleted metadata blobs.
+func DeletedImportNames(ctx context.Context, repoPath string, names []string) (map[string]bool, error) {
+	if len(names) == 0 {
 		return nil, nil
 	}
 	upstream, err := UpstreamTip(ctx, repoPath)
 	if err != nil {
 		return nil, err
 	}
-	removed, err := sessionsDeletedAt(ctx, repoPath, upstream, slices.Sorted(maps.Keys(ids)))
+	removed, err := removedSessionFiles(ctx, repoPath, upstream, names)
 	if err != nil {
 		return nil, err
 	}
-	deleted := make(map[string]bool, len(removed))
-	for name, history := range removed {
-		match, err := history.matches(ids[name])
-		if err != nil {
-			return nil, fmt.Errorf("sessions/%s: %w", name, err)
-		}
-		deleted[name] = match
+	deleted := make(map[string]bool)
+	for _, file := range removed {
+		deleted[file.name] = true
 	}
 	return deleted, nil
 }
@@ -148,16 +151,12 @@ func DropSessionsDeletedUpstream(ctx context.Context, repoPath string) ([]string
 	for name, ids := range removed {
 		var stale, fresh bool
 		for _, commit := range commits {
-			id, exists, err := recordingAt(ctx, repoPath, commit, name)
+			exists, match, err := ids.matchCommit(ctx, repoPath, commit, name)
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("sessions/%s: %w", name, err)
 			}
 			if !exists {
 				continue
-			}
-			match, err := ids.matches(id)
-			if err != nil {
-				return nil, fmt.Errorf("sessions/%s: %w", name, err)
 			}
 			if match {
 				stale = true
@@ -293,10 +292,14 @@ func retireSession(ctx context.Context, repo, upstream, name string) error {
 	return err
 }
 
-// sessionsDeletedAt maps absent directories to the identities removed by
-// upstream commits. Comparing merges against each parent also covers a merge
-// that took the empty side and discarded the other parent's recording.
-func sessionsDeletedAt(ctx context.Context, repoPath, rev string, names []string) (map[string]removedIDs, error) {
+type removedSessionFile struct {
+	name     string
+	metaBlob string // empty for files other than meta.json
+}
+
+// Comparing merges against each parent also covers a merge that took the
+// empty side and discarded the other parent's recording.
+func removedSessionFiles(ctx context.Context, repoPath, rev string, names []string) ([]removedSessionFile, error) {
 	if len(names) == 0 {
 		return nil, nil
 	}
@@ -332,8 +335,7 @@ func sessionsDeletedAt(ctx context.Context, repoPath, rev string, names []string
 	if err != nil {
 		return nil, fmt.Errorf("search upstream history for sessions: %w", err)
 	}
-	removed := make(map[string]removedIDs)
-	content := make(map[string]bool)
+	var files []removedSessionFile
 	// Each raw deletion contains the blob ID from the parent that actually
 	// lost the file. Reading commit^ would always pick the first parent.
 	for pair := range slices.Chunk(splitNUL(out), 2) {
@@ -345,12 +347,29 @@ func sessionsDeletedAt(ctx context.Context, repoPath, rev string, names []string
 		if len(fields) != 5 || fields[4] != "D" || len(parts) != 3 {
 			return nil, errors.New("invalid session deletion record")
 		}
-		name := parts[1]
-		if parts[2] != "meta.json" {
+		file := removedSessionFile{name: parts[1]}
+		if parts[2] == "meta.json" {
+			file.metaBlob = fields[2]
+		}
+		files = append(files, file)
+	}
+	return files, nil
+}
+
+func sessionsDeletedAt(ctx context.Context, repoPath, rev string, names []string) (map[string]removedIDs, error) {
+	files, err := removedSessionFiles(ctx, repoPath, rev, names)
+	if err != nil {
+		return nil, err
+	}
+	removed := make(map[string]removedIDs)
+	content := make(map[string]bool)
+	for _, file := range files {
+		name := file.name
+		if file.metaBlob == "" {
 			content[name] = true
 			continue
 		}
-		data, err := cleanGitOutput(ctx, repoPath, "cat-file", "blob", fields[2])
+		data, err := cleanGitOutput(ctx, repoPath, "cat-file", "blob", file.metaBlob)
 		if err != nil {
 			return nil, err
 		}
@@ -384,17 +403,30 @@ func decodeRecording(data []byte) recordingIdentity {
 	return m
 }
 
-func recordingAt(ctx context.Context, repo, rev, name string) (string, bool, error) {
+func (ids removedIDs) matchCommit(ctx context.Context, repo, rev, name string) (exists, deleted bool, err error) {
 	path := "sessions/" + name + "/"
 	files, err := cleanGitOutput(ctx, repo, "--literal-pathspecs", "ls-tree", "-z", "--name-only", rev, "--", path)
 	if err != nil || len(files) == 0 {
-		return "", false, err
+		return false, false, err
 	}
-	if !slices.Contains(splitNUL(files), path+"meta.json") {
-		return "", true, nil
+	// A modify/delete rebase can retain just the edited summary. It is
+	// derived from the deleted recording, not an unidentified new recording.
+	entries := splitNUL(files)
+	if !slices.ContainsFunc(entries, func(f string) bool {
+		return f != path+"summary.json" && f != path+"summary.md"
+	}) {
+		return true, true, nil
 	}
-	data, err := ReadBlob(ctx, repo, rev, path+"meta.json")
-	return decodeRecording(data).ID, true, err
+	var id string
+	if slices.Contains(entries, path+"meta.json") {
+		data, err := ReadBlob(ctx, repo, rev, path+"meta.json")
+		if err != nil {
+			return false, false, err
+		}
+		id = decodeRecording(data).ID
+	}
+	deleted, err = ids.matches(id)
+	return true, deleted, err
 }
 
 // UpstreamTip matches the push retry's origin/<branch> fallback. A missing tracking ref

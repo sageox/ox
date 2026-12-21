@@ -104,6 +104,31 @@ func TestPush_SessionDeletedUpstreamStaysDeleted(t *testing.T) {
 	}
 }
 
+func TestPush_RebasedSummaryDoesNotBlockOtherSessions(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: real git rebase")
+	}
+	useFreshFixtureRules(t)
+	repo, bare := initBareRemoteRepo(t)
+	writeSession(t, repo, deletedSession, `{"session_id":"ses_019abcde-0000-7000-8000-000000000001"}`, "summary.json")
+	run(t, repo, "git", "add", "sessions")
+	run(t, repo, "git", "commit", "-qm", "record")
+	run(t, repo, "git", "push")
+	owner := filepath.Join(t.TempDir(), "owner")
+	run(t, "", "git", "clone", "-q", bare, owner)
+	run(t, owner, "git", "rm", "-r", "sessions/"+deletedSession)
+	run(t, owner, "git", "-c", "user.name=B", "-c", "user.email=b@test.local", "commit", "-qm", "delete session")
+	run(t, owner, "git", "push")
+	deletion := gitOut(t, bare, "rev-parse", "HEAD")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "sessions", deletedSession, "summary.json"), []byte(`{"title":"stale edit"}`), 0600))
+	writeSession(t, repo, newSessionName, `{}`, "raw.jsonl")
+	run(t, repo, "git", "add", "sessions")
+	run(t, repo, "git", "commit", "-qm", "edit summary and add recording")
+	require.NoError(t, PushWithRetry(t.Context(), repo, PushOpts{DropDeletedSessions: true, AutoResolvePrefixes: []string{"sessions/"}}))
+	assert.Empty(t, gitOut(t, bare, "log", "--format=%H", deletion+"..HEAD", "--", "sessions/"+deletedSession))
+	assert.Equal(t, `{}`, gitOut(t, bare, "show", "HEAD:sessions/"+newSessionName+"/meta.json"))
+}
+
 // TestDropSessionsDeletedUpstream_DropsCommitThatOnlyReAdds: a commit whose
 // whole change was re-adding a deleted session leaves the history instead of
 // being pushed empty. Failure prevented: a "finalize session <name>" commit

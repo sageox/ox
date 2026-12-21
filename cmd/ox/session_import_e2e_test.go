@@ -1146,6 +1146,27 @@ func TestImportE2E_DeletedSessionNotAnnounced(t *testing.T) {
 	assert.Equal(t, []string{fresh.SessionName}, remoteSessionDirs(t, f.barePath))
 }
 
+func TestImportE2E_OfflinePreviewWithoutDeletedMetadata(t *testing.T) {
+	f := newImportFixture(t)
+	start := time.Date(2026, 9, 10, 8, 0, 0, 0, time.UTC)
+	f.add(t, pastSession{agent: nativeimport.AgentClaude, id: e2eClaudeA, start: start, prompt: loginPrompt, reply: "Fixed the cookie."})
+	first := f.run(t, importOptions{yes: true, jsonOut: true})
+	require.NoError(t, first.err, first.out)
+	path := "sessions/" + first.session(t, e2eClaudeA).SessionName
+	blob := runGit(t, f.ledgerPath, "rev-parse", "HEAD:"+path+"/meta.json")
+	runGit(t, f.ledgerPath, "rm", "-r", path)
+	runGit(t, f.ledgerPath, "commit", "-m", "delete")
+	runGit(t, f.ledgerPath, "push")
+	// A blobless offline clone has the trees but not the removed metadata.
+	require.NoError(t, os.Remove(filepath.Join(f.ledgerPath, ".git", "objects", blob[:2], blob[2:])))
+	f.add(t, pastSession{agent: nativeimport.AgentCodex, id: e2eCodexA, start: start.Add(time.Hour), prompt: pushPrompt, reply: "Fixed the push."})
+	r := f.run(t, importOptions{preview: true, jsonOut: true, sessions: []string{e2eCodexA}})
+	require.NoError(t, r.err, r.out)
+	assert.Equal(t, "content_preview", r.report.Status)
+	assert.Contains(t, r.out, pushPrompt)
+	assert.NotContains(t, r.out, loginPrompt)
+}
+
 // A push fails partway through a run. Its sessions stay pending, the next
 // push carries their commits, and every session is reported uploaded and
 // announced once. When the last push fails, the next run pushes first.

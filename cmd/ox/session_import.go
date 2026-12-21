@@ -858,7 +858,7 @@ func planImport(ctx context.Context, opts importOptions, env *importEnv) ([]*imp
 		return s.Agent
 	}
 	var cands []*importCandidate
-	ready := make(map[string]string)
+	var ready []string
 	for _, group := range sessions {
 		s := group.session
 		c := &importCandidate{Session: s, Summarizer: summarizerFor(s)}
@@ -887,13 +887,13 @@ func planImport(ctx context.Context, opts importOptions, env *importEnv) ([]*imp
 			}
 		}
 		if c.State == stateReady {
-			ready[c.Name] = c.SessionID
+			ready = append(ready, c.Name)
 		}
 		cands = append(cands, c)
 	}
 	// HEAD alone cannot distinguish a first import from one a coworker
 	// removed. Check before selection, including explicit --session requests.
-	deleted, err := gitutil.SessionsDeletedUpstream(ctx, env.ledgerPath, ready)
+	deleted, err := gitutil.DeletedImportNames(ctx, env.ledgerPath, ready)
 	if err != nil {
 		return nil, ignored, &importFailure{Code: importErrLedgerUnreadable, Message: err.Error(), Guidance: "Run ox doctor, then retry."}
 	}
