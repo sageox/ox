@@ -44,16 +44,16 @@ type pngChunk struct {
 	kind   string
 	data   []byte
 	stored []byte // the whole chunk as stored: length, type, data and CRC
+	crcOK  bool
 }
 
 // pngSecretScanContent returns what the secret guard must read for a .png entry:
 // the file, or the file without its verified pixel chunks, and each text chunk's
 // text as a separate document so structured rules see it whole.
 func pngSecretScanContent(raw []byte) ([]byte, [][]byte, error) {
-	chunks, trailer, ok := parsePNG(raw)
-	if !ok {
-		return raw, nil, nil
-	}
+	// Text is read from every chunk the walk reaches, even in a file that fails
+	// the structural checks below: a malformed file must not hide compressed text.
+	chunks, trailer, ended := walkPNG(raw)
 	var texts [][]byte
 	budget := maxPNGTextScanBytes
 	for _, chunk := range chunks {
@@ -65,7 +65,7 @@ func pngSecretScanContent(raw []byte) ([]byte, [][]byte, error) {
 			texts = append(texts, text)
 		}
 	}
-	if !pixelsVerified(chunks) {
+	if !ended || !wellFormed(chunks) || !pixelsVerified(chunks) {
 		return raw, texts, nil
 	}
 	// Chunks keep their framing and stay adjacent, so a credential that spans a
@@ -81,35 +81,43 @@ func pngSecretScanContent(raw []byte) ([]byte, [][]byte, error) {
 	return scan.Bytes(), texts, nil
 }
 
-// parsePNG splits a PNG into its chunks through IEND, and returns the bytes
-// after it. It reports false for anything but a signature, one IHDR first,
-// chunks with valid lengths and CRCs, and an empty IEND.
-func parsePNG(raw []byte) ([]pngChunk, []byte, bool) {
+// walkPNG splits a PNG into the chunks its lengths describe, through IEND, and
+// returns the bytes after it. ended is false when the file is not a PNG or the
+// walk stops before IEND.
+func walkPNG(raw []byte) (chunks []pngChunk, trailer []byte, ended bool) {
 	if !bytes.HasPrefix(raw, pngSignature) {
 		return nil, nil, false
 	}
-	var chunks []pngChunk
 	rest := raw[len(pngSignature):]
 	for len(rest) >= 12 {
 		declared := uint64(binary.BigEndian.Uint32(rest[:4]))
 		if declared > uint64(len(rest)-12) {
-			return nil, nil, false
+			return chunks, nil, false
 		}
 		size := int(declared)
-		if crc32.ChecksumIEEE(rest[4:8+size]) != binary.BigEndian.Uint32(rest[8+size:12+size]) {
-			return nil, nil, false
-		}
-		chunk := pngChunk{kind: string(rest[4:8]), data: rest[8 : 8+size], stored: rest[:12+size]}
-		if chunk.kind == "IHDR" && (len(chunks) > 0 || size != 13) {
-			return nil, nil, false
+		chunk := pngChunk{
+			kind:   string(rest[4:8]),
+			data:   rest[8 : 8+size],
+			stored: rest[:12+size],
+			crcOK:  crc32.ChecksumIEEE(rest[4:8+size]) == binary.BigEndian.Uint32(rest[8+size:12+size]),
 		}
 		chunks = append(chunks, chunk)
 		rest = rest[12+size:]
 		if chunk.kind == "IEND" {
-			return chunks, rest, chunks[0].kind == "IHDR" && size == 0
+			return chunks, rest, true
 		}
 	}
-	return nil, nil, false
+	return chunks, nil, false
+}
+
+// wellFormed reports one 13-byte IHDR first, valid CRCs, and an empty IEND.
+func wellFormed(chunks []pngChunk) bool {
+	for i, chunk := range chunks {
+		if !chunk.crcOK || (chunk.kind == "IHDR") != (i == 0) {
+			return false
+		}
+	}
+	return len(chunks[0].data) == 13 && len(chunks[len(chunks)-1].data) == 0
 }
 
 // Bit depths each PNG color type allows, and its samples per pixel.
