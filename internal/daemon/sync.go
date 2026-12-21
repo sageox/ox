@@ -170,6 +170,9 @@ type SyncScheduler struct {
 	// channels
 	triggerChan chan struct{}
 
+	// serializes outbox drains so a queued note is committed once
+	murmurDrainMu sync.Mutex
+
 	// worker pool for bounded clone concurrency
 	cloneSem      chan struct{}  // semaphore limiting concurrent clones
 	cloneInFlight sync.Map       // tracks workspace IDs with clone in progress (dedup)
@@ -206,6 +209,7 @@ type SyncScheduler struct {
 	cloneSemTimeoutOverride time.Duration // override cloneSemTimeout for tests (0 = use default)
 	gcAsyncTestHook         func()        // called at the start of TriggerGCAsync's goroutine, before runTriggerGC; tests use this to hold the goroutine open deterministically
 	gcSwapWindowTestHook    func()        // called right after runBlueGreenGCOpts writes .gc-swap-lock, before the rename; tests use this to observe the lock file mid-swap
+	ledgerRepairTestHook    func()        // called after doPull moves a corrupt Ledger's queued murmurs out, before it moves the checkout aside
 	retractLockedTestHook   func()        // called on entry to retractOrphanedDrafts' locked closure; tests use it to prove the reaper reached locked revalidation rather than timing out on the lock
 
 	// disableSymlinksTestHook replaces ledger.DisableSymlinks in
@@ -1144,6 +1148,14 @@ func (s *SyncScheduler) TriggerSync() {
 	}
 }
 
+// PublishQueuedMurmurs commits the notes the CLI queued, then starts a sync
+// that pushes them. Committing first keeps a note visible locally even when
+// the pull that carries the push fails.
+func (s *SyncScheduler) PublishQueuedMurmurs(ctx context.Context) {
+	s.drainMurmurOutbox(ctx)
+	s.TriggerSync()
+}
+
 // TriggerAntiEntropy triggers self-healing checks for missing workspaces.
 // This is called by IPC when doctor or other commands want to ensure
 // ledgers and team contexts are cloned.
@@ -1468,9 +1480,24 @@ func (s *SyncScheduler) doPull(ctx context.Context, progress *ProgressWriter, fo
 		backupPath := fmt.Sprintf("%s.bak.%d", ledgerPath, time.Now().Unix())
 		s.logger.Warn("ledger repo corrupt, moving aside for re-clone",
 			"path", ledgerPath, "backup", backupPath)
+		// The re-clone gets a fresh .git, so its queued notes must not stay
+		// behind in the backup.
+		if err := movePendingMurmursOutOfCheckout(ledgerPath, ledgerPath); err != nil {
+			s.logger.Error("failed to keep queued murmurs from the corrupt ledger", "error", err)
+			return fmt.Errorf("corrupt ledger at %s: keep queued murmurs: %w", ledgerPath, err)
+		}
+		if s.ledgerRepairTestHook != nil {
+			s.ledgerRepairTestHook()
+		}
 		if err := s.moveAsideKeepingCache(ledgerPath, backupPath); err != nil {
 			s.logger.Error("failed to move corrupt ledger aside", "error", err)
 			return fmt.Errorf("corrupt ledger at %s but rename failed: %w", ledgerPath, err)
+		}
+		// A writer that checked the checkout before the move may have queued
+		// a note in it since the first pass; once moved, new notes go to the
+		// pending queue on their own.
+		if err := movePendingMurmursOutOfCheckout(backupPath, ledgerPath); err != nil {
+			s.logger.Error("queued murmurs left in the corrupt ledger backup", "backup", backupPath, "error", err)
 		}
 		return nil
 	}
@@ -1725,15 +1752,19 @@ func (s *SyncScheduler) drainMurmurOutbox(ctx context.Context) {
 	if s.workspaceRegistry == nil {
 		return
 	}
+	s.murmurDrainMu.Lock()
+	defer s.murmurDrainMu.Unlock()
 	cutoff := time.Now().UTC().Add(-time.Duration(ledger.MaxMurmurWindowHours) * time.Hour)
 	for _, ws := range s.workspaceRegistry.GetAllWorkspaces() {
-		if ws.Path == "" {
+		// Notes for a checkout that is not cloned yet wait in the pending
+		// queue. Committing now would create the path the clone needs.
+		if ws.Path == "" || !gitutil.IsGitRepo(ws.Path) {
 			continue
 		}
+		// A queue that cannot be read must not hold back the readable ones.
 		entries, err := ReadOutboxMurmurs(ws.Path)
 		if err != nil {
-			s.logger.Debug("murmur outbox read failed", "path", ws.Path, "error", err)
-			continue
+			s.logger.Warn("murmur outbox partly unreadable", "path", ws.Path, "error", err)
 		}
 		for _, e := range entries {
 			// trust the registry path, not the file's stored TargetDir
@@ -1761,7 +1792,7 @@ func (s *SyncScheduler) drainMurmurOutbox(ctx context.Context) {
 				continue
 			}
 
-			commit := func() error { return writeAndCommitMurmur(ctx, ws.Path, payload) }
+			commit := func() error { return writeAndCommitMurmur(ctx, ws.Path, payload, e.path) }
 			var commitErr error
 			if ws.Type == WorkspaceTypeTeamContext {
 				var acquired bool
@@ -1771,6 +1802,10 @@ func (s *SyncScheduler) drainMurmurOutbox(ctx context.Context) {
 				}
 			} else {
 				commitErr = commit()
+			}
+			if errors.Is(commitErr, errMurmurDequeued) {
+				s.logger.Debug("skipping deleted queued murmur", "path", e.path)
+				continue
 			}
 			if commitErr != nil {
 				s.logger.Warn("queued murmur commit failed (will retry)", "path", e.path, "error", commitErr)
