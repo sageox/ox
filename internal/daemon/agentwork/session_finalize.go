@@ -1381,6 +1381,11 @@ func (h *SessionFinalizeHandler) BuildPrompt(item *WorkItem) (RunRequest, error)
 		return RunRequest{SkipLLM: true}, nil
 	}
 
+	// Deleted from the Ledger by a teammate: ProcessResult drops it.
+	if h.deletedFromLedger(payload) {
+		return RunRequest{SkipLLM: true}, nil
+	}
+
 	if payload.UploadOnly {
 		return RunRequest{SkipLLM: true}, nil
 	}
@@ -1548,6 +1553,13 @@ func (h *SessionFinalizeHandler) ProcessResult(item *WorkItem, result *RunResult
 	if h.keepLocal(payload) {
 		h.logger.Info("session finalize dropped: session is held on this machine",
 			"session", filepath.Base(payload.SessionDir))
+		return nil
+	}
+
+	// Deleted from the Ledger upstream: publishing it again would undo the
+	// delete (#1103). Dropped with its local copies, before any LFS upload.
+	if h.deletedFromLedger(payload) {
+		h.dropDeletedSession(payload)
 		return nil
 	}
 
@@ -4722,6 +4734,45 @@ func deletedOnServerAnywhere(sessionDir, ledgerPath string) bool {
 		}
 	}
 	return false
+}
+
+// deletedFromLedger reports whether the work item's session was deleted from
+// the Ledger upstream, as of the last fetch: the upstream tip lacks it but an
+// earlier upstream commit had it. A failed check counts as not deleted, since
+// every push drops sessions deleted upstream from its commits
+// (gitutil.DropSessionsDeletedUpstream) and fails closed itself.
+func (h *SessionFinalizeHandler) deletedFromLedger(p *SessionFinalizePayload) bool {
+	if h.skipGit || p.LedgerPath == "" {
+		return false
+	}
+	name := filepath.Base(filepath.Clean(p.SessionDir))
+	deleted, err := gitutil.SessionDeletedUpstream(h.rootContext(), p.LedgerPath, name)
+	if err != nil {
+		h.logger.Debug("could not check whether session was deleted from the Ledger", "session", name, "err", err)
+		return false
+	}
+	return deleted
+}
+
+// dropDeletedSession removes this machine's copies of a session deleted from
+// the Ledger upstream, so Detect stops queueing it: every cache copy, and a
+// copy in the Ledger's sessions/ that HEAD no longer tracks. A copy HEAD still
+// tracks goes with the next pull, or with the push that drops it from
+// unpushed commits.
+func (h *SessionFinalizeHandler) dropDeletedSession(p *SessionFinalizePayload) {
+	name := filepath.Base(filepath.Clean(p.SessionDir))
+	h.logger.Info("session finalize dropped: session was deleted from the Ledger", "session", name)
+	for _, base := range session.HeldSessionDirs(p.LedgerPath) {
+		pruneSessionCache(h.logger, filepath.Join(base, name), false)
+	}
+	rel := "sessions/" + name
+	tracked, err := gitutil.RunGit(h.rootContext(), p.LedgerPath, "ls-tree", "--name-only", "HEAD", "--", rel)
+	if err != nil || tracked != "" {
+		return
+	}
+	if err := os.RemoveAll(filepath.Join(p.LedgerPath, "sessions", name)); err != nil {
+		h.logger.Debug("remove deleted session from Ledger worktree", "session", name, "err", err)
+	}
 }
 
 // manualPublishing reports whether this project publishes sessions manually,

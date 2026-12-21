@@ -1,0 +1,152 @@
+package gitutil
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	deletedSession  = "2026-09-28T13-40-alice-ses_deleted"
+	keptSession     = "2026-09-28T13-41-alice-ses_kept"
+	newSessionName  = "2026-09-28T15-02-bob-ses_new"
+	resurrectedFile = "sessions/" + deletedSession + "/summary.md"
+)
+
+func writeSession(t *testing.T, repo, name, meta string, extra ...string) {
+	t.Helper()
+	dir := filepath.Join(repo, "sessions", name)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "meta.json"), []byte(meta), 0o644))
+	for _, file := range extra {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte("finalized "+name+"\n"), 0o644))
+	}
+}
+
+// TestPush_SessionDeletedUpstreamStaysDeleted: once a teammate deletes a
+// session from the Ledger, another clone's finalize work for it cannot
+// publish it again, whether that work was committed before the delete was
+// pulled (the rebase replays it) or after (a stale local copy).
+// Failure prevented: deleted, possibly private, content made public again
+// on a public Ledger (sageox/ox#1103).
+func TestPush_SessionDeletedUpstreamStaysDeleted(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: two clones and real pushes")
+	}
+	for _, path := range []string{"finalize committed before the pull", "stale copy committed after the pull"} {
+		t.Run(path, func(t *testing.T) {
+			useFreshFixtureRules(t)
+			a, bare := initBareRemoteRepo(t)
+			writeSession(t, a, deletedSession, `{"title":""}`, "raw.jsonl")
+			writeSession(t, a, keptSession, `{"title":""}`, "raw.jsonl")
+			run(t, a, "git", "add", "sessions")
+			run(t, a, "git", "commit", "-q", "--no-verify", "-m", "record sessions")
+			run(t, a, "git", "push", "-q")
+
+			// Clone B: the owner deletes one session and pushes.
+			b := filepath.Join(t.TempDir(), "b")
+			run(t, "", "git", "clone", "-q", bare, b)
+			run(t, b, "git", "rm", "-r", "-q", "sessions/"+deletedSession)
+			run(t, b, "git", "-c", "user.name=B", "-c", "user.email=b@test.local", "commit", "-q", "--no-verify", "-m", "delete session")
+			run(t, b, "git", "push", "-q")
+
+			if path == "stale copy committed after the pull" {
+				run(t, a, "git", "pull", "-q", "--rebase")
+				require.NoDirExists(t, filepath.Join(a, "sessions", deletedSession))
+				deleted, err := SessionDeletedUpstream(context.Background(), a, deletedSession)
+				require.NoError(t, err)
+				require.True(t, deleted, "a session the owner deleted must read as deleted")
+				for _, name := range []string{keptSession, newSessionName} {
+					deleted, err := SessionDeletedUpstream(context.Background(), a, name)
+					require.NoError(t, err)
+					require.False(t, deleted, "%s was never deleted upstream", name)
+				}
+			}
+
+			// Clone A: its finalize work for the deleted session lands in one
+			// commit with legitimate work on a kept session and a new one.
+			writeSession(t, a, deletedSession, `{"title":"Deleted content"}`, "raw.jsonl", "summary.md")
+			writeSession(t, a, keptSession, `{"title":"Kept"}`)
+			writeSession(t, a, newSessionName, `{"title":"New"}`, "raw.jsonl")
+			run(t, a, "git", "add", "sessions")
+			run(t, a, "git", "commit", "-q", "--no-verify", "-m", "finalize sessions")
+
+			require.NoError(t, PushWithRetry(context.Background(), a, PushOpts{
+				MaxRetries:          3,
+				OpTimeout:           20 * time.Second,
+				AutoResolvePrefixes: []string{"sessions/"},
+			}))
+
+			// The deleted session is absent at the tip AND its finalize
+			// content never reached the remote's history.
+			assert.Empty(t, gitOut(t, bare, "ls-tree", "--name-only", "HEAD", "--", "sessions/"+deletedSession))
+			assert.Empty(t, gitOut(t, bare, "log", "--all", "--format=%H", "--", resurrectedFile))
+			// The rest of the same commit was published, message intact.
+			assert.Equal(t, `{"title":"Kept"}`, gitOut(t, bare, "show", "HEAD:sessions/"+keptSession+"/meta.json"))
+			assert.Equal(t, `{"title":"New"}`, gitOut(t, bare, "show", "HEAD:sessions/"+newSessionName+"/meta.json"))
+			assert.Equal(t, "finalize sessions", gitOut(t, bare, "log", "-1", "--format=%s"))
+			// Clone A matches what it pushed: no copy left to commit again.
+			assert.NoDirExists(t, filepath.Join(a, "sessions", deletedSession))
+			assert.Empty(t, gitOut(t, a, "status", "--porcelain", "--", "sessions/"+deletedSession))
+		})
+	}
+}
+
+// TestDropSessionsDeletedUpstream_DropsCommitThatOnlyReAdds: a commit whose
+// whole change was re-adding a deleted session leaves the history instead of
+// being pushed empty. Failure prevented: a "finalize session <name>" commit
+// for a deleted session published with nothing in it, or refused forever.
+func TestDropSessionsDeletedUpstream_DropsCommitThatOnlyReAdds(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: real git history")
+	}
+	repo, bare := initBareRemoteRepo(t)
+	writeSession(t, repo, deletedSession, `{}`, "raw.jsonl")
+	run(t, repo, "git", "add", "sessions")
+	run(t, repo, "git", "commit", "-q", "--no-verify", "-m", "record")
+	run(t, repo, "git", "rm", "-r", "-q", "sessions/"+deletedSession)
+	run(t, repo, "git", "commit", "-q", "--no-verify", "-m", "delete")
+	run(t, repo, "git", "push", "-q")
+	upstream := gitOut(t, repo, "rev-parse", "HEAD")
+
+	writeSession(t, repo, deletedSession, `{"title":"x"}`, "summary.md")
+	run(t, repo, "git", "add", "sessions")
+	run(t, repo, "git", "commit", "-q", "--no-verify", "-m", "finalize session "+deletedSession)
+
+	dropped, err := DropSessionsDeletedUpstream(context.Background(), repo)
+	require.NoError(t, err)
+	assert.Equal(t, []string{deletedSession}, dropped)
+	assert.Equal(t, upstream, gitOut(t, repo, "rev-parse", "HEAD"))
+	assert.Equal(t, upstream, gitOut(t, bare, "rev-parse", "HEAD"))
+}
+
+// TestPush_SupersededDraftStillPublishes: a draft placeholder's removal is
+// pushed on its own (the daemon batches draft commits) before the recording it
+// stood in for is uploaded. That upload is the session's first publication,
+// not a re-add of a deleted session. Failure prevented: every session whose
+// draft supersede reached the remote first never publishes.
+func TestPush_SupersededDraftStillPublishes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: real pushes")
+	}
+	useFreshFixtureRules(t)
+	repo, bare := initBareRemoteRepo(t)
+	writeSession(t, repo, newSessionName, `{"draft":true}`)
+	run(t, repo, "git", "add", "sessions")
+	run(t, repo, "git", "commit", "-q", "--no-verify", "-m", "session-draft: publish")
+	run(t, repo, "git", "rm", "-r", "-q", "sessions/"+newSessionName)
+	run(t, repo, "git", "commit", "-q", "--no-verify", "-m", "session-draft: supersede "+newSessionName)
+	run(t, repo, "git", "push", "-q")
+
+	writeSession(t, repo, newSessionName, `{"title":"Real"}`, "raw.jsonl", "summary.md")
+	run(t, repo, "git", "add", "sessions")
+	run(t, repo, "git", "commit", "-q", "--no-verify", "-m", "session: "+newSessionName)
+	require.NoError(t, PushWithRetry(context.Background(), repo, PushOpts{MaxRetries: 1, OpTimeout: 20 * time.Second}))
+
+	assert.Equal(t, `{"title":"Real"}`, gitOut(t, bare, "show", "HEAD:sessions/"+newSessionName+"/meta.json"))
+}

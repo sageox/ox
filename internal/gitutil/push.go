@@ -347,6 +347,14 @@ func PushWithRetry(ctx context.Context, repoPath string, opts PushOpts) error {
 					return nil
 				}
 			}
+			// Before validation, so the scan sees the commits that will be pushed.
+			dropped, dropErr := DropSessionsDeletedUpstream(attemptCtx, repoPath)
+			if dropErr != nil {
+				return dropErr
+			}
+			if len(dropped) > 0 {
+				log.Warn("dropped sessions deleted from the Ledger upstream out of unpushed commits", "sessions", dropped)
+			}
 			if err := ValidateSessionPublication(attemptCtx, repoPath); err != nil {
 				return err
 			}

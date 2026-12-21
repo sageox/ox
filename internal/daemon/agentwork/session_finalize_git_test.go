@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sageox/ox/internal/session"
+	"github.com/stretchr/testify/require"
 )
 
 // TestProcessResult_RealGit exercises ProcessResult with skipGit=false against
@@ -202,4 +203,71 @@ func gitOutput(t *testing.T, dir string, args ...string) string {
 		t.Fatalf("git %v in %s failed: %s", args, dir, err)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// TestProcessResult_SessionDeletedFromLedgerIsDropped: when a teammate deletes
+// a session from the Ledger, this machine's queued finalize of its cache copy
+// uploads nothing, commits nothing, and removes the copy so Detect stops
+// queueing it. The control, a session never published, still publishes.
+// Failure prevented: a finalize pass re-uploading and re-publishing a session
+// its owner deleted (sageox/ox#1103).
+func TestProcessResult_SessionDeletedFromLedgerIsDropped(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: real git operations")
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	for _, deleted := range []bool{true, false} {
+		name := map[bool]string{true: "deleted upstream", false: "never published (control)"}[deleted]
+		t.Run(name, func(t *testing.T) {
+			barePath, clonePath := setupBareAndCloneLedger(t)
+			sessionName := "2026-09-28T13-40-alice-OxDEL1"
+			rel := "sessions/" + sessionName
+			if deleted {
+				// Published earlier, then deleted by its owner from another clone.
+				ledgerDir := filepath.Join(clonePath, "sessions", sessionName)
+				require.NoError(t, os.MkdirAll(ledgerDir, 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(ledgerDir, "meta.json"), []byte(`{}`), 0o644))
+				runGitCmd(t, clonePath, "add", "sessions")
+				runGitCmd(t, clonePath, "commit", "--no-verify", "-m", "record session")
+				runGitCmd(t, clonePath, "push")
+				owner := filepath.Join(t.TempDir(), "owner")
+				runGitCmd(t, t.TempDir(), "clone", "file://"+barePath, owner)
+				runGitCmd(t, owner, "rm", "-r", "-q", rel)
+				runGitCmd(t, owner, "-c", "user.name=Owner", "-c", "user.email=owner@test.com", "commit", "--no-verify", "-m", "delete session")
+				runGitCmd(t, owner, "push")
+				// This machine's sync pulls the delete.
+				runGitCmd(t, clonePath, "pull", "--rebase")
+			}
+
+			cacheDir := filepath.Join(clonePath, ".sageox", "cache", "sessions", sessionName)
+			require.NoError(t, os.MkdirAll(cacheDir, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(cacheDir, "raw.jsonl"), []byte(testRawContent), 0o644))
+
+			handler := NewSessionFinalizeHandler(slog.Default())
+			handler.skipGit = false
+			handler.ledgerMu = &sync.Mutex{}
+			lfsService := enableLocalFinalizeLFS(t, handler, clonePath)
+
+			item := &WorkItem{ID: "deleted-upstream", Type: sessionFinalizeType, Payload: &SessionFinalizePayload{
+				SessionDir: cacheDir,
+				RawPath:    filepath.Join(cacheDir, "raw.jsonl"),
+				Missing:    requiredArtifacts,
+				LedgerPath: clonePath,
+			}}
+			require.NoError(t, handler.ProcessResult(item, &RunResult{Output: `{"title":"Test Session","summary":"A test session.","quality_score":0.8,"score_reason":"fine","outcome":"success","key_actions":["did something"]}`}))
+
+			published := gitOutput(t, barePath, "ls-tree", "--name-only", "HEAD", "--", rel)
+			if !deleted {
+				require.Equal(t, rel, published, "control: a session never published must still publish")
+				require.Positive(t, lfsService.batchCalls.Load())
+				return
+			}
+			require.Empty(t, published, "deleted session re-published")
+			require.Zero(t, lfsService.batchCalls.Load(), "deleted session content uploaded to LFS")
+			require.NoDirExists(t, cacheDir)
+			require.NoDirExists(t, filepath.Join(clonePath, "sessions", sessionName))
+		})
+	}
 }

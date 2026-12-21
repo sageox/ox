@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A session you delete from the Ledger stays deleted** — a teammate's machine finishing its own copy of that session no longer publishes it again.
+
 ## [0.30.4] - 2026-12-20
 
 Long Claude Code sessions are captured end to end again: changing directory no longer stops capture, and another project's work stays out of your Ledger.
