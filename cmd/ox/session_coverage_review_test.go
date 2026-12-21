@@ -92,3 +92,38 @@ func TestDeleteRecordsTheDropWhenThePushFails(t *testing.T) {
 	assert.NoDirExists(t, dir, "precondition: the removal was committed")
 	assert.Contains(t, session.DroppedSessions(f.ledgerPath), droppedNative)
 }
+
+// Failure prevented: ox status waiting out a large store of recent sessions
+// well past the time limit it gives itself.
+func TestScanSessionCoverageStopsAtItsDeadline(t *testing.T) {
+	f := newCoverageFixture(t)
+	for _, id := range []string{"11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"} {
+		f.add(t, pastSession{agent: nativeimport.AgentClaude, id: id, start: time.Now().Add(-time.Hour), prompt: longPrompt, reply: "done"})
+	}
+	ctx, expired := context.WithCancel(context.Background())
+	expired()
+
+	_, _, err := scanSessionCoverage(ctx, f.projectRoot, time.Now(), false)
+
+	assert.ErrorIs(t, err, context.Canceled, "the scan must notice, not read every file first")
+	assert.Nil(t, unrecordedSessions(ctx, f.projectRoot), "and ox status then says nothing")
+}
+
+// Failure prevented: a later recorded session hiding the install step while the
+// hooks it reports are still missing.
+func TestUnrecordedNoteKeepsHookGuidanceWhileTheHooksAreStillMissing(t *testing.T) {
+	at := func(h int) time.Time { return time.Date(2026, 12, 1, h, 0, 0, 0, time.UTC) }
+	for _, cause := range []string{"hooks_not_installed", "hooks_untrusted", "hooks_blocked"} {
+		t.Run(cause, func(t *testing.T) {
+			note := unrecordedNote([]coverageSession{
+				{agent: nativeimport.AgentCodex, cause: cause, started: at(1)},
+				{agent: nativeimport.AgentCodex, recorded: true, started: at(2)},
+			}, "/opt/ox/bin", "zsh")
+
+			require.NotNil(t, note)
+			g := note.Groups[0]
+			assert.NotContains(t, g.Reason, "Later sessions were recorded")
+			assert.NotEmpty(t, g.Fix+g.After, "the guidance stays")
+		})
+	}
+}

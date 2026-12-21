@@ -121,7 +121,9 @@ func unrecordedNote(sessions []coverageSession, oxDir, shell string) *status.Unr
 			} else if d := lastRecordedDesktop[tool.agent]; kind != "no_ox" && d.After(fixedBy) {
 				fixedBy = d
 			}
-			fixed := fixedBy.After(last[k])
+			// The hooks_ causes describe the hooks as they are now: a recording from
+			// before they went missing does not fix them.
+			fixed := fixedBy.After(last[k]) && !strings.HasPrefix(kind, "hooks_")
 			describeUnrecorded(&group, tool.agent, fixed, oxDir, shell)
 			note.Count += group.Count
 			note.Groups = append(note.Groups, group)
@@ -185,7 +187,7 @@ func describeUnrecorded(g *status.UnrecordedGroupJSON, agent nativeimport.Agent,
 		g.Reason = "ox cannot tell why."
 	}
 	if fixed {
-		if g.Cause != "ox_ran" && !strings.HasPrefix(g.Cause, "no_ox") { // what the hooks look like now
+		if g.Cause == "unknown" { // hooks are fine now, and nothing says why it was missed
 			g.Reason = "Later sessions were recorded."
 		} else {
 			g.Reason += " Later sessions were recorded."

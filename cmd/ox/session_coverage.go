@@ -143,7 +143,10 @@ func scanSessionCoverage(ctx context.Context, root string, now time.Time, settle
 	}
 	var found []nativeimport.Session
 	for _, agent := range []nativeimport.Agent{nativeimport.AgentClaude, nativeimport.AgentCodex} {
-		discovered, err := discoverImportSessions(importOptions{agent: agent, modifiedSince: since, skipElsewhere: true}, scope, &importIgnored{})
+		discovered, err := discoverImportSessions(ctx, importOptions{agent: agent, modifiedSince: since, skipElsewhere: true}, scope, &importIgnored{})
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, false, ctxErr // out of time: report nothing rather than part
+		}
 		if err != nil {
 			continue // one tool's unreadable store must not hide the other's
 		}
