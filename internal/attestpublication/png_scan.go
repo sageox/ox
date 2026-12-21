@@ -229,7 +229,11 @@ func pngText(kind string, data []byte, budget *int) ([]byte, error) {
 		if keyword < 0 || keyword+3 > len(data) {
 			return nil, errPNGText
 		}
-		compressed := data[keyword+1] == 1
+		flag := data[keyword+1]
+		if flag > 1 { // the spec defines only 0 (stored) and 1 (compressed)
+			return nil, errPNGText
+		}
+		compressed := flag == 1
 		header := keyword + 3
 		for range 2 {
 			end := bytes.IndexByte(data[header:], 0)

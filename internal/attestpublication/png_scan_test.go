@@ -235,6 +235,7 @@ func TestUnreadablePNGTextFailsClosed(t *testing.T) {
 		"iTXt bytes after stream": encodeChunk("iTXt", append(append([]byte("Comment\x00\x01\x00en\x00\x00"), clean...), pngCredential...)),
 		"no keyword end":          encodeChunk("zTXt", []byte("Comment")),
 		"iTXt missing fields":     encodeChunk("iTXt", []byte("Comment\x00\x01\x00en")),
+		"iTXt unknown flag":       encodeChunk("iTXt", append([]byte("Comment\x00\x02\x00en\x00\x00"), stream...)),
 	} {
 		t.Run(name, func(t *testing.T) {
 			reached, err := publishWithEvidence(t, screenshotPath, testPNG("", chunk, pixels))
