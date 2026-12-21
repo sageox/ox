@@ -253,7 +253,6 @@ func publishPreparedImport(ctx context.Context, env *importEnv, c *importCandida
 		return reason, nil
 	}
 	staging := prepared.staging
-	var meta *lfs.SessionMeta
 
 	if file, err := residualSecret(env.projectRoot, staging); err != nil {
 		return "", heldf("scan: %v", err)
@@ -286,7 +285,6 @@ func publishPreparedImport(ctx context.Context, env *importEnv, c *importCandida
 			return nil, fmt.Errorf("meta.json disappeared from staging")
 		}
 		cur.Files = files
-		meta = cur
 		return cur, nil
 	})
 	if err != nil {
@@ -298,11 +296,7 @@ func publishPreparedImport(ctx context.Context, env *importEnv, c *importCandida
 	if err := checkImportStaging(staging, refs); err != nil {
 		return "", heldf("%v", err)
 	}
-	if reason, err := commitImport(ctx, env, c, staging); err != nil || reason != "" {
-		return reason, err
-	}
-	c.meta = meta
-	return "", nil
+	return commitImport(ctx, env, c, staging)
 }
 
 func heldf(format string, args ...any) error {

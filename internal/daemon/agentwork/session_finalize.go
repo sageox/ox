@@ -2915,6 +2915,9 @@ func (h *SessionFinalizeHandler) processUploadOnly(payload *SessionFinalizePaylo
 	}
 
 	pushed, pushErr := h.gitCommitAndPush(payload, fileRefs, finishStaged)
+	if errors.Is(pushErr, errSessionDeletedUpstream) {
+		return nil
+	}
 	if pushed {
 		h.announceUploaded(payload)
 		h.logger.Info("session uploaded via anti-entropy (upload-only)", "session", sessionName)
@@ -2961,6 +2964,8 @@ func (h *SessionFinalizeHandler) announceUploaded(payload *SessionFinalizePayloa
 func isLedgerWideBlocker(err error) bool {
 	return errors.Is(err, ErrLedgerUnresolved) || errors.Is(err, ErrLedgerPushWedged)
 }
+
+var errSessionDeletedUpstream = errors.New("session deleted upstream")
 
 // gitCommitAndPush copies the session into sessions/<name>/, commits, and
 // pushes it. Returns true if the push succeeded, false otherwise. The error
@@ -3118,9 +3123,13 @@ func (h *SessionFinalizeHandler) gitCommitAndPush(payload *SessionFinalizePayloa
 
 	// push with retry (best-effort — failures are non-fatal)
 	ep := endpoint.GetForProject(h.projectRoot)
+	dropped := false
 	if err := gitutil.PushWithRetry(ctx, ledgerPath, gitutil.PushOpts{
 		ImmutablePaths:      true, // the Ledger never renames paths
 		DropDeletedSessions: true, // a session deleted upstream stays deleted (#1103)
+		OnSessionsDropped: func(names []string) {
+			dropped = dropped || slices.Contains(names, sessionName)
+		},
 		AutoResolvePrefixes: ledger.AutoResolvePrefixes,
 		Logger:              h.logger,
 		SuspendWhenWedged:   true,
@@ -3144,11 +3153,14 @@ func (h *SessionFinalizeHandler) gitCommitAndPush(payload *SessionFinalizePayloa
 		h.logger.Warn("git push failed (non-fatal)", "err", err)
 		return false, fmt.Errorf("git push: %w", err)
 	}
-	payload.pushedMeta = h.pushedSessionMeta(ctx, ledgerPath, payload.SessionDir)
 	// prune only after the push: until then the cache is the only full copy
 	if cacheDir != "" {
 		pruneSessionCache(h.logger, cacheDir, payload.keepUnpublishedTraces)
 	}
+	if dropped {
+		return false, errSessionDeletedUpstream
+	}
+	payload.pushedMeta = h.pushedSessionMeta(ctx, ledgerPath, payload.SessionDir)
 	return true, nil
 }
 
@@ -4747,7 +4759,11 @@ func (h *SessionFinalizeHandler) deletedFromLedger(p *SessionFinalizePayload) bo
 		return false
 	}
 	name := filepath.Base(filepath.Clean(p.SessionDir))
-	deleted, err := gitutil.SessionDeletedUpstream(h.rootContext(), p.LedgerPath, name)
+	id := session.ReadHeaderSessionID(p.RawPath)
+	if id == "" {
+		id, _ = lfs.PreservedSessionID(p.SessionDir)
+	}
+	deleted, err := gitutil.SessionDeletedUpstream(h.rootContext(), p.LedgerPath, name, id)
 	if err != nil {
 		h.logger.Debug("could not check whether session was deleted from the Ledger", "session", name, "err", err)
 		return false
@@ -4755,24 +4771,13 @@ func (h *SessionFinalizeHandler) deletedFromLedger(p *SessionFinalizePayload) bo
 	return deleted
 }
 
-// dropDeletedSession removes this machine's copies of a session deleted from
-// the Ledger upstream, so Detect stops queueing it: every cache copy, and a
-// copy in the Ledger's sessions/ that HEAD no longer tracks. A copy HEAD still
-// tracks goes with the next pull, or with the push that drops it from
-// unpushed commits.
+// Only retire the job's own cache. A same-named sibling can be another
+// recording, and the Ledger worktree can contain uncommitted edits.
 func (h *SessionFinalizeHandler) dropDeletedSession(p *SessionFinalizePayload) {
 	name := filepath.Base(filepath.Clean(p.SessionDir))
 	h.logger.Info("session finalize dropped: session was deleted from the Ledger", "session", name)
-	for _, base := range session.HeldSessionDirs(p.LedgerPath) {
-		pruneSessionCache(h.logger, filepath.Join(base, name), false)
-	}
-	rel := "sessions/" + name
-	tracked, err := gitutil.RunGit(h.rootContext(), p.LedgerPath, "ls-tree", "--name-only", "HEAD", "--", rel)
-	if err != nil || tracked != "" {
-		return
-	}
-	if err := os.RemoveAll(filepath.Join(p.LedgerPath, "sessions", name)); err != nil {
-		h.logger.Debug("remove deleted session from Ledger worktree", "session", name, "err", err)
+	if slices.Contains(session.HeldSessionDirs(p.LedgerPath), filepath.Dir(filepath.Clean(p.SessionDir))) {
+		pruneSessionCache(h.logger, p.SessionDir, false)
 	}
 }
 

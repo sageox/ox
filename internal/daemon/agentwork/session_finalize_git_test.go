@@ -218,17 +218,17 @@ func TestProcessResult_SessionDeletedFromLedgerIsDropped(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	for _, deleted := range []bool{true, false} {
-		name := map[bool]string{true: "deleted upstream", false: "never published (control)"}[deleted]
+	t.Setenv("SAGEOX_TOKEN", "")
+	for _, name := range []string{"deleted upstream", "never published", "new recording in reused folder"} {
 		t.Run(name, func(t *testing.T) {
 			barePath, clonePath := setupBareAndCloneLedger(t)
 			sessionName := "2026-09-28T13-40-alice-OxDEL1"
 			rel := "sessions/" + sessionName
-			if deleted {
+			if name != "never published" {
 				// Published earlier, then deleted by its owner from another clone.
 				ledgerDir := filepath.Join(clonePath, "sessions", sessionName)
 				require.NoError(t, os.MkdirAll(ledgerDir, 0o755))
-				require.NoError(t, os.WriteFile(filepath.Join(ledgerDir, "meta.json"), []byte(`{}`), 0o644))
+				require.NoError(t, os.WriteFile(filepath.Join(ledgerDir, "meta.json"), []byte(`{"session_id":"ses_019abcde-0000-7000-8000-000000000001"}`), 0o644))
 				runGitCmd(t, clonePath, "add", "sessions")
 				runGitCmd(t, clonePath, "commit", "--no-verify", "-m", "record session")
 				runGitCmd(t, clonePath, "push")
@@ -243,7 +243,11 @@ func TestProcessResult_SessionDeletedFromLedgerIsDropped(t *testing.T) {
 
 			cacheDir := filepath.Join(clonePath, ".sageox", "cache", "sessions", sessionName)
 			require.NoError(t, os.MkdirAll(cacheDir, 0o755))
-			require.NoError(t, os.WriteFile(filepath.Join(cacheDir, "raw.jsonl"), []byte(testRawContent), 0o644))
+			raw := testRawContent
+			if name == "new recording in reused folder" {
+				raw = strings.Replace(raw, `"metadata":{`, `"type":"header","metadata":{"session_id":"ses_019abcde-0000-7000-8000-000000000002",`, 1)
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(cacheDir, "raw.jsonl"), []byte(raw), 0o644))
 
 			handler := NewSessionFinalizeHandler(slog.Default())
 			handler.skipGit = false
@@ -259,8 +263,11 @@ func TestProcessResult_SessionDeletedFromLedgerIsDropped(t *testing.T) {
 			require.NoError(t, handler.ProcessResult(item, &RunResult{Output: `{"title":"Test Session","summary":"A test session.","quality_score":0.8,"score_reason":"fine","outcome":"success","key_actions":["did something"]}`}))
 
 			published := gitOutput(t, barePath, "ls-tree", "--name-only", "HEAD", "--", rel)
-			if !deleted {
+			if name != "deleted upstream" {
 				require.Equal(t, rel, published, "control: a session never published must still publish")
+				if name == "new recording in reused folder" {
+					require.Contains(t, gitOutput(t, barePath, "show", "HEAD:"+rel+"/meta.json"), "ses_019abcde-0000-7000-8000-000000000002")
+				}
 				require.Positive(t, lfsService.batchCalls.Load())
 				return
 			}
@@ -270,4 +277,29 @@ func TestProcessResult_SessionDeletedFromLedgerIsDropped(t *testing.T) {
 			require.NoDirExists(t, filepath.Join(clonePath, "sessions", sessionName))
 		})
 	}
+}
+
+// A deletion learned only at push time must not count as an upload.
+func TestFinalizeDroppedDuringPush(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: real git push")
+	}
+	bare, repo := setupBareAndCloneLedger(t)
+	const rel = "sessions/stale"
+	dir := filepath.Join(repo, rel)
+	for _, title := range []string{"original", "stale"} {
+		require.NoError(t, os.MkdirAll(dir, 0755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "meta.json"), []byte(`{"title":"`+title+`"}`), 0644))
+		if title == "original" {
+			runGitCmd(t, repo, "add", rel)
+			runGitCmd(t, repo, "commit", "-qm", "publish")
+			runGitCmd(t, repo, "rm", "-r", rel)
+			runGitCmd(t, repo, "commit", "-qm", "delete")
+			runGitCmd(t, repo, "push")
+		}
+	}
+	pushed, err := newGitBackedHandler().gitCommitAndPush(&SessionFinalizePayload{SessionDir: dir, LedgerPath: repo}, nil, nil)
+	require.Empty(t, gitOutput(t, bare, "ls-tree", "HEAD", "--", rel))
+	require.False(t, pushed, "reported successful upload for a dropped session")
+	require.ErrorContains(t, err, "deleted upstream")
 }

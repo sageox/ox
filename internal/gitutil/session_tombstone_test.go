@@ -58,11 +58,11 @@ func TestPush_SessionDeletedUpstreamStaysDeleted(t *testing.T) {
 			if path != "finalize committed before the pull" {
 				run(t, a, "git", "pull", "-q", "--rebase")
 				require.NoDirExists(t, filepath.Join(a, "sessions", deletedSession))
-				deleted, err := SessionDeletedUpstream(context.Background(), a, deletedSession)
+				deleted, err := SessionDeletedUpstream(context.Background(), a, deletedSession, "")
 				require.NoError(t, err)
 				require.True(t, deleted, "a session the owner deleted must read as deleted")
 				for _, name := range []string{keptSession, newSessionName} {
-					deleted, err := SessionDeletedUpstream(context.Background(), a, name)
+					deleted, err := SessionDeletedUpstream(context.Background(), a, name, "")
 					require.NoError(t, err)
 					require.False(t, deleted, "%s was never deleted upstream", name)
 				}
@@ -202,7 +202,91 @@ func TestSessionDeletedUpstream_RecorderClockAhead(t *testing.T) {
 	run(t, repo, "git", "commit", "-q", "--no-verify", "-m", "delete")
 	run(t, repo, "git", "push", "-q")
 
-	deleted, err := SessionDeletedUpstream(context.Background(), repo, skewed)
+	deleted, err := SessionDeletedUpstream(context.Background(), repo, skewed, "")
 	require.NoError(t, err)
 	assert.True(t, deleted)
+}
+
+// A merge can discard a session that only its second parent ever published.
+func TestSessionRemovalAcrossMerge(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: real git merges")
+	}
+	repo, _ := initBareRemoteRepo(t)
+	branch := gitOut(t, repo, "branch", "--show-current")
+	run(t, repo, "git", "switch", "-c", "side")
+	writeSession(t, repo, deletedSession, `{}`)
+	writeSession(t, repo, keptSession, `{"draft":true}`)
+	run(t, repo, "git", "add", "sessions")
+	run(t, repo, "git", "commit", "-qm", "side records session and draft")
+	run(t, repo, "git", "switch", branch)
+	run(t, repo, "git", "merge", "--no-ff", "-s", "ours", "-m", "remove both", "side")
+	run(t, repo, "git", "push")
+	for name, want := range map[string]bool{deletedSession: true, keptSession: false, newSessionName: false} {
+		got, err := SessionDeletedUpstream(t.Context(), repo, name, "")
+		require.NoError(t, err)
+		assert.Equal(t, want, got, name)
+	}
+}
+
+// A retry must still find the stale commit after a cleanup failure, without
+// losing any of the three distinct local versions or unrelated staged work.
+func TestSessionCleanupPreservesLocalChanges(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: real git pushes")
+	}
+	for _, mode := range []string{"dirty", "retry", "untracked branch"} {
+		t.Run(mode, func(t *testing.T) {
+			useFreshFixtureRules(t)
+			repo, bare := initBareRemoteRepo(t)
+			rel := "sessions/" + deletedSession
+			writeSession(t, repo, deletedSession, `{}`)
+			run(t, repo, "git", "add", "sessions")
+			run(t, repo, "git", "commit", "-qm", "record")
+			run(t, repo, "git", "rm", "-r", rel)
+			run(t, repo, "git", "commit", "-qm", "delete")
+			run(t, repo, "git", "push")
+			writeSession(t, repo, deletedSession, `{"title":"stale"}`)
+			run(t, repo, "git", "add", "sessions")
+			run(t, repo, "git", "commit", "-qm", "stale finalize")
+			if mode == "untracked branch" {
+				run(t, repo, "git", "branch", "--unset-upstream")
+				run(t, repo, "git", "config", "push.default", "current")
+			}
+			if mode == "retry" {
+				lock := filepath.Join(repo, ".git", "index.lock")
+				require.NoError(t, os.WriteFile(lock, nil, 0600))
+				_, err := DropSessionsDeletedUpstream(t.Context(), repo)
+				require.Error(t, err)
+				require.NoError(t, os.Remove(lock))
+			}
+			if mode == "dirty" {
+				writeSession(t, repo, deletedSession, `{"title":"staged"}`)
+				require.NoError(t, os.WriteFile(filepath.Join(repo, "unrelated"), []byte("keep staged"), 0600))
+				run(t, repo, "git", "add", rel, "unrelated")
+				writeSession(t, repo, deletedSession, `{"title":"unstaged"}`, "notes")
+			}
+			require.NoError(t, PushWithRetry(t.Context(), repo, PushOpts{DropDeletedSessions: true}))
+			assert.Empty(t, gitOut(t, bare, "ls-tree", "HEAD", "--", rel))
+			assert.Empty(t, gitOut(t, repo, "ls-files", "--", rel))
+			assert.NoDirExists(t, filepath.Join(repo, rel))
+			if mode == "dirty" {
+				assert.Equal(t, "unrelated", gitOut(t, repo, "diff", "--cached", "--name-only"))
+				dirs, err := filepath.Glob(filepath.Join(repo, ".sageox", "cache", "recovery", "deleted-session-*"))
+				require.NoError(t, err)
+				require.Len(t, dirs, 1)
+				assert.Empty(t, gitOut(t, repo, "ls-files", "--others", "--exclude-standard", "--", ".sageox/cache/recovery"))
+				run(t, repo, "git", "apply", filepath.Join(dirs[0], "index.patch"))
+				for path, want := range map[string]string{
+					filepath.Join(repo, rel, "meta.json"):               `{"title":"staged"}`,
+					filepath.Join(dirs[0], deletedSession, "meta.json"): `{"title":"unstaged"}`,
+					filepath.Join(dirs[0], deletedSession, "notes"):     "finalized " + deletedSession + "\n",
+				} {
+					got, err := os.ReadFile(path)
+					require.NoError(t, err)
+					assert.Equal(t, want, string(got))
+				}
+			}
+		})
+	}
 }

@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/sageox/ox/internal/sessionid"
 )
 
 // A session deleted from the Ledger upstream stays deleted (sageox/ox#1103).
@@ -35,16 +37,21 @@ func ensureChangedPathIndex(ctx context.Context, repoPath string) {
 	_, _ = runPlumbing(ctx, repoPath, nil, nil, "commit-graph", "write", "--reachable", "--changed-paths")
 }
 
-// SessionDeletedUpstream reports whether the session named name was deleted
-// from the upstream branch, as of the last fetch. With no upstream nothing
-// was ever deleted there.
-func SessionDeletedUpstream(ctx context.Context, repoPath, name string) (bool, error) {
-	upstream, ok, err := upstreamTip(ctx, repoPath)
-	if err != nil || !ok {
+// SessionDeletedUpstream checks the recording as of the last fetch. Legacy
+// recordings without a stable identity can only be matched by directory.
+func SessionDeletedUpstream(ctx context.Context, repoPath, name, id string) (bool, error) {
+	upstream, err := UpstreamTip(ctx, repoPath)
+	if err != nil {
 		return false, err
 	}
-	deleted, err := sessionsDeletedAt(ctx, repoPath, upstream, []string{name})
-	return len(deleted) > 0, err
+	removed, err := sessionsDeletedAt(ctx, repoPath, upstream, []string{name})
+	return removed[name].matches(id), err
+}
+
+type removedIDs []string
+
+func (ids removedIDs) matches(id string) bool {
+	return len(ids) != 0 && (!sessionid.IsValidSessionID(id) || slices.Contains(ids, "") || slices.Contains(ids, id))
 }
 
 // DropSessionsDeletedUpstream removes every session the upstream branch
@@ -61,8 +68,8 @@ func SessionDeletedUpstream(ctx context.Context, repoPath, name string) (bool, e
 //
 // The caller must hold WithRepoLock, and must not push when this errors.
 func DropSessionsDeletedUpstream(ctx context.Context, repoPath string) ([]string, error) {
-	upstream, ok, err := upstreamTip(ctx, repoPath)
-	if err != nil || !ok {
+	upstream, err := UpstreamTip(ctx, repoPath)
+	if err != nil {
 		return nil, err
 	}
 	head, err := currentBranchTip(ctx, repoPath)
@@ -76,7 +83,7 @@ func DropSessionsDeletedUpstream(ctx context.Context, repoPath string) ([]string
 		return nil, err
 	}
 
-	touched, err := cleanGitOutput(ctx, repoPath, "log", "--format=", "--name-only", "-z", "--no-renames", head, "^"+upstream, "--", "sessions/")
+	touched, err := cleanGitOutput(ctx, repoPath, "log", "--full-history", "-m", "--format=", "--name-only", "-z", "--no-renames", head, "^"+upstream, "--", "sessions/")
 	if err != nil {
 		return nil, fmt.Errorf("list sessions in unpushed commits: %w", err)
 	}
@@ -88,8 +95,8 @@ func DropSessionsDeletedUpstream(ctx context.Context, repoPath string) ([]string
 			names = append(names, parts[1])
 		}
 	}
-	deleted, err := sessionsDeletedAt(ctx, repoPath, upstream, names)
-	if err != nil || len(deleted) == 0 {
+	removed, err := sessionsDeletedAt(ctx, repoPath, upstream, names)
+	if err != nil || len(removed) == 0 {
 		return nil, err
 	}
 
@@ -98,13 +105,43 @@ func DropSessionsDeletedUpstream(ctx context.Context, repoPath string) ([]string
 		return nil, fmt.Errorf("list unpushed merges: %w", err)
 	}
 	if strings.TrimSpace(string(merges)) != "" {
-		return nil, fmt.Errorf("unpushed merge commits re-add sessions deleted from the Ledger (%s); publication pending", strings.Join(deleted, ", "))
+		return nil, errors.New("unpushed merge commits touch sessions deleted from the Ledger; publication pending")
 	}
 	list, err := cleanGitOutput(ctx, repoPath, "rev-list", "--reverse", head, "^"+upstream)
 	if err != nil {
 		return nil, fmt.Errorf("list unpushed commits: %w", err)
 	}
 
+	commits := strings.Fields(string(list))
+	// Check every outgoing snapshot, not just HEAD. A new recording at the
+	// tip cannot make an older recording safe to publish in history.
+	var deleted []string
+	for name, ids := range removed {
+		var stale, fresh bool
+		for _, commit := range commits {
+			id, exists, err := recordingAt(ctx, repoPath, commit, name)
+			if err != nil {
+				return nil, err
+			}
+			if !exists {
+				continue
+			}
+			if ids.matches(id) {
+				stale = true
+			} else {
+				fresh = true
+			}
+		}
+		if stale && fresh {
+			return nil, fmt.Errorf("multiple recordings share sessions/%s; publication pending", name)
+		}
+		if stale {
+			deleted = append(deleted, name)
+		}
+	}
+	if len(deleted) == 0 {
+		return nil, nil
+	}
 	tmpDir, err := os.MkdirTemp("", "ox-ledger-index-")
 	if err != nil {
 		return nil, fmt.Errorf("create temporary index: %w", err)
@@ -114,7 +151,7 @@ func DropSessionsDeletedUpstream(ctx context.Context, repoPath string) ([]string
 	// --force: with several unpushed commits, one commit's version of a file
 	// can match neither HEAD nor the worktree, and git rm refuses it otherwise.
 	// --cached keeps it an index-only removal either way.
-	rmArgs := []string{"rm", "-r", "-q", "--cached", "--force", "--sparse", "--ignore-unmatch", "--"}
+	rmArgs := []string{"--literal-pathspecs", "rm", "-r", "-q", "--cached", "--force", "--sparse", "--ignore-unmatch", "--"}
 	for _, name := range deleted {
 		rmArgs = append(rmArgs, "sessions/"+name)
 	}
@@ -124,7 +161,7 @@ func DropSessionsDeletedUpstream(ctx context.Context, repoPath string) ([]string
 	if err != nil {
 		return nil, err
 	}
-	for _, commit := range strings.Fields(string(list)) {
+	for _, commit := range commits {
 		if _, err := runPlumbing(ctx, repoPath, nil, indexEnv, "read-tree", commit); err != nil {
 			return nil, fmt.Errorf("read unpushed commit: %w", err)
 		}
@@ -158,29 +195,79 @@ func DropSessionsDeletedUpstream(ctx context.Context, repoPath string) ([]string
 	if err != nil {
 		return nil, fmt.Errorf("resolve HEAD ref: %w", err)
 	}
-	if _, err := cleanGitOutput(ctx, repoPath, "update-ref", "-m", "ox: drop sessions deleted from the Ledger", strings.TrimSpace(string(branch)), parent, head); err != nil {
-		return nil, fmt.Errorf("move branch past dropped sessions (concurrent ledger commit?): %w", err)
-	}
-	// The branch no longer has these sessions. Match the index to it, and
-	// remove the worktree copy so no later commit stages it again.
-	if _, err := runPlumbing(ctx, repoPath, nil, nil, rmArgs...); err != nil {
-		return deleted, fmt.Errorf("unstage dropped sessions: %w", err)
+	// Move the branch last. Until cleanup succeeds the original commits are
+	// both the retry record and a recoverable copy of the clean files.
+	if err := IsSafeForGitOps(repoPath); err != nil {
+		return nil, err
 	}
 	for _, name := range deleted {
-		if err := os.RemoveAll(filepath.Join(repoPath, "sessions", name)); err != nil {
-			return deleted, fmt.Errorf("remove dropped session %s: %w", name, err)
+		if err := retireSession(ctx, repoPath, upstream, name); err != nil {
+			return nil, err
 		}
+	}
+	if _, err := cleanGitOutput(ctx, repoPath, "update-ref", "-m", "ox: drop sessions deleted from the Ledger", strings.TrimSpace(string(branch)), parent, head); err != nil {
+		return nil, fmt.Errorf("move branch past dropped sessions (concurrent ledger commit?): %w", err)
 	}
 	return deleted, nil
 }
 
-// sessionsDeletedAt returns the names, in order, that rev lacks under sessions/
-// but an earlier commit reachable from rev had.
-func sessionsDeletedAt(ctx context.Context, repoPath, rev string, names []string) ([]string, error) {
+// retireSession lets Git remove only clean tracked files. For a dirty session
+// save the index separately: the worktree may contain a second edit to the
+// same file. The Ledger cache survives reclones and isn't scanned for uploads.
+func retireSession(ctx context.Context, repo, upstream, name string) error {
+	path := "sessions/" + name
+	spec := ":(literal)" + path
+	status, err := cleanGitOutput(ctx, repo, "status", "--porcelain", "--ignored", "--untracked-files=all", "--", spec)
+	if err != nil {
+		return err
+	}
+	if len(status) == 0 {
+		_, err = cleanGitOutput(ctx, repo, "rm", "-rq", "--ignore-unmatch", "--sparse", "--", spec)
+		return err
+	}
+	base := repo
+	for _, part := range []string{".sageox", "cache", "recovery"} {
+		base = filepath.Join(base, part)
+		if err := os.Mkdir(base, 0700); err != nil && !os.IsExist(err) {
+			return err
+		}
+		if info, err := os.Lstat(base); err != nil || !info.IsDir() {
+			return fmt.Errorf("unsafe session recovery directory: %s", base)
+		}
+	}
+	dir, err := os.MkdirTemp(base, "deleted-session-*")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("*\n"), 0600); err != nil {
+		return err
+	}
+	// The session is absent upstream, so this patch stands alone even after
+	// a reclone discards the old local commits.
+	patch, err := cleanGitOutput(ctx, repo, "diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--no-renames", upstream, "--", spec)
+	if err != nil {
+		return err
+	}
+	if len(patch) > 0 {
+		if err := os.WriteFile(filepath.Join(dir, "index.patch"), patch, 0600); err != nil {
+			return err
+		}
+	}
+	if err := os.Rename(filepath.Join(repo, path), filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	_, err = cleanGitOutput(ctx, repo, "rm", "-rq", "--cached", "--force", "--ignore-unmatch", "--sparse", "--", spec)
+	return err
+}
+
+// sessionsDeletedAt maps absent directories to the identities removed by
+// upstream commits. Comparing merges against each parent also covers a merge
+// that took the empty side and discarded the other parent's recording.
+func sessionsDeletedAt(ctx context.Context, repoPath, rev string, names []string) (map[string]removedIDs, error) {
 	if len(names) == 0 {
 		return nil, nil
 	}
-	args := []string{"ls-tree", "--name-only", "-z", rev, "--"}
+	args := []string{"--literal-pathspecs", "ls-tree", "--name-only", "-z", rev, "--"}
 	for _, name := range names {
 		args = append(args, "sessions/"+name)
 	}
@@ -204,7 +291,7 @@ func sessionsDeletedAt(ctx context.Context, repoPath, rev string, names []string
 	// machine's clock, and a fast clock would put the name after the commits
 	// that added and deleted the session, so a delete would read as new.
 	ensureChangedPathIndex(ctx, repoPath)
-	args = []string{"log", "--format=", "--name-only", "-z", "--no-renames", rev, "--"}
+	args = []string{"--literal-pathspecs", "log", "--full-history", "-m", "--format=", "--raw", "--no-abbrev", "--diff-filter=D", "-z", "--no-renames", rev, "--"}
 	for _, name := range absent {
 		args = append(args, "sessions/"+name+"/")
 	}
@@ -212,68 +299,83 @@ func sessionsDeletedAt(ctx context.Context, repoPath, rev string, names []string
 	if err != nil {
 		return nil, fmt.Errorf("search upstream history for sessions: %w", err)
 	}
-	seen := map[string]bool{}
-	for _, path := range splitNUL(out) {
-		if parts := strings.SplitN(strings.TrimLeft(path, "\n"), "/", 3); len(parts) == 3 {
-			seen[parts[1]] = true
+	removed := make(map[string]removedIDs)
+	content := make(map[string]bool)
+	// Each raw deletion contains the blob ID from the parent that actually
+	// lost the file. Reading commit^ would always pick the first parent.
+	for pair := range slices.Chunk(splitNUL(out), 2) {
+		if len(pair) != 2 {
+			return nil, errors.New("incomplete session deletion record")
 		}
-	}
-	var deleted []string
-	for _, name := range absent {
-		if !seen[name] {
-			continue // never upstream: a new session
+		fields := strings.Fields(pair[0])
+		parts := strings.SplitN(pair[1], "/", 3)
+		if len(fields) != 5 || fields[4] != "D" || len(parts) != 3 {
+			return nil, errors.New("invalid session deletion record")
 		}
-		draft, err := removedDraft(ctx, repoPath, rev, name)
+		name := parts[1]
+		if parts[2] != "meta.json" {
+			content[name] = true
+			continue
+		}
+		data, err := cleanGitOutput(ctx, repoPath, "cat-file", "blob", fields[2])
 		if err != nil {
 			return nil, err
 		}
-		if !draft {
-			deleted = append(deleted, name)
+		meta := decodeRecording(data)
+		if !meta.Draft {
+			removed[name] = append(removed[name], meta.ID)
 		}
 	}
-	return deleted, nil
+	for name := range content {
+		if len(removed[name]) == 0 {
+			removed[name] = removedIDs{""}
+		}
+	}
+	return removed, nil
 }
 
-// removedDraft reports whether the last version of a session that rev removed
-// was a draft placeholder (ADR-029). A draft is removed when the recording it
-// stands in for is published, retracted, or discarded, and may be pushed
-// before the published session is: that is not a delete of the session. A
-// draft carries no transcript, so exempting it cannot republish content.
-// Read per the consumer contract: the JSON draft field, absent meaning false.
-func removedDraft(ctx context.Context, repoPath, rev, name string) (bool, error) {
-	out, err := cleanGitOutput(ctx, repoPath, "rev-list", "-1", rev, "--", "sessions/"+name+"/")
-	if err != nil {
-		return false, fmt.Errorf("find removal of session %s: %w", name, err)
-	}
-	metaPath := "sessions/" + name + "/meta.json"
-	before := strings.TrimSpace(string(out)) + "^"
-	if out, err = cleanGitOutput(ctx, repoPath, "ls-tree", "--name-only", before, "--", metaPath); err != nil {
-		return false, fmt.Errorf("read removed session %s: %w", name, err)
-	}
-	if strings.TrimSpace(string(out)) == "" {
-		return false, nil // no meta.json: not a draft
-	}
-	meta, err := cleanGitOutput(ctx, repoPath, "cat-file", "-p", before+":"+metaPath)
-	if err != nil {
-		return false, fmt.Errorf("read removed session %s: %w", name, err)
-	}
-	var head struct {
-		Draft bool `json:"draft"`
-	}
-	return json.Unmarshal(meta, &head) == nil && head.Draft, nil
+// ADR-029: a removed meta-only draft may precede the first real upload.
+type recordingIdentity struct {
+	ID    string `json:"session_id"`
+	Draft bool   `json:"draft"`
 }
 
-// upstreamTip resolves the branch's upstream tracking ref. ok is false when the
-// branch has none.
-func upstreamTip(ctx context.Context, repoPath string) (string, bool, error) {
-	if exec.CommandContext(ctx, "git", "-C", repoPath, "rev-parse", "--verify", "--quiet", "@{upstream}").Run() != nil {
-		return "", false, ctx.Err()
+func decodeRecording(data []byte) recordingIdentity {
+	var m recordingIdentity
+	if json.Unmarshal(data, &m) != nil {
+		return recordingIdentity{}
 	}
-	out, err := cleanGitOutput(ctx, repoPath, "rev-parse", "--verify", "@{upstream}")
+	if !sessionid.IsValidSessionID(m.ID) {
+		m.ID = ""
+	}
+	return m
+}
+
+func recordingAt(ctx context.Context, repo, rev, name string) (string, bool, error) {
+	path := "sessions/" + name + "/"
+	files, err := cleanGitOutput(ctx, repo, "--literal-pathspecs", "ls-tree", "-z", "--name-only", rev, "--", path)
+	if err != nil || len(files) == 0 {
+		return "", false, err
+	}
+	if !slices.Contains(splitNUL(files), path+"meta.json") {
+		return "", true, nil
+	}
+	data, err := ReadBlob(ctx, repo, rev, path+"meta.json")
+	return decodeRecording(data).ID, true, err
+}
+
+// UpstreamTip matches the push retry's origin/<branch> fallback. A missing tracking ref
+// is not evidence that an outgoing session has never been published.
+func UpstreamTip(ctx context.Context, repoPath string) (string, error) {
+	ref, err := UpstreamTrackingRef(ctx, repoPath)
 	if err != nil {
-		return "", false, fmt.Errorf("resolve upstream: %w", err)
+		return "", err
 	}
-	return strings.TrimSpace(string(out)), true, nil
+	out, err := cleanGitOutput(ctx, repoPath, "rev-parse", "--verify", ref+"^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("resolve Ledger upstream: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 func isAncestor(ctx context.Context, repoPath, ancestor, descendant string) (bool, error) {

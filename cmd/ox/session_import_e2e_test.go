@@ -1099,6 +1099,30 @@ func TestImportE2E_SummaryThatRepeatsASecretIsHeld(t *testing.T) {
 	}
 }
 
+// Only the surviving member of a mixed push gets a link and an upload notice.
+func TestImportE2E_DeletedSessionNotAnnounced(t *testing.T) {
+	f := newImportFixture(t)
+	start := time.Date(2026, 9, 10, 8, 0, 0, 0, time.UTC)
+	f.add(t, pastSession{agent: nativeimport.AgentClaude, id: e2eClaudeA, start: start, prompt: loginPrompt, reply: "Fixed the cookie."})
+	opts := importOptions{yes: true, jsonOut: true}
+	first := f.run(t, opts)
+	require.NoError(t, first.err, first.out)
+	name := first.session(t, e2eClaudeA).SessionName
+	runGit(t, f.ledgerPath, "rm", "-r", "sessions/"+name)
+	runGit(t, f.ledgerPath, "commit", "-m", "delete")
+	runGit(t, f.ledgerPath, "push")
+	f.notified = nil
+	f.add(t, pastSession{agent: nativeimport.AgentCodex, id: e2eCodexA, start: start.Add(time.Hour), prompt: pushPrompt, reply: "Re-uploaded the object."})
+	r := f.run(t, opts)
+	require.NoError(t, r.err, r.out)
+	old, fresh := r.session(t, e2eClaudeA), r.session(t, e2eCodexA)
+	require.Equal(t, []string{fresh.SessionName}, remoteSessionDirs(t, f.barePath))
+	assert.Equal(t, "skipped", old.Outcome)
+	assert.Empty(t, old.URL)
+	assert.Equal(t, "uploaded", fresh.Outcome)
+	assert.Equal(t, []string{fresh.SessionName}, f.notified)
+}
+
 // A push fails partway through a run. Its sessions stay pending, the next
 // push carries their commits, and every session is reported uploaded and
 // announced once. When the last push fails, the next run pushes first.
