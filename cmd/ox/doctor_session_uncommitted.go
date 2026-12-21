@@ -107,6 +107,7 @@ func fixSessionUncommitted(ledgerPath string, count int) checkResult {
 
 	if err := gitutil.PushWithRetry(context.Background(), ledgerPath, gitutil.PushOpts{
 		ImmutablePaths:      true, // the Ledger never renames paths
+		DropDeletedSessions: true, // a session deleted upstream stays deleted (#1103)
 		AutoResolvePrefixes: ledger.AutoResolvePrefixes,
 	}); err != nil {
 		return WarningCheck(name,

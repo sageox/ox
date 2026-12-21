@@ -1889,6 +1889,7 @@ func (s *SyncScheduler) pushMurmurCommits(ctx context.Context, ledgerPath string
 	ep := s.workspaceRegistry.GetEndpoint()
 	if err := gitutil.PushWithRetry(ctx, ledgerPath, gitutil.PushOpts{
 		ImmutablePaths:      true, // the Ledger never renames paths
+		DropDeletedSessions: true, // a session deleted upstream stays deleted (#1103)
 		AutoResolvePrefixes: ledger.AutoResolvePrefixes,
 		Logger:              s.logger,
 		SuspendWhenWedged:   true,
@@ -2190,6 +2191,7 @@ func (s *SyncScheduler) pushSessionDraftCommits(ctx context.Context, ledgerPath 
 	ep := s.workspaceRegistry.GetEndpoint()
 	if err := gitutil.PushWithRetry(ctx, ledgerPath, gitutil.PushOpts{
 		ImmutablePaths:      true, // the Ledger never renames paths
+		DropDeletedSessions: true, // a session deleted upstream stays deleted (#1103)
 		AutoResolvePrefixes: ledger.AutoResolvePrefixes,
 		Logger:              s.logger,
 		SuspendWhenWedged:   true,

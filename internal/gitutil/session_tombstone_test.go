@@ -38,7 +38,7 @@ func TestPush_SessionDeletedUpstreamStaysDeleted(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: two clones and real pushes")
 	}
-	for _, path := range []string{"finalize committed before the pull", "stale copy committed after the pull"} {
+	for _, path := range []string{"finalize committed before the pull", "stale copy committed after the pull", "two stale commits change the session"} {
 		t.Run(path, func(t *testing.T) {
 			useFreshFixtureRules(t)
 			a, bare := initBareRemoteRepo(t)
@@ -55,7 +55,7 @@ func TestPush_SessionDeletedUpstreamStaysDeleted(t *testing.T) {
 			run(t, b, "git", "-c", "user.name=B", "-c", "user.email=b@test.local", "commit", "-q", "--no-verify", "-m", "delete session")
 			run(t, b, "git", "push", "-q")
 
-			if path == "stale copy committed after the pull" {
+			if path != "finalize committed before the pull" {
 				run(t, a, "git", "pull", "-q", "--rebase")
 				require.NoDirExists(t, filepath.Join(a, "sessions", deletedSession))
 				deleted, err := SessionDeletedUpstream(context.Background(), a, deletedSession)
@@ -75,11 +75,18 @@ func TestPush_SessionDeletedUpstreamStaysDeleted(t *testing.T) {
 			writeSession(t, a, newSessionName, `{"title":"New"}`, "raw.jsonl")
 			run(t, a, "git", "add", "sessions")
 			run(t, a, "git", "commit", "-q", "--no-verify", "-m", "finalize sessions")
+			if path == "two stale commits change the session" {
+				// The first commit's meta.json then matches neither HEAD nor the
+				// worktree, which a plain index removal refuses.
+				writeSession(t, a, deletedSession, `{"title":"Deleted content, again"}`)
+				run(t, a, "git", "commit", "-q", "--no-verify", "-am", "finalize session again")
+			}
 
 			require.NoError(t, PushWithRetry(context.Background(), a, PushOpts{
 				MaxRetries:          3,
 				OpTimeout:           20 * time.Second,
 				AutoResolvePrefixes: []string{"sessions/"},
+				DropDeletedSessions: true,
 			}))
 
 			// The deleted session is absent at the tip AND its finalize
@@ -146,7 +153,56 @@ func TestPush_SupersededDraftStillPublishes(t *testing.T) {
 	writeSession(t, repo, newSessionName, `{"title":"Real"}`, "raw.jsonl", "summary.md")
 	run(t, repo, "git", "add", "sessions")
 	run(t, repo, "git", "commit", "-q", "--no-verify", "-m", "session: "+newSessionName)
-	require.NoError(t, PushWithRetry(context.Background(), repo, PushOpts{MaxRetries: 1, OpTimeout: 20 * time.Second}))
+	require.NoError(t, PushWithRetry(context.Background(), repo, PushOpts{MaxRetries: 1, OpTimeout: 20 * time.Second, DropDeletedSessions: true}))
 
 	assert.Equal(t, `{"title":"Real"}`, gitOut(t, bare, "show", "HEAD:sessions/"+newSessionName+"/meta.json"))
+}
+
+// TestPush_OnlyLedgerPushesDropSessions: a push that does not ask for it, such
+// as a Team Context's or a project's, leaves a sessions/ directory alone even
+// when its upstream once removed one. Failure prevented: a coworker's local
+// files outside the Ledger discarded by a rule that only means something there.
+func TestPush_OnlyLedgerPushesDropSessions(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: real pushes")
+	}
+	useFreshFixtureRules(t)
+	repo, bare := initBareRemoteRepo(t)
+	writeSession(t, repo, deletedSession, `{}`)
+	run(t, repo, "git", "add", "sessions")
+	run(t, repo, "git", "commit", "-q", "--no-verify", "-m", "add")
+	run(t, repo, "git", "rm", "-r", "-q", "sessions/"+deletedSession)
+	run(t, repo, "git", "commit", "-q", "--no-verify", "-m", "remove")
+	run(t, repo, "git", "push", "-q")
+
+	writeSession(t, repo, deletedSession, `{"note":"mine"}`)
+	run(t, repo, "git", "add", "sessions")
+	run(t, repo, "git", "commit", "-q", "--no-verify", "-m", "restore my notes")
+	require.NoError(t, PushWithRetry(context.Background(), repo, PushOpts{MaxRetries: 1, OpTimeout: 20 * time.Second}))
+
+	assert.Equal(t, `{"note":"mine"}`, gitOut(t, bare, "show", "HEAD:sessions/"+deletedSession+"/meta.json"))
+	assert.FileExists(t, filepath.Join(repo, "sessions", deletedSession, "meta.json"))
+}
+
+// TestSessionDeletedUpstream_RecorderClockAhead: a session named by a machine
+// whose clock ran ahead still reads as deleted when correctly clocked machines
+// published and deleted it. Failure prevented: a history search bounded by the
+// time in the name skips both commits and calls the session new, so it is
+// published again.
+func TestSessionDeletedUpstream_RecorderClockAhead(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: real git history")
+	}
+	const skewed = "2027-12-01T09-00-carol-ses_fastclock"
+	repo, _ := initBareRemoteRepo(t)
+	writeSession(t, repo, skewed, `{}`, "raw.jsonl")
+	run(t, repo, "git", "add", "sessions")
+	run(t, repo, "git", "commit", "-q", "--no-verify", "-m", "record")
+	run(t, repo, "git", "rm", "-r", "-q", "sessions/"+skewed)
+	run(t, repo, "git", "commit", "-q", "--no-verify", "-m", "delete")
+	run(t, repo, "git", "push", "-q")
+
+	deleted, err := SessionDeletedUpstream(context.Background(), repo, skewed)
+	require.NoError(t, err)
+	assert.True(t, deleted)
 }

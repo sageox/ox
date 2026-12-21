@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 )
 
 // A session deleted from the Ledger upstream stays deleted (sageox/ox#1103).
@@ -26,9 +25,15 @@ import (
 // earlier upstream commit did. A session that never reached upstream is new,
 // not deleted.
 
-// sessionHistorySlack widens the history search below the time in a session's
-// name, for clock skew between the recording machine and committers.
-const sessionHistorySlack = 7 * 24 * time.Hour
+// ensureChangedPathIndex writes the commit-graph with changed-path filters,
+// which let a path-limited walk of all history skip commits that cannot touch
+// the path. Measured on 20,000 commits: 16s per walk without it, under 1s
+// with it. The first write takes about as long as one unindexed walk; later
+// writes reuse the stored filters and take a fraction of a second.
+// Best-effort: without the index the walk is only slower.
+func ensureChangedPathIndex(ctx context.Context, repoPath string) {
+	_, _ = runPlumbing(ctx, repoPath, nil, nil, "commit-graph", "write", "--reachable", "--changed-paths")
+}
 
 // SessionDeletedUpstream reports whether the session named name was deleted
 // from the upstream branch, as of the last fetch. With no upstream nothing
@@ -106,7 +111,10 @@ func DropSessionsDeletedUpstream(ctx context.Context, repoPath string) ([]string
 	}
 	defer os.RemoveAll(tmpDir)
 	indexEnv := []string{"GIT_INDEX_FILE=" + filepath.Join(tmpDir, "index")}
-	rmArgs := []string{"rm", "-r", "-q", "--cached", "--sparse", "--ignore-unmatch", "--"}
+	// --force: with several unpushed commits, one commit's version of a file
+	// can match neither HEAD nor the worktree, and git rm refuses it otherwise.
+	// --cached keeps it an index-only removal either way.
+	rmArgs := []string{"rm", "-r", "-q", "--cached", "--force", "--sparse", "--ignore-unmatch", "--"}
 	for _, name := range deleted {
 		rmArgs = append(rmArgs, "sessions/"+name)
 	}
@@ -191,26 +199,12 @@ func sessionsDeletedAt(ctx context.Context, repoPath, rev string, names []string
 		return nil, nil
 	}
 
-	// One history walk for every absent session. A session name starts with
-	// the minute it was recorded and nothing touched its directory before
-	// then, so the walk stops at the oldest one instead of reading the whole
-	// Ledger: on 20,000 commits, 0.6s instead of 16s per push.
-	var since time.Time
-	for _, name := range absent {
-		t, err := time.Parse("2006-01-02T15-04", name[:min(len(name), 16)])
-		if err != nil {
-			since = time.Time{} // a name without a time: walk all history
-			break
-		}
-		if since.IsZero() || t.Before(since) {
-			since = t
-		}
-	}
-	var bound []string
-	if !since.IsZero() {
-		bound = []string{"--since=" + since.Add(-sessionHistorySlack).Format(time.RFC3339)}
-	}
-	args = append(append([]string{"log", "--format=", "--name-only", "-z", "--no-renames"}, bound...), rev, "--")
+	// One walk of all upstream history for every absent session. It is not
+	// bounded by the time in a session's name: that comes from the recording
+	// machine's clock, and a fast clock would put the name after the commits
+	// that added and deleted the session, so a delete would read as new.
+	ensureChangedPathIndex(ctx, repoPath)
+	args = []string{"log", "--format=", "--name-only", "-z", "--no-renames", rev, "--"}
 	for _, name := range absent {
 		args = append(args, "sessions/"+name+"/")
 	}
@@ -229,7 +223,7 @@ func sessionsDeletedAt(ctx context.Context, repoPath, rev string, names []string
 		if !seen[name] {
 			continue // never upstream: a new session
 		}
-		draft, err := removedDraft(ctx, repoPath, rev, name, bound)
+		draft, err := removedDraft(ctx, repoPath, rev, name)
 		if err != nil {
 			return nil, err
 		}
@@ -246,9 +240,8 @@ func sessionsDeletedAt(ctx context.Context, repoPath, rev string, names []string
 // before the published session is: that is not a delete of the session. A
 // draft carries no transcript, so exempting it cannot republish content.
 // Read per the consumer contract: the JSON draft field, absent meaning false.
-func removedDraft(ctx context.Context, repoPath, rev, name string, bound []string) (bool, error) {
-	args := append(append([]string{"rev-list", "-1"}, bound...), rev, "--", "sessions/"+name+"/")
-	out, err := cleanGitOutput(ctx, repoPath, args...)
+func removedDraft(ctx context.Context, repoPath, rev, name string) (bool, error) {
+	out, err := cleanGitOutput(ctx, repoPath, "rev-list", "-1", rev, "--", "sessions/"+name+"/")
 	if err != nil {
 		return false, fmt.Errorf("find removal of session %s: %w", name, err)
 	}

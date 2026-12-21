@@ -3120,6 +3120,7 @@ func (h *SessionFinalizeHandler) gitCommitAndPush(payload *SessionFinalizePayloa
 	ep := endpoint.GetForProject(h.projectRoot)
 	if err := gitutil.PushWithRetry(ctx, ledgerPath, gitutil.PushOpts{
 		ImmutablePaths:      true, // the Ledger never renames paths
+		DropDeletedSessions: true, // a session deleted upstream stays deleted (#1103)
 		AutoResolvePrefixes: ledger.AutoResolvePrefixes,
 		Logger:              h.logger,
 		SuspendWhenWedged:   true,

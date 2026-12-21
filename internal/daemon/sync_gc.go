@@ -1358,12 +1358,16 @@ func (s *SyncScheduler) gcPushUnpushedCommits(ctx context.Context, ws WorkspaceS
 			if err := gitutil.IsSafeForGitOps(ws.Path); err != nil {
 				return err
 			}
-			dropped, dropErr := gitutil.DropSessionsDeletedUpstream(ctx, ws.Path)
-			if dropErr != nil {
-				return dropErr
-			}
-			if len(dropped) > 0 {
-				s.logger.Warn("gc: dropped sessions deleted from the Ledger upstream out of unpushed commits", "path", ws.Path, "sessions", dropped)
+			// Ledger only: sessions/ means Ledger sessions nowhere else, and a
+			// Team Context's local files must never be discarded.
+			if ws.Type == WorkspaceTypeLedger {
+				dropped, dropErr := gitutil.DropSessionsDeletedUpstream(ctx, ws.Path)
+				if dropErr != nil {
+					return dropErr
+				}
+				if len(dropped) > 0 {
+					s.logger.Warn("gc: dropped sessions deleted from the Ledger upstream out of unpushed commits", "path", ws.Path, "sessions", dropped)
+				}
 			}
 			if err := gitutil.ValidateSessionPublication(ctx, ws.Path); err != nil {
 				return err

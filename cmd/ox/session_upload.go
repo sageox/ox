@@ -616,6 +616,7 @@ func pushLedger(ctx context.Context, ledgerPath string) error {
 	pushCtx, pushSpan := perf.Start(ctx, "git_push")
 	err := gitutil.PushWithRetry(pushCtx, ledgerPath, gitutil.PushOpts{
 		ImmutablePaths:      true, // the Ledger never renames paths
+		DropDeletedSessions: true, // a session deleted upstream stays deleted (#1103)
 		AutoResolvePrefixes: ledgerAutoResolvePrefixes,
 		PrePush: func(repoPath string) error {
 			if ep != "" {

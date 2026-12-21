@@ -1392,6 +1392,7 @@ func (c *SessionPushCheck) Run(_ context.Context, _ bool) CheckResult {
 	// push with retry (PushWithRetry handles retries, backoff, and conflict resolution)
 	if err := gitutil.PushWithRetry(context.Background(), ledgerPath, gitutil.PushOpts{
 		ImmutablePaths:      true, // the Ledger never renames paths
+		DropDeletedSessions: true, // a session deleted upstream stays deleted (#1103)
 		AutoResolvePrefixes: ledger.AutoResolvePrefixes,
 	}); err != nil {
 		errStr := err.Error()
