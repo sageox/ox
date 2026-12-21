@@ -127,6 +127,28 @@ func TestPlanEnrichCmd_NoInput_MentionsTopic(t *testing.T) {
 	}
 }
 
+func TestPlanEnrichCmd_TopicDoesNotSaveDraft(t *testing.T) {
+	for _, flag := range []string{"text", "persist"} {
+		t.Run(flag, func(t *testing.T) {
+			root := newPlanCaptureTestRepo(t)
+			runPlanEnrich(t, "topic", "Dashboard", "files", "web/dashboard.ts", flag, "true")
+			if plans, err := plan.List(root); err != nil || len(plans) != 0 {
+				t.Fatalf("topic consult: got %d plans, want none (err=%v)", len(plans), err)
+			}
+
+			// Exercise the same save path with a document so a disabled Ledger can't pass.
+			path := filepath.Join(root, "plan.md")
+			if err := os.WriteFile(path, []byte("# Dashboard\n\nAdd a chart."), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			runPlanEnrich(t, "topic", "", "file", path, flag, "true")
+			if plans, err := plan.List(root); err != nil || len(plans) != 1 {
+				t.Fatalf("document: got %d plans, want one (err=%v)", len(plans), err)
+			}
+		})
+	}
+}
+
 func TestPlanEnrichCmd_TopicText(t *testing.T) {
 	newPlanEnrichTestRepo(t)
 

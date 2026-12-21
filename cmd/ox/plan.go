@@ -329,6 +329,11 @@ mark must be self-contained (no live remote avatar). Advisory by default; pass
 // upload did not fail, so callers never claim the page is the plan of record
 // when it is not.
 func maybeSavePlan(gitRoot string, in plan.Input, result plan.Result, authored []byte) (dir string, pageSaved bool) {
+	// A --topic consult runs before drafting. Neither --text nor --persist
+	// has a document to save, even when --files supplied context.
+	if in.Topic != "" && in.Raw == "" {
+		return "", false
+	}
 	if gitRoot == "" || !config.PlanSave(gitRoot) {
 		return "", false
 	}
@@ -1180,11 +1185,7 @@ func runPlanLint(cmd *cobra.Command, slug string, strict bool) error {
 
 // planTopic derives a human title for the plan: the --topic consult subject
 // if set, else plan.Title(in) (the H1, falling back to the first non-empty
-// section heading, falling back to "Implementation Plan"). Used for the slug
-// and meta.Topic — checking in.Topic first matters for a topic-only consult
-// saved via --persist/--text, where no document exists yet (in.Raw is empty
-// and in.Sections carries only the synthetic pre-draft section — see
-// newTopicInput), so plan.Title would have nothing to derive from.
+// section heading, falling back to "Implementation Plan").
 func planTopic(in plan.Input) string { return plan.PlanTopic(in) }
 
 // absSourcePlanPath canonicalizes the source document path recorded in a saved

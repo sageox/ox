@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `ox plan enrich --topic` no longer creates a blank draft or clears an existing plan when you use `--text` or `--persist`.
+
 ## [0.30.4] - 2026-12-20
 
 Long Claude Code sessions are captured end to end again: changing directory no longer stops capture, and another project's work stays out of your Ledger.
