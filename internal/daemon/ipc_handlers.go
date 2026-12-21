@@ -432,6 +432,12 @@ func handleWhispers(s *Server, msg Message, _ net.Conn) HandlerResult {
 	return HandlerResult{Response: marshalResponse(resp)}
 }
 
+func handleMurmurQueued(s *Server, _ Message, _ net.Conn) HandlerResult {
+	s.service.MurmurQueued()
+	// fire-and-forget: no response
+	return HandlerResult{SkipDefault: true}
+}
+
 func handleMurmurPause(s *Server, msg Message, _ net.Conn) HandlerResult {
 	var payload MurmurPausePayload
 	if err := json.Unmarshal(msg.Payload, &payload); err != nil {
