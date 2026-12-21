@@ -55,10 +55,11 @@ Up to 3 sessions are summarized at once; --parallel 1 runs one at a time.
 Running the import again uploads nothing twice: sessions already imported,
 and sessions ox recorded live, are recognized and skipped.
 
-A session whose ox recording you aborted, or that you removed from the
-Ledger with ox session remove, is listed as aborted and never uploaded. To
-upload one anyway, name it with --session and add --include-aborted; the
-confirmation says it was aborted.
+The import lists sessions with evidence of an abort or Ledger removal as
+aborted and skips them by default. Removal records are stored in the local
+Ledger cache. Removals made before ox saved these records, or removals made
+from a clone that does not share this cache, may still be offered for import.
+To upload an aborted session, name it with --session and add --include-aborted.
 
 With --json, each session's state is one of ready, in_progress,
 already_imported, recorded_live, aborted, not_shared, needs_summarizer or

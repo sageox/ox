@@ -50,6 +50,9 @@ type abortedSession struct {
 	// `ox session remove`: the import holds it like an aborted one, but prime
 	// still records the conversation when it resumes.
 	Removed bool `json:"removed,omitempty"`
+	// Removal holds the removal an abort shadows, so either operation can
+	// roll back independently while the abort keeps precedence.
+	Removal *abortedSession `json:"removal,omitempty"`
 }
 
 // abortedNative is a native session an aborted recording covered.
@@ -169,12 +172,10 @@ type abortRecordKeys struct {
 	names      []abortRecordChange
 }
 
-// abortRecordChange is one entry an abort wrote, and the removal it replaced,
-// if any, which taking the abort back restores.
+// abortRecordChange is one discard entry an operation wrote.
 type abortRecordChange struct {
 	id    string
 	wrote abortedSession
-	prev  *abortedSession
 }
 
 // same reports whether two entries record the same discard.
@@ -187,29 +188,39 @@ func (entry abortedSession) same(other abortedSession) bool {
 // notes what it wrote.
 func putDiscard(m map[string]abortedSession, id string, entry abortedSession, changes *[]abortRecordChange) {
 	old, ok := m[id]
-	if ok && !entry.supersedes(old) {
+	switch {
+	case !ok:
+		m[id] = entry
+	case entry.supersedes(old):
+		abort := entry
+		abort.Removal = &old
+		m[id] = abort
+	case entry.Removed && !old.Removed && old.Removal == nil:
+		old.Removal = &entry
+		m[id] = old
+	default:
 		return
 	}
-	change := abortRecordChange{id: id, wrote: entry}
-	if ok {
-		change.prev = &old
-	}
-	m[id] = entry
-	*changes = append(*changes, change)
+	*changes = append(*changes, abortRecordChange{id: id, wrote: entry})
 }
 
-// undoDiscard takes back changes: a replaced removal comes back, anything
-// else is deleted. An entry something newer has replaced since, such as an
-// abort that superseded a removal being taken back, is left alone.
+// undoDiscard takes back only this operation's entry, including a removal
+// shadowed by an abort. Undoing the abort restores any surviving removal.
 func undoDiscard(m map[string]abortedSession, changes []abortRecordChange) {
 	for _, c := range changes {
-		if cur, ok := m[c.id]; !ok || !cur.same(c.wrote) {
+		cur, ok := m[c.id]
+		switch {
+		case !ok:
 			continue
-		}
-		if c.prev != nil {
-			m[c.id] = *c.prev
-		} else {
-			delete(m, c.id)
+		case cur.same(c.wrote):
+			if cur.Removal != nil {
+				m[c.id] = *cur.Removal
+			} else {
+				delete(m, c.id)
+			}
+		case cur.Removal != nil && cur.Removal.same(c.wrote):
+			cur.Removal = nil
+			m[c.id] = cur
 		}
 	}
 }

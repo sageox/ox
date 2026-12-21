@@ -257,7 +257,7 @@ func TestAbortRecord_AbortOutranksRemoval(t *testing.T) {
 			}
 			r, err := loadAbortRecordFile(path)
 			require.NoError(t, err)
-			assert.Equal(t, abort, r.Sessions["native"])
+			assert.True(t, abort.same(r.Sessions["native"]), "the abort must remain the primary entry")
 		})
 	}
 }
@@ -392,4 +392,50 @@ func TestAbortRecord_RemovalRollbackKeepsConcurrentAbort(t *testing.T) {
 		assert.Empty(t, record.Recordings)
 		assert.Empty(t, record.Names)
 	})
+}
+
+// A failed operation must take back its own discard without reviving another failed one.
+func TestOverlappingAbortAndRemovalRollback(t *testing.T) {
+	for _, tc := range []struct {
+		name                                 string
+		abortFirst, undoRemoval, wantRemoval bool
+	}{
+		{name: "failed abort restores earlier removal", wantRemoval: true},
+		{name: "failed removal stays undone after abort fails", undoRemoval: true},
+		{name: "failed abort restores later removal", abortFirst: true, wantRemoval: true},
+		{name: "failed later removal stays undone after abort fails", abortFirst: true, undoRemoval: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := abortedSessionsPath(t.TempDir())
+			natives := []abortedNative{{agent: "codex", id: "native"}}
+			remove := func() abortRecordKeys {
+				added, err := recordDiscardedSessions(path, abortedSession{
+					Recording: "recording", AbortedAt: abortStart, Removed: true,
+				}, "ses_recording", natives)
+				require.NoError(t, err)
+				return added
+			}
+			abort := func() abortRecordKeys {
+				added, err := recordAbortedSessions(path, "recording", "ses_recording", natives, abortStart.Add(time.Second))
+				require.NoError(t, err)
+				return added
+			}
+			var removed, aborted abortRecordKeys
+			if tc.abortFirst {
+				aborted, removed = abort(), remove()
+			} else {
+				removed, aborted = remove(), abort()
+			}
+			if tc.undoRemoval {
+				undoAbortRecord(removed)
+			}
+			undoAbortRecord(aborted)
+			record, err := loadAbortRecordFile(path)
+			require.NoError(t, err)
+			for _, entry := range []abortedSession{record.Sessions["native"], record.Recordings["ses_recording"], record.Names["recording"]} {
+				assert.Equal(t, tc.wantRemoval, entry.Removed)
+				assert.Equal(t, !tc.wantRemoval, entry.AbortedAt.IsZero())
+			}
+		})
+	}
 }

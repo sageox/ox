@@ -274,11 +274,14 @@ func TestInspectCodex_AbortForms(t *testing.T) {
 		`{"type":"response_item","timestamp":"2026-09-20T10:00:04Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"draft the memo"}]}}`,
 		`{"type":"response_item","timestamp":"2026-09-20T10:00:05Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done."}]}}`,
 	}
-	functionCall := func(command, output string) []string {
+	functionArgs := func(arguments, output string) []string {
 		return []string{
-			`{"type":"response_item","timestamp":"2026-09-20T10:04:59Z","payload":{"type":"function_call","call_id":"c1","arguments":` + jsonString(t, `{"command":["bash","-lc",`+jsonString(t, command)+`],"workdir":"/work/repo"}`) + `}}`,
+			`{"type":"response_item","timestamp":"2026-09-20T10:04:59Z","payload":{"type":"function_call","call_id":"c1","arguments":` + jsonString(t, arguments) + `}}`,
 			`{"type":"response_item","timestamp":"2026-09-20T10:05:00Z","payload":{"type":"function_call_output","call_id":"c1","output":` + jsonString(t, output) + `}}`,
 		}
+	}
+	functionCall := func(command, output string) []string {
+		return functionArgs(`{"command":["bash","-lc",`+jsonString(t, command)+`],"workdir":"/work/repo"}`, output)
 	}
 	completed := func(command, output string) []string {
 		return []string{
@@ -303,6 +306,12 @@ func TestInspectCodex_AbortForms(t *testing.T) {
 		lines []string
 		want  bool
 	}{
+		{name: "tab in command", want: true,
+			lines: functionArgs(`{"command":`+jsonString(t, "ox agent OxCdxA session\tabort --force")+`}`, abortOutput(t, "OxCdxA", cdxAbortedName, true))},
+		{name: "line continuation in cmd", want: true,
+			lines: functionArgs(`{"cmd":`+jsonString(t, "ox agent OxCdxA session \\\nabort --force")+`}`, abortOutput(t, "OxCdxA", cdxAbortedName, true))},
+		{name: "line continuation in a shell argv", want: true,
+			lines: functionCall("ox agent OxCdxA session \\\nabort --force", abortOutput(t, "OxCdxA", cdxAbortedName, true))},
 		{name: "shell input whose comment mentions tools.exec_command(", want: true,
 			lines: shellCall("# not tools.exec_command( code\nox agent OxCdxA session abort --force", abortOutput(t, "OxCdxA", cdxAbortedName, true))},
 		{name: "abort inside a template interpolation", want: true,

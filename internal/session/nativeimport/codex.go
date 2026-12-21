@@ -187,7 +187,7 @@ func (s *Session) inspectCodexItem(rec codexRecord, p codexPayload, primeCalls m
 		if strings.Contains(p.Arguments+p.Input, "ox agent prime") {
 			primeCalls[p.CallID] = true
 		}
-		if abortRan.MatchString(p.Arguments + p.Input) {
+		if abortRan.MatchString(p.Input) || codexArgumentsRanAbort(p.Arguments) {
 			abortCalls[p.CallID] = true
 		}
 	case "function_call_output", "custom_tool_call_output":
@@ -206,6 +206,25 @@ func (s *Session) inspectCodexItem(rec codexRecord, p codexPayload, primeCalls m
 			s.Aborts = append(s.Aborts, abortsIn(payload, parseTimestamp(rec.Timestamp).UTC())...)
 		}
 	}
+}
+
+// Codex stores function arguments as a JSON string inside its rollout record.
+func codexArgumentsRanAbort(arguments string) bool {
+	var args map[string]json.RawMessage
+	if json.Unmarshal([]byte(arguments), &args) != nil {
+		return abortRan.MatchString(arguments)
+	}
+	for _, key := range []string{"command", "cmd", "argv"} {
+		var command string
+		if json.Unmarshal(args[key], &command) == nil && abortRan.MatchString(command) {
+			return true
+		}
+		var argv []string
+		if json.Unmarshal(args[key], &argv) == nil && abortRan.MatchString(strings.Join(argv, " ")) {
+			return true
+		}
+	}
+	return false
 }
 
 // markersFromPrime keeps a marker from an injected message only when the
