@@ -21,6 +21,7 @@ import (
 	"github.com/sageox/ox/internal/gitserver"
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/ledger"
+	"github.com/sageox/ox/internal/lfs"
 )
 
 // Ledger Git Health check slug constants
@@ -1229,12 +1230,26 @@ func fixLedgerDirtyWorkdir(ledgerPath string, fileCount int) checkResult {
 	// managed-git hardening (gpgsign off, non-interactive, cmd.Dir), runs its own
 	// snapshot scan, and refuses mid-rebase. It leaves data/plans/ out, so a plan
 	// file that was already staged stays staged.
-	committed, err := commitLedgerSnapshot(context.Background(), ledgerPath, "ox doctor: auto-commit ledger changes")
+	//
+	// One unit that cannot be committed (a session with a guard-refused file, or
+	// an LFS pointer whose object is not known to be uploaded) is held back and
+	// named below; it never blocks the rest, and ox never makes a commit the
+	// remote would refuse.
+	report, err := commitDoctorLedger(context.Background(), ledgerPath,
+		"ox doctor: auto-commit ledger changes", allButPlansPathspec...)
 	if err != nil {
 		return FailedCheck("Ledger clean workdir",
 			"commit failed",
 			fmt.Sprintf("git commit error: %s", strings.TrimSpace(err.Error())))
 	}
+	if len(report.Held) > 0 {
+		detail := heldDetail(report, ledgerPath)
+		if signErr != nil {
+			detail += fmt.Sprintf("\n       persist signing config: %v — rerun `ox doctor --fix` or set it manually: git -C %s config --local commit.gpgsign false", signErr, ledgerPath)
+		}
+		return WarningCheck("Ledger clean workdir", heldSummary(report), detail)
+	}
+	committed := report.Committed
 	if !committed {
 		// nothing to commit (race with session auto-stage) is fine.
 		return PassedCheck("Ledger clean workdir", "clean (already committed)")
@@ -1251,6 +1266,52 @@ func fixLedgerDirtyWorkdir(ledgerPath string, fileCount int) checkResult {
 
 	return PassedCheck("Ledger clean workdir",
 		fmt.Sprintf("committed %d file(s)", fileCount))
+}
+
+// ledgerPointerVerifier is how the automatic commit proves an LFS pointer's
+// object is uploaded; a variable so tests can supply a deterministic proof.
+var ledgerPointerVerifier = func() gitutil.PointerVerifier {
+	return lfs.NewPushableVerifier(endpoint.GetForProject(findGitRoot()))
+}
+
+// commitDoctorLedger is the one commit every doctor repair uses for what it
+// staged. A unit one repair holds stays staged, so any later repair in the same
+// run that committed the index through the strict path would publish it; every
+// repair holding through the same check is what keeps it out of history.
+func commitDoctorLedger(ctx context.Context, ledgerPath, message string, pathspecs ...string) (*gitutil.LedgerCommitReport, error) {
+	report, err := gitutil.CommitLedgerSnapshotHolding(ctx, ledgerPath, message, ledgerPointerVerifier(), pathspecs...)
+	if err == nil {
+		slog.Info("doctor.ledger_commit", "message", message, "offered", report.Offered, "committed", report.Included, "held", len(report.Held), "created_commit", report.Committed)
+	}
+	return report, err
+}
+
+// heldWarning reports a repair that did its job while units stayed held.
+func heldWarning(name, done string, report *gitutil.LedgerCommitReport, ledgerPath string) checkResult {
+	return WarningCheck(name, done+"; "+heldSummary(report), heldDetail(report, ledgerPath))
+}
+
+func heldSummary(report *gitutil.LedgerCommitReport) string {
+	return fmt.Sprintf("committed %d of %d unit(s); %d held back (not committed): %s",
+		report.Included, report.Offered, len(report.Held), heldNames(report))
+}
+
+func heldNames(report *gitutil.LedgerCommitReport) string {
+	names := make([]string, 0, len(report.Held))
+	for _, held := range report.Held {
+		names = append(names, held.Unit)
+	}
+	return strings.Join(names, ", ")
+}
+
+func heldDetail(report *gitutil.LedgerCommitReport, ledgerPath string) string {
+	var b strings.Builder
+	for _, held := range report.Held {
+		fmt.Fprintf(&b, "%s (%d file(s)): %s\n       ", held.Unit, held.Files, held.Reason)
+	}
+	fmt.Fprintf(&b, "held units stay staged in %s; the rest of the ledger was committed and can push.\n       "+
+		"Fix the file each names by hand and `git add` it (or let a pending upload finish), then rerun `ox doctor --fix`", ledgerPath)
+	return b.String()
 }
 
 // checkLedgerCacheTracked detects .sageox/cache/ files that are tracked by git in the ledger.
@@ -1283,9 +1344,13 @@ func checkLedgerCacheTracked(fix bool) checkResult {
 	gitserver.EnsureGitignoreBeforeCommit(ledgerPath)
 
 	// commit the untracking, and never a plan file someone already staged
-	if _, err := commitLedgerSnapshot(context.Background(), ledgerPath, "chore: untrack local-only cache files"); err != nil {
+	report, err := commitDoctorLedger(context.Background(), ledgerPath, "chore: untrack local-only cache files", allButPlansPathspec...)
+	if err != nil {
 		return FailedCheck(name, "commit failed after untracking",
 			fmt.Sprintf("git commit error: %s", strings.TrimSpace(err.Error())))
+	}
+	if len(report.Held) > 0 {
+		return heldWarning(name, "untracked cache files from ledger", report, ledgerPath)
 	}
 
 	return PassedCheck(name, "untracked cache files from ledger")
@@ -1307,7 +1372,7 @@ func checkLedgerRejTracked(fix bool) checkResult {
 		return SkippedCheck(name, "ledger not a git repo", "")
 	}
 
-	tracked, err := gitserver.RejFilesTracked(ledgerPath)
+	tracked, err := rejFilesTrackedOrCommitted(ledgerPath)
 	if err != nil {
 		return FailedCheck(name, ".rej detection failed",
 			fmt.Sprintf("could not check tracked .rej files: %v", err))
@@ -1353,7 +1418,10 @@ func checkLedgerRejTracked(fix bool) checkResult {
 			fmt.Sprintf("git add error: %s", strings.TrimSpace(string(out))))
 	}
 
-	if _, err := commitLedgerSnapshot(context.Background(), ledgerPath, "chore: untrack and ignore .rej patch-reject artifacts"); err != nil {
+	// commit only the untrack and its ignore rule: a .rej inside a session whose
+	// other staged changes are held must still leave history
+	report, err := commitDoctorLedger(context.Background(), ledgerPath, "chore: untrack and ignore .rej patch-reject artifacts", "*.rej", ".gitignore")
+	if err != nil {
 		return FailedCheck(name, "commit failed after untracking",
 			fmt.Sprintf("git commit error: %s", strings.TrimSpace(err.Error())))
 	}
@@ -1362,7 +1430,7 @@ func checkLedgerRejTracked(fix bool) checkResult {
 	// deletion walk, and the commit all tolerate individual failures, so a
 	// tracked .rej could survive every step. Without this guard `ox doctor
 	// --fix` would report a clean repair while the artifacts remain in history.
-	stillTracked, err := gitserver.RejFilesTracked(ledgerPath)
+	stillTracked, err := rejFilesTrackedOrCommitted(ledgerPath)
 	if err != nil {
 		return FailedCheck(name, ".rej verification failed",
 			fmt.Sprintf("could not re-check tracked .rej files after commit: %v", err))
@@ -1371,8 +1439,33 @@ func checkLedgerRejTracked(fix bool) checkResult {
 		return FailedCheck(name, "fix incomplete",
 			".rej files are still tracked after untrack and commit")
 	}
+	if len(report.Held) > 0 {
+		return heldWarning(name, "untracked .rej files from ledger", report, ledgerPath)
+	}
 
 	return PassedCheck(name, "untracked .rej files from ledger")
+}
+
+// rejFilesTrackedOrCommitted reports a .rej in the index or in HEAD. The index
+// alone misses one whose deletion is staged but was never committed, which
+// would let doctor report a clean ledger while history still carries it.
+func rejFilesTrackedOrCommitted(ledgerPath string) (bool, error) {
+	if tracked, err := gitserver.RejFilesTracked(ledgerPath); err != nil || tracked {
+		return tracked, err
+	}
+	out, err := exec.Command("git", "-C", ledgerPath, "ls-tree", "-r", "--name-only", "-z", "HEAD").Output()
+	if err != nil {
+		if exec.Command("git", "-C", ledgerPath, "rev-parse", "--verify", "--quiet", "HEAD").Run() != nil {
+			return false, nil // no commit yet, so nothing committed
+		}
+		return false, fmt.Errorf("git ls-tree HEAD: %w", err)
+	}
+	for _, path := range strings.Split(string(out), "\x00") {
+		if strings.HasSuffix(path, ".rej") {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // checkLedgerURLAPIMatch compares the local ledger's git remote URL path against

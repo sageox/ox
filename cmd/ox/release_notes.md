@@ -15,6 +15,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - With usage telemetry on, ox sends counts of unrecorded sessions, once a day per repository. To count them it reads your AI coworkers' session files on your machine; only the counts leave it.
 
+## [0.30.4] - 2026-12-20
+
+Long Claude Code sessions are captured end to end again: changing directory no longer stops capture, and another project's work stays out of your Ledger.
+
+### Since 0.30.3
+
+- **A small fix release on top of 0.30.3** — everything below is new since 0.30.3.
+
+### Fixed
+
+- **Long coding sessions are captured end to end** — a Claude Code session that began in the repo keeps recording after it changes directory, and through truncation, compaction, stop and publish. Before, its first turn outside the repo stopped capture for the rest of the session.
+- **Another project's work stays out of your Ledger** — turns taken inside another git checkout or Ox project are skipped one by one, along with any title or summary text from them, including in history brought in with `ox session capture-prior`. Turns in a plain folder such as `/tmp` are captured, unless the folder is deleted before capture reads them. A session that began outside the repo is still held back, and now says so with a warning.
+- **One session, one recording** — when two session-start hooks fire at once (for example a user-level and a project-level hook), ox now makes one recording instead of two, so a session's link and its "continued from" chain point at a recording that exists.
+- **One bad session no longer blocks the rest** — `ox doctor --fix` commits every pending Ledger session it can, and holds back only the ones that fail a check or whose stored content never reached the Ledger, naming them. Before, one bad session held back every other session's upload.
+- **Prose that closes an empty assignment is not a credential** — a summary line such as "(dropped `?room_token=`)" no longer reads as a secret and blocks publication. A real value after the name is still refused.
+- **Attest runs with large screenshots publish every time** — `ox attest publish` no longer refuses a clean run at random because a screenshot's image data happened to look like a credential. Text stored inside an image, including compressed text, is now checked.
+
 ## [0.30.3] - 2026-12-18
 
 Publish your Attest runs again: `ox attest publish` no longer refuses exports with screenshots or OAuth sign-in steps, and it catches credentials it used to miss.

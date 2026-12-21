@@ -114,7 +114,10 @@ func validateRecordedSource(state *session.RecordingState, repoRoot string, star
 	if state.ReleasedByCoworker {
 		return claudesource.ValidateRecordedForRelease(state.SessionFile, repoRoot, state.AgentSessionID, startOffset, before)
 	}
-	return claudesource.ValidateRecorded(state.SessionFile, repoRoot, state.AgentSessionID, startOffset, before)
+	// the proof live capture kept on the recording: a transcript truncated since
+	// may open on a turn outside the repo that capture already counted as its own
+	rec := claudesource.Recording{Start: startOffset, StoodInRepo: state.StoodInRepo}
+	return claudesource.ValidateRecorded(state.SessionFile, repoRoot, state.AgentSessionID, rec, before)
 }
 
 // loadQuarantinedForAgent lists an agent's quarantined recordings; tests
