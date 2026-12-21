@@ -16,9 +16,14 @@ import (
 // `keY=` that a text rule reads as an assignment, so scanning them refused clean
 // runs at random. Pixel data is skipped only once it is proven to be pixels: the
 // IDAT chunks of a well-formed PNG form one zlib stream that decodes to exactly
-// the image IHDR declares, with nothing left over. Every other byte is scanned
-// as stored, and compressed text is inflated and scanned too. A file that fails
-// the proof is scanned whole.
+// the scanlines IHDR declares, with nothing left over. Every other byte is
+// scanned as stored, and each text chunk is also scanned as its own document,
+// inflated when compressed. A file that fails the proof is scanned whole.
+//
+// Like rendered glyphs, pixel values are image content: an encoder can store any
+// bytes as pixels, and no byte rule reads an image. The guard catches
+// credentials that reach evidence by accident; deliberate encoding defeats any
+// byte scanner, in an image or not.
 var (
 	pngEntry     = regexp.MustCompile(`(?i)\.png$`)
 	pngSignature = []byte("\x89PNG\r\n\x1a\n")
@@ -41,44 +46,44 @@ type pngChunk struct {
 	stored []byte // the whole chunk as stored: length, type, data and CRC
 }
 
-// pngSecretScanContent returns the bytes of a .png entry the secret guard must
-// read.
-func pngSecretScanContent(raw []byte) ([]byte, error) {
+// pngSecretScanContent returns what the secret guard must read for a .png entry:
+// the file, or the file without its verified pixel chunks, and each text chunk's
+// text as a separate document so structured rules see it whole.
+func pngSecretScanContent(raw []byte) ([]byte, [][]byte, error) {
 	chunks, trailer, ok := parsePNG(raw)
 	if !ok {
-		return raw, nil
+		return raw, nil, nil
 	}
-	var scan bytes.Buffer
-	if pixelsVerified(chunks) {
-		// Chunks keep their framing and stay adjacent, so a credential that spans
-		// a chunk's type and data reads as it does in the file.
-		scan.Write(pngSignature)
-		for _, chunk := range chunks {
-			if chunk.kind != "IDAT" {
-				scan.Write(chunk.stored)
-			}
-		}
-		scan.Write(trailer)
-	} else {
-		scan.Write(raw)
-	}
+	var texts [][]byte
 	budget := maxPNGTextScanBytes
 	for _, chunk := range chunks {
-		text, err := compressedPNGText(chunk.kind, chunk.data, &budget)
+		text, err := pngText(chunk.kind, chunk.data, &budget)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if text != nil {
-			scan.WriteByte('\n')
-			scan.Write(text)
+			texts = append(texts, text)
 		}
 	}
-	return scan.Bytes(), nil
+	if !pixelsVerified(chunks) {
+		return raw, texts, nil
+	}
+	// Chunks keep their framing and stay adjacent, so a credential that spans a
+	// chunk's type and data reads as it does in the file.
+	var scan bytes.Buffer
+	scan.Write(pngSignature)
+	for _, chunk := range chunks {
+		if chunk.kind != "IDAT" {
+			scan.Write(chunk.stored)
+		}
+	}
+	scan.Write(trailer)
+	return scan.Bytes(), texts, nil
 }
 
 // parsePNG splits a PNG into its chunks through IEND, and returns the bytes
-// after it. It reports false for anything but a signature, IHDR first, chunks
-// with valid lengths and CRCs, and an IEND.
+// after it. It reports false for anything but a signature, one IHDR first,
+// chunks with valid lengths and CRCs, and an empty IEND.
 func parsePNG(raw []byte) ([]pngChunk, []byte, bool) {
 	if !bytes.HasPrefix(raw, pngSignature) {
 		return nil, nil, false
@@ -86,19 +91,22 @@ func parsePNG(raw []byte) ([]pngChunk, []byte, bool) {
 	var chunks []pngChunk
 	rest := raw[len(pngSignature):]
 	for len(rest) >= 12 {
-		size := binary.BigEndian.Uint32(rest[:4])
-		if uint64(size) > uint64(len(rest)-12) {
+		declared := uint64(binary.BigEndian.Uint32(rest[:4]))
+		if declared > uint64(len(rest)-12) {
 			return nil, nil, false
 		}
-		typed := rest[4 : 8+size]
-		if crc32.ChecksumIEEE(typed) != binary.BigEndian.Uint32(rest[8+size:12+size]) {
+		size := int(declared)
+		if crc32.ChecksumIEEE(rest[4:8+size]) != binary.BigEndian.Uint32(rest[8+size:12+size]) {
 			return nil, nil, false
 		}
 		chunk := pngChunk{kind: string(rest[4:8]), data: rest[8 : 8+size], stored: rest[:12+size]}
+		if chunk.kind == "IHDR" && (len(chunks) > 0 || size != 13) {
+			return nil, nil, false
+		}
 		chunks = append(chunks, chunk)
 		rest = rest[12+size:]
 		if chunk.kind == "IEND" {
-			return chunks, rest, chunks[0].kind == "IHDR" && len(chunks[0].data) == 13
+			return chunks, rest, chunks[0].kind == "IHDR" && size == 0
 		}
 	}
 	return nil, nil, false
@@ -117,8 +125,9 @@ var pngColorTypes = map[byte]struct {
 }
 
 // pixelsVerified reports whether the IDAT chunks are consecutive and inflate,
-// checksum included, to exactly the filtered scanlines IHDR declares, with no
-// bytes after the stream. Interlaced images are not decoded and are scanned whole.
+// checksum included, to exactly the scanlines IHDR declares, each starting with
+// a valid filter type, with no bytes after the stream. Interlaced images are not
+// decoded and are scanned whole.
 func pixelsVerified(chunks []pngChunk) bool {
 	ihdr := chunks[0].data
 	width := uint64(binary.BigEndian.Uint32(ihdr[0:4]))
@@ -132,28 +141,14 @@ func pixelsVerified(chunks []pngChunk) bool {
 		return false
 	}
 	// each scanline is a filter byte plus its packed samples
-	expected := height * (1 + (width*color.channels*uint64(depth)+7)/8)
+	stride := 1 + (width*color.channels*uint64(depth)+7)/8
+	expected := height * stride
 	if expected > maxPNGPixelBytes {
 		return false
 	}
-	var stream []byte
-	first, last := -1, -1
-	for i, chunk := range chunks {
-		if chunk.kind == "IDAT" {
-			if first < 0 {
-				first = i
-			}
-			last = i
-			stream = append(stream, chunk.data...)
-		}
-	}
-	if first < 0 {
+	stream, ok := pixelStream(chunks, colorType == 3)
+	if !ok {
 		return false
-	}
-	for _, chunk := range chunks[first : last+1] {
-		if chunk.kind != "IDAT" {
-			return false
-		}
 	}
 	source := bytes.NewReader(stream)
 	reader, err := zlib.NewReader(source)
@@ -161,22 +156,68 @@ func pixelsVerified(chunks []pngChunk) bool {
 		return false
 	}
 	defer reader.Close()
-	decoded, err := io.Copy(io.Discard, io.LimitReader(reader, int64(expected)+1))
-	return err == nil && uint64(decoded) == expected && source.Len() == 0
+	rows := &scanlines{stride: stride}
+	_, err = io.Copy(rows, io.LimitReader(reader, int64(expected)+1))
+	return err == nil && rows.written == expected && source.Len() == 0
 }
 
-// compressedPNGText inflates a zTXt chunk, or an iTXt chunk whose compressed
-// flag is set. Other chunks are read as stored and return nil.
-func compressedPNGText(kind string, data []byte, budget *int) ([]byte, error) {
+// pixelStream joins the IDAT chunks, which must be consecutive, and requires a
+// PLTE before them when the image is indexed.
+func pixelStream(chunks []pngChunk, indexed bool) ([]byte, bool) {
+	var stream []byte
+	first, last, palette := -1, -1, false
+	for i, chunk := range chunks {
+		switch chunk.kind {
+		case "PLTE":
+			palette = palette || first < 0
+		case "IDAT":
+			if first < 0 {
+				first = i
+			} else if last != i-1 {
+				return nil, false
+			}
+			last = i
+			stream = append(stream, chunk.data...)
+		}
+	}
+	return stream, first >= 0 && (palette || !indexed)
+}
+
+// scanlines counts decoded pixel bytes and checks that each scanline starts with
+// one of the five filter types filter method 0 defines.
+type scanlines struct {
+	stride, written, next uint64
+}
+
+var errScanlineFilter = errors.New("invalid scanline filter type")
+
+func (s *scanlines) Write(p []byte) (int, error) {
+	end := s.written + uint64(len(p))
+	for ; s.next < end; s.next += s.stride {
+		if p[s.next-s.written] > 4 {
+			return 0, errScanlineFilter
+		}
+	}
+	s.written = end
+	return len(p), nil
+}
+
+// pngText returns a text chunk's text: tEXt as stored, zTXt and compressed iTXt
+// inflated. Other chunks return nil.
+func pngText(kind string, data []byte, budget *int) ([]byte, error) {
+	keyword := bytes.IndexByte(data, 0)
 	switch kind {
+	case "tEXt": // keyword\0, text
+		if keyword < 0 {
+			return data, nil
+		}
+		return data[keyword+1:], nil
 	case "zTXt": // keyword\0, method, zlib text
-		keyword := bytes.IndexByte(data, 0)
 		if keyword < 0 || keyword+2 > len(data) {
 			return nil, errPNGText
 		}
 		return inflatedText(data[keyword+2:], budget)
 	case "iTXt": // keyword\0, compressed flag, method, language\0, translated keyword\0, text
-		keyword := bytes.IndexByte(data, 0)
 		if keyword < 0 || keyword+3 > len(data) {
 			return nil, errPNGText
 		}
@@ -190,7 +231,7 @@ func compressedPNGText(kind string, data []byte, budget *int) ([]byte, error) {
 			header += end + 1
 		}
 		if !compressed {
-			return nil, nil
+			return data[header:], nil
 		}
 		return inflatedText(data[header:], budget)
 	}

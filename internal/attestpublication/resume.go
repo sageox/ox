@@ -109,6 +109,7 @@ func validateArchiveSecrets(ctx context.Context, file *os.File) error {
 		if closeErr != nil {
 			return fmt.Errorf("close archive entry after secret scan: %w", closeErr)
 		}
+		var texts [][]byte
 		switch entry.Name {
 		case runFilename:
 			raw, err = runSecretScanContent(raw)
@@ -116,15 +117,17 @@ func validateArchiveSecrets(ctx context.Context, file *os.File) error {
 			raw, err = screensSecretScanContent(raw)
 		default:
 			if pngEntry.MatchString(entry.Name) {
-				raw, err = pngSecretScanContent(raw)
+				raw, texts, err = pngSecretScanContent(raw)
 			}
 		}
 		if err != nil {
 			return err
 		}
 		// Do not include entry names or content in errors: either may hold a secret.
-		if err := secretguard.ValidateContent(entry.Name, raw); err != nil {
-			return err
+		for _, document := range append([][]byte{raw}, texts...) {
+			if err := secretguard.ValidateContent(entry.Name, document); err != nil {
+				return err
+			}
 		}
 		if decoded, ok := unescapedText(entry.Name, raw); ok {
 			if err := secretguard.ValidateContent(entry.Name, decoded); err != nil {

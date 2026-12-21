@@ -52,14 +52,20 @@ func zlibBytes(t *testing.T, level int, data []byte) []byte {
 }
 
 // The test image is 16x1 8-bit RGB, as Chromium writes screenshots: one
-// scanline of a filter byte and 48 sample bytes.
+// scanline of a filter byte and 48 sample bytes. A 48x1 indexed image has the
+// same scanline length.
 const testScanlineBytes = 1 + 16*3
 
-func testIHDR(interlace byte) []byte {
+const (
+	rgb     = 2
+	indexed = 3
+)
+
+func testIHDR(width uint32, colorType, interlace byte) []byte {
 	ihdr := make([]byte, 13)
-	binary.BigEndian.PutUint32(ihdr[0:], 16)
+	binary.BigEndian.PutUint32(ihdr[0:], width)
 	binary.BigEndian.PutUint32(ihdr[4:], 1)
-	ihdr[8], ihdr[9], ihdr[12] = 8, 2, interlace
+	ihdr[8], ihdr[9], ihdr[12] = 8, colorType, interlace
 	return encodeChunk("IHDR", ihdr)
 }
 
@@ -73,7 +79,7 @@ func assemblePNG(ihdr []byte, trailer string, chunks ...[]byte) []byte {
 }
 
 func testPNG(trailer string, chunks ...[]byte) []byte {
-	return assemblePNG(testIHDR(0), trailer, chunks...)
+	return assemblePNG(testIHDR(16, rgb, 0), trailer, chunks...)
 }
 
 // screenshotPixels is a valid pixel stream for the test image. Stored without
@@ -133,9 +139,11 @@ func TestScreenshotPixelsNeverReadAsCredentials(t *testing.T) {
 	pixels := screenshotPixels(t)
 	// Encoders split pixel data across several IDAT chunks.
 	half := len(pixels) / 2
+	palette := encodeChunk("PLTE", bytes.Repeat([]byte{0x40}, 3*256))
 	for name, png := range map[string][]byte{
-		"one pixel chunk":   testPNG("", encodeChunk("IDAT", pixels)),
-		"split pixel chunk": testPNG("", encodeChunk("IDAT", pixels[:half]), encodeChunk("IDAT", pixels[half:])),
+		"one pixel chunk":        testPNG("", encodeChunk("IDAT", pixels)),
+		"split pixel chunk":      testPNG("", encodeChunk("IDAT", pixels[:half]), encodeChunk("IDAT", pixels[half:])),
+		"indexed image, palette": assemblePNG(testIHDR(48, indexed, 0), "", palette, encodeChunk("IDAT", pixels)),
 	} {
 		t.Run(name, func(t *testing.T) {
 			reached, err := publishWithEvidence(t, screenshotPath, png)
@@ -162,9 +170,11 @@ func TestCredentialsAnywhereElseInAPNGAreRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	shorter := zlibBytes(t, zlib.NoCompression, samples) // one byte short of the scanline
-	renamedHeader := testIHDR(0)
+	renamedHeader := testIHDR(16, rgb, 0)
 	copy(renamedHeader[4:8], "prVt")
 	binary.BigEndian.PutUint32(renamedHeader[21:], crc32.ChecksumIEEE(renamedHeader[4:21]))
+	badFilter := zlibBytes(t, zlib.NoCompression, append([]byte{255}, samples...))
+	nonEmptyIEND := append(append(append(append([]byte{}, pngSignature...), testIHDR(16, rgb, 0)...), pixels...), encodeChunk("IEND", []byte{0})...)
 	badCRC := testPNG("", pixels)
 	badCRC[len(pngSignature)+8+13] ^= 0xff // the IHDR chunk's CRC
 	iTXtHeader := []byte("Comment\x00\x01\x00en\x00\x00")
@@ -179,7 +189,8 @@ func TestCredentialsAnywhereElseInAPNGAreRefused(t *testing.T) {
 		"uncompressed iTXt chunk":      {screenshotPath, testPNG("", encodeChunk("iTXt", []byte("Comment\x00\x00\x00en\x00\x00"+pngCredential)), pixels)},
 		"private chunk":                {screenshotPath, testPNG("", encodeChunk("prVt", []byte(pngCredential)), pixels)},
 		"spanning chunk type and data": {screenshotPath, testPNG("", encodeChunk("paSs", []byte("word=RoseQuartz23!\n")), pixels)},
-		"compressed text, interlaced":  {screenshotPath, assemblePNG(testIHDR(1), "", encodeChunk("zTXt", append([]byte("Comment\x00\x00"), compressed...)), cleanPixels)},
+		"compressed text, interlaced":  {screenshotPath, assemblePNG(testIHDR(16, rgb, 1), "", encodeChunk("zTXt", append([]byte("Comment\x00\x00"), compressed...)), cleanPixels)},
+		"JSON-escaped text chunk":      {screenshotPath, testPNG("", encodeChunk("tEXt", []byte("Comment\x00"+`{"access_token":"\u006b3J9sLq0Zp2Xw8Vn4Tb6Yc1Rm5Hd7FgQ"}`)), pixels)},
 		"bytes after IEND":             {screenshotPath, testPNG(pngCredential, pixels)},
 		"pixel chunk that is not zlib": {screenshotPath, testPNG("", encodeChunk("IDAT", []byte(pngCredential)))},
 		"bytes after the pixel stream": {screenshotPath, testPNG("", encodeChunk("IDAT", append(append([]byte{}, stream...), pngCredential...)))},
@@ -188,7 +199,11 @@ func TestCredentialsAnywhereElseInAPNGAreRefused(t *testing.T) {
 		"header chunk not named IHDR":  {screenshotPath, assemblePNG(renamedHeader, "", pixels)},
 		"pixel chunks not consecutive": {screenshotPath, testPNG("", encodeChunk("IDAT", stream[:2]), encodeChunk("tEXt", []byte("Comment\x00")), encodeChunk("IDAT", stream[2:]))},
 		"pixel chunk with no IHDR":     {screenshotPath, append(append(append([]byte{}, pngSignature...), encodeChunk("IDAT", []byte(pngCredential))...), encodeChunk("IEND", nil)...)},
-		"interlaced image":             {screenshotPath, assemblePNG(testIHDR(1), "", pixels)},
+		"interlaced image":             {screenshotPath, assemblePNG(testIHDR(16, rgb, 1), "", pixels)},
+		"invalid scanline filter":      {screenshotPath, testPNG("", encodeChunk("IDAT", badFilter))},
+		"second IHDR":                  {screenshotPath, testPNG("", testIHDR(16, rgb, 0), pixels)},
+		"IEND with data":               {screenshotPath, nonEmptyIEND},
+		"indexed image without PLTE":   {screenshotPath, assemblePNG(testIHDR(48, indexed, 0), "", pixels)},
 		"chunk with a bad CRC":         {screenshotPath, badCRC},
 		"chunk length past the end":    {screenshotPath, append(append([]byte{}, pngSignature...), append([]byte("\x00\x00\x10\x00IDAT"), pngCredential...)...)},
 		"PNG bytes not named .png":     {"scenarios/s1/riley/web/019-click.bin", testPNG("", pixels)},
@@ -227,7 +242,7 @@ func TestUnreadablePNGTextFailsClosed(t *testing.T) {
 	}
 	t.Run("over the inflate budget", func(t *testing.T) {
 		big := zlibBytes(t, zlib.DefaultCompression, bytes.Repeat([]byte{'a'}, maxPNGTextScanBytes+1))
-		_, err := pngSecretScanContent(testPNG("", encodeChunk("zTXt", append([]byte("Comment\x00\x00"), big...)), pixels))
+		_, _, err := pngSecretScanContent(testPNG("", encodeChunk("zTXt", append([]byte("Comment\x00\x00"), big...)), pixels))
 		if !errors.Is(err, errPNGText) {
 			t.Fatalf("got %v, want an unreadable-text refusal", err)
 		}
