@@ -1099,9 +1099,11 @@ func TestImportE2E_SummaryThatRepeatsASecretIsHeld(t *testing.T) {
 	}
 }
 
-// Only the surviving member of a mixed push gets a link and an upload notice.
+// A known deletion skips preparation. A stale clone that learns of the
+// deletion only during push must still suppress the link and upload notice.
 func TestImportE2E_DeletedSessionNotAnnounced(t *testing.T) {
 	f := newImportFixture(t)
+	stale := cloneBare(t, f.barePath)
 	start := time.Date(2026, 9, 10, 8, 0, 0, 0, time.UTC)
 	f.add(t, pastSession{agent: nativeimport.AgentClaude, id: e2eClaudeA, start: start, prompt: loginPrompt, reply: "Fixed the cookie."})
 	opts := importOptions{yes: true, jsonOut: true}
@@ -1121,6 +1123,27 @@ func TestImportE2E_DeletedSessionNotAnnounced(t *testing.T) {
 	assert.Empty(t, old.URL)
 	assert.Equal(t, "uploaded", fresh.Outcome)
 	assert.Equal(t, []string{fresh.SessionName}, f.notified)
+	assert.False(t, old.Selected)
+	assert.Equal(t, 2, f.summarizer.calls(), "only the two original imports need summaries")
+
+	calls, objects, reads := f.summarizer.calls(), f.store.count(), f.readCount()
+	again := f.run(t, opts)
+	require.NoError(t, again.err, again.out)
+	assert.False(t, again.session(t, e2eClaudeA).Selected)
+	assert.Equal(t, calls, f.summarizer.calls())
+	assert.Equal(t, objects, f.store.count())
+	assert.Equal(t, reads, f.readCount())
+
+	f.notified = nil
+	opts.sessions = []string{e2eClaudeA}
+	late := f.runOn(t, stale, opts)
+	require.NoError(t, late.err, late.out)
+	dropped := late.session(t, e2eClaudeA)
+	assert.True(t, dropped.Selected)
+	assert.Equal(t, "skipped", dropped.Outcome)
+	assert.Empty(t, dropped.URL)
+	assert.Empty(t, f.notified)
+	assert.Equal(t, []string{fresh.SessionName}, remoteSessionDirs(t, f.barePath))
 }
 
 // A push fails partway through a run. Its sessions stay pending, the next

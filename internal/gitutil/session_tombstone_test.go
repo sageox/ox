@@ -207,6 +207,31 @@ func TestSessionDeletedUpstream_RecorderClockAhead(t *testing.T) {
 	assert.True(t, deleted)
 }
 
+func TestSessionDeletedUpstream_UnidentifiedRecording(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: real git history")
+	}
+	repo, _ := initBareRemoteRepo(t)
+	writeSession(t, repo, deletedSession, `{"session_id":"ses_019abcde-0000-7000-8000-000000000001"}`)
+	run(t, repo, "git", "add", "sessions")
+	run(t, repo, "git", "commit", "-qm", "record")
+	run(t, repo, "git", "rm", "-r", "sessions/"+deletedSession)
+	run(t, repo, "git", "commit", "-qm", "delete")
+	run(t, repo, "git", "push")
+	deleted, err := SessionDeletedUpstream(t.Context(), repo, deletedSession, "")
+	assert.False(t, deleted, "a folder name alone does not identify the local recording")
+	assert.ErrorIs(t, err, ErrAmbiguousRecording)
+
+	writeSession(t, repo, deletedSession, `{}`, "raw.jsonl")
+	run(t, repo, "git", "add", "sessions")
+	run(t, repo, "git", "commit", "-qm", "unidentified local recording")
+	head := gitOut(t, repo, "rev-parse", "HEAD")
+	_, err = DropSessionsDeletedUpstream(t.Context(), repo)
+	require.ErrorIs(t, err, ErrAmbiguousRecording)
+	assert.Equal(t, head, gitOut(t, repo, "rev-parse", "HEAD"))
+	assert.FileExists(t, filepath.Join(repo, "sessions", deletedSession, "raw.jsonl"))
+}
+
 // A merge can discard a session that only its second parent ever published.
 func TestSessionRemovalAcrossMerge(t *testing.T) {
 	if testing.Short() {

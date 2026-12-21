@@ -858,6 +858,7 @@ func planImport(ctx context.Context, opts importOptions, env *importEnv) ([]*imp
 		return s.Agent
 	}
 	var cands []*importCandidate
+	ready := make(map[string]string)
 	for _, group := range sessions {
 		s := group.session
 		c := &importCandidate{Session: s, Summarizer: summarizerFor(s)}
@@ -886,12 +887,27 @@ func planImport(ctx context.Context, opts importOptions, env *importEnv) ([]*imp
 			}
 		}
 		if c.State == stateReady {
-			if !isUsable(c.Summarizer) {
-				c.State = stateNeedsSummarizer
-				c.Reason = fmt.Sprintf("the %s CLI is not installed or not logged in; use --summarizer", c.Summarizer)
-			}
+			ready[c.Name] = c.SessionID
 		}
 		cands = append(cands, c)
+	}
+	// HEAD alone cannot distinguish a first import from one a coworker
+	// removed. Check before selection, including explicit --session requests.
+	deleted, err := gitutil.SessionsDeletedUpstream(ctx, env.ledgerPath, ready)
+	if err != nil {
+		return nil, ignored, &importFailure{Code: importErrLedgerUnreadable, Message: err.Error(), Guidance: "Run ox doctor, then retry."}
+	}
+	for _, c := range cands {
+		if c.State != stateReady {
+			continue
+		}
+		if deleted[c.Name] {
+			c.State, c.Reason = stateIneligible, "session deleted from the Ledger"
+			c.Outcome, c.Detail = "skipped", c.Reason
+		} else if !isUsable(c.Summarizer) {
+			c.State = stateNeedsSummarizer
+			c.Reason = fmt.Sprintf("the %s CLI is not installed or not logged in; use --summarizer", c.Summarizer)
+		}
 	}
 	if err := applyImportSelection(cands, opts); err != nil {
 		return nil, ignored, &importFailure{Code: importErrBadFlag, Message: err.Error()}

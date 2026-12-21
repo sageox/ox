@@ -219,7 +219,7 @@ func TestProcessResult_SessionDeletedFromLedgerIsDropped(t *testing.T) {
 		t.Skip("git not available")
 	}
 	t.Setenv("SAGEOX_TOKEN", "")
-	for _, name := range []string{"deleted upstream", "never published", "new recording in reused folder"} {
+	for _, name := range []string{"deleted upstream", "never published", "new recording in reused folder", "unidentified recording in reused folder", "legacy deletion"} {
 		t.Run(name, func(t *testing.T) {
 			barePath, clonePath := setupBareAndCloneLedger(t)
 			sessionName := "2026-09-28T13-40-alice-OxDEL1"
@@ -228,7 +228,11 @@ func TestProcessResult_SessionDeletedFromLedgerIsDropped(t *testing.T) {
 				// Published earlier, then deleted by its owner from another clone.
 				ledgerDir := filepath.Join(clonePath, "sessions", sessionName)
 				require.NoError(t, os.MkdirAll(ledgerDir, 0o755))
-				require.NoError(t, os.WriteFile(filepath.Join(ledgerDir, "meta.json"), []byte(`{"session_id":"ses_019abcde-0000-7000-8000-000000000001"}`), 0o644))
+				meta := `{"session_id":"ses_019abcde-0000-7000-8000-000000000001"}`
+				if name == "legacy deletion" {
+					meta = `{}`
+				}
+				require.NoError(t, os.WriteFile(filepath.Join(ledgerDir, "meta.json"), []byte(meta), 0o644))
 				runGitCmd(t, clonePath, "add", "sessions")
 				runGitCmd(t, clonePath, "commit", "--no-verify", "-m", "record session")
 				runGitCmd(t, clonePath, "push")
@@ -244,6 +248,9 @@ func TestProcessResult_SessionDeletedFromLedgerIsDropped(t *testing.T) {
 			cacheDir := filepath.Join(clonePath, ".sageox", "cache", "sessions", sessionName)
 			require.NoError(t, os.MkdirAll(cacheDir, 0o755))
 			raw := testRawContent
+			if name == "deleted upstream" {
+				raw = strings.Replace(raw, `"metadata":{`, `"type":"header","metadata":{"session_id":"ses_019abcde-0000-7000-8000-000000000001",`, 1)
+			}
 			if name == "new recording in reused folder" {
 				raw = strings.Replace(raw, `"metadata":{`, `"type":"header","metadata":{"session_id":"ses_019abcde-0000-7000-8000-000000000002",`, 1)
 			}
@@ -260,9 +267,22 @@ func TestProcessResult_SessionDeletedFromLedgerIsDropped(t *testing.T) {
 				Missing:    requiredArtifacts,
 				LedgerPath: clonePath,
 			}}
+			if name == "unidentified recording in reused folder" || name == "legacy deletion" {
+				req, err := handler.BuildPrompt(item)
+				require.NoError(t, err)
+				require.True(t, req.SkipLLM)
+			}
 			require.NoError(t, handler.ProcessResult(item, &RunResult{Output: `{"title":"Test Session","summary":"A test session.","quality_score":0.8,"score_reason":"fine","outcome":"success","key_actions":["did something"]}`}))
 
 			published := gitOutput(t, barePath, "ls-tree", "--name-only", "HEAD", "--", rel)
+			if name == "unidentified recording in reused folder" || name == "legacy deletion" {
+				require.Empty(t, published)
+				require.Zero(t, lfsService.batchCalls.Load())
+				got, err := os.ReadFile(filepath.Join(cacheDir, "raw.jsonl"))
+				require.NoError(t, err)
+				require.Equal(t, raw, string(got))
+				return
+			}
 			if name != "deleted upstream" {
 				require.Equal(t, rel, published, "control: a session never published must still publish")
 				if name == "new recording in reused folder" {

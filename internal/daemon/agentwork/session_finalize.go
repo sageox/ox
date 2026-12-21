@@ -35,6 +35,7 @@ import (
 	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/sageox/ox/internal/session/claudesource"
 	"github.com/sageox/ox/internal/session/pipeline"
+	"github.com/sageox/ox/internal/sessionid"
 	"github.com/sageox/ox/internal/sessionupload"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/sageox/ox/pkg/sessionsummary"
@@ -1381,8 +1382,7 @@ func (h *SessionFinalizeHandler) BuildPrompt(item *WorkItem) (RunRequest, error)
 		return RunRequest{SkipLLM: true}, nil
 	}
 
-	// Deleted from the Ledger by a teammate: ProcessResult drops it.
-	if h.deletedFromLedger(payload) {
+	if h.skipDeletedSession(payload, false) {
 		return RunRequest{SkipLLM: true}, nil
 	}
 
@@ -1557,9 +1557,8 @@ func (h *SessionFinalizeHandler) ProcessResult(item *WorkItem, result *RunResult
 	}
 
 	// Deleted from the Ledger upstream: publishing it again would undo the
-	// delete (#1103). Dropped with its local copies, before any LFS upload.
-	if h.deletedFromLedger(payload) {
-		h.dropDeletedSession(payload)
+	// delete (#1103). Check before any LFS upload.
+	if h.skipDeletedSession(payload, true) {
 		return nil
 	}
 
@@ -4749,12 +4748,9 @@ func deletedOnServerAnywhere(sessionDir, ledgerPath string) bool {
 	return false
 }
 
-// deletedFromLedger reports whether the work item's session was deleted from
-// the Ledger upstream, as of the last fetch: the upstream tip lacks it but an
-// earlier upstream commit had it. A failed check counts as not deleted, since
-// every push drops sessions deleted upstream from its commits
-// (gitutil.DropSessionsDeletedUpstream) and fails closed itself.
-func (h *SessionFinalizeHandler) deletedFromLedger(p *SessionFinalizePayload) bool {
+// skipDeletedSession skips both confirmed and ambiguous deletions. Only
+// ProcessResult may prune the cache, and only for a confirmed deletion.
+func (h *SessionFinalizeHandler) skipDeletedSession(p *SessionFinalizePayload, prune bool) bool {
 	if h.skipGit || p.LedgerPath == "" {
 		return false
 	}
@@ -4763,10 +4759,22 @@ func (h *SessionFinalizeHandler) deletedFromLedger(p *SessionFinalizePayload) bo
 	if id == "" {
 		id, _ = lfs.PreservedSessionID(p.SessionDir)
 	}
+	if id == "" {
+		id = p.PreservedSessionID
+	}
 	deleted, err := gitutil.SessionDeletedUpstream(h.rootContext(), p.LedgerPath, name, id)
+	// Even a legacy name-only deletion bars publication, but it cannot
+	// establish that an unidentified cache is safe to erase.
+	if errors.Is(err, gitutil.ErrAmbiguousRecording) || (deleted && !sessionid.IsValidSessionID(id)) {
+		h.logger.Info("session kept locally: cannot distinguish recording from deleted session", "session", name)
+		return true
+	}
 	if err != nil {
 		h.logger.Debug("could not check whether session was deleted from the Ledger", "session", name, "err", err)
 		return false
+	}
+	if deleted && prune {
+		h.dropDeletedSession(p)
 	}
 	return deleted
 }

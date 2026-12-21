@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,21 +38,49 @@ func ensureChangedPathIndex(ctx context.Context, repoPath string) {
 	_, _ = runPlumbing(ctx, repoPath, nil, nil, "commit-graph", "write", "--reachable", "--changed-paths")
 }
 
-// SessionDeletedUpstream checks the recording as of the last fetch. Legacy
-// recordings without a stable identity can only be matched by directory.
+// ErrAmbiguousRecording means a deleted recording has an ID but the local
+// copy does not. Neither publication nor destructive cleanup is safe.
+var ErrAmbiguousRecording = errors.New("cannot identify local recording in a reused session directory")
+
+// SessionDeletedUpstream checks the recording as of the last fetch.
 func SessionDeletedUpstream(ctx context.Context, repoPath, name, id string) (bool, error) {
+	deleted, err := SessionsDeletedUpstream(ctx, repoPath, map[string]string{name: id})
+	return deleted[name], err
+}
+
+// SessionsDeletedUpstream checks a batch of directory names and recording IDs
+// in one history walk, even when an import discovers many new sessions.
+func SessionsDeletedUpstream(ctx context.Context, repoPath string, ids map[string]string) (map[string]bool, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
 	upstream, err := UpstreamTip(ctx, repoPath)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	removed, err := sessionsDeletedAt(ctx, repoPath, upstream, []string{name})
-	return removed[name].matches(id), err
+	removed, err := sessionsDeletedAt(ctx, repoPath, upstream, slices.Sorted(maps.Keys(ids)))
+	if err != nil {
+		return nil, err
+	}
+	deleted := make(map[string]bool, len(removed))
+	for name, history := range removed {
+		match, err := history.matches(ids[name])
+		if err != nil {
+			return nil, fmt.Errorf("sessions/%s: %w", name, err)
+		}
+		deleted[name] = match
+	}
+	return deleted, nil
 }
 
 type removedIDs []string
 
-func (ids removedIDs) matches(id string) bool {
-	return len(ids) != 0 && (!sessionid.IsValidSessionID(id) || slices.Contains(ids, "") || slices.Contains(ids, id))
+func (ids removedIDs) matches(id string) (bool, error) {
+	if !sessionid.IsValidSessionID(id) && slices.ContainsFunc(ids, sessionid.IsValidSessionID) {
+		return false, ErrAmbiguousRecording
+	}
+	// For legacy upstream deletions the directory is the only identifier.
+	return slices.Contains(ids, "") || slices.Contains(ids, id), nil
 }
 
 // DropSessionsDeletedUpstream removes every session the upstream branch
@@ -126,7 +155,11 @@ func DropSessionsDeletedUpstream(ctx context.Context, repoPath string) ([]string
 			if !exists {
 				continue
 			}
-			if ids.matches(id) {
+			match, err := ids.matches(id)
+			if err != nil {
+				return nil, fmt.Errorf("sessions/%s: %w", name, err)
+			}
+			if match {
 				stale = true
 			} else {
 				fresh = true
