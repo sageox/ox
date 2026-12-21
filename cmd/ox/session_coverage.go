@@ -164,7 +164,9 @@ func scanSessionCoverage(ctx context.Context, root string, now time.Time, settle
 	}
 	asOf := now
 	if !settle {
-		asOf = now.Add(sessionCoverageWindow) // past every quiet period
+		// Past every quiet period and open turn, so classify reports a session in
+		// progress only when an ox recording of it is still running.
+		asOf = now.Add(sessionCoverageWindow)
 	}
 	stateOf := hooksStateNow(root)
 	classify := func(named string) ([]coverageSession, bool, error) {
@@ -399,18 +401,40 @@ func codexReadiness(issues []adapterprotocol.DiagnoseIssue) string {
 	return "unknown"
 }
 
-// repoInitializedAt is when the repository was set up for SageOx: the commit
-// that added its config, else the config file's own time. Sessions before it
-// were never ox's to record.
+// repoInitializedAt is when the repository was set up for SageOx. Sessions
+// before it were never ox's to record. It is the earlier of the commit that
+// added the config, and the config's time when ox first looked: a later write
+// to the file, such as ox doctor's, is not when the repository was set up.
 func repoInitializedAt(ctx context.Context, root string) time.Time {
+	var at time.Time
 	out, err := exec.CommandContext(ctx, "git", "-C", root, "log", "--diff-filter=A", "--format=%ct", "--", ".sageox/config.json").Output()
 	if times := strings.Fields(string(out)); err == nil && len(times) > 0 {
 		if seconds, err := strconv.ParseInt(times[len(times)-1], 10, 64); err == nil {
-			return time.Unix(seconds, 0)
+			at = time.Unix(seconds, 0)
 		}
 	}
-	if info, err := os.Stat(filepath.Join(root, ".sageox", "config.json")); err == nil {
-		return info.ModTime()
+	if seen := configFirstSeen(root); !seen.IsZero() && (at.IsZero() || seen.Before(at)) {
+		at = seen
 	}
-	return time.Time{}
+	return at
+}
+
+// configFirstSeen is the config file's time the first time ox looked, kept on
+// this machine. It stays put when the file is rewritten.
+func configFirstSeen(root string) time.Time {
+	path := sessionCoverageStamp(root) + ".init"
+	if data, err := os.ReadFile(path); err == nil {
+		if at, err := time.Parse(time.RFC3339, strings.TrimSpace(string(data))); err == nil {
+			return at
+		}
+	}
+	info, err := os.Stat(filepath.Join(root, ".sageox", "config.json"))
+	if err != nil {
+		return time.Time{}
+	}
+	at := info.ModTime()
+	if os.MkdirAll(filepath.Dir(path), 0o700) == nil {
+		_ = os.WriteFile(path, []byte(at.UTC().Format(time.RFC3339)), 0o600)
+	}
+	return at
 }

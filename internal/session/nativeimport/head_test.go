@@ -29,3 +29,15 @@ func TestFirstCWD(t *testing.T) {
 	}
 	assert.Empty(t, FirstCWD("/nonexistent"))
 }
+
+// Failure prevented: this repository's own session skipped as another
+// project's, because the copy of a conversation it continues came first.
+func TestFirstCWDIgnoresTheConversationAResumedSessionContinues(t *testing.T) {
+	const own = "5b1d7e3a-2c4f-4e8a-9b6d-0f1e2d3c4b5a"
+	records := []map[string]any{
+		{"type": "user", "sessionId": "8c2e4f6a-1b3d-4c5e-8f7a-9b0c1d2e3f4a", "cwd": "/other"},
+		{"type": "user", "sessionId": own, "cwd": "/w"},
+	}
+	assert.Equal(t, "/w", FirstCWD(writeRecords(t, own+".jsonl", records...)))
+	assert.Empty(t, FirstCWD(writeRecords(t, own+".jsonl", records[0])), "no cwd of its own in the head: read it whole")
+}

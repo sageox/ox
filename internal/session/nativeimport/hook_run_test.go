@@ -55,9 +55,12 @@ func TestInspectReadsWhetherAHookFoundOx(t *testing.T) {
 		{name: "claude: another tool's hook printing the line", agent: AgentClaude, record: claude("bd prime", offPath)},
 		{name: "claude: a tool result quoting the line", agent: AgentClaude, record: toolOutput},
 		{name: "codex: ox not found", agent: AgentCodex, record: codex("developer", constants.OxNotFoundLine), noOx: NoOxNotFound},
-		{name: "codex: prime output", agent: AgentCodex, record: codex("developer", "Warning: truncated\n<ox-prime>"), oxRan: true},
+		{name: "codex: prime output", agent: AgentCodex, record: codex("developer", "<ox-prime>\n\n<instructions>\nYou are connected"), oxRan: true},
 		{name: "codex: the coworker quoting the line", agent: AgentCodex, record: codex("user", constants.OxNotFoundLine)},
 		{name: "codex: instructions mentioning the line", agent: AgentCodex, record: codex("developer", "never print: "+constants.OxNotFoundLine)},
+		{name: "codex: instructions quoting the tag", agent: AgentCodex, record: codex("developer", "Never print <ox-prime>.")},
+		{name: "codex: prime output after Codex's truncation note", agent: AgentCodex, oxRan: true,
+			record: codex("developer", "Warning: truncated output (original token count: 3719)\nTotal output lines: 156\n\n<ox-prime>\n\n<instructions>\nYou are connected")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

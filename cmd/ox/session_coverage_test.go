@@ -24,6 +24,20 @@ import (
 // SageOx three days ago.
 func newCoverageFixture(t *testing.T) *importFixture {
 	t.Helper()
+	f := newUncommittedCoverageFixture(t)
+	runGit(t, f.projectRoot, "add", "-f", ".sageox/config.json")
+	when := time.Now().Add(-72 * time.Hour).Format(time.RFC3339)
+	commit := exec.Command("git", "-C", f.projectRoot, "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "init")
+	commit.Env = append(os.Environ(), "GIT_COMMITTER_DATE="+when) // safe: runs git, not ox
+	out, err := commit.CombinedOutput()
+	require.NoError(t, err, string(out))
+	return f
+}
+
+// newUncommittedCoverageFixture is the same repository before anyone committed
+// its SageOx config.
+func newUncommittedCoverageFixture(t *testing.T) *importFixture {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("short: initializes git repositories")
 	}
@@ -39,12 +53,6 @@ func newCoverageFixture(t *testing.T) *importFixture {
 	ephemeral.SetUserConfigPreference(nil)
 	oxruntime.Reset()
 	t.Cleanup(oxruntime.Reset)
-	runGit(t, f.projectRoot, "add", "-f", ".sageox/config.json")
-	when := time.Now().Add(-72 * time.Hour).Format(time.RFC3339)
-	commit := exec.Command("git", "-C", f.projectRoot, "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "init")
-	commit.Env = append(os.Environ(), "GIT_COMMITTER_DATE="+when) // safe: runs git, not ox
-	out, err := commit.CombinedOutput()
-	require.NoError(t, err, string(out))
 	return f
 }
 

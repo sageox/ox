@@ -207,7 +207,16 @@ func oxDirForNote() string {
 		}
 	}
 	dir, err := filepath.Abs(filepath.Dir(path))
-	if err != nil || strings.ContainsFunc(dir, func(r rune) bool { return r < ' ' || r == 0x7f || strings.ContainsRune("\"'`$\\", r) }) {
+	if err != nil {
+		return unnamedOxDir
+	}
+	return usableOxDir(dir)
+}
+
+// usableOxDir is dir when a pasted `export PATH` line can name it, else
+// unnamedOxDir. A colon would split it into two PATH entries.
+func usableOxDir(dir string) string {
+	if strings.ContainsFunc(dir, func(r rune) bool { return r < ' ' || r == 0x7f || strings.ContainsRune("\"'`$\\:", r) }) {
 		return unnamedOxDir
 	}
 	return dir

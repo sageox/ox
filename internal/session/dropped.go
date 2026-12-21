@@ -35,34 +35,62 @@ func RecordDroppedSessions(ledgerPath string, natives []lfs.NativeSession) error
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return fileutil.WithFileLockTimeout(context.Background(), path, 5*time.Second, func() error {
-		list := droppedSessions{Sessions: DroppedSessions(ledgerPath)}
+	return updateDropped(path, func(list *droppedSessions) {
 		now := time.Now().UTC()
-		for id, at := range list.Sessions {
-			if now.Sub(at) > droppedKept {
-				delete(list.Sessions, id)
-			}
-		}
 		for _, native := range natives {
 			if native.ID != "" {
 				list.Sessions[native.ID] = now
 			}
 		}
-		return fileutil.AtomicWriteJSON(path, list, 0o600)
 	})
 }
 
 // DroppedSessions returns when ox dropped each native session. A missing or
-// unreadable list reads as empty.
+// unreadable list reads as empty. An entry past its 30 days is removed from the
+// file here, so the list does not outlive them when nothing more is dropped.
 func DroppedSessions(ledgerPath string) map[string]time.Time {
+	if ledgerPath == "" {
+		return map[string]time.Time{}
+	}
+	path := droppedSessionsPath(ledgerPath)
+	list := readDropped(path)
+	if forgetExpired(&list) {
+		_ = updateDropped(path, func(*droppedSessions) {}) // best effort; the answer below is right either way
+	}
+	return list.Sessions
+}
+
+func readDropped(path string) droppedSessions {
 	var list droppedSessions
-	if ledgerPath != "" {
-		if data, err := os.ReadFile(droppedSessionsPath(ledgerPath)); err == nil {
-			_ = json.Unmarshal(data, &list)
-		}
+	if data, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(data, &list)
 	}
 	if list.Sessions == nil {
 		list.Sessions = map[string]time.Time{}
 	}
-	return list.Sessions
+	return list
+}
+
+// forgetExpired removes what is older than droppedKept and reports whether it
+// removed any.
+func forgetExpired(list *droppedSessions) bool {
+	removed := false
+	for id, at := range list.Sessions {
+		if time.Since(at) > droppedKept {
+			delete(list.Sessions, id)
+			removed = true
+		}
+	}
+	return removed
+}
+
+// updateDropped rereads the list under its lock, applies change, forgets what
+// has expired, and writes it back.
+func updateDropped(path string, change func(*droppedSessions)) error {
+	return fileutil.WithFileLockTimeout(context.Background(), path, 5*time.Second, func() error {
+		list := readDropped(path)
+		change(&list)
+		forgetExpired(&list)
+		return fileutil.AtomicWriteJSON(path, list, 0o600)
+	})
 }

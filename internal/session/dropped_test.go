@@ -2,6 +2,7 @@ package session
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -37,4 +38,22 @@ func keysOfDropped(m map[string]time.Time) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+// Failure prevented: native session IDs kept on disk past the 30 days the
+// list is said to keep them, because nothing was dropped since.
+func TestDroppedSessionsForgetsExpiredEntriesOnRead(t *testing.T) {
+	ledger := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Dir(droppedSessionsPath(ledger)), 0o700))
+	old := time.Now().Add(-droppedKept - time.Hour).UTC().Format(time.RFC3339)
+	fresh := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	require.NoError(t, os.WriteFile(droppedSessionsPath(ledger), []byte(`{"sessions":{"old":"`+old+`","fresh":"`+fresh+`"}}`), 0o600))
+
+	got := DroppedSessions(ledger)
+
+	assert.Contains(t, got, "fresh")
+	assert.NotContains(t, got, "old")
+	data, err := os.ReadFile(droppedSessionsPath(ledger))
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "old", "gone from the file, not only from the answer")
 }

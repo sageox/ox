@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
 )
 
 // headBytes bounds how far FirstCWD looks. A Codex session_meta line carries
@@ -23,16 +25,20 @@ func FirstCWD(path string) string {
 		return ""
 	}
 	defer f.Close()
+	id := strings.TrimSuffix(filepath.Base(path), ".jsonl")
 	rd := bufio.NewReader(io.LimitReader(f, headBytes))
 	for {
 		line, readErr := rd.ReadBytes('\n')
 		var rec struct {
-			CWD     string `json:"cwd"` // Claude Code
-			Payload struct {
+			SessionID string `json:"sessionId"` // Claude Code; absent from Codex
+			CWD       string `json:"cwd"`       // Claude Code
+			Payload   struct {
 				CWD string `json:"cwd"` // Codex
 			} `json:"payload"`
 		}
-		if json.Unmarshal(line, &rec) == nil {
+		// A resumed or forked transcript opens with a copy of the conversation it
+		// continues. Its working directory is not this session's.
+		if json.Unmarshal(line, &rec) == nil && (rec.SessionID == "" || rec.SessionID == id) {
 			if rec.CWD != "" {
 				return rec.CWD
 			}

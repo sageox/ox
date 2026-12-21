@@ -186,6 +186,10 @@ func (s *Session) inspectCodexItem(rec codexRecord, p codexPayload, primeCalls m
 	}
 }
 
+// primeOutput is how ox agent prime's output opens, whatever Codex wrote before
+// it. A developer instruction that merely names the tag does not match.
+var primeOutput = regexp.MustCompile(`(?m)^\s*<ox-prime>\s*<instructions>`)
+
 // inspectCodexHookText reads a hook's output. Codex keeps no record of the
 // run itself, only the developer message its output became.
 func (s *Session) inspectCodexHookText(content json.RawMessage) {
@@ -199,7 +203,7 @@ func (s *Session) inspectCodexHookText(content json.RawMessage) {
 		switch {
 		case strings.TrimSpace(part.Text) == constants.OxNotFoundLine:
 			s.NoOx = NoOxNotFound
-		case strings.Contains(part.Text, "<ox-prime>"):
+		case primeOutput.MatchString(part.Text):
 			s.OxRan = true
 		}
 	}
