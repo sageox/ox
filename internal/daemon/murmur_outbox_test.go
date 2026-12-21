@@ -756,6 +756,50 @@ func TestDrainMurmurOutbox_BrokenCheckoutQueueDoesNotHidePendingNotes(t *testing
 	require.True(t, removed)
 }
 
+// An unreadable queue must surface an error without stalling other queues.
+func TestDrainMurmurOutbox_UnreadableCheckoutStillDrainsPending(t *testing.T) {
+	isolateMurmurOutbox(t)
+	ledgerDir, _ := initGitRepoWithCommit(t)
+	queue := MurmurOutboxDir(ledgerDir)
+	if err := os.Symlink(queue, queue); err != nil {
+		t.Skipf("cannot create a symlink loop: %v", err)
+	}
+	p := makeOutboxMurmur(t, ledgerDir, "pending despite read error", time.Now().UTC())
+	require.NoError(t, WriteOutboxMurmur(ledgerDir, p))
+	entries, err := ReadOutboxMurmurs(ledgerDir)
+	require.ErrorContains(t, err, "read murmur outbox dir")
+	require.Len(t, entries, 1)
+
+	newDrainScheduler(t, ledgerDir).drainMurmurOutbox(t.Context())
+	require.Contains(t, gitLog(t, ledgerDir, "data/murmurs/"), "murmur: pending despite read error")
+	require.NoFileExists(t, entries[0].path)
+}
+
+// Repair must not move the only queued copy into a backup if migration fails.
+func TestDoPull_CorruptLedgerWaitsForWritablePendingQueue(t *testing.T) {
+	isolateMurmurOutbox(t)
+	ledgerDir := t.TempDir()
+	fakeCheckout(t, ledgerDir)
+	p := makeOutboxMurmur(t, ledgerDir, "keep until repair", time.Now().UTC())
+	require.NoError(t, WriteOutboxMurmur(ledgerDir, p))
+	blocked := murmurPendingDir(murmurOutboxTarget(ledgerDir))
+	require.NoError(t, os.MkdirAll(filepath.Dir(blocked), 0o700))
+	require.NoError(t, os.WriteFile(blocked, nil, 0o600))
+	cfg := DefaultConfig()
+	cfg.LedgerPath = ledgerDir
+	s := NewSyncScheduler(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	require.ErrorContains(t, s.doPull(t.Context(), nil, true, true), "keep queued murmurs")
+	require.FileExists(t, filepath.Join(ledgerDir, murmurOutboxGitDir, filepath.Base(p.RelPath)))
+
+	require.NoError(t, os.Remove(blocked))
+	require.NoError(t, s.doPull(t.Context(), nil, true, true))
+	require.NoDirExists(t, ledgerDir)
+	entries, err := ReadOutboxMurmurs(ledgerDir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, p.RelPath, entries[0].payload.RelPath)
+}
+
 // Failure prevented: repairing a corrupt Ledger either never moves it aside,
 // so it is never recloned, or strands a note queued while the repair ran.
 func TestDoPull_CorruptLedgerRepairKeepsQueuedNotes(t *testing.T) {
