@@ -872,17 +872,14 @@ func runInit() error {
 		}
 	}
 
-	// A pre-existing .devin/config.json holds the user's own Devin settings:
-	// when init will write it, snapshot it so rollback restores it instead of
-	// deleting it.
+	// A pre-existing .devin/config.json holds the user's own Devin settings, so
+	// staging below treats it differently from one init creates.
 	devinConfig := devinConfigPath(gitRoot)
 	devinConfigExisted := selectedAgents["devin"] && !HasDevinPlugin(gitRoot) && fileExists(devinConfig)
-	if devinConfigExisted {
-		tracker.trackModifiedFile(devinConfig)
-	}
 
-	// Snapshot existing Codex files before the adapter can change them.
-	preexistingCodexFiles := snapshotPreexistingCodexFiles(tracker, gitRoot, selectedAgents)
+	// Adapters report the files they write only afterwards, so the user's own
+	// settings are read before any of them runs.
+	agentFilesBefore := snapshotAgentFiles(gitRoot)
 
 	// detect and install agent hooks
 	// installAgentHooks returns absolute, existence-verified paths inside
@@ -891,6 +888,7 @@ func runInit() error {
 	// <root><root>/.codex/hooks.json, and one such entry failed the whole
 	// `git add`, leaving even .claude/settings.json unstaged.
 	installedHooks, stageOnly := installAgentHooks(gitRoot, true, selectedAgents) // quiet — summarized below
+	tracker.trackInstalledFiles(agentFilesBefore, installedHooks, selectedAgents)
 	if selectedAgents["claude-code"] {
 		// user-scope Claude Code plugin, not a repo file: nothing to stage or roll back
 		ensureUsagePane(initQuiet)
@@ -931,16 +929,8 @@ func runInit() error {
 	}
 	trackScopedIgnoreFilesForInit(tracker, gitRoot, ignoreFiles, ignoreErr)
 
-	// Every installed path is tracked for ROLLBACK, but only the non-reserved ones
-	// are staged — see stageableInstalledPaths for why.
-	// A snapshot is only a promise to restore what the adapter changed. A file it
-	// never reported (it refused to write, for example) is left exactly as it is.
-	tracker.forgetUnreportedSnapshots(installedHooks, preexistingCodexFiles)
-	preexisting := preexistingCodexFiles
-	if devinConfigExisted {
-		preexisting[devinConfig] = true
-	}
-	trackCreatedHookFiles(tracker, installedHooks, preexisting)
+	// Every installed path is tracked for ROLLBACK above, but only the
+	// non-reserved ones are staged — see stageableInstalledPaths for why.
 	for _, hookFile := range stageableInstalledPaths(gitRoot, slices.Concat(installedHooks, stageOnly)) {
 		// A pre-existing .devin/config.json the user keeps out of git may hold
 		// local secrets (e.g. mcpServers env): never force-add it.
@@ -1962,12 +1952,13 @@ func firstLine(s string) string {
 // Used for both rollback (on API failure) and git staging.
 type initTracker struct {
 	gitRoot       string
-	createdFiles  []string          // absolute paths of newly created files
-	createdDirs   []string          // absolute paths of newly created directories
-	modifiedFiles map[string][]byte // absolute path -> original content (for restore)
-	forceStage    []string          // absolute paths that need --force staging (may be gitignored)
-	indexOnly     []string          // absolute paths whose index entry rollback restores, file left alone
-	isFreshInit   bool              // true if .sageox/ didn't exist before
+	createdFiles  []string               // absolute paths of newly created files
+	createdDirs   []string               // absolute paths of newly created directories
+	modifiedFiles map[string][]byte      // absolute path -> original content (for restore)
+	fileModes     map[string]os.FileMode // absolute path -> original permissions of modifiedFiles
+	forceStage    []string               // absolute paths that need --force staging (may be gitignored)
+	indexOnly     []string               // absolute paths whose index entry rollback restores, file left alone
+	isFreshInit   bool                   // true if .sageox/ didn't exist before
 
 	// indexEntries records each touched path's git INDEX entry as it was
 	// before init ran, keyed by repo-relative path, as NUL-terminated
@@ -2061,18 +2052,7 @@ func newInitTracker(gitRoot string) *initTracker {
 		indexEntries:  make(map[string]string),
 		intentToAdd:   make(map[string]bool),
 		modifiedFiles: make(map[string][]byte),
-	}
-}
-
-// trackCreatedHookFiles records every installed file for rollback, except those
-// that already existed and were snapshotted instead: rollback restores those
-// to their old bytes, where a "created" entry would delete the user's file.
-func trackCreatedHookFiles(tracker *initTracker, installed []string, preexisting map[string]bool) {
-	for _, hookFile := range installed {
-		if preexisting[hookFile] {
-			continue
-		}
-		tracker.trackCreatedFile(hookFile)
+		fileModes:     make(map[string]os.FileMode),
 	}
 }
 
@@ -2096,34 +2076,6 @@ func pathHasSymlink(root, path string) bool {
 	return false
 }
 
-// snapshotPreexistingCodexFiles snapshots the Codex hooks file and command rules
-// file when they already exist, before the adapter rewrites them, and returns
-// their paths so the caller does not also track them as created. Rollback then
-// restores the user's bytes instead of deleting files this run did not create.
-func snapshotPreexistingCodexFiles(tracker *initTracker, gitRoot string, selectedAgents map[string]bool) map[string]bool {
-	existed := map[string]bool{}
-	if !selectedAgents["codex"] {
-		return existed
-	}
-	for _, rel := range []string{
-		filepath.Join(".codex", "hooks.json"),
-		filepath.Join(".codex", "rules", "sageox.rules"),
-	} {
-		file := filepath.Join(gitRoot, rel)
-		// The adapter writes nothing through a symlink, so there is nothing to
-		// restore for one. Snapshotting the target would let rollback rewrite a
-		// file outside the repository.
-		if pathHasSymlink(gitRoot, file) {
-			continue
-		}
-		if info, err := os.Lstat(file); err == nil && info.Mode().IsRegular() {
-			tracker.trackModifiedFile(file)
-			existed[file] = true
-		}
-	}
-	return existed
-}
-
 // trackCreatedFile records a newly created file for ROLLBACK ONLY.
 //
 // It does not stage anything — stageAll never reads createdFiles. Call
@@ -2132,6 +2084,9 @@ func snapshotPreexistingCodexFiles(tracker *initTracker, gitRoot string, selecte
 // tracker handled "rollback + staging" for the root .gitignore when it
 // only ever did the first half (GH #731).
 func (t *initTracker) trackCreatedFile(absPath string) {
+	if slices.Contains(t.createdFiles, absPath) {
+		return // two passes wrote it; removing it twice would warn
+	}
 	t.snapshotIndexEntry(absPath)
 	t.createdFiles = append(t.createdFiles, absPath)
 }
@@ -2152,23 +2107,29 @@ func (t *initTracker) trackModifiedFile(absPath string) {
 	if _, alreadyTracked := t.modifiedFiles[absPath]; alreadyTracked {
 		return
 	}
+	// Rollback removes a file this run created. Restoring it first could write
+	// through a link init made: AGENTS.md -> CLAUDE.md would put ox's edits back
+	// into the user's CLAUDE.md.
+	if slices.Contains(t.createdFiles, absPath) {
+		return
+	}
 	if content, err := os.ReadFile(absPath); err == nil {
 		t.modifiedFiles[absPath] = content
+		if info, err := os.Stat(absPath); err == nil {
+			t.fileModes[absPath] = info.Mode().Perm()
+		}
 	}
 }
 
-// Keep working-tree snapshots only for files the adapter wrote. Restoring
-// unchanged files would overwrite edits saved while init waited on a prompt.
-func (t *initTracker) forgetUnreportedSnapshots(installed []string, preexisting map[string]bool) {
-	reported := make(map[string]bool, len(installed))
-	for _, f := range installed {
-		reported[f] = true
+// trackSavedFile records a file's content and permissions from before the
+// installers ran. A snapshot init took earlier in this run is older, so it wins.
+func (t *initTracker) trackSavedFile(absPath string, old agentFile) {
+	t.snapshotIndexEntry(absPath)
+	if _, alreadyTracked := t.modifiedFiles[absPath]; alreadyTracked || !old.saved {
+		return
 	}
-	for f := range preexisting {
-		if !reported[f] {
-			delete(t.modifiedFiles, f)
-		}
-	}
+	t.modifiedFiles[absPath] = old.content
+	t.fileModes[absPath] = old.mode
 }
 
 // trackIndexEntry records a path whose index entry rollback must put back
@@ -2305,7 +2266,7 @@ func (t *initTracker) rollback(quiet bool) {
 
 	// restore modified files first (before deleting anything)
 	for filePath, originalContent := range t.modifiedFiles {
-		if err := os.WriteFile(filePath, originalContent, 0644); err != nil {
+		if err := t.restoreFile(filePath, originalContent); err != nil {
 			if !quiet {
 				cli.PrintWarning(fmt.Sprintf("Could not restore %s: %v", filepath.Base(filePath), err))
 			}
@@ -2347,6 +2308,22 @@ func (t *initTracker) rollback(quiet bool) {
 	}
 
 	t.unstageAll(quiet)
+}
+
+// restoreFile puts back a file's content and permissions. An installer may have
+// replaced the file, or removed it together with its directory.
+func (t *initTracker) restoreFile(path string, content []byte) error {
+	mode, known := t.fileModes[path]
+	if !known {
+		mode = 0o644
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, content, mode); err != nil {
+		return err
+	}
+	return os.Chmod(path, mode) // WriteFile keeps the mode of a file that exists
 }
 
 // unstageAll removes everything stageAll put in the index.
