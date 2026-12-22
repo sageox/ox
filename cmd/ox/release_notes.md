@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `ox session import` can recover sessions after Git removes a linked worktree when ox can verify where you worked. Sessions that also used another repository stay excluded.
+
 ## [0.30.4] - 2026-12-21
 
 Long Claude Code sessions are captured end to end again: changing directory no longer stops capture, and another project's work stays out of your Ledger.

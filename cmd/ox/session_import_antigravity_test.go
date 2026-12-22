@@ -32,7 +32,9 @@ func TestImportE2E_AntigravitySession(t *testing.T) {
 	require.NoError(t, os.WriteFile(tPath, []byte(lines), 0o600))
 	require.NoError(t, os.Chtimes(tPath, start.Add(time.Minute), start.Add(time.Minute)))
 
-	wsJSON, err := json.Marshal([]string{"file://" + f.projectRoot})
+	// The failed capture inherited CLAUDECODE despite an Antigravity UUID.
+	st := f.worktreeRecording(t, "claude-code", convID)
+	wsJSON, err := json.Marshal([]string{"file://" + st.WorkspacePath})
 	require.NoError(t, err)
 	db, err := sql.Open("sqlite", antigravitypaths.SummaryDBPath(agyDir))
 	require.NoError(t, err)
@@ -56,7 +58,12 @@ func TestImportE2E_AntigravitySession(t *testing.T) {
 		{Timestamp: start.Add(time.Minute), Role: "assistant", Content: "Re-uploaded the missing LFS object."},
 	}
 
-	preview := f.run(t, importOptions{agent: nativeimport.AgentAntigravity, dryRun: true, jsonOut: true})
+	opts := importOptions{agent: nativeimport.AgentAntigravity, dryRun: true, jsonOut: true, sessions: []string{convID}}
+	live := f.run(t, opts)
+	require.NoError(t, live.err)
+	require.Equal(t, string(stateReady), live.session(t, convID).State)
+	runGit(t, f.projectRoot, "worktree", "remove", st.WorkspacePath)
+	preview := f.run(t, opts)
 	require.NoError(t, preview.err)
 	require.Len(t, preview.report.Sessions, 1)
 	assert.Equal(t, convID, preview.report.Sessions[0].NativeID)
@@ -65,7 +72,7 @@ func TestImportE2E_AntigravitySession(t *testing.T) {
 	assert.Equal(t, string(nativeimport.AgentClaude), preview.report.Sessions[0].Summarizer)
 	assert.Contains(t, preview.report.NextCommand, "--summarizer claude")
 
-	result := f.run(t, importOptions{agent: nativeimport.AgentAntigravity, yes: true, jsonOut: true})
+	result := f.run(t, importOptions{agent: nativeimport.AgentAntigravity, sessions: []string{convID}, yes: true, jsonOut: true})
 	require.NoError(t, result.err)
 	require.Len(t, result.report.Sessions, 1)
 	assert.Equal(t, "uploaded", result.report.Sessions[0].Outcome)
