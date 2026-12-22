@@ -16,6 +16,8 @@ func TestCurrentSessionAgentWithClaudeRuntime(t *testing.T) {
 	isolateAgentDetection(t)
 	t.Setenv("CLAUDECODE", "1")
 	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "parent-claude-session")
+	t.Setenv("PATH", t.TempDir()) // no ps: exercise the fallback without a known ancestor
 	for _, tc := range []struct {
 		host, marker, value, want string
 	}{
@@ -23,6 +25,8 @@ func TestCurrentSessionAgentWithClaudeRuntime(t *testing.T) {
 		{"agy", "ANTIGRAVITY_CONVERSATION_ID", "conversation", "antigravity"},
 		{"pi", "PI_CODING_AGENT", "true", "pi"},
 		{"codex", "CODEX_THREAD_ID", "thread", "codex"},
+		// A bare Amp prime inherits AGENT_ENV from Claude's environment file.
+		{"claude", "AMP_THREAD_URL", "https://ampcode.com/threads/T-child", "amp"},
 		// #527: a shared instruction file can hardcode AGENT_ENV.
 		{"pi", "", "", "claude-code"},
 		{"antigravity", "", "", "claude-code"},

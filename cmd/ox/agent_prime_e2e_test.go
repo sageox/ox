@@ -652,4 +652,7 @@ func TestConductorCodexPrimeWithInheritedClaudeSession(t *testing.T) {
 	for range 5 {
 		assert.Equal(t, "OxOld1", resolveImplicitAgentID())
 	}
+	// Claude can inherit the parent's host name as well as its thread ID.
+	t.Setenv("AGENT_ENV", "codex")
+	assert.Equal(t, "OxOld1", resolveImplicitAgentID())
 }
