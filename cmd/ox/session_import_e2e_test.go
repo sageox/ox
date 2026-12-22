@@ -1635,8 +1635,11 @@ func TestImportE2E_PrunedWorktreeIsolation(t *testing.T) {
 	assert.Equal(t, 1, r.report.Ignored.OtherFolders, "a marker the registry cannot confirm")
 	st.SessionID = original
 	require.NoError(t, session.SaveRecordingState(f.projectRoot, st))
-	runGit(t, f.ledgerPath, "add", "-f", marker)
 	idx, err := buildImportIndex(context.Background(), f.projectRoot, f.ledgerPath, e2eRepoID)
+	require.NoError(t, err)
+	require.Contains(t, idx.workspaces[e2eClaudeA], st.WorkspacePath, "the restored marker is trusted while untracked")
+	runGit(t, f.ledgerPath, "add", "-f", marker)
+	idx, err = buildImportIndex(context.Background(), f.projectRoot, f.ledgerPath, e2eRepoID)
 	require.NoError(t, err)
 	assert.Empty(t, idx.workspaces, "tracked cache data is not local proof")
 	runGit(t, f.ledgerPath, "restore", "--staged", marker)
