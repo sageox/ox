@@ -2,19 +2,11 @@
 // anchor is "h" + FNV-1a over its normalized section heading and text; a
 // highlight's is "q" + the same hash over the heading and the quoted words.
 // Every anchor in every Ledger was computed this way, and pkg/planreview
-// (AnchorFor) recomputes it in Go, so the arithmetic is a wire format:
-// `(h * 0x01000193) >>> 0` rounds through a float64 once the product passes
-// 2^53, and Math.imul would orphan existing marks. The vectors in
-// pkg/planreview/testdata/anchors.json pin it.
+// (AnchorFor) recomputes it in Go, so the hash is a wire format: fnv1a lives in
+// @sageox/presence, which says why its arithmetic must not change. The vectors
+// in pkg/planreview/testdata/anchors.json pin it.
 
-export function fnv1a(s: string): string {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = (h * 0x01000193) >>> 0;
-  }
-  return ('0000000' + h.toString(16)).slice(-8);
-}
+import { fnv1a } from '@sageox/presence';
 
 export function norm(s: string | null | undefined): string {
   return (s || '').replace(/\s+/g, ' ').trim().toLowerCase();

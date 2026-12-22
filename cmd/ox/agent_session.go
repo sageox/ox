@@ -300,7 +300,7 @@ func runAgentSessionStart(inst *agentinstance.Instance, args []string) error {
 		StartOffset:        startOffset,
 		StartOffsetKnown:   startOffsetKnown,
 		SourcePrefixSHA256: sourcePrefixSHA256,
-		WatchMode:          sessionWatchMode(adapterName),
+		WatchMode:          sessionWatchMode(adapterName, agentSessionID),
 	}
 
 	var state *session.RecordingState
@@ -448,7 +448,7 @@ func isManualSessionAgent(agentType string) bool {
 func ensurePrimeBeforeSession(agentID string) {
 	// get agent session ID from env var (same detection as prime itself)
 	var agentSessionID string
-	if agent := agentx.CurrentAgent(); agent != nil && agent.SupportsSession() {
+	if agent := currentSessionAgent(); agent != nil && agent.SupportsSession() {
 		agentSessionID = agent.SessionID(agentx.NewSystemEnvironment())
 	}
 
@@ -496,6 +496,18 @@ func ensurePrimeBeforeSession(agentID string) {
 	if err := cmd.Run(); err != nil {
 		slog.Warn("session start: inline prime failed", "error", err)
 		// non-fatal: proceed with session start anyway
+	}
+}
+
+// A tail watcher owns the raw file lock until it exits. Ask it to
+// release the file before a stop tries to read the final entries.
+func stopSessionWatch(state *session.RecordingState) {
+	if state.WatchMode == "tail" {
+		if client := daemon.TryConnect(); client != nil {
+			_ = client.SessionWatchStop(daemon.SessionWatchStopPayload{
+				SessionName: filepath.Base(state.SessionPath),
+			})
+		}
 	}
 }
 
@@ -598,14 +610,7 @@ func runAgentSessionStop(inst *agentinstance.Instance) error {
 		return fmt.Errorf("mark session stopped: %w", err)
 	}
 
-	// for tail-mode sessions: tell the daemon to stop tailing before we process
-	if state.WatchMode == "tail" {
-		if client := daemon.TryConnect(); client != nil {
-			_ = client.SessionWatchStop(daemon.SessionWatchStopPayload{
-				SessionName: filepath.Base(state.SessionPath),
-			})
-		}
-	}
+	stopSessionWatch(state)
 
 	// where the transcript ends as this stop begins: the boundary a stop that
 	// recovery has to finish drains up to (RecordingState.StopMark)
@@ -1374,6 +1379,9 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 	}
 
 	if len(rawEntries) == 0 {
+		// prompts were sent and none were read back: say so before the
+		// empty-session return, as incremental finalize does
+		notePromptCapture(context.Background(), state, result, 0)
 		return result, nil // nothing to process
 	}
 
@@ -1483,12 +1491,23 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 		rawWriter.Close()
 		return nil, fmt.Errorf("decide entries: %w", err)
 	}
+	// kept is the turns written: the summary and the prompt count below are
+	// published to the Ledger, so they must never be drawn from a turn the
+	// writer passed over (another project's), as the incremental path draws
+	// them from raw.jsonl read back
+	kept := make([]session.Entry, 0, len(entries))
 	for _, entry := range entries {
-		write := func() error { return rawWriter.WriteRaw(rawEntryMap(entry)) }
+		var err error
 		if entry.Type == session.EntryTypeTitle {
-			write = func() error { return rawWriter.WriteTitle(entry) }
+			err = rawWriter.WriteTitle(entry)
+		} else {
+			// another project's turn is passed over here as live capture passes it
+			var wrote bool
+			if wrote, err = rawWriter.WriteReplayed(entry, rawEntryMap(entry)); wrote {
+				kept = append(kept, entry)
+			}
 		}
-		if err := write(); err != nil {
+		if err != nil {
 			rawWriter.Close()
 			return nil, fmt.Errorf("failed to write entry: %w", err)
 		}
@@ -1500,9 +1519,10 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 		return nil, fmt.Errorf("failed to close raw session: %w", err)
 	}
 	result.RawPath = rawWriter.FilePath()
+	notePromptCapture(context.Background(), state, result, session.CountUserTurns(kept))
 
 	// generate local summary (no server API call - the calling agent will summarize via prompt)
-	localSummary := session.LocalSummary(entries)
+	localSummary := session.LocalSummary(kept)
 	summaryResp := &session.SummarizeResponse{
 		Summary: localSummary,
 	}
@@ -1561,7 +1581,7 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 		if summaryInputPath == "" {
 			summaryInputPath = result.RawPath
 		}
-		result.SummaryPrompt = session.BuildSummaryPrompt(entries, summaryInputPath, result.LedgerSessionDir)
+		result.SummaryPrompt = session.BuildSummaryPrompt(kept, summaryInputPath, result.LedgerSessionDir)
 
 		// mark that this session needs summary generation (cleared when push-summary succeeds)
 		sessionCacheDir := filepath.Dir(result.RawPath)
@@ -1866,6 +1886,7 @@ func uploadSessionToLedgerWithEffects(projectRoot string, result *agentSessionRe
 		Model(result.Model).
 		Title(state.Title).
 		EntryCount(result.EntryCount).
+		PromptCapture(state.PromptsSeen, result.PromptsCaptured).
 		Summary(result.Summary).
 		StopReason(session.StopReasonStopped).
 		ContinuedFromSessionID(state.ContinuedFromSessionID).

@@ -30,19 +30,31 @@ import (
 // kept in the project cache.
 const agentTraceCacheMaxAge = 7 * 24 * time.Hour
 
-// recordOxToolCall classifies one harness tool call and, when it is ox work,
-// (a) counts a read of one item of team context (a plan, a discussion, the
-// Team Context) on the status line and (b) appends an `invoked` event to the
-// AI coworker's usage trace. Non-ox tools return after classification, paying
-// no config or recording-state read.
+// recordOxToolCall classifies one harness tool call and, for each ox call it
+// made, (a) counts a read of one item of team context (a plan, a discussion,
+// the Team Context) on the status line and (b) appends an `invoked` event to
+// the AI coworker's usage trace, so both count the same calls. Non-ox tools
+// return after classification, paying no config or recording-state read.
 func recordOxToolCall(projectRoot, agentID string, input *agentx.HookInput) {
 	if input == nil || projectRoot == "" || agentID == "" {
 		return
 	}
-	act, ok := oxactivity.Classify(input.ToolName, input.ToolInput)
-	if !ok {
+	acts := oxactivity.ClassifyAll(input.ToolName, input.ToolInput)
+	if len(acts) == 0 {
 		return
 	}
+	// One tool response cannot be split between several ox calls, so its size
+	// and surfaced items are attributed only when the line held one call.
+	single := len(acts) == 1
+	for i, act := range acts {
+		recordOxActivity(projectRoot, agentID, input, act, single, i == 0)
+	}
+}
+
+// recordOxActivity records one ox call of a tool call. single says the call
+// was the line's only one (its output is attributable); first says it was the
+// line's first (the one a pre-tool flow start was noted for).
+func recordOxActivity(projectRoot, agentID string, input *agentx.HookInput, act oxactivity.Activity, single, first bool) {
 	refType := invokedRefType(act)
 	recordStatuslineRetrieval(projectRoot, agentID, input.SessionID, act, refType)
 	// A pre-tool hook may have noted this call's start (recordFlowStart).
@@ -50,7 +62,7 @@ func recordOxToolCall(projectRoot, agentID string, input *agentx.HookInput) {
 	flow, moves := oxactivity.FlowOf(act.Command)
 	var elapsed time.Duration
 	timed := false
-	if moves {
+	if moves && first {
 		elapsed, timed = takeFlowStart(projectRoot, agentID, act.Command, hookToolCallID(input), time.Now())
 	}
 
@@ -63,24 +75,29 @@ func recordOxToolCall(projectRoot, agentID string, input *agentx.HookInput) {
 		return
 	}
 
-	out := toolOutput(input.ToolResponse)
 	ev := contexttrace.Event{
-		Type:         contexttrace.EventInvoked,
-		Source:       contexttrace.SourceOxCLI,
-		Command:      act.Command,
-		Label:        act.Label,
-		RefType:      refType,
-		OutputBytes:  len(out),
-		InlineTokens: tokens.EstimateTokens(out),
-		Failed:       input.ToolError != "",
+		Type:    contexttrace.EventInvoked,
+		Source:  contexttrace.SourceOxCLI,
+		Command: act.Command,
+		Label:   act.Label,
+		RefType: refType,
+		Failed:  input.ToolError != "",
 	}
 	if act.Kind == oxactivity.KindRetrieval {
 		ev.Query = act.Query
 	}
-	if moves {
-		addFlowFacts(&ev, flow, input, out, elapsed, timed)
+	var hits []providedHit
+	if single {
+		out := toolOutput(input.ToolResponse)
+		ev.OutputBytes = len(out)
+		ev.InlineTokens = tokens.EstimateTokens(out)
+		if moves {
+			addFlowFacts(&ev, flow, input, out, elapsed, timed)
+		}
+		hits = surfacedToolHits(act.Command, input)
+	} else if timed {
+		ev.DurationMS = elapsed.Milliseconds()
 	}
-	hits := surfacedToolHits(act.Command, input)
 	if singleItemCommands[act.Command] {
 		if len(hits) == 1 {
 			ev.Ref, ev.Title, ev.URL = hits[0].Ref, hits[0].Title, hits[0].URL

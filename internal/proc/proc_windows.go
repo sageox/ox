@@ -3,14 +3,26 @@
 package proc
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
+	"syscall"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-// Detach is a no-op on Windows, which has no Unix sessions or process groups.
-func Detach(cmd *exec.Cmd) {}
+// Detach gives a background command its own process group and a windowless
+// console so it survives parent terminal closure and child console processes
+// (such as git) inherit the hidden console without flashing conhost.exe windows.
+// Do not combine CREATE_NO_WINDOW with DETACHED_PROCESS: Win32 ignores
+// CREATE_NO_WINDOW when both are set.
+func Detach(cmd *exec.Cmd) {
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.CreationFlags |= windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_NO_WINDOW
+}
 
 // stillActive is the exit code GetExitCodeProcess reports for a process that has
 // not exited (STILL_ACTIVE in the Win32 headers, 259). x/sys/windows exposes the
@@ -18,14 +30,50 @@ func Detach(cmd *exec.Cmd) {}
 // out rather than borrowing a constant that means something else.
 const stillActive = 259
 
-// parentPID is not implemented on Windows; returns unsupported.
-func parentPID(_ int) (int, error) {
-	return 0, nil
+// findProcessEntry takes a process snapshot and returns the ProcessEntry32 for the given PID.
+func findProcessEntry(pid int) (windows.ProcessEntry32, error) {
+	if pid <= 0 {
+		return windows.ProcessEntry32{}, fmt.Errorf("invalid pid %d", pid)
+	}
+	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return windows.ProcessEntry32{}, fmt.Errorf("create process snapshot: %w", err)
+	}
+	defer windows.CloseHandle(snap)
+
+	var entry windows.ProcessEntry32
+	entry.Size = uint32(unsafe.Sizeof(entry))
+	if err := windows.Process32First(snap, &entry); err != nil {
+		return windows.ProcessEntry32{}, fmt.Errorf("process32first: %w", err)
+	}
+	targetPID := uint32(pid)
+	for {
+		if entry.ProcessID == targetPID {
+			return entry, nil
+		}
+		if err := windows.Process32Next(snap, &entry); err != nil {
+			break
+		}
+	}
+	return windows.ProcessEntry32{}, fmt.Errorf("process %d not found", pid)
 }
 
-// processName is not implemented on Windows.
-func processName(_ int) string {
-	return ""
+// parentPID returns the parent PID of the given PID using Win32 process snapshots.
+func parentPID(pid int) (int, error) {
+	entry, err := findProcessEntry(pid)
+	if err != nil {
+		return 0, err
+	}
+	return int(entry.ParentProcessID), nil
+}
+
+// processName returns the executable filename for the given PID using Win32 process snapshots.
+func processName(pid int) string {
+	entry, err := findProcessEntry(pid)
+	if err != nil {
+		return ""
+	}
+	return windows.UTF16ToString(entry.ExeFile[:])
 }
 
 // isAliveProc reports whether a process is still running.

@@ -37,6 +37,9 @@ func installExternalAdapterHooks(adapterName string, user bool) error {
 	if !result.Installed {
 		return fmt.Errorf("hook installation reported not installed")
 	}
+	if result.Warning != "" {
+		return fmt.Errorf("hooks installed, but %s", result.Warning)
+	}
 
 	return nil
 }

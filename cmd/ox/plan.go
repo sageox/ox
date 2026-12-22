@@ -22,6 +22,7 @@ import (
 	"github.com/sageox/ox/internal/identity"
 	"github.com/sageox/ox/internal/lfs"
 	"github.com/sageox/ox/internal/plan"
+	"github.com/sageox/ox/internal/secretguard"
 	"github.com/sageox/ox/internal/session/contexttrace"
 	"github.com/sageox/ox/internal/session/contextuse"
 	"github.com/spf13/cobra"
@@ -586,9 +587,11 @@ func savePlanArtifacts(gitRoot string, in plan.Input, result plan.Result, html [
 		// Companions too: the commit's `git add --sparse <dir>` then carries
 		// companions/ with the meta.json list that names them.
 		if len(opts.companions) > 0 {
-			if names, cerr := plan.CopyCompanions(opts.companions, dir); cerr != nil {
+			names, cerr := plan.CopyCompanions(opts.companions, dir)
+			if cerr != nil {
 				cli.PrintHint("could not bundle companion(s): " + cerr.Error())
-			} else if rerr := plan.RecordCompanions(dir, names); rerr != nil {
+			}
+			if rerr := plan.RecordCompanions(dir, names); rerr != nil {
 				cli.PrintHint("could not record companion(s) in plan meta: " + rerr.Error())
 			}
 		}
@@ -1344,12 +1347,15 @@ func runPlanRenderFresh(cmd *cobra.Command, file, outPath string, open, artifact
 	// in the plan markdown (a hand-crafted interactive page linked from the plan
 	// travels WITH it instead of dying as a broken relative href in a temp file).
 	companions := gatherCompanions(cmd, in)
-	var companionNames []string
-	for _, c := range companions {
-		companionNames = append(companionNames, c.Name)
+	renderOpts := plan.RenderOptions{
+		Slug:        plan.Slugify(planTopic(in)),
+		PriorArtURL: priorArtURLResolver(gitRoot),
+		Artifact:    artifact,
+		SessionURL:  liveSessionConversationURL(gitRoot),
+		Companions:  plan.CompanionRefs(companionNamesOf(plan.FilterCompanions(companions, 0))),
 	}
 
-	htmlBytes, err := plan.RenderHTMLOpts(in, result, plan.RenderOptions{Slug: plan.Slugify(planTopic(in)), PriorArtURL: priorArtURLResolver(gitRoot), Artifact: artifact, SessionURL: liveSessionConversationURL(gitRoot), Companions: plan.CompanionRefs(companionNames)})
+	htmlBytes, err := plan.RenderHTMLOpts(in, result, renderOpts)
 	if err != nil {
 		return fmt.Errorf("render plan: %w", err)
 	}
@@ -1369,6 +1375,7 @@ func runPlanRenderFresh(cmd *cobra.Command, file, outPath string, open, artifact
 	// (review-capable) render untouched, and check the page is CSP-clean.
 	// Companions are dropped too: an artifact is one self-contained page.
 	savedDir := ""
+	ledgerDiffers := false
 	if artifact {
 		companions = nil
 		for _, f := range plan.LintArtifact(htmlBytes) {
@@ -1378,13 +1385,29 @@ func runPlanRenderFresh(cmd *cobra.Command, file, outPath string, open, artifact
 		// Persist into the ledger when capture is on, so the render is
 		// re-openable, with its companions bundled so the plan CARRIES its
 		// interactive deep-dives (re-opens, review loop, teammate clones).
-		savedDir = savePlanArtifacts(gitRoot, in, result, htmlBytes, "", withCompanions(companions))
+		// Build the saved page's companion cards from the Ledger-accepted set so
+		// refused or oversized companions do not leave broken cards in plan.html.
+		savedHTML := htmlBytes
+		ledgerRefs := plan.CompanionRefs(companionNamesOf(plan.FilterCompanions(companions, secretguard.PublicationScanLimit)))
+		ledgerDiffers = len(ledgerRefs) != len(renderOpts.Companions)
+		if ledgerDiffers {
+			savedOpts := renderOpts
+			savedOpts.Companions = ledgerRefs
+			if reRendered, rerr := plan.RenderHTMLOpts(in, result, savedOpts); rerr == nil {
+				savedHTML = reRendered
+			}
+		}
+		savedDir = savePlanArtifacts(gitRoot, in, result, savedHTML, "", withCompanions(companions))
 	}
 	name := "plan"
 	if in.Path != "" {
 		name = strings.TrimSuffix(filepath.Base(in.Path), filepath.Ext(in.Path))
 	}
-	emitRenderedHTML(cmd, htmlBytes, savedDir, outPath, open, name, companions)
+	// When an explicit -o export carries companions omitted from the Ledger copy
+	// (e.g. clean companions above the publication scan limit), prefer opening
+	// the complete local export once written, falling back to the saved Ledger
+	// copy if the export write fails.
+	emitRenderedHTMLWithPreference(cmd, htmlBytes, savedDir, outPath, open, name, companions, ledgerDiffers)
 	return nil
 }
 
@@ -1456,7 +1479,7 @@ func gatherCompanions(cmd *cobra.Command, in plan.Input) []plan.CompanionFile {
 		if err != nil {
 			continue
 		}
-		if info, serr := os.Stat(abs); serr != nil || info.IsDir() {
+		if info, serr := os.Stat(abs); serr != nil || !info.Mode().IsRegular() {
 			cli.PrintHint("companion not found (skipped): " + p)
 			continue
 		}
@@ -1588,16 +1611,21 @@ func savedCompanionFiles(planDir string) []plan.CompanionFile {
 	if err != nil {
 		return nil
 	}
+	root, err := os.OpenRoot(planDir)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
 	var out []plan.CompanionFile
 	for _, n := range meta.Companions {
 		if n == "" || n != filepath.Base(n) {
 			continue
 		}
 		p := filepath.Join(planDir, plan.CompanionsDir, n)
-		if info, serr := os.Stat(p); serr != nil || info.IsDir() {
+		if info, serr := root.Stat(filepath.Join(plan.CompanionsDir, n)); serr != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		out = append(out, plan.CompanionFile{Name: n, SrcPath: p})
+		out = append(out, plan.CompanionFile{Name: n, SrcPath: p, SrcRoot: planDir})
 	}
 	return out
 }
@@ -1609,19 +1637,33 @@ func savedCompanionFiles(planDir string) []plan.CompanionFile {
 // path instead of opening. companions are placed in a companions/ subdir next
 // to every emitted copy for card links, and auto-detected markdown links also
 // preserve their original relative paths beside the render.
+func companionNamesOf(files []plan.CompanionFile) []string {
+	var names []string
+	for _, f := range files {
+		names = append(names, f.Name)
+	}
+	return names
+}
+
 func emitRenderedHTML(cmd *cobra.Command, htmlBytes []byte, savedDir, outPath string, open bool, name string, companions []plan.CompanionFile) {
+	emitRenderedHTMLWithPreference(cmd, htmlBytes, savedDir, outPath, open, name, companions, false)
+}
+
+func emitRenderedHTMLWithPreference(cmd *cobra.Command, htmlBytes []byte, savedDir, outPath string, open bool, name string, companions []plan.CompanionFile, preferOutPath bool) {
 	placeCompanions := func(dir string) {
 		if len(companions) == 0 || dir == "" {
 			return
 		}
-		if _, cerr := plan.CopyCompanions(companions, dir); cerr != nil {
+		if _, cerr := plan.CopyCompanionsLocal(companions, dir); cerr != nil {
 			cli.PrintHint("could not place companion(s) next to the render: " + cerr.Error())
 		}
 	}
+	outWritten := false
 	if outPath != "" {
 		if werr := os.WriteFile(outPath, htmlBytes, 0o644); werr != nil {
 			cli.PrintHint("Could not write render to " + outPath + ": " + werr.Error())
 		} else {
+			outWritten = true
 			placeCompanions(filepath.Dir(outPath))
 			fmt.Fprintf(cmd.OutOrStdout(), "Rendered HTML: %s\n", outPath)
 		}
@@ -1634,7 +1676,7 @@ func emitRenderedHTML(cmd *cobra.Command, htmlBytes []byte, savedDir, outPath st
 	if savedDir != "" && !cli.IsHeadless() {
 		cli.PrintHint("Start a live review loop: `ox plan review " + filepath.Base(savedDir) + "` — mark it up in the browser; your AI coworker receives it via `ox plan review await " + filepath.Base(savedDir) + "` and addresses each item live (it blocks for feedback — the coworker should confirm before entering that wait).")
 	}
-	if savedDir != "" {
+	if savedDir != "" && (!preferOutPath || !outWritten) {
 		if _, _, isPointer, exists := plan.PlanHTMLPath(savedDir); exists && !isPointer {
 			openSavedPlanHTML(cmd, savedDir)
 			return
@@ -1648,6 +1690,8 @@ func emitRenderedHTML(cmd *cobra.Command, htmlBytes []byte, savedDir, outPath st
 			return
 		}
 		placeCompanions(filepath.Dir(target))
+	} else if !outWritten {
+		return
 	}
 	if cli.IsHeadless() {
 		fmt.Fprintf(cmd.OutOrStdout(), "Rendered HTML: %s\n", target)

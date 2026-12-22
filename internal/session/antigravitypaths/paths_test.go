@@ -55,6 +55,29 @@ func TestAppDataDirs_EnvOverrideAndDefaults(t *testing.T) {
 	}, dirs)
 }
 
+// TestCLISettingsPath_EnvOverrideAndDefault prevents ox from writing agy's
+// status line into a settings file agy never reads, or escaping a test's
+// isolated store into the real ~/.gemini.
+func TestCLISettingsPath_EnvOverrideAndDefault(t *testing.T) {
+	home := t.TempDir()
+	custom := filepath.Join(t.TempDir(), "custom-agy")
+
+	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", custom)
+	require.Equal(t, filepath.Join(custom, "settings.json"), CLISettingsPath(home))
+	require.Equal(t, custom, CLIAppDataDir(home))
+
+	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", "~/agy-store")
+	require.Equal(t, filepath.Join(home, "agy-store", "settings.json"), CLISettingsPath(home))
+
+	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", "relative/dir")
+	require.Equal(t, filepath.Join(home, ".gemini", "antigravity-cli", "settings.json"), CLISettingsPath(home),
+		"a relative override is ignored, as in AppDataDirs")
+
+	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", "")
+	require.Equal(t, filepath.Join(home, ".gemini", "antigravity-cli", "settings.json"), CLISettingsPath(home))
+	require.Equal(t, "", CLISettingsPath(""))
+}
+
 func TestTranscriptPathRoundTrip(t *testing.T) {
 	appDir := "/Users/someone/.gemini/antigravity-cli"
 	convID := "7d6839f2-51fc-40e4-b601-2eeb61a65364"
@@ -117,6 +140,8 @@ func TestDecodeWorkspaceURI(t *testing.T) {
 		{"file:///Users/alice/my%20project", "/Users/alice/my project", true},
 		{"file://localhost/Users/alice/src/ox", "/Users/alice/src/ox", true},
 		{"file://remote-host/Users/alice/src/ox", "", false},
+		{"file:///work/link/%2e%2e/city", "", false},
+		{"/work/link/../city", "", false},
 		{"/Users/alice/src/ox", "/Users/alice/src/ox", true},
 		{"relative/path", "", false},
 		{"https://example.com/repo", "", false},

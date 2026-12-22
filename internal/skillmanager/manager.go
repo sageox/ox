@@ -288,6 +288,28 @@ func (plan *ReconcilePlan) LockChanged() bool { return plan.lockChanged }
 // indistinguishable from a sync that is quietly doing nothing.
 func (plan *ReconcilePlan) RetainedTeamReason() string { return plan.teamIncomplete }
 
+// RecordedRevision is the source revision Apply would record for this plan,
+// or "" when the planner withheld certification because retained team content
+// may still need an approval the current policy no longer grants. Exported so a
+// caller that cannot apply can still ask the planner's own question instead of
+// re-deriving it from the action lists, which do not show a retained file.
+func (plan *ReconcilePlan) RecordedRevision() string { return plan.nextLock.Source.Revision }
+
+// InFlightRevision reports the source revision an Apply in progress is
+// converging to, read from the recovery journal Apply writes under the apply
+// lock before its first file change. writing is false when no apply has written
+// one, so a lock holder that is still planning reports nothing.
+func InFlightRevision(repoRoot string) (revision string, writing bool, err error) {
+	journal, err := readJournal(repoRoot)
+	if err != nil {
+		return "", false, err
+	}
+	if journal.SchemaVersion == 0 {
+		return "", false, nil // absent, corrupt, or another schema: readJournal discards all three
+	}
+	return journal.NextLock.Source.Revision, true, nil
+}
+
 // Converged reports whether applying the plan can fully realize desired state.
 func (plan *ReconcilePlan) Converged() bool {
 	return len(plan.Conflicts) == 0 && len(plan.Warnings) == 0

@@ -150,7 +150,9 @@ func TestSessionCommit_RefusesStagedConflictMarkers(t *testing.T) {
 
 	r := checkSessionCommit(true)
 
-	assert.False(t, r.passed, "must refuse: %+v", r)
+	// the session is held back and named, never committed; the rest would commit
+	assert.True(t, r.warning, "must hold and name the session: %+v", r)
+	assert.Contains(t, r.message, "1 held back")
 	assert.Contains(t, r.detail, conflictedSession+"/meta.json")
 	assert.Equal(t, before, headLog(t, ledgerPath), "no commit may be created")
 }

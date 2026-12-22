@@ -190,6 +190,25 @@ func TestDiagnoseWorktreeUsesMainCheckoutHooks(t *testing.T) {
 	assert.Empty(t, result.Issues[0].FixArgv)
 	assert.NoDirExists(t, filepath.Join(worktree, ".codex"))
 
+	t.Run("linked user settings without user hooks", func(t *testing.T) {
+		target := filepath.Join(home, "shared.toml")
+		require.NoError(t, os.Rename(config, target))
+		t.Cleanup(func() {
+			_ = os.Remove(config)
+			require.NoError(t, os.Rename(target, config))
+		})
+		err := os.Symlink(target, config)
+		if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
+			t.Skip("Windows did not grant symlink privilege")
+		}
+		require.NoError(t, err)
+		result, err := handleDiagnose(params)
+		require.NoError(t, err)
+		require.Len(t, result.Issues, 1)
+		assert.Contains(t, result.Issues[0].Detail, "worktree needs a .codex directory")
+		assert.Empty(t, result.Issues[0].FixArgv)
+	})
+
 	t.Run("unreadable worktree layer", func(t *testing.T) {
 		err := os.Symlink(".codex", filepath.Join(worktree, ".codex"))
 		if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {

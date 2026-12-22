@@ -11,6 +11,66 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestHooksRejectEscapingSymlink(t *testing.T) {
+	repo := t.TempDir()
+	target := filepath.Join(t.TempDir(), "private.md")
+	require.NoError(t, os.WriteFile(target, []byte("private\n"), 0600))
+	before, err := os.Stat(target)
+	require.NoError(t, err)
+	if err := os.Symlink(target, filepath.Join(repo, "AGENTS.md")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	params := adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"}
+	_, err = handleInstallHooks(params)
+	require.Error(t, err)
+	data, err := os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Equal(t, "private\n", string(data))
+
+	content := "private\n\n" + piPrimeBlock + "\n"
+	require.NoError(t, os.WriteFile(target, []byte(content), 0600))
+	status, err := handleCheckHooks(params)
+	require.NoError(t, err)
+	assert.False(t, status.Installed)
+	_, err = handleUninstallHooks(params)
+	require.Error(t, err)
+	data, err = os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Equal(t, content, string(data))
+	after, err := os.Stat(target)
+	require.NoError(t, err)
+	assert.Equal(t, before.Mode(), after.Mode())
+}
+
+func TestHooksPreserveInRepoSymlink(t *testing.T) {
+	repo := t.TempDir()
+	target := filepath.Join(repo, "instructions.md")
+	require.NoError(t, os.WriteFile(target, []byte("project rules\n"), 0600))
+	before, err := os.Stat(target)
+	require.NoError(t, err)
+	link := filepath.Join(repo, "AGENTS.md")
+	if err := os.Symlink("instructions.md", link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	params := adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"}
+	_, err = handleInstallHooks(params)
+	require.NoError(t, err)
+	data, err := os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), piPrimeBlock)
+	_, err = handleUninstallHooks(params)
+	require.NoError(t, err)
+	data, err = os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Equal(t, "project rules\n", string(data))
+	resolved, err := os.Readlink(link)
+	require.NoError(t, err)
+	assert.Equal(t, "instructions.md", resolved)
+	after, err := os.Stat(target)
+	require.NoError(t, err)
+	assert.Equal(t, before.Mode(), after.Mode())
+}
+
 // legacyPrimeMarkerStart / End and legacyInProcessMarkerStart / End pin the
 // pre-#527 marker bytes literally, rather than referencing
 // piLegacyPrimeMarkerStart/piLegacyInProcessMarkerStart from hooks.go. A test

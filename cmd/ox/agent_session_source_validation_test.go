@@ -31,7 +31,8 @@ func TestRecoverViaNormalStopQuarantinesNewForeignTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	foreign := fmt.Sprintf("{\"type\":\"assistant\",\"sessionId\":\"session\",\"cwd\":%q}\n", filepath.Dir(projectRoot))
+	// a turn of another conversation; a cd out of the repo would be captured
+	foreign := fmt.Sprintf("{\"type\":\"assistant\",\"sessionId\":\"another-conversation\",\"cwd\":%q}\n", projectRoot)
 	f, err := os.OpenFile(sourceFile, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -116,7 +117,8 @@ func TestProcessAgentSession_RejectsSourceThatMovedToAnotherRepo(t *testing.T) {
 	const id = "77b16b24-5b7d-4598-aacf-4c9afeb4b5ca"
 	path := filepath.Join(t.TempDir(), id+".jsonl")
 	data := fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q}\n", id, repo)
-	data += fmt.Sprintf("{\"type\":\"assistant\",\"sessionId\":%q,\"cwd\":%q}\n", id, filepath.Dir(repo))
+	// a turn of another conversation; a cd out of the repo would be captured
+	data += fmt.Sprintf("{\"type\":\"assistant\",\"sessionId\":%q,\"cwd\":%q}\n", "another-conversation", repo)
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +137,7 @@ func TestProcessAgentSession_RejectsTurnAppendedDuringRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	adapter := &appendDuringReadClaudeAdapter{appendTurn: func() {
-		foreign := fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q}\n", id, filepath.Dir(repo))
+		foreign := fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q}\n", "another-conversation", repo)
 		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 		if err != nil {
 			t.Fatal(err)

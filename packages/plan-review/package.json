@@ -1,6 +1,6 @@
 {
   "name": "@sageox/plan-review",
-  "version": "0.13.0",
+  "version": "0.14.1",
   "description": "Plan review in the browser: document tools that run inside a SageOx plan, and the review controls and durable outbox a trusted host mounts around it.",
   "license": "MIT",
   "type": "module",
@@ -43,6 +43,7 @@
     "test": "node --test test/*.test.mjs"
   },
   "devDependencies": {
+    "@sageox/presence": "file:../presence",
     "esbuild": "0.28.2",
     "typescript": "7.0.2"
   }

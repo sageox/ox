@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/sageox/ox/internal/session/claudesource"
@@ -68,47 +69,54 @@ func NewScope(repoRoot string) (*Scope, error) {
 // Classify reports whether every directory belongs to this repository. The
 // notes folder the Claude desktop app shares between sessions counts for
 // neither side: it is no project, so it holds no one else's work.
-func (s *Scope) Classify(cwds []string) Membership {
-	mine, other := 0, 0
+// recorded must contain only workspaces ox recorded for this native ID.
+func (s *Scope) Classify(cwds []string, recorded ...string) Membership {
+	return s.classify(cwds, recorded, false)
+}
+
+// ClassifyStrict is Classify without the Claude Desktop shared notes exemption.
+func (s *Scope) ClassifyStrict(cwds []string, recorded ...string) Membership {
+	return s.classify(cwds, recorded, true)
+}
+
+func (s *Scope) classify(cwds, recorded []string, strict bool) Membership {
+	mine, other := false, false
 	for _, dir := range cwds {
-		switch s.place(dir) {
-		case dirMine:
-			mine++
-		case dirOther:
-			other++
+		v := s.place(dir)
+		// Never cache a session-specific verdict by directory. Worktree
+		// managers reuse paths, even across repositories.
+		if v == dirMine || (slices.Contains(recorded, dir) && vanishedWorkspace(dir)) {
+			mine = true
+		} else if strict || v != dirNeutral {
+			other = true
 		}
 	}
 	switch {
-	case mine > 0 && other == 0:
-		return ThisRepo
-	case mine > 0:
+	case mine && other:
 		return MixedRepos
+	case mine:
+		return ThisRepo
 	default:
 		return OtherRepo
 	}
 }
 
-// ClassifyStrict reports whether every directory belongs to this repository or
-// one of its verified worktrees, without exempting Claude Desktop's shared
-// notes folder. Use it for agents (such as Antigravity) whose workspace lists
-// do not include Claude Desktop's scratch notes directory.
-func (s *Scope) ClassifyStrict(cwds []string) Membership {
-	mine, other := 0, 0
-	for _, dir := range cwds {
-		if s.place(dir) == dirMine {
-			mine++
-		} else {
-			other++
-		}
+// A local recording can vouch for its exact missing root only outside
+// surviving checkouts. Existing directories always need Git's own proof.
+func vanishedWorkspace(dir string) bool {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return false
 	}
-	switch {
-	case mine > 0 && other == 0:
-		return ThisRepo
-	case mine > 0:
-		return MixedRepos
-	default:
-		return OtherRepo
+	ancestor, err := nearestExistingAncestor(dir)
+	if err != nil || ancestor == dir || ancestor == "" {
+		return false
 	}
+	// A symlink may now redirect the recorded path into another tree.
+	if resolved, err := filepath.EvalSymlinks(ancestor); err != nil || resolved != ancestor {
+		return false
+	}
+	_, found, err := commonDirForChecked(ancestor)
+	return err == nil && !found
 }
 
 func (s *Scope) place(dir string) dirVerdict {
@@ -136,7 +144,7 @@ func (s *Scope) place(dir string) dirVerdict {
 // surviving Git checkout (such as a deleted linked worktree) fall back to
 // s.roots.
 func (s *Scope) resolve(dir string) bool {
-	if !filepath.IsAbs(dir) {
+	if !filepath.IsAbs(dir) || slices.Contains(strings.Split(filepath.ToSlash(dir), "/"), "..") {
 		return false
 	}
 	_, statErr := os.Stat(dir)
@@ -164,7 +172,10 @@ func (s *Scope) resolve(dir string) bool {
 	if ancErr != nil {
 		return false
 	}
-	resolvedAncestor := resolvePath(ancestor)
+	resolvedAncestor, err := filepath.EvalSymlinks(ancestor)
+	if err != nil {
+		return false
+	}
 	// If the nearest surviving ancestor is strictly above the deleted
 	// registered worktree root, the worktree itself was removed while still
 	// registered to this repo (even if it lived inside another checkout).
@@ -180,7 +191,8 @@ func (s *Scope) resolve(dir string) bool {
 
 func nearestExistingAncestor(dir string) (string, error) {
 	for cur := filepath.Clean(dir); ; {
-		_, err := os.Stat(cur)
+		// Stop at dangling links too. Resolving them must fail closed.
+		_, err := os.Lstat(cur)
 		if err == nil {
 			return cur, nil
 		}

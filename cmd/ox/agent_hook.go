@@ -710,8 +710,15 @@ func drainTranscriptAtEnd(ctx *HookContext, agentID string, state *session.Recor
 	if state.AdapterName == "claude-code" {
 		awaitFinalRecordAtEnd(agentID, state.SessionFile)
 	}
+	stopSessionWatch(state)
+	// A missed watch-stop request must leave time for SessionEnd to
+	// hand the unread tail to recovery before the host kills the hook.
+	timeout := fileutil.LockTimeout
+	if state.WatchMode == "tail" {
+		timeout = 500 * time.Millisecond
+	}
 	var capture session.HookCapture
-	err := fileutil.WithFileLock(context.Background(), filepath.Join(state.SessionPath, "raw.jsonl"), func() error {
+	err := fileutil.WithFileLockTimeout(context.Background(), filepath.Join(state.SessionPath, "raw.jsonl"), timeout, func() error {
 		var err error
 		capture, err = captureHookEntriesFor(ctx, agentID, state.SessionPath, state.SessionID)
 		return err
@@ -900,6 +907,7 @@ func handleAfterTool(ctx *HookContext) error {
 	}
 
 	recordOxToolCall(ctx.ProjectRoot, agentID, ctx.Input)
+	recordTeamFileRead(ctx.ProjectRoot, agentID, ctx.Input)
 
 	// Plan-exit nudge (Gold tier): the closest plan-exit signal Claude Code
 	// exposes is this PostToolUse firing after ExitPlanMode. Strictly gated on
@@ -963,9 +971,17 @@ func handleAfterTool(ctx *HookContext) error {
 
 	// Serialize the read cursor and append transaction with the watcher and
 	// recovery. Reload after locking so concurrent hooks cannot replay a batch.
-	captureErr := fileutil.WithFileLock(context.Background(), filepath.Join(state.SessionPath, "raw.jsonl"), func() error {
+	rawPath := filepath.Join(state.SessionPath, "raw.jsonl")
+	capture := func() error {
 		return captureHookEntries(ctx, agentID, state.SessionPath, state.SessionID)
-	})
+	}
+	if state.WatchMode == "tail" && state.AdapterName == "codex" {
+		// The daemon holds this lock throughout the watch. Capture here
+		// only if it is absent, so Stop can still count the turn.
+		_, err := fileutil.TryWithFileLock(rawPath, capture)
+		return err
+	}
+	captureErr := fileutil.WithFileLock(context.Background(), rawPath, capture)
 	// A teammate note is acked with the entry count the capture just reached,
 	// so it is taken only after a capture that succeeded.
 	notes := deferredWhispers && captureErr == nil && emitTeammateNotes(os.Stdout, ctx.ProjectRoot, agentID)
@@ -1011,10 +1027,11 @@ func captureHookEntriesFor(ctx *HookContext, agentID, expectedSessionPath, expec
 	})
 }
 
-// touchRecordingOnPrompt marks a Claude recording active as its prompt lands.
-// It holds the capture lock the daemon's idle recheck takes, so the daemon
-// either sees this turn and keeps the recording, or has already ended it and
-// left the marker continueIdleEndedRecording reads next.
+// touchRecordingOnPrompt marks a Claude recording active as its prompt lands,
+// and counts the prompt (RecordingState.CountPrompt). It holds the capture
+// lock the daemon's idle recheck takes, so the daemon either sees this turn
+// and keeps the recording, or has already ended it and left the marker
+// continueIdleEndedRecording reads next.
 func touchRecordingOnPrompt(ctx *HookContext, agentID string) {
 	if ctx.AgentType != "claude-code" {
 		return
@@ -1025,10 +1042,19 @@ func touchRecordingOnPrompt(ctx *HookContext, agentID string) {
 	if err != nil || state == nil || !local {
 		return
 	}
+	// the prompt is counted (never kept) so finalize can tell a reader that
+	// dropped prompts from a quiet session. Its time is taken before the lock:
+	// a second copy of this hook starts at the same moment however long either
+	// waits, and CountPrompt tells the two apart by it.
+	prompt, submittedAt := "", time.Now().UTC()
+	if ctx.Input != nil {
+		prompt = extractPromptText(ctx.Input.RawBytes)
+	}
 	err = fileutil.WithFileLock(context.Background(), filepath.Join(state.SessionPath, "raw.jsonl"), func() error {
 		return session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
 			now := time.Now().UTC()
 			s.LastHookAt = &now
+			s.CountPrompt(prompt, submittedAt)
 		})
 	})
 	if err != nil {
@@ -1069,12 +1095,15 @@ func continueIdleEndedRecording(ctx *HookContext, agentID string) {
 	if ctx.Input != nil && ctx.Input.SessionID != "" {
 		agentSessionID = ctx.Input.SessionID
 	}
-	status := startSessionRecording(ctx.ProjectRoot, agentID, ctx.AgentType, inheritedParentOf(ctx.ProjectRoot, agentID), end.ContinuesFrom(), agentSessionID)
+	status := startSessionRecording(ctx.ProjectRoot, agentID, ctx.AgentType, inheritedParentOf(ctx.ProjectRoot, agentID, ctx.AgentType, agentSessionID), end.ContinuesFrom(), agentSessionID)
 	if status == nil || !status.Recording {
 		return
 	}
 	session.ClearIdleEnded(ctx.ProjectRoot, agentID)
 	bindContinuationStart(ctx, agentID, end)
+	// the prompt that opened the continuation found no recording to be
+	// counted on (touchRecordingOnPrompt ran first): count it on this one
+	touchRecordingOnPrompt(ctx, agentID)
 	slog.Info("hook: continued an idle-finalized recording", "agentID", agentID, "continued_from", end.SessionID)
 }
 
@@ -1259,6 +1288,10 @@ func runPrimeForHook(agentID string, ctx *HookContext, stdout io.Writer) error {
 	}
 
 	args := []string{"agent", "prime"}
+	if ctx.AgentType == "codex" && ctx.Input != nil && ctx.Input.SessionID != "" {
+		// A native hook already identifies the host and the thread.
+		args = append(args, "--agent", "codex")
+	}
 
 	slog.Debug("hook: running prime", "agent_id", agentID, "phase", ctx.Phase)
 
@@ -1334,7 +1367,7 @@ func startSessionRecordingIfConfigured(ctx *HookContext) {
 	// still knows which session's shell launched this agent
 	var parent inheritedParent
 	if agentID != "" {
-		parent = inheritedParentOf(ctx.ProjectRoot, agentID)
+		parent = inheritedParentOf(ctx.ProjectRoot, agentID, ctx.AgentType, agentSessionID)
 	}
 	startSessionRecording(ctx.ProjectRoot, agentID, ctx.AgentType, parent, recordingSessionIDFromMarker(ctx.Marker), agentSessionID, boundary)
 

@@ -68,7 +68,7 @@ func TestRules_ACodexFileInsteadOfADirectoryIsAnError(t *testing.T) {
 	repoRoot := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(repoRoot, codexProjectPath), []byte("not a dir"), 0o644))
 
-	path, err := installRules(repoRoot, "project")
+	path, _, err := installRules(repoRoot, "project")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "checking")
 	assert.Empty(t, path)
@@ -83,14 +83,14 @@ func TestRules_ARulesPathThatIsADirectoryIsAnError(t *testing.T) {
 	repoRoot := t.TempDir()
 	require.NoError(t, os.MkdirAll(rulesPath(repoRoot), 0o755))
 
-	path, err := installRules(repoRoot, "project")
+	path, _, err := installRules(repoRoot, "project")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "reading")
+	assert.Contains(t, err.Error(), "not a regular file")
 	assert.Empty(t, path)
 
 	path, err = uninstallRules(repoRoot, "project")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "reading")
+	assert.Contains(t, err.Error(), "not a regular file")
 	assert.Empty(t, path)
 	assert.DirExists(t, rulesPath(repoRoot))
 }
@@ -116,39 +116,26 @@ func TestUninstallRules_UserScopeWithoutAHomeIsAnError(t *testing.T) {
 	assert.Empty(t, path)
 }
 
-func TestInstallRules_ReportsADirectoryItCannotCreate(t *testing.T) {
-	skipUnlessPOSIXPermissions(t)
-	repoRoot := t.TempDir()
-	codexDir := filepath.Join(repoRoot, codexProjectPath)
-	require.NoError(t, os.Mkdir(codexDir, 0o755))
-	lockDir(t, codexDir)
-
-	path, err := installRules(repoRoot, "project")
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "creating")
-	assert.Empty(t, path)
-}
-
 func TestInstallRules_ReportsAFileItCannotWrite(t *testing.T) {
 	skipUnlessPOSIXPermissions(t)
 	repoRoot := t.TempDir()
-	dir := filepath.Dir(rulesPath(repoRoot))
-	require.NoError(t, os.MkdirAll(dir, 0o755))
-	lockDir(t, dir)
+	writeLegacyRules(t, rulesPath(repoRoot))
+	lockDir(t, filepath.Dir(rulesPath(repoRoot)))
 
-	path, err := installRules(repoRoot, "project")
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "writing")
-	assert.Empty(t, path)
-	assert.NoFileExists(t, rulesPath(repoRoot))
+	resp := installProject(t, repoRoot)
+	assert.True(t, resp.Installed)
+	assert.Contains(t, resp.Warning, "writing")
+	assert.Contains(t, resp.Warning, rulesPath(repoRoot))
+	assert.Equal(t, []string{resolveHooksPath(repoRoot, "project")}, resp.FilesWritten)
+	got, err := os.ReadFile(rulesPath(repoRoot))
+	require.NoError(t, err)
+	assert.Equal(t, legacyCodexRules, string(got))
 }
 
 func TestUninstallRules_ReportsAFileItCannotRemove(t *testing.T) {
 	skipUnlessPOSIXPermissions(t)
 	repoRoot := t.TempDir()
-	installProject(t, repoRoot)
+	writeLegacyRules(t, rulesPath(repoRoot))
 	lockDir(t, filepath.Dir(rulesPath(repoRoot)))
 
 	path, err := uninstallRules(repoRoot, "project")

@@ -15,7 +15,6 @@ import (
 	"github.com/sageox/ox/internal/agentinstance"
 	"github.com/sageox/ox/internal/cli"
 	"github.com/sageox/ox/internal/config"
-	"github.com/sageox/ox/internal/daemon"
 	"github.com/sageox/ox/internal/doctor"
 	"github.com/sageox/ox/internal/endpoint"
 	"github.com/sageox/ox/internal/errkind"
@@ -115,7 +114,10 @@ func validateRecordedSource(state *session.RecordingState, repoRoot string, star
 	if state.ReleasedByCoworker {
 		return claudesource.ValidateRecordedForRelease(state.SessionFile, repoRoot, state.AgentSessionID, startOffset, before)
 	}
-	return claudesource.ValidateRecorded(state.SessionFile, repoRoot, state.AgentSessionID, startOffset, before)
+	// the proof live capture kept on the recording: a transcript truncated since
+	// may open on a turn outside the repo that capture already counted as its own
+	rec := claudesource.Recording{Start: startOffset, StoodInRepo: state.StoodInRepo}
+	return claudesource.ValidateRecorded(state.SessionFile, repoRoot, state.AgentSessionID, rec, before)
 }
 
 // loadQuarantinedForAgent lists an agent's quarantined recordings; tests
@@ -323,11 +325,7 @@ func recoverRecording(inst *agentinstance.Instance, projectRoot string, state *s
 		if err := session.MarkExplicitStop(projectRoot, state.AgentID); err != nil {
 			return fmt.Errorf("mark Cursor recovery stopped: %w", err)
 		}
-		if state.WatchMode == "tail" {
-			if client := daemon.TryConnect(); client != nil {
-				_ = client.SessionWatchStop(daemon.SessionWatchStopPayload{SessionName: filepath.Base(state.SessionPath)})
-			}
-		}
+		stopSessionWatch(state)
 		return recoverViaNormalStop(inst, projectRoot, state)
 	}
 	// An undiscovered source does not prove a header-only recording empty, so it

@@ -18,6 +18,7 @@ import (
 	"github.com/sageox/ox/internal/identity"
 	"github.com/sageox/ox/internal/lfs"
 	"github.com/sageox/ox/internal/lfs/pointer"
+	"github.com/sageox/ox/internal/session/pipeline"
 )
 
 // CheckSlugSessionPointerRestore finds session artifacts that unpushed Ledger
@@ -283,7 +284,12 @@ func uploadOwnArtifact(ctx context.Context, ledgerPath, sessionID, name, abs str
 	if err != nil {
 		return lfs.FileRef{}, fmt.Sprintf("never uploaded and cannot upload now: %v", err)
 	}
-	uploaded, err := lfs.UploadBlob(client, content)
+	var uploaded lfs.UploadedRef
+	if pipeline.IsTraceFile(name) {
+		uploaded, err = lfs.UploadTraceBlob(client, content)
+	} else {
+		uploaded, err = lfs.UploadBlob(client, content)
+	}
 	if err != nil {
 		return lfs.FileRef{}, fmt.Sprintf("never uploaded and upload failed: %v", err)
 	}

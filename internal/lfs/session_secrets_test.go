@@ -19,6 +19,10 @@ func TestUploadSessionFilesMandatorySecretGuard(t *testing.T) {
 		refreshFails  bool
 	}{
 		{"capture bypass", `{"content":"` + "AKIA" + "QWERTYUIOPASDFGH" + `"}`, false},
+		{"bare password", `{"tool_output":"command output: PASSWORD=` + "fablefable" + `"}`, false},
+		{"bare token", `{"tool_output":"command output: TOKEN=` + "bud" + `"}`, false},
+		{"prefixed token", `{"tool_output":"command output: API_TOKEN=` + "bud" + `"}`, false},
+		{"prefixed password", `{"tool_output":"command output: DATABASE_PASSWORD=` + "fablefable" + `"}`, false},
 		{"split helm import", `helm template --set extraEnv[0].name=AWS_SECRET_ACCESS_KEY --set extraEnv[0].value=fabricated-session-secret-value`, false},
 		{"fresh catalog required", `{"content":"ordinary notes"}`, true},
 	} {

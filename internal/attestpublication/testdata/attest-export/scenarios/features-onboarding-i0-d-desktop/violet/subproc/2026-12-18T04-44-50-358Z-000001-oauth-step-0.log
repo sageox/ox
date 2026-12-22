@@ -1,0 +1,12 @@
+# subproc invocation
+tag: oauth step 0
+command: node -e process.stdin.pipe(process.stdout)
+cwd: /
+env_keys: 
+exit_code: 0
+timed_out: false
+duration_ms: 63
+
+--- stdout ---
+{"issuer":"<redacted-secret>","token_endpoint":"<redacted-secret>/oauth/token","token_endpoint_auth_methods_supported":["none"]}
+--- stderr ---

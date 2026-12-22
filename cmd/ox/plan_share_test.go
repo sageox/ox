@@ -228,6 +228,43 @@ func TestSavePlanArtifacts_CommitsItsCompanions(t *testing.T) {
 	}
 }
 
+func TestSavePlanArtifacts_RefusesOversizedCompanionBeforeCommit(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: real git clone + push")
+	}
+	root := newPlanCaptureTestRepo(t)
+	ledger, remote := newSharedLedger(t, root, true)
+	src := filepath.Join(t.TempDir(), "large.html")
+	if err := os.WriteFile(src, []byte(strings.Repeat("a", (8<<20)+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var report planSaveReport
+	in := plan.Parse(plan.ExtractMarkdown([]byte(shareTestPage)))
+	dir := savePlanArtifacts(root, in, plan.Result{}, []byte(shareTestPage), plan.PrimaryHTML, withReport(&report),
+		withCompanions([]plan.CompanionFile{{Name: "large.html", SrcPath: src, RelPath: "docs/large.html"}}))
+	if dir == "" || !report.Share.Shared {
+		t.Fatalf("plan without refused companion must publish: dir=%q report=%+v", dir, report)
+	}
+	for _, rel := range []string{"companions/large.html", "docs/large.html"} {
+		if _, err := os.Stat(filepath.Join(dir, rel)); !os.IsNotExist(err) {
+			t.Fatalf("oversized companion was copied to %s: %v", rel, err)
+		}
+	}
+	if history := runGitInDir(t, ledger, "rev-list", "--objects", "HEAD"); strings.Contains(history, "large.html") {
+		t.Fatal("refused companion entered committed history")
+	}
+	page := strings.ReplaceAll(shareTestPage, "share-test", "subsequent-plan")
+	page = strings.ReplaceAll(page, "Share Test", "Subsequent Plan")
+	in = plan.Parse(plan.ExtractMarkdown([]byte(page)))
+	var next planSaveReport
+	if dir := savePlanArtifacts(root, in, plan.Result{}, []byte(page), plan.PrimaryHTML, withReport(&next)); dir == "" || !next.Share.Shared {
+		t.Fatalf("refused companion stranded a subsequent push: dir=%q report=%+v", dir, next)
+	}
+	if runGitInDir(t, ledger, "rev-parse", "HEAD") != runGitInDir(t, remote, "rev-parse", "main") {
+		t.Fatal("subsequent save did not reach the remote")
+	}
+}
+
 // TestSavePlanArtifacts_WaitsForASyncInProgress: a save while another ox
 // process holds the Ledger (the daemon mid-pull, git's index.lock present)
 // waits for it. Failure prevented: the save checks before taking the repo

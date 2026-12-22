@@ -1,6 +1,7 @@
 package attestpublication
 
 import (
+	"archive/zip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/aws/smithy-go"
+	"github.com/sageox/ox/internal/secretguard"
 )
 
 const boundaryRunID = "bdd_00000000-0000-7000-8000-000000000001"
@@ -156,6 +158,423 @@ func TestPublisherBoundaryRejectsUnusableJournal(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Failure prevented: required identifier fields must not make clean runs unpublishable.
+func TestPublisherBoundaryPublishesCleanArchive(t *testing.T) {
+	for _, mode := range []string{"fresh", "resume", "package"} {
+		t.Run(mode, func(t *testing.T) {
+			export, output := testExport(t), t.TempDir()
+			pkg, err := BuildPackage(export, filepath.Join(output, "attest-run.zip"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			journalPath := filepath.Join(output, "attest-upload.json")
+			if mode == "resume" {
+				journal, err := NewPendingJournal(pkg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := SaveJournal(journalPath, journal); err != nil {
+					t.Fatal(err)
+				}
+				export = filepath.Join(t.TempDir(), "missing-export")
+			}
+			grant := boundaryGrant(pkg)
+			client := boundaryClient(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/runs"):
+					boundaryReply(t, w, boundaryRun(pkg, "uploading", &grant))
+				case strings.HasSuffix(r.URL.Path, "/completions"):
+					boundaryReply(t, w, boundaryRun(pkg, "published", nil))
+				default:
+					t.Errorf("unexpected request %s", r.URL.Path)
+					boundaryError(w, http.StatusNotFound)
+				}
+			})
+			transfer := &boundaryMultipart{}
+			publisher := Publisher{Control: client, Transfer: transfer}
+			var result PublishResult
+			if mode == "package" {
+				result, err = publisher.Publish(context.Background(), "repo_test", journalPath, pkg)
+			} else {
+				result, err = publisher.PublishExport(context.Background(), "repo_test", export, output)
+			}
+			if err != nil || result.Run.Status != "published" || !transfer.completed || len(transfer.parts) == 0 {
+				t.Fatalf("clean fixture did not publish: run=%+v err=%v", result.Run, err)
+			}
+			if result.Package.ArchiveSHA256 != pkg.ArchiveSHA256 || result.Package.Run.Corpus.Key != "payments" {
+				t.Fatal("secret scan changed the published archive or its identity")
+			}
+		})
+	}
+}
+
+// Failure prevented: neither new publications nor journaled resumes may send
+// credentials, even when the producer export has since been cleaned.
+func TestPublisherBoundaryRejectsArchiveSecrets(t *testing.T) {
+	secret := "oxb_" + strings.Repeat("Ab3zQ9", 6)
+	for _, mode := range []string{"fresh", "resume", "package"} {
+		for _, evidence := range []struct {
+			name, content string
+			mutate        func(map[string]any)
+		}{
+			{name: "evidence.bin", content: "\x00" + secret + "\x00"},
+			{name: "credentials.p12", content: "opaque binary"},
+			{name: "context.json", content: `{"key":"opaque-credential"}`},
+			{name: "corpus-key", mutate: func(run map[string]any) {
+				run["corpus"].(map[string]any)["key"] = secret
+				for _, capability := range run["corpus"].(map[string]any)["capabilities"].([]any) {
+					for _, feature := range capability.(map[string]any)["features"].([]any) {
+						feature.(map[string]any)["scenarios"] = []any{}
+						feature.(map[string]any)["rules"] = []any{}
+					}
+				}
+				run["outcomes"] = []any{}
+			}},
+			{name: "capability-key", mutate: func(run map[string]any) {
+				run["corpus"].(map[string]any)["capabilities"].([]any)[0].(map[string]any)["key"] = secret
+			}},
+			{name: "extension-key", mutate: func(run map[string]any) {
+				run["extensions"] = map[string]any{"key": "opaque-credential"}
+			}},
+			{name: "extension-scenario-key", mutate: func(run map[string]any) {
+				run["extensions"] = map[string]any{"scenario_key": "opaque-credential"}
+			}},
+		} {
+			t.Run(mode+"/"+evidence.name, func(t *testing.T) {
+				export, output := testExport(t), t.TempDir()
+				if evidence.mutate != nil {
+					mutateBoundaryRun(t, export, evidence.mutate)
+				} else if err := os.WriteFile(filepath.Join(export, "report", evidence.name), []byte(evidence.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				journalPath := filepath.Join(output, "attest-upload.json")
+				var pkg Package
+				var err error
+				if mode != "fresh" {
+					pkg, err = BuildPackage(export, filepath.Join(output, "attest-run.zip"))
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if mode == "resume" {
+					journal, err := NewPendingJournal(pkg)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := SaveJournal(journalPath, journal); err != nil {
+						t.Fatal(err)
+					}
+					export = testExport(t) // Only the journaled ZIP still contains the secret.
+				}
+				client := boundaryClient(t, func(w http.ResponseWriter, _ *http.Request) {
+					t.Error("unsafe archive reached the API")
+					boundaryError(w, http.StatusForbidden)
+				})
+				transfer := &fakeMultipart{}
+				publisher := Publisher{Control: client, Transfer: transfer}
+				if mode == "package" {
+					_, err = publisher.Publish(context.Background(), "repo_test", journalPath, pkg)
+				} else {
+					_, err = publisher.PublishExport(context.Background(), "repo_test", export, output)
+				}
+				var refused *secretguard.RefusedError
+				if !errors.As(err, &refused) {
+					t.Fatalf("got %v, want secret guard refusal", err)
+				}
+				if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "opaque-credential") || strings.Contains(err.Error(), evidence.name) {
+					t.Fatal("refusal exposed archive content or entry name")
+				}
+				if transfer.completed || len(transfer.parts) != 0 {
+					t.Fatal("unsafe archive reached multipart upload")
+				}
+			})
+		}
+	}
+}
+
+func TestRunSecretScanContent(t *testing.T) {
+	for _, fixture := range []string{"run-all-outcomes.json", "run-bare-rule.json"} {
+		t.Run(fixture, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join("contract/testdata/conformance/valid", fixture))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := strings.NewReplacer(`"key"`, `"`+scanIdentifierName+`"`, `"scenario_key"`, `"`+scanIdentifierName+`"`).Replace(string(raw))
+			for _, content := range []string{
+				string(raw),
+				strings.NewReplacer(`"key"`, `"\u006bey"`, `"scenario_key"`, `"scenario_\u006bey"`).Replace(string(raw)),
+			} {
+				scanned, err := runSecretScanContent([]byte(content))
+				if err != nil || string(scanned) != want {
+					t.Fatalf("scan copy changed more than identifier field names: %v", err)
+				}
+				if err := secretguard.ValidateContent(runFilename, scanned); err != nil {
+					t.Fatalf("clean run refused: %v", err)
+				}
+			}
+			secret := "oxb_" + strings.Repeat("Ab3zQ9", 6)
+			// Keep the earlier duplicate's bytes even though JSON decoding uses the last value.
+			duplicate := strings.Replace(string(raw), `"source_run_id":`, `"source_run_id":"`+secret+`","source_run_id":`, 1)
+			scanned, err := runSecretScanContent([]byte(duplicate))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(scanned), secret) || secretguard.ValidateContent(runFilename, scanned) == nil {
+				t.Fatal("scan copy lost a credential in a duplicate field")
+			}
+		})
+	}
+	invalid := `{"schema_version":"credential-bearing-invalid-version"}`
+	if _, err := runSecretScanContent([]byte(invalid)); err == nil || strings.Contains(err.Error(), "credential-bearing-invalid-version") {
+		t.Fatalf("invalid schema was accepted or exposed content: %v", err)
+	}
+}
+
+// Failure prevented: every export with screenshots was refused as holding a
+// credential, because screens.json names each scenario by a SHA-256 key that a
+// generic rule reads as an API key from the field name alone. The rename must
+// not become a way past the guard: only one JSON document whose keys are
+// SHA-256 is renamed, and a credential anywhere else is still refused.
+func TestScreensSecretScanContent(t *testing.T) {
+	want := strings.ReplaceAll(testScreens, `"scenario_key"`, `"`+scanIdentifierName+`"`)
+	for _, content := range []string{testScreens, strings.ReplaceAll(testScreens, `"scenario_key"`, `"scenario_\u006bey"`)} {
+		scanned, err := screensSecretScanContent([]byte(content))
+		if err != nil || string(scanned) != want {
+			t.Fatalf("scan copy changed more than identifier field names: %v", err)
+		}
+		if err := secretguard.ValidateContent(screensFilename, scanned); err != nil {
+			t.Fatalf("clean screens document refused: %v", err)
+		}
+	}
+	key := "3b767e4d05cf6ff600ab2414ed9272d8655c4b97148e97ab446b228cbafb3bb4"
+	secret := "oxb_" + strings.Repeat("Ab3zQ9", 6)
+	// Each is refused either before the scan (not the shape the rename trusts)
+	// or by it (a credential the rename never touched).
+	for name, content := range map[string]string{
+		"in a step's words":             strings.Replace(testScreens, "Sam opens checkout", "Sam pastes "+secret, 1),
+		"in a field a key resembles":    strings.Replace(testScreens, `"device": "phone"`, `"api_key": "`+secret+`"`, 1),
+		"as a scenario key's value":     strings.Replace(testScreens, key, secret, 1),
+		"as a key of letters only":      strings.Replace(testScreens, key, "correcthorsebatterystaple", 1),
+		"as a key in upper-case hex":    strings.Replace(testScreens, key, strings.ToUpper(key), 1),
+		"as a key one digit short":      strings.Replace(testScreens, key, key[1:], 1),
+		"as a key that is not a string": strings.Replace(testScreens, `"`+key+`"`, `{"token":"`+secret+`"}`, 1),
+		"after the document":            testScreens + `{"api_key":"` + secret + `"}`,
+		"as trailing bytes":             testScreens + "api_key=" + secret,
+	} {
+		t.Run(name, func(t *testing.T) {
+			scanned, err := screensSecretScanContent([]byte(content))
+			if err == nil && secretguard.ValidateContent(screensFilename, scanned) == nil {
+				t.Fatal("screens document with a credential was accepted")
+			}
+			if err != nil && strings.Contains(err.Error(), secret) {
+				t.Fatal("refusal exposed content")
+			}
+		})
+	}
+	// A file a single-document reader rejects is refused here, not uploaded,
+	// even when nothing in it looks like a credential.
+	for name, content := range map[string]string{
+		"cut short":             `{"captures":[{"scenario_key":"` + secret,
+		"a second document":     testScreens + "{}",
+		"a stray closing token": testScreens + "]",
+	} {
+		if _, err := screensSecretScanContent([]byte(content)); err == nil || strings.Contains(err.Error(), secret) {
+			t.Errorf("malformed screens document (%s) was accepted or exposed content: %v", name, err)
+		}
+	}
+}
+
+// Failure prevented: the scan copy's rename either let a key choose to be
+// renamed by spelling a schema path, or turned a clean document into one with
+// two fields of the same name.
+func TestScreensScanCopyRenamesOnlySchemaLocations(t *testing.T) {
+	opaque := "k3J9sLq0Zp2Xw8Vn4Tb6Yc1Rm5Hd7FgQ"
+	for name, content := range map[string]string{
+		"a root key spelling the path": strings.Replace(testScreens, `"schema"`, `"captures/*/scenario_key": "`+opaque+`", "schema"`, 1),
+		"a member named like an item":  strings.Replace(testScreens, `"schema"`, `"captures": {"*": {"scenario_key": "`+opaque+`"}}, "schema"`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			scanned, err := screensSecretScanContent([]byte(content))
+			if err == nil && secretguard.ValidateContent(screensFilename, scanned) == nil {
+				t.Fatal("a key outside the schema's locations lost its name check")
+			}
+		})
+	}
+	// A capture's own fields, whatever they are named, never collide with the
+	// scan copy's neutral name; a duplicate the document itself holds is refused.
+	for _, fields := range [][]string{{"identifier"}, {scanIdentifierName}, {scanIdentifierName, scanIdentifierName + "_2"}} {
+		extra := ""
+		for _, field := range fields {
+			extra += `"` + field + `": "capture-1", `
+		}
+		sibling := strings.Replace(testScreens, `"id": "c000001",`, `"id": "c000001", `+extra, 1)
+		scanned, err := screensSecretScanContent([]byte(sibling))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := secretguard.ValidateContent(screensFilename, scanned); err != nil {
+			t.Fatalf("a capture with its own %v fields was refused: %v", fields, err)
+		}
+	}
+	huge := strings.Replace(testScreens, `"id": "c000001",`, `"id": "c000001", "measurement": 1e400,`, 1)
+	if scanned, err := screensSecretScanContent([]byte(huge)); err != nil || secretguard.ValidateContent(screensFilename, scanned) != nil {
+		t.Fatalf("a capture with a number no float holds was refused: %v", err)
+	}
+	duplicate := strings.Replace(testScreens, `"id": "c000001",`, `"id": "c000001", "extra": "a", "extra": "b",`, 1)
+	if scanned, err := screensSecretScanContent([]byte(duplicate)); err == nil && secretguard.ValidateContent(screensFilename, scanned) == nil {
+		t.Fatal("a duplicate member in the document itself was accepted")
+	}
+}
+
+// Failure prevented: a report shows recorded output HTML-escaped and a log shows
+// a command's JSON argument backslash-escaped, so a credential in either reached
+// the guard in a form no rule reads, and was published.
+func TestEscapedCredentialsInTextEvidenceAreRefused(t *testing.T) {
+	token := "k3J9sLq0Zp2Xw8Vn4Tb6Yc1Rm5Hd7FgQ"
+	for name, entry := range map[string]struct{ path, text string }{
+		"HTML-escaped in a report":           {"report/index.html", `<pre>{&quot;access_token&quot;:&quot;` + token + `&quot;}</pre>`},
+		"escaped twice in a report":          {"report/index.html", `<pre>node -e write(&quot;{\&quot;access_token\&quot;:\&quot;` + token + `\&quot;}&quot;)</pre>`},
+		"backslash-escaped in a command log": {"scenarios/s1/sam/subproc/001-sign-in.log", `command: node -e write("{\"access_token\":\"` + token + `\"}")`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			export := testExport(t)
+			path := filepath.Join(export, filepath.FromSlash(entry.path))
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(entry.text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			client := boundaryClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				t.Error("an archive with an escaped credential reached the API")
+				boundaryError(w, http.StatusForbidden)
+			})
+			_, err := Publisher{Control: client, Transfer: &fakeMultipart{}}.PublishExport(context.Background(), "repo_test", export, t.TempDir())
+			var refused *secretguard.RefusedError
+			if !errors.As(err, &refused) {
+				t.Fatalf("got %v, want secret guard refusal", err)
+			}
+		})
+	}
+}
+
+// Failure prevented: archive secret scanning must fail closed on unreadable
+// files, corrupt archives, canceled contexts, and schema-invalid run documents.
+func TestValidateArchiveSecretsFailsClosed(t *testing.T) {
+	t.Run("closed-file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "closed.zip")
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Close()
+		if err := validateArchiveSecrets(context.Background(), f); err == nil {
+			t.Fatal("expected error for closed archive handle")
+		}
+	})
+
+	t.Run("corrupt-zip", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "corrupt.zip")
+		if err := os.WriteFile(path, []byte("not a zip"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := validateArchiveSecrets(context.Background(), f); err == nil {
+			t.Fatal("expected error for corrupt archive")
+		}
+	})
+
+	t.Run("canceled-context", func(t *testing.T) {
+		pkg := testPackage(t)
+		f, err := os.Open(pkg.ArchivePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := validateArchiveSecrets(ctx, f); !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("invalid-run-json-in-archive", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "invalid-run.zip")
+		out, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zw := zip.NewWriter(out)
+		w, err := zw.Create(runFilename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(`{"schema_version":"bad"}`)); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := out.Close(); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := validateArchiveSecrets(context.Background(), f); err == nil || !strings.Contains(err.Error(), "invalid Attest run document") {
+			t.Fatalf("got %v, want invalid Attest run document error", err)
+		}
+	})
+
+	t.Run("corrupt-entry-payload", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "corrupt-entry.zip")
+		out, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zw := zip.NewWriter(out)
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: "report/data.txt", Method: zip.Deflate})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(strings.Repeat("payload-", 64))); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := out.Close(); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Corrupt the deflated stream right after the local file header + filename.
+		raw[30+len("report/data.txt")] ^= 0xff
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := validateArchiveSecrets(context.Background(), f); err == nil || !strings.Contains(err.Error(), "read archive entry for secret scan") {
+			t.Fatalf("got %v, want read archive entry error", err)
+		}
+	})
 }
 
 // Failure prevented: API outages during resume must preserve the journal for the next invocation.
@@ -508,5 +927,35 @@ func TestPublisherBoundaryCreateBackoffHonorsCancellation(t *testing.T) {
 	_, err := (Publisher{Control: client}).createWithRecovery(ctx, "repo_test", "durable-key", createRequest(pkg))
 	if !errors.Is(err, context.Canceled) || calls.Load() != 1 {
 		t.Fatalf("retry backoff ignored cancellation: calls=%d err=%v", calls.Load(), err)
+	}
+}
+
+// Failure prevented: ox refused every real export while its own fixture, written
+// by hand without screens.json, published. This one is written by Attest itself.
+func TestPublishesTheExportAttestWrites(t *testing.T) {
+	export, output := t.TempDir(), t.TempDir()
+	if err := os.CopyFS(export, os.DirFS("testdata/attest-export")); err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := BuildPackage(export, filepath.Join(output, "attest-run.zip"))
+	if err != nil {
+		t.Fatalf("a real Attest export did not package: %v", err)
+	}
+	grant := boundaryGrant(pkg)
+	client := boundaryClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/runs"):
+			boundaryReply(t, w, boundaryRun(pkg, "uploading", &grant))
+		case strings.HasSuffix(r.URL.Path, "/completions"):
+			boundaryReply(t, w, boundaryRun(pkg, "published", nil))
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			boundaryError(w, http.StatusNotFound)
+		}
+	})
+	transfer := &boundaryMultipart{}
+	result, err := Publisher{Control: client, Transfer: transfer}.PublishExport(context.Background(), "repo_test", export, t.TempDir())
+	if err != nil || result.Run.Status != "published" || !transfer.completed || len(transfer.parts) == 0 {
+		t.Fatalf("a real Attest export did not publish: run=%+v err=%v", result.Run, err)
 	}
 }

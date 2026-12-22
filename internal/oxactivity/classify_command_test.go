@@ -188,3 +188,20 @@ func TestClassify_Ref(t *testing.T) {
 		})
 	}
 }
+
+// TestPlanRef_NamesAPlanAsOxPlanViewDoes checks the name a plan opened as a
+// file is counted under. Failure prevented: the same plan read as a file and
+// through `ox plan view` counts twice, or a path or free text from a plan's
+// metadata is counted as a plan.
+func TestPlanRef_NamesAPlanAsOxPlanViewDoes(t *testing.T) {
+	t.Parallel()
+	for _, slug := range []string{"auth-rollout", "2026-11-02-billing", "v1.2_made-up"} {
+		act, ok := ClassifyCommand("ox plan view " + slug)
+		require.True(t, ok, slug)
+		assert.Equal(t, act.Ref, PlanRef(slug), slug)
+		assert.Equal(t, slug, PlanRef(slug), slug)
+	}
+	for _, bad := range []string{"", "../../etc/passwd", "not a slug", "-flag", "plan/../x"} {
+		assert.Empty(t, PlanRef(bad), bad)
+	}
+}

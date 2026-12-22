@@ -56,11 +56,17 @@ func TestFindSessionFile_ResumedSessionInOldBucket(t *testing.T) {
 	if err := os.Remove(duplicate); err != nil {
 		t.Fatal(err)
 	}
-	// A transcript that also worked in the parent cannot be assigned wholesale
-	// to the child repo, even when its filename matches the exact session ID.
+	// A session that began in the repo and then cd'd to its parent is still
+	// the repo's: where it began decides, and the later cd is its own turn.
 	write(repo, filepath.Dir(repo))
+	if got, _, err := findSessionFile(repo, "", "", id, time.Time{}); err != nil || got != path {
+		t.Fatalf("a session that cd'd to the parent: got %q, %v; want %q", got, err, path)
+	}
+	// One that began in the parent is not the child repo's, even when its
+	// filename matches the exact session ID.
+	write(filepath.Dir(repo), repo)
 	if got, _, err := findSessionFile(repo, "", "", id, time.Time{}); err == nil {
-		t.Fatalf("mixed-repo session returned %q", got)
+		t.Fatalf("a session begun in the parent returned %q", got)
 	}
 	write(filepath.Join(home, "work", "monorepo-other"))
 	if got, _, err := findSessionFile(repo, "", "", id, time.Time{}); err == nil {
@@ -84,7 +90,6 @@ func TestFindSessionFile_OwnBucketRejectsForeignAndMissingMetadata(t *testing.T)
 	path := filepath.Join(ownDir, id+".jsonl")
 	for _, records := range []string{
 		fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q}\n", id, filepath.Join(home, "repo-b")),
-		fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q}\n", id, repo) + fmt.Sprintf("{\"type\":\"assistant\",\"sessionId\":%q,\"cwd\":%q}\n", id, filepath.Join(home, "repo-b")),
 		fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q}\n", id),
 		fmt.Sprintf("{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q}\n", "different-id", repo),
 	} {
@@ -411,7 +416,8 @@ func TestSessionReadersHandleLinesOverOneMiB(t *testing.T) {
 // Issue #2041: the Claude desktop app shares a notes folder outside the repo
 // with a session it starts, and one cd into it put that folder in every later
 // record. It is no project, so stop run from the main checkout must still find
-// the worktree's session; a step into another project must not.
+// the worktree's session; so must a later step into another project, since the
+// session began in the worktree.
 func TestFindSessionFile_WorktreeSessionThatVisitsANotesFolder(t *testing.T) {
 	notes := claudesourcetest.SharedNotesFolder(t)
 	home := os.Getenv("HOME")
@@ -459,11 +465,9 @@ func TestFindSessionFile_WorktreeSessionThatVisitsANotesFolder(t *testing.T) {
 	}
 
 	writeTurns(other)
-	_, _, err := findSessionFile(repo, "", "", id, time.Time{})
-	if err == nil {
-		t.Fatal("a session that stepped into another repository was accepted")
-	}
-	if !strings.Contains(err.Error(), other) {
-		t.Fatalf("the error must name the folder outside the repo: %v", err)
+	for _, root := range []string{repo, wt} {
+		if got, _, err := findSessionFile(root, "", "", id, time.Time{}); err != nil || got != path {
+			t.Fatalf("a later step into another repository, from %s: got %q, %v; want %q", root, got, err, path)
+		}
 	}
 }
