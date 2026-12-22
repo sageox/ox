@@ -140,6 +140,8 @@ func TestDecodeWorkspaceURI(t *testing.T) {
 		{"file:///Users/alice/my%20project", "/Users/alice/my project", true},
 		{"file://localhost/Users/alice/src/ox", "/Users/alice/src/ox", true},
 		{"file://remote-host/Users/alice/src/ox", "", false},
+		{"file:///work/link/%2e%2e/city", "", false},
+		{"/work/link/../city", "", false},
 		{"/Users/alice/src/ox", "/Users/alice/src/ox", true},
 		{"relative/path", "", false},
 		{"https://example.com/repo", "", false},

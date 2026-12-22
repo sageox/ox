@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/fileutil"
+	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/lfs"
 	"github.com/sageox/ox/internal/paths"
 	"github.com/sageox/ox/internal/session"
@@ -64,6 +65,8 @@ type liveRecording struct {
 // "is this native session already in the Ledger, or covered by an ox
 // recording?" without reading any transcript.
 type importIndex struct {
+	protected   map[string]string          // native IDs with pauses, holds or recovery pending, even if mislabeled
+	workspaces  map[string][]string        // native ID -> exact roots recorded on this machine
 	names       map[string]bool            // sessions/<name> directories in HEAD
 	imported    map[nativeKey]string       // native session -> its import's name
 	importedTo  map[nativeKey]time.Time    // native session -> last activity the import holds
@@ -78,6 +81,8 @@ type importIndex struct {
 
 func newImportIndex() *importIndex {
 	return &importIndex{
+		protected:   map[string]string{},
+		workspaces:  map[string][]string{},
 		names:       map[string]bool{},
 		imported:    map[nativeKey]string{},
 		importedTo:  map[nativeKey]time.Time{},
@@ -123,7 +128,7 @@ func buildImportIndex(ctx context.Context, projectRoot, ledgerPath, repoID strin
 		// Their sessions cannot be recognized; ox doctor repairs such metas.
 		slog.Warn("session import: unreadable Ledger metas", "count", unreadable)
 	}
-	idx.addLocalCaptures(projectRoot, ledgerPath, repoID)
+	idx.addLocalCaptures(ctx, projectRoot, ledgerPath, repoID)
 	return idx, nil
 }
 
@@ -223,34 +228,74 @@ func (idx *importIndex) coverageNote(s nativeimport.Session, state importState) 
 
 // addLocalCaptures covers recordings this machine has not uploaded yet: active
 // recordings (in progress) and captures still waiting in the session caches.
-func (idx *importIndex) addLocalCaptures(projectRoot, ledgerPath, repoID string) {
-	if states, err := session.LoadAllRecordingStates(projectRoot); err == nil {
+func (idx *importIndex) addLocalCaptures(ctx context.Context, projectRoot, ledgerPath, repoID string) {
+	ledgerSessions := filepath.Join(ledgerPath, ".sageox", "cache", "sessions")
+	markers, err := session.LoadRecordingMarkers(projectRoot)
+	if err != nil {
+		// An unreadable local registry must not lose existing coverage checks.
+		states, _ := session.LoadAllRecordingStates(projectRoot)
 		for _, st := range states {
-			name := filepath.Base(st.SessionPath)
-			agent := canonicalImportAgent(st.AdapterName)
-			seen := []lfs.NativeSession{{ID: st.AgentSessionID, FirstSeen: st.StartedAt}}
-			seen = append(seen, st.NativeSessions...)
+			markers = append(markers, session.RecordingMarker{State: st})
+		}
+	}
+	ghosts := map[string]bool{}
+	cacheTrusted := sync.OnceValue(func() bool {
+		tracked, err := gitutil.PathTracked(ctx, ledgerPath, ":(icase).sageox/cache/sessions")
+		return err == nil && !tracked
+	})
+	for _, marker := range markers {
+		st := marker.State
+		name := filepath.Base(st.SessionPath)
+		agent := canonicalImportAgent(st.AdapterName)
+		seen := []lfs.NativeSession{{ID: st.AgentSessionID, FirstSeen: st.StartedAt}}
+		seen = append(seen, st.NativeSessions...)
+		// The Ledger and legacy sessions/ can contain markers planted by
+		// another writer. Require the local start registry and the actual
+		// untracked cache directory, never a marker's claimed path alone.
+		if marker.Started && !st.SourceRejected && filepath.Dir(marker.Dir) == ledgerSessions &&
+			cacheTrusted() && paths.CheckNoSymlinksBelow(ledgerPath, marker.Dir) == nil {
+			// Import reads native turns without the recording's pause mask.
+			// A held recording or a pending final drain also owns its turns,
+			// even if a leaked CLAUDECODE mislabeled the native adapter.
+			protected := st.IsSuspended() || st.PauseCount != 0 || st.InheritedPause ||
+				len(session.BuildSegmentRanges(st.Lifecycle)) != 0 || st.FinalDrainPending ||
+				st.CursorFinalDrainPending || st.RecordedManualPublishing() || session.IsHeld(marker.Dir)
 			for _, ns := range seen {
 				if ns.ID == "" {
 					continue
 				}
-				key := nativeKey{agent: agent, id: ns.ID}
-				if st.StoppedAt == nil {
-					idx.active[key] = name
-				} else {
-					idx.addRecorded(key, name, ns.FirstSeen)
+				if protected {
+					idx.protected[ns.ID] = name
+				}
+				if st.WorkspacePath != "" {
+					idx.workspaces[ns.ID] = append(idx.workspaces[ns.ID], st.WorkspacePath)
 				}
 			}
-			if st.SessionFile != "" && st.StoppedAt == nil {
-				idx.activeFiles[filepath.Clean(st.SessionFile)] = name
+			if !protected && emptyImportRecording(marker) {
+				ghosts[marker.Dir] = true
+				continue
 			}
-			if st.SessionID != "" {
-				idx.sessionIDs[st.SessionID] = name
-			}
-			idx.addAgentName(name, st.AgentID, st.StartedAt)
 		}
+		for _, ns := range seen {
+			if ns.ID == "" {
+				continue
+			}
+			key := nativeKey{agent: agent, id: ns.ID}
+			if st.StoppedAt == nil {
+				idx.active[key] = name
+			} else {
+				idx.addRecorded(key, name, ns.FirstSeen)
+			}
+		}
+		if st.SessionFile != "" && st.StoppedAt == nil {
+			idx.activeFiles[filepath.Clean(st.SessionFile)] = name
+		}
+		if st.SessionID != "" {
+			idx.sessionIDs[st.SessionID] = name
+		}
+		idx.addAgentName(name, st.AgentID, st.StartedAt)
 	}
-	dirs := []string{filepath.Join(ledgerPath, ".sageox", "cache", "sessions")}
+	dirs := []string{ledgerSessions}
 	if repoID != "" {
 		dirs = append(dirs, filepath.Join(paths.SessionCacheDir(repoID), "sessions"))
 		for _, d := range paths.AlternateSessionCacheDirs(repoID) {
@@ -263,11 +308,32 @@ func (idx *importIndex) addLocalCaptures(projectRoot, ledgerPath, repoID string)
 			continue
 		}
 		for _, e := range entries {
-			if e.IsDir() {
-				idx.addCapture(e.Name(), filepath.Join(dir, e.Name(), "raw.jsonl"))
+			folder := filepath.Join(dir, e.Name())
+			if e.IsDir() && !ghosts[folder] {
+				idx.addCapture(e.Name(), filepath.Join(folder, "raw.jsonl"))
 			}
 		}
 	}
+}
+
+// An empty, abandoned recording proves location but covers no conversation.
+// Its raw header may already name the native session even without a turn.
+func emptyImportRecording(marker session.RecordingMarker) bool {
+	st := marker.State
+	if st.EntryCount != 0 {
+		return false
+	}
+	if st.StoppedAt == nil {
+		last := st.StartedAt
+		if st.LastHookAt != nil && st.LastHookAt.After(last) {
+			last = *st.LastHookAt
+		}
+		if st.IsAgentAlive() || time.Since(last) < session.GhostGracePeriod {
+			return false
+		}
+	}
+	kind := session.ClassifyRawFile(filepath.Join(marker.Dir, "raw.jsonl"))
+	return kind == session.RawMissing || kind == session.RawHeaderOnly
 }
 
 // addCapture reads a pending capture's header and footers, the crash-safe
@@ -479,6 +545,9 @@ func (idx *importIndex) classify(s nativeimport.Session, now time.Time) (importS
 		return stateAlreadyImported, existing
 	}
 	if existing := idx.recorded[key]; existing != "" {
+		return stateRecordedLive, existing
+	}
+	if existing := idx.protected[s.NativeID]; existing != "" {
 		return stateRecordedLive, existing
 	}
 	if existing := idx.markerMatch(s); existing != "" {

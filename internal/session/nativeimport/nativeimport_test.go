@@ -295,3 +295,55 @@ func TestScopeClassify(t *testing.T) {
 		})
 	}
 }
+
+func TestScopePrunedWorktree(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	repo := filepath.Join(base, "repo")
+	git(t, base, "init", "-q", repo)
+	git(t, repo, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
+	city := filepath.Join(base, "workspaces", "city")
+	git(t, repo, "worktree", "add", "-q", "--detach", city)
+	git(t, repo, "worktree", "remove", city)
+	require.NoDirExists(t, filepath.Join(repo, ".git", "worktrees", "city"))
+	other := filepath.Join(base, "other")
+	git(t, base, "init", "-q", other)
+	link := filepath.Join(base, "link")
+	require.NoError(t, os.Symlink(other, link))
+	alias := filepath.Join(base, "alias")
+	require.NoError(t, os.Symlink(filepath.Dir(city), alias))
+	aliasedCity := filepath.Join(alias, "city")
+	dangling := filepath.Join(base, "dangling")
+	require.NoError(t, os.Symlink(filepath.Join(other, "gone"), dangling))
+	scope, err := NewScope(repo)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name     string
+		cwds     []string
+		recorded string
+		want     Membership
+	}{
+		{"no proof", []string{city}, "", OtherRepo},
+		{"exact proof", []string{city}, city, ThisRepo},
+		{"next session has no proof", []string{city}, "", OtherRepo},
+		{"sibling", []string{filepath.Join(base, "workspaces", "city2")}, city, OtherRepo},
+		{"descendant", []string{filepath.Join(city, "pkg")}, city, OtherRepo},
+		{"mixed", []string{city, other}, city, MixedRepos},
+		{"foreign ancestor", []string{filepath.Join(other, "gone")}, filepath.Join(other, "gone"), OtherRepo},
+		{"redirected parent", []string{aliasedCity}, aliasedCity, OtherRepo},
+		{"linked foreign ancestor", []string{filepath.Join(link, "gone")}, filepath.Join(link, "gone"), OtherRepo},
+		{"dangling ancestor", []string{filepath.Join(dangling, "pkg")}, filepath.Join(dangling, "pkg"), OtherRepo},
+		{"traversal", []string{link + "/../workspaces/city"}, city, OtherRepo},
+		{"noncanonical proof", []string{city + "/../city"}, city + "/../city", OtherRepo},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, scope.Classify(tc.cwds, tc.recorded))
+			assert.Equal(t, tc.want, scope.ClassifyStrict(tc.cwds, tc.recorded))
+		})
+	}
+	require.NoError(t, os.Mkdir(city, 0o755))
+	assert.Equal(t, OtherRepo, scope.Classify([]string{city}, city))
+	git(t, city, "init", "-q")
+	assert.Equal(t, OtherRepo, scope.ClassifyStrict([]string{city}, city))
+	assert.Equal(t, MixedRepos, scope.Classify([]string{repo, city}, city))
+}
