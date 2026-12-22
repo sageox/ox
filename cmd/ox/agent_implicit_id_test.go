@@ -2,6 +2,8 @@ package main
 
 import (
 	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -36,6 +38,34 @@ func TestCurrentSessionAgentWithClaudeRuntime(t *testing.T) {
 			if tc.marker != "" {
 				t.Setenv(tc.marker, tc.value)
 			}
+			agent := currentSessionAgent()
+			require.NotNil(t, agent)
+			assert.Equal(t, tc.want, adapters.CanonicalAdapterName(string(agent.Type())))
+		})
+	}
+}
+
+// Either process can inherit both the parent's AGENT_ENV and its runtime markers.
+func TestCurrentSessionAgentNestedClaude(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses ps to identify the calling process")
+	}
+	isolateAgentDetection(t)
+	t.Setenv("CLAUDECODE", "1")
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	for _, tc := range []struct {
+		host, marker, process, want string
+	}{
+		{"pi", "PI_CODING_AGENT", "claude", "claude-code"},
+		{"pi", "PI_CODING_AGENT", "pi", "pi"},
+		{"antigravity", "ANTIGRAVITY_AGENT", "claude", "claude-code"},
+		{"antigravity", "ANTIGRAVITY_AGENT", "agy", "antigravity"},
+	} {
+		t.Run(tc.host+"/"+tc.process, func(t *testing.T) {
+			t.Setenv("AGENT_ENV", tc.host)
+			t.Setenv(tc.marker, "1")
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "ps"), []byte("#!/bin/sh\necho "+tc.process+"\n"), 0o755))
 			agent := currentSessionAgent()
 			require.NotNil(t, agent)
 			assert.Equal(t, tc.want, adapters.CanonicalAdapterName(string(agent.Type())))
