@@ -1547,3 +1547,104 @@ func TestImportE2E_SessionRecordedOnlyFromAResumeIsReported(t *testing.T) {
 	require.NoError(t, text.err, text.out)
 	assert.Contains(t, text.out, "recorded live by ox, not from its start (1)")
 }
+
+// Use the real recording registry and the same Ledger cache that StartRecording writes.
+func (f *importFixture) worktreeRecording(t *testing.T, agent, id string) *session.RecordingState {
+	t.Helper()
+	const ep = "https://example.test"
+	require.NoError(t, config.SaveProjectConfig(f.projectRoot, &config.ProjectConfig{RepoID: e2eRepoID, Endpoint: ep}))
+	ledger := paths.LedgersDataDir(e2eRepoID, ep)
+	require.NoError(t, os.MkdirAll(filepath.Dir(ledger), 0o755))
+	require.NoError(t, os.Rename(f.ledgerPath, ledger))
+	f.ledgerPath = ledger
+	runGit(t, f.projectRoot, "-c", "user.name=test", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-m", "init")
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	city := filepath.Join(base, "city")
+	runGit(t, f.projectRoot, "worktree", "add", "--detach", city)
+	st, err := session.StartRecording(f.projectRoot, session.StartRecordingOptions{
+		AgentID: "OxDEAD", AdapterName: agent, Username: "devon", WorkspacePath: city,
+		AgentSessionID: id, AgentSessionSource: "startup", ParentPID: 99999999,
+	})
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(ledger, ".sageox", "cache", "sessions"), filepath.Dir(st.SessionPath))
+	st.StartedAt = time.Now().Add(-2 * time.Hour)
+	require.NoError(t, session.SaveRecordingState(f.projectRoot, st))
+	return st
+}
+
+func TestImportE2E_PrunedWorktree(t *testing.T) {
+	for _, tc := range []struct {
+		agent nativeimport.Agent
+		id    string
+	}{
+		{nativeimport.AgentClaude, e2eClaudeA},
+		{nativeimport.AgentCodex, e2eCodexA},
+	} {
+		t.Run(string(tc.agent), func(t *testing.T) {
+			f := newImportFixture(t)
+			st := f.worktreeRecording(t, adapterNameFor(tc.agent), tc.id)
+			runGit(t, f.projectRoot, "worktree", "remove", st.WorkspacePath)
+			if tc.agent == nativeimport.AgentClaude {
+				// A stopped recording with only framing still has no turns.
+				st.StoppedAt = &st.StartedAt
+				st.AgentSessionID = "" // proof survives in native_sessions
+				header := `{"type":"header","metadata":{"agent_type":"claude-code","native_sessions":[{"id":"` + tc.id + `"}]}}` + "\n"
+				require.NoError(t, os.WriteFile(filepath.Join(st.SessionPath, "raw.jsonl"), []byte(header), 0o600))
+			} else {
+				st.NativeSessions = nil // older marker with only agent_session_id
+			}
+			require.NoError(t, session.SaveRecordingState(f.projectRoot, st))
+			past := pastSession{agent: tc.agent, id: tc.id, cwd: st.WorkspacePath, start: st.StartedAt, prompt: pushPrompt, reply: "Re-uploaded."}
+			f.add(t, past)
+			past.id = e2eCodexA2
+			f.add(t, past)
+			r := f.run(t, importOptions{dryRun: true, jsonOut: true})
+			require.NoError(t, r.err, r.out)
+			require.Len(t, r.report.Sessions, 1, r.out)
+			require.Equal(t, string(stateReady), r.session(t, tc.id).State)
+			r = f.run(t, importOptions{sessions: []string{tc.id}, yes: true, jsonOut: true})
+			require.NoError(t, r.err, r.out)
+			assert.Equal(t, "uploaded", r.session(t, tc.id).Outcome)
+		})
+	}
+}
+
+func TestImportE2E_PrunedWorktreeIsolation(t *testing.T) {
+	f := newImportFixture(t)
+	st := f.worktreeRecording(t, "claude-code", e2eClaudeA)
+	runGit(t, f.projectRoot, "worktree", "remove", st.WorkspacePath)
+	other := t.TempDir()
+	runGit(t, other, "init", "-q")
+	past := pastSession{agent: nativeimport.AgentClaude, id: e2eClaudeA, cwd: st.WorkspacePath, start: st.StartedAt, prompt: pushPrompt, reply: "Re-uploaded.", alsoIn: other}
+	f.add(t, past)
+	opts := importOptions{yes: true, jsonOut: true}
+	r := f.run(t, opts)
+	require.NoError(t, r.err, r.out)
+	assert.Equal(t, string(stateIneligible), r.session(t, past.id).State)
+	assert.Contains(t, r.session(t, past.id).Reason, "other repositories")
+
+	past.alsoIn = ""
+	f.add(t, past)
+	marker := filepath.Join(st.SessionPath, ".recording.json")
+	original := st.SessionID
+	st.SessionID = "ses_forged"
+	require.NoError(t, session.SaveRecordingState(f.projectRoot, st))
+	r = f.run(t, opts)
+	require.NoError(t, r.err, r.out)
+	assert.Equal(t, 1, r.report.Ignored.OtherFolders, "a marker the registry cannot confirm")
+	st.SessionID = original
+	require.NoError(t, session.SaveRecordingState(f.projectRoot, st))
+	runGit(t, f.ledgerPath, "add", "-f", marker)
+	idx, err := buildImportIndex(context.Background(), f.projectRoot, f.ledgerPath, e2eRepoID)
+	require.NoError(t, err)
+	assert.Empty(t, idx.workspaces, "tracked cache data is not local proof")
+	runGit(t, f.ledgerPath, "restore", "--staged", marker)
+
+	runGit(t, other, "init", "-q", st.WorkspacePath)
+	r = f.run(t, opts)
+	require.NoError(t, r.err, r.out)
+	assert.Equal(t, 1, r.report.Ignored.OtherFolders, "the path now belongs to another repository")
+	assert.Zero(t, f.readCount())
+	assert.Zero(t, f.summarizer.calls())
+}
