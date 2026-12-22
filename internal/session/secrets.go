@@ -354,9 +354,11 @@ func DefaultPatterns() []SecretPattern {
 
 		// Connection strings with embedded credentials (DB protocols).
 		// Apostrophes and commas in usernames may occur in the same run.
+		// The scheme's slashes may be JSON-escaped, at any nesting depth: text
+		// that is not valid JSON as a whole (a log line) is never decoded first.
 		{
 			Name:     "connection_string",
-			Pattern:  regexp.MustCompile(`(?i)(mongodb\+srv|mongodb|postgres|postgresql|mysql|redis|amqp|mssql):\/\/(?:[^:/?#\s"\\',]|[',]+[^:/?#\s"\\',]|\\[^\s"nrt/?#,])*[',]*:(?:(?:[^@\r\n\\]|\\[^\r\n])+\\?|\\)@[^\s'"]+`),
+			Pattern:  regexp.MustCompile(`(?i)(mongodb\+srv|mongodb|postgres|postgresql|mysql|redis|amqp|mssql):\\*\/\\*\/(?:[^:/?#\s"\\',]|[',]+[^:/?#\s"\\',]|\\[^\s"nrt/?#,])*[',]*:(?:(?:[^@\r\n\\]|\\[^\r\n])+\\?|\\)@[^\s'"]+`),
 			Redact:   "[REDACTED_CONNECTION_STRING]",
 			Keywords: []string{"mongodb", "postgres", "mysql", "redis", "amqp", "mssql"},
 		},
@@ -564,7 +566,7 @@ func (p *SecretPattern) redact(input string) (string, []RedactionResult) {
 // JSON-decoded text, where JSON \n/\r/\t escapes have become whitespace bytes.
 // A literal backslash before n, r, or t there is part of the value (such as a
 // domain-qualified username like CORP\nathan, CORP\root, or CORP\thomas).
-var connectionStringDecodedPattern = regexp.MustCompile(`(?i)(mongodb\+srv|mongodb|postgres|postgresql|mysql|redis|amqp|mssql):\/\/(?:[^:/?#\s"\\',]|[',]+[^:/?#\s"\\',]|\\[^\s"/?#,])*[',]*:(?:(?:[^@\r\n\\]|\\[^\r\n])+\\?|\\)@[^\s'"]+`)
+var connectionStringDecodedPattern = regexp.MustCompile(`(?i)(mongodb\+srv|mongodb|postgres|postgresql|mysql|redis|amqp|mssql):\\*\/\\*\/(?:[^:/?#\s"\\',]|[',]+[^:/?#\s"\\',]|\\[^\s"/?#,])*[',]*:(?:(?:[^@\r\n\\]|\\[^\r\n])+\\?|\\)@[^\s'"]+`)
 
 // findAllStringIndex keeps connection-string matches inside independently
 // decoded JSON strings (keys included), including JSON embedded in tool output.
@@ -595,7 +597,7 @@ func (p SecretPattern) connectionStringMatches(input string, depth int) [][]int 
 			if span == nil {
 				break
 			}
-			span[0], span[1] = span[0]+offset, span[1]+offset
+			span[0], span[1] = span[0]+offset, endOfQuotedValue(input, endOfSpacedPassword(input, span[1]+offset))
 			if n := len(matches); n > 0 && span[0] < matches[n-1][1] {
 				matches[n-1][1] = max(matches[n-1][1], span[1])
 			} else {
@@ -634,6 +636,57 @@ func (p SecretPattern) connectionStringMatches(input string, depth int) [][]int 
 	}
 }
 
+// spacedPasswordWindow bounds how much of a log line endOfSpacedPassword reads,
+// and so can erase, after a URL. Real passwords are far shorter; a larger window
+// catches no more of them but erases more of an unrelated line.
+const spacedPasswordWindow = 256
+
+// spacedPasswordStop is where reading on must end: a line break (raw, or escaped
+// inside undecoded JSON), the next URL, which is matched by itself, or a quote.
+// Ending inside a later PASSWORD="two words" would hide it from its own rule and
+// leave the second word behind.
+var spacedPasswordStop = regexp.MustCompile(`[\r\n'"]|\\[rn]|:\\*/\\*/`)
+
+// spacedPasswordHost finds the "@host" that really ends the password. An email
+// address later in the line has the same "word@host" shape, so the host must be
+// followed by a port, path or query, or its "@" must be in the very next word.
+var spacedPasswordHost = regexp.MustCompile(`^[ \t]+[^\s@]+@[^\s'"]|\S@(?:\[[^\s\]]*\]|[^\s'"@/:?]*)(?::\d{1,5}\b|[/?])`)
+
+// endOfSpacedPassword extends a connection string that ends at a space when the
+// "@" it stopped after was part of the password ("pa@ss word@host/db"), so the
+// rest of the password is not left behind. Otherwise it returns end unchanged.
+func endOfSpacedPassword(input string, end int) int {
+	if end == len(input) || input[end] != ' ' && input[end] != '\t' {
+		return end
+	}
+	window := input[end:min(len(input), end+spacedPasswordWindow)]
+	if stop := spacedPasswordStop.FindStringIndex(window); stop != nil {
+		window = window[:stop[0]]
+	}
+	hosts := spacedPasswordHost.FindAllStringIndex(window, -1)
+	if len(hosts) == 0 {
+		return end
+	}
+	end += hosts[len(hosts)-1][1]
+	if rest := strings.IndexAny(input[end:], " \t\r\n\f\v'\""); rest >= 0 {
+		return end + rest
+	}
+	return len(input)
+}
+
+// quotedAssignment is a quoted value right after an assignment.
+var quotedAssignment = regexp.MustCompile(`^(?:"[^"\r\n]*"|'[^'\r\n]*')`)
+
+// endOfQuotedValue includes the value when a match ran into an assignment glued
+// to the URL (`@host;PASSWORD="two words"`). Redacting only its name would hide
+// the value from the rule that recognizes it by that name.
+func endOfQuotedValue(input string, end int) int {
+	if name := strings.TrimRight(input[:end], `\`); strings.HasSuffix(name, "=") || strings.HasSuffix(name, ":") {
+		return end + len(quotedAssignment.FindString(input[end:]))
+	}
+	return end
+}
+
 // jsonStringOffsets maps decoded rune boundaries back to the original JSON
 // string token. This preserves framing, whitespace and unrelated text without
 // reserializing JSON, even with Unicode escapes or several encoding layers.
@@ -663,6 +716,7 @@ func (p SecretPattern) matchString(input string) bool {
 	}
 	return len(p.findAllStringIndex(input)) > 0
 }
+
 // RedactPrompt scans and redacts secrets from a free-form user prompt
 // string before it is transmitted off-machine. Returns the redacted text
 // and the count of distinct patterns that matched (suitable for
