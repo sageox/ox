@@ -65,6 +65,7 @@ type liveRecording struct {
 // "is this native session already in the Ledger, or covered by an ox
 // recording?" without reading any transcript.
 type importIndex struct {
+	protected   map[string]string          // native IDs with pauses, holds or recovery pending, even if mislabeled
 	workspaces  map[string][]string        // native ID -> exact roots recorded on this machine
 	names       map[string]bool            // sessions/<name> directories in HEAD
 	imported    map[nativeKey]string       // native session -> its import's name
@@ -80,6 +81,7 @@ type importIndex struct {
 
 func newImportIndex() *importIndex {
 	return &importIndex{
+		protected:   map[string]string{},
 		workspaces:  map[string][]string{},
 		names:       map[string]bool{},
 		imported:    map[nativeKey]string{},
@@ -252,14 +254,24 @@ func (idx *importIndex) addLocalCaptures(ctx context.Context, projectRoot, ledge
 		// untracked cache directory, never a marker's claimed path alone.
 		if marker.Started && !st.SourceRejected && filepath.Dir(marker.Dir) == ledgerSessions &&
 			cacheTrusted() && paths.CheckNoSymlinksBelow(ledgerPath, marker.Dir) == nil {
-			// A leaked CLAUDECODE could label Antigravity as Claude. Match
-			// the native ID independently of the adapter for ownership only.
+			// Import reads native turns without the recording's pause mask.
+			// A held recording or a pending final drain also owns its turns,
+			// even if a leaked CLAUDECODE mislabeled the native adapter.
+			protected := st.IsSuspended() || st.PauseCount != 0 || st.InheritedPause ||
+				len(session.BuildSegmentRanges(st.Lifecycle)) != 0 || st.FinalDrainPending ||
+				st.CursorFinalDrainPending || st.RecordedManualPublishing() || session.IsHeld(marker.Dir)
 			for _, ns := range seen {
-				if ns.ID != "" && st.WorkspacePath != "" {
+				if ns.ID == "" {
+					continue
+				}
+				if protected {
+					idx.protected[ns.ID] = name
+				}
+				if st.WorkspacePath != "" {
 					idx.workspaces[ns.ID] = append(idx.workspaces[ns.ID], st.WorkspacePath)
 				}
 			}
-			if emptyImportRecording(marker) {
+			if !protected && emptyImportRecording(marker) {
 				ghosts[marker.Dir] = true
 				continue
 			}
@@ -533,6 +545,9 @@ func (idx *importIndex) classify(s nativeimport.Session, now time.Time) (importS
 		return stateAlreadyImported, existing
 	}
 	if existing := idx.recorded[key]; existing != "" {
+		return stateRecordedLive, existing
+	}
+	if existing := idx.protected[s.NativeID]; existing != "" {
 		return stateRecordedLive, existing
 	}
 	if existing := idx.markerMatch(s); existing != "" {

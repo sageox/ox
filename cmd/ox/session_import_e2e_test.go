@@ -1648,3 +1648,38 @@ func TestImportE2E_PrunedWorktreeIsolation(t *testing.T) {
 	assert.Zero(t, f.readCount())
 	assert.Zero(t, f.summarizer.calls())
 }
+
+func TestImportE2E_EmptyProtectedRecording(t *testing.T) {
+	f := newImportFixture(t)
+	st := f.worktreeRecording(t, "claude-code", e2eClaudeA)
+	runGit(t, f.projectRoot, "worktree", "remove", st.WorkspacePath)
+	require.NoError(t, os.WriteFile(filepath.Join(st.SessionPath, "raw.jsonl"), []byte("{\"type\":\"header\"}\n"), 0o600))
+	f.add(t, pastSession{agent: nativeimport.AgentClaude, id: e2eClaudeA, cwd: st.WorkspacePath,
+		start: st.StartedAt, prompt: pushPrompt, reply: "Re-uploaded."})
+	for _, tc := range []struct {
+		name string
+		set  func(*session.RecordingState)
+	}{
+		{"paused", func(s *session.RecordingState) { s.SuspendedAt = &s.StartedAt }},
+		{"resumed", func(s *session.RecordingState) { s.PauseCount = 1 }},
+		{"inherited", func(s *session.RecordingState) { s.InheritedPause = true }},
+		{"pause history", func(s *session.RecordingState) {
+			s.Lifecycle = []session.LifecycleEvent{{Action: session.LifecycleActionPause}, {Action: session.LifecycleActionResume}}
+		}},
+		{"deferred stop", func(s *session.RecordingState) { s.FinalDrainPending = true }},
+		{"manual publishing", func(s *session.RecordingState) { s.PublishingMode = config.SessionPublishingManual }},
+		{"mislabeled adapter", func(s *session.RecordingState) { s.AdapterName = "codex"; s.PauseCount = 1 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := *st
+			state.StoppedAt = &state.StartedAt
+			tc.set(&state)
+			require.NoError(t, session.SaveRecordingState(f.projectRoot, &state))
+			r := f.run(t, importOptions{yes: true, jsonOut: true})
+			require.NoError(t, r.err, r.out)
+			assert.Equal(t, string(stateRecordedLive), r.session(t, e2eClaudeA).State)
+		})
+	}
+	assert.Zero(t, f.readCount())
+	assert.Zero(t, f.summarizer.calls())
+}
