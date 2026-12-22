@@ -131,6 +131,8 @@ func TestPlanEnrichCmd_TopicDoesNotSaveDraft(t *testing.T) {
 	for _, flag := range []string{"text", "persist"} {
 		t.Run(flag, func(t *testing.T) {
 			root := newPlanCaptureTestRepo(t)
+			// Without a Git checkout the prior-revision snapshot can refuse an overwrite on its own.
+			newSharedLedger(t, root, true)
 			runPlanEnrich(t, "topic", "Dashboard", "files", "web/dashboard.ts", flag, "true")
 			if plans, err := plan.List(root); err != nil || len(plans) != 0 {
 				t.Fatalf("topic consult: got %d plans, want none (err=%v)", len(plans), err)
@@ -138,12 +140,25 @@ func TestPlanEnrichCmd_TopicDoesNotSaveDraft(t *testing.T) {
 
 			// Exercise the same save path with a document so a disabled Ledger can't pass.
 			path := filepath.Join(root, "plan.md")
-			if err := os.WriteFile(path, []byte("# Dashboard\n\nAdd a chart."), 0o644); err != nil {
+			const draft = "# Dashboard\n\nAdd a chart."
+			if err := os.WriteFile(path, []byte(draft), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			runPlanEnrich(t, "topic", "", "file", path, flag, "true")
-			if plans, err := plan.List(root); err != nil || len(plans) != 1 {
+			plans, err := plan.List(root)
+			if err != nil || len(plans) != 1 {
 				t.Fatalf("document: got %d plans, want one (err=%v)", len(plans), err)
+			}
+
+			runPlanEnrich(t, "file", "", "topic", "Dashboard", flag, "true")
+			if after, err := plan.List(root); err != nil || len(after) != 1 || after[0].PlanID != plans[0].PlanID {
+				t.Fatalf("matching topic: want only the original draft, got %+v (err=%v)", after, err)
+			}
+			if got, _, _, err := plan.Load(root, plans[0].Slug); err != nil || got != draft {
+				t.Fatalf("matching topic: got Markdown %q, want %q (err=%v)", got, draft, err)
+			}
+			if events, err := plan.LoadEvents(plans[0].Dir); err != nil || len(events) != 1 || events[0].Kind != plan.EventCreated {
+				t.Fatalf("matching topic: want only the creation event, got %+v (err=%v)", events, err)
 			}
 		})
 	}
