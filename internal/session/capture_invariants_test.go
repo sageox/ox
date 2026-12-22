@@ -190,8 +190,9 @@ func buildRealClaudeAdapter(t *testing.T) {
 		}
 		cmd := exec.Command("go", "build", "-o", filepath.Join(dir, "ox-adapter-claude-code"), "./cmd/ox-adapter-claude-code")
 		cmd.Dir = filepath.Join("..", "..")
-		env := make([]string, 0, len(os.Environ())+1)
-		for _, kv := range os.Environ() {
+		buildEnv := os.Environ() // safe: go build needs the toolchain environment and never runs ox
+		env := make([]string, 0, len(buildEnv)+1)
+		for _, kv := range buildEnv {
 			if !strings.HasPrefix(kv, "HOME=") && !strings.HasPrefix(kv, "XDG_CACHE_HOME=") {
 				env = append(env, kv)
 			}

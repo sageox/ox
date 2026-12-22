@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -378,11 +379,27 @@ func runAgentDispatcher(cmd *cobra.Command, args []string) error {
 	return errkind.Errorf(errkind.Usage, "unknown command or invalid agent_id: %s\nRun 'ox agent --help' for usage", firstArg)
 }
 
-// Conductor can launch Codex with Claude's runtime variables still set.
-// Only break the tie when the nearest coding process is actually Codex:
-// Claude launched inside Codex can inherit the opposite set of variables.
+// currentSessionAgent prefers a hook's AGENT_ENV when its own runtime
+// corroborates it. Launchers can leak another host's runtime markers, but
+// shared instructions can also hardcode a stray AGENT_ENV (#527).
 func currentSessionAgent() agentx.Agent {
 	agent := agentx.CurrentAgent()
+	named := agentx.AgentType(canonicalAgentType(os.Getenv("AGENT_ENV")))
+	if named != "" && agent != nil && named != agent.Type() {
+		candidate, _ := agentx.DefaultRegistry.Get(named)
+		env := agentx.NewSystemEnvironment()
+		if named == prime.AgentTypeAntigravity && prime.HasAntigravityRuntime(env) {
+			return candidate
+		}
+		if detector, ok := candidate.(agentx.RuntimeDetector); ok {
+			if active, err := detector.DetectRuntime(context.Background(), env); err == nil && active {
+				return candidate
+			}
+		}
+	}
+
+	// Without a corroborated host, use the nearest process. Claude inside
+	// Codex can inherit the opposite set of variables.
 	if agent == nil || os.Getenv("CODEX_THREAD_ID") == "" {
 		return agent
 	}

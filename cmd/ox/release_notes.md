@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Antigravity sessions record even when Conductor inherits Claude Code settings.** Previously, ox could look for the conversation in Claude Code and save an empty recording.
+
 ## [0.30.4] - 2026-12-21
 
 Long Claude Code sessions are captured end to end again: changing directory no longer stops capture, and another project's work stays out of your Ledger.

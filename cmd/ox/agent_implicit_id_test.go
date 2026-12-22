@@ -6,10 +6,38 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/session"
+	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestCurrentSessionAgentWithClaudeRuntime(t *testing.T) {
+	isolateAgentDetection(t)
+	t.Setenv("CLAUDECODE", "1")
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+	for _, tc := range []struct {
+		host, marker, value, want string
+	}{
+		{"antigravity", "ANTIGRAVITY_AGENT", "1", "antigravity"},
+		{"agy", "ANTIGRAVITY_CONVERSATION_ID", "conversation", "antigravity"},
+		{"pi", "PI_CODING_AGENT", "true", "pi"},
+		{"codex", "CODEX_THREAD_ID", "thread", "codex"},
+		// #527: a shared instruction file can hardcode AGENT_ENV.
+		{"pi", "", "", "claude-code"},
+		{"antigravity", "", "", "claude-code"},
+	} {
+		t.Run(tc.host+"/"+tc.want, func(t *testing.T) {
+			t.Setenv("AGENT_ENV", tc.host)
+			if tc.marker != "" {
+				t.Setenv(tc.marker, tc.value)
+			}
+			agent := currentSessionAgent()
+			require.NotNil(t, agent)
+			assert.Equal(t, tc.want, adapters.CanonicalAdapterName(string(agent.Type())))
+		})
+	}
+}
 
 // TestRunAgentDispatcher_ResolvesNativeSessionMarkerWithoutEnv exercises the
 // production shorthand boundary rather than calling the resolver directly.
