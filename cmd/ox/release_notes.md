@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Antigravity sessions record even when Conductor inherits Claude Code settings.** Previously, ox could look for the conversation in Claude Code and save an empty recording.
 - `ox session import` can recover sessions after Git removes a linked worktree when ox can verify where you worked. Sessions that also used another repository stay excluded.
 
 ## [0.30.4] - 2026-12-21
