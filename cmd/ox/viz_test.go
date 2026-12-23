@@ -193,3 +193,17 @@ func vizTestCommand() (*cobra.Command, *bytes.Buffer) {
 	cmd.SetErr(out)
 	return cmd, out
 }
+
+func TestVizPRJSONWithoutIntent(t *testing.T) {
+	cmd, out := vizTestCommand()
+	if err := runVizPRIntent(cmd, "", true); err != nil {
+		t.Fatal(err)
+	}
+	var result prVisualSuggestions
+	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result.Guidance, "GitHub PR visual workflow") {
+		t.Fatalf("guidance missing from %+v", result)
+	}
+}
