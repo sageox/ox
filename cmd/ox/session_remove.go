@@ -344,6 +344,7 @@ func removedLocationLabel(local, ledger bool) string {
 func batchDeleteSessionsFromLedger(ledgerPath string, sessionNames []string) (int, error) {
 	ctx := context.Background()
 	var staged []string
+	var remembered []abortRecordKeys
 	// rm + commit under the repo lock, so the commit cannot move the branch
 	// under a daemon sync rebase (sageox/ox#1541); pushLedger takes it itself
 	if err := gitutil.WithRepoLock(ctx, ledgerPath, func() error {
@@ -360,11 +361,19 @@ func batchDeleteSessionsFromLedger(ledgerPath string, sessionNames []string) (in
 				slog.Warn("skip_invalid_session_name", "session", name, "err", err)
 				continue
 			}
+			// Remember the removal first, so the import does not offer the
+			// session again; a failure to remember never stops the removal.
+			added, recErr := rememberRemoval(ledgerPath, name)
+			if recErr != nil {
+				slog.Warn("record_removed_session", "session", name, "err", recErr)
+			}
 			if _, err := gitutil.RunGit(ctx, ledgerPath, "rm", "-r", "--force", "--", ":(literal)sessions/"+name); err != nil {
 				slog.Warn("git_rm_session", "session", name, "err", err)
+				undoAbortRecord(added)
 				continue
 			}
 			staged = append(staged, name)
+			remembered = append(remembered, added)
 		}
 
 		if len(staged) == 0 {
@@ -377,6 +386,15 @@ func batchDeleteSessionsFromLedger(ledgerPath string, sessionNames []string) (in
 			commitMsg = fmt.Sprintf("session: delete %s", staged[0])
 		}
 		_, err := gitutil.CommitLedgerSessionDeletion(ctx, ledgerPath, commitMsg, staged, allButPlansPathspec...)
+		if err != nil {
+			// nothing was removed, so take back what was remembered, before
+			// the lock is released: another removal that takes it next must
+			// see the record as this one left it, not as this one is about
+			// to undo it
+			for _, added := range remembered {
+				undoAbortRecord(added)
+			}
+		}
 		return err
 	}); err != nil {
 		return 0, err
