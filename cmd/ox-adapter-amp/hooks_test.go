@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -232,9 +233,13 @@ func TestAmpHooks_InstallCheckAndDiagnoseAgree(t *testing.T) {
 			assert.Equal(t, tt.hooksMissing, hasIssue(t, repo, "amp:hooks-missing"), "diagnose before install")
 
 			// twice: doctor --fix reruns install, and must not grow the file
-			for range 2 {
-				_, err = handleInstallHooks(params)
+			for i := range 2 {
+				resp, err := handleInstallHooks(params)
 				require.NoError(t, err)
+				// ox init stages every reported path, so an AGENTS.md this
+				// install left alone would drag the person's own edits along
+				assert.Equal(t, tt.installAddsAmp && i == 0, slices.Contains(resp.FilesWritten, agentsPath),
+					"install %d reports AGENTS.md only when it wrote it", i+1)
 			}
 			got, err := os.ReadFile(agentsPath)
 			require.NoError(t, err)
@@ -277,4 +282,30 @@ func TestAmpCheck_PluginPathIsDirectory(t *testing.T) {
 	status, err := handleCheckHooks(adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"})
 	require.NoError(t, err)
 	assert.False(t, status.Installed)
+}
+
+// TestAmpCheck_BlockWithoutPluginIsRemovable: a cloned repository can carry the
+// Amp block on a machine with no plugin.
+// Failure prevented: `ox integrate uninstall --all` finding nothing to remove
+// and leaving the block, because Amp is not ready there.
+func TestAmpCheck_BlockWithoutPluginIsRemovable(t *testing.T) {
+	for name, tt := range map[string]struct {
+		agents string
+		want   bool
+	}{
+		"Amp block":      {ampPrimeBlock + "\n", true},
+		"universal line": {"<!-- ox:prime --> Run `ox agent prime`\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setHome(t, t.TempDir())
+			unsetEnv(t, "XDG_CONFIG_HOME")
+			repo := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(repo, "AGENTS.md"), []byte(tt.agents), 0o644))
+
+			status, err := handleCheckHooks(adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"})
+			require.NoError(t, err)
+			assert.False(t, status.Installed)
+			assert.Equal(t, tt.want, status.HasOwnedHooks)
+		})
+	}
 }

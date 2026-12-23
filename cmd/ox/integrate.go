@@ -811,7 +811,7 @@ func uninstallAllIntegrations(force bool) error {
 	}
 
 	// check Amp CLI
-	if hasAmpHooks(false) {
+	if hasExternalAdapterHooksToRemove("amp", false) {
 		installed = append(installed, "Amp CLI (project)")
 	}
 

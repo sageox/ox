@@ -83,6 +83,9 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 		return nil, fmt.Errorf("failed to read AGENTS.md: %w", err)
 	}
 	content := string(existing)
+	// only what this install wrote: ox init stages these paths, so naming an
+	// untouched AGENTS.md would stage the person's own edits
+	var written []string
 	if !primeInstructionPresent(content) {
 		var newContent string
 		if content == "" {
@@ -93,6 +96,7 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 		if err := fileutil.AtomicWriteBytesInRoot(root, "AGENTS.md", []byte(newContent), 0644); err != nil {
 			return nil, fmt.Errorf("failed to write AGENTS.md: %w", err)
 		}
+		written = append(written, agentsPath)
 	}
 
 	// User-global: ox-bridge.ts plugin. Installed once per machine
@@ -113,7 +117,7 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 
 	return &adapterprotocol.InstallHooksResponse{
 		Installed:    true,
-		FilesWritten: []string{agentsPath, bridgePath},
+		FilesWritten: append(written, bridgePath),
 	}, nil
 }
 
@@ -139,6 +143,8 @@ func handleCheckHooks(p adapterprotocol.HookParams) (*adapterprotocol.CheckHooks
 		Installed: primeInstructionPresent(content) && bridgePluginInstalled(),
 		Scope:     p.Scope,
 		HookFiles: []string{agentsPath},
+		// uninstall removes Amp's own block even where Amp is not ready
+		HasOwnedHooks: ampBlockAlreadyPresent(content),
 	}, nil
 }
 
