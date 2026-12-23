@@ -224,7 +224,7 @@ No per-agent configuration is required in `.sageox/config.json` — that file is
 | Claude Code | `ox integrate install` | `.claude/settings.json` | None (OAuth or ANTHROPIC_API_KEY) |
 | Gemini CLI | `ox integrate install --gemini` | `.gemini/settings.json` | GEMINI_API_KEY or GOOGLE_API_KEY |
 | Codex CLI | `ox integrate install --codex` | `.codex/hooks.json` | OPENAI_API_KEY or `codex login` |
-| Amp CLI | `ox integrate install --amp` | `AGENTS.md` (additional Amp block) | None (Amp handles its own auth) |
+| Amp CLI | `ox integrate install --amp` | `ox-bridge.ts` in Amp's user plugin directory; `AGENTS.md` only when it has no `ox:prime` line | None (Amp handles its own auth) |
 | OpenCode | `ox integrate install --opencode` | `.opencode/plugin/ox-prime.ts` | None |
 
 ## Architecture Notes

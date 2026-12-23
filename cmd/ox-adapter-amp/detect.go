@@ -52,14 +52,12 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 	if p.RepoRoot != "" {
 		agentsPath := filepath.Join(p.RepoRoot, "AGENTS.md")
 		if data, err := os.ReadFile(agentsPath); err == nil {
-			// accept either the current or legacy Amp marker — a pre-#527
-			// install is still considered "installed" for diagnosis purposes
-			if !ampBlockAlreadyPresent(string(data)) {
+			if !primeInstructionPresent(string(data)) {
 				issues = append(issues, adapterprotocol.DiagnoseIssue{
 					Slug:     "amp:hooks-missing",
 					Severity: "warning",
 					Title:    "Amp hooks not installed",
-					Detail:   "AGENTS.md does not contain the ox agent prime marker.",
+					Detail:   "AGENTS.md does not tell Amp to run ox agent prime.",
 					Fix:      installFix,
 					FixArgv:  installFixArgv,
 					FixSafe:  true,
