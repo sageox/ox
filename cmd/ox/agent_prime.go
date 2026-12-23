@@ -1903,17 +1903,22 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 			existing.AgentSessionID == agentSessionID && !existing.IsAgentAlive() {
 			// The coworker went on with the thread in a new Amp. The daemon stops
 			// following a recording whose owner exited and soon finalizes it, and
-			// no Amp hook refreshes the owner, so this prime takes it over.
+			// no Amp hook refreshes the owner, so this prime takes it over. One
+			// that an older ox started waits for hooks, so it changes mode too.
 			pid := agentProcessPID()
 			err := session.UpdateRecordingStateAt(existing.SessionPath, existing.SessionID, func(s *session.RecordingState) {
 				if s.StoppedAt == nil && !s.SourceRejected && pid > 0 {
 					s.ParentPID = pid
 					s.ParentStartTime = session.ParentStartTimeOf(pid)
+					s.WatchMode = "tail"
 					existing = s
 				}
 			})
 			if err != nil {
+				// The daemon finalized it first. Not recording and not declined:
+				// the plugin primes again and gets a continued session.
 				slog.Warn("failed to take over the Amp thread's recording", "agent_id", agentID, "error", err)
+				return &sessionStatus{Recording: false, Mode: existing.FilterMode, Source: string(resolved.Source)}
 			} else if existing.WatchMode == "tail" {
 				sendSessionWatchStart(existing, projectRoot)
 			}

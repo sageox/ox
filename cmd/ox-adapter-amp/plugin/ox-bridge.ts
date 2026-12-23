@@ -427,16 +427,20 @@ function runOx(
 
 export function bridge(amp: PluginAPI, clock: Clock = realClock): void {
   const inOrb = Boolean(process.env.AMP_ORB);
-  const ender =
-    inOrb || usesSageOx(workspaceDir(amp))
-      ? createSessionEnder(
-          clock,
-          inOrb ? (threadID) => endSession(amp, threadID) : undefined,
-          (threadID, promptOffset) => resumeSession(amp, threadID, promptOffset),
-          writeBoundary,
-          (threadID) => existsSync(join(DIR, `${threadID}.prompt-offset`))
-        )
-      : undefined;
+  let created: ReturnType<typeof createSessionEnder> | undefined;
+  // asked on each prompt, because `ox init` can run while Amp is open
+  const enderFor = () => {
+    if (!created && (inOrb || usesSageOx(workspaceDir(amp)))) {
+      created = createSessionEnder(
+        clock,
+        inOrb ? (threadID) => endSession(amp, threadID) : undefined,
+        (threadID, promptOffset) => resumeSession(amp, threadID, promptOffset),
+        writeBoundary,
+        (threadID) => existsSync(join(DIR, `${threadID}.prompt-offset`))
+      );
+    }
+    return created;
+  };
 
   amp.on('session.start', (e) => {
     if (e.thread?.id) write(e.thread.id, { type: 'session_meta', session_id: e.thread.id });
@@ -448,7 +452,7 @@ export function bridge(amp: PluginAPI, clock: Clock = realClock): void {
     try {
       offset = write(e.thread.id, { type: 'user', content: e.message });
     } finally {
-      ender?.promptStarted(e.thread.id, offset);
+      enderFor()?.promptStarted(e.thread.id, offset);
     }
     return {};
   });
@@ -478,7 +482,7 @@ export function bridge(amp: PluginAPI, clock: Clock = realClock): void {
       const text = assistantText(m).trim();
       if (text) write(e.thread.id, { type: 'assistant', content: text });
     }
-    ender?.turnEnded(e.thread.id);
+    created?.turnEnded(e.thread.id);
   });
 }
 

@@ -499,6 +499,7 @@ func TestAgentPrime_AmpThreadContinuedInANewProcessTakesOverItsRecording(t *test
 	require.NoError(t, exited.Run())
 	require.NoError(t, session.UpdateRecordingStateForAgent(f.projectRoot, f.agentID, func(s *session.RecordingState) {
 		s.ParentPID, s.ParentStartTime = exited.Process.Pid, 0
+		s.WatchMode = "hook" // as an older ox recorded it
 	}))
 	t.Setenv("OX_PARENT_PID", strconv.Itoa(os.Getpid()))
 
@@ -506,6 +507,7 @@ func TestAgentPrime_AmpThreadContinuedInANewProcessTakesOverItsRecording(t *test
 
 	assert.Equal(t, first.SessionID, continued.SessionID)
 	assert.True(t, continued.IsAgentAlive(), "the recording must name the Amp that runs the thread now")
+	assert.Equal(t, "tail", continued.WatchMode)
 	assert.Equal(t, first.StartOffset, continued.StartOffset)
 }
 

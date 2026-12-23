@@ -900,6 +900,12 @@ describe('bridge', () => {
       await new Promise((r) => setTimeout(r, 100));
       expect(existsSync(ox.logOf('prime'))).toBe(false);
       expect(existsSync(join(home, '.cache', 'amp', 'ox-sessions', 'T-other.prompt-offset'))).toBe(false);
+
+      // `ox init` while Amp is open: the next prompt is recorded
+      writeFileSync(join(workspace, '.sageox', 'config.json'), '{}');
+      fire('agent.start', { thread: { id: 'T-after-init' }, message: 'and now with ox' });
+      await waitFor(() => existsSync(ox.logOf('prime')), 'the first prompt after ox init to prime');
+      rmSync(join(workspace, '.sageox', 'config.json'));
     } finally {
       ox.restore();
     }
