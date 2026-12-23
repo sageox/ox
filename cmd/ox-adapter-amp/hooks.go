@@ -23,6 +23,10 @@ const ampPrimeMarkerEnd = "<!-- ox:prime:amp:end -->"
 const ampLegacyPrimeMarkerStart = "<!-- ox:prime:start -->"
 const ampLegacyPrimeMarkerEnd = "<!-- ox:prime:end -->"
 
+// universalPrimeMarker mirrors OxPrimeMarker in cmd/ox/prime_marker.go, which
+// `ox init` and `ox agent prime` keep in AGENTS.md for every AI coworker.
+const universalPrimeMarker = "<!-- ox:prime -->"
+
 // ampPrimeBlock is the content injected into AGENTS.md for Amp CLI.
 // Amp auto-loads AGENTS.md from the project root on every session.
 //
@@ -52,6 +56,14 @@ func ampBlockAlreadyPresent(content string) bool {
 		strings.Contains(content, ampLegacyPrimeMarkerStart)
 }
 
+// primeInstructionPresent reports whether AGENTS.md already tells Amp to prime.
+// The universal line counts: Amp reads all of AGENTS.md, so an Amp block beside
+// it only repeats the instruction, and `ox doctor --fix` removes that block
+// (checkAdapterPrimeBlocks), so requiring it makes the two fight.
+func primeInstructionPresent(content string) bool {
+	return strings.Contains(content, universalPrimeMarker) || ampBlockAlreadyPresent(content)
+}
+
 func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallHooksResponse, error) {
 	if p.Scope == "user" {
 		return &adapterprotocol.InstallHooksResponse{
@@ -71,7 +83,10 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 		return nil, fmt.Errorf("failed to read AGENTS.md: %w", err)
 	}
 	content := string(existing)
-	if !ampBlockAlreadyPresent(content) {
+	// only what this install wrote: ox init stages these paths, so naming an
+	// untouched AGENTS.md would stage the person's own edits
+	var written []string
+	if !primeInstructionPresent(content) {
 		var newContent string
 		if content == "" {
 			newContent = ampPrimeBlock + "\n"
@@ -81,6 +96,7 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 		if err := fileutil.AtomicWriteBytesInRoot(root, "AGENTS.md", []byte(newContent), 0644); err != nil {
 			return nil, fmt.Errorf("failed to write AGENTS.md: %w", err)
 		}
+		written = append(written, agentsPath)
 	}
 
 	// User-global: ox-bridge.ts plugin. Installed once per machine
@@ -101,7 +117,7 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 
 	return &adapterprotocol.InstallHooksResponse{
 		Installed:    true,
-		FilesWritten: []string{agentsPath, bridgePath},
+		FilesWritten: append(written, bridgePath),
 	}, nil
 }
 
@@ -121,10 +137,14 @@ func handleCheckHooks(p adapterprotocol.HookParams) (*adapterprotocol.CheckHooks
 		return &adapterprotocol.CheckHooksResponse{Installed: false, Scope: p.Scope}, nil
 	}
 
+	content := string(data)
 	return &adapterprotocol.CheckHooksResponse{
-		Installed: ampBlockAlreadyPresent(string(data)),
+		// both halves: without the plugin Amp primes but no session is recorded
+		Installed: primeInstructionPresent(content) && bridgePluginInstalled(),
 		Scope:     p.Scope,
 		HookFiles: []string{agentsPath},
+		// uninstall removes Amp's own block even where Amp is not ready
+		HasOwnedHooks: ampBlockAlreadyPresent(content),
 	}, nil
 }
 
@@ -172,6 +192,17 @@ func handleUninstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.Uninst
 		Uninstalled:   true,
 		FilesModified: []string{agentsPath},
 	}, nil
+}
+
+// bridgePluginInstalled reports whether the ox-bridge plugin is a file where Amp
+// loads it. diagnoseBridgePlugin explains why when it is not.
+func bridgePluginInstalled() bool {
+	path, err := userBridgePluginPath()
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }
 
 func resolveAgentsMDPath(repoRoot string) string {
