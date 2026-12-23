@@ -531,6 +531,30 @@ func TestRunAgentPrime_MurmurOptOut(t *testing.T) {
 	assert.Contains(t, prime("text", "true"), "Murmuring is MANUAL")
 }
 
+func TestAntigravityPrimeWithInheritedClaudeSession(t *testing.T) {
+	root := primeLedgerFixture(t)
+	isolateAgentDetection(t)
+	isolateSessionMarkerDir(t)
+	t.Setenv("SAGEOX_AGENT_ID", "")
+	t.Setenv("CLAUDECODE", "1")
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "old-claude-session")
+	t.Setenv("AI_AGENT", "claude-code_2-1-339_agent")
+	t.Setenv("AGENT_ENV", "antigravity")
+	t.Setenv("ANTIGRAVITY_AGENT", "1")
+	const conversation = "7d6839f2-51fc-40e4-b601-2eeb61a65364"
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", conversation)
+
+	// The hook forwards normalized stdin to prime without an explicit --agent.
+	primeWithHookAs(t, "", conversation, "startup")
+	id, _ := nativeSessionAgentID(t, conversation)
+	state, err := session.LoadRecordingStateForAgent(root, id)
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	assert.Equal(t, "antigravity", state.AdapterName)
+	assert.Equal(t, conversation, state.AgentSessionID)
+}
+
 // Conductor can launch Codex with Claude's session environment still set.
 // Even a complete project hooks file does not mean this client runs hooks.
 func TestConductorCodexPrimeWithInheritedClaudeSession(t *testing.T) {
@@ -628,4 +652,7 @@ func TestConductorCodexPrimeWithInheritedClaudeSession(t *testing.T) {
 	for range 5 {
 		assert.Equal(t, "OxOld1", resolveImplicitAgentID())
 	}
+	// Claude can inherit the parent's host name as well as its thread ID.
+	t.Setenv("AGENT_ENV", "codex")
+	assert.Equal(t, "OxOld1", resolveImplicitAgentID())
 }

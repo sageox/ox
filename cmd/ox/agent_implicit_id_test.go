@@ -2,14 +2,76 @@ package main
 
 import (
 	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
 	"github.com/sageox/ox/internal/session"
+	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestCurrentSessionAgentWithClaudeRuntime(t *testing.T) {
+	isolateAgentDetection(t)
+	t.Setenv("CLAUDECODE", "1")
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "parent-claude-session")
+	t.Setenv("PATH", t.TempDir()) // no ps: exercise the fallback without a known ancestor
+	for _, tc := range []struct {
+		host, marker, value, want string
+	}{
+		{"antigravity", "ANTIGRAVITY_AGENT", "1", "antigravity"},
+		{"agy", "ANTIGRAVITY_CONVERSATION_ID", "conversation", "antigravity"},
+		{"pi", "PI_CODING_AGENT", "true", "pi"},
+		{"codex", "CODEX_THREAD_ID", "thread", "codex"},
+		// A bare Amp prime inherits AGENT_ENV from Claude's environment file.
+		{"claude", "AMP_THREAD_URL", "https://ampcode.com/threads/T-child", "amp"},
+		// #527: a shared instruction file can hardcode AGENT_ENV.
+		{"pi", "", "", "claude-code"},
+		{"antigravity", "", "", "claude-code"},
+	} {
+		t.Run(tc.host+"/"+tc.want, func(t *testing.T) {
+			t.Setenv("AGENT_ENV", tc.host)
+			if tc.marker != "" {
+				t.Setenv(tc.marker, tc.value)
+			}
+			agent := currentSessionAgent()
+			require.NotNil(t, agent)
+			assert.Equal(t, tc.want, adapters.CanonicalAdapterName(string(agent.Type())))
+		})
+	}
+}
+
+// Either process can inherit both the parent's AGENT_ENV and its runtime markers.
+func TestCurrentSessionAgentNestedClaude(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses ps to identify the calling process")
+	}
+	isolateAgentDetection(t)
+	t.Setenv("CLAUDECODE", "1")
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	for _, tc := range []struct {
+		host, marker, process, want string
+	}{
+		{"pi", "PI_CODING_AGENT", "claude", "claude-code"},
+		{"pi", "PI_CODING_AGENT", "pi", "pi"},
+		{"antigravity", "ANTIGRAVITY_AGENT", "claude", "claude-code"},
+		{"antigravity", "ANTIGRAVITY_AGENT", "agy", "antigravity"},
+	} {
+		t.Run(tc.host+"/"+tc.process, func(t *testing.T) {
+			t.Setenv("AGENT_ENV", tc.host)
+			t.Setenv(tc.marker, "1")
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "ps"), []byte("#!/bin/sh\necho "+tc.process+"\n"), 0o755))
+			agent := currentSessionAgent()
+			require.NotNil(t, agent)
+			assert.Equal(t, tc.want, adapters.CanonicalAdapterName(string(agent.Type())))
+		})
+	}
+}
 
 // TestRunAgentDispatcher_ResolvesNativeSessionMarkerWithoutEnv exercises the
 // production shorthand boundary rather than calling the resolver directly.
