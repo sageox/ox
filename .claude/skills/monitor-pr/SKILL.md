@@ -65,7 +65,8 @@ while true; do
         }
       }
     }' -f o="$OWNER" -f r="$REPO" -F n="$PR" 2>/dev/null) || threads=""
-  # Empty output means "unknown", never 0: jq -e fails on it, so the count becomes "?".
+  # Empty output means "unknown", never 0. jq -e fails on it, except jq 1.6,
+  # which prints nothing and exits 0; the :-? defaults below cover that.
   failing=$(jq -e '[.[] | select(.bucket=="fail" or .bucket=="cancel")] | length' <<<"$checks" 2>/dev/null) || failing="?"
   pending=$(jq -e '[.[] | select(.bucket=="pending")] | length' <<<"$checks" 2>/dev/null) || pending="?"
   # Bots pass within seconds, before CI starts (or when CI never runs), so
@@ -75,12 +76,12 @@ while true; do
   unresolved=$(jq -es 'if length==0 then error("no pages") else . end
                        | [.[].data.repository.pullRequest.reviewThreads.nodes[]
                           | select(.isResolved==false)] | length' <<<"$threads" 2>/dev/null) || unresolved="?"
-  state="ci=$ci fail=$failing pending=$pending unresolved=$unresolved"
+  state="ci=${ci:-?} fail=${failing:-?} pending=${pending:-?} unresolved=${unresolved:-?}"
   if [ "$state" != "$last" ]; then
     if [ "$state" = "ci=pass fail=0 pending=0 unresolved=0" ]; then
       echo "clean: CI / test passed, no failing or pending checks, zero unresolved threads"
     else
-      echo "change: $state — triage needed"
+      echo "change: $state"
     fi
     last="$state"
   fi
@@ -95,8 +96,9 @@ Monitor discipline:
 - **`?` means unknown, not zero.** No checks are reported yet, or the
   GitHub call failed. The watch keeps polling and can't emit `clean`.
 - **`ci=waiting` means `CI / test` has not passed.** If it stays that way
-  with nothing pending or failing, CI never started. Usual causes: an
-  outside PR's workflow run needs approval, or the PR's base isn't `main`.
+  with nothing pending or failing, `CI / test` didn't run. Usual causes: an
+  outside PR's workflow run needs approval, the PR's base isn't `main`, or
+  the workflow or job was renamed (then update the names in the script).
   Tell the user; don't treat the PR as clean.
 - **One line per event** keeps notifications terse — Monitor turns every
   stdout line into a chat notification.
@@ -104,7 +106,9 @@ Monitor discipline:
 ## Reacting to a `change:` event
 
 When the monitor emits `change: ci=C fail=N pending=P unresolved=M`, do the
-following. Keep the monitor running the whole time.
+following. Keep the monitor running the whole time. Triage only what `N` and
+`M` count. If both are 0 or `?`, there is nothing to fix: follow the `?` and
+`ci=waiting` notes above and keep watching.
 
 ### 1. Failing checks
 
