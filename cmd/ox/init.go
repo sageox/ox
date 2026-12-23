@@ -854,21 +854,21 @@ func runInit() error {
 	instrResults, instrErr := EnsureInstructionFileMarkers(gitRoot)
 	if instrErr != nil {
 		slog.Warn("failed to inject instruction file markers", "error", instrErr)
-	} else {
-		for _, r := range instrResults {
-			slog.Debug("instruction file marker", "file", r.File, "status", r.Status, "agent", r.AgentType)
-			// only newly-created files need create-tracking; pre-existing files
-			// were already snapshotted for rollback above
-			if r.Status == injectedNew {
-				tracker.trackCreatedFile(filepath.Join(gitRoot, r.File))
-			}
-			// Stage ONLY the instruction files ox actually wrote to. Staging
-			// every *detected* file would sweep in a user's own uncommitted
-			// edits to e.g. GEMINI.md that ox never touched — the same
-			// over-staging hazard as accepting a repo-root pathspec.
-			if r.Status == injectedNew || r.Status == injectedUpgrade {
-				tracker.trackForceStage(filepath.Join(gitRoot, r.File))
-			}
+	}
+	// after an error too: the files written before it need rollback and staging
+	for _, r := range instrResults {
+		slog.Debug("instruction file marker", "file", r.File, "status", r.Status, "agent", r.AgentType)
+		// only newly-created files need create-tracking; pre-existing files
+		// were already snapshotted for rollback above
+		if r.Status == injectedNew {
+			tracker.trackCreatedFile(filepath.Join(gitRoot, r.File))
+		}
+		// Stage ONLY the instruction files ox actually wrote to. Staging
+		// every *detected* file would sweep in a user's own uncommitted
+		// edits to e.g. GEMINI.md that ox never touched — the same
+		// over-staging hazard as accepting a repo-root pathspec.
+		if r.Status == injectedNew || r.Status == injectedUpgrade {
+			tracker.trackForceStage(filepath.Join(gitRoot, r.File))
 		}
 	}
 
@@ -888,7 +888,7 @@ func runInit() error {
 	// <root><root>/.codex/hooks.json, and one such entry failed the whole
 	// `git add`, leaving even .claude/settings.json unstaged.
 	installedHooks, stageOnly := installAgentHooks(gitRoot, true, selectedAgents) // quiet — summarized below
-	tracker.trackInstalledFiles(agentFilesBefore, installedHooks, selectedAgents)
+	tracker.trackInstalledFiles(agentFilesBefore, installedHooks)
 	if selectedAgents["claude-code"] {
 		// user-scope Claude Code plugin, not a repo file: nothing to stage or roll back
 		ensureUsagePane(initQuiet)
@@ -903,7 +903,8 @@ func runInit() error {
 	// "restore" the ox block into the user's file instead of removing it.
 	for _, f := range scopedIgnoreFiles() {
 		abs := filepath.Join(gitRoot, f.Dir, ".gitignore")
-		if _, err := os.Lstat(abs); err == nil {
+		// ox writes only to a regular file; reading a link to a pipe would hang
+		if info, err := os.Lstat(abs); err == nil && info.Mode().IsRegular() {
 			tracker.trackModifiedFile(abs)
 		}
 	}
@@ -1956,6 +1957,8 @@ type initTracker struct {
 	createdDirs   []string               // absolute paths of newly created directories
 	modifiedFiles map[string][]byte      // absolute path -> original content (for restore)
 	fileModes     map[string]os.FileMode // absolute path -> original permissions of modifiedFiles
+	dirModes      map[string]os.FileMode // absolute path -> original permissions of the agent directories
+	wasRegular    map[string]bool        // modifiedFiles known to have been regular files with no link above them
 	forceStage    []string               // absolute paths that need --force staging (may be gitignored)
 	indexOnly     []string               // absolute paths whose index entry rollback restores, file left alone
 	isFreshInit   bool                   // true if .sageox/ didn't exist before
@@ -2053,6 +2056,7 @@ func newInitTracker(gitRoot string) *initTracker {
 		intentToAdd:   make(map[string]bool),
 		modifiedFiles: make(map[string][]byte),
 		fileModes:     make(map[string]os.FileMode),
+		wasRegular:    make(map[string]bool),
 	}
 }
 
@@ -2130,6 +2134,7 @@ func (t *initTracker) trackSavedFile(absPath string, old agentFile) {
 	}
 	t.modifiedFiles[absPath] = old.content
 	t.fileModes[absPath] = old.mode
+	t.wasRegular[absPath] = true
 }
 
 // trackIndexEntry records a path whose index entry rollback must put back
@@ -2317,13 +2322,44 @@ func (t *initTracker) restoreFile(path string, content []byte) error {
 	if !known {
 		mode = 0o644
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if t.wasRegular[path] {
+		// An installer may have put a link in its place. Writing through it would
+		// change a file the user never had here.
+		if pathHasSymlink(t.gitRoot, filepath.Dir(path)) {
+			return errors.New("its directory is now a symlink")
+		}
+		if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			if err := os.Remove(path); err != nil {
+				return err
+			}
+		}
+	}
+	if err := t.restoreDir(filepath.Dir(path)); err != nil {
 		return err
 	}
 	if err := os.WriteFile(path, content, mode); err != nil {
 		return err
 	}
 	return os.Chmod(path, mode) // WriteFile keeps the mode of a file that exists
+}
+
+// restoreDir recreates a missing directory and its parents with the permissions
+// they had, so that a private directory does not come back readable by others.
+func (t *initTracker) restoreDir(dir string) error {
+	if _, err := os.Stat(dir); err == nil || filepath.Dir(dir) == dir {
+		return nil
+	}
+	if err := t.restoreDir(filepath.Dir(dir)); err != nil {
+		return err
+	}
+	mode, known := t.dirModes[dir]
+	if !known {
+		mode = 0o755
+	}
+	if err := os.Mkdir(dir, mode); err != nil {
+		return err
+	}
+	return os.Chmod(dir, mode) // Mkdir applies the umask
 }
 
 // unstageAll removes everything stageAll put in the index.

@@ -9,11 +9,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sageox/ox/internal/api"
 	"github.com/sageox/ox/internal/session/adapters"
+	"github.com/sageox/ox/internal/skillmanager"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -73,6 +76,7 @@ func worktree(t *testing.T, root string) map[string]string {
 		if err != nil {
 			return err
 		}
+		rel = filepath.ToSlash(rel) // the fixtures use slashes on every OS
 		if info.Mode()&os.ModeSymlink != 0 {
 			target, err := os.Readlink(path)
 			files[rel] = "-> " + target
@@ -99,8 +103,12 @@ func TestRunInit_RefusedRegistrationRestoresAgentFiles(t *testing.T) {
 		// holds an old ox hook, which init removes from this file
 		".claude/settings.local.json": `{"hooks":{"SessionStart":[{"matcher":"","hooks":[{"type":"command",` +
 			`"command":"ox agent prime"}]}]},"permissions":{"allow":["Bash(ls)"]}}`,
-		".claude/.gitignore": "scratch/\n",
-		"CLAUDE.md":          userInstructions,
+		"CLAUDE.md": userInstructions,
+	}
+	// init adds its rules to an ignore file in every agent directory that exists,
+	// whichever AI coworker is selected
+	for _, f := range scopedIgnoreFiles() {
+		claude[f.Dir+"/.gitignore"] = "scratch/\n"
 	}
 	// one user file for each path an adapter writes in the repository
 	external := map[string]string{
@@ -160,6 +168,9 @@ func TestRunInit_RefusedRegistrationRestoresAgentFiles(t *testing.T) {
 					// without this, an adapter that wrote nothing would pass as restored
 					during := worktree(t, env.Root)
 					for rel := range tc.files {
+						if state == "absent" && filepath.Base(rel) == ".gitignore" {
+							continue // written only where its directory exists
+						}
 						assert.Contains(t, during, rel)
 						assert.NotEqual(t, before[rel], during[rel], "init must have written %s", rel)
 					}
@@ -204,4 +215,32 @@ func TestRunInit_RefusedRegistrationKeepsEditsToUntouchedFiles(t *testing.T) {
 	got, err = os.ReadFile(local)
 	require.NoError(t, err)
 	assert.Equal(t, `{"model":"opus"}`, string(got))
+}
+
+// A checkout can hold a link where ox keeps its own files, pointing at a pipe or
+// a device. Failure prevented: ox init waits on it forever.
+func TestRunInit_DoesNotHangOnALinkToAPipe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on Windows")
+	}
+	env := newOxE2E(t)
+	withInitFlags(t, env.TeamID)
+	initAgentsFlag = "claude-code"
+	t.Setenv("OX_ADAPTER_PATH", t.TempDir())
+	pipe := filepath.Join(t.TempDir(), "pipe")
+	require.NoError(t, exec.Command("mkfifo", pipe).Run())
+	for _, link := range []string{skillmanager.LockPath(env.Root), filepath.Join(env.Root, ".claude", ".gitignore")} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(link), 0o755))
+		require.NoError(t, os.Symlink(pipe, link))
+	}
+	rejectRegistration(env, nil)
+
+	done := make(chan error, 1)
+	go func() { done <- runInit() }()
+	select {
+	case err := <-done:
+		require.Error(t, err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("init waits on the pipe")
+	}
 }
