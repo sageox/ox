@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -45,7 +47,7 @@ func newAmpThreadFixture(t *testing.T) *orbSessionFixture {
 	t.Setenv("AMP_ORB", "1")
 	oxruntime.Reset()
 	oxConfigSetRepo(t, "session_recording", "auto")
-	// install-hooks' AGENTS.md block is what makes Amp record in hook mode
+	// the repository is set up for Amp, so its integration reads as installed
 	require.NoError(t, os.WriteFile(filepath.Join(f.projectRoot, "AGENTS.md"),
 		[]byte("<!-- ox:prime:amp:start -->\nox agent prime\n<!-- ox:prime:amp:end -->\n"), 0o644))
 	return f
@@ -471,6 +473,56 @@ func runQuietPrime(t *testing.T, threadURL string) prime.Output {
 	var out prime.Output
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &out), "prime prints its JSON result: %s", stdout.String())
 	return out
+}
+
+// Amp sends ox no hooks while a thread runs, so only the daemon's watcher can
+// read its turns before the end. Failure prevented: with Amp installed the
+// recording waited for hooks that never came, and the session never went live.
+func TestAgentPrime_AmpThreadIsFollowedByTheDaemon(t *testing.T) {
+	f := newAmpThreadFixture(t)
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: orbPrompt, At: time.Now()})
+	t.Chdir(f.projectRoot)
+	require.NoError(t, installAmpHooks(false))
+	require.True(t, hasAmpHooks(false), "the repository must read as set up for Amp")
+
+	assert.Equal(t, "tail", f.prime(t).WatchMode)
+}
+
+// A thread continued in a new Amp keeps its recording. Failure prevented: the
+// recording still named the Amp that had exited, so the daemon stopped
+// following it and finalized it while the thread went on.
+func TestAgentPrime_AmpThreadContinuedInANewProcessTakesOverItsRecording(t *testing.T) {
+	f := newAmpThreadFixture(t)
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: orbPrompt, At: time.Now()})
+	first := f.prime(t)
+	exited := exec.Command("true")
+	require.NoError(t, exited.Run())
+	require.NoError(t, session.UpdateRecordingStateForAgent(f.projectRoot, f.agentID, func(s *session.RecordingState) {
+		s.ParentPID, s.ParentStartTime = exited.Process.Pid, 0
+	}))
+	t.Setenv("OX_PARENT_PID", strconv.Itoa(os.Getpid()))
+
+	continued := f.prime(t)
+
+	assert.Equal(t, first.SessionID, continued.SessionID)
+	assert.True(t, continued.IsAgentAlive(), "the recording must name the Amp that runs the thread now")
+	assert.Equal(t, first.StartOffset, continued.StartOffset)
+}
+
+// The model's own prime on a laptop, where Amp's shell names no thread and the
+// thread cannot be told from its sidecar. The bridge records the thread, so
+// this prime must not start a second recording with nothing to read.
+func TestAgentPrime_AmpWithoutAThreadStartsNoRecording(t *testing.T) {
+	f := newAmpThreadFixture(t)
+
+	status := startSessionRecording(f.projectRoot, f.agentID, "amp", inheritedParent{}, "", "")
+
+	require.NotNil(t, status)
+	assert.False(t, status.Recording)
+	assert.False(t, status.Declined, "nothing was declined: the bridge still records the thread")
+	states, err := session.LoadLocalRecordingStates(f.projectRoot)
+	require.NoError(t, err)
+	assert.Empty(t, states)
 }
 
 // The bridge's quiet re-prime is a real prime: it reuses the thread's AI

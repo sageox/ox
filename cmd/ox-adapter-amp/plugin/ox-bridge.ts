@@ -17,7 +17,7 @@
  * thread's ox session shortly before the orb's earliest possible pause by
  * running `ox agent hook SessionEnd`, which uploads the session to the
  * Ledger before it returns. Elsewhere the daemon outlives the agent and
- * finishes sessions on its own, so nothing changes there.
+ * finishes sessions on its own, so no end is scheduled there.
  *
  * A coworker can reply in that thread after its session ended
  * (sageox/ox#1318). Nothing else starts recording again then: the model
@@ -26,15 +26,17 @@
  * prompt is in the sidecar. ox starts that recording at the prompt's line and
  * links it as continued from the session that ended.
  *
- * The same quiet prime runs on a thread's first prompt in an orb
- * (sageox/ox#2247), so a thread whose model never primes is still recorded.
+ * The same quiet prime runs on a thread's first prompt (sageox/ox#2247), so a
+ * thread whose model never primes is still recorded. On a laptop it is also
+ * the only prime sure to know the thread: under `amp -x` the shell does not
+ * name it. The ox daemon then follows the sidecar while the thread runs.
  */
 
 import type { PluginAPI } from '@ampcode/plugin';
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 const DIR = join(homedir(), '.cache', 'amp', 'ox-sessions');
 mkdirSync(DIR, { recursive: true });
@@ -142,10 +144,15 @@ const realClock: Clock = {
  * resume it follows would end nothing. A resume that fails leaves the thread
  * ended, and is tried again when the turn ends and on the next prompt
  * (RESUME_ATTEMPTS).
+ *
+ * Without an end (a laptop, where the daemon finishes sessions) nothing is
+ * scheduled, and a prime ox declined is final for the thread: recording is
+ * manual or the coworker stopped it, and asking again on every prompt would
+ * restart what they stopped.
  */
 export function createSessionEnder(
   clock: Clock,
-  end: (threadID: string) => Promise<void>,
+  end: ((threadID: string) => Promise<void>) | undefined,
   resume: (threadID: string, promptOffset?: number) => Promise<PrimeResult>,
   // publishes the pending start line so the model's own prime uses it too
   // (sageox/ox#2247); undefined clears it
@@ -162,6 +169,7 @@ export function createSessionEnder(
     let from: number | undefined;
     let published = false;
     let recording = false;
+    let declined = false;
     let failures = 0;
 
     function enqueue(step: () => Promise<void>) {
@@ -193,6 +201,7 @@ export function createSessionEnder(
         return;
       }
       recording = result === true;
+      declined = result === 'declined' && end === undefined;
       failures = 0;
       publish(undefined);
     }
@@ -204,12 +213,12 @@ export function createSessionEnder(
       prompt(offset?: number) {
         cancel();
         lastPrompt = clock.now();
-        if (recording) return;
+        if (recording || declined) return;
         // Publish synchronously for the model. Keep each queued prompt's own
         // line too: the preceding prime may still decline its turn.
         if (from === undefined && offset !== undefined) publish(offset);
         enqueue(async () => {
-          if (recording) return;
+          if (recording || declined) return;
           const ownLine = from === offset;
           if (consumed() && ownLine) return;
           if (from === undefined && offset !== undefined) publish(offset);
@@ -223,6 +232,7 @@ export function createSessionEnder(
           });
         }
         cancel();
+        if (!end) return;
         const idle = clock.setTimer(() => {
           enqueue(async () => {
             if (timer === idle && failures && !consumed()) await prime();
@@ -359,6 +369,18 @@ export function primeResult(stdout: string): PrimeResult {
 const threadURL = (amp: PluginAPI, threadID: string): string =>
   new URL(`/threads/${threadID}`, amp.system.ampURL).toString();
 
+// Whether the workspace is in a repository set up for SageOx. The plugin
+// serves every project on a laptop, and most need no ox process at all.
+function usesSageOx(dir: string): boolean {
+  for (;;) {
+    // a bare .sageox folder is not enough: the home folder can hold one
+    if (['config.json', 'config.yaml'].some((f) => existsSync(join(dir, '.sageox', f)))) return true;
+    const parent = dirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
+  }
+}
+
 const workspaceDir = (amp: PluginAPI): string =>
   amp.system.workspaceRoot ? amp.helpers.filePathFromURI(amp.system.workspaceRoot) : process.cwd();
 
@@ -404,15 +426,17 @@ function runOx(
 }
 
 export function bridge(amp: PluginAPI, clock: Clock = realClock): void {
-  const ender = process.env.AMP_ORB
-    ? createSessionEnder(
-        clock,
-        (threadID) => endSession(amp, threadID),
-        (threadID, promptOffset) => resumeSession(amp, threadID, promptOffset),
-        writeBoundary,
-        (threadID) => existsSync(join(DIR, `${threadID}.prompt-offset`))
-      )
-    : undefined;
+  const inOrb = Boolean(process.env.AMP_ORB);
+  const ender =
+    inOrb || usesSageOx(workspaceDir(amp))
+      ? createSessionEnder(
+          clock,
+          inOrb ? (threadID) => endSession(amp, threadID) : undefined,
+          (threadID, promptOffset) => resumeSession(amp, threadID, promptOffset),
+          writeBoundary,
+          (threadID) => existsSync(join(DIR, `${threadID}.prompt-offset`))
+        )
+      : undefined;
 
   amp.on('session.start', (e) => {
     if (e.thread?.id) write(e.thread.id, { type: 'session_meta', session_id: e.thread.id });
@@ -433,6 +457,9 @@ export function bridge(amp: PluginAPI, clock: Clock = realClock): void {
       type: 'tool_use',
       tool_name: e.tool,
       tool_input: str(e.input),
+      // where a shell call without a workdir runs; ox matches its own running
+      // command to this thread by folder
+      cwd: workspaceDir(amp),
       call_id: e.toolUseID,
     });
     return { action: 'allow' as const };
