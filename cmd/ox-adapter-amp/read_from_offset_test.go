@@ -77,6 +77,12 @@ func TestAmpIdleStopBoundsOnlyItsThread(t *testing.T) {
 		if (err != nil) != tc.wantErr || len(entries) != tc.count || next != int64(tc.next) {
 			t.Fatalf("%+v: got %d entries, next=%d, err=%v", tc, len(entries), next, err)
 		}
+		// ox keeps another project's turns out by where each one lies
+		for _, e := range entries {
+			if e.Start == nil || e.End <= *e.Start {
+				t.Fatalf("%+v: entry without a position: %+v", tc, e)
+			}
+		}
 	}
 }
 

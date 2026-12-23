@@ -118,7 +118,7 @@ func readAmpFromOffset(path string, offset int64) ([]adapterprotocol.RawEntry, i
 		if err != nil {
 			return nil, offset, fmt.Errorf("invalid Amp session end offset")
 		}
-		entries, last, err := adapterruntime.TailJSONLThrough(path, offset, limit, parseAmpJSONLLine)
+		entries, last, err := adapterruntime.TailJSONLThroughAt(path, offset, limit, parseAmpJSONLLineAt)
 		if err != nil {
 			return nil, offset, err
 		}
