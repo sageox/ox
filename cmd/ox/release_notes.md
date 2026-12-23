@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Amp no longer shows as missing in a repository that is ready for it.** ox needed its own Amp block in `AGENTS.md`, even beside the shared `ox agent prime` line. It now checks for that line and for the recording plugin, and installing for Amp leaves a primed `AGENTS.md` unchanged. (#2408)
 - **Antigravity sessions record even when Conductor inherits Claude Code settings.** Previously, ox could look for the conversation in Claude Code and save an empty recording.
 - `ox session import` can recover sessions after Git removes a linked worktree when ox can verify where you worked. Sessions that also used another repository stay excluded.
 
