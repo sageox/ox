@@ -197,6 +197,33 @@ func TestSessionEnd_AmpReplyAfterIdleEndIsAContinuedSession(t *testing.T) {
 		"the continued recording starts at the reply's prompt, got %q", sidecar[second.StartOffset:])
 }
 
+// One sidecar holds a thread wherever it is continued. Failure prevented: a
+// thread recorded in one project and continued in another put the second
+// project's prompts and output in the first one's Ledger.
+func TestSessionEnd_AmpTurnsFromAnotherProjectStayOut(t *testing.T) {
+	const otherPrompt, otherReply = "Why does the other project fail?", "Its config is missing."
+	f := newAmpThreadFixture(t)
+	other := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(other, ".git"), 0o755))
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: orbPrompt, At: time.Now(), Cwd: f.projectRoot})
+	state := f.prime(t)
+	f.appendSidecar(t,
+		ampSidecarLine{Type: "assistant", Content: orbReply, At: time.Now().Add(time.Second), Cwd: f.projectRoot},
+		ampSidecarLine{Type: "user", Content: otherPrompt, At: time.Now().Add(2 * time.Second), Cwd: other},
+		ampSidecarLine{Type: "assistant", Content: otherReply, At: time.Now().Add(3 * time.Second), Cwd: other},
+		ampSidecarLine{Type: "user", Content: followUpPrompt, At: time.Now().Add(4 * time.Second), Cwd: f.projectRoot},
+	)
+
+	f.sendSessionEnd(t)
+
+	raw := f.uploaded(t)[state.SessionID].raw
+	assert.Contains(t, raw, orbPrompt)
+	assert.Contains(t, raw, orbReply)
+	assert.Contains(t, raw, followUpPrompt, "capture resumes when the thread comes back")
+	assert.NotContains(t, raw, otherPrompt)
+	assert.NotContains(t, raw, otherReply)
+}
+
 // A live summary of an Amp session covers what its stop will upload: the
 // prompt that started the thread, and no turn from before the prime.
 func TestSessionSummarize_AmpRecordingStartsAtItsPrompt(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -195,7 +196,7 @@ func TestResumeExact_FromZeroMatchesFullRead(t *testing.T) {
 		t.Fatalf("offset-0 read returned %d entries, full read returned %d", len(got), len(full))
 	}
 	for i := range full {
-		if got[i] != full[i] {
+		if !reflect.DeepEqual(got[i], full[i]) {
 			t.Fatalf("entry %d differs: got %+v, want %+v", i, got[i], full[i])
 		}
 	}
@@ -247,7 +248,7 @@ func TestResumeExact_MidTranscriptReturnsExactTail(t *testing.T) {
 	}
 	want := full[len(full)-len(got):]
 	for i := range want {
-		if got[i] != want[i] {
+		if !reflect.DeepEqual(got[i], want[i]) {
 			t.Fatalf("entry %d is not the tail of the full read: got %+v, want %+v", i, got[i], want[i])
 		}
 	}

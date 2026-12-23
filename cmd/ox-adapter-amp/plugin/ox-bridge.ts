@@ -72,8 +72,9 @@ const PRIME_OUTPUT_MAX_BYTES = 1 << 20;
 const STDOUT_DRAIN_MS = 1_000;
 
 // Appends one line to the thread's sidecar and returns the byte offset it
-// starts at.
-const write = (tid: string, obj: Record<string, unknown>): number => {
+// starts at. Every line says which workspace the thread ran in: a thread can
+// move to another project, and ox keeps those turns out of this one's Ledger.
+const append = (cwd: string, tid: string, obj: Record<string, unknown>): number => {
   const path = join(DIR, `${tid}.jsonl`);
   let offset = 0;
   try {
@@ -81,7 +82,7 @@ const write = (tid: string, obj: Record<string, unknown>): number => {
   } catch {
     // no sidecar yet: the line starts it
   }
-  appendFileSync(path, JSON.stringify({ ...obj, timestamp: new Date().toISOString() }) + '\n');
+  appendFileSync(path, JSON.stringify({ ...obj, cwd, timestamp: new Date().toISOString() }) + '\n');
   return offset;
 };
 
@@ -427,6 +428,7 @@ function runOx(
 
 export function bridge(amp: PluginAPI, clock: Clock = realClock): void {
   const inOrb = Boolean(process.env.AMP_ORB);
+  const write = (tid: string, obj: Record<string, unknown>) => append(workspaceDir(amp), tid, obj);
   let created: ReturnType<typeof createSessionEnder> | undefined;
   // asked on each prompt, because `ox init` can run while Amp is open
   const enderFor = () => {
@@ -461,9 +463,6 @@ export function bridge(amp: PluginAPI, clock: Clock = realClock): void {
       type: 'tool_use',
       tool_name: e.tool,
       tool_input: str(e.input),
-      // where a shell call without a workdir runs; ox matches its own running
-      // command to this thread by folder
-      cwd: workspaceDir(amp),
       call_id: e.toolUseID,
     });
     return { action: 'allow' as const };

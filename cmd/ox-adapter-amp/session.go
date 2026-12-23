@@ -79,16 +79,20 @@ func readAmpFile(path string) ([]adapterprotocol.RawEntry, error) {
 	scanner := bufio.NewScanner(f)
 	buf := make([]byte, 0, 64*1024)
 	scanner.Buffer(buf, 10*1024*1024)
+	var end int64 // just past the line the scanner last returned
+	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		advance, token, err := bufio.ScanLines(data, atEOF)
+		end += int64(advance)
+		return advance, token, err
+	})
 
-	for scanner.Scan() {
+	for start := end; scanner.Scan(); start = end {
 		line := scanner.Bytes()
 		if len(line) == 0 {
 			continue
 		}
-		parsed := parseAmpLine(line)
-		if parsed != nil {
-			entries = append(entries, *parsed)
-		}
+		parsed, _ := parseAmpJSONLLineAt(line, start, end) // never fails
+		entries = append(entries, parsed...)
 	}
 
 	if err := scanner.Err(); err != nil {
@@ -123,7 +127,7 @@ func readAmpFromOffset(path string, offset int64) ([]adapterprotocol.RawEntry, i
 		}
 		return entries, last, nil
 	}
-	entries, next, err := adapterruntime.TailJSONL(path, offset, parseAmpJSONLLine)
+	entries, next, err := adapterruntime.TailJSONLAt(path, offset, parseAmpJSONLLineAt)
 	// Check after reading: a read already in flight when the bridge starts
 	// its stop can see the following prompt too. Leave the cursor untouched
 	// for the hook's bounded drain. Outlive its four-minute timeout, but
@@ -144,6 +148,16 @@ func parseAmpJSONLLine(line []byte) ([]adapterprotocol.RawEntry, error) {
 		return nil, nil
 	}
 	return []adapterprotocol.RawEntry{*entry}, nil
+}
+
+// parseAmpJSONLLineAt also says where the record lies, which is how ox drops
+// the turns a thread took in another project.
+func parseAmpJSONLLineAt(line []byte, start, end int64) ([]adapterprotocol.RawEntry, error) {
+	entries, err := parseAmpJSONLLine(line)
+	for i := range entries {
+		entries[i].Start, entries[i].End = &start, end
+	}
+	return entries, err
 }
 
 func parseTS(s string) time.Time {

@@ -837,6 +837,10 @@ describe('bridge', () => {
       expect(existsSync(ox.logOf('hook'))).toBe(false);
       const sidecar = readFileSync(join(home, '.cache', 'amp', 'ox-sessions', 'T-laptop.jsonl'), 'utf8');
       expect(sidecar).toContain('Fixed.');
+      // ox keeps a turn taken in another project out of this one's Ledger by it
+      for (const line of sidecar.trim().split('\n')) {
+        expect(JSON.parse(line).cwd).toBe(join(laptopWorkspace, 'services', 'api'));
+      }
     } finally {
       ox.restore();
     }
