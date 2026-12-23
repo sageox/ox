@@ -496,7 +496,6 @@ func catFileMetas(ctx context.Context, ledgerPath string, objects []string) (map
 	args := append([]string{"-C", ledgerPath}, gitutil.GitHTTPTimeoutFlags()...)
 	args = append(args, "cat-file", "--batch")
 	cmd := gitutil.NewNetworkCmd(ctx, args...)
-	cmd.Dir = ledgerPath
 	cmd.Stdin = &input
 	stdout, err := cmd.Output()
 	if err != nil {
