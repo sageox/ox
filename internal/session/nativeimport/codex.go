@@ -62,6 +62,7 @@ type codexPayload struct {
 	CWD       string          `json:"cwd"`
 	Source    json.RawMessage `json:"source"`
 	Role      string          `json:"role"`
+	Name      string          `json:"name"`
 	CallID    string          `json:"call_id"`
 	Arguments string          `json:"arguments"`
 	Input     string          `json:"input"`
@@ -74,8 +75,9 @@ type codexPayload struct {
 }
 
 type codexItem struct {
-	Type    string   `json:"type"`
-	Command []string `json:"command"`
+	Type             string   `json:"type"`
+	Command          []string `json:"command"`
+	AggregatedOutput string   `json:"aggregated_output"`
 }
 
 // InspectCodex reads one Codex rollout structurally. The first record must be
@@ -88,6 +90,7 @@ func InspectCodex(path string) (Session, error) {
 	s := Session{Agent: AgentCodex, NativeID: match[1], Path: path}
 	cwds := cwdSet{}
 	primeCalls := map[string]bool{}
+	abortCalls := map[string]bool{} // call IDs of calls that ran an abort
 	userMessages, eventMessages := 0, 0
 	assistantMessages, eventReplies := 0, 0
 	info, err := readRecords(path, func(lineNo int, line []byte) error {
@@ -128,15 +131,25 @@ func InspectCodex(path string) (Session, error) {
 			case "agent_message":
 				eventReplies++
 			case "item_completed":
-				if p.Item != nil && p.Item.Type == "CommandExecution" && strings.Contains(strings.Join(p.Item.Command, " "), "ox agent prime") {
-					var payload any
-					if json.Unmarshal(rec.Payload, &payload) == nil {
-						s.Markers = append(s.Markers, markersIn(payload)...)
-					}
+				if p.Item == nil || p.Item.Type != "CommandExecution" {
+					break
+				}
+				command := strings.Join(p.Item.Command, " ")
+				var payload any
+				if json.Unmarshal(rec.Payload, &payload) != nil {
+					break
+				}
+				if strings.Contains(command, "ox agent prime") {
+					s.Markers = append(s.Markers, markersIn(payload)...)
+				}
+				// Only the command's own output holds its result; the command
+				// line itself may quote one.
+				if abortRan.MatchString(command) {
+					s.Aborts = append(s.Aborts, abortsIn(p.Item.AggregatedOutput, parseTimestamp(rec.Timestamp).UTC())...)
 				}
 			}
 		case "response_item":
-			s.inspectCodexItem(rec, p, primeCalls, &userMessages, &assistantMessages)
+			s.inspectCodexItem(rec, p, primeCalls, abortCalls, &userMessages, &assistantMessages)
 		}
 		return nil
 	})
@@ -156,7 +169,7 @@ func InspectCodex(path string) (Session, error) {
 	return s, nil
 }
 
-func (s *Session) inspectCodexItem(rec codexRecord, p codexPayload, primeCalls map[string]bool, users, assistants *int) {
+func (s *Session) inspectCodexItem(rec codexRecord, p codexPayload, primeCalls map[string]bool, abortCalls map[string]bool, users, assistants *int) {
 	switch p.Type {
 	case "message":
 		switch p.Role {
@@ -174,14 +187,44 @@ func (s *Session) inspectCodexItem(rec codexRecord, p codexPayload, primeCalls m
 		if strings.Contains(p.Arguments+p.Input, "ox agent prime") {
 			primeCalls[p.CallID] = true
 		}
+		if abortRan.MatchString(p.Input) || codexArgumentsRanAbort(p.Arguments) {
+			abortCalls[p.CallID] = true
+		}
 	case "function_call_output", "custom_tool_call_output":
+		aborted := abortCalls[p.CallID]
+		if !primeCalls[p.CallID] && !aborted {
+			return
+		}
+		var payload any
+		if json.Unmarshal(rec.Payload, &payload) != nil {
+			return
+		}
 		if primeCalls[p.CallID] {
-			var payload any
-			if json.Unmarshal(rec.Payload, &payload) == nil {
-				s.Markers = append(s.Markers, markersIn(payload)...)
-			}
+			s.Markers = append(s.Markers, markersIn(payload)...)
+		}
+		if aborted {
+			s.Aborts = append(s.Aborts, abortsIn(payload, parseTimestamp(rec.Timestamp).UTC())...)
 		}
 	}
+}
+
+// Codex stores function arguments as a JSON string inside its rollout record.
+func codexArgumentsRanAbort(arguments string) bool {
+	var args map[string]json.RawMessage
+	if json.Unmarshal([]byte(arguments), &args) != nil {
+		return abortRan.MatchString(arguments)
+	}
+	for _, key := range []string{"command", "cmd", "argv"} {
+		var command string
+		if json.Unmarshal(args[key], &command) == nil && abortRan.MatchString(command) {
+			return true
+		}
+		var argv []string
+		if json.Unmarshal(args[key], &argv) == nil && abortRan.MatchString(strings.Join(argv, " ")) {
+			return true
+		}
+	}
+	return false
 }
 
 // markersFromPrime keeps a marker from an injected message only when the
