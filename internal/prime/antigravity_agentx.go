@@ -22,12 +22,8 @@ func init() {
 // antigravityAgent integrates Antigravity (agy / Conductor ACP) with agentx's
 // detection, session-ID, and lifecycle-phase registries.
 //
-// Deliberately does NOT implement agentx.RuntimeDetector: per agentx's 5-phase
-// detector contract, agents without RuntimeDetector run in Phase 3 (after
-// explicit AGENT_ENV overrides in Phase 2, and ahead of venue signals and
-// filesystem folder hints like .codex/ in Phases 4-5). Detect checks ONLY
-// Antigravity's own process markers (ANTIGRAVITY_AGENT,
-// ANTIGRAVITY_CONVERSATION_ID) — never folders or PATH.
+// Keep this out of agentx's first detection phase so inherited Antigravity
+// markers alone cannot override an explicit AGENT_ENV for another host.
 type antigravityAgent struct{}
 
 var (
@@ -40,11 +36,16 @@ func (a *antigravityAgent) Name() string           { return "Antigravity" }
 func (a *antigravityAgent) URL() string            { return "https://antigravity.google" }
 func (a *antigravityAgent) Role() agentx.AgentRole { return agentx.RoleAgent }
 
+// HasAntigravityRuntime checks process markers independently of AGENT_ENV.
+func HasAntigravityRuntime(env agentx.Environment) bool {
+	return env.GetEnv("ANTIGRAVITY_AGENT") != "" || env.GetEnv("ANTIGRAVITY_CONVERSATION_ID") != ""
+}
+
 func (a *antigravityAgent) Detect(_ context.Context, env agentx.Environment) (bool, error) {
 	if env == nil {
 		return false, nil
 	}
-	if env.GetEnv("ANTIGRAVITY_AGENT") != "" || env.GetEnv("ANTIGRAVITY_CONVERSATION_ID") != "" {
+	if HasAntigravityRuntime(env) {
 		return true, nil
 	}
 	switch strings.ToLower(strings.TrimSpace(env.GetEnv("AGENT_ENV"))) {

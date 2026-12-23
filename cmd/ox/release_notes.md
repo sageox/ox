@@ -10,8 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `ox plan enrich --topic` no longer creates a blank draft or clears an existing plan when you use `--text` or `--persist`.
+- **Antigravity sessions record even when Conductor inherits Claude Code settings.** Previously, ox could look for the conversation in Claude Code and save an empty recording.
+- `ox session import` can recover sessions after Git removes a linked worktree when ox can verify where you worked. Sessions that also used another repository stay excluded.
 
-## [0.30.4] - 2026-12-20
+## [0.30.4] - 2026-12-21
 
 Long Claude Code sessions are captured end to end again: changing directory no longer stops capture, and another project's work stays out of your Ledger.
 
@@ -27,6 +29,7 @@ Long Claude Code sessions are captured end to end again: changing directory no l
 - **One bad session no longer blocks the rest** — `ox doctor --fix` commits every pending Ledger session it can, and holds back only the ones that fail a check or whose stored content never reached the Ledger, naming them. Before, one bad session held back every other session's upload.
 - **Prose that closes an empty assignment is not a credential** — a summary line such as "(dropped `?room_token=`)" no longer reads as a secret and blocks publication. A real value after the name is still refused.
 - **Attest runs with large screenshots publish every time** — `ox attest publish` no longer refuses a clean run at random because a screenshot's image data happened to look like a credential. Text stored inside an image, including compressed text, is now checked.
+- **Notes sent with `ox murmur` are no longer lost, and deleted ones stay deleted** — every note is saved before `ox murmur` reports success, so one that can't be sent yet publishes on a later sync instead of disappearing. A note still waiting 24 hours after it was written expires. `ox murmur delete` also removes copies still waiting to send.
 
 ## [0.30.3] - 2026-12-18
 

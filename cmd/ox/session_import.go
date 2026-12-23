@@ -807,7 +807,7 @@ func planImport(ctx context.Context, opts importOptions, env *importEnv) ([]*imp
 			Guidance: "It lists sessions a coworker aborted on this machine. Run ox doctor to repair it; the repair keeps every session it names. " +
 				"Never delete the file to proceed: that offers those sessions for upload again."}
 	}
-	sessions, err := discoverImportSessions(opts, scope, &ignored)
+	sessions, err := discoverImportSessions(opts, scope, idx.workspaces, &ignored)
 	if err != nil {
 		return nil, ignored, &importFailure{Code: importErrNativeUnreadable, Message: err.Error()}
 	}
@@ -926,7 +926,7 @@ func isImportDir(path string) bool {
 
 // discoverImportSessions reads every native store and keeps this repo's
 // sessions, one per native session: the longest of any duplicate copies.
-func discoverImportSessions(opts importOptions, scope *nativeimport.Scope, ignored *importIgnored) ([]discoveredSession, error) {
+func discoverImportSessions(opts importOptions, scope *nativeimport.Scope, workspaces map[string][]string, ignored *importIgnored) ([]discoveredSession, error) {
 	type nativeFile struct {
 		agent nativeimport.Agent
 		path  string
@@ -1002,9 +1002,9 @@ func discoverImportSessions(opts importOptions, scope *nativeimport.Scope, ignor
 		problem := ""
 		var membership nativeimport.Membership
 		if s.Agent == nativeimport.AgentAntigravity {
-			membership = scope.ClassifyStrict(s.CWDs)
+			membership = scope.ClassifyStrict(s.CWDs, workspaces[s.NativeID]...)
 		} else {
-			membership = scope.Classify(s.CWDs)
+			membership = scope.Classify(s.CWDs, workspaces[s.NativeID]...)
 		}
 		switch membership {
 		case nativeimport.OtherRepo:
