@@ -309,3 +309,18 @@ func TestAmpCheck_BlockWithoutPluginIsRemovable(t *testing.T) {
 		})
 	}
 }
+
+// TestAmpCheck_NoHomeDirectory: with no home there is nowhere Amp could load
+// the plugin from.
+// Failure prevented: check calling Amp ready on a machine that cannot record.
+func TestAmpCheck_NoHomeDirectory(t *testing.T) {
+	setHome(t, "")
+	unsetEnv(t, "XDG_CONFIG_HOME")
+	repo := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "AGENTS.md"), []byte(ampPrimeBlock), 0o644))
+
+	status, err := handleCheckHooks(adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"})
+	require.NoError(t, err)
+	assert.False(t, status.Installed)
+	assert.True(t, status.HasOwnedHooks)
+}

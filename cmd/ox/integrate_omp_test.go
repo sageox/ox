@@ -69,3 +69,24 @@ func TestUninstallAllIntegrationsSkipsMissingOMPAdapter(t *testing.T) {
 	_, err := os.Stat(marker)
 	require.ErrorIs(t, err, os.ErrNotExist, "--all must continue when the OMP adapter is unavailable")
 }
+
+// TestUninstallAmpSaysPluginStays: the plugin serves every repository, so
+// uninstall keeps it and `ox integrate list` can still show Amp.
+// Failure prevented: a person reading that ✓ as an uninstall that did nothing.
+func TestUninstallAmpSaysPluginStays(t *testing.T) {
+	repoRoot := setupUninstallAllTest(t, map[string]string{"amp": ".amp"})
+	marker := filepath.Join(repoRoot, ".amp", "hooks.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(marker), 0o755))
+	require.NoError(t, os.WriteFile(marker, []byte("{}\n"), 0o644))
+
+	origAmp, origUser := integrateAmpFlag, integrateUserFlag
+	t.Cleanup(func() { integrateAmpFlag, integrateUserFlag = origAmp, origUser })
+	integrateAmpFlag, integrateUserFlag = true, false
+
+	var err error
+	out := captureStdoutForPlanCLI(t, func() { err = runIntegrateUninstall(integrateUninstallCmd, nil) })
+	require.NoError(t, err)
+	require.Contains(t, out, "The ox-bridge plugin stays")
+	_, err = os.Stat(marker)
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
