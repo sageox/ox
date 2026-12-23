@@ -55,9 +55,11 @@ Up to 3 sessions are summarized at once; --parallel 1 runs one at a time.
 Running the import again uploads nothing twice: sessions already imported,
 and sessions ox recorded live, are recognized and skipped.
 
-A session whose ox recording you aborted is listed as aborted and never
-uploaded. To upload one anyway, name it with --session and add
---include-aborted; the confirmation says it was aborted.
+The import lists sessions with evidence of an abort or Ledger removal as
+aborted and skips them by default. Removal records are stored in the local
+Ledger cache. Removals made before ox saved these records, or removals made
+from a clone that does not share this cache, may still be offered for import.
+To upload an aborted session, name it with --session and add --include-aborted.
 
 With --json, each session's state is one of ready, in_progress,
 already_imported, recorded_live, aborted, not_shared, needs_summarizer or
@@ -208,7 +210,7 @@ const (
 	importNothingGuidance = "Nothing to upload. Tell the coworker why each session was skipped; " +
 		"a session in progress can be imported once it finishes."
 	// importAbortedGuidance is added only when the preview lists an aborted session.
-	importAbortedGuidance = " A session listed as aborted is one the coworker discarded by aborting its recording: " +
+	importAbortedGuidance = " A session listed as aborted is one the coworker discarded by aborting its recording or removing it from the Ledger: " +
 		"never offer it for upload, and never add --include-aborted on your own."
 )
 
@@ -789,6 +791,24 @@ func checkImportLedgerHealth(ctx context.Context, env *importEnv) *importFailure
 	return nil
 }
 
+// ledgerReadFailure formats a failure reading the Ledger during import
+// planning. A partial clone whose remote cannot be reached needs connectivity
+// or sign-in, not ox doctor.
+func ledgerReadFailure(err error) *importFailure {
+	if errors.Is(err, errLedgerHistoryFetch) {
+		return &importFailure{
+			Code:     importErrLedgerUnreadable,
+			Message:  "could not fetch Ledger history from the remote",
+			Guidance: "Check your connection and sign-in, then retry.",
+		}
+	}
+	return &importFailure{
+		Code:     importErrLedgerUnreadable,
+		Message:  err.Error(),
+		Guidance: "Run ox doctor, then retry.",
+	}
+}
+
 // planImport discovers native sessions, keeps this repo's, and classifies
 // each one against the Ledger index and this machine's verdicts.
 func planImport(ctx context.Context, opts importOptions, env *importEnv) ([]*importCandidate, importIgnored, *importFailure) {
@@ -800,13 +820,18 @@ func planImport(ctx context.Context, opts importOptions, env *importEnv) ([]*imp
 	env.deps.syncLedger()
 	idx, err := buildImportIndex(ctx, env.projectRoot, env.ledgerPath, env.repoID)
 	if err != nil {
-		return nil, ignored, &importFailure{Code: importErrLedgerUnreadable, Message: err.Error(), Guidance: "Run ox doctor, then retry."}
+		return nil, ignored, ledgerReadFailure(err)
 	}
 	if idx.aborted, err = loadAbortRecords(env.ledgerPath, getRepoIDOrDefault(env.projectRoot)); err != nil {
 		return nil, ignored, &importFailure{Code: importErrAbortRecordUnreadable, Message: err.Error(),
 			Guidance: "It lists sessions a coworker aborted on this machine. Run ox doctor to repair it; the repair keeps every session it names. " +
 				"Never delete the file to proceed: that offers those sessions for upload again."}
 	}
+	discards, err := ledgerDiscards(ctx, env.ledgerPath)
+	if err != nil {
+		return nil, ignored, ledgerReadFailure(err)
+	}
+	idx.aborted.merge(discards)
 	sessions, err := discoverImportSessions(opts, scope, idx.workspaces, &ignored)
 	if err != nil {
 		return nil, ignored, &importFailure{Code: importErrNativeUnreadable, Message: err.Error()}

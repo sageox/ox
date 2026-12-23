@@ -464,26 +464,55 @@ func readLedgerMetas(ctx context.Context, ledgerPath string, names []string) (ma
 	if len(names) == 0 {
 		return out, nil
 	}
-	var input bytes.Buffer
-	for _, name := range names {
-		fmt.Fprintf(&input, "HEAD:sessions/%s/meta.json\n", name)
+	objects := make([]string, len(names))
+	for i, name := range names {
+		objects[i] = "HEAD:sessions/" + name + "/meta.json"
 	}
-	cmd := exec.CommandContext(ctx, "git", "-C", ledgerPath, "cat-file", "--batch")
+	metas, err := catFileMetas(ctx, ledgerPath, objects)
+	if err != nil {
+		return nil, err
+	}
+	for i, name := range names {
+		if meta, found := metas[i]; found {
+			out[name] = meta
+		}
+	}
+	return out, nil
+}
+
+// errLedgerHistoryFetch reports that git could not fetch a Ledger object from
+// its remote (for example a blobless clone whose promisor remote is unreachable
+// or rejected credentials).
+var errLedgerHistoryFetch = errors.New("could not fetch Ledger history")
+
+// catFileMetas reads each meta.json object in one git cat-file process. A
+// missing object is absent from the result; an unreadable one maps to nil.
+func catFileMetas(ctx context.Context, ledgerPath string, objects []string) (map[int]*lfs.SessionMeta, error) {
+	out := map[int]*lfs.SessionMeta{}
+	var input bytes.Buffer
+	for _, object := range objects {
+		fmt.Fprintln(&input, object)
+	}
+	args := append([]string{"-C", ledgerPath}, gitutil.GitHTTPTimeoutFlags()...)
+	args = append(args, "cat-file", "--batch")
+	cmd := gitutil.NewNetworkCmd(ctx, args...)
 	cmd.Stdin = &input
 	stdout, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("read Ledger metas: %w", err)
+		return nil, classifyCatFileError(err)
 	}
 	rd := bufio.NewReader(bytes.NewReader(stdout))
-	for _, name := range names {
+	for i := range objects {
 		header, err := rd.ReadString('\n')
 		if err != nil {
 			return nil, fmt.Errorf("read Ledger metas: %w", err)
 		}
-		fields := strings.Fields(header)
-		if len(fields) == 2 && fields[1] == "missing" {
+		// A missing object echoes the requested name, which may hold spaces;
+		// a found one ends with its numeric size, never "missing".
+		if strings.HasSuffix(strings.TrimRight(header, "\n"), " missing") {
 			continue
 		}
+		fields := strings.Fields(header)
 		if len(fields) != 3 {
 			return nil, fmt.Errorf("read Ledger metas: unexpected %q", strings.TrimSpace(header))
 		}
@@ -497,10 +526,114 @@ func readLedgerMetas(ctx context.Context, ledgerPath string, names []string) (ma
 		}
 		var meta lfs.SessionMeta
 		if json.Unmarshal(blob[:size], &meta) != nil {
-			out[name] = nil
+			out[i] = nil
 			continue
 		}
-		out[name] = &meta
+		out[i] = &meta
+	}
+	return out, nil
+}
+
+// classifyCatFileError distinguishes a failed promisor fetch on a partial
+// clone from a damaged local Ledger so import can point the coworker at their
+// connection and sign-in instead of ox doctor.
+func classifyCatFileError(err error) error {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		stderr := gitutil.SanitizeOutput(strings.TrimSpace(string(exitErr.Stderr)))
+		if isPromisorFetchError(stderr) {
+			return fmt.Errorf("%w: %s", errLedgerHistoryFetch, stderr)
+		}
+		if stderr != "" {
+			return fmt.Errorf("read Ledger metas: %s: %w", stderr, err)
+		}
+	}
+	return fmt.Errorf("read Ledger metas: %w", err)
+}
+
+func isPromisorFetchError(stderr string) bool {
+	lower := strings.ToLower(stderr)
+	for _, marker := range []string{
+		"promisor remote",
+		"could not read from remote repository",
+		"unable to access",
+		"authentication failed",
+		"terminal prompts disabled",
+		"remote did not send all necessary objects",
+		"the remote end hung up unexpectedly",
+		"could not read username",
+		"could not read password",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// ledgerDiscards reads the recordings an older ox aborted from the Ledger's
+// history: abort removes a published draft placeholder with a
+// "session-draft: discard <name>" commit, and the placeholder's meta.json in
+// the commit's parent names the recording's ses_ ID. An ox that kept no
+// abort record still left that commit, so the import can honor the abort.
+// A meta that history no longer holds, as in a shallow clone, is skipped.
+func ledgerDiscards(ctx context.Context, ledgerPath string) (*abortedSessions, error) {
+	out := newAbortedSessions()
+	if ledgerPath == "" || !ledgerHasHead(ctx, ledgerPath) {
+		return out, nil
+	}
+	const prefix = "session-draft: discard "
+	log, err := gitutil.RunGit(ctx, ledgerPath, "log", "--format=%H %cI %s", "--fixed-strings", "--grep="+prefix)
+	if err != nil {
+		return nil, fmt.Errorf("read Ledger history: %w", err)
+	}
+	type discard struct {
+		name string
+		at   time.Time
+	}
+	var discards []discard
+	var objects []string
+	for _, line := range strings.Split(log, "\n") {
+		fields := strings.SplitN(strings.TrimSpace(line), " ", 3)
+		if len(fields) != 3 || !strings.HasPrefix(fields[2], prefix) {
+			continue
+		}
+		name := strings.TrimPrefix(fields[2], prefix)
+		at, err := time.Parse(time.RFC3339, fields[1])
+		if err != nil || session.ValidateDraftSessionName(name) != nil {
+			continue
+		}
+		discards = append(discards, discard{name: name, at: at.UTC()})
+		objects = append(objects, fields[0]+"^:sessions/"+name+"/meta.json")
+	}
+	if len(objects) == 0 {
+		return out, nil
+	}
+	metas, err := catFileMetas(ctx, ledgerPath, objects)
+	if err != nil {
+		return nil, err
+	}
+	for i, d := range discards {
+		meta := metas[i]
+		if meta == nil {
+			continue
+		}
+		entry := abortedSession{Recording: d.name, AbortedAt: d.at}
+		if _, ok := out.Names[d.name]; !ok {
+			out.Names[d.name] = entry
+		}
+		if id := meta.EffectiveSessionID(); id != "" {
+			if _, ok := out.Recordings[id]; !ok {
+				out.Recordings[id] = entry
+			}
+		}
+		for _, n := range nativeSessionsOfMeta(meta) {
+			if _, ok := out.Sessions[n.id]; !ok {
+				native := entry
+				native.Agent = n.agent
+				out.Sessions[n.id] = native
+			}
+		}
 	}
 	return out, nil
 }
@@ -554,14 +687,20 @@ func (idx *importIndex) classify(s nativeimport.Session, now time.Time) (importS
 		return stateRecordedLive, existing
 	}
 	if a, ok := idx.abortedMatch(s); ok {
+		if a.Removed {
+			return stateAborted, "you removed it from the Ledger on " + a.AbortedAt.Local().Format("2006-01-02")
+		}
 		return stateAborted, "you aborted its recording on " + a.AbortedAt.Local().Format("2006-01-02")
 	}
 	return stateReady, ""
 }
 
 // abortedMatch recognizes a session the coworker discarded by aborting a
-// recording of it: by its native ID, or by the aborted recording's link in
-// its transcript. It runs after the checks that say what the Ledger already
+// recording of it: by its native ID, by the aborted recording's link in its
+// transcript (its ses_ link, or the name link an older ox wrote, as
+// markerMatch reads them), or by ox's own abort result for one of its
+// recordings, which an ox that kept no record still wrote into the
+// transcript. It runs after the checks that say what the Ledger already
 // holds, and matches the native ID alone, so an agent spelled differently by
 // another recording can never reopen a discarded session.
 func (idx *importIndex) abortedMatch(s nativeimport.Session) (abortedSession, bool) {
@@ -572,6 +711,12 @@ func (idx *importIndex) abortedMatch(s nativeimport.Session) (abortedSession, bo
 		if a, ok := idx.aborted.Recordings[m.SessionID()]; ok && m.SessionID() != "" {
 			return a, true
 		}
+		if a, ok := idx.aborted.Names[m.SessionName()]; ok && m.SessionName() != "" {
+			return a, true
+		}
+	}
+	if a, ok := s.AbortedRecording(); ok {
+		return abortedSession{Recording: a.SessionName, AbortedAt: a.At}, true
 	}
 	return abortedSession{}, false
 }
