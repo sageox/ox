@@ -274,16 +274,18 @@ func recordDiscardedSessions(path string, entry abortedSession, sessionID string
 
 // rememberRemoval records a Ledger session the coworker is removing, so the
 // import does not offer its native sessions again. It reads the session's
-// meta.json, so it runs before the removal deletes it.
+// meta.json when present and falls back to recording the session name alone
+// for older sessions without meta.json, so it runs before the removal deletes
+// the directory.
 func rememberRemoval(ledgerPath, name string) (abortRecordKeys, error) {
+	entry := abortedSession{Recording: name, AbortedAt: time.Now().UTC(), Removed: true}
 	meta, err := lfs.ReadSessionMeta(filepath.Join(ledgerPath, "sessions", name))
 	if errors.Is(err, fs.ErrNotExist) {
-		return abortRecordKeys{}, nil // nothing names its native sessions
+		return recordDiscardedSessions(abortedSessionsPath(ledgerPath), entry, "", nil)
 	}
 	if err != nil {
 		return abortRecordKeys{}, err
 	}
-	entry := abortedSession{Recording: name, AbortedAt: time.Now().UTC(), Removed: true}
 	return recordDiscardedSessions(abortedSessionsPath(ledgerPath), entry, meta.EffectiveSessionID(), nativeSessionsOfMeta(meta))
 }
 

@@ -480,6 +480,11 @@ func readLedgerMetas(ctx context.Context, ledgerPath string, names []string) (ma
 	return out, nil
 }
 
+// errLedgerHistoryFetch reports that git could not fetch a Ledger object from
+// its remote (for example a blobless clone whose promisor remote is unreachable
+// or rejected credentials).
+var errLedgerHistoryFetch = errors.New("could not fetch Ledger history")
+
 // catFileMetas reads each meta.json object in one git cat-file process. A
 // missing object is absent from the result; an unreadable one maps to nil.
 func catFileMetas(ctx context.Context, ledgerPath string, objects []string) (map[int]*lfs.SessionMeta, error) {
@@ -488,11 +493,14 @@ func catFileMetas(ctx context.Context, ledgerPath string, objects []string) (map
 	for _, object := range objects {
 		fmt.Fprintln(&input, object)
 	}
-	cmd := exec.CommandContext(ctx, "git", "-C", ledgerPath, "cat-file", "--batch")
+	args := append([]string{"-C", ledgerPath}, gitutil.GitHTTPTimeoutFlags()...)
+	args = append(args, "cat-file", "--batch")
+	cmd := gitutil.NewNetworkCmd(ctx, args...)
+	cmd.Dir = ledgerPath
 	cmd.Stdin = &input
 	stdout, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("read Ledger metas: %w", err)
+		return nil, classifyCatFileError(err)
 	}
 	rd := bufio.NewReader(bytes.NewReader(stdout))
 	for i := range objects {
@@ -525,6 +533,43 @@ func catFileMetas(ctx context.Context, ledgerPath string, objects []string) (map
 		out[i] = &meta
 	}
 	return out, nil
+}
+
+// classifyCatFileError distinguishes a failed promisor fetch on a partial
+// clone from a damaged local Ledger so import can point the coworker at their
+// connection and sign-in instead of ox doctor.
+func classifyCatFileError(err error) error {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		stderr := gitutil.SanitizeOutput(strings.TrimSpace(string(exitErr.Stderr)))
+		if isPromisorFetchError(stderr) {
+			return fmt.Errorf("%w: %s", errLedgerHistoryFetch, stderr)
+		}
+		if stderr != "" {
+			return fmt.Errorf("read Ledger metas: %s: %w", stderr, err)
+		}
+	}
+	return fmt.Errorf("read Ledger metas: %w", err)
+}
+
+func isPromisorFetchError(stderr string) bool {
+	lower := strings.ToLower(stderr)
+	for _, marker := range []string{
+		"promisor remote",
+		"could not read from remote repository",
+		"unable to access",
+		"authentication failed",
+		"terminal prompts disabled",
+		"remote did not send all necessary objects",
+		"the remote end hung up unexpectedly",
+		"could not read username",
+		"could not read password",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // ledgerDiscards reads the recordings an older ox aborted from the Ledger's

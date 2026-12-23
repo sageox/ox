@@ -791,6 +791,24 @@ func checkImportLedgerHealth(ctx context.Context, env *importEnv) *importFailure
 	return nil
 }
 
+// ledgerReadFailure formats a failure reading the Ledger during import
+// planning. A partial clone whose remote cannot be reached needs connectivity
+// or sign-in, not ox doctor.
+func ledgerReadFailure(err error) *importFailure {
+	if errors.Is(err, errLedgerHistoryFetch) {
+		return &importFailure{
+			Code:     importErrLedgerUnreadable,
+			Message:  "could not fetch Ledger history from the remote",
+			Guidance: "Check your connection and sign-in, then retry.",
+		}
+	}
+	return &importFailure{
+		Code:     importErrLedgerUnreadable,
+		Message:  err.Error(),
+		Guidance: "Run ox doctor, then retry.",
+	}
+}
+
 // planImport discovers native sessions, keeps this repo's, and classifies
 // each one against the Ledger index and this machine's verdicts.
 func planImport(ctx context.Context, opts importOptions, env *importEnv) ([]*importCandidate, importIgnored, *importFailure) {
@@ -802,7 +820,7 @@ func planImport(ctx context.Context, opts importOptions, env *importEnv) ([]*imp
 	env.deps.syncLedger()
 	idx, err := buildImportIndex(ctx, env.projectRoot, env.ledgerPath, env.repoID)
 	if err != nil {
-		return nil, ignored, &importFailure{Code: importErrLedgerUnreadable, Message: err.Error(), Guidance: "Run ox doctor, then retry."}
+		return nil, ignored, ledgerReadFailure(err)
 	}
 	if idx.aborted, err = loadAbortRecords(env.ledgerPath, getRepoIDOrDefault(env.projectRoot)); err != nil {
 		return nil, ignored, &importFailure{Code: importErrAbortRecordUnreadable, Message: err.Error(),
@@ -811,7 +829,7 @@ func planImport(ctx context.Context, opts importOptions, env *importEnv) ([]*imp
 	}
 	discards, err := ledgerDiscards(ctx, env.ledgerPath)
 	if err != nil {
-		return nil, ignored, &importFailure{Code: importErrLedgerUnreadable, Message: err.Error(), Guidance: "Run ox doctor, then retry."}
+		return nil, ignored, ledgerReadFailure(err)
 	}
 	idx.aborted.merge(discards)
 	sessions, err := discoverImportSessions(opts, scope, idx.workspaces, &ignored)

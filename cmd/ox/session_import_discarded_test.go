@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -438,4 +440,125 @@ func TestOverlappingAbortAndRemovalRollback(t *testing.T) {
 			}
 		})
 	}
+}
+
+// ox clones the Ledger with --filter=blob:none, so a discarded placeholder's
+// old meta.json is often not on disk. When git cannot reach the remote to fetch
+// it, the import must still refuse rather than offer what may have been
+// discarded, and its message and guidance must point at connectivity and
+// sign-in rather than ox doctor.
+//
+// Failure prevented: planning stops with "read Ledger metas: exit status 128"
+// and advises "Run ox doctor, then retry."
+func TestImportE2E_PartialCloneUnreachableRemoteRefusesWithFetchGuidance(t *testing.T) {
+	f, _ := newAbortFixture(t)
+	cfg = &config.Config{}
+	name := "2026-10-19T09-00-devon-OxPart"
+	f.publish(t, name, config.DraftPublishTurn)
+	f.draftLedgerFixture.push(t)
+	f.add(t, pastSession{agent: nativeimport.AgentClaude, id: e2eClaudeA, start: abortStart, prompt: abortedPrompt,
+		reply: "Here is a first outline of the memo.",
+		hook:  `<session-context agent_id="OxPart" recording="true" url="https://sageox.ai/c/` + draftTestSessionID + `">`})
+
+	res, err := deleteDraftFromLedger(f.ledgerPath, name)
+	require.NoError(t, err)
+	require.True(t, res.Deleted)
+	runGit(t, f.ledgerPath, "push")
+	require.Contains(t, runGit(t, f.barePath, "log", "-1", "--format=%s"), "session-draft: discard "+name)
+
+	// Clone the bare Ledger as a blobless partial clone so the discarded
+	// placeholder's historical meta.json is not on disk.
+	runGit(t, f.barePath, "config", "uploadpack.allowfilter", "true")
+	partialLedger := filepath.Join(t.TempDir(), "partial-ledger")
+	runGit(t, t.TempDir(), "clone", "-q", "--filter=blob:none", "file://"+f.barePath, partialLedger)
+	require.Equal(t, "true", runGit(t, partialLedger, "config", "--get", "remote.origin.promisor"))
+
+	// Make the promisor remote unreachable: git cat-file will fail trying to
+	// lazy-fetch the discarded placeholder's meta.json.
+	unreachable := filepath.Join(t.TempDir(), "unreachable.git")
+	runGit(t, partialLedger, "remote", "set-url", "origin", "file://"+unreachable)
+
+	remoteHead := runGit(t, f.barePath, "rev-parse", "HEAD")
+	refused := f.runOn(t, partialLedger, importOptions{yes: true, jsonOut: true, agentCtx: true})
+	require.Error(t, refused.err, "must refuse to continue when discarded history cannot be fetched")
+
+	var payload struct {
+		Status   string `json:"status"`
+		Error    string `json:"error"`
+		Message  string `json:"message"`
+		Guidance string `json:"guidance"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(refused.out), &payload), refused.out)
+	assert.Equal(t, "refused", payload.Status)
+	assert.Equal(t, importErrLedgerUnreadable, payload.Error)
+	assert.Contains(t, payload.Message, "fetch Ledger history")
+	assert.NotContains(t, payload.Message, "exit status 128")
+	assert.Contains(t, payload.Guidance, "connection")
+	assert.Contains(t, payload.Guidance, "sign-in")
+	assert.NotContains(t, payload.Guidance, "ox doctor")
+	assert.Zero(t, f.summarizer.calls(), "nothing may be summarized when refusal stops planning")
+	assert.Zero(t, f.store.count(), "nothing may be uploaded when refusal stops planning")
+	assert.Equal(t, remoteHead, runGit(t, f.barePath, "rev-parse", "HEAD"))
+
+	// Once the remote is reachable again, the same partial clone fetches the
+	// historical meta.json on demand and holds the discarded session back.
+	runGit(t, partialLedger, "remote", "set-url", "origin", "file://"+f.barePath)
+	preview := f.runOn(t, partialLedger, importOptions{dryRun: true, jsonOut: true, agentCtx: true})
+	require.NoError(t, preview.err, preview.out)
+	held := preview.session(t, e2eClaudeA)
+	assert.Equal(t, "aborted", held.State)
+	assert.Regexp(t, `^you aborted its recording on \d{4}-\d{2}-\d{2}$`, held.Reason)
+	assert.Equal(t, "ready", preview.session(t, e2eCodexA).State)
+}
+
+// Riley removed an older Ledger session whose directory had no meta.json at all.
+// rememberRemoval must still record the session name so the transcript carrying
+// its marker is held back as removed rather than offered again.
+//
+// Failure prevented: removing a session without meta.json records nothing, so
+// the import lists the removed conversation as ready and uploads it again.
+func TestImportE2E_RemovedSessionWithoutMetaIsNotOfferedAgain(t *testing.T) {
+	f := newImportFixture(t)
+	t.Chdir(f.projectRoot)
+	cfg = &config.Config{}
+	recorded := "2026-04-01T10-00-riley-OxOLD4"
+	dir := filepath.Join(f.ledgerPath, "sessions", recorded)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "raw.jsonl"), []byte("{\"type\":\"user\"}\n"), 0o644))
+	runGit(t, f.ledgerPath, "add", "sessions/"+recorded)
+	runGit(t, f.ledgerPath, "commit", "--no-verify", "-m", "session: "+recorded)
+	runGit(t, f.ledgerPath, "push")
+
+	start := time.Date(2026, 4, 1, 9, 58, 0, 0, time.UTC)
+	f.add(t, pastSession{agent: nativeimport.AgentClaude, id: e2eClaudeB, start: start, prompt: pushPrompt, reply: "Tuned the backoff.",
+		hook: `<session-context agent_id="OxOLD4" recording="true" url="https://sageox.ai/repo/` + e2eRepoID + `/sessions/` + recorded + `/view">`})
+	f.add(t, pastSession{agent: nativeimport.AgentClaude, id: e2eClaudeA, start: start.Add(24 * time.Hour), prompt: loginPrompt, reply: "Fixed the cookie."})
+
+	removed, err := batchDeleteSessionsFromLedger(f.ledgerPath, []string{recorded})
+	require.NoError(t, err)
+	require.Equal(t, 1, removed)
+	require.NotContains(t, remoteSessionDirs(t, f.barePath), recorded, "precondition: the removal reached the remote")
+
+	record, err := loadAbortRecords(f.ledgerPath, e2eRepoID)
+	require.NoError(t, err)
+	entry, ok := record.Names[recorded]
+	require.True(t, ok, "removal without meta.json must still record the session name")
+	assert.True(t, entry.Removed)
+
+	assertDiscardedHeld(t, f, e2eClaudeB, e2eClaudeA, `^you removed it from the Ledger on \d{4}-\d{2}-\d{2}$`)
+	assert.Zero(t, f.store.holding(pushPrompt), "the removed conversation's transcript is never uploaded")
+}
+
+func TestLedgerReadFailure_LocalErrorKeepsDoctorGuidance(t *testing.T) {
+	f := ledgerReadFailure(errors.New("read Ledger metas: fatal: loose object corrupt"))
+	assert.Equal(t, importErrLedgerUnreadable, f.Code)
+	assert.Contains(t, f.Message, "loose object corrupt")
+	assert.Equal(t, "Run ox doctor, then retry.", f.Guidance)
+
+	fetch := ledgerReadFailure(fmt.Errorf("%w: fatal: could not fetch abc from promisor remote", errLedgerHistoryFetch))
+	assert.Equal(t, importErrLedgerUnreadable, fetch.Code)
+	assert.Contains(t, fetch.Message, "fetch Ledger history")
+	assert.Contains(t, fetch.Guidance, "connection")
+	assert.Contains(t, fetch.Guidance, "sign-in")
+	assert.NotContains(t, fetch.Guidance, "ox doctor")
 }
