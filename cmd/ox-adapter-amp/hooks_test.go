@@ -186,3 +186,95 @@ func TestAmpUninstall_PreservesUserBridgePlugin(t *testing.T) {
 	require.NoError(t, err)
 	assert.FileExists(t, bridge, "user-global bridge plugin must survive project uninstall")
 }
+
+// TestAmpHooks_InstallCheckAndDiagnoseAgree covers sageox/ox#2408: Amp is ready
+// when AGENTS.md carries any prime instruction AND the bridge plugin exists.
+// Failures prevented: a ready repository reported as not installed until a
+// redundant block lands in the tracked AGENTS.md, and a committed block with no
+// plugin reported as installed although no session can be recorded.
+func TestAmpHooks_InstallCheckAndDiagnoseAgree(t *testing.T) {
+	// spelled out: the constant lives in package main of cmd/ox
+	universal := "# Agents\n\n<!-- ox:prime --> Run SageOx `ox agent prime` on session start\n"
+	legacy := ampLegacyPrimeMarkerStart + "\nold block\n" + ampLegacyPrimeMarkerEnd + "\n"
+
+	tests := []struct {
+		name            string
+		agents          string
+		plugin          bool
+		installedBefore bool
+		hooksMissing    bool // diagnose raises amp:hooks-missing before install
+		installAddsAmp  bool
+	}{
+		{name: "universal line with plugin", agents: universal, plugin: true, installedBefore: true},
+		{name: "universal line without plugin", agents: universal},
+		{name: "Amp block with plugin", agents: ampPrimeBlock + "\n", plugin: true, installedBefore: true},
+		{name: "Amp block without plugin", agents: ampPrimeBlock + "\n"},
+		{name: "pre-#527 block with plugin", agents: legacy, plugin: true, installedBefore: true},
+		{name: "no prime instruction with plugin", agents: "# Agents\n", plugin: true, hooksMissing: true, installAddsAmp: true},
+		{name: "no prime instruction without plugin", agents: "# Agents\n", hooksMissing: true, installAddsAmp: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home, repo := t.TempDir(), t.TempDir()
+			setHome(t, home)
+			unsetEnv(t, "XDG_CONFIG_HOME")
+			agentsPath := filepath.Join(repo, "AGENTS.md")
+			require.NoError(t, os.WriteFile(agentsPath, []byte(tt.agents), 0o644))
+			if tt.plugin {
+				seedPlugin(t, pluginUnder(filepath.Join(home, ".config")))
+			}
+			params := adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"}
+
+			status, err := handleCheckHooks(params)
+			require.NoError(t, err)
+			assert.Equal(t, tt.installedBefore, status.Installed, "check before install")
+			assert.Equal(t, tt.hooksMissing, hasIssue(t, repo, "amp:hooks-missing"), "diagnose before install")
+
+			// twice: doctor --fix reruns install, and must not grow the file
+			for range 2 {
+				_, err = handleInstallHooks(params)
+				require.NoError(t, err)
+			}
+			got, err := os.ReadFile(agentsPath)
+			require.NoError(t, err)
+			if tt.installAddsAmp {
+				assert.Equal(t, 1, strings.Count(string(got), ampPrimeMarkerStart))
+			} else {
+				assert.Equal(t, tt.agents, string(got), "install must leave a primed AGENTS.md alone")
+			}
+
+			status, err = handleCheckHooks(params)
+			require.NoError(t, err)
+			assert.True(t, status.Installed, "check after install")
+			assert.False(t, hasIssue(t, repo, "amp:hooks-missing"), "diagnose after install")
+		})
+	}
+}
+
+func hasIssue(t *testing.T, repo, slug string) bool {
+	t.Helper()
+	res, err := handleDiagnose(adapterprotocol.DiagnoseParams{RepoRoot: repo, Scope: "project"})
+	require.NoError(t, err)
+	for _, issue := range res.Issues {
+		if issue.Slug == slug {
+			return true
+		}
+	}
+	return false
+}
+
+// TestAmpCheck_PluginPathIsDirectory: Amp cannot load a directory.
+// Failure prevented: check calling Amp ready while diagnose reports the same
+// path as unreadable.
+func TestAmpCheck_PluginPathIsDirectory(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	setHome(t, home)
+	unsetEnv(t, "XDG_CONFIG_HOME")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "AGENTS.md"), []byte(ampPrimeBlock), 0o644))
+	require.NoError(t, os.MkdirAll(pluginUnder(filepath.Join(home, ".config")), 0o755))
+
+	status, err := handleCheckHooks(adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"})
+	require.NoError(t, err)
+	assert.False(t, status.Installed)
+}

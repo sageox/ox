@@ -153,8 +153,10 @@ ox integrate install --amp
 ```
 Installs a user-scope plugin, `ox-bridge.ts`, in Amp's system plugin directory
 (`$XDG_CONFIG_HOME/amp/plugins/` when `XDG_CONFIG_HOME` is set to an absolute path,
-otherwise `~/.config/amp/plugins/`) that records the session, and an `AGENTS.md`
-marker that primes it. Amp does not persist transcripts itself, so the plugin is
+otherwise `~/.config/amp/plugins/`) that records the session. The `ox:prime` line that
+`ox init` adds to `AGENTS.md` primes it; ox adds an Amp block only when that line is
+missing. `ox integrate uninstall --amp` keeps the plugin, because every repository on
+the machine shares it. Amp does not persist transcripts itself, so the plugin is
 what makes recording possible. In an Amp orb, the plugin ends a thread's session
 before the orb pauses, and when you reply in that thread later it starts a new
 session, linked as continued from the first.
