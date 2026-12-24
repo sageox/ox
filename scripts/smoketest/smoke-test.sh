@@ -2,12 +2,17 @@
 # smoke-test.sh - Main orchestrator for ox CLI smoke tests
 # Runs core ox commands against a SageOx cloud endpoint to verify functionality.
 #
+# The run gets a temporary HOME, so it never reads or changes your own ox login,
+# settings or daemon, even if it is killed part-way.
+#
 # Required environment variables:
 #   SAGEOX_CI_PASSWORD - Password for test-ox-cli@sageox.ai account
 #
 # Optional environment variables:
 #   SAGEOX_ENDPOINT - API endpoint (default: https://test.sageox.ai)
-#   OX_BINARY - Path to ox binary (default: ox in PATH or ./bin/ox)
+#   OX_BINARY - Path to ox binary (default: ./bin/ox, else ox in PATH)
+#   SAGEOX_CI_TEAM_ID - Team for the test repos (default: the account's first team);
+#     setting it also runs the video import test
 
 set -euo pipefail
 
@@ -25,7 +30,8 @@ NC='\033[0m' # no color
 export SAGEOX_CI_EMAIL="test-ox-cli@sageox.ai"
 
 # defaults
-export SAGEOX_ENDPOINT="${SAGEOX_ENDPOINT:-https://test.sageox.ai}"
+SAGEOX_ENDPOINT="${SAGEOX_ENDPOINT:-https://test.sageox.ai}"
+export SAGEOX_ENDPOINT="${SAGEOX_ENDPOINT%/}"
 
 # find ox binary
 if [[ -n "${OX_BINARY:-}" ]]; then
@@ -71,7 +77,7 @@ run_test() {
 
     log_info "Running: $name"
 
-    if bash "$SCRIPT_DIR/$script"; then
+    if isolated bash "$SCRIPT_DIR/$script"; then
         log_pass "$name"
         return 0
     else
@@ -80,18 +86,46 @@ run_test() {
     fi
 }
 
+# isolated CMD...: run CMD with the temporary HOME and only the variables listed
+# here. A list of what to keep, not what to drop: any SAGEOX_TOKEN, agent id or
+# XDG path from your shell would point ox back at your own account and files.
+isolated() {
+    local keep=() name
+    for name in PATH TERM LANG LC_ALL SSL_CERT_FILE SSL_CERT_DIR \
+        HTTPS_PROXY HTTP_PROXY NO_PROXY ALL_PROXY https_proxy http_proxy no_proxy all_proxy \
+        SAGEOX_ENDPOINT SAGEOX_CI_EMAIL SAGEOX_CI_TEAM_ID SMOKE_TEST_TEAM SMOKE_TEST_WORKDIR OX; do
+        [[ -n "${!name:-}" ]] && keep+=("$name=${!name}")
+    done
+    # OX_GIT_CREDENTIALS_FILE also keeps ox out of the OS keychain, which a
+    # temporary HOME does not separate. GIT_CONFIG_NOSYSTEM drops the keychain
+    # credential helper that Apple's git sets for every user. OX_TRUST_ENDPOINT
+    # answers the first-login question for a SAGEOX_ENDPOINT you chose yourself.
+    env -i "${keep[@]}" \
+        HOME="$SMOKE_HOME" \
+        TMPDIR="$SMOKE_TEST_WORKDIR/tmp" \
+        XDG_CONFIG_HOME="$SMOKE_HOME/.config" \
+        XDG_DATA_HOME="$SMOKE_HOME/.local/share" \
+        XDG_CACHE_HOME="$SMOKE_HOME/.cache" \
+        XDG_STATE_HOME="$SMOKE_HOME/.local/state" \
+        OX_GIT_CREDENTIALS_FILE="$SMOKE_HOME/.config/sageox/git-credentials.json" \
+        GIT_CONFIG_NOSYSTEM=1 \
+        GIT_TERMINAL_PROMPT=0 \
+        SKIP_BROWSER=1 \
+        OX_TRUST_ENDPOINT=1 \
+        "$@"
+}
+
 cleanup() {
+    [[ -n "${SMOKE_TEST_WORKDIR:-}" && -d "$SMOKE_TEST_WORKDIR" ]] || return 0
     log_info "Cleaning up test artifacts..."
 
-    # remove temp directories created during tests
-    if [[ -n "${SMOKE_TEST_WORKDIR:-}" && -d "$SMOKE_TEST_WORKDIR" ]]; then
-        rm -rf "$SMOKE_TEST_WORKDIR"
-    fi
-
-    # remove test auth file
-    if [[ -f ~/.config/sageox/auth.json.smoke-test-backup ]]; then
-        mv ~/.config/sageox/auth.json.smoke-test-backup ~/.config/sageox/auth.json 2>/dev/null || true
-    fi
+    # ox init leaves a daemon running for each repo
+    local repo
+    for repo in "$SMOKE_TEST_WORKDIR"/*/.sageox; do
+        [[ -d "$repo" ]] || continue
+        (cd "$repo/.." && isolated "$OX" daemon stop) >/dev/null 2>&1 || true
+    done
+    rm -rf "$SMOKE_TEST_WORKDIR"
 }
 
 trap cleanup EXIT
@@ -113,20 +147,46 @@ main() {
         exit 1
     fi
 
-    # backup existing auth if present
-    if [[ -f ~/.config/sageox/auth.json ]]; then
-        cp ~/.config/sageox/auth.json ~/.config/sageox/auth.json.smoke-test-backup
+    # directly under /tmp: macOS limits a daemon socket path to 104 characters,
+    # and its default temp directory uses up half of that
+    SMOKE_TEST_WORKDIR=$(cd "$(mktemp -d /tmp/ox-smoke.XXXXXX)" && pwd -P)
+    SMOKE_HOME="$SMOKE_TEST_WORKDIR/home"
+    mkdir -p "$SMOKE_HOME/.config" "$SMOKE_TEST_WORKDIR/tmp"
+    # the tests change directory, so a relative OX_BINARY has to be resolved now
+    if [[ "$OX" == */* ]]; then
+        OX="$(cd "$(dirname "$OX")" && pwd)/$(basename "$OX")"
     fi
-
-    # create temp working directory
-    SMOKE_TEST_WORKDIR=$(mktemp -d)
-    export SMOKE_TEST_WORKDIR
-    export OX="$OX"
+    export SMOKE_TEST_WORKDIR OX
+    # out of the ox checkout, whose own .sageox config would make ox pick that
+    # project's team instead of asking for the test account's teams
+    cd "$SMOKE_TEST_WORKDIR"
     log_info "Working directory: $SMOKE_TEST_WORKDIR"
     echo ""
 
-    # run tests in order (some depend on auth being set up first)
-    run_test "Authentication" "smoke-test-auth.sh" || true
+    # every other test needs this login, and ox init would register a repo
+    # without it, so a failed sign-in ends the run. The password goes in on
+    # stdin: an argument to env would show it in the process list.
+    if ! run_test "Authentication" "smoke-test-auth.sh" < <(printf '%s\n' "$SAGEOX_CI_PASSWORD"); then
+        log_warn "Not signed in, so no other test ran"
+        exit 1
+    fi
+
+    # with no terminal to read, ox takes a question's default or fails; it can
+    # never wait for an answer nobody is there to give
+    exec </dev/null
+
+    # so ox init has to be told which team the test repos belong to
+    SMOKE_TEST_TEAM="${SAGEOX_CI_TEAM_ID:-}"
+    if [[ -z "$SMOKE_TEST_TEAM" ]]; then
+        SMOKE_TEST_TEAM=$(isolated "$OX" team list --json | jq -r '[.teams[].team_id] | sort | .[0] // empty') || true
+    fi
+    if [[ -z "$SMOKE_TEST_TEAM" ]]; then
+        log_fail "The test account has no team, so ox init cannot run. Set SAGEOX_CI_TEAM_ID"
+        exit 1
+    fi
+    export SMOKE_TEST_TEAM
+    log_info "Team: $SMOKE_TEST_TEAM"
+
     run_test "ox init" "smoke-test-init.sh" || true
     run_test "ox doctor cloud" "smoke-test-doctor.sh" || true
     run_test "ox status" "smoke-test-status.sh" || true

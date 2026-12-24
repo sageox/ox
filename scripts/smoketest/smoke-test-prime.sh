@@ -26,7 +26,7 @@ echo "Testing ox agent prime (JSON mode)..."
 # AGENT_ENV=claude-code simulates running inside a coding agent
 # this is required by agentx.RequireAgent()
 set +e
-output=$(AGENT_ENV=claude-code $OX agent prime 2>&1)
+output=$(AGENT_ENV=claude-code $OX agent prime --format json 2>&1)
 exit_code=$?
 set -e
 
