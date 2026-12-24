@@ -30,7 +30,8 @@ NC='\033[0m' # no color
 export SAGEOX_CI_EMAIL="test-ox-cli@sageox.ai"
 
 # defaults
-export SAGEOX_ENDPOINT="${SAGEOX_ENDPOINT:-https://test.sageox.ai}"
+SAGEOX_ENDPOINT="${SAGEOX_ENDPOINT:-https://test.sageox.ai}"
+export SAGEOX_ENDPOINT="${SAGEOX_ENDPOINT%/}"
 
 # find ox binary
 if [[ -n "${OX_BINARY:-}" ]]; then
@@ -90,7 +91,8 @@ run_test() {
 # XDG path from your shell would point ox back at your own account and files.
 isolated() {
     local keep=() name
-    for name in PATH TERM LANG LC_ALL SSL_CERT_FILE SSL_CERT_DIR HTTPS_PROXY HTTP_PROXY NO_PROXY \
+    for name in PATH TERM LANG LC_ALL SSL_CERT_FILE SSL_CERT_DIR \
+        HTTPS_PROXY HTTP_PROXY NO_PROXY ALL_PROXY https_proxy http_proxy no_proxy all_proxy \
         SAGEOX_ENDPOINT SAGEOX_CI_EMAIL SAGEOX_CI_TEAM_ID SMOKE_TEST_TEAM SMOKE_TEST_WORKDIR OX; do
         [[ -n "${!name:-}" ]] && keep+=("$name=${!name}")
     done
@@ -155,6 +157,9 @@ main() {
         OX="$(cd "$(dirname "$OX")" && pwd)/$(basename "$OX")"
     fi
     export SMOKE_TEST_WORKDIR OX
+    # out of the ox checkout, whose own .sageox config would make ox pick that
+    # project's team instead of asking for the test account's teams
+    cd "$SMOKE_TEST_WORKDIR"
     log_info "Working directory: $SMOKE_TEST_WORKDIR"
     echo ""
 

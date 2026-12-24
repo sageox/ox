@@ -33,7 +33,7 @@ import json, os, pathlib, sys, time, urllib.error, urllib.request
 
 root = pathlib.Path(__file__).resolve().parent
 with (root / "calls.jsonl").open("a") as log:
-    log.write(json.dumps({"args": sys.argv[1:], "env": dict(os.environ)}) + "\n")
+    log.write(json.dumps({"args": sys.argv[1:], "env": dict(os.environ), "cwd": os.getcwd()}) + "\n")
 args = sys.argv[1:]
 config = pathlib.Path(os.environ.get("XDG_CONFIG_HOME") or os.environ["HOME"] + "/.config") / "sageox"
 
@@ -201,6 +201,8 @@ class SmokeTestScriptTest(unittest.TestCase):
         calls = self.calls()
         self.assertTrue(calls)
         for call in calls:
+            # run inside the ox checkout, ox would use the checkout's own team
+            self.assertIn("/ox-smoke.", call["cwd"], call["args"])
             env = call["env"]
             self.assertNotEqual(env["HOME"], str(self.home), call["args"])
             for name in ("SAGEOX_TOKEN", "SAGEOX_AGENT_ID", "SAGEOX_CI_PASSWORD"):
