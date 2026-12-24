@@ -1905,18 +1905,16 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 			// following a recording whose owner exited and soon finalizes it, and
 			// no Amp hook refreshes the owner, so this prime takes it over. One
 			// that an older ox started waits for hooks, so it changes mode too.
+			// Never under the raw.jsonl lock: the daemon's watcher holds it for
+			// as long as it follows the thread.
 			pid := agentProcessPID()
-			// The daemon's recovery holds this lock from its owner check until the
-			// marker is gone. Without it a takeover in between is lost.
-			err := fileutil.WithFileLock(context.Background(), filepath.Join(existing.SessionPath, "raw.jsonl"), func() error {
-				return session.UpdateRecordingStateAt(existing.SessionPath, existing.SessionID, func(s *session.RecordingState) {
-					if s.StoppedAt == nil && !s.SourceRejected && pid > 0 {
-						s.ParentPID = pid
-						s.ParentStartTime = session.ParentStartTimeOf(pid)
-						s.WatchMode = "tail"
-						existing = s
-					}
-				})
+			err := session.UpdateRecordingStateAt(existing.SessionPath, existing.SessionID, func(s *session.RecordingState) {
+				if s.StoppedAt == nil && !s.SourceRejected && pid > 0 {
+					s.ParentPID = pid
+					s.ParentStartTime = session.ParentStartTimeOf(pid)
+					s.WatchMode = "tail"
+					existing = s
+				}
 			})
 			if err != nil {
 				// The daemon finalized it first. Not recording and not declined:
