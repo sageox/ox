@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sageox/ox/internal/agentinstance"
+	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/prime"
 	oxruntime "github.com/sageox/ox/internal/runtime"
 	"github.com/sageox/ox/internal/session"
@@ -536,6 +537,39 @@ func TestAgentPrime_AmpThreadContinuedInANewProcessTakesOverItsRecording(t *test
 	assert.True(t, continued.IsAgentAlive(), "the recording must name the Amp that runs the thread now")
 	assert.Equal(t, "tail", continued.WatchMode)
 	assert.Equal(t, first.StartOffset, continued.StartOffset)
+}
+
+// The daemon holds the capture lock from its last look at the owner until it
+// has cleared the marker. A prime that took the recording over in between would
+// report a recording that is about to end, and the bridge would not prime again.
+func TestAgentPrime_AmpTakeoverWaitsForTheDaemonsRecovery(t *testing.T) {
+	f := newAmpThreadFixture(t)
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: orbPrompt, At: time.Now()})
+	first := f.prime(t)
+	exited := exec.Command("true")
+	require.NoError(t, exited.Run())
+	require.NoError(t, session.UpdateRecordingStateForAgent(f.projectRoot, f.agentID, func(s *session.RecordingState) {
+		s.ParentPID, s.ParentStartTime = exited.Process.Pid, 0
+	}))
+	t.Setenv("OX_PARENT_PID", strconv.Itoa(os.Getpid()))
+
+	done := make(chan *sessionStatus, 1)
+	require.NoError(t, fileutil.WithFileLock(t.Context(), filepath.Join(first.SessionPath, "raw.jsonl"), func() error {
+		go func() {
+			done <- startSessionRecording(f.projectRoot, f.agentID, "amp", inheritedParent{}, "", orbThreadURL)
+		}()
+		select {
+		case status := <-done:
+			done <- status
+		case <-time.After(2 * time.Second): // long enough for an unlocked takeover to finish
+		}
+		return os.Remove(filepath.Join(first.SessionPath, ".recording.json"))
+	}))
+
+	status := <-done
+	require.NotNil(t, status)
+	assert.False(t, status.Recording, "the recording ended, so the bridge must prime again")
+	assert.False(t, status.Declined)
 }
 
 // The model's own prime on a laptop, where Amp's shell names no thread and the
