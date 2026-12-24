@@ -187,6 +187,57 @@ func OtherProjectRecords(path, repoRoot string, from, to int64, released bool) (
 	}
 }
 
+// OtherProjectLines is OtherProjectRecords for an Amp sidecar, where ox's own
+// plugin stamps every line with its cwd. So each line answers for itself, and
+// one without a cwd, written by an older plugin, is kept as it was before.
+func OtherProjectLines(path, repoRoot string, from, to int64, released bool) (map[int64]bool, error) {
+	rule := captureRule
+	if released {
+		rule = releaseRule
+	}
+	repoRoot, err := resolveVanished(filepath.Clean(repoRoot), false)
+	if err != nil {
+		return nil, fmt.Errorf("%w: resolve source repository root: %s", ErrUncheckable, err.Error())
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open Amp sidecar: %w", err)
+	}
+	defer func() { _ = f.Close() }() // read-only
+
+	other := make(map[string]bool) // by cwd
+	skipped := make(map[int64]bool)
+	r := bufio.NewReaderSize(io.NewSectionReader(f, from, to-from), 64<<10)
+	for at := from; ; {
+		line, readErr := r.ReadBytes('\n')
+		start := at
+		at += int64(len(line))
+		var meta struct {
+			Cwd string `json:"cwd"`
+		}
+		if json.Unmarshal(line, &meta) == nil && meta.Cwd != "" {
+			skip, judged := other[meta.Cwd]
+			if !judged {
+				verdict, err := judgeCwd(repoRoot, meta.Cwd, rule)
+				if verdict == cwdUnknown {
+					return nil, err
+				}
+				skip = verdict == cwdForeign && inOtherProject(repoRoot, meta.Cwd, rule)
+				other[meta.Cwd] = skip
+			}
+			if skip {
+				skipped[start] = true
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			return skipped, nil
+		}
+		if readErr != nil {
+			return nil, fmt.Errorf("read Amp sidecar: %w", readErr)
+		}
+	}
+}
+
 // maxStandingLookBehind bounds how far before a read cwdBefore looks for the
 // session's last place. Claude Code stamps a cwd on every turn, so it is
 // almost always the record just before; 8 MiB still reaches past a turn

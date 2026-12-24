@@ -157,7 +157,10 @@ otherwise `~/.config/amp/plugins/`) that records the session. The `ox:prime` lin
 `ox init` adds to `AGENTS.md` primes it; ox adds an Amp block only when that line is
 missing. `ox integrate uninstall --amp` keeps the plugin, because every repository on
 the machine shares it. Amp does not persist transcripts itself, so the plugin is
-what makes recording possible. In an Amp orb, the plugin ends a thread's session
+what makes recording possible. It starts the recording at a thread's first prompt in
+any repository set up for SageOx, and the ox daemon follows the thread while it runs,
+so the session is live. An ox upgrade does not replace the installed plugin: run
+`ox integrate install --amp` again to update it. In an Amp orb, the plugin ends a thread's session
 before the orb pauses, and when you reply in that thread later it starts a new
 session, linked as continued from the first.
 
