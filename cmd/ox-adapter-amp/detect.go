@@ -161,9 +161,8 @@ func diagnoseBridgePlugin(repoRoot string) []adapterprotocol.DiagnoseIssue {
 
 // diagnoseBridgeContent compares the installed plugin with the embedded one.
 // `ox upgrade` replaces only the binary, so an older ox's plugin stays in place
-// until install-hooks runs again; replacing that is safe. A file ox never
-// shipped is an edit or comes from a newer ox. It is reported without a FixArgv
-// so no doctor flag can discard the edit or downgrade the plugin.
+// until install-hooks runs again. A file ox never shipped is an edit or comes
+// from a newer ox; install-hooks leaves it alone, so there is no repair to run.
 func diagnoseBridgeContent(path string, installed []byte, fixArgv []string) []adapterprotocol.DiagnoseIssue {
 	if bytes.Equal(installed, oxBridgePluginSrc) {
 		return nil
@@ -184,9 +183,8 @@ func diagnoseBridgeContent(path string, installed []byte, fixArgv []string) []ad
 		Slug:     "amp:bridge-plugin-unrecognized",
 		Severity: "info",
 		Title:    "Amp ox-bridge plugin was edited or is from a newer ox",
-		Detail: path + " is not a version this ox knows, so ox doctor leaves it alone. " +
-			"To replace it with this ox's plugin, run the fix and restart Amp; your file is kept beside it as a .bak copy.",
-		Fix: installFix,
+		Detail:   path + " is not a version this ox knows, so ox leaves it alone.",
+		Fix:      "to use this ox's plugin instead, delete that file, run `" + installFix + "`, then restart Amp",
 	}}
 }
 

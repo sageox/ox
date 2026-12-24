@@ -33,13 +33,6 @@ func diagnoseBridge(t *testing.T, repo string) *adapterprotocol.DiagnoseIssue {
 	return bridgeIssue(t, res.Issues)
 }
 
-func keptCopies(t *testing.T, plugin string) []string {
-	t.Helper()
-	kept, err := filepath.Glob(plugin + ".*.bak")
-	require.NoError(t, err)
-	return kept
-}
-
 // TestDiagnose_OutdatedBridgeIsRefreshedByItsFix uses the plugin ox v0.8.0
 // shipped, byte for byte.
 // Failure prevented: ox doctor calling a plugin from an older ox healthy, so
@@ -61,7 +54,6 @@ func TestDiagnose_OutdatedBridgeIsRefreshedByItsFix(t *testing.T) {
 	_, err = handleInstallHooks(adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"})
 	require.NoError(t, err)
 	assert.Nil(t, diagnoseBridge(t, repo), "the fix must resolve the finding")
-	assert.Empty(t, keptCopies(t, plugin), "a file ox itself shipped needs no backup")
 
 	// outside a repository the install cannot run, so it is only shown
 	require.NoError(t, os.WriteFile(plugin, old, 0o644))
@@ -70,11 +62,11 @@ func TestDiagnose_OutdatedBridgeIsRefreshedByItsFix(t *testing.T) {
 	assert.Empty(t, issue.FixArgv)
 }
 
-// TestDiagnose_UnrecognizedBridgeIsNeverAutoReplaced: content ox never shipped
-// is the coworker's edit or a newer ox's plugin, and diagnose cannot tell which.
-// Failures prevented: `ox doctor --fix` discarding an edit or downgrading the
-// plugin, and an install that destroys the only copy of an edit.
-func TestDiagnose_UnrecognizedBridgeIsNeverAutoReplaced(t *testing.T) {
+// TestUnrecognizedBridge_IsNeverReplaced: content ox never shipped is the
+// coworker's edit or a newer ox's plugin, and this binary cannot tell which.
+// Failure prevented: any install route (ox init, or the amp:hooks-missing repair
+// under ox doctor --fix) discarding an edit or downgrading the plugin.
+func TestUnrecognizedBridge_IsNeverReplaced(t *testing.T) {
 	edited := append([]byte("// my change\n"), oxBridgePluginSrc...)
 	plugin, repo := seedInstalledPlugin(t, edited)
 
@@ -83,27 +75,25 @@ func TestDiagnose_UnrecognizedBridgeIsNeverAutoReplaced(t *testing.T) {
 	assert.Equal(t, "amp:bridge-plugin-unrecognized", issue.Slug)
 	assert.Equal(t, "info", issue.Severity, "a deliberate edit is not a problem to nag about")
 	assert.False(t, issue.FixSafe)
-	assert.Empty(t, issue.FixArgv, "ox doctor must not run the replacement, even with --yes")
-	assert.Equal(t, "ox integrate install --amp", issue.Fix)
+	assert.Empty(t, issue.FixArgv)
+	assert.Contains(t, issue.Detail, plugin)
 
-	// every install route (init, integrate, doctor's hook checks) keeps a copy
+	// AGENTS.md has no prime line, so this is the install amp:hooks-missing runs
 	params := adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"}
-	for range 2 {
-		_, err := handleInstallHooks(params)
-		require.NoError(t, err)
-	}
-	assert.Nil(t, diagnoseBridge(t, repo))
-	kept := keptCopies(t, plugin)
-	require.Len(t, kept, 1, "one copy of the edit, and none of the plugin ox wrote")
-	got, err := os.ReadFile(kept[0])
+	resp, err := handleInstallHooks(params)
 	require.NoError(t, err)
-	assert.Equal(t, edited, got)
+	assert.True(t, resp.Installed)
+	assert.NotContains(t, resp.FilesWritten, plugin)
+	assert.FileExists(t, filepath.Join(repo, "AGENTS.md"), "the rest of the install still happens")
+	got, err := os.ReadFile(plugin)
+	require.NoError(t, err)
+	assert.Equal(t, edited, got, "install must leave the edited plugin alone")
 
-	// a later, different edit must not overwrite the first copy
-	require.NoError(t, os.WriteFile(plugin, []byte("// another change\n"), 0o644))
+	// the shown fix: delete the file, then install
+	require.NoError(t, os.Remove(plugin))
 	_, err = handleInstallHooks(params)
 	require.NoError(t, err)
-	assert.Len(t, keptCopies(t, plugin), 2)
+	assert.Nil(t, diagnoseBridge(t, repo))
 }
 
 // TestShippedBridgePluginDigests_EndsWithEmbeddedPlugin fails when ox-bridge.ts

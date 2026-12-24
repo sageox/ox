@@ -113,40 +113,38 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 	if err := os.MkdirAll(filepath.Dir(bridgePath), 0755); err != nil {
 		return nil, fmt.Errorf("failed to create plugin dir: %w", err)
 	}
-	if err := keepUnrecognizedBridgePlugin(bridgePath); err != nil {
+	ours, err := mayWriteBridgePlugin(bridgePath)
+	if err != nil {
 		return nil, err
 	}
-	if err := fileutil.AtomicWriteBytes(bridgePath, oxBridgePluginSrc, 0644); err != nil {
-		return nil, fmt.Errorf("failed to write ox-bridge plugin: %w", err)
+	if ours {
+		if err := fileutil.AtomicWriteBytes(bridgePath, oxBridgePluginSrc, 0644); err != nil {
+			return nil, fmt.Errorf("failed to write ox-bridge plugin: %w", err)
+		}
+		written = append(written, bridgePath)
+	} else {
+		log.Printf("INFO: left unrecognized ox-bridge plugin in place path=%s", bridgePath)
 	}
 
 	return &adapterprotocol.InstallHooksResponse{
 		Installed:    true,
-		FilesWritten: append(written, bridgePath),
+		FilesWritten: written,
 	}, nil
 }
 
-// keepUnrecognizedBridgePlugin copies a plugin ox did not ship beside itself
-// before install-hooks replaces it: it may be the only copy of a coworker's
-// edit. The name carries the content digest, so a later edit never overwrites
-// an earlier copy, and ends in .bak because Amp loads every .ts file there.
-func keepUnrecognizedBridgePlugin(path string) error {
+// mayWriteBridgePlugin reports whether install-hooks may write the plugin: there
+// is none yet, or the one there is unmodified and shipped by ox. Every install
+// route comes through here, including repairs of unrelated findings, so this is
+// what keeps a coworker's edit or a newer ox's plugin from being replaced.
+func mayWriteBridgePlugin(path string) (bool, error) {
 	src, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return true, nil
 	}
 	if err != nil {
-		return fmt.Errorf("failed to read the installed ox-bridge plugin: %w", err)
+		return false, fmt.Errorf("failed to read the installed ox-bridge plugin: %w", err)
 	}
-	if shippedBridgePlugin(src) {
-		return nil
-	}
-	kept := path + "." + bridgePluginDigest(src)[:12] + ".bak"
-	if err := fileutil.AtomicWriteBytes(kept, src, 0644); err != nil {
-		return fmt.Errorf("failed to keep a copy of the edited ox-bridge plugin: %w", err)
-	}
-	log.Printf("INFO: kept unrecognized ox-bridge plugin before replacing it path=%s", kept)
-	return nil
+	return shippedBridgePlugin(src), nil
 }
 
 func handleCheckHooks(p adapterprotocol.HookParams) (*adapterprotocol.CheckHooksResponse, error) {

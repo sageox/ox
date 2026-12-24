@@ -21,7 +21,8 @@ const bridgePluginFile = "ox-bridge.ts"
 // shippedBridgePluginDigests lists the SHA-256 of every ox-bridge.ts ox has
 // shipped, oldest first, ending with the embedded one. An installed file that
 // matches an earlier entry is ox's own and safe to replace. Anything else is a
-// coworker's edit or a newer ox's plugin, which this binary cannot tell apart.
+// coworker's edit or a newer ox's plugin, which this binary cannot tell apart,
+// so install-hooks never overwrites it.
 //
 // Append on every change to ox-bridge.ts and never remove an entry: installs of
 // a dropped version would stop being refreshed. A test enforces the last entry.

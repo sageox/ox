@@ -157,7 +157,8 @@ otherwise `~/.config/amp/plugins/`) that records the session. The `ox:prime` lin
 `ox init` adds to `AGENTS.md` primes it; ox adds an Amp block only when that line is
 missing. `ox integrate uninstall --amp` keeps the plugin, because every repository on
 the machine shares it. `ox upgrade` does not replace the plugin; `ox doctor` reports an
-older one and `ox doctor --fix` updates it. It never replaces a plugin you edited.
+older one and `ox doctor --fix` updates it. ox never
+replaces a plugin you edited: delete the file first if you want ox's version back.
 Amp does not persist transcripts itself, so the plugin is
 what makes recording possible. In an Amp orb, the plugin ends a thread's session
 before the orb pauses, and when you reply in that thread later it starts a new
