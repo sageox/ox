@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sageox/ox/internal/agentinstance"
+	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/prime"
 	oxruntime "github.com/sageox/ox/internal/runtime"
 	"github.com/sageox/ox/internal/session"
@@ -45,7 +48,7 @@ func newAmpThreadFixture(t *testing.T) *orbSessionFixture {
 	t.Setenv("AMP_ORB", "1")
 	oxruntime.Reset()
 	oxConfigSetRepo(t, "session_recording", "auto")
-	// install-hooks' AGENTS.md block is what makes Amp record in hook mode
+	// the repository is set up for Amp, so its integration reads as installed
 	require.NoError(t, os.WriteFile(filepath.Join(f.projectRoot, "AGENTS.md"),
 		[]byte("<!-- ox:prime:amp:start -->\nox agent prime\n<!-- ox:prime:amp:end -->\n"), 0o644))
 	return f
@@ -193,6 +196,33 @@ func TestSessionEnd_AmpReplyAfterIdleEndIsAContinuedSession(t *testing.T) {
 	require.True(t, second.StartOffsetKnown)
 	assert.True(t, strings.HasPrefix(string(sidecar[second.StartOffset:]), `{"content":"`+followUpPrompt),
 		"the continued recording starts at the reply's prompt, got %q", sidecar[second.StartOffset:])
+}
+
+// One sidecar holds a thread wherever it is continued. Failure prevented: a
+// thread recorded in one project and continued in another put the second
+// project's prompts and output in the first one's Ledger.
+func TestSessionEnd_AmpTurnsFromAnotherProjectStayOut(t *testing.T) {
+	const otherPrompt, otherReply = "Why does the other project fail?", "Its config is missing."
+	f := newAmpThreadFixture(t)
+	other := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(other, ".git"), 0o755))
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: orbPrompt, At: time.Now(), Cwd: f.projectRoot})
+	state := f.prime(t)
+	f.appendSidecar(t,
+		ampSidecarLine{Type: "assistant", Content: orbReply, At: time.Now().Add(time.Second), Cwd: f.projectRoot},
+		ampSidecarLine{Type: "user", Content: otherPrompt, At: time.Now().Add(2 * time.Second), Cwd: other},
+		ampSidecarLine{Type: "assistant", Content: otherReply, At: time.Now().Add(3 * time.Second), Cwd: other},
+		ampSidecarLine{Type: "user", Content: followUpPrompt, At: time.Now().Add(4 * time.Second), Cwd: f.projectRoot},
+	)
+
+	f.sendSessionEnd(t)
+
+	raw := f.uploaded(t)[state.SessionID].raw
+	assert.Contains(t, raw, orbPrompt)
+	assert.Contains(t, raw, orbReply)
+	assert.Contains(t, raw, followUpPrompt, "capture resumes when the thread comes back")
+	assert.NotContains(t, raw, otherPrompt)
+	assert.NotContains(t, raw, otherReply)
 }
 
 // A live summary of an Amp session covers what its stop will upload: the
@@ -471,6 +501,64 @@ func runQuietPrime(t *testing.T, threadURL string) prime.Output {
 	var out prime.Output
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &out), "prime prints its JSON result: %s", stdout.String())
 	return out
+}
+
+// Amp sends ox no hooks while a thread runs, so only the daemon's watcher can
+// read its turns before the end. Failure prevented: with Amp installed the
+// recording waited for hooks that never came, and the session never went live.
+func TestAgentPrime_AmpThreadIsFollowedByTheDaemon(t *testing.T) {
+	f := newAmpThreadFixture(t)
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: orbPrompt, At: time.Now()})
+	t.Chdir(f.projectRoot)
+	require.NoError(t, installAmpHooks(false))
+	require.True(t, hasAmpHooks(false), "the repository must read as set up for Amp")
+
+	assert.Equal(t, "tail", f.prime(t).WatchMode)
+}
+
+// A thread continued in a new Amp keeps its recording. Failure prevented: the
+// recording still named the Amp that had exited, so the daemon stopped
+// following it and finalized it while the thread went on.
+func TestAgentPrime_AmpThreadContinuedInANewProcessTakesOverItsRecording(t *testing.T) {
+	f := newAmpThreadFixture(t)
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: orbPrompt, At: time.Now()})
+	first := f.prime(t)
+	exited := exec.Command("true")
+	require.NoError(t, exited.Run())
+	require.NoError(t, session.UpdateRecordingStateForAgent(f.projectRoot, f.agentID, func(s *session.RecordingState) {
+		s.ParentPID, s.ParentStartTime = exited.Process.Pid, 0
+		s.WatchMode = "hook" // as an older ox recorded it
+	}))
+	t.Setenv("OX_PARENT_PID", strconv.Itoa(os.Getpid()))
+
+	// the daemon's watcher holds the capture lock for as long as it follows the
+	// thread, which outlives the Amp that exited: a takeover must not wait for it
+	var continued *session.RecordingState
+	require.NoError(t, fileutil.WithFileLock(t.Context(), filepath.Join(first.SessionPath, "raw.jsonl"), func() error {
+		continued = f.prime(t)
+		return nil
+	}))
+
+	assert.Equal(t, first.SessionID, continued.SessionID)
+	assert.True(t, continued.IsAgentAlive(), "the recording must name the Amp that runs the thread now")
+	assert.Equal(t, "tail", continued.WatchMode)
+	assert.Equal(t, first.StartOffset, continued.StartOffset)
+}
+
+// The model's own prime on a laptop, where Amp's shell names no thread and the
+// thread cannot be told from its sidecar. The bridge records the thread, so
+// this prime must not start a second recording with nothing to read.
+func TestAgentPrime_AmpWithoutAThreadStartsNoRecording(t *testing.T) {
+	f := newAmpThreadFixture(t)
+
+	status := startSessionRecording(f.projectRoot, f.agentID, "amp", inheritedParent{}, "", "")
+
+	require.NotNil(t, status)
+	assert.False(t, status.Recording)
+	assert.False(t, status.Declined, "nothing was declined: the bridge still records the thread")
+	states, err := session.LoadLocalRecordingStates(f.projectRoot)
+	require.NoError(t, err)
+	assert.Empty(t, states)
 }
 
 // The bridge's quiet re-prime is a real prime: it reuses the thread's AI

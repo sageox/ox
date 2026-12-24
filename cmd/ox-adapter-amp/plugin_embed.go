@@ -33,6 +33,7 @@ var shippedBridgePluginDigests = []string{
 	"7c6ad887b696b91c7fc441f07a6db27640f12ce516ae90b0731eeff58ebf5425",
 	"77df0834d022922b3b4c2001825e92cee6cd33adf0111f47b0824d93ffa10a68",
 	"de7b092ff25e515b93269ccf8d715be5056ba952b68de7dd17be390f7317242d",
+	"52c679363723c6e1874516352a944ec250a2def77ae6d5efe3b41e8481906776",
 }
 
 func bridgePluginDigest(src []byte) string {
