@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Amp recording fixes reach you after an upgrade.** `ox upgrade` left the old Amp plugin in place and nothing said so. `ox doctor` now reports it, and `ox doctor --fix` updates it; restart Amp afterward. If you edited the plugin, ox leaves it alone, and `ox integrate install --amp` keeps a copy before replacing it.
 - **Amp no longer shows as missing in a repository that is ready for it.** ox needed its own Amp block in `AGENTS.md`, even beside the shared `ox agent prime` line. It now checks for that line and for the recording plugin, and installing for Amp leaves a primed `AGENTS.md` unchanged. (#2408)
 - **Antigravity sessions record even when Conductor inherits Claude Code settings.** Previously, ox could look for the conversation in Claude Code and save an empty recording.
 - `ox plan enrich --topic` no longer creates a blank draft or clears an existing plan when you use `--text` or `--persist`.

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -111,6 +113,9 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 	if err := os.MkdirAll(filepath.Dir(bridgePath), 0755); err != nil {
 		return nil, fmt.Errorf("failed to create plugin dir: %w", err)
 	}
+	if err := keepUnrecognizedBridgePlugin(bridgePath); err != nil {
+		return nil, err
+	}
 	if err := fileutil.AtomicWriteBytes(bridgePath, oxBridgePluginSrc, 0644); err != nil {
 		return nil, fmt.Errorf("failed to write ox-bridge plugin: %w", err)
 	}
@@ -119,6 +124,29 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 		Installed:    true,
 		FilesWritten: append(written, bridgePath),
 	}, nil
+}
+
+// keepUnrecognizedBridgePlugin copies a plugin ox did not ship beside itself
+// before install-hooks replaces it: it may be the only copy of a coworker's
+// edit. The name carries the content digest, so a later edit never overwrites
+// an earlier copy, and ends in .bak because Amp loads every .ts file there.
+func keepUnrecognizedBridgePlugin(path string) error {
+	src, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("failed to read the installed ox-bridge plugin: %w", err)
+	}
+	if shippedBridgePlugin(src) {
+		return nil
+	}
+	kept := path + "." + bridgePluginDigest(src)[:12] + ".bak"
+	if err := fileutil.AtomicWriteBytes(kept, src, 0644); err != nil {
+		return fmt.Errorf("failed to keep a copy of the edited ox-bridge plugin: %w", err)
+	}
+	log.Printf("INFO: kept unrecognized ox-bridge plugin before replacing it path=%s", kept)
+	return nil
 }
 
 func handleCheckHooks(p adapterprotocol.HookParams) (*adapterprotocol.CheckHooksResponse, error) {
