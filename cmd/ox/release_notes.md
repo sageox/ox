@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.30.5] - 2026-12-24
 
-Amp sessions on your own machine are recorded from the first prompt, and your team can follow them live.
+Amp sessions on your own machine are recorded from the first prompt.
 
 ### Since 0.30.4
 
@@ -17,7 +17,7 @@ Amp sessions on your own machine are recorded from the first prompt, and your te
 
 ### Fixed
 
-- **Amp sessions on your own machine record from the first prompt and show up live** — before, `ox agent prime` failed in Amp with "must be run from within a coding agent", the first prompt was missed, and the session stayed out of view until it ended. Turns the thread takes in another project stay out of your Ledger. To get this, run `ox integrate install --amp` once after you upgrade, then restart Amp.
+- **Amp sessions on your own machine record from the first prompt** — before, `ox agent prime` failed in Amp with "must be run from within a coding agent", and the first prompt was missed. Turns the thread takes in another project stay out of your Ledger. To get this, run `ox integrate install --amp` once after you upgrade, then restart Amp.
 - **Amp no longer shows as missing in a repository that is ready for it** — ox now accepts the `ox agent prime` line your `AGENTS.md` already has, together with the recording plugin, and installing for Amp leaves that file unchanged.
 - **Antigravity sessions record even when Conductor inherits Claude Code settings** — before, ox could look for the conversation in Claude Code and save an empty recording.
 - **A failed `ox init` puts your AI coworker settings back** — before, a mistyped `--team` could delete a `.claude/settings.json`, `AGENTS.md` or hooks file you already had. Now each one returns exactly as it was, with its permissions and staged changes.
