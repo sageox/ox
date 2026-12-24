@@ -7,15 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.5] - 2026-12-24
+
+Amp sessions on your own machine are recorded from the first prompt, and your team can follow them live.
+
+### Since 0.30.4
+
+- **A small fix release on top of 0.30.4** — everything below is new since 0.30.4.
+
 ### Fixed
 
-- **Amp sessions on your own machine record from the first prompt and show up live.** `ox agent prime` failed in Amp's shell with "must be run from within a coding agent", the first prompt was missed, and the session stayed out of view until it ended. To get this, run `ox integrate install --amp` once after you upgrade, then restart Amp.
-- **Amp no longer shows as missing in a repository that is ready for it.** ox needed its own Amp block in `AGENTS.md`, even beside the shared `ox agent prime` line. It now checks for that line and for the recording plugin, and installing for Amp leaves a primed `AGENTS.md` unchanged. (#2408)
-- **Antigravity sessions record even when Conductor inherits Claude Code settings.** Previously, ox could look for the conversation in Claude Code and save an empty recording.
-- `ox plan enrich --topic` no longer creates a blank draft or clears an existing plan when you use `--text` or `--persist`.
-- `ox session import` can recover sessions after Git removes a linked worktree when ox can verify where you worked. Sessions that also used another repository stay excluded.
-- **A failed `ox init` puts your AI coworker settings back.** Before, a mistyped `--team` could delete a `.claude/settings.json`, `AGENTS.md` or hooks file you already had. Now each one returns exactly as it was, with its permissions and staged changes.
-- **`ox session import` no longer uploads sessions you discarded** — a session whose recording you aborted with an older ox, or one you removed with `ox session remove`, is listed as aborted instead of ready. Pass `--include-aborted` with `--session` to upload one anyway.
+- **Amp sessions on your own machine record from the first prompt and show up live** — before, `ox agent prime` failed in Amp with "must be run from within a coding agent", the first prompt was missed, and the session stayed out of view until it ended. Turns the thread takes in another project stay out of your Ledger. To get this, run `ox integrate install --amp` once after you upgrade, then restart Amp.
+- **Amp no longer shows as missing in a repository that is ready for it** — ox now accepts the `ox agent prime` line your `AGENTS.md` already has, together with the recording plugin, and installing for Amp leaves that file unchanged.
+- **Antigravity sessions record even when Conductor inherits Claude Code settings** — before, ox could look for the conversation in Claude Code and save an empty recording.
+- **A failed `ox init` puts your AI coworker settings back** — before, a mistyped `--team` could delete a `.claude/settings.json`, `AGENTS.md` or hooks file you already had. Now each one returns exactly as it was, with its permissions and staged changes.
+- **`ox session import` recovers sessions after their linked worktree is removed**, when ox can verify where you worked. Sessions that also used another repository stay excluded.
+- **`ox session import` no longer uploads sessions you discarded** — one you aborted with an older ox, or removed with `ox session remove`, is listed as aborted instead of ready. Pass `--include-aborted` with `--session` to upload one anyway.
+- **Asking `ox plan enrich --topic` a question leaves your plans alone** — it no longer creates a blank draft or clears an existing plan when you use `--text` or `--persist`.
 
 ## [0.30.4] - 2026-12-21
 
