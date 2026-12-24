@@ -23,7 +23,7 @@ Agent-specific hooks (`ox integrate install --<agent>`) are *additive* — they 
 | **Bronze: Session Recording** | | | | | |
 | Session adapter | Full (JSONL TailWatcher) | Full (monolithic JSON) | Full (JSONL TailWatcher) | Partial (generic) | Partial (SQLite reader — correct schema, no real-time tail) |
 | `ox session start/stop` | Yes | Yes | Yes | Yes | Yes |
-| Real-time tail (daemon) | Yes (fsnotify) | Yes (fsnotify, full re-read) | Yes (fsnotify) | No (cloud-first) | No (adapter reads the `session`/`message`/`part` tables correctly; the virtual `opencode:<id>` session handle isn't a real file, so the daemon's generic fsnotify watch can't attach to it) |
+| Real-time tail (daemon) | Yes (fsnotify) | Yes (fsnotify, full re-read) | Yes (fsnotify) | Yes (fsnotify, on the `ox-bridge.ts` sidecar) | No (adapter reads the `session`/`message`/`part` tables correctly; the virtual `opencode:<id>` session handle isn't a real file, so the daemon's generic fsnotify watch can't attach to it) |
 | Offset persistence / catch-up | Yes (byte offset) | Yes (entry count) | Yes (byte offset) | N/A | N/A |
 | **Bronze: Whispers** | | | | | |
 | Push whispers (stdout injection) | Yes (UserPromptSubmit) | Yes (BeforeAgent) | No | No | Possible (tui.prompt.append) |
@@ -237,13 +237,13 @@ No per-agent configuration is required in `.sageox/config.json` — that file is
 | Gemini CLI | Monolithic JSON (rewritten per turn) | `~/.gemini/tmp/<hash>/chats/session-*.json` | fsnotify + full re-read, entry-count offset |
 | Codex CLI | JSONL (append-only) | Similar to Claude Code | fsnotify + line reader |
 | OpenCode | SQLite (WAL mode) | `~/.local/share/opencode/opencode.db` | Poll-based via `ServeMode` + `ReadFromOffset`, row-count offset — no fsnotify WAL watch yet (see Upgrade Path above) |
-| Amp CLI | Cloud-first | ampcode.com/threads | No local tailing; export-based |
+| Amp CLI | JSONL sidecar written by `ox-bridge.ts` (append-only) | `~/.cache/amp/ox-sessions/<thread>.jsonl` | fsnotify + line reader |
 
 ### Known Limitations
 
 - **Gemini monolithic JSON**: File is rewritten each turn, so line-based TailWatcher can't be used. The adapter uses direct fsnotify + full re-read with entry-count-based offset tracking.
 - **OpenCode SQLite**: No per-session files exist. Real-time tailing requires SQLite queries triggered by WAL file changes.
-- **Amp cloud-first**: Sessions live on ampcode.com, not locally. The generic adapter supports manual `session log` but not real-time tailing.
+- **Amp cloud-first**: Amp keeps threads on ampcode.com, not locally. ox reads the sidecar that the `ox-bridge.ts` plugin writes, so without the plugin there is nothing to record.
 - **agentx module**: Lacks `AgentTypeGemini`. A `localEventPhases` map in `agent_hook.go` provides temporary phase mapping until the agentx module is updated.
 
 ### Future: Pluggable Agent Architecture
