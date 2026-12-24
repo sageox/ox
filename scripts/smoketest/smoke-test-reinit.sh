@@ -11,6 +11,7 @@ set -euo pipefail
 : "${SAGEOX_ENDPOINT:?SAGEOX_ENDPOINT is required}"
 : "${SMOKE_TEST_WORKDIR:?SMOKE_TEST_WORKDIR is required}"
 : "${OX:?OX is required}"
+: "${SMOKE_TEST_TEAM:?SMOKE_TEST_TEAM is required}"
 
 TEST_REPO="$SMOKE_TEST_WORKDIR/test-reinit-repo"
 
@@ -22,14 +23,15 @@ fi
 echo "Testing ox init re-initialization..."
 
 # copy the init'd repo to avoid polluting the shared one
-cp -r "$SMOKE_TEST_WORKDIR/test-init-repo" "$TEST_REPO"
+# -P: links to a Team Context that is still cloning have no target yet
+cp -RP "$SMOKE_TEST_WORKDIR/test-init-repo" "$TEST_REPO"
 cd "$TEST_REPO"
 
 # record state before reinit
 repo_marker_before=$(find .sageox -name ".repo_*" -type f 2>/dev/null | head -1)
 
 echo "Running ox init --quiet on already-initialized repo..."
-if ! $OX init --quiet; then
+if ! $OX init --quiet --team "$SMOKE_TEST_TEAM"; then
     echo "error: ox init failed on re-init"
     exit 1
 fi
