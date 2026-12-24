@@ -1,6 +1,7 @@
 package prime
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -117,6 +118,56 @@ func TestAmpSessionIDFromTheRunningCommand(t *testing.T) {
 				}
 				require.NoError(t, os.WriteFile(filepath.Join(dir, id+".jsonl"), data, 0o600))
 			}
+			agent, ok := agentx.DefaultRegistry.Get(agentx.AgentTypeAmp)
+			require.True(t, ok)
+			assert.Equal(t, tc.want, agent.SessionID(env))
+		})
+	}
+}
+
+// Without a sidecar that can be read, no thread is named: a guess could record
+// one person's thread as another's.
+func TestAmpSessionIDWithoutAUsableSidecar(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	input, err := json.Marshal(map[string]string{"command": "ox agent prime", "workdir": cwd})
+	require.NoError(t, err)
+	running, err := json.Marshal(map[string]any{"type": "tool_use", "tool_input": string(input), "call_id": "TU-1", "timestamp": time.Now().UTC().Format(time.RFC3339Nano)})
+	require.NoError(t, err)
+	running = append(running, '\n')
+	sidecars := func(home string) string { return filepath.Join(home, ".cache", "amp", "ox-sessions") }
+
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, env *agentx.MockEnvironment)
+		want  string
+	}{
+		{"no home folder", func(_ *testing.T, env *agentx.MockEnvironment) { env.Home = "" }, ""},
+		{"no sidecar folder", func(*testing.T, *agentx.MockEnvironment) {}, ""},
+		{"a sidecar untouched for an hour", func(t *testing.T, env *agentx.MockEnvironment) {
+			path := filepath.Join(sidecars(env.Home), "T-1.jsonl")
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+			require.NoError(t, os.WriteFile(path, running, 0o600))
+			old := time.Now().Add(-time.Hour)
+			require.NoError(t, os.Chtimes(path, old, old))
+		}, ""},
+		{"a sidecar that vanished", func(t *testing.T, env *agentx.MockEnvironment) {
+			require.NoError(t, os.MkdirAll(sidecars(env.Home), 0o755))
+			require.NoError(t, os.Symlink(filepath.Join(cwd, "gone"), filepath.Join(sidecars(env.Home), "T-1.jsonl")))
+		}, ""},
+		{"a long thread, beside other files", func(t *testing.T, env *agentx.MockEnvironment) {
+			dir := sidecars(env.Home)
+			require.NoError(t, os.MkdirAll(dir, 0o755))
+			// the bounded read starts inside this line
+			long := append(bytes.Repeat([]byte("x"), 2*ampSidecarTailBytes), '\n')
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "T-1.jsonl"), append(long, running...), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "T-1.prompt-offset"), []byte("0"), 0o600))
+		}, "https://ampcode.com/threads/T-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := agentx.NewMockEnvironment(map[string]string{"AGENT": "amp"})
+			env.Home = t.TempDir()
+			tc.setup(t, env)
 			agent, ok := agentx.DefaultRegistry.Get(agentx.AgentTypeAmp)
 			require.True(t, ok)
 			assert.Equal(t, tc.want, agent.SessionID(env))
