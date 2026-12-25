@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -71,6 +73,21 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 		}, fmt.Errorf("amp does not support user-level hooks (no user-level AGENTS.md)")
 	}
 
+	// Settle everything that can refuse the plugin before writing AGENTS.md: an
+	// error returns no FilesWritten, so ox init would neither report nor stage
+	// an edit made first.
+	bridgePath, err := userBridgePluginPath()
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve plugin path: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(bridgePath), 0755); err != nil {
+		return nil, fmt.Errorf("failed to create plugin dir: %w", err)
+	}
+	ours, err := mayWriteBridgePlugin(bridgePath)
+	if err != nil {
+		return nil, err
+	}
+
 	// Project: AGENTS.md marker block (idempotent).
 	agentsPath := resolveAgentsMDPath(p.RepoRoot)
 	root, err := os.OpenRoot(filepath.Dir(agentsPath))
@@ -104,21 +121,34 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 	// system plugin dir for every session, so we don't need (and
 	// shouldn't) drop a plugin file into each repo. userBridgePluginPath
 	// decides where that dir is.
-	bridgePath, err := userBridgePluginPath()
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve plugin path: %w", err)
-	}
-	if err := os.MkdirAll(filepath.Dir(bridgePath), 0755); err != nil {
-		return nil, fmt.Errorf("failed to create plugin dir: %w", err)
-	}
-	if err := fileutil.AtomicWriteBytes(bridgePath, oxBridgePluginSrc, 0644); err != nil {
-		return nil, fmt.Errorf("failed to write ox-bridge plugin: %w", err)
+	if ours {
+		if err := fileutil.AtomicWriteBytes(bridgePath, oxBridgePluginSrc, 0644); err != nil {
+			return nil, fmt.Errorf("failed to write ox-bridge plugin: %w", err)
+		}
+		written = append(written, bridgePath)
+	} else {
+		log.Printf("INFO: left unrecognized ox-bridge plugin in place path=%s", bridgePath)
 	}
 
 	return &adapterprotocol.InstallHooksResponse{
 		Installed:    true,
-		FilesWritten: append(written, bridgePath),
+		FilesWritten: written,
 	}, nil
+}
+
+// mayWriteBridgePlugin reports whether install-hooks may write the plugin: there
+// is none yet, or the one there is unmodified and shipped by ox. Every install
+// route comes through here, including repairs of unrelated findings, so this is
+// what keeps a coworker's edit or a newer ox's plugin from being replaced.
+func mayWriteBridgePlugin(path string) (bool, error) {
+	src, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("failed to read the installed ox-bridge plugin: %w", err)
+	}
+	return shippedBridgePlugin(src), nil
 }
 
 func handleCheckHooks(p adapterprotocol.HookParams) (*adapterprotocol.CheckHooksResponse, error) {

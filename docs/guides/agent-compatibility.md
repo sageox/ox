@@ -159,8 +159,9 @@ missing. `ox integrate uninstall --amp` keeps the plugin, because every reposito
 the machine shares it. Amp does not persist transcripts itself, so the plugin is
 what makes recording possible. It starts the recording at a thread's first prompt in
 any repository set up for SageOx, and the ox daemon follows the thread while it runs,
-so the session is live. An ox upgrade does not replace the installed plugin: run
-`ox integrate install --amp` again to update it. In an Amp orb, the plugin ends a thread's session
+so the session is live. `ox upgrade` does not replace the installed plugin: `ox doctor`
+reports an older one and `ox doctor --fix` updates it. ox never replaces a plugin you
+edited: delete the file first if you want ox's version back. In an Amp orb, the plugin ends a thread's session
 before the orb pauses, and when you reply in that thread later it starts a new
 session, linked as continued from the first.
 
