@@ -2,7 +2,6 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -164,7 +163,7 @@ func diagnoseBridgePlugin(repoRoot string) []adapterprotocol.DiagnoseIssue {
 // until install-hooks runs again. A file ox never shipped is an edit or comes
 // from a newer ox; install-hooks leaves it alone, so there is no repair to run.
 func diagnoseBridgeContent(path string, installed []byte, fixArgv []string) []adapterprotocol.DiagnoseIssue {
-	if bytes.Equal(installed, oxBridgePluginSrc) {
+	if bridgePluginDigest(installed) == bridgePluginDigest(oxBridgePluginSrc) {
 		return nil
 	}
 	if shippedBridgePlugin(installed) {

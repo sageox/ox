@@ -73,6 +73,21 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 		}, fmt.Errorf("amp does not support user-level hooks (no user-level AGENTS.md)")
 	}
 
+	// Settle everything that can refuse the plugin before writing AGENTS.md: an
+	// error returns no FilesWritten, so ox init would neither report nor stage
+	// an edit made first.
+	bridgePath, err := userBridgePluginPath()
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve plugin path: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(bridgePath), 0755); err != nil {
+		return nil, fmt.Errorf("failed to create plugin dir: %w", err)
+	}
+	ours, err := mayWriteBridgePlugin(bridgePath)
+	if err != nil {
+		return nil, err
+	}
+
 	// Project: AGENTS.md marker block (idempotent).
 	agentsPath := resolveAgentsMDPath(p.RepoRoot)
 	root, err := os.OpenRoot(filepath.Dir(agentsPath))
@@ -106,17 +121,6 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 	// system plugin dir for every session, so we don't need (and
 	// shouldn't) drop a plugin file into each repo. userBridgePluginPath
 	// decides where that dir is.
-	bridgePath, err := userBridgePluginPath()
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve plugin path: %w", err)
-	}
-	if err := os.MkdirAll(filepath.Dir(bridgePath), 0755); err != nil {
-		return nil, fmt.Errorf("failed to create plugin dir: %w", err)
-	}
-	ours, err := mayWriteBridgePlugin(bridgePath)
-	if err != nil {
-		return nil, err
-	}
 	if ours {
 		if err := fileutil.AtomicWriteBytes(bridgePath, oxBridgePluginSrc, 0644); err != nil {
 			return nil, fmt.Errorf("failed to write ox-bridge plugin: %w", err)

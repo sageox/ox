@@ -154,9 +154,11 @@ func checkRecordingAdapters(projectRoot string) []checkResult {
 	return results
 }
 
-// adapterIssueSlug returns the namespaced slug for an adapter issue.
+// adapterIssueSlug returns the namespaced slug for an adapter issue. Many
+// adapters already namespace their own slugs; those are kept as they are, so
+// --fix-slug matches the spelling the adapter documents.
 func adapterIssueSlug(adapterName, issueSlug string) string {
-	return adapterName + ":" + issueSlug
+	return adapterName + ":" + strings.TrimPrefix(issueSlug, adapterName+":")
 }
 
 // isAdapterSlug returns true if the slug contains a colon, indicating

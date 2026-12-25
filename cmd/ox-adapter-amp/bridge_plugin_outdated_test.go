@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -106,4 +107,61 @@ func TestShippedBridgePluginDigests_EndsWithEmbeddedPlugin(t *testing.T) {
 		shippedBridgePluginDigests[len(shippedBridgePluginDigests)-1],
 		"ox-bridge.ts changed: append its SHA-256 to shippedBridgePluginDigests in plugin_embed.go, "+
 			"and keep the earlier entries, so ox doctor can still refresh installs of them")
+}
+
+func withCRLF(src []byte) []byte { return bytes.ReplaceAll(src, []byte("\n"), []byte("\r\n")) }
+
+// TestBridgeWithCRLF_IsStillOxsOwn: before .gitattributes pinned the plugin to
+// LF, an ox built from a Windows checkout embedded and installed it with CRLF.
+// Failure prevented: that untouched copy reading as an edit, so nothing ever
+// refreshes it.
+func TestBridgeWithCRLF_IsStillOxsOwn(t *testing.T) {
+	old, err := os.ReadFile(filepath.Join("testdata", "ox-bridge-v0.8.0.ts"))
+	require.NoError(t, err)
+	plugin, repo := seedInstalledPlugin(t, withCRLF(old))
+	params := adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"}
+
+	issue := diagnoseBridge(t, repo)
+	require.NotNil(t, issue)
+	assert.Equal(t, "amp:bridge-plugin-outdated", issue.Slug)
+	_, err = handleInstallHooks(params)
+	require.NoError(t, err)
+	got, err := os.ReadFile(plugin)
+	require.NoError(t, err)
+	assert.Equal(t, oxBridgePluginSrc, got, "install must refresh it")
+
+	// this ox's plugin, differing only in line endings, is not outdated
+	require.NoError(t, os.WriteFile(plugin, withCRLF(oxBridgePluginSrc), 0o644))
+	assert.Nil(t, diagnoseBridge(t, repo))
+
+	// a real edit is still kept
+	edited := withCRLF(append([]byte("// my change\n"), old...))
+	require.NoError(t, os.WriteFile(plugin, edited, 0o644))
+	issue = diagnoseBridge(t, repo)
+	require.NotNil(t, issue)
+	assert.Equal(t, "amp:bridge-plugin-unrecognized", issue.Slug)
+	_, err = handleInstallHooks(params)
+	require.NoError(t, err)
+	got, err = os.ReadFile(plugin)
+	require.NoError(t, err)
+	assert.Equal(t, edited, got)
+}
+
+// TestInstall_UnreadableBridgeLeavesAgentsMDAlone uses a directory where the
+// plugin belongs, which cannot be read as a file on any platform.
+// Failure prevented: a failed install leaving an AGENTS.md edit that ox init
+// neither reports nor stages.
+func TestInstall_UnreadableBridgeLeavesAgentsMDAlone(t *testing.T) {
+	plugin, repo := seedInstalledPlugin(t, nil)
+	require.NoError(t, os.Remove(plugin))
+	require.NoError(t, os.Mkdir(plugin, 0o755))
+	agents := filepath.Join(repo, "AGENTS.md")
+	before := []byte("# Mine\n")
+	require.NoError(t, os.WriteFile(agents, before, 0o644))
+
+	_, err := handleInstallHooks(adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"})
+	require.Error(t, err)
+	after, err := os.ReadFile(agents)
+	require.NoError(t, err)
+	assert.Equal(t, string(before), string(after))
 }

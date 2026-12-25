@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
@@ -36,8 +37,11 @@ var shippedBridgePluginDigests = []string{
 	"52c679363723c6e1874516352a944ec250a2def77ae6d5efe3b41e8481906776",
 }
 
+// bridgePluginDigest hashes src with LF line endings: before .gitattributes
+// pinned the plugin to LF, an ox built from a Windows checkout installed it with
+// CRLF, and line endings alone are not an edit worth keeping.
 func bridgePluginDigest(src []byte) string {
-	sum := sha256.Sum256(src)
+	sum := sha256.Sum256(bytes.ReplaceAll(src, []byte("\r\n"), []byte("\n")))
 	return hex.EncodeToString(sum[:])
 }
 
