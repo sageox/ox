@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -313,9 +314,10 @@ func runAdapterFix(issue adapterprotocol.DiagnoseIssue, forceYes bool) error {
 		}
 	}
 
-	// Surface the exact command to the user (stdout, not only slog) so an
-	// adapter can never silently mutate state under `ox doctor --fix`.
-	fmt.Printf("  running: %s\n", strings.Join(issue.FixArgv, " "))
+	// Surface the exact command to the user (not only slog) so an adapter can
+	// never silently mutate state under `ox doctor --fix`. On stderr, because
+	// stdout is the report that `ox doctor --json` callers parse.
+	fmt.Fprintf(os.Stderr, "  running: %s\n", strings.Join(issue.FixArgv, " "))
 	slog.Info("running adapter fix", "argv", issue.FixArgv)
 	cmd := exec.Command(issue.FixArgv[0], issue.FixArgv[1:]...)
 	output, err := cmd.CombinedOutput()
