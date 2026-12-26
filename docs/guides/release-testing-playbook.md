@@ -110,6 +110,9 @@ Verifies the shape of generated data structures. Useful when changing ledger or 
 
 **Covers:** auth, init, doctor, status, re-init, agent prime, session list, clone-without-ox, import video.
 
+Import video runs only when `SAGEOX_CI_TEAM_ID` is set. Otherwise the summary counts it as
+skipped, and the run can still pass.
+
 Signs in as the test account `test-ox-cli@sageox.ai` through the real `ox login`. If the
 sign-in fails or `SAGEOX_CI_PASSWORD` is missing, the run stops there and exits non-zero.
 

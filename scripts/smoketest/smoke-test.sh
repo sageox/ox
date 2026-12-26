@@ -12,7 +12,7 @@
 #   SAGEOX_ENDPOINT - API endpoint (default: https://test.sageox.ai)
 #   OX_BINARY - Path to ox binary (default: ./bin/ox, else ox in PATH)
 #   SAGEOX_CI_TEAM_ID - Team for the test repos (default: the account's first team);
-#     setting it also runs the video import test
+#     setting it also runs the video import test, which is skipped otherwise
 
 set -euo pipefail
 
@@ -49,7 +49,12 @@ fi
 TESTS_RUN=0
 TESTS_PASSED=0
 TESTS_FAILED=0
+TESTS_SKIPPED=0
 FAILED_TESTS=()
+
+# A test script exits with this when it checked nothing. Not the usual 77: curl
+# uses that for a bad CA file, and set -e would turn its failure into a skip.
+SKIP_EXIT=120
 
 log_info() {
     echo -e "${BLUE}[INFO]${NC} $*"
@@ -66,6 +71,11 @@ log_fail() {
     FAILED_TESTS+=("$1")
 }
 
+log_skip() {
+    echo -e "${YELLOW}[SKIP]${NC} $*"
+    ((TESTS_SKIPPED++)) || true
+}
+
 log_warn() {
     echo -e "${YELLOW}[WARN]${NC} $*"
 }
@@ -73,11 +83,18 @@ log_warn() {
 run_test() {
     local name="$1"
     local script="$2"
-    ((TESTS_RUN++)) || true
+    local status=0
 
     log_info "Running: $name"
 
-    if isolated bash "$SCRIPT_DIR/$script"; then
+    isolated bash "$SCRIPT_DIR/$script" || status=$?
+    if [[ $status -eq $SKIP_EXIT ]]; then
+        log_skip "$name"
+        return 0
+    fi
+
+    ((TESTS_RUN++)) || true
+    if [[ $status -eq 0 ]]; then
         log_pass "$name"
         return 0
     else
@@ -212,6 +229,7 @@ main() {
     echo "Tests run:    $TESTS_RUN"
     echo -e "Tests passed: ${GREEN}$TESTS_PASSED${NC}"
     echo -e "Tests failed: ${RED}$TESTS_FAILED${NC}"
+    echo -e "Tests skipped: ${YELLOW}$TESTS_SKIPPED${NC}"
 
     if [[ $TESTS_FAILED -gt 0 ]]; then
         echo ""
@@ -222,6 +240,10 @@ main() {
         echo ""
         log_warn "Smoke tests completed with failures"
         exit 1
+    elif [[ $TESTS_SKIPPED -gt 0 ]]; then
+        echo ""
+        log_warn "No smoke test failed, but $TESTS_SKIPPED did not run"
+        exit 0
     else
         echo ""
         log_pass "All smoke tests passed"

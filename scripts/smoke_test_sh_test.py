@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -68,6 +69,8 @@ elif args == ["status", "--json"]:
 elif args == ["agent", "prime", "--format", "json"]:
     print(json.dumps({"status": "fresh", "agent_id": "OxTest", "agent_supported": True, "attribution": {}}))
 elif args == ["session", "list"]:
+    if (root / "fail-session-list").exists():
+        sys.exit("session list broke")
     print("No sessions")
 '''
 
@@ -193,6 +196,29 @@ class SmokeTestScriptTest(unittest.TestCase):
         self.assertIn("init --quiet --team team_a", self.commands())
         self.assertEqual(self.home_files(), self.home_before)
         self.assertNotIn(PASSWORD, result.stdout + result.stderr)
+
+    # Without SAGEOX_CI_TEAM_ID the video import never runs. Counted as passed,
+    # it told a release that import works when nothing had checked it.
+    def test_a_check_that_did_not_run_is_reported_as_skipped(self):
+        result = self.run_smoke_test()
+        output = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
+        self.assertEqual(result.returncode, 0, output + result.stderr)
+        self.assertFalse([c for c in self.commands() if c.startswith("import")])
+        self.assertIn("[SKIP] ox import (video)", output)
+        self.assertNotIn("[PASS] ox import (video)", output)
+        self.assertRegex(output, r"Tests run: +8\n")
+        self.assertRegex(output, r"Tests passed: +8\n")
+        self.assertRegex(output, r"Tests skipped: +1\n")
+        self.assertNotIn("All smoke tests passed", output)
+
+    def test_a_skipped_check_does_not_hide_a_failed_one(self):
+        (self.root / "fail-session-list").touch()
+        result = self.run_smoke_test()
+        output = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
+        self.assertEqual(result.returncode, 1, output + result.stderr)
+        self.assertIn("[FAIL] ox session list", output)
+        self.assertRegex(output, r"Tests failed: +1\n")
+        self.assertRegex(output, r"Tests skipped: +1\n")
 
     # A token, or an agent id, from the developer's shell would point ox at
     # their account or session; the keychain is shared by every HOME.
