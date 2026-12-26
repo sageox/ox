@@ -34,12 +34,22 @@
 
 import type { PluginAPI } from '@ampcode/plugin';
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 const DIR = join(homedir(), '.cache', 'amp', 'ox-sessions');
-mkdirSync(DIR, { recursive: true });
+mkdirSync(DIR, { recursive: true, mode: 0o700 });
+// Native cache content precedes ox's consent/redaction boundary. Restrict
+// older installations too, before reading or adding any content on this host.
+chmodSync(DIR, 0o700);
+const restrictFile = (path: string): void => {
+  try {
+    chmodSync(path, 0o600);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+};
 
 // Amp pauses an orb at the later of "agent idle 5 min" and "no interaction
 // for 20 min" (https://ampcode.com/docs/orbs/sizes-and-costs). The session
@@ -76,13 +86,14 @@ const STDOUT_DRAIN_MS = 1_000;
 // move to another project, and ox keeps those turns out of this one's Ledger.
 const append = (cwd: string, tid: string, obj: Record<string, unknown>): number => {
   const path = join(DIR, `${tid}.jsonl`);
+  restrictFile(path);
   let offset = 0;
   try {
     offset = statSync(path).size;
   } catch {
     // no sidecar yet: the line starts it
   }
-  appendFileSync(path, JSON.stringify({ ...obj, cwd, timestamp: new Date().toISOString() }) + '\n');
+  appendFileSync(path, JSON.stringify({ ...obj, cwd, timestamp: new Date().toISOString() }) + '\n', { mode: 0o600 });
   return offset;
 };
 
@@ -91,7 +102,10 @@ const append = (cwd: string, tid: string, obj: Record<string, unknown>): number 
 export const writeBoundary = (tid: string, offset: number | undefined): void => {
   const path = join(DIR, `${tid}.prompt-offset`);
   if (offset === undefined) rmSync(path, { force: true });
-  else writeFileSync(path, String(offset));
+  else {
+    restrictFile(path);
+    writeFileSync(path, String(offset), { mode: 0o600 });
+  }
 };
 
 const str = (v: unknown): string =>
@@ -133,6 +147,7 @@ function sidecarWriter(cwd: () => string) {
       const path = join(DIR, `${tid}.jsonl`);
       let data: Buffer = Buffer.alloc(0);
       try {
+        restrictFile(path);
         data = readFileSync(path);
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;

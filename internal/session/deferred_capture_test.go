@@ -53,6 +53,36 @@ func TestDeferredCaptureRequiresAnUninterruptedRecordingWindow(t *testing.T) {
 	require.Equal(t, UnplaceableAfterStop, Place(state, before), "snapshot straddles stop")
 }
 
+// An inherited pause has no source position, but a trusted resume still proves
+// that a later turn's entire deferred window was recorded with consent.
+func TestDeferredCaptureAfterInheritedPause(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		from   int64
+		resume *LifecycleEvent
+		want   Placement
+	}{
+		{"before resume", 299, &LifecycleEvent{Offset: 300}, Unplaceable},
+		{"at resume", 300, &LifecycleEvent{Offset: 300}, Recorded},
+		{"after resume", 301, &LifecycleEvent{Offset: 300}, Recorded},
+		{"open pause", 301, nil, Unplaceable},
+		{"unknown resume", 301, &LifecycleEvent{}, Unplaceable},
+		{"old transcript", 301, &LifecycleEvent{Offset: 300, Epoch: 1}, Unplaceable},
+		{"rewritten resume", 301, &LifecycleEvent{Offset: 300, Fingerprint: &TranscriptFingerprint{}}, Unplaceable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := RecordingState{StartOffsetKnown: true, Lifecycle: []LifecycleEvent{{Action: LifecycleActionPause}}}
+			if tc.resume != nil {
+				tc.resume.Action = LifecycleActionResume
+				state.Lifecycle = append(state.Lifecycle, *tc.resume)
+			}
+			require.Equal(t, tc.want, Place(&state, SessionEntry{
+				Type: EntryTypeTool, SourceStart: 350, SourceEnd: 400, CaptureFrom: &tc.from,
+			}))
+		})
+	}
+}
+
 func TestDeferredCaptureWritesGapsInsteadOfPotentiallyPausedContent(t *testing.T) {
 	raw, statePath := writeAppendFixture(t, RecordingState{
 		CommandRedactionVersion: 1, StartOffset: 100, StartOffsetKnown: true, SourceOffset: 600, Lifecycle: twoPauses(0),

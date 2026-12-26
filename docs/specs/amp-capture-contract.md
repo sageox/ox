@@ -45,14 +45,21 @@ and newline-fenced before retry; the writer never rewrites an acknowledged
 prefix. Distinct messages with identical text remain distinct. Newly recovered
 blocks follow source order, but they cannot reorder callbacks already streamed.
 
+The native cache directory is owner-only (0700), and sidecars and prompt-boundary
+files are owner-readable/writable (0600), including older files when accessed.
+This cache precedes canonical consent and redaction checks; permissions prevent
+other local accounts from reading it on hosts enforcing POSIX modes.
+
 Every recovered row carries the byte offset of the original prompt as
 `capture_from`, or -1 when the origin is unknown. The canonical writer captures
 the row only if the entire interval through its append position fits inside a
 known recording start and stop, crosses no pause, and contains no observed
 other-project row. Unknown boundaries withhold content and declare a gap;
 off-record/other-project work stays off record. Immediate callbacks retain their
-own positions. Canonical redaction and exact-byte publication validation still
-own persistence and sharing.
+own positions. A trusted resume in the current source permits later turns even
+when an inherited pause has no start position. Stop-time rebuilds enforce the
+same deferred-window checks. Canonical redaction and exact-byte publication
+validation still own persistence and sharing.
 
 Recovered native rows use `type: "reconciled"` with `entry_type` naming their
 public content type, so older adapters ignore them. New adapters refuse to
@@ -64,11 +71,13 @@ alone does not enable safe recovery on older binaries.
 
 Synthetic Bun tests drive the real bridge, including server-tool recovery,
 reload deduplication, independent threads, failed append, torn-tail retry, and
-private/media exclusion. The Go wrapper reads a bridge-produced sidecar through
+private/media exclusion, plus permissive-umask and legacy-cache protection on
+POSIX hosts. The Go wrapper reads a bridge-produced sidecar through
 the real one-shot adapter dispatch and decodes its protocol response. Shared
 writer tests verify start/pause/stop and other-project boundaries, including a
-late-only batch after returning from another project. These are local evidence,
-not a real Amp-to-browser end-to-end run.
+late-only batch after returning from another project and inherited-pause resumes.
+A CLI reconstruction test checks header-only rebuilds with unknown and pre-start
+origins. These are local evidence, not a real Amp-to-browser end-to-end run.
 
 ## The read-only probe reports structure, not session content
 

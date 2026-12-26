@@ -77,6 +77,11 @@ func Place(state *RecordingState, e SessionEntry) Placement {
 		// A late snapshot has no per-block position. Its whole possible source
 		// window must avoid every pause; the append time cannot prove consent.
 		for _, span := range pauseSpans(state.Lifecycle) {
+			// Inherited pauses have no start position. A verified resume still
+			// proves a whole turn beginning there or later avoided that pause.
+			if bound, ok := span.titleBound(state); ok && from >= bound {
+				continue
+			}
 			if !span.positioned(state) || (e.SourceEnd > span.pause.Offset &&
 				(span.resume == nil || from < span.resume.Offset)) {
 				return Unplaceable
@@ -93,6 +98,11 @@ func Place(state *RecordingState, e SessionEntry) Placement {
 	}
 	if p := placeAgainstStop(state, e); p != Recorded {
 		return p
+	}
+	if e.CaptureFrom != nil {
+		// Every pause was checked against the whole source window above;
+		// falling back to an append timestamp would discard that stronger proof.
+		return Recorded
 	}
 	placement := Recorded
 	for _, span := range pauseSpans(state.Lifecycle) {

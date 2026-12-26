@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import type { PluginAPI } from '@ampcode/plugin';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -35,6 +35,45 @@ function recorder() {
   return (name: string, thread: string, event: Record<string, unknown>) =>
     handlers.get(name)?.({ thread: { id: thread }, ...event });
 }
+
+// Windows does not enforce POSIX permission bits. A separate process exercises
+// startup over an older cache without sharing the plugin's module cache.
+test.skipIf(process.platform === 'win32')('native cache stays owner-only with a permissive umask and older files', () => {
+  const isolatedHome = mkdtempSync(join(tmpdir(), 'amp-private-cache-'));
+  const dir = join(isolatedHome, '.cache', 'amp', 'ox-sessions');
+  try {
+    mkdirSync(dir, { recursive: true });
+    chmodSync(dir, 0o777);
+    for (const name of ['T-old.jsonl', 'T-old.prompt-offset']) {
+      writeFileSync(join(dir, name), name.endsWith('.jsonl') ? '{"type":"user","content":"kept"}' : '0');
+      chmodSync(join(dir, name), 0o666);
+    }
+    const result = Bun.spawnSync([process.execPath, '-e', `
+      import { bridge, writeBoundary } from ${JSON.stringify(join(import.meta.dir, 'ox-bridge.ts'))};
+      import { statSync, readFileSync } from 'node:fs';
+      process.umask(0);
+      const handlers = new Map();
+      bridge({ on: (name, handler) => handlers.set(name, handler),
+        system: { workspaceRoot: { toString: () => ${JSON.stringify(workspace)} } },
+        helpers: { filePathFromURI: uri => uri.toString() } });
+      for (const id of ['T-old', 'T-new']) {
+        handlers.get('session.start')({ thread: { id } });
+        writeBoundary(id, 42);
+      }
+      const dir = ${JSON.stringify(dir)};
+      const mode = path => statSync(path).mode & 0o777;
+      console.log(JSON.stringify({ directory: mode(dir),
+        files: ['T-old.jsonl', 'T-new.jsonl', 'T-old.prompt-offset', 'T-new.prompt-offset'].map(name => mode(dir + '/' + name)),
+        original: JSON.parse(readFileSync(dir + '/T-old.jsonl', 'utf8').split('\\n')[0]).content }));
+    `], { env: { ...process.env, HOME: isolatedHome, AMP_ORB: '' } });
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout.toString())).toEqual({
+      directory: 0o700, files: [0o600, 0o600, 0o600, 0o600], original: 'kept',
+    });
+  } finally {
+    rmSync(isolatedHome, { recursive: true, force: true });
+  }
+});
 
 test('completed turns recover server tools in source order without private or unknown payloads', () => {
   const fire = recorder();

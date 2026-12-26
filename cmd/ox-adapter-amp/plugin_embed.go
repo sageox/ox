@@ -36,6 +36,7 @@ var shippedBridgePluginDigests = []string{
 	"de7b092ff25e515b93269ccf8d715be5056ba952b68de7dd17be390f7317242d",
 	"52c679363723c6e1874516352a944ec250a2def77ae6d5efe3b41e8481906776",
 	"0501f5b394c853c2958794437ef4b0552c00eb3c82d0d2913e29358d6953bdd2",
+	"0f770c6a05b3dac5fa24757262da3cd3aacafbd29f809e532a82f25d141bacac",
 }
 
 // bridgePluginDigest hashes src with LF line endings: before .gitattributes
