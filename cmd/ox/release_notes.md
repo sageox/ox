@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### New
+
+- **`ox status` tells you when an AI coworker session was not recorded** — how many recent Claude Code and Codex sessions in the repo were missed, why, and the fix when there is one.
+
+### Changed
+
+- With usage telemetry on, ox sends counts of unrecorded sessions, once a day per repository. To count them it reads your AI coworkers' session files on your machine; only the counts leave it.
+
 ### Fixed
 
 - **Amp recording fixes reach you after an upgrade** — `ox upgrade` left the old Amp plugin in place and nothing said so. `ox doctor` now reports it, and `ox doctor --fix` updates it; restart Amp afterward. If you edited the plugin, ox no longer overwrites it.

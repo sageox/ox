@@ -1857,6 +1857,11 @@ func (h *SessionFinalizeHandler) ProcessResult(item *WorkItem, result *RunResult
 				"threshold", h.qualityDiscardThreshold,
 				"reason", summaryResp.ScoreReason,
 			)
+			// Without the record ox status would report the session as never
+			// recorded. Keep the copy and fail: the manager retries, then parks.
+			if err := h.recordDropped(payload); err != nil {
+				return fmt.Errorf("remember the discarded session: %w", err)
+			}
 			PruneSessionCache(h.logger, payload.SessionDir)
 			return nil
 		}
@@ -4793,6 +4798,19 @@ func (h *SessionFinalizeHandler) recordLiveVerdict(payload *SessionFinalizePaylo
 		h.logger.Warn("live stream verdict not recorded",
 			"session", filepath.Base(payload.SessionDir), "quality_category", category, "err", err)
 	}
+}
+
+// recordDropped remembers which native sessions a discarded recording held. A
+// recording that names none has nothing to remember.
+func (h *SessionFinalizeHandler) recordDropped(payload *SessionFinalizePayload) error {
+	stored := payload.storedSession
+	if stored == nil {
+		stored, _ = session.ReadSessionFromPath(payload.RawPath)
+	}
+	if stored == nil || stored.Meta == nil {
+		return nil
+	}
+	return session.RecordDroppedSessions(payload.LedgerPath, stored.Meta.NativeSessions)
 }
 
 // PruneSessionCache removes a session's cache folder once its content is safe

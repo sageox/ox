@@ -196,6 +196,14 @@ production/test label, plus the install and signed-in person IDs
 described above. Neither includes titles, URLs, why text, murmur text,
 files or principal details.
 
+Once a day per repository, while session recording is automatic,
+ox reads the Claude Code and Codex session files that repository's
+sessions of the last week left on this machine, and sends PostHog
+session.coverage: how many were recorded, how many were not, and why
+from a fixed list (such as a hook that could not find ox, or hooks not
+installed), with the repository and team IDs. Only the counts leave
+the machine, never a session's ID, path, title or content.
+
 Telemetry never includes your code, file contents, or session
 conversations. Nothing sent to PostHog includes free-text command
 arguments, file paths, or values from an error message: only exact

@@ -122,6 +122,26 @@ func runAgentSessionDelete(inst *agentinstance.Instance, cmd *cobra.Command, arg
 	var localDeleted, ledgerDeleted bool
 	var warning string
 
+	// Read first: which native sessions this recording held. Written down before
+	// anything is removed, so a push that fails after the Ledger commit, or a
+	// crash, cannot leave the session deleted and unremembered. A recording that
+	// then survives is still recorded, and the list is not consulted for it.
+	var natives []lfs.NativeSession
+	if ledgerExists {
+		if meta, metaErr := lfs.ReadSessionMeta(ledgerSessionDir); metaErr == nil {
+			natives = meta.NativeSessions
+		}
+	}
+	if len(natives) == 0 && localExists && store != nil {
+		if stored, readErr := store.ReadSession(sessionName); readErr == nil && stored.Meta != nil {
+			natives = stored.Meta.NativeSessions
+		}
+	}
+	if err := session.RecordDroppedSessions(ledgerPath, natives); err != nil {
+		// the coworker asked for the delete: go ahead, and say what it costs
+		slog.Warn("could not remember a deleted session; ox status may report it as unrecorded", "session", sessionName, "error", err)
+	}
+
 	// delete from local cache
 	if localExists && store != nil {
 		if deleteErr := store.DeleteSession(sessionName); deleteErr != nil {

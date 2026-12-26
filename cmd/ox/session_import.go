@@ -134,18 +134,22 @@ type importIgnored struct {
 }
 
 type importOptions struct {
-	agent      nativeimport.Agent
-	since      time.Time
-	sessions   []string
-	summarizer nativeimport.Agent
-	parallel   int
-	dryRun     bool
-	yes        bool
-	jsonOut    bool
-	agentCtx   bool
-	testData   string // absolute; stands in for this machine's native stores when set
-	browse     bool
-	preview    bool
+	agent nativeimport.Agent
+	since time.Time
+	// modifiedSince skips files last written before it, unread.
+	modifiedSince time.Time
+	// skipElsewhere skips a file that starts in another project, unread.
+	skipElsewhere bool
+	sessions      []string
+	summarizer    nativeimport.Agent
+	parallel      int
+	dryRun        bool
+	yes           bool
+	jsonOut       bool
+	agentCtx      bool
+	testData      string // absolute; stands in for this machine's native stores when set
+	browse        bool
+	preview       bool
 	// includeAborted lets the sessions named with --session through although
 	// the coworker aborted their recording. Never set by default or by --yes.
 	includeAborted bool
@@ -832,7 +836,7 @@ func planImport(ctx context.Context, opts importOptions, env *importEnv) ([]*imp
 		return nil, ignored, ledgerReadFailure(err)
 	}
 	idx.aborted.merge(discards)
-	sessions, err := discoverImportSessions(opts, scope, idx.workspaces, &ignored)
+	sessions, err := discoverImportSessions(ctx, opts, scope, idx.workspaces, &ignored)
 	if err != nil {
 		return nil, ignored, &importFailure{Code: importErrNativeUnreadable, Message: err.Error()}
 	}
@@ -951,7 +955,7 @@ func isImportDir(path string) bool {
 
 // discoverImportSessions reads every native store and keeps this repo's
 // sessions, one per native session: the longest of any duplicate copies.
-func discoverImportSessions(opts importOptions, scope *nativeimport.Scope, workspaces map[string][]string, ignored *importIgnored) ([]discoveredSession, error) {
+func discoverImportSessions(ctx context.Context, opts importOptions, scope *nativeimport.Scope, workspaces map[string][]string, ignored *importIgnored) ([]discoveredSession, error) {
 	type nativeFile struct {
 		agent nativeimport.Agent
 		path  string
@@ -1006,8 +1010,24 @@ func discoverImportSessions(opts importOptions, scope *nativeimport.Scope, works
 	byKey := map[nativeKey]*discoveredSession{}
 	var order []nativeKey
 	for _, p := range files {
+		// Reading a store of recent sessions can take a while; stop when asked to.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var s nativeimport.Session
 		var err error
+		if !opts.modifiedSince.IsZero() {
+			if info, statErr := os.Stat(p.path); statErr != nil || info.ModTime().Before(opts.modifiedSince) {
+				continue
+			}
+		}
+		if opts.skipElsewhere {
+			// A session ox recorded in a worktree since removed looks elsewhere
+			// from its head alone: only its full inspection places it.
+			if cwd := nativeimport.FirstCWD(p.path); cwd != "" && scope.Elsewhere(cwd) && len(workspaces[nativeimport.NativeIDFromPath(p.path)]) == 0 {
+				continue
+			}
+		}
 		switch p.agent {
 		case nativeimport.AgentClaude:
 			s, err = nativeimport.InspectClaude(p.path)
