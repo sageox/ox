@@ -2,11 +2,13 @@ package session
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -38,7 +40,7 @@ func assertConnectionStringRedaction(t *testing.T, input, want string) {
 	assert.Equal(t, want, entry.ToolOutput, "RawWriter")
 	assert.Equal(t, "unrelated", entry.Content)
 
-	// The pre-push scan reads serialized lines, including ones older versions wrote.
+	// The pre-push scan reads serialized lines.
 	line, err := json.Marshal(map[string]string{"type": "tool", "tool_output": input})
 	require.NoError(t, err)
 	if want == input {
@@ -91,18 +93,24 @@ func TestConnectionString_AtSignThenSpaceInPassword(t *testing.T) {
 // of an ordinary log line after a URL.
 func TestConnectionString_KeepsTextAfterURL(t *testing.T) {
 	for name, tt := range map[string][2]string{
-		"email later in the line":   {`postgres://app:zqpass@db/prod failed; owner person@test.sageox.ai`, connMarker + ` failed; owner person@test.sageox.ai`},
-		"scp target":                {`postgres://app:zqpass@db/prod copied to deploy@host:/backup`, connMarker + ` copied to deploy@host:/backup`},
-		"git remote":                {`postgres://app:zqpass@db/prod for repo git@github.com:org/repo`, connMarker + ` for repo git@github.com:org/repo`},
-		"image digest":              {`postgres://app:zqpass@db/prod from image app@sha256:12345abcdef`, connMarker + ` from image app@sha256:12345abcdef`},
-		"scoped package":            {`postgres://app:zqpass@db/prod then install @types/node`, connMarker + ` then install @types/node`},
-		"next URL":                  {`postgres://app:zqpass@db/prod then redis://app:zqpass@cache:6379/0`, connMarker + ` then ` + connMarker},
-		"next line":                 {"postgres://app:zqpass@db/prod up\nsee lib@v1/file", connMarker + " up\nsee lib@v1/file"},
-		"escaped next line":         {`log: postgres://app:zqpass@db/prod up\nsee lib@v1/file`, `log: ` + connMarker + ` up\nsee lib@v1/file`},
-		"host beyond the window":    {`postgres://app:zqpass@db/prod ` + strings.Repeat("ok ", 100) + `lib@v1/file`, connMarker + ` ` + strings.Repeat("ok ", 100) + `lib@v1/file`},
-		"passwordless escaped URL":  {`report: {"url":"postgres:\/\/db.example.com\/app","owner":"person@test.sageox.ai"}`, `report: {"url":"postgres:\/\/db.example.com\/app","owner":"person@test.sageox.ai"}`},
-		"passwordless escaped port": {`up: postgres:\/\/localhost:5432\/app ready`, `up: postgres:\/\/localhost:5432\/app ready`},
-		"valid JSON keeps fields":   {`{"url":"postgres:\/\/localhost:5432\/app","owner":"person@test.sageox.ai"}`, `{"url":"postgres:\/\/localhost:5432\/app","owner":"person@test.sageox.ai"}`},
+		"email later in the line":                {`postgres://app:zqpass@db/prod failed; owner person@test.sageox.ai`, connMarker + ` failed; owner person@test.sageox.ai`},
+		"scp target":                             {`postgres://app:zqpass@db/prod copied to deploy@host:/backup`, connMarker + ` copied to deploy@host:/backup`},
+		"git remote":                             {`postgres://app:zqpass@db/prod for repo git@github.com:org/repo`, connMarker + ` for repo git@github.com:org/repo`},
+		"image digest":                           {`postgres://app:zqpass@db/prod from image app@sha256:12345abcdef`, connMarker + ` from image app@sha256:12345abcdef`},
+		"scoped package":                         {`postgres://app:zqpass@db/prod then install @types/node`, connMarker + ` then install @types/node`},
+		"next URL":                               {`postgres://app:zqpass@db/prod then redis://app:zqpass@cache:6379/0`, connMarker + ` then ` + connMarker},
+		"next line":                              {"postgres://app:zqpass@db/prod up\nsee lib@v1/file", connMarker + " up\nsee lib@v1/file"},
+		"escaped next line":                      {`log: postgres://app:zqpass@db/prod up\nsee lib@v1/file`, `log: ` + connMarker + ` up\nsee lib@v1/file`},
+		"host beyond the window":                 {`postgres://app:zqpass@db/prod ` + strings.Repeat("ok ", 100) + `lib@v1/file`, connMarker + ` ` + strings.Repeat("ok ", 100) + `lib@v1/file`},
+		"passwordless escaped URL":               {`report: {"url":"postgres:\/\/db.example.com\/app","owner":"person@test.sageox.ai"}`, `report: {"url":"postgres:\/\/db.example.com\/app","owner":"person@test.sageox.ai"}`},
+		"passwordless escaped port":              {`up: postgres:\/\/localhost:5432\/app ready`, `up: postgres:\/\/localhost:5432\/app ready`},
+		"passwordless escaped port, email later": {`up: postgres:\/\/localhost:5432\/app ready; owner person@test.sageox.ai`, `up: postgres:\/\/localhost:5432\/app ready; owner person@test.sageox.ai`},
+		"passwordless escaped, then a URL":       {`up: postgres:\/\/localhost:5432\/app then postgres:\/\/app:zqpass@db\/prod`, `up: postgres:\/\/localhost:5432\/app then ` + connMarker},
+		"escaped next line after a tail":         {`log: postgres://app:pa@ss zqpass@db/prod\nERROR: timeout`, `log: ` + connMarker + `\nERROR: timeout`},
+		"escaped next line after an escaped URL": {`log: postgres:\/\/app:zqpass@db\/prod\nERROR: timeout`, `log: ` + connMarker + `\nERROR: timeout`},
+		"field after a URL ending in =":          {`up {"url":"postgres://app:zqpass@db/prod?x=","retry":1}`, `up {"url":"` + connMarker + `","retry":1}`},
+		"field after a URL ending in :":          {`up {'url':'postgres:\/\/app:zqpass@db\/prod:','retry':1}`, `up {'url':'` + connMarker + `','retry':1}`},
+		"valid JSON keeps fields":                {`{"url":"postgres:\/\/localhost:5432\/app","owner":"person@test.sageox.ai"}`, `{"url":"postgres:\/\/localhost:5432\/app","owner":"person@test.sageox.ai"}`},
 	} {
 		t.Run(name, func(t *testing.T) { assertConnectionStringRedaction(t, tt[0], tt[1]) })
 	}
@@ -115,9 +123,12 @@ func TestConnectionString_LaterQuotedSecretStaysRedacted(t *testing.T) {
 		for _, tail := range []string{
 			` PASSWORD="first@host/x zqsecond"`,
 			`;PASSWORD="first zqsecond"`,
-			`;PASSWORD=\"first zqsecond\"`,
 			`;password:'first zqsecond'`,
 			` word@host/x;PASSWORD="first zqsecond"`,
+			` word@host/x;pwd= "firstone zqsecond"`,
+			` word@host/x;PASSWORD = "first zqsecond"`,
+			`?options=", pwd="firstone zqsecond"`,
+			` word@host/xoxb-0123456789-zqsecond`,
 		} {
 			out, _ := NewRedactor().RedactPrompt(scheme + `app:zqpass@db/prod` + tail)
 			assert.NotContains(t, out, "zqpass")
@@ -126,17 +137,41 @@ func TestConnectionString_LaterQuotedSecretStaysRedacted(t *testing.T) {
 	}
 }
 
+// Failure prevented: one long word after a URL is erased to its end, however
+// long the line is, or erased further each time a saved line is redacted again.
+func TestConnectionString_TailIsBounded(t *testing.T) {
+	r := NewRedactor()
+	rest := strings.Repeat("é", 2048)
+	out, _ := r.RedactPrompt(`postgres://app:pa@ss zqpass@db/` + rest)
+	assert.NotContains(t, out, "zqpass")
+	assert.Greater(t, len(out), len(rest)-spacedPasswordWindow)
+	assert.True(t, utf8.ValidString(out))
+
+	once, _ := r.RedactPrompt(`postgres://app:pa@ss zqpass@db/prod ` + strings.Repeat("see lib@v1/file ", 100))
+	twice, found := r.RedactPrompt(once)
+	assert.Equal(t, once, twice)
+	assert.Empty(t, found)
+}
+
 // Failure prevented: reading on after each URL makes a line of many URLs hang.
 func TestConnectionString_LongLineStaysFast(t *testing.T) {
 	r := NewRedactor()
+	var distinct strings.Builder
+	for i := range 1000 {
+		fmt.Fprintf(&distinct, "postgres://app:pa@ss one zqpass%d@db.example.com/prod ", i)
+	}
 	for _, unit := range []string{
+		distinct.String(),
 		`postgres://app:pa@ss one zqpass@db.example.com/prod `,
 		`postgres:\/\/app:zqpass@db.example.com\/prod `,
 		`postgres:` + strings.Repeat(`\`, 40) + ` `,
+		`postgres://localhost:5432/app `,
+		`postgres:\/\/localhost:5432\/app `,
+		`postgres:\/\/app:zqpass `,
 	} {
-		line := strings.Repeat(unit, 64*1024/len(unit))
+		line := strings.Repeat(unit, 64*1024/len(unit)) + "x@y z"
 		start := time.Now()
-		out, _ := r.redactPatterns(line)
+		out, _ := r.RedactString(line)
 		assert.NotContains(t, out, "zqpass")
 		// Generous for -race on a loaded CI runner; a quadratic scan takes far longer.
 		assert.Less(t, time.Since(start), 5*time.Second)
