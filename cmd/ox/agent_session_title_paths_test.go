@@ -204,9 +204,13 @@ func TestReconstructionPreservesDeferredRecordingWindows(t *testing.T) {
 			data, err := os.ReadFile(result.RawPath)
 			require.NoError(t, err)
 			var outputs, gaps []string
+			footerCount := -1
 			for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
 				var row map[string]json.RawMessage
 				require.NoError(t, json.Unmarshal(line, &row))
+				if count, ok := row["entry_count"]; ok {
+					require.NoError(t, json.Unmarshal(count, &footerCount))
+				}
 				if output, ok := row["tool_output"]; ok {
 					var value string
 					require.NoError(t, json.Unmarshal(output, &value))
@@ -221,9 +225,14 @@ func TestReconstructionPreservesDeferredRecordingWindows(t *testing.T) {
 			if knownStart {
 				require.Equal(t, []string{"authorized output"}, outputs)
 				require.Equal(t, []string{"unplaceable_during_pause"}, gaps)
+				require.Equal(t, 2, result.EntryCount, "the gap and authorized turn both need publication")
+				require.Equal(t, 2, footerCount)
 			} else {
 				require.Empty(t, outputs)
 				require.Equal(t, []string{"unplaceable_during_pause", "unplaceable_during_pause", "unplaceable_during_pause"}, gaps)
+				require.Equal(t, 3, result.EntryCount, "gap-only recordings must not be treated as empty")
+				require.Equal(t, 3, footerCount)
+				require.Equal(t, "Empty session", result.Summary, "withheld turns must not enter the summary")
 			}
 		})
 	}

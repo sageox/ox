@@ -58,8 +58,10 @@ other-project row. Unknown boundaries withhold content and declare a gap;
 off-record/other-project work stays off record. Immediate callbacks retain their
 own positions. A trusted resume in the current source permits later turns even
 when an inherited pause has no start position. Stop-time rebuilds enforce the
-same deferred-window checks. Canonical redaction and exact-byte publication
-validation still own persistence and sharing.
+same deferred-window checks. Their published entry count includes content-free
+gaps, even when no original turns are retained; summaries use retained turns
+only. Canonical redaction and exact-byte publication validation still own
+persistence and sharing.
 
 Recovered native rows use `type: "reconciled"` with `entry_type` naming their
 public content type, so older adapters ignore them. New adapters refuse to
@@ -77,7 +79,8 @@ the real one-shot adapter dispatch and decodes its protocol response. Shared
 writer tests verify start/pause/stop and other-project boundaries, including a
 late-only batch after returning from another project and inherited-pause resumes.
 A CLI reconstruction test checks header-only rebuilds with unknown and pre-start
-origins. These are local evidence, not a real Amp-to-browser end-to-end run.
+origins, exact output/footer counts, and summaries excluding withheld turns.
+These are local evidence, not a real Amp-to-browser end-to-end run.
 
 ## The read-only probe reports structure, not session content
 
