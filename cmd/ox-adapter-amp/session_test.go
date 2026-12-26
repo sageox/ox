@@ -16,6 +16,28 @@ import (
 
 // --- A. Line parsing ---
 
+// An old writer must not receive deferred content without enforcing its
+// recording window. Failed reads leave the source available for an upgrade.
+func TestAmpDeferredSnapshotsRequireCompatibleWriter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "thread.jsonl")
+	require.NoError(t, os.WriteFile(path, []byte(`{"type":"reconciled","entry_type":"assistant","capture_from":0,"content":"deferred"}`+"\n"), 0o600))
+	for _, date := range []string{"", "2026-11-30", "invalid"} {
+		t.Setenv("OX_PROTOCOL_DATE", date)
+		_, err := readAmpFile(path)
+		require.Error(t, err)
+		_, next, err := readAmpFromOffset(path, 0)
+		require.Error(t, err)
+		require.Zero(t, next)
+	}
+	t.Setenv("OX_PROTOCOL_DATE", "2026-12-26")
+	entries, err := readAmpFile(path)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, "deferred", entries[0].Content)
+	require.NotNil(t, entries[0].CaptureFrom)
+	require.Zero(t, *entries[0].CaptureFrom)
+}
+
 // TestParseAmpLine_User verifies user messages parse into RawEntry.
 // Failure prevented: user messages silently dropped from sessions.
 func TestParseAmpLine_User(t *testing.T) {

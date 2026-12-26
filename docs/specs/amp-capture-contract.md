@@ -1,9 +1,10 @@
-# Amp capture capability proof
+# Amp capture contract
 
 Amp exports provide a read-only source for coding-thread and Space history, but
-export access does not establish live recording or complete coverage. This PR
-adds a structural probe; it does not install a recorder, import content, change
-credentials, or write to SageOx.
+export access does not establish live recording or complete coverage. The
+structural probe establishes source availability; the coding bridge reconciles
+the current completed turn. Neither installs a recorder, imports history,
+changes credentials, or proves real SageOx delivery.
 
 The proof separates source availability, capture fidelity, live upload, and
 browser visibility. Each needs its own evidence before claiming that all Amp
@@ -21,12 +22,53 @@ work reaches the correct Ledger or appears live.
 Amp's [plugin guide](https://ampcode.com/docs/customize/plugins) and
 [API reference](https://ampcode.com/docs/plugin-api) define the plugin boundary.
 Spaces do not load plugins. `tool.call` and `tool.result` omit tools that run on
-Amp's servers. The current bridge writes assistant text on `agent.end` and does
-not reconcile those omitted tool calls from its completed message list.
+Amp's servers. The bridge recovers those tools from the completed message list
+on `agent.end`, subject to the recording-window checks below. This is turn-end
+catch-up, not token-by-token or server-tool real-time capture.
 
 The bridge's sidecar is local to its executor. Installation on one machine is
 not evidence of recording in another orb or runner. The existing bridge already
 handles first-prompt start and idle-end/resume; this proof does not replace it.
+
+## Coding recovery preserves consent and native identity
+
+The bridge keeps immediate prompt and local-tool callbacks. At `agent.end` it
+selects public text, tool calls, and terminal tool results from that turn's
+messages. It excludes thinking blocks and never flattens unknown block payloads
+into text. Images and unsupported blocks produce fixed omission notices with no
+attachment URL or bytes. Attachment retrieval is not implemented.
+
+Message/block identities and tool call IDs prevent duplicate native rows across
+callbacks, completed-turn replay, and plugin reload. A failed append rebuilds
+that identity cache from successful rows. An interrupted native tail is preserved
+and newline-fenced before retry; the writer never rewrites an acknowledged
+prefix. Distinct messages with identical text remain distinct. Newly recovered
+blocks follow source order, but they cannot reorder callbacks already streamed.
+
+Every recovered row carries the byte offset of the original prompt as
+`capture_from`, or -1 when the origin is unknown. The canonical writer captures
+the row only if the entire interval through its append position fits inside a
+known recording start and stop, crosses no pause, and contains no observed
+other-project row. Unknown boundaries withhold content and declare a gap;
+off-record/other-project work stays off record. Immediate callbacks retain their
+own positions. Canonical redaction and exact-byte publication validation still
+own persistence and sharing.
+
+Recovered native rows use `type: "reconciled"` with `entry_type` naming their
+public content type, so older adapters ignore them. New adapters refuse to
+return deferred content to an ox consumer whose compiled `OX_PROTOCOL_DATE`
+predates 2026-12-26, retaining the incremental cursor on refusal. This is an
+internal protocol capability supplied by ox, not a user recording setting.
+Upgrade ox, its daemon, and bundled adapters together; installing a new bridge
+alone does not enable safe recovery on older binaries.
+
+Synthetic Bun tests drive the real bridge, including server-tool recovery,
+reload deduplication, independent threads, failed append, torn-tail retry, and
+private/media exclusion. The Go wrapper reads a bridge-produced sidecar through
+the real one-shot adapter dispatch and decodes its protocol response. Shared
+writer tests verify start/pause/stop and other-project boundaries, including a
+late-only batch after returning from another project. These are local evidence,
+not a real Amp-to-browser end-to-end run.
 
 ## The read-only probe reports structure, not session content
 
@@ -107,10 +149,12 @@ or new CI job is required.
 
 ## Keep the next implementation bounded
 
-PR2 can complete coding capture with source message identity and reconciliation
-for omitted tools/media. Any export normalizer must explicitly select public
-content, exclude private/unknown payloads by default, and pass through the
-canonical guarded session writers and exact-byte publication validation.
+Coding reconciliation covers only the current completed turn. It does not read
+`ctx.thread.messages`, sweep exports, discover other threads, retrieve media,
+establish fork lineage, or turn recovered history into Live. A crash before
+`agent.end`, edits, compaction, deletion, and missing native identities still need
+separate source and lifecycle proofs. Any future export normalizer must select
+public content explicitly and use the same canonical guarded writers.
 
 Before the conditional Space collector (PR5), prove discovery, edit/compaction
 behavior, attachment retrieval, real fork lineage, update latency, and

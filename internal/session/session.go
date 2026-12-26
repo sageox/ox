@@ -112,6 +112,9 @@ type SessionEntry struct {
 	// inside what the recording captures (Place).
 	SourceStart int64 `json:"-"`
 	SourceEnd   int64 `json:"-"`
+	// CaptureFrom marks deferred content: its entire source interval must be
+	// captured, not merely the position where the late snapshot was appended.
+	CaptureFrom *int64 `json:"-"`
 
 	// window is when a title may have been written, by the turns read around
 	// it (BoundTitleTimes). In memory only.

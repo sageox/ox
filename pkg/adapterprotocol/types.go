@@ -21,7 +21,12 @@ const ProtocolVersion = 1
 // revision. Bumped when wire-level changes are made (new event types,
 // new HelloResponse fields) without changing the major ProtocolVersion.
 // Adapters can use this for fine-grained capability negotiation.
-const ProtocolDate = "2026-11-30"
+const ProtocolDate = "2026-12-26"
+
+// DeferredCaptureProtocolDate is the first writer revision that enforces
+// RawEntry.CaptureFrom. Adapters must withhold deferred entries from older
+// consumers; silently ignoring this field can publish paused work.
+const DeferredCaptureProtocolDate = "2026-12-26"
 
 // --- Adapter types ---
 
@@ -402,6 +407,10 @@ type RawEntry struct {
 	// recording captures, whatever time it carries.
 	Start *int64 `json:"start,omitempty"`
 	End   int64  `json:"end,omitempty"`
+	// CaptureFrom bounds deferred content whose exact creation position is
+	// unknown: the whole interval [CaptureFrom, End) must be on the record.
+	// A negative value means the origin is unknown and capture must be held.
+	CaptureFrom *int64 `json:"capture_from,omitempty"`
 }
 
 // SessionMetadata contains metadata extracted from agent session files.

@@ -61,6 +61,28 @@ func Place(state *RecordingState, e SessionEntry) Placement {
 	if state == nil {
 		return Recorded
 	}
+	if e.CaptureFrom != nil {
+		from := *e.CaptureFrom
+		start, placed := e.sourceStart()
+		if !state.StartOffsetKnown || !placed || from < 0 || from > start {
+			return Unplaceable
+		}
+		if from < state.StartOffset {
+			return OffTheRecord
+		}
+		if state.StoppedAt != nil && state.FinalDrainPending &&
+			(!state.StopMark.placesAt(state) || e.SourceEnd > state.StopMark.Offset) {
+			return UnplaceableAfterStop
+		}
+		// A late snapshot has no per-block position. Its whole possible source
+		// window must avoid every pause; the append time cannot prove consent.
+		for _, span := range pauseSpans(state.Lifecycle) {
+			if !span.positioned(state) || (e.SourceEnd > span.pause.Offset &&
+				(span.resume == nil || from < span.resume.Offset)) {
+				return Unplaceable
+			}
+		}
+	}
 	// A Codex watcher may discover a resumed rollout after prime, without
 	// a starting offset. Honor the same time boundary as hook capture.
 	if start := state.CodexTailStart(); !start.IsZero() && !e.Timestamp.After(start) {

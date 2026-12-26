@@ -30,6 +30,7 @@ Invoked as: `ox-adapter-<name> <subcommand> [flags]`
 Environment set by ox/daemon:
 ```
 OX_PROTOCOL_VERSION=1
+OX_PROTOCOL_DATE=2026-12-26    # compiled consumer revision, not inherited configuration
 OX_REPO_ROOT=/path/to/repo
 OX_REPO_ID=a1b2c3d4e5f6...   # stable repo identity across path changes and worktrees
 OX_TEAM_ID=team_xyz           # omitted for personal (non-team) usage
@@ -37,6 +38,11 @@ OX_TEAM_ID=team_xyz           # omitted for personal (non-team) usage
 
 Stdout: one compact JSON object. Exit 0 = success, non-zero = failure.
 Stderr: logs only (human-readable, not parsed).
+
+`OX_PROTOCOL_DATE` identifies the writer's compiled support for additive
+privacy-sensitive fields. ox replaces inherited protocol version/date values
+when spawning adapter children. A missing or older date does not authorize
+features whose metadata an older writer would ignore.
 
 All error responses include `"error"` alongside any partial data:
 ```json
@@ -483,6 +489,17 @@ it is read, or finished, after the resume. Without a `start`, ox places an entry
 `timestamp`, which must then be the time that turn was written, with the source's fraction of a
 second where it has one. A turn with neither, in a recording that was paused, is not captured: ox
 writes a content-free `gap` line in its place.
+
+`capture_from` (optional integer, protocol revision 2026-12-26) is the earliest
+source byte that could have produced a deferred snapshot. Zero is known; a
+negative value is unknown. It does not replace `start` and `end`, which still
+locate the snapshot's appended record. The canonical writer must verify the
+whole interval `[capture_from, end)` against the recording start, stop, pauses,
+and observed other-project records. Unknown consent boundaries withhold content.
+Adapters must refuse deferred entries for a consumer whose `OX_PROTOCOL_DATE`
+is missing, invalid, or older than 2026-12-26. A refused incremental read keeps
+its original cursor so the upgraded writer can retry; it must not acknowledge
+the deferred rows as skipped.
 
 ---
 
