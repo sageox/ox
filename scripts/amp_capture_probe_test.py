@@ -129,7 +129,8 @@ class Probe(unittest.TestCase):
             (OSError(PRIVATE), "export_unavailable"),
             (subprocess.CompletedProcess([], 1, PRIVATE, PRIVATE), "export_failed"),
             (subprocess.CompletedProcess([], 0, PRIVATE.encode(), b""), "unsupported_export"),
-            (self.reply(bad_identity), "unsupported_export"),
+            (self.reply(bad_identity), "identity_mismatch"),
+            (self.reply({"messages": []}), "unsupported_export"),
             (self.reply(bad_messages), "unsupported_export"),
             (self.reply(bad_block), "unsupported_export"),
         ]

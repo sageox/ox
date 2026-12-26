@@ -18,10 +18,16 @@ BLOCKS = ("text", "tool_use", "tool_result", "image", "audio", "video", "file")
 RELATIONSHIPS = ("parentThreadID", "parentThreadId", "forkedFromThreadID", "spaceID", "spaceId")
 
 
+class ExportIdentityMismatch(ValueError):
+    """A recognized export belongs to a different thread."""
+
+
 def inspect_export(raw, thread_id):
     data = json.loads(raw)
-    if not isinstance(data, dict) or data.get("id") != thread_id:
-        raise ValueError("unexpected export identity")
+    if not isinstance(data, dict) or not isinstance(data.get("id"), str):
+        raise ValueError("unsupported export envelope")
+    if data["id"] != thread_id:
+        raise ExportIdentityMismatch("unexpected export identity")
     messages, meta = data.get("messages"), data.get("meta", {})
     if not isinstance(messages, list) or not isinstance(meta, dict):
         raise ValueError("unsupported export envelope")
@@ -97,6 +103,8 @@ def read_export(thread_id):
         return "export_failed", None
     try:
         return "ok", inspect_export(result.stdout, thread_id)
+    except ExportIdentityMismatch:
+        return "identity_mismatch", None
     except (ValueError, UnicodeError, RecursionError):
         return "unsupported_export", None
 
