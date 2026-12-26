@@ -885,17 +885,18 @@ func protocolToInternal(entries []adapterprotocol.RawEntry) []RawEntry {
 	for i, e := range entries {
 		ts, _ := time.Parse(time.RFC3339, e.Timestamp)
 		result[i] = RawEntry{
-			Timestamp:  ts,
-			Role:       e.Role,
-			Content:    e.Content,
-			ToolName:   e.ToolName,
-			ToolInput:  e.ToolInput,
-			ToolOutput: e.ToolOutput,
-			IsError:    e.IsError,
-			CallID:     e.CallID,
-			Media:      stageMedia(e.Media),
-			Start:      e.Start,
-			End:        e.End,
+			Timestamp:   ts,
+			Role:        e.Role,
+			Content:     e.Content,
+			ToolName:    e.ToolName,
+			ToolInput:   e.ToolInput,
+			ToolOutput:  e.ToolOutput,
+			IsError:     e.IsError,
+			CallID:      e.CallID,
+			Media:       stageMedia(e.Media),
+			Start:       e.Start,
+			End:         e.End,
+			CaptureFrom: e.CaptureFrom,
 		}
 	}
 	return result

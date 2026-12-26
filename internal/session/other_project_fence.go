@@ -60,6 +60,9 @@ func readOtherProjectFence(state *RecordingState, projectRoot string, entries []
 		if !placed {
 			continue
 		}
+		if e.CaptureFrom != nil && *e.CaptureFrom >= 0 && *e.CaptureFrom < start {
+			start = *e.CaptureFrom
+		}
 		if from < 0 || start < from {
 			from = start
 		}
@@ -85,6 +88,15 @@ func readOtherProjectFence(state *RecordingState, projectRoot string, entries []
 func (f otherProjectFence) place(e SessionEntry, p Placement) Placement {
 	if p != Recorded || len(f.records) == 0 {
 		return p
+	}
+	if e.CaptureFrom != nil {
+		// A completed snapshot may include work from a project visited earlier
+		// in the turn. Its final cwd cannot authorize that whole interval.
+		for at := range f.records {
+			if at >= *e.CaptureFrom && at < e.SourceEnd {
+				return OffTheRecord
+			}
+		}
 	}
 	start, placed := e.sourceStart()
 	switch {

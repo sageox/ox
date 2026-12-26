@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -170,6 +171,69 @@ func TestReconstructionDecidesTitlesAsTheRecordingAndCountsLinesWritten(t *testi
 			require.Equal(t, []string{"Fix login"}, titles)
 			require.Equal(t, 3, lines)
 			require.Equal(t, lines, result.EntryCount, "the count published is the lines written")
+		})
+	}
+}
+
+// A header-only stop rebuild must not publish late snapshots whose append
+// timestamps look current but whose original turn was outside recording.
+func TestReconstructionPreservesDeferredRecordingWindows(t *testing.T) {
+	for _, knownStart := range []bool{true, false} {
+		t.Run(fmt.Sprintf("known_start_%t", knownStart), func(t *testing.T) {
+			root := setupIncrementalTest(t)
+			started := time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)
+			var entries []adapters.RawEntry
+			for i, from := range []int64{-1, 99, 100} {
+				start := int64(150 + i*20)
+				entries = append(entries, adapters.RawEntry{
+					Role: adapterprotocol.RoleTool, ToolOutput: []string{"unknown origin", "before recording", "authorized output"}[i],
+					Start: &start, End: start + 20, CaptureFrom: &from, Timestamp: started.Add(time.Minute),
+				})
+			}
+			adapter := &reconstructAdapter{entries: entries}
+			adapters.Register(adapter)
+			t.Cleanup(func() { adapters.Unregister(adapter.Name()) })
+			state := startTestRecording(t, root, "OxDeferred", adapter.Name())
+			state.SessionFile = filepath.Join(t.TempDir(), "transcript.jsonl")
+			require.NoError(t, os.WriteFile(state.SessionFile, []byte(strings.Repeat("x", 300)), 0o600))
+			state.StartedAt, state.StartOffset, state.StartOffsetKnown = started, 100, knownStart
+			require.NoError(t, os.WriteFile(filepath.Join(state.SessionPath, ledgerFileRaw), []byte(`{"type":"header"}`+"\n"), 0o600))
+
+			result, err := processAgentSession(root, state)
+			require.NoError(t, err)
+			data, err := os.ReadFile(result.RawPath)
+			require.NoError(t, err)
+			var outputs, gaps []string
+			footerCount := -1
+			for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
+				var row map[string]json.RawMessage
+				require.NoError(t, json.Unmarshal(line, &row))
+				if count, ok := row["entry_count"]; ok {
+					require.NoError(t, json.Unmarshal(count, &footerCount))
+				}
+				if output, ok := row["tool_output"]; ok {
+					var value string
+					require.NoError(t, json.Unmarshal(output, &value))
+					outputs = append(outputs, value)
+				}
+				if reason, ok := row["reason"]; ok {
+					var value string
+					require.NoError(t, json.Unmarshal(reason, &value))
+					gaps = append(gaps, value)
+				}
+			}
+			if knownStart {
+				require.Equal(t, []string{"authorized output"}, outputs)
+				require.Equal(t, []string{"unplaceable_during_pause"}, gaps)
+				require.Equal(t, 2, result.EntryCount, "the gap and authorized turn both need publication")
+				require.Equal(t, 2, footerCount)
+			} else {
+				require.Empty(t, outputs)
+				require.Equal(t, []string{"unplaceable_during_pause", "unplaceable_during_pause", "unplaceable_during_pause"}, gaps)
+				require.Equal(t, 3, result.EntryCount, "gap-only recordings must not be treated as empty")
+				require.Equal(t, 3, footerCount)
+				require.Equal(t, "Empty session", result.Summary, "withheld turns must not enter the summary")
+			}
 		})
 	}
 }

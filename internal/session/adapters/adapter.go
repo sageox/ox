@@ -101,6 +101,9 @@ type RawEntry struct {
 	// the adapter reports them (adapterprotocol.RawEntry.Start and End).
 	Start *int64
 	End   int64
+	// CaptureFrom is the earliest possible position of deferred content.
+	// Preserve it through conversion so a late read cannot bypass a pause.
+	CaptureFrom *int64
 
 	// Media is set only on role="media" entries: a pasted image. Its Data is
 	// already staged on disk and cleared by the time a RawEntry leaves the

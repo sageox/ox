@@ -376,16 +376,24 @@ func (w *RawWriter) replayPlace(e SessionEntry) (Placement, error) {
 
 // WriteReplayedRaw writes data, the line of a turn read in a replay
 // DecideEntriesFor decided, as WriteRaw does, unless the turn was taken inside
-// another project: that one is passed over as live capture passes it (read,
-// never written), so a stop that rebuilds a recording from its transcript
-// cannot write what capture kept out. It reports whether it wrote the line.
+// another project or a deferred turn lacks recording consent for its whole
+// source window. A stop rebuilding from the transcript must not write what
+// capture kept out. It reports whether it wrote the line.
 func (w *RawWriter) WriteReplayedRaw(entry SessionEntry, data map[string]any) (bool, error) {
 	wrote := false
 	err := w.withAppendLock(func() error {
 		if w.placeErr != nil {
 			return w.placeErr
 		}
-		if p := w.fence.place(entry, Recorded); p != Recorded {
+		p := w.fence.place(entry, Recorded)
+		if entry.CaptureFrom != nil {
+			var err error
+			p, err = w.replayPlace(entry)
+			if err != nil {
+				return err
+			}
+		}
+		if p != Recorded {
 			return w.passOver(entry, p)
 		}
 		wrote = true

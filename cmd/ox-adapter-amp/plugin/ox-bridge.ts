@@ -34,12 +34,22 @@
 
 import type { PluginAPI } from '@ampcode/plugin';
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 const DIR = join(homedir(), '.cache', 'amp', 'ox-sessions');
-mkdirSync(DIR, { recursive: true });
+mkdirSync(DIR, { recursive: true, mode: 0o700 });
+// Native cache content precedes ox's consent/redaction boundary. Restrict
+// older installations too, before reading or adding any content on this host.
+chmodSync(DIR, 0o700);
+const restrictFile = (path: string): void => {
+  try {
+    chmodSync(path, 0o600);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+};
 
 // Amp pauses an orb at the later of "agent idle 5 min" and "no interaction
 // for 20 min" (https://ampcode.com/docs/orbs/sizes-and-costs). The session
@@ -76,13 +86,14 @@ const STDOUT_DRAIN_MS = 1_000;
 // move to another project, and ox keeps those turns out of this one's Ledger.
 const append = (cwd: string, tid: string, obj: Record<string, unknown>): number => {
   const path = join(DIR, `${tid}.jsonl`);
+  restrictFile(path);
   let offset = 0;
   try {
     offset = statSync(path).size;
   } catch {
     // no sidecar yet: the line starts it
   }
-  appendFileSync(path, JSON.stringify({ ...obj, cwd, timestamp: new Date().toISOString() }) + '\n');
+  appendFileSync(path, JSON.stringify({ ...obj, cwd, timestamp: new Date().toISOString() }) + '\n', { mode: 0o600 });
   return offset;
 };
 
@@ -91,21 +102,127 @@ const append = (cwd: string, tid: string, obj: Record<string, unknown>): number 
 export const writeBoundary = (tid: string, offset: number | undefined): void => {
   const path = join(DIR, `${tid}.prompt-offset`);
   if (offset === undefined) rmSync(path, { force: true });
-  else writeFileSync(path, String(offset));
+  else {
+    restrictFile(path);
+    writeFileSync(path, String(offset), { mode: 0o600 });
+  }
 };
 
 const str = (v: unknown): string =>
   v == null ? '' : typeof v === 'string' ? v : JSON.stringify(v);
 
-const assistantText = (m: unknown): string => {
-  const c = (m as { content?: unknown })?.content;
-  if (typeof c === 'string') return c;
-  if (Array.isArray(c))
-    return c
-      .map((b) => (typeof b === 'string' ? b : (b as { text?: string })?.text ?? ''))
-      .join('\n');
-  return '';
-};
+const omittedBlock = '[Amp content omitted: unsupported block type]';
+const omittedImage = '[Amp image omitted: attachment capture unavailable]';
+const messageID = (id: unknown): id is string | number =>
+  (typeof id === 'string' && id.length > 0) || (typeof id === 'number' && Number.isSafeInteger(id));
+
+// Tool identities are shared by live callbacks and completed messages. Message
+// identities are typed: legacy numeric 3 and Neo string "3" are different IDs.
+function sourceID(obj: Record<string, unknown>): string | undefined {
+  const type = obj.type === 'reconciled' ? obj.entry_type : obj.type;
+  if ((type === 'tool_use' || type === 'tool_result') && typeof obj.call_id === 'string' && obj.call_id) {
+    return JSON.stringify([type, obj.call_id]);
+  }
+  if (messageID(obj.source_message_id)) {
+    return JSON.stringify([type, obj.source_message_id, obj.source_block_index ?? 0]);
+  }
+}
+
+// Only the explicit public block types are text. In particular, a future or
+// thinking block with a `text` property must never become assistant content.
+function resultText(output: unknown): string {
+  if (!Array.isArray(output)) return str(output);
+  return output.map((block) => {
+    if (block?.type === 'text' && typeof block.text === 'string') return block.text;
+    return block?.type === 'image' ? omittedImage : omittedBlock;
+  }).join('\n');
+}
+
+function sidecarWriter(cwd: () => string) {
+  const threads = new Map<string, Map<string, number>>();
+  return (tid: string, obj: Record<string, unknown>, promptID?: string | number | null): number => {
+    let seen = threads.get(tid);
+    if (!seen) {
+      seen = new Map();
+      const path = join(DIR, `${tid}.jsonl`);
+      let data: Buffer = Buffer.alloc(0);
+      try {
+        restrictFile(path);
+        data = readFileSync(path);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      }
+      // Preserve a torn tail verbatim, but fence it off from the next record.
+      // A valid object missing only its newline is committed before deduping.
+      if (data.length && data[data.length - 1] !== 10) {
+        appendFileSync(path, '\n');
+        data = Buffer.concat([data, Buffer.from('\n')]);
+      }
+      let offset = 0;
+      for (let end = data.indexOf(10, offset); end >= 0; end = data.indexOf(10, offset)) {
+        try {
+          const row = JSON.parse(data.subarray(offset, end).toString('utf8'));
+          const key = sourceID(row);
+          if (key !== undefined) seen.set(key, offset);
+        } catch {
+          // An interrupted native record is not an acknowledged source block.
+        }
+        // Count source bytes, not decoded replacement characters in a torn
+        // UTF-8 sequence, so later prompts retain their exact boundaries.
+        offset = end + 1;
+      }
+      threads.set(tid, seen);
+    }
+    const key = sourceID(obj);
+    const previous = key === undefined ? undefined : seen.get(key);
+    if (previous !== undefined) return previous;
+    if (promptID !== undefined) {
+      // Missing origins fail closed in ox's recording-window check. The
+      // window begins at the original prompt even after a plugin reload.
+      // Older adapters ignore this type instead of treating a late row as
+      // immediate content and losing its recording-window requirement.
+      obj = { ...obj, type: 'reconciled', entry_type: obj.type, capture_from: seen.get(JSON.stringify(['user', promptID, 0])) ?? -1 };
+    }
+    try {
+      const offset = append(cwd(), tid, obj);
+      if (key !== undefined) seen.set(key, offset);
+      return offset;
+    } catch (err) {
+      // An append can fail after writing a prefix. Re-read on retry, retaining
+      // all successfully written blocks rather than trusting the memory cache.
+      threads.delete(tid);
+      throw err;
+    }
+  };
+}
+
+function reconcileTurn(messages: unknown[], write: (obj: Record<string, unknown>) => void): void {
+  for (const value of messages) {
+    const m = value as { role?: string; id?: unknown; content?: unknown } | null;
+    if (!m || !['assistant', 'user', 'info'].includes(m.role ?? '')) continue;
+    // Older Amp versions supplied assistant text as a string.
+    const blocks = typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : m.content;
+    if (!Array.isArray(blocks)) continue;
+    for (const [index, b] of blocks.entries()) {
+      const source = messageID(m.id) ? { source_message_id: m.id, source_block_index: index } : {};
+      if (b?.type === 'thinking') continue;
+      if (b?.type === 'text' && typeof b.text === 'string') {
+        // agent.start already wrote the prompt. User messages also contain
+        // tool results, so do not discard that role wholesale.
+        if (m.role !== 'user' && b.text.trim()) {
+          write({ ...source, type: m.role === 'assistant' ? 'assistant' : 'system', content: b.text });
+        }
+      } else if (b?.type === 'tool_use' && m.role === 'assistant' && typeof b.id === 'string' && typeof b.name === 'string') {
+        write({ ...source, type: 'tool_use', tool_name: b.name, tool_input: str(b.input), call_id: b.id });
+      } else if (b?.type === 'tool_result' && m.role === 'user' && typeof b.toolUseID === 'string') {
+        if (!['done', 'error', 'cancelled'].includes(b.status)) continue;
+        write({ ...source, type: 'tool_result', content: resultText(b.output), is_error: b.status !== 'done', call_id: b.toolUseID });
+      } else {
+        write({ ...source, type: 'system', content: b?.type === 'image' ? omittedImage : omittedBlock });
+      }
+    }
+  }
+}
 
 /**
  * How long after a turn ends to end the thread's session: the orb's
@@ -428,7 +545,7 @@ function runOx(
 
 export function bridge(amp: PluginAPI, clock: Clock = realClock): void {
   const inOrb = Boolean(process.env.AMP_ORB);
-  const write = (tid: string, obj: Record<string, unknown>) => append(workspaceDir(amp), tid, obj);
+  const write = sidecarWriter(() => workspaceDir(amp));
   let created: ReturnType<typeof createSessionEnder> | undefined;
   // asked on each prompt, because `ox init` can run while Amp is open
   const enderFor = () => {
@@ -452,7 +569,7 @@ export function bridge(amp: PluginAPI, clock: Clock = realClock): void {
     // pending end is cancelled even if the write fails.
     let offset: number | undefined;
     try {
-      offset = write(e.thread.id, { type: 'user', content: e.message });
+      offset = write(e.thread.id, { type: 'user', content: e.message, source_message_id: e.id });
     } finally {
       enderFor()?.promptStarted(e.thread.id, offset);
     }
@@ -470,17 +587,15 @@ export function bridge(amp: PluginAPI, clock: Clock = realClock): void {
   amp.on('tool.result', (e) =>
     write(e.thread.id, {
       type: 'tool_result',
-      content: str(e.output ?? e.error ?? ''),
-      is_error: e.status === 'error',
+      content: resultText(e.output ?? e.error ?? ''),
+      is_error: e.status !== 'done',
       call_id: e.toolUseID,
     })
   );
   amp.on('agent.end', (e) => {
-    for (const m of e.messages ?? []) {
-      if ((m as { role?: string }).role !== 'assistant') continue;
-      const text = assistantText(m).trim();
-      if (text) write(e.thread.id, { type: 'assistant', content: text });
-    }
+    // This is the current turn, not a history read: appending older exports
+    // here could resurrect paused/deleted work past the recording boundary.
+    reconcileTurn(e.messages ?? [], (obj) => { write(e.thread.id, obj, messageID(e.id) ? e.id : null); });
     created?.turnEnded(e.thread.id);
   });
 }
