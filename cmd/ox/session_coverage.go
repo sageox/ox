@@ -141,9 +141,24 @@ func scanSessionCoverage(ctx context.Context, root string, now time.Time, settle
 	if initialized := repoInitializedAt(ctx, root); initialized.After(start) {
 		start = initialized
 	}
+	ledgerPath := importLedgerPath(root)
+	repoID := getRepoIDOrDefault(root)
+	aborted, err := loadAbortRecords(ledgerPath, repoID)
+	if err != nil {
+		return nil, false, err
+	}
+	// A large Ledger takes a while to read, and a recording of a recent session
+	// is nearly always named recently. This index holds only those; the whole
+	// Ledger is read afterwards, and only to check a miss.
+	idx, err := buildImportIndexSince(ctx, root, ledgerPath, repoID, since.Add(-sessionCoverageWindow).Format(time.DateOnly))
+	if err != nil {
+		return nil, false, err
+	}
+	idx.aborted = aborted
+
 	var found []nativeimport.Session
 	for _, agent := range []nativeimport.Agent{nativeimport.AgentClaude, nativeimport.AgentCodex} {
-		discovered, err := discoverImportSessions(ctx, importOptions{agent: agent, modifiedSince: since, skipElsewhere: true}, scope, &importIgnored{})
+		discovered, err := discoverImportSessions(ctx, importOptions{agent: agent, modifiedSince: since, skipElsewhere: true}, scope, idx.workspaces, &importIgnored{})
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, false, ctxErr // out of time: report nothing rather than part
 		}
@@ -156,14 +171,8 @@ func scanSessionCoverage(ctx context.Context, root string, now time.Time, settle
 			}
 		}
 	}
-	ledgerPath := importLedgerPath(root)
 	if len(found) == 0 {
-		return nil, ledgerPath != "", nil // no need to read the Ledger
-	}
-	repoID := getRepoIDOrDefault(root)
-	aborted, err := loadAbortRecords(ledgerPath, repoID)
-	if err != nil {
-		return nil, false, err
+		return nil, ledgerPath != "", nil
 	}
 	asOf := now
 	if !settle {
@@ -172,12 +181,7 @@ func scanSessionCoverage(ctx context.Context, root string, now time.Time, settle
 		asOf = now.Add(sessionCoverageWindow)
 	}
 	stateOf := hooksStateNow(root)
-	classify := func(named string) ([]coverageSession, bool, error) {
-		idx, err := buildImportIndexSince(ctx, root, ledgerPath, repoID, named)
-		if err != nil {
-			return nil, false, err
-		}
-		idx.aborted = aborted
+	classify := func(idx *importIndex) ([]coverageSession, bool) {
 		var sessions []coverageSession
 		missed := false
 		for _, s := range found {
@@ -203,16 +207,21 @@ func scanSessionCoverage(ctx context.Context, root string, now time.Time, settle
 			}
 			sessions = append(sessions, c)
 		}
-		return sessions, missed, nil
+		return sessions, missed
 	}
-	// A large Ledger takes a while to read, and a recording of a recent session
-	// is nearly always named recently. Read the rest only to check a miss.
-	sessions, missed, err := classify(since.Add(-sessionCoverageWindow).Format(time.DateOnly))
-	if err == nil && missed {
-		sessions, _, err = classify("")
-	}
-	if err != nil {
-		return nil, false, err
+	sessions, missed := classify(idx)
+	if missed {
+		full, err := buildImportIndexSince(ctx, root, ledgerPath, repoID, "")
+		if err != nil {
+			return nil, false, err
+		}
+		full.aborted = aborted
+		// what the Ledger's history says was discarded, as ox session import reads
+		// it; if that cannot be read, say what is known
+		if discards, err := ledgerDiscards(ctx, ledgerPath); err == nil {
+			full.aborted.merge(discards)
+		}
+		sessions, _ = classify(full)
 	}
 	dropped, verdicts := session.DroppedSessions(ledgerPath), loadImportVerdicts(ledgerPath)
 	sessions = slices.DeleteFunc(sessions, func(c coverageSession) bool {

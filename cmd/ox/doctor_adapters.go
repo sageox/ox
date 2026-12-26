@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -154,9 +155,11 @@ func checkRecordingAdapters(projectRoot string) []checkResult {
 	return results
 }
 
-// adapterIssueSlug returns the namespaced slug for an adapter issue.
+// adapterIssueSlug returns the namespaced slug for an adapter issue. Many
+// adapters already namespace their own slugs; those are kept as they are, so
+// --fix-slug matches the spelling the adapter documents.
 func adapterIssueSlug(adapterName, issueSlug string) string {
-	return adapterName + ":" + issueSlug
+	return adapterName + ":" + strings.TrimPrefix(issueSlug, adapterName+":")
 }
 
 // isAdapterSlug returns true if the slug contains a colon, indicating
@@ -311,9 +314,10 @@ func runAdapterFix(issue adapterprotocol.DiagnoseIssue, forceYes bool) error {
 		}
 	}
 
-	// Surface the exact command to the user (stdout, not only slog) so an
-	// adapter can never silently mutate state under `ox doctor --fix`.
-	fmt.Printf("  running: %s\n", strings.Join(issue.FixArgv, " "))
+	// Surface the exact command to the user (not only slog) so an adapter can
+	// never silently mutate state under `ox doctor --fix`. On stderr, because
+	// stdout is the report that `ox doctor --json` callers parse.
+	fmt.Fprintf(os.Stderr, "  running: %s\n", strings.Join(issue.FixArgv, " "))
 	slog.Info("running adapter fix", "argv", issue.FixArgv)
 	cmd := exec.Command(issue.FixArgv[0], issue.FixArgv[1:]...)
 	output, err := cmd.CombinedOutput()

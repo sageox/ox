@@ -8,7 +8,7 @@ import (
 	"github.com/sageox/ox/internal/session/claudesource"
 )
 
-// otherProjectFence is the records of a Claude transcript that stood inside
+// otherProjectFence is the records of a Claude or Amp transcript that stood inside
 // another project (claudesource.OtherProjectRecords). Capture passes over every
 // entry written in one: a session that began in the repo stays one session
 // wherever it cds, but another repository's or Ox project's work never reaches
@@ -23,7 +23,7 @@ type otherProjectFence struct {
 var otherProjectRecords = claudesource.OtherProjectRecords
 
 // readOtherProjectFence reads the fence for the records entries were read from,
-// in state's Claude transcript, judged as the recording is: a person's release
+// in state's transcript, judged as the recording is: a person's release
 // (ReleasedByCoworker) counts a clone nested in the repo that is no Ox project
 // as the repo's own. Every capture path writes through the raw
 // writer, which asks it per batch (appendRecordingBatch) and per replay
@@ -31,11 +31,20 @@ var otherProjectRecords = claudesource.OtherProjectRecords
 //
 // The repo is the recording's WorkspacePath, else projectRoot, the one the
 // writer was opened for. With neither, or for entries the adapter did not
-// place (the Claude adapter places every entry it reads), there is nothing to
+// place (the Claude and Amp adapters place every entry they read), there is nothing to
 // fence by, and the entries pass: every capture path still refuses a session
 // that began outside the repo (claudesource.Validate).
 func readOtherProjectFence(state *RecordingState, projectRoot string, entries []SessionEntry) (otherProjectFence, error) {
-	if state == nil || state.SessionFile == "" || adapters.CanonicalAdapterName(state.AdapterName) != "claude-code" {
+	if state == nil || state.SessionFile == "" {
+		return otherProjectFence{}, nil
+	}
+	recordsOf := otherProjectRecords
+	switch adapters.CanonicalAdapterName(state.AdapterName) {
+	case "claude-code":
+	case "amp":
+		// one sidecar holds the thread wherever it is continued
+		recordsOf = claudesource.OtherProjectLines
+	default:
 		return otherProjectFence{}, nil
 	}
 	repoRoot := state.WorkspacePath
@@ -61,9 +70,9 @@ func readOtherProjectFence(state *RecordingState, projectRoot string, entries []
 	if from < 0 {
 		return otherProjectFence{}, nil
 	}
-	records, err := otherProjectRecords(state.SessionFile, repoRoot, from, to, state.ReleasedByCoworker)
+	records, err := recordsOf(state.SessionFile, repoRoot, from, to, state.ReleasedByCoworker)
 	if err != nil {
-		return otherProjectFence{}, fmt.Errorf("check the Claude transcript for another project's turns: %w", err)
+		return otherProjectFence{}, fmt.Errorf("check the transcript for another project's turns: %w", err)
 	}
 	return otherProjectFence{records: records}, nil
 }

@@ -63,8 +63,9 @@ type Session struct {
 
 	Markers []Marker // ox's own session-context markers, in file order
 
-	NoOx  string // what a hook said when it could not run ox: NoOxOffPath, NoOxNotInstalled or NoOxNotFound
-	OxRan bool   // a hook's record or output shows it did run ox
+	NoOx   string  // what a hook said when it could not run ox: NoOxOffPath, NoOxNotInstalled or NoOxNotFound
+	OxRan  bool    // a hook's record or output shows it did run ox
+	Aborts []Abort // ox's own abort results, in file order
 }
 
 // What a hook reports when it cannot run ox.

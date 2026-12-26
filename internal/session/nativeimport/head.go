@@ -13,6 +13,19 @@ import (
 // the coworker's instructions and runs to tens of kilobytes.
 const headBytes = 1 << 20
 
+// NativeIDFromPath is the session ID a Claude Code or Codex file is named for,
+// or "" when its name holds none.
+func NativeIDFromPath(path string) string {
+	base := filepath.Base(path)
+	if id := strings.TrimSuffix(base, ".jsonl"); IsNativeID(id) {
+		return id
+	}
+	if match := rolloutID.FindStringSubmatch(base); match != nil {
+		return match[1]
+	}
+	return ""
+}
+
 // FirstCWD is the working directory a Claude Code or Codex session names
 // first, read from the head of its file, or "" when the head names none. It
 // lets a caller skip another project's session without reading all of it.

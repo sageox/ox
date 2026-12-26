@@ -156,6 +156,7 @@ type ampSidecarLine struct {
 	Type    string // user, assistant, tool_use, tool_result
 	Content string
 	At      time.Time
+	Cwd     string // the thread's workspace; empty as an older plugin wrote it
 }
 
 // appendSidecar appends lines the way ox-bridge.ts writes them.
@@ -166,6 +167,9 @@ func (f *orbSessionFixture) appendSidecar(t *testing.T, lines ...ampSidecarLine)
 	defer sidecar.Close()
 	for _, l := range lines {
 		v := map[string]any{"type": l.Type, "timestamp": l.At.UTC().Format(time.RFC3339Nano)}
+		if l.Cwd != "" {
+			v["cwd"] = l.Cwd
+		}
 		switch l.Type {
 		case "tool_use":
 			v["tool_name"], v["tool_input"], v["call_id"] = "Bash", l.Content, "toolu_"+strconv.FormatInt(l.At.UnixNano(), 36)

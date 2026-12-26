@@ -15,6 +15,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - With usage telemetry on, ox sends counts of unrecorded sessions, once a day per repository. To count them it reads your AI coworkers' session files on your machine; only the counts leave it.
 
+### Fixed
+
+- **Amp recording fixes reach you after an upgrade** — `ox upgrade` left the old Amp plugin in place and nothing said so. `ox doctor` now reports it, and `ox doctor --fix` updates it; restart Amp afterward. If you edited the plugin, ox no longer overwrites it.
+- **`ox doctor --fix-slug` repairs AI coworker setup by its short name** — before, `--fix-slug codex:hooks-missing` ran no repair because ox expected `codex:codex:hooks-missing`. `ox doctor --json` now prints the short name, and the old one still works.
+
+## [0.30.5] - 2026-12-24
+
+Amp sessions on your own machine are recorded from the first prompt.
+
+### Since 0.30.4
+
+- **A small fix release on top of 0.30.4** — everything below is new since 0.30.4.
+
+### Fixed
+
+- **Amp sessions on your own machine record from the first prompt** — before, `ox agent prime` failed in Amp with "must be run from within a coding agent", and the first prompt was missed. Turns the thread takes in another project stay out of your Ledger. To get this, run `ox integrate install --amp` once after you upgrade, then restart Amp.
+- **Amp no longer shows as missing in a repository that is ready for it** — ox now accepts the `ox agent prime` line your `AGENTS.md` already has, together with the recording plugin, and installing for Amp leaves that file unchanged.
+- **Antigravity sessions record even when Conductor inherits Claude Code settings** — before, ox could look for the conversation in Claude Code and save an empty recording.
+- **A failed `ox init` puts your AI coworker settings back** — before, a mistyped `--team` could delete a `.claude/settings.json`, `AGENTS.md` or hooks file you already had. Now each one returns exactly as it was, with its permissions and staged changes.
+- **`ox session import` recovers sessions after their linked worktree is removed**, when ox can verify where you worked. Sessions that also used another repository stay excluded.
+- **`ox session import` no longer uploads sessions you discarded** — one you aborted with an older ox, or removed with `ox session remove`, is listed as aborted instead of ready. Pass `--include-aborted` with `--session` to upload one anyway.
+- **Asking `ox plan enrich --topic` a question leaves your plans alone** — it no longer creates a blank draft or clears an existing plan when you use `--text` or `--persist`.
+
 ## [0.30.4] - 2026-12-21
 
 Long Claude Code sessions are captured end to end again: changing directory no longer stops capture, and another project's work stays out of your Ledger.

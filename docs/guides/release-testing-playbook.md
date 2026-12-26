@@ -110,7 +110,18 @@ Verifies the shape of generated data structures. Useful when changing ledger or 
 
 **Covers:** auth, init, doctor, status, re-init, agent prime, session list, clone-without-ox, import video.
 
-Uses test account `test-ox-cli@sageox.ai`. Backs up and restores your local `auth.json`.
+Signs in as the test account `test-ox-cli@sageox.ai` through the real `ox login`. If the
+sign-in fails or `SAGEOX_CI_PASSWORD` is missing, the run stops there and exits non-zero.
+
+The run has its own temporary `HOME`, so your own ox login, settings, keychain and daemon
+are never read or changed, even if you kill it part-way. Each run registers a new test repo
+in the test account's team.
+
+To type the password without leaving it in your shell history (zsh):
+
+```bash
+read -rs "SAGEOX_CI_PASSWORD?Test account password: " && export SAGEOX_CI_PASSWORD && make smoke-test; unset SAGEOX_CI_PASSWORD
+```
 
 ### 8. Integration Tests (Hard Release Gate)
 
@@ -202,5 +213,6 @@ For the complete release workflow, see `.claude/commands/release.md`. The testin
 | `SAGEOX_CI_PASSWORD` | smoke-test | Team secrets (test account password) |
 | `SAGEOX_ENDPOINT` | smoke-test (optional) | Defaults to `https://test.sageox.ai` |
 | `OX_BINARY` | smoke-test (optional) | Defaults to `bin/ox` or `ox` in PATH |
+| `SAGEOX_CI_TEAM_ID` | smoke-test (optional) | Defaults to the test account's first team. Setting it also runs the video import test |
 | `ANTHROPIC_API_KEY` | test-integration; `make eval` when not using a Claude Code login | Anthropic dashboard |
 | `SAGEOX_CLI_SIGNING_KEY` | release.yml (CI only) | GitHub repo secrets |
