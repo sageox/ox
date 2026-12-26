@@ -228,6 +228,9 @@ func scanSessionCoverage(ctx context.Context, root string, now time.Time, settle
 		return judged
 	})
 	markShort(ctx, root, sessions)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, false, ctxErr // out of time: a short check that did not run reads as "keep"
+	}
 	// ox ran, so it had these and, being this short, threw them away
 	sessions = slices.DeleteFunc(sessions, func(c coverageSession) bool { return c.short && c.cause == "ox_ran" })
 	return sessions, ledgerPath != "", nil

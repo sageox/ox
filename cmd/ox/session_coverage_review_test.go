@@ -9,6 +9,7 @@ import (
 
 	"github.com/sageox/ox/internal/agentinstance"
 	"github.com/sageox/ox/internal/session"
+	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/sageox/ox/internal/session/nativeimport"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -126,4 +127,23 @@ func TestUnrecordedNoteKeepsHookGuidanceWhileTheHooksAreStillMissing(t *testing.
 			assert.NotEmpty(t, g.Fix+g.After, "the guidance stays")
 		})
 	}
+}
+
+// Failure prevented: a scan that ran out of time inside the short-session
+// checks returning success, with those sessions never checked. Short ox_ran
+// sessions then stayed in the count, and ox status could offer to upload them.
+func TestScanSessionCoverageStopsWhenTheDeadlinePassesInsideAShortCheck(t *testing.T) {
+	f := newCoverageFixture(t)
+	f.add(t, pastSession{agent: nativeimport.AgentClaude, id: droppedNative, start: time.Now().Add(-time.Hour), prompt: "say done", reply: "done"})
+	ctx, expire := context.WithCancel(context.Background())
+	old := coverageReadNative
+	coverageReadNative = func(ctx context.Context, _ nativeimport.Session) ([]adapters.RawEntry, error) {
+		expire() // the deadline passes while a short check is reading
+		return nil, ctx.Err()
+	}
+	t.Cleanup(func() { coverageReadNative = old })
+
+	_, _, err := scanSessionCoverage(ctx, f.projectRoot, time.Now(), false)
+
+	assert.ErrorIs(t, err, context.Canceled)
 }
