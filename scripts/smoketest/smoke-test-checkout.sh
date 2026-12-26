@@ -21,7 +21,7 @@ set -euo pipefail
 if [[ -z "${SAGEOX_CI_TEAM_ID:-}" ]]; then
     echo "Skipping: SAGEOX_CI_TEAM_ID not set"
     echo "Set SAGEOX_CI_TEAM_ID to enable team context checkout test"
-    exit 0
+    exit 120 # SKIP_EXIT in smoke-test.sh
 fi
 
 TEST_REPO="$SMOKE_TEST_WORKDIR/test-init-repo"
