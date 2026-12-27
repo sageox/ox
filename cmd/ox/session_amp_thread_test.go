@@ -291,6 +291,38 @@ func TestSessionSummarize_AmpRecordingStartsAtItsPrompt(t *testing.T) {
 	assert.NotContains(t, out.Summary, "What does the billing", "the topic comes from this session's prompt")
 }
 
+func TestSessionSummarize_AmpInheritedPauseIgnoresOversizedHistory(t *testing.T) {
+	f := newAmpThreadFixture(t)
+	// Nine valid 8 MiB entries exceed the external adapter's 64 MiB response
+	// limit. Earlier recordings must not consume the current summary's budget.
+	history := strings.Repeat("old history ", (8*1024*1024)/len("old history "))
+	for range 9 {
+		f.appendSidecar(t, ampSidecarLine{Type: "user", Content: history, At: time.Now().Add(-time.Hour)})
+	}
+	require.NoError(t, session.MarkExplicitPause(f.projectRoot, f.agentID, 0, session.PauseAnchor{}))
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: "private inherited prompt", At: time.Now()})
+	state := f.prime(t)
+	require.True(t, state.InheritedPause)
+	require.Greater(t, state.StartOffset, int64(64*1024*1024))
+	inst := &agentinstance.Instance{AgentID: f.agentID}
+	require.NoError(t, runAgentSessionResume(inst, nil))
+	f.appendSidecar(t,
+		ampSidecarLine{Type: "user", Content: followUpPrompt, At: time.Now()},
+		ampSidecarLine{Type: "assistant", Content: followUpReply, At: time.Now()},
+	)
+
+	printed := captureRealStdout(t, func() {
+		require.NoError(t, runAgentSessionSummarize(inst, nil))
+	})
+	dec := json.NewDecoder(bytes.NewReader(printed))
+	dec.DisallowUnknownFields()
+	var out pipeline.SummarizeOutput
+	require.NoError(t, dec.Decode(&out))
+	require.Equal(t, 2, out.EntryCount, "only the resumed exchange belongs to the summary")
+	require.Contains(t, out.Summary, followUpPrompt)
+	require.NotContains(t, out.Summary, "private inherited prompt")
+}
+
 // TestAgentPrime_AmpBridgeOffsetKeepsTheFirstTurn: the ox-bridge plugin
 // primes a thread's first prompt, but a second prompt reaches the sidecar
 // before the prime starts the recording. The recording must start at the
