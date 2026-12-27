@@ -124,6 +124,47 @@ func TestSessionEnd_AmpThreadKeepsThePromptThatStartedIt(t *testing.T) {
 	assert.NotContains(t, raw, earlierPrompt, "a turn from before the prime is not part of this session")
 }
 
+func TestSessionStop_AmpPausedTailPublishesWithoutRecovery(t *testing.T) {
+	for _, agentEnded := range []bool{false, true} {
+		t.Run(fmt.Sprintf("agent_ended=%t", agentEnded), func(t *testing.T) {
+			f := newAmpThreadFixture(t)
+			f.appendSidecar(t,
+				ampSidecarLine{Type: "user", Content: earlierPrompt, At: time.Now().Add(-time.Hour)},
+				ampSidecarLine{Type: "user", Content: orbPrompt, At: time.Now()},
+			)
+			state := f.prime(t)
+			f.appendSidecar(t, ampSidecarLine{Type: "assistant", Content: orbReply, At: time.Now()})
+			inst := &agentinstance.Instance{AgentID: f.agentID}
+			captureRealStdout(t, func() {
+				require.NoError(t, runAgentSessionPause(inst, nil))
+			})
+			// Its timestamp predates pause: the measured native position, rather
+			// than a clock assumption, must keep this private row out.
+			f.appendSidecar(t, ampSidecarLine{Type: "assistant", Content: "private paused reply", At: state.StartedAt.Add(time.Nanosecond)})
+
+			captureRealStdout(t, func() {
+				require.NoError(t, runAgentSessionStopCommand(stopCommandFlags(agentEnded), inst))
+			})
+
+			require.False(t, session.IsRecordingForAgent(f.projectRoot, f.agentID), "stop must finish without a recovery sweep")
+			rawPath := filepath.Join(state.SessionPath, "raw.jsonl")
+			stored, err := session.ReadSessionFromPath(rawPath)
+			require.NoError(t, err)
+			var contents []string
+			for _, entry := range stored.Entries {
+				if text, ok := entry["content"].(string); ok {
+					contents = append(contents, text)
+				}
+			}
+			require.Equal(t, []string{orbPrompt, orbReply}, contents, "published entries: %#v", stored.Entries)
+			published, err := os.ReadFile(rawPath)
+			require.NoError(t, err)
+			require.Equal(t, string(published), f.uploaded(t)[state.SessionID].raw, "the Ledger upload must contain the checked public recording")
+			require.Len(t, remoteSessionDirs(t, f.barePath), 1)
+		})
+	}
+}
+
 // The old recording may still be live when the model primes a new prompt.
 // Its stop must neither take that prompt nor lose the reply written later.
 func TestSessionEnd_AmpReplyDuringIdleStop(t *testing.T) {

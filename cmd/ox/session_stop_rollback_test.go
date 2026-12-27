@@ -3,11 +3,13 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/sageox/ox/internal/daemon/agentwork"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -399,4 +401,30 @@ func TestAPausedStopThatCannotReadItsSourceIsFinishedByRecovery(t *testing.T) {
 	recoverySweep(t, inst, state.SessionPath)
 
 	require.Equal(t, []string{"captured turn", "pre-pause turn"}, rawContents(t, rawPath))
+}
+
+func TestHandleEnd_PausedAmpTailIsFinishedByDaemonRecovery(t *testing.T) {
+	f := newAmpThreadFixture(t)
+	f.appendSidecar(t, ampSidecarLine{Type: "user", Content: orbPrompt, At: time.Now()})
+	state := f.prime(t)
+	f.appendSidecar(t, ampSidecarLine{Type: "assistant", Content: orbReply, At: time.Now()})
+	inst := &agentinstance.Instance{AgentID: f.agentID}
+	require.NoError(t, runAgentSessionPause(inst, nil))
+	f.appendSidecar(t, ampSidecarLine{Type: "assistant", Content: "private paused reply", At: state.StartedAt.Add(time.Nanosecond)})
+	clearFinalizeEnv(t)
+	require.True(t, daemonOutlivesSession(), "exercise the persistent-host hook, not the synchronous orb stop")
+
+	f.sendSessionEnd(t)
+	kept, err := session.LoadRecordingStateForAgent(f.projectRoot, f.agentID)
+	require.NoError(t, err)
+	require.NotNil(t, kept)
+	require.NotNil(t, kept.StoppedAt)
+	require.True(t, kept.FinalDrainPending)
+	var logs bytes.Buffer
+	handler := agentwork.NewSessionFinalizeHandlerForTest(slog.New(slog.NewTextHandler(&logs, nil)))
+	ledgerPath := filepath.Join(t.TempDir(), getRepoIDOrDefault(f.projectRoot))
+	handler.DetectOrphanedForAgent(ledgerPath, inst.AgentID, 0)
+
+	require.Equal(t, []string{orbPrompt, orbReply}, rawContents(t, filepath.Join(state.SessionPath, "raw.jsonl")), "%s", logs.String())
+	require.False(t, session.IsRecordingForAgent(f.projectRoot, f.agentID), "the daemon must finish the deferred hook drain")
 }
