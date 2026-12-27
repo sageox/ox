@@ -1119,6 +1119,13 @@ func (w *RawWriter) AppendRecordingBatch(statePath string, entries []Entry, newO
 func (w *RawWriter) appendRecordingBatch(statePath string, entries []Entry, newOffset int64, atRead TranscriptCheck) (AppendedBatch, error) {
 	var batch AppendedBatch
 	err := MutateRecordingStateFile(statePath, func(state *RecordingState) error {
+		// Amp's native sidecar already retains paused work. Committing an unread
+		// pre-pause tail here would put public output inside the sequence mask.
+		// Keep the cursor until resume/stop can place every row by its source
+		// window, including the stricter consent check for deferred snapshots.
+		if state.AdapterName == "amp" && state.IsSuspended() {
+			return fmt.Errorf("amp capture waits for resume or stop: %w", ErrCaptureDeferred)
+		}
 		// a reconciled read rebases the cursor onto the compacted transcript,
 		// so it may land below the old one; any other must move forward
 		if newOffset <= state.SourceOffset && w.reconcileAfter == nil {

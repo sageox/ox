@@ -397,18 +397,20 @@ func (d *Daemon) startAutofix() {
 	}()
 }
 
-// restartAfterFirstLedgerClone restarts the daemon, under disposable_machine,
-// once a background clone lands the Ledger it started without: LedgerPath is
-// fixed at start, and a disposable machine's daemon runs for the whole job.
-// This machine made the clone, so none of its locks are another machine's.
+// restartAfterFirstLedgerClone picks up a Ledger cloned after startup.
+// LedgerPath and its dependent components are fixed at start on every machine.
 func (d *Daemon) restartAfterFirstLedgerClone() {
-	if !d.config.DisposableMachine || d.config.LedgerPath != "" {
+	if d.config.LedgerPath != "" {
 		return
 	}
 	d.scheduler.SetLedgerClonedCallback(func(ledgerPath string) {
-		if err := writeLedgerLockMarker(ledgerLocksClearedMarker(ledgerPath)); err != nil {
-			d.logger.Warn("could not record that the Ledger's git locks were cleared", "path", ledgerPath, "error", err)
-			return
+		if d.config.DisposableMachine {
+			// This machine made the clone. Its restarted disposable daemon must
+			// not clear git locks that this machine's own commands now hold.
+			if err := writeLedgerLockMarker(ledgerLocksClearedMarker(ledgerPath)); err != nil {
+				d.logger.Warn("could not record that the Ledger's git locks were cleared", "path", ledgerPath, "error", err)
+				return
+			}
 		}
 		d.logger.Info("restarting to pick up the Ledger's first clone", "path", ledgerPath)
 		d.requestRestart()
@@ -2230,6 +2232,10 @@ func (s *daemonServiceImpl) SessionWatchStart(payload SessionWatchStartPayload) 
 	}
 	// derive paths server-side; never trust client-supplied destinations
 	ledgerPath := s.d.config.LedgerPath
+	if ledgerPath == "" {
+		s.d.logger.Warn("session_watch_start deferred until the Ledger is available", "session", payload.SessionName)
+		return
+	}
 	cachePath := filepath.Join(ledgerPath, ".sageox", "cache", "sessions", payload.SessionName)
 	if err := s.d.sessionWatcher.StartWatch(
 		payload.SessionName, payload.SessionFile,

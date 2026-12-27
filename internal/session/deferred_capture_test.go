@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -11,6 +12,78 @@ import (
 	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/stretchr/testify/require"
 )
+
+// Failure prevented: after a watcher restart, unread pre-pause output is
+// appended inside the pause's sequence mask and disappears at publication.
+func TestAmpPausedCatchupKeepsPublicTailForResumeOrStop(t *testing.T) {
+	for _, terminal := range []LifecycleAction{LifecycleActionResume, LifecycleActionStop} {
+		t.Run(string(terminal), func(t *testing.T) {
+			at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+			state := RecordingState{AdapterName: "amp", CommandRedactionVersion: 1,
+				StartOffsetKnown: true, SourceOffset: 100, SuspendedAt: &at,
+				Lifecycle: []LifecycleEvent{{Action: LifecycleActionPause, At: at, Offset: 200}}}
+			raw, statePath := writeAppendFixture(t, state)
+			from := int64(100)
+			entries := func() []Entry {
+				return []Entry{
+					{Type: EntryTypeTool, CallID: "call_before", ToolOutput: "public tool result", SourceStart: 110, SourceEnd: 140},
+					{Type: EntryTypeAssistant, Content: "public completed response", SourceStart: 140, SourceEnd: 190, CaptureFrom: &from},
+					{Type: EntryTypeUser, Content: "private paused prompt", SourceStart: 210, SourceEnd: 240},
+					{Type: EntryTypeAssistant, Content: "private paused response", SourceStart: 240, SourceEnd: 280},
+				}
+			}
+			w, err := NewRawWriter(raw, "")
+			require.NoError(t, err)
+			batch, err := w.AppendRecordingBatch(statePath, entries(), 280, TranscriptCheck{})
+			require.ErrorIs(t, err, ErrCaptureDeferred)
+			require.Empty(t, batch.Bytes, "nothing is handed to live while paused")
+			require.NoError(t, w.Close())
+			require.Equal(t, int64(100), loadFixtureState(t, statePath).SourceOffset)
+			cached, err := os.ReadFile(raw)
+			require.NoError(t, err)
+			require.Empty(t, cached, "no unread public entries enter the paused mask")
+
+			require.NoError(t, MutateRecordingStateFile(statePath, func(s *RecordingState) error {
+				s.SuspendedAt = nil
+				s.Lifecycle = append(s.Lifecycle, LifecycleEvent{Action: terminal, At: at.Add(time.Minute), Seq: s.EntryCount, Offset: 300})
+				if terminal == LifecycleActionStop {
+					stop := at.Add(time.Minute)
+					s.StoppedAt, s.FinalDrainPending = &stop, true
+					s.StopMark = &LifecycleEvent{Offset: 300}
+				}
+				return nil
+			}))
+			// A new writer models the daemon restarting again before catch-up.
+			w, err = NewRawWriter(raw, "")
+			require.NoError(t, err)
+			batch, err = w.AppendRecordingBatch(statePath, entries(), 300, TranscriptCheck{})
+			require.NoError(t, err)
+			require.NoError(t, w.Close())
+			decoder := json.NewDecoder(bytes.NewReader(batch.Bytes))
+			decoder.DisallowUnknownFields()
+			var written []SessionEntry
+			for {
+				var row SessionEntry
+				if err := decoder.Decode(&row); err == io.EOF {
+					break
+				} else {
+					require.NoError(t, err)
+				}
+				written = append(written, row)
+			}
+			after := loadFixtureState(t, statePath)
+			published := ApplySegmentMask(written, after.Lifecycle)
+			require.Len(t, published, 2)
+			require.Equal(t, EntryTypeTool, published[0].Type)
+			require.Equal(t, "call_before", published[0].CallID)
+			require.Equal(t, "public tool result", published[0].ToolOutput)
+			require.Equal(t, EntryTypeAssistant, published[1].Type)
+			require.Equal(t, "public completed response", published[1].Content)
+			require.False(t, batch.Suspended)
+			require.Equal(t, int64(300), after.SourceOffset)
+		})
+	}
+}
 
 // Deferred snapshots arrive after their tools ran. Their append position must
 // not authorize content created before recording or during a completed pause.
