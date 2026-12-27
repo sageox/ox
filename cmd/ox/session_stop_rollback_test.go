@@ -428,3 +428,43 @@ func TestHandleEnd_PausedAmpTailIsFinishedByDaemonRecovery(t *testing.T) {
 	require.Equal(t, []string{orbPrompt, orbReply}, rawContents(t, filepath.Join(state.SessionPath, "raw.jsonl")), "%s", logs.String())
 	require.False(t, session.IsRecordingForAgent(f.projectRoot, f.agentID), "the daemon must finish the deferred hook drain")
 }
+
+func TestSessionStop_AmpInheritedPauseNeverPublishesTheOpeningPrompt(t *testing.T) {
+	for _, terminal := range []string{"manual", "hook recovery"} {
+		for _, resumed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/resumed=%t", terminal, resumed), func(t *testing.T) {
+				f := newAmpThreadFixture(t)
+				require.NoError(t, session.MarkExplicitPause(f.projectRoot, f.agentID, 0, session.PauseAnchor{}))
+				f.appendSidecar(t, ampSidecarLine{Type: "user", Content: "private inherited prompt", At: time.Now()})
+				state := f.prime(t)
+				require.True(t, state.InheritedPause)
+				require.True(t, state.IsSuspended())
+				f.appendSidecar(t, ampSidecarLine{Type: "assistant", Content: "private inherited reply", At: time.Now()})
+				inst := &agentinstance.Instance{AgentID: f.agentID}
+				if resumed {
+					require.NoError(t, runAgentSessionResume(inst, nil))
+					f.appendSidecar(t, ampSidecarLine{Type: "assistant", Content: orbReply, At: time.Now()})
+				}
+
+				if terminal == "manual" {
+					require.NoError(t, runAgentSessionStopCommand(stopCommandFlags(false), inst))
+				} else {
+					clearFinalizeEnv(t)
+					f.sendSessionEnd(t)
+					var logs bytes.Buffer
+					handler := agentwork.NewSessionFinalizeHandlerForTest(slog.New(slog.NewTextHandler(&logs, nil)))
+					ledgerPath := filepath.Join(t.TempDir(), getRepoIDOrDefault(f.projectRoot))
+					handler.DetectOrphanedForAgent(ledgerPath, inst.AgentID, 0)
+					require.False(t, session.IsRecordingForAgent(f.projectRoot, f.agentID), "%s", logs.String())
+				}
+
+				contents := rawContents(t, filepath.Join(state.SessionPath, "raw.jsonl"))
+				if resumed {
+					require.Equal(t, []string{orbReply}, contents)
+				} else {
+					require.Empty(t, contents, "stopping does not consent to the prompt written before prime inherited the pause")
+				}
+			})
+		}
+	}
+}
