@@ -119,7 +119,7 @@ func eraseConnectionStringTails(output string, tails []string) string {
 	}
 	// Longest first: one tail can start with another, and the first pair wins.
 	slices.SortFunc(tails, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
-	pairs := make([]string, 0, 2*len(tails))
+	var pairs []string
 	for _, tail := range tails {
 		pairs = append(pairs, connectionStringMarker+tail, connectionStringMarker)
 	}
