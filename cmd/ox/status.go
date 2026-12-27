@@ -1907,6 +1907,9 @@ daemon health, and a tree view of all SageOx directory locations.`,
 			output := buildStatusJSON(authenticated, authErr, token, endpointSlug, authFile, authFileExists,
 				userConfigDir, projectRoot, sageoxDir, projectInitialized, localCfg, gitRoot, repoDetail, codeStats,
 				daemonStatus, client, bubblesSummary)
+			if projectInitialized {
+				output.UnrecordedSessions = unrecordedSessions(cmd.Context(), projectRoot)
+			}
 			return cli.PrintJSONTo(os.Stdout, output)
 		}
 
@@ -1917,6 +1920,9 @@ daemon health, and a tree view of all SageOx directory locations.`,
 		if !isQuiet {
 			renderStatusHumanOutput(cwd, gitRoot, projectInitialized, localCfg, daemonStatus,
 				syncHistory, bubblesSummary, codeStats, client, authFile, userConfigDir, envTokenMalformed, authErr)
+			if projectInitialized {
+				fmt.Print(renderUnrecordedSessions(unrecordedSessions(cmd.Context(), projectRoot)))
+			}
 		}
 
 		// tips.MaybeShow already takes cfg.Quiet and no-ops accordingly.

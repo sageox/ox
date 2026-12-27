@@ -514,6 +514,55 @@ func TestProcessResult_PrefilterSkipDiscardsLocalCopy(t *testing.T) {
 	assert.True(t, os.IsNotExist(statErr), "a discarded recording must never be staged into the Ledger")
 }
 
+// TestProcessResult_DiscardRemembersTheNativeSession: ox status reads this.
+// Failure prevented: a session ox threw away on purpose reported as one it
+// never recorded, with an offer to upload it.
+func TestProcessResult_DiscardRemembersTheNativeSession(t *testing.T) {
+	const native = "11111111-1111-4111-8111-111111111111"
+	ledgerPath := t.TempDir()
+	name := "2026-05-04T15-00-testuser-OxThIN"
+	f := cacheFixture{ledgerPath: ledgerPath, name: name, cacheDir: filepath.Join(ledgerPath, ".sageox", "cache", "sessions", name)}
+	f.write(t, "raw.jsonl", `{"type":"header","metadata":{"agent_type":"claude-code","native_sessions":[{"id":"`+native+`"}]}}`+"\n"+
+		`{"type":"user","content":"hi","seq":1}`+"\n")
+
+	h := NewSessionFinalizeHandlerForTest(slog.New(slog.DiscardHandler))
+	items := detectCacheOnly(t, h, ledgerPath)
+	require.Len(t, items, 1, "precondition: the local recording is queued")
+	req, err := h.BuildPrompt(items[0])
+	require.NoError(t, err)
+	require.True(t, req.SkipLLM, "precondition: too short to keep")
+	require.NoError(t, h.ProcessResult(items[0], &RunResult{}))
+
+	require.NoDirExists(t, f.cacheDir, "precondition: discarded")
+	assert.Contains(t, session.DroppedSessions(ledgerPath), native)
+}
+
+// TestProcessResult_DiscardKeepsTheRecordingWhenItsDropCannotBeRemembered:
+// failure prevented: a discarded session whose native ID was never written
+// down, so ox status later reports it as one that was never recorded. The
+// manager retries a failed finalize, so keeping the copy costs nothing.
+func TestProcessResult_DiscardKeepsTheRecordingWhenItsDropCannotBeRemembered(t *testing.T) {
+	ledgerPath := t.TempDir()
+	name := "2026-05-04T15-00-testuser-OxThIN"
+	f := cacheFixture{ledgerPath: ledgerPath, name: name, cacheDir: filepath.Join(ledgerPath, ".sageox", "cache", "sessions", name)}
+	f.write(t, "raw.jsonl", `{"type":"header","metadata":{"agent_type":"claude-code","native_sessions":[{"id":"11111111-1111-4111-8111-111111111111"}]}}`+"\n"+
+		`{"type":"user","content":"hi","seq":1}`+"\n")
+	// a directory where the list belongs: the write fails on every platform
+	require.NoError(t, os.MkdirAll(filepath.Join(ledgerPath, ".sageox", "cache", "dropped-sessions.json"), 0o755))
+
+	h := NewSessionFinalizeHandlerForTest(slog.New(slog.DiscardHandler))
+	items := detectCacheOnly(t, h, ledgerPath)
+	require.Len(t, items, 1, "precondition: the local recording is queued")
+	req, err := h.BuildPrompt(items[0])
+	require.NoError(t, err)
+	require.True(t, req.SkipLLM, "precondition: too short to keep")
+
+	err = h.ProcessResult(items[0], &RunResult{})
+
+	require.Error(t, err)
+	assert.DirExists(t, f.cacheDir, "kept, so the next attempt can write the list")
+}
+
 // TestBuildPrompt_LongSessionWithAShortPromptReachesTheLLM: a local recording
 // longer than a trivial session goes to the summarizer however little its
 // coworker typed. Failure prevented: the prefilter settles it as a skip, and

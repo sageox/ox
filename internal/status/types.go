@@ -18,6 +18,8 @@ type JSONOutput struct {
 	Daemon       *DaemonJSON       `json:"daemon,omitempty"`
 	Version      *VersionJSON      `json:"version,omitempty"`
 	AgentTasks   *AgentTasksJSON   `json:"agent_tasks,omitempty"`
+	// UnrecordedSessions is absent when no recent session was missed.
+	UnrecordedSessions *UnrecordedSessionsJSON `json:"unrecorded_sessions,omitempty"`
 }
 
 // AgentTasksJSON summarizes the project-local scheduled-task queue for
@@ -254,4 +256,23 @@ func (s GitRepoStatus) IsWedged() bool {
 	// Pure ahead (uncommitted local progress) and pure behind (just
 	// haven't pulled yet) are not wedges.
 	return s.AheadCount > 0 && s.BehindCount > 0
+}
+
+// UnrecordedSessionsJSON lists recent AI coworker sessions ox did not record.
+type UnrecordedSessionsJSON struct {
+	WindowDays    int                   `json:"window_days"`
+	Count         int                   `json:"count"`
+	Groups        []UnrecordedGroupJSON `json:"groups"`
+	UploadCommand string                `json:"upload_command,omitempty"`
+}
+
+// UnrecordedGroupJSON is the sessions of one tool that share a reason.
+type UnrecordedGroupJSON struct {
+	Tool    string `json:"tool"` // claude or codex
+	Cause   string `json:"cause"`
+	Count   int    `json:"count"`
+	Reason  string `json:"reason"`
+	Fix     string `json:"fix,omitempty"`
+	Command string `json:"command,omitempty"` // a shell line the fix asks for
+	After   string `json:"after,omitempty"`   // what to do after the fix
 }

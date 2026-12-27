@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	toml "github.com/pelletier/go-toml/v2"
+	"github.com/sageox/ox/internal/constants"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -468,4 +469,10 @@ func TestProjectHooksRejectConfigSymlinkBeforeWriting(t *testing.T) {
 	after, err := os.ReadFile(victim)
 	require.NoError(t, err)
 	assert.Equal(t, before, after)
+}
+
+// Failure prevented: the hook's words change and ox stops counting the Codex
+// sessions where the hook could not find it.
+func TestHookCommandPrintsTheLineOxCounts(t *testing.T) {
+	assert.Contains(t, hookCommand("SessionStart"), "echo '"+constants.OxNotFoundLine+"'")
 }
