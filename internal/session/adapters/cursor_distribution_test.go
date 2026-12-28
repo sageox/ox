@@ -1,6 +1,8 @@
 package adapters
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -10,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	adapterregistry "github.com/sageox/ox/internal/adapter"
 	"github.com/sageox/ox/pkg/adapterprotocol"
@@ -75,11 +78,12 @@ func TestCursorLocalArchiveAndDisposableInstall(t *testing.T) {
 	}
 
 	root := cursorDistributionRepoRoot(t)
-	runMake(t, root, "", "build")
+	buildTime := time.Now().UTC().Format(time.RFC3339)
+	runMake(t, root, "", buildTime, "build")
 	stage := filepath.Join(root, "bin")
 
 	archivePath := filepath.Join(t.TempDir(), "ox_local_test.tar.gz")
-	runCommand(t, root, "tar", "-czf", archivePath, "-C", stage, "ox", cursorBinary)
+	createTarGz(t, archivePath, stage, "ox", cursorBinary)
 	archiveMembers := strings.Fields(string(runCommand(t, root, "tar", "-tzf", archivePath)))
 	sort.Strings(archiveMembers)
 	if want := []string{"ox", cursorBinary}; !reflect.DeepEqual(archiveMembers, want) {
@@ -97,7 +101,7 @@ func TestCursorLocalArchiveAndDisposableInstall(t *testing.T) {
 	assertCursorRuntimeInfo(t, infoOutput)
 
 	installDir := filepath.Join(t.TempDir(), "bin")
-	runMake(t, root, installDir, "install")
+	runMake(t, root, installDir, buildTime, "install")
 	unrelatedPath := filepath.Join(installDir, "coworker-owned-tool")
 	if err := os.WriteFile(unrelatedPath, []byte("preserve me"), 0o755); err != nil {
 		t.Fatalf("write unrelated executable: %v", err)
@@ -108,7 +112,7 @@ func TestCursorLocalArchiveAndDisposableInstall(t *testing.T) {
 	infoOutput = assertResolvesAndRuns(t, cursorBinary, "info")
 	assertCursorRuntimeInfo(t, infoOutput)
 
-	runMake(t, root, installDir, "uninstall")
+	runMake(t, root, installDir, buildTime, "uninstall")
 	for _, name := range []string{"ox", cursorBinary} {
 		if _, err := os.Stat(filepath.Join(installDir, name)); !os.IsNotExist(err) {
 			t.Errorf("%s remains after make uninstall: %v", name, err)
@@ -273,9 +277,17 @@ func cursorDistributionRepoRoot(t *testing.T) string {
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", ".."))
 }
 
-func runMake(t *testing.T, root, installDir, target string) {
+func runMake(t *testing.T, root, installDir, buildTime, target string) {
 	t.Helper()
-	args := []string{target}
+	// Scope ADAPTERS to the Cursor adapter under test (TestCursorDistributionInventoriesAgree
+	// already verifies Makefile's full ADAPTERS inventory) and share one BUILD_TIME across
+	// `make build` and `make install` so Go reuses its build cache while preserving the
+	// Makefile's full Version/BuildDate/GitCommit LDFLAGS.
+	args := []string{
+		"ADAPTERS=" + cursorBinary,
+		"BUILD_TIME=" + buildTime,
+		target,
+	}
 	if installDir != "" {
 		args = append([]string{"GOBIN=" + installDir}, args...)
 	}
@@ -283,6 +295,35 @@ func runMake(t *testing.T, root, installDir, target string) {
 	cmd.Dir = root
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("make %s: %v\n%s", target, err, out)
+	}
+}
+
+func createTarGz(t *testing.T, archivePath, stageDir string, names ...string) {
+	t.Helper()
+	f, err := os.Create(archivePath)
+	if err != nil {
+		t.Fatalf("create archive %s: %v", archivePath, err)
+	}
+	gw, err := gzip.NewWriterLevel(f, gzip.NoCompression)
+	if err != nil {
+		_ = f.Close()
+		t.Fatalf("create gzip writer: %v", err)
+	}
+	cmd := exec.Command("tar", append([]string{"-cf", "-", "-C", stageDir}, names...)...)
+	cmd.Stdout = gw
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		_ = gw.Close()
+		_ = f.Close()
+		t.Fatalf("tar -cf %v: %v\n%s", names, err, stderr.String())
+	}
+	if err := gw.Close(); err != nil {
+		_ = f.Close()
+		t.Fatalf("close gzip writer: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close archive %s: %v", archivePath, err)
 	}
 }
 
