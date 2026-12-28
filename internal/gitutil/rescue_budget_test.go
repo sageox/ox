@@ -2,10 +2,10 @@ package gitutil
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -32,7 +32,7 @@ func slowGitOnPath(t *testing.T, revListDelay, abortDelay time.Duration) {
 }
 
 func secs(d time.Duration) string {
-	return strings.TrimSuffix(d.Round(time.Second).String(), "s")
+	return fmt.Sprintf("%.3f", d.Seconds())
 }
 
 // A slow stranded-commit count and a slow `git rebase --abort` must not leave
@@ -42,8 +42,12 @@ func TestRescueIfNeededThenAbort_SlowGitStillClearsWedge(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: sleeps to simulate a loaded host")
 	}
+	prev := strandedCountTimeout
+	strandedCountTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { strandedCountTimeout = prev })
+
 	dir, _ := makeAbortableStrandedWedge(t)
-	slowGitOnPath(t, 6*time.Second, 11*time.Second)
+	slowGitOnPath(t, 300*time.Millisecond, 250*time.Millisecond)
 
 	_, err := RescueIfNeededThenAbort(context.Background(), dir, "test", quietLogger())
 

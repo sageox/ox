@@ -34,11 +34,27 @@ func TestSessionCapture_UploadsNativeEntries(t *testing.T) {
 	repoRoot, err := filepath.Abs("../../..")
 	require.NoError(t, err)
 	binDir := t.TempDir()
-	for _, name := range []string{"codex", "claude-code"} {
-		cmd := exec.Command("go", "build", "-o", filepath.Join(binDir, "ox-adapter-"+name), "./cmd/ox-adapter-"+name)
-		cmd.Dir = repoRoot
-		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, "build %s: %s", name, out)
+	adapterNames := []string{"codex", "claude-code"}
+	type buildResult struct {
+		name string
+		out  []byte
+		err  error
+	}
+	results := make([]buildResult, len(adapterNames))
+	var buildWG sync.WaitGroup
+	for i, name := range adapterNames {
+		buildWG.Add(1)
+		go func(idx int, adapterName string) {
+			defer buildWG.Done()
+			cmd := exec.Command("go", "build", "-o", filepath.Join(binDir, "ox-adapter-"+adapterName), "./cmd/ox-adapter-"+adapterName)
+			cmd.Dir = repoRoot
+			out, buildErr := cmd.CombinedOutput()
+			results[idx] = buildResult{name: adapterName, out: out, err: buildErr}
+		}(i, name)
+	}
+	buildWG.Wait()
+	for _, res := range results {
+		require.NoError(t, res.err, "build %s: %s", res.name, res.out)
 	}
 
 	// Keep every credential and cache write inside the fixture. The production
@@ -245,6 +261,7 @@ func TestSessionCapture_UploadsNativeEntries(t *testing.T) {
 					require.NoError(t, os.WriteFile(source, []byte(sourceContent), 0o600))
 					manager := NewSessionWatcherManager(slog.Default())
 					manager.SetHomeDirForTest(sessionHome)
+					manager.pollInterval = 10 * time.Millisecond
 					wireLiveStreaming(manager)
 					t.Cleanup(manager.StopAll)
 					require.Equal(t, 1, manager.DetectAndRestart(ledgerPath), "recording created by StartRecording must be discoverable")
@@ -288,6 +305,7 @@ func TestSessionCapture_UploadsNativeEntries(t *testing.T) {
 				handler := NewSessionFinalizeHandler(slog.Default())
 				handler.SetProjectRoot(projectRoot)
 				handler.SetLedgerMu(&sync.Mutex{})
+				handler.pushRetryBackoff = time.Millisecond
 				items, err := handler.Detect(ledgerPath)
 				require.NoError(t, err)
 				require.Len(t, items, 1)
