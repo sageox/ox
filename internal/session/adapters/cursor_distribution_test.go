@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	adapterregistry "github.com/sageox/ox/internal/adapter"
 	"github.com/sageox/ox/pkg/adapterprotocol"
@@ -77,7 +78,8 @@ func TestCursorLocalArchiveAndDisposableInstall(t *testing.T) {
 	}
 
 	root := cursorDistributionRepoRoot(t)
-	runMake(t, root, "", "build")
+	buildTime := time.Now().UTC().Format(time.RFC3339)
+	runMake(t, root, "", buildTime, "build")
 	stage := filepath.Join(root, "bin")
 
 	archivePath := filepath.Join(t.TempDir(), "ox_local_test.tar.gz")
@@ -99,7 +101,7 @@ func TestCursorLocalArchiveAndDisposableInstall(t *testing.T) {
 	assertCursorRuntimeInfo(t, infoOutput)
 
 	installDir := filepath.Join(t.TempDir(), "bin")
-	runMake(t, root, installDir, "install")
+	runMake(t, root, installDir, buildTime, "install")
 	unrelatedPath := filepath.Join(installDir, "coworker-owned-tool")
 	if err := os.WriteFile(unrelatedPath, []byte("preserve me"), 0o755); err != nil {
 		t.Fatalf("write unrelated executable: %v", err)
@@ -110,7 +112,7 @@ func TestCursorLocalArchiveAndDisposableInstall(t *testing.T) {
 	infoOutput = assertResolvesAndRuns(t, cursorBinary, "info")
 	assertCursorRuntimeInfo(t, infoOutput)
 
-	runMake(t, root, installDir, "uninstall")
+	runMake(t, root, installDir, buildTime, "uninstall")
 	for _, name := range []string{"ox", cursorBinary} {
 		if _, err := os.Stat(filepath.Join(installDir, name)); !os.IsNotExist(err) {
 			t.Errorf("%s remains after make uninstall: %v", name, err)
@@ -275,15 +277,15 @@ func cursorDistributionRepoRoot(t *testing.T) string {
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", ".."))
 }
 
-func runMake(t *testing.T, root, installDir, target string) {
+func runMake(t *testing.T, root, installDir, buildTime, target string) {
 	t.Helper()
 	// Scope ADAPTERS to the Cursor adapter under test (TestCursorDistributionInventoriesAgree
-	// already verifies Makefile's full ADAPTERS inventory) and pin LDFLAGS with -s -w
-	// (matching release builds) so `make install` reuses the Go build cache and the
-	// staged binaries stay compact.
+	// already verifies Makefile's full ADAPTERS inventory) and share one BUILD_TIME across
+	// `make build` and `make install` so Go reuses its build cache while preserving the
+	// Makefile's full Version/BuildDate/GitCommit LDFLAGS.
 	args := []string{
 		"ADAPTERS=" + cursorBinary,
-		`LDFLAGS=-ldflags "-s -w"`,
+		"BUILD_TIME=" + buildTime,
 		target,
 	}
 	if installDir != "" {
