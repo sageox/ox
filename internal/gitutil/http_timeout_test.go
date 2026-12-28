@@ -14,6 +14,7 @@ func TestGitHTTPTimeoutFlags_DefaultAndTestOverride(t *testing.T) {
 	}, GitHTTPTimeoutFlags())
 
 	restore := SetHTTPLowSpeedTimeForTest(2)
+	t.Cleanup(restore)
 	require.Equal(t, []string{
 		"-c", "http.connectTimeout=10",
 		"-c", "http.lowSpeedLimit=1000",
