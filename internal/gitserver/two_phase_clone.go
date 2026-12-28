@@ -115,14 +115,25 @@ func TwoPhaseClone(ctx context.Context, cloneURL, repoPath string, kind manifest
 		sparsePaths = []string{"/.sageox/"}
 	}
 
-	args := append(gitutil.GitHTTPTimeoutFlags(), "sparse-checkout", "set", "--no-cone")
+	// Phase two can ask the promisor to build a large pack before the
+	// first byte arrives. Give that step a longer stall window on Team
+	// Context clones only. The caller's deadline still bounds the clone.
+	flags := gitutil.GitHTTPTimeoutFlags()
+	if kind == manifest.RepoKindTeamContext {
+		flags = append(flags, "-c", "http.lowSpeedTime=120")
+	}
+	args := append(flags, "sparse-checkout", "set", "--no-cone")
 	args = append(args, sparsePaths...)
 	if _, err := gitutil.RunGit(ctx, repoPath, args...); err != nil {
+		if kind == manifest.RepoKindTeamContext {
+			// A checkout of just .sageox/ is not a usable replacement. Return
+			// the transfer error before a later checkout can mask the cause.
+			return nil, fmt.Errorf("phase 2 sparse-checkout set: %w", err)
+		}
 		slog.Warn("phase 2 sparse-checkout set failed, continuing with .sageox only",
 			"path", repoPath, "error", err)
 	}
-
-	// checkout HEAD to materialize the newly declared paths
+	checkoutArgs = append(flags, "checkout", "HEAD")
 	if _, err := gitutil.RunGit(ctx, repoPath, checkoutArgs...); err != nil {
 		return nil, fmt.Errorf("phase 2 checkout HEAD: %w", err)
 	}
