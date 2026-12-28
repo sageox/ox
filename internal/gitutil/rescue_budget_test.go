@@ -49,7 +49,11 @@ func TestRescueIfNeededThenAbort_SlowGitStillClearsWedge(t *testing.T) {
 	dir, _ := makeAbortableStrandedWedge(t)
 	slowGitOnPath(t, 300*time.Millisecond, 250*time.Millisecond)
 
-	_, err := RescueIfNeededThenAbort(context.Background(), dir, "test", quietLogger())
+	// Caller deadline expires before both rev-list and abort complete; the
+	// abort must outlive both the caller's deadline and strandedCountTimeout.
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := RescueIfNeededThenAbort(ctx, dir, "test", quietLogger())
 
 	require.NoError(t, err)
 	assert.False(t, IsRebaseInProgress(dir), "abort must run to completion, not be killed mid-flight")

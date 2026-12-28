@@ -374,9 +374,6 @@ func TestLogin_ExpiredBeforeApproval(t *testing.T) {
 }
 
 func TestLogin_SlowDown(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping slow test (25s+ delay) in short mode")
-	}
 	t.Parallel()
 
 	callCount := 0
