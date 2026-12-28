@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sageox/ox/internal/secretguard"
 )
@@ -128,7 +129,7 @@ func publishWithEvidence(t *testing.T, rel string, content []byte) (bool, error)
 		reached = true
 		boundaryError(w, http.StatusServiceUnavailable)
 	})
-	_, err := Publisher{Control: client, Transfer: &fakeMultipart{}}.PublishExport(context.Background(), "repo_test", export, t.TempDir())
+	_, err := Publisher{Control: client, Transfer: &fakeMultipart{}, Sleep: func(time.Duration) {}}.PublishExport(context.Background(), "repo_test", export, t.TempDir())
 	return reached, err
 }
 
