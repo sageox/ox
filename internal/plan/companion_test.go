@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -166,9 +167,12 @@ func TestCopyCompanions_PublicationSizeLimit(t *testing.T) {
 	for _, size := range []int{limit, limit + 1} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			src, dest := t.TempDir(), t.TempDir()
-			data := strings.Repeat("a", size)
+			// Use 'x' rather than 'a': an 8 MiB run of 'a' satisfies the
+			// dropbox-long-lived-api-token literal pre-screen ("aaaaaaaaaa") and
+			// forces a multi-second full-buffer regex scan.
+			data := bytes.Repeat([]byte("x"), size)
 			path := filepath.Join(src, "large.html")
-			require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
+			require.NoError(t, os.WriteFile(path, data, 0o600))
 			names, err := CopyCompanions([]CompanionFile{{Name: "large.html", SrcPath: path, SrcRoot: src, RelPath: "docs/large.html"}}, dest)
 			if size > limit {
 				require.ErrorContains(t, err, "large.html")
@@ -183,7 +187,7 @@ func TestCopyCompanions_PublicationSizeLimit(t *testing.T) {
 			for _, rel := range []string{"companions/large.html", "docs/large.html"} {
 				got, err := os.ReadFile(filepath.Join(dest, rel))
 				require.NoError(t, err)
-				require.Equal(t, data, string(got))
+				require.True(t, bytes.Equal(data, got), "copied %s bytes differ", rel)
 			}
 		})
 	}
@@ -223,8 +227,8 @@ func TestCopyCompanions_ContinuesAfterRefusals(t *testing.T) {
 func TestCopyCompanionsLocalAllowsOversizedAndRefusesSecrets(t *testing.T) {
 	src, dest := t.TempDir(), t.TempDir()
 	const canary = "AKIA" + "QWERTYUIOPASDFGH"
-	large := strings.Repeat("a", (8<<20)+1)
-	require.NoError(t, os.WriteFile(filepath.Join(src, "large.html"), []byte(large), 0o600))
+	large := bytes.Repeat([]byte("x"), (8<<20)+1)
+	require.NoError(t, os.WriteFile(filepath.Join(src, "large.html"), large, 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(src, "secret.html"), []byte("<p>"+canary+"</p>"), 0o600))
 	files := DetectCompanionFiles("[large](large.html) [secret](secret.html)", src)
 	require.Len(t, files, 2)
