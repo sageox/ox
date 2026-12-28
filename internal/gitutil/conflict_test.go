@@ -1026,3 +1026,73 @@ func TestResolveAutostashConflicts_PlanSaveFilesKeepTheLocalCopy(t *testing.T) {
 		})
 	}
 }
+
+// TestResolveAutostashConflicts_DiscussionsIndexTakesUpstream: a pull left the
+// generated discussions index unmerged. Failure prevented: every later sync of
+// the Team Context is refused until a human repairs the clone (#2385).
+func TestResolveAutostashConflicts_DiscussionsIndexTakesUpstream(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: git stash conflicts")
+	}
+	const index = "discussions/INDEX.json"
+	for _, tc := range []struct {
+		name, path  string
+		interrupted bool
+		deny        []string
+		edit        bool
+		wantError   bool
+	}{
+		{name: "conflict left by a finished pull", path: index},
+		{name: "conflict raised by an interrupted pull", path: index, interrupted: true},
+		{name: "a hand edit after the conflict", path: index, edit: true, wantError: true},
+		{name: "the team manifest opts out", path: index, deny: []string{"discussions/"}, wantError: true},
+		{name: "a conversation file is never a side to pick", path: "discussions/a/summary.md", wantError: true},
+		{name: "an index in a conversation folder is not the generated one", path: "discussions/a/INDEX.json", wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := t.TempDir()
+			gitInRepo(t, repo, "init", "-b", "main")
+			path := filepath.Join(repo, filepath.FromSlash(tc.path))
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+			require.NoError(t, os.WriteFile(path, []byte("[]\n"), 0o644))
+			gitInRepo(t, repo, "add", ".")
+			gitInRepo(t, repo, "commit", "-m", "base")
+			require.NoError(t, os.WriteFile(path, []byte("[\"local\"]\n"), 0o644))
+			gitInRepo(t, repo, "stash", "push", "-m", "autostash")
+			require.NoError(t, os.WriteFile(path, []byte("[\"upstream\"]\n"), 0o644))
+			gitInRepo(t, repo, "commit", "-am", "upstream")
+			if tc.interrupted {
+				gitInRepo(t, repo, "update-ref", "MERGE_AUTOSTASH", "refs/stash")
+				gitInRepo(t, repo, "stash", "drop")
+			} else {
+				cmd := exec.Command("git", "stash", "apply")
+				cmd.Dir = repo
+				out, err := cmd.CombinedOutput()
+				require.Error(t, err, "fixture must conflict: %s", out)
+			}
+			if tc.edit {
+				data, err := os.ReadFile(path)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(path, append(data, []byte("hand edit\n")...), 0o644))
+			}
+
+			// The team manifest's default: discussions/ is not an auto path.
+			resolved, err := ResolveAutostashConflicts(context.Background(), repo, []string{"data/"}, tc.deny)
+
+			unmerged := gitInRepo(t, repo, "diff", "--name-only", "--diff-filter=U")
+			if tc.wantError {
+				require.ErrorContains(t, err, "manual resolution")
+				assert.False(t, resolved)
+				assert.Equal(t, tc.path, unmerged)
+				return
+			}
+			require.NoError(t, err)
+			assert.True(t, resolved)
+			after, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, "[\"upstream\"]\n", string(after), "the generated index must follow upstream")
+			assert.Empty(t, gitInRepo(t, repo, "status", "--porcelain"), "the checkout must be clean for the next pull")
+			assert.Contains(t, gitInRepo(t, repo, "show", "stash@{0}:"+tc.path), "local", "the local copy stays in the stash list")
+		})
+	}
+}

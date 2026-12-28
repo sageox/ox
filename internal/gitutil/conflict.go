@@ -514,13 +514,14 @@ func runPlumbing(ctx context.Context, repoPath string, stdin []byte, extraEnv []
 }
 
 // ResolveAutostashConflicts clears the conflicts pull --autostash can leave
-// behind while exiting successfully with an unmerged index, on two kinds of
-// path. For sessions/<name>/meta.json it preserves every field from both sides
-// and refuses differing values — except for the small allowlist of ox-owned
+// behind while exiting successfully with an unmerged index, on three
+// kinds of path. For sessions/<name>/meta.json it preserves every field from both
+// sides and refuses differing values — except for the small allowlist of ox-owned
 // bookkeeping fields in sessionMetaBookkeepingMerges, whose merge is
 // mechanical rather than a choice between two authors' content. For a file
 // `ox plan save` writes (isPlanSaveFile) it keeps the stash's local copy, as a
-// rebase of data/ keeps the local commit. Deletions, other paths, active git
+// rebase of data/ keeps the local commit. For the generated discussions index
+// it takes upstream's copy. Deletions, other paths, active git
 // operations, and edits made after the conflict are always refused.
 // The caller must hold WithRepoLock. No commits are made or stashes removed.
 func ResolveAutostashConflicts(ctx context.Context, repoPath string, safePrefixes, denyPrefixes []string) (bool, error) {
@@ -560,8 +561,13 @@ func ResolveAutostashConflicts(ctx context.Context, repoPath string, safePrefixe
 	for path, stages := range groupByPath(entries) {
 		parts := strings.Split(path, "/")
 		planFile := isPlanSaveFile(path)
-		if !planFile && (len(parts) != 3 || parts[0] != "sessions" || parts[2] != "meta.json") ||
-			!matchesSafePrefix(path, safePrefixes, denyPrefixes) || !stages[1] || !stages[2] || !stages[3] {
+		sessionMeta := len(parts) == 3 && parts[0] == "sessions" && parts[2] == "meta.json"
+		allowed := (planFile || sessionMeta) && matchesSafePrefix(path, safePrefixes, denyPrefixes)
+		if path == discussionsIndexPath {
+			// Manifests can't mark discussions/ auto, so only a deny applies.
+			allowed = !matchesSafePrefix(path, denyPrefixes, nil)
+		}
+		if !allowed || !stages[1] || !stages[2] || !stages[3] {
 			return false, fmt.Errorf("unresolved conflict in %s requires manual resolution", path)
 		}
 		var raw [4][]byte
@@ -579,7 +585,9 @@ func ResolveAutostashConflicts(ctx context.Context, repoPath string, safePrefixe
 			}
 		}
 		merged := raw[3] // stage 3 is the stash: the local, uncommitted copy
-		if !planFile {
+		if path == discussionsIndexPath {
+			merged = raw[2] // stage 2 is HEAD: the copy just pulled
+		} else if !planFile {
 			if merged, err = mergeSessionMetaConflict(path, raw); err != nil {
 				return false, err
 			}
@@ -670,6 +678,11 @@ func mergeSessionMetaConflict(path string, raw [4][]byte) ([]byte, error) {
 	}
 	return append(merged, '\n'), nil
 }
+
+// discussionsIndexPath is the one file under discussions/ that is generated.
+// The cloud pipeline rewrites it from the conversation folders and ox only
+// reads it, so upstream's copy always replaces a local one.
+const discussionsIndexPath = "discussions/INDEX.json"
 
 // isPlanSaveFile reports whether path is a file `ox plan save` rewrites in a
 // plan dir. events.jsonl is merge=union and review records are immutable, so
