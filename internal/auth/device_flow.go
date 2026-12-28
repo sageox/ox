@@ -519,8 +519,8 @@ func (c *AuthClient) Login(ctx context.Context, deviceCode *DeviceCodeResponse, 
 	}
 
 	expiresAt := time.Now().Add(time.Duration(deviceCode.ExpiresIn) * time.Second)
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	ticker := c.newPollTicker(interval)
+	defer ticker.stop()
 
 	httpClient := &http.Client{Timeout: authHTTPTimeout}
 
@@ -528,7 +528,7 @@ func (c *AuthClient) Login(ctx context.Context, deviceCode *DeviceCodeResponse, 
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-ticker.C:
+		case <-ticker.c:
 			if time.Now().After(expiresAt) {
 				return ErrDeviceCodeExpired
 			}
@@ -542,7 +542,7 @@ func (c *AuthClient) Login(ctx context.Context, deviceCode *DeviceCodeResponse, 
 				}
 				if strings.Contains(err.Error(), "slow_down") {
 					// increase interval as requested by server
-					ticker.Reset(interval + 5*time.Second)
+					ticker.reset(interval + 5*time.Second)
 					statusCallback("Slowing down polling...")
 					continue
 				}

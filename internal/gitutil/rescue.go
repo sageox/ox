@@ -26,7 +26,7 @@ var ErrNoStrandedCommits = fmt.Errorf("no stranded commits: nothing to rescue")
 var ErrStrandedCountUnknown = errors.New("stranded commit count unknown")
 
 // strandedCountTimeout bounds the count so a slow rev-list cannot starve the abort.
-const strandedCountTimeout = 5 * time.Second
+var strandedCountTimeout = 5 * time.Second // var: tests shorten it
 
 // RescueIfNeededThenAbort safely clears an in-progress rebase, first anchoring
 // any commits reachable only from HEAD on a verified rescue branch. A normal

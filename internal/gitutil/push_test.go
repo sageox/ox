@@ -478,6 +478,16 @@ func TestPushWithRetry_DefaultOpts(t *testing.T) {
 		assert.Equal(t, 30*time.Second, opts.opTimeout())
 	})
 
+	t.Run("retryBackoff defaults to 1s", func(t *testing.T) {
+		opts := PushOpts{}
+		assert.Equal(t, time.Second, opts.retryBackoff())
+	})
+
+	t.Run("retryBackoff respects override", func(t *testing.T) {
+		opts := PushOpts{RetryBackoff: 5 * time.Millisecond}
+		assert.Equal(t, 5*time.Millisecond, opts.retryBackoff())
+	})
+
 	t.Run("logger defaults to slog.Default", func(t *testing.T) {
 		opts := PushOpts{}
 		assert.NotNil(t, opts.logger())

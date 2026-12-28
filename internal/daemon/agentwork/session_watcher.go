@@ -55,6 +55,8 @@ type SessionWatcherManager struct {
 	// hookTouched holds the recordings a local hook reported since the daemon
 	// started, the only ones the catch-up acts on (see NoteHook).
 	hookTouched map[hookTouch]time.Time
+	// pollInterval overrides the default watcher poll cadence when > 0 (tests).
+	pollInterval time.Duration
 }
 
 // SetLiveDrainer wires real-time session streaming into the daemon's capture
@@ -107,6 +109,16 @@ func NewSessionWatcherManager(logger *slog.Logger) *SessionWatcherManager {
 
 // homeDir is the root the session-file allow-list is resolved against.
 func (m *SessionWatcherManager) homeDir() string { return m.home }
+
+func (m *SessionWatcherManager) watchPollInterval() time.Duration {
+	m.mu.Lock()
+	d := m.pollInterval
+	m.mu.Unlock()
+	if d > 0 {
+		return d
+	}
+	return pollInterval
+}
 
 // SetHomeDirForTest points the allow-list at a controlled home so a test can
 // plant files under an adapter's real root layout without touching the
@@ -650,7 +662,7 @@ func (m *SessionWatcherManager) runWatcher(
 		m.logger.Warn("adapter has no incremental reader; this session cannot resume after a daemon restart",
 			"session", aw.sessionName, "adapter", aw.adapterName)
 
-		ticker := time.NewTicker(pollInterval)
+		ticker := time.NewTicker(m.watchPollInterval())
 		defer ticker.Stop()
 		for {
 			select {
@@ -750,7 +762,7 @@ const pollInterval = 2 * time.Second
 // reloads its durable checkpoint; failed appends/checkpoints therefore take the
 // same reconciliation path on retry and never advance an in-memory-only cursor.
 func (m *SessionWatcherManager) pollCursorSession(ctx context.Context, aw *activeWatcher, reader adapters.IncrementalReader) error {
-	ticker := time.NewTicker(pollInterval)
+	ticker := time.NewTicker(m.watchPollInterval())
 	defer ticker.Stop()
 	for {
 		capture, err := session.DrainCursorSource(ctx, aw.projectRoot, aw.cachePath, m.homeDir(), reader, false)
@@ -785,7 +797,7 @@ func (m *SessionWatcherManager) pollSession(
 	reader adapters.IncrementalReader, rw *session.RawWriter, startCursor int64,
 ) {
 	offset := startCursor
-	ticker := time.NewTicker(pollInterval)
+	ticker := time.NewTicker(m.watchPollInterval())
 	defer ticker.Stop()
 	var lastDeferred string // dedupes the log of a source that stays uncheckable
 	deferring := false      // a batch is waiting for the transcript to read settled

@@ -237,6 +237,8 @@ type SessionFinalizeHandler struct {
 	// worktree between staging and commit and confirm the commit still
 	// publishes the staged (not worktree) bytes.
 	afterStageTestHook func()
+	// pushRetryBackoff overrides PushOpts.RetryBackoff when > 0 (tests).
+	pushRetryBackoff time.Duration
 }
 
 // defaultCaptureLockWait keeps one busy session from blocking the whole detect
@@ -3111,6 +3113,7 @@ func (h *SessionFinalizeHandler) gitCommitAndPush(payload *SessionFinalizePayloa
 		AutoResolvePrefixes: ledger.AutoResolvePrefixes,
 		Logger:              h.logger,
 		SuspendWhenWedged:   true,
+		RetryBackoff:        h.pushRetryBackoff,
 		ReconcileLFS: func(repoPath string) (bool, error) {
 			if ep == "" {
 				return false, nil
