@@ -88,6 +88,17 @@ func TestUnrecordedNoteAfterAFix(t *testing.T) {
 	note = unrecordedNote([]coverageSession{desktop, recorded}, "/bin", "zsh")
 	require.Len(t, note.Groups, 1)
 	assert.NotEmpty(t, note.Groups[0].Fix, "a terminal recording does not fix the desktop app's PATH")
+
+	inApp := recorded
+	inApp.entrypoint = "claude-desktop"
+	note = unrecordedNote([]coverageSession{desktop, inApp}, "/bin", "zsh")
+	require.Len(t, note.Groups, 1)
+	assert.Empty(t, note.Groups[0].Fix, "the app recorded since")
+
+	unexplained := coverageSession{agent: claude, cause: "unknown", started: at(1)}
+	note = unrecordedNote([]coverageSession{unexplained, recorded}, "/bin", "zsh")
+	require.Len(t, note.Groups, 1)
+	assert.Equal(t, "Later sessions were recorded.", note.Groups[0].Reason, "nothing left to explain")
 }
 
 // Failure prevented: a coworker who runs ox status straight after a session
@@ -106,9 +117,9 @@ func TestScanSessionCoverageNow(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, settled, "the telemetry count waits for it to finish")
 
-	require.NotNil(t, unrecordedSessions(context.Background(), f.projectRoot))
+	require.NotNil(t, unrecordedSessions(context.Background(), f.projectRoot, false))
 	t.Setenv("OX_SESSION_RECORDING", "manual")
-	assert.Nil(t, unrecordedSessions(context.Background(), f.projectRoot), "not recording is then a choice")
+	assert.Nil(t, unrecordedSessions(context.Background(), f.projectRoot, false), "not recording is then a choice")
 }
 
 // Failure prevented: telling a coworker to trust hooks that are turned off, so
@@ -123,6 +134,9 @@ func TestCodexReadiness(t *testing.T) {
 	assert.Equal(t, "hooks_blocked", codexReadiness(issue("SessionStart disabled")))
 	assert.Equal(t, "hooks_blocked", codexReadiness(issue("Hooks disabled. Review features.hooks = false in /c.")))
 	assert.Equal(t, "unknown", codexReadiness(nil))
+	other := adapterprotocol.DiagnoseIssue{Slug: "codex:version", Detail: "a version is disabled"}
+	assert.Equal(t, "hooks_untrusted", codexReadiness(append([]adapterprotocol.DiagnoseIssue{other}, issue("SessionStart changed")...)),
+		"another finding listed first says nothing about the hooks")
 }
 
 // Failure prevented: a session recorded into a long-running recording, filed

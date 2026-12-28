@@ -2,15 +2,19 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/sageox/ox/internal/agentinstance"
+	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/sageox/ox/internal/session/nativeimport"
+	"github.com/sageox/ox/internal/telemetry"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -107,7 +111,7 @@ func TestScanSessionCoverageStopsAtItsDeadline(t *testing.T) {
 	_, _, err := scanSessionCoverage(ctx, f.projectRoot, time.Now(), false)
 
 	assert.ErrorIs(t, err, context.Canceled, "the scan must notice, not read every file first")
-	assert.Nil(t, unrecordedSessions(ctx, f.projectRoot), "and ox status then says nothing")
+	assert.Nil(t, unrecordedSessions(ctx, f.projectRoot, false), "and ox status then says nothing")
 }
 
 // Failure prevented: a later recorded session hiding the install step while the
@@ -146,4 +150,112 @@ func TestScanSessionCoverageStopsWhenTheDeadlinePassesInsideAShortCheck(t *testi
 	_, _, err := scanSessionCoverage(ctx, f.projectRoot, time.Now(), false)
 
 	assert.ErrorIs(t, err, context.Canceled)
+}
+
+// Failure prevented: counts sent after the coworker turned telemetry off, while
+// the count, which takes up to a minute, was still running.
+func TestRunSessionCoverageSendsNothingAfterAnOptOutDuringTheCount(t *testing.T) {
+	for _, optOut := range []bool{false, true} {
+		t.Run(fmt.Sprintf("opted out mid-count=%t", optOut), func(t *testing.T) {
+			f := newCoverageFixture(t)
+			t.Setenv("DO_NOT_TRACK", "")
+			t.Setenv("SAGEOX_TELEMETRY", "")
+			f.add(t, pastSession{agent: nativeimport.AgentClaude, id: droppedNative,
+				start: time.Now().Add(-24 * time.Hour), prompt: "say done", reply: "done"})
+			counted := false
+			oldRead := coverageReadNative
+			coverageReadNative = func(ctx context.Context, s nativeimport.Session) ([]adapters.RawEntry, error) {
+				counted = true
+				if optOut { // as ox config set telemetry off does
+					off := &config.UserConfig{}
+					off.SetTelemetryEnabled(false)
+					require.NoError(t, config.SaveUserConfig(off))
+				}
+				return f.readNative(ctx, s)
+			}
+			t.Cleanup(func() { coverageReadNative = oldRead })
+			sent := 0
+			oldSend := capturePostHogUsage
+			capturePostHogUsage = func(event string, _ map[string]any, _ telemetry.CaptureOpts) {
+				if event == sessionCoverageEvent {
+					sent++
+				}
+			}
+			t.Cleanup(func() { capturePostHogUsage = oldSend })
+			t.Chdir(f.projectRoot)
+
+			runSessionCoverage()
+
+			require.True(t, counted, "precondition: the count ran")
+			if optOut {
+				assert.Zero(t, sent)
+			} else {
+				assert.Equal(t, 1, sent)
+			}
+		})
+	}
+}
+
+// Failure prevented: a repository set up with config.yaml alone counting
+// sessions from before it was set up.
+func TestScanSessionCoverageStartsAtSetupForAYAMLOnlyProject(t *testing.T) {
+	for _, committed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("committed=%t", committed), func(t *testing.T) {
+			f := newUncommittedCoverageFixture(t)
+			require.NoError(t, os.Remove(filepath.Join(f.projectRoot, ".sageox", "config.json")))
+			yaml := filepath.Join(f.projectRoot, ".sageox", "config.yaml")
+			require.NoError(t, os.WriteFile(yaml, []byte("repo_id: repo_draft_test\n"), 0o600))
+			setUp := time.Now().Add(-24 * time.Hour)
+			if committed { // the history says when; the file was rewritten since
+				runGit(t, f.projectRoot, "add", "-f", ".sageox/config.yaml")
+				commit := exec.Command("git", "-C", f.projectRoot, "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "init")
+				commit.Env = append(os.Environ(), "GIT_COMMITTER_DATE="+setUp.Format(time.RFC3339)) // safe: runs git, not ox
+				out, err := commit.CombinedOutput()
+				require.NoError(t, err, string(out))
+			} else {
+				require.NoError(t, os.Chtimes(yaml, setUp, setUp))
+			}
+			const after = "22222222-2222-4222-8222-222222222222"
+			f.add(t, pastSession{agent: nativeimport.AgentClaude, id: droppedNative, start: time.Now().Add(-48 * time.Hour), prompt: longPrompt, reply: "done"})
+			f.add(t, pastSession{agent: nativeimport.AgentClaude, id: after, start: time.Now().Add(-time.Hour), prompt: longPrompt, reply: "done"})
+
+			got, _, err := scanSessionCoverage(context.Background(), f.projectRoot, time.Now(), false)
+
+			require.NoError(t, err)
+			require.Len(t, got, 1, "only the session after setup")
+			assert.Equal(t, after, got[0].native.NativeID)
+		})
+	}
+}
+
+// Failure prevented: ox status telling a coworker to run ox session import
+// where it refuses: a read-only Ledger, or none on this machine. The missed
+// session is still reported.
+func TestUnrecordedSessionsOffersNoUploadWhereImportRefuses(t *testing.T) {
+	tests := []struct {
+		name     string
+		readOnly bool
+		noLedger bool
+		want     string
+	}{
+		{name: "may upload", want: unrecordedUpload},
+		{name: "viewer access", readOnly: true},
+		{name: "no Ledger on this machine", noLedger: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newCoverageFixture(t)
+			readFromFixture(t, f)
+			f.add(t, pastSession{agent: nativeimport.AgentClaude, id: droppedNative, start: time.Now().Add(-time.Hour), prompt: longPrompt, reply: "done"})
+			if tt.noLedger {
+				require.NoError(t, os.RemoveAll(filepath.Join(f.ledgerPath, ".git")))
+			}
+
+			note := unrecordedSessions(context.Background(), f.projectRoot, tt.readOnly)
+
+			require.NotNil(t, note)
+			assert.Equal(t, 1, note.Count)
+			assert.Equal(t, tt.want, note.UploadCommand)
+		})
+	}
 }

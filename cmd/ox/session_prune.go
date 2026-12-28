@@ -110,6 +110,14 @@ func runSessionPrune(cmd *cobra.Command, _ []string) error {
 		}
 	}
 
+	var dirs []string
+	for _, c := range candidates {
+		for _, loc := range c.locations {
+			dirs = append(dirs, loc.store.GetSessionPath(c.name))
+		}
+	}
+	rememberRemovedSessions(currentLedgerPath(), dirs...)
+
 	removed := deletePruneCandidates(candidates)
 
 	cli.PrintSuccess(fmt.Sprintf("Pruned %d session(s)", removed))

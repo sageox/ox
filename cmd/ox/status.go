@@ -1908,7 +1908,7 @@ daemon health, and a tree view of all SageOx directory locations.`,
 				userConfigDir, projectRoot, sageoxDir, projectInitialized, localCfg, gitRoot, repoDetail, codeStats,
 				daemonStatus, client, bubblesSummary)
 			if projectInitialized {
-				output.UnrecordedSessions = unrecordedSessions(cmd.Context(), projectRoot)
+				output.UnrecordedSessions = unrecordedSessions(cmd.Context(), projectRoot, repoDetail != nil && repoDetail.IsReadOnly())
 			}
 			return cli.PrintJSONTo(os.Stdout, output)
 		}
@@ -1921,7 +1921,7 @@ daemon health, and a tree view of all SageOx directory locations.`,
 			renderStatusHumanOutput(cwd, gitRoot, projectInitialized, localCfg, daemonStatus,
 				syncHistory, bubblesSummary, codeStats, client, authFile, userConfigDir, envTokenMalformed, authErr)
 			if projectInitialized {
-				fmt.Print(renderUnrecordedSessions(unrecordedSessions(cmd.Context(), projectRoot)))
+				fmt.Print(renderUnrecordedSessions(unrecordedSessions(cmd.Context(), projectRoot, repoDetail != nil && repoDetail.IsReadOnly())))
 			}
 		}
 

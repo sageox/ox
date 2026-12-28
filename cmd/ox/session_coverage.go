@@ -20,6 +20,7 @@ import (
 	"github.com/sageox/ox/internal/proc"
 	"github.com/sageox/ox/internal/selfexec"
 	"github.com/sageox/ox/internal/session"
+	"github.com/sageox/ox/internal/session/codexpaths"
 	"github.com/sageox/ox/internal/session/nativeimport"
 	"github.com/sageox/ox/internal/telemetry"
 	"github.com/sageox/ox/internal/version"
@@ -108,6 +109,10 @@ func runSessionCoverage() {
 	if err != nil || props["sessions"] == 0 {
 		retry := now.Add(sessionCoverageRetry - sessionCoverageEvery)
 		_ = os.Chtimes(sessionCoverageStamp(root), retry, retry)
+		return
+	}
+	// the count takes a while, and an opt-out made meanwhile holds
+	if !telemetry.Enabled() {
 		return
 	}
 	key := "coverage:" + getRepoIDOrDefault(root) + ":" + now.UTC().Format(time.DateOnly)
@@ -380,17 +385,27 @@ func hooksStateNow(root string) func(nativeimport.Agent) string {
 // and which of them it was told to trust. Blocked hooks are ones trusting
 // would not start: turned off, unreadable, or not loaded in this worktree.
 func codexHooksState(root string) string {
-	project, projectErr := externalAdapterHookStatusWithErr("codex", false)
-	user, userErr := externalAdapterHookStatusWithErr("codex", true)
-	if projectErr != nil || userErr != nil {
-		return "unknown"
-	}
-	if !project.Installed && !user.Installed {
-		return "hooks_not_installed"
-	}
 	adapter, err := resolveExternalAdapter("codex")
 	if err != nil {
 		return "unknown"
+	}
+	// Codex reads a linked worktree's project hooks from the main checkout
+	hookRoot := codexpaths.ProjectHookRoot(root)
+	project, projectErr := adapter.CheckHooks(hookRoot, "project")
+	user, userErr := adapter.CheckHooks("", "user")
+	if projectErr != nil || userErr != nil {
+		return "unknown"
+	}
+	if !user.Installed {
+		if !project.Installed {
+			return "hooks_not_installed"
+		}
+		if hookRoot != root {
+			// and only where the worktree has a .codex of its own
+			if layer, err := codexpaths.HasProjectLayer(root); err == nil && !layer {
+				return "hooks_blocked"
+			}
+		}
 	}
 	diagnosis, err := adapter.Diagnose(root, "project", version.Version)
 	if err != nil {
@@ -416,13 +431,18 @@ func codexReadiness(issues []adapterprotocol.DiagnoseIssue) string {
 	return "unknown"
 }
 
+// projectConfigFiles mark a repository as set up: config.IsInitialized takes
+// either.
+var projectConfigFiles = []string{".sageox/config.json", ".sageox/config.yaml"}
+
 // repoInitializedAt is when the repository was set up for SageOx. Sessions
 // before it were never ox's to record. It is the earlier of the commit that
 // added the config, and the config's time when ox first looked: a later write
 // to the file, such as ox doctor's, is not when the repository was set up.
 func repoInitializedAt(ctx context.Context, root string) time.Time {
 	var at time.Time
-	out, err := exec.CommandContext(ctx, "git", "-C", root, "log", "--diff-filter=A", "--format=%ct", "--", ".sageox/config.json").Output()
+	args := append([]string{"-C", root, "log", "--diff-filter=A", "--format=%ct", "--"}, projectConfigFiles...)
+	out, err := exec.CommandContext(ctx, "git", args...).Output()
 	if times := strings.Fields(string(out)); err == nil && len(times) > 0 {
 		if seconds, err := strconv.ParseInt(times[len(times)-1], 10, 64); err == nil {
 			at = time.Unix(seconds, 0)
@@ -443,12 +463,13 @@ func configFirstSeen(root string) time.Time {
 			return at
 		}
 	}
-	info, err := os.Stat(filepath.Join(root, ".sageox", "config.json"))
-	if err != nil {
-		return time.Time{}
+	var at time.Time
+	for _, name := range projectConfigFiles {
+		if info, err := os.Stat(filepath.Join(root, name)); err == nil && (at.IsZero() || info.ModTime().Before(at)) {
+			at = info.ModTime()
+		}
 	}
-	at := info.ModTime()
-	if os.MkdirAll(filepath.Dir(path), 0o700) == nil {
+	if !at.IsZero() && os.MkdirAll(filepath.Dir(path), 0o700) == nil {
 		_ = os.WriteFile(path, []byte(at.UTC().Format(time.RFC3339)), 0o600)
 	}
 	return at

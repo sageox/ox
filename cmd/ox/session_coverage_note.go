@@ -13,6 +13,7 @@ import (
 
 	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/ephemeral"
+	"github.com/sageox/ox/internal/session/codexpaths"
 	"github.com/sageox/ox/internal/session/nativeimport"
 	"github.com/sageox/ox/internal/status"
 )
@@ -23,8 +24,9 @@ const unrecordedUpload = "ox session import"
 // unrecordedSessions is the note `ox status` shows about recent Claude Code and
 // Codex sessions of this repository that ox did not record. It reads them now,
 // so it needs neither telemetry nor the background count. It is nil when none
-// were missed, or when it cannot tell: status never fails over it.
-func unrecordedSessions(ctx context.Context, root string) (note *status.UnrecordedSessionsJSON) {
+// were missed, or when it cannot tell: status never fails over it. readOnly
+// says the coworker may not write this repository's Ledger.
+func unrecordedSessions(ctx context.Context, root string, readOnly bool) (note *status.UnrecordedSessionsJSON) {
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Debug("unrecorded sessions note failed", "panic", r)
@@ -41,17 +43,43 @@ func unrecordedSessions(ctx context.Context, root string) (note *status.Unrecord
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	sessions, _, err := scanSessionCoverage(ctx, root, time.Now(), false)
+	sessions, ledgerPresent, err := scanSessionCoverage(ctx, root, time.Now(), false)
 	if err != nil {
 		slog.Debug("unrecorded sessions note failed", "error", err)
 		return nil
 	}
 	note = unrecordedNote(sessions, oxDirForNote(), filepath.Base(os.Getenv("SHELL")))
 	uploadable := slices.ContainsFunc(sessions, func(c coverageSession) bool { return !c.recorded && !c.imported && !c.short })
-	if note != nil && !uploadable {
-		note.UploadCommand = "" // all too short for ox session import to take
+	if note == nil {
+		return nil
+	}
+	// ox session import takes none of them when all are too short, and refuses
+	// without a Ledger here or the right to write it
+	if !uploadable || !ledgerPresent || readOnly {
+		note.UploadCommand = ""
+	}
+	if codexpaths.ProjectHookRoot(root) != root {
+		forLinkedWorktree(note)
 	}
 	return note
+}
+
+// forLinkedWorktree corrects the Codex fixes for a linked worktree, where
+// Codex reads project hooks from the main checkout: installing them here would
+// change nothing.
+func forLinkedWorktree(note *status.UnrecordedSessionsJSON) {
+	for i := range note.Groups {
+		g := &note.Groups[i]
+		if g.Tool != string(nativeimport.AgentCodex) || g.Fix == "" {
+			continue
+		}
+		switch g.Cause {
+		case "hooks_not_installed":
+			g.Command += " --user"
+		case "hooks_untrusted":
+			g.Fix = "Start Codex in the main checkout and, when it asks, trust the folder and the ox hooks."
+		}
+	}
 }
 
 // The tools' names as a coworker knows them, in the order the note lists them.

@@ -90,7 +90,7 @@ func TestUnrecordedSessionsOffersNoUploadForShortSessions(t *testing.T) {
 			readFromFixture(t, f)
 			f.add(t, pastSession{agent: nativeimport.AgentClaude, id: droppedNative, start: time.Now().Add(-time.Hour), prompt: tt.prompt, reply: "done"})
 
-			note := unrecordedSessions(context.Background(), f.projectRoot)
+			note := unrecordedSessions(context.Background(), f.projectRoot, false)
 
 			require.NotNil(t, note)
 			assert.Equal(t, tt.want, note.UploadCommand)

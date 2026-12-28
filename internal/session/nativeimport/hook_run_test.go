@@ -57,6 +57,8 @@ func TestInspectReadsWhetherAHookFoundOx(t *testing.T) {
 		{name: "codex: ox not found", agent: AgentCodex, record: codex("developer", constants.OxNotFoundLine), noOx: NoOxNotFound},
 		{name: "codex: prime output", agent: AgentCodex, record: codex("developer", "<ox-prime>\n\n<instructions>\nYou are connected"), oxRan: true},
 		{name: "codex: the coworker quoting the line", agent: AgentCodex, record: codex("user", constants.OxNotFoundLine)},
+		{name: "codex: a message of a shape ox does not know", agent: AgentCodex, record: map[string]any{"type": "response_item", "timestamp": "2026-12-01T10:00:00Z",
+			"payload": map[string]any{"type": "message", "role": "developer", "content": constants.OxNotFoundLine}}},
 		{name: "codex: instructions mentioning the line", agent: AgentCodex, record: codex("developer", "never print: "+constants.OxNotFoundLine)},
 		{name: "codex: instructions quoting the tag", agent: AgentCodex, record: codex("developer", "Never print <ox-prime>.")},
 		{name: "codex: prime output after Codex's truncation note", agent: AgentCodex, oxRan: true,
@@ -77,4 +79,17 @@ func TestInspectReadsWhetherAHookFoundOx(t *testing.T) {
 			assert.Equal(t, tt.oxRan, got.OxRan)
 		})
 	}
+}
+
+// Failure prevented: a desktop app session given the terminal's fix, which does
+// not reach the app.
+func TestInspectClaudeReadsWhichAppRanTheSession(t *testing.T) {
+	const id = "5b1d7e3a-2c4f-4e8a-9b6d-0f1e2d3c4b5a"
+	record := map[string]any{"type": "user", "sessionId": id, "timestamp": "2026-12-01T10:00:00Z", "entrypoint": "claude-desktop",
+		"message": map[string]any{"role": "user", "content": "hello"}}
+
+	got, err := InspectClaude(writeRecords(t, id+".jsonl", record))
+
+	require.NoError(t, err)
+	assert.Equal(t, "claude-desktop", got.Entrypoint)
 }
