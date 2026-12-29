@@ -49,7 +49,13 @@ func startLedgerDownload(t *testing.T, s *SyncScheduler, srv *pacedGitServer, le
 // backend, which its two-phase clone needs, and returns its clone URL.
 func serveTeamContext(t *testing.T) string {
 	t.Helper()
-	bare := setupTeamContextBareRepo(t, "version = 1\n", nil)
+	return serveGitHTTPBackend(t, setupTeamContextBareRepo(t, "version = 1\n", nil))
+}
+
+// serveGitHTTPBackend serves the bare repo over git's smart HTTP backend and
+// returns its clone URL.
+func serveGitHTTPBackend(t *testing.T, bare string) string {
+	t.Helper()
 	gitExec, err := exec.Command("git", "--exec-path").Output()
 	require.NoError(t, err)
 	server := httptest.NewServer(&cgi.Handler{

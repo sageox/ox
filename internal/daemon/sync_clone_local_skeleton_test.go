@@ -48,7 +48,7 @@ func TestSyncScheduler_Checkout_CloneLandsOverLocalOnlySkeleton(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := checkoutTestScheduler(t)
-			cloneURL := setupBareLedgerHTTP(t)
+			cloneURL := setupWritableLedgerHTTP(t)
 			if tt.repoType == "team-context" {
 				cloneURL = serveTeamContext(t)
 			}

@@ -70,7 +70,7 @@ func TestSyncScheduler_Checkout_LedgerCloneLandsOverCodeDBCache(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cloneURL := setupBareLedgerHTTP(t)
+			cloneURL := setupWritableLedgerHTTP(t)
 			s := checkoutTestScheduler(t)
 			repoPath := filepath.Join(t.TempDir(), "ledger")
 
