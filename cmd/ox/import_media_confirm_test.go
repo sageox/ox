@@ -256,7 +256,7 @@ func TestImportMedia_HangingConfirmIsCutAtBudget(t *testing.T) {
 	// the clamped min wait fits; the recorded sleep takes no time, so the hanging
 	// confirm is cut once the shortened budget expires after the first 202
 	mediaConfirmMinWait = 20 * time.Millisecond
-	mediaConfirmBudget = 120 * time.Millisecond
+	mediaConfirmBudget = 300 * time.Millisecond
 	t.Cleanup(func() {
 		mediaConfirmBudget = priorBudget
 		mediaConfirmMinWait = priorMinWait

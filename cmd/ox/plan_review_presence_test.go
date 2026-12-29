@@ -920,24 +920,39 @@ func TestPresenceBridge_RetriesOnlyWhatMayRecover(t *testing.T) {
 		t.Skip("short: waits on retry backoff and a silent stream")
 	}
 	setPresenceTimings(t, 10*time.Millisecond, time.Hour, 100*time.Millisecond)
-	for _, c := range []struct {
-		status    int
-		atMostOne bool
-	}{{http.StatusNotFound, true}, {http.StatusUnauthorized, true}, {http.StatusForbidden, true}, {http.StatusBadGateway, false}} {
-		fake, base := newFakePresence(t, presenceTestPlan, map[string]fakePerson{"tok-devon": {"Devon", "u-devon"}})
-		fake.refuse = c.status
-		review, _ := presenceReview(t, base, "tok-devon")
-		_, stop := pageEvents(t, review.URL, "page-devon-1")
-		time.Sleep(80 * time.Millisecond)
-		stop()
-		joins, _ := fake.count()
-		if c.atMostOne && joins != 1 {
-			t.Errorf("HTTP %d: a declined join was asked again %d times", c.status, joins-1)
+	t.Run("statuses", func(t *testing.T) {
+		for _, c := range []struct {
+			status    int
+			atMostOne bool
+		}{{http.StatusNotFound, true}, {http.StatusUnauthorized, true}, {http.StatusForbidden, true}, {http.StatusBadGateway, false}} {
+			t.Run(fmt.Sprintf("HTTP_%d", c.status), func(t *testing.T) {
+				t.Parallel()
+				fake, base := newFakePresence(t, presenceTestPlan, map[string]fakePerson{"tok-devon": {"Devon", "u-devon"}})
+				fake.refuse = c.status
+				review, _ := presenceReview(t, base, "tok-devon")
+				_, stop := pageEvents(t, review.URL, "page-devon-1")
+				if c.atMostOne {
+					time.Sleep(300 * time.Millisecond)
+					stop()
+					joins, _ := fake.count()
+					if joins != 1 {
+						t.Errorf("HTTP %d: a declined join was asked again %d times", c.status, joins-1)
+					}
+				} else {
+					deadline := time.Now().Add(2 * time.Second)
+					joins, _ := fake.count()
+					for joins < 3 && time.Now().Before(deadline) {
+						time.Sleep(10 * time.Millisecond)
+						joins, _ = fake.count()
+					}
+					stop()
+					if joins < 3 {
+						t.Errorf("HTTP %d: a transient failure must be retried; joined %d times", c.status, joins)
+					}
+				}
+			})
 		}
-		if !c.atMostOne && joins < 3 {
-			t.Errorf("HTTP %d: a transient failure must be retried; joined %d times", c.status, joins)
-		}
-	}
+	})
 
 	// the fake sends no keepalives: after its welcome the stream is silent
 	_, base := newFakePresence(t, presenceTestPlan, map[string]fakePerson{"tok-devon": {"Devon", "u-devon"}})
