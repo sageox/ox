@@ -45,6 +45,16 @@ func TestDatabaseURLPasswordIsRefused(t *testing.T) {
 		"both defaults":        "postgres://${PGUSER:-app}:${PGPASS:-" + databasePassword + "}@db.internal/x",
 		"default user:pass":    "postgres://${LOGIN:-app:" + databasePassword + "}@db.internal/x",
 		"text after reference": "postgres://app:${env:PGPASSWORD}" + databasePassword + "@db.internal/x",
+		"remote host option":   "postgres://app:" + databasePassword + "@localhost/x?host=db.internal",
+		"remote address":       "postgresql://app:" + databasePassword + "@localhost?sslmode=require&hostaddr=10.0.0.7",
+		"address beats host":   "postgres://app:" + databasePassword + "@localhost/x?hostaddr=10.0.0.7&host=localhost",
+		"one option not local": "postgres://app:" + databasePassword + "@localhost/x?host=localhost,db.internal",
+		"driver, host option":  "postgresql+psycopg2://app:" + databasePassword + "@localhost/x?host=db.internal",
+		"encoded host option":  "postgres://app:" + databasePassword + "@localhost/x?%68ost=localhost%2Edb.internal",
+		"option in HTML":       "postgres://app:" + databasePassword + "@localhost/x?a=b&amp;host=db.internal",
+		"encoded host":         "postgres://app:" + databasePassword + "@localhost%2Edb.internal/x",
+		"encoded host list":    "postgres://app:" + databasePassword + "@localhost%2Cdb.internal/x",
+		"text after $env":      "rediss://:$env:REDIS_PASSWORD-" + databasePassword + "@cache.internal:6380/0",
 		"after a placeholder":  "postgres://user:password@db/x postgres://app:" + databasePassword + "@db.internal/x",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -111,6 +121,7 @@ func TestDatabaseURLWithoutACredentialIsAccepted(t *testing.T) {
 		"postgres://app:${process.env.DB_PASSWORD}@db.internal/x",
 		"postgres://app:${PGPASS:-}@db.internal/x",
 		"postgres://app:${env:PGPASSWORD}@db.internal/x",
+		"rediss://:$env:REDIS_PASSWORD@cache.internal:6380/0",
 		"postgres://${PGUSER:-app}:${PGPASSWORD}@db.internal/x",
 		"postgres://${env:PGUSER}:${env:PGPASSWORD}@db.internal/x",
 		"postgres://${PGUSER:-app}@db.internal/x",
@@ -141,6 +152,18 @@ func TestDatabaseURLWithoutACredentialIsAccepted(t *testing.T) {
 		"mongodb://app:" + databasePassword + "@localhost:27017,127.0.0.1:27018/x",
 		"postgres://app:" + databasePassword + "@localhost,postgres://db.internal/x",
 		"postgres://app:" + databasePassword + "@localhost:5432,postgresql+psycopg2://app@db.internal/x",
+		"postgres://app:" + databasePassword + "@localhost,postgresql+psycopg_async://app@db.internal/x",
+		"postgres://app:" + databasePassword + "@localhost/x?sslmode=disable&host=&application_name=db.internal",
+		"postgres://app:" + databasePassword + "@localhost/x?host=localhost&hostaddr=127.0.0.1",
+		"postgres://app:" + databasePassword + "@localhost/x?hostaddr=::1",
+		"postgres://app:" + databasePassword + "@localhost/x?hostaddr=127.0.0.1&host=db.internal",
+		"postgres://app:" + databasePassword + "@localhost/x?host=db.internal&host=localhost",
+		"postgres://app:" + databasePassword + "@localhost/x?host=/var/run/postgresql",
+		"postgres://app:" + databasePassword + "@localhost,postgres://app@db.internal/x?host=db.internal",
+		"postgres://app:" + databasePassword + "@localhost/x,postgres://app@db.internal/x?host=db.internal",
+		"postgres://app:" + databasePassword + "@localhost/x and ?host=db.internal",
+		"postgres://app:" + databasePassword + "@%6Cocalhost:5432/x",
+		"postgres://app:" + databasePassword + "@localhost:%s/x",
 		"Use postgres://app:" + databasePassword + "@localhost.",
 		"(postgres://app:" + databasePassword + "@localhost), then",
 		// Other schemes keep their existing handling.
@@ -190,13 +213,15 @@ func TestDatabaseURLScanStaysLinear(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, input := range map[string]string{
-		"no at sign":     strings.Repeat("postgres://a:b", size/14),
-		"one long URL":   "postgres://app:" + strings.Repeat("a@", size/2) + "h",
-		"real passwords": strings.Repeat("postgres://app:"+databasePassword+"@h ", size/30),
-		"many hosts":     "mongodb://app:" + databasePassword + "@" + strings.Repeat("localhost,", size/10),
-		"listed URLs":    strings.Repeat("redis://:"+databasePassword+"@h,", size/24),
-		"templated user": "postgres://" + strings.Repeat("${A:-b}", size/7) + ":" + databasePassword + "@h",
-		"jsonl":          string(record) + "\n{}\n",
+		"no at sign":      strings.Repeat("postgres://a:b", size/14),
+		"one long URL":    "postgres://app:" + strings.Repeat("a@", size/2) + "h",
+		"real passwords":  strings.Repeat("postgres://app:"+databasePassword+"@h ", size/30),
+		"many hosts":      "mongodb://app:" + databasePassword + "@" + strings.Repeat("localhost,", size/10),
+		"listed URLs":     strings.Repeat("redis://:"+databasePassword+"@h,", size/24),
+		"templated user":  "postgres://" + strings.Repeat("${A:-b}", size/7) + ":" + databasePassword + "@h",
+		"local, no space": strings.Repeat("postgres://a:"+databasePassword+"@localhost/x,", size/40),
+		"local, options":  strings.Repeat("postgres://a:"+databasePassword+"@localhost?a=b&", size/41),
+		"jsonl":           string(record) + "\n{}\n",
 	} {
 		start := time.Now()
 		RedactText(input)
