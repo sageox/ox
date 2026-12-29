@@ -24,7 +24,6 @@ type divergedLedgerFixture struct {
 
 func newDivergedLedgerFixture(t *testing.T, aged, partial bool, lastGC time.Time) divergedLedgerFixture {
 	t.Helper()
-	isolateCredentials(t)
 
 	bareDir := setupLedgerBareRepo(t)
 	cloneURL := "file://" + bareDir
@@ -86,6 +85,7 @@ func assertDivergedLedgerRecovered(t *testing.T, fixture divergedLedgerFixture) 
 }
 
 func TestCheckAndRunGC_AgedDivergenceOutranksOverdueInterval(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git clone and divergence recovery")
 	}
@@ -98,6 +98,7 @@ func TestCheckAndRunGC_AgedDivergenceOutranksOverdueInterval(t *testing.T) {
 }
 
 func TestCheckAndRunGC_AgedDivergenceOutranksFullCloneUpgrade(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git clone and divergence recovery")
 	}
@@ -110,6 +111,7 @@ func TestCheckAndRunGC_AgedDivergenceOutranksFullCloneUpgrade(t *testing.T) {
 }
 
 func TestCheckAndRunGC_FreshDivergenceRemainsConservative(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git clone and divergence recovery")
 	}
@@ -125,6 +127,7 @@ func TestCheckAndRunGC_FreshDivergenceRemainsConservative(t *testing.T) {
 }
 
 func TestCheckAndRunGC_LockBusyDoesNotSpendWedgeCooldown(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git clone and repo lock contention")
 	}
@@ -153,6 +156,7 @@ func TestCheckAndRunGC_LockBusyDoesNotSpendWedgeCooldown(t *testing.T) {
 }
 
 func TestCheckAndRunGC_CanceledProbeDoesNotSpendWedgeCooldown(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git clone and divergence fixture")
 	}
@@ -169,6 +173,7 @@ func TestCheckAndRunGC_CanceledProbeDoesNotSpendWedgeCooldown(t *testing.T) {
 }
 
 func TestTriggerGC_ForcedLedgerRecoveryCapturesDivergence(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git clone and forced divergence recovery")
 	}

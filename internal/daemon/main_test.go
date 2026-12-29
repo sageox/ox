@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sageox/ox/internal/gitserver"
 	"github.com/sageox/ox/internal/secretguard/secretguardtest"
 	"github.com/sageox/ox/internal/testguard"
 	"github.com/stretchr/testify/require"
@@ -18,6 +19,10 @@ var (
 	codexAdapterDir    string
 	codexAdapterBinary string
 	codexAdapterErr    error
+
+	testAdapterOnce sync.Once
+	testAdapterDir  string
+	testAdapterErr  error
 )
 
 // cachedCodexAdapterBinary builds ./cmd/ox-adapter-codex once per test binary
@@ -49,9 +54,32 @@ func cachedCodexAdapterBinary(t *testing.T) string {
 // rules unavailable; publication pending".
 func TestMain(m *testing.M) {
 	secretguardtest.InstallOfflineCatalog()
+
+	// Isolate gitserver credentials to an empty read-only temp dir and allow
+	// file:// clones once for the entire test binary so parallel tests do not
+	// race on these package-level globals. Sequential tests that need custom
+	// credentials still override and restore them via isolateCredentialsWithDir.
+	emptyCredDir, err := os.MkdirTemp("", "ox-daemon-empty-creds-*")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "create empty cred dir: %v\n", err)
+		os.Exit(1)
+	}
+	prevConfigDir := gitserver.TestSetConfigDirOverride(emptyCredDir)
+	prevForceFile := gitserver.TestSetForceFileStorage(true)
+	prevAllowFile := gitserver.TestAllowFileTransport
+	gitserver.TestAllowFileTransport = true
+
 	code := testguard.RunWithDataSandbox(m)
+
+	gitserver.TestSetConfigDirOverride(prevConfigDir)
+	gitserver.TestSetForceFileStorage(prevForceFile)
+	gitserver.TestAllowFileTransport = prevAllowFile
+	_ = os.RemoveAll(emptyCredDir)
 	if codexAdapterDir != "" {
 		_ = os.RemoveAll(codexAdapterDir)
+	}
+	if testAdapterDir != "" {
+		_ = os.RemoveAll(testAdapterDir)
 	}
 	os.Exit(code)
 }

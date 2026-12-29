@@ -35,9 +35,9 @@ const (
 	ledgerPace         = 64 << 10 // bytes per second
 	ledgerFixtureBytes = 320 << 10
 
-	// outlivePace makes the same clone take at least 2s, for tests whose
+	// outlivePace makes the same clone take ~1s, for tests whose
 	// budget is scaled well below that.
-	outlivePace = 160 << 10
+	outlivePace = 320 << 10
 
 	// pacedChunk is how many bytes the server sends between pauses.
 	pacedChunk = 4 << 10
@@ -222,13 +222,13 @@ func TestLedgerClone_ProgressingDownloadOutlivesFixedCloneBudget(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real paced Git clone")
 	}
-	setCloneBudgets(t, time.Second, 2*time.Minute)
+	setCloneBudgets(t, 250*time.Millisecond, 2*time.Minute)
 	srv := servePacedLedger(t, ledgerFixtureBytes, outlivePace, 0)
 	s, ledgerPath := newCloneLifecycleScheduler(t, srv.URL)
 	var logs lockedBuffer
 	s.logger = slog.New(slog.NewTextHandler(&logs, nil))
 	prevLogEvery := cloneProgressLogEvery
-	cloneProgressLogEvery = 250 * time.Millisecond
+	cloneProgressLogEvery = 50 * time.Millisecond
 	t.Cleanup(func() { cloneProgressLogEvery = prevLogEvery })
 
 	start := time.Now()
@@ -283,8 +283,8 @@ func TestLedgerClone_BackstopKillIsReportedAsTimeout(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real paced Git clone")
 	}
-	setCloneBudgets(t, 60*time.Second, 2500*time.Millisecond)
-	srv := servePacedLedger(t, ledgerFixtureBytes, ledgerPace, 0)
+	setCloneBudgets(t, 60*time.Second, 800*time.Millisecond)
+	srv := servePacedLedger(t, ledgerFixtureBytes, 200<<10, 0)
 	s, ledgerPath := newCloneLifecycleScheduler(t, srv.URL)
 
 	_, err := checkoutLedger(s, srv.URL, ledgerPath)
@@ -292,7 +292,7 @@ func TestLedgerClone_BackstopKillIsReportedAsTimeout(t *testing.T) {
 	require.Error(t, err)
 	lastErr, _ := s.LastError()
 	for _, reported := range []string{err.Error(), lastErr} {
-		require.Contains(t, reported, "clone ledger timed out after 2.5s")
+		require.Contains(t, reported, "clone ledger timed out after 800ms")
 		for _, misleading := range []string{"unexpected disconnect", "early EOF", "signal:"} {
 			require.NotContains(t, reported, misleading, "git's reaction to being killed is not the cause")
 		}
@@ -351,7 +351,7 @@ func TestTeamContextClone_ProgressingCheckoutOutlivesOldFixedBudget(t *testing.T
 	if testing.Short() {
 		t.Skip("short: real paced Git clone")
 	}
-	const oldFixedBudget = time.Second
+	const oldFixedBudget = 250 * time.Millisecond
 	prev := teamContextCloneTimeout
 	t.Cleanup(func() { teamContextCloneTimeout = prev })
 	require.GreaterOrEqual(t, prev, time.Hour, "the team-context budget must be a backstop, not a fixed limit")

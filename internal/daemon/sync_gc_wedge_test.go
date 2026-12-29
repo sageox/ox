@@ -27,10 +27,10 @@ import (
 // is pure git plumbing and doesn't care about sessions/ or sparse checkout.
 
 func TestLedgerSyncWedged_FreshUnpushedCommit_NotWedged(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
-	isolateCredentials(t)
 	s := gcTestScheduler(t)
 
 	_, cloneDir := gcInitBareAndClone(t, t.TempDir())
@@ -44,12 +44,12 @@ func TestLedgerSyncWedged_FreshUnpushedCommit_NotWedged(t *testing.T) {
 }
 
 func TestLedgerSyncWedged_AheadOnly_NotWedged(t *testing.T) {
+	t.Parallel()
 	// ahead but never behind: a plain push (gcPushUnpushedCommits) resolves
 	// this on its own, regardless of age — must not be treated as wedged.
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
-	isolateCredentials(t)
 	s := gcTestScheduler(t)
 
 	_, cloneDir := gcInitBareAndClone(t, t.TempDir())
@@ -63,12 +63,12 @@ func TestLedgerSyncWedged_AheadOnly_NotWedged(t *testing.T) {
 }
 
 func TestLedgerSyncWedged_BehindOnly_NotWedged(t *testing.T) {
+	t.Parallel()
 	// behind but never ahead: an ordinary pull resolves this — must not be
 	// treated as wedged.
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
-	isolateCredentials(t)
 	s := gcTestScheduler(t)
 
 	bareDir, cloneDir := gcInitBareAndClone(t, t.TempDir())
@@ -86,10 +86,10 @@ func TestLedgerSyncWedged_BehindOnly_NotWedged(t *testing.T) {
 }
 
 func TestLedgerSyncWedged_GenuinelyWedged_DetectsAfterAgeThreshold(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
-	isolateCredentials(t)
 	s := gcTestScheduler(t)
 
 	bareDir, cloneDir := gcInitBareAndClone(t, t.TempDir())
@@ -111,12 +111,12 @@ func TestLedgerSyncWedged_GenuinelyWedged_DetectsAfterAgeThreshold(t *testing.T)
 }
 
 func TestLedgerSyncWedged_Offline_NotWedged(t *testing.T) {
+	t.Parallel()
 	// fetch failure (remote unreachable) must never be mistaken for wedged —
 	// offline is a normal, explicitly supported daemon state.
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
-	isolateCredentials(t)
 	s := gcTestScheduler(t)
 
 	bareDir, cloneDir := gcInitBareAndClone(t, t.TempDir())
@@ -172,10 +172,10 @@ func backdateCommitTimestamp(t *testing.T, repo string, delta time.Duration) {
 // structurally unable to rescue the one scenario it exists for.
 
 func TestGC_CaptureUnpushedOnDiverge_Succeeds(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
-	isolateCredentials(t)
 
 	bareDir := setupLedgerBareRepo(t)
 	cloneURL := "file://" + bareDir
@@ -240,10 +240,10 @@ func TestGC_CaptureUnpushedOnDiverge_Succeeds(t *testing.T) {
 // permission error or path collision on ONE captured file silently deleted
 // the only surviving copy of every OTHER captured file too.
 func TestGC_UntrackedRestoreFailure_PreservesBackup(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
-	isolateCredentials(t)
 
 	bareDir := setupLedgerBareRepo(t)
 	cloneURL := "file://" + bareDir
@@ -314,10 +314,10 @@ func TestGC_UntrackedRestoreFailure_PreservesBackup(t *testing.T) {
 // tree permanently, undocumented, with the successfully-applied hunks
 // already silently on disk despite being reported as "not restored".
 func TestGC_RestoreDiff_PartialReject_CleansRejFilesAndReportsPartial(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
-	isolateCredentials(t)
 	s := gcTestScheduler(t)
 	ctx := context.Background()
 
@@ -377,10 +377,10 @@ func TestGC_RestoreDiff_PartialReject_CleansRejFilesAndReportsPartial(t *testing
 // skipping" — the literal diagnostic line from the original incident
 // report — immediately after the incident was supposedly resolved.
 func TestGC_LedgerWedgeRecovery_ClearsSyncBackoff(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
-	isolateCredentials(t)
 
 	bareDir := setupLedgerBareRepo(t)
 	cloneURL := "file://" + bareDir
@@ -431,6 +431,7 @@ func TestGC_LedgerWedgeRecovery_ClearsSyncBackoff(t *testing.T) {
 // ledgerSyncWedgeAge — the live fetch that would confirm the wedge never
 // even runs during that window.
 func TestLedgerSyncWedged_CooldownIndependentOfUnrelatedGC(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -476,10 +477,10 @@ func TestLedgerSyncWedged_CooldownIndependentOfUnrelatedGC(t *testing.T) {
 // asserts the orphaned content survives all the way through to the final
 // state, the marker is gone, and no backup artifacts are left behind.
 func TestGC_OrphanedSwapArtifacts_RecoveredNotDiscarded(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
-	isolateCredentials(t)
 
 	tmp := t.TempDir()
 	bareDir, cloneDir := gcInitBareAndClone(t, tmp)
@@ -562,10 +563,10 @@ func TestGC_OrphanedSwapArtifacts_RecoveredNotDiscarded(t *testing.T) {
 // favor of starting a fresh capture/clone/swap cycle, compounding data loss
 // on top of the original crash instead of stopping to let a human look.
 func TestGC_OrphanedSwapArtifacts_RecoveryFailureBlocksNewCycle(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
-	isolateCredentials(t)
 
 	tmp := t.TempDir()
 	bareDir, cloneDir := gcInitBareAndClone(t, tmp)
@@ -620,10 +621,10 @@ func TestGC_OrphanedSwapArtifacts_RecoveryFailureBlocksNewCycle(t *testing.T) {
 // mechanism exists to close — a session upload landing in what becomes the
 // deleted old clone, with no error surfaced anywhere.
 func TestGC_SwapLock_HeldDuringSwapWindow_RemovedAfter(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
-	isolateCredentials(t)
 
 	tmp := t.TempDir()
 	bareDir := filepath.Join(tmp, "ledger.bare")
@@ -713,10 +714,10 @@ func TestGC_SwapLock_HeldDuringSwapWindow_RemovedAfter(t *testing.T) {
 // a plain (non-recovered) success lives in checkAndRunGC's dispatch switch,
 // never reached by calling runBlueGreenGCOpts directly.
 func TestCheckAndRunGC_WedgeTrigger_ClearsSessionConflictIssueOnPlainSuccess(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
-	isolateCredentials(t)
 
 	bareDir := setupLedgerBareRepo(t)
 	cloneURL := "file://" + bareDir
@@ -809,6 +810,7 @@ func TestCheckAndRunGC_WedgeTrigger_ClearsSessionConflictIssueOnPlainSuccess(t *
 // wedge detection for up to ledgerGCWedgeCooldown with no signal that it had
 // happened.
 func TestLedgerSyncWedged_LockBusy_DoesNotClaimConfirmed(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}

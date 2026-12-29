@@ -45,6 +45,7 @@ func porcelainZ(records ...string) []byte {
 // Failure prevented: a parser regression silently drops or mis-attributes changed
 // paths, so murmurs and dirty-overlay rebuilds miss real edits.
 func TestParsePorcelainZ(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		in   []byte
@@ -130,6 +131,7 @@ func TestParsePorcelainZ(t *testing.T) {
 // Failure prevented: murmurs mislabel changes (e.g. a deletion reported as a
 // modification), confusing teammates reading the WIP feed.
 func TestPorcelainChangeType(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		code string
 		want ChangeType
@@ -182,6 +184,7 @@ func findChange(t *testing.T, acc *ChangeAccumulator, path string, ct ChangeType
 // TestPoll_NewUntrackedFile verifies a brand-new file surfaces as a Created event.
 // Failure prevented: newly authored files never trigger murmurs or overlay rebuilds.
 func TestPoll_NewUntrackedFile(t *testing.T) {
+	t.Parallel()
 	requireGitAndNotShort(t)
 	dir, acc, w := newPollWatcher(t)
 	ctx := context.Background()
@@ -197,6 +200,7 @@ func TestPoll_NewUntrackedFile(t *testing.T) {
 // TestPoll_ModifyTrackedFile verifies editing a committed file surfaces as Modified.
 // Failure prevented: edits to existing tracked files go unnoticed by the daemon.
 func TestPoll_ModifyTrackedFile(t *testing.T) {
+	t.Parallel()
 	requireGitAndNotShort(t)
 	dir, acc, w := newPollWatcher(t)
 	ctx := context.Background()
@@ -213,6 +217,7 @@ func TestPoll_ModifyTrackedFile(t *testing.T) {
 // Failure prevented: file deletions never propagate, leaving stale entries in the
 // dirty overlay / index.
 func TestPoll_DeleteTrackedFile(t *testing.T) {
+	t.Parallel()
 	requireGitAndNotShort(t)
 	dir, acc, w := newPollWatcher(t)
 	ctx := context.Background()
@@ -231,6 +236,7 @@ func TestPoll_DeleteTrackedFile(t *testing.T) {
 // Failure prevented: daemon startup against an already-dirty tree murmurs the
 // entire pre-existing diff as if it all just happened.
 func TestPoll_BaselineIsSilent(t *testing.T) {
+	t.Parallel()
 	requireGitAndNotShort(t)
 	dir, acc, w := newPollWatcher(t)
 	ctx := context.Background()
@@ -255,6 +261,7 @@ func TestPoll_BaselineIsSilent(t *testing.T) {
 // Failure prevented: continued editing of a file already counted as dirty stops
 // triggering rebuilds, so the overlay goes stale during active work.
 func TestPoll_RepeatedSaveEmitsAgain(t *testing.T) {
+	t.Parallel()
 	requireGitAndNotShort(t)
 	dir, acc, w := newPollWatcher(t)
 	ctx := context.Background()
@@ -288,6 +295,7 @@ func TestPoll_RepeatedSaveEmitsAgain(t *testing.T) {
 // Failure prevented: build output / node_modules churn floods murmurs and
 // constantly retriggers overlay rebuilds.
 func TestPoll_GitignoreHonored(t *testing.T) {
+	t.Parallel()
 	requireGitAndNotShort(t)
 	dir, acc, w := newPollWatcher(t)
 	ctx := context.Background()
@@ -318,6 +326,7 @@ func TestPoll_GitignoreHonored(t *testing.T) {
 // Failure prevented: the watcher goroutine leaks (never returns on cancel) or
 // never delivers events after startup.
 func TestStart_DeliversThenStopsCleanly(t *testing.T) {
+	t.Parallel()
 	requireGitAndNotShort(t)
 	dir, acc, w := newPollWatcher(t)
 	w.interval = 20 * time.Millisecond

@@ -46,7 +46,6 @@ func setupLedgerBareRepo(t *testing.T) string {
 // and returns (bareDir, ledgerDir, scheduler).
 func setupClonedLedger(t *testing.T) (string, string, *SyncScheduler) {
 	t.Helper()
-	isolateCredentials(t)
 
 	bareDir := setupLedgerBareRepo(t)
 	cloneURL := "file://" + bareDir
@@ -61,6 +60,7 @@ func setupClonedLedger(t *testing.T) (string, string, *SyncScheduler) {
 }
 
 func TestBlueGreenGC_Ledger_Success(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -100,6 +100,7 @@ func TestBlueGreenGC_Ledger_Success(t *testing.T) {
 }
 
 func TestBlueGreenGC_Ledger_PreservesCacheDir(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -141,6 +142,7 @@ func TestBlueGreenGC_Ledger_PreservesCacheDir(t *testing.T) {
 }
 
 func TestBlueGreenGC_Ledger_PreservesUncommittedChanges(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -177,6 +179,7 @@ func TestBlueGreenGC_Ledger_PreservesUncommittedChanges(t *testing.T) {
 }
 
 func TestBlueGreenGC_Ledger_PreservesUntrackedFiles(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -210,6 +213,7 @@ func TestBlueGreenGC_Ledger_PreservesUntrackedFiles(t *testing.T) {
 }
 
 func TestBlueGreenGC_Ledger_PushesUnpushedCommits(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -256,6 +260,7 @@ func TestBlueGreenGC_Ledger_PushesUnpushedCommits(t *testing.T) {
 }
 
 func TestBlueGreenGC_Ledger_SkipsWhenPushFails(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -291,6 +296,7 @@ func TestBlueGreenGC_Ledger_SkipsWhenPushFails(t *testing.T) {
 }
 
 func TestBlueGreenGC_Ledger_CloneFailsKeepsOld(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -327,6 +333,7 @@ func TestBlueGreenGC_Ledger_CloneFailsKeepsOld(t *testing.T) {
 }
 
 func TestBlueGreenGC_Ledger_ValidationFailsKeepsOld(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -335,7 +342,6 @@ func TestBlueGreenGC_Ledger_ValidationFailsKeepsOld(t *testing.T) {
 	}
 
 	// create a bare repo WITHOUT sessions/ dir so validation will fail
-	isolateCredentials(t)
 	tmpDir := t.TempDir()
 	bareDir := filepath.Join(tmpDir, "ledger.bare")
 	workDir := filepath.Join(tmpDir, "work")
@@ -377,6 +383,7 @@ func TestBlueGreenGC_Ledger_ValidationFailsKeepsOld(t *testing.T) {
 }
 
 func TestBlueGreenGC_Ledger_CacheWithNestedSubdirs(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -426,6 +433,7 @@ func TestBlueGreenGC_Ledger_CacheWithNestedSubdirs(t *testing.T) {
 }
 
 func TestBlueGreenGC_Ledger_AllPreservationMechanisms(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -500,6 +508,7 @@ func TestBlueGreenGC_Ledger_AllPreservationMechanisms(t *testing.T) {
 }
 
 func TestBlueGreenGC_Ledger_NoCacheDir(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -533,6 +542,7 @@ func TestBlueGreenGC_Ledger_NoCacheDir(t *testing.T) {
 }
 
 func TestValidateLedgerGCClone(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -562,6 +572,7 @@ func TestValidateLedgerGCClone(t *testing.T) {
 // behavior than team context's two-phase clone.
 
 func TestBlueGreenGC_Ledger_PreservesStagedChanges(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -599,6 +610,7 @@ func TestBlueGreenGC_Ledger_PreservesStagedChanges(t *testing.T) {
 }
 
 func TestBlueGreenGC_Ledger_PreservesMixedStagedAndUnstaged(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -638,6 +650,7 @@ func TestBlueGreenGC_Ledger_PreservesMixedStagedAndUnstaged(t *testing.T) {
 }
 
 func TestBlueGreenGC_Ledger_PreservesUntrackedInSubdirs(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -675,6 +688,7 @@ func TestBlueGreenGC_Ledger_PreservesUntrackedInSubdirs(t *testing.T) {
 }
 
 func TestBlueGreenGC_Ledger_PreservesBinaryUntrackedFile(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -713,6 +727,7 @@ func TestBlueGreenGC_Ledger_PreservesBinaryUntrackedFile(t *testing.T) {
 }
 
 func TestBlueGreenGC_Ledger_StagedDeletePreserved(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -747,6 +762,7 @@ func TestBlueGreenGC_Ledger_StagedDeletePreserved(t *testing.T) {
 }
 
 func TestBlueGreenGC_Ledger_DiffConflictPreservesDiffFile(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -796,6 +812,7 @@ func TestBlueGreenGC_Ledger_DiffConflictPreservesDiffFile(t *testing.T) {
 }
 
 func TestBlueGreenGC_Ledger_CleanTreeStillWorks(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -840,6 +857,7 @@ func TestBlueGreenGC_Ledger_CleanTreeStillWorks(t *testing.T) {
 // and the scheduling interval check in checkAndRunGC.
 
 func TestGcRestoreCache_FailureRetainsBackup(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -865,6 +883,7 @@ func TestGcRestoreCache_FailureRetainsBackup(t *testing.T) {
 }
 
 func TestGcPreserveCache_NoCacheReturnsNil(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -878,6 +897,7 @@ func TestGcPreserveCache_NoCacheReturnsNil(t *testing.T) {
 }
 
 func TestBlueGreenGC_Ledger_MutexReleasedAfterSuccess(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -910,6 +930,7 @@ func TestBlueGreenGC_Ledger_MutexReleasedAfterSuccess(t *testing.T) {
 }
 
 func TestBlueGreenGC_Ledger_MutexReleasedOnCloneFailure(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -944,6 +965,7 @@ func TestBlueGreenGC_Ledger_MutexReleasedOnCloneFailure(t *testing.T) {
 }
 
 func TestBlueGreenGC_Ledger_FullCloneUpgrade(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -952,7 +974,6 @@ func TestBlueGreenGC_Ledger_FullCloneUpgrade(t *testing.T) {
 	}
 
 	// create bare repo and clone it as a FULL clone (not sparse)
-	isolateCredentials(t)
 	bareDir := setupLedgerBareRepo(t)
 	cloneURL := "file://" + bareDir
 
@@ -1001,6 +1022,7 @@ func TestBlueGreenGC_Ledger_FullCloneUpgrade(t *testing.T) {
 // ConfigureSparseCheckout calls (simulating the sync scheduler's 60s refresh)
 // do not destroy local files in a real sparse-checkout clone.
 func TestSparseCheckoutReconfigure_PreservesLocalFiles(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -1052,6 +1074,7 @@ func TestSparseCheckoutReconfigure_PreservesLocalFiles(t *testing.T) {
 // untracked session files (pending commit by the CLI) survive sparse checkout
 // reconfiguration during sync pulls.
 func TestSparseCheckoutReconfigure_PreservesUntrackedSessionFiles(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -1090,6 +1113,7 @@ func TestSparseCheckoutReconfigure_PreservesUntrackedSessionFiles(t *testing.T) 
 // checkout list is identical across multiple reconfiguration calls in a real
 // sparse-checkout clone (not just git init).
 func TestSparseCheckoutReconfigure_IdempotentSparseSet(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -1124,6 +1148,7 @@ func TestSparseCheckoutReconfigure_IdempotentSparseSet(t *testing.T) {
 // stages files via "git add --sparse" in a non-standard data directory, then
 // the daemon's 60s sync reconfigures sparse checkout before the CLI commits.
 func TestSparseCheckoutReconfigure_PreservesStagedFilesOutsideCone(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
