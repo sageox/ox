@@ -13,6 +13,7 @@ import (
 )
 
 func TestReopenWhisperStoreAfterGC_BlueGreenSwap(t *testing.T) {
+	t.Parallel()
 	// real-world failure prevented: after blue-green GC, the old sql.DB handle
 	// points to a deleted inode (renamed-away directory). Without reopening,
 	// writes silently fail and whisper data is lost.
@@ -59,6 +60,7 @@ func TestReopenWhisperStoreAfterGC_BlueGreenSwap(t *testing.T) {
 }
 
 func TestReopenWhisperStoreAfterGC_ConcurrentReads(t *testing.T) {
+	t.Parallel()
 	// real-world failure prevented: agent polling reads whispers concurrently
 	// while GC triggers a reopen — must not deadlock or panic
 	if testing.Short() {
@@ -131,6 +133,7 @@ func TestReopenWhisperStoreAfterGC_ConcurrentReads(t *testing.T) {
 // the workspace rename — see daemon FD-leak diagnosis (whisper.db-shm
 // pinned under team_*.old paths).
 func TestCloseLedgerStore_ReleasesHandle(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: SQLite file operations")
 	}
@@ -175,6 +178,7 @@ func TestCloseLedgerStore_ReleasesHandle(t *testing.T) {
 // reclones leak one whisper.db mmap per reclone because nothing closes
 // the team store before the workspace rename + RemoveAll.
 func TestCloseTeamStore_RemovesAndCloses(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: SQLite file operations")
 	}

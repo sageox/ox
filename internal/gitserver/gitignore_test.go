@@ -46,6 +46,7 @@ func setupGitRepoWithSageox(t *testing.T) string {
 }
 
 func TestEnsureCheckoutGitignore_CreatesAndCommits(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
@@ -70,6 +71,7 @@ func TestEnsureCheckoutGitignore_CreatesAndCommits(t *testing.T) {
 }
 
 func TestEnsureCheckoutGitignore_Idempotent(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
@@ -120,6 +122,7 @@ func TestEnsureCheckoutGitignore_RestoresTrackedSparsePolicy(t *testing.T) {
 }
 
 func TestEnsureCheckoutGitignore_ReportsCorruptIndex(t *testing.T) {
+	t.Parallel()
 	dir := setupGitRepoWithSageox(t)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, ".git", "index"), []byte("invalid git index\n"), 0o644))
 
@@ -180,6 +183,7 @@ wait
 }
 
 func TestEnsureCheckoutGitignore_RejectsNonRegularTrackedPolicy(t *testing.T) {
+	t.Parallel()
 	dir := setupGitRepoWithSageox(t)
 	const rel = ".sageox/.gitignore"
 	ignorePath := filepath.Join(dir, rel)
@@ -196,6 +200,7 @@ func TestEnsureCheckoutGitignore_RejectsNonRegularTrackedPolicy(t *testing.T) {
 }
 
 func TestEnsureCheckoutGitignore_RejectsInvalidCheckoutShapes(t *testing.T) {
+	t.Parallel()
 	t.Run("repo path is a file", func(t *testing.T) {
 		file := filepath.Join(t.TempDir(), "not-a-dir")
 		require.NoError(t, os.WriteFile(file, nil, 0o644))
@@ -214,6 +219,7 @@ func TestEnsureCheckoutGitignore_RejectsInvalidCheckoutShapes(t *testing.T) {
 }
 
 func TestEnsureCheckoutGitignore_ReportsUnreadablePolicy(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("requires POSIX permission enforcement")
 	}
@@ -235,6 +241,7 @@ func TestEnsureCheckoutGitignore_ReportsUnreadablePolicy(t *testing.T) {
 }
 
 func TestEnsureCheckoutGitignore_PreservesExisting(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
@@ -262,6 +269,7 @@ func TestEnsureCheckoutGitignore_PreservesExisting(t *testing.T) {
 }
 
 func TestEnsureCheckoutGitignore_NoSageoxDir(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	// no .sageox/ — should be a no-op
 	require.NoError(t, EnsureCheckoutGitignore(dir))
@@ -271,6 +279,7 @@ func TestEnsureCheckoutGitignore_NoSageoxDir(t *testing.T) {
 }
 
 func TestEnsureCheckoutGitignore_CommittedFilesReIncluded(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
@@ -302,6 +311,7 @@ func TestEnsureCheckoutGitignore_CommittedFilesReIncluded(t *testing.T) {
 // does not report .sageox/cache/ files as untracked. This is the core
 // regression test for the GC reclone blocking bug.
 func TestEnsureCheckoutGitignore_GitStatusClean(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
@@ -328,6 +338,7 @@ func TestEnsureCheckoutGitignore_GitStatusClean(t *testing.T) {
 // tracked even after the gitignore is applied. This is a regression guard
 // ensuring the gitignore doesn't accidentally hide committed files.
 func TestEnsureCheckoutGitignore_ForceCommittedFilesStayTracked(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
@@ -378,6 +389,7 @@ func TestEnsureCheckoutGitignore_ForceCommittedFilesStayTracked(t *testing.T) {
 // the entry is a substring of checkoutRequiredEntries proves nothing about
 // actual git behavior; this drives the real writer and asks real git.
 func TestEnsureCheckoutGitignore_AddOnsLockReIncluded(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
@@ -409,6 +421,7 @@ func TestEnsureCheckoutGitignore_AddOnsLockReIncluded(t *testing.T) {
 // rather than as an untracked-and-ignored file `git status --porcelain` (and
 // therefore `ox addons`) would silently drop.
 func TestEnsureCheckoutGitignore_AddOnsLockCommittable(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
@@ -428,17 +441,20 @@ func TestEnsureCheckoutGitignore_AddOnsLockCommittable(t *testing.T) {
 }
 
 func TestCheckoutGitignoreNeedsFix_NoSageoxDir(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	assert.False(t, CheckoutGitignoreNeedsFix(dir))
 }
 
 func TestCheckoutGitignoreNeedsFix_MissingFile(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, ".sageox"), 0755))
 	assert.True(t, CheckoutGitignoreNeedsFix(dir))
 }
 
 func TestCheckoutGitignoreNeedsFix_OldStyleFile(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	sageoxDir := filepath.Join(dir, ".sageox")
 	require.NoError(t, os.MkdirAll(sageoxDir, 0755))
@@ -450,6 +466,7 @@ func TestCheckoutGitignoreNeedsFix_OldStyleFile(t *testing.T) {
 }
 
 func TestCheckoutGitignoreNeedsFix_IncompleteReIncludes(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	sageoxDir := filepath.Join(dir, ".sageox")
 	require.NoError(t, os.MkdirAll(sageoxDir, 0755))
@@ -461,6 +478,7 @@ func TestCheckoutGitignoreNeedsFix_IncompleteReIncludes(t *testing.T) {
 }
 
 func TestCheckoutGitignoreNeedsFix_Complete(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	sageoxDir := filepath.Join(dir, ".sageox")
 	require.NoError(t, os.MkdirAll(sageoxDir, 0755))
@@ -477,6 +495,7 @@ func TestCheckoutGitignoreNeedsFix_Complete(t *testing.T) {
 // bug where codedb/ was committed to the ledger root because CodeDBSharedDir
 // pointed to the ledger root instead of .sageox/cache/codedb/.
 func TestEnsureGitignoreBeforeCommit_UntracksRootCodeDB(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
@@ -516,6 +535,7 @@ func TestEnsureGitignoreBeforeCommit_UntracksRootCodeDB(t *testing.T) {
 //	"The following paths and/or pathspecs matched paths that exist
 //	 outside of your sparse-checkout definition"
 func TestEnsureCheckoutGitignore_WithSparseCheckout(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
@@ -548,6 +568,7 @@ func TestEnsureCheckoutGitignore_WithSparseCheckout(t *testing.T) {
 // detected. Failure prevented: blue-green GC `git apply --reject` artifacts
 // committed into the ledger forever.
 func TestEnsureGitignoreBeforeCommit_IgnoresAndUntracksRej(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
@@ -602,6 +623,7 @@ func TestEnsureGitignoreBeforeCommit_IgnoresAndUntracksRej(t *testing.T) {
 // appends once and is a no-op on repeat — so repeated daemon/doctor passes
 // don't grow the file.
 func TestEnsureRootGitignoreEntry_Idempotent(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	require.NoError(t, ensureRootGitignoreEntry(dir, "*.rej"))
 	require.NoError(t, ensureRootGitignoreEntry(dir, "*.rej"))
@@ -625,6 +647,7 @@ func TestEnsureRootGitignoreEntry_Idempotent(t *testing.T) {
 // this test avoids. Neutering the fix (dropping the guard's `git add .gitignore`)
 // must turn this red at both the staged-index and clean-worktree assertions.
 func TestEnsureGitignoreBeforeCommit_StagesRootGitignore(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}

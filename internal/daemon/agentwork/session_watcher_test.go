@@ -147,6 +147,7 @@ func TestMain(m *testing.M) {
 
 // Failure prevented: agentwork publication tests depend on raw.githubusercontent.com.
 func TestPublicationCatalogIsServedOffline(t *testing.T) {
+	t.Parallel()
 	secretguardtest.RequireOfflineCatalog(t)
 }
 
@@ -358,6 +359,7 @@ func TestSessionWatcherManager_StartWatch_RequiresLiveRecording(t *testing.T) {
 // watcher twice for the same session is a no-op (not an error or double-start).
 // Failure prevented: duplicate goroutines tailing the same file.
 func TestSessionWatcherManager_StartWatch_Idempotent(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: fsnotify watcher test")
 	}
@@ -386,6 +388,7 @@ func TestSessionWatcherManager_StartWatch_Idempotent(t *testing.T) {
 // An import can time out on the writer lock while the previous watcher is
 // still finishing an adapter read. Its restart must survive that overlap.
 func TestSessionWatcherManager_RestartDuringStop(t *testing.T) {
+	t.Parallel()
 	mgr := newTestWatcherManager(t)
 	dir := t.TempDir()
 	source := mgr.codexSessionPath(t, "restart.jsonl")
@@ -431,6 +434,7 @@ func TestSessionWatcherManager_RestartDuringStop(t *testing.T) {
 // the session from the active set.
 // Failure prevented: stopped watchers linger, preventing re-start.
 func TestSessionWatcherManager_StopWatch_RemovesWatcher(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: fsnotify watcher test")
 	}
@@ -457,6 +461,7 @@ func TestSessionWatcherManager_StopWatch_RemovesWatcher(t *testing.T) {
 // session doesn't panic.
 // Failure prevented: daemon crashes when IPC stop arrives for unknown session.
 func TestSessionWatcherManager_StopWatch_NoOp(t *testing.T) {
+	t.Parallel()
 	mgr := newTestWatcherManager(t)
 	mgr.StopWatch("nonexistent") // must not panic
 }
@@ -464,6 +469,7 @@ func TestSessionWatcherManager_StopWatch_NoOp(t *testing.T) {
 // TestSessionWatcherManager_StopAll_CleansUp verifies StopAll cancels all watchers.
 // Failure prevented: goroutine leak during daemon shutdown.
 func TestSessionWatcherManager_StopAll_CleansUp(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: fsnotify watcher test")
 	}
@@ -529,6 +535,7 @@ func TestResolveAdapter_UnknownReturnsError(t *testing.T) {
 // prevents watcher start.
 // Failure prevented: watcher goroutine started with nil adapter.
 func TestSessionWatcherManager_StartWatch_UnknownAdapter(t *testing.T) {
+	t.Parallel()
 	mgr := newTestWatcherManager(t)
 	err := mgr.StartWatch("s1", "/file", "nonexistent", "/ledger", "/cache")
 	require.Error(t, err)
@@ -541,6 +548,7 @@ func TestSessionWatcherManager_StartWatch_UnknownAdapter(t *testing.T) {
 // detection of .recording.json with WatchMode:"tail".
 // Failure prevented: daemon restart loses all active watchers.
 func TestSessionWatcherManager_DetectAndRestart_FindsTailRecordings(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: fsnotify watcher test")
 	}
@@ -686,6 +694,7 @@ func TestSessionWatcherManager_DetectAndRestart_RejectsUnavailableSource(t *test
 // recordings are not picked up by detection.
 // Failure prevented: daemon starts duplicate watcher for hook-driven sessions.
 func TestSessionWatcherManager_DetectAndRestart_SkipsHookMode(t *testing.T) {
+	t.Parallel()
 	mgr := newTestWatcherManager(t)
 	ledgerDir := t.TempDir()
 	sessionsDir := filepath.Join(ledgerDir, ".sageox", "cache", "sessions")
@@ -705,6 +714,7 @@ func TestSessionWatcherManager_DetectAndRestart_SkipsHookMode(t *testing.T) {
 // tail recordings are not restarted (left for session_finalize).
 // Failure prevented: daemon restarts watcher for session that's being finalized.
 func TestSessionWatcherManager_DetectAndRestart_SkipsStopped(t *testing.T) {
+	t.Parallel()
 	mgr := newTestWatcherManager(t)
 	ledgerDir := t.TempDir()
 	sessionsDir := filepath.Join(ledgerDir, ".sageox", "cache", "sessions")
@@ -731,6 +741,7 @@ func TestSessionWatcherManager_DetectAndRestart_SkipsStopped(t *testing.T) {
 // Failure prevented: daemon restarts watcher for agent that already exited,
 // causing a goroutine to tail a file that will never grow.
 func TestSessionWatcherManager_DetectAndRestart_SkipsDeadPID(t *testing.T) {
+	t.Parallel()
 	mgr := newTestWatcherManager(t)
 	ledgerDir := t.TempDir()
 	sessionsDir := filepath.Join(ledgerDir, ".sageox", "cache", "sessions")
@@ -755,6 +766,7 @@ func TestSessionWatcherManager_DetectAndRestart_SkipsDeadPID(t *testing.T) {
 // sessions already being watched are not duplicated.
 // Failure prevented: doctor interval creates duplicate watchers.
 func TestSessionWatcherManager_DetectAndRestart_SkipsAlreadyWatched(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: fsnotify watcher test")
 	}
@@ -798,6 +810,7 @@ func TestSessionWatcherManager_DetectAndRestart_SkipsAlreadyWatched(t *testing.T
 // sessions directory doesn't error.
 // Failure prevented: daemon panics on fresh ledger with no sessions.
 func TestSessionWatcherManager_DetectAndRestart_NoSessionsDir(t *testing.T) {
+	t.Parallel()
 	mgr := newTestWatcherManager(t)
 	started := mgr.DetectAndRestart(t.TempDir())
 	assert.Equal(t, 0, started)
@@ -810,6 +823,7 @@ func TestSessionWatcherManager_DetectAndRestart_NoSessionsDir(t *testing.T) {
 // recovers entries written while the daemon was down.
 // Failure prevented: entries lost during daemon restart.
 func TestSessionWatcherManager_DetectAndRestart_CatchUpFromPersistedOffset(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: fsnotify watcher test")
 	}
@@ -885,6 +899,7 @@ func TestSessionWatcherManager_DetectAndRestart_CatchUpFromPersistedOffset(t *te
 // in plaintext, then ride backup tools (Time Machine, iCloud, Dropbox) off the
 // user's machine. This was the active leak path in the 2026-05-10 forensic scan.
 func TestSessionWatcherManager_WritePath_RedactsCredentials(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: fsnotify watcher test")
 	}
@@ -964,6 +979,7 @@ func TestSessionWatcherManager_WritePath_RedactsCredentials(t *testing.T) {
 // Failure prevented: aws sso login captures ASIA + secret + session token into
 // raw.jsonl because individual fields look benign to per-regex detectors.
 func TestSessionWatcherManager_WritePath_WholeOutputRedactsAwsSso(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: fsnotify watcher test")
 	}
@@ -1020,6 +1036,7 @@ func TestSessionWatcherManager_WritePath_WholeOutputRedactsAwsSso(t *testing.T) 
 // fires in the live-tail loop (separate from catch-up). Different code path,
 // same invariant.
 func TestSessionWatcherManager_LiveTail_RedactsCredentials(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: fsnotify watcher test")
 	}
@@ -1068,6 +1085,7 @@ func TestSessionWatcherManager_LiveTail_RedactsCredentials(t *testing.T) {
 // persistOffset writes SourceOffset to .recording.json.
 // Failure prevented: daemon crash loses offset, causing full re-read on restart.
 func TestSessionWatcherManager_PersistOffset_UpdatesRecordingState(t *testing.T) {
+	t.Parallel()
 	mgr := newTestWatcherManager(t)
 
 	dir := t.TempDir()
@@ -1094,6 +1112,7 @@ func TestSessionWatcherManager_PersistOffset_UpdatesRecordingState(t *testing.T)
 // Failure prevented: cumulative counter passed as delta to persistOffset causes
 // EntryCount to inflate as N*(N+1)/2 instead of N.
 func TestSessionWatcherManager_LiveTail_EntryCountLinear(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: fsnotify watcher test with file I/O timing")
 	}
@@ -1166,6 +1185,7 @@ func TestSessionWatcherManager_LiveTail_EntryCountLinear(t *testing.T) {
 // uses atomic write (temp + rename) so concurrent readers never see partial JSON.
 // Failure prevented: CLI reads truncated .recording.json during daemon write.
 func TestSessionWatcherManager_PersistOffset_AtomicWrite(t *testing.T) {
+	t.Parallel()
 	mgr := newTestWatcherManager(t)
 
 	dir := t.TempDir()
@@ -1218,6 +1238,7 @@ func TestSessionWatcherManager_PersistOffset_AtomicWrite(t *testing.T) {
 // other fields written by the CLI (e.g., StoppedAt, SessionFile).
 // Failure prevented: daemon overwrites CLI-set StoppedAt, causing watcher to never stop.
 func TestSessionWatcherManager_PersistOffset_PreservesCLIFields(t *testing.T) {
+	t.Parallel()
 	mgr := newTestWatcherManager(t)
 
 	dir := t.TempDir()
@@ -1261,6 +1282,7 @@ func TestSessionWatcherManager_PersistOffset_PreservesCLIFields(t *testing.T) {
 // whose .recording.json has StoppedAt set.
 // Failure prevented: watcher keeps tailing after ox session stop.
 func TestSessionWatcherManager_Cleanup_StopsStopped(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: fsnotify watcher test")
 	}
@@ -1294,6 +1316,7 @@ func TestSessionWatcherManager_Cleanup_StopsStopped(t *testing.T) {
 // watchers whose .recording.json has been deleted.
 // Failure prevented: watcher goroutine leak after external cleanup.
 func TestSessionWatcherManager_Cleanup_StopsOrphaned(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: fsnotify watcher test")
 	}
@@ -1323,6 +1346,7 @@ func TestSessionWatcherManager_Cleanup_StopsOrphaned(t *testing.T) {
 // skips (does not stop) watchers whose .recording.json contains invalid JSON.
 // Failure prevented: corrupt JSON causes Cleanup to crash or stop valid watchers.
 func TestSessionWatcherManager_Cleanup_SkipsCorruptRecording(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: fsnotify watcher test")
 	}
@@ -1359,6 +1383,7 @@ func TestSessionWatcherManager_Cleanup_SkipsCorruptRecording(t *testing.T) {
 // StartWatch rejects a relative session file path.
 // Failure prevented: watcher started with relative path breaks path logic downstream.
 func TestSessionWatcherManager_StartWatch_RejectsRelativePath(t *testing.T) {
+	t.Parallel()
 	mgr := newTestWatcherManager(t)
 
 	err := mgr.StartWatch("s1", "relative/path.jsonl", "codex", "/ledger", "/cache")
@@ -1371,6 +1396,7 @@ func TestSessionWatcherManager_StartWatch_RejectsRelativePath(t *testing.T) {
 // DetectAndRestart returns 0 when the ledger has no sessions directory at all.
 // Failure prevented: daemon panics scanning a ledger that has never recorded a session.
 func TestSessionWatcherManager_DetectAndRestart_NonExistentSessionsDir(t *testing.T) {
+	t.Parallel()
 	mgr := newTestWatcherManager(t)
 	ledgerDir := t.TempDir()
 	// no "sessions" subdirectory created
@@ -1384,6 +1410,7 @@ func TestSessionWatcherManager_DetectAndRestart_NonExistentSessionsDir(t *testin
 // truncated), the watcher starts without crashing.
 // Failure prevented: daemon crash on restart when agent rewrote a shorter session file.
 func TestSessionWatcherManager_DetectAndRestart_OffsetBeyondEOF(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: fsnotify watcher test")
 	}
@@ -1428,6 +1455,7 @@ func TestSessionWatcherManager_DetectAndRestart_OffsetBeyondEOF(t *testing.T) {
 // persisted), the watcher still starts live tailing.
 // Failure prevented: catch-up failure kills the entire watcher, losing live events.
 func TestSessionWatcherManager_CatchUpReadFailure_LiveTailStillStarts(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: fsnotify watcher test")
 	}
@@ -1472,6 +1500,7 @@ func TestSessionWatcherManager_CatchUpReadFailure_LiveTailStillStarts(t *testing
 // a missing marker stops capture before uncheckpointed entries accumulate.
 // Failure prevented: restarting the watcher duplicates an uncheckpointed batch.
 func TestSessionWatcherManager_PersistOffset_MissingRecordingJSON(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: fsnotify watcher test")
 	}
@@ -1518,6 +1547,7 @@ func TestSessionWatcherManager_PersistOffset_MissingRecordingJSON(t *testing.T) 
 // a corrupt marker stops capture before uncheckpointed entries accumulate.
 // Failure prevented: restarting after marker repair duplicates the last batch.
 func TestSessionWatcherManager_PersistOffset_CorruptRecordingJSON(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: fsnotify watcher test")
 	}
@@ -1567,6 +1597,7 @@ func (a *nonAdvancingAdapter) ReadFromOffset(_ string, offset int64) ([]adapters
 }
 
 func TestWatcherRejectsNonAdvancingCatchUpCursor(t *testing.T) {
+	t.Parallel()
 	mgr := newTestWatcherManager(t)
 	dir := t.TempDir()
 	raw := filepath.Join(dir, "raw.jsonl")

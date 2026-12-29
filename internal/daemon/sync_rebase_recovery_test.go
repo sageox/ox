@@ -160,6 +160,7 @@ func setupRemoteWithStuckRebase(t *testing.T) string {
 // TestRecoverPreexistingRebase_NoRebase: a clean repo must not be treated as
 // wedged — the caller proceeds to a normal pull.
 func TestRecoverPreexistingRebase_NoRebase(t *testing.T) {
+	t.Parallel()
 	repo := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".git"), 0o755))
 	s := &SyncScheduler{}
@@ -176,6 +177,7 @@ func TestRecoverPreexistingRebase_NoRebase(t *testing.T) {
 // human mid-operation. It must be skipped, NOT aborted out from under them.
 // Failure prevented: aborting an active rebase and corrupting concurrent work.
 func TestRecoverPreexistingRebase_FreshRebaseLeftAlone(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: spawns git subprocesses to build a real rebase")
 	}
@@ -196,6 +198,7 @@ func TestRecoverPreexistingRebase_FreshRebaseLeftAlone(t *testing.T) {
 // Failure prevented: a pre-existing wedge deadlocks the daemon and strands
 // every new session behind it (the exact production incident).
 func TestRecoverPreexistingRebase_StaleWedgeRecovered(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: spawns git subprocesses to build a real rebase")
 	}
@@ -252,6 +255,7 @@ func makeZombieWedge(t *testing.T) string {
 // weeks. This drives the actual decision path so a regression to "abort-only"
 // fails the build.
 func TestRecoverPreexistingRebase_ZombieDirRecovered(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: spawns git subprocesses to build a rebase wedge")
 	}
@@ -267,6 +271,7 @@ func TestRecoverPreexistingRebase_ZombieDirRecovered(t *testing.T) {
 }
 
 func TestRecoverPreexistingRebase_LockBusyDefersWithoutAborting(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: spawns git subprocesses to build a rebase wedge")
 	}
@@ -301,6 +306,7 @@ func TestRecoverPreexistingRebase_LockBusyDefersWithoutAborting(t *testing.T) {
 // must handle both, since the production deadlock is "stuck in a persistent
 // git state", not "stuck in one specific directory layout".
 func TestRecoverPreexistingRebase_StaleWedge_ApplyBackend(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: spawns git subprocesses to build a real rebase")
 	}
@@ -346,6 +352,7 @@ func TestRecoverPreexistingRebase_StaleWedge_ApplyBackend(t *testing.T) {
 // Failure prevented: "recovery" that aborts the wedge but leaves the repo
 // unable to make forward progress (still stranded, just not mid-rebase).
 func TestRecoverPreexistingRebase_RecoveryRestoresSyncProgress(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real bare remote + clone + rebase via git subprocesses")
 	}

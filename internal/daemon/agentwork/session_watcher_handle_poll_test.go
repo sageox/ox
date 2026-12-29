@@ -166,6 +166,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 // two live batches the persisted offset must reflect everything consumed, not
 // the offset the watcher started with.
 func TestPollSession_AdvancesTheCursorAcrossBatches(t *testing.T) {
+	t.Parallel()
 	reader := &fakeHandleReader{}
 	reader.append("first")
 
@@ -199,6 +200,7 @@ func TestPollSession_AdvancesTheCursorAcrossBatches(t *testing.T) {
 // TestPollSession_RestartDoesNotReplay simulates the restart directly:
 // a second loop started from the persisted offset must record nothing new.
 func TestPollSession_RestartDoesNotReplay(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: polls through a restart and wait intervals")
 	}
@@ -238,6 +240,7 @@ type failingWriterReader struct{ fakeHandleReader }
 // never written, and the adapter resumes past them — they are gone. Leaving the
 // cursor costs a re-read, which is visible and fixable.
 func TestPollSession_DoesNotAdvancePastEntriesTheLedgerNeverReceived(t *testing.T) {
+	t.Parallel()
 	reader := &failingWriterReader{}
 	reader.append("lost-if-acknowledged")
 
@@ -289,6 +292,7 @@ func TestPollSession_DoesNotAdvancePastEntriesTheLedgerNeverReceived(t *testing.
 // the offset afterwards does not undo it. Nothing the loop can do makes such an
 // adapter usable, so it stops instead of accumulating copies.
 func TestPollSession_StopsOnAStalledCursor(t *testing.T) {
+	t.Parallel()
 	reader := &fakeHandleReader{stall: true}
 	reader.append("only")
 

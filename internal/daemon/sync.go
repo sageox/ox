@@ -205,12 +205,16 @@ type SyncScheduler struct {
 	configSyncSkipped sync.Map
 
 	// test hooks (nil in production)
-	onBeforeCloneSem        func()        // called just before acquiring cloneSem; tests use this to observe blocking
-	cloneSemTimeoutOverride time.Duration // override cloneSemTimeout for tests (0 = use default)
-	gcAsyncTestHook         func()        // called at the start of TriggerGCAsync's goroutine, before runTriggerGC; tests use this to hold the goroutine open deterministically
-	gcSwapWindowTestHook    func()        // called right after runBlueGreenGCOpts writes .gc-swap-lock, before the rename; tests use this to observe the lock file mid-swap
-	ledgerRepairTestHook    func()        // called after doPull moves a corrupt Ledger's queued murmurs out, before it moves the checkout aside
-	retractLockedTestHook   func()        // called on entry to retractOrphanedDrafts' locked closure; tests use it to prove the reaper reached locked revalidation rather than timing out on the lock
+	onBeforeCloneSem                func()        // called just before acquiring cloneSem; tests use this to observe blocking
+	cloneSemTimeoutOverride         time.Duration // override cloneSemTimeout for tests (0 = use default)
+	teamContextCloneTimeoutOverride time.Duration // override teamContextCloneTimeout for tests (0 = use default)
+	ledgerCloneTimeoutOverride      time.Duration // override ledgerCloneTimeout for tests (0 = use default)
+	cloneProgressIntervalOverride   time.Duration // override cloneProgressInterval for tests (0 = use default)
+	cloneProgressLogEveryOverride   time.Duration // override cloneProgressLogEvery for tests (0 = use default)
+	gcAsyncTestHook                 func()        // called at the start of TriggerGCAsync's goroutine, before runTriggerGC; tests use this to hold the goroutine open deterministically
+	gcSwapWindowTestHook            func()        // called right after runBlueGreenGCOpts writes .gc-swap-lock, before the rename; tests use this to observe the lock file mid-swap
+	ledgerRepairTestHook            func()        // called after doPull moves a corrupt Ledger's queued murmurs out, before it moves the checkout aside
+	retractLockedTestHook           func()        // called on entry to retractOrphanedDrafts' locked closure; tests use it to prove the reaper reached locked revalidation rather than timing out on the lock
 
 	// disableSymlinksTestHook replaces ledger.DisableSymlinks in
 	// pullManagedRepo; tests use it to make the protection fail.
@@ -2717,9 +2721,9 @@ func (s *SyncScheduler) Checkout(payload CheckoutPayload, progress *ProgressWrit
 		//
 		// Both budgets are long backstops; a stalled transfer is aborted by
 		// curl's stall check instead. See ledgerCloneTimeout.
-		cloneBudget := teamContextCloneTimeout
+		cloneBudget := s.teamContextCloneBudget()
 		if payload.RepoType != "team-context" {
-			cloneBudget = ledgerCloneTimeout
+			cloneBudget = s.ledgerCloneBudget()
 		}
 		cloneCtx, cloneCancel := s.cloneContext(cloneBudget)
 		defer cloneCancel()

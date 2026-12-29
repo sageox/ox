@@ -17,11 +17,13 @@ import (
 )
 
 func TestNewStore_EmptyPath(t *testing.T) {
+	t.Parallel()
 	_, err := NewStore("")
 	assert.Error(t, err)
 }
 
 func TestNewStore_CreatesDirectories(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	contextPath := filepath.Join(tmpDir, "context", "test-repo")
 
@@ -37,6 +39,7 @@ func TestNewStore_CreatesDirectories(t *testing.T) {
 }
 
 func TestGenerateSessionName(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		sessionID string
@@ -90,6 +93,7 @@ func TestGenerateSessionName(t *testing.T) {
 }
 
 func TestGenerateFilename(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		username string
@@ -140,6 +144,7 @@ func TestGenerateFilename(t *testing.T) {
 }
 
 func TestSanitizeFilename(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		input    string
 		expected string
@@ -162,6 +167,7 @@ func TestSanitizeFilename(t *testing.T) {
 }
 
 func TestStore_CreateRaw_SessionFolder(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, err := NewStore(tmpDir)
 	require.NoError(t, err, "failed to create store")
@@ -177,6 +183,7 @@ func TestStore_CreateRaw_SessionFolder(t *testing.T) {
 }
 
 func TestStore_CreateRaw_StripsJsonlExtension(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -191,6 +198,7 @@ func TestStore_CreateRaw_StripsJsonlExtension(t *testing.T) {
 }
 
 func TestStore_CreateSession_EmptyFilename(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -208,6 +216,7 @@ func (e *testWritable) EntryType() string {
 }
 
 func TestSessionWriter_WriteHeader(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -239,6 +248,7 @@ func TestSessionWriter_WriteHeader(t *testing.T) {
 }
 
 func TestSessionWriter_WriteEntry(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -267,6 +277,7 @@ func TestSessionWriter_WriteEntry(t *testing.T) {
 }
 
 func TestSessionWriter_WriteEntry_NilEntry(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -278,6 +289,7 @@ func TestSessionWriter_WriteEntry_NilEntry(t *testing.T) {
 }
 
 func TestSessionWriter_WriteRaw(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -299,6 +311,7 @@ func TestSessionWriter_WriteRaw(t *testing.T) {
 // TestSessionWriter_WriteRaw_InjectsEID verifies eid is auto-generated when missing.
 // Failure prevented: entries written without stable identifiers.
 func TestSessionWriter_WriteRaw_InjectsEID(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 	writer, _ := store.CreateRaw("test-eid-session")
@@ -322,6 +335,7 @@ func TestSessionWriter_WriteRaw_InjectsEID(t *testing.T) {
 // TestSessionWriter_WriteRaw_PreservesCallerEID verifies caller-provided eid is not overwritten.
 // Failure prevented: imported entries with pre-assigned IDs get their IDs replaced.
 func TestSessionWriter_WriteRaw_PreservesCallerEID(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 	writer, _ := store.CreateRaw("test-eid-preserve")
@@ -339,6 +353,7 @@ func TestSessionWriter_WriteRaw_PreservesCallerEID(t *testing.T) {
 }
 
 func TestSessionWriter_Close_WritesFooter(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -364,6 +379,7 @@ func TestSessionWriter_Close_WritesFooter(t *testing.T) {
 }
 
 func TestStore_ListSessions_Empty(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -374,6 +390,7 @@ func TestStore_ListSessions_Empty(t *testing.T) {
 }
 
 func TestStore_ListSessions_SessionFolders(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -401,6 +418,7 @@ func TestStore_ListSessions_SessionFolders(t *testing.T) {
 }
 
 func TestStore_ListSessions_MultipleSessions(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -424,6 +442,7 @@ func TestStore_ListSessions_MultipleSessions(t *testing.T) {
 }
 
 func TestStore_ListSessions(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -450,6 +469,7 @@ func TestStore_ListSessions(t *testing.T) {
 }
 
 func TestStore_GetSessionPath(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -461,6 +481,7 @@ func TestStore_GetSessionPath(t *testing.T) {
 }
 
 func TestStore_ReadSession_SessionFolder(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -492,6 +513,7 @@ func TestStore_ReadSession_SessionFolder(t *testing.T) {
 }
 
 func TestStore_ReadSession_NotFound(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -500,6 +522,7 @@ func TestStore_ReadSession_NotFound(t *testing.T) {
 }
 
 func TestStore_ReadSessionRaw(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -515,6 +538,7 @@ func TestStore_ReadSessionRaw(t *testing.T) {
 }
 
 func TestStore_GetLatest(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -539,6 +563,7 @@ func TestStore_GetLatest(t *testing.T) {
 }
 
 func TestStore_GetLatest_Empty(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -547,6 +572,7 @@ func TestStore_GetLatest_Empty(t *testing.T) {
 }
 
 func TestStore_GetLatestRaw(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -561,6 +587,7 @@ func TestStore_GetLatestRaw(t *testing.T) {
 }
 
 func TestStore_Delete_SessionFolder(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -584,6 +611,7 @@ func TestStore_Delete_SessionFolder(t *testing.T) {
 }
 
 func TestStore_Delete_NotFound(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -592,6 +620,7 @@ func TestStore_Delete_NotFound(t *testing.T) {
 }
 
 func TestStore_Delete_ExactDirectoryName(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{".jsonl", "sibling.jsonl"} {
 		t.Run(name, func(t *testing.T) {
 			store, err := NewStore(t.TempDir())
@@ -618,6 +647,7 @@ func TestStore_Delete_ExactDirectoryName(t *testing.T) {
 }
 
 func TestStore_Delete_DottedSingleComponent(t *testing.T) {
+	t.Parallel()
 	store, err := NewStore(t.TempDir())
 	require.NoError(t, err)
 	name := "2026-11-03T10-00-user-v1..2"
@@ -629,6 +659,7 @@ func TestStore_Delete_DottedSingleComponent(t *testing.T) {
 }
 
 func TestStore_Delete_RejectsPathShapedNames(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	store, err := NewStore(root)
 	require.NoError(t, err)
@@ -649,6 +680,7 @@ func TestStore_Delete_RejectsPathShapedNames(t *testing.T) {
 }
 
 func TestStore_DeleteSession(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -667,6 +699,7 @@ func TestStore_DeleteSession(t *testing.T) {
 }
 
 func TestStore_DeleteSession_NotFound(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -675,6 +708,7 @@ func TestStore_DeleteSession_NotFound(t *testing.T) {
 }
 
 func TestStore_Prune(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -705,6 +739,7 @@ func TestStore_Prune(t *testing.T) {
 }
 
 func TestStore_Prune_KeepsRecent(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -725,6 +760,7 @@ func TestStore_Prune_KeepsRecent(t *testing.T) {
 }
 
 func TestParseFilenameTimestamp(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		wantYear int
@@ -766,6 +802,7 @@ func TestParseFilenameTimestamp(t *testing.T) {
 }
 
 func TestStore_PreserveSessionCache_KeepsOriginalCanonicalCache(t *testing.T) {
+	t.Parallel()
 	for _, alias := range []bool{false, true} {
 		name := "direct"
 		if alias {
@@ -800,6 +837,7 @@ func TestStore_PreserveSessionCache_KeepsOriginalCanonicalCache(t *testing.T) {
 }
 
 func TestStore_PreserveSessionCache_CopiesPreparedContent(t *testing.T) {
+	t.Parallel()
 	for _, existing := range []bool{false, true} {
 		name := "new cache"
 		if existing {
@@ -866,6 +904,7 @@ func TestStore_PreserveSessionCache_CopiesPreparedContent(t *testing.T) {
 }
 
 func TestStore_PreserveSessionCache_FilesystemFailures(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		wantErr string
@@ -966,6 +1005,7 @@ func TestGetContextPath(t *testing.T) {
 }
 
 func TestSessionWriter_MultipleEntries(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -985,6 +1025,7 @@ func TestSessionWriter_MultipleEntries(t *testing.T) {
 }
 
 func TestStore_HandlesInvalidJSON(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -1010,6 +1051,7 @@ func TestStore_HandlesInvalidJSON(t *testing.T) {
 // Boundary and error path tests
 
 func TestStore_ListSessions_LargeCount(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -1034,6 +1076,7 @@ func TestStore_ListSessions_LargeCount(t *testing.T) {
 }
 
 func TestStore_ListSessions_IncludesInflightRecordings(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -1094,6 +1137,7 @@ func TestStore_ListSessions_IncludesInflightRecordings(t *testing.T) {
 }
 
 func TestStore_ReadSession_EmptyFile(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -1110,6 +1154,7 @@ func TestStore_ReadSession_EmptyFile(t *testing.T) {
 }
 
 func TestStore_ReadSession_CorruptedJSON(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -1138,6 +1183,7 @@ null
 }
 
 func TestStore_ReadSession_LargeEntries(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -1160,6 +1206,7 @@ func TestStore_ReadSession_LargeEntries(t *testing.T) {
 }
 
 func TestStore_Delete_WhileReading(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -1179,6 +1226,7 @@ func TestStore_Delete_WhileReading(t *testing.T) {
 }
 
 func TestStore_Prune_EdgeCases(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -1200,6 +1248,7 @@ func TestStore_Prune_EdgeCases(t *testing.T) {
 }
 
 func TestParseFilenameTimestamp_EdgeCases(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		filename string
@@ -1227,6 +1276,7 @@ func TestParseFilenameTimestamp_EdgeCases(t *testing.T) {
 }
 
 func TestSanitizeFilename_Comprehensive(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		input    string
 		expected string
@@ -1258,6 +1308,7 @@ func TestSanitizeFilename_Comprehensive(t *testing.T) {
 }
 
 func TestSessionWriter_WriteRaw_NilData(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -1269,6 +1320,7 @@ func TestSessionWriter_WriteRaw_NilData(t *testing.T) {
 }
 
 func TestSessionWriter_SessionName(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 
@@ -1280,6 +1332,7 @@ func TestSessionWriter_SessionName(t *testing.T) {
 }
 
 func TestReadSessionFromPath_ValidFile(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 
 	// create a JSONL file directly
@@ -1315,6 +1368,7 @@ func TestReadSessionFromPath_ValidFile(t *testing.T) {
 }
 
 func TestReadSessionFromPath_RelativePath(t *testing.T) {
+	t.Parallel()
 	// create temp file in current directory
 	f, err := os.CreateTemp("", "session-*.jsonl")
 	require.NoError(t, err)
@@ -1332,12 +1386,14 @@ func TestReadSessionFromPath_RelativePath(t *testing.T) {
 }
 
 func TestReadSessionFromPath_FileNotFound(t *testing.T) {
+	t.Parallel()
 	_, err := ReadSessionFromPath("/nonexistent/path/session.jsonl")
 	assert.Error(t, err)
 	assert.True(t, errors.Is(err, ErrSessionNotFound))
 }
 
 func TestReadSessionFromPath_EmptyFile(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	filePath := filepath.Join(tmpDir, "empty.jsonl")
 	err := os.WriteFile(filePath, []byte{}, 0644)
@@ -1349,6 +1405,7 @@ func TestReadSessionFromPath_EmptyFile(t *testing.T) {
 }
 
 func TestReadSessionFromPath_InvalidJSON(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	filePath := filepath.Join(tmpDir, "invalid.jsonl")
 	content := "not valid json\n{\"type\":\"message\"}\nmore invalid\n"
@@ -1368,6 +1425,7 @@ func TestReadSessionFromPath_InvalidJSON(t *testing.T) {
 // paused sessions as plain "recording". The ADR-020 status surface is
 // then broken end-to-end at the listing layer.
 func TestStore_ListSessions_PropagatesSuspendedAt(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	store, _ := NewStore(tmpDir)
 

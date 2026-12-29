@@ -3,12 +3,13 @@ package session
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/sageox/ox/internal/session/adapters"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sageox/ox/internal/session/adapters"
 
 	"github.com/stretchr/testify/require"
 )
@@ -63,6 +64,7 @@ func (f batchFixture) rawText(t *testing.T) string {
 // are as they were. The retry, on the same writer as a watcher's loop keeps,
 // commits the entries once.
 func TestAFailedPinWritesNothingAndTheRetryCommitsOnce(t *testing.T) {
+	t.Parallel()
 	// an unpinned cursor, so the pin of the new one is what fails
 	f := newBatchFixture(t, func(s *RecordingState) { s.CursorMark = nil })
 	w, err := NewRawWriter(f.raw, "")
@@ -89,6 +91,7 @@ func TestAFailedPinWritesNothingAndTheRetryCommitsOnce(t *testing.T) {
 // The same, with the cursor still pinned: a transcript that cannot be read
 // defers at the check of that pin, before anything is written.
 func TestAnUnreadableTranscriptWritesNothingForAPinnedCursor(t *testing.T) {
+	t.Parallel()
 	f := newBatchFixture(t, nil)
 	w, err := NewRawWriter(f.raw, "")
 	require.NoError(t, err)
@@ -108,6 +111,7 @@ func TestAnUnreadableTranscriptWritesNothingForAPinnedCursor(t *testing.T) {
 // restart does: rolled back, never kept beside its own copy of the entries,
 // and a footer stamped meanwhile is kept.
 func TestTheNextBatchRollsBackOneThatFailedAfterWriting(t *testing.T) {
+	t.Parallel()
 	f := newBatchFixture(t, nil)
 	crashed, err := NewRawWriter(f.raw, "")
 	require.NoError(t, err)
@@ -134,6 +138,7 @@ func TestTheNextBatchRollsBackOneThatFailedAfterWriting(t *testing.T) {
 // read, so the replacement is found: the batch defers and saves no entry,
 // cursor or pin of the new file beside the old file's entries.
 func TestAReplacementBetweenTheReadAndThePinDefers(t *testing.T) {
+	t.Parallel()
 	f := newBatchFixture(t, nil)
 	atRead := checkAtRead(t, f.statePath)
 	// other bytes in the record past the cursor, same length: the cursor's own
@@ -157,6 +162,7 @@ func TestAReplacementBetweenTheReadAndThePinDefers(t *testing.T) {
 // The same for a batch committed while the recording is paused, which skips
 // the position checks: the transcript itself must still read as it did.
 func TestAReplacementBeforeAPausedBatchCommitsDefers(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	f := newBatchFixture(t, func(s *RecordingState) { s.SuspendedAt = &now })
 	atRead := checkAtRead(t, f.statePath)
@@ -175,6 +181,7 @@ func TestAReplacementBeforeAPausedBatchCommitsDefers(t *testing.T) {
 // reader that reconciles commits through the reconciling writer, which moves
 // the epoch and pins the transcript it read.
 func TestAMovedCursorIsNeverCommittedUnlessReconciled(t *testing.T) {
+	t.Parallel()
 	f := newBatchFixture(t, nil)
 	require.NoError(t, os.WriteFile(f.transcript, []byte(strings.Repeat("q", 250)+"\n"+string(f.original)), 0o600))
 	moved := f.state(t).CursorMark
@@ -207,6 +214,7 @@ func TestAMovedCursorIsNeverCommittedUnlessReconciled(t *testing.T) {
 // nothing written and the cursor unmoved; the reader reconciles after the
 // resume.
 func TestAMovedCursorIsNotReconciledWhilePaused(t *testing.T) {
+	t.Parallel()
 	pausedAt := time.Date(2026, 12, 1, 10, 10, 0, 0, time.UTC)
 	f := newBatchFixture(t, func(s *RecordingState) {
 		s.SuspendedAt = &pausedAt
@@ -234,6 +242,7 @@ func TestAMovedCursorIsNotReconciledWhilePaused(t *testing.T) {
 // than the recording's own start: nothing from before it is written, an
 // untimed turn leaves a gap, and one after the start is kept.
 func TestAReconcileNeverTakesTurnsFromBeforeTheRecording(t *testing.T) {
+	t.Parallel()
 	startedAt := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	f := newBatchFixture(t, func(s *RecordingState) { s.StartedAt = startedAt })
 	require.NoError(t, os.WriteFile(f.transcript, []byte(strings.Repeat("q", 250)+"\n"+string(f.original)), 0o600))
@@ -359,6 +368,7 @@ func TestARebaseJournalIsRecoveredByEpochAndOffset(t *testing.T) {
 // by an earlier batch that cannot be read, a checkpoint of a format this
 // writer does not know.
 func TestABatchThatCannotStartWritesNothing(t *testing.T) {
+	t.Parallel()
 	t.Run("an unreadable journal", func(t *testing.T) {
 		f := newBatchFixture(t, nil)
 		require.NoError(t, os.WriteFile(f.raw+rawAppendJournalSuffix, []byte("{not json"), 0o600))
@@ -383,6 +393,7 @@ func TestABatchThatCannotStartWritesNothing(t *testing.T) {
 // A moved cursor that cannot be reconciled (the captured file unreadable)
 // defers the reader rather than reading from the cursor.
 func TestReconcileMovedCursorNeedsTheCapturedFile(t *testing.T) {
+	t.Parallel()
 	f := newBatchFixture(t, nil)
 	require.NoError(t, os.WriteFile(f.transcript, []byte(strings.Repeat("q", 250)+"\n"+string(f.original)), 0o600))
 
@@ -425,6 +436,7 @@ func reconcileBatch(t *testing.T, f batchFixture, size int64, cutoff time.Time, 
 // and the captured one is not imported again: the tie group is matched against
 // what was captured by content, as a multiset.
 func TestAReconcileMatchesTurnsAtTheCutoffTimeByContent(t *testing.T) {
+	t.Parallel()
 	sessionTime := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	turn := func(text string) Entry { return Entry{Type: EntryTypeUser, Content: text, Timestamp: sessionTime} }
 	count := func(t *testing.T, f batchFixture, text string) int {
@@ -523,6 +535,7 @@ func TestAFailedRebaseBatchIsRetriedOnce(t *testing.T) {
 // raw.jsonl that cannot be read (a line that is not JSON, or no file) fails the
 // batch before anything is written, never importing the group blind.
 func TestAReconcileNeedsTheCapturedFileReadable(t *testing.T) {
+	t.Parallel()
 	f, size := tieFixture(t, time.Time{})
 	require.NoError(t, os.WriteFile(f.raw, []byte(`{"type":"header"}`+"\n"+"{not json\n"), 0o600))
 	before := f.rawText(t)
@@ -544,6 +557,7 @@ func TestAReconcileNeedsTheCapturedFileReadable(t *testing.T) {
 // state a comparison cannot rebuild from the result alone) is still the same
 // result, so a replacement that keeps both is not imported twice.
 func TestAReconcileMatchesToolCallsAndResultsByCallID(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	const secret = "hunter2-the-vault-password"
 	call := Entry{Type: EntryTypeTool, ToolName: "Bash", CallID: "toolu_op", ToolInput: `{"command":"op item get vault-login --fields password --reveal"}`, Timestamp: at}
@@ -638,6 +652,7 @@ func TestAFailedReconcileBatchRetriesATieTurnOnce(t *testing.T) {
 // reported by the replacement in whole seconds (or the other way round) is the
 // same turn, wherever the cutoff falls in that second.
 func TestAReconcileMatchesTurnsAcrossTimePrecision(t *testing.T) {
+	t.Parallel()
 	second := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	count := func(t *testing.T, f batchFixture, text string) int {
 		t.Helper()
@@ -675,6 +690,7 @@ func TestAReconcileMatchesTurnsAcrossTimePrecision(t *testing.T) {
 // A writer with no calls pending starts its suppression state when a reconcile
 // finds an orphan result.
 func TestSeedReconcileSuppressionStartsAnEmptyPendingSet(t *testing.T) {
+	t.Parallel()
 	w, err := NewRawWriter(filepath.Join(t.TempDir(), "raw.jsonl"), "")
 	require.NoError(t, err)
 	defer w.Close()
@@ -690,6 +706,7 @@ func TestSeedReconcileSuppressionStartsAnEmptyPendingSet(t *testing.T) {
 // a new whole-second turn that merely repeats an earlier captured turn's text
 // is new, however the cutoff falls, and neither original is written twice.
 func TestAnExactReplayConsumesItsOwnMatchFirst(t *testing.T) {
+	t.Parallel()
 	second := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	yes := Entry{Type: EntryTypeUser, Content: "yes", Timestamp: second.Add(300 * time.Millisecond)}
 	next := Entry{Type: EntryTypeUser, Content: "continue", Timestamp: second.Add(600 * time.Millisecond)}
@@ -707,6 +724,7 @@ func TestAnExactReplayConsumesItsOwnMatchFirst(t *testing.T) {
 // recording): a benign call keeps its result's output, a credential command
 // suppresses it whole, and a result with no call anywhere is suppressed.
 func TestAReconcileClassifiesResultsByTheCallsOfTheWholeRead(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	const secret = "hunter2-the-vault-password"
 	raw := func(callID, input string) adapters.RawEntry {
@@ -749,6 +767,7 @@ func TestAReconcileClassifiesResultsByTheCallsOfTheWholeRead(t *testing.T) {
 // hash, so the identity of a captured image is its reference. The captured one
 // matches its own replay, and the uncaptured one beside it is imported.
 func TestAReconcileTellsMediaAtTheCutoffApart(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	position := 0
 	image := func(hash string) Entry {
@@ -771,6 +790,7 @@ func TestAReconcileTellsMediaAtTheCutoffApart(t *testing.T) {
 // the .600 and leave the .300 for the whole-second turn. Nothing is written
 // twice.
 func TestExactMatchesAreReservedBeforeWholeSecondFallbacks(t *testing.T) {
+	t.Parallel()
 	second := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	turn := func(at time.Time) Entry { return Entry{Type: EntryTypeUser, Content: "again", Timestamp: at} }
 	f, size := tieFixture(t, second.Add(-time.Hour), turn(second.Add(600*time.Millisecond)), turn(second.Add(300*time.Millisecond)))
@@ -786,6 +806,7 @@ func TestExactMatchesAreReservedBeforeWholeSecondFallbacks(t *testing.T) {
 // then be saved as a fingerprint of the replacement beside the old file's
 // turn. The next capture pins again, and its read, settled, commits.
 func TestAReadPastThePinnedEndDefersAndTheNextCaptureCommits(t *testing.T) {
+	t.Parallel()
 	f := newBatchFixture(t, nil)
 	atRead := checkAtRead(t, f.statePath)
 	longer := append(append([]byte{}, f.original...), []byte(strings.Repeat("n", 99)+"\n")...)

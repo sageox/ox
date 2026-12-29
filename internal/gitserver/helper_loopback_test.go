@@ -20,6 +20,7 @@ import (
 // one scoped https://), so every later git op dies with "could not read
 // Username ... terminal prompts disabled".
 func TestInstallCredentialHelper_Scope(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		cfg       HelperConfig
@@ -52,6 +53,7 @@ func TestInstallCredentialHelper_Scope(t *testing.T) {
 // Failure prevented: ledger sync migration skips loopback http remotes, or
 // starts installing a helper for non-loopback http (credential leak risk).
 func TestMigrateLedgerCredentials_HelperScopeByRemote(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		remote  string
 		wantKey string // "" = no helper expected
@@ -89,6 +91,7 @@ func TestMigrateLedgerCredentials_HelperScopeByRemote(t *testing.T) {
 // http scope. Proves the scope really matches (an https scope would prompt and
 // fail under GIT_TERMINAL_PROMPT=0).
 func TestInstallCredentialHelper_LoopbackHTTPPushNeedsNoPrompt(t *testing.T) {
+	t.Parallel()
 	execPath, err := exec.Command("git", "--exec-path").Output()
 	require.NoError(t, err)
 	backend := filepath.Join(strings.TrimSpace(string(execPath)), "git-http-backend")
@@ -159,6 +162,7 @@ func TestInstallCredentialHelper_LoopbackHTTPPushNeedsNoPrompt(t *testing.T) {
 // Failure prevented: the clone-time install skips loopback http (the original
 // bug) or installs a helper for a remote that must never receive credentials.
 func TestInstallCloneHelper_ScopeByCloneURL(t *testing.T) {
+	t.Parallel()
 	orig := DefaultHelperCommand()
 	t.Cleanup(func() { SetHelperCommand(orig) })
 	SetHelperCommand("!ox git-credential-helper")
@@ -204,6 +208,7 @@ func TestInstallCloneHelper_ScopeByCloneURL(t *testing.T) {
 }
 
 func TestIsLoopbackHost(t *testing.T) {
+	t.Parallel()
 	tests := map[string]bool{
 		"localhost": true, "LOCALHOST": true, "127.0.0.1": true, "127.1.2.3": true, "::1": true,
 		"": false, "example.com": false, "0.0.0.0": false, "10.0.0.1": false, "localhost.evil.com": false,

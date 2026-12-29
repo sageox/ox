@@ -12,6 +12,7 @@ import (
 )
 
 func TestStoreCapturedHistory_NilHistory(t *testing.T) {
+	t.Parallel()
 	_, err := StoreCapturedHistory(nil, "test-agent", false)
 	if err != ErrHistoryNilHistory {
 		t.Errorf("expected ErrHistoryNilHistory, got %v", err)
@@ -19,6 +20,7 @@ func TestStoreCapturedHistory_NilHistory(t *testing.T) {
 }
 
 func TestStoreCapturedHistory_EmptyEntries(t *testing.T) {
+	t.Parallel()
 	history := &CapturedHistory{
 		Meta:    &HistoryMeta{SchemaVersion: "1", Source: "test", AgentID: "test"},
 		Entries: []HistoryEntry{},
@@ -30,6 +32,7 @@ func TestStoreCapturedHistory_EmptyEntries(t *testing.T) {
 }
 
 func TestWriteHistoryJSONL(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	path := filepath.Join(tmpDir, "test-history.jsonl")
 
@@ -83,6 +86,7 @@ func TestWriteHistoryJSONL(t *testing.T) {
 }
 
 func TestWriteHistoryJSONL_NilHistory(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	path := filepath.Join(tmpDir, "test.jsonl")
 
@@ -93,6 +97,7 @@ func TestWriteHistoryJSONL_NilHistory(t *testing.T) {
 }
 
 func TestMergeHistoryWithRecording_NilHistory(t *testing.T) {
+	t.Parallel()
 	err := MergeHistoryWithRecording("/tmp/test", nil)
 	if err != ErrHistoryNilHistory {
 		t.Errorf("expected ErrHistoryNilHistory, got %v", err)
@@ -100,6 +105,7 @@ func TestMergeHistoryWithRecording_NilHistory(t *testing.T) {
 }
 
 func TestMergeHistoryWithRecording_EmptyEntries(t *testing.T) {
+	t.Parallel()
 	history := &CapturedHistory{
 		Meta:    &HistoryMeta{SchemaVersion: "1", Source: "test", AgentID: "test"},
 		Entries: []HistoryEntry{},
@@ -111,6 +117,7 @@ func TestMergeHistoryWithRecording_EmptyEntries(t *testing.T) {
 }
 
 func TestMergeHistoryWithRecording_NewFile(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 
 	history := &CapturedHistory{
@@ -165,6 +172,7 @@ func TestMergeHistoryWithRecording_NewFile(t *testing.T) {
 }
 
 func TestMergeHistoryWithRecording_ExistingFile(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	rawPath := filepath.Join(tmpDir, "raw.jsonl")
 
@@ -251,6 +259,7 @@ func TestMergeHistoryWithRecording_ExistingFile(t *testing.T) {
 }
 
 func TestSessionHasHistory(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 
 	// no history file
@@ -270,6 +279,7 @@ func TestSessionHasHistory(t *testing.T) {
 }
 
 func TestGetHistoryStoragePath_NoActiveRecording(t *testing.T) {
+	t.Parallel()
 	path := GetHistoryStoragePath("test-agent", false)
 	if path == "" {
 		t.Error("expected non-empty path")
@@ -280,6 +290,7 @@ func TestGetHistoryStoragePath_NoActiveRecording(t *testing.T) {
 }
 
 func TestGetHistoryStoragePath_EmptyAgentID(t *testing.T) {
+	t.Parallel()
 	path := GetHistoryStoragePath("", false)
 	if path == "" {
 		t.Error("expected non-empty path even with empty agent ID")
@@ -341,6 +352,7 @@ func TestMergeHistoryOnlyPrependsVerifiableTurnsAfterPause(t *testing.T) {
 }
 
 func TestMergeHistoryRejectsChangedRecording(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	expected := &RecordingState{SessionPath: dir, SessionID: "original"}
 	for _, marker := range []string{"", "{", `{"session_id":"replacement"}`, `{"session_id":"original","entry_count":1,"history_stage":42,"history_entries":2}`} {
@@ -425,6 +437,7 @@ func TestMergeHistoryRollsBackFailedCheckpoint(t *testing.T) {
 }
 
 func TestMergeHistoryRespectsLiveWriter(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("waits for the writer lock timeout")
 	}

@@ -29,6 +29,7 @@ func newLedgerWatcher(t *testing.T, dir string, fired *int32) *Watcher {
 }
 
 func TestNewWatcher(t *testing.T) {
+	t.Parallel()
 	w := NewWatcher("/tmp/ledger", 100*time.Millisecond, slogDiscard())
 	assert.Equal(t, "/tmp/ledger", w.path)
 	assert.Equal(t, 100*time.Millisecond, w.debounceWindow)
@@ -36,6 +37,7 @@ func TestNewWatcher(t *testing.T) {
 }
 
 func TestNewWatcherWithFS(t *testing.T) {
+	t.Parallel()
 	mfs := NewMockFileSystem()
 	w := NewWatcherWithFS("/x", 50*time.Millisecond, 0, slogDiscard(), mfs)
 	assert.Equal(t, "/x", w.path)
@@ -52,6 +54,7 @@ func TestNewWatcherWithFS(t *testing.T) {
 // Failure prevented: ledger content (.sageox) gets ignored, or .git churn
 // triggers spurious sync callbacks.
 func TestLedgerWatchIncludes(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		want bool
@@ -74,6 +77,7 @@ func TestLedgerWatchIncludes(t *testing.T) {
 // --- sameFingerprint: change detection primitive ---
 
 func TestSameFingerprint(t *testing.T) {
+	t.Parallel()
 	base := map[string]dirEntrySig{
 		"a": {mtime: time.Unix(100, 0), size: 10, isDir: false},
 		"b": {mtime: time.Unix(200, 0), size: 20, isDir: true},
@@ -118,6 +122,7 @@ func neverFires(t *testing.T, fired *int32) {
 // debounced callback.
 // Failure prevented: a new session file lands but no sync is triggered.
 func TestWatcher_DetectsNewFile(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	var fired int32
 	w := newLedgerWatcher(t, dir, &fired)
@@ -132,6 +137,7 @@ func TestWatcher_DetectsNewFile(t *testing.T) {
 // TestWatcher_DetectsModify verifies a content change to an existing ledger file
 // triggers the callback.
 func TestWatcher_DetectsModify(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	f := filepath.Join(dir, "notes.md")
 	require.NoError(t, os.WriteFile(f, []byte("a"), 0o644))
@@ -148,6 +154,7 @@ func TestWatcher_DetectsModify(t *testing.T) {
 
 // TestWatcher_DetectsRemove verifies deleting a watched file triggers the callback.
 func TestWatcher_DetectsRemove(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	f := filepath.Join(dir, "old.json")
 	require.NoError(t, os.WriteFile(f, []byte("{}"), 0o644))
@@ -165,6 +172,7 @@ func TestWatcher_DetectsRemove(t *testing.T) {
 // TestWatcher_AllowsSageox verifies the .sageox entry (ledger content) is watched.
 // Failure prevented: .sageox is wrongly treated as a hidden file and ignored.
 func TestWatcher_AllowsSageox(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	var fired int32
 	w := newLedgerWatcher(t, dir, &fired)
@@ -180,6 +188,7 @@ func TestWatcher_AllowsSageox(t *testing.T) {
 // not trigger the callback.
 // Failure prevented: routine .git or editor-state churn spams sync.
 func TestWatcher_IgnoresGitAndHidden(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	var fired int32
 	w := newLedgerWatcher(t, dir, &fired)
@@ -196,6 +205,7 @@ func TestWatcher_IgnoresGitAndHidden(t *testing.T) {
 // at the first snapshot does not trigger a callback.
 // Failure prevented: every daemon start triggers a spurious sync.
 func TestWatcher_BaselineNoFireOnPreexisting(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "existing.json"), []byte("{}"), 0o644))
 
@@ -211,6 +221,7 @@ func TestWatcher_BaselineNoFireOnPreexisting(t *testing.T) {
 // window produce a single callback.
 // Failure prevented: a burst of ledger writes fans out into N syncs.
 func TestWatcher_DebounceCoalesces(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	w := NewWatcherWithFS(dir, 60*time.Millisecond, time.Second, slogDiscard(), &RealFileSystem{})
 	var fired int32
@@ -234,6 +245,7 @@ func TestWatcher_DebounceCoalesces(t *testing.T) {
 // TestWatcher_Start_DetectsAndStops runs the full poll loop against a real
 // directory, then verifies clean shutdown on context cancel.
 func TestWatcher_Start_DetectsAndStops(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	w := NewWatcherWithFS(dir, 10*time.Millisecond, 10*time.Millisecond, slogDiscard(), &RealFileSystem{})
 
@@ -261,6 +273,7 @@ func TestWatcher_Start_DetectsAndStops(t *testing.T) {
 }
 
 func TestWatcher_Start_Context(t *testing.T) {
+	t.Parallel()
 	w := NewWatcher(t.TempDir(), 10*time.Millisecond, slogDiscard())
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -279,6 +292,7 @@ func TestWatcher_Start_Context(t *testing.T) {
 // --- Stop semantics ---
 
 func TestWatcher_Stop(t *testing.T) {
+	t.Parallel()
 	w := NewWatcher(t.TempDir(), 10*time.Millisecond, slogDiscard())
 	var fired int32
 	w.callback = func() { atomic.AddInt32(&fired, 1) }
@@ -291,6 +305,7 @@ func TestWatcher_Stop(t *testing.T) {
 }
 
 func TestWatcher_Stop_Idempotent(t *testing.T) {
+	t.Parallel()
 	w := NewWatcher(t.TempDir(), 10*time.Millisecond, slogDiscard())
 	assert.NotPanics(t, func() {
 		w.Stop()
@@ -300,6 +315,7 @@ func TestWatcher_Stop_Idempotent(t *testing.T) {
 }
 
 func TestWatcher_Stop_PreventsNewTimers(t *testing.T) {
+	t.Parallel()
 	w := NewWatcher(t.TempDir(), 50*time.Millisecond, slogDiscard())
 	var fired int32
 	w.callback = func() { atomic.AddInt32(&fired, 1) }
@@ -317,6 +333,7 @@ func TestWatcher_Stop_PreventsNewTimers(t *testing.T) {
 // TestWatcher_MockFS_DetectsChange exercises pollOnce against a mock filesystem,
 // proving change detection without touching disk.
 func TestWatcher_MockFS_DetectsChange(t *testing.T) {
+	t.Parallel()
 	mfs := NewMockFileSystem()
 	mfs.AddDir("/ledger", []string{"a.json"})
 
@@ -335,6 +352,7 @@ func TestWatcher_MockFS_DetectsChange(t *testing.T) {
 // TestWatcher_MockFS_ReadDirErrorIsSafe verifies a ReadDir error yields an empty
 // snapshot rather than a panic.
 func TestWatcher_MockFS_ReadDirErrorIsSafe(t *testing.T) {
+	t.Parallel()
 	mfs := NewMockFileSystem()
 	mfs.AddDir("/ledger", []string{"a.json"})
 	w := NewWatcherWithFS("/ledger", time.Millisecond, time.Second, slogDiscard(), mfs)
@@ -348,6 +366,7 @@ func TestWatcher_MockFS_ReadDirErrorIsSafe(t *testing.T) {
 // --- FileSystem abstraction tests (retained) ---
 
 func TestMockFileSystem_Stat(t *testing.T) {
+	t.Parallel()
 	mfs := NewMockFileSystem()
 	mfs.AddFile("/x/a.txt", 42, 0o644)
 
@@ -366,6 +385,7 @@ func TestMockFileSystem_Stat(t *testing.T) {
 }
 
 func TestMockFileSystem_ReadDir(t *testing.T) {
+	t.Parallel()
 	mfs := NewMockFileSystem()
 	mfs.AddDir("/d", []string{"one", "two"})
 
@@ -382,6 +402,7 @@ func TestMockFileSystem_ReadDir(t *testing.T) {
 }
 
 func TestMockFileInfo(t *testing.T) {
+	t.Parallel()
 	mt := time.Unix(123, 0)
 	fi := mockFileInfo{name: "f", size: 5, mode: 0o644, modTime: mt, isDir: false}
 	assert.Equal(t, "f", fi.Name())
@@ -393,6 +414,7 @@ func TestMockFileInfo(t *testing.T) {
 }
 
 func TestMockDirEntry(t *testing.T) {
+	t.Parallel()
 	de := mockDirEntry{name: "d", isDir: true, mode: fs.ModeDir, info: mockFileInfo{name: "d", isDir: true}}
 	assert.Equal(t, "d", de.Name())
 	assert.True(t, de.IsDir())
@@ -402,6 +424,7 @@ func TestMockDirEntry(t *testing.T) {
 }
 
 func TestRealFileSystem(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hi"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "b.txt"), []byte("yo"), 0o644))

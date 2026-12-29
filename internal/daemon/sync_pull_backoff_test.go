@@ -19,6 +19,7 @@ import (
 // clear the escalated budget, so a clone whose pulls always conflict kept the
 // 15-minute budget (and a lock held that long) forever.
 func TestPullManagedRepo_ResolvedPullClearsTimeoutBackoff(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git pull against a bare remote")
 	}

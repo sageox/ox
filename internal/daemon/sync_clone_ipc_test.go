@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -24,10 +25,12 @@ func serveCheckoutIPC(t *testing.T, checkout func(CheckoutPayload, *ProgressWrit
 	runtimeDir, err := os.MkdirTemp("/tmp", "ox-ckipc-") // short: macOS caps socket paths at 104 bytes
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(runtimeDir) })
-	t.Setenv("OX_XDG_ENABLE", "1")
-	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+	socketPath := filepath.Join(runtimeDir, "daemon.sock")
+	l, err := listen(socketPath)
+	require.NoError(t, err)
 
 	server := NewServer(slog.New(slog.DiscardHandler))
+	server.adoptListener(l)
 	server.SetHandlers(func() error { return nil }, func() {}, func() *StatusData { return &StatusData{Running: true} })
 	server.SetCheckoutHandler(checkout)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -35,7 +38,7 @@ func serveCheckoutIPC(t *testing.T, checkout func(CheckoutPayload, *ProgressWrit
 	go func() { done <- server.Start(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
 
-	client := &Client{socketPath: SocketPath(), timeout: idle}
+	client := &Client{socketPath: socketPath, timeout: idle}
 	require.Eventually(t, func() bool { return client.Ping() == nil }, 2*time.Second, 10*time.Millisecond, "IPC server never answered ping")
 	return client
 }
@@ -51,9 +54,10 @@ func TestLedgerClone_IPCCheckoutWaitsWhileDownloadProgresses(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real paced Git clone")
 	}
-	setCloneBudgets(t, 60*time.Second, 2*time.Minute)
+	t.Parallel()
 	srv := servePacedLedger(t, ledgerFixtureBytes, outlivePace, 0)
 	s, ledgerPath := newCloneLifecycleScheduler(t, srv.URL)
+	setCloneBudgets(s, 60*time.Second, 2*time.Minute)
 	const idle = 400 * time.Millisecond
 	client := serveCheckoutIPC(t, s.Checkout, idle)
 
@@ -88,6 +92,7 @@ func TestLedgerClone_IPCCheckoutWaitsWhileDownloadProgresses(t *testing.T) {
 // Failure prevented: doctor printed "Clone failed: read: i/o timeout" and
 // failed its check for a clone the daemon was still running.
 func TestLedgerClone_IPCCheckoutReportsInProgressWhenDaemonGoesQuiet(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	client := serveCheckoutIPC(t, func(p CheckoutPayload, _ *ProgressWriter) (*CheckoutResult, error) {
 		<-release // busy elsewhere, e.g. waiting out its own clone of this Ledger
@@ -108,9 +113,10 @@ func TestLedgerClone_IPCCheckoutIsPendingWorkWhileItDownloads(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real paced Git clone")
 	}
-	setCloneBudgets(t, 60*time.Second, 2*time.Minute)
+	t.Parallel()
 	srv := servePacedLedger(t, ledgerFixtureBytes, ledgerPace, 0)
 	s, ledgerPath := newCloneLifecycleScheduler(t, srv.URL)
+	setCloneBudgets(s, 60*time.Second, 2*time.Minute)
 	d := New(&Config{InactivityTimeout: time.Hour, PendingWorkGracePeriod: time.Minute}, slog.New(slog.DiscardHandler))
 	d.scheduler = s
 	client := serveCheckoutIPC(t, s.Checkout, 5*time.Second)
@@ -139,9 +145,10 @@ func TestLedgerClone_IPCCallerHangingUpDoesNotStopClone(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real paced Git clone")
 	}
-	setCloneBudgets(t, 60*time.Second, 2*time.Minute)
+	t.Parallel()
 	srv := servePacedLedger(t, ledgerFixtureBytes, outlivePace, 0)
 	s, ledgerPath := newCloneLifecycleScheduler(t, srv.URL)
+	setCloneBudgets(s, 60*time.Second, 2*time.Minute)
 	client := serveCheckoutIPC(t, s.Checkout, 5*time.Second)
 
 	// ask for the clone, then hang up once it is downloading, the way doctor

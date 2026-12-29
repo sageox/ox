@@ -14,6 +14,7 @@ import (
 // Failure prevented: a failed append or checkpoint destroys the prior prefix,
 // acknowledges missing entries, or bypasses redaction on the retry.
 func TestRawCheckpointPreservesPrefixAndRetriesRedactedBatch(t *testing.T) {
+	t.Parallel()
 	for _, failure := range []string{"none", "encode", "checkpoint"} {
 		t.Run(failure, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "raw.jsonl")
@@ -63,6 +64,7 @@ func TestRawCheckpointPreservesPrefixAndRetriesRedactedBatch(t *testing.T) {
 // A stop hook can stamp a footer while the watcher is publishing a cursor.
 // Rollback must neither delete that footer nor another appender's entries.
 func TestRawCheckpointRollbackPreservesConcurrentAppenders(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"entry", "raw", "carrier", "carrier-directory-alias", "carrier-file-alias"} {
 		t.Run(kind, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "raw.jsonl")
@@ -135,6 +137,7 @@ func TestRawCheckpointRollbackPreservesConcurrentAppenders(t *testing.T) {
 }
 
 func TestRawCheckpointReportsUnavailableWriter(t *testing.T) {
+	t.Parallel()
 	var missing *RawWriter
 	require.ErrorContains(t, missing.AppendCheckpointed(nil, func() error {
 		t.Fatal("checkpoint must not run without a writer")
@@ -152,6 +155,7 @@ func TestRawCheckpointReportsUnavailableWriter(t *testing.T) {
 // If rollback itself fails, retain both errors so the caller cannot mistake
 // the result for a successfully restored prefix and blindly resume capture.
 func TestRawCheckpointReportsRollbackFailure(t *testing.T) {
+	t.Parallel()
 	w, err := NewRawWriter(filepath.Join(t.TempDir(), "raw.jsonl"), "")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = w.Close() })
