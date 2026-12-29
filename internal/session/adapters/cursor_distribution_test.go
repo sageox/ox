@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -88,7 +89,7 @@ func TestCursorLocalArchiveAndDisposableInstall(t *testing.T) {
 	t.Cleanup(func() {
 		if origOxErr == nil {
 			_ = os.WriteFile(oxBinPath, origOxBin, 0o755)
-		} else {
+		} else if errors.Is(origOxErr, os.ErrNotExist) {
 			_ = os.Remove(oxBinPath)
 		}
 	})
