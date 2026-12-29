@@ -443,7 +443,7 @@ func TestClientPing_AllFaults(t *testing.T) {
 			defer d.Stop()
 
 			timeout := 200 * time.Millisecond
-			if tt.expectError {
+			if tt.expectError && tt.fault != FaultPartialResponse {
 				timeout = 25 * time.Millisecond
 			}
 			client := daemon.NewClientForCurrentRepoWithTimeout(timeout)

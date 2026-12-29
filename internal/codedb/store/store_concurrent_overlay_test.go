@@ -64,12 +64,16 @@ func seedBaselineIndex(t *testing.T, s *Store, docs int) {
 	require.NoError(t, s.CodeIndex.Batch(batch))
 }
 
-func waitForSearches(t *testing.T, completed *atomic.Int64, minDelta int64) {
-	t.Helper()
+func waitForSearches(completed *atomic.Int64, minDelta int64) bool {
 	target := completed.Load() + minDelta
-	require.Eventually(t, func() bool {
-		return completed.Load() >= target
-	}, 5*time.Second, time.Millisecond, "concurrent searches did not make progress")
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if completed.Load() >= target {
+			return true
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return completed.Load() >= target
 }
 
 // guardedSearchLoop snapshots CombinedCodeIndex under the mutex (mirroring
@@ -147,15 +151,21 @@ func TestConcurrentSearchDuringOverlayAttach(t *testing.T) {
 	}
 
 	// attach overlays one by one from the main goroutine
+	progressOK := true
 	for i, p := range overlayPaths {
-		waitForSearches(t, &completed, 5)
+		if !waitForSearches(&completed, 5) {
+			progressOK = false
+			break
+		}
 		mu.Lock()
 		require.NoError(t, s.AttachDirtyIndexByID(fmt.Sprintf("ov_%d", i), p))
 		mu.Unlock()
 	}
 
 	// let searches run a bit after all overlays attached
-	waitForSearches(t, &completed, 10)
+	if progressOK && !waitForSearches(&completed, 10) {
+		progressOK = false
+	}
 	close(done)
 
 	waitDone := make(chan struct{})
@@ -175,6 +185,7 @@ func TestConcurrentSearchDuringOverlayAttach(t *testing.T) {
 		t.Errorf("search error: %v", err)
 	}
 
+	require.True(t, progressOK, "concurrent searches did not make progress")
 	assert.Greater(t, completed.Load(), int64(0), "at least some searches should have completed")
 	assert.Equal(t, 5, s.DirtyOverlayCount(), "all 5 overlays should be attached")
 }
@@ -213,15 +224,21 @@ func TestConcurrentSearchDuringOverlayDetach(t *testing.T) {
 	}
 
 	// detach overlays one by one
+	progressOK := true
 	for i := 0; i < 5; i++ {
-		waitForSearches(t, &completed, 5)
+		if !waitForSearches(&completed, 5) {
+			progressOK = false
+			break
+		}
 		mu.Lock()
 		s.DetachDirtyIndexByID(fmt.Sprintf("ov_%d", i))
 		mu.Unlock()
 	}
 
 	// let searches continue briefly after all detached
-	waitForSearches(t, &completed, 10)
+	if progressOK && !waitForSearches(&completed, 10) {
+		progressOK = false
+	}
 	close(done)
 
 	waitDone := make(chan struct{})
@@ -241,6 +258,7 @@ func TestConcurrentSearchDuringOverlayDetach(t *testing.T) {
 		t.Errorf("search error: %v", err)
 	}
 
+	require.True(t, progressOK, "concurrent searches did not make progress")
 	assert.Greater(t, completed.Load(), int64(0), "at least some searches should have completed")
 	assert.Equal(t, 0, s.DirtyOverlayCount(), "all overlays should be detached")
 }
@@ -280,6 +298,7 @@ func TestConcurrentSearchDuringAttachDetachCycle(t *testing.T) {
 
 	// cycle attach/detach from the main goroutine
 	// each cycle: attach all overlays, pause, detach all, pause
+	progressOK := true
 	for cycle := 0; cycle < 3; cycle++ {
 		for i, p := range overlayPaths {
 			// re-create overlay for subsequent cycles since detach closes the index
@@ -290,12 +309,18 @@ func TestConcurrentSearchDuringAttachDetachCycle(t *testing.T) {
 			require.NoError(t, s.AttachDirtyIndexByID(fmt.Sprintf("ov_%d", i), p))
 			mu.Unlock()
 		}
-		waitForSearches(t, &completed, 5)
+		if !waitForSearches(&completed, 5) {
+			progressOK = false
+			break
+		}
 
 		mu.Lock()
 		s.DetachDirtyOverlay()
 		mu.Unlock()
-		waitForSearches(t, &completed, 5)
+		if !waitForSearches(&completed, 5) {
+			progressOK = false
+			break
+		}
 	}
 
 	close(done)
@@ -317,6 +342,7 @@ func TestConcurrentSearchDuringAttachDetachCycle(t *testing.T) {
 		t.Errorf("search error: %v", err)
 	}
 
+	require.True(t, progressOK, "concurrent searches did not make progress")
 	assert.Greater(t, completed.Load(), int64(0), "searches should have completed during cycling")
 }
 

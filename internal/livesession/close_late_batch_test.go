@@ -2,6 +2,7 @@ package livesession_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -21,7 +22,16 @@ func TestABatchCommittedWhileClosingReachesTheClosedStream(t *testing.T) {
 	e := newEnv(t)
 	e.spool(lines(0, 3))
 	e.srv.Hang(true)
-	if res, _ := livesession.Close(t.Context(), e.cfg, e.dir, "", 60*time.Millisecond); res.Status != livesession.StatusClosing {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		deadline := time.Now().Add(testBudget)
+		for e.srv.InFlight() == 0 && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+	}()
+	if res, _ := livesession.Close(ctx, e.cfg, e.dir, "", testBudget); res.Status != livesession.StatusClosing {
 		t.Fatalf("precondition: close against a hung server left %s, want closing", res.Status)
 	}
 	e.srv.Hang(false)
@@ -50,7 +60,16 @@ func TestABatchSpooledDuringTheCloseRequestIsReported(t *testing.T) {
 	e.mustDrain()
 	var logs lockedBuffer
 	e.cfg.Logger = slog.New(slog.NewTextHandler(&logs, nil))
-	e.srv.Latency(400 * time.Millisecond) // the close request is the only one left; hold it on the wire past spoolLockWait (200ms)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseClose := func() {
+		releaseOnce.Do(func() {
+			e.srv.Hold(nil)
+			close(release)
+		})
+	}
+	defer releaseClose()
+	e.srv.Hold(release) // hold the close request on the wire until Spool returns
 
 	type closeResult struct {
 		res livesession.DrainResult
@@ -66,7 +85,7 @@ func TestABatchSpooledDuringTheCloseRequestIsReported(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("the close request never reached the server")
 		}
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 
 	// the close holds live.lock, so this append goes in unlocked after spoolLockWait
@@ -74,6 +93,7 @@ func TestABatchSpooledDuringTheCloseRequestIsReported(t *testing.T) {
 	if _, err := livesession.Spool(t.Context(), e.dir, late, livesession.SpoolOptions{}); err != nil {
 		t.Fatalf("a batch committed while closing was refused: %v", err)
 	}
+	releaseClose()
 
 	got := <-done
 	if got.err != nil || got.res.Status != livesession.StatusClosed {
