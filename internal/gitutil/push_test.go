@@ -74,12 +74,14 @@ func TestPushWithRetry_SuccessFirstAttempt(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: git push with retry")
 	}
+	t.Parallel()
 	repo, _ := initBareRemoteRepo(t)
 	addCommit(t, repo, "a.txt", "hello", "add a")
 
 	err := PushWithRetry(context.Background(), repo, PushOpts{
-		MaxRetries: 3,
-		OpTimeout:  10 * time.Second,
+		MaxRetries:   3,
+		OpTimeout:    10 * time.Second,
+		RetryBackoff: time.Millisecond,
 	})
 	assert.NoError(t, err)
 }
@@ -88,12 +90,14 @@ func TestPushWithRetry_NothingToPush(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: git push with retry")
 	}
+	t.Parallel()
 	repo, _ := initBareRemoteRepo(t)
 
 	// nothing new to push — push is a no-op (git push with up-to-date returns 0)
 	err := PushWithRetry(context.Background(), repo, PushOpts{
-		MaxRetries: 1,
-		OpTimeout:  10 * time.Second,
+		MaxRetries:   1,
+		OpTimeout:    10 * time.Second,
+		RetryBackoff: time.Millisecond,
 	})
 	assert.NoError(t, err)
 }
@@ -104,6 +108,7 @@ func TestPushWithRetry_AutostashConflicts(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real git push and autostash")
 	}
+	t.Parallel()
 	for _, tc := range []struct {
 		name             string
 		localTitle       string
@@ -120,6 +125,7 @@ func TestPushWithRetry_AutostashConflicts(t *testing.T) {
 		{name: "denied metadata", localTitle: "Ready", deny: []string{"sessions/test/"}, wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			repo, bare := initBareRemoteRepo(t)
 			const rel = "sessions/test/meta.json"
 			require.NoError(t, os.MkdirAll(filepath.Join(repo, "sessions/test"), 0o755))
@@ -167,6 +173,7 @@ func TestPushWithRetry_AutostashConflicts(t *testing.T) {
 				AutoResolveDenyPrefixes: tc.deny,
 				MaxRetries:              2,
 				OpTimeout:               10 * time.Second,
+				RetryBackoff:            time.Millisecond,
 			})
 			conflicts := gitInRepo(t, repo, "ls-files", "--unmerged")
 			assert.False(t, IsRebaseInProgress(repo))
@@ -204,6 +211,7 @@ func TestPushWithRetry_RepoBlockedByLockFile(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: git push with retry")
 	}
+	t.Parallel()
 	repo, _ := initBareRemoteRepo(t)
 	addCommit(t, repo, "a.txt", "hello", "add a")
 
@@ -212,8 +220,9 @@ func TestPushWithRetry_RepoBlockedByLockFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(gitDir, "index.lock"), []byte{}, 0644))
 
 	err := PushWithRetry(context.Background(), repo, PushOpts{
-		MaxRetries: 3,
-		OpTimeout:  10 * time.Second,
+		MaxRetries:   3,
+		OpTimeout:    10 * time.Second,
+		RetryBackoff: time.Millisecond,
 	})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "repo blocked")
@@ -224,13 +233,15 @@ func TestPushWithRetry_PrePushCalledOnce(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: git push with retry")
 	}
+	t.Parallel()
 	repo, _ := initBareRemoteRepo(t)
 	addCommit(t, repo, "a.txt", "hello", "add a")
 
 	var callCount atomic.Int32
 	err := PushWithRetry(context.Background(), repo, PushOpts{
-		MaxRetries: 3,
-		OpTimeout:  10 * time.Second,
+		MaxRetries:   3,
+		OpTimeout:    10 * time.Second,
+		RetryBackoff: time.Millisecond,
 		PrePush: func(repoPath string) error {
 			callCount.Add(1)
 			return nil
@@ -244,12 +255,14 @@ func TestPushWithRetry_PrePushErrorDoesNotPreventPush(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: git push with retry")
 	}
+	t.Parallel()
 	repo, _ := initBareRemoteRepo(t)
 	addCommit(t, repo, "a.txt", "hello", "add a")
 
 	err := PushWithRetry(context.Background(), repo, PushOpts{
-		MaxRetries: 3,
-		OpTimeout:  10 * time.Second,
+		MaxRetries:   3,
+		OpTimeout:    10 * time.Second,
+		RetryBackoff: time.Millisecond,
 		PrePush: func(repoPath string) error {
 			return fmt.Errorf("credential refresh failed")
 		},
@@ -262,6 +275,7 @@ func TestPushWithRetry_NonFastForwardTriggersRebase(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: git push with retry")
 	}
+	t.Parallel()
 	repo, bare := initBareRemoteRepo(t)
 
 	// create a second clone, push a commit from it to create divergence
@@ -277,8 +291,9 @@ func TestPushWithRetry_NonFastForwardTriggersRebase(t *testing.T) {
 	addCommit(t, repo, "c.txt", "from-first", "first clone commit")
 
 	err := PushWithRetry(context.Background(), repo, PushOpts{
-		MaxRetries: 3,
-		OpTimeout:  10 * time.Second,
+		MaxRetries:   3,
+		OpTimeout:    10 * time.Second,
+		RetryBackoff: time.Millisecond,
 	})
 	assert.NoError(t, err)
 
@@ -294,6 +309,7 @@ func TestPushWithRetry_MaxRetriesExhausted(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
+	t.Parallel()
 
 	repo := t.TempDir()
 	run(t, "", "git", "init", "--quiet", repo)
@@ -311,8 +327,9 @@ func TestPushWithRetry_MaxRetriesExhausted(t *testing.T) {
 	defer cancel()
 
 	err := PushWithRetry(ctx, repo, PushOpts{
-		MaxRetries: 2,
-		OpTimeout:  5 * time.Second,
+		MaxRetries:   2,
+		OpTimeout:    5 * time.Second,
+		RetryBackoff: time.Millisecond,
 	})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "2 attempts")
@@ -429,6 +446,7 @@ func TestPushWithRetry_ContextCancellationExitsPromptly(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
+	t.Parallel()
 
 	repo := t.TempDir()
 	run(t, "", "git", "init", "--quiet", repo)
@@ -442,13 +460,14 @@ func TestPushWithRetry_ContextCancellationExitsPromptly(t *testing.T) {
 	run(t, repo, "git", "remote", "add", "origin", "/nonexistent/path/repo.git")
 
 	// cancel context quickly — function should exit during the backoff sleep
-	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 
 	start := time.Now()
 	err := PushWithRetry(ctx, repo, PushOpts{
-		MaxRetries: 10, // high retries — we expect cancellation to cut this short
-		OpTimeout:  2 * time.Second,
+		MaxRetries:   10, // high retries — we expect cancellation to cut this short
+		OpTimeout:    2 * time.Second,
+		RetryBackoff: 500 * time.Millisecond,
 	})
 	elapsed := time.Since(start)
 
@@ -498,6 +517,7 @@ func TestPushWithRetry_SuccessOnSecondAttempt(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: git push with retry")
 	}
+	t.Parallel()
 	repo, bare := initBareRemoteRepo(t)
 
 	// create divergence: push from a second clone
@@ -512,8 +532,9 @@ func TestPushWithRetry_SuccessOnSecondAttempt(t *testing.T) {
 	addCommit(t, repo, "local.txt", "from-first", "local commit")
 
 	err := PushWithRetry(context.Background(), repo, PushOpts{
-		MaxRetries: 3,
-		OpTimeout:  10 * time.Second,
+		MaxRetries:   3,
+		OpTimeout:    10 * time.Second,
+		RetryBackoff: time.Millisecond,
 	})
 	assert.NoError(t, err)
 
@@ -591,6 +612,7 @@ func TestPushWithRetry_AutoResolveConflicts(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: git push with retry")
 	}
+	t.Parallel()
 	repo, bare := initBareRemoteRepo(t)
 
 	// create a second clone
@@ -620,6 +642,7 @@ func TestPushWithRetry_AutoResolveConflicts(t *testing.T) {
 	err := PushWithRetry(context.Background(), repo, PushOpts{
 		MaxRetries:          3,
 		OpTimeout:           10 * time.Second,
+		RetryBackoff:        time.Millisecond,
 		AutoResolvePrefixes: []string{"data/github/"},
 	})
 	assert.NoError(t, err, "should auto-resolve conflict in data/github/ path")
@@ -632,6 +655,7 @@ func TestPushWithRetry_RebaseInProgressAborted(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: git push with retry")
 	}
+	t.Parallel()
 	repo, bare := initBareRemoteRepo(t)
 
 	// create divergence
@@ -652,8 +676,9 @@ func TestPushWithRetry_RebaseInProgressAborted(t *testing.T) {
 
 	// PushWithRetry should reject with a clear error (pre-flight guard)
 	err := PushWithRetry(context.Background(), repo, PushOpts{
-		MaxRetries: 3,
-		OpTimeout:  10 * time.Second,
+		MaxRetries:   3,
+		OpTimeout:    10 * time.Second,
+		RetryBackoff: time.Millisecond,
 	})
 	assert.Error(t, err, "should fail when rebase is already in progress")
 	assert.Contains(t, err.Error(), "broken rebase state")
@@ -663,6 +688,7 @@ func TestPushWithRetry_RebaseAppearingAfterPreflightIsPreserved(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: git push with retry")
 	}
+	t.Parallel()
 	repo, bare := initBareRemoteRepo(t)
 
 	second := filepath.Join(t.TempDir(), "second")
@@ -675,8 +701,9 @@ func TestPushWithRetry_RebaseAppearingAfterPreflightIsPreserved(t *testing.T) {
 	headBefore := strings.TrimSpace(captureGit(t, repo, "rev-parse", "HEAD"))
 
 	err := PushWithRetry(context.Background(), repo, PushOpts{
-		MaxRetries: 3,
-		OpTimeout:  10 * time.Second,
+		MaxRetries:   3,
+		OpTimeout:    10 * time.Second,
+		RetryBackoff: time.Millisecond,
 		PrePush: func(repoPath string) error {
 			// Simulate another operation starting an intact, abortable rebase
 			// after PushWithRetry's preflight but before its first push.
@@ -708,6 +735,7 @@ func TestPushWithRetry_OnUnresolvedConflictsHookCalled(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: git push with retry")
 	}
+	t.Parallel()
 	for _, tc := range []struct {
 		name              string
 		disableResolution bool
@@ -723,6 +751,7 @@ func TestPushWithRetry_OnUnresolvedConflictsHookCalled(t *testing.T) {
 		{name: "conflict enumeration canceled", cancelEnumeration: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			repo, bare := initBareRemoteRepo(t)
 			second := filepath.Join(t.TempDir(), "second")
 			run(t, "", "git", "clone", "--quiet", bare, second)
@@ -757,6 +786,7 @@ func TestPushWithRetry_OnUnresolvedConflictsHookCalled(t *testing.T) {
 			err := PushWithRetry(ctx, repo, PushOpts{
 				MaxRetries:          2,
 				OpTimeout:           10 * time.Second,
+				RetryBackoff:        time.Millisecond,
 				AutoResolvePrefixes: prefixes,
 				Logger:              logger,
 				OnUnresolvedConflicts: func(ctx context.Context, repoPath string, paths []string) (bool, error) {
@@ -833,6 +863,7 @@ func TestPushWithRetry_CredentialNoiseWithDivergence(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: git push with retry")
 	}
+	t.Parallel()
 	repo, bare := initBareRemoteRepo(t)
 
 	// create a second clone and push a commit to create divergence
@@ -848,8 +879,9 @@ func TestPushWithRetry_CredentialNoiseWithDivergence(t *testing.T) {
 
 	// push should hit non-fast-forward, rebase, and succeed.
 	err := PushWithRetry(context.Background(), repo, PushOpts{
-		MaxRetries: 3,
-		OpTimeout:  10 * time.Second,
+		MaxRetries:   3,
+		OpTimeout:    10 * time.Second,
+		RetryBackoff: time.Millisecond,
 	})
 	assert.NoError(t, err, "should succeed via rebase")
 
@@ -866,6 +898,7 @@ func TestPushWithRetry_LFSErrorRetriesWithoutForcePush(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: git push with retry")
 	}
+	t.Parallel()
 	repo := t.TempDir()
 	run(t, "", "git", "init", "--quiet", repo)
 	run(t, repo, "git", "config", "user.email", "test@test.local")
@@ -881,8 +914,9 @@ func TestPushWithRetry_LFSErrorRetriesWithoutForcePush(t *testing.T) {
 	defer cancel()
 
 	err := PushWithRetry(ctx, repo, PushOpts{
-		MaxRetries: 2,
-		OpTimeout:  3 * time.Second,
+		MaxRetries:   2,
+		OpTimeout:    3 * time.Second,
+		RetryBackoff: time.Millisecond,
 	})
 
 	// should fail after retries, not with a force-push error

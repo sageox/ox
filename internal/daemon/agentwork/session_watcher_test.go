@@ -138,6 +138,9 @@ func TestMain(m *testing.M) {
 	}
 	_ = os.Setenv("HOME", home)
 	code := testguard.RunWithDataSandbox(m)
+	if ledgerTemplateBase != "" {
+		_ = os.RemoveAll(ledgerTemplateBase)
+	}
 	_ = os.RemoveAll(home)
 	os.Exit(code)
 }

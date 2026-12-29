@@ -241,9 +241,17 @@ func ownsIdentity(stamp, name, email string) bool {
 	return (name == "" || name == stampedName) && (email == "" || email == stampedEmail)
 }
 
-// failConfigWrite, set only by tests, can fail a local config write to
-// simulate a stamp interrupted partway.
-var failConfigWrite func() error
+// failConfigWriteByRepo, set only by tests, can fail a local config write for a
+// specific repoPath to simulate a stamp interrupted partway without races
+// across parallel tests.
+var failConfigWriteByRepo sync.Map // map[string]func() error
+
+func checkFailConfigWrite(repoPath string) error {
+	if fn, ok := failConfigWriteByRepo.Load(repoPath); ok {
+		return fn.(func() error)()
+	}
+	return nil
+}
 
 // stampLedgerAuthor sets who authors the commits ox makes in the clone at
 // repoPath. ox's Ledger writers commit through several git paths, and all of
@@ -431,10 +439,8 @@ func stampAuthor(repoPath, name, email string, replaceForeign bool) error {
 // setLocalConfig sets key to value in repoPath's local config, replacing every
 // earlier value.
 func setLocalConfig(repoPath, key, value string) error {
-	if failConfigWrite != nil {
-		if err := failConfigWrite(); err != nil {
-			return err
-		}
+	if err := checkFailConfigWrite(repoPath); err != nil {
+		return err
 	}
 	out, err := exec.Command("git", "-C", repoPath, "config", "--local", "--replace-all", key, value).CombinedOutput()
 	if err != nil {
@@ -446,10 +452,8 @@ func setLocalConfig(repoPath, key, value string) error {
 // unsetLocalConfig removes every value of key from repoPath's local config;
 // a key that is already absent is not an error.
 func unsetLocalConfig(repoPath, key string) error {
-	if failConfigWrite != nil {
-		if err := failConfigWrite(); err != nil {
-			return err
-		}
+	if err := checkFailConfigWrite(repoPath); err != nil {
+		return err
 	}
 	out, err := exec.Command("git", "-C", repoPath, "config", "--local", "--unset-all", key).CombinedOutput()
 	var exitErr *exec.ExitError

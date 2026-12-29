@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -26,59 +27,71 @@ import (
 )
 
 func TestTraceFinalizeDoorsPublishPointers(t *testing.T) {
-	for _, door := range []string{"normal", "orphan-upload-only", "invalid-trace", "missing-stop", "orphan-missing-stop", "synchronized-forged-trace"} {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("OX_XDG_DISABLE", "")
+	t.Setenv("OX_GIT_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "credentials.json"))
+	var mu sync.Mutex
+	uploadedByDoor := map[string]map[string][]byte{}
+	var serverURL string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		trimmed := strings.TrimPrefix(r.URL.Path, "/")
+		door, rest, ok := strings.Cut(trimmed, "/")
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if strings.HasSuffix(rest, "/objects/batch") {
+			var req struct {
+				Objects []lfs.BatchObject `json:"objects"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), 500)
+				return
+			}
+			resp := lfs.BatchResponse{Transfer: "basic"}
+			for _, obj := range req.Objects {
+				resp.Objects = append(resp.Objects, lfs.BatchResponseObject{OID: obj.OID, Size: obj.Size, Actions: &lfs.Actions{Upload: &lfs.Action{Href: serverURL + "/" + door + "/upload/" + obj.OID}}})
+			}
+			w.Header().Set("Content-Type", "application/vnd.git-lfs+json")
+			_ = json.NewEncoder(w).Encode(resp)
+			return
+		}
+		if r.Method == http.MethodPut {
+			data, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), 500)
+				return
+			}
+			mu.Lock()
+			if uploadedByDoor[door] == nil {
+				uploadedByDoor[door] = map[string][]byte{}
+			}
+			uploadedByDoor[door][filepath.Base(r.URL.Path)] = data
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(server.Close)
+	serverURL = server.URL
+	// The PAT is only sent to its endpoint's git server, so the endpoint is this server.
+	t.Setenv(endpoint.EnvVar, server.URL)
+	sharedProject := t.TempDir()
+	require.NoError(t, gitserver.SaveCredentialsForEndpoint(endpoint.GetForProject(sharedProject), gitserver.GitCredentials{Username: "test", Token: "local-test"}))
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte("trace:\n  enabled: true\n"), 0600))
+	t.Setenv("OX_USER_CONFIG", configPath)
+
+	for i, door := range []string{"normal", "orphan-upload-only", "invalid-trace", "missing-stop", "orphan-missing-stop", "synchronized-forged-trace"} {
 		t.Run(door, func(t *testing.T) {
-			t.Setenv("XDG_CACHE_HOME", t.TempDir())
-			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-			t.Setenv("OX_XDG_DISABLE", "")
-			t.Setenv("OX_GIT_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "credentials.json"))
+			t.Parallel()
 			bare, ledger := setupBareAndCloneLedger(t)
-			var mu sync.Mutex
-			uploaded := map[string][]byte{}
-			var serverURL string
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if strings.HasSuffix(r.URL.Path, "/objects/batch") {
-					var req struct {
-						Objects []lfs.BatchObject `json:"objects"`
-					}
-					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-						http.Error(w, err.Error(), 500)
-						return
-					}
-					resp := lfs.BatchResponse{Transfer: "basic"}
-					for _, obj := range req.Objects {
-						resp.Objects = append(resp.Objects, lfs.BatchResponseObject{OID: obj.OID, Size: obj.Size, Actions: &lfs.Actions{Upload: &lfs.Action{Href: serverURL + "/upload/" + obj.OID}}})
-					}
-					w.Header().Set("Content-Type", "application/vnd.git-lfs+json")
-					_ = json.NewEncoder(w).Encode(resp)
-					return
-				}
-				if r.Method == http.MethodPut {
-					data, err := io.ReadAll(r.Body)
-					if err != nil {
-						http.Error(w, err.Error(), 500)
-						return
-					}
-					mu.Lock()
-					uploaded[filepath.Base(r.URL.Path)] = data
-					mu.Unlock()
-					w.WriteHeader(http.StatusOK)
-					return
-				}
-				http.NotFound(w, r)
-			}))
-			defer server.Close()
-			serverURL = server.URL
-			// The PAT is only sent to its endpoint's git server, so the endpoint is this server.
-			t.Setenv(endpoint.EnvVar, server.URL)
-			runGitCmd(t, ledger, "remote", "set-url", "origin", server.URL+"/ledger.git")
+			runGitCmd(t, ledger, "remote", "set-url", "origin", serverURL+"/"+door+"/ledger.git")
 			runGitCmd(t, ledger, "remote", "set-url", "--push", "origin", bare)
 			project := t.TempDir()
-			require.NoError(t, gitserver.SaveCredentialsForEndpoint(endpoint.GetForProject(project), gitserver.GitCredentials{Username: "test", Token: "local-test"}))
-			const nativeID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-			configPath := filepath.Join(t.TempDir(), "config.yaml")
-			require.NoError(t, os.WriteFile(configPath, []byte("trace:\n  enabled: true\n"), 0600))
-			t.Setenv("OX_USER_CONFIG", configPath)
+			nativeID := fmt.Sprintf("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa%d", i)
 			local, err := session.StartRecording(t.TempDir(), session.StartRecordingOptions{
 				AgentID: "OxTraceDoor", AgentSessionID: nativeID, AdapterName: "claude-code", Username: "test",
 				RepoContextPath: filepath.Join(ledger, ".sageox", "cache"),
@@ -191,7 +204,7 @@ func TestTraceFinalizeDoorsPublishPointers(t *testing.T) {
 				}
 				mu.Lock()
 				defer mu.Unlock()
-				for _, data := range uploaded {
+				for _, data := range uploadedByDoor[door] {
 					require.False(t, bytes.HasPrefix(data, []byte{0x1f, 0x8b}), "no trace gzip may be uploaded")
 				}
 				return
@@ -206,7 +219,7 @@ func TestTraceFinalizeDoorsPublishPointers(t *testing.T) {
 				require.True(t, strings.HasPrefix(committed, "version https://git-lfs.github.com/spec/v1\n"))
 				oid := strings.TrimPrefix(ref.OID, "sha256:")
 				mu.Lock()
-				data := append([]byte(nil), uploaded[oid]...)
+				data := append([]byte(nil), uploadedByDoor[door][oid]...)
 				mu.Unlock()
 				require.NotEmpty(t, data)
 				gz, err := gzip.NewReader(bytes.NewReader(data))

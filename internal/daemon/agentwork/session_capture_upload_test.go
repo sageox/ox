@@ -69,6 +69,84 @@ func TestSessionCapture_UploadsNativeEntries(t *testing.T) {
 	previousFileStorage := gitserver.TestSetForceFileStorage(true)
 	t.Cleanup(func() { gitserver.TestSetForceFileStorage(previousFileStorage) })
 
+	for _, adapterName := range adapterNames {
+		adapter, err := adapters.NewExternalAdapter(filepath.Join(binDir, "ox-adapter-"+adapterName))
+		require.NoError(t, err)
+		var previousAdapter adapters.Adapter
+		for _, name := range adapters.ListAdapters() {
+			if name == adapterName {
+				previousAdapter, err = adapters.GetAdapter(name)
+				require.NoError(t, err)
+			}
+		}
+		adapters.Unregister(adapterName)
+		adapters.Register(adapter)
+		t.Cleanup(func() {
+			_ = adapter.Close()
+			adapters.Unregister(adapterName)
+			if previousAdapter != nil {
+				adapters.Register(previousAdapter)
+			}
+		})
+	}
+
+	// Reuse the real git fixture; only LFS HTTP is supplied locally. Git
+	// pushes use a separate file:// push URL and never contact a service.
+	// Key uploaded objects by caseID/oid so sibling subtests stay isolated.
+	var uploaded sync.Map
+	var serverURL string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		trimmed := strings.TrimPrefix(r.URL.Path, "/")
+		caseID, rest, ok := strings.Cut(trimmed, "/")
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		switch {
+		case r.Method == http.MethodPost && rest == "ledger.git/info/lfs/objects/batch":
+			var request struct {
+				Operation string            `json:"operation"`
+				Objects   []lfs.BatchObject `json:"objects"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			response := lfs.BatchResponse{Transfer: "basic"}
+			for _, object := range request.Objects {
+				action := &lfs.Action{Href: serverURL + "/" + caseID + "/objects/" + object.OID}
+				result := lfs.BatchResponseObject{OID: object.OID, Size: object.Size, Actions: &lfs.Actions{}}
+				if request.Operation == "upload" {
+					result.Actions.Upload = action
+				} else if _, ok := uploaded.Load(caseID + "/" + object.OID); ok {
+					result.Actions.Download = action
+				} else {
+					result.Error = &lfs.ObjectError{Code: 404, Message: "not uploaded"}
+				}
+				response.Objects = append(response.Objects, result)
+			}
+			w.Header().Set("Content-Type", "application/vnd.git-lfs+json")
+			_ = json.NewEncoder(w).Encode(response)
+		case r.Method == http.MethodPut && strings.HasPrefix(rest, "objects/"):
+			content, err := io.ReadAll(r.Body)
+			if err != nil || lfs.ComputeOID(content) != filepath.Base(rest) {
+				http.Error(w, "invalid uploaded content", http.StatusBadRequest)
+				return
+			}
+			uploaded.Store(caseID+"/"+filepath.Base(rest), content)
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	serverURL = server.URL
+	t.Setenv("SAGEOX_ENDPOINT", serverURL)
+	require.NoError(t, gitserver.SaveCredentialsForEndpoint(serverURL, gitserver.GitCredentials{
+		Username: "testuser", Token: "test-token", ServerURL: serverURL,
+		ExpiresAt: time.Now().Add(time.Hour),
+	}))
+
 	const userPrompt = "Verify that native conversation messages and tool calls survive recording, daemon restart, finalization, and upload to the team ledger."
 	const firstResponse = "The initial capture contains the requested conversation and tool activity."
 	const finalResponse = "The resumed recording is complete and all session content is ready for upload."
@@ -119,76 +197,10 @@ func TestSessionCapture_UploadsNativeEntries(t *testing.T) {
 			{name: "tracked-finalize-push-failure", inLedger: true, rejectPush: true},
 		} {
 			t.Run(tc.name+"/"+mode.name, func(t *testing.T) {
-				adapter, err := adapters.NewExternalAdapter(filepath.Join(binDir, "ox-adapter-"+tc.name))
-				require.NoError(t, err)
-				var previousAdapter adapters.Adapter
-				for _, name := range adapters.ListAdapters() {
-					if name == tc.name {
-						previousAdapter, err = adapters.GetAdapter(name)
-						require.NoError(t, err)
-					}
-				}
-				adapters.Unregister(tc.name)
-				adapters.Register(adapter)
-				t.Cleanup(func() {
-					_ = adapter.Close()
-					adapters.Unregister(tc.name)
-					if previousAdapter != nil {
-						adapters.Register(previousAdapter)
-					}
-				})
-
-				// Reuse the real git fixture; only LFS HTTP is supplied locally. Git
-				// pushes use a separate file:// push URL and never contact a service.
+				t.Parallel()
+				caseID := tc.name + "-" + mode.name
 				barePath, ledgerPath := setupBareAndCloneLedger(t)
-				var uploaded sync.Map
-				var serverURL string
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					switch {
-					case r.Method == http.MethodPost && r.URL.Path == "/ledger.git/info/lfs/objects/batch":
-						var request struct {
-							Operation string            `json:"operation"`
-							Objects   []lfs.BatchObject `json:"objects"`
-						}
-						if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-							http.Error(w, err.Error(), http.StatusBadRequest)
-							return
-						}
-						response := lfs.BatchResponse{Transfer: "basic"}
-						for _, object := range request.Objects {
-							action := &lfs.Action{Href: serverURL + "/objects/" + object.OID}
-							result := lfs.BatchResponseObject{OID: object.OID, Size: object.Size, Actions: &lfs.Actions{}}
-							if request.Operation == "upload" {
-								result.Actions.Upload = action
-							} else if _, ok := uploaded.Load(object.OID); ok {
-								result.Actions.Download = action
-							} else {
-								result.Error = &lfs.ObjectError{Code: 404, Message: "not uploaded"}
-							}
-							response.Objects = append(response.Objects, result)
-						}
-						w.Header().Set("Content-Type", "application/vnd.git-lfs+json")
-						_ = json.NewEncoder(w).Encode(response)
-					case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/objects/"):
-						content, err := io.ReadAll(r.Body)
-						if err != nil || lfs.ComputeOID(content) != filepath.Base(r.URL.Path) {
-							http.Error(w, "invalid uploaded content", http.StatusBadRequest)
-							return
-						}
-						uploaded.Store(filepath.Base(r.URL.Path), content)
-						w.WriteHeader(http.StatusOK)
-					default:
-						http.NotFound(w, r)
-					}
-				}))
-				t.Cleanup(server.Close)
-				serverURL = server.URL
-				t.Setenv("SAGEOX_ENDPOINT", serverURL)
-				require.NoError(t, gitserver.SaveCredentialsForEndpoint(serverURL, gitserver.GitCredentials{
-					Username: "testuser", Token: "test-token", ServerURL: serverURL,
-					ExpiresAt: time.Now().Add(time.Hour),
-				}))
-				runGitCmd(t, ledgerPath, "remote", "set-url", "origin", serverURL+"/ledger.git")
+				runGitCmd(t, ledgerPath, "remote", "set-url", "origin", serverURL+"/"+caseID+"/ledger.git")
 				runGitCmd(t, ledgerPath, "remote", "set-url", "--push", "origin", "file://"+barePath)
 
 				projectRoot := t.TempDir()
@@ -356,7 +368,7 @@ func TestSessionCapture_UploadsNativeEntries(t *testing.T) {
 					ref, err := lfs.ReadPointerFile(filepath.Join(publishedDir, name))
 					require.NoError(t, err, "%s must be an LFS pointer in a fresh clone", name)
 					require.Equal(t, meta.Files[name], ref)
-					blob, ok := uploaded.Load(ref.BareOID())
+					blob, ok := uploaded.Load(caseID + "/" + ref.BareOID())
 					require.True(t, ok, "%s must reference an uploaded object", name)
 					require.Equal(t, ref.Size, int64(len(blob.([]byte))))
 					if name == "raw.jsonl" {

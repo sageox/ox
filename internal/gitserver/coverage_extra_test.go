@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -588,7 +589,9 @@ func TestCommitAndPushAgentsMD_WithRemote_PushFails(t *testing.T) {
 	}
 	t.Parallel()
 	repoPath := makeCovTestRepo(t)
-	runGit(t, repoPath, "remote", "add", "origin", "https://git.example.com/fake/repo.git")
+	closedSrv := httptest.NewServer(nil)
+	closedSrv.Close()
+	runGit(t, repoPath, "remote", "add", "origin", closedSrv.URL+"/fake/repo.git")
 	require.NoError(t, os.WriteFile(filepath.Join(repoPath, "AGENTS.md"), []byte("# Test\n"), 0644))
 
 	err := commitAndPushAgentsMD(context.Background(), repoPath)

@@ -1,6 +1,7 @@
 package agentwork
 
 import (
+	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -155,29 +156,90 @@ func TestProcessResult_PushFailPreservesArtifacts(t *testing.T) {
 
 // helpers
 
+var (
+	ledgerTemplateOnce  sync.Once
+	ledgerTemplateBase  string
+	ledgerTemplateBare  string
+	ledgerTemplateClone string
+	ledgerTemplateErr   error
+)
+
+func initLedgerTemplate() {
+	ledgerTemplateOnce.Do(func() {
+		base, err := os.MkdirTemp("", "ox-agentwork-ledger-template-*")
+		if err != nil {
+			ledgerTemplateErr = err
+			return
+		}
+		ledgerTemplateBase = base
+		barePath := filepath.Join(base, "remote.git")
+		clonePath := filepath.Join(base, "ledger")
+		run := func(dir string, args ...string) error {
+			cmd := exec.Command("git", args...)
+			cmd.Dir = dir
+			if out, err := cmd.CombinedOutput(); err != nil {
+				return fmt.Errorf("git %v: %w\n%s", args, err, out)
+			}
+			return nil
+		}
+		if err := run(base, "init", "--bare", barePath); err != nil {
+			ledgerTemplateErr = err
+			return
+		}
+		if err := run(base, "clone", "file://"+barePath, clonePath); err != nil {
+			ledgerTemplateErr = err
+			return
+		}
+		if err := run(clonePath, "config", "user.email", "test@test.com"); err != nil {
+			ledgerTemplateErr = err
+			return
+		}
+		if err := run(clonePath, "config", "user.name", "Test"); err != nil {
+			ledgerTemplateErr = err
+			return
+		}
+		sessionsDir := filepath.Join(clonePath, "sessions")
+		if err := os.MkdirAll(sessionsDir, 0755); err != nil {
+			ledgerTemplateErr = err
+			return
+		}
+		if err := os.WriteFile(filepath.Join(sessionsDir, ".gitkeep"), []byte(""), 0644); err != nil {
+			ledgerTemplateErr = err
+			return
+		}
+		if err := run(clonePath, "add", "."); err != nil {
+			ledgerTemplateErr = err
+			return
+		}
+		if err := run(clonePath, "commit", "--no-verify", "-m", "init ledger"); err != nil {
+			ledgerTemplateErr = err
+			return
+		}
+		if err := run(clonePath, "push"); err != nil {
+			ledgerTemplateErr = err
+			return
+		}
+		ledgerTemplateBare = barePath
+		ledgerTemplateClone = clonePath
+	})
+}
+
 func setupBareAndCloneLedger(t *testing.T) (string, string) {
 	t.Helper()
+	initLedgerTemplate()
+	if ledgerTemplateErr != nil {
+		t.Fatalf("init ledger template: %v", ledgerTemplateErr)
+	}
 	base := t.TempDir()
 	barePath := filepath.Join(base, "remote.git")
 	clonePath := filepath.Join(base, "ledger")
-
-	runGitCmd(t, base, "init", "--bare", barePath)
-	runGitCmd(t, base, "clone", "file://"+barePath, clonePath)
-	runGitCmd(t, clonePath, "config", "user.email", "test@test.com")
-	runGitCmd(t, clonePath, "config", "user.name", "Test")
-
-	// create ledger structure with initial commit
-	sessionsDir := filepath.Join(clonePath, "sessions")
-	if err := os.MkdirAll(sessionsDir, 0755); err != nil {
-		t.Fatal(err)
+	if err := os.CopyFS(barePath, os.DirFS(ledgerTemplateBare)); err != nil {
+		t.Fatalf("copy bare template: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(sessionsDir, ".gitkeep"), []byte(""), 0644); err != nil {
-		t.Fatal(err)
+	if err := os.CopyFS(clonePath, os.DirFS(ledgerTemplateClone)); err != nil {
+		t.Fatalf("copy clone template: %v", err)
 	}
-	runGitCmd(t, clonePath, "add", ".")
-	runGitCmd(t, clonePath, "commit", "--no-verify", "-m", "init ledger")
-	runGitCmd(t, clonePath, "push")
-
+	runGitCmd(t, clonePath, "remote", "set-url", "origin", "file://"+barePath)
 	return barePath, clonePath
 }
 

@@ -265,6 +265,7 @@ func TestAReconcileNeverTakesTurnsFromBeforeTheRecording(t *testing.T) {
 // the transcript epoch and can leave the offset lower or equal, so the epoch
 // and offset together tell a committed batch from one that never was.
 func TestARebaseJournalIsRecoveredByEpochAndOffset(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct{ oldOffset, newOffset int64 }{"backward": {200, 100}, "equal offset": {200, 200}} {
 		for _, committed := range []bool{false, true} {
 			label := name + ", interrupted before the marker commit"
@@ -272,6 +273,7 @@ func TestARebaseJournalIsRecoveredByEpochAndOffset(t *testing.T) {
 				label = name + ", interrupted after the marker commit"
 			}
 			t.Run(label, func(t *testing.T) {
+				t.Parallel()
 				f := newBatchFixture(t, nil)
 				w, err := NewRawWriter(f.raw, "")
 				require.NoError(t, err)
@@ -482,8 +484,10 @@ func TestAReconcileMatchesTurnsAtTheCutoffTimeByContent(t *testing.T) {
 // never moved) is rolled back by the next batch and committed once, whether the
 // rebase lowers the offset or leaves it where it was.
 func TestAFailedRebaseBatchIsRetriedOnce(t *testing.T) {
+	t.Parallel()
 	for name, rebasedTo := range map[string]int64{"a lower offset": 100, "the same offset": 200} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := newBatchFixture(t, nil)
 			w, err := NewRawWriter(f.raw, "")
 			require.NoError(t, err)
@@ -605,6 +609,7 @@ func TestAReconcileMatchesToolCallsAndResultsByCallID(t *testing.T) {
 // raw.jsonl until the journal is settled. The retry settles first, so that
 // uncommitted copy is never counted as captured: the turn is written once.
 func TestAFailedReconcileBatchRetriesATieTurnOnce(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	turn := func(text string) Entry { return Entry{Type: EntryTypeUser, Content: text, Timestamp: at} }
 	f, size := tieFixture(t, at.Add(-time.Hour), turn("captured"))
