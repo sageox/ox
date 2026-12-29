@@ -74,6 +74,10 @@ type PushOpts struct {
 	// OpTimeout is the timeout per git operation (default 60s).
 	OpTimeout time.Duration
 
+	// RetryBackoff is the base duration for linear backoff between retry
+	// attempts (attempt * RetryBackoff). Zero means use default (1s).
+	RetryBackoff time.Duration
+
 	// Logger for push diagnostics (defaults to slog.Default).
 	Logger *slog.Logger
 
@@ -104,6 +108,13 @@ func (o *PushOpts) opTimeout() time.Duration {
 		return o.OpTimeout
 	}
 	return 60 * time.Second
+}
+
+func (o *PushOpts) retryBackoff() time.Duration {
+	if o.RetryBackoff > 0 {
+		return o.RetryBackoff
+	}
+	return time.Second
 }
 
 func (o *PushOpts) logger() *slog.Logger {
@@ -564,7 +575,7 @@ func PushWithRetry(ctx context.Context, repoPath string, opts PushOpts) error {
 
 		// linear backoff before retry
 		select {
-		case <-time.After(time.Duration(attempt) * time.Second):
+		case <-time.After(time.Duration(attempt) * opts.retryBackoff()):
 		case <-ctx.Done():
 			return ctx.Err()
 		}

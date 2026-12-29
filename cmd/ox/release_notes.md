@@ -9,7 +9,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Sessions record in Claude Code, and commits get their `SageOx-Session` link, when ox is installed in `~/.local/bin` but your AI coding tool's PATH doesn't include it. In a repo set up with an older ox, run `ox doctor --fix` once to update its hooks.
+- **Amp recording fixes reach you after an upgrade** — `ox upgrade` left the old Amp plugin in place and nothing said so. `ox doctor` now reports it, and `ox doctor --fix` updates it; restart Amp afterward. If you edited the plugin, ox no longer overwrites it.
+- **`ox doctor --fix-slug` repairs AI coworker setup by its short name** — before, `--fix-slug codex:hooks-missing` ran no repair because ox expected `codex:codex:hooks-missing`. `ox doctor --json` now prints the short name, and the old one still works.
+- **Claude Code records sessions when ox isn't on its PATH** — before, a hook that couldn't find `ox` printed advice and the session went unrecorded, and its commits lacked their `SageOx-Session` link. Hooks now run the ox installed in `~/.local/bin`. In a repo set up with an older ox, run `ox doctor --fix` once to update its git hooks.
+
+## [0.30.5] - 2026-12-24
+
+Amp sessions on your own machine are recorded from the first prompt.
+
+### Since 0.30.4
+
+- **A small fix release on top of 0.30.4** — everything below is new since 0.30.4.
+
+### Fixed
+
+- **Amp sessions on your own machine record from the first prompt** — before, `ox agent prime` failed in Amp with "must be run from within a coding agent", and the first prompt was missed. Turns the thread takes in another project stay out of your Ledger. To get this, run `ox integrate install --amp` once after you upgrade, then restart Amp.
+- **Amp no longer shows as missing in a repository that is ready for it** — ox now accepts the `ox agent prime` line your `AGENTS.md` already has, together with the recording plugin, and installing for Amp leaves that file unchanged.
+- **Antigravity sessions record even when Conductor inherits Claude Code settings** — before, ox could look for the conversation in Claude Code and save an empty recording.
+- **A failed `ox init` puts your AI coworker settings back** — before, a mistyped `--team` could delete a `.claude/settings.json`, `AGENTS.md` or hooks file you already had. Now each one returns exactly as it was, with its permissions and staged changes.
+- **`ox session import` recovers sessions after their linked worktree is removed**, when ox can verify where you worked. Sessions that also used another repository stay excluded.
+- **`ox session import` no longer uploads sessions you discarded** — one you aborted with an older ox, or removed with `ox session remove`, is listed as aborted instead of ready. Pass `--include-aborted` with `--session` to upload one anyway.
+- **Asking `ox plan enrich --topic` a question leaves your plans alone** — it no longer creates a blank draft or clears an existing plan when you use `--text` or `--persist`.
+
+## [0.30.4] - 2026-12-21
+
+Long Claude Code sessions are captured end to end again: changing directory no longer stops capture, and another project's work stays out of your Ledger.
+
+### Since 0.30.3
+
+- **A small fix release on top of 0.30.3** — everything below is new since 0.30.3.
+
+### Fixed
+
+- **Long coding sessions are captured end to end** — a Claude Code session that began in the repo keeps recording after it changes directory, and through truncation, compaction, stop and publish. Before, its first turn outside the repo stopped capture for the rest of the session.
+- **Another project's work stays out of your Ledger** — turns taken inside another git checkout or Ox project are skipped one by one, along with any title or summary text from them, including in history brought in with `ox session capture-prior`. Turns in a plain folder such as `/tmp` are captured, unless the folder is deleted before capture reads them. A session that began outside the repo is still held back, and now says so with a warning.
+- **One session, one recording** — when two session-start hooks fire at once (for example a user-level and a project-level hook), ox now makes one recording instead of two, so a session's link and its "continued from" chain point at a recording that exists.
+- **One bad session no longer blocks the rest** — `ox doctor --fix` commits every pending Ledger session it can, and holds back only the ones that fail a check or whose stored content never reached the Ledger, naming them. Before, one bad session held back every other session's upload.
+- **Prose that closes an empty assignment is not a credential** — a summary line such as "(dropped `?room_token=`)" no longer reads as a secret and blocks publication. A real value after the name is still refused.
+- **Attest runs with large screenshots publish every time** — `ox attest publish` no longer refuses a clean run at random because a screenshot's image data happened to look like a credential. Text stored inside an image, including compressed text, is now checked.
+- **Notes sent with `ox murmur` are no longer lost, and deleted ones stay deleted** — every note is saved before `ox murmur` reports success, so one that can't be sent yet publishes on a later sync instead of disappearing. A note still waiting 24 hours after it was written expires. `ox murmur delete` also removes copies still waiting to send.
+
+## [0.30.3] - 2026-12-18
+
+Publish your Attest runs again: `ox attest publish` no longer refuses exports with screenshots or OAuth sign-in steps, and it catches credentials it used to miss.
+
+### Since 0.30.2
+
+- **A small release on top of 0.30.2** — everything below is new since 0.30.2.
+
+### Fixed
+
+- **Attest runs with screenshots publish again** — since 0.30.0, `ox attest publish` refused every export with screenshots as holding a credential. Their scenario keys are now read as the identifiers they are.
+- **Suites that sign in through OAuth publish** — standard OAuth fields such as `token_type: "Bearer"` and a plain `token_endpoint` are no longer read as credentials. A real token, client secret or credential-bearing URL beside them is still refused.
+- **Credentials in escaped report text are caught** — a token shown HTML-escaped in a report, or backslash-escaped in a command log, is now refused before upload, as it already was in plain text.
+- **A duplicate field can no longer hide a credential** when the document also holds a number too large to read.
 
 ## [0.30.2] - 2026-12-17
 

@@ -56,12 +56,14 @@ func owedTailRecording(t *testing.T, adapterName string, adapter *tailAdapter, f
 	}
 	cursor := int64(0)
 	for i := 1; i <= 6; i++ {
-		cwd := project
+		id := owedTailNativeID
 		if foreign && i == 6 {
-			cwd = t.TempDir() // a turn in another repository
+			// a turn of another conversation; a cd out of the repo would be this
+			// session's own turn, and captured
+			id = "another-conversation"
 		}
 		fmt.Fprintf(&native, "{\"type\":\"user\",\"sessionId\":%q,\"cwd\":%q,\"timestamp\":%q,\"message\":{\"role\":\"user\",\"content\":\"turn %d\"}}\n",
-			owedTailNativeID, cwd, startedAt.Add(time.Duration(i)*time.Minute).Format(time.RFC3339Nano), i)
+			id, project, startedAt.Add(time.Duration(i)*time.Minute).Format(time.RFC3339Nano), i)
 		if i == 5 {
 			cursor = int64(native.Len())
 		}
@@ -136,8 +138,8 @@ func TestTheSweepDrainsAnOwedTailBeforeClearingTheMarker(t *testing.T) {
 	}
 }
 
-// A Claude transcript whose owed tail fails its ownership check (a turn in
-// another repository) is never imported: the sweep keeps the marker, and the
+// A Claude transcript whose owed tail fails its ownership check (a turn of
+// another conversation) is never imported: the sweep keeps the marker, and the
 // captured turns stand as they were.
 func TestTheSweepKeepsTheMarkerWhenTheOwedTailFailsItsSourceCheck(t *testing.T) {
 	adapter := &tailAdapter{}

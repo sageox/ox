@@ -597,6 +597,7 @@ func runIntegrateUninstall(cmd *cobra.Command, args []string) error {
 		}
 
 		fmt.Printf("✓ Amp CLI project-level integration uninstalled\n")
+		fmt.Println("  The ox-bridge plugin stays: every repository on this machine shares it.")
 
 		userCfg, _ := config.LoadUserConfig()
 		tips.MaybeShow("hooks", tips.WhenMinimal, false, !userCfg.AreTipsEnabled(), false)
@@ -810,7 +811,7 @@ func uninstallAllIntegrations(force bool) error {
 	}
 
 	// check Amp CLI
-	if hasAmpHooks(false) {
+	if hasExternalAdapterHooksToRemove("amp", false) {
 		installed = append(installed, "Amp CLI (project)")
 	}
 

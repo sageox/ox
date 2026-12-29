@@ -52,14 +52,12 @@ func handleDiagnose(p adapterprotocol.DiagnoseParams) (*adapterprotocol.Diagnose
 	if p.RepoRoot != "" {
 		agentsPath := filepath.Join(p.RepoRoot, "AGENTS.md")
 		if data, err := os.ReadFile(agentsPath); err == nil {
-			// accept either the current or legacy Amp marker — a pre-#527
-			// install is still considered "installed" for diagnosis purposes
-			if !ampBlockAlreadyPresent(string(data)) {
+			if !primeInstructionPresent(string(data)) {
 				issues = append(issues, adapterprotocol.DiagnoseIssue{
 					Slug:     "amp:hooks-missing",
 					Severity: "warning",
 					Title:    "Amp hooks not installed",
-					Detail:   "AGENTS.md does not contain the ox agent prime marker.",
+					Detail:   "AGENTS.md does not tell Amp to run ox agent prime.",
 					Fix:      installFix,
 					FixArgv:  installFixArgv,
 					FixSafe:  true,
@@ -83,7 +81,8 @@ const installFix = "ox integrate install --amp"
 var installFixArgv = []string{"ox", "integrate", "install", "--amp"}
 
 // diagnoseBridgePlugin reports when Amp has no ox-bridge plugin to load, so no
-// session is recorded. That happens two ways: it was never installed, or ox
+// session is recorded, or loads one that is not this ox's (diagnoseBridgeContent).
+// Having none happens two ways: it was never installed, or ox
 // installed it at ~/.config/amp/plugins/ before honoring XDG_CONFIG_HOME and
 // Amp reads $XDG_CONFIG_HOME/amp/plugins/ instead. The second gets its own slug
 // so the coworker learns why an install that looked fine records nothing.
@@ -98,12 +97,22 @@ func diagnoseBridgePlugin(repoRoot string) []adapterprotocol.DiagnoseIssue {
 	if err != nil {
 		return nil
 	}
+	// install-hooks needs a repository for its AGENTS.md half, and so does
+	// `ox integrate install`; outside one the fix can only be shown.
+	var fixArgv []string
+	if repoRoot != "" {
+		fixArgv = installFixArgv
+	}
+
 	info, statErr := os.Stat(bridgePath)
 	if statErr == nil && info.IsDir() {
 		statErr = errors.New("it is a directory, not the plugin file")
 	}
 	if statErr == nil {
-		return nil
+		var installed []byte
+		if installed, statErr = os.ReadFile(bridgePath); statErr == nil {
+			return diagnoseBridgeContent(bridgePath, installed, fixArgv)
+		}
 	}
 	// checked before trusting a "not found": on Windows a file in the way
 	// reports exactly that
@@ -119,13 +128,6 @@ func diagnoseBridgePlugin(repoRoot string) []adapterprotocol.DiagnoseIssue {
 				"clear that path by hand, then run `%s`. Until then, Amp sessions are not recorded.",
 				bridgePath, statErr, filepath.Dir(bridgePath), installFix),
 		}}
-	}
-
-	// install-hooks needs a repository for its AGENTS.md half, and so does
-	// `ox integrate install`; outside one the fix can only be shown.
-	var fixArgv []string
-	if repoRoot != "" {
-		fixArgv = installFixArgv
 	}
 
 	if homePath, err := homeBridgePluginPath(); err == nil && homePath != bridgePath {
@@ -153,6 +155,35 @@ func diagnoseBridgePlugin(repoRoot string) []adapterprotocol.DiagnoseIssue {
 		Fix:      installFix,
 		FixArgv:  fixArgv,
 		FixSafe:  true,
+	}}
+}
+
+// diagnoseBridgeContent compares the installed plugin with the embedded one.
+// `ox upgrade` replaces only the binary, so an older ox's plugin stays in place
+// until install-hooks runs again. A file ox never shipped is an edit or comes
+// from a newer ox; install-hooks leaves it alone, so there is no repair to run.
+func diagnoseBridgeContent(path string, installed []byte, fixArgv []string) []adapterprotocol.DiagnoseIssue {
+	if bridgePluginDigest(installed) == bridgePluginDigest(oxBridgePluginSrc) {
+		return nil
+	}
+	if shippedBridgePlugin(installed) {
+		return []adapterprotocol.DiagnoseIssue{{
+			Slug:     "amp:bridge-plugin-outdated",
+			Severity: "warning",
+			Title:    "Amp ox-bridge plugin is from an older ox",
+			Detail: path + " does not match this ox, so Amp sessions miss its recording fixes. " +
+				"Restart Amp after the update.",
+			Fix:     installFix,
+			FixArgv: fixArgv,
+			FixSafe: true,
+		}}
+	}
+	return []adapterprotocol.DiagnoseIssue{{
+		Slug:     "amp:bridge-plugin-unrecognized",
+		Severity: "info",
+		Title:    "Amp ox-bridge plugin was edited or is from a newer ox",
+		Detail:   path + " is not a version this ox knows, so ox leaves it alone.",
+		Fix:      "to use this ox's plugin instead, delete that file, run `" + installFix + "`, then restart Amp",
 	}}
 }
 

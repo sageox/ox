@@ -87,6 +87,7 @@ func TestThePollReconcilesATranscriptReplacedUnderItsCursor(t *testing.T) {
 	require.NoError(t, err)
 	defer rw.Close()
 	m := NewSessionWatcherManager(slog.New(slog.DiscardHandler))
+	m.pollInterval = 20 * time.Millisecond
 	aw := &activeWatcher{sessionName: "s", adapterName: "codex", projectRoot: state.WorkspacePath, sessionFile: transcript, cachePath: dir, nativeID: owedTailNativeID}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -201,6 +202,7 @@ func TestAWatcherThatCannotCheckItsCursorReadsNothing(t *testing.T) {
 	logs := &lockedBuffer{}
 	mgr := NewSessionWatcherManager(slog.New(slog.NewTextHandler(logs, nil)))
 	mgr.SetHomeDirForTest(home)
+	mgr.pollInterval = 20 * time.Millisecond
 	defer mgr.StopAll()
 
 	require.Equal(t, 1, mgr.DetectAndRestart(ledgerPath))

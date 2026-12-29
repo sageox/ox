@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -702,31 +703,173 @@ func TestAppendEntries_DataOnDiskAfterReturn(t *testing.T) {
 
 // --- helpers ---
 
-func TestHandleAfterTool_QuarantinesForeignClaudeTurn(t *testing.T) {
+// A session that began in the repo is captured end to end however often it
+// moves: into a git worktree of another repository nested in the workspace,
+// out to a folder above the repo, and back. Every turn the hooks read is
+// written to raw.jsonl, in order, and the recording is never held back.
+// Failure prevented (ox 0.4.1, seen 2026-12-20): the first turn outside the
+// repo held the whole recording back, every later hook reported
+// "no-new-entries", and a 226 MB conversation was published as 42 entries.
+func TestHandleAfterTool_CapturesEveryTurnAfterACdOutOfTheRepo(t *testing.T) {
+	projectRoot, agentID, sourceFile := setupHandleAfterToolTest(t)
+	usePositionedClaudeAdapter(t)
+	state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	subdir, scratch := filepath.Join(projectRoot, "src"), t.TempDir()
+	require.NoError(t, os.MkdirAll(subdir, 0o755))
+	cwds := []string{projectRoot, subdir, filepath.Dir(projectRoot), scratch, scratch, projectRoot, filepath.Dir(projectRoot)}
+
+	ctx := &HookContext{Phase: phaseAfterTool, ProjectRoot: projectRoot, Marker: &SessionMarker{AgentID: agentID}}
+	at := state.StartedAt.Add(time.Second)
+	want := make([]string, 0, len(cwds))
+	for i, cwd := range cwds {
+		at = at.Add(time.Second)
+		content := fmt.Sprintf("turn %d", i)
+		line := fmt.Sprintf(`{"type":"user","sessionId":"session","cwd":%q,"timestamp":%q,"message":{"role":"user","content":%q}}`+"\n", cwd, at.Format(time.RFC3339Nano), content)
+		f, err := os.OpenFile(sourceFile, os.O_APPEND|os.O_WRONLY, 0)
+		require.NoError(t, err)
+		_, err = f.WriteString(line)
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		want = append(want, content)
+		require.NoError(t, handleAfterTool(ctx))
+
+		held, err := session.LoadQuarantinedRecordingsForAgent(projectRoot, agentID)
+		require.NoError(t, err)
+		require.Empty(t, held, "turn %d in %s held the recording back", i, cwd)
+	}
+
+	current, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	require.NotNil(t, current, "the recording keeps its agent's active slot")
+	source, err := os.Stat(sourceFile)
+	require.NoError(t, err)
+	assert.Equal(t, source.Size(), current.SourceOffset, "every byte of the transcript was read")
+	var got []string
+	for _, line := range readJSONLFile(t, filepath.Join(state.SessionPath, "raw.jsonl")) {
+		if c, ok := line["content"].(string); ok && strings.HasPrefix(c, "turn ") {
+			got = append(got, c)
+		}
+	}
+	assert.Equal(t, want, got, "entries written == turns read, in order")
+}
+
+// A session that began in the repo and cds into another project (a git
+// worktree of another repository nested in the workspace, another Ox project,
+// another checkout) is not held back: those turns are passed over one by one,
+// and capture resumes when the session comes back. A folder of no project is
+// captured as before. Failure prevented: another project's work landing in
+// this repo's team-visible Ledger (sageox/ox#1065), or the boundary stopping
+// the whole session as the old guard did.
+func TestHandleAfterTool_SkipsAnotherProjectsTurnsAndResumesWhenTheSessionReturns(t *testing.T) {
+	projectRoot, agentID, sourceFile := setupHandleAfterToolTest(t)
+	usePositionedClaudeAdapter(t)
+	state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	nested := filepath.Join(projectRoot, ".context", "tmp", "other-repo")
+	require.NoError(t, os.MkdirAll(nested, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(nested, ".git"), []byte("gitdir: /elsewhere/.git/worktrees/other-repo\n"), 0o600))
+	elsewhere := t.TempDir()
+	otherOx, otherGit, plain := filepath.Join(elsewhere, "other-ox"), filepath.Join(elsewhere, "other-git"), filepath.Join(elsewhere, "plain")
+	require.NoError(t, os.MkdirAll(filepath.Join(otherOx, ".sageox"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(otherOx, ".sageox", "config.json"), []byte(`{"config_version":"2","repo_id":"repo-other"}`), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(otherGit, ".git"), 0o755))
+	require.NoError(t, os.MkdirAll(plain, 0o755))
+	another := map[string]bool{nested: true, otherOx: true, otherGit: true}
+	cwds := []string{projectRoot, nested, nested, otherOx, projectRoot, plain, otherGit, projectRoot}
+
+	ctx := &HookContext{Phase: phaseAfterTool, ProjectRoot: projectRoot, Marker: &SessionMarker{AgentID: agentID}}
+	at := state.StartedAt.Add(time.Second)
+	var want []string
+	for i, cwd := range cwds {
+		at = at.Add(time.Second)
+		content := fmt.Sprintf("turn %d", i)
+		line := fmt.Sprintf(`{"type":"user","sessionId":"session","cwd":%q,"timestamp":%q,"message":{"role":"user","content":%q}}`+"\n", cwd, at.Format(time.RFC3339Nano), content)
+		f, err := os.OpenFile(sourceFile, os.O_APPEND|os.O_WRONLY, 0)
+		require.NoError(t, err)
+		_, err = f.WriteString(line)
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		if !another[cwd] {
+			want = append(want, content)
+		}
+		require.NoError(t, handleAfterTool(ctx))
+
+		held, err := session.LoadQuarantinedRecordingsForAgent(projectRoot, agentID)
+		require.NoError(t, err)
+		require.Empty(t, held, "turn %d in %s held the recording back", i, cwd)
+	}
+
+	current, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
+	require.NoError(t, err)
+	require.NotNil(t, current, "the recording keeps its agent's active slot")
+	source, err := os.Stat(sourceFile)
+	require.NoError(t, err)
+	assert.Equal(t, source.Size(), current.SourceOffset, "every byte of the transcript was read")
+	var got []string
+	for _, line := range readJSONLFile(t, filepath.Join(state.SessionPath, "raw.jsonl")) {
+		if c, ok := line["content"].(string); ok && strings.HasPrefix(c, "turn ") {
+			got = append(got, c)
+		}
+	}
+	assert.Equal(t, want, got, "every turn but another project's is captured, in order")
+}
+
+// usePositionedClaudeAdapter swaps the test adapter for one that places each
+// entry at its record, as the real adapter does: the writer passes over
+// another project's turns by where their records begin.
+func usePositionedClaudeAdapter(t *testing.T) {
+	t.Helper()
+	adapters.Unregister("claude-code")
+	adapters.Register(&positionedClaudeAdapter{})
+}
+
+// positionedClaudeAdapter reads as testClaudeCodeAdapter does, and places each
+// entry at the transcript record it came from, as the real adapter does.
+type positionedClaudeAdapter struct{ testClaudeCodeAdapter }
+
+func (a *positionedClaudeAdapter) ReadFromOffset(path string, offset int64) ([]adapters.RawEntry, int64, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, offset, err
+	}
+	var entries []adapters.RawEntry
+	at := offset
+	for at < int64(len(data)) {
+		n := bytes.IndexByte(data[at:], '\n')
+		if n < 0 {
+			break // an unterminated record is left for the next read
+		}
+		start, end := at, at+int64(n)+1
+		for _, e := range a.parseLine(data[start : end-1]) {
+			e.Start, e.End = &start, end
+			entries = append(entries, e)
+		}
+		at = end
+	}
+	return entries, at, nil
+}
+
+// A session that began outside the repo is still held back, whatever it does
+// later, and nothing from it is captured.
+func TestHandleAfterTool_HoldsBackASessionThatBeganOutsideTheRepo(t *testing.T) {
 	projectRoot, agentID, sourceFile := setupHandleAfterToolTest(t)
 	state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
 	require.NoError(t, err)
-	now := state.StartedAt.Add(time.Second)
-	appendClaudeEntries(t, sourceFile, now,
-		`{"type":"user","timestamp":"`+now.Format(time.RFC3339Nano)+`","message":{"role":"user","content":"safe turn"}}`)
-	ctx := &HookContext{Phase: phaseAfterTool, ProjectRoot: projectRoot, Marker: &SessionMarker{AgentID: agentID}}
-	require.NoError(t, handleAfterTool(ctx))
-	state, err = session.LoadRecordingStateForAgent(projectRoot, agentID)
-	require.NoError(t, err)
-	require.Greater(t, state.SourceOffset, int64(0))
 	before, err := os.ReadFile(filepath.Join(state.SessionPath, "raw.jsonl"))
 	require.NoError(t, err)
-	foreign := fmt.Sprintf(`{"type":"user","sessionId":"session","cwd":%q,"timestamp":%q,"message":{"role":"user","content":"foreign turn"}}`+"\n", filepath.Dir(projectRoot), now.Add(time.Second).Format(time.RFC3339Nano))
-	f, err := os.OpenFile(sourceFile, os.O_APPEND|os.O_WRONLY, 0)
-	require.NoError(t, err)
-	_, err = f.WriteString(foreign)
-	require.NoError(t, err)
-	require.NoError(t, f.Close())
+	outside := filepath.Dir(projectRoot)
+	at := state.StartedAt.Add(time.Second)
+	body := fmt.Sprintf(`{"type":"session","sessionId":"session","cwd":%q}`+"\n", outside) +
+		fmt.Sprintf(`{"type":"user","sessionId":"session","cwd":%q,"timestamp":%q,"message":{"role":"user","content":"begun outside"}}`+"\n", outside, at.Format(time.RFC3339Nano)) +
+		fmt.Sprintf(`{"type":"user","sessionId":"session","cwd":%q,"timestamp":%q,"message":{"role":"user","content":"then in the repo"}}`+"\n", projectRoot, at.Add(time.Second).Format(time.RFC3339Nano))
+	require.NoError(t, os.WriteFile(sourceFile, []byte(body), 0o600))
+
+	ctx := &HookContext{Phase: phaseAfterTool, ProjectRoot: projectRoot, Marker: &SessionMarker{AgentID: agentID}}
 	require.NoError(t, handleAfterTool(ctx))
-	quarantined := heldRecording(t, projectRoot, agentID)
-	require.True(t, quarantined.SourceRejected)
-	require.Equal(t, "source-repo-mismatch", quarantined.LastHookStatus)
-	require.Equal(t, state.SourceOffset, quarantined.SourceOffset)
+	held := heldRecording(t, projectRoot, agentID)
+	require.True(t, held.SourceRejected)
+	require.Equal(t, "source-repo-mismatch", held.LastHookStatus)
 	require.NoError(t, handleAfterTool(ctx)) // no repeated scan of the rejected source
 	after, err := os.ReadFile(filepath.Join(state.SessionPath, "raw.jsonl"))
 	require.NoError(t, err)

@@ -103,6 +103,7 @@ func TestSessionWatcherRestart_RollsBackSealedUncheckpointedFirstBatch(t *testin
 
 	mgr := NewSessionWatcherManager(slog.Default())
 	mgr.SetHomeDirForTest(home)
+	mgr.pollInterval = 20 * time.Millisecond
 	t.Cleanup(mgr.StopAll)
 	require.NoError(t, mgr.StartWatch("restart-recovery", source, "codex", t.TempDir(), cachePath))
 	require.Eventually(t, func() bool {
@@ -137,10 +138,11 @@ func TestCursorWatcher_RejectsNativeEntriesWithoutSourceProgress(t *testing.T) {
 func TestSessionWatcherRestart_RollsBackSealedUncheckpointedLaterBatch(t *testing.T) {
 	home, source, cachePath, _ := checkpointWatcherFixture(t, true)
 	meta := codexMeta(loadCheckpointState(t, cachePath).WorkspacePath)
-	require.NoError(t, os.WriteFile(source, []byte(meta+"first\nsecond\nthird\n"), 0600))
+	require.NoError(t, os.WriteFile(source, []byte(meta+"first\n"), 0600))
 
 	mgr := NewSessionWatcherManager(slog.Default())
 	mgr.SetHomeDirForTest(home)
+	mgr.pollInterval = 20 * time.Millisecond
 	t.Cleanup(mgr.StopAll)
 	const watcher = "later-checkpoint-retry"
 	require.NoError(t, mgr.StartWatch(watcher, source, "codex", t.TempDir(), cachePath))
@@ -151,6 +153,7 @@ func TestSessionWatcherRestart_RollsBackSealedUncheckpointedLaterBatch(t *testin
 	}, 5*time.Second, 10*time.Millisecond)
 	mgr.StopWatch(watcher)
 
+	require.NoError(t, os.WriteFile(source, []byte(meta+"first\nsecond\nthird\n"), 0600))
 	writeSealedUncheckpointedBatch(t, filepath.Join(cachePath, artifactRaw), firstOffset,
 		int64(len(meta+"first\nsecond\n")), []session.Entry{{Type: session.EntryTypeAssistant, Content: "second"}})
 	require.FileExists(t, filepath.Join(cachePath, artifactRaw)+".append.json")

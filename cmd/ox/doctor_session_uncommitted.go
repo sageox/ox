@@ -79,7 +79,7 @@ func fixSessionUncommitted(ledgerPath string, count int) checkResult {
 
 	// stage per file through the pointer guard: hydrated artifacts must not be committed as raw content (#1174)
 	ctx := context.Background()
-	var committed bool
+	report := &gitutil.LedgerCommitReport{}
 	err := gitutil.WithRepoLock(ctx, ledgerPath, func() error {
 		staged, err := newSessionStageGuard(ledgerPath, filepath.Join(ledgerPath, "sessions")).stage(ctx)
 		if err != nil {
@@ -89,7 +89,7 @@ func fixSessionUncommitted(ledgerPath string, count int) checkResult {
 			return nil
 		}
 		var commitErr error
-		committed, commitErr = gitutil.CommitLedgerSnapshot(ctx, ledgerPath, "recover uncommitted sessions", "sessions/")
+		report, commitErr = commitDoctorLedger(ctx, ledgerPath, "recover uncommitted sessions", "sessions/")
 		return commitErr
 	})
 	if gitutil.IsRepoLockBusy(err) {
@@ -98,7 +98,10 @@ func fixSessionUncommitted(ledgerPath string, count int) checkResult {
 	if err != nil {
 		return FailedCheck(name, "commit failed", fmt.Sprintf("session commit error: %s", err))
 	}
-	if !committed {
+	if !report.Committed {
+		if len(report.Held) > 0 {
+			return WarningCheck(name, heldSummary(report), heldDetail(report, ledgerPath))
+		}
 		return PassedCheck(name, "nothing safe to commit after staging")
 	}
 
@@ -111,5 +114,8 @@ func fixSessionUncommitted(ledgerPath string, count int) checkResult {
 			fmt.Sprintf("push error: %s", err))
 	}
 
+	if len(report.Held) > 0 {
+		return heldWarning(name, "committed and pushed the rest", report, ledgerPath)
+	}
 	return PassedCheck(name, fmt.Sprintf("committed and pushed %d session file(s)", count))
 }

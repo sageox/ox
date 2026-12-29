@@ -63,33 +63,30 @@ func TestRootHeaderWidthBeside_FitsIn80(t *testing.T) {
 	}
 }
 
-// TestRootHeaderArtFor_FollowsTheNewLogoRollout verifies bare `ox` draws the
-// mark only once the `new_logo` rollout is on, and still only for a person.
-// Failure prevented: the CLI showing the v5 mark before launch, while the web
-// and desktop apps still show the old logo, or never showing it after.
-func TestRootHeaderArtFor_FollowsTheNewLogoRollout(t *testing.T) {
+// TestRootHeaderArtFor_DrawsTheMarkForAPerson verifies bare `ox` draws the
+// mark for a person at a color terminal wide enough for it, and for no one else.
+// Failure prevented: bare `ox` losing the mark, or drawing it where it wraps or
+// where an AI coworker reads it.
+func TestRootHeaderArtFor_DrawsTheMarkForAPerson(t *testing.T) {
 	person := loginArtEnv{StdoutTerminal: true, Interactive: true, Profile: colorprofile.TrueColor}
 
-	assert.Nil(t, rootHeaderArtFor(person, 80), "rollout off: the plain header")
-
-	person.NewLogo = true
 	art := rootHeaderArtFor(person, 80)
-	require.Len(t, art, ui.MarkRows, "rollout on: the mark, one string per row")
+	require.Len(t, art, ui.MarkRows, "the mark, one string per row")
 	assert.Contains(t, ansi.Strip(art[2]), "⣿", "something is drawn")
 
-	assert.Nil(t, rootHeaderArtFor(person, 60), "too narrow for both: the plain header")
+	assert.Nil(t, rootHeaderArtFor(person, rootHeaderWidthBeside(art)-1), "too narrow for both: the plain header")
 	agent := person
 	agent.AgentContext = true
-	assert.Nil(t, rootHeaderArtFor(agent, 80), "an AI coworker gets the plain header even with the rollout on")
+	assert.Nil(t, rootHeaderArtFor(agent, 80), "an AI coworker gets the plain header")
 }
 
 // TestHelpArtEnv_FollowsTheOutputOptions verifies help reads --quiet, --json,
 // --no-input and --no-interactive itself, since Cobra renders help before the
 // pre-run hook that normally applies them.
 // Failure prevented: `ox --quiet --help` or `ox --json --help` drawing the
-// mark at a color terminal with the rollout on.
+// mark at a color terminal.
 func TestHelpArtEnv_FollowsTheOutputOptions(t *testing.T) {
-	person := loginArtEnv{StdoutTerminal: true, Interactive: true, Profile: colorprofile.TrueColor, NewLogo: true}
+	person := loginArtEnv{StdoutTerminal: true, Interactive: true, Profile: colorprofile.TrueColor}
 
 	tests := []struct {
 		name    string

@@ -456,8 +456,10 @@ var gcCmd = &cobra.Command{
 // them, so every membership test downstream compares canonical names only.
 // Users keep typing the retired spelling and nothing past this point has to
 // know that — without it, each call site has to hand-OR both spellings, which
-// means the NEXT alias silently fixes nothing. Unknown and adapter slugs pass
-// through untouched so validation still reports what the user actually typed.
+// means the NEXT alias silently fixes nothing. Adapter slugs lose a doubled
+// namespace ("codex:codex:hooks-missing"), which `ox doctor --json` used to
+// print and scripts may still pass. Unknown slugs pass through untouched so
+// validation still reports what the user actually typed.
 func canonicalFixSlugs(slugs []string) []string {
 	if len(slugs) == 0 {
 		return slugs
@@ -466,6 +468,8 @@ func canonicalFixSlugs(slugs []string) []string {
 	for _, slug := range slugs {
 		if replacement, ok := DoctorCheckAliases[slug]; ok {
 			slug = replacement
+		} else if adapterName, issueSlug, ok := strings.Cut(slug, ":"); ok {
+			slug = adapterIssueSlug(adapterName, issueSlug)
 		}
 		canonical = append(canonical, slug)
 	}

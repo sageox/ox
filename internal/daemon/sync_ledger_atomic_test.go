@@ -53,6 +53,29 @@ func setupBareLedgerHTTP(t *testing.T) string {
 // files into the work tree before the seed commit.
 func setupBareLedgerHTTPWith(t *testing.T, seed func(work string)) string {
 	t.Helper()
+	srv := httptest.NewServer(http.FileServer(http.Dir(makeBareLedger(t, seed))))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// setupWritableLedgerHTTP is setupBareLedgerHTTP over a server that accepts
+// pushes, as the real one does. A dumb-HTTP Ledger refuses the AGENTS.md push
+// that follows a first clone, so every Checkout from one waits out the push
+// retries (3s).
+func setupWritableLedgerHTTP(t *testing.T) string {
+	t.Helper()
+	bare := makeBareLedger(t, nil)
+	gitInDir(t, bare, "config", "http.receivepack", "true")
+	// the backend does not inherit the test env's git config, and a detached
+	// gc would race the temp dir cleanup
+	gitInDir(t, bare, "config", "receive.autogc", "false")
+	return serveGitHTTPBackend(t, bare)
+}
+
+// makeBareLedger creates a bare repo with one seed commit, to which seed may
+// add files, and returns its path.
+func makeBareLedger(t *testing.T, seed func(work string)) string {
+	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
@@ -83,10 +106,7 @@ func setupBareLedgerHTTPWith(t *testing.T, seed func(work string)) string {
 	// dumb-HTTP needs the derived info/refs the smart-http path would
 	// otherwise generate on the fly.
 	run(bare, "update-server-info")
-
-	srv := httptest.NewServer(http.FileServer(http.Dir(bare)))
-	t.Cleanup(srv.Close)
-	return srv.URL
+	return bare
 }
 
 // checkoutTestScheduler returns a scheduler configured with isolated
@@ -118,7 +138,7 @@ func TestSyncScheduler_Checkout_LedgerCloneIsAtomic(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
-	cloneURL := setupBareLedgerHTTP(t)
+	cloneURL := setupWritableLedgerHTTP(t)
 	s := checkoutTestScheduler(t)
 
 	repoPath := filepath.Join(t.TempDir(), "ledger")

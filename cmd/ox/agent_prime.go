@@ -1550,6 +1550,12 @@ func sessionWatchMode(agentType, nativeID string) string {
 		// JSONL capture and final drains.
 		return "tail"
 	}
+	if canonicalAgentType(agentType) == string(agentx.AgentTypeAmp) {
+		// Amp sends ox no hooks while a thread runs. HasHooks below only says
+		// the ox-bridge plugin is installed, and that plugin writes a sidecar
+		// for the daemon to follow.
+		return "tail"
+	}
 	agent := GetAgent(agentType)
 	if agent == nil {
 		return "hook"
@@ -1770,6 +1776,17 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 		}
 	}
 
+	if canonicalAgentType(agentType) == string(agentx.AgentTypeAmp) && agentSessionID == "" {
+		// A recording of an unknown thread has no sidecar to read, and it would
+		// sit beside the one the ox-bridge plugin starts for the same thread.
+		return &sessionStatus{
+			Recording:        false,
+			Mode:             resolved.Mode,
+			Source:           string(resolved.Source),
+			UserNotification: "[ox] This prime did not start a recording, because Amp did not say which thread it runs in. The ox-bridge plugin records the thread; if it is missing, run 'ox integrate install --amp'.",
+		}
+	}
+
 	// check if ledger is provisioned and cloned (required for session storage)
 	ledgerExists := false
 	if cursorStartup != nil {
@@ -1879,6 +1896,31 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 			})
 			if err != nil {
 				slog.Warn("failed to enable Codex watcher", "agent_id", agentID, "error", err)
+			} else if existing.WatchMode == "tail" {
+				sendSessionWatchStart(existing, projectRoot)
+			}
+		} else if canonicalAgentType(agentType) == string(agentx.AgentTypeAmp) && existing.StoppedAt == nil && !existing.SourceRejected &&
+			existing.AgentSessionID == agentSessionID && !existing.IsAgentAlive() {
+			// The coworker went on with the thread in a new Amp. The daemon stops
+			// following a recording whose owner exited and soon finalizes it, and
+			// no Amp hook refreshes the owner, so this prime takes it over. One
+			// that an older ox started waits for hooks, so it changes mode too.
+			// Never under the raw.jsonl lock: the daemon's watcher holds it for
+			// as long as it follows the thread.
+			pid := agentProcessPID()
+			err := session.UpdateRecordingStateAt(existing.SessionPath, existing.SessionID, func(s *session.RecordingState) {
+				if s.StoppedAt == nil && !s.SourceRejected && pid > 0 {
+					s.ParentPID = pid
+					s.ParentStartTime = session.ParentStartTimeOf(pid)
+					s.WatchMode = "tail"
+					existing = s
+				}
+			})
+			if err != nil {
+				// The daemon finalized it first. Not recording and not declined:
+				// the plugin primes again and gets a continued session.
+				slog.Warn("failed to take over the Amp thread's recording", "agent_id", agentID, "error", err)
+				return &sessionStatus{Recording: false, Mode: existing.FilterMode, Source: string(resolved.Source)}
 			} else if existing.WatchMode == "tail" {
 				sendSessionWatchStart(existing, projectRoot)
 			}

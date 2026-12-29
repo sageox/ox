@@ -79,7 +79,7 @@ func checkSessionDraftOrphan(fix bool) checkResult {
 
 	var removed, failed int
 	for _, sessionName := range orphans {
-		res, err := deleteDraftFromLedger(ledgerPath, sessionName)
+		res, err := retractOrphanedDraft(ledgerPath, sessionName)
 		if err != nil {
 			slog.Warn("retract orphaned draft failed", "session", sessionName, "error", err)
 			failed++

@@ -80,14 +80,14 @@ func checkSessionCommit(fix bool) checkResult {
 
 	// commit only sessions/ through the validated snapshot so markers or invalid meta.json are refused
 	commitMsg := buildSessionCommitMessage(sessionIDs)
-	var committed bool
+	report := &gitutil.LedgerCommitReport{}
 	err = gitutil.WithRepoLock(context.Background(), ledgerPath, func() error {
 		// staged hydrated content goes back to its pointer, or out of the index, before the snapshot (#1174)
 		if _, guardErr := newSessionStageGuard(ledgerPath, filepath.Join(ledgerPath, "sessions")).guardIndex(context.Background()); guardErr != nil {
 			return guardErr
 		}
 		var commitErr error
-		committed, commitErr = gitutil.CommitLedgerSnapshot(context.Background(), ledgerPath, commitMsg, "sessions/")
+		report, commitErr = commitDoctorLedger(context.Background(), ledgerPath, commitMsg, "sessions/")
 		return commitErr
 	})
 	if gitutil.IsRepoLockBusy(err) {
@@ -102,7 +102,10 @@ func checkSessionCommit(fix bool) checkResult {
 				"Fix the file the error names by hand, `git add` it, then rerun `ox doctor --fix`.",
 				err))
 	}
-	if !committed {
+	if len(report.Held) > 0 {
+		return WarningCheck("staged session commit", heldSummary(report), heldDetail(report, ledgerPath))
+	}
+	if !report.Committed {
 		return PassedCheck("staged session commit", "nothing to commit")
 	}
 

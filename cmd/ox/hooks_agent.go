@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/sageox/agentx"
+	"github.com/sageox/ox/internal/prime"
 	"github.com/sageox/ox/internal/session/antigravitypaths"
 	"github.com/sageox/ox/internal/session/codexpaths"
 )
@@ -447,7 +449,7 @@ func (a *AntigravityAgent) DetectProject() bool {
 }
 
 func (a *AntigravityAgent) DetectCLI() bool {
-	if os.Getenv("ANTIGRAVITY_AGENT") != "" || os.Getenv("ANTIGRAVITY_CONVERSATION_ID") != "" {
+	if prime.HasAntigravityRuntime(agentx.NewSystemEnvironment()) {
 		return true
 	}
 	for _, bin := range []string{"agy", "antigravity"} {

@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -393,20 +394,12 @@ func decodeWorkspaceURI(raw string) (string, bool) {
 		if u.Host != "" && u.Host != "localhost" {
 			return "", false
 		}
-		p := u.Path
-		if p == "" {
-			return "", false
-		}
-		p = filepath.FromSlash(p)
-		if !filepath.IsAbs(p) {
-			return "", false
-		}
-		return filepath.Clean(p), true
-	}
-	if strings.Contains(raw, "://") {
+		raw = filepath.FromSlash(u.Path)
+	} else if strings.Contains(raw, "://") {
 		return "", false
 	}
-	if !filepath.IsAbs(raw) {
+	// Cleaning ".." before resolving symlinks can change which repo is named.
+	if !filepath.IsAbs(raw) || slices.Contains(strings.Split(filepath.ToSlash(raw), "/"), "..") {
 		return "", false
 	}
 	return filepath.Clean(raw), true

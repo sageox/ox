@@ -207,25 +207,42 @@ func validateLedgerTree(ctx context.Context, repoPath, parent, tree string, path
 		return err
 	}
 	for _, entry := range entries {
-		if err := ValidateLedgerEntryMode(entry.path, entry.mode); err != nil {
-			return fmt.Errorf("refusing automatic Ledger commit: %w", err)
-		}
-		blob, err := cleanGitOutput(ctx, repoPath, "cat-file", "blob", entry.oid)
+		refusal, err := validateLedgerEntry(ctx, repoPath, tree, entry)
 		if err != nil {
-			return fmt.Errorf("inspect staged Ledger blob %s: %w", entry.path, err)
+			return err
 		}
-		storage := ""
-		if isSessionContentPath(entry.path) {
-			storage, err = ledgerContentStorage(ctx, repoPath, tree, entry.path)
-			if err != nil {
-				return fmt.Errorf("inspect staged Ledger storage for %s: %w", entry.path, err)
-			}
-		}
-		if err := validateLedgerBlob(entry.path, blob, storage); err != nil {
-			return fmt.Errorf("refusing automatic Ledger commit: %w", err)
+		if refusal != nil {
+			return fmt.Errorf("refusing automatic Ledger commit: %w", refusal)
 		}
 	}
 	return nil
+}
+
+// validateLedgerEntry checks one changed entry of tree. A non-nil refusal means
+// the entry's content must not be committed (the caller decides whether that
+// stops everything or holds back just the entry's unit); a non-nil err means
+// git could not be asked, which says nothing about the content.
+func validateLedgerEntry(ctx context.Context, repoPath, tree string, entry treeEntry) (refusal, err error) {
+	if err := ValidateLedgerEntryMode(entry.path, entry.mode); err != nil {
+		return err, nil
+	}
+	blob, err := cleanGitOutput(ctx, repoPath, "cat-file", "blob", entry.oid)
+	if err != nil {
+		return nil, fmt.Errorf("inspect staged Ledger blob %s: %w", entry.path, err)
+	}
+	storage := ""
+	if isSessionContentPath(entry.path) {
+		storage, err = ledgerContentStorage(ctx, repoPath, tree, entry.path)
+		if err != nil {
+			// the sibling manifest may itself be the refused file (a guard hit
+			// in meta.json), which must hold this unit, not abort the batch
+			return fmt.Errorf("inspect staged Ledger storage for %s: %w", entry.path, err), nil
+		}
+	}
+	if err := validateLedgerBlob(entry.path, blob, storage); err != nil {
+		return err, nil
+	}
+	return nil, nil
 }
 
 // ledgerContentStorage reads the sibling manifest from the exact commit tree.

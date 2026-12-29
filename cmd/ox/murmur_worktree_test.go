@@ -39,6 +39,22 @@ func TestResolveMurmurTarget_UsesClonedLedgerFromMainCheckout(t *testing.T) {
 	require.Equal(t, ledgerPath, target.path)
 	require.False(t, target.waitingForLedger)
 	require.Equal(t, resolvePathForCompare(main), resolvePathForCompare(target.daemonRoot))
+
+	// The main checkout's configured Ledger wins over the default path, while
+	// both are cloned, and is still used once the default is gone.
+	custom := filepath.Join(t.TempDir(), "custom-ledger")
+	require.NoError(t, os.Mkdir(custom, 0o755))
+	initGitRepo(t, custom)
+	require.NoError(t, config.SaveLocalConfig(main, &config.LocalConfig{Ledger: &config.LedgerConfig{Path: custom}}))
+	for _, defaultExists := range []bool{true, false} {
+		if !defaultExists {
+			require.NoError(t, os.RemoveAll(ledgerPath))
+		}
+		target, err = resolveMurmurTarget(projectRoot, "ledger")
+		require.NoError(t, err)
+		require.Equal(t, custom, target.path, "default Ledger present: %v", defaultExists)
+		require.Equal(t, resolvePathForCompare(main), resolvePathForCompare(target.daemonRoot))
+	}
 }
 
 func setupPreInitMurmurWorktree(t *testing.T, repoID, endpointURL string) (main, worktree string) {

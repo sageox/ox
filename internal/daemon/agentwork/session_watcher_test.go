@@ -116,6 +116,19 @@ func TestMain(m *testing.M) {
 	// Capture and finalize tests upload and push for real; serve the publication
 	// catalog offline rather than depend on raw.githubusercontent.com.
 	secretguardtest.InstallOfflineCatalog()
+	// Preserve Go's build and module caches before sandboxing HOME so
+	// subprocess `go build` calls in tests reuse the warm cache instead of
+	// recompiling the stdlib from scratch.
+	if os.Getenv("GOCACHE") == "" {
+		if cacheDir, cacheErr := os.UserCacheDir(); cacheErr == nil {
+			_ = os.Setenv("GOCACHE", filepath.Join(cacheDir, "go-build"))
+		}
+	}
+	if os.Getenv("GOPATH") == "" && os.Getenv("GOMODCACHE") == "" {
+		if origHome, homeErr := os.UserHomeDir(); homeErr == nil {
+			_ = os.Setenv("GOPATH", filepath.Join(origHome, "go"))
+		}
+	}
 	// paths resolves the home once per process; an idle end marker is also
 	// written under its default cache, which must not be the developer's.
 	home, err := os.MkdirTemp("", "ox-agentwork-tests-home-")
@@ -143,6 +156,7 @@ func newTestWatcherManager(t *testing.T) *SessionWatcherManager {
 	t.Helper()
 	m := NewSessionWatcherManager(slog.Default())
 	m.SetHomeDirForTest(t.TempDir())
+	m.pollInterval = 20 * time.Millisecond
 	return m
 }
 

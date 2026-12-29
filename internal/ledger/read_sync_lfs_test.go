@@ -34,11 +34,35 @@ func newReadLFSFixture(t *testing.T, handler http.HandlerFunc) *readFixture {
 	roots.AddCert(f.server.Certificate())
 	transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
 	http.DefaultTransport = transport
+	prevBackoff := readRequestBackoff
+	readRequestBackoff = 5 * time.Millisecond
 	t.Cleanup(func() {
+		readRequestBackoff = prevBackoff
 		transport.CloseIdleConnections()
 		http.DefaultTransport = previous
 	})
 	return f
+}
+
+// commitReadLFSPointers writes and commits multiple LFS pointer files in a
+// single git add/commit/fetch round-trip instead of spawning 3 git processes
+// per file.
+func commitReadLFSPointers(t *testing.T, f *readFixture, files map[string][]byte) {
+	t.Helper()
+	if len(files) == 0 {
+		return
+	}
+	paths := make([]string, 0, len(files))
+	for path, content := range files {
+		pointer := lfs.FormatPointer("sha256:"+lfs.ComputeOID(content), int64(len(content)))
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(f.source, path)), 0700))
+		require.NoError(t, os.WriteFile(filepath.Join(f.source, path), []byte(pointer), 0600))
+		paths = append(paths, path)
+	}
+	args := append([]string{"add", "--"}, paths...)
+	readTestGit(t, f.source, args...)
+	readTestGit(t, f.source, "commit", "-m", "add LFS content")
+	readTestGit(t, f.bare, "fetch", f.source, "+refs/heads/main:refs/heads/main")
 }
 
 func commitReadLFSPointer(t *testing.T, f *readFixture, path string, content []byte) string {

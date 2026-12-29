@@ -22,9 +22,10 @@ import (
 )
 
 const (
-	packageVersion = "1"
-	runFilename    = "run.json"
-	manifestName   = "manifest.json"
+	packageVersion  = "1"
+	runFilename     = "run.json"
+	screensFilename = "screens.json"
+	manifestName    = "manifest.json"
 )
 
 //go:embed contract/schema/v1/run.schema.json

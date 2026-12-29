@@ -5,9 +5,10 @@
 //
 // Customer promise (sageox/ox#1314): in an Amp orb, a thread's session is
 // ended, and so uploaded, before the orb's earliest pause; a coworker who
-// keeps working keeps one session; laptops are unchanged. And (sageox/ox#1318)
+// keeps working keeps one session. And (sageox/ox#1318)
 // a coworker who replies after that end is recorded again. And (sageox/ox#2247)
-// a thread is recorded from its first prompt even when the model never primes.
+// a thread is recorded from its first prompt even when the model never primes,
+// on a laptop too, where the daemon ends the session.
 
 import { describe, expect, test } from 'bun:test';
 import type { PluginAPI } from '@ampcode/plugin';
@@ -798,24 +799,117 @@ describe('createSessionEnder', () => {
 describe('bridge', () => {
   const workspace = mkdtempSync(join(tmpdir(), 'ox-bridge-ws-'));
 
-  test('on a laptop nothing is scheduled or primed; the daemon finishes sessions', async () => {
+  const laptopWorkspace = mkdtempSync(join(tmpdir(), 'ox-bridge-laptop-'));
+  mkdirSync(join(laptopWorkspace, '.sageox'));
+  writeFileSync(join(laptopWorkspace, '.sageox', 'config.json'), '{}');
+  mkdirSync(join(laptopWorkspace, 'services', 'api'), { recursive: true });
+  const countingOx = (ox: ReturnType<typeof fakeOx>, dir: string) => {
+    // one line per prime, so a second one shows
+    const path = join(ox.logOf('prime'), '..', 'ox');
+    writeFileSync(path, readFileSync(path, 'utf8').replace('#!/bin/sh\n', `#!/bin/sh\necho x >> "${dir}/calls"\n`));
+    return () => (existsSync(join(dir, 'calls')) ? readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n').length : 0);
+  };
+
+  test('on a laptop the first prompt runs `ox agent prime` once, and no session end is scheduled', async () => {
     delete process.env.AMP_ORB;
     const ox = fakeOx();
+    const calls = countingOx(ox, mkdtempSync(join(tmpdir(), 'ox-bridge-calls-')));
     try {
       const { clock, pending } = fakeClock();
-      const { amp, fire } = fakeAmp(workspace);
+      const { amp, fire } = fakeAmp(join(laptopWorkspace, 'services', 'api'));
       bridge(amp, clock);
 
       fire('agent.start', { thread: { id: 'T-laptop' }, message: 'fix the flaky test' });
+      await waitFor(() => existsSync(ox.logOf('prime')), 'the first prompt to prime');
+      const call = readFileSync(ox.logOf('prime'), 'utf8');
+      expect(call).toContain('args=agent prime --format json');
+      expect(call).toContain('amp_thread_url=https://ampcode.com/threads/T-laptop');
+      expect(call).toContain('prompt_offset=0\n');
+      expect(call).toContain('fix the flaky test');
+      const line = join(home, '.cache', 'amp', 'ox-sessions', 'T-laptop.prompt-offset');
+      await waitFor(() => !existsSync(line), 'the prime to be read');
+
       fire('agent.end', { thread: { id: 'T-laptop' }, messages: [{ role: 'assistant', content: 'Fixed.' }] });
       fire('agent.start', { thread: { id: 'T-laptop' }, message: 'and the other one' });
       await new Promise((r) => setTimeout(r, 100));
-
-      expect(pending()).toHaveLength(0);
-      expect(existsSync(ox.logOf('prime'))).toBe(false);
+      expect(calls()).toBe(1);
+      expect(pending()).toHaveLength(0); // the daemon outlives the agent and finishes the session
+      expect(existsSync(ox.logOf('hook'))).toBe(false);
       const sidecar = readFileSync(join(home, '.cache', 'amp', 'ox-sessions', 'T-laptop.jsonl'), 'utf8');
-      expect(sidecar).toContain('fix the flaky test');
       expect(sidecar).toContain('Fixed.');
+      // ox keeps a turn taken in another project out of this one's Ledger by it
+      for (const line of sidecar.trim().split('\n')) {
+        expect(JSON.parse(line).cwd).toBe(join(laptopWorkspace, 'services', 'api'));
+      }
+    } finally {
+      ox.restore();
+    }
+  });
+
+  test('on a laptop a prime that fails is tried again when the turn ends', async () => {
+    delete process.env.AMP_ORB;
+    const ox = fakeOx();
+    const calls = countingOx(ox, mkdtempSync(join(tmpdir(), 'ox-bridge-calls-')));
+    ox.primeOutput('{"session":{"recording":false}}');
+    try {
+      const { clock, pending } = fakeClock();
+      const { amp, fire, logs } = fakeAmp(laptopWorkspace);
+      bridge(amp, clock);
+
+      fire('agent.start', { thread: { id: 'T-retry' }, message: 'fix the flaky test' });
+      await waitFor(() => logs.length === 1, 'the failed prime');
+      ox.primeOutput('{"session":{"recording":true}}');
+      fire('agent.end', { thread: { id: 'T-retry' }, messages: [] });
+      await waitFor(() => calls() === 2, 'the retry');
+      expect(pending()).toHaveLength(0);
+    } finally {
+      ox.restore();
+    }
+  });
+
+  // Recording is manual, or the coworker stopped it: that answer holds for the
+  // thread, and a laptop must not run ox on every prompt to hear it again.
+  test('on a laptop a prime ox declined is not repeated on later prompts', async () => {
+    delete process.env.AMP_ORB;
+    const ox = fakeOx();
+    const calls = countingOx(ox, mkdtempSync(join(tmpdir(), 'ox-bridge-calls-')));
+    ox.primeOutput('{"session":{"recording":false,"declined":true}}');
+    try {
+      const { amp, fire } = fakeAmp(laptopWorkspace);
+      bridge(amp, fakeClock().clock);
+      const line = join(home, '.cache', 'amp', 'ox-sessions', 'T-manual.prompt-offset');
+
+      fire('agent.start', { thread: { id: 'T-manual' }, message: 'fix the flaky test' });
+      await waitFor(() => calls() === 1 && !existsSync(line), 'the declined prime');
+      fire('agent.end', { thread: { id: 'T-manual' }, messages: [] });
+      fire('agent.start', { thread: { id: 'T-manual' }, message: 'and the other one' });
+      await new Promise((r) => setTimeout(r, 100));
+      expect(calls()).toBe(1);
+      expect(existsSync(line)).toBe(false);
+    } finally {
+      ox.restore();
+    }
+  });
+
+  // The plugin serves every project on the machine.
+  test('on a laptop a project without SageOx never runs ox', async () => {
+    delete process.env.AMP_ORB;
+    const ox = fakeOx();
+    mkdirSync(join(workspace, '.sageox'), { recursive: true }); // a cache folder, not a setup
+    try {
+      const { amp, fire } = fakeAmp(workspace);
+      bridge(amp, fakeClock().clock);
+      fire('agent.start', { thread: { id: 'T-other' }, message: 'fix the flaky test' });
+      fire('agent.end', { thread: { id: 'T-other' }, messages: [] });
+      await new Promise((r) => setTimeout(r, 100));
+      expect(existsSync(ox.logOf('prime'))).toBe(false);
+      expect(existsSync(join(home, '.cache', 'amp', 'ox-sessions', 'T-other.prompt-offset'))).toBe(false);
+
+      // `ox init` while Amp is open: the next prompt is recorded
+      writeFileSync(join(workspace, '.sageox', 'config.json'), '{}');
+      fire('agent.start', { thread: { id: 'T-after-init' }, message: 'and now with ox' });
+      await waitFor(() => existsSync(ox.logOf('prime')), 'the first prompt after ox init to prime');
+      rmSync(join(workspace, '.sageox', 'config.json'));
     } finally {
       ox.restore();
     }

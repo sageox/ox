@@ -988,3 +988,73 @@ func TestFreeKey(t *testing.T) {
 		}
 	}
 }
+
+// Failure prevented, both ways: the guard refused every export of a suite that
+// signs in through OAuth, because the protocol's descriptor fields carry
+// "token" in their names; a fix that exempted those names let a credential
+// written into one of them through. Benign documents are what such suites
+// really record; each credential case is a way a secret hides beside them.
+func TestOAuthDescriptorFields(t *testing.T) {
+	generated := "Zq8" + strings.Repeat("x4Lm9", 6)
+	benign := map[string]string{
+		"token response, tokens masked by ox":         `{"access_token":"[REDACTED_SECRET]","expires_in":900,"refresh_token":"[REDACTED_SECRET]","scope":"rooms","token_type":"Bearer"}`,
+		"token response, tokens masked by a recorder": `{"access_token":"<redacted-secret>","expires_in":900,"refresh_token":"<redacted-secret>","scope":"rooms","token_type":"Bearer"}`,
+		"server metadata":                             `{"issuer":"https://auth.example.test","token_endpoint":"https://auth.example.test/oauth/token","token_endpoint_auth_methods_supported":["none","client_secret_basic"]}`,
+		"server metadata, origin masked":              `{"authorization_endpoint":"<redacted-secret>/oauth/authorize","token_endpoint":"<redacted-secret>/oauth/token","code_challenge_methods_supported":["S256"]}`,
+		"client registration":                         `{"client_id":"client-123","client_name":"Notes","grant_types":["authorization_code","refresh_token"],"token_endpoint_auth_method":"none"}`,
+		"confidential client registration":            `{"client_id":"client-123","token_endpoint_auth_method":"private_key_jwt"}`,
+		"token type in an environment dump":           "TOKEN_TYPE=Bearer",
+		"DPoP token type":                             `{"token_type":"DPoP"}`,
+		"endpoint with an encoded path":               `{"token_endpoint":"https://auth.example.test/oauth/%74oken"}`,
+		"endpoint with a realm path":                  `{"token_endpoint":"https://auth.example.test/realms/my-realm/protocol/openid-connect/token"}`,
+		"endpoint with a versioned path":              `{"token_endpoint":"https://auth.example.test/tenant/oauth2/v2.0/token"}`,
+		"Entra tenant endpoint":                       `{"token_endpoint":"https://login.microsoftonline.com/7f3c2a10-9b4d-4e8f-a1c2-3d4e5f6a7b8c/oauth2/v2.0/token"}`,
+		"token type in a name/value record":           `{"env":[{"name":"TOKEN_TYPE","value":"Bearer"}]}`,
+		"auth method in Helm arguments":               "--set extraEnv[0].name=TOKEN_ENDPOINT_AUTH_METHOD --set extraEnv[0].value=none",
+	}
+	for name, doc := range benign {
+		t.Run("benign/"+name, func(t *testing.T) {
+			if _, rules := RedactText(doc); len(rules) != 0 {
+				t.Errorf("protocol document refused as %v", rules)
+			}
+		})
+	}
+	credential := map[string]string{
+		"generated access token beside its type":     `{"access_token":"` + generated + `","token_type":"Bearer"}`,
+		"generated refresh token beside an endpoint": `{"refresh_token":"` + generated + `","token_endpoint":"https://auth.example.test/oauth/token"}`,
+		"client secret beside its method":            `{"client_secret":"` + generated + `","token_endpoint_auth_method":"client_secret_post"}`,
+		"password in an endpoint's userinfo":         `{"token_endpoint":"https://client:s3cr3tpass@auth.example.test/oauth/token"}`,
+		"secret in an endpoint's query":              `{"token_endpoint":"https://auth.example.test/oauth/token?client_secret=` + generated + `"}`,
+		"secret after a masked origin":               `{"token_endpoint":"<redacted-secret>/oauth/token?code=` + generated + `"}`,
+		"password as a token type":                   `{"token_type":"correcthorsebatterystaple"}`,
+		"secret as an auth method":                   `{"token_endpoint_auth_method":"` + generated + `"}`,
+		"provider token as a token type":             `{"token_type":"ghp_` + strings.Repeat("A1b2C3d4E5", 4) + `"}`,
+		"userinfo endpoint in an environment dump":   "TOKEN_ENDPOINT=https://client:s3cr3tpass@auth.example.test/oauth/token",
+		"secret behind an encoded query mark":        `{"token_endpoint":"https://auth.example.test/oauth/token%3Fclient_secret%3D` + generated + `"}`,
+		"secret as an endpoint path segment":         `{"token_endpoint":"https://auth.example.test/oauth/` + generated + `/token"}`,
+		"key-shaped GUID in an endpoint path":        `{"token_endpoint":"https://auth.example.test/7f3c2a10-9b4d-4e8f-a1c2-3d4e5f6a7b8c/oauth2/token"}`,
+		"tenant-shaped path on another host":         `{"token_endpoint":"https://login.microsoftonline.example/7f3c2a10-9b4d-4e8f-a1c2-3d4e5f6a7b8c/oauth2/v2.0/token"}`,
+		"GUID beside Entra's path shape":             `{"token_endpoint":"https://login.microsoftonline.com/7f3c2a10-9b4d-4e8f-a1c2-3d4e5f6a7b8c/oauth2/v2.0/token/7f3c2a10-9b4d-4e8f-a1c2-3d4e5f6a7b8d"}`,
+		"secret segment after a masked origin":       `{"token_endpoint":"<redacted-secret>/oauth/` + generated + `"}`,
+		"secret as a token type in a record":         `{"env":[{"name":"TOKEN_TYPE","value":"` + generated + `"}]}`,
+		"secret as an auth method in Helm":           "--set extraEnv[0].name=TOKEN_ENDPOINT_AUTH_METHOD --set extraEnv[0].value=" + generated,
+	}
+	for name, doc := range credential {
+		t.Run("credential/"+name, func(t *testing.T) {
+			if _, rules := RedactText(doc); len(rules) == 0 {
+				t.Errorf("credential let through")
+			}
+		})
+	}
+}
+
+// Failure prevented: a number no float holds ended the duplicate-member check,
+// and the decoded document kept only the last of two members, so a credential
+// in the first was never scanned.
+func TestDuplicateMemberBesideAHugeNumberIsRefused(t *testing.T) {
+	secret := "k3J9sLq0Zp2Xw8Vn4Tb6Yc1Rm5Hd7FgQ"
+	doc := `{"measurement":1e400,"access_token":"` + secret + `","access_token":"[REDACTED_SECRET]"}`
+	if _, rules := RedactText(doc); len(rules) == 0 {
+		t.Fatal("a credential hidden by a later duplicate member was let through")
+	}
+}

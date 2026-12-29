@@ -55,6 +55,8 @@ type SessionWatcherManager struct {
 	// hookTouched holds the recordings a local hook reported since the daemon
 	// started, the only ones the catch-up acts on (see NoteHook).
 	hookTouched map[hookTouch]time.Time
+	// pollInterval overrides the default watcher poll cadence when > 0 (tests).
+	pollInterval time.Duration
 }
 
 // SetLiveDrainer wires real-time session streaming into the daemon's capture
@@ -82,6 +84,12 @@ type activeWatcher struct {
 	ledgerPath  string
 	startOffset int64 // byte offset in source file to resume from (0 for fresh start)
 	startedAt   time.Time
+	// recordingStart is where the recording began in the source file, as its
+	// state last said: only its own turns from there can vouch for a later
+	// read. Each read takes it from the state afresh (watcherReadFrom), since
+	// a compaction the commit rebased moves it; this is the fallback when the
+	// state cannot be read. Set and read by the watcher's goroutine alone.
+	recordingStart int64
 }
 
 // NewSessionWatcherManager creates a manager for tail-mode session watchers.
@@ -101,6 +109,16 @@ func NewSessionWatcherManager(logger *slog.Logger) *SessionWatcherManager {
 
 // homeDir is the root the session-file allow-list is resolved against.
 func (m *SessionWatcherManager) homeDir() string { return m.home }
+
+func (m *SessionWatcherManager) watchPollInterval() time.Duration {
+	m.mu.Lock()
+	d := m.pollInterval
+	m.mu.Unlock()
+	if d > 0 {
+		return d
+	}
+	return pollInterval
+}
 
 // SetHomeDirForTest points the allow-list at a controlled home so a test can
 // plant files under an adapter's real root layout without touching the
@@ -496,7 +514,8 @@ func (m *SessionWatcherManager) runWatcher(
 		}
 		// A restarted watcher may inherit an unverified cached path/offset. Check
 		// its entire source once before trusting only appended ranges in this run.
-		if err := validateWatcherSource(aw, state.StartOffset); err != nil {
+		aw.recordingStart = state.StartOffset
+		if err := validateWatcherRecording(aw, state); err != nil {
 			m.rejectWatcherSource(aw, err)
 			return nil
 		}
@@ -545,7 +564,7 @@ func (m *SessionWatcherManager) runWatcher(
 			plan, planErr := watcherReadFrom(aw, cursor)
 			if planErr != nil {
 				// the poll loop below checks it again, and reads nothing from it
-				m.logger.Warn("catch-up deferred: the capture cursor could not be checked against the transcript",
+				m.logger.WarnContext(ctx, "catch-up deferred: the capture cursor could not be checked against the transcript",
 					"session", aw.sessionName, "offset", cursor, "error", planErr)
 				plan = watcherRead{from: -1}
 			}
@@ -563,7 +582,8 @@ func (m *SessionWatcherManager) runWatcher(
 				m.logger.Warn("catch-up read failed; continuing from the persisted offset",
 					"session", aw.sessionName, "offset", cursor, "error", readErr)
 			case len(entries) > 0:
-				if err := validateWatcherSourceFrom(aw, plan.from, sourceSnapshot); err != nil {
+				report, err := validateWatcherSourceFrom(aw, plan.recording, plan.from, sourceSnapshot)
+				if err != nil {
 					m.rejectWatcherSource(aw, err)
 					if errors.Is(err, claudesource.ErrUntrustedSource) || errors.Is(err, adapterruntime.ErrUnboundSource) {
 						return nil
@@ -580,6 +600,9 @@ func (m *SessionWatcherManager) runWatcher(
 				if plan.reconcileAfter != nil {
 					rw.ReconcileCompactedTail(*plan.reconcileAfter)
 					rw.SetReconcileContext(entries)
+				}
+				if report.StoodInRepo {
+					rw.MarkStoodInRepo()
 				}
 				writeErr := m.appendBatch(aw, rw, converted, newOffset, atRead)
 				rw.EndReconcile()
@@ -639,7 +662,7 @@ func (m *SessionWatcherManager) runWatcher(
 		m.logger.Warn("adapter has no incremental reader; this session cannot resume after a daemon restart",
 			"session", aw.sessionName, "adapter", aw.adapterName)
 
-		ticker := time.NewTicker(pollInterval)
+		ticker := time.NewTicker(m.watchPollInterval())
 		defer ticker.Stop()
 		for {
 			select {
@@ -688,6 +711,23 @@ func (m *SessionWatcherManager) rejectWatcherSource(aw *activeWatcher, err error
 	}
 }
 
+// validateWatcherRecording checks what the recording on disk can have
+// captured (validateWatcherSource). One already shown to have stood in the
+// repo (RecordingState.StoodInRepo) is checked as its reads are, so a
+// transcript truncated since cannot hold it back for a later turn outside the
+// repo that no byte left can vouch for.
+func validateWatcherRecording(aw *activeWatcher, state *session.RecordingState) error {
+	if aw.adapterName != "claude-code" || !state.StoodInRepo {
+		return validateWatcherSource(aw, state.StartOffset)
+	}
+	snapshot, err := claudesource.Snapshot(aw.sessionFile)
+	if err != nil {
+		return err
+	}
+	_, err = validateWatcherSourceFrom(aw, claudesource.Recording{Start: state.StartOffset, StoodInRepo: true}, state.StartOffset, snapshot)
+	return err
+}
+
 // validateWatcherSource checks what the recording can have captured. Turns
 // before startOffset predate the recording and are never imported.
 func validateWatcherSource(aw *activeWatcher, startOffset int64) error {
@@ -703,14 +743,16 @@ func validateWatcherSource(aw *activeWatcher, startOffset int64) error {
 	return claudesource.Validate(aw.sessionFile, aw.projectRoot, "")
 }
 
-func validateWatcherSourceFrom(aw *activeWatcher, offset int64, snapshot os.FileInfo) error {
+// validateWatcherSourceFrom checks a read from offset of the recording rec
+// describes, as the read plan took it from the recording's state.
+func validateWatcherSourceFrom(aw *activeWatcher, rec claudesource.Recording, offset int64, snapshot os.FileInfo) (claudesource.Report, error) {
 	if err := adapterruntime.ValidateSessionSource(adapters.CanonicalAdapterName(aw.adapterName), aw.sessionFile, aw.nativeID, aw.projectRoot); err != nil {
-		return err
+		return claudesource.Report{}, err
 	}
 	if aw.adapterName != "claude-code" {
-		return nil
+		return claudesource.Report{}, nil
 	}
-	return claudesource.ValidateRead(aw.sessionFile, aw.projectRoot, "", offset, false, snapshot)
+	return claudesource.ValidateReadReport(aw.sessionFile, aw.projectRoot, "", rec, offset, false, snapshot)
 }
 
 // pollInterval is how often a session is re-read to advance its resume cursor.
@@ -720,7 +762,7 @@ const pollInterval = 2 * time.Second
 // reloads its durable checkpoint; failed appends/checkpoints therefore take the
 // same reconciliation path on retry and never advance an in-memory-only cursor.
 func (m *SessionWatcherManager) pollCursorSession(ctx context.Context, aw *activeWatcher, reader adapters.IncrementalReader) error {
-	ticker := time.NewTicker(pollInterval)
+	ticker := time.NewTicker(m.watchPollInterval())
 	defer ticker.Stop()
 	for {
 		capture, err := session.DrainCursorSource(ctx, aw.projectRoot, aw.cachePath, m.homeDir(), reader, false)
@@ -755,7 +797,7 @@ func (m *SessionWatcherManager) pollSession(
 	reader adapters.IncrementalReader, rw *session.RawWriter, startCursor int64,
 ) {
 	offset := startCursor
-	ticker := time.NewTicker(pollInterval)
+	ticker := time.NewTicker(m.watchPollInterval())
 	defer ticker.Stop()
 	var lastDeferred string // dedupes the log of a source that stays uncheckable
 	deferring := false      // a batch is waiting for the transcript to read settled
@@ -787,7 +829,7 @@ func (m *SessionWatcherManager) pollSession(
 		if planErr != nil {
 			if !deferring {
 				deferring = true
-				m.logger.Warn("capture deferred: the capture cursor could not be checked against the transcript",
+				m.logger.WarnContext(ctx, "capture deferred: the capture cursor could not be checked against the transcript",
 					"session", aw.sessionName, "adapter", aw.adapterName, "offset", offset, "error", planErr)
 			}
 			continue
@@ -805,7 +847,8 @@ func (m *SessionWatcherManager) pollSession(
 			// stalled cannot be written over a good one
 			continue
 		}
-		if err := validateWatcherSourceFrom(aw, readFrom, sourceSnapshot); err != nil {
+		report, err := validateWatcherSourceFrom(aw, plan.recording, readFrom, sourceSnapshot)
+		if err != nil {
 			if errors.Is(err, claudesource.ErrUntrustedSource) || errors.Is(err, adapterruntime.ErrUnboundSource) {
 				m.rejectWatcherSource(aw, err)
 				return
@@ -839,6 +882,9 @@ func (m *SessionWatcherManager) pollSession(
 		if plan.reconcileAfter != nil {
 			rw.ReconcileCompactedTail(*plan.reconcileAfter)
 			rw.SetReconcileContext(entries)
+		}
+		if report.StoodInRepo {
+			rw.MarkStoodInRepo()
 		}
 		writeErr := m.appendBatch(aw, rw, converted, newOffset, atRead)
 		rw.EndReconcile()
@@ -905,20 +951,39 @@ func (m *SessionWatcherManager) persistOffset(aw *activeWatcher, offset int64, e
 // under the persisted cursor (session.CursorMark), the newest captured turn's
 // time it is reconciled against, read whole from 0 (RawWriter
 // ReconcileCompactedTail). An error wraps session.ErrCaptureDeferred: the
-// cursor could not be checked, so nothing is read from it.
+// cursor, or a Claude recording's state, could not be checked, so nothing is
+// read from it.
 type watcherRead struct {
 	startedAt      time.Time
 	atRead         session.TranscriptCheck
 	from           int64
 	reconcileAfter *time.Time
+	// recording is what the read's ownership check knows of the recording,
+	// taken from its state with the cursor: where it began, which a commit
+	// that reconciled a compaction moved to the top of the new transcript,
+	// and whether it already stood in the repo.
+	recording claudesource.Recording
 }
 
 func watcherReadFrom(aw *activeWatcher, cursor int64) (watcherRead, error) {
-	read := watcherRead{from: cursor}
+	read := watcherRead{from: cursor, recording: claudesource.Recording{Start: aw.recordingStart}}
 	state, err := session.ReadRecordingStateFile(aw.cachePath)
+	if (err != nil || state == nil) && aw.adapterName == "claude-code" {
+		// A Claude read is checked against the recording's proof that it stood
+		// in the repo (RecordingState.StoodInRepo). Checked without it, the
+		// session's next turn in a plain folder looks foreign and the whole
+		// recording is held back for a state read that failed for a moment.
+		// Wait for the state; a removed one ends the watcher (Cleanup).
+		if err == nil {
+			err = os.ErrNotExist
+		}
+		return read, fmt.Errorf("%w: recording state unavailable: %w", session.ErrCaptureDeferred, err)
+	}
 	if err != nil || state == nil {
 		return read, nil // untaken: the commit counts it as changed wherever a position is untrusted
 	}
+	aw.recordingStart = state.StartOffset
+	read.recording = claudesource.Recording{Start: state.StartOffset, StoodInRepo: state.StoodInRepo}
 	read.startedAt = state.CodexTailStart()
 	after, err := session.ReconcileMovedCursor(state, filepath.Join(aw.cachePath, "raw.jsonl"))
 	if err != nil {
@@ -931,6 +996,7 @@ func watcherReadFrom(aw *activeWatcher, cursor int64) (watcherRead, error) {
 	rebased := *state
 	rebased.SourceOffset, rebased.StartOffset = 0, 0
 	read.atRead, read.from, read.reconcileAfter = session.CheckTranscript(&rebased), 0, after
+	read.recording.Start = 0 // read whole, as the commit rebases it
 	return read, nil
 }
 

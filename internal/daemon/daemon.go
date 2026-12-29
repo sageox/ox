@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -2420,63 +2421,71 @@ func decodeMurmurPayload(payload MurmurPayload) (ledger.MurmurFile, error) {
 	return mf, nil
 }
 
-// PublishMurmur writes the murmur file to disk and commits it asynchronously.
-// The CLI passes the full MurmurFile JSON so no temp file is needed on the CLI side.
-// Runs in a goroutine so the IPC handler returns immediately.
+// PublishMurmur queues a murmur and drains the queue in the background. The
+// file watcher calls it in process; any same-UID IPC peer can reach it too.
+// Queueing first means a failed commit is retried by the next drain and a
+// delete finds the note in the queue it already cleans up.
 func (s *daemonServiceImpl) PublishMurmur(payload MurmurPayload) {
-	// Trust boundary: any same-UID IPC peer can call this. Validate TargetDir
-	// against the workspace registry allow-list and ensure RelPath cannot escape
-	// the workspace via traversal. Internal callers (file_change_source) pass
-	// the canonical ledger path and a well-formed RelPath, so they pass naturally.
+	if err := s.queueMurmur(payload); err != nil {
+		s.d.logger.Warn("murmur publish failed", "error", err, "rel_path", payload.RelPath)
+		return
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if err := s.commitMurmur(ctx, payload); err != nil {
-			s.d.logger.Warn("murmur publish failed", "error", err, "rel_path", payload.RelPath)
-		}
+		s.d.scheduler.drainMurmurOutbox(ctx)
 	}()
 }
 
-// commitMurmur validates, writes, git-adds and git-commits a single murmur
-// synchronously. Shared by the IPC fast path (PublishMurmur, in a goroutine) and
-// the outbox drain, which needs the synchronous form so it only removes a queued
-// file after a confirmed commit. Returns an error instead of logging so callers
-// choose how to react.
-func (s *daemonServiceImpl) commitMurmur(ctx context.Context, payload MurmurPayload) error {
-	// Trust boundary: any same-UID IPC peer can call PublishMurmur. Validate
-	// TargetDir against the workspace registry allow-list and ensure RelPath
-	// cannot escape the workspace via traversal.
+// queueMurmur validates a published murmur and writes it to the outbox.
+// Invalid or untrusted payloads return errMurmurRejected and are never queued.
+func (s *daemonServiceImpl) queueMurmur(payload MurmurPayload) error {
+	// Trust boundary: validate TargetDir against the workspace registry
+	// allow-list and ensure RelPath cannot escape the workspace via traversal.
 	if !s.isAllowedWorkspaceTarget(payload.TargetDir) {
-		return fmt.Errorf("target_dir not in workspace registry: %s", payload.TargetDir)
+		return fmt.Errorf("%w: target_dir not in workspace registry: %s", errMurmurRejected, payload.TargetDir)
 	}
 	if err := validateMurmurRelPath(payload.TargetDir, payload.RelPath); err != nil {
-		return fmt.Errorf("rel_path validation failed: %w", err)
+		return fmt.Errorf("%w: rel_path validation failed: %w", errMurmurRejected, err)
 	}
-	if err := writeAndCommitMurmur(ctx, payload.TargetDir, payload); err != nil {
-		if errors.Is(err, errMurmurWorkspaceBusy) {
-			// IPC already acknowledged the publish. Use the pending outbox
-			// fallback so a concurrent checkout swap cannot discard the entry.
-			return WritePendingOutboxMurmur(payload.TargetDir, payload)
-		}
-		return err
+	if _, err := decodeMurmurPayload(payload); err != nil {
+		return fmt.Errorf("%w: %w", errMurmurRejected, err)
 	}
-	s.d.logger.Debug("murmur written and committed", "rel_path", payload.RelPath)
-	return nil
+	// While GC is swapping the checkout, a note written into its .git could be
+	// left behind in the old clone, so use the pending queue instead. Use it
+	// too when the lock cannot be taken at all: the file watcher has already
+	// cleared its batch, so an error here would lose the note.
+	lockPath := filepath.Clean(payload.TargetDir) + ".gc-lock"
+	lock, err := acquireGCLock(lockPath)
+	if err != nil {
+		return WritePendingOutboxMurmur(payload.TargetDir, payload)
+	}
+	defer releaseGCLock(lock, lockPath)
+	return WriteOutboxMurmur(payload.TargetDir, payload)
 }
 
 var errMurmurWorkspaceBusy = errors.New("murmur workspace is locked for GC or another murmur commit")
 
+// errMurmurRejected marks a payload that failed validation before any write.
+// Such payloads are dropped, never queued for retry.
+var errMurmurRejected = errors.New("murmur payload rejected")
+
+// errMurmurDequeued means the queued note was deleted before the drain wrote it.
+var errMurmurDequeued = errors.New("queued murmur was deleted")
+
 // writeAndCommitMurmur writes the murmur file to disk (the daemon owns all I/O)
 // and commits it, scoped to the murmur's own path. The caller MUST have already
 // validated targetDir and payload.RelPath. Shared by the IPC path and the
-// outbox drain.
+// outbox drain. queued is the drained outbox entry, or "" for a note that was
+// never queued; a missing entry means `ox murmur delete` removed the note, and
+// it returns errMurmurDequeued without writing anything.
 //
 // The commit is scoped to payload.RelPath, not the whole data/murmurs/ tree: a
 // neighbor's valid but unrelated staged edit under that directory must not
 // ride along into this murmur's commit.
-func writeAndCommitMurmur(ctx context.Context, targetDir string, payload MurmurPayload) error {
+func writeAndCommitMurmur(ctx context.Context, targetDir string, payload MurmurPayload, queued string) error {
 	if _, err := decodeMurmurPayload(payload); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errMurmurRejected, err)
 	}
 
 	// Exclude GC from before it captures local state until it finishes the
@@ -2496,6 +2505,16 @@ func writeAndCommitMurmur(ctx context.Context, targetDir string, payload MurmurP
 		summary = summary[:50] + "..."
 	}
 	return gitutil.WithRepoLock(ctx, targetDir, func() error {
+		if queued != "" {
+			if _, err := os.Lstat(queued); errors.Is(err, fs.ErrNotExist) {
+				return errMurmurDequeued
+			}
+		}
+		// The commit refuses mid-rebase too, but by then the note is staged,
+		// and staging during a paused rebase can resolve its conflict.
+		if err := gitutil.IsSafeForGitOps(targetDir); err != nil {
+			return fmt.Errorf("murmur write: %w", err)
+		}
 		if err := ledger.WriteMurmurRaw(targetDir, payload.RelPath, payload.MurmurJSON); err != nil {
 			return fmt.Errorf("write murmur: %w", err)
 		}
@@ -2507,6 +2526,19 @@ func writeAndCommitMurmur(ctx context.Context, targetDir string, payload MurmurP
 		}
 		return nil
 	})
+}
+
+// MurmurQueued publishes the notes the CLI queued without waiting for the
+// next sync tick. A note that cannot be committed yet stays queued.
+func (s *daemonServiceImpl) MurmurQueued() {
+	if s.d.scheduler == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(s.d.ctx, 30*time.Second)
+		defer cancel()
+		s.d.scheduler.PublishQueuedMurmurs(ctx)
+	}()
 }
 
 func (s *daemonServiceImpl) PauseMurmuring(agentID string) {

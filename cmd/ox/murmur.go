@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sageox/ox/internal/auth"
+	"github.com/sageox/ox/internal/cli"
 	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/daemon"
 	"github.com/sageox/ox/internal/endpoint"
@@ -165,6 +166,12 @@ func runMurmur(cmd *cobra.Command, args []string) error {
 	if target.daemonRoot != "" {
 		projectRoot = target.daemonRoot
 	}
+	// Only the daemon clones the Ledger. Refuse before queueing a note that
+	// nothing here could ever publish.
+	client := connectMurmurDaemon(target.daemonRoot)
+	if waitingForLedger && client == nil && daemon.IsDaemonDisabled() {
+		return errkind.Errorf(errkind.Daemon, "the Ledger is not cloned and the daemon cannot run here. Run 'ox murmur' from a checkout where the SageOx daemon can run.")
+	}
 
 	// resolve agent ID: flag > env > empty
 	agentID, _ := cmd.Flags().GetString("agent-id")
@@ -234,54 +241,48 @@ func runMurmur(cmd *cobra.Command, args []string) error {
 		MurmurJSON: murmurJSON,
 	}
 
-	// Older worktrees can resolve a different spelling of the same Ledger.
-	// Queue before reporting success because the daemon validates IPC targets after receipt.
-	var client *daemon.Client
-	if target.daemonRoot == "" {
-		client = daemon.TryConnect()
-	}
-	if waitingForLedger && client == nil && daemon.IsDaemonDisabled() {
-		return errkind.Errorf(errkind.Daemon, "the Ledger is not cloned and the daemon cannot run here. Run 'ox murmur' from a checkout where the SageOx daemon can run.")
-	}
-	// IPC acknowledges before the daemon validates the target or writes the note.
-	// Before the clone exists, write to the outbox directly so that acknowledgement
-	// can never stand in for a durable write.
-	if client != nil && !waitingForLedger {
-		if err := client.Murmur(payload); err == nil {
-			captureMurmurPublished(projectRoot, murmur)
-			slog.Info("murmur published", "id", id.String(), "topic", topic, "importance", importance, "scope", scope)
-			fmt.Fprintf(cmd.OutOrStdout(), "Murmur published: %s\n", id.String())
-			return nil
-		} else {
-			slog.Debug("murmur ipc send failed, queueing to outbox", "error", err)
-		}
-	}
-
-	// The daemon drains these notes on its next sync. A shared Ledger may be
-	// swapped by its owner while this worktree is writing. Keep the note outside
-	// the checkout so the writer cannot recreate a path the swap needs vacant.
-	writeOutbox := daemon.WriteOutboxMurmur
-	if waitingForLedger || target.daemonRoot != "" {
-		writeOutbox = daemon.WritePendingOutboxMurmur
-	}
-	if err := writeOutbox(targetDir, payload); err != nil {
+	// Queue first, then tell the daemon. Murmur IPC is one-way, so the
+	// daemon can reject a note after the CLI has reported success; a note on
+	// disk survives that, a daemon restart, and a Ledger that is not cloned yet.
+	if err := daemon.WriteOutboxMurmur(targetDir, payload); err != nil {
 		slog.Error("murmur outbox write failed", "id", id.String(), "error", err)
 		return fmt.Errorf("queue murmur: %w", err)
 	}
 	captureMurmurPublished(projectRoot, murmur)
-	if waitingForLedger {
-		// The start path checks the chosen workspace again, including a project
-		// override. A daemon in the caller's checkout cannot clone its Ledger.
+	slog.Info("murmur queued", "id", id.String(), "topic", topic, "importance", importance, "scope", scope)
+
+	notified := client != nil && client.MurmurQueued() == nil
+	if !notified {
+		// The note is already saved, so a start failure must not fail the
+		// command: a retry would queue a second copy under a new ID.
 		if err := daemon.StartDaemonNoWaitForRepo(target.daemonRoot); err != nil {
-			return errkind.Errorf(errkind.Daemon, "murmur %s is queued, but the daemon could not start: %w", id, err)
+			slog.Warn("murmur daemon start failed", "id", id.String(), "error", err)
+			cli.PrintWarning(fmt.Sprintf("The SageOx daemon could not start, so murmur %s will publish the next time it runs.", id))
 		}
+	}
+
+	switch {
+	case waitingForLedger:
 		fmt.Fprintf(cmd.OutOrStdout(), "Murmur queued: %s. It will publish after the Ledger is cloned. Queued murmurs expire in %d hours.\n", id, ledger.MaxMurmurWindowHours)
+	case notified:
+		fmt.Fprintf(cmd.OutOrStdout(), "Murmur published: %s\n", id)
+	default:
+		fmt.Fprintf(cmd.OutOrStdout(), "Murmur queued: %s. It will publish on the next daemon sync.\n", id)
+	}
+	return nil
+}
+
+// connectMurmurDaemon returns a client for the daemon that drains the target's
+// outbox, or nil when none is running. An empty root uses the current checkout.
+func connectMurmurDaemon(daemonRoot string) *daemon.Client {
+	if daemonRoot == "" {
+		return daemon.TryConnect()
+	}
+	client := daemon.NewClientForRepoWithTimeout(daemonRoot, 50*time.Millisecond)
+	if client.Ping() != nil {
 		return nil
 	}
-	_ = daemon.StartDaemonNoWaitForRepo(target.daemonRoot) // best-effort, non-blocking
-	slog.Info("murmur queued", "id", id.String(), "topic", topic, "importance", importance, "scope", scope)
-	fmt.Fprintf(cmd.OutOrStdout(), "Murmur queued: %s. It will publish on the next daemon sync.\n", id.String())
-	return nil
+	return client
 }
 
 type murmurTarget struct {

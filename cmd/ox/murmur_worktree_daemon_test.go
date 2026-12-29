@@ -77,21 +77,17 @@ func TestMurmurFromPreInitWorktreeRoutesToOwnerDaemon(t *testing.T) {
 	// A running owner daemon can have a different data home from the CLI.
 	out, code, _ = testguard.RunOx(t, oxBin, worktree, append(env, "XDG_DATA_HOME="+t.TempDir()), "murmur", "second data home note")
 	require.Zero(t, code, "%s", out)
-	// A queue inside the checkout could recreate it during a clone swap.
-	entries, err := os.ReadDir(daemon.MurmurOutboxDir(ledgerPath))
-	if err != nil {
-		require.ErrorIs(t, err, os.ErrNotExist)
-	}
-	require.Empty(t, entries)
+	require.Contains(t, out, "Murmur published")
+	// The running daemon drains the note through its registered path.
+	require.Eventually(t, func() bool {
+		cmd := exec.Command("git", "-C", remote, "log", "-1", "--format=%s")
+		cmd.Env = isolatedGitEnv(remote)
+		out, err := cmd.Output()
+		return err == nil && strings.TrimSpace(string(out)) == "murmur: second data home note"
+	}, 25*time.Second, 100*time.Millisecond, "the second data home note must reach the Ledger remote")
 	queued, err := daemon.ReadOutboxMurmurs(ledgerPath)
 	require.NoError(t, err)
-	require.Len(t, queued, 1)
-
-	// Trigger the owner's normal sync pass without waiting for its periodic tick.
-	client := daemon.NewClientForRepoWithTimeout(main, 10*time.Second)
-	require.NoError(t, client.SyncWithProgress(nil))
-	require.Equal(t, "murmur: second data home note", strings.TrimSpace(runGit(t, remote, "log", "-1", "--format=%s")))
-	require.Contains(t, out, "Murmur queued")
+	require.Empty(t, queued, "the drained note leaves the queue")
 
 	// Deletion from the same worktree must select the registered Ledger too.
 	committed := runGit(t, remote, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD")

@@ -374,9 +374,6 @@ func TestLogin_ExpiredBeforeApproval(t *testing.T) {
 }
 
 func TestLogin_SlowDown(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping slow test (25s+ delay) in short mode")
-	}
 	t.Parallel()
 
 	callCount := 0
@@ -440,6 +437,17 @@ func TestLogin_SlowDown(t *testing.T) {
 	defer server.Close()
 
 	client := NewAuthClientWithDir(t.TempDir()).WithEndpoint(server.URL)
+	var pollIntervals []time.Duration
+	tickCh := make(chan time.Time)
+	close(tickCh)
+	client.newTicker = func(d time.Duration) pollTicker {
+		pollIntervals = append(pollIntervals, d)
+		return pollTicker{
+			c:     tickCh,
+			reset: func(next time.Duration) { pollIntervals = append(pollIntervals, next) },
+			stop:  func() {},
+		}
+	}
 
 	// create device code response
 	deviceCode := &DeviceCodeResponse{
@@ -476,6 +484,9 @@ func TestLogin_SlowDown(t *testing.T) {
 
 	// verify we got at least 3 calls (slow_down, pending, success)
 	assert.GreaterOrEqual(t, callCount, 3, "expected at least 3 calls to token endpoint")
+
+	// verify the initial 5s minimum interval stepped up to 10s after slow_down
+	assert.Equal(t, []time.Duration{5 * time.Second, 10 * time.Second}, pollIntervals)
 }
 
 func TestLogin_ContextCancellation(t *testing.T) {

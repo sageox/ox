@@ -1,0 +1,117 @@
+{
+  "schema_version": "1.0",
+  "source_run_id": "run_screens_export",
+  "producer": {
+    "name": "@sageox/attest",
+    "version": "0.5.1"
+  },
+  "source": {
+    "git": {
+      "branch": null,
+      "commit_sha": null,
+      "dirty": null
+    }
+  },
+  "timing": {
+    "started_at": "2026-10-20T00:00:00.000Z",
+    "finished_at": "2026-10-20T00:00:00.000Z",
+    "duration_ms": 0
+  },
+  "corpus": {
+    "key": "attest:acceptance/features",
+    "capabilities": [
+      {
+        "key": "onboarding",
+        "title": "onboarding",
+        "tags": [],
+        "source": "declared",
+        "features": [
+          {
+            "path": "features/onboarding.feature",
+            "title": "Onboarding",
+            "tags": [],
+            "scenarios": [
+              {
+                "key": "debe7e5bd132edd9f4540cb8747a3109981b67443b915205e3ba62da1ce50a4f",
+                "title": "Violet signs up",
+                "tags": [],
+                "kind": "scenario",
+                "examples": []
+              },
+              {
+                "key": "99bd5fe266609c9f18c8bfe7152cba508ba21dfac7288f762b283248c4c58661",
+                "title": "Codes are checked",
+                "tags": [],
+                "kind": "outline",
+                "examples": [
+                  {
+                    "tags": [],
+                    "columns": [
+                      "code"
+                    ],
+                    "rows": [
+                      {
+                        "values": [
+                          "123456"
+                        ]
+                      },
+                      {
+                        "values": [
+                          "654321"
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "rules": []
+          }
+        ]
+      }
+    ]
+  },
+  "outcomes": [
+    {
+      "instance": {
+        "scenario_key": "debe7e5bd132edd9f4540cb8747a3109981b67443b915205e3ba62da1ce50a4f",
+        "device": "desktop"
+      },
+      "status": "passed",
+      "duration_ms": 0,
+      "evidence_entrypoint": "report/scenarios/features-onboarding-i0-d-desktop.html"
+    },
+    {
+      "instance": {
+        "scenario_key": "debe7e5bd132edd9f4540cb8747a3109981b67443b915205e3ba62da1ce50a4f",
+        "device": "phone"
+      },
+      "status": "passed",
+      "duration_ms": 0,
+      "evidence_entrypoint": "report/scenarios/features-onboarding-i0-d-phone.html"
+    },
+    {
+      "instance": {
+        "scenario_key": "99bd5fe266609c9f18c8bfe7152cba508ba21dfac7288f762b283248c4c58661",
+        "examples_block_ordinal": 0,
+        "row_ordinal": 0
+      },
+      "status": "passed",
+      "duration_ms": 0,
+      "evidence_entrypoint": "report/scenarios/features-onboarding-o1-r0.html"
+    },
+    {
+      "instance": {
+        "scenario_key": "99bd5fe266609c9f18c8bfe7152cba508ba21dfac7288f762b283248c4c58661",
+        "examples_block_ordinal": 0,
+        "row_ordinal": 1
+      },
+      "status": "passed",
+      "duration_ms": 0,
+      "evidence_entrypoint": "report/scenarios/features-onboarding-o1-r1.html"
+    }
+  ],
+  "extensions": {
+    "attest.corpus_hash": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  }
+}

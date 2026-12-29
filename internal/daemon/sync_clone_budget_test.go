@@ -187,14 +187,11 @@ func setCloneBudgets(t *testing.T, fixed, backstop time.Duration) {
 }
 
 // shortStallWindow makes curl give up on a dead link after seconds instead of
-// production's 15, keeping every other production HTTP flag. A later -c wins.
+// production's 15, keeping every other production HTTP flag across both daemon
+// clones and gitserver.TwoPhaseClone.
 func shortStallWindow(t *testing.T, seconds int) {
 	t.Helper()
-	prev := gitHTTPTimeoutFlags
-	gitHTTPTimeoutFlags = func() []string {
-		return append(prev(), "-c", fmt.Sprintf("http.lowSpeedTime=%d", seconds))
-	}
-	t.Cleanup(func() { gitHTTPTimeoutFlags = prev })
+	t.Cleanup(gitutil.SetHTTPLowSpeedTimeForTest(seconds))
 }
 
 func checkoutLedger(s *SyncScheduler, cloneURL, ledgerPath string) (*CheckoutResult, error) {
@@ -378,10 +375,11 @@ func TestTeamContextClone_StalledCheckoutIsStillAborted(t *testing.T) {
 	prev := teamContextCloneTimeout
 	t.Cleanup(func() { teamContextCloneTimeout = prev })
 	teamContextCloneTimeout = backstop
+	shortStallWindow(t, 1)
 
 	// phase 1 fetches no blobs outside .sageox/; the phase-2 blob stops after
-	// 96 KiB and the connection stays open
-	srv := servePacedRepo(t, "agents/history.bin", ledgerFixtureBytes, ledgerPace, 96<<10)
+	// 40 KiB (past streamingMark) and the connection stays open
+	srv := servePacedRepo(t, "agents/history.bin", ledgerFixtureBytes, 1<<20, 40<<10)
 	s, _ := newCloneLifecycleScheduler(t, srv.URL)
 	teamPath := filepath.Join(t.TempDir(), "team")
 
@@ -395,10 +393,16 @@ func TestTeamContextClone_StalledCheckoutIsStillAborted(t *testing.T) {
 
 	// a failed phase-2 sparse-checkout is only a warning and sync re-applies
 	// the sparse set later, so the clone may report success; what matters is
-	// that the dead link did not hold it until the backstop
+	// that phase 2 actually reached the dead download and curl's stall check
+	// aborted it long before the backstop
 	t.Logf("clone over a dead link ended after %s: %v", elapsed, err)
-	require.Greater(t, elapsed, 10*time.Second,
-		"the clone ended before curl's 15s stall window, so it never reached the dead download")
-	require.Less(t, elapsed, backstop-time.Minute,
+	select {
+	case <-srv.streaming:
+	default:
+		t.Fatal("the clone ended before phase 2 streamed the pack, so it never reached the dead download")
+	}
+	require.GreaterOrEqual(t, elapsed, time.Second,
+		"the clone ended before curl's 1s stall window, so the stall check could not have fired")
+	require.Less(t, elapsed, 30*time.Second,
 		"the stall check, not the backstop, must end a dead team context download")
 }

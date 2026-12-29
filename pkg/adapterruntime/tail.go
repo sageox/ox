@@ -81,10 +81,16 @@ func TailJSONLWithStats(path string, offset int64, parse LineParser) ([]adapterp
 // TailJSONLThrough reads as if the file ended at the given byte offset.
 // The returned cursor still counts skipped records, but never partial ones.
 func TailJSONLThrough(path string, offset, end int64, parse LineParser) ([]adapterprotocol.RawEntry, int64, error) {
+	return TailJSONLThroughAt(path, offset, end, parserAt(parse))
+}
+
+// TailJSONLThroughAt is TailJSONLThrough with a parser that learns each
+// record's position.
+func TailJSONLThroughAt(path string, offset, end int64, parse LineParserAt) ([]adapterprotocol.RawEntry, int64, error) {
 	if end < offset || offset < 0 {
 		return nil, offset, errors.New("invalid JSONL range")
 	}
-	entries, next, _, err := tailJSONL(path, offset, parserAt(parse), nil, end)
+	entries, next, _, err := tailJSONL(path, offset, parse, nil, end)
 	return entries, next, err
 }
 

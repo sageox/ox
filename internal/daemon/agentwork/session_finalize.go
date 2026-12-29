@@ -237,6 +237,8 @@ type SessionFinalizeHandler struct {
 	// worktree between staging and commit and confirm the commit still
 	// publishes the staged (not worktree) bytes.
 	afterStageTestHook func()
+	// pushRetryBackoff overrides PushOpts.RetryBackoff when > 0 (tests).
+	pushRetryBackoff time.Duration
 }
 
 // defaultCaptureLockWait keeps one busy session from blocking the whole detect
@@ -777,9 +779,9 @@ func (h *SessionFinalizeHandler) detectInDir(sessionsDir, ledgerPath string, rep
 					if recMethod == stalenessUploadOrphaned && session.PendingUploadID(sessionDir) == "" {
 						return errors.New("pending upload no longer matches the recording")
 					}
-					// a turn that arrived since owns the recording again
-					if recMethod == stalenessOwnerIdle && !stillOwnerIdle(recPath, h.pidLookup, h.logger) {
-						return errors.New("idle recording became active")
+					// a turn or a prime that arrived since owns the recording again
+					if (recMethod == stalenessOwnerIdle || recMethod == stalenessPIDDead) && !stillStale(recPath, recMethod, h.pidLookup, h.logger) {
+						return errors.New("stale recording became active")
 					}
 					// Without its marker the next prompt could not continue it.
 					// It is written before the drain moves past the cursor, and
@@ -3111,6 +3113,7 @@ func (h *SessionFinalizeHandler) gitCommitAndPush(payload *SessionFinalizePayloa
 		AutoResolvePrefixes: ledger.AutoResolvePrefixes,
 		Logger:              h.logger,
 		SuspendWhenWedged:   true,
+		RetryBackoff:        h.pushRetryBackoff,
 		ReconcileLFS: func(repoPath string) (bool, error) {
 			if ep == "" {
 				return false, nil
@@ -4376,7 +4379,8 @@ func recheckClaudeHookSource(state *session.RecordingState, repoRoot, sessionDir
 }
 
 func validateClaudeRecoverySource(state *session.RecordingState, repoRoot, sessionDir string, snapshot os.FileInfo) error {
-	err := claudesource.ValidateRecorded(state.SessionFile, repoRoot, state.AgentSessionID, state.StartOffset, snapshot)
+	rec := claudesource.Recording{Start: state.StartOffset, StoodInRepo: state.StoodInRepo}
+	err := claudesource.ValidateRecorded(state.SessionFile, repoRoot, state.AgentSessionID, rec, snapshot)
 	if errors.Is(err, claudesource.ErrUntrustedSource) {
 		state.SourceRejected = true
 		state.SessionPath = sessionDir
@@ -4968,15 +4972,17 @@ func endsMidRecord(path string) (bool, error) {
 	return last[0] != '\n', nil
 }
 
-// stillOwnerIdle re-reads the marker under the capture lock: a hook that fired
-// after detect looked moved last_hook_at, and the recording is live again.
-func stillOwnerIdle(recPath string, pidLookup func(string) int, logger *slog.Logger) bool {
+// stillStale re-reads the marker under the capture lock and reports whether it
+// is stale for the reason detect found. A hook that fired since moved
+// last_hook_at, and a prime that continued an Amp thread named a new owner:
+// either way the recording is live again.
+func stillStale(recPath, method string, pidLookup func(string) int, logger *slog.Logger) bool {
 	info, err := os.Stat(recPath)
 	if err != nil {
 		return false
 	}
-	_, _, method := isStaleRecording(recPath, info, pidLookup, logger)
-	return method == stalenessOwnerIdle
+	_, _, now := isStaleRecording(recPath, info, pidLookup, logger)
+	return now == method
 }
 
 // markIdleEnded leaves the breadcrumb that lets the owner's next prompt start

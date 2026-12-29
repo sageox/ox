@@ -53,10 +53,10 @@ func TestInit_FailedRunKeepsCodexRulesThatExistedBefore(t *testing.T) {
 
 			// the same steps runInit takes around the adapter install
 			tracker := newInitTracker(repoRoot)
-			existed := snapshotPreexistingCodexFiles(tracker, repoRoot, map[string]bool{"codex": true})
-			installed, _ := installAgentHooks(repoRoot, true, map[string]bool{"codex": true})
-			tracker.forgetUnreportedSnapshots(installed, existed)
-			trackCreatedHookFiles(tracker, installed, existed)
+			selected := map[string]bool{"codex": true}
+			before := snapshotAgentFiles(repoRoot)
+			installed, _ := installAgentHooks(repoRoot, true, selected)
+			tracker.trackInstalledFiles(before, installed)
 			if preexisting {
 				require.Contains(t, installed, hooks)
 				require.Contains(t, installed, rules)
@@ -116,13 +116,12 @@ func TestInit_RollbackPreservesEditsToCurrentCodexFiles(t *testing.T) {
 
 	selected := map[string]bool{"codex": true}
 	tracker := newInitTracker(repo)
-	existed := snapshotPreexistingCodexFiles(tracker, repo, selected)
+	before := snapshotAgentFiles(repo)
 	installed, stageOnly := installAgentHooks(repo, true, selected)
 	assert.NotContains(t, installed, hooks)
 	assert.NotContains(t, installed, rules)
 	require.ElementsMatch(t, []string{hooks, rules}, stageOnly)
-	tracker.forgetUnreportedSnapshots(installed, existed)
-	trackCreatedHookFiles(tracker, installed, existed)
+	tracker.trackInstalledFiles(before, installed)
 	for _, path := range stageableInstalledPaths(repo, slices.Concat(installed, stageOnly)) {
 		tracker.trackForceStage(path)
 	}
@@ -157,10 +156,13 @@ func TestSnapshotPreexistingCodexRules_IgnoresASymlinkedRulesDirectory(t *testin
 	require.NoError(t, os.Symlink(outside, filepath.Join(repoRoot, ".codex", "rules")))
 	tracker := newInitTracker(repoRoot)
 
-	existed := snapshotPreexistingCodexFiles(tracker, repoRoot, map[string]bool{"codex": true})
+	before := snapshotAgentFiles(repoRoot)
 
-	assert.Empty(t, existed)
+	reported := filepath.Join(repoRoot, ".codex", "rules", "sageox.rules")
+	assert.NotContains(t, before.files, reported)
 	require.NoError(t, os.WriteFile(external, []byte("changed while init waited\n"), 0o644))
+	// even an adapter that wrongly reports the path must not reach the file
+	tracker.trackInstalledFiles(before, []string{reported})
 	tracker.rollback(true)
 	got, err := os.ReadFile(external)
 	require.NoError(t, err)
@@ -218,12 +220,12 @@ func TestInitTracker_RollbackLeavesAFileTheAdapterNeverReported(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(hooks), 0o755))
 	require.NoError(t, os.WriteFile(hooks, []byte("{ not json"), 0o644))
 	tracker := newInitTracker(repoRoot)
-	existed := snapshotPreexistingCodexFiles(tracker, repoRoot, map[string]bool{"codex": true})
-	require.True(t, existed[hooks])
+	before := snapshotAgentFiles(repoRoot)
+	require.Contains(t, before.files, hooks)
+	tracker.trackInstalledFiles(before, nil)
 
 	// init waits on a prompt; the user fixes the file; the adapter reported nothing
 	require.NoError(t, os.WriteFile(hooks, []byte(`{"hooks":{}}`+"\n"), 0o644))
-	tracker.forgetUnreportedSnapshots(nil, existed)
 	tracker.rollback(true)
 
 	got, err := os.ReadFile(hooks)
@@ -232,9 +234,9 @@ func TestInitTracker_RollbackLeavesAFileTheAdapterNeverReported(t *testing.T) {
 
 	// a file the adapter did report is still restored
 	tracker = newInitTracker(repoRoot)
-	existed = snapshotPreexistingCodexFiles(tracker, repoRoot, map[string]bool{"codex": true})
+	before = snapshotAgentFiles(repoRoot)
 	require.NoError(t, os.WriteFile(hooks, []byte("changed by the adapter\n"), 0o644))
-	tracker.forgetUnreportedSnapshots([]string{hooks}, existed)
+	tracker.trackInstalledFiles(before, []string{hooks})
 	tracker.rollback(true)
 	got, err = os.ReadFile(hooks)
 	require.NoError(t, err)

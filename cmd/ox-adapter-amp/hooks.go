@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -22,6 +24,10 @@ const ampPrimeMarkerEnd = "<!-- ox:prime:amp:end -->"
 // both. New installs only emit the unique markers.
 const ampLegacyPrimeMarkerStart = "<!-- ox:prime:start -->"
 const ampLegacyPrimeMarkerEnd = "<!-- ox:prime:end -->"
+
+// universalPrimeMarker mirrors OxPrimeMarker in cmd/ox/prime_marker.go, which
+// `ox init` and `ox agent prime` keep in AGENTS.md for every AI coworker.
+const universalPrimeMarker = "<!-- ox:prime -->"
 
 // ampPrimeBlock is the content injected into AGENTS.md for Amp CLI.
 // Amp auto-loads AGENTS.md from the project root on every session.
@@ -52,11 +58,34 @@ func ampBlockAlreadyPresent(content string) bool {
 		strings.Contains(content, ampLegacyPrimeMarkerStart)
 }
 
+// primeInstructionPresent reports whether AGENTS.md already tells Amp to prime.
+// The universal line counts: Amp reads all of AGENTS.md, so an Amp block beside
+// it only repeats the instruction, and `ox doctor --fix` removes that block
+// (checkAdapterPrimeBlocks), so requiring it makes the two fight.
+func primeInstructionPresent(content string) bool {
+	return strings.Contains(content, universalPrimeMarker) || ampBlockAlreadyPresent(content)
+}
+
 func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallHooksResponse, error) {
 	if p.Scope == "user" {
 		return &adapterprotocol.InstallHooksResponse{
 			Installed: false,
 		}, fmt.Errorf("amp does not support user-level hooks (no user-level AGENTS.md)")
+	}
+
+	// Settle everything that can refuse the plugin before writing AGENTS.md: an
+	// error returns no FilesWritten, so ox init would neither report nor stage
+	// an edit made first.
+	bridgePath, err := userBridgePluginPath()
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve plugin path: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(bridgePath), 0755); err != nil {
+		return nil, fmt.Errorf("failed to create plugin dir: %w", err)
+	}
+	ours, err := mayWriteBridgePlugin(bridgePath)
+	if err != nil {
+		return nil, err
 	}
 
 	// Project: AGENTS.md marker block (idempotent).
@@ -71,7 +100,10 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 		return nil, fmt.Errorf("failed to read AGENTS.md: %w", err)
 	}
 	content := string(existing)
-	if !ampBlockAlreadyPresent(content) {
+	// only what this install wrote: ox init stages these paths, so naming an
+	// untouched AGENTS.md would stage the person's own edits
+	var written []string
+	if !primeInstructionPresent(content) {
 		var newContent string
 		if content == "" {
 			newContent = ampPrimeBlock + "\n"
@@ -81,6 +113,7 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 		if err := fileutil.AtomicWriteBytesInRoot(root, "AGENTS.md", []byte(newContent), 0644); err != nil {
 			return nil, fmt.Errorf("failed to write AGENTS.md: %w", err)
 		}
+		written = append(written, agentsPath)
 	}
 
 	// User-global: ox-bridge.ts plugin. Installed once per machine
@@ -88,21 +121,34 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 	// system plugin dir for every session, so we don't need (and
 	// shouldn't) drop a plugin file into each repo. userBridgePluginPath
 	// decides where that dir is.
-	bridgePath, err := userBridgePluginPath()
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve plugin path: %w", err)
-	}
-	if err := os.MkdirAll(filepath.Dir(bridgePath), 0755); err != nil {
-		return nil, fmt.Errorf("failed to create plugin dir: %w", err)
-	}
-	if err := fileutil.AtomicWriteBytes(bridgePath, oxBridgePluginSrc, 0644); err != nil {
-		return nil, fmt.Errorf("failed to write ox-bridge plugin: %w", err)
+	if ours {
+		if err := fileutil.AtomicWriteBytes(bridgePath, oxBridgePluginSrc, 0644); err != nil {
+			return nil, fmt.Errorf("failed to write ox-bridge plugin: %w", err)
+		}
+		written = append(written, bridgePath)
+	} else {
+		log.Printf("INFO: left unrecognized ox-bridge plugin in place path=%s", bridgePath)
 	}
 
 	return &adapterprotocol.InstallHooksResponse{
 		Installed:    true,
-		FilesWritten: []string{agentsPath, bridgePath},
+		FilesWritten: written,
 	}, nil
+}
+
+// mayWriteBridgePlugin reports whether install-hooks may write the plugin: there
+// is none yet, or the one there is unmodified and shipped by ox. Every install
+// route comes through here, including repairs of unrelated findings, so this is
+// what keeps a coworker's edit or a newer ox's plugin from being replaced.
+func mayWriteBridgePlugin(path string) (bool, error) {
+	src, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("failed to read the installed ox-bridge plugin: %w", err)
+	}
+	return shippedBridgePlugin(src), nil
 }
 
 func handleCheckHooks(p adapterprotocol.HookParams) (*adapterprotocol.CheckHooksResponse, error) {
@@ -121,10 +167,14 @@ func handleCheckHooks(p adapterprotocol.HookParams) (*adapterprotocol.CheckHooks
 		return &adapterprotocol.CheckHooksResponse{Installed: false, Scope: p.Scope}, nil
 	}
 
+	content := string(data)
 	return &adapterprotocol.CheckHooksResponse{
-		Installed: ampBlockAlreadyPresent(string(data)),
+		// both halves: without the plugin Amp primes but no session is recorded
+		Installed: primeInstructionPresent(content) && bridgePluginInstalled(),
 		Scope:     p.Scope,
 		HookFiles: []string{agentsPath},
+		// uninstall removes Amp's own block even where Amp is not ready
+		HasOwnedHooks: ampBlockAlreadyPresent(content),
 	}, nil
 }
 
@@ -172,6 +222,17 @@ func handleUninstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.Uninst
 		Uninstalled:   true,
 		FilesModified: []string{agentsPath},
 	}, nil
+}
+
+// bridgePluginInstalled reports whether the ox-bridge plugin is a file where Amp
+// loads it. diagnoseBridgePlugin explains why when it is not.
+func bridgePluginInstalled() bool {
+	path, err := userBridgePluginPath()
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }
 
 func resolveAgentsMDPath(repoRoot string) string {

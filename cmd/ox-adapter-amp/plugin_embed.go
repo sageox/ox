@@ -4,16 +4,51 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 //go:embed plugin/ox-bridge.ts
 var oxBridgePluginSrc []byte
 
 const bridgePluginFile = "ox-bridge.ts"
+
+// shippedBridgePluginDigests lists the SHA-256 of every ox-bridge.ts ox has
+// shipped, oldest first, ending with the embedded one. An installed file that
+// matches an earlier entry is ox's own and safe to replace. Anything else is a
+// coworker's edit or a newer ox's plugin, which this binary cannot tell apart,
+// so install-hooks never overwrites it.
+//
+// Append on every change to ox-bridge.ts and never remove an entry: installs of
+// a dropped version would stop being refreshed. A test enforces the last entry.
+var shippedBridgePluginDigests = []string{
+	"e43f61fe8a4af6234399b8279108a181e01bc990b8b625fe8268649b748188ed",
+	"4b5be62fe653d34fb44614eab4df1fed3f0a2e3f875b21aa5fec9d7cb6837b1e",
+	"008f37af3f64834853e126ca82072ef602d96494bb8228ad8f1d735b963aeedc",
+	"7c6ad887b696b91c7fc441f07a6db27640f12ce516ae90b0731eeff58ebf5425",
+	"77df0834d022922b3b4c2001825e92cee6cd33adf0111f47b0824d93ffa10a68",
+	"de7b092ff25e515b93269ccf8d715be5056ba952b68de7dd17be390f7317242d",
+	"52c679363723c6e1874516352a944ec250a2def77ae6d5efe3b41e8481906776",
+}
+
+// bridgePluginDigest hashes src with LF line endings: before .gitattributes
+// pinned the plugin to LF, an ox built from a Windows checkout installed it with
+// CRLF, and line endings alone are not an edit worth keeping.
+func bridgePluginDigest(src []byte) string {
+	sum := sha256.Sum256(bytes.ReplaceAll(src, []byte("\r\n"), []byte("\n")))
+	return hex.EncodeToString(sum[:])
+}
+
+// shippedBridgePlugin reports whether src is a plugin ox shipped, unmodified.
+func shippedBridgePlugin(src []byte) bool {
+	return slices.Contains(shippedBridgePluginDigests, bridgePluginDigest(src))
+}
 
 // userBridgePluginPath returns where Amp loads the bridge plugin from: the
 // system plugin dir, $XDG_CONFIG_HOME/amp/plugins/ox-bridge.ts when

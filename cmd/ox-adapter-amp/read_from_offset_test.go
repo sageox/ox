@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -75,6 +76,12 @@ func TestAmpIdleStopBoundsOnlyItsThread(t *testing.T) {
 		entries, next, err := readAmpFromOffset(path, 0)
 		if (err != nil) != tc.wantErr || len(entries) != tc.count || next != int64(tc.next) {
 			t.Fatalf("%+v: got %d entries, next=%d, err=%v", tc, len(entries), next, err)
+		}
+		// ox keeps another project's turns out by where each one lies
+		for _, e := range entries {
+			if e.Start == nil || e.End <= *e.Start {
+				t.Fatalf("%+v: entry without a position: %+v", tc, e)
+			}
 		}
 	}
 }
@@ -195,7 +202,7 @@ func TestResumeExact_FromZeroMatchesFullRead(t *testing.T) {
 		t.Fatalf("offset-0 read returned %d entries, full read returned %d", len(got), len(full))
 	}
 	for i := range full {
-		if got[i] != full[i] {
+		if !reflect.DeepEqual(got[i], full[i]) {
 			t.Fatalf("entry %d differs: got %+v, want %+v", i, got[i], full[i])
 		}
 	}
@@ -247,7 +254,7 @@ func TestResumeExact_MidTranscriptReturnsExactTail(t *testing.T) {
 	}
 	want := full[len(full)-len(got):]
 	for i := range want {
-		if got[i] != want[i] {
+		if !reflect.DeepEqual(got[i], want[i]) {
 			t.Fatalf("entry %d is not the tail of the full read: got %+v, want %+v", i, got[i], want[i])
 		}
 	}

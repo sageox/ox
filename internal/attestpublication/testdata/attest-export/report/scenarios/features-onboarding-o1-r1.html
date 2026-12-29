@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Attest run run_screens_export · Codes are checked</title>
+<style>:root {
+  --fg: #1d1d1f;
+  --fg-muted: #6e6e73;
+  --bg: #fbfbfd;
+  --rule: #d2d2d7;
+  --pass: #2d6a4f;
+  --fail: #b91c1c;
+  --warn: #b45309;
+  --code-bg: #f5f5f7;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--fg);
+  background: var(--bg);
+}
+* { box-sizing: border-box; }
+body { max-width: 1100px; margin: 32px auto; padding: 0 24px; }
+header { border-bottom: 1px solid var(--rule); padding-bottom: 16px; margin-bottom: 24px; }
+h1 { font-size: 22px; font-weight: 600; margin: 0 0 4px; letter-spacing: -0.01em; }
+h2 { font-size: 16px; font-weight: 600; margin: 24px 0 12px; }
+h3 { font-size: 13px; font-weight: 600; margin: 16px 0 8px; color: var(--fg-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+h4 { font-size: 13px; font-weight: 600; margin: 12px 0 6px; }
+.subtle { color: var(--fg-muted); font-size: 12px; }
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px 32px; margin-top: 16px; }
+.metric { display: flex; flex-direction: column; gap: 2px; }
+.metric .v { font-size: 18px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.metric .l { color: var(--fg-muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; }
+.badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 500; letter-spacing: 0.02em; vertical-align: middle; }
+.badge.pass { background: rgba(45, 106, 79, 0.12); color: var(--pass); }
+.badge.fail { background: rgba(185, 28, 28, 0.10); color: var(--fail); }
+.badge.warn { background: rgba(180, 83, 9, 0.10); color: var(--warn); }
+.badge.muted { background: var(--code-bg); color: var(--fg-muted); }
+.device-differences { margin: 6px 0; font-size: 13px; }
+.device-differences ul { margin: 4px 0 0; padding-left: 20px; }
+details { border: 1px solid var(--rule); border-radius: 6px; margin-bottom: 6px; }
+details > summary { cursor: pointer; padding: 8px 12px; user-select: none; list-style: none; display: flex; align-items: center; gap: 12px; }
+details > summary::-webkit-details-marker { display: none; }
+details > summary::before { content: "›"; color: var(--fg-muted); transition: transform .12s; display: inline-block; width: 12px; }
+details[open] > summary::before { transform: rotate(90deg); }
+details > .body { padding: 0 12px 12px; border-top: 1px solid var(--rule); }
+.row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.row .grow { flex: 1; min-width: 200px; font-variant-numeric: tabular-nums; }
+.row .meta { color: var(--fg-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+/* Feature → Rule → Scenario hierarchy (mirrors Gherkin). Feature + Rule are
+   lightweight headings — NOT collapsible boxes — so the report reads as an
+   outline, not nested cards. Only scenarios are collapsible <details>. */
+.feature-block { margin: 24px 0; }
+.feature-title { font-size: 18px; font-weight: 600; margin: 0 0 4px; letter-spacing: -0.01em; text-transform: none; color: var(--fg); }
+.feature-title .feature-path { font-weight: 400; }
+.feature-title .feature-path code { font-size: 12px; color: var(--fg-muted); }
+.rule-title { font-size: 13px; font-weight: 600; margin: 16px 0 6px; color: var(--fg-muted); text-transform: none; letter-spacing: 0; }
+.scenario-list { margin: 0 0 8px; }
+.scenario > summary .grow { flex: 1; min-width: 0; font-weight: 500; word-break: break-word; }
+.scenario > summary .meta { color: var(--fg-muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.api-status.ok { color: var(--pass); }
+.api-status.warn { color: var(--warn); }
+.api-status.err { color: var(--fail); }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 8px 0; font-size: 13px; }
+.kv dt { color: var(--fg-muted); }
+.kv dd { margin: 0; font-variant-numeric: tabular-nums; word-break: break-word; }
+pre { background: var(--code-bg); border-radius: 4px; padding: 8px 12px; font-size: 12px; line-height: 1.5; overflow-x: auto; white-space: pre-wrap; word-break: break-word; margin: 8px 0; }
+code { background: var(--code-bg); padding: 1px 4px; border-radius: 3px; font-size: 12px; }
+img.screenshot { max-width: 100%; border: 1px solid var(--rule); border-radius: 4px; margin: 8px 0; display: block; }
+pre.tui-screen { background: #0b0b0e; color: #e8e8ec; border: 1px solid var(--rule); white-space: pre; overflow-x: auto; word-break: normal; line-height: 1.4; }
+/* Sub-action timeline: compact, one row per dispatched action. */
+.subaction-list { list-style: none; margin: 4px 0; padding: 0; border-left: 2px solid var(--rule); }
+.subaction-row { padding: 2px 0 2px 10px; margin-left: 4px; }
+.subaction-head { display: grid; grid-template-columns: 14px 1fr auto; align-items: baseline; gap: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.subaction-glyph { font-weight: 600; }
+.subaction-glyph.ok { color: var(--ok, #1a7f37); }
+.subaction-glyph.fail { color: var(--err, #cf222e); }
+.subaction-row.fail .subaction-label { font-weight: 600; }
+.subaction-meta { color: var(--fg-muted); font-size: 12px; }
+.subaction-cache { margin-left: 8px; padding: 0 4px; border: 1px solid var(--rule); border-radius: 3px; }
+.subaction-llm { margin-right: 8px; padding: 0 4px; border: 1px solid var(--rule); border-radius: 3px; font-size: 11px; color: var(--fg-muted); }
+.subaction-prompt { margin: 2px 0; font-size: 12px; }
+.subaction-file { margin: 2px 0 8px; font-size: 12px; color: var(--fg-muted); }
+.subaction-file.gap { color: var(--fail); }
+.subaction-meta .api-status { margin-left: 8px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.subaction-error { color: var(--err, #cf222e); font-size: 12px; margin: 4px 0; white-space: pre-wrap; word-break: break-word; }
+.subaction-api { margin: 2px 0; font-size: 12px; }
+.subaction-bytes { color: var(--fg-muted); margin-left: 8px; font-variant-numeric: tabular-nums; }
+.subaction-detail { padding: 4px 0 4px 22px; }
+img.subaction-shot { max-width: 420px; }
+.empty { color: var(--fg-muted); font-style: italic; padding: 24px 0; text-align: center; }
+.no-artifact { color: var(--fg-muted); font-size: 12px; font-style: italic; }
+.step-list { border-top: 1px solid var(--rule); margin: 8px 0; }
+.step-list > details { border: none; border-bottom: 1px solid var(--rule); border-radius: 0; margin: 0; }
+.step-list > details > summary {
+  display: grid;
+  grid-template-columns: 16px 44px 1fr 80px auto;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 10px;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+.step-list > details > summary::before { width: 12px; }
+.step-list .seq { color: var(--fg-muted); }
+.step-list .action-title { font-size: 13px; word-break: break-word; }
+.step-list > details.fail-row > summary .action-title { color: var(--fail); font-weight: 500; }
+.step-list .dur { text-align: right; }
+.step-list .hint { color: var(--fg-muted); font-size: 11px; padding-left: 8px; }
+.step-list > details > .body { padding: 12px 16px 16px; border-top: 1px solid var(--rule); background: rgba(0,0,0,0.015); }
+.step-list > details.no-artifact-row > .body { padding: 8px 16px; }
+.step-list > details.orphan > summary { color: var(--warn); }
+.alert { background: rgba(185, 28, 28, 0.06); border: 1px solid rgba(185, 28, 28, 0.2); border-radius: 4px; padding: 10px 14px; margin: 8px 0 16px; font-size: 13px; }
+.alert .l { color: var(--fail); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; font-size: 11px; margin-bottom: 4px; display: block; }
+.alert.alert-warn { background: rgba(180, 83, 9, 0.06); border-color: rgba(180, 83, 9, 0.24); }
+.alert.alert-warn .l { color: var(--warn); }
+.alert.alert-info { background: var(--code-bg); border-color: var(--rule); }
+.alert.alert-info .l { color: var(--fg-muted); }
+.checks { list-style: none; margin: 8px 0 16px; padding: 0; font-size: 13px; }
+.check { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; }
+.check-mark { flex: none; width: 1em; font-weight: 700; font-variant-numeric: tabular-nums; }
+.check.pass .check-mark { color: var(--pass); }
+.check.fail .check-mark { color: var(--fail); }
+.check-body { min-width: 0; display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; }
+.check-desc { color: var(--fg); }
+.check.fail .check-desc { color: var(--fail); }
+/* a recorded evidence ref whose scenario is
+   still running is NOT-YET-PULLED, not a failure — muted, never red. */
+.check.pending .check-mark, .check.pending .check-desc { color: var(--fg-muted); }
+.check-desc code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; }
+.check-actual { color: var(--fg-muted); font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; margin-left: 6px; }
+.check-expr { color: var(--fg-muted); font-size: 12px; }
+.check-expr code { font-family: ui-monospace, SFMono-Regular, monospace; }
+.netlog { font-size: 12px; line-height: 1.6; font-family: ui-monospace, SFMono-Regular, monospace; }
+.netlog .req { display: grid; grid-template-columns: 50px 80px 1fr 70px; gap: 8px; padding: 2px 0; }
+.netlog .req .m { color: var(--fg-muted); }
+.netlog .req .s { font-variant-numeric: tabular-nums; text-align: right; }
+.netlog .req .s.s2 { color: var(--pass); }
+.netlog .req .s.s4 { color: var(--warn); }
+.netlog .req .s.s5 { color: var(--fail); }
+.netlog .req .u { word-break: break-all; color: var(--fg); }
+.netlog .req .t { color: var(--fg-muted); text-align: right; }
+.console-line { padding: 2px 0; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; line-height: 1.6; }
+.console-line .level { display: inline-block; min-width: 50px; color: var(--fg-muted); text-transform: uppercase; font-size: 10px; letter-spacing: 0.04em; padding-right: 8px; }
+.console-line.error .level { color: var(--fail); }
+.console-line.warn .level, .console-line.warning .level { color: var(--warn); }
+/* Collapsed log sections inside an artifact body. Lighter chrome than
+   the row-level <details> — these are inline subsections, not rows.
+   Default closed (no open attribute); the user clicks to expand. */
+.log-section, .repro { border: none; border-top: 1px solid var(--rule); border-radius: 0; margin: 8px 0 0; }
+.log-section > summary, .repro > summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.log-section > summary::before, .repro > summary::before { content: "›"; color: var(--fg-muted); transition: transform .12s; display: inline-block; width: 10px; }
+.log-section[open] > summary::before, .repro[open] > summary::before { transform: rotate(90deg); }
+.log-section .log-section-label { letter-spacing: 0.01em; }
+.log-section > .log-section-body, .repro > .log-section-body { padding: 4px 0 8px 18px; border-top: none; }
+.gherkin-list { border-top: 1px solid var(--rule); margin: 8px 0; }
+.gherkin-list > details { border: none; border-bottom: 1px solid var(--rule); border-radius: 0; margin: 0; }
+.gherkin-list > details > summary {
+  display: grid;
+  grid-template-columns: 16px 56px 1fr auto auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  font-size: 14px;
+}
+.gherkin-list > details > summary::before { width: 12px; }
+.gherkin-list .gherkin-phase { color: var(--fg-muted); font-size: 12px; font-weight: 500; text-transform: uppercase; letter-spacing: 0.04em; }
+/* v12 step-text-cell wraps .gherkin-text + optional .step-source so
+   they share the 1fr grid column (otherwise step-source pushed onto a
+   second row and doubled the row height). */
+.gherkin-list .gherkin-step-text { min-width: 0; }
+.gherkin-list .gherkin-text { font-weight: 400; }
+.gherkin-list > details.fail-row > summary .gherkin-step-text .gherkin-text { color: var(--fail); font-weight: 500; }
+.gherkin-list .step-source { color: var(--fg-muted); font-size: 12px; font-family: var(--mono); margin-left: 8px; white-space: nowrap; }
+.gherkin-list .step-source::before { content: "·"; margin-right: 6px; opacity: 0.6; }
+.gherkin-list .step-source em { color: var(--fg-muted); font-style: normal; opacity: 0.7; }
+.gherkin-list > details.fail-row > summary .gherkin-text { color: var(--fail); font-weight: 500; }
+.gherkin-list > details.blocked-row > summary { color: var(--fg-muted); }
+.gherkin-list > details.running-row > summary .gherkin-text { color: var(--warn); font-weight: 500; }
+.gherkin-list > details > .body { padding: 12px 16px 16px; border-top: 1px solid var(--rule); background: rgba(0,0,0,0.02); }
+.step-list.nested { border-top: none; margin: 0; }
+.step-list.nested > details { background: var(--bg); }
+.subproc-list > details { border: 1px solid var(--rule); border-radius: 4px; margin-bottom: 4px; }
+.subproc-list > details > summary { display: flex; align-items: center; gap: 12px; padding: 6px 10px; font-size: 13px; }
+.subproc-list > details.fail { border-color: rgba(185, 28, 28, 0.35); }
+.subproc-list > details > summary code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; flex: 0 0 auto; }
+.subproc-list .subproc-dur { color: var(--fg-muted); font-variant-numeric: tabular-nums; font-size: 12px; margin-left: auto; }
+/* Terminal block: stdout + stderr (red) + cmd prompt rendered together
+   inside a single dark <pre>, instead of three labelled sub-blocks.
+   max-height keeps a 100-line npm install from blowing up the report;
+   reviewers scroll inside the block. white-space: pre-wrap so long log
+   lines (no spaces) wrap rather than triggering a horizontal scrollbar. */
+pre.terminal {
+  background: #0b0b0e;
+  color: #e8e8ec;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  padding: 10px 12px;
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  max-height: 480px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+pre.terminal .prompt { color: #5ac8fa; user-select: none; }
+pre.terminal .cmd { color: #fbfbfd; }
+pre.terminal .stderr { color: #ff6b6b; }
+/* Divider between separately-buffered stdout and stderr streams. The
+   runner has no chunk-level interleave timestamps, so we render stdout
+   first then stderr — this divider is the explicit signal that the
+   order is renderer convention, not a chronological transcript. Muted
+   color so it reads as structural metadata, not output content. */
+pre.terminal .stream-divider { color: #6e6e73; user-select: none; font-size: 11px; }
+pre.terminal .exit-line { color: #6e6e73; font-size: 11px; }
+pre.terminal .exit-line.fail { color: #ff6b6b; }
+/* Multi-persona: header line + per-step actor prefix. Calm/muted — the
+   personas are orientation metadata, not the primary content. Only emitted
+   for scenarios with >1 persona (single-persona output is unchanged). */
+.persona-header { margin: 8px 0 0; font-size: 13px; color: var(--fg-muted); }
+.persona-header .persona-label { font-weight: 600; }
+.persona-header .persona-entry code { font-size: 12px; }
+.step-persona { color: var(--fg-muted); font-size: 12px; font-weight: 600; margin-right: 4px; }</style>
+</head>
+<body>
+
+<header>
+<h1>Scenario: Codes are checked <span class="badge pass">PASSED</span></h1>
+<div class="subtle">Attest run run_screens_export <span class="badge pass">PASSED</span> · started 2026-10-20T00:00:00.000Z · <a href="../index.html">run page</a></div>
+<dl class="kv"><dt>Feature</dt><dd>Onboarding <code>features/onboarding.feature</code></dd><dt>Outcome</dt><dd>passed <span class="subtle">(caller-asserted, ADR-003)</span></dd><dt>Session</dt><dd>completed</dd><dt>Network</dt><dd>no restriction declared, and the backend enforced none</dd><dt>Engine</dt><dd><code>@sageox/attest 1.0.0</code> · corpus <code>sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc</code> under <code>acceptance/</code></dd></dl>
+</header>
+
+<dl class="kv">
+<dt>Session id</dt><dd><code>sid_violet</code></dd>
+<dt>Created</dt><dd>2026-10-20T00:00:00.000Z</dd>
+<dt>Ended</dt><dd>2026-10-20T00:00:00.000Z</dd>
+<dt>Duration</dt><dd>0 ms</dd>
+<dt>LLM cost</dt><dd>$0.00 · 1 verbs · no LLM activity</dd>
+</dl>
+<h3>Gherkin steps</h3>
+<div class="gherkin-list">
+<details class="gherkin-row">
+  <summary>
+    <span class="gherkin-phase">When</span>
+    <span class="gherkin-step-text"><span class="gherkin-text">Violet enters 654321</span><span class="step-source" title="The business action or verification file that defines this step">via business-actions/onboarding.md <em>[action]</em></span></span>
+    <span class="badge pass">PASS</span>
+    <span class="dur">0 ms</span>
+    <span class="hint">1 verb call</span>
+  </summary>
+  <div class="body"><div class="step-list nested"><details>
+  <summary>
+    <span class="seq">001</span>
+    <span class="action-title">onboarding/act</span>
+    <span class="dur">0 ms</span>
+    <span class="hint">📎 0 · <code>onboarding/act</code></span>
+  </summary>
+  <div class="body"><details class="subactions">
+  <summary><span class="log-section-label">Sub-actions (1)</span></summary>
+  <ol class="subaction-list"><li class="subaction-row ok"><div class="subaction-head"><span class="subaction-glyph ok">✓</span><span class="subaction-label">Type the code</span><span class="subaction-meta"><span class="subaction-dur">0ms</span><span class="subaction-cache">MISS</span></span></div><div class="subaction-detail"><p class="subaction-file"><code>screenshot</code> → <a href="../../scenarios/features-onboarding-o1-r1/violet/web/001-act.png"><code>violet/web/001-act.png</code></a> <span class="subtle">16 B · not a readable PNG</span></p></div></li></ol>
+</details>
+<details class="repro">
+  <summary><span class="log-section-label">Driver API call</span></summary>
+  <div class="log-section-body"><dl class="kv"><dt>Method</dt><dd>web</dd><dt>Endpoint</dt><dd><code>onboarding/act</code></dd><dt>Status</dt><dd><span class="api-status ok">passed</span></dd></dl></div>
+</details></div>
+</details></div></div>
+</details>
+
+</div>
+<h3>Session captures</h3>
+<div class="step-list session-captures">
+<details class="standalone-bundle">
+  <summary>
+    <span class="seq">—</span>
+    <span class="action-title">session capture · <span class="subtle">violet</span></span>
+    <span class="dur"></span>
+    <span class="hint">📎 1</span>
+  </summary>
+  <div class="body"><h4>Evidence</h4>
+<ul class="checks evidence-refs"><li class="check pass"><span class="check-mark">✓</span><span class="check-body"><span class="check-desc">landed with the session — recorded by no operation<span class="check-actual">→ <a href="../../scenarios/features-onboarding-o1-r1/violet/web/001-act.png"><code>violet/web/001-act.png</code></a> <span class="subtle">16 B · linked (the report renders no panel for this capture)</span></span></span></span></li></ul></div>
+</details>
+</div>
+<footer class="subtle">Generated by @sageox/attest 0.5.1</footer>
+</body>
+</html>

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -78,17 +79,21 @@ func TestMurmur_PostHogPrivacyAndReplay(t *testing.T) {
 	}
 }
 
-// Failure prevented: a failed outbox write emits an event, or either successful
-// delivery path omits its event; a failed sender must preserve command success.
+// Failure prevented: a failed outbox write emits an event, an event precedes
+// the durable write, or either delivery path omits its event; a failed sender
+// must preserve command success. A running daemon is told to publish, never
+// handed the only copy over one-way IPC.
 func TestMurmur_PostHogCaptureAfterDelivery(t *testing.T) {
 	for _, mode := range []string{"outbox", "IPC", "write fails", "capture fails"} {
 		t.Run(mode, func(t *testing.T) {
 			captured := captureUsageForTest(t, nil)
-			var delivered chan daemon.MurmurPayload
+			notified := make(chan struct{}, 1)
 			var svc *testutil.MockService
 			if mode == "IPC" {
-				delivered = make(chan daemon.MurmurPayload, 1)
-				svc = &testutil.MockService{PublishMurmurFunc: func(p daemon.MurmurPayload) { delivered <- p }}
+				svc = &testutil.MockService{
+					PublishMurmurFunc: func(daemon.MurmurPayload) { t.Error("the note must not travel only over one-way IPC") },
+					MurmurQueuedFunc:  func() { notified <- struct{}{} },
+				}
 			}
 			startSyncTestDaemon(t, svc)
 			root, err := os.Getwd()
@@ -102,26 +107,21 @@ func TestMurmur_PostHogCaptureAfterDelivery(t *testing.T) {
 			t.Setenv(config.EnvProjectRoot, root)
 			t.Setenv("SAGEOX_DAEMON", "false")
 			t.Setenv("SAGEOX_AGENT_ID", "")
-			var handedOff daemon.MurmurPayload
 			baseCapture := capturePostHogUsage
 			capturePostHogUsage = func(event string, props map[string]any, opts telemetry.CaptureOpts) {
-				if mode == "IPC" {
-					select {
-					case handedOff = <-delivered:
-					case <-time.After(time.Second):
-						t.Fatal("capture happened before IPC hand-off")
-					}
-				} else {
-					files, err := os.ReadDir(daemon.MurmurOutboxDir(target))
-					require.NoError(t, err, "capture must follow the outbox write")
-					require.Len(t, files, 1)
-				}
+				files, err := os.ReadDir(daemon.MurmurOutboxDir(target))
+				require.NoError(t, err, "capture must follow the outbox write")
+				require.Len(t, files, 1)
 				baseCapture(event, props, opts)
 			}
 			if mode == "write fails" {
+				// Block the checkout queue and the pending queue it falls back to.
 				outbox := daemon.MurmurOutboxDir(target)
-				require.NoError(t, os.MkdirAll(filepath.Dir(outbox), 0o700))
 				require.NoError(t, os.WriteFile(outbox, []byte("blocked"), 0o600))
+				stateHome := filepath.Join(t.TempDir(), "state")
+				require.NoError(t, os.WriteFile(stateHome, []byte("blocked"), 0o600))
+				t.Setenv("OX_XDG_ENABLE", "1")
+				t.Setenv("XDG_STATE_HOME", stateHome)
 			}
 			if mode == "capture fails" {
 				capturePostHogUsage = func(string, map[string]any, telemetry.CaptureOpts) { panic("sender failed") }
@@ -142,18 +142,26 @@ func TestMurmur_PostHogCaptureAfterDelivery(t *testing.T) {
 				return
 			}
 			require.Len(t, *captured, 1)
-			var payload daemon.MurmurPayload
 			if mode == "IPC" {
-				payload = handedOff
-				assert.NoDirExists(t, daemon.MurmurOutboxDir(target))
+				select {
+				case <-notified:
+				case <-time.After(time.Second):
+					t.Fatal("a running daemon must be told a murmur is queued")
+				}
+				assert.Contains(t, out.String(), "Murmur published")
 			} else {
-				files, err := os.ReadDir(daemon.MurmurOutboxDir(target))
-				require.NoError(t, err)
-				require.Len(t, files, 1)
-				raw, err := os.ReadFile(filepath.Join(daemon.MurmurOutboxDir(target), files[0].Name()))
-				require.NoError(t, err)
-				require.NoError(t, json.Unmarshal(raw, &payload))
+				assert.Contains(t, out.String(), "next daemon sync")
 			}
+			entries, err := daemon.ReadOutboxMurmurs(target)
+			require.NoError(t, err)
+			require.Len(t, entries, 1)
+			files, err := os.ReadDir(daemon.MurmurOutboxDir(target))
+			require.NoError(t, err)
+			require.Len(t, files, 1)
+			var payload daemon.MurmurPayload
+			raw, err := os.ReadFile(filepath.Join(daemon.MurmurOutboxDir(target), files[0].Name()))
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(raw, &payload))
 			var m ledger.MurmurFile
 			require.NoError(t, json.Unmarshal(payload.MurmurJSON, &m))
 			assert.Equal(t, m.ID, (*captured)[0].Props["murmur_id"])
@@ -712,4 +720,57 @@ func TestResolveMurmurFiles(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Failure prevented: `ox murmur delete` reports "not found" for a note that
+// is still queued, or leaves the queued copy for the daemon to publish later.
+func TestMurmurDeleteRemovesQueuedNote(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: shells git")
+	}
+	projectDir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(projectDir, ".sageox"), 0o755))
+	initGitRepo(t, projectDir)
+	ledgerDir := t.TempDir()
+	initGitRepo(t, ledgerDir)
+	require.NoError(t, config.SaveLocalConfig(projectDir, &config.LocalConfig{Ledger: &config.LedgerConfig{Path: ledgerDir}}))
+	t.Setenv(config.EnvProjectRoot, projectDir)
+	t.Setenv("SAGEOX_DAEMON", "false")
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Chdir(projectDir)
+
+	resetMurmurFlags(t)
+	cmd := *murmurCmd
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	require.NoError(t, runMurmur(&cmd, []string{"queued then deleted"}))
+	queued, err := daemon.ReadOutboxMurmurs(ledgerDir)
+	require.NoError(t, err)
+	require.Len(t, queued, 1)
+	id := strings.TrimSuffix(strings.Fields(out.String())[2], ".")
+
+	del := *murmurDeleteCmd
+	out.Reset()
+	del.SetOut(&out)
+	require.NoError(t, runMurmurDelete(&del, []string{id}))
+	assert.Contains(t, out.String(), "Murmur deleted: "+id)
+	queued, err = daemon.ReadOutboxMurmurs(ledgerDir)
+	require.NoError(t, err)
+	assert.Empty(t, queued, "the daemon must find nothing left to publish")
+
+	// Control: a note that exists nowhere is still reported missing.
+	require.ErrorContains(t, runMurmurDelete(&del, []string{id}), "not found")
+
+	// A failed Ledger lookup must not pass for a queue-only delete: the
+	// Ledger copy it could not see would survive a reported deletion.
+	out.Reset()
+	cmd.SetOut(&out)
+	require.NoError(t, runMurmur(&cmd, []string{"lookup fails"}))
+	id = strings.TrimSuffix(strings.Fields(out.String())[2], ".")
+	lookupErr := errors.New("permission denied")
+	err = commitMurmurDeletion(t.Context(), ledgerDir, id, func() (string, error) { return "", lookupErr })
+	require.ErrorIs(t, err, lookupErr)
+	queued, err = daemon.ReadOutboxMurmurs(ledgerDir)
+	require.NoError(t, err)
+	assert.Len(t, queued, 1, "a failed delete leaves the note queued")
 }

@@ -300,7 +300,9 @@ func TestLedgerWriters_QueueBehindRepoLock(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(clonePath, murmur), []byte(`{"content":"wip"}`), 0o644))
 			runGit(t, clonePath, "add", murmur)
 			runGit(t, clonePath, "commit", "--no-verify", "-m", "seed murmur")
-			return func() error { return commitMurmurDeletion(context.Background(), clonePath, murmur, "m1") }
+			return func() error {
+				return commitMurmurDeletion(context.Background(), clonePath, "m1", fixedMurmurPath(murmur))
+			}
 		}},
 		{"session-ID backfill", func(t *testing.T, clonePath, name string) func() error {
 			committedSession(t, clonePath, name)
@@ -431,7 +433,7 @@ func TestLedgerMaintenance_LeavesPlansStagedAndIncludesOtherSessions(t *testing.
 			case "session delete":
 				require.NoError(t, deleteSessionFromLedger(clonePath, deletedName, filepath.Join(clonePath, "sessions", deletedName)))
 			case "murmur deletion":
-				require.NoError(t, commitMurmurDeletion(context.Background(), clonePath, murmur, "m1"))
+				require.NoError(t, commitMurmurDeletion(context.Background(), clonePath, "m1", fixedMurmurPath(murmur)))
 				_, err := runGitCombined(clonePath, "cat-file", "-e", "HEAD:"+murmur)
 				assert.Error(t, err, "the murmur must be deleted from the commit")
 				assert.Equal(t, remoteBefore, runGit(t, barePath, "rev-parse", "HEAD"), "murmur deletion must remain a local commit")
@@ -504,7 +506,7 @@ func TestLedgerMaintenance_PreservesIndexAndWorksAfterRecovery(t *testing.T) {
 				case "session delete":
 					return deleteSessionFromLedger(clonePath, name, filepath.Join(clonePath, "sessions", name))
 				default:
-					return commitMurmurDeletion(context.Background(), clonePath, path, "m1")
+					return commitMurmurDeletion(context.Background(), clonePath, "m1", fixedMurmurPath(path))
 				}
 			}
 
@@ -706,4 +708,9 @@ func TestPushSummary_UnmergedIndexPointsAtDoctor(t *testing.T) {
 
 	require.False(t, out.Success)
 	assert.Contains(t, out.Error, "ox doctor --fix")
+}
+
+// fixedMurmurPath is a murmur lookup that always finds path.
+func fixedMurmurPath(path string) func() (string, error) {
+	return func() (string, error) { return path, nil }
 }
