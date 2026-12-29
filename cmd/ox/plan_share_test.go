@@ -235,7 +235,8 @@ func TestSavePlanArtifacts_RefusesOversizedCompanionBeforeCommit(t *testing.T) {
 	root := newPlanCaptureTestRepo(t)
 	ledger, remote := newSharedLedger(t, root, true)
 	src := filepath.Join(t.TempDir(), "large.html")
-	if err := os.WriteFile(src, []byte(strings.Repeat("a", (8<<20)+1)), 0o600); err != nil {
+	oversized := []byte("<p>" + strings.Repeat(" ", (8<<20)-6) + "</p>")
+	if err := os.WriteFile(src, oversized, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var report planSaveReport

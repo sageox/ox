@@ -1194,6 +1194,9 @@ func runInit() error {
 // test binary.
 var initAutoStartDaemon = autoStartDaemon
 
+// initDaemonReadyPoll is the sleep between daemon health checks after auto-start.
+var initDaemonReadyPoll = 100 * time.Millisecond
+
 // syncMachineWithTeam makes this machine able to reach the team: it saves the
 // git credentials for the project's endpoint, then starts the daemon (or asks
 // the running one) to clone the team context and ledger. The daemon half is
@@ -1238,7 +1241,7 @@ func syncMachineWithTeam(regClient *api.RepoClient, sageoxDir, repoID string, up
 			// not be enough -- the daemon's own timer will sync later.
 			healthy := false
 			for i := 0; i < 20; i++ {
-				time.Sleep(100 * time.Millisecond)
+				time.Sleep(initDaemonReadyPoll)
 				if daemon.IsHealthy() == nil {
 					healthy = true
 					break

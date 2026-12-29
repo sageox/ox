@@ -83,6 +83,10 @@ func runImportBrowserWithOpen(ctx context.Context, dest importDestination, cands
 	return serveImportBrowser(ctx, ln, dest, cands, load, open)
 }
 
+// importBrowserShutdownGrace bounds how long serveImportBrowser waits for
+// in-flight requests to finish before force-closing sockets on shutdown.
+var importBrowserShutdownGrace = 2 * time.Second
+
 // serveImportBrowser owns the supplied loopback listener for the entire review,
 // including startup failures and interrupted requests. Keeping listener ownership
 // here lets the lifecycle be exercised with actual socket closure.
@@ -106,7 +110,7 @@ func serveImportBrowser(ctx context.Context, ln net.Listener, dest importDestina
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 	defer func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), importBrowserShutdownGrace)
 		defer cancel()
 		if err := srv.Shutdown(shutdownCtx); err != nil {
 			_ = srv.Close()

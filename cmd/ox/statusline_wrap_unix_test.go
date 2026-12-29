@@ -114,8 +114,11 @@ func TestRunUnwrapped_DoesNotWaitOnWhatTheCommandLeftBehind(t *testing.T) {
 		{"a plain failure", "echo out; echo err >&2; exit 3", 3},
 	}
 	if testing.Short() {
-		t.Skip("short: waits out the 1s output drain after each command")
+		t.Skip("short: waits out the output drain after each command")
 	}
+	prevDrain := unwrappedDrainGrace
+	unwrappedDrainGrace = 50 * time.Millisecond
+	t.Cleanup(func() { unwrappedDrainGrace = prevDrain })
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr syncBuffer
@@ -143,14 +146,18 @@ func TestRunUnwrapped_DoesNotWaitOnWhatTheCommandLeftBehind(t *testing.T) {
 // in, because the drain timeout had replaced the stop allowance.
 func TestRunUnwrapped_AppKeepsTheGraceToStop(t *testing.T) {
 	if testing.Short() {
-		t.Skip("short: the command takes 2s to stop, by design")
+		t.Skip("short: exercises SIGTERM trap cleanup beyond unwrappedDrainGrace")
 	}
+	prevDrain := unwrappedDrainGrace
+	unwrappedDrainGrace = 50 * time.Millisecond
+	t.Cleanup(func() { unwrappedDrainGrace = prevDrain })
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	// `wait` returns when the signal arrives; the trap then takes two seconds.
+	// `wait` returns when the signal arrives; the trap then takes longer than
+	// unwrappedDrainGrace while staying well under wrapStopGrace.
 	// The shell says "ready" once its handler is installed; ox is told to stop
 	// only then, so the signal always meets the handler.
-	cmd := wrappedCommand(ctx, []string{"sh", "-c", `trap 'sleep 2; echo saved; exit 0' TERM; echo ready; sleep 30 & wait`})
+	cmd := wrappedCommand(ctx, []string{"sh", "-c", `trap 'sleep 0.15; echo saved; exit 0' TERM; echo ready; sleep 30 & wait`})
 	var stdout, stderr syncBuffer
 	go func() {
 		for !strings.Contains(stdout.String(), "ready") {
@@ -164,7 +171,7 @@ func TestRunUnwrapped_AppKeepsTheGraceToStop(t *testing.T) {
 	code, err := runUnwrapped(cmd, &stdout, &stderr)
 	require.NoError(t, err)
 	assert.Equal(t, 0, code, "it exited by itself, after its cleanup")
-	assert.Equal(t, "ready\nsaved\n", stdout.String(), "the two-second cleanup ran to its end")
+	assert.Equal(t, "ready\nsaved\n", stdout.String(), "the cleanup ran to its end past unwrappedDrainGrace")
 }
 
 // TestRunUnwrapped_TerminalOutputStaysATerminal: with only stdin piped, a
@@ -241,6 +248,9 @@ func TestRunUnwrapped_DoesNotWaitOnADestinationThatStoppedReading(t *testing.T) 
 	if testing.Short() {
 		t.Skip("short: waits out the output drain grace twice")
 	}
+	prevDrain := unwrappedDrainGrace
+	unwrappedDrainGrace = 50 * time.Millisecond
+	t.Cleanup(func() { unwrappedDrainGrace = prevDrain })
 	dst := blockedWriter{release: make(chan struct{})}
 	t.Cleanup(func() { close(dst.release) }) // let the stuck copy end with the test
 	var stderr syncBuffer
@@ -279,11 +289,14 @@ func (w *slowWriter) Write(p []byte) (int, error) {
 // command exits, and ox reports success.
 func TestRunUnwrapped_WaitsForASlowReader(t *testing.T) {
 	if testing.Short() {
-		t.Skip("short: the reader takes about 3s by design")
+		t.Skip("short: exercises slow reader beyond unwrappedDrainGrace")
 	}
+	prevDrain := unwrappedDrainGrace
+	unwrappedDrainGrace = 50 * time.Millisecond
+	t.Cleanup(func() { unwrappedDrainGrace = prevDrain })
 	// 200 KiB exits the command at once (it fits the pipe plus one read); the
-	// reader then takes well over the one-second grace to take it all.
-	dst := &slowWriter{delay: 400 * time.Millisecond}
+	// reader then takes well over unwrappedDrainGrace to take it all.
+	dst := &slowWriter{delay: 25 * time.Millisecond}
 	var stderr syncBuffer
 	code, err := runUnwrapped(wrappedCommand(context.Background(), []string{"sh", "-c", "head -c 204800 /dev/zero"}), dst, &stderr)
 	require.NoError(t, err)

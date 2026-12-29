@@ -712,9 +712,14 @@ func TestPushLedger_LockHeldByAnotherProcessIsNamed(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "held\n", line, "the subprocess must hold the lock before the push starts")
 
+	prevGateTimeout := pushLedgerGateTimeout
+	pushLedgerGateTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { pushLedgerGateTimeout = prevGateTimeout })
+
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	err = pushLedger(ctx, clonePath)
+	pushLedgerGateTimeout = prevGateTimeout
 	require.NoError(t, stdin.Close(), "release the subprocess lock")
 	require.NoError(t, holder.Wait())
 

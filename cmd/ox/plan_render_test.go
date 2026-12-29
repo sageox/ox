@@ -225,7 +225,10 @@ func TestRenderFresh_LocalExportAllowsOversizedCompanion(t *testing.T) {
 	t.Chdir(t.TempDir()) // outside any git repo: capture disabled
 
 	srcDir, outDir := t.TempDir(), t.TempDir()
-	large := strings.Repeat("a", (8<<20)+1)
+	// Use whitespace-padded HTML so the file exceeds the 8 MiB companion cap
+	// without creating an 8 MiB unbroken token that triggers NFA backtracking
+	// in secretguard regexes.
+	large := "<p>" + strings.Repeat(" ", (8<<20)-6) + "</p>"
 	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "timeline.html"), []byte(large), 0o600))
 	planPath := filepath.Join(srcDir, "plan.md")
 	require.NoError(t, os.WriteFile(planPath, []byte("# Local Export\n\nSee [timeline](timeline.html).\n"), 0o600))
@@ -248,7 +251,8 @@ func TestRenderFresh_SavedRenderOmitsOversizedCompanionCard(t *testing.T) {
 
 	srcDir, outDir := t.TempDir(), t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "overview.html"), []byte("<p>overview</p>"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "timeline.html"), []byte(strings.Repeat("a", (8<<20)+1)), 0o600))
+	oversized := []byte("<p>" + strings.Repeat(" ", (8<<20)-6) + "</p>")
+	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "timeline.html"), oversized, 0o600))
 	planPath := filepath.Join(srcDir, "plan.md")
 	require.NoError(t, os.WriteFile(planPath, []byte("# Captured Render\n\n[overview](overview.html) [timeline](timeline.html)\n"), 0o600))
 	outPath := filepath.Join(outDir, "render.html")
@@ -294,7 +298,8 @@ func TestRenderFresh_FailedExportFallsBackToSavedPlan(t *testing.T) {
 
 	srcDir, outDir := t.TempDir(), t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "overview.html"), []byte("<p>overview</p>"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "timeline.html"), []byte(strings.Repeat("a", (8<<20)+1)), 0o600))
+	oversized := []byte("<p>" + strings.Repeat(" ", (8<<20)-6) + "</p>")
+	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "timeline.html"), oversized, 0o600))
 	planPath := filepath.Join(srcDir, "plan.md")
 	require.NoError(t, os.WriteFile(planPath, []byte("# Fallback Render\n\n[overview](overview.html) [timeline](timeline.html)\n"), 0o600))
 	missingOut := filepath.Join(outDir, "missing-dir", "render.html")
