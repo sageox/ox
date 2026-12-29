@@ -124,3 +124,30 @@ test('text from the Ledger cannot close an attribute', async () => {
   // a state names a class only through STATE_TAG, never as Ledger text
   pins('host-controls.ts', ['data-status="\' + esc(row.status)', 'rev-rail-tag \' + STATE_TAG[row.state]']);
 });
+
+// Failure prevented: the controls stay dark on a light host, or set their
+// labels in mono instead of the host's body face.
+test('the controls follow the host theme and use its body face', () => {
+  pins('host.css', [
+    'html[data-theme="light"]{--rev-d-bg:#ffffff', // a light host gets the light ramp…
+    '@media (prefers-color-scheme:light){html:not([data-theme]){', // …and an unthemed one follows the OS
+    '.rev-bar,.rev-pop,.rev-orphans,.rev-hint,.rev-rail,.rev-original,.rev-offline-bar,.rev-toast,.rev-sync{--rev-bg:var(--bg, var(--rev-d-bg))', // host tokens resolve on controls so body-scoped colors win
+    'color(from var(--rev-sage) srgb-linear clamp(0, (0.1791 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 100000000, 1)', // exact WCAG relative-luminance fallback
+    '@supports (color:contrast-color(red))', // native contrast-color() where supported
+    '--rev-font:var(--font-sans, Inter, system-ui, sans-serif)',
+  ]);
+  assert.doesNotMatch(src('host.css'), /monospace|Spline Sans Mono/);
+
+  // Verify the exact srgb-linear WCAG relative-luminance formula meets >= 4.5:1
+  // contrast for light defaults, dark defaults, and midtone host overrides
+  // (including #888, #767676, and #b65741 which sat in the old OKLCH band).
+  const lin = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const rgb = (h) => [1, 3, 5].map((i) => lin(parseInt(h.slice(i, i + 2), 16) / 255));
+  const lum = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const cr = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  for (const hex of ['#3d643b', '#836726', '#644f1e', '#99c693', '#d9b654', '#c6a23c', '#888888', '#767676', '#b65741']) {
+    const y = lum(rgb(hex));
+    const fg = Math.min(1, Math.max(0, (0.1791 - y) * 100000000));
+    assert.ok(cr(y, fg) >= 4.5, `${hex} contrast ${cr(y, fg).toFixed(2)} < 4.5`);
+  }
+});
