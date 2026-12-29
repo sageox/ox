@@ -178,7 +178,7 @@ func setDirectCloneBudgets(t *testing.T, fixed, backstop time.Duration) {
 	prevFixed, prevBackstop := directTeamContextCloneTimeout, directLedgerCloneTimeout
 	prevSample, prevPrint := directCloneSampleEvery, checkoutProgressEvery
 	directTeamContextCloneTimeout, directLedgerCloneTimeout = fixed, backstop
-	directCloneSampleEvery, checkoutProgressEvery = 20*time.Millisecond, 150*time.Millisecond
+	directCloneSampleEvery, checkoutProgressEvery = 20*time.Millisecond, 50*time.Millisecond
 	t.Cleanup(func() {
 		directTeamContextCloneTimeout, directLedgerCloneTimeout = prevFixed, prevBackstop
 		directCloneSampleEvery, checkoutProgressEvery = prevSample, prevPrint
@@ -243,10 +243,12 @@ func TestDoctorFix_DirectLedgerCloneOutlivesFixedBudget(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real paced Git clone")
 	}
+	const outliveBytes = 64 << 10
+	const outlivePace = 160 << 10 // ~400ms download, well past the 150ms fixed budget
 	for _, repair := range directLedgerRepairs() {
 		t.Run(repair.name, func(t *testing.T) {
-			setDirectCloneBudgets(t, 400*time.Millisecond, 2*time.Minute)
-			ledgerURL := servePacedGitRepo(t, directFixtureBytes, directPace, 0)
+			setDirectCloneBudgets(t, 150*time.Millisecond, 2*time.Minute)
+			ledgerURL := servePacedGitRepo(t, outliveBytes, outlivePace, 0)
 			root := setupDirectCloneProject(t, ledgerURL)
 
 			var result checkResult
@@ -263,7 +265,7 @@ func TestDoctorFix_DirectLedgerCloneOutlivesFixedBudget(t *testing.T) {
 			assert.Contains(t, output, "Downloading: ", "a long direct clone must show how much has arrived")
 			size, err := exec.Command("git", "-C", ledgerPath, "cat-file", "-s", "HEAD:sessions/history.bin").Output()
 			require.NoError(t, err, "the Ledger's history must have arrived in full")
-			require.Equal(t, fmt.Sprint(directFixtureBytes), strings.TrimSpace(string(size)))
+			require.Equal(t, fmt.Sprint(outliveBytes), strings.TrimSpace(string(size)))
 		})
 	}
 }
@@ -474,8 +476,8 @@ func TestDoctorFix_DirectLedgerCloneStallIsAborted(t *testing.T) {
 	// reads this after its -c flags, but it only shortens the window: curl
 	// checks speed at all only because doctor passes http.lowSpeedLimit.
 	t.Setenv("GIT_HTTP_LOW_SPEED_TIME", "1")
-	// the pack stops after directStallBytes and the connection stays open
-	ledgerURL := servePacedGitRepo(t, directFixtureBytes, directPace, directStallBytes)
+	// the pack stops after directWaitBytes and the connection stays open
+	ledgerURL := servePacedGitRepo(t, directFixtureBytes, directPace, directWaitBytes)
 	root := setupDirectCloneProject(t, ledgerURL)
 
 	var result checkResult

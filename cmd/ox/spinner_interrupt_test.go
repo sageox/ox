@@ -115,7 +115,9 @@ func TestSpinnerCLIInterrupt(t *testing.T) {
 			UserInfo: auth.UserInfo{UserID: "test-user", Email: "test@example.com"},
 		}))
 		require.NoError(t, gitserver.SaveCredentialsForEndpoint(server.URL, gitserver.GitCredentials{
-			Token: "test-git", ExpiresAt: time.Now().Add(time.Hour),
+			Token:           "test-git",
+			ExpiresAt:       time.Now().Add(time.Hour),
+			BearerTokenHash: gitserver.BearerTokenFingerprint("test-access"),
 		}))
 		authPath, err := auth.GetAuthFilePath()
 		require.NoError(t, err)

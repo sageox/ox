@@ -241,6 +241,7 @@ func runManualPublishingSessionCaptureTest(t *testing.T, fixture agentSessionFix
 		})
 		manager := agentwork.NewSessionWatcherManager(slog.Default())
 		manager.SetHomeDirForTest(os.Getenv("HOME"))
+		manager.SetPollIntervalForTest(20 * time.Millisecond)
 		t.Cleanup(func() {
 			select {
 			case <-blocking.release:
