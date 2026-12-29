@@ -342,7 +342,10 @@ func TestMigrateLedgerCredentials_StampFailureDoesNotFail(t *testing.T) {
 // or a sign-out leaves the account's address behind. Each case interrupts
 // after every individual write, then runs again and expects the finished state.
 func TestStampAuthor_FinishesAfterAnInterruptionAtEveryStep(t *testing.T) {
+	t.Parallel()
 	oldAuthor := [2]string{"Old Rip", "agt_old@ai-coworker.invalid"}
+	emptyRepo := t.TempDir()
+	require.NoError(t, exec.Command("git", "-C", emptyRepo, "init", "--quiet").Run())
 	for _, tc := range []struct {
 		name    string
 		before  [2]string
@@ -357,39 +360,44 @@ func TestStampAuthor_FinishesAfterAnInterruptionAtEveryStep(t *testing.T) {
 		{"ledger: replacing its own stamp", accountAuthor, stampOf(accountAuthor), coworkerAuthor, false},
 		{"ledger: removing its stamp", accountAuthor, stampOf(accountAuthor), [2]string{}, false},
 	} {
-		for failAt := 1; ; failAt++ {
-			dir := t.TempDir()
-			require.NoError(t, exec.Command("git", "-C", dir, "init", "--quiet").Run())
-			setLocalIdentity(t, dir, tc.before, tc.stamp)
-			stamp := func() error {
-				if tc.project {
-					return StampProjectAuthor(dir, tc.author[0], tc.author[1])
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			baseDir := t.TempDir()
+			require.NoError(t, os.CopyFS(baseDir, os.DirFS(emptyRepo)))
+			setLocalIdentity(t, baseDir, tc.before, tc.stamp)
+			for failAt := 1; ; failAt++ {
+				dir := t.TempDir()
+				require.NoError(t, os.CopyFS(dir, os.DirFS(baseDir)))
+				stamp := func() error {
+					if tc.project {
+						return StampProjectAuthor(dir, tc.author[0], tc.author[1])
+					}
+					return stampAuthor(dir, tc.author[0], tc.author[1], true)
 				}
-				return stampAuthor(dir, tc.author[0], tc.author[1], true)
-			}
 
-			writes := 0
-			failConfigWrite = func() error {
-				if writes++; writes == failAt {
-					return errors.New("interrupted")
+				writes := 0
+				failConfigWriteByRepo.Store(dir, func() error {
+					if writes++; writes == failAt {
+						return errors.New("interrupted")
+					}
+					return nil
+				})
+				interrupted := stamp() != nil
+				failConfigWriteByRepo.Delete(dir)
+				require.NoError(t, stamp(), "%s, interrupted at write %d", tc.name, failAt)
+
+				assert.Equal(t, tc.author, localIdentity(t, dir), "%s, interrupted at write %d", tc.name, failAt)
+				got, err := readGitConfigLocal(dir, authorStampKey)
+				require.NoError(t, err)
+				want := ""
+				if tc.author != [2]string{} {
+					want = stampOf(tc.author)
 				}
-				return nil
+				assert.Equal(t, want, got, "%s, interrupted at write %d", tc.name, failAt)
+				if !interrupted {
+					break // failAt is past the last write: every step has been interrupted
+				}
 			}
-			interrupted := stamp() != nil
-			failConfigWrite = nil
-			require.NoError(t, stamp(), "%s, interrupted at write %d", tc.name, failAt)
-
-			assert.Equal(t, tc.author, localIdentity(t, dir), "%s, interrupted at write %d", tc.name, failAt)
-			got, err := readGitConfigLocal(dir, authorStampKey)
-			require.NoError(t, err)
-			want := ""
-			if tc.author != [2]string{} {
-				want = stampOf(tc.author)
-			}
-			assert.Equal(t, want, got, "%s, interrupted at write %d", tc.name, failAt)
-			if !interrupted {
-				break // failAt is past the last write: every step has been interrupted
-			}
-		}
+		})
 	}
 }

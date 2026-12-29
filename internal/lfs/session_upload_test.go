@@ -686,14 +686,26 @@ func writePointerForContent(t *testing.T, sessionDir, filename string, content [
 	require.NoError(t, err)
 }
 
+var (
+	bundledSessionRulesOnce sync.Once
+	bundledSessionRules     *secretguard.RuleSet
+	bundledSessionRulesErr  error
+)
+
 // Production refreshes upstream; package tests use the identical bundled rules
 // without making the test result depend on a network service.
 func useBundledSessionRules(t *testing.T) {
 	t.Helper()
-	data, err := os.ReadFile("../secretguard/gitleaks.toml")
-	require.NoError(t, err)
-	rules, err := secretguard.NewRules(data)
-	require.NoError(t, err)
+	bundledSessionRulesOnce.Do(func() {
+		data, err := os.ReadFile("../secretguard/gitleaks.toml")
+		if err != nil {
+			bundledSessionRulesErr = err
+			return
+		}
+		bundledSessionRules, bundledSessionRulesErr = secretguard.NewRules(data)
+	})
+	require.NoError(t, bundledSessionRulesErr)
+	rules := bundledSessionRules
 	original := currentSessionRules
 	currentSessionRules = func(context.Context) (*secretguard.RuleSet, error) { return rules, nil }
 	t.Cleanup(func() { currentSessionRules = original })

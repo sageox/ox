@@ -257,10 +257,20 @@ const (
 // newInvWorld lays out a git repository and every kind of place a session can
 // stand in, and starts a hook-mode Claude Code recording on a transcript in
 // Claude's own project folder.
-func newInvWorld(t *testing.T, tag string, mode startMode, prefix prefixKind) *invWorld {
+func newInvWorld(t *testing.T, tag string, mode startMode, prefix prefixKind, logs *invLogSink) *invWorld {
 	t.Helper()
-	buildRealClaudeAdapter(t)
-	projectRoot, _ := createTestSessionProject(t)
+	var projectRoot string
+	if logs == nil {
+		buildRealClaudeAdapter(t)
+		logs = captureLogsAsJSON(t)
+		projectRoot, _ = createTestSessionProject(t)
+	} else {
+		projectRoot = t.TempDir()
+		sageoxDir := filepath.Join(projectRoot, ".sageox")
+		require.NoError(t, os.MkdirAll(sageoxDir, 0755))
+		configContent := `{"config_version":"2","repo_id":"inv-repo-` + tag + `"}`
+		require.NoError(t, os.WriteFile(filepath.Join(sageoxDir, "config.json"), []byte(configContent), 0644))
+	}
 	home, err := os.UserHomeDir()
 	require.NoError(t, err)
 	repo, err := filepath.EvalSymlinks(projectRoot)
@@ -321,7 +331,7 @@ func newInvWorld(t *testing.T, tag string, mode startMode, prefix prefixKind) *i
 	w := &invWorld{
 		t: t, ctx: t.Context(), projectRoot: projectRoot, repo: repo, home: home,
 		transcript: filepath.Join(bucket, invNativeID+".jsonl"), places: places,
-		agentID: "OxCapInv", logs: captureLogsAsJSON(t), tag: tag, gone: map[string]bool{}, mode: mode,
+		agentID: "OxCapInv", logs: logs, tag: tag, gone: map[string]bool{}, mode: mode,
 	}
 
 	// what the conversation held before this recording began
@@ -1094,25 +1104,34 @@ func TestCaptureConservesEveryTurnOverRandomSessions(t *testing.T) {
 	if testing.Short() {
 		t.Log("short: 3 seeds")
 	}
+	buildRealClaudeAdapter(t)
+	sharedHome := t.TempDir()
+	t.Setenv("OX_XDG_ENABLE", "1")
+	t.Setenv("HOME", sharedHome)
+	t.Setenv("XDG_CACHE_HOME", sharedHome)
+	logs := captureLogsAsJSON(t)
 	cov := newInvCoverage()
 	seeds := invSeeds(t)
-	for _, seed := range seeds {
-		t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
-			r := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
-			mode := startMode(r.IntN(2))
-			prefix := prefixKind(r.IntN(3))
-			w := newInvWorld(t, strconv.FormatUint(seed, 16), mode, prefix)
-			if seed < 1000 { // only the fixed seeds count, so coverage cannot depend on luck
-				w.cov = cov
-			}
-			w.trace = append(w.trace, fmt.Sprintf("seed=%d (replay: OX_CAPTURE_SEED=%d) start=%v prefix=%v", seed, seed, mode, prefix))
-			screenshotLeft := true
-			for range 36 {
-				w.step(r, pickOp(r), &screenshotLeft)
-			}
-			w.drain()
-		})
-	}
+	t.Run("seeds", func(t *testing.T) {
+		for _, seed := range seeds {
+			t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
+				t.Parallel()
+				r := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
+				mode := startMode(r.IntN(2))
+				prefix := prefixKind(r.IntN(3))
+				w := newInvWorld(t, strconv.FormatUint(seed, 16), mode, prefix, logs)
+				if seed < 1000 { // only the fixed seeds count, so coverage cannot depend on luck
+					w.cov = cov
+				}
+				w.trace = append(w.trace, fmt.Sprintf("seed=%d (replay: OX_CAPTURE_SEED=%d) start=%v prefix=%v", seed, seed, mode, prefix))
+				screenshotLeft := true
+				for range 36 {
+					w.step(r, pickOp(r), &screenshotLeft)
+				}
+				w.drain()
+			})
+		}
+	})
 	if len(seeds) > 3 && !t.Failed() {
 		cov.require(t)
 	}
@@ -1278,9 +1297,16 @@ func TestCaptureEdgeInputs(t *testing.T) {
 			w.hookAct()
 		}},
 	}
+	buildRealClaudeAdapter(t)
+	sharedHome := t.TempDir()
+	t.Setenv("OX_XDG_ENABLE", "1")
+	t.Setenv("HOME", sharedHome)
+	t.Setenv("XDG_CACHE_HOME", sharedHome)
+	logs := captureLogsAsJSON(t)
 	for i, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			w := newInvWorld(t, fmt.Sprintf("edge%d", i), tt.mode, tt.prefix)
+			t.Parallel()
+			w := newInvWorld(t, fmt.Sprintf("edge%d", i), tt.mode, tt.prefix, logs)
 			w.trace = append(w.trace, fmt.Sprintf("start=%v prefix=%v", tt.mode, tt.prefix))
 			tt.script(w)
 			w.drain()

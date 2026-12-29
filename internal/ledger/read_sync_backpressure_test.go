@@ -72,10 +72,12 @@ func newRefusingReadFixture(t *testing.T, content []byte, refusals int, status i
 // server that asked for a second, so the object loses the race for the
 // server's bound again and is skipped although nothing is wrong with it.
 func TestReadSyncLFSRefusedDownloadWaitsForRetryAfter(t *testing.T) {
+	t.Parallel()
 	const path = "sessions/refused/session.md"
 	content := []byte("content the server refused once for load\n")
 	for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
 			f, attempts := newRefusingReadFixture(t, content, 1, status, "1")
 			commitReadLFSPointer(t, f, path, content)
 
@@ -92,6 +94,7 @@ func TestReadSyncLFSRefusedDownloadWaitsForRetryAfter(t *testing.T) {
 // request, so an object refused three times for load alone — about 600ms of
 // refusals — is abandoned and left a stub.
 func TestReadSyncLFSRefusalsDoNotSpendTheObjectsAttempts(t *testing.T) {
+	t.Parallel()
 	const path = "sessions/refused-often/session.md"
 	content := []byte("content served after more refusals than attempts\n")
 	const refusals = readRequestAttempts + 1
@@ -132,7 +135,9 @@ func TestReadSyncLFSRetryAfterIsBounded(t *testing.T) {
 			// Use a 50ms fallback backoff here so malformed/zero Retry-After
 			// cases clearly exceed request/scheduling overhead and fail if the
 			// fallback wait is skipped, while keeping total test time ~300ms.
+			prevBackoff := readRequestBackoff
 			readRequestBackoff = 50 * time.Millisecond
+			t.Cleanup(func() { readRequestBackoff = prevBackoff })
 			commitReadLFSPointer(t, f, path, content)
 			ctx := context.Background()
 			if tc.budget != 0 {
@@ -160,6 +165,7 @@ func TestReadSyncLFSRetryAfterIsBounded(t *testing.T) {
 // into "interrupted" instead of being skipped and named like any other object
 // that could not be served.
 func TestReadSyncLFSPersistentRefusalEndsWhenItsWindowCloses(t *testing.T) {
+	t.Parallel()
 	const path = "sessions/always-refused/session.md"
 	content := []byte("content the server never has room for\n")
 	f, attempts := newRefusingReadFixture(t, content, math.MaxInt, http.StatusServiceUnavailable, "1")
@@ -191,6 +197,7 @@ func TestReadSyncLFSPersistentRefusalEndsWhenItsWindowCloses(t *testing.T) {
 // as long as the sync runs; and once the server has room again, a client that
 // narrowed never widens.
 func TestReadSyncLFSConcurrencyFollowsTheServersBound(t *testing.T) {
+	t.Parallel()
 	const bound = 2
 	const objects = 80
 	contents := make(map[string][]byte, objects)

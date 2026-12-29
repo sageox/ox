@@ -382,6 +382,7 @@ func TestAutostashRecoveryPreservesData(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: git stash conflicts")
 	}
+	t.Parallel()
 	const base = `{"title":"","keep":"yes"}`
 	const upstream = `{"title":"Ready","keep":"yes","id":9007199254740993,"nested":{"a":1,"b":2},"cloud_only":true}`
 	const local = `{"nested":{"b":2,"a":1},"id":9007199254740993,"keep":"yes","title":"Ready","local_only":true}`
@@ -419,6 +420,7 @@ func TestAutostashRecoveryPreservesData(t *testing.T) {
 		{name: "missing conflict blob", local: local, missingBlob: true, wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			repo := t.TempDir()
 			gitInRepo(t, repo, "init", "-b", "main")
 			if tc.style != "" {
@@ -666,6 +668,7 @@ func TestAutostashRecoveryMergesBookkeepingCounters(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: git stash conflicts")
 	}
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		base string
@@ -966,6 +969,7 @@ func TestResolveAutostashConflicts_PlanSaveFilesKeepTheLocalCopy(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: git stash conflicts")
 	}
+	t.Parallel()
 	for _, tc := range []struct {
 		name, path string
 		deny       []string

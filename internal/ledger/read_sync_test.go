@@ -2,7 +2,10 @@ package ledger
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
@@ -10,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,6 +27,84 @@ import (
 const readRepoID = "repo_01936d5a-0000-7abc-8def-0123456789ab"
 
 const readTestToken = "oxt_test_1ljPfr"
+
+var (
+	sharedReadServer  *httptest.Server
+	sharedReadRoutes  sync.Map
+	sharedReadSeq     atomic.Uint64
+	sharedGitExecPath string
+)
+
+// initSharedReadServer starts one package-wide TLS test server and installs its
+// CA cert, credential helper, default HTTP transport, and short retry backoff
+// once in TestMain so individual read-sync fixtures can run with t.Parallel().
+func initSharedReadServer() func() {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		const prefix = "/api/v1/cli/repos/"
+		if strings.HasPrefix(r.URL.Path, prefix) {
+			rest := strings.TrimPrefix(r.URL.Path, prefix)
+			if repoID, _, ok := strings.Cut(rest, "/"); ok {
+				if h, ok := sharedReadRoutes.Load(repoID); ok {
+					h.(http.Handler).ServeHTTP(w, r)
+					return
+				}
+			}
+		}
+		http.NotFound(w, r)
+	}))
+	sharedReadServer = server
+
+	tmpDir, err := os.MkdirTemp("", "ox-ledger-read-tls-*")
+	if err != nil {
+		panic(err)
+	}
+	cert := filepath.Join(tmpDir, "ca.pem")
+	if err := os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
+		panic(err)
+	}
+
+	origPath := os.Getenv("PATH")
+	if gitPath, err := exec.LookPath("git"); err == nil {
+		bin := filepath.Join(tmpDir, "bin")
+		if err := os.Mkdir(bin, 0700); err != nil {
+			panic(err)
+		}
+		quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
+		if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec "+quote(gitPath)+" -c "+quote("http.sslCAInfo="+cert)+" \"$@\"\n"), 0700); err != nil {
+			panic(err)
+		}
+		_ = os.Setenv("PATH", bin+string(os.PathListSeparator)+origPath)
+		if out, err := exec.Command(gitPath, "--exec-path").Output(); err == nil {
+			sharedGitExecPath = strings.TrimSpace(string(out))
+		}
+	}
+
+	_ = os.Setenv("SAGEOX_ENDPOINT", server.URL)
+	_ = os.Setenv("SAGEOX_TOKEN", readTestToken)
+
+	oldHelper := gitserver.DefaultHelperCommand()
+	gitserver.SetHelperCommand(`!f() { printf 'username=ox\npassword=%s\n\n' "$SAGEOX_TOKEN"; }; f`)
+
+	prevTransport := http.DefaultTransport
+	transport := prevTransport.(*http.Transport).Clone()
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	http.DefaultTransport = transport
+
+	prevBackoff := readRequestBackoff
+	readRequestBackoff = 5 * time.Millisecond
+
+	return func() {
+		readRequestBackoff = prevBackoff
+		transport.CloseIdleConnections()
+		http.DefaultTransport = prevTransport
+		gitserver.SetHelperCommand(oldHelper)
+		_ = os.Setenv("PATH", origPath)
+		server.Close()
+		_ = os.RemoveAll(tmpDir)
+	}
+}
 
 type readFixture struct {
 	opts   ReadSyncOptions
@@ -64,8 +146,13 @@ func newReadFixture(t *testing.T, lfsHandler ...http.HandlerFunc) *readFixture {
 	readTestGit(t, root, "clone", "--bare", f.source, f.bare)
 	readTestGit(t, f.bare, "config", "uploadpack.allowFilter", "true")
 	readTestGit(t, f.bare, "config", "uploadpack.allowAnySHA1InWant", "true")
-	backend := &cgi.Handler{Path: filepath.Join(readTestGit(t, root, "--exec-path"), "git-http-backend"), Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1"}}
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	execPath := sharedGitExecPath
+	if execPath == "" {
+		execPath = readTestGit(t, root, "--exec-path")
+	}
+	repoID := fmt.Sprintf("repo_01936d5a-%04x-7abc-8def-0123456789ab", sharedReadSeq.Add(1))
+	backend := &cgi.Handler{Path: filepath.Join(execPath, "git-http-backend"), Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1"}}
+	sharedReadRoutes.Store(repoID, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, p, ok := r.BasicAuth()
 		if f.denied.Load() || !ok || u != "ox" || p != readTestToken {
 			w.Header().Set("WWW-Authenticate", `Basic realm="ledger"`)
@@ -81,28 +168,12 @@ func newReadFixture(t *testing.T, lfsHandler ...http.HandlerFunc) *readFixture {
 			w.WriteHeader(403)
 			return
 		}
-		r.URL.Path = strings.TrimPrefix(r.URL.Path, "/api/v1/cli/repos/"+readRepoID)
+		r.URL.Path = strings.TrimPrefix(r.URL.Path, "/api/v1/cli/repos/"+repoID)
 		backend.ServeHTTP(w, r)
 	}))
-	t.Cleanup(server.Close)
-	f.server = server
-	cert := filepath.Join(root, "ca.pem")
-	require.NoError(t, os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600))
-	// Add only this fixture CA at Git's invocation boundary; production TLS
-	// validation and transport policy still run unchanged.
-	git, err := exec.LookPath("git")
-	require.NoError(t, err)
-	bin := filepath.Join(root, "bin")
-	require.NoError(t, os.Mkdir(bin, 0700))
-	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec "+quote(git)+" -c "+quote("http.sslCAInfo="+cert)+" \"$@\"\n"), 0700))
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("SAGEOX_ENDPOINT", server.URL)
-	t.Setenv("SAGEOX_TOKEN", readTestToken)
-	old := gitserver.DefaultHelperCommand()
-	gitserver.SetHelperCommand(`!f() { printf 'username=ox\npassword=%s\n\n' "$SAGEOX_TOKEN"; }; f`)
-	t.Cleanup(func() { gitserver.SetHelperCommand(old) })
-	f.opts = ReadSyncOptions{RepoID: readRepoID, Endpoint: server.URL, ReadURL: server.URL + "/api/v1/cli/repos/" + readRepoID + "/ledger.git", Path: filepath.Join(root, "checkout")}
+	t.Cleanup(func() { sharedReadRoutes.Delete(repoID) })
+	f.server = sharedReadServer
+	f.opts = ReadSyncOptions{RepoID: repoID, Endpoint: sharedReadServer.URL, ReadURL: sharedReadServer.URL + "/api/v1/cli/repos/" + repoID + "/ledger.git", Path: filepath.Join(root, "checkout")}
 	return f
 }
 
@@ -153,6 +224,7 @@ func TestReadSyncNativeLifecycle(t *testing.T) {
 // Failure prevented: refreshing a narrow shallow cache reports full coverage
 // while plans or older commits remain missing, or a valid empty tree is denied.
 func TestReadSyncShallowUpgradeAndEmptyContent(t *testing.T) {
+	t.Parallel()
 	f := newReadFixture(t)
 	ctx := context.Background()
 	readTestGit(t, f.source, "commit", "--allow-empty", "-m", "second")
@@ -183,6 +255,7 @@ func TestReadSyncShallowUpgradeAndEmptyContent(t *testing.T) {
 // Failure prevented: ignored sessions/plans disappear when an upstream checkout
 // introduces the same path; local history and all local files remain owned.
 func TestReadSyncPreservesIgnoredFiles(t *testing.T) {
+	t.Parallel()
 	f := newReadFixture(t)
 	ctx := context.Background()
 	require.True(t, ReadSync(ctx, f.opts).Ready)
@@ -200,6 +273,7 @@ func TestReadSyncPreservesIgnoredFiles(t *testing.T) {
 // Failure prevented: killing mutation leaves an old receipt trusted, or local
 // verification renews freshness for a revision never observed from the server.
 func TestReadSyncRecoveryAndReaderLock(t *testing.T) {
+	t.Parallel()
 	f := newReadFixture(t)
 	ctx := context.Background()
 	first := ReadSync(ctx, f.opts)
@@ -240,6 +314,7 @@ func TestReadSyncRecoveryAndReaderLock(t *testing.T) {
 // claim progress they never made, or an existing reader's receipt can be used
 // for another repo/credential context.
 func TestReadSyncColdFailureAndIdentityIsolation(t *testing.T) {
+	t.Parallel()
 	f := newReadFixture(t)
 	f.denied.Store(true)
 	result := ReadSync(context.Background(), f.opts)
@@ -268,6 +343,7 @@ func TestReadSyncColdFailureAndIdentityIsolation(t *testing.T) {
 // Failure prevented: local hydration is mistaken for dirty content, or a raw
 // pointer is advertised as complete data; bytes must verify independently.
 func TestReadSyncLocalHydrationEvidence(t *testing.T) {
+	t.Parallel()
 	f := newReadFixture(t)
 	ctx := context.Background()
 	require.True(t, ReadSync(ctx, f.opts).Ready)
