@@ -129,19 +129,38 @@ func TestInit_ValidEndpoint(t *testing.T) {
 func TestShutdown_HungCollectorEndsWithCaller(t *testing.T) {
 	resetGlobals()
 	t.Cleanup(resetGlobals)
+	received := make(chan struct{})
 	release := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	var once sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		once.Do(func() { close(received) })
+		<-release
+	}))
 	t.Cleanup(server.Close)
 	t.Cleanup(func() { close(release) }) // runs before the server closes
 
 	require.NoError(t, Init(context.Background(), "ox-cli-test", server.URL, nil))
 	StartCommand(context.Background(), "ox test")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	start := time.Now()
-	Shutdown(ctx)
-	require.Less(t, time.Since(start), 2*time.Second, "the caller's deadline, not the 3s flush budget, must end the flush")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		Shutdown(ctx)
+	}()
+	select {
+	case <-received:
+	case <-done:
+		t.Fatal("Shutdown returned without flushing to the collector")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the flush never reached the collector")
+	}
+
+	canceled := time.Now()
+	cancel()
+	<-done
+	require.Less(t, time.Since(canceled), 2*time.Second, "the caller's context, not the 3s flush budget, must end the flush")
 }
 
 // --- H. SetCommandStatus safety ---
