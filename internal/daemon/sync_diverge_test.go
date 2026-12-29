@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -394,6 +395,61 @@ func TestPullTeamContext_ConflictReportsIssue(t *testing.T) {
 		}
 	}
 	assert.True(t, foundDiverged, "should report IssueTypeDiverged for team context conflict")
+}
+
+// A leftover conflict in the generated discussions index clears itself only
+// when the team's own manifest was read and does not opt out (#2385).
+func TestPullTeamContext_DiscussionsIndexConflictFollowsManifest(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: git operations")
+	}
+	const usable = "version 1\ninclude data/\ninclude discussions/\n"
+	for _, tc := range []struct {
+		name, manifest string
+		wantResolved   bool
+	}{
+		{"usable manifest", usable, true},
+		{"manifest opts out", usable + "resolve none discussions/\n", false},
+		{"unusable manifest that opts out", "version 999\ninclude data/\nresolve none discussions/\n", false},
+		{"no manifest", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := filepath.Join(t.TempDir(), "clone")
+			require.NoError(t, os.MkdirAll(repo, 0o755))
+			setupGitRepo(t, repo)
+			index := filepath.Join(repo, "discussions", "INDEX.json")
+			require.NoError(t, os.MkdirAll(filepath.Dir(index), 0o755))
+			require.NoError(t, os.WriteFile(index, []byte("[]\n"), 0o644))
+			if tc.manifest != "" {
+				require.NoError(t, os.MkdirAll(filepath.Join(repo, ".sageox"), 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(repo, ".sageox", "sync.manifest"), []byte(tc.manifest), 0o644))
+				gitCmd(t, repo, "add", "-f", ".sageox/sync.manifest")
+			}
+			gitCmd(t, repo, "add", "discussions")
+			gitCmd(t, repo, "commit", "-m", "base")
+			require.NoError(t, os.WriteFile(index, []byte("[\"local\"]\n"), 0o644))
+			gitCmd(t, repo, "stash", "push", "-m", "autostash")
+			require.NoError(t, os.WriteFile(index, []byte("[\"upstream\"]\n"), 0o644))
+			gitCmd(t, repo, "commit", "-am", "upstream")
+			gitCmd(t, repo, "push", "origin", "HEAD")
+			apply := exec.Command("git", "stash", "apply")
+			apply.Dir = repo
+			out, err := apply.CombinedOutput()
+			require.Error(t, err, "fixture must conflict: %s", out)
+
+			_, err = newPullTestScheduler(t, repo).pullTeamContext(context.Background(), repo)
+
+			after, readErr := os.ReadFile(index)
+			require.NoError(t, readErr)
+			if tc.wantResolved {
+				require.NoError(t, err)
+				assert.Equal(t, "[\"upstream\"]\n", string(after))
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, string(after), "<<<<<<<", "the conflict must be left for a person")
+		})
+	}
 }
 
 // Upstream deletes one discussion and adds another whose files differ only in

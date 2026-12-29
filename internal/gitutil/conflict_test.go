@@ -1038,13 +1038,18 @@ func TestResolveAutostashConflicts_DiscussionsIndexTakesUpstream(t *testing.T) {
 	for _, tc := range []struct {
 		name, path  string
 		interrupted bool
+		callerSkips bool
 		deny        []string
+		crlf        bool
 		edit        bool
 		wantError   bool
 	}{
 		{name: "conflict left by a finished pull", path: index},
 		{name: "conflict raised by an interrupted pull", path: index, interrupted: true},
+		{name: "a checkout that converts line endings", path: index, crlf: true},
 		{name: "a hand edit after the conflict", path: index, edit: true, wantError: true},
+		{name: "a hand edit in a checkout that converts line endings", path: index, crlf: true, edit: true, wantError: true},
+		{name: "a caller that has not read the manifest", path: index, callerSkips: true, wantError: true},
 		{name: "the team manifest opts out", path: index, deny: []string{"discussions/"}, wantError: true},
 		{name: "a conversation file is never a side to pick", path: "discussions/a/summary.md", wantError: true},
 		{name: "an index in a conversation folder is not the generated one", path: "discussions/a/INDEX.json", wantError: true},
@@ -1055,6 +1060,9 @@ func TestResolveAutostashConflicts_DiscussionsIndexTakesUpstream(t *testing.T) {
 			path := filepath.Join(repo, filepath.FromSlash(tc.path))
 			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 			require.NoError(t, os.WriteFile(path, []byte("[]\n"), 0o644))
+			if tc.crlf {
+				gitInRepo(t, repo, "config", "core.autocrlf", "true")
+			}
 			gitInRepo(t, repo, "add", ".")
 			gitInRepo(t, repo, "commit", "-m", "base")
 			require.NoError(t, os.WriteFile(path, []byte("[\"local\"]\n"), 0o644))
@@ -1076,14 +1084,17 @@ func TestResolveAutostashConflicts_DiscussionsIndexTakesUpstream(t *testing.T) {
 				require.NoError(t, os.WriteFile(path, append(data, []byte("hand edit\n")...), 0o644))
 			}
 
-			// The team manifest's default: discussions/ is not an auto path.
-			resolved, err := ResolveAutostashConflicts(context.Background(), repo, []string{"data/"}, tc.deny)
+			safe := []string{"data/", DiscussionsIndexPath}
+			if tc.callerSkips {
+				safe = []string{"data/"}
+			}
+			resolved, err := ResolveAutostashConflicts(context.Background(), repo, safe, tc.deny)
 
 			unmerged := gitInRepo(t, repo, "diff", "--name-only", "--diff-filter=U")
 			if tc.wantError {
 				require.ErrorContains(t, err, "manual resolution")
 				assert.False(t, resolved)
-				assert.Equal(t, tc.path, unmerged)
+				assert.Contains(t, unmerged, tc.path) // git may add a line-ending warning
 				return
 			}
 			require.NoError(t, err)

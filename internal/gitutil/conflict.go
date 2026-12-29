@@ -521,7 +521,8 @@ func runPlumbing(ctx context.Context, repoPath string, stdin []byte, extraEnv []
 // mechanical rather than a choice between two authors' content. For a file
 // `ox plan save` writes (isPlanSaveFile) it keeps the stash's local copy, as a
 // rebase of data/ keeps the local commit. For the generated discussions index
-// it takes upstream's copy. Deletions, other paths, active git
+// it takes upstream's copy, but only for a caller whose safePrefixes name
+// DiscussionsIndexPath itself. Deletions, other paths, active git
 // operations, and edits made after the conflict are always refused.
 // The caller must hold WithRepoLock. No commits are made or stashes removed.
 func ResolveAutostashConflicts(ctx context.Context, repoPath string, safePrefixes, denyPrefixes []string) (bool, error) {
@@ -563,9 +564,9 @@ func ResolveAutostashConflicts(ctx context.Context, repoPath string, safePrefixe
 		planFile := isPlanSaveFile(path)
 		sessionMeta := len(parts) == 3 && parts[0] == "sessions" && parts[2] == "meta.json"
 		allowed := (planFile || sessionMeta) && matchesSafePrefix(path, safePrefixes, denyPrefixes)
-		if path == discussionsIndexPath {
-			// Manifests can't mark discussions/ auto, so only a deny applies.
-			allowed = !matchesSafePrefix(path, denyPrefixes, nil)
+		if path == DiscussionsIndexPath {
+			// Any deny wins, even one shorter than the exact path.
+			allowed = slices.Contains(safePrefixes, path) && !matchesSafePrefix(path, denyPrefixes, nil)
 		}
 		if !allowed || !stages[1] || !stages[2] || !stages[3] {
 			return false, fmt.Errorf("unresolved conflict in %s requires manual resolution", path)
@@ -585,7 +586,7 @@ func ResolveAutostashConflicts(ctx context.Context, repoPath string, safePrefixe
 			}
 		}
 		merged := raw[3] // stage 3 is the stash: the local, uncommitted copy
-		if path == discussionsIndexPath {
+		if path == DiscussionsIndexPath {
 			merged = raw[2] // stage 2 is HEAD: the copy just pulled
 		} else if !planFile {
 			if merged, err = mergeSessionMetaConflict(path, raw); err != nil {
@@ -601,6 +602,7 @@ func ResolveAutostashConflicts(ctx context.Context, repoPath string, safePrefixe
 		if err != nil {
 			return false, err
 		}
+		// Line endings are ignored: the checkout may convert them (core.autocrlf).
 		// Reproduce git's stash conflict before replacing it. Otherwise a human's
 		// edits outside the markers could be lost by rebuilding from index stages.
 		cmd := commandContext(ctx, "git", "-C", repoPath, "merge-file", "-p",
@@ -608,7 +610,7 @@ func ResolveAutostashConflicts(ctx context.Context, repoPath string, safePrefixe
 		expected, mergeErr := cmd.Output()
 		var exitErr *exec.ExitError
 		// An earlier pass may have written the repair but failed to stage it.
-		if !bytes.Equal(original, merged) && (!errors.As(mergeErr, &exitErr) || exitErr.ExitCode() < 1 || exitErr.ExitCode() > 127 || !bytes.Equal(original, expected)) {
+		if !bytes.Equal(original, merged) && (!errors.As(mergeErr, &exitErr) || exitErr.ExitCode() < 1 || exitErr.ExitCode() > 127 || !bytes.Equal(toLF(original), toLF(expected))) {
 			return false, fmt.Errorf("conflict in %s has additional edits or is not an autostash conflict; manual resolution required", path)
 		}
 		repairs = append(repairs, repair{path, original, merged, info.Mode().Perm()})
@@ -679,10 +681,16 @@ func mergeSessionMetaConflict(path string, raw [4][]byte) ([]byte, error) {
 	return append(merged, '\n'), nil
 }
 
-// discussionsIndexPath is the one file under discussions/ that is generated.
+// DiscussionsIndexPath is the one file under discussions/ that is generated.
 // The cloud pipeline rewrites it from the conversation folders and ox only
-// reads it, so upstream's copy always replaces a local one.
-const discussionsIndexPath = "discussions/INDEX.json"
+// reads it, so upstream's copy can replace a local one. A caller must pass it
+// to ResolveAutostashConflicts explicitly, and only after reading the team's
+// manifest: `resolve none discussions/` there opts out.
+const DiscussionsIndexPath = "discussions/INDEX.json"
+
+func toLF(data []byte) []byte {
+	return bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+}
 
 // isPlanSaveFile reports whether path is a file `ox plan save` rewrites in a
 // plan dir. events.jsonl is merge=union and review records are immutable, so

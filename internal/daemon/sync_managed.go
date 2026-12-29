@@ -83,6 +83,10 @@ type ManagedRepoPullOpts struct {
 	// `resolve auto data/` for files under data/proprietary/.
 	ResolveRules []manifest.ResolveRule
 
+	// ResolveDiscussionsIndex lets an autostash conflict in the generated
+	// discussions index take upstream's copy, unless ResolveRules deny it.
+	ResolveDiscussionsIndex bool
+
 	// LLMResolver, when non-nil, is called as the third tier of the
 	// pull-cycle conflict resolver: union (pre-flight via merge=union)
 	// + accept-theirs (post-fail) didn't fully resolve, so escalate to
@@ -329,6 +333,9 @@ func (s *SyncScheduler) pullManagedRepo(ctx context.Context, opts ManagedRepoPul
 
 		autoPaths := manifest.AutoResolvePaths(opts.ResolveRules)
 		denyPaths := manifest.AutoResolveDenyPaths(opts.ResolveRules)
+		if opts.ResolveDiscussionsIndex {
+			autoPaths = append(autoPaths, gitutil.DiscussionsIndexPath)
+		}
 		// Check before dedup: a previous successful pull can leave autostash
 		// conflicts even when the remote and FETCH_HEAD have not changed.
 		recovered, err := gitutil.ResolveAutostashConflicts(ctx, path, autoPaths, denyPaths)

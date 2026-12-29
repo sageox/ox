@@ -701,18 +701,20 @@ func (s *SyncScheduler) pullTeamContextWithCheckout(ctx context.Context, path st
 		// modify/delete instead of following the rename, which suspends sync
 		// the same way until it is resolved. The local edit is kept (in the
 		// worktree and the autostash), never discarded.
-		ImmutablePaths:     true,
-		NoSymlinks:         true,
-		RepoPath:           path,
-		RepoName:           repoName,
-		ProjectRoot:        s.config.ProjectRoot,
-		SyncInterval:       s.config.TeamContextSyncInterval,
-		SkipFetchAgeCheck:  true,
-		ValidateIntegrity:  true,
-		DetectDivergence:   true,
-		ResolveRules:       mCfg.ResolveRules,
-		EnsureKBMergeAttrs: true, // shared kb resilience for team-context wedges
-		Logger:             s.logger,
+		ImmutablePaths:    true,
+		NoSymlinks:        true,
+		RepoPath:          path,
+		RepoName:          repoName,
+		ProjectRoot:       s.config.ProjectRoot,
+		SyncInterval:      s.config.TeamContextSyncInterval,
+		SkipFetchAgeCheck: true,
+		ValidateIntegrity: true,
+		DetectDivergence:  true,
+		ResolveRules:      mCfg.ResolveRules,
+		// Without the team's own rules, an opt-out could go unseen.
+		ResolveDiscussionsIndex: !mCfg.Fallback,
+		EnsureKBMergeAttrs:      true, // shared kb resilience for team-context wedges
+		Logger:                  s.logger,
 	})
 	outcome := teamPullOutcome{PullRan: result.PullRan}
 

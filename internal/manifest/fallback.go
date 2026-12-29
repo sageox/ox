@@ -99,5 +99,6 @@ func FallbackConfigFor(kind RepoKind) *ManifestConfig {
 		SyncIntervalMin: DefaultSyncIntervalMin,
 		GCIntervalDays:  DefaultGCIntervalDays,
 		ResolveRules:    rules,
+		Fallback:        true,
 	}
 }

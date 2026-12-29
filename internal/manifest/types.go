@@ -37,6 +37,10 @@ type ManifestConfig struct {
 	// or DefaultResolveRules when no resolve directives are present.
 	// Most specific prefix wins when multiple rules match a file.
 	ResolveRules []ResolveRule
+
+	// Fallback is true when the manifest was missing or unusable and these are
+	// built-in defaults, so an opt-out the team wrote may not be in them.
+	Fallback bool
 }
 
 const (
