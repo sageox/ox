@@ -607,11 +607,6 @@ func ResolveAutostashConflicts(ctx context.Context, repoPath string, safePrefixe
 		cmd := commandContext(ctx, "git", "-C", repoPath, "merge-file", "-p",
 			"-L", "Updated upstream", "-L", "Stash base", "-L", "Stashed changes", files[2], files[1], files[3])
 		expected, mergeErr := cmd.Output()
-		if crlf, err := checkoutAddsCRLF(ctx, repoPath, path, raw[2]); err != nil {
-			return false, err
-		} else if crlf {
-			expected = toCRLF(expected)
-		}
 		var exitErr *exec.ExitError
 		// An earlier pass may have written the repair but failed to stage it.
 		if !bytes.Equal(original, merged) && (!errors.As(mergeErr, &exitErr) || exitErr.ExitCode() < 1 || exitErr.ExitCode() > 127 || !bytes.Equal(original, expected)) {
@@ -691,20 +686,6 @@ func mergeSessionMetaConflict(path string, raw [4][]byte) ([]byte, error) {
 // to ResolveAutostashConflicts explicitly, and only after reading the team's
 // manifest: `resolve none discussions/` there opts out.
 const DiscussionsIndexPath = "discussions/INDEX.json"
-
-// checkoutAddsCRLF reports whether git writes path to the worktree with CRLF
-// although its stage 2 blob has LF (core.autocrlf or an eol attribute).
-func checkoutAddsCRLF(ctx context.Context, repoPath, path string, blob []byte) (bool, error) {
-	data, err := commandContext(ctx, "git", "-C", repoPath, "cat-file", "--filters", ":2:"+path).Output()
-	if err != nil {
-		return false, fmt.Errorf("read checkout form of %s: %w", path, err)
-	}
-	return !bytes.Equal(data, blob) && bytes.Equal(data, toCRLF(blob)), nil
-}
-
-func toCRLF(data []byte) []byte {
-	return bytes.ReplaceAll(data, []byte("\n"), []byte("\r\n"))
-}
 
 // isPlanSaveFile reports whether path is a file `ox plan save` rewrites in a
 // plan dir. events.jsonl is merge=union and review records are immutable, so

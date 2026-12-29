@@ -336,6 +336,10 @@ func (s *SyncScheduler) pullManagedRepo(ctx context.Context, opts ManagedRepoPul
 		autoPaths := manifest.AutoResolvePaths(opts.ResolveRules)
 		denyPaths := manifest.AutoResolveDenyPaths(opts.ResolveRules)
 		resolveAutostash := func() (bool, error) {
+			// A leftover autostash can hold the opt-out: put it back before asking.
+			if _, err := gitutil.RestoreLeftoverAutostash(ctx, path); err != nil {
+				return false, fmt.Errorf("restore leftover autostash: %w", err)
+			}
 			safe := autoPaths
 			if opts.MayResolveDiscussionsIndex != nil && opts.MayResolveDiscussionsIndex() {
 				safe = append(slices.Clone(autoPaths), gitutil.DiscussionsIndexPath)

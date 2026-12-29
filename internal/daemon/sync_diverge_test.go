@@ -511,6 +511,40 @@ func TestPullTeamContext_DiscussionsIndexHonorsOptOutFromSamePull(t *testing.T) 
 	}
 }
 
+// An interrupted pull can leave the opt-out itself in the autostash. It counts
+// once restored, before the index conflict restored with it is looked at.
+func TestPullTeamContext_DiscussionsIndexHonorsOptOutFromLeftoverAutostash(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: git operations")
+	}
+	const usable = "version 1\ninclude data/\ninclude discussions/\n"
+	repo := filepath.Join(t.TempDir(), "clone")
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "discussions"), 0o755))
+	setupGitRepo(t, repo)
+	index := filepath.Join(repo, "discussions", "INDEX.json")
+	sync := filepath.Join(repo, ".sageox", "sync.manifest")
+	require.NoError(t, os.MkdirAll(filepath.Dir(sync), 0o755))
+	require.NoError(t, os.WriteFile(index, []byte("[]\n"), 0o644))
+	require.NoError(t, os.WriteFile(sync, []byte(usable), 0o644))
+	gitCmd(t, repo, "add", "-f", "discussions/INDEX.json", ".sageox/sync.manifest")
+	gitCmd(t, repo, "commit", "-m", "base")
+	require.NoError(t, os.WriteFile(index, []byte("[\"local\"]\n"), 0o644))
+	require.NoError(t, os.WriteFile(sync, []byte(usable+"resolve none discussions/\n"), 0o644))
+	gitCmd(t, repo, "stash", "push", "-m", "autostash")
+	require.NoError(t, os.WriteFile(index, []byte("[\"upstream\"]\n"), 0o644))
+	gitCmd(t, repo, "commit", "-am", "upstream")
+	gitCmd(t, repo, "push", "origin", "HEAD")
+	gitCmd(t, repo, "update-ref", "MERGE_AUTOSTASH", "refs/stash")
+	gitCmd(t, repo, "stash", "drop")
+
+	_, err := newPullTestScheduler(t, repo).pullTeamContext(context.Background(), repo)
+
+	require.Error(t, err)
+	after, readErr := os.ReadFile(index)
+	require.NoError(t, readErr)
+	assert.Contains(t, string(after), "<<<<<<<", "the conflict must be left for a person")
+}
+
 // Upstream deletes one discussion and adds another whose files differ only in
 // IDs, while the local tree already holds the same deletion uncommitted (the
 // 2026-10-12 SageOx Internal wedge). With rename detection on, the autostash
