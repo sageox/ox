@@ -928,7 +928,7 @@ func TestPresenceBridge_RetriesOnlyWhatMayRecover(t *testing.T) {
 		fake.refuse = c.status
 		review, _ := presenceReview(t, base, "tok-devon")
 		_, stop := pageEvents(t, review.URL, "page-devon-1")
-		time.Sleep(300 * time.Millisecond)
+		time.Sleep(80 * time.Millisecond)
 		stop()
 		joins, _ := fake.count()
 		if c.atMostOne && joins != 1 {

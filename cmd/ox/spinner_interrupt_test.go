@@ -51,6 +51,7 @@ func TestSpinnerCLIInterrupt(t *testing.T) {
 	})
 
 	t.Run("login preserves credential sync interruption", func(t *testing.T) {
+		t.Parallel()
 		server := testguard.SafeMockServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			var response any

@@ -35,11 +35,12 @@ import (
 // while it streamed is held on this machine and never published
 // (liveDeletedOnServer). Hooks stay silent about it; stop says so once.
 
+// liveSettingsFetchBound caps the one-off CLI settings fetch when no cache
+// exists yet. Short on purpose: a session start must not wait on the server,
+// and a miss only means this session does not stream. A var so tests can shorten it.
+var liveSettingsFetchBound = 1500 * time.Millisecond
+
 const (
-	// liveSettingsFetchBound caps the one-off CLI settings fetch when no cache
-	// exists yet. Short on purpose: a session start must not wait on the server,
-	// and a miss only means this session does not stream.
-	liveSettingsFetchBound = 1500 * time.Millisecond
 	// liveLocalBound caps local-only work (state + spool writes) in a hook.
 	liveLocalBound = 1 * time.Second
 	// liveEndCloseBudget is how long the SessionEnd hook gives the close; the

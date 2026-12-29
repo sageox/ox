@@ -113,8 +113,9 @@ func writeLargeAuthoredPage(t *testing.T, path, title string) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	// well past the 1 MiB LFS threshold
-	if _, err := f.WriteString("<!-- " + strings.Repeat("large render padding. ", 70000) + " -->\n"); err != nil {
+	// well past the 1 MiB LFS threshold; whitespace padding avoids regex
+	// backtracking during secret redaction without weakening the size check.
+	if _, err := f.WriteString("<!-- " + strings.Repeat(" ", (1<<20)+1024) + " -->\n"); err != nil {
 		t.Fatal(err)
 	}
 }

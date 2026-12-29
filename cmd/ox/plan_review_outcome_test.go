@@ -83,7 +83,7 @@ func TestPlanReview_ReportsHowTheSessionEnded(t *testing.T) {
 	// the reviewer's tab is still open when the session idles out: its live
 	// stream must not hold the command open
 	assert.Equal(t, map[string]any{"review_outcome": "idle", "rounds": 0, "items": 0, "highlights": 0},
-		review(false, 2*time.Second, func(base, token string) { sseStream(t, base+"/events?t="+token, "") }),
+		review(false, 200*time.Millisecond, func(base, token string) { sseStream(t, base+"/events?t="+token, "") }),
 		"a session nobody used reports no rounds")
 
 	// a server for this plan already answers on its address
