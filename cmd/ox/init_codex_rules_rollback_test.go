@@ -101,11 +101,13 @@ func TestInit_FailedRunKeepsCodexRulesThatExistedBefore(t *testing.T) {
 // A previous install left current files on disk. Edits saved while init waits
 // for confirmation must survive cancellation, even for a file staged by init.
 func TestInit_RollbackPreservesEditsToCurrentCodexFiles(t *testing.T) {
-	adapter := buildCodexCaptureAdapter(t)
+	if testing.Short() {
+		t.Skip("short: builds and invokes the real Codex adapter")
+	}
 	previous, err := os.ReadFile(filepath.Join(findModuleRoot(t), "cmd", "ox-adapter-codex", "sageox-v1.rules"))
 	require.NoError(t, err)
 	repo := setupUninstallAllTest(t, nil)
-	t.Setenv("OX_ADAPTER_PATH", filepath.Dir(adapter))
+	t.Setenv("OX_ADAPTER_PATH", cachedAdapterDir(t, "codex"))
 	adapters.Unregister("codex")
 	t.Cleanup(func() { adapters.Unregister("codex") })
 	hooks := filepath.Join(repo, ".codex", "hooks.json")

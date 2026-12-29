@@ -196,7 +196,7 @@ func writeTZTeamConfig(t *testing.T, w tzWorkspace, content string) {
 func TestJournalTimezone_TZ02_ConfigSetTimezoneRejected(t *testing.T) {
 	t.Parallel()
 
-	oxBin := testguard.BuildOxBinary(t, tzProjectRoot(t))
+	oxBin := cachedOxBinary(t)
 	w := setupTZWorkspace(t)
 
 	// FreshWorkspace fixture — no stray keys anywhere.
@@ -226,7 +226,7 @@ func TestJournalTimezone_TZ02_ConfigSetTimezoneRejected(t *testing.T) {
 func TestJournalTimezone_TZ03_ConfigGetTimezoneNoLeak(t *testing.T) {
 	t.Parallel()
 
-	oxBin := testguard.BuildOxBinary(t, tzProjectRoot(t))
+	oxBin := cachedOxBinary(t)
 	w := setupTZWorkspace(t)
 
 	// StrayProjectKey fixture — project config has a stray timezone key.
@@ -261,7 +261,7 @@ func TestJournalTimezone_TZ03_ConfigGetTimezoneNoLeak(t *testing.T) {
 func TestJournalTimezone_TZ04_DoctorScrubsStrayTimezoneKeys(t *testing.T) {
 	t.Parallel()
 
-	oxBin := testguard.BuildOxBinary(t, tzProjectRoot(t))
+	oxBin := cachedOxBinary(t)
 	w := setupTZWorkspace(t)
 
 	// StrayKeysWithUnrelatedContent fixture — both files carry stray timezone

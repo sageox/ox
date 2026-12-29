@@ -397,26 +397,21 @@ type e2eEnv struct {
 
 func buildOxBinary(t *testing.T) string {
 	t.Helper()
-	return testguard.BuildOxBinary(t, slowTestProjectRoot(t))
+	return cachedOxBinary(t)
 }
 
 func buildIncrementalE2EBinaries(t *testing.T) (string, string) {
 	t.Helper()
 	dir := slowTestProjectRoot(t)
-	oxBin := testguard.BuildOxBinary(t, dir)
-	adapterDir := t.TempDir()
-
-	// Also build the claude-code adapter binary in a test-owned directory and
-	// expose that directory through OX_ADAPTER_PATH.
+	_ = dir
+	oxBin := cachedOxBinary(t)
+	// Also expose the claude-code adapter binary in a test-owned directory
+	// through OX_ADAPTER_PATH.
 	// Without this the deep adapter detect fails silently, the session
 	// falls through to the generic adapter, and PostToolUse hooks never
 	// parse the fake Claude JSONL source file. In particular, do not write
 	// beside OX_TEST_OX_BINARY: callers may provide a read-only shared artifact.
-	adapterBin := filepath.Join(adapterDir, "ox-adapter-claude-code")
-	adapterCmd := exec.Command("go", "build", "-o", adapterBin, "./cmd/ox-adapter-claude-code")
-	adapterCmd.Dir = dir
-	adapterOut, adapterErr := adapterCmd.CombinedOutput()
-	require.NoError(t, adapterErr, "failed to build ox-adapter-claude-code: %s", adapterOut)
+	adapterDir := cachedAdapterDir(t, "claude-code")
 
 	return oxBin, adapterDir
 }

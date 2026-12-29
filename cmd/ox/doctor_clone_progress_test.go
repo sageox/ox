@@ -27,7 +27,7 @@ import (
 // against a fake cloud API and a daemon served over the real IPC socket, with
 // doctor's 60s window scaled to idle.
 
-const doctorCloneIdle = 750 * time.Millisecond
+const doctorCloneIdle = 150 * time.Millisecond
 
 // doctorCloneScenario is what the daemon does with doctor's checkout.
 type doctorCloneScenario struct {
@@ -56,7 +56,7 @@ func doctorCloneScenarios() []doctorCloneScenario {
 				start := time.Now()
 				for received := 1; time.Since(start) < 4*doctorCloneIdle; received++ {
 					_ = pw.WriteStage(daemon.CheckoutStageDownloading, fmt.Sprintf("Downloading: %d.0 MB received", received))
-					time.Sleep(50 * time.Millisecond)
+					time.Sleep(20 * time.Millisecond)
 				}
 				return cloned(p), nil
 			},

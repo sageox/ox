@@ -57,7 +57,7 @@ func TestConfigCLIOutputModes(t *testing.T) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("pseudo-terminal integration is supported on macOS and Linux")
 	}
-	oxBin := testguard.BuildOxBinary(t, repoPath("..", ".."))
+	oxBin := cachedOxBinary(t)
 
 	for _, tt := range []struct {
 		name       string

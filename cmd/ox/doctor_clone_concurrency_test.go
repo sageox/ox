@@ -93,7 +93,7 @@ func TestDoctorFix_DirectLedgerCloneIsNoLedgerUntilComplete(t *testing.T) {
 	ledgerPath := filepath.Join(t.TempDir(), "ledger")
 
 	wait := startDoctorRepair(t, root, ledgerURL, ledgerPath)
-	waitForDownload(t, ledgerPath, 64<<10)
+	waitForDownload(t, ledgerPath, directWaitBytes)
 
 	require.NoDirExists(t, filepath.Join(ledgerPath, ".git"),
 		"a Ledger still downloading must not be where the Ledger belongs (%s)", halfCloneHead(ledgerPath))
@@ -136,7 +136,7 @@ func TestDoctorFix_DirectLedgerCloneKilledMidDownloadLeavesNoLedger(t *testing.T
 	ledgerPath := filepath.Join(t.TempDir(), "ledger")
 
 	wait := startDoctorRepair(t, root, ledgerURL, ledgerPath)
-	waitForDownload(t, ledgerPath, 64<<10)
+	waitForDownload(t, ledgerPath, directWaitBytes)
 
 	out, err := exec.Command("pgrep", "-P", strconv.Itoa(os.Getpid()), "-f", "clone( --config [^ ]+)* --quiet").Output()
 	require.NoError(t, err, "the clone's git process must be running")

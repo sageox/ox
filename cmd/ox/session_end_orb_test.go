@@ -22,7 +22,6 @@ import (
 	"github.com/sageox/ox/internal/lfs"
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
-	"github.com/sageox/ox/internal/testguard"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -117,12 +116,7 @@ func newOrbLedgerFixture(t *testing.T) *orbSessionFixture {
 	t.Chdir(base.projectRoot)
 
 	// The real adapter, so the stop's sidecar lookup is the one that ships.
-	adapterBin := filepath.Join(t.TempDir(), "ox-adapter-amp")
-	build := exec.Command("go", "build", "-o", adapterBin, "./cmd/ox-adapter-amp")
-	build.Dir = filepath.Join(packageDir, "..", "..") // the repository root
-	build.Env = testguard.MinimalEnv(nil)
-	out, err := build.CombinedOutput()
-	require.NoError(t, err, "build ox-adapter-amp: %s", out)
+	adapterBin := cachedAdapterBinary(t, "amp")
 	ampAdapter, err := adapters.NewExternalAdapter(adapterBin)
 	require.NoError(t, err)
 	adapters.Register(ampAdapter)

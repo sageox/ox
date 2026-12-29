@@ -31,7 +31,8 @@ func TestTraceCompiledBinaryGateAndLifecycle(t *testing.T) {
 	_, source, _, ok := runtime.Caller(0)
 	require.True(t, ok)
 	root := filepath.Dir(filepath.Dir(filepath.Dir(source)))
-	binary := testguard.BuildOxBinary(t, root)
+	_ = root
+	binary := cachedOxBinary(t)
 	isolated := t.TempDir()
 	user := "trace-test-" + filepath.Base(filepath.Dir(isolated))
 	t.Setenv("USER", user)

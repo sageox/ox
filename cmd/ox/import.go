@@ -1308,6 +1308,7 @@ func pushTeamContext(ctx context.Context, tcPath, ep string) error {
 
 func teamContextPushOpts(ep string) gitutil.PushOpts {
 	return gitutil.PushOpts{
+		RetryBackoff: pushRetryBackoff,
 		PrePush: func(repoPath string) error {
 			if ep != "" {
 				if err := gitserver.RefreshRemoteCredentials(repoPath, ep); err != nil {

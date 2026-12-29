@@ -561,7 +561,10 @@ func TestConductorCodexPrimeWithInheritedClaudeSession(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses ps to identify the calling process")
 	}
-	bin := buildCodexCaptureAdapter(t)
+	if testing.Short() {
+		t.Skip("short: builds and invokes the real Codex adapter")
+	}
+	adapterDir := cachedAdapterDir(t, "codex")
 	root := primeLedgerFixture(t)
 	isolateAgentDetection(t)
 	isolateSessionMarkerDir(t)
@@ -573,7 +576,7 @@ func TestConductorCodexPrimeWithInheritedClaudeSession(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "old-claude-session")
 	t.Setenv("CODEX_THREAD_ID", "codex-test-session")
 	t.Setenv("CODEX_HOME", filepath.Join(os.Getenv("HOME"), ".codex"))
-	t.Setenv("OX_ADAPTER_PATH", filepath.Dir(bin))
+	t.Setenv("OX_ADAPTER_PATH", adapterDir)
 	adapters.Unregister("codex")
 	t.Cleanup(func() { adapters.Unregister("codex") })
 	require.NoError(t, installCodexHooks(false))
@@ -584,8 +587,8 @@ func TestConductorCodexPrimeWithInheritedClaudeSession(t *testing.T) {
 	}))
 
 	// Simulate the nearest AI coworker process in either nesting order.
-	ps := filepath.Join(filepath.Dir(bin), "ps")
-	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ps := filepath.Join(adapterDir, "ps")
+	t.Setenv("PATH", adapterDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	require.NoError(t, os.WriteFile(ps, []byte("#!/bin/sh\necho codex-x86_64-unknown-linux-musl\n"), 0o755))
 	require.Equal(t, "codex", string(currentSessionAgent().Type()))
 	require.NoError(t, os.WriteFile(ps, []byte("#!/bin/sh\necho codex\n"), 0o755))

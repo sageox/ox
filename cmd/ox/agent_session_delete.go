@@ -231,6 +231,7 @@ func deleteSessionFromLedger(ledgerPath, sessionName, sessionDir string) error {
 	if err := gitutil.PushWithRetry(context.Background(), ledgerPath, gitutil.PushOpts{
 		ImmutablePaths:      true, // the Ledger never renames paths
 		AutoResolvePrefixes: ledger.AutoResolvePrefixes,
+		RetryBackoff:        pushRetryBackoff,
 	}); err != nil {
 		return fmt.Errorf("git push: %w", err)
 	}

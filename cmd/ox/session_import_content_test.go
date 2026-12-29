@@ -6,9 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +14,6 @@ import (
 	"github.com/sageox/ox/internal/errkind"
 	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/sageox/ox/internal/session/nativeimport"
-	"github.com/sageox/ox/internal/testguard"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -209,8 +206,6 @@ func TestImportContent_RealAdapterFixtures(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: builds actual vendor adapter binaries")
 	}
-	_, source, _, ok := runtime.Caller(0)
-	require.True(t, ok)
 	fixture := capturedSessionFixture(t)
 	// Real cleaned vendor recordings exercise the same adapters used in
 	// production, including Codex's injected context before the first request.
@@ -226,12 +221,7 @@ func TestImportContent_RealAdapterFixtures(t *testing.T) {
 			require.NoError(t, err)
 			require.NotEmpty(t, files)
 			adapterName := adapterNameFor(tc.agent)
-			bin := filepath.Join(t.TempDir(), "ox-adapter-"+adapterName)
-			cmd := exec.Command("go", "build", "-o", bin, "./cmd/ox-adapter-"+adapterName)
-			cmd.Dir = filepath.Clean(filepath.Join(filepath.Dir(source), "../.."))
-			cmd.Env = testguard.MinimalEnv(nil)
-			buildOutput, err := cmd.CombinedOutput()
-			require.NoError(t, err, string(buildOutput))
+			bin := cachedAdapterBinary(t, adapterName)
 			adapter, err := adapters.NewExternalAdapter(bin)
 			require.NoError(t, err)
 			raw, err := adapter.Read(files[0])

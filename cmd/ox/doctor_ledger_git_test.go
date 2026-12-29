@@ -542,6 +542,10 @@ func TestUnbornLedger_FailedRepairStaysCritical(t *testing.T) {
 // 2026-09-02 incident shape. With the lock in place, a peer holding it makes
 // this fail fast and cleanly instead of racing the peer's git operations.
 func TestFixLedgerBranchBehind_LockBusy_FailsFastInsteadOfRacing(t *testing.T) {
+	prevTimeout := doctorLedgerLockTimeout
+	doctorLedgerLockTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { doctorLedgerLockTimeout = prevTimeout })
+
 	_, machineB := createBareAndClone(t)
 
 	held := make(chan struct{})

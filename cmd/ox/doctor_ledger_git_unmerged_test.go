@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/stretchr/testify/assert"
@@ -316,6 +317,10 @@ func TestFixLedgerUnmergedPaths_ClearsMergeHead(t *testing.T) {
 // Doctor must repair the autostash state its own diagnostic tells users to fix.
 func TestFixLedgerUnmergedPaths_RepairsAgreeingAutostash(t *testing.T) {
 	skipIntegration(t)
+	prevTimeout := doctorLedgerLockTimeout
+	doctorLedgerLockTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { doctorLedgerLockTimeout = prevTimeout })
+
 	repo := t.TempDir()
 	const rel = "sessions/test/meta.json"
 	path := filepath.Join(repo, rel)

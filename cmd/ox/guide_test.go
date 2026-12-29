@@ -21,7 +21,7 @@ func TestGuideCLIJSONPrecedence(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: builds and runs the ox binary")
 	}
-	oxBin := testguard.BuildOxBinary(t, repoPath("..", ".."))
+	oxBin := cachedOxBinary(t)
 
 	for _, tt := range []struct {
 		name     string

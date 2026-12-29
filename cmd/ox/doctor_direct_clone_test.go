@@ -31,9 +31,11 @@ import (
 // paths end to end with the daemon down.
 
 const (
-	// directPace and directFixtureBytes make one fixture clone take ~5s.
+	// directPace and directFixtureBytes make one fixture clone take ~1.25s.
 	directPace         = 64 << 10 // bytes per second
-	directFixtureBytes = 320 << 10
+	directFixtureBytes = 80 << 10
+	directStallBytes   = 24 << 10
+	directWaitBytes    = 16 << 10
 	directChunk        = 4 << 10 // bytes the server sends between pauses
 )
 
@@ -140,7 +142,7 @@ func setDirectCloneBudgets(t *testing.T, fixed, backstop time.Duration) {
 	prevFixed, prevBackstop := directTeamContextCloneTimeout, directLedgerCloneTimeout
 	prevSample, prevPrint := directCloneSampleEvery, checkoutProgressEvery
 	directTeamContextCloneTimeout, directLedgerCloneTimeout = fixed, backstop
-	directCloneSampleEvery, checkoutProgressEvery = 50*time.Millisecond, time.Second
+	directCloneSampleEvery, checkoutProgressEvery = 20*time.Millisecond, 150*time.Millisecond
 	t.Cleanup(func() {
 		directTeamContextCloneTimeout, directLedgerCloneTimeout = prevFixed, prevBackstop
 		directCloneSampleEvery, checkoutProgressEvery = prevSample, prevPrint
@@ -207,7 +209,7 @@ func TestDoctorFix_DirectLedgerCloneOutlivesFixedBudget(t *testing.T) {
 	}
 	for _, repair := range directLedgerRepairs() {
 		t.Run(repair.name, func(t *testing.T) {
-			setDirectCloneBudgets(t, 2*time.Second, 2*time.Minute)
+			setDirectCloneBudgets(t, 400*time.Millisecond, 2*time.Minute)
 			ledgerURL := servePacedGitRepo(t, directFixtureBytes, directPace, 0)
 			root := setupDirectCloneProject(t, ledgerURL)
 
@@ -241,7 +243,7 @@ func TestDoctorFix_DirectLedgerCloneBackstopReportsTimeout(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real paced Git clone")
 	}
-	setDirectCloneBudgets(t, 60*time.Second, 2500*time.Millisecond)
+	setDirectCloneBudgets(t, 60*time.Second, 500*time.Millisecond)
 	ledgerURL := servePacedGitRepo(t, directFixtureBytes, directPace, 0)
 	root := setupDirectCloneProject(t, ledgerURL)
 
@@ -250,7 +252,7 @@ func TestDoctorFix_DirectLedgerCloneBackstopReportsTimeout(t *testing.T) {
 	output := captureStdoutForPlanCLI(t, func() { result, ledgerPath = repairMissingLedger(t, root, ledgerURL) })
 
 	require.False(t, result.passed && !result.warning, "a clone that timed out is not a repair:\n%s", output)
-	require.Contains(t, output, "clone ledger timed out after 2.5s")
+	require.Contains(t, output, "clone ledger timed out after 500ms")
 	require.Regexp(t, `\(\d+ KB received\)`, output, "the report must say how much of the Ledger arrived")
 	for _, misleading := range []string{"unexpected disconnect", "early EOF", "exit code"} {
 		require.NotContains(t, output, misleading, "git's reaction to being stopped is not the cause")
@@ -268,7 +270,7 @@ func TestDoctorFix_FirstLedgerCloneInterrupt(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real paced Git clone")
 	}
-	ledgerURL := servePacedGitRepo(t, directFixtureBytes, directPace, 96<<10)
+	ledgerURL := servePacedGitRepo(t, directFixtureBytes, directPace, directStallBytes)
 	root := setupDirectCloneProject(t, ledgerURL)
 	// past the bootstrap grace period, so doctor clones instead of waiting for the daemon
 	old := time.Now().Add(-time.Hour)
@@ -291,7 +293,7 @@ func TestDoctorFix_FirstLedgerCloneInterrupt(t *testing.T) {
 		})
 	}()
 	t.Cleanup(func() { <-done })
-	waitForDownload(t, target, 64<<10)
+	waitForDownload(t, target, directWaitBytes)
 	// a peer's update must survive a repair that completed nothing
 	require.NoError(t, config.MutateLocalConfig(context.Background(), root, func(cfg *config.LocalConfig) error {
 		cfg.SetTeamContext("team_peer", "Peer", target+".peer")
@@ -318,7 +320,7 @@ func TestDoctorFix_RepoPathRepairInterrupt(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real paced Git clone")
 	}
-	ledgerURL := servePacedGitRepo(t, directFixtureBytes, directPace, 96<<10)
+	ledgerURL := servePacedGitRepo(t, directFixtureBytes, directPace, directStallBytes)
 	root := setupDirectCloneProject(t, ledgerURL)
 	setDirectCloneBudgets(t, time.Minute, 15*time.Second)
 	// the Ledger and a team context are configured, and both directories are gone
@@ -336,7 +338,7 @@ func TestDoctorFix_RepoPathRepairInterrupt(t *testing.T) {
 		output = captureStdoutForPlanCLI(t, func() { gitRepoPathsCheck(ctx, true) })
 	}()
 	t.Cleanup(func() { <-done })
-	waitForDownload(t, target, 64<<10)
+	waitForDownload(t, target, directWaitBytes)
 	cancel()
 	<-done
 
@@ -435,9 +437,9 @@ func TestDoctorFix_DirectLedgerCloneStallIsAborted(t *testing.T) {
 	// curl gives up on a dead link after 2s instead of production's 15. git
 	// reads this after its -c flags, but it only shortens the window: curl
 	// checks speed at all only because doctor passes http.lowSpeedLimit.
-	t.Setenv("GIT_HTTP_LOW_SPEED_TIME", "2")
-	// the pack stops after 96 KiB and the connection stays open
-	ledgerURL := servePacedGitRepo(t, directFixtureBytes, directPace, 96<<10)
+	t.Setenv("GIT_HTTP_LOW_SPEED_TIME", "1")
+	// the pack stops after directStallBytes and the connection stays open
+	ledgerURL := servePacedGitRepo(t, directFixtureBytes, directPace, directStallBytes)
 	root := setupDirectCloneProject(t, ledgerURL)
 
 	var result checkResult

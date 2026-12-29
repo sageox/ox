@@ -554,6 +554,11 @@ var ledgerAutoResolvePrefixes = ledger.AutoResolvePrefixes
 // ox process (usually the daemon syncing) held the Ledger lock throughout.
 var errLedgerLockBusy = errors.New("another ox process (usually the daemon) held the Ledger lock, so the push did not start; retry, or stop the daemon with 'ox daemon stop' and retry")
 
+// pushRetryBackoff overrides gitutil.PushOpts.RetryBackoff in tests so retry
+// loops exercise all attempts without multi-second wall-clock sleeps. Zero
+// keeps gitutil's 1s production default.
+var pushRetryBackoff time.Duration
+
 func pushLedger(ctx context.Context, ledgerPath string) error {
 	ctx = context.WithoutCancel(ctx)
 	ctx, span := perf.Start(ctx, "pre-push total")
@@ -617,6 +622,7 @@ func pushLedger(ctx context.Context, ledgerPath string) error {
 	err := gitutil.PushWithRetry(pushCtx, ledgerPath, gitutil.PushOpts{
 		ImmutablePaths:      true, // the Ledger never renames paths
 		AutoResolvePrefixes: ledgerAutoResolvePrefixes,
+		RetryBackoff:        pushRetryBackoff,
 		PrePush: func(repoPath string) error {
 			if ep != "" {
 				if err := gitserver.RefreshRemoteCredentials(repoPath, ep); err != nil {
