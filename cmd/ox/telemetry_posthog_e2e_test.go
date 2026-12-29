@@ -5,11 +5,13 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -116,29 +118,83 @@ func TestPostHog_ReleaseBuildSignedInPerson(t *testing.T) {
 	}
 }
 
-func newPostHogE2E(t *testing.T, api ...http.HandlerFunc) *postHogE2E {
+var (
+	postHogE2EOnce   sync.Once
+	postHogE2EBin    string
+	postHogE2EURL    string
+	postHogE2EErr    error
+	postHogE2EMu     sync.Mutex
+	postHogE2EActive *postHogE2ERoute
+)
+
+type postHogE2ERoute struct {
+	batches chan map[string]any
+	api     http.HandlerFunc
+}
+
+func sharedPostHogE2E(t *testing.T) (bin, url string) {
 	t.Helper()
-	batches := make(chan map[string]any, 8)
-	srv := testguard.SafeMockServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		if r.URL.Path == "/batch/" && json.NewDecoder(r.Body).Decode(&body) == nil {
-			batches <- body
-		} else if len(api) > 0 {
-			api[0](w, r)
+	postHogE2EOnce.Do(func() {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			postHogE2EMu.Lock()
+			route := postHogE2EActive
+			postHogE2EMu.Unlock()
+			var body map[string]any
+			if r.URL.Path == "/batch/" && json.NewDecoder(r.Body).Decode(&body) == nil {
+				if route != nil {
+					route.batches <- body
+				}
+			} else if route != nil && route.api != nil {
+				route.api(w, r)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		postHogE2EURL = srv.URL
+
+		binDir := filepath.Join(testSandboxDir, "posthog-e2e-bin")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			postHogE2EErr = err
 			return
 		}
-		w.WriteHeader(http.StatusOK)
-	}))
+		name := "ox"
+		if runtime.GOOS == "windows" {
+			name = "ox.exe"
+		}
+		binPath := filepath.Join(binDir, name)
+		build := exec.Command("go", "build", "-o", binPath, "-ldflags",
+			"-X github.com/sageox/ox/internal/telemetry.postHogKey=phc_e2e "+
+				"-X github.com/sageox/ox/internal/telemetry.postHogHost="+srv.URL,
+			"./cmd/ox")
+		build.Dir = findModuleRoot(t)
+		build.Env = append(os.Environ(), "CGO_ENABLED=0") // safe: go build only, no credentials
+		if out, err := build.CombinedOutput(); err != nil {
+			postHogE2EErr = fmt.Errorf("build posthog ox binary: %w\n%s", err, out)
+			return
+		}
+		postHogE2EBin = binPath
+	})
+	require.NoError(t, postHogE2EErr)
+	return postHogE2EBin, postHogE2EURL
+}
 
-	bin := filepath.Join(t.TempDir(), "ox")
-	build := exec.Command("go", "build", "-o", bin, "-ldflags",
-		"-X github.com/sageox/ox/internal/telemetry.postHogKey=phc_e2e "+
-			"-X github.com/sageox/ox/internal/telemetry.postHogHost="+srv.URL,
-		"./cmd/ox")
-	build.Dir = findModuleRoot(t)
-	build.Env = append(os.Environ(), "CGO_ENABLED=0") // safe: go build only, no credentials
-	out, err := build.CombinedOutput()
-	require.NoError(t, err, "%s", out)
+func newPostHogE2E(t *testing.T, api ...http.HandlerFunc) *postHogE2E {
+	t.Helper()
+	bin, srvURL := sharedPostHogE2E(t)
+	batches := make(chan map[string]any, 8)
+	route := &postHogE2ERoute{batches: batches}
+	if len(api) > 0 {
+		route.api = api[0]
+	}
+	postHogE2EMu.Lock()
+	prev := postHogE2EActive
+	postHogE2EActive = route
+	postHogE2EMu.Unlock()
+	t.Cleanup(func() {
+		postHogE2EMu.Lock()
+		postHogE2EActive = prev
+		postHogE2EMu.Unlock()
+	})
 
 	home := t.TempDir()
 	env := []string{
@@ -148,7 +204,7 @@ func newPostHogE2E(t *testing.T, api ...http.HandlerFunc) *postHogE2E {
 		"XDG_CACHE_HOME=" + filepath.Join(home, ".cache"),
 		"XDG_STATE_HOME=" + filepath.Join(home, ".local", "state"),
 		// Every SageOx API call, v1 telemetry included, stays on this server.
-		"SAGEOX_ENDPOINT=" + srv.URL,
+		"SAGEOX_ENDPOINT=" + srvURL,
 		// testguard opts every ox run out of telemetry; this test opts back in.
 		"DO_NOT_TRACK=",
 	}
@@ -293,7 +349,7 @@ func TestPostHog_ReleaseBuildReportsCommandsUnderOneInstallID(t *testing.T) {
 	select {
 	case body := <-batches:
 		t.Fatalf("an event reached PostHog after DO_NOT_TRACK=1 or %s=1: %v", envStartedByOx, body)
-	case <-time.After(3 * time.Second):
+	case <-time.After(250 * time.Millisecond):
 	}
 }
 

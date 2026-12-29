@@ -559,6 +559,10 @@ var errLedgerLockBusy = errors.New("another ox process (usually the daemon) held
 // keeps gitutil's 1s production default.
 var pushRetryBackoff time.Duration
 
+// pushLedgerGateTimeout bounds waiting for the repo lock and running the
+// pre-push secret gate. Overridden in tests to avoid waiting 2 minutes.
+var pushLedgerGateTimeout = lockedCommitTimeout
+
 func pushLedger(ctx context.Context, ledgerPath string) error {
 	ctx = context.WithoutCancel(ctx)
 	ctx, span := perf.Start(ctx, "pre-push total")
@@ -599,7 +603,7 @@ func pushLedger(ctx context.Context, ledgerPath string) error {
 	// runs under the repo lock (sageox/ox#1541). PushWithRetry takes the same
 	// non-reentrant lock itself, so it stays outside.
 	gateCtx, gateSpan := perf.Start(ctx, "secret_gate")
-	gateCtx, cancelGate := context.WithTimeout(gateCtx, lockedCommitTimeout)
+	gateCtx, cancelGate := context.WithTimeout(gateCtx, pushLedgerGateTimeout)
 	defer cancelGate()
 	gateStarted := false
 	if err := gitutil.WithRepoLock(gateCtx, ledgerPath, func() error {

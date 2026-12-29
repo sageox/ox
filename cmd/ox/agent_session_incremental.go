@@ -127,7 +127,7 @@ func writeRawHeaderWithAttribution(projectRoot string, state *session.RecordingS
 // read: TailJSONL leaves an unterminated record unread, so it would be lost.
 // A record flushes in milliseconds, so 2 s is generous for a live writer while
 // keeping stop prompt when the agent died mid-write and it never completes.
-const finalRecordWait = 2 * time.Second
+var finalRecordWait = 2 * time.Second
 
 // awaitFinalTranscriptRecord gives a final drain of sourceFile up to
 // finalRecordWait for its last record to complete. It does not wait for

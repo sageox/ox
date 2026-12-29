@@ -105,7 +105,7 @@ func runSessionWait(cmd *cobra.Command, _ []string) error {
 var ensureDaemonForWait = daemon.EnsureDaemon
 
 // sessionWaitPoll is how often wait checks whether the daemon is done.
-const sessionWaitPoll = 2 * time.Second
+var sessionWaitPoll = 2 * time.Second
 
 // waitForSessions waits for the daemon to upload this machine's sessions, where
 // it uploads them, then reports. It never uploads beside the daemon.

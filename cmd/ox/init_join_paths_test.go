@@ -253,6 +253,9 @@ func TestSyncMachineWithTeam_SaysSyncContinuesWhenTheDaemonIsSlow(t *testing.T) 
 	initQuiet = false
 	initAutoStartDaemon = func() error { return nil } // started, never answers
 	t.Cleanup(func() { initAutoStartDaemon = autoStartDaemon })
+	prevPoll := initDaemonReadyPoll
+	initDaemonReadyPoll = 5 * time.Millisecond
+	t.Cleanup(func() { initDaemonReadyPoll = prevPoll })
 
 	var synced bool
 	var stdout string

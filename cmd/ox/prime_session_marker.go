@@ -80,7 +80,7 @@ func (m *SessionMarker) IsPrimed() bool {
 // hookStdinWait bounds how long a bare `ox agent prime` waits for a hook
 // payload. A real hook writes its JSON and closes stdin at once; a harness's
 // background shell hands over a pipe or socket that never reaches EOF.
-const hookStdinWait = 2 * time.Second
+var hookStdinWait = 2 * time.Second
 
 // readHookInputBounded is agentx.ReadHookInput on stdin with a deadline.
 // agentx reads stdin to EOF, so on an inherited stdin that stays open it never

@@ -193,11 +193,12 @@ func (f *waitFixture) daemonOwnsUploads(t *testing.T, uploads bool) *fakeDaemon 
 			}
 		}
 	}()
-	priorEnsure, priorSend := ensureDaemonForWait, sendHookFinalizeIPC
+	priorEnsure, priorSend, priorPoll := ensureDaemonForWait, sendHookFinalizeIPC, sessionWaitPoll
+	sessionWaitPoll = 20 * time.Millisecond
 	t.Cleanup(func() {
 		close(queue)
 		<-idle
-		ensureDaemonForWait, sendHookFinalizeIPC = priorEnsure, priorSend
+		ensureDaemonForWait, sendHookFinalizeIPC, sessionWaitPoll = priorEnsure, priorSend, priorPoll
 	})
 	ensureDaemonForWait = func() error {
 		d.started = true
