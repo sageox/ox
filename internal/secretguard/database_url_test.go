@@ -33,6 +33,18 @@ func TestDatabaseURLPasswordIsRefused(t *testing.T) {
 		"in prose":             "Run psql 'postgres://app:" + databasePassword + "@db.internal/x' first.",
 		"environment":          "DATABASE_URL=postgres://app:" + databasePassword + "@db.internal/x",
 		"after a local URL":    "redis://localhost:6379,postgres://app:" + databasePassword + "@db.internal/x",
+		"redis over TLS":       "rediss://:" + databasePassword + "@cache.internal:6380/0",
+		"amqp over TLS":        "amqps://app:" + databasePassword + "@queue.internal/vhost",
+		"postgres driver":      "postgresql+psycopg2://app:" + databasePassword + "@db.internal/x",
+		"mysql driver":         "mysql+pymysql://app:" + databasePassword + "@db.internal/x",
+		"listed after local":   "redis://:pw@localhost:6379,redis://:" + databasePassword + "@b.internal:6379",
+		"listed after example": "redis://:password@a.internal:6379,redis://:" + databasePassword + "@b.internal:6379",
+		"listed before a URL":  "postgres://app:" + databasePassword + "@db.internal,postgres://localhost/x",
+		"templated user":       "postgres://${PGUSER:-app}:" + databasePassword + "@db.internal/x",
+		"PowerShell user":      "postgres://${env:PGUSER}:" + databasePassword + "@db.internal/x",
+		"both defaults":        "postgres://${PGUSER:-app}:${PGPASS:-" + databasePassword + "}@db.internal/x",
+		"default user:pass":    "postgres://${LOGIN:-app:" + databasePassword + "}@db.internal/x",
+		"text after reference": "postgres://app:${env:PGPASSWORD}" + databasePassword + "@db.internal/x",
 		"after a placeholder":  "postgres://user:password@db/x postgres://app:" + databasePassword + "@db.internal/x",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -98,7 +110,15 @@ func TestDatabaseURLWithoutACredentialIsAccepted(t *testing.T) {
 		"postgres://app:{{.Values.db.password}}@db.internal/x",
 		"postgres://app:${process.env.DB_PASSWORD}@db.internal/x",
 		"postgres://app:${PGPASS:-}@db.internal/x",
+		"postgres://app:${env:PGPASSWORD}@db.internal/x",
+		"postgres://${PGUSER:-app}:${PGPASSWORD}@db.internal/x",
+		"postgres://${env:PGUSER}:${env:PGPASSWORD}@db.internal/x",
+		"postgres://${PGUSER:-app}@db.internal/x",
 		"postgres://%s:%s@%s/x",
+		"rediss://:<password>@cache.internal:6380/0",
+		"amqps://user:password@queue.internal/vhost",
+		"postgresql+psycopg2://app:${DB_PASSWORD}@db.internal/x",
+		"mysql+pymysql://user:password@db.internal/x",
 		`postgres://[^:]+:[^@]{6,}@[a-z.]+`,
 		"postgres://app:***@db.internal/x",
 		"postgres://app:xxxxxxxx@db.internal/x",
@@ -119,6 +139,8 @@ func TestDatabaseURLWithoutACredentialIsAccepted(t *testing.T) {
 		"postgres://app:" + databasePassword + "@[::1]:5432/x",
 		"postgres://app:" + databasePassword + "@localhost:${PORT}/x",
 		"mongodb://app:" + databasePassword + "@localhost:27017,127.0.0.1:27018/x",
+		"postgres://app:" + databasePassword + "@localhost,postgres://db.internal/x",
+		"postgres://app:" + databasePassword + "@localhost:5432,postgresql+psycopg2://app@db.internal/x",
 		"Use postgres://app:" + databasePassword + "@localhost.",
 		"(postgres://app:" + databasePassword + "@localhost), then",
 		// Other schemes keep their existing handling.
@@ -144,6 +166,20 @@ func TestDatabaseURLWithoutACredentialIsAccepted(t *testing.T) {
 	}
 }
 
+// Each URL in a list is judged on its own, and a host list stays one URL.
+func TestDatabaseURLListsAreMaskedInPlace(t *testing.T) {
+	const second = "Hk4Vn8Pd6Ys1" // synthetic
+	for input, want := range map[string]string{
+		"redis://:" + databasePassword + "@a.internal:6379,redis://:" + second + "@b.internal:6379": "redis://:[REDACTED_SECRET]@a.internal:6379,redis://:[REDACTED_SECRET]@b.internal:6379",
+		"mongodb://app:" + databasePassword + "@a.internal:27017,b.internal:27017/x":                "mongodb://app:[REDACTED_SECRET]@a.internal:27017,b.internal:27017/x",
+		"postgres://${PGUSER:-app}:" + databasePassword + "@db.internal/x":                          "postgres://${PGUSER:-app}:[REDACTED_SECRET]@db.internal/x",
+	} {
+		if got, _ := RedactText(input); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
+
 // Failure prevented: a check that rereads the line, or the rest of the text,
 // once per URL. Doubling the input would then take four times as long; the
 // quadratic versions of these inputs take minutes, not seconds.
@@ -158,6 +194,8 @@ func TestDatabaseURLScanStaysLinear(t *testing.T) {
 		"one long URL":   "postgres://app:" + strings.Repeat("a@", size/2) + "h",
 		"real passwords": strings.Repeat("postgres://app:"+databasePassword+"@h ", size/30),
 		"many hosts":     "mongodb://app:" + databasePassword + "@" + strings.Repeat("localhost,", size/10),
+		"listed URLs":    strings.Repeat("redis://:"+databasePassword+"@h,", size/24),
+		"templated user": "postgres://" + strings.Repeat("${A:-b}", size/7) + ":" + databasePassword + "@h",
 		"jsonl":          string(record) + "\n{}\n",
 	} {
 		start := time.Now()
