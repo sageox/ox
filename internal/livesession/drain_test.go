@@ -15,6 +15,7 @@ import (
 )
 
 func TestDrainSpoolEqualsServerStoredBytes(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool(lines(0, 700)) // ~700 KB: three requests
 	res := e.mustDrain()
@@ -32,6 +33,7 @@ func TestDrainSpoolEqualsServerStoredBytes(t *testing.T) {
 }
 
 func TestDrainDropAfterWriteStoresEachByteOnce(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool(lines(0, 40))
 	e.srv.DropAfterWrite(1)
@@ -50,6 +52,7 @@ func TestDrainDropAfterWriteStoresEachByteOnce(t *testing.T) {
 }
 
 func TestDrainResyncForwardOverManyStoredObjects(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	all := lines(0, 40)
 	e.spool(all)
@@ -87,6 +90,7 @@ func TestDrainResyncForwardOverManyStoredObjects(t *testing.T) {
 }
 
 func TestDrainNewLayerRestartsOnNewLayerFromByteZero(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool(lines(0, 20))
 	e.mustDrain() // acked > 0 on the first layer
@@ -118,6 +122,7 @@ func TestDrainNewLayerRestartsOnNewLayerFromByteZero(t *testing.T) {
 }
 
 func TestDrainResyncBeyondSpoolFallsBackToNewLayer(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool(lines(0, 5))
 	e.srv.ForceResync(1 << 40)
@@ -131,6 +136,7 @@ func TestDrainResyncBeyondSpoolFallsBackToNewLayer(t *testing.T) {
 }
 
 func TestDrainSessionDeletedWipesSpoolAndLeavesOtherFiles(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool(lines(0, 5))
 	raw := filepath.Join(e.dir, "raw.jsonl")
@@ -155,6 +161,7 @@ func TestDrainSessionDeletedWipesSpoolAndLeavesOtherFiles(t *testing.T) {
 // processes (the daemon's finalize and recovery): the drain that hears the 410
 // records it in the stream state and holds the session on this machine.
 func TestDrainSessionDeletedHoldsTheSessionOffTheLedger(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool(lines(0, 5))
 	e.srv.DeleteSession(e.st.ConversationID)
@@ -173,6 +180,7 @@ func TestDrainSessionDeletedHoldsTheSessionOffTheLedger(t *testing.T) {
 }
 
 func TestDrainAuthRefusalKeepsSpoolAndAck(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool(lines(0, 5))
 	e.srv.RejectAuth(true)
@@ -188,6 +196,7 @@ func TestDrainAuthRefusalKeepsSpoolAndAck(t *testing.T) {
 }
 
 func TestDrainRateLimitReportsRetryAfter(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool(lines(0, 5))
 	e.srv.RateLimit(1, 1500)
@@ -200,6 +209,7 @@ func TestDrainRateLimitReportsRetryAfter(t *testing.T) {
 }
 
 func TestDrainSessionClosedByServerMarksClosed(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool(lines(0, 3))
 	if res, err := livesession.Close(t.Context(), e.cfg, e.dir, "", testBudget); err != nil || res.Status != livesession.StatusClosed {
@@ -221,6 +231,7 @@ func TestDrainSessionClosedByServerMarksClosed(t *testing.T) {
 }
 
 func TestDrainConcurrentCallsAreSerializedByLock(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool(lines(0, 600))
 	e.srv.Latency(40 * time.Millisecond)
@@ -243,6 +254,7 @@ func TestDrainConcurrentCallsAreSerializedByLock(t *testing.T) {
 // client cannot classify (a new action, or a body without one) keeps the bytes
 // and retries like a 5xx; it must never switch off capture.
 func TestDrainRefusalsOnlyStopTheStreamWhenKnownToBeFinal(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		status int
@@ -284,6 +296,7 @@ func TestDrainRefusalsOnlyStopTheStreamWhenKnownToBeFinal(t *testing.T) {
 // delete: the drain must fail, leaving the session to hear the 410 again, not
 // report a final status that only ever existed in memory.
 func TestDrainServerDeleteThatCannotBeRecordedIsHeardAgain(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores the read-only session folder")
 	}

@@ -29,6 +29,7 @@ func (e *env) spoolAndPrompt() {
 // The server re-sends every undelivered comment on each append; a drain that
 // spans several appends must hand each one over once, in order.
 func TestDrainTeammateCommentsDedupedAcrossAppendsInOrder(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.srv.QueueTeammateComment(comment("tcm_1", "first"))
 	e.srv.QueueTeammateComment(comment("tcm_2", "second"))
@@ -44,6 +45,7 @@ func TestDrainTeammateCommentsDedupedAcrossAppendsInOrder(t *testing.T) {
 }
 
 func TestTeammateCommentAckSentOnceWithPostCaptureSeq(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spoolAndPrompt()
 	e.mustDrain()
@@ -66,6 +68,7 @@ func TestTeammateCommentAckSentOnceWithPostCaptureSeq(t *testing.T) {
 }
 
 func TestTeammateCommentAckSurvivesRetryableRefusalAndNeverFailsDrain(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spoolAndPrompt()
 	e.mustDrain()
@@ -86,6 +89,7 @@ func TestTeammateCommentAckSurvivesRetryableRefusalAndNeverFailsDrain(t *testing
 }
 
 func TestTeammateCommentAckPermanentRefusalIsDroppedNotRetriedForever(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spoolAndPrompt()
 	e.mustDrain()
@@ -101,6 +105,7 @@ func TestTeammateCommentAckPermanentRefusalIsDroppedNotRetriedForever(t *testing
 }
 
 func TestTeammateCommentAcksBatchedAtWireCap(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spoolAndPrompt()
 	e.mustDrain()
@@ -120,6 +125,7 @@ func TestTeammateCommentAcksBatchedAtWireCap(t *testing.T) {
 // The ack logs are machine-local: copying them into the Ledger would publish
 // which teammate notes reached which turn.
 func TestTeammateCommentAckFilesAreLocalOnly(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"teammate-comment-acks", "teammate-comment-acks-sent"} {
 		if !livesession.IsLocalFile(name) {
 			t.Errorf("%s would be copied into the Ledger", name)
@@ -128,6 +134,7 @@ func TestTeammateCommentAckFilesAreLocalOnly(t *testing.T) {
 }
 
 func TestTeammateCommentAckRejectsUnusableRecords(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if livesession.RecordTeammateCommentAck(dir, "", 3) == nil || livesession.RecordTeammateCommentAck(dir, "x", 0) == nil {
 		t.Fatal("an ack with no id or seq 0 was accepted")
@@ -140,6 +147,7 @@ func TestTeammateCommentAckRejectsUnusableRecords(t *testing.T) {
 // Failure prevented: an ack the server answered but never recorded leaves its
 // note listed forever; after five of them the append's slots are all taken.
 func TestTeammateCommentLostAckIsResentWhenTheServerListsTheNoteAgain(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.srv.QueueTeammateComment(comment("tcm_1", "once"))
 	e.spool(withPrompt(lines(0, 3)))
@@ -176,6 +184,7 @@ func TestTeammateCommentLostAckIsResentWhenTheServerListsTheNoteAgain(t *testing
 // Failure prevented (round 3): an open refused because another person owns the
 // session name retried every tick forever.
 func TestOpenRefusedAsSessionNameTakenEndsTheStreamInsteadOfRetrying(t *testing.T) {
+	t.Parallel()
 	srv := livesessiontest.New(t)
 	srv.RefuseOpensAsNameTaken(true)
 	cfg, dir := srv.Config(t), t.TempDir()
@@ -197,6 +206,7 @@ func TestOpenRefusedAsSessionNameTakenEndsTheStreamInsteadOfRetrying(t *testing.
 
 // The wire flag, not "an append succeeded", says the list is complete.
 func TestDrainReportsAListOnlyWhenTheServerSaidItLooked(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.srv.QueueTeammateComment(comment("tcm_1", "x"))
 	e.srv.FailTeammateLookup(true)
@@ -209,6 +219,7 @@ func TestDrainReportsAListOnlyWhenTheServerSaidItLooked(t *testing.T) {
 // Failure prevented (N2): a resend obligation lived only in memory, so a 503 on
 // the resend was never retried by a drain with no new spool bytes.
 func TestTeammateCommentResendRefusedWith503IsRetriedWithNoNewSpoolBytes(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.srv.QueueTeammateComment(comment("tcm_1", "once"))
 	e.spool(withPrompt(lines(0, 3)))
@@ -234,6 +245,7 @@ func TestTeammateCommentResendRefusedWith503IsRetriedWithNoNewSpoolBytes(t *test
 // Failure prevented (N2): a receipt owed when the owner stops the session never
 // sent, because the sweep skips closed streams and Close sent none.
 func TestCloseSendsTheAcksStillOwed(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool(withPrompt(lines(0, 3)))
 	e.mustDrain()
@@ -251,6 +263,7 @@ func TestCloseSendsTheAcksStillOwed(t *testing.T) {
 // After a close that could not deliver the ack, the daemon's flush keeps trying
 // until the server answers.
 func TestFlushAfterCloseDeliversAnAckTheCloseCouldNot(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool(withPrompt(lines(0, 3)))
 	e.mustDrain()
@@ -275,6 +288,7 @@ func TestFlushAfterCloseDeliversAnAckTheCloseCouldNot(t *testing.T) {
 // The retry is bounded: after a day of failures the obligation is given up once,
 // with one log line, and the session leaves the sweep.
 func TestFlushGivesUpAfterADayAndLogsOnce(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	var logs bytes.Buffer
 	e.cfg.Logger = slog.New(slog.NewTextHandler(&logs, nil))
@@ -333,6 +347,7 @@ func closedEnvWithAck(t *testing.T) *env {
 // last write, so a note acknowledged long ago and listed again today was given
 // up on the first failed resend. Each receipt counts from when IT began to be owed.
 func TestFlushRetryPeriodStartsWhenTheResendBegins(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool(withPrompt(lines(0, 3)))
 	e.mustDrain()
@@ -371,6 +386,7 @@ func TestFlushRetryPeriodStartsWhenTheResendBegins(t *testing.T) {
 // was authorized, or parsed without bound. Authorization comes first; past the
 // bound a log is refused, with an error, never partly trusted.
 func TestFlushAuthorizesBeforeReadingAndBoundsTheLog(t *testing.T) {
+	t.Parallel()
 	e := closedEnvWithAck(t)
 	huge := bytes.Repeat([]byte(`{"id":"x","delivered_at_seq":1}`+"\n"), 20000)
 	if err := os.WriteFile(filepath.Join(e.rdir(t), "teammate-comment-resends"), huge, 0o600); err != nil {
@@ -402,6 +418,7 @@ func TestFlushAuthorizesBeforeReadingAndBoundsTheLog(t *testing.T) {
 
 // Failure prevented (CIb-): an unreadable receipt log reading as "nothing owed".
 func TestAnUnreadableReceiptLogIsAnErrorNotAnEmptyQueue(t *testing.T) {
+	t.Parallel()
 	e := closedEnvWithAck(t)
 	if err := os.Mkdir(filepath.Join(e.rdir(t), "teammate-comment-resends"), 0o700); err != nil {
 		t.Fatal(err)
@@ -431,6 +448,7 @@ func (e *env) rdir(t *testing.T) string {
 // something the agent never saw. Receipt state lives under the data dir; files
 // found in the session folder are ignored.
 func TestReceiptFilesPlantedInTheCheckoutNeitherSuppressANoteNorForgeAnAck(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.srv.QueueTeammateComment(comment("tcm_1", "never shown"))
 	planted := `{"id":"tcm_1","delivered_at_seq":1}` + "\n"
@@ -468,6 +486,7 @@ func TestReceiptFilesPlantedInTheCheckoutNeitherSuppressANoteNorForgeAnAck(t *te
 
 // The receipt state really is outside the folder.
 func TestReceiptLogsLiveUnderTheDataDirNotTheSessionFolder(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	if err := livesession.RecordTeammateCommentAck(e.rdir(t), "tcm_1", 5); err != nil {
 		t.Fatal(err)
@@ -544,6 +563,7 @@ func TestFlushReadsReceiptsOfTheStreamTheLockAuthorized(t *testing.T) {
 // server lists is still handed over (the daemon's stored-once mark stops a
 // second display).
 func TestDrainWithAnUnreadableReceiptLogStillHandsOverTheListedNote(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	if err := os.Mkdir(filepath.Join(e.rdir(t), "teammate-comment-acks"), 0o700); err != nil {
 		t.Fatal(err)
@@ -559,6 +579,7 @@ func TestDrainWithAnUnreadableReceiptLogStillHandsOverTheListedNote(t *testing.T
 // A shown note listed again whose resend cannot be recorded is still never shown
 // again; an empty id and a repeated id in one list are ignored.
 func TestDrainDropsShownEmptyAndRepeatedNotes(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	if err := livesession.RecordTeammateCommentAck(e.rdir(t), "tcm_shown", 5); err != nil {
 		t.Fatal(err)

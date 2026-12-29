@@ -29,6 +29,7 @@ import (
 // Failure prevented: the mod indexes a frame that isn't there, or the terminal
 // refuses a Raster whose cell count doesn't match its box, and Oxy vanishes.
 func TestOxyFrames_EveryAnimationRendersInBothEncodings(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: renders every Oxy animation")
 	}
@@ -45,6 +46,13 @@ func TestOxyFrames_EveryAnimationRendersInBothEncodings(t *testing.T) {
 	require.Len(t, frames.Sizes, len(Sizes))
 	assert.InDelta(t, float64(m.Cell)/float64(m.cellHeight()), frames.Aspect, 1e-9)
 
+	type pngFrame struct {
+		anim string
+		idx  int
+		b64  string
+	}
+	var pngFrames []pngFrame
+
 	for _, a := range m.Animations {
 		got := frames.Animations[a.Name]
 		require.Len(t, got.PNG, a.Frames, a.Name)
@@ -53,11 +61,7 @@ func TestOxyFrames_EveryAnimationRendersInBothEncodings(t *testing.T) {
 			assert.Positive(t, ms, a.Name)
 		}
 		for i := range got.PNG {
-			raw, err := base64.StdEncoding.DecodeString(got.PNG[i])
-			require.NoError(t, err)
-			img, err := png.Decode(bytes.NewReader(raw))
-			require.NoError(t, err, "%s frame %d", a.Name, i)
-			assert.Equal(t, image.Pt(m.Cell, m.cellHeight()), img.Bounds().Size(), "a frame is its cell, unscaled")
+			pngFrames = append(pngFrames, pngFrame{anim: a.Name, idx: i, b64: got.PNG[i]})
 		}
 		for _, s := range Sizes {
 			grid := frames.Sizes[s.Name].Cells
@@ -68,10 +72,37 @@ func TestOxyFrames_EveryAnimationRendersInBothEncodings(t *testing.T) {
 				require.Len(t, cells, grid.Columns*grid.Rows*12, "%s %s frame %d", a.Name, s.Name, i)
 				for c := 0; c < len(cells); c += 12 {
 					cp := binary.LittleEndian.Uint32(cells[c:])
-					assert.Contains(t, []uint32{space, upperHalfBlock, lowerHalfBlock}, cp)
+					if cp != space && cp != upperHalfBlock && cp != lowerHalfBlock {
+						t.Errorf("%s %s frame %d cell %d: unexpected codepoint 0x%x", a.Name, s.Name, i, c/12, cp)
+					}
 				}
 			}
 		}
+	}
+
+	type pngResult struct {
+		err  error
+		size image.Point
+	}
+	results := make([]pngResult, len(pngFrames))
+	_ = parallelFor(len(pngFrames), func(i int) error {
+		raw, err := base64.StdEncoding.DecodeString(pngFrames[i].b64)
+		if err != nil {
+			results[i].err = err
+			return nil
+		}
+		img, err := png.Decode(bytes.NewReader(raw))
+		if err != nil {
+			results[i].err = err
+			return nil
+		}
+		results[i].size = img.Bounds().Size()
+		return nil
+	})
+	wantSize := image.Pt(m.Cell, m.cellHeight())
+	for i, res := range results {
+		require.NoError(t, res.err, "%s frame %d", pngFrames[i].anim, pngFrames[i].idx)
+		assert.Equal(t, wantSize, res.size, "a frame is its cell, unscaled")
 	}
 }
 
@@ -79,6 +110,7 @@ func TestOxyFrames_EveryAnimationRendersInBothEncodings(t *testing.T) {
 // wrong crop offset or alpha threshold) that would draw an empty box, at
 // every size the mod can draw.
 func TestOxyFrames_SpriteIsVisible(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: renders every Oxy animation")
 	}
@@ -210,6 +242,7 @@ func TestBuildFrames_RectangularCellsCutWholeFrames(t *testing.T) {
 // Failure prevented: `claude plugin validate` refuses the mod ("takes the
 // module over 8388608 bytes in total") and enable fails for everyone.
 func TestFramesFiles_StayUnderClaudeLimits(t *testing.T) {
+	t.Parallel()
 	t.Run("tiny sheet", func(t *testing.T) { checkFramesFiles(t, tinyFrames) })
 	t.Run("tiny sheet with desktop set", func(t *testing.T) { checkFramesFiles(t, tinyHiresFrames) })
 	t.Run("embedded art", func(t *testing.T) {

@@ -72,6 +72,7 @@ func (s *stoppedSession) source(t *testing.T, continuedFrom string) *livesession
 }
 
 func TestReopenAfterAnAutomaticEndReusesConversationAndRestatesFromZero(t *testing.T) {
+	t.Parallel()
 	s := newStopped(t)
 	s.stop(t)
 
@@ -135,6 +136,7 @@ func TestReopenAfterAnAutomaticEndReusesConversationAndRestatesFromZero(t *testi
 }
 
 func TestReopenNeverOfferedAfterWithdrawal(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		setup func(t *testing.T, s *stoppedSession) string // returns the id to continue from
@@ -203,6 +205,7 @@ func TestReopenNeverOfferedAfterWithdrawal(t *testing.T) {
 }
 
 func TestReopenRefusesAStateNotMintedForItsFolder(t *testing.T) {
+	t.Parallel()
 	s := newStopped(t)
 	s.stop(t)
 	// a stream state pulled in with a Ledger checkout: same ids, other folder
@@ -226,6 +229,7 @@ func TestReopenRefusesAStateNotMintedForItsFolder(t *testing.T) {
 }
 
 func TestReopenEndedBeforeAnyPromptCanBeReopenedAgain(t *testing.T) {
+	t.Parallel()
 	s := newStopped(t)
 	s.stop(t)
 	dir2 := filepath.Join(s.sessions, "second")
@@ -246,6 +250,7 @@ func TestReopenEndedBeforeAnyPromptCanBeReopenedAgain(t *testing.T) {
 }
 
 func TestRefusedReopenStreamsAsANewConversation(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		status int
@@ -310,6 +315,7 @@ func TestRefusedReopenStreamsAsANewConversation(t *testing.T) {
 }
 
 func TestReopenTransportFailureStillRetries(t *testing.T) {
+	t.Parallel()
 	s := newStopped(t)
 	s.stop(t)
 	dir2 := filepath.Join(s.sessions, "second")
@@ -339,6 +345,7 @@ func TestReopenTransportFailureStillRetries(t *testing.T) {
 }
 
 func TestReopenSurvivesCachePruning(t *testing.T) {
+	t.Parallel()
 	s := newStopped(t)
 	s.stop(t)
 	if err := livesession.StashReopen(t.Context(), s.cfg, s.dir); err != nil {
@@ -375,6 +382,7 @@ func TestReopenSurvivesCachePruning(t *testing.T) {
 }
 
 func TestReopenStashIsNotOfferedForADeletedOrUnknownRecording(t *testing.T) {
+	t.Parallel()
 	s := newStopped(t)
 	s.stop(t)
 	if err := livesession.StashReopen(t.Context(), s.cfg, s.dir); err != nil {
@@ -389,6 +397,7 @@ func TestReopenStashIsNotOfferedForADeletedOrUnknownRecording(t *testing.T) {
 }
 
 func TestManualStopIsFinalEvenForAResumedConversation(t *testing.T) {
+	t.Parallel()
 	s := newStopped(t)
 	s.stop(t) // the agent exited: stashed, resumable
 	dir2 := filepath.Join(s.sessions, "second")
@@ -425,6 +434,7 @@ func TestManualStopIsFinalEvenForAResumedConversation(t *testing.T) {
 }
 
 func TestRefusedReopenStashDoesNotShadowTheReplacement(t *testing.T) {
+	t.Parallel()
 	s := newStopped(t)
 	s.stop(t) // the agent exited: stashed
 	dir2 := filepath.Join(s.sessions, "second")
@@ -463,6 +473,7 @@ func TestRefusedReopenStashDoesNotShadowTheReplacement(t *testing.T) {
 }
 
 func TestRefusedReopenWithAReauthAnswerKeepsTheConversationAndSeed(t *testing.T) {
+	t.Parallel()
 	s := newStopped(t)
 	s.stop(t)
 	dir2 := filepath.Join(s.sessions, "second")
@@ -513,6 +524,7 @@ func TestFailedPrepareReopenLeavesTheStoppedStreamDiscoverable(t *testing.T) {
 }
 
 func TestFindReopenSourceStopsWhenItsBudgetIsGone(t *testing.T) {
+	t.Parallel()
 	s := newStopped(t)
 	s.stop(t)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -526,6 +538,7 @@ func TestFindReopenSourceStopsWhenItsBudgetIsGone(t *testing.T) {
 // A discard promises no copy of the transcript stays behind: the reopen stash
 // is one, and it outlives the cache folder.
 func TestDiscardingASessionRemovesItsReopenStash(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		discard func(t *testing.T, s *stoppedSession, dir2 string)
@@ -586,6 +599,7 @@ func TestDiscardingASessionRemovesItsReopenStash(t *testing.T) {
 }
 
 func TestCloseOfNeverClosesAnotherRecordingsStream(t *testing.T) {
+	t.Parallel()
 	s := newStopped(t)
 	res, err := livesession.CloseOf(t.Context(), s.cfg, s.dir, sessionid.GenerateSessionID(), livesession.Summary{Text: "someone else's summary"}, testBudget)
 	if !errors.Is(err, livesession.ErrOtherRecording) || res.Done {

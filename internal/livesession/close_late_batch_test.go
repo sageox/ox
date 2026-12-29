@@ -19,6 +19,7 @@ import (
 // recording going. Spool refused the batch as "not streaming", nothing recorded
 // it, and the daemon's next close finalized the stream as complete without it.
 func TestABatchCommittedWhileClosingReachesTheClosedStream(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool(lines(0, 3))
 	e.srv.Hang(true)
@@ -55,6 +56,7 @@ func TestABatchCommittedWhileClosingReachesTheClosedStream(t *testing.T) {
 // The close re-measures the spool once the server accepted it, so those bytes
 // are reported at Error instead of vanishing from the stream unremarked.
 func TestABatchSpooledDuringTheCloseRequestIsReported(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool(lines(0, 3))
 	e.mustDrain()

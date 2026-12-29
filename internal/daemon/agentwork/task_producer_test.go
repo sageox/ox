@@ -26,6 +26,7 @@ func newProducerManager(t *testing.T, projectRoot string) *Manager {
 // Failure prevented: incomplete sessions stay stranded because the daemon
 // can't fork its own LLM worker and nothing hands the work to a live agent.
 func TestProduceAgentTasks_DoctorMarker(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sageox := filepath.Join(root, ".sageox")
 	if err := os.MkdirAll(sageox, 0o755); err != nil {
@@ -91,6 +92,7 @@ func TestProduceAgentTasks_DoctorMarker(t *testing.T) {
 
 // Clearing this marker must not cancel claimed work or another producer's task.
 func TestProduceDoctorTask_PreservesClaimedAndUnrelatedTasks(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, kind, source, key string
 		claim                   bool
@@ -128,6 +130,7 @@ func TestProduceDoctorTask_PreservesClaimedAndUnrelatedTasks(t *testing.T) {
 
 // An unreadable marker is not proof that the requested repair is finished.
 func TestProduceDoctorTask_MarkerStatErrorKeepsReadyTask(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	store, err := agenttask.NewStore(root)
 	if err != nil {
@@ -154,6 +157,7 @@ func TestProduceDoctorTask_MarkerStatErrorKeepsReadyTask(t *testing.T) {
 // TestProduceAgentTasks_NoProjectRoot verifies the producer is a no-op without
 // a project root (e.g. ledger-only daemon configuration).
 func TestProduceAgentTasks_NoProjectRoot(t *testing.T) {
+	t.Parallel()
 	m := newProducerManager(t, "")
 	m.produceAgentTasks(m.loadConfig()) // must not panic
 }
@@ -201,6 +205,7 @@ func managerWithFinalizeHandler(projectRoot, ledgerPath string, cfg func() *conf
 // Failure prevented: anti-entropy silently strands sessions for 24h when the
 // daemon can't run its own claude -p worker.
 func TestProduceFinalizeTasks_NoWorkerEnqueues(t *testing.T) {
+	t.Parallel()
 	ledger := t.TempDir()
 	project := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(project, ".sageox"), 0o755); err != nil {
@@ -233,6 +238,7 @@ func TestProduceFinalizeTasks_NoWorkerEnqueues(t *testing.T) {
 // IS available, the daemon does NOT also enqueue a task — the normal queue
 // forks the worker (delegated mode) and duplicating it would be wasteful.
 func TestProduceFinalizeTasks_WorkerEnabledSkips(t *testing.T) {
+	t.Parallel()
 	ledger := t.TempDir()
 	project := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(project, ".sageox"), 0o755); err != nil {
@@ -259,6 +265,7 @@ func TestProduceFinalizeTasks_WorkerEnabledSkips(t *testing.T) {
 // Failure prevented: a disabled→enabled flip between the producer and the worker
 // fork double-runs session finalize.
 func TestProduceFinalizeTasks_UsesPassedSnapshot(t *testing.T) {
+	t.Parallel()
 	ledger := t.TempDir()
 	project := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(project, ".sageox"), 0o755); err != nil {
@@ -279,6 +286,7 @@ func TestProduceFinalizeTasks_UsesPassedSnapshot(t *testing.T) {
 }
 
 func TestFinalizeTaskFields(t *testing.T) {
+	t.Parallel()
 	// payload-derived name + missing
 	item := &WorkItem{
 		DedupKey: "session-finalize:S1",

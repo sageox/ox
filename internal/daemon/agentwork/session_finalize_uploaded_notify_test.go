@@ -30,7 +30,7 @@ func gitBackedNotifyHandler(t *testing.T, clonePath string) (*SessionFinalizeHan
 	handler.skipLFS = true
 	handler.skipGit = false
 	handler.ledgerMu = &sync.Mutex{}
-	enableLocalFinalizeLFS(t, handler, clonePath)
+	enableParallelLocalFinalizeLFS(t, handler, clonePath)
 	var calls []uploadedCall
 	handler.notifyUploaded = func(projectRoot string, meta *lfs.SessionMeta, sessionName string) ([]api.PRLinkMiss, bool) {
 		calls = append(calls, uploadedCall{projectRoot, sessionName, meta.EffectiveSessionID()})
@@ -59,6 +59,7 @@ func cacheSession(t *testing.T, clonePath, sessionName string, finalized bool) s
 // "recording" and /c/<session_id> reads "in progress" indefinitely (ox#1826).
 // Claude Code sessions always finalize in the daemon, so this is their path.
 func TestProcessResult_PushedSessionSendsUploadedSignal(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}
@@ -72,6 +73,7 @@ func TestProcessResult_PushedSessionSendsUploadedSignal(t *testing.T) {
 		{"upload-only", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			_, clonePath := setupBareAndCloneLedger(t)
 			sessionName := "2026-11-08T10-00-testuser-OxNOTIFY"
 			cacheDir := cacheSession(t, clonePath, sessionName, tc.uploadOnly)
@@ -108,6 +110,7 @@ func TestProcessResult_PushedSessionSendsUploadedSignal(t *testing.T) {
 // A session whose push failed is not on the Ledger's origin. Announcing it
 // would show an uploaded session whose content nobody can fetch.
 func TestProcessResult_FailedPushSendsNoUploadedSignal(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}
@@ -128,6 +131,7 @@ func TestProcessResult_FailedPushSendsNoUploadedSignal(t *testing.T) {
 // meta.json in the worktree after staging (here, leaving conflict markers)
 // changes nothing on the Ledger, so it must not stop or alter the signal.
 func TestProcessResult_UploadedSignalUsesPushedMetaNotWorktree(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}
@@ -153,6 +157,7 @@ func TestProcessResult_UploadedSignalUsesPushedMetaNotWorktree(t *testing.T) {
 // the brace that closes context_use, so the pushed meta would not parse and
 // the signal would be skipped.
 func TestPushedSessionMeta_ReadsBlobVerbatim(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}

@@ -33,6 +33,7 @@ func countLines(logs, msg string) int {
 // retries, says so once per streak at Error without the body, records when it
 // began for status output, and says when it clears.
 func TestDrainEdgeBlockedRetriesLogsOnceAndClears(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name, contentType, body, shape, marker string
 	}{
@@ -103,6 +104,7 @@ func TestDrainEdgeBlockedRetriesLogsOnceAndClears(t *testing.T) {
 // api-go's own 403 still means what it says: a refusal with a reason is
 // never mistaken for the edge.
 func TestDrainAPIForbiddenIsNotEdgeBlocked(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool(lines(0, 3))
 	e.srv.RefuseNextAppend(http.StatusForbidden, sessionstream.ReasonForbidden, sessionstream.ActionStop)
@@ -118,6 +120,7 @@ func TestDrainAPIForbiddenIsNotEdgeBlocked(t *testing.T) {
 // After stallSplitAfter consecutive stalls at one offset the next batch is
 // halved, whole lines only, and the cap resets once an append is stored.
 func TestDrainHalvesABatchThatKeepsStalling(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("three request timeouts per case: over 500 ms")
 	}
@@ -179,6 +182,7 @@ func TestDrainHalvesABatchThatKeepsStalling(t *testing.T) {
 // stream: the whole batch becomes one secret_withheld gap (R1), earlier gap
 // lines stay, and the stream goes on.
 func TestDrainServerSecretRefusalWithholdsTheBatchAndContinues(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	logs := e.captureLogs()
 	// an oversized line is spooled as a content-free gap line ahead of the content
@@ -213,6 +217,7 @@ func TestDrainServerSecretRefusalWithholdsTheBatchAndContinues(t *testing.T) {
 // A refusal of a batch holding only gap lines cannot be withheld again
 // without looping; it keeps today's stop.
 func TestDrainServerSecretRefusalOfGapLinesOnlyStops(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool([]byte(`{"type":"msg","pad":"` + strings.Repeat("x", sessionstream.MaxBatchBytes) + `"}` + "\n"))
 	e.srv.RefuseNextAppend(http.StatusUnprocessableEntity, "secret_refused", sessionstream.ActionStop)

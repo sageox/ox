@@ -75,6 +75,7 @@ func codexCell(i int) image.Rectangle {
 // does not tile it, an index or fallback that points nowhere) and Oxy never
 // appears.
 func TestOxyCodexSheet_MatchesCodexContract(t *testing.T) {
+	t.Parallel()
 	sheet, img, p := buildOxyCodex(t)
 
 	assert.Equal(t, image.Pt(CodexSheetWidth, CodexSheetHeight), img.Bounds().Size())
@@ -116,6 +117,7 @@ func TestOxyCodexSheet_MatchesCodexContract(t *testing.T) {
 // Failure prevented: a wrong cell offset draws Oxy floating, clipped, or
 // bleeding into a neighbor cell Codex shows as a ghost frame.
 func TestOxyCodexSheet_CellsHoldOxyAndNothingElse(t *testing.T) {
+	t.Parallel()
 	_, img, p := buildOxyCodex(t)
 
 	used := map[int]bool{}
@@ -148,6 +150,7 @@ func TestOxyCodexSheet_CellsHoldOxyAndNothingElse(t *testing.T) {
 // ask, and that folding and thinning keep the celebration's total length.
 // Failure prevented: the celebration plays at the wrong speed in Codex.
 func TestOxyCodexSheet_ReviewKeepsConfettiTiming(t *testing.T) {
+	t.Parallel()
 	_, _, p := buildOxyCodex(t)
 	m, err := OxyManifest()
 	require.NoError(t, err)
@@ -288,6 +291,7 @@ func TestFitCells(t *testing.T) {
 }
 
 func TestBuildCodexSheet(t *testing.T) {
+	t.Parallel()
 	// one frame, drawn larger than a codex cell (downscale only shrinks),
 	// whose art fills its bottom three quarters edge to edge
 	const w, h = 200, 260
