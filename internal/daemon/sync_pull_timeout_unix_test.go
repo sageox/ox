@@ -73,8 +73,8 @@ func installSlowRebasePull(t *testing.T, repo string) string {
 for arg in "$@"; do
   if [ "$arg" = pull ]; then
     cd '` + repo + `' || exit 1
-    GIT_SEQUENCE_EDITOR="sed -i.bak '1i\\
-exec touch ` + marker + ` && sleep 60'" exec '` + realGit + `' rebase -i --autostash '@{u}'
+    OX_REBASE_MARKER='` + marker + `' GIT_SEQUENCE_EDITOR="sed -i.bak '1i\\
+exec touch \"\$OX_REBASE_MARKER\" && sleep 60'" exec '` + realGit + `' rebase -i --autostash '@{u}'
   fi
 done
 exec '` + realGit + `' "$@"
