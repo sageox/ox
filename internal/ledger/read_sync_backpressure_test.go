@@ -129,6 +129,10 @@ func TestReadSyncLFSRetryAfterIsBounded(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, attempts := newRefusingReadFixture(t, content, 1, http.StatusServiceUnavailable, tc.retryAfter)
+			// Use a 50ms fallback backoff here so malformed/zero Retry-After
+			// cases clearly exceed request/scheduling overhead and fail if the
+			// fallback wait is skipped, while keeping total test time ~300ms.
+			readRequestBackoff = 50 * time.Millisecond
 			commitReadLFSPointer(t, f, path, content)
 			ctx := context.Background()
 			if tc.budget != 0 {
