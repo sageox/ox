@@ -82,8 +82,11 @@ func checkSessionCommit(fix bool) checkResult {
 	commitMsg := buildSessionCommitMessage(sessionIDs)
 	report := &gitutil.LedgerCommitReport{}
 	err = gitutil.WithRepoLock(context.Background(), ledgerPath, func() error {
-		// staged hydrated content goes back to its pointer, or out of the index, before the snapshot (#1174)
-		if _, guardErr := newSessionStageGuard(ledgerPath, filepath.Join(ledgerPath, "sessions")).guardIndex(context.Background()); guardErr != nil {
+		// staged hydrated content goes back to its pointer, or out of the index, before the snapshot (#1174);
+		// skip withheld sessions so pointer restoration cannot mutate their cache dir and lift a refusal (#1864)
+		if _, guardErr := newSessionStageGuard(ledgerPath, filepath.Join(ledgerPath, "sessions")).
+			withholdFunc(func(sessionName string) bool { return isSessionWithheld(ledgerPath, sessionName) }).
+			guardIndex(context.Background()); guardErr != nil {
 			return guardErr
 		}
 		var commitErr error

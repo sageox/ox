@@ -105,7 +105,14 @@ func fixSessionUncommitted(ledgerPath string, count int) checkResult {
 	}
 	if !report.Committed {
 		if len(report.Held) > 0 {
-			return WarningCheck(name, heldSummary(report), heldDetail(report, ledgerPath))
+			msg := heldSummary(report)
+			detail := heldDetail(report, ledgerPath)
+			if extra := extraWithheld(report, withheldUnstaged); len(extra) > 0 {
+				r := withheldSessionsWarning(name, "", extra)
+				msg += "; " + r.message
+				detail += "\n       " + r.detail
+			}
+			return WarningCheck(name, msg, detail)
 		}
 		if len(withheldUnstaged) > 0 {
 			return withheldSessionsWarning(name, "", withheldUnstaged)
@@ -118,9 +125,18 @@ func fixSessionUncommitted(ledgerPath string, count int) checkResult {
 		AutoResolvePrefixes: ledger.AutoResolvePrefixes,
 		RetryBackoff:        pushRetryBackoff,
 	}); err != nil {
-		return WarningCheck(name,
-			fmt.Sprintf("committed %d file(s) but push failed", count),
-			fmt.Sprintf("push error: %s", err))
+		msg := fmt.Sprintf("committed %d file(s) but push failed", count)
+		detail := fmt.Sprintf("push error: %s", err)
+		if len(report.Held) > 0 {
+			msg += "; " + heldSummary(report)
+			detail += "\n       " + heldDetail(report, ledgerPath)
+		}
+		if extra := extraWithheld(report, withheldUnstaged); len(extra) > 0 {
+			r := withheldSessionsWarning(name, "", extra)
+			msg += "; " + r.message
+			detail += "\n       " + r.detail
+		}
+		return WarningCheck(name, msg, detail)
 	}
 
 	if len(report.Held) > 0 {

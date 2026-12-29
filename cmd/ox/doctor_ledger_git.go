@@ -1343,8 +1343,11 @@ func fixLedgerDirtyWorkdir(ledgerPath string, fileCount int) checkResult {
 	}
 
 	// `add -A` swept in any hydrated session content; swap it back to its LFS pointer or
-	// unstage it, so the commit below cannot publish raw bytes where pointers belong (#1174)
-	if _, err := newSessionStageGuard(ledgerPath, filepath.Join(ledgerPath, "sessions")).guardIndex(context.Background()); err != nil {
+	// unstage it, so the commit below cannot publish raw bytes where pointers belong (#1174).
+	// Skip withheld sessions so pointer restoration cannot mutate their cache dir and lift a refusal (#1864).
+	if _, err := newSessionStageGuard(ledgerPath, filepath.Join(ledgerPath, "sessions")).
+		withholdFunc(func(sessionName string) bool { return isSessionWithheld(ledgerPath, sessionName) }).
+		guardIndex(context.Background()); err != nil {
 		return FailedCheck("Ledger clean workdir", "session pointer guard failed", err.Error())
 	}
 

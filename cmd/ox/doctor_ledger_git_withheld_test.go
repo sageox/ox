@@ -224,3 +224,81 @@ func TestCommitDoctorLedger_HoldsWithheldSessionDeletions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "sessions/"+name+"/summary.md", strings.TrimSpace(staged))
 }
+
+// TestGuardIndex_SkipsWithheldSessions: guardIndex must skip withheld sessions
+// before pointer restoration so it never mutates the ledger cache directory and
+// invalidates a publication-refused fingerprint.
+func TestGuardIndex_SkipsWithheldSessions(t *testing.T) {
+	name := "2026-11-10T08-00-guard-OxDDDD"
+	repo := withheldSessionLedger(t, name, func(cacheDir string) {
+		require.NoError(t, os.WriteFile(filepath.Join(cacheDir, "raw.jsonl"), []byte("{\"secret\":\"x\"}\n"), 0o644))
+		require.NoError(t, agentwork.MarkPublicationRefusedForTest(cacheDir))
+	})
+
+	out, err := newSessionStageGuard(repo, filepath.Join(repo, "sessions")).
+		withholdFunc(func(sessionName string) bool { return isSessionWithheld(repo, sessionName) }).
+		guardIndex(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, []string{name}, out.Withheld)
+	assert.Empty(t, out.Restored)
+	assert.Empty(t, out.Skipped)
+	assert.True(t, agentwork.IsPublicationRefusedInLedger(repo, name),
+		"guardIndex must not invalidate a withheld session's refusal marker")
+}
+
+// TestFixSessionUncommitted_ReportsWithheldOnPushFailure: when push fails after
+// committing safe sessions, doctor must still report sessions withheld during
+// staging.
+func TestFixSessionUncommitted_ReportsWithheldOnPushFailure(t *testing.T) {
+	skipIntegration(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	ledger := t.TempDir()
+	mustRunGit(t, ledger, "init", "--initial-branch=main")
+	mustRunGit(t, ledger, "remote", "add", "origin", filepath.Join(t.TempDir(), "missing-remote.git"))
+	require.NoError(t, os.WriteFile(filepath.Join(ledger, "README"), []byte("ledger\n"), 0o644))
+	mustRunGit(t, ledger, "add", "README")
+	mustRunGit(t, ledger, "commit", "-m", "base")
+
+	safeDir := filepath.Join(ledger, "sessions", "2026-11-10T09-00-safe-OxEEEE")
+	require.NoError(t, os.MkdirAll(safeDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(safeDir, "meta.json"), []byte(`{"version":"1.0","session_id":"2026-11-10T09-00-safe-OxEEEE"}`+"\n"), 0o644))
+
+	refused := "2026-11-10T09-01-refused-OxFFFF"
+	refusedDir := filepath.Join(ledger, "sessions", refused)
+	require.NoError(t, os.MkdirAll(refusedDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(refusedDir, "meta.json"), []byte(`{"version":"1.0","session_id":"`+refused+`"}`+"\n"), 0o644))
+	cacheDir := filepath.Join(ledger, ".sageox", "cache", "sessions", refused)
+	require.NoError(t, os.MkdirAll(cacheDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(cacheDir, "raw.jsonl"), []byte("{\"secret\":\"token\"}\n"), 0o644))
+	require.NoError(t, agentwork.MarkPublicationRefusedForTest(cacheDir))
+
+	r := fixSessionUncommitted(ledger, 2)
+	assert.True(t, r.warning, "push failure with withheld session must warn: %+v", r)
+	assert.Contains(t, r.message, "push failed")
+	assert.Contains(t, r.message+r.detail, refused, "withheld session must be reported even when push fails")
+
+	committed, err := runIsolatedGit(t, ledger, "show", "--name-only", "--format=", "HEAD")
+	require.NoError(t, err)
+	assert.Contains(t, committed, "sessions/2026-11-10T09-00-safe-OxEEEE/meta.json")
+	assert.NotContains(t, committed, refused)
+}
+
+// TestUnreadableRefusalMarker_FailsClosed: an unreadable .publication-refused
+// marker (e.g. EISDIR or permission error) must fail closed and withhold the
+// session, matching session.IsHeld.
+func TestUnreadableRefusalMarker_FailsClosed(t *testing.T) {
+	skipIntegration(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	repo := t.TempDir()
+	mustRunGit(t, repo, "init", "--initial-branch=main")
+
+	name := "2026-11-10T10-00-unreadable-Ox1111"
+	markerDir := filepath.Join(repo, ".sageox", "cache", "sessions", name, ".publication-refused")
+	require.NoError(t, os.MkdirAll(markerDir, 0o755))
+
+	assert.True(t, agentwork.IsPublicationRefusedInLedger(repo, name),
+		"an unreadable refusal marker must fail closed as refused")
+	assert.True(t, isSessionWithheld(repo, name),
+		"an unreadable refusal marker must withhold the session")
+}

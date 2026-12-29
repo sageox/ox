@@ -226,13 +226,21 @@ func (g *sessionStageGuard) guardIndex(ctx context.Context) (sessionGuardOutcome
 	if err != nil {
 		return sessionGuardOutcome{}, fmt.Errorf("list staged sessions: %w", err)
 	}
-	var rels []string
+	var rels, withheld []string
 	for _, rel := range strings.Split(string(out), "\x00") {
-		if rel != "" {
-			rels = append(rels, rel)
+		if rel == "" {
+			continue
 		}
+		if name, ok := g.withheldName(rel); ok {
+			withheld = append(withheld, name)
+			continue
+		}
+		rels = append(rels, rel)
 	}
+	slices.Sort(withheld)
+	withheld = slices.Compact(withheld)
 	outcome := g.check(rels)
+	outcome.Withheld = withheld
 	if err := g.gitPathspec(ctx, outcome.Restored, "add", "--sparse"); err != nil {
 		return outcome, fmt.Errorf("re-stage restored pointers: %w", err)
 	}

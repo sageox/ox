@@ -3601,14 +3601,20 @@ func markPublicationRefused(dir, fingerprint string, logger *slog.Logger) {
 }
 
 // refusedUnchanged reports whether the secret guard refused the session in dir
-// and its refusalFingerprint still matches the one recorded then.
+// and its refusalFingerprint still matches the one recorded then. It fails
+// closed like session.IsHeld: only an absent marker (fs.ErrNotExist or
+// ENOTDIR) or a changed fingerprint counts as not refused; any unreadable
+// marker or fingerprint error is treated as refused.
 func refusedUnchanged(dir string) bool {
 	refused, err := os.ReadFile(filepath.Join(dir, publicationRefusedMarker))
 	if err != nil {
-		return false
+		return !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR)
 	}
 	current, err := refusalFingerprint(dir)
-	return err == nil && current == string(refused)
+	if err != nil {
+		return true
+	}
+	return current == string(refused)
 }
 
 // isDownloadedCopy reports whether a ledger-cache folder is a read-only copy
