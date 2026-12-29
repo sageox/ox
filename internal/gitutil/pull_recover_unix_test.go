@@ -20,6 +20,7 @@ import (
 // every caller of the shared pull helpers (daemon, push retry, doctor) must be
 // able to clear it in the same call instead of wedging the next one.
 func TestRecoverPullTimeoutInRebase(t *testing.T) {
+	t.Parallel()
 	f := newLedgerFixture(t)
 	f.write(f.local, "local.txt", "local")
 	f.commitAll(f.local, "local unpushed")
@@ -48,6 +49,7 @@ func TestRecoverPullTimeoutInRebase(t *testing.T) {
 }
 
 func TestCommitsAhead(t *testing.T) {
+	t.Parallel()
 	f := newLedgerFixture(t)
 	assert.Equal(t, 0, CommitsAhead(context.Background(), f.local), "in sync with upstream")
 

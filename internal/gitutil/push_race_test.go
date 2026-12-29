@@ -166,7 +166,7 @@ func TestPushWithRetry_RebaseTimeoutLeavesRepoClean(t *testing.T) {
 	logPath := installFakeGit(t, "rebasehang")
 
 	start := time.Now()
-	err := PushWithRetry(context.Background(), repo, PushOpts{MaxRetries: 3, OpTimeout: 2 * time.Second, RetryBackoff: time.Millisecond})
+	err := PushWithRetry(context.Background(), repo, PushOpts{MaxRetries: 3, OpTimeout: 500 * time.Millisecond, RetryBackoff: time.Millisecond})
 	require.ErrorIs(t, err, ErrNeedsPullCycle)
 	assert.Less(t, time.Since(start), 20*time.Second, "hung rebase must be cut off by the pull budget")
 	assert.False(t, IsRebaseInProgress(repo))

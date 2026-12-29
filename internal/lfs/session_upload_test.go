@@ -687,15 +687,35 @@ func writePointerForContent(t *testing.T, sessionDir, filename string, content [
 }
 
 var (
-	bundledSessionRulesOnce sync.Once
-	bundledSessionRules     *secretguard.RuleSet
-	bundledSessionRulesErr  error
+	bundledSessionRulesOnce      sync.Once
+	bundledSessionRules          *secretguard.RuleSet
+	bundledSessionRulesErr       error
+	bundledSessionRulesInstalled bool
 )
+
+func installBundledSessionRules() {
+	bundledSessionRulesOnce.Do(func() {
+		data, err := os.ReadFile("../secretguard/gitleaks.toml")
+		if err != nil {
+			bundledSessionRulesErr = err
+			return
+		}
+		bundledSessionRules, bundledSessionRulesErr = secretguard.NewRules(data)
+	})
+	if bundledSessionRulesErr == nil {
+		rules := bundledSessionRules
+		currentSessionRules = func(context.Context) (*secretguard.RuleSet, error) { return rules, nil }
+		bundledSessionRulesInstalled = true
+	}
+}
 
 // Production refreshes upstream; package tests use the identical bundled rules
 // without making the test result depend on a network service.
 func useBundledSessionRules(t *testing.T) {
 	t.Helper()
+	if bundledSessionRulesInstalled {
+		return
+	}
 	bundledSessionRulesOnce.Do(func() {
 		data, err := os.ReadFile("../secretguard/gitleaks.toml")
 		if err != nil {

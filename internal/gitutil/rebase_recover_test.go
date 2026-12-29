@@ -52,6 +52,7 @@ func makeZombieRebase(t *testing.T) (repo, headBefore string) {
 // `git rebase --quit` and clears it WITHOUT moving HEAD.
 // Failure prevented: a corrupt rebase dir permanently suspends ledger sync.
 func TestAbortOrClearRebase_ZombieDirCleared(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: spawns git subprocesses")
 	}
@@ -81,6 +82,7 @@ func TestAbortOrClearRebase_ZombieDirCleared(t *testing.T) {
 // we never reach --quit. Failure prevented: over-eager --quit that skips the
 // reversible abort on an intact rebase.
 func TestAbortOrClearRebase_IntactStateUsesAbort(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git rebase operations")
 	}
@@ -98,6 +100,7 @@ func TestAbortOrClearRebase_IntactStateUsesAbort(t *testing.T) {
 // The recovery must refuse and surface the error for a human.
 // Failure prevented: silent data loss by quitting a genuinely in-flight rebase.
 func TestAbortOrClearRebase_DetachedHeadRefusesQuit(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: spawns git subprocesses")
 	}

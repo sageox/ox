@@ -192,6 +192,7 @@ const conflictMarkerFixture = "<<<<<<< Updated upstream\nours\n=======\ntheirs\n
 // real-Git cases prevent a writer from publishing a staged conflict or malformed
 // session metadata while preserving path-scoped commit isolation.
 func TestValidateStagedLedgerCommit(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git index states")
 	}
@@ -278,6 +279,7 @@ func TestValidateStagedLedgerCommit_AllowsDeletion(t *testing.T) {
 }
 
 func TestValidateStagedLedgerCommit_RejectsTypeChangedBlob(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git index state")
 	}
@@ -342,6 +344,7 @@ func TestValidateStagedLedgerCommit_RejectsGitlinkSessionMetadata(t *testing.T) 
 }
 
 func TestValidateStagedLedgerCommit_UnbornBranch(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git index state")
 	}
@@ -888,6 +891,7 @@ func TestAutostashRecoveryMergesBookkeepingCounters(t *testing.T) {
 // really is unmerged — otherwise the fix for #962 would silently suppress every
 // genuine conflict instead of just the false ones.
 func TestResolveAutostashConflicts_RealConflictIsNotTaggedAsProbeFailure(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git index states")
 	}

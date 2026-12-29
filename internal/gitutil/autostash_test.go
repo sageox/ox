@@ -45,6 +45,7 @@ func strandConflictingAutostash(t *testing.T, repo, file, mine, theirs string) s
 // Ledger, 2026-10-08 11:29-11:30). The resolver restores the stranded change
 // and clears the ref, and the next pull works.
 func TestResolveAutostashConflicts_RestoresALeftoverAutostash(t *testing.T) {
+	t.Parallel()
 	repo, bare := initBareRemoteRepo(t)
 	addCommit(t, repo, "notes.txt", "v1\n", "notes")
 	run(t, repo, "git", "push", "--quiet")
@@ -74,6 +75,7 @@ func TestResolveAutostashConflicts_RestoresALeftoverAutostash(t *testing.T) {
 // it is kept in the stash list, the ref is cleared so pulls can run again, and
 // the conflict is reported the way any other unresolved conflict is.
 func TestResolveAutostashConflicts_LeftoverThatConflictsIsKeptInStashList(t *testing.T) {
+	t.Parallel()
 	repo, _ := initBareRemoteRepo(t)
 	addCommit(t, repo, "notes.txt", "v1\n", "notes")
 	sha := strandConflictingAutostash(t, repo, "notes.txt", "mine\n", "theirs\n")
@@ -95,6 +97,7 @@ func mustRead(t *testing.T, path string) []byte {
 // A MERGE_AUTOSTASH that belongs to a rebase in flight is that rebase's to
 // apply when it finishes; touching it would double-apply or lose the change.
 func TestRestoreLeftoverAutostash_LeavesAnActiveRebaseAlone(t *testing.T) {
+	t.Parallel()
 	repo, _ := initBareRemoteRepo(t)
 	addCommit(t, repo, "notes.txt", "v1\n", "notes")
 	strandAutostash(t, repo, "notes.txt", "v1\nedit\n")

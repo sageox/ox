@@ -13,6 +13,7 @@ import (
 const testLFSPointer = "version https://git-lfs.github.com/spec/v1\noid sha256:" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + "\nsize 42\n"
 
 func TestCommitLedgerSnapshot_ContentStorage(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, filename, content, stagedMeta, worktreeMeta string
 		refused                                           bool
@@ -68,6 +69,7 @@ func TestValidateLedgerBlob_AllContentNamesRequirePointers(t *testing.T) {
 // A path-scoped commit can exclude a staged manifest. Only the manifest that
 // actually reaches the commit may opt an artifact out of pointer storage.
 func TestCommitLedgerSnapshot_StorageRegistrationUsesScopedTree(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, committedMeta, stagedMeta string
 		refused                         bool

@@ -146,6 +146,7 @@ func (r *rejectingRemote) pushesSeen(t *testing.T) int {
 // observable difference is the remote's own push counter: a second pusher inside
 // the backoff never reaches the remote and never reruns the repair.
 func TestPushWithRetry_WedgeBreakerStopsRepeatRejectionsAndRepair(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git remote with a pre-receive hook")
 	}
@@ -230,6 +231,7 @@ func TestPushWithRetry_WedgeBreakerStopsRepeatRejectionsAndRepair(t *testing.T) 
 // Probe, re-trip, and recovery against one remote: the backoff doubles when the
 // probe fails and a successful push clears the wedge entirely.
 func TestPushWithRetry_WedgeBreakerProbesDoublesAndRecovers(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git remote with a pre-receive hook")
 	}
@@ -272,6 +274,7 @@ func TestPushWithRetry_WedgeBreakerProbesDoublesAndRecovers(t *testing.T) {
 // attempt was spent on a rejected push that the repair reported fixing. Callers
 // prune the only copy of a session's source content on success.
 func TestPushWithRetry_ExhaustedAfterRepairIsAFailureNotASuccess(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git remote with a pre-receive hook")
 	}
@@ -293,6 +296,7 @@ func TestPushWithRetry_ExhaustedAfterRepairIsAFailureNotASuccess(t *testing.T) {
 // The process-wide breaker is what every pusher shares, and PushWedgedUntil is
 // the read-only accessor status surfaces and finalize use.
 func TestPushWedgedUntil_ReportsTheSharedBreaker(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git remote with a pre-receive hook")
 	}
@@ -324,6 +328,7 @@ func TestPushWedgedUntil_ReportsTheSharedBreaker(t *testing.T) {
 //
 // Observable difference: the remote's push counter and the shared breaker state.
 func TestPushWithRetry_WithoutOptInNeverSuspends(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git remote with a pre-receive hook")
 	}

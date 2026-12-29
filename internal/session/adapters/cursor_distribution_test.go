@@ -12,14 +12,18 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
 
 	adapterregistry "github.com/sageox/ox/internal/adapter"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"gopkg.in/yaml.v3"
 )
 
-const cursorBinary = "ox-adapter-cursor"
+const (
+	cursorBinary = "ox-adapter-cursor"
+	// Fixed timestamp so repeated test runs reuse Go's build/link cache
+	// while still passing Makefile's full LDFLAGS.
+	cursorDistributionBuildTime = "2026-01-01T00:00:00Z"
+)
 
 func TestCursorDistributionInventoriesAgree(t *testing.T) {
 	t.Parallel()
@@ -78,7 +82,7 @@ func TestCursorLocalArchiveAndDisposableInstall(t *testing.T) {
 	}
 
 	root := cursorDistributionRepoRoot(t)
-	buildTime := time.Now().UTC().Format(time.RFC3339)
+	buildTime := cursorDistributionBuildTime
 	runMake(t, root, "", buildTime, "build")
 	stage := filepath.Join(root, "bin")
 
@@ -284,6 +288,7 @@ func runMake(t *testing.T, root, installDir, buildTime, target string) {
 	// `make build` and `make install` so Go reuses its build cache while preserving the
 	// Makefile's full Version/BuildDate/GitCommit LDFLAGS.
 	args := []string{
+		"-j2",
 		"ADAPTERS=" + cursorBinary,
 		"BUILD_TIME=" + buildTime,
 		target,

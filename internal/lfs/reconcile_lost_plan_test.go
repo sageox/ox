@@ -51,6 +51,7 @@ func headFile(t *testing.T, ledger, path string) []byte {
 // Failure prevented: one lost page refusing every push from the clone for good,
 // with every later plan, session and murmur queued behind it.
 func TestReconcile_LostPlanPageIsTombstonedInUnpushedHistory(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repositories and a mocked LFS store")
 	}
@@ -117,6 +118,7 @@ func TestReconcile_LostPlanPageIsTombstonedInUnpushedHistory(t *testing.T) {
 // uncommitted. Failure prevented: the 2026-11-02 wedge, where every reconcile
 // stopped at that artifact and never reached the lost page.
 func TestReconcile_LostPlanPageRepairIgnoresAStagedArtifactItCannotUpload(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repositories and a mocked LFS store")
 	}
@@ -146,6 +148,7 @@ func TestReconcile_LostPlanPageRepairIgnoresAStagedArtifactItCannotUpload(t *tes
 // prevented: the tip validation refusing the plain artifact on every run, so
 // neither repair ever happens.
 func TestReconcile_LostPlanPageAndOwnRawArtifactAreBothRepaired(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repositories and a mocked LFS store")
 	}
@@ -177,6 +180,7 @@ func TestReconcile_LostPlanPageAndOwnRawArtifactAreBothRepaired(t *testing.T) {
 // the page is already on the remote, nothing changes. Failure prevented: a plan
 // rule reaching sacred session pointers or pushed history.
 func TestReconcile_LostPlanPageRepairFailsClosed(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repositories and a mocked LFS store")
 	}
@@ -273,6 +277,7 @@ func TestIsPlanRenderPath(t *testing.T) {
 // can restore it, and changes nothing. A push range with no plan page pointer
 // never builds a client.
 func TestFindMissingPlanRenders_ReportsWithoutChanging(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repositories and a mocked LFS store")
 	}
@@ -314,6 +319,7 @@ func TestFindMissingPlanRenders_ReportsWithoutChanging(t *testing.T) {
 // while the push still refused, and a failed later commit leaving the
 // committed pointer with no copy.
 func TestFindMissingPlanRenders_FindsTheCommittedRevisionAndHistory(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repositories and a mocked LFS store")
 	}
@@ -346,6 +352,7 @@ func TestFindMissingPlanRenders_FindsTheCommittedRevisionAndHistory(t *testing.T
 // Failure prevented: the tombstone overwrote the staged edit in the index, and
 // a failed commit then reset the path to HEAD, so the edit was gone.
 func TestReconcile_LostPlanPageRepairKeepsAStagedEdit(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repositories and a mocked LFS store")
 	}
@@ -378,6 +385,7 @@ func TestReconcile_LostPlanPageRepairKeepsAStagedEdit(t *testing.T) {
 // prevented: an uncommitted tombstone left in the index, riding along with the
 // next commit.
 func TestTombstoneLostPlanRenders_StagingFailureLeavesTheIndexAsItWas(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repositories")
 	}
@@ -497,6 +505,7 @@ func ptr(s string) *string { return &s }
 // TestFindMissingPlanRenders_InspectionFailureIsNotNothingMissing: a store
 // that cannot be reached is an error, never an empty report.
 func TestFindMissingPlanRenders_InspectionFailureIsNotNothingMissing(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repositories")
 	}

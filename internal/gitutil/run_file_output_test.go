@@ -55,6 +55,7 @@ func TestRunWithFileOutput_CapturesBothStreamsInOrder(t *testing.T) {
 // the command is killed mid-command; the command writes again afterwards and
 // must still finish.
 func TestRunWithFileOutput_OutlivesItsParent(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("a shell script stands in for git")
 	}
