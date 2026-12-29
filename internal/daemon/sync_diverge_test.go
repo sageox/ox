@@ -452,6 +452,65 @@ func TestPullTeamContext_DiscussionsIndexConflictFollowsManifest(t *testing.T) {
 	}
 }
 
+// The same pull can bring in a team's opt-out and leave the index conflicted.
+// The opt-out now on disk decides, not the manifest read before the pull.
+func TestPullTeamContext_DiscussionsIndexHonorsOptOutFromSamePull(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: git operations")
+	}
+	const usable = "version 1\ninclude data/\ninclude discussions/\n"
+	for _, tc := range []struct {
+		name, upstreamManifest string
+		wantResolved           bool
+	}{
+		{"pull keeps the manifest usable", usable + "include memory/\n", true},
+		{"pull adds the opt-out", usable + "resolve none discussions/\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := filepath.Join(t.TempDir(), "clone")
+			require.NoError(t, os.MkdirAll(repo, 0o755))
+			setupGitRepo(t, repo)
+			write := func(root, name, content string) {
+				path := filepath.Join(root, filepath.FromSlash(name))
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+				require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+			}
+			const index, sync = "discussions/INDEX.json", ".sageox/sync.manifest"
+			write(repo, index, "[]\n")
+			write(repo, sync, usable)
+			gitCmd(t, repo, "add", "-f", index, sync)
+			gitCmd(t, repo, "commit", "-m", "base")
+			gitCmd(t, repo, "push", "origin", "HEAD")
+
+			other := filepath.Join(t.TempDir(), "other")
+			gitCmd(t, t.TempDir(), "clone", bareRepoPath(repo), other)
+			gitCmd(t, other, "config", "user.name", "test")
+			gitCmd(t, other, "config", "user.email", "test@test.com")
+			write(other, index, "[\"upstream\"]\n")
+			write(other, sync, tc.upstreamManifest)
+			gitCmd(t, other, "add", "-f", index, sync)
+			gitCmd(t, other, "commit", "-m", "upstream")
+			gitCmd(t, other, "push", "origin", "HEAD")
+			write(repo, index, "[\"local\"]\n")
+
+			_, err := newPullTestScheduler(t, repo).pullTeamContext(context.Background(), repo)
+
+			pulled, readErr := os.ReadFile(filepath.Join(repo, filepath.FromSlash(sync)))
+			require.NoError(t, readErr)
+			require.Equal(t, tc.upstreamManifest, string(pulled), "fixture: the pull must bring the manifest")
+			after, readErr := os.ReadFile(filepath.Join(repo, filepath.FromSlash(index)))
+			require.NoError(t, readErr)
+			if tc.wantResolved {
+				require.NoError(t, err)
+				assert.Equal(t, "[\"upstream\"]\n", string(after))
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, string(after), "<<<<<<<", "the conflict must be left for a person")
+		})
+	}
+}
+
 // Upstream deletes one discussion and adds another whose files differ only in
 // IDs, while the local tree already holds the same deletion uncommitted (the
 // 2026-10-12 SageOx Internal wedge). With rename detection on, the autostash

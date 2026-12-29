@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -83,9 +84,10 @@ type ManagedRepoPullOpts struct {
 	// `resolve auto data/` for files under data/proprietary/.
 	ResolveRules []manifest.ResolveRule
 
-	// ResolveDiscussionsIndex lets an autostash conflict in the generated
-	// discussions index take upstream's copy, unless ResolveRules deny it.
-	ResolveDiscussionsIndex bool
+	// MayResolveDiscussionsIndex, when non-nil, reports whether an autostash
+	// conflict in the generated discussions index may take upstream's copy. It
+	// is asked before and after the pull, which can change the team's manifest.
+	MayResolveDiscussionsIndex func() bool
 
 	// LLMResolver, when non-nil, is called as the third tier of the
 	// pull-cycle conflict resolver: union (pre-flight via merge=union)
@@ -333,12 +335,16 @@ func (s *SyncScheduler) pullManagedRepo(ctx context.Context, opts ManagedRepoPul
 
 		autoPaths := manifest.AutoResolvePaths(opts.ResolveRules)
 		denyPaths := manifest.AutoResolveDenyPaths(opts.ResolveRules)
-		if opts.ResolveDiscussionsIndex {
-			autoPaths = append(autoPaths, gitutil.DiscussionsIndexPath)
+		resolveAutostash := func() (bool, error) {
+			safe := autoPaths
+			if opts.MayResolveDiscussionsIndex != nil && opts.MayResolveDiscussionsIndex() {
+				safe = append(slices.Clone(autoPaths), gitutil.DiscussionsIndexPath)
+			}
+			return gitutil.ResolveAutostashConflicts(ctx, path, safe, denyPaths)
 		}
 		// Check before dedup: a previous successful pull can leave autostash
 		// conflicts even when the remote and FETCH_HEAD have not changed.
-		recovered, err := gitutil.ResolveAutostashConflicts(ctx, path, autoPaths, denyPaths)
+		recovered, err := resolveAutostash()
 		if err != nil {
 			conflictErr = err
 			return nil
@@ -373,7 +379,7 @@ func (s *SyncScheduler) pullManagedRepo(ctx context.Context, opts ManagedRepoPul
 		// Git can return zero after a successful rebase whose autostash failed
 		// to apply. Check the index even after success, including auto-resolution.
 		if !gitutil.IsRebaseInProgress(path) {
-			recovered, conflictErr = gitutil.ResolveAutostashConflicts(ctx, path, autoPaths, denyPaths)
+			recovered, conflictErr = resolveAutostash()
 			result.AutoResolved = result.AutoResolved || recovered
 		}
 		return nil

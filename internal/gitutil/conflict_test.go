@@ -1042,6 +1042,7 @@ func TestResolveAutostashConflicts_DiscussionsIndexTakesUpstream(t *testing.T) {
 		deny        []string
 		crlf        bool
 		edit        bool
+		eolEdit     bool
 		wantError   bool
 	}{
 		{name: "conflict left by a finished pull", path: index},
@@ -1049,6 +1050,7 @@ func TestResolveAutostashConflicts_DiscussionsIndexTakesUpstream(t *testing.T) {
 		{name: "a checkout that converts line endings", path: index, crlf: true},
 		{name: "a hand edit after the conflict", path: index, edit: true, wantError: true},
 		{name: "a hand edit in a checkout that converts line endings", path: index, crlf: true, edit: true, wantError: true},
+		{name: "line endings changed by an editor after the conflict", path: index, eolEdit: true, wantError: true},
 		{name: "a caller that has not read the manifest", path: index, callerSkips: true, wantError: true},
 		{name: "the team manifest opts out", path: index, deny: []string{"discussions/"}, wantError: true},
 		{name: "a conversation file is never a side to pick", path: "discussions/a/summary.md", wantError: true},
@@ -1084,6 +1086,11 @@ func TestResolveAutostashConflicts_DiscussionsIndexTakesUpstream(t *testing.T) {
 				require.NoError(t, os.WriteFile(path, append(data, []byte("hand edit\n")...), 0o644))
 			}
 
+			if tc.eolEdit {
+				data, err := os.ReadFile(path)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(path, toCRLF(data), 0o644))
+			}
 			safe := []string{"data/", DiscussionsIndexPath}
 			if tc.callerSkips {
 				safe = []string{"data/"}

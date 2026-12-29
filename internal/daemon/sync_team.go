@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -711,10 +712,15 @@ func (s *SyncScheduler) pullTeamContextWithCheckout(ctx context.Context, path st
 		ValidateIntegrity: true,
 		DetectDivergence:  true,
 		ResolveRules:      mCfg.ResolveRules,
-		// Without the team's own rules, an opt-out could go unseen.
-		ResolveDiscussionsIndex: !mCfg.Fallback,
-		EnsureKBMergeAttrs:      true, // shared kb resilience for team-context wedges
-		Logger:                  s.logger,
+		MayResolveDiscussionsIndex: func() bool {
+			cfg := manifest.ParseFile(manifestPath, manifest.RepoKindTeamContext)
+			// Without the team's own rules, an opt-out could go unseen.
+			return !cfg.Fallback && !slices.ContainsFunc(manifest.AutoResolveDenyPaths(cfg.ResolveRules), func(deny string) bool {
+				return strings.HasPrefix(gitutil.DiscussionsIndexPath, deny)
+			})
+		},
+		EnsureKBMergeAttrs: true, // shared kb resilience for team-context wedges
+		Logger:             s.logger,
 	})
 	outcome := teamPullOutcome{PullRan: result.PullRan}
 
