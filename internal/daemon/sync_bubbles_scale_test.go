@@ -25,6 +25,21 @@ import (
 // one. These tests live in a separate file so they're easy to find when
 // reasoning about scale behavior.
 
+// makeBareRepos returns n separate bare repos. One is built with git and the
+// rest are copies of it, because building each costs seven git processes.
+func makeBareRepos(t *testing.T, n int) []string {
+	t.Helper()
+	first := makeBareRepo(t, "kb-000", "notes.md", "x\n")
+	repos := []string{first}
+	dir := t.TempDir()
+	for i := 1; i < n; i++ {
+		repo := filepath.Join(dir, fmt.Sprintf("kb-%03d.bare", i))
+		require.NoError(t, os.CopyFS(repo, os.DirFS(first)))
+		repos = append(repos, repo)
+	}
+	return repos
+}
+
 // TestKBSync_NoFDLeak_AtScale clones 50 small KB repos, then runs a full
 // reconcile pass. After settling, asserts that the process FD count is
 // within tolerance of the pre-sync baseline.
@@ -49,8 +64,7 @@ func TestKBSync_NoFDLeak_AtScale(t *testing.T) {
 
 	const numKBs = 50
 	bubbles := make([]api.KB, numKBs)
-	for i := 0; i < numKBs; i++ {
-		bareDir := makeBareRepo(t, fmt.Sprintf("kb-%03d", i), "notes.md", fmt.Sprintf("kb-%d\n", i))
+	for i, bareDir := range makeBareRepos(t, numKBs) {
 		bubbles[i] = api.KB{
 			KBID:    fmt.Sprintf("kb_%03d", i),
 			KBType:  api.KBTypePersonal,
@@ -62,7 +76,7 @@ func TestKBSync_NoFDLeak_AtScale(t *testing.T) {
 		return &fakeKBLister{bubbles: bubbles}
 	})
 
-	// Baseline AFTER fixture setup (git init for 50 bare repos opens and
+	// Baseline AFTER fixture setup (creating 50 bare repos opens and
 	// closes many FDs internally) and BEFORE the reconcile under test.
 	baseline := countOpenFDs(t)
 
@@ -119,8 +133,7 @@ func TestKBSync_SecondPass_IsFastAndIdempotent(t *testing.T) {
 
 	const numKBs = 20
 	bubbles := make([]api.KB, numKBs)
-	for i := 0; i < numKBs; i++ {
-		bareDir := makeBareRepo(t, fmt.Sprintf("kb-%03d", i), "notes.md", "x\n")
+	for i, bareDir := range makeBareRepos(t, numKBs) {
 		bubbles[i] = api.KB{
 			KBID:    fmt.Sprintf("kb_%03d", i),
 			KBType:  api.KBTypePersonal,

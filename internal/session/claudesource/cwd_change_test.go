@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -106,13 +107,15 @@ func TestCwdChangesNeverStopCaptureOnceTheSessionStoodInTheRepo(t *testing.T) {
 	const id = "77b16b24-5b7d-4598-aacf-4c9afeb4b5ca"
 	base := time.Date(2026, 12, 20, 17, 0, 0, 0, time.UTC)
 
+	transcripts := t.TempDir()
 	for i, seq := range sequences(places, 4) {
 		names := make([]string, len(seq))
 		for j, p := range seq {
 			names[j] = p.name
 		}
 		t.Run(strings.Join(names, ">"), func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), id+".jsonl")
+			t.Parallel()
+			path := filepath.Join(transcripts, strconv.Itoa(i), id+".jsonl")
 			var data strings.Builder
 			offsets := make([]int64, len(seq))
 			firstOwned, outsideAfterStart, projectAfterStart := len(seq), 0, 0
