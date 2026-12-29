@@ -41,6 +41,7 @@ func awaitStartupCompletion(t *testing.T, done <-chan struct{}) {
 // A stopped scheduler must not leave its startup pull waiting for the delay,
 // then accessing resources or test seams after its caller has torn them down.
 func TestTeamSyncStartup_CancelWhileWaiting(t *testing.T) {
+	t.Parallel()
 	base, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	ctx := &startupWaitingContext{Context: base, waiting: make(chan struct{})}
@@ -55,6 +56,7 @@ func TestTeamSyncStartup_CancelWhileWaiting(t *testing.T) {
 // Cancellation must win when the startup timer is already ready; a stopped
 // scheduler cannot start one last pull just because both select cases are runnable.
 func TestTeamSyncStartup_AlreadyCanceledSkipsReadyTimer(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	var calls atomic.Int32
@@ -66,6 +68,7 @@ func TestTeamSyncStartup_AlreadyCanceledSkipsReadyTimer(t *testing.T) {
 // The startup callback must receive its caller's context and complete before
 // its done signal, so shutdown can join the same lifetime instead of detached work.
 func TestTeamSyncStartup_RunsPullAfterDelay(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	called := make(chan context.Context, 1)
@@ -82,6 +85,7 @@ func TestTeamSyncStartup_RunsPullAfterDelay(t *testing.T) {
 // Cancellation cannot report completion while an in-flight startup pull still
 // owns scheduler resources; Start joins this completion before returning.
 func TestTeamSyncStartup_CancelDuringPullWaitsForCompletion(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	started := make(chan struct{})
 	canceled := make(chan struct{})
@@ -336,6 +340,7 @@ func TestSyncScheduler_WatcherPullContinuesDuringTeamGC(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: waits for a Team Context reclone")
 	}
+	t.Parallel()
 	const manifest = "version 1\ninclude .sageox/\ninclude SOUL.md\n"
 	bare, teamPath, scheduler := setupClonedTeamContext(t, manifest, nil)
 	_, ledger, writer := setupRacingLedger(t)
@@ -348,7 +353,7 @@ func TestSyncScheduler_WatcherPullContinuesDuringTeamGC(t *testing.T) {
 	scheduler.config.CodeDBCheckInterval = 0
 	scheduler.config.LedgerCheckInterval = 0
 	scheduler.config.GitHubSyncInterval = 0
-	t.Setenv("OX_KB_DISABLE", "1")
+	scheduler.disableKBSyncForTest = true
 
 	registry := scheduler.WorkspaceRegistry()
 	registry.mu.Lock()
@@ -397,6 +402,7 @@ func TestSyncScheduler_WatcherPullContinuesDuringTeamGC(t *testing.T) {
 }
 
 func TestSyncScheduler_WatcherWaitsForLedgerGC(t *testing.T) {
+	t.Parallel()
 	const manifest = "version 1\ninclude .sageox/\ninclude SOUL.md\n"
 	teamRemote, teamPath, scheduler := setupClonedTeamContext(t, manifest, nil)
 	require.NoError(t, os.Rename(teamPath, teamPath+".old"))
@@ -412,7 +418,7 @@ func TestSyncScheduler_WatcherWaitsForLedgerGC(t *testing.T) {
 	scheduler.config.CodeDBCheckInterval = 0
 	scheduler.config.LedgerCheckInterval = 0
 	scheduler.config.GitHubSyncInterval = 0
-	t.Setenv("OX_KB_DISABLE", "1")
+	scheduler.disableKBSyncForTest = true
 
 	registry := scheduler.WorkspaceRegistry()
 	registry.mu.Lock()

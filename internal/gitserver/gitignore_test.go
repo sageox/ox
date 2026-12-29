@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sageox/ox/internal/addons"
+	"github.com/sageox/ox/internal/gitutil"
 )
 
 // runGit runs a git command in the given directory and fails the test on error.
@@ -164,7 +165,7 @@ wait
 	})
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithCancel(gitutil.WithGitWaitDelay(t.Context(), 100*time.Millisecond))
 	defer cancel()
 	result := make(chan error, 1)
 	go func() { result <- EnsureCheckoutGitignoreCtx(ctx, dir) }()

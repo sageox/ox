@@ -594,7 +594,8 @@ func TestCommitAndPushAgentsMD_WithRemote_PushFails(t *testing.T) {
 	runGit(t, repoPath, "remote", "add", "origin", closedSrv.URL+"/fake/repo.git")
 	require.NoError(t, os.WriteFile(filepath.Join(repoPath, "AGENTS.md"), []byte("# Test\n"), 0644))
 
-	err := commitAndPushAgentsMD(context.Background(), repoPath)
+	ctx := withAgentsMDPushRetryBackoff(context.Background(), 10*time.Millisecond)
+	err := commitAndPushAgentsMD(ctx, repoPath)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "push")
 }

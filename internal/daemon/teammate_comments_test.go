@@ -70,6 +70,7 @@ func srvComment(id, body string) sessionstream.TeammateComment {
 // A note addressed to one agent must be invisible to every other reader and to
 // the broadcast path, and delivered exactly once with its ack logged.
 func TestTeammateCommentGoesToTheRecipientOnceAndIsAckedAtTheSeq(t *testing.T) {
+	t.Parallel()
 	e, box, store := newCommentEnv(t, "agent-a")
 	e.srv.QueueTeammateComment(srvComment("tcm_1", "look at the cache"))
 	e.drainOnce()
@@ -104,6 +105,7 @@ func TestTeammateCommentGoesToTheRecipientOnceAndIsAckedAtTheSeq(t *testing.T) {
 // lands; taking deletes the stored note, so only the relayed record keeps the
 // re-send from becoming a second note.
 func TestTeammateCommentResentAfterTakeBeforeAckIsNotStoredAgain(t *testing.T) {
+	t.Parallel()
 	e, box, _ := newCommentEnv(t, "agent-a")
 	e.srv.QueueTeammateComment(srvComment("tcm_1", "once"))
 	e.drainOnce()
@@ -125,6 +127,7 @@ func TestTeammateCommentResentAfterTakeBeforeAckIsNotStoredAgain(t *testing.T) {
 }
 
 func TestTeammateCommentWithNoRecipientIsLeftForTheServerToResend(t *testing.T) {
+	t.Parallel()
 	e, box, store := newCommentEnv(t, "")
 	e.srv.QueueTeammateComment(srvComment("tcm_1", "x"))
 	e.drainOnce()
@@ -171,6 +174,7 @@ func stillPending(t *testing.T, store *whisperstore.Store, agent string) []strin
 // must never receive an ack file, and the note it names stays pending (it was
 // never shown, so it was never consumed).
 func TestTeammateCommentAckNeverWritesOutsideTheSessionsDir(t *testing.T) {
+	t.Parallel()
 	e, box, store := newCommentEnv(t, "agent-a")
 	elsewhere := t.TempDir()
 	addPending(t, store, "tcm_evil", "agent-a", map[string]string{"session_dir": elsewhere, "conversation_id": e.conv()})
@@ -190,6 +194,7 @@ func TestTeammateCommentAckNeverWritesOutsideTheSessionsDir(t *testing.T) {
 // Failure prevented: a note shown (and so consumed) although its ack could not
 // be written, leaving the teammate's receipt waiting forever.
 func TestTeammateCommentStaysPendingWhenItsAckCannotBeWritten(t *testing.T) {
+	t.Parallel()
 	e, box, store := newCommentEnv(t, "agent-a")
 	e.srv.QueueTeammateComment(srvComment("tcm_1", "x"))
 	e.drainOnce()
@@ -216,6 +221,7 @@ func TestTeammateCommentStaysPendingWhenItsAckCannotBeWritten(t *testing.T) {
 // its take, deleting a note just received for the agent's conversation B, so
 // B's next hook had nothing to show. The note stays, for B alone.
 func TestTeammateCommentOfAnotherConversationIsLeftForIt(t *testing.T) {
+	t.Parallel()
 	e, box, store := newCommentEnv(t, "agent-a")
 	other := "cnv_" + uuid.Must(uuid.NewV7()).String()
 	addPending(t, store, "tcm_b", "agent-a", map[string]string{"session_dir": e.dir, "conversation_id": other})
@@ -239,6 +245,7 @@ func TestTeammateCommentOfAnotherConversationIsLeftForIt(t *testing.T) {
 // Failure prevented: a note the owner opted out of (the server stopped listing
 // it) still reaching the agent because it was received earlier.
 func TestTeammateCommentOptedOutAfterReceiptIsNotShown(t *testing.T) {
+	t.Parallel()
 	e, box, _ := newCommentEnv(t, "agent-a")
 	e.srv.QueueTeammateComment(srvComment("tcm_1", "pending"))
 	e.drainOnce() // received
@@ -253,6 +260,7 @@ func TestTeammateCommentOptedOutAfterReceiptIsNotShown(t *testing.T) {
 
 // Failure prevented: a deleted note shown, or its siblings lost with it.
 func TestTeammateCommentDeletedAfterReceiptIsNotShownButSiblingsAre(t *testing.T) {
+	t.Parallel()
 	e, box, _ := newCommentEnv(t, "agent-a")
 	e.srv.QueueTeammateComment(srvComment("tcm_1", "deleted later"))
 	e.srv.QueueTeammateComment(srvComment("tcm_2", "kept"))
@@ -268,6 +276,7 @@ func TestTeammateCommentDeletedAfterReceiptIsNotShownButSiblingsAre(t *testing.T
 }
 
 func TestTeammateCommentTakeRefusesAnUnusableSeq(t *testing.T) {
+	t.Parallel()
 	e, box, store := newCommentEnv(t, "agent-a")
 	addPending(t, store, "t", "agent-a", map[string]string{"conversation_id": e.conv()})
 	if _, err := box.take(t.Context(), TeammateCommentsTakePayload{AgentID: "agent-a", ConversationID: e.conv(), DeliveredAtSeq: 0}); err == nil {
@@ -284,6 +293,7 @@ func TestTeammateCommentTakeRefusesAnUnusableSeq(t *testing.T) {
 // The IPC handler passes the agent and the seq through and answers with the
 // taken entries; a daemon with no handler answers an empty list, never an error.
 func TestTeammateCommentsTakeIPCHandlerRoundTrip(t *testing.T) {
+	t.Parallel()
 	s := NewServer(slog.Default())
 	take := []byte(`{"agent_id":"agent-a","conversation_id":"cnv_x","delivered_at_seq":6}`)
 	res := handleTeammateCommentsTake(s, Message{Type: MsgTypeTeammateCommentsTake, Payload: take}, nil)
@@ -316,6 +326,7 @@ func TestTeammateCommentsTakeIPCHandlerRoundTrip(t *testing.T) {
 // Failure prevented: a stopped recording's undelivered notes surviving it. Goes
 // through the real finalize request, the in-process stop signal.
 func TestTeammateCommentsPurgedWhenTheirRecordingStops(t *testing.T) {
+	t.Parallel()
 	e, box, store := newCommentEnv(t, "agent-a")
 	e.srv.QueueTeammateComment(srvComment("tcm_1", "pending"))
 	e.drainOnce()
@@ -334,6 +345,7 @@ func TestTeammateCommentsPurgedWhenTheirRecordingStops(t *testing.T) {
 // and back in. Dropping it must also forget it was stored, or the re-sent copy
 // is skipped and holds one of the server's five slots forever.
 func TestTeammateCommentOptedOutThenBackInIsDelivered(t *testing.T) {
+	t.Parallel()
 	e, box, _ := newCommentEnv(t, "agent-a")
 	e.srv.QueueTeammateComment(srvComment("tcm_1", "again"))
 	e.drainOnce() // received
@@ -354,6 +366,7 @@ func TestTeammateCommentOptedOutThenBackInIsDelivered(t *testing.T) {
 // Failure prevented (round 3): a server lookup error, which sends no list,
 // read as "nothing is pending" and wiping a note that was never retracted.
 func TestTeammateCommentLookupErrorKeepsThePendingNote(t *testing.T) {
+	t.Parallel()
 	e, box, store := newCommentEnv(t, "agent-a")
 	e.srv.QueueTeammateComment(srvComment("tcm_1", "keep me"))
 	e.drainOnce()
@@ -384,6 +397,7 @@ func ackLogExists(e *liveEnv) bool {
 // delivered although nothing was shown. A lease alone acks and deletes nothing;
 // when it expires unconfirmed, the note is offered again.
 func TestTeammateCommentLeaseWithoutConfirmLosesNothing(t *testing.T) {
+	t.Parallel()
 	e, box, store := newCommentEnv(t, "agent-a")
 	clock := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	box.now = func() time.Time { return clock }
@@ -418,6 +432,7 @@ func TestTeammateCommentLeaseWithoutConfirmLosesNothing(t *testing.T) {
 // Failure prevented: two hooks racing (parallel tool calls) each showing a note.
 // Sequential: a live lease holds the note back from a later take.
 func TestTeammateCommentTwoHooksRacingShowANoteOnce(t *testing.T) {
+	t.Parallel()
 	e, box, _ := newCommentEnv(t, "agent-a")
 	e.srv.QueueTeammateComment(srvComment("tcm_1", "x"))
 	e.drainOnce()
@@ -432,6 +447,7 @@ func TestTeammateCommentTwoHooksRacingShowANoteOnce(t *testing.T) {
 // each waits for the inbox lock, then released together. Exactly one gets the
 // note; without the lock both would peek it before either leased it.
 func TestTeammateCommentOverlappingTakesShowANoteOnce(t *testing.T) {
+	t.Parallel()
 	e, box, _ := newCommentEnv(t, "agent-a")
 	e.srv.QueueTeammateComment(srvComment("tcm_1", "x"))
 	e.drainOnce()
@@ -467,6 +483,7 @@ func TestTeammateCommentOverlappingTakesShowANoteOnce(t *testing.T) {
 // notes since (the hook did show them), and is refused when a second hook did,
 // so the notes are acked once, by the lease that holds them.
 func TestTeammateCommentConfirmAfterExpiry(t *testing.T) {
+	t.Parallel()
 	t.Run("unclaimed notes are still consumed", func(t *testing.T) {
 		e, box, store := newCommentEnv(t, "agent-a")
 		clock := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -541,6 +558,7 @@ func blockSQL(t *testing.T, store *whisperstore.Store, event string) func() {
 // shown. The mark comes first; if it fails nothing is acked and the note stays
 // leased, so it is offered again once the lease expires.
 func TestTeammateCommentFailedMarkSendsNoAck(t *testing.T) {
+	t.Parallel()
 	e, box, store := newCommentEnv(t, "agent-a")
 	clock := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	box.now = func() time.Time { return clock }
@@ -566,6 +584,7 @@ func TestTeammateCommentFailedMarkSendsNoAck(t *testing.T) {
 // shown (never offered again), the receipt is out, and the row goes away on the
 // next attempt.
 func TestTeammateCommentFailedDeleteAfterReceiptNeverReshows(t *testing.T) {
+	t.Parallel()
 	e, box, store := newCommentEnv(t, "agent-a")
 	e.srv.QueueTeammateComment(srvComment("tcm_1", "x"))
 	e.drainOnce()
@@ -596,6 +615,7 @@ func TestTeammateCommentFailedDeleteAfterReceiptNeverReshows(t *testing.T) {
 // stays shown, is never offered again, and its receipt is logged (before the
 // stop-time purge) as soon as the folder is writable.
 func TestTeammateCommentReceiptSurvivesAnUnwritableLogAndTheClose(t *testing.T) {
+	t.Parallel()
 	e, box, store := newCommentEnv(t, "agent-a")
 	e.srv.QueueTeammateComment(srvComment("tcm_1", "x"))
 	e.drainOnce()
@@ -633,6 +653,7 @@ func TestTeammateCommentReceiptSurvivesAnUnwritableLogAndTheClose(t *testing.T) 
 // Failure prevented (CIbp): agent B's take discarding agent A's expired lease,
 // so A's late confirm failed although no lease had replaced it.
 func TestTeammateCommentLateConfirmSurvivesAnotherAgentsTake(t *testing.T) {
+	t.Parallel()
 	e, box, store := newCommentEnv(t, "agent-a")
 	clock := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	box.now = func() time.Time { return clock }
@@ -655,6 +676,7 @@ func TestTeammateCommentLateConfirmSurvivesAnotherAgentsTake(t *testing.T) {
 
 // N4: a machine that switched notes off drops every note unshown and unacked.
 func TestTeammateCommentsOffDropsNotesUnshownAndUnacked(t *testing.T) {
+	t.Parallel()
 	e, box, store := newCommentEnv(t, "agent-a")
 	e.srv.QueueTeammateComment(srvComment("tcm_1", "x"))
 	e.drainOnce() // received while on
@@ -704,6 +726,7 @@ func addClosedSessionDirs(t *testing.T, e *liveEnv, n int) []string {
 // active session behind them. Now live work is scheduled first, the flushes
 // share one budget, and one tick works at most four sessions.
 func TestTickFlushesClosedSessionsLastAndBounded(t *testing.T) {
+	t.Parallel()
 	e := newLiveEnv(t)
 	closed := addClosedSessionDirs(t, e, 6)
 	e.spool(lineN(1) + lineN(2)) // the active session has bytes to send
@@ -749,6 +772,7 @@ func TestTickFlushesClosedSessionsLastAndBounded(t *testing.T) {
 
 // One shared budget: once it is spent, no further session is flushed this tick.
 func TestTickFlushBudgetIsSharedAcrossSessions(t *testing.T) {
+	t.Parallel()
 	e := newLiveEnv(t)
 	addClosedSessionDirs(t, e, 3)
 	e.live.ackFlushBudget = 50 * time.Millisecond
@@ -810,6 +834,7 @@ func loggedReceiptIDs(t *testing.T, e *liveEnv) map[string]bool {
 // Failure prevented (T2): purge retried one page of 20 owed receipts, and the
 // rest stayed owed for good once the stream stopped.
 func TestPurgeDrainsEveryOwedReceiptNotJustTheFirstPage(t *testing.T) {
+	t.Parallel()
 	e, box, store := newCommentEnv(t, "agent-a")
 	t.Cleanup(e.live.Wait)
 	ids := addShownRows(t, e, store, 45)
@@ -828,6 +853,7 @@ func TestPurgeDrainsEveryOwedReceiptNotJustTheFirstPage(t *testing.T) {
 // And with no stop signal at all, the closed-session sweep drains them and the
 // production send path delivers every one to the server.
 func TestTickDrainsOwedReceiptsOfAClosedSessionBeyondTheFirstPage(t *testing.T) {
+	t.Parallel()
 	e, box, store := newCommentEnv(t, "agent-a")
 	t.Cleanup(e.live.Wait)
 	e.live.drainShown = box.drainAllShown

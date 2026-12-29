@@ -55,6 +55,7 @@ func requireSessionCacheAt(t *testing.T, sessionDir, ledgerDir string) {
 // old path; live streaming went silent and the recordings sat in a .bak that
 // `ox doctor --fix` deletes.
 func TestCheckout_SelfHealKeepsTheSessionCacheInPlace(t *testing.T) {
+	t.Parallel()
 	parent := t.TempDir()
 	ledgerDir := filepath.Join(parent, "repo_01a1f0f0-856a-72b7-8381-59022cddc458")
 	sessionDir := writeSessionCache(t, ledgerDir)
@@ -78,6 +79,7 @@ func TestCheckout_SelfHealKeepsTheSessionCacheInPlace(t *testing.T) {
 // broke is moved aside for a re-clone; its local cache stays where every
 // writer expects it.
 func TestDoPull_CorruptLedgerKeepsTheSessionCacheInPlace(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: runs git to classify the corrupt repo")
 	}
@@ -103,6 +105,7 @@ func TestDoPull_CorruptLedgerKeepsTheSessionCacheInPlace(t *testing.T) {
 // A transcript line a hook appended in between lived only in the old clone's
 // cache and went with it.
 func TestBlueGreenGC_SessionLineWrittenDuringTheRecloneSurvives(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real Ledger clones")
 	}

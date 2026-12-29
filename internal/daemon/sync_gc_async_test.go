@@ -40,6 +40,7 @@ func primeConfigCacheLocked(registry *WorkspaceRegistry) {
 // blocks on the reclone before returning would reintroduce the exact bug
 // this issue fixes — `ox doctor --gc` hanging on the IPC read deadline.
 func TestTriggerGCAsync_SingleFlight(t *testing.T) {
+	t.Parallel()
 	projectDir := setupProjectWithConfig(t, "# empty\n")
 	s := newTestScheduler(projectDir)
 
@@ -55,13 +56,21 @@ func TestTriggerGCAsync_SingleFlight(t *testing.T) {
 
 	ctx := context.Background()
 
-	callStart := time.Now()
-	resp1 := s.TriggerGCAsync(ctx)
-	callElapsed := time.Since(callStart)
+	// TriggerGCAsync must return while the hook is still blocked on release
+	// (never waiting for the background reclone to finish).
+	respCh := make(chan *TriggerGCResponse, 1)
+	go func() {
+		respCh <- s.TriggerGCAsync(ctx)
+	}()
+	var resp1 *TriggerGCResponse
+	select {
+	case resp1 = <-respCh:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("TriggerGCAsync blocked waiting for the background GC hook")
+	}
 	require.True(t, resp1.BackgroundStarted, "first call must report BackgroundStarted")
 	require.False(t, resp1.AlreadyRunning, "first call must NOT be AlreadyRunning")
-	assert.Less(t, callElapsed, 500*time.Millisecond,
-		"TriggerGCAsync must return essentially immediately, not block on the reclone")
 
 	select {
 	case <-started:
@@ -108,6 +117,7 @@ func TestTriggerGCAsync_SingleFlight(t *testing.T) {
 // trigger_gc_async depend on this: their `ox doctor --gc` prints the
 // reclone counts from this response.
 func TestTriggerGC_RemainsSynchronousAfterRefactor(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -175,6 +185,7 @@ func TestTriggerGC_RemainsSynchronousAfterRefactor(t *testing.T) {
 // return value is never read by anyone, so a failing reclone would retry
 // forever with zero user-visible signal.
 func TestTriggerGC_IssueTypeGCFailed_SetOnFailureClearedOnSuccess(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}

@@ -245,6 +245,10 @@ type Daemon struct {
 	// daemon still runs every per-repo ticker. Acquired in
 	// initComponents and released in shutdown. See bead ox-6zme.
 	globalSyncLease *Lease
+
+	// ledgerSymlinkStartupBoundOverride overrides ledgerSymlinkStartupBound
+	// in tests (0 = use default 2s).
+	ledgerSymlinkStartupBoundOverride time.Duration
 }
 
 // New creates a new daemon instance.
@@ -1267,10 +1271,14 @@ func (d *Daemon) neutralizeLedgerSymlinks() {
 	if !pathIsGitRepo(d.config.LedgerPath) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(d.ctx, ledgerSymlinkStartupBound)
+	bound := ledgerSymlinkStartupBound
+	if d.ledgerSymlinkStartupBoundOverride > 0 {
+		bound = d.ledgerSymlinkStartupBoundOverride
+	}
+	ctx, cancel := context.WithTimeout(d.ctx, bound)
 	defer cancel()
 	if err := ledger.DisableSymlinksContext(ctx, d.config.LedgerPath); err != nil {
-		d.logger.Warn("ledger_symlinks_not_neutralized_at_startup", "path", d.config.LedgerPath, "bound_ms", ledgerSymlinkStartupBound.Milliseconds(), "error", err)
+		d.logger.Warn("ledger_symlinks_not_neutralized_at_startup", "path", d.config.LedgerPath, "bound_ms", bound.Milliseconds(), "error", err)
 	}
 }
 

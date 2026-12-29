@@ -1,6 +1,7 @@
 package gitutil
 
 import (
+	"context"
 	"fmt"
 	"sync/atomic"
 )
@@ -8,6 +9,14 @@ import (
 const defaultHTTPLowSpeedTime = 15
 
 var httpLowSpeedTimeOverride atomic.Int64
+
+type httpLowSpeedTimeCtxKey struct{}
+
+// WithHTTPLowSpeedTime returns a context that overrides http.lowSpeedTime for
+// GitHTTPTimeoutFlagsForContext without mutating process-wide state.
+func WithHTTPLowSpeedTime(ctx context.Context, seconds int) context.Context {
+	return context.WithValue(ctx, httpLowSpeedTimeCtxKey{}, seconds)
+}
 
 // GitHTTPTimeoutFlags returns git config flags that bound DNS/TCP/TLS connection
 // time and detect stalled transfers. Without these, git inherits the OS DNS resolver
@@ -17,7 +26,21 @@ var httpLowSpeedTimeOverride atomic.Int64
 //   - http.lowSpeedLimit=1000: minimum bytes/sec during transfer
 //   - http.lowSpeedTime=15: abort if below lowSpeedLimit for 15s
 func GitHTTPTimeoutFlags() []string {
-	lowSpeedTime := httpLowSpeedTimeOverride.Load()
+	return GitHTTPTimeoutFlagsForContext(context.Background())
+}
+
+// GitHTTPTimeoutFlagsForContext returns GitHTTPTimeoutFlags, honoring any
+// per-context http.lowSpeedTime override installed by WithHTTPLowSpeedTime.
+func GitHTTPTimeoutFlagsForContext(ctx context.Context) []string {
+	var lowSpeedTime int64
+	if ctx != nil {
+		if v, ok := ctx.Value(httpLowSpeedTimeCtxKey{}).(int); ok && v > 0 {
+			lowSpeedTime = int64(v)
+		}
+	}
+	if lowSpeedTime <= 0 {
+		lowSpeedTime = httpLowSpeedTimeOverride.Load()
+	}
 	if lowSpeedTime <= 0 {
 		lowSpeedTime = defaultHTTPLowSpeedTime
 	}

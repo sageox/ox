@@ -211,6 +211,8 @@ type SyncScheduler struct {
 	ledgerCloneTimeoutOverride      time.Duration // override ledgerCloneTimeout for tests (0 = use default)
 	cloneProgressIntervalOverride   time.Duration // override cloneProgressInterval for tests (0 = use default)
 	cloneProgressLogEveryOverride   time.Duration // override cloneProgressLogEvery for tests (0 = use default)
+	httpLowSpeedTimeOverride        int           // override git http.lowSpeedTime in seconds for tests (0 = use default)
+	disableKBSyncForTest            bool          // skip syncBubbles without mutating OX_KB_DISABLE env var
 	gcAsyncTestHook                 func()        // called at the start of TriggerGCAsync's goroutine, before runTriggerGC; tests use this to hold the goroutine open deterministically
 	gcSwapWindowTestHook            func()        // called right after runBlueGreenGCOpts writes .gc-swap-lock, before the rename; tests use this to observe the lock file mid-swap
 	ledgerRepairTestHook            func()        // called after doPull moves a corrupt Ledger's queued murmurs out, before it moves the checkout aside
@@ -2727,6 +2729,9 @@ func (s *SyncScheduler) Checkout(payload CheckoutPayload, progress *ProgressWrit
 		}
 		cloneCtx, cloneCancel := s.cloneContext(cloneBudget)
 		defer cloneCancel()
+		if s.httpLowSpeedTimeOverride > 0 {
+			cloneCtx = gitutil.WithHTTPLowSpeedTime(cloneCtx, s.httpLowSpeedTimeOverride)
+		}
 
 		// send progress: connecting
 		if progress != nil {
@@ -2830,7 +2835,7 @@ func (s *SyncScheduler) Checkout(payload CheckoutPayload, progress *ProgressWrit
 		// URL credentials. CredentialHelperArgs clears inherited helpers and
 		// installs ours for this single invocation. Shared with the
 		// team-context two-phase clone so the two paths cannot drift.
-		cloneArgs := append(gitserver.CredentialHelperArgs(), gitHTTPTimeoutFlags()...)
+		cloneArgs := append(gitserver.CredentialHelperArgs(), gitutil.GitHTTPTimeoutFlagsForContext(cloneCtx)...)
 		// Belt-and-suspenders hardening on the daemon's auto-clone path:
 		//   - protocol.{file,ext}.allow=never disables ext::sh:// transport (CVE-2017-1000117
 		//     class) and file:// fetch from submodules / .gitmodules, even though we already
