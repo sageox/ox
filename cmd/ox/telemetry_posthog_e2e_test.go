@@ -119,38 +119,30 @@ func TestPostHog_ReleaseBuildSignedInPerson(t *testing.T) {
 }
 
 var (
-	postHogE2EOnce   sync.Once
-	postHogE2EBin    string
-	postHogE2EURL    string
-	postHogE2EErr    error
-	postHogE2EMu     sync.Mutex
-	postHogE2EActive *postHogE2ERoute
+	postHogE2EOnce    sync.Once
+	postHogE2EBin     string
+	postHogE2EErr     error
+	postHogE2EMu      sync.Mutex
+	postHogE2EBatches chan map[string]any
 )
 
-type postHogE2ERoute struct {
-	batches chan map[string]any
-	api     http.HandlerFunc
-}
-
-func sharedPostHogE2E(t *testing.T) (bin, url string) {
+func sharedPostHogE2E(t *testing.T) string {
 	t.Helper()
 	postHogE2EOnce.Do(func() {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			postHogE2EMu.Lock()
-			route := postHogE2EActive
-			postHogE2EMu.Unlock()
+		// Collector only receives PostHog /batch/ payloads and returns an empty 200.
+		// Per-test SageOx API traffic goes to a dedicated testguard.SafeMockServer.
+		collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var body map[string]any
 			if r.URL.Path == "/batch/" && json.NewDecoder(r.Body).Decode(&body) == nil {
-				if route != nil {
-					route.batches <- body
+				postHogE2EMu.Lock()
+				ch := postHogE2EBatches
+				postHogE2EMu.Unlock()
+				if ch != nil {
+					ch <- body
 				}
-			} else if route != nil && route.api != nil {
-				route.api(w, r)
-				return
 			}
 			w.WriteHeader(http.StatusOK)
 		}))
-		postHogE2EURL = srv.URL
 
 		binDir := filepath.Join(testSandboxDir, "posthog-e2e-bin")
 		if err := os.MkdirAll(binDir, 0o755); err != nil {
@@ -164,7 +156,7 @@ func sharedPostHogE2E(t *testing.T) (bin, url string) {
 		binPath := filepath.Join(binDir, name)
 		build := exec.Command("go", "build", "-o", binPath, "-ldflags",
 			"-X github.com/sageox/ox/internal/telemetry.postHogKey=phc_e2e "+
-				"-X github.com/sageox/ox/internal/telemetry.postHogHost="+srv.URL,
+				"-X github.com/sageox/ox/internal/telemetry.postHogHost="+collector.URL,
 			"./cmd/ox")
 		build.Dir = findModuleRoot(t)
 		build.Env = append(os.Environ(), "CGO_ENABLED=0") // safe: go build only, no credentials
@@ -175,26 +167,30 @@ func sharedPostHogE2E(t *testing.T) (bin, url string) {
 		postHogE2EBin = binPath
 	})
 	require.NoError(t, postHogE2EErr)
-	return postHogE2EBin, postHogE2EURL
+	return postHogE2EBin
 }
 
 func newPostHogE2E(t *testing.T, api ...http.HandlerFunc) *postHogE2E {
 	t.Helper()
-	bin, srvURL := sharedPostHogE2E(t)
+	bin := sharedPostHogE2E(t)
 	batches := make(chan map[string]any, 8)
-	route := &postHogE2ERoute{batches: batches}
-	if len(api) > 0 {
-		route.api = api[0]
-	}
 	postHogE2EMu.Lock()
-	prev := postHogE2EActive
-	postHogE2EActive = route
+	prev := postHogE2EBatches
+	postHogE2EBatches = batches
 	postHogE2EMu.Unlock()
 	t.Cleanup(func() {
 		postHogE2EMu.Lock()
-		postHogE2EActive = prev
+		postHogE2EBatches = prev
 		postHogE2EMu.Unlock()
 	})
+
+	apiSrv := testguard.SafeMockServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(api) > 0 && api[0] != nil {
+			api[0](w, r)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
 
 	home := t.TempDir()
 	env := []string{
@@ -204,7 +200,7 @@ func newPostHogE2E(t *testing.T, api ...http.HandlerFunc) *postHogE2E {
 		"XDG_CACHE_HOME=" + filepath.Join(home, ".cache"),
 		"XDG_STATE_HOME=" + filepath.Join(home, ".local", "state"),
 		// Every SageOx API call, v1 telemetry included, stays on this server.
-		"SAGEOX_ENDPOINT=" + srvURL,
+		"SAGEOX_ENDPOINT=" + apiSrv.URL,
 		// testguard opts every ox run out of telemetry; this test opts back in.
 		"DO_NOT_TRACK=",
 	}
