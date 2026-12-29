@@ -29,7 +29,9 @@ func TestUploadSessionFilesMandatorySecretGuard(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			useBundledSessionRules(t)
 			if tc.refreshFails {
+				original := currentSessionRules
 				currentSessionRules = func(context.Context) (*secretguard.RuleSet, error) { return nil, errors.New("catalog unavailable") }
+				t.Cleanup(func() { currentSessionRules = original })
 			}
 			requests := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests++; w.WriteHeader(500) }))
@@ -51,7 +53,9 @@ func TestUploadSessionFilesEnforcesNewUpstreamRule(t *testing.T) {
 	useBundledSessionRules(t)
 	rules, err := secretguard.NewRules([]byte("[[rules]]\nid='future-format'\nregex='future_[a-z]+'\n"))
 	require.NoError(t, err)
+	original := currentSessionRules
 	currentSessionRules = func(context.Context) (*secretguard.RuleSet, error) { return rules, nil }
+	t.Cleanup(func() { currentSessionRules = original })
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "summary.md"), []byte("future_synthetic"), 0600))
 	_, err = UploadSessionFilesContext(context.Background(), nil, dir, nil)
@@ -101,7 +105,9 @@ func TestPrepareUploadsRefusalNamesTheFile(t *testing.T) {
 				require.NoError(t, err)
 				rules, err := secretguard.NewRules(append(data, "\n[[rules]]\nid = \"future-format\"\nregex = '''future_[a-z]{8}'''\n"...))
 				require.NoError(t, err)
+				original := currentSessionRules
 				currentSessionRules = func(context.Context) (*secretguard.RuleSet, error) { return rules, nil }
+				t.Cleanup(func() { currentSessionRules = original })
 			}
 			_, err := prepareUploads(context.Background(), map[string][]byte{
 				"sessions/clean/summary.md": []byte("ordinary notes"),

@@ -82,9 +82,18 @@ func TestCursorLocalArchiveAndDisposableInstall(t *testing.T) {
 	}
 
 	root := cursorDistributionRepoRoot(t)
+	stage := filepath.Join(root, "bin")
+	oxBinPath := filepath.Join(stage, "ox")
+	origOxBin, origOxErr := os.ReadFile(oxBinPath)
+	t.Cleanup(func() {
+		if origOxErr == nil {
+			_ = os.WriteFile(oxBinPath, origOxBin, 0o755)
+		} else {
+			_ = os.Remove(oxBinPath)
+		}
+	})
 	buildTime := cursorDistributionBuildTime
 	runMake(t, root, "", buildTime, "build")
-	stage := filepath.Join(root, "bin")
 
 	archivePath := filepath.Join(t.TempDir(), "ox_local_test.tar.gz")
 	createTarGz(t, archivePath, stage, "ox", cursorBinary)

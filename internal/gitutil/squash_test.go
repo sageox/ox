@@ -118,7 +118,6 @@ func TestSquashBudget_ScalesWithDeltaSize(t *testing.T) {
 // killed the commit. The validation and commit run detached from the caller's
 // cancellation, on their own budget.
 func TestSquashUnpushed_FinishesWhenCallerContextDiesMidSquash(t *testing.T) {
-	t.Parallel()
 	repo, _ := initBareRemoteRepo(t)
 	addCommit(t, repo, "one.txt", "1", "one")
 	addCommit(t, repo, "two.txt", "2", "two")
