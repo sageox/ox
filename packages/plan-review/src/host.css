@@ -17,9 +17,11 @@ html[data-theme="light"]{--rev-d-bg:#ffffff;--rev-d-panel:#f7f5f2;--rev-d-panel2
 /* Resolve host tokens on the controls themselves so pages that define --panel,
    --ink, or --font-sans on body (not :root) still win over the fallback ramp. */
 .rev-bar,.rev-pop,.rev-orphans,.rev-hint,.rev-rail,.rev-original,.rev-offline-bar,.rev-toast,.rev-sync{--rev-bg:var(--bg, var(--rev-d-bg));--rev-panel:var(--panel, var(--rev-d-panel));--rev-panel2:var(--panel2, var(--rev-d-panel2));--rev-hair:var(--hair, var(--rev-d-hair));--rev-ink:var(--ink, var(--rev-d-ink));--rev-dim:var(--dim, var(--rev-d-dim));--rev-faint:var(--faint, var(--rev-d-faint));--rev-sage:var(--sage, var(--rev-d-sage));--rev-gold:var(--gold, var(--rev-d-gold));--rev-amber:var(--amber, var(--rev-d-amber));--rev-red:var(--red, var(--rev-d-red));--rev-teal:var(--teal, var(--rev-d-teal));--rev-hair2:var(--hair2, var(--hair, var(--rev-d-hair2)));--rev-shadow:var(--shadow, var(--rev-d-shadow));--rev-on-sage:var(--rev-on-accent);--rev-on-gold:var(--rev-on-accent);--rev-on-amber:var(--rev-on-accent);--rev-font:var(--font-sans, Inter, system-ui, sans-serif)}
-/* Where relative color works, text on an accent is picked from the accent's own
-   lightness, so a page's pale accents keep dark text even on a light OS. */
-@supports (color:oklch(from red l c h)){.rev-bar,.rev-pop,.rev-orphans,.rev-hint,.rev-rail,.rev-original,.rev-offline-bar,.rev-toast,.rev-sync{--rev-on-sage:oklch(from var(--rev-sage) clamp(.18, (.65 - l) * 100, 1) 0 0);--rev-on-gold:oklch(from var(--rev-gold) clamp(.18, (.65 - l) * 100, 1) 0 0);--rev-on-amber:oklch(from var(--rev-amber) clamp(.18, (.65 - l) * 100, 1) 0 0)}}
+/* Pick on-accent text for >= 4.5:1 WCAG contrast: native contrast-color() where
+   supported, else OKLCH lightness threshold at L=0.57 (the #fff/#111411 WCAG
+   4.5:1 crossover) so midtone and pale host overrides keep dark text. */
+@supports (color:oklch(from red l c h)){.rev-bar,.rev-pop,.rev-orphans,.rev-hint,.rev-rail,.rev-original,.rev-offline-bar,.rev-toast,.rev-sync{--rev-on-sage:oklch(from var(--rev-sage) clamp(.18, (.57 - l) * 1000, 1) 0 0);--rev-on-gold:oklch(from var(--rev-gold) clamp(.18, (.57 - l) * 1000, 1) 0 0);--rev-on-amber:oklch(from var(--rev-amber) clamp(.18, (.57 - l) * 1000, 1) 0 0)}}
+@supports (color:contrast-color(red)){.rev-bar,.rev-pop,.rev-orphans,.rev-hint,.rev-rail,.rev-original,.rev-offline-bar,.rev-toast,.rev-sync{--rev-on-sage:contrast-color(var(--rev-sage));--rev-on-gold:contrast-color(var(--rev-gold));--rev-on-amber:contrast-color(var(--rev-amber))}}
 
 
 .rev-bar{position:fixed;left:16px;bottom:16px;z-index:calc(var(--rev-z, 2147483000) + 2);display:flex;align-items:center;gap:8px;background:var(--rev-panel);border:1px solid var(--rev-hair);border-radius:9px;padding:6px 8px;box-shadow:var(--rev-shadow);cursor:grab;user-select:none;touch-action:none}
