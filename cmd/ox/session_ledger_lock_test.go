@@ -334,7 +334,7 @@ func TestLedgerWriters_QueueBehindRepoLock(t *testing.T) {
 			assert.Never(t, func() bool {
 				head, err := runGitCombined(clonePath, "rev-parse", "HEAD")
 				return err == nil && head != headBefore
-			}, 150*time.Millisecond, 15*time.Millisecond, "the writer must not commit while a sync holds the repo lock")
+			}, 500*time.Millisecond, 25*time.Millisecond, "the writer must not commit while a sync holds the repo lock")
 			close(release)
 			require.NoError(t, <-syncDone)
 			require.NoError(t, <-writeDone)
