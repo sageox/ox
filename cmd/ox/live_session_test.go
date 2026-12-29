@@ -406,6 +406,9 @@ func TestLiveStartFetchesSettingsOnceWhenTheCacheIsMissing(t *testing.T) {
 }
 
 func TestLiveStartNeverWaitsLongerThanTheBoundOnASlowSettingsServer(t *testing.T) {
+	prevBound := liveSettingsFetchBound
+	liveSettingsFetchBound = 100 * time.Millisecond
+	t.Cleanup(func() { liveSettingsFetchBound = prevBound })
 	release := make(chan struct{})
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-release }))
 	t.Cleanup(func() { close(release); slow.Close() })

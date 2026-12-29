@@ -83,7 +83,7 @@ func TestPlanReview_ReportsHowTheSessionEnded(t *testing.T) {
 	// the reviewer's tab is still open when the session idles out: its live
 	// stream must not hold the command open
 	assert.Equal(t, map[string]any{"review_outcome": "idle", "rounds": 0, "items": 0, "highlights": 0},
-		review(false, 2*time.Second, func(base, token string) { sseStream(t, base+"/events?t="+token, "") }),
+		review(false, 400*time.Millisecond, func(base, token string) { sseStream(t, base+"/events?t="+token, "") }),
 		"a session nobody used reports no rounds")
 
 	// a server for this plan already answers on its address
@@ -132,7 +132,7 @@ func TestPlanReviewAwait_ReportsWhatItReturned(t *testing.T) {
 // plan persisted, once its server answers.
 func waitForReviewServer(t *testing.T, gitRoot, dirName string) plan.ReviewServerState {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		if st, ok := plan.LoadReviewServerState(gitRoot, dirName); ok && probeReviewServer(st.Port, dirName) {
 			return st
 		}

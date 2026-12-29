@@ -52,11 +52,12 @@ const (
 	mediaImportCacheSubdir = ".sageox/cache/media-imports"
 )
 
+// mediaConfirmMinWait keeps a Retry-After of 0 from turning the wait into a
+// stream of back-to-back confirms. A var so tests can shorten it.
+var mediaConfirmMinWait = time.Second
+
 // The wait after confirm answers 202 (received, still checking).
 const (
-	// mediaConfirmMinWait keeps a Retry-After of 0 from turning the wait
-	// into a stream of back-to-back confirms.
-	mediaConfirmMinWait = time.Second
 	// mediaConfirmMaxWait caps a Retry-After so a wrong header cannot leave a
 	// person watching a silent terminal for minutes between confirms.
 	mediaConfirmMaxWait = 30 * time.Second
