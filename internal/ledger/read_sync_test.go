@@ -150,7 +150,8 @@ func newReadFixture(t *testing.T, lfsHandler ...http.HandlerFunc) *readFixture {
 	if execPath == "" {
 		execPath = readTestGit(t, root, "--exec-path")
 	}
-	repoID := fmt.Sprintf("repo_01936d5a-%04x-7abc-8def-0123456789ab", sharedReadSeq.Add(1))
+	// Start fixture IDs at 0x1000 so they never collide with fixed foreign test IDs (e.g. ...-0001-...).
+	repoID := fmt.Sprintf("repo_01936d5a-%04x-7abc-8def-0123456789ab", 0x1000+sharedReadSeq.Add(1))
 	backend := &cgi.Handler{Path: filepath.Join(execPath, "git-http-backend"), Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1"}}
 	sharedReadRoutes.Store(repoID, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, p, ok := r.BasicAuth()

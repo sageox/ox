@@ -239,15 +239,7 @@ func setupBareAndCloneLedger(t *testing.T) (string, string) {
 	if err := os.CopyFS(clonePath, os.DirFS(ledgerTemplateClone)); err != nil {
 		t.Fatalf("copy clone template: %v", err)
 	}
-	cfgPath := filepath.Join(clonePath, ".git", "config")
-	cfgBytes, err := os.ReadFile(cfgPath)
-	if err != nil {
-		t.Fatalf("read clone git config: %v", err)
-	}
-	updatedCfg := strings.ReplaceAll(string(cfgBytes), "file://"+ledgerTemplateBare, "file://"+barePath)
-	if err := os.WriteFile(cfgPath, []byte(updatedCfg), 0644); err != nil {
-		t.Fatalf("write clone git config: %v", err)
-	}
+	runGitCmd(t, clonePath, "remote", "set-url", "origin", "file://"+barePath)
 	return barePath, clonePath
 }
 
