@@ -24,6 +24,7 @@ import (
 // writes that extension key, so the check could not return true for any clone
 // ox creates.
 func TestIsPartialClone_DetectsFilterClone(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone")
 	}
@@ -111,6 +112,7 @@ func TestLastError_WindowedToMatchRecentErrorCount(t *testing.T) {
 // completed pull cleared those issues; the error log was never cleared at all,
 // only aged out after an hour.
 func TestDoPull_FixedWedgeStopsReportingItsFailure(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git conflict and recovery")
 	}
@@ -196,6 +198,7 @@ func TestDoPull_FixedWedgeStopsReportingItsFailure(t *testing.T) {
 // exists. The fetch that wrote it belongs to the pull whose rebase just
 // failed, so that skip proves nothing about the divergence or its error.
 func TestDoPull_UnresolvedDivergenceOutlivesARecentFetch(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git divergence")
 	}
@@ -253,6 +256,7 @@ func TestDoPull_UnresolvedDivergenceOutlivesARecentFetch(t *testing.T) {
 // clone team-context failed" and the Warning it caused stayed for up to an
 // hour beside a team context that was syncing.
 func TestPullTeamContext_ClonedTeamStopsReportingItsCloneFailure(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git clone and pull")
 	}
@@ -266,7 +270,6 @@ func TestPullTeamContext_ClonedTeamStopsReportingItsCloneFailure(t *testing.T) {
 		{name: "remote advanced since the clone", remoteAdvances: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			isolateCredentials(t)
 			s := newTestScheduler(t.TempDir())
 			s.issues = NewIssueTracker()
 			teamDir := filepath.Join(t.TempDir(), "team_recovers")

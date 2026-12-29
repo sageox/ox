@@ -27,6 +27,13 @@ func singleflightEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv("OX_XDG_ENABLE", "1")
 	t.Setenv("XDG_RUNTIME_DIR", recoveryRuntimeDir(t, "ox-sf-"))
+	origReady, origPoll := startReadyPollInterval, startLockPollTimeout
+	startReadyPollInterval = 10 * time.Millisecond
+	startLockPollTimeout = 20 * time.Millisecond
+	t.Cleanup(func() {
+		startReadyPollInterval = origReady
+		startLockPollTimeout = origPoll
+	})
 }
 
 func newPingServer() *Server {
@@ -84,7 +91,7 @@ func holdStartLock(t *testing.T) {
 
 func TestEnsureDaemonImpl_ConcurrentCallersSpawnOnce(t *testing.T) {
 	singleflightEnv(t)
-	spawns := stubSpawnWithServer(t, 300*time.Millisecond)
+	spawns := stubSpawnWithServer(t, 50*time.Millisecond)
 
 	var wg sync.WaitGroup
 	errs := make(chan error, 20)
@@ -116,7 +123,7 @@ func TestEnsureDaemonImpl_LockHeldElsewhereNeverSpawns(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		time.Sleep(400 * time.Millisecond)
+		time.Sleep(60 * time.Millisecond)
 		_ = newPingServer().Start(ctx)
 	}()
 	t.Cleanup(func() { cancel(); wg.Wait() })
@@ -307,7 +314,7 @@ func TestEnsureDaemonImpl_LockHeldPastDeadlineTimesOut(t *testing.T) {
 	singleflightEnv(t)
 	spawns := stubSpawnWithServer(t, 0)
 	orig := startLockTimeout
-	startLockTimeout = 250 * time.Millisecond
+	startLockTimeout = 80 * time.Millisecond
 	t.Cleanup(func() { startLockTimeout = orig })
 	holdStartLock(t)
 
@@ -334,7 +341,7 @@ func TestEnsureDaemonImpl_WaitsForStartingChildToRun(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		time.Sleep(300 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 		_ = newPingServer().Start(ctx)
 	}()
 	t.Cleanup(func() { cancel(); <-done })
@@ -352,7 +359,7 @@ func TestEnsureDaemonImpl_StartingChildDiesDuringWaitIsReplaced(t *testing.T) {
 	require.NoError(t, child.Start())
 	markDaemonStarting(CurrentWorkspaceID(), child.Process.Pid)
 	go func() {
-		time.Sleep(300 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 		_ = child.Process.Kill()
 		_ = child.Wait()
 	}()

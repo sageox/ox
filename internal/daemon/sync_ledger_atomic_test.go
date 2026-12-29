@@ -109,12 +109,10 @@ func makeBareLedger(t *testing.T, seed func(work string)) string {
 	return bare
 }
 
-// checkoutTestScheduler returns a scheduler configured with isolated
-// credentials (never touches the real machine's ~/.sageox store) and a
-// generous clone timeout for local HTTP fixtures.
+// checkoutTestScheduler returns a scheduler with a generous clone timeout
+// for local HTTP fixtures. TestMain already isolates gitserver credentials.
 func checkoutTestScheduler(t *testing.T) *SyncScheduler {
 	t.Helper()
-	isolateCredentialsWithDir(t)
 	cfg := DefaultConfig()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 	return NewSyncScheduler(cfg, logger)
@@ -135,6 +133,7 @@ func tmpCloneSiblings(t *testing.T, repoPath string) []string {
 // successful clone lands a complete, verifiable git repo at exactly
 // payload.RepoPath, with no leftover temp staging directory.
 func TestSyncScheduler_Checkout_LedgerCloneIsAtomic(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -166,6 +165,7 @@ func TestSyncScheduler_Checkout_LedgerCloneIsAtomic(t *testing.T) {
 // AGENTS.md committed as a link to a missing path makes the clone's
 // CreateAgentsMD create that path outside the Ledger.
 func TestSyncScheduler_Checkout_LedgerSymlinkClonesAsFile(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -194,6 +194,7 @@ func TestSyncScheduler_Checkout_LedgerSymlinkClonesAsFile(t *testing.T) {
 // leave NOTHING at payload.RepoPath — not a half-initialized .git with an
 // unresolvable HEAD, not an orphaned temp directory either.
 func TestSyncScheduler_Checkout_FailedLedgerCloneLeavesNoHalfClone(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -235,6 +236,7 @@ func TestSyncScheduler_Checkout_FailedLedgerCloneLeavesNoHalfClone(t *testing.T)
 // corrupted final repo. Every caller but the winner is told at once that the
 // clone is already running, or, arriving after it lands, that it exists.
 func TestSyncScheduler_Checkout_ConcurrentLedgerCloneRace(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -294,6 +296,7 @@ func TestSyncScheduler_Checkout_ConcurrentLedgerCloneRace(t *testing.T) {
 // concurrent holders for the SAME path never run their critical sections
 // at overlapping times.
 func TestWithPreCloneLock_SerializesConcurrentCallers(t *testing.T) {
+	t.Parallel()
 	repoPath := filepath.Join(t.TempDir(), "target")
 
 	var mu sync.Mutex
@@ -334,6 +337,7 @@ func TestWithPreCloneLock_SerializesConcurrentCallers(t *testing.T) {
 // clone semaphore — retry next cycle without escalating backoff — not as a
 // real clone failure worth penalizing.
 func TestCloneInBackground_PreCloneLockBusyDoesNotEscalateBackoff(t *testing.T) {
+	t.Parallel()
 	s := checkoutTestScheduler(t)
 
 	repoPath := filepath.Join(t.TempDir(), "ledger")
@@ -377,6 +381,7 @@ func TestCloneInBackground_PreCloneLockBusyDoesNotEscalateBackoff(t *testing.T) 
 // The atomic-clone verification must catch this before ever renaming the
 // temp clone into place, the same way it catches an early-EOF exit failure.
 func TestSyncScheduler_Checkout_EmptyRemoteFailsVerification(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}

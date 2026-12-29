@@ -8,30 +8,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sageox/ox/internal/gitserver"
 	"github.com/stretchr/testify/require"
 )
 
-// isolateCredentials sets up credential isolation for tests by redirecting
-// credential storage to a temp directory and forcing file-based storage.
-// Shared across daemon test files (referenced by sync_integration_test.go).
+// isolateCredentials is a no-op retained for callers that request empty
+// credential isolation without writing credentials: TestMain establishes
+// package-wide empty credential storage and TestAllowFileTransport=true so
+// parallel tests never race on gitserver package globals. Tests that write
+// credentials must still use isolateCredentialsWithDir (and stay sequential).
 func isolateCredentials(t *testing.T) {
 	t.Helper()
-	prevConfigDir := gitserver.TestSetConfigDirOverride(t.TempDir())
-	prevForceFile := gitserver.TestSetForceFileStorage(true)
-	// Daemon tests routinely clone from a local bare repo via `file://` to
-	// simulate a remote. Production hardens against this transport
-	// (`-c protocol.file.allow=never` in gitserver.TwoPhaseClone and
-	// sync.go's bubble-clone path) as CVE-2017-1000117 defense-in-depth, so
-	// tests must opt back in. The override is restored on cleanup so it
-	// can't leak into tests that don't need it.
-	prevAllowFile := gitserver.TestAllowFileTransport
-	gitserver.TestAllowFileTransport = true
-	t.Cleanup(func() {
-		gitserver.TestSetConfigDirOverride(prevConfigDir)
-		gitserver.TestSetForceFileStorage(prevForceFile)
-		gitserver.TestAllowFileTransport = prevAllowFile
-	})
 }
 
 // setupProjectWithConfig creates a temp project directory with .sageox/config.local.toml

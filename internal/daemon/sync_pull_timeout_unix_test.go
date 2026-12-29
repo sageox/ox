@@ -98,7 +98,7 @@ func TestPullManagedRepo_TimeoutDuringRebaseLeavesCleanRepo(t *testing.T) {
 		RepoName:     "ledger",
 		ResolveRules: []manifest.ResolveRule{{Mode: manifest.ResolveModeAuto, Path: "data/"}},
 		Logger:       discardLogger(),
-		pullTimeout:  4 * time.Second,
+		pullTimeout:  500 * time.Millisecond,
 	})
 
 	require.Error(t, result.Err)

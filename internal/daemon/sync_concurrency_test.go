@@ -78,6 +78,7 @@ func advanceRemote(t *testing.T, writer string, n int) {
 // A completed or refused deletion must leave the Ledger usable by later daemon
 // pulls, including with a staged plan left over.
 func TestPullManagedRepo_ProgressAfterSessionDeletion(t *testing.T) {
+	t.Parallel()
 	for _, reject := range []bool{false, true} {
 		t.Run(fmt.Sprintf("rejected=%t", reject), func(t *testing.T) {
 			_, local, writer := setupRacingLedger(t)
@@ -157,6 +158,7 @@ func TestPullManagedRepo_ProgressAfterSessionDeletion(t *testing.T) {
 // fetch races the peer's and some iteration fails with "multiple branches".
 // Green once every fetch/pull site goes through gitutil.WithRepoLock.
 func TestPullManagedRepo_ConcurrentFetchDoesNotCorruptFETCH_HEAD(t *testing.T) {
+	t.Parallel()
 	_, local, writer := setupRacingLedger(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -240,6 +242,7 @@ func TestPullManagedRepo_ConcurrentFetchDoesNotCorruptFETCH_HEAD(t *testing.T) {
 // --abort` until the daemon restarted. A successful pull must clear it, the
 // same way it already clears MergeConflict / SyncBackoff / Diverged.
 func TestDoPull_ClearsRebaseStuckOnSuccess(t *testing.T) {
+	t.Parallel()
 	// Fixture must leave the local clone genuinely BEHIND origin: doPull's
 	// success path (where the clearing lives) is only reached past
 	// pullManagedRepo's remoteRefCheck dedup, which short-circuits to a
@@ -273,6 +276,7 @@ func TestDoPull_ClearsRebaseStuckOnSuccess(t *testing.T) {
 // commits holding that lock on index.lock (16 of 60 plan lifecycle commits in
 // a stress run), and each failure left that writer's files uncommitted.
 func TestLedgerSparseRefresh_WaitsForTheRepoLock(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		refresh func(t *testing.T, ctx context.Context, ledgerDir string)
@@ -311,6 +315,7 @@ func TestLedgerSparseRefresh_WaitsForTheRepoLock(t *testing.T) {
 // startup refresh there would turn on sparse checkout in the coworker's
 // project.
 func TestEnsureLedgerSparseCheckout_SkipsALedgerDirThatIsNotACheckout(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	out, err := runGitOut(t, project, "init", "-q")
 	require.NoError(t, err, out)

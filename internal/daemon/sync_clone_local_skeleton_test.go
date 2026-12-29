@@ -18,6 +18,7 @@ import (
 // cloned ("rename ... file exists", "destination path already exists and is not
 // an empty directory") until `ox doctor --fix` was run by hand.
 func TestSyncScheduler_Checkout_CloneLandsOverLocalOnlySkeleton(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -81,6 +82,7 @@ func TestSyncScheduler_Checkout_CloneLandsOverLocalOnlySkeleton(t *testing.T) {
 // the coworker's local cache moved away, or stranded a staging directory in the
 // teams directory where it would be listed as a team.
 func TestSyncScheduler_Checkout_FailedTeamCloneKeepsCacheAndLeavesNoOrphan(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}

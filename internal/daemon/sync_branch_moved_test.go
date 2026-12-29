@@ -66,7 +66,6 @@ git update-ref refs/heads/main "$commit" "$tip"
 // lose the race to another writer.
 func racedLedgerClone(t *testing.T, writes int) string {
 	t.Helper()
-	isolateCredentials(t)
 	bare, writer := initBareRepo(t, "raced")
 	write := func(dir, rel, content string) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, rel)), 0o755))
@@ -128,6 +127,7 @@ func assertRacedCommitsKept(t *testing.T, local string, writes int) {
 // wedged in "rebase in progress", every session stop and plan save failing
 // until a human repaired it, and the raced summary never reaching the remote.
 func TestPullManagedRepo_BranchMovedMidRebase_RestartsAndSyncs(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git pull against a bare remote")
 	}
@@ -148,6 +148,7 @@ func TestPullManagedRepo_BranchMovedMidRebase_RestartsAndSyncs(t *testing.T) {
 // running out with the rebase left on disk, or a stuck/diverged issue that
 // tells the user to hand-repair a clone the next cycle fixes on its own.
 func TestPullManagedRepo_BranchMovedEveryAttempt_FailsCleanly(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git pull against a bare remote")
 	}
@@ -170,6 +171,7 @@ func TestPullManagedRepo_BranchMovedEveryAttempt_FailsCleanly(t *testing.T) {
 // costing a failed sync cycle (and a backoff step) for a conflict the
 // production rules resolve on their own.
 func TestPullManagedRepo_BranchMovedDuringConflictResolution(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git pull against a bare remote")
 	}
@@ -193,6 +195,7 @@ func TestPullManagedRepo_BranchMovedDuringConflictResolution(t *testing.T) {
 // Failure prevented: the second lost race being reported as a conflict, or
 // leaving the rebase on disk.
 func TestPullManagedRepo_BranchMovedDuringEveryResolution_FailsCleanly(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git pull against a bare remote")
 	}
@@ -215,6 +218,7 @@ func TestPullManagedRepo_BranchMovedDuringEveryResolution_FailsCleanly(t *testin
 // `git rebase --abort`, which rewinds the moved branch past the other
 // writer's commit. Failure prevented: the recovery hint causing the data loss.
 func TestBranchMovedResult_StuckAbortPointsAtDoctor(t *testing.T) {
+	t.Parallel()
 	result := branchMovedResult(ManagedRepoPullResult{}, errors.New("abort failed"), errors.New("pull failed"), "ledger")
 
 	require.Error(t, result.Err)

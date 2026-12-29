@@ -23,7 +23,6 @@ func behindClone(t *testing.T) string {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	isolateCredentials(t)
 	bare := makeBareRepo(t, "lockpull", "f.md", "v1\n")
 	clone := filepath.Join(t.TempDir(), "clone")
 	out, err := runGitOut(t, t.TempDir(), "clone", bare, clone)
@@ -51,6 +50,7 @@ func pullOnce(ctx context.Context, clone string) ManagedRepoPullResult {
 // Fetch and lock waits can leave less time on the cycle than a healthy
 // rebase needs, even with only one commit to replay.
 func TestPullManagedRepo_RebasesShortBacklogPastCycleDeadline(t *testing.T) {
+	t.Parallel()
 	clone := behindClone(t)
 	require.NoError(t, os.WriteFile(filepath.Join(clone, "local.md"), []byte("local\n"), 0o644))
 	out, err := runGitOut(t, clone, "add", "local.md")
@@ -67,7 +67,7 @@ func TestPullManagedRepo_RebasesShortBacklogPastCycleDeadline(t *testing.T) {
 		"while [ ! -e .git/test-rebase-release ]; do sleep 0.05; done\n"
 	require.NoError(t, os.WriteFile(filepath.Join(gitDir, "hooks", "pre-rebase"), []byte(hook), 0o755))
 
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	result := make(chan ManagedRepoPullResult, 1)
 	go func() { result <- pullOnce(ctx, clone) }()
@@ -76,7 +76,7 @@ func TestPullManagedRepo_RebasesShortBacklogPastCycleDeadline(t *testing.T) {
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(filepath.Join(gitDir, "test-rebase-started"))
 		return err == nil
-	}, 2500*time.Millisecond, 25*time.Millisecond, "git did not reach the rebase hook before the cycle expired")
+	}, 900*time.Millisecond, 10*time.Millisecond, "git did not reach the rebase hook before the cycle expired")
 	<-ctx.Done()
 	require.NoError(t, os.WriteFile(release, nil, 0o644))
 	select {
@@ -94,6 +94,7 @@ func TestPullManagedRepo_RebasesShortBacklogPastCycleDeadline(t *testing.T) {
 // not skip it. Skipping on sight turned every hook commit into a missed sync
 // cycle ("git lock files detected, skipping pull" 7-16 times per 30 minutes).
 func TestPullManagedRepo_WaitsForForeignIndexLock(t *testing.T) {
+	t.Parallel()
 	clone := behindClone(t)
 	lock := filepath.Join(clone, ".git", "index.lock")
 	require.NoError(t, os.WriteFile(lock, []byte("live"), 0o644))
@@ -113,6 +114,7 @@ func TestPullManagedRepo_WaitsForForeignIndexLock(t *testing.T) {
 // A lock that outlives the wait yields a busy skip and leaves the repo exactly
 // as found: no pull, no rebase state, and the foreign lock file untouched.
 func TestPullManagedRepo_PersistentForeignLockSkipsWithoutTouchingRepo(t *testing.T) {
+	t.Parallel()
 	clone := behindClone(t)
 	lock := filepath.Join(clone, ".git", "index.lock")
 	require.NoError(t, os.WriteFile(lock, []byte("live"), 0o644))
@@ -132,6 +134,7 @@ func TestPullManagedRepo_PersistentForeignLockSkipsWithoutTouchingRepo(t *testin
 // An abandoned index.lock (older than the abandonment age) is swept before the
 // pull, so a crashed git cannot block sync forever.
 func TestPullManagedRepo_SweepsAbandonedIndexLock(t *testing.T) {
+	t.Parallel()
 	clone := behindClone(t)
 	lock := filepath.Join(clone, ".git", "index.lock")
 	require.NoError(t, os.WriteFile(lock, nil, 0o644))
@@ -180,6 +183,7 @@ func TestPullManagedRepo_IndexLockMidPullPersistsSkipsBusy(t *testing.T) {
 // The pre-rebase hook stands in for the foreign git: its first run fails with
 // git's own lock message, its second passes.
 func TestPullManagedRepo_IndexLockMidPullRetriesOnce(t *testing.T) {
+	t.Parallel()
 	clone := behindClone(t)
 	// a local commit forces a real rebase, which is what runs pre-rebase
 	require.NoError(t, os.WriteFile(filepath.Join(clone, "local.md"), []byte("l\n"), 0o644))

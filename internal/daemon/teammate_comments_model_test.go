@@ -410,6 +410,7 @@ func runNoteModel(t *testing.T, seed int64, legacy bool, steps int) {
 var noteModelSeeds = []int64{1, 2, 3, 4, 5, 6, 7, 8}
 
 func TestTeammateNotesLifecycleModel(t *testing.T) {
+	t.Parallel()
 	// OX_NOTE_MODEL_LEGACY=1 runs the model against the committed take-before-show
 	// behavior, to prove the model catches it: it must fail.
 	legacy := os.Getenv("OX_NOTE_MODEL_LEGACY") == "1"
@@ -422,6 +423,7 @@ func TestTeammateNotesLifecycleModel(t *testing.T) {
 // take anyway, and the note was gone and acked although nothing was shown. Now
 // the abandoned lease expires and the next tool call shows the note, once.
 func TestTeammateNoteShownOnTheNextToolCallAfterAHookReadTimeout(t *testing.T) {
+	t.Parallel()
 	m := newNoteModel(t, 0, false)
 	m.next++
 	m.e.srv.QueueTeammateComment(srvComment("tcm_1", "look at the cache"))

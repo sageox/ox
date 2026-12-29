@@ -54,7 +54,7 @@ func TestLedgerClone_IPCCheckoutWaitsWhileDownloadProgresses(t *testing.T) {
 	setCloneBudgets(t, 60*time.Second, 2*time.Minute)
 	srv := servePacedLedger(t, ledgerFixtureBytes, outlivePace, 0)
 	s, ledgerPath := newCloneLifecycleScheduler(t, srv.URL)
-	const idle = 750 * time.Millisecond
+	const idle = 400 * time.Millisecond
 	client := serveCheckoutIPC(t, s.Checkout, idle)
 
 	var mu sync.Mutex
@@ -167,6 +167,7 @@ func TestLedgerClone_IPCCallerHangingUpDoesNotStopClone(t *testing.T) {
 		}
 	}
 	require.NoError(t, conn.Close())
+	srv.finish()
 
 	require.Eventually(t, func() bool {
 		return exec.Command("git", "-C", ledgerPath, "rev-parse", "--verify", "-q", "HEAD").Run() == nil

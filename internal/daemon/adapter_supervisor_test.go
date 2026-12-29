@@ -16,28 +16,39 @@ import (
 	"github.com/sageox/ox/pkg/adapterprotocol"
 )
 
-// supBuildTestAdapter compiles the test adapter binary into a temp directory.
-// Returns the directory containing the binary. Skips in short mode.
+// supBuildTestAdapter compiles the test adapter binary once per test binary
+// into a shared read-only directory. Returns the directory containing the
+// binary. Callers must not mutate the returned directory. Skips in short mode.
 func supBuildTestAdapter(t *testing.T) string {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("short: requires building test adapter binary")
 	}
 
-	dir := t.TempDir()
-	binaryPath := filepath.Join(dir, "ox-adapter-test")
+	testAdapterOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "ox-daemon-test-adapter-*")
+		if err != nil {
+			testAdapterErr = err
+			return
+		}
+		testAdapterDir = dir
+		binaryPath := filepath.Join(dir, "ox-adapter-test")
 
-	repoRoot := supFindRepoRoot(t)
-	cmd := exec.Command("go", "build", "-o", binaryPath, "./cmd/ox-adapter-test")
-	cmd.Dir = repoRoot
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0") // safe: building test binary, needs full env for go toolchain
+		repoRoot := supFindRepoRoot(t)
+		cmd := exec.Command("go", "build", "-o", binaryPath, "./cmd/ox-adapter-test")
+		cmd.Dir = repoRoot
+		cmd.Env = append(os.Environ(), "CGO_ENABLED=0") // safe: building test binary, needs full env for go toolchain
 
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("build test adapter: %v\n%s", err, out)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			testAdapterErr = fmt.Errorf("build test adapter: %w\n%s", err, out)
+			return
+		}
+	})
+	if testAdapterErr != nil {
+		t.Fatalf("%v", testAdapterErr)
 	}
 
-	return dir
+	return testAdapterDir
 }
 
 // supFindRepoRoot walks up from cwd to find the repo root (has go.mod).
@@ -86,6 +97,7 @@ func supCaptureSlogOutput(t *testing.T) (*slog.Logger, *bytes.Buffer) {
 // Failure prevented: processes spawned eagerly waste resources and may fail before needed.
 
 func TestSupervisor_LazySpawnOnFirstRequest(t *testing.T) {
+	t.Parallel()
 	adapterDir := supBuildTestAdapter(t)
 	sup := NewAdapterSupervisor(testLogger(), []string{adapterDir})
 	defer sup.Shutdown(context.Background())
@@ -113,6 +125,7 @@ func TestSupervisor_LazySpawnOnFirstRequest(t *testing.T) {
 // Failure prevented: leaked session state prevents idle shutdown.
 
 func TestSupervisor_SessionTracking(t *testing.T) {
+	t.Parallel()
 	adapterDir := supBuildTestAdapter(t)
 	sup := NewAdapterSupervisor(testLogger(), []string{adapterDir})
 	defer sup.Shutdown(context.Background())
@@ -144,6 +157,7 @@ func TestSupervisor_SessionTracking(t *testing.T) {
 // Failure prevented: process lingers forever after all sessions end.
 
 func TestSupervisor_EndSessionRemovesState(t *testing.T) {
+	t.Parallel()
 	adapterDir := supBuildTestAdapter(t)
 	sup := NewAdapterSupervisor(testLogger(), []string{adapterDir})
 	sup.idleDuration = 50 * time.Millisecond
@@ -169,6 +183,7 @@ func TestSupervisor_EndSessionRemovesState(t *testing.T) {
 // Failure prevented: orphaned adapter processes waste system resources indefinitely.
 
 func TestSupervisor_IdleShutdown(t *testing.T) {
+	t.Parallel()
 	adapterDir := supBuildTestAdapter(t)
 	sup := NewAdapterSupervisor(testLogger(), []string{adapterDir})
 	sup.idleDuration = 100 * time.Millisecond
@@ -201,6 +216,7 @@ func TestSupervisor_IdleShutdown(t *testing.T) {
 // Failure prevented: adapter killed while a new session is starting.
 
 func TestSupervisor_IdleTimerCancelledByNewSession(t *testing.T) {
+	t.Parallel()
 	adapterDir := supBuildTestAdapter(t)
 	sup := NewAdapterSupervisor(testLogger(), []string{adapterDir})
 	sup.idleDuration = 200 * time.Millisecond
@@ -238,6 +254,7 @@ func TestSupervisor_IdleTimerCancelledByNewSession(t *testing.T) {
 // Failure prevented: zombie adapter processes after daemon exits.
 
 func TestSupervisor_ShutdownAll(t *testing.T) {
+	t.Parallel()
 	adapterDir := supBuildTestAdapter(t)
 	sup := NewAdapterSupervisor(testLogger(), []string{adapterDir})
 
@@ -267,6 +284,7 @@ func TestSupervisor_ShutdownAll(t *testing.T) {
 // Failure prevented: spawning new processes after daemon is shutting down.
 
 func TestSupervisor_RequestAfterShutdown(t *testing.T) {
+	t.Parallel()
 	adapterDir := supBuildTestAdapter(t)
 	sup := NewAdapterSupervisor(testLogger(), []string{adapterDir})
 	sup.Shutdown(context.Background())
@@ -302,13 +320,16 @@ func TestSupervisor_BinaryNotFound(t *testing.T) {
 // Failure prevented: adapter types sharing a process and interfering with each other.
 
 func TestSupervisor_MultipleAdapterTypes(t *testing.T) {
-	adapterDir := supBuildTestAdapter(t)
+	t.Parallel()
+	sharedDir := supBuildTestAdapter(t)
+	adapterDir := t.TempDir()
 
-	// symlink simulates a second adapter type
-	originalBinary := filepath.Join(adapterDir, "ox-adapter-test")
-	secondBinary := filepath.Join(adapterDir, "ox-adapter-test2")
-	if err := os.Symlink(originalBinary, secondBinary); err != nil {
-		t.Fatalf("create symlink: %v", err)
+	// symlinks simulate two adapter types without mutating the shared binary dir
+	originalBinary := filepath.Join(sharedDir, "ox-adapter-test")
+	for _, name := range []string{"ox-adapter-test", "ox-adapter-test2"} {
+		if err := os.Symlink(originalBinary, filepath.Join(adapterDir, name)); err != nil {
+			t.Fatalf("create symlink %s: %v", name, err)
+		}
 	}
 
 	sup := NewAdapterSupervisor(testLogger(), []string{adapterDir})
@@ -402,6 +423,7 @@ func TestSupervisor_RespawnLimit(t *testing.T) {
 // Failure prevented: deadlock or data corruption under concurrent use.
 
 func TestSupervisor_ConcurrentRequests(t *testing.T) {
+	t.Parallel()
 	adapterDir := supBuildTestAdapter(t)
 	sup := NewAdapterSupervisor(testLogger(), []string{adapterDir})
 	defer sup.Shutdown(context.Background())
@@ -452,6 +474,7 @@ func TestSupervisor_EndSessionNonexistent(t *testing.T) {
 // Failure prevented: adapter sessions invisible to operators debugging issues.
 
 func TestSupervisor_LifecycleEventsSessionStartEnd(t *testing.T) {
+	t.Parallel()
 	adapterDir := supBuildTestAdapter(t)
 	logger, buf := supCaptureSlogOutput(t)
 	sup := NewAdapterSupervisor(logger, []string{adapterDir})
@@ -500,6 +523,7 @@ func TestSupervisor_LifecycleEventsSessionStartEnd(t *testing.T) {
 // Failure prevented: adapter process lifecycle invisible to operators.
 
 func TestSupervisor_LifecycleEventsSpawnAndShutdown(t *testing.T) {
+	t.Parallel()
 	adapterDir := supBuildTestAdapter(t)
 	logger, buf := supCaptureSlogOutput(t)
 	sup := NewAdapterSupervisor(logger, []string{adapterDir})
@@ -644,6 +668,7 @@ func TestStderrRingBuffer_WindowsLineEndings(t *testing.T) {
 // Failure prevented: status queries returning stale or missing adapter info.
 
 func TestSupervisor_StatusRunning(t *testing.T) {
+	t.Parallel()
 	adapterDir := supBuildTestAdapter(t)
 	sup := NewAdapterSupervisor(testLogger(), []string{adapterDir})
 	defer sup.Shutdown(context.Background())

@@ -21,6 +21,7 @@ import (
 // push leg: `git push` moves the branch, so one foreign commit underneath a
 // publish must stop it.
 func TestShouldPushTeamPublishes(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		subjects    string
@@ -53,6 +54,7 @@ func TestShouldPushTeamPublishes(t *testing.T) {
 }
 
 func TestTeamPublishRetriesWithoutCollapsingCommitScopes(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: large Git backlog")
 	}
@@ -60,6 +62,7 @@ func TestTeamPublishRetriesWithoutCollapsingCommitScopes(t *testing.T) {
 	require.NoError(t, os.MkdirAll(clone, 0o755))
 	setupGitRepo(t, clone)
 	bare := bareRepoPath(clone)
+	gitCmd(t, bare, "config", "gc.auto", "0")
 	for i := range 101 {
 		name := "skill-" + strconv.Itoa(i)
 		commitLocal(t, clone, "agents/skills/"+name+"/SKILL.md", "add team skill: "+name)
@@ -90,6 +93,7 @@ func commitLocal(t *testing.T, clone, rel, subject string) {
 // "distribution is automatic", but the daemon only ever pulled team contexts, so
 // the commit sat `[ahead 1]` and no coworker ever received the skill.
 func TestPullTeamContext_PushesALocalPublishCommit(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -135,6 +139,7 @@ func TestPullTeamContext_PushesALocalPublishCommit(t *testing.T) {
 
 // A commit ox did not make keeps the whole branch local, publish included.
 func TestPullTeamContext_LeavesAForeignUnpushedCommitAlone(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -156,6 +161,7 @@ func TestPullTeamContext_LeavesAForeignUnpushedCommitAlone(t *testing.T) {
 // A normal Team Context sync must drain supported commits stranded by a
 // failed CLI push, including when skill, add-on and observation writes mix.
 func TestPullTeamContext_PushesMixedTeamWrites(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -183,6 +189,7 @@ func TestPullTeamContext_PushesMixedTeamWrites(t *testing.T) {
 // a foreign commit, and one foreign commit blocks every Team Context publish for
 // that coworker, so skills, add-ons and notes all stopped reaching the team.
 func TestPullTeamContext_StillPushesObservationCommitsFromOlderCLIs(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -233,6 +240,7 @@ func rejectPushes(t *testing.T, bare, message string) {
 // A publish push the remote refuses is a WARN naming the clone, and the commit
 // stays local for the next sync's retry — never dropped, never reported pushed.
 func TestPushTeamPublishCommits_ARejectedPushKeepsTheCommitAndWarns(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -265,6 +273,7 @@ func TestPushTeamPublishCommits_ARejectedPushKeepsTheCommitAndWarns(t *testing.T
 // A Team Context whose pushes are suspended (an LFS rejection no repair could
 // fix) is skipped before git runs: re-pushing it only repeats the rejection.
 func TestPushTeamPublishCommits_SkipsAWedgedTeamContext(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -308,6 +317,7 @@ func TestPushTeamPublishCommits_SkipsAWedgedTeamContext(t *testing.T) {
 // Failure prevented: a newline-separated %s rendered the empty-message commit as
 // a blank line, which the check skipped, so the daemon would push it out.
 func TestShouldPushTeamPublishes_RealEmptyMessageCommitBlocks(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -335,6 +345,7 @@ func TestShouldPushTeamPublishes_RealEmptyMessageCommitBlocks(t *testing.T) {
 // lock PushWithRetry holds through the push.
 // Failure prevented: a coworker's commit made in that window rode a publish out.
 func TestValidateTeamPublishPush_RefusesACommitThatLandsAfterTheCheck(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -368,6 +379,7 @@ func TestValidateTeamPublishPush_RefusesACommitThatLandsAfterTheCheck(t *testing
 // Failure prevented: any reachable commit subjected "add team skill: ..." could
 // push unrelated Team Context changes out with the daemon's credential.
 func TestValidateTeamPublishPush_RefusesAPublishSubjectOutsideTheSkillsRoot(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -395,6 +407,7 @@ func TestValidateTeamPublishPush_RefusesAPublishSubjectOutsideTheSkillsRoot(t *t
 // Even when the branch contains a legitimate add-on and observation, each
 // commit must stay within its own publisher's paths.
 func TestPullTeamContext_RefusesCommitOutsideItsPublishScope(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -428,6 +441,7 @@ func TestPullTeamContext_RefusesCommitOutsideItsPublishScope(t *testing.T) {
 }
 
 func TestTeamPublishScopeForeignAllowsNoPath(t *testing.T) {
+	t.Parallel()
 	require.False(t, foreignCommit.allowsPath("agents/skills/deploy/SKILL.md"))
 	require.False(t, foreignCommit.allowsPath(TeamObservationDir+"/2026-11-19/a.jsonl"))
 }
@@ -435,6 +449,7 @@ func TestTeamPublishScopeForeignAllowsNoPath(t *testing.T) {
 // An observation commit must carry checkable content: a credential in its
 // message or a commit with no paths stays local.
 func TestValidateTeamPublishPush_RefusesUnverifiableObservationCommits(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
