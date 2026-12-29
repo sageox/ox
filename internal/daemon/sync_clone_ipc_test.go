@@ -46,15 +46,15 @@ func serveCheckoutIPC(t *testing.T, checkout func(CheckoutPayload, *ProgressWrit
 // Failure prevented: Client.Checkout gave the whole clone a fixed 60s, so
 // `ox doctor --fix` printed a read timeout and failed its check while the
 // daemon went on to finish the clone. The CLI's window is scaled from 60s to
-// 1.5s here; the fixture downloads for ~5s.
+// 750ms here; the fixture downloads for at least 2s.
 func TestLedgerClone_IPCCheckoutWaitsWhileDownloadProgresses(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real paced Git clone")
 	}
 	setCloneBudgets(t, 60*time.Second, 2*time.Minute)
-	srv := servePacedLedger(t, ledgerFixtureBytes, ledgerPace, 0)
+	srv := servePacedLedger(t, ledgerFixtureBytes, outlivePace, 0)
 	s, ledgerPath := newCloneLifecycleScheduler(t, srv.URL)
-	const idle = 1500 * time.Millisecond
+	const idle = 750 * time.Millisecond
 	client := serveCheckoutIPC(t, s.Checkout, idle)
 
 	var mu sync.Mutex
@@ -123,6 +123,7 @@ func TestLedgerClone_IPCCheckoutIsPendingWorkWhileItDownloads(t *testing.T) {
 	}()
 	<-srv.streaming // the Ledger is downloading
 	require.True(t, d.hasPendingWork(), "a clone still downloading is pending work")
+	srv.finish()
 
 	require.NoError(t, <-done)
 	require.False(t, d.hasPendingWork(), "a finished clone is not")
@@ -139,7 +140,7 @@ func TestLedgerClone_IPCCallerHangingUpDoesNotStopClone(t *testing.T) {
 		t.Skip("short: real paced Git clone")
 	}
 	setCloneBudgets(t, 60*time.Second, 2*time.Minute)
-	srv := servePacedLedger(t, ledgerFixtureBytes, ledgerPace, 0)
+	srv := servePacedLedger(t, ledgerFixtureBytes, outlivePace, 0)
 	s, ledgerPath := newCloneLifecycleScheduler(t, srv.URL)
 	client := serveCheckoutIPC(t, s.Checkout, 5*time.Second)
 

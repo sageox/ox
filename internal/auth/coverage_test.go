@@ -2,6 +2,8 @@ package auth
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -656,7 +658,9 @@ func TestPackageLevel_IsAuthCredentialValidForEndpoint_ValidToken(t *testing.T) 
 func TestPackageLevel_IsAuthCredentialValidForEndpoint_ExpiredWithRefresh(t *testing.T) {
 	setupPackageLevelTest(t)
 
-	ep := "https://expired-auth.example.com"
+	server := httptest.NewServer(http.NotFoundHandler())
+	ep := server.URL
+	server.Close() // nothing listens here, so the refresh is refused at once
 	token := &StoredToken{
 		AccessToken:  "expired",
 		RefreshToken: "refresh", // has refresh token, will attempt refresh and fail

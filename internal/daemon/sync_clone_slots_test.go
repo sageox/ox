@@ -132,6 +132,7 @@ func TestLedgerClone_CallersOfARunningCloneDoNotStarveOtherClones(t *testing.T) 
 		require.Less(t, c.elapsed, time.Second, "caller %d must be told at once, not wait out the download", i)
 	}
 
+	srv.finish()
 	ledger, err := ledgerDone()
 	require.NoError(t, err, "the running Ledger clone must be unaffected")
 	require.True(t, ledger.Cloned)
@@ -165,6 +166,7 @@ func TestLedgerClone_IPCCheckoutOfARunningCloneAnswersAtOnce(t *testing.T) {
 	require.Nil(t, result)
 	require.Less(t, elapsed, idle/3, "the CLI must be told at once, not after its idle window")
 
+	srv.finish()
 	ledger, err := ledgerDone()
 	require.NoError(t, err)
 	require.True(t, ledger.Cloned)
