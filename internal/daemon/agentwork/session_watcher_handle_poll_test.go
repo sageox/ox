@@ -91,7 +91,9 @@ func runPoll(t *testing.T, reader adapters.IncrementalReader, startOffset int64)
 		t.Fatal(err)
 	}
 
+	const testHandlePollInterval = 20 * time.Millisecond
 	m := NewSessionWatcherManager(slog.New(slog.DiscardHandler))
+	m.pollInterval = testHandlePollInterval
 	aw := &activeWatcher{
 		sessionName: "s",
 		adapterName: "opencode",
@@ -212,7 +214,7 @@ func TestPollSession_RestartDoesNotReplay(t *testing.T) {
 	rawPath2, _, stop2 := runPoll(t, reader, resumeFrom)
 	defer stop2()
 
-	time.Sleep(2 * pollInterval)
+	time.Sleep(4 * 20 * time.Millisecond)
 	if n := countOccurrences(t, rawPath2, "alpha"); n != 0 {
 		t.Errorf("restart replayed %d already-recorded entries — the ledger would double-count them", n)
 	}
@@ -249,10 +251,12 @@ func TestPollSession_DoesNotAdvancePastEntriesTheLedgerNeverReceived(t *testing.
 	// permissions change mid-session
 	_ = rw.Close()
 
+	const testHandlePollInterval = 20 * time.Millisecond
 	m := NewSessionWatcherManager(slog.New(slog.DiscardHandler))
+	m.pollInterval = testHandlePollInterval
 	aw := &activeWatcher{sessionName: "s", adapterName: "opencode", sessionFile: "opencode:ses_x", cachePath: cache}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*pollInterval)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*testHandlePollInterval)
 	defer cancel()
 	m.pollSession(ctx, aw, reader, rw, 0)
 
@@ -275,7 +279,7 @@ func TestPollSession_StopsOnAStalledCursor(t *testing.T) {
 	rawPath, recPath, stop := runPoll(t, reader, 0)
 	defer stop()
 
-	time.Sleep(3 * pollInterval)
+	time.Sleep(4 * 20 * time.Millisecond)
 
 	if n := countOccurrences(t, rawPath, "only"); n != 0 {
 		t.Errorf("a stalled adapter wrote %d copies of its rows to raw.jsonl, want 0 — each poll would add another", n)

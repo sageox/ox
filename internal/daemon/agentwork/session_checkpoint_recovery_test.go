@@ -103,6 +103,7 @@ func TestSessionWatcherRestart_RollsBackSealedUncheckpointedFirstBatch(t *testin
 
 	mgr := NewSessionWatcherManager(slog.Default())
 	mgr.SetHomeDirForTest(home)
+	mgr.pollInterval = 20 * time.Millisecond
 	t.Cleanup(mgr.StopAll)
 	require.NoError(t, mgr.StartWatch("restart-recovery", source, "codex", t.TempDir(), cachePath))
 	require.Eventually(t, func() bool {
@@ -141,6 +142,7 @@ func TestSessionWatcherRestart_RollsBackSealedUncheckpointedLaterBatch(t *testin
 
 	mgr := NewSessionWatcherManager(slog.Default())
 	mgr.SetHomeDirForTest(home)
+	mgr.pollInterval = 20 * time.Millisecond
 	t.Cleanup(mgr.StopAll)
 	const watcher = "later-checkpoint-retry"
 	require.NoError(t, mgr.StartWatch(watcher, source, "codex", t.TempDir(), cachePath))

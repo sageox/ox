@@ -418,6 +418,16 @@ func startDaemonProcess(exe, repoRoot string, supersede bool) (int, error) {
 // delivery is simulated.
 var signalProcessFn = signalProcess
 
+// stopDaemon wait budgets and poll cadence. Production uses the defaults;
+// tests override them to exercise the full IPC → SIGTERM → SIGKILL ladder
+// without multi-second wall-clock waits.
+var (
+	stopIPCWaitTimeout      = 5 * time.Second
+	stopSIGTERMWaitTimeout  = 2 * time.Second
+	stopSIGKILLWaitTimeout  = 2 * time.Second
+	processExitPollInterval = 50 * time.Millisecond
+)
+
 // KillStaleDaemon kills any existing daemon for the given workspace before starting a new one.
 // Escalation: IPC stop (graceful) → SIGTERM (forceful) → error.
 // Returns nil if the stale daemon was successfully stopped or none existed.
@@ -479,7 +489,7 @@ func stopDaemon(workspaceID, repoRoot string, replacing bool) error {
 		if err := client.Stop(); err != nil {
 			slog.Warn("IPC stop failed, falling back to SIGTERM", "workspace_id", workspaceID, "pid", info.PID, "error", err)
 		}
-		if WaitForProcessExit(info.PID, 5*time.Second) {
+		if WaitForProcessExit(info.PID, stopIPCWaitTimeout) {
 			_ = reg.Unregister(workspaceID)
 			_ = os.Remove(PidPathForWorkspace(workspaceID))
 			_ = os.Remove(info.SocketPath)
@@ -520,7 +530,7 @@ func stopDaemon(workspaceID, repoRoot string, replacing bool) error {
 		slog.Warn("failed to SIGTERM stale daemon", "workspace_id", workspaceID, "pid", info.PID, "error", err)
 	}
 
-	if WaitForProcessExit(info.PID, 2*time.Second) {
+	if WaitForProcessExit(info.PID, stopSIGTERMWaitTimeout) {
 		_ = reg.Unregister(workspaceID)
 		_ = os.Remove(PidPathForWorkspace(workspaceID))
 		_ = os.Remove(info.SocketPath)
@@ -534,7 +544,7 @@ func stopDaemon(workspaceID, repoRoot string, replacing bool) error {
 		slog.Warn("failed to SIGKILL stale daemon", "workspace_id", workspaceID, "pid", info.PID, "error", err)
 	}
 
-	if WaitForProcessExit(info.PID, 2*time.Second) {
+	if WaitForProcessExit(info.PID, stopSIGKILLWaitTimeout) {
 		_ = reg.Unregister(workspaceID)
 		_ = os.Remove(PidPathForWorkspace(workspaceID))
 		_ = os.Remove(info.SocketPath)
@@ -565,7 +575,7 @@ func WaitForProcessExit(pid int, timeout time.Duration) bool {
 		if !processAlive(pid) {
 			return true // process exited
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(processExitPollInterval)
 	}
 	return false
 }

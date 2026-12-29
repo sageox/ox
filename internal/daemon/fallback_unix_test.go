@@ -112,7 +112,29 @@ func startFakeProcess(t *testing.T, name, shellBody string) (int, <-chan struct{
 }
 
 // fakeDaemonExitsOnTerm is a well-behaved daemon: SIGTERM is enough.
-const fakeDaemonExitsOnTerm = "trap 'exit 0' TERM; printf R >&3; exec 3>&-; while true; do sleep 1; done"
+// Running sleep in the background with `wait $!` lets POSIX sh interrupt
+// immediately on SIGTERM instead of waiting for `sleep` to finish.
+const fakeDaemonExitsOnTerm = "trap 'kill $! 2>/dev/null; exit 0' TERM; printf R >&3; exec 3>&-; while true; do sleep 60 & wait $!; done"
+
+// fastStopDaemonTimeouts shortens stopDaemon's IPC/SIGTERM/SIGKILL wait
+// budgets for tests while keeping the real escalation ladder intact.
+func fastStopDaemonTimeouts(t *testing.T) {
+	t.Helper()
+	origIPC := stopIPCWaitTimeout
+	origTERM := stopSIGTERMWaitTimeout
+	origKILL := stopSIGKILLWaitTimeout
+	origPoll := processExitPollInterval
+	t.Cleanup(func() {
+		stopIPCWaitTimeout = origIPC
+		stopSIGTERMWaitTimeout = origTERM
+		stopSIGKILLWaitTimeout = origKILL
+		processExitPollInterval = origPoll
+	})
+	stopIPCWaitTimeout = 120 * time.Millisecond
+	stopSIGTERMWaitTimeout = 100 * time.Millisecond
+	stopSIGKILLWaitTimeout = 100 * time.Millisecond
+	processExitPollInterval = 10 * time.Millisecond
+}
 
 func TestKillStaleDaemon_NoRegistryEntry(t *testing.T) {
 	setupIsolatedRegistry(t, map[string]DaemonInfo{})
@@ -238,6 +260,7 @@ func TestKillStaleDaemon_StopAckedPidAlive(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping daemon IPC escalation test in short mode")
 	}
+	fastStopDaemonTimeouts(t)
 
 	// Use /tmp directly to keep the socket path short — macOS limits Unix socket
 	// paths to 104 chars, and t.TempDir() generates paths under /var/folders/...
@@ -482,6 +505,7 @@ func TestKillStaleDaemon_SigkillIneffective_ReportsFailure(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping signal escalation test in short mode")
 	}
+	fastStopDaemonTimeouts(t)
 
 	tests := []struct {
 		name     string
@@ -534,6 +558,7 @@ func TestKillStaleDaemon_IgnoresSigtermEscalatesToSigkill(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping SIGKILL escalation test in short mode")
 	}
+	fastStopDaemonTimeouts(t)
 
 	// The readiness pipe signals AFTER installing the trap. Signaling before
 	// then would kill the child through the default SIGTERM action and pass
@@ -555,9 +580,9 @@ func TestKillStaleDaemon_IgnoresSigtermEscalatesToSigkill(t *testing.T) {
 
 	start := time.Now()
 	require.NoError(t, KillStaleDaemon(wsID), "SIGKILL escalation should reap a SIGTERM-proof daemon")
-	// SIGTERM is waited on for 2s before escalating; a faster return means the
-	// escalation branch was never entered.
-	assert.Greater(t, time.Since(start), 2*time.Second, "must have waited out SIGTERM before escalating")
+	// SIGTERM is waited on for stopSIGTERMWaitTimeout before escalating; a faster
+	// return means the escalation branch was never entered.
+	assert.Greater(t, time.Since(start), stopSIGTERMWaitTimeout, "must have waited out SIGTERM before escalating")
 
 	select {
 	case <-childDone:

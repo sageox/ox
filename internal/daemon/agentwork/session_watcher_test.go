@@ -156,6 +156,7 @@ func newTestWatcherManager(t *testing.T) *SessionWatcherManager {
 	t.Helper()
 	m := NewSessionWatcherManager(slog.Default())
 	m.SetHomeDirForTest(t.TempDir())
+	m.pollInterval = 20 * time.Millisecond
 	return m
 }
 

@@ -97,5 +97,8 @@ func enableLocalFinalizeLFS(t *testing.T, handler *SessionFinalizeHandler, ledge
 	runGitCmd(t, ledgerPath, "remote", "set-url", "--push", "origin", pushURL)
 	handler.skipLFS = false
 	handler.projectRoot = t.TempDir()
+	if handler.pushRetryBackoff == 0 {
+		handler.pushRetryBackoff = time.Millisecond
+	}
 	return service
 }
