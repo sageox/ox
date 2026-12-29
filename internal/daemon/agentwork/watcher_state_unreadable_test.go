@@ -80,6 +80,7 @@ func TestAWatcherWaitsForAnUnreadableRecordingStateInsteadOfHoldingItBack(t *tes
 	t.Cleanup(func() { _ = rw.Close() })
 	logs := &lockedBuffer{}
 	m := NewSessionWatcherManager(slog.New(slog.NewTextHandler(logs, nil)))
+	m.pollInterval = 20 * time.Millisecond
 	aw := &activeWatcher{sessionName: "s", adapterName: "claude-code", projectRoot: repo, sessionFile: transcript, cachePath: cache}
 	// a read made without the state finds it readable again by the time its
 	// check refuses the turn: the refusal's quarantine then sticks

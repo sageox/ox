@@ -146,9 +146,11 @@ func TestReadSyncLFSSkippedAccountsForEveryFailureWalkedPast(t *testing.T) {
 				require.True(t, ReadSync(context.Background(), f.opts).Ready)
 			}
 			refuse.Store(true)
+			files := make(map[string][]byte, len(paths))
 			for _, path := range paths {
-				commitReadLFSPointer(t, f, path, contents[oids[path]])
+				files[path] = contents[oids[path]]
 			}
+			commitReadLFSPointers(t, f, files)
 
 			result := ReadSync(context.Background(), f.opts)
 			require.False(t, result.Ready, "%+v", result)

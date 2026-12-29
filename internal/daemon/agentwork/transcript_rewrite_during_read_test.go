@@ -114,6 +114,7 @@ func TestPollSessionRetriesWhatItReadWhileTheTranscriptWasRewritten(t *testing.T
 	defer rw.Close()
 	reader := &rewritingReader{transcript: transcript, entry: pausedByPosition(pausedAt), release: make(chan struct{}), t: t}
 	m := NewSessionWatcherManager(slog.New(slog.DiscardHandler))
+	m.pollInterval = 20 * time.Millisecond
 	aw := &activeWatcher{sessionName: "s", adapterName: "opencode", sessionFile: "opencode:ses_x", cachePath: cache}
 
 	ctx, cancel := context.WithCancel(context.Background())

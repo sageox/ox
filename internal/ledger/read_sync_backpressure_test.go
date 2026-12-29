@@ -116,19 +116,23 @@ func TestReadSyncLFSRetryAfterIsBounded(t *testing.T) {
 	for _, tc := range []struct {
 		name, retryAfter string
 		budget           time.Duration // zero runs without a deadline
-		atLeast          time.Duration
+		minWait          time.Duration // zero means readRequestBackoff
 	}{
 		// A day is clamped to the retry window, a thirtieth of what remains of
-		// a 60s budget once the checkout is ready: up to two seconds. Waiting
-		// longer than one backoff shows the value was clamped, not discarded.
-		{"absurd delay is clamped to the retry window", "86400", time.Minute, 2 * readRequestBackoff},
+		// a 6s budget once the checkout is ready (~200ms). Requiring >=100ms
+		// (20x the 5ms test backoff) proves the value was clamped, not discarded.
+		{"absurd delay is clamped to the retry window", "86400", 6 * time.Second, 100 * time.Millisecond},
 		// Without a deadline the window is a minute. Finishing well inside it
 		// shows neither value was read as a long wait.
-		{"malformed delay falls back to the backoff", "soon", 0, readRequestBackoff},
-		{"zero delay falls back to the backoff", "0", 0, readRequestBackoff},
+		{"malformed delay falls back to the backoff", "soon", 0, 0},
+		{"zero delay falls back to the backoff", "0", 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, attempts := newRefusingReadFixture(t, content, 1, http.StatusServiceUnavailable, tc.retryAfter)
+			// Use a 50ms fallback backoff here so malformed/zero Retry-After
+			// cases clearly exceed request/scheduling overhead and fail if the
+			// fallback wait is skipped, while keeping total test time ~300ms.
+			readRequestBackoff = 50 * time.Millisecond
 			commitReadLFSPointer(t, f, path, content)
 			ctx := context.Background()
 			if tc.budget != 0 {
@@ -141,7 +145,11 @@ func TestReadSyncLFSRetryAfterIsBounded(t *testing.T) {
 			require.True(t, result.Ready, "%+v", result)
 			gaps := attempts.gaps()
 			require.Len(t, gaps, 1)
-			require.GreaterOrEqual(t, gaps[0], tc.atLeast)
+			atLeast := tc.minWait
+			if atLeast == 0 {
+				atLeast = readRequestBackoff
+			}
+			require.GreaterOrEqual(t, gaps[0], atLeast)
 			require.Less(t, gaps[0], 10*time.Second)
 		})
 	}
@@ -160,10 +168,10 @@ func TestReadSyncLFSPersistentRefusalEndsWhenItsWindowCloses(t *testing.T) {
 	require.True(t, ReadSync(context.Background(), f.opts).Ready)
 	pointer := commitReadLFSPointer(t, f, path, content)
 
-	// A 25s budget gives the request a window under a second, however long the
-	// fetch and checkout before hydration take: shorter than the Retry-After,
-	// so its one retry is made as the window closes.
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	// A 6s budget gives the request a ~200ms window, however long the fetch
+	// and checkout before hydration take: shorter than the Retry-After, so its
+	// one retry is made as the window closes.
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	result := ReadSync(ctx, f.opts)
 	require.False(t, result.Ready, "%+v", result)
@@ -255,15 +263,17 @@ func TestReadSyncLFSConcurrencyFollowsTheServersBound(t *testing.T) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 		_, _ = w.Write(contents[filepath.Base(r.URL.Path)])
 		served.Add(1)
 	})
+	files := make(map[string][]byte, objects)
 	for i := range objects {
 		content := []byte(fmt.Sprintf("object %03d behind a bounded server\n", i))
 		contents[lfs.ComputeOID(content)] = content
-		commitReadLFSPointer(t, f, fmt.Sprintf("sessions/bounded/object-%03d.md", i), content)
+		files[fmt.Sprintf("sessions/bounded/object-%03d.md", i)] = content
 	}
+	commitReadLFSPointers(t, f, files)
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
