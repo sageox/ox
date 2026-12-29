@@ -149,6 +149,7 @@ func TestPullManagedRepo_SweepsAbandonedIndexLock(t *testing.T) {
 // A foreign git that grabs index.lock mid-pull and keeps it yields a busy skip,
 // not a conflict-ladder abort, and the lock is left for its owner.
 func TestPullManagedRepo_IndexLockMidPullPersistsSkipsBusy(t *testing.T) {
+	fastForeignLockWait(t)
 	clone := behindClone(t)
 	require.NoError(t, os.WriteFile(filepath.Join(clone, "local.md"), []byte("l\n"), 0o644))
 	out, err := runGitOut(t, clone, "add", "local.md")

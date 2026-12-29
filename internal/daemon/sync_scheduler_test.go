@@ -522,6 +522,7 @@ func TestSyncScheduler_Start_CancelsDelayedTeamSync(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: observes the five-second initial team-sync delay")
 	}
+	setInitialTeamSyncDelay(t, 120*time.Millisecond)
 
 	scheduler, _, logs := newTeamBudgetScheduler(t, 0)
 	scheduler.config.SyncIntervalRead = time.Hour
@@ -549,5 +550,5 @@ func TestSyncScheduler_Start_CancelsDelayedTeamSync(t *testing.T) {
 	// beyond the startup delay so the old detached goroutine is observed.
 	assert.Never(t, func() bool {
 		return strings.Contains(logs.String(), "no team contexts configured")
-	}, 6*time.Second, 10*time.Millisecond, "team sync ran after the scheduler stopped")
+	}, 300*time.Millisecond, 10*time.Millisecond, "team sync ran after the scheduler stopped")
 }

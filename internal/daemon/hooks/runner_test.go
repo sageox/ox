@@ -312,22 +312,26 @@ func TestRunnerRapidFireNoLeak(t *testing.T) {
 	before := runtime.NumGoroutine()
 
 	// dispatch 20 events (20 goroutines, 4 concurrent via semaphore)
-	// "true" completes in ~10ms so 20/4 = 5 batches * ~10ms = ~50ms
 	for i := 0; i < 20; i++ {
 		runner.Dispatch(context.Background(), hooks.Event{Name: hooks.EventDaemonStarted})
 	}
 
-	// generous wait for all hooks to drain
-	time.Sleep(5 * time.Second)
+	// deterministically wait for all dispatched hook goroutines to finish
+	runner.Wait()
 
-	runtime.GC()
-	time.Sleep(100 * time.Millisecond)
-	after := runtime.NumGoroutine()
-
-	// allow a margin of 10 goroutines for runtime background activity and
-	// other parallel tests
-	if after > before+10 {
-		t.Fatalf("goroutine leak: before=%d, after=%d (delta=%d)", before, after, after-before)
+	// poll briefly for runtime/parallel-test goroutines to settle; allow a margin
+	// of 10 goroutines for runtime background activity and other parallel tests
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		runtime.GC()
+		after := runtime.NumGoroutine()
+		if after <= before+10 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("goroutine leak: before=%d, after=%d (delta=%d)", before, after, after-before)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

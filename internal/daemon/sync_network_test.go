@@ -17,6 +17,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func fastForeignLockWait(t *testing.T) {
+	t.Helper()
+	orig := foreignLockWait
+	foreignLockWait = 20 * time.Millisecond
+	t.Cleanup(func() { foreignLockWait = orig })
+}
+
 // TestDoPull_StaleLockFileDetection verifies that doPull skips the pull and
 // reports an issue when stale .git lock files exist. The daemon intentionally
 // does NOT remove lock files (a running git process may own them); instead it
@@ -28,6 +35,7 @@ func TestDoPull_StaleLockFileDetection(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
+	fastForeignLockWait(t)
 
 	tmpDir := t.TempDir()
 	ledgerDir := filepath.Join(tmpDir, "ledger")
@@ -74,6 +82,7 @@ func TestDoPull_LockFileClearedAfterResolution(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
+	fastForeignLockWait(t)
 
 	tmpDir := t.TempDir()
 	ledgerDir := filepath.Join(tmpDir, "ledger")
@@ -116,6 +125,7 @@ func TestDoPull_MultipleLockFiles(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
+	fastForeignLockWait(t)
 
 	tmpDir := t.TempDir()
 	ledgerDir := filepath.Join(tmpDir, "ledger")
@@ -572,6 +582,7 @@ func TestPullTeamContext_StaleLockFileDetection(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
+	fastForeignLockWait(t)
 
 	teamDir := t.TempDir()
 	setupGitRepo(t, teamDir)
