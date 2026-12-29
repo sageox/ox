@@ -164,6 +164,10 @@ func TestEnsureDaemonImpl_LiveStartingChildNeverRespawned(t *testing.T) {
 	markDaemonStarting(CurrentWorkspaceID(), child.Process.Pid)
 	require.Equal(t, DaemonStateStarting, GetState())
 
+	origTimeout := startReadyTimeout
+	startReadyTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { startReadyTimeout = origTimeout })
+
 	require.NoError(t, ensureDaemonImpl(false))
 	require.Error(t, ensureDaemonImpl(true), "wait expiry must not become permission to spawn")
 	assert.Equal(t, int32(0), spawns.Load())
@@ -393,6 +397,9 @@ func TestEnsureDaemonImpl_NoWaitReturnsAfterSpawn(t *testing.T) {
 
 func TestEnsureDaemonImpl_SpawnedButNeverRespondsErrors(t *testing.T) {
 	singleflightEnv(t)
+	origTimeout := startReadyTimeout
+	startReadyTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { startReadyTimeout = origTimeout })
 	orig := spawnDaemonFn
 	t.Cleanup(func() { spawnDaemonFn = orig })
 	spawnDaemonFn = func(bool) (int, error) { return 0, nil } // no pid: nothing is marked

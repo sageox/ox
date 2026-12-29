@@ -198,6 +198,10 @@ var startLockPollTimeout = 100 * time.Millisecond
 // for a newly spawned or starting daemon to accept IPC connections.
 var startReadyPollInterval = 100 * time.Millisecond
 
+// startReadyTimeout bounds how long a caller waits for a newly spawned or
+// starting daemon to accept IPC connections before giving up.
+var startReadyTimeout = 2 * time.Second
+
 // supersedeEnvVar tells a freshly spawned daemon that it replaces a live one
 // killed by the spawner, so the replacement is not counted in the
 // restart-loop history (the killer caused it, not a crash loop).
@@ -272,7 +276,8 @@ func (t daemonStartTarget) startLocked(wait bool) error {
 		if !wait {
 			return nil // coming up — don't block, don't kill
 		}
-		for i := 0; i < 20; i++ {
+		readyDeadline := time.Now().Add(startReadyTimeout)
+		for {
 			time.Sleep(startReadyPollInterval)
 			if state := t.state(); state != DaemonStateStarting {
 				if state == DaemonStateRunning {
@@ -280,7 +285,7 @@ func (t daemonStartTarget) startLocked(wait bool) error {
 				}
 				break // stopped or stuck — fall through to kill+restart
 			}
-			if i == 19 {
+			if time.Now().After(readyDeadline) {
 				// A live child younger than the stuck threshold (e.g. delayed by
 				// restart-loop throttling) is still the in-flight startup. Expiry of
 				// this short wait is not permission to spawn a competitor.
@@ -320,11 +325,15 @@ func (t daemonStartTarget) startLocked(wait bool) error {
 		return nil // spawned — caller does not need readiness
 	}
 
-	// wait for daemon to be ready (up to 2 seconds)
-	for i := 0; i < 20; i++ {
+	// wait for daemon to be ready (up to startReadyTimeout)
+	readyDeadline := time.Now().Add(startReadyTimeout)
+	for {
 		time.Sleep(startReadyPollInterval)
 		if t.state() == DaemonStateRunning {
 			return nil
+		}
+		if time.Now().After(readyDeadline) {
+			break
 		}
 	}
 
