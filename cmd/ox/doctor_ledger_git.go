@@ -467,11 +467,6 @@ func fixLedgerBranchAhead(ledgerPath string, aheadCount int) checkResult {
 		fmt.Sprintf("pushed %d commit(s)", aheadCount))
 }
 
-// doctorLedgerLockTimeout bounds how long doctor's ledger repairs wait to
-// acquire the per-clone git lock. Overridden to a short budget in lock-busy
-// tests so contention is verified without sleeping 30s.
-var doctorLedgerLockTimeout = 30 * time.Second
-
 // fixLedgerBranchBehind pulls remote changes into local ledger.
 func fixLedgerBranchBehind(ledgerPath string, behindCount int) checkResult {
 	// Locked (ADR-030 D1): the whole pull + conflict-resolution + abort
@@ -482,7 +477,7 @@ func fixLedgerBranchBehind(ledgerPath string, behindCount int) checkResult {
 	// unborn-branch repair) — this bounds only the wait to get the lock,
 	// not the work once inside it, which has its own budgets below.
 	var result checkResult
-	lockCtx, lockCancel := context.WithTimeout(context.Background(), doctorLedgerLockTimeout)
+	lockCtx, lockCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer lockCancel()
 	lockErr := gitutil.WithRepoLock(lockCtx, ledgerPath, func() error {
 		// ADR-030 D3, applied here too: a rebase that already existed
@@ -778,7 +773,7 @@ func parseUnmergedPaths(porcelain string) []unmergedPath {
 func fixLedgerUnmergedPaths(ledgerPath string, unmerged []unmergedPath) checkResult {
 	const name = "Ledger unmerged paths"
 
-	ctx, cancel := context.WithTimeout(context.Background(), doctorLedgerLockTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	var result checkResult

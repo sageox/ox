@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sageox/ox/internal/config"
@@ -542,33 +543,31 @@ func TestUnbornLedger_FailedRepairStaysCritical(t *testing.T) {
 // 2026-09-02 incident shape. With the lock in place, a peer holding it makes
 // this fail fast and cleanly instead of racing the peer's git operations.
 func TestFixLedgerBranchBehind_LockBusy_FailsFastInsteadOfRacing(t *testing.T) {
-	prevTimeout := doctorLedgerLockTimeout
-	doctorLedgerLockTimeout = 100 * time.Millisecond
-	t.Cleanup(func() { doctorLedgerLockTimeout = prevTimeout })
+	synctest.Test(t, func(t *testing.T) {
+		_, machineB := createBareAndClone(t)
 
-	_, machineB := createBareAndClone(t)
+		held := make(chan struct{})
+		release := make(chan struct{})
+		go func() {
+			_ = gitutil.WithRepoLock(context.Background(), machineB, func() error {
+				close(held)
+				<-release
+				return nil
+			})
+		}()
+		<-held
+		defer close(release)
 
-	held := make(chan struct{})
-	release := make(chan struct{})
-	go func() {
-		_ = gitutil.WithRepoLock(context.Background(), machineB, func() error {
-			close(held)
-			<-release
-			return nil
-		})
-	}()
-	<-held
-	defer close(release)
+		start := time.Now()
+		result := fixLedgerBranchBehind(machineB, 1)
+		elapsed := time.Since(start)
 
-	start := time.Now()
-	result := fixLedgerBranchBehind(machineB, 1)
-	elapsed := time.Since(start)
-
-	assert.False(t, result.passed, "must not report success when the pull never ran")
-	assert.Contains(t, result.detail, "concurrent ox process",
-		"failure must explain it's lock contention, not a real git error, so a user isn't sent chasing a phantom conflict")
-	assert.Less(t, elapsed, 35*time.Second,
-		"must fail within the lock's own acquire budget (30s), not hang past it")
+		assert.False(t, result.passed, "must not report success when the pull never ran")
+		assert.Contains(t, result.detail, "concurrent ox process",
+			"failure must explain it's lock contention, not a real git error, so a user isn't sent chasing a phantom conflict")
+		assert.Equal(t, 30*time.Second, elapsed,
+			"must fail at the lock's own acquire budget (30s), not hang past it")
+	})
 }
 
 // TestFixLedgerBranchBehind_ForeignRebase_NeverTouched proves the ADR-030 D3

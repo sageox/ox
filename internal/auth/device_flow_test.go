@@ -111,11 +111,22 @@ func TestRequestDeviceCode_InvalidJSON(t *testing.T) {
 	require.Error(t, err, "expected error for invalid JSON")
 }
 
+// pollWithoutWaiting makes the client's device-flow poll ticks fire at once and
+// records every interval Login asked for, so tests assert it instead of sleeping.
+func pollWithoutWaiting(c *AuthClient) *[]time.Duration {
+	intervals := &[]time.Duration{}
+	ticks := make(chan time.Time)
+	close(ticks)
+	record := func(d time.Duration) { *intervals = append(*intervals, d) }
+	c.newTicker = func(d time.Duration) pollTicker {
+		record(d)
+		return pollTicker{c: ticks, reset: record, stop: func() {}}
+	}
+	return intervals
+}
+
 func TestLogin_Success(t *testing.T) {
 	t.Parallel()
-	if testing.Short() {
-		t.Skip("short: device flow polling")
-	}
 
 	callCount := 0
 	// create mock server that:
@@ -180,6 +191,7 @@ func TestLogin_Success(t *testing.T) {
 
 	// create client with temp dir and endpoint
 	client := NewAuthClientWithDir(t.TempDir()).WithEndpoint(server.URL)
+	pollIntervals := pollWithoutWaiting(client)
 
 	// create device code response
 	deviceCode := &DeviceCodeResponse{
@@ -215,6 +227,7 @@ func TestLogin_Success(t *testing.T) {
 	assert.Equal(t, "test-jwt-token", token.AccessToken)
 	assert.Equal(t, "test-refresh-token", token.RefreshToken)
 	assert.Equal(t, "test@example.com", token.UserInfo.Email)
+	assert.Equal(t, []time.Duration{5 * time.Second}, *pollIntervals, "a 1s server interval is raised to the 5s minimum")
 }
 
 func TestLogin_Timeout(t *testing.T) {
@@ -260,9 +273,6 @@ func TestLogin_Timeout(t *testing.T) {
 
 func TestLogin_AccessDenied(t *testing.T) {
 	t.Parallel()
-	if testing.Short() {
-		t.Skip("short: device flow polling")
-	}
 
 	// create mock server that returns access_denied
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -276,6 +286,7 @@ func TestLogin_AccessDenied(t *testing.T) {
 	defer server.Close()
 
 	client := NewAuthClientWithDir(t.TempDir()).WithEndpoint(server.URL)
+	pollIntervals := pollWithoutWaiting(client)
 
 	// create device code response
 	deviceCode := &DeviceCodeResponse{
@@ -298,6 +309,7 @@ func TestLogin_AccessDenied(t *testing.T) {
 	// callers pick the retry advice from the sentinel, not the message
 	assert.ErrorIs(t, err, ErrDeviceAuthorizationDenied)
 	assert.NotErrorIs(t, err, ErrDeviceCodeExpired)
+	assert.Equal(t, []time.Duration{5 * time.Second}, *pollIntervals, "a 1s server interval is raised to the 5s minimum")
 }
 
 // TestLogin_EndsWithTheSentinelsCallersMatch verifies the package-level Login
@@ -353,9 +365,6 @@ func TestLogin_EndsWithTheSentinelsCallersMatch(t *testing.T) {
 // as a network problem rather than an expired code.
 func TestLogin_ExpiredBeforeApproval(t *testing.T) {
 	t.Parallel()
-	if testing.Short() {
-		t.Skip("short: device flow polling")
-	}
 
 	var polls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -364,13 +373,16 @@ func TestLogin_ExpiredBeforeApproval(t *testing.T) {
 	}))
 	defer server.Close()
 	client := NewAuthClientWithDir(t.TempDir()).WithEndpoint(server.URL)
+	pollIntervals := pollWithoutWaiting(client)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	err := client.Login(ctx, &DeviceCodeResponse{DeviceCode: "test-device-code", ExpiresIn: 0, Interval: 1}, nil)
+	// -1, not 0: the first tick fires at once, and a coarse clock could still read the same instant
+	err := client.Login(ctx, &DeviceCodeResponse{DeviceCode: "test-device-code", ExpiresIn: -1, Interval: 1}, nil)
 
 	require.ErrorIs(t, err, ErrDeviceCodeExpired)
 	assert.Zero(t, polls.Load(), "an expired code is not polled")
+	assert.Equal(t, []time.Duration{5 * time.Second}, *pollIntervals, "a 1s server interval is raised to the 5s minimum")
 }
 
 func TestLogin_SlowDown(t *testing.T) {
@@ -437,17 +449,7 @@ func TestLogin_SlowDown(t *testing.T) {
 	defer server.Close()
 
 	client := NewAuthClientWithDir(t.TempDir()).WithEndpoint(server.URL)
-	var pollIntervals []time.Duration
-	tickCh := make(chan time.Time)
-	close(tickCh)
-	client.newTicker = func(d time.Duration) pollTicker {
-		pollIntervals = append(pollIntervals, d)
-		return pollTicker{
-			c:     tickCh,
-			reset: func(next time.Duration) { pollIntervals = append(pollIntervals, next) },
-			stop:  func() {},
-		}
-	}
+	pollIntervals := pollWithoutWaiting(client)
 
 	// create device code response
 	deviceCode := &DeviceCodeResponse{
@@ -486,7 +488,7 @@ func TestLogin_SlowDown(t *testing.T) {
 	assert.GreaterOrEqual(t, callCount, 3, "expected at least 3 calls to token endpoint")
 
 	// verify the initial 5s minimum interval stepped up to 10s after slow_down
-	assert.Equal(t, []time.Duration{5 * time.Second, 10 * time.Second}, pollIntervals)
+	assert.Equal(t, []time.Duration{5 * time.Second, 10 * time.Second}, *pollIntervals)
 }
 
 func TestLogin_ContextCancellation(t *testing.T) {
@@ -538,9 +540,6 @@ func TestLogin_ContextCancellation(t *testing.T) {
 
 func TestLogin_ExpiredToken(t *testing.T) {
 	t.Parallel()
-	if testing.Short() {
-		t.Skip("short: device flow polling")
-	}
 
 	// create mock server that returns expired_token
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -554,6 +553,7 @@ func TestLogin_ExpiredToken(t *testing.T) {
 	defer server.Close()
 
 	client := NewAuthClientWithDir(t.TempDir()).WithEndpoint(server.URL)
+	pollIntervals := pollWithoutWaiting(client)
 
 	// create device code response
 	deviceCode := &DeviceCodeResponse{
@@ -575,13 +575,11 @@ func TestLogin_ExpiredToken(t *testing.T) {
 	assert.Contains(t, err.Error(), "expired")
 	assert.ErrorIs(t, err, ErrDeviceCodeExpired)
 	assert.NotErrorIs(t, err, ErrDeviceAuthorizationDenied)
+	assert.Equal(t, []time.Duration{5 * time.Second}, *pollIntervals, "a 1s server interval is raised to the 5s minimum")
 }
 
 func TestLogin_UserInfoError(t *testing.T) {
 	t.Parallel()
-	if testing.Short() {
-		t.Skip("short: device flow polling")
-	}
 
 	// create mock server where token succeeds but userinfo fails
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -624,6 +622,7 @@ func TestLogin_UserInfoError(t *testing.T) {
 	defer server.Close()
 
 	client := NewAuthClientWithDir(t.TempDir()).WithEndpoint(server.URL)
+	pollIntervals := pollWithoutWaiting(client)
 
 	// create device code response
 	deviceCode := &DeviceCodeResponse{
@@ -643,6 +642,7 @@ func TestLogin_UserInfoError(t *testing.T) {
 
 	// verify error message
 	assert.Contains(t, err.Error(), "user info")
+	assert.Equal(t, []time.Duration{5 * time.Second}, *pollIntervals, "a 1s server interval is raised to the 5s minimum")
 }
 
 func TestPollToken_Success(t *testing.T) {
@@ -852,9 +852,6 @@ func TestExchangeForJWT_RefreshTokenField(t *testing.T) {
 
 func TestLogin_JWTExchangeRefreshTokenFallback(t *testing.T) {
 	t.Parallel()
-	if testing.Short() {
-		t.Skip("short: device flow polling")
-	}
 
 	// Regression test: when device flow returns no refresh_token,
 	// but JWT exchange does, the stored token should use the JWT exchange one.
@@ -892,6 +889,7 @@ func TestLogin_JWTExchangeRefreshTokenFallback(t *testing.T) {
 	defer server.Close()
 
 	client := NewAuthClientWithDir(t.TempDir()).WithEndpoint(server.URL)
+	pollIntervals := pollWithoutWaiting(client)
 
 	deviceCode := &DeviceCodeResponse{
 		DeviceCode:      "test-device-code",
@@ -914,13 +912,11 @@ func TestLogin_JWTExchangeRefreshTokenFallback(t *testing.T) {
 	assert.Equal(t, "jwt-access", token.AccessToken)
 	assert.Equal(t, "jwt-refresh-from-exchange", token.RefreshToken,
 		"refresh_token should fall back to JWT exchange response when device flow doesn't provide one")
+	assert.Equal(t, []time.Duration{5 * time.Second}, *pollIntervals, "a 1s server interval is raised to the 5s minimum")
 }
 
 func TestLogin_JWTExchangeRefreshTokenFallback_WithSessionToken(t *testing.T) {
 	t.Parallel()
-	if testing.Short() {
-		t.Skip("short: device flow polling")
-	}
 
 	// Edge case: device flow returns session_token (no refresh_token),
 	// JWT exchange returns refresh_token — JWT refresh_token should be preferred.
@@ -957,6 +953,7 @@ func TestLogin_JWTExchangeRefreshTokenFallback_WithSessionToken(t *testing.T) {
 	defer server.Close()
 
 	client := NewAuthClientWithDir(t.TempDir()).WithEndpoint(server.URL)
+	pollIntervals := pollWithoutWaiting(client)
 
 	deviceCode := &DeviceCodeResponse{
 		DeviceCode:      "test-device-code",
@@ -978,4 +975,5 @@ func TestLogin_JWTExchangeRefreshTokenFallback_WithSessionToken(t *testing.T) {
 	assert.Equal(t, "jwt-access", token.AccessToken)
 	assert.Equal(t, "jwt-refresh-from-exchange", token.RefreshToken,
 		"JWT exchange refresh_token should be preferred over session_token fallback")
+	assert.Equal(t, []time.Duration{5 * time.Second}, *pollIntervals, "a 1s server interval is raised to the 5s minimum")
 }
