@@ -743,3 +743,145 @@ func TestStatusline_PausedHidesRec(t *testing.T) {
 	assert.Equal(t, "● ox  1 plan  ● rec\n", f.run(t, testStatuslineOptions()))
 	assert.True(t, buildStatuslineJSON(f.stdin(), testStatuslineOptions()).Recording)
 }
+
+// --- G. The Antigravity CLI (agy) runs the same command ---
+
+// agyStdin is the statusLine JSON agy pipes to the command: Claude Code's
+// fields plus product, conversation_id and terminal_width, and fields ox does
+// not read (model, quota, email, agent_state, cost). mutate edits the payload
+// before it is encoded.
+func (f *statuslineFixture) agyStdin(mutate func(map[string]any)) []byte {
+	p := map[string]any{
+		"session_id":      f.sessionID,
+		"conversation_id": f.sessionID,
+		"cwd":             f.root,
+		"transcript_path": filepath.Join(f.root, "t.jsonl"),
+		"workspace":       map[string]any{"current_dir": f.root, "project_dir": f.root},
+		"product":         "antigravity",
+		"terminal_width":  120,
+		"model":           map[string]any{"id": "gemini-3-pro", "display_name": "Gemini 3 Pro"},
+		"quota":           map[string]any{"remaining": 0.82, "reset_at": "2026-12-17T00:00:00Z"},
+		"email":           "devon@example.com",
+		"agent_state":     "idle",
+		"cost":            map[string]any{"total_usd": 0.12},
+	}
+	if mutate != nil {
+		mutate(p)
+	}
+	b, _ := json.Marshal(p)
+	return b
+}
+
+func runStatuslineWith(stdin []byte, opts statuslineOptions) string {
+	var out bytes.Buffer
+	runStatusline(bytes.NewReader(stdin), &out, opts)
+	return out.String()
+}
+
+// TestStatusline_Antigravity covers agy's statusLine JSON: unknown fields are
+// ignored, the session is read from session_id or conversation_id, and
+// terminal_width sizes the line unless COLUMNS does. Failure prevented: agy's
+// row stuck on the bare mark or blank, or ox's line wrapping in agy because
+// agy sets no COLUMNS.
+func TestStatusline_Antigravity(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(map[string]any)
+		columns int // opts.width, as COLUMNS sets it
+		want    string
+	}{
+		{
+			name: "extra agy fields are ignored",
+			want: "● ox  3 discussions · 1 plan · 2 docs · 1 murmur  ● rec\n",
+		},
+		{
+			name:   "conversation_id when session_id is absent",
+			mutate: func(p map[string]any) { delete(p, "session_id") },
+			want:   "● ox  3 discussions · 1 plan · 2 docs · 1 murmur  ● rec\n",
+		},
+		{
+			name:   "terminal_width narrows the line when COLUMNS is unset",
+			mutate: func(p map[string]any) { p["terminal_width"] = 40 },
+			want:   "● ox  3 discussions · 2 docs  ● rec\n",
+		},
+		{
+			name:    "COLUMNS wins over terminal_width",
+			mutate:  func(p map[string]any) { p["terminal_width"] = 40 },
+			columns: 30,
+			want:    "● ox  3 discussions  ● rec\n",
+		},
+		{
+			name:    "COLUMNS wins even when wider",
+			mutate:  func(p map[string]any) { p["terminal_width"] = 12 },
+			columns: 53,
+			want:    "● ox  3 discussions · 1 plan · 2 docs  ● rec\n",
+		},
+		{
+			name:   "a negative terminal_width is no limit",
+			mutate: func(p map[string]any) { p["terminal_width"] = -5 },
+			want:   "● ox  3 discussions · 1 plan · 2 docs · 1 murmur  ● rec\n",
+		},
+		{
+			name:   "a non-integer terminal_width keeps the rest of the payload",
+			mutate: func(p map[string]any) { p["terminal_width"] = "40" },
+			want:   "● ox  3 discussions · 1 plan · 2 docs · 1 murmur  ● rec\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newStatuslineFixture(t)
+			f.seed(t, oxactivity.Counts{Discussions: 3, Plans: 1, Docs: 2, Murmurs: 1})
+			f.startRecording(t)
+			opts := testStatuslineOptions()
+			opts.width = tt.columns
+			assert.Equal(t, tt.want, runStatuslineWith(f.agyStdin(tt.mutate), opts))
+		})
+	}
+}
+
+// TestStatusline_AntigravityNeverChainsClaudeStatusline keeps the coworker's
+// Claude Code user-level statusLine out of agy, while Claude Code (the same
+// payload without product) still chains it. Failure prevented: a Claude Code
+// script running, with its side effects and latency, under agy's prompt on
+// every refresh.
+func TestStatusline_AntigravityNeverChainsClaudeStatusline(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(map[string]any)
+		want    string
+		wantRan bool
+	}{
+		{name: "agy", want: "● ox\n", wantRan: false},
+		{name: "same payload without product", mutate: func(p map[string]any) { delete(p, "product") }, want: "● ox\nmine\n", wantRan: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newStatuslineFixture(t)
+			ran := filepath.Join(t.TempDir(), "ran")
+			f.setUserStatusline(t, "touch '"+ran+"'; printf 'mine'")
+			opts := testStatuslineOptions()
+			opts.getenv = func(k string) string {
+				if k == "CLAUDE_CONFIG_DIR" {
+					return f.claudeDir
+				}
+				return os.Getenv(k)
+			}
+			assert.Equal(t, tt.want, runStatuslineWith(f.agyStdin(tt.mutate), opts))
+			_, err := os.Stat(ran)
+			assert.Equal(t, tt.wantRan, err == nil, "Claude Code statusLine ran")
+		})
+	}
+}
+
+// TestRenderStatuslineJSON_ConversationID reads the session from
+// conversation_id in --json mode too. Failure prevented: a host that names the
+// session only by conversation_id getting the bare mark.
+func TestRenderStatuslineJSON_ConversationID(t *testing.T) {
+	f := newStatuslineFixture(t)
+	require.NoError(t, oxactivity.RecordInfluence(f.root, f.agentID, f.sessionID, "plan", "p1"))
+	stdin := f.agyStdin(func(p map[string]any) { delete(p, "session_id") })
+	opts := testStatuslineOptions()
+	opts.getenv = envWith("")
+	assert.Equal(t, statuslineJSON{Show: true, Counts: oxactivity.Counts{Plans: 1}},
+		decodeStatuslineJSON(t, f.runJSON(t, stdin, opts)))
+}

@@ -40,6 +40,7 @@ import (
 // An unreadable .git/index fails identically forever. It must reach the user,
 // and it must NOT wear the false-alarm shape #962 removed.
 func TestPullManagedRepo_UnreadableIndexIsVisibleAndNotAConflict(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git index states")
 	}
@@ -78,6 +79,7 @@ func TestPullManagedRepo_UnreadableIndexIsVisibleAndNotAConflict(t *testing.T) {
 // the three-cycle reproduction — a single cycle would not have caught a fix that
 // only reports the first failure.
 func TestPullManagedRepo_CorruptIndexNeverLooksLikeSuccess(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git index states")
 	}
@@ -110,6 +112,7 @@ func TestPullManagedRepo_CorruptIndexNeverLooksLikeSuccess(t *testing.T) {
 // must still reach the user as a confirm-gated merge conflict. Without this, the
 // #962 fix would suppress real conflicts too.
 func TestPullManagedRepo_GenuineUnmergedIndexStillMintsConflictIssue(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git index states")
 	}
@@ -140,6 +143,7 @@ func TestPullManagedRepo_GenuineUnmergedIndexStillMintsConflictIssue(t *testing.
 // shape produced when a conflict is resolved between the failing probe and the
 // confirmation.
 func TestClassifyAutostashFailure(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git index states")
 	}
@@ -261,6 +265,7 @@ func TestClassifyAutostashFailure(t *testing.T) {
 // HasUnmergedEntries is the single source of fact classifyAutostashFailure
 // branches on, so its three outcomes are pinned directly.
 func TestReprobeIndexConflicts(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git index states")
 	}
@@ -552,13 +557,32 @@ func TestClearDisprovedBySkip(t *testing.T) {
 // shutdown cuts a SLOW ladder short without concluding anything, and a shutdown
 // does NOT cut short the FAST ladder that actually diagnoses a corrupt index.
 
+func fastReprobeBudgets(t *testing.T) {
+	t.Helper()
+	origRetry := reprobeRetryDelay
+	origAttempt := reprobeAttemptTimeout
+	origTotal := reprobeTotalBudget
+	origDrain := reprobeShutdownDrain
+	t.Cleanup(func() {
+		reprobeRetryDelay = origRetry
+		reprobeAttemptTimeout = origAttempt
+		reprobeTotalBudget = origTotal
+		reprobeShutdownDrain = origDrain
+	})
+	reprobeRetryDelay = 20 * time.Millisecond
+	reprobeAttemptTimeout = 400 * time.Millisecond
+	reprobeTotalBudget = 2 * time.Second
+	reprobeShutdownDrain = 60 * time.Millisecond
+}
+
 // Not parallel: gitShimSlowUnmergedProbe edits the process-wide PATH.
 func TestReprobeIndexConflicts_ShutdownStopsASlowLadder(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real git index states")
 	}
+	fastReprobeBudgets(t)
 	repo := newProbeTestRepo(t, "notes.txt")
-	counter := gitShimSlowUnmergedProbe(t, 2)
+	counter := gitShimSlowUnmergedProbe(t, 150*time.Millisecond)
 
 	// Already canceled: the daemon is going away, exactly the state in which
 	// the old ladder would still have spent its full retry sequence.
@@ -615,11 +639,12 @@ func TestClassifyAutostashFailure_AbandonedConfirmationProvesNothing(t *testing.
 	if testing.Short() {
 		t.Skip("short: real git index states")
 	}
+	fastReprobeBudgets(t)
 	ambiguous := errors.New("cannot recover autostash while MERGE_HEAD is present or unreadable")
 
 	t.Run("before the pull it is a skip that does not claim a readable index", func(t *testing.T) {
 		repo := newProbeTestRepo(t, "notes.txt")
-		gitShimSlowUnmergedProbe(t, 2)
+		gitShimSlowUnmergedProbe(t, 150*time.Millisecond)
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 
@@ -644,7 +669,7 @@ func TestClassifyAutostashFailure_AbandonedConfirmationProvesNothing(t *testing.
 	// stamps lastSync for a clone that may never sync again.
 	t.Run("after a successful pull the cycle is still not reported as a sync", func(t *testing.T) {
 		repo := newProbeTestRepo(t, "notes.txt")
-		gitShimSlowUnmergedProbe(t, 2)
+		gitShimSlowUnmergedProbe(t, 150*time.Millisecond)
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 
@@ -664,7 +689,7 @@ func TestClassifyAutostashFailure_AbandonedConfirmationProvesNothing(t *testing.
 
 	t.Run("after a failed pull the pull's own verdict stands", func(t *testing.T) {
 		repo := newProbeTestRepo(t, "notes.txt")
-		gitShimSlowUnmergedProbe(t, 2)
+		gitShimSlowUnmergedProbe(t, 150*time.Millisecond)
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 
@@ -689,7 +714,7 @@ func TestClassifyAutostashFailure_AbandonedConfirmationProvesNothing(t *testing.
 // would make the read outlast its context deadline and blur what is being timed.
 //
 // Returns the path of its probe counter. Callers must NOT t.Parallel().
-func gitShimSlowUnmergedProbe(t *testing.T, sleepSeconds int) string {
+func gitShimSlowUnmergedProbe(t *testing.T, sleepDuration time.Duration) string {
 	t.Helper()
 	realGit, err := exec.LookPath("git")
 	require.NoError(t, err)
@@ -702,12 +727,12 @@ for arg in "$@"; do
   n=$(cat %[1]q 2>/dev/null || echo 0)
   n=$((n + 1))
   printf '%%s' "$n" > %[1]q
-  sleep %[2]d </dev/null >/dev/null 2>&1
+  sleep %.3f </dev/null >/dev/null 2>&1
   echo "fatal: unable to read the index: Resource temporarily unavailable" >&2
   exit 128
 done
 exec %[3]q "$@"
-`, counter, sleepSeconds, realGit)
+`, counter, sleepDuration.Seconds(), realGit)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return counter

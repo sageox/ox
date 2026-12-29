@@ -93,6 +93,10 @@ type SessionFinalizePayload struct {
 	// Ordinary session files remain subject to the normal upload/commit checks.
 	omitTraces bool
 
+	// keepUnpublishedTraces preserves materialized trace sidecars in the private
+	// session cache when the main recording publishes without them.
+	keepUnpublishedTraces bool
+
 	// useExistingLedgerCopy lets a stale empty-session retry push an existing
 	// Ledger commit without staging files or pointers from the retry cache.
 	useExistingLedgerCopy bool
@@ -167,6 +171,9 @@ type SessionFinalizeHandler struct {
 	skipGit bool
 	// skipLFS disables LFS upload in tests
 	skipLFS bool
+	// lfsClientFactory overrides lfs.NewClientFromLedgerContext in parallel tests
+	// so tests can bind to a local httptest LFS server without mutating process env.
+	lfsClientFactory func(ctx context.Context, ledgerPath, endpointURL string) (*lfs.Client, error)
 	// projectRoot is the workspace root for endpoint/credential resolution
 	projectRoot string
 	// notifyUploaded sends the upload-confirmed signal after a push lands;
@@ -233,6 +240,8 @@ type SessionFinalizeHandler struct {
 	// worktree between staging and commit and confirm the commit still
 	// publishes the staged (not worktree) bytes.
 	afterStageTestHook func()
+	// pushRetryBackoff overrides PushOpts.RetryBackoff when > 0 (tests).
+	pushRetryBackoff time.Duration
 }
 
 // defaultCaptureLockWait keeps one busy session from blocking the whole detect
@@ -262,6 +271,13 @@ func (h *SessionFinalizeHandler) SetQualityDiscardThreshold(discard float64) {
 // This enables PID-based liveness detection for recordings that predate the ParentPID field.
 func (h *SessionFinalizeHandler) SetPIDLookup(fn func(agentID string) int) {
 	h.pidLookup = fn
+}
+
+func (h *SessionFinalizeHandler) newLFSClient(ctx context.Context, ledgerPath, ep string) (*lfs.Client, error) {
+	if h.lfsClientFactory != nil {
+		return h.lfsClientFactory(ctx, ledgerPath, ep)
+	}
+	return lfs.NewClientFromLedgerContext(ctx, ledgerPath, ep)
 }
 
 // SetLiveVerdict installs what records finalize's quality verdict on a
@@ -773,9 +789,9 @@ func (h *SessionFinalizeHandler) detectInDir(sessionsDir, ledgerPath string, rep
 					if recMethod == stalenessUploadOrphaned && session.PendingUploadID(sessionDir) == "" {
 						return errors.New("pending upload no longer matches the recording")
 					}
-					// a turn that arrived since owns the recording again
-					if recMethod == stalenessOwnerIdle && !stillOwnerIdle(recPath, h.pidLookup, h.logger) {
-						return errors.New("idle recording became active")
+					// a turn or a prime that arrived since owns the recording again
+					if (recMethod == stalenessOwnerIdle || recMethod == stalenessPIDDead) && !stillStale(recPath, recMethod, h.pidLookup, h.logger) {
+						return errors.New("stale recording became active")
 					}
 					// Without its marker the next prompt could not continue it.
 					// It is written before the drain moves past the cursor, and
@@ -1548,6 +1564,7 @@ func (h *SessionFinalizeHandler) ProcessResult(item *WorkItem, result *RunResult
 	}
 
 	payload.omitTraces = false
+	payload.keepUnpublishedTraces = false
 
 	// Nothing below can reach git while the ledger index holds unmerged entries,
 	// but LFS upload comes first. Refuse before it: a wedged ledger once caused
@@ -2189,7 +2206,7 @@ func (h *SessionFinalizeHandler) writeMetaAndUploadLFS(payload *SessionFinalizeP
 	}
 
 	ep := endpoint.GetForProject(h.projectRoot)
-	client, err := lfs.NewClientFromLedgerContext(h.rootContext(), payload.LedgerPath, ep)
+	client, err := h.newLFSClient(h.rootContext(), payload.LedgerPath, ep)
 	if err != nil {
 		return nil, fmt.Errorf("create session LFS client: %w", err)
 	}
@@ -2198,7 +2215,7 @@ func (h *SessionFinalizeHandler) writeMetaAndUploadLFS(payload *SessionFinalizeP
 	if err != nil {
 		return nil, fmt.Errorf("upload session content: %w", err)
 	}
-	traceMeta = h.uploadPreparedTraces(client, traceCache, traceMeta, fileRefs)
+	traceMeta = h.uploadPreparedTraces(payload, client, traceCache, traceMeta, fileRefs)
 
 	// update meta.json with LFS file references under the shared advisory
 	// flock. The CLI may concurrently register a git-stored artifact
@@ -2770,6 +2787,7 @@ func (h *SessionFinalizeHandler) checkLedgerResolved(ledgerPath string) error {
 func (h *SessionFinalizeHandler) processUploadOnly(payload *SessionFinalizePayload) error {
 	sessionName := filepath.Base(payload.SessionDir)
 	payload.omitTraces = false
+	payload.keepUnpublishedTraces = false
 	traceCache, traceMeta := h.prepareTraces(payload, nil)
 
 	// Before staging: if any content files are already LFS pointer stubs, verify
@@ -2778,7 +2796,7 @@ func (h *SessionFinalizeHandler) processUploadOnly(payload *SessionFinalizePaylo
 	// pre-receive hook rejects the entire push for all sessions until fixed.
 	if !h.skipLFS && h.projectRoot != "" {
 		ep := endpoint.GetForProject(h.projectRoot)
-		if client, err := lfs.NewClientFromLedgerContext(h.rootContext(), payload.LedgerPath, ep); err == nil {
+		if client, err := h.newLFSClient(h.rootContext(), payload.LedgerPath, ep); err == nil {
 			missing := lfs.FindPointerStubsWithMissingBlobs(client, payload.SessionDir, h.logger)
 			var ordinaryMissing []string
 			for _, name := range missing {
@@ -2814,7 +2832,7 @@ func (h *SessionFinalizeHandler) processUploadOnly(payload *SessionFinalizePaylo
 	var fileRefs map[string]lfs.FileRef
 	if !h.skipLFS && h.projectRoot != "" {
 		ep := endpoint.GetForProject(h.projectRoot)
-		client, err := lfs.NewClientFromLedgerContext(h.rootContext(), payload.LedgerPath, ep)
+		client, err := h.newLFSClient(h.rootContext(), payload.LedgerPath, ep)
 		if err != nil {
 			return fmt.Errorf("upload-only: create LFS client: %w", err)
 		} else {
@@ -2828,7 +2846,9 @@ func (h *SessionFinalizeHandler) processUploadOnly(payload *SessionFinalizePaylo
 			} else {
 				fileRefs = refs
 				if !payload.omitTraces {
-					traceMeta = h.uploadPreparedTraces(client, traceCache, traceMeta, fileRefs)
+					traceMeta = h.uploadPreparedTraces(payload, client, traceCache, traceMeta, fileRefs)
+				} else if traceMeta != nil {
+					payload.keepUnpublishedTraces = true
 				}
 			}
 		}
@@ -2976,7 +2996,7 @@ func (h *SessionFinalizeHandler) gitCommitAndPush(payload *SessionFinalizePayloa
 			return false, err
 		}
 		if cacheDir != "" {
-			PruneSessionCache(h.logger, cacheDir) // treat skip as success so tests can prune cache
+			pruneSessionCache(h.logger, cacheDir, payload.keepUnpublishedTraces) // treat skip as success so tests can prune cache
 		}
 		return true, nil
 	}
@@ -3103,6 +3123,7 @@ func (h *SessionFinalizeHandler) gitCommitAndPush(payload *SessionFinalizePayloa
 		AutoResolvePrefixes: ledger.AutoResolvePrefixes,
 		Logger:              h.logger,
 		SuspendWhenWedged:   true,
+		RetryBackoff:        h.pushRetryBackoff,
 		ReconcileLFS: func(repoPath string) (bool, error) {
 			if ep == "" {
 				return false, nil
@@ -3126,7 +3147,7 @@ func (h *SessionFinalizeHandler) gitCommitAndPush(payload *SessionFinalizePayloa
 	payload.pushedMeta = h.pushedSessionMeta(ctx, ledgerPath, payload.SessionDir)
 	// prune only after the push: until then the cache is the only full copy
 	if cacheDir != "" {
-		PruneSessionCache(h.logger, cacheDir)
+		pruneSessionCache(h.logger, cacheDir, payload.keepUnpublishedTraces)
 	}
 	return true, nil
 }
@@ -4368,7 +4389,8 @@ func recheckClaudeHookSource(state *session.RecordingState, repoRoot, sessionDir
 }
 
 func validateClaudeRecoverySource(state *session.RecordingState, repoRoot, sessionDir string, snapshot os.FileInfo) error {
-	err := claudesource.ValidateRecorded(state.SessionFile, repoRoot, state.AgentSessionID, state.StartOffset, snapshot)
+	rec := claudesource.Recording{Start: state.StartOffset, StoodInRepo: state.StoodInRepo}
+	err := claudesource.ValidateRecorded(state.SessionFile, repoRoot, state.AgentSessionID, rec, snapshot)
 	if errors.Is(err, claudesource.ErrUntrustedSource) {
 		state.SourceRejected = true
 		state.SessionPath = sessionDir
@@ -4794,10 +4816,23 @@ func (h *SessionFinalizeHandler) recordLiveVerdict(payload *SessionFinalizePaylo
 // for Detect to queue again. It reports whether live files were kept; the
 // folder is then reclaimed with the rest of the cache once the stream ends.
 func PruneSessionCache(logger *slog.Logger, dir string) (keptLive bool) {
+	return pruneSessionCache(logger, dir, false)
+}
+
+// PruneSessionCacheKeepTraces is like PruneSessionCache, but retains
+// unpublished trace sidecars in dir while removing raw.jsonl and all other
+// session files so the already-published recording is not requeued.
+func PruneSessionCacheKeepTraces(logger *slog.Logger, dir string) (keptLive bool) {
+	return pruneSessionCache(logger, dir, true)
+}
+
+func pruneSessionCache(logger *slog.Logger, dir string, keepTraces bool) (keptLive bool) {
 	if dir == "" || dir == "." {
 		return false
 	}
-	if !liveStreamUnfinished(dir) {
+	keptLive = liveStreamUnfinished(dir)
+	keptTraces := keepTraces && hasTraceFiles(dir)
+	if !keptLive && !keptTraces {
 		if err := os.RemoveAll(dir); err != nil {
 			logger.Debug("prune session cache", "dir", dir, "err", err)
 		}
@@ -4806,11 +4841,14 @@ func PruneSessionCache(logger *slog.Logger, dir string) (keptLive bool) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		logger.Debug("prune session cache", "dir", dir, "err", err)
-		return true
+		return keptLive
 	}
 	removed := 0
 	for _, e := range entries {
-		if livesession.IsLocalFile(e.Name()) {
+		if keptLive && livesession.IsLocalFile(e.Name()) {
+			continue
+		}
+		if keptTraces && pipeline.IsTraceFile(e.Name()) {
 			continue
 		}
 		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
@@ -4819,8 +4857,21 @@ func PruneSessionCache(logger *slog.Logger, dir string) (keptLive bool) {
 		}
 		removed++
 	}
-	logger.Info("session cache pruned, live stream files kept until the stream ends", "session", filepath.Base(dir), "removed", removed)
-	return true
+	if keptLive {
+		logger.Info("session cache pruned, live stream files kept until the stream ends", "session", filepath.Base(dir), "removed", removed)
+	} else if keptTraces {
+		logger.Info("session cache pruned, unpublished trace files kept locally", "session", filepath.Base(dir), "removed", removed)
+	}
+	return keptLive
+}
+
+func hasTraceFiles(dir string) bool {
+	for _, name := range []string{pipeline.LedgerFileTraceSpans, pipeline.LedgerFileTraceEvents} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // liveStreamUnfinished reports whether the session's live stream still owes the
@@ -4931,15 +4982,17 @@ func endsMidRecord(path string) (bool, error) {
 	return last[0] != '\n', nil
 }
 
-// stillOwnerIdle re-reads the marker under the capture lock: a hook that fired
-// after detect looked moved last_hook_at, and the recording is live again.
-func stillOwnerIdle(recPath string, pidLookup func(string) int, logger *slog.Logger) bool {
+// stillStale re-reads the marker under the capture lock and reports whether it
+// is stale for the reason detect found. A hook that fired since moved
+// last_hook_at, and a prime that continued an Amp thread named a new owner:
+// either way the recording is live again.
+func stillStale(recPath, method string, pidLookup func(string) int, logger *slog.Logger) bool {
 	info, err := os.Stat(recPath)
 	if err != nil {
 		return false
 	}
-	_, _, method := isStaleRecording(recPath, info, pidLookup, logger)
-	return method == stalenessOwnerIdle
+	_, _, now := isStaleRecording(recPath, info, pidLookup, logger)
+	return now == method
 }
 
 // markIdleEnded leaves the breadcrumb that lets the owner's next prompt start

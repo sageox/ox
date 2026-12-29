@@ -151,6 +151,7 @@ func TestSessionMeta_ConcurrentReadModifyWrite_DoesNotLoseFields(t *testing.T) {
 // Failure prevented: a fix that only narrows but doesn't close the
 // read-modify-write window.
 func TestSessionMeta_RepeatedConcurrentWrites_ConvergesWithoutLoss(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: many concurrent writes")
 	}

@@ -52,8 +52,10 @@ func killTestDaemons(t *testing.T, oxBin string) {
 	})
 }
 
+var listTestDaemonsTimeout = time.Second
+
 func listTestDaemons(oxBin string) ([]int, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), listTestDaemonsTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "ps", "-Ao", "pid=,args=")
 	cmd.WaitDelay = 100 * time.Millisecond
@@ -88,7 +90,7 @@ func TestBackgroundDaemonSurvivesCommandCleanup(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: builds ox and starts real daemons")
 	}
-	oxBin := testguard.BuildOxBinary(t, filepath.Dir(filepath.Dir(packageDir)))
+	oxBin := cachedOxBinary(t)
 	for _, args := range [][]string{
 		{"daemon", "start"},
 		{"agent", "prime", "--agent", "codex", "--format", "json"},
@@ -167,7 +169,7 @@ func TestDaemonUpgradeRetainsProject(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: builds ox and exercises a real daemon re-exec")
 	}
-	oxBin := testguard.BuildOxBinary(t, filepath.Dir(filepath.Dir(packageDir)))
+	oxBin := cachedOxBinary(t)
 	runtimeDir, err := os.MkdirTemp("/tmp", "ox-upgrade-")
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, os.RemoveAll(runtimeDir)) })
@@ -323,9 +325,12 @@ func TestTestDaemonDiscoveryBoundsStalledCommand(t *testing.T) {
 	bin := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "ps"), []byte("#!/bin/sh\nexec /bin/sleep 60\n"), 0o755))
 	t.Setenv("PATH", bin)
+	prevTimeout := listTestDaemonsTimeout
+	listTestDaemonsTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { listTestDaemonsTimeout = prevTimeout })
 	start := time.Now()
 	pids, err := listTestDaemons("/tmp/test-ox")
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Nil(t, pids)
-	require.Less(t, time.Since(start), 3*time.Second)
+	require.Less(t, time.Since(start), 2*time.Second)
 }

@@ -1,5 +1,8 @@
 # @sageox/plan-review
 
+**You don't need this to use SageOx: install the ox CLI.** This package is a
+building block of SageOx's own apps and plan pages.
+
 Plan review in the browser, shared by the ox CLI and any host that shows
 SageOx plans. It has two halves that talk only through a small message
 protocol:
@@ -19,7 +22,7 @@ The ox CLI does not install this package. It builds the same source into
 
 | Export | What it is |
 |---|---|
-| `@sageox/plan-review` | `PROTOCOL`, the message types, `parseDocumentMessage`, `parseHostMessage`, `pointerAt`, `connectFrame` (the host's end of a framed plan), `mountHostControls` (the review controls, their outbox, and live presence), the `PresenceTransport` types, and `forgetAccount` (clears an account's review from storage) |
+| `@sageox/plan-review` | `PROTOCOL`, the message types, `parseDocumentMessage`, `parseHostMessage`, `pointerAt`, `stampOf` (checks a pointer's stamp), `connectFrame` (the host's end of a framed plan), `mountHostControls` (the review controls, their outbox, and live presence), the `PresenceTransport` types, and `forgetAccount` (clears an account's review from storage). A host that draws pointers of its own imports the playout from `@sageox/presence` |
 | `@sageox/plan-review/host.css` | The review controls' styles |
 | `@sageox/plan-review/document-tools-script` | The document tools for a framed plan, as a string to inline (default export) |
 | `@sageox/plan-review/document-tools.iife.js` | The same script, as a file |
@@ -130,7 +133,7 @@ gh attestation verify sageox-plan-review-0.10.0.tgz -R sageox/ox \
    | `{type:'paint', items, drawings}` | Paint these marks and drawings; answered by `placed` |
    | `{type:'focus', anchor}` | Tint the words this anchor's note is about; `null` clears |
    | `{type:'reveal', anchor, nth}` | Scroll to the `nth` placed mark with this anchor and flash it. For a drawing, first show it: reopen what its capture had open or checked |
-   | `{type:'locate', points}` | Place these pointers, `{key, at}`, at most 64: other reviewers' (see [Live presence](#live-presence)); answered by `located` |
+   | `{type:'locate', points}` | Place these pointers, `{key, at}`, at most 64: other reviewers' (see [Live presence](#live-presence)); answered by `located`. A stamped pointer adds `t`, `trail` and `age`, and is played back along its path |
 
    | Document → host | Meaning |
    |---|---|
@@ -141,8 +144,8 @@ gh attestation verify sageox-plan-review-0.10.0.tgz -R sageox/ox \
    | `{type:'dismiss'}` | A click that picked nothing, in review mode or out of it: close your composer. In review mode a click on the plan's own form control, label or summary picks nothing and does its own job, such as switching a tab; a link stays a pick |
    | `{type:'placed', items}` | Every painted mark in reading order, with its section and label. A mark you painted that is not here has lost its text. Every drawing is here with its `outcome` (`exact`, `moved`, `reflowed`, `hidden`, `missing`, `ambiguous`); a missing or ambiguous one comes last and is not on the page. It is sent again when a resize, a toggle or a scrolled panel moves a drawing |
    | `{type:'key', key}` | `r` or `Escape`, pressed inside the frame |
-   | `{type:'pointer', at, x, y}` | Where the reviewer's pointer rests, as the content under it, or `null` once it leaves the plan. `x`, `y`: where it is in the frame's viewport, for your page's own drawing only |
-   | `{type:'located', points}` | Where each pointer `locate` named lands, `{key, x, y}` in the frame's viewport pixels; one left out cannot be drawn here. Sent again whenever the layout moves one |
+   | `{type:'pointer', at, x, y, t, trail}` | Where the reviewer's pointer rests, as the content under it, or `null` once it leaves the plan. `x`, `y`: where it is in the frame's viewport, for your page's own drawing only. `t`, `trail`: its stamp, sent on with `at` |
+   | `{type:'located', points}` | Where each pointer `locate` named lands, `{key, x, y}` in the frame's viewport pixels; one left out cannot be drawn here. Sent again whenever the layout moves one, and every frame while one plays back, marked `live: true`: draw that one as it comes, without easing |
 
    A `PaintItem` is `{anchor, kind: 'unsent'|'committed', status, state?, glyph,
    tint, quote?, section?, label?}`, with `glyph` inserted as text. Only
@@ -280,16 +283,29 @@ const presence = {
     es.addEventListener('leave', (e) => on({ type: 'leave', id: JSON.parse(e.data).id }));
     es.onerror = () => on({ type: 'lost' }); // EventSource reconnects by itself
     return {
-      move(at) { if (self) return send(`${room}/${self}`, { at }); }, // with the reviewer's credentials
+      move(at) { if (self) return send(`${room}/${self}`, { at }); }, // with the reviewer's credentials; at carries its stamp
       leave() { es.close(); },
     };
   },
 };
 ```
 
-The controls send the pointer at most every 200 ms, only its latest place,
+The controls send the pointer at most 30 times a second, only its latest place,
 and never store it: after a reconnect they send where it is now, not where it
-went. Return the request's promise from `move`, and the next waits for it, so
+went.
+
+A pointer that just moved carries a stamp inside `at`, beside its x and y:
+
+- **`t`** is when it was sampled; **`trail`** its path over the last half
+  second, `[x, y, ms before t]`, fractions of the same box, each in [0, 1].
+- **Relay both untouched** on the peer, after checking them with `stampOf`.
+  Never store or log them.
+- **A service that refuses a stamped `at`** (one from before stamps) gets
+  `pointerAt(at)` instead, which has none.
+- **A peer whose `at` has a stamp** is played back along its path; one
+  without, or under reduced motion, eases or snaps to each place as before.
+
+Return the request's promise from `move`, and the next waits for it, so
 pointers cannot arrive out of order. `docs/specs/plan-review-presence.md` in the ox repository is the
 service's contract and the placement rules.
 

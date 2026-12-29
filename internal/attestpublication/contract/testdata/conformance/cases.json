@@ -266,6 +266,36 @@
       "valid": false
     },
     {
+      "name": "per-device outcomes: one instance on two devices, a neighbor on one",
+      "kind": "run",
+      "path": "valid/run-per-device-outcomes.json",
+      "valid": true
+    },
+    {
+      "name": "same instance and device twice rejected",
+      "kind": "run",
+      "path": "invalid/run-duplicate-device-outcome.json",
+      "valid": false
+    },
+    {
+      "name": "device-less and device outcomes mixed for one instance rejected",
+      "kind": "run",
+      "path": "invalid/run-mixed-device-outcome.json",
+      "valid": false
+    },
+    {
+      "name": "attest.device conflicts with per-outcome devices",
+      "kind": "run",
+      "path": "invalid/run-device-extension-conflict.json",
+      "valid": false
+    },
+    {
+      "name": "device outside the slug pattern rejected",
+      "kind": "run",
+      "path": "invalid/run-device-bad-slug.json",
+      "valid": false
+    },
+    {
       "name": "workflow publish payload accepted",
       "kind": "workflow",
       "path": "valid/workflow-publish.json",

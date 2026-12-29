@@ -21,6 +21,7 @@ const cleanMeta = `{"title":"Ready"}` + "\n"
 
 // Confirming one session's deletion must not authorize a neighboring staged wipe.
 func TestCommitLedgerSessionDeletion_ExemptsOnlyConfirmedSessions(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repository")
 	}
@@ -75,6 +76,7 @@ func TestCommitLedgerSessionDeletion_ExemptsOnlyConfirmedSessions(t *testing.T) 
 }
 
 func TestCommitLedgerSessionDeletion_CancellationRestoresSelectedSession(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repository")
 	}
@@ -109,6 +111,7 @@ func TestCommitLedgerSessionDeletion_CancellationRestoresSelectedSession(t *test
 }
 
 func TestCommitLedgerSessionDeletion_RequiresSessionNames(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repository")
 	}
@@ -133,6 +136,7 @@ func TestCommitLedgerSessionDeletion_RequiresSessionNames(t *testing.T) {
 // Literal pathspecs must survive both diff-index and ls-files in the scoped
 // snapshot builder; otherwise a retraction can commit staged sibling deletions.
 func TestCommitLedgerSnapshot_LiteralDraftRemoval(t *testing.T) {
+	t.Parallel()
 	repo := newSnapshotRepo(t)
 	for _, name := range []string{"*", "victim"} {
 		writeGitutilFixture(t, repo, "sessions/"+name+"/meta.json", cleanMeta)
@@ -183,6 +187,7 @@ func headHasPath(t *testing.T, repo, path string) bool {
 // published under the daemon's message. The engine must commit the validated
 // index blob and leave the worktree edit where it is.
 func TestCommitLedgerSnapshot_CommitsStagedBlobNotWorktree(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repository")
 	}
@@ -209,6 +214,7 @@ func TestCommitLedgerSnapshot_CommitsStagedBlobNotWorktree(t *testing.T) {
 // git refuses is an error, not a silent no-op. Failure prevented: a commit of
 // a record publishes bytes edited after they were frozen.
 func TestStageLedgerBlob_CommitsTheFrozenBytes(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repository")
 	}
@@ -232,6 +238,7 @@ func TestStageLedgerBlob_CommitsTheFrozenBytes(t *testing.T) {
 // isolation callers rely on: a session finalize must not sweep another
 // session's staged files into its own commit, and must leave them staged.
 func TestCommitLedgerSnapshot_PathScopeLeavesOtherStagedEntries(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repository")
 	}
@@ -252,6 +259,7 @@ func TestCommitLedgerSnapshot_PathScopeLeavesOtherStagedEntries(t *testing.T) {
 // TestCommitLedgerSnapshot_PathScopedDeletion — a retraction is a staged
 // deletion; the scoped snapshot must carry it, not resurrect HEAD's copy.
 func TestCommitLedgerSnapshot_PathScopedDeletion(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repository")
 	}
@@ -275,6 +283,7 @@ func TestCommitLedgerSnapshot_PathScopedDeletion(t *testing.T) {
 // index is snapshotted but before the commit. The immutable-tree commit must
 // persist only the snapshot.
 func TestCommitLedgerSnapshot_IgnoresBlobStagedAfterSnapshot(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repository")
 	}
@@ -300,6 +309,7 @@ func TestCommitLedgerSnapshot_IgnoresBlobStagedAfterSnapshot(t *testing.T) {
 // update-ref is what turns a concurrent raw-git commit into a retry instead of
 // a silent overwrite.
 func TestCommitTreeToBranch_RefusesWhenBranchAdvanced(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repository")
 	}
@@ -353,6 +363,7 @@ func TestCommitTreeToBranch_RefusesWhenUnbornBranchWasBorn(t *testing.T) {
 }
 
 func TestAmendLedgerSnapshot_PreservesHistoryAndOtherStagedWork(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repository")
 	}
@@ -395,6 +406,7 @@ func TestAmendLedgerSnapshot_PreservesHistoryAndOtherStagedWork(t *testing.T) {
 }
 
 func TestCommitLedgerSnapshot_NothingToCommit(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repository")
 	}
@@ -411,6 +423,7 @@ func TestCommitLedgerSnapshot_NothingToCommit(t *testing.T) {
 }
 
 func TestCommitLedgerSnapshot_RefusesInvalidBlob(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repository")
 	}
@@ -443,6 +456,7 @@ func TestCommitLedgerSnapshot_RefusesInvalidBlob(t *testing.T) {
 // Failure prevented: the first commit publishes what its scope left out, or an
 // exclude pathspec fails it outright.
 func TestCommitLedgerSnapshot_UnbornBranch(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repository")
 	}
@@ -470,6 +484,7 @@ func TestCommitLedgerSnapshot_UnbornBranch(t *testing.T) {
 // commit while any stage is unresolved; the scoped snapshot must not hide a
 // live conflict elsewhere in the index behind a temporary index.
 func TestCommitLedgerSnapshot_RefusesUnmergedIndexOutsideScope(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repository")
 	}
@@ -501,6 +516,7 @@ func TestCommitLedgerSnapshot_RefusesUnmergedIndexOutsideScope(t *testing.T) {
 // sparse-checkout; the temporary index must stage and commit paths outside
 // the cone exactly like `git add --sparse` does.
 func TestCommitLedgerSnapshot_SparseCheckout(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repository")
 	}
@@ -547,6 +563,7 @@ func writeCacheCopy(t *testing.T, repo, path, content string) {
 // narrow replacement for the removed override env var: a bulk untrack commits
 // only when every deleted path's exact bytes sit in .sageox/cache.
 func TestCommitLedgerSnapshotPreserving_ExemptsOnlyCacheVerifiedPaths(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repository")
 	}
@@ -636,6 +653,7 @@ func TestCommitLedgerSnapshot_NoOverrideEnv(t *testing.T) {
 // An empty or unchanged scope must never consume another writer's staging;
 // an unborn branch has no holding commit to amend.
 func TestAmendLedgerSnapshot_RequiresExistingScopedWork(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repositories")
 	}
@@ -727,6 +745,7 @@ func TestAmendLedgerSnapshot_RefusalLeavesRepairsPending(t *testing.T) {
 // Repairing another path must not reject a session deletion already confirmed
 // through the deletion writer. New unconfirmed deletions still need the guard.
 func TestAmendLedgerSnapshot_PreservesConfirmedDeletion(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repository")
 	}

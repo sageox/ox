@@ -25,6 +25,7 @@ func TestReconcile_OwnArtifactFailuresKeepOriginalState(t *testing.T) {
 	}
 	for _, mode := range []string{"cache_parent_not_directory", "conflicting_cache", "store_drops_upload", "already_pointer", "registered_git_content", "unstaged_pointer", "unstaged_empty", "worktree_removed"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			ledger, bare := initLedgerWithRemote(t)
 			planDir := filepath.Join(ledger, "data", "plans", "blocked-plan", "companions")
 			require.NoError(t, os.MkdirAll(planDir, 0o755))

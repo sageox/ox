@@ -1379,6 +1379,9 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 	}
 
 	if len(rawEntries) == 0 {
+		// prompts were sent and none were read back: say so before the
+		// empty-session return, as incremental finalize does
+		notePromptCapture(context.Background(), state, result, 0)
 		return result, nil // nothing to process
 	}
 
@@ -1488,12 +1491,23 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 		rawWriter.Close()
 		return nil, fmt.Errorf("decide entries: %w", err)
 	}
+	// kept is the turns written: the summary and the prompt count below are
+	// published to the Ledger, so they must never be drawn from a turn the
+	// writer passed over (another project's), as the incremental path draws
+	// them from raw.jsonl read back
+	kept := make([]session.Entry, 0, len(entries))
 	for _, entry := range entries {
-		write := func() error { return rawWriter.WriteRaw(rawEntryMap(entry)) }
+		var err error
 		if entry.Type == session.EntryTypeTitle {
-			write = func() error { return rawWriter.WriteTitle(entry) }
+			err = rawWriter.WriteTitle(entry)
+		} else {
+			// another project's turn is passed over here as live capture passes it
+			var wrote bool
+			if wrote, err = rawWriter.WriteReplayed(entry, rawEntryMap(entry)); wrote {
+				kept = append(kept, entry)
+			}
 		}
-		if err := write(); err != nil {
+		if err != nil {
 			rawWriter.Close()
 			return nil, fmt.Errorf("failed to write entry: %w", err)
 		}
@@ -1505,9 +1519,10 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 		return nil, fmt.Errorf("failed to close raw session: %w", err)
 	}
 	result.RawPath = rawWriter.FilePath()
+	notePromptCapture(context.Background(), state, result, session.CountUserTurns(kept))
 
 	// generate local summary (no server API call - the calling agent will summarize via prompt)
-	localSummary := session.LocalSummary(entries)
+	localSummary := session.LocalSummary(kept)
 	summaryResp := &session.SummarizeResponse{
 		Summary: localSummary,
 	}
@@ -1566,7 +1581,7 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 		if summaryInputPath == "" {
 			summaryInputPath = result.RawPath
 		}
-		result.SummaryPrompt = session.BuildSummaryPrompt(entries, summaryInputPath, result.LedgerSessionDir)
+		result.SummaryPrompt = session.BuildSummaryPrompt(kept, summaryInputPath, result.LedgerSessionDir)
 
 		// mark that this session needs summary generation (cleared when push-summary succeeds)
 		sessionCacheDir := filepath.Dir(result.RawPath)
@@ -1871,6 +1886,7 @@ func uploadSessionToLedgerWithEffects(projectRoot string, result *agentSessionRe
 		Model(result.Model).
 		Title(state.Title).
 		EntryCount(result.EntryCount).
+		PromptCapture(state.PromptsSeen, result.PromptsCaptured).
 		Summary(result.Summary).
 		StopReason(session.StopReasonStopped).
 		ContinuedFromSessionID(state.ContinuedFromSessionID).

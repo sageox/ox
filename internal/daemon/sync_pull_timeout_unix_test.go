@@ -60,18 +60,21 @@ func makeAheadAndBehindClone(t *testing.T) string {
 // installSlowRebasePull puts a fake `git` first on PATH that turns `git pull`
 // into a real interactive rebase parked on an `exec sleep` step. That is the
 // production shape: pull spawns a rebase child that is still replaying when the
-// pull context expires. Every other git subcommand passes through unchanged.
-func installSlowRebasePull(t *testing.T, repo string) {
+// pull context expires. Returns the path to a marker file written only after
+// git rebase has created `.git/rebase-merge` and started executing the todo.
+// Every other git subcommand passes through unchanged.
+func installSlowRebasePull(t *testing.T, repo string) string {
 	t.Helper()
 	realGit, err := exec.LookPath("git")
 	require.NoError(t, err)
 
+	marker := filepath.Join(t.TempDir(), "rebase-parked")
 	script := `#!/bin/sh
 for arg in "$@"; do
   if [ "$arg" = pull ]; then
     cd '` + repo + `' || exit 1
-    GIT_SEQUENCE_EDITOR="sed -i.bak '1i\\
-exec sleep 60'" exec '` + realGit + `' rebase -i --autostash '@{u}'
+    OX_REBASE_MARKER='` + marker + `' GIT_SEQUENCE_EDITOR="sed -i.bak '1i\\
+exec touch \"\$OX_REBASE_MARKER\" && sleep 60'" exec '` + realGit + `' rebase -i --autostash '@{u}'
   fi
 done
 exec '` + realGit + `' "$@"
@@ -79,6 +82,7 @@ exec '` + realGit + `' "$@"
 	binDir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o755))
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return marker
 }
 
 // Failure prevented: the 60s pull timeout killed `git pull` but left its
@@ -90,7 +94,7 @@ func TestPullManagedRepo_TimeoutDuringRebaseLeavesCleanRepo(t *testing.T) {
 		t.Skip("short: git clone operations and a deliberate pull timeout")
 	}
 	local := makeAheadAndBehindClone(t)
-	installSlowRebasePull(t, local)
+	marker := installSlowRebasePull(t, local)
 
 	s := newTestScheduler(t.TempDir())
 	result := s.pullManagedRepo(t.Context(), ManagedRepoPullOpts{
@@ -98,9 +102,10 @@ func TestPullManagedRepo_TimeoutDuringRebaseLeavesCleanRepo(t *testing.T) {
 		RepoName:     "ledger",
 		ResolveRules: []manifest.ResolveRule{{Mode: manifest.ResolveModeAuto, Path: "data/"}},
 		Logger:       discardLogger(),
-		pullTimeout:  4 * time.Second,
+		pullTimeout:  500 * time.Millisecond,
 	})
 
+	require.FileExists(t, marker, "rebase must have started before pull timed out; otherwise cleanup assertions are vacuous")
 	require.Error(t, result.Err)
 	assert.True(t, errors.Is(result.Err, context.DeadlineExceeded) || strings.Contains(result.Err.Error(), "pull timed out"),
 		"error must say the pull timed out: %v", result.Err)

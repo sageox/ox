@@ -229,17 +229,22 @@ func TestIsolationProbeTimeoutFailsClosed(t *testing.T) {
 		t.Skip("short: waits for subprocess probe timeout")
 	}
 	prior := codexProbeTimeout
-	codexProbeTimeout = 2 * time.Second
+	codexProbeTimeout = 100 * time.Millisecond
 	t.Cleanup(func() { codexProbeTimeout = prior })
 	const fullHelp = "--sandbox --ephemeral --color --config --ignore-user-config --ignore-rules --skip-git-repo-check --disable"
-	prompted := filepath.Join(t.TempDir(), "prompted")
+	tmp := t.TempDir()
+	prompted := filepath.Join(tmp, "prompted")
+	featuresEntered := filepath.Join(tmp, "features-entered")
 	script := fakeCLI(t, "codex", `if [ "$2" = "--help" ]; then echo "`+fullHelp+`"; exit; fi
-if [ "$1" = "features" ]; then exec sleep 30; fi
+if [ "$1" = "features" ]; then echo x >> "`+featuresEntered+`"; exec sleep 30; fi
 touch "`+prompted+`"`)
 	r := &CodexRunner{binaryPath: script, logger: slog.Default()}
-	for _, req := range []RunRequest{{Prompt: "p", Isolated: true}, {Prompt: "p", IsolateIfSupported: true}} {
+	for i, req := range []RunRequest{{Prompt: "p", Isolated: true}, {Prompt: "p", IsolateIfSupported: true}} {
 		_, err := r.Run(t.Context(), req)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
+		data, readErr := os.ReadFile(featuresEntered)
+		require.NoError(t, readErr, "features probe should have started")
+		require.Equal(t, i+1, len(strings.Split(strings.TrimSpace(string(data)), "\n")), "timeout must happen in features probe, not help probe")
 		assert.NoFileExists(t, prompted, "no prompt-bearing run after a failed probe")
 	}
 }

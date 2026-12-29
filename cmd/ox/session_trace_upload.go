@@ -14,7 +14,7 @@ func uploadSessionTraces(projectRoot, cacheDir, sessionDir string) (map[string]l
 		return nil, err
 	}
 	return lfs.PublishTraceFiles(cacheDir, sessionDir, func(data []byte) (lfs.UploadedRef, error) {
-		return lfs.UploadBlob(client, data)
+		return lfs.UploadTraceBlob(client, data)
 	})
 }
 

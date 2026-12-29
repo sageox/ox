@@ -84,6 +84,8 @@ type PlaybackImage struct {
 	URL string `json:"-"`
 	// CachePath is where a download of this image is stored.
 	CachePath string `json:"-"`
+	// CacheRepoRoot is the checkout root used to open cache directories safely.
+	CacheRepoRoot string `json:"-"`
 }
 
 // MomentOutcome is what the screen did right after a click. Box is where, in
@@ -893,6 +895,7 @@ func (r *Reader) playbackImageRef(p *Playback, id *ID, kind, momentID string, im
 		return ref
 	}
 	ref.CachePath = path
+	ref.CacheRepoRoot = filepath.Dir(r.discussionsRoot)
 	switch {
 	case cachedJPEG(path):
 		// Size and crop box describe pixels the reader can now open; before

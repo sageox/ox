@@ -144,9 +144,9 @@ func CapturePostHog(event string, props map[string]any, opts CaptureOpts) {
 	}
 	// Stdout and Stderr stay nil (/dev/null). A sender holding this command's
 	// output pipes would keep anything reading them to EOF waiting until the
-	// upload finished. proc.Detach does nothing on Windows, which has no ox
-	// release (.config/goreleaser.yml); a Windows build would need its own
-	// creation flags so the sender opens no console window.
+	// upload finished. On Windows, proc.Detach starts the sender in its own
+	// process group with a hidden console (CREATE_NEW_PROCESS_GROUP |
+	// CREATE_NO_WINDOW), so it opens no console window.
 	cmd := exec.Command(exe, PostHogSenderArg)
 	cmd.Stdin = stdin
 	proc.Detach(cmd)

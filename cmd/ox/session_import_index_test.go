@@ -310,3 +310,34 @@ func TestImportIndexSaysWhatTheLedgerLacks(t *testing.T) {
 		})
 	}
 }
+
+// Failure prevented: configuring ledger.path as a relative path broke import
+// planning because catFileMetas set both cmd.Dir and git -C to ledgerPath.
+func TestImportIndexAcceptsRelativeLedgerPath(t *testing.T) {
+	root := t.TempDir()
+	workDir := filepath.Join(root, "work")
+	ledger := filepath.Join(root, "ledgers", "project")
+	require.NoError(t, os.MkdirAll(workDir, 0o755))
+	require.NoError(t, os.MkdirAll(ledger, 0o755))
+
+	importGit(t, ledger, "init", "-q", "-b", "main")
+	name := "2026-09-12T14-03-lau-OxLIVE"
+	sessDir := filepath.Join(ledger, "sessions", name)
+	require.NoError(t, os.MkdirAll(sessDir, 0o755))
+	data, err := json.Marshal(lfs.SessionMeta{
+		AgentType:      "claude-code",
+		NativeSessions: nativeSession(idxNativeID, "startup"),
+	})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(sessDir, "meta.json"), data, 0o644))
+	importGit(t, ledger, "add", "-A")
+	importGit(t, ledger, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "seed")
+
+	t.Chdir(workDir)
+	relLedger := filepath.Join("..", "ledgers", "project")
+	idx, err := buildImportIndex(context.Background(), t.TempDir(), relLedger, idxRepoID)
+	require.NoError(t, err)
+	state, match := idx.classify(candidate(), time.Date(2026, 9, 30, 0, 0, 0, 0, time.UTC))
+	assert.Equal(t, stateRecordedLive, state)
+	assert.Equal(t, name, match)
+}

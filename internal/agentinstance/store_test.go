@@ -272,7 +272,7 @@ func TestCompactionNeverOutlivesOrStallsItsCaller(t *testing.T) {
 			if storeHolds(t, store, "OxOld3") {
 				t.Error("the expired record must be compacted away by the time the read returns")
 			}
-			if leftovers, _ := filepath.Glob(store.Path() + ".tmp"); len(leftovers) > 0 {
+			if leftovers, _ := filepath.Glob(filepath.Join(filepath.Dir(store.Path()), ".agent-instances-*")); len(leftovers) > 0 {
 				t.Errorf("compaction left %v behind", leftovers)
 			}
 		})
@@ -998,6 +998,49 @@ func TestListFiltersExpired(t *testing.T) {
 	}
 	if list[0].AgentID != "OxLive" {
 		t.Errorf("expected OxLive, got %q", list[0].AgentID)
+	}
+}
+
+func TestListCompactionDoesNotFollowTempSymlink(t *testing.T) {
+	store := newTestStore(t)
+	expired := activeInstance("OxDead")
+	expired.ExpiresAt = time.Now().Add(-time.Hour)
+	if err := store.Add(expired); err != nil {
+		t.Fatalf("add expired: %v", err)
+	}
+
+	// A tracked symlink at the old temp path must not let compaction
+	// truncate a file outside the project.
+	target := filepath.Join(t.TempDir(), "auth.json")
+	const contents = `{"token":"keep-me"}`
+	if err := os.WriteFile(target, []byte(contents), 0600); err != nil {
+		t.Fatalf("write target: %v", err)
+	}
+	if err := os.Symlink(target, store.Path()+".tmp"); err != nil {
+		t.Fatalf("create temp symlink: %v", err)
+	}
+
+	instances, err := store.List()
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(instances) != 0 {
+		t.Errorf("expected no active instances, got %d", len(instances))
+	}
+
+	data, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read target: %v", err)
+	}
+	if string(data) != contents {
+		t.Errorf("compaction modified symlink target: got %q, want %q", data, contents)
+	}
+	data, err = os.ReadFile(store.Path())
+	if err != nil {
+		t.Fatalf("read store: %v", err)
+	}
+	if len(data) != 0 {
+		t.Errorf("expired instance was not compacted away: %s", data)
 	}
 }
 

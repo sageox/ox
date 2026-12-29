@@ -216,6 +216,7 @@ func largePage() []byte {
 // so the pointer could never be satisfied and every later push was refused
 // (the 2026-10-24 wedge).
 func TestPlanPage_StoreDropsTheBlobBeforeThePush_PushLandsWithThePage(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repositories and a mocked LFS store")
 	}
@@ -252,6 +253,7 @@ func TestPlanPage_StoreDropsTheBlobBeforeThePush_PushLandsWithThePage(t *testing
 // object exists nowhere, and later work is queued behind it. Failure prevented:
 // the clone refusing every push until a human rewrote its history.
 func TestLostPlanPage_WedgedLedgerPushesAgain(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git repositories and a mocked LFS store")
 	}

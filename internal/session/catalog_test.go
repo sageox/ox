@@ -80,6 +80,14 @@ func TestCatalogIdentity_HashSensitiveToRuleTampering(t *testing.T) {
 		"removing a Keywords guard must change the catalog hash")
 }
 
+func TestCatalogIdentity_HashSensitiveToSecretGroup(t *testing.T) {
+	pattern := SecretPattern{Name: "capture", Pattern: regexp.MustCompile(`(value);`), Redact: "[REDACTED_CAPTURE]"}
+	_, wholeMatchHash := computeCatalogIdentity([]SecretPattern{pattern})
+	pattern.SecretGroup = 1
+	_, captureHash := computeCatalogIdentity([]SecretPattern{pattern})
+	assert.NotEqual(t, wholeMatchHash, captureHash, "capture selection must change the catalog hash")
+}
+
 // TestCatalogIdentity_VersionFormatIsGreppable locks the version string
 // shape so log search / commit messages can find it later. Format:
 // "ox-secrets-N<count>-<8 hex chars>".

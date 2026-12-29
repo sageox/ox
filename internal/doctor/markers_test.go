@@ -424,3 +424,52 @@ func TestIdempotentOperations(t *testing.T) {
 	require.NoError(t, ClearNeedsDoctorHuman(tmpDir))
 	assert.False(t, NeedsDoctorHuman(tmpDir))
 }
+
+func TestTouchMarker_RejectsSymlinks(t *testing.T) {
+	t.Run("symlinked .sageox directory", func(t *testing.T) {
+		repo := t.TempDir()
+		externalDir := t.TempDir()
+		if err := os.Symlink(externalDir, filepath.Join(repo, ".sageox")); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+
+		err := SetNeedsDoctorHuman(repo)
+		require.ErrorContains(t, err, "symlink")
+
+		entries, readErr := os.ReadDir(externalDir)
+		require.NoError(t, readErr)
+		assert.Empty(t, entries, "must not create marker inside symlinked .sageox")
+	})
+
+	t.Run("dangling marker symlink", func(t *testing.T) {
+		repo := createInitializedProject(t)
+		target := filepath.Join(t.TempDir(), "escaped-marker")
+		if err := os.Symlink(target, filepath.Join(repo, ".sageox", NeedsDoctorMarker)); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+
+		err := SetNeedsDoctorHuman(repo)
+		require.ErrorContains(t, err, "symlink")
+
+		_, statErr := os.Lstat(target)
+		assert.ErrorIs(t, statErr, os.ErrNotExist, "must not create target of dangling marker symlink")
+	})
+
+	t.Run("existing marker symlink", func(t *testing.T) {
+		repo := createInitializedProject(t)
+		target := filepath.Join(t.TempDir(), "existing-file")
+		require.NoError(t, os.WriteFile(target, []byte("keep"), 0600))
+		oldTime := time.Now().Add(-24 * time.Hour).Truncate(time.Second)
+		require.NoError(t, os.Chtimes(target, oldTime, oldTime))
+		if err := os.Symlink(target, filepath.Join(repo, ".sageox", NeedsDoctorMarker)); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+
+		err := SetNeedsDoctorHuman(repo)
+		require.ErrorContains(t, err, "symlink")
+
+		info, statErr := os.Stat(target)
+		require.NoError(t, statErr)
+		assert.True(t, info.ModTime().Equal(oldTime), "must not update mtime of symlink target")
+	})
+}

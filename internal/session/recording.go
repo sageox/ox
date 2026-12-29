@@ -209,6 +209,15 @@ type RecordingState struct {
 	// is set once the agent has been told, so the warning is given once.
 	SourceRejectedReason  string `json:"source_rejected_reason,omitempty"`
 	SourceRejectedNoticed bool   `json:"source_rejected_noticed,omitempty"`
+	// StoodInRepo is committed with the cursor once a capture's ownership
+	// check has shown one of the recording's own turns standing in the repo
+	// (claudesource.Report). Ownership is decided where the recording began,
+	// and this keeps that decision when no byte left can show it: a transcript
+	// truncated or replaced since holds none of those turns, and a later turn
+	// in /tmp is still this session's. It widens nothing else: another
+	// project's turns are passed over one by one whatever it says, and a
+	// person's release ignores it.
+	StoodInRepo bool `json:"stood_in_repo,omitempty"`
 	// Superseded marks a recording whose owner exited and whose agent ID a
 	// later conversation took over. It stays on disk for finalization but is no
 	// longer the agent's active recording, whatever the started-here registry
@@ -354,6 +363,19 @@ type RecordingState struct {
 	// tool calls. omitempty so .recording.json files written by older binaries
 	// round-trip unchanged.
 	TurnCount int `json:"turn_count,omitempty"`
+
+	// PromptsSeen counts the prompts a person sent while this recording ran
+	// unpaused, as the agent's own prompt hook reported them (CountPrompt).
+	// Finalize compares it with the user turns the recording holds: a reader
+	// that drops a record shape writes a smaller session, not an error, and
+	// this count is the only thing that knows how many there should be.
+	// Counts only, never prompt text or hashes. LastPromptAt and
+	// LastPromptSize (the last counted prompt's byte length) let CountPrompt
+	// skip a second copy of the same hook. omitempty so older .recording.json
+	// files round-trip unchanged.
+	PromptsSeen    int        `json:"prompts_seen,omitempty"`
+	LastPromptAt   *time.Time `json:"last_prompt_at,omitempty"`
+	LastPromptSize int        `json:"last_prompt_size,omitempty"`
 
 	// DraftPublishedAt is set only after a draft placeholder has actually been
 	// handed off — the daemon accepted the IPC, or the local commit landed.
@@ -2222,6 +2244,32 @@ type StartRecordingOptions struct {
 // StartRecording begins a new recording session.
 // Returns ErrAlreadyRecording if a recording is already in progress.
 func StartRecording(projectRoot string, opts StartRecordingOptions) (*RecordingState, error) {
+	if projectRoot == "" {
+		return nil, fmt.Errorf("%w: project root", ErrEmptyPath)
+	}
+	if opts.AgentID == "" {
+		return startRecordingLocked(projectRoot, opts)
+	}
+	// Two SessionStart hooks of one conversation (a user-level and a repo-level
+	// entry) run at once. Without one lock over "is this agent recording?" and
+	// "publish the state", both see nothing, and the loser's folder or ID is
+	// orphaned while a later continued_from_session_id still names it. Held per
+	// agent, so unrelated agents never wait on each other; the loser then finds
+	// the winner's recording and returns ErrAlreadyRecording, which callers
+	// treat as "attached".
+	var state *RecordingState
+	lockKey := filepath.Join(projectRoot, ".sageox", "recording-start", opts.AgentID)
+	err := fileutil.WithFileLock(context.Background(), lockKey, func() error {
+		var startErr error
+		state, startErr = startRecordingLocked(projectRoot, opts)
+		return startErr
+	})
+	return state, err
+}
+
+// startRecordingLocked is StartRecording's body; the caller holds the agent's
+// start lock.
+func startRecordingLocked(projectRoot string, opts StartRecordingOptions) (*RecordingState, error) {
 	if projectRoot == "" {
 		return nil, fmt.Errorf("%w: project root", ErrEmptyPath)
 	}

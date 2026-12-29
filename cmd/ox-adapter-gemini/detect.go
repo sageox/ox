@@ -116,14 +116,19 @@ func diagnoseReader(tmpDir string) []adapterprotocol.DiagnoseIssue {
 	return nil
 }
 
-// diagnoseHooks reports both a missing install and a settings file in a shape
-// that stops the gemini CLI from starting.
+// diagnoseHooks reports missing hooks, unsafe settings paths, and configurations
+// that stop the gemini CLI from starting.
 func diagnoseHooks(repoRoot string) []adapterprotocol.DiagnoseIssue {
 	var issues []adapterprotocol.DiagnoseIssue
 
 	settingsPath, err := resolveSettingsPath(repoRoot, "project")
 	if err != nil {
-		return nil
+		return []adapterprotocol.DiagnoseIssue{{
+			Slug:     "gemini:hooks-unsafe-path",
+			Severity: "warning",
+			Title:    "Gemini project hooks blocked by unsafe settings path",
+			Detail:   fmt.Sprintf("%s: %v", settingsPath, err),
+		}}
 	}
 
 	fixCmd := "ox integrate install --gemini"

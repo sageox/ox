@@ -152,6 +152,15 @@ func TestClassify_HarnessToolShapes(t *testing.T) {
 		{"codex shell argv", "shell", `{"command":["bash","-lc","cd /r && ox query auth"]}`, "searched team memory"},
 		{"codex local_shell argv direct", "local_shell", `{"command":["ox","code","insights"]}`, "checked code hotspots"},
 		{"cursor shell", "Shell", `{"command":"ox murmur list"}`, "checked murmurs"},
+		// Antigravity (agy): run_command names the field CommandLine. Its hook
+		// sends a plain string; its transcript a JSON-encoded string literal.
+		{"agy run_command plain", "run_command", `{"CommandLine":"ox plan view auth-plan"}`, "pulled plan"},
+		{"agy run_command json literal", "run_command", `{"CommandLine":"\"ox plan view auth-plan\""}`, "pulled plan"},
+		{"agy run_command extra args", "run_command", `{"CommandLine":"ox murmur list --json","WaitMsBeforeAsync":500,"toolSummary":"check murmurs","Cwd":"/repo"}`, "checked murmurs"},
+		{"agy two literals stay literal", "run_command", `{"CommandLine":"\"ox\" \"query\""}`, "searched team memory"},
+		{"agy literal of non-ox", "run_command", `{"CommandLine":"\"ls -la\""}`, ""},
+		{"agy CommandLine wrong type", "run_command", `{"CommandLine":42}`, ""},
+		{"stray CommandLine does not void command", "Bash", `{"command":"ox murmur list","CommandLine":42}`, "checked murmurs"},
 		{"non-shell tool", "Read", `{"command":"ox agent prime"}`, ""},
 		{"malformed json", "Bash", `{"command":`, ""},
 		{"json not object", "Bash", `"ox agent prime"`, ""},

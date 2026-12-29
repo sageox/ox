@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -203,7 +204,16 @@ func setupTestProject(t *testing.T) (string, string) {
 	t.Helper()
 	cacheDir := t.TempDir()
 	projectRoot := t.TempDir()
-	repoID := "test-repo-" + t.Name()
+	sanitizedName := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			return r
+		}
+		return '_'
+	}, t.Name())
+	repoID := "test-repo-" + sanitizedName
+	if len(repoID) > 128 {
+		repoID = repoID[:128]
+	}
 
 	sageoxDir := filepath.Join(projectRoot, ".sageox")
 	require.NoError(t, os.MkdirAll(sageoxDir, 0755))

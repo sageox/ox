@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 )
 
 func TestCloseSendsWholeStreamHashOnlyAfterFullAck(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool(lines(0, 700)) // several requests before the close
 	res, err := livesession.Close(t.Context(), e.cfg, e.dir, "short summary", testBudget)
@@ -43,6 +45,7 @@ func TestCloseSendsWholeStreamHashOnlyAfterFullAck(t *testing.T) {
 }
 
 func TestCloseWithServerDownLeavesClosingWithinBudgetAndLaterFinishes(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool(lines(0, 20))
 	e.srv.Hang(true)
@@ -73,6 +76,7 @@ func TestCloseWithServerDownLeavesClosingWithinBudgetAndLaterFinishes(t *testing
 }
 
 func TestAbortOfflineQueuesPendingDeleteAndRetryDrainsIt(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool(lines(0, 3))
 	e.srv.SetDown(true)
@@ -110,6 +114,7 @@ func TestAbortOfflineQueuesPendingDeleteAndRetryDrainsIt(t *testing.T) {
 }
 
 func TestAbortOnlineDeletesOnServerWithoutQueueing(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool(lines(0, 3))
 	res, err := livesession.Abort(t.Context(), e.cfg, e.dir, testBudget)
@@ -137,6 +142,7 @@ func pendingDeletes(t *testing.T, cfg livesession.Config) []livesession.PendingD
 }
 
 func TestAbortWithoutLiveStateDoesNothing(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	res, err := livesession.Abort(t.Context(), e.cfg, t.TempDir(), testBudget)
 	if err != nil || res != (livesession.AbortResult{}) || e.srv.CallsTo("DELETE", e.st.ConversationID) != 0 {
@@ -149,12 +155,22 @@ func TestAbortWithoutLiveStateDoesNothing(t *testing.T) {
 // and nothing remembered that stop had happened, so the stream stayed open on
 // the server for good. The request must survive the lost lock.
 func TestCloseThatCannotTakeTheSessionStillRecordsTheRequest(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("holds a drain open for 1.5s")
 	}
 	e := newEnv(t)
 	e.spool(lines(0, 4))
-	e.srv.Latency(1500 * time.Millisecond)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseDrain := func() {
+		releaseOnce.Do(func() {
+			e.srv.Hold(nil)
+			close(release)
+		})
+	}
+	defer releaseDrain()
+	e.srv.Hold(release)
 
 	drained := make(chan error, 1)
 	go func() { _, err := e.drain(); drained <- err }()
@@ -163,15 +179,15 @@ func TestCloseThatCannotTakeTheSessionStillRecordsTheRequest(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("the drain never reached the server")
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
-	if res, err := livesession.Close(t.Context(), e.cfg, e.dir, "", 200*time.Millisecond); err == nil || res.Done {
+	if res, err := livesession.Close(t.Context(), e.cfg, e.dir, "", 60*time.Millisecond); err == nil || res.Done {
 		t.Fatalf("close finished while a drain held the session: %+v %v", res, err)
 	}
+	releaseDrain()
 	if err := <-drained; err != nil {
 		t.Fatalf("drain: %v", err)
 	}
-	e.srv.Latency(0)
 
 	if st := e.state(); !st.CloseRequested || st.Status != livesession.StatusStreaming {
 		t.Fatalf("after the lost close: status=%s close_requested=%v, want the request kept for the daemon", st.Status, st.CloseRequested)
@@ -194,6 +210,7 @@ func TestCloseThatCannotTakeTheSessionStillRecordsTheRequest(t *testing.T) {
 // and never answers must not hold a drain past its budget, or the session's
 // one drain slot would be gone for good.
 func TestDrainAgainstALinkThatNeverAnswersStaysWithinBudget(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("waits out a hung request (~1s)")
 	}
@@ -219,6 +236,7 @@ func TestDrainAgainstALinkThatNeverAnswersStaysWithinBudget(t *testing.T) {
 // before it ever took the session. The stream must still be remembered as
 // asked to close, or the daemon only drains it and never closes it.
 func TestCloseThatCannotGetALoginStillRecordsTheRequest(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool(lines(0, 3))
 	noLogin := e.cfg
@@ -241,6 +259,7 @@ func TestCloseThatCannotGetALoginStillRecordsTheRequest(t *testing.T) {
 // teammates' feeds. The verdict waits on this machine for the close, sending
 // nothing early.
 func TestRecordVerdictOnAnOpenStreamIsCarriedByItsClose(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool(lines(0, 3))
 	calls := len(e.srv.Calls())
@@ -266,6 +285,7 @@ func TestRecordVerdictOnAnOpenStreamIsCarriedByItsClose(t *testing.T) {
 // (nothing automatic leaves a held session), a folder with no stream and a
 // stream that ended unsent are left as they were, with nothing sent.
 func TestRecordVerdictLeavesOtherStreamsAlone(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		category string
@@ -338,6 +358,7 @@ func TestRecordVerdictLeavesOtherStreamsAlone(t *testing.T) {
 // again), lost the skip that was its own. A resumed stream's skip is not sent,
 // so the earlier verdict stands; its share is sent.
 func TestRecordVerdictOfAResumedConversation(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name             string
 		first, resumed   string
@@ -402,6 +423,7 @@ func TestRecordVerdictOfAResumedConversation(t *testing.T) {
 // conversation it adopted, hiding the part teammates had already seen; or,
 // falling back to a conversation of its own, lost the skip that was its own.
 func TestRecordVerdictOfAFollowUpWaitingToReopen(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name         string
 		adopts       bool // the predecessor's close finishes before the follow-up's
@@ -459,6 +481,7 @@ func TestRecordVerdictOfAFollowUpWaitingToReopen(t *testing.T) {
 // a close makes for a stream that never opened ran before the close's own
 // hold check. Nothing is sent; the daemon's held-session stop ends it.
 func TestCloseOpensNoStreamHeldSinceItWasJudged(t *testing.T) {
+	t.Parallel()
 	srv := livesessiontest.New(t)
 	cfg, dir, id := srv.Config(t), t.TempDir(), sessionid.GenerateSessionID()
 	if _, err := livesession.Prepare(t.Context(), cfg, dir, livesession.OpenParams{SessionID: id, AwaitVerdict: true}); err != nil {
@@ -489,6 +512,7 @@ func TestCloseOpensNoStreamHeldSinceItWasJudged(t *testing.T) {
 // later. A closed stream gets the verdict on one repeated close; one deleted
 // on SageOx since is held here instead.
 func TestRecordVerdictOnAClosedStream(t *testing.T) {
+	t.Parallel()
 	t.Run("the verdict reaches SageOx once", func(t *testing.T) {
 		e := newEnv(t)
 		e.spool(lines(0, 2))
@@ -527,6 +551,7 @@ func TestRecordVerdictOnAClosedStream(t *testing.T) {
 // kept by every cache prune, or reached SageOx through a later open, close or
 // abort. It ends unsent, and stays that way.
 func TestRecordVerdictSkipEndsATeammatesStreamUnsent(t *testing.T) {
+	t.Parallel()
 	srv := livesessiontest.New(t)
 	cfg, dir, id := srv.Config(t), t.TempDir(), sessionid.GenerateSessionID()
 	if _, err := livesession.Prepare(t.Context(), cfg, dir, livesession.OpenParams{SessionID: id, AwaitVerdict: true}); err != nil {

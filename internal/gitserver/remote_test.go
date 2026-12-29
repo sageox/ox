@@ -68,6 +68,7 @@ func setupTestCredentials(t *testing.T, ep string, token string, serverURL strin
 //   - SSH / file:// / non-oauth2 → untouched
 
 func TestRefreshRemoteCredentials_StalePAT(t *testing.T) {
+	t.Parallel()
 	ep := "https://sageox.ai"
 	oldToken := "old-pat-token-12345"
 	newToken := "new-pat-token-67890"
@@ -93,6 +94,7 @@ func TestRefreshRemoteCredentials_StalePAT(t *testing.T) {
 }
 
 func TestRefreshRemoteCredentials_CurrentPAT(t *testing.T) {
+	t.Parallel()
 	ep := "https://sageox.ai"
 	token := "current-pat-token"
 
@@ -113,6 +115,7 @@ func TestRefreshRemoteCredentials_CurrentPAT(t *testing.T) {
 }
 
 func TestRefreshRemoteCredentials_SSHRemote(t *testing.T) {
+	t.Parallel()
 	ep := "https://sageox.ai"
 	dir := setupGitRepoWithRemote(t, "git@git.sageox.ai:team/ledger.git")
 	setupTestCredentials(t, ep, "some-token", "https://git.sageox.ai")
@@ -128,6 +131,7 @@ func TestRefreshRemoteCredentials_SSHRemote(t *testing.T) {
 }
 
 func TestRefreshRemoteCredentials_BareHTTPS(t *testing.T) {
+	t.Parallel()
 	ep := "https://sageox.ai"
 	dir := setupGitRepoWithRemote(t, "https://git.sageox.ai/team/ledger.git")
 	setupTestCredentials(t, ep, "some-token", "https://git.sageox.ai")
@@ -148,6 +152,7 @@ func TestRefreshRemoteCredentials_BareHTTPS(t *testing.T) {
 }
 
 func TestRefreshRemoteCredentials_NoCredentials(t *testing.T) {
+	t.Parallel()
 	// Per ox-eeqi: missing credentials are not a hard error at refresh time.
 	// The helper returns nothing when called, git prompts (or falls back),
 	// and the user gets a clearer error from the actual operation. What the
@@ -173,6 +178,7 @@ func TestRefreshRemoteCredentials_NoCredentials(t *testing.T) {
 }
 
 func TestRefreshRemoteCredentials_NonOauth2Username(t *testing.T) {
+	t.Parallel()
 	ep := "https://sageox.ai"
 	dir := setupGitRepoWithRemote(t, "https://deploy-token:some-token@git.sageox.ai/team/ledger.git")
 	setupTestCredentials(t, ep, "different-token", "https://git.sageox.ai")
@@ -188,6 +194,7 @@ func TestRefreshRemoteCredentials_NonOauth2Username(t *testing.T) {
 }
 
 func TestRefreshRemoteCredentials_DifferentHost(t *testing.T) {
+	t.Parallel()
 	ep := "https://sageox.ai"
 	dir := setupGitRepoWithRemote(t, "https://oauth2:old-token@git.other-server.com/team/ledger.git")
 	setupTestCredentials(t, ep, "new-token", "https://git.sageox.ai")
@@ -203,6 +210,7 @@ func TestRefreshRemoteCredentials_DifferentHost(t *testing.T) {
 }
 
 func TestRefreshRemoteCredentials_ExpiredCredentials(t *testing.T) {
+	t.Parallel()
 	ep := "https://sageox.ai"
 	dir := setupGitRepoWithRemote(t, "https://oauth2:old-token@git.sageox.ai/team/ledger.git")
 
@@ -245,6 +253,7 @@ func TestRefreshRemoteCredentials_ExpiredCredentials(t *testing.T) {
 
 // empty endpoint derives endpoint from remote URL host, then loads credentials
 func TestRefreshRemoteCredentials_EmptyEndpoint_DerivesFromRemote(t *testing.T) {
+	t.Parallel()
 	// use example.invalid so no real credentials can match
 	dir := setupGitRepoWithRemote(t, "https://oauth2:some-token@git.example.invalid/team/ledger.git")
 
@@ -272,6 +281,7 @@ func TestRefreshRemoteCredentials_EmptyEndpoint_DerivesFromRemote(t *testing.T) 
 // empty endpoint with matching credentials installs the helper and strips
 // the embedded PAT.
 func TestRefreshRemoteCredentials_EmptyEndpoint_WithCredentials(t *testing.T) {
+	t.Parallel()
 	oldToken := "old-token-abc"
 	newToken := "new-token-xyz"
 	dir := setupGitRepoWithRemote(t, "https://oauth2:"+oldToken+"@git.sageox.ai/team/ledger.git")
@@ -294,6 +304,7 @@ func TestRefreshRemoteCredentials_EmptyEndpoint_WithCredentials(t *testing.T) {
 
 // local file:// remotes must never have credentials injected
 func TestRefreshRemoteCredentials_LocalRemote_NoOp(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	bareDir := filepath.Join(base, "bare.git")
 	cmd := exec.Command("git", "init", "--bare", bareDir)
@@ -314,6 +325,7 @@ func TestRefreshRemoteCredentials_LocalRemote_NoOp(t *testing.T) {
 
 // bare local path remotes must never have credentials injected
 func TestRefreshRemoteCredentials_BarePathRemote_NoOp(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	bareDir := filepath.Join(base, "bare.git")
 	cmd := exec.Command("git", "init", "--bare", bareDir)
@@ -332,6 +344,7 @@ func TestRefreshRemoteCredentials_BarePathRemote_NoOp(t *testing.T) {
 }
 
 func TestStripRemoteCredentials_OauthURL(t *testing.T) {
+	t.Parallel()
 	dir := setupGitRepoWithRemote(t, "https://oauth2:secret-token@git.sageox.ai/team/ledger.git")
 
 	err := StripRemoteCredentials(dir)
@@ -344,6 +357,7 @@ func TestStripRemoteCredentials_OauthURL(t *testing.T) {
 }
 
 func TestStripRemoteCredentials_SSHNoOp(t *testing.T) {
+	t.Parallel()
 	dir := setupGitRepoWithRemote(t, "git@git.sageox.ai:team/ledger.git")
 
 	err := StripRemoteCredentials(dir)
@@ -356,6 +370,7 @@ func TestStripRemoteCredentials_SSHNoOp(t *testing.T) {
 }
 
 func TestStripRemoteCredentials_BareURLNoOp(t *testing.T) {
+	t.Parallel()
 	dir := setupGitRepoWithRemote(t, "https://git.sageox.ai/team/ledger.git")
 
 	err := StripRemoteCredentials(dir)
@@ -368,6 +383,7 @@ func TestStripRemoteCredentials_BareURLNoOp(t *testing.T) {
 }
 
 func TestStripRemoteCredentials_NonOauth2NoOp(t *testing.T) {
+	t.Parallel()
 	dir := setupGitRepoWithRemote(t, "https://deploy-token:some-token@git.sageox.ai/team/ledger.git")
 
 	err := StripRemoteCredentials(dir)
@@ -381,6 +397,7 @@ func TestStripRemoteCredentials_NonOauth2NoOp(t *testing.T) {
 }
 
 func TestStripThenRefresh_RoundTrip(t *testing.T) {
+	t.Parallel()
 	// Per ox-eeqi, the round-trip is "strip → install helper → leave bare."
 	// PATs no longer get re-inserted into URLs on login. They live in the
 	// credential store; git asks the helper for them at fetch/push time.
@@ -416,6 +433,7 @@ func TestStripThenRefresh_RoundTrip(t *testing.T) {
 }
 
 func TestSanitizeRemoteURL(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		input string
@@ -436,6 +454,7 @@ func TestSanitizeRemoteURL(t *testing.T) {
 }
 
 func TestEndpointFromRemoteURL(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		remoteURL string
@@ -460,6 +479,7 @@ func TestEndpointFromRemoteURL(t *testing.T) {
 // Failure prevented: an endpoint's Git PAT goes to a host that is not its git
 // server, or is refused for the server the SageOx API named.
 func TestRemoteOnGitServer(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name, remoteURL, endpointURL, serverURL string
 		want                                    bool
@@ -482,6 +502,7 @@ func TestRemoteOnGitServer(t *testing.T) {
 }
 
 func TestExtractHost(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		input string
 		want  string

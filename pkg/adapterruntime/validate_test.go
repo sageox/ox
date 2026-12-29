@@ -163,3 +163,66 @@ func TestValidateSessionID(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateProjectPath(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	dir := filepath.Join(root, ".agent")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	regular := filepath.Join(dir, "regular.json")
+	if err := os.WriteFile(regular, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, link := range []struct{ name, target string }{
+		{"file-link", filepath.Join(outside, "settings.json")}, // dangling leaf
+		{"dir-link", outside},
+		{"dangling-dir", filepath.Join(outside, "missing")},
+		{"internal-link", "regular.json"},
+	} {
+		if err := os.Symlink(link.target, filepath.Join(dir, link.name)); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		path    string
+		wantErr bool
+	}{
+		{"regular", regular, false},
+		{"missing file", filepath.Join(dir, "new.json"), false},
+		{"missing directory", filepath.Join(root, "new", "settings.json"), false},
+		{"outside", filepath.Join(outside, "settings.json"), true},
+		{"root itself", root, true},
+		{"leaf link", filepath.Join(dir, "file-link"), true},
+		{"parent link", filepath.Join(dir, "dir-link", "settings.json"), true},
+		{"dangling parent", filepath.Join(dir, "dangling-dir", "settings.json"), true},
+		{"internal link", filepath.Join(dir, "internal-link"), true},
+		{"non-directory parent", filepath.Join(regular, "settings.json"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := ValidateProjectPath(root, tc.path); (err != nil) != tc.wantErr {
+				t.Fatalf("ValidateProjectPath(%q, %q) = %v, want error %v", root, tc.path, err, tc.wantErr)
+			}
+		})
+	}
+
+	// A relocated checkout is fine; links controlled by its contents are not.
+	alias := filepath.Join(t.TempDir(), "checkout")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateProjectPath(alias, filepath.Join(alias, ".agent", "regular.json")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(root)
+	for _, relativeRoot := range []string{"", "."} {
+		if err := ValidateProjectPath(relativeRoot, filepath.Join(".agent", "regular.json")); err != nil {
+			t.Fatal(err)
+		}
+		if err := ValidateProjectPath(relativeRoot, filepath.Join(".agent", "file-link")); err == nil {
+			t.Fatal("relative root bypassed the symlink check")
+		}
+	}
+}

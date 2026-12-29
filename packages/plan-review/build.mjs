@@ -30,14 +30,16 @@ const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 const tsc = (config) => execFileSync(join(root, 'node_modules', '.bin', 'tsc'), ['-p', join(root, config)], { stdio: 'inherit' });
 
-// sourceDigest covers every file that decides the output bytes.
+// sourceDigest covers every file that decides the output bytes, @sageox/presence's
+// source included: the bundles carry it.
 function sourceDigest() {
-  const files = ['build.mjs', 'package-lock.json', 'package.json', 'tsconfig.build.json', 'tsconfig.json', mermaid];
+  const files = ['build.mjs', 'package-lock.json', 'package.json', 'tsconfig.build.json', 'tsconfig.json', mermaid, '../presence/package.json'];
   const walk = (dir) => readdirSync(join(root, dir), { withFileTypes: true }).forEach((e) => {
     if (e.isDirectory()) walk(dir + '/' + e.name);
     else files.push(dir + '/' + e.name);
   });
   walk('src');
+  walk('../presence/src');
   const h = createHash('sha256');
   files.sort().forEach((f) => h.update(f + '\0').update(readFileSync(join(root, f))).update('\0'));
   return h.digest('hex');
@@ -69,7 +71,8 @@ tsc('tsconfig.json'); // type-check all of src
 
 const notice = 'Generated from packages/plan-review by `make plan-review`. Edit the source there, not this file.';
 const documentCss = readFileSync(join(root, 'src', 'document.css'), 'utf8');
-const hostCss = readFileSync(join(root, 'src', 'host.css'), 'utf8');
+// the cursor look is @sageox/presence's, so every surface that draws a cursor shares it
+const hostCss = readFileSync(join(root, '..', 'presence', 'src', 'cursor.css'), 'utf8') + readFileSync(join(root, 'src', 'host.css'), 'utf8');
 const framed = await bundle('frame.ts', 'iife', { loader: { '.css': 'text' } });
 const cli = {
   'review.js': '// ' + notice + '\n' + (await bundle('local.ts', 'iife')),

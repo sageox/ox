@@ -8,12 +8,25 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 var traceparentRe = regexp.MustCompile(`^00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]$`)
+
+// refusingCollector returns the URL of a collector that rejects every batch
+// with a status the exporter does not retry, so Shutdown fails to export
+// without waiting out its flush timeout.
+func refusingCollector(t *testing.T) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
 
 // --- A. TraceParent without initialization ---
 
@@ -84,16 +97,11 @@ func TestCommandName(t *testing.T) {
 // --- G. Init with valid endpoint (uses test exporter) ---
 
 // TestInit_ValidEndpoint verifies full lifecycle: init → start → traceparent → shutdown.
-// Uses a non-routable endpoint; export will fail silently (which is fine).
+// The collector refuses the batch; export fails silently (which is fine).
 func TestInit_ValidEndpoint(t *testing.T) {
-	if testing.Short() {
-		t.Skip("exporter shutdown waits for an unreachable endpoint")
-	}
-
 	resetGlobals()
 
-	// Use a non-routable IP so export silently fails (no real Collector needed)
-	err := Init(context.Background(), "ox-cli-test", "http://192.0.2.1:4318", nil)
+	err := Init(context.Background(), "ox-cli-test", refusingCollector(t), nil)
 	require.NoError(t, err)
 	assert.True(t, Enabled())
 
@@ -113,6 +121,46 @@ func TestInit_ValidEndpoint(t *testing.T) {
 	// shutdown should not panic
 	Shutdown(context.Background())
 	assert.Empty(t, TraceParent(), "traceparent should be empty after shutdown")
+}
+
+// TestShutdown_HungCollectorEndsWithCaller verifies Shutdown stops flushing to
+// a collector that never answers once the caller's context ends.
+// Failure prevented: a dead collector holding every ox command at exit.
+func TestShutdown_HungCollectorEndsWithCaller(t *testing.T) {
+	resetGlobals()
+	t.Cleanup(resetGlobals)
+	received := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		once.Do(func() { close(received) })
+		<-release
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) }) // runs before the server closes
+
+	require.NoError(t, Init(context.Background(), "ox-cli-test", server.URL, nil))
+	StartCommand(context.Background(), "ox test")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		Shutdown(ctx)
+	}()
+	select {
+	case <-received:
+	case <-done:
+		t.Fatal("Shutdown returned without flushing to the collector")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the flush never reached the collector")
+	}
+
+	canceled := time.Now()
+	cancel()
+	<-done
+	require.Less(t, time.Since(canceled), 2*time.Second, "the caller's context, not the 3s flush budget, must end the flush")
 }
 
 // --- H. SetCommandStatus safety ---

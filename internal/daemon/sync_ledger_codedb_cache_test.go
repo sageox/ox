@@ -17,6 +17,7 @@ import (
 // Failure prevented: a brand-new Ledger never clones because a cache-only
 // directory squats on its path.
 func TestSyncScheduler_Checkout_LedgerCloneLandsOverCodeDBCache(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -70,7 +71,7 @@ func TestSyncScheduler_Checkout_LedgerCloneLandsOverCodeDBCache(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cloneURL := setupBareLedgerHTTP(t)
+			cloneURL := setupWritableLedgerHTTP(t)
 			s := checkoutTestScheduler(t)
 			repoPath := filepath.Join(t.TempDir(), "ledger")
 

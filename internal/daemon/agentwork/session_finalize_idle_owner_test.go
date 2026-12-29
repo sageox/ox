@@ -70,14 +70,14 @@ func TestStillOwnerIdle_RechecksUnderTheLock(t *testing.T) {
 	t.Setenv(config.EnvSessionRecording, config.SessionRecordingAuto)
 	dayAgo := time.Now().Add(-25 * time.Hour)
 	recPath := writeLiveOwnerMarker(t, "claude-code", dayAgo, &dayAgo)
-	assert.True(t, stillOwnerIdle(recPath, nil, slog.Default()))
+	assert.True(t, stillStale(recPath, stalenessOwnerIdle, nil, slog.Default()))
 
 	now := time.Now()
 	writeLiveOwnerMarkerAt(t, recPath, "claude-code", dayAgo, &now)
-	assert.False(t, stillOwnerIdle(recPath, nil, slog.Default()), "a fresh hook makes the recording live again")
+	assert.False(t, stillStale(recPath, stalenessOwnerIdle, nil, slog.Default()), "a fresh hook makes the recording live again")
 
 	require.NoError(t, os.Remove(recPath))
-	assert.False(t, stillOwnerIdle(recPath, nil, slog.Default()), "a cleared marker is not idle")
+	assert.False(t, stillStale(recPath, stalenessOwnerIdle, nil, slog.Default()), "a cleared marker is not idle")
 }
 
 func writeLiveOwnerMarker(t *testing.T, adapter string, startedAt time.Time, lastHookAt *time.Time) string {
@@ -317,4 +317,21 @@ func TestIdleMark_WithdrawAndNil(t *testing.T) {
 	unwritable := &idleMark{root: t.TempDir(), agentID: "OxSettle4", end: session.IdleEnd{SessionID: "ses_idle"}}
 	assert.NoError(t, unwritable.settle(nativeRead{File: "/t/x.jsonl", Offset: 5, Done: true}, true),
 		"the marker written before the drain still holds; repeated turns beat lost ones")
+}
+
+// A prime can continue an Amp thread, and name its new owner, between detect
+// and the reclaim. Clearing it then would drop the thread's later turns.
+func TestStillStale_DeadOwnerReplacedUnderTheLock(t *testing.T) {
+	hourAgo := time.Now().Add(-time.Hour)
+	recPath := filepath.Join(t.TempDir(), ".recording.json")
+	write := func(pid int) {
+		data, err := json.Marshal(session.RecordingState{AdapterName: "amp", ParentPID: pid, StartedAt: hourAgo})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(recPath, data, 0o600))
+	}
+	write(99999999)
+	assert.True(t, stillStale(recPath, stalenessPIDDead, nil, slog.Default()))
+
+	write(os.Getpid())
+	assert.False(t, stillStale(recPath, stalenessPIDDead, nil, slog.Default()))
 }

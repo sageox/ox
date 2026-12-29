@@ -80,11 +80,12 @@ func isolateHome(sandbox string) error {
 		"XDG_RUNTIME_DIR":   runtimeDir,
 	}
 	// Unset rather than point into the sandbox, so the defaults derived from HOME
-	// are what tests exercise. CLAUDE_CONFIG_DIR and CODEX_HOME relocate those
-	// agents' state, which ox reads and imports.
+	// are what tests exercise. CLAUDE_CONFIG_DIR, CODEX_HOME and
+	// ANTIGRAVITY_APP_DATA_DIR relocate those agents' state, which ox reads and
+	// imports, and in agy's case writes (its status line).
 	unset := []string{
 		"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
-		"CLAUDE_CONFIG_DIR", "CODEX_HOME",
+		"CLAUDE_CONFIG_DIR", "CODEX_HOME", "ANTIGRAVITY_APP_DATA_DIR",
 	}
 
 	// Hiding relies on symlinks, which need a privilege on Windows, and

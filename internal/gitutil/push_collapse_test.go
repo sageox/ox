@@ -25,6 +25,7 @@ func TestPushWithRetry_CollapsesLargeBacklogAfterLosingRace(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: git push with retry")
 	}
+	t.Parallel()
 	repo, bare := initBareRemoteRepo(t)
 	base := strings.TrimSpace(gitOut(t, bare, "rev-parse", "HEAD"))
 
@@ -44,7 +45,7 @@ func TestPushWithRetry_CollapsesLargeBacklogAfterLosingRace(t *testing.T) {
 	writeGitutilFixture(t, repo, stagedPlan, "# not saved\n")
 	run(t, repo, "git", "add", stagedPlan)
 
-	err := PushWithRetry(context.Background(), repo, PushOpts{MaxRetries: 3, OpTimeout: 60 * time.Second})
+	err := PushWithRetry(context.Background(), repo, PushOpts{MaxRetries: 3, OpTimeout: 60 * time.Second, RetryBackoff: time.Millisecond})
 	require.NoError(t, err)
 
 	landed, err := strconv.Atoi(strings.TrimSpace(gitOut(t, bare, "rev-list", "--count", base+"..HEAD")))
@@ -72,6 +73,7 @@ func TestPushWithRetry_SmallBacklogIsNotCollapsed(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: git push with retry")
 	}
+	t.Parallel()
 	repo, bare := initBareRemoteRepo(t)
 	base := strings.TrimSpace(gitOut(t, bare, "rev-parse", "HEAD"))
 	second := t.TempDir() + "/second"
@@ -84,7 +86,7 @@ func TestPushWithRetry_SmallBacklogIsNotCollapsed(t *testing.T) {
 		addCommit(t, repo, fmt.Sprintf("draft-%d.txt", i), "x", fmt.Sprintf("session-draft: %d", i))
 	}
 
-	require.NoError(t, PushWithRetry(context.Background(), repo, PushOpts{MaxRetries: 3, OpTimeout: 60 * time.Second}))
+	require.NoError(t, PushWithRetry(context.Background(), repo, PushOpts{MaxRetries: 3, OpTimeout: 60 * time.Second, RetryBackoff: time.Millisecond}))
 	landed, err := strconv.Atoi(strings.TrimSpace(gitOut(t, bare, "rev-list", "--count", base+"..HEAD")))
 	require.NoError(t, err)
 	assert.Equal(t, 4, landed)

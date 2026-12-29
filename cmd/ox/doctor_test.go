@@ -22,7 +22,7 @@ import (
 // including setup failures that return before the regular checks run.
 func TestDoctorExitCLI(t *testing.T) {
 	skipIntegration(t)
-	oxBin := testguard.BuildOxBinary(t, repoPath("..", ".."))
+	oxBin := cachedOxBinary(t)
 	for _, scenario := range []string{"outside_repo", "uninitialized", "unauthenticated", "failed_checks"} {
 		modes := []string{"text", "json", "env_json"}
 		if scenario == "outside_repo" || scenario == "uninitialized" {

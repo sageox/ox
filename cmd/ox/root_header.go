@@ -57,12 +57,12 @@ func helpArtEnv(env loginArtEnv, base *config.Config, flags *pflag.FlagSet) logi
 	return env
 }
 
-// rootHeaderArtFor is rootHeaderArt for a given audience: only under the
-// `new_logo` brand rollout, only for a person at a color terminal (the same
-// rule as `ox login`: never a pipe, CI, an AI coworker, --json or NO_COLOR),
-// and only when the header still fits beside it in width columns.
+// rootHeaderArtFor is rootHeaderArt for a given audience: only for a person at
+// a color terminal (the same rule as `ox login`: never a pipe, CI, an AI
+// coworker, --json or NO_COLOR), and only when the header still fits beside it
+// in width columns.
 func rootHeaderArtFor(env loginArtEnv, width int) []string {
-	if !env.NewLogo || !env.allowed() {
+	if !env.allowed() {
 		return nil
 	}
 	art := ui.RenderMark()

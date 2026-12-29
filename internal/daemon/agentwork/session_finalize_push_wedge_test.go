@@ -281,6 +281,7 @@ func TestGitCommitAndPush_ReturnsPromptlyWhenContextCancelledMidPush(t *testing.
 // as a plain error — so #1145's pause never fired and 733 commit transactions a
 // day failed individually.
 func TestGitCommitAndPush_UnmergedIndexIsErrLedgerUnresolved(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}
@@ -399,6 +400,7 @@ func TestManager_LedgerWideBlockersPauseTheType(t *testing.T) {
 // WaitGroup saw, so shutdown (which waits only on the daemon's WaitGroup)
 // could finish — or time out — with a finalize still mid-push.
 func TestManager_StartWaitsForInFlightItemsOnStop(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name         string
 		grace        time.Duration

@@ -52,7 +52,7 @@ func TestAgentCommandsFindInstanceAcrossWorktrees(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: builds and runs a real ox binary")
 	}
-	oxBin := testguard.BuildOxBinary(t, filepath.Dir(filepath.Dir(packageDir)))
+	oxBin := cachedOxBinary(t)
 
 	for _, tc := range []struct {
 		name           string

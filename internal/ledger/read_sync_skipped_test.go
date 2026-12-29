@@ -24,6 +24,7 @@ import (
 // first failure exactly as they did, and a lone failure is reported exactly as
 // it was before the summary existed.
 func TestReadSyncLFSSkippedAccountsForEveryFailureWalkedPast(t *testing.T) {
+	t.Parallel()
 	const objects = 10
 	paths := make([]string, 0, objects)
 	contents := make(map[string][]byte, objects)
@@ -103,6 +104,7 @@ func TestReadSyncLFSSkippedAccountsForEveryFailureWalkedPast(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			refusedGrants, downloadStatus := map[string]bool{}, map[string]int{}
 			for _, path := range tc.refuseGrant {
 				refusedGrants[oids[path]] = true
@@ -146,9 +148,11 @@ func TestReadSyncLFSSkippedAccountsForEveryFailureWalkedPast(t *testing.T) {
 				require.True(t, ReadSync(context.Background(), f.opts).Ready)
 			}
 			refuse.Store(true)
+			files := make(map[string][]byte, len(paths))
 			for _, path := range paths {
-				commitReadLFSPointer(t, f, path, contents[oids[path]])
+				files[path] = contents[oids[path]]
 			}
+			commitReadLFSPointers(t, f, files)
 
 			result := ReadSync(context.Background(), f.opts)
 			require.False(t, result.Ready, "%+v", result)
@@ -197,6 +201,7 @@ func TestReadSyncLFSSkippedAccountsForEveryFailureWalkedPast(t *testing.T) {
 // into error_detail that error_detail never carried, changing the first
 // failure's report for consumers that read only that.
 func TestReadSkippedCountsEveryFailureAndTalliesTheReasonedOnes(t *testing.T) {
+	t.Parallel()
 	refused := func(path string) error {
 		return &readFailure{err: &lfs.HTTPError{StatusCode: http.StatusNotFound},
 			detail: ReadFailureDetail{Reason: "object_refused", Path: path, ServerCode: http.StatusNotFound}}
@@ -234,6 +239,7 @@ func TestReadSkippedCountsEveryFailureAndTalliesTheReasonedOnes(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var skips readSkips
 			for _, err := range tc.failures {
 				require.True(t, skips.skip(context.Background(), err))
@@ -257,6 +263,7 @@ func TestReadSkippedCountsEveryFailureAndTalliesTheReasonedOnes(t *testing.T) {
 // response and a committed pointer's oid line are arbitrary text, and the
 // summary carries up to several of them where error_detail carries one.
 func TestReadSkippedCarriesOnlyCanonicalIdentifiers(t *testing.T) {
+	t.Parallel()
 	canonical := lfs.ComputeOID(nil)
 	credential := "https://ox:" + readTestToken + "@ledger.invalid/repo.git?sig=" + readTestToken
 	var skips readSkips
@@ -286,6 +293,7 @@ func TestReadSkippedCarriesOnlyCanonicalIdentifiers(t *testing.T) {
 // summarizing those objects, so its class and its objects describe two
 // different failures.
 func TestReadSyncFailedReceiptDropsWhatHydrationWalkedPast(t *testing.T) {
+	t.Parallel()
 	var receipt atomic.Pointer[string]
 	f := newReadLFSFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		if !assert.True(t, strings.HasSuffix(r.URL.Path, "/batch"), "every object is refused before any download") {

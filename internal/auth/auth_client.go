@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/endpoint"
@@ -21,6 +22,16 @@ type AuthClient struct {
 	// with isolated AuthClients don't cross-contaminate.
 	knownEndpointsMu sync.Mutex
 	knownEndpoints   map[string]struct{}
+
+	// newTicker, when set, replaces time.NewTicker during device-flow polling
+	// so tests can verify requested intervals without waiting in wall-clock time.
+	newTicker func(d time.Duration) pollTicker
+}
+
+type pollTicker struct {
+	c     <-chan time.Time
+	reset func(time.Duration)
+	stop  func()
 }
 
 // NewAuthClient creates an AuthClient using the default config directory and endpoint.
@@ -49,7 +60,16 @@ func (c *AuthClient) WithEndpoint(ep string) *AuthClient {
 		configDir:      c.configDir,
 		endpoint:       strings.TrimSuffix(ep, "/"),
 		knownEndpoints: make(map[string]struct{}),
+		newTicker:      c.newTicker,
 	}
+}
+
+func (c *AuthClient) newPollTicker(d time.Duration) pollTicker {
+	if c.newTicker != nil {
+		return c.newTicker(d)
+	}
+	t := time.NewTicker(d)
+	return pollTicker{c: t.C, reset: t.Reset, stop: t.Stop}
 }
 
 // getConfigDir returns the effective config directory.

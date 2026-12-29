@@ -116,7 +116,11 @@ func TestStampProjectAuthor_Overrides(t *testing.T) {
 // Failure prevented: a config write that fails while ox clears or rewrites its
 // overrides is swallowed, or leaves a state the next call cannot finish.
 func TestStampAuthor_OverrideWriteFailuresAreReported(t *testing.T) {
+	t.Parallel()
 	oldAuthor := [2]string{"Old Rip", "agt_old@ai-coworker.invalid"}
+	templateDir := t.TempDir()
+	require.NoError(t, exec.Command("git", "-C", templateDir, "init", "--quiet").Run())
+	require.NoError(t, stampAuthor(templateDir, oldAuthor[0], oldAuthor[1], true))
 	for _, tc := range []struct {
 		name    string
 		person  bool      // a person replaces user.* after the first stamp
@@ -128,39 +132,44 @@ func TestStampAuthor_OverrideWriteFailuresAreReported(t *testing.T) {
 		{"replacing its own stamp", false, coworkerAuthor, true},
 		{"an empty name drops the name overrides", false, [2]string{"", coworkerAuthor[1]}, false},
 	} {
-		for failAt := 1; ; failAt++ {
-			dir := t.TempDir()
-			require.NoError(t, exec.Command("git", "-C", dir, "init", "--quiet").Run())
-			require.NoError(t, stampAuthor(dir, oldAuthor[0], oldAuthor[1], true))
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			baseDir := templateDir
 			if tc.person {
-				setLocalIdentity(t, dir, personAuthor, "")
+				baseDir = t.TempDir()
+				require.NoError(t, os.CopyFS(baseDir, os.DirFS(templateDir)))
+				setLocalIdentity(t, baseDir, personAuthor, "")
 			}
-			writes := 0
-			failConfigWrite = func() error {
-				if writes++; writes == failAt {
-					return errors.New("interrupted")
-				}
-				return nil
-			}
-			interrupted := stampAuthor(dir, tc.then[0], tc.then[1], !tc.project) != nil
-			failConfigWrite = nil
-			require.Equal(t, writes >= failAt, interrupted, "%s: a failed write at %d must be reported", tc.name, failAt)
-			require.NoError(t, stampAuthor(dir, tc.then[0], tc.then[1], !tc.project), "%s, interrupted at write %d", tc.name, failAt)
+			for failAt := 1; ; failAt++ {
+				dir := t.TempDir()
+				require.NoError(t, os.CopyFS(dir, os.DirFS(baseDir)))
+				writes := 0
+				failConfigWriteByRepo.Store(dir, func() error {
+					if writes++; writes == failAt {
+						return errors.New("interrupted")
+					}
+					return nil
+				})
+				interrupted := stampAuthor(dir, tc.then[0], tc.then[1], !tc.project) != nil
+				failConfigWriteByRepo.Delete(dir)
+				require.Equal(t, writes >= failAt, interrupted, "%s: a failed write at %d must be reported", tc.name, failAt)
+				require.NoError(t, stampAuthor(dir, tc.then[0], tc.then[1], !tc.project), "%s, interrupted at write %d", tc.name, failAt)
 
-			wantIdentity, wantOverrides := tc.then, tc.then
-			if tc.person {
-				wantIdentity, wantOverrides = personAuthor, [2]string{}
+				wantIdentity, wantOverrides := tc.then, tc.then
+				if tc.person {
+					wantIdentity, wantOverrides = personAuthor, [2]string{}
+				}
+				assert.Equal(t, wantIdentity, localIdentity(t, dir), "%s, interrupted at write %d", tc.name, failAt)
+				for _, key := range identityOverrideKeys {
+					v, err := readGitConfigLocal(dir, key)
+					require.NoError(t, err)
+					assert.Equal(t, overrideValue(key, wantOverrides[0], wantOverrides[1]), v, "%s: %s, interrupted at write %d", tc.name, key, failAt)
+				}
+				if !interrupted {
+					break // failAt is past the last write: every step has been interrupted
+				}
 			}
-			assert.Equal(t, wantIdentity, localIdentity(t, dir), "%s, interrupted at write %d", tc.name, failAt)
-			for _, key := range identityOverrideKeys {
-				v, err := readGitConfigLocal(dir, key)
-				require.NoError(t, err)
-				assert.Equal(t, overrideValue(key, wantOverrides[0], wantOverrides[1]), v, "%s: %s, interrupted at write %d", tc.name, key, failAt)
-			}
-			if !interrupted {
-				break // failAt is past the last write: every step has been interrupted
-			}
-		}
+		})
 	}
 }
 

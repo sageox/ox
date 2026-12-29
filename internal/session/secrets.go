@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/sageox/ox/internal/secretguard"
 )
@@ -17,6 +18,9 @@ type SecretPattern struct {
 	Pattern *regexp.Regexp   // compiled regex
 	Redact  string           // replacement text, e.g., "[REDACTED_AWS_KEY]"
 	Source  RedactRuleSource // origin: builtin, team, repo, or user (zero = builtin)
+	// SecretGroup selects the capture to replace, preserving surrounding context.
+	// Zero (or an invalid group) replaces the whole match.
+	SecretGroup int
 	// SkipIf lists substrings that, if present in a match, suppress redaction.
 	// Used to whitelist already-masked or known-safe shapes (e.g. ":x-oauth-basic@"
 	// for GitHub-style URLs, ":****@" for already-masked URLs) without writing
@@ -348,12 +352,13 @@ func DefaultPatterns() []SecretPattern {
 			Keywords: []string{"export"},
 		},
 
-		// Connection strings with embedded credentials (DB protocols)
+		// Connection strings with embedded credentials (DB protocols).
+		// Apostrophes and commas in usernames may occur in the same run.
 		{
 			Name:     "connection_string",
-			Pattern:  regexp.MustCompile(`(?i)(mongodb\+srv|mongodb|postgres|postgresql|mysql|redis|amqp|mssql):\/\/(?:[^:/?#\s"\\',]|'+[^:/?#\s"\\',]|,+[^:/?#\s"\\',]|\\[^\s"nrt/?#,])*[',]*:(?:(?:[^@\r\n\\]|\\[^\r\n])+\\?|\\)@[^\s'"]+`),
+			Pattern:  connectionStringRawPattern,
 			Redact:   "[REDACTED_CONNECTION_STRING]",
-			Keywords: []string{"mongodb", "postgres", "mysql", "redis", "amqp", "mssql"},
+			Keywords: connectionStringKeywords,
 		},
 
 		// HTTP(S) URLs with embedded userinfo (PAT in clone URL, etc.)
@@ -512,6 +517,180 @@ func matchSkipped(match string, skipIf []string) bool {
 	return false
 }
 
+// redactionSpans shares capture selection across additive and guarded rendering.
+// SkipIf still tests the whole match, including any surrounding context.
+func (p *SecretPattern) redactionSpans(input string) [][]int {
+	group := p.SecretGroup
+	var matches [][]int
+	if group > 0 && group <= p.Pattern.NumSubexp() {
+		matches = p.Pattern.FindAllStringSubmatchIndex(input, -1)
+	} else {
+		group = 0
+		matches = p.findAllStringIndex(input)
+	}
+	spans := matches[:0]
+	for _, match := range matches {
+		if matchSkipped(input[match[0]:match[1]], p.SkipIf) {
+			continue
+		}
+		span := match[2*group : 2*group+2]
+		if span[0] < 0 || group > 0 && span[0] == span[1] {
+			continue
+		}
+		spans = append(spans, span)
+	}
+	return spans
+}
+
+func (p *SecretPattern) redact(input string) (string, []RedactionResult) {
+	spans := p.redactionSpans(input)
+	if len(spans) == 0 {
+		return input, nil
+	}
+	var output strings.Builder
+	results := make([]RedactionResult, 0, len(spans))
+	previous := 0
+	for _, span := range spans {
+		output.WriteString(input[previous:span[0]])
+		output.WriteString(p.Redact)
+		results = append(results, RedactionResult{PatternName: p.Name, Original: input[span[0]:span[1]], Position: span[0]})
+		previous = span[1]
+	}
+	output.WriteString(input[previous:])
+	return output.String(), results
+}
+
+var connectionStringKeywords = []string{"mongodb", "postgres", "mysql", "redis", "amqp", "mssql"}
+
+// connectionStringRawPattern matches connection strings in text as captured.
+var connectionStringRawPattern = regexp.MustCompile(`(?i)(mongodb\+srv|mongodb|postgres|postgresql|mysql|redis|amqp|mssql):\/\/(?:[^:/?#\s"\\',]|[',]+[^:/?#\s"\\',]|\\[^\s"nrt/?#,])*[',]*:(?:(?:[^@\r\n\\]|\\[^\r\n])+\\?|\\)@[^\s'"]+`)
+
+// connectionStringDecodedPattern matches connection strings inside already
+// JSON-decoded text, where JSON \n/\r/\t escapes have become whitespace bytes.
+// A literal backslash before n, r, or t there is part of the value (such as a
+// domain-qualified username like CORP\nathan, CORP\root, or CORP\thomas).
+var connectionStringDecodedPattern = regexp.MustCompile(`(?i)(mongodb\+srv|mongodb|postgres|postgresql|mysql|redis|amqp|mssql):\/\/(?:[^:/?#\s"\\',]|[',]+[^:/?#\s"\\',]|\\[^\s"/?#,])*[',]*:(?:(?:[^@\r\n\\]|\\[^\r\n])+\\?|\\)@[^\s'"]+`)
+
+// findAllStringIndex keeps connection-string matches inside independently
+// decoded JSON strings (keys included), including JSON embedded in tool output.
+// Other patterns retain their existing whole-text matching behavior.
+func (p SecretPattern) findAllStringIndex(input string) [][]int {
+	if p.Name != "connection_string" {
+		return p.Pattern.FindAllStringIndex(input, -1)
+	}
+	return p.connectionStringMatches(input, 0)
+}
+
+func (p SecretPattern) connectionStringMatches(input string, depth int) [][]int {
+	return jsonStringMatches(input, depth, func(text string, depth int) [][]int {
+		if depth == 0 {
+			return overlappingMatches(p.Pattern, text)
+		}
+		return overlappingMatches(connectionStringDecodedPattern, text)
+	})
+}
+
+var connectionStringScheme = regexp.MustCompile(`(?i)(?:mongodb\+srv|mongodb|postgres|postgresql|mysql|redis|amqp|mssql):`)
+
+// overlappingMatches finds overlapping URIs too: a host/path match may have
+// consumed a comma and the next URI's scheme before stopping at its apostrophe.
+// It merges their spans so neither credential can survive replacement.
+func overlappingMatches(pattern *regexp.Regexp, input string) [][]int {
+	var matches [][]int
+	for offset := 0; offset < len(input); {
+		span := pattern.FindStringIndex(input[offset:])
+		if span == nil {
+			break
+		}
+		span[0], span[1] = span[0]+offset, span[1]+offset
+		if n := len(matches); n > 0 && span[0] < matches[n-1][1] {
+			matches[n-1][1] = max(matches[n-1][1], span[1])
+		} else {
+			matches = append(matches, span)
+		}
+		if span[1] == len(input) {
+			break
+		}
+		// Every URI that starts before the match's first "@" ends where this match
+		// ends, except the last one: its username may contain that "@". Skipping
+		// to it keeps a line of many URIs linear.
+		offset = span[0] + 1
+		if at := strings.IndexByte(input[offset:], '@'); at >= 0 {
+			if schemes := connectionStringScheme.FindAllStringIndex(input[offset:offset+at], -1); len(schemes) > 0 {
+				offset += schemes[len(schemes)-1][0]
+			}
+		}
+	}
+	return matches
+}
+
+// jsonStringMatches runs find on input, or on every decoded string (keys
+// included) when input is JSON, and returns the spans in input's own offsets.
+func jsonStringMatches(input string, depth int, find func(text string, depth int) [][]int) [][]int {
+	if depth > 64 {
+		// The mandatory guard refuses content beyond its JSON nesting limit.
+		return nil
+	}
+	if !json.Valid([]byte(input)) {
+		return find(input, depth)
+	}
+
+	var matches [][]int
+	dec := json.NewDecoder(strings.NewReader(input))
+	dec.UseNumber()
+	for {
+		start := int(dec.InputOffset())
+		token, err := dec.Token()
+		if err != nil {
+			return matches
+		}
+		text, ok := token.(string)
+		if !ok {
+			continue
+		}
+		end := int(dec.InputOffset())
+		start += strings.IndexByte(input[start:end], '"')
+		spans := jsonStringMatches(text, depth+1, find)
+		if len(spans) == 0 {
+			continue
+		}
+		offsets := jsonStringOffsets(input[start:end], text)
+		for _, span := range spans {
+			matches = append(matches, []int{start + offsets[span[0]], start + offsets[span[1]]})
+		}
+	}
+}
+
+// jsonStringOffsets maps decoded rune boundaries back to the original JSON
+// string token. This preserves framing, whitespace and unrelated text without
+// reserializing JSON, even with Unicode escapes or several encoding layers.
+func jsonStringOffsets(quoted, decoded string) []int {
+	offsets := make([]int, len(decoded))
+	for raw, pos := 1, 0; pos < len(decoded); {
+		offsets[pos] = raw
+		_, size := utf8.DecodeRuneInString(decoded[pos:])
+		_, width := utf8.DecodeRuneInString(quoted[raw:])
+		if quoted[raw] == '\\' {
+			width = 2
+			if quoted[raw+1] == 'u' {
+				width = 6
+				if size == 4 { // a UTF-16 surrogate pair
+					width = 12
+				}
+			}
+		}
+		raw, pos = raw+width, pos+size
+	}
+	return append(offsets, len(quoted)-1)
+}
+
+func (p SecretPattern) matchString(input string) bool {
+	if p.Name != "connection_string" {
+		return p.Pattern.MatchString(input)
+	}
+	return len(p.findAllStringIndex(input)) > 0
+}
+
 // RedactPrompt scans and redacts secrets from a free-form user prompt
 // string before it is transmitted off-machine. Returns the redacted text
 // and the count of distinct patterns that matched (suitable for
@@ -542,6 +721,7 @@ func (r *Redactor) RedactString(input string) (output string, found []string) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
+	tails := connectionStringTails(input)
 	guarded, foundMap, _ := r.guardWithLegacy(input, nil)
 	output = guarded
 	var additive map[string]bool
@@ -555,6 +735,11 @@ func (r *Redactor) RedactString(input string) (output string, found []string) {
 	output, mandatory = secretguard.RedactText(output)
 	for _, name := range mandatory {
 		foundMap[name] = true
+	}
+	var rest []RedactionResult
+	output, rest = redactConnectionStringRest(output, tails)
+	for _, result := range rest {
+		foundMap[result.PatternName] = true
 	}
 
 	// convert map to slice
@@ -580,15 +765,9 @@ func (r *Redactor) redactPatterns(input string) (string, map[string]bool) {
 			continue
 		}
 
-		matched := false
-		output = p.Pattern.ReplaceAllStringFunc(output, func(match string) string {
-			if matchSkipped(match, p.SkipIf) {
-				return match
-			}
-			matched = true
-			return p.Redact
-		})
-		if matched {
+		var results []RedactionResult
+		output, results = p.redact(output)
+		if len(results) > 0 {
 			foundMap[p.Name] = true
 		}
 	}
@@ -603,6 +782,7 @@ func (r *Redactor) RedactStringWithDetails(input string) (output string, results
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
+	tails := connectionStringTails(input)
 	output, _, results = r.guardWithLegacy(input, nil)
 
 	lowerInput := strings.ToLower(output)
@@ -615,26 +795,9 @@ func (r *Redactor) RedactStringWithDetails(input string) (output string, results
 			continue
 		}
 
-		// find all matches with positions; record only those not skipped
-		matches := p.Pattern.FindAllStringIndex(output, -1)
-		for _, match := range matches {
-			matched := output[match[0]:match[1]]
-			if matchSkipped(matched, p.SkipIf) {
-				continue
-			}
-			results = append(results, RedactionResult{
-				PatternName: p.Name,
-				Original:    matched,
-				Position:    match[0],
-			})
-		}
-
-		output = p.Pattern.ReplaceAllStringFunc(output, func(match string) string {
-			if matchSkipped(match, p.SkipIf) {
-				return match
-			}
-			return p.Redact
-		})
+		var additive []RedactionResult
+		output, additive = p.redact(output)
+		results = append(results, additive...)
 	}
 
 	var mandatory []string
@@ -642,7 +805,8 @@ func (r *Redactor) RedactStringWithDetails(input string) (output string, results
 	for _, name := range mandatory {
 		results = append(results, RedactionResult{PatternName: name})
 	}
-	return output, results
+	output, rest := redactConnectionStringRest(output, tails)
+	return output, append(results, rest...)
 }
 
 // RedactEntry redacts secrets from an Entry's Content, ToolInput and ToolOutput.
@@ -742,20 +906,20 @@ func (r *Redactor) ContainsSecrets(input string) bool {
 			continue
 		}
 		if len(p.SkipIf) == 0 {
-			if p.Pattern.MatchString(input) {
+			if p.matchString(input) {
 				return true
 			}
 			continue
 		}
 		// honor SkipIf: a match that contains a skip substring doesn't count
-		for _, m := range p.Pattern.FindAllString(input, -1) {
-			if !matchSkipped(m, p.SkipIf) {
+		for _, span := range p.findAllStringIndex(input) {
+			if !matchSkipped(input[span[0]:span[1]], p.SkipIf) {
 				return true
 			}
 		}
 	}
 
-	return false
+	return len(escapedConnectionStrings(input)) > 0
 }
 
 // ScanForSecrets returns pattern names of all secrets found without redacting.
@@ -781,17 +945,20 @@ func (r *Redactor) ScanForSecrets(input string) []string {
 			continue
 		}
 		if len(p.SkipIf) == 0 {
-			if p.Pattern.MatchString(input) {
+			if p.matchString(input) {
 				found = append(found, p.Name)
 			}
 			continue
 		}
-		for _, m := range p.Pattern.FindAllString(input, -1) {
-			if !matchSkipped(m, p.SkipIf) {
+		for _, span := range p.findAllStringIndex(input) {
+			if !matchSkipped(input[span[0]:span[1]], p.SkipIf) {
 				found = append(found, p.Name)
 				break
 			}
 		}
+	}
+	if !slices.Contains(found, "connection_string") && len(escapedConnectionStrings(input)) > 0 {
+		found = append(found, "connection_string")
 	}
 
 	return found
@@ -837,20 +1004,44 @@ func generatePlaceholder(index int) string {
 // Useful for redacting raw JSON entries before storage.
 // Returns true if any secrets were found and redacted.
 func (r *Redactor) RedactMap(data map[string]any) bool {
+	return r.redactMapWithScope(data, scopeLine)
+}
+
+// RedactSummaryMap redacts secrets from a decoded summary.json object while
+// preserving known SummarizeResponse schema keys at every nesting level.
+func (r *Redactor) RedactSummaryMap(data map[string]any) bool {
+	return r.redactMapWithScope(data, summarySchemaScope)
+}
+
+func (r *Redactor) redactMapWithScope(data map[string]any, scope shapeScope) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	// One full mandatory scan per serialized object retains sibling context and
 	// avoids running the upstream catalog again for every already-scanned leaf.
-	changed := r.redactStructuredMapWithLegacy(data)
-	additiveChanged := r.redactMapPatterns(data, scopeLine)
+	var tails []string
+	mapStrings(data, func(text string) string {
+		tails = append(tails, connectionStringTails(text)...)
+		return text
+	})
+	changed := r.redactStructuredMapWithLegacy(data, scope)
+	additiveChanged := r.redactMapPatterns(data, scope)
 	finalChanged := redactStructuredMap(data)
-	return changed || additiveChanged || finalChanged
+	restChanged := false
+	mapStrings(data, func(text string) string {
+		out, rest := redactConnectionStringRest(text, tails)
+		restChanged = restChanged || out != text || len(rest) > 0
+		return out
+	})
+	if restChanged {
+		redactStructuredMap(data)
+	}
+	return changed || additiveChanged || finalChanged || restChanged
 }
 
 // redactMapPatterns applies every rule to values, and to keys outside the
-// line's shape. Keys go in sorted order (as the line is written), so two keys
+// document's shape. Keys go in sorted order (as the line is written), so two keys
 // redacted to one name are numbered the same way every time.
-func (r *Redactor) redactMapPatterns(value any, scope keyScope) bool {
+func (r *Redactor) redactMapPatterns(value any, scope shapeScope) bool {
 	changed := false
 	switch data := value.(type) {
 	case map[string]any:
@@ -867,7 +1058,9 @@ func (r *Redactor) redactMapPatterns(value any, scope keyScope) bool {
 			if scope.keeps(key) {
 				continue
 			}
-			if renamed, found := r.redactPatterns(key); len(found) > 0 {
+			renamed, found := r.redactPatterns(key)
+			renamed, escaped := redactEscapedConnectionStrings(renamed)
+			if len(found) > 0 || len(escaped) > 0 {
 				val := data[key]
 				delete(data, key)
 				data[secretguard.FreeKey(data, renamed)] = val
@@ -968,8 +1161,8 @@ func (r *Redactor) guardWithLegacy(input string, keys [][2]int) (string, map[str
 		if pattern.Pattern == nil || !pattern.MatchesKeyword(lower) || !secretguard.IsFixedRedactionMarker(pattern.Redact) {
 			continue
 		}
-		for _, span := range pattern.Pattern.FindAllStringIndex(input, -1) {
-			if span[0] == span[1] || matchSkipped(input[span[0]:span[1]], pattern.SkipIf) || overlapsAny(span, keys) {
+		for _, span := range pattern.redactionSpans(input) {
+			if span[0] == span[1] || overlapsAny(span, keys) {
 				continue
 			}
 			overlap := false
@@ -1001,12 +1194,12 @@ func (r *Redactor) guardWithLegacy(input string, keys [][2]int) (string, map[str
 	}
 	return output, found, details
 }
-func (r *Redactor) redactStructuredMapWithLegacy(data map[string]any) bool {
+func (r *Redactor) redactStructuredMapWithLegacy(data map[string]any, scope shapeScope) bool {
 	encoded, err := json.Marshal(data)
 	if err != nil {
 		return false
 	}
-	out, _, _ := r.guardWithLegacy(string(encoded), shapeKeySpans(string(encoded)))
+	out, _, _ := r.guardWithLegacy(string(encoded), shapeKeySpansWithScope(string(encoded), scope))
 	if out == string(encoded) {
 		return false
 	}

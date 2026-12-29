@@ -8,6 +8,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 
 	"github.com/sageox/ox/internal/fileutil"
 
@@ -313,34 +314,33 @@ func TestCheckSkillsInventoryDrift_ReportsPreservedConflicts(t *testing.T) {
 // 30-minute tick must never fight `ox doctor` or a session start. The loser
 // reports that it skipped, and the next tick retries.
 func TestCheckSkillsInventoryDrift_StandsDownWhenAnotherProcessHoldsTheLock(t *testing.T) {
-	if testing.Short() {
-		t.Skip("short: waits on a held reconcile lock")
-	}
-	root := driftRepo(t)
-	seedSelectedRepo(t, root, version.Version)
-	if err := os.RemoveAll(filepath.Join(root, ".claude", "skills")); err != nil {
-		t.Fatalf("simulate drift: %v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		root := driftRepo(t)
+		seedSelectedRepo(t, root, version.Version)
+		if err := os.RemoveAll(filepath.Join(root, ".claude", "skills")); err != nil {
+			t.Fatalf("simulate drift: %v", err)
+		}
 
-	held := make(chan struct{})
-	release := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = fileutil.WithFileLock(context.Background(), skillmanager.LockPath(root), func() error {
-			close(held)
-			<-release
-			return nil
-		})
-	}()
-	<-held
-	defer func() { close(release); <-done }()
+		held := make(chan struct{})
+		release := make(chan struct{})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = fileutil.WithFileLock(context.Background(), skillmanager.LockPath(root), func() error {
+				close(held)
+				<-release
+				return nil
+			})
+		}()
+		<-held
+		defer func() { close(release); <-done }()
 
-	res := checkSkillsInventoryDrift(context.Background(), root)
+		res := checkSkillsInventoryDrift(context.Background(), root)
 
-	if res.Status == StatusFixed {
-		t.Error("the daemon applied while another process held the reconcile lock")
-	}
+		if res.Status == StatusFixed {
+			t.Error("the daemon applied while another process held the reconcile lock")
+		}
+	})
 }
 
 // TestCheckSkillsInventoryDrift_ReportsTheApplyLockDistinctly.

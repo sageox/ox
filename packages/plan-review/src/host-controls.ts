@@ -1083,7 +1083,7 @@ export function mountHostControls(port: HostPort, opts: HostControlsOptions): Ho
         else setReview(!on);
         break;
       case 'pointer':
-        if (presence) presence.pointer(m.at, m.x !== undefined && m.y !== undefined ? { x: m.x, y: m.y } : null);
+        if (presence) presence.pointer(m.at, m.x !== undefined && m.y !== undefined ? { x: m.x, y: m.y } : null, m.t !== undefined ? { t: m.t, trail: m.trail || [] } : null);
         break;
       case 'located':
         if (presence) presence.located(m.points);

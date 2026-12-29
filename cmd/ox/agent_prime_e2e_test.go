@@ -531,13 +531,40 @@ func TestRunAgentPrime_MurmurOptOut(t *testing.T) {
 	assert.Contains(t, prime("text", "true"), "Murmuring is MANUAL")
 }
 
+func TestAntigravityPrimeWithInheritedClaudeSession(t *testing.T) {
+	root := primeLedgerFixture(t)
+	isolateAgentDetection(t)
+	isolateSessionMarkerDir(t)
+	t.Setenv("SAGEOX_AGENT_ID", "")
+	t.Setenv("CLAUDECODE", "1")
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "old-claude-session")
+	t.Setenv("AI_AGENT", "claude-code_2-1-339_agent")
+	t.Setenv("AGENT_ENV", "antigravity")
+	t.Setenv("ANTIGRAVITY_AGENT", "1")
+	const conversation = "7d6839f2-51fc-40e4-b601-2eeb61a65364"
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", conversation)
+
+	// The hook forwards normalized stdin to prime without an explicit --agent.
+	primeWithHookAs(t, "", conversation, "startup")
+	id, _ := nativeSessionAgentID(t, conversation)
+	state, err := session.LoadRecordingStateForAgent(root, id)
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	assert.Equal(t, "antigravity", state.AdapterName)
+	assert.Equal(t, conversation, state.AgentSessionID)
+}
+
 // Conductor can launch Codex with Claude's session environment still set.
 // Even a complete project hooks file does not mean this client runs hooks.
 func TestConductorCodexPrimeWithInheritedClaudeSession(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses ps to identify the calling process")
 	}
-	bin := buildCodexCaptureAdapter(t)
+	if testing.Short() {
+		t.Skip("short: builds and invokes the real Codex adapter")
+	}
+	adapterDir := cachedAdapterDir(t, "codex")
 	root := primeLedgerFixture(t)
 	isolateAgentDetection(t)
 	isolateSessionMarkerDir(t)
@@ -549,7 +576,7 @@ func TestConductorCodexPrimeWithInheritedClaudeSession(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "old-claude-session")
 	t.Setenv("CODEX_THREAD_ID", "codex-test-session")
 	t.Setenv("CODEX_HOME", filepath.Join(os.Getenv("HOME"), ".codex"))
-	t.Setenv("OX_ADAPTER_PATH", filepath.Dir(bin))
+	t.Setenv("OX_ADAPTER_PATH", adapterDir)
 	adapters.Unregister("codex")
 	t.Cleanup(func() { adapters.Unregister("codex") })
 	require.NoError(t, installCodexHooks(false))
@@ -560,8 +587,8 @@ func TestConductorCodexPrimeWithInheritedClaudeSession(t *testing.T) {
 	}))
 
 	// Simulate the nearest AI coworker process in either nesting order.
-	ps := filepath.Join(filepath.Dir(bin), "ps")
-	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ps := filepath.Join(adapterDir, "ps")
+	t.Setenv("PATH", adapterDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	require.NoError(t, os.WriteFile(ps, []byte("#!/bin/sh\necho codex-x86_64-unknown-linux-musl\n"), 0o755))
 	require.Equal(t, "codex", string(currentSessionAgent().Type()))
 	require.NoError(t, os.WriteFile(ps, []byte("#!/bin/sh\necho codex\n"), 0o755))
@@ -628,4 +655,7 @@ func TestConductorCodexPrimeWithInheritedClaudeSession(t *testing.T) {
 	for range 5 {
 		assert.Equal(t, "OxOld1", resolveImplicitAgentID())
 	}
+	// Claude can inherit the parent's host name as well as its thread ID.
+	t.Setenv("AGENT_ENV", "codex")
+	assert.Equal(t, "OxOld1", resolveImplicitAgentID())
 }

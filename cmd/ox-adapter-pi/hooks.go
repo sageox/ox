@@ -68,8 +68,13 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 	}
 
 	agentsPath := resolveAgentsMDPath(p.RepoRoot)
+	root, err := os.OpenRoot(filepath.Dir(agentsPath))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
 
-	existing, err := os.ReadFile(agentsPath)
+	existing, err := root.ReadFile("AGENTS.md")
 	if err != nil && !os.IsNotExist(err) {
 		return nil, fmt.Errorf("failed to read AGENTS.md: %w", err)
 	}
@@ -91,7 +96,7 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 		newContent = strings.TrimRight(content, "\n") + "\n\n" + piPrimeBlock + "\n"
 	}
 
-	if err := fileutil.AtomicWriteBytes(agentsPath, []byte(newContent), 0644); err != nil {
+	if err := fileutil.AtomicWriteBytesInRoot(root, "AGENTS.md", []byte(newContent), 0644); err != nil {
 		return nil, fmt.Errorf("failed to write AGENTS.md: %w", err)
 	}
 
@@ -110,7 +115,12 @@ func handleCheckHooks(p adapterprotocol.HookParams) (*adapterprotocol.CheckHooks
 	}
 
 	agentsPath := resolveAgentsMDPath(p.RepoRoot)
-	data, err := os.ReadFile(agentsPath)
+	root, err := os.OpenRoot(filepath.Dir(agentsPath))
+	if err != nil {
+		return &adapterprotocol.CheckHooksResponse{Installed: false, Scope: p.Scope}, nil
+	}
+	defer root.Close()
+	data, err := root.ReadFile("AGENTS.md")
 	if err != nil {
 		return &adapterprotocol.CheckHooksResponse{
 			Installed: false,
@@ -132,7 +142,12 @@ func handleUninstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.Uninst
 	}
 
 	agentsPath := resolveAgentsMDPath(p.RepoRoot)
-	data, err := os.ReadFile(agentsPath)
+	root, err := os.OpenRoot(filepath.Dir(agentsPath))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	data, err := root.ReadFile("AGENTS.md")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return &adapterprotocol.UninstallHooksResponse{Uninstalled: true}, nil
@@ -155,11 +170,11 @@ func handleUninstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.Uninst
 	}
 
 	if strings.TrimSpace(cleaned) == "" {
-		if err := os.Remove(agentsPath); err != nil {
+		if err := root.Remove("AGENTS.md"); err != nil {
 			return nil, fmt.Errorf("failed to remove empty AGENTS.md: %w", err)
 		}
 	} else {
-		if err := fileutil.AtomicWriteBytes(agentsPath, []byte(cleaned), 0644); err != nil {
+		if err := fileutil.AtomicWriteBytesInRoot(root, "AGENTS.md", []byte(cleaned), 0644); err != nil {
 			return nil, fmt.Errorf("failed to write AGENTS.md: %w", err)
 		}
 	}

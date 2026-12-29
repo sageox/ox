@@ -18,6 +18,7 @@ import (
 )
 
 func TestBuildPrompt(t *testing.T) {
+	t.Parallel()
 	handler := NewSessionFinalizeHandler(slog.Default())
 
 	ledgerPath := createTestSession(t, "2026-01-06T14-32-testuser-OxABCD", nil)
@@ -68,6 +69,7 @@ func TestBuildPrompt(t *testing.T) {
 }
 
 func TestProcessResult(t *testing.T) {
+	t.Parallel()
 	handler := NewSessionFinalizeHandler(slog.Default())
 	handler.skipGit = true // no git repo in tests
 
@@ -154,6 +156,7 @@ func TestProcessResult(t *testing.T) {
 // regression silently shipped to ledgers; post-this-test, CI catches
 // it.
 func TestFinalize_ValidationFailure_LeavesUserVisibleFieldsEmpty(t *testing.T) {
+	t.Parallel()
 	handler := NewSessionFinalizeHandler(slog.Default())
 	handler.skipGit = true
 	handler.skipLFS = true
@@ -232,6 +235,7 @@ func TestFinalize_ValidationFailure_LeavesUserVisibleFieldsEmpty(t *testing.T) {
 // stubs forever instead of settling into a terminal unrecoverable state
 // that ops/doctor can surface clearly.
 func TestProcessResult_FailureStubsCapAtMaxAttempts(t *testing.T) {
+	t.Parallel()
 	handler := NewSessionFinalizeHandler(slog.Default())
 	handler.skipGit = true
 	handler.skipLFS = true
@@ -288,6 +292,7 @@ func TestProcessResult_FailureStubsCapAtMaxAttempts(t *testing.T) {
 // future regression that produced a single failure stub would
 // immediately flip it to unrecoverable.
 func TestProcessResult_SuccessResetsAttemptCounter(t *testing.T) {
+	t.Parallel()
 	handler := NewSessionFinalizeHandler(slog.Default())
 	handler.skipGit = true
 	handler.skipLFS = true
@@ -327,6 +332,7 @@ func TestProcessResult_SuccessResetsAttemptCounter(t *testing.T) {
 }
 
 func TestProcessResult_UnparsableJSON(t *testing.T) {
+	t.Parallel()
 	handler := NewSessionFinalizeHandler(slog.Default())
 	handler.skipGit = true
 
@@ -412,6 +418,7 @@ func TestProcessResult_UnparsableJSON(t *testing.T) {
 }
 
 func TestProcessResult_WithRealGitRepo(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -421,7 +428,7 @@ func TestProcessResult_WithRealGitRepo(t *testing.T) {
 	rawPath := filepath.Join(sessionDir, "raw.jsonl")
 
 	handler := NewSessionFinalizeHandler(slog.Default())
-	enableLocalFinalizeLFS(t, handler, ledgerPath)
+	enableParallelLocalFinalizeLFS(t, handler, ledgerPath)
 	// skipGit=false — exercises real upload, pointer preparation, and commit
 
 	llmOutput := `{"title":"Git Test","summary":"Testing git commit path.","key_actions":["tested git"],"outcome":"success","topics_found":["git"],"quality_score":0.9}`
@@ -460,6 +467,7 @@ func TestProcessResult_WithRealGitRepo(t *testing.T) {
 }
 
 func TestParseSummaryJSON(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		input   string
@@ -513,6 +521,7 @@ func TestParseSummaryJSON(t *testing.T) {
 }
 
 func TestProcessResult_QualityScoreDiscard(t *testing.T) {
+	t.Parallel()
 	// Discard-by-deletion only applies to sessions in a recording cache —
 	// git-tracked ledger sessions are finalized in place instead (see
 	// TestProcessResult_SkipOnLedger_FinalizesInPlace). Stage the session
@@ -570,6 +579,7 @@ func TestProcessResult_QualityScoreDiscard(t *testing.T) {
 // erases shared history). Instead it finalizes in place: skip summary
 // written, meta.json marked ok, .needs-summary marker cleared.
 func TestProcessResult_SkipOnLedger_FinalizesInPlace(t *testing.T) {
+	t.Parallel()
 	ledgerPath := createTestSession(t, "2026-05-12T05-59-ajit-OxSKIP", nil)
 	sessionDir := filepath.Join(ledgerPath, "sessions", "2026-05-12T05-59-ajit-OxSKIP")
 
@@ -633,6 +643,7 @@ func TestProcessResult_SkipOnLedger_FinalizesInPlace(t *testing.T) {
 // an empty title in summary.json would re-trigger shouldRetryEmptySummary
 // detection and restart the loop the in-place finalize exists to end.
 func TestProcessResult_SkipTitleDefault(t *testing.T) {
+	t.Parallel()
 	ledgerPath := createTestSession(t, "2026-05-12T06-00-ajit-OxSKP2", nil)
 	sessionDir := filepath.Join(ledgerPath, "sessions", "2026-05-12T06-00-ajit-OxSKP2")
 
@@ -670,6 +681,7 @@ func TestProcessResult_SkipTitleDefault(t *testing.T) {
 // never discarded as though it had a real quality_score of 0. Guards against
 // a future refactor sending validation-failures through the discard gate.
 func TestProcessResult_ValidationFailure_UploadsFallbackStub(t *testing.T) {
+	t.Parallel()
 	ledgerPath := createTestSession(t, "test-valfail", nil)
 	sessionDir := filepath.Join(ledgerPath, "sessions", "test-valfail")
 
@@ -713,6 +725,7 @@ func TestProcessResult_ValidationFailure_UploadsFallbackStub(t *testing.T) {
 // as QualityUpload, causing empty "No Activity Recorded" sessions to reach the
 // team ledger.
 func TestProcessResult_EmptySessionLLMScoreZero_Discarded(t *testing.T) {
+	t.Parallel()
 	// The leak this guards (#525) happens on the cache→ledger upload path —
 	// discard-by-deletion applies to recording-cache sessions. Git-tracked
 	// ledger sessions are finalized in place instead (see
@@ -768,6 +781,7 @@ func TestProcessResult_EmptySessionLLMScoreZero_Discarded(t *testing.T) {
 // autofix leaves an uncommitted meta.json edit, and a teammate's later summary
 // of the same session wedges those clones' Ledger sync.
 func TestProcessResult_RoutineWorkWritesTitle(t *testing.T) {
+	t.Parallel()
 	ledgerPath := createTestSession(t, "test-local", nil)
 	sessionDir := filepath.Join(ledgerPath, "sessions", "test-local")
 
@@ -809,6 +823,7 @@ func TestProcessResult_RoutineWorkWritesTitle(t *testing.T) {
 }
 
 func TestProcessResult_QualityScoreAboveDiscard(t *testing.T) {
+	t.Parallel()
 	ledgerPath := createTestSession(t, "test-upload", nil)
 	sessionDir := filepath.Join(ledgerPath, "sessions", "test-upload")
 
@@ -851,6 +866,7 @@ func TestProcessResult_QualityScoreAboveDiscard(t *testing.T) {
 }
 
 func TestProcessResult_WritesMetaJSON(t *testing.T) {
+	t.Parallel()
 	handler := NewSessionFinalizeHandlerForTest(slog.Default())
 
 	sessionName := "2026-01-10T09-30-testuser-OxMETA"
@@ -913,6 +929,7 @@ func TestProcessResult_WritesMetaJSON(t *testing.T) {
 }
 
 func TestProcessResult_MetaJSON_NoLFS_EmptyFiles(t *testing.T) {
+	t.Parallel()
 	handler := NewSessionFinalizeHandlerForTest(slog.Default())
 
 	sessionName := "2026-01-10T10-00-testuser-OxNOLF"
@@ -951,6 +968,7 @@ func TestProcessResult_MetaJSON_NoLFS_EmptyFiles(t *testing.T) {
 }
 
 func TestProcessResult_ExtractsMetadataFromHeader(t *testing.T) {
+	t.Parallel()
 	handler := NewSessionFinalizeHandlerForTest(slog.Default())
 
 	sessionName := "2026-01-10T10-30-alice-OxHDR1"
@@ -1014,6 +1032,7 @@ func TestProcessResult_ExtractsMetadataFromHeader(t *testing.T) {
 // The test would fail if the pipeline called WriteSessionMeta (with fileRefs)
 // instead of WriteSessionMetaOnly followed by a post-push WritePointerFiles.
 func TestProcessResult_ContentFilesNotPointers_AfterFinalization(t *testing.T) {
+	t.Parallel()
 	handler := NewSessionFinalizeHandlerForTest(slog.Default()) // skipGit=true, skipLFS=true
 
 	sessionName := "2026-01-15T12-00-testuser-OxPTR1"

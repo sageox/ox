@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -99,6 +100,33 @@ func AppDataDirs(home string) []string {
 		dirs = append(dirs, filepath.Join(home, filepath.FromSlash(rel)))
 	}
 	return dedupePaths(dirs)
+}
+
+// CLISettingsPath returns the Antigravity CLI's (agy) user-wide settings.json,
+// the only file agy reads its statusLine from. When $ANTIGRAVITY_APP_DATA_DIR
+// is set to an absolute path, that directory is the store, as in AppDataDirs.
+// It returns "" when neither the override nor home is available.
+func CLISettingsPath(home string) string {
+	if dir := CLIAppDataDir(home); dir != "" {
+		return filepath.Join(dir, "settings.json")
+	}
+	return ""
+}
+
+// CLIAppDataDir returns the Antigravity CLI's app data directory, honoring
+// $ANTIGRAVITY_APP_DATA_DIR as AppDataDirs does. It returns "" when neither the
+// override nor home is available.
+func CLIAppDataDir(home string) string {
+	if override := strings.TrimSpace(os.Getenv("ANTIGRAVITY_APP_DATA_DIR")); override != "" {
+		expanded := expandHome(override, home)
+		if filepath.IsAbs(expanded) {
+			return filepath.Clean(expanded)
+		}
+	}
+	if home == "" {
+		return ""
+	}
+	return filepath.Join(home, filepath.FromSlash(defaultRelativeAppDataDirs[0]))
 }
 
 // BrainRoots returns the brain directories corresponding to AppDataDirs(home).
@@ -366,20 +394,12 @@ func decodeWorkspaceURI(raw string) (string, bool) {
 		if u.Host != "" && u.Host != "localhost" {
 			return "", false
 		}
-		p := u.Path
-		if p == "" {
-			return "", false
-		}
-		p = filepath.FromSlash(p)
-		if !filepath.IsAbs(p) {
-			return "", false
-		}
-		return filepath.Clean(p), true
-	}
-	if strings.Contains(raw, "://") {
+		raw = filepath.FromSlash(u.Path)
+	} else if strings.Contains(raw, "://") {
 		return "", false
 	}
-	if !filepath.IsAbs(raw) {
+	// Cleaning ".." before resolving symlinks can change which repo is named.
+	if !filepath.IsAbs(raw) || slices.Contains(strings.Split(filepath.ToSlash(raw), "/"), "..") {
 		return "", false
 	}
 	return filepath.Clean(raw), true

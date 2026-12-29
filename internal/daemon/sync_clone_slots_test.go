@@ -49,7 +49,13 @@ func startLedgerDownload(t *testing.T, s *SyncScheduler, srv *pacedGitServer, le
 // backend, which its two-phase clone needs, and returns its clone URL.
 func serveTeamContext(t *testing.T) string {
 	t.Helper()
-	bare := setupTeamContextBareRepo(t, "version = 1\n", nil)
+	return serveGitHTTPBackend(t, setupTeamContextBareRepo(t, "version = 1\n", nil))
+}
+
+// serveGitHTTPBackend serves the bare repo over git's smart HTTP backend and
+// returns its clone URL.
+func serveGitHTTPBackend(t *testing.T, bare string) string {
+	t.Helper()
 	gitExec, err := exec.Command("git", "--exec-path").Output()
 	require.NoError(t, err)
 	server := httptest.NewServer(&cgi.Handler{
@@ -80,9 +86,10 @@ func TestLedgerClone_CallersOfARunningCloneDoNotStarveOtherClones(t *testing.T) 
 	if testing.Short() {
 		t.Skip("short: real paced Git clone")
 	}
-	setCloneBudgets(t, 60*time.Second, 2*time.Minute)
+	t.Parallel()
 	srv := servePacedLedger(t, ledgerFixtureBytes, ledgerPace, 0)
 	s, ledgerPath := newCloneLifecycleScheduler(t, srv.URL)
+	setCloneBudgets(s, 60*time.Second, 2*time.Minute)
 	s.cloneSemTimeoutOverride = time.Second
 	teamURL := serveTeamContext(t)
 
@@ -126,6 +133,7 @@ func TestLedgerClone_CallersOfARunningCloneDoNotStarveOtherClones(t *testing.T) 
 		require.Less(t, c.elapsed, time.Second, "caller %d must be told at once, not wait out the download", i)
 	}
 
+	srv.finish()
 	ledger, err := ledgerDone()
 	require.NoError(t, err, "the running Ledger clone must be unaffected")
 	require.True(t, ledger.Cloned)
@@ -142,9 +150,10 @@ func TestLedgerClone_IPCCheckoutOfARunningCloneAnswersAtOnce(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real paced Git clone")
 	}
-	setCloneBudgets(t, 60*time.Second, 2*time.Minute)
+	t.Parallel()
 	srv := servePacedLedger(t, ledgerFixtureBytes, ledgerPace, 0)
 	s, ledgerPath := newCloneLifecycleScheduler(t, srv.URL)
+	setCloneBudgets(s, 60*time.Second, 2*time.Minute)
 	const idle = 3 * time.Second
 	client := serveCheckoutIPC(t, s.Checkout, idle)
 
@@ -159,6 +168,7 @@ func TestLedgerClone_IPCCheckoutOfARunningCloneAnswersAtOnce(t *testing.T) {
 	require.Nil(t, result)
 	require.Less(t, elapsed, idle/3, "the CLI must be told at once, not after its idle window")
 
+	srv.finish()
 	ledger, err := ledgerDone()
 	require.NoError(t, err)
 	require.True(t, ledger.Cloned)
@@ -173,12 +183,14 @@ func TestCheckout_HalfFinishedTeamContextIsOnlyMovedAsideUnderTheLock(t *testing
 	if testing.Short() {
 		t.Skip("short: real Git clone")
 	}
+	t.Parallel()
 	for _, held := range []bool{true, false} {
 		name := "lock free: moved aside and cloned again"
 		if held {
 			name = "another clone holds the lock: left alone"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			teamURL := serveTeamContext(t)
 			s := checkoutTestScheduler(t)
 			teamPath := filepath.Join(t.TempDir(), "team-context")

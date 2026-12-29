@@ -22,6 +22,7 @@ func TestAdapterIssueSlug_Namespacing(t *testing.T) {
 		{"claude-code", "hooks-missing", "claude-code:hooks-missing"},
 		{"amp", "trusted-commands-missing", "amp:trusted-commands-missing"},
 		{"test", "fake-issue", "test:fake-issue"},
+		{"amp", "amp:bridge-plugin-outdated", "amp:bridge-plugin-outdated"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.want, func(t *testing.T) {
@@ -181,14 +182,14 @@ func TestShouldFixAdapterSlug(t *testing.T) {
 			// which writes .codex/hooks.json. A bare `ox doctor` must not.
 			name:    "safe Codex migration is not repaired without --fix",
 			opts:    doctorOptions{},
-			slug:    "codex:codex:legacy-hooks-feature",
+			slug:    "codex:legacy-hooks-feature",
 			fixSafe: true,
 			want:    false,
 		},
 		{
 			name:    "safe Codex migration is repaired with --fix",
 			opts:    doctorOptions{fix: true},
-			slug:    "codex:codex:legacy-hooks-feature",
+			slug:    "codex:legacy-hooks-feature",
 			fixSafe: true,
 			want:    true,
 		},
@@ -197,28 +198,28 @@ func TestShouldFixAdapterSlug(t *testing.T) {
 			// the adapter reports hooks-missing on CLI-on-PATH alone.
 			name:    "missing Codex hooks are not repaired without --fix",
 			opts:    doctorOptions{},
-			slug:    "codex:codex:hooks-missing",
+			slug:    "codex:hooks-missing",
 			fixSafe: true,
 			want:    false,
 		},
 		{
 			name:    "missing Codex hooks are repaired with --fix",
 			opts:    doctorOptions{fix: true},
-			slug:    "codex:codex:hooks-missing",
+			slug:    "codex:hooks-missing",
 			fixSafe: true,
 			want:    true,
 		},
 		{
 			name:    "unsafe Codex migration is not fixed even with --fix",
 			opts:    doctorOptions{fix: true},
-			slug:    "codex:codex:legacy-hooks-feature",
+			slug:    "codex:legacy-hooks-feature",
 			fixSafe: false,
 			want:    false,
 		},
 		{
 			name:    "unsafe missing Codex hooks are not fixed even with --fix",
 			opts:    doctorOptions{fix: true},
-			slug:    "codex:codex:hooks-missing",
+			slug:    "codex:hooks-missing",
 			fixSafe: false,
 			want:    false,
 		},

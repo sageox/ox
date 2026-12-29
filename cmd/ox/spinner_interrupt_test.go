@@ -36,7 +36,7 @@ func TestSpinnerCLIInterrupt(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: builds the CLI and exercises terminal cancellation")
 	}
-	oxBin := testguard.BuildOxBinary(t, repoPath("..", ".."))
+	oxBin := cachedOxBinary(t)
 
 	t.Run("recap does not restart the interrupted read", func(t *testing.T) {
 		repo, ledger := newRecapCmdFixture(t)
@@ -51,6 +51,7 @@ func TestSpinnerCLIInterrupt(t *testing.T) {
 	})
 
 	t.Run("login preserves credential sync interruption", func(t *testing.T) {
+		t.Parallel()
 		server := testguard.SafeMockServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			var response any
@@ -114,7 +115,9 @@ func TestSpinnerCLIInterrupt(t *testing.T) {
 			UserInfo: auth.UserInfo{UserID: "test-user", Email: "test@example.com"},
 		}))
 		require.NoError(t, gitserver.SaveCredentialsForEndpoint(server.URL, gitserver.GitCredentials{
-			Token: "test-git", ExpiresAt: time.Now().Add(time.Hour),
+			Token:           "test-git",
+			ExpiresAt:       time.Now().Add(time.Hour),
+			BearerTokenHash: gitserver.BearerTokenFingerprint("test-access"),
 		}))
 		authPath, err := auth.GetAuthFilePath()
 		require.NoError(t, err)

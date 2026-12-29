@@ -15,6 +15,7 @@ import (
 // A refused delete leaves the content on the server. Reporting it as deleted
 // (or dropping it from the queue) told the person their session was gone.
 func TestAbortRefusedDeleteIsNeverReportedAsDeleted(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool(lines(0, 3))
 	e.mustDrain()
@@ -47,6 +48,7 @@ func TestAbortRefusedDeleteIsNeverReportedAsDeleted(t *testing.T) {
 
 // A refusal heard first by the daemon's retry is recorded the same way.
 func TestRetryPendingDeletesRecordsARefusalInsteadOfDroppingIt(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool(lines(0, 3))
 	e.mustDrain()
@@ -68,6 +70,7 @@ func TestRetryPendingDeletesRecordsARefusalInsteadOfDroppingIt(t *testing.T) {
 // Without its signing key this machine can never delete the session; that is
 // a case for the person, not a success.
 func TestAbortWithoutSigningKeyIsRefusedNotDeleted(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool(lines(0, 3))
 	e.mustDrain()
@@ -91,6 +94,7 @@ func TestAbortWithoutSigningKeyIsRefusedNotDeleted(t *testing.T) {
 // be durable before abort waits for it, and survive the caller removing the
 // session folder (C2, C10).
 func TestAbortRecordsTheDeleteBeforeWaitingForTheSession(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.spool(lines(0, 3))
 	e.mustDrain()
@@ -140,6 +144,7 @@ func TestAbortRecordsTheDeleteBeforeWaitingForTheSession(t *testing.T) {
 // An open whose reply was lost leaves the session pending locally while the
 // server holds the conversation. Abort must still delete it there.
 func TestAbortDeletesAPendingSessionWhoseOpenReplyWasLost(t *testing.T) {
+	t.Parallel()
 	srv, cfg, dir, p := prepared(t)
 	if _, err := livesession.Spool(t.Context(), dir, withPrompt(lines(0, 2)), livesession.SpoolOptions{}); err != nil {
 		t.Fatal(err)
@@ -162,6 +167,7 @@ func TestAbortDeletesAPendingSessionWhoseOpenReplyWasLost(t *testing.T) {
 // Everything the stream writes into a session folder is machine-local and
 // must stay out of the Ledger; IsLocalFile is what the stager skips (C5).
 func TestIsLocalFileCoversEveryFileTheStreamWrites(t *testing.T) {
+	t.Parallel()
 	srv, cfg, dir, p := prepared(t)
 	seen := map[string]bool{}
 	snapshot := func() {
@@ -219,6 +225,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 // An abort that lands while the daemon is still registering the key for an
 // open: the open must never be sent, since abort saw nothing to delete.
 func TestAbortWhileTheOpenRegistersItsKeyStopsTheOpen(t *testing.T) {
+	t.Parallel()
 	srv, cfg, dir, p := prepared(t)
 	if _, err := livesession.Spool(t.Context(), dir, prompt(), livesession.SpoolOptions{}); err != nil {
 		t.Fatal(err)
@@ -245,6 +252,7 @@ func TestAbortWhileTheOpenRegistersItsKeyStopsTheOpen(t *testing.T) {
 // sees nothing to delete; the open then creates the conversation. The open
 // must queue that delete itself, or the copy stays on SageOx.
 func TestAbortThatOutrunsAnInFlightOpenStillDeletesTheConversation(t *testing.T) {
+	t.Parallel()
 	srv, cfg, dir, p := prepared(t)
 	if _, err := livesession.Spool(t.Context(), dir, prompt(), livesession.SpoolOptions{}); err != nil {
 		t.Fatal(err)

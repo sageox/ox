@@ -24,6 +24,7 @@ const credentialCommand = `{"command":["/bin/bash","-lc","aws configure export-c
 // or leaves unacknowledged bytes behind a cursor that claims they are durable.
 // Failure prevented: duplicated or torn transcript content after a crash.
 func TestRecoverRawAppendRefusesUnprovableJournals(t *testing.T) {
+	t.Parallel()
 	journal := func(c rawAppendCheckpoint) string {
 		b, err := json.Marshal(c)
 		require.NoError(t, err)
@@ -73,6 +74,7 @@ func TestRecoverRawAppendRefusesUnprovableJournals(t *testing.T) {
 // from "could not look": a directory where the journal file belongs fails the
 // read on every platform, and must not read as "nothing pending".
 func TestRecoverRawAppendSurfacesAnUnreadableJournal(t *testing.T) {
+	t.Parallel()
 	raw := filepath.Join(t.TempDir(), "raw.jsonl")
 	require.NoError(t, os.Mkdir(raw+".append.json", 0700))
 
@@ -84,6 +86,7 @@ func TestRecoverRawAppendSurfacesAnUnreadableJournal(t *testing.T) {
 // transcript shrank underneath it, or when the file can no longer be synced.
 // Failure prevented: a cursor committed over bytes that never reached disk.
 func TestSealAppendRefusesToCommitABrokenBatch(t *testing.T) {
+	t.Parallel()
 	open := func(t *testing.T) (*RawWriter, string) {
 		raw := filepath.Join(t.TempDir(), "raw.jsonl")
 		require.NoError(t, os.WriteFile(raw, []byte("{\"type\":\"header\"}\n"), 0600))
@@ -120,6 +123,7 @@ func TestSealAppendRefusesToCommitABrokenBatch(t *testing.T) {
 // transaction aborts before any bytes or cursor move when its preconditions
 // fail, so the same batch is safely retryable.
 func TestAppendRecordingBatchLeavesStateUntouchedWhenItCannotStart(t *testing.T) {
+	t.Parallel()
 	setup := func(t *testing.T, state *RecordingState) (*RawWriter, string, string) {
 		dir := t.TempDir()
 		raw := filepath.Join(dir, "raw.jsonl")
@@ -167,6 +171,7 @@ func TestAppendRecordingBatchLeavesStateUntouchedWhenItCannotStart(t *testing.T)
 // applied. Failure prevented: credential output published because a corrupt or
 // tampered checkpoint dropped or remapped its pending redaction.
 func TestRestoreCaptureRedactionRejectsUntrustworthyCheckpoints(t *testing.T) {
+	t.Parallel()
 	w, err := NewRawStreamWriter(discard{}, "")
 	require.NoError(t, err)
 	require.NotEmpty(t, w.cmdRedactor.rules, "fixture needs at least one built-in rule to name a valid slug")
@@ -204,6 +209,7 @@ func TestRestoreCaptureRedactionRejectsUntrustworthyCheckpoints(t *testing.T) {
 // transcript. A transcript that does not exist yet means nothing is pending; one
 // that cannot be parsed must stop capture rather than proceed without it.
 func TestLegacyRedactionReconstructionHandlesMissingAndCorruptTranscripts(t *testing.T) {
+	t.Parallel()
 	w, err := NewRawStreamWriter(discard{}, "")
 	require.NoError(t, err)
 
@@ -222,6 +228,7 @@ func TestLegacyRedactionReconstructionHandlesMissingAndCorruptTranscripts(t *tes
 // forever -- hooks log append-failed on each call, the watcher stops, and
 // `session stop` cannot finish -- with the pending redaction never rebuilt.
 func TestLegacyRedactionReconstructionToleratesWhatALegacyCrashLeaves(t *testing.T) {
+	t.Parallel()
 	call := func(id string) string {
 		line, err := json.Marshal(SessionEntry{Type: EntryTypeTool, CallID: id, ToolInput: credentialCommand})
 		require.NoError(t, err)
@@ -266,6 +273,7 @@ func TestLegacyRedactionReconstructionToleratesWhatALegacyCrashLeaves(t *testing
 // Failure prevented: corrupt history exhausting memory, or the 4097th
 // credential result being written unredacted.
 func TestUnmatchedCredentialCallsAreBounded(t *testing.T) {
+	t.Parallel()
 	t.Run("live capture", func(t *testing.T) {
 		w, err := NewRawStreamWriter(discard{}, "")
 		require.NoError(t, err)
@@ -298,6 +306,7 @@ func TestUnmatchedCredentialCallsAreBounded(t *testing.T) {
 // before it truncates -- the destination. Ignoring a malformed rule would
 // publish content the repository owner meant to exclude.
 func TestMalformedRedactionPolicyFailsBeforeTruncatingOutput(t *testing.T) {
+	t.Parallel()
 	projectRoot := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(projectRoot, ".sageox"), 0700))
 	require.NoError(t, os.WriteFile(filepath.Join(projectRoot, ".sageox", "REDACT.md"), []byte("```redact\nregex \"([unclosed\" -> [REDACTED]\n```\n"), 0600))
@@ -345,6 +354,7 @@ func stampNativeFooter(t *testing.T, raw, id string) {
 // removed by the next recovery, so the daemon finalizes without the ids it
 // carried and the session's /c/ page never learns its native id.
 func TestRollbackKeepsAFooterStampedAfterTheCrash(t *testing.T) {
+	t.Parallel()
 	raw := filepath.Join(t.TempDir(), "raw.jsonl")
 	require.NoError(t, os.WriteFile(raw, []byte(rawHeaderLine), 0o600))
 	// A hook died mid-batch: journal at the header's size, cursor never
@@ -376,6 +386,7 @@ func TestRollbackKeepsAFooterStampedAfterTheCrash(t *testing.T) {
 // because a footer landed before the journal was removed -- and, the other way,
 // a replaced longer file accepted as the one that was sealed.
 func TestCommittedBatchAcceptsOnlyFootersPastItsSealedSize(t *testing.T) {
+	t.Parallel()
 	sealed := func(t *testing.T) (raw string) {
 		t.Helper()
 		raw = filepath.Join(t.TempDir(), "raw.jsonl")
@@ -414,6 +425,7 @@ func TestCommittedBatchAcceptsOnlyFootersPastItsSealedSize(t *testing.T) {
 // Failure prevented: a footer half-written when the truncate lands, leaving a
 // torn line the next stamp "repairs" into garbage.
 func TestJournalRollbackCannotTakeAConcurrentFooter(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: waits on a held append lock")
 	}

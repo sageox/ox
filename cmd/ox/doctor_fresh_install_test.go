@@ -448,6 +448,11 @@ func filterTestEnvironmentIssues(issues []string) []string {
 		if strings.Contains(issue, "Adapter binaries") {
 			continue
 		}
+		// same cause, seen only on a machine with agy installed: no
+		// ox-adapter-antigravity beside the go-test binary.
+		if strings.Contains(issue, "Antigravity adapter not found") {
+			continue
+		}
 		// skip discovery - optional and not run in tests
 		if strings.Contains(issue, "discovery") &&
 			strings.Contains(issue, "not run") {

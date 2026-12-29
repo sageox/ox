@@ -13,6 +13,7 @@ import (
 )
 
 func TestDefaultPath(t *testing.T) {
+	t.Parallel()
 	path, err := DefaultPath()
 	require.NoError(t, err)
 
@@ -24,6 +25,7 @@ func TestDefaultPath(t *testing.T) {
 }
 
 func TestDefaultPathForEndpoint(t *testing.T) {
+	t.Parallel()
 	t.Run("with explicit endpoint", func(t *testing.T) {
 		path, err := DefaultPathForEndpoint("https://staging.sageox.ai")
 		require.NoError(t, err)
@@ -45,6 +47,7 @@ func TestDefaultPathForEndpoint(t *testing.T) {
 }
 
 func TestLegacyPath(t *testing.T) {
+	t.Parallel()
 	path, err := LegacyPath()
 	// in a git repo context, should return the legacy sibling path
 	// outside git repo, returns empty string
@@ -54,12 +57,14 @@ func TestLegacyPath(t *testing.T) {
 }
 
 func TestExists_NotInitialized(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 
 	assert.False(t, Exists(tempDir), "expected Exists() to return false for empty directory")
 }
 
 func TestExists_Initialized(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 
 	// create a .git directory to simulate initialized ledger
@@ -70,6 +75,7 @@ func TestExists_Initialized(t *testing.T) {
 }
 
 func TestExists_EmptyPath(t *testing.T) {
+	t.Parallel()
 	// empty path uses sibling pattern based on cwd git root
 	// the result depends on whether the sibling ledger exists
 	// just verify it doesn't panic and returns a boolean
@@ -79,6 +85,7 @@ func TestExists_EmptyPath(t *testing.T) {
 }
 
 func TestExistsForEndpoint(t *testing.T) {
+	t.Parallel()
 	// test with explicit endpoint
 	result := ExistsForEndpoint("https://api.sageox.ai")
 	assert.IsType(t, true, result)
@@ -88,11 +95,13 @@ func TestExistsForEndpoint(t *testing.T) {
 }
 
 func TestExistsAtLegacyPath(t *testing.T) {
+	t.Parallel()
 	result := ExistsAtLegacyPath()
 	assert.IsType(t, true, result)
 }
 
 func TestOpen_NotInitialized(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 
 	_, err := Open(tempDir)
@@ -100,6 +109,7 @@ func TestOpen_NotInitialized(t *testing.T) {
 }
 
 func TestOpen_Success(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 
 	// create a .git directory
@@ -113,6 +123,7 @@ func TestOpen_Success(t *testing.T) {
 }
 
 func TestOpen_EmptyPath(t *testing.T) {
+	t.Parallel()
 	// empty path uses sibling pattern based on cwd git root
 	// the result depends on whether the sibling ledger exists
 	ledger, err := Open("")
@@ -126,6 +137,7 @@ func TestOpen_EmptyPath(t *testing.T) {
 }
 
 func TestOpenForEndpoint(t *testing.T) {
+	t.Parallel()
 	// test with explicit endpoint - should return ErrNotProvisioned since no ledger exists
 	_, err := OpenForEndpoint("https://staging.sageox.ai")
 	// either ErrNotProvisioned or success depending on environment
@@ -135,6 +147,7 @@ func TestOpenForEndpoint(t *testing.T) {
 }
 
 func TestGetPath(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		ledger *Ledger
@@ -166,6 +179,7 @@ func TestGetPath(t *testing.T) {
 }
 
 func TestGetStatus_NotInitialized(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 
 	status := GetStatus(tempDir)
@@ -175,6 +189,7 @@ func TestGetStatus_NotInitialized(t *testing.T) {
 }
 
 func TestGetStatus_Initialized(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 
 	// initialize a git repo
@@ -189,6 +204,7 @@ func TestGetStatus_Initialized(t *testing.T) {
 }
 
 func TestGetStatus_EmptyPath(t *testing.T) {
+	t.Parallel()
 	status := GetStatus("")
 
 	// should use default path (sibling ledger if in git repo, legacy otherwise)
@@ -199,6 +215,7 @@ func TestGetStatus_EmptyPath(t *testing.T) {
 }
 
 func TestGetStatusForEndpoint(t *testing.T) {
+	t.Parallel()
 	status := GetStatusForEndpoint("https://staging.sageox.ai")
 
 	assert.NotEmpty(t, status.Path)
@@ -208,6 +225,7 @@ func TestGetStatusForEndpoint(t *testing.T) {
 }
 
 func TestGetStatus_WithPendingChanges(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 
 	// initialize a git repo
@@ -224,6 +242,7 @@ func TestGetStatus_WithPendingChanges(t *testing.T) {
 }
 
 func TestLedger_Struct(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	ledger := &Ledger{
 		Path:     "/test/path",
@@ -237,6 +256,7 @@ func TestLedger_Struct(t *testing.T) {
 }
 
 func TestStatus_Struct(t *testing.T) {
+	t.Parallel()
 	status := &Status{
 		Exists:           true,
 		Path:             "/test/path",
@@ -257,6 +277,7 @@ func TestStatus_Struct(t *testing.T) {
 }
 
 func TestInit_RequiresRemoteURL(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 	ledgerPath := filepath.Join(tempDir, "ledger")
 
@@ -266,12 +287,14 @@ func TestInit_RequiresRemoteURL(t *testing.T) {
 }
 
 func TestInitForEndpoint_RequiresRemoteURL(t *testing.T) {
+	t.Parallel()
 	// InitForEndpoint without remoteURL should fail
 	_, err := InitForEndpoint("https://api.sageox.ai", "")
 	assert.Equal(t, ErrNoRemoteURL, err, "InitForEndpoint should require a remote URL")
 }
 
 func TestInit_DefaultPath(t *testing.T) {
+	t.Parallel()
 	// skip this test - with sibling pattern, Init("", url) would create
 	// a ledger next to the current git repo (ox), which we don't want
 	// in tests. Test Init with explicit paths instead.
@@ -279,11 +302,13 @@ func TestInit_DefaultPath(t *testing.T) {
 }
 
 func TestInitForEndpoint(t *testing.T) {
+	t.Parallel()
 	// skip this test - would create ledger based on cwd
 	t.Skip("InitForEndpoint uses sibling pattern based on cwd, not suitable for automated tests")
 }
 
 func TestEnableSparseCheckout_NotInitialized(t *testing.T) {
+	t.Parallel()
 	var ledger *Ledger
 	err := ledger.EnableSparseCheckout()
 	assert.Equal(t, ErrNotProvisioned, err)
@@ -294,6 +319,7 @@ func TestEnableSparseCheckout_NotInitialized(t *testing.T) {
 }
 
 func TestEnableSparseCheckout_Success(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 
 	// initialize a git repo
@@ -316,12 +342,14 @@ func TestEnableSparseCheckout_Success(t *testing.T) {
 }
 
 func TestDisableSparseCheckout_NotInitialized(t *testing.T) {
+	t.Parallel()
 	var ledger *Ledger
 	err := ledger.DisableSparseCheckout()
 	assert.Equal(t, ErrNotProvisioned, err)
 }
 
 func TestDisableSparseCheckout_Success(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 
 	// initialize a git repo
@@ -340,12 +368,14 @@ func TestDisableSparseCheckout_Success(t *testing.T) {
 }
 
 func TestAddToSparseCheckout_NotInitialized(t *testing.T) {
+	t.Parallel()
 	var ledger *Ledger
 	err := ledger.AddToSparseCheckout("assets")
 	assert.Equal(t, ErrNotProvisioned, err)
 }
 
 func TestAddToSparseCheckout_Success(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 
 	// initialize a git repo
@@ -373,6 +403,7 @@ func TestAddToSparseCheckout_Success(t *testing.T) {
 // Edge case tests for ledger robustness
 
 func TestLedger_DeletedMidOperation(t *testing.T) {
+	t.Parallel()
 	// test behavior when ledger is deleted while operations are in progress
 	tempDir := t.TempDir()
 
@@ -391,6 +422,7 @@ func TestLedger_DeletedMidOperation(t *testing.T) {
 }
 
 func TestLedger_CorruptedGitDirectory(t *testing.T) {
+	t.Parallel()
 	// test behavior when .git directory exists but is corrupted/incomplete
 	tempDir := t.TempDir()
 
@@ -408,6 +440,7 @@ func TestLedger_CorruptedGitDirectory(t *testing.T) {
 }
 
 func TestLedger_PermissionDenied(t *testing.T) {
+	t.Parallel()
 	// skip if running as root (root can always access)
 	if os.Getuid() == 0 {
 		t.Skip("skipping permission test when running as root")
@@ -435,6 +468,7 @@ func TestLedger_PermissionDenied(t *testing.T) {
 }
 
 func TestLedger_SiblingPatternSpecialCharacters(t *testing.T) {
+	t.Parallel()
 	// test that sibling pattern handles project names with special characters
 	// these tests verify the path sanitization works correctly
 	tests := []struct {
@@ -471,6 +505,7 @@ func TestLedger_SiblingPatternSpecialCharacters(t *testing.T) {
 }
 
 func TestLedger_RecoveryAfterPartialInit(t *testing.T) {
+	t.Parallel()
 	// test recovery when init was interrupted (partial state)
 	tempDir := t.TempDir()
 	ledgerPath := filepath.Join(tempDir, "partial_ledger")
@@ -494,6 +529,7 @@ func TestLedger_RecoveryAfterPartialInit(t *testing.T) {
 }
 
 func TestGetStatus_DeletedLedger(t *testing.T) {
+	t.Parallel()
 	// test GetStatus when ledger was deleted after config was written
 	tempDir := t.TempDir()
 
@@ -515,6 +551,7 @@ func TestGetStatus_DeletedLedger(t *testing.T) {
 }
 
 func TestValidateSparseCheckoutDirs(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		dirs    []string

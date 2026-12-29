@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -139,10 +137,10 @@ func downloadPlaybackImage(ctx context.Context, ref *read.PlaybackImage) error {
 	if err := read.CheckPlaybackJPEG(body); err != nil {
 		return fmt.Errorf("the download is not a readable JPEG")
 	}
-	if err := os.MkdirAll(filepath.Dir(ref.CachePath), 0o700); err != nil {
-		return fmt.Errorf("create image cache: %w", err)
-	}
-	if err := fileutil.AtomicWriteBytes(ref.CachePath, body, 0o600); err != nil {
+	if err := fileutil.WriteCacheFile(ref.CacheRepoRoot, ref.CachePath, func(w io.Writer) error {
+		_, err := w.Write(body)
+		return err
+	}); err != nil {
 		return fmt.Errorf("store image: %w", err)
 	}
 	return nil

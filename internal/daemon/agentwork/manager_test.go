@@ -93,10 +93,11 @@ func TestManager_ForceDetect_QuiescesFinishedCaptureWhenDisabled(t *testing.T) {
 			m.RegisterHandler(NewSessionFinalizeHandlerForTest(nil))
 
 			source := watcher.codexSessionPath(t, "finished.jsonl")
-			content := []byte("Keep this captured response.\n")
+			projectRoot := t.TempDir()
+			content := []byte(codexMeta(projectRoot) + "Keep this captured response.\n")
 			require.NoError(t, os.WriteFile(source, content, 0600))
 			state := session.RecordingState{
-				AgentID: "OxFinish", WorkspacePath: t.TempDir(),
+				AgentID: "OxFinish", WorkspacePath: projectRoot,
 				SessionPath: filepath.Join(m.ledgerPath, ".sageox", "cache", "sessions", "finished"),
 				AdapterName: "codex", WatchMode: "tail", SessionFile: source,
 				ParentPID: os.Getpid(), StartedAt: time.Now(),
@@ -256,6 +257,7 @@ func TestManager_ProcessQueue_UnavailableRunner(t *testing.T) {
 }
 
 func TestManager_RetryOnFailure(t *testing.T) {
+	t.Parallel()
 	var callCount atomic.Int32
 	runner := NewMockRunner(true)
 	runner.RunFunc = func(_ context.Context, _ RunRequest) (*RunResult, error) {
@@ -290,6 +292,7 @@ func TestManager_RetryOnFailure(t *testing.T) {
 }
 
 func TestManager_MaxRetriesExceeded(t *testing.T) {
+	t.Parallel()
 	runner := NewMockRunner(true)
 	runner.RunFunc = func(_ context.Context, _ RunRequest) (*RunResult, error) {
 		return nil, errors.New("permanent failure")
@@ -324,6 +327,7 @@ func TestManager_MaxRetriesExceeded(t *testing.T) {
 }
 
 func TestManager_RateLimiting(t *testing.T) {
+	t.Parallel()
 	runner := NewMockRunner(true)
 	runner.RunFunc = func(_ context.Context, _ RunRequest) (*RunResult, error) {
 		return &RunResult{Output: "ok"}, nil
@@ -358,6 +362,7 @@ func TestManager_RateLimiting(t *testing.T) {
 }
 
 func TestManager_ConcurrencyControl(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: concurrency timing test with 50ms simulated work")
 	}
@@ -481,6 +486,7 @@ func TestManager_SyncSignalDrainsQueue(t *testing.T) {
 }
 
 func TestManager_RecentCappedAtMax(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: recent entries capping test")
 	}

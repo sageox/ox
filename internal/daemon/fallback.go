@@ -192,7 +192,15 @@ var startLockTimeout = 5 * time.Second
 // startLockPollTimeout is the per-attempt lock acquire window; between attempts
 // the caller re-checks whether the daemon came up so it can return as soon as
 // the holder succeeds.
-const startLockPollTimeout = 100 * time.Millisecond
+var startLockPollTimeout = 100 * time.Millisecond
+
+// startReadyPollInterval is the delay between readiness checks while waiting
+// for a newly spawned or starting daemon to accept IPC connections.
+var startReadyPollInterval = 100 * time.Millisecond
+
+// startReadyTimeout bounds how long a caller waits for a newly spawned or
+// starting daemon to accept IPC connections before giving up.
+var startReadyTimeout = 2 * time.Second
 
 // supersedeEnvVar tells a freshly spawned daemon that it replaces a live one
 // killed by the spawner, so the replacement is not counted in the
@@ -268,15 +276,16 @@ func (t daemonStartTarget) startLocked(wait bool) error {
 		if !wait {
 			return nil // coming up — don't block, don't kill
 		}
-		for i := 0; i < 20; i++ {
-			time.Sleep(100 * time.Millisecond)
+		readyDeadline := time.Now().Add(startReadyTimeout)
+		for {
+			time.Sleep(startReadyPollInterval)
 			if state := t.state(); state != DaemonStateStarting {
 				if state == DaemonStateRunning {
 					return nil
 				}
 				break // stopped or stuck — fall through to kill+restart
 			}
-			if i == 19 {
+			if time.Now().After(readyDeadline) {
 				// A live child younger than the stuck threshold (e.g. delayed by
 				// restart-loop throttling) is still the in-flight startup. Expiry of
 				// this short wait is not permission to spawn a competitor.
@@ -316,11 +325,15 @@ func (t daemonStartTarget) startLocked(wait bool) error {
 		return nil // spawned — caller does not need readiness
 	}
 
-	// wait for daemon to be ready (up to 2 seconds)
-	for i := 0; i < 20; i++ {
-		time.Sleep(100 * time.Millisecond)
+	// wait for daemon to be ready (up to startReadyTimeout)
+	readyDeadline := time.Now().Add(startReadyTimeout)
+	for {
+		time.Sleep(startReadyPollInterval)
 		if t.state() == DaemonStateRunning {
 			return nil
+		}
+		if time.Now().After(readyDeadline) {
+			break
 		}
 	}
 
@@ -418,6 +431,16 @@ func startDaemonProcess(exe, repoRoot string, supersede bool) (int, error) {
 // delivery is simulated.
 var signalProcessFn = signalProcess
 
+// stopDaemon wait budgets and poll cadence. Production uses the defaults;
+// tests override them to exercise the full IPC → SIGTERM → SIGKILL ladder
+// without multi-second wall-clock waits.
+var (
+	stopIPCWaitTimeout      = 5 * time.Second
+	stopSIGTERMWaitTimeout  = 2 * time.Second
+	stopSIGKILLWaitTimeout  = 2 * time.Second
+	processExitPollInterval = 50 * time.Millisecond
+)
+
 // KillStaleDaemon kills any existing daemon for the given workspace before starting a new one.
 // Escalation: IPC stop (graceful) → SIGTERM (forceful) → error.
 // Returns nil if the stale daemon was successfully stopped or none existed.
@@ -479,7 +502,7 @@ func stopDaemon(workspaceID, repoRoot string, replacing bool) error {
 		if err := client.Stop(); err != nil {
 			slog.Warn("IPC stop failed, falling back to SIGTERM", "workspace_id", workspaceID, "pid", info.PID, "error", err)
 		}
-		if WaitForProcessExit(info.PID, 5*time.Second) {
+		if WaitForProcessExit(info.PID, stopIPCWaitTimeout) {
 			_ = reg.Unregister(workspaceID)
 			_ = os.Remove(PidPathForWorkspace(workspaceID))
 			_ = os.Remove(info.SocketPath)
@@ -520,7 +543,7 @@ func stopDaemon(workspaceID, repoRoot string, replacing bool) error {
 		slog.Warn("failed to SIGTERM stale daemon", "workspace_id", workspaceID, "pid", info.PID, "error", err)
 	}
 
-	if WaitForProcessExit(info.PID, 2*time.Second) {
+	if WaitForProcessExit(info.PID, stopSIGTERMWaitTimeout) {
 		_ = reg.Unregister(workspaceID)
 		_ = os.Remove(PidPathForWorkspace(workspaceID))
 		_ = os.Remove(info.SocketPath)
@@ -534,7 +557,7 @@ func stopDaemon(workspaceID, repoRoot string, replacing bool) error {
 		slog.Warn("failed to SIGKILL stale daemon", "workspace_id", workspaceID, "pid", info.PID, "error", err)
 	}
 
-	if WaitForProcessExit(info.PID, 2*time.Second) {
+	if WaitForProcessExit(info.PID, stopSIGKILLWaitTimeout) {
 		_ = reg.Unregister(workspaceID)
 		_ = os.Remove(PidPathForWorkspace(workspaceID))
 		_ = os.Remove(info.SocketPath)
@@ -565,7 +588,7 @@ func WaitForProcessExit(pid int, timeout time.Duration) bool {
 		if !processAlive(pid) {
 			return true // process exited
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(processExitPollInterval)
 	}
 	return false
 }

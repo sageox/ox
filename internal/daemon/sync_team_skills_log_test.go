@@ -40,6 +40,7 @@ func attrsOf(r slog.Record) map[string]string {
 // coworker session produced 87 WARN lines in half an hour, burying the real
 // warnings around them.
 func TestLogConvergenceOutcomes_PendingIsNotAWarning(t *testing.T) {
+	t.Parallel()
 	h := &recordingHandler{}
 	report := teamconverge.Report{Outcomes: []teamconverge.Outcome{
 		sessionHeld("scan-first"),
@@ -68,6 +69,7 @@ func TestLogConvergenceOutcomes_PendingIsNotAWarning(t *testing.T) {
 // `team artifact not converged` WARN lines, one per skill, for the designed
 // steady state — and a real stall in the same pass looked exactly like them.
 func TestLogConvergenceOutcomes_SessionHoldIsOneInfoSummary(t *testing.T) {
+	t.Parallel()
 	h := &recordingHandler{}
 	outcomes := make([]teamconverge.Outcome, 0, 91)
 	for i := range 90 {
@@ -106,6 +108,7 @@ func TestLogConvergenceOutcomes_SessionHoldIsOneInfoSummary(t *testing.T) {
 // Skills a repository cannot receive share their reason; that is one WARN naming
 // them, not one per skill.
 func TestLogConvergenceOutcomes_SkippedIsOneWarningPerReason(t *testing.T) {
+	t.Parallel()
 	h := &recordingHandler{}
 	report := teamconverge.Report{Outcomes: []teamconverge.Outcome{
 		{Kind: teamconverge.KindSkill, Name: "a", State: teamconverge.StateUnsupported, Detail: "no native skill target"},
@@ -122,6 +125,7 @@ func TestLogConvergenceOutcomes_SkippedIsOneWarningPerReason(t *testing.T) {
 // A whole pass the session held (retiring the last skill or rule while a session
 // runs) has no outcome rows to summarize; it is still a deferral, not a failure.
 func TestLogConvergenceError_SessionHoldIsInfo(t *testing.T) {
+	t.Parallel()
 	h := &recordingHandler{}
 	held := fmt.Errorf("converge: %w", teamconverge.ErrSessionHold)
 	logConvergenceError(slog.New(h), "/repo", held)
@@ -138,6 +142,7 @@ func TestLogConvergenceError_SessionHoldIsInfo(t *testing.T) {
 // silent one: it warns and records a durable retry, so the next daemon cycle
 // converges the change even with no new Team Context commit to trigger it.
 func TestReconcileTeamSkills_BusySnapshotWarnsAndPersistsARetry(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	runTeamGit(t, project, "init", "-q")
 	team := t.TempDir()

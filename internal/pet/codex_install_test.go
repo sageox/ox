@@ -80,6 +80,7 @@ func TestCodexEnable_WritesPetSelectsAndSkill(t *testing.T) {
 
 // TestCodexEnable_RealSheet installs the real Oxy sheet end to end.
 func TestCodexEnable_RealSheet(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: renders Oxy's Codex sheet")
 	}

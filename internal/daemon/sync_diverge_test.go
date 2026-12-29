@@ -20,6 +20,7 @@ import (
 // the daemon doesn't notice, or false-positive diverge warnings on normal pushes.
 
 func TestDetectDivergedBranches_NormalPush(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -42,6 +43,7 @@ func TestDetectDivergedBranches_NormalPush(t *testing.T) {
 }
 
 func TestDetectDivergedBranches_Diverged(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -76,6 +78,7 @@ func TestDetectDivergedBranches_Diverged(t *testing.T) {
 }
 
 func TestDetectDivergedBranches_NoRemote(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -99,6 +102,7 @@ func TestDetectDivergedBranches_NoRemote(t *testing.T) {
 // or failure to report issues when auto-resolve cannot fix conflicts.
 
 func TestDoPull_DivergedLedger_RebasesSuccessfully(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -136,6 +140,7 @@ func TestDoPull_DivergedLedger_RebasesSuccessfully(t *testing.T) {
 }
 
 func TestDoPull_DivergedLedger_ConflictInSafePath_AutoResolves(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -174,6 +179,7 @@ func TestDoPull_DivergedLedger_ConflictInSafePath_AutoResolves(t *testing.T) {
 }
 
 func TestDoPull_ConflictInUnsafePath_ReportsIssueAndAborts(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -229,6 +235,7 @@ func TestDoPull_ConflictInUnsafePath_ReportsIssueAndAborts(t *testing.T) {
 }
 
 func TestDoPull_DivergedWithMixedConflicts_AbortsRebase(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -281,6 +288,7 @@ func TestDoPull_DivergedWithMixedConflicts_AbortsRebase(t *testing.T) {
 // Failure prevented: regression in basic pull functionality.
 
 func TestDoPull_SuccessfulPull(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -311,6 +319,7 @@ func TestDoPull_SuccessfulPull(t *testing.T) {
 // repos in broken rebase state.
 
 func TestPullTeamContext_DivergedBranches_RebasesSuccessfully(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -346,6 +355,7 @@ func TestPullTeamContext_DivergedBranches_RebasesSuccessfully(t *testing.T) {
 }
 
 func TestPullTeamContext_ConflictReportsIssue(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -401,6 +411,7 @@ func TestPullTeamContext_ConflictReportsIssue(t *testing.T) {
 // 2026-10-12 SageOx Internal wedge). With rename detection on, the autostash
 // re-apply pairs old/* with new/* and leaves rename/delete conflicts behind.
 func TestPullTeamContext_LookAlikeDiscussions_NoFalseRenameConflict(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -495,6 +506,7 @@ func TestPullTeamContext_LookAlikeDiscussions_NoFalseRenameConflict(t *testing.T
 // This is a guard against accidental removal of the auto-resolve config that
 // would break the ConflictInSafePath test above.
 func TestLedgerDefaultResolveRules_IncludeDataDir(t *testing.T) {
+	t.Parallel()
 	paths := manifest.AutoResolvePaths(ledger.DefaultResolveRules)
 	found := false
 	for _, p := range paths {

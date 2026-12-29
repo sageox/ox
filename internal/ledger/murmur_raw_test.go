@@ -149,6 +149,27 @@ func TestFindMurmur_NonExistentID(t *testing.T) {
 	assert.Error(t, err, "must return error for non-existent murmur")
 	assert.Empty(t, path, "path must be empty when murmur not found")
 	assert.Contains(t, err.Error(), "not found")
+	assert.ErrorIs(t, err, ErrMurmurNotFound)
+
+	// A lookup that cannot tell is not a miss: delete must not treat it as one.
+	blocked := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(blocked, "data"), nil, 0o644))
+	_, err = FindMurmur(blocked, "does-not-exist-xyz")
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrMurmurNotFound)
+
+	// An unreadable newer hour must not hide a note in an older, readable one.
+	mixed := t.TempDir()
+	now := time.Now().UTC()
+	older := MurmurFilePath(now.Add(-2*time.Hour), "in-older-hour")
+	require.NoError(t, os.MkdirAll(filepath.Join(mixed, filepath.Dir(older)), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(mixed, older), []byte("{}"), 0o644))
+	newest := filepath.Join(mixed, MurmurDateHourDir(now))
+	require.NoError(t, os.MkdirAll(filepath.Dir(newest), 0o755))
+	require.NoError(t, os.WriteFile(newest, nil, 0o644)) // a file where the hour dir belongs
+	found, err := FindMurmur(mixed, "in-older-hour")
+	require.NoError(t, err)
+	assert.Equal(t, older, found)
 }
 
 // TestFindMurmur_TimeWindow verifies that FindMurmur searches the correct

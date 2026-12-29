@@ -2,8 +2,6 @@ package ledger
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,18 +25,28 @@ import (
 
 func newReadLFSFixture(t *testing.T, handler http.HandlerFunc) *readFixture {
 	t.Helper()
-	f := newReadFixture(t, handler)
-	previous := http.DefaultTransport
-	transport := previous.(*http.Transport).Clone()
-	roots := x509.NewCertPool()
-	roots.AddCert(f.server.Certificate())
-	transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
-	http.DefaultTransport = transport
-	t.Cleanup(func() {
-		transport.CloseIdleConnections()
-		http.DefaultTransport = previous
-	})
-	return f
+	return newReadFixture(t, handler)
+}
+
+// commitReadLFSPointers writes and commits multiple LFS pointer files in a
+// single git add/commit/fetch round-trip instead of spawning 3 git processes
+// per file.
+func commitReadLFSPointers(t *testing.T, f *readFixture, files map[string][]byte) {
+	t.Helper()
+	if len(files) == 0 {
+		return
+	}
+	paths := make([]string, 0, len(files))
+	for path, content := range files {
+		pointer := lfs.FormatPointer("sha256:"+lfs.ComputeOID(content), int64(len(content)))
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(f.source, path)), 0700))
+		require.NoError(t, os.WriteFile(filepath.Join(f.source, path), []byte(pointer), 0600))
+		paths = append(paths, path)
+	}
+	args := append([]string{"add", "--"}, paths...)
+	readTestGit(t, f.source, args...)
+	readTestGit(t, f.source, "commit", "-m", "add LFS content")
+	readTestGit(t, f.bare, "fetch", f.source, "+refs/heads/main:refs/heads/main")
 }
 
 func commitReadLFSPointer(t *testing.T, f *readFixture, path string, content []byte) string {
@@ -60,6 +68,7 @@ func commitReadPointer(t *testing.T, f *readFixture, path, pointer string) {
 // Failure prevented: batching mixes up out-of-order grants, repeats a shared
 // object in the request, or reacquires grants for already verified warm files.
 func TestReadSyncLFSBatchHydratesUniqueAndSharedObjects(t *testing.T) {
+	t.Parallel()
 	first, second := []byte("shared session content\n"), []byte("different plan content\n")
 	firstOID, secondOID := lfs.ComputeOID(first), lfs.ComputeOID(second)
 	expected := []lfs.BatchObject{{OID: firstOID, Size: int64(len(first))}, {OID: secondOID, Size: int64(len(second))}}
@@ -126,6 +135,7 @@ func TestReadSyncLFSBatchHydratesUniqueAndSharedObjects(t *testing.T) {
 // missing_hydration before any request, so one empty session file failed the
 // whole ledger read. An empty object needs no grant: its content is implied.
 func TestReadSyncLFSEmptyObjectMaterializesWithoutBatch(t *testing.T) {
+	t.Parallel()
 	content := []byte("session content\n")
 	var batches atomic.Int32
 	f := newReadLFSFixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -168,6 +178,7 @@ func TestReadSyncLFSEmptyObjectMaterializesWithoutBatch(t *testing.T) {
 // Failure prevented: a size-0 pointer naming any other object is materialized
 // as an empty file, silently replacing content the pointer never described.
 func TestReadSyncLFSEmptyObjectRequiresEmptyOID(t *testing.T) {
+	t.Parallel()
 	var batches atomic.Int32
 	f := newReadLFSFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		batches.Add(1)
@@ -183,6 +194,7 @@ func TestReadSyncLFSEmptyObjectRequiresEmptyOID(t *testing.T) {
 }
 
 func TestMaterializeEmptyReadObjectMissingDir(t *testing.T) {
+	t.Parallel()
 	landed, err := materializeEmptyReadObject(filepath.Join(t.TempDir(), "missing", "context-trace.jsonl"))
 	require.Error(t, err)
 	require.False(t, landed)
@@ -191,6 +203,7 @@ func TestMaterializeEmptyReadObjectMissingDir(t *testing.T) {
 // Failure prevented: ledgers with over 100 unique pointers exceed the backend's
 // batch limit, or a later failed batch discards previously verified hydration.
 func TestReadSyncLFSBoundedBatchesPreserveProgress(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, errorClass string }{
 		{name: "complete"},
 		{name: "later batch foreign", errorClass: "missing_hydration"},
@@ -202,6 +215,7 @@ func TestReadSyncLFSBoundedBatchesPreserveProgress(t *testing.T) {
 		{name: "later batch canceled", errorClass: "interrupted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			contents := make(map[string][]byte)
 			paths := make(map[string]string)
 			for i := range 101 {
@@ -318,6 +332,7 @@ func TestReadSyncLFSBoundedBatchesPreserveProgress(t *testing.T) {
 // unreadable (ox #947). Each entry is judged on its own: the invalid one leaves
 // its stub in place and the valid ones in the same response still hydrate.
 func TestReadSyncLFSBatchRejectsInvalidResponseObjectsIndividually(t *testing.T) {
+	t.Parallel()
 	firstPath, secondPath := "sessions/a/session.md", "sessions/b/session.md"
 	firstOID, secondOID := lfs.ComputeOID([]byte(firstPath+"\n")), lfs.ComputeOID([]byte(secondPath+"\n"))
 	secondSize := int64(len(secondPath + "\n"))
@@ -337,6 +352,7 @@ func TestReadSyncLFSBatchRejectsInvalidResponseObjectsIndividually(t *testing.T)
 		{"empty actions", ReadFailureDetail{Reason: "object_missing_download_action", Path: secondPath, OID: secondOID}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var batches, downloads atomic.Int32
 			f := newReadLFSFixture(t, func(w http.ResponseWriter, r *http.Request) {
 				if !strings.HasSuffix(r.URL.Path, "/batch") {
@@ -417,6 +433,7 @@ func TestReadSyncLFSBatchRejectsInvalidResponseObjectsIndividually(t *testing.T)
 // than the batch" — and, being recorded before the per-object loop runs, that
 // vaguer reason is the one retained, hiding which entry was actually surplus.
 func TestReadSyncLFSSurplusBatchResponseNamesTheSurplusEntry(t *testing.T) {
+	t.Parallel()
 	firstPath, secondPath := "sessions/a/session.md", "sessions/b/session.md"
 	firstOID := lfs.ComputeOID([]byte(firstPath + "\n"))
 	contents := map[string][]byte{
@@ -479,6 +496,7 @@ func TestReadSyncLFSSurplusBatchResponseNamesTheSurplusEntry(t *testing.T) {
 // error_detail describe two different failures. Verification runs Git
 // subprocesses between the two, so the window is an ordinary timeout, not a race.
 func TestRecordReadFailureDropsDetailWhenTheOperationWasInterrupted(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	var skips readSkips
 	for _, path := range []string{"sessions/a/session.md", "sessions/b/session.md"} {
@@ -504,6 +522,7 @@ func TestRecordReadFailureDropsDetailWhenTheOperationWasInterrupted(t *testing.T
 // republished verbatim in error_detail, turning a diagnostic field into a
 // channel for credentials and arbitrary bytes.
 func TestSafeReadOIDAcceptsOnlyCanonicalIdentifiers(t *testing.T) {
+	t.Parallel()
 	canonical := lfs.ComputeOID([]byte("canonical object"))
 	require.Equal(t, canonical, safeReadOID(canonical))
 	for _, rejected := range []string{
@@ -526,6 +545,7 @@ func TestSafeReadOIDAcceptsOnlyCanonicalIdentifiers(t *testing.T) {
 // order strands the correct pointer whenever it sorts second, which is the ox
 // #947 defect one level down.
 func TestReadSyncLFSSharedObjectSizeConflictHydratesTheCorrectPointer(t *testing.T) {
+	t.Parallel()
 	content := []byte("one object claimed at two sizes\n")
 	oid := lfs.ComputeOID(content)
 	// The truthful size is the content's; the other pointer is the wrong one
@@ -536,6 +556,7 @@ func TestReadSyncLFSSharedObjectSizeConflictHydratesTheCorrectPointer(t *testing
 		{"correct pointer sorts second", second, first},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var batches, downloads atomic.Int32
 			f := newReadLFSFixture(t, func(w http.ResponseWriter, r *http.Request) {
 				if !strings.HasSuffix(r.URL.Path, "/batch") {
@@ -602,6 +623,7 @@ func TestReadSyncLFSSharedObjectSizeConflictHydratesTheCorrectPointer(t *testing
 // correlated against object storage by hand (ox #946). The counter-risk is the
 // obvious fix leaking the server's reflected response into the result.
 func TestReadSyncLFSRefusedObjectNamesItselfWithoutLeakingTheResponse(t *testing.T) {
+	t.Parallel()
 	const path = "sessions/refused/session.md"
 	content := []byte("content the server refuses to grant\n")
 	for _, tc := range []struct {
@@ -614,6 +636,7 @@ func TestReadSyncLFSRefusedObjectNamesItselfWithoutLeakingTheResponse(t *testing
 		{"object unauthorized", "denied", http.StatusUnauthorized},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var refuse atomic.Bool
 			f := newReadLFSFixture(t, func(w http.ResponseWriter, r *http.Request) {
 				if !strings.HasSuffix(r.URL.Path, "/batch") {
@@ -675,6 +698,7 @@ func TestReadSyncLFSRefusedObjectNamesItselfWithoutLeakingTheResponse(t *testing
 // becomes unservable (ox #947). The counter-risk is walking past a failure that
 // makes the remaining work pointless: a denied grant must still stop on the spot.
 func TestReadSyncLFSRefusedObjectLeavesTheRestOfTheLedgerHydrated(t *testing.T) {
+	t.Parallel()
 	const refusedPath = "sessions/bulk/object-002.md"
 	paths := make([]string, 0, 5)
 	contents := make(map[string][]byte)
@@ -696,6 +720,7 @@ func TestReadSyncLFSRefusedObjectLeavesTheRestOfTheLedgerHydrated(t *testing.T) 
 		{"object unauthorized", "denied", http.StatusUnauthorized, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var refuse atomic.Bool
 			var batched, downloads atomic.Int32
 			f := newReadLFSFixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -775,6 +800,7 @@ func TestReadSyncLFSRefusedObjectLeavesTheRestOfTheLedgerHydrated(t *testing.T) 
 // succeed; or it stops at a per-object failure it could have walked past,
 // which is the defect ox #947 is about.
 func TestReadSkipsStopOnlyWhereContinuingCannotMaterialize(t *testing.T) {
+	t.Parallel()
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
 	refused := func(code int) error {
@@ -803,6 +829,7 @@ func TestReadSkipsStopOnlyWhereContinuingCannotMaterialize(t *testing.T) {
 		{"client canceled", context.Background(), fmt.Errorf("batch request: %w", context.Canceled), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var skips readSkips
 			require.Equal(t, !tc.stops, skips.skip(tc.ctx, tc.err))
 			if tc.stops {
@@ -821,6 +848,7 @@ func TestReadSkipsStopOnlyWhereContinuingCannotMaterialize(t *testing.T) {
 // Failure prevented: readers see partial hydration, or slow object delivery
 // makes a revision appear remotely observed later than its actual Git fetch.
 func TestReadSyncLFSHydrationPublishesAfterVerification(t *testing.T) {
+	t.Parallel()
 	content := []byte("verified plan content delivered in two chunks\n")
 	oid := lfs.ComputeOID(content)
 	started := make(chan time.Time, 1)
@@ -928,6 +956,7 @@ func TestReadSyncLFSHydrationPublishesAfterVerification(t *testing.T) {
 // Failure prevented: a newly added missing object causes already hydrated
 // sessions to be replaced by stubs before the failed refresh can restore them.
 func TestReadSyncLFSFailedRefreshPreservesEarlierHydration(t *testing.T) {
+	t.Parallel()
 	retained := []byte("previously verified session content\n")
 	retainedOID := lfs.ComputeOID(retained)
 	var oldDownloads, missingBatches atomic.Int32
@@ -1052,6 +1081,7 @@ func TestReadSyncLFSFailuresPreserveContentAndRecoverLocally(t *testing.T) {
 
 // Failure prevented: a cold clone is published despite a failed LFS hash check.
 func TestReadSyncLFSColdFailureNeverPublishesCheckout(t *testing.T) {
+	t.Parallel()
 	content := []byte("expected cold clone content\n")
 	oid := lfs.ComputeOID(content)
 	f := newReadLFSFixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -1163,6 +1193,7 @@ func (c *coldReadStageFixture) requested() []string {
 // hydration cannot finish in one attempt then never converges — each retry pays
 // the whole download again and still ends with an empty directory.
 func TestReadSyncColdHydrationFailureResumesTransferredObjects(t *testing.T) {
+	t.Parallel()
 	c := newColdReadStageFixture(t)
 	stage := readStagePath(c.opts.Path)
 
@@ -1207,6 +1238,7 @@ func TestReadSyncColdHydrationFailureResumesTransferredObjects(t *testing.T) {
 // directory ox never created can already sit there. Deleting it because the
 // name matched would destroy content this command does not own.
 func TestReadSyncColdStageRefusesForeignDirectory(t *testing.T) {
+	t.Parallel()
 	f := newReadFixture(t)
 	stage := readStagePath(f.opts.Path)
 	require.NoError(t, os.MkdirAll(filepath.Join(stage, "notes"), 0700))
@@ -1251,6 +1283,7 @@ func TestReadSyncColdStageRefusesForeignDirectory(t *testing.T) {
 // between a free lock and a canceled context, so this drives the locked body
 // directly to keep the cancellation deterministic.
 func TestReadSyncColdStageSurvivesCanceledInspection(t *testing.T) {
+	t.Parallel()
 	c := newColdReadStageFixture(t)
 	stage := readStagePath(c.opts.Path)
 	require.Equal(t, "missing_hydration", ReadSync(context.Background(), c.opts).ErrorClass)
@@ -1292,6 +1325,7 @@ func tamperReadStageReceipt(t *testing.T, stage string, mutate func(*readReceipt
 // produced — content left by another repo identity, endpoint, or read URL, or a
 // worktree that no longer matches HEAD — and publishes it as this checkout.
 func TestReadSyncColdStageResumesOnlyProvenIdentity(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		damage func(*testing.T, string)
@@ -1321,6 +1355,7 @@ func TestReadSyncColdStageResumesOnlyProvenIdentity(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			c := newColdReadStageFixture(t)
 			stage := readStagePath(c.opts.Path)
 			require.Equal(t, "missing_hydration", ReadSync(context.Background(), c.opts).ErrorClass)
@@ -1362,6 +1397,7 @@ func grantReadLFSBatch(t *testing.T, w http.ResponseWriter, r *http.Request) {
 // reader for that whole time (ox #948). The counter-risk is an unbounded
 // fan-out: one client must not open a request per object at one origin.
 func TestReadSyncLFSDownloadsObjectsConcurrentlyWithinTheBound(t *testing.T) {
+	t.Parallel()
 	paths := make([]string, 0, 2*readHydrationConcurrency)
 	contents := make(map[string][]byte)
 	oids := make(map[string]string)
@@ -1417,6 +1453,7 @@ func TestReadSyncLFSDownloadsObjectsConcurrentlyWithinTheBound(t *testing.T) {
 // guards the retry itself: an attempt that wrote a prefix must be replaced, not
 // appended to, or the retry verifies bytes no server ever sent.
 func TestReadSyncLFSRetriesTransientDownloadFailure(t *testing.T) {
+	t.Parallel()
 	const path = "sessions/flaky/session.md"
 	content := []byte("content that arrives on the second attempt\n")
 	for _, tc := range []struct {
@@ -1437,6 +1474,7 @@ func TestReadSyncLFSRetriesTransientDownloadFailure(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var attempts atomic.Int32
 			f := newReadLFSFixture(t, func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, "/batch") {
@@ -1468,6 +1506,7 @@ func TestReadSyncLFSRetriesTransientDownloadFailure(t *testing.T) {
 // a ledger holds that will never be served, and three for a grant that was
 // refused once.
 func TestReadSyncLFSSettledDownloadFailuresAreNotRetried(t *testing.T) {
+	t.Parallel()
 	const path = "sessions/settled/session.md"
 	content := []byte("content the server never serves\n")
 	for _, tc := range []struct {
@@ -1482,6 +1521,7 @@ func TestReadSyncLFSSettledDownloadFailuresAreNotRetried(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var attempts atomic.Int32
 			f := newReadLFSFixture(t, func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, "/batch") {
@@ -1513,6 +1553,7 @@ func TestReadSyncLFSSettledDownloadFailuresAreNotRetried(t *testing.T) {
 // for every object in it — up to 100 — and there is no smaller unit of the
 // request to fall back to. A refused batch must still be answered once.
 func TestReadSyncLFSBatchRequestRetriesOnlyTransientFailures(t *testing.T) {
+	t.Parallel()
 	const path = "sessions/batch-retry/session.md"
 	content := []byte("content behind one failed batch request\n")
 	for _, tc := range []struct {
@@ -1525,6 +1566,7 @@ func TestReadSyncLFSBatchRequestRetriesOnlyTransientFailures(t *testing.T) {
 		{"batch is refused", "denied", http.StatusUnauthorized, false, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var batches atomic.Int32
 			f := newReadLFSFixture(t, func(w http.ResponseWriter, r *http.Request) {
 				if !strings.HasSuffix(r.URL.Path, "/batch") {
@@ -1555,6 +1597,7 @@ func TestReadSyncLFSBatchRequestRetriesOnlyTransientFailures(t *testing.T) {
 // requests on downloads that cannot succeed. Transferring one object at a time
 // stopped at the denial; transferring several at once must too.
 func TestReadSyncLFSDeniedDownloadStopsTheBatchsOtherTransfers(t *testing.T) {
+	t.Parallel()
 	const slowPath, deniedPath = "sessions/denial/a-slow.md", "sessions/denial/b-denied.md"
 	slow, denied := []byte("content of the transfer already in flight\n"), []byte("content the grant no longer covers\n")
 	var served atomic.Int32
@@ -1615,6 +1658,7 @@ func TestReadSyncLFSDeniedDownloadStopsTheBatchsOtherTransfers(t *testing.T) {
 // the transport fails while it is read, so nothing reaching the decoder is
 // transient.
 func TestReadSyncLFSUnusableBatchResponseIsNotRetried(t *testing.T) {
+	t.Parallel()
 	const path = "sessions/malformed/session.md"
 	content := []byte("content whose grant never decodes\n")
 	var batches atomic.Int32

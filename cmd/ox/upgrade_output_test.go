@@ -437,7 +437,7 @@ func inHomebrewKeg(t *testing.T, oxBin string) string {
 // target validation must not depend on a successful release lookup.
 func TestUpgradeCLI(t *testing.T) {
 	skipIntegration(t)
-	oxBin := testguard.BuildOxBinary(t, repoPath("..", ".."))
+	oxBin := cachedOxBinary(t)
 	for _, tt := range []struct {
 		name    string
 		target  string

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/sageox/ox/pkg/adapterprotocol"
+	"github.com/sageox/ox/pkg/adapterruntime"
 )
 
 // hook events that ox uses for session recording.
@@ -49,7 +50,10 @@ type hookCmdEntry struct {
 }
 
 func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallHooksResponse, error) {
-	settingsPath := resolveSettingsPath(p.RepoRoot, p.Scope)
+	settingsPath, err := resolveSettingsPath(p.RepoRoot, p.Scope)
+	if err != nil {
+		return nil, err
+	}
 
 	settings, err := loadSettings(settingsPath)
 	if err != nil {
@@ -83,7 +87,10 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 }
 
 func handleCheckHooks(p adapterprotocol.HookParams) (*adapterprotocol.CheckHooksResponse, error) {
-	settingsPath := resolveSettingsPath(p.RepoRoot, p.Scope)
+	settingsPath, err := resolveSettingsPath(p.RepoRoot, p.Scope)
+	if err != nil {
+		return nil, err
+	}
 
 	settings, err := loadSettings(settingsPath)
 	if err != nil {
@@ -113,7 +120,10 @@ func handleCheckHooks(p adapterprotocol.HookParams) (*adapterprotocol.CheckHooks
 }
 
 func handleUninstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.UninstallHooksResponse, error) {
-	settingsPath := resolveSettingsPath(p.RepoRoot, p.Scope)
+	settingsPath, err := resolveSettingsPath(p.RepoRoot, p.Scope)
+	if err != nil {
+		return nil, err
+	}
 
 	settings, err := loadSettings(settingsPath)
 	if err != nil {
@@ -269,12 +279,13 @@ func searchString(s, substr string) bool {
 
 // --- settings I/O ---
 
-func resolveSettingsPath(repoRoot, scope string) string {
+func resolveSettingsPath(repoRoot, scope string) (string, error) {
 	if scope == "user" {
 		home, _ := os.UserHomeDir()
-		return filepath.Join(home, ".factory", "settings.json")
+		return filepath.Join(home, ".factory", "settings.json"), nil
 	}
-	return filepath.Join(repoRoot, ".factory", "settings.json")
+	path := filepath.Join(repoRoot, ".factory", "settings.json")
+	return path, adapterruntime.ValidateProjectPath(repoRoot, path)
 }
 
 func loadSettings(path string) (map[string]any, error) {

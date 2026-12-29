@@ -129,8 +129,9 @@ test('text from the Ledger cannot close an attribute', async () => {
 // labels in mono instead of the host's body face.
 test('the controls follow the host theme and use its body face', () => {
   pins('host.css', [
-    'html[data-theme="light"]{--rev-bg:var(--bg, #ffffff)', // a light host gets the light ramp…
+    'html[data-theme="light"]{--rev-d-bg:#ffffff', // a light host gets the light ramp…
     '@media (prefers-color-scheme:light){html:not([data-theme]){', // …and an unthemed one follows the OS
+    '.rev-bar,.rev-pop,.rev-orphans,.rev-hint,.rev-rail,.rev-original,.rev-offline-bar,.rev-toast,.rev-sync{--rev-bg:var(--bg, var(--rev-d-bg))', // host tokens resolve on controls so body-scoped colors win
     '--rev-font:var(--font-sans, Inter, system-ui, sans-serif)',
   ]);
   assert.doesNotMatch(src('host.css'), /monospace|Spline Sans Mono/);

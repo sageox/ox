@@ -412,6 +412,7 @@ func TestSyncBubbles_Pull_LockFilesSkipPull(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
+	fastForeignLockWait(t)
 	kbTestEnv(t)
 	s, _ := kbTestScheduler(t)
 

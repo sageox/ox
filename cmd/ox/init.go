@@ -64,8 +64,16 @@ const (
 func ensureSageoxConfig(gitRoot string) configResult {
 	configPath := filepath.Join(gitRoot, ".sageox", "config.json")
 
+	// Validate both config files before creating or replacing JSON. Filesystem
+	// and YAML failures must not discard otherwise valid project settings.
+	cfg, err := config.LoadProjectConfig(gitRoot)
+	if err != nil && !errors.Is(err, config.ErrInvalidProjectConfigJSON) {
+		_ = doctor.SetNeedsDoctorHuman(gitRoot)
+		return configError
+	}
+
 	// check if file actually exists on disk
-	if _, err := os.Stat(configPath); os.IsNotExist(err) {
+	if _, statErr := os.Lstat(configPath); os.IsNotExist(statErr) {
 		// file doesn't exist - create it.
 		// Recover repo_id (and endpoint) from surviving local state if possible.
 		// This is the "init was reverted from git" path: the user ran 'ox init'
@@ -88,10 +96,9 @@ func ensureSageoxConfig(gitRoot string) configResult {
 		return configCreated
 	}
 
-	// file exists - load and check if it needs upgrade
-	cfg, err := config.LoadProjectConfig(gitRoot)
+	// file exists - check if it needs repair or upgrade
 	if err != nil {
-		// couldn't load existing file (likely corrupt JSON), try to recreate
+		// Only explicitly identified JSON content errors may be recreated.
 		defaultConfig := config.GetDefaultProjectConfig()
 		if err := config.SaveProjectConfig(gitRoot, defaultConfig); err != nil {
 			_ = doctor.SetNeedsDoctorHuman(gitRoot) // config corruption needs doctor
@@ -358,6 +365,12 @@ func runInit() error {
 		}
 	}
 
+	// Reject unsafe config paths before creating setup files or touching the
+	// index. Corrupt JSON remains repairable by ensureSageoxConfig below.
+	if _, err := config.LoadProjectConfig(gitRoot); err != nil && !errors.Is(err, config.ErrInvalidProjectConfigJSON) {
+		return fmt.Errorf("could not load project config: %w", err)
+	}
+
 	// A repo another machine already initialized and committed is joined, not
 	// initialized again. --force, --team and --agents each ask for something a
 	// join does not do (re-initialize, rebind, change the agent files), so they
@@ -614,24 +627,13 @@ func runInit() error {
 		slog.Debug("failed to resolve identities", "error", err)
 	}
 
-	// create .repo_<uuid> marker file only if none exists
-	if !markerAlreadyExists {
-		markerPath := filepath.Join(sageoxDir, ".repo_"+extractUUIDSuffix(repoID))
-		if err := createRepoMarker(sageoxDir, repoID, repoSalt, identities, fingerprint); err != nil {
-			cli.PrintWarning(fmt.Sprintf("Could not create repo marker: %v", err))
-		} else {
-			tracker.trackCreatedFile(markerPath)
-		}
-	}
-
 	// create or upgrade config.json
 	// This logic is shared with ox doctor --fix via ensureSageoxConfig()
 	configPath := filepath.Join(sageoxDir, "config.json")
-	// snapshot an existing config before ensureSageoxConfig upgrades it in
-	// place, or a refused registration keeps the upgrade (GH #2028)
-	// os.Stat like ensureSageoxConfig, so a dangling symlink counts as absent
-	_, statErr := os.Stat(configPath)
-	configExisted := statErr == nil
+	// snapshot an existing regular config before ensureSageoxConfig upgrades it
+	// in place, or a refused registration keeps the upgrade (GH #2028)
+	statInfo, statErr := os.Lstat(configPath)
+	configExisted := statErr == nil && statInfo.Mode().IsRegular()
 	if configExisted {
 		tracker.trackModifiedFile(configPath)
 	}
@@ -649,33 +651,57 @@ func runInit() error {
 			tracker.trackCreatedFile(configPath)
 		}
 	}
-	if !initQuiet && configResult == configError {
-		cli.PrintWarning("Could not update .sageox/config.json")
+	if configResult == configError {
+		delete(tracker.modifiedFiles, configPath)
+		tracker.rollback(initQuiet)
+		return errors.New("could not update .sageox/config.json")
 	}
 
 	// update config.json with repo_id and repo_remote_hashes only if changed
 	cfg, err := config.LoadProjectConfig(gitRoot)
 	if err != nil {
-		cli.PrintWarning(fmt.Sprintf("Could not load config: %v", err))
-	} else {
-		metadataChanged := false
+		delete(tracker.modifiedFiles, configPath)
+		tracker.rollback(initQuiet)
+		return fmt.Errorf("could not load project config: %w", err)
+	}
+	metadataChanged := false
 
-		// only update repo_id if not already set (preserve existing IDs)
-		if cfg.RepoID == "" {
-			cfg.RepoID = repoID
-			metadataChanged = true
+	// only update repo_id if not already set (preserve existing IDs)
+	if cfg.RepoID == "" {
+		cfg.RepoID = repoID
+		metadataChanged = true
+	}
+
+	// only update remote hashes if they changed
+	if !stringSlicesEqual(cfg.RepoRemoteHashes, repoRemoteHashes) {
+		cfg.RepoRemoteHashes = repoRemoteHashes
+		metadataChanged = true
+	}
+
+	if metadataChanged {
+		tracker.trackModifiedFile(configPath)
+		if err := config.SaveProjectConfig(gitRoot, cfg); err != nil {
+			if configResult == configPreserved {
+				delete(tracker.modifiedFiles, configPath)
+			}
+			tracker.rollback(initQuiet)
+			return fmt.Errorf("could not save project config: %w", err)
 		}
+	}
 
-		// only update remote hashes if they changed
-		if !stringSlicesEqual(cfg.RepoRemoteHashes, repoRemoteHashes) {
-			cfg.RepoRemoteHashes = repoRemoteHashes
-			metadataChanged = true
+	// create .repo_<uuid> marker file only after config writes succeed so a
+	// refused read-only config never leaves a stray marker behind
+	if !markerAlreadyExists {
+		markerID := repoID
+		if cfg.RepoID != "" && joinRepoIDPattern.MatchString(cfg.RepoID) {
+			markerID = cfg.RepoID
 		}
-
-		if metadataChanged {
-			tracker.trackModifiedFile(configPath)
-			if err := config.SaveProjectConfig(gitRoot, cfg); err != nil {
-				cli.PrintWarning(fmt.Sprintf("Could not save config: %v", err))
+		markerPath := filepath.Join(sageoxDir, ".repo_"+extractUUIDSuffix(markerID))
+		if _, err := os.Lstat(markerPath); errors.Is(err, os.ErrNotExist) {
+			if err := createRepoMarker(sageoxDir, markerID, repoSalt, identities, fingerprint); err != nil {
+				cli.PrintWarning(fmt.Sprintf("Could not create repo marker: %v", err))
+			} else {
+				tracker.trackCreatedFile(markerPath)
 			}
 		}
 	}
@@ -828,35 +854,32 @@ func runInit() error {
 	instrResults, instrErr := EnsureInstructionFileMarkers(gitRoot)
 	if instrErr != nil {
 		slog.Warn("failed to inject instruction file markers", "error", instrErr)
-	} else {
-		for _, r := range instrResults {
-			slog.Debug("instruction file marker", "file", r.File, "status", r.Status, "agent", r.AgentType)
-			// only newly-created files need create-tracking; pre-existing files
-			// were already snapshotted for rollback above
-			if r.Status == injectedNew {
-				tracker.trackCreatedFile(filepath.Join(gitRoot, r.File))
-			}
-			// Stage ONLY the instruction files ox actually wrote to. Staging
-			// every *detected* file would sweep in a user's own uncommitted
-			// edits to e.g. GEMINI.md that ox never touched — the same
-			// over-staging hazard as accepting a repo-root pathspec.
-			if r.Status == injectedNew || r.Status == injectedUpgrade {
-				tracker.trackForceStage(filepath.Join(gitRoot, r.File))
-			}
+	}
+	// after an error too: the files written before it need rollback and staging
+	for _, r := range instrResults {
+		slog.Debug("instruction file marker", "file", r.File, "status", r.Status, "agent", r.AgentType)
+		// only newly-created files need create-tracking; pre-existing files
+		// were already snapshotted for rollback above
+		if r.Status == injectedNew {
+			tracker.trackCreatedFile(filepath.Join(gitRoot, r.File))
+		}
+		// Stage ONLY the instruction files ox actually wrote to. Staging
+		// every *detected* file would sweep in a user's own uncommitted
+		// edits to e.g. GEMINI.md that ox never touched — the same
+		// over-staging hazard as accepting a repo-root pathspec.
+		if r.Status == injectedNew || r.Status == injectedUpgrade {
+			tracker.trackForceStage(filepath.Join(gitRoot, r.File))
 		}
 	}
 
-	// A pre-existing .devin/config.json holds the user's own Devin settings:
-	// when init will write it, snapshot it so rollback restores it instead of
-	// deleting it.
+	// A pre-existing .devin/config.json holds the user's own Devin settings, so
+	// staging below treats it differently from one init creates.
 	devinConfig := devinConfigPath(gitRoot)
 	devinConfigExisted := selectedAgents["devin"] && !HasDevinPlugin(gitRoot) && fileExists(devinConfig)
-	if devinConfigExisted {
-		tracker.trackModifiedFile(devinConfig)
-	}
 
-	// Snapshot existing Codex files before the adapter can change them.
-	preexistingCodexFiles := snapshotPreexistingCodexFiles(tracker, gitRoot, selectedAgents)
+	// Adapters report the files they write only afterwards, so the user's own
+	// settings are read before any of them runs.
+	agentFilesBefore := snapshotAgentFiles(gitRoot)
 
 	// detect and install agent hooks
 	// installAgentHooks returns absolute, existence-verified paths inside
@@ -865,6 +888,7 @@ func runInit() error {
 	// <root><root>/.codex/hooks.json, and one such entry failed the whole
 	// `git add`, leaving even .claude/settings.json unstaged.
 	installedHooks, stageOnly := installAgentHooks(gitRoot, true, selectedAgents) // quiet — summarized below
+	tracker.trackInstalledFiles(agentFilesBefore, installedHooks)
 	if selectedAgents["claude-code"] {
 		// user-scope Claude Code plugin, not a repo file: nothing to stage or roll back
 		ensureUsagePane(initQuiet)
@@ -879,7 +903,8 @@ func runInit() error {
 	// "restore" the ox block into the user's file instead of removing it.
 	for _, f := range scopedIgnoreFiles() {
 		abs := filepath.Join(gitRoot, f.Dir, ".gitignore")
-		if _, err := os.Lstat(abs); err == nil {
+		// ox writes only to a regular file; reading a link to a pipe would hang
+		if info, err := os.Lstat(abs); err == nil && info.Mode().IsRegular() {
 			tracker.trackModifiedFile(abs)
 		}
 	}
@@ -905,16 +930,8 @@ func runInit() error {
 	}
 	trackScopedIgnoreFilesForInit(tracker, gitRoot, ignoreFiles, ignoreErr)
 
-	// Every installed path is tracked for ROLLBACK, but only the non-reserved ones
-	// are staged — see stageableInstalledPaths for why.
-	// A snapshot is only a promise to restore what the adapter changed. A file it
-	// never reported (it refused to write, for example) is left exactly as it is.
-	tracker.forgetUnreportedSnapshots(installedHooks, preexistingCodexFiles)
-	preexisting := preexistingCodexFiles
-	if devinConfigExisted {
-		preexisting[devinConfig] = true
-	}
-	trackCreatedHookFiles(tracker, installedHooks, preexisting)
+	// Every installed path is tracked for ROLLBACK above, but only the
+	// non-reserved ones are staged — see stageableInstalledPaths for why.
 	for _, hookFile := range stageableInstalledPaths(gitRoot, slices.Concat(installedHooks, stageOnly)) {
 		// A pre-existing .devin/config.json the user keeps out of git may hold
 		// local secrets (e.g. mcpServers env): never force-add it.
@@ -1177,6 +1194,9 @@ func runInit() error {
 // test binary.
 var initAutoStartDaemon = autoStartDaemon
 
+// initDaemonReadyPoll is the sleep between daemon health checks after auto-start.
+var initDaemonReadyPoll = 100 * time.Millisecond
+
 // syncMachineWithTeam makes this machine able to reach the team: it saves the
 // git credentials for the project's endpoint, then starts the daemon (or asks
 // the running one) to clone the team context and ledger. The daemon half is
@@ -1221,7 +1241,7 @@ func syncMachineWithTeam(regClient *api.RepoClient, sageoxDir, repoID string, up
 			// not be enough -- the daemon's own timer will sync later.
 			healthy := false
 			for i := 0; i < 20; i++ {
-				time.Sleep(100 * time.Millisecond)
+				time.Sleep(initDaemonReadyPoll)
 				if daemon.IsHealthy() == nil {
 					healthy = true
 					break
@@ -1936,12 +1956,15 @@ func firstLine(s string) string {
 // Used for both rollback (on API failure) and git staging.
 type initTracker struct {
 	gitRoot       string
-	createdFiles  []string          // absolute paths of newly created files
-	createdDirs   []string          // absolute paths of newly created directories
-	modifiedFiles map[string][]byte // absolute path -> original content (for restore)
-	forceStage    []string          // absolute paths that need --force staging (may be gitignored)
-	indexOnly     []string          // absolute paths whose index entry rollback restores, file left alone
-	isFreshInit   bool              // true if .sageox/ didn't exist before
+	createdFiles  []string               // absolute paths of newly created files
+	createdDirs   []string               // absolute paths of newly created directories
+	modifiedFiles map[string][]byte      // absolute path -> original content (for restore)
+	fileModes     map[string]os.FileMode // absolute path -> original permissions of modifiedFiles
+	dirModes      map[string]os.FileMode // absolute path -> original permissions of the agent directories
+	wasRegular    map[string]bool        // modifiedFiles known to have been regular files with no link above them
+	forceStage    []string               // absolute paths that need --force staging (may be gitignored)
+	indexOnly     []string               // absolute paths whose index entry rollback restores, file left alone
+	isFreshInit   bool                   // true if .sageox/ didn't exist before
 
 	// indexEntries records each touched path's git INDEX entry as it was
 	// before init ran, keyed by repo-relative path, as NUL-terminated
@@ -2035,18 +2058,8 @@ func newInitTracker(gitRoot string) *initTracker {
 		indexEntries:  make(map[string]string),
 		intentToAdd:   make(map[string]bool),
 		modifiedFiles: make(map[string][]byte),
-	}
-}
-
-// trackCreatedHookFiles records every installed file for rollback, except those
-// that already existed and were snapshotted instead: rollback restores those
-// to their old bytes, where a "created" entry would delete the user's file.
-func trackCreatedHookFiles(tracker *initTracker, installed []string, preexisting map[string]bool) {
-	for _, hookFile := range installed {
-		if preexisting[hookFile] {
-			continue
-		}
-		tracker.trackCreatedFile(hookFile)
+		fileModes:     make(map[string]os.FileMode),
+		wasRegular:    make(map[string]bool),
 	}
 }
 
@@ -2070,34 +2083,6 @@ func pathHasSymlink(root, path string) bool {
 	return false
 }
 
-// snapshotPreexistingCodexFiles snapshots the Codex hooks file and command rules
-// file when they already exist, before the adapter rewrites them, and returns
-// their paths so the caller does not also track them as created. Rollback then
-// restores the user's bytes instead of deleting files this run did not create.
-func snapshotPreexistingCodexFiles(tracker *initTracker, gitRoot string, selectedAgents map[string]bool) map[string]bool {
-	existed := map[string]bool{}
-	if !selectedAgents["codex"] {
-		return existed
-	}
-	for _, rel := range []string{
-		filepath.Join(".codex", "hooks.json"),
-		filepath.Join(".codex", "rules", "sageox.rules"),
-	} {
-		file := filepath.Join(gitRoot, rel)
-		// The adapter writes nothing through a symlink, so there is nothing to
-		// restore for one. Snapshotting the target would let rollback rewrite a
-		// file outside the repository.
-		if pathHasSymlink(gitRoot, file) {
-			continue
-		}
-		if info, err := os.Lstat(file); err == nil && info.Mode().IsRegular() {
-			tracker.trackModifiedFile(file)
-			existed[file] = true
-		}
-	}
-	return existed
-}
-
 // trackCreatedFile records a newly created file for ROLLBACK ONLY.
 //
 // It does not stage anything — stageAll never reads createdFiles. Call
@@ -2106,6 +2091,9 @@ func snapshotPreexistingCodexFiles(tracker *initTracker, gitRoot string, selecte
 // tracker handled "rollback + staging" for the root .gitignore when it
 // only ever did the first half (GH #731).
 func (t *initTracker) trackCreatedFile(absPath string) {
+	if slices.Contains(t.createdFiles, absPath) {
+		return // two passes wrote it; removing it twice would warn
+	}
 	t.snapshotIndexEntry(absPath)
 	t.createdFiles = append(t.createdFiles, absPath)
 }
@@ -2126,23 +2114,30 @@ func (t *initTracker) trackModifiedFile(absPath string) {
 	if _, alreadyTracked := t.modifiedFiles[absPath]; alreadyTracked {
 		return
 	}
+	// Rollback removes a file this run created. Restoring it first could write
+	// through a link init made: AGENTS.md -> CLAUDE.md would put ox's edits back
+	// into the user's CLAUDE.md.
+	if slices.Contains(t.createdFiles, absPath) {
+		return
+	}
 	if content, err := os.ReadFile(absPath); err == nil {
 		t.modifiedFiles[absPath] = content
+		if info, err := os.Stat(absPath); err == nil {
+			t.fileModes[absPath] = info.Mode().Perm()
+		}
 	}
 }
 
-// Keep working-tree snapshots only for files the adapter wrote. Restoring
-// unchanged files would overwrite edits saved while init waited on a prompt.
-func (t *initTracker) forgetUnreportedSnapshots(installed []string, preexisting map[string]bool) {
-	reported := make(map[string]bool, len(installed))
-	for _, f := range installed {
-		reported[f] = true
+// trackSavedFile records a file's content and permissions from before the
+// installers ran. A snapshot init took earlier in this run is older, so it wins.
+func (t *initTracker) trackSavedFile(absPath string, old agentFile) {
+	t.snapshotIndexEntry(absPath)
+	if _, alreadyTracked := t.modifiedFiles[absPath]; alreadyTracked || !old.saved {
+		return
 	}
-	for f := range preexisting {
-		if !reported[f] {
-			delete(t.modifiedFiles, f)
-		}
-	}
+	t.modifiedFiles[absPath] = old.content
+	t.fileModes[absPath] = old.mode
+	t.wasRegular[absPath] = true
 }
 
 // trackIndexEntry records a path whose index entry rollback must put back
@@ -2279,7 +2274,7 @@ func (t *initTracker) rollback(quiet bool) {
 
 	// restore modified files first (before deleting anything)
 	for filePath, originalContent := range t.modifiedFiles {
-		if err := os.WriteFile(filePath, originalContent, 0644); err != nil {
+		if err := t.restoreFile(filePath, originalContent); err != nil {
 			if !quiet {
 				cli.PrintWarning(fmt.Sprintf("Could not restore %s: %v", filepath.Base(filePath), err))
 			}
@@ -2321,6 +2316,53 @@ func (t *initTracker) rollback(quiet bool) {
 	}
 
 	t.unstageAll(quiet)
+}
+
+// restoreFile puts back a file's content and permissions. An installer may have
+// replaced the file, or removed it together with its directory.
+func (t *initTracker) restoreFile(path string, content []byte) error {
+	mode, known := t.fileModes[path]
+	if !known {
+		mode = 0o644
+	}
+	if t.wasRegular[path] {
+		// An installer may have put a link in its place. Writing through it would
+		// change a file the user never had here.
+		if pathHasSymlink(t.gitRoot, filepath.Dir(path)) {
+			return errors.New("its directory is now a symlink")
+		}
+		if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			if err := os.Remove(path); err != nil {
+				return err
+			}
+		}
+	}
+	if err := t.restoreDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, content, mode); err != nil {
+		return err
+	}
+	return os.Chmod(path, mode) // WriteFile keeps the mode of a file that exists
+}
+
+// restoreDir recreates a missing directory and its parents with the permissions
+// they had, so that a private directory does not come back readable by others.
+func (t *initTracker) restoreDir(dir string) error {
+	if _, err := os.Stat(dir); err == nil || filepath.Dir(dir) == dir {
+		return nil
+	}
+	if err := t.restoreDir(filepath.Dir(dir)); err != nil {
+		return err
+	}
+	mode, known := t.dirModes[dir]
+	if !known {
+		mode = 0o755
+	}
+	if err := os.Mkdir(dir, mode); err != nil {
+		return err
+	}
+	return os.Chmod(dir, mode) // Mkdir applies the umask
 }
 
 // unstageAll removes everything stageAll put in the index.
@@ -2704,6 +2746,13 @@ func installAgentHooks(gitRoot string, quiet bool, selectedAgents map[string]boo
 				}
 				installedHooks = append(installedHooks, result.FilesWritten...)
 				stageOnly = append(stageOnly, result.StageOnly...)
+				if ea.Name() == "antigravity" {
+					// agy's status line lives in its user-wide settings, outside
+					// the repo, so it is never staged.
+					if _, err := syncAntigravityStatusLine(gitRoot, agyHooksInstalled); err != nil {
+						cli.PrintWarning(fmt.Sprintf("Could not set up the ox status line in Antigravity: %v", err))
+					}
+				}
 			}
 		}
 

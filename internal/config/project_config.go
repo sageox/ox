@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -268,6 +269,10 @@ func GetDefaultProjectConfig() *ProjectConfig {
 	}
 }
 
+// ErrInvalidProjectConfigJSON identifies JSON content errors, not filesystem or
+// YAML overlay failures. Only this error permits init to recreate corrupt JSON.
+var ErrInvalidProjectConfigJSON = errors.New("failed to parse JSON config file")
+
 // LoadProjectConfig loads the project configuration from .sageox/config.json,
 // then merges in .sageox/config.yaml when present.
 //
@@ -290,25 +295,26 @@ func LoadProjectConfig(gitRoot string) (*ProjectConfig, error) {
 		return nil, errors.New("git root cannot be empty")
 	}
 
-	jsonPath := filepath.Join(gitRoot, sageoxDir, projectConfigFilename)
-	yamlPath := filepath.Join(gitRoot, sageoxDir, projectConfigYAMLFilename)
-
-	// Distinguish ENOENT (file genuinely missing) from EACCES / other
-	// stat failures (parent dir unreadable, broken symlink, etc.). The
-	// legacy LoadProjectConfig used os.IsNotExist; mirroring that here
-	// keeps ensureSageoxConfig's "permission-denied → configError"
-	// contract intact under hostile filesystem state.
-	jsonExists := false
-	if _, err := os.Stat(jsonPath); err == nil {
-		jsonExists = true
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("failed to stat config file: %w", err)
+	dir, err := openProjectConfigDir(gitRoot, false)
+	if errors.Is(err, os.ErrNotExist) {
+		return GetDefaultProjectConfig(), nil
 	}
-	yamlExists := false
-	if _, err := os.Stat(yamlPath); err == nil {
-		yamlExists = true
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("failed to stat yaml config: %w", err)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open .sageox directory: %w", err)
+	}
+	defer dir.Close()
+
+	// Only genuinely missing files get defaults; symlinks and other unsafe
+	// filesystem entries must fail even when their targets do not exist.
+	jsonData, err := readProjectConfigFile(dir, projectConfigFilename)
+	jsonExists := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("failed to read config file: %w", err)
+	}
+	yamlData, err := readProjectConfigFile(dir, projectConfigYAMLFilename)
+	yamlExists := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("failed to read yaml config: %w", err)
 	}
 
 	// Neither file exists — preserve the legacy "return defaults" contract so
@@ -321,21 +327,13 @@ func LoadProjectConfig(gitRoot string) (*ProjectConfig, error) {
 	cfg := ProjectConfig{}
 
 	if jsonExists {
-		data, err := os.ReadFile(jsonPath)
-		if err != nil {
-			return nil, fmt.Errorf("failed to read config file: %w", err)
-		}
-		if err := json.Unmarshal(data, &cfg); err != nil {
-			return nil, fmt.Errorf("failed to parse config file: %w", err)
+		if err := json.Unmarshal(jsonData, &cfg); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidProjectConfigJSON, err)
 		}
 	}
 
 	if yamlExists {
-		data, err := os.ReadFile(yamlPath)
-		if err != nil {
-			return nil, fmt.Errorf("failed to read yaml config: %w", err)
-		}
-		if err := mergeProjectConfigYAML(data, &cfg); err != nil {
+		if err := mergeProjectConfigYAML(yamlData, &cfg); err != nil {
 			return nil, fmt.Errorf("failed to parse yaml config: %w", err)
 		}
 	}
@@ -351,8 +349,39 @@ func LoadProjectConfig(gitRoot string) (*ProjectConfig, error) {
 
 	applyDefaults(&cfg)
 	cfg.Endpoint = endpoint.NormalizeEndpoint(cfg.Endpoint)
+	// Repo IDs are used as directory components, including in alternate session
+	// caches. Validate the final merged value before any caller can use it.
+	if err := ValidateRepoIDPathSafe(cfg.RepoID); err != nil {
+		return nil, err
+	}
 
 	return &cfg, nil
+}
+
+// ErrInvalidRepoID is returned when a project configuration specifies a repo_id
+// that is unsafe for use as a single path component or collides with a reserved
+// internal bucket name.
+var ErrInvalidRepoID = errors.New("invalid repo_id")
+
+// safeRepoIDPattern admits single path-safe filename segments (the IDs ox mints
+// such as repo_<uuid>, ULIDs, and legacy IDs) and rejects separators, dots,
+// drive prefixes, whitespace, and control characters.
+var safeRepoIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// ValidateRepoIDPathSafe checks that repoID is either empty or a single
+// path-safe segment that cannot escape a parent directory or collide with the
+// internal "default" session cache bucket.
+func ValidateRepoIDPathSafe(repoID string) error {
+	if repoID == "" {
+		return nil
+	}
+	if strings.EqualFold(repoID, "default") {
+		return fmt.Errorf("%w: %q is reserved", ErrInvalidRepoID, repoID)
+	}
+	if !safeRepoIDPattern.MatchString(repoID) {
+		return fmt.Errorf("%w: must match %s", ErrInvalidRepoID, safeRepoIDPattern.String())
+	}
+	return nil
 }
 
 func mergeProjectConfigYAML(data []byte, cfg *ProjectConfig) error {
@@ -400,11 +429,12 @@ func SaveProjectConfig(gitRoot string, cfg *ProjectConfig) error {
 	// normalize endpoint before persisting
 	cfg.Endpoint = endpoint.NormalizeEndpoint(cfg.Endpoint)
 
-	// ensure .sageox directory exists
-	sageoxPath := filepath.Join(gitRoot, sageoxDir)
-	if err := os.MkdirAll(sageoxPath, 0755); err != nil {
-		return fmt.Errorf("failed to create .sageox directory: %w", err)
+	// Pin the real .sageox directory beneath the checkout before writing.
+	dir, err := openProjectConfigDir(gitRoot, true)
+	if err != nil {
+		return fmt.Errorf("failed to open .sageox directory: %w", err)
 	}
+	defer dir.Close()
 
 	// marshal to JSON with indentation
 	data, err := json.MarshalIndent(cfg, "", "  ")
@@ -412,9 +442,7 @@ func SaveProjectConfig(gitRoot string, cfg *ProjectConfig) error {
 		return fmt.Errorf("failed to marshal config: %w", err)
 	}
 
-	// write to file
-	configPath := filepath.Join(sageoxPath, projectConfigFilename)
-	if err := os.WriteFile(configPath, data, 0600); err != nil {
+	if err := writeProjectConfigFile(dir, projectConfigFilename, data); err != nil {
 		return fmt.Errorf("failed to write config file: %w", err)
 	}
 

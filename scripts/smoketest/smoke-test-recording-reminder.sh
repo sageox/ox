@@ -41,7 +41,7 @@ $OX config set recording_reminder on 2>/dev/null || true
 echo "Step 1: Prime agent to start recording..."
 
 set +e
-prime_output=$(AGENT_ENV=claude-code $OX agent prime 2>&1)
+prime_output=$(AGENT_ENV=claude-code $OX agent prime --format json 2>&1)
 prime_exit=$?
 set -e
 

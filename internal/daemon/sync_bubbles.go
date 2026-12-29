@@ -149,7 +149,7 @@ func (s *SyncScheduler) syncBubbles(ctx context.Context) {
 	// kb sync loop offline entirely. Mirrors the client-side short-circuit
 	// in internal/kb/bubbles.go so operators have one consistent switch to
 	// flip during a rollout incident.
-	if kbDaemonDisabledByEnv() {
+	if s.disableKBSyncForTest || kbDaemonDisabledByEnv() {
 		s.logger.Debug("kb_sync skipped: OX_KB_DISABLE set")
 		return
 	}

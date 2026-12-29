@@ -28,6 +28,7 @@ import (
 // claim is refused as "interrupted" — the class a consumer retries — so a
 // condition no retry changes is retried forever (ox #1045).
 func TestReadSyncRejectsUnownedDestinations(t *testing.T) {
+	t.Parallel()
 	f := newReadFixture(t)
 	for _, tc := range []struct {
 		name, errorClass string
@@ -65,6 +66,7 @@ func TestReadSyncRejectsUnownedDestinations(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			opts := f.opts
 			root := t.TempDir()
 			opts.Path = filepath.Join(root, "checkout")
@@ -119,6 +121,7 @@ func readTestTree(t *testing.T, root string) map[string]string {
 // Failure prevented: cancellation while another creator holds the lock poisons
 // the destination or prevents a later request from completing.
 func TestReadSyncCanceledCreatorCanRetry(t *testing.T) {
+	t.Parallel()
 	f := newReadFixture(t)
 	ctx := context.Background()
 	require.NoError(t, gitutil.WithPreCloneLock(ctx, f.opts.Path, func() error {
@@ -137,6 +140,7 @@ func TestReadSyncCanceledCreatorCanRetry(t *testing.T) {
 // Failure prevented: a damaged receipt or redirected authority grants cached
 // content access, or a forged future timestamp makes stale data look fresh.
 func TestReadSyncReceiptRecoveryRequiresIdentityAndValidTime(t *testing.T) {
+	t.Parallel()
 	f := newReadFixture(t)
 	ctx := context.Background()
 	first := ReadSync(ctx, f.opts)
@@ -188,6 +192,7 @@ func TestReadSyncReceiptRecoveryRequiresIdentityAndValidTime(t *testing.T) {
 // Failure prevented: cached readiness survives missing history or a narrower
 // sparse checkout, leaving consumers unable to read promised plans/sessions.
 func TestReadSyncIncompleteCheckoutMustRecoverBeforeReady(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, errorClass string
 		breakCheckout    func(*testing.T, *readFixture)
@@ -207,6 +212,7 @@ func TestReadSyncIncompleteCheckoutMustRecoverBeforeReady(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newReadFixture(t)
 			readTestGit(t, f.source, "commit", "--allow-empty", "-m", "second")
 			readTestGit(t, f.source, "push", f.bare, "main")
@@ -230,6 +236,7 @@ func TestReadSyncIncompleteCheckoutMustRecoverBeforeReady(t *testing.T) {
 // Failure prevented: HEAD exists but its parent object is missing, so a cached
 // receipt advertises complete history that Git cannot traverse.
 func TestReadSyncRejectsBrokenCommitHistory(t *testing.T) {
+	t.Parallel()
 	f := newReadFixture(t)
 	ctx := context.Background()
 	first := ReadSync(ctx, f.opts)
@@ -334,6 +341,7 @@ func hangReadGitCall(t *testing.T, arg string, before int, reached string) {
 // Failure prevented: non-regular or unexpectedly missing tracked content is
 // silently overwritten instead of preserving local changes for the coworker.
 func TestReadSyncRejectsDamagedTrackedContent(t *testing.T) {
+	t.Parallel()
 	const tracked = "sessions/old/session.md"
 	for _, tc := range []struct {
 		name, errorClass string
@@ -357,6 +365,7 @@ func TestReadSyncRejectsDamagedTrackedContent(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newReadFixture(t)
 			ctx := context.Background()
 			require.True(t, ReadSync(ctx, f.opts).Ready)
@@ -373,6 +382,7 @@ func TestReadSyncRejectsDamagedTrackedContent(t *testing.T) {
 // Failure prevented: object write errors publish partial data, or hash-valid
 // bytes with the wrong advertised length are accepted as hydrated content.
 func TestReadSyncObjectMaterializationFailuresLeaveDestinationUntouched(t *testing.T) {
+	t.Parallel()
 	content := []byte("verified object bytes")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(content) }))
 	t.Cleanup(server.Close)
@@ -396,6 +406,7 @@ func TestReadSyncObjectMaterializationFailuresLeaveDestinationUntouched(t *testi
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			root := t.TempDir()
 			localRef := ref
 			rel := tc.prep(t, root, &localRef)
@@ -423,8 +434,10 @@ func TestReadSyncObjectMaterializationFailuresLeaveDestinationUntouched(t *testi
 // Failure prevented: a retry overwrites a corrupt or redirected retained LFS
 // object, losing the only local copy before a changed pointer is checked out.
 func TestReadSyncDehydrationRetainsVerifiedObjectsAcrossRetries(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"verified existing object", "corrupt existing object", "directory object", "blocked cache parent"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
 			f := newReadFixture(t)
 			ctx := context.Background()
 			require.True(t, ReadSync(ctx, f.opts).Ready)
@@ -475,6 +488,7 @@ func TestReadSyncDehydrationRetainsVerifiedObjectsAcrossRetries(t *testing.T) {
 // still turns hydrated files back into pointers, so the failed refresh costs
 // every one of those objects a download again.
 func TestReadSyncDehydrationStopsWhenItsTargetCannotBeListed(t *testing.T) {
+	t.Parallel()
 	const path = "sessions/kept/raw.jsonl"
 	content := []byte("hydrated before the refresh\n")
 	f := newReadLFSFixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -499,6 +513,7 @@ func TestReadSyncDehydrationStopsWhenItsTargetCannotBeListed(t *testing.T) {
 // Failure prevented: Git's stat cache or the pointer-size optimization hides
 // edits in larger tracked files, including files at the repository root.
 func TestReadSyncVerifiesLargePlainFilesAndRootContent(t *testing.T) {
+	t.Parallel()
 	f := newReadFixture(t)
 	content := []byte(strings.Repeat("large session contents\n", 4000))
 	require.NoError(t, os.WriteFile(filepath.Join(f.source, "sessions/old/session.md"), content, 0600))
@@ -525,6 +540,7 @@ func TestReadSyncVerifiesLargePlainFilesAndRootContent(t *testing.T) {
 // Failure prevented: unreadable files, canceled hashing, or SHA-256 Git object
 // IDs are mistaken for verified content during a local readiness check.
 func TestReadSyncHashingRequiresCompleteReadableBytes(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	path := filepath.Join(root, "object")
 	require.NoError(t, os.WriteFile(path, []byte("object bytes\n"), 0600))
@@ -547,6 +563,7 @@ func TestReadSyncHashingRequiresCompleteReadableBytes(t *testing.T) {
 // Failure prevented: a checkout is reported ready after its durable receipt
 // could not be replaced, or failed publication destroys the last valid receipt.
 func TestReadSyncReceiptPublicationFailurePreservesEvidence(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("directory permissions must reject writes for this failure injection")
 	}
@@ -577,6 +594,7 @@ func TestReadSyncReceiptPublicationFailurePreservesEvidence(t *testing.T) {
 // Failure prevented: canceling a partial LFS response leaves temporary bytes
 // exposed, holds the checkout lock forever, or makes the next sync unrecoverable.
 func TestReadSyncCanceledHydrationCanRetry(t *testing.T) {
+	t.Parallel()
 	content := []byte("session bytes arrive after a canceled first attempt\n")
 	oid := lfs.ComputeOID(content)
 	started := make(chan struct{}, 1)
@@ -636,6 +654,7 @@ func TestReadSyncCanceledHydrationCanRetry(t *testing.T) {
 // Failure prevented: HTTP authorization failures are treated as ordinary Git
 // failures, partial LFS objects are exposed, or a transient denial prevents retry.
 func TestReadSyncLFSHTTPFailuresPreserveStubAndRetry(t *testing.T) {
+	t.Parallel()
 	const path = "sessions/failure/session.md"
 	content := []byte("session body available after a transient failure")
 	oid := lfs.ComputeOID(content)
@@ -654,6 +673,7 @@ func TestReadSyncLFSHTTPFailuresPreserveStubAndRetry(t *testing.T) {
 		{"download missing", "missing_hydration", false, http.StatusNotFound, refused(http.StatusNotFound)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var fail atomic.Bool
 			fail.Store(true)
 			f := newReadLFSFixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -698,6 +718,7 @@ func TestReadSyncLFSHTTPFailuresPreserveStubAndRetry(t *testing.T) {
 // Failure prevented: crossing an hour boundary invalidates an otherwise ready
 // checkout, or local verification silently advances its promised coverage.
 func TestReadSyncChecksCoverageFromPreviousHourWithoutRenewingFreshness(t *testing.T) {
+	t.Parallel()
 	f := newReadFixture(t)
 	ctx := context.Background()
 	first := ReadSync(ctx, f.opts)
@@ -739,6 +760,7 @@ func TestReadSyncChecksCoverageFromPreviousHourWithoutRenewingFreshness(t *testi
 // Failure prevented: a truncated or tampered coverage receipt bypasses the
 // always-required session, plan, and metadata directories during local checks.
 func TestReadSyncRejectsReceiptCoverageMissingRequiredDirectories(t *testing.T) {
+	t.Parallel()
 	f := newReadFixture(t)
 	ctx := context.Background()
 	for _, missing := range []string{"all", "data/plans"} {

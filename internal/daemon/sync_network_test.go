@@ -17,6 +17,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func fastForeignLockWait(t *testing.T) {
+	t.Helper()
+	orig := foreignLockWait
+	foreignLockWait = 20 * time.Millisecond
+	t.Cleanup(func() { foreignLockWait = orig })
+}
+
 // TestDoPull_StaleLockFileDetection verifies that doPull skips the pull and
 // reports an issue when stale .git lock files exist. The daemon intentionally
 // does NOT remove lock files (a running git process may own them); instead it
@@ -28,6 +35,7 @@ func TestDoPull_StaleLockFileDetection(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
+	fastForeignLockWait(t)
 
 	tmpDir := t.TempDir()
 	ledgerDir := filepath.Join(tmpDir, "ledger")
@@ -74,6 +82,7 @@ func TestDoPull_LockFileClearedAfterResolution(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
+	fastForeignLockWait(t)
 
 	tmpDir := t.TempDir()
 	ledgerDir := filepath.Join(tmpDir, "ledger")
@@ -116,6 +125,7 @@ func TestDoPull_MultipleLockFiles(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
+	fastForeignLockWait(t)
 
 	tmpDir := t.TempDir()
 	ledgerDir := filepath.Join(tmpDir, "ledger")
@@ -137,7 +147,7 @@ func TestDoPull_MultipleLockFiles(t *testing.T) {
 	issues := NewIssueTracker()
 	scheduler.SetIssueTracker(issues)
 
-	_ = scheduler.doPull(context.Background(), nil, false, true)
+	_ = scheduler.doPull(context.Background(), nil, false, false)
 
 	allIssues := issues.GetIssues()
 	require.Len(t, allIssues, 1)
@@ -151,6 +161,7 @@ func TestDoPull_MultipleLockFiles(t *testing.T) {
 // is not a valid git repo (e.g., .git/HEAD is corrupted or .git is missing),
 // the Checkout path moves it to a .bak directory and attempts a fresh clone.
 func TestCheckout_CorruptRepoSelfHealing(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -194,6 +205,7 @@ func TestCheckout_CorruptRepoSelfHealing(t *testing.T) {
 // is corrupted (making the repo fail isValidGitRepo) and self-heals by moving
 // the corrupt directory aside so a re-clone can happen on the next cycle.
 func TestDoPull_CorruptGitHeadDetection(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -247,6 +259,7 @@ func TestDoPull_CorruptGitHeadDetection(t *testing.T) {
 // (e.g., remote unreachable), the scheduler records a sync failure and applies
 // exponential backoff so the next pull is skipped.
 func TestDoPull_FetchFailureRecordsBackoff(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -302,6 +315,7 @@ func TestDoPull_FetchFailureRecordsBackoff(t *testing.T) {
 // This covers the scenario where the daemon is shutting down and context is
 // canceled before or during a pull attempt.
 func TestDoPull_AlreadyCanceledContext(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -354,6 +368,7 @@ func TestDoPull_AlreadyCanceledContext(t *testing.T) {
 // causes doPull to fail fast when the remote is unreachable (connection refused).
 // Uses 127.0.0.1:1 which immediately refuses connections rather than hanging.
 func TestDoPull_ContextCancellationDuringFetch(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -408,6 +423,7 @@ func TestDoPull_ContextCancellationDuringFetch(t *testing.T) {
 // or applies shorter backoff (permanent). This directly affects user experience:
 // wrong classification means either unnecessary waits or infinite retries.
 func TestIsClonePermanentError_Classification(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		msg       string
@@ -529,6 +545,7 @@ func TestIsClonePermanentError_Classification(t *testing.T) {
 // TestHasLockFiles_Unit verifies the lock file detection function works
 // correctly for all known lock file types.
 func TestHasLockFiles_Unit(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -559,6 +576,7 @@ func TestHasLockFiles_Unit(t *testing.T) {
 
 // TestHasLockFiles_NonexistentDir verifies no panic on missing .git directory.
 func TestHasLockFiles_NonexistentDir(t *testing.T) {
+	t.Parallel()
 	found := gitutil.HasLockFiles("/nonexistent/path/.git")
 	assert.Empty(t, found)
 }
@@ -572,6 +590,7 @@ func TestPullTeamContext_StaleLockFileDetection(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
+	fastForeignLockWait(t)
 
 	teamDir := t.TempDir()
 	setupGitRepo(t, teamDir)
@@ -602,6 +621,7 @@ func TestPullTeamContext_StaleLockFileDetection(t *testing.T) {
 // shorter max backoff than transient errors, so users get faster feedback
 // when credentials are wrong rather than waiting 30+ minutes.
 func TestClonePermanentBackoffIsShorter(t *testing.T) {
+	t.Parallel()
 	assert.Less(t, clonePermanentBackoffMax, cloneBackoffMax,
 		"permanent errors should have shorter max backoff than transient")
 	assert.Equal(t, 5*time.Minute, clonePermanentBackoffMax)
@@ -611,6 +631,7 @@ func TestClonePermanentBackoffIsShorter(t *testing.T) {
 // exists but is not a git repo (no .git directory), doPull returns nil and
 // does NOT attempt git fetch/pull on it.
 func TestDoPull_NonGitDirEntersClonePath(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -635,6 +656,7 @@ func TestDoPull_NonGitDirEntersClonePath(t *testing.T) {
 // TestDoPull_RebaseStateSkips verifies that doPull skips when the repo is
 // in a broken rebase state (rebase-merge or rebase-apply directory exists).
 func TestDoPull_RebaseStateSkips(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -667,6 +689,7 @@ func TestDoPull_RebaseStateSkips(t *testing.T) {
 // The directory passes pathIsGitRepo (.git exists) but fails isValidGitRepo
 // (git rev-parse --git-dir fails), triggering the self-healing path.
 func TestDoPull_PartialGitDirTriggersReclone(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}
@@ -718,6 +741,7 @@ func TestDoPull_PartialGitDirTriggersReclone(t *testing.T) {
 // all clone semaphore slots are occupied and the timeout expires, rather than
 // blocking indefinitely.
 func TestCheckout_SemaphoreTimeout(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
 	}

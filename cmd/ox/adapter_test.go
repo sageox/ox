@@ -360,6 +360,56 @@ func TestDeriveAdapterBinaryName(t *testing.T) {
 
 // --- H. Verify adapter binary ---
 
+// TestAdapterVerify_UsesBundledSuite prevents checkout-controlled Go execution,
+// false success without protocol checks, and credential inheritance by checks.
+func TestAdapterVerify_UsesBundledSuite(t *testing.T) {
+	if testing.Short() {
+		t.Skip("adapter verification executes subprocesses")
+	}
+
+	dir := t.TempDir()
+	binary := createFakeAdapter(t, dir, "verify-test", "1.0.0", "session")
+	calls := filepath.Join(dir, "adapter-calls")
+	leak := filepath.Join(dir, "credential-leaked")
+	projectRan := filepath.Join(dir, "project-code-ran")
+	// This adapter is discoverable, but only implements info. All verification
+	// subprocesses record their invocation and flag any inherited credential.
+	script := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$1" >> %q
+if [ -n "$SAGEOX_TOKEN" ]; then printf leaked > %q; fi
+%s`, calls, leak, strings.TrimPrefix(fakeAdapterScript("verify-test", "1.0.0", "session"), "#!/bin/sh\n"))
+	if err := os.WriteFile(binary, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// A project-controlled go command pretends that its suite passed. The
+	// bundled runner must not invoke it, even when it is first on PATH.
+	if err := os.WriteFile(filepath.Join(dir, "go"), []byte(fmt.Sprintf("#!/bin/sh\nprintf ran > %q\nexit 0\n", projectRan)), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	t.Setenv("PATH", dir)
+	t.Setenv("OX_ADAPTER_PATH", dir)
+	t.Setenv("SAGEOX_TOKEN", "verify-test-secret")
+
+	if err := runAdapterVerify(adapterVerifyCmd, []string{"verify-test"}); err == nil {
+		t.Error("info-only adapter must fail the bundled compliance checks")
+	}
+	for _, path := range []string{projectRan, leak} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("unexpected project execution or credential inheritance: %s (stat: %v)", path, err)
+		}
+	}
+	got, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, subcommand := range []string{"detect\n", "--serve\n", "find-session\n"} {
+		if !strings.Contains(string(got), subcommand) {
+			t.Errorf("compliance check %q did not run; calls: %s", subcommand, got)
+		}
+	}
+}
+
 // TestVerifyAdapterBinary_InvalidBinary verifies verification rejects bad binaries.
 // Failure prevented: broken adapter gets installed without validation catching it.
 func TestVerifyAdapterBinary_InvalidBinary(t *testing.T) {

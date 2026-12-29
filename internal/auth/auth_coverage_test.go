@@ -684,9 +684,13 @@ func TestMakeRequest_ContextDeadlineExceeded(t *testing.T) {
 		t.Skip("short: HTTP timeouts")
 	}
 
-	// server that takes too long
+	// server that takes too long (exits promptly when client cancels so mockServer.Close() doesn't block)
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(5 * time.Second)
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer mockServer.Close()

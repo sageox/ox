@@ -18,10 +18,11 @@ import (
 // Failure prevented: the phase-1 clone shells out with a bare URL and no
 // credential helper, so git prompts for a username and EOFs in the daemon.
 func TestPhaseOneCloneArgs_IncludesCredentialHelper(t *testing.T) {
+	t.Parallel()
 	orig := DefaultHelperCommand()
 	t.Cleanup(func() { SetHelperCommand(orig) })
 	SetHelperCommand("!ox git-credential-helper")
-	args := phaseOneCloneArgs("https://git.sageox.ai/team/ctx.git", "/tmp/ctx")
+	args := phaseOneCloneArgs(context.Background(), "https://git.sageox.ai/team/ctx.git", "/tmp/ctx")
 
 	// credential helper must be present: empty reset followed by the ox helper
 	require.Contains(t, args, "credential.helper=")
@@ -104,7 +105,7 @@ func TestPhaseOneCloneArgs_FileTransportOverride(t *testing.T) {
 	TestAllowFileTransport = true
 	t.Cleanup(func() { TestAllowFileTransport = false })
 
-	args := phaseOneCloneArgs("file:///tmp/bare.git", "/tmp/ctx")
+	args := phaseOneCloneArgs(context.Background(), "file:///tmp/bare.git", "/tmp/ctx")
 	assert.NotContains(t, args, "protocol.file.allow=never",
 		"file transport hardening must be dropped under the test override")
 	// ext hardening always applies
@@ -115,6 +116,7 @@ func TestPhaseOneCloneArgs_FileTransportOverride(t *testing.T) {
 // Failure prevented: installing a helper for file:// test clones (no host) or
 // scoping it wrong so it fires for unrelated remotes.
 func TestCloneHost(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		cloneURL string
@@ -148,6 +150,7 @@ func indexOf(s []string, target string) int {
 }
 
 func TestValidateTeamContextClone_CoreFilesPresent(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "SOUL.md"), []byte("# Soul"), 0644))
 
@@ -156,12 +159,14 @@ func TestValidateTeamContextClone_CoreFilesPresent(t *testing.T) {
 }
 
 func TestValidateTeamContextClone_NoCoreFiles(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	// empty dir — warns but does not error
 	ValidateTeamContextClone(dir, nil)
 }
 
 func TestValidateTeamContextClone_WithMemoryDir(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "TEAM.md"), []byte("# Team"), 0644))
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "memory"), 0755))
@@ -170,6 +175,7 @@ func TestValidateTeamContextClone_WithMemoryDir(t *testing.T) {
 }
 
 func TestValidateTeamContextClone_DeniedPathExists(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "MEMORY.md"), []byte("# Memory"), 0644))
 
@@ -190,6 +196,7 @@ func TestValidateTeamContextClone_DeniedPathExists(t *testing.T) {
 }
 
 func TestValidateTeamContextClone_DeniedPathNotPresent(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "SOUL.md"), []byte("# Soul"), 0644))
 

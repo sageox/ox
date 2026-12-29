@@ -13,6 +13,7 @@ import (
 )
 
 func TestSquashUnpushed_RequiresUpstream(t *testing.T) {
+	t.Parallel()
 	repo := t.TempDir()
 	run(t, repo, "git", "init", "--quiet", "-b", "main")
 	run(t, repo, "git", "config", "user.email", "test@test.local")
@@ -26,6 +27,7 @@ func TestSquashUnpushed_RequiresUpstream(t *testing.T) {
 }
 
 func TestSquashUnpushed_SingleCommitIsLeftAlone(t *testing.T) {
+	t.Parallel()
 	repo, _ := initBareRemoteRepo(t)
 	addCommit(t, repo, "only.txt", "x", "only")
 	before := gitOut(t, repo, "rev-parse", "HEAD")
@@ -39,6 +41,7 @@ func TestSquashUnpushed_SingleCommitIsLeftAlone(t *testing.T) {
 // tree committed onto the upstream tip would land over the coworker's commits
 // and silently revert them.
 func TestSquashUnpushed_RefusesDivergedBranch(t *testing.T) {
+	t.Parallel()
 	repo, bare := initBareRemoteRepo(t)
 	second := filepath.Join(t.TempDir(), "second")
 	run(t, "", "git", "clone", "--quiet", bare, second)
@@ -59,6 +62,7 @@ func TestSquashUnpushed_RefusesDivergedBranch(t *testing.T) {
 // When Ledger validation refuses the collapsed commit, HEAD stays at the
 // original tip, and the backup ref points at that tip too.
 func TestSquashUnpushed_KeepsHeadWhenCommitIsRefused(t *testing.T) {
+	t.Parallel()
 	repo, _ := initBareRemoteRepo(t)
 	addCommit(t, repo, "fine.txt", "ok", "fine")
 	sessionDir := filepath.Join(repo, "sessions", "2026-01-01T00-00-test-Ox0000")
@@ -104,6 +108,7 @@ func TestSquashUnpushed_ReportsGitFailuresAndKeepsHead(t *testing.T) {
 // delta ("git cat-file: signal: terminated"), rolled the squash back, and left
 // the Ledger wedged. The budget must grow with the delta and stay bounded.
 func TestSquashBudget_ScalesWithDeltaSize(t *testing.T) {
+	t.Parallel()
 	assert.Equal(t, 30*time.Second, squashBudget(0), "floor for an empty delta")
 	assert.Equal(t, 30*time.Second+100*50*time.Millisecond, squashBudget(100))
 	assert.Greater(t, squashBudget(6282), 5*time.Minute, "the measured delta gets minutes, not seconds")

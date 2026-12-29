@@ -7,7 +7,9 @@ package main
 // only this server, with the review token, and this server joins only the
 // plan it serves, by its pln_ id. Pointers and selections are transient:
 // nothing is written to disk or the Ledger, and only the latest of each is
-// sent. The wire contract is docs/specs/plan-review-presence.md.
+// sent. A pointer may carry its stamp (its recent motion, for smooth playback
+// on other pages), which is checked and relayed as it is, never logged. The
+// wire contract is docs/specs/plan-review-presence.md.
 
 import (
 	"bufio"
@@ -17,10 +19,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,8 +41,32 @@ const presenceMaxEvent = 256 << 10
 // Timings; variables so tests can shorten them.
 var (
 	// presenceMoveEvery is the most often one page's pointer is sent to the
-	// service: a moving pointer is coalesced to its latest place.
+	// service: a moving pointer is coalesced to its latest place. A service
+	// may count every request, refused ones too, against a budget per
+	// address, and a whole office can share one address, so 5 a second is
+	// the ceiling for an HTTP relay. Faster pointers wait for a socket.
 	presenceMoveEvery = 200 * time.Millisecond
+	// A throttled move pauses every move for the wait the service asked for
+	// (Retry-After), clamped to [presenceThrottleMin, presenceThrottleMax],
+	// presenceThrottleDefault when it named none, plus up to 20% jitter so
+	// an office's clients do not come back in the same instant.
+	presenceThrottleMin     = time.Second
+	presenceThrottleMax     = 120 * time.Second
+	presenceThrottleDefault = 10 * time.Second
+	// Injectable so tests need not sleep: the clock that reads an HTTP-date,
+	// a jitter fraction in [0,1), and the wait itself (false: ctx ended).
+	presenceNow    = time.Now
+	presenceJitter = rand.Float64
+	presenceWait   = func(ctx context.Context, d time.Duration) bool {
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-timer.C:
+			return true
+		}
+	}
 	// A dropped connection is joined again after presenceRetryFirst, doubling
 	// to presenceRetryMax while it keeps failing.
 	presenceRetryFirst = time.Second
@@ -56,14 +84,60 @@ var (
 	presenceRevisionRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	presenceAnchorRE   = regexp.MustCompile(`^h[0-9a-f]{8}$`)
 	errPresenceRefused = errors.New("presence refused")
-	// errPresenceSelRefused is a move carrying a selection the service
-	// refused, as one from before selections refuses every such move.
-	errPresenceSelRefused = errors.New("presence refused the selection")
+	// errPresenceMoveRefused is a move the service refused as malformed, as
+	// one from before stamps refuses every pointer carrying one, and one from
+	// before selections every move carrying a selection.
+	errPresenceMoveRefused = errors.New("presence refused the move")
+	// errPresenceMoveThrottled is a move the service turned away for its rate
+	// (HTTP 429), as one that allows fewer moves a second than this ox sends does.
+	errPresenceMoveThrottled = errors.New("presence throttled the move")
 	// presenceStream reads the room's event stream, which stays open for the
 	// whole review; presenceSilence ends a dead one instead of a timeout.
 	presenceStream = &http.Client{}
 	presenceMoves  = &http.Client{Timeout: 5 * time.Second}
 )
+
+// presenceThrottle is a throttled move with the service's Retry-After, negative
+// when it named none or none that parses. It matches errPresenceMoveThrottled.
+type presenceThrottle struct{ retryAfter time.Duration }
+
+func (e *presenceThrottle) Error() string { return errPresenceMoveThrottled.Error() }
+
+func (e *presenceThrottle) Is(target error) bool { return target == errPresenceMoveThrottled }
+
+// parseRetryAfter reads delta-seconds or an HTTP-date; negative when absent or
+// unparseable, zero for a date already past.
+func parseRetryAfter(v string, now time.Time) time.Duration {
+	v = strings.TrimSpace(v)
+	// 32 bits of seconds always fits a Duration; throttleWait clamps it
+	secs, err := strconv.ParseUint(v, 10, 32)
+	if err == nil {
+		return time.Duration(secs) * time.Second
+	}
+	// all digits but too large to hold is still a wait, the longest there is
+	if errors.Is(err, strconv.ErrRange) {
+		return presenceThrottleMax
+	}
+	if at, err := http.ParseTime(v); err == nil {
+		return max(at.Sub(now), 0)
+	}
+	return -1
+}
+
+// throttleWait is how long every move waits after a throttled one.
+func throttleWait(retryAfter time.Duration) time.Duration {
+	wait := retryAfter
+	if wait < 0 {
+		wait = presenceThrottleDefault
+	}
+	if wait < presenceThrottleMin {
+		wait = presenceThrottleMin
+	}
+	if wait > presenceThrottleMax {
+		wait = presenceThrottleMax
+	}
+	return wait + time.Duration(float64(wait)*0.2*presenceJitter())
+}
 
 // presenceAt is a pointer location (PointerAt in packages/plan-review): the
 // content under a reviewer's pointer, never screen coordinates.
@@ -75,6 +149,65 @@ type presenceAt struct {
 	X      *float64 `json:"x"`
 	Y      *float64 `json:"y"`
 	Text   *int     `json:"text,omitempty"`
+	// T and Trail are the pointer's stamp (Stamp in packages/plan-review), its
+	// motion for smooth playback on other pages: T is when x and y were
+	// sampled, in ms on the sender's clock, and Trail the samples before them,
+	// oldest first, each [x, y, ms before T]. Both are absent from a page that
+	// does not stamp its moves. Held as they came, so they relay unchanged.
+	T     json.RawMessage `json:"t,omitempty"`
+	Trail json.RawMessage `json:"trail,omitempty"`
+}
+
+// presenceTrailMax is the most samples a stamp's trail carries (TRAIL_MAX in
+// packages/presence), and presenceTrailAgeMax the oldest one may be, in ms
+// before T (TRAIL_AGE_MAX): an older one would hold other pages' playback on
+// motion that long.
+const (
+	presenceTrailMax    = 24
+	presenceTrailAgeMax = 1000
+)
+
+// stampValid applies stampOf's rules in packages/plan-review/src/protocol.ts:
+// no stamp at all, or a numeric T with at most presenceTrailMax entries, each
+// three numbers with an age above zero and at most presenceTrailAgeMax. JSON
+// numbers are always finite. The entries' x and y are not range-checked: like
+// x and y, they are fractions of the element under the pointer, and the
+// receiver places any finite one.
+func (a *presenceAt) stampValid() bool {
+	if a.T == nil {
+		return a.Trail == nil
+	}
+	var t float64
+	if json.Unmarshal(a.T, &t) != nil || string(a.T) == "null" {
+		return false
+	}
+	if a.Trail == nil {
+		return true
+	}
+	var trail [][]*float64
+	if json.Unmarshal(a.Trail, &trail) != nil || trail == nil || len(trail) > presenceTrailMax {
+		return false
+	}
+	for _, s := range trail {
+		if len(s) != 3 || s[0] == nil || s[1] == nil || s[2] == nil || *s[2] <= 0 || *s[2] > presenceTrailAgeMax {
+			return false
+		}
+	}
+	return true
+}
+
+// presenceUnstamped returns at without its stamp, and whether it had one.
+func presenceUnstamped(at json.RawMessage) (json.RawMessage, bool) {
+	var a presenceAt
+	if json.Unmarshal(at, &a) != nil || (a.T == nil && a.Trail == nil) {
+		return at, false
+	}
+	a.T, a.Trail = nil, nil
+	b, err := json.Marshal(&a)
+	if err != nil {
+		return at, false
+	}
+	return b, true
 }
 
 // valid applies pointerAt's rules in packages/plan-review/src/protocol.ts;
@@ -164,6 +297,10 @@ func parsePresencePeer(raw []byte) (presencePeer, bool) {
 	}
 	ok := presenceText(p.ID, 128) && presenceText(p.Name, 200) && presenceText(p.User, 128) && presenceText(p.Revision, 128) &&
 		(p.At == nil || p.At.valid()) && (p.Sel == nil || p.Sel.valid())
+	// a stamp the page would not play costs the peer its playback, not its place
+	if p.At != nil && !p.At.stampValid() {
+		p.At.T, p.At.Trail = nil, nil
+	}
 	// a picture the page should not load costs the peer its picture, not its place
 	if !presenceAvatar(string(p.Avatar)) {
 		p.Avatar = ""
@@ -257,6 +394,8 @@ type presenceTab struct {
 	sel   json.RawMessage // the words the page has selected
 	fresh bool            // at and sel are not yet sent on conn
 	bare  bool            // conn refused a selection: send it pointers alone
+	// unstamped: conn refused a stamped pointer: send it pointers without one
+	unstamped bool
 }
 
 // open joins the room for a page that shows revision and names itself key,
@@ -413,10 +552,10 @@ func (t *presenceTab) forward(v any) {
 }
 
 // setConn records the service's id for this page's connection; a new
-// connection is asked to take selections again.
+// connection is asked to take selections and stamps again.
 func (t *presenceTab) setConn(id string) {
 	t.mu.Lock()
-	t.conn, t.bare = id, false
+	t.conn, t.bare, t.unstamped = id, false, false
 	t.mu.Unlock()
 }
 
@@ -438,24 +577,60 @@ func (t *presenceTab) send(ctx context.Context) {
 		if t.bare {
 			sel = json.RawMessage("null")
 		}
+		unstamped, stamped := presenceUnstamped(at)
+		if t.unstamped {
+			at, stamped = unstamped, false
+		}
 		t.mu.Unlock()
 		if conn == "" || !fresh {
 			continue
 		}
 		err := t.b.post(ctx, conn, at, sel)
-		if errors.Is(err, errPresenceSelRefused) {
-			// a service from before selections refuses every move carrying
-			// one: from the next interval on, this connection gets the
-			// pointer alone, as it did before them, this move included
+		if errors.Is(err, errPresenceMoveRefused) && (stamped || string(sel) != "null") {
+			// a service from before stamps refuses every pointer carrying one,
+			// and one from before selections every move carrying one: from the
+			// next interval on, this connection gets the move without the
+			// newer of the two, as moves were before it, this move included
 			t.mu.Lock()
 			if t.conn == conn {
-				t.bare, t.fresh = true, true
+				if stamped {
+					t.unstamped = true
+				} else {
+					t.bare = true
+				}
+				t.fresh = true
 			}
 			t.mu.Unlock()
 			select {
 			case t.wake <- struct{}{}:
 			default:
 			}
+		}
+		if errors.Is(err, errPresenceMoveThrottled) {
+			// no move is sent until the service's wait is over, then the latest
+			// place once: otherwise the place a pointer stops at, or leaves
+			// from, can be the one move the room never gets. Resending on the
+			// next tick instead would keep a shared office over its budget.
+			var th *presenceThrottle
+			retryAfter := time.Duration(-1)
+			if errors.As(err, &th) {
+				retryAfter = th.retryAfter
+			}
+			wait := throttleWait(retryAfter)
+			slog.Info("plan review: presence moves paused", "plan_id", t.b.planID, "wait", wait.Round(time.Millisecond))
+			t.mu.Lock()
+			if t.conn == conn {
+				t.fresh = true
+			}
+			t.mu.Unlock()
+			if !presenceWait(ctx, wait) {
+				return
+			}
+			select {
+			case t.wake <- struct{}{}:
+			default:
+			}
+			continue
 		}
 		if err != nil {
 			slog.Debug("plan review: presence move not sent", "plan_id", t.b.planID, "error", err)
@@ -492,8 +667,11 @@ func (b *presenceBridge) post(ctx context.Context, conn string, at, sel json.Raw
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	resp.Body.Close()
-	if resp.StatusCode == http.StatusBadRequest && string(sel) != "null" {
-		return errPresenceSelRefused
+	if resp.StatusCode == http.StatusBadRequest {
+		return errPresenceMoveRefused
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return &presenceThrottle{retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), presenceNow())}
 	}
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)

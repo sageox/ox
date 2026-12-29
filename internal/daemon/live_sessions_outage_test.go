@@ -138,6 +138,7 @@ const productionRequestTimeout = 10 * time.Second
 // looked early, so every retry waited a whole extra tick: a 30 s cap behaved
 // like 45 s, and the backlog sat unsent for up to 45 s after the link returned.
 func TestLiveRetriesOnTheTickTheBackoffEnds(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		cost time.Duration
@@ -230,6 +231,7 @@ func TestLiveRetriesOnTheTickTheBackoffEnds(t *testing.T) {
 // running, because one attempt never returned and held the session's slot. No
 // budget reaches a wedge like that, so the next requests must say so.
 func TestLiveAWedgedAttemptIsReported(t *testing.T) {
+	t.Parallel()
 	e := newLiveEnv(t)
 	logs := e.captureLogs()
 	clk := &testClock{t: e.clock}
@@ -280,6 +282,7 @@ func TestLiveAWedgedAttemptIsReported(t *testing.T) {
 // TestLiveStepNeverEndsSilently: every way a drain step can end without
 // sending is logged, so "the daemon stopped trying" is never invisible.
 func TestLiveStepNeverEndsSilently(t *testing.T) {
+	t.Parallel()
 	t.Run("unreadable stream state", func(t *testing.T) {
 		e := newLiveEnv(t)
 		logs := e.captureLogs()
@@ -326,6 +329,7 @@ func TestLiveStepNeverEndsSilently(t *testing.T) {
 // budget, and nothing remembered that stop had happened. The daemon kept the
 // stream open forever.
 func TestLiveCloseThatLostTheLockStillHappens(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: waits out a 1.5 s server response so a drain holds the session")
 	}

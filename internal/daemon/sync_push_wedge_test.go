@@ -90,6 +90,7 @@ func wedgeCommitFile(t *testing.T, repo, name, content, msg string) {
 // healthy-ledger control proves the same call path still pushes and still warns
 // about an ordinary failure.
 func TestPushers_SkipWedgedLedgerQuietly(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git remote with a pre-receive hook")
 	}
@@ -196,6 +197,7 @@ func TestGitHubSync_WedgedLedgerIsNotAGitHubFailure(t *testing.T) {
 // again when another failure extends it, and otherwise stay quiet — and a
 // workspace that recovered and later backs off again must announce itself anew.
 func TestShouldSyncOrBypass_WarnsOnEnteringBackoffNotEveryTick(t *testing.T) {
+	t.Parallel()
 	var logBuf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	s := NewSyncScheduler(DefaultConfig(), logger)

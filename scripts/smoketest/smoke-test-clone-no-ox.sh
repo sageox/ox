@@ -22,7 +22,7 @@ echo "Testing git clone of repo with .sageox/ (without ox in PATH)..."
 mkdir -p "$SOURCE_REPO"
 cd "$SOURCE_REPO"
 git init -q
-git config user.email "test@example.com"
+git config user.email "ox-smoke-test@test.sageox.ai"
 git config user.name "Test User"
 echo "# Test Repo" > README.md
 

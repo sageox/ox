@@ -161,6 +161,7 @@ func (d *advDaemon) appends() int { return d.srv.CallsTo(http.MethodPost, "/line
 // is fully sent within the backoff cap plus one tick (ADR-247 D6: visible
 // within 60 s).
 func TestAdvDaemonOutageNeverHammersAndRecoversWithinTheCap(t *testing.T) {
+	t.Parallel()
 	for seed := uint64(1); seed <= 8; seed++ {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			r := rand.New(rand.NewPCG(seed, 7))
@@ -199,6 +200,7 @@ func TestAdvDaemonOutageNeverHammersAndRecoversWithinTheCap(t *testing.T) {
 // A 429 with Retry-After is honored on the daemon's clock: no append before
 // the server's wait has passed, then the retry happens on the next tick.
 func TestAdvDaemonHonorsRetryAfter(t *testing.T) {
+	t.Parallel()
 	d := newAdvDaemon(t)
 	d.spool(0, 3)
 	d.tick(0)
@@ -224,6 +226,7 @@ func TestAdvDaemonHonorsRetryAfter(t *testing.T) {
 // Many hook kicks while a drain is in flight coalesce into at most one rerun:
 // never two requests in flight for one session.
 func TestAdvDaemonCoalescesKicksWhileADrainRuns(t *testing.T) {
+	t.Parallel()
 	d := newAdvDaemon(t)
 	d.spool(0, 3)
 	d.tick(0)
@@ -266,6 +269,7 @@ func TestAdvDaemonCoalescesKicksWhileADrainRuns(t *testing.T) {
 // longer finds it, so without a report the daemon simply goes quiet while the
 // server keeps a session that never closes. It must be reported loudly.
 func TestAdvDaemonReportsASessionFolderMovedAsideBetweenTicks(t *testing.T) {
+	t.Parallel()
 	for _, whole := range []bool{false, true} {
 		name := "one session folder"
 		if whole {
@@ -305,6 +309,7 @@ func TestAdvDaemonReportsASessionFolderMovedAsideBetweenTicks(t *testing.T) {
 // kicks skip the tick's backoff and both can run at once. A symlink anywhere
 // in the cache path (a symlinked home or cache folder) is enough.
 func TestAdvDaemonKickAndTickAreOneSessionWhateverThePathSpelling(t *testing.T) {
+	t.Parallel()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

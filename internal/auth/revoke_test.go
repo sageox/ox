@@ -497,6 +497,13 @@ func TestRevokeTokenStatus_PreservesStoredLoginWhenLookupFails(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: waits out the auth file lock timeout")
 	}
+	origTimeout, origPoll := authLockTimeout, authLockPoll
+	authLockTimeout = 80 * time.Millisecond
+	authLockPoll = 10 * time.Millisecond
+	t.Cleanup(func() {
+		authLockTimeout = origTimeout
+		authLockPoll = origPoll
+	})
 	const envToken, storedToken = "oxp_test_4bDZfN", "stored-refresh"
 	var mu sync.Mutex
 	var revoked []string
@@ -528,7 +535,7 @@ func TestRevokeTokenStatus_PreservesStoredLoginWhenLookupFails(t *testing.T) {
 	go func() {
 		// Hold beyond authLockTimeout so the stored-token lookup fails, then
 		// release before RemoveToken's next lock attempt can run.
-		time.Sleep(authLockTimeout + 250*time.Millisecond)
+		time.Sleep(authLockTimeout + 40*time.Millisecond)
 		unlock <- lock.Unlock()
 	}()
 

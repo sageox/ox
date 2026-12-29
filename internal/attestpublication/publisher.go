@@ -48,6 +48,11 @@ func (publisher Publisher) publish(ctx context.Context, repoID, journalPath stri
 	if publisher.Control == nil {
 		return PublishResult{}, errors.New("attest control client is required")
 	}
+	// Scan the pinned archive, not the export: journaled bytes remain authoritative
+	// on resume. No remote operation may precede this check.
+	if err := validateArchiveSecrets(ctx, state.archive); err != nil {
+		return PublishResult{}, fmt.Errorf("validate Attest archive for publication: %w", err)
+	}
 	if publisher.Transfer == nil {
 		publisher.Transfer = S3Multipart{}
 	}

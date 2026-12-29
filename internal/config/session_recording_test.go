@@ -542,3 +542,24 @@ func TestResolveSessionPublishing_InvalidEnvDoesNotReEnableUploads(t *testing.T)
 		})
 	}
 }
+
+func TestResolveSessionPublishing_InvalidRepoIDFailsClosedToManual(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("OX_XDG_ENABLE", "1")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "cfg"))
+	t.Setenv(EnvSessionPublishing, "")
+
+	projectRoot := t.TempDir()
+	RequireSageoxDir(t, projectRoot)
+	require.NoError(t, os.WriteFile(
+		filepath.Join(projectRoot, sageoxDir, projectConfigFilename),
+		[]byte(`{"repo_id":"../../outside","session_publishing":"manual"}`),
+		0o600,
+	))
+
+	got := ResolveSessionPublishing(projectRoot)
+	assert.Equal(t, SessionPublishingManual, got.Mode,
+		"invalid repo_id must fail closed to manual rather than falling through to auto")
+	assert.Equal(t, SessionRecordingSourceRepo, got.Source)
+}

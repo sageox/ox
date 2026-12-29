@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -239,6 +240,48 @@ update_frequency_hours: 12
 	assert.Equal(t, "auto", cfg.SessionRecording)
 	assert.Equal(t, "disabled", cfg.GitHubSync)
 	assert.Equal(t, 12, cfg.UpdateFrequencyHours)
+}
+
+func TestLoadProjectConfig_ValidatesRepoID(t *testing.T) {
+	const validID = "repo_01234567-89ab-cdef-0123-456789abcdef"
+	const legacyID = "repo_abc"
+	for _, format := range []string{"json", "yaml", "both"} {
+		for _, id := range []string{
+			"", validID, legacyID, "default", "Default", "DEFAULT", ".", "..", "../../outside",
+			"repo_../../outside", validID + "/../../outside",
+			`..\..\outside`, "/tmp/outside", `C:\outside`, "repo.dot", "repo space",
+		} {
+			t.Run(format+"/"+id, func(t *testing.T) {
+				root := t.TempDir()
+				RequireSageoxDir(t, root)
+				if format != "yaml" {
+					jsonID := id
+					if format == "both" {
+						jsonID = validID // YAML must not override a valid ID with an unsafe one.
+					}
+					data, err := json.Marshal(map[string]string{"repo_id": jsonID})
+					require.NoError(t, err)
+					require.NoError(t, os.WriteFile(filepath.Join(root, sageoxDir, projectConfigFilename), data, 0600))
+				}
+				if format != "json" {
+					data := []byte(fmt.Sprintf("repo_id: %q\n", id))
+					require.NoError(t, os.WriteFile(filepath.Join(root, sageoxDir, projectConfigYAMLFilename), data, 0600))
+				}
+
+				cfg, err := LoadProjectConfig(root)
+				if id == "" || id == validID || id == legacyID {
+					require.NoError(t, err)
+					assert.Equal(t, id, cfg.RepoID)
+					assert.Equal(t, id, GetRepoID(root))
+				} else {
+					require.ErrorIs(t, err, ErrInvalidRepoID)
+					require.ErrorContains(t, err, "invalid repo_id")
+					assert.Nil(t, cfg)
+					assert.Empty(t, GetRepoID(root), "invalid IDs must not reach cache path construction")
+				}
+			})
+		}
+	}
 }
 
 func TestFindProjectConfigPathFromDir_WalksUpDirectories(t *testing.T) {

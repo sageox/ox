@@ -94,6 +94,7 @@ func setupDivergentRepos(t *testing.T, filename, oursContent, theirsContent stri
 }
 
 func TestResolveRebaseAcceptTheirs_SafePathResolves(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git rebase operations")
 	}
@@ -115,6 +116,7 @@ func TestResolveRebaseAcceptTheirs_SafePathResolves(t *testing.T) {
 }
 
 func TestResolveRebaseAcceptTheirs_UnsafePathRejects(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git rebase operations")
 	}
@@ -130,6 +132,7 @@ func TestResolveRebaseAcceptTheirs_UnsafePathRejects(t *testing.T) {
 }
 
 func TestResolveRebaseAcceptTheirs_MixedSafeAndUnsafe(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git rebase operations")
 	}
@@ -210,6 +213,7 @@ func TestResolveRebaseAcceptTheirs_NoConflicts(t *testing.T) {
 }
 
 func TestResolveRebaseAcceptTheirs_MultipleSafeFiles(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git rebase operations")
 	}
@@ -269,6 +273,7 @@ func TestResolveRebaseAcceptTheirs_MultipleSafeFiles(t *testing.T) {
 }
 
 func TestResolveRebaseAcceptTheirs_EmptyPrefixes(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git rebase operations")
 	}
@@ -283,6 +288,7 @@ func TestResolveRebaseAcceptTheirs_EmptyPrefixes(t *testing.T) {
 }
 
 func TestResolveRebaseAcceptTheirs_DenyPrefixBlocksResolution(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git rebase operations")
 	}
@@ -297,6 +303,7 @@ func TestResolveRebaseAcceptTheirs_DenyPrefixBlocksResolution(t *testing.T) {
 }
 
 func TestResolveRebaseAcceptTheirs_DenyPrefixAllowsSiblingPath(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git rebase operations")
 	}
@@ -310,6 +317,7 @@ func TestResolveRebaseAcceptTheirs_DenyPrefixAllowsSiblingPath(t *testing.T) {
 }
 
 func TestResolveRebaseAcceptTheirs_ThreeLevelNesting(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git rebase operations")
 	}
@@ -332,6 +340,7 @@ func TestResolveRebaseAcceptTheirs_ThreeLevelNesting(t *testing.T) {
 // resolvable rebase even when the caller's deadline has already passed; only an
 // explicit cancellation may stop it between steps.
 func TestResolveRebaseAcceptTheirs_SurvivesCallerDeadline(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git rebase operations")
 	}
@@ -346,6 +355,7 @@ func TestResolveRebaseAcceptTheirs_SurvivesCallerDeadline(t *testing.T) {
 }
 
 func TestResolveRebaseAcceptTheirs_CancellationStopsBetweenSteps(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git rebase operations")
 	}

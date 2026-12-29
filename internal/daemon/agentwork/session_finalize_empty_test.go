@@ -363,11 +363,13 @@ func TestStageEmptyLedgerRepairPreservesCurrentMetadata(t *testing.T) {
 }
 
 func TestProcessResult_ReplaysPendingEmptyLedgerRepair(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}
 	for _, state := range []string{"legacy", "backfilled", "already repaired", "interrupted staging", "dirty after staging", "different recording"} {
 		t.Run(state, func(t *testing.T) {
+			t.Parallel()
 			const name = "2026-09-24T23-03-riley-OxRiLy"
 			bare, ledgerPath := setupBareAndCloneLedger(t)
 			branch := gitOutput(t, ledgerPath, "branch", "--show-current")
@@ -422,7 +424,7 @@ func TestProcessResult_ReplaysPendingEmptyLedgerRepair(t *testing.T) {
 
 			h := NewSessionFinalizeHandlerForTest(slog.New(slog.DiscardHandler))
 			h.skipGit = false
-			enableLocalFinalizeLFS(t, h, ledgerPath)
+			enableParallelLocalFinalizeLFS(t, h, ledgerPath)
 			retry := func() *SessionFinalizePayload {
 				return &SessionFinalizePayload{SessionDir: f.cacheDir, LedgerPath: ledgerPath, UploadOnly: true}
 			}

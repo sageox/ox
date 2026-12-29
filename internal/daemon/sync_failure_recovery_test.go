@@ -19,6 +19,7 @@ import (
 // checkpoint. Restoring connectivity must then fetch remote content and reset
 // failure state without requiring a scheduler restart.
 func TestDoPull_NetworkFailurePreservesStateAndRetryProgresses(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: exercises real git failure and recovery")
 	}
@@ -89,6 +90,7 @@ func TestDoPull_NetworkFailurePreservesStateAndRetryProgresses(t *testing.T) {
 // teammate's committed symlink through, and a later ox write follows it out
 // of the Ledger.
 func TestDoPull_LedgerPullWaitsForSymlinkProtection(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: exercises real git pulls")
 	}
@@ -125,6 +127,7 @@ func TestDoPull_LedgerPullWaitsForSymlinkProtection(t *testing.T) {
 }
 
 func TestPullTeamContext_ConvertsSymlinksBeforeRemoteUnchangedSkip(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git clone and pull")
 	}

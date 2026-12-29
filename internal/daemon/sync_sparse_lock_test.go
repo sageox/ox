@@ -42,6 +42,7 @@ func newSparseLockRepo(t *testing.T) (repo string, cfg *manifest.ManifestConfig)
 // sync until it was removed by hand. The re-apply must clear a stale one and
 // succeed in the same pass.
 func TestApplySparseFromManifest_ClearsStaleSparseCheckoutLock(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}
@@ -61,6 +62,7 @@ func TestApplySparseFromManifest_ClearsStaleSparseCheckoutLock(t *testing.T) {
 // A fresh lock may belong to a live git; it is left alone and the failure is
 // reported, never forced.
 func TestApplySparseFromManifest_KeepsFreshSparseCheckoutLock(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}
@@ -80,6 +82,7 @@ func TestApplySparseFromManifest_KeepsFreshSparseCheckoutLock(t *testing.T) {
 // ox commit holds the repo lock (`ox import`), it fails that
 // commit on index.lock.
 func TestApplySparseFromManifest_WaitsForTheRepoLock(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}

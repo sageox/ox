@@ -16,6 +16,7 @@ import (
 // --- Test: applySparseCheckout reads manifest and applies sparse-checkout ---
 
 func TestApplySparseCheckout_AppliesManifestPaths(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -67,6 +68,7 @@ sync_interval_minutes 10
 }
 
 func TestApplySparseCheckout_FallsBackWithoutManifest(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -95,6 +97,7 @@ func TestApplySparseCheckout_FallsBackWithoutManifest(t *testing.T) {
 // etc., which caused: fatal: 'AGENTS.md' is not a directory.
 // Fix: use --no-cone mode to support both files and directories.
 func TestApplySparseCheckout_FallbackWithFilePatterns(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -154,13 +157,13 @@ func TestApplySparseCheckout_FallbackWithFilePatterns(t *testing.T) {
 }
 
 func TestTwoPhaseClone_Success(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	isolateCredentials(t)
 
 	manifest := `version 1
 include .sageox/
@@ -200,13 +203,13 @@ sync_interval_minutes 10
 }
 
 func TestTwoPhaseClone_NoManifest(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	isolateCredentials(t)
 
 	// no manifest content — should use fallback
 	bareDir := setupTeamContextBareRepo(t, "", map[string]string{
@@ -235,13 +238,13 @@ func TestTwoPhaseClone_NoManifest(t *testing.T) {
 }
 
 func TestTwoPhaseClone_DeniedPathsExcluded(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	isolateCredentials(t)
 
 	manifest := `version 1
 include .sageox/
@@ -275,6 +278,7 @@ deny assets/
 }
 
 func TestTwoPhaseClone_IncompleteCloneDetected(t *testing.T) {
+	t.Parallel()
 	// test that Checkout detects incomplete team-context clones (.git but no .sageox/)
 	// and moves them aside for recovery. We can't do a full clone through Checkout
 	// because isValidCloneURL rejects file:// URLs, so we verify the detection
@@ -285,7 +289,6 @@ func TestTwoPhaseClone_IncompleteCloneDetected(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	isolateCredentials(t)
 
 	manifest := `version 1
 include .sageox/
@@ -320,13 +323,13 @@ include SOUL.md
 }
 
 func TestTwoPhaseClone_IncompleteCloneRecovery(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	isolateCredentials(t)
 
 	manifest := `version 1
 include .sageox/
@@ -353,13 +356,13 @@ include SOUL.md
 }
 
 func TestTwoPhaseClone_SubsequentPullWorks(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	isolateCredentials(t)
 
 	manifest := `version 1
 include .sageox/
@@ -403,6 +406,7 @@ include memory/
 }
 
 func TestValidateTeamContextClone_MissingCoreFiles(t *testing.T) {
+	t.Parallel()
 	// ValidateTeamContextClone logs warnings but returns void.
 	// We verify it doesn't panic for each state and test the state itself.
 

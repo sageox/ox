@@ -21,6 +21,7 @@ func slogDiscard() *slog.Logger {
 // --- ChangeAccumulator collapse/settle tests ---
 
 func TestAccumulator_CollapseWrites(t *testing.T) {
+	t.Parallel()
 	acc := NewChangeAccumulator(50 * time.Millisecond)
 	defer acc.Stop()
 
@@ -39,6 +40,7 @@ func TestAccumulator_CollapseWrites(t *testing.T) {
 }
 
 func TestAccumulator_CreateThenDelete(t *testing.T) {
+	t.Parallel()
 	acc := NewChangeAccumulator(50 * time.Millisecond)
 	defer acc.Stop()
 
@@ -54,6 +56,7 @@ func TestAccumulator_CreateThenDelete(t *testing.T) {
 }
 
 func TestAccumulator_DeleteThenCreate(t *testing.T) {
+	t.Parallel()
 	acc := NewChangeAccumulator(50 * time.Millisecond)
 	defer acc.Stop()
 
@@ -69,6 +72,7 @@ func TestAccumulator_DeleteThenCreate(t *testing.T) {
 }
 
 func TestAccumulator_CreateThenModify(t *testing.T) {
+	t.Parallel()
 	acc := NewChangeAccumulator(50 * time.Millisecond)
 	defer acc.Stop()
 
@@ -84,6 +88,7 @@ func TestAccumulator_CreateThenModify(t *testing.T) {
 }
 
 func TestAccumulator_SettleTimer(t *testing.T) {
+	t.Parallel()
 	acc := NewChangeAccumulator(100 * time.Millisecond)
 	defer acc.Stop()
 
@@ -101,6 +106,7 @@ func TestAccumulator_SettleTimer(t *testing.T) {
 }
 
 func TestAccumulator_DrainClears(t *testing.T) {
+	t.Parallel()
 	acc := NewChangeAccumulator(50 * time.Millisecond)
 	defer acc.Stop()
 
@@ -118,6 +124,7 @@ func TestAccumulator_DrainClears(t *testing.T) {
 }
 
 func TestAccumulator_MultipleFiles(t *testing.T) {
+	t.Parallel()
 	acc := NewChangeAccumulator(50 * time.Millisecond)
 	defer acc.Stop()
 
@@ -143,6 +150,7 @@ func TestAccumulator_MultipleFiles(t *testing.T) {
 // Virtual time prevents scheduler delays from settling the first event before
 // the second is added, and checks the exact reset boundary.
 func TestAccumulator_SettleResetsOnNewEvent(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		acc := NewChangeAccumulator(100 * time.Millisecond)
 		defer acc.Stop()

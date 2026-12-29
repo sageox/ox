@@ -238,11 +238,13 @@ func TestRecoveryNeverWritesATitleReadDuringAnOpenPause(t *testing.T) {
 	require.NoError(t, os.MkdirAll(sessionDir, 0o700))
 	sourceDir := filepath.Join(home, ".codex", "sessions")
 	require.NoError(t, os.MkdirAll(sourceDir, 0o700))
+	projectRoot := t.TempDir()
 	source := filepath.Join(sourceDir, "native.jsonl")
-	require.NoError(t, os.WriteFile(source, bytes.Repeat([]byte("x"), 400), 0o600))
+	meta := []byte(codexMeta(projectRoot))
+	require.NoError(t, os.WriteFile(source, append(meta, bytes.Repeat([]byte("x"), 400-len(meta))...), 0o600))
 	pausedAt := after.Add(-time.Minute)
 	state := session.RecordingState{
-		AgentID: "OxPaused", AdapterName: "codex", WatchMode: "tail",
+		AgentID: "OxPaused", AdapterName: "codex", WatchMode: "tail", WorkspacePath: projectRoot,
 		SessionFile: source, SessionPath: sessionDir, ParentPID: 99999999,
 		StartedAt: after.Add(-time.Hour), SourceOffset: 300, EntryCount: 1, SuspendedAt: &pausedAt,
 		Lifecycle: []session.LifecycleEvent{{Action: session.LifecycleActionPause, At: pausedAt, Seq: 1}},
@@ -301,11 +303,13 @@ func TestRecoverySuppressesTheResultOfAMaskedCredentialCommand(t *testing.T) {
 			require.NoError(t, os.MkdirAll(sessionDir, 0o700))
 			sourceDir := filepath.Join(home, ".codex", "sessions")
 			require.NoError(t, os.MkdirAll(sourceDir, 0o700))
+			projectRoot := t.TempDir()
 			source := filepath.Join(sourceDir, "native.jsonl")
-			require.NoError(t, os.WriteFile(source, bytes.Repeat([]byte("x"), 400), 0o600))
+			meta := []byte(codexMeta(projectRoot))
+			require.NoError(t, os.WriteFile(source, append(meta, bytes.Repeat([]byte("x"), 400-len(meta))...), 0o600))
 			pausedAt := after.Add(-2 * time.Minute)
 			state := session.RecordingState{
-				AgentID: "OxSecret", AdapterName: "codex", WatchMode: "tail",
+				AgentID: "OxSecret", AdapterName: "codex", WatchMode: "tail", WorkspacePath: projectRoot,
 				SessionFile: source, SessionPath: sessionDir, ParentPID: 99999999,
 				StartedAt: after.Add(-time.Hour), SourceOffset: 300, EntryCount: 1 + strings.Count(tt.captured, "\n"),
 				// the line after the public turn is the pause's
@@ -364,11 +368,13 @@ func TestRecoveryRestoresTheCheckpointsPendingCredentialCalls(t *testing.T) {
 		require.NoError(t, os.MkdirAll(sessionDir, 0o700))
 		sourceDir := filepath.Join(home, ".codex", "sessions")
 		require.NoError(t, os.MkdirAll(sourceDir, 0o700))
+		projectRoot := t.TempDir()
 		source := filepath.Join(sourceDir, "native.jsonl")
-		require.NoError(t, os.WriteFile(source, bytes.Repeat([]byte("x"), 400), 0o600))
+		meta := []byte(codexMeta(projectRoot))
+		require.NoError(t, os.WriteFile(source, append(meta, bytes.Repeat([]byte("x"), 400-len(meta))...), 0o600))
 		recPath, rawPath := filepath.Join(sessionDir, recordingMarker), filepath.Join(sessionDir, artifactRaw)
 		writeRecordingState(t, recPath, session.RecordingState{
-			AgentID: "OxCheckpoint", AdapterName: "codex", WatchMode: "tail",
+			AgentID: "OxCheckpoint", AdapterName: "codex", WatchMode: "tail", WorkspacePath: projectRoot,
 			SessionFile: source, SessionPath: sessionDir, ParentPID: 99999999,
 			StartedAt: now.Add(-time.Hour), CommandRedactionVersion: 1, Lifecycle: lifecycle,
 		})

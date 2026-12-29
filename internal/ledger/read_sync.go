@@ -962,7 +962,10 @@ const readHydrationConcurrency = 8
 // budget the objects still waiting need. A refusal is not counted — see
 // withReadRetry.
 const readRequestAttempts = 3
-const readRequestBackoff = 200 * time.Millisecond
+
+// readRequestBackoff is a var so tests can shorten retry backoff without
+// weakening retry count or window-clamping assertions.
+var readRequestBackoff = 200 * time.Millisecond
 
 // readRetryShare sets how long one request may keep retrying: a thirtieth of
 // the operation's remaining budget, one minute of the default 30m. The window

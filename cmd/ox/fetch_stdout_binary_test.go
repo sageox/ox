@@ -24,7 +24,7 @@ import (
 // dropped. The cache-hit path needs no server, so this runs the real binary.
 func TestFetchStdoutWritesBinaryBytesUnchanged(t *testing.T) {
 	skipIntegration(t)
-	oxBin := testguard.BuildOxBinary(t, repoPath("..", ".."))
+	oxBin := cachedOxBinary(t)
 
 	content := []byte("BM\x9d\x00\x1b]8;;not-a-link\x1b[31m\xff\xfe\xc3(" + string(bytes.Repeat([]byte{0x41}, 70*1024)) + "\x9c\x07\x00end")
 	sum := sha256.Sum256(content)

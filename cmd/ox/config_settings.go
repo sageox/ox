@@ -254,12 +254,13 @@ Turning tips off also silences the rare one-line ask to star ox on GitHub.`,
 	{
 		Key:         "statusline",
 		Label:       "Status line",
-		Description: "Show how much team context shaped your session in Claude Code's status line.",
-		LongDescription: `Controls ox's row in Claude Code's status line.
+		Description: "Show how much team context shaped your session in the status line of Claude Code and Antigravity.",
+		LongDescription: `Controls ox's row in the status line of Claude Code and Antigravity (agy).
 
 When enabled, the row counts the team context that influenced this AI
 coworker session — "● ox  3 discussions · 1 plan · 1 murmur" — with a red
-"● rec" while the session records. Turn it off to remove the row.`,
+"● rec" while the session records. In Antigravity the row sits below its
+own status line. Turn it off to remove the row.`,
 		Category:    "Display",
 		ValidValues: []string{"on", "off"},
 		Default:     "on",

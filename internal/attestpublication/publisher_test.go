@@ -24,6 +24,11 @@ func testExport(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(export, runFilename), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Every Attest export with screenshots carries screens.json, whose captures
+	// and steps each name their scenario by its SHA-256 key.
+	if err := os.WriteFile(filepath.Join(export, screensFilename), []byte(testScreens), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Mkdir(filepath.Join(export, "report"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -32,6 +37,28 @@ func testExport(t *testing.T) string {
 	}
 	return export
 }
+
+const testScreens = `{
+  "schema": "attest.screens/v1",
+  "source_run_id": "run_test",
+  "captures": [
+    {
+      "id": "c000001",
+      "scenario_key": "3b767e4d05cf6ff600ab2414ed9272d8655c4b97148e97ab446b228cbafb3bb4",
+      "device": "phone",
+      "step_keyword": "Given",
+      "step_text": "Sam opens checkout"
+    }
+  ],
+  "steps": [
+    {
+      "scenario_key": "3b767e4d05cf6ff600ab2414ed9272d8655c4b97148e97ab446b228cbafb3bb4",
+      "step_keyword": "Given",
+      "step_text": "Sam opens checkout"
+    }
+  ]
+}
+`
 
 func testPackage(t *testing.T) Package {
 	t.Helper()

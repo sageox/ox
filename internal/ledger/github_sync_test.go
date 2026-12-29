@@ -56,6 +56,7 @@ func (m *mockFetcher) ListPRCommits(_ context.Context, _, _ string, number int) 
 }
 
 func TestSyncPRs_NewPRs(t *testing.T) {
+	t.Parallel()
 	ledgerPath := t.TempDir()
 	logger := slog.Default()
 
@@ -135,6 +136,7 @@ func TestSyncPRs_NewPRs(t *testing.T) {
 }
 
 func TestSyncPRs_IncrementalUpdate(t *testing.T) {
+	t.Parallel()
 	ledgerPath := t.TempDir()
 	logger := slog.Default()
 
@@ -201,6 +203,7 @@ func TestSyncPRs_IncrementalUpdate(t *testing.T) {
 }
 
 func TestSyncIssues_NewIssues(t *testing.T) {
+	t.Parallel()
 	ledgerPath := t.TempDir()
 	logger := slog.Default()
 
@@ -246,6 +249,7 @@ func TestSyncIssues_NewIssues(t *testing.T) {
 }
 
 func TestSyncPRs_MergedPRGetsCommits(t *testing.T) {
+	t.Parallel()
 	ledgerPath := t.TempDir()
 	logger := slog.Default()
 
@@ -313,6 +317,7 @@ func TestSyncPRs_MergedPRGetsCommits(t *testing.T) {
 }
 
 func TestSyncPRs_OpenPRDoesNotGetCommits(t *testing.T) {
+	t.Parallel()
 	ledgerPath := t.TempDir()
 	logger := slog.Default()
 
@@ -350,6 +355,7 @@ func TestSyncPRs_OpenPRDoesNotGetCommits(t *testing.T) {
 }
 
 func TestSyncPRs_StateTransitionToMergedGetsCommits(t *testing.T) {
+	t.Parallel()
 	ledgerPath := t.TempDir()
 	logger := slog.Default()
 
@@ -398,6 +404,7 @@ func TestSyncPRs_StateTransitionToMergedGetsCommits(t *testing.T) {
 }
 
 func TestSyncPRs_ReplayedMergedPRPreservesCommits(t *testing.T) {
+	t.Parallel()
 	ledgerPath := t.TempDir()
 	logger := slog.Default()
 
@@ -460,6 +467,7 @@ func TestSyncPRs_ReplayedMergedPRPreservesCommits(t *testing.T) {
 }
 
 func TestSyncPRs_CommitFetchErrorIsBestEffort(t *testing.T) {
+	t.Parallel()
 	ledgerPath := t.TempDir()
 	logger := slog.Default()
 
@@ -492,6 +500,7 @@ func TestSyncPRs_CommitFetchErrorIsBestEffort(t *testing.T) {
 }
 
 func TestBackfillPRCommits(t *testing.T) {
+	t.Parallel()
 	ledgerPath := t.TempDir()
 	logger := slog.Default()
 
@@ -568,6 +577,7 @@ func TestBackfillPRCommits(t *testing.T) {
 }
 
 func TestBackfillPRCommits_AlreadyHasCommits(t *testing.T) {
+	t.Parallel()
 	ledgerPath := t.TempDir()
 	logger := slog.Default()
 
@@ -608,6 +618,7 @@ func TestBackfillPRCommits_AlreadyHasCommits(t *testing.T) {
 }
 
 func TestPRFile_BackwardCompat_NoCommitsField(t *testing.T) {
+	t.Parallel()
 	// Simulate old JSON without commits field
 	oldJSON := `{
 		"number": 700,
@@ -635,6 +646,7 @@ func TestPRFile_BackwardCompat_NoCommitsField(t *testing.T) {
 }
 
 func TestSyncPRs_ContextCancellation(t *testing.T) {
+	t.Parallel()
 	ledgerPath := t.TempDir()
 	logger := slog.Default()
 
@@ -657,6 +669,7 @@ func TestSyncPRs_ContextCancellation(t *testing.T) {
 }
 
 func TestCommitAndPushGitHubData_NothingToCommit(t *testing.T) {
+	t.Parallel()
 	// create a git repo with nothing to stage
 	ledgerPath := t.TempDir()
 	initGitRepo(t, ledgerPath)
@@ -681,6 +694,7 @@ func TestCommitAndPushGitHubData_NothingToCommit(t *testing.T) {
 }
 
 func TestCommitAndPushGitHubData_WithData(t *testing.T) {
+	t.Parallel()
 	ledgerPath := t.TempDir()
 	initGitRepo(t, ledgerPath)
 
@@ -718,6 +732,7 @@ func TestCommitAndPushGitHubData_WithData(t *testing.T) {
 // accidentally marking a conflict resolved. GitHub sync must commit only its
 // own tree and leave that recoverable corruption out of history.
 func TestCommitAndPushGitHubData_DoesNotSweepStagedSessionConflict(t *testing.T) {
+	t.Parallel()
 	ledgerPath := t.TempDir()
 	initGitRepo(t, ledgerPath)
 	metaRel := filepath.Join("sessions", "example", "meta.json")
@@ -772,6 +787,7 @@ func TestCommitAndPushGitHubData_DoesNotSweepStagedSessionConflict(t *testing.T)
 }
 
 func TestCommitAndPushGitHubData_RefusesConflictInOwnedTree(t *testing.T) {
+	t.Parallel()
 	ledgerPath := t.TempDir()
 	initGitRepo(t, ledgerPath)
 	path := filepath.Join(GitHubDataDir(ledgerPath), "broken.json")
@@ -800,6 +816,7 @@ func TestCommitAndPushGitHubData_RefusesConflictInOwnedTree(t *testing.T) {
 }
 
 func TestCommitAndPushGitHubData_WaitsForRepoWriter(t *testing.T) {
+	t.Parallel()
 	ledgerPath := t.TempDir()
 	initGitRepo(t, ledgerPath)
 	now := time.Now().UTC().Truncate(time.Second)
@@ -843,6 +860,7 @@ func TestCommitAndPushGitHubData_WaitsForRepoWriter(t *testing.T) {
 }
 
 func TestSyncPRs_RebuildStateFromDisk_SkipsCommentFetch(t *testing.T) {
+	t.Parallel()
 	ledgerPath := t.TempDir()
 	logger := slog.Default()
 
@@ -915,6 +933,7 @@ func TestSyncPRs_RebuildStateFromDisk_SkipsCommentFetch(t *testing.T) {
 }
 
 func TestSyncIssues_RebuildStateFromDisk_SkipsCommentFetch(t *testing.T) {
+	t.Parallel()
 	ledgerPath := t.TempDir()
 	logger := slog.Default()
 
@@ -975,6 +994,7 @@ func TestSyncIssues_RebuildStateFromDisk_SkipsCommentFetch(t *testing.T) {
 }
 
 func TestSyncPRs_KnownUnchangedDoesNotOverwriteComments(t *testing.T) {
+	t.Parallel()
 	// Regression: when a PR is known and state hasn't changed, re-sync must
 	// NOT overwrite the existing file (which would drop comments).
 	ledgerPath := t.TempDir()
@@ -1039,6 +1059,7 @@ func TestSyncPRs_KnownUnchangedDoesNotOverwriteComments(t *testing.T) {
 }
 
 func TestSyncIssues_KnownUnchangedDoesNotOverwriteComments(t *testing.T) {
+	t.Parallel()
 	// Regression: when an issue is known and state hasn't changed, re-sync must
 	// NOT overwrite the existing file (which would drop comments).
 	ledgerPath := t.TempDir()
@@ -1096,6 +1117,7 @@ func TestSyncIssues_KnownUnchangedDoesNotOverwriteComments(t *testing.T) {
 }
 
 func TestSyncPRs_ResyncsWhenUpdatedAtChanges(t *testing.T) {
+	t.Parallel()
 	// Regression: a PR with same state but different updated_at (e.g., new comment
 	// added) must trigger a re-sync so comments are re-fetched.
 	ledgerPath := t.TempDir()
@@ -1170,6 +1192,7 @@ func TestSyncPRs_ResyncsWhenUpdatedAtChanges(t *testing.T) {
 }
 
 func TestSyncIssues_ResyncsWhenUpdatedAtChanges(t *testing.T) {
+	t.Parallel()
 	// Same as PR test: issue with same state but different updated_at gets re-synced.
 	ledgerPath := t.TempDir()
 	logger := slog.Default()
@@ -1315,6 +1338,7 @@ func readIssueFile(t *testing.T, ledgerPath string, number int, createdAt time.T
 // PR may lack the commits. That holds no matter which one a consumer picks, and
 // it stays true if the tiebreak order is ever changed again.
 func TestBackfillPRCommits_LeavesNoCommitlessSnapshot(t *testing.T) {
+	t.Parallel()
 	ledgerPath := t.TempDir()
 	now := time.Now().UTC().Truncate(time.Second)
 
@@ -1360,6 +1384,7 @@ func TestBackfillPRCommits_LeavesNoCommitlessSnapshot(t *testing.T) {
 // earlier snapshot recording a genuinely different GitHub state (an older
 // updated_at) is history, not a duplicate.
 func TestBackfillPRCommits_KeepsSnapshotsOfOtherStates(t *testing.T) {
+	t.Parallel()
 	ledgerPath := t.TempDir()
 	now := time.Now().UTC().Truncate(time.Second)
 	earlier := now.Add(-48 * time.Hour)
@@ -1415,6 +1440,7 @@ func TestBackfillPRCommits_KeepsSnapshotsOfOtherStates(t *testing.T) {
 // internal/codedb/index — which prefers the greater path — or the two readers
 // disagree about which snapshot is current.
 func TestFindLatestFile_TotalOrderOnFullTie(t *testing.T) {
+	t.Parallel()
 	ledgerPath := t.TempDir()
 	now := time.Now().UTC().Truncate(time.Second)
 
@@ -1508,6 +1534,7 @@ func hashSnapshotPaths(t *testing.T, dir string, number int) []string {
 // one seen" picks exactly wrong, skips the PR for already having commits, and
 // strands the duplicate. The ledger must heal on the next backfill instead.
 func TestBackfillPRCommits_HealsLedgerAlreadyHoldingBothSnapshots(t *testing.T) {
+	t.Parallel()
 	ledgerPath := t.TempDir()
 	now := time.Now().UTC().Truncate(time.Second)
 
@@ -1567,6 +1594,7 @@ func TestBackfillPRCommits_HealsLedgerAlreadyHoldingBothSnapshots(t *testing.T) 
 // point of the operation. If the remove fails the commits are already on disk,
 // so the backfill must be reported as done rather than retried or lost.
 func TestBackfillPRCommits_SurvivesRemoveFailure(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("directory write permission is not enforced for this user/platform")
 	}
@@ -1618,6 +1646,7 @@ func TestBackfillPRCommits_SurvivesRemoveFailure(t *testing.T) {
 // that fell through instead would run the supersede below against a
 // replacement that never reached disk.
 func TestBackfillPRCommits_KeepsSnapshotWhenWriteFails(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("directory write permission is not enforced for this user/platform")
 	}
@@ -1678,6 +1707,7 @@ func TestBackfillPRCommits_KeepsSnapshotWhenWriteFails(t *testing.T) {
 // earlier backfill write. Portable: no permission tricks, so it also runs on
 // Windows and as root.
 func TestBackfillPRCommits_KeepsSnapshotUnlessReplacementIsIntact(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		// plant puts something at the path the enriched snapshot will be given

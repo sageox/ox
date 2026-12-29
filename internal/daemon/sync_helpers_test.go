@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sageox/ox/internal/gitserver"
 	"github.com/stretchr/testify/require"
 )
 
@@ -53,15 +52,9 @@ func pushFromSeparateClone(t *testing.T, bareDir, filename, content string) {
 }
 
 // newPullTestScheduler creates a SyncScheduler for testing with minimal config.
+// TestMain already isolates gitserver credentials to an empty temp dir.
 func newPullTestScheduler(t *testing.T, ledgerDir string) *SyncScheduler {
 	t.Helper()
-
-	prevConfigDir := gitserver.TestSetConfigDirOverride(t.TempDir())
-	prevForceFile := gitserver.TestSetForceFileStorage(true)
-	t.Cleanup(func() {
-		gitserver.TestSetConfigDirOverride(prevConfigDir)
-		gitserver.TestSetForceFileStorage(prevForceFile)
-	})
 
 	cfg := DefaultConfig()
 	cfg.LedgerPath = ledgerDir

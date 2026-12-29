@@ -63,6 +63,7 @@ type codexContentBlock struct {
 type candidate struct {
 	path    string
 	modTime time.Time
+	cwd     string // leading session_meta cwd, populated by filterCodexByCWD
 }
 
 // --- session reading ---
@@ -404,7 +405,14 @@ func findCodexSession(repoRoot, agentID, since, agentSessionID string) (string, 
 		}
 		// The requested file may not exist yet. Wait for that session instead
 		// of attaching this recording to another conversation in the workspace.
-		return findCodexBySessionID(sessionsDir, agentSessionID)
+		path, err := findCodexBySessionID(sessionsDir, agentSessionID)
+		if err != nil {
+			return "", err
+		}
+		if err := adapterruntime.ValidateSessionSource(adapterName, path, agentSessionID, repoRoot); err != nil {
+			return "", err
+		}
+		return path, nil
 	}
 
 	sinceTime := time.Time{}
@@ -420,7 +428,7 @@ func findCodexSession(repoRoot, agentID, since, agentSessionID string) (string, 
 		return candidates[i].modTime.After(candidates[j].modTime)
 	})
 
-	// filter by cwd (repoRoot)
+	// Filter by repository ownership, including safe subdirectories.
 	cwdMatches, readErr := filterCodexByCWD(candidates, repoRoot)
 	if len(cwdMatches) == 0 {
 		// a part of the tree or a file that could not be read may hold this
@@ -442,6 +450,23 @@ func findCodexSession(repoRoot, agentID, since, agentSessionID string) (string, 
 		}
 	}
 
+	// Preserve the exact-CWD timestamp fallback: a newer conversation in a
+	// subdirectory must not displace a session recorded at the lookup root
+	// (including when the root was reached via a symlink alias).
+	resolvedRoot, rootErr := filepath.EvalSymlinks(repoRoot)
+	for _, c := range cwdMatches {
+		if c.cwd == repoRoot {
+			return c.path, nil
+		}
+		if rootErr == nil {
+			if resolvedCWD, err := filepath.EvalSymlinks(c.cwd); err == nil && resolvedCWD == resolvedRoot {
+				return c.path, nil
+			}
+		}
+	}
+	if len(cwdMatches) > 1 {
+		return "", fmt.Errorf("ambiguous codex sessions in subdirectories of %s: native session ID or agent ID match required", repoRoot)
+	}
 	return cwdMatches[0].path, nil
 }
 
@@ -551,8 +576,9 @@ func collectCodexCandidates(sessionsDir string, since time.Time) ([]candidate, e
 	return candidates, errors.Join(incomplete...)
 }
 
-// filterCodexByCWD keeps the candidates recorded in cwd. A candidate that
-// cannot be read is left out and reported, since it may have been recorded there.
+// filterCodexByCWD keeps candidates bound to cwd's repository and records their
+// working directories without changing their modification-time order. A candidate
+// that cannot be read is left out and reported, since it may have been recorded there.
 func filterCodexByCWD(candidates []candidate, cwd string) ([]candidate, error) {
 	var matches []candidate
 	var unreadable []error
@@ -562,11 +588,8 @@ func filterCodexByCWD(candidates []candidate, cwd string) ([]candidate, error) {
 			unreadable = append(unreadable, err)
 			continue
 		}
-		recorded := ""
-		if meta != nil {
-			recorded = meta.CWD
-		}
-		if recorded == cwd {
+		if meta != nil && adapterruntime.ValidateSessionSource(adapterName, c.path, meta.ID, cwd) == nil {
+			c.cwd = meta.CWD
 			matches = append(matches, c)
 		}
 	}

@@ -15,7 +15,9 @@ import (
 
 // A fresh init must install the hooks without imposing a command policy.
 func TestInstallAgentHooks_CodexLeavesCommandApprovalToCodex(t *testing.T) {
-	adapterBin := buildCodexCaptureAdapter(t)
+	if testing.Short() {
+		t.Skip("short: builds and invokes the real Codex adapter")
+	}
 
 	repoRoot := t.TempDir()
 	gitInit := exec.Command("git", "init")
@@ -25,9 +27,7 @@ func TestInstallAgentHooks_CodexLeavesCommandApprovalToCodex(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
 	// OX_ADAPTER_PATH takes a directory of ox-adapter-* binaries
-	adapterDir := t.TempDir()
-	require.NoError(t, os.Rename(adapterBin, filepath.Join(adapterDir, "ox-adapter-codex")))
-	t.Setenv("OX_ADAPTER_PATH", adapterDir)
+	t.Setenv("OX_ADAPTER_PATH", cachedAdapterDir(t, "codex"))
 	adapters.Unregister("codex")
 	t.Cleanup(func() { adapters.Unregister("codex") })
 
@@ -44,7 +44,10 @@ func TestInstallAgentHooks_CodexLeavesCommandApprovalToCodex(t *testing.T) {
 // A linked checkout needs its own .codex layer to load main's hooks. A user
 // install works without that layer and must not prompt for a second copy.
 func TestIntegrateCodex_WorktreeAndUserHooks(t *testing.T) {
-	t.Setenv("OX_ADAPTER_PATH", filepath.Dir(buildCodexCaptureAdapter(t)))
+	if testing.Short() {
+		t.Skip("short: builds and invokes the real Codex adapter")
+	}
+	t.Setenv("OX_ADAPTER_PATH", cachedAdapterDir(t, "codex"))
 	adapters.Unregister("codex")
 	t.Cleanup(func() { adapters.Unregister("codex") })
 	mainRoot, worktree := newWorktreeRepo(t)
@@ -128,9 +131,11 @@ func TestIntegrateCodex_WorktreeAndUserHooks(t *testing.T) {
 // The adapter's stderr is discarded on success. A failed rule refresh must
 // reach the CLI even when hook installation succeeded and init can stage it.
 func TestIntegrateCodex_ReportsRuleRefreshFailure(t *testing.T) {
-	adapter := buildCodexCaptureAdapter(t)
+	if testing.Short() {
+		t.Skip("short: builds and invokes the real Codex adapter")
+	}
 	repo := setupUninstallAllTest(t, nil)
-	t.Setenv("OX_ADAPTER_PATH", filepath.Dir(adapter))
+	t.Setenv("OX_ADAPTER_PATH", cachedAdapterDir(t, "codex"))
 	adapters.Unregister("codex")
 	t.Cleanup(func() { adapters.Unregister("codex") })
 	rules := filepath.Join(repo, ".codex", "rules", "sageox.rules")

@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/png"
 	"math"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,18 +29,39 @@ type codexPetFile struct {
 	} `json:"animations"`
 }
 
+var (
+	oxyCodexOnce  sync.Once
+	oxyCodexSheet *CodexSheet
+	oxyCodexImg   *image.NRGBA
+	oxyCodexPet   codexPetFile
+	oxyCodexErr   error
+)
+
 func buildOxyCodex(t *testing.T) (*CodexSheet, *image.NRGBA, codexPetFile) {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("short: renders Oxy's Codex sheet")
 	}
-	sheet, err := OxyCodexSheet("1.2.3")
-	require.NoError(t, err)
-	img, err := png.Decode(bytes.NewReader(sheet.PNG))
-	require.NoError(t, err)
-	var p codexPetFile
-	require.NoError(t, json.Unmarshal(sheet.Manifest, &p))
-	return sheet, toNRGBA(img), p
+	oxyCodexOnce.Do(func() {
+		sheet, err := OxyCodexSheet("1.2.3")
+		if err != nil {
+			oxyCodexErr = err
+			return
+		}
+		img, err := png.Decode(bytes.NewReader(sheet.PNG))
+		if err != nil {
+			oxyCodexErr = err
+			return
+		}
+		var p codexPetFile
+		if err := json.Unmarshal(sheet.Manifest, &p); err != nil {
+			oxyCodexErr = err
+			return
+		}
+		oxyCodexSheet, oxyCodexImg, oxyCodexPet = sheet, toNRGBA(img), p
+	})
+	require.NoError(t, oxyCodexErr)
+	return oxyCodexSheet, oxyCodexImg, oxyCodexPet
 }
 
 func codexCell(i int) image.Rectangle {
@@ -53,6 +75,7 @@ func codexCell(i int) image.Rectangle {
 // does not tile it, an index or fallback that points nowhere) and Oxy never
 // appears.
 func TestOxyCodexSheet_MatchesCodexContract(t *testing.T) {
+	t.Parallel()
 	sheet, img, p := buildOxyCodex(t)
 
 	assert.Equal(t, image.Pt(CodexSheetWidth, CodexSheetHeight), img.Bounds().Size())
@@ -94,6 +117,7 @@ func TestOxyCodexSheet_MatchesCodexContract(t *testing.T) {
 // Failure prevented: a wrong cell offset draws Oxy floating, clipped, or
 // bleeding into a neighbor cell Codex shows as a ghost frame.
 func TestOxyCodexSheet_CellsHoldOxyAndNothingElse(t *testing.T) {
+	t.Parallel()
 	_, img, p := buildOxyCodex(t)
 
 	used := map[int]bool{}
@@ -126,6 +150,7 @@ func TestOxyCodexSheet_CellsHoldOxyAndNothingElse(t *testing.T) {
 // ask, and that folding and thinning keep the celebration's total length.
 // Failure prevented: the celebration plays at the wrong speed in Codex.
 func TestOxyCodexSheet_ReviewKeepsConfettiTiming(t *testing.T) {
+	t.Parallel()
 	_, _, p := buildOxyCodex(t)
 	m, err := OxyManifest()
 	require.NoError(t, err)
@@ -266,6 +291,7 @@ func TestFitCells(t *testing.T) {
 }
 
 func TestBuildCodexSheet(t *testing.T) {
+	t.Parallel()
 	// one frame, drawn larger than a codex cell (downscale only shrinks),
 	// whose art fills its bottom three quarters edge to edge
 	const w, h = 200, 260

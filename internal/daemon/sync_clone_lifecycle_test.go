@@ -43,11 +43,11 @@ func setupCloneLifecycleLedgerHTTP(t *testing.T) string {
 	return server.URL
 }
 
-// newCloneLifecycleScheduler isolates credentials and workspace registration,
-// and joins background clones before temporary repositories are cleaned up.
+// newCloneLifecycleScheduler sets up workspace registration against the
+// package-wide isolated empty credential dir from TestMain, and joins
+// background clones before temporary repositories are cleaned up.
 func newCloneLifecycleScheduler(t *testing.T, cloneURL string) (*SyncScheduler, string) {
 	t.Helper()
-	isolateCredentialsWithDir(t)
 	ledgerPath := filepath.Join(t.TempDir(), "ledger")
 	project := setupProjectWithConfig(t, fmt.Sprintf("[ledger]\npath = %q\n", ledgerPath))
 	s := newTestScheduler(project)
@@ -126,6 +126,7 @@ func TestCloneLifecycle_AntiEntropyAndWatcherRepairMissingWorkspaces(t *testing.
 	}
 	for _, trigger := range []string{"anti-entropy", "watcher"} {
 		t.Run(trigger, func(t *testing.T) {
+			isolateCredentialsWithDir(t)
 			s, ledgerPath := newCloneLifecycleScheduler(t, setupCloneLifecycleLedgerHTTP(t))
 			teamBare := setupTeamContextBareRepo(t, "version = 1\n", map[string]string{"AGENTS.md": "# Fixture Team Context\n"})
 			gitExec, err := exec.Command("git", "--exec-path").Output()

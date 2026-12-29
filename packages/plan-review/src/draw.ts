@@ -4,7 +4,8 @@
 // docs/specs/plan-review-drawn-context.md; this follows the prototype in
 // pkg/planreview/testdata/drawn-context/proto/draw.js.
 
-import { anchorFor, fnv1a, headingOf, norm } from './anchor.js';
+import { fnv1a } from '@sageox/presence';
+import { anchorFor, headingOf, norm } from './anchor.js';
 import type { DrawRefusal, DrawingPaint, Outcome } from './protocol.js';
 import { bboxOf, ellipsePoints, inkLine, inkPaths, LIMITS, overlaps, r1, thin, utf8Bytes, type Box, type Capture, type ContextItem, type ContextLabel, type Ellipse, type Layout, type Point, type RegionTarget } from './region.js';
 

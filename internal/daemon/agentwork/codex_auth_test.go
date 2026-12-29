@@ -55,7 +55,7 @@ func TestCodexAuthenticationTimeoutIsNotAuthenticated(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "codex"), []byte("#!/bin/sh\nprintf 'Logged in using ChatGPT\\n'\nexec sleep 30\n"), 0700))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("OPENAI_API_KEY", "")
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
 	defer cancel()
 	got := checkCodexUsability(ctx)
 	require.True(t, got.Installed)

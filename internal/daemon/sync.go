@@ -170,6 +170,9 @@ type SyncScheduler struct {
 	// channels
 	triggerChan chan struct{}
 
+	// serializes outbox drains so a queued note is committed once
+	murmurDrainMu sync.Mutex
+
 	// worker pool for bounded clone concurrency
 	cloneSem      chan struct{}  // semaphore limiting concurrent clones
 	cloneInFlight sync.Map       // tracks workspace IDs with clone in progress (dedup)
@@ -202,11 +205,18 @@ type SyncScheduler struct {
 	configSyncSkipped sync.Map
 
 	// test hooks (nil in production)
-	onBeforeCloneSem        func()        // called just before acquiring cloneSem; tests use this to observe blocking
-	cloneSemTimeoutOverride time.Duration // override cloneSemTimeout for tests (0 = use default)
-	gcAsyncTestHook         func()        // called at the start of TriggerGCAsync's goroutine, before runTriggerGC; tests use this to hold the goroutine open deterministically
-	gcSwapWindowTestHook    func()        // called right after runBlueGreenGCOpts writes .gc-swap-lock, before the rename; tests use this to observe the lock file mid-swap
-	retractLockedTestHook   func()        // called on entry to retractOrphanedDrafts' locked closure; tests use it to prove the reaper reached locked revalidation rather than timing out on the lock
+	onBeforeCloneSem                func()        // called just before acquiring cloneSem; tests use this to observe blocking
+	cloneSemTimeoutOverride         time.Duration // override cloneSemTimeout for tests (0 = use default)
+	teamContextCloneTimeoutOverride time.Duration // override teamContextCloneTimeout for tests (0 = use default)
+	ledgerCloneTimeoutOverride      time.Duration // override ledgerCloneTimeout for tests (0 = use default)
+	cloneProgressIntervalOverride   time.Duration // override cloneProgressInterval for tests (0 = use default)
+	cloneProgressLogEveryOverride   time.Duration // override cloneProgressLogEvery for tests (0 = use default)
+	httpLowSpeedTimeOverride        int           // override git http.lowSpeedTime in seconds for tests (0 = use default)
+	disableKBSyncForTest            bool          // skip syncBubbles without mutating OX_KB_DISABLE env var
+	gcAsyncTestHook                 func()        // called at the start of TriggerGCAsync's goroutine, before runTriggerGC; tests use this to hold the goroutine open deterministically
+	gcSwapWindowTestHook            func()        // called right after runBlueGreenGCOpts writes .gc-swap-lock, before the rename; tests use this to observe the lock file mid-swap
+	ledgerRepairTestHook            func()        // called after doPull moves a corrupt Ledger's queued murmurs out, before it moves the checkout aside
+	retractLockedTestHook           func()        // called on entry to retractOrphanedDrafts' locked closure; tests use it to prove the reaper reached locked revalidation rather than timing out on the lock
 
 	// disableSymlinksTestHook replaces ledger.DisableSymlinks in
 	// pullManagedRepo; tests use it to make the protection fail.
@@ -839,6 +849,10 @@ func (s *SyncScheduler) waitClones(timeout time.Duration) {
 	}
 }
 
+// initialTeamSyncDelay is the startup delay before the first team context pull.
+// Production uses 5s; tests override it to avoid multi-second startup waits.
+var initialTeamSyncDelay = 5 * time.Second
+
 // Start runs the scheduler until cancellation, then joins the active Team
 // Context cycle. Tracked background clones receive a bounded drain period.
 func (s *SyncScheduler) Start(ctx context.Context) {
@@ -904,7 +918,7 @@ func (s *SyncScheduler) Start(ctx context.Context) {
 		// delayed team context sync for regular pulls (not just cloning).
 		// Gated on global-sync ownership — non-owner daemons leave team
 		// contexts to the owning daemon for this endpoint (ox-6zme).
-		teamSyncDone = startDelayedTeamContextSync(ctx, 5*time.Second, func(ctx context.Context) {
+		teamSyncDone = startDelayedTeamContextSync(ctx, initialTeamSyncDelay, func(ctx context.Context) {
 			if !s.IsGlobalSyncOwner() {
 				return
 			}
@@ -1142,6 +1156,14 @@ func (s *SyncScheduler) TriggerSync() {
 	default:
 		// already triggered, skip
 	}
+}
+
+// PublishQueuedMurmurs commits the notes the CLI queued, then starts a sync
+// that pushes them. Committing first keeps a note visible locally even when
+// the pull that carries the push fails.
+func (s *SyncScheduler) PublishQueuedMurmurs(ctx context.Context) {
+	s.drainMurmurOutbox(ctx)
+	s.TriggerSync()
 }
 
 // TriggerAntiEntropy triggers self-healing checks for missing workspaces.
@@ -1468,9 +1490,24 @@ func (s *SyncScheduler) doPull(ctx context.Context, progress *ProgressWriter, fo
 		backupPath := fmt.Sprintf("%s.bak.%d", ledgerPath, time.Now().Unix())
 		s.logger.Warn("ledger repo corrupt, moving aside for re-clone",
 			"path", ledgerPath, "backup", backupPath)
+		// The re-clone gets a fresh .git, so its queued notes must not stay
+		// behind in the backup.
+		if err := movePendingMurmursOutOfCheckout(ledgerPath, ledgerPath); err != nil {
+			s.logger.Error("failed to keep queued murmurs from the corrupt ledger", "error", err)
+			return fmt.Errorf("corrupt ledger at %s: keep queued murmurs: %w", ledgerPath, err)
+		}
+		if s.ledgerRepairTestHook != nil {
+			s.ledgerRepairTestHook()
+		}
 		if err := s.moveAsideKeepingCache(ledgerPath, backupPath); err != nil {
 			s.logger.Error("failed to move corrupt ledger aside", "error", err)
 			return fmt.Errorf("corrupt ledger at %s but rename failed: %w", ledgerPath, err)
+		}
+		// A writer that checked the checkout before the move may have queued
+		// a note in it since the first pass; once moved, new notes go to the
+		// pending queue on their own.
+		if err := movePendingMurmursOutOfCheckout(backupPath, ledgerPath); err != nil {
+			s.logger.Error("queued murmurs left in the corrupt ledger backup", "backup", backupPath, "error", err)
 		}
 		return nil
 	}
@@ -1725,15 +1762,19 @@ func (s *SyncScheduler) drainMurmurOutbox(ctx context.Context) {
 	if s.workspaceRegistry == nil {
 		return
 	}
+	s.murmurDrainMu.Lock()
+	defer s.murmurDrainMu.Unlock()
 	cutoff := time.Now().UTC().Add(-time.Duration(ledger.MaxMurmurWindowHours) * time.Hour)
 	for _, ws := range s.workspaceRegistry.GetAllWorkspaces() {
-		if ws.Path == "" {
+		// Notes for a checkout that is not cloned yet wait in the pending
+		// queue. Committing now would create the path the clone needs.
+		if ws.Path == "" || !gitutil.IsGitRepo(ws.Path) {
 			continue
 		}
+		// A queue that cannot be read must not hold back the readable ones.
 		entries, err := ReadOutboxMurmurs(ws.Path)
 		if err != nil {
-			s.logger.Debug("murmur outbox read failed", "path", ws.Path, "error", err)
-			continue
+			s.logger.Warn("murmur outbox partly unreadable", "path", ws.Path, "error", err)
 		}
 		for _, e := range entries {
 			// trust the registry path, not the file's stored TargetDir
@@ -1761,7 +1802,7 @@ func (s *SyncScheduler) drainMurmurOutbox(ctx context.Context) {
 				continue
 			}
 
-			commit := func() error { return writeAndCommitMurmur(ctx, ws.Path, payload) }
+			commit := func() error { return writeAndCommitMurmur(ctx, ws.Path, payload, e.path) }
 			var commitErr error
 			if ws.Type == WorkspaceTypeTeamContext {
 				var acquired bool
@@ -1771,6 +1812,10 @@ func (s *SyncScheduler) drainMurmurOutbox(ctx context.Context) {
 				}
 			} else {
 				commitErr = commit()
+			}
+			if errors.Is(commitErr, errMurmurDequeued) {
+				s.logger.Debug("skipping deleted queued murmur", "path", e.path)
+				continue
 			}
 			if commitErr != nil {
 				s.logger.Warn("queued murmur commit failed (will retry)", "path", e.path, "error", commitErr)
@@ -2678,12 +2723,15 @@ func (s *SyncScheduler) Checkout(payload CheckoutPayload, progress *ProgressWrit
 		//
 		// Both budgets are long backstops; a stalled transfer is aborted by
 		// curl's stall check instead. See ledgerCloneTimeout.
-		cloneBudget := teamContextCloneTimeout
+		cloneBudget := s.teamContextCloneBudget()
 		if payload.RepoType != "team-context" {
-			cloneBudget = ledgerCloneTimeout
+			cloneBudget = s.ledgerCloneBudget()
 		}
 		cloneCtx, cloneCancel := s.cloneContext(cloneBudget)
 		defer cloneCancel()
+		if s.httpLowSpeedTimeOverride > 0 {
+			cloneCtx = gitutil.WithHTTPLowSpeedTime(cloneCtx, s.httpLowSpeedTimeOverride)
+		}
 
 		// send progress: connecting
 		if progress != nil {
@@ -2787,7 +2835,7 @@ func (s *SyncScheduler) Checkout(payload CheckoutPayload, progress *ProgressWrit
 		// URL credentials. CredentialHelperArgs clears inherited helpers and
 		// installs ours for this single invocation. Shared with the
 		// team-context two-phase clone so the two paths cannot drift.
-		cloneArgs := append(gitserver.CredentialHelperArgs(), gitHTTPTimeoutFlags()...)
+		cloneArgs := append(gitserver.CredentialHelperArgs(), gitutil.GitHTTPTimeoutFlagsForContext(cloneCtx)...)
 		// Belt-and-suspenders hardening on the daemon's auto-clone path:
 		//   - protocol.{file,ext}.allow=never disables ext::sh:// transport (CVE-2017-1000117
 		//     class) and file:// fetch from submodules / .gitmodules, even though we already

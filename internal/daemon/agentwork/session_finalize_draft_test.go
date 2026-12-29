@@ -174,6 +174,7 @@ func liveRecordingMarker(t *testing.T, sessionDir string, age time.Duration) {
 // zero items via the `!hasRaw` continue, so every draft row would be
 // vacuously green.
 func TestDetectInDir_SkipsDraftPlaceholders(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		setup func(t *testing.T, sessionDir string)
@@ -298,6 +299,7 @@ func TestDetectInDir_SkipsDraftPlaceholders(t *testing.T) {
 // DIFFER). Without that, the cross-check would skip these directories before
 // the draft guard ever ran and the assertions would be vacuous.
 func TestDetectOrphanedForAgent_SkipsDraftPlaceholders(t *testing.T) {
+	t.Parallel()
 	h := NewSessionFinalizeHandlerForTest(slog.New(slog.DiscardHandler))
 
 	t.Run("meta-only draft", func(t *testing.T) {
@@ -349,6 +351,7 @@ func TestDetectOrphanedForAgent_SkipsDraftPlaceholders(t *testing.T) {
 // This drives the actual mutation shape rather than asserting on ClearDraft in
 // isolation, because the bug is in the interaction.
 func TestClearDraft_OnPreserveEverythingMutation(t *testing.T) {
+	t.Parallel()
 	sessionDir := t.TempDir()
 	writeDraftMeta(t, sessionDir)
 
@@ -384,6 +387,7 @@ func TestClearDraft_OnPreserveEverythingMutation(t *testing.T) {
 // path silently drops the LFS refs and leaves content committed as raw git
 // blobs with no pointer files.
 func TestClearDraftOmitted_IsRejectedByWriterInvariant(t *testing.T) {
+	t.Parallel()
 	sessionDir := t.TempDir()
 	writeDraftMeta(t, sessionDir)
 
@@ -409,6 +413,7 @@ func TestClearDraftOmitted_IsRejectedByWriterInvariant(t *testing.T) {
 //     SessionID field, the draft is the ONLY carrier — losing it mints a fresh
 //     id and 404s a /c/ link already published in a PR body.
 func TestStageSessionInLedger_PurgesDraftAndPreservesSessionID(t *testing.T) {
+	t.Parallel()
 	// A REAL git repo. Without one, the handler's `git rm` fails, is swallowed
 	// as a Warn, and every assertion below is satisfied by the os.RemoveAll
 	// alone — so deleting the `git rm` entirely left this test green while the
@@ -497,6 +502,7 @@ func initTestGitRepo(t *testing.T) string {
 // for the purge. Without it, "always purge the destination" passes the test
 // above while destroying a legitimate prior upload.
 func TestStageSessionInLedger_LeavesFinalizedSessionAlone(t *testing.T) {
+	t.Parallel()
 	ledgerPath := initTestGitRepo(t)
 	const sessionName = "2026-01-01T00-00-testuser-OxD004"
 
@@ -533,6 +539,7 @@ func TestStageSessionInLedger_LeavesFinalizedSessionAlone(t *testing.T) {
 // A failed publication is retried with a new payload. Draft identity must be
 // durable before purge, without replacing an identity already in the cache.
 func TestStageSessionInLedger_DurablyPreservesDraftIdentity(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"missing identity", "existing identity", "corrupt metadata"} {
 		t.Run(mode, func(t *testing.T) {
 			ledgerPath := initTestGitRepo(t)
@@ -583,6 +590,7 @@ func TestStageSessionInLedger_DurablyPreservesDraftIdentity(t *testing.T) {
 // ledger folder untouched, then publish finished metadata. The cache holds a
 // copy of the draft meta.json, which validation used to refuse forever.
 func TestSessionFinalize_UploadOnlyStagesUnderRepoLock(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git and local LFS service")
 	}
@@ -599,7 +607,7 @@ func TestSessionFinalize_UploadOnlyStagesUnderRepoLock(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(cacheDir, "meta.json"), draft, 0o644))
 
 	handler := newGitBackedHandler()
-	enableLocalFinalizeLFS(t, handler, ledgerPath)
+	enableParallelLocalFinalizeLFS(t, handler, ledgerPath)
 	item := &WorkItem{Type: sessionFinalizeType, Payload: &SessionFinalizePayload{
 		SessionDir: cacheDir, RawPath: filepath.Join(cacheDir, "raw.jsonl"), LedgerPath: ledgerPath, UploadOnly: true,
 	}}
@@ -637,6 +645,7 @@ func TestSessionFinalize_UploadOnlyStagesUnderRepoLock(t *testing.T) {
 // that write fails, nothing may be committed, and the cache stays the source
 // for a retry.
 func TestSessionFinalize_UploadOnlyMetaFailureCommitsNothing(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git and local LFS service")
 	}
@@ -644,7 +653,7 @@ func TestSessionFinalize_UploadOnlyMetaFailureCommitsNothing(t *testing.T) {
 	cacheDir := writeProductionShapedSession(t, ledgerPath, "2026-10-24T18-19-test-OxMETA")
 	require.NoError(t, os.WriteFile(filepath.Join(cacheDir, "meta.json"), []byte("{"), 0o644))
 	handler := newGitBackedHandler()
-	enableLocalFinalizeLFS(t, handler, ledgerPath)
+	enableParallelLocalFinalizeLFS(t, handler, ledgerPath)
 	before := gitOutput(t, ledgerPath, "rev-parse", "HEAD")
 
 	err := handler.processUploadOnly(&SessionFinalizePayload{

@@ -22,6 +22,12 @@ func (s *Server) latencyValue() time.Duration {
 	return s.latency
 }
 
+func (s *Server) holdChannel() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.holdCh
+}
+
 func (s *Server) openDelayValue() time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -183,6 +189,10 @@ func (s *Server) hangsAppend(r *http.Request, body []byte) bool {
 // DelayOpen delays only open (PUT) requests, so a request sent after an open
 // can reach the server before it.
 func (s *Server) DelayOpen(d time.Duration) { s.set(func() { s.openDelay = d }) }
+
+// Hold blocks incoming requests until ch is closed (or the client cancels).
+// Pass nil to clear.
+func (s *Server) Hold(ch <-chan struct{}) { s.set(func() { s.holdCh = ch }) }
 
 // Latency delays every request, so concurrent callers overlap in time.
 func (s *Server) Latency(d time.Duration) { s.set(func() { s.latency = d }) }

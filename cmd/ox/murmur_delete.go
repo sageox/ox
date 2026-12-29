@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/sageox/ox/internal/daemon"
 	"github.com/sageox/ox/internal/errkind"
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/ledger"
@@ -47,14 +49,10 @@ func runMurmurDelete(cmd *cobra.Command, args []string) error {
 		return errkind.Errorf(errkind.NotInitialized, "Ledger is not cloned. Run 'ox doctor --fix' or wait for the daemon to clone it.")
 	}
 
-	relPath, err := ledger.FindMurmur(target.path, murmurID)
-	if err != nil {
-		return err
-	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := commitMurmurDeletion(ctx, target.path, relPath, murmurID); err != nil {
+	find := func() (string, error) { return ledger.FindMurmur(target.path, murmurID) }
+	if err := commitMurmurDeletion(ctx, target.path, murmurID, find); err != nil {
 		return err
 	}
 
@@ -65,12 +63,16 @@ func runMurmurDelete(cmd *cobra.Command, args []string) error {
 // murmurDeleteGitTimeout bounds the preflight and rm once the repo lock is held.
 const murmurDeleteGitTimeout = 30 * time.Second
 
-// commitMurmurDeletion removes relPath and commits the removal under the repo
-// lock, so the commit cannot move the branch under a daemon sync rebase
-// (sageox/ox#1541). git rm handles both disk deletion and staging. ctx bounds
-// only the lock wait. Snapshot validation has no fixed deadline, like session
-// upload, because the index may contain many other staged sessions.
-func commitMurmurDeletion(ctx context.Context, targetDir, relPath, murmurID string) error {
+// commitMurmurDeletion deletes a murmur under the repo lock, so the commit
+// cannot move the branch under a daemon sync rebase (sageox/ox#1541). Under
+// that lock it looks the note up with find, removes every queued copy, then
+// removes and commits the Ledger copy when one exists. Looking up under the
+// lock matters: the daemon's drain commits queued notes under the same lock,
+// so a note it commits is always found here, and a note dequeued here is
+// never committed by it. ctx bounds only the lock wait. Snapshot validation
+// has no fixed deadline, like session upload, because the index may contain
+// many other staged sessions.
+func commitMurmurDeletion(ctx context.Context, targetDir, murmurID string, find func() (string, error)) error {
 	return gitutil.WithRepoLock(ctx, targetDir, func() error {
 		gitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), murmurDeleteGitTimeout)
 		defer cancel()
@@ -81,6 +83,22 @@ func commitMurmurDeletion(ctx context.Context, targetDir, relPath, murmurID stri
 			return err
 		} else if unmerged {
 			return fmt.Errorf("cannot commit Ledger with unresolved conflicts (run 'ox doctor --fix')")
+		}
+		relPath, findErr := find()
+		// Only a definite miss may make this a queue-only delete; a failed
+		// lookup could hide a Ledger copy that would then survive.
+		if findErr != nil && !errors.Is(findErr, ledger.ErrMurmurNotFound) {
+			return findErr
+		}
+		dequeued, err := daemon.RemoveQueuedMurmur(targetDir, murmurID)
+		if err != nil {
+			return err
+		}
+		if findErr != nil {
+			if dequeued {
+				return nil // the note existed only in the queue
+			}
+			return findErr
 		}
 		if _, err := gitutil.RunGit(gitCtx, targetDir, "rm", "-f", relPath); err != nil {
 			return fmt.Errorf("git rm: %w", err)

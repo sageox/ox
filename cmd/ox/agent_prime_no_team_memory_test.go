@@ -81,12 +81,13 @@ func TestPrime_NeverShowsRetiredTeamMemory(t *testing.T) {
 			files: files("MEMORY.md", "memory/daily/2026-06-19.md", "memory/weekly/2026-W14.md", "memory/monthly/2026-04.md", "memory/GUIDE.md", "SOUL.md")},
 	}
 
+	env := initializedE2E(t)
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.env != "" {
 				t.Setenv("FEATURE_MEMORY", tt.env)
 			}
-			env := initializedE2E(t)
 
 			teamDir := t.TempDir()
 			require.NoError(t, os.MkdirAll(filepath.Join(teamDir, "agents", "rules"), 0o755))

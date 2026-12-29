@@ -22,9 +22,10 @@ import (
 )
 
 const (
-	packageVersion = "1"
-	runFilename    = "run.json"
-	manifestName   = "manifest.json"
+	packageVersion  = "1"
+	runFilename     = "run.json"
+	screensFilename = "screens.json"
+	manifestName    = "manifest.json"
 )
 
 //go:embed contract/schema/v1/run.schema.json
@@ -303,11 +304,13 @@ type semanticRun struct {
 	} `json:"corpus"`
 	Outcomes []struct {
 		Instance struct {
-			ScenarioKey          string `json:"scenario_key"`
-			ExamplesBlockOrdinal *int   `json:"examples_block_ordinal"`
-			RowOrdinal           *int   `json:"row_ordinal"`
+			ScenarioKey          string  `json:"scenario_key"`
+			ExamplesBlockOrdinal *int    `json:"examples_block_ordinal"`
+			RowOrdinal           *int    `json:"row_ordinal"`
+			Device               *string `json:"device,omitempty"`
 		} `json:"instance"`
 	} `json:"outcomes"`
+	Extensions map[string]json.RawMessage `json:"extensions"`
 }
 
 func validateRunSemantics(raw []byte) error {
@@ -352,21 +355,52 @@ func validateRunSemantics(raw []byte) error {
 			}
 		}
 	}
-	seen := make(map[string]struct{}, len(run.Outcomes))
+	// Outcome identity is (instance, device?). One instance carries either a
+	// single device-less outcome or device outcomes with each device once.
+	type instanceOutcomes struct {
+		deviceless bool
+		devices    map[string]struct{}
+	}
+	seen := make(map[string]*instanceOutcomes, len(run.Outcomes))
+	anyDevice := false
 	for _, outcome := range run.Outcomes {
 		key := semanticInstanceKey(outcome.Instance.ScenarioKey, outcome.Instance.ExamplesBlockOrdinal, outcome.Instance.RowOrdinal)
 		if _, ok := expected[key]; !ok {
 			return fmt.Errorf("outcome references unknown corpus instance %s", key)
 		}
-		if _, ok := seen[key]; ok {
-			return fmt.Errorf("duplicate outcome for corpus instance %s", key)
+		entry := seen[key]
+		if entry == nil {
+			entry = &instanceOutcomes{devices: map[string]struct{}{}}
+			seen[key] = entry
 		}
-		seen[key] = struct{}{}
+		if outcome.Instance.Device == nil {
+			if entry.deviceless || len(entry.devices) > 0 {
+				if len(entry.devices) > 0 {
+					return fmt.Errorf("mixed device and device-less outcomes for corpus instance %s", key)
+				}
+				return fmt.Errorf("duplicate outcome for corpus instance %s", key)
+			}
+			entry.deviceless = true
+			continue
+		}
+		anyDevice = true
+		if entry.deviceless {
+			return fmt.Errorf("mixed device and device-less outcomes for corpus instance %s", key)
+		}
+		device := *outcome.Instance.Device
+		if _, ok := entry.devices[device]; ok {
+			return fmt.Errorf("duplicate outcome for corpus instance %s on device %s", key, device)
+		}
+		entry.devices[device] = struct{}{}
 	}
 	for key := range expected {
 		if _, ok := seen[key]; !ok {
 			return fmt.Errorf("missing outcome for corpus instance %s", key)
 		}
+	}
+	// A run-level device contradicts per-outcome devices.
+	if _, ok := run.Extensions["attest.device"]; ok && anyDevice {
+		return fmt.Errorf("attest.device conflicts with per-outcome devices")
 	}
 	return nil
 }

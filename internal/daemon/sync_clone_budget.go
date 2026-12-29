@@ -42,6 +42,34 @@ var (
 // not a clone failure: the retry loop must not back off or report it.
 var errCloneInterrupted = errors.New("daemon is shutting down")
 
+func (s *SyncScheduler) teamContextCloneBudget() time.Duration {
+	if s.teamContextCloneTimeoutOverride > 0 {
+		return s.teamContextCloneTimeoutOverride
+	}
+	return teamContextCloneTimeout
+}
+
+func (s *SyncScheduler) ledgerCloneBudget() time.Duration {
+	if s.ledgerCloneTimeoutOverride > 0 {
+		return s.ledgerCloneTimeoutOverride
+	}
+	return ledgerCloneTimeout
+}
+
+func (s *SyncScheduler) cloneProgressInterval() time.Duration {
+	if s.cloneProgressIntervalOverride > 0 {
+		return s.cloneProgressIntervalOverride
+	}
+	return cloneProgressInterval
+}
+
+func (s *SyncScheduler) cloneProgressLogEvery() time.Duration {
+	if s.cloneProgressLogEveryOverride > 0 {
+		return s.cloneProgressLogEveryOverride
+	}
+	return cloneProgressLogEvery
+}
+
 // cloneContext gives one clone attempt its own budget. It deliberately does
 // not derive from whoever asked for the clone: an IPC caller hanging up must
 // not kill a daemon-owned clone. It does end with the daemon, though. git runs
@@ -73,9 +101,10 @@ func (s *SyncScheduler) watchCloneProgress(dir string, start time.Time, progress
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		tick := time.NewTicker(cloneProgressInterval)
+		tick := time.NewTicker(s.cloneProgressInterval())
 		defer tick.Stop()
 		lastLog := start
+		logEvery := s.cloneProgressLogEvery()
 		for {
 			select {
 			case <-done:
@@ -86,7 +115,7 @@ func (s *SyncScheduler) watchCloneProgress(dir string, start time.Time, progress
 					_ = progress.WriteStage(CheckoutStageDownloading, fmt.Sprintf("Downloading: %s received, %s elapsed",
 						formatCloneBytes(largest), now.Sub(start).Round(time.Second)))
 				}
-				if now.Sub(lastLog) >= cloneProgressLogEvery {
+				if now.Sub(lastLog) >= logEvery {
 					lastLog = now
 					s.logger.Info("checkout: clone in progress",
 						"path", dir, "elapsed", now.Sub(start).Round(time.Second), "received_bytes", largest)

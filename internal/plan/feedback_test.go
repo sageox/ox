@@ -193,9 +193,14 @@ func TestReadReview_ToleratesACRLFCheckoutAtTheRecordLimit(t *testing.T) {
 		t.Skip("short: builds an 8 MiB record")
 	}
 	dir := t.TempDir()
-	var items []planreview.Item
-	for i := 0; i < 76_000; i++ {
-		items = append(items, planreview.Item{Anchor: fmt.Sprintf("h%07d", i), Status: planreview.StatusFlag})
+	// Pack the 8 MiB payload into 100 items with large notes rather than
+	// tens of thousands of tiny items so JSON marshaling stays fast while
+	// still producing ~600 structural newlines that push CRLF over the limit.
+	const itemCount = 100
+	note := strings.Repeat("x", 83_753)
+	items := make([]planreview.Item, itemCount)
+	for i := range items {
+		items[i] = planreview.Item{Anchor: fmt.Sprintf("h%07d", i), Status: planreview.StatusFlag, Note: note}
 	}
 	writeRound(t, dir, "devon", time.Now(), items...)
 	paths, _ := filepath.Glob(filepath.Join(dir, "feedback", "round-*.json"))

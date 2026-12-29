@@ -19,7 +19,7 @@ import (
 // the telemetry report into the coworker's context instead of the private pipe.
 func TestPrimeFailureCLI(t *testing.T) {
 	skipIntegration(t)
-	bin := testguard.BuildOxBinary(t, repoPath("..", ".."))
+	bin := cachedOxBinary(t)
 	dir := t.TempDir()
 	initGitRepo(t, dir)
 	hookEnv := append(noInputCLIEnv(t), "OX_PROJECT_ROOT="+dir)

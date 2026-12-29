@@ -66,13 +66,13 @@ func gcTestScheduler(t *testing.T) *SyncScheduler {
 // --- Phase tests ---
 
 func TestGC_CaptureDiff(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	isolateCredentials(t)
 
 	s := gcTestScheduler(t)
 	ctx := context.Background()
@@ -100,13 +100,13 @@ func TestGC_CaptureDiff(t *testing.T) {
 }
 
 func TestGC_CaptureUntracked(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	isolateCredentials(t)
 
 	s := gcTestScheduler(t)
 	ctx := context.Background()
@@ -140,13 +140,13 @@ func TestGC_CaptureUntracked(t *testing.T) {
 }
 
 func TestGC_RestoreDiff(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	isolateCredentials(t)
 
 	s := gcTestScheduler(t)
 	ctx := context.Background()
@@ -175,13 +175,13 @@ func TestGC_RestoreDiff(t *testing.T) {
 }
 
 func TestGC_RestoreUntracked(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	isolateCredentials(t)
 
 	s := gcTestScheduler(t)
 
@@ -208,6 +208,7 @@ func TestGC_RestoreUntracked(t *testing.T) {
 }
 
 func TestGC_PreserveRestoreCache(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -239,6 +240,7 @@ func TestGC_PreserveRestoreCache(t *testing.T) {
 }
 
 func TestGC_PreserveCache_NoCacheDir(t *testing.T) {
+	t.Parallel()
 	// when .sageox/cache doesn't exist, preserve is a no-op
 	repoDir := t.TempDir()
 	backupDir := filepath.Join(t.TempDir(), "cache-backup")
@@ -253,6 +255,7 @@ func TestGC_PreserveCache_NoCacheDir(t *testing.T) {
 // --- Lock tests ---
 
 func TestGC_AcquireReleaseLock(t *testing.T) {
+	t.Parallel()
 	lockPath := filepath.Join(t.TempDir(), "gc.lock")
 
 	f, err := acquireGCLock(lockPath)
@@ -276,13 +279,13 @@ func TestGC_AcquireReleaseLock(t *testing.T) {
 // --- Lifecycle tests ---
 
 func TestGC_FullCycle_TeamContext(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	isolateCredentials(t)
 
 	tmp := t.TempDir()
 	bareDir, cloneDir := gcInitBareAndClone(t, tmp)
@@ -339,13 +342,13 @@ func TestGC_FullCycle_TeamContext(t *testing.T) {
 }
 
 func TestGC_FullCycle_Ledger(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	isolateCredentials(t)
 
 	tmp := t.TempDir()
 
@@ -418,10 +421,10 @@ func TestGC_FullCycle_Ledger(t *testing.T) {
 
 // A reclone must preserve retries from both .git directories (#1356).
 func TestGC_CarriesPlanRetriesIntoTheNewClone(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
-	isolateCredentials(t)
 
 	tmp := t.TempDir()
 	bareDir := filepath.Join(tmp, "ledger.bare")
@@ -475,13 +478,13 @@ func TestGC_CarriesPlanRetriesIntoTheNewClone(t *testing.T) {
 }
 
 func TestGC_PlanRetriesRetainedWhenCarryIsRefused(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
 	for _, obstruction := range []string{"destination is a file", "conflicting entry"} {
 		t.Run(obstruction, func(t *testing.T) {
 			conflict := obstruction == "conflicting entry"
-			isolateCredentials(t)
 			bareDir, cloneDir := gcInitBareAndClone(t, t.TempDir())
 			require.NoError(t, os.MkdirAll(filepath.Join(cloneDir, "sessions"), 0755))
 			require.NoError(t, os.WriteFile(filepath.Join(cloneDir, "sessions", ".gitkeep"), nil, 0644))
@@ -586,6 +589,7 @@ func TestGC_PlanRetriesRetainedWhenCarryIsRefused(t *testing.T) {
 }
 
 func TestGC_CarryPlanRetriesRejectsNonRegularEntries(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ target, kind string }{
 		{"source", "directory"}, {"source", "symlink"},
 		{"destination", "directory"}, {"destination", "symlink"},
@@ -625,6 +629,7 @@ func TestGC_CarryPlanRetriesRejectsNonRegularEntries(t *testing.T) {
 }
 
 func TestGC_CarryPlanRetriesRecoversFromPermissionFailures(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("requires Unix file permissions without root privileges")
 	}
@@ -680,12 +685,12 @@ func TestGC_CarryPlanRetriesRecoversFromPermissionFailures(t *testing.T) {
 }
 
 func TestGC_PlanRetriesSurviveInterruptedSwap(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
 	for _, phase := range []string{"before rename", "between renames", "between renames scheduled", "after swap scheduled", "before marker", "before carry", "partial carry", "equivalent carry"} {
 		t.Run(phase, func(t *testing.T) {
-			isolateCredentials(t)
 			bareDir, cloneDir := gcInitBareAndClone(t, t.TempDir())
 			require.NoError(t, os.MkdirAll(filepath.Join(cloneDir, "sessions"), 0755))
 			require.NoError(t, os.WriteFile(filepath.Join(cloneDir, "sessions", ".gitkeep"), nil, 0644))
@@ -763,6 +768,7 @@ func TestGC_PlanRetriesSurviveInterruptedSwap(t *testing.T) {
 }
 
 func TestGC_SkipsWhenLocked(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -780,6 +786,7 @@ func TestGC_SkipsWhenLocked(t *testing.T) {
 }
 
 func TestCheckAndRunGC_TeamInterruptedSwapOutranksRecentGC(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real team context clones")
 	}
@@ -827,6 +834,7 @@ func TestCheckAndRunGC_TeamInterruptedSwapOutranksRecentGC(t *testing.T) {
 }
 
 func TestGC_InterruptedSwapRefusalPreservesBackups(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX symlink failure modes")
 	}
@@ -879,6 +887,7 @@ func TestGC_InterruptedSwapRefusalPreservesBackups(t *testing.T) {
 }
 
 func TestGC_SwapMarkerWriteFailureRetainsRetriesAndRecovers(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real Ledger clones")
 	}
@@ -918,13 +927,13 @@ func TestGC_SwapMarkerWriteFailureRetainsRetriesAndRecovers(t *testing.T) {
 // --- Failure tests ---
 
 func TestGC_CloneFailure_Rollback(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	isolateCredentials(t)
 
 	tmp := t.TempDir()
 	repoDir := filepath.Join(tmp, "repo")
@@ -964,6 +973,7 @@ func TestGC_CloneFailure_Rollback(t *testing.T) {
 // --- Validation tests ---
 
 func TestGC_ValidateGCClone_Valid(t *testing.T) {
+	t.Parallel()
 	s := &SyncScheduler{
 		logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
 	}
@@ -978,6 +988,7 @@ func TestGC_ValidateGCClone_Valid(t *testing.T) {
 }
 
 func TestGC_ValidateGCClone_MissingGit(t *testing.T) {
+	t.Parallel()
 	s := &SyncScheduler{
 		logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
 	}
@@ -991,6 +1002,7 @@ func TestGC_ValidateGCClone_MissingGit(t *testing.T) {
 }
 
 func TestGC_ValidateGCClone_MissingSageox(t *testing.T) {
+	t.Parallel()
 	s := &SyncScheduler{
 		logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
 	}
@@ -1004,6 +1016,7 @@ func TestGC_ValidateGCClone_MissingSageox(t *testing.T) {
 }
 
 func TestGC_ValidateGCClone_NoCoreFiles(t *testing.T) {
+	t.Parallel()
 	s := &SyncScheduler{
 		logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
 	}
@@ -1018,6 +1031,7 @@ func TestGC_ValidateGCClone_NoCoreFiles(t *testing.T) {
 }
 
 func TestGC_ValidateLedgerGCClone_Valid(t *testing.T) {
+	t.Parallel()
 	s := &SyncScheduler{
 		logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
 	}
@@ -1031,6 +1045,7 @@ func TestGC_ValidateLedgerGCClone_Valid(t *testing.T) {
 }
 
 func TestGC_ValidateLedgerGCClone_MissingSessions(t *testing.T) {
+	t.Parallel()
 	s := &SyncScheduler{
 		logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
 	}
@@ -1047,6 +1062,7 @@ func TestGC_ValidateLedgerGCClone_MissingSessions(t *testing.T) {
 // can't be committed or block GC), while anything under .git is left untouched.
 // Failure prevented: partial-apply conflict markers polluting ledger history.
 func TestRemoveRejFiles_SweepsTreeButSkipsGit(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	// .rej files at various depths
 	rejPaths := []string{
@@ -1105,6 +1121,7 @@ func TestRemoveRejFiles_SweepsTreeButSkipsGit(t *testing.T) {
 // bail, but just as much a correctness bug (silently rewriting local state
 // on top of the wrong diagnosis).
 func TestIsNonFastForwardErr_ClassifiesRejectionShapes(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		err  error

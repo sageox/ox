@@ -11,14 +11,15 @@
    host picks light with html[data-theme="light"]; one with no data-theme
    follows the OS. On-accent text flips because light accents are deep. Type is
    the host's body face (--font-sans), never mono. */
-:root{--rev-bg:var(--bg, #0b0d0b);--rev-panel:var(--panel, #111411);--rev-panel2:var(--panel2, #171b17);--rev-hair:var(--hair, #212620);--rev-ink:var(--ink, #f4f2ef);--rev-dim:var(--dim, #b7b6a3);--rev-faint:var(--faint, #8c8e7e);--rev-sage:var(--sage, #99c693);--rev-gold:var(--gold, #d9b654);--rev-amber:var(--amber, #c6a23c);--rev-red:var(--red, #d77e6c);--rev-teal:var(--teal, #97aebd);--rev-hair2:var(--hair2, var(--hair, #212620));--rev-shadow:var(--shadow, 0 1px 0 rgba(255,255,255,.02), 0 8px 30px rgba(0,0,0,.35));--rev-on-accent:#111411}
-html[data-theme="light"]{--rev-bg:var(--bg, #ffffff);--rev-panel:var(--panel, #f7f5f2);--rev-panel2:var(--panel2, #f2f0ec);--rev-hair:var(--hair, #e5e2df);--rev-ink:var(--ink, #161812);--rev-dim:var(--dim, #4a4d42);--rev-faint:var(--faint, #6b6d60);--rev-sage:var(--sage, #3d643b);--rev-gold:var(--gold, #836726);--rev-amber:var(--amber, #644f1e);--rev-red:var(--red, #9f4838);--rev-teal:var(--teal, #586f80);--rev-hair2:var(--hair2, var(--hair, #e5e2df));--rev-shadow:var(--shadow, 0 1px 0 rgba(0,0,0,.02), 0 8px 26px rgba(40,60,45,.10));--rev-on-accent:#ffffff}
-@media (prefers-color-scheme:light){html:not([data-theme]){--rev-bg:var(--bg, #ffffff);--rev-panel:var(--panel, #f7f5f2);--rev-panel2:var(--panel2, #f2f0ec);--rev-hair:var(--hair, #e5e2df);--rev-ink:var(--ink, #161812);--rev-dim:var(--dim, #4a4d42);--rev-faint:var(--faint, #6b6d60);--rev-sage:var(--sage, #3d643b);--rev-gold:var(--gold, #836726);--rev-amber:var(--amber, #644f1e);--rev-red:var(--red, #9f4838);--rev-teal:var(--teal, #586f80);--rev-hair2:var(--hair2, var(--hair, #e5e2df));--rev-shadow:var(--shadow, 0 1px 0 rgba(0,0,0,.02), 0 8px 26px rgba(40,60,45,.10));--rev-on-accent:#ffffff}}
-:root{--rev-on-sage:var(--rev-on-accent);--rev-on-gold:var(--rev-on-accent);--rev-on-amber:var(--rev-on-accent)}
+:root{--rev-d-bg:#0b0d0b;--rev-d-panel:#111411;--rev-d-panel2:#171b17;--rev-d-hair:#212620;--rev-d-ink:#f4f2ef;--rev-d-dim:#b7b6a3;--rev-d-faint:#8c8e7e;--rev-d-sage:#99c693;--rev-d-gold:#d9b654;--rev-d-amber:#c6a23c;--rev-d-red:#d77e6c;--rev-d-teal:#97aebd;--rev-d-hair2:#212620;--rev-d-shadow:0 1px 0 rgba(255,255,255,.02), 0 8px 30px rgba(0,0,0,.35);--rev-on-accent:#111411}
+html[data-theme="light"]{--rev-d-bg:#ffffff;--rev-d-panel:#f7f5f2;--rev-d-panel2:#f2f0ec;--rev-d-hair:#e5e2df;--rev-d-ink:#161812;--rev-d-dim:#4a4d42;--rev-d-faint:#6b6d60;--rev-d-sage:#3d643b;--rev-d-gold:#836726;--rev-d-amber:#644f1e;--rev-d-red:#9f4838;--rev-d-teal:#586f80;--rev-d-hair2:#e5e2df;--rev-d-shadow:0 1px 0 rgba(0,0,0,.02), 0 8px 26px rgba(40,60,45,.10);--rev-on-accent:#ffffff}
+@media (prefers-color-scheme:light){html:not([data-theme]){--rev-d-bg:#ffffff;--rev-d-panel:#f7f5f2;--rev-d-panel2:#f2f0ec;--rev-d-hair:#e5e2df;--rev-d-ink:#161812;--rev-d-dim:#4a4d42;--rev-d-faint:#6b6d60;--rev-d-sage:#3d643b;--rev-d-gold:#836726;--rev-d-amber:#644f1e;--rev-d-red:#9f4838;--rev-d-teal:#586f80;--rev-d-hair2:#e5e2df;--rev-d-shadow:0 1px 0 rgba(0,0,0,.02), 0 8px 26px rgba(40,60,45,.10);--rev-on-accent:#ffffff}}
+/* Resolve host tokens on the controls themselves so pages that define --panel,
+   --ink, or --font-sans on body (not :root) still win over the fallback ramp. */
+.rev-bar,.rev-pop,.rev-orphans,.rev-hint,.rev-rail,.rev-original,.rev-offline-bar,.rev-toast,.rev-sync{--rev-bg:var(--bg, var(--rev-d-bg));--rev-panel:var(--panel, var(--rev-d-panel));--rev-panel2:var(--panel2, var(--rev-d-panel2));--rev-hair:var(--hair, var(--rev-d-hair));--rev-ink:var(--ink, var(--rev-d-ink));--rev-dim:var(--dim, var(--rev-d-dim));--rev-faint:var(--faint, var(--rev-d-faint));--rev-sage:var(--sage, var(--rev-d-sage));--rev-gold:var(--gold, var(--rev-d-gold));--rev-amber:var(--amber, var(--rev-d-amber));--rev-red:var(--red, var(--rev-d-red));--rev-teal:var(--teal, var(--rev-d-teal));--rev-hair2:var(--hair2, var(--hair, var(--rev-d-hair2)));--rev-shadow:var(--shadow, var(--rev-d-shadow));--rev-on-sage:var(--rev-on-accent);--rev-on-gold:var(--rev-on-accent);--rev-on-amber:var(--rev-on-accent);--rev-font:var(--font-sans, Inter, system-ui, sans-serif)}
 /* Where relative color works, text on an accent is picked from the accent's own
    lightness, so a page's pale accents keep dark text even on a light OS. */
-@supports (color:oklch(from red l c h)){:root{--rev-on-sage:oklch(from var(--rev-sage) clamp(.18, (.65 - l) * 100, 1) 0 0);--rev-on-gold:oklch(from var(--rev-gold) clamp(.18, (.65 - l) * 100, 1) 0 0);--rev-on-amber:oklch(from var(--rev-amber) clamp(.18, (.65 - l) * 100, 1) 0 0)}}
-:root{--rev-font:var(--font-sans, Inter, system-ui, sans-serif)}
+@supports (color:oklch(from red l c h)){.rev-bar,.rev-pop,.rev-orphans,.rev-hint,.rev-rail,.rev-original,.rev-offline-bar,.rev-toast,.rev-sync{--rev-on-sage:oklch(from var(--rev-sage) clamp(.18, (.65 - l) * 100, 1) 0 0);--rev-on-gold:oklch(from var(--rev-gold) clamp(.18, (.65 - l) * 100, 1) 0 0);--rev-on-amber:oklch(from var(--rev-amber) clamp(.18, (.65 - l) * 100, 1) 0 0)}}
 
 
 .rev-bar{position:fixed;left:16px;bottom:16px;z-index:calc(var(--rev-z, 2147483000) + 2);display:flex;align-items:center;gap:8px;background:var(--rev-panel);border:1px solid var(--rev-hair);border-radius:9px;padding:6px 8px;box-shadow:var(--rev-shadow);cursor:grab;user-select:none;touch-action:none}
@@ -175,58 +176,7 @@ body.rev-offline .rev-bar .rev-submit,body.rev-offline .rev-bar .rev-approve{opa
    but under the controls. */
 .rev-here{display:inline-flex;align-items:center;gap:3px}
 .rev-here[hidden]{display:none}
-.rev-peer{width:18px;height:18px;border-radius:50%;background:var(--c);color:#111411;font:600 10px/18px var(--rev-font);text-align:center;cursor:default}
-.rev-peer-other{background:none;color:var(--c);box-shadow:inset 0 0 0 1px var(--c)}
 .rev-here-note{margin-left:3px;font-size:11px;color:var(--rev-faint);white-space:nowrap}
-/* a cursor: the arrow, and a label in that person's color holding their
-   avatar and name. presence.ts sets data-stage from how long the pointer has
-   been still (cursor.ts): `move` shows the name, `still` tucks it behind the
-   avatar until the reader points near (.rev-named), `faded` takes the cursor
-   off this screen until its owner moves. Position is the outer element's
-   transform; everything that eases or scales is inside it, so a cursor can
-   glide and bloom at once. */
-.rev-cursors{position:fixed;inset:0;overflow:hidden;pointer-events:none;z-index:var(--rev-z, 2147483000)}
-.rev-cursor{position:absolute;left:0;top:0;color:var(--c);will-change:transform;transition:opacity .45s ease}
-.rev-cursor.rev-glide{transition:transform .2s linear,opacity .45s ease}
-.rev-cursor-in{transform-origin:2px 2px;transition:filter .45s ease}
-.rev-cursor svg{display:block}
-.rev-cursor-tag{position:absolute;left:12px;top:16px;display:flex;align-items:center;height:18px;padding:0 2px;border-radius:9px;background:var(--c);color:#111411;font:600 11px/16px var(--rev-font);white-space:nowrap;box-shadow:0 0 0 1px rgba(17,20,17,.14);transition:border-radius .38s cubic-bezier(.3,.8,.3,1)}
-.rev-cursor-av{position:relative;flex:none;width:14px;height:14px;border-radius:50%;overflow:hidden;background:rgba(17,20,17,.2);font:600 9px/14px var(--rev-font);text-align:center}
-.rev-cursor-av::before{content:attr(data-initial)}
-.rev-cursor-av img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
-.rev-cursor-nm{display:block;width:0;overflow:hidden;opacity:0;transition:width .38s cubic-bezier(.3,.8,.3,1),opacity .25s ease}
-.rev-cursor-name{display:block;width:max-content;max-width:180px;overflow:hidden;text-overflow:ellipsis;padding:0 4px 0 5px}
-.rev-cursor.rev-named .rev-cursor-tag{border-radius:4px}
-.rev-cursor.rev-named .rev-cursor-nm{width:var(--rev-nw, auto);opacity:1}
-/* gone from this screen slowly, back at once: the way out is a second long
-   and softens as it goes, the way back is the bloom below */
-.rev-cursor[data-stage="faded"]{opacity:0;transition:opacity 1s ease-in}
-.rev-cursor[data-stage="faded"] .rev-cursor-in{filter:blur(1.6px);transition:filter 1s ease-in}
-/* a cursor that arrives, or comes back from a fade, grows from the arrow's
-   tip and settles. Two names for one animation: presence.ts swaps them to
-   play it again without touching layout. */
-.rev-cursor[data-bloom="a"] .rev-cursor-in{animation:rev-bloom-a .85s cubic-bezier(.2,.8,.2,1)}
-.rev-cursor[data-bloom="b"] .rev-cursor-in{animation:rev-bloom-b .85s cubic-bezier(.2,.8,.2,1)}
-@keyframes rev-bloom-a{0%{transform:scale(.55);opacity:0}55%{transform:scale(1.14);opacity:1}100%{transform:scale(1)}}
-@keyframes rev-bloom-b{0%{transform:scale(.55);opacity:0}55%{transform:scale(1.14);opacity:1}100%{transform:scale(1)}}
-/* the cursor shipped through 0.12, kept as the fallback cursor.ts can switch
-   to: the arrow and an always-on name, no avatar, nothing that moves */
-.rev-cursors-original .rev-cursor-tag{display:block;height:auto;padding:1px 6px;border-radius:4px;box-shadow:none;transition:none}
-.rev-cursors-original .rev-cursor-av{display:none}
-.rev-cursors-original .rev-cursor-nm{width:auto;opacity:1;transition:none}
-.rev-cursors-original .rev-cursor-name{width:auto;padding:0}
-.rev-c0{--c:#99c693} .rev-c1{--c:#7fb3d5} .rev-c2{--c:#e2a36f} .rev-c3{--c:#b39ddb}
-.rev-c4{--c:#6cc4b8} .rev-c5{--c:#e49ac0} .rev-c6{--c:#d9b654} .rev-c7{--c:#a3b8ef}
-/* reduced motion: nothing travels, grows or blurs; a name and a cursor still
-   come and go, by a short fade */
-@media (prefers-reduced-motion:reduce){
-  .rev-cursor,.rev-cursor.rev-glide{transition:opacity .2s linear}
-  .rev-cursor[data-stage="faded"]{transition:opacity .2s linear}
-  .rev-cursor-in,.rev-cursor[data-stage="faded"] .rev-cursor-in{filter:none;transition:none}
-  .rev-cursor[data-bloom] .rev-cursor-in{animation:none}
-  .rev-cursor-tag{transition:none}
-  .rev-cursor-nm{transition:opacity .2s linear}
-}
 
 /* a framed plan: the controls sit over the frame's box, which mountHostControls
    tracks into --rev-top/left/right/bottom/width/height, so the host's own

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -28,11 +27,7 @@ func TestSessionWatchStart_CapturesInRecordingCache(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: builds Codex adapter and waits for session polling")
 	}
-	binaryPath := filepath.Join(t.TempDir(), "ox-adapter-codex")
-	build := exec.Command("go", "build", "-o", binaryPath, "./cmd/ox-adapter-codex")
-	build.Dir = supFindRepoRoot(t)
-	out, err := build.CombinedOutput()
-	require.NoError(t, err, "build Codex adapter: %s", out)
+	binaryPath := cachedCodexAdapterBinary(t)
 	adapter, err := adapters.NewExternalAdapter(binaryPath)
 	require.NoError(t, err)
 	adapters.Register(adapter)
@@ -64,7 +59,8 @@ func TestSessionWatchStart_CapturesInRecordingCache(t *testing.T) {
 			require.NoError(t, err)
 			// A resumed rollout discovered at IPC startup spans the recording boundary.
 			const turn = `{"timestamp":%q,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":%q}]}}` + "\n"
-			rollout := fmt.Sprintf(turn, state.StartedAt.Add(-time.Second).Format(time.RFC3339Nano), "Private turn before recording.") +
+			rollout := fmt.Sprintf(`{"type":"session_meta","payload":{"id":"session","cwd":%q}}`+"\n", projectRoot) +
+				fmt.Sprintf(turn, state.StartedAt.Add(-time.Second).Format(time.RFC3339Nano), "Private turn before recording.") +
 				fmt.Sprintf(turn, state.StartedAt.Add(time.Second).Format(time.RFC3339Nano), "Capture this Codex session through IPC.")
 			require.NoError(t, os.WriteFile(source, []byte(rollout), 0o600))
 			sessionName := filepath.Base(state.SessionPath)
@@ -83,6 +79,7 @@ func TestSessionWatchStart_CapturesInRecordingCache(t *testing.T) {
 			logger := slog.New(slog.NewTextHandler(testWriter{t}, nil))
 			d := New(&Config{LedgerPath: ledgerPath}, logger)
 			d.sessionWatcher = agentwork.NewSessionWatcherManager(logger)
+			d.sessionWatcher.SetPollIntervalForTest(20 * time.Millisecond)
 			defer d.sessionWatcher.StopAll()
 			svc := &daemonServiceImpl{d: d}
 			svc.SessionWatchStart(SessionWatchStartPayload{

@@ -11,8 +11,11 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -26,6 +29,7 @@ import (
 // Failure prevented: the mod indexes a frame that isn't there, or the terminal
 // refuses a Raster whose cell count doesn't match its box, and Oxy vanishes.
 func TestOxyFrames_EveryAnimationRendersInBothEncodings(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: renders every Oxy animation")
 	}
@@ -42,6 +46,13 @@ func TestOxyFrames_EveryAnimationRendersInBothEncodings(t *testing.T) {
 	require.Len(t, frames.Sizes, len(Sizes))
 	assert.InDelta(t, float64(m.Cell)/float64(m.cellHeight()), frames.Aspect, 1e-9)
 
+	type pngFrame struct {
+		anim string
+		idx  int
+		b64  string
+	}
+	var pngFrames []pngFrame
+
 	for _, a := range m.Animations {
 		got := frames.Animations[a.Name]
 		require.Len(t, got.PNG, a.Frames, a.Name)
@@ -50,11 +61,7 @@ func TestOxyFrames_EveryAnimationRendersInBothEncodings(t *testing.T) {
 			assert.Positive(t, ms, a.Name)
 		}
 		for i := range got.PNG {
-			raw, err := base64.StdEncoding.DecodeString(got.PNG[i])
-			require.NoError(t, err)
-			img, err := png.Decode(bytes.NewReader(raw))
-			require.NoError(t, err, "%s frame %d", a.Name, i)
-			assert.Equal(t, image.Pt(m.Cell, m.cellHeight()), img.Bounds().Size(), "a frame is its cell, unscaled")
+			pngFrames = append(pngFrames, pngFrame{anim: a.Name, idx: i, b64: got.PNG[i]})
 		}
 		for _, s := range Sizes {
 			grid := frames.Sizes[s.Name].Cells
@@ -65,10 +72,37 @@ func TestOxyFrames_EveryAnimationRendersInBothEncodings(t *testing.T) {
 				require.Len(t, cells, grid.Columns*grid.Rows*12, "%s %s frame %d", a.Name, s.Name, i)
 				for c := 0; c < len(cells); c += 12 {
 					cp := binary.LittleEndian.Uint32(cells[c:])
-					assert.Contains(t, []uint32{space, upperHalfBlock, lowerHalfBlock}, cp)
+					if cp != space && cp != upperHalfBlock && cp != lowerHalfBlock {
+						t.Errorf("%s %s frame %d cell %d: unexpected codepoint 0x%x", a.Name, s.Name, i, c/12, cp)
+					}
 				}
 			}
 		}
+	}
+
+	type pngResult struct {
+		err  error
+		size image.Point
+	}
+	results := make([]pngResult, len(pngFrames))
+	_ = parallelFor(len(pngFrames), func(i int) error {
+		raw, err := base64.StdEncoding.DecodeString(pngFrames[i].b64)
+		if err != nil {
+			results[i].err = err
+			return nil
+		}
+		img, err := png.Decode(bytes.NewReader(raw))
+		if err != nil {
+			results[i].err = err
+			return nil
+		}
+		results[i].size = img.Bounds().Size()
+		return nil
+	})
+	wantSize := image.Pt(m.Cell, m.cellHeight())
+	for i, res := range results {
+		require.NoError(t, res.err, "%s frame %d", pngFrames[i].anim, pngFrames[i].idx)
+		assert.Equal(t, wantSize, res.size, "a frame is its cell, unscaled")
 	}
 }
 
@@ -76,6 +110,7 @@ func TestOxyFrames_EveryAnimationRendersInBothEncodings(t *testing.T) {
 // wrong crop offset or alpha threshold) that would draw an empty box, at
 // every size the mod can draw.
 func TestOxyFrames_SpriteIsVisible(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: renders every Oxy animation")
 	}
@@ -207,6 +242,7 @@ func TestBuildFrames_RectangularCellsCutWholeFrames(t *testing.T) {
 // Failure prevented: `claude plugin validate` refuses the mod ("takes the
 // module over 8388608 bytes in total") and enable fails for everyone.
 func TestFramesFiles_StayUnderClaudeLimits(t *testing.T) {
+	t.Parallel()
 	t.Run("tiny sheet", func(t *testing.T) { checkFramesFiles(t, tinyFrames) })
 	t.Run("tiny sheet with desktop set", func(t *testing.T) { checkFramesFiles(t, tinyHiresFrames) })
 	t.Run("embedded art", func(t *testing.T) {
@@ -241,6 +277,11 @@ func checkFramesFiles(t *testing.T, render func() (*Frames, error)) {
 	assert.Less(t, len(files[framesFile]), 64<<10, "the index holds timing and sizes only")
 	index := string(files[framesFile])
 	pngs, hiresPNGs, hiresBytes := 0, map[string]int{}, 0
+	type pngCheck struct {
+		rel  string
+		data []byte
+	}
+	var pngChecks []pngCheck
 	for rel, data := range files {
 		switch {
 		case rel == framesFile:
@@ -251,8 +292,7 @@ func checkFramesFiles(t *testing.T, render func() (*Frames, error)) {
 			} else {
 				pngs++
 			}
-			_, err := png.Decode(bytes.NewReader(data))
-			assert.NoError(t, err, rel)
+			pngChecks = append(pngChecks, pngCheck{rel: rel, data: data})
 			// The desktop and VS Code surfaces draw each frame as an Svg
 			// element wrapping the PNG as a base64 data URI, and Claude Code
 			// caps an Svg source at 131,072 chars (SvgProps in the plugin
@@ -270,6 +310,14 @@ func checkFramesFiles(t *testing.T, render func() (*Frames, error)) {
 		default:
 			t.Errorf("unexpected generated file %s", rel)
 		}
+	}
+	decodeErrs := make([]error, len(pngChecks))
+	_ = parallelFor(len(pngChecks), func(i int) error {
+		_, decodeErrs[i] = png.Decode(bytes.NewReader(pngChecks[i].data))
+		return nil
+	})
+	for i, err := range decodeErrs {
+		assert.NoError(t, err, pngChecks[i].rel)
 	}
 	want := 0
 	for name, a := range frames.Animations {
@@ -467,4 +515,80 @@ func TestImportSheet_ShrinksRectangularCells(t *testing.T) {
 	require.NoError(t, json.Unmarshal(out, &m))
 	assert.Equal(t, 2, m.Cell)
 	assert.Equal(t, 4, m.CellHeight)
+}
+
+// TestParallelFor_RunsConcurrently verifies parallelFor actually executes
+// multiple items concurrently when GOMAXPROCS >= 2, so reverting to a serial
+// loop fails this test regardless of machine speed.
+func TestParallelFor_RunsConcurrently(t *testing.T) {
+	if runtime.GOMAXPROCS(0) < 2 {
+		t.Skip("requires GOMAXPROCS >= 2")
+	}
+	const workers = 2
+	arrived := make(chan struct{}, workers)
+	release := make(chan struct{})
+	go func() {
+		for range workers {
+			select {
+			case <-arrived:
+			case <-time.After(2 * time.Second):
+				close(release)
+				return
+			}
+		}
+		close(release)
+	}()
+	var maxInFlight, inFlight atomic.Int32
+
+	err := parallelFor(workers, func(_ int) error {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxInFlight.Load()
+			if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		arrived <- struct{}{}
+		<-release
+		inFlight.Add(-1)
+		return nil
+	})
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, maxInFlight.Load(), int32(2), "parallelFor must run at least 2 items concurrently")
+}
+
+func BenchmarkBuildFrames(b *testing.B) {
+	m, err := OxyManifest()
+	if err != nil {
+		b.Fatal(err)
+	}
+	data, err := oxyAssets.ReadFile("assets/oxy/" + styleName + "/sheet.png")
+	if err != nil {
+		b.Fatal(err)
+	}
+	sheet, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := BuildFrames(sheet, m); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkBuildHires(b *testing.B) {
+	m, err := OxyManifest()
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := oxyHires(m); err != nil {
+			b.Fatal(err)
+		}
+	}
 }

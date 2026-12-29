@@ -15,6 +15,7 @@ import (
 // A remote update must reach Team Context on the next check even when a prior
 // fetch is fresh and an older server manifest asks for a multi-minute cooldown.
 func TestTeamContext_RemoteUpdateBypassesFetchAge(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git fetch and pull operations")
 	}
@@ -29,7 +30,6 @@ func TestTeamContext_RemoteUpdateBypassesFetchAge(t *testing.T) {
 		{name: "one minute", manifest: "sync_interval_minutes 1\n", minutes: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			isolateCredentials(t)
 			bare := setupTeamContextBareRepo(t, "version 1\ninclude /**\n"+tc.manifest, nil)
 			clone := filepath.Join(t.TempDir(), "team-context")
 			gitInDir(t, t.TempDir(), "clone", bare, clone)
@@ -73,6 +73,7 @@ func TestTeamContext_RemoteUpdateBypassesFetchAge(t *testing.T) {
 
 // Removing Team Context's cooldown must not disable age dedup for other repos.
 func TestManagedRepo_RecentFetchStillDeduplicates(t *testing.T) {
+	t.Parallel()
 	clone := behindClone(t)
 	gitInDir(t, clone, "fetch", "origin")
 	now := time.Now()
@@ -88,10 +89,10 @@ func TestManagedRepo_RecentFetchStillDeduplicates(t *testing.T) {
 // Unpushed local commits must not turn every poll into a pull, but a subsequent
 // remote commit must still arrive and rebase those local commits safely.
 func TestTeamContext_LocalAheadSkipsUntilRemoteAdvances(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git fetch and pull operations")
 	}
-	isolateCredentials(t)
 	bare := makeBareRepo(t, "local-ahead", "notes.md", "notes\n")
 	clone := filepath.Join(t.TempDir(), "team-context")
 	gitInDir(t, t.TempDir(), "clone", bare, clone)

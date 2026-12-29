@@ -102,6 +102,7 @@ func TestPushWithRetry_ConflictAbortsAndNeedsPullCycle(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: git push with retry")
 	}
+	t.Parallel()
 	repo, bare := initBareRemoteRepo(t)
 	second := filepath.Join(t.TempDir(), "second")
 	run(t, "", "git", "clone", "--quiet", bare, second)
@@ -111,7 +112,7 @@ func TestPushWithRetry_ConflictAbortsAndNeedsPullCycle(t *testing.T) {
 	run(t, second, "git", "push", "--quiet")
 	addCommit(t, repo, "meta.json", `{"from":"first"}`, "first meta")
 
-	err := PushWithRetry(context.Background(), repo, PushOpts{MaxRetries: 3, OpTimeout: 10 * time.Second})
+	err := PushWithRetry(context.Background(), repo, PushOpts{MaxRetries: 3, OpTimeout: 10 * time.Second, RetryBackoff: time.Millisecond})
 	require.ErrorIs(t, err, ErrNeedsPullCycle)
 	assert.False(t, IsRebaseInProgress(repo), "rebase must be aborted")
 	content, readErr := os.ReadFile(filepath.Join(repo, "meta.json"))
@@ -123,6 +124,7 @@ func TestPushWithRetry_RebasesOntoRenamedTrackingRef(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: git push with retry")
 	}
+	t.Parallel()
 	repo := divergedRepo(t)
 	branch := currentBranch(t, repo)
 	// map the remote branch into a differently named tracking ref
@@ -131,7 +133,7 @@ func TestPushWithRetry_RebasesOntoRenamedTrackingRef(t *testing.T) {
 	run(t, repo, "git", "fetch", "--quiet", "origin")
 	run(t, repo, "git", "branch", "--set-upstream-to=origin/stable")
 
-	err := PushWithRetry(context.Background(), repo, PushOpts{MaxRetries: 3, OpTimeout: 10 * time.Second})
+	err := PushWithRetry(context.Background(), repo, PushOpts{MaxRetries: 3, OpTimeout: 10 * time.Second, RetryBackoff: time.Millisecond})
 	require.NoError(t, err)
 	assert.FileExists(t, filepath.Join(repo, "b.txt"))
 	assert.FileExists(t, filepath.Join(repo, "c.txt"))
@@ -144,7 +146,7 @@ func TestPushWithRetry_FetchFailureIsReportedWithoutRebase(t *testing.T) {
 	repo := divergedRepo(t)
 	logPath := installFakeGit(t, "fetchfail")
 
-	err := PushWithRetry(context.Background(), repo, PushOpts{MaxRetries: 3, OpTimeout: 10 * time.Second})
+	err := PushWithRetry(context.Background(), repo, PushOpts{MaxRetries: 3, OpTimeout: 10 * time.Second, RetryBackoff: time.Millisecond})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "git fetch failed during retry")
 	assert.NotErrorIs(t, err, ErrNeedsPullCycle)
@@ -164,7 +166,7 @@ func TestPushWithRetry_RebaseTimeoutLeavesRepoClean(t *testing.T) {
 	logPath := installFakeGit(t, "rebasehang")
 
 	start := time.Now()
-	err := PushWithRetry(context.Background(), repo, PushOpts{MaxRetries: 3, OpTimeout: 2 * time.Second})
+	err := PushWithRetry(context.Background(), repo, PushOpts{MaxRetries: 3, OpTimeout: time.Second, RetryBackoff: time.Millisecond})
 	require.ErrorIs(t, err, ErrNeedsPullCycle)
 	assert.Less(t, time.Since(start), 20*time.Second, "hung rebase must be cut off by the pull budget")
 	assert.False(t, IsRebaseInProgress(repo))
@@ -180,6 +182,7 @@ func TestPushWithRetry_ForcePushedUpstreamDoesNotResurrectDroppedCommits(t *test
 	if testing.Short() {
 		t.Skip("short: git push with retry")
 	}
+	t.Parallel()
 	repo, bare := initBareRemoteRepo(t)
 	addCommit(t, repo, "dropped.txt", "x", "to be dropped upstream")
 	run(t, repo, "git", "push", "--quiet")
@@ -195,7 +198,7 @@ func TestPushWithRetry_ForcePushedUpstreamDoesNotResurrectDroppedCommits(t *test
 
 	addCommit(t, repo, "local.txt", "z", "local work")
 
-	err := PushWithRetry(context.Background(), repo, PushOpts{MaxRetries: 3, OpTimeout: 10 * time.Second})
+	err := PushWithRetry(context.Background(), repo, PushOpts{MaxRetries: 3, OpTimeout: 10 * time.Second, RetryBackoff: time.Millisecond})
 	require.NoError(t, err)
 	assert.FileExists(t, filepath.Join(repo, "kept.txt"))
 	assert.FileExists(t, filepath.Join(repo, "local.txt"))
@@ -206,11 +209,12 @@ func TestPushWithRetry_NoUpstreamFallsBackToOriginBranch(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: git push with retry")
 	}
+	t.Parallel()
 	repo := divergedRepo(t)
 	run(t, repo, "git", "config", "push.default", "current")
 	run(t, repo, "git", "branch", "--unset-upstream")
 
-	err := PushWithRetry(context.Background(), repo, PushOpts{MaxRetries: 3, OpTimeout: 10 * time.Second})
+	err := PushWithRetry(context.Background(), repo, PushOpts{MaxRetries: 3, OpTimeout: 10 * time.Second, RetryBackoff: time.Millisecond})
 	require.NoError(t, err)
 	assert.FileExists(t, filepath.Join(repo, "b.txt"))
 }
@@ -222,6 +226,7 @@ func TestUpstreamTrackingRef_FallsBackWithoutUpstream(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real git clone and push")
 	}
+	t.Parallel()
 	repo, _ := initBareRemoteRepo(t)
 	branch, err := RunGit(context.Background(), repo, "symbolic-ref", "--short", "HEAD")
 	require.NoError(t, err)
@@ -235,6 +240,7 @@ func TestUpstreamTrackingRef_FallsBackWithoutUpstream(t *testing.T) {
 }
 
 func TestUpstreamRefs_DetachedHeadErrors(t *testing.T) {
+	t.Parallel()
 	repo, _ := initBareRemoteRepo(t)
 	run(t, repo, "git", "checkout", "--quiet", "--detach")
 
@@ -273,7 +279,7 @@ func TestPushWithRetry_RebasesExplicitRefNotFetchHead(t *testing.T) {
 	branch := currentBranch(t, repo)
 	logPath := installFakeGit(t, "fetchhead")
 
-	err := PushWithRetry(context.Background(), repo, PushOpts{MaxRetries: 3, OpTimeout: 10 * time.Second})
+	err := PushWithRetry(context.Background(), repo, PushOpts{MaxRetries: 3, OpTimeout: 10 * time.Second, RetryBackoff: time.Millisecond})
 	require.NoError(t, err)
 
 	assert.FileExists(t, filepath.Join(repo, "b.txt"))
@@ -293,7 +299,7 @@ func TestPushWithRetry_RetriesFetchOnCannotLockRef(t *testing.T) {
 	branch := currentBranch(t, repo)
 	logPath := installFakeGit(t, "lockfail")
 
-	err := PushWithRetry(context.Background(), repo, PushOpts{MaxRetries: 3, OpTimeout: 10 * time.Second})
+	err := PushWithRetry(context.Background(), repo, PushOpts{MaxRetries: 3, OpTimeout: 10 * time.Second, RetryBackoff: time.Millisecond})
 	require.NoError(t, err)
 
 	calls, err := os.ReadFile(logPath)

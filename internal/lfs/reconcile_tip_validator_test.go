@@ -51,13 +51,27 @@ func TestValidateUnpushedTip_LongHistoryOfDataFilesIsCheap(t *testing.T) {
 	ledger, _ := initLedgerWithRemote(t)
 
 	const commits = 300
+	branch := git(t, ledger, "symbolic-ref", "HEAD")
+	var stream strings.Builder
 	for i := 0; i < commits; i++ {
-		rel := filepath.Join("data", "github", "2026", "09", fmt.Sprintf("pr-%d.json", i))
-		require.NoError(t, os.MkdirAll(filepath.Join(ledger, filepath.Dir(rel)), 0o755))
-		require.NoError(t, os.WriteFile(filepath.Join(ledger, rel), []byte(fmt.Sprintf(`{"n":%d}`, i)), 0o644))
-		git(t, ledger, "add", rel)
-		git(t, ledger, "commit", "-q", "-m", fmt.Sprintf("data %d", i), "--no-verify")
+		rel := fmt.Sprintf("data/github/2026/09/pr-%d.json", i)
+		body := fmt.Sprintf(`{"n":%d}`, i)
+		msg := fmt.Sprintf("data %d", i)
+		fmt.Fprintf(&stream, "commit %s\n", branch)
+		fmt.Fprintf(&stream, "committer Test <test@test.local> %d +0000\n", 1700000000+i)
+		fmt.Fprintf(&stream, "data %d\n%s\n", len(msg), msg)
+		if i == 0 {
+			fmt.Fprintf(&stream, "from %s^0\n", branch)
+		}
+		fmt.Fprintf(&stream, "M 100644 inline %s\n", rel)
+		fmt.Fprintf(&stream, "data %d\n%s\n", len(body), body)
 	}
+	fastImport := exec.Command("git", "fast-import", "--quiet")
+	fastImport.Dir = ledger
+	fastImport.Stdin = strings.NewReader(stream.String())
+	out, importErr := fastImport.CombinedOutput()
+	require.NoError(t, importErr, "git fast-import: %s", string(out))
+	git(t, ledger, "reset", "--hard", "-q", "HEAD")
 	// raw session artifact at the tip where an LFS pointer belongs
 	require.NoError(t, os.MkdirAll(filepath.Join(ledger, "sessions", "s1"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(ledger, "sessions", "s1", "raw.jsonl"), []byte("raw transcript, not a pointer\n"), 0o644))

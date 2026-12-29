@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sync/atomic"
@@ -24,11 +23,7 @@ func TestProcessAgentSession_AiderRejectsEscapingHistory(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires Unix symlinks")
 	}
-	binary := filepath.Join(t.TempDir(), "ox-adapter-aider")
-	build := exec.Command("go", "build", "-o", binary, "./cmd/ox-adapter-aider")
-	build.Dir = repoPath("..", "..")
-	output, err := build.CombinedOutput()
-	require.NoError(t, err, "build Aider adapter: %s", output)
+	binary := cachedAdapterBinary(t, "aider")
 	adapter, err := adapters.NewExternalAdapter(binary)
 	require.NoError(t, err)
 	var prior adapters.Adapter

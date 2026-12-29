@@ -56,6 +56,7 @@ type MockService struct {
 	TelemetryFunc       func(payload json.RawMessage)
 	FrictionFunc        func(payload daemon.FrictionPayload)
 	PublishMurmurFunc   func(payload daemon.MurmurPayload)
+	MurmurQueuedFunc    func()
 	PauseMurmuringFunc  func(agentID string)
 	ResumeMurmuringFunc func(agentID string)
 }
@@ -269,6 +270,12 @@ func (m *MockService) Friction(payload daemon.FrictionPayload) {
 func (m *MockService) PublishMurmur(payload daemon.MurmurPayload) {
 	if m.PublishMurmurFunc != nil {
 		m.PublishMurmurFunc(payload)
+	}
+}
+
+func (m *MockService) MurmurQueued() {
+	if m.MurmurQueuedFunc != nil {
+		m.MurmurQueuedFunc()
 	}
 }
 
