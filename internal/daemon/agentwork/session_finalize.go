@@ -3568,6 +3568,32 @@ func refusalFingerprint(dir string) (string, error) {
 	return b.String(), nil
 }
 
+// MarkPublicationRefusedForTest records a secret guard refusal of dir's
+// current files, as a refused publication attempt does.
+func MarkPublicationRefusedForTest(dir string) error {
+	fingerprint, err := refusalFingerprint(dir)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, publicationRefusedMarker), []byte(fingerprint), 0o644)
+}
+
+// IsPublicationRefusedInLedger reports whether sessionName has an active
+// secret-guard publication refusal marker in any local cache directory for
+// ledgerPath. It inspects only local caches, never the git-tracked sessions/
+// tree.
+func IsPublicationRefusedInLedger(ledgerPath, sessionName string) bool {
+	if ledgerPath == "" || sessionName == "" {
+		return false
+	}
+	for _, base := range session.HeldSessionDirs(ledgerPath) {
+		if base != "" && refusedUnchanged(filepath.Join(base, sessionName)) {
+			return true
+		}
+	}
+	return false
+}
+
 func markPublicationRefused(dir, fingerprint string, logger *slog.Logger) {
 	if err := os.WriteFile(filepath.Join(dir, publicationRefusedMarker), []byte(fingerprint), 0o644); err != nil {
 		logger.Warn("could not record the secret guard refusal; the session will be retried", "dir", dir, "err", err)
@@ -3575,14 +3601,20 @@ func markPublicationRefused(dir, fingerprint string, logger *slog.Logger) {
 }
 
 // refusedUnchanged reports whether the secret guard refused the session in dir
-// and its refusalFingerprint still matches the one recorded then.
+// and its refusalFingerprint still matches the one recorded then. It fails
+// closed like session.IsHeld: only an absent marker (fs.ErrNotExist or
+// ENOTDIR) or a changed fingerprint counts as not refused; any unreadable
+// marker or fingerprint error is treated as refused.
 func refusedUnchanged(dir string) bool {
 	refused, err := os.ReadFile(filepath.Join(dir, publicationRefusedMarker))
 	if err != nil {
-		return false
+		return !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR)
 	}
 	current, err := refusalFingerprint(dir)
-	return err == nil && current == string(refused)
+	if err != nil {
+		return true
+	}
+	return current == string(refused)
 }
 
 // isDownloadedCopy reports whether a ledger-cache folder is a read-only copy

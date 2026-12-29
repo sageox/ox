@@ -342,6 +342,18 @@ func changedTreeEntries(ctx context.Context, repoPath, parent, tree string, path
 	return entries, nil
 }
 
+// deletedTreePaths lists paths removed in tree relative to parent.
+func deletedTreePaths(ctx context.Context, repoPath, parent, tree string) ([]string, error) {
+	if parent == "" {
+		return nil, nil
+	}
+	raw, err := cleanGitOutput(ctx, repoPath, "diff-tree", "-r", "-z", "--no-renames", "--diff-filter=D", "--name-only", parent, tree)
+	if err != nil {
+		return nil, fmt.Errorf("diff deleted Ledger paths: %w", err)
+	}
+	return splitNUL(raw), nil
+}
+
 // writeIndexTree snapshots an index into an immutable tree and returns its
 // id. extraEnv selects an alternate index (GIT_INDEX_FILE); nil means the
 // repository's own. write-tree refuses unmerged entries, so a live conflict

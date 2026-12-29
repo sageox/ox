@@ -471,6 +471,12 @@ type LedgerCommitReport struct {
 	Held      []HeldLedgerUnit
 }
 
+// UnitPolicy decides whether a changed unit ("sessions/<name>" or a file path)
+// must be held back from an automatic Ledger commit (for example, a session
+// whose publication was refused by the secret guard or held on this machine).
+// Returning a non-empty reason holds the unit back without blocking other units.
+type UnitPolicy func(ctx context.Context, repoPath, unit string) (holdReason string)
+
 // CommitLedgerSnapshotHolding is the automatic-writer form of
 // CommitLedgerSnapshot: one unit that cannot be committed never blocks the
 // rest. Every changed unit is validated from the immutable tree; a unit with a
@@ -482,6 +488,12 @@ type LedgerCommitReport struct {
 // failures (a git error, a mid-rebase repo, an unresolved conflict) still fail
 // the call. verify == nil holds every unit that carries a pointer.
 func CommitLedgerSnapshotHolding(ctx context.Context, repoPath, message string, verify PointerVerifier, pathspecs ...string) (*LedgerCommitReport, error) {
+	return CommitLedgerSnapshotHoldingWithPolicy(ctx, repoPath, message, verify, nil, pathspecs...)
+}
+
+// CommitLedgerSnapshotHoldingWithPolicy is CommitLedgerSnapshotHolding with an
+// additional per-unit policy checked immediately before committing the tree.
+func CommitLedgerSnapshotHoldingWithPolicy(ctx context.Context, repoPath, message string, verify PointerVerifier, policy UnitPolicy, pathspecs ...string) (*LedgerCommitReport, error) {
 	report := &LedgerCommitReport{}
 	if err := IsSafeForGitOps(repoPath); err != nil {
 		return report, fmt.Errorf("unsafe Ledger commit: %w", err)
@@ -508,19 +520,40 @@ func CommitLedgerSnapshotHolding(ctx context.Context, repoPath, message string, 
 		return report, err
 	}
 	units := map[string][]treeEntry{}
+	unitFiles := map[string]int{}
 	var order []string
 	for _, entry := range entries {
 		unit := ledgerUnit(entry.path)
-		if _, ok := units[unit]; !ok {
+		if _, ok := unitFiles[unit]; !ok {
 			order = append(order, unit)
 		}
 		units[unit] = append(units[unit], entry)
+		unitFiles[unit]++
+	}
+	if policy != nil && parent != "" {
+		deleted, err := deletedTreePaths(ctx, repoPath, parent, tree)
+		if err != nil {
+			return report, err
+		}
+		for _, p := range deleted {
+			unit := ledgerUnit(p)
+			if _, ok := unitFiles[unit]; !ok {
+				order = append(order, unit)
+			}
+			unitFiles[unit]++
+		}
 	}
 	report.Offered = len(order)
 
 	held := map[string]string{}
 	pointers := map[string][]LedgerPointer{}
 	for _, unit := range order {
+		if policy != nil {
+			if reason := policy(ctx, repoPath, unit); reason != "" {
+				held[unit] = reason
+				continue
+			}
+		}
 		for _, entry := range units[unit] {
 			refusal, err := validateLedgerEntry(ctx, repoPath, tree, entry)
 			if err != nil {
@@ -581,9 +614,9 @@ func CommitLedgerSnapshotHolding(ctx context.Context, repoPath, message string, 
 		if !bad {
 			continue
 		}
-		report.Held = append(report.Held, HeldLedgerUnit{Unit: unit, Reason: reason, Files: len(units[unit])})
+		report.Held = append(report.Held, HeldLedgerUnit{Unit: unit, Reason: reason, Files: unitFiles[unit]})
 		heldPrefixes = append(heldPrefixes, unit)
-		slog.WarnContext(ctx, "ledger.commit.held", "unit", unit, "files", len(units[unit]), "reason", reason)
+		slog.WarnContext(ctx, "ledger.commit.held", "unit", unit, "files", unitFiles[unit], "reason", reason)
 	}
 	report.Included = report.Offered - len(report.Held)
 

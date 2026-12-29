@@ -78,13 +78,18 @@ func fixSessionUncommitted(ledgerPath string, count int) checkResult {
 	gitserver.EnsureGitignoreBeforeCommit(ledgerPath)
 
 	// stage per file through the pointer guard: hydrated artifacts must not be committed as raw content (#1174)
+	// hold and refusal markers are checked inside the lock during staging and again right before commit (#1864)
 	ctx := context.Background()
 	report := &gitutil.LedgerCommitReport{}
+	var withheldUnstaged []string
 	err := gitutil.WithRepoLock(ctx, ledgerPath, func() error {
-		staged, err := newSessionStageGuard(ledgerPath, filepath.Join(ledgerPath, "sessions")).stage(ctx)
+		staged, err := newSessionStageGuard(ledgerPath, filepath.Join(ledgerPath, "sessions")).
+			withholdFunc(func(sessionName string) bool { return isSessionWithheld(ledgerPath, sessionName) }).
+			stage(ctx)
 		if err != nil {
 			return err
 		}
+		withheldUnstaged = staged.Withheld
 		if len(staged.Stage) == 0 {
 			return nil
 		}
@@ -100,7 +105,17 @@ func fixSessionUncommitted(ledgerPath string, count int) checkResult {
 	}
 	if !report.Committed {
 		if len(report.Held) > 0 {
-			return WarningCheck(name, heldSummary(report), heldDetail(report, ledgerPath))
+			msg := heldSummary(report)
+			detail := heldDetail(report, ledgerPath)
+			if extra := extraWithheld(report, withheldUnstaged); len(extra) > 0 {
+				r := withheldSessionsWarning(name, "", extra)
+				msg += "; " + r.message
+				detail += "\n       " + r.detail
+			}
+			return WarningCheck(name, msg, detail)
+		}
+		if len(withheldUnstaged) > 0 {
+			return withheldSessionsWarning(name, "", withheldUnstaged)
 		}
 		return PassedCheck(name, "nothing safe to commit after staging")
 	}
@@ -110,13 +125,31 @@ func fixSessionUncommitted(ledgerPath string, count int) checkResult {
 		AutoResolvePrefixes: ledger.AutoResolvePrefixes,
 		RetryBackoff:        pushRetryBackoff,
 	}); err != nil {
-		return WarningCheck(name,
-			fmt.Sprintf("committed %d file(s) but push failed", count),
-			fmt.Sprintf("push error: %s", err))
+		msg := fmt.Sprintf("committed %d file(s) but push failed", count)
+		detail := fmt.Sprintf("push error: %s", err)
+		if len(report.Held) > 0 {
+			msg += "; " + heldSummary(report)
+			detail += "\n       " + heldDetail(report, ledgerPath)
+		}
+		if extra := extraWithheld(report, withheldUnstaged); len(extra) > 0 {
+			r := withheldSessionsWarning(name, "", extra)
+			msg += "; " + r.message
+			detail += "\n       " + r.detail
+		}
+		return WarningCheck(name, msg, detail)
 	}
 
 	if len(report.Held) > 0 {
-		return heldWarning(name, "committed and pushed the rest", report, ledgerPath)
+		res := heldWarning(name, "committed and pushed the rest", report, ledgerPath)
+		if extra := extraWithheld(report, withheldUnstaged); len(extra) > 0 {
+			r := withheldSessionsWarning(name, "", extra)
+			res.message += "; " + r.message
+			res.detail += "\n       " + r.detail
+		}
+		return res
+	}
+	if len(withheldUnstaged) > 0 {
+		return withheldSessionsWarning(name, "committed and pushed the other session files", withheldUnstaged)
 	}
 	return PassedCheck(name, fmt.Sprintf("committed and pushed %d session file(s)", count))
 }

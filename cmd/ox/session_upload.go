@@ -269,6 +269,13 @@ func ensureSessionsGitignore(sessionsDir string) error {
 // failures on a staged blob are returned as errors (fail closed) rather
 // than treated as clean — an unreadable blob is not proof it's safe.
 func firstUnstageableFileInIndex(ledgerPath string) (string, error) {
+	return firstUnstageableFileInIndexExcluding(ledgerPath, nil)
+}
+
+// firstUnstageableFileInIndexExcluding is firstUnstageableFileInIndex with an
+// optional predicate for staged paths that will be held out of the commit tree
+// (e.g. withheld sessions). Live unmerged entries are never skipped.
+func firstUnstageableFileInIndexExcluding(ledgerPath string, skip func(rel string) bool) (string, error) {
 	statusOut, err := exec.Command("git", "-C", ledgerPath, "status", "--porcelain=v1").Output()
 	if err != nil {
 		return "", fmt.Errorf("git status: %w", err)
@@ -312,6 +319,9 @@ func firstUnstageableFileInIndex(ledgerPath string) (string, error) {
 		}
 		if strings.HasPrefix(status, "D") {
 			continue // deleted from the index — no blob left to inspect
+		}
+		if skip != nil && skip(rel) {
+			continue
 		}
 		// ":./" + path (not a bare ":" + path) is required: git's `:path`
 		// colon-syntax is ambiguous with the `:<n>:path` stage-lookup form,
