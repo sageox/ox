@@ -76,6 +76,7 @@ func newGitBackedHandler() *SessionFinalizeHandler {
 // failure and never pruned. Pass 2 with a working remote is the cycle that must
 // converge and, before the fix, never did.
 func TestAntiEntropy_ConvergesAfterTransientPushFailure(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}
@@ -88,7 +89,7 @@ func TestAntiEntropy_ConvergesAfterTransientPushFailure(t *testing.T) {
 	writeProductionShapedSession(t, clonePath, sessionName)
 
 	handler := newGitBackedHandler()
-	enableLocalFinalizeLFS(t, handler, clonePath)
+	enableParallelLocalFinalizeLFS(t, handler, clonePath)
 
 	// --- cycle 1: the remote is down. Commit lands locally, push does not.
 	runGitCmd(t, clonePath, "remote", "set-url", "--push", "origin", "/nonexistent/broken/remote.git")
@@ -139,6 +140,7 @@ func TestAntiEntropy_ConvergesAfterTransientPushFailure(t *testing.T) {
 // convergence failed: meta.json is Detect()'s completion marker, but the upload
 // path only refreshed one that already existed.
 func TestProcessUploadOnly_WritesMetaWhenAbsent(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}
@@ -151,7 +153,7 @@ func TestProcessUploadOnly_WritesMetaWhenAbsent(t *testing.T) {
 	cacheDir := writeProductionShapedSession(t, clonePath, sessionName)
 
 	handler := newGitBackedHandler()
-	enableLocalFinalizeLFS(t, handler, clonePath)
+	enableParallelLocalFinalizeLFS(t, handler, clonePath)
 	item := &WorkItem{
 		ID:   "test-meta-synthesis",
 		Type: sessionFinalizeType,
@@ -191,6 +193,7 @@ func TestProcessUploadOnly_WritesMetaWhenAbsent(t *testing.T) {
 // property. ProcessResult returning nil on failure is what let 897 failed
 // commits per day surface as "agent work complete status=success".
 func TestProcessUploadOnly_FailedPushIsReportedAsFailure(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}
@@ -205,7 +208,7 @@ func TestProcessUploadOnly_FailedPushIsReportedAsFailure(t *testing.T) {
 	cacheDir := writeProductionShapedSession(t, clonePath, sessionName)
 
 	handler := newGitBackedHandler()
-	enableLocalFinalizeLFS(t, handler, clonePath)
+	enableParallelLocalFinalizeLFS(t, handler, clonePath)
 	item := &WorkItem{
 		ID:   "test-failure-is-reported",
 		Type: sessionFinalizeType,
@@ -247,6 +250,7 @@ func readMetaForTest(path string) (*lfs.SessionMeta, error) {
 // commit, and fold the other session's files into a commit titled
 // "finalize session <this one>" — attributing files to the wrong session.
 func TestGitCommitAndPush_IgnoresOtherSessionsStagedFiles(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}
@@ -305,6 +309,7 @@ func TestGitCommitAndPush_IgnoresOtherSessionsStagedFiles(t *testing.T) {
 // the whole index, so another session's staged files ride along under this
 // session's commit message. The commit itself must carry the pathspec.
 func TestGitCommitAndPush_CommitExcludesOtherSessionsWhenStaged(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}

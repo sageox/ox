@@ -17,6 +17,7 @@ import (
 // a real bare git repo. Verifies the full pipeline: artifact generation → git
 // add → commit → push.
 func TestProcessResult_RealGit(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}
@@ -42,7 +43,7 @@ func TestProcessResult_RealGit(t *testing.T) {
 	handler.skipLFS = true // no LFS server
 	handler.skipGit = false
 	handler.ledgerMu = &sync.Mutex{}
-	enableLocalFinalizeLFS(t, handler, clonePath)
+	enableParallelLocalFinalizeLFS(t, handler, clonePath)
 
 	stored, err := session.ReadSessionFromPath(filepath.Join(sessionDir, "raw.jsonl"))
 	if err != nil {
@@ -89,6 +90,7 @@ func TestProcessResult_RealGit(t *testing.T) {
 // TestProcessResult_PushFailPreservesArtifacts verifies the data-loss safety
 // guarantee: when git push fails, all generated artifacts must survive on disk.
 func TestProcessResult_PushFailPreservesArtifacts(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}
@@ -117,7 +119,7 @@ func TestProcessResult_PushFailPreservesArtifacts(t *testing.T) {
 	handler.skipLFS = true
 	handler.skipGit = false
 	handler.ledgerMu = &sync.Mutex{}
-	enableLocalFinalizeLFS(t, handler, clonePath)
+	enableParallelLocalFinalizeLFS(t, handler, clonePath)
 
 	stored, err := session.ReadSessionFromPath(filepath.Join(sessionDir, "raw.jsonl"))
 	if err != nil {

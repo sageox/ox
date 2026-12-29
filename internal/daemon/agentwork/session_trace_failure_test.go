@@ -18,6 +18,7 @@ import (
 )
 
 func TestTracePointerWriteFailureStillPublishesOrdinarySession(t *testing.T) {
+	t.Parallel()
 	_, ledger := setupBareAndCloneLedger(t)
 	dir := filepath.Join(ledger, "sessions", "trace-write-failure")
 	require.NoError(t, os.MkdirAll(dir, 0o755))
@@ -57,6 +58,7 @@ func TestTracePointerWriteFailureStillPublishesOrdinarySession(t *testing.T) {
 }
 
 func TestTraceMissingBlobDoesNotBlockOrdinaryUpload(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name                     string
 		ordinaryMissing, sameOID bool
@@ -66,6 +68,7 @@ func TestTraceMissingBlobDoesNotBlockOrdinaryUpload(t *testing.T) {
 		{name: "same missing object cannot hide ordinary artifact", ordinaryMissing: true, sameOID: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ordinaryMissing := tc.ordinaryMissing
 			_, ledger := setupBareAndCloneLedger(t)
 			dir := filepath.Join(ledger, "sessions", "missing-trace")
@@ -83,7 +86,7 @@ func TestTraceMissingBlobDoesNotBlockOrdinaryUpload(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(dir, pipeline.LedgerFileTraceSpans), []byte(lfs.FormatPointer("sha256:"+traceOID, 100)), 0o644))
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "meta.json"), []byte(`{"title":"Keep ordinary recording","files":{"trace-spans.jsonl.gz":{"oid":"sha256:`+traceOID+`","size":100}},"trace":{}}`), 0o644))
 			handler := newGitBackedHandler()
-			enableLocalFinalizeLFS(t, handler, ledger, traceOID, rawOID)
+			enableParallelLocalFinalizeLFS(t, handler, ledger, traceOID, rawOID)
 			before := gitOutput(t, ledger, "rev-parse", "HEAD")
 			item := &WorkItem{Payload: &SessionFinalizePayload{SessionDir: dir, RawPath: filepath.Join(dir, "raw.jsonl"), LedgerPath: ledger, UploadOnly: true}}
 			err := handler.ProcessResult(item, &RunResult{})
@@ -110,6 +113,7 @@ func TestTraceMissingBlobDoesNotBlockOrdinaryUpload(t *testing.T) {
 
 // Optional omission is not permission to resolve an active Git conflict.
 func TestTraceOmissionPreservesUnmergedIndex(t *testing.T) {
+	t.Parallel()
 	_, ledger := setupBareAndCloneLedger(t)
 	dir := filepath.Join(ledger, "sessions", "conflicted-trace")
 	require.NoError(t, os.MkdirAll(dir, 0o755))
@@ -166,6 +170,7 @@ func TestFinalizeIgnoresCoworkerGlobalGitignore(t *testing.T) {
 // the main recording still publishes, raw.jsonl is pruned so Detect does not
 // requeue the session, and the unpublished trace pair stays in the private cache.
 func TestUnpublishedTracesRetainedInCacheAfterMainPush(t *testing.T) {
+	t.Parallel()
 	gzipBytes := func(content string) []byte {
 		var buf bytes.Buffer
 		w := gzip.NewWriter(&buf)
@@ -190,6 +195,7 @@ func TestUnpublishedTracesRetainedInCacheAfterMainPush(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			_, ledger := setupBareAndCloneLedger(t)
 			sessionName := "unpublished-trace"
 			cacheDir := filepath.Join(ledger, ".sageox", "cache", "sessions", sessionName)
@@ -200,7 +206,7 @@ func TestUnpublishedTracesRetainedInCacheAfterMainPush(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(cacheDir, pipeline.LedgerFileTraceEvents), benignEvents, 0o600))
 
 			handler := newGitBackedHandler()
-			enableLocalFinalizeLFS(t, handler, ledger)
+			enableParallelLocalFinalizeLFS(t, handler, ledger)
 			payload := &SessionFinalizePayload{
 				SessionDir: cacheDir,
 				RawPath:    filepath.Join(cacheDir, "raw.jsonl"),

@@ -171,6 +171,9 @@ type SessionFinalizeHandler struct {
 	skipGit bool
 	// skipLFS disables LFS upload in tests
 	skipLFS bool
+	// lfsClientFactory overrides lfs.NewClientFromLedgerContext in parallel tests
+	// so tests can bind to a local httptest LFS server without mutating process env.
+	lfsClientFactory func(ctx context.Context, ledgerPath, endpointURL string) (*lfs.Client, error)
 	// projectRoot is the workspace root for endpoint/credential resolution
 	projectRoot string
 	// notifyUploaded sends the upload-confirmed signal after a push lands;
@@ -268,6 +271,13 @@ func (h *SessionFinalizeHandler) SetQualityDiscardThreshold(discard float64) {
 // This enables PID-based liveness detection for recordings that predate the ParentPID field.
 func (h *SessionFinalizeHandler) SetPIDLookup(fn func(agentID string) int) {
 	h.pidLookup = fn
+}
+
+func (h *SessionFinalizeHandler) newLFSClient(ctx context.Context, ledgerPath, ep string) (*lfs.Client, error) {
+	if h.lfsClientFactory != nil {
+		return h.lfsClientFactory(ctx, ledgerPath, ep)
+	}
+	return lfs.NewClientFromLedgerContext(ctx, ledgerPath, ep)
 }
 
 // SetLiveVerdict installs what records finalize's quality verdict on a
@@ -2196,7 +2206,7 @@ func (h *SessionFinalizeHandler) writeMetaAndUploadLFS(payload *SessionFinalizeP
 	}
 
 	ep := endpoint.GetForProject(h.projectRoot)
-	client, err := lfs.NewClientFromLedgerContext(h.rootContext(), payload.LedgerPath, ep)
+	client, err := h.newLFSClient(h.rootContext(), payload.LedgerPath, ep)
 	if err != nil {
 		return nil, fmt.Errorf("create session LFS client: %w", err)
 	}
@@ -2786,7 +2796,7 @@ func (h *SessionFinalizeHandler) processUploadOnly(payload *SessionFinalizePaylo
 	// pre-receive hook rejects the entire push for all sessions until fixed.
 	if !h.skipLFS && h.projectRoot != "" {
 		ep := endpoint.GetForProject(h.projectRoot)
-		if client, err := lfs.NewClientFromLedgerContext(h.rootContext(), payload.LedgerPath, ep); err == nil {
+		if client, err := h.newLFSClient(h.rootContext(), payload.LedgerPath, ep); err == nil {
 			missing := lfs.FindPointerStubsWithMissingBlobs(client, payload.SessionDir, h.logger)
 			var ordinaryMissing []string
 			for _, name := range missing {
@@ -2822,7 +2832,7 @@ func (h *SessionFinalizeHandler) processUploadOnly(payload *SessionFinalizePaylo
 	var fileRefs map[string]lfs.FileRef
 	if !h.skipLFS && h.projectRoot != "" {
 		ep := endpoint.GetForProject(h.projectRoot)
-		client, err := lfs.NewClientFromLedgerContext(h.rootContext(), payload.LedgerPath, ep)
+		client, err := h.newLFSClient(h.rootContext(), payload.LedgerPath, ep)
 		if err != nil {
 			return fmt.Errorf("upload-only: create LFS client: %w", err)
 		} else {
