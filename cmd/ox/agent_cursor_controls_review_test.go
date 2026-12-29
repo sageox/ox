@@ -120,6 +120,7 @@ func TestCursorRecoverHandsOffLiveWatcher(t *testing.T) {
 			}
 			manager := agentwork.NewSessionWatcherManager(slog.Default())
 			manager.SetHomeDirForTest(f.home)
+			manager.SetPollIntervalForTest(20 * time.Millisecond)
 			t.Cleanup(manager.StopAll)
 			rawPath := filepath.Join(state.SessionPath, "raw.jsonl")
 			require.NoError(t, manager.StartWatch(filepath.Base(state.SessionPath), f.source, "cursor", deriveLedgerPath(state.SessionPath), state.SessionPath))
