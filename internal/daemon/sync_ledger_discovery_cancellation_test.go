@@ -23,6 +23,7 @@ func TestSyncScheduler_StartupLedgerDiscoveryHonorsCancellation(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real five-second scheduler startup delay")
 	}
+	setInitialTeamSyncDelay(t, 100*time.Millisecond)
 	for _, fallback := range []bool{false, true} {
 		name := "repo detail"
 		if fallback {
@@ -113,7 +114,7 @@ func TestSyncScheduler_StartupLedgerDiscoveryHonorsCancellation(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Fatal("delayed startup Ledger discovery never reached the server")
 			}
-			require.GreaterOrEqual(t, time.Since(begin), 5*time.Second, "must exercise the delayed startup callback")
+			require.GreaterOrEqual(t, time.Since(begin), initialTeamSyncDelay, "must exercise the delayed startup callback")
 			cancel()
 			deadline := time.NewTimer(5 * time.Second)
 			defer deadline.Stop()

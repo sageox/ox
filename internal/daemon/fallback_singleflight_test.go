@@ -436,6 +436,7 @@ func TestDaemonStart_SupersedeSkipsRestartHistory(t *testing.T) {
 // a registered daemon that cannot be stopped must block the respawn: starting a
 // second daemon on its socket is the failure single-flight exists to prevent.
 func TestEnsureDaemonImpl_UnstoppableStaleDaemonBlocksSpawn(t *testing.T) {
+	fastStopDaemonTimeouts(t)
 	t.Setenv("OX_XDG_ENABLE", "1")
 	var spawns atomic.Int32
 	orig := spawnDaemonFn

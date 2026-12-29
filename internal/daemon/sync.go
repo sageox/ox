@@ -843,6 +843,10 @@ func (s *SyncScheduler) waitClones(timeout time.Duration) {
 	}
 }
 
+// initialTeamSyncDelay is the startup delay before the first team context pull.
+// Production uses 5s; tests override it to avoid multi-second startup waits.
+var initialTeamSyncDelay = 5 * time.Second
+
 // Start runs the scheduler until cancellation, then joins the active Team
 // Context cycle. Tracked background clones receive a bounded drain period.
 func (s *SyncScheduler) Start(ctx context.Context) {
@@ -908,7 +912,7 @@ func (s *SyncScheduler) Start(ctx context.Context) {
 		// delayed team context sync for regular pulls (not just cloning).
 		// Gated on global-sync ownership — non-owner daemons leave team
 		// contexts to the owning daemon for this endpoint (ox-6zme).
-		teamSyncDone = startDelayedTeamContextSync(ctx, 5*time.Second, func(ctx context.Context) {
+		teamSyncDone = startDelayedTeamContextSync(ctx, initialTeamSyncDelay, func(ctx context.Context) {
 			if !s.IsGlobalSyncOwner() {
 				return
 			}

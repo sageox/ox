@@ -132,7 +132,14 @@ func TestLock_Timeout_HeldByAnotherProcess(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: intentionally waits for the cross-process lock timeout")
 	}
-	t.Parallel()
+
+	origTimeout, origPoll := authLockTimeout, authLockPoll
+	authLockTimeout = 80 * time.Millisecond
+	authLockPoll = 10 * time.Millisecond
+	t.Cleanup(func() {
+		authLockTimeout = origTimeout
+		authLockPoll = origPoll
+	})
 
 	dir := t.TempDir()
 	authPath := filepath.Join(dir, "auth.json")
@@ -155,7 +162,7 @@ func TestLock_Timeout_HeldByAnotherProcess(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "lock")
-	assert.GreaterOrEqual(t, elapsed, 3*time.Second, "should wait before timing out")
+	assert.GreaterOrEqual(t, elapsed, authLockTimeout/2, "should wait before timing out")
 }
 
 // TestLock_ReleasedOnError verifies the lock is released when the

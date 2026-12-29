@@ -194,16 +194,24 @@ func TestSyncScheduler_StartJoinsCanceledStartupTeamSync(t *testing.T) {
 	})
 }
 
+func setInitialTeamSyncDelay(t *testing.T, d time.Duration) {
+	t.Helper()
+	orig := initialTeamSyncDelay
+	initialTeamSyncDelay = d
+	t.Cleanup(func() { initialTeamSyncDelay = orig })
+}
+
 func TestSyncScheduler_WatcherPullContinuesDuringPeriodicTeamSync(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: waits for periodic Team Context sync")
 	}
+	setInitialTeamSyncDelay(t, 30*time.Millisecond)
 	t.Setenv("OX_GIT_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "git-credentials.json"))
 	scheduler, _, _ := newTeamBudgetScheduler(t, 1)
 	_, ledger, writer := setupRacingLedger(t)
 	scheduler.config.LedgerPath = ledger
 	scheduler.config.SyncIntervalRead = time.Hour
-	scheduler.config.TeamContextSyncInterval = 6 * time.Second
+	scheduler.config.TeamContextSyncInterval = 120 * time.Millisecond
 	scheduler.config.VersionCheckInterval = 0
 	scheduler.config.GCCheckInterval = 0
 	scheduler.config.CodeDBCheckInterval = 0

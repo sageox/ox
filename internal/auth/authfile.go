@@ -29,7 +29,7 @@ type authFileHandle struct {
 	endpointTracker *AuthClient
 }
 
-const (
+var (
 	authLockTimeout = 5 * time.Second
 	authLockPoll    = 50 * time.Millisecond
 )
