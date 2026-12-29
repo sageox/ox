@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/sageox/ox/internal/gitutil"
+	"github.com/sageox/ox/internal/session/pipeline"
 )
 
 type reconcileOwnerKey struct{}
@@ -94,7 +95,12 @@ func uploadOwnStagedPlainArtifacts(ctx context.Context, ledgerPath string, clien
 		if err := PreserveInCache(cachePath, staged); err != nil {
 			return refused, fmt.Errorf("keep %s in the Ledger cache: %w", path, err)
 		}
-		uploaded, err := UploadBlob(client, staged)
+		var uploaded UploadedRef
+		if pipeline.IsTraceFile(name) {
+			uploaded, err = UploadTraceBlob(client, staged)
+		} else {
+			uploaded, err = UploadBlob(client, staged)
+		}
 		if err != nil {
 			return refused, fmt.Errorf("upload staged %s: %w", path, err)
 		}

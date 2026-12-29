@@ -9,24 +9,26 @@ import (
 	"testing"
 
 	"github.com/sageox/ox/internal/endpoint"
-	"github.com/sageox/ox/internal/repotools"
+	"github.com/sageox/ox/internal/identity"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestCreateRepoMarker(t *testing.T) {
-	tmpDir := t.TempDir()
+	tmpDir := initEmptyGitRepo(t)
+	mustRunGit(t, tmpDir, "remote", "add", "origin", "https://github.com/example/project.git")
 	requireSageoxDir(t, tmpDir)
 	sageoxDir := filepath.Join(tmpDir, ".sageox")
 
 	repoID := "repo_testUUID123"
 	repoSalt := "abc123"
-	gitIdentity := &repotools.GitIdentity{
-		Name:  "Test User",
-		Email: "test@example.com",
+	primary := &identity.Identity{Name: "Test User", Email: "test@example.com"}
+	identities := &identity.ResolvedIdentities{
+		Primary: primary,
+		GitHub:  &identity.Identity{Username: "octocat", Verified: true},
 	}
 
-	err := createRepoMarker(sageoxDir, repoID, repoSalt, gitIdentity, nil)
+	err := createRepoMarker(sageoxDir, repoID, repoSalt, identities, nil)
 	require.NoError(t, err, "createRepoMarker failed")
 
 	// verify marker file exists
@@ -44,85 +46,106 @@ func TestCreateRepoMarker(t *testing.T) {
 	assert.Equal(t, repoID, marker["repo_id"], "repo_id mismatch")
 	assert.Equal(t, "git", marker["type"], "type mismatch")
 	assert.Equal(t, repoSalt, marker["repo_salt"], "repo_salt mismatch")
-	assert.Equal(t, "test@example.com", marker["init_by_email"], "init_by_email mismatch")
-	assert.Equal(t, "Test User", marker["init_by_name"], "init_by_name mismatch")
+	assert.Equal(t, "octocat", marker["init_by_github"])
+	assert.NotContains(t, marker, "init_by_name")
+	assert.NotContains(t, marker, "init_by_email")
 	assert.NotEmpty(t, marker["init_at"], "expected init_at to be set")
 }
 
-func TestCreateRepoMarker_NilGitIdentity(t *testing.T) {
-	tmpDir := t.TempDir()
-	requireSageoxDir(t, tmpDir)
-	sageoxDir := filepath.Join(tmpDir, ".sageox")
-
-	repoID := "repo_testUUID456"
-	err := createRepoMarker(sageoxDir, repoID, "", nil, nil)
-	require.NoError(t, err, "createRepoMarker failed")
-
-	// verify marker file exists
-	markerPath := filepath.Join(sageoxDir, ".repo_testUUID456")
-	data, err := os.ReadFile(markerPath)
-	require.NoError(t, err, "failed to read marker")
-
-	var marker map[string]interface{}
-	require.NoError(t, json.Unmarshal(data, &marker), "failed to unmarshal marker")
-
-	// verify git identity fields are not present
-	_, exists := marker["init_by_email"]
-	assert.False(t, exists, "expected init_by_email to not exist")
-	_, exists = marker["init_by_name"]
-	assert.False(t, exists, "expected init_by_name to not exist")
+// A verified login can come from any remote. Keep it out of unrelated projects.
+func TestCreateRepoMarker_Attribution(t *testing.T) {
+	const origin = "git@github.com:example/project.git"
+	personal := &identity.Identity{Name: "Test User", Email: "user@example.com", Username: "other-user", Verified: true}
+	verified := &identity.ResolvedIdentities{Primary: personal, GitHub: &identity.Identity{Username: "octocat", Verified: true}}
+	for _, tc := range []struct {
+		name       string
+		origin     string
+		identities *identity.ResolvedIdentities
+		wantLogin  bool
+	}{
+		{"SSH", origin, verified, true},
+		{"SSH URL", "ssh://git@github.com/example/project.git", verified, true},
+		{"SSH port", "ssh://git@github.com:22/example/project.git", verified, true},
+		{"SSH over 443", "ssh://git@ssh.github.com:443/example/project.git", verified, true},
+		{"SSH lookalike", "ssh://git@ssh.github.com.example.org:443/example/project.git", verified, false},
+		{"SSH wrong port", "ssh://git@ssh.github.com:4430/example/project.git", verified, false},
+		{"SSH missing port", "ssh://git@ssh.github.com/example/project.git", verified, false},
+		{"SSH wrong host", "ssh://git@github.com:443/example/project.git", verified, false},
+		{"missing identities", origin, nil, false},
+		{"other providers only", origin, &identity.ResolvedIdentities{Primary: personal, GitLab: personal}, false},
+		{"unverified GitHub login", origin, &identity.ResolvedIdentities{GitHub: &identity.Identity{Username: "octocat"}}, false},
+		{"missing GitHub login", origin, &identity.ResolvedIdentities{GitHub: &identity.Identity{Verified: true, Name: "Test User", Email: "user@example.com"}}, false},
+		{"no origin", "", verified, false},
+		{"other host", "https://gitlab.com/example/project.git", verified, false},
+		{"lookalike host", "https://github.com.example.org/example/project.git", verified, false},
+		{"path contains GitHub", "https://example.org/github.com/project.git", verified, false},
+		{"local path", "github.com/example/project.git", verified, false},
+		{"leading space", " https://github.com/example/project.git", verified, false},
+		{"trailing space", "https://github.com/example/project.git ", verified, false},
+		{"dot segment", "https://github.com/example/.", verified, false},
+		{"parent segment", "https://github.com/example/..", verified, false},
+		{"userinfo", "https://github.com@example.org/example/project.git", verified, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			mustRunGit(t, root, "init")
+			if tc.origin != "" {
+				mustRunGit(t, root, "remote", "add", "origin", tc.origin)
+			}
+			mustRunGit(t, root, "remote", "add", "mirror", origin)
+			requireSageoxDir(t, root)
+			dir := filepath.Join(root, ".sageox")
+			require.NoError(t, createRepoMarker(dir, "repo_private", "", tc.identities, nil))
+			data, err := os.ReadFile(filepath.Join(dir, ".repo_private"))
+			require.NoError(t, err)
+			var marker map[string]any
+			require.NoError(t, json.Unmarshal(data, &marker))
+			assert.NotContains(t, marker, "init_by_name")
+			assert.NotContains(t, marker, "init_by_email")
+			if tc.wantLogin {
+				assert.Equal(t, "octocat", marker["init_by_github"])
+			} else {
+				assert.NotContains(t, marker, "init_by_github")
+			}
+		})
+	}
 }
 
-func TestCreateRepoMarker_PartialGitIdentity_OnlyEmail(t *testing.T) {
-	tmpDir := t.TempDir()
-	requireSageoxDir(t, tmpDir)
-	sageoxDir := filepath.Join(tmpDir, ".sageox")
-
-	repoID := "repo_partialEmail"
-	gitIdentity := &repotools.GitIdentity{
-		Name:  "",
-		Email: "user@example.com",
+// Git can rewrite the configured fetch or push URL, or use multiple URLs.
+// None of those ambiguous destinations should opt a user into public attribution.
+func TestCreateRepoMarker_AmbiguousOrigin(t *testing.T) {
+	const github = "https://github.com/example/project.git"
+	const other = "https://example.org/example/project.git"
+	for _, tc := range []struct {
+		name   string
+		origin string
+		key    string
+		value  string
+	}{
+		{"alias to GitHub", other, "url.https://github.com/.insteadOf", "https://example.org/"},
+		{"alias from GitHub", github, "url.https://example.org/.insteadOf", "https://github.com/"},
+		{"push rewrite", github, "url.https://example.org/.pushInsteadOf", "https://github.com/"},
+		{"push elsewhere", github, "remote.origin.pushurl", other},
+		{"additional URL", github, "remote.origin.url", other},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			mustRunGit(t, root, "init")
+			mustRunGit(t, root, "remote", "add", "origin", tc.origin)
+			mustRunGit(t, root, "config", "--add", tc.key, tc.value)
+			if tc.key == "remote.origin.pushurl" {
+				// Even when the effective push URL is rewritten back to GitHub.
+				mustRunGit(t, root, "config", "url.https://github.com/.insteadOf", "https://example.org/")
+			}
+			requireSageoxDir(t, root)
+			dir := filepath.Join(root, ".sageox")
+			ids := &identity.ResolvedIdentities{GitHub: &identity.Identity{Username: "octocat", Verified: true}}
+			require.NoError(t, createRepoMarker(dir, "repo_private", "", ids, nil))
+			data, err := os.ReadFile(filepath.Join(dir, ".repo_private"))
+			require.NoError(t, err)
+			assert.NotContains(t, string(data), "init_by_")
+		})
 	}
-
-	err := createRepoMarker(sageoxDir, repoID, "salt123", gitIdentity, nil)
-	require.NoError(t, err, "createRepoMarker failed")
-
-	markerPath := filepath.Join(sageoxDir, ".repo_partialEmail")
-	data, err := os.ReadFile(markerPath)
-	require.NoError(t, err, "failed to read marker")
-
-	var marker map[string]interface{}
-	require.NoError(t, json.Unmarshal(data, &marker), "failed to unmarshal marker")
-
-	assert.Equal(t, "user@example.com", marker["init_by_email"], "expected email to be set")
-	_, exists := marker["init_by_name"]
-	assert.False(t, exists, "expected name to not exist")
-}
-
-func TestCreateRepoMarker_PartialGitIdentity_OnlyName(t *testing.T) {
-	tmpDir := t.TempDir()
-	requireSageoxDir(t, tmpDir)
-	sageoxDir := filepath.Join(tmpDir, ".sageox")
-
-	repoID := "repo_partialName"
-	gitIdentity := &repotools.GitIdentity{
-		Name:  "Test User",
-		Email: "",
-	}
-
-	err := createRepoMarker(sageoxDir, repoID, "salt456", gitIdentity, nil)
-	require.NoError(t, err, "createRepoMarker failed")
-
-	markerPath := filepath.Join(sageoxDir, ".repo_partialName")
-	data, err := os.ReadFile(markerPath)
-	require.NoError(t, err, "failed to read marker")
-
-	var marker map[string]interface{}
-	require.NoError(t, json.Unmarshal(data, &marker), "failed to unmarshal marker")
-
-	assert.Equal(t, "Test User", marker["init_by_name"], "expected name to be set")
-	_, exists := marker["init_by_email"]
-	assert.False(t, exists, "expected email to not exist")
 }
 
 func TestCreateRepoMarker_EmptyRepoSalt(t *testing.T) {

@@ -99,6 +99,7 @@ func handleInfo() (*adapterprotocol.InfoResponse, error) {
 			LinkPolicy: adapterprotocol.SkillLinkPolicyReject,
 		}},
 		HookEnvValues: []string{"amp"},
+		RequiredEnv:   []string{envAmpEndOffset},
 		ServeMode:     true,
 	}, nil
 }

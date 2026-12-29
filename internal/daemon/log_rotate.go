@@ -37,7 +37,10 @@ const maxDaemonLogDirBytes = 1 << 30
 // persistent, so a home directory ox cannot write to does not stop the daemon
 // from starting. The caller passes the file to the child and closes its copy.
 func OpenLog() (*os.File, error) {
-	persistent, temp := logPaths()
+	return openLog(logPaths())
+}
+
+func openLog(persistent, temp string) (*os.File, error) {
 	f, err := openLogFile(persistent)
 	if err == nil {
 		return f, nil

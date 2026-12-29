@@ -97,6 +97,7 @@ type Server struct {
 	openRefusal      *reply
 	openRefusals     int
 	reopenRefusal    *reply
+	holdCh           <-chan struct{}
 	deferRecovery    bool
 	rateLimit        int
 	rateLimitMS      int64
@@ -209,6 +210,14 @@ func (s *Server) route(h func(r *http.Request, body []byte, call *Call) reply) h
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = io.WriteString(w, edge)
 			return
+		}
+		if ch := s.holdChannel(); ch != nil {
+			select {
+			case <-ch:
+			case <-r.Context().Done():
+				s.record(call)
+				return
+			}
 		}
 		if d := s.latencyValue(); d > 0 {
 			time.Sleep(d)

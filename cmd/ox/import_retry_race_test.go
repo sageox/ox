@@ -190,6 +190,7 @@ func TestImport_RetryRejectsPrivateHistoryAddedAfterRebase(t *testing.T) {
 	script := `#!/bin/sh
 set -eu
 "$TEST_IMPORT_REAL_GIT" "$@"
+while [ "$#" -ge 2 ] && [ "$1" = '-c' ]; do shift 2; done
 if [ "$#" -ge 7 ] && [ "$1" = '-C' ] && [ "$2" = "$TEST_IMPORT_REPO" ]; then
     shift 2
     while [ "$#" -ge 2 ] && [ "$1" = '-c' ]; do shift 2; done

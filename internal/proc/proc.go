@@ -15,17 +15,56 @@ import (
 	"github.com/sageox/agentx"
 )
 
+// agentBinaryAliases maps canonical agent type slugs whose process binary
+// names differ from their canonical slug (e.g., Antigravity CLI runs as "agy"
+// or "antigravity").
+var agentBinaryAliases = map[string][]string{
+	"antigravity": {"antigravity", "agy"},
+	"agy":         {"antigravity", "agy"},
+}
+
 // knownAgentBinaries returns the list of known long-lived AI agent process names,
-// derived from agentx.SupportedAgents so we stay in sync as new agents are added.
+// derived from agentx.SupportedAgents plus known binary aliases so we stay in
+// sync as new agents are added.
 // Process names on macOS/Linux are often truncated by the kernel (e.g., 15 chars on macOS).
 func knownAgentBinaries() []string {
-	names := make([]string, 0, len(agentx.SupportedAgents))
+	seen := make(map[string]bool, len(agentx.SupportedAgents)+4)
+	names := make([]string, 0, len(agentx.SupportedAgents)+4)
+	add := func(n string) {
+		if n != "" && !seen[n] {
+			seen[n] = true
+			names = append(names, n)
+		}
+	}
 	for _, at := range agentx.SupportedAgents {
 		if at != agentx.AgentTypeUnknown {
-			names = append(names, string(at))
+			add(string(at))
+		}
+	}
+	for _, aliases := range agentBinaryAliases {
+		for _, a := range aliases {
+			add(a)
 		}
 	}
 	return names
+}
+
+func agentEnvHint(agentEnv string) string {
+	agentEnv = strings.TrimSpace(agentEnv)
+	if agentEnv == "" {
+		return ""
+	}
+	if at := agentx.ResolveAgentENV(agentEnv); at != agentx.AgentTypeUnknown {
+		return string(at)
+	}
+	// Only accept explicitly known binary aliases when agentx cannot resolve
+	// AGENT_ENV; never turn an arbitrary unresolved string (e.g. "sh") into a
+	// process-name prefix that could match a transient wrapper shell.
+	lower := strings.ToLower(agentEnv)
+	if _, ok := agentBinaryAliases[lower]; ok {
+		return lower
+	}
+	return ""
 }
 
 // FindAgentAncestorPID walks the process tree from the current process's parent
@@ -39,22 +78,22 @@ func knownAgentBinaries() []string {
 //
 // Returns the matching ancestor PID, or os.Getppid() as fallback if no agent found.
 func FindAgentAncestorPID() int {
+	pid, _ := FindAgentAncestor()
+	return pid
+}
+
+// FindAgentAncestor also returns the matched binary prefix, empty for a fallback PID.
+func FindAgentAncestor() (int, string) {
 	// If AGENT_ENV is set, resolve it to a binary name and use as a hint.
 	// This avoids scanning all known agent names on every hook call.
-	hint := ""
-	if agentEnv := os.Getenv("AGENT_ENV"); agentEnv != "" {
-		at := agentx.ResolveAgentENV(agentEnv)
-		if at != agentx.AgentTypeUnknown {
-			hint = string(at)
-		}
-	}
+	hint := agentEnvHint(os.Getenv("AGENT_ENV"))
 	return findAgentAncestorFrom(os.Getppid(), hint)
 }
 
 // findAgentAncestorFrom walks from startPID upward (max 10 levels) looking for a
 // process whose name matches a known agent binary.
 // hint, if non-empty, is checked first before scanning all known agent names.
-func findAgentAncestorFrom(startPID int, hint string) int {
+func findAgentAncestorFrom(startPID int, hint string) (int, string) {
 	pid := startPID
 	fallback := startPID
 
@@ -64,9 +103,9 @@ func findAgentAncestorFrom(startPID int, hint string) int {
 			break
 		}
 		name := processName(pid)
-		if name != "" && matchesAgent(name, hint, known) {
+		if matched := matchAgent(name, hint, known); matched != "" {
 			slog.Debug("proc: found agent ancestor", "pid", pid, "name", name, "provenance", "ancestor")
-			return pid
+			return pid, matched
 		}
 		ppid, err := parentPID(pid)
 		if err != nil || ppid <= 1 || ppid == pid {
@@ -76,21 +115,28 @@ func findAgentAncestorFrom(startPID int, hint string) int {
 	}
 
 	slog.Debug("proc: no agent ancestor found, using ppid fallback", "pid", fallback, "provenance", "fallback_ppid")
-	return fallback
+	return fallback, ""
 }
 
-// matchesAgent returns true if name matches the hint (checked first) or any known agent.
-func matchesAgent(name, hint string, known []string) bool {
+// matchAgent returns the matching hint or known binary name without platform suffixes.
+func matchAgent(name, hint string, known []string) string {
 	lower := strings.ToLower(name)
-	if hint != "" && strings.HasPrefix(lower, hint) {
-		return true
+	if hint != "" {
+		if strings.HasPrefix(lower, hint) {
+			return hint
+		}
+		for _, alias := range agentBinaryAliases[hint] {
+			if strings.HasPrefix(lower, alias) {
+				return hint
+			}
+		}
 	}
 	for _, agent := range known {
 		if strings.HasPrefix(lower, agent) {
-			return true
+			return agent
 		}
 	}
-	return false
+	return ""
 }
 
 // StartTime returns a value that identifies when pid started, so a process

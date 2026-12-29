@@ -5,11 +5,13 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -116,29 +118,79 @@ func TestPostHog_ReleaseBuildSignedInPerson(t *testing.T) {
 	}
 }
 
+var (
+	postHogE2EOnce    sync.Once
+	postHogE2EBin     string
+	postHogE2EErr     error
+	postHogE2EMu      sync.Mutex
+	postHogE2EBatches chan map[string]any
+)
+
+func sharedPostHogE2E(t *testing.T) string {
+	t.Helper()
+	postHogE2EOnce.Do(func() {
+		// Collector only receives PostHog /batch/ payloads and returns an empty 200.
+		// Per-test SageOx API traffic goes to a dedicated testguard.SafeMockServer.
+		collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			if r.URL.Path == "/batch/" && json.NewDecoder(r.Body).Decode(&body) == nil {
+				postHogE2EMu.Lock()
+				ch := postHogE2EBatches
+				postHogE2EMu.Unlock()
+				if ch != nil {
+					ch <- body
+				}
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+
+		binDir := filepath.Join(testSandboxDir, "posthog-e2e-bin")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			postHogE2EErr = err
+			return
+		}
+		name := "ox"
+		if runtime.GOOS == "windows" {
+			name = "ox.exe"
+		}
+		binPath := filepath.Join(binDir, name)
+		build := exec.Command("go", "build", "-o", binPath, "-ldflags",
+			"-X github.com/sageox/ox/internal/telemetry.postHogKey=phc_e2e "+
+				"-X github.com/sageox/ox/internal/telemetry.postHogHost="+collector.URL,
+			"./cmd/ox")
+		build.Dir = findModuleRoot(t)
+		build.Env = append(os.Environ(), "CGO_ENABLED=0") // safe: go build only, no credentials
+		if out, err := build.CombinedOutput(); err != nil {
+			postHogE2EErr = fmt.Errorf("build posthog ox binary: %w\n%s", err, out)
+			return
+		}
+		postHogE2EBin = binPath
+	})
+	require.NoError(t, postHogE2EErr)
+	return postHogE2EBin
+}
+
 func newPostHogE2E(t *testing.T, api ...http.HandlerFunc) *postHogE2E {
 	t.Helper()
+	bin := sharedPostHogE2E(t)
 	batches := make(chan map[string]any, 8)
-	srv := testguard.SafeMockServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		if r.URL.Path == "/batch/" && json.NewDecoder(r.Body).Decode(&body) == nil {
-			batches <- body
-		} else if len(api) > 0 {
+	postHogE2EMu.Lock()
+	prev := postHogE2EBatches
+	postHogE2EBatches = batches
+	postHogE2EMu.Unlock()
+	t.Cleanup(func() {
+		postHogE2EMu.Lock()
+		postHogE2EBatches = prev
+		postHogE2EMu.Unlock()
+	})
+
+	apiSrv := testguard.SafeMockServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(api) > 0 && api[0] != nil {
 			api[0](w, r)
 			return
 		}
 		w.WriteHeader(http.StatusOK)
 	}))
-
-	bin := filepath.Join(t.TempDir(), "ox")
-	build := exec.Command("go", "build", "-o", bin, "-ldflags",
-		"-X github.com/sageox/ox/internal/telemetry.postHogKey=phc_e2e "+
-			"-X github.com/sageox/ox/internal/telemetry.postHogHost="+srv.URL,
-		"./cmd/ox")
-	build.Dir = findModuleRoot(t)
-	build.Env = append(os.Environ(), "CGO_ENABLED=0") // safe: go build only, no credentials
-	out, err := build.CombinedOutput()
-	require.NoError(t, err, "%s", out)
 
 	home := t.TempDir()
 	env := []string{
@@ -148,7 +200,7 @@ func newPostHogE2E(t *testing.T, api ...http.HandlerFunc) *postHogE2E {
 		"XDG_CACHE_HOME=" + filepath.Join(home, ".cache"),
 		"XDG_STATE_HOME=" + filepath.Join(home, ".local", "state"),
 		// Every SageOx API call, v1 telemetry included, stays on this server.
-		"SAGEOX_ENDPOINT=" + srv.URL,
+		"SAGEOX_ENDPOINT=" + apiSrv.URL,
 		// testguard opts every ox run out of telemetry; this test opts back in.
 		"DO_NOT_TRACK=",
 	}
@@ -293,7 +345,7 @@ func TestPostHog_ReleaseBuildReportsCommandsUnderOneInstallID(t *testing.T) {
 	select {
 	case body := <-batches:
 		t.Fatalf("an event reached PostHog after DO_NOT_TRACK=1 or %s=1: %v", envStartedByOx, body)
-	case <-time.After(3 * time.Second):
+	case <-time.After(250 * time.Millisecond):
 	}
 }
 
@@ -369,8 +421,10 @@ func TestPostHog_EverydayFailuresSayWhatWentWrong(t *testing.T) {
 		kind    string
 		detail  string
 	}{
+		{repo, []string{"config", "set", "private-key", "private-value"}, "config set", "usage", "unknown setting: %s"},
+		{repo, []string{"plan", "view", "private-plan"}, "plan view", "not_initialized", "no ledger configured for %q"},
 		{repo, []string{"conversation", "list"}, "conversation list", "not_initialized", "no_team_context"},
-		{repo, []string{"murmur", "hello"}, "murmur", "not_initialized", "no ledger found — run 'ox doctor --fix' or wait for daemon to clone"},
+		{repo, []string{"murmur", "hello"}, "murmur", "not_initialized", "no Ledger configured. Run 'ox init' first."},
 		{setUp, []string{"session", "download", "abc"}, "session download", "not_initialized", "no ledger path found (run 'ox doctor --fix' or wait for daemon to clone)"},
 		{e.workDir, []string{"session", "upload", "abc"}, "session upload", "not_initialized", "not in a SageOx project (no .sageox directory found)"},
 		{repo, []string{"session", "score", "0.5"}, "session score", "other", "SAGEOX_AGENT_ID not set -- run 'ox agent prime' first"},
@@ -395,4 +449,29 @@ func TestPostHog_EverydayFailuresSayWhatWentWrong(t *testing.T) {
 			assert.NotContains(t, output, "Error:", "and not printed a second time as an error")
 		}
 	}
+}
+
+// Failure prevented: SessionStart reports only *exec.ExitError when its
+// nested prime fails, and the nested command emits no event of its own.
+func TestPostHog_SessionStartPrimeFailure(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: builds and runs a real ox binary")
+	}
+	e := newPostHogE2E(t)
+	initGitRepo(t, e.workDir)
+	dir := filepath.Join(e.workDir, ".sageox")
+	require.NoError(t, os.MkdirAll(dir, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"config_version":"2","repo_id":"test-repo-id"}`), 0600))
+	cmd := exec.Command(e.bin, "agent", "hook", "SessionStart")
+	cmd.Dir = e.workDir
+	// The hook defaults to Claude Code, but prime has no detected coworker.
+	cmd.Env = append(e.env, "OX_NO_DAEMON=1", "OX_PROJECT_ROOT="+e.workDir)
+	cmd.Stdin = strings.NewReader(`{"session_id":"private-hook-session"}`)
+	out, err := cmd.CombinedOutput()
+	require.Error(t, err, "%s", out)
+	require.Contains(t, string(out), "hook: prime failed")
+	props := e.props(t)
+	assert.Equal(t, "agent hook SessionStart", props["command"])
+	assert.Equal(t, "usage", props["error_kind"])
+	assert.Equal(t, "no supported AI coworker detected", props["error_detail"])
 }

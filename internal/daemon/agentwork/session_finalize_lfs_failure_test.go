@@ -24,6 +24,9 @@ func TestSessionFinalize_LFSFailurePreservesCacheUntilRetry(t *testing.T) {
 	for _, door := range []string{"regular", "upload-only", "upload-only-draft"} {
 		for _, failure := range []string{"client", "batch", "blob"} {
 			t.Run(door+"/"+failure, func(t *testing.T) {
+				if failure != "client" {
+					t.Parallel()
+				}
 				barePath, ledgerPath := setupBareAndCloneLedger(t)
 				sessionName := "2026-01-15T15-00-testuser-OxLFSFAIL"
 				cacheDir := writeProductionShapedSession(t, ledgerPath, sessionName)
@@ -41,7 +44,12 @@ func TestSessionFinalize_LFSFailurePreservesCacheUntilRetry(t *testing.T) {
 					runGitCmd(t, ledgerPath, "push", "origin", "HEAD")
 				}
 				handler := newGitBackedHandler()
-				service := enableLocalFinalizeLFS(t, handler, ledgerPath)
+				var service *localFinalizeLFS
+				if failure == "client" {
+					service = enableLocalFinalizeLFS(t, handler, ledgerPath)
+				} else {
+					service = enableParallelLocalFinalizeLFS(t, handler, ledgerPath)
+				}
 				var credentialDir string
 				switch failure {
 				case "client":

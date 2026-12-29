@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -23,6 +24,8 @@ import (
 	"github.com/sageox/ox/internal/gitserver"
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/ledger"
+	"github.com/sageox/ox/internal/lfs"
+	"github.com/sageox/ox/internal/session"
 )
 
 // Ledger Git Health check slug constants
@@ -1054,33 +1057,32 @@ func checkLedgerCleanWorkdir(fix bool) checkResult {
 	}
 
 	// check for any uncommitted changes but those of withheld sessions
-	withheld := findWithheldSessions(ledgerPath)
-	statusCmd := exec.Command("git", append([]string{"-C", ledgerPath, "status", "--porcelain", "--"}, withheld.commitPathspec()...)...)
+	statusCmd := exec.Command("git", append([]string{"-C", ledgerPath, "status", "--porcelain", "-z", "--untracked-files=all", "--"}, allButPlansPathspec...)...)
 	output, err := statusCmd.Output()
 	if err != nil {
 		return SkippedCheck("Ledger clean workdir", "status check failed", "")
 	}
 
 	// count different types of changes
-	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+	entries := parsePorcelainZ(output)
 	staged := 0
 	unstaged := 0
 	untracked := 0
+	var withheldDirty []string
 
-	for _, line := range lines {
-		if len(line) < 2 {
-			continue
-		}
-
-		// git status --porcelain format: XY filename
-		// X = index status, Y = work tree status
-		indexStatus := line[0]
-		workTreeStatus := line[1]
+	for _, entry := range entries {
+		indexStatus := entry.indexStatus
+		workTreeStatus := entry.workTreeStatus
 
 		// Skip unmerged entries — they're counted by checkLedgerUnmergedPaths.
 		// Without this guard the wedge gets double-counted as "N modified"
 		// and the more actionable unmerged-paths failure gets buried.
 		if isUnmergedCode(indexStatus, workTreeStatus) {
+			continue
+		}
+
+		if sessionName, ok := ledgerSessionName(entry.path); ok && isSessionWithheld(ledgerPath, sessionName) {
+			withheldDirty = append(withheldDirty, sessionName)
 			continue
 		}
 
@@ -1095,6 +1097,8 @@ func checkLedgerCleanWorkdir(fix bool) checkResult {
 			}
 		}
 	}
+	slices.Sort(withheldDirty)
+	withheldDirty = slices.Compact(withheldDirty)
 
 	// build status message
 	var parts []string
@@ -1113,13 +1117,13 @@ func checkLedgerCleanWorkdir(fix bool) checkResult {
 
 	if total > 0 {
 		if fix {
-			return fixLedgerDirtyWorkdirWithheld(ledgerPath, total, withheld)
+			return fixLedgerDirtyWorkdir(ledgerPath, total)
 		}
 		return WarningCheck("Ledger clean workdir", msg,
 			"Run `ox doctor --fix` to commit and sync ledger changes")
 	}
-	if withheld.pending() {
-		return withheld.result("")
+	if len(withheldDirty) > 0 {
+		return withheldSessionsWarning("Ledger clean workdir", "", withheldDirty)
 	}
 
 	// plan changes are reported by Ledger plan retries, Ledger plan saves and
@@ -1127,98 +1131,140 @@ func checkLedgerCleanWorkdir(fix bool) checkResult {
 	return PassedCheck("Ledger clean workdir", "clean")
 }
 
-// withheldSessions are the Ledger sessions this machine must not publish:
-// the secret guard refused them, or they are held here. Doctor's auto-commit,
-// which its branch-status check then pushes, leaves their files out, so a run
-// that reports "Publication refused" cannot also publish the session
-// (sageox/ox#1864).
-type withheldSessions struct {
-	names []string
-	// inspectErr means some session could not be inspected (one quarantined
-	// for source ownership review, say), so all of sessions/ is left out.
-	inspectErr error
-	// dirty lists the withheld paths with uncommitted Ledger changes.
-	dirty []string
+type porcelainEntry struct {
+	indexStatus    byte
+	workTreeStatus byte
+	path           string
 }
 
-func findWithheldSessions(ledgerPath string) withheldSessions {
-	handler := agentwork.NewSessionFinalizeHandler(slog.New(slog.DiscardHandler))
-	handler.SetProjectRoot(findGitRoot())
-	inspection, err := handler.Inspect(ledgerPath)
-	w := withheldSessions{inspectErr: err}
-	w.names = slices.Concat(inspection.Refused, inspection.Held, listUnpublishedCacheSessions(ledgerPath).Held)
-	slices.Sort(w.names)
-	w.names = slices.Compact(w.names)
-	if specs := w.sessionPathspecs(); len(specs) > 0 {
-		out, statusErr := exec.Command("git", append([]string{"-C", ledgerPath, "status", "--porcelain", "--untracked-files=normal", "--"}, specs...)...).Output()
-		if statusErr != nil {
-			w.dirty = []string{"sessions/"}
+// parsePorcelainZ parses `git status --porcelain -z` output into entries,
+// consuming the extra NUL-terminated source path on renames and copies.
+func parsePorcelainZ(data []byte) []porcelainEntry {
+	var out []porcelainEntry
+	for len(data) > 0 {
+		end := bytes.IndexByte(data, 0)
+		var rec []byte
+		if end < 0 {
+			rec = data
+			data = nil
+		} else {
+			rec = data[:end]
+			data = data[end+1:]
 		}
-		for line := range strings.Lines(string(out)) {
-			if len(line) > 3 {
-				w.dirty = append(w.dirty, strings.TrimSpace(line[3:]))
+		if len(rec) < 4 {
+			continue
+		}
+		x, y := rec[0], rec[1]
+		path := string(rec[3:])
+		if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
+			if next := bytes.IndexByte(data, 0); next >= 0 {
+				data = data[next+1:]
+			} else {
+				data = nil
 			}
 		}
+		out = append(out, porcelainEntry{indexStatus: x, workTreeStatus: y, path: path})
 	}
-	return w
+	return out
 }
 
-// sessionPathspecs matches the withheld sessions' Ledger files.
-func (w withheldSessions) sessionPathspecs() []string {
-	if w.inspectErr != nil {
-		return []string{":(top)sessions"}
+// ledgerSessionName extracts <name> from "sessions/<name>" or "sessions/<name>/...".
+func ledgerSessionName(path string) (string, bool) {
+	cleaned := strings.TrimSuffix(filepath.ToSlash(filepath.Clean(path)), "/")
+	rest, ok := strings.CutPrefix(cleaned, "sessions/")
+	if !ok || rest == "" {
+		return "", false
 	}
-	specs := make([]string, 0, len(w.names))
-	for _, name := range w.names {
-		specs = append(specs, ":(top,literal)sessions/"+name)
+	name, _, _ := strings.Cut(rest, "/")
+	if name == "" || name == "." || name == ".." {
+		return "", false
 	}
-	return specs
+	return name, true
 }
 
-// commitPathspec is allButPlansPathspec without the withheld sessions.
-func (w withheldSessions) commitPathspec() []string {
-	return w.without(allButPlansPathspec...)
-}
-
-// without is specs minus the withheld sessions.
-func (w withheldSessions) without(specs ...string) []string {
-	specs = slices.Clone(specs)
-	for _, spec := range w.sessionPathspecs() {
-		specs = append(specs, ":(exclude,"+strings.TrimPrefix(spec, ":("))
+// sessionWithheldReason reports why sessionName must not be published by
+// automatic doctor commits, or "" when it is eligible. It reads only local
+// cache markers (never the git-tracked sessions/ tree).
+func sessionWithheldReason(ledgerPath, sessionName string) string {
+	if session.IsHeldInLedger(ledgerPath, sessionName) {
+		return "held on this machine (run `ox session upload " + sessionName + "` to publish)"
 	}
-	return specs
-}
-
-func (w withheldSessions) pending() bool { return len(w.dirty) > 0 }
-
-// result reports the withheld sessions left uncommitted, after committed
-// (a message for what was committed, or "").
-func (w withheldSessions) result(committed string) checkResult {
-	return w.resultFor("Ledger clean workdir", committed)
-}
-
-func (w withheldSessions) resultFor(check, committed string) checkResult {
-	what := fmt.Sprintf("%d session(s) withheld from publication", len(w.names))
-	why := "Publication refused or held on this machine: " + strings.Join(w.names, ", ")
-	if w.inspectErr != nil {
-		what = "sessions/ (session inspection failed)"
-		why = fmt.Sprintf("inspect sessions: %v", w.inspectErr)
+	if agentwork.IsPublicationRefusedInLedger(ledgerPath, sessionName) {
+		return "publication refused by secret guard (remove the secret, then run `ox session upload " + sessionName + "` or delete the session)"
 	}
-	msg := "left out " + what
+	return ""
+}
+
+func isSessionWithheld(ledgerPath, sessionName string) bool {
+	return sessionWithheldReason(ledgerPath, sessionName) != ""
+}
+
+func doctorUnitPolicy(_ context.Context, repoPath, unit string) string {
+	name, ok := ledgerSessionName(unit)
+	if !ok {
+		return ""
+	}
+	return sessionWithheldReason(repoPath, name)
+}
+
+func withheldSessionsWarning(check, committed string, names []string) checkResult {
+	msg := fmt.Sprintf("left out %d session(s) withheld from publication", len(names))
 	if committed != "" {
 		msg = committed + "; " + msg
 	}
-	return WarningCheck(check, msg,
-		why+"\n       Run `ox agent doctor` to see why, then remove the secret, `ox session upload <name>`, or delete the session")
+	detail := "Publication refused or held on this machine: " + strings.Join(names, ", ") +
+		"\n       Run `ox agent doctor` to see why, then remove the secret, `ox session upload <name>`, or delete the session"
+	return WarningCheck(check, msg, detail)
+}
+
+// extraWithheld returns names in withheld that are not already reported in report.Held.
+func extraWithheld(report *gitutil.LedgerCommitReport, withheld []string) []string {
+	if len(withheld) == 0 {
+		return nil
+	}
+	inReport := make(map[string]bool, len(report.Held))
+	for _, h := range report.Held {
+		if name, ok := ledgerSessionName(h.Unit); ok {
+			inReport[name] = true
+		}
+	}
+	var extra []string
+	for _, name := range withheld {
+		if !inReport[name] {
+			extra = append(extra, name)
+		}
+	}
+	return extra
+}
+
+// ledgerDirtyWorkdirPaths lists non-withheld dirty paths to stage alongside
+// any withheld session names that have uncommitted files in the workdir.
+func ledgerDirtyWorkdirPaths(ledgerPath string) (stagePaths []string, withheldNames []string, err error) {
+	statusCmd := exec.Command("git", append([]string{"-C", ledgerPath, "status", "--porcelain", "-z", "--untracked-files=all", "--"}, allButPlansPathspec...)...)
+	output, err := statusCmd.Output()
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, entry := range parsePorcelainZ(output) {
+		if isUnmergedCode(entry.indexStatus, entry.workTreeStatus) {
+			continue
+		}
+		if name, ok := ledgerSessionName(entry.path); ok && isSessionWithheld(ledgerPath, name) {
+			withheldNames = append(withheldNames, name)
+			continue
+		}
+		if entry.workTreeStatus != ' ' {
+			stagePaths = append(stagePaths, entry.path)
+		}
+	}
+	slices.Sort(withheldNames)
+	withheldNames = slices.Compact(withheldNames)
+	return stagePaths, withheldNames, nil
 }
 
 // fixLedgerDirtyWorkdir stages and commits all changes in the ledger outside
 // data/plans/ (allButPlansPathspec) but those of withheld sessions.
 func fixLedgerDirtyWorkdir(ledgerPath string, fileCount int) checkResult {
-	return fixLedgerDirtyWorkdirWithheld(ledgerPath, fileCount, findWithheldSessions(ledgerPath))
-}
-
-func fixLedgerDirtyWorkdirWithheld(ledgerPath string, fileCount int, withheld withheldSessions) checkResult {
 	// Re-check for unmerged (U-state) paths immediately before staging.
 	// checkLedgerCleanWorkdir deliberately excludes U-state entries from the
 	// dirty count that triggers this fix — a lone conflict is
@@ -1273,13 +1319,27 @@ func fixLedgerDirtyWorkdirWithheld(ledgerPath string, fileCount int, withheld wi
 	// repair while the durable fix silently didn't land.
 	_, signErr := gitserver.DisableCommitSigning(ledgerPath)
 
-	// stage all changes but plans
+	// stage all changes but plans and withheld sessions via stdin pathspec (no ARG_MAX limit)
 	// --sparse: ledger repos use sparse-checkout
-	addCmd := exec.Command("git", append([]string{"-C", ledgerPath, "add", "--sparse", "-A", "--"}, withheld.commitPathspec()...)...)
-	if output, err := addCmd.CombinedOutput(); err != nil {
+	stagePaths, withheldUnstaged, err := ledgerDirtyWorkdirPaths(ledgerPath)
+	if err != nil {
 		return FailedCheck("Ledger clean workdir",
 			"staging failed",
-			fmt.Sprintf("git add error: %s", strings.TrimSpace(string(output))))
+			fmt.Sprintf("git status error: %v", err))
+	}
+	if len(stagePaths) > 0 {
+		var stdin bytes.Buffer
+		for _, p := range stagePaths {
+			stdin.WriteString(p)
+			stdin.WriteByte(0)
+		}
+		addCmd := exec.Command("git", "-C", ledgerPath, "--literal-pathspecs", "add", "--sparse", "-A", "--pathspec-from-file=-", "--pathspec-file-nul")
+		addCmd.Stdin = &stdin
+		if output, err := addCmd.CombinedOutput(); err != nil {
+			return FailedCheck("Ledger clean workdir",
+				"staging failed",
+				fmt.Sprintf("git add error: %s", strings.TrimSpace(string(output))))
+		}
 	}
 
 	// `add -A` swept in any hydrated session content; swap it back to its LFS pointer or
@@ -1324,15 +1384,35 @@ func fixLedgerDirtyWorkdirWithheld(ledgerPath string, fileCount int, withheld wi
 	// managed-git hardening (gpgsign off, non-interactive, cmd.Dir), runs its own
 	// snapshot scan, and refuses mid-rebase. It leaves data/plans/ out, so a plan
 	// file that was already staged stays staged.
-	committed, err := gitutil.CommitLedgerSnapshot(context.Background(), ledgerPath, "ox doctor: auto-commit ledger changes", withheld.commitPathspec()...)
+	//
+	// One unit that cannot be committed (a session refused or held on this
+	// machine, a guard-refused file, or an LFS pointer whose object is not known
+	// to be uploaded) is held back and named below; it never blocks the rest, and
+	// ox never makes a commit the remote would refuse.
+	report, err := commitDoctorLedger(context.Background(), ledgerPath,
+		"ox doctor: auto-commit ledger changes", allButPlansPathspec...)
 	if err != nil {
 		return FailedCheck("Ledger clean workdir",
 			"commit failed",
 			fmt.Sprintf("git commit error: %s", strings.TrimSpace(err.Error())))
 	}
+	if len(report.Held) > 0 {
+		msg := heldSummary(report)
+		detail := heldDetail(report, ledgerPath)
+		if extra := extraWithheld(report, withheldUnstaged); len(extra) > 0 {
+			r := withheldSessionsWarning("Ledger clean workdir", "", extra)
+			msg += "; " + r.message
+			detail += "\n       " + r.detail
+		}
+		if signErr != nil {
+			detail += fmt.Sprintf("\n       persist signing config: %v — rerun `ox doctor --fix` or set it manually: git -C %s config --local commit.gpgsign false", signErr, ledgerPath)
+		}
+		return WarningCheck("Ledger clean workdir", msg, detail)
+	}
+	committed := report.Committed
 	if !committed {
-		if withheld.pending() {
-			return withheld.result("")
+		if len(withheldUnstaged) > 0 {
+			return withheldSessionsWarning("Ledger clean workdir", "", withheldUnstaged)
 		}
 		// nothing to commit (race with session auto-stage) is fine.
 		return PassedCheck("Ledger clean workdir", "clean (already committed)")
@@ -1342,16 +1422,68 @@ func fixLedgerDirtyWorkdirWithheld(ledgerPath string, fileCount int, withheld wi
 	// commit while the persisted local config didn't take, so future non-ox
 	// commits in this ledger could still wedge.
 	if signErr != nil {
-		return WarningCheck("Ledger clean workdir",
-			fmt.Sprintf("committed %d file(s), but could not persist commit.gpgsign=false", fileCount),
-			fmt.Sprintf("persist signing config: %v — rerun `ox doctor --fix` or set it manually: git -C %s config --local commit.gpgsign false", signErr, ledgerPath))
+		msg := fmt.Sprintf("committed %d file(s), but could not persist commit.gpgsign=false", fileCount)
+		detail := fmt.Sprintf("persist signing config: %v — rerun `ox doctor --fix` or set it manually: git -C %s config --local commit.gpgsign false", signErr, ledgerPath)
+		if len(withheldUnstaged) > 0 {
+			r := withheldSessionsWarning("Ledger clean workdir", "", withheldUnstaged)
+			msg += "; " + r.message
+			detail += "\n       " + r.detail
+		}
+		return WarningCheck("Ledger clean workdir", msg, detail)
 	}
 
-	if withheld.pending() {
-		return withheld.result(fmt.Sprintf("committed %d file(s)", fileCount))
+	if len(withheldUnstaged) > 0 {
+		return withheldSessionsWarning("Ledger clean workdir", fmt.Sprintf("committed %d file(s)", fileCount), withheldUnstaged)
 	}
 	return PassedCheck("Ledger clean workdir",
 		fmt.Sprintf("committed %d file(s)", fileCount))
+}
+
+// ledgerPointerVerifier is how the automatic commit proves an LFS pointer's
+// object is uploaded; a variable so tests can supply a deterministic proof.
+var ledgerPointerVerifier = func() gitutil.PointerVerifier {
+	return lfs.NewPushableVerifier(endpoint.GetForProject(findGitRoot()))
+}
+
+// commitDoctorLedger is the one commit every doctor repair uses for what it
+// staged. A unit one repair holds stays staged, so any later repair in the same
+// run that committed the index through the strict path would publish it; every
+// repair holding through the same check (including refused/held sessions) is
+// what keeps it out of history.
+func commitDoctorLedger(ctx context.Context, ledgerPath, message string, pathspecs ...string) (*gitutil.LedgerCommitReport, error) {
+	report, err := gitutil.CommitLedgerSnapshotHoldingWithPolicy(ctx, ledgerPath, message, ledgerPointerVerifier(), doctorUnitPolicy, pathspecs...)
+	if err == nil {
+		slog.Info("doctor.ledger_commit", "message", message, "offered", report.Offered, "committed", report.Included, "held", len(report.Held), "created_commit", report.Committed)
+	}
+	return report, err
+}
+
+// heldWarning reports a repair that did its job while units stayed held.
+func heldWarning(name, done string, report *gitutil.LedgerCommitReport, ledgerPath string) checkResult {
+	return WarningCheck(name, done+"; "+heldSummary(report), heldDetail(report, ledgerPath))
+}
+
+func heldSummary(report *gitutil.LedgerCommitReport) string {
+	return fmt.Sprintf("committed %d of %d unit(s); %d held back (not committed): %s",
+		report.Included, report.Offered, len(report.Held), heldNames(report))
+}
+
+func heldNames(report *gitutil.LedgerCommitReport) string {
+	names := make([]string, 0, len(report.Held))
+	for _, held := range report.Held {
+		names = append(names, held.Unit)
+	}
+	return strings.Join(names, ", ")
+}
+
+func heldDetail(report *gitutil.LedgerCommitReport, ledgerPath string) string {
+	var b strings.Builder
+	for _, held := range report.Held {
+		fmt.Fprintf(&b, "%s (%d file(s)): %s\n       ", held.Unit, held.Files, held.Reason)
+	}
+	fmt.Fprintf(&b, "held units stay staged in %s; the rest of the ledger was committed and can push.\n       "+
+		"Fix the file each names by hand and `git add` it (or let a pending upload finish), then rerun `ox doctor --fix`", ledgerPath)
+	return b.String()
 }
 
 // checkLedgerCacheTracked detects .sageox/cache/ files that are tracked by git in the ledger.
@@ -1384,9 +1516,13 @@ func checkLedgerCacheTracked(fix bool) checkResult {
 	gitserver.EnsureGitignoreBeforeCommit(ledgerPath)
 
 	// commit the untracking, and never a plan file someone already staged
-	if _, err := commitLedgerSnapshot(context.Background(), ledgerPath, "chore: untrack local-only cache files"); err != nil {
+	report, err := commitDoctorLedger(context.Background(), ledgerPath, "chore: untrack local-only cache files", allButPlansPathspec...)
+	if err != nil {
 		return FailedCheck(name, "commit failed after untracking",
 			fmt.Sprintf("git commit error: %s", strings.TrimSpace(err.Error())))
+	}
+	if len(report.Held) > 0 {
+		return heldWarning(name, "untracked cache files from ledger", report, ledgerPath)
 	}
 
 	return PassedCheck(name, "untracked cache files from ledger")
@@ -1408,7 +1544,7 @@ func checkLedgerRejTracked(fix bool) checkResult {
 		return SkippedCheck(name, "ledger not a git repo", "")
 	}
 
-	tracked, err := gitserver.RejFilesTracked(ledgerPath)
+	tracked, err := rejFilesTrackedOrCommitted(ledgerPath)
 	if err != nil {
 		return FailedCheck(name, ".rej detection failed",
 			fmt.Sprintf("could not check tracked .rej files: %v", err))
@@ -1447,14 +1583,20 @@ func checkLedgerRejTracked(fix bool) checkResult {
 		return nil
 	})
 
-	// stage the untrack + the updated .gitignore, and never a plan file
-	addCmd := exec.Command("git", append([]string{"-C", ledgerPath, "add", "--sparse", "-A", "--"}, allButPlansPathspec...)...)
-	if out, err := addCmd.CombinedOutput(); err != nil {
-		return FailedCheck(name, "staging failed",
-			fmt.Sprintf("git add error: %s", strings.TrimSpace(string(out))))
+	// stage only .gitignore (EnsureGitignoreBeforeCommit already ran git rm --cached *.rej);
+	// never sweep unrelated or withheld session files into the index
+	if _, statErr := os.Stat(filepath.Join(ledgerPath, ".gitignore")); statErr == nil {
+		addCmd := exec.Command("git", "-C", ledgerPath, "add", "--sparse", "--", ".gitignore")
+		if out, err := addCmd.CombinedOutput(); err != nil {
+			return FailedCheck(name, "staging failed",
+				fmt.Sprintf("git add error: %s", strings.TrimSpace(string(out))))
+		}
 	}
 
-	if _, err := commitLedgerSnapshot(context.Background(), ledgerPath, "chore: untrack and ignore .rej patch-reject artifacts"); err != nil {
+	// commit only the untrack and its ignore rule: a .rej inside a session whose
+	// other staged changes are held must still leave history
+	report, err := commitDoctorLedger(context.Background(), ledgerPath, "chore: untrack and ignore .rej patch-reject artifacts", "*.rej", ".gitignore")
+	if err != nil {
 		return FailedCheck(name, "commit failed after untracking",
 			fmt.Sprintf("git commit error: %s", strings.TrimSpace(err.Error())))
 	}
@@ -1463,7 +1605,7 @@ func checkLedgerRejTracked(fix bool) checkResult {
 	// deletion walk, and the commit all tolerate individual failures, so a
 	// tracked .rej could survive every step. Without this guard `ox doctor
 	// --fix` would report a clean repair while the artifacts remain in history.
-	stillTracked, err := gitserver.RejFilesTracked(ledgerPath)
+	stillTracked, err := rejFilesTrackedOrCommitted(ledgerPath)
 	if err != nil {
 		return FailedCheck(name, ".rej verification failed",
 			fmt.Sprintf("could not re-check tracked .rej files after commit: %v", err))
@@ -1472,8 +1614,33 @@ func checkLedgerRejTracked(fix bool) checkResult {
 		return FailedCheck(name, "fix incomplete",
 			".rej files are still tracked after untrack and commit")
 	}
+	if len(report.Held) > 0 {
+		return heldWarning(name, "untracked .rej files from ledger", report, ledgerPath)
+	}
 
 	return PassedCheck(name, "untracked .rej files from ledger")
+}
+
+// rejFilesTrackedOrCommitted reports a .rej in the index or in HEAD. The index
+// alone misses one whose deletion is staged but was never committed, which
+// would let doctor report a clean ledger while history still carries it.
+func rejFilesTrackedOrCommitted(ledgerPath string) (bool, error) {
+	if tracked, err := gitserver.RejFilesTracked(ledgerPath); err != nil || tracked {
+		return tracked, err
+	}
+	out, err := exec.Command("git", "-C", ledgerPath, "ls-tree", "-r", "--name-only", "-z", "HEAD").Output()
+	if err != nil {
+		if exec.Command("git", "-C", ledgerPath, "rev-parse", "--verify", "--quiet", "HEAD").Run() != nil {
+			return false, nil // no commit yet, so nothing committed
+		}
+		return false, fmt.Errorf("git ls-tree HEAD: %w", err)
+	}
+	for _, path := range strings.Split(string(out), "\x00") {
+		if strings.HasSuffix(path, ".rej") {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // checkLedgerURLAPIMatch compares the local ledger's git remote URL path against

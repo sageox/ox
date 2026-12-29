@@ -236,7 +236,7 @@ func wrappedCommand(ctx context.Context, argv []string) *exec.Cmd {
 
 // unwrappedDrainGrace is how long ox keeps forwarding output after a command
 // run without a row has exited.
-const unwrappedDrainGrace = time.Second
+var unwrappedDrainGrace = time.Second
 
 // runUnwrapped runs the command with no row to hold (no terminal on one end,
 // or a terminal too short) and returns its exit code.

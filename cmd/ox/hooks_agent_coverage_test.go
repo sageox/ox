@@ -28,6 +28,8 @@ func TestGetAgent_CaseInsensitive(t *testing.T) {
 		{"pi", "Pi", false},
 		{"OMP", "OMP", false},
 		{"omp", "OMP", false},
+		{"Antigravity", "Antigravity", false},
+		{"antigravity", "Antigravity", false},
 		{"nonexistent", "", true},
 		{"", "", true},
 	}
@@ -49,7 +51,7 @@ func TestGetAgent_CaseInsensitive(t *testing.T) {
 func TestAgentRegistry_AllRegistered(t *testing.T) {
 	t.Parallel()
 
-	expectedNames := []string{"Claude", "OpenCode", "Gemini", "Codex", "Amp", "Pi", "OMP"}
+	expectedNames := []string{"Claude", "OpenCode", "Gemini", "Codex", "Amp", "Pi", "OMP", "Antigravity"}
 	assert.Len(t, AgentRegistry, len(expectedNames))
 
 	for _, name := range expectedNames {
@@ -84,6 +86,7 @@ func TestAgentNames(t *testing.T) {
 		{&CodexAgent{}, "Codex"},
 		{&PiAgent{}, "Pi"},
 		{&OMPAgent{}, "OMP"},
+		{&AntigravityAgent{}, "Antigravity"},
 	}
 
 	for _, tt := range tests {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -459,6 +460,49 @@ func (d *Daemon) Start() error {
 
 	d.logger.Info("daemon starting", "ledger", d.config.LedgerPath, "version", Version())
 
+	// register in daemon registry for multi-daemon support
+	// use ProjectRoot (the actual workspace), not LedgerPath
+	// NOTE: must happen BEFORE StabilizeCWD() which changes cwd to $HOME
+	workspacePath := d.config.ProjectRoot
+	if workspacePath == "" {
+		d.logger.Warn("daemon config missing ProjectRoot, falling back to cwd")
+		workspacePath, _ = os.Getwd()
+	}
+	// cache for later use (after StabilizeCWD, os.Getwd returns $HOME)
+	d.cachedWorkspacePath = workspacePath
+
+	// Self-heal "init was reverted from git" before we cache the workspace ID.
+	// If .sageox/config.json is missing but the surviving local state still
+	// encodes a repo_id (config.local.toml ledger path or .repo_<uuid> marker),
+	// write it back so RegisterDaemon → CurrentWorkspaceID picks the
+	// repo-id-derived workspace_id the CLI will also compute. Without this,
+	// the daemon registers under a path-hash workspace_id the CLI provably
+	// cannot recompute, and every IPC call sees "daemon unavailable".
+	if backfilled, err := config.BackfillProjectConfigFromLocalState(workspacePath); err != nil {
+		d.logger.Warn("config.json backfill failed", "error", err, "workspace", workspacePath)
+	} else if backfilled {
+		d.logger.Info("recovered .sageox/config.json from local state",
+			"workspace", workspacePath,
+			"reason", "init artifacts likely reverted from git")
+	}
+
+	// Prove, then claim (sageox/ox#2081). The registry entry, PID file and
+	// socket path are how a running daemon learns it was replaced, so a daemon
+	// that cannot serve must touch none of them. One spawned inside an AI
+	// coworker's sandbox registered first, then could neither bind nor write
+	// the Ledger, and the healthy daemon shut down as "superseded".
+	listener, err := d.proveCanServe()
+	if err != nil {
+		d.logger.Error("daemon cannot serve this workspace from here, exiting without claiming it",
+			"workspace", workspacePath, "ledger", d.config.LedgerPath, "error", err)
+		d.mu.Lock()
+		d.running = false
+		cancel := d.cancel
+		d.mu.Unlock()
+		cancel()
+		return fmt.Errorf("daemon cannot serve workspace %s: %w", workspacePath, err)
+	}
+
 	// Memory footprint: CodeDB indexing is allocation-heavy (tree-sitter parsing
 	// churns multiple GB). At the default GOGC=100 the heap grows to ~2x live
 	// before a collection, which roughly doubled the daemon's RSS high-water
@@ -488,32 +532,6 @@ func (d *Daemon) Start() error {
 		d.logger.Warn("failed to write pid file", "error", err)
 	}
 
-	// register in daemon registry for multi-daemon support
-	// use ProjectRoot (the actual workspace), not LedgerPath
-	// NOTE: must happen BEFORE StabilizeCWD() which changes cwd to $HOME
-	workspacePath := d.config.ProjectRoot
-	if workspacePath == "" {
-		d.logger.Warn("daemon config missing ProjectRoot, falling back to cwd")
-		workspacePath, _ = os.Getwd()
-	}
-	// cache for later use (after StabilizeCWD, os.Getwd returns $HOME)
-	d.cachedWorkspacePath = workspacePath
-
-	// Self-heal "init was reverted from git" before we cache the workspace ID.
-	// If .sageox/config.json is missing but the surviving local state still
-	// encodes a repo_id (config.local.toml ledger path or .repo_<uuid> marker),
-	// write it back so RegisterDaemon → CurrentWorkspaceID picks the
-	// repo-id-derived workspace_id the CLI will also compute. Without this,
-	// the daemon registers under a path-hash workspace_id the CLI provably
-	// cannot recompute, and every IPC call sees "daemon unavailable".
-	if backfilled, err := config.BackfillProjectConfigFromLocalState(workspacePath); err != nil {
-		d.logger.Warn("config.json backfill failed", "error", err, "workspace", workspacePath)
-	} else if backfilled {
-		d.logger.Info("recovered .sageox/config.json from local state",
-			"workspace", workspacePath,
-			"reason", "init artifacts likely reverted from git")
-	}
-
 	if err := RegisterDaemon(workspacePath, Version()); err != nil {
 		d.logger.Warn("failed to register daemon", "error", err)
 	}
@@ -528,6 +546,7 @@ func (d *Daemon) Start() error {
 	// initialized below, so all methods guard against nil receivers.
 	d.service = &daemonServiceImpl{d}
 	d.server = NewServerWithService(d.logger, d.service)
+	d.server.adoptListener(listener)
 
 	setupDuration := d.initComponents()
 
@@ -1098,15 +1117,29 @@ const startupStuckThreshold = 3 * time.Minute
 // repo_id to handle workspace ID drift between binary versions (e.g., when the
 // workspace ID computation changes but an older daemon is still running).
 func resolveSocketPath() string {
-	sock := SocketPath()
+	return resolveSocketPathForRepo("")
+}
+
+// resolveSocketPathForRepo returns the socket path for repoRoot's running
+// daemon. When repoRoot is empty it falls back to the current working directory
+// (and config.FindProjectRoot), preserving resolveSocketPath's behavior.
+func resolveSocketPathForRepo(repoRoot string) string {
+	var sock, dir string
+	if repoRoot != "" {
+		sock = SocketPathForWorkspace(RepoBasedWorkspaceID(repoRoot))
+		dir = repoRoot
+	} else {
+		sock = SocketPath()
+	}
 	if _, err := os.Stat(sock); err == nil {
-		return sock // fast path: current workspace socket exists
+		return sock // fast path: workspace socket exists
 	}
 
-	// Socket missing for current workspace ID — check registry for a daemon
+	// Socket missing for workspace ID — check registry for a daemon
 	// registered under the same repo_id with a different workspace ID.
-	// Use config.FindProjectRoot() so subdirectory invocations find the config.
-	dir := config.FindProjectRoot()
+	if dir == "" {
+		dir = config.FindProjectRoot()
+	}
 	if dir == "" {
 		return sock
 	}
@@ -1114,7 +1147,7 @@ func resolveSocketPath() string {
 	if info := FindDaemonForRepo(repoID); info != nil {
 		if _, err := os.Stat(info.SocketPath); err == nil {
 			slog.Debug("resolved daemon via registry fallback",
-				"computed_workspace", CurrentWorkspaceID(),
+				"workspace_dir", dir,
 				"registry_workspace", info.WorkspaceID,
 				"repo_id", repoID)
 			return info.SocketPath
@@ -1142,9 +1175,12 @@ func pidForSocket(socketPath string) int {
 // This is the canonical way to check daemon status — prefer it over
 // the boolean helpers IsRunning/IsStarting, which are thin wrappers.
 func GetState() DaemonState {
+	return getState(resolveSocketPath(), PidPath())
+}
+
+func getState(socketPath, pidPath string) DaemonState {
 	// IPC ping is the authoritative check for a fully-running daemon.
 	// Uses resolveSocketPath to handle workspace ID drift across binary versions.
-	socketPath := resolveSocketPath()
 	client := &Client{socketPath: socketPath, timeout: 2 * time.Second}
 	if client.Ping() == nil {
 		return DaemonStateRunning
@@ -1156,20 +1192,21 @@ func GetState() DaemonState {
 	// Cross-check with the registry: a stale socket from an ungraceful exit is NOT running.
 	if _, err := os.Stat(socketPath); err == nil {
 		if pid := pidForSocket(socketPath); pid > 0 {
-			if proc, pErr := os.FindProcess(pid); pErr == nil {
-				if proc.Signal(syscall.Signal(0)) == nil {
-					return DaemonStateRunning
-				}
-				// Registry positively identified a dead owner — safe to remove stale socket.
-				_ = os.Remove(socketPath)
+			// processAlive reads EPERM as alive: a sandboxed caller may not
+			// signal the daemon, and calling that "dead" deleted a healthy
+			// daemon's socket (sageox/ox#2081).
+			if processAlive(pid) {
+				return DaemonStateRunning
 			}
+			// Registry positively identified a dead owner — safe to remove stale socket.
+			_ = os.Remove(socketPath)
 		}
 		// pid == 0 means registry entry missing or unreadable — don't remove the socket
 		// since we can't confirm the owner is gone; treat as unknown state.
 	}
 
 	// No socket — check whether a process is alive via PID file.
-	data, err := os.ReadFile(PidPath())
+	data, err := os.ReadFile(pidPath)
 	if err != nil {
 		return DaemonStateStopped
 	}
@@ -1177,17 +1214,13 @@ func GetState() DaemonState {
 	if _, err := fmt.Sscanf(string(data), "%d", &pid); err != nil {
 		return DaemonStateStopped
 	}
-	proc, err := os.FindProcess(pid)
-	if err != nil {
-		return DaemonStateStopped
-	}
-	if proc.Signal(syscall.Signal(0)) != nil {
+	if !processAlive(pid) {
 		return DaemonStateStopped // process is dead
 	}
 
 	// Process is alive but no socket yet (still initializing).
 	// Use PID file mtime to distinguish legitimate startup from stuck.
-	if info, err := os.Stat(PidPath()); err == nil {
+	if info, err := os.Stat(pidPath); err == nil {
 		if time.Since(info.ModTime()) > startupStuckThreshold {
 			return DaemonStateStuck
 		}
@@ -2388,63 +2421,71 @@ func decodeMurmurPayload(payload MurmurPayload) (ledger.MurmurFile, error) {
 	return mf, nil
 }
 
-// PublishMurmur writes the murmur file to disk and commits it asynchronously.
-// The CLI passes the full MurmurFile JSON so no temp file is needed on the CLI side.
-// Runs in a goroutine so the IPC handler returns immediately.
+// PublishMurmur queues a murmur and drains the queue in the background. The
+// file watcher calls it in process; any same-UID IPC peer can reach it too.
+// Queueing first means a failed commit is retried by the next drain and a
+// delete finds the note in the queue it already cleans up.
 func (s *daemonServiceImpl) PublishMurmur(payload MurmurPayload) {
-	// Trust boundary: any same-UID IPC peer can call this. Validate TargetDir
-	// against the workspace registry allow-list and ensure RelPath cannot escape
-	// the workspace via traversal. Internal callers (file_change_source) pass
-	// the canonical ledger path and a well-formed RelPath, so they pass naturally.
+	if err := s.queueMurmur(payload); err != nil {
+		s.d.logger.Warn("murmur publish failed", "error", err, "rel_path", payload.RelPath)
+		return
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if err := s.commitMurmur(ctx, payload); err != nil {
-			s.d.logger.Warn("murmur publish failed", "error", err, "rel_path", payload.RelPath)
-		}
+		s.d.scheduler.drainMurmurOutbox(ctx)
 	}()
 }
 
-// commitMurmur validates, writes, git-adds and git-commits a single murmur
-// synchronously. Shared by the IPC fast path (PublishMurmur, in a goroutine) and
-// the outbox drain, which needs the synchronous form so it only removes a queued
-// file after a confirmed commit. Returns an error instead of logging so callers
-// choose how to react.
-func (s *daemonServiceImpl) commitMurmur(ctx context.Context, payload MurmurPayload) error {
-	// Trust boundary: any same-UID IPC peer can call PublishMurmur. Validate
-	// TargetDir against the workspace registry allow-list and ensure RelPath
-	// cannot escape the workspace via traversal.
+// queueMurmur validates a published murmur and writes it to the outbox.
+// Invalid or untrusted payloads return errMurmurRejected and are never queued.
+func (s *daemonServiceImpl) queueMurmur(payload MurmurPayload) error {
+	// Trust boundary: validate TargetDir against the workspace registry
+	// allow-list and ensure RelPath cannot escape the workspace via traversal.
 	if !s.isAllowedWorkspaceTarget(payload.TargetDir) {
-		return fmt.Errorf("target_dir not in workspace registry: %s", payload.TargetDir)
+		return fmt.Errorf("%w: target_dir not in workspace registry: %s", errMurmurRejected, payload.TargetDir)
 	}
 	if err := validateMurmurRelPath(payload.TargetDir, payload.RelPath); err != nil {
-		return fmt.Errorf("rel_path validation failed: %w", err)
+		return fmt.Errorf("%w: rel_path validation failed: %w", errMurmurRejected, err)
 	}
-	if err := writeAndCommitMurmur(ctx, payload.TargetDir, payload); err != nil {
-		if errors.Is(err, errMurmurWorkspaceBusy) {
-			// IPC already acknowledged the publish. Use the existing cache
-			// fallback so a concurrent checkout swap cannot discard the entry.
-			return writeOutboxMurmur(murmurOutboxCacheDir(murmurOutboxTarget(payload.TargetDir)), payload)
-		}
-		return err
+	if _, err := decodeMurmurPayload(payload); err != nil {
+		return fmt.Errorf("%w: %w", errMurmurRejected, err)
 	}
-	s.d.logger.Debug("murmur written and committed", "rel_path", payload.RelPath)
-	return nil
+	// While GC is swapping the checkout, a note written into its .git could be
+	// left behind in the old clone, so use the pending queue instead. Use it
+	// too when the lock cannot be taken at all: the file watcher has already
+	// cleared its batch, so an error here would lose the note.
+	lockPath := filepath.Clean(payload.TargetDir) + ".gc-lock"
+	lock, err := acquireGCLock(lockPath)
+	if err != nil {
+		return WritePendingOutboxMurmur(payload.TargetDir, payload)
+	}
+	defer releaseGCLock(lock, lockPath)
+	return WriteOutboxMurmur(payload.TargetDir, payload)
 }
 
 var errMurmurWorkspaceBusy = errors.New("murmur workspace is locked for GC or another murmur commit")
 
+// errMurmurRejected marks a payload that failed validation before any write.
+// Such payloads are dropped, never queued for retry.
+var errMurmurRejected = errors.New("murmur payload rejected")
+
+// errMurmurDequeued means the queued note was deleted before the drain wrote it.
+var errMurmurDequeued = errors.New("queued murmur was deleted")
+
 // writeAndCommitMurmur writes the murmur file to disk (the daemon owns all I/O)
 // and commits it, scoped to the murmur's own path. The caller MUST have already
 // validated targetDir and payload.RelPath. Shared by the IPC path and the
-// outbox drain.
+// outbox drain. queued is the drained outbox entry, or "" for a note that was
+// never queued; a missing entry means `ox murmur delete` removed the note, and
+// it returns errMurmurDequeued without writing anything.
 //
 // The commit is scoped to payload.RelPath, not the whole data/murmurs/ tree: a
 // neighbor's valid but unrelated staged edit under that directory must not
 // ride along into this murmur's commit.
-func writeAndCommitMurmur(ctx context.Context, targetDir string, payload MurmurPayload) error {
+func writeAndCommitMurmur(ctx context.Context, targetDir string, payload MurmurPayload, queued string) error {
 	if _, err := decodeMurmurPayload(payload); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errMurmurRejected, err)
 	}
 
 	// Exclude GC from before it captures local state until it finishes the
@@ -2464,6 +2505,16 @@ func writeAndCommitMurmur(ctx context.Context, targetDir string, payload MurmurP
 		summary = summary[:50] + "..."
 	}
 	return gitutil.WithRepoLock(ctx, targetDir, func() error {
+		if queued != "" {
+			if _, err := os.Lstat(queued); errors.Is(err, fs.ErrNotExist) {
+				return errMurmurDequeued
+			}
+		}
+		// The commit refuses mid-rebase too, but by then the note is staged,
+		// and staging during a paused rebase can resolve its conflict.
+		if err := gitutil.IsSafeForGitOps(targetDir); err != nil {
+			return fmt.Errorf("murmur write: %w", err)
+		}
 		if err := ledger.WriteMurmurRaw(targetDir, payload.RelPath, payload.MurmurJSON); err != nil {
 			return fmt.Errorf("write murmur: %w", err)
 		}
@@ -2475,6 +2526,19 @@ func writeAndCommitMurmur(ctx context.Context, targetDir string, payload MurmurP
 		}
 		return nil
 	})
+}
+
+// MurmurQueued publishes the notes the CLI queued without waiting for the
+// next sync tick. A note that cannot be committed yet stays queued.
+func (s *daemonServiceImpl) MurmurQueued() {
+	if s.d.scheduler == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(s.d.ctx, 30*time.Second)
+		defer cancel()
+		s.d.scheduler.PublishQueuedMurmurs(ctx)
+	}()
 }
 
 func (s *daemonServiceImpl) PauseMurmuring(agentID string) {

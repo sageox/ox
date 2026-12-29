@@ -194,7 +194,13 @@ func processSession(projectRoot string, state *session.RecordingState) (*process
 		return nil, fmt.Errorf("decide entries: %w", err)
 	}
 	for _, entry := range entries {
-		write := func() error { return rawWriter.WriteRaw(rawEntryMap(entry)) }
+		// another project's turn is passed over here as live capture passes
+		// it; nothing below reads the turns again, so what was written needs
+		// no tally beyond the writer's count
+		write := func() error {
+			_, err := rawWriter.WriteReplayed(entry, rawEntryMap(entry))
+			return err
+		}
 		if entry.Type == session.EntryTypeTitle {
 			write = func() error { return rawWriter.WriteTitle(entry) }
 		}

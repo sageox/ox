@@ -20,12 +20,17 @@ import (
 // it commits. It returns what the tests need to replace the transcript.
 func pinnedOwedTail(t *testing.T, adapter *tailAdapter) (ledgerPath, recPath, rawPath, transcript string, at func(int) time.Time) {
 	t.Helper()
-	ledgerPath, recPath, rawPath, transcript = owedTailRecording(t, "codex", adapter, false)
+	return pinnedOwedTailOf(t, "codex", adapter)
+}
+
+func pinnedOwedTailOf(t *testing.T, adapterName string, adapter *tailAdapter) (ledgerPath, recPath, rawPath, transcript string, at func(int) time.Time) {
+	t.Helper()
+	ledgerPath, recPath, rawPath, transcript = owedTailRecording(t, adapterName, adapter, false)
 	state, err := session.ReadRecordingStateFile(filepath.Dir(recPath))
 	require.NoError(t, err)
 	at = func(i int) time.Time { return state.StartedAt.Add(time.Duration(i) * time.Minute) }
 	var raw bytes.Buffer
-	raw.WriteString(`{"_meta":{"agent_type":"codex"}}` + "\n")
+	fmt.Fprintf(&raw, "{\"_meta\":{\"agent_type\":%q}}\n", adapterName)
 	for i := 1; i <= 5; i++ {
 		fmt.Fprintf(&raw, "{\"type\":\"user\",\"content\":\"turn %d\",\"seq\":%d,\"ts\":%q}\n", i, i-1, at(i).Format(time.RFC3339Nano))
 	}
@@ -59,14 +64,16 @@ func TestRecoveryReconcilesATranscriptReplacedUnderItsCursor(t *testing.T) {
 	for name, replace := range map[string]func(t *testing.T, transcript string) int64{
 		"the first record lengthened": func(t *testing.T, transcript string) int64 {
 			data := mustReadFile(t, transcript)
-			lines := strings.SplitAfterN(string(data), "\n", 2)
-			longer := strings.Replace(lines[0], `"content":"turn 1"`, `"content":"turn 1","padding":"`+strings.Repeat("x", 250)+`"`, 1) + lines[1]
+			longer := strings.Replace(string(data), `"content":"turn 1"`, `"content":"turn 1","padding":"`+strings.Repeat("x", 250)+`"`, 1)
 			require.NoError(t, os.WriteFile(transcript, []byte(longer), 0o600))
 			return int64(len(longer))
 		},
 		"the file shorter than the cursor": func(t *testing.T, transcript string) int64 {
-			require.NoError(t, os.WriteFile(transcript, []byte("{\"compacted\":true}\n"), 0o600))
-			return 19
+			data := mustReadFile(t, transcript)
+			lines := strings.SplitAfterN(string(data), "\n", 2)
+			compacted := lines[0] + "{\"compacted\":true}\n"
+			require.NoError(t, os.WriteFile(transcript, []byte(compacted), 0o600))
+			return int64(len(compacted))
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -127,7 +134,9 @@ func TestRecoveryChecksTheCursorOfATailedRecording(t *testing.T) {
 	t.Run("a shorter file with no mark is read from the cursor as before", func(t *testing.T) {
 		adapter := &tailAdapter{}
 		ledgerPath, _, _, transcript, _ := tail(t, adapter, false)
-		require.NoError(t, os.WriteFile(transcript, []byte("{\"compacted\":true}\n"), 0o600))
+		data := mustReadFile(t, transcript)
+		lines := strings.SplitAfterN(string(data), "\n", 2)
+		require.NoError(t, os.WriteFile(transcript, []byte(lines[0]+"{\"compacted\":true}\n"), 0o600))
 		cursor := adapter.want
 
 		NewSessionFinalizeHandlerForTest(nil).DetectOrphanedForAgent(ledgerPath, "OxOwedTail", 0)

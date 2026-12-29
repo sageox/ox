@@ -486,3 +486,27 @@ func TestImportBrowserCancellationStopsAnActivePreview(t *testing.T) {
 		t.Fatal("HTTP request remained active after the reader shut down")
 	}
 }
+
+func TestIsImportBrowserJSONContentType(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		ct   string
+		want bool
+	}{
+		{"plain", "application/json", true},
+		{"utf-8 charset", "application/json; charset=utf-8", true},
+		{"uppercase quoted charset with trailing semicolon", `APPLICATION/JSON; ; CHARSET="UTF-8";`, true},
+		{"empty", "", false},
+		{"non-json", "text/plain", false},
+		{"rfc2231 continuations", "application/json; a*0=1; a*1=2", false},
+		{"unknown param", "application/json; foo=bar", false},
+		{"non-utf8 charset", "application/json; charset=latin1", false},
+		{"oversized", "application/json; charset=utf-8" + strings.Repeat("; a=b", 40), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, isImportBrowserJSONContentType(tc.ct))
+		})
+	}
+}

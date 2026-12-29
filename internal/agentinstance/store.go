@@ -216,6 +216,63 @@ func (s *Store) Add(inst *Instance) error {
 	return nil
 }
 
+// AddOrReprime registers inst unless the store already holds its agent_id,
+// in one step under the store lock. When it does, that instance's prime count
+// goes up and it is returned with existed true, so primes of one AI coworker
+// that run at the same time register it once and share its server session
+// (sageox/ox#2247).
+func (s *Store) AddOrReprime(inst *Instance) (*Instance, bool, error) {
+	if inst == nil {
+		return nil, false, fmt.Errorf("instance cannot be nil")
+	}
+	if inst.AgentID == "" {
+		return nil, false, fmt.Errorf("agent_id cannot be empty")
+	}
+	if inst.ServerSessionID == "" {
+		return nil, false, fmt.Errorf("server_session_id cannot be empty")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	lock := flock.New(s.instancesPath + ".lock")
+	ctx, cancel := getLockContext()
+	defer cancel()
+
+	locked, err := lock.TryLockContext(ctx, 100*time.Millisecond)
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to acquire lock: %w", err)
+	}
+	if !locked {
+		return nil, false, fmt.Errorf("could not acquire file lock within timeout")
+	}
+	defer lock.Unlock()
+
+	instances, _, _, err := s.readInstancesNoLock()
+	if err != nil {
+		return nil, false, err
+	}
+	for i := len(instances) - 1; i >= 0; i-- {
+		if instances[i].AgentID == inst.AgentID {
+			instances[i].PrimeCallCount++
+			if err := s.rewriteInstances(instances); err != nil {
+				return nil, false, err
+			}
+			return instances[i], true, nil
+		}
+	}
+
+	f, err := os.OpenFile(s.instancesPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to open instances file: %w", err)
+	}
+	defer f.Close()
+	if err := json.NewEncoder(f).Encode(inst); err != nil {
+		return nil, false, fmt.Errorf("failed to encode instance: %w", err)
+	}
+	return inst, false, nil
+}
+
 // Update modifies an existing instance in the store.
 // Rewrites the file with the updated instance data.
 // Returns error if instance not found.
@@ -528,32 +585,29 @@ func (s *Store) scanInstancesNoLock(visit func(*Instance)) ([]*Instance, int, in
 
 // rewriteInstances atomically rewrites the instances file with the given instances
 func (s *Store) rewriteInstances(instances []*Instance) error {
-	tempPath := s.instancesPath + ".tmp"
-
-	f, err := os.Create(tempPath)
+	f, err := os.CreateTemp(filepath.Dir(s.instancesPath), ".agent-instances-*")
 	if err != nil {
 		return fmt.Errorf("failed to create temp file: %w", err)
 	}
+	tempPath := f.Name()
+	defer os.Remove(tempPath)
 
 	encoder := json.NewEncoder(f)
 	for _, inst := range instances {
 		if err := encoder.Encode(inst); err != nil {
 			f.Close()
-			os.Remove(tempPath)
 			return fmt.Errorf("failed to encode instance: %w", err)
 		}
 	}
 
 	if err := f.Sync(); err != nil {
 		f.Close()
-		os.Remove(tempPath)
 		return fmt.Errorf("failed to sync temp file: %w", err)
 	}
 
 	f.Close()
 
 	if err := os.Rename(tempPath, s.instancesPath); err != nil {
-		os.Remove(tempPath)
 		return fmt.Errorf("failed to replace instances file: %w", err)
 	}
 

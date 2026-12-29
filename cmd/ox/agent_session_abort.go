@@ -116,6 +116,8 @@ func runAgentSessionAbortActive(inst *agentinstance.Instance, cmd *cobra.Command
 		undoAbortRecord()
 		return fmt.Errorf("failed to clear recording state: %w", err)
 	}
+	// an abort is asked for; the next prompt must not call it a silent stop
+	session.ClearRecordingLive(projectRoot, inst.AgentID)
 
 	// remove entire session cache folder (raw.jsonl, plan.md, the live spool and
 	// stream state, etc.); the live delete above is already safe (C10)
@@ -239,13 +241,13 @@ func runAgentSessionAbortByName(inst *agentinstance.Instance, cmd *cobra.Command
 	// capture the ses_ ID before the folder is destroyed so the server-side
 	// /c/ page can flip from "in progress" to "discarded": recording state
 	// first, raw-header carrier as fallback
-	abortedSessionID := ""
+	abortedSessionID, abortedAgentID := "", ""
 	recPath := filepath.Join(sessionPath, ".recording.json")
 	abortedEverRegistered := everRegisteredFromRecording(recPath)
 	if data, err := os.ReadFile(recPath); err == nil {
 		var rs session.RecordingState
 		if json.Unmarshal(data, &rs) == nil {
-			abortedSessionID = rs.SessionID
+			abortedSessionID, abortedAgentID = rs.SessionID, rs.AgentID
 		}
 	}
 	if abortedSessionID == "" {
@@ -278,6 +280,9 @@ func runAgentSessionAbortByName(inst *agentinstance.Instance, cmd *cobra.Command
 		return fmt.Errorf("failed to remove session data at %s: %w", sessionPath, err)
 	}
 
+	// discarded on purpose: its owner's next prompt must not report it as
+	// stopped by nobody
+	session.ClearRecordingLiveFor(projectRoot, abortedAgentID, abortedSessionID)
 	notifySessionAbortedAsync(projectRoot, abortedSessionID, abortedEverRegistered)
 
 	return emitAbortOutput(cmd.OutOrStdout(), inst.AgentID, sessionName, draftDeleted, joinWarnings(draftWarning, importWarning, liveDeleteRefusedWarning(liveRes)))

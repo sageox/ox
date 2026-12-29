@@ -12,6 +12,7 @@ set -euo pipefail
 : "${SAGEOX_ENDPOINT:?SAGEOX_ENDPOINT is required}"
 : "${SMOKE_TEST_WORKDIR:?SMOKE_TEST_WORKDIR is required}"
 : "${OX:?OX is required}"
+: "${SMOKE_TEST_TEAM:?SMOKE_TEST_TEAM is required}"
 
 TEST_REPO="$SMOKE_TEST_WORKDIR/test-init-repo"
 
@@ -22,7 +23,7 @@ echo "Creating test git repository at $TEST_REPO"
 mkdir -p "$TEST_REPO"
 cd "$TEST_REPO"
 git init -q
-git config user.email "test@example.com"
+git config user.email "ox-smoke-test@test.sageox.ai"
 git config user.name "Test User"
 
 # create initial commit (required for ox init)
@@ -31,7 +32,7 @@ git add README.md
 git commit -q -m "initial commit"
 
 echo "Running ox init..."
-if ! $OX init --quiet; then
+if ! $OX init --quiet --team "$SMOKE_TEST_TEAM"; then
     echo "error: ox init failed"
     exit 1
 fi

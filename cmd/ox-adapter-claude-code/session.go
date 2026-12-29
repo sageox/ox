@@ -553,8 +553,39 @@ func parseRecord(raw *claudeCodeEntry) ([]adapterprotocol.RawEntry, error) {
 		return parseUserEntry(raw)
 	case "assistant":
 		return parseAssistantEntry(raw)
+	case "attachment":
+		return parseQueuedPrompt(raw)
 	}
 	return nil, nil
+}
+
+// queuedCommandType is the attachment Claude Code writes for input that
+// arrives while a turn is running. A prompt the person sends mid-turn is
+// written only this way, never as a "user" record, so skipping attachments
+// dropped every prompt but the ones that started a turn.
+const queuedCommandType = "queued_command"
+
+// parseQueuedPrompt returns the user turn for a prompt the person sent while
+// the agent was working, and nothing for any other attachment.
+func parseQueuedPrompt(raw *claudeCodeEntry) ([]adapterprotocol.RawEntry, error) {
+	if len(raw.Attachment) == 0 {
+		return nil, nil
+	}
+	var a claudeCodeAttachment
+	if err := json.Unmarshal(raw.Attachment, &a); err != nil {
+		// decoded here rather than with the record, so an attachment shape
+		// Claude Code changes can never fail the read of the whole record
+		log.Printf("read: an attachment record could not be decoded and is skipped: %v", err)
+		return nil, nil
+	}
+	if !a.isHumanPrompt() {
+		return nil, nil
+	}
+	// the prompt has a user message's content shape (a string, or text and
+	// image blocks), so it is classified exactly as a typed prompt is
+	prompt := *raw
+	prompt.Message = &claudeCodeMessage{Role: "user", Content: a.Prompt}
+	return parseUserEntry(&prompt)
 }
 
 // aiTitleType is the record Claude Code keeps rewriting with the title it gave
@@ -1059,6 +1090,33 @@ type claudeCodeEntry struct {
 	Message   *claudeCodeMessage `json:"message"`
 	IsMeta    bool               `json:"isMeta"`
 	AITitle   string             `json:"aiTitle"` // set on ai-title records only
+	// set on attachment records only; decoded by parseQueuedPrompt
+	Attachment json.RawMessage `json:"attachment"`
+}
+
+// claudeCodeAttachment is the part of an attachment record a queued prompt
+// is read from.
+type claudeCodeAttachment struct {
+	Type        string      `json:"type"`
+	CommandMode string      `json:"commandMode"`
+	Prompt      interface{} `json:"prompt"`
+	IsMeta      bool        `json:"isMeta"`
+	Origin      *struct {
+		Kind string `json:"kind"`
+	} `json:"origin"`
+}
+
+// isHumanPrompt reports whether a queued command is something the person
+// typed. The same attachment carries a background task's completion notice
+// (commandMode "task-notification") and another session's message (origin
+// kind "peer", marked meta); neither is the person speaking. Older Claude
+// Code writes a typed prompt with no origin, newer with kind "human". Any
+// other mode or kind is not taken for the person.
+func (a *claudeCodeAttachment) isHumanPrompt() bool {
+	if a.Type != queuedCommandType || a.CommandMode != "prompt" || a.IsMeta {
+		return false
+	}
+	return a.Origin == nil || a.Origin.Kind == "" || a.Origin.Kind == "human"
 }
 
 type claudeCodeMessage struct {

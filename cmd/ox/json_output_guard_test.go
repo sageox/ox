@@ -22,7 +22,7 @@ import (
 // Explicit flags must still override it, and AI coworker defaults must survive.
 func TestJSONOutputModesCLI(t *testing.T) {
 	skipIntegration(t)
-	oxBin := testguard.BuildOxBinary(t, repoPath("..", ".."))
+	oxBin := cachedOxBinary(t)
 	for _, command := range []struct {
 		name        string
 		args        []string

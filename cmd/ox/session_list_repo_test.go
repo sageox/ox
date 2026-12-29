@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/session"
@@ -335,4 +336,32 @@ func TestRunSessionList_UnclonedLedgerIsNotAvailable(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, out.LedgerAvailable)
 	assert.Subset(t, sessionNames(out), []string{cached, uploaded, draft}, "a checkout lists its own sessions and the cached ones")
+}
+
+func TestSessionListWithoutMetaUsesDisplayName(t *testing.T) {
+	sandboxSessionCache(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv(config.EnvUserConfig, filepath.Join(t.TempDir(), "config.yaml"))
+	t.Setenv("SAGEOX_TOKEN", "")
+	t.Setenv(config.EnvProjectRoot, "")
+	require.NoError(t, config.SetDisplayName("Taylor T."))
+	dir := createInitializedProjectWithConfig(t, &config.ProjectConfig{RepoID: "repo_test_display"})
+	t.Chdir(dir)
+	createSessionInDir(t, session.GetContextPath("repo_test_display"), sessionNameAgo(time.Hour, "OxDisp"))
+	out, err := runSessionListWindow(t, "--all")
+	require.NoError(t, err)
+	require.Len(t, out.Sessions, 1)
+	assert.Equal(t, "Taylor T.", out.Sessions[0].User)
+}
+
+func TestSessionListDisplayNameInTable(t *testing.T) {
+	out := captureConfirmOutput(t, func() { printSessionRow(session.SessionInfo{Username: "sam@example.com"}, false, "Local User") })
+	assert.Contains(t, out, "sam")
+	assert.NotContains(t, out, "@example.com")
+	assert.NotContains(t, out, "Local User")
+	for _, name := range []string{"Sam @ Home", "André André André"} {
+		out := captureConfirmOutput(t, func() { printSessionRow(session.SessionInfo{}, false, name) })
+		assert.Contains(t, out, truncateCell(name, 14))
+		assert.True(t, utf8.ValidString(out))
+	}
 }

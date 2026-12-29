@@ -32,6 +32,7 @@ func isolateAgentDetection(t *testing.T) {
 		"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID",
 		"CODEX_CI", "CODEX_SANDBOX", "CODEX_THREAD_ID", "AMP_THREAD_URL",
 		"CURSOR_SESSION_ID", "PI_CODING_AGENT", "PI_SESSION_ID", "PI_CODING_AGENT_DIR",
+		"ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID",
 	} {
 		t.Setenv(name, "")
 		require.NoError(t, os.Unsetenv(name))

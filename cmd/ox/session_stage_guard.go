@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/sageox/ox/internal/gitutil"
@@ -27,31 +28,32 @@ import (
 // sessionStageGuard classifies session artifacts for one repository before
 // they are staged.
 type sessionStageGuard struct {
-	repoDir     string          // directory git commands run in; session paths are relative to it
-	sessionsDir string          // absolute sessions directory: <sessionsDir>/<session>/<file>
-	cacheRoot   string          // where hydrated content is preserved when a pointer is restored
-	withheld    map[string]bool // sessions stage leaves alone: not to be published from here
+	repoDir       string            // directory git commands run in; session paths are relative to it
+	sessionsDir   string            // absolute sessions directory: <sessionsDir>/<session>/<file>
+	cacheRoot     string            // where hydrated content is preserved when a pointer is restored
+	withholdCheck func(string) bool // sessions stage leaves alone: not to be published from here
 }
 
-// withhold makes stage leave the named sessions' files unstaged.
-func (g *sessionStageGuard) withhold(names []string) *sessionStageGuard {
-	g.withheld = make(map[string]bool, len(names))
-	for _, name := range names {
-		g.withheld[name] = true
-	}
+// withholdFunc makes stage leave sessions matching fn unstaged, evaluated
+// live during stage so holds placed while waiting for the repo lock are honored.
+func (g *sessionStageGuard) withholdFunc(fn func(sessionName string) bool) *sessionStageGuard {
+	g.withholdCheck = fn
 	return g
 }
 
-func (g *sessionStageGuard) isWithheld(rel string) bool {
-	if len(g.withheld) == 0 {
-		return false
+func (g *sessionStageGuard) withheldName(rel string) (string, bool) {
+	if g.withholdCheck == nil {
+		return "", false
 	}
 	inSessions, err := filepath.Rel(g.sessionsDir, filepath.Join(g.repoDir, rel))
 	if err != nil {
-		return false
+		return "", false
 	}
 	name, _, _ := strings.Cut(filepath.ToSlash(inSessions), "/")
-	return g.withheld[name]
+	if name == "" || name == "." || name == ".." {
+		return "", false
+	}
+	return name, g.withholdCheck(name)
 }
 
 func newSessionStageGuard(repoDir, sessionsDir string) *sessionStageGuard {
@@ -67,6 +69,7 @@ type sessionGuardOutcome struct {
 	Stage    []string // safe to stage or commit as they are on disk now
 	Restored []string // rewritten to a pointer first; included in Stage
 	Skipped  []string // raw content nothing vouches for; never staged, left untouched
+	Withheld []string // withheld session names left unstaged
 }
 
 // check returns a verdict for every path (relative to repoDir). Raw content
@@ -186,9 +189,10 @@ func (g *sessionStageGuard) stage(ctx context.Context) (sessionGuardOutcome, err
 		return sessionGuardOutcome{}, err
 	}
 	// `git add` would commit conflict markers as if resolved (#1055, #1189); leave them for a human
-	var clean, marked []string
+	var clean, marked, withheld []string
 	for _, rel := range rels {
-		if g.isWithheld(rel) {
+		if name, ok := g.withheldName(rel); ok {
+			withheld = append(withheld, name)
 			continue
 		}
 		abs := filepath.Join(g.repoDir, rel)
@@ -202,8 +206,11 @@ func (g *sessionStageGuard) stage(ctx context.Context) (sessionGuardOutcome, err
 		}
 		clean = append(clean, rel)
 	}
+	slices.Sort(withheld)
+	withheld = slices.Compact(withheld)
 	out := g.check(clean)
 	out.Skipped = append(out.Skipped, marked...)
+	out.Withheld = withheld
 	if err := g.gitPathspec(ctx, out.Stage, "add", "--sparse"); err != nil {
 		return out, fmt.Errorf("stage sessions: %w", err)
 	}

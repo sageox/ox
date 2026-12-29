@@ -31,12 +31,27 @@ func signalProcess(pid int, sig syscall.Signal) error {
 // its command line. Returns false if the process cannot be identified as an
 // ox daemon (e.g., PID was reused by an unrelated process).
 func isOxDaemonProcess(pid int) bool {
-	cmdline, ok := processCmdline(pid)
-	if !ok {
-		return false
-	}
-	return matchesOxDaemon(cmdline)
+	isOx, _ := identifyOxDaemon(pid)
+	return isOx
 }
+
+// identifyOxDaemon is isOxDaemonProcess that also says whether it could look:
+// known is false when the command line could not be read at all (the process
+// exited, or a sandbox denies reading another process's arguments). Callers
+// that would discard a live daemon's registration on "not ox" must treat
+// unknown differently.
+func identifyOxDaemon(pid int) (isOx, known bool) {
+	cmdline, ok := processCmdlineFn(pid)
+	if !ok {
+		return false, false
+	}
+	return matchesOxDaemon(cmdline), true
+}
+
+// processCmdlineFn is the lookup identifyOxDaemon uses. A seam because a
+// sandbox that hides other processes' arguments cannot be staged portably:
+// Linux reads /proc, macOS runs ps.
+var processCmdlineFn = processCmdline
 
 // oxDaemonExecutables are the argv[0] basenames a real ox daemon can have.
 // Note the absence of "ox.test": a test binary must never be mistaken for a

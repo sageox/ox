@@ -1,10 +1,48 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func TestPiHooksRejectEscapingSymlink(t *testing.T) {
+	for _, action := range []string{"install", "uninstall"} {
+		t.Run(action, func(t *testing.T) {
+			repo := t.TempDir()
+			t.Chdir(repo)
+			target := filepath.Join(t.TempDir(), "private.md")
+			content := "private content\n"
+			if action == "uninstall" {
+				content += "\n" + piPrimeBlock + "\n"
+			}
+			require.NoError(t, os.WriteFile(target, []byte(content), 0600))
+			before, err := os.Stat(target)
+			require.NoError(t, err)
+			rel, err := filepath.Rel(repo, target)
+			require.NoError(t, err)
+			if err := os.Symlink(rel, filepath.Join(repo, agentsMDFileName)); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+
+			assert.False(t, hasPiHooks(false))
+			if action == "uninstall" {
+				require.Error(t, uninstallPiHooks(false))
+			} else {
+				require.Error(t, installPiHooks(false))
+			}
+			data, err := os.ReadFile(target)
+			require.NoError(t, err)
+			assert.Equal(t, content, string(data))
+			after, err := os.Stat(target)
+			require.NoError(t, err)
+			assert.Equal(t, before.Mode(), after.Mode())
+		})
+	}
+}
 
 // TestPiBlockAlreadyPresent_RecognizesAllMarkerGenerations guards the
 // backward-compat legs of the #527 marker rename. The in-process

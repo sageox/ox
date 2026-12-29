@@ -43,6 +43,7 @@ func TestSyncBubbles_Scheduler_RegisteredOnTeamContextTicker(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: scheduler timing")
 	}
+	setInitialTeamSyncDelay(t, 30*time.Millisecond)
 	kbTestEnv(t)
 
 	projectDir := setupProjectWithConfig(t, "")

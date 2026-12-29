@@ -39,13 +39,13 @@ type PrePushFinding struct {
 	Line     int    // 1-indexed line number
 }
 
-// prePushScannerScopePrefixes covers session artifacts. Canonical plan
-// Markdown is additionally included by inPrePushScannerScope.
+// prePushScannerScopePrefixes covers session artifacts. Plan artifacts are
+// additionally included by inPrePushScannerScope.
 //
 //   - sessions/      raw AI session recordings — assistant chat and tool
 //     I/O.
 //     Covered by `ox session audit` / `ox session redact`.
-//   - data/plans/**/plan.md — automatically captured or explicitly saved plans.
+//   - data/plans/** — saved plans, companions, and preserved relative-link copies.
 //     Findings hold publication until unpushed history is cleaned.
 //
 // Out of scope (intentionally not gated):
@@ -68,7 +68,7 @@ var prePushScannerScopePrefixes = []string{
 }
 
 // inPrePushScannerScope returns true iff rel (a forward-slash-relative path
-// from the ledger root) is a session artifact or canonical plan Markdown.
+// from the ledger root) is a session or plan artifact.
 // Paths produced by `git diff --name-only` and `git ls-tree` are already
 // forward-slash, so no normalization is needed.
 func inPrePushScannerScope(rel string) bool {
@@ -77,7 +77,7 @@ func inPrePushScannerScope(rel string) bool {
 			return true
 		}
 	}
-	return gitutil.IsPlanTextPath(rel)
+	return gitutil.IsPlanArtifactPath(rel)
 }
 
 // scanPrePushForSecrets enumerates files that the next push would publish
@@ -241,7 +241,7 @@ func FormatPrePushFindings(r *PrePushScanResult) string {
 	b.WriteString("\nTo proceed:\n")
 	b.WriteString("  1. Inspect the flagged paths and remove or redact the credential.\n")
 	b.WriteString("     Run `ox session audit` for a per-line audit, then `ox session redact` for interactive cleanup.\n")
-	b.WriteString("     For data/plans/**/plan.md, redact or re-save the plan and remove credential-bearing blobs from unpushed history.\n")
+	b.WriteString("     For data/plans/** (including companions), redact or re-save the affected artifacts and remove credential-bearing blobs from unpushed history.\n")
 	b.WriteString("  2. Amend the holding commit, then retry the push.\n")
 	b.WriteString("  3. Retry only after the session and plan content passes verification.\n")
 	return b.String()
@@ -304,7 +304,7 @@ func runSessionSecretGate(ctx context.Context, ledgerPath string, scan func() (*
 	// Session repair/quarantine cannot rewrite plans. Hold publication instead
 	// of passing plan findings to tooling that only understands sessions/.
 	for _, finding := range result.Findings {
-		if gitutil.IsPlanTextPath(finding.Path) {
+		if gitutil.IsPlanArtifactPath(finding.Path) {
 			return fmt.Errorf("%s", FormatPrePushFindings(result))
 		}
 	}

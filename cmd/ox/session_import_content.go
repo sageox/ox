@@ -17,6 +17,10 @@ import (
 	"github.com/sageox/ox/internal/session/nativeimport"
 )
 
+// importPreviewCacheBudget bounds retained preview entries in memory.
+// A var so tests can exercise eviction with smaller fixtures.
+var importPreviewCacheBudget = 32 << 20
+
 type importSourceSnapshot struct {
 	Size    int64     `json:"size"`
 	ModTime time.Time `json:"mod_time"`
@@ -210,7 +214,7 @@ func newImportPreviewLoader(env *importEnv, cands []*importCandidate) importPrev
 			}
 		}
 		mu.Lock()
-		const cacheBudget = 32 << 20
+		cacheBudget := importPreviewCacheBudget
 		cost := importPreviewBytes(p)
 		if cache[id] == nil && cost <= cacheBudget {
 			for cacheBytes+cost > cacheBudget && len(cacheOrder) > 0 {

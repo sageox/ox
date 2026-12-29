@@ -9,6 +9,7 @@ import (
 
 	"github.com/sageox/agentx"
 	"github.com/sageox/ox/internal/lfs"
+	"github.com/sageox/ox/internal/prime"
 )
 
 // checkSessionNativeSessions is the report-only guard for the native session
@@ -126,6 +127,7 @@ var nativeSessionIDAgents = map[string]bool{
 	string(agentx.AgentTypePi):         true,
 	string(agentx.AgentTypeOMP):        true,
 	string(agentx.AgentTypeGasCity):    true,
+	string(prime.AgentTypeAntigravity): true,
 }
 
 // agentTypeExposesNativeSessionID reports whether recordings from agentType

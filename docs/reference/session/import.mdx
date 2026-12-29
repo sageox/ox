@@ -6,11 +6,11 @@ sidebar_position: 93
 
 ## ox session import
 
-Upload past Claude Code and Codex sessions from this repo to the Ledger
+Upload past Claude Code, Codex, and Antigravity sessions from this repo to the Ledger
 
 ### Synopsis
 
-Upload the Claude Code and Codex sessions you ran in this repo before SageOx,
+Upload the Claude Code, Codex, and Antigravity sessions you ran in this repo before SageOx,
 or with recording off, to the team's Ledger.
 
 The import shows a preview first: which sessions are ready, and which are
@@ -27,9 +27,11 @@ Up to 3 sessions are summarized at once; --parallel 1 runs one at a time.
 Running the import again uploads nothing twice: sessions already imported,
 and sessions ox recorded live, are recognized and skipped.
 
-A session whose ox recording you aborted is listed as aborted and never
-uploaded. To upload one anyway, name it with --session and add
---include-aborted; the confirmation says it was aborted.
+The import lists sessions with evidence of an abort or Ledger removal as
+aborted and skips them by default. Removal records are stored in the local
+Ledger cache. Removals made before ox saved these records, or removals made
+from a clone that does not share this cache, may still be offered for import.
+To upload an aborted session, name it with --session and add --include-aborted.
 
 With --json, each session's state is one of ready, in_progress,
 already_imported, recorded_live, aborted, not_shared, needs_summarizer or
@@ -58,7 +60,7 @@ ox session import [flags]
 ### Options
 
 ```
-      --agent string        only sessions from this tool: claude or codex
+      --agent string        only sessions from this tool: claude, codex, or antigravity
       --browse              review session content in a local browser; return to the terminal to confirm
       --dry-run             preview only; never upload
   -h, --help                help for import

@@ -97,6 +97,18 @@ type SessionMeta struct {
 	// "size".
 	EntryCount int `json:"entry_count,omitempty"`
 
+	// PromptsSeen is how many prompts the agent's prompt hook reported while
+	// the recording ran; PromptsCaptured is how many user turns the published
+	// recording holds. Fewer captured than seen means the reader dropped
+	// prompts, which otherwise looks exactly like a quiet session. Counts
+	// only, never prompt text: meta.json is shared through the Ledger. Both
+	// are absent when no prompt was counted (older recordings, agents without
+	// a prompt hook), so nothing compares against a zero that was never
+	// measured; PromptsCaptured is a pointer because zero captured is the
+	// loss that most needs to show.
+	PromptsSeen     int  `json:"prompts_seen,omitempty"`
+	PromptsCaptured *int `json:"prompts_captured,omitempty"`
+
 	Summary             string     `json:"summary,omitempty"`
 	StopReason          string     `json:"stop_reason,omitempty"`        // how session ended (session.StopReason* constants)
 	StopDetail          string     `json:"stop_detail,omitempty"`        // human-readable detail (matched message, capped 512B)
@@ -628,6 +640,17 @@ func (b *SessionMetaBuilder) Summary(s string) *SessionMetaBuilder {
 
 func (b *SessionMetaBuilder) EntryCount(n int) *SessionMetaBuilder {
 	b.meta.EntryCount = n
+	return b
+}
+
+// PromptCapture records the prompts the agent reported against the user
+// turns the recording holds. Nothing is set when none were seen.
+func (b *SessionMetaBuilder) PromptCapture(seen, captured int) *SessionMetaBuilder {
+	if seen <= 0 {
+		return b
+	}
+	b.meta.PromptsSeen = seen
+	b.meta.PromptsCaptured = &captured
 	return b
 }
 

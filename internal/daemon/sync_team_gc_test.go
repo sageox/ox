@@ -17,6 +17,7 @@ import (
 )
 
 func TestBlueGreenGC_Success(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -67,6 +68,7 @@ func TestBlueGreenGC_Success(t *testing.T) {
 }
 
 func TestBlueGreenGC_TeamCheckoutBusy(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -83,6 +85,7 @@ func TestBlueGreenGC_TeamCheckoutBusy(t *testing.T) {
 }
 
 func TestCheckTeamContextGC_SkipsBusyCheckoutAndReclonesNext(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -108,6 +111,7 @@ func TestCheckTeamContextGC_SkipsBusyCheckoutAndReclonesNext(t *testing.T) {
 }
 
 func TestBlueGreenGC_PreservesUncommittedTrackedChanges(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -149,6 +153,7 @@ func TestBlueGreenGC_PreservesUncommittedTrackedChanges(t *testing.T) {
 }
 
 func TestBlueGreenGC_CloneFailsKeepsOld(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -180,6 +185,7 @@ func TestBlueGreenGC_CloneFailsKeepsOld(t *testing.T) {
 }
 
 func TestBlueGreenGC_NotDueYet(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -205,6 +211,7 @@ func TestBlueGreenGC_NotDueYet(t *testing.T) {
 }
 
 func TestBlueGreenGC_CleansUpLeftoverNewDir(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -240,6 +247,7 @@ func TestBlueGreenGC_CleansUpLeftoverNewDir(t *testing.T) {
 // --- Edge case tests: old-style full clones and corruption ---
 
 func TestBlueGreenGC_OldStyleFullClone(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -266,7 +274,6 @@ func TestBlueGreenGC_OldStyleFullClone(t *testing.T) {
 	assert.FileExists(t, filepath.Join(teamDir, "src", "main.go"))
 	assert.FileExists(t, filepath.Join(teamDir, "assets", "big.bin"))
 
-	isolateCredentials(t)
 	projectDir := setupProjectWithConfig(t, "")
 	scheduler := newTestScheduler(projectDir)
 
@@ -315,6 +322,7 @@ func TestBlueGreenGC_OldStyleFullClone(t *testing.T) {
 }
 
 func TestBlueGreenGC_OldStyleFullClone_PreservesContent(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -340,7 +348,6 @@ func TestBlueGreenGC_OldStyleFullClone_PreservesContent(t *testing.T) {
 	notesBefore, err := os.ReadFile(filepath.Join(teamDir, "memory", "notes.md"))
 	require.NoError(t, err)
 
-	isolateCredentials(t)
 	projectDir := setupProjectWithConfig(t, "")
 	scheduler := newTestScheduler(projectDir)
 
@@ -375,6 +382,7 @@ func TestBlueGreenGC_OldStyleFullClone_PreservesContent(t *testing.T) {
 }
 
 func TestBlueGreenGC_RepoWithStaleLockFile(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -408,6 +416,7 @@ func TestBlueGreenGC_RepoWithStaleLockFile(t *testing.T) {
 }
 
 func TestBlueGreenGC_RepoInRebaseState(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -442,6 +451,7 @@ func TestBlueGreenGC_RepoInRebaseState(t *testing.T) {
 }
 
 func TestBlueGreenGC_CorruptGitDir(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -476,6 +486,7 @@ func TestBlueGreenGC_CorruptGitDir(t *testing.T) {
 }
 
 func TestBlueGreenGC_MissingGitDir(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -507,6 +518,7 @@ func TestBlueGreenGC_MissingGitDir(t *testing.T) {
 }
 
 func TestBlueGreenGC_WorkspacePathDoesNotExist(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -532,6 +544,7 @@ func TestBlueGreenGC_WorkspacePathDoesNotExist(t *testing.T) {
 }
 
 func TestBlueGreenGC_PreExistingOldDir(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -573,6 +586,7 @@ func TestBlueGreenGC_PreExistingOldDir(t *testing.T) {
 }
 
 func TestBlueGreenGC_ConcurrentSkipped(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -603,6 +617,7 @@ func TestBlueGreenGC_ConcurrentSkipped(t *testing.T) {
 }
 
 func TestBlueGreenGC_SkipsCloneInFlight(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -646,6 +661,7 @@ func TestBlueGreenGC_SkipsCloneInFlight(t *testing.T) {
 }
 
 func TestBlueGreenGC_UpdatesManifestConfig(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -693,6 +709,7 @@ func TestBlueGreenGC_UpdatesManifestConfig(t *testing.T) {
 }
 
 func TestBlueGreenGC_ValidationFailsKeepsOld(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -755,6 +772,7 @@ func TestBlueGreenGC_ValidationFailsKeepsOld(t *testing.T) {
 }
 
 func TestBlueGreenGC_EmptyWorkspacePath(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -775,6 +793,7 @@ func TestBlueGreenGC_EmptyWorkspacePath(t *testing.T) {
 }
 
 func TestBlueGreenGC_LeftoverNewRemovalFails(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -820,6 +839,7 @@ func TestBlueGreenGC_LeftoverNewRemovalFails(t *testing.T) {
 // --- Dirty-tree preservation regression tests ---
 
 func TestBlueGreenGC_PreservesStagedChanges(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -853,6 +873,7 @@ func TestBlueGreenGC_PreservesStagedChanges(t *testing.T) {
 }
 
 func TestBlueGreenGC_PreservesMixedStagedAndUnstaged(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -888,6 +909,7 @@ func TestBlueGreenGC_PreservesMixedStagedAndUnstaged(t *testing.T) {
 }
 
 func TestBlueGreenGC_PreservesUntrackedFiles(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -920,6 +942,7 @@ func TestBlueGreenGC_PreservesUntrackedFiles(t *testing.T) {
 }
 
 func TestBlueGreenGC_PreservesUntrackedInSubdirs(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -954,6 +977,7 @@ func TestBlueGreenGC_PreservesUntrackedInSubdirs(t *testing.T) {
 }
 
 func TestBlueGreenGC_PushesUnpushedCommitsBeforeReclone(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -1003,6 +1027,7 @@ func TestBlueGreenGC_PushesUnpushedCommitsBeforeReclone(t *testing.T) {
 }
 
 func TestBlueGreenGC_SkipsWhenPushFails(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -1042,6 +1067,7 @@ func TestBlueGreenGC_SkipsWhenPushFails(t *testing.T) {
 }
 
 func TestBlueGreenGC_DiffApplyConflictPreservesDiffFile(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -1090,6 +1116,7 @@ func TestBlueGreenGC_DiffApplyConflictPreservesDiffFile(t *testing.T) {
 }
 
 func TestBlueGreenGC_PreservesBinaryUntrackedFile(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -1125,6 +1152,7 @@ func TestBlueGreenGC_PreservesBinaryUntrackedFile(t *testing.T) {
 }
 
 func TestBlueGreenGC_StagedDeletePreserved(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -1155,6 +1183,7 @@ func TestBlueGreenGC_StagedDeletePreserved(t *testing.T) {
 }
 
 func TestBlueGreenGC_CleanTreeStillWorks(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -1196,7 +1225,6 @@ func TestBlueGreenGC_CleanTreeStillWorks(t *testing.T) {
 // Returns (bareDir, clonedDir, scheduler) for GC testing.
 func setupClonedTeamContext(t *testing.T, manifestContent string, extraFiles map[string]string) (string, string, *SyncScheduler) {
 	t.Helper()
-	isolateCredentials(t) // also opts into TestAllowFileTransport for file:// clones
 
 	bareDir := setupTeamContextBareRepo(t, manifestContent, extraFiles)
 	cloneURL := "file://" + bareDir

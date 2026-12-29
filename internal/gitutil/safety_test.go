@@ -229,6 +229,7 @@ func TestRebaseAge(t *testing.T) {
 }
 
 func TestIsSafeForGitOps(t *testing.T) {
+	t.Parallel()
 	t.Run("linked worktree", func(t *testing.T) {
 		if testing.Short() {
 			t.Skip("short: real git worktree and merge")
@@ -401,6 +402,7 @@ func TestFetchHeadAge(t *testing.T) {
 // success, so the failure counter was cleared and last_sync recorded for a
 // sync that never happened.
 func TestFetchHeadAge_FailedFetchDoesNotSuppressRetry(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git fetch")
 	}

@@ -55,7 +55,14 @@ func runAgentSessionDelete(inst *agentinstance.Instance, cmd *cobra.Command, arg
 	}
 
 	// build session store to verify the session exists locally
-	repoID := getRepoIDOrDefault(projectRoot)
+	projCfg, err := config.LoadProjectConfig(projectRoot)
+	if err != nil {
+		return err
+	}
+	repoID := projCfg.RepoID
+	if repoID == "" {
+		repoID = "default"
+	}
 	contextPath := session.GetContextPath(repoID)
 
 	var store *session.Store
@@ -224,6 +231,7 @@ func deleteSessionFromLedger(ledgerPath, sessionName, sessionDir string) error {
 	if err := gitutil.PushWithRetry(context.Background(), ledgerPath, gitutil.PushOpts{
 		ImmutablePaths:      true, // the Ledger never renames paths
 		AutoResolvePrefixes: ledger.AutoResolvePrefixes,
+		RetryBackoff:        pushRetryBackoff,
 	}); err != nil {
 		return fmt.Errorf("git push: %w", err)
 	}

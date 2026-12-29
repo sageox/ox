@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -12,6 +15,7 @@ import (
 	toml "github.com/pelletier/go-toml/v2"
 
 	"github.com/sageox/ox/pkg/adapterprotocol"
+	"github.com/sageox/ox/pkg/adapterruntime"
 )
 
 const (
@@ -77,7 +81,20 @@ func (h codexHook) MarshalJSON() ([]byte, error) {
 		return h.raw, nil
 	}
 	type plain codexHook
-	return json.Marshal(plain(h))
+	data, err := json.Marshal(plain(h))
+	if err != nil || len(h.raw) == 0 {
+		return data, err
+	}
+	// Codex includes options such as async in the trust hash. Overlay the
+	// fields we understand without discarding the rest of the handler.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(h.raw, &fields); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, err
+	}
+	return json.Marshal(fields)
 }
 
 func (e *codexHookEntry) UnmarshalJSON(data []byte) error {
@@ -104,15 +121,33 @@ func (e codexHookEntry) MarshalJSON() ([]byte, error) {
 	return json.Marshal(fields)
 }
 
+// A scoped reinstall must not change another configuration through a link.
+func checkHookPaths(repoRoot, scope string, names ...string) error {
+	root, dir := repoRoot, codexProjectPath
+	if scope == "user" {
+		var err error
+		root, err = codexUserDir()
+		if err != nil {
+			return err
+		}
+		dir = ""
+	}
+	for _, name := range names {
+		path := filepath.Join(root, dir, name)
+		if escaped, err := escapesScope(root, path); err != nil {
+			return fmt.Errorf("checking %s: %w", path, err)
+		} else if escaped {
+			return fmt.Errorf("refusing to modify %s through a symlink", path)
+		}
+	}
+	return nil
+}
+
 // --- install ---
 
 func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallHooksResponse, error) {
-	// without a home directory the user-scope paths would be relative to the
-	// working directory: stop before writing anything
-	if p.Scope == "user" {
-		if _, err := codexUserDir(); err != nil {
-			return nil, fmt.Errorf("cannot install user-wide Codex hooks: %w", err)
-		}
+	if err := checkHookPaths(p.RepoRoot, p.Scope, codexHooksFileName, codexConfigFile); err != nil {
+		return nil, err
 	}
 	hooksPath := resolveHooksPath(p.RepoRoot, p.Scope)
 
@@ -121,80 +156,91 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 		return nil, err
 	}
 
-	for _, event := range codexHookEvents {
-		cmd := hookCommand(event)
-		hooksMap[event] = mergeHookEntries(hooksMap[event], cmd, event)
+	// Fail before touching hooks if the configuration cannot be parsed.
+	legacyFlag, err := hasLegacyFeatureFlag(p.RepoRoot, p.Scope)
+	if err != nil {
+		return nil, err
 	}
 
-	if err := writeHooksFile(hooksPath, hooksMap, rawMap, p.Scope); err != nil {
-		return nil, err
+	resp := &adapterprotocol.InstallHooksResponse{Installed: true, Hooks: codexHookEvents}
+	// Codex binds trust to the entire handler, including custom timeouts.
+	// A rule-only refresh must leave current hook definitions untouched.
+	changed := false
+	for _, event := range codexHookEvents {
+		entries, updated := mergeHookEntries(hooksMap[event], hookCommand(event), event)
+		hooksMap[event] = entries
+		changed = changed || updated
+	}
+	if changed {
+		if err := writeHooksFile(hooksPath, hooksMap, rawMap, p.Scope); err != nil {
+			return nil, err
+		}
+		resp.FilesWritten = []string{hooksPath}
+	} else if p.Scope != "user" && stockHooksFile(hooksPath) {
+		resp.StageOnly = []string{hooksPath}
 	}
 
 	// Codex hooks are stable and enabled by default. Clean up the legacy
 	// codex_hooks alias that older ox versions installed, but never create or
 	// change the current features.hooks setting.
-	if _, err := removeLegacyFeatureFlag(p.RepoRoot, p.Scope); err != nil {
-		return nil, fmt.Errorf("hooks.json written but failed to remove legacy feature flag: %w", err)
+	if legacyFlag {
+		if _, err := removeLegacyFeatureFlag(p.RepoRoot, p.Scope); err != nil {
+			resp.Warning = fmt.Sprintf("command rules refresh skipped after failure to remove legacy hook flag: %v", err)
+			return resp, nil
+		}
 	}
 
-	// The command rule lets ox write its state outside Codex's sandbox. A
-	// failure here must not undo the hooks, which already work without it.
-	files := []string{hooksPath}
-	rulesPath, err := installRules(p.RepoRoot, p.Scope)
+	// Preserve the paths init needs for rollback even if the rule refresh fails.
+	rulesPath, written, err := installRules(p.RepoRoot, p.Scope)
 	if err != nil {
-		log.Printf("WARN: Codex command rules not installed: %v", err)
-	} else if rulesPath != "" {
-		files = append(files, rulesPath)
+		resp.Warning = fmt.Sprintf("could not retire the old Codex prime prompt: %v", err)
+	} else if written {
+		resp.FilesWritten = append(resp.FilesWritten, rulesPath)
+	} else if rulesPath != "" && p.Scope != "user" {
+		resp.StageOnly = append(resp.StageOnly, rulesPath)
 	}
-
-	return &adapterprotocol.InstallHooksResponse{
-		Installed:    true,
-		FilesWritten: files,
-		Hooks:        codexHookEvents,
-	}, nil
+	return resp, nil
 }
 
 // --- check ---
 
 func handleCheckHooks(p adapterprotocol.HookParams) (*adapterprotocol.CheckHooksResponse, error) {
 	hooksPath := resolveHooksPath(p.RepoRoot, p.Scope)
-
-	hooksMap, _, err := readHooksFile(hooksPath)
-	if err != nil {
-		return &adapterprotocol.CheckHooksResponse{
-			Installed: false,
-			Scope:     p.Scope,
-		}, nil
-	}
-
-	for _, event := range codexHookEvents {
-		if !eventHasOxHook(hooksMap[event]) {
-			return &adapterprotocol.CheckHooksResponse{
-				Installed: false,
-				Scope:     p.Scope,
-				HookFiles: []string{hooksPath},
-			}, nil
+	if p.Scope != "user" {
+		if err := adapterruntime.ValidateProjectPath(p.RepoRoot, hooksPath); err != nil {
+			return nil, err
 		}
 	}
 
+	hooksMap, _, err := readHooksFile(hooksPath)
+	if err != nil {
+		return nil, err
+	}
+
 	return &adapterprotocol.CheckHooksResponse{
-		Installed: true,
+		Installed: hasAllHooks(hooksMap),
 		Scope:     p.Scope,
 		HookFiles: []string{hooksPath},
 	}, nil
 }
 
+func hasAllHooks(hooks map[string][]codexHookEntry) bool {
+	for _, event := range codexHookEvents {
+		if !eventHasOxHook(hooks[event]) {
+			return false
+		}
+	}
+	return true
+}
+
 // --- uninstall ---
 
 func handleUninstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.UninstallHooksResponse, error) {
-	resp, err := uninstallHooksFile(p)
-	if err != nil {
-		return nil, err
-	}
-	// The rules go whether or not a hooks file was left to edit.
+	// A linked hooks file does not prevent cleanup of a separate stock rule.
+	resp, hooksErr := uninstallHooksFile(p)
 	rulesPath, rulesErr := uninstallRules(p.RepoRoot, p.Scope)
-	if rulesErr != nil {
-		return nil, rulesErr
+	if err := errors.Join(hooksErr, rulesErr); err != nil {
+		return nil, err
 	}
 	if rulesPath != "" {
 		resp.FilesModified = append(resp.FilesModified, rulesPath)
@@ -203,6 +249,9 @@ func handleUninstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.Uninst
 }
 
 func uninstallHooksFile(p adapterprotocol.HookParams) (*adapterprotocol.UninstallHooksResponse, error) {
+	if err := checkHookPaths(p.RepoRoot, p.Scope, codexHooksFileName); err != nil {
+		return nil, err
+	}
 	hooksPath := resolveHooksPath(p.RepoRoot, p.Scope)
 
 	hooksMap, rawMap, err := readHooksFile(hooksPath)
@@ -291,8 +340,8 @@ func resolveConfigPath(repoRoot, scope string) string {
 
 func readHooksFile(path string) (map[string][]codexHookEntry, map[string]json.RawMessage, error) {
 	data, err := os.ReadFile(path)
-	if err != nil {
-		return make(map[string][]codexHookEntry), make(map[string]json.RawMessage), nil
+	if err != nil && !os.IsNotExist(err) {
+		return nil, nil, err
 	}
 	if len(data) == 0 {
 		return make(map[string][]codexHookEntry), make(map[string]json.RawMessage), nil
@@ -350,23 +399,46 @@ func writeHooksFile(path string, hooksMap map[string][]codexHookEntry, rawMap ma
 	return os.WriteFile(path, data, perm)
 }
 
-func mergeHookEntries(existing []codexHookEntry, oxCmd string, event string) []codexHookEntry {
+// Compare the full JSON so key order can change but any custom field,
+// including one the hook parser doesn't know, keeps the file out of staging.
+func stockHooksFile(path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	hooks := make(map[string][]codexHookEntry)
+	for _, event := range codexHookEvents {
+		hooks[event], _ = mergeHookEntries(nil, hookCommand(event), event)
+	}
+	stock, err := json.Marshal(map[string]any{"hooks": hooks})
+	got, want := jsontext.Value(data), jsontext.Value(stock)
+	return err == nil && got.Canonicalize() == nil && want.Canonicalize() == nil && bytes.Equal(got, want)
+}
+
+func mergeHookEntries(existing []codexHookEntry, oxCmd string, event string) ([]codexHookEntry, bool) {
 	// Match Gemini's ten-second budget; Codex caps SessionEnd at three seconds.
 	timeout := 10
 	if event == "SessionEnd" {
 		timeout = 3
 	}
-	hasOx := false
+	hasOx, changed := false, false
 	for i, entry := range existing {
 		for j, hook := range entry.Hooks {
 			if isOxCommand(hook.Command) {
-				existing[i].Hooks[j] = codexHook{
-					Type:          "command",
-					Command:       oxCmd,
-					StatusMessage: statusMessageForEvent(event),
-					Timeout:       timeout,
-				}
 				hasOx = true
+				if hook.Type == "command" && hook.Command == oxCmd && hook.StatusMessage == statusMessageForEvent(event) {
+					continue
+				}
+				changed = true
+				// Unlabelled legacy hooks used Codex's 600-second default.
+				// Preserve custom timeouts when repairing another field.
+				if hook.StatusMessage == "" && (hook.Timeout == 0 || hook.Timeout == 600) {
+					hook.Timeout = timeout
+				}
+				hook.Type = "command"
+				hook.Command = oxCmd
+				hook.StatusMessage = statusMessageForEvent(event)
+				existing[i].Hooks[j] = hook
 			}
 		}
 	}
@@ -385,7 +457,7 @@ func mergeHookEntries(existing []codexHookEntry, oxCmd string, event string) []c
 		})
 	}
 
-	return existing
+	return existing, changed || !hasOx
 }
 
 func statusMessageForEvent(event string) string {
@@ -446,13 +518,20 @@ func isOxCommand(cmd string) bool {
 
 // --- config.toml legacy feature migration ---
 
-var legacyFeatureFlagAssignment = regexp.MustCompile(`^codex_hooks\s*=\s*(?:true|false)\s*(?:#.*)?$`)
+// Older installers enabled hooks. Removing an explicit false would silently
+// re-enable hooks on refresh or doctor --fix.
+var legacyFeatureFlagAssignment = regexp.MustCompile(`^codex_hooks\s*=\s*true\s*(?:#.*)?$`)
 
 // removeLegacyFeatureFlag removes only the single-line legacy assignment that
 // older SageOx versions wrote under [features]. It never creates config.toml,
 // re-marshals the user's TOML, or changes an explicit features.hooks choice.
 func removeLegacyFeatureFlag(repoRoot, scope string) (bool, error) {
 	path := resolveConfigPath(repoRoot, scope)
+	if scope != "user" {
+		if err := adapterruntime.ValidateProjectPath(repoRoot, path); err != nil {
+			return false, err
+		}
+	}
 
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
@@ -484,9 +563,14 @@ func removeLegacyFeatureFlag(repoRoot, scope string) (bool, error) {
 
 func hasLegacyFeatureFlag(repoRoot, scope string) (bool, error) {
 	path := resolveConfigPath(repoRoot, scope)
+	if scope != "user" {
+		if err := adapterruntime.ValidateProjectPath(repoRoot, path); err != nil {
+			return false, err
+		}
+	}
 
 	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) || len(data) == 0 {
+	if os.IsNotExist(err) || (err == nil && len(data) == 0) {
 		return false, nil
 	}
 	if err != nil {

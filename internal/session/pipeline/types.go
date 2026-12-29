@@ -60,6 +60,7 @@ type Result struct {
 	SummaryMDPath    string
 	SessionMDPath    string
 	EntryCount       int
+	PromptsCaptured  int // user turns the recording holds, compared with RecordingState.PromptsSeen
 	SecretsRedacted  int
 	AgentVersion     string
 	Model            string

@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/sageox/ox/internal/fileutil"
+	"github.com/stretchr/testify/require"
 )
 
 func TestStoreCapturedHistory_NilHistory(t *testing.T) {
@@ -299,4 +302,144 @@ func splitJSONL(data []byte) []string {
 		lines = append(lines, string(data[start:]))
 	}
 	return lines
+}
+
+// A watcher keeps its descriptor open. Replacing raw.jsonl while it holds
+// the lock would send all future turns to the old, unlinked file.
+func TestMergeHistoryOnlyPrependsVerifiableTurnsAfterPause(t *testing.T) {
+	root := setupRecordingTest(t, t.TempDir())
+	t.Chdir(root)
+	state, err := StartRecording(root, StartRecordingOptions{AgentID: "OxPrior", AdapterName: "generic"})
+	require.NoError(t, err)
+	require.NoError(t, UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *RecordingState) {
+		s.Lifecycle = []LifecycleEvent{{Action: LifecycleActionPause}}
+	}))
+	history := validCursorGuardHistory(state.AgentID)
+	earlier := state.StartedAt.Add(-time.Second)
+	history.Entries[0].Timestamp = earlier
+	history.Entries = append(history.Entries, HistoryEntry{Seq: 2, Type: "user", Content: "undated private turn"})
+
+	// An explicit import must succeed in full or leave the recording alone.
+	_, err = StoreCapturedHistory(history, state.AgentID, true)
+	require.ErrorContains(t, err, "before recording started")
+	require.Len(t, history.Entries, 2)
+
+	// A native adapter returns the whole conversation. Count and date only
+	// the verified prefix, and keep the pause after that prefix.
+	history.Meta.Source = HistorySourceAdapterImport
+	path, err := StoreCapturedHistory(history, state.AgentID, true)
+	require.NoError(t, err)
+	require.Equal(t, 1, history.Meta.MessageCount)
+	require.True(t, history.Meta.TimeRange.Latest.Equal(earlier))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(data), "prior planning")
+	require.NotContains(t, string(data), "undated private turn")
+	current, err := ReadRecordingStateFile(state.SessionPath)
+	require.NoError(t, err)
+	require.Equal(t, 1, current.Lifecycle[0].Seq)
+}
+
+func TestMergeHistoryRejectsChangedRecording(t *testing.T) {
+	dir := t.TempDir()
+	expected := &RecordingState{SessionPath: dir, SessionID: "original"}
+	for _, marker := range []string{"", "{", `{"session_id":"replacement"}`, `{"session_id":"original","entry_count":1,"history_stage":42,"history_entries":2}`} {
+		if marker != "" {
+			require.NoError(t, os.WriteFile(recordingStatePath(dir), []byte(marker), 0o600))
+		}
+		require.Error(t, mergeRecordingHistory(dir, validCursorGuardHistory("OxPrior"), t.TempDir(), expected))
+		require.NoFileExists(t, filepath.Join(dir, rawFilename))
+	}
+}
+
+func TestMergeHistoryRollsBackFailedCheckpoint(t *testing.T) {
+	root := setupRecordingTest(t, t.TempDir())
+	t.Chdir(root)
+	state, err := StartRecording(root, StartRecordingOptions{AgentID: "OxPrior", AdapterName: "generic"})
+	require.NoError(t, err)
+	rawPath := filepath.Join(state.SessionPath, rawFilename)
+	original := []byte(`{"type":"user","content":"live turn","seq":1}` + "\n")
+	require.NoError(t, os.WriteFile(rawPath, original, 0o600))
+	require.NoError(t, UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *RecordingState) {
+		s.EntryCount = 1
+		s.Lifecycle = []LifecycleEvent{{Action: LifecycleActionPause, Seq: 1}}
+	}))
+	history := validCursorGuardHistory(state.AgentID)
+	history.Entries[0].Timestamp = state.StartedAt.Add(-time.Minute)
+	save := writeRecordingStateAtomically
+	t.Cleanup(func() { writeRecordingStateAtomically = save })
+	var staged string
+	writeRecordingStateAtomically = func(_ string, value any, _ os.FileMode) error {
+		staged = historyStagePath(state.SessionPath, value.(*RecordingState).HistoryStage)
+		return os.ErrPermission
+	}
+	_, err = StoreCapturedHistory(history, state.AgentID, true)
+	require.ErrorIs(t, err, os.ErrPermission)
+	data, err := os.ReadFile(rawPath)
+	require.NoError(t, err)
+	require.Equal(t, original, data)
+
+	// Lose the staged file after the checkpoint is written. The marker
+	// must roll back before the watcher or the next import can use it.
+	require.NoFileExists(t, staged)
+	writeRecordingStateAtomically = func(path string, value any, mode os.FileMode) error {
+		require.NoError(t, save(path, value, mode))
+		staged = historyStagePath(state.SessionPath, value.(*RecordingState).HistoryStage)
+		return os.Remove(staged)
+	}
+	_, err = StoreCapturedHistory(history, state.AgentID, true)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	before, err := ReadRecordingStateFile(state.SessionPath)
+	require.NoError(t, err)
+	require.Equal(t, 1, before.EntryCount)
+	require.Equal(t, 1, before.Lifecycle[0].Seq)
+
+	// Simulate termination after the new marker is durable, before rename.
+	// A fresh reader and the next import must both see the old positions.
+	writeRecordingStateAtomically = func(path string, value any, mode os.FileMode) error {
+		require.NoError(t, save(path, value, mode))
+		staged = historyStagePath(state.SessionPath, value.(*RecordingState).HistoryStage)
+		panic("interrupted")
+	}
+	require.PanicsWithValue(t, "interrupted", func() {
+		_, _ = StoreCapturedHistory(history, state.AgentID, true)
+	})
+	require.FileExists(t, staged)
+	interrupted, err := ReadRecordingStateFile(state.SessionPath)
+	require.NoError(t, err)
+	require.Equal(t, 1, interrupted.EntryCount)
+	require.Equal(t, 1, interrupted.Lifecycle[0].Seq)
+	writeRecordingStateAtomically = save
+	_, err = StoreCapturedHistory(history, state.AgentID, true)
+	require.NoError(t, err)
+	require.NoFileExists(t, staged, "retry should reclaim the interrupted snapshot")
+	entries, _, err := readRawJSONLEntries(rawPath)
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+	require.Equal(t, "prior planning", entries[0]["content"])
+	require.Equal(t, "live turn", entries[1]["content"])
+	current, err := ReadRecordingStateFile(state.SessionPath)
+	require.NoError(t, err)
+	require.Equal(t, 2, current.EntryCount)
+	require.Equal(t, 2, current.Lifecycle[0].Seq)
+}
+
+func TestMergeHistoryRespectsLiveWriter(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits for the writer lock timeout")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, rawFilename)
+	history := &CapturedHistory{Entries: []HistoryEntry{{Type: "user", Content: "earlier turn"}}}
+	require.NoError(t, os.WriteFile(path, []byte(`{"type":"user","content":"live turn"}`+"\n"), 0600))
+	require.NoError(t, fileutil.WithFileLock(t.Context(), path, func() error {
+		var busy *fileutil.ErrLockTimeout
+		require.ErrorAs(t, MergeHistoryWithRecording(dir, history), &busy)
+		return nil
+	}))
+	require.NoError(t, MergeHistoryWithRecording(dir, history))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(data), "live turn")
+	require.Contains(t, string(data), "earlier turn")
 }

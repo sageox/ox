@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/endpoint"
+	"github.com/sageox/ox/internal/errkind"
 	"github.com/sageox/ox/internal/logger"
 	"github.com/sageox/ox/internal/useragent"
 )
@@ -72,6 +73,17 @@ func (e *TokenRefreshError) Error() string {
 
 func (e *TokenRefreshError) Unwrap() error {
 	return e.Err
+}
+
+// rejectedRefreshError reports a refresh the server at ep refused with
+// status (400 or 401): the stored login is no longer accepted, and only
+// signing in again, or replacing the token, repairs it. The message names
+// that step, and telemetry files the failure as Auth with the status.
+func rejectedRefreshError(ep string, status int, reason string) error {
+	return errkind.WithDetail(errkind.Auth, fmt.Sprintf("token refresh rejected: HTTP %d", status), &TokenRefreshError{
+		Message: fmt.Sprintf("token refresh failed, re-authentication required: %s. %s",
+			strings.TrimRight(reason, ". "), ReauthenticationRemedy(ep)),
+	})
 }
 
 // ErrLoggedOutDuringRefresh marks a token refresh whose stored login was
@@ -321,9 +333,7 @@ func refreshTokenForEndpointContext(ctx context.Context, token *StoredToken, ep 
 		}
 
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusBadRequest {
-			return nil, &TokenRefreshError{
-				Message: fmt.Sprintf("token refresh failed, re-authentication required: %s", errorMsg),
-			}
+			return nil, rejectedRefreshError(ep, resp.StatusCode, errorMsg)
 		}
 
 		return nil, &TokenRefreshError{
@@ -567,9 +577,7 @@ func (c *AuthClient) refreshToken(token *StoredToken) (*StoredToken, error) {
 		}
 
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusBadRequest {
-			return nil, &TokenRefreshError{
-				Message: fmt.Sprintf("token refresh failed, re-authentication required: %s", errorMsg),
-			}
+			return nil, rejectedRefreshError(baseURL, resp.StatusCode, errorMsg)
 		}
 
 		return nil, &TokenRefreshError{

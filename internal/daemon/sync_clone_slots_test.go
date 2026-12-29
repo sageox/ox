@@ -49,7 +49,13 @@ func startLedgerDownload(t *testing.T, s *SyncScheduler, srv *pacedGitServer, le
 // backend, which its two-phase clone needs, and returns its clone URL.
 func serveTeamContext(t *testing.T) string {
 	t.Helper()
-	bare := setupTeamContextBareRepo(t, "version = 1\n", nil)
+	return serveGitHTTPBackend(t, setupTeamContextBareRepo(t, "version = 1\n", nil))
+}
+
+// serveGitHTTPBackend serves the bare repo over git's smart HTTP backend and
+// returns its clone URL.
+func serveGitHTTPBackend(t *testing.T, bare string) string {
+	t.Helper()
 	gitExec, err := exec.Command("git", "--exec-path").Output()
 	require.NoError(t, err)
 	server := httptest.NewServer(&cgi.Handler{
@@ -126,6 +132,7 @@ func TestLedgerClone_CallersOfARunningCloneDoNotStarveOtherClones(t *testing.T) 
 		require.Less(t, c.elapsed, time.Second, "caller %d must be told at once, not wait out the download", i)
 	}
 
+	srv.finish()
 	ledger, err := ledgerDone()
 	require.NoError(t, err, "the running Ledger clone must be unaffected")
 	require.True(t, ledger.Cloned)
@@ -159,6 +166,7 @@ func TestLedgerClone_IPCCheckoutOfARunningCloneAnswersAtOnce(t *testing.T) {
 	require.Nil(t, result)
 	require.Less(t, elapsed, idle/3, "the CLI must be told at once, not after its idle window")
 
+	srv.finish()
 	ledger, err := ledgerDone()
 	require.NoError(t, err)
 	require.True(t, ledger.Cloned)

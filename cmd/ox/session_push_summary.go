@@ -51,6 +51,7 @@ import (
 	"github.com/sageox/ox/internal/cli"
 	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/daemon/agentwork"
+	"github.com/sageox/ox/internal/errkind"
 	"github.com/sageox/ox/internal/gitserver"
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/lfs"
@@ -103,7 +104,7 @@ func runSessionPushSummary(cmd *cobra.Command, args []string) error {
 	}
 
 	if !result.Success {
-		return fmt.Errorf("%s", result.Error)
+		return errkind.WithDetail(errkind.Other, "session push-summary failed", errors.New(result.Error))
 	}
 	return nil
 }

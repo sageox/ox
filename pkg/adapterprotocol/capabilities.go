@@ -135,6 +135,17 @@ var (
 		CapIncrementalReader,
 		CapServeMode,
 	}
+
+	AntigravityCapabilities = []string{
+		CapSessionReader,
+		CapHookInstaller,
+		CapSkillsInstaller,
+		CapIncrementalReader,
+		CapFileWatcher,
+		CapServeMode,
+		CapSessionImporter,
+		CapCapturePrior,
+	}
 )
 
 // BundledAdapterCapabilities maps each bundled adapter's registry.yaml `name`
@@ -159,4 +170,5 @@ var BundledAdapterCapabilities = map[string][]string{
 	"droid":       DroidCapabilities,
 	"goose":       GooseCapabilities,
 	"cursor":      CursorCapabilities,
+	"antigravity": AntigravityCapabilities,
 }

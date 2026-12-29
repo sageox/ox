@@ -24,6 +24,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -78,16 +79,20 @@ func readAmpFile(path string) ([]adapterprotocol.RawEntry, error) {
 	scanner := bufio.NewScanner(f)
 	buf := make([]byte, 0, 64*1024)
 	scanner.Buffer(buf, 10*1024*1024)
+	var end int64 // just past the line the scanner last returned
+	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		advance, token, err := bufio.ScanLines(data, atEOF)
+		end += int64(advance)
+		return advance, token, err
+	})
 
-	for scanner.Scan() {
+	for start := end; scanner.Scan(); start = end {
 		line := scanner.Bytes()
 		if len(line) == 0 {
 			continue
 		}
-		parsed := parseAmpLine(line)
-		if parsed != nil {
-			entries = append(entries, *parsed)
-		}
+		parsed, _ := parseAmpJSONLLineAt(line, start, end) // never fails
+		entries = append(entries, parsed...)
 	}
 
 	if err := scanner.Err(); err != nil {
@@ -97,6 +102,9 @@ func readAmpFile(path string) ([]adapterprotocol.RawEntry, error) {
 	return entries, nil
 }
 
+// The bridge sets this only for its SessionEnd child, scoped to one thread.
+const envAmpEndOffset = "OX_AMP_END_OFFSET"
+
 // readAmpFromOffset resumes a tail read of the ox-bridge JSONL sidecar at
 // offset. Delegates to the shared adapterruntime.TailJSONL rather than a
 // private seek-and-scan loop: the private version this replaced advanced
@@ -105,7 +113,31 @@ func readAmpFile(path string) ([]adapterprotocol.RawEntry, error) {
 // the agent finished writing it. TailJSONL stops at the last complete
 // newline instead.
 func readAmpFromOffset(path string, offset int64) ([]adapterprotocol.RawEntry, int64, error) {
-	return adapterruntime.TailJSONL(path, offset, parseAmpJSONLLine)
+	if tid, value, ok := strings.Cut(os.Getenv(envAmpEndOffset), ":"); ok && filepath.Base(path) == tid+".jsonl" {
+		limit, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			return nil, offset, fmt.Errorf("invalid Amp session end offset")
+		}
+		entries, last, err := adapterruntime.TailJSONLThroughAt(path, offset, limit, parseAmpJSONLLineAt)
+		if err != nil {
+			return nil, offset, err
+		}
+		if last != limit {
+			return nil, offset, errors.New("incomplete record at Amp session end")
+		}
+		return entries, last, nil
+	}
+	entries, next, err := adapterruntime.TailJSONLAt(path, offset, parseAmpJSONLLineAt)
+	// Check after reading: a read already in flight when the bridge starts
+	// its stop can see the following prompt too. Leave the cursor untouched
+	// for the hook's bounded drain. Outlive its four-minute timeout, but
+	// don't strand a thread if the plugin process dies without cleanup.
+	if err == nil && next > offset {
+		if info, statErr := os.Stat(path + ".ending"); statErr == nil && time.Since(info.ModTime()) < 5*time.Minute {
+			return nil, offset, nil
+		}
+	}
+	return entries, next, err
 }
 
 // parseAmpJSONLLine adapts parseAmpLine (single entry-or-nil, no error) to
@@ -116,6 +148,16 @@ func parseAmpJSONLLine(line []byte) ([]adapterprotocol.RawEntry, error) {
 		return nil, nil
 	}
 	return []adapterprotocol.RawEntry{*entry}, nil
+}
+
+// parseAmpJSONLLineAt also says where the record lies, which is how ox drops
+// the turns a thread took in another project.
+func parseAmpJSONLLineAt(line []byte, start, end int64) ([]adapterprotocol.RawEntry, error) {
+	entries, err := parseAmpJSONLLine(line)
+	for i := range entries {
+		entries[i].Start, entries[i].End = &start, end
+	}
+	return entries, err
 }
 
 func parseTS(s string) time.Time {
@@ -194,8 +236,8 @@ func ampThreadID(id string) string {
 // the process boundary an error is only text, so it could not tell them.
 var errNoTranscript = errors.New("not found")
 
-func findAmpSession(_, agentID, since, agentSessionID string) (string, error) {
-	if err := adapterruntime.ValidateSessionSource(adapterName, "", agentSessionID); err != nil {
+func findAmpSession(repoRoot, agentID, since, agentSessionID string) (string, error) {
+	if err := adapterruntime.ValidateSessionSource(adapterName, "", agentSessionID, repoRoot); err != nil {
 		return "", err
 	}
 	home, err := os.UserHomeDir()
@@ -219,7 +261,7 @@ func findAmpSession(_, agentID, since, agentSessionID string) (string, error) {
 			probeErrs = append(probeErrs, err)
 			continue
 		}
-		if err := adapterruntime.ValidateSessionSource(adapterName, direct, agentSessionID); err != nil {
+		if err := adapterruntime.ValidateSessionSource(adapterName, direct, agentSessionID, repoRoot); err != nil {
 			return "", err
 		}
 		return direct, nil

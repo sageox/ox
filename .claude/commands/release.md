@@ -41,7 +41,7 @@ current-binary provenance and attestation.
 make smoke-test
 ```
 
-This runs end-to-end tests against test.sageox.ai: auth, init, doctor, status, re-init, agent prime, session list, and clone-without-ox. If smoke tests fail, investigate before proceeding — these verify ox works in a real environment.
+This runs end-to-end tests against test.sageox.ai: auth, init, doctor, status, re-init, agent prime, session list, and clone-without-ox. It runs in a temporary `HOME` and never touches your own ox login. If smoke tests fail, investigate before proceeding — these verify ox works in a real environment.
 
 ### Step 1d: Run Walks (Human-Driven)
 

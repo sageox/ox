@@ -38,6 +38,7 @@ func TestTitleRepairConvergesThroughPull(t *testing.T) {
 		{name: "different remote title", different: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			writer, bare := initLedgerWithRemote(t)
 			const rel = "sessions/test/meta.json"
 			remoteSession := filepath.Join(writer, "sessions/test")

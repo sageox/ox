@@ -62,8 +62,13 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 	}
 
 	convPath := resolveConventionsPath(p.RepoRoot)
+	root, err := os.OpenRoot(filepath.Dir(convPath))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
 
-	existing, err := os.ReadFile(convPath)
+	existing, err := root.ReadFile("CONVENTIONS.md")
 	if err != nil && !os.IsNotExist(err) {
 		return nil, fmt.Errorf("failed to read CONVENTIONS.md: %w", err)
 	}
@@ -85,7 +90,7 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 		newContent = strings.TrimRight(content, "\n") + "\n\n" + aiderPrimeBlock + "\n"
 	}
 
-	if err := fileutil.AtomicWriteBytes(convPath, []byte(newContent), 0644); err != nil {
+	if err := fileutil.AtomicWriteBytesInRoot(root, "CONVENTIONS.md", []byte(newContent), 0644); err != nil {
 		return nil, fmt.Errorf("failed to write CONVENTIONS.md: %w", err)
 	}
 
@@ -104,7 +109,12 @@ func handleCheckHooks(p adapterprotocol.HookParams) (*adapterprotocol.CheckHooks
 	}
 
 	convPath := resolveConventionsPath(p.RepoRoot)
-	data, err := os.ReadFile(convPath)
+	root, err := os.OpenRoot(filepath.Dir(convPath))
+	if err != nil {
+		return &adapterprotocol.CheckHooksResponse{Installed: false, Scope: p.Scope}, nil
+	}
+	defer root.Close()
+	data, err := root.ReadFile("CONVENTIONS.md")
 	if err != nil {
 		return &adapterprotocol.CheckHooksResponse{
 			Installed: false,
@@ -126,7 +136,12 @@ func handleUninstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.Uninst
 	}
 
 	convPath := resolveConventionsPath(p.RepoRoot)
-	data, err := os.ReadFile(convPath)
+	root, err := os.OpenRoot(filepath.Dir(convPath))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	data, err := root.ReadFile("CONVENTIONS.md")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return &adapterprotocol.UninstallHooksResponse{Uninstalled: true}, nil
@@ -147,11 +162,11 @@ func handleUninstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.Uninst
 	}
 
 	if strings.TrimSpace(cleaned) == "" {
-		if err := os.Remove(convPath); err != nil {
+		if err := root.Remove("CONVENTIONS.md"); err != nil {
 			return nil, fmt.Errorf("failed to remove empty CONVENTIONS.md: %w", err)
 		}
 	} else {
-		if err := fileutil.AtomicWriteBytes(convPath, []byte(cleaned), 0644); err != nil {
+		if err := fileutil.AtomicWriteBytesInRoot(root, "CONVENTIONS.md", []byte(cleaned), 0644); err != nil {
 			return nil, fmt.Errorf("failed to write CONVENTIONS.md: %w", err)
 		}
 	}

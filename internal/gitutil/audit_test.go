@@ -47,6 +47,7 @@ func findRecord(records []map[string]any, msg string) map[string]any {
 }
 
 func TestAuditAndAbort_RebaseConflictHappyPath(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git rebase operations")
 	}

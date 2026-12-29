@@ -20,6 +20,11 @@ import (
 // travels through object storage rather than these authenticated responses.
 const maxControlBytes = 7168
 
+// A response may name up to 100 evidence-scan findings, each with an evidence
+// path, so it can outgrow a request. This cap only bounds what one poll holds
+// in memory; it is not the service's admission limit.
+const maxControlResponseBytes = 256 << 10
+
 //go:embed contract/schema/v1/control.schema.json
 var controlSchema []byte
 
@@ -165,7 +170,7 @@ func (c *ControlClient) request(ctx context.Context, method, path string, body a
 		return err
 	}
 	defer resp.Body.Close()
-	responseRaw, err := io.ReadAll(io.LimitReader(resp.Body, maxControlBytes+1))
+	responseRaw, err := io.ReadAll(io.LimitReader(resp.Body, maxControlResponseBytes+1))
 	if err != nil {
 		return err
 	}
@@ -183,8 +188,8 @@ func (c *ControlClient) request(ctx context.Context, method, path string, body a
 		}
 		return apiErr
 	}
-	if len(responseRaw) > maxControlBytes {
-		return fmt.Errorf("attest API response exceeds %d-byte limit", maxControlBytes)
+	if len(responseRaw) > maxControlResponseBytes {
+		return fmt.Errorf("attest API response exceeds %d-byte limit", maxControlResponseBytes)
 	}
 	// A 2xx status alone cannot establish publication. Validate the full wire
 	// envelope before decoding so missing/null data never becomes a zero-value run.

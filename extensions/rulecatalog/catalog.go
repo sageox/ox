@@ -29,6 +29,24 @@ const (
 	TeamContextDescription = "How to discover and use team-context rules and knowledge from the SageOx ox CLI"
 )
 
+// MurmurSection is the part of the primary rule that asks for murmurs, as a
+// level-2 section for a repository's committed instruction file. Cut from the
+// rule so the two texts cannot drift.
+func MurmurSection() string {
+	_, rest, found := strings.Cut(string(primaryRule), "### Share What You're Working On\n")
+	if !found {
+		return ""
+	}
+	body, _, found := strings.Cut(rest, "### Learn from Your Team\n")
+	if !found {
+		return ""
+	}
+	return MurmurHeading + "\n" + strings.TrimRight(body, "\n") + "\n"
+}
+
+// MurmurHeading is the first line of MurmurSection.
+const MurmurHeading = "## Share What You're Working On"
+
 // LegacyDescriptions are the generated frontmatter descriptions used by the
 // pre-inventory adapter installers. A verifying stamp plus one of these exact
 // preambles is enough to migrate ownership without maintaining filename lists.

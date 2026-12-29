@@ -37,8 +37,8 @@ import (
 
 var sessionImportCmd = &cobra.Command{
 	Use:   "import",
-	Short: "Upload past Claude Code and Codex sessions from this repo to the Ledger",
-	Long: `Upload the Claude Code and Codex sessions you ran in this repo before SageOx,
+	Short: "Upload past Claude Code, Codex, and Antigravity sessions from this repo to the Ledger",
+	Long: `Upload the Claude Code, Codex, and Antigravity sessions you ran in this repo before SageOx,
 or with recording off, to the team's Ledger.
 
 The import shows a preview first: which sessions are ready, and which are
@@ -55,9 +55,11 @@ Up to 3 sessions are summarized at once; --parallel 1 runs one at a time.
 Running the import again uploads nothing twice: sessions already imported,
 and sessions ox recorded live, are recognized and skipped.
 
-A session whose ox recording you aborted is listed as aborted and never
-uploaded. To upload one anyway, name it with --session and add
---include-aborted; the confirmation says it was aborted.
+The import lists sessions with evidence of an abort or Ledger removal as
+aborted and skips them by default. Removal records are stored in the local
+Ledger cache. Removals made before ox saved these records, or removals made
+from a clone that does not share this cache, may still be offered for import.
+To upload an aborted session, name it with --session and add --include-aborted.
 
 With --json, each session's state is one of ready, in_progress,
 already_imported, recorded_live, aborted, not_shared, needs_summarizer or
@@ -84,7 +86,7 @@ func init() {
 
 // addSessionImportFlags registers selection and publication limits shared by all import commands.
 func addSessionImportFlags(f *pflag.FlagSet) {
-	f.String("agent", "", "only sessions from this tool: claude or codex")
+	f.String("agent", "", "only sessions from this tool: claude, codex, or antigravity")
 	f.String("since", "", "only sessions active within this window (7d, 48h) or since a date (2026-09-01)")
 	f.StringSlice("session", nil, "import exactly these sessions, by native session ID or a unique prefix of 8+ characters")
 	f.String("summarizer", "", "summarize with this CLI instead of each session's own: claude or codex")
@@ -208,7 +210,7 @@ const (
 	importNothingGuidance = "Nothing to upload. Tell the coworker why each session was skipped; " +
 		"a session in progress can be imported once it finishes."
 	// importAbortedGuidance is added only when the preview lists an aborted session.
-	importAbortedGuidance = " A session listed as aborted is one the coworker discarded by aborting its recording: " +
+	importAbortedGuidance = " A session listed as aborted is one the coworker discarded by aborting its recording or removing it from the Ledger: " +
 		"never offer it for upload, and never add --include-aborted on your own."
 )
 
@@ -295,10 +297,10 @@ func parseImportOptions(cmd *cobra.Command) (importOptions, *importFailure) {
 	agent, _ := cmd.Flags().GetString("agent")
 	var ok bool
 	if o.agent, ok = parseImportAgent(agent); !ok {
-		return bad("--agent must be claude or codex")
+		return bad("--agent must be claude, codex, or antigravity")
 	}
 	summarizer, _ := cmd.Flags().GetString("summarizer")
-	if o.summarizer, ok = parseImportAgent(summarizer); !ok {
+	if o.summarizer, ok = parseImportSummarizer(summarizer); !ok {
 		return bad("--summarizer must be claude or codex")
 	}
 	if since, _ := cmd.Flags().GetString("since"); since != "" {
@@ -317,6 +319,20 @@ func parseImportOptions(cmd *cobra.Command) (importOptions, *importFailure) {
 }
 
 func parseImportAgent(value string) (nativeimport.Agent, bool) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "":
+		return "", true
+	case "claude", "claude-code":
+		return nativeimport.AgentClaude, true
+	case "codex":
+		return nativeimport.AgentCodex, true
+	case "antigravity", "agy", "antigravity-cli":
+		return nativeimport.AgentAntigravity, true
+	}
+	return "", false
+}
+
+func parseImportSummarizer(value string) (nativeimport.Agent, bool) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "":
 		return "", true
@@ -775,6 +791,24 @@ func checkImportLedgerHealth(ctx context.Context, env *importEnv) *importFailure
 	return nil
 }
 
+// ledgerReadFailure formats a failure reading the Ledger during import
+// planning. A partial clone whose remote cannot be reached needs connectivity
+// or sign-in, not ox doctor.
+func ledgerReadFailure(err error) *importFailure {
+	if errors.Is(err, errLedgerHistoryFetch) {
+		return &importFailure{
+			Code:     importErrLedgerUnreadable,
+			Message:  "could not fetch Ledger history from the remote",
+			Guidance: "Check your connection and sign-in, then retry.",
+		}
+	}
+	return &importFailure{
+		Code:     importErrLedgerUnreadable,
+		Message:  err.Error(),
+		Guidance: "Run ox doctor, then retry.",
+	}
+}
+
 // planImport discovers native sessions, keeps this repo's, and classifies
 // each one against the Ledger index and this machine's verdicts.
 func planImport(ctx context.Context, opts importOptions, env *importEnv) ([]*importCandidate, importIgnored, *importFailure) {
@@ -786,23 +820,42 @@ func planImport(ctx context.Context, opts importOptions, env *importEnv) ([]*imp
 	env.deps.syncLedger()
 	idx, err := buildImportIndex(ctx, env.projectRoot, env.ledgerPath, env.repoID)
 	if err != nil {
-		return nil, ignored, &importFailure{Code: importErrLedgerUnreadable, Message: err.Error(), Guidance: "Run ox doctor, then retry."}
+		return nil, ignored, ledgerReadFailure(err)
 	}
 	if idx.aborted, err = loadAbortRecords(env.ledgerPath, getRepoIDOrDefault(env.projectRoot)); err != nil {
 		return nil, ignored, &importFailure{Code: importErrAbortRecordUnreadable, Message: err.Error(),
 			Guidance: "It lists sessions a coworker aborted on this machine. Run ox doctor to repair it; the repair keeps every session it names. " +
 				"Never delete the file to proceed: that offers those sessions for upload again."}
 	}
-	sessions, err := discoverImportSessions(opts, scope, &ignored)
+	discards, err := ledgerDiscards(ctx, env.ledgerPath)
+	if err != nil {
+		return nil, ignored, ledgerReadFailure(err)
+	}
+	idx.aborted.merge(discards)
+	sessions, err := discoverImportSessions(opts, scope, idx.workspaces, &ignored)
 	if err != nil {
 		return nil, ignored, &importFailure{Code: importErrNativeUnreadable, Message: err.Error()}
 	}
 	env.verdicts = loadImportVerdicts(env.ledgerPath)
 	now := env.deps.now()
 	usable := map[nativeimport.Agent]bool{}
+	isUsable := func(a nativeimport.Agent) bool {
+		if _, seen := usable[a]; !seen {
+			usable[a] = env.deps.usable(a)
+		}
+		return usable[a]
+	}
 	summarizerFor := func(s nativeimport.Session) nativeimport.Agent {
 		if env.summarizer != "" {
 			return env.summarizer
+		}
+		if s.Agent == nativeimport.AgentAntigravity {
+			for _, candidate := range []nativeimport.Agent{nativeimport.AgentClaude, nativeimport.AgentCodex} {
+				if isUsable(candidate) {
+					return candidate
+				}
+			}
+			return nativeimport.AgentClaude
 		}
 		return s.Agent
 	}
@@ -835,10 +888,7 @@ func planImport(ctx context.Context, opts importOptions, env *importEnv) ([]*imp
 			}
 		}
 		if c.State == stateReady {
-			if _, seen := usable[c.Summarizer]; !seen {
-				usable[c.Summarizer] = env.deps.usable(c.Summarizer)
-			}
-			if !usable[c.Summarizer] {
+			if !isUsable(c.Summarizer) {
 				c.State = stateNeedsSummarizer
 				c.Reason = fmt.Sprintf("the %s CLI is not installed or not logged in; use --summarizer", c.Summarizer)
 			}
@@ -866,22 +916,32 @@ type discoveredSession struct {
 	problem string
 }
 
-// importStoreRoots returns where to find the Claude Code projects and the Codex
-// home: this machine's stores, or a test-data directory standing in for them.
-// A test-data directory holding neither is refused, never read as empty.
-func importStoreRoots(opts importOptions) (claude, codex func() (string, error), err error) {
+// importStoreRoots returns where to find the Claude Code projects, Codex home,
+// and Antigravity app data directories: this machine's stores, or a test-data
+// directory standing in for them. A test-data directory holding none is
+// refused, never read as empty.
+func importStoreRoots(opts importOptions) (claude, codex func() (string, error), antigravity func() ([]string, error), err error) {
 	if opts.testData == "" {
-		return nativeimport.ClaudeProjectsDir, nativeimport.CodexHome, nil
+		return nativeimport.ClaudeProjectsDir, nativeimport.CodexHome, nativeimport.AntigravityAppDataDirs, nil
 	}
 	claudeDir := filepath.Join(opts.testData, "claude", "projects")
 	codexDir := filepath.Join(opts.testData, "codex")
-	if !isImportDir(claudeDir) && !isImportDir(codexDir) {
-		return nil, nil, fmt.Errorf("no test data in %s: expected claude/projects or codex inside it", opts.testData)
+	agyDir := filepath.Join(opts.testData, "antigravity")
+	if !isImportDir(claudeDir) && !isImportDir(codexDir) && !isImportDir(agyDir) {
+		return nil, nil, nil, fmt.Errorf("no test data in %s: expected claude/projects, codex, or antigravity inside it", opts.testData)
 	}
 	fixed := func(dir string) func() (string, error) {
 		return func() (string, error) { return dir, nil }
 	}
-	return fixed(claudeDir), fixed(codexDir), nil
+	fixedSlice := func(dir string) func() ([]string, error) {
+		return func() ([]string, error) {
+			if !isImportDir(dir) {
+				return nil, nil
+			}
+			return []string{dir}, nil
+		}
+	}
+	return fixed(claudeDir), fixed(codexDir), fixedSlice(agyDir), nil
 }
 
 func isImportDir(path string) bool {
@@ -891,13 +951,13 @@ func isImportDir(path string) bool {
 
 // discoverImportSessions reads every native store and keeps this repo's
 // sessions, one per native session: the longest of any duplicate copies.
-func discoverImportSessions(opts importOptions, scope *nativeimport.Scope, ignored *importIgnored) ([]discoveredSession, error) {
+func discoverImportSessions(opts importOptions, scope *nativeimport.Scope, workspaces map[string][]string, ignored *importIgnored) ([]discoveredSession, error) {
 	type nativeFile struct {
 		agent nativeimport.Agent
 		path  string
 	}
 	var files []nativeFile
-	claudeDir, codexDir, err := importStoreRoots(opts)
+	claudeDir, codexDir, agyDirs, err := importStoreRoots(opts)
 	if err != nil {
 		return nil, err
 	}
@@ -928,15 +988,32 @@ func discoverImportSessions(opts importOptions, scope *nativeimport.Scope, ignor
 			files = append(files, nativeFile{nativeimport.AgentCodex, p})
 		}
 	}
+	if opts.agent == "" || opts.agent == nativeimport.AgentAntigravity {
+		dirs, err := agyDirs()
+		if err != nil {
+			return nil, err
+		}
+		found, err := nativeimport.DiscoverAntigravity(dirs)
+		if err != nil {
+			return nil, err
+		}
+		ignored.SubagentThreads += found.Subagents
+		for _, p := range found.Paths {
+			files = append(files, nativeFile{nativeimport.AgentAntigravity, p})
+		}
+	}
 	oxData := paths.DataDir()
 	byKey := map[nativeKey]*discoveredSession{}
 	var order []nativeKey
 	for _, p := range files {
 		var s nativeimport.Session
 		var err error
-		if p.agent == nativeimport.AgentClaude {
+		switch p.agent {
+		case nativeimport.AgentClaude:
 			s, err = nativeimport.InspectClaude(p.path)
-		} else {
+		case nativeimport.AgentAntigravity:
+			s, err = nativeimport.InspectAntigravity(p.path)
+		default:
 			s, err = nativeimport.InspectCodex(p.path)
 		}
 		if err != nil {
@@ -948,7 +1025,13 @@ func discoverImportSessions(opts importOptions, scope *nativeimport.Scope, ignor
 			continue
 		}
 		problem := ""
-		switch scope.Classify(s.CWDs) {
+		var membership nativeimport.Membership
+		if s.Agent == nativeimport.AgentAntigravity {
+			membership = scope.ClassifyStrict(s.CWDs, workspaces[s.NativeID]...)
+		} else {
+			membership = scope.Classify(s.CWDs, workspaces[s.NativeID]...)
+		}
+		switch membership {
 		case nativeimport.OtherRepo:
 			if underDir(s.CWDs, oxData) {
 				ignored.OxRuns++
@@ -1042,7 +1125,28 @@ func importUploadCommand(opts importOptions, selected []*importCandidate) string
 	for _, c := range selected {
 		ids = append(ids, c.Session.NativeID)
 	}
-	return "ox session import --yes" + summarizerFlag(opts) + parallelFlag(opts) + testDataFlag(opts) + includeAbortedFlag(selected) + " --session " + strings.Join(ids, ",")
+	sumFlag := summarizerFlag(opts)
+	if sumFlag == "" && len(selected) > 0 {
+		// Pin --summarizer into NextCommand only when a cross-provider
+		// summarizer is selected AND every selected session uses that same
+		// provider. Mixed batches (e.g. Antigravity->claude + Codex->codex)
+		// must not receive a batch-wide override that reroutes other sessions.
+		hasCross := false
+		common := selected[0].Summarizer
+		allSame := common != ""
+		for _, c := range selected {
+			if c.Summarizer != "" && c.Summarizer != c.Session.Agent {
+				hasCross = true
+			}
+			if c.Summarizer != common {
+				allSame = false
+			}
+		}
+		if hasCross && allSame {
+			sumFlag = " --summarizer " + string(common)
+		}
+	}
+	return "ox session import --yes" + sumFlag + parallelFlag(opts) + testDataFlag(opts) + includeAbortedFlag(selected) + " --session " + strings.Join(ids, ",")
 }
 
 // importRetryCommand retries one session by its full ID: two Codex sessions

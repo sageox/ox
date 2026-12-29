@@ -1,6 +1,7 @@
 package agentwork
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -31,16 +32,9 @@ type localFinalizeLFS struct {
 	blobUploads    sync.Map // OID -> *atomic.Int32
 }
 
-// enableLocalFinalizeLFS keeps git-behavior fixtures on the real publication
-// path. Skipping LFS would test a raw-content fallback the commit guard forbids.
-// Only LFS HTTP is mocked; pointer preparation and git commits remain real.
-func enableLocalFinalizeLFS(t *testing.T, handler *SessionFinalizeHandler, ledgerPath string, missingOIDs ...string) *localFinalizeLFS {
+func newLocalFinalizeLFSServer(t *testing.T, missingOIDs ...string) (*localFinalizeLFS, string) {
 	t.Helper()
 	service := &localFinalizeLFS{}
-	previousConfig := gitserver.TestSetConfigDirOverride(t.TempDir())
-	t.Cleanup(func() { gitserver.TestSetConfigDirOverride(previousConfig) })
-	previousFileStorage := gitserver.TestSetForceFileStorage(true)
-	t.Cleanup(func() { gitserver.TestSetForceFileStorage(previousFileStorage) })
 	var serverURL string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -90,6 +84,19 @@ func enableLocalFinalizeLFS(t *testing.T, handler *SessionFinalizeHandler, ledge
 	}))
 	t.Cleanup(server.Close)
 	serverURL = server.URL
+	return service, serverURL
+}
+
+// enableLocalFinalizeLFS keeps git-behavior fixtures on the real publication
+// path. Skipping LFS would test a raw-content fallback the commit guard forbids.
+// Only LFS HTTP is mocked; pointer preparation and git commits remain real.
+func enableLocalFinalizeLFS(t *testing.T, handler *SessionFinalizeHandler, ledgerPath string, missingOIDs ...string) *localFinalizeLFS {
+	t.Helper()
+	previousConfig := gitserver.TestSetConfigDirOverride(t.TempDir())
+	t.Cleanup(func() { gitserver.TestSetConfigDirOverride(previousConfig) })
+	previousFileStorage := gitserver.TestSetForceFileStorage(true)
+	t.Cleanup(func() { gitserver.TestSetForceFileStorage(previousFileStorage) })
+	service, serverURL := newLocalFinalizeLFSServer(t, missingOIDs...)
 	t.Setenv("SAGEOX_ENDPOINT", serverURL)
 	require.NoError(t, gitserver.SaveCredentialsForEndpoint(serverURL, gitserver.GitCredentials{Username: "test", Token: "test-token", ServerURL: serverURL, ExpiresAt: time.Now().Add(time.Hour)}))
 	pushURL := gitOutput(t, ledgerPath, "remote", "get-url", "--push", "origin")
@@ -97,5 +104,28 @@ func enableLocalFinalizeLFS(t *testing.T, handler *SessionFinalizeHandler, ledge
 	runGitCmd(t, ledgerPath, "remote", "set-url", "--push", "origin", pushURL)
 	handler.skipLFS = false
 	handler.projectRoot = t.TempDir()
+	if handler.pushRetryBackoff == 0 {
+		handler.pushRetryBackoff = time.Millisecond
+	}
+	return service
+}
+
+// enableParallelLocalFinalizeLFS wires the same local LFS HTTP server as
+// enableLocalFinalizeLFS without mutating process-global env or credential
+// overrides, so callers can safely run under t.Parallel().
+func enableParallelLocalFinalizeLFS(t *testing.T, handler *SessionFinalizeHandler, ledgerPath string, missingOIDs ...string) *localFinalizeLFS {
+	t.Helper()
+	service, serverURL := newLocalFinalizeLFSServer(t, missingOIDs...)
+	pushURL := gitOutput(t, ledgerPath, "remote", "get-url", "--push", "origin")
+	runGitCmd(t, ledgerPath, "remote", "set-url", "origin", serverURL+"/ledger.git")
+	runGitCmd(t, ledgerPath, "remote", "set-url", "--push", "origin", pushURL)
+	handler.skipLFS = false
+	handler.projectRoot = t.TempDir()
+	handler.lfsClientFactory = func(_ context.Context, _, _ string) (*lfs.Client, error) {
+		return lfs.NewClient(serverURL+"/ledger.git", "test", "test-token"), nil
+	}
+	if handler.pushRetryBackoff == 0 {
+		handler.pushRetryBackoff = time.Millisecond
+	}
 	return service
 }

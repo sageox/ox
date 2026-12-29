@@ -75,14 +75,13 @@ func TestFinalDrainReadsAgainAfterASameSessionReplacement(t *testing.T) {
 	require.Contains(t, raw, "the owed turn")
 }
 
-// A replacement that fails the ownership check (a turn in another
-// repository) is never read again as if it were the same session: the stop
+// A replacement that fails the ownership check (its turns belong to another
+// conversation) is never read again as if it were the same session: the stop
 // fails, and nothing from it is imported.
 func TestFinalDrainFailsOnAReplacementFromAnotherRepository(t *testing.T) {
-	foreign := t.TempDir()
 	adapter := &replacingClaudeAdapter{n: 1, change: func(data []byte) []byte {
 		lines := strings.SplitAfterN(string(data), "\n", 2)
-		return []byte(lines[0] + strings.ReplaceAll(lines[1], `"cwd":"`, `"cwd":"`+foreign+`/x`))
+		return []byte(lines[0] + strings.ReplaceAll(lines[1], `"sessionId":"session"`, `"sessionId":"another-conversation"`))
 	}}
 	raw, err := finalDrainWithAReplacement(t, adapter)
 	require.Error(t, err)

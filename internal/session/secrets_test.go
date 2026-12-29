@@ -534,9 +534,17 @@ func TestRedactString_ConnectionStrings(t *testing.T) {
 			wantFind: true,
 		},
 		{
-			name:     "mongodb+srv without password keeps the next single-quoted field",
+			// The field separator is also valid username punctuation, so this
+			// ambiguous shape must be treated as a credential-bearing URI.
+			name:     "ambiguous single-quoted fields are conservatively redacted",
 			input:    `{'url':'mongodb+srv://db.internal','note':'ops@example.com'}`,
-			expected: `{'url':'mongodb+srv://db.internal','note':'ops@example.com'}`,
+			expected: `{'url':'[REDACTED_CONNECTION_STRING]'}`,
+			wantFind: true,
+		},
+		{
+			name:     "mongodb+srv path without password keeps the next single-quoted field",
+			input:    `{'url':'mongodb+srv://db.internal/app','note':'ops@example.com'}`,
+			expected: `{'url':'mongodb+srv://db.internal/app','note':'ops@example.com'}`,
 			wantFind: false,
 		},
 		{
@@ -552,10 +560,10 @@ func TestRedactString_ConnectionStrings(t *testing.T) {
 			wantFind: true,
 		},
 		{
-			name:     "host and port without password are redacted with a later email, as on main",
+			name:     "host and port without password keep later JSON fields",
 			input:    `{"url":"postgres://localhost:5432","note":"ping ops@example.com"}`,
-			expected: `{"url":"[REDACTED_CONNECTION_STRING]"}`,
-			wantFind: true,
+			expected: `{"url":"postgres://localhost:5432","note":"ping ops@example.com"}`,
+			wantFind: false,
 		},
 		{
 			name:     "url without password not redacted",
@@ -572,6 +580,115 @@ func TestRedactString_ConnectionStrings(t *testing.T) {
 			assert.Equal(t, tt.expected, output)
 			hasConnStr := containsPattern(found, "connection_string")
 			assert.Equal(t, tt.wantFind, hasConnStr)
+		})
+	}
+}
+
+func TestRedactString_ConnectionStringsMixedUsernamePunctuation(t *testing.T) {
+	r := NewRedactor()
+	for _, scheme := range []string{"postgres", "postgresql", "POSTGRES", "mongodb", "mongodb+srv", "mysql", "redis", "amqp", "mssql"} {
+		for _, username := range []string{"reader',team", "reader,'team", "reader',,'team", "reader','team", "',reader", "reader',", "',"} {
+			t.Run(scheme+"/"+username, func(t *testing.T) {
+				uri := scheme + "://" + username + ":synthetic-pass@db.example.test/app"
+				output, found := r.RedactString(uri)
+				assert.Equal(t, "[REDACTED_CONNECTION_STRING]", output)
+				assert.Contains(t, found, "connection_string")
+
+				// Preserve JSON framing and unrelated fields when scanning serialized content.
+				input := `{"url":"` + uri + `","note":"benign"}`
+				output, found = r.RedactString(input)
+				assert.Equal(t, `{"url":"[REDACTED_CONNECTION_STRING]","note":"benign"}`, output)
+				assert.Contains(t, found, "connection_string")
+			})
+		}
+	}
+}
+
+func TestRedactString_AdjacentConnectionStrings(t *testing.T) {
+	r := NewRedactor()
+	for _, scheme := range []string{"postgres", "postgresql", "mongodb", "mongodb+srv", "mysql", "redis", "amqp", "mssql"} {
+		t.Run(scheme, func(t *testing.T) {
+			input := scheme + "://reader',team:FirstAdjacentPass!7@db.example.test/app," +
+				scheme + "://o'brien:SecondAdjacentPass!8@db.example.test/app"
+			want := "[REDACTED_CONNECTION_STRING]"
+			output, found := r.RedactString(input)
+			assert.Equal(t, want, output)
+			assert.Contains(t, found, "connection_string")
+			detailed, _ := r.RedactStringWithDetails(input)
+			assert.Equal(t, want, detailed)
+		})
+	}
+
+	// Do not narrow the host match to exclude commas: after a raw @ in a
+	// password, that would leave part of a credential behind.
+	output, _ := r.RedactString("postgres://reader',team:first@,second@db.example.test/app")
+	assert.Equal(t, "[REDACTED_CONNECTION_STRING]", output)
+}
+
+func TestRedactString_ConnectionStringsJSONBoundaries(t *testing.T) {
+	r := NewRedactor()
+	for _, input := range []string{
+		`{"url":"postgres://reader',team@db.example.test:5432","note":"ops@example.test"}`,
+		`{"postgres://reader',team@db.example.test:5432":"ops@example.test"}`,
+		`["postgres://reader',team@db.example.test:5432","ops@example.test"]`,
+		`{"payload":"{\"url\":\"postgres://reader',team@db.example.test:5432\",\"note\":\"ops@example.test\"}"}`,
+	} {
+		t.Run(input, func(t *testing.T) {
+			output, found := r.RedactString(input)
+			assert.Equal(t, input, output)
+			assert.NotContains(t, found, "connection_string")
+			detailed, details := r.RedactStringWithDetails(input)
+			assert.Equal(t, input, detailed)
+			assert.Empty(t, details)
+			assert.False(t, r.ContainsSecrets(input))
+			assert.Empty(t, r.ScanForSecrets(input))
+		})
+	}
+}
+
+func TestRedactString_ConnectionStringsJSONEscaping(t *testing.T) {
+	r := NewRedactor()
+	for _, tt := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "escaped quote and backslash in password",
+			input: `{"url":"postgres://reader',team:Synth\"etic\\Pass!@db.example.test/app","note":"ops@example.test"}`,
+			want:  `{"url":"[REDACTED_CONNECTION_STRING]","note":"ops@example.test"}`,
+		},
+		{
+			name:  "Unicode escapes and surrogate pairs",
+			input: `{"url":"\u2603 \ud83d\ude80 postgres://reader\ud83d\ude80\u0027\u002cteam:SyntheticPass!9@db.example.test/app tail","note":"keep"}`,
+			want:  `{"url":"\u2603 \ud83d\ude80 [REDACTED_CONNECTION_STRING] tail","note":"keep"}`,
+		},
+		{
+			name:  "nested JSON string",
+			input: `{"payload":"{\"url\":\"postgres://reader',team:SyntheticPass!9@db.example.test/app\",\"note\":\"ops@example.test\"}"}`,
+			want:  `{"payload":"{\"url\":\"[REDACTED_CONNECTION_STRING]\",\"note\":\"ops@example.test\"}"}`,
+		},
+		{
+			name:  "URI used as a key",
+			input: `{"postgres://reader',team:SyntheticPass!9@db.example.test/app":9007199254740993}`,
+			want:  `{"[REDACTED_CONNECTION_STRING]":9007199254740993}`,
+		},
+		{
+			name:  "domain-qualified usernames with backslash n, r, and t",
+			input: `{"n":"postgres://CORP\\nathan:SyntheticPass!1@db.example.test/app","r":"postgres://CORP\\root:SyntheticPass!2@db.example.test/app","t":"postgres://CORP\\thomas:SyntheticPass!3@db.example.test/app"}`,
+			want:  `{"n":"[REDACTED_CONNECTION_STRING]","r":"[REDACTED_CONNECTION_STRING]","t":"[REDACTED_CONNECTION_STRING]"}`,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			output, found := r.RedactString(tt.input)
+			assert.Equal(t, tt.want, output)
+			assert.Contains(t, found, "connection_string")
+			detailed, details := r.RedactStringWithDetails(tt.input)
+			assert.Equal(t, tt.want, detailed)
+			require.NotEmpty(t, details)
+			assert.Equal(t, "connection_string", details[0].PatternName)
+			assert.True(t, r.ContainsSecrets(tt.input))
+			assert.Contains(t, r.ScanForSecrets(tt.input), "connection_string")
 		})
 	}
 }

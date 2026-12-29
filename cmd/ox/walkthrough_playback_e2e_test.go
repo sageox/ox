@@ -135,7 +135,7 @@ func requireNoSignedLinks(t *testing.T, srv *playbackServer, out string) {
 // Walkthrough as Joined Moments" feature. Each subtest is the scenario of the
 // same name, run against the compiled binary and a live HTTP server.
 func TestWalkthroughJoinedMomentsE2E(t *testing.T) {
-	oxBin := testguard.BuildOxBinary(t, findConversationProjectRoot(t))
+	oxBin := cachedOxBinary(t)
 
 	// start returns a workspace wired to a fresh server serving the contract
 	// example (or the given document).

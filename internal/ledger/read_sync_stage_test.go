@@ -27,6 +27,7 @@ import (
 // hydration can end short must report what the stage holds, leaving ready,
 // error_class, and error_detail as they were.
 func TestReadSyncColdFailureReportsTheStageItKept(t *testing.T) {
+	t.Parallel()
 	names := []string{"a", "b", "c"}
 	contents, byOID := map[string][]byte{}, map[string]string{}
 	for _, name := range names {
@@ -48,6 +49,7 @@ func TestReadSyncColdFailureReportsTheStageItKept(t *testing.T) {
 		{"budget expired", "interrupted", 0, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			transfers := map[string]*atomic.Int32{}
 			for _, name := range names {
 				transfers[name] = new(atomic.Int32)
@@ -138,6 +140,7 @@ func TestReadSyncColdFailureReportsTheStageItKept(t *testing.T) {
 // written into the stage while objects transfer stops it here; a budget that
 // expires while verification hashes the stage stops it the same way.
 func TestReadSyncColdVerificationFailureKeepsTheHydrationCounts(t *testing.T) {
+	t.Parallel()
 	content := []byte("an object that lands before verification fails\n")
 	var f *readFixture
 	f = newReadLFSFixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -174,6 +177,7 @@ func TestReadSyncColdVerificationFailureKeepsTheHydrationCounts(t *testing.T) {
 // while a walk of the stage — verification's, or the next attempt's — counts
 // it hydrated. The failure is still reported; the count says what is on disk.
 func TestReadSyncColdFailureCountsAnObjectWhoseDirectorySyncFailed(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("directory permissions must reject reads for this failure injection")
 	}
@@ -224,6 +228,7 @@ func TestReadSyncColdFailureCountsAnObjectWhoseDirectorySyncFailed(t *testing.T)
 // the result saying why (ox #1045). A path holding only that cache is cloned
 // like an absent one, and the cache survives into the checkout.
 func TestReadSyncAdoptsAPathHoldingOnlyItsOwnCache(t *testing.T) {
+	t.Parallel()
 	f := newReadFixture(t)
 	ctx := context.Background()
 	index := map[string]string{
@@ -251,6 +256,7 @@ func TestReadSyncAdoptsAPathHoldingOnlyItsOwnCache(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			opts := f.opts
 			opts.Path = filepath.Join(t.TempDir(), "checkout")
 			require.NoError(t, os.Mkdir(opts.Path, 0700))
@@ -296,6 +302,7 @@ func TestReadSyncAdoptsAPathHoldingOnlyItsOwnCache(t *testing.T) {
 // reports, or removes the cache before a checkout holding its copy is
 // published, so a canceled attempt loses the code index it was carrying.
 func TestReadSyncAdoptionCanceledMidHydrationResumes(t *testing.T) {
+	t.Parallel()
 	content := []byte("an object the canceled attempt never receives\n")
 	var holding atomic.Bool
 	holding.Store(true)
@@ -353,6 +360,7 @@ func TestReadSyncAdoptionCanceledMidHydrationResumes(t *testing.T) {
 // minutes. Deleting the path at publication on the strength of that decision
 // destroys whatever was written there meanwhile.
 func TestReadSyncAdoptionRefusesAPathThatGainedContent(t *testing.T) {
+	t.Parallel()
 	content := []byte("an object that lands while the path gains a file\n")
 	var f *readFixture
 	f = newReadLFSFixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -384,6 +392,7 @@ func TestReadSyncAdoptionRefusesAPathThatGainedContent(t *testing.T) {
 // "interrupted", the class a consumer retries — so every attempt fails the
 // same way.
 func TestReadSyncRefusesACacheItCannotRead(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("file permissions must reject reads for this failure injection")
 	}
@@ -405,6 +414,7 @@ func TestReadSyncRefusesACacheItCannotRead(t *testing.T) {
 // adopted path anyway, or leaves no stage to continue from, so the code index
 // or the clone is lost.
 func TestReadSyncAdoptionCopyFailureKeepsThePathAndTheStage(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("directory permissions must reject writes for this failure injection")
 	}
@@ -444,6 +454,7 @@ func TestReadSyncAdoptionCopyFailureKeepsThePathAndTheStage(t *testing.T) {
 // Failure prevented: an adopted path ox cannot clear is reported as
 // "interrupted", the class a consumer retries, though no retry can clear it.
 func TestReadSyncAdoptedPathItCannotClearIsOccupied(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("directory permissions must reject removal for this failure injection")
 	}
@@ -458,6 +469,7 @@ func TestReadSyncAdoptedPathItCannotClearIsOccupied(t *testing.T) {
 		{"the path itself", "."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			opts := f.opts
 			opts.Path = filepath.Join(t.TempDir(), "checkout")
 			index := filepath.Join(opts.Path, ".sageox/cache/codedb/metadata.db")
@@ -487,6 +499,7 @@ func TestReadSyncAdoptedPathItCannotClearIsOccupied(t *testing.T) {
 // clear; a code index built mid-sync makes the rename fail, and the attempt
 // with it.
 func TestReadSyncPublishesWhatThePathHoldsNow(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// before is the index at the path when the sync starts, "" for none;
@@ -506,6 +519,7 @@ func TestReadSyncPublishesWhatThePathHoldsNow(t *testing.T) {
 		}, after: "built during the first sync"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			content := []byte("an object that lands after the path changed\n")
 			var f *readFixture
 			f = newReadLFSFixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -544,6 +558,7 @@ func TestReadSyncPublishesWhatThePathHoldsNow(t *testing.T) {
 // open reads as unreadable, so a cache that only ox ever writes is refused as
 // path_occupied, a class a consumer does not retry.
 func TestReadCacheOnlyToleratesFilesVanishingMidWalk(t *testing.T) {
+	t.Parallel()
 	path := t.TempDir()
 	segments := filepath.Join(path, ".sageox/cache/codedb/bleve")
 	require.NoError(t, os.MkdirAll(segments, 0700))

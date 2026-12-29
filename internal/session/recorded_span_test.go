@@ -14,6 +14,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestPlaceCodexTailWithoutStartOffset(t *testing.T) {
+	start := time.Now()
+	state := &RecordingState{AdapterName: "codex", WatchMode: "tail", StartedAt: start}
+	for _, at := range []time.Time{{}, start.Add(-time.Second), start} {
+		require.Equal(t, OffTheRecord, Place(state, SessionEntry{Timestamp: at}))
+	}
+	require.Equal(t, Recorded, Place(state, SessionEntry{Timestamp: start.Add(time.Nanosecond)}))
+}
+
 // Two pause cycles: bytes (200,300] and (500,600] of the transcript were
 // written while paused, between 10:10-10:20 and 10:40-10:50.
 func twoPauses(epoch int) []LifecycleEvent {

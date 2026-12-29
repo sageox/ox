@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -378,6 +379,48 @@ func runAgentDispatcher(cmd *cobra.Command, args []string) error {
 	return errkind.Errorf(errkind.Usage, "unknown command or invalid agent_id: %s\nRun 'ox agent --help' for usage", firstArg)
 }
 
+// Launchers can leak Claude's runtime markers. A nested Claude process can
+// also inherit its parent's AGENT_ENV and runtime markers together.
+func currentSessionAgent() agentx.Agent {
+	agent := agentx.CurrentAgent()
+	if agent == nil || (agent.Type() != agentx.AgentTypeClaudeCode && agent.Type() != agentx.AgentTypeCodex) {
+		return agent
+	}
+
+	// AGENT_ENV alone can come from a shared instruction file (#527).
+	fallback := agent
+	named := agentx.AgentType(canonicalAgentType(os.Getenv("AGENT_ENV")))
+	if agent.Type() == agentx.AgentTypeClaudeCode && named != "" && named != agent.Type() {
+		candidate, _ := agentx.DefaultRegistry.Get(named)
+		env := agentx.NewSystemEnvironment()
+		if named == prime.AgentTypeAntigravity && prime.HasAntigravityRuntime(env) {
+			fallback = candidate
+		} else if detector, ok := candidate.(agentx.RuntimeDetector); ok {
+			if active, err := detector.DetectRuntime(context.Background(), env); err == nil && active {
+				fallback = candidate
+			}
+		}
+	}
+
+	// Codex and Claude can also nest without AGENT_ENV.
+	codexThread := os.Getenv("CODEX_THREAD_ID") != ""
+	claudeRuntime := agent.Type() == agentx.AgentTypeClaudeCode || os.Getenv("CLAUDE_CODE_SESSION_ID") != "" ||
+		os.Getenv("CLAUDECODE") == "1" || os.Getenv("CLAUDE_CODE_ENTRYPOINT") != ""
+	if fallback.Type() == agent.Type() && (!codexThread || !claudeRuntime) {
+		return agent
+	}
+
+	// A known process wins the tie. Without one, keep the corroborated host.
+	_, name := proc.FindAgentAncestor()
+	host := agentx.AgentType(name)
+	if host == agentx.AgentTypeClaudeCode || (codexThread && host == agentx.AgentTypeCodex) {
+		if nearest, ok := agentx.DefaultRegistry.Get(host); ok {
+			return nearest
+		}
+	}
+	return fallback
+}
+
 // resolveImplicitAgentID resolves `ox agent session ...` and the other
 // agent-ID-free shorthands to the AI coworker that owns the calling process.
 //
@@ -395,11 +438,14 @@ func resolveImplicitAgentID() string {
 	if cursorRequiresExplicitAgentID() {
 		return ""
 	}
-	if envID := os.Getenv("SAGEOX_AGENT_ID"); agentinstance.IsValidAgentID(envID) {
+	agent := currentSessionAgent()
+	// A Codex thread can share a process with another thread and inherit
+	// its launcher's ox ID. Only its own marker can identify it.
+	codexThread := agent != nil && agent.Type() == agentx.AgentTypeCodex && os.Getenv("CODEX_THREAD_ID") != ""
+	if envID := os.Getenv("SAGEOX_AGENT_ID"); !codexThread && agentinstance.IsValidAgentID(envID) {
 		return envID
 	}
 
-	agent := agentx.CurrentAgent()
 	if agent == nil {
 		return ""
 	}
@@ -408,6 +454,9 @@ func resolveImplicitAgentID() string {
 			marker, err := ReadSessionMarker(nativeSessionID)
 			if err == nil && marker != nil && agentinstance.IsValidAgentID(marker.AgentID) {
 				return marker.AgentID
+			}
+			if codexThread {
+				return ""
 			}
 		}
 	}
@@ -1365,8 +1414,17 @@ func deliverPendingWhispers(cmd *cobra.Command, agentID string) {
 // Timeout is 100ms (vs 500ms for runAgentWhisper) because this runs in the
 // hot path of every hook invocation and must not add perceptible latency.
 func emitWhispers(w io.Writer, agentID string) {
+	emitWhispersForProject(w, "", agentID)
+}
+
+func emitWhispersForProject(w io.Writer, projectRoot, agentID string) {
 	// best-effort delivery — 100ms allows for daemon startup/load
-	client := daemon.NewClientForCurrentRepoWithTimeout(100 * time.Millisecond)
+	var client *daemon.Client
+	if projectRoot != "" {
+		client = daemon.NewClientForRepoWithTimeout(projectRoot, 100*time.Millisecond)
+	} else {
+		client = daemon.NewClientForCurrentRepoWithTimeout(100 * time.Millisecond)
+	}
 	resp, err := client.Whispers(agentID, "normal", nil)
 	if err != nil {
 		return
@@ -1376,7 +1434,9 @@ func emitWhispers(w io.Writer, agentID string) {
 	}
 
 	entries := capMurmurWhispers(resp.Entries)
-	projectRoot, _ := findProjectRoot()
+	if projectRoot == "" {
+		projectRoot, _ = findProjectRoot()
+	}
 	// filterMurmurReceive drops murmur entries when murmur_receive=off.
 	// cursor was already advanced by daemon — these are discarded, not deferred
 	entries = filterMurmurReceive(entries, projectRoot)

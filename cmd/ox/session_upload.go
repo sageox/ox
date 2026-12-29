@@ -138,7 +138,8 @@ func uploadSessionLFS(projectRoot, sessionPath string) (map[string]lfs.FileRef, 
 	return uploadSessionLFSContext(context.Background(), projectRoot, sessionPath)
 }
 
-func uploadSessionLFSContext(ctx context.Context, projectRoot, sessionPath string) (map[string]lfs.FileRef, error) {
+// A nonempty filenames selection limits upload to those artifacts.
+func uploadSessionLFSContext(ctx context.Context, projectRoot, sessionPath string, filenames ...string) (map[string]lfs.FileRef, error) {
 	// Every automatic caller (regenerate, migrate, recover, retry) ends here, so
 	// this is the one place that keeps a held session's content out of the
 	// Ledger (GH #1093). The explicit publish goes through publishSessionLFS.
@@ -146,7 +147,7 @@ func uploadSessionLFSContext(ctx context.Context, projectRoot, sessionPath strin
 		name := filepath.Base(sessionPath)
 		return nil, fmt.Errorf("session %s is held on this machine (session_publishing: manual) and was not uploaded; publish it with 'ox session upload %s'", name, name)
 	}
-	return publishSessionLFSContext(ctx, projectRoot, sessionPath)
+	return publishSessionLFSContext(ctx, projectRoot, sessionPath, filenames...)
 }
 
 // publishSessionLFS uploads session content for an explicit publish. It honors
@@ -156,7 +157,7 @@ func publishSessionLFS(projectRoot, sessionPath string) (map[string]lfs.FileRef,
 	return publishSessionLFSContext(context.Background(), projectRoot, sessionPath)
 }
 
-func publishSessionLFSContext(ctx context.Context, projectRoot, sessionPath string) (map[string]lfs.FileRef, error) {
+func publishSessionLFSContext(ctx context.Context, projectRoot, sessionPath string, filenames ...string) (map[string]lfs.FileRef, error) {
 	// Every caller ends here, so this is the one place that keeps a
 	// quarantined recording's content out of the Ledger.
 	if recording, readErr := session.ReadRecordingStateFile(sessionPath); readErr == nil && recording != nil && recording.SourceRejected {
@@ -167,7 +168,7 @@ func publishSessionLFSContext(ctx context.Context, projectRoot, sessionPath stri
 		return nil, fmt.Errorf("create LFS client: %w", err)
 	}
 
-	return lfs.UploadSessionFilesContext(ctx, client, sessionPath, slog.Default())
+	return lfs.UploadSessionFilesContext(ctx, client, sessionPath, slog.Default(), filenames...)
 }
 
 // getLFSClient creates an LFS client using project credentials.
@@ -553,6 +554,15 @@ var ledgerAutoResolvePrefixes = ledger.AutoResolvePrefixes
 // ox process (usually the daemon syncing) held the Ledger lock throughout.
 var errLedgerLockBusy = errors.New("another ox process (usually the daemon) held the Ledger lock, so the push did not start; retry, or stop the daemon with 'ox daemon stop' and retry")
 
+// pushRetryBackoff overrides gitutil.PushOpts.RetryBackoff in tests so retry
+// loops exercise all attempts without multi-second wall-clock sleeps. Zero
+// keeps gitutil's 1s production default.
+var pushRetryBackoff time.Duration
+
+// pushLedgerGateTimeout bounds waiting for the repo lock and running the
+// pre-push secret gate. Overridden in tests to avoid waiting 2 minutes.
+var pushLedgerGateTimeout = lockedCommitTimeout
+
 func pushLedger(ctx context.Context, ledgerPath string) error {
 	ctx = context.WithoutCancel(ctx)
 	ctx, span := perf.Start(ctx, "pre-push total")
@@ -593,7 +603,7 @@ func pushLedger(ctx context.Context, ledgerPath string) error {
 	// runs under the repo lock (sageox/ox#1541). PushWithRetry takes the same
 	// non-reentrant lock itself, so it stays outside.
 	gateCtx, gateSpan := perf.Start(ctx, "secret_gate")
-	gateCtx, cancelGate := context.WithTimeout(gateCtx, lockedCommitTimeout)
+	gateCtx, cancelGate := context.WithTimeout(gateCtx, pushLedgerGateTimeout)
 	defer cancelGate()
 	gateStarted := false
 	if err := gitutil.WithRepoLock(gateCtx, ledgerPath, func() error {
@@ -616,6 +626,7 @@ func pushLedger(ctx context.Context, ledgerPath string) error {
 	err := gitutil.PushWithRetry(pushCtx, ledgerPath, gitutil.PushOpts{
 		ImmutablePaths:      true, // the Ledger never renames paths
 		AutoResolvePrefixes: ledgerAutoResolvePrefixes,
+		RetryBackoff:        pushRetryBackoff,
 		PrePush: func(repoPath string) error {
 			if ep != "" {
 				if err := gitserver.RefreshRemoteCredentials(repoPath, ep); err != nil {

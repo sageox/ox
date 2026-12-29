@@ -11,7 +11,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -91,13 +90,44 @@ func (r *Receiver) reject(w http.ResponseWriter, status int, reason string) {
 	http.Error(w, http.StatusText(status), status)
 }
 
+const maxContentTypeBytes = 128
+
+// isJSONContentType validates Content-Type without mime.ParseMediaType so crafted
+// RFC 2231 continuation parameters cannot trigger unbounded allocations.
+func isJSONContentType(ct string) bool {
+	if len(ct) == 0 || len(ct) > maxContentTypeBytes {
+		return false
+	}
+	media, rest, hasParams := strings.Cut(ct, ";")
+	if !strings.EqualFold(strings.TrimSpace(media), "application/json") {
+		return false
+	}
+	if !hasParams {
+		return true
+	}
+	for param := range strings.SplitSeq(rest, ";") {
+		param = strings.TrimSpace(param)
+		if param == "" {
+			continue
+		}
+		key, val, ok := strings.Cut(param, "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(key), "charset") {
+			return false
+		}
+		val = strings.Trim(strings.TrimSpace(val), `"`)
+		if !strings.EqualFold(val, "utf-8") && !strings.EqualFold(val, "utf8") {
+			return false
+		}
+	}
+	return true
+}
+
 func (r *Receiver) ingest(w http.ResponseWriter, req *http.Request, signal string) {
 	if req.Header.Get("Origin") != "" {
 		r.reject(w, http.StatusForbidden, "cross-origin request")
 		return
 	}
-	media, _, err := mime.ParseMediaType(req.Header.Get("Content-Type"))
-	if err != nil || media != "application/json" {
+	if !isJSONContentType(req.Header.Get("Content-Type")) {
 		r.reject(w, http.StatusUnsupportedMediaType, "expected application/json")
 		return
 	}

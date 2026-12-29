@@ -52,6 +52,7 @@ func TestSyncScheduler_StartupCredentialRefreshHonorsCancellation(t *testing.T) 
 	if testing.Short() {
 		t.Skip("short: real five-second scheduler startup delay")
 	}
+	setInitialTeamSyncDelay(t, 50*time.Millisecond)
 	server, requestStarted, requestCanceled, release := newStalledSyncServer(t, "/api/v1/cli/repos")
 	isolated := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(isolated, "config"))

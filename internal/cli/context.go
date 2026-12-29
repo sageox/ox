@@ -17,6 +17,7 @@ import (
 	"github.com/sageox/ox/internal/logger"
 	"github.com/sageox/ox/internal/observability"
 	"github.com/sageox/ox/internal/perf"
+	_ "github.com/sageox/ox/internal/prime" // register Antigravity in agentx.DefaultRegistry
 	"github.com/sageox/ox/internal/telemetry"
 	"github.com/sageox/ox/internal/updatenotice"
 	"github.com/sageox/ox/internal/useragent"

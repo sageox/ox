@@ -60,12 +60,15 @@ func newHookEnv(t *testing.T) *hookEnv {
 	// prime leaves a background process behind, as the real ox daemon does.
 	fakeOx := `#!/bin/sh
 case "$1 $2" in
-  "config get") [ "${OX_SESSION_RECORDING:-}" = unreadable ] && exit 1; printf '{"value":"%s"}\n' "${OX_SESSION_RECORDING:-auto}" ;;
+  "config get")
+    [ "${OX_SESSION_RECORDING:-}" = unreadable ] && exit 1
+    [ "${OX_SESSION_RECORDING:-}" = failed ] && { echo '{"value":"auto"}'; exit 1; }
+    printf '{"value":"%s"}\n' "${OX_SESSION_RECORDING:-auto}" ;;
   "agent prime") sleep 120 </dev/null >/dev/null 2>&1 & echo 'agent_id="OxTest1"' ;;
   "status --json") echo '{}' ;;
   "agent OxTest1") case "$3 $4" in
-    "session start") printf '{"session_file":"%s"}\n' "$FAKE_SESSION_FILE" ;;
-    "session stop") if [ -n "${FAKE_STOP_OUT:-}" ]; then printf '%s\n' "$FAKE_STOP_OUT"; else echo '"entry_count": 2,'; fi ;;
+    "session start") printf 'start %s\n' "$PWD" >> "$FAKE_SESSION_FILE.calls"; printf '{"session_file":"%s"}\n' "$FAKE_SESSION_FILE" ;;
+    "session stop") printf 'stop %s\n' "$PWD" >> "$FAKE_SESSION_FILE.calls"; if [ -n "${FAKE_STOP_OUT:-}" ]; then printf '%s\n' "$FAKE_STOP_OUT"; else echo '"entry_count": 2,'; fi ;;
   esac ;;
 esac
 `
@@ -91,7 +94,7 @@ func (e *hookEnv) run(dir string, extraEnv []string, stdin string, args ...strin
 	for _, kv := range os.Environ() { // safe: HOME, token and project selectors are filtered below
 		k, _, _ := strings.Cut(kv, "=")
 		switch k {
-		case "HOME", "SAGEOX_TOKEN", "OX_SESSION_RECORDING", "OX_PROJECT_ROOT", "DEVIN_PROJECT_DIR", "CLAUDE_PROJECT_DIR", "OX_DEVIN_STATE":
+		case "HOME", "SAGEOX_TOKEN", "OX_SESSION_RECORDING", "OX_SESSION_PUBLISHING", "OX_PROJECT_ROOT", "DEVIN_PROJECT_DIR", "CLAUDE_PROJECT_DIR", "OX_DEVIN_STATE":
 			continue
 		}
 		env = append(env, kv)
@@ -128,6 +131,15 @@ func postToolUse(t *testing.T, output string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+func (e *hookEnv) requireNoPending() {
+	e.t.Helper()
+	raw, err := os.ReadFile(filepath.Join(e.state, "devin-hooktest", "pending.jsonl"))
+	if !os.IsNotExist(err) {
+		require.NoError(e.t, err)
+		require.Empty(e.t, string(raw), "unauthorized events must not remain queued")
+	}
 }
 
 // TestDevinHookSaveTokenRejectsUnresolvedSecret verifies save-token refuses an
@@ -167,6 +179,175 @@ func TestDevinHookSaveTokenCachesTokenAndRepo(t *testing.T) {
 	if got, _ := filepath.EvalSymlinks(strings.TrimSpace(string(repo))); got != want {
 		t.Fatalf("repo = %q, want %q", repo, e.repo)
 	}
+}
+
+// A tokenless tool call may run in a secondary checkout. Its buffering policy
+// must not prevent save-token from choosing the intended recording repo.
+func TestDevinHookSaveTokenSelectsRepoAfterBuffering(t *testing.T) {
+	for _, sameRepo := range []bool{false, true} {
+		name := "different repo"
+		if sameRepo {
+			name = "same repo"
+		}
+		t.Run(name, func(t *testing.T) {
+			e := newHookEnv(t)
+			secondary := filepath.Join(e.home, "repos", "shared-lib")
+			require.NoError(t, os.MkdirAll(filepath.Join(secondary, ".sageox"), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(secondary, ".sageox", "config.json"), []byte("{}"), 0o644))
+			out, err := exec.Command("git", "init", "-q", secondary).CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			captureRepo := secondary
+			if sameRepo {
+				captureRepo = e.repo
+			}
+			payload, err := json.Marshal(map[string]any{
+				"session_id":    "devin-hooktest",
+				"tool_name":     "exec",
+				"tool_input":    map[string]string{"workdir": captureRepo},
+				"tool_response": map[string]string{"output": "buffered-checkout-content"},
+			})
+			require.NoError(t, err)
+			e.run("/", nil, string(payload), "PostToolUse")
+			dir := filepath.Join(e.state, "devin-hooktest")
+			pending, err := os.ReadFile(filepath.Join(dir, "pending.jsonl"))
+			require.NoError(t, err)
+			require.Contains(t, string(pending), "buffered-checkout-content")
+
+			status, code := e.run(e.repo, []string{"SAGEOX_TOKEN=" + hookTestToken}, "", "save-token", "devin-hooktest")
+			require.Zero(t, code, "%s", status)
+			repo, err := os.ReadFile(filepath.Join(dir, "repo"))
+			require.NoError(t, err)
+			want, err := filepath.EvalSymlinks(e.repo)
+			require.NoError(t, err)
+			require.Equal(t, want, strings.TrimSpace(string(repo)))
+			if !sameRepo {
+				e.requireNoPending()
+			}
+
+			e.run("/", nil, postToolUse(t, "live-primary-content"), "PostToolUse")
+			recording, err := os.ReadFile(e.sf)
+			require.NoError(t, err)
+			require.Contains(t, string(recording), "live-primary-content")
+			if sameRepo {
+				require.Contains(t, string(recording), "buffered-checkout-content")
+			} else {
+				require.NotContains(t, string(recording), "buffered-checkout-content")
+			}
+
+			// Refreshing credentials elsewhere must not retarget an active recording.
+			status, code = e.run(secondary, []string{"SAGEOX_TOKEN=" + hookTestToken}, "", "save-token", "devin-hooktest")
+			require.Zero(t, code, "%s", status)
+			e.run("/", nil, `{"session_id":"devin-hooktest"}`, "Stop")
+			calls, err := os.ReadFile(e.sf + ".calls")
+			require.NoError(t, err)
+			require.Equal(t, "start "+want+"\nstop "+want+"\n", string(calls))
+		})
+	}
+}
+
+// Plaintext credentials without a workdir must start and stop in the buffered
+// checkout, but cannot override an uninitialized project or a current opt-out.
+func TestDevinHookPlaintextTokenUsesPendingRepo(t *testing.T) {
+	for _, tc := range []struct {
+		name, policy         string
+		uninitializedProject bool
+		wantRecording        bool
+	}{
+		{"authorized", "auto", false, true},
+		{"uninitialized project", "auto", true, false},
+		{"manual", "manual", false, false},
+		{"disabled", "disabled", false, false},
+		{"unreadable", "unreadable", false, false},
+		{"failed lookup", "failed", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newHookEnv(t)
+			payload, err := json.Marshal(map[string]any{
+				"session_id":    "devin-hooktest",
+				"tool_name":     "exec",
+				"tool_input":    map[string]string{"workdir": e.repo},
+				"tool_response": map[string]string{"output": "buffered-checkout-content"},
+			})
+			require.NoError(t, err)
+			e.run("/", []string{"DEVIN_PROJECT_DIR=/"}, string(payload), "PostToolUse")
+			dir := filepath.Join(e.state, "devin-hooktest")
+			pending, err := os.ReadFile(filepath.Join(dir, "pending.jsonl"))
+			require.NoError(t, err)
+			require.Contains(t, string(pending), "buffered-checkout-content")
+			_, err = os.Stat(filepath.Join(dir, "repo"))
+			require.True(t, os.IsNotExist(err), "buffering must not select the recording repo")
+
+			project := "/"
+			if tc.uninitializedProject {
+				project = filepath.Join(e.home, "repos", "uninitialized")
+				out, err := exec.Command("git", "init", "-q", project).CombinedOutput()
+				require.NoError(t, err, "%s", out)
+			}
+			env := []string{"DEVIN_PROJECT_DIR=" + project, "OX_SESSION_RECORDING=" + tc.policy}
+			payload, err = json.Marshal(map[string]any{
+				"session_id":    "devin-hooktest",
+				"tool_name":     "exec",
+				"tool_input":    map[string]any{"injected_env": map[string]string{"SAGEOX_TOKEN": hookTestToken}},
+				"tool_response": map[string]string{"output": "live-checkout-content " + hookTestToken},
+			})
+			require.NoError(t, err)
+			e.run("/", env, string(payload), "PostToolUse")
+			e.run("/", env, `{"session_id":"devin-hooktest"}`, "Stop")
+			e.requireNoPending()
+			if !tc.wantRecording {
+				_, err := os.Stat(e.sf)
+				require.True(t, os.IsNotExist(err), "a denied or uninitialized repo must not record")
+				_, err = os.Stat(e.sf + ".calls")
+				require.True(t, os.IsNotExist(err), "a denied or uninitialized repo must not start")
+				return
+			}
+			recording, err := os.ReadFile(e.sf)
+			require.NoError(t, err)
+			require.Contains(t, string(recording), "buffered-checkout-content")
+			require.Contains(t, string(recording), "live-checkout-content [REDACTED]")
+			require.NotContains(t, string(recording), hookTestToken)
+			want, err := filepath.EvalSymlinks(e.repo)
+			require.NoError(t, err)
+			calls, err := os.ReadFile(e.sf + ".calls")
+			require.NoError(t, err)
+			require.Equal(t, "start "+want+"\nstop "+want+"\n", string(calls))
+		})
+	}
+}
+
+// TestDevinHookSaveTokenInUninitializedRepoClearsPendingRepo verifies that
+// after buffering in one checkout, running save-token in an uninitialized
+// checkout clears pending_repo so a later tool call without a workdir does
+// not start or stop a recording in the old checkout.
+func TestDevinHookSaveTokenInUninitializedRepoClearsPendingRepo(t *testing.T) {
+	e := newHookEnv(t)
+	uninit := filepath.Join(e.home, "repos", "uninitialized-app")
+	require.NoError(t, os.MkdirAll(uninit, 0o755))
+	out, err := exec.Command("git", "init", "-q", uninit).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+
+	env := []string{"DEVIN_PROJECT_DIR=/"}
+	payload, err := json.Marshal(map[string]any{
+		"session_id":    "devin-hooktest",
+		"tool_name":     "exec",
+		"tool_input":    map[string]string{"workdir": e.repo},
+		"tool_response": map[string]string{"output": "buffered-in-shared-lib"},
+	})
+	require.NoError(t, err)
+	e.run("/", env, string(payload), "PostToolUse")
+
+	status, code := e.run(uninit, []string{"SAGEOX_TOKEN=" + hookTestToken}, "", "save-token", "devin-hooktest")
+	require.Zero(t, code, "%s", status)
+	require.Contains(t, status, "not a SageOx-initialized repo")
+	e.requireNoPending()
+
+	e.run("/", env, postToolUse(t, "hintless-after-save-token"), "PostToolUse")
+	e.run("/", env, `{"session_id":"devin-hooktest"}`, "Stop")
+
+	_, err = os.Stat(e.sf)
+	require.True(t, os.IsNotExist(err), "purged checkout must not receive recordings")
+	_, err = os.Stat(e.sf + ".calls")
+	require.True(t, os.IsNotExist(err), "purged checkout must not start or stop recordings")
 }
 
 // TestDevinHookSaveTokenReportsRecordingStatus verifies save-token's one-line
@@ -220,8 +401,14 @@ func TestDevinHookRequestsTokenOnce(t *testing.T) {
 // Failure prevented: the user's token is uploaded to the team Ledger.
 func TestDevinHookRedactsTokenInBufferedEvents(t *testing.T) {
 	e := newHookEnv(t)
-	env := []string{"DEVIN_PROJECT_DIR=/"}
+	env := []string{"DEVIN_PROJECT_DIR=" + e.repo}
 	e.run("/", env, postToolUse(t, "before SAGEOX_TOKEN="+hookTestToken), "PostToolUse")
+	pending, err := os.ReadFile(filepath.Join(e.state, "devin-hooktest", "pending.jsonl"))
+	require.NoError(t, err)
+	var captured map[string]any
+	require.NoError(t, json.Unmarshal(pending, &captured))
+	require.Equal(t, "auto", captured["recording_policy"])
+	require.NotEmpty(t, captured["timestamp"])
 	if out, code := e.run(e.repo, []string{"SAGEOX_TOKEN=" + hookTestToken}, "", "save-token", "devin-hooktest"); code != 0 {
 		t.Fatalf("save-token: %d %s", code, out)
 	}
@@ -236,6 +423,101 @@ func TestDevinHookRedactsTokenInBufferedEvents(t *testing.T) {
 	if n := strings.Count(string(rec), "[REDACTED]"); n != 2 {
 		t.Fatalf("want 2 redacted entries (buffered + live), got %d:\n%s", n, rec)
 	}
+	var flushed map[string]any
+	require.NoError(t, json.Unmarshal(bytes.Split(rec, []byte("\n"))[0], &flushed))
+	require.Equal(t, captured["timestamp"], flushed["timestamp"], "do not bypass ox's recording start-time filter")
+	e.requireNoPending()
+}
+
+// Capture consent must not depend on credentials or publishing mode. Check the
+// entire generic-adapter input handed to session stop: denied content must not
+// reach either local finalization or the Ledger upload path.
+func TestDevinHookDoesNotReplayOptedOutEvents(t *testing.T) {
+	for _, publishing := range []string{"auto", "manual"} {
+		for _, policy := range []string{"manual", "disabled", "unreadable", "failed"} {
+			t.Run(publishing+"/"+policy, func(t *testing.T) {
+				e := newHookEnv(t)
+				env := []string{"DEVIN_PROJECT_DIR=" + e.repo, "OX_SESSION_PUBLISHING=" + publishing}
+				denied := append(append([]string{}, env...), "OX_SESSION_RECORDING="+policy)
+				for _, event := range []struct{ name, payload string }{
+					{"UserPromptSubmit", `{"session_id":"devin-hooktest","prompt":"opted-out prompt"}`},
+					{"PostToolUse", postToolUse(t, "opted-out tool output")},
+					{"Stop", `{"session_id":"devin-hooktest"}`},
+				} {
+					// Even a previously authorized queue is purged on opt-out,
+					// including Stop before a token or recording exists.
+					e.run("/", env, postToolUse(t, "pending before opt-out"), "PostToolUse")
+					pending, err := os.ReadFile(filepath.Join(e.state, "devin-hooktest", "pending.jsonl"))
+					require.NoError(t, err)
+					require.NotEmpty(t, pending)
+					e.run("/", denied, event.payload, event.name)
+					e.requireNoPending()
+				}
+
+				// Token arrival while still opted out must also discard a queue.
+				e.run("/", env, postToolUse(t, "pending before token"), "PostToolUse")
+				_, code := e.run(e.repo, append(denied, "SAGEOX_TOKEN="+hookTestToken), "", "save-token", "devin-hooktest")
+				require.Zero(t, code)
+				e.run("/", denied, postToolUse(t, "opted-out with token"), "PostToolUse")
+				e.requireNoPending()
+				_, err := os.Stat(e.sf)
+				require.True(t, os.IsNotExist(err), "opted-out content must not start a recording")
+
+				e.run("/", env, postToolUse(t, "after opt-in"), "PostToolUse")
+				e.run("/", env, `{"session_id":"devin-hooktest"}`, "Stop")
+				rec, err := os.ReadFile(e.sf)
+				require.NoError(t, err)
+				var entry map[string]any
+				// Unmarshal also asserts there is exactly one entry, with no replay.
+				require.NoError(t, json.Unmarshal(rec, &entry))
+				require.Equal(t, "after opt-in", entry["content"])
+				log, err := os.ReadFile(filepath.Join(e.state, "hook.log"))
+				require.NoError(t, err)
+				require.Contains(t, string(log), "stop agent=OxTest1 rc=0")
+			})
+		}
+	}
+}
+
+func TestDevinHookDropsEventsWithoutKnownRepo(t *testing.T) {
+	e := newHookEnv(t)
+	for _, token := range []string{"", hookTestToken} {
+		env := []string{"DEVIN_PROJECT_DIR=/", "SAGEOX_TOKEN=" + token}
+		e.run("/", env, `{"session_id":"devin-hooktest","prompt":"unknown repo prompt"}`, "UserPromptSubmit")
+		e.run("/", env, postToolUse(t, "unknown repo tool output"), "PostToolUse")
+		e.requireNoPending()
+	}
+	env := []string{"DEVIN_PROJECT_DIR=" + e.repo, "SAGEOX_TOKEN=" + hookTestToken}
+	e.run("/", env, postToolUse(t, "known repo"), "PostToolUse")
+	rec, err := os.ReadFile(e.sf)
+	require.NoError(t, err)
+	var entry map[string]any
+	require.NoError(t, json.Unmarshal(rec, &entry))
+	require.Equal(t, "known repo", entry["content"])
+}
+
+func TestDevinHookDropsPendingEventsWithoutAutoConsent(t *testing.T) {
+	e := newHookEnv(t)
+	dir := filepath.Join(e.state, "devin-hooktest")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	var pending bytes.Buffer
+	for _, policy := range []string{"", "manual", "disabled"} {
+		entry := map[string]string{"type": "user", "content": "legacy or opted-out event", "timestamp": time.Now().UTC().Format(time.RFC3339Nano)}
+		if policy != "" {
+			entry["recording_policy"] = policy
+		}
+		require.NoError(t, json.NewEncoder(&pending).Encode(entry))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "pending.jsonl"), pending.Bytes(), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "pending_repo"), []byte(e.repo), 0o600))
+	env := []string{"DEVIN_PROJECT_DIR=" + e.repo, "SAGEOX_TOKEN=" + hookTestToken}
+	e.run("/", env, postToolUse(t, "authorized live event"), "PostToolUse")
+	rec, err := os.ReadFile(e.sf)
+	require.NoError(t, err)
+	var entry map[string]any
+	require.NoError(t, json.Unmarshal(rec, &entry))
+	require.Equal(t, "authorized live event", entry["content"])
+	e.requireNoPending()
 }
 
 // TestDevinHookStopUploadsAfterOxSpawnsDaemon verifies the turn-end upload

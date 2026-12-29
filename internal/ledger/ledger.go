@@ -145,6 +145,16 @@ func resolveFromProjectRoot(projectRoot, endpointURL string) (string, error) {
 	return config.DefaultLedgerPath(repoID, ep), nil
 }
 
+// ConfiguredPath returns the Ledger for an explicit project checkout, using
+// its local path when set and otherwise the project's default location.
+func ConfiguredPath(projectRoot string) (string, error) {
+	local, err := config.LoadLocalConfig(projectRoot)
+	if err != nil {
+		return "", err
+	}
+	return local.GetLedgerPath(config.GetRepoID(projectRoot), endpoint.GetForProject(projectRoot)), nil
+}
+
 // LegacyPath returns the legacy ledger path for the current project.
 // This is used for migration detection when upgrading from the old structure.
 // Format: <project_parent>/<repo_name>_sageox_ledger
@@ -471,6 +481,7 @@ func CloneWithSparseCheckout(path, remoteURL string) error {
 	// "--" guarantees remoteURL is treated as a positional, never a flag.
 	gitArgs = append(gitArgs,
 		"clone",
+		"--config", gitutil.NoAutoMaintenance,
 		"--filter=blob:none",
 		"--sparse",
 		"--",

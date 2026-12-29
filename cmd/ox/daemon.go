@@ -17,7 +17,6 @@ import (
 	"github.com/sageox/ox/internal/cli"
 	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/daemon"
-	"github.com/sageox/ox/internal/ledger"
 	"github.com/sageox/ox/internal/logger"
 	"github.com/sageox/ox/internal/proc"
 	"github.com/sageox/ox/internal/repotools"
@@ -159,7 +158,10 @@ func liveDaemonStopOps() daemonStopOps {
 			return daemon.NewClientForCurrentRepoWithTimeout(daemonStopRequestTimeout).Stop()
 		},
 		isRunning: daemon.IsRunning,
-		forceStop: daemon.KillStaleDaemonForCurrentWorkspace,
+		// stop-only: start and restart run the replacement preflight before
+		// asking anything to stop (replaceRunningDaemon), and `ox daemon stop`
+		// must work from a process that could not host a daemon itself
+		forceStop: daemon.StopDaemonForCurrentWorkspace,
 		progress:  cli.PrintInfo,
 		warn:      cli.PrintWarning,
 	}
@@ -171,6 +173,19 @@ func liveDaemonStopOps() daemonStopOps {
 // for the socket.
 func stopRunningDaemonAndWait() (daemonStopOutcome, error) {
 	return stopDaemonAndWait(liveDaemonStopOps(), daemonStopWaitBudget, daemonStopWaitInterval, daemonStopProgressAfter)
+}
+
+// replaceRunningDaemon stops the running daemon so this process can start its
+// replacement, but only after preflight shows the replacement could serve
+// (sageox/ox#2081). Without it, a sandboxed caller with IPC access stopped a
+// healthy daemon, then its replacement failed the Ledger write and exited,
+// leaving the workspace with no daemon.
+func replaceRunningDaemon(preflight func() error, stop func() (daemonStopOutcome, error)) error {
+	if err := preflight(); err != nil {
+		return fmt.Errorf("leaving the running daemon in place, this process cannot replace it: %w", err)
+	}
+	_, err := stop()
+	return err
 }
 
 var daemonStartCmd = &cobra.Command{
@@ -194,7 +209,7 @@ var daemonStartCmd = &cobra.Command{
 			return nil
 		case daemonStartTakeover:
 			cli.PrintInfo("Daemon already running — stopping it to take over in the foreground")
-			if _, err := stopRunningDaemonAndWait(); err != nil {
+			if err := replaceRunningDaemon(daemon.PreflightReplacementForCurrentWorkspace, stopRunningDaemonAndWait); err != nil {
 				return err
 			}
 		}
@@ -204,12 +219,10 @@ var daemonStartCmd = &cobra.Command{
 			return fmt.Errorf("failed to stop stale daemon: %w", err)
 		}
 
-		// resolve ledger path (only if it's actually a git repo)
-		ledgerPath, err := ledger.DefaultPath()
+		// the same resolution the preflight probed
+		ledgerPath, err := daemon.ReplacementLedgerPath()
 		if err != nil {
-			ledgerPath = "" // no ledger configured
-		} else if !isGitRepo(ledgerPath) {
-			ledgerPath = "" // ledger path exists but not cloned yet
+			return fmt.Errorf("resolve daemon Ledger: %w", err)
 		}
 
 		if foreground {
@@ -252,17 +265,15 @@ var daemonRestartCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		// stop if running
 		if daemon.IsRunning() {
-			if _, err := stopRunningDaemonAndWait(); err != nil {
+			if err := replaceRunningDaemon(daemon.PreflightReplacementForCurrentWorkspace, stopRunningDaemonAndWait); err != nil {
 				return err
 			}
 		}
 
-		// resolve ledger path (only if it's actually a git repo)
-		ledgerPath, err := ledger.DefaultPath()
+		// the same resolution the preflight probed
+		ledgerPath, err := daemon.ReplacementLedgerPath()
 		if err != nil {
-			ledgerPath = "" // no ledger configured
-		} else if !isGitRepo(ledgerPath) {
-			ledgerPath = "" // ledger path exists but not cloned yet
+			return fmt.Errorf("resolve daemon Ledger: %w", err)
 		}
 
 		// start in background

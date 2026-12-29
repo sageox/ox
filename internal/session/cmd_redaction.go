@@ -81,6 +81,12 @@ func NewCommandRedactorWithRules(rules []CommandRedactionRule) *CommandRedactor 
 	return &CommandRedactor{rules: rules}
 }
 
+// MatchCommandRedaction returns the canonical whole-output redaction slug for
+// toolInput under DefaultCommandRedactions, or "" if no rule matches.
+func MatchCommandRedaction(toolInput string) string {
+	return NewCommandRedactor().matchRule(toolInput)
+}
+
 // matchRule returns the slug for a command line, or "" if no rule matches.
 // The match is on the START of the trimmed ToolInput so any flags or
 // extra args after the command don't defeat the prefix.
@@ -98,13 +104,14 @@ func (c *CommandRedactor) matchRule(toolInput string) string {
 func commandInputs(toolInput string) []string {
 	commands := []string{toolInput}
 	var input struct {
-		Cmd     json.RawMessage `json:"cmd"`
-		Command json.RawMessage `json:"command"`
+		Cmd         json.RawMessage `json:"cmd"`
+		Command     json.RawMessage `json:"command"`
+		CommandLine json.RawMessage `json:"CommandLine"`
 	}
 	if json.Unmarshal([]byte(toolInput), &input) != nil {
 		return commands
 	}
-	for _, raw := range []json.RawMessage{input.Cmd, input.Command} {
+	for _, raw := range []json.RawMessage{input.Cmd, input.Command, input.CommandLine} {
 		var text string
 		if json.Unmarshal(raw, &text) == nil {
 			commands = append(commands, text)

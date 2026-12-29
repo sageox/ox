@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,6 +87,7 @@ func makeSessionMetaConflictClone(t *testing.T) string {
 }
 
 func TestPullManagedRepo_SessionMetaConflict_ClassifiesAsSessionConflictWedge(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -128,6 +130,7 @@ func TestPullManagedRepo_SessionMetaConflict_ClassifiesAsSessionConflictWedge(t 
 // re-read of the index that follows finds it clean, so the inspection failure
 // described the probe rather than the repo.
 func TestPullManagedRepo_AutostashInspectionPreservesPullFailure(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -389,6 +392,7 @@ func TestOldestUnpushedCommitAge_PicksOldestAcrossMultipleUnpushedCommits(t *tes
 // every other test in this file would still pass because they pin the
 // escalation math rather than the resolve outcome.
 func TestSessionMetaConflict_AutoResolvesUnderProductionRules(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -426,6 +430,7 @@ func sessionTitleRepair(t *testing.T) *autofix.Check {
 // session made the autostash pop refuse and wedged the Ledger. Committed, the
 // repair is replayed by the rebase, which the production rules resolve.
 func TestPullManagedRepo_CommittedTitleRepairNeverWedges(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git pull")
 	}
@@ -553,7 +558,7 @@ func TestPullManagedRepo_AutostashConflicts(t *testing.T) {
 for arg in "$@"; do
   if [ "$arg" = pull ]; then
     "$OX_TEST_REAL_GIT" "$@" || exit $?
-    sleep 3
+    sleep 1
     exit 0
   fi
 done
@@ -561,7 +566,7 @@ exec "$OX_TEST_REAL_GIT" "$@"
 `), 0o755))
 				t.Setenv("PATH", bin+string(os.PathListSeparator)+path)
 				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, 2*time.Second)
+				ctx, cancel = context.WithTimeout(ctx, 500*time.Millisecond)
 				defer cancel()
 			}
 			result := s.pullManagedRepo(ctx, opts)
@@ -667,4 +672,41 @@ func TestLocalSyncCompletionContext(t *testing.T) {
 		defer release()
 		assert.ErrorIs(t, got.Err(), context.Canceled)
 	})
+}
+
+// --- E. Automatic git maintenance (#2057) ---
+
+// An existing managed clone gets maintenance.auto=false on its next pull, so
+// git commands that reach it without gitutil's helpers start no detached
+// maintenance either. Failure prevented: clones made before ox set it at clone
+// time keep forking repacks from every direct git commit or merge.
+func TestPullManagedRepo_TurnsOffAutoMaintenanceInAnExistingClone(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: real git pull")
+	}
+	isolateCredentials(t)
+	bare, writer := initBareRepo(t, "maintenance")
+	gitInDir(t, writer, "commit", "--allow-empty", "-qm", "first")
+	gitInDir(t, writer, "push", "-q", "origin", "main")
+	local := filepath.Join(t.TempDir(), "local")
+	gitInDir(t, writer, "clone", "-q", bare, local)
+	gitConfig(t, local)
+	gitInDir(t, local, "config", "maintenance.auto", "true")
+	gitInDir(t, writer, "commit", "--allow-empty", "-qm", "second")
+	gitInDir(t, writer, "push", "-q", "origin", "main")
+	second, err := runGitOut(t, writer, "rev-parse", "HEAD")
+	require.NoError(t, err)
+
+	s := newTestScheduler(t.TempDir())
+	result := s.pullManagedRepo(context.Background(), ManagedRepoPullOpts{
+		RepoPath: local, RepoName: "ledger", ResolveRules: ledger.DefaultResolveRules, Logger: discardLogger(),
+	})
+
+	require.NoError(t, result.Err)
+	require.Nil(t, result.Issue)
+	_, err = runGitOut(t, local, "merge-base", "--is-ancestor", strings.TrimSpace(second), "HEAD")
+	require.NoError(t, err, "the pull must still integrate the new commit")
+	setting, err := runGitOut(t, local, "config", "--local", "maintenance.auto")
+	require.NoError(t, err)
+	assert.Equal(t, "false", strings.TrimSpace(setting))
 }

@@ -78,6 +78,7 @@ func runMurmurToOutbox(t *testing.T) (string, error) {
 	out, err := exec.Command("git", "-C", projectDir, "init").CombinedOutput()
 	require.NoError(t, err, "git init: %s", out)
 	ledgerDir := t.TempDir()
+	initGitRepo(t, ledgerDir)
 	require.NoError(t, config.SaveLocalConfig(projectDir, &config.LocalConfig{Ledger: &config.LedgerConfig{Path: ledgerDir}}))
 	t.Setenv(config.EnvProjectRoot, projectDir)
 	t.Setenv("SAGEOX_DAEMON", "false")

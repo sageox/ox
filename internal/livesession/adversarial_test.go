@@ -444,6 +444,7 @@ func (p *advAPIGo) serve(w http.ResponseWriter, r *http.Request) {
 // recover and the close completes; ignoring stored_through leaves the session
 // open on the server for good (each daemon tick re-closes and is refused).
 func TestAdversarialCloseAfterTheServerLostItsProgressRowStillCloses(t *testing.T) {
+	t.Parallel()
 	var proxy *advAPIGo
 	s := advOpen(t, func(fake *livesessiontest.Server) string { proxy = advProxy(t, fake); return proxy.srv.URL })
 	st := s.mustOpen()
@@ -477,6 +478,7 @@ func TestAdversarialCloseAfterTheServerLostItsProgressRowStillCloses(t *testing.
 // (EACCES, ENOSPC, a read-only volume) must leave a trace in the stream once
 // writing works again: the batch itself, or a gap line naming the loss.
 func TestAdversarialSpoolWriteFailureIsDeclaredInTheStream(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("reason: root ignores file permissions, so EACCES cannot be simulated")
 	}
@@ -512,6 +514,7 @@ func TestAdversarialSpoolWriteFailureIsDeclaredInTheStream(t *testing.T) {
 // server's 200: the drain must say so, and once writing works again the next
 // drain converges with every byte stored exactly once.
 func TestAdversarialStateWriteFailureIsLoudAndLosesNothing(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("reason: root ignores directory permissions, so EACCES cannot be simulated")
 	}
@@ -541,6 +544,7 @@ func TestAdversarialStateWriteFailureIsLoudAndLosesNothing(t *testing.T) {
 // re-executes the test binary into it to hold a session's live.lock from a
 // separate process that is then SIGKILLed.
 func TestAdvHelperHoldsLiveLock(t *testing.T) {
+	t.Parallel()
 	dir := os.Getenv("ADV_HOLD_LIVE_LOCK")
 	if dir == "" {
 		t.Skip("reason: helper process for TestAdversarialStaleLiveLock, runs only when re-executed by it")
@@ -556,6 +560,7 @@ func TestAdvHelperHoldsLiveLock(t *testing.T) {
 // its holder, so the next drain must get the lock and stream, never wedge on
 // a lock file left behind.
 func TestAdversarialStaleLiveLockOfAKilledProcessIsReclaimed(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("reason: re-executes the test binary")
 	}
@@ -618,6 +623,7 @@ func advHoldLock(t *testing.T, dir string) (release func()) {
 // A peer holds live.lock and never lets go: a drain fails loudly within its
 // budget instead of hanging or reporting done.
 func TestAdversarialWedgedLockHolderMakesDrainFailLoudly(t *testing.T) {
+	t.Parallel()
 	s := advOpen(t, nil)
 	s.mustOpen()
 	r := rand.New(rand.NewPCG(5, 5))
@@ -639,6 +645,7 @@ func TestAdversarialWedgedLockHolderMakesDrainFailLoudly(t *testing.T) {
 // The caller removes the session folder right after Abort returns, so the
 // server-side delete must be sent or queued before then (ADR-247 D9).
 func TestAdversarialAbortWhileADrainHoldsTheLockStillDeletes(t *testing.T) {
+	t.Parallel()
 	s := advOpen(t, nil)
 	st := s.mustOpen()
 	r := rand.New(rand.NewPCG(6, 6))
@@ -664,6 +671,7 @@ func TestAdversarialAbortWhileADrainHoldsTheLockStillDeletes(t *testing.T) {
 // reads as pending here. An abort must still delete the conversation the
 // server created, or an empty "live" session outlives the abort.
 func TestAdversarialAbortAfterALostOpenReplyDeletesTheServerCopy(t *testing.T) {
+	t.Parallel()
 	var proxy *advAPIGo
 	s := advOpen(t, func(fake *livesessiontest.Server) string { proxy = advProxy(t, fake); return proxy.srv.URL })
 	st, err := livesession.Prepare(t.Context(), s.cfg, s.dir, s.p)
@@ -699,6 +707,7 @@ func TestAdversarialAbortAfterALostOpenReplyDeletesTheServerCopy(t *testing.T) {
 // bound to, and a copy elsewhere is exactly what a Ledger forgery looks like.
 // Moved back, it resumes from its acknowledged offset and converges.
 func TestAdversarialSessionFolderMovedMidDrain(t *testing.T) {
+	t.Parallel()
 	s := advOpen(t, nil)
 	st := s.mustOpen()
 	r := rand.New(rand.NewPCG(7, 7))
@@ -762,6 +771,7 @@ func TestAdversarialSessionFolderMovedMidDrain(t *testing.T) {
 // knows the session is deleted it sends nothing more; a delete leaves no
 // stored bytes; a closed session's close hash matches its spool.
 func TestAdversarialLifecycleOpsInEverySerialOrder(t *testing.T) {
+	t.Parallel()
 	// with and without the admin delete: otherwise it alone could satisfy
 	// "the server copy is gone" for every abort
 	var orders [][]string

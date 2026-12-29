@@ -68,6 +68,9 @@ func TestImportBrowserForceClosesStalledPreviewWithoutImport(t *testing.T) {
 	if testing.Short() {
 		t.Skip("holds a request through the two-second graceful shutdown deadline")
 	}
+	prevGrace := importBrowserShutdownGrace
+	importBrowserShutdownGrace = 50 * time.Millisecond
+	t.Cleanup(func() { importBrowserShutdownGrace = prevGrace })
 	f := newImportFixture(t)
 	f.interactive = true
 	f.add(t, pastSession{agent: nativeimport.AgentClaude, id: e2eClaudeA, start: time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC), prompt: loginPrompt, reply: "Check the cookie."})

@@ -13,6 +13,8 @@ import (
 const ompPrimeMarkerStart = "<!-- ox:prime:omp:start -->"
 const ompPrimeMarkerEnd = "<!-- ox:prime:omp:end -->"
 
+const ompAgentsMDFile = ".omp/AGENTS.md"
+
 func ompPrimeBlock(importRootAgents bool) string {
 	var b strings.Builder
 	b.WriteString(ompPrimeMarkerStart)
@@ -32,7 +34,13 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 	}
 
 	agentsPath := resolveOMPAgentsMDPath(p.RepoRoot)
-	existing, err := os.ReadFile(agentsPath)
+	// Anchor above .omp so a repository symlink cannot redirect any operation.
+	root, err := os.OpenRoot(filepath.Dir(filepath.Dir(agentsPath)))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	existing, err := root.ReadFile(ompAgentsMDFile)
 	fileMissing := os.IsNotExist(err)
 	if err != nil && !fileMissing {
 		return nil, fmt.Errorf("failed to read .omp/AGENTS.md: %w", err)
@@ -47,7 +55,7 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 			return &adapterprotocol.InstallHooksResponse{Installed: true, FilesWritten: []string{agentsPath}}, nil
 		}
 		mode := os.FileMode(0o644)
-		if info, statErr := os.Stat(agentsPath); statErr == nil {
+		if info, statErr := root.Stat(ompAgentsMDFile); statErr == nil {
 			if info.Mode().Perm()&0o200 == 0 {
 				return &adapterprotocol.InstallHooksResponse{Installed: true, FilesWritten: []string{agentsPath}}, nil
 			}
@@ -55,10 +63,10 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 		}
 		// guard against a lost update: if the file changed since we read it, skip the refresh
 		// rather than clobber the newer content — the next reconcile retries.
-		if cur, rerr := os.ReadFile(agentsPath); rerr != nil || string(cur) != content {
+		if cur, rerr := root.ReadFile(ompAgentsMDFile); rerr != nil || string(cur) != content {
 			return &adapterprotocol.InstallHooksResponse{Installed: true, FilesWritten: []string{agentsPath}}, nil
 		}
-		if err := fileutil.AtomicWriteBytes(agentsPath, []byte(refreshed), mode); err != nil {
+		if err := fileutil.AtomicWriteBytesInRoot(root, ompAgentsMDFile, []byte(refreshed), mode); err != nil {
 			return nil, fmt.Errorf("failed to refresh .omp/AGENTS.md: %w", err)
 		}
 		return &adapterprotocol.InstallHooksResponse{Installed: true, FilesWritten: []string{agentsPath}}, nil
@@ -66,7 +74,7 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 
 	importRootAgents := false
 	if fileMissing {
-		if info, statErr := os.Stat(filepath.Join(p.RepoRoot, "AGENTS.md")); statErr == nil && !info.IsDir() {
+		if info, statErr := root.Stat("AGENTS.md"); statErr == nil && !info.IsDir() {
 			importRootAgents = true
 		}
 	}
@@ -76,10 +84,10 @@ func handleInstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.InstallH
 		newContent += "\n" + strings.TrimLeft(content, "\n")
 	}
 
-	if err := os.MkdirAll(filepath.Dir(agentsPath), 0o755); err != nil {
+	if err := root.MkdirAll(".omp", 0o755); err != nil {
 		return nil, fmt.Errorf("failed to create .omp directory: %w", err)
 	}
-	if err := fileutil.AtomicWriteBytes(agentsPath, []byte(newContent), 0o644); err != nil {
+	if err := fileutil.AtomicWriteBytesInRoot(root, ompAgentsMDFile, []byte(newContent), 0o644); err != nil {
 		return nil, fmt.Errorf("failed to write .omp/AGENTS.md: %w", err)
 	}
 	return &adapterprotocol.InstallHooksResponse{Installed: true, FilesWritten: []string{agentsPath}}, nil
@@ -91,7 +99,12 @@ func handleCheckHooks(p adapterprotocol.HookParams) (*adapterprotocol.CheckHooks
 	}
 
 	agentsPath := resolveOMPAgentsMDPath(p.RepoRoot)
-	data, err := os.ReadFile(agentsPath)
+	root, err := os.OpenRoot(filepath.Dir(filepath.Dir(agentsPath)))
+	if err != nil {
+		return &adapterprotocol.CheckHooksResponse{Installed: false, Scope: p.Scope}, nil
+	}
+	defer root.Close()
+	data, err := root.ReadFile(ompAgentsMDFile)
 	if err != nil {
 		return &adapterprotocol.CheckHooksResponse{Installed: false, Scope: p.Scope}, nil
 	}
@@ -108,7 +121,12 @@ func handleUninstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.Uninst
 	}
 
 	agentsPath := resolveOMPAgentsMDPath(p.RepoRoot)
-	data, err := os.ReadFile(agentsPath)
+	root, err := os.OpenRoot(filepath.Dir(filepath.Dir(agentsPath)))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	data, err := root.ReadFile(ompAgentsMDFile)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return &adapterprotocol.UninstallHooksResponse{Uninstalled: true}, nil
@@ -123,11 +141,11 @@ func handleUninstallHooks(p adapterprotocol.HookParams) (*adapterprotocol.Uninst
 	}
 
 	if strings.TrimSpace(cleaned) == "" {
-		if err := os.Remove(agentsPath); err != nil {
+		if err := root.Remove(ompAgentsMDFile); err != nil {
 			return nil, fmt.Errorf("failed to remove empty .omp/AGENTS.md: %w", err)
 		}
-		_ = os.Remove(filepath.Dir(agentsPath)) // remove only when the directory is empty
-	} else if err := fileutil.AtomicWriteBytes(agentsPath, []byte(cleaned), 0o644); err != nil {
+		_ = root.Remove(".omp") // remove only when the directory is empty
+	} else if err := fileutil.AtomicWriteBytesInRoot(root, ompAgentsMDFile, []byte(cleaned), 0o644); err != nil {
 		return nil, fmt.Errorf("failed to write .omp/AGENTS.md: %w", err)
 	}
 

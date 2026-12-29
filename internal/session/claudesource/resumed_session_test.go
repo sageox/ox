@@ -60,8 +60,8 @@ func TestValidateAcceptsTheConversationAResumedSessionInherits(t *testing.T) {
 			}
 			for check, err := range map[string]error{
 				"discovery":                  Validate(path, repo, own),
-				"a stop of a hook recording": ValidateRecorded(path, repo, own, 0, snap),
-				"a hook's first read":        ValidateRead(path, repo, own, 0, false, snap),
+				"a stop of a hook recording": ValidateRecorded(path, repo, own, Recording{}, snap),
+				"a hook's first read":        ValidateRead(path, repo, own, Recording{}, 0, false, snap),
 				"the ID-less daemon check":   Validate(path, repo, ""),
 			} {
 				switch tt.want {

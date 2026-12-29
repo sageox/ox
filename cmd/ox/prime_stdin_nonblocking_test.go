@@ -25,6 +25,10 @@ func TestReadAgentHookInput_NeverWaitsForAnOpenStdin(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: waits out the hookStdinWait deadline (~2s)")
 	}
+	prevWait := hookStdinWait
+	hookStdinWait = 50 * time.Millisecond
+	t.Cleanup(func() { hookStdinWait = prevWait })
+
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
 	// the writer stays open during the call; closing both ends afterwards lets

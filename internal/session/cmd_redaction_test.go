@@ -170,3 +170,24 @@ func TestCommandRedactor_BatchRedactEntries(t *testing.T) {
 	assert.Equal(t, "file1 file2", entries[2].ToolOutput)
 	assert.Equal(t, "[REDACTED:credential-output:gh-auth-token]", entries[3].ToolOutput)
 }
+
+func TestCommandRedactor_AntigravityCommandLine(t *testing.T) {
+	cr := NewCommandRedactor()
+	entries := []SessionEntry{
+		{
+			Type:      EntryTypeTool,
+			ToolName:  "run_command",
+			ToolInput: `{"CommandLine":"op item get prod-db --fields password","WaitMsBeforeAsync":5000}`,
+			CallID:    "step-1-tool-0",
+		},
+		{
+			Type:       EntryTypeTool,
+			ToolName:   "run_command",
+			ToolOutput: "opaque-plain-password-without-prefix",
+			CallID:     "step-1-tool-0",
+		},
+	}
+	count := cr.RedactEntries(entries)
+	assert.Equal(t, 1, count)
+	assert.Equal(t, "[REDACTED:credential-output:op-item-get]", entries[1].ToolOutput)
+}

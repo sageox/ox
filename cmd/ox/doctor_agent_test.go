@@ -82,6 +82,7 @@ func TestCheckConflictingAgentEnvVars(t *testing.T) {
 		"CLINE_TASK_ID",
 		"AIDER_SESSION",
 		"CODEX_CI", "CODEX_SANDBOX", "CODEX_THREAD_ID",
+		"ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID",
 	}
 	saved := make(map[string]string)
 	for _, v := range envVars {

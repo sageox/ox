@@ -3,12 +3,49 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/stretchr/testify/require"
+
+	"github.com/sageox/ox/internal/agentinstance"
+	"github.com/sageox/ox/internal/daemon"
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
+	"github.com/sageox/ox/pkg/adapterprotocol"
 )
+
+// Every tail watcher holds the raw file lock, regardless of adapter.
+func TestCapturePriorRestartsTailWatcher(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fakeDaemonDials uses a Unix socket")
+	}
+	t.Setenv("XDG_RUNTIME_DIR", "/tmp")
+	root, state := setupLogTest(t)
+	require.NoError(t, session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
+		s.WatchMode = "tail"
+		s.SessionFile = filepath.Join(root, "native.jsonl")
+	}))
+	_, received := fakeDaemonDials(t)
+	prior := filepath.Join(root, "prior.jsonl")
+	require.NoError(t, os.WriteFile(prior, []byte(`{"_meta":{"schema_version":"1"}}
+{"seq":1,"type":"user","content":"earlier turn"}`), 0o600))
+	inst := &agentinstance.Instance{AgentID: state.AgentID}
+	require.NoError(t, runAgentSessionCapturePrior(inst, []string{"--file", prior}))
+	current, err := session.ReadRecordingStateFile(state.SessionPath)
+	require.NoError(t, err)
+	require.Equal(t, 1, current.EntryCount, "a later pause must start after the imported turn")
+	require.Equal(t, state.SourceOffset, current.SourceOffset)
+	require.Eventually(t, func() bool {
+		msgs := received()
+		return slices.Contains(msgs, daemon.MsgTypeSessionWatchStop) && slices.Contains(msgs, daemon.MsgTypeSessionWatchStart)
+	}, time.Second, 10*time.Millisecond)
+}
 
 func TestParseCapturePriorFile(t *testing.T) {
 	t.Parallel()
@@ -221,6 +258,33 @@ func TestFindCapturePriorAdapter_NoneCapable(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "no installed adapter supports capture-prior") {
 		t.Errorf("error should mention missing capability, got: %v", err)
+	}
+}
+
+// TestFindCapturePriorAdapterForAgent_PrefersActiveCoworker prevents a
+// co-installed adapter that sorts earlier alphabetically (like "antigravity")
+// from intercepting capture-prior when Claude Code is the active coworker.
+func TestFindCapturePriorAdapterForAgent_PrefersActiveCoworker(t *testing.T) {
+	saveAdapterRegistry(t)
+	adapters.ResetRegistry()
+
+	agy := adapters.NewExternalAdapterWithInfo("/fake/ox-adapter-antigravity", &adapterprotocol.InfoResponse{
+		Name:         "antigravity",
+		Capabilities: []string{adapterprotocol.CapCapturePrior},
+	})
+	claude := adapters.NewExternalAdapterWithInfo("/fake/ox-adapter-claude-code", &adapterprotocol.InfoResponse{
+		Name:         "claude-code",
+		Capabilities: []string{adapterprotocol.CapCapturePrior},
+	})
+	adapters.Register(agy)
+	adapters.Register(claude)
+
+	got, err := findCapturePriorAdapterForAgent("", "claude")
+	if err != nil {
+		t.Fatalf("findCapturePriorAdapterForAgent failed: %v", err)
+	}
+	if got.Name() != "claude-code" {
+		t.Fatalf("got adapter %q, want claude-code", got.Name())
 	}
 }
 

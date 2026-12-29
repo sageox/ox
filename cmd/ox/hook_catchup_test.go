@@ -346,6 +346,9 @@ func TestStopsFinalDrainGivesUpOnARecordThatNeverCompletes(t *testing.T) {
 	if testing.Short() {
 		t.Skip("waits out the stop's full final-record wait (finalRecordWait)")
 	}
+	prevWait := finalRecordWait
+	finalRecordWait = 50 * time.Millisecond
+	t.Cleanup(func() { finalRecordWait = prevWait })
 	f := newCatchUpFixture(t)
 	f.say("user", "last question")
 	f.stopHook()

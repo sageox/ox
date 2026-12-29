@@ -130,6 +130,12 @@ test('pointer locations parse to their known fields only, by the shared cases', 
   assert.deepEqual(parseDocumentMessage(doc({ type: 'pointer', at: { ...at, name: 'Devon' } }), I), { type: 'pointer', at });
   assert.deepEqual(parseDocumentMessage(doc({ type: 'pointer', at: null }), I), { type: 'pointer', at: null });
   assert.equal(parseDocumentMessage(doc({ type: 'pointer' }), I), null, 'a pointer with no location');
+  // where the pointer is in the document's viewport rides along, even over no
+  // content; a place that is not two numbers is left out and the pointer kept
+  assert.deepEqual(parseDocumentMessage(doc({ type: 'pointer', at, x: 120.5, y: 48, clientX: 9 }), I), { type: 'pointer', at, x: 120.5, y: 48 });
+  assert.deepEqual(parseDocumentMessage(doc({ type: 'pointer', at: null, x: 0, y: 900 }), I), { type: 'pointer', at: null, x: 0, y: 900 });
+  for (const bad of [{ x: 12 }, { x: '12', y: 4 }, { x: NaN, y: 4 }, { x: Infinity, y: 4 }, { x: null, y: null }])
+    assert.deepEqual(parseDocumentMessage(doc({ type: 'pointer', at, ...bad }), I), { type: 'pointer', at }, JSON.stringify(bad));
 
   const points = [{ key: 'p1', x: 10.5, y: 20 }, { key: 'p2', x: 0, y: 900 }];
   assert.deepEqual(parseDocumentMessage(doc({ type: 'located', points: points.map((p) => ({ ...p, name: 'Devon' })) }), I), { type: 'located', points });

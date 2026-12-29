@@ -1,9 +1,12 @@
 package codexpaths
 
 import (
+	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
+	"github.com/sageox/ox/internal/testguard"
 	"github.com/stretchr/testify/require"
 )
 
@@ -40,5 +43,48 @@ func TestHome(t *testing.T) {
 				require.ErrorIs(t, err, tc.err)
 			}
 		})
+	}
+}
+
+// A missing project root must never pick up the caller's own .codex layer.
+func TestHasProjectLayer(t *testing.T) {
+	root := t.TempDir()
+	layer := filepath.Join(root, ".codex")
+	present, err := HasProjectLayer(root)
+	require.NoError(t, err)
+	require.False(t, present)
+
+	require.NoError(t, os.WriteFile(layer, nil, 0o600))
+	present, err = HasProjectLayer(root)
+	require.Error(t, err)
+	require.False(t, present)
+	require.NoError(t, os.Remove(layer))
+	require.NoError(t, os.Mkdir(layer, 0o755))
+	present, err = HasProjectLayer(root)
+	require.NoError(t, err)
+	require.True(t, present)
+
+	t.Chdir(root)
+	present, err = HasProjectLayer("")
+	require.NoError(t, err)
+	require.False(t, present)
+}
+
+// A .git file can also point to a standalone Git directory. Its parent is
+// not a checkout and must never supply hook definitions.
+func TestProjectHookRootKeepsSeparateGitDirLocal(t *testing.T) {
+	root := t.TempDir()
+	require.Empty(t, ProjectHookRoot(""))
+	require.Equal(t, root, ProjectHookRoot(root))
+
+	for _, name := range []string{"repo.git", ".git"} {
+		root := t.TempDir()
+		cmd := exec.Command("git", "--git-dir", filepath.Join(root, ".git"), "init", "-q", "--separate-git-dir", filepath.Join(t.TempDir(), name))
+		cmd.Dir = root
+		cmd.Env = testguard.MinimalEnv([]string{"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1"})
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		require.FileExists(t, filepath.Join(root, ".git"))
+		require.Equal(t, root, ProjectHookRoot(root), name)
 	}
 }

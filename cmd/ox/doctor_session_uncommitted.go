@@ -77,25 +77,24 @@ func fixSessionUncommitted(ledgerPath string, count int) checkResult {
 	// ensure .gitignore is in place before any commit to prevent cache file leakage
 	gitserver.EnsureGitignoreBeforeCommit(ledgerPath)
 
-	// a session refused publication or held here is never staged or pushed (#1864)
-	withheld := findWithheldSessions(ledgerPath)
-	if withheld.inspectErr != nil {
-		return withheld.resultFor(name, "")
-	}
-
 	// stage per file through the pointer guard: hydrated artifacts must not be committed as raw content (#1174)
+	// hold and refusal markers are checked inside the lock during staging and again right before commit (#1864)
 	ctx := context.Background()
-	var committed bool
+	report := &gitutil.LedgerCommitReport{}
+	var withheldUnstaged []string
 	err := gitutil.WithRepoLock(ctx, ledgerPath, func() error {
-		staged, err := newSessionStageGuard(ledgerPath, filepath.Join(ledgerPath, "sessions")).withhold(withheld.names).stage(ctx)
+		staged, err := newSessionStageGuard(ledgerPath, filepath.Join(ledgerPath, "sessions")).
+			withholdFunc(func(sessionName string) bool { return isSessionWithheld(ledgerPath, sessionName) }).
+			stage(ctx)
 		if err != nil {
 			return err
 		}
+		withheldUnstaged = staged.Withheld
 		if len(staged.Stage) == 0 {
 			return nil
 		}
 		var commitErr error
-		committed, commitErr = gitutil.CommitLedgerSnapshot(ctx, ledgerPath, "recover uncommitted sessions", withheld.without("sessions/")...)
+		report, commitErr = commitDoctorLedger(ctx, ledgerPath, "recover uncommitted sessions", "sessions/")
 		return commitErr
 	})
 	if gitutil.IsRepoLockBusy(err) {
@@ -104,9 +103,12 @@ func fixSessionUncommitted(ledgerPath string, count int) checkResult {
 	if err != nil {
 		return FailedCheck(name, "commit failed", fmt.Sprintf("session commit error: %s", err))
 	}
-	if !committed {
-		if withheld.pending() {
-			return withheld.resultFor(name, "")
+	if !report.Committed {
+		if len(report.Held) > 0 {
+			return WarningCheck(name, heldSummary(report), heldDetail(report, ledgerPath))
+		}
+		if len(withheldUnstaged) > 0 {
+			return withheldSessionsWarning(name, "", withheldUnstaged)
 		}
 		return PassedCheck(name, "nothing safe to commit after staging")
 	}
@@ -114,14 +116,24 @@ func fixSessionUncommitted(ledgerPath string, count int) checkResult {
 	if err := gitutil.PushWithRetry(context.Background(), ledgerPath, gitutil.PushOpts{
 		ImmutablePaths:      true, // the Ledger never renames paths
 		AutoResolvePrefixes: ledger.AutoResolvePrefixes,
+		RetryBackoff:        pushRetryBackoff,
 	}); err != nil {
 		return WarningCheck(name,
 			fmt.Sprintf("committed %d file(s) but push failed", count),
 			fmt.Sprintf("push error: %s", err))
 	}
 
-	if withheld.pending() {
-		return withheld.resultFor(name, "committed and pushed the other session files")
+	if len(report.Held) > 0 {
+		res := heldWarning(name, "committed and pushed the rest", report, ledgerPath)
+		if extra := extraWithheld(report, withheldUnstaged); len(extra) > 0 {
+			r := withheldSessionsWarning(name, "", extra)
+			res.message += "; " + r.message
+			res.detail += "\n       " + r.detail
+		}
+		return res
+	}
+	if len(withheldUnstaged) > 0 {
+		return withheldSessionsWarning(name, "committed and pushed the other session files", withheldUnstaged)
 	}
 	return PassedCheck(name, fmt.Sprintf("committed and pushed %d session file(s)", count))
 }

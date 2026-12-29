@@ -193,6 +193,7 @@ type repoMarkerWithURLs struct {
 	RepoID       string            `json:"repo_id"`
 	Type         string            `json:"type"`
 	InitAt       string            `json:"init_at"`
+	InitByGitHub string            `json:"init_by_github,omitempty"`
 	InitByEmail  string            `json:"init_by_email,omitempty"`
 	InitByName   string            `json:"init_by_name,omitempty"`
 	RepoSalt     string            `json:"repo_salt"`

@@ -4,6 +4,7 @@ package attestpublication
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
@@ -21,9 +22,10 @@ import (
 )
 
 const (
-	packageVersion = "1"
-	runFilename    = "run.json"
-	manifestName   = "manifest.json"
+	packageVersion  = "1"
+	runFilename     = "run.json"
+	screensFilename = "screens.json"
+	manifestName    = "manifest.json"
 )
 
 //go:embed contract/schema/v1/run.schema.json
@@ -70,10 +72,12 @@ func BuildPackage(exportDir, archivePath string) (Package, error) {
 		return Package{}, err
 	}
 	defer output.Close()
-	return buildPackage(exportDir, archivePath, output)
+	return buildPackage(context.Background(), exportDir, archivePath, output)
 }
 
-func buildPackage(exportDir, archivePath string, output *os.Root) (Package, error) {
+// ctx bounds the local work too: reading, compressing and hashing a large
+// export can outlast a publish deadline before any request is sent.
+func buildPackage(ctx context.Context, exportDir, archivePath string, output *os.Root) (Package, error) {
 	if archivePath == "" {
 		return Package{}, fmt.Errorf("archive path is required")
 	}
@@ -82,7 +86,7 @@ func buildPackage(exportDir, archivePath string, output *os.Root) (Package, erro
 		return Package{}, err
 	}
 	defer root.Close()
-	files, runRaw, identity, err := readExport(root)
+	files, runRaw, identity, err := readExport(ctx, root)
 	if err != nil {
 		return Package{}, err
 	}
@@ -102,7 +106,7 @@ func buildPackage(exportDir, archivePath string, output *os.Root) (Package, erro
 	if err := validateManifestSemantics(manifest); err != nil {
 		return Package{}, fmt.Errorf("validate package manifest semantics: %w", err)
 	}
-	if err := writeArchive(archivePath, output, root, files, manifest); err != nil {
+	if err := writeArchive(ctx, archivePath, output, root, files, manifest); err != nil {
 		return Package{}, err
 	}
 	file, err := output.Open(filepath.Base(archivePath))
@@ -110,20 +114,23 @@ func buildPackage(exportDir, archivePath string, output *os.Root) (Package, erro
 		return Package{}, err
 	}
 	defer file.Close()
-	archiveDigest, archiveSize, err := hashArchiveFile(file)
+	archiveDigest, archiveSize, err := hashArchiveFile(ctx, file)
 	if err != nil {
 		return Package{}, err
 	}
 	return Package{Run: identity, Manifest: manifest, ManifestSHA256: digest(manifest), ArchivePath: archivePath, ArchiveSHA256: archiveDigest, ArchiveSizeBytes: archiveSize}, nil
 }
 
-func readExport(root *os.Root) ([]ManifestFile, []byte, RunIdentity, error) {
+func readExport(ctx context.Context, root *os.Root) ([]ManifestFile, []byte, RunIdentity, error) {
 	var files []ManifestFile
 	var runRaw []byte
 	var identity RunIdentity
 	err := fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		if entry.IsDir() {
 			return nil
@@ -189,7 +196,7 @@ func marshalManifest(files []ManifestFile) ([]byte, error) {
 	return bytes.TrimSuffix(out.Bytes(), []byte("\n")), nil
 }
 
-func writeArchive(target string, output, root *os.Root, files []ManifestFile, manifest []byte) error {
+func writeArchive(ctx context.Context, target string, output, root *os.Root, files []ManifestFile, manifest []byte) error {
 	f, temporary, err := createPublicationTemp(output, ".attest-archive-")
 	if err != nil {
 		return err
@@ -197,7 +204,7 @@ func writeArchive(target string, output, root *os.Root, files []ManifestFile, ma
 	defer func() { _ = output.Remove(temporary) }()
 	archive := zip.NewWriter(f)
 	for _, file := range files {
-		if err := addArchiveFile(archive, root, file.Path); err != nil {
+		if err := addArchiveFile(ctx, archive, root, file.Path); err != nil {
 			_ = archive.Close()
 			_ = f.Close()
 			return err
@@ -226,7 +233,7 @@ func writeArchive(target string, output, root *os.Root, files []ManifestFile, ma
 	return nil
 }
 
-func addArchiveFile(archive *zip.Writer, root *os.Root, name string) error {
+func addArchiveFile(ctx context.Context, archive *zip.Writer, root *os.Root, name string) error {
 	f, err := root.Open(filepath.FromSlash(name))
 	if err != nil {
 		return err
@@ -237,7 +244,7 @@ func addArchiveFile(archive *zip.Writer, root *os.Root, name string) error {
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(w, f)
+	_, err = io.Copy(w, contextReader{ctx: ctx, r: f})
 	return err
 }
 
@@ -297,11 +304,13 @@ type semanticRun struct {
 	} `json:"corpus"`
 	Outcomes []struct {
 		Instance struct {
-			ScenarioKey          string `json:"scenario_key"`
-			ExamplesBlockOrdinal *int   `json:"examples_block_ordinal"`
-			RowOrdinal           *int   `json:"row_ordinal"`
+			ScenarioKey          string  `json:"scenario_key"`
+			ExamplesBlockOrdinal *int    `json:"examples_block_ordinal"`
+			RowOrdinal           *int    `json:"row_ordinal"`
+			Device               *string `json:"device,omitempty"`
 		} `json:"instance"`
 	} `json:"outcomes"`
+	Extensions map[string]json.RawMessage `json:"extensions"`
 }
 
 func validateRunSemantics(raw []byte) error {
@@ -346,21 +355,52 @@ func validateRunSemantics(raw []byte) error {
 			}
 		}
 	}
-	seen := make(map[string]struct{}, len(run.Outcomes))
+	// Outcome identity is (instance, device?). One instance carries either a
+	// single device-less outcome or device outcomes with each device once.
+	type instanceOutcomes struct {
+		deviceless bool
+		devices    map[string]struct{}
+	}
+	seen := make(map[string]*instanceOutcomes, len(run.Outcomes))
+	anyDevice := false
 	for _, outcome := range run.Outcomes {
 		key := semanticInstanceKey(outcome.Instance.ScenarioKey, outcome.Instance.ExamplesBlockOrdinal, outcome.Instance.RowOrdinal)
 		if _, ok := expected[key]; !ok {
 			return fmt.Errorf("outcome references unknown corpus instance %s", key)
 		}
-		if _, ok := seen[key]; ok {
-			return fmt.Errorf("duplicate outcome for corpus instance %s", key)
+		entry := seen[key]
+		if entry == nil {
+			entry = &instanceOutcomes{devices: map[string]struct{}{}}
+			seen[key] = entry
 		}
-		seen[key] = struct{}{}
+		if outcome.Instance.Device == nil {
+			if entry.deviceless || len(entry.devices) > 0 {
+				if len(entry.devices) > 0 {
+					return fmt.Errorf("mixed device and device-less outcomes for corpus instance %s", key)
+				}
+				return fmt.Errorf("duplicate outcome for corpus instance %s", key)
+			}
+			entry.deviceless = true
+			continue
+		}
+		anyDevice = true
+		if entry.deviceless {
+			return fmt.Errorf("mixed device and device-less outcomes for corpus instance %s", key)
+		}
+		device := *outcome.Instance.Device
+		if _, ok := entry.devices[device]; ok {
+			return fmt.Errorf("duplicate outcome for corpus instance %s on device %s", key, device)
+		}
+		entry.devices[device] = struct{}{}
 	}
 	for key := range expected {
 		if _, ok := seen[key]; !ok {
 			return fmt.Errorf("missing outcome for corpus instance %s", key)
 		}
+	}
+	// A run-level device contradicts per-outcome devices.
+	if _, ok := run.Extensions["attest.device"]; ok && anyDevice {
+		return fmt.Errorf("attest.device conflicts with per-outcome devices")
 	}
 	return nil
 }
@@ -434,12 +474,25 @@ func contentType(path string) string {
 }
 
 func digest(raw []byte) string { sum := sha256.Sum256(raw); return hex.EncodeToString(sum[:]) }
-func hashArchiveFile(f *os.File) (string, int64, error) {
+func hashArchiveFile(ctx context.Context, f *os.File) (string, int64, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return "", 0, err
 	}
 	h := sha256.New()
-	size, err := io.Copy(h, io.NewSectionReader(f, 0, info.Size()))
+	size, err := io.Copy(h, contextReader{ctx: ctx, r: io.NewSectionReader(f, 0, info.Size())})
 	return hex.EncodeToString(h.Sum(nil)), size, err
+}
+
+// contextReader stops a long copy at the next read once ctx is done.
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c contextReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }

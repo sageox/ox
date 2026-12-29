@@ -1,0 +1,367 @@
+{
+  "schema": "attest.screens/v1",
+  "source_run_id": "run_screens_export",
+  "captures": [
+    {
+      "id": "c000001",
+      "scenario_key": "debe7e5bd132edd9f4540cb8747a3109981b67443b915205e3ba62da1ce50a4f",
+      "device": "desktop",
+      "persona": "violet",
+      "seq": 0,
+      "step_ordinal": 0,
+      "step_keyword": "Given",
+      "step_text": "Violet opens the signup page",
+      "action_label": "Open signup",
+      "status": "ok",
+      "surface": "web",
+      "route": "/signup",
+      "title": "Sign up",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "evidence_path": "scenarios/features-onboarding-i0-d-desktop/violet/web/001-goto.png",
+      "sha256": "fc4ba11876f2808a1d11e5b705d9bbc1a72b721f68fea43276b94ac569875136",
+      "dhash": "0000000000000000",
+      "struct_hash": "1111111111111111",
+      "alert": false
+    },
+    {
+      "id": "c000002",
+      "scenario_key": "debe7e5bd132edd9f4540cb8747a3109981b67443b915205e3ba62da1ce50a4f",
+      "device": "desktop",
+      "persona": "violet",
+      "seq": 1,
+      "step_ordinal": 1,
+      "step_keyword": "When",
+      "step_text": "Violet enters the code from the email",
+      "action_label": "Type the code",
+      "status": "ok",
+      "surface": "web",
+      "route": "/signup/verify",
+      "title": "Verify email",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "evidence_path": "scenarios/features-onboarding-i0-d-desktop/violet/web/002-act.png",
+      "sha256": "a5aa61356da721d8d52f4a1abefefc6c0447efa25e54c7a35c82c5952cbf6ec8",
+      "dhash": "ffffffffffffffff",
+      "struct_hash": "1111111111111111",
+      "alert": false
+    },
+    {
+      "id": "c000003",
+      "scenario_key": "debe7e5bd132edd9f4540cb8747a3109981b67443b915205e3ba62da1ce50a4f",
+      "device": "desktop",
+      "persona": "tina",
+      "seq": 2,
+      "step_ordinal": 2,
+      "step_keyword": "Then",
+      "step_text": "Tina sees the wrong-code banner",
+      "action_label": "Read the banner",
+      "status": "error",
+      "surface": "web",
+      "route": "/signup/verify",
+      "title": "Verify email",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "evidence_path": "scenarios/features-onboarding-i0-d-desktop/Tina/web/001-act.png",
+      "sha256": "bced91a571389d0d82e247950ec65cd40ad5f4d1270135ac8cce1910a3225e0c",
+      "dhash": "0000000000000000",
+      "struct_hash": "2222222222222222",
+      "alert": true
+    },
+    {
+      "id": "c000004",
+      "scenario_key": "debe7e5bd132edd9f4540cb8747a3109981b67443b915205e3ba62da1ce50a4f",
+      "device": "phone",
+      "persona": "violet",
+      "seq": 0,
+      "step_ordinal": 0,
+      "step_keyword": "Given",
+      "step_text": "Violet opens the signup page",
+      "action_label": "Open signup",
+      "status": "ok",
+      "surface": "web",
+      "route": "/signup",
+      "title": "Sign up",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "evidence_path": "scenarios/features-onboarding-i0-d-phone/violet/web/001-goto.png",
+      "sha256": "fc4ba11876f2808a1d11e5b705d9bbc1a72b721f68fea43276b94ac569875136",
+      "dhash": "0000000000000000",
+      "struct_hash": "1111111111111111",
+      "alert": false
+    },
+    {
+      "id": "c000005",
+      "scenario_key": "debe7e5bd132edd9f4540cb8747a3109981b67443b915205e3ba62da1ce50a4f",
+      "device": "phone",
+      "persona": "violet",
+      "seq": 1,
+      "step_ordinal": 1,
+      "step_keyword": "When",
+      "step_text": "Violet enters the code from the email",
+      "action_label": "Type the code",
+      "status": "ok",
+      "surface": "web",
+      "route": "/signup/verify",
+      "title": "Verify email",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "evidence_path": "scenarios/features-onboarding-i0-d-phone/violet/web/002-act.png",
+      "sha256": "a5aa61356da721d8d52f4a1abefefc6c0447efa25e54c7a35c82c5952cbf6ec8",
+      "dhash": "ffffffffffffffff",
+      "struct_hash": "1111111111111111",
+      "alert": false
+    },
+    {
+      "id": "c000006",
+      "scenario_key": "debe7e5bd132edd9f4540cb8747a3109981b67443b915205e3ba62da1ce50a4f",
+      "device": "phone",
+      "persona": "tina",
+      "seq": 2,
+      "step_ordinal": 2,
+      "step_keyword": "Then",
+      "step_text": "Tina sees the wrong-code banner",
+      "action_label": "Read the banner",
+      "status": "error",
+      "surface": "web",
+      "route": "/signup/verify",
+      "title": "Verify email",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "evidence_path": "scenarios/features-onboarding-i0-d-phone/Tina/web/001-act.png",
+      "sha256": "bced91a571389d0d82e247950ec65cd40ad5f4d1270135ac8cce1910a3225e0c",
+      "dhash": "0000000000000000",
+      "struct_hash": "2222222222222222",
+      "alert": true
+    },
+    {
+      "id": "c000007",
+      "scenario_key": "99bd5fe266609c9f18c8bfe7152cba508ba21dfac7288f762b283248c4c58661",
+      "examples_block_ordinal": 0,
+      "row_ordinal": 0,
+      "persona": "violet",
+      "seq": 0,
+      "step_ordinal": 0,
+      "step_keyword": "When",
+      "step_text": "Violet enters 123456",
+      "action_label": "Type the code",
+      "status": "ok",
+      "surface": "web",
+      "route": "/signup/verify",
+      "title": "Verify email",
+      "viewport": {
+        "width": 1280,
+        "height": 800
+      },
+      "evidence_path": "scenarios/features-onboarding-o1-r0/violet/web/001-act.png",
+      "sha256": "1d4b837995219cdf19f3a806f4745d86eed39e920f6a2724d7c4c22998c50f2a",
+      "dhash": "aaaaaaaaaaaaaaaa",
+      "struct_hash": "1111111111111111",
+      "alert": false
+    }
+  ],
+  "groups": [
+    {
+      "id": "g0001",
+      "capture_ids": [
+        "c000001"
+      ],
+      "page": "/signup",
+      "judged_by": "rule"
+    },
+    {
+      "id": "g0002",
+      "capture_ids": [
+        "c000002"
+      ],
+      "page": "/signup/verify",
+      "judged_by": "rule"
+    },
+    {
+      "id": "g0003",
+      "capture_ids": [
+        "c000003"
+      ],
+      "page": "/signup/verify",
+      "judged_by": "rule"
+    },
+    {
+      "id": "g0004",
+      "capture_ids": [
+        "c000004"
+      ],
+      "page": "/signup",
+      "judged_by": "rule"
+    },
+    {
+      "id": "g0005",
+      "capture_ids": [
+        "c000005"
+      ],
+      "page": "/signup/verify",
+      "judged_by": "rule"
+    },
+    {
+      "id": "g0006",
+      "capture_ids": [
+        "c000006"
+      ],
+      "page": "/signup/verify",
+      "judged_by": "rule"
+    },
+    {
+      "id": "g0007",
+      "capture_ids": [
+        "c000007"
+      ],
+      "page": "/signup/verify",
+      "judged_by": "rule"
+    }
+  ],
+  "steps": [
+    {
+      "scenario_key": "debe7e5bd132edd9f4540cb8747a3109981b67443b915205e3ba62da1ce50a4f",
+      "device": "desktop",
+      "step_ordinal": 0,
+      "step_keyword": "Given",
+      "step_text": "Violet opens the signup page",
+      "persona": "violet",
+      "kind": "action",
+      "status": "passed",
+      "surfaces": [
+        "web"
+      ]
+    },
+    {
+      "scenario_key": "debe7e5bd132edd9f4540cb8747a3109981b67443b915205e3ba62da1ce50a4f",
+      "device": "desktop",
+      "step_ordinal": 1,
+      "step_keyword": "When",
+      "step_text": "Violet enters the code from the email",
+      "persona": "violet",
+      "kind": "action",
+      "status": "passed",
+      "surfaces": [
+        "web"
+      ]
+    },
+    {
+      "scenario_key": "debe7e5bd132edd9f4540cb8747a3109981b67443b915205e3ba62da1ce50a4f",
+      "device": "desktop",
+      "step_ordinal": 2,
+      "step_keyword": "Then",
+      "step_text": "Tina sees the wrong-code banner",
+      "persona": "tina",
+      "kind": "action",
+      "status": "passed",
+      "surfaces": [
+        "web"
+      ]
+    },
+    {
+      "scenario_key": "debe7e5bd132edd9f4540cb8747a3109981b67443b915205e3ba62da1ce50a4f",
+      "device": "desktop",
+      "step_ordinal": 3,
+      "step_keyword": "Then",
+      "step_text": "the code is accepted by the API",
+      "persona": "violet",
+      "kind": "verification",
+      "status": "failed",
+      "surfaces": [
+        "api"
+      ]
+    },
+    {
+      "scenario_key": "debe7e5bd132edd9f4540cb8747a3109981b67443b915205e3ba62da1ce50a4f",
+      "device": "phone",
+      "step_ordinal": 0,
+      "step_keyword": "Given",
+      "step_text": "Violet opens the signup page",
+      "persona": "violet",
+      "kind": "action",
+      "status": "passed",
+      "surfaces": [
+        "web"
+      ]
+    },
+    {
+      "scenario_key": "debe7e5bd132edd9f4540cb8747a3109981b67443b915205e3ba62da1ce50a4f",
+      "device": "phone",
+      "step_ordinal": 1,
+      "step_keyword": "When",
+      "step_text": "Violet enters the code from the email",
+      "persona": "violet",
+      "kind": "action",
+      "status": "passed",
+      "surfaces": [
+        "web"
+      ]
+    },
+    {
+      "scenario_key": "debe7e5bd132edd9f4540cb8747a3109981b67443b915205e3ba62da1ce50a4f",
+      "device": "phone",
+      "step_ordinal": 2,
+      "step_keyword": "Then",
+      "step_text": "Tina sees the wrong-code banner",
+      "persona": "tina",
+      "kind": "action",
+      "status": "passed",
+      "surfaces": [
+        "web"
+      ]
+    },
+    {
+      "scenario_key": "debe7e5bd132edd9f4540cb8747a3109981b67443b915205e3ba62da1ce50a4f",
+      "device": "phone",
+      "step_ordinal": 3,
+      "step_keyword": "Then",
+      "step_text": "the code is accepted by the API",
+      "persona": "violet",
+      "kind": "verification",
+      "status": "failed",
+      "surfaces": [
+        "api"
+      ]
+    },
+    {
+      "scenario_key": "99bd5fe266609c9f18c8bfe7152cba508ba21dfac7288f762b283248c4c58661",
+      "examples_block_ordinal": 0,
+      "row_ordinal": 0,
+      "step_ordinal": 0,
+      "step_keyword": "When",
+      "step_text": "Violet enters 123456",
+      "persona": "violet",
+      "kind": "action",
+      "status": "passed",
+      "surfaces": [
+        "web"
+      ]
+    },
+    {
+      "scenario_key": "99bd5fe266609c9f18c8bfe7152cba508ba21dfac7288f762b283248c4c58661",
+      "examples_block_ordinal": 0,
+      "row_ordinal": 1,
+      "step_ordinal": 0,
+      "step_keyword": "When",
+      "step_text": "Violet enters 654321",
+      "persona": "violet",
+      "kind": "action",
+      "status": "passed",
+      "surfaces": [
+        "web"
+      ]
+    }
+  ]
+}

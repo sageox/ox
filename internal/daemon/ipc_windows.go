@@ -32,6 +32,10 @@ func listen(path string) (net.Listener, error) {
 	return winio.ListenPipe(pipePath, cfg)
 }
 
+// checkSocketPathFits is a no-op on Windows: a named pipe's name is derived
+// from the path (pipeName), so the path's length never reaches the pipe.
+func checkSocketPathFits(string) error { return nil }
+
 // currentUserSDDL returns an SDDL string that grants full access only to the current user.
 // Format: D:P(A;;GA;;;SID) = DACL with full access for the specified SID
 func currentUserSDDL() (string, error) {

@@ -686,15 +686,90 @@ func writePointerForContent(t *testing.T, sessionDir, filename string, content [
 	require.NoError(t, err)
 }
 
+var (
+	bundledSessionRulesOnce      sync.Once
+	bundledSessionRules          *secretguard.RuleSet
+	bundledSessionRulesErr       error
+	bundledSessionRulesInstalled bool
+)
+
+func installBundledSessionRules() {
+	bundledSessionRulesOnce.Do(func() {
+		data, err := os.ReadFile("../secretguard/gitleaks.toml")
+		if err != nil {
+			bundledSessionRulesErr = err
+			return
+		}
+		bundledSessionRules, bundledSessionRulesErr = secretguard.NewRules(data)
+	})
+	if bundledSessionRulesErr == nil {
+		rules := bundledSessionRules
+		currentSessionRules = func(context.Context) (*secretguard.RuleSet, error) { return rules, nil }
+		bundledSessionRulesInstalled = true
+	}
+}
+
 // Production refreshes upstream; package tests use the identical bundled rules
 // without making the test result depend on a network service.
 func useBundledSessionRules(t *testing.T) {
 	t.Helper()
-	data, err := os.ReadFile("../secretguard/gitleaks.toml")
-	require.NoError(t, err)
-	rules, err := secretguard.NewRules(data)
-	require.NoError(t, err)
+	if bundledSessionRulesInstalled {
+		return
+	}
+	bundledSessionRulesOnce.Do(func() {
+		data, err := os.ReadFile("../secretguard/gitleaks.toml")
+		if err != nil {
+			bundledSessionRulesErr = err
+			return
+		}
+		bundledSessionRules, bundledSessionRulesErr = secretguard.NewRules(data)
+	})
+	require.NoError(t, bundledSessionRulesErr)
+	rules := bundledSessionRules
 	original := currentSessionRules
 	currentSessionRules = func(context.Context) (*secretguard.RuleSet, error) { return rules, nil }
 	t.Cleanup(func() { currentSessionRules = original })
+}
+
+func TestUploadSessionFilesContext_SelectedFilenamesOnly(t *testing.T) {
+	useBundledSessionRules(t)
+	sessionDir := t.TempDir()
+	sessionContent := []byte("# Session\nFresh transcript\n")
+	staleSummary := []byte("# Stale summary\nShould not upload\n")
+	require.NoError(t, os.WriteFile(filepath.Join(sessionDir, "session.md"), sessionContent, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(sessionDir, "summary.md"), staleSummary, 0o600))
+
+	sessionOID := ComputeOID(sessionContent)
+	staleOID := ComputeOID(staleSummary)
+
+	var mu sync.Mutex
+	requested := make(map[string]bool)
+	batchServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/info/lfs/objects/batch" {
+			var req struct {
+				Objects []BatchObject `json:"objects"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			objs := make([]map[string]any, 0, len(req.Objects))
+			mu.Lock()
+			for _, o := range req.Objects {
+				requested[o.OID] = true
+				objs = append(objs, map[string]any{"oid": o.OID, "size": o.Size})
+			}
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/vnd.git-lfs+json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"transfer": "basic", "objects": objs})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer batchServer.Close()
+
+	client := NewClient(batchServer.URL, "user", "pass")
+	refs, err := UploadSessionFilesContext(context.Background(), client, sessionDir, nil, "session.md")
+	require.NoError(t, err)
+	require.Contains(t, refs, "session.md")
+	require.NotContains(t, refs, "summary.md")
+	require.True(t, requested[sessionOID])
+	require.False(t, requested[staleOID])
 }

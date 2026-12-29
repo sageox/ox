@@ -15,6 +15,7 @@ import (
 // cache into the stage, then deletes the original: a turn appended after the
 // copy goes to the deleted file.
 func TestReadSyncAdoptionKeepsASessionTurnWrittenDuringPublication(t *testing.T) {
+	t.Parallel()
 	t.Skip("known loss, red as of c561daa1b: publication must carry the cache by rename (gitserver.MoveCloneIntoPlace), not copy then delete")
 	f := newReadFixture(t)
 	raw := filepath.Join(f.opts.Path, ".sageox", "cache", "sessions", "s1", "raw.jsonl")

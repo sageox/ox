@@ -72,6 +72,10 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "cmd/ox tests: cannot create sandbox: %v\n", err)
 		os.Exit(1)
 	}
+	testSandboxDir = sandbox
+	// Keep gitutil.PushWithRetry retry loops exercising all attempts without
+	// multi-second wall-clock backoff sleeps during unit tests.
+	pushRetryBackoff = time.Millisecond
 	if err := os.Chdir(sandbox); err != nil {
 		fmt.Fprintf(os.Stderr, "cmd/ox tests: cannot enter sandbox: %v\n", err)
 		os.Exit(1)
@@ -156,7 +160,7 @@ func TestPublicationCatalogIsServedOffline(t *testing.T) {
 // writer blocked after the color-stripping pipe stops copying.
 func TestCLIOutputWriteFailures(t *testing.T) {
 	skipIntegration(t)
-	oxBin := testguard.BuildOxBinary(t, repoPath("..", ".."))
+	oxBin := cachedOxBinary(t)
 	require.Greater(t, len(releaseNotes), 64*1024, "large-output fixture must exceed a typical pipe buffer")
 	// The output pipe is shared by all formats. Cover its distinct failure
 	// modes here; TestJSONOutputModesCLI already checks text and JSON output.
@@ -231,7 +235,7 @@ func TestCLIOutputWriteFailures(t *testing.T) {
 // a suggested command. Exercise the real parser, output streams, and exit code.
 func TestCLIInvalidSubcommands(t *testing.T) {
 	skipIntegration(t)
-	oxBin := testguard.BuildOxBinary(t, repoPath("..", ".."))
+	oxBin := cachedOxBinary(t)
 	// Root, empty group, nested group, and alias exercise different dispatch
 	// paths. The typo cases below cover ordinary and runnable groups.
 	for _, group := range []string{"", "agent hooks", "plan feedback", "bubble"} {

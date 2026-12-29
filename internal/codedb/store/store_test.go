@@ -925,14 +925,16 @@ func TestOpenOrCreateBleveIndex_SustainedLockDefersSelfHeal(t *testing.T) {
 		t.Skip("short: Bleve + bbolt operations")
 	}
 
-	origAttempts, origDelay, origHook := bleveCorruptionPeekAttempts, bleveCorruptionPeekDelay, bleveCorruptionPeekRetryHook
+	origAttempts, origDelay, origHook, origProbeTimeout := bleveCorruptionPeekAttempts, bleveCorruptionPeekDelay, bleveCorruptionPeekRetryHook, bleveExclusiveProbeTimeout
 	t.Cleanup(func() {
 		bleveCorruptionPeekAttempts = origAttempts
 		bleveCorruptionPeekDelay = origDelay
 		bleveCorruptionPeekRetryHook = origHook
+		bleveExclusiveProbeTimeout = origProbeTimeout
 	})
 	bleveCorruptionPeekAttempts = 2
 	bleveCorruptionPeekDelay = time.Millisecond
+	bleveExclusiveProbeTimeout = 30 * time.Millisecond
 
 	tmp := t.TempDir()
 	indexPath := filepath.Join(tmp, "test-index")

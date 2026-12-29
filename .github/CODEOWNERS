@@ -4,6 +4,6 @@
 /.github/workflows/plan-review-release.yml @shrimalmadhur
 
 # Agent plugins and settings run with repo access, so changes request owner review.
-/.amp/ @faridun-m @galexy @shrimalmadhur @rsnodgrass @lpavel @vikgup @dedhaw @alex-sageox @realtobyfu @port8080 @scott-sageox
+/.amp/ @faridun-m @galexy @shrimalmadhur @rsnodgrass @lpavel @vikgup @dedhaw @realtobyfu @port8080 @scott-sageox
 # Owners also review this file.
 /.github/CODEOWNERS @faridun-m

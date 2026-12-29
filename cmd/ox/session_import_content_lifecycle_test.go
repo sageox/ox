@@ -190,10 +190,13 @@ func TestImportContent_LargeSessionCacheEvictsAndReloads(t *testing.T) {
 	if testing.Short() {
 		t.Skip("large retained-session cache exercise exceeds the short-test budget")
 	}
+	prevBudget := importPreviewCacheBudget
+	importPreviewCacheBudget = 1 << 20
+	t.Cleanup(func() { importPreviewCacheBudget = prevBudget })
 	f := newImportFixture(t)
 	start := time.Date(2026, 9, 16, 9, 0, 0, 0, time.UTC)
 	for i, id := range []string{e2eClaudeA, e2eClaudeB} {
-		f.add(t, pastSession{agent: nativeimport.AgentClaude, id: id, start: start.Add(time.Duration(i) * time.Hour), prompt: strings.Repeat("review this request ", 350000), reply: id})
+		f.add(t, pastSession{agent: nativeimport.AgentClaude, id: id, start: start.Add(time.Duration(i) * time.Hour), prompt: strings.Repeat("review this request ", 15000), reply: id})
 	}
 	env, _ := f.envFor(f.ledgerPath, importOptions{})
 	cands, _, failure := planImport(context.Background(), importOptions{}, env)
@@ -203,8 +206,8 @@ func TestImportContent_LargeSessionCacheEvictsAndReloads(t *testing.T) {
 	require.NoError(t, err)
 	second, err := load(context.Background(), e2eClaudeB)
 	require.NoError(t, err)
-	require.Greater(t, importPreviewBytes(first)+importPreviewBytes(second), 32<<20)
-	require.Less(t, importPreviewBytes(first), 32<<20)
+	require.Greater(t, importPreviewBytes(first)+importPreviewBytes(second), importPreviewCacheBudget)
+	require.Less(t, importPreviewBytes(first), importPreviewCacheBudget)
 	cached, err := load(context.Background(), e2eClaudeB)
 	require.NoError(t, err)
 	assert.Same(t, second, cached)

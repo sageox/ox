@@ -1308,6 +1308,7 @@ func pushTeamContext(ctx context.Context, tcPath, ep string) error {
 
 func teamContextPushOpts(ep string) gitutil.PushOpts {
 	return gitutil.PushOpts{
+		RetryBackoff: pushRetryBackoff,
 		PrePush: func(repoPath string) error {
 			if ep != "" {
 				if err := gitserver.RefreshRemoteCredentials(repoPath, ep); err != nil {
@@ -1351,7 +1352,7 @@ func resolveImportTeam(projectRoot, ep string) (*config.TeamContext, error) {
 			tc = resolveTeamContextByEndpoint(importFlags.team, ep)
 		}
 		if tc == nil {
-			return nil, fmt.Errorf("team context not found: %q (use ox agent prime to see available teams)", importFlags.team)
+			return nil, errkind.Errorf(errkind.Usage, "team context not found: %q (use ox agent prime to see available teams)", importFlags.team)
 		}
 		return tc, nil
 	}

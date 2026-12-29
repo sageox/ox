@@ -289,6 +289,7 @@ func TestIsInLedgerCacheDir(t *testing.T) {
 // UploadOnly session: cache → stage → git commit → push, without LLM involvement.
 // Failure prevented: UploadOnly sessions silently never landing in the ledger.
 func TestProcessResult_UploadOnly_CommitsToGit(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}
@@ -320,7 +321,7 @@ func TestProcessResult_UploadOnly_CommitsToGit(t *testing.T) {
 	handler.skipLFS = true
 	handler.skipGit = false
 	handler.ledgerMu = &sync.Mutex{}
-	enableLocalFinalizeLFS(t, handler, clonePath)
+	enableParallelLocalFinalizeLFS(t, handler, clonePath)
 
 	item := &WorkItem{
 		ID:   "test-upload-only-git",
@@ -357,6 +358,7 @@ func TestProcessResult_UploadOnly_CommitsToGit(t *testing.T) {
 // Failure prevented: regular ProcessResult silently committing to the gitignored
 // cache path, leaving sessions stuck in "local only" state forever.
 func TestProcessResult_RegularFinalize_StagesToLedger(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}
@@ -380,7 +382,7 @@ func TestProcessResult_RegularFinalize_StagesToLedger(t *testing.T) {
 	handler.skipLFS = true
 	handler.skipGit = false
 	handler.ledgerMu = &sync.Mutex{}
-	enableLocalFinalizeLFS(t, handler, clonePath)
+	enableParallelLocalFinalizeLFS(t, handler, clonePath)
 
 	llmOutput := `{"title":"Test Session","summary":"A test session.","quality_score":0.8,"score_reason":"fine","outcome":"success","key_actions":["did something"]}`
 
@@ -415,6 +417,7 @@ func TestProcessResult_RegularFinalize_StagesToLedger(t *testing.T) {
 }
 
 func TestProcessResult_RegularFinalizePreservesDifferentLedgerRecording(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}
@@ -450,7 +453,7 @@ func TestProcessResult_RegularFinalizePreservesDifferentLedgerRecording(t *testi
 
 	handler := NewSessionFinalizeHandler(slog.Default())
 	handler.ledgerMu = &sync.Mutex{}
-	enableLocalFinalizeLFS(t, handler, clonePath)
+	enableParallelLocalFinalizeLFS(t, handler, clonePath)
 	items := detectCacheOnly(t, handler, clonePath)
 	require.Len(t, items, 1)
 	item := items[0]
@@ -468,11 +471,13 @@ func TestProcessResult_RegularFinalizePreservesDifferentLedgerRecording(t *testi
 }
 
 func TestProcessResult_LegacySummaryRepairUsesTrackedRawPointer(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}
 	for _, state := range []string{"missing summary", "retry after stub", "interrupted copy", "interrupted copy after missing artifact", "interrupted copy with local edits", "newer summary", "changed recording"} {
 		t.Run(state, func(t *testing.T) {
+			t.Parallel()
 			checkLegacySummaryRepair(t, state)
 		})
 	}
@@ -532,7 +537,7 @@ func checkLegacySummaryRepair(t *testing.T, state string) {
 
 	h := NewSessionFinalizeHandler(slog.Default())
 	h.ledgerMu = &sync.Mutex{}
-	enableLocalFinalizeLFS(t, h, ledger)
+	enableParallelLocalFinalizeLFS(t, h, ledger)
 	items := detectCacheOnly(t, h, ledger)
 	require.Len(t, items, 1)
 	output := `{"title":"Legacy Session Repair","summary":"Restored the missing summary for a legacy recording.","quality_score":0.8,"score_reason":"fine","outcome":"success","key_actions":["restored the summary"]}`
@@ -622,6 +627,7 @@ func checkLegacySummaryRepair(t *testing.T, state string) {
 // session would disappear from both cache (gone) and remote (not pushed), with
 // only a local git commit containing the data.
 func TestProcessResult_RegularFinalize_CachePreservedOnPushFail(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}
@@ -647,7 +653,7 @@ func TestProcessResult_RegularFinalize_CachePreservedOnPushFail(t *testing.T) {
 	handler.skipLFS = true
 	handler.skipGit = false
 	handler.ledgerMu = &sync.Mutex{}
-	enableLocalFinalizeLFS(t, handler, clonePath)
+	enableParallelLocalFinalizeLFS(t, handler, clonePath)
 
 	llmOutput := `{"title":"Test","summary":"A test.","quality_score":0.8,"score_reason":"fine","outcome":"success","key_actions":["did something"]}`
 	item := &WorkItem{
@@ -675,6 +681,7 @@ func TestProcessResult_RegularFinalize_CachePreservedOnPushFail(t *testing.T) {
 // path does not delete the cache when push fails.
 // Failure prevented: same data-loss scenario as above, in the upload-only code path.
 func TestProcessResult_UploadOnly_CachePreservedOnPushFail(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}
@@ -708,7 +715,7 @@ func TestProcessResult_UploadOnly_CachePreservedOnPushFail(t *testing.T) {
 	handler.skipLFS = true
 	handler.skipGit = false
 	handler.ledgerMu = &sync.Mutex{}
-	enableLocalFinalizeLFS(t, handler, clonePath)
+	enableParallelLocalFinalizeLFS(t, handler, clonePath)
 
 	item := &WorkItem{
 		ID:   "test-upload-push-fail",
@@ -743,6 +750,7 @@ func TestProcessResult_UploadOnly_CachePreservedOnPushFail(t *testing.T) {
 // forever: 897 failed commits and 43,996 queue-full rejections in one day,
 // against a backlog that grew to ~3,000 sessions.
 func TestProcessResult_UploadOnly_AlreadyCommitted_PrunesCache(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}
@@ -883,6 +891,7 @@ func TestGitCommitAndPush_LeavesOutOfLedgerSessionIntact(t *testing.T) {
 // Finalization must refuse it before commit, even though Git itself considers
 // that index entry resolved and would happily publish the marker bytes.
 func TestGitCommitAndPush_RefusesConflictMarkers(t *testing.T) {
+	t.Parallel()
 	ledgerPath := t.TempDir()
 	runGitCmd(t, ledgerPath, "init", "--initial-branch=main")
 	if err := os.WriteFile(filepath.Join(ledgerPath, "README.md"), []byte("ledger\n"), 0o644); err != nil {
@@ -931,6 +940,7 @@ func TestGitCommitAndPush_RefusesConflictMarkers(t *testing.T) {
 // those bytes ride into the published commit — CommitLedgerSnapshot builds
 // the committed tree from the INDEX, never the worktree.
 func TestGitCommitAndPush_CommitsStagedBytesNotWorktree(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}
@@ -981,6 +991,7 @@ func TestGitCommitAndPush_CommitsStagedBytesNotWorktree(t *testing.T) {
 // A failed/skipped LFS upload must leave the recording recoverable locally;
 // the daemon must never publish real raw bytes as a fallback git artifact.
 func TestGitCommitAndPush_RefusesUnuploadedArtifacts(t *testing.T) {
+	t.Parallel()
 	_, ledgerPath := setupBareAndCloneLedger(t)
 	sessionDir := filepath.Join(ledgerPath, "sessions", "unuploaded")
 	require.NoError(t, os.MkdirAll(sessionDir, 0o755))
@@ -1005,6 +1016,7 @@ func TestGitCommitAndPush_RefusesUnuploadedArtifacts(t *testing.T) {
 // refusal, must make the session eligible again, and a redacted transcript must
 // then publish.
 func TestUploadOnly_SecretGuardRefusalWaitsForAChange(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}
@@ -1038,11 +1050,12 @@ func TestUploadOnly_SecretGuardRefusalWaitsForAChange(t *testing.T) {
 		}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			bare, ledger := setupBareAndCloneLedger(t)
 			handler := NewSessionFinalizeHandler(slog.Default())
 			handler.skipGit = false
 			handler.ledgerMu = &sync.Mutex{}
-			enableLocalFinalizeLFS(t, handler, ledger)
+			enableParallelLocalFinalizeLFS(t, handler, ledger)
 
 			const name = "2026-10-16T22-52-testuser-OxSECR"
 			cacheDir := filepath.Join(ledger, ".sageox", "cache", "sessions", name)

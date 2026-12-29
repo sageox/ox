@@ -3,9 +3,9 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -25,11 +25,7 @@ func TestDaemon_DeadAgentQuiescesCaptureBeforeFinalizing(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: builds the Codex adapter")
 	}
-	binaryPath := filepath.Join(t.TempDir(), "ox-adapter-codex")
-	build := exec.Command("go", "build", "-o", binaryPath, "./cmd/ox-adapter-codex")
-	build.Dir = supFindRepoRoot(t)
-	out, err := build.CombinedOutput()
-	require.NoError(t, err, "build Codex adapter: %s", out)
+	binaryPath := cachedCodexAdapterBinary(t)
 	adapter, err := adapters.NewExternalAdapter(binaryPath)
 	require.NoError(t, err)
 	adapters.Register(adapter)
@@ -50,7 +46,9 @@ func TestDaemon_DeadAgentQuiescesCaptureBeforeFinalizing(t *testing.T) {
 	ledgerPath := paths.LedgersDataDir(cfg.RepoID, cfg.Endpoint)
 	source := filepath.Join(home, ".codex", "sessions", "session.jsonl")
 	require.NoError(t, os.MkdirAll(filepath.Dir(source), 0700))
-	first := `{"timestamp":"2026-09-07T16:50:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Remember the initial Codex request."}]}}` + "\n"
+	// The session_meta line binds the transcript to this repository.
+	first := fmt.Sprintf(`{"type":"session_meta","payload":{"id":"session","cwd":%q}}`+"\n", projectRoot) +
+		`{"timestamp":"2026-09-07T16:50:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Remember the initial Codex request."}]}}` + "\n"
 	last := `{"timestamp":"2026-09-07T16:51:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Preserve the final Codex response."}]}}` + "\n"
 	require.NoError(t, os.WriteFile(source, []byte(first), 0600))
 	state, err := session.StartRecording(projectRoot, session.StartRecordingOptions{
@@ -73,6 +71,7 @@ func TestDaemon_DeadAgentQuiescesCaptureBeforeFinalizing(t *testing.T) {
 	}, nil, ledgerPath, projectRoot)
 	d.sessionFinalizeHandler = agentwork.NewSessionFinalizeHandlerForTest(d.logger)
 	d.sessionWatcher = agentwork.NewSessionWatcherManager(d.logger)
+	d.sessionWatcher.SetPollIntervalForTest(20 * time.Millisecond)
 	t.Cleanup(d.sessionWatcher.StopAll)
 	require.NoError(t, d.sessionWatcher.StartWatch(filepath.Base(state.SessionPath), source, "codex", ledgerPath, state.SessionPath))
 	recPath := filepath.Join(state.SessionPath, ".recording.json")

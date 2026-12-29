@@ -57,6 +57,66 @@ model = "gpt-5-codex"
 	}
 }
 
+// Repaired hooks can have different JSON key order from a fresh install.
+func TestHandleInstallHooks_StagesRepairedStockHooks(t *testing.T) {
+	repo := t.TempDir()
+	installProject(t, repo)
+	path := resolveHooksPath(repo, "project")
+	hooks, raw, err := readHooksFile(path)
+	require.NoError(t, err)
+	hooks["SessionStart"][0].Hooks[0].StatusMessage = "Old label"
+	require.NoError(t, writeHooksFile(path, hooks, raw, "project"))
+	require.Contains(t, installProject(t, repo).FilesWritten, path)
+
+	resp := installProject(t, repo)
+	assert.Empty(t, resp.FilesWritten)
+	assert.Equal(t, []string{path}, resp.StageOnly)
+}
+
+// A file can have all current Ox hooks and still contain private settings.
+func TestHandleInstallHooks_DoesNotStageCustomizedHooks(t *testing.T) {
+	repo := t.TempDir()
+	installProject(t, repo)
+	path := resolveHooksPath(repo, "project")
+	hooks, raw, err := readHooksFile(path)
+	require.NoError(t, err)
+	hooks["Stop"][0].Hooks = append(hooks["Stop"][0].Hooks, codexHook{Type: "command", Command: "echo mine"})
+	require.NoError(t, writeHooksFile(path, hooks, raw, "project"))
+
+	resp := installProject(t, repo)
+	assert.Empty(t, resp.FilesWritten)
+	assert.Empty(t, resp.StageOnly)
+}
+
+// A current label can hide a command for the wrong event.
+func TestHandleInstallHooks_RepairsMisplacedCommand(t *testing.T) {
+	repo := t.TempDir()
+	installProject(t, repo)
+	path := resolveHooksPath(repo, "project")
+	hooks, raw, err := readHooksFile(path)
+	require.NoError(t, err)
+	hooks["SessionStart"][0].Hooks[0].Timeout = 30
+	hooks["SessionStart"][0].Hooks[0].raw = json.RawMessage(`{"async":true}`)
+	hooks["Stop"][0].Hooks[0].Command = hookCommand("SessionStart")
+	hooks["Stop"][0].Hooks[0].Timeout = 15
+	require.NoError(t, writeHooksFile(path, hooks, raw, "project"))
+	hooks, _, err = readHooksFile(path)
+	require.NoError(t, err)
+	start := hooks["SessionStart"][0]
+	require.Contains(t, string(start.Hooks[0].raw), `"async": true`)
+	trusted := hookHash("session_start", start, start.Hooks[0])
+	require.NotEmpty(t, trusted)
+
+	resp := installProject(t, repo)
+	assert.Contains(t, resp.FilesWritten, path)
+	hooks, _, err = readHooksFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, hookCommand("Stop"), hooks["Stop"][0].Hooks[0].Command)
+	assert.Equal(t, 15, hooks["Stop"][0].Hooks[0].Timeout)
+	start = hooks["SessionStart"][0]
+	assert.Equal(t, trusted, hookHash("session_start", start, start.Hooks[0]))
+}
+
 func TestHandleInstallHooks_PreservesTOMLFormattingDuringLegacyMigration(t *testing.T) {
 	repoRoot := t.TempDir()
 	configPath := filepath.Join(repoRoot, codexProjectPath, codexConfigFile)
@@ -328,7 +388,7 @@ func TestHandleInstallHooks_AddsSessionEndToExistingInstall(t *testing.T) {
 	hooksPath := filepath.Join(repoRoot, codexProjectPath, codexHooksFileName)
 	legacy := map[string][]codexHookEntry{}
 	for _, event := range []string{"SessionStart", "PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop"} {
-		legacy[event] = mergeHookEntries(nil, hookCommand(event), event)
+		legacy[event], _ = mergeHookEntries(nil, hookCommand(event), event)
 	}
 	legacy["Stop"] = append(legacy["Stop"], codexHookEntry{Hooks: []codexHook{{Type: "command", Command: "echo user-hook"}}})
 	require.NoError(t, writeHooksFile(hooksPath, legacy, map[string]json.RawMessage{}, "project"))
@@ -354,4 +414,58 @@ func TestHandleInstallHooks_AddsSessionEndToExistingInstall(t *testing.T) {
 	check, err = handleCheckHooks(adapterprotocol.HookParams{RepoRoot: repoRoot, Scope: "project"})
 	require.NoError(t, err)
 	assert.True(t, check.Installed)
+}
+
+func TestProjectHooksRejectSymlinks(t *testing.T) {
+	for _, component := range []string{codexProjectPath, filepath.Join(codexProjectPath, codexHooksFileName)} {
+		t.Run(component, func(t *testing.T) {
+			repo, outside := t.TempDir(), t.TempDir()
+			victim := filepath.Join(outside, codexHooksFileName)
+			stopEntries, _ := mergeHookEntries(nil, hookCommand("Stop"), "Stop")
+			hooks := map[string][]codexHookEntry{"Stop": stopEntries}
+			require.NoError(t, writeHooksFile(victim, hooks, map[string]json.RawMessage{"keep": json.RawMessage(`true`)}, "user"))
+			before, err := os.ReadFile(victim)
+			require.NoError(t, err)
+			link, target := filepath.Join(repo, component), victim
+			if component == codexProjectPath {
+				target = outside
+			}
+			require.NoError(t, os.MkdirAll(filepath.Dir(link), 0o755))
+			if err := os.Symlink(target, link); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			p := adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"}
+			_, err = handleInstallHooks(p)
+			require.ErrorContains(t, err, "symlink")
+			_, err = handleCheckHooks(p)
+			require.ErrorContains(t, err, "symlink")
+			_, err = handleUninstallHooks(p)
+			require.ErrorContains(t, err, "symlink")
+			after, err := os.ReadFile(victim)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+		})
+	}
+}
+
+func TestProjectHooksRejectConfigSymlinkBeforeWriting(t *testing.T) {
+	repo := t.TempDir()
+	victim := filepath.Join(t.TempDir(), "config.toml")
+	before := []byte("[features]\ncodex_hooks = true\n")
+	require.NoError(t, os.WriteFile(victim, before, 0o600))
+	path := resolveConfigPath(repo, "project")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	if err := os.Symlink(victim, path); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	_, err := handleInstallHooks(adapterprotocol.HookParams{RepoRoot: repo, Scope: "project"})
+	require.ErrorContains(t, err, "symlink")
+	assert.NoFileExists(t, resolveHooksPath(repo, "project"))
+	_, err = hasLegacyFeatureFlag(repo, "project")
+	require.ErrorContains(t, err, "symlink")
+	_, err = removeLegacyFeatureFlag(repo, "project")
+	require.ErrorContains(t, err, "symlink")
+	after, err := os.ReadFile(victim)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
 }

@@ -285,6 +285,8 @@ func TestReleaseQuarantine_RechecksBeforeAnythingPublishes(t *testing.T) {
 				_, err = f.WriteString(`{"type":"assistant","sessionId":"session","cwd":` + quote(filepath.Dir(projectRoot)) + `}` + "\n")
 				require.NoError(t, err)
 				require.NoError(t, f.Close())
+				// a turn outside the repo is refused only for a session that began outside it
+				beginSessionIn(t, source, filepath.Dir(projectRoot))
 			},
 			wantErr:  "still crosses repositories",
 			wantHeld: true,
@@ -586,8 +588,9 @@ func TestSessionStopRefusesToFinalizeAQuarantinedRecording(t *testing.T) {
 	assert.Equal(t, string(rawBefore), string(rawAfter))
 }
 
-// Stop on a session that wandered into another repository must hold the
-// recording back, not publish it, and say so.
+// Stop on a transcript that mixes in another conversation must hold the
+// recording back, not publish it, and say so. (A session that merely cd'd out
+// of the repo is captured; see TestHandleAfterTool_CapturesEveryTurnAfterACdOutOfTheRepo.)
 func TestSessionStopQuarantinesASourceThatCrossedRepositories(t *testing.T) {
 	t.Setenv("SAGEOX_DAEMON", "false")
 	projectRoot, agentID, source := setupHandleAfterToolTest(t)
@@ -597,7 +600,7 @@ func TestSessionStopQuarantinesASourceThatCrossedRepositories(t *testing.T) {
 	at := held.StartedAt.Add(time.Minute)
 	f, err := os.OpenFile(source, os.O_APPEND|os.O_WRONLY, 0)
 	require.NoError(t, err)
-	_, err = f.WriteString(`{"type":"user","sessionId":"session","cwd":` + quote(filepath.Dir(projectRoot)) + `,"timestamp":"` + at.Format(time.RFC3339Nano) + `","message":{"role":"user","content":"worked next door"}}` + "\n")
+	_, err = f.WriteString(`{"type":"user","sessionId":"another-conversation","cwd":` + quote(projectRoot) + `,"timestamp":"` + at.Format(time.RFC3339Nano) + `","message":{"role":"user","content":"another conversation's turn"}}` + "\n")
 	require.NoError(t, err)
 	require.NoError(t, f.Close())
 

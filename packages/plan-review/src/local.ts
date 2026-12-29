@@ -136,7 +136,8 @@ const ACCOUNT = 'local';
       stream.addEventListener('error', () => on({ type: 'lost' }));
       return {
         // a pointer that cannot reach the server is dropped: the stream's
-        // own error already says the server is gone
+        // own error already says the server is gone. at carries its stamp,
+        // which the server checks and relays as it is
         move(at, sel) {
           return fetch(base + '/presence', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Review-Token': token }, body: JSON.stringify({ key, at, sel }) }).catch(() => {});
         },

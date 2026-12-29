@@ -111,6 +111,7 @@ const (
 	MsgTypeMurmur            = "murmur"              // one-way, write+commit a murmur file in ledger/team context
 	MsgTypeMurmurPause       = "murmur_pause"        // one-way, pause murmur nudging for an agent
 	MsgTypeMurmurResume      = "murmur_resume"       // one-way, resume murmur nudging for an agent
+	MsgTypeMurmurQueued      = "murmur_queued"       // one-way, sync now to publish murmurs the CLI queued
 	MsgTypeSessionWatchStart = "session_watch_start" // one-way, start tailing a hookless agent session
 	MsgTypeSessionWatchStop  = "session_watch_stop"  // one-way, stop tailing a session
 	MsgTypeSettingsGet       = "settings_get"        // get cached CLI feature flag settings
@@ -841,6 +842,7 @@ type DaemonService interface {
 	Telemetry(payload json.RawMessage)
 	Friction(payload FrictionPayload)
 	PublishMurmur(payload MurmurPayload)
+	MurmurQueued()
 	PauseMurmuring(agentID string)
 	ResumeMurmuring(agentID string)
 	SessionUploaded(name, url, agentID string, dur time.Duration)
@@ -867,6 +869,7 @@ type CallbackService struct {
 	onSessionWatchStop  func(payload SessionWatchStopPayload)
 	onLiveSessionDrain  func(payload LiveSessionDrainPayload)
 	onPublishMurmur     func(payload MurmurPayload)
+	onMurmurQueued      func()
 	onPauseMurmuring    func(agentID string)
 	onResumeMurmuring   func(agentID string)
 	onGetErrors         func() []StoredError
@@ -1180,6 +1183,15 @@ func (c *CallbackService) PublishMurmur(payload MurmurPayload) {
 	}
 }
 
+func (c *CallbackService) MurmurQueued() {
+	c.mu.Lock()
+	fn := c.onMurmurQueued
+	c.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
 func (c *CallbackService) PauseMurmuring(agentID string) {
 	c.mu.Lock()
 	fn := c.onPauseMurmuring
@@ -1429,6 +1441,7 @@ func (s *Server) buildRouter() *MessageRouter {
 	router.Register(MsgTypeMurmur, handleMurmur)
 	router.Register(MsgTypeMurmurPause, handleMurmurPause)
 	router.Register(MsgTypeMurmurResume, handleMurmurResume)
+	router.Register(MsgTypeMurmurQueued, handleMurmurQueued)
 	router.Register(MsgTypeSessionWatchStart, handleSessionWatchStart)
 	router.Register(MsgTypeSessionWatchStop, handleSessionWatchStop)
 	router.Register(MsgTypeLiveSessionDrain, handleLiveSessionDrain)
@@ -1577,6 +1590,15 @@ func (s *Server) SetMurmurHandler(fn func(payload MurmurPayload)) {
 	svc.onPublishMurmur = fn
 }
 
+// SetMurmurQueuedHandler sets the handler for queued-murmur notices.
+// They are fire-and-forget - no response is sent.
+func (s *Server) SetMurmurQueuedHandler(fn func()) {
+	svc := s.mustCallbackService("SetMurmurQueuedHandler")
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	svc.onMurmurQueued = fn
+}
+
 // SetPauseMurmuringHandler sets the handler for pausing murmur nudging.
 // Murmur pause events are fire-and-forget - no response is sent.
 func (s *Server) SetPauseMurmuringHandler(fn func(agentID string)) {
@@ -1703,18 +1725,32 @@ func (s *Server) mustCallbackService(method string) *CallbackService {
 	return s.svc
 }
 
+// adoptListener hands the server a socket the daemon already bound, so Start
+// serves it instead of binding again. The daemon binds before it registers
+// (sageox/ox#2081): a daemon that cannot bind must never claim the workspace.
+func (s *Server) adoptListener(l net.Listener) {
+	s.mu.Lock()
+	s.listener = l
+	s.mu.Unlock()
+}
+
 // Start starts the IPC server.
 func (s *Server) Start(ctx context.Context) error {
 	socketPath := SocketPath()
 
-	listener, err := listen(socketPath)
-	if err != nil {
-		return fmt.Errorf("listen: %w", err)
-	}
-
 	s.mu.Lock()
-	s.listener = listener
+	listener := s.listener
 	s.mu.Unlock()
+	if listener == nil {
+		bound, err := listen(socketPath)
+		if err != nil {
+			return fmt.Errorf("listen: %w", err)
+		}
+		listener = bound
+		s.mu.Lock()
+		s.listener = listener
+		s.mu.Unlock()
+	}
 
 	s.logger.Info("ipc server started", "socket", socketPath)
 
@@ -1939,6 +1975,16 @@ func NewClientForCurrentRepo() *Client {
 func NewClientForCurrentRepoWithTimeout(timeout time.Duration) *Client {
 	return &Client{
 		socketPath: resolveSocketPath(),
+		timeout:    timeout,
+	}
+}
+
+// NewClientForRepoWithTimeout creates an IPC client bound explicitly to
+// repoRoot's daemon (rather than the process working directory). When repoRoot
+// is empty it behaves identically to NewClientForCurrentRepoWithTimeout.
+func NewClientForRepoWithTimeout(repoRoot string, timeout time.Duration) *Client {
+	return &Client{
+		socketPath: resolveSocketPathForRepo(repoRoot),
 		timeout:    timeout,
 	}
 }
@@ -2781,6 +2827,13 @@ func (c *Client) Murmur(payload MurmurPayload) error {
 		Type:    MsgTypeMurmur,
 		Payload: payloadBytes,
 	})
+}
+
+// MurmurQueued tells the daemon that a murmur is waiting in an outbox, so it
+// syncs now instead of on its next tick. A daemon that predates this message
+// ignores it and still drains the outbox on that tick.
+func (c *Client) MurmurQueued() error {
+	return c.SendOneWay(Message{Type: MsgTypeMurmurQueued})
 }
 
 // MurmurPause sends a fire-and-forget request to pause murmur nudging for an agent.

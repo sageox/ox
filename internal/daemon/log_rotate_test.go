@@ -254,6 +254,7 @@ func TestOpenLogFile_RefusesARelativePath(t *testing.T) {
 // start holds it, must still open the log and start its daemon; only rotation
 // and pruning wait for a later start.
 func TestOpenLogFile_BusyLockStillOpensTheLog(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: waits out the 1 s log lock")
 	}

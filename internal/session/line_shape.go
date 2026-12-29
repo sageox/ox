@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"reflect"
 	"strings"
+
+	ss "github.com/sageox/ox/pkg/sessionsummary"
 )
 
 // lineSchemaKeys are the field names that give a raw.jsonl line its shape:
@@ -38,6 +40,14 @@ var lineSchemaKeys = func() map[string]bool {
 // binds by name. Their values are redacted like any other.
 var oxWrittenKeys = map[string]bool{"metadata": true, "_meta": true, "native_sessions": true, "trace_capture": true}
 
+// shapeScope reports whether a JSON object key belongs to the document's schema
+// (kept as-is) or user content (redacted like a value).
+type shapeScope interface {
+	child(key string) shapeScope
+	inList() shapeScope
+	keeps(key string) bool
+}
+
 // keyScope says whose keys an object holds: the line's (shape, kept) or the
 // conversation's (what was said, redacted like a value).
 type keyScope int
@@ -50,7 +60,7 @@ const (
 )
 
 // child is the scope of the value under key in an object of scope s.
-func (s keyScope) child(key string) keyScope {
+func (s keyScope) child(key string) shapeScope {
 	switch {
 	case s == scopeOx, s == scopeLine && oxWrittenKeys[key]:
 		return scopeOx
@@ -61,7 +71,7 @@ func (s keyScope) child(key string) keyScope {
 }
 
 // inList is the scope of an item in a list of scope s.
-func (s keyScope) inList() keyScope {
+func (s keyScope) inList() shapeScope {
 	if s == scopeOx {
 		return scopeOx
 	}
@@ -72,16 +82,82 @@ func (s keyScope) keeps(key string) bool {
 	return s == scopeOx || s != scopeContent && lineSchemaKeys[key]
 }
 
+// schemaNode describes the known JSON field names of a Go struct tree (such as
+// SummarizeResponse and its nested structs). Keys present in fields are schema
+// shape and are never renamed by redaction rules; values and unknown/map keys
+// are redacted normally.
+type schemaNode struct {
+	fields map[string]*schemaNode
+	elem   *schemaNode
+}
+
+var summarySchemaScope shapeScope = buildSchemaNode(reflect.TypeOf(ss.SummarizeResponse{}))
+
+func buildSchemaNode(t reflect.Type) *schemaNode {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch t.Kind() {
+	case reflect.Slice, reflect.Array:
+		if elem := buildSchemaNode(t.Elem()); elem != nil {
+			return &schemaNode{elem: elem}
+		}
+		return nil
+	case reflect.Struct:
+		fields := make(map[string]*schemaNode)
+		for _, field := range reflect.VisibleFields(t) {
+			if field.Anonymous {
+				continue
+			}
+			if name, _, _ := strings.Cut(field.Tag.Get("json"), ","); name != "" && name != "-" {
+				fields[name] = buildSchemaNode(field.Type)
+			}
+		}
+		if len(fields) == 0 {
+			return nil
+		}
+		return &schemaNode{fields: fields}
+	default:
+		return nil
+	}
+}
+
+func (n *schemaNode) child(key string) shapeScope {
+	if n == nil || n.fields == nil {
+		return (*schemaNode)(nil)
+	}
+	return n.fields[key]
+}
+
+func (n *schemaNode) inList() shapeScope {
+	if n == nil {
+		return (*schemaNode)(nil)
+	}
+	return n.elem
+}
+
+func (n *schemaNode) keeps(key string) bool {
+	if n == nil || n.fields == nil {
+		return false
+	}
+	_, ok := n.fields[key]
+	return ok
+}
+
 // shapeKeySpans returns where each of the line's own schema keys lies in
 // encoded, as json.Marshal writes a line (no whitespace, the same escaping for
 // a key on its own). Text inside a string value (embedded JSON in tool_input)
 // is a value, not a key.
 func shapeKeySpans(encoded string) [][2]int {
+	return shapeKeySpansWithScope(encoded, scopeLine)
+}
+
+func shapeKeySpansWithScope(encoded string, root shapeScope) [][2]int {
 	dec := json.NewDecoder(strings.NewReader(encoded))
 	dec.UseNumber() // a number past float64 must not end the walk early
 	type container struct {
 		object, wantKey bool
-		scope           keyScope
+		scope           shapeScope
 		key             string // the last key read, which names the next value
 	}
 	var stack []container
@@ -94,7 +170,7 @@ func shapeKeySpans(encoded string) [][2]int {
 		if delim, ok := tok.(json.Delim); ok {
 			switch delim {
 			case '{', '[':
-				scope := scopeLine
+				scope := root
 				if n := len(stack); n > 0 && stack[n-1].object {
 					scope = stack[n-1].scope.child(stack[n-1].key)
 				} else if n > 0 {

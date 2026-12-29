@@ -59,7 +59,7 @@ func leavePlanEdits(t *testing.T, ledger string) map[string]string {
 	files := map[string]string{
 		editedPlanDir + "/plan.md":    "# Edited\n\nan unsaved edit\n",
 		editedPlanDir + "/meta.json":  `{"topic":"Edited","staged":true}` + "\n",
-		pendingPlanDir + "/plan.html": strings.Repeat("<p>large render</p>\n", 60000), // past the 1 MiB LFS threshold
+		pendingPlanDir + "/plan.html": "<p>large render</p>\n<!-- " + strings.Repeat(" ", (1<<20)+1024) + " -->\n", // past the 1 MiB LFS threshold
 		pendingPlanDir + "/meta.json": `{"topic":"Pending"}` + "\n",
 		"data/plans/.DS_Store":        "finder\n",
 	}

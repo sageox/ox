@@ -144,6 +144,8 @@ func TestServerClient_Murmur_Integration(t *testing.T) {
 	server.SetMurmurHandler(func(p MurmurPayload) {
 		received <- p
 	})
+	queued := make(chan struct{}, 1)
+	server.SetMurmurQueuedHandler(func() { queued <- struct{}{} })
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -176,6 +178,14 @@ func TestServerClient_Murmur_Integration(t *testing.T) {
 		assert.Equal(t, want.MurmurJSON, got.MurmurJSON)
 	case <-time.After(2 * time.Second):
 		t.Fatal("PublishMurmur callback did not fire within deadline")
+	}
+
+	// A queue-only notice must wake the daemon even though it has no payload.
+	require.NoError(t, client.MurmurQueued())
+	select {
+	case <-queued:
+	case <-time.After(2 * time.Second):
+		t.Fatal("queued murmur did not wake the daemon")
 	}
 
 	// (c) send a ping to confirm the server is still accepting connections cleanly

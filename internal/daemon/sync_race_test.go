@@ -18,6 +18,7 @@ import (
 // SyncWithProgress simultaneously to verify pullInProgress correctly
 // deduplicates and no data races occur under -race.
 func TestConcurrentSyncWithProgress(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -99,6 +100,7 @@ func TestTriggerSyncUnderLoad(t *testing.T) {
 // then fires SyncWithProgress to verify no deadlock occurs. The sync should
 // proceed (it uses pullInProgress, not cloneSem) while clone slots are full.
 func TestSyncDuringActiveClone(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -143,6 +145,7 @@ func TestSyncDuringActiveClone(t *testing.T) {
 // TestRapidSequentialSyncs calls SyncWithProgress many times in a tight loop
 // to verify each returns successfully and shared state stays consistent.
 func TestRapidSequentialSyncs(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: performs repeated syncs against a real git ledger")
 	}
@@ -183,6 +186,7 @@ func TestRapidSequentialSyncs(t *testing.T) {
 // and simultaneously calls SyncWithProgress to verify they don't race on
 // shared state (pullInProgress, lastSync, metrics, etc).
 func TestBackgroundTickerPlusManualSyncRace(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -408,6 +412,7 @@ func TestConcurrentActivityCallback(t *testing.T) {
 // TestConcurrentLastSyncReads verifies LastSync is safe to read while
 // doPull updates it concurrently.
 func TestConcurrentLastSyncReads(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}

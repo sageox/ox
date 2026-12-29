@@ -22,7 +22,6 @@ import (
 	"github.com/sageox/ox/internal/lfs"
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
-	"github.com/sageox/ox/internal/testguard"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -117,12 +116,7 @@ func newOrbLedgerFixture(t *testing.T) *orbSessionFixture {
 	t.Chdir(base.projectRoot)
 
 	// The real adapter, so the stop's sidecar lookup is the one that ships.
-	adapterBin := filepath.Join(t.TempDir(), "ox-adapter-amp")
-	build := exec.Command("go", "build", "-o", adapterBin, "./cmd/ox-adapter-amp")
-	build.Dir = filepath.Join(packageDir, "..", "..") // the repository root
-	build.Env = testguard.MinimalEnv(nil)
-	out, err := build.CombinedOutput()
-	require.NoError(t, err, "build ox-adapter-amp: %s", out)
+	adapterBin := cachedAdapterBinary(t, "amp")
 	ampAdapter, err := adapters.NewExternalAdapter(adapterBin)
 	require.NoError(t, err)
 	adapters.Register(ampAdapter)
@@ -156,6 +150,7 @@ type ampSidecarLine struct {
 	Type    string // user, assistant, tool_use, tool_result
 	Content string
 	At      time.Time
+	Cwd     string // the thread's workspace; empty as an older plugin wrote it
 }
 
 // appendSidecar appends lines the way ox-bridge.ts writes them.
@@ -166,6 +161,9 @@ func (f *orbSessionFixture) appendSidecar(t *testing.T, lines ...ampSidecarLine)
 	defer sidecar.Close()
 	for _, l := range lines {
 		v := map[string]any{"type": l.Type, "timestamp": l.At.UTC().Format(time.RFC3339Nano)}
+		if l.Cwd != "" {
+			v["cwd"] = l.Cwd
+		}
 		switch l.Type {
 		case "tool_use":
 			v["tool_name"], v["tool_input"], v["call_id"] = "Bash", l.Content, "toolu_"+strconv.FormatInt(l.At.UnixNano(), 36)

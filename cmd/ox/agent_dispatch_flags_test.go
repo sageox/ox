@@ -81,6 +81,7 @@ func dispatchTestEnv(t *testing.T) string {
 		"SAGEOX_AGENT_ID", "AGENT_ENV", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT",
 		"CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "AMP_THREAD_URL",
 		"CURSOR_SESSION_ID", "PI_CODING_AGENT", "PI_SESSION_ID", "PI_CODING_AGENT_DIR",
+		"ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID",
 	} {
 		t.Setenv(name, "")
 		require.NoError(t, os.Unsetenv(name))

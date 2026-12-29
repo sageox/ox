@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -116,4 +117,62 @@ func TestFixSessionUncommitted_LeavesOutWithheldSessions(t *testing.T) {
 	staged, err := runIsolatedGit(t, ledger, "diff", "--cached", "--name-only")
 	require.NoError(t, err)
 	assert.NotContains(t, staged, refused, "the withheld session is not staged either")
+
+	localTip, err := runIsolatedGit(t, ledger, "rev-parse", "HEAD")
+	require.NoError(t, err)
+	remoteTip, err := runIsolatedGit(t, ledger, "ls-remote", "origin", "refs/heads/main")
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(strings.TrimSpace(remoteTip), strings.TrimSpace(localTip)),
+		"safe session commit must reach origin/main: local=%s remote=%s", strings.TrimSpace(localTip), strings.TrimSpace(remoteTip))
+}
+
+// TestCommitDoctorLedger_HoldsWithheldSessionsAcrossRepairs: every doctor
+// repair commits through commitDoctorLedger. Failure prevented: a held or
+// refused session left staged by clean-workdir was committed by a later repair
+// (cache untrack, staged session commit) or when a hold landed right before
+// commit.
+func TestCommitDoctorLedger_HoldsWithheldSessionsAcrossRepairs(t *testing.T) {
+	name := "2026-11-10T04-23-642275-coworker-OxoNK4"
+	repo := withheldSessionLedger(t, name, func(cacheDir string) {
+		require.NoError(t, session.WriteHoldMarker(cacheDir, session.HoldManualPublishing, "test"))
+	})
+
+	// simulate another repair staging an unrelated file while the held session's meta.json is staged
+	mustRunGit(t, repo, "add", "data/notes.md")
+
+	report, err := commitDoctorLedger(context.Background(), repo, "chore: untrack local-only cache files", allButPlansPathspec...)
+	require.NoError(t, err)
+	assert.True(t, report.Committed)
+	require.Len(t, report.Held, 1)
+	assert.Equal(t, "sessions/"+name, report.Held[0].Unit)
+
+	committed, err := runIsolatedGit(t, repo, "show", "--name-only", "--format=", "HEAD")
+	require.NoError(t, err)
+	assert.Contains(t, committed, "data/notes.md")
+	assert.NotContains(t, committed, "sessions/"+name)
+
+	staged, err := runIsolatedGit(t, repo, "diff", "--cached", "--name-only")
+	require.NoError(t, err)
+	assert.Equal(t, "sessions/"+name+"/meta.json", strings.TrimSpace(staged))
+}
+
+// TestTrackedRefusalMarkerDoesNotWithhold: only local cache refusal markers
+// withhold a session; a `.publication-refused` file inside the git-tracked
+// sessions/<name>/ tree must never disable doctor auto-commits.
+func TestTrackedRefusalMarkerDoesNotWithhold(t *testing.T) {
+	skipIntegration(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	repo := t.TempDir()
+	mustRunGit(t, repo, "init", "--initial-branch=main")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "README"), []byte("ledger\n"), 0o644))
+	mustRunGit(t, repo, "add", "README")
+	mustRunGit(t, repo, "commit", "-m", "base")
+
+	name := "2026-11-10T06-00-tracked-OxBBBB"
+	sessionDir := filepath.Join(repo, "sessions", name)
+	require.NoError(t, os.MkdirAll(sessionDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(sessionDir, ".publication-refused"), []byte(""), 0o644))
+
+	assert.False(t, isSessionWithheld(repo, name),
+		"a refusal marker in the git-tracked sessions/ tree must not withhold a session")
 }

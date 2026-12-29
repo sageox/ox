@@ -84,6 +84,16 @@ var realHandles = []handleCase{
 		sessionFile: "~/.amp/sessions/T-a1b2c3d4.jsonl",
 		captured:    "cmd/ox-adapter-amp/main.go: legacy path for pre-2026 Amp installs",
 	},
+	{
+		adapter:     "antigravity",
+		sessionFile: "~/.gemini/antigravity-cli/brain/7d6839f2-51fc-40e4-b601-2eeb61a65364/.system_generated/logs/transcript.jsonl",
+		captured:    "ox-adapter-antigravity find-session --repo-root <repo> against Antigravity CLI 1.5.22",
+	},
+	{
+		adapter:     "antigravity",
+		sessionFile: "~/.gemini/antigravity/brain/7d6839f2-51fc-40e4-b601-2eeb61a65364/.system_generated/logs/transcript.jsonl",
+		captured:    "Antigravity 2.0 desktop brain root",
+	},
 }
 
 // TestAllowList_AiderIsStructurallyUngovernable records a gap the table above
@@ -145,6 +155,18 @@ func TestAllowList_AcceptsOMPConfiguredSessionDirectory(t *testing.T) {
 	}
 }
 
+func TestAllowList_AcceptsAntigravityAppDataDirOverride(t *testing.T) {
+	const home = "/Users/someone"
+	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", "/Volumes/agy-data")
+	path := "/Volumes/agy-data/brain/7d6839f2-51fc-40e4-b601-2eeb61a65364/.system_generated/logs/transcript.jsonl"
+	if !IsSessionFileAllowed("antigravity", path, home) {
+		t.Fatalf("daemon rejected Antigravity's configured app data directory %s", path)
+	}
+	if IsSessionFileAllowed("antigravity", "/Volumes/agy-data/conversation_summaries.db", home) {
+		t.Fatal("ANTIGRAVITY_APP_DATA_DIR override widened beyond brain/")
+	}
+}
+
 // TestAllowList_StillRejectsPathTraversal keeps the widening honest: opaque
 // handles must not become a hole through which a same-UID IPC peer can name a
 // file for the daemon to read and upload.
@@ -198,7 +220,7 @@ func TestAllowList_EveryAdapterIsGoverned(t *testing.T) {
 	// every adapter shipped in cmd/ox-adapter-* that records sessions
 	recording := []string{
 		"claude-code", "codex", "gemini", "amp", "opencode",
-		"pi", "omp", "aider", "droid", "goose", "generic",
+		"pi", "omp", "aider", "droid", "goose", "antigravity", "generic",
 	}
 
 	for _, name := range recording {

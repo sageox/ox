@@ -288,6 +288,13 @@ func (s *SyncScheduler) pullManagedRepo(ctx context.Context, opts ManagedRepoPul
 		// autostash, and each exit below is covered.
 		stashes := gitutil.WatchStashes(ctx, path)
 		defer stashes.Report(ctx, "daemon_pull", logger)
+		// A clone made before ox set maintenance.auto=false at clone time gets
+		// it here, so git commands that reach it without gitutil's helpers start
+		// no detached maintenance either (#2057). Best effort: the pull below
+		// carries the same setting on its own command line.
+		if err := gitutil.DisableAutoMaintenance(ctx, path); err != nil {
+			logger.Warn("auto_maintenance_not_disabled", "repo", repoName, "error", err)
+		}
 		// Lock files are checked under the repo lock: every ox writer holds it
 		// while git holds index.lock, so a lock file seen here belongs to a
 		// non-ox git or a crash, never to a peer this pull should have waited
@@ -403,7 +410,7 @@ func (s *SyncScheduler) localSyncCompletionContext(ctx context.Context) (context
 // foreignLockWait bounds how long a pull waits for a git lock file that is not
 // an ox writer's. Real git operations hold index.lock for milliseconds to
 // seconds; anything longer is a wedge, and the next cycle retries.
-const foreignLockWait = 3 * time.Second
+var foreignLockWait = 3 * time.Second
 
 // waitForForeignGitLocks sweeps stale git lock files, then gives a live git
 // process (an editor integration, a human at the shell) foreignLockWait to
@@ -729,20 +736,20 @@ func withheldUnprovenSuccess(result *ManagedRepoPullResult, proof indexProof) bo
 
 // Bounds on the confirmation re-read. Together they decide when
 // classifyAutostashFailure is allowed to call a clone durably broken.
-const (
-	// reprobeConfirmAttempts is how many INDEPENDENT reads must fail before the
-	// index counts as unreadable. One failed read is not evidence of a durable
-	// fault: a fork that hits EAGAIN under resource pressure, a transient
-	// filesystem error, and a git killed mid-run all fail exactly the way a
-	// corrupt .git/index does, and the error text cannot tell them apart (see
-	// gitutil.ErrConflictProbeFailed). Concluding "durable" from one sample is
-	// #962's mistake pointed the other way — asserting more than the probe
-	// proved — and for a team context it used to end in permanent sync
-	// suspension (doTeamSync now backs off instead, but this is the first of
-	// the two guards). A corrupt index fails all three reads identically and in
-	// milliseconds, so the durable case still goes loud on the first cycle.
-	reprobeConfirmAttempts = 3
+// reprobeConfirmAttempts is how many INDEPENDENT reads must fail before the
+// index counts as unreadable. One failed read is not evidence of a durable
+// fault: a fork that hits EAGAIN under resource pressure, a transient
+// filesystem error, and a git killed mid-run all fail exactly the way a
+// corrupt .git/index does, and the error text cannot tell them apart (see
+// gitutil.ErrConflictProbeFailed). Concluding "durable" from one sample is
+// #962's mistake pointed the other way — asserting more than the probe
+// proved — and for a team context it used to end in permanent sync
+// suspension (doTeamSync now backs off instead, but this is the first of
+// the two guards). A corrupt index fails all three reads identically and in
+// milliseconds, so the durable case still goes loud on the first cycle.
+const reprobeConfirmAttempts = 3
 
+var (
 	// reprobeRetryDelay paces those reads. Short on purpose: it only has to
 	// outlast an instantaneous fork/IO blip, and it is paid inside the sync
 	// cycle. Anything longer-lived is NOT this loop's job — the caller's

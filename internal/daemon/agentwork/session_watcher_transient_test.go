@@ -103,7 +103,8 @@ func TestPollSession_PipeDrainTimeoutIsLoggedTransientAndRetried(t *testing.T) {
 
 	logs := &lockedBuffer{}
 	m := NewSessionWatcherManager(slog.New(slog.NewTextHandler(logs, nil)))
-	aw := &activeWatcher{sessionName: "s", adapterName: "codex", sessionFile: "codex:x", cachePath: cache}
+	m.pollInterval = 20 * time.Millisecond
+	aw := &activeWatcher{sessionName: "s", adapterName: "opencode", sessionFile: "codex:x", cachePath: cache}
 	reader := &flakyHandleReader{err: fmt.Errorf("adapter read-from-offset failed: %w (stderr: )", exec.ErrWaitDelay)}
 	const startOffset int64 = 7
 

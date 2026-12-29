@@ -1,0 +1,12 @@
+# subproc invocation
+tag: oauth step 1
+command: node -e process.stdin.pipe(process.stdout)
+cwd: /
+env_keys: 
+exit_code: 0
+timed_out: false
+duration_ms: 65
+
+--- stdout ---
+{"client_id":"client-golden","client_name":"Golden","token_endpoint_auth_method":"none"}
+--- stderr ---

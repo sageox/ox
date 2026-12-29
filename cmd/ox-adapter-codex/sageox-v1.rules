@@ -1,0 +1,32 @@
+# ox-managed: sageox-codex-rules v1
+# Written by ox (ox init, ox integrate install --codex). ox replaces this file
+# when it refreshes the Codex integration and removes it on uninstall; put your
+# own rules in another file in this directory.
+#
+# Why: Codex's default sandbox blocks the writes "ox agent prime" makes to
+# ~/.local/share/sageox and .sageox/agent_instances, so priming worked on some
+# runs and failed on others. This rule makes Codex ask to run it outside the
+# sandbox, up front. Nothing here allows a command without a prompt: the
+# strictest matching rule wins, so a rule in another file cannot loosen this
+# one. To allow priming without a prompt, delete the ox-managed line above and
+# change decision to "allow"; ox then leaves this file alone.
+#
+# Commands that carry a session id ("ox agent <id> session stop") and "ox murmur"
+# are left on Codex's normal handling. Test with:
+#   codex execpolicy check --rules <this file> -- ox agent prime
+
+prefix_rule(
+    pattern = ["ox", "agent", "prime"],
+    decision = "prompt",
+    justification = "SageOx: load team context and register this session",
+    match = [
+        "ox agent prime",
+        "ox agent prime --idempotent",
+    ],
+    not_match = [
+        "ox agent Oxa7b3 session stop",
+        "ox agent Oxa7b3 session delete abc",
+        "ox murmur --topic=wip hello",
+        "ox login",
+    ],
+)

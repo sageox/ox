@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -250,7 +251,7 @@ func TestRediscoveringTheTranscriptDropsThePinOnTheOldOne(t *testing.T) {
 // vanishes reads as the Claude reader does, then takes the transcript away.
 type vanishes struct{ testClaudeCodeAdapter }
 
-func (a *vanishes) Name() string { return "codex" }
+func (a *vanishes) Name() string { return "droid" }
 
 func (a *vanishes) ReadFromOffset(path string, offset int64) ([]adapters.RawEntry, int64, error) {
 	entries, next, err := a.testClaudeCodeAdapter.ReadFromOffset(path, offset)
@@ -266,16 +267,16 @@ func TestAFilteredReadThatCannotPinKeepsTheCursor(t *testing.T) {
 	repo, agentID, source := setupHandleAfterToolTest(t)
 	past := time.Now().Add(-time.Hour)
 	appendClaudeEntries(t, source, past, cursorMarkTurn("old", past))
-	original, _ := adapters.GetAdapter("codex")
-	adapters.Unregister("codex")
+	original, _ := adapters.GetAdapter("droid")
+	adapters.Unregister("droid")
 	adapters.Register(&vanishes{})
 	t.Cleanup(func() {
-		adapters.Unregister("codex")
+		adapters.Unregister("droid")
 		if original != nil {
 			adapters.Register(original)
 		}
 	})
-	require.NoError(t, session.UpdateRecordingStateForAgent(repo, agentID, func(s *session.RecordingState) { s.AdapterName = "codex" }))
+	require.NoError(t, session.UpdateRecordingStateForAgent(repo, agentID, func(s *session.RecordingState) { s.AdapterName = "droid" }))
 	state, err := session.LoadRecordingStateForAgent(repo, agentID)
 	require.NoError(t, err)
 	capture, err := session.CaptureHookEntries(t.Context(), repo, agentID, state.SessionPath, state.SessionID, session.HookCaptureOptions{})
@@ -435,7 +436,7 @@ type flakyCodex struct {
 	reads int
 }
 
-func (a *flakyCodex) Name() string { return "codex" }
+func (a *flakyCodex) Name() string { return "droid" }
 
 func (a *flakyCodex) ReadFromOffset(path string, offset int64) ([]adapters.RawEntry, int64, error) {
 	a.reads++
@@ -454,18 +455,39 @@ func (a *flakyCodex) ReadFromOffset(path string, offset int64) ([]adapters.RawEn
 // defers before writing: nothing reaches raw.jsonl, so the stop's retry, on a
 // new writer, commits the turn once and not beside a copy the failed attempt
 // left.
+// bindCodexFixture replaces the Claude fixture header with a Codex session_meta
+// line bound to repo and adjusts SourceOffset for any header length change.
+func bindCodexFixture(t *testing.T, repo, agentID, source string) {
+	t.Helper()
+	data := mustRead(t, source)
+	idx := bytes.IndexByte(data, '\n')
+	require.GreaterOrEqual(t, idx, 0)
+	oldHeader := data[:idx+1]
+	newHeader := []byte(fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":\"session\",\"cwd\":%q}}\n", repo))
+	updated := append(append([]byte{}, newHeader...), data[idx+1:]...)
+	require.NoError(t, os.WriteFile(source, updated, 0o644))
+	delta := int64(len(newHeader) - len(oldHeader))
+	require.NoError(t, session.UpdateRecordingStateForAgent(repo, agentID, func(s *session.RecordingState) {
+		s.AdapterName = "codex"
+		s.WorkspacePath = repo
+		if s.SourceOffset > 0 {
+			s.SourceOffset += delta
+		}
+	}))
+}
+
 func TestFinalDrainRetryAfterAFailedPinCommitsOnce(t *testing.T) {
 	repo, agentID, _, _ := capturedFirstTurn(t)
 	require.NoError(t, session.UpdateRecordingStateForAgent(repo, agentID, func(s *session.RecordingState) {
-		s.AdapterName = "codex"
+		s.AdapterName = "droid"
 		s.CursorMark = nil // an unpinned cursor: this drain's own pin is what fails
 	}))
 	adapter := &flakyCodex{}
-	original, _ := adapters.GetAdapter("codex")
-	adapters.Unregister("codex")
+	original, _ := adapters.GetAdapter("droid")
+	adapters.Unregister("droid")
 	adapters.Register(adapter)
 	t.Cleanup(func() {
-		adapters.Unregister("codex")
+		adapters.Unregister("droid")
 		if original != nil {
 			adapters.Register(original)
 		}
@@ -659,12 +681,13 @@ func (a *swapsAfterReading) ReadFromOffset(path string, offset int64) ([]adapter
 // read takes the replacement's turn.
 func TestAFilteredReadOfAReplacedTranscriptDefersAndTheNextTakesIt(t *testing.T) {
 	repo, agentID, source := setupHandleAfterToolTest(t)
-	state, err := session.LoadRecordingStateForAgent(repo, agentID)
-	require.NoError(t, err)
 	turn := func(text, when string) string {
 		return `{"type":"user","timestamp":"` + when + `","message":{"role":"user","content":"` + text + `"}}`
 	}
 	appendClaudeEntries(t, source, time.Now(), turn("old", "2020-01-01T00:00:00Z"))
+	bindCodexFixture(t, repo, agentID, source)
+	state, err := session.LoadRecordingStateForAgent(repo, agentID)
+	require.NoError(t, err)
 	replacement := []byte(strings.NewReplacer(`"old"`, `"new"`, "2020-01-01", "2099-01-01").Replace(string(mustRead(t, source))))
 	require.Equal(t, len(mustRead(t, source)), len(replacement), "equal length")
 	adapter := &swapsAfterReading{replacement: replacement}
@@ -677,7 +700,6 @@ func TestAFilteredReadOfAReplacedTranscriptDefersAndTheNextTakesIt(t *testing.T)
 			adapters.Register(original)
 		}
 	})
-	require.NoError(t, session.UpdateRecordingStateForAgent(repo, agentID, func(s *session.RecordingState) { s.AdapterName = "codex" }))
 	start := state.SourceOffset
 
 	capture, err := session.CaptureHookEntries(t.Context(), repo, agentID, state.SessionPath, state.SessionID, session.HookCaptureOptions{})
@@ -828,6 +850,7 @@ func (a *growsThenSwaps) ReadFromOffset(path string, offset int64) ([]adapters.R
 // one, pinned again, captures the replacement.
 func TestAFilteredReadPastThePinnedEndDefersAndTheNextTakesTheReplacement(t *testing.T) {
 	repo, agentID, source := setupHandleAfterToolTest(t)
+	bindCodexFixture(t, repo, agentID, source)
 	state, err := session.LoadRecordingStateForAgent(repo, agentID)
 	require.NoError(t, err)
 	record := func(text, when string) []byte {
@@ -844,7 +867,6 @@ func TestAFilteredReadPastThePinnedEndDefersAndTheNextTakesTheReplacement(t *tes
 			adapters.Register(original)
 		}
 	})
-	require.NoError(t, session.UpdateRecordingStateForAgent(repo, agentID, func(s *session.RecordingState) { s.AdapterName = "codex" }))
 	start := state.SourceOffset
 
 	capture, err := session.CaptureHookEntries(t.Context(), repo, agentID, state.SessionPath, state.SessionID, session.HookCaptureOptions{})

@@ -18,6 +18,7 @@ import (
 // Failure prevented: workers spawned but not tracked, causing invisible resource leaks.
 
 func TestSupervisor_SpawnSubagent(t *testing.T) {
+	t.Parallel()
 	adapterDir := supBuildTestAdapter(t)
 	sup := NewAdapterSupervisor(testLogger(), []string{adapterDir})
 	defer sup.Shutdown(context.Background())

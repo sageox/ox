@@ -54,18 +54,21 @@ func checkAgentEnvValidity() checkResult {
 	// Normalize aliases to canonical slugs so doctor output matches agentx
 	// AgentType constants. Keep legacy aliases accepted for compatibility.
 	aliases := map[string]string{
-		"claude-code": "claude",
-		"claudecode":  "claude",
-		"claude":      "claude",
-		"cursor":      "cursor",
-		"windsurf":    "windsurf",
-		"cline":       "cline",
-		"aider":       "aider",
-		"codex":       "codex",
-		"opencode":    "opencode",
-		"gemini":      "gemini",
-		"droid":       "droid",
-		"goose":       "goose",
+		"claude-code":     "claude",
+		"claudecode":      "claude",
+		"claude":          "claude",
+		"cursor":          "cursor",
+		"windsurf":        "windsurf",
+		"cline":           "cline",
+		"aider":           "aider",
+		"codex":           "codex",
+		"opencode":        "opencode",
+		"gemini":          "gemini",
+		"droid":           "droid",
+		"goose":           "goose",
+		"antigravity":     "antigravity",
+		"agy":             "antigravity",
+		"antigravity-cli": "antigravity",
 	}
 	agentEnvLower := strings.ToLower(agentEnv)
 	if canonical, ok := aliases[agentEnvLower]; ok {
@@ -75,7 +78,7 @@ func checkAgentEnvValidity() checkResult {
 
 	knownAgents := []string{
 		"claude", "cursor", "windsurf", "cline", "aider",
-		"codex", "opencode", "gemini", "droid", "goose",
+		"codex", "opencode", "gemini", "droid", "goose", "antigravity",
 	}
 
 	return WarningCheck("AGENT_ENV",
@@ -94,6 +97,7 @@ func checkConflictingAgentEnvVars() checkResult {
 		"Cline":       {"CLINE_TASK_ID"},
 		"Aider":       {"AIDER_SESSION"},
 		"Codex":       {"CODEX_CI", "CODEX_SANDBOX", "CODEX_THREAD_ID"},
+		"Antigravity": {"ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID"},
 	}
 
 	var detected []string

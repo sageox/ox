@@ -19,6 +19,7 @@ func TestPushValidation_RefusalDoesNotPublish(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real git push validation")
 	}
+	t.Parallel()
 	repo, bare := initBareRemoteRepo(t)
 	remoteHead := gitInRepo(t, bare, "rev-parse", "HEAD")
 	addCommit(t, repo, "pending.txt", "pending", "pending commit")
@@ -50,6 +51,7 @@ func TestPushValidation_AlreadyPublishedLeavesPendingCommitsLocal(t *testing.T) 
 	if testing.Short() {
 		t.Skip("short: real git push validation")
 	}
+	t.Parallel()
 	repo, bare := initBareRemoteRepo(t)
 	remoteHead := gitInRepo(t, bare, "rev-parse", "HEAD")
 	addCommit(t, repo, "unrelated.txt", "pending", "unrelated commit")
@@ -78,12 +80,14 @@ func TestPushValidation_RechecksHistoryAfterRebase(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real git push and retry rebase")
 	}
+	t.Parallel()
 	for _, refuseRetry := range []bool{true, false} {
 		name := "publish validated retry"
 		if refuseRetry {
 			name = "refuse changed history"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			repo := divergedRepo(t)
 			bare := gitInRepo(t, repo, "remote", "get-url", "origin")
 			remoteHead := gitInRepo(t, bare, "rev-parse", "HEAD")
@@ -91,8 +95,9 @@ func TestPushValidation_RechecksHistoryAfterRebase(t *testing.T) {
 			refusal := errors.New("refuse rebased history")
 			validations := 0
 			err := PushWithRetry(context.Background(), repo, PushOpts{
-				MaxRetries: 2,
-				OpTimeout:  10 * time.Second,
+				MaxRetries:   2,
+				OpTimeout:    10 * time.Second,
+				RetryBackoff: time.Millisecond,
 				ValidatePush: func(ctx context.Context, path string) (bool, error) {
 					validations++
 					head := gitInRepo(t, path, "rev-parse", "HEAD")
@@ -127,6 +132,7 @@ func TestPushValidation_DivergedRemotePreservesStagedDraft(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real git push with diverged remote")
 	}
+	t.Parallel()
 	repo := divergedRepo(t)
 	bare := gitInRepo(t, repo, "remote", "get-url", "origin")
 	localHead := gitInRepo(t, repo, "rev-parse", "HEAD")
@@ -143,8 +149,9 @@ func TestPushValidation_DivergedRemotePreservesStagedDraft(t *testing.T) {
 	require.NoFileExists(t, fetchHeadPath)
 	validations := 0
 	err = PushWithRetry(context.Background(), repo, PushOpts{
-		MaxRetries: 2,
-		OpTimeout:  10 * time.Second,
+		MaxRetries:   2,
+		OpTimeout:    10 * time.Second,
+		RetryBackoff: time.Millisecond,
 		ValidatePush: func(ctx context.Context, path string) (bool, error) {
 			validations++
 			return false, nil
@@ -173,6 +180,7 @@ func TestPushValidation_RechecksGitSafetyBeforeCallback(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real git push validation")
 	}
+	t.Parallel()
 	repo, bare := initBareRemoteRepo(t)
 	remoteHead := gitInRepo(t, bare, "rev-parse", "HEAD")
 	addCommit(t, repo, "pending.txt", "pending", "pending commit")
@@ -202,6 +210,7 @@ func TestPushValidation_HoldsRepoLockThroughPush(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("blocking pre-receive fixture needs a POSIX shell")
 	}
+	t.Parallel()
 	repo, bare := initBareRemoteRepo(t)
 	addCommit(t, repo, "pending.txt", "pending", "pending commit")
 	signals := t.TempDir()

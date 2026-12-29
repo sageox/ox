@@ -46,6 +46,9 @@ const (
 	// envClaudeCodeSessionID names the harness session when no status-line
 	// JSON arrives on stdin, as from the Claude desktop app's plugin host.
 	envClaudeCodeSessionID = "CLAUDE_CODE_SESSION_ID"
+	// statuslineProductAntigravity is the "product" the Antigravity CLI (agy)
+	// sends in its statusLine JSON.
+	statuslineProductAntigravity = "antigravity"
 )
 
 // main's init() replaces os.Stdout with an ANSI-stripping pipe and sets
@@ -59,7 +62,7 @@ var (
 
 var statuslineCmd = &cobra.Command{
 	Use:    "statusline",
-	Short:  "Print ox's team-context counts for the Claude Code status bar",
+	Short:  "Print ox's team-context counts for the Claude Code or agy status line",
 	Hidden: true,
 	// --watch and --wrap run for as long as the pane or the wrapped app does:
 	// that lifetime is not a command's latency.
@@ -94,6 +97,11 @@ it as the statusLine in the project's .claude/settings.local.json. A
 statusLine already set there is never replaced. If your own
 ~/.claude/settings.json sets a statusLine, ox runs it and prints its line
 beneath ox's, since the project setting would otherwise hide yours.
+
+The Antigravity CLI (agy) can run the same command as its statusLine, which
+is set in its user-wide ~/.gemini/antigravity-cli/settings.json. agy draws the
+line below the prompt. Inside agy, ox never runs your Claude Code statusLine,
+and it fits the line to agy's terminal_width when COLUMNS is unset.
 
 The Claude desktop app has no status bar. There, the ox session report pane plugin
 runs ` + "`ox statusline --json`" + ` and draws the same line as a band above the
@@ -210,7 +218,8 @@ func defaultStatuslineOptions() statuslineOptions {
 	}
 }
 
-// statuslineInput is the part of Claude Code's status-line JSON ox reads.
+// statuslineInput is the part of the status-line JSON ox reads, from Claude
+// Code or the Antigravity CLI (agy). Every other field is ignored.
 type statuslineInput struct {
 	SessionID      string `json:"session_id"`
 	CWD            string `json:"cwd"`
@@ -219,6 +228,16 @@ type statuslineInput struct {
 		CurrentDir string `json:"current_dir"`
 		ProjectDir string `json:"project_dir"`
 	} `json:"workspace"`
+	// agy only: "antigravity", the conversation ID (agy's session_id
+	// repeats it) and the terminal's width, since agy sets no COLUMNS.
+	Product        string `json:"product"`
+	ConversationID string `json:"conversation_id"`
+	TerminalWidth  int    `json:"terminal_width"`
+}
+
+// isAntigravity reports whether the Antigravity CLI (agy) sent this JSON.
+func (in statuslineInput) isAntigravity() bool {
+	return in.Product == statuslineProductAntigravity
 }
 
 // runStatusline writes the status line. It never fails: anything that goes
@@ -249,21 +268,31 @@ func readStatuslineStdin(stdin io.Reader, wait time.Duration) []byte {
 	}
 }
 
-// renderStatusline returns the full status-line output for Claude Code's
+// renderStatusline returns the full status-line output for the harness's
 // JSON: ox's line first, then the coworker's chained line(s) beneath it.
 func renderStatusline(raw []byte, opts statuslineOptions) string {
 	in, dir := parseStatuslineInput(raw)
 
-	// The coworker's own command runs while ox builds its segment.
 	chained := make(chan string, 1)
-	go func() { chained <- runChainedStatusline(raw, dir, opts) }()
+	if in.isAntigravity() {
+		// The chained command is the coworker's Claude Code statusLine: it
+		// never runs inside agy, which draws its own line above ox's.
+		chained <- ""
+		if opts.width == 0 {
+			opts.width = max(in.TerminalWidth, 0) // COLUMNS wins when set
+		}
+	} else {
+		// The coworker's own command runs while ox builds its segment.
+		go func() { chained <- runChainedStatusline(raw, dir, opts) }()
+	}
 
 	line, show := buildOxStatusline(in, dir)
 	return composeStatusline(<-chained, line, show, opts)
 }
 
-// parseStatuslineInput decodes Claude Code's JSON and picks the directory to
-// look up the project from: the workspace, else cwd, else ox's own.
+// parseStatuslineInput decodes the harness's JSON and picks the directory to
+// look up the project from: the workspace, else cwd, else ox's own. The
+// session is session_id, else conversation_id (agy names it both ways).
 func parseStatuslineInput(raw []byte) (statuslineInput, string) {
 	var in statuslineInput
 	if len(raw) > 0 {
@@ -271,6 +300,7 @@ func parseStatuslineInput(raw []byte) (statuslineInput, string) {
 			slog.Debug("statusline: bad stdin JSON", "err", err)
 		}
 	}
+	in.SessionID = firstNonEmpty(strings.TrimSpace(in.SessionID), strings.TrimSpace(in.ConversationID))
 	dir := firstNonEmpty(in.Workspace.CurrentDir, in.CWD)
 	if dir == "" {
 		dir, _ = os.Getwd()

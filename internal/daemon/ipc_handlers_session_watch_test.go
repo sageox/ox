@@ -2,9 +2,9 @@ package daemon
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -27,11 +27,7 @@ func TestSessionWatchStart_CapturesInRecordingCache(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: builds Codex adapter and waits for session polling")
 	}
-	binaryPath := filepath.Join(t.TempDir(), "ox-adapter-codex")
-	build := exec.Command("go", "build", "-o", binaryPath, "./cmd/ox-adapter-codex")
-	build.Dir = supFindRepoRoot(t)
-	out, err := build.CombinedOutput()
-	require.NoError(t, err, "build Codex adapter: %s", out)
+	binaryPath := cachedCodexAdapterBinary(t)
 	adapter, err := adapters.NewExternalAdapter(binaryPath)
 	require.NoError(t, err)
 	adapters.Register(adapter)
@@ -55,12 +51,18 @@ func TestSessionWatchStart_CapturesInRecordingCache(t *testing.T) {
 			ledgerPath := paths.LedgersDataDir(cfg.RepoID, cfg.Endpoint)
 			source := filepath.Join(home, ".codex", "sessions", "session.jsonl")
 			require.NoError(t, os.MkdirAll(filepath.Dir(source), 0o755))
-			require.NoError(t, os.WriteFile(source, []byte(`{"timestamp":"2026-09-07T16:50:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Capture this Codex session through IPC."}]}}`+"\n"), 0o600))
+			require.NoError(t, os.WriteFile(source, nil, 0o600))
 			state, err := session.StartRecording(projectRoot, session.StartRecordingOptions{
 				AgentID: "OxIPC1", AdapterName: "codex", SessionFile: source,
 				WorkspacePath: projectRoot, ParentPID: os.Getpid(), WatchMode: "tail",
 			})
 			require.NoError(t, err)
+			// A resumed rollout discovered at IPC startup spans the recording boundary.
+			const turn = `{"timestamp":%q,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":%q}]}}` + "\n"
+			rollout := fmt.Sprintf(`{"type":"session_meta","payload":{"id":"session","cwd":%q}}`+"\n", projectRoot) +
+				fmt.Sprintf(turn, state.StartedAt.Add(-time.Second).Format(time.RFC3339Nano), "Private turn before recording.") +
+				fmt.Sprintf(turn, state.StartedAt.Add(time.Second).Format(time.RFC3339Nano), "Capture this Codex session through IPC.")
+			require.NoError(t, os.WriteFile(source, []byte(rollout), 0o600))
 			sessionName := filepath.Base(state.SessionPath)
 			require.Equal(t, filepath.Join(ledgerPath, ".sageox", "cache", "sessions", sessionName), state.SessionPath)
 			rawPath := filepath.Join(state.SessionPath, "raw.jsonl")
@@ -77,6 +79,7 @@ func TestSessionWatchStart_CapturesInRecordingCache(t *testing.T) {
 			logger := slog.New(slog.NewTextHandler(testWriter{t}, nil))
 			d := New(&Config{LedgerPath: ledgerPath}, logger)
 			d.sessionWatcher = agentwork.NewSessionWatcherManager(logger)
+			d.sessionWatcher.SetPollIntervalForTest(20 * time.Millisecond)
 			defer d.sessionWatcher.StopAll()
 			svc := &daemonServiceImpl{d: d}
 			svc.SessionWatchStart(SessionWatchStartPayload{
@@ -86,6 +89,10 @@ func TestSessionWatchStart_CapturesInRecordingCache(t *testing.T) {
 				return session.HasSubstantiveEntries(rawPath) || session.RawJSONLHasData(publishedPath) || len(d.sessionWatcher.ActiveSessions()) == 0
 			}, 5*time.Second, 10*time.Millisecond, "watcher did not capture the source")
 			assert.True(t, session.HasSubstantiveEntries(rawPath), "IPC must write into the active recording cache")
+			raw, err := os.ReadFile(rawPath)
+			require.NoError(t, err)
+			assert.Contains(t, string(raw), "Capture this Codex session through IPC.")
+			assert.NotContains(t, string(raw), "Private turn before recording.")
 			assert.NoFileExists(t, publishedRaw, "live capture must not write hydrated bytes into tracked ledger sessions")
 		})
 	}

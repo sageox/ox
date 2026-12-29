@@ -25,6 +25,11 @@ extensions/packs/**/*.md text eol=lf
 internal/plan/assets/review.* text eol=lf
 packages/plan-review/** text eol=lf
 
+# ox recognizes the Amp plugins it shipped by SHA-256; a CRLF checkout would
+# build an ox whose own plugin matches none of them.
+cmd/ox-adapter-amp/plugin/ox-bridge.ts text eol=lf
+cmd/ox-adapter-amp/testdata/ox-bridge-*.ts text eol=lf
+
 # >>> sageox-design: written by ox-design sync; edits inside this block are overwritten
 /design/musts.md linguist-generated=true
 /design/ox-cli.md linguist-generated=true

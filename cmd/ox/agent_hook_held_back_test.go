@@ -37,6 +37,22 @@ func appendClaudeTurnIn(t *testing.T, source, cwd, content string, at time.Time)
 	require.NoError(t, f.Close())
 }
 
+// beginSessionIn rewrites source's opening record so the conversation began
+// in cwd. A session that began in the repo keeps capturing wherever it goes
+// next, so only one that began outside it is held back.
+func beginSessionIn(t *testing.T, source, cwd string) {
+	t.Helper()
+	data, err := os.ReadFile(source)
+	require.NoError(t, err)
+	first, rest, _ := strings.Cut(string(data), "\n")
+	var opening map[string]any
+	require.NoError(t, json.Unmarshal([]byte(first), &opening))
+	opening["cwd"] = cwd
+	encoded, err := json.Marshal(opening)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(source, []byte(string(encoded)+"\n"+rest), 0o600))
+}
+
 // nestedCheckoutIn makes a real git checkout at <projectRoot>/.runtime/site/.sites-checkout
 // and returns it, as a deploy tool leaves one inside a repo.
 func nestedCheckoutIn(t *testing.T, projectRoot string) string {
@@ -60,6 +76,7 @@ func nestedCheckoutIn(t *testing.T, projectRoot string) string {
 func TestHeldBackSession_WarnsOnceNamingTheFolderAndTheFix(t *testing.T) {
 	projectRoot, agentID, source := setupHandleAfterToolTest(t)
 	nested := nestedCheckoutIn(t, projectRoot)
+	beginSessionIn(t, source, nested)
 	state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
 	require.NoError(t, err)
 	at := state.StartedAt.Add(time.Second)
@@ -105,8 +122,9 @@ func isolatedGit(t *testing.T, dir string, args ...string) string {
 	return string(out)
 }
 
-// Capture holds back every git clone inside the repo, whatever the repo's
-// .gitignore says: only the person's release shares its work. Failure
+// Capture holds back a session that began in any git clone inside the repo,
+// whatever the repo's .gitignore says: only the person's release shares its
+// work. Failure
 // prevented: an ignore rule (committed, broad, or one the AI coworker committed
 // itself) sends another repository's turns, tool output and file contents into
 // this repo's shared Ledger with nobody asked.
@@ -131,6 +149,7 @@ func TestHookHoldsBackEveryNestedClone(t *testing.T) {
 					isolatedGit(t, projectRoot, "commit", "--quiet", "-m", "ignore folders")
 				}
 			}
+			beginSessionIn(t, source, nested)
 			state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
 			require.NoError(t, err)
 			appendClaudeTurnIn(t, source, nested, "turn typed in the nested clone", state.StartedAt.Add(time.Second))
@@ -168,8 +187,8 @@ func cloneInsideSubmoduleIn(t *testing.T, projectRoot string) string {
 	return inner
 }
 
-// A clone inside a submodule is held back with a notice like any nested clone,
-// and stop ends with the held-back answer. Failure prevented: git check-ignore
+// A session that began in a clone inside a submodule is held back with a
+// notice like any nested clone, and stop ends with the held-back answer. Failure prevented: git check-ignore
 // refuses a path inside a submodule (exit 128), the hook neither captures nor
 // holds the session and says nothing, and every stop fails with a retry that
 // can never succeed, so later turns live only in Claude's own transcript.
@@ -180,13 +199,12 @@ func TestCloneInsideASubmoduleIsHeldWithANoticeAndStopEnds(t *testing.T) {
 			projectRoot, agentID, source := setupHandleAfterToolTest(t)
 			t.Chdir(projectRoot)
 			inner := cloneInsideSubmoduleIn(t, projectRoot)
+			beginSessionIn(t, source, inner)
 			state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
 			require.NoError(t, err)
 			hook := func() {
 				require.NoError(t, handleAfterTool(&HookContext{Phase: phaseAfterTool, AgentType: "claude-code", ProjectRoot: projectRoot, Marker: &SessionMarker{AgentID: agentID}}))
 			}
-			appendClaudeTurnIn(t, source, projectRoot, "turn A in the repo", state.StartedAt.Add(time.Second))
-			hook()
 			appendClaudeTurnIn(t, source, inner, "turn B in the clone inside the submodule", state.StartedAt.Add(2*time.Second))
 			if hookFirst {
 				hook()
@@ -204,8 +222,8 @@ func TestCloneInsideASubmoduleIsHeldWithANoticeAndStopEnds(t *testing.T) {
 			assert.Equal(t, state.SessionID, held.SessionID, "the recording is held back, not lost")
 			raw, err := os.ReadFile(filepath.Join(held.SessionPath, "raw.jsonl"))
 			require.NoError(t, err)
-			assert.Contains(t, string(raw), "turn A in the repo", "what was captured before stays")
 			assert.NotContains(t, string(raw), "turn B in the clone inside the submodule")
+			assert.NotContains(t, string(raw), "turn C back in the repo")
 
 			// a second stop gives the same final answer: nothing is left to retry
 			again := runAgentSessionStop(&agentinstance.Instance{AgentID: agentID})
@@ -393,6 +411,7 @@ func TestReleaseQuarantine_CountsANestedCloneAsTheReposOnlyWhenAPersonReleasesIt
 				require.NoError(t, os.MkdirAll(filepath.Join(nested, ".sageox"), 0o755))
 				require.NoError(t, os.WriteFile(filepath.Join(nested, ".sageox", "config.json"), []byte("{}"), 0o644))
 			}
+			beginSessionIn(t, source, nested)
 			state, err := session.LoadRecordingStateForAgent(projectRoot, agentID)
 			require.NoError(t, err)
 			appendClaudeTurnIn(t, source, nested, "turn typed in the clone", state.StartedAt.Add(time.Second))

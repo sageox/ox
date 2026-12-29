@@ -250,12 +250,17 @@ func TestImportMedia_HangingConfirmIsCutAtBudget(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: waits ~1.5s for the budget to cut a hanging confirm")
 	}
-	f, srv, _ := pendingImport(t, pendingIn("1"), unanswer)
-	prior := mediaConfirmBudget
-	// the 1s wait fits; the recorded sleep takes no time, so the hanging
-	// confirm is cut about 1.5s after the first 202
-	mediaConfirmBudget = 1500 * time.Millisecond
-	t.Cleanup(func() { mediaConfirmBudget = prior })
+	f, srv, _ := pendingImport(t, pendingIn("0"), unanswer)
+	priorBudget := mediaConfirmBudget
+	priorMinWait := mediaConfirmMinWait
+	// the clamped min wait fits; the recorded sleep takes no time, so the hanging
+	// confirm is cut once the shortened budget expires after the first 202
+	mediaConfirmMinWait = 20 * time.Millisecond
+	mediaConfirmBudget = 300 * time.Millisecond
+	t.Cleanup(func() {
+		mediaConfirmBudget = priorBudget
+		mediaConfirmMinWait = priorMinWait
+	})
 
 	start := time.Now()
 	stdout, stderr, err := f.importMedia(false, false)

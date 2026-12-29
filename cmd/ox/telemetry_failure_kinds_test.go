@@ -33,7 +33,8 @@ func TestSetupFailures_CarryAKindAndDetail(t *testing.T) {
 		"CODEIUM_AGENT", "CODE_PUPPY", "CODE_PUPPY_AGENT", "CODY_AGENT", "CONTINUE_AGENT",
 		"COPILOT_AGENT", "CURSOR_AGENT", "DROID", "DROID_AGENT", "FACTORY_DROID",
 		"GEMINI", "GEMINI_AGENT", "GOOSE", "GOOSE_AGENT", "KIRO", "KIRO_AGENT",
-		"OPENCODE", "OPENCODE_AGENT", "WINDSURF_AGENT"} {
+		"OPENCODE", "OPENCODE_AGENT", "WINDSURF_AGENT",
+		"ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID"} {
 		// Unset, not empty: some detectors test presence (Pi reads
 		// PI_CODING_AGENT_DIR with LookupEnv). t.Setenv restores it after.
 		t.Setenv(v, "")
@@ -53,16 +54,18 @@ func TestSetupFailures_CarryAKindAndDetail(t *testing.T) {
 		assertFailureKind(t, err, errkind.NotInitialized, "no team context configured — run 'ox init' first")
 	})
 
-	t.Run("murmur to a Ledger that was never cloned", func(t *testing.T) {
+	t.Run("delete a murmur from a Ledger that was never cloned", func(t *testing.T) {
 		repo := t.TempDir()
 		runGit(t, repo, "init", "-q")
 		require.NoError(t, os.MkdirAll(filepath.Join(repo, ".sageox"), 0o755))
+		require.NoError(t, config.SaveProjectConfig(repo, &config.ProjectConfig{RepoID: "repo_fixture"}))
 		require.NoError(t, config.SaveLocalConfig(repo, &config.LocalConfig{
 			Ledger: &config.LedgerConfig{Path: filepath.Join(repo, "missing-ledger")},
 		}))
 		t.Chdir(repo)
-		_, err := resolveMurmurTarget(repo, "ledger")
-		assertFailureKind(t, err, errkind.NotInitialized, "ledger not found at %s — run 'ox doctor --fix'")
+		t.Setenv(config.EnvProjectRoot, repo)
+		err := runMurmurDelete(murmurDeleteCmd, []string{"unused"})
+		assertFailureKind(t, err, errkind.NotInitialized, "Ledger is not cloned. Run 'ox doctor --fix' or wait for the daemon to clone it.")
 	})
 
 	t.Run("session score outside an AI coworker session", func(t *testing.T) {

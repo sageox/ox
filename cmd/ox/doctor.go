@@ -456,8 +456,10 @@ var gcCmd = &cobra.Command{
 // them, so every membership test downstream compares canonical names only.
 // Users keep typing the retired spelling and nothing past this point has to
 // know that — without it, each call site has to hand-OR both spellings, which
-// means the NEXT alias silently fixes nothing. Unknown and adapter slugs pass
-// through untouched so validation still reports what the user actually typed.
+// means the NEXT alias silently fixes nothing. Adapter slugs lose a doubled
+// namespace ("codex:codex:hooks-missing"), which `ox doctor --json` used to
+// print and scripts may still pass. Unknown slugs pass through untouched so
+// validation still reports what the user actually typed.
 func canonicalFixSlugs(slugs []string) []string {
 	if len(slugs) == 0 {
 		return slugs
@@ -466,6 +468,8 @@ func canonicalFixSlugs(slugs []string) []string {
 	for _, slug := range slugs {
 		if replacement, ok := DoctorCheckAliases[slug]; ok {
 			slug = replacement
+		} else if adapterName, issueSlug, ok := strings.Cut(slug, ":"); ok {
+			slug = adapterIssueSlug(adapterName, issueSlug)
 		}
 		canonical = append(canonical, slug)
 	}
@@ -899,6 +903,15 @@ func runDoctorChecksWithState(parent context.Context, opts doctorOptions, state 
 	}
 	if detectCodex() {
 		integrationChecks = append(integrationChecks, checkCodexHooks(opts.shouldFix(CheckSlugCodexHooks)))
+	}
+	// Runs before the status-line check, which acts only once the hooks exist.
+	if agyHooks := checkAntigravityHooks(opts.shouldFix(CheckSlugAgyHooks)); !agyHooks.skipped {
+		integrationChecks = append(integrationChecks, agyHooks)
+	}
+	// agy reads its status line from user-wide settings, so this runs for any
+	// coworker with agy installed, not only when agy is the detected AI coworker.
+	if agyCheck := checkAntigravityStatusLine(opts.shouldFix(CheckSlugAgyStatusLine)); !agyCheck.skipped {
+		integrationChecks = append(integrationChecks, agyCheck)
 	}
 	// Conductor has no status bar: ox's line lives in its Run pane.
 	if conductorCheck := checkConductorRunScript(opts.shouldFix(CheckSlugConductorStatusLine)); !conductorCheck.skipped {

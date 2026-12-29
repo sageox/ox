@@ -17,5 +17,8 @@ import (
 // suite's isolateCredentials helper.
 func TestMain(m *testing.M) {
 	gitserver.TestAllowFileTransport = true
-	os.Exit(testguard.RunWithDataSandbox(m))
+	cleanup := initSharedReadServer()
+	code := testguard.RunWithDataSandbox(m)
+	cleanup()
+	os.Exit(code)
 }

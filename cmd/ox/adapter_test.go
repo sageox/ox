@@ -169,6 +169,52 @@ func TestAdapterRemove_RefusesBundledReachedThroughAnEntry(t *testing.T) {
 	}
 }
 
+// TestAdapterRemove_GuardsEveryBundledDir verifies remove refuses an adapter in
+// any bundled directory, including the real binary's directory behind a
+// symlinked launcher, and still removes one installed elsewhere.
+// Failure prevented: on macOS os.Executable returns the launcher as invoked, so
+// a guard comparing only its directory let remove delete an adapter beside the
+// real binary, one that ships with ox.
+func TestAdapterRemove_GuardsEveryBundledDir(t *testing.T) {
+	launcherDir, realDir, otherDir := t.TempDir(), t.TempDir(), t.TempDir()
+	// what adapters.BundledAdapterDirs returns for a symlinked launcher; see
+	// TestAdapterDirs_ResolvesSymlinkedExecutable
+	old := bundledAdapterDirs
+	bundledAdapterDirs = func() []string { return []string{launcherDir, realDir} }
+	t.Cleanup(func() { bundledAdapterDirs = old })
+
+	for _, tc := range []struct {
+		name, dir   string
+		wantRefused bool
+	}{
+		{"beside the real binary", realDir, true},
+		{"outside the bundled directories", otherDir, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binaryPath := createFakeAdapter(t, tc.dir, "guard-test", "1.0.0", "session")
+			t.Setenv("OX_ADAPTER_PATH", tc.dir)
+
+			err := adapterRemoveCmd.RunE(adapterRemoveCmd, []string{"guard-test"})
+			_, statErr := os.Stat(binaryPath)
+			if tc.wantRefused {
+				if err == nil || !strings.Contains(err.Error(), "cannot remove bundled adapter") {
+					t.Errorf("remove should refuse a bundled adapter, got: %v", err)
+				}
+				if statErr != nil {
+					t.Errorf("bundled adapter should survive remove: %v", statErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Errorf("remove should delete an adapter installed elsewhere: %v", err)
+			}
+			if !os.IsNotExist(statErr) {
+				t.Errorf("adapter installed elsewhere should be gone, stat: %v", statErr)
+			}
+		})
+	}
+}
+
 // TestAdapterRemove_UnknownAdapter verifies remove returns error for nonexistent adapter.
 // Failure prevented: silent success when removing adapter that doesn't exist.
 func TestAdapterRemove_UnknownAdapter(t *testing.T) {
@@ -313,6 +359,56 @@ func TestDeriveAdapterBinaryName(t *testing.T) {
 }
 
 // --- H. Verify adapter binary ---
+
+// TestAdapterVerify_UsesBundledSuite prevents checkout-controlled Go execution,
+// false success without protocol checks, and credential inheritance by checks.
+func TestAdapterVerify_UsesBundledSuite(t *testing.T) {
+	if testing.Short() {
+		t.Skip("adapter verification executes subprocesses")
+	}
+
+	dir := t.TempDir()
+	binary := createFakeAdapter(t, dir, "verify-test", "1.0.0", "session")
+	calls := filepath.Join(dir, "adapter-calls")
+	leak := filepath.Join(dir, "credential-leaked")
+	projectRan := filepath.Join(dir, "project-code-ran")
+	// This adapter is discoverable, but only implements info. All verification
+	// subprocesses record their invocation and flag any inherited credential.
+	script := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$1" >> %q
+if [ -n "$SAGEOX_TOKEN" ]; then printf leaked > %q; fi
+%s`, calls, leak, strings.TrimPrefix(fakeAdapterScript("verify-test", "1.0.0", "session"), "#!/bin/sh\n"))
+	if err := os.WriteFile(binary, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// A project-controlled go command pretends that its suite passed. The
+	// bundled runner must not invoke it, even when it is first on PATH.
+	if err := os.WriteFile(filepath.Join(dir, "go"), []byte(fmt.Sprintf("#!/bin/sh\nprintf ran > %q\nexit 0\n", projectRan)), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	t.Setenv("PATH", dir)
+	t.Setenv("OX_ADAPTER_PATH", dir)
+	t.Setenv("SAGEOX_TOKEN", "verify-test-secret")
+
+	if err := runAdapterVerify(adapterVerifyCmd, []string{"verify-test"}); err == nil {
+		t.Error("info-only adapter must fail the bundled compliance checks")
+	}
+	for _, path := range []string{projectRan, leak} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("unexpected project execution or credential inheritance: %s (stat: %v)", path, err)
+		}
+	}
+	got, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, subcommand := range []string{"detect\n", "--serve\n", "find-session\n"} {
+		if !strings.Contains(string(got), subcommand) {
+			t.Errorf("compliance check %q did not run; calls: %s", subcommand, got)
+		}
+	}
+}
 
 // TestVerifyAdapterBinary_InvalidBinary verifies verification rejects bad binaries.
 // Failure prevented: broken adapter gets installed without validation catching it.

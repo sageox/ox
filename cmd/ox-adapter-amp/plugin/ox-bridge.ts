@@ -17,7 +17,7 @@
  * thread's ox session shortly before the orb's earliest possible pause by
  * running `ox agent hook SessionEnd`, which uploads the session to the
  * Ledger before it returns. Elsewhere the daemon outlives the agent and
- * finishes sessions on its own, so nothing changes there.
+ * finishes sessions on its own, so no end is scheduled there.
  *
  * A coworker can reply in that thread after its session ended
  * (sageox/ox#1318). Nothing else starts recording again then: the model
@@ -25,13 +25,18 @@
  * itself, with the thread's URL and its output discarded, once the reply's
  * prompt is in the sidecar. ox starts that recording at the prompt's line and
  * links it as continued from the session that ended.
+ *
+ * The same quiet prime runs on a thread's first prompt (sageox/ox#2247), so a
+ * thread whose model never primes is still recorded. On a laptop it is also
+ * the only prime sure to know the thread: under `amp -x` the shell does not
+ * name it. The ox daemon then follows the sidecar while the thread runs.
  */
 
 import type { PluginAPI } from '@ampcode/plugin';
 import { spawn } from 'node:child_process';
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 const DIR = join(homedir(), '.cache', 'amp', 'ox-sessions');
 mkdirSync(DIR, { recursive: true });
@@ -66,11 +71,28 @@ const PRIME_OUTPUT_MAX_BYTES = 1 << 20;
 // starts may hold the pipe open, so wait this long for it at most.
 const STDOUT_DRAIN_MS = 1_000;
 
-const write = (tid: string, obj: Record<string, unknown>): void =>
-  appendFileSync(
-    join(DIR, `${tid}.jsonl`),
-    JSON.stringify({ ...obj, timestamp: new Date().toISOString() }) + '\n'
-  );
+// Appends one line to the thread's sidecar and returns the byte offset it
+// starts at. Every line says which workspace the thread ran in: a thread can
+// move to another project, and ox keeps those turns out of this one's Ledger.
+const append = (cwd: string, tid: string, obj: Record<string, unknown>): number => {
+  const path = join(DIR, `${tid}.jsonl`);
+  let offset = 0;
+  try {
+    offset = statSync(path).size;
+  } catch {
+    // no sidecar yet: the line starts it
+  }
+  appendFileSync(path, JSON.stringify({ ...obj, cwd, timestamp: new Date().toISOString() }) + '\n');
+  return offset;
+};
+
+// The thread's pending start line, next to its sidecar, for a prime the
+// model runs itself: it has no OX_AMP_PROMPT_OFFSET (sageox/ox#2247).
+export const writeBoundary = (tid: string, offset: number | undefined): void => {
+  const path = join(DIR, `${tid}.prompt-offset`);
+  if (offset === undefined) rmSync(path, { force: true });
+  else writeFileSync(path, String(offset));
+};
 
 const str = (v: unknown): string =>
   v == null ? '' : typeof v === 'string' ? v : JSON.stringify(v);
@@ -116,71 +138,131 @@ const realClock: Clock = {
 
 /**
  * Schedules one session end per thread: a turn ending (re)arms it, and the
- * thread's next prompt cancels it. The first prompt after an end resumes
- * recording. A thread's ends and resumes run one at a time, in order: a
- * prime while the stop still owns the recording would find it live and start
- * nothing, and an end before the resume it follows would end nothing. A
- * resume that fails leaves the thread ended, and is tried again when the turn
- * ends and on the next prompt (RESUME_ATTEMPTS).
+ * thread's next prompt cancels it. The thread's first prompt starts
+ * recording, and the first prompt after an end resumes it. A thread's ends
+ * and resumes run one at a time, in order: a prime while the stop still owns
+ * the recording would find it live and start nothing, and an end before the
+ * resume it follows would end nothing. A resume that fails leaves the thread
+ * ended, and is tried again when the turn ends and on the next prompt
+ * (RESUME_ATTEMPTS).
+ *
+ * Without an end (a laptop, where the daemon finishes sessions) nothing is
+ * scheduled, and a prime ox declined is final for the thread: recording is
+ * manual or the coworker stopped it, and asking again on every prompt would
+ * restart what they stopped.
  */
 export function createSessionEnder(
   clock: Clock,
-  end: (threadID: string) => Promise<void>,
-  resume: (threadID: string) => Promise<boolean>
+  end: ((threadID: string) => Promise<void>) | undefined,
+  resume: (threadID: string, promptOffset?: number) => Promise<PrimeResult>,
+  // publishes the pending start line so the model's own prime uses it too
+  // (sageox/ox#2247); undefined clears it
+  boundary: (threadID: string, promptOffset: number | undefined) => void = () => {},
+  // whether the published start line is still pending; ox removes it once
+  // any prime, the model's included, records the thread, or when recording
+  // is off
+  boundaryPending: (threadID: string) => boolean = () => true
 ) {
-  const lastPrompt = new Map<string, number>();
-  const pending = new Map<string, Timer>();
-  // threads whose session ended and has not been resumed
-  const ended = new Set<string>();
-  const attempts = new Map<string, number>();
-  const queue = new Map<string, Promise<void>>();
-  const settled = (): void => {};
-  const enqueue = (threadID: string, step: () => Promise<unknown>): void => {
-    const prior = queue.get(threadID) ?? Promise.resolve();
-    queue.set(threadID, prior.then(step).then(settled, settled));
-  };
-  const cancel = (threadID: string): void => {
-    const timer = pending.get(threadID);
-    if (timer === undefined) return;
-    clock.clearTimer(timer);
-    pending.delete(threadID);
-  };
-  const tryResume = (threadID: string): void => {
-    const tried = attempts.get(threadID) ?? 0;
-    if (tried >= RESUME_ATTEMPTS || !ended.delete(threadID)) return;
-    attempts.set(threadID, tried + 1);
-    enqueue(threadID, async () => {
-      let resumed = false;
+  function createThread(id: string) {
+    let queue = Promise.resolve();
+    let timer: Timer | undefined;
+    let lastPrompt: number | undefined;
+    let from: number | undefined;
+    let published = false;
+    let recording = false;
+    let declined = false;
+    let failures = 0;
+
+    function enqueue(step: () => Promise<void>) {
+      queue = queue.then(step).catch(() => {});
+    }
+    function publish(offset: number | undefined) {
+      from = offset;
+      published = false;
       try {
-        resumed = await resume(threadID);
-      } finally {
-        if (!resumed) ended.add(threadID);
+        boundary(id, offset);
+        published = offset !== undefined;
+      } catch {
+        // The bridge's own prime still carries the offset.
       }
-    });
-  };
+    }
+    // A separate model prime can consume a pending line between attempts.
+    function consumed() {
+      if (!published || boundaryPending(id)) return false;
+      published = false;
+      from = undefined;
+      failures = 0;
+      return true;
+    }
+    async function prime() {
+      if (failures >= RESUME_ATTEMPTS) return;
+      const result = await resume(id, from).catch(() => false);
+      if (result === false) {
+        if (!consumed()) failures++;
+        return;
+      }
+      recording = result === true;
+      declined = result === 'declined' && end === undefined;
+      failures = 0;
+      publish(undefined);
+    }
+    function cancel() {
+      if (timer !== undefined) clock.clearTimer(timer);
+      timer = undefined;
+    }
+    return {
+      prompt(offset?: number) {
+        cancel();
+        lastPrompt = clock.now();
+        if (recording || declined) return;
+        // Publish synchronously for the model. Keep each queued prompt's own
+        // line too: the preceding prime may still decline its turn.
+        if (from === undefined && offset !== undefined) publish(offset);
+        enqueue(async () => {
+          if (recording || declined) return;
+          const ownLine = from === offset;
+          if (consumed() && ownLine) return;
+          if (from === undefined && offset !== undefined) publish(offset);
+          await prime();
+        });
+      },
+      turnEnded() {
+        if (failures) {
+          enqueue(async () => {
+            if (failures && !consumed()) await prime();
+          });
+        }
+        cancel();
+        if (!end) return;
+        const idle = clock.setTimer(() => {
+          enqueue(async () => {
+            if (timer === idle && failures && !consumed()) await prime();
+            failures = 0;
+            // A new prompt is already in the sidecar. Keep this recording
+            // open for its reply rather than draining and replaying it.
+            if (timer !== idle) return;
+            timer = undefined;
+            lastPrompt = undefined;
+            recording = false;
+            await end(id);
+          });
+        }, sessionEndDelay(clock.now(), lastPrompt));
+        timer = idle;
+      },
+    };
+  }
+  const threads = new Map<string, ReturnType<typeof createThread>>();
+  function thread(id: string) {
+    let state = threads.get(id);
+    if (!state) {
+      state = createThread(id);
+      threads.set(id, state);
+    }
+    return state;
+  }
   return {
-    promptStarted(threadID: string): void {
-      cancel(threadID);
-      lastPrompt.set(threadID, clock.now());
-      tryResume(threadID);
-    },
-    turnEnded(threadID: string): void {
-      // A resume that failed starts at the same prompt's line when tried
-      // here, so the turn still lands whole.
-      tryResume(threadID);
-      cancel(threadID);
-      const delay = sessionEndDelay(clock.now(), lastPrompt.get(threadID));
-      pending.set(
-        threadID,
-        clock.setTimer(() => {
-          pending.delete(threadID);
-          lastPrompt.delete(threadID);
-          ended.add(threadID);
-          attempts.delete(threadID);
-          enqueue(threadID, () => end(threadID));
-        }, delay)
-      );
-    },
+    promptStarted: (id: string, offset?: number) => thread(id).prompt(offset),
+    turnEnded: (id: string) => thread(id).turnEnded(),
   };
 }
 
@@ -190,10 +272,29 @@ export function createSessionEnder(
  * (Amp exports it to the agent's shell as AMP_THREAD_URL).
  */
 export async function endSession(amp: PluginAPI, threadID: string): Promise<void> {
+  // Freeze the end before awaiting the lease. A follow-up appended during
+  // the stop belongs to the next recording, even if this stop reads it.
+  const env: Record<string, string> = {};
+  const sidecar = join(DIR, `${threadID}.jsonl`);
+  const marker = `${sidecar}.ending`;
+  let marked = false;
+  try {
+    // The daemon doesn't inherit the hook's environment. Fence its live
+    // reader synchronously, before the next agent.start can append a line.
+    if (existsSync(sidecar)) {
+      env.OX_AMP_END_OFFSET = `${threadID}:${statSync(sidecar).size}`;
+      writeFileSync(marker, '');
+      marked = true;
+    }
+  } catch (err) {
+    // The hook can still drain to its snapshot without a live reader fence.
+    amp.logger.log(`ox-bridge event=session_end_marker_error thread_id=${threadID} error=${JSON.stringify(String(err))}`);
+  }
   const lease = await amp.system.executor.keepAlive().catch(() => undefined);
   try {
     const { code } = await runOx(['agent', 'hook', 'SessionEnd'], {
       cwd: workspaceDir(amp),
+      env,
       input: JSON.stringify({ session_id: threadURL(amp, threadID), hook_event_name: 'SessionEnd' }),
     });
     if (code !== 0)
@@ -206,6 +307,14 @@ export async function endSession(amp: PluginAPI, threadID: string): Promise<void
     );
   } finally {
     lease?.unsubscribe();
+    if (marked) {
+      try {
+        rmSync(marker, { force: true });
+      } catch (err) {
+        // The adapter expires abandoned markers after five minutes.
+        amp.logger.log(`ox-bridge event=session_end_cleanup_error thread_id=${threadID} error=${JSON.stringify(String(err))}`);
+      }
+    }
   }
 }
 
@@ -216,14 +325,18 @@ export async function endSession(amp: PluginAPI, threadID: string): Promise<void
  * Its team context is for the model, which already has it, so only the
  * recording status is read. Resolves whether the thread is recording again.
  */
-export async function resumeSession(amp: PluginAPI, threadID: string): Promise<boolean> {
+export async function resumeSession(amp: PluginAPI, threadID: string, promptOffset?: number): Promise<PrimeResult> {
   try {
+    const env: Record<string, string> = { AMP_THREAD_URL: threadURL(amp, threadID) };
+    // the prompt line the recording starts at (sageox/ox#2247); ox checks it
+    if (promptOffset !== undefined) env.OX_AMP_PROMPT_OFFSET = String(promptOffset);
     const { code, stdout } = await runOx(['agent', 'prime', '--format', 'json'], {
       cwd: workspaceDir(amp),
-      env: { AMP_THREAD_URL: threadURL(amp, threadID) },
+      env,
       captureStdout: true,
     });
-    if (primeIsRecording(stdout)) return true;
+    const result = primeResult(stdout);
+    if (result !== false) return result;
     amp.logger.log(
       `ox-bridge event=session_resume_not_recording thread_id=${threadID} exit_code=${code ?? 'still_running'}`
     );
@@ -236,16 +349,16 @@ export async function resumeSession(amp: PluginAPI, threadID: string): Promise<b
   }
 }
 
-/**
- * Whether `ox agent prime --format json` reports the thread recording. Its
- * exit code cannot say: a prime that finds the last stop still uploading
- * starts nothing and still exits 0.
- */
-export function primeIsRecording(stdout: string): boolean {
+// false is retryable (e.g. the last stop is still uploading). A policy
+// decline excludes the turn even when the boundary file was never written.
+type PrimeResult = boolean | 'declined';
+
+export function primeResult(stdout: string): PrimeResult {
   const start = stdout.search(/^\{/m);
   if (start < 0) return false;
   try {
-    const output = JSON.parse(stdout.slice(start)) as { session?: { recording?: unknown } };
+    const output = JSON.parse(stdout.slice(start)) as { session?: { recording?: unknown; declined?: unknown } };
+    if (output.session?.declined === true) return 'declined';
     return output.session?.recording === true;
   } catch {
     return false;
@@ -256,6 +369,18 @@ export function primeIsRecording(stdout: string): boolean {
 // shell as AMP_THREAD_URL, and agentx rebuilds it in this shape in an orb.
 const threadURL = (amp: PluginAPI, threadID: string): string =>
   new URL(`/threads/${threadID}`, amp.system.ampURL).toString();
+
+// Whether the workspace is in a repository set up for SageOx. The plugin
+// serves every project on a laptop, and most need no ox process at all.
+function usesSageOx(dir: string): boolean {
+  for (;;) {
+    // a bare .sageox folder is not enough: the home folder can hold one
+    if (['config.json', 'config.yaml'].some((f) => existsSync(join(dir, '.sageox', f)))) return true;
+    const parent = dirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
+  }
+}
 
 const workspaceDir = (amp: PluginAPI): string =>
   amp.system.workspaceRoot ? amp.helpers.filePathFromURI(amp.system.workspaceRoot) : process.cwd();
@@ -302,13 +427,22 @@ function runOx(
 }
 
 export function bridge(amp: PluginAPI, clock: Clock = realClock): void {
-  const ender = process.env.AMP_ORB
-    ? createSessionEnder(
+  const inOrb = Boolean(process.env.AMP_ORB);
+  const write = (tid: string, obj: Record<string, unknown>) => append(workspaceDir(amp), tid, obj);
+  let created: ReturnType<typeof createSessionEnder> | undefined;
+  // asked on each prompt, because `ox init` can run while Amp is open
+  const enderFor = () => {
+    if (!created && (inOrb || usesSageOx(workspaceDir(amp)))) {
+      created = createSessionEnder(
         clock,
-        (threadID) => endSession(amp, threadID),
-        (threadID) => resumeSession(amp, threadID)
-      )
-    : undefined;
+        inOrb ? (threadID) => endSession(amp, threadID) : undefined,
+        (threadID, promptOffset) => resumeSession(amp, threadID, promptOffset),
+        writeBoundary,
+        (threadID) => existsSync(join(DIR, `${threadID}.prompt-offset`))
+      );
+    }
+    return created;
+  };
 
   amp.on('session.start', (e) => {
     if (e.thread?.id) write(e.thread.id, { type: 'session_meta', session_id: e.thread.id });
@@ -316,10 +450,11 @@ export function bridge(amp: PluginAPI, clock: Clock = realClock): void {
   amp.on('agent.start', (e) => {
     // The prompt goes in first: a resumed recording starts at its line. The
     // pending end is cancelled even if the write fails.
+    let offset: number | undefined;
     try {
-      write(e.thread.id, { type: 'user', content: e.message });
+      offset = write(e.thread.id, { type: 'user', content: e.message });
     } finally {
-      ender?.promptStarted(e.thread.id);
+      enderFor()?.promptStarted(e.thread.id, offset);
     }
     return {};
   });
@@ -346,7 +481,7 @@ export function bridge(amp: PluginAPI, clock: Clock = realClock): void {
       const text = assistantText(m).trim();
       if (text) write(e.thread.id, { type: 'assistant', content: text });
     }
-    ender?.turnEnded(e.thread.id);
+    created?.turnEnded(e.thread.id);
   });
 }
 

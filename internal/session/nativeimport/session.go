@@ -18,8 +18,9 @@ import (
 type Agent string
 
 const (
-	AgentClaude Agent = "claude"
-	AgentCodex  Agent = "codex"
+	AgentClaude      Agent = "claude"
+	AgentCodex       Agent = "codex"
+	AgentAntigravity Agent = "antigravity"
 )
 
 // maxRecordBytes bounds one JSONL record. Native records can carry large tool
@@ -59,6 +60,7 @@ type Session struct {
 	Internal bool // Codex: a subagent or internal thread, not user history
 
 	Markers []Marker // ox's own session-context markers, in file order
+	Aborts  []Abort  // ox's own abort results, in file order
 }
 
 // HasConversation reports whether the session holds at least one prompt and
