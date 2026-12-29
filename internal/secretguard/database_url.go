@@ -45,8 +45,9 @@ var databasePlaceholder = regexp.MustCompile(`(?i)^(?:` +
 
 // localDatabaseHost matches one entry of a URL's host list. What follows the
 // address may be a port or the punctuation of the sentence around the URL, but
-// not more of a host name. Only a hostaddr option writes ::1 without brackets.
-var localDatabaseHost = regexp.MustCompile(`(?i)^(?:localhost|127\.0\.0\.1|\[?::1\]?)\.*(?:[^\w.-].*)?$`)
+// not more of a host name. A hostaddr option writes ::1 without brackets, where
+// a ":" would continue the address (::1:2:3).
+var localDatabaseHost = regexp.MustCompile(`(?i)^(?:(?:localhost|127\.0\.0\.1|\[::1\])\.*(?:[^\w.-].*)?|::1\.*(?:[^\w.:-].*)?)$`)
 
 // nextScheme matches the last entry of a host list that is really the scheme of
 // the next URL, as in "postgres://…@localhost,postgres://…".
@@ -87,53 +88,47 @@ func localDatabase(hosts string) bool {
 }
 
 var (
-	nextDatabaseURL = regexp.MustCompile(databaseScheme)
-	databaseQuery   = regexp.MustCompile("^[^\\s?#\"'`\\\\]*\\?([^\\s#\"'`\\\\]*)")
+	// databaseURLEnd is where a URL's options stop: at a character no URL holds,
+	// or before the next URL of a list. A scheme right after "=" is an option's value.
+	databaseURLEnd = regexp.MustCompile("[\\s#\"'`\\\\]|[^=\\w+]" + databaseScheme)
+	// databaseOption also takes the "&amp;" of a rendered plan.
+	databaseOption = regexp.MustCompile(`[?&](?:amp;)?([^=&?]+)=([^&?]*)`)
 )
 
-// localOptions reports whether a PostgreSQL URL's query keeps the connection on
-// this machine. A "host" option wins over the authority, and "hostaddr", the
-// address dialed, wins over both. rest is the text after the authority.
-func localOptions(rest string) bool {
-	// Stop at the next URL: its options are its own, and reading past it for
-	// each URL of a long line would be quadratic.
-	if next := nextDatabaseURL.FindStringIndex(rest); next != nil {
-		rest = rest[:next[0]]
+// databaseOptions remembers the last remote option of the text up to end, so a
+// long run of URLs without a break between them is read once, not once per URL.
+type databaseOptions struct{ end, lastRemote int }
+
+// local reports whether every "host" and "hostaddr" option of the PostgreSQL URL
+// whose authority ends at from is local. Those options win over the authority.
+// Which one wins when they disagree depends on the client, so one remote value
+// is enough to say no.
+func (o *databaseOptions) local(text string, from int) bool {
+	if from >= o.end {
+		options := text[from:]
+		if end := databaseURLEnd.FindStringIndex(options); end != nil {
+			options = options[:end[0]]
+		}
+		o.end, o.lastRemote = from+len(options), -1
+		for _, m := range databaseOption.FindAllStringSubmatchIndex(options, -1) {
+			name := percentDecode(options[m[2]:m[3]])
+			if (name == "host" || name == "hostaddr") && !localOption(options[m[4]:m[5]]) {
+				o.lastRemote = from + m[0]
+			}
+		}
 	}
-	query := databaseQuery.FindStringSubmatch(rest)
-	if query == nil {
-		return true
-	}
-	options := map[string]string{} // a repeated option keeps its last value
-	// A rendered plan writes "&amp;".
-	for _, option := range strings.Split(strings.ReplaceAll(query[1], "&amp;", "&"), "&") {
-		name, value, _ := strings.Cut(option, "=")
-		options[percentDecode(name)] = percentDecode(value)
-	}
-	hosts := options["hostaddr"]
-	if hosts == "" {
-		hosts = options["host"]
-	}
-	for _, host := range strings.Split(hosts, ",") {
-		// A path is a socket on this machine.
+	return o.lastRemote < from
+}
+
+func localOption(hosts string) bool {
+	for _, host := range strings.Split(percentDecode(hosts), ",") {
+		// An empty entry is the default, and a path is a socket: both are on
+		// this machine.
 		if host != "" && !strings.HasPrefix(host, "/") && !localDatabase(host) {
 			return false
 		}
 	}
 	return true
-}
-
-// localURL reports a URL that connects to this machine. hosts is its authority
-// after the "@" and rest the text that follows.
-func localURL(scheme, hosts, rest string) bool {
-	if !localDatabase(hostList(hosts, rest)) {
-		return false
-	}
-	// "…@localhost,postgres://…": what follows belongs to the next URL.
-	if strings.HasSuffix(hosts, ":") && strings.HasPrefix(rest, "//") {
-		return true
-	}
-	return !strings.HasPrefix(strings.ToLower(scheme), "postgres") || localOptions(rest)
 }
 
 // placeholderPassword reports a password that is not worth refusing an upload
@@ -150,6 +145,7 @@ func placeholderPassword(user, password string) bool {
 // escaped placeholder (\u003cpassword\u003e) is readable.
 func redactDatabaseURL(text string, found, values map[string]bool) string {
 	var out strings.Builder
+	var options databaseOptions
 	previous, lineEnd, record := 0, -1, false
 	for next := 0; ; {
 		m := databaseURL.FindStringSubmatchIndex(text[next:])
@@ -163,10 +159,17 @@ func redactDatabaseURL(text string, found, values map[string]bool) string {
 		// scheme. Hosts have no "@", so no text is read more than twice.
 		next = m[6]
 		password := text[m[4]:m[5]]
-		if templatedUserOnly.MatchString(text[m[2]:m[5]]) ||
-			placeholderPassword(text[m[2]:m[3]], password) ||
-			localURL(text[m[0]:m[2]], text[m[6]:m[7]], text[m[7]:]) {
+		if templatedUserOnly.MatchString(text[m[2]:m[5]]) || placeholderPassword(text[m[2]:m[3]], password) {
 			continue
+		}
+		hosts, rest := text[m[6]:m[7]], text[m[7]:]
+		if localDatabase(hostList(hosts, rest)) {
+			postgres := strings.HasPrefix(strings.ToLower(text[m[0]:m[2]]), "postgres")
+			// "…@localhost,postgres://…": what follows belongs to the next URL.
+			listed := strings.HasSuffix(hosts, ":") && strings.HasPrefix(rest, "//")
+			if !postgres || listed || options.local(text, m[7]) {
+				continue
+			}
 		}
 		// Parse each line once: one line can hold thousands of URLs.
 		if m[0] >= lineEnd {
