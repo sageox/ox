@@ -12,6 +12,7 @@ import (
 // unavailable; publication pending".
 func TestMain(m *testing.M) {
 	secretguardtest.InstallOfflineCatalog()
+	installBundledSessionRules()
 	os.Exit(m.Run())
 }
 

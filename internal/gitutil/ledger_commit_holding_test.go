@@ -67,6 +67,7 @@ func headSessionPointers(t *testing.T, repo string) map[string]string {
 // One bad session must not hold back the clean one, and what is committed must
 // push to a real remote.
 func TestCommitLedgerSnapshotHolding_GuardRefusedSessionIsHeldAlone(t *testing.T) {
+	t.Parallel()
 	repo, remote := newHoldingRepo(t)
 	stageSession(t, repo, "clean", map[string]string{
 		"meta.json":    `{"session_name":"clean"}`,
@@ -109,6 +110,7 @@ func TestCommitLedgerSnapshotHolding_GuardRefusedSessionIsHeldAlone(t *testing.T
 // A pointer whose object was never uploaded is the commit that wedges every
 // future push; its whole session is held and no unproven pointer is committed.
 func TestCommitLedgerSnapshotHolding_UnuploadedPointerSessionIsHeld(t *testing.T) {
+	t.Parallel()
 	repo, remote := newHoldingRepo(t)
 	stageSession(t, repo, "uploaded", map[string]string{
 		"meta.json":  `{"session_name":"uploaded"}`,
@@ -141,6 +143,7 @@ func TestCommitLedgerSnapshotHolding_UnuploadedPointerSessionIsHeld(t *testing.T
 }
 
 func TestCommitLedgerSnapshotHolding_VerifierFailureAndNilHoldPointerUnitsOnly(t *testing.T) {
+	t.Parallel()
 	failing := func(context.Context, string, []LedgerPointer) (map[string]string, error) {
 		return nil, assertErr("store unreachable")
 	}
@@ -160,6 +163,7 @@ func TestCommitLedgerSnapshotHolding_VerifierFailureAndNilHoldPointerUnitsOnly(t
 }
 
 func TestCommitLedgerSnapshotHolding_AllHeldCreatesNoCommit(t *testing.T) {
+	t.Parallel()
 	repo, _ := newHoldingRepo(t)
 	before := gitInRepo(t, repo, "rev-parse", "HEAD")
 	stageSession(t, repo, "bad", map[string]string{"meta.json": `{}`, "summary.json": syntheticAWSKey})

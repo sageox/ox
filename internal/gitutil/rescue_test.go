@@ -80,6 +80,7 @@ func makeStrandedWedge(t *testing.T, strandedCommits int) string {
 // stranded commits MUST still be reachable — from the rescue branch — whether or
 // not the wedge itself could be cleared.
 func TestRescueThenAbort_PreservesStrandedCommits(t *testing.T) {
+	t.Parallel()
 	dir := makeStrandedWedge(t, 3)
 	ctx := context.Background()
 
@@ -154,6 +155,7 @@ func TestRescueThenAbort_RefusesWhenNothingStranded(t *testing.T) {
 // bd ox-akab: commits reachable only from HEAD, while every ref anyone reads
 // stayed behind.
 func TestStrandedCommitCount(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	tests := []struct {
@@ -252,6 +254,7 @@ func makeAbortableStrandedWedge(t *testing.T) (dir string, strandedHead string) 
 // wrong commit and the session data would be unreferenced. Inverting the order in
 // RescueIfNeededThenAbort must fail this test — that inversion was run and it does.
 func TestRescueIfNeededThenAbort_RescueBranchPrecedesAbort(t *testing.T) {
+	t.Parallel()
 	dir, strandedHead := makeAbortableStrandedWedge(t)
 	ctx := context.Background()
 
@@ -283,6 +286,7 @@ func TestRescueIfNeededThenAbort_RescueBranchPrecedesAbort(t *testing.T) {
 }
 
 func TestRescueIfNeededThenAbort_NoStrandedCommitsUsesOrdinaryRecovery(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: spawns git subprocesses")
 	}
@@ -296,6 +300,7 @@ func TestRescueIfNeededThenAbort_NoStrandedCommitsUsesOrdinaryRecovery(t *testin
 }
 
 func TestRescueIfNeededThenAbort_DetachedZombieRescuesButStaysLoud(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: spawns git subprocesses")
 	}

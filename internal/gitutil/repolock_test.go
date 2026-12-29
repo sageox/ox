@@ -61,6 +61,7 @@ func TestWithRepoLock_DifferentClonesDoNotContend(t *testing.T) {
 // sit for RepoLockTimeout behind a daemon fetch — it gives up on its own
 // deadline and the caller treats that as busy, not broken.
 func TestWithRepoLock_ContextBoundsTheWait(t *testing.T) {
+	t.Parallel()
 	repo := t.TempDir()
 	release := make(chan struct{})
 	held := make(chan struct{})

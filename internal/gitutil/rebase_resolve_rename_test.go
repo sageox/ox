@@ -18,6 +18,7 @@ import (
 // Failure prevented: rename/rename conflicts wedge the ledger permanently,
 // requiring manual intervention to unstick.
 func TestResolveRebase_RenameRenameConflict(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git rebase operations")
 	}
@@ -59,6 +60,7 @@ func TestResolveRebase_RenameRenameConflict(t *testing.T) {
 // Failure prevented: rename/delete conflicts leave rebase stuck with
 // "does not have their version" errors from git checkout --theirs.
 func TestResolveRebase_RenameDeleteConflict(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git rebase operations")
 	}
@@ -92,6 +94,7 @@ func TestResolveRebase_RenameDeleteConflict(t *testing.T) {
 // Failure prevented: partial resolution where content conflicts resolve
 // but rename conflicts wedge the rebase.
 func TestResolveRebase_RenameAndContentConflictMixed(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git rebase operations")
 	}
@@ -146,6 +149,7 @@ func TestResolveRebase_RenameAndContentConflictMixed(t *testing.T) {
 // conflicts outside safe prefixes are still rejected.
 // Failure prevented: rename-aware resolution accidentally bypasses safety checks.
 func TestResolveRebase_RenameOutsideSafePrefixRejected(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git rebase operations")
 	}

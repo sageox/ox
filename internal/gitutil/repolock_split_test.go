@@ -27,6 +27,7 @@ func newLockableClone(t *testing.T) string {
 // symlink must contend with itself. The lock was keyed on the path string, so
 // an alias hashed to a different sidecar and two writers ran unserialized.
 func TestWithRepoLock_SymlinkAliasContends(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("symlinks need privileges on windows")
 	}
@@ -78,6 +79,7 @@ func TestRepoLockHolderProcess(t *testing.T) {
 // sidecar used to live under os.TempDir(), so the two never met and a CLI
 // commit could land mid daemon rebase.
 func TestWithRepoLock_DifferentTMPDIRContends(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("os.TempDir ignores TMPDIR on windows")
 	}
@@ -128,6 +130,7 @@ func TestWithRepoLock_LockFileSurvivesLockSweep(t *testing.T) {
 // TestWithRepoLock_OneDeadlineAcrossBothLocks: the 2-minute bound covers the
 // whole acquisition, not each of the two locks in turn.
 func TestWithRepoLock_OneDeadlineAcrossBothLocks(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: waits out a 1s lock deadline")
 	}

@@ -243,12 +243,12 @@ func TestSyncWithProgress_IdleTimeoutExtendsOnProgress(t *testing.T) {
 		func() *StatusData { return &StatusData{Running: true} },
 	)
 
-	// handler emits 4 progress messages with 300ms gaps = 1.2s total,
-	// which exceeds the 500ms idle timeout — only works if the deadline resets.
+	// handler emits 4 progress messages with 50ms gaps = 200ms total,
+	// which exceeds the 120ms idle timeout — only works if the deadline resets.
 	server.SetSyncHandler(func(progress *ProgressWriter) error {
 		stages := []string{"stage1", "stage2", "stage3", "stage4"}
 		for _, s := range stages {
-			time.Sleep(300 * time.Millisecond)
+			time.Sleep(50 * time.Millisecond)
 			if progress != nil {
 				_ = progress.WriteStage(s, "working...")
 			}
@@ -260,12 +260,12 @@ func TestSyncWithProgress_IdleTimeoutExtendsOnProgress(t *testing.T) {
 	defer cancel()
 
 	go server.Start(ctx)
-	time.Sleep(100 * time.Millisecond)
 
 	client := &Client{
 		socketPath: SocketPath(),
-		timeout:    500 * time.Millisecond, // short idle timeout
+		timeout:    120 * time.Millisecond, // short idle timeout
 	}
+	require.Eventually(t, func() bool { return client.Ping() == nil }, 2*time.Second, 5*time.Millisecond)
 
 	var progressUpdates []string
 	err = client.SyncWithProgress(func(stage string, percent *int, message string) {
@@ -296,9 +296,14 @@ func TestSyncWithProgress_IdleTimeoutExpiresWithoutProgress(t *testing.T) {
 		func() *StatusData { return &StatusData{Running: true} },
 	)
 
-	// handler stalls for 2s without sending any progress — should trigger timeout
+	// handler stalls without sending any progress — should trigger timeout
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
 	server.SetSyncHandler(func(progress *ProgressWriter) error {
-		time.Sleep(2 * time.Second)
+		select {
+		case <-release:
+		case <-time.After(2 * time.Second):
+		}
 		return nil
 	})
 
@@ -306,12 +311,12 @@ func TestSyncWithProgress_IdleTimeoutExpiresWithoutProgress(t *testing.T) {
 	defer cancel()
 
 	go server.Start(ctx)
-	time.Sleep(100 * time.Millisecond)
 
 	client := &Client{
 		socketPath: SocketPath(),
-		timeout:    500 * time.Millisecond, // short idle timeout
+		timeout:    120 * time.Millisecond, // short idle timeout
 	}
+	require.Eventually(t, func() bool { return client.Ping() == nil }, 2*time.Second, 5*time.Millisecond)
 
 	err = client.SyncWithProgress(nil)
 	assert.Error(t, err, "should timeout — no progress to reset deadline")

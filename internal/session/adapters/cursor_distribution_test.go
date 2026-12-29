@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,14 +13,18 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
 
 	adapterregistry "github.com/sageox/ox/internal/adapter"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"gopkg.in/yaml.v3"
 )
 
-const cursorBinary = "ox-adapter-cursor"
+const (
+	cursorBinary = "ox-adapter-cursor"
+	// Fixed timestamp so repeated test runs reuse Go's build/link cache
+	// while still passing Makefile's full LDFLAGS.
+	cursorDistributionBuildTime = "2026-01-01T00:00:00Z"
+)
 
 func TestCursorDistributionInventoriesAgree(t *testing.T) {
 	t.Parallel()
@@ -78,9 +83,18 @@ func TestCursorLocalArchiveAndDisposableInstall(t *testing.T) {
 	}
 
 	root := cursorDistributionRepoRoot(t)
-	buildTime := time.Now().UTC().Format(time.RFC3339)
-	runMake(t, root, "", buildTime, "build")
 	stage := filepath.Join(root, "bin")
+	oxBinPath := filepath.Join(stage, "ox")
+	origOxBin, origOxErr := os.ReadFile(oxBinPath)
+	t.Cleanup(func() {
+		if origOxErr == nil {
+			_ = os.WriteFile(oxBinPath, origOxBin, 0o755)
+		} else if errors.Is(origOxErr, os.ErrNotExist) {
+			_ = os.Remove(oxBinPath)
+		}
+	})
+	buildTime := cursorDistributionBuildTime
+	runMake(t, root, "", buildTime, "build")
 
 	archivePath := filepath.Join(t.TempDir(), "ox_local_test.tar.gz")
 	createTarGz(t, archivePath, stage, "ox", cursorBinary)
@@ -284,6 +298,7 @@ func runMake(t *testing.T, root, installDir, buildTime, target string) {
 	// `make build` and `make install` so Go reuses its build cache while preserving the
 	// Makefile's full Version/BuildDate/GitCommit LDFLAGS.
 	args := []string{
+		"-j2",
 		"ADAPTERS=" + cursorBinary,
 		"BUILD_TIME=" + buildTime,
 		target,

@@ -29,7 +29,9 @@ func TestGzipCredentialsRefusedAcrossUploadPaths(t *testing.T) {
 	require.NoError(t, err)
 	rules, err := secretguard.NewRules(append(catalog, "\n[[rules]]\nid='future-format'\nregex='future_[a-z]{8}'\n"...))
 	require.NoError(t, err)
+	original := currentSessionRules
 	currentSessionRules = func(context.Context) (*secretguard.RuleSet, error) { return rules, nil }
+	t.Cleanup(func() { currentSessionRules = original })
 	compress := func(text string) []byte {
 		var buf bytes.Buffer
 		w := gzip.NewWriter(&buf)

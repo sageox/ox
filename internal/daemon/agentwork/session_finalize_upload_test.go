@@ -743,6 +743,7 @@ func TestProcessResult_UploadOnly_CachePreservedOnPushFail(t *testing.T) {
 // forever: 897 failed commits and 43,996 queue-full rejections in one day,
 // against a backlog that grew to ~3,000 sessions.
 func TestProcessResult_UploadOnly_AlreadyCommitted_PrunesCache(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}
@@ -883,6 +884,7 @@ func TestGitCommitAndPush_LeavesOutOfLedgerSessionIntact(t *testing.T) {
 // Finalization must refuse it before commit, even though Git itself considers
 // that index entry resolved and would happily publish the marker bytes.
 func TestGitCommitAndPush_RefusesConflictMarkers(t *testing.T) {
+	t.Parallel()
 	ledgerPath := t.TempDir()
 	runGitCmd(t, ledgerPath, "init", "--initial-branch=main")
 	if err := os.WriteFile(filepath.Join(ledgerPath, "README.md"), []byte("ledger\n"), 0o644); err != nil {
@@ -931,6 +933,7 @@ func TestGitCommitAndPush_RefusesConflictMarkers(t *testing.T) {
 // those bytes ride into the published commit — CommitLedgerSnapshot builds
 // the committed tree from the INDEX, never the worktree.
 func TestGitCommitAndPush_CommitsStagedBytesNotWorktree(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git operations")
 	}
@@ -981,6 +984,7 @@ func TestGitCommitAndPush_CommitsStagedBytesNotWorktree(t *testing.T) {
 // A failed/skipped LFS upload must leave the recording recoverable locally;
 // the daemon must never publish real raw bytes as a fallback git artifact.
 func TestGitCommitAndPush_RefusesUnuploadedArtifacts(t *testing.T) {
+	t.Parallel()
 	_, ledgerPath := setupBareAndCloneLedger(t)
 	sessionDir := filepath.Join(ledgerPath, "sessions", "unuploaded")
 	require.NoError(t, os.MkdirAll(sessionDir, 0o755))
