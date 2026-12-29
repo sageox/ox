@@ -147,7 +147,7 @@ func TestDoPull_MultipleLockFiles(t *testing.T) {
 	issues := NewIssueTracker()
 	scheduler.SetIssueTracker(issues)
 
-	_ = scheduler.doPull(context.Background(), nil, false, true)
+	_ = scheduler.doPull(context.Background(), nil, false, false)
 
 	allIssues := issues.GetIssues()
 	require.Len(t, allIssues, 1)

@@ -587,7 +587,8 @@ func TestCommitAndPushAgentsMD_WithRemote_PushFails(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: attempts a real remote git push that must fail")
 	}
-	t.Parallel()
+	prev := agentsMDPushRetryBackoffNanos.Swap(int64(10 * time.Millisecond))
+	t.Cleanup(func() { agentsMDPushRetryBackoffNanos.Store(prev) })
 	repoPath := makeCovTestRepo(t)
 	closedSrv := httptest.NewServer(nil)
 	closedSrv.Close()

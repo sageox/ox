@@ -523,6 +523,7 @@ func TestLiveStreamWedge_DaemonSetupDoesNotWaitOnTheLedger(t *testing.T) {
 			cfg.LedgerPath = ledgerDir
 			cfg.VersionCheckInterval, cfg.GitHubSyncInterval = 0, 0
 			d := New(cfg, discardLogger())
+			d.ledgerSymlinkStartupBoundOverride = 100 * time.Millisecond
 			d.ctx, d.cancel = context.WithCancel(context.Background())
 			started := false
 			// registered after every Setenv, so it runs first: no daemon
@@ -627,6 +628,7 @@ func TestLiveStreamWedge_SetupRefusesASymlinkedWhisperCache(t *testing.T) {
 			cfg.ProjectRoot = root
 			cfg.LedgerPath = ledgerDir
 			d := New(cfg, slog.New(slog.NewTextHandler(logs, nil)))
+			d.ledgerSymlinkStartupBoundOverride = 100 * time.Millisecond
 			d.ctx, d.cancel = context.WithCancel(context.Background())
 			t.Cleanup(func() {
 				d.cancel()

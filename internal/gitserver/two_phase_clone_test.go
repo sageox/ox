@@ -22,7 +22,7 @@ func TestPhaseOneCloneArgs_IncludesCredentialHelper(t *testing.T) {
 	orig := DefaultHelperCommand()
 	t.Cleanup(func() { SetHelperCommand(orig) })
 	SetHelperCommand("!ox git-credential-helper")
-	args := phaseOneCloneArgs("https://git.sageox.ai/team/ctx.git", "/tmp/ctx")
+	args := phaseOneCloneArgs(context.Background(), "https://git.sageox.ai/team/ctx.git", "/tmp/ctx")
 
 	// credential helper must be present: empty reset followed by the ox helper
 	require.Contains(t, args, "credential.helper=")
@@ -105,7 +105,7 @@ func TestPhaseOneCloneArgs_FileTransportOverride(t *testing.T) {
 	TestAllowFileTransport = true
 	t.Cleanup(func() { TestAllowFileTransport = false })
 
-	args := phaseOneCloneArgs("file:///tmp/bare.git", "/tmp/ctx")
+	args := phaseOneCloneArgs(context.Background(), "file:///tmp/bare.git", "/tmp/ctx")
 	assert.NotContains(t, args, "protocol.file.allow=never",
 		"file transport hardening must be dropped under the test override")
 	// ext hardening always applies

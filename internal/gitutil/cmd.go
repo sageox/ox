@@ -70,6 +70,15 @@ func NewNetworkCmd(ctx context.Context, args ...string) *exec.Cmd {
 	return cmd
 }
 
+type gitWaitDelayCtxKey struct{}
+
+// WithGitWaitDelay returns a context that overrides the default WaitDelay
+// applied to git commands started by this package. Intended for tests that
+// exercise WaitDelay expiry without waiting the full production duration.
+func WithGitWaitDelay(ctx context.Context, d time.Duration) context.Context {
+	return context.WithValue(ctx, gitWaitDelayCtxKey{}, d)
+}
+
 // commandContext is exec.CommandContext with process-group kill on
 // cancellation (see setProcessGroupKill). Every git exec in this package goes
 // through it so a timeout can never orphan a child git process.
@@ -83,6 +92,12 @@ func commandContext(ctx context.Context, name string, args ...string) *exec.Cmd 
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
 	setProcessGroupKill(cmd)
-	cmd.WaitDelay = gitWaitDelay
+	waitDelay := gitWaitDelay
+	if ctx != nil {
+		if d, ok := ctx.Value(gitWaitDelayCtxKey{}).(time.Duration); ok && d > 0 {
+			waitDelay = d
+		}
+	}
+	cmd.WaitDelay = waitDelay
 	return cmd
 }

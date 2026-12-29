@@ -196,14 +196,6 @@ func setCloneBudgets(s *SyncScheduler, fixed, backstop time.Duration) {
 	s.cloneProgressIntervalOverride = 50 * time.Millisecond
 }
 
-// shortStallWindow makes curl give up on a dead link after seconds instead of
-// production's 15, keeping every other production HTTP flag across both daemon
-// clones and gitserver.TwoPhaseClone.
-func shortStallWindow(t *testing.T, seconds int) {
-	t.Helper()
-	t.Cleanup(gitutil.SetHTTPLowSpeedTimeForTest(seconds))
-}
-
 func checkoutLedger(s *SyncScheduler, cloneURL, ledgerPath string) (*CheckoutResult, error) {
 	return s.Checkout(CheckoutPayload{CloneURL: cloneURL, RepoPath: ledgerPath, RepoType: "ledger"}, nil)
 }
@@ -252,10 +244,11 @@ func TestLedgerClone_StalledDownloadIsStillAborted(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real paced Git clone")
 	}
-	shortStallWindow(t, 1)
+	t.Parallel()
 	// the pack stops after 40 KiB (past streamingMark) and the connection stays open
 	srv := servePacedLedger(t, ledgerFixtureBytes, 1<<20, 40<<10)
 	s, ledgerPath := newCloneLifecycleScheduler(t, srv.URL)
+	s.httpLowSpeedTimeOverride = 1
 	setCloneBudgets(s, 60*time.Second, time.Minute)
 
 	start := time.Now()
@@ -382,13 +375,14 @@ func TestTeamContextClone_StalledCheckoutIsStillAborted(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real paced Git clone")
 	}
+	t.Parallel()
 	const backstop = 3 * time.Minute
-	shortStallWindow(t, 1)
 
 	// phase 1 fetches no blobs outside .sageox/; the phase-2 blob stops after
 	// 40 KiB (past streamingMark) and the connection stays open
 	srv := servePacedRepo(t, "agents/history.bin", ledgerFixtureBytes, 1<<20, 40<<10)
 	s, _ := newCloneLifecycleScheduler(t, srv.URL)
+	s.httpLowSpeedTimeOverride = 1
 	s.teamContextCloneTimeoutOverride = backstop
 	teamPath := filepath.Join(t.TempDir(), "team")
 

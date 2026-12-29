@@ -73,7 +73,7 @@ func TwoPhaseClone(ctx context.Context, cloneURL, repoPath string, kind manifest
 	// with a clear error instead of EOFing on a username prompt in the
 	// TTY-less daemon (and doctor fallback). Credentials are supplied via the
 	// helper flags in phaseOneCloneArgs.
-	cloneCmd := gitutil.NewNetworkCmd(ctx, phaseOneCloneArgs(cloneURL, repoPath)...)
+	cloneCmd := gitutil.NewNetworkCmd(ctx, phaseOneCloneArgs(ctx, cloneURL, repoPath)...)
 	cloneCmd.Dir = parentDir
 	if output, err := cloneCmd.CombinedOutput(); err != nil {
 		sanitized := gitutil.SanitizeOutput(string(output))
@@ -97,11 +97,11 @@ func TwoPhaseClone(ctx context.Context, cloneURL, repoPath string, kind manifest
 	// sparse-checkout set and checkout fetch missing blobs from the promisor
 	// remote, so they need the clone's stall check: the caller's budget is
 	// only a backstop.
-	phaseOneSparse := append(gitutil.GitHTTPTimeoutFlags(), "sparse-checkout", "set", "--no-cone", ".sageox/")
+	phaseOneSparse := append(gitutil.GitHTTPTimeoutFlagsForContext(ctx), "sparse-checkout", "set", "--no-cone", ".sageox/")
 	if _, err := gitutil.RunGit(ctx, repoPath, phaseOneSparse...); err != nil {
 		return nil, fmt.Errorf("phase 1 sparse-checkout set .sageox: %w", err)
 	}
-	checkoutArgs := append(gitutil.GitHTTPTimeoutFlags(), "checkout", "HEAD")
+	checkoutArgs := append(gitutil.GitHTTPTimeoutFlagsForContext(ctx), "checkout", "HEAD")
 	if _, err := gitutil.RunGit(ctx, repoPath, checkoutArgs...); err != nil {
 		return nil, fmt.Errorf("phase 1 checkout HEAD: %w", err)
 	}
@@ -115,7 +115,7 @@ func TwoPhaseClone(ctx context.Context, cloneURL, repoPath string, kind manifest
 		sparsePaths = []string{"/.sageox/"}
 	}
 
-	args := append(gitutil.GitHTTPTimeoutFlags(), "sparse-checkout", "set", "--no-cone")
+	args := append(gitutil.GitHTTPTimeoutFlagsForContext(ctx), "sparse-checkout", "set", "--no-cone")
 	args = append(args, sparsePaths...)
 	if _, err := gitutil.RunGit(ctx, repoPath, args...); err != nil {
 		slog.Warn("phase 2 sparse-checkout set failed, continuing with .sageox only",
@@ -130,7 +130,7 @@ func TwoPhaseClone(ctx context.Context, cloneURL, repoPath string, kind manifest
 	// unshallow so subsequent fetch/pull --rebase work correctly.
 	// --depth=1 creates a shallow clone; fetch --unshallow converts to full depth
 	// but with --filter=blob:none active, only fetches commit/tree objects.
-	unshallowArgs := append(gitutil.GitHTTPTimeoutFlags(), "fetch", "--unshallow", "--quiet")
+	unshallowArgs := append(gitutil.GitHTTPTimeoutFlagsForContext(ctx), "fetch", "--unshallow", "--quiet")
 	if _, err := gitutil.RunGit(ctx, repoPath, unshallowArgs...); err != nil {
 		// non-fatal: pull --rebase may still work if remote only has 1 commit
 		slog.Debug("unshallow fetch failed (may be single-commit repo)", "path", repoPath, "error", err)
@@ -165,9 +165,9 @@ func TwoPhaseClone(ctx context.Context, cloneURL, repoPath string, kind manifest
 // TestAllowFileTransport is a test-only override (see its godoc); ext://
 // hardening is always applied — no production or test code legitimately
 // needs it.
-func phaseOneCloneArgs(cloneURL, repoPath string) []string {
+func phaseOneCloneArgs(ctx context.Context, cloneURL, repoPath string) []string {
 	args := CredentialHelperArgs()
-	args = append(args, gitutil.GitHTTPTimeoutFlags()...)
+	args = append(args, gitutil.GitHTTPTimeoutFlagsForContext(ctx)...)
 	if !TestAllowFileTransport {
 		args = append(args, "-c", "protocol.file.allow=never")
 	}

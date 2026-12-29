@@ -40,6 +40,7 @@ func primeConfigCacheLocked(registry *WorkspaceRegistry) {
 // blocks on the reclone before returning would reintroduce the exact bug
 // this issue fixes — `ox doctor --gc` hanging on the IPC read deadline.
 func TestTriggerGCAsync_SingleFlight(t *testing.T) {
+	t.Parallel()
 	projectDir := setupProjectWithConfig(t, "# empty\n")
 	s := newTestScheduler(projectDir)
 
@@ -108,6 +109,7 @@ func TestTriggerGCAsync_SingleFlight(t *testing.T) {
 // trigger_gc_async depend on this: their `ox doctor --gc` prints the
 // reclone counts from this response.
 func TestTriggerGC_RemainsSynchronousAfterRefactor(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -175,6 +177,7 @@ func TestTriggerGC_RemainsSynchronousAfterRefactor(t *testing.T) {
 // return value is never read by anyone, so a failing reclone would retry
 // forever with zero user-visible signal.
 func TestTriggerGC_IssueTypeGCFailed_SetOnFailureClearedOnSuccess(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}

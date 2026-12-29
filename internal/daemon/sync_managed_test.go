@@ -176,6 +176,7 @@ func TestPullManagedRepo_AutostashInspectionPreservesPullFailure(t *testing.T) {
 // SeverityWarning, indistinguishable from a conflict that just started.
 
 func TestEscalateSessionConflictSeverity_EscalatesByElapsedTime(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name         string
 		age          time.Duration
@@ -223,6 +224,7 @@ func TestEscalateSessionConflictSeverity_EscalatesByElapsedTime(t *testing.T) {
 // Since must anchor to the FIRST detection, not reset on every retry (which
 // would keep a permanently-stuck conflict stuck at SeverityWarning forever).
 func TestEscalateSessionConflictSeverity_PreservesSinceAcrossCycles(t *testing.T) {
+	t.Parallel()
 	tracker := NewIssueTracker()
 
 	firstIssue := DaemonIssue{Type: IssueTypeSessionConflictWedge, Repo: "ledger", Summary: "1 session(s) have unresolvable meta.json conflicts"}
@@ -277,6 +279,7 @@ func TestEscalateSessionConflictSeverity_PreservesSinceAcrossCycles(t *testing.T
 // then evaluates escalation against a completely fresh IssueTracker — the
 // exact shape of a daemon restart — and asserts severity is still Critical.
 func TestEscalateSessionConflictSeverity_SurvivesDaemonRestart(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -345,6 +348,7 @@ func TestEscalateSessionConflictSeverity_SurvivesDaemonRestart(t *testing.T) {
 // pullManagedRepo conflict pipeline exercised above.
 
 func TestOldestUnpushedCommitAge_NoUnpushedCommits_ReturnsNotOK(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -357,6 +361,7 @@ func TestOldestUnpushedCommitAge_NoUnpushedCommits_ReturnsNotOK(t *testing.T) {
 }
 
 func TestOldestUnpushedCommitAge_PicksOldestAcrossMultipleUnpushedCommits(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -502,6 +507,21 @@ func TestPullManagedRepo_AutostashConflicts(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real git pull and autostash")
 	}
+	isolateCredentials(t)
+	bareTemplate, writerTemplate := initBareRepo(t, "autostash")
+	const rel = "sessions/test/meta.json"
+	require.NoError(t, os.MkdirAll(filepath.Join(writerTemplate, "sessions/test"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(writerTemplate, rel), []byte(`{"session_id":"s","title":""}`+"\n"), 0o644))
+	gitInDir(t, writerTemplate, "add", "--sparse", rel)
+	gitInDir(t, writerTemplate, "commit", "-m", "seed")
+	gitInDir(t, writerTemplate, "push", "origin", "main")
+	localTemplate := filepath.Join(t.TempDir(), "local-template")
+	gitInDir(t, writerTemplate, "clone", bareTemplate, localTemplate)
+	gitConfig(t, localTemplate)
+	require.NoError(t, os.WriteFile(filepath.Join(writerTemplate, rel), []byte(`{"session_id":"s","title":"Recovered"}`+"\n"), 0o644))
+	gitInDir(t, writerTemplate, "commit", "-am", "remote title repair")
+	gitInDir(t, writerTemplate, "push", "origin", "main")
+
 	for _, tc := range []struct {
 		name        string
 		preexisting bool
@@ -519,20 +539,15 @@ func TestPullManagedRepo_AutostashConflicts(t *testing.T) {
 			if tc.delayedPull && runtime.GOOS == "windows" {
 				t.Skip("requires a shell Git wrapper")
 			}
-			isolateCredentials(t)
-			bare, writer := initBareRepo(t, "autostash")
-			const rel = "sessions/test/meta.json"
-			require.NoError(t, os.MkdirAll(filepath.Join(writer, "sessions/test"), 0o755))
-			require.NoError(t, os.WriteFile(filepath.Join(writer, rel), []byte(`{"session_id":"s","title":""}`+"\n"), 0o644))
-			gitInDir(t, writer, "add", "--sparse", rel)
-			gitInDir(t, writer, "commit", "-m", "seed")
-			gitInDir(t, writer, "push", "origin", "main")
-			local := filepath.Join(t.TempDir(), "local")
-			gitInDir(t, writer, "clone", bare, local)
-			gitConfig(t, local)
-			require.NoError(t, os.WriteFile(filepath.Join(writer, rel), []byte(`{"session_id":"s","title":"Recovered"}`+"\n"), 0o644))
-			gitInDir(t, writer, "commit", "-am", "remote title repair")
-			gitInDir(t, writer, "push", "origin", "main")
+			subDir := t.TempDir()
+			bare := filepath.Join(subDir, "bare.git")
+			writer := filepath.Join(subDir, "writer")
+			local := filepath.Join(subDir, "local")
+			require.NoError(t, os.CopyFS(bare, os.DirFS(bareTemplate)))
+			require.NoError(t, os.CopyFS(writer, os.DirFS(writerTemplate)))
+			require.NoError(t, os.CopyFS(local, os.DirFS(localTemplate)))
+			gitInDir(t, writer, "remote", "set-url", "origin", bare)
+			gitInDir(t, local, "remote", "set-url", "origin", bare)
 			localMeta := `{"title":"` + tc.localTitle + `","session_id":"s","summary_attempts":0,"validation_error":""}` + "\n"
 			require.NoError(t, os.WriteFile(filepath.Join(local, rel), []byte(localMeta), 0o644))
 			require.NoError(t, os.WriteFile(filepath.Join(local, "unrelated.txt"), []byte("keep me"), 0o644))
@@ -558,7 +573,7 @@ func TestPullManagedRepo_AutostashConflicts(t *testing.T) {
 for arg in "$@"; do
   if [ "$arg" = pull ]; then
     "$OX_TEST_REAL_GIT" "$@" || exit $?
-    sleep 1
+    sleep 0.25
     exit 0
   fi
 done
@@ -566,7 +581,7 @@ exec "$OX_TEST_REAL_GIT" "$@"
 `), 0o755))
 				t.Setenv("PATH", bin+string(os.PathListSeparator)+path)
 				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, 500*time.Millisecond)
+				ctx, cancel = context.WithTimeout(ctx, 100*time.Millisecond)
 				defer cancel()
 			}
 			result := s.pullManagedRepo(ctx, opts)
@@ -681,6 +696,7 @@ func TestLocalSyncCompletionContext(t *testing.T) {
 // maintenance either. Failure prevented: clones made before ox set it at clone
 // time keep forking repacks from every direct git commit or merge.
 func TestPullManagedRepo_TurnsOffAutoMaintenanceInAnExistingClone(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git pull")
 	}
