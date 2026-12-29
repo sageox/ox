@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/png"
 	"math"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,18 +29,39 @@ type codexPetFile struct {
 	} `json:"animations"`
 }
 
+var (
+	oxyCodexOnce  sync.Once
+	oxyCodexSheet *CodexSheet
+	oxyCodexImg   *image.NRGBA
+	oxyCodexPet   codexPetFile
+	oxyCodexErr   error
+)
+
 func buildOxyCodex(t *testing.T) (*CodexSheet, *image.NRGBA, codexPetFile) {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("short: renders Oxy's Codex sheet")
 	}
-	sheet, err := OxyCodexSheet("1.2.3")
-	require.NoError(t, err)
-	img, err := png.Decode(bytes.NewReader(sheet.PNG))
-	require.NoError(t, err)
-	var p codexPetFile
-	require.NoError(t, json.Unmarshal(sheet.Manifest, &p))
-	return sheet, toNRGBA(img), p
+	oxyCodexOnce.Do(func() {
+		sheet, err := OxyCodexSheet("1.2.3")
+		if err != nil {
+			oxyCodexErr = err
+			return
+		}
+		img, err := png.Decode(bytes.NewReader(sheet.PNG))
+		if err != nil {
+			oxyCodexErr = err
+			return
+		}
+		var p codexPetFile
+		if err := json.Unmarshal(sheet.Manifest, &p); err != nil {
+			oxyCodexErr = err
+			return
+		}
+		oxyCodexSheet, oxyCodexImg, oxyCodexPet = sheet, toNRGBA(img), p
+	})
+	require.NoError(t, oxyCodexErr)
+	return oxyCodexSheet, oxyCodexImg, oxyCodexPet
 }
 
 func codexCell(i int) image.Rectangle {

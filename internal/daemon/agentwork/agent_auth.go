@@ -101,11 +101,15 @@ func checkClaudeUsability() AgentUsability {
 	return result
 }
 
+// claudeAuthStatusTimeout bounds the `claude auth status` probe. Overridable
+// in tests so timeout-fallback tests don't sleep 2s per run.
+var claudeAuthStatusTimeout = 2 * time.Second
+
 // claudeAuthStatus runs `claude auth status`, which prints JSON with a
 // loggedIn field and exits non-zero when logged out. known is false when the
 // CLI predates the command, does not answer in time, or prints anything else.
 func claudeAuthStatus(claudePath string) (loggedIn, known bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), claudeAuthStatusTimeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, claudePath, "auth", "status")

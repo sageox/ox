@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -28,11 +27,7 @@ func TestSessionWatchStart_CapturesInRecordingCache(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: builds Codex adapter and waits for session polling")
 	}
-	binaryPath := filepath.Join(t.TempDir(), "ox-adapter-codex")
-	build := exec.Command("go", "build", "-o", binaryPath, "./cmd/ox-adapter-codex")
-	build.Dir = supFindRepoRoot(t)
-	out, err := build.CombinedOutput()
-	require.NoError(t, err, "build Codex adapter: %s", out)
+	binaryPath := cachedCodexAdapterBinary(t)
 	adapter, err := adapters.NewExternalAdapter(binaryPath)
 	require.NoError(t, err)
 	adapters.Register(adapter)
@@ -84,6 +79,7 @@ func TestSessionWatchStart_CapturesInRecordingCache(t *testing.T) {
 			logger := slog.New(slog.NewTextHandler(testWriter{t}, nil))
 			d := New(&Config{LedgerPath: ledgerPath}, logger)
 			d.sessionWatcher = agentwork.NewSessionWatcherManager(logger)
+			d.sessionWatcher.SetPollIntervalForTest(20 * time.Millisecond)
 			defer d.sessionWatcher.StopAll()
 			svc := &daemonServiceImpl{d: d}
 			svc.SessionWatchStart(SessionWatchStartPayload{

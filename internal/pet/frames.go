@@ -21,7 +21,9 @@ import (
 	"image/draw"
 	"image/png"
 	"math"
+	"runtime"
 	"sync"
+	"sync/atomic"
 )
 
 //go:embed assets/oxy/pixel
@@ -228,7 +230,12 @@ func BuildFrames(sheet image.Image, m Manifest) (*Frames, error) {
 	for _, s := range Sizes {
 		out.Sizes[s.Name] = BoxFor(out.Aspect, s)
 	}
-	for _, a := range m.Animations {
+	type animJob struct {
+		anim Animation
+		ms   []int
+	}
+	jobs := make([]animJob, len(m.Animations))
+	for i, a := range m.Animations {
 		ms, err := a.durations()
 		if err != nil {
 			return nil, err
@@ -236,22 +243,69 @@ func BuildFrames(sheet image.Image, m Manifest) (*Frames, error) {
 		if (a.Row+1)*ch > b.Dy() || a.Frames*cw > b.Dx() {
 			return nil, fmt.Errorf("animation %q: row %d with %d frames exceeds the %dx%d sheet", a.Name, a.Row, a.Frames, b.Dx(), b.Dy())
 		}
-		data := AnimationData{MS: ms, Cells: make(map[string][]string, len(Sizes))}
+		jobs[i] = animJob{anim: a, ms: ms}
+	}
+	results := make([]AnimationData, len(jobs))
+	if err := parallelFor(len(jobs), func(idx int) error {
+		job := jobs[idx]
+		a := job.anim
+		data := AnimationData{
+			MS:    job.ms,
+			PNG:   make([]string, a.Frames),
+			Cells: make(map[string][]string, len(Sizes)),
+		}
+		for name := range out.Sizes {
+			data.Cells[name] = make([]string, a.Frames)
+		}
 		for i := 0; i < a.Frames; i++ {
 			frame := crop(sheet, image.Rect(i*cw, a.Row*ch, (i+1)*cw, (a.Row+1)*ch).Add(b.Min))
 			pngB64, err := encodePNG(frame)
 			if err != nil {
-				return nil, fmt.Errorf("animation %q frame %d: %w", a.Name, i, err)
+				return fmt.Errorf("animation %q frame %d: %w", a.Name, i, err)
 			}
-			data.PNG = append(data.PNG, pngB64)
+			data.PNG[i] = pngB64
 			for name, box := range out.Sizes {
 				grid := box.Cells
-				data.Cells[name] = append(data.Cells[name], EncodeCells(downscale(frame, grid.Columns, grid.Rows*2), grid.Columns, grid.Rows))
+				data.Cells[name][i] = EncodeCells(downscale(frame, grid.Columns, grid.Rows*2), grid.Columns, grid.Rows)
 			}
 		}
-		out.Animations[a.Name] = data
+		results[idx] = data
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	for i, job := range jobs {
+		out.Animations[job.anim.Name] = results[i]
 	}
 	return out, nil
+}
+
+func parallelFor(n int, fn func(i int) error) error {
+	workers := min(n, max(1, runtime.GOMAXPROCS(0)))
+	var (
+		next     atomic.Int64
+		firstErr error
+		errOnce  sync.Once
+		wg       sync.WaitGroup
+	)
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(next.Add(1) - 1)
+				if i >= n {
+					return
+				}
+				if err := fn(i); err != nil {
+					errOnce.Do(func() { firstErr = err })
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return firstErr
 }
 
 // crop copies r out of src into a fresh NRGBA anchored at the origin.

@@ -109,7 +109,11 @@ func BuildHires(manifestJSON []byte, pixel map[string][]int, strip func(name str
 	if len(m.Animations) != len(pixel) {
 		return nil, fmt.Errorf("desktop manifest has %d animations, the pixel set %d", len(m.Animations), len(pixel))
 	}
-	h := &Hires{Manifest: m, PNG: make(map[string][][]byte, len(pixel))}
+	type hiresJob struct {
+		name string
+		anim HiresAnimation
+	}
+	jobs := make([]hiresJob, 0, len(pixel))
 	for name, pixelMS := range pixel {
 		a, ok := m.Animations[name]
 		if !ok {
@@ -119,28 +123,35 @@ func BuildHires(manifestJSON []byte, pixel map[string][]int, strip func(name str
 			return nil, err
 		}
 		m.Animations[name] = a
-		n := len(a.MS)
 		if a.Width <= 0 || a.Height <= 0 || a.X < 0 || a.Y < 0 || a.X+a.Width > m.Cell.Width || a.Y+a.Height > m.Cell.Height {
 			return nil, fmt.Errorf("desktop animation %q: crop %+v falls outside the %dx%d cell", name, a.Rect, m.Cell.Width, m.Cell.Height)
 		}
+		jobs = append(jobs, hiresJob{name: name, anim: a})
+	}
+	results := make([][][]byte, len(jobs))
+	if err := parallelFor(len(jobs), func(idx int) error {
+		name := jobs[idx].name
+		a := jobs[idx].anim
+		n := len(a.MS)
 		data, err := strip(name)
 		if err != nil {
-			return nil, fmt.Errorf("desktop animation %q: %w", name, err)
+			return fmt.Errorf("desktop animation %q: %w", name, err)
 		}
 		img, err := png.Decode(bytes.NewReader(data))
 		if err != nil {
-			return nil, fmt.Errorf("decode desktop strip %q: %w", name, err)
+			return fmt.Errorf("decode desktop strip %q: %w", name, err)
 		}
 		b := img.Bounds()
 		if b.Dx() != a.Width*n || b.Dy() != a.Height {
-			return nil, fmt.Errorf("desktop strip %q is %dx%d, want %d frames of %dx%d", name, b.Dx(), b.Dy(), n, a.Width, a.Height)
+			return fmt.Errorf("desktop strip %q is %dx%d, want %d frames of %dx%d", name, b.Dx(), b.Dy(), n, a.Width, a.Height)
 		}
 		sub, ok := img.(interface {
 			SubImage(image.Rectangle) image.Image
 		})
 		if !ok {
-			return nil, fmt.Errorf("desktop strip %q: unsliceable %T", name, img)
+			return fmt.Errorf("desktop strip %q: unsliceable %T", name, img)
 		}
+		frames := make([][]byte, n)
 		for i := 0; i < n; i++ {
 			// A *image.Paletted slice re-encodes as a palette PNG with the
 			// strip's palette, so a frame stays as small as its share of the
@@ -150,10 +161,18 @@ func BuildHires(manifestJSON []byte, pixel map[string][]int, strip func(name str
 			var buf bytes.Buffer
 			frame := sub.SubImage(image.Rect(b.Min.X+i*a.Width, b.Min.Y, b.Min.X+(i+1)*a.Width, b.Max.Y))
 			if err := (&png.Encoder{CompressionLevel: png.DefaultCompression}).Encode(&buf, frame); err != nil {
-				return nil, fmt.Errorf("encode desktop %q frame %d: %w", name, i, err)
+				return fmt.Errorf("encode desktop %q frame %d: %w", name, i, err)
 			}
-			h.PNG[name] = append(h.PNG[name], buf.Bytes())
+			frames[i] = buf.Bytes()
 		}
+		results[idx] = frames
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	h := &Hires{Manifest: m, PNG: make(map[string][][]byte, len(jobs))}
+	for i, job := range jobs {
+		h.PNG[job.name] = results[i]
 	}
 	return h, nil
 }

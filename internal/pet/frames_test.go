@@ -11,8 +11,11 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -241,6 +244,11 @@ func checkFramesFiles(t *testing.T, render func() (*Frames, error)) {
 	assert.Less(t, len(files[framesFile]), 64<<10, "the index holds timing and sizes only")
 	index := string(files[framesFile])
 	pngs, hiresPNGs, hiresBytes := 0, map[string]int{}, 0
+	type pngCheck struct {
+		rel  string
+		data []byte
+	}
+	var pngChecks []pngCheck
 	for rel, data := range files {
 		switch {
 		case rel == framesFile:
@@ -251,8 +259,7 @@ func checkFramesFiles(t *testing.T, render func() (*Frames, error)) {
 			} else {
 				pngs++
 			}
-			_, err := png.Decode(bytes.NewReader(data))
-			assert.NoError(t, err, rel)
+			pngChecks = append(pngChecks, pngCheck{rel: rel, data: data})
 			// The desktop and VS Code surfaces draw each frame as an Svg
 			// element wrapping the PNG as a base64 data URI, and Claude Code
 			// caps an Svg source at 131,072 chars (SvgProps in the plugin
@@ -270,6 +277,14 @@ func checkFramesFiles(t *testing.T, render func() (*Frames, error)) {
 		default:
 			t.Errorf("unexpected generated file %s", rel)
 		}
+	}
+	decodeErrs := make([]error, len(pngChecks))
+	_ = parallelFor(len(pngChecks), func(i int) error {
+		_, decodeErrs[i] = png.Decode(bytes.NewReader(pngChecks[i].data))
+		return nil
+	})
+	for i, err := range decodeErrs {
+		assert.NoError(t, err, pngChecks[i].rel)
 	}
 	want := 0
 	for name, a := range frames.Animations {
@@ -467,4 +482,80 @@ func TestImportSheet_ShrinksRectangularCells(t *testing.T) {
 	require.NoError(t, json.Unmarshal(out, &m))
 	assert.Equal(t, 2, m.Cell)
 	assert.Equal(t, 4, m.CellHeight)
+}
+
+// TestParallelFor_RunsConcurrently verifies parallelFor actually executes
+// multiple items concurrently when GOMAXPROCS >= 2, so reverting to a serial
+// loop fails this test regardless of machine speed.
+func TestParallelFor_RunsConcurrently(t *testing.T) {
+	if runtime.GOMAXPROCS(0) < 2 {
+		t.Skip("requires GOMAXPROCS >= 2")
+	}
+	const workers = 2
+	arrived := make(chan struct{}, workers)
+	release := make(chan struct{})
+	go func() {
+		for range workers {
+			select {
+			case <-arrived:
+			case <-time.After(2 * time.Second):
+				close(release)
+				return
+			}
+		}
+		close(release)
+	}()
+	var maxInFlight, inFlight atomic.Int32
+
+	err := parallelFor(workers, func(_ int) error {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxInFlight.Load()
+			if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		arrived <- struct{}{}
+		<-release
+		inFlight.Add(-1)
+		return nil
+	})
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, maxInFlight.Load(), int32(2), "parallelFor must run at least 2 items concurrently")
+}
+
+func BenchmarkBuildFrames(b *testing.B) {
+	m, err := OxyManifest()
+	if err != nil {
+		b.Fatal(err)
+	}
+	data, err := oxyAssets.ReadFile("assets/oxy/" + styleName + "/sheet.png")
+	if err != nil {
+		b.Fatal(err)
+	}
+	sheet, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := BuildFrames(sheet, m); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkBuildHires(b *testing.B) {
+	m, err := OxyManifest()
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := oxyHires(m); err != nil {
+			b.Fatal(err)
+		}
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -154,7 +155,16 @@ func TestCloseThatCannotTakeTheSessionStillRecordsTheRequest(t *testing.T) {
 	}
 	e := newEnv(t)
 	e.spool(lines(0, 4))
-	e.srv.Latency(1500 * time.Millisecond)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseDrain := func() {
+		releaseOnce.Do(func() {
+			e.srv.Hold(nil)
+			close(release)
+		})
+	}
+	defer releaseDrain()
+	e.srv.Hold(release)
 
 	drained := make(chan error, 1)
 	go func() { _, err := e.drain(); drained <- err }()
@@ -163,15 +173,15 @@ func TestCloseThatCannotTakeTheSessionStillRecordsTheRequest(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("the drain never reached the server")
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
-	if res, err := livesession.Close(t.Context(), e.cfg, e.dir, "", 200*time.Millisecond); err == nil || res.Done {
+	if res, err := livesession.Close(t.Context(), e.cfg, e.dir, "", 60*time.Millisecond); err == nil || res.Done {
 		t.Fatalf("close finished while a drain held the session: %+v %v", res, err)
 	}
+	releaseDrain()
 	if err := <-drained; err != nil {
 		t.Fatalf("drain: %v", err)
 	}
-	e.srv.Latency(0)
 
 	if st := e.state(); !st.CloseRequested || st.Status != livesession.StatusStreaming {
 		t.Fatalf("after the lost close: status=%s close_requested=%v, want the request kept for the daemon", st.Status, st.CloseRequested)

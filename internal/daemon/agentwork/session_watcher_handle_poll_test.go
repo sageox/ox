@@ -99,7 +99,7 @@ func runPoll(t *testing.T, reader adapters.IncrementalReader, startOffset int64)
 
 	const testHandlePollInterval = 20 * time.Millisecond
 	m := NewSessionWatcherManager(slog.New(slog.DiscardHandler))
-	m.pollInterval = testHandlePollInterval
+	m.SetPollIntervalForTest(testHandlePollInterval)
 	aw := &activeWatcher{
 		sessionName: "s",
 		adapterName: "opencode",
@@ -262,7 +262,7 @@ func TestPollSession_DoesNotAdvancePastEntriesTheLedgerNeverReceived(t *testing.
 
 	const testHandlePollInterval = 20 * time.Millisecond
 	m := NewSessionWatcherManager(slog.New(slog.DiscardHandler))
-	m.pollInterval = testHandlePollInterval
+	m.SetPollIntervalForTest(testHandlePollInterval)
 	aw := &activeWatcher{sessionName: "s", adapterName: "opencode", sessionFile: "opencode:ses_x", cachePath: cache}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
