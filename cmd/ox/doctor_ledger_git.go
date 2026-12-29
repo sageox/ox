@@ -1363,7 +1363,10 @@ func fixLedgerDirtyWorkdir(ledgerPath string, fileCount int) checkResult {
 	// blobs post-add, the same guard the session-stop commit paths use —
 	// parity here closes the gap instead of leaving doctor's auto-commit
 	// weaker than the routine commit path it's meant to be backing up.
-	if conflicted, err := firstUnstageableFileInIndex(ledgerPath); err != nil {
+	if conflicted, err := firstUnstageableFileInIndexExcluding(ledgerPath, func(rel string) bool {
+		name, ok := ledgerSessionName(rel)
+		return ok && isSessionWithheld(ledgerPath, name)
+	}); err != nil {
 		return FailedCheck("Ledger clean workdir",
 			"unable to verify staged content is conflict-free",
 			fmt.Sprintf("checking staged blobs: %s", err))

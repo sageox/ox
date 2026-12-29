@@ -302,3 +302,31 @@ func TestUnreadableRefusalMarker_FailsClosed(t *testing.T) {
 	assert.True(t, isSessionWithheld(repo, name),
 		"an unreadable refusal marker must withhold the session")
 }
+
+// TestFixLedgerDirtyWorkdir_WithheldConflictMarkersDoNotBlockUnrelatedCommit:
+// a withheld session carrying conflict markers in a staged file must stay
+// staged without blocking unrelated Ledger changes from committing.
+func TestFixLedgerDirtyWorkdir_WithheldConflictMarkersDoNotBlockUnrelatedCommit(t *testing.T) {
+	name := "2026-11-10T11-00-markers-Ox2222"
+	repo := withheldSessionLedger(t, name, func(cacheDir string) {
+		require.NoError(t, session.WriteHoldMarker(cacheDir, session.HoldManualPublishing, "test"))
+	})
+
+	// stage a withheld session file with conflict markers alongside an unrelated dirty file
+	summaryPath := filepath.Join(repo, "sessions", name, "summary.md")
+	require.NoError(t, os.WriteFile(summaryPath, []byte("<<<<<<< HEAD\na\n=======\nb\n>>>>>>> other\n"), 0o644))
+	mustRunGit(t, repo, "add", "sessions/"+name+"/summary.md")
+
+	r := fixLedgerDirtyWorkdir(repo, 1)
+	assert.True(t, r.warning, "withheld session should warn without failing repair: %+v", r)
+	assert.False(t, r.failed, "withheld session conflict markers must not fail unrelated commit: %+v", r)
+
+	committed, err := runIsolatedGit(t, repo, "show", "--name-only", "--format=", "HEAD")
+	require.NoError(t, err)
+	assert.Contains(t, committed, "data/notes.md")
+	assert.NotContains(t, committed, "sessions/"+name)
+
+	staged, err := runIsolatedGit(t, repo, "diff", "--cached", "--name-only")
+	require.NoError(t, err)
+	assert.Contains(t, staged, "sessions/"+name+"/summary.md")
+}
