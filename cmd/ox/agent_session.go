@@ -1737,24 +1737,11 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 			return holdRefusedAsDeleted(result, state.SessionPath, filepath.Dir(result.RawPath))
 		}
 		if uploadErr != nil {
-			if errors.Is(uploadErr, api.ErrReadOnly) {
-				fmt.Fprintln(os.Stderr, "\nUpload skipped — you have read-only access to this public repo.")
-				fmt.Fprintln(os.Stderr, "To upload sessions, request team membership from an admin.")
-				// don't set doctor marker, session saved locally
-			} else {
-				// LFS upload failed - set marker so doctor can retry
+			uploadWarning, markDoctor := reportSessionUploadFailure(os.Stderr, projectRoot, uploadErr, daemonOutlivesSession())
+			if markDoctor {
 				_ = doctor.SetNeedsDoctorAgent(projectRoot)
-				errMsg := uploadErr.Error()
-				if pipeline.IsAuthRelatedError(errMsg) {
-					fmt.Fprintf(os.Stderr, "warning: session upload failed — credentials expired or revoked\n")
-					result.UploadWarning = "Session saved locally. " + auth.ReauthenticationRemedy(endpoint.GetForProject(projectRoot)) + " Then run 'ox doctor' to retry upload."
-					fmt.Fprintf(os.Stderr, "  %s\n", result.UploadWarning)
-				} else {
-					fmt.Fprintf(os.Stderr, "warning: LFS upload failed (session saved locally): %v\n", uploadErr)
-					fmt.Fprintf(os.Stderr, "  troubleshoot: ox status, ox doctor, ox daemon logs\n")
-					result.UploadWarning = "Session saved locally but ledger upload failed. Run 'ox doctor' to retry."
-				}
 			}
+			result.UploadWarning = uploadWarning
 			result.LedgerSessionDir = "" // clear since upload didn't succeed
 		} else {
 			// keep cache alive — raw.jsonl in ledger becomes an LFS stub after push,
@@ -1768,6 +1755,49 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 	}
 
 	return result, nil
+}
+
+// reportSessionUploadFailure writes a user-facing warning for a failed
+// session upload to stderr, returns the structured UploadWarning string, and
+// reports whether the caller should set the doctor retry marker.
+//
+// Distinguishes Ledger staging/commit/push failures (after LFS upload already
+// succeeded) from actual LFS upload failures, and notes that the daemon retries
+// on its own when daemonRetries is true (sageox/ox#2400).
+func reportSessionUploadFailure(stderr io.Writer, projectRoot string, uploadErr error, daemonRetries bool) (uploadWarning string, setDoctorMarker bool) {
+	if errors.Is(uploadErr, api.ErrReadOnly) {
+		fmt.Fprintln(stderr, "\nUpload skipped — you have read-only access to this public repo.")
+		fmt.Fprintln(stderr, "To upload sessions, request team membership from an admin.")
+		return "", false
+	}
+
+	if pipeline.IsAuthRelatedError(uploadErr.Error()) {
+		fmt.Fprintf(stderr, "warning: session upload failed — credentials expired or revoked\n")
+		warning := "Session saved locally. " + auth.ReauthenticationRemedy(endpoint.GetForProject(projectRoot)) + " Then run 'ox doctor' to retry upload."
+		fmt.Fprintf(stderr, "  %s\n", warning)
+		return warning, true
+	}
+
+	var commitErr *ledgerCommitError
+	if errors.As(uploadErr, &commitErr) {
+		if daemonRetries {
+			fmt.Fprintf(stderr, "warning: ledger commit failed (session saved locally; daemon retries automatically): %v\n", uploadErr)
+			fmt.Fprintf(stderr, "  troubleshoot: ox status, ox doctor, ox daemon logs\n")
+			return "Session saved locally; ledger commit failed and the daemon will retry automatically. Run 'ox doctor' to retry sooner.", true
+		}
+		fmt.Fprintf(stderr, "warning: ledger commit failed (session saved locally): %v\n", uploadErr)
+		fmt.Fprintf(stderr, "  troubleshoot: ox status, ox doctor, ox daemon logs\n")
+		return "Session saved locally; ledger commit failed. Run 'ox doctor' to retry.", true
+	}
+
+	if daemonRetries {
+		fmt.Fprintf(stderr, "warning: LFS upload failed (session saved locally; daemon retries automatically): %v\n", uploadErr)
+		fmt.Fprintf(stderr, "  troubleshoot: ox status, ox doctor, ox daemon logs\n")
+		return "Session saved locally; ledger upload failed and the daemon will retry automatically. Run 'ox doctor' to retry sooner.", true
+	}
+	fmt.Fprintf(stderr, "warning: LFS upload failed (session saved locally): %v\n", uploadErr)
+	fmt.Fprintf(stderr, "  troubleshoot: ox status, ox doctor, ox daemon logs\n")
+	return "Session saved locally but ledger upload failed. Run 'ox doctor' to retry.", true
 }
 
 // finalizeModeForSessionStop resolves the session-stop dispatch mode using
@@ -1850,7 +1880,26 @@ func uploadSessionToLedgerWithEffects(projectRoot string, result *agentSessionRe
 	// zero-turn draft and pushed, which a finalize-time `git pull --rebase`
 	// folds into our working tree. Those describe nothing and must never
 	// survive into the finalized session as if an LLM had read the transcript.
-	preservedID, wasDraft, err := supersedeDraftForFinalize(ledgerPath, sessionName)
+	// A zero-entry stop produces no finalize commit, so any draft placeholder
+	// must be retracted and pushed explicitly. For non-empty sessions, clear
+	// only the draft worktree here and commit the git deletion atomically
+	// alongside the finalized files inside commitAndPushLedgerWithMeta, so no
+	// standalone `session-draft: supersede` commit sits in HEAD for a daemon
+	// rebase to replay over meta.json mid-finalize (sageox/ox#2400).
+	if result.EntryCount == 0 {
+		_, wasDraft, err := supersedeDraftForFinalize(ledgerPath, sessionName)
+		if err != nil {
+			return fmt.Errorf("preserve existing SessionID for %s: %w", sessionName, err)
+		}
+		if wasDraft {
+			if retractErr := commitDraftRetraction(ledgerPath, sessionName); retractErr != nil {
+				slog.Warn("draft retraction failed", "session", sessionName, "error", retractErr)
+			}
+		}
+		return nil
+	}
+
+	preservedID, _, err := prepareDraftForFinalize(ledgerPath, sessionName)
 	if err != nil {
 		return fmt.Errorf("preserve existing SessionID for %s: %w", sessionName, err)
 	}
@@ -1858,18 +1907,6 @@ func uploadSessionToLedgerWithEffects(projectRoot string, result *agentSessionRe
 	// copy raw.jsonl + secondary artifacts to ledger dir
 	if err := pipeline.CopySessionToLedger(pipeline.OSFileSystem{}, result, ledgerPath, sessionName); err != nil {
 		return err
-	}
-	if result.EntryCount == 0 {
-		// CopySessionToLedger already skipped. If a draft was purged above the
-		// deletion is staged but uncommitted; land it, or the /c/ page claims
-		// "in progress" forever and the next unrelated commit sweeps up a
-		// staged deletion under the wrong message.
-		if wasDraft {
-			if retractErr := commitDraftRetraction(ledgerPath, sessionName); retractErr != nil {
-				slog.Warn("draft retraction failed", "session", sessionName, "error", retractErr)
-			}
-		}
-		return nil
 	}
 
 	sessionID := session.ResolveOrMintSessionID(preservedID, recordingID)
@@ -1925,6 +1962,11 @@ func uploadSessionToLedgerWithEffects(projectRoot string, result *agentSessionRe
 	if err := prepareSessionUpload(context.Background(), ledgerPath, sessionName); err != nil {
 		return fmt.Errorf("prepare session upload: %w", err)
 	}
+	// Retain any redaction audit prepareSessionUpload persisted to meta.json
+	// so an in-memory restore below never loses redaction records.
+	if prepared, readErr := lfs.ReadSessionMeta(sessionDir); readErr == nil && prepared != nil && !prepared.IsDraft() {
+		meta = prepared
+	}
 
 	// upload content files to LFS blob storage
 	fileRefs, err := effects.uploadLFS(projectRoot, sessionDir)
@@ -1958,9 +2000,18 @@ func uploadSessionToLedgerWithEffects(projectRoot string, result *agentSessionRe
 
 	// Persist the uploaded refs before preparing the ledger copy for git.
 	// The source cache retains the real content through any push failure.
+	// If a concurrent daemon rebase removed meta.json or reverted it to a
+	// draft placeholder during uploadLFS, restore from our in-memory meta.
+	if err := os.MkdirAll(sessionDir, 0o755); err != nil {
+		return fmt.Errorf("ensure session dir for meta.json: %w", err)
+	}
 	if err := lfs.MutateSessionMeta(context.Background(), sessionDir, func(current *lfs.SessionMeta) (*lfs.SessionMeta, error) {
-		if current == nil {
-			return nil, fmt.Errorf("session metadata disappeared during upload")
+		if current == nil || current.IsDraft() {
+			if meta == nil {
+				return nil, fmt.Errorf("session metadata disappeared during upload")
+			}
+			restored := *meta
+			current = &restored
 		}
 		current.Files = fileRefs
 		if traceMeta != nil {
@@ -1994,10 +2045,10 @@ func uploadSessionToLedgerWithEffects(projectRoot string, result *agentSessionRe
 	}
 
 	// commit the pointers, meta.json, and .gitignore together and push
-	if err := effects.commitInitial(ledgerPath, sessionName); err != nil {
+	if err := effects.runCommitInitial(ledgerPath, sessionName, meta); err != nil {
 		// set marker - session saved locally but not synced to remote
 		_ = doctor.SetNeedsDoctorAgent(projectRoot)
-		return fmt.Errorf("commit and push: %w", err)
+		return &ledgerCommitError{err: err}
 	}
 	if recoveryCacheDir != "" {
 		if err := os.RemoveAll(recoveryCacheDir); err != nil {

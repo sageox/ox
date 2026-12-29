@@ -746,7 +746,7 @@ func publishCachedRecording(inst *agentinstance.Instance, projectRoot string, st
 				// upload is authoritative, and a surviving draft-era artifact
 				// (e.g. a server-authored summary of the zero-turn draft)
 				// must not ride along. Reads the id before purging.
-				preservedID, _, preserveErr := supersedeDraftForFinalize(ledgerPath, sessionName)
+				preservedID, _, preserveErr := prepareDraftForFinalize(ledgerPath, sessionName)
 				if preserveErr != nil {
 					slog.Warn("read existing meta.json failed during recovery; skipping write to avoid SessionID rotation", "error", preserveErr)
 					_ = doctor.SetNeedsDoctorAgent(projectRoot)
@@ -771,13 +771,16 @@ func publishCachedRecording(inst *agentinstance.Instance, projectRoot string, st
 						StoppedAt(session.ResolveStoppedAt(state.StoppedAt, rawPath, time.Now())).
 						WithFiles(fileRefs)
 					meta := metaBuilder.Build()
-					if err := lfs.WriteSessionMeta(ledgerSessionDir, meta); err != nil {
+					if err := os.MkdirAll(ledgerSessionDir, 0o755); err != nil {
+						slog.Warn("create recovered session dir failed", "error", err)
+						_ = doctor.SetNeedsDoctorAgent(projectRoot)
+					} else if err := lfs.WriteSessionMeta(ledgerSessionDir, meta); err != nil {
 						slog.Warn("write meta.json failed", "error", err)
 						_ = doctor.SetNeedsDoctorAgent(projectRoot)
 					} else {
 						sessionsDir := filepath.Join(ledgerPath, "sessions")
 						_ = ensureSessionsGitignore(sessionsDir)
-						if err := commitAndPushLedger(ledgerPath, sessionName); err != nil {
+						if err := commitAndPushLedgerWithMeta(ledgerPath, sessionName, meta); err != nil {
 							slog.Warn("commit+push failed during recovery", "error", err)
 							_ = doctor.SetNeedsDoctorAgent(projectRoot)
 						} else {

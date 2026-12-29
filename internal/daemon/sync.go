@@ -1553,17 +1553,18 @@ func (s *SyncScheduler) doPull(ctx context.Context, progress *ProgressWriter, fo
 		// ledger repos don't have a sync.manifest — use the manifest defaults
 		// (data/) which cover all idempotent import paths (github, linear, murmurs).
 		return s.pullManagedRepo(ctx, ManagedRepoPullOpts{
-			ImmutablePaths:     true, // the Ledger: session and plan dirs never move
-			NoSymlinks:         true,
-			RepoPath:           ledgerPath,
-			RepoName:           "ledger",
-			ProjectRoot:        s.config.ProjectRoot,
-			SyncInterval:       s.config.SyncIntervalRead,
-			DetectDivergence:   true,
-			ResolveRules:       ledger.DefaultResolveRules,
-			EnsureKBMergeAttrs: true,          // shared kb resilience for both ledger + team-context
-			LLMResolver:        s.llmResolver, // ox-21cb: tier 3 escalation when configured
-			Logger:             s.logger,
+			ImmutablePaths:            true, // the Ledger: session and plan dirs never move
+			NoSymlinks:                true,
+			RepoPath:                  ledgerPath,
+			RepoName:                  "ledger",
+			ProjectRoot:               s.config.ProjectRoot,
+			SyncInterval:              s.config.SyncIntervalRead,
+			DetectDivergence:          true,
+			ResolveRules:              ledger.DefaultResolveRules,
+			EnsureKBMergeAttrs:        true,          // shared kb resilience for both ledger + team-context
+			SkipDuringSessionFinalize: true,          // yield while a CLI session stop is mid-finalize (#2400)
+			LLMResolver:               s.llmResolver, // ox-21cb: tier 3 escalation when configured
+			Logger:                    s.logger,
 		})
 	}()
 
