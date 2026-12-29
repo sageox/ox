@@ -247,28 +247,34 @@ func TestLogin_Timeout(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := NewAuthClientWithDir(t.TempDir()).WithEndpoint(server.URL)
+	for _, tc := range []struct {
+		name      string
+		expiresIn int
+		timeout   time.Duration
+		pollNow   bool
+		want      error
+	}{
+		{name: "caller's deadline ends the wait", expiresIn: 60, timeout: 100 * time.Millisecond, want: context.DeadlineExceeded},
+		{name: "device code expired by the next poll", expiresIn: -1, timeout: 30 * time.Second, pollNow: true, want: ErrDeviceCodeExpired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := NewAuthClientWithDir(t.TempDir()).WithEndpoint(server.URL)
+			if tc.pollNow {
+				pollWithoutWaiting(client)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
+			defer cancel()
 
-	// create device code response with very short expiry
-	deviceCode := &DeviceCodeResponse{
-		DeviceCode:      "test-device-code",
-		UserCode:        "ABCD-1234",
-		VerificationURI: "https://example.com/verify",
-		ExpiresIn:       1, // expires in 1 second
-		Interval:        1,
+			err := client.Login(ctx, &DeviceCodeResponse{
+				DeviceCode:      "test-device-code",
+				UserCode:        "ABCD-1234",
+				VerificationURI: "https://example.com/verify",
+				ExpiresIn:       tc.expiresIn,
+				Interval:        1,
+			}, nil)
+			require.ErrorIs(t, err, tc.want)
+		})
 	}
-
-	// test login with timeout
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-
-	err := client.Login(ctx, deviceCode, nil)
-	require.Error(t, err)
-
-	// verify error message
-	errMsg := err.Error()
-	assert.True(t, strings.Contains(errMsg, "expired") || strings.Contains(errMsg, "context deadline exceeded"),
-		"expected timeout or expiry error, got: %v", err)
 }
 
 func TestLogin_AccessDenied(t *testing.T) {

@@ -30,9 +30,14 @@ import (
 // sibling, verification, atomic rename.
 
 const (
-	// ledgerPace and ledgerFixtureBytes make one fixture clone take ~5s.
+	// ledgerPace and ledgerFixtureBytes make one fixture clone take ~5s, for
+	// tests that act on a clone while it is still downloading.
 	ledgerPace         = 64 << 10 // bytes per second
 	ledgerFixtureBytes = 320 << 10
+
+	// outlivePace makes the same clone take at least 2s, for tests whose
+	// budget is scaled well below that.
+	outlivePace = 160 << 10
 
 	// pacedChunk is how many bytes the server sends between pauses.
 	pacedChunk = 4 << 10
@@ -49,6 +54,9 @@ type pacedGitServer struct {
 	// streaming is closed once a response has sent streamingMark bytes:
 	// the clone is downloading the pack, not still negotiating.
 	streaming chan struct{}
+	// finish drops the pacing, so a test that has made its mid-download
+	// assertions need not sit out the rest of the transfer.
+	finish func()
 }
 
 // servePacedLedger seeds a bare Ledger with blobBytes of incompressible data
@@ -91,12 +99,15 @@ func servePacedRepo(t *testing.T, blobPath string, blobBytes, bytesPerSec, stall
 
 	srv := &pacedGitServer{streaming: make(chan struct{})}
 	var streamingOnce sync.Once
+	hurry := make(chan struct{})
+	srv.finish = sync.OnceFunc(func() { close(hurry) })
 	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		backend.ServeHTTP(&pacedWriter{
 			ResponseWriter: w,
 			ctx:            r.Context(),
 			release:        release,
+			hurry:          hurry,
 			pause:          time.Duration(pacedChunk) * time.Second / time.Duration(bytesPerSec),
 			stallAfter:     stallAfter,
 			onStreaming:    func() { streamingOnce.Do(func() { close(srv.streaming) }) },
@@ -115,6 +126,7 @@ type pacedWriter struct {
 	http.ResponseWriter
 	ctx         context.Context
 	release     <-chan struct{}
+	hurry       <-chan struct{}
 	pause       time.Duration
 	stallAfter  int
 	onStreaming func()
@@ -156,6 +168,7 @@ func (p *pacedWriter) Write(b []byte) (int, error) {
 		select {
 		case <-p.ctx.Done():
 			return written, p.ctx.Err()
+		case <-p.hurry:
 		case <-time.After(p.pause):
 		}
 	}
@@ -204,18 +217,18 @@ func checkoutLedger(s *SyncScheduler, cloneURL, ledgerPath string) (*CheckoutRes
 // coworker's link was killed on every attempt ("signal: terminated", "fetch-pack:
 // unexpected disconnect while reading sideband packet"), each retry started
 // over, and the Ledger never arrived. The fixed budget is scaled from 60s to
-// 2s here; the fixture downloads for ~5s.
+// 1s here; the fixture downloads for at least 2s.
 func TestLedgerClone_ProgressingDownloadOutlivesFixedCloneBudget(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real paced Git clone")
 	}
-	setCloneBudgets(t, 2*time.Second, 2*time.Minute)
-	srv := servePacedLedger(t, ledgerFixtureBytes, ledgerPace, 0)
+	setCloneBudgets(t, time.Second, 2*time.Minute)
+	srv := servePacedLedger(t, ledgerFixtureBytes, outlivePace, 0)
 	s, ledgerPath := newCloneLifecycleScheduler(t, srv.URL)
 	var logs lockedBuffer
 	s.logger = slog.New(slog.NewTextHandler(&logs, nil))
 	prevLogEvery := cloneProgressLogEvery
-	cloneProgressLogEvery = time.Second
+	cloneProgressLogEvery = 250 * time.Millisecond
 	t.Cleanup(func() { cloneProgressLogEvery = prevLogEvery })
 
 	start := time.Now()
@@ -243,9 +256,9 @@ func TestLedgerClone_StalledDownloadIsStillAborted(t *testing.T) {
 		t.Skip("short: real paced Git clone")
 	}
 	setCloneBudgets(t, 60*time.Second, time.Minute)
-	shortStallWindow(t, 2)
+	shortStallWindow(t, 1)
 	// the pack stops after 96 KiB and the connection stays open
-	srv := servePacedLedger(t, ledgerFixtureBytes, ledgerPace, 96<<10)
+	srv := servePacedLedger(t, ledgerFixtureBytes, 1<<20, 96<<10)
 	s, ledgerPath := newCloneLifecycleScheduler(t, srv.URL)
 
 	start := time.Now()
@@ -253,7 +266,7 @@ func TestLedgerClone_StalledDownloadIsStillAborted(t *testing.T) {
 	elapsed := time.Since(start)
 
 	require.Error(t, err, "a clone over a dead link must fail")
-	// curl averages speed over ~5s before its 2s window starts counting
+	// curl averages speed over ~5s before its 1s window starts counting
 	require.Less(t, elapsed, 30*time.Second, "the stall check, not the backstop, must end a dead clone")
 	// curl's low-speed abort, so the gate that fired is the stall check
 	require.Contains(t, err.Error(), "Operation too slow")
@@ -332,20 +345,20 @@ func TestLedgerClone_DaemonShutdownStopsDownload(t *testing.T) {
 // a fixed budget. Failure prevented (GH #1846): a large team context's checkout
 // fetched more blobs than fit in the fixed 60s, every attempt failed with
 // "phase 2 checkout HEAD: ... context deadline exceeded", each retry started
-// over, and the team context never arrived. The old 60s is scaled to 2s here;
-// the fixture's checkout downloads for ~5s.
+// over, and the team context never arrived. The old 60s is scaled to 1s here;
+// the fixture's checkout downloads for at least 2s.
 func TestTeamContextClone_ProgressingCheckoutOutlivesOldFixedBudget(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real paced Git clone")
 	}
-	const oldFixedBudget = 2 * time.Second
+	const oldFixedBudget = time.Second
 	prev := teamContextCloneTimeout
 	t.Cleanup(func() { teamContextCloneTimeout = prev })
 	require.GreaterOrEqual(t, prev, time.Hour, "the team-context budget must be a backstop, not a fixed limit")
 	teamContextCloneTimeout = 2 * time.Minute
 
 	// agents/ is always in a team context's sparse set, so phase 2 fetches it
-	srv := servePacedRepo(t, "agents/history.bin", ledgerFixtureBytes, ledgerPace, 0)
+	srv := servePacedRepo(t, "agents/history.bin", ledgerFixtureBytes, outlivePace, 0)
 	s, _ := newCloneLifecycleScheduler(t, srv.URL)
 	teamPath := filepath.Join(t.TempDir(), "team")
 

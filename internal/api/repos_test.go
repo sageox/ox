@@ -203,8 +203,7 @@ func TestGetRepos_Timeout(t *testing.T) {
 	t.Parallel()
 	// server takes too long to respond
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(3 * time.Second) // longer than client timeout
-		w.WriteHeader(http.StatusOK)
+		<-r.Context().Done() // never answers; ends when the client gives up
 	}))
 	defer mockServer.Close()
 
@@ -694,8 +693,7 @@ func TestGetTeamInfo_Timeout(t *testing.T) {
 
 	t.Parallel()
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(3 * time.Second)
-		w.WriteHeader(http.StatusOK)
+		<-r.Context().Done() // never answers; ends when the client gives up
 	}))
 	defer mockServer.Close()
 

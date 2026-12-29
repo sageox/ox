@@ -48,7 +48,7 @@ func TestNewDaemonTracer_NoInit(t *testing.T) {
 // TestNewDaemonTracer_WithInit returns a usable tracer after Init.
 func TestNewDaemonTracer_WithInit(t *testing.T) {
 	resetGlobals()
-	err := Init(context.Background(), "ox-daemon-test", "http://192.0.2.1:4318", nil)
+	err := Init(context.Background(), "ox-daemon-test", refusingCollector(t), nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { Shutdown(context.Background()); resetGlobals() })
 
@@ -62,12 +62,8 @@ func TestNewDaemonTracer_WithInit(t *testing.T) {
 // a new trace ID (no parent relationship).
 // Failure prevented: all daemon tasks sharing one trace, defeating per-task visibility.
 func TestDaemonTracer_StartTask_IndependentTraces(t *testing.T) {
-	if testing.Short() {
-		t.Skip("exporter shutdown waits for an unreachable endpoint")
-	}
-
 	resetGlobals()
-	err := Init(context.Background(), "ox-daemon-test", "http://192.0.2.1:4318", nil)
+	err := Init(context.Background(), "ox-daemon-test", refusingCollector(t), nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { Shutdown(context.Background()); resetGlobals() })
 
@@ -92,12 +88,8 @@ func TestDaemonTracer_StartTask_IndependentTraces(t *testing.T) {
 // TestDaemonTracer_StartSubtask_ChildOfTask verifies subtask shares parent trace ID.
 // Failure prevented: subtask spans disconnected from parent task trace.
 func TestDaemonTracer_StartSubtask_ChildOfTask(t *testing.T) {
-	if testing.Short() {
-		t.Skip("exporter shutdown waits for an unreachable endpoint")
-	}
-
 	resetGlobals()
-	err := Init(context.Background(), "ox-daemon-test", "http://192.0.2.1:4318", nil)
+	err := Init(context.Background(), "ox-daemon-test", refusingCollector(t), nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { Shutdown(context.Background()); resetGlobals() })
 
@@ -122,12 +114,8 @@ func TestDaemonTracer_StartSubtask_ChildOfTask(t *testing.T) {
 // TestDaemonTracer_StartTask_WithAttrs verifies attributes are accepted without error.
 // Failure prevented: panic or ignored attributes on task spans.
 func TestDaemonTracer_StartTask_WithAttrs(t *testing.T) {
-	if testing.Short() {
-		t.Skip("exporter shutdown waits for an unreachable endpoint")
-	}
-
 	resetGlobals()
-	err := Init(context.Background(), "ox-daemon-test", "http://192.0.2.1:4318", nil)
+	err := Init(context.Background(), "ox-daemon-test", refusingCollector(t), nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { Shutdown(context.Background()); resetGlobals() })
 
@@ -149,7 +137,7 @@ func TestDaemonTracer_StartTask_WithAttrs(t *testing.T) {
 // Failure prevented: daemon can't set client.id, client.class, etc.
 func TestInit_ExtraAttrs(t *testing.T) {
 	resetGlobals()
-	err := Init(context.Background(), "ox-daemon-test", "http://192.0.2.1:4318", nil,
+	err := Init(context.Background(), "ox-daemon-test", refusingCollector(t), nil,
 		attribute.String("client.id", "test-id"),
 		attribute.String("client.class", "daemon"),
 	)
