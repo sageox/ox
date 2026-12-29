@@ -299,6 +299,11 @@ func TestDaemon_Stop_NotRunning(t *testing.T) {
 }
 
 func TestDaemon_Start_AlreadyRunning(t *testing.T) {
+	// Isolate XDG runtime dir so restart-loop timestamps left by earlier
+	// daemon tests do not trigger the 5s restart-loop throttle before d.running is checked.
+	t.Setenv("OX_XDG_ENABLE", "1")
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+
 	d := New(nil, nil)
 	d.running = true
 

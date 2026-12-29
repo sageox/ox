@@ -43,7 +43,6 @@ func newBackoffScheduler(t *testing.T, cloneURL string) (s *SyncScheduler, teamI
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	isolateCredentialsWithDir(t)
 	s = newTestScheduler(setupProjectWithConfig(t, ""))
 	logs = &lockedBuffer{}
 	s.logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -124,8 +123,9 @@ func TestShortDuration(t *testing.T) {
 // another clone holding the lock, so the clone was retried every sync cycle
 // (~70s apart, 150+ times in one live daemon log) with no failure recorded.
 func TestTeamContextClone_BudgetTimeoutIsFailureNotLockBusy(t *testing.T) {
-	setCloneBudgets(t, time.Nanosecond, time.Minute)
+	t.Parallel()
 	s, _, teamPath, _, _ := newBackoffScheduler(t, unreachableTeamCloneURL)
+	setCloneBudgets(s, time.Nanosecond, time.Minute)
 
 	_, err := s.Checkout(CheckoutPayload{CloneURL: unreachableTeamCloneURL, RepoPath: teamPath, RepoType: "team-context"}, nil)
 
@@ -139,8 +139,9 @@ func TestTeamContextClone_BudgetTimeoutIsFailureNotLockBusy(t *testing.T) {
 // TestCloneInBackground_TeamContextBudgetTimeoutBacksOff verifies the timed-out
 // clone is recorded as a failure that waits its backoff window.
 func TestCloneInBackground_TeamContextBudgetTimeoutBacksOff(t *testing.T) {
-	setCloneBudgets(t, time.Nanosecond, time.Minute)
+	t.Parallel()
 	s, teamID, teamPath, clock, _ := newBackoffScheduler(t, unreachableTeamCloneURL)
+	setCloneBudgets(s, time.Nanosecond, time.Minute)
 
 	require.True(t, s.addClone())
 	s.cloneInBackground(context.Background(), unreachableTeamCloneURL, teamPath, "team-context", teamID)
@@ -156,8 +157,9 @@ func TestCloneInBackground_TeamContextBudgetTimeoutBacksOff(t *testing.T) {
 // Failure prevented: the trigger started a fresh clone (and a git process) on
 // every sync cycle for a team context whose clone kept timing out.
 func TestTriggerMissingClones_TeamContextBackoffWindow(t *testing.T) {
-	setCloneBudgets(t, time.Nanosecond, time.Minute)
+	t.Parallel()
 	s, teamID, _, clock, logs := newBackoffScheduler(t, unreachableTeamCloneURL)
+	setCloneBudgets(s, time.Nanosecond, time.Minute)
 	clonesStarted := func() int { return strings.Count(logs.String(), "background clone starting") }
 	deferrals := func() int { return strings.Count(logs.String(), "team context clone backoff") }
 
@@ -195,16 +197,17 @@ func TestTeamContextClone_SuccessResetsBackoff(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real team context clone")
 	}
+	t.Parallel()
 	teamURL := serveTeamContext(t)
-	setCloneBudgets(t, time.Nanosecond, time.Minute)
 	s, teamID, teamPath, clock, _ := newBackoffScheduler(t, teamURL)
+	setCloneBudgets(s, time.Nanosecond, time.Minute)
 
 	triggerAndWait(s)
 	attempts, _ := s.workspaceRegistry.GetCloneRetryInfo(teamID)
 	require.Equal(t, 1, attempts)
 
 	// the network is back: a normal budget, and the window has passed
-	setCloneBudgets(t, time.Minute, time.Minute)
+	setCloneBudgets(s, time.Minute, time.Minute)
 	clock.Advance(time.Minute + time.Second)
 	triggerAndWait(s)
 
@@ -218,6 +221,7 @@ func TestTeamContextClone_SuccessResetsBackoff(t *testing.T) {
 // contention keeps its old behavior: another process cloning the same path is
 // not this team context's failure.
 func TestCloneInBackground_TeamContextLockBusyStillDoesNotBackOff(t *testing.T) {
+	t.Parallel()
 	s, teamID, teamPath, _, _ := newBackoffScheduler(t, unreachableTeamCloneURL)
 
 	holding := make(chan struct{})

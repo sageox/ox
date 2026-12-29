@@ -40,6 +40,7 @@ import (
 // An unreadable .git/index fails identically forever. It must reach the user,
 // and it must NOT wear the false-alarm shape #962 removed.
 func TestPullManagedRepo_UnreadableIndexIsVisibleAndNotAConflict(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git index states")
 	}
@@ -78,6 +79,7 @@ func TestPullManagedRepo_UnreadableIndexIsVisibleAndNotAConflict(t *testing.T) {
 // the three-cycle reproduction — a single cycle would not have caught a fix that
 // only reports the first failure.
 func TestPullManagedRepo_CorruptIndexNeverLooksLikeSuccess(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git index states")
 	}
@@ -110,6 +112,7 @@ func TestPullManagedRepo_CorruptIndexNeverLooksLikeSuccess(t *testing.T) {
 // must still reach the user as a confirm-gated merge conflict. Without this, the
 // #962 fix would suppress real conflicts too.
 func TestPullManagedRepo_GenuineUnmergedIndexStillMintsConflictIssue(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git index states")
 	}
@@ -140,6 +143,7 @@ func TestPullManagedRepo_GenuineUnmergedIndexStillMintsConflictIssue(t *testing.
 // shape produced when a conflict is resolved between the failing probe and the
 // confirmation.
 func TestClassifyAutostashFailure(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git index states")
 	}
@@ -261,6 +265,7 @@ func TestClassifyAutostashFailure(t *testing.T) {
 // HasUnmergedEntries is the single source of fact classifyAutostashFailure
 // branches on, so its three outcomes are pinned directly.
 func TestReprobeIndexConflicts(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: real git index states")
 	}

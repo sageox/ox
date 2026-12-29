@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sageox/ox/internal/gitserver"
 	"github.com/sageox/ox/internal/secretguard/secretguardtest"
@@ -68,9 +69,12 @@ func TestMain(m *testing.M) {
 	prevForceFile := gitserver.TestSetForceFileStorage(true)
 	prevAllowFile := gitserver.TestAllowFileTransport
 	gitserver.TestAllowFileTransport = true
+	prevReprobeDelay := reprobeRetryDelay
+	reprobeRetryDelay = 10 * time.Millisecond
 
 	code := testguard.RunWithDataSandbox(m)
 
+	reprobeRetryDelay = prevReprobeDelay
 	gitserver.TestSetConfigDirOverride(prevConfigDir)
 	gitserver.TestSetForceFileStorage(prevForceFile)
 	gitserver.TestAllowFileTransport = prevAllowFile

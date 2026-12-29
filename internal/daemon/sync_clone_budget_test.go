@@ -186,17 +186,14 @@ func requireNoClone(t *testing.T, ledgerPath string) {
 	require.Empty(t, leftovers, "a failed clone must not leave its partial download behind")
 }
 
-// setCloneBudgets shrinks the clone budgets for one test: fixed is the
+// setCloneBudgets shrinks the clone budgets for one scheduler: fixed is the
 // team-context budget, the fixed 60s both clones used to have; backstop is the
 // Ledger's own wall-clock limit. Progress is sampled often enough to see
 // a download that only lasts a few seconds.
-func setCloneBudgets(t *testing.T, fixed, backstop time.Duration) {
-	t.Helper()
-	prevFixed, prevBackstop, prevInterval := teamContextCloneTimeout, ledgerCloneTimeout, cloneProgressInterval
-	teamContextCloneTimeout, ledgerCloneTimeout, cloneProgressInterval = fixed, backstop, 50*time.Millisecond
-	t.Cleanup(func() {
-		teamContextCloneTimeout, ledgerCloneTimeout, cloneProgressInterval = prevFixed, prevBackstop, prevInterval
-	})
+func setCloneBudgets(s *SyncScheduler, fixed, backstop time.Duration) {
+	s.teamContextCloneTimeoutOverride = fixed
+	s.ledgerCloneTimeoutOverride = backstop
+	s.cloneProgressIntervalOverride = 50 * time.Millisecond
 }
 
 // shortStallWindow makes curl give up on a dead link after seconds instead of
@@ -222,14 +219,14 @@ func TestLedgerClone_ProgressingDownloadOutlivesFixedCloneBudget(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real paced Git clone")
 	}
-	setCloneBudgets(t, 250*time.Millisecond, 2*time.Minute)
+	t.Parallel()
+	const fixedBudget = 250 * time.Millisecond
 	srv := servePacedLedger(t, ledgerFixtureBytes, outlivePace, 0)
 	s, ledgerPath := newCloneLifecycleScheduler(t, srv.URL)
+	setCloneBudgets(s, fixedBudget, 2*time.Minute)
 	var logs lockedBuffer
 	s.logger = slog.New(slog.NewTextHandler(&logs, nil))
-	prevLogEvery := cloneProgressLogEvery
-	cloneProgressLogEvery = 50 * time.Millisecond
-	t.Cleanup(func() { cloneProgressLogEvery = prevLogEvery })
+	s.cloneProgressLogEveryOverride = 50 * time.Millisecond
 
 	start := time.Now()
 	result, err := checkoutLedger(s, srv.URL, ledgerPath)
@@ -238,7 +235,7 @@ func TestLedgerClone_ProgressingDownloadOutlivesFixedCloneBudget(t *testing.T) {
 	require.NoError(t, err, "a Ledger clone that is still downloading must not be killed")
 	require.Contains(t, logs.String(), "checkout: clone in progress", "a long first clone must show progress in the daemon log")
 	require.True(t, result.Cloned)
-	require.Greater(t, elapsed, teamContextCloneTimeout,
+	require.Greater(t, elapsed, fixedBudget,
 		"the download finished inside the fixed budget, so this run proved nothing; slow the pace")
 	size, err := exec.Command("git", "-C", ledgerPath, "cat-file", "-s", "HEAD:sessions/history.bin").Output()
 	require.NoError(t, err, "the Ledger's history must have arrived in full")
@@ -255,11 +252,11 @@ func TestLedgerClone_StalledDownloadIsStillAborted(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real paced Git clone")
 	}
-	setCloneBudgets(t, 60*time.Second, time.Minute)
 	shortStallWindow(t, 1)
-	// the pack stops after 96 KiB and the connection stays open
-	srv := servePacedLedger(t, ledgerFixtureBytes, 1<<20, 96<<10)
+	// the pack stops after 40 KiB (past streamingMark) and the connection stays open
+	srv := servePacedLedger(t, ledgerFixtureBytes, 1<<20, 40<<10)
 	s, ledgerPath := newCloneLifecycleScheduler(t, srv.URL)
+	setCloneBudgets(s, 60*time.Second, time.Minute)
 
 	start := time.Now()
 	_, err := checkoutLedger(s, srv.URL, ledgerPath)
@@ -283,9 +280,10 @@ func TestLedgerClone_BackstopKillIsReportedAsTimeout(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real paced Git clone")
 	}
-	setCloneBudgets(t, 60*time.Second, 800*time.Millisecond)
+	t.Parallel()
 	srv := servePacedLedger(t, ledgerFixtureBytes, 200<<10, 0)
 	s, ledgerPath := newCloneLifecycleScheduler(t, srv.URL)
+	setCloneBudgets(s, 60*time.Second, 800*time.Millisecond)
 
 	_, err := checkoutLedger(s, srv.URL, ledgerPath)
 
@@ -314,9 +312,10 @@ func TestLedgerClone_DaemonShutdownStopsDownload(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real paced Git clone")
 	}
-	setCloneBudgets(t, 60*time.Second, 2*time.Minute)
+	t.Parallel()
 	srv := servePacedLedger(t, ledgerFixtureBytes, ledgerPace, 0)
 	s, ledgerPath := newCloneLifecycleScheduler(t, srv.URL)
+	setCloneBudgets(s, 60*time.Second, 2*time.Minute)
 	daemonCtx, daemonCancel := context.WithCancel(context.Background())
 	t.Cleanup(daemonCancel)
 	s.ctx = daemonCtx
@@ -351,15 +350,14 @@ func TestTeamContextClone_ProgressingCheckoutOutlivesOldFixedBudget(t *testing.T
 	if testing.Short() {
 		t.Skip("short: real paced Git clone")
 	}
+	t.Parallel()
 	const oldFixedBudget = 250 * time.Millisecond
-	prev := teamContextCloneTimeout
-	t.Cleanup(func() { teamContextCloneTimeout = prev })
-	require.GreaterOrEqual(t, prev, time.Hour, "the team-context budget must be a backstop, not a fixed limit")
-	teamContextCloneTimeout = 2 * time.Minute
+	require.GreaterOrEqual(t, teamContextCloneTimeout, time.Hour, "the team-context budget must be a backstop, not a fixed limit")
 
 	// agents/ is always in a team context's sparse set, so phase 2 fetches it
 	srv := servePacedRepo(t, "agents/history.bin", ledgerFixtureBytes, outlivePace, 0)
 	s, _ := newCloneLifecycleScheduler(t, srv.URL)
+	s.teamContextCloneTimeoutOverride = 2 * time.Minute
 	teamPath := filepath.Join(t.TempDir(), "team")
 
 	start := time.Now()
@@ -385,15 +383,13 @@ func TestTeamContextClone_StalledCheckoutIsStillAborted(t *testing.T) {
 		t.Skip("short: real paced Git clone")
 	}
 	const backstop = 3 * time.Minute
-	prev := teamContextCloneTimeout
-	t.Cleanup(func() { teamContextCloneTimeout = prev })
-	teamContextCloneTimeout = backstop
 	shortStallWindow(t, 1)
 
 	// phase 1 fetches no blobs outside .sageox/; the phase-2 blob stops after
 	// 40 KiB (past streamingMark) and the connection stays open
 	srv := servePacedRepo(t, "agents/history.bin", ledgerFixtureBytes, 1<<20, 40<<10)
 	s, _ := newCloneLifecycleScheduler(t, srv.URL)
+	s.teamContextCloneTimeoutOverride = backstop
 	teamPath := filepath.Join(t.TempDir(), "team")
 
 	start := time.Now()

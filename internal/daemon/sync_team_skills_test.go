@@ -110,6 +110,7 @@ func TestTeamArtifactsTouched(t *testing.T) {
 }
 
 func TestTeamConvergence_RetriesPendingLockContentionWithoutNewCommit(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	runTeamGit(t, project, "init", "-q")
 	runTeamGit(t, project, "remote", "add", "origin", "https://github.com/acme/api.git")
@@ -175,6 +176,7 @@ func TestTeamConvergence_RetriesPendingLockContentionWithoutNewCommit(t *testing
 }
 
 func TestTeamConvergence_DoesNotRetrySettledOrExhaustedWorkWithoutAChange(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		status   teamconverge.PendingStatus
@@ -231,6 +233,7 @@ func TestTeamConvergence_DoesNotRetrySettledOrExhaustedWorkWithoutAChange(t *tes
 // exclude — two halves of the same "exactly once" contract disagreeing about
 // who "this repository" is.
 func TestReconcileTeamSkills_RuleRepoFilterUsesCanonicalOriginNotDirectoryName(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	runTeamGit(t, project, "init", "-q")
 	// Deliberately no origin remote: repotools.RepoSlug's directory-name

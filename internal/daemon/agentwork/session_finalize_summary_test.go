@@ -418,6 +418,7 @@ func TestProcessResult_UnparsableJSON(t *testing.T) {
 }
 
 func TestProcessResult_WithRealGitRepo(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone operations")
 	}
@@ -427,7 +428,7 @@ func TestProcessResult_WithRealGitRepo(t *testing.T) {
 	rawPath := filepath.Join(sessionDir, "raw.jsonl")
 
 	handler := NewSessionFinalizeHandler(slog.Default())
-	enableLocalFinalizeLFS(t, handler, ledgerPath)
+	enableParallelLocalFinalizeLFS(t, handler, ledgerPath)
 	// skipGit=false — exercises real upload, pointer preparation, and commit
 
 	llmOutput := `{"title":"Git Test","summary":"Testing git commit path.","key_actions":["tested git"],"outcome":"success","topics_found":["git"],"quality_score":0.9}`
@@ -1031,6 +1032,7 @@ func TestProcessResult_ExtractsMetadataFromHeader(t *testing.T) {
 // The test would fail if the pipeline called WriteSessionMeta (with fileRefs)
 // instead of WriteSessionMetaOnly followed by a post-push WritePointerFiles.
 func TestProcessResult_ContentFilesNotPointers_AfterFinalization(t *testing.T) {
+	t.Parallel()
 	handler := NewSessionFinalizeHandlerForTest(slog.Default()) // skipGit=true, skipLFS=true
 
 	sessionName := "2026-01-15T12-00-testuser-OxPTR1"

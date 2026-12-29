@@ -55,6 +55,7 @@ func assertConnectionStringRedaction(t *testing.T, input, want string) {
 // Failure prevented: a log line that quotes JSON is not valid JSON itself, so its
 // "\/" is never decoded and the password reaches the recording.
 func TestConnectionString_EscapedSchemeSlashes(t *testing.T) {
+	t.Parallel()
 	for _, scheme := range []string{"postgres", "postgresql", "POSTGRES", "mongodb", "mongodb+srv", "mysql", "redis", "amqp", "mssql"} {
 		for _, slashes := range []string{`\/\/`, `\//`, `/\/`, `\\\/\\\/`} {
 			t.Run(scheme+slashes, func(t *testing.T) {
@@ -69,6 +70,7 @@ func TestConnectionString_EscapedSchemeSlashes(t *testing.T) {
 // Failure prevented: an "@" inside a password ends the match early, so the rest
 // of the password is saved after the marker.
 func TestConnectionString_AtSignThenSpaceInPassword(t *testing.T) {
+	t.Parallel()
 	for name, input := range map[string]string{
 		"path":              `postgres://app:pa@ss zqpass@db.example.com/prod`,
 		"port":              `postgres://app:pa@ss zqpass@db:5432`,
@@ -92,6 +94,7 @@ func TestConnectionString_AtSignThenSpaceInPassword(t *testing.T) {
 // Failure prevented: treating a space as part of the password swallows the rest
 // of an ordinary log line after a URL.
 func TestConnectionString_KeepsTextAfterURL(t *testing.T) {
+	t.Parallel()
 	for name, tt := range map[string][2]string{
 		"email later in the line":                {`postgres://app:zqpass@db/prod failed; owner person@test.sageox.ai`, connMarker + ` failed; owner person@test.sageox.ai`},
 		"scp target":                             {`postgres://app:zqpass@db/prod copied to deploy@host:/backup`, connMarker + ` copied to deploy@host:/backup`},
@@ -119,6 +122,7 @@ func TestConnectionString_KeepsTextAfterURL(t *testing.T) {
 // Failure prevented: a match that runs into a later quoted secret hides that
 // secret from its own rule and leaves its second word behind.
 func TestConnectionString_LaterQuotedSecretStaysRedacted(t *testing.T) {
+	t.Parallel()
 	for _, scheme := range []string{`postgres://`, `postgres:\/\/`} {
 		for _, tail := range []string{
 			` PASSWORD="first@host/x zqsecond"`,
@@ -140,6 +144,7 @@ func TestConnectionString_LaterQuotedSecretStaysRedacted(t *testing.T) {
 // Failure prevented: one long word after a URL is erased to its end, however
 // long the line is, or erased further each time a saved line is redacted again.
 func TestConnectionString_TailIsBounded(t *testing.T) {
+	t.Parallel()
 	r := NewRedactor()
 	rest := strings.Repeat("é", 2048)
 	out, _ := r.RedactPrompt(`postgres://app:pa@ss zqpass@db/` + rest)
@@ -155,6 +160,7 @@ func TestConnectionString_TailIsBounded(t *testing.T) {
 
 // Failure prevented: reading on after each URL makes a line of many URLs hang.
 func TestConnectionString_LongLineStaysFast(t *testing.T) {
+	t.Parallel()
 	r := NewRedactor()
 	var distinct strings.Builder
 	for i := range 1000 {

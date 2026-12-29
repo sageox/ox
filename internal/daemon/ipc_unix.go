@@ -7,9 +7,14 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 )
+
+// umaskMu serializes the process-wide umask change in listen so concurrent
+// callers (such as parallel IPC tests) cannot restore umask out of order.
+var umaskMu sync.Mutex
 
 // listen creates a Unix socket listener with owner-only permissions.
 //
@@ -71,9 +76,11 @@ func listen(path string) (net.Listener, error) {
 	_ = os.Remove(tmp)
 
 	// set restrictive umask before creating socket (mode 0600)
+	umaskMu.Lock()
 	oldMask := syscall.Umask(0077)
 	listener, err := net.Listen("unix", tmp)
 	syscall.Umask(oldMask)
+	umaskMu.Unlock()
 	if err != nil {
 		return nil, err
 	}

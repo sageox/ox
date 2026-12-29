@@ -13,6 +13,7 @@ import (
 )
 
 func TestSquashUnpushed_RequiresUpstream(t *testing.T) {
+	t.Parallel()
 	repo := t.TempDir()
 	run(t, repo, "git", "init", "--quiet", "-b", "main")
 	run(t, repo, "git", "config", "user.email", "test@test.local")
@@ -107,6 +108,7 @@ func TestSquashUnpushed_ReportsGitFailuresAndKeepsHead(t *testing.T) {
 // delta ("git cat-file: signal: terminated"), rolled the squash back, and left
 // the Ledger wedged. The budget must grow with the delta and stay bounded.
 func TestSquashBudget_ScalesWithDeltaSize(t *testing.T) {
+	t.Parallel()
 	assert.Equal(t, 30*time.Second, squashBudget(0), "floor for an empty delta")
 	assert.Equal(t, 30*time.Second+100*50*time.Millisecond, squashBudget(100))
 	assert.Greater(t, squashBudget(6282), 5*time.Minute, "the measured delta gets minutes, not seconds")

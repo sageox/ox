@@ -17,6 +17,7 @@ import (
 // held in variables. Constructor ownership does not depend on a filename or
 // variable name: every session JSON encoder belongs inside RawWriter.
 func TestSessionRedactionArchitecture(t *testing.T) {
+	t.Parallel()
 	_, here, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("cannot locate session sources")
@@ -54,6 +55,7 @@ func TestSessionRedactionArchitecture(t *testing.T) {
 // the two recording packages. Publication still validates exact bytes: static
 // syntax checks are defense in depth, not a general Go data-flow proof.
 func TestSessionRedactionArchitectureRawFileSinks(t *testing.T) {
+	t.Parallel()
 	_, here, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("cannot locate source tree")
@@ -221,6 +223,7 @@ func sessionRawFileSinkViolations(name string, body []byte) ([]string, error) {
 }
 
 func TestSessionRedactionArchitectureRejectsMarshalFileSinkBypass(t *testing.T) {
+	t.Parallel()
 	unsafe := map[string]string{
 		"marshal_write":    `package fixture; import "encoding/json"; import "os"; import "path/filepath"; func write(dir string, entry any){destination:=filepath.Join(dir,"raw.jsonl"); body,_:=json.Marshal(entry); os.WriteFile(destination,body,0600)}`,
 		"renamed_imports":  `package fixture; import disk "os"; import paths "path/filepath"; func write(dir string){destination:=paths.Join(dir,"raw.jsonl"); alias:=destination; disk.Create(alias)}`,
@@ -309,6 +312,7 @@ func sessionJSONEncoderViolations(name string, body []byte) ([]string, error) {
 // These intentionally unsafe source snippets never execute. The AST guard must
 // catch imports and constructor aliases even when no raw.jsonl literal exists.
 func TestSessionRedactionArchitectureRejectsIndirectEncoders(t *testing.T) {
+	t.Parallel()
 	for name, body := range map[string]string{
 		"variable_path":     `package fixture; import "encoding/json"; import "os"; func write(destination string){f,_:=os.Create(destination); json.NewEncoder(f).Encode("entry")}`,
 		"renamed_import":    `package fixture; import wire "encoding/json"; func write(dst any){wire.NewEncoder(dst)}`,

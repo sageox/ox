@@ -18,6 +18,7 @@ import (
 // plans on origin/main and none locally. Every local plan read path
 // (`ox plan list/view/render/backfill-titles`) depends on this entry.
 func TestConfigureSparseCheckout_IncludesDataPlans(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 
 	if err := exec.Command("git", "init", tempDir).Run(); err != nil {
@@ -44,6 +45,7 @@ func TestConfigureSparseCheckout_IncludesDataPlans(t *testing.T) {
 // plan saved outside the window would vanish if plans were ever given the same
 // treatment. The cone must carry the bare parent directory, not a dated child.
 func TestConfigureSparseCheckout_DataPlansIsNotWindowed(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 
 	if err := exec.Command("git", "init", tempDir).Run(); err != nil {
@@ -79,6 +81,7 @@ func TestConfigureSparseCheckout_DataPlansIsNotWindowed(t *testing.T) {
 // dropped would lose agent dispositions the same way plans once went
 // write-only.
 func TestConfigureSparseCheckout_KeepsPlanReviewState(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 	git := func(args ...string) ([]byte, error) {
 		full := append([]string{"-C", tempDir, "-c", "user.name=test", "-c", "user.email=test@test.sageox.ai", "-c", "commit.gpgsign=false"}, args...)
@@ -158,6 +161,7 @@ func fileText(t *testing.T, path string) string {
 // target is touched. Failure prevented: a teammate's committed link
 // redirects ox's writes into the Ledger to a file outside it.
 func TestConfigureSparseCheckout_SymlinksCheckOutAsFiles(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git clone and pull")
 	}
