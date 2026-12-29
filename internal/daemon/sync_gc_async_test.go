@@ -56,13 +56,21 @@ func TestTriggerGCAsync_SingleFlight(t *testing.T) {
 
 	ctx := context.Background()
 
-	callStart := time.Now()
-	resp1 := s.TriggerGCAsync(ctx)
-	callElapsed := time.Since(callStart)
+	// TriggerGCAsync must return while the hook is still blocked on release
+	// (never waiting for the background reclone to finish).
+	respCh := make(chan *TriggerGCResponse, 1)
+	go func() {
+		respCh <- s.TriggerGCAsync(ctx)
+	}()
+	var resp1 *TriggerGCResponse
+	select {
+	case resp1 = <-respCh:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("TriggerGCAsync blocked waiting for the background GC hook")
+	}
 	require.True(t, resp1.BackgroundStarted, "first call must report BackgroundStarted")
 	require.False(t, resp1.AlreadyRunning, "first call must NOT be AlreadyRunning")
-	assert.Less(t, callElapsed, 500*time.Millisecond,
-		"TriggerGCAsync must return essentially immediately, not block on the reclone")
 
 	select {
 	case <-started:

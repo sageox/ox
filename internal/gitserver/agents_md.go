@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sync/atomic"
 	"time"
 
 	"github.com/sageox/ox/internal/endpoint"
@@ -16,9 +15,22 @@ import (
 	"github.com/sageox/ox/internal/version"
 )
 
-// agentsMDPushRetryBackoffNanos overrides gitutil.PushWithRetry's default
-// backoff in tests (0 = use gitutil default).
-var agentsMDPushRetryBackoffNanos atomic.Int64
+type agentsMDPushRetryBackoffCtxKey struct{}
+
+// withAgentsMDPushRetryBackoff returns a context that overrides
+// gitutil.PushWithRetry's default backoff for commitAndPushAgentsMD (tests only).
+func withAgentsMDPushRetryBackoff(ctx context.Context, d time.Duration) context.Context {
+	return context.WithValue(ctx, agentsMDPushRetryBackoffCtxKey{}, d)
+}
+
+func agentsMDPushRetryBackoff(ctx context.Context) time.Duration {
+	if ctx != nil {
+		if d, ok := ctx.Value(agentsMDPushRetryBackoffCtxKey{}).(time.Duration); ok && d > 0 {
+			return d
+		}
+	}
+	return 0
+}
 
 // AgentsMDOptions configures AGENTS.md generation.
 type AgentsMDOptions struct {
@@ -152,7 +164,7 @@ func commitAndPushAgentsMD(ctx context.Context, repoPath string) error {
 
 	// push with retry — team context history must never be rewritten
 	if err := gitutil.PushWithRetry(ctx, repoPath, gitutil.PushOpts{
-		RetryBackoff: time.Duration(agentsMDPushRetryBackoffNanos.Load()),
+		RetryBackoff: agentsMDPushRetryBackoff(ctx),
 		PrePush: func(repoPath string) error {
 			// derive endpoint from the remote URL itself rather than
 			// using endpoint.Get() which falls back to Default and could

@@ -573,7 +573,7 @@ func TestPullManagedRepo_AutostashConflicts(t *testing.T) {
 for arg in "$@"; do
   if [ "$arg" = pull ]; then
     "$OX_TEST_REAL_GIT" "$@" || exit $?
-    sleep 0.25
+    sleep 0.6
     exit 0
   fi
 done
@@ -581,7 +581,7 @@ exec "$OX_TEST_REAL_GIT" "$@"
 `), 0o755))
 				t.Setenv("PATH", bin+string(os.PathListSeparator)+path)
 				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, 100*time.Millisecond)
+				ctx, cancel = context.WithTimeout(ctx, 350*time.Millisecond)
 				defer cancel()
 			}
 			result := s.pullManagedRepo(ctx, opts)

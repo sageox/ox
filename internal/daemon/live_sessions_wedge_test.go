@@ -506,12 +506,14 @@ func TestLiveStreamWedge_DaemonSetupDoesNotWaitOnTheLedger(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real git Ledger and daemon workers")
 	}
+	require.Less(t, ledgerSymlinkStartupBound, startupBudget, "production symlink startup bound must fit within startupBudget")
 	for _, tc := range []struct {
-		name  string
-		wedge func(t *testing.T, ledgerDir string) (release func())
+		name          string
+		overrideBound bool
+		wedge         func(t *testing.T, ledgerDir string) (release func())
 	}{
-		{"a peer holds the Ledger repo lock", holdRepoLock},
-		{"git hangs in the Ledger", func(t *testing.T, _ string) func() { return installWedgedGit(t, "hang").Release }},
+		{"a peer holds the Ledger repo lock", false, holdRepoLock},
+		{"git hangs in the Ledger", true, func(t *testing.T, _ string) func() { return installWedgedGit(t, "hang").Release }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := sandboxLiveHome(t)
@@ -523,7 +525,9 @@ func TestLiveStreamWedge_DaemonSetupDoesNotWaitOnTheLedger(t *testing.T) {
 			cfg.LedgerPath = ledgerDir
 			cfg.VersionCheckInterval, cfg.GitHubSyncInterval = 0, 0
 			d := New(cfg, discardLogger())
-			d.ledgerSymlinkStartupBoundOverride = 100 * time.Millisecond
+			if tc.overrideBound {
+				d.ledgerSymlinkStartupBoundOverride = 100 * time.Millisecond
+			}
 			d.ctx, d.cancel = context.WithCancel(context.Background())
 			started := false
 			// registered after every Setenv, so it runs first: no daemon
@@ -628,7 +632,9 @@ func TestLiveStreamWedge_SetupRefusesASymlinkedWhisperCache(t *testing.T) {
 			cfg.ProjectRoot = root
 			cfg.LedgerPath = ledgerDir
 			d := New(cfg, slog.New(slog.NewTextHandler(logs, nil)))
-			d.ledgerSymlinkStartupBoundOverride = 100 * time.Millisecond
+			if tc.hang {
+				d.ledgerSymlinkStartupBoundOverride = 100 * time.Millisecond
+			}
 			d.ctx, d.cancel = context.WithCancel(context.Background())
 			t.Cleanup(func() {
 				d.cancel()
@@ -638,6 +644,15 @@ func TestLiveStreamWedge_SetupRefusesASymlinkedWhisperCache(t *testing.T) {
 				d.releaseGlobalSyncLease()
 			})
 			runWithin(t, startupBudget, release, "daemon setup", func() { d.initComponents() })
+
+			fi, statErr := os.Lstat(link)
+			if tc.hang {
+				require.NoError(t, statErr, "hanging git must leave symlink intact so setup refusal catches it")
+				require.NotZero(t, fi.Mode()&os.ModeSymlink)
+			} else {
+				require.True(t, os.IsNotExist(statErr) || fi.Mode()&os.ModeSymlink == 0,
+					"non-hanging git must neutralize the symlink (err=%v, mode=%v)", statErr, fi)
+			}
 
 			opened, err := os.ReadDir(outside)
 			require.NoError(t, err)

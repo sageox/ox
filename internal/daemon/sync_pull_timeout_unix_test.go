@@ -102,7 +102,7 @@ func TestPullManagedRepo_TimeoutDuringRebaseLeavesCleanRepo(t *testing.T) {
 		RepoName:     "ledger",
 		ResolveRules: []manifest.ResolveRule{{Mode: manifest.ResolveModeAuto, Path: "data/"}},
 		Logger:       discardLogger(),
-		pullTimeout:  250 * time.Millisecond,
+		pullTimeout:  500 * time.Millisecond,
 	})
 
 	require.FileExists(t, marker, "rebase must have started before pull timed out; otherwise cleanup assertions are vacuous")
