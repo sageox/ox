@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -26,11 +25,7 @@ func TestDaemon_DeadAgentQuiescesCaptureBeforeFinalizing(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: builds the Codex adapter")
 	}
-	binaryPath := filepath.Join(t.TempDir(), "ox-adapter-codex")
-	build := exec.Command("go", "build", "-o", binaryPath, "./cmd/ox-adapter-codex")
-	build.Dir = supFindRepoRoot(t)
-	out, err := build.CombinedOutput()
-	require.NoError(t, err, "build Codex adapter: %s", out)
+	binaryPath := cachedCodexAdapterBinary(t)
 	adapter, err := adapters.NewExternalAdapter(binaryPath)
 	require.NoError(t, err)
 	adapters.Register(adapter)
@@ -76,6 +71,7 @@ func TestDaemon_DeadAgentQuiescesCaptureBeforeFinalizing(t *testing.T) {
 	}, nil, ledgerPath, projectRoot)
 	d.sessionFinalizeHandler = agentwork.NewSessionFinalizeHandlerForTest(d.logger)
 	d.sessionWatcher = agentwork.NewSessionWatcherManager(d.logger)
+	d.sessionWatcher.SetPollIntervalForTest(20 * time.Millisecond)
 	t.Cleanup(d.sessionWatcher.StopAll)
 	require.NoError(t, d.sessionWatcher.StartWatch(filepath.Base(state.SessionPath), source, "codex", ledgerPath, state.SessionPath))
 	recPath := filepath.Join(state.SessionPath, ".recording.json")

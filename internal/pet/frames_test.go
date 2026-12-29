@@ -241,6 +241,11 @@ func checkFramesFiles(t *testing.T, render func() (*Frames, error)) {
 	assert.Less(t, len(files[framesFile]), 64<<10, "the index holds timing and sizes only")
 	index := string(files[framesFile])
 	pngs, hiresPNGs, hiresBytes := 0, map[string]int{}, 0
+	type pngCheck struct {
+		rel  string
+		data []byte
+	}
+	var pngChecks []pngCheck
 	for rel, data := range files {
 		switch {
 		case rel == framesFile:
@@ -251,8 +256,7 @@ func checkFramesFiles(t *testing.T, render func() (*Frames, error)) {
 			} else {
 				pngs++
 			}
-			_, err := png.Decode(bytes.NewReader(data))
-			assert.NoError(t, err, rel)
+			pngChecks = append(pngChecks, pngCheck{rel: rel, data: data})
 			// The desktop and VS Code surfaces draw each frame as an Svg
 			// element wrapping the PNG as a base64 data URI, and Claude Code
 			// caps an Svg source at 131,072 chars (SvgProps in the plugin
@@ -270,6 +274,14 @@ func checkFramesFiles(t *testing.T, render func() (*Frames, error)) {
 		default:
 			t.Errorf("unexpected generated file %s", rel)
 		}
+	}
+	decodeErrs := make([]error, len(pngChecks))
+	_ = parallelFor(len(pngChecks), func(i int) error {
+		_, decodeErrs[i] = png.Decode(bytes.NewReader(pngChecks[i].data))
+		return nil
+	})
+	for i, err := range decodeErrs {
+		assert.NoError(t, err, pngChecks[i].rel)
 	}
 	want := 0
 	for name, a := range frames.Animations {

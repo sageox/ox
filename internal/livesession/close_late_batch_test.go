@@ -21,7 +21,7 @@ func TestABatchCommittedWhileClosingReachesTheClosedStream(t *testing.T) {
 	e := newEnv(t)
 	e.spool(lines(0, 3))
 	e.srv.Hang(true)
-	if res, _ := livesession.Close(t.Context(), e.cfg, e.dir, "", 300*time.Millisecond); res.Status != livesession.StatusClosing {
+	if res, _ := livesession.Close(t.Context(), e.cfg, e.dir, "", 60*time.Millisecond); res.Status != livesession.StatusClosing {
 		t.Fatalf("precondition: close against a hung server left %s, want closing", res.Status)
 	}
 	e.srv.Hang(false)
@@ -50,7 +50,7 @@ func TestABatchSpooledDuringTheCloseRequestIsReported(t *testing.T) {
 	e.mustDrain()
 	var logs lockedBuffer
 	e.cfg.Logger = slog.New(slog.NewTextHandler(&logs, nil))
-	e.srv.Latency(2 * time.Second) // the close request is the only one left; hold it on the wire
+	e.srv.Latency(400 * time.Millisecond) // the close request is the only one left; hold it on the wire past spoolLockWait (200ms)
 
 	type closeResult struct {
 		res livesession.DrainResult

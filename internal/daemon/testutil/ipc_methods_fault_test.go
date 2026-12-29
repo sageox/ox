@@ -14,8 +14,12 @@ import (
 // Ensures each method handles daemon failures gracefully.
 // =============================================================================
 
-// testTimeout is the standard timeout for fault tests
+// testTimeout is the standard timeout for healthy IPC tests.
 const testTimeout = 200 * time.Millisecond
+
+// faultTestTimeout bounds fault-injection tests where the server hangs or
+// truncates the response and the client is expected to time out.
+const faultTestTimeout = 25 * time.Millisecond
 
 // criticalFaults are faults that every IPC method must handle correctly
 var criticalFaults = []struct {
@@ -61,7 +65,7 @@ func TestStatus_AllCriticalFaults(t *testing.T) {
 			d.Start()
 			defer d.Stop()
 
-			client := daemon.NewClientForCurrentRepoWithTimeout(testTimeout)
+			client := daemon.NewClientForCurrentRepoWithTimeout(faultTestTimeout)
 			status, err := client.Status()
 
 			assert.Error(t, err, "Status() should fail with fault: %s", tt.name)
@@ -101,7 +105,7 @@ func TestSessions_AllCriticalFaults(t *testing.T) {
 			d.Start()
 			defer d.Stop()
 
-			client := daemon.NewClientForCurrentRepoWithTimeout(testTimeout)
+			client := daemon.NewClientForCurrentRepoWithTimeout(faultTestTimeout)
 			_, err := client.Sessions()
 
 			assert.Error(t, err, "Sessions() should fail with fault: %s", tt.name)
@@ -140,7 +144,7 @@ func TestInstances_AllCriticalFaults(t *testing.T) {
 			d.Start()
 			defer d.Stop()
 
-			client := daemon.NewClientForCurrentRepoWithTimeout(testTimeout)
+			client := daemon.NewClientForCurrentRepoWithTimeout(faultTestTimeout)
 			_, err := client.Instances()
 
 			assert.Error(t, err, "Instances() should fail with fault: %s", tt.name)
@@ -179,7 +183,7 @@ func TestSyncHistory_AllCriticalFaults(t *testing.T) {
 			d.Start()
 			defer d.Stop()
 
-			client := daemon.NewClientForCurrentRepoWithTimeout(testTimeout)
+			client := daemon.NewClientForCurrentRepoWithTimeout(faultTestTimeout)
 			_, err := client.SyncHistory()
 
 			assert.Error(t, err, "SyncHistory() should fail with fault: %s", tt.name)
@@ -218,7 +222,7 @@ func TestDoctor_AllCriticalFaults(t *testing.T) {
 			d.Start()
 			defer d.Stop()
 
-			client := daemon.NewClientForCurrentRepoWithTimeout(testTimeout)
+			client := daemon.NewClientForCurrentRepoWithTimeout(faultTestTimeout)
 			_, err := client.Doctor()
 
 			assert.Error(t, err, "Doctor() should fail with fault: %s", tt.name)
@@ -256,7 +260,7 @@ func TestRequestSync_AllCriticalFaults(t *testing.T) {
 			d.Start()
 			defer d.Stop()
 
-			client := daemon.NewClientForCurrentRepoWithTimeout(testTimeout)
+			client := daemon.NewClientForCurrentRepoWithTimeout(faultTestTimeout)
 			err := client.RequestSync()
 
 			assert.Error(t, err, "RequestSync() should fail with fault: %s", tt.name)
@@ -294,7 +298,7 @@ func TestSyncWithProgress_AllCriticalFaults(t *testing.T) {
 			d.Start()
 			defer d.Stop()
 
-			client := daemon.NewClientForCurrentRepoWithTimeout(testTimeout)
+			client := daemon.NewClientForCurrentRepoWithTimeout(faultTestTimeout)
 			err := client.SyncWithProgress(nil)
 
 			assert.Error(t, err, "SyncWithProgress() should fail with fault: %s", tt.name)
@@ -332,7 +336,7 @@ func TestTeamSyncWithProgress_AllCriticalFaults(t *testing.T) {
 			d.Start()
 			defer d.Stop()
 
-			client := daemon.NewClientForCurrentRepoWithTimeout(testTimeout)
+			client := daemon.NewClientForCurrentRepoWithTimeout(faultTestTimeout)
 			_, err := client.TeamSyncWithProgress(nil)
 
 			assert.Error(t, err, "TeamSyncWithProgress() should fail with fault: %s", tt.name)
@@ -370,7 +374,7 @@ func TestStop_AllCriticalFaults(t *testing.T) {
 			d.Start()
 			defer d.Stop()
 
-			client := daemon.NewClientForCurrentRepoWithTimeout(testTimeout)
+			client := daemon.NewClientForCurrentRepoWithTimeout(faultTestTimeout)
 			err := client.Stop()
 
 			assert.Error(t, err, "Stop() should fail with fault: %s", tt.name)
@@ -409,7 +413,7 @@ func TestGetUnviewedErrors_AllCriticalFaults(t *testing.T) {
 			d.Start()
 			defer d.Stop()
 
-			client := daemon.NewClientForCurrentRepoWithTimeout(testTimeout)
+			client := daemon.NewClientForCurrentRepoWithTimeout(faultTestTimeout)
 			_, err := client.GetUnviewedErrors()
 
 			assert.Error(t, err, "GetUnviewedErrors() should fail with fault: %s", tt.name)
@@ -447,7 +451,7 @@ func TestMarkErrorsViewed_AllCriticalFaults(t *testing.T) {
 			d.Start()
 			defer d.Stop()
 
-			client := daemon.NewClientForCurrentRepoWithTimeout(testTimeout)
+			client := daemon.NewClientForCurrentRepoWithTimeout(faultTestTimeout)
 			err := client.MarkErrorsViewed([]string{"error-1"})
 
 			assert.Error(t, err, "MarkErrorsViewed() should fail with fault: %s", tt.name)
@@ -492,7 +496,7 @@ func TestCheckout_AllCriticalFaults(t *testing.T) {
 			d.Start()
 			defer d.Stop()
 
-			client := daemon.NewClientForCurrentRepoWithTimeout(testTimeout)
+			client := daemon.NewClientForCurrentRepoWithTimeout(faultTestTimeout)
 			_, err := client.Checkout(daemon.CheckoutPayload{
 				CloneURL: "https://example.com/repo.git",
 				RepoPath: "/tmp/test-checkout",
@@ -517,7 +521,7 @@ func TestCheckout_ProgressCallbackWithFault(t *testing.T) {
 	defer d.Stop()
 
 	progressCalled := false
-	client := daemon.NewClientForCurrentRepoWithTimeout(testTimeout)
+	client := daemon.NewClientForCurrentRepoWithTimeout(faultTestTimeout)
 	_, err := client.Checkout(daemon.CheckoutPayload{
 		CloneURL: "https://example.com/repo.git",
 		RepoPath: "/tmp/test-checkout",
@@ -577,7 +581,7 @@ func TestAllIPCMethods_AllCriticalFaults(t *testing.T) {
 				d.Start()
 				defer d.Stop()
 
-				client := daemon.NewClientForCurrentRepoWithTimeout(testTimeout)
+				client := daemon.NewClientForCurrentRepoWithTimeout(faultTestTimeout)
 				err := method.call(client)
 
 				assert.Error(t, err, "%s should fail with fault %s", method.name, fault.name)

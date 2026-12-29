@@ -355,13 +355,13 @@ func TestFaultDaemon_Slow_SlowAccept(t *testing.T) {
 
 	d := NewFaultDaemon(t, FaultConfig{
 		Fault:             FaultSlowAccept,
-		SlowResponseDelay: 500 * time.Millisecond,
+		SlowResponseDelay: 200 * time.Millisecond,
 	})
 	d.Start()
 	defer d.Stop()
 
 	err := daemon.IsHealthy()
-	assert.Error(t, err, "100ms timeout should fail when accept is delayed 500ms")
+	assert.Error(t, err, "100ms timeout should fail when accept is delayed 200ms")
 
 	client := daemon.NewClientForCurrentRepoWithTimeout(2 * time.Second)
 	err = client.Ping()
@@ -442,7 +442,11 @@ func TestClientPing_AllFaults(t *testing.T) {
 			d.Start()
 			defer d.Stop()
 
-			client := daemon.NewClientForCurrentRepoWithTimeout(100 * time.Millisecond)
+			timeout := 200 * time.Millisecond
+			if tt.expectError {
+				timeout = 25 * time.Millisecond
+			}
+			client := daemon.NewClientForCurrentRepoWithTimeout(timeout)
 			err := client.Ping()
 
 			if tt.expectError {

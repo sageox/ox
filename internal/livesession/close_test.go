@@ -154,7 +154,7 @@ func TestCloseThatCannotTakeTheSessionStillRecordsTheRequest(t *testing.T) {
 	}
 	e := newEnv(t)
 	e.spool(lines(0, 4))
-	e.srv.Latency(1500 * time.Millisecond)
+	e.srv.Latency(250 * time.Millisecond)
 
 	drained := make(chan error, 1)
 	go func() { _, err := e.drain(); drained <- err }()
@@ -163,9 +163,9 @@ func TestCloseThatCannotTakeTheSessionStillRecordsTheRequest(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("the drain never reached the server")
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
-	if res, err := livesession.Close(t.Context(), e.cfg, e.dir, "", 200*time.Millisecond); err == nil || res.Done {
+	if res, err := livesession.Close(t.Context(), e.cfg, e.dir, "", 60*time.Millisecond); err == nil || res.Done {
 		t.Fatalf("close finished while a drain held the session: %+v %v", res, err)
 	}
 	if err := <-drained; err != nil {

@@ -129,6 +129,13 @@ func (m *SessionWatcherManager) SetHomeDirForTest(home string) {
 	m.home = home
 }
 
+// SetPollIntervalForTest overrides the watcher poll cadence for tests.
+func (m *SessionWatcherManager) SetPollIntervalForTest(d time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pollInterval = d
+}
+
 // StartWatch begins tailing a session file and writing entries to raw.jsonl.
 // Called directly from IPC handler (bypasses work queue for fast startup).
 // Idempotent: if already watching this session, returns nil.

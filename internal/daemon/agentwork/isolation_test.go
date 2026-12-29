@@ -229,7 +229,7 @@ func TestIsolationProbeTimeoutFailsClosed(t *testing.T) {
 		t.Skip("short: waits for subprocess probe timeout")
 	}
 	prior := codexProbeTimeout
-	codexProbeTimeout = 2 * time.Second
+	codexProbeTimeout = 100 * time.Millisecond
 	t.Cleanup(func() { codexProbeTimeout = prior })
 	const fullHelp = "--sandbox --ephemeral --color --config --ignore-user-config --ignore-rules --skip-git-repo-check --disable"
 	prompted := filepath.Join(t.TempDir(), "prompted")

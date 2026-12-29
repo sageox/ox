@@ -3,6 +3,7 @@ package store
 import (
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -35,13 +36,15 @@ func createTestOverlay(t *testing.T, id string, docs int) string {
 	mapping := bleve.NewIndexMapping()
 	idx, err := bleve.New(dir, mapping)
 	require.NoError(t, err)
+	batch := idx.NewBatch()
 	for i := 0; i < docs; i++ {
 		doc := map[string]interface{}{
 			"content":  fmt.Sprintf("overlay %s doc %d searchable content", id, i),
 			"filepath": fmt.Sprintf("file_%d.go", i),
 		}
-		require.NoError(t, idx.Index(fmt.Sprintf("dirty_%s_%d", id, i), doc))
+		require.NoError(t, batch.Index(fmt.Sprintf("dirty_%s_%d", id, i), doc))
 	}
+	require.NoError(t, idx.Batch(batch))
 	require.NoError(t, idx.Close())
 	return dir
 }
@@ -50,13 +53,23 @@ func createTestOverlay(t *testing.T, id string, docs int) string {
 // always have something to match against.
 func seedBaselineIndex(t *testing.T, s *Store, docs int) {
 	t.Helper()
+	batch := s.CodeIndex.NewBatch()
 	for i := 0; i < docs; i++ {
 		doc := map[string]interface{}{
 			"content":  fmt.Sprintf("baseline doc %d with searchable text", i),
 			"filepath": fmt.Sprintf("baseline_%d.go", i),
 		}
-		require.NoError(t, s.CodeIndex.Index(fmt.Sprintf("base_%d", i), doc))
+		require.NoError(t, batch.Index(fmt.Sprintf("base_%d", i), doc))
 	}
+	require.NoError(t, s.CodeIndex.Batch(batch))
+}
+
+func waitForSearches(t *testing.T, completed *atomic.Int64, minDelta int64) {
+	t.Helper()
+	target := completed.Load() + minDelta
+	require.Eventually(t, func() bool {
+		return completed.Load() >= target
+	}, 5*time.Second, time.Millisecond, "concurrent searches did not make progress")
 }
 
 // guardedSearchLoop snapshots CombinedCodeIndex under the mutex (mirroring
@@ -135,14 +148,14 @@ func TestConcurrentSearchDuringOverlayAttach(t *testing.T) {
 
 	// attach overlays one by one from the main goroutine
 	for i, p := range overlayPaths {
-		time.Sleep(100 * time.Millisecond)
+		waitForSearches(t, &completed, 5)
 		mu.Lock()
 		require.NoError(t, s.AttachDirtyIndexByID(fmt.Sprintf("ov_%d", i), p))
 		mu.Unlock()
 	}
 
 	// let searches run a bit after all overlays attached
-	time.Sleep(200 * time.Millisecond)
+	waitForSearches(t, &completed, 10)
 	close(done)
 
 	waitDone := make(chan struct{})
@@ -201,14 +214,14 @@ func TestConcurrentSearchDuringOverlayDetach(t *testing.T) {
 
 	// detach overlays one by one
 	for i := 0; i < 5; i++ {
-		time.Sleep(100 * time.Millisecond)
+		waitForSearches(t, &completed, 5)
 		mu.Lock()
 		s.DetachDirtyIndexByID(fmt.Sprintf("ov_%d", i))
 		mu.Unlock()
 	}
 
 	// let searches continue briefly after all detached
-	time.Sleep(200 * time.Millisecond)
+	waitForSearches(t, &completed, 10)
 	close(done)
 
 	waitDone := make(chan struct{})
@@ -277,12 +290,12 @@ func TestConcurrentSearchDuringAttachDetachCycle(t *testing.T) {
 			require.NoError(t, s.AttachDirtyIndexByID(fmt.Sprintf("ov_%d", i), p))
 			mu.Unlock()
 		}
-		time.Sleep(150 * time.Millisecond)
+		waitForSearches(t, &completed, 5)
 
 		mu.Lock()
 		s.DetachDirtyOverlay()
 		mu.Unlock()
-		time.Sleep(100 * time.Millisecond)
+		waitForSearches(t, &completed, 5)
 	}
 
 	close(done)
@@ -372,8 +385,8 @@ func TestConcurrentAttachDetach_NoRace(t *testing.T) {
 					}
 				}
 
-				// brief pause to interleave with other goroutines
-				time.Sleep(10 * time.Millisecond)
+				// yield to interleave with other goroutines
+				runtime.Gosched()
 
 				mu.Lock()
 				s.DetachDirtyIndexByID(id)
