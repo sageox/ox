@@ -221,7 +221,6 @@ func TestWatcher_BaselineNoFireOnPreexisting(t *testing.T) {
 // window produce a single callback.
 // Failure prevented: a burst of ledger writes fans out into N syncs.
 func TestWatcher_DebounceCoalesces(t *testing.T) {
-	t.Parallel()
 	dir := t.TempDir()
 	w := NewWatcherWithFS(dir, 60*time.Millisecond, time.Second, slogDiscard(), &RealFileSystem{})
 	var fired int32
@@ -245,7 +244,6 @@ func TestWatcher_DebounceCoalesces(t *testing.T) {
 // TestWatcher_Start_DetectsAndStops runs the full poll loop against a real
 // directory, then verifies clean shutdown on context cancel.
 func TestWatcher_Start_DetectsAndStops(t *testing.T) {
-	t.Parallel()
 	dir := t.TempDir()
 	w := NewWatcherWithFS(dir, 10*time.Millisecond, 10*time.Millisecond, slogDiscard(), &RealFileSystem{})
 

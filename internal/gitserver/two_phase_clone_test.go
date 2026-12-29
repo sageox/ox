@@ -102,7 +102,6 @@ func TestTwoPhaseClone_SymlinksAreFilesInBothPhases(t *testing.T) {
 // TestPhaseOneCloneArgs_FileTransportOverride verifies the test-only escape
 // hatch drops the file:// hardening so local bare-repo clones work in tests.
 func TestPhaseOneCloneArgs_FileTransportOverride(t *testing.T) {
-	t.Parallel()
 	TestAllowFileTransport = true
 	t.Cleanup(func() { TestAllowFileTransport = false })
 

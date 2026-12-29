@@ -388,7 +388,6 @@ func TestSessionWatcherManager_StartWatch_Idempotent(t *testing.T) {
 // An import can time out on the writer lock while the previous watcher is
 // still finishing an adapter read. Its restart must survive that overlap.
 func TestSessionWatcherManager_RestartDuringStop(t *testing.T) {
-	t.Parallel()
 	mgr := newTestWatcherManager(t)
 	dir := t.TempDir()
 	source := mgr.codexSessionPath(t, "restart.jsonl")

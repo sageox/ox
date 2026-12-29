@@ -162,7 +162,6 @@ func TestInstallCredentialHelper_LoopbackHTTPPushNeedsNoPrompt(t *testing.T) {
 // Failure prevented: the clone-time install skips loopback http (the original
 // bug) or installs a helper for a remote that must never receive credentials.
 func TestInstallCloneHelper_ScopeByCloneURL(t *testing.T) {
-	t.Parallel()
 	orig := DefaultHelperCommand()
 	t.Cleanup(func() { SetHelperCommand(orig) })
 	SetHelperCommand("!ox git-credential-helper")
