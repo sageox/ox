@@ -41,6 +41,12 @@ func (r *fakeHandleReader) append(text string) {
 	r.rows = append(r.rows, text)
 }
 
+func (r *fakeHandleReader) callCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls
+}
+
 func (r *fakeHandleReader) ReadFromOffset(_ string, offset int64) ([]adapters.RawEntry, int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -211,10 +217,13 @@ func TestPollSession_RestartDoesNotReplay(t *testing.T) {
 	stop()
 
 	// restart from what was persisted, writing into the same cache dir
+	callsBeforeRestart := reader.callCount()
 	rawPath2, _, stop2 := runPoll(t, reader, resumeFrom)
 	defer stop2()
 
-	time.Sleep(4 * 20 * time.Millisecond)
+	waitFor(t, "restarted poll to complete at least two reads", func() bool {
+		return reader.callCount() >= callsBeforeRestart+2
+	})
 	if n := countOccurrences(t, rawPath2, "alpha"); n != 0 {
 		t.Errorf("restart replayed %d already-recorded entries — the ledger would double-count them", n)
 	}
@@ -256,9 +265,16 @@ func TestPollSession_DoesNotAdvancePastEntriesTheLedgerNeverReceived(t *testing.
 	m.pollInterval = testHandlePollInterval
 	aw := &activeWatcher{sessionName: "s", adapterName: "opencode", sessionFile: "opencode:ses_x", cachePath: cache}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 4*testHandlePollInterval)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	m.pollSession(ctx, aw, reader, rw, 0)
+
+	if ctx.Err() != nil {
+		t.Fatalf("pollSession did not stop after write failure: %v", ctx.Err())
+	}
+	if calls := reader.callCount(); calls == 0 {
+		t.Fatal("pollSession exited before reading any entries")
+	}
 
 	if got := persistedOffset(t, recPath); got != 0 {
 		t.Errorf("cursor advanced to %d after the write failed — those entries are marked consumed and can never be recovered", got)
@@ -279,7 +295,11 @@ func TestPollSession_StopsOnAStalledCursor(t *testing.T) {
 	rawPath, recPath, stop := runPoll(t, reader, 0)
 	defer stop()
 
-	time.Sleep(4 * 20 * time.Millisecond)
+	waitFor(t, "stalled reader to be polled", func() bool {
+		return reader.callCount() >= 1
+	})
+	// Confirm a subsequent poll cycle does not keep re-reading or writing.
+	time.Sleep(3 * 20 * time.Millisecond)
 
 	if n := countOccurrences(t, rawPath, "only"); n != 0 {
 		t.Errorf("a stalled adapter wrote %d copies of its rows to raw.jsonl, want 0 — each poll would add another", n)

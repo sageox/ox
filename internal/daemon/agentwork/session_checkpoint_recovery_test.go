@@ -138,7 +138,7 @@ func TestCursorWatcher_RejectsNativeEntriesWithoutSourceProgress(t *testing.T) {
 func TestSessionWatcherRestart_RollsBackSealedUncheckpointedLaterBatch(t *testing.T) {
 	home, source, cachePath, _ := checkpointWatcherFixture(t, true)
 	meta := codexMeta(loadCheckpointState(t, cachePath).WorkspacePath)
-	require.NoError(t, os.WriteFile(source, []byte(meta+"first\nsecond\nthird\n"), 0600))
+	require.NoError(t, os.WriteFile(source, []byte(meta+"first\n"), 0600))
 
 	mgr := NewSessionWatcherManager(slog.Default())
 	mgr.SetHomeDirForTest(home)
@@ -153,6 +153,7 @@ func TestSessionWatcherRestart_RollsBackSealedUncheckpointedLaterBatch(t *testin
 	}, 5*time.Second, 10*time.Millisecond)
 	mgr.StopWatch(watcher)
 
+	require.NoError(t, os.WriteFile(source, []byte(meta+"first\nsecond\nthird\n"), 0600))
 	writeSealedUncheckpointedBatch(t, filepath.Join(cachePath, artifactRaw), firstOffset,
 		int64(len(meta+"first\nsecond\n")), []session.Entry{{Type: session.EntryTypeAssistant, Content: "second"}})
 	require.FileExists(t, filepath.Join(cachePath, artifactRaw)+".append.json")

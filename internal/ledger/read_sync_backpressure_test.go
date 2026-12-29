@@ -116,16 +116,16 @@ func TestReadSyncLFSRetryAfterIsBounded(t *testing.T) {
 	for _, tc := range []struct {
 		name, retryAfter string
 		budget           time.Duration // zero runs without a deadline
-		backoffMult      time.Duration
+		minWait          time.Duration // zero means readRequestBackoff
 	}{
 		// A day is clamped to the retry window, a thirtieth of what remains of
-		// a 3s budget once the checkout is ready (~100ms). Waiting longer than
-		// two backoffs shows the value was clamped, not discarded.
-		{"absurd delay is clamped to the retry window", "86400", 3 * time.Second, 2},
+		// a 6s budget once the checkout is ready (~200ms). Requiring >=100ms
+		// (20x the 5ms test backoff) proves the value was clamped, not discarded.
+		{"absurd delay is clamped to the retry window", "86400", 6 * time.Second, 100 * time.Millisecond},
 		// Without a deadline the window is a minute. Finishing well inside it
 		// shows neither value was read as a long wait.
-		{"malformed delay falls back to the backoff", "soon", 0, 1},
-		{"zero delay falls back to the backoff", "0", 0, 1},
+		{"malformed delay falls back to the backoff", "soon", 0, 0},
+		{"zero delay falls back to the backoff", "0", 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, attempts := newRefusingReadFixture(t, content, 1, http.StatusServiceUnavailable, tc.retryAfter)
@@ -141,7 +141,11 @@ func TestReadSyncLFSRetryAfterIsBounded(t *testing.T) {
 			require.True(t, result.Ready, "%+v", result)
 			gaps := attempts.gaps()
 			require.Len(t, gaps, 1)
-			require.GreaterOrEqual(t, gaps[0], tc.backoffMult*readRequestBackoff)
+			atLeast := tc.minWait
+			if atLeast == 0 {
+				atLeast = readRequestBackoff
+			}
+			require.GreaterOrEqual(t, gaps[0], atLeast)
 			require.Less(t, gaps[0], 10*time.Second)
 		})
 	}

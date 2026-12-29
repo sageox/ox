@@ -80,6 +80,7 @@ func startFakeProcess(t *testing.T, name, shellBody string) (int, <-chan struct{
 	defer readyWrite.Close()
 	child := exec.Command(fakeExe, "-c", shellBody, "daemon", "start", "--foreground")
 	child.ExtraFiles = []*os.File{readyWrite}
+	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	require.NoError(t, child.Start())
 	_ = readyWrite.Close()
 
@@ -89,6 +90,9 @@ func startFakeProcess(t *testing.T, name, shellBody string) (int, <-chan struct{
 		close(done)
 	}()
 	t.Cleanup(func() {
+		// Kill the whole process group so background helpers (e.g. sleep 60)
+		// never survive if the shell is terminated with SIGKILL.
+		_ = syscall.Kill(-child.Process.Pid, syscall.SIGKILL)
 		_ = child.Process.Kill()
 		<-done
 	})
