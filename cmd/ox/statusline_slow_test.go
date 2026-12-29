@@ -26,7 +26,7 @@ import (
 // Failure prevented: a colorless (or error-filled) status bar in production
 // while every in-process test passes.
 func TestStatuslineBinary_ColorReachesClaudeCode(t *testing.T) {
-	oxBin := testguard.BuildOxBinary(t, slowTestProjectRoot(t))
+	oxBin := cachedOxBinary(t)
 	f := newStatuslineFixture(t)
 	f.seed(t, oxactivity.Counts{Discussions: 3, Plans: 1, Murmurs: 1})
 

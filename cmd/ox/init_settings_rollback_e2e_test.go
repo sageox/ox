@@ -30,18 +30,11 @@ const (
 // buildAdapters builds real adapters into one directory and points ox at it.
 func buildAdapters(t *testing.T, names ...string) {
 	t.Helper()
-	dir := t.TempDir()
-	args := []string{"build", "-o", dir + string(filepath.Separator)}
 	for _, name := range names {
-		args = append(args, "./cmd/ox-adapter-"+name)
 		adapters.Unregister(name)
 		t.Cleanup(func() { adapters.Unregister(name) })
 	}
-	build := exec.Command("go", args...)
-	build.Dir = findModuleRoot(t)
-	out, err := build.CombinedOutput()
-	require.NoError(t, err, "%s", out)
-	t.Setenv("OX_ADAPTER_PATH", dir)
+	t.Setenv("OX_ADAPTER_PATH", cachedAdapterDir(t, names...))
 }
 
 func rejectRegistration(env *oxE2E, beforeReply func()) {

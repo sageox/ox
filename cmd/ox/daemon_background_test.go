@@ -88,7 +88,7 @@ func TestBackgroundDaemonSurvivesCommandCleanup(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: builds ox and starts real daemons")
 	}
-	oxBin := testguard.BuildOxBinary(t, filepath.Dir(filepath.Dir(packageDir)))
+	oxBin := cachedOxBinary(t)
 	for _, args := range [][]string{
 		{"daemon", "start"},
 		{"agent", "prime", "--agent", "codex", "--format", "json"},
@@ -167,7 +167,7 @@ func TestDaemonUpgradeRetainsProject(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: builds ox and exercises a real daemon re-exec")
 	}
-	oxBin := testguard.BuildOxBinary(t, filepath.Dir(filepath.Dir(packageDir)))
+	oxBin := cachedOxBinary(t)
 	runtimeDir, err := os.MkdirTemp("/tmp", "ox-upgrade-")
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, os.RemoveAll(runtimeDir)) })

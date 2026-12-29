@@ -26,7 +26,7 @@ import (
 // waits for input when --no-input is set. Exercise the compiled flag wiring too.
 func TestNoInputCLI(t *testing.T) {
 	skipIntegration(t)
-	oxBin := testguard.BuildOxBinary(t, repoPath("..", ".."))
+	oxBin := cachedOxBinary(t)
 
 	t.Run("logout", func(t *testing.T) {
 		for _, tt := range []struct {
@@ -569,7 +569,7 @@ func TestNoInputCLI(t *testing.T) {
 // modify a repository, start the daemon, or attempt an upgrade.
 func TestUnexpectedArgumentsCLI(t *testing.T) {
 	skipIntegration(t)
-	oxBin := testguard.BuildOxBinary(t, repoPath("..", ".."))
+	oxBin := cachedOxBinary(t)
 	for _, command := range []string{"init", "login", "logout", "uninstall", "sync", "upgrade", "doctor"} {
 		t.Run(command, func(t *testing.T) {
 			env := noInputCLIEnv(t)

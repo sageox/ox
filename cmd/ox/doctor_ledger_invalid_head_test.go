@@ -235,7 +235,7 @@ func TestInvalidHeadRepair_InterruptRestoresOriginal(t *testing.T) {
 		ExpiresAt: time.Now().Add(time.Hour),
 	}))
 	_, target := setupHealthyLedgerClone(t)
-	url := servePacedGitRepo(t, directFixtureBytes, directPace, 96<<10)
+	url := servePacedGitRepo(t, directFixtureBytes, directPace, directStallBytes)
 	runGitLedgerT(t, target, "remote", "set-url", "origin", url)
 	corruptHEADToInvalidRef(t, target)
 	// checkLedgerGitHealth finds the Ledger through the working directory's project
@@ -253,7 +253,14 @@ func TestInvalidHeadRepair_InterruptRestoresOriginal(t *testing.T) {
 		checks = checkLedgerGitHealth(ctx, doctorOptions{fix: true, fixSlugs: []string{CheckSlugLedgerInvalidHead}})
 	}()
 	t.Cleanup(func() { <-done })
-	waitForDownload(t, target, 64<<10)
+	require.Eventually(t, func() bool {
+		temps, _ := filepath.Glob(target + ".tmp-*")
+		var received int64
+		for _, tmp := range temps {
+			received += packDirSize(tmp)
+		}
+		return received >= directWaitBytes
+	}, 10*time.Second, 20*time.Millisecond, "the Ledger reclone never started downloading")
 	cancel()
 	select {
 	case <-done:

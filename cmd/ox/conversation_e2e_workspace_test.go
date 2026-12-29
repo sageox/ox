@@ -80,7 +80,8 @@ func setupConversationWorkspace(t *testing.T, now time.Time) *conversationE2E {
 	t.Helper()
 
 	projectRoot := findConversationProjectRoot(t)
-	oxBin := testguard.BuildOxBinary(t, projectRoot)
+	_ = projectRoot
+	oxBin := cachedOxBinary(t)
 
 	// Root tempdir split into labeled subdirs. Each subdir is created
 	// explicitly so the XDG reroute is never "auto-created by the first

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -174,13 +173,7 @@ func TestCursorUninstallAllCleansPartialHooks(t *testing.T) {
 
 func buildCursorSkillsAdapter(t *testing.T) string {
 	t.Helper()
-	repoRoot := findOxRepoRootForTest(t)
-	binary := filepath.Join(t.TempDir(), "cursor-adapter-real")
-	command := exec.Command("go", "build", "-o", binary, "./cmd/ox-adapter-cursor")
-	command.Dir = repoRoot
-	output, err := command.CombinedOutput()
-	require.NoError(t, err, "build Cursor adapter: %s", output)
-	return binary
+	return cachedAdapterBinary(t, "cursor")
 }
 
 func cursorSkillsRepo(t *testing.T) string {

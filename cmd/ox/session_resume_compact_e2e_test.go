@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -227,12 +226,7 @@ func claudeBucket(t *testing.T, dir string) string {
 
 func buildClaudeAdapterForTest(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
-	cmd := exec.Command("go", "build", "-o", filepath.Join(dir, "ox-adapter-claude-code"), "./cmd/ox-adapter-claude-code")
-	cmd.Dir = filepath.Join(packageDir, "..", "..")
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "build ox-adapter-claude-code: %s", out)
-	return dir
+	return cachedAdapterDir(t, "claude-code")
 }
 
 // record is one native line carrying the identity Claude stamps on every record.

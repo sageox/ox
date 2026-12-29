@@ -22,7 +22,7 @@ func TestMurmurFromPreInitWorktreeRoutesToOwnerDaemon(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: builds ox and starts a real daemon")
 	}
-	oxBin := testguard.BuildOxBinary(t, filepath.Dir(filepath.Dir(packageDir)))
+	oxBin := cachedOxBinary(t)
 	// Keep daemon socket paths within the Unix socket address limit.
 	runtimeDir, err := os.MkdirTemp("/tmp", "ox-murmur-")
 	require.NoError(t, err)

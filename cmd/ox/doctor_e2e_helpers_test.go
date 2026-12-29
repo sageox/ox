@@ -66,7 +66,8 @@ func buildOxBinary(t *testing.T) string {
 	cmdOxDir := filepath.Dir(thisFile)
 	projectRoot := filepath.Dir(filepath.Dir(cmdOxDir))
 
-	return testguard.BuildOxBinary(t, projectRoot)
+	_ = projectRoot
+	return cachedOxBinary(t)
 }
 
 // cloneTestRepo does a shallow clone of a public git repo and returns the path.

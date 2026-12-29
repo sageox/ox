@@ -12,7 +12,6 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -539,16 +538,8 @@ func TestImportE2E_ParallelCapturedMathBlitzFixture(t *testing.T) {
 	if testing.Short() {
 		t.Skip("captured-session import builds and runs real adapter executables")
 	}
-	adapterDir := t.TempDir()
 	for _, name := range []string{"claude-code", "codex"} {
-		binary := filepath.Join(adapterDir, "ox-adapter-"+name)
-		if runtime.GOOS == "windows" {
-			binary += ".exe"
-		}
-		build := exec.Command("go", "build", "-o", binary, "./cmd/ox-adapter-"+name)
-		build.Dir = repoPath("..", "..")
-		output, err := build.CombinedOutput()
-		require.NoError(t, err, "build %s: %s", name, output)
+		binary := cachedAdapterBinary(t, name)
 		adapter, err := adapters.NewExternalAdapter(binary)
 		require.NoError(t, err)
 		var prior adapters.Adapter

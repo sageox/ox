@@ -54,15 +54,21 @@ func startDoctorRepair(t *testing.T, root, ledgerURL, ledgerPath string) (wait f
 	return func() (checkResult, string) { <-done; return result, output }
 }
 
-// waitForDownload returns once at least bytes of the Ledger have arrived on
+// packDirSize returns the total bytes written under a clone's .git/objects/pack
+// directory, excluding Git's initial template files (e.g. hooks/*.sample).
+func packDirSize(repoDir string) int64 {
+	return dirSize(filepath.Join(repoDir, ".git", "objects", "pack"))
+}
+
+// waitForDownload returns once at least bytes of pack data have arrived on
 // disk, wherever the clone is writing them.
 func waitForDownload(t *testing.T, ledgerPath string, bytes int64) {
 	t.Helper()
 	require.Eventually(t, func() bool {
-		received := dirSize(ledgerPath)
+		received := packDirSize(ledgerPath)
 		temps, _ := filepath.Glob(ledgerPath + ".tmp-*")
 		for _, tmp := range temps {
-			received += dirSize(tmp)
+			received += packDirSize(tmp)
 		}
 		return received >= bytes
 	}, 10*time.Second, 20*time.Millisecond, "the Ledger clone never started downloading")
@@ -88,12 +94,12 @@ func TestDoctorFix_DirectLedgerCloneIsNoLedgerUntilComplete(t *testing.T) {
 		t.Skip("short: real paced Git clone")
 	}
 	setDirectCloneBudgets(t, 60*time.Second, 2*time.Minute)
-	ledgerURL := servePacedGitRepo(t, directFixtureBytes, directPace, 0)
+	ledgerURL, resume := serveGatedGitRepo(t, directFixtureBytes, directPace, directStallBytes)
 	root := setupDirectCloneProject(t, ledgerURL)
 	ledgerPath := filepath.Join(t.TempDir(), "ledger")
 
 	wait := startDoctorRepair(t, root, ledgerURL, ledgerPath)
-	waitForDownload(t, ledgerPath, 64<<10)
+	waitForDownload(t, ledgerPath, directWaitBytes)
 
 	require.NoDirExists(t, filepath.Join(ledgerPath, ".git"),
 		"a Ledger still downloading must not be where the Ledger belongs (%s)", halfCloneHead(ledgerPath))
@@ -101,6 +107,7 @@ func TestDoctorFix_DirectLedgerCloneIsNoLedgerUntilComplete(t *testing.T) {
 	seen, err := scheduler.Checkout(daemon.CheckoutPayload{CloneURL: ledgerURL, RepoPath: ledgerPath, RepoType: "ledger"}, nil)
 	require.NoError(t, err)
 	require.True(t, seen.InProgress, "a daemon starting mid-download must see the clone in progress, not a Ledger: %+v", seen)
+	resume()
 
 	result, output := wait()
 	require.True(t, result.passed && !result.warning, "%s / %s\n%s", result.message, result.detail, output)
@@ -131,12 +138,12 @@ func TestDoctorFix_DirectLedgerCloneKilledMidDownloadLeavesNoLedger(t *testing.T
 		t.Skip("needs pgrep to find the clone's git process")
 	}
 	setDirectCloneBudgets(t, 60*time.Second, 2*time.Minute)
-	ledgerURL := servePacedGitRepo(t, directFixtureBytes, directPace, 0)
+	ledgerURL := servePacedGitRepo(t, directFixtureBytes, directPace, directStallBytes)
 	root := setupDirectCloneProject(t, ledgerURL)
 	ledgerPath := filepath.Join(t.TempDir(), "ledger")
 
 	wait := startDoctorRepair(t, root, ledgerURL, ledgerPath)
-	waitForDownload(t, ledgerPath, 64<<10)
+	waitForDownload(t, ledgerPath, directWaitBytes)
 
 	out, err := exec.Command("pgrep", "-P", strconv.Itoa(os.Getpid()), "-f", "clone( --config [^ ]+)* --quiet").Output()
 	require.NoError(t, err, "the clone's git process must be running")

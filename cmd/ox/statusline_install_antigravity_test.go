@@ -6,7 +6,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -362,12 +361,7 @@ func buildAgyAdapter(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: builds the real Antigravity adapter")
 	}
-	dir := t.TempDir()
-	build := exec.Command("go", "build", "-o", filepath.Join(dir, "ox-adapter-antigravity"), "./cmd/ox-adapter-antigravity")
-	build.Dir = repoPath("..", "..")
-	out, err := build.CombinedOutput()
-	require.NoError(t, err, "%s", out)
-	t.Setenv("OX_ADAPTER_PATH", dir)
+	t.Setenv("OX_ADAPTER_PATH", cachedAdapterDir(t, "antigravity"))
 	adapters.Unregister("antigravity")
 }
 

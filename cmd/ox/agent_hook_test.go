@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -124,12 +123,7 @@ func buildCodexCaptureAdapter(t *testing.T) string {
 	if testing.Short() {
 		t.Skip("short: builds and invokes the real Codex adapter")
 	}
-	adapterBin := filepath.Join(t.TempDir(), "ox-adapter-codex")
-	build := exec.Command("go", "build", "-o", adapterBin, "./cmd/ox-adapter-codex")
-	build.Dir = findModuleRoot(t)
-	buildOutput, err := build.CombinedOutput()
-	require.NoError(t, err, "%s", buildOutput)
-	return adapterBin
+	return cachedAdapterBinary(t, "codex")
 }
 
 // Hook discovery must capture its own native conversation, including files created before prime.

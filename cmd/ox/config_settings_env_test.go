@@ -121,7 +121,7 @@ func TestConfigFileSelection(t *testing.T) {
 // path must fail before a command can fall back to changing the normal config.
 func TestConfigFileCLI(t *testing.T) {
 	skipIntegration(t)
-	oxBin := testguard.BuildOxBinary(t, repoPath("..", ".."))
+	oxBin := cachedOxBinary(t)
 
 	for _, tt := range []struct {
 		name      string

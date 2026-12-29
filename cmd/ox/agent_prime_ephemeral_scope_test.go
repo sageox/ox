@@ -63,12 +63,7 @@ func ephemeralContextBundle(t *testing.T) []byte {
 // cached process-wide, so an in-process call would read the test binary's answer.
 func buildOxForPrimeTest(t *testing.T) string {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "ox")
-	build := exec.Command("go", "build", "-o", bin, ".")
-	build.Dir = packageDir // TestMain moved the working directory into a sandbox
-	out, err := build.CombinedOutput()
-	require.NoError(t, err, "go build: %s", out)
-	return bin
+	return cachedOxBinary(t)
 }
 
 // runEphemeralPrime runs real `ox agent prime` the way a cloud session does: no

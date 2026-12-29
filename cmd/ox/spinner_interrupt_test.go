@@ -36,7 +36,7 @@ func TestSpinnerCLIInterrupt(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: builds the CLI and exercises terminal cancellation")
 	}
-	oxBin := testguard.BuildOxBinary(t, repoPath("..", ".."))
+	oxBin := cachedOxBinary(t)
 
 	t.Run("recap does not restart the interrupted read", func(t *testing.T) {
 		repo, ledger := newRecapCmdFixture(t)

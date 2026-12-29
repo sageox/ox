@@ -198,52 +198,19 @@ func TestImport_RetryRejectsUnsafeUnpublishedPushConfiguration(t *testing.T) {
 // An unreadable Git result is uncertainty, never evidence that publication is safe.
 // Each shim fails one actual inspection in an otherwise real import recovery.
 func TestImport_RetryRefusesUncertainRepositoryState(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		pattern    string
-		wantErr    string
-		occurrence int
-	}{
-		{"branch identity", "symbolic-ref --quiet HEAD", "cannot determine import publication", 1},
-		{"push remote", "for-each-ref --format=%(push:remotename) *", "cannot determine import publication remote", 1},
-		{"push tracking ref", "rev-parse --symbolic-full-name @{push}", "cannot determine import publication ref", 1},
-		{"push refspec configuration", "config --get-all remote.origin.push", "publication configuration", 1},
-		{"mirror configuration", "config --bool --get remote.origin.mirror", "publication configuration", 1},
-		{"push mode configuration", "config --get push.default", "publication configuration", 1},
-		{"remote transport", "remote get-url --all origin", "cannot determine import publication URL", 1},
-		{"fork point", "merge-base --fork-point *", "safe import retry history", 1},
-		{"outgoing ancestry", "rev-list --parents --max-count=2 *", "safe import retry history", 1},
-		{"commit ownership", "diff --name-only --no-renames -z *", "inspect import commit", 1},
-		{"committed file mode", "ls-tree --format=%(objectmode) *", "inspect import commit file mode", 1},
-		{"Git clean content", "hash-object --stdin *", "compare import content using Git", 1},
-		{"saved file tree", "ls-tree -z HEAD *", "inspect import Git state", 1},
-		{"saved file blob", "show HEAD:data/docs/*", "read import Git blob", 1},
-		{"committed metadata comparison", "hash-object --stdin --path=data/docs/*/metadata.json", "compare import content using Git", 1},
-		{"staged metadata comparison", "hash-object --stdin --path=data/docs/*/metadata.json", "compare import content using Git", 2},
-		{"staged file tree", "ls-files --stage -z -- *", "inspect import Git state", 1},
-		{"staged file blob", "show :data/docs/*", "read import Git blob", 1},
-		{"remote document tree", "ls-tree -z refs/remotes/origin/*", "cannot determine import publication", 1},
-		{"fork point document tree", "ls-tree -z FORK -- *data/docs/*", "safe import retry history", 1},
-		{"parent attributes tree", "ls-tree -z * -- :(literal).gitattributes", "inspect import Git state", 1},
-		{"committed attributes tree", "ls-tree -z * -- :(literal).gitattributes", "inspect import Git state", 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f, tcPath := pendingValidationImport(t)
-			realGit, err := exec.LookPath("git")
-			require.NoError(t, err)
-			realGit, err = filepath.Abs(realGit)
-			require.NoError(t, err)
-			binDir := t.TempDir()
-			marker := filepath.Join(binDir, "failed-inspection")
-			t.Setenv("TEST_VALIDATION_REAL_GIT", realGit)
-			t.Setenv("TEST_VALIDATION_REPO", tcPath)
-			t.Setenv("TEST_VALIDATION_MARKER", marker)
-			fork := runGit(t, tcPath, "merge-base", "--fork-point", "@{push}", "HEAD")
-			t.Setenv("TEST_VALIDATION_PATTERN", strings.ReplaceAll(tc.pattern, "FORK", fork))
-			t.Setenv("TEST_VALIDATION_OCCURRENCE", strconv.Itoa(tc.occurrence))
-			// Strip invocation options only while inspecting; the real git receives
-			// the original arguments. Exit 2 distinguishes failure from absent config.
-			script := `#!/bin/sh
+	// Every subtest asserts requireValidationRefusal (repository and files
+	// untouched), so all cases can share one pending-import fixture and git shim.
+	f, tcPath := pendingValidationImport(t)
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	realGit, err = filepath.Abs(realGit)
+	require.NoError(t, err)
+	fork := runGit(t, tcPath, "merge-base", "--fork-point", "@{push}", "HEAD")
+
+	binDir := t.TempDir()
+	// Strip invocation options only while inspecting; the real git receives
+	// the original arguments. Exit 2 distinguishes failure from absent config.
+	script := `#!/bin/sh
 set -eu
 should_fail() {
     repo=''
@@ -275,8 +242,45 @@ if [ ! -e "$TEST_VALIDATION_MARKER" ] && should_fail "$@"; then
 fi
 exec "$TEST_VALIDATION_REAL_GIT" "$@"
 `
-			require.NoError(t, os.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o755))
-			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o755))
+	t.Setenv("TEST_VALIDATION_REAL_GIT", realGit)
+	t.Setenv("TEST_VALIDATION_REPO", tcPath)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	for _, tc := range []struct {
+		name       string
+		pattern    string
+		wantErr    string
+		occurrence int
+	}{
+		{"branch identity", "symbolic-ref --quiet HEAD", "cannot determine import publication", 1},
+		{"push remote", "for-each-ref --format=%(push:remotename) *", "cannot determine import publication remote", 1},
+		{"push tracking ref", "rev-parse --symbolic-full-name @{push}", "cannot determine import publication ref", 1},
+		{"push refspec configuration", "config --get-all remote.origin.push", "publication configuration", 1},
+		{"mirror configuration", "config --bool --get remote.origin.mirror", "publication configuration", 1},
+		{"push mode configuration", "config --get push.default", "publication configuration", 1},
+		{"remote transport", "remote get-url --all origin", "cannot determine import publication URL", 1},
+		{"fork point", "merge-base --fork-point *", "safe import retry history", 1},
+		{"outgoing ancestry", "rev-list --parents --max-count=2 *", "safe import retry history", 1},
+		{"commit ownership", "diff --name-only --no-renames -z *", "inspect import commit", 1},
+		{"committed file mode", "ls-tree --format=%(objectmode) *", "inspect import commit file mode", 1},
+		{"Git clean content", "hash-object --stdin *", "compare import content using Git", 1},
+		{"saved file tree", "ls-tree -z HEAD *", "inspect import Git state", 1},
+		{"saved file blob", "show HEAD:data/docs/*", "read import Git blob", 1},
+		{"committed metadata comparison", "hash-object --stdin --path=data/docs/*/metadata.json", "compare import content using Git", 1},
+		{"staged metadata comparison", "hash-object --stdin --path=data/docs/*/metadata.json", "compare import content using Git", 2},
+		{"staged file tree", "ls-files --stage -z -- *", "inspect import Git state", 1},
+		{"staged file blob", "show :data/docs/*", "read import Git blob", 1},
+		{"remote document tree", "ls-tree -z refs/remotes/origin/*", "cannot determine import publication", 1},
+		{"fork point document tree", "ls-tree -z FORK -- *data/docs/*", "safe import retry history", 1},
+		{"parent attributes tree", "ls-tree -z * -- :(literal).gitattributes", "inspect import Git state", 1},
+		{"committed attributes tree", "ls-tree -z * -- :(literal).gitattributes", "inspect import Git state", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			marker := filepath.Join(t.TempDir(), "failed-inspection")
+			t.Setenv("TEST_VALIDATION_MARKER", marker)
+			t.Setenv("TEST_VALIDATION_PATTERN", strings.ReplaceAll(tc.pattern, "FORK", fork))
+			t.Setenv("TEST_VALIDATION_OCCURRENCE", strconv.Itoa(tc.occurrence))
 			requireValidationRefusal(t, f, tcPath, tc.wantErr)
 			require.FileExists(t, marker, "the real recovery must reach the failing inspection")
 		})
