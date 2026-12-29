@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,10 +32,10 @@ import (
 // paths end to end with the daemon down.
 
 const (
-	// directPace and directFixtureBytes make one fixture clone take ~1.25s.
-	directPace         = 64 << 10 // bytes per second
-	directFixtureBytes = 80 << 10
-	directStallBytes   = 24 << 10
+	// directPace and directFixtureBytes make one fixture clone take ~1.33s.
+	directPace         = 192 << 10 // bytes per second
+	directFixtureBytes = 256 << 10
+	directStallBytes   = 96 << 10
 	directWaitBytes    = 16 << 10
 	directChunk        = 4 << 10 // bytes the server sends between pauses
 )
@@ -44,6 +45,19 @@ const (
 // response stop after that many bytes and hold the connection open, the way a
 // dead link looks to curl, until the client hangs up.
 func servePacedGitRepo(t *testing.T, blobBytes, bytesPerSec, stallAfter int) string {
+	t.Helper()
+	url, _ := servePacedGitRepoWithGate(t, blobBytes, bytesPerSec, stallAfter, 0)
+	return url
+}
+
+// serveGatedGitRepo is like servePacedGitRepo, except after sending holdAfter
+// bytes the server pauses until resume is called, then streams the remainder.
+func serveGatedGitRepo(t *testing.T, blobBytes, bytesPerSec, holdAfter int) (string, func()) {
+	t.Helper()
+	return servePacedGitRepoWithGate(t, blobBytes, bytesPerSec, 0, holdAfter)
+}
+
+func servePacedGitRepoWithGate(t *testing.T, blobBytes, bytesPerSec, stallAfter, holdAfter int) (string, func()) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("CGI Git HTTP fixture requires Unix process semantics")
@@ -69,19 +83,27 @@ func servePacedGitRepo(t *testing.T, blobBytes, bytesPerSec, stallAfter int) str
 		Env:  []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1"},
 	}
 	release := make(chan struct{})
+	resumeCh := make(chan struct{})
+	var resumeOnce sync.Once
+	resume := func() { resumeOnce.Do(func() { close(resumeCh) }) }
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		backend.ServeHTTP(&pacedResponse{
 			ResponseWriter: w,
 			ctx:            r.Context(),
 			release:        release,
+			resume:         resumeCh,
 			pause:          time.Duration(directChunk) * time.Second / time.Duration(bytesPerSec),
 			stallAfter:     stallAfter,
+			holdAfter:      holdAfter,
 		}, r)
 	}))
-	// cleanups run last-in first-out: unblock stalled handlers, then close
+	// cleanups run last-in first-out: unblock stalled/held handlers, then close
 	t.Cleanup(server.Close)
-	t.Cleanup(func() { close(release) })
-	return server.URL + "/ledger.git"
+	t.Cleanup(func() {
+		resume()
+		close(release)
+	})
+	return server.URL + "/ledger.git", resume
 }
 
 // pacedResponse sends a response directChunk bytes at a time, pausing between
@@ -90,8 +112,11 @@ type pacedResponse struct {
 	http.ResponseWriter
 	ctx        context.Context
 	release    <-chan struct{}
+	resume     <-chan struct{}
 	pause      time.Duration
 	stallAfter int
+	holdAfter  int
+	held       bool
 	sent       int
 }
 
@@ -101,6 +126,9 @@ func (p *pacedResponse) Write(b []byte) (int, error) {
 		n := min(len(b), directChunk)
 		if p.stallAfter > 0 {
 			n = min(n, p.stallAfter-p.sent)
+		}
+		if p.holdAfter > 0 && !p.held {
+			n = min(n, p.holdAfter-p.sent)
 		}
 		if n > 0 {
 			m, err := p.ResponseWriter.Write(b[:n])
@@ -122,6 +150,14 @@ func (p *pacedResponse) Write(b []byte) (int, error) {
 				return written, p.ctx.Err()
 			case <-p.release:
 				return written, http.ErrHandlerTimeout
+			}
+		}
+		if p.holdAfter > 0 && !p.held && p.sent >= p.holdAfter {
+			p.held = true
+			select {
+			case <-p.ctx.Done():
+				return written, p.ctx.Err()
+			case <-p.resume:
 			}
 		}
 		select {

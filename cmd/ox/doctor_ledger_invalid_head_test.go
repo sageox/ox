@@ -257,7 +257,7 @@ func TestInvalidHeadRepair_InterruptRestoresOriginal(t *testing.T) {
 		temps, _ := filepath.Glob(target + ".tmp-*")
 		var received int64
 		for _, tmp := range temps {
-			received += dirSize(tmp)
+			received += packDirSize(tmp)
 		}
 		return received >= directWaitBytes
 	}, 10*time.Second, 20*time.Millisecond, "the Ledger reclone never started downloading")

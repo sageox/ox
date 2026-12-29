@@ -166,13 +166,21 @@ func TestDoctorFix_FirstLedgerCloneWaitsOnProgress(t *testing.T) {
 	for _, sc := range doctorCloneScenarios() {
 		t.Run(sc.name, func(t *testing.T) {
 			root := setupDoctorCloneProject(t, sc.checkout)
+			// Scale the 30s production progress throttle so the ~600ms download
+			// spans multiple throttle windows, catching both unthrottled spam
+			// and regressions toward a ~1s window.
+			prevEvery := checkoutProgressEvery
+			checkoutProgressEvery = 100 * time.Millisecond
+			t.Cleanup(func() { checkoutProgressEvery = prevEvery })
 			var result checkResult
 			output := captureStdoutForPlanCLI(t, func() { result = fixMissingRepos(t.Context(), root, &config.LocalConfig{}) })
 			requireDoctorCloneOutcome(t, sc, result, output)
 			if sc.wantOutput == "Downloading: 1.0 MB received" {
-				// the daemon reports every few seconds; doctor must not print
-				// a line for each report of a download lasting many minutes
-				assert.Equal(t, 1, strings.Count(output, "MB received"), "download progress must be throttled:\n%s", output)
+				// the daemon reports every 20ms (~30 reports in 600ms); doctor
+				// must throttle to ~1 line per 100ms window
+				lines := strings.Count(output, "MB received")
+				assert.GreaterOrEqual(t, lines, 2, "download progress should print across throttle windows:\n%s", output)
+				assert.LessOrEqual(t, lines, 10, "download progress must be throttled:\n%s", output)
 			}
 		})
 	}
