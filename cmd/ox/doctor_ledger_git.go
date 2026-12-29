@@ -1594,8 +1594,9 @@ func checkLedgerRejTracked(fix bool) checkResult {
 	}
 
 	// commit only the untrack and its ignore rule: a .rej inside a session whose
-	// other staged changes are held must still leave history
-	report, err := commitDoctorLedger(context.Background(), ledgerPath, "chore: untrack and ignore .rej patch-reject artifacts", "*.rej", ".gitignore")
+	// other staged changes are held must still leave history, and pathspecs
+	// restrict this commit strictly to conflict-artifact removals and .gitignore.
+	report, err := gitutil.CommitLedgerSnapshotHolding(context.Background(), ledgerPath, "chore: untrack and ignore .rej patch-reject artifacts", ledgerPointerVerifier(), "*.rej", ".gitignore")
 	if err != nil {
 		return FailedCheck(name, "commit failed after untracking",
 			fmt.Sprintf("git commit error: %s", strings.TrimSpace(err.Error())))

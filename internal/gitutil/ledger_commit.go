@@ -520,13 +520,28 @@ func CommitLedgerSnapshotHoldingWithPolicy(ctx context.Context, repoPath, messag
 		return report, err
 	}
 	units := map[string][]treeEntry{}
+	unitFiles := map[string]int{}
 	var order []string
 	for _, entry := range entries {
 		unit := ledgerUnit(entry.path)
-		if _, ok := units[unit]; !ok {
+		if _, ok := unitFiles[unit]; !ok {
 			order = append(order, unit)
 		}
 		units[unit] = append(units[unit], entry)
+		unitFiles[unit]++
+	}
+	if policy != nil && parent != "" {
+		deleted, err := deletedTreePaths(ctx, repoPath, parent, tree)
+		if err != nil {
+			return report, err
+		}
+		for _, p := range deleted {
+			unit := ledgerUnit(p)
+			if _, ok := unitFiles[unit]; !ok {
+				order = append(order, unit)
+			}
+			unitFiles[unit]++
+		}
 	}
 	report.Offered = len(order)
 
@@ -599,9 +614,9 @@ func CommitLedgerSnapshotHoldingWithPolicy(ctx context.Context, repoPath, messag
 		if !bad {
 			continue
 		}
-		report.Held = append(report.Held, HeldLedgerUnit{Unit: unit, Reason: reason, Files: len(units[unit])})
+		report.Held = append(report.Held, HeldLedgerUnit{Unit: unit, Reason: reason, Files: unitFiles[unit]})
 		heldPrefixes = append(heldPrefixes, unit)
-		slog.WarnContext(ctx, "ledger.commit.held", "unit", unit, "files", len(units[unit]), "reason", reason)
+		slog.WarnContext(ctx, "ledger.commit.held", "unit", unit, "files", unitFiles[unit], "reason", reason)
 	}
 	report.Included = report.Offered - len(report.Held)
 

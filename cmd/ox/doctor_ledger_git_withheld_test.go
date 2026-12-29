@@ -176,3 +176,51 @@ func TestTrackedRefusalMarkerDoesNotWithhold(t *testing.T) {
 	assert.False(t, isSessionWithheld(repo, name),
 		"a refusal marker in the git-tracked sessions/ tree must not withhold a session")
 }
+
+// TestCommitDoctorLedger_HoldsWithheldSessionDeletions: a held session whose
+// only staged change is a file deletion must not have that deletion committed
+// alongside unrelated Ledger edits.
+func TestCommitDoctorLedger_HoldsWithheldSessionDeletions(t *testing.T) {
+	skipIntegration(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	repo := t.TempDir()
+	mustRunGit(t, repo, "init", "--initial-branch=main")
+
+	name := "2026-11-10T07-00-del-OxCCCC"
+	sessionDir := filepath.Join(repo, "sessions", name)
+	require.NoError(t, os.MkdirAll(sessionDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(sessionDir, "summary.md"), []byte("summary\n"), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "data"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "data", "notes.md"), []byte("v1\n"), 0o644))
+	mustRunGit(t, repo, "add", ".")
+	mustRunGit(t, repo, "commit", "-m", "base")
+
+	cacheDir := filepath.Join(repo, ".sageox", "cache", "sessions", name)
+	require.NoError(t, os.MkdirAll(cacheDir, 0o755))
+	require.NoError(t, session.WriteHoldMarker(cacheDir, session.HoldManualPublishing, "test"))
+
+	// stage a deletion of the held session's summary alongside an unrelated edit
+	mustRunGit(t, repo, "rm", "sessions/"+name+"/summary.md")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "data", "notes.md"), []byte("v2\n"), 0o644))
+	mustRunGit(t, repo, "add", "data/notes.md")
+
+	report, err := commitDoctorLedger(context.Background(), repo, "fix: auto-commit ledger changes", allButPlansPathspec...)
+	require.NoError(t, err)
+	assert.True(t, report.Committed)
+	require.Len(t, report.Held, 1)
+	assert.Equal(t, "sessions/"+name, report.Held[0].Unit)
+	assert.Equal(t, 1, report.Held[0].Files)
+
+	committed, err := runIsolatedGit(t, repo, "show", "--name-only", "--format=", "HEAD")
+	require.NoError(t, err)
+	assert.Contains(t, committed, "data/notes.md")
+	assert.NotContains(t, committed, "sessions/"+name)
+
+	// summary.md must still exist in HEAD and remain staged for deletion
+	tracked, err := runIsolatedGit(t, repo, "ls-tree", "-r", "--name-only", "HEAD", "--", "sessions/"+name)
+	require.NoError(t, err)
+	assert.Contains(t, tracked, "sessions/"+name+"/summary.md")
+	staged, err := runIsolatedGit(t, repo, "diff", "--cached", "--name-only")
+	require.NoError(t, err)
+	assert.Equal(t, "sessions/"+name+"/summary.md", strings.TrimSpace(staged))
+}
