@@ -1163,13 +1163,135 @@ func isBenignJSDecl(text string, matchStart int, name, value string) bool {
 	return jsDeclPrefix.MatchString(text[lineStart:matchStart])
 }
 
+// quotedURLBefore matches, just before a name, the quote that opens a URL whose
+// last query parameter that name is: `"/signup?recovery_token="`. The URL holds
+// no space, quote or angle bracket, so the opener is this string's own.
+var quotedURLBefore = regexp.MustCompile(`(?:^|[\s>])("|'|&quot;|&#34;|&#39;)[^\s"'<>]*[?&]$`)
+
+// quotedURLEnd is what may follow the closing quote: the end of the line or a
+// closing tag. Anything else ("?token="abc, "?token=" + "abc") can join a value
+// to the URL, so it stays sensitive.
+var quotedURLEnd = regexp.MustCompile(`^(?:[ \t\r]*(?:\n|$)|</)`)
+
+// wrappedURLValue is the next text after that end, past whitespace, tags and
+// quotes, when it is one long run alone on its line or in its element, or one an
+// operator joins to the URL as a string. One that looksGenerated is a value.
+var wrappedURLValue = regexp.MustCompile(`^(?:\s|<[^<>]*>)*(?:(?:\+|\.|\|\||\\)[\s(]*(?:["'\x60]|&quot;|&#34;|&#39;)([^\s"'<>&\x60]{8,})|(?:\s|<[^<>]*>|["'\x60]|&quot;|&#34;|&#39;)*([^\s"'<>&\x60]{8,})(?:["'\x60]|&quot;|&#34;|&#39;)?[ \t\r]*(?:\n|<|$))`)
+
+// joinedURLString is the strings that operators join to the URL there, to the
+// last closing quote. That is code, so they are a value whatever they hold.
+var joinedURLString = regexp.MustCompile(`^(?:(?:\s|<[^<>]*>|\))*(?:\+|\.|\|\||\\)[\s(]*(?:` +
+	`"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|` +
+	`(?:&quot;|&#34;)(?:\\&(?:quot|#34);|[^&<\n]|&(?:amp|lt|gt|#39);)*(?:&quot;|&#34;)|` +
+	`&#39;(?:\\&#39;|[^&<\n]|&(?:amp|lt|gt|quot|#34);)*&#39;))+`)
+
+// harmlessAfterURL is the only text, past whitespace and tags, that shows the
+// parameter is empty: nothing, a sentence (a list item may quote its first
+// label, but not after "+", which joins strings), or one plain word, date or count alone. Code can join a value to the
+// URL in more ways than can be listed, so anything else keeps the whole match.
+var harmlessAfterURL = regexp.MustCompile(`^(?:\s|<[^<>]*>)*(?:$|` +
+	`(?:(?:[-*+]|[0-9]+[.)]|[^\x00-\x7F]+)[ \t]+)?(?:` +
+	`(?:[A-Za-z]+[,:]?|[0-9]+)[ \t]+(?:[A-Za-z][A-Za-z0-9_./-]+|a|I)(?:[\s,:;!?<]|$)|` +
+	`(?:Given|When|Then|And|But)[ \t]+["'&])|` +
+	`(?:[-*]|[0-9]+[.)])[ \t]+(?:["']|&quot;|&#34;|&#39;)[^\s"'<>&]+(?:["']|&quot;|&#34;|&#39;)[ \t]+(?:is|are|was|were|appears|opens|shows)\b|` +
+	`(?:[A-Za-z0-9.,:/-]+|[^\x00-\x7F]+)[ \t\r]*(?:\n|<|$))`)
+
+// assignmentAfterURL is another assignment there; when its name is sensitive it
+// is masked on its own.
+var assignmentAfterURL = regexp.MustCompile(`^(?:\s|<[^<>]*>)*([A-Za-z_][A-Za-z0-9_]*)=([^\s"'<>]*)`)
+
+var mixedCaseInside = regexp.MustCompile(`[a-z][A-Z]`)
+
+// looksGenerated reports a letter with a digit, or a capital inside a word: a
+// token, not a word, a date or a count.
+func looksGenerated(run string) bool {
+	return mixedCaseInside.MatchString(run) ||
+		strings.ContainsAny(run, "0123456789") && strings.ContainsAny(strings.ToLower(run), "abcdefghijklmnopqrstuvwxyz")
+}
+
+// wrappedURLLookahead bounds that search, so many such URLs cost linear time.
+const wrappedURLLookahead = 4096
+
+// quotedURLParam reads the quote at the start of rest when it only closes the
+// URL string opened before the name. It returns that quote's length, or 0, and
+// where a value joined or wrapped past the quote ends: 0 when the parameter is
+// empty, -1 when that is not clear.
+func quotedURLParam(before, rest string) (quote, end int) {
+	line := before[max(0, len(before)-proseLookback):]
+	if nl := strings.LastIndexByte(line, '\n'); nl >= 0 {
+		line = line[nl+1:]
+	} else if len(line) < len(before) {
+		line = "_" + line // a cut is not a line start, so "^" must not match there
+	}
+	m := quotedURLBefore.FindStringSubmatch(line)
+	if m == nil || !strings.HasPrefix(rest, m[1]) {
+		return 0, 0
+	}
+	quote = len(m[1])
+	after := rest[quote:]
+	if !quotedURLEnd.MatchString(after) {
+		return 0, 0
+	}
+	after = after[:min(len(after), wrappedURLLookahead)]
+	if harmlessAfterURL.MatchString(after) {
+		if v := wrappedURLValue.FindStringSubmatchIndex(after); v == nil || !looksGenerated(after[max(v[2], v[4]):max(v[3], v[5])]) {
+			return quote, 0
+		}
+	}
+	next := assignmentAfterURL.FindStringSubmatch(after)
+	assigned := next != nil && sensitiveName(next[1])
+	if assigned && next[2] != "" && unassigned(next[2]) {
+		return quote, 0 // NAME=${NAME} holds no value to mask
+	}
+	if v := joinedURLString.FindStringIndex(after); v != nil {
+		return quote, quote + v[1]
+	}
+	if v := wrappedURLValue.FindStringSubmatchIndex(after); v != nil {
+		return quote, quote + max(v[3], v[5])
+	}
+	if assigned {
+		return quote, 0
+	}
+	return quote, -1
+}
+
+// directEnvMatches finds the assignments in text, without the empty parameters
+// that end a quoted URL. Their closing quote looks like the start of a quoted
+// value that runs to the next quote, so the search resumes right after it, or
+// after the value wrapped past it: an assignment inside that span is still found.
+func directEnvMatches(text string) [][]int {
+	var matches [][]int
+	for at := 0; at < len(text); {
+		m := directEnv.FindStringSubmatchIndex(text[at:])
+		if m == nil {
+			break
+		}
+		for i := range m {
+			m[i] += at
+		}
+		if text[m[3]:m[4]] == "=" {
+			quote, end := quotedURLParam(text[:m[2]], text[m[4]:])
+			if quote > 0 && (end == 0 || !sensitiveName(text[m[2]:m[3]])) {
+				at = m[4] + quote
+				continue
+			}
+			if end > 0 {
+				m[1], m[5] = m[4]+end, m[4]+end
+			}
+		}
+		matches = append(matches, m)
+		at = m[1]
+	}
+	return matches
+}
+
 // redactDirectEnv masks NAME=value pairs. Such a pair lives inside one JSON
 // string, which the record pass has already scanned decoded. The raw record
 // line only adds escapes glued to the value (\" or \n after [REDACTED_SECRET]),
 // which would refuse at publication what capture accepted entry by entry.
 func redactDirectEnv(text string, found, values map[string]bool) string {
 	out := text
-	envMatches := directEnv.FindAllStringSubmatchIndex(out, -1)
+	envMatches := directEnvMatches(out)
 	for i := len(envMatches) - 1; i >= 0; i-- {
 		m := envMatches[i]
 		name, sep, value := out[m[2]:m[3]], out[m[3]:m[4]], out[m[4]:m[5]]
