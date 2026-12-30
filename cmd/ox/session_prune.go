@@ -116,7 +116,7 @@ func runSessionPrune(cmd *cobra.Command, _ []string) error {
 			dirs = append(dirs, loc.store.GetSessionPath(c.name))
 		}
 	}
-	rememberRemovedSessions(currentLedgerPath(), dirs...)
+	rememberPrunedSessions(dirs...)
 
 	removed := deletePruneCandidates(candidates)
 

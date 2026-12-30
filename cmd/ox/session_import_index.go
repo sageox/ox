@@ -699,6 +699,9 @@ func (idx *importIndex) classify(s nativeimport.Session, now time.Time) (importS
 		return stateRecordedLive, existing
 	}
 	if a, ok := idx.abortedMatch(s); ok {
+		if a.Deleted {
+			return stateAborted, "you deleted its recording on " + a.AbortedAt.Local().Format("2006-01-02")
+		}
 		if a.Removed {
 			return stateAborted, "you removed it from the Ledger on " + a.AbortedAt.Local().Format("2006-01-02")
 		}
@@ -714,23 +717,32 @@ func (idx *importIndex) classify(s nativeimport.Session, now time.Time) (importS
 // recordings, which an ox that kept no record still wrote into the
 // transcript. It runs after the checks that say what the Ledger already
 // holds, and matches the native ID alone, so an agent spelled differently by
-// another recording can never reopen a discarded session.
+// another recording can never reopen a discarded session. Of several matches the
+// strongest answers, so a later delete never weakens an abort.
 func (idx *importIndex) abortedMatch(s nativeimport.Session) (abortedSession, bool) {
-	if a, ok := idx.aborted.Sessions[s.NativeID]; ok {
-		return a, true
+	var match abortedSession
+	found := false
+	take := func(a abortedSession, ok bool) {
+		if ok && (!found || a.supersedes(match)) {
+			match, found = a, true
+		}
 	}
+	a, ok := idx.aborted.Sessions[s.NativeID]
+	take(a, ok)
 	for _, m := range s.Markers {
-		if a, ok := idx.aborted.Recordings[m.SessionID()]; ok && m.SessionID() != "" {
-			return a, true
+		if id := m.SessionID(); id != "" {
+			a, ok = idx.aborted.Recordings[id]
+			take(a, ok)
 		}
-		if a, ok := idx.aborted.Names[m.SessionName()]; ok && m.SessionName() != "" {
-			return a, true
+		if name := m.SessionName(); name != "" {
+			a, ok = idx.aborted.Names[name]
+			take(a, ok)
 		}
 	}
-	if a, ok := s.AbortedRecording(); ok {
-		return abortedSession{Recording: a.SessionName, AbortedAt: a.At}, true
+	if own, ok := s.AbortedRecording(); ok {
+		take(abortedSession{Recording: own.SessionName, AbortedAt: own.At}, true)
 	}
-	return abortedSession{}, false
+	return match, found
 }
 
 // markerMatch recognizes a recording made by an ox that did not store native

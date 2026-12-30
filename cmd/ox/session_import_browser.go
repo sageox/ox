@@ -41,6 +41,8 @@ type importBrowserRow struct {
 	State        string `json:"state"`
 	Reason       string `json:"reason,omitempty"`
 	Selected     bool   `json:"selected"`
+	// Removed rows stay selectable, but "Select all ready" leaves them out.
+	Removed bool `json:"removed,omitempty"`
 }
 
 type importBrowserList struct {
@@ -149,6 +151,9 @@ func newImportBrowser(host, token string, dest importDestination, cands []*impor
 		row := importBrowserRow{
 			NativeID: id, Agent: string(c.Session.Agent), Messages: c.Session.Messages(),
 			SizeBytes: c.Session.Size, State: string(c.State), Reason: importBrowserReason(c.State), Selected: c.Selected && c.State == stateReady,
+		}
+		if c.Removed && c.State == stateReady {
+			row.Removed, row.Reason = true, "You removed this session's recording. Tick it to upload it anyway."
 		}
 		if !c.Session.StartedAt.IsZero() {
 			row.StartedAt = c.Session.StartedAt.Format(time.RFC3339)

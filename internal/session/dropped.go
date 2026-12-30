@@ -12,8 +12,9 @@ import (
 )
 
 // Dropped sessions are native AI coworker sessions ox recorded and then removed
-// on purpose: below the quality threshold, or deleted by the coworker. The list
-// stays on this machine, so they are not later reported as never recorded.
+// on purpose: below the quality threshold, or pruned by the coworker. The list
+// stays on this machine, so they are not later reported as never recorded. A
+// coworker's delete is not listed here: the abort record holds it for good.
 
 type droppedSessions struct {
 	Sessions map[string]time.Time `json:"sessions"` // native session ID -> when it was dropped

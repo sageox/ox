@@ -1,3 +1,5 @@
+//go:build !short
+
 package main
 
 import (
@@ -105,4 +107,16 @@ func TestUnrecordedNoteGivesAWorktreeFixThatWorksThere(t *testing.T) {
 	cause, fix, _ := codexNote(t, worktree)
 	require.Equal(t, "hooks_untrusted", cause)
 	assert.Contains(t, fix, "main checkout")
+	// its own trust entry, if it has one, wins over the main checkout's
+	assert.Contains(t, fix, "marks this worktree untrusted")
+}
+
+// Failure prevented: ox telling a coworker to install hooks that are there,
+// because it could not read Codex's hooks file.
+func TestCodexHooksStateSaysUnknownWhenItCannotRead(t *testing.T) {
+	f := newCoverageFixture(t)
+	useRealCodexAdapter(t, f)
+	require.NoError(t, os.MkdirAll(filepath.Join(f.projectRoot, ".codex", "hooks.json"), 0o755))
+
+	assert.Equal(t, "unknown", codexHooksState(f.projectRoot))
 }

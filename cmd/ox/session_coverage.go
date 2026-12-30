@@ -19,7 +19,6 @@ import (
 	"github.com/sageox/ox/internal/paths"
 	"github.com/sageox/ox/internal/proc"
 	"github.com/sageox/ox/internal/selfexec"
-	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/codexpaths"
 	"github.com/sageox/ox/internal/session/nativeimport"
 	"github.com/sageox/ox/internal/telemetry"
@@ -228,13 +227,13 @@ func scanSessionCoverage(ctx context.Context, root string, now time.Time, settle
 		}
 		sessions, _ = classify(full)
 	}
-	dropped, verdicts := session.DroppedSessions(ledgerPath), loadImportVerdicts(ledgerPath)
+	removed, verdicts := removedSessions(ledgerPath, repoID), loadImportVerdicts(ledgerPath)
 	sessions = slices.DeleteFunc(sessions, func(c coverageSession) bool {
 		if c.recorded {
 			return false
 		}
-		// ox discarded or deleted its recording, and it has not continued since
-		if at, ok := dropped[c.native.NativeID]; ok && !c.native.LastActivity.After(at.Add(time.Minute)) {
+		// ox discarded or deleted its recording
+		if removedSince(removed, c.native) {
 			return true
 		}
 		// ox session import judged it not to be shared

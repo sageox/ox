@@ -77,7 +77,8 @@ func forLinkedWorktree(note *status.UnrecordedSessionsJSON) {
 		case "hooks_not_installed":
 			g.Command += " --user"
 		case "hooks_untrusted":
-			g.Fix = "Start Codex in the main checkout and, when it asks, trust the folder and the ox hooks."
+			g.Fix = "Start Codex in the main checkout and, when it asks, trust the folder and the ox hooks. " +
+				"If Codex's config.toml marks this worktree untrusted, remove that entry."
 		}
 	}
 }

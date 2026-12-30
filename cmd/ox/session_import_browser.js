@@ -25,6 +25,7 @@
   };
   const labels = { ready: 'Ready', ineligible: 'Unavailable', in_progress: 'In progress', already_imported: 'Already imported', recorded_live: 'Recorded by ox', needs_summarizer: 'Needs a summarizer', not_shared: 'Kept local', aborted: 'Aborted' };
   let observer, detailAbort, scanAbort;
+  const stateLabel = row => row.removed ? 'Recording removed' : labels[row.state] || 'Unavailable';
   const agentLabel = agent => agent === 'claude' ? 'Claude Code' : agent === 'codex' ? 'Codex' : agent;
   const dateLabel = value => value && !Number.isNaN(Date.parse(value)) ? new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(value)) : 'Date unavailable';
   const announce = message => { $('announcement').textContent = message; };
@@ -70,7 +71,7 @@
     check.addEventListener('change', () => { check.checked ? state.selected.add(id) : state.selected.delete(id); updateCount(); });
     const button = node('button'); button.type = 'button'; button.dataset.focus = id;
     const title = node('strong'); title.dataset.title = id;
-    button.append(title, node('small', '', `${agentLabel(row.agent)} · ${dateLabel(row.started_at)} · ${row.messages} messages`), node('small', 'state', `${labels[row.state] || 'Unavailable'} · ${id.slice(0, 8)}`));
+    button.append(title, node('small', '', `${agentLabel(row.agent)} · ${dateLabel(row.started_at)} · ${row.messages} messages`), node('small', 'state', `${stateLabel(row)} · ${id.slice(0, 8)}`));
     button.addEventListener('click', () => focus(id)); item.append(check, button);
     return { row, item, check, button, title, visible: false };
   }
@@ -136,8 +137,8 @@
   function renderDetail(preview) {
     const row = state.rows.find(r => r.native_id === preview.native_id);
     const fragment = document.createDocumentFragment();
-    fragment.append(node('span', 'badge', labels[row.state] || 'Unavailable'), node('h2', '', preview.opening_request || 'No opening request available'), node('div', 'meta', `${agentLabel(row.agent)} · ${dateLabel(row.started_at)} · ${row.messages} messages · ${row.native_id}`));
-    if (row.state !== 'ready') fragment.append(node('p', 'notice', row.reason || 'You can read this session. It is unavailable for import in this run.'));
+    fragment.append(node('span', 'badge', stateLabel(row)), node('h2', '', preview.opening_request || 'No opening request available'), node('div', 'meta', `${agentLabel(row.agent)} · ${dateLabel(row.started_at)} · ${row.messages} messages · ${row.native_id}`));
+    if (row.state !== 'ready' || row.removed) fragment.append(node('p', 'notice', row.reason || 'You can read this session. It is unavailable for import in this run.'));
     fragment.append(node('div', 'eyebrow', 'Conversation map · Human requests in order'));
     const map = node('div', 'prompt-map'); map.setAttribute('aria-label', 'Jump to a human request');
     const heading = node('h3', '', 'Opening request');
@@ -215,7 +216,7 @@
   }
   $('search').addEventListener('input', event => { state.query = event.target.value; scanOpenings(); });
   $('eligibility').addEventListener('change', event => { state.filter = event.target.value; renderList(); });
-  $('all').addEventListener('click', () => { state.rows.filter(row => row.state === 'ready').forEach(row => state.selected.add(row.native_id)); renderList(); updateCount(); });
+  $('all').addEventListener('click', () => { state.rows.filter(row => row.state === 'ready' && !row.removed).forEach(row => state.selected.add(row.native_id)); renderList(); updateCount(); });
   $('none').addEventListener('click', () => { state.selected.clear(); renderList(); updateCount(); });
   $('submit').addEventListener('click', () => finish(false)); $('cancel').addEventListener('click', () => finish(true));
   async function start() {

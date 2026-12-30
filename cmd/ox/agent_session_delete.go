@@ -133,7 +133,7 @@ func runAgentSessionDelete(inst *agentinstance.Instance, cmd *cobra.Command, arg
 	if localExists && store != nil {
 		dirs = append(dirs, store.GetSessionPath(sessionName))
 	}
-	rememberRemovedSessions(ledgerPath, dirs...)
+	rememberDeletedSessions(dirs...)
 
 	// delete from local cache
 	if localExists && store != nil {

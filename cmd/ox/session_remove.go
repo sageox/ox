@@ -102,7 +102,7 @@ func removeAllSessions(store *session.Store, force bool) error {
 	for i, t := range sessions {
 		dirs[i] = store.GetSessionPath(t.SessionName)
 	}
-	rememberRemovedSessions(currentLedgerPath(), dirs...)
+	rememberDeletedSessions(dirs...)
 
 	var removed int
 	for _, t := range sessions {
@@ -264,7 +264,7 @@ func removeSessionByPattern(store *session.Store, pattern string, force bool) er
 		}
 	}
 	// batchDeleteSessionsFromLedger remembers what it removes from the Ledger
-	rememberRemovedSessions(currentLedgerPath(), dirs...)
+	rememberDeletedSessions(dirs...)
 
 	// delete from local cache
 	var localRemoved int

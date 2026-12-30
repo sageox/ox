@@ -161,6 +161,9 @@ func (m *importReviewModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case "a", "x":
 			for _, c := range m.cands {
+				if msg.String() == "a" && c.Removed {
+					continue // a removed recording is picked one at a time
+				}
 				m.selected[c.Session.NativeID] = msg.String() == "a" && c.State == stateReady
 			}
 		case "pgdown", "ctrl+d":
@@ -387,7 +390,11 @@ func (m *importReviewModel) listView() string {
 		if c.Session.StartedAt.IsZero() {
 			date = "date unavailable"
 		}
-		metadata := fmt.Sprintf("      %s · %s · %s", date, c.Session.Agent, c.State)
+		state := string(c.State)
+		if c.Removed && c.State == stateReady {
+			state = "recording removed"
+		}
+		metadata := fmt.Sprintf("      %s · %s · %s", date, c.Session.Agent, state)
 		lines = append(lines, ansi.Truncate(sanitizeImportText(metadata), m.listWidth(), "…"))
 	}
 	for len(lines) < m.listHeight() {
@@ -423,6 +430,8 @@ func (m *importReviewModel) detailLines(width int) []string {
 	fmt.Fprintf(&b, "%s · %s\n", c.Session.Agent, sanitizeImportText(id))
 	if c.State != stateReady {
 		fmt.Fprintf(&b, "Skipped: %s\n", sanitizeImportText(c.Reason))
+	} else if c.Removed {
+		b.WriteString("Recording removed: space includes it.\n")
 	}
 	if c.Covered != "" {
 		fmt.Fprintf(&b, "Coverage: %s\n", sanitizeImportText(c.Covered))

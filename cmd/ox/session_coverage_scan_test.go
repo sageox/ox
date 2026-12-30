@@ -242,16 +242,6 @@ func TestStartSessionCoverageStartsNothingItShouldNot(t *testing.T) {
 	}
 }
 
-// Failure prevented: ox telling a coworker to install hooks that are there,
-// because it could not read Codex's hooks file.
-func TestCodexHooksStateSaysUnknownWhenItCannotRead(t *testing.T) {
-	f := newCoverageFixture(t)
-	useRealCodexAdapter(t, f)
-	require.NoError(t, os.MkdirAll(filepath.Join(f.projectRoot, ".codex", "hooks.json"), 0o755))
-
-	assert.Equal(t, "unknown", codexHooksState(f.projectRoot))
-}
-
 // Failure prevented: a PATH fix that names no folder when the ox running the
 // command is not on PATH, which is when the fix is needed.
 func TestOxDirForNoteNamesTheRunningBinaryWhenPathHasNone(t *testing.T) {

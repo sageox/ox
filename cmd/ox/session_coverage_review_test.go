@@ -11,7 +11,6 @@ import (
 
 	"github.com/sageox/ox/internal/agentinstance"
 	"github.com/sageox/ox/internal/config"
-	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/sageox/ox/internal/session/nativeimport"
 	"github.com/sageox/ox/internal/telemetry"
@@ -75,9 +74,9 @@ func TestScanSessionCoverageKeepsTheStartAfterAConfigWrite(t *testing.T) {
 	assert.Len(t, second, 1, "a later write is not when the repository was set up")
 }
 
-// Failure prevented: a session removed from the Ledger whose drop was never
-// recorded because pushing the removal failed.
-func TestDeleteRecordsTheDropWhenThePushFails(t *testing.T) {
+// Failure prevented: a session deleted from the Ledger and forgotten because
+// pushing the removal failed.
+func TestDeleteIsRememberedWhenThePushFails(t *testing.T) {
 	f := newCoverageFixture(t)
 	f.add(t, pastSession{agent: nativeimport.AgentClaude, id: droppedNative, start: time.Now().Add(-time.Hour), prompt: longPrompt, reply: "done"})
 	name := "2026-12-18T00-00-user-OxAbCd"
@@ -95,7 +94,9 @@ func TestDeleteRecordsTheDropWhenThePushFails(t *testing.T) {
 	_ = runAgentSessionDelete(&agentinstance.Instance{AgentID: "OxAbCd"}, cmd, []string{name})
 
 	assert.NoDirExists(t, dir, "precondition: the removal was committed")
-	assert.Contains(t, session.DroppedSessions(f.ledgerPath), droppedNative)
+	record, err := loadAbortRecords(f.ledgerPath, getRepoIDOrDefault(f.projectRoot))
+	require.NoError(t, err)
+	assert.True(t, record.Sessions[droppedNative].Deleted)
 }
 
 // Failure prevented: ox status waiting out a large store of recent sessions

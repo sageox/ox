@@ -61,6 +61,12 @@ Ledger cache. Removals made before ox saved these records, or removals made
 from a clone that does not share this cache, may still be offered for import.
 To upload an aborted session, name it with --session and add --include-aborted.
 
+A recording you removed on this machine is held back differently: it is listed
+as ready but left unselected, and --session or the picker uploads it. 'ox agent
+<id> session delete' and removing a local recording with 'ox session remove'
+hold it for good. 'ox session prune', and recordings ox drops itself, hold it
+for 30 days or until the session continues.
+
 With --json, each session's state is one of ready, in_progress,
 already_imported, recorded_live, aborted, not_shared, needs_summarizer or
 ineligible, and counts has a key for each state present. Only ready sessions
@@ -114,11 +120,14 @@ type importCandidate struct {
 	// IncludedAborted marks a session the coworker aborted, uploaded only
 	// because --include-aborted named it.
 	IncludedAborted bool
-	Outcome         string
-	Detail          string
-	Retry           string
-	URL             string
-	meta            *lfs.SessionMeta
+	// Removed marks a session whose recording was removed on purpose, uploaded
+	// only when --session or the picker names it.
+	Removed bool
+	Outcome string
+	Detail  string
+	Retry   string
+	URL     string
+	meta    *lfs.SessionMeta
 	// Filled only by an actual content preview, then carried across the final
 	// replan. The immutable pointer is safe for concurrent visible-row reads.
 	reviewedSnapshot atomic.Pointer[importSourceSnapshot]
@@ -216,6 +225,9 @@ const (
 	// importAbortedGuidance is added only when the preview lists an aborted session.
 	importAbortedGuidance = " A session listed as aborted is one the coworker discarded by aborting its recording or removing it from the Ledger: " +
 		"never offer it for upload, and never add --include-aborted on your own."
+	// importRemovedGuidance is added only when the preview holds back a removed session.
+	importRemovedGuidance = " A ready session whose recording was removed is left out on purpose: " +
+		"never offer it for upload, and name it with --session only when the coworker asks for that session."
 )
 
 // runSessionImport validates the Cobra invocation and delegates the import flow.
@@ -841,6 +853,7 @@ func planImport(ctx context.Context, opts importOptions, env *importEnv) ([]*imp
 		return nil, ignored, &importFailure{Code: importErrNativeUnreadable, Message: err.Error()}
 	}
 	env.verdicts = loadImportVerdicts(env.ledgerPath)
+	removed := removedSessions(env.ledgerPath, getRepoIDOrDefault(env.projectRoot))
 	now := env.deps.now()
 	usable := map[nativeimport.Agent]bool{}
 	isUsable := func(a nativeimport.Agent) bool {
@@ -874,6 +887,10 @@ func planImport(ctx context.Context, opts importOptions, env *importEnv) ([]*imp
 			c.State, c.Reason = stateIneligible, group.problem
 		default:
 			c.State, c.Covered = idx.classify(s, now)
+			if a, ok := idx.abortedMatch(s); ok && a.Deleted && c.State == stateAborted {
+				// the coworker's own delete holds it back without refusing it
+				c.State, c.Covered, c.Removed = stateReady, "", true
+			}
 			if c.State == stateAborted && opts.includeAborted && importNamesSession(opts.sessions, s.NativeID) {
 				c.State, c.Reason, c.Covered, c.IncludedAborted = stateReady, c.Covered+"; included by --include-aborted", "", true
 			}
@@ -888,6 +905,8 @@ func planImport(ctx context.Context, opts importOptions, env *importEnv) ([]*imp
 					if v.Reason != "" {
 						c.Reason += ": " + v.Reason
 					}
+				} else if c.Removed || removedSince(removed, s) {
+					c.Removed, c.Reason = true, "its recording was removed; --session uploads it"
 				}
 			}
 		}
@@ -1103,7 +1122,7 @@ func underDir(dirs []string, root string) bool {
 func applyImportSelection(cands []*importCandidate, opts importOptions) error {
 	if len(opts.sessions) == 0 {
 		for _, c := range cands {
-			c.Selected = c.State == stateReady
+			c.Selected = c.State == stateReady && !c.Removed
 		}
 		return nil
 	}

@@ -33,6 +33,12 @@ Ledger cache. Removals made before ox saved these records, or removals made
 from a clone that does not share this cache, may still be offered for import.
 To upload an aborted session, name it with --session and add --include-aborted.
 
+A recording you removed on this machine is held back differently: it is listed
+as ready but left unselected, and --session or the picker uploads it. 'ox agent
+\<id> session delete' and removing a local recording with 'ox session remove'
+hold it for good. 'ox session prune', and recordings ox drops itself, hold it
+for 30 days or until the session continues.
+
 With --json, each session's state is one of ready, in_progress,
 already_imported, recorded_live, aborted, not_shared, needs_summarizer or
 ineligible, and counts has a key for each state present. Only ready sessions

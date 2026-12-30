@@ -28,8 +28,10 @@ import (
 // It lives in the Ledger's gitignored cache beside the import's verdicts:
 // shared by every worktree of the repo, carried across GC reclones, never
 // pushed. An abort made before the Ledger is cloned goes to the repo's session
-// cache instead, and readers merge both. Nothing clears an entry; only an
-// explicit `ox session import --include-aborted` uploads one.
+// cache instead, and readers merge both. Nothing clears an entry. `ox session
+// import` uploads an aborted or Ledger-removed one only with
+// --include-aborted, and a deleted one only when --session or the picker names
+// it.
 type abortedSessions struct {
 	Sessions map[string]abortedSession `json:"sessions"` // by native session ID
 	// Recordings holds the aborted recordings' ses_ IDs. Prime writes each
@@ -50,8 +52,12 @@ type abortedSession struct {
 	// `ox session remove`: the import holds it like an aborted one, but prime
 	// still records the conversation when it resumes.
 	Removed bool `json:"removed,omitempty"`
-	// Removal holds the removal an abort shadows, so either operation can
-	// roll back independently while the abort keeps precedence.
+	// Deleted marks a removal that only holds the import back: the coworker
+	// ran `ox session remove` or `ox agent <id> session delete`, and may still
+	// name the session to upload it. An older ox reads it as Removed.
+	Deleted bool `json:"deleted,omitempty"`
+	// Removal holds the weaker discard a stronger one shadows, so either
+	// operation can roll back independently while the stronger keeps precedence.
 	Removal *abortedSession `json:"removal,omitempty"`
 }
 
@@ -117,13 +123,23 @@ func (record *abortedSessions) merge(other *abortedSessions) {
 	}
 }
 
-// supersedes reports whether entry should replace old for the same ID. A
-// removal holds only the import, while an abort also stops prime recording
-// the conversation again, so an abort made after a removal (the coworker
-// resumed the removed conversation, then aborted its new recording) must
-// win, in one file and across files.
+// rank orders the discards of one session by how much they hold back: an abort
+// also stops prime recording the conversation again, a removal from the Ledger
+// refuses the import, and a delete only leaves it unselected.
+func (entry abortedSession) rank() int {
+	switch {
+	case !entry.Removed:
+		return 2
+	case !entry.Deleted:
+		return 1
+	}
+	return 0
+}
+
+// supersedes reports whether entry should replace old for the same ID, so that
+// the strongest discard wins, in one file and across files.
 func (entry abortedSession) supersedes(old abortedSession) bool {
-	return old.Removed && !entry.Removed
+	return entry.rank() > old.rank()
 }
 
 func newAbortedSessions() *abortedSessions {
@@ -181,46 +197,72 @@ type abortRecordChange struct {
 // same reports whether two entries record the same discard.
 func (entry abortedSession) same(other abortedSession) bool {
 	return entry.Agent == other.Agent && entry.Recording == other.Recording &&
-		entry.Removed == other.Removed && entry.AbortedAt.Equal(other.AbortedAt)
+		entry.Removed == other.Removed && entry.Deleted == other.Deleted && entry.AbortedAt.Equal(other.AbortedAt)
 }
 
-// putDiscard writes entry under id unless an entry there already wins, and
-// notes what it wrote.
+// putDiscard writes entry under id and notes what it wrote, unless an equally
+// strong discard is already there.
 func putDiscard(m map[string]abortedSession, id string, entry abortedSession, changes *[]abortRecordChange) {
 	old, ok := m[id]
-	switch {
-	case !ok:
+	if !ok {
 		m[id] = entry
-	case entry.supersedes(old):
-		abort := entry
-		abort.Removal = &old
-		m[id] = abort
-	case entry.Removed && !old.Removed && old.Removal == nil:
-		old.Removal = &entry
-		m[id] = old
-	default:
+	} else if layered, added := old.layer(entry); added {
+		m[id] = layered
+	} else {
 		return
 	}
 	*changes = append(*changes, abortRecordChange{id: id, wrote: entry})
 }
 
-// undoDiscard takes back only this operation's entry, including a removal
-// shadowed by an abort. Undoing the abort restores any surviving removal.
+// layer returns cur with entry placed by strength: on top of the weaker
+// discards, shadowed under the stronger ones.
+func (cur abortedSession) layer(entry abortedSession) (abortedSession, bool) {
+	switch {
+	case entry.supersedes(cur):
+		entry.Removal = &cur
+		return entry, true
+	case !cur.supersedes(entry):
+		return cur, false
+	case cur.Removal == nil:
+		cur.Removal = &entry
+		return cur, true
+	}
+	below, added := cur.Removal.layer(entry)
+	cur.Removal = &below
+	return cur, added
+}
+
+// without returns cur with the discard that wrote records taken out, and false
+// when nothing is left.
+func (cur abortedSession) without(wrote abortedSession) (abortedSession, bool) {
+	if cur.same(wrote) {
+		if cur.Removal == nil {
+			return abortedSession{}, false
+		}
+		return *cur.Removal, true
+	}
+	if cur.Removal != nil {
+		if below, ok := cur.Removal.without(wrote); ok {
+			cur.Removal = &below
+		} else {
+			cur.Removal = nil
+		}
+	}
+	return cur, true
+}
+
+// undoDiscard takes back only this operation's entry, including one shadowed by
+// a stronger discard. Undoing the stronger one restores what it shadowed.
 func undoDiscard(m map[string]abortedSession, changes []abortRecordChange) {
 	for _, c := range changes {
 		cur, ok := m[c.id]
-		switch {
-		case !ok:
+		if !ok {
 			continue
-		case cur.same(c.wrote):
-			if cur.Removal != nil {
-				m[c.id] = *cur.Removal
-			} else {
-				delete(m, c.id)
-			}
-		case cur.Removal != nil && cur.Removal.same(c.wrote):
-			cur.Removal = nil
-			m[c.id] = cur
+		}
+		if left, ok := cur.without(c.wrote); ok {
+			m[c.id] = left
+		} else {
+			delete(m, c.id)
 		}
 	}
 }
@@ -257,19 +299,25 @@ func recordDiscardedSessions(path string, entry abortedSession, sessionID string
 		return added, nil
 	}
 	err := updateAbortRecord(path, func(record *abortedSessions) {
-		for _, n := range natives {
-			native := entry
-			native.Agent = n.agent
-			putDiscard(record.Sessions, n.id, native, &added.natives)
-		}
-		if sessionID != "" {
-			putDiscard(record.Recordings, sessionID, entry, &added.recordings)
-		}
-		if entry.Recording != "" {
-			putDiscard(record.Names, entry.Recording, entry, &added.names)
-		}
+		record.discard(entry, sessionID, natives, &added)
 	})
 	return added, err
+}
+
+// discard writes entry under each ID that names one recording, noting in added
+// what it wrote.
+func (record *abortedSessions) discard(entry abortedSession, sessionID string, natives []abortedNative, added *abortRecordKeys) {
+	for _, n := range natives {
+		native := entry
+		native.Agent = n.agent
+		putDiscard(record.Sessions, n.id, native, &added.natives)
+	}
+	if sessionID != "" {
+		putDiscard(record.Recordings, sessionID, entry, &added.recordings)
+	}
+	if entry.Recording != "" {
+		putDiscard(record.Names, entry.Recording, entry, &added.names)
+	}
 }
 
 // rememberRemoval records a Ledger session the coworker is removing, so the
