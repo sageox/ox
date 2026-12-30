@@ -288,6 +288,17 @@ func isolateLoginEnv(t *testing.T) {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 }
 
+// useImmediateLoginPolling overrides runLoginFlow's AuthClient factory so the
+// device-flow poll loop does not sleep 5 seconds per login against fakeSageox.
+func useImmediateLoginPolling(t *testing.T) {
+	t.Helper()
+	prev := newLoginAuthClient
+	newLoginAuthClient = func() *auth.AuthClient {
+		return auth.NewAuthClient().WithImmediatePolling()
+	}
+	t.Cleanup(func() { newLoginAuthClient = prev })
+}
+
 // TestRunLoginFlow_PrintsCodeAndThreeLineArrival drives `ox login` end to end
 // against a fake SageOx and snapshots everything it prints when stdout is not
 // a terminal (a pipe, CI): the code beside the URL, then who, where, what's
@@ -301,10 +312,7 @@ func isolateLoginEnv(t *testing.T) {
 //     art all returning to a flow that login-flow.md says is "a step, not a
 //     destination".
 func TestRunLoginFlow_PrintsCodeAndThreeLineArrival(t *testing.T) {
-	if testing.Short() {
-		t.Skip("short: the device flow polls no faster than every 5 seconds")
-	}
-
+	useImmediateLoginPolling(t)
 	server := fakeSageox(t)
 	isolateLoginEnv(t)
 	t.Chdir(t.TempDir()) // refreshing remotes looks for a repo in the working directory
@@ -369,9 +377,7 @@ func TestRunLoginFlow_PrintsCodeAndThreeLineArrival(t *testing.T) {
 // Failure prevented: the block naming the unreachable endpoint the person
 // declined, while the new login sits on the one they switched to.
 func TestRunLoginFlow_ArrivalNamesTheEndpointAfterAFallback(t *testing.T) {
-	if testing.Short() {
-		t.Skip("short: the device flow polls no faster than every 5 seconds")
-	}
+	useImmediateLoginPolling(t)
 
 	// the project is configured for the live server; login is asked to use an
 	// IPv6 loopback address nothing listens on (its slug, "[::1]", differs from

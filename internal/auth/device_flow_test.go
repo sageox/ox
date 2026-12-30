@@ -983,3 +983,54 @@ func TestLogin_JWTExchangeRefreshTokenFallback_WithSessionToken(t *testing.T) {
 		"JWT exchange refresh_token should be preferred over session_token fallback")
 	assert.Equal(t, []time.Duration{5 * time.Second}, *pollIntervals, "a 1s server interval is raised to the 5s minimum")
 }
+
+func TestWithImmediatePolling(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case DeviceTokenEndpoint:
+			json.NewEncoder(w).Encode(TokenResponse{
+				AccessToken:  "opaque-token",
+				RefreshToken: "refresh-token",
+				TokenType:    "Bearer",
+				ExpiresIn:    3600,
+			})
+		case "/api/v1/cli/auth/token":
+			json.NewEncoder(w).Encode(JWTExchangeResponse{
+				AccessToken:  "jwt-access",
+				RefreshToken: "jwt-refresh",
+				ExpiresIn:    3600,
+			})
+		case UserInfoEndpoint:
+			json.NewEncoder(w).Encode(UserInfo{
+				UserID: "user-immediate",
+				Email:  "immediate@example.com",
+				Name:   "Immediate User",
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	// Verify WithImmediatePolling survives WithEndpoint chaining and completes
+	// well under the 5-second RFC 8628 minimum poll interval.
+	client := NewAuthClientWithDir(t.TempDir()).WithImmediatePolling().WithEndpoint(server.URL)
+	deviceCode := &DeviceCodeResponse{
+		DeviceCode: "test-device-code",
+		UserCode:   "FAST-1234",
+		ExpiresIn:  300,
+		Interval:   5,
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	require.NoError(t, client.Login(ctx, deviceCode, nil))
+	token, err := client.GetToken()
+	require.NoError(t, err)
+	require.NotNil(t, token)
+	assert.Equal(t, "jwt-access", token.AccessToken)
+}

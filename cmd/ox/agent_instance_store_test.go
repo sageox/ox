@@ -52,6 +52,7 @@ func TestAgentCommandsFindInstanceAcrossWorktrees(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: builds and runs a real ox binary")
 	}
+	t.Parallel()
 	oxBin := cachedOxBinary(t)
 
 	for _, tc := range []struct {
@@ -70,6 +71,7 @@ func TestAgentCommandsFindInstanceAcrossWorktrees(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			mainRoot, worktree := newWorktreeRepo(t)
 			home := t.TempDir()
 			env := []string{

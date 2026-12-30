@@ -64,6 +64,22 @@ func (c *AuthClient) WithEndpoint(ep string) *AuthClient {
 	}
 }
 
+// WithImmediatePolling returns a copy of the AuthClient whose device-flow poll
+// ticker fires immediately instead of waiting on the RFC 8628 5-second floor.
+// Intended for tests that exercise the full login flow against a local server.
+func (c *AuthClient) WithImmediatePolling() *AuthClient {
+	ticks := make(chan time.Time)
+	close(ticks)
+	return &AuthClient{
+		configDir:      c.configDir,
+		endpoint:       c.endpoint,
+		knownEndpoints: make(map[string]struct{}),
+		newTicker: func(time.Duration) pollTicker {
+			return pollTicker{c: ticks, reset: func(time.Duration) {}, stop: func() {}}
+		},
+	}
+}
+
 func (c *AuthClient) newPollTicker(d time.Duration) pollTicker {
 	if c.newTicker != nil {
 		return c.newTicker(d)
