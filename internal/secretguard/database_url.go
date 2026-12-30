@@ -123,8 +123,9 @@ func (o *databaseOptions) local(text string, from int) bool {
 func localOption(hosts string) bool {
 	for _, host := range strings.Split(percentDecode(hosts), ",") {
 		// An empty entry is the default, and a path is a socket: both are on
-		// this machine.
-		if host != "" && !strings.HasPrefix(host, "/") && !localDatabase(host) {
+		// this machine. The Cloud SQL proxy's socket leads to a remote database.
+		socket := strings.HasPrefix(host, "/") && !strings.Contains(host, "/cloudsql/")
+		if host != "" && !socket && !localDatabase(host) {
 			return false
 		}
 	}
