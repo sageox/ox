@@ -959,3 +959,46 @@ func TestPublishesTheExportAttestWrites(t *testing.T) {
 		t.Fatalf("a real Attest export did not publish: run=%+v err=%v", result.Run, err)
 	}
 }
+
+// TestScansAReportQuotingAnEmptyURLParameter verifies that Attest's own report
+// passes the archive scan when a step quotes a URL ending in "recovery_token=",
+// and is still refused when that parameter has a value.
+// Failure prevented: one password-reset step blocks publishing a whole run.
+func TestScansAReportQuotingAnEmptyURLParameter(t *testing.T) {
+	const report = "report/scenarios/features-onboarding-i0-d-desktop.html"
+	const golden = "Tina sees the wrong-code banner"
+	for _, tc := range []struct {
+		name, step string
+		refused    bool
+	}{
+		{"empty", `the email should contain &quot;/signup?recovery_token=&quot;`, false},
+		{"with a value", `the email should contain &quot;/signup?recovery_token=q7Vd2LxN9sKf4TzB&quot;`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			export := t.TempDir()
+			if err := os.CopyFS(export, os.DirFS("testdata/attest-export")); err != nil {
+				t.Fatal(err)
+			}
+			page, err := os.ReadFile(filepath.Join(export, report))
+			if err != nil || !strings.Contains(string(page), golden) {
+				t.Fatalf("golden report lacks the step to replace: %v", err)
+			}
+			page = []byte(strings.ReplaceAll(string(page), golden, tc.step))
+			if err := os.WriteFile(filepath.Join(export, report), page, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			archive := filepath.Join(t.TempDir(), "attest-run.zip")
+			if _, err := BuildPackage(export, archive); err != nil {
+				t.Fatal(err)
+			}
+			f, err := os.Open(archive)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			if err := validateArchiveSecrets(context.Background(), f); (err != nil) != tc.refused {
+				t.Errorf("refused = %v, want %v: %v", err != nil, tc.refused, err)
+			}
+		})
+	}
+}

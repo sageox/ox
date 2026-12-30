@@ -1163,13 +1163,65 @@ func isBenignJSDecl(text string, matchStart int, name, value string) bool {
 	return jsDeclPrefix.MatchString(text[lineStart:matchStart])
 }
 
+// quotedURLBefore matches, just before a name, the quote that opens a URL whose
+// last query parameter that name is: `"/signup?recovery_token="`. The URL holds
+// no space, quote or angle bracket, so the opener is this string's own.
+var quotedURLBefore = regexp.MustCompile(`(?:^|[\s>])("|'|&quot;|&#34;|&#39;)[^\s"'<>]*[?&]$`)
+
+// quotedURLEnd is what may follow the closing quote: the end of the line or a
+// closing tag. Anything else ("?token="abc, "?token=" + "abc") can join a value
+// to the URL, so it stays sensitive.
+var quotedURLEnd = regexp.MustCompile(`^(?:[ \t\r]*(?:\n|$)|</)`)
+
+// emptyQuotedURLParam returns the length of the quote at the start of rest when
+// it only closes the URL string opened before the name, or 0.
+func emptyQuotedURLParam(before, rest string) int {
+	line := before[max(0, len(before)-proseLookback):]
+	if nl := strings.LastIndexByte(line, '\n'); nl >= 0 {
+		line = line[nl+1:]
+	} else if len(line) < len(before) {
+		line = "_" + line // a cut is not a line start, so "^" must not match there
+	}
+	m := quotedURLBefore.FindStringSubmatch(line)
+	if m == nil || !strings.HasPrefix(rest, m[1]) || !quotedURLEnd.MatchString(rest[len(m[1]):]) {
+		return 0
+	}
+	return len(m[1])
+}
+
+// directEnvMatches finds the assignments in text, without the empty parameters
+// that end a quoted URL. Their closing quote looks like the start of a quoted
+// value that runs to the next quote, so the search resumes right after it: an
+// assignment inside that span is still found.
+func directEnvMatches(text string) [][]int {
+	var matches [][]int
+	for at := 0; at < len(text); {
+		m := directEnv.FindStringSubmatchIndex(text[at:])
+		if m == nil {
+			break
+		}
+		for i := range m {
+			m[i] += at
+		}
+		if text[m[3]:m[4]] == "=" {
+			if n := emptyQuotedURLParam(text[:m[2]], text[m[4]:]); n > 0 {
+				at = m[4] + n
+				continue
+			}
+		}
+		matches = append(matches, m)
+		at = m[1]
+	}
+	return matches
+}
+
 // redactDirectEnv masks NAME=value pairs. Such a pair lives inside one JSON
 // string, which the record pass has already scanned decoded. The raw record
 // line only adds escapes glued to the value (\" or \n after [REDACTED_SECRET]),
 // which would refuse at publication what capture accepted entry by entry.
 func redactDirectEnv(text string, found, values map[string]bool) string {
 	out := text
-	envMatches := directEnv.FindAllStringSubmatchIndex(out, -1)
+	envMatches := directEnvMatches(out)
 	for i := len(envMatches) - 1; i >= 0; i-- {
 		m := envMatches[i]
 		name, sep, value := out[m[2]:m[3]], out[m[3]:m[4]], out[m[4]:m[5]]

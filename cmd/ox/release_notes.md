@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`ox attest publish` accepts a report that quotes a URL ending in an empty parameter** — before, a test step such as `the email should contain "/signup?recovery_token="` was read as a credential and blocked the whole run. A parameter with a value is still refused.
 - **Amp recording fixes reach you after an upgrade** — `ox upgrade` left the old Amp plugin in place and nothing said so. `ox doctor` now reports it, and `ox doctor --fix` updates it; restart Amp afterward. If you edited the plugin, ox no longer overwrites it.
 - **`ox doctor --fix-slug` repairs AI coworker setup by its short name** — before, `--fix-slug codex:hooks-missing` ran no repair because ox expected `codex:codex:hooks-missing`. `ox doctor --json` now prints the short name, and the old one still works.
 

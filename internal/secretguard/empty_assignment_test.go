@@ -88,3 +88,53 @@ func TestProseClosingAnEmptyAssignmentIsNotACredential(t *testing.T) {
 		})
 	}
 }
+
+// TestQuotedURLEndingInAnEmptyParameterIsNotACredential verifies that the quote
+// closing a URL whose last parameter is empty is not read as that parameter's
+// value, while a real value, one joined on after the quote, and an assignment
+// later in the text are still credentials.
+// Failure prevented: the acceptance step `the email should contain
+// "/signup?recovery_token="` refuses the whole Attest archive that quotes it.
+func TestQuotedURLEndingInAnEmptyParameterIsNotACredential(t *testing.T) {
+	secret := syntheticAlnum("quoted-url/secret", 16)
+	const step = `And the email should contain "/signup?recovery_token="`
+	const escaped = `And the email should contain &quot;/signup?recovery_token=&quot;`
+	for _, tc := range []struct {
+		name    string
+		input   string
+		refused bool
+	}{
+		{"step text", step, false},
+		{"step in a JSON field", `{"text":"And the email should contain \"/signup?recovery_token=\""}`, false},
+		{"step before more lines with quotes", step + "\nWhen Violet opens \"Sign in\"\n", false},
+		{"step in a report", `<span class="t">` + step + `</span><b class="ok">passed</b>`, false},
+		{"escaped step in a report", "<span>" + escaped + "</span>", false},
+		{"later parameter", `Open "https://sageox.ai/join?a=1&room_token="`, false},
+		{"single quotes", `Open '/join?room_token='`, false},
+
+		{"value in the URL", `contain "/signup?recovery_token=` + secret + `"`, true},
+		{"value glued after the quote", `curl "/signup?recovery_token="` + secret, true},
+		{"value concatenated after the quote", `url = "/signup?recovery_token=" + "` + secret + `"`, true},
+		{"quoted value with no URL string open", `/signup?recovery_token="` + secret + `"`, true},
+		{"unmatched quote with no URL string open", `/signup?recovery_token="`, true},
+		{"different quote", `open '/signup?recovery_token="`, true},
+		{"not a URL parameter", `set "API_TOKEN="`, true},
+		{"opener beyond the lookback", `open "/` + strings.Repeat("x", 300) + `?room_token="`, true},
+		{"assignment on the next line", step + "\nDB_PASSWORD=\"" + secret + "\"", true},
+		{"assignment later in a report", "<b>" + step + `</b><i>DB_PASSWORD="` + secret + `"</i>`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !tc.refused {
+				assertPublishable(t, tc.name, tc.input)
+				return
+			}
+			out, found := RedactText(tc.input)
+			if len(found) == 0 {
+				t.Errorf("%s: credential accepted", tc.name)
+			}
+			if tc.name != "value concatenated after the quote" && strings.Contains(out, secret) {
+				t.Errorf("%s: secret survived redaction", tc.name)
+			}
+		})
+	}
+}
