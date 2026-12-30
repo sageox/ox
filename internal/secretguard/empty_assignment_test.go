@@ -116,6 +116,10 @@ func TestQuotedURLEndingInAnEmptyParameterIsNotACredential(t *testing.T) {
 		{"step before a count in the next element", "<b>" + step + "</b><i>1234567890</i>", false},
 
 		{"step before a word on its own line", step + "\nscreenshot\n", false},
+		{"step before a plus bullet that quotes a label", step + "\n+ \"Continue\" is shown\n", false},
+		{"step before a plus bullet", step + "\n+ the page opens\n", false},
+		{"wrapped value that starts with a plus", step + "\n+q7Vd2LxN9s\n", true},
+		{"value concatenated on the next line and joined again", "url = \"/signup?recovery_token=\"\n  + \"" + secret + "\" + \"&a=1\";", true},
 		{"value concatenated on the next line", "url = \"/signup?recovery_token=\"\n  + \"" + secret + "\"", true},
 		{"escaped value concatenated in the next element", "<b>&quot;/signup?recovery_token=&quot;</b><i>+ &quot;" + secret + "&quot;</i>", true},
 		{"value concatenated with a dot on the next line", "$url = \"/signup?recovery_token=\"\n  . \"" + secret + "\"", true},
@@ -149,7 +153,7 @@ func TestQuotedURLEndingInAnEmptyParameterIsNotACredential(t *testing.T) {
 				t.Errorf("%s: credential accepted", tc.name)
 			}
 			// A joined value is refused, not masked.
-			if !strings.Contains(tc.name, "value concatenated") && strings.Contains(out, secret) {
+			if tc.name != "value concatenated after the quote" && (strings.Contains(out, secret) || strings.Contains(out, "q7Vd2LxN9s")) {
 				t.Errorf("%s: secret survived redaction", tc.name)
 			}
 		})

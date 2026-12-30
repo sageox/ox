@@ -1174,12 +1174,9 @@ var quotedURLBefore = regexp.MustCompile(`(?:^|[\s>])("|'|&quot;|&#34;|&#39;)[^\
 var quotedURLEnd = regexp.MustCompile(`^(?:[ \t\r]*(?:\n|$)|</)`)
 
 // wrappedURLValue is the next text after that end, past whitespace, tags and
-// quotes, when it is one long run alone on its line or in its element. One that
-// looksGenerated is the value of a URL a log or a report wrapped.
-var wrappedURLValue = regexp.MustCompile(`^(?:\s|<[^<>]*>|["']|&quot;|&#34;|&#39;)*([^\s"'<>&]{8,})(?:["']|&quot;|&#34;|&#39;)?[ \t\r]*(?:\n|<|$)`)
-
-// joinedURLValue is an operator there instead, which joins a value to the URL.
-var joinedURLValue = regexp.MustCompile(`^(?:\s|<[^<>]*>)*(?:\+|\\|\|\||\.\s*(?:["']|&quot;|&#34;|&#39;))`)
+// quotes, when it is one long run alone on its line or in its element, or one an
+// operator joins to the URL as a string. One that looksGenerated is a value.
+var wrappedURLValue = regexp.MustCompile(`^(?:\s|<[^<>]*>)*(?:(?:\+|\.|\|\||\\)\s*(?:["']|&quot;|&#34;|&#39;)([^\s"'<>&]{8,})|(?:\s|<[^<>]*>|["']|&quot;|&#34;|&#39;)*([^\s"'<>&]{8,})(?:["']|&quot;|&#34;|&#39;)?[ \t\r]*(?:\n|<|$))`)
 
 var mixedCaseInside = regexp.MustCompile(`[a-z][A-Z]`)
 
@@ -1213,11 +1210,11 @@ func quotedURLParam(before, rest string) (quote, wrappedEnd int) {
 		return 0, 0
 	}
 	after = after[:min(len(after), wrappedURLLookahead)]
-	if joinedURLValue.MatchString(after) {
-		return 0, 0
-	}
-	if v := wrappedURLValue.FindStringSubmatchIndex(after); v != nil && looksGenerated(after[v[2]:v[3]]) {
-		return quote, quote + v[3]
+	if v := wrappedURLValue.FindStringSubmatchIndex(after); v != nil {
+		start, end := max(v[2], v[4]), max(v[3], v[5])
+		if looksGenerated(after[start:end]) {
+			return quote, quote + end
+		}
 	}
 	return quote, 0
 }
