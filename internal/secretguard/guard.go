@@ -1174,16 +1174,18 @@ var quotedURLBefore = regexp.MustCompile(`(?:^|[\s>])("|'|&quot;|&#34;|&#39;)[^\
 var quotedURLEnd = regexp.MustCompile(`^(?:[ \t\r]*(?:\n|$)|</)`)
 
 // wrappedURLValue is the next text after that end, past whitespace, tags and
-// quotes, when it is one long run with a digit alone on its line or in its
-// element: the value of a URL a log or a report wrapped, not a sentence.
+// quotes, when it is one long run alone on its line or in its element: with a
+// letter and a digit it is the value of a URL a log or a report wrapped, not a
+// sentence, a date or a count.
 var wrappedURLValue = regexp.MustCompile(`^(?:\s|<[^<>]*>|["']|&quot;|&#34;|&#39;)*([A-Za-z0-9_~%+/=.-]{8,})(?:["']|&quot;|&#34;|&#39;)?[ \t\r]*(?:\n|<|$)`)
 
 // wrappedURLLookahead bounds that search, so many such URLs cost linear time.
 const wrappedURLLookahead = 4096
 
-// emptyQuotedURLParam returns the length of the quote at the start of rest when
-// it only closes the URL string opened before the name, or 0.
-func emptyQuotedURLParam(before, rest string) int {
+// quotedURLParam reads the quote at the start of rest when it only closes the
+// URL string opened before the name. It returns that quote's length, or 0, and
+// where a value wrapped past the quote ends, or 0 when the parameter is empty.
+func quotedURLParam(before, rest string) (quote, wrappedEnd int) {
 	line := before[max(0, len(before)-proseLookback):]
 	if nl := strings.LastIndexByte(line, '\n'); nl >= 0 {
 		line = line[nl+1:]
@@ -1192,23 +1194,27 @@ func emptyQuotedURLParam(before, rest string) int {
 	}
 	m := quotedURLBefore.FindStringSubmatch(line)
 	if m == nil || !strings.HasPrefix(rest, m[1]) {
-		return 0
+		return 0, 0
 	}
-	after := rest[len(m[1]):]
+	quote = len(m[1])
+	after := rest[quote:]
 	if !quotedURLEnd.MatchString(after) {
-		return 0
+		return 0, 0
 	}
 	after = after[:min(len(after), wrappedURLLookahead)]
-	if v := wrappedURLValue.FindStringSubmatch(after); v != nil && strings.ContainsAny(v[1], "0123456789") {
-		return 0
+	if v := wrappedURLValue.FindStringSubmatchIndex(after); v != nil {
+		value := strings.ToLower(after[v[2]:v[3]])
+		if strings.ContainsAny(value, "0123456789") && strings.ContainsAny(value, "abcdefghijklmnopqrstuvwxyz") {
+			return quote, quote + v[3]
+		}
 	}
-	return len(m[1])
+	return quote, 0
 }
 
 // directEnvMatches finds the assignments in text, without the empty parameters
 // that end a quoted URL. Their closing quote looks like the start of a quoted
-// value that runs to the next quote, so the search resumes right after it: an
-// assignment inside that span is still found.
+// value that runs to the next quote, so the search resumes right after it, or
+// after the value wrapped past it: an assignment inside that span is still found.
 func directEnvMatches(text string) [][]int {
 	var matches [][]int
 	for at := 0; at < len(text); {
@@ -1220,8 +1226,11 @@ func directEnvMatches(text string) [][]int {
 			m[i] += at
 		}
 		if text[m[3]:m[4]] == "=" {
-			if n := emptyQuotedURLParam(text[:m[2]], text[m[4]:]); n > 0 {
-				at = m[4] + n
+			quote, wrappedEnd := quotedURLParam(text[:m[2]], text[m[4]:])
+			if wrappedEnd > 0 {
+				m[1], m[5] = m[4]+wrappedEnd, m[4]+wrappedEnd
+			} else if quote > 0 {
+				at = m[4] + quote
 				continue
 			}
 		}

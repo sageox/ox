@@ -112,6 +112,9 @@ func TestQuotedURLEndingInAnEmptyParameterIsNotACredential(t *testing.T) {
 		{"later parameter", `Open "https://sageox.ai/join?a=1&room_token="`, false},
 		{"single quotes", `Open '/join?room_token='`, false},
 
+		{"step before a date on its own line", step + "\n2026-12-30\n", false},
+		{"step before a count in the next element", "<b>" + step + "</b><i>1234567890</i>", false},
+
 		{"value in the URL", `contain "/signup?recovery_token=` + secret + `"`, true},
 		{"value glued after the quote", `curl "/signup?recovery_token="` + secret, true},
 		{"value concatenated after the quote", `url = "/signup?recovery_token=" + "` + secret + `"`, true},
@@ -124,6 +127,7 @@ func TestQuotedURLEndingInAnEmptyParameterIsNotACredential(t *testing.T) {
 		{"short value wrapped to the next line", `GET "/signup?recovery_token="` + "\n" + "abcdefg1\n", true},
 		{"quoted value wrapped to the next line", `GET "/signup?recovery_token="` + "\n  \"abcdefg1\"\n", true},
 		{"value in the next element", `<b>GET "/signup?recovery_token="</b><i>abcdefg1</i>`, true},
+		{"assignment after a wrapped value", `GET "/signup?recovery_token="` + "\nabcdefg1\nDB_PASSWORD=\"" + secret + "\"", true},
 		{"assignment on the next line", step + "\nDB_PASSWORD=\"" + secret + "\"", true},
 		{"assignment later in a report", "<b>" + step + `</b><i>DB_PASSWORD="` + secret + `"</i>`, true},
 	} {
@@ -136,9 +140,8 @@ func TestQuotedURLEndingInAnEmptyParameterIsNotACredential(t *testing.T) {
 			if len(found) == 0 {
 				t.Errorf("%s: credential accepted", tc.name)
 			}
-			// A value the quote separates from its name is refused, not masked.
-			separated := strings.Contains(tc.name, "concatenated") || strings.Contains(tc.name, "wrapped")
-			if !separated && strings.Contains(out, secret) {
+			// A joined value is refused, not masked.
+			if tc.name != "value concatenated after the quote" && strings.Contains(out, secret) {
 				t.Errorf("%s: secret survived redaction", tc.name)
 			}
 		})
