@@ -1178,6 +1178,11 @@ var quotedURLEnd = regexp.MustCompile(`^(?:[ \t\r]*(?:\n|$)|</)`)
 // operator joins to the URL as a string. One that looksGenerated is a value.
 var wrappedURLValue = regexp.MustCompile(`^(?:\s|<[^<>]*>)*(?:(?:\+|\.|\|\||\\)\s*(?:["']|&quot;|&#34;|&#39;)([^\s"'<>&]{8,})|(?:\s|<[^<>]*>|["']|&quot;|&#34;|&#39;)*([^\s"'<>&]{8,})(?:["']|&quot;|&#34;|&#39;)?[ \t\r]*(?:\n|<|$))`)
 
+// joinedURLString is a whole string an operator joins to the URL there: code, so
+// its content is a value whatever it looks like. `+ "Continue" is shown`, a
+// bullet that quotes a label, goes on as a sentence and is not one.
+var joinedURLString = regexp.MustCompile(`^(?:\s|<[^<>]*>)*(?:\+|\.|\|\||\\)\s*(?:["']|&quot;|&#34;|&#39;)([^\s"'<>&]+)(?:["']|&quot;|&#34;|&#39;)[ \t\r]*(?:[;,)+.|\\\n<]|$)`)
+
 var mixedCaseInside = regexp.MustCompile(`[a-z][A-Z]`)
 
 // looksGenerated reports a letter with a digit, or a capital inside a word: a
@@ -1210,6 +1215,9 @@ func quotedURLParam(before, rest string) (quote, wrappedEnd int) {
 		return 0, 0
 	}
 	after = after[:min(len(after), wrappedURLLookahead)]
+	if v := joinedURLString.FindStringSubmatchIndex(after); v != nil {
+		return quote, quote + v[3]
+	}
 	if v := wrappedURLValue.FindStringSubmatchIndex(after); v != nil {
 		start, end := max(v[2], v[4]), max(v[3], v[5])
 		if looksGenerated(after[start:end]) {
