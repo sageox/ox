@@ -120,6 +120,10 @@ func TestQuotedURLEndingInAnEmptyParameterIsNotACredential(t *testing.T) {
 		{"different quote", `open '/signup?recovery_token="`, true},
 		{"not a URL parameter", `set "API_TOKEN="`, true},
 		{"opener beyond the lookback", `open "/` + strings.Repeat("x", 300) + `?room_token="`, true},
+		{"value wrapped to the next line", `GET "/signup?recovery_token="` + "\n" + secret + "\n", true},
+		{"short value wrapped to the next line", `GET "/signup?recovery_token="` + "\n" + "abcdefg1\n", true},
+		{"quoted value wrapped to the next line", `GET "/signup?recovery_token="` + "\n  \"abcdefg1\"\n", true},
+		{"value in the next element", `<b>GET "/signup?recovery_token="</b><i>abcdefg1</i>`, true},
 		{"assignment on the next line", step + "\nDB_PASSWORD=\"" + secret + "\"", true},
 		{"assignment later in a report", "<b>" + step + `</b><i>DB_PASSWORD="` + secret + `"</i>`, true},
 	} {
@@ -132,7 +136,9 @@ func TestQuotedURLEndingInAnEmptyParameterIsNotACredential(t *testing.T) {
 			if len(found) == 0 {
 				t.Errorf("%s: credential accepted", tc.name)
 			}
-			if tc.name != "value concatenated after the quote" && strings.Contains(out, secret) {
+			// A value the quote separates from its name is refused, not masked.
+			separated := strings.Contains(tc.name, "concatenated") || strings.Contains(tc.name, "wrapped")
+			if !separated && strings.Contains(out, secret) {
 				t.Errorf("%s: secret survived redaction", tc.name)
 			}
 		})

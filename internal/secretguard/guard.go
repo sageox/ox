@@ -1173,6 +1173,14 @@ var quotedURLBefore = regexp.MustCompile(`(?:^|[\s>])("|'|&quot;|&#34;|&#39;)[^\
 // to the URL, so it stays sensitive.
 var quotedURLEnd = regexp.MustCompile(`^(?:[ \t\r]*(?:\n|$)|</)`)
 
+// wrappedURLValue is the next text after that end, past whitespace, tags and
+// quotes, when it is one long run with a digit alone on its line or in its
+// element: the value of a URL a log or a report wrapped, not a sentence.
+var wrappedURLValue = regexp.MustCompile(`^(?:\s|<[^<>]*>|["']|&quot;|&#34;|&#39;)*([A-Za-z0-9_~%+/=.-]{8,})(?:["']|&quot;|&#34;|&#39;)?[ \t\r]*(?:\n|<|$)`)
+
+// wrappedURLLookahead bounds that search, so many such URLs cost linear time.
+const wrappedURLLookahead = 4096
+
 // emptyQuotedURLParam returns the length of the quote at the start of rest when
 // it only closes the URL string opened before the name, or 0.
 func emptyQuotedURLParam(before, rest string) int {
@@ -1183,7 +1191,15 @@ func emptyQuotedURLParam(before, rest string) int {
 		line = "_" + line // a cut is not a line start, so "^" must not match there
 	}
 	m := quotedURLBefore.FindStringSubmatch(line)
-	if m == nil || !strings.HasPrefix(rest, m[1]) || !quotedURLEnd.MatchString(rest[len(m[1]):]) {
+	if m == nil || !strings.HasPrefix(rest, m[1]) {
+		return 0
+	}
+	after := rest[len(m[1]):]
+	if !quotedURLEnd.MatchString(after) {
+		return 0
+	}
+	after = after[:min(len(after), wrappedURLLookahead)]
+	if v := wrappedURLValue.FindStringSubmatch(after); v != nil && strings.ContainsAny(v[1], "0123456789") {
 		return 0
 	}
 	return len(m[1])
