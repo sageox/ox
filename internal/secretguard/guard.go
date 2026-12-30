@@ -1176,12 +1176,29 @@ var quotedURLEnd = regexp.MustCompile(`^(?:[ \t\r]*(?:\n|$)|</)`)
 // wrappedURLValue is the next text after that end, past whitespace, tags and
 // quotes, when it is one long run alone on its line or in its element, or one an
 // operator joins to the URL as a string. One that looksGenerated is a value.
-var wrappedURLValue = regexp.MustCompile(`^(?:\s|<[^<>]*>)*(?:(?:\+|\.|\|\||\\)\s*(?:["']|&quot;|&#34;|&#39;)([^\s"'<>&]{8,})|(?:\s|<[^<>]*>|["']|&quot;|&#34;|&#39;)*([^\s"'<>&]{8,})(?:["']|&quot;|&#34;|&#39;)?[ \t\r]*(?:\n|<|$))`)
+var wrappedURLValue = regexp.MustCompile(`^(?:\s|<[^<>]*>)*(?:(?:\+|\.|\|\||\\)[\s(]*(?:["'\x60]|&quot;|&#34;|&#39;)([^\s"'<>&\x60]{8,})|(?:\s|<[^<>]*>|["'\x60]|&quot;|&#34;|&#39;)*([^\s"'<>&\x60]{8,})(?:["'\x60]|&quot;|&#34;|&#39;)?[ \t\r]*(?:\n|<|$))`)
 
-// joinedURLString is a whole string an operator joins to the URL there: code, so
-// its content is a value whatever it looks like. `+ "Continue" is shown`, a
-// bullet that quotes a label, goes on as a sentence and is not one.
-var joinedURLString = regexp.MustCompile(`^(?:\s|<[^<>]*>)*(?:\+|\.|\|\||\\)\s*(?:["']|&quot;|&#34;|&#39;)([^\s"'<>&]+)(?:["']|&quot;|&#34;|&#39;)[ \t\r]*(?:[;,)+.|\\\n<]|$)`)
+// joinedURLString is the strings that operators join to the URL there, to the
+// last closing quote. That is code, so they are a value whatever they hold.
+var joinedURLString = regexp.MustCompile(`^(?:(?:\s|<[^<>]*>|\))*(?:\+|\.|\|\||\\)[\s(]*(?:` +
+	`"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|` +
+	`(?:&quot;|&#34;)(?:\\&(?:quot|#34);|[^&<\n]|&(?:amp|lt|gt|#39);)*(?:&quot;|&#34;)|` +
+	`&#39;(?:\\&#39;|[^&<\n]|&(?:amp|lt|gt|quot|#34);)*&#39;))+`)
+
+// harmlessAfterURL is the only text, past whitespace and tags, that shows the
+// parameter is empty: nothing, a sentence (a list item may quote its first
+// label), or one plain word, date or count alone. Code can join a value to the
+// URL in more ways than can be listed, so anything else keeps the whole match.
+var harmlessAfterURL = regexp.MustCompile(`^(?:\s|<[^<>]*>)*(?:$|` +
+	`(?:(?:[-*+]|[0-9]+[.)]|[^\x00-\x7F]+)[ \t]+)?(?:` +
+	`(?:[A-Za-z]+[,:]?|[0-9]+)[ \t]+(?:[A-Za-z][A-Za-z0-9_./-]+|a|I)(?:[\s,:;!?<]|$)|` +
+	`(?:Given|When|Then|And|But)[ \t]+["'&]|` +
+	`(?:["']|&quot;|&#34;|&#39;)[^\s"'<>&]+(?:["']|&quot;|&#34;|&#39;)[ \t]+(?:is|are|was|were|appears|opens|shows)\b)|` +
+	`(?:[A-Za-z0-9.,:/-]+|[^\x00-\x7F]+)[ \t\r]*(?:\n|<|$))`)
+
+// assignmentAfterURL is another assignment there; when its name is sensitive it
+// is masked on its own.
+var assignmentAfterURL = regexp.MustCompile(`^(?:\s|<[^<>]*>)*([A-Za-z_][A-Za-z0-9_]*)=`)
 
 var mixedCaseInside = regexp.MustCompile(`[a-z][A-Z]`)
 
@@ -1197,8 +1214,9 @@ const wrappedURLLookahead = 4096
 
 // quotedURLParam reads the quote at the start of rest when it only closes the
 // URL string opened before the name. It returns that quote's length, or 0, and
-// where a value wrapped past the quote ends, or 0 when the parameter is empty.
-func quotedURLParam(before, rest string) (quote, wrappedEnd int) {
+// where a value joined or wrapped past the quote ends: 0 when the parameter is
+// empty, -1 when that is not clear.
+func quotedURLParam(before, rest string) (quote, end int) {
 	line := before[max(0, len(before)-proseLookback):]
 	if nl := strings.LastIndexByte(line, '\n'); nl >= 0 {
 		line = line[nl+1:]
@@ -1215,16 +1233,21 @@ func quotedURLParam(before, rest string) (quote, wrappedEnd int) {
 		return 0, 0
 	}
 	after = after[:min(len(after), wrappedURLLookahead)]
-	if v := joinedURLString.FindStringSubmatchIndex(after); v != nil {
-		return quote, quote + v[3]
-	}
-	if v := wrappedURLValue.FindStringSubmatchIndex(after); v != nil {
-		start, end := max(v[2], v[4]), max(v[3], v[5])
-		if looksGenerated(after[start:end]) {
-			return quote, quote + end
+	if harmlessAfterURL.MatchString(after) {
+		if v := wrappedURLValue.FindStringSubmatchIndex(after); v == nil || !looksGenerated(after[max(v[2], v[4]):max(v[3], v[5])]) {
+			return quote, 0
 		}
 	}
-	return quote, 0
+	if v := joinedURLString.FindStringIndex(after); v != nil {
+		return quote, quote + v[1]
+	}
+	if v := wrappedURLValue.FindStringSubmatchIndex(after); v != nil {
+		return quote, quote + max(v[3], v[5])
+	}
+	if v := assignmentAfterURL.FindStringSubmatch(after); v != nil && sensitiveName(v[1]) {
+		return quote, 0
+	}
+	return quote, -1
 }
 
 // directEnvMatches finds the assignments in text, without the empty parameters
@@ -1242,14 +1265,13 @@ func directEnvMatches(text string) [][]int {
 			m[i] += at
 		}
 		if text[m[3]:m[4]] == "=" {
-			quote, wrappedEnd := quotedURLParam(text[:m[2]], text[m[4]:])
-			// A name that is not redacted, or a run that is its own assignment,
-			// must not take that assignment out of the search.
-			if wrappedEnd > 0 && sensitiveName(text[m[2]:m[3]]) && !directEnv.MatchString(text[m[4]+quote:m[4]+wrappedEnd]) {
-				m[1], m[5] = m[4]+wrappedEnd, m[4]+wrappedEnd
-			} else if quote > 0 {
+			quote, end := quotedURLParam(text[:m[2]], text[m[4]:])
+			if quote > 0 && (end == 0 || !sensitiveName(text[m[2]:m[3]])) {
 				at = m[4] + quote
 				continue
+			}
+			if end > 0 {
+				m[1], m[5] = m[4]+end, m[4]+end
 			}
 		}
 		matches = append(matches, m)
