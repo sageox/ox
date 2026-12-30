@@ -95,37 +95,41 @@ var (
 	databaseOption = regexp.MustCompile(`[?&](?:amp;)?([^=&?]+)=([^&?]*)`)
 )
 
-// databaseOptions remembers the last remote option of the text up to end, so a
+// databaseOptions remembers the last remote options of the text up to end, so a
 // long run of URLs without a break between them is read once, not once per URL.
-type databaseOptions struct{ end, lastRemote int }
+type databaseOptions struct{ end, lastRemoteHost, lastCloudSQL int }
 
-// local reports whether every "host" and "hostaddr" option of the PostgreSQL URL
-// whose authority ends at from is local. Those options win over the authority.
-// Which one wins when they disagree depends on the client, so one remote value
-// is enough to say no.
-func (o *databaseOptions) local(text string, from int) bool {
+// local reports whether the options of the URL whose authority ends at from keep
+// the connection on this machine. In PostgreSQL, "host" and "hostaddr" win over
+// the authority. Which one wins when they disagree depends on the client, so one
+// remote value is enough to say no. The Cloud SQL proxy's socket leads to a
+// remote database, and each client names that option differently, so its path
+// counts in any option.
+func (o *databaseOptions) local(text string, from int, postgres bool) bool {
 	if from >= o.end {
 		options := text[from:]
 		if end := databaseURLEnd.FindStringIndex(options); end != nil {
 			options = options[:end[0]]
 		}
-		o.end, o.lastRemote = from+len(options), -1
+		o.end, o.lastRemoteHost, o.lastCloudSQL = from+len(options), -1, -1
 		for _, m := range databaseOption.FindAllStringSubmatchIndex(options, -1) {
-			name := percentDecode(options[m[2]:m[3]])
-			if (name == "host" || name == "hostaddr") && !localOption(options[m[4]:m[5]]) {
-				o.lastRemote = from + m[0]
+			name, value := percentDecode(options[m[2]:m[3]]), percentDecode(options[m[4]:m[5]])
+			if (name == "host" || name == "hostaddr") && !localOption(value) {
+				o.lastRemoteHost = from + m[0]
+			}
+			if strings.Contains(value, "/cloudsql") {
+				o.lastCloudSQL = from + m[0]
 			}
 		}
 	}
-	return o.lastRemote < from
+	return o.lastCloudSQL < from && (!postgres || o.lastRemoteHost < from)
 }
 
 func localOption(hosts string) bool {
-	for _, host := range strings.Split(percentDecode(hosts), ",") {
+	for _, host := range strings.Split(hosts, ",") {
 		// An empty entry is the default, and a path is a socket: both are on
-		// this machine. The Cloud SQL proxy's socket leads to a remote database.
-		socket := strings.HasPrefix(host, "/") && !strings.Contains(host, "/cloudsql/")
-		if host != "" && !socket && !localDatabase(host) {
+		// this machine.
+		if host != "" && !strings.HasPrefix(host, "/") && !localDatabase(host) {
 			return false
 		}
 	}
@@ -168,7 +172,7 @@ func redactDatabaseURL(text string, found, values map[string]bool) string {
 			postgres := strings.HasPrefix(strings.ToLower(text[m[0]:m[2]]), "postgres")
 			// "…@localhost,postgres://…": what follows belongs to the next URL.
 			listed := strings.HasSuffix(hosts, ":") && strings.HasPrefix(rest, "//")
-			if !postgres || listed || options.local(text, m[7]) {
+			if listed || options.local(text, m[7], postgres) {
 				continue
 			}
 		}
