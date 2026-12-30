@@ -449,3 +449,20 @@ func TestAWithholdKeepsTheLossesItsBatchDeclares(t *testing.T) {
 	lost := []byte(`{"type":"gap","reason":"spool_write_failed","bytes":4096}` + "\n")
 	assertSameBytes(t, "server copy", e.stored(e.state()), joined(before, lost, withheldGapFor(joined(secretLine, clean))))
 }
+
+// A database URL with a password is withheld from the stream like any other
+// credential; one that only names a placeholder streams unchanged.
+func TestADatabaseURLPasswordIsWithheld(t *testing.T) {
+	const password = "zq7Xw2Lm9Rt4" // synthetic
+	e := newEnv(t)
+	placeholder := []byte(`{"type":"msg","content":"postgres://app:${DB_PASSWORD}@db.internal/x"}` + "\n")
+	e.spool(placeholder)
+	e.mustDrain()
+	credential := []byte(`{"type":"msg","content":"postgres://app:` + password + `@db.internal/x"}` + "\n")
+	e.spool(credential)
+	e.mustDrain()
+
+	server := e.stored(e.state())
+	assertNotContains(t, "server copy", server, password)
+	assertSameBytes(t, "server copy", server, joined(placeholder, withheldGapFor(credential)))
+}

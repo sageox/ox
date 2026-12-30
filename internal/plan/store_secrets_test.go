@@ -40,6 +40,24 @@ func TestSaveRedactsPlanBeforePersistence(t *testing.T) {
 	}
 }
 
+// The markdown keeps the plan with the password masked; a page that still
+// carries the password refuses the save, as for every other credential.
+func TestSaveMasksADatabaseURLPassword(t *testing.T) {
+	const password = "zq7Xw2Lm9Rt4" // synthetic
+	in := Parse("# Migrate\n\nConnect to postgres://app:" + password + "@db.internal/x, or postgres://app:<password>@db.internal/x.\n")
+	withLedger(t, t.TempDir())
+	dir, _, err := Save("/fake/root", in, Result{}, nil, Meta{Topic: "Migrate"})
+	require.NoError(t, err)
+	got, err := os.ReadFile(filepath.Join(dir, planMDFile))
+	require.NoError(t, err)
+	require.Equal(t, strings.Replace(in.Raw, password, "[REDACTED_SECRET]", 1), string(got))
+
+	page := []byte("<html><body>postgres://app:" + password + "@db.internal/x</body></html>")
+	_, _, err = Save("/fake/root", in, Result{}, page, Meta{Topic: "Migrate"})
+	require.ErrorContains(t, err, "plan.html refused")
+	require.NotContains(t, err.Error(), password)
+}
+
 func TestSaveRefusesUnsafeCompanionsBeforeWriting(t *testing.T) {
 	const canary = "oxb_" + "syntheticToken123456789"
 	for _, name := range []string{annotationsFile, planMetaFile, planHTMLFile} {
