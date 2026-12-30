@@ -226,6 +226,10 @@ func (s pauseSpan) rewritten(state *RecordingState) bool {
 	return moved(s.pause) || s.resume != nil && moved(*s.resume)
 }
 
+func (s pauseSpan) inherited(state *RecordingState) bool {
+	return state.InheritedPause && (s.pause.Reason == "inherited" || s.pause.Reason == "inherited-from-clear")
+}
+
 // placeByNeighbors places a title once its pause's positions name content
 // that moved. A title's time is borrowed (from the record before it, or after
 // it when none came before), so it bounds nothing; the turns read around it
@@ -238,8 +242,9 @@ func (s pauseSpan) placeByNeighbors(state *RecordingState, e SessionEntry) Place
 	if after := e.window.after; s.resume != nil && !after.IsZero() && after.After(s.resume.At) {
 		return Recorded
 	}
-	// a turn written after the title, before the pause, by all of its second
-	if before := e.window.before; !before.IsZero() && !before.Add(timeWidth(before)).After(s.pause.At) {
+	// An inherited pause began before this recording, so a pre-prime neighbor
+	// cannot authorize its title. Ordinary pauses can prove pre-pause work.
+	if before := e.window.before; !s.inherited(state) && !before.IsZero() && !before.Add(timeWidth(before)).After(s.pause.At) {
 		return Recorded
 	}
 	slog.Warn("session_title_held", "session_id", state.SessionID, "agent_id", state.AgentID, "reason", "title_unproven_after_rewrite", "fallback", "held")
@@ -264,7 +269,7 @@ func held(paused bool) Placement {
 
 func (s pauseSpan) place(state *RecordingState, e SessionEntry) Placement {
 	start, placed := e.sourceStart()
-	if state.InheritedPause && (s.pause.Reason == "inherited" || s.pause.Reason == "inherited-from-clear") {
+	if s.inherited(state) {
 		// The pause predates prime and has no lower bound in this recording.
 		// In particular, Amp's prompt and prime call precede pause.At but were
 		// never consented to. Only an explicit resume can authorize later rows.
@@ -273,6 +278,9 @@ func (s pauseSpan) place(state *RecordingState, e SessionEntry) Placement {
 		}
 		if s.resume == nil {
 			return OffTheRecord
+		}
+		if e.Type == EntryTypeTitle && s.rewritten(state) {
+			return s.placeByNeighbors(state, e)
 		}
 		if e.Timestamp.IsZero() || s.resume.At.IsZero() {
 			return Unplaceable

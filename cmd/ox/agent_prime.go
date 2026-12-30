@@ -2232,7 +2232,7 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 }
 
 func suspendedRecordingNotice(agentID string) string {
-	return fmt.Sprintf("Session recording is suspended. New content is not captured. Resume only at the user's request with 'ox agent %s session resume'.", agentID)
+	return fmt.Sprintf("Session recording is suspended. New content is excluded from sharing, but may remain in local caches. Resume only at the user's request with 'ox agent %s session resume'.", agentID)
 }
 
 // notRecordingNotice words why a recording could not start, for the coworker.
@@ -2468,7 +2468,7 @@ func outputAgentPrimeText(cmd *cobra.Command, output agentPrimeOutput) error {
 	}
 	// session recording status
 	if output.Session != nil && output.Session.Suspended {
-		fmt.Fprintln(cmd.OutOrStdout(), "- Session recording: suspended. New content is not captured.")
+		fmt.Fprintln(cmd.OutOrStdout(), "- Session recording: suspended. New content is excluded from sharing, but may remain in local caches.")
 	} else if output.Session != nil && output.Session.Recording {
 		fmt.Fprintf(cmd.OutOrStdout(), "- Session recording: active\n")
 	} else if recordingStartFailed(output.Session) {

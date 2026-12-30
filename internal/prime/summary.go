@@ -62,7 +62,7 @@ func BuildHumanSummary(output Output) string {
 
 	if output.Session != nil {
 		if output.Session.Suspended {
-			sb.WriteString("- **Session:** Suspended (new content is not captured)\n")
+			sb.WriteString("- **Session:** Suspended (new content is excluded from sharing; local caches may retain it)\n")
 		} else if output.Session.Recording {
 			fmt.Fprintf(&sb, "- **Session:** Recording (mode: %s)\n", output.Session.Mode)
 		} else if output.Session.LedgerNeeded {
