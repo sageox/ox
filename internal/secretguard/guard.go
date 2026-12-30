@@ -675,6 +675,7 @@ var builtins = []struct {
 	{expressionKeywords(directEnv), redactDirectEnv},
 	{expressionKeywords(sageoxToken), tokenRedactor(sageoxToken, "sageox-bearer-token")},
 	{expressionKeywords(sageoxAPIKey), tokenRedactor(sageoxAPIKey, "sageox-api-key")},
+	{expressionKeywords(databaseURL), redactDatabaseURL},
 }
 
 // expressionKeywords is nil, meaning unscreened, when no literal is provable.
