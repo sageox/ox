@@ -996,8 +996,13 @@ func TestScansAReportQuotingAnEmptyURLParameter(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer f.Close()
-			if err := validateArchiveSecrets(context.Background(), f); (err != nil) != tc.refused {
-				t.Errorf("refused = %v, want %v: %v", err != nil, tc.refused, err)
+			err = validateArchiveSecrets(context.Background(), f)
+			var refusal *secretguard.RefusedError
+			if tc.refused && !errors.As(err, &refusal) {
+				t.Errorf("got %v, want a secret guard refusal", err)
+			}
+			if !tc.refused && err != nil {
+				t.Errorf("got %v, want no refusal", err)
 			}
 		})
 	}

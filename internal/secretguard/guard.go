@@ -1174,10 +1174,21 @@ var quotedURLBefore = regexp.MustCompile(`(?:^|[\s>])("|'|&quot;|&#34;|&#39;)[^\
 var quotedURLEnd = regexp.MustCompile(`^(?:[ \t\r]*(?:\n|$)|</)`)
 
 // wrappedURLValue is the next text after that end, past whitespace, tags and
-// quotes, when it is one long run alone on its line or in its element: with a
-// letter and a digit it is the value of a URL a log or a report wrapped, not a
-// sentence, a date or a count.
-var wrappedURLValue = regexp.MustCompile(`^(?:\s|<[^<>]*>|["']|&quot;|&#34;|&#39;)*([A-Za-z0-9_~%+/=.-]{8,})(?:["']|&quot;|&#34;|&#39;)?[ \t\r]*(?:\n|<|$)`)
+// quotes, when it is one long run alone on its line or in its element. One that
+// looksGenerated is the value of a URL a log or a report wrapped.
+var wrappedURLValue = regexp.MustCompile(`^(?:\s|<[^<>]*>|["']|&quot;|&#34;|&#39;)*([^\s"'<>&]{8,})(?:["']|&quot;|&#34;|&#39;)?[ \t\r]*(?:\n|<|$)`)
+
+// joinedURLValue is an operator there instead, which joins a value to the URL.
+var joinedURLValue = regexp.MustCompile(`^(?:\s|<[^<>]*>)*(?:\+|\\|\|\||\.\s*(?:["']|&quot;|&#34;|&#39;))`)
+
+var mixedCaseInside = regexp.MustCompile(`[a-z][A-Z]`)
+
+// looksGenerated reports a letter with a digit, or a capital inside a word: a
+// token, not a word, a date or a count.
+func looksGenerated(run string) bool {
+	return mixedCaseInside.MatchString(run) ||
+		strings.ContainsAny(run, "0123456789") && strings.ContainsAny(strings.ToLower(run), "abcdefghijklmnopqrstuvwxyz")
+}
 
 // wrappedURLLookahead bounds that search, so many such URLs cost linear time.
 const wrappedURLLookahead = 4096
@@ -1202,11 +1213,11 @@ func quotedURLParam(before, rest string) (quote, wrappedEnd int) {
 		return 0, 0
 	}
 	after = after[:min(len(after), wrappedURLLookahead)]
-	if v := wrappedURLValue.FindStringSubmatchIndex(after); v != nil {
-		value := strings.ToLower(after[v[2]:v[3]])
-		if strings.ContainsAny(value, "0123456789") && strings.ContainsAny(value, "abcdefghijklmnopqrstuvwxyz") {
-			return quote, quote + v[3]
-		}
+	if joinedURLValue.MatchString(after) {
+		return 0, 0
+	}
+	if v := wrappedURLValue.FindStringSubmatchIndex(after); v != nil && looksGenerated(after[v[2]:v[3]]) {
+		return quote, quote + v[3]
 	}
 	return quote, 0
 }
@@ -1227,7 +1238,9 @@ func directEnvMatches(text string) [][]int {
 		}
 		if text[m[3]:m[4]] == "=" {
 			quote, wrappedEnd := quotedURLParam(text[:m[2]], text[m[4]:])
-			if wrappedEnd > 0 {
+			// A name that is not redacted, or a run that is its own assignment,
+			// must not take that assignment out of the search.
+			if wrappedEnd > 0 && sensitiveName(text[m[2]:m[3]]) && !directEnv.MatchString(text[m[4]+quote:m[4]+wrappedEnd]) {
 				m[1], m[5] = m[4]+wrappedEnd, m[4]+wrappedEnd
 			} else if quote > 0 {
 				at = m[4] + quote

@@ -115,6 +115,14 @@ func TestQuotedURLEndingInAnEmptyParameterIsNotACredential(t *testing.T) {
 		{"step before a date on its own line", step + "\n2026-12-30\n", false},
 		{"step before a count in the next element", "<b>" + step + "</b><i>1234567890</i>", false},
 
+		{"step before a word on its own line", step + "\nscreenshot\n", false},
+		{"value concatenated on the next line", "url = \"/signup?recovery_token=\"\n  + \"" + secret + "\"", true},
+		{"escaped value concatenated in the next element", "<b>&quot;/signup?recovery_token=&quot;</b><i>+ &quot;" + secret + "&quot;</i>", true},
+		{"value concatenated with a dot on the next line", "$url = \"/signup?recovery_token=\"\n  . \"" + secret + "\"", true},
+		{"assignment after a URL whose parameter is not sensitive", "GET \"/signup?keyboard=\"\n    DB_PASSWORD=abcdefg1", true},
+		{"assignment alone on the next line", step + "\nDB_PASSWORD=abcdefg1", true},
+		{"letters-only value wrapped to the next line", step + "\nqVdLxNsKfTzB\n", true},
+		{"value with symbols wrapped to the next line", step + "\nab@cd!ef:g1\n", true},
 		{"value in the URL", `contain "/signup?recovery_token=` + secret + `"`, true},
 		{"value glued after the quote", `curl "/signup?recovery_token="` + secret, true},
 		{"value concatenated after the quote", `url = "/signup?recovery_token=" + "` + secret + `"`, true},
@@ -141,7 +149,7 @@ func TestQuotedURLEndingInAnEmptyParameterIsNotACredential(t *testing.T) {
 				t.Errorf("%s: credential accepted", tc.name)
 			}
 			// A joined value is refused, not masked.
-			if tc.name != "value concatenated after the quote" && strings.Contains(out, secret) {
+			if !strings.Contains(tc.name, "value concatenated") && strings.Contains(out, secret) {
 				t.Errorf("%s: secret survived redaction", tc.name)
 			}
 		})
