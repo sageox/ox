@@ -289,6 +289,10 @@ func loginShadowedByEnvToken(ep string, tokenErr error) bool {
 	return state == auth.EnvTokenMalformed
 }
 
+// newLoginAuthClient constructs the AuthClient used by runLoginFlow.
+// Tests override this to attach AuthClient.WithImmediatePolling().
+var newLoginAuthClient = auth.NewAuthClient
+
 func runLoginFlow(cmd *cobra.Command, currentEndpoint string) error {
 	recordPostHogEndpoint(currentEndpoint)
 	out := cmd.OutOrStdout()
@@ -329,7 +333,7 @@ func runLoginFlow(cmd *cobra.Command, currentEndpoint string) error {
 		fmt.Fprintf(out, "  make %s usable until you re-copy or unset it.\n\n", auth.EnvVarToken)
 	}
 
-	authClient := auth.NewAuthClient().WithEndpoint(currentEndpoint)
+	authClient := newLoginAuthClient().WithEndpoint(currentEndpoint)
 
 	// request device code
 	fmt.Fprintln(out, "Initiating device authentication flow...")

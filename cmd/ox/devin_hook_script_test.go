@@ -184,6 +184,7 @@ func TestDevinHookSaveTokenCachesTokenAndRepo(t *testing.T) {
 // A tokenless tool call may run in a secondary checkout. Its buffering policy
 // must not prevent save-token from choosing the intended recording repo.
 func TestDevinHookSaveTokenSelectsRepoAfterBuffering(t *testing.T) {
+	t.Parallel()
 	for _, sameRepo := range []bool{false, true} {
 		name := "different repo"
 		if sameRepo {
@@ -248,6 +249,7 @@ func TestDevinHookSaveTokenSelectsRepoAfterBuffering(t *testing.T) {
 // Plaintext credentials without a workdir must start and stop in the buffered
 // checkout, but cannot override an uninitialized project or a current opt-out.
 func TestDevinHookPlaintextTokenUsesPendingRepo(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, policy         string
 		uninitializedProject bool
@@ -433,6 +435,7 @@ func TestDevinHookRedactsTokenInBufferedEvents(t *testing.T) {
 // entire generic-adapter input handed to session stop: denied content must not
 // reach either local finalization or the Ledger upload path.
 func TestDevinHookDoesNotReplayOptedOutEvents(t *testing.T) {
+	t.Parallel()
 	for _, publishing := range []string{"auto", "manual"} {
 		for _, policy := range []string{"manual", "disabled", "unreadable", "failed"} {
 			t.Run(publishing+"/"+policy, func(t *testing.T) {
