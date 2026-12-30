@@ -264,6 +264,21 @@ func held(paused bool) Placement {
 
 func (s pauseSpan) place(state *RecordingState, e SessionEntry) Placement {
 	start, placed := e.sourceStart()
+	if state.InheritedPause && (s.pause.Reason == "inherited" || s.pause.Reason == "inherited-from-clear") {
+		// The pause predates prime and has no lower bound in this recording.
+		// In particular, Amp's prompt and prime call precede pause.At but were
+		// never consented to. Only an explicit resume can authorize later rows.
+		if bound, ok := s.titleBound(state); ok && placed {
+			return held(start < bound)
+		}
+		if s.resume == nil {
+			return OffTheRecord
+		}
+		if e.Timestamp.IsZero() || s.resume.At.IsZero() {
+			return Unplaceable
+		}
+		return held(!e.Timestamp.After(s.resume.At))
+	}
 	if placed && s.positioned(state) {
 		return held(start >= s.pause.Offset && (s.resume == nil || start < s.resume.Offset))
 	}

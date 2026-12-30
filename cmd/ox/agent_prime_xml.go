@@ -615,6 +615,9 @@ func outputAgentPrimeXML(cmd *cobra.Command, output agentPrimeOutput) (*prime.Co
 	if output.Session != nil {
 		if output.Session.Recording {
 			sb.WriteString(" recording=\"true\"")
+			if output.Session.Suspended {
+				sb.WriteString(" suspended=\"true\"")
+			}
 			if output.Session.Mode != "" {
 				fmt.Fprintf(&sb, " mode=%q", output.Session.Mode)
 			}
@@ -633,7 +636,10 @@ func outputAgentPrimeXML(cmd *cobra.Command, output agentPrimeOutput) (*prime.Co
 	sb.WriteString(">\n")
 	// session notification
 	if output.Session != nil && output.Session.Recording {
-		if output.Session.UserNotification != "" {
+		if output.Session.Suspended {
+			sb.WriteString(suspendedRecordingNotice(output.AgentID))
+			sb.WriteString("\n")
+		} else if output.Session.UserNotification != "" {
 			sb.WriteString(output.Session.UserNotification)
 			sb.WriteString("\n")
 		} else {

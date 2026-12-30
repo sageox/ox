@@ -156,6 +156,50 @@ func TestDeferredCaptureAfterInheritedPause(t *testing.T) {
 	}
 }
 
+// Amp writes its opening prompt and prime input before the inherited pause is
+// timestamped. A late watcher must not mistake them for an unpaused tail.
+func TestAmpInheritedPauseResumeExcludesPrePrimeEntries(t *testing.T) {
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	raw, statePath := writeAppendFixture(t, RecordingState{
+		AdapterName: "amp", CommandRedactionVersion: 1, InheritedPause: true,
+		StartedAt: at, StartOffsetKnown: true, StartOffset: 100, SourceOffset: 100,
+		Lifecycle: []LifecycleEvent{
+			{Action: LifecycleActionPause, At: at, Reason: "inherited"},
+			{Action: LifecycleActionResume, At: at.Add(time.Minute), Offset: 300},
+		},
+	})
+	from := int64(300)
+	batch := writeTitleBatch(t, raw, statePath, "", 500,
+		Entry{Type: EntryTypeUser, Content: "private opening prompt", Timestamp: at.Add(-time.Second), SourceStart: 100, SourceEnd: 150},
+		Entry{Type: EntryTypeTool, CallID: "prime", ToolName: "shell_command", ToolInput: `{"command":"ox agent prime"}`, Timestamp: at.Add(-time.Millisecond), SourceStart: 150, SourceEnd: 200},
+		Entry{Type: EntryTypeTool, CallID: "private", ToolOutput: "private result", Timestamp: at.Add(time.Second), SourceStart: 200, SourceEnd: 300},
+		// The resume position overrides even a clock earlier than prime.
+		Entry{Type: EntryTypeTool, CallID: "public", ToolOutput: "resumed result", Timestamp: at.Add(-time.Second), SourceStart: 300, SourceEnd: 400},
+		Entry{Type: EntryTypeAssistant, Content: "resumed reply", Timestamp: at.Add(time.Minute), SourceStart: 400, SourceEnd: 500, CaptureFrom: &from},
+	)
+	decoder := json.NewDecoder(bytes.NewReader(batch.Bytes))
+	decoder.DisallowUnknownFields()
+	var written []SessionEntry
+	for {
+		var row SessionEntry
+		if err := decoder.Decode(&row); err == io.EOF {
+			break
+		} else {
+			require.NoError(t, err)
+		}
+		if row.Type != EntryTypeGap {
+			written = append(written, row)
+		}
+	}
+	require.Len(t, written, 2)
+	require.Equal(t, EntryTypeTool, written[0].Type)
+	require.Equal(t, "public", written[0].CallID)
+	require.Equal(t, "resumed result", written[0].ToolOutput)
+	require.Empty(t, written[0].ToolInput)
+	require.Equal(t, EntryTypeAssistant, written[1].Type)
+	require.Equal(t, "resumed reply", written[1].Content)
+}
+
 func TestDeferredCaptureWritesGapsInsteadOfPotentiallyPausedContent(t *testing.T) {
 	raw, statePath := writeAppendFixture(t, RecordingState{
 		CommandRedactionVersion: 1, StartOffset: 100, StartOffsetKnown: true, SourceOffset: 600, Lifecycle: twoPauses(0),

@@ -654,7 +654,9 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 			}
 			// claim local recording only when it started: a failed start
 			// carries its own notice, and both at once contradict each other
-			if sessionStat != nil && sessionStat.Recording {
+			if sessionStat != nil && sessionStat.Suspended {
+				msg += " " + suspendedRecordingNotice(agentID)
+			} else if sessionStat != nil && sessionStat.Recording {
 				msg += " Session recording is active locally — data will be uploaded after authentication."
 			}
 			output := agentPrimeOutput{
@@ -1047,7 +1049,9 @@ func runAgentPrime(cmd *cobra.Command, args []string) error {
 	} else if output.TeamContextStatus != "" {
 		notifParts = append(notifParts, "Team context: "+output.TeamContextStatus)
 	}
-	if output.Session != nil && output.Session.Recording {
+	if output.Session != nil && output.Session.Suspended {
+		notifParts = append(notifParts, strings.TrimSuffix(suspendedRecordingNotice(agentID), "."))
+	} else if output.Session != nil && output.Session.Recording {
 		notifParts = append(notifParts, "Session recording: active — discussions may be shared with teammates")
 	} else if recordingStartFailed(output.Session) {
 		// never "available" right after a failed start: the coworker relays
@@ -1960,6 +1964,7 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 		}
 		return &sessionStatus{
 			Recording: true,
+			Suspended: existing.IsSuspended(),
 			File:      existing.SessionFile,
 			Mode:      existing.FilterMode,
 			Source:    string(resolved.Source),
@@ -2103,6 +2108,7 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 			if existingState != nil {
 				return &sessionStatus{
 					Recording: true,
+					Suspended: existingState.IsSuspended(),
 					File:      existingState.SessionFile,
 					Mode:      existingState.FilterMode,
 					Source:    string(resolved.Source),
@@ -2202,6 +2208,9 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 
 	// build user notification message
 	notificationMsg := "Recording session. Discussions may be shared with your team. Run ox agent session stop to end recording."
+	if state.IsSuspended() {
+		notificationMsg = suspendedRecordingNotice(agentID)
+	}
 	if resolved.IsAuto() {
 		notificationMsg += " (Tip: Disable auto-start with 'ox config set session_recording manual')"
 	}
@@ -2213,12 +2222,17 @@ func startSessionRecordingUnlocked(projectRoot, agentID, agentType string, paren
 
 	return &sessionStatus{
 		Recording:        true,
+		Suspended:        state.IsSuspended(),
 		File:             state.SessionFile,
 		Mode:             resolved.Mode,
 		Source:           string(resolved.Source),
 		AutoStarted:      true,
 		UserNotification: notificationMsg,
 	}
+}
+
+func suspendedRecordingNotice(agentID string) string {
+	return fmt.Sprintf("Session recording is suspended. New content is not captured. Resume only at the user's request with 'ox agent %s session resume'.", agentID)
 }
 
 // notRecordingNotice words why a recording could not start, for the coworker.
@@ -2453,7 +2467,9 @@ func outputAgentPrimeText(cmd *cobra.Command, output agentPrimeOutput) error {
 		fmt.Fprintf(cmd.OutOrStdout(), "- Team context: %s\n", output.TeamContextStatus)
 	}
 	// session recording status
-	if output.Session != nil && output.Session.Recording {
+	if output.Session != nil && output.Session.Suspended {
+		fmt.Fprintln(cmd.OutOrStdout(), "- Session recording: suspended. New content is not captured.")
+	} else if output.Session != nil && output.Session.Recording {
 		fmt.Fprintf(cmd.OutOrStdout(), "- Session recording: active\n")
 	} else if recordingStartFailed(output.Session) {
 		fmt.Fprintln(cmd.OutOrStdout(), "- Session recording: failed to start (see the notice below)")
@@ -2563,7 +2579,12 @@ func outputAgentPrimeText(cmd *cobra.Command, output agentPrimeOutput) error {
 				}
 				modeInfo += ")"
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Session: Recording%s\n", modeInfo)
+			if output.Session.Suspended {
+				fmt.Fprintf(cmd.OutOrStdout(), "Session: Suspended%s\n", modeInfo)
+				fmt.Fprintln(cmd.OutOrStdout(), suspendedRecordingNotice(output.AgentID))
+			} else {
+				fmt.Fprintf(cmd.OutOrStdout(), "Session: Recording%s\n", modeInfo)
+			}
 			fmt.Fprintf(cmd.OutOrStdout(), "   Stop: ox agent %s session stop\n", output.AgentID)
 			fmt.Fprintln(cmd.OutOrStdout(), "   Change mode: ox config set session_recording <none|infra|all>")
 		}
