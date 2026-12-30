@@ -2,6 +2,7 @@ package secretguard
 
 import (
 	"encoding/json"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -230,14 +231,16 @@ func TestDatabaseURLListsAreMaskedInPlace(t *testing.T) {
 }
 
 // Failure prevented: a check that rereads the line, or the rest of the text,
-// once per URL. Doubling the input would then take four times as long; the
-// quadratic versions of these inputs take minutes, not seconds.
+// once per URL. The limit is relative to one pass over plain text of the same
+// size, so it holds on a slow or busy machine and under -race. The real scan
+// takes up to 4 passes; a version that rereads takes 20 or more on some input.
 func TestDatabaseURLScanStaysLinear(t *testing.T) {
-	const size = 1 << 20
+	const size, maxPasses = 1 << 16, 10
 	record, err := json.Marshal(map[string]string{"content": strings.Repeat("postgres://u:<p>@h ", size/19)})
 	if err != nil {
 		t.Fatal(err)
 	}
+	plain := strings.Repeat("x", size)
 	for name, input := range map[string]string{
 		"no at sign":      strings.Repeat("postgres://a:b", size/14),
 		"one long URL":    "postgres://app:" + strings.Repeat("a@", size/2) + "h",
@@ -250,12 +253,20 @@ func TestDatabaseURLScanStaysLinear(t *testing.T) {
 		"local, mixed":    strings.Repeat("mysql://a:"+databasePassword+"@localhost?a=postgres://a:"+databasePassword+"@localhost?a=", size/76),
 		"local, options":  strings.Repeat("postgres://a:"+databasePassword+"@localhost?a=b&", size/41),
 		"jsonl":           string(record) + "\n{}\n",
+		"jsonl, real":     `{"content":"` + strings.Repeat("postgres://app:"+databasePassword+"@h ", size/30) + "\"}\n{}\n",
 	} {
-		start := time.Now()
-		RedactText(input)
-		// Generous: race-enabled CI runs these in a few seconds at most.
-		if elapsed := time.Since(start); elapsed > 30*time.Second {
-			t.Errorf("%s: %s for 1 MiB", name, elapsed)
+		// The best of three: a pause of the machine must not fail the test.
+		best := math.Inf(1)
+		for try := 0; try < 3 && best > maxPasses; try++ {
+			start := time.Now()
+			databaseURL.FindStringIndex(plain)
+			pass := time.Since(start)
+			start = time.Now()
+			redactDatabaseURL(input, map[string]bool{}, map[string]bool{})
+			best = min(best, float64(time.Since(start))/float64(pass))
+		}
+		if best > maxPasses {
+			t.Fatalf("%s: took as long as %.0f passes over plain text", name, best)
 		}
 	}
 }
