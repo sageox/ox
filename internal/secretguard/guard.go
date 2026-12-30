@@ -1187,18 +1187,18 @@ var joinedURLString = regexp.MustCompile(`^(?:(?:\s|<[^<>]*>|\))*(?:\+|\.|\|\||\
 
 // harmlessAfterURL is the only text, past whitespace and tags, that shows the
 // parameter is empty: nothing, a sentence (a list item may quote its first
-// label), or one plain word, date or count alone. Code can join a value to the
+// label, but not after "+", which joins strings), or one plain word, date or count alone. Code can join a value to the
 // URL in more ways than can be listed, so anything else keeps the whole match.
 var harmlessAfterURL = regexp.MustCompile(`^(?:\s|<[^<>]*>)*(?:$|` +
 	`(?:(?:[-*+]|[0-9]+[.)]|[^\x00-\x7F]+)[ \t]+)?(?:` +
 	`(?:[A-Za-z]+[,:]?|[0-9]+)[ \t]+(?:[A-Za-z][A-Za-z0-9_./-]+|a|I)(?:[\s,:;!?<]|$)|` +
-	`(?:Given|When|Then|And|But)[ \t]+["'&]|` +
-	`(?:["']|&quot;|&#34;|&#39;)[^\s"'<>&]+(?:["']|&quot;|&#34;|&#39;)[ \t]+(?:is|are|was|were|appears|opens|shows)\b)|` +
+	`(?:Given|When|Then|And|But)[ \t]+["'&])|` +
+	`(?:[-*]|[0-9]+[.)])[ \t]+(?:["']|&quot;|&#34;|&#39;)[^\s"'<>&]+(?:["']|&quot;|&#34;|&#39;)[ \t]+(?:is|are|was|were|appears|opens|shows)\b|` +
 	`(?:[A-Za-z0-9.,:/-]+|[^\x00-\x7F]+)[ \t\r]*(?:\n|<|$))`)
 
 // assignmentAfterURL is another assignment there; when its name is sensitive it
 // is masked on its own.
-var assignmentAfterURL = regexp.MustCompile(`^(?:\s|<[^<>]*>)*([A-Za-z_][A-Za-z0-9_]*)=`)
+var assignmentAfterURL = regexp.MustCompile(`^(?:\s|<[^<>]*>)*([A-Za-z_][A-Za-z0-9_]*)=([^\s"'<>]*)`)
 
 var mixedCaseInside = regexp.MustCompile(`[a-z][A-Z]`)
 
@@ -1238,13 +1238,18 @@ func quotedURLParam(before, rest string) (quote, end int) {
 			return quote, 0
 		}
 	}
+	next := assignmentAfterURL.FindStringSubmatch(after)
+	assigned := next != nil && sensitiveName(next[1])
+	if assigned && next[2] != "" && unassigned(next[2]) {
+		return quote, 0 // NAME=${NAME} holds no value to mask
+	}
 	if v := joinedURLString.FindStringIndex(after); v != nil {
 		return quote, quote + v[1]
 	}
 	if v := wrappedURLValue.FindStringSubmatchIndex(after); v != nil {
 		return quote, quote + max(v[3], v[5])
 	}
-	if v := assignmentAfterURL.FindStringSubmatch(after); v != nil && sensitiveName(v[1]) {
+	if assigned {
 		return quote, 0
 	}
 	return quote, -1
