@@ -1,0 +1,126 @@
+# Amp capture capability proof
+
+Amp exports provide a read-only source for coding-thread and Space history, but
+export access does not establish live recording or complete coverage. This PR
+adds a structural probe; it does not install a recorder, import content, change
+credentials, or write to SageOx.
+
+The proof separates source availability, capture fidelity, live upload, and
+browser visibility. Each needs its own evidence before claiming that all Amp
+work reaches the correct Ledger or appears live.
+
+## Two sources cover different work
+
+| Surface | Current source | Proven boundary | Remaining boundary |
+|---|---|---|---|
+| Coding thread on an orb or local executor | `ox-bridge` plugin sidecar | Adapter parsing and bridge lifecycle pass local tests | Fresh executor setup, live-write credentials, and destination need a real end-to-end run |
+| Child coding thread | Its own plugin sidecar or authorized export | A known child can be exported by explicit ID | Automatic discovery and authoritative parent/fork links are unproved |
+| Space conversation | Authorized `amp threads export` | A known Space can be exported without a plugin | No Space recorder or reconciliation worker exists in this proof |
+| Desktop app | The thread's executor, not the app window | Historical coding threads remain exportable | Opening the app does not provision each executor's recorder |
+
+Amp's [plugin guide](https://ampcode.com/docs/customize/plugins) and
+[API reference](https://ampcode.com/docs/plugin-api) define the plugin boundary.
+Spaces do not load plugins. `tool.call` and `tool.result` omit tools that run on
+Amp's servers. The current bridge writes assistant text on `agent.end` and does
+not reconcile those omitted tool calls from its completed message list.
+
+The bridge's sidecar is local to its executor. Installation on one machine is
+not evidence of recording in another orb or runner. The existing bridge already
+handles first-prompt start and idle-end/resume; this proof does not replace it.
+
+## The read-only probe reports structure, not session content
+
+Run `python3 scripts/amp_capture_probe.py --thread T-UUID` with an actual thread
+ID you are authorized to read. Repeat `--thread` for additional samples and add
+`--repeat` for two immediate exports per sample. The only Amp operation it runs
+is `amp threads export <explicit-ID>`; it does not enumerate other threads.
+
+Output contains fixed counters for message identities, version availability,
+timestamp-string availability, roles, block categories, and presence of selected
+relationship/lifecycle fields. Sample numbers follow argument order. IDs,
+titles, users, tool names, attachment paths/URLs, payloads, private reasoning,
+unknown source keys, and subprocess error text are not emitted. Raw JSON stays
+in process memory and is never written by the probe. The diagnostic is not a
+session writer or a replacement for the canonical redaction boundary.
+
+`ok` means the export succeeded and its envelope was recognized. It does not
+mean every message has an identity, the export includes all historical turns,
+or anything was uploaded. Empty exports remain visibly empty. Unavailable,
+timed-out, failed, malformed, and wrong-thread exports have distinct failure
+statuses where distinguishable and cause a nonzero exit. An export refusal is
+not automatically diagnosed as an authentication failure.
+
+Identity comparison prefers `protocolMessageID`, falls back to integer
+`messageId`, and scopes identities to one thread. It reports added, removed,
+shared, and changed-version identities only when both snapshots have complete,
+unique identities. It compares version numbers, not visible content. Equal
+snapshots do not establish bounded update latency or an ongoing subscription.
+
+## Authorized snapshots establish feasibility, not completeness
+
+Read-only observations on 2026-12-25 used Amp CLI
+`0.0.1798234648-gc63f79`. Four explicitly selected sources were sampled: a Space,
+this investigation's child coding thread, a completed setup coding thread, and
+a historical coding child containing an image. No raw exports or real thread
+identifiers are checked in. Synthetic tests exercise the observed envelope field
+names with invented identities and payloads.
+
+| Capability | Observation | What it does not prove |
+|---|---|---|
+| Export authorization | All four explicit exports succeeded | SageOx live-write authorization, account-wide discovery, or consent to publish |
+| Identity and versions | Every sampled message had a unique selected identity and a version; both stayed stable across immediate repeat exports | Stability through edits, compaction, deletion, or actual forks |
+| Timestamps | Most messages had nonempty `createdAt` strings; some did not | A reliable capture timestamp for every event |
+| Tools | Exports contained `tool_use` and `tool_result`; the child sample also exposed server-tool names during read-only inspection | Lossless normalization, nested-call correlation, or parity with every server tool |
+| Media | The historical child had an `image` block with `source` and `sourcePath` fields | Retrieval permission, durable attachment bytes, or rendering in SageOx |
+| Relationships | Five candidate parent/fork/Space field names were absent at the root and `meta` of all four exports | That no other Amp API exposes relationships; a known child is not proof of true fork behavior |
+| Lifecycle | `meta.deleted`, `meta.lastKnownAgentState`, and root `updatedAt` fields were present | Pause timing, retention after deletion, resurrection safety, or authoritative live state |
+| Updates | Immediate repeats shared identities without version changes | How quickly a new turn appears, token-by-token streaming, or history completeness after compaction |
+
+`amp threads list --help` advertises `--json`, `--include-archived`, `--limit`,
+and `--offset`. These are candidate discovery primitives, not a tested complete
+Space/child/fork inventory or a durable change feed. This proof deliberately
+does not crawl the account, create a fork, mutate a thread, or delete data.
+
+## Existing local tests cover the upload protocol separately
+
+`go test ./cmd/ox-adapter-amp ./internal/livesession` passed against the existing
+implementation. The adapter package includes the bridge's Bun tests with an
+isolated home. Live-session tests use the shared in-process server, synthetic
+authentication, temporary storage, and an offline redaction catalog.
+
+| Existing evidence | Tests |
+|---|---|
+| Resume preserves acknowledgment; failed open leaves no false live state | `TestOpenAgainResumesSameLayerKeepingAck`, `TestOpenFailureLeavesNoLiveState` |
+| Auth refusal preserves local spool; unjudged team-token data sends nothing | `TestDrainAuthRefusalKeepsSpoolAndAck`, `TestOpenOfANewStreamAwaitingItsVerdictSendsNothing` |
+| Lost replies retry without duplicating stored bytes | `TestDrainDropAfterWriteStoresEachByteOnce` |
+| Close waits for acknowledged bytes; offline close can finish later | `TestCloseSendsWholeStreamHashOnlyAfterFullAck`, `TestCloseWithServerDownLeavesClosingWithinBudgetAndLaterFinishes` |
+| Media bytes survive upload and retry | `TestMediaUploadsThenStreamsLineAtThePastedTurn`, `TestMediaRetriesAfterNetworkFailureWithoutLosingTheTurn` |
+| Server deletion holds publication off the Ledger | `TestDrainSessionDeletedHoldsTheSessionOffTheLedger` |
+
+These tests do not prove an actual Amp export reaches a Ledger, that a real
+token can write, or that the browser lists it. The new diagnostic tests compare
+exact JSON output and fail on content leakage, malformed exports, wrong-thread
+identity, missing/duplicate identity comparisons, or lost earlier observations.
+Run them with `python3 -m unittest discover -s scripts -p amp_capture_probe_test.py`.
+The existing `make coverage-ratchet-test` CI lane includes them; no live account
+or new CI job is required.
+
+## Keep the next implementation bounded
+
+PR2 can complete coding capture with source message identity and reconciliation
+for omitted tools/media. Any export normalizer must explicitly select public
+content, exclude private/unknown payloads by default, and pass through the
+canonical guarded session writers and exact-byte publication validation.
+
+Before the conditional Space collector (PR5), prove discovery, edit/compaction
+behavior, attachment retrieval, real fork lineage, update latency, and
+pause/deletion/consent semantics in a disposable test setup. Keep the destination
+distinction: repository coding work belongs to its Ledger; shared Space posts
+belong to Team Context. Do not make a projectless Space acquire an arbitrary
+repository merely to appear on a live-session page.
+
+PR3/PR4 must separately verify executor setup, live-write authentication, and
+repository/team destination. PR6/PR7 must prove authorized hierarchy and browser
+live/history state against the real local stack. Preserve final-only sharing
+for team-token runs awaiting a verdict. No production or recording configuration
+changes are part of this PR.
