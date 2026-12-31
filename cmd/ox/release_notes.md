@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### New
+
+- **`ox status` tells you when an AI coworker session was not recorded** — how many recent Claude Code and Codex sessions in the repo were missed, why, and the fix when there is one.
+
+### Changed
+
+- With usage telemetry on, ox sends counts of unrecorded sessions, once a day per repository. To count them it reads your AI coworkers' session files on your machine; only the counts leave it.
+
 ### Fixed
 
 - **`ox attest publish` accepts a report that quotes a URL ending in an empty parameter** — before, a test step such as `the email should contain "/signup?recovery_token="` was read as a credential and blocked the whole run. A value in the URL is still refused, and so is a URL followed by code or by something that looks like a token.

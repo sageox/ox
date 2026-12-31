@@ -58,6 +58,11 @@ func capturePostHogCommand(exitCode int, stderr io.Writer) {
 	}
 	path := cliCtx.CommandPath(cliCtx.Cmd)
 	if skipPostHogCommand(path) {
+		// A git hook sends no command event, but a commit may be the only thing
+		// that runs ox where the AI coworker's hooks cannot find it.
+		if strings.HasPrefix(path, "hooks ") && telemetry.PostHogConfigured() {
+			startSessionCoverage(cliCtx.ProjectRoot)
+		}
 		return
 	}
 	// The notice comes first, so a person at a terminal reads that events carry
@@ -66,6 +71,7 @@ func capturePostHogCommand(exitCode int, stderr io.Writer) {
 	if telemetry.PostHogConfigured() {
 		props := postHogCommandProps(cliCtx, path, exitCode)
 		telemetry.CapturePostHog(postHogCommandEvent, props, postHogCaptureOpts(cliCtx))
+		startSessionCoverage(cliCtx.ProjectRoot)
 	}
 }
 
@@ -307,7 +313,7 @@ func postHogErrorDetail(err error) string {
 
 // telemetryNotice is shown once per install, the first time a person runs ox
 // at a terminal.
-const telemetryNotice = "ox sends usage data (commands, context use and murmur publication) to improve it.\n" +
+const telemetryNotice = "ox sends usage data (commands, context use, murmur publication and unrecorded-session counts) to improve it.\n" +
 	"When signed in to production, events include your SageOx user ID and this install's ID.\n" +
 	"Details: ox config get telemetry · Turn off: ox config set telemetry off"
 

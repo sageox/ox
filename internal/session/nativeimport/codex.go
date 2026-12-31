@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/sageox/ox/internal/constants"
 	"github.com/sageox/ox/internal/session/codexpaths"
 )
 
@@ -182,6 +183,7 @@ func (s *Session) inspectCodexItem(rec codexRecord, p codexPayload, primeCalls m
 			*assistants++
 		case "developer", "system":
 			s.markersFromPrime(rec.Payload)
+			s.inspectCodexHookText(p.Content)
 		}
 	case "function_call", "custom_tool_call":
 		if strings.Contains(p.Arguments+p.Input, "ox agent prime") {
@@ -204,6 +206,29 @@ func (s *Session) inspectCodexItem(rec codexRecord, p codexPayload, primeCalls m
 		}
 		if aborted {
 			s.Aborts = append(s.Aborts, abortsIn(payload, parseTimestamp(rec.Timestamp).UTC())...)
+		}
+	}
+}
+
+// primeOutput is how ox agent prime's output opens, whatever Codex wrote before
+// it. A developer instruction that merely names the tag does not match.
+var primeOutput = regexp.MustCompile(`(?m)^\s*<ox-prime>\s*<instructions>`)
+
+// inspectCodexHookText reads a hook's output. Codex keeps no record of the
+// run itself, only the developer message its output became.
+func (s *Session) inspectCodexHookText(content json.RawMessage) {
+	var parts []struct {
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(content, &parts) != nil {
+		return
+	}
+	for _, part := range parts {
+		switch {
+		case strings.TrimSpace(part.Text) == constants.OxNotFoundLine:
+			s.NoOx = NoOxNotFound
+		case primeOutput.MatchString(part.Text):
+			s.OxRan = true
 		}
 	}
 }

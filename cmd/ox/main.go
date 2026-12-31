@@ -189,6 +189,12 @@ func main() {
 		return
 	}
 
+	// A detached counter started by startSessionCoverage, likewise.
+	if len(os.Args) == 2 && os.Args[1] == sessionCoverageArg {
+		runSessionCoverage()
+		return
+	}
+
 	// Read before setting: this process was started by another ox only if
 	// the marker was already there.
 	startedByOx = os.Getenv(envStartedByOx) != ""

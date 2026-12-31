@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 
@@ -91,6 +92,9 @@ func renderImportPreview(w io.Writer, opts importOptions, dest importDestination
 			if out.Counts[string(stateAborted)] > 0 || includeAbortedFlag(selected) != "" {
 				out.Guidance += importAbortedGuidance
 			}
+			if slices.ContainsFunc(cands, func(c *importCandidate) bool { return c.Removed && c.State == stateReady }) {
+				out.Guidance += importRemovedGuidance
+			}
 		}
 		return cli.PrintJSONTo(w, out)
 	}
@@ -120,6 +124,9 @@ func renderImportPreview(w io.Writer, opts importOptions, dest importDestination
 		if c.IncludedAborted {
 			note = "  (you aborted its recording)"
 		}
+		if c.Removed {
+			note = "  (its recording was removed)"
+		}
 		fmt.Fprintf(w, "  %s  %-6s %4d msgs  %8s  %-14s %s%s\n",
 			s.StartedAt.Local().Format("2006-01-02"), s.Agent, s.Messages(), formatBytes(s.Size), branch, nativeShortID(s.NativeID), note)
 	}
@@ -128,12 +135,12 @@ func renderImportPreview(w io.Writer, opts importOptions, dest importDestination
 	notes := map[string][]string{} // per label: what the Ledger lacks of each partly held session
 	var hints []string
 	for _, c := range cands {
-		if c.Selected || c.State == stateReady {
+		if c.Selected || c.State == stateReady && !c.Removed {
 			continue
 		}
 		label := skipLabel(c)
 		skipped[label]++
-		if (c.State == stateAlreadyImported || c.State == stateRecordedLive || c.State == stateAborted) && c.Reason != "" {
+		if (c.State == stateAlreadyImported || c.State == stateRecordedLive || c.State == stateAborted || c.Removed) && c.Reason != "" {
 			notes[label] = append(notes[label], nativeShortID(c.Session.NativeID)+": "+c.Reason)
 		}
 		if c.State == stateInProgress && !importHasString(hints, "in progress → finish it, then rerun") {
@@ -198,6 +205,9 @@ func skipLabel(c *importCandidate) string {
 	case stateIneligible:
 		return c.Reason
 	case stateReady:
+		if c.Removed {
+			return "recording removed"
+		}
 		return "not selected"
 	}
 	return string(c.State)

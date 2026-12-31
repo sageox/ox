@@ -122,6 +122,19 @@ func runAgentSessionDelete(inst *agentinstance.Instance, cmd *cobra.Command, arg
 	var localDeleted, ledgerDeleted bool
 	var warning string
 
+	// Written down before anything is removed, so a push that fails after the
+	// Ledger commit, or a crash, cannot leave the session deleted and
+	// unremembered. A recording that then survives is still recorded, and the
+	// list is not consulted for it.
+	var dirs []string
+	if ledgerExists {
+		dirs = append(dirs, ledgerSessionDir)
+	}
+	if localExists && store != nil {
+		dirs = append(dirs, store.GetSessionPath(sessionName))
+	}
+	rememberDeletedSessions(dirs...)
+
 	// delete from local cache
 	if localExists && store != nil {
 		if deleteErr := store.DeleteSession(sessionName); deleteErr != nil {

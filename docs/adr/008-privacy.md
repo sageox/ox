@@ -589,3 +589,34 @@ the command's output or exit code.
 This fills in the already-approved event names and preserves the existing
 no-free-text promise. The notice's wording now includes context use and
 murmur publication; its version remains unchanged.
+
+### Clarification (2026-12-17): Unrecorded-session counts
+
+A hook that cannot find ox records nothing and sends nothing, so ox counts
+those sessions afterwards. `session.coverage` follows the person rule,
+telemetry switches and detached sender of `ox command run`.
+
+- **When.** At most once a day per repository, after a command that sends
+  `ox command run` or after one of ox's git hooks, while session recording
+  resolves to `auto`. A count that
+  finds no session sends nothing and is retried after an hour. Ephemeral
+  machines send none.
+- **What is read.** A detached ox process reads the Claude Code and Codex
+  session files written in the last seven days, to tell this repository's
+  sessions from others and whether ox recorded them. Until now ox read these
+  files only for `ox session import`. Nothing is written or uploaded from
+  them. `ox status` reads the same files to show its note about unrecorded
+  sessions; that stays on the machine and follows no telemetry switch.
+- **Closed property list.** `window_days`, `ledger_present`, `sessions`,
+  `recorded`, `unrecorded`, `imported`, `claude_sessions`,
+  `claude_unrecorded`, `codex_sessions`, `codex_unrecorded`,
+  `unrecorded_ox_off_path`, `unrecorded_ox_not_installed`,
+  `unrecorded_ox_not_found`, `unrecorded_ox_ran`,
+  `unrecorded_hooks_not_installed`, `unrecorded_hooks_untrusted`,
+  `unrecorded_hooks_blocked`, `unrecorded_unknown`, and optional `repo_id` / `team_id`, plus the common
+  properties of the events above. No session ID, path, title, prompt or
+  content.
+- **Occurrence name.** `coverage:repo_id:UTC date`. Each event covers a
+  rolling week, so analysis takes one per install and repository per week
+  and never sums them.
+

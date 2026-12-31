@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -100,11 +101,18 @@ func newImportIndex() *importIndex {
 // never the worktree, so a sparse or dehydrated checkout reads the same, then
 // adds this machine's recordings and captures not yet uploaded.
 func buildImportIndex(ctx context.Context, projectRoot, ledgerPath, repoID string) (*importIndex, error) {
+	return buildImportIndexSince(ctx, projectRoot, ledgerPath, repoID, "")
+}
+
+// buildImportIndexSince leaves out Ledger sessions and captures named before
+// since, a date such as 2026-12-01; names begin with the date they were made.
+func buildImportIndexSince(ctx context.Context, projectRoot, ledgerPath, repoID, since string) (*importIndex, error) {
 	idx := newImportIndex()
 	names, err := ledgerSessionNames(ctx, ledgerPath)
 	if err != nil {
 		return nil, err
 	}
+	names = slices.DeleteFunc(names, func(name string) bool { return name < since })
 	for _, name := range names {
 		idx.names[name] = true
 	}
@@ -128,7 +136,7 @@ func buildImportIndex(ctx context.Context, projectRoot, ledgerPath, repoID strin
 		// Their sessions cannot be recognized; ox doctor repairs such metas.
 		slog.Warn("session import: unreadable Ledger metas", "count", unreadable)
 	}
-	idx.addLocalCaptures(ctx, projectRoot, ledgerPath, repoID)
+	idx.addLocalCaptures(ctx, projectRoot, ledgerPath, repoID, since)
 	return idx, nil
 }
 
@@ -228,7 +236,7 @@ func (idx *importIndex) coverageNote(s nativeimport.Session, state importState) 
 
 // addLocalCaptures covers recordings this machine has not uploaded yet: active
 // recordings (in progress) and captures still waiting in the session caches.
-func (idx *importIndex) addLocalCaptures(ctx context.Context, projectRoot, ledgerPath, repoID string) {
+func (idx *importIndex) addLocalCaptures(ctx context.Context, projectRoot, ledgerPath, repoID, since string) {
 	ledgerSessions := filepath.Join(ledgerPath, ".sageox", "cache", "sessions")
 	markers, err := session.LoadRecordingMarkers(projectRoot)
 	if err != nil {
@@ -309,7 +317,7 @@ func (idx *importIndex) addLocalCaptures(ctx context.Context, projectRoot, ledge
 		}
 		for _, e := range entries {
 			folder := filepath.Join(dir, e.Name())
-			if e.IsDir() && !ghosts[folder] {
+			if e.IsDir() && !ghosts[folder] && e.Name() >= since {
 				idx.addCapture(e.Name(), filepath.Join(folder, "raw.jsonl"))
 			}
 		}
@@ -453,6 +461,10 @@ func ledgerSessionNames(ctx context.Context, ledgerPath string) ([]string, error
 }
 
 func ledgerHasHead(ctx context.Context, ledgerPath string) bool {
+	// git reads -C "" as the current directory, which is not the Ledger.
+	if ledgerPath == "" {
+		return false
+	}
 	return exec.CommandContext(ctx, "git", "-C", ledgerPath, "rev-parse", "--verify", "--quiet", "HEAD").Run() == nil
 }
 
@@ -687,6 +699,9 @@ func (idx *importIndex) classify(s nativeimport.Session, now time.Time) (importS
 		return stateRecordedLive, existing
 	}
 	if a, ok := idx.abortedMatch(s); ok {
+		if a.Deleted {
+			return stateAborted, "you deleted its recording on " + a.AbortedAt.Local().Format("2006-01-02")
+		}
 		if a.Removed {
 			return stateAborted, "you removed it from the Ledger on " + a.AbortedAt.Local().Format("2006-01-02")
 		}
@@ -702,23 +717,32 @@ func (idx *importIndex) classify(s nativeimport.Session, now time.Time) (importS
 // recordings, which an ox that kept no record still wrote into the
 // transcript. It runs after the checks that say what the Ledger already
 // holds, and matches the native ID alone, so an agent spelled differently by
-// another recording can never reopen a discarded session.
+// another recording can never reopen a discarded session. Of several matches the
+// strongest answers, so a later delete never weakens an abort.
 func (idx *importIndex) abortedMatch(s nativeimport.Session) (abortedSession, bool) {
-	if a, ok := idx.aborted.Sessions[s.NativeID]; ok {
-		return a, true
+	var match abortedSession
+	found := false
+	take := func(a abortedSession, ok bool) {
+		if ok && (!found || a.supersedes(match)) {
+			match, found = a, true
+		}
 	}
+	a, ok := idx.aborted.Sessions[s.NativeID]
+	take(a, ok)
 	for _, m := range s.Markers {
-		if a, ok := idx.aborted.Recordings[m.SessionID()]; ok && m.SessionID() != "" {
-			return a, true
+		if id := m.SessionID(); id != "" {
+			a, ok = idx.aborted.Recordings[id]
+			take(a, ok)
 		}
-		if a, ok := idx.aborted.Names[m.SessionName()]; ok && m.SessionName() != "" {
-			return a, true
+		if name := m.SessionName(); name != "" {
+			a, ok = idx.aborted.Names[name]
+			take(a, ok)
 		}
 	}
-	if a, ok := s.AbortedRecording(); ok {
-		return abortedSession{Recording: a.SessionName, AbortedAt: a.At}, true
+	if own, ok := s.AbortedRecording(); ok {
+		take(abortedSession{Recording: own.SessionName, AbortedAt: own.At}, true)
 	}
-	return abortedSession{}, false
+	return match, found
 }
 
 // markerMatch recognizes a recording made by an ox that did not store native
