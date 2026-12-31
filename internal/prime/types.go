@@ -12,7 +12,8 @@ import (
 // SessionStatus represents the state of session recording
 type SessionStatus struct {
 	Recording        bool   `json:"recording"`
-	Declined         bool   `json:"declined,omitempty"` // recording policy excludes this turn; do not retry it
+	Suspended        bool   `json:"suspended,omitempty"` // sharing is paused; local capture may continue
+	Declined         bool   `json:"declined,omitempty"`  // recording policy excludes this turn; do not retry it
 	File             string `json:"file,omitempty"`
 	Mode             string `json:"mode,omitempty"`              // "infra" or "all"
 	Source           string `json:"source,omitempty"`            // "repo", "team", "user", or "default"

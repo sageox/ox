@@ -36,6 +36,7 @@ import (
 
 type ampEntry struct {
 	Type         string `json:"type"`
+	EntryType    string `json:"entry_type,omitempty"`
 	Timestamp    string `json:"timestamp"`
 	Content      string `json:"content"`
 	ToolName     string `json:"tool_name,omitempty"`
@@ -44,6 +45,7 @@ type ampEntry struct {
 	IsError      bool   `json:"is_error,omitempty"`
 	Model        string `json:"model,omitempty"`
 	AgentVersion string `json:"agent_version,omitempty"`
+	CaptureFrom  *int64 `json:"capture_from,omitempty"`
 }
 
 // --- session reading ---
@@ -91,7 +93,10 @@ func readAmpFile(path string) ([]adapterprotocol.RawEntry, error) {
 		if len(line) == 0 {
 			continue
 		}
-		parsed, _ := parseAmpJSONLLineAt(line, start, end) // never fails
+		parsed, err := parseAmpJSONLLineAt(line, start, end)
+		if err != nil {
+			return nil, err
+		}
 		entries = append(entries, parsed...)
 	}
 
@@ -113,12 +118,25 @@ const envAmpEndOffset = "OX_AMP_END_OFFSET"
 // the agent finished writing it. TailJSONL stops at the last complete
 // newline instead.
 func readAmpFromOffset(path string, offset int64) ([]adapterprotocol.RawEntry, int64, error) {
+	var parseErr error
+	parse := func(line []byte, start, end int64) ([]adapterprotocol.RawEntry, error) {
+		entries, err := parseAmpJSONLLineAt(line, start, end)
+		if err != nil {
+			// The shared tail reader skips parser errors. An incompatible
+			// consumer must instead retain its cursor for the upgraded writer.
+			parseErr = err
+		}
+		return entries, err
+	}
 	if tid, value, ok := strings.Cut(os.Getenv(envAmpEndOffset), ":"); ok && filepath.Base(path) == tid+".jsonl" {
 		limit, err := strconv.ParseInt(value, 10, 64)
 		if err != nil {
 			return nil, offset, fmt.Errorf("invalid Amp session end offset")
 		}
-		entries, last, err := adapterruntime.TailJSONLThroughAt(path, offset, limit, parseAmpJSONLLineAt)
+		entries, last, err := adapterruntime.TailJSONLThroughAt(path, offset, limit, parse)
+		if parseErr != nil {
+			return nil, offset, parseErr
+		}
 		if err != nil {
 			return nil, offset, err
 		}
@@ -127,7 +145,10 @@ func readAmpFromOffset(path string, offset int64) ([]adapterprotocol.RawEntry, i
 		}
 		return entries, last, nil
 	}
-	entries, next, err := adapterruntime.TailJSONLAt(path, offset, parseAmpJSONLLineAt)
+	entries, next, err := adapterruntime.TailJSONLAt(path, offset, parse)
+	if parseErr != nil {
+		return nil, offset, parseErr
+	}
 	// Check after reading: a read already in flight when the bridge starts
 	// its stop can see the following prompt too. Leave the cursor untouched
 	// for the hook's bounded drain. Outlive its four-minute timeout, but
@@ -146,6 +167,12 @@ func parseAmpJSONLLine(line []byte) ([]adapterprotocol.RawEntry, error) {
 	entry := parseAmpLine(line)
 	if entry == nil {
 		return nil, nil
+	}
+	if entry.CaptureFrom != nil {
+		date := os.Getenv("OX_PROTOCOL_DATE")
+		if _, err := time.Parse(time.DateOnly, date); err != nil || date < adapterprotocol.DeferredCaptureProtocolDate {
+			return nil, fmt.Errorf("deferred Amp capture requires an ox writer with protocol revision %s or newer; upgrade ox and its adapters together", adapterprotocol.DeferredCaptureProtocolDate)
+		}
 	}
 	return []adapterprotocol.RawEntry{*entry}, nil
 }
@@ -170,41 +197,46 @@ func parseAmpLine(line []byte) *adapterprotocol.RawEntry {
 	if err := json.Unmarshal(line, &raw); err != nil {
 		return nil
 	}
+	if raw.Type == "reconciled" {
+		if raw.CaptureFrom == nil {
+			return nil
+		}
+		raw.Type = raw.EntryType
+	}
 
 	ts := parseTS(raw.Timestamp)
+	var entry adapterprotocol.RawEntry
 
 	switch raw.Type {
 	case "user":
 		if raw.Content == "" {
 			return nil
 		}
-		e := adapterruntime.UserEntry(ts, raw.Content)
-		return &e
+		entry = adapterruntime.UserEntry(ts, raw.Content)
 
 	case "assistant":
 		if raw.Content == "" {
 			return nil
 		}
-		e := adapterruntime.AssistantEntry(ts, raw.Content)
-		return &e
+		entry = adapterruntime.AssistantEntry(ts, raw.Content)
 
 	case "tool_use":
-		e := adapterruntime.ToolUseWithID(ts, raw.ToolName, raw.ToolInput, raw.CallID)
-		return &e
+		entry = adapterruntime.ToolUseWithID(ts, raw.ToolName, raw.ToolInput, raw.CallID)
 
 	case "tool_result":
-		e := adapterruntime.ToolResultWithID(ts, raw.Content, raw.IsError, raw.CallID)
-		return &e
+		entry = adapterruntime.ToolResultWithID(ts, raw.Content, raw.IsError, raw.CallID)
 
 	case "system":
 		if raw.Content == "" {
 			return nil
 		}
-		e := adapterruntime.SystemEntry(ts, raw.Content)
-		return &e
+		entry = adapterruntime.SystemEntry(ts, raw.Content)
+	default:
+		return nil
 	}
 
-	return nil
+	entry.CaptureFrom = raw.CaptureFrom
+	return &entry
 }
 
 // --- session discovery ---

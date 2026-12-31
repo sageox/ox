@@ -2294,11 +2294,12 @@ func runAgentSessionSummarize(inst *agentinstance.Instance, args []string) error
 			if err != nil {
 				return fmt.Errorf("adapter not found: %w", err)
 			}
-			// an Amp recording reads from its prompt's line, as the stop does
+			// An inherited pause still has a valid read boundary. Keep earlier
+			// history out of the adapter response, then filter its private prompt.
 			var rawEntries []adapters.RawEntry
 			reader, incremental := adapter.(adapters.IncrementalReader)
 			startsAtPrompt := incremental && state.AmpStartsAtPrompt()
-			if startsAtPrompt {
+			if incremental && state.AdapterName == "amp" && state.StartOffsetKnown {
 				rawEntries, _, err = reader.ReadFromOffset(state.SessionFile, state.StartOffset)
 			} else {
 				rawEntries, err = adapter.Read(state.SessionFile)

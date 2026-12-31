@@ -82,13 +82,13 @@ func SanitizedEnv(environ []string, requiredEnv []string) []string {
 			continue
 		}
 
-		// OX_PROTOCOL_VERSION is owned by ox, not inherited. A stale value in the
+		// Protocol version and date are owned by ox, not inherited. A stale value in the
 		// daemon's own environment (e.g. exported by the parent shell) must never
 		// reach a child: drop any inherited copy so the compiled value injected
 		// below is the single, authoritative entry. On Linux/glibc getenv returns
 		// the FIRST matching envp entry, so a passed-through stale copy would
 		// shadow a later-appended fresh one — the subtle bug this guards against.
-		if name == "OX_PROTOCOL_VERSION" {
+		if name == "OX_PROTOCOL_VERSION" || name == "OX_PROTOCOL_DATE" {
 			continue
 		}
 
@@ -100,6 +100,8 @@ func SanitizedEnv(environ []string, requiredEnv []string) []string {
 	// Inject the compiled OX_PROTOCOL_VERSION unconditionally (inherited copies
 	// were dropped above, so this is always the authoritative value).
 	env = append(env, fmt.Sprintf("OX_PROTOCOL_VERSION=%d", adapterprotocol.ProtocolVersion))
+	// This is a compiled consumer capability, never a recording setting.
+	env = append(env, "OX_PROTOCOL_DATE="+adapterprotocol.ProtocolDate)
 
 	return env
 }

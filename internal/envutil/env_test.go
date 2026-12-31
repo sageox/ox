@@ -82,7 +82,8 @@ func TestSanitizedEnv_OXProtocolVarsAlwaysIncluded(t *testing.T) {
 		"OX_REPO_ROOT=/src/project",
 		"OX_REPO_ID=repo-abc",
 		"OX_TEAM_ID=team-xyz",
-		"OX_PROTOCOL_VERSION=99", // stale inherited value — must be overridden
+		"OX_PROTOCOL_VERSION=99",      // stale inherited value — must be overridden
+		"OX_PROTOCOL_DATE=2099-01-01", // cannot claim a newer writer's privacy checks
 	}
 
 	result := SanitizedEnv(environ, nil)
@@ -93,6 +94,7 @@ func TestSanitizedEnv_OXProtocolVarsAlwaysIncluded(t *testing.T) {
 		"OX_REPO_ID":          "repo-abc",
 		"OX_TEAM_ID":          "team-xyz",
 		"OX_PROTOCOL_VERSION": fmt.Sprintf("%d", adapterprotocol.ProtocolVersion),
+		"OX_PROTOCOL_DATE":    adapterprotocol.ProtocolDate,
 	}
 
 	for k, v := range expected {
@@ -113,6 +115,15 @@ func TestSanitizedEnv_OXProtocolVarsAlwaysIncluded(t *testing.T) {
 	}
 	if count != 1 {
 		t.Errorf("expected exactly 1 OX_PROTOCOL_VERSION entry, got %d", count)
+	}
+	dateCount := 0
+	for _, e := range result {
+		if strings.HasPrefix(e, "OX_PROTOCOL_DATE=") {
+			dateCount++
+		}
+	}
+	if dateCount != 1 {
+		t.Errorf("expected exactly 1 OX_PROTOCOL_DATE entry, got %d", dateCount)
 	}
 }
 

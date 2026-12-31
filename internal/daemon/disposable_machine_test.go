@@ -297,7 +297,8 @@ func TestInitComponents_RestartsAfterFirstLedgerClone(t *testing.T) {
 	}{
 		{"disposable machine started without its Ledger", true, false, true},
 		{"disposable machine started with its Ledger", true, true, false},
-		{"other machines keep running", false, false, false},
+		{"regular machine started without its Ledger", false, false, true},
+		{"regular machine started with its Ledger", false, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ledgerPath := ""
@@ -313,14 +314,20 @@ func TestInitComponents_RestartsAfterFirstLedgerClone(t *testing.T) {
 			require.NotNil(t, d.scheduler.onLedgerCloned, "the daemon never hears that the Ledger's first clone landed")
 			cloned := filepath.Join(t.TempDir(), "ledger")
 			marker := ledgerLocksClearedMarker(cloned)
-			require.NoError(t, os.MkdirAll(marker, 0o700))
-			d.scheduler.onLedgerCloned(cloned)
-			require.False(t, d.RestartRequested(), "restarting without a marker would clear this machine's live locks")
-			require.NoError(t, os.Remove(marker))
+			if tc.disposable {
+				require.NoError(t, os.MkdirAll(marker, 0o700))
+				d.scheduler.onLedgerCloned(cloned)
+				require.False(t, d.RestartRequested(), "restarting without a marker would clear this machine's live locks")
+				require.NoError(t, os.Remove(marker))
+			}
 
 			d.scheduler.onLedgerCloned(cloned)
 			require.True(t, d.RestartRequested())
-			require.FileExists(t, ledgerLocksClearedMarker(cloned), "the restarted daemon must not clear this machine's own locks")
+			if tc.disposable {
+				require.FileExists(t, marker, "the restarted daemon must not clear this machine's own locks")
+			} else {
+				require.NoFileExists(t, marker, "regular machines retain their existing git-lock policy")
+			}
 		})
 	}
 }

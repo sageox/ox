@@ -596,17 +596,18 @@ func finalDrainStart(state *session.RecordingState, rawPath string, readOffset i
 			return from, err
 		}
 	}
-	if reason := state.StaleCursorReason(check, readOffset); reason != "" {
-		if reason == session.ReasonCursorMoved && state.IsSuspended() {
-			// The recovered turns would land inside the pause's line range,
-			// which publication masks by position. The stop closes that range
-			// where it stands, as a resume would, and the reconcile then
-			// places each turn by time: pause-time turns are masked, pre-pause
-			// turns land after the closed range and publish.
-			if err := closePauseForStop(state); err != nil {
-				return from, fmt.Errorf("close the pause for the stop: %w", err)
-			}
+	reason := state.StaleCursorReason(check, readOffset)
+	if state.IsSuspended() && (state.AdapterName == "amp" || reason == session.ReasonCursorMoved) {
+		// Amp retains unread rows while paused even with an unchanged cursor.
+		// Close the sequence mask before draining so pre-pause rows publish;
+		// the terminal pause's source window still excludes every paused row.
+		// StoppedAt stays in memory: persisting it would invite daemon recovery
+		// while this stop still owns the raw capture lock.
+		if err := closePauseForStop(state); err != nil {
+			return from, fmt.Errorf("close the pause for the stop: %w", err)
 		}
+	}
+	if reason != "" {
 		newest, err := session.ReconcileCutoff(state, rawPath)
 		if err != nil {
 			return from, err
@@ -693,8 +694,10 @@ func drainFinalTail(projectRoot string, state *session.RecordingState, rawPath s
 	if len(entries) > 0 {
 		slog.Info("finalize: drain result", "entries_read", len(entries), "new_offset", newOffset)
 
-		// filter entries by timestamp — strict After() to prevent boundary leaks
-		if !state.StartedAt.IsZero() {
+		// Amp's measured prompt boundary includes the prompt written before
+		// prime. A rebased read has lost that position and still needs time.
+		startsAtPrompt := state.AmpStartsAtPrompt() && from.reconcileAfter == nil
+		if !state.StartedAt.IsZero() && !startsAtPrompt {
 			filtered := make([]adapters.RawEntry, 0, len(entries))
 			fromBoundary := session.RecordingStartedBoundary(state) && from.reconcileAfter == nil
 			for _, e := range entries {

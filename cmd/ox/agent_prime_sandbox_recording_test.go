@@ -12,7 +12,9 @@ import (
 	"runtime"
 	"syscall"
 	"testing"
+	"time"
 
+	"github.com/sageox/ox/internal/agentinstance"
 	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/prime"
 	"github.com/sageox/ox/internal/session"
@@ -253,4 +255,104 @@ func TestPrimeSignedOutWithAWorkingStartSaysRecordingIsLocal(t *testing.T) {
 	require.NotNil(t, result.Session, out.String())
 	require.True(t, result.Session.Recording, "test setup: the start must succeed")
 	assert.Contains(t, result.Message, "Session recording is active locally")
+}
+
+// A re-prime must report the stored pause, not tell the user capture is active.
+// Signed-out prime has a separate notification path that must agree too.
+func TestPrimeReportsSuspensionUntilExplicitResume(t *testing.T) {
+	for _, signedOut := range []bool{false, true} {
+		t.Run(fmt.Sprintf("signed_out=%t", signedOut), func(t *testing.T) {
+			projectRoot := primeLedgerFixture(t)
+			t.Setenv("FEATURE_AUTH", fmt.Sprint(signedOut))
+			t.Setenv("SAGEOX_TOKEN", "")
+			t.Setenv("CODEX_THREAD_ID", "codex-prime-suspended")
+			t.Setenv("OX_PROJECT_ROOT", projectRoot)
+			run := func() agentPrimeOutput {
+				cmd := &cobra.Command{}
+				cmd.Flags().String("agent", "codex", "")
+				cmd.Flags().String("format", "json", "")
+				var out bytes.Buffer
+				cmd.SetOut(&out)
+				cmd.SetErr(&bytes.Buffer{})
+				withStdin(t, "", func() { require.NoError(t, runAgentPrime(cmd, nil)) })
+				var result agentPrimeOutput
+				decoder := json.NewDecoder(&out)
+				decoder.DisallowUnknownFields()
+				require.NoError(t, decoder.Decode(&result))
+				require.NotNil(t, result.Session)
+				return result
+			}
+			initial := run()
+			require.True(t, initial.Session.Recording)
+			require.False(t, initial.Session.Suspended)
+			now := time.Now().UTC()
+			require.NoError(t, session.UpdateRecordingStateForAgent(projectRoot, initial.AgentID, func(s *session.RecordingState) {
+				s.SuspendedAt = &now
+				s.Lifecycle = append(s.Lifecycle, session.LifecycleEvent{Action: session.LifecycleActionPause, At: now})
+			}))
+			paused := run()
+			require.Equal(t, initial.AgentID, paused.AgentID)
+			assert.True(t, paused.Session.Recording, "the bridge still owns this recording")
+			assert.True(t, paused.Session.Suspended)
+			notice := paused.UserNotification
+			if signedOut {
+				notice = paused.Message
+			}
+			assert.Contains(t, notice, "suspended")
+			assert.Contains(t, notice, "New content is excluded from sharing")
+			assert.Contains(t, notice, "may remain in local caches")
+			assert.NotContains(t, notice, "not captured")
+			assert.NotContains(t, notice, "recording: active")
+			assert.NotContains(t, notice, "active locally")
+			var text, xml bytes.Buffer
+			cmd := &cobra.Command{}
+			cmd.SetOut(&text)
+			require.NoError(t, outputAgentPrimeText(cmd, paused))
+			assert.Contains(t, text.String(), "Session recording: suspended")
+			assert.Contains(t, text.String(), "Session: Suspended")
+			assert.Contains(t, text.String(), "New content is excluded from sharing")
+			assert.Contains(t, text.String(), "may remain in local caches")
+			assert.NotContains(t, text.String(), "not captured")
+			assert.NotContains(t, text.String(), "Session: Recording")
+			cmd.SetOut(&xml)
+			_, err := outputAgentPrimeXML(cmd, paused)
+			require.NoError(t, err)
+			assert.Contains(t, xml.String(), `suspended="true"`)
+			assert.Contains(t, xml.String(), "New content is excluded from sharing")
+			assert.Contains(t, xml.String(), "may remain in local caches")
+			assert.NotContains(t, xml.String(), "not captured")
+			assert.NotContains(t, xml.String(), "Recording active.")
+			assert.Contains(t, buildHumanSummary(paused), "**Session:** Suspended")
+			assert.Contains(t, buildHumanSummary(paused), "excluded from sharing")
+			assert.Contains(t, buildHumanSummary(paused), "local caches may retain it")
+			assert.NotContains(t, buildHumanSummary(paused), "not captured")
+			state, err := session.LoadRecordingStateForAgent(projectRoot, initial.AgentID)
+			require.NoError(t, err)
+			require.True(t, state.IsSuspended(), "reporting must not resume capture")
+			require.NoError(t, runAgentSessionResume(&agentinstance.Instance{AgentID: initial.AgentID}, nil))
+			resumed := run()
+			assert.Equal(t, initial.AgentID, resumed.AgentID)
+			assert.True(t, resumed.Session.Recording)
+			assert.False(t, resumed.Session.Suspended)
+			assert.NotContains(t, resumed.UserNotification, "suspended")
+			assert.NotContains(t, resumed.Message, "suspended")
+			if signedOut {
+				assert.Contains(t, resumed.Message, "recording is active locally")
+			} else {
+				assert.Contains(t, resumed.UserNotification, "Session recording: active")
+			}
+			text.Reset()
+			cmd.SetOut(&text)
+			require.NoError(t, outputAgentPrimeText(cmd, resumed))
+			assert.Contains(t, text.String(), "Session: Recording")
+			assert.NotContains(t, text.String(), "Session: Suspended")
+			xml.Reset()
+			cmd.SetOut(&xml)
+			_, err = outputAgentPrimeXML(cmd, resumed)
+			require.NoError(t, err)
+			assert.Contains(t, xml.String(), "Recording active.")
+			assert.NotContains(t, xml.String(), `suspended="true"`)
+			assert.Contains(t, buildHumanSummary(resumed), "**Session:** Recording")
+		})
+	}
 }

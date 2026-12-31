@@ -597,6 +597,14 @@ func TestATitleAfterARewriteIsSharedOnlyWhenItsNeighborsProveIt(t *testing.T) {
 			{Action: LifecycleActionResume, At: resumedAt},
 		}}
 	}
+	inherited := func(reason string) func(*testing.T) RecordingState {
+		return func(t *testing.T) RecordingState {
+			state := rewritten(t)
+			state.InheritedPause = true
+			state.Lifecycle[0] = LifecycleEvent{Action: LifecycleActionPause, At: pausedAt, Reason: reason}
+			return state
+		}
+	}
 	tests := []struct {
 		name   string
 		state  func(*testing.T) RecordingState
@@ -620,13 +628,27 @@ func TestATitleAfterARewriteIsSharedOnlyWhenItsNeighborsProveIt(t *testing.T) {
 			}},
 		{name: "a span without fingerprints: by its time, as before", state: legacy, shared: true,
 			read: func() []Entry { return []Entry{title(100, 110, postResume), turn(110, 150, postResume)} }},
+		{name: "an inherited paused title borrows a later turn's time: held", state: inherited("inherited"),
+			read: func() []Entry { return []Entry{title(100, 110, postResume), turn(110, 150, postResume)} }},
+		{name: "an inherited title with only a file time: held", state: inherited("inherited"),
+			read: func() []Entry { return []Entry{title(200, 210, postResume.Add(time.Hour))} }},
+		{name: "an inherited title proven after resume: shared", state: inherited("inherited"), shared: true,
+			read: func() []Entry { return []Entry{turn(300, 340, postResume), title(340, 350, postResume)} }},
+		{name: "an inherited title before prime is never pre-pause work", state: inherited("inherited"),
+			read: func() []Entry { return []Entry{title(100, 110, prePause), turn(110, 150, prePause)} }},
+		{name: "a clear-inherited paused title borrows a later turn's time: held", state: inherited("inherited-from-clear"),
+			read: func() []Entry { return []Entry{title(100, 110, postResume), turn(110, 150, postResume)} }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name+", live batch", func(t *testing.T) {
 			t.Parallel()
 			raw, statePath := writeAppendFixture(t, tt.state(t))
 			batch := writeTitleBatch(t, raw, statePath, "", 800, tt.read()...)
-			require.Equal(t, tt.shared, bytes.Contains(batch.Bytes, []byte("THE TITLE")), "%s", batch.Bytes)
+			titles := titleLinesOf(t, batch.Bytes)
+			require.Equal(t, tt.shared, len(titles) > 0, "%s", batch.Bytes)
+			if tt.shared {
+				require.Equal(t, "THE TITLE", titles[0].Title)
+			}
 		})
 		t.Run(tt.name+", replay", func(t *testing.T) {
 			t.Parallel()
@@ -642,7 +664,11 @@ func TestATitleAfterARewriteIsSharedOnlyWhenItsNeighborsProveIt(t *testing.T) {
 			require.NoError(t, w.Close())
 			written, err := os.ReadFile(path)
 			require.NoError(t, err)
-			require.Equal(t, tt.shared, bytes.Contains(written, []byte("THE TITLE")), "%s", written)
+			titles := titleLinesOf(t, written)
+			require.Equal(t, tt.shared, len(titles) > 0, "%s", written)
+			if tt.shared {
+				require.Equal(t, "THE TITLE", titles[0].Title)
+			}
 		})
 	}
 }

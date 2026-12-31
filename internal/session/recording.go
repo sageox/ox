@@ -646,9 +646,10 @@ func ParentStartTimeOf(pid int) int64 {
 // writes that prompt before the model runs `ox agent prime`, so StartOffset
 // alone bounds such a recording: dropping its entries older than StartedAt
 // would drop the prompt. Amp recordings from before prime set the boundary
-// keep the StartedAt filter.
+// keep the StartedAt filter, as do inherited pauses: the pre-prime prompt
+// was written without recording consent.
 func (r *RecordingState) AmpStartsAtPrompt() bool {
-	return r.AdapterName == "amp" && r.StartOffsetKnown && r.SessionFile != ""
+	return r.AdapterName == "amp" && !r.InheritedPause && r.StartOffsetKnown && r.SessionFile != ""
 }
 
 // IsSubagent returns true if this session was spawned by a parent agent.
