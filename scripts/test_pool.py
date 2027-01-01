@@ -469,7 +469,11 @@ class Run:
         planned = time.monotonic() - started
 
         packages = {name: Package(name, sum(s.package == name for s in slices), self.events) for name in {s.package for s in slices}}
-        test2json = self.go("tool", "-n", "test2json").strip() if slices else ""
+        # Built here: on CI runners `go tool -n test2json` printed a path in a
+        # temporary go-build directory that was already gone.
+        test2json = str(self.work / "test2json")
+        if slices:
+            self.go("build", "-o", test2json, "cmd/test2json")
         workers = self.args.workers or cores
         cores = min(cores, workers)
         light_runs = self.light_runs(light)
