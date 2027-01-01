@@ -115,14 +115,14 @@ func TestPushWithRetry_AutostashConflicts(t *testing.T) {
 		rebaseConflict   bool
 		existingConflict bool
 		deny             []string
-		wantError        bool
+		wantSetAside     bool
 	}{
 		{name: "agreeing metadata", localTitle: "Ready"},
 		{name: "after resolving rebase", localTitle: "Ready", rebaseConflict: true},
-		{name: "differing metadata", localTitle: "Local", wantError: true},
+		{name: "differing metadata", localTitle: "Local", wantSetAside: true},
 		{name: "existing agreeing metadata", localTitle: "Ready", existingConflict: true},
-		{name: "existing differing metadata", localTitle: "Local", existingConflict: true, wantError: true},
-		{name: "denied metadata", localTitle: "Ready", deny: []string{"sessions/test/"}, wantError: true},
+		{name: "existing differing metadata", localTitle: "Local", existingConflict: true, wantSetAside: true},
+		{name: "denied metadata", localTitle: "Ready", deny: []string{"sessions/test/"}, wantSetAside: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -148,26 +148,21 @@ func TestPushWithRetry_AutostashConflicts(t *testing.T) {
 			localMeta := fmt.Sprintf("{\"keep\":\"yes\",\"title\":%q,\"summary_attempts\":0,\"local_only\":true}\n", tc.localTitle)
 			mergedMeta := fmt.Sprintf(`{"keep":"yes","title":%q,"summary_attempts":0,"local_only":true,"remote_only":true}`, tc.localTitle)
 			require.NoError(t, os.WriteFile(filepath.Join(repo, rel), []byte(localMeta), 0o644))
-			var conflictsBefore, headBefore, stashBefore string
-			var worktreeBefore, indexBefore []byte
+			switch {
+			case len(tc.deny) > 0:
+				mergedMeta = remoteMeta
+			case tc.wantSetAside:
+				mergedMeta = `{"keep":"yes","title":"Ready","summary_attempts":0,"local_only":true,"remote_only":true}`
+			}
 			if tc.existingConflict {
 				// Model a checkout wedged by an older client, then make the
 				// remote advance again so this push must enter its pull retry.
 				run(t, repo, "git", "pull", "--rebase", "--autostash", "--quiet")
-				conflictsBefore = gitInRepo(t, repo, "ls-files", "--unmerged")
-				require.NotEmpty(t, conflictsBefore)
+				require.NotEmpty(t, gitInRepo(t, repo, "ls-files", "--unmerged"))
 				require.False(t, IsRebaseInProgress(repo))
-				var err error
-				worktreeBefore, err = os.ReadFile(filepath.Join(repo, rel))
-				require.NoError(t, err)
-				indexBefore, err = os.ReadFile(filepath.Join(repo, ".git/index"))
-				require.NoError(t, err)
-				headBefore = gitInRepo(t, repo, "rev-parse", "HEAD")
-				stashBefore = gitInRepo(t, repo, "stash", "list")
 				addCommit(t, writer, "remote.txt", "next remote change", "advance remote")
 				run(t, writer, "git", "push", "--quiet")
 			}
-			remoteBefore := gitInRepo(t, writer, "rev-parse", "HEAD")
 			err := PushWithRetry(context.Background(), repo, PushOpts{
 				AutoResolvePrefixes:     []string{"sessions/", "init.txt"},
 				AutoResolveDenyPrefixes: tc.deny,
@@ -179,30 +174,17 @@ func TestPushWithRetry_AutostashConflicts(t *testing.T) {
 			assert.False(t, IsRebaseInProgress(repo))
 			assert.NotEmpty(t, gitInRepo(t, repo, "stash", "list"), "retain the original dirty metadata")
 			assert.JSONEq(t, localMeta, gitInRepo(t, repo, "show", "stash@{0}:"+rel))
-			if tc.wantError {
-				require.Error(t, err)
-				assert.NotEmpty(t, conflicts)
-				assert.Equal(t, remoteBefore, gitInRepo(t, bare, "rev-parse", "HEAD"), "do not retry the push while conflicts remain")
-				if tc.existingConflict {
-					assert.Equal(t, conflictsBefore, conflicts, "preserve all conflict stages")
-					data, err := os.ReadFile(filepath.Join(repo, rel))
-					require.NoError(t, err)
-					assert.Equal(t, worktreeBefore, data, "leave disagreements untouched")
-					index, err := os.ReadFile(filepath.Join(repo, ".git/index"))
-					require.NoError(t, err)
-					assert.Equal(t, indexBefore, index, "leave the index untouched")
-					assert.Equal(t, headBefore, gitInRepo(t, repo, "rev-parse", "HEAD"))
-					assert.Equal(t, stashBefore, gitInRepo(t, repo, "stash", "list"))
-				}
-			} else {
-				require.NoError(t, err)
-				assert.Empty(t, conflicts)
-				data, err := os.ReadFile(filepath.Join(repo, rel))
-				require.NoError(t, err)
-				assert.JSONEq(t, mergedMeta, string(data))
-				assert.Equal(t, gitInRepo(t, repo, "rev-parse", "HEAD"), gitInRepo(t, bare, "rev-parse", "HEAD"))
-				assert.JSONEq(t, remoteMeta, gitInRepo(t, bare, "show", "HEAD:"+rel), "recovery must not commit the dirty metadata")
+			require.NoError(t, err)
+			assert.Empty(t, conflicts)
+			data, err := os.ReadFile(filepath.Join(repo, rel))
+			require.NoError(t, err)
+			assert.JSONEq(t, mergedMeta, string(data))
+			assert.Equal(t, gitInRepo(t, repo, "rev-parse", "HEAD"), gitInRepo(t, bare, "rev-parse", "HEAD"))
+			assert.JSONEq(t, remoteMeta, gitInRepo(t, bare, "show", "HEAD:"+rel), "recovery must not commit the dirty metadata")
+			if tc.wantSetAside {
+				assert.Equal(t, localMeta, setAsideCopy(t, repo, rel), "the local version must be kept")
 			}
+
 		})
 	}
 }

@@ -324,9 +324,14 @@ func newProbeTestRepo(t *testing.T, path string) string {
 // corruptIndex makes `git ls-files --unmerged` fail the same way forever, which
 // is what separates a durable failure from the retryable #962 timeout. Garbage
 // bytes are enough: git rejects the index on its signature/version header.
+//
+// A directory in its place, not damaged bytes: gitutil.RepairClone rebuilds
+// those from HEAD before any of this code sees them.
 func corruptIndex(t *testing.T, repo string) {
 	t.Helper()
-	require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "index"), []byte("invalid index"), 0o644))
+	index := filepath.Join(repo, ".git", "index")
+	require.NoError(t, os.RemoveAll(index))
+	require.NoError(t, os.Mkdir(index, 0o755))
 }
 
 // writeUnmergedIndex stages all three merge stages for path directly.

@@ -2,6 +2,7 @@ package gitutil
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -403,16 +404,18 @@ func TestAutostashRecoveryPreservesData(t *testing.T) {
 		missingFile    bool
 		missingBlob    bool
 		wantError      bool
+		want           string // merged unless set
+		wantSetAside   bool
 	}{
 		{name: "retain all fields and large IDs", local: local},
 		{name: "diff3 conflict style", local: local, style: "diff3"},
-		{name: "different large IDs", local: `{"title":"Ready","keep":"yes","id":9007199254740992}`, wantError: true},
-		{name: "deleted field", local: `{"title":"Ready"}`, wantError: true},
-		{name: "invalid JSON", local: `{"title":`, wantError: true},
+		{name: "different large IDs", local: `{"title":"Ready","keep":"yes","id":9007199254740992}`, want: upstream, wantSetAside: true},
+		{name: "deleted field", local: `{"title":"Ready"}`, want: `{"title":"Ready","id":9007199254740993,"nested":{"a":1,"b":2},"cloud_only":true}`},
+		{name: "invalid JSON", local: `{"title":`, want: upstream, wantSetAside: true},
 		{name: "manual edits", local: local, edit: true, wantError: true},
-		{name: "denied path", local: local, deny: []string{"sessions/test/"}, wantError: true},
-		{name: "other session artifact", local: local, path: "sessions/test/summary.json", wantError: true},
-		{name: "mixed eligible and unsupported conflicts", local: local, extraConflict: true, wantError: true},
+		{name: "denied path", local: local, deny: []string{"sessions/test/"}, want: upstream, wantSetAside: true},
+		{name: "other session artifact", local: local, path: "sessions/test/summary.json", want: upstream, wantSetAside: true},
+		{name: "mixed eligible and unsupported conflicts", local: local, extraConflict: true},
 		{name: "merge in progress", local: local, marker: "MERGE_HEAD", wantError: true},
 		{name: "rebase merge in progress", local: local, marker: "rebase-merge", wantError: true},
 		{name: "rebase apply in progress", local: local, marker: "rebase-apply", wantError: true},
@@ -537,9 +540,22 @@ func TestAutostashRecoveryPreservesData(t *testing.T) {
 				after, err := os.ReadFile(path)
 				require.NoError(t, err)
 				assert.Contains(t, string(after), "9007199254740993")
-				assert.JSONEq(t, merged, string(after))
+				want := tc.want
+				if want == "" {
+					want = merged
+				}
+				assert.JSONEq(t, want, string(after))
 				assert.Empty(t, gitInRepo(t, repo, "ls-files", "--unmerged"))
 				assert.Equal(t, string(after), gitInRepo(t, repo, "show", ":"+rel)+"\n")
+				if tc.wantSetAside {
+					assert.Equal(t, tc.local+"\n", setAsideCopy(t, repo, rel), "the local version must be kept")
+				} else {
+					assert.Empty(t, setAsideCopy(t, repo, rel), "nothing was left out, so nothing needs a review")
+				}
+				if tc.extraConflict {
+					assert.JSONEq(t, upstream, string(mustRead(t, paths[1])))
+					assert.Equal(t, tc.local+"\n", setAsideCopy(t, repo, "unsupported.json"))
+				}
 			}
 			assert.Equal(t, stash, gitInRepo(t, repo, "rev-parse", "refs/stash"))
 		})
@@ -663,10 +679,8 @@ func TestResolveAutostashConflicts_ProbeFailureIsTagged(t *testing.T) {
 // class auto-resolve refused, leaving an unmerged index that wedged ledger sync
 // until a human ran git by hand in the internal clone.
 //
-// The refuse cases matter as much as the merge cases. The blanket refusal is
-// what keeps a genuine content field from being silently half-discarded, so
-// every case below that is NOT summary_attempts-shaped must still leave the
-// worktree and index byte-identical.
+// A conflict the policy cannot merge must neither stop sync nor silently drop a
+// side: upstream's version stands and the local one is kept in SetAsideDir.
 func TestAutostashRecoveryMergesBookkeepingCounters(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: git stash conflicts")
@@ -685,7 +699,8 @@ func TestAutostashRecoveryMergesBookkeepingCounters(t *testing.T) {
 		// wantLiteral guards the re-encode: a counter that round-trips through
 		// float64 would come back as 2e+00 and stop being a counter.
 		wantLiteral string
-		wantErr     string
+		// wantSetAside: the merge left something of the local version out
+		wantSetAside bool
 	}{
 		{
 			name:        "counter 2 upstream vs 1 stashed resolves to the max",
@@ -721,7 +736,7 @@ func TestAutostashRecoveryMergesBookkeepingCounters(t *testing.T) {
 			// delta ours+theirs-base (4) would each fail here — which is the
 			// point: swapping the rule is a policy change with a cost
 			// (overcounting flips a live session to "unrecoverable" early),
-			// not a bug fix. See sessionMetaBookkeepingMerges.
+			// not a bug fix. See mergeSessionMeta.
 			name:        "divergent clones undercount: max is a lower bound, not the total",
 			base:        `{"title":"Ready","summary_attempts":1}`,
 			upstream:    `{"title":"Ready","summary_attempts":2}`,
@@ -738,110 +753,97 @@ func TestAutostashRecoveryMergesBookkeepingCounters(t *testing.T) {
 			wantLiteral: `"summary_attempts": 2`,
 		},
 		{
-			// The policy resolves the counter but must not rescue the set: one
-			// unmergeable field still refuses the whole path.
-			name:     "counter alongside a differing content field still refuses",
-			base:     `{"summary":"","summary_attempts":0}`,
-			upstream: `{"summary":"upstream body","summary_attempts":2}`,
-			local:    `{"summary":"local body","summary_attempts":1}`,
-			wantErr:  "field summary differs",
+			name:       "counter alongside a differing content field",
+			base:       `{"summary":"","summary_attempts":0}`,
+			upstream:   `{"summary":"upstream body","summary_attempts":2}`,
+			local:      `{"summary":"local body","summary_attempts":1}`,
+			wantMerged: `{"summary":"upstream body","summary_attempts":2}`, wantSetAside: true,
 		},
 		{
-			// The RESET shape, and the reason max is safe here at all.
-			// summary_attempts is NOT globally monotonic: a successful
-			// summarization sets it back to 0 (session_finalize.go), as do
-			// RecoverEmptyTitleMeta and ResetInlineSummaryEligible. Across a
-			// reset max is actively WRONG — it would resurrect the stale 3 over
-			// the newer 0 and re-trip MaxSummaryAttempts a try early.
-			//
-			// What prevents that is not the counter rule but the fact that
-			// every resetting writer also writes summary_status, which has no
-			// merge rule and refuses the whole path first. Writers that BUMP
-			// the counter alone already exist and are fine; a writer that
-			// RESETS it alone would leave this case passing while the rule
-			// silently becomes unsound — so it is the canary for that change,
-			// not a guarantee against it.
-			name:     "a counter RESET paired with its status write still refuses",
-			base:     `{"summary_status":"pending","summary_attempts":0}`,
-			upstream: `{"summary_status":"unrecoverable","summary_attempts":3}`,
-			local:    `{"summary_status":"ok","summary_attempts":0}`,
-			wantErr:  "field summary_status differs",
+			// summary_attempts is not monotonic: a successful summarization sets
+			// it back to 0. Taking the larger count there would resurrect the
+			// stale 3 next to an "ok" status, so a finished attempt wins whole.
+			name:       "a counter RESET wins together with its status",
+			base:       `{"summary_status":"pending","summary_attempts":0}`,
+			upstream:   `{"summary_status":"unrecoverable","summary_attempts":3}`,
+			local:      `{"summary_status":"ok","summary_attempts":0}`,
+			wantMerged: `{"summary_status":"ok","summary_attempts":0}`, wantSetAside: true,
 		},
 		{
-			name:     "differing validation_error still refuses",
-			base:     `{"validation_error":"","summary_attempts":0}`,
-			upstream: `{"validation_error":"missing transcript","summary_attempts":2}`,
-			local:    `{"validation_error":"model timeout","summary_attempts":1}`,
-			wantErr:  "field validation_error differs",
+			name:       "differing validation_error keeps one whole side",
+			base:       `{"validation_error":"","summary_attempts":0}`,
+			upstream:   `{"validation_error":"missing transcript","summary_attempts":2}`,
+			local:      `{"validation_error":"model timeout","summary_attempts":1}`,
+			wantMerged: `{"validation_error":"missing transcript","summary_attempts":2}`, wantSetAside: true,
 		},
 		{
-			// Deliberately unhandled: summary_status is a state label with no
-			// total order, so no rule picks between these without inventing one.
-			name:     "differing summary_status still refuses",
-			base:     `{"summary_status":"pending","summary_attempts":0}`,
-			upstream: `{"summary_status":"failed","summary_attempts":2}`,
-			local:    `{"summary_status":"complete","summary_attempts":1}`,
-			wantErr:  "field summary_status differs",
+			// summary_status has no order; with neither side finished, upstream's
+			// whole attempt stands.
+			name:       "differing summary_status keeps one whole side",
+			base:       `{"summary_status":"pending","summary_attempts":0}`,
+			upstream:   `{"summary_status":"failed","summary_attempts":2}`,
+			local:      `{"summary_status":"complete","summary_attempts":1}`,
+			wantMerged: `{"summary_status":"failed","summary_attempts":2}`, wantSetAside: true,
 		},
 		{
-			name:     "non-integer counter is not a counter this rule understands",
-			base:     `{"title":"Ready","summary_attempts":0}`,
-			upstream: `{"title":"Ready","summary_attempts":2.5}`,
-			local:    `{"title":"Ready","summary_attempts":1}`,
-			wantErr:  "field summary_attempts differs",
+			name:       "non-integer counter is not a counter this rule understands",
+			base:       `{"title":"Ready","summary_attempts":0}`,
+			upstream:   `{"title":"Ready","summary_attempts":2.5}`,
+			local:      `{"title":"Ready","summary_attempts":1}`,
+			wantMerged: `{"title":"Ready","summary_attempts":2.5}`, wantSetAside: true,
 		},
 		{
-			// The mirror of the case above. mergeMonotonicCounter validates BOTH
+			// The mirror of the case above. The counter rule validates BOTH
 			// sides, but every other bad-value case here spoils whichever side
 			// is read first, so the second guard had never executed — the rule
 			// was only ever proven to reject a bad ours, not a bad theirs.
 			// Asymmetric validation is exactly the kind of gap that survives a
 			// green suite, so this pins the other half.
-			name:     "a non-integer counter on the OTHER side refuses too",
-			base:     `{"title":"Ready","summary_attempts":0}`,
-			upstream: `{"title":"Ready","summary_attempts":2}`,
-			local:    `{"title":"Ready","summary_attempts":1.5}`,
-			wantErr:  "field summary_attempts differs",
+			name:       "a non-integer counter on the OTHER side",
+			base:       `{"title":"Ready","summary_attempts":0}`,
+			upstream:   `{"title":"Ready","summary_attempts":2}`,
+			local:      `{"title":"Ready","summary_attempts":1.5}`,
+			wantMerged: `{"title":"Ready","summary_attempts":2}`, wantSetAside: true,
 		},
 		{
-			name:     "string-typed counter refuses rather than guessing",
-			base:     `{"title":"Ready","summary_attempts":"0"}`,
-			upstream: `{"title":"Ready","summary_attempts":"2"}`,
-			local:    `{"title":"Ready","summary_attempts":"1"}`,
-			wantErr:  "field summary_attempts differs",
+			name:       "string-typed counter",
+			base:       `{"title":"Ready","summary_attempts":"0"}`,
+			upstream:   `{"title":"Ready","summary_attempts":"2"}`,
+			local:      `{"title":"Ready","summary_attempts":"1"}`,
+			wantMerged: `{"title":"Ready","summary_attempts":"2"}`, wantSetAside: true,
 		},
 		{
-			name:     "deleted counter refuses before any merge rule applies",
-			base:     `{"title":"","summary_attempts":0}`,
-			upstream: `{"title":"Ready","summary_attempts":2}`,
-			local:    `{"title":"Ready"}`,
-			wantErr:  "was deleted",
+			name:       "counter deleted on one side",
+			base:       `{"title":"","summary_attempts":0}`,
+			upstream:   `{"title":"Ready","summary_attempts":2}`,
+			local:      `{"title":"Ready"}`,
+			wantMerged: `{"title":"Ready","summary_attempts":2}`, wantSetAside: true,
 		},
 		{
 			// Scope check: the policy rides inside the sessions/<name>/meta.json
 			// guard, so a denied prefix keeps refusing even for a mergeable field.
-			name:     "denied prefix refuses a mergeable counter",
-			base:     `{"title":"Ready","summary_attempts":0}`,
-			upstream: `{"title":"Ready","summary_attempts":2}`,
-			local:    `{"title":"Ready","summary_attempts":1}`,
-			deny:     []string{"sessions/test/"},
-			wantErr:  "requires manual resolution",
+			name:       "denied prefix never merges",
+			base:       `{"title":"Ready","summary_attempts":0}`,
+			upstream:   `{"title":"Ready","summary_attempts":2}`,
+			local:      `{"title":"Ready","summary_attempts":1}`,
+			deny:       []string{"sessions/test/"},
+			wantMerged: `{"title":"Ready","summary_attempts":2}`, wantSetAside: true,
 		},
 		{
-			name:     "other session artifact refuses a mergeable counter",
-			base:     `{"title":"Ready","summary_attempts":0}`,
-			upstream: `{"title":"Ready","summary_attempts":2}`,
-			local:    `{"title":"Ready","summary_attempts":1}`,
-			path:     "sessions/test/summary.json",
-			wantErr:  "requires manual resolution",
+			name:       "other session artifact never merges",
+			base:       `{"title":"Ready","summary_attempts":0}`,
+			upstream:   `{"title":"Ready","summary_attempts":2}`,
+			local:      `{"title":"Ready","summary_attempts":1}`,
+			path:       "sessions/test/summary.json",
+			wantMerged: `{"title":"Ready","summary_attempts":2}`, wantSetAside: true,
 		},
 		{
-			name:     "path outside sessions refuses a mergeable counter",
-			base:     `{"title":"Ready","summary_attempts":0}`,
-			upstream: `{"title":"Ready","summary_attempts":2}`,
-			local:    `{"title":"Ready","summary_attempts":1}`,
-			path:     "data/test/meta.json",
-			wantErr:  "requires manual resolution",
+			name:       "path outside sessions never merges",
+			base:       `{"title":"Ready","summary_attempts":0}`,
+			upstream:   `{"title":"Ready","summary_attempts":2}`,
+			local:      `{"title":"Ready","summary_attempts":1}`,
+			path:       "data/test/meta.json",
+			wantMerged: `{"title":"Ready","summary_attempts":2}`, wantSetAside: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -850,30 +852,12 @@ func TestAutostashRecoveryMergesBookkeepingCounters(t *testing.T) {
 				rel = "sessions/test/meta.json"
 			}
 			repo, path := seedAutostashConflict(t, rel, tc.base, tc.upstream, tc.local)
-			indexPath := filepath.Join(repo, ".git/index")
-			before, err := os.ReadFile(path)
-			require.NoError(t, err)
-			index, err := os.ReadFile(indexPath)
-			require.NoError(t, err)
-
 			var resolved bool
-			err = WithRepoLock(context.Background(), repo, func() error {
+			err := WithRepoLock(context.Background(), repo, func() error {
 				var err error
 				resolved, err = ResolveAutostashConflicts(context.Background(), repo, []string{"sessions/"}, tc.deny)
 				return err
 			})
-
-			if tc.wantErr != "" {
-				require.ErrorContains(t, err, tc.wantErr)
-				assert.False(t, resolved)
-				after, readErr := os.ReadFile(path)
-				require.NoError(t, readErr)
-				assert.Equal(t, before, after, "refused repair must not rewrite the worktree")
-				afterIndex, readErr := os.ReadFile(indexPath)
-				require.NoError(t, readErr)
-				assert.Equal(t, index, afterIndex, "refused repair must not touch the index")
-				return
-			}
 
 			require.NoError(t, err)
 			assert.True(t, resolved)
@@ -883,6 +867,11 @@ func TestAutostashRecoveryMergesBookkeepingCounters(t *testing.T) {
 			assert.Contains(t, string(after), tc.wantLiteral, "counter must re-encode as an integer literal")
 			assert.Empty(t, gitInRepo(t, repo, "ls-files", "--unmerged"))
 			assert.Equal(t, string(after), gitInRepo(t, repo, "show", ":"+rel)+"\n")
+			if tc.wantSetAside {
+				assert.Equal(t, tc.local+"\n", setAsideCopy(t, repo, rel), "the local version must be kept")
+			} else {
+				assert.Empty(t, setAsideCopy(t, repo, rel))
+			}
 		})
 	}
 }
@@ -975,18 +964,19 @@ func TestResolveAutostashConflicts_PlanSaveFilesKeepTheLocalCopy(t *testing.T) {
 	}
 	t.Parallel()
 	for _, tc := range []struct {
-		name, path string
-		deny       []string
-		edit       bool
-		wantError  bool
+		name, path   string
+		deny         []string
+		edit         bool
+		wantError    bool
+		wantSetAside bool
 	}{
 		{name: "plan.md", path: "data/plans/p/plan.md"},
 		{name: "meta.json", path: "data/plans/p/meta.json"},
 		{name: "companion", path: "data/plans/p/companions/sketch.html"},
-		{name: "events.jsonl is never a side to pick", path: "data/plans/p/events.jsonl", wantError: true},
-		{name: "review records are never a side to pick", path: "data/plans/p/feedback/round-a.json", wantError: true},
+		{name: "events.jsonl is never a side to pick", path: "data/plans/p/events.jsonl", wantSetAside: true},
+		{name: "review records are never a side to pick", path: "data/plans/p/feedback/round-a.json", wantSetAside: true},
 		{name: "a hand edit after the conflict", path: "data/plans/p/plan.md", edit: true, wantError: true},
-		{name: "denied path", path: "data/plans/p/plan.md", deny: []string{"data/plans/"}, wantError: true},
+		{name: "denied path", path: "data/plans/p/plan.md", deny: []string{"data/plans/"}, wantSetAside: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := t.TempDir()
@@ -1028,9 +1018,30 @@ func TestResolveAutostashConflicts_PlanSaveFilesKeepTheLocalCopy(t *testing.T) {
 			assert.True(t, resolved)
 			after, err := os.ReadFile(path)
 			require.NoError(t, err)
-			assert.Equal(t, "local\n", string(after), "the local, uncommitted copy must win")
+			if tc.wantSetAside {
+				assert.Equal(t, "upstream\n", string(after))
+				assert.Equal(t, "local\n", setAsideCopy(t, repo, tc.path), "the local version must be kept")
+			} else {
+				assert.Equal(t, "local\n", string(after), "the local, uncommitted copy must win")
+			}
 			assert.Empty(t, unmerged, "the conflict must be cleared")
 			assert.NotEmpty(t, gitInRepo(t, repo, "stash", "list"), "nothing is discarded: the autostash stays in the stash list")
 		})
 	}
+}
+
+// setAsideCopy returns the kept local version of rel, or "" if there is none.
+func setAsideCopy(t *testing.T, repo, rel string) string {
+	t.Helper()
+	dirs, err := ListSetAside(repo)
+	require.NoError(t, err)
+	for _, dir := range dirs {
+		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		require.NoError(t, err)
+		return string(data)
+	}
+	return ""
 }

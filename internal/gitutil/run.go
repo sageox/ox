@@ -102,12 +102,13 @@ func localGitCommand(ctx context.Context, repoPath string, args ...string) *exec
 	// "fatal: failed to write commit object" — silently wedging ledger sync.
 	// Overriding per-invocation makes ox's commits immune regardless of the
 	// repo's persisted config. Harmless no-op for non-commit subcommands.
+	// log.showSignature=false: it prints signature checks into output ox parses.
 	// filter.lfs.*: see NewNetworkCmd's doc comment (cmd.go) — this is the
 	// other chokepoint git subprocesses go through, and it needs the same
 	// dehydrated-clone override so a caller through RunGit doesn't reopen
 	// the nested-LFS-pointer wedge (ox-baz5.4) that NewNetworkCmd alone closed.
 	cmdArgs = append(cmdArgs,
-		"-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false",
+		"-c", "commit.gpgsign=false", "-c", "log.showSignature=false", "-c", "tag.gpgsign=false",
 		"-c", "filter.lfs.smudge=cat", "-c", "filter.lfs.clean=cat",
 		"-c", "filter.lfs.process=", "-c", "filter.lfs.required=false",
 	)

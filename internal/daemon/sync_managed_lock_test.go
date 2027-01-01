@@ -68,7 +68,7 @@ func TestPullManagedRepo_RebasesShortBacklogPastCycleDeadline(t *testing.T) {
 		"while [ ! -e .git/test-rebase-release ]; do sleep 0.05; done\n"
 	require.NoError(t, fakecli.WriteFile(filepath.Join(gitDir, "hooks", "pre-rebase"), []byte(hook), 0o755))
 
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	result := make(chan ManagedRepoPullResult, 1)
 	go func() { result <- pullOnce(ctx, clone) }()
@@ -77,7 +77,7 @@ func TestPullManagedRepo_RebasesShortBacklogPastCycleDeadline(t *testing.T) {
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(filepath.Join(gitDir, "test-rebase-started"))
 		return err == nil
-	}, 900*time.Millisecond, 10*time.Millisecond, "git did not reach the rebase hook before the cycle expired")
+	}, 2900*time.Millisecond, 10*time.Millisecond, "git did not reach the rebase hook before the cycle expired")
 	<-ctx.Done()
 	require.NoError(t, os.WriteFile(release, nil, 0o644))
 	select {

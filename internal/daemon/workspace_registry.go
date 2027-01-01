@@ -57,7 +57,7 @@ type WorkspaceState struct {
 	// sync (fetch/pull) retry state — backoff on consecutive failures
 	SyncFailures    int       `json:"sync_failures,omitempty"`     // consecutive failed sync attempts
 	NextSyncAttempt time.Time `json:"next_sync_attempt,omitempty"` // when to retry sync (exponential backoff)
-	SyncSuspended   bool      `json:"sync_suspended,omitempty"`    // repeated identical dirty-tree failure; requires a change or explicit sync
+	SyncSuspended   bool      `json:"sync_suspended,omitempty"`    // repeated identical dirty-tree failure; retried every suspendedRetryInterval
 	FailedTreeHash  string    `json:"-"`                           // hash of the dirty tree from the most recent failed pull
 
 	// manifest-derived settings (from .sageox/sync.manifest in the team context repo)
@@ -921,7 +921,13 @@ func (r *WorkspaceRegistry) RecordSyncFailure(id string) {
 	ws.NextSyncAttempt = time.Now().Add(exponentialBackoff(ws.SyncFailures, time.Minute, syncBackoffMax))
 }
 
-// RecordSyncFailureFingerprint records a failed pull and permanently suspends
+// suspendedRetryInterval paces a workspace whose identical checkout failed
+// twice. Each retry can leave an autostash entry behind (#767), so they have to
+// be rare; but never retrying left a Team Context stale until somebody ran a
+// forced sync, even after an upstream change or a newer ox had removed the cause.
+const suspendedRetryInterval = 6 * time.Hour
+
+// RecordSyncFailureFingerprint records a failed pull and suspends
 // background retries when the same dirty tree has already failed once. This
 // prevents git pull --rebase --autostash from creating an unbounded stash pile
 // against a deterministic local checkout failure. The fingerprint is a hash,
@@ -937,7 +943,7 @@ func (r *WorkspaceRegistry) RecordSyncFailureFingerprint(id, fingerprint string)
 	}
 	if fingerprint != "" && ws.SyncFailures > 0 && ws.FailedTreeHash == fingerprint {
 		ws.SyncSuspended = true
-		ws.NextSyncAttempt = time.Time{}
+		ws.NextSyncAttempt = time.Now().Add(suspendedRetryInterval)
 		return true
 	}
 	ws.FailedTreeHash = fingerprint
@@ -971,17 +977,14 @@ func (r *WorkspaceRegistry) ShouldSync(id string) bool {
 	if ws == nil {
 		return true
 	}
-	if ws.SyncSuspended {
-		return false
-	}
 	if ws.SyncFailures == 0 || ws.NextSyncAttempt.IsZero() {
 		return true
 	}
 	return time.Now().After(ws.NextSyncAttempt)
 }
 
-// IsSyncSuspended reports whether repeated identical failed pulls have stopped
-// background retries for the workspace.
+// IsSyncSuspended reports whether repeated identical failed pulls have slowed
+// background retries for the workspace to suspendedRetryInterval.
 func (r *WorkspaceRegistry) IsSyncSuspended(id string) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -1134,7 +1137,8 @@ func isUnderTeamsDataRoot(path, ep string) bool {
 // Includes untracked files — GC (blue/green reclone) destroys the old directory,
 // so untracked files like .sageox/cache/ and pending .observations/ would be lost.
 func isCheckoutClean(path string) bool {
-	cmd := exec.Command("git", "-C", path, "status", "--porcelain")
+	// --no-optional-locks: see checkSyncStatus in internal/ledger
+	cmd := exec.Command("git", "--no-optional-locks", "-C", path, "status", "--porcelain")
 	output, err := cmd.Output()
 	if err != nil {
 		return false // assume dirty if we can't check

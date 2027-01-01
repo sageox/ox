@@ -90,7 +90,7 @@ func checkSessionCommit(fix bool) checkResult {
 			return guardErr
 		}
 		var commitErr error
-		report, commitErr = commitDoctorLedger(context.Background(), ledgerPath, commitMsg, "sessions/")
+		report, commitErr = commitDoctorLedger(context.Background(), ledgerPath, commitMsg, "sessions/", excludeStaleRawPathspec)
 		return commitErr
 	})
 	if gitutil.IsRepoLockBusy(err) {

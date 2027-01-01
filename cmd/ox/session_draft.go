@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/config"
-	"github.com/sageox/ox/internal/gitserver"
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/lfs"
 	"github.com/sageox/ox/internal/session"
@@ -214,13 +213,13 @@ func commitDraftLocally(ledgerPath, sessionName string) error {
 	if err := validateDraftWriteTarget(ledgerPath, sessionName); err != nil {
 		return err
 	}
-	gitserver.EnsureGitignoreBeforeCommit(ledgerPath)
-
-	if err := lfs.EnsureSessionsGitignore(filepath.Join(ledgerPath, "sessions")); err != nil {
-		slog.Debug("draft: ensure sessions gitignore", "error", err)
-	}
-
 	return withDraftLedgerLock(ledgerPath, func() error {
+		// No EnsureGitignoreBeforeCommit: this commit names its paths, so what the
+		// guard stages would not land. A staged root .gitignore then fails every
+		// daemon sparse-checkout refresh (#1369).
+		if err := lfs.EnsureSessionsGitignore(filepath.Join(ledgerPath, "sessions")); err != nil {
+			slog.Debug("draft: ensure sessions gitignore", "error", err)
+		}
 		return stageAndCommitDraft(ledgerPath, sessionName)
 	})
 }
