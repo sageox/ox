@@ -49,6 +49,7 @@ func newLiveEnv(t *testing.T) *liveEnv {
 	}
 	logger := slog.New(slog.NewTextHandler(testLogWriter{t}, nil))
 	e.live = NewLiveSessions(logger, e.sessionsDir, srv.URL)
+	t.Cleanup(e.live.Wait) // runs before the temp folders go: a drain still writing there fails the test
 	e.live.config = func(ep string) livesession.Config { c := e.cfg; c.Endpoint = ep; return c }
 	e.live.now = func() time.Time { return e.clock }
 	// never the real model: tests that want a summary set their own
