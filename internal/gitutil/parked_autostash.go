@@ -216,11 +216,13 @@ func parkedFileMode(ctx context.Context, repoPath, sha, path, status string) (os
 	if status == "D" {
 		return 0, nil
 	}
-	out, err := cleanGitOutput(ctx, repoPath, "--literal-pathspecs", "ls-tree", "--format=%(objectmode)", sha, "--", path)
+	out, err := cleanGitOutput(ctx, repoPath, "--literal-pathspecs", "ls-tree", "-z", sha, "--", path)
 	if err != nil {
 		return 0, fmt.Errorf("read the mode of parked %s: %w", path, err)
 	}
-	switch strings.TrimSpace(string(out)) {
+	// not --format, which git 2.34 (Ubuntu 22.04) lacks
+	mode, _, _ := strings.Cut(string(out), " ")
+	switch mode {
 	case "100644":
 		return 0o644, nil
 	case "100755":
