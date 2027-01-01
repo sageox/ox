@@ -465,10 +465,21 @@ func commitUploadedSession(sessionDir, cacheDir string, withSummary bool, meta *
 // named with its ID. The upload stays owed so the retry renames the recording
 // too; until then a summary written for it would land on the other session.
 func nameTakenDuringPush(sessionDir, sessionID string) error {
-	if !session.PublishedUnderAnotherID(sessionDir, sessionID) {
+	if !session.TakenByAnotherID(sessionDir, sessionID) {
 		return nil
 	}
-	return fmt.Errorf("session name %s belongs to another session; this one was published under its own ID and the next retry finishes it", filepath.Base(sessionDir))
+	return fmt.Errorf("%w: %s; this session was published under its own ID and the next retry finishes it", errSessionNameTaken, filepath.Base(sessionDir))
+}
+
+var errSessionNameTaken = errors.New("session name belongs to another session")
+
+// dropSummaryPromptIfNameTaken withdraws the prompt built before the upload: it
+// tells the AI coworker to write this session's summary into a folder that is
+// another session's. The retry asks for the summary again.
+func dropSummaryPromptIfNameTaken(result *agentSessionResult, uploadErr error) {
+	if errors.Is(uploadErr, errSessionNameTaken) || errors.Is(uploadErr, session.ErrLedgerSessionOverwrite) {
+		result.SummaryPrompt = ""
+	}
 }
 
 func rewriteUploadedSession(sessionDir, cacheDir string, meta *lfs.SessionMeta) error {

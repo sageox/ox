@@ -54,6 +54,7 @@ func TestLeaveTakenName(t *testing.T) {
 	t.Parallel()
 	const name = "2026-09-01T03-00-testuser-OxAgain"
 	const mine, theirs = "ses_019d0000-0000-7000-8000-000000000007", "ses_019d0000-0000-7000-8000-0000000000ff"
+	const raw = `{"type":"header","metadata":{"session_id":"` + mine + `"}}` + "\n"
 	for _, tc := range []struct {
 		name      string
 		published string
@@ -65,6 +66,15 @@ func TestLeaveTakenName(t *testing.T) {
 		{name: "owed, and another session has the name", published: theirs, owed: true, moves: true},
 		{name: "its own page", published: mine, owed: true},
 		{name: "already uploaded: its page may carry another ID", published: theirs},
+		{name: "already pushed into the folder named with its ID", published: theirs, moves: true, arrange: func(t *testing.T, cache string) {
+			unique := sessionid.UniqueFolderName(name, mine)
+			dir := filepath.Join(filepath.Dir(cache), "../../../sessions", unique)
+			require.NoError(t, os.MkdirAll(dir, 0o755))
+			require.NoError(t, lfs.WriteSessionMetaOnly(dir, lfs.NewSessionMeta(unique, "testuser", "OxAgain", "claude-code", time.Unix(0, 0)).SessionID(mine).Build()))
+		}},
+		{name: "its summary marker follows", published: theirs, owed: true, moves: true, arrange: func(t *testing.T, cache string) {
+			require.NoError(t, WriteNeedsSummaryMarker(cache, filepath.Join(cache, rawFilename), "old"))
+		}},
 		{name: "held by the user", published: theirs, owed: true, arrange: func(t *testing.T, cache string) {
 			require.NoError(t, WriteHoldMarker(cache, HoldManualPublishing, "session_stop"))
 		}},
@@ -80,7 +90,7 @@ func TestLeaveTakenName(t *testing.T) {
 			ledger := t.TempDir()
 			cache := filepath.Join(ledger, ".sageox", "cache", "sessions", name)
 			require.NoError(t, os.MkdirAll(cache, 0o755))
-			require.NoError(t, os.WriteFile(filepath.Join(cache, rawFilename), []byte("mine\n"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(cache, rawFilename), []byte(raw), 0o600))
 			if tc.owed {
 				require.NoError(t, WriteUploadRetryPending(cache, mine))
 			}
@@ -98,12 +108,45 @@ func TestLeaveTakenName(t *testing.T) {
 			want := cache
 			if tc.moves {
 				want = filepath.Join(filepath.Dir(cache), sessionid.UniqueFolderName(name, mine))
-				assert.Equal(t, mine, PendingUploadID(got), "the upload stays owed under the new name")
+				if tc.owed {
+					assert.Equal(t, mine, PendingUploadID(got), "the upload stays owed under the new name")
+				}
+				if data, err := os.ReadFile(filepath.Join(got, needsSummaryMarker)); err == nil {
+					assert.NotContains(t, string(data), `"old"`)
+					assert.Contains(t, string(data), filepath.Base(got))
+				}
 			}
 			assert.Equal(t, want, got)
-			raw, err := os.ReadFile(filepath.Join(got, rawFilename))
+			transcript, err := os.ReadFile(filepath.Join(got, rawFilename))
 			require.NoError(t, err)
-			assert.Equal(t, "mine\n", string(raw))
+			assert.Equal(t, raw, string(transcript))
 		})
 	}
+}
+
+// Failure prevented: a teammate could free a held session by publishing another
+// one under its name: the copy without the marker moved out from under the hold.
+func TestLeaveTakenName_HonorsAHoldOnAnotherCopy(t *testing.T) {
+	t.Setenv("OX_XDG_ENABLE", "1")
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	const name = "2026-09-01T03-00-testuser-OxAgain"
+	const mine, theirs = "ses_019d0000-0000-7000-8000-000000000007", "ses_019d0000-0000-7000-8000-0000000000ff"
+	ledger := filepath.Join(t.TempDir(), "repo_test")
+	dirs := HeldSessionDirs(ledger)
+	require.Greater(t, len(dirs), 1)
+	cache, held := filepath.Join(dirs[0], name), filepath.Join(dirs[1], name)
+	published := filepath.Join(ledger, "sessions", name)
+	for _, dir := range []string{cache, held, published} {
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(cache, rawFilename), []byte("mine\n"), 0o600))
+	require.NoError(t, WriteUploadRetryPending(cache, mine))
+	require.NoError(t, WriteHoldMarker(held, HoldManualPublishing, "session_stop"))
+	require.NoError(t, lfs.WriteSessionMetaOnly(published,
+		lfs.NewSessionMeta(name, "testuser", "OxAgain", "claude-code", time.Unix(0, 0)).SessionID(theirs).Build()))
+
+	got, err := LeaveTakenName(cache, ledger)
+
+	require.NoError(t, err)
+	assert.Equal(t, cache, got)
 }

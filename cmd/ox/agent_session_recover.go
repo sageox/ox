@@ -695,6 +695,7 @@ func publishCachedRecording(inst *agentinstance.Instance, projectRoot string, st
 	}
 	var ledgerSessionDir string
 	var uploaded bool
+	nameTaken := false // another session had the name on the remote
 
 	if ledgerErr == nil {
 		ledgerSessionDir = filepath.Join(ledgerPath, "sessions", sessionName)
@@ -780,6 +781,13 @@ func publishCachedRecording(inst *agentinstance.Instance, projectRoot string, st
 						if err := commitAndPushLedger(ledgerPath, sessionName); err != nil {
 							slog.Warn("commit+push failed during recovery", "error", err)
 							_ = doctor.SetNeedsDoctorAgent(projectRoot)
+						} else if err := nameTakenDuringPush(ledgerSessionDir, sessionID); err != nil {
+							nameTaken = true
+							slog.Warn("recovered session needs one more retry", "error", err)
+							if err := session.WriteUploadRetryPending(filepath.Dir(rawPath), sessionID); err != nil {
+								slog.Warn("record pending session upload", "session", sessionName, "error", err)
+							}
+							_ = doctor.SetNeedsDoctorAgent(projectRoot)
 						} else {
 							uploaded = true
 							// same uploaded-notify as the stop path: without it a
@@ -801,7 +809,7 @@ func publishCachedRecording(inst *agentinstance.Instance, projectRoot string, st
 
 	// build summary prompt for the agent to generate summary.json
 	var summaryPrompt string
-	if len(entries) > 0 {
+	if len(entries) > 0 && !nameTaken { // the folder it would name is another session's
 		summaryPrompt = session.BuildSummaryPrompt(entries, rawPath, ledgerSessionDir)
 
 		// write needs-summary marker

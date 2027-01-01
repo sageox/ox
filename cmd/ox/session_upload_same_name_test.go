@@ -31,12 +31,13 @@ func publishedIDs(t *testing.T, bare string) map[string]string {
 
 // publishOther puts a finished session with this recording's name, but another
 // ID, into the clone at dir and pushes it.
-func (e *wedgeEnv) publishOther(t *testing.T, dir string) {
+func (e *wedgeEnv) publishOther(t *testing.T, dir string, draft bool) {
 	t.Helper()
 	sessionDir := filepath.Join(dir, "sessions", e.sessionName)
 	require.NoError(t, os.MkdirAll(sessionDir, 0o755))
 	meta := lfs.NewSessionMeta(e.sessionName, "testuser", e.state.AgentID, e.state.AdapterName, e.state.StartedAt).
 		SessionID(otherSessionID).Title("The first session").Build()
+	meta.Draft = draft // a live recording's placeholder
 	require.NoError(t, lfs.WriteSessionMetaOnly(sessionDir, meta))
 	runGit(t, dir, "add", "--sparse", "sessions/"+e.sessionName+"/meta.json")
 	runGit(t, dir, "commit", "-m", "session: first")
@@ -51,27 +52,45 @@ func TestSessionUpload_SameNameAsAnotherSessionPublishesBoth(t *testing.T) {
 		name string
 		take func(t *testing.T, e *wedgeEnv)
 	}{
-		{"already in this clone", func(t *testing.T, e *wedgeEnv) { e.publishOther(t, e.ledgerPath) }},
+		{"already in this clone", func(t *testing.T, e *wedgeEnv) { e.publishOther(t, e.ledgerPath, false) }},
 		{"only on the remote", func(t *testing.T, e *wedgeEnv) {
 			other := filepath.Join(t.TempDir(), "other")
 			runGit(t, filepath.Dir(other), "clone", e.bare, other)
 			isolatePushEnv(t, other)
-			e.publishOther(t, other)
+			e.publishOther(t, other, false)
+		}},
+		{"only on the remote, still recording", func(t *testing.T, e *wedgeEnv) {
+			other := filepath.Join(t.TempDir(), "other")
+			runGit(t, filepath.Dir(other), "clone", e.bare, other)
+			isolatePushEnv(t, other)
+			e.publishOther(t, other, true)
 		}},
 		{"pushed while this one was uploading", func(t *testing.T, e *wedgeEnv) {
 			other := filepath.Join(t.TempDir(), "other")
 			runGit(t, filepath.Dir(other), "clone", e.bare, other)
 			isolatePushEnv(t, other)
-			e.atCommit = func() { e.publishOther(t, other) }
+			e.atCommit = func() { e.publishOther(t, other, false) }
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newWedgeEnv(t)
 			tc.take(t, e)
 
-			if err := e.stop(); err != nil {
-				t.Logf("stop: %v", err)
+			effects := e.effects()
+			committed, plansClosed := false, false
+			commit := effects.commitInitial
+			effects.commitInitial = func(ledger, name string) error {
+				err := commit(ledger, name)
+				committed = err == nil
+				return err
 			}
+			effects.reconcilePlans = func(string, []string, string) { plansClosed = true }
+			err := uploadSessionToLedgerWithEffects(e.projectRoot, e.result, e.state, e.ledgerPath, e.sessionName, effects)
+			assert.Equal(t, committed, plansClosed, "once pushed, its plans are marked done: no retry does it")
+			require.Error(t, err, "the upload is not finished until the recording has its own name")
+			e.result.SummaryPrompt = "write the summary to " + e.sessionName
+			dropSummaryPromptIfNameTaken(e.result, err)
+			assert.Empty(t, e.result.SummaryPrompt, "its summary must not be written into the other session's folder")
 			for range 2 {
 				_, errs := e.doctorCycle(t)
 				for _, err := range errs {

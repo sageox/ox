@@ -35,6 +35,7 @@ import (
 	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/sageox/ox/internal/session/claudesource"
 	"github.com/sageox/ox/internal/session/pipeline"
+	"github.com/sageox/ox/internal/sessionid"
 	"github.com/sageox/ox/internal/sessionupload"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/sageox/ox/pkg/sessionsummary"
@@ -3133,6 +3134,8 @@ func (h *SessionFinalizeHandler) gitCommitAndPush(payload *SessionFinalizePayloa
 		h.logger.Debug("session already committed, nothing new to stage", "session", sessionName)
 	}
 
+	stagedID, _ := lfs.PreservedSessionID(payload.SessionDir)
+
 	// push with retry (best-effort — failures are non-fatal)
 	ep := endpoint.GetForProject(h.projectRoot)
 	if err := gitutil.PushWithRetry(ctx, ledgerPath, gitutil.PushOpts{
@@ -3162,6 +3165,17 @@ func (h *SessionFinalizeHandler) gitCommitAndPush(payload *SessionFinalizePayloa
 		return false, fmt.Errorf("git push: %w", err)
 	}
 	payload.pushedMeta = h.pushedSessionMeta(ctx, ledgerPath, payload.SessionDir)
+	if got := payload.pushedMeta; stagedID != "" && got != nil && got.SessionID != "" && got.SessionID != stagedID {
+		// another session had the name on the remote, so the push moved this one
+		moved := filepath.Join(filepath.Dir(payload.SessionDir), sessionid.UniqueFolderName(sessionName, stagedID))
+		meta := h.pushedSessionMeta(ctx, ledgerPath, moved)
+		if meta == nil || meta.SessionID != stagedID {
+			payload.pushedMeta = nil
+			return false, fmt.Errorf("session %s is not in the pushed Ledger under its own ID", sessionName)
+		}
+		payload.SessionDir, payload.pushedMeta = moved, meta
+		h.logger.Info("session published under its own ID; another session has the name", "session", sessionName, "moved_to", filepath.Base(moved))
+	}
 	// prune only after the push: until then the cache is the only full copy
 	if cacheDir != "" {
 		pruneSessionCache(h.logger, cacheDir, payload.keepUnpublishedTraces)

@@ -1737,6 +1737,7 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 			return holdRefusedAsDeleted(result, state.SessionPath, filepath.Dir(result.RawPath))
 		}
 		if uploadErr != nil {
+			dropSummaryPromptIfNameTaken(result, uploadErr)
 			if errors.Is(uploadErr, api.ErrReadOnly) {
 				fmt.Fprintln(os.Stderr, "\nUpload skipped — you have read-only access to this public repo.")
 				fmt.Fprintln(os.Stderr, "To upload sessions, request team membership from an admin.")
@@ -1829,7 +1830,7 @@ func uploadSessionToLedgerWithEffects(projectRoot string, result *agentSessionRe
 		publicationID = recordingID
 	}
 	if err := session.CheckFinalizedLedgerSessionDestination(sessionDir, sessionName, publicationID); err != nil {
-		if session.PublishedUnderAnotherID(sessionDir, publicationID) {
+		if session.TakenByAnotherID(sessionDir, publicationID) {
 			// still owed: the retry gives the recording a name of its own first
 			err = errors.Join(err, session.WriteUploadRetryPending(sourceCacheDir, publicationID))
 		}
@@ -2005,6 +2006,11 @@ func uploadSessionToLedgerWithEffects(projectRoot string, result *agentSessionRe
 		_ = doctor.SetNeedsDoctorAgent(projectRoot)
 		return fmt.Errorf("commit and push: %w", err)
 	}
+	// reverse-link reconciliation: the session is committed, so record its
+	// ses_ id + outcome=stopped in the meta.json of every plan it produced
+	// (slugs in hand — no directory scan), then commit those plan dirs.
+	// Before the name check, as no retry does this. Best-effort; see reconcileProducedPlansAtStop.
+	effects.reconcilePlans(projectRoot, state.ProducedPlans, meta.EffectiveSessionID())
 	if err := nameTakenDuringPush(sessionDir, sessionID); err != nil {
 		return err
 	}
@@ -2014,12 +2020,6 @@ func uploadSessionToLedgerWithEffects(projectRoot string, result *agentSessionRe
 		}
 	}
 	_ = os.Remove(filepath.Join(sourceCacheDir, session.UploadRetryPendingFile))
-
-	// reverse-link reconciliation: the session is committed, so record its
-	// ses_ id + outcome=stopped in the meta.json of every plan it produced
-	// (slugs in hand — no directory scan), then commit those plan dirs.
-	// Best-effort; see reconcileProducedPlansAtStop.
-	effects.reconcilePlans(projectRoot, state.ProducedPlans, meta.EffectiveSessionID())
 
 	// M5: the push succeeded — the session URL is now viewable. Transition
 	// LinkageStatus to uploaded and best-effort notify the SageOx server so

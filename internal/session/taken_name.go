@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -11,25 +12,38 @@ import (
 	"github.com/sageox/ox/internal/sessionid"
 )
 
-// PublishedUnderAnotherID reports whether the finished session in
-// ledgerSessionDir is a different one from sessionID.
-func PublishedUnderAnotherID(ledgerSessionDir, sessionID string) bool {
+// TakenByAnotherID reports whether the session in ledgerSessionDir, finished or
+// still a draft, is a different one from sessionID.
+func TakenByAnotherID(ledgerSessionDir, sessionID string) bool {
 	meta, err := lfs.ReadSessionMeta(ledgerSessionDir)
-	return err == nil && sessionID != "" && !meta.IsDraft() && meta.SessionID != "" && meta.SessionID != sessionID
+	return err == nil && sessionID != "" && meta.SessionID != "" && meta.SessionID != sessionID
 }
 
 // LeaveTakenName renames a recording's cache folder when a different session
-// is already published under its name, and returns where the recording now is.
+// already has its name in the Ledger, and returns where the recording now is.
 // Folder names carry only the minute, so two sessions can share one; publishing
 // refuses to overwrite, and without a new name the recording is never uploaded.
 //
-// Only a recording whose upload is still owed moves. A published one can carry
-// an ID in its transcript that differs from its page's, and moving it would
-// publish it twice.
+// Only a recording whose upload is still owed moves, or one a push already put
+// in the folder named with its ID. Any other can carry an ID in its transcript
+// that differs from its own page's, and moving it would publish it twice.
 func LeaveTakenName(cacheDir, ledgerPath string) (string, error) {
-	id := PendingUploadID(cacheDir)
 	name := filepath.Base(cacheDir)
-	if id == "" || IsHeld(cacheDir) || !PublishedUnderAnotherID(filepath.Join(ledgerPath, "sessions", name), id) {
+	sessions := filepath.Join(ledgerPath, "sessions")
+	if _, err := os.Lstat(filepath.Join(sessions, name, "meta.json")); err != nil {
+		return cacheDir, nil // nothing has the name: skip reading the transcript
+	}
+	id := PendingUploadID(cacheDir)
+	if id == "" {
+		id = ReadHeaderSessionID(filepath.Join(cacheDir, rawFilename))
+		moved, err := lfs.ReadSessionMeta(filepath.Join(sessions, sessionid.UniqueFolderName(name, id)))
+		if id == "" || err != nil || moved.SessionID != id {
+			return cacheDir, nil
+		}
+	}
+	// By name across every cache: a hold on another copy would not follow the
+	// new name, and the transcript the user held back would be published.
+	if IsHeld(cacheDir) || IsHeldInLedger(ledgerPath, name) || !TakenByAnotherID(filepath.Join(sessions, name), id) {
 		return cacheDir, nil
 	}
 	if _, err := os.Lstat(recordingStatePath(cacheDir)); !errors.Is(err, fs.ErrNotExist) {
@@ -45,6 +59,11 @@ func LeaveTakenName(cacheDir, ledgerPath string) (string, error) {
 	}
 	if err := os.Rename(cacheDir, moved); err != nil {
 		return cacheDir, err
+	}
+	if HasNeedsSummaryMarker(moved) { // it names the folder the summary goes to
+		if err := WriteNeedsSummaryMarker(moved, filepath.Join(moved, rawFilename), filepath.Join(sessions, unique)); err != nil {
+			slog.Warn("summary marker still names the old session folder", "session", unique, "error", err)
+		}
 	}
 	return moved, nil
 }

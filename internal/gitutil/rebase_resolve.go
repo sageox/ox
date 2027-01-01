@@ -103,11 +103,15 @@ func stoppedCommitOldEnough(ctx context.Context, repoPath string, minAge time.Du
 // progress started, or "" if none is. Read from the rebase's own state:
 // ORIG_HEAD is rewritten by any reset in between.
 func RebaseOrigHead(repoPath string) string {
+	return rebaseStateFile(repoPath, "orig-head")
+}
+
+func rebaseStateFile(repoPath, name string) string {
 	dir, ok := rebaseStateDir(repoPath)
 	if !ok {
 		return ""
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "orig-head"))
+	data, err := os.ReadFile(filepath.Join(dir, name))
 	if err != nil {
 		return ""
 	}
@@ -120,6 +124,8 @@ func resolveRebase(ctx context.Context, repoPath string, safePrefixes, denyPrefi
 	// the pull's own watch ended when it stopped on the conflict, and git applies
 	// the autostash only when the rebase finishes
 	defer WatchAutostash(ctx, repoPath, slog.Default())()
+	// git deletes its rebase state when the last step finishes
+	local, onto := RebaseOrigHead(repoPath), rebaseStateFile(repoPath, "onto")
 	// Resolve every conflicting commit in the replay range, not just the first.
 	//
 	// `git rebase --continue` exits NON-ZERO when it commits the current step and
@@ -159,6 +165,9 @@ func resolveRebase(ctx context.Context, repoPath string, safePrefixes, denyPrefi
 			}
 		})
 		done, err := resolveOneRebaseStep(stepCtx, repoPath, safePrefixes, denyPrefixes, settle)
+		if err == nil && done {
+			err = finishSeparatedSessions(stepCtx, repoPath, local, onto)
+		}
 		stopForward()
 		cancel()
 		if err != nil {
