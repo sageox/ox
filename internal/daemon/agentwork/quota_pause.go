@@ -37,8 +37,9 @@ var quotaMarkers = []string{
 var authMarkers = []string{
 	"not logged in",
 	"please run /login",
-	"authentication",
-	"unauthorized",
+	"authentication_error",
+	"failed to authenticate",
+	"401 unauthorized",
 	"invalid api key",
 }
 
@@ -162,19 +163,20 @@ type quotaPause struct {
 	reason string
 }
 
-// start records the pause and reports whether it began a new pause (false when
-// one was already active), so the caller announces it once.
+// start records the pause and reports whether it began a new pause or changed
+// the cause of an active one, so the caller announces each cause once.
 func (p *quotaPause) start(until, now time.Time, reason string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	active := now.Before(p.until)
-	if !active {
-		p.reason = reason
+	if !until.After(p.until) {
+		return !active
 	}
-	if until.After(p.until) {
-		p.until = until
-	}
-	return !active
+	// the failure that sets the end also names it, so a longer quota pause is
+	// never reported as a login problem.
+	changed := reason != p.reason
+	p.until, p.reason = until, reason
+	return !active || changed
 }
 
 // check reports the active pause end. ended is true exactly once, on the first

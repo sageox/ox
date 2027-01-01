@@ -379,6 +379,19 @@ func (h *SessionFinalizeHandler) pauseSummarization(reason, output string) {
 	}
 }
 
+// HandleRunError pauses summarization when the runner itself fails on a global
+// cause: a CLI that prints plain text and exits never yields a RunResult that
+// ProcessResult could classify.
+func (h *SessionFinalizeHandler) HandleRunError(item *WorkItem, err error) bool {
+	reason := classifyAgentFailure(err.Error())
+	if reason == failureReasonUnknown {
+		return false
+	}
+	h.logger.Warn("summarization agent failed to run", "item", item.DedupKey, "reason", reason, "error", err)
+	h.pauseSummarization(reason, err.Error())
+	return true
+}
+
 // summarizationPaused reports whether a pause is active and why, logging once
 // when it ends.
 func (h *SessionFinalizeHandler) summarizationPaused() (reason string, paused bool) {

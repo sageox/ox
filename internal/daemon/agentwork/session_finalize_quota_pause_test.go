@@ -2,6 +2,7 @@ package agentwork
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"log/slog"
 	"os"
@@ -12,6 +13,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 )
 
 func TestClassifyAgentFailure(t *testing.T) {
@@ -29,6 +33,7 @@ func TestClassifyAgentFailure(t *testing.T) {
 		{"authentication error", "API Error: 401 authentication_error", failureReasonAuthRequired},
 		{"unauthorized", "401 Unauthorized", failureReasonAuthRequired},
 		{"invalid api key", "Invalid API key · Fix external API key", failureReasonAuthRequired},
+		{"unrelated mention of authentication", "could not summarize the authentication refactor", failureReasonUnknown},
 		{"unrelated failure", "permission denied reading transcript", failureReasonUnknown},
 		{"empty", "", failureReasonUnknown},
 	}
@@ -255,7 +260,7 @@ func TestAuthFailurePausesSummarizationForFixedWindow(t *testing.T) {
 		case strings.HasPrefix(rec.Msg, "summarization paused, skipping session"):
 			skipDebug++
 			assert.Equal(t, "DEBUG", rec.Level)
-		case strings.HasPrefix(rec.Msg, "summarization resumed"):
+		case rec.Msg == "summarization resumed: auth pause ended":
 			resumed++
 			assert.Equal(t, "INFO", rec.Level)
 		}
@@ -263,4 +268,55 @@ func TestAuthFailurePausesSummarizationForFixedWindow(t *testing.T) {
 	assert.Equal(t, 2, pauseWarns, "one WARN per pause start")
 	assert.Equal(t, 3, skipDebug, "one DEBUG per skipped session")
 	assert.Equal(t, 1, resumed, "the end of the first pause is logged once")
+}
+
+// A quota failure that outlasts an auth pause takes over its name, or the daemon
+// tells people to log in for hours when the quota is what ran out.
+func TestQuotaPauseReasonFollowsTheFailureThatSetsTheEnd(t *testing.T) {
+	now := time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
+	var p quotaPause
+	assert.True(t, p.start(now.Add(authPauseDuration), now, failureReasonAuthRequired), "first pause is announced")
+	assert.True(t, p.start(now.Add(5*time.Hour), now, failureReasonQuotaExhausted), "a new cause is announced")
+	assert.False(t, p.start(now.Add(6*time.Hour), now, failureReasonQuotaExhausted), "the same cause is not")
+	assert.False(t, p.start(now.Add(authPauseDuration), now, failureReasonAuthRequired), "a shorter pause changes nothing")
+
+	reason, paused, _ := p.check(now.Add(time.Hour))
+	assert.True(t, paused)
+	assert.Equal(t, failureReasonQuotaExhausted, reason)
+	reason, _, ended := p.check(now.Add(7 * time.Hour))
+	assert.True(t, ended)
+	assert.Equal(t, failureReasonQuotaExhausted, reason)
+}
+
+// Failure prevented: a logged-out claude prints plain text and exits non-zero,
+// so the real runner returns an error and ProcessResult never runs. The daemon
+// then retried every session while logged out.
+func TestPlainTextAuthExitPausesThroughTheManager(t *testing.T) {
+	dir := t.TempDir()
+	spawnLog := filepath.Join(dir, "spawns")
+	script := filepath.Join(dir, "claude")
+	require.NoError(t, fakecli.WriteFile(script, []byte("#!/bin/sh\n"+
+		"if [ \"$1\" = --help ]; then echo '"+strings.Join(claudeIsolationFlags, " ")+"'; exit 0; fi\n"+
+		"echo run >> '"+spawnLog+"'\necho 'Not logged in · Please run /login'\nexit 1\n"), 0o755))
+	runner := &ClaudeRunner{binaryPath: script, logger: slog.Default()}
+
+	handler := NewSessionFinalizeHandlerForTest(slog.Default())
+	m := NewManager(runner, slog.Default(), func() *config.AgentWorkerConfig { return enabledConfigWith(1, 1000) }, make(chan struct{}, 1), dir, "")
+	m.RegisterHandler(handler)
+
+	for _, name := range []string{"2026-05-04T15-00-testuser-OxPlainA", "2026-05-04T15-00-testuser-OxPlainB"} {
+		ledgerPath := createTestSession(t, name, nil)
+		sessionDir := filepath.Join(ledgerPath, "sessions", name)
+		item := &WorkItem{ID: name, DedupKey: name, Type: sessionFinalizeType, Payload: &SessionFinalizePayload{
+			SessionDir: sessionDir, RawPath: filepath.Join(sessionDir, "raw.jsonl"),
+			Missing: requiredArtifacts, LedgerPath: ledgerPath,
+		}}
+		m.executeItem(context.Background(), item)
+		assert.Zero(t, item.Attempts, "a global failure is not a strike against %s", name)
+	}
+
+	spawns, err := os.ReadFile(spawnLog)
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(string(spawns), "run"), "the second session must not spawn claude")
+	assert.Zero(t, m.Status().Stats.Failures)
 }
