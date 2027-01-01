@@ -324,9 +324,6 @@ func PushWithRetry(ctx context.Context, repoPath string, opts PushOpts) error {
 		return err
 	}); err != nil {
 		log.Warn("clone repair before push failed", "repo", repoPath, "error", err)
-		if separationUnfinished(repoPath) {
-			return fmt.Errorf("separate sessions that had one folder name: %w", err)
-		}
 	}
 
 	// pre-flight: check for lock files and broken rebase state
@@ -360,6 +357,10 @@ func PushWithRetry(ctx context.Context, repoPath string, opts PushOpts) error {
 		validationErr := WithRepoLock(attemptCtx, repoPath, func() error {
 			if err := IsSafeForGitOps(repoPath); err != nil {
 				return fmt.Errorf("repo blocked: %w", err)
+			}
+			// on every attempt: the rebase of the one before can leave this behind
+			if separationUnfinished(repoPath) {
+				return errSeparationUnfinished
 			}
 			if opts.ValidatePush != nil {
 				alreadyPublished, err := opts.ValidatePush(attemptCtx, repoPath)

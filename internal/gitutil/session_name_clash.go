@@ -3,13 +3,16 @@ package gitutil
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/sessionid"
@@ -155,6 +158,7 @@ func setAsideUncommitted(ctx context.Context, repoPath, dir string) error {
 	paths := splitNUL(out)
 	slices.Sort(paths) // an unmerged path is listed once per side
 	var files []setAsideFile
+	moved := map[string]bool{}
 	for _, path := range slices.Compact(paths) {
 		full := filepath.Join(repoPath, filepath.FromSlash(path))
 		info, err := os.Lstat(full)
@@ -162,6 +166,7 @@ func setAsideUncommitted(ctx context.Context, repoPath, dir string) error {
 			continue
 		}
 		files = append(files, setAsideFile{path: path, moveFrom: full})
+		moved[path] = true
 	}
 	if len(files) == 0 {
 		return nil
@@ -177,7 +182,7 @@ func setAsideUncommitted(ctx context.Context, repoPath, dir string) error {
 	}
 	var missing strings.Builder
 	for _, path := range splitNUL(out) {
-		if !slices.Contains(conflicted, path) {
+		if moved[path] && !slices.Contains(conflicted, path) { // not one somebody deleted
 			missing.WriteString(path + "\x00")
 		}
 	}
@@ -202,6 +207,8 @@ func recordUnfinishedSeparation(repoPath string) error {
 	return fileutil.AtomicWriteBytes(filepath.Join(repoPath, ".git", unfinishedSeparationFile), []byte(local+"\n"+onto+"\n"), 0o600)
 }
 
+var errSeparationUnfinished = errors.New("two sessions that had one folder name are not separated yet")
+
 // separationUnfinished reports whether HEAD may hold a folder with files of two
 // sessions, which must not be published.
 func separationUnfinished(repoPath string) bool {
@@ -214,10 +221,11 @@ func separationUnfinished(repoPath string) bool {
 func finishPendingSeparation(ctx context.Context, repoPath, gitDir string, _ *slog.Logger) (bool, error) {
 	pending := filepath.Join(gitDir, unfinishedSeparationFile)
 	data, err := os.ReadFile(pending)
+	info, statErr := os.Lstat(pending)
 	if os.IsNotExist(err) || err == nil && IsRebaseInProgress(repoPath) {
 		return false, nil
 	}
-	if err != nil {
+	if err := errors.Join(err, statErr); err != nil {
 		return false, err
 	}
 	local, onto, _ := strings.Cut(strings.TrimSpace(string(data)), "\n")
@@ -243,7 +251,7 @@ func finishPendingSeparation(ctx context.Context, repoPath, gitDir string, _ *sl
 		rebased = strings.TrimSpace(string(missing)) == "0"
 	}
 	if rebased {
-		if err := finishSeparatedSessions(ctx, repoPath, local, onto); err != nil {
+		if err := finishSeparatedSessions(ctx, repoPath, local, onto, info.ModTime()); err != nil {
 			return false, err
 		}
 	}
@@ -255,8 +263,9 @@ func finishPendingSeparation(ctx context.Context, repoPath, gitDir string, _ *sl
 // moved session applies cleanly, into the folder that is now the other
 // session's. So when the rebase is done, upstream's folder goes back to what
 // upstream has and the moved one gets what the local branch had. local and onto
-// are the tips the rebase started from.
-func finishSeparatedSessions(ctx context.Context, repoPath, local, onto string) error {
+// are the tips the rebase started from. What a commit made after recorded
+// changed, such as a removed session, stays as that commit left it.
+func finishSeparatedSessions(ctx context.Context, repoPath, local, onto string, recorded time.Time) error {
 	base, err := cleanGitOutput(ctx, repoPath, "merge-base", local, onto)
 	if err != nil {
 		return err
@@ -276,6 +285,10 @@ func finishSeparatedSessions(ctx context.Context, repoPath, local, onto string) 
 	both := map[string]bool{}
 	for _, path := range theirs {
 		both[path] = isSessionMetaPath(path)
+	}
+	later, err := changedByLaterCommits(ctx, repoPath, onto, recorded)
+	if err != nil {
+		return err
 	}
 	var index strings.Builder
 	var dirs []string
@@ -299,7 +312,7 @@ func finishSeparatedSessions(ctx context.Context, repoPath, local, onto string) 
 		if unique == "" {
 			continue
 		}
-		if err := indexSeparated(ctx, repoPath, &index, local, onto, dir, "sessions/"+unique); err != nil {
+		if err := indexSeparated(ctx, repoPath, &index, later, local, onto, dir, "sessions/"+unique); err != nil {
 			return fmt.Errorf("finish separating sessions named %s: %w", dir, err)
 		}
 		dirs = append(dirs, dir, "sessions/"+unique)
@@ -308,6 +321,35 @@ func finishSeparatedSessions(ctx context.Context, repoPath, local, onto string) 
 		return nil
 	}
 	return commitIndexEdits(ctx, repoPath, index.String(), dirs, "separate sessions that had one folder name")
+}
+
+// changedByLaterCommits lists the session files changed by commits since onto
+// that were made after recorded. A replayed commit keeps its author date, which
+// is from before the rebase.
+func changedByLaterCommits(ctx context.Context, repoPath, onto string, recorded time.Time) (map[string]bool, error) {
+	out, err := cleanGitOutput(ctx, repoPath, "log", "--format=%H %at", onto+"..HEAD", "--", "sessions/")
+	if err != nil {
+		return nil, err
+	}
+	paths := map[string]bool{}
+	for line := range strings.Lines(string(out)) {
+		commit, at, _ := strings.Cut(strings.TrimSpace(line), " ")
+		made, err := strconv.ParseInt(at, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("unexpected log entry %q", line)
+		}
+		if made <= recorded.Unix() {
+			continue
+		}
+		files, err := cleanGitOutput(ctx, repoPath, "diff-tree", "-r", "-z", "--no-commit-id", "--name-only", "--no-renames", commit, "--", "sessions/")
+		if err != nil {
+			return nil, err
+		}
+		for _, path := range splitNUL(files) {
+			paths[path] = true
+		}
+	}
+	return paths, nil
 }
 
 // committedSessionID returns the ID in the meta.json commit holds at path, or ""
@@ -326,8 +368,8 @@ func committedSessionID(ctx context.Context, repoPath, commit, path string) (str
 }
 
 // indexSeparated writes the update-index records that give from upstream's files
-// and to the local branch's.
-func indexSeparated(ctx context.Context, repoPath string, index *strings.Builder, local, onto, from, to string) error {
+// and to the local branch's, except for the paths in keep.
+func indexSeparated(ctx context.Context, repoPath string, index *strings.Builder, keep map[string]bool, local, onto, from, to string) error {
 	want := map[string]treeFile{}
 	upstream, err := treeFiles(ctx, repoPath, onto, from)
 	if err != nil {
@@ -356,13 +398,20 @@ func indexSeparated(ctx context.Context, repoPath string, index *strings.Builder
 		if err != nil {
 			return err
 		}
+		if _, ok := have[dir+"/meta.json"]; !ok && keep[dir+"/meta.json"] {
+			// removed since: a page that had not moved yet must not bring it back
+			maps.DeleteFunc(want, func(path string, _ treeFile) bool { return strings.HasPrefix(path, dir+"/") })
+		}
 		for path := range have {
-			if _, ok := want[path]; !ok {
+			if _, ok := want[path]; !ok && !keep[path] {
 				fmt.Fprintf(index, "0 %040d\t%s\x00", 0, path)
 			}
 		}
 	}
 	for path, f := range want {
+		if keep[path] {
+			continue
+		}
 		fmt.Fprintf(index, "%s %s\t%s\x00", f.mode, f.oid, path)
 	}
 	return nil

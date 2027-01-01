@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sageox/ox/internal/sessionid"
 	"github.com/stretchr/testify/assert"
@@ -179,7 +180,7 @@ func TestPushWithRetry_WaitsForAnUnfinishedSeparation(t *testing.T) {
 
 	err := PushWithRetry(context.Background(), repo, PushOpts{Logger: slog.Default()})
 
-	require.ErrorContains(t, err, "separate sessions that had one folder name")
+	require.ErrorIs(t, err, errSeparationUnfinished)
 }
 
 // Failure prevented: a record of a rebase that was aborted, or whose commits git
@@ -205,4 +206,46 @@ func TestFinishPendingSeparation_DropsARecordThatNoLongerApplies(t *testing.T) {
 		assert.False(t, separationUnfinished(repo))
 		assert.Equal(t, head, gitInRepo(t, repo, "rev-parse", "HEAD"))
 	}
+}
+
+// Failure prevented: a session removed between a killed rebase and the repair
+// that finishes it came back with the next push.
+func TestFinishPendingSeparation_KeepsALaterRemoval(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: real rebase")
+	}
+	t.Parallel()
+	const name = "2026-09-01T03-00-testuser-OxAgain"
+	const mine = "ses_019d0000-0000-7000-8000-000000000007"
+	const dir = "sessions/" + name
+	repo := t.TempDir()
+	commit := func(file, content string) {
+		writeGitutilFixture(t, repo, dir+"/"+file, content)
+		gitInRepo(t, repo, "add", "-A")
+		gitInRepo(t, repo, "commit", "-qm", file)
+	}
+	gitInRepo(t, repo, "init", "-q", "-b", "main")
+	gitInRepo(t, repo, "commit", "-q", "--allow-empty", "-m", "base")
+	gitInRepo(t, repo, "checkout", "-q", "-b", "up")
+	commit("meta.json", `{"session_id":"ses_019d0000-0000-7000-8000-0000000000ff"}`+"\n")
+	gitInRepo(t, repo, "checkout", "-q", "main")
+	commit("meta.json", `{"session_id":"`+mine+`"}`+"\n")
+	commit("session.md", "my page\n")
+	_, err := RunGit(context.Background(), repo, "rebase", "up")
+	require.Error(t, err)
+	for done := false; !done; {
+		done, err = resolveOneRebaseStep(context.Background(), repo, []string{"sessions/"}, nil, nil)
+		require.NoError(t, err)
+	}
+	gitInRepo(t, repo, "rm", "-rq", "sessions/"+sessionid.UniqueFolderName(name, mine))
+	gitInRepo(t, repo, "commit", "-qm", "remove", "--date", time.Now().Add(time.Hour).Format(time.RFC3339))
+
+	_, err = RepairClone(context.Background(), repo, slog.Default())
+
+	require.NoError(t, err)
+	// the page was not in the moved folder yet, so the removal could not name it
+	files := gitInRepo(t, repo, "ls-files")
+	assert.Contains(t, files, dir+"/meta.json")
+	assert.NotContains(t, files, dir+"/session.md", "the other session's folder is still corrected")
+	assert.NotContains(t, files, mine, "the removed session stays removed")
 }

@@ -661,6 +661,23 @@ func unreadableCachedSessionError(projectRoot string, state *session.RecordingSt
 		readErr, state.AgentID, state.AgentID)
 }
 
+// ownRecoveredUpload marks the cached recording as an owed upload. The marker
+// tells every retry that the transcript already carries what only the recording
+// state knew, so that goes onto it first: a retry would drop the traces.
+func ownRecoveredUpload(rawPath, sessionID string, state *session.RecordingState) error {
+	if err := session.StampRawCarrier(rawPath, session.CarrierStamp{
+		NativeSessions: state.NativeSessions,
+		StoppedAt:      session.ResolveStoppedAt(state.StoppedAt, rawPath, time.Now()),
+		TraceCapture:   state.Trace,
+	}); err != nil {
+		return fmt.Errorf("record recovered session details: %w", err)
+	}
+	if err := session.WriteUploadRetryPending(filepath.Dir(rawPath), sessionID); err != nil {
+		return fmt.Errorf("record pending session upload: %w", err)
+	}
+	return nil
+}
+
 // publishCachedRecording uploads the cached raw.jsonl and clears the recording.
 // The caller holds the capture lock with the journal settled, and keeps holding
 // it until this returns: the bytes read here are the bytes published, and the
@@ -764,9 +781,9 @@ func publishCachedRecording(inst *agentinstance.Instance, projectRoot string, st
 					// before anything is published, as at stop: a push can move
 					// the session to another folder, and only this marker then
 					// gets the local copy retried. The recording stays as it is.
-					if err := session.WriteUploadRetryPending(filepath.Dir(rawPath), sessionID); err != nil {
+					if err := ownRecoveredUpload(rawPath, sessionID, state); err != nil {
 						_ = doctor.SetNeedsDoctorAgent(projectRoot)
-						return nil, fmt.Errorf("record pending session upload: %w", err)
+						return nil, err
 					}
 
 					displayName := identity.AttributionDisplayName(endpoint.GetForProject(projectRoot), config.GetDisplayName())
@@ -788,6 +805,8 @@ func publishCachedRecording(inst *agentinstance.Instance, projectRoot string, st
 						_ = ensureSessionsGitignore(sessionsDir)
 						if err := commitAndPushLedger(ledgerPath, sessionName); err != nil {
 							slog.Warn("commit+push failed during recovery", "error", err)
+							// its rebase may have separated the sessions before it failed
+							nameTaken = nameTakenDuringPush(ledgerSessionDir, sessionID) != nil
 							_ = doctor.SetNeedsDoctorAgent(projectRoot)
 						} else if err := nameTakenDuringPush(ledgerSessionDir, sessionID); err != nil {
 							nameTaken = true
