@@ -29,6 +29,7 @@ import contextlib
 import json
 import os
 import platform
+import re
 import shutil
 import signal
 import subprocess
@@ -76,6 +77,8 @@ DIAGNOSTIC_CHARS = 64 * 1024
 RAM_DISK_BYTES = 16 << 30
 RAM_DISK_MIN_MEMORY = 32 << 30
 BUILD_FLAGS = ("-race", "-tags", "-covermode", "-coverpkg", "-cover", "-ldflags", "-gcflags", "-mod")
+# What a slice honors beside them (-p and -v shape the run, not the binary).
+RUN_FLAGS = ("-timeout", "-parallel", "-short", "-count", "-p", "-v")
 
 
 @dataclass
@@ -175,20 +178,19 @@ def split_flags(flags: list[str]) -> tuple[list[str], dict[str, str]]:
         name, _, value = flag.partition("=")
         if name in BUILD_FLAGS:
             build.append(flag)
+        elif name not in RUN_FLAGS:  # light packages would honor it and heavy ones not
+            raise SystemExit(f"test-pool: unsupported flag {flag}")
         else:
             run[name.lstrip("-")] = value or "true"
     return build, run
 
 
 def parse_duration(text: str) -> float:
-    units = {"h": 3600.0, "m": 60.0, "s": 1.0}
-    total, number = 0.0, ""
-    for char in text:
-        if char in units:
-            total, number = total + float(number) * units[char], ""
-        else:
-            number += char
-    return total
+    """Seconds in a Go duration such as 1m30s, 500ms or 0."""
+    units = {"h": 3600.0, "m": 60.0, "s": 1.0, "ms": 1e-3, "us": 1e-6, "µs": 1e-6, "ns": 1e-9}
+    if not re.fullmatch(r"0|([\d.]+(ns|us|µs|ms|s|m|h))+", text):
+        raise SystemExit(f"test-pool: bad duration {text}")
+    return sum(float(number) * units[unit] for number, unit in re.findall(r"([\d.]+)(ns|us|µs|ms|s|m|h)", text))
 
 
 class Events:
@@ -333,9 +335,14 @@ class Run:
     # -- planning ----------------------------------------------------------
 
     def packages(self) -> dict[str, str]:
-        """Import path -> directory, for every package in the tier that has tests."""
+        """Import path -> directory, for every package in the tier that has tests.
+
+        With coverage, packages without tests too: `go test` reports their
+        statements as uncovered, and leaving them out would inflate the total.
+        """
+        code = ".GoFiles .CgoFiles " if self.cover else ""
         context = test_split.build_context(self.build_flags)
-        listing = self.go("list", *context, "-f", '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}\t{{.Dir}}{{end}}', *self.args.packages)
+        listing = self.go("list", *context, "-f", '{{if or ' + code + '.TestGoFiles .XTestGoFiles}}{{.ImportPath}}\t{{.Dir}}{{end}}', *self.args.packages)
         return dict(line.split("\t") for line in listing.splitlines() if line)
 
     def compile(self, packages: list[str]) -> dict[str, Path]:
@@ -394,12 +401,14 @@ class Run:
         own.parent.mkdir()
         os.link(binary, own)
         timeout = self.run_flags.get("timeout", "10m")
-        command = [str(own), "-test.v=test2json", "-test.paniconexit0", f"-test.timeout={timeout}", f"-test.parallel={SLICE_PARALLEL}",
+        command = [str(own), "-test.v=test2json", "-test.paniconexit0", f"-test.timeout={timeout}", f"-test.parallel={min(SLICE_PARALLEL, int(self.run_flags.get('parallel', SLICE_PARALLEL)))}",
                    # One argument, as `go test` passes it: cobra reads os.Args, and a
                    # separate pattern would reach the commands under test as an argument.
                    f"-test.run={test_split.run_pattern(piece.tests)}"]
         if "short" in self.run_flags:
             command.append("-test.short")
+        if "count" in self.run_flags:
+            command.append(f"-test.count={self.run_flags['count']}")
         if self.cover:
             command.append(f"-test.coverprofile={self.work / f'cover-{number}.out'}")
         output = self.work / f"slice-{number}.json"
@@ -415,12 +424,17 @@ class Run:
             child = self.spawn(["/bin/sh", "-c", '"$@"; exit $?', "sh", *command], cwd=directory, env={**self.env, "PWD": directory, "GOMAXPROCS": SLICE_GOMAXPROCS},
                                stdout=converter.stdin, stderr=converter.stdin)
             converter.stdin.close()
+            limit = parse_duration(timeout)
             try:
-                code = child.wait(parse_duration(timeout) + KILL_GRACE_SECONDS)
+                code = child.wait(limit + KILL_GRACE_SECONDS if limit else None)  # 0 is no limit
             except subprocess.TimeoutExpired:
                 os.killpg(child.pid, signal.SIGKILL)
                 code = child.wait()
             finally:
+                # Whatever a test left running would outlive the run, and hold
+                # the pipe test2json reads to its end.
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(child.pid, signal.SIGKILL)
                 self.reap(child)
             try:
                 converter.wait(DRAIN_SECONDS)
@@ -455,7 +469,7 @@ class Run:
             self.events.write([line])
         code = child.wait()
         self.reap(child)
-        return code
+        return abs(code)  # a signal is negative, and must not lose to a 0 in max()
 
     def run(self) -> int:
         cores = os.cpu_count() or 4
@@ -475,15 +489,18 @@ class Run:
         if slices:
             self.go("build", "-o", test2json, "cmd/test2json")
         workers = self.args.workers or cores
-        cores = min(cores, workers)
         light_runs = self.light_runs(light)
-        with concurrent.futures.ThreadPoolExecutor(workers + len(light_runs)) as pool:
-            rest = [pool.submit(self.run_light, i, flags, chosen, max(2, cores // 2 if slices else cores)) for i, (flags, chosen) in enumerate(light_runs)]
+        light_code = 0
+        if self.args.workers:  # a limit on the whole run, so one kind of work at a time
+            light_code = max((self.run_light(i, flags, chosen, workers) for i, (flags, chosen) in enumerate(light_runs)), default=0)
+        with concurrent.futures.ThreadPoolExecutor(workers + (0 if self.args.workers else len(light_runs))) as pool:
+            rest = [pool.submit(self.run_light, i, flags, chosen, max(2, cores // 2 if slices else cores))
+                    for i, (flags, chosen) in enumerate(light_runs) if not self.args.workers]
             futures = [pool.submit(self.run_slice, i, s, binaries[s.package], directories[s.package], packages[s.package], test2json)
                        for i, s in sorted(enumerate(slices), key=lambda item: -item[1].seconds)]
             for future in concurrent.futures.as_completed(futures):
                 future.result()
-            light_code = max((run.result() for run in rest), default=0)
+            light_code = max([light_code, *(run.result() for run in rest)])
         if self.cover:
             profiles = sorted(self.work.glob("cover-*.out"))
             expected = len(slices) + len(light_runs)

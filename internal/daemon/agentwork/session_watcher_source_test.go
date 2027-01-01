@@ -215,13 +215,13 @@ func TestClaudeWatcherPreservesCursorAcrossOwnershipChanges(t *testing.T) {
 				require.Eventually(t, func() bool {
 					updated, err := session.LoadRecordingStateForAgent(repo, state.AgentID)
 					return err == nil && updated != nil && updated.SourceOffset == int64(len(data))
-				}, 3*time.Second, 10*time.Millisecond)
+				}, 10*time.Second, 10*time.Millisecond)
 				mgr.StopAll()
 				assert.Equal(t, 1, countRawJSONLEntries(t, raw), "catch-up must only import the uncaptured turn")
 				return
 			}
 			if scenario == "foreign-during-live-poll" {
-				require.Eventually(t, func() bool { _, err := os.Stat(raw); return err == nil }, time.Second, 10*time.Millisecond)
+				require.Eventually(t, func() bool { _, err := os.Stat(raw); return err == nil }, 10*time.Second, 10*time.Millisecond)
 				f, err := os.OpenFile(source, os.O_APPEND|os.O_WRONLY, 0)
 				require.NoError(t, err)
 				_, err = f.WriteString(foreign)

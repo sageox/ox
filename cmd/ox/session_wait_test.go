@@ -25,6 +25,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sageox/ox/internal/testutil/fakecli"
 )
 
 // waitFixture is a project whose Ledger is cloned where ox keeps it, from a
@@ -271,13 +273,13 @@ func TestSessionWait_SeesASessionStagedWhileItLooks(t *testing.T) {
 	require.NoError(t, err)
 	bin := t.TempDir()
 	staged := filepath.Join(bin, "staged")
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(`#!/bin/sh
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "git"), []byte(`#!/bin/sh
 "`+git+`" "$@"; code=$?
 case " $* " in *" diff "*|*" ls-files "*)
   [ -e "`+staged+`" ] || { : > "`+staged+`"; "`+git+`" -C "`+f.ledgerPath+`" add -- sessions; } ;;
 esac
 exit $code
-`), 0o755)) //nolint:gosec // an executable
+`), 0o755))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	outside, err := sessionsOutsideLedger(context.Background(), f.projectRoot, f.ledgerPath, true)

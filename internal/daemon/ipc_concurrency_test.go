@@ -74,7 +74,7 @@ func TestServerClient_Integration(t *testing.T) {
 		// handler runs asynchronously in the server; wait deterministically
 		// instead of asserting immediately (racy under -p 8 -parallel 32)
 		assert.Eventually(t, func() bool { return syncCount == 1 },
-			2*time.Second, 5*time.Millisecond, "sync handler should run exactly once")
+			10*time.Second, 5*time.Millisecond, "sync handler should run exactly once")
 	})
 
 	// test stop

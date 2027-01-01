@@ -56,7 +56,7 @@ func TestPublisher_DrainAccumulatesIntoPending(t *testing.T) {
 	require.Eventually(t, func() bool {
 		p.drain()
 		return p.PendingCount() == 2
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 	assert.Empty(t, pub.Payloads(), "drain alone should not publish")
 }
 
@@ -74,7 +74,7 @@ func TestPublisher_PublishClearsPending(t *testing.T) {
 	require.Eventually(t, func() bool {
 		p.drain()
 		return p.PendingCount() == 1
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 
 	p.publish()
 
@@ -109,14 +109,14 @@ func TestPublisher_CollapsesDuplicatePaths(t *testing.T) {
 	require.Eventually(t, func() bool {
 		p.drain()
 		return p.PendingCount() == 1
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 
 	// second batch — same file
 	acc.AddChange("src/main.go", ChangeModified, false)
 	require.Eventually(t, func() bool {
 		p.drain()
 		return p.PendingCount() == 1
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 
 	assert.Equal(t, 1, p.PendingCount(), "same path should collapse")
 
@@ -136,13 +136,13 @@ func TestPublisher_CreateThenDeleteSuppressed(t *testing.T) {
 	require.Eventually(t, func() bool {
 		p.drain()
 		return p.PendingCount() == 1
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 
 	acc.AddChange("tmp.go", ChangeDeleted, false)
 	require.Eventually(t, func() bool {
 		p.drain()
 		return p.PendingCount() == 0
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 
 	assert.Equal(t, 0, p.PendingCount(), "create+delete should suppress")
 

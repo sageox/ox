@@ -30,6 +30,7 @@ func fakeDaemonDials(t *testing.T) (*atomic.Int64, func() []string) {
 	ln, err := net.Listen("unix", sock)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ln.Close() })
+	t.Cleanup(daemon.SetQuickTimeoutForTest(10 * time.Second))
 
 	var dials atomic.Int64
 	var mu sync.Mutex
@@ -43,7 +44,7 @@ func fakeDaemonDials(t *testing.T) (*atomic.Int64, func() []string) {
 			dials.Add(1)
 			go func() {
 				defer conn.Close()
-				_ = conn.SetDeadline(time.Now().Add(time.Second))
+				_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 				line, _ := bufio.NewReader(conn).ReadBytes('\n')
 				var msg daemon.Message
 				if json.Unmarshal(line, &msg) == nil {

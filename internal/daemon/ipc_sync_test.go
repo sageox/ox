@@ -267,7 +267,7 @@ func TestSyncWithProgress_IdleTimeoutExtendsOnProgress(t *testing.T) {
 		socketPath: SocketPath(),
 		timeout:    120 * time.Millisecond, // short idle timeout
 	}
-	require.Eventually(t, func() bool { return client.Ping() == nil }, 2*time.Second, 5*time.Millisecond)
+	require.Eventually(t, func() bool { return client.Ping() == nil }, 10*time.Second, 5*time.Millisecond)
 
 	var progressUpdates []string
 	err = client.SyncWithProgress(func(stage string, percent *int, message string) {
@@ -318,7 +318,7 @@ func TestSyncWithProgress_IdleTimeoutExpiresWithoutProgress(t *testing.T) {
 		socketPath: SocketPath(),
 		timeout:    120 * time.Millisecond, // short idle timeout
 	}
-	require.Eventually(t, func() bool { return client.Ping() == nil }, 2*time.Second, 5*time.Millisecond)
+	require.Eventually(t, func() bool { return client.Ping() == nil }, 10*time.Second, 5*time.Millisecond)
 
 	err = client.SyncWithProgress(nil)
 	assert.Error(t, err, "should timeout — no progress to reset deadline")
@@ -569,7 +569,7 @@ func TestServerClient_TeamSyncWithProgress_SetupFailure(t *testing.T) {
 	client := &Client{socketPath: SocketPath(), timeout: 5 * time.Second}
 	require.Eventually(t, func() bool {
 		return client.Ping() == nil
-	}, 2*time.Second, 10*time.Millisecond, "server socket was not ready")
+	}, 10*time.Second, 10*time.Millisecond, "server socket was not ready")
 
 	results, err := client.TeamSyncWithProgress(nil)
 	require.Error(t, err, "setup failure must surface as an error")

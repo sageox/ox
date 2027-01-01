@@ -15,6 +15,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+
+	"github.com/sageox/ox/internal/testutil/sharedtmp"
 )
 
 // BodySuffix names the file holding the script, next to its launcher link. Read
@@ -63,11 +65,14 @@ func isShell(shebang []byte) bool {
 }
 
 // launcherFor returns the shared launcher for one interpreter line, creating it
-// on first use. It lives in the temp directory so that parallel test processes
-// share one scan.
+// on first use. Parallel test processes share it, and so share one scan.
 func launcherFor(shebang []byte) (string, error) {
 	content := fmt.Appendf(nil, "%s\n. \"$0%s\"\n", bytes.TrimSpace(shebang), BodySuffix)
-	launcher := filepath.Join(os.TempDir(), fmt.Sprintf("ox-fakecli-%d-%x", os.Getuid(), sha256.Sum256(content))[:40])
+	shared, err := sharedtmp.Dir()
+	if err != nil {
+		return "", err
+	}
+	launcher := filepath.Join(shared, fmt.Sprintf("fakecli-%x", sha256.Sum256(content))[:24])
 	if info, err := os.Stat(launcher); err == nil {
 		// Refuse, never repair: every test process shares this file, so a changed
 		// mode breaks fakes elsewhere and a silent fix would hide the test that did it.
@@ -77,7 +82,7 @@ func launcherFor(shebang []byte) (string, error) {
 		return launcher, nil
 	}
 	// Rename into place: another process may be running the launcher already.
-	staged, err := os.CreateTemp(os.TempDir(), "ox-fakecli-staged-")
+	staged, err := os.CreateTemp(shared, "fakecli-staged-")
 	if err != nil {
 		return "", err
 	}

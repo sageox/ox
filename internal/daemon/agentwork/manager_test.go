@@ -218,7 +218,7 @@ func TestManager_ProcessQueue_Success(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		return completed.Load() == 1
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 
 	status := m.Status()
 	assert.Equal(t, 1, status.Stats.TotalInvocations)
@@ -279,14 +279,10 @@ func TestManager_RetryOnFailure(t *testing.T) {
 	m.Enqueue(&WorkItem{Type: "retry-test", Priority: 1, DedupKey: "rt-1"})
 
 	ctx := context.Background()
-	for i := 0; i < maxRetries+1; i++ {
-		m.processQueue(ctx)
-		time.Sleep(50 * time.Millisecond) // let goroutine complete and release sem before retry
-	}
-
 	require.Eventually(t, func() bool {
+		m.processQueue(ctx) // a no-op while an attempt is still running
 		return completed.Load() >= 1
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 
 	assert.Equal(t, int32(maxRetries), callCount.Load())
 }
@@ -309,14 +305,10 @@ func TestManager_MaxRetriesExceeded(t *testing.T) {
 	m.Enqueue(&WorkItem{Type: "fail-test", Priority: 1, DedupKey: "ft-1"})
 
 	ctx := context.Background()
-	for i := 0; i < maxRetries+2; i++ {
-		m.processQueue(ctx)
-		time.Sleep(50 * time.Millisecond) // let goroutine complete and release sem before retry
-	}
-
 	require.Eventually(t, func() bool {
+		m.processQueue(ctx) // a no-op while an attempt is still running
 		return failResult.Load() != nil
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 
 	result := failResult.Load().(WorkResult)
 	assert.False(t, result.Success)
@@ -346,15 +338,13 @@ func TestManager_RateLimiting(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	for i := 0; i < 5; i++ {
-		m.processQueue(ctx)
-		time.Sleep(30 * time.Millisecond) // let goroutine complete before next processQueue
-	}
-
 	require.Eventually(t, func() bool {
-		s := m.Status()
-		return s.Stats.TotalInvocations == 2
-	}, 2*time.Second, 10*time.Millisecond)
+		m.processQueue(ctx)
+		return m.Status().Stats.TotalInvocations >= 2
+	}, 10*time.Second, 10*time.Millisecond)
+	// with the allowance spent, more calls must start nothing
+	m.processQueue(ctx)
+	m.inFlight.Wait()
 
 	status := m.Status()
 	assert.Equal(t, 2, status.Stats.TotalInvocations)
@@ -401,7 +391,7 @@ func TestManager_ConcurrencyControl(t *testing.T) {
 		m.processQueue(ctx)
 		s := m.Status()
 		return s.Stats.TotalInvocations >= 4
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 
 	assert.LessOrEqual(t, maxConcurrentSeen.Load(), int32(2), "should never exceed configured concurrency")
 }
@@ -476,7 +466,7 @@ func TestManager_SyncSignalDrainsQueue(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		return completions.Load() >= 1
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 
 	cancel()
 	wg.Wait()
@@ -510,7 +500,7 @@ func TestManager_RecentCappedAtMax(t *testing.T) {
 		m.processQueue(ctx)
 		s := m.Status()
 		return s.Stats.TotalInvocations >= maxRecentEntries+5
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 
 	status := m.Status()
 	assert.LessOrEqual(t, len(status.Recent), maxRecentEntries)

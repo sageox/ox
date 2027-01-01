@@ -205,7 +205,7 @@ func TestTelemetryCollector_SendEvents_ToServer(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		return received.Load() >= 1
-	}, 2*time.Second, 10*time.Millisecond, "expected 1 batch sent")
+	}, 10*time.Second, 10*time.Millisecond, "expected 1 batch sent")
 	assert.NotEmpty(t, receivedPayload["clientid"], "expected client ID in payload")
 
 	events, ok := receivedPayload["events"].([]any)
@@ -577,7 +577,7 @@ func TestTelemetryCollector_FlushCooldown_PreventsThunderingHerd(t *testing.T) {
 	// wait for flush goroutines to settle, then verify cooldown prevented thundering herd
 	require.Eventually(t, func() bool {
 		return requestCount.Load() >= 1
-	}, 2*time.Second, 10*time.Millisecond, "expected at least 1 flush request")
+	}, 10*time.Second, 10*time.Millisecond, "expected at least 1 flush request")
 
 	count := requestCount.Load()
 	if count > 1 {

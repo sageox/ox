@@ -15,6 +15,7 @@ import (
 
 	"github.com/sageox/ox/internal/paths"
 	"github.com/sageox/ox/internal/testguard"
+	"github.com/sageox/ox/internal/testutil/sharedtmp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/zalando/go-keyring"
@@ -103,7 +104,11 @@ func isolateHome(sandbox string) error {
 	// fail-open gets written, so the real CLIs stay reachable there; the home is
 	// still isolated.
 	if runtime.GOOS != "windows" {
-		path, err := hideCLIs(os.Getenv("PATH"), os.TempDir())
+		mirrors, err := sharedtmp.Dir()
+		if err != nil {
+			return err
+		}
+		path, err := hideCLIs(os.Getenv("PATH"), mirrors)
 		if err != nil {
 			return fmt.Errorf("hide %s from PATH: %w", strings.Join(hiddenCLIs, ", "), err)
 		}
@@ -180,7 +185,7 @@ func mirrorWithoutHiddenCLIs(dir, mirrors string) (string, error) {
 	// The mtime changes when a tool is installed or removed, so a mirror kept
 	// from an earlier run is never out of date.
 	key := sha256.Sum256(fmt.Appendf(nil, "%s\n%d\n%q", dir, info.ModTime().UnixNano(), hiddenCLIs))
-	mirror := filepath.Join(mirrors, fmt.Sprintf("ox-path-%d-%x", os.Getuid(), key[:8]))
+	mirror := filepath.Join(mirrors, fmt.Sprintf("path-%x", key[:8]))
 	if _, err := os.Stat(mirror); err == nil {
 		return mirror, nil
 	}
@@ -188,7 +193,7 @@ func mirrorWithoutHiddenCLIs(dir, mirrors string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	staged, err := os.MkdirTemp(mirrors, "ox-path-staged-")
+	staged, err := os.MkdirTemp(mirrors, "path-staged-")
 	if err != nil {
 		return "", err
 	}
@@ -221,6 +226,9 @@ func holdsHiddenCLI(dir string) bool {
 }
 
 func recordDeveloperEnv(key string) {
+	if _, seen := developerEnv[key]; seen {
+		return // a later call would record what isolateHome made of it
+	}
 	if value, ok := os.LookupEnv(key); ok {
 		developerEnv[key] = &value
 	} else {
@@ -356,4 +364,18 @@ func TestReexecutedTestBinaryLeavesItsHomeEmpty(t *testing.T) {
 		return err
 	}))
 	assert.Empty(t, written, "the child wrote into the HOME its parent removes")
+}
+
+// Failure prevented: an agent variable named both in isolateHome's list and by
+// its prefix was recorded again once unset, so the live canaries ran without the
+// developer's own value.
+func TestRecordDeveloperEnvKeepsTheFirstValue(t *testing.T) {
+	const key = "OX_TEST_RECORDED_TWICE"
+	t.Setenv(key, "theirs")
+	t.Cleanup(func() { delete(developerEnv, key) })
+	recordDeveloperEnv(key)
+	require.NoError(t, os.Unsetenv(key))
+	recordDeveloperEnv(key)
+	require.NotNil(t, developerEnv[key])
+	require.Equal(t, "theirs", *developerEnv[key])
 }

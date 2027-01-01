@@ -173,7 +173,7 @@ wait
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(started)
 		return err == nil
-	}, 3*time.Second, 10*time.Millisecond, "Git wrapper never started its helper")
+	}, 10*time.Second, 10*time.Millisecond, "Git wrapper never started its helper")
 	cancel()
 
 	select {

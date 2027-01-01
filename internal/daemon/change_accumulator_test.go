@@ -33,7 +33,7 @@ func TestAccumulator_CollapseWrites(t *testing.T) {
 	require.Eventually(t, func() bool {
 		changes = acc.DrainSettled()
 		return len(changes) == 1
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 	require.Len(t, changes, 1)
 	assert.Equal(t, "src/config.go", changes[0].Path)
 	assert.Equal(t, ChangeModified, changes[0].ChangeType)
@@ -50,7 +50,7 @@ func TestAccumulator_CreateThenDelete(t *testing.T) {
 	// wait until pending events are fully settled, then verify suppression
 	require.Eventually(t, func() bool {
 		return acc.PendingCount() == 0
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 	changes := acc.DrainSettled()
 	assert.Nil(t, changes, "create+delete of same file should be suppressed")
 }
@@ -67,7 +67,7 @@ func TestAccumulator_DeleteThenCreate(t *testing.T) {
 	require.Eventually(t, func() bool {
 		changes = acc.DrainSettled()
 		return len(changes) == 1
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 	assert.Equal(t, ChangeModified, changes[0].ChangeType, "delete+create = atomic save = modified")
 }
 
@@ -83,7 +83,7 @@ func TestAccumulator_CreateThenModify(t *testing.T) {
 	require.Eventually(t, func() bool {
 		changes = acc.DrainSettled()
 		return len(changes) == 1
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 	assert.Equal(t, ChangeCreated, changes[0].ChangeType, "create+write should stay as created")
 }
 
@@ -102,7 +102,7 @@ func TestAccumulator_SettleTimer(t *testing.T) {
 	require.Eventually(t, func() bool {
 		changes = acc.DrainSettled()
 		return len(changes) == 1
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 }
 
 func TestAccumulator_DrainClears(t *testing.T) {
@@ -116,7 +116,7 @@ func TestAccumulator_DrainClears(t *testing.T) {
 	require.Eventually(t, func() bool {
 		changes = acc.DrainSettled()
 		return len(changes) == 1
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 
 	// second drain should return nil
 	changes = acc.DrainSettled()
@@ -136,7 +136,7 @@ func TestAccumulator_MultipleFiles(t *testing.T) {
 	require.Eventually(t, func() bool {
 		changes = acc.DrainSettled()
 		return len(changes) == 3
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 
 	byPath := make(map[string]ChangeType)
 	for _, c := range changes {
@@ -258,7 +258,7 @@ func TestChangeAccumulator_OnSettledNotCalledWhenEmpty(t *testing.T) {
 	// wait for first settle to fire callback
 	require.Eventually(t, func() bool {
 		return atomic.LoadInt64(&count) == 1
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 
 	// no new events — next settle timer shouldn't fire the callback
 	time.Sleep(200 * time.Millisecond)

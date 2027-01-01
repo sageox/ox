@@ -40,6 +40,7 @@ func TestServer_SetHandlers(t *testing.T) {
 }
 
 func TestNewDirectClient(t *testing.T) {
+	t.Cleanup(SetQuickTimeoutForTest(defaultQuickTimeout)) // what TestMain replaced
 	c := newDirectClient()
 
 	assert.NotNil(t, c)

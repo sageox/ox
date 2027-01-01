@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sageox/ox/internal/daemon/agentwork"
@@ -1954,7 +1955,7 @@ func newDirectClient() *Client {
 		socketPath: SocketPath(),
 		// Localhost Unix socket IPC is <5ms in practice.
 		// 50ms provides 10x headroom while enabling fast failure detection.
-		timeout: 50 * time.Millisecond,
+		timeout: time.Duration(quickTimeout.Load()),
 	}
 }
 
@@ -1967,6 +1968,22 @@ func newDirectClientWithTimeout(timeout time.Duration) *Client {
 	}
 }
 
+// quickTimeout bounds one exchange with the daemon for the default clients. Hooks
+// block the person's agent, so a daemon that does not answer fast is skipped.
+var quickTimeout atomic.Int64
+
+const defaultQuickTimeout = 50 * time.Millisecond
+
+func init() { quickTimeout.Store(int64(defaultQuickTimeout)) }
+
+// SetQuickTimeoutForTest replaces the default clients' timeout and returns a func
+// that restores it. A test that checks what is sent, not how fast, needs more than
+// 50ms on a loaded machine: a slow ping makes the client skip the daemon.
+func SetQuickTimeoutForTest(d time.Duration) (restore func()) {
+	old := quickTimeout.Swap(int64(d))
+	return func() { quickTimeout.Store(old) }
+}
+
 // NewClientForCurrentRepo creates an IPC client that uses the registry to find
 // the daemon for the current repo, even if its workspace ID differs from what
 // the current binary computes (e.g., after a workspace ID format change).
@@ -1975,7 +1992,7 @@ func newDirectClientWithTimeout(timeout time.Duration) *Client {
 func NewClientForCurrentRepo() *Client {
 	return &Client{
 		socketPath: resolveSocketPath(),
-		timeout:    50 * time.Millisecond,
+		timeout:    time.Duration(quickTimeout.Load()),
 	}
 }
 
@@ -2002,7 +2019,7 @@ func NewClientForRepoWithTimeout(repoRoot string, timeout time.Duration) *Client
 func NewClientWithSocket(socketPath string) *Client {
 	return &Client{
 		socketPath: socketPath,
-		timeout:    50 * time.Millisecond,
+		timeout:    time.Duration(quickTimeout.Load()),
 	}
 }
 

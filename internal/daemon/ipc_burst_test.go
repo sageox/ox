@@ -59,7 +59,7 @@ func startBurstServer(t *testing.T, connWait time.Duration) (release chan struct
 
 	require.Eventually(t, func() bool {
 		return newDirectClient().Ping() == nil
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 	return release, started
 }
 

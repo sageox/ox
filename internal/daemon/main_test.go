@@ -68,9 +68,13 @@ func TestMain(m *testing.M) {
 	gitserver.TestAllowFileTransport = true
 	prevReprobeDelay := reprobeRetryDelay
 	reprobeRetryDelay = 10 * time.Millisecond
+	// Tests here ask what the daemon answers; testutil/fault_daemon_test.go
+	// covers a daemon too slow to answer, with the real timeout.
+	restoreTimeout := SetQuickTimeoutForTest(10 * time.Second)
 
 	code := testguard.RunWithDataSandbox(m)
 
+	restoreTimeout()
 	reprobeRetryDelay = prevReprobeDelay
 	gitserver.TestSetConfigDirOverride(prevConfigDir)
 	gitserver.TestSetForceFileStorage(prevForceFile)

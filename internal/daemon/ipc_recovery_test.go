@@ -21,7 +21,7 @@ func startRecoveryTestServer(t *testing.T, server *Server) (stop func()) {
 
 	client := &Client{socketPath: SocketPath(), timeout: time.Second}
 	require.Eventually(t, func() bool { return client.Ping() == nil },
-		2*time.Second, 10*time.Millisecond, "server socket was not ready")
+		10*time.Second, 10*time.Millisecond, "server socket was not ready")
 
 	return func() {
 		cancel()
@@ -118,7 +118,7 @@ func TestSyncDroppedConnectionRestartAndRetry(t *testing.T) {
 		default:
 			return false
 		}
-	}, time.Second, 10*time.Millisecond, "abandoned handler did not finish")
+	}, 10*time.Second, 10*time.Millisecond, "abandoned handler did not finish")
 	stopFirst()
 
 	second := NewServer(logger)

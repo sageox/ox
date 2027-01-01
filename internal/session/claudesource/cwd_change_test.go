@@ -107,8 +107,14 @@ func TestCwdChangesNeverStopCaptureOnceTheSessionStoodInTheRepo(t *testing.T) {
 	const id = "77b16b24-5b7d-4598-aacf-4c9afeb4b5ca"
 	base := time.Date(2026, 12, 20, 17, 0, 0, 0, time.UTC)
 
+	// The fast tier walks every sequence of up to three places; the full tier adds
+	// the 2,401 of four, whose millions of file checks cost it about 20 seconds.
+	longest := 4
+	if testing.Short() {
+		longest = 3
+	}
 	transcripts := t.TempDir()
-	for i, seq := range sequences(places, 4) {
+	for i, seq := range sequences(places, longest) {
 		names := make([]string, len(seq))
 		for j, p := range seq {
 			names[j] = p.name

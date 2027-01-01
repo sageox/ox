@@ -45,7 +45,7 @@ func TestCapturePriorRestartsTailWatcher(t *testing.T) {
 	require.Eventually(t, func() bool {
 		msgs := received()
 		return slices.Contains(msgs, daemon.MsgTypeSessionWatchStop) && slices.Contains(msgs, daemon.MsgTypeSessionWatchStart)
-	}, time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 }
 
 func TestParseCapturePriorFile(t *testing.T) {

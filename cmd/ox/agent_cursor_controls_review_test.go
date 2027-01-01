@@ -126,12 +126,12 @@ func TestCursorRecoverHandsOffLiveWatcher(t *testing.T) {
 			require.NoError(t, manager.StartWatch(filepath.Base(state.SessionPath), f.source, "cursor", deriveLedgerPath(state.SessionPath), state.SessionPath))
 			require.Eventually(t, func() bool {
 				return fileutil.WithFileLockTimeout(context.Background(), rawPath, 20*time.Millisecond, func() error { return nil }) != nil
-			}, 3*time.Second, 10*time.Millisecond, "the real watcher must own raw.jsonl before recovery")
+			}, 10*time.Second, 10*time.Millisecond, "the real watcher must own raw.jsonl before recovery")
 			if source != "pending" {
 				require.Eventually(t, func() bool {
 					current, err := session.ReadRecordingStateFile(state.SessionPath)
 					return err == nil && current.EntryCount == 4
-				}, 3*time.Second, 10*time.Millisecond)
+				}, 10*time.Second, 10*time.Millisecond)
 			}
 			if source == "missing" {
 				require.NoError(t, os.Remove(f.source))

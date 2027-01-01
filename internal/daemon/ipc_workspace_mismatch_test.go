@@ -92,7 +92,7 @@ func startRecordingServer(t *testing.T) (*Server, *recordingHandler) {
 		server.mu.Lock()
 		defer server.mu.Unlock()
 		return server.listener != nil
-	}, 2*time.Second, 10*time.Millisecond, "server should bind its socket")
+	}, 10*time.Second, 10*time.Millisecond, "server should bind its socket")
 	return server, handler
 }
 

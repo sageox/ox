@@ -1398,12 +1398,13 @@ func TestStore_AddOrReprime_RefusesWhatItCannotRegister(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		inst  func() *Instance
+		want  string                       // in the error, when another check could refuse it too
 		setup func(t *testing.T, s *Store) // a directory where a file is expected, or the reverse
 	}{
-		{"nil instance", func() *Instance { return nil }, nil},
-		{"no agent_id", func() *Instance { i := valid(); i.AgentID = ""; return i }, nil},
-		{"no server session", func() *Instance { i := valid(); i.ServerSessionID = ""; return i }, nil},
-		{"store lock unavailable", valid, func(t *testing.T, s *Store) {
+		{"nil instance", func() *Instance { return nil }, "", nil},
+		{"no agent_id", func() *Instance { i := valid(); i.AgentID = ""; return i }, "", nil},
+		{"no server session", func() *Instance { i := valid(); i.ServerSessionID = ""; return i }, "", nil},
+		{"store lock unavailable", valid, "acquire lock", func(t *testing.T, s *Store) {
 			// a directory at the lock path is not enough: macOS locks it happily
 			dir := filepath.Dir(s.instancesPath)
 			if err := os.RemoveAll(dir); err != nil {
@@ -1413,7 +1414,7 @@ func TestStore_AddOrReprime_RefusesWhatItCannotRegister(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{"store unreadable", valid, func(t *testing.T, s *Store) {
+		{"store unreadable", valid, "", func(t *testing.T, s *Store) {
 			if err := os.MkdirAll(s.instancesPath, 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -1430,6 +1431,9 @@ func TestStore_AddOrReprime_RefusesWhatItCannotRegister(t *testing.T) {
 			got, existed, err := store.AddOrReprime(tc.inst())
 			if err == nil || got != nil || existed {
 				t.Fatalf("AddOrReprime = %v, %v, %v; want refused", got, existed, err)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("refused with %q, want it to name %q", err, tc.want)
 			}
 		})
 	}

@@ -19,6 +19,16 @@ import test_pool  # noqa: E402
 SCRIPT = Path(__file__).resolve().parent / "test_pool.py"
 
 
+class DurationTest(unittest.TestCase):
+    def test_reads_go_durations(self):
+        for text, want in {"10m": 600, "1h30m": 5400, "500ms": 0.5, "1.5s": 1.5, "250us": 0.00025, "0": 0, "0s": 0}.items():
+            with self.subTest(text=text):
+                self.assertAlmostEqual(want, test_pool.parse_duration(text))
+        for text in ("", "5", "ten"):
+            with self.subTest(text=text), self.assertRaises(SystemExit):
+                test_pool.parse_duration(text)
+
+
 class CutTest(unittest.TestCase):
     def test_slices_keep_order_and_hold_every_test_once(self):
         names = [f"Test{i:03}" for i in range(50)]
@@ -143,6 +153,12 @@ class LightRunsTest(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("go"), "go is not installed")
+class MakeTest(unittest.TestCase):
+    def test_make_test_hands_the_runner_the_timing_file_it_then_reads(self):
+        recipe = subprocess.run(["make", "-n", "test", "TEST_TIMINGS="], cwd=SCRIPT.parents[1], check=True, capture_output=True, text=True).stdout
+        self.assertEqual(1, recipe.count('--jsonfile-timing-events "$timings"'))
+
+
 class RunTest(unittest.TestCase):
     """The runner end to end, on a two-package module."""
 
@@ -163,9 +179,9 @@ class RunTest(unittest.TestCase):
         path.parent.mkdir(exist_ok=True)
         path.write_text(textwrap.dedent(content), encoding="utf-8")
 
-    def run_pool(self, *options):
+    def run_pool(self, *options, flags=()):
         env = {**os.environ, "OX_TEST_RAM_DISK": "0", "GOFLAGS": "-mod=mod", "GOWORK": "off"}
-        done = subprocess.run([sys.executable, str(SCRIPT), "run", "--tier", "fast", "--weights", str(self.root / "w.json"), *options, "--", "-count=1", "-timeout=60s"],
+        done = subprocess.run([sys.executable, str(SCRIPT), "run", "--tier", "fast", "--weights", str(self.root / "w.json"), *options, "--", "-count=1", "-timeout=60s", *flags],
                               cwd=self.root, env=env, capture_output=True, text=True, timeout=300)
         return done, [json.loads(line) for line in done.stdout.splitlines()]
 
@@ -202,22 +218,59 @@ class RunTest(unittest.TestCase):
         self.assertEqual(0, done.returncode, done.stdout)
 
     def test_a_process_left_behind_does_not_hold_the_run(self):
-        self.write("heavy/x_test.go", 'package heavy\n\nimport (\n\t"os"\n\t"os/exec"\n\t"testing"\n)\n\n'
+        self.write("heavy/x_test.go", 'package heavy\n\nimport (\n\t"os"\n\t"os/exec"\n\t"strconv"\n\t"testing"\n)\n\n'
                    'func TestX(t *testing.T) {\n\tc := exec.Command("sleep", "40")\n\tc.Stdout, c.Stderr = os.Stdout, os.Stderr\n'
-                   '\tif err := c.Start(); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n')
+                   '\tif err := c.Start(); err != nil {\n\t\tt.Fatal(err)\n\t}\n'
+                   '\tif err := os.WriteFile("../pid", []byte(strconv.Itoa(c.Process.Pid)), 0o600); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n')
         started = time.monotonic()
         done, events = self.run_pool()
         self.assertEqual(0, done.returncode, done.stdout)
         self.assertIn("TestX", self.passed(events))
         self.assertLess(time.monotonic() - started, 35)
+        pid = int((self.root / "pid").read_text(encoding="utf-8"))
+        with self.assertRaises(ProcessLookupError):
+            for _ in range(100):  # a killed orphan stays until init collects it
+                os.kill(pid, 0)
+                time.sleep(0.05)
+
+    def test_a_count_reaches_sliced_and_unsliced_packages(self):
+        done, events = self.run_pool(flags=("-count=2",))
+        self.assertEqual(0, done.returncode, done.stdout)
+        self.assertEqual({2}, set(self.passed(events).values()))
+
+    def test_a_flag_that_slices_would_ignore_is_refused(self):
+        done, _ = self.run_pool(flags=("-failfast",))
+        self.assertNotEqual(0, done.returncode)
+        self.assertIn("-failfast", done.stderr)
+
+    def test_a_killed_go_test_fails_the_run(self):
+        # the race-and-short split makes several `go test` runs; one killed, one passing
+        pool = test_pool.Run.__new__(test_pool.Run)
+        pool.cover, pool.env, pool.race_env, pool.events = False, {}, {}, test_pool.Events(io.StringIO())
+        pool.args = Namespace(go="go")
+        pool.reap = lambda child: child.stdout.close()
+        pool.spawn = lambda *args, **kwargs: subprocess.Popen(["/bin/sh", "-c", "kill -9 $$"], stdout=subprocess.PIPE, text=True)
+        self.assertGreater(pool.run_light(0, [], ["m/light"], 1), 0)
 
     def test_coverage_equals_one_go_test_run(self):
+        self.write("untested/u.go", "package untested\n\nfunc F() int { return 1 }\n")
         done, _ = self.run_pool("--coverprofile", str(self.root / "pool.out"))
         self.assertEqual(0, done.returncode, done.stderr)
         subprocess.run(["go", "test", "-count=1", "-coverprofile=go.out", "./..."], cwd=self.root, check=True, capture_output=True)
         read = lambda name: {line.rsplit(" ", 1)[0]: int(line.rsplit(" ", 1)[1]) > 0 for line in (self.root / name).read_text(encoding="utf-8").splitlines()[1:]}  # noqa: E731
         self.assertEqual(read("go.out"), read("pool.out"))
         self.assertTrue(any(read("pool.out").values()))
+        self.assertTrue(any("untested/u.go" in block for block in read("pool.out")))
+
+    def test_workers_limits_everything_that_runs_at_once(self):
+        # every test holds a file while it runs, and fails if two are there
+        body = ('\n\nimport (\n\t"os"\n\t"testing"\n\t"time"\n)\n\nfunc alone(t *testing.T) {\n\tt.Parallel()\n'
+                '\tf, err := os.OpenFile("../busy", os.O_CREATE|os.O_EXCL, 0o600)\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n'
+                '\t_ = f.Close()\n\ttime.Sleep(50 * time.Millisecond)\n\t_ = os.Remove("../busy")\n}\n')
+        for package in ("heavy", "light", "light2"):
+            self.write(f"{package}/b_test.go", f"package {package}" + body + "".join(f"\nfunc TestBusy{i}(t *testing.T) {{ alone(t) }}\n" for i in range(4)))
+        done, _ = self.run_pool("--workers", "1", flags=("-parallel=1",))
+        self.assertEqual(0, done.returncode, done.stdout)
 
 
 if __name__ == "__main__":

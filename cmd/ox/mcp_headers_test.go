@@ -164,7 +164,7 @@ func TestMCPHeadersRejectedArgumentsStayLocal(t *testing.T) {
 			sentinel, err := net.Dial("unix", daemon.SocketPath())
 			require.NoError(t, err)
 			_ = sentinel.Close()
-			require.Eventually(t, func() bool { return dials.Load() >= 1 }, time.Second, 5*time.Millisecond)
+			require.Eventually(t, func() bool { return dials.Load() >= 1 }, 10*time.Second, 5*time.Millisecond)
 			require.Equal(t, int64(1), dials.Load(), "a rejected helper invocation must not send friction to the daemon")
 			if cliCtx != nil {
 				t.Fatal("shared error recovery created a telemetry context for the local helper")
@@ -205,7 +205,7 @@ func TestMCPNonHelperInvocationsRecordFriction(t *testing.T) {
 			// The friction send is one-way, so the fake daemon records it after the run returns.
 			require.Eventually(t, func() bool {
 				return slices.Contains(received(), daemon.MsgTypeFriction)
-			}, time.Second, 10*time.Millisecond, "a non-helper `ox mcp` invocation must send a friction event")
+			}, 10*time.Second, 10*time.Millisecond, "a non-helper `ox mcp` invocation must send a friction event")
 		})
 	}
 }

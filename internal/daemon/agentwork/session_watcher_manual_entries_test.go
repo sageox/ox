@@ -64,7 +64,7 @@ func TestSessionWatcher_ManualEntriesDoNotBlockNativeCapture(t *testing.T) {
 					var updated session.RecordingState
 					return json.Unmarshal(data, &updated) == nil &&
 						updated.SourceOffset == int64(len(source)) && updated.EntryCount == 2
-				}, 4*time.Second, 10*time.Millisecond, "native capture must advance after a user batch")
+				}, 10*time.Second, 10*time.Millisecond, "native capture must advance after a user batch")
 				mgr.StopAll()
 				raw, err := os.ReadFile(rawPath)
 				require.NoError(t, err)

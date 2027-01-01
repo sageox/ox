@@ -251,6 +251,7 @@ func TestStartRecording_RefusesHeldFolder(t *testing.T) {
 
 		_, err = StartRecording(project, opts)
 		if err == nil && GetSessionName(first.SessionPath) != GenerateSessionName(opts.AgentID, opts.Username) {
+			require.NoError(t, ClearRecordingStateForAgent(project, opts.AgentID))
 			continue // minute rolled over
 		}
 		require.ErrorIs(t, err, ErrHeldSessionPath)

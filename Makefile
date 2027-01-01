@@ -327,6 +327,8 @@ test-public-modules: ## Validate the public contract modules under pkg/
 	  tail -n +2 tmp/public-module-coverage.out >> $(PUBLIC_MODULES_COVER); \
 	done
 
+# The recipe picks the file when TEST_TIMINGS is unset, so name its shell variable.
+test: GOTESTSUM_TIMINGS = --jsonfile-timing-events "$$timings"
 test: check-test-tiers test-public-modules ## Run fast tests — unit tests <500ms, race detection, no coverage (every commit)
 	$(call say,"Running fast tests (skipping >500ms, no coverage)...")
 	@timings='$(TEST_TIMINGS)'; \
