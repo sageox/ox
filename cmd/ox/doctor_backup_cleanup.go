@@ -245,15 +245,14 @@ func gitUnrestorable(path string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("git status: %w", err)
 	}
-	// --branches, not HEAD: an empty repo has no HEAD commit, and a branch ref
-	// is what a rebase or reset leaves the unpushed work on. --tags too: a
-	// commit a reset left reachable only from a local tag is just as unpushed.
-	unpushed, err := backupGit(path, "rev-list", "--branches", "--tags", "--not", "--remotes")
+	// --all: every ref, and a detached HEAD, where an unfinished rebase keeps
+	// its commits. Stashes are counted below.
+	unpushed, err := backupGit(path, "rev-list", "--exclude=refs/stash", "--all", "--not", "--remotes")
 	if err != nil {
 		return reasons, fmt.Errorf("list commits no remote holds: %w", err)
 	}
 	if len(unpushed) > 0 {
-		reasons = append(reasons, fmt.Sprintf("%d commit(s) on local branches or tags that no remote holds", len(unpushed)))
+		reasons = append(reasons, fmt.Sprintf("%d commit(s) that no remote holds", len(unpushed)))
 	}
 	stashes, err := backupGit(path, "stash", "list")
 	if err != nil {
