@@ -9,6 +9,7 @@ import (
 	"github.com/sageox/ox/extensions/skills"
 	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/sageox/ox/internal/skillmanager"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -60,11 +61,11 @@ func TestIntegrateCursorInstallsDescriptorSkills(t *testing.T) {
 			repoRoot := setupUninstallAllTest(t, map[string]string{"cursor": ".cursor"})
 			setCursorIntegrateFlags(t, false)
 			binary := filepath.Join(os.Getenv("OX_ADAPTER_PATH"), "ox-adapter-cursor")
-			script, err := os.ReadFile(binary)
+			script, err := os.ReadFile(binary + fakecli.BodySuffix)
 			require.NoError(t, err)
 			script = []byte(strings.Replace(string(script), `"capabilities":`,
 				`"skill_targets":[{"key":"agents-project","root":".agents/skills","format":"agent-skills/v1","scope":"project","link_policy":"reject"}],"capabilities":`, 1))
-			require.NoError(t, os.WriteFile(binary, script, 0o755))
+			require.NoError(t, fakecli.WriteFile(binary, script, 0o755))
 			if blocked {
 				require.NoError(t, os.WriteFile(filepath.Join(repoRoot, ".agents"), []byte("preserve me\n"), 0o644))
 			}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/lfs"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/require"
 )
 
@@ -127,7 +128,7 @@ func TestCommitPlanBackfillRestoresReferencesOnPreparationFailure(t *testing.T) 
 			case "plan staging locked":
 				// Hold the index after git mv succeeds, so the following add fails.
 				hook := "#!/bin/sh\nif git ls-files --error-unmatch data/plans/2026-05-01-corrected/meta.json >/dev/null 2>&1; then\n  touch .git/index.lock\nfi\n"
-				require.NoError(t, os.WriteFile(filepath.Join(ledger, ".git", "hooks", "post-index-change"), []byte(hook), 0o755))
+				require.NoError(t, fakecli.WriteFile(filepath.Join(ledger, ".git", "hooks", "post-index-change"), []byte(hook), 0o755))
 			case "session removed after discovery":
 				require.NoError(t, os.Remove(secondMeta))
 			case "malformed session metadata":

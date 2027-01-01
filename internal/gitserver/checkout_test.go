@@ -328,10 +328,9 @@ func TestRepoNameFromURL(t *testing.T) {
 }
 
 func TestIsGitInstalled(t *testing.T) {
-	// this should return true on most development machines
-	// we don't fail if git is not installed since that's a valid state
-	installed := IsGitInstalled()
-	t.Logf("IsGitInstalled() = %v", installed)
+	assert.True(t, IsGitInstalled(), "this package's tests need git")
+	t.Setenv("PATH", t.TempDir())
+	assert.False(t, IsGitInstalled(), "no git on PATH")
 }
 
 func TestGetGitVersion(t *testing.T) {

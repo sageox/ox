@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/teamdocs"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/require"
 )
 
@@ -27,7 +28,7 @@ func stageHangingGit(t *testing.T) {
 
 	dir := t.TempDir()
 	shim := filepath.Join(dir, "git")
-	require.NoError(t, os.WriteFile(shim, []byte("#!/bin/sh\nsleep 120\n"), 0o700))
+	require.NoError(t, fakecli.WriteFile(shim, []byte("#!/bin/sh\nsleep 120\n"), 0o700))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	found, err := exec.LookPath("git")

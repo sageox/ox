@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/gobuild"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 )
 
@@ -33,41 +33,13 @@ func supBuildTestAdapter(t *testing.T) string {
 		}
 		testAdapterDir = dir
 		binaryPath := filepath.Join(dir, "ox-adapter-test")
-
-		repoRoot := supFindRepoRoot(t)
-		cmd := exec.Command("go", "build", "-o", binaryPath, "./cmd/ox-adapter-test")
-		cmd.Dir = repoRoot
-		cmd.Env = append(os.Environ(), "CGO_ENABLED=0") // safe: building test binary, needs full env for go toolchain
-
-		if out, err := cmd.CombinedOutput(); err != nil {
-			testAdapterErr = fmt.Errorf("build test adapter: %w\n%s", err, out)
-			return
-		}
+		testAdapterErr = gobuild.Build(binaryPath, "cmd/ox-adapter-test")
 	})
 	if testAdapterErr != nil {
 		t.Fatalf("%v", testAdapterErr)
 	}
 
 	return testAdapterDir
-}
-
-// supFindRepoRoot walks up from cwd to find the repo root (has go.mod).
-func supFindRepoRoot(t *testing.T) string {
-	t.Helper()
-	dir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Fatal("could not find repo root (go.mod)")
-		}
-		dir = parent
-	}
 }
 
 func supFindSessionParams(t *testing.T, agentID string) adapterprotocol.FindSessionParams {

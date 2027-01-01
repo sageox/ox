@@ -22,6 +22,7 @@ import (
 	"github.com/sageox/ox/internal/lfs"
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -394,7 +395,7 @@ func fakeOxStop(t *testing.T, result, delay string, code int) (exe, calls, done 
 		"sleep " + delay + "\n" +
 		"touch '" + done + "'\n" +
 		"exit " + strconv.Itoa(code) + "\n"
-	require.NoError(t, os.WriteFile(exe, []byte(script), 0o755))
+	require.NoError(t, fakecli.WriteFile(exe, []byte(script), 0o755))
 	return exe, calls, done
 }
 
@@ -467,7 +468,7 @@ func TestRunSessionStopWith_StopSurvivesTheHooksTreeBeingKilled(t *testing.T) {
 		"i=0; while [ ! -e '" + release + "' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\n" +
 		"printf '{\\n  \"success\": true\\n}\\n'\n" +
 		"touch '" + done + "'\n"
-	require.NoError(t, os.WriteFile(exe, []byte(script), 0o755))
+	require.NoError(t, fakecli.WriteFile(exe, []byte(script), 0o755))
 	hook := exec.Command(os.Args[0], "-test.run=^TestHelperSessionEndHook$")
 	hook.Env = append(os.Environ(), "OX_TEST_SESSION_END_HOOK="+exe) // safe: the helper runs only the fake ox script, in TestMain's sandbox
 	require.NoError(t, hook.Start())

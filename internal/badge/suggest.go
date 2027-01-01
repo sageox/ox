@@ -111,10 +111,3 @@ func MarkAdded(gitRoot string) {
 		}
 	}
 }
-
-// MarkNotNow records that user deferred the decision (not a permanent decline).
-// We may ask again in a future session.
-func MarkNotNow(gitRoot string) {
-	// for "not now", we just don't change the status
-	// this allows us to ask again next time without being too pushy
-}

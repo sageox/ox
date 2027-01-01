@@ -616,6 +616,19 @@ func scanTopLevelRecordType(f *os.File, lineStart, lineEnd int64) string {
 		truncated := false
 		escaped := false
 		for {
+			if !escaped && (maxCapture == 0 || truncated) {
+				// Nothing here is kept, and it can be megabytes of tool output:
+				// go straight to the byte that ends or escapes it.
+				_, _ = r.Peek(1) // fills an empty buffer; ReadByte reports an error
+				ahead, _ := r.Peek(r.Buffered())
+				if end := bytes.IndexByte(ahead, '"'); end >= 0 {
+					ahead = ahead[:end]
+				}
+				if esc := bytes.IndexByte(ahead, '\\'); esc >= 0 {
+					ahead = ahead[:esc]
+				}
+				_, _ = r.Discard(len(ahead))
+			}
 			b, err := r.ReadByte()
 			if err != nil {
 				return "", false, false

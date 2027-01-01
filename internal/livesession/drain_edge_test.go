@@ -129,8 +129,9 @@ func TestDrainHalvesABatchThatKeepsStalling(t *testing.T) {
 		name  string
 		stall func(e *env)
 		cause string
+		limit time.Duration // on one request
 	}{
-		{name: "timeout", cause: "timeout", stall: func(e *env) { e.srv.HangAppendsOver(hangOver) }},
+		{name: "timeout", cause: "timeout", limit: 50 * time.Millisecond, stall: func(e *env) { e.srv.HangAppendsOver(hangOver) }},
 		{name: "edge blocked", cause: "edge_blocked", stall: func(e *env) { e.srv.BlockAtEdge("", 3, "text/html", cloudFrontPage) }},
 	}
 	for _, tt := range tests {
@@ -139,7 +140,9 @@ func TestDrainHalvesABatchThatKeepsStalling(t *testing.T) {
 			logs := e.captureLogs()
 			fast := e.cfg.HTTP
 			// a stalled send is cut by the request timeout, not the drain budget
-			e.cfg.HTTP = &http.Client{Timeout: 50 * time.Millisecond}
+			if tt.limit > 0 {
+				e.cfg.HTTP = &http.Client{Timeout: tt.limit}
+			}
 			e.spool(lines(0, 300))
 			tt.stall(e)
 

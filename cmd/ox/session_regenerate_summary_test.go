@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -73,7 +74,7 @@ func TestRegenerateSummary_IsolatedInlineRun(t *testing.T) {
 	argsFile, envFile, promptFile, cwdFile := filepath.Join(dir, "args"), filepath.Join(dir, "env"), filepath.Join(dir, "prompt"), filepath.Join(dir, "cwd")
 	bin := filepath.Join(dir, "bin")
 	require.NoError(t, os.MkdirAll(bin, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte(`#!/bin/sh
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "claude"), []byte(`#!/bin/sh
 if [ "$1" = "--help" ]; then echo "--safe-mode --tools --no-session-persistence"; exit; fi
 for a in "$@"; do printf '%s\n' "$a" >> "`+argsFile+`"; done
 printf 'token=%s\n' "$SAGEOX_TOKEN" > "`+envFile+`"
@@ -161,7 +162,7 @@ func TestRegenerateSummary_DiscardsAZeroScoreSummary(t *testing.T) {
 	bin := t.TempDir()
 	resultFile := filepath.Join(bin, "result")
 	require.NoError(t, os.WriteFile(resultFile, append(result, '\n'), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte(`#!/bin/sh
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "claude"), []byte(`#!/bin/sh
 if [ "$1" = "--help" ]; then echo "--safe-mode --tools --no-session-persistence"; exit; fi
 cat > /dev/null
 cat "`+resultFile+`"
@@ -192,7 +193,7 @@ func TestRegenerateSummary_RefusesAClaudeThatCannotIsolate(t *testing.T) {
 
 	bin := t.TempDir()
 	prompted := filepath.Join(bin, "prompted")
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte(`#!/bin/sh
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "claude"), []byte(`#!/bin/sh
 if [ "$1" = "--help" ]; then echo "--tools --no-session-persistence"; exit; fi
 touch "`+prompted+`"
 `), 0o755))

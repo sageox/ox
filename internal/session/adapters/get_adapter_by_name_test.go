@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -37,7 +38,7 @@ func writeAdapter(t *testing.T, dir, file, name string, protocol int, log string
 		answer = "exit 1"
 	}
 	script := fmt.Sprintf("#!/bin/sh\necho '%s/%s' >> '%s'\n%s\n", filepath.Base(dir), file, log, answer)
-	require.NoError(t, os.WriteFile(path, []byte(script), 0o755))
+	require.NoError(t, fakecli.WriteFile(path, []byte(script), 0o755))
 	return path
 }
 
@@ -46,7 +47,7 @@ func writeAdapter(t *testing.T, dir, file, name string, protocol int, log string
 func writeTaggedAdapter(t *testing.T, dir, tag, log string) {
 	t.Helper()
 	script := fmt.Sprintf("#!/bin/sh\necho %s >> '%s'\necho '{\"protocol_version\":1,\"name\":\"alpha\",\"version\":\"0.1.0\",\"type\":\"session\"}'\n", tag, log)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "ox-adapter-alpha"), []byte(script), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(dir, "ox-adapter-alpha"), []byte(script), 0o755))
 }
 
 func runsLogged(t *testing.T, log string) []string {

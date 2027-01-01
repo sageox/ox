@@ -1243,3 +1243,18 @@ func setupClonedTeamContext(t *testing.T, manifestContent string, extraFiles map
 
 	return bareDir, targetDir, scheduler
 }
+
+// Failure prevented: cleanup runs on a team that was never cloned here, or on
+// one it has no URL to clone again from.
+func TestCheckTeamContextGC_SkipsATeamItCannotReclone(t *testing.T) {
+	s := newDiscoveryTestScheduler(t)
+	local := t.TempDir()
+	s.checkTeamContextGC(t.Context(), []WorkspaceState{
+		{ID: "team_absent", Path: filepath.Join(t.TempDir(), "absent"), CloneURL: "https://git.invalid/team.git"},
+		{ID: "team_no_url", Path: local, Exists: true},
+	})
+	entries, err := os.ReadDir(local)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+	require.Empty(t, s.issues.GetIssues())
+}

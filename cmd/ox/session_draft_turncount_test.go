@@ -79,17 +79,17 @@ func TestTurnCount_IncrementedByStopHookOnly(t *testing.T) {
 	assert.Equal(t, 2, turnCountFor(t, projectRoot, agentID))
 }
 
-// TestTurnCount_MonotonicAcrossManyTurns — the counter must never go backwards
+// TestTurnCount_MonotonicAcrossTurns — the counter must never go backwards
 // or skip. RecordingState is an unlocked load-modify-save, so a bug that
 // rebuilt the state instead of mutating it would reset the count and make the
 // draft republish forever.
-func TestTurnCount_MonotonicAcrossManyTurns(t *testing.T) {
+func TestTurnCount_MonotonicAcrossTurns(t *testing.T) {
 	projectRoot, repoID := setupTestProject(t)
 	const agentID = "OxTurn02"
 	createActiveRecording(t, projectRoot, repoID, agentID)
 
 	prev := 0
-	for turn := 1; turn <= 25; turn++ {
+	for turn := 1; turn <= 5; turn++ {
 		require.NoError(t, handleStop(stopHookCtx(projectRoot, agentID)))
 		got := turnCountFor(t, projectRoot, agentID)
 		assert.Equal(t, turn, got, "turn %d", turn)

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -398,7 +399,7 @@ func TestClaudeCLI_RunsTheBinaryOnPath(t *testing.T) {
 	}
 	bin := t.TempDir()
 	script := "#!/bin/sh\nif [ \"$1\" = fail ]; then echo nope; exit 3; fi\necho \"ran $*\"\n"
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o755))
 	t.Setenv("PATH", bin)
 
 	c := FindClaude()

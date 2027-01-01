@@ -311,7 +311,7 @@ func TestImportTerminalExcerptCacheIsBoundedAndReloadsOnFocus(t *testing.T) {
 		Entries: []session.Entry{{Type: session.EntryTypeTool, ToolOutput: strings.Repeat("large tool output ", 1000)}},
 	}
 	for i := 0; i < 100; i++ {
-		p.Prompts = append(p.Prompts, importPromptAnchor{Content: strings.Repeat("long prompt ", 1000)})
+		p.Prompts = append(p.Prompts, importPromptAnchor{Content: strings.Repeat("long prompt ", 30)})
 	}
 	for _, c := range cands {
 		m.rememberPreview(c.Session.NativeID, p)

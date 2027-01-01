@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -38,7 +39,7 @@ func TestDoctorRun_SessionConflictMarkersIsInvoked(t *testing.T) {
 	// the doctor's ledger-branch-status auto-fix pushes unpushed commits earlier in the run; a
 	// remote that refuses pushes keeps the marker commit local, as on a wedged real ledger
 	hook := filepath.Join(filepath.Dir(ledger), "remote.git", "hooks", "pre-receive")
-	require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755))
 
 	project := testGitRepo(t)
 	originalWd, _ := os.Getwd()

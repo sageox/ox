@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sageox/ox/internal/cli"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -200,9 +201,9 @@ func TestRunInstalledLogin(t *testing.T) {
 	skipInstallOnWindows(t)
 	dir := t.TempDir()
 	fail := filepath.Join(dir, "fail")
-	require.NoError(t, os.WriteFile(fail, []byte("#!/bin/sh\nexit 3\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(fail, []byte("#!/bin/sh\nexit 3\n"), 0o755))
 	ok := filepath.Join(dir, "ok")
-	require.NoError(t, os.WriteFile(ok, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(ok, []byte("#!/bin/sh\nexit 0\n"), 0o755))
 
 	require.NoError(t, runInstalledLogin(ok))
 
@@ -401,7 +402,7 @@ func TestRunInstalledLoginForwardsNoInteractive(t *testing.T) {
 	dir := t.TempDir()
 	argsFile := filepath.Join(dir, "args")
 	oxPath := filepath.Join(dir, "ox")
-	require.NoError(t, os.WriteFile(oxPath, []byte("#!/bin/sh\necho \"$@\" > \""+argsFile+"\"\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(oxPath, []byte("#!/bin/sh\necho \"$@\" > \""+argsFile+"\"\n"), 0o755))
 	cli.SetNoInteractive(true)
 	t.Cleanup(func() { cli.SetNoInteractive(false) })
 
@@ -417,7 +418,7 @@ func TestRunInstalledLoginDropsNodeModulesFromPath(t *testing.T) {
 	dir := t.TempDir()
 	pathFile := filepath.Join(dir, "path")
 	oxPath := filepath.Join(dir, "ox")
-	require.NoError(t, os.WriteFile(oxPath, []byte("#!/bin/sh\necho \"$PATH\" > \""+pathFile+"\"\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(oxPath, []byte("#!/bin/sh\necho \"$PATH\" > \""+pathFile+"\"\n"), 0o755))
 	shim := filepath.Join(dir, "repo", "node_modules", ".bin")
 	t.Setenv("PATH", shim+string(os.PathListSeparator)+"node_modules/.bin"+string(os.PathListSeparator)+"/usr/bin"+string(os.PathListSeparator)+"/bin")
 

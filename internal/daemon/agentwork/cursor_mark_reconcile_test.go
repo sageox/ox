@@ -172,7 +172,7 @@ func TestARestartedWatcherReconcilesAReplacedTranscript(t *testing.T) {
 
 	require.Equal(t, 1, mgr.DetectAndRestart(ledgerPath))
 
-	require.Eventually(t, func() bool { return len(capturedTurns(t, rawPath)) >= 6 }, 4*time.Second, 50*time.Millisecond)
+	require.Eventually(t, func() bool { return len(capturedTurns(t, rawPath)) >= 6 }, 10*time.Second, 50*time.Millisecond)
 	require.Equal(t, []string{"turn 1", "turn 2", "turn 3", "turn 4", "turn 5", "turn 6"}, capturedTurns(t, rawPath))
 	require.Equal(t, int64(0), adapter.readAt()[0], "never read from the stale cursor")
 }

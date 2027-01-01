@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/paths"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -100,14 +101,13 @@ func TestRegistryPath_DefaultMode(t *testing.T) {
 }
 
 func TestRegistryPath_LegacyMode(t *testing.T) {
-	// Legacy mode uses ~/.sageox/ paths
+	// Legacy mode uses ~/.sageox/ paths. The home directory is read once per
+	// process, so it may be one an earlier test set.
 	t.Setenv("OX_XDG_DISABLE", "1")
 
-	path := RegistryPath()
-	home, err := os.UserHomeDir()
-	assert.NoError(t, err)
-	expected := filepath.Join(home, ".sageox", "state", "daemon", "registry.json")
-	assert.Equal(t, expected, path)
+	require.NotEmpty(t, paths.SageoxDir())
+	assert.Equal(t, ".sageox", filepath.Base(paths.SageoxDir()))
+	assert.Equal(t, filepath.Join(paths.SageoxDir(), "state", "daemon", "registry.json"), RegistryPath())
 }
 
 func TestSocketPathForWorkspace_DefaultMode(t *testing.T) {

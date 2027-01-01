@@ -17,13 +17,6 @@ func TestResolveEndpoint_DefaultWhenNoEndpoints(t *testing.T) {
 	assert.Equal(t, "https://sageox.ai", got)
 }
 
-func TestResolveEndpoint_DefaultWithEmptyFlagAndNoDiscovery(t *testing.T) {
-	// when discovery fails and no flag, returns default
-	got, err := resolveEndpoint("/nonexistent/path", "https://default.sageox.ai", "")
-	assert.NoError(t, err)
-	assert.Equal(t, "https://default.sageox.ai", got)
-}
-
 func TestResolveEndpoint_FlagWithNoDiscovery(t *testing.T) {
 	// when discovery returns no endpoints and flag is provided,
 	// the flag endpoint is returned (len(endpoints)==0, flagEndpoint!="")

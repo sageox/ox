@@ -14,6 +14,7 @@ import (
 	"github.com/bmatcuk/doublestar/v4"
 	"github.com/sageox/ox/internal/skillmanager"
 	"github.com/sageox/ox/internal/teamdocs"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 )
@@ -448,7 +449,7 @@ func TestReconcile_FailedTrackedCheckNeverReadsAsUntracked(t *testing.T) {
 	shimDir := t.TempDir()
 	reached := filepath.Join(shimDir, "ls-files-reached")
 	shim := "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"ls-files\" ]; then : > " + reached + "; sleep 300; break; fi\ndone\nexec " + realGit + " \"$@\"\n"
-	require.NoError(t, os.WriteFile(filepath.Join(shimDir, "git"), []byte(shim), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(shimDir, "git"), []byte(shim), 0o755))
 	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	// cancelDuringTrackedCheck runs one Reconcile, waits until the shim reports

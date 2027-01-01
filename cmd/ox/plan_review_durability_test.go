@@ -21,6 +21,7 @@ import (
 
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/plan"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/sageox/ox/pkg/planreview"
 )
 
@@ -747,7 +748,7 @@ func TestFlushPending_NeverRestoresARecordARebaseIsReplaying(t *testing.T) {
 	// record is off disk until the replay
 	runGitInDir(t, f.ledger, "fetch", "-q", "origin")
 	editor := filepath.Join(t.TempDir(), "break.sh")
-	if err := os.WriteFile(editor, []byte("#!/bin/sh\n{ echo break; cat \"$1\"; } > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\n"), 0o755); err != nil {
+	if err := fakecli.WriteFile(editor, []byte("#!/bin/sh\n{ echo break; cat \"$1\"; } > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	rebase := exec.Command("git", "rebase", "-i", "origin/main")

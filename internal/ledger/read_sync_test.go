@@ -21,6 +21,7 @@ import (
 	"github.com/sageox/ox/internal/gitserver"
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/lfs"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/require"
 )
 
@@ -70,7 +71,7 @@ func initSharedReadServer() func() {
 			panic(err)
 		}
 		quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
-		if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec "+quote(gitPath)+" -c "+quote("http.sslCAInfo="+cert)+" \"$@\"\n"), 0700); err != nil {
+		if err := fakecli.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec "+quote(gitPath)+" -c "+quote("http.sslCAInfo="+cert)+" \"$@\"\n"), 0700); err != nil {
 			panic(err)
 		}
 		_ = os.Setenv("PATH", bin+string(os.PathListSeparator)+origPath)

@@ -15,6 +15,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sageox/ox/internal/testguard"
 )
 
 func TestProgressResponse_WithProgress(t *testing.T) {
@@ -109,7 +111,7 @@ func TestServerClient_SyncWithProgress_Integration(t *testing.T) {
 	defer cancel()
 
 	go server.Start(ctx)
-	time.Sleep(100 * time.Millisecond)
+	waitForIPCServer(t)
 
 	client := &Client{
 		socketPath: SocketPath(),
@@ -162,7 +164,7 @@ func TestServerClient_SyncWithProgress_Error(t *testing.T) {
 	defer cancel()
 
 	go server.Start(ctx)
-	time.Sleep(100 * time.Millisecond)
+	waitForIPCServer(t)
 
 	client := &Client{
 		socketPath: SocketPath(),
@@ -205,7 +207,7 @@ func TestServerClient_SyncWithProgress_LegacyFallback(t *testing.T) {
 	defer cancel()
 
 	go server.Start(ctx)
-	time.Sleep(100 * time.Millisecond)
+	waitForIPCServer(t)
 
 	client := &Client{
 		socketPath: SocketPath(),
@@ -265,7 +267,7 @@ func TestSyncWithProgress_IdleTimeoutExtendsOnProgress(t *testing.T) {
 		socketPath: SocketPath(),
 		timeout:    120 * time.Millisecond, // short idle timeout
 	}
-	require.Eventually(t, func() bool { return client.Ping() == nil }, 2*time.Second, 5*time.Millisecond)
+	require.Eventually(t, func() bool { return client.Ping() == nil }, 10*time.Second, 5*time.Millisecond)
 
 	var progressUpdates []string
 	err = client.SyncWithProgress(func(stage string, percent *int, message string) {
@@ -316,7 +318,7 @@ func TestSyncWithProgress_IdleTimeoutExpiresWithoutProgress(t *testing.T) {
 		socketPath: SocketPath(),
 		timeout:    120 * time.Millisecond, // short idle timeout
 	}
-	require.Eventually(t, func() bool { return client.Ping() == nil }, 2*time.Second, 5*time.Millisecond)
+	require.Eventually(t, func() bool { return client.Ping() == nil }, 10*time.Second, 5*time.Millisecond)
 
 	err = client.SyncWithProgress(nil)
 	assert.Error(t, err, "should timeout — no progress to reset deadline")
@@ -341,7 +343,7 @@ func TestServer_SetTeamSyncHandler(t *testing.T) {
 
 // Integration test: Team sync with progress streaming
 func TestServerClient_TeamSyncWithProgress_Integration(t *testing.T) {
-	tmpDir := "/tmp"
+	tmpDir := testguard.ShortTempDir(t)
 	t.Setenv("OX_XDG_ENABLE", "1")
 	t.Setenv("XDG_RUNTIME_DIR", tmpDir)
 
@@ -379,7 +381,7 @@ func TestServerClient_TeamSyncWithProgress_Integration(t *testing.T) {
 		server.Start(ctx)
 		close(serverDone)
 	}()
-	time.Sleep(100 * time.Millisecond)
+	waitForIPCServer(t)
 
 	client := &Client{
 		socketPath: SocketPath(),
@@ -425,7 +427,7 @@ func TestServerClient_TeamSync_EndToEnd_PopulatesMetadata(t *testing.T) {
 		t.Skip("git not installed")
 	}
 	t.Setenv("OX_XDG_ENABLE", "1")
-	t.Setenv("XDG_RUNTIME_DIR", "/tmp")
+	t.Setenv("XDG_RUNTIME_DIR", testguard.ShortTempDir(t))
 
 	isolateCredentials(t)
 
@@ -461,7 +463,7 @@ path = %q
 		server.Start(ctx)
 		close(serverDone)
 	}()
-	time.Sleep(100 * time.Millisecond)
+	waitForIPCServer(t)
 
 	client := &Client{socketPath: SocketPath(), timeout: 10 * time.Second}
 
@@ -491,7 +493,7 @@ path = %q
 // not found" (fatal) and nil as "legacy daemon, status unknown" (non-fatal). The
 // handler marshals a non-nil slice so the wire value is `[]`, never `null`.
 func TestServerClient_TeamSyncWithProgress_EmptyResults(t *testing.T) {
-	tmpDir := "/tmp"
+	tmpDir := testguard.ShortTempDir(t)
 	t.Setenv("OX_XDG_ENABLE", "1")
 	t.Setenv("XDG_RUNTIME_DIR", tmpDir)
 
@@ -514,7 +516,7 @@ func TestServerClient_TeamSyncWithProgress_EmptyResults(t *testing.T) {
 		server.Start(ctx)
 		close(serverDone)
 	}()
-	time.Sleep(100 * time.Millisecond)
+	waitForIPCServer(t)
 
 	client := &Client{socketPath: SocketPath(), timeout: 5 * time.Second}
 
@@ -567,7 +569,7 @@ func TestServerClient_TeamSyncWithProgress_SetupFailure(t *testing.T) {
 	client := &Client{socketPath: SocketPath(), timeout: 5 * time.Second}
 	require.Eventually(t, func() bool {
 		return client.Ping() == nil
-	}, 2*time.Second, 10*time.Millisecond, "server socket was not ready")
+	}, 10*time.Second, 10*time.Millisecond, "server socket was not ready")
 
 	results, err := client.TeamSyncWithProgress(nil)
 	require.Error(t, err, "setup failure must surface as an error")
@@ -580,7 +582,7 @@ func TestServerClient_TeamSyncWithProgress_SetupFailure(t *testing.T) {
 
 // Test team sync when handler not set
 func TestServerClient_TeamSyncWithProgress_NoHandler(t *testing.T) {
-	tmpDir := "/tmp"
+	tmpDir := testguard.ShortTempDir(t)
 	t.Setenv("OX_XDG_ENABLE", "1")
 	t.Setenv("XDG_RUNTIME_DIR", tmpDir)
 
@@ -601,7 +603,7 @@ func TestServerClient_TeamSyncWithProgress_NoHandler(t *testing.T) {
 		server.Start(ctx)
 		close(serverDone)
 	}()
-	time.Sleep(100 * time.Millisecond)
+	waitForIPCServer(t)
 
 	client := &Client{
 		socketPath: SocketPath(),
@@ -614,4 +616,11 @@ func TestServerClient_TeamSyncWithProgress_NoHandler(t *testing.T) {
 
 	cancel()
 	<-serverDone // wait for server to fully shut down and clean up socket
+}
+
+// waitForIPCServer returns once the server this test just started answers.
+func waitForIPCServer(t *testing.T) {
+	t.Helper()
+	client := &Client{socketPath: SocketPath(), timeout: 5 * time.Second}
+	require.Eventually(t, func() bool { return client.Ping() == nil }, 15*time.Second, 2*time.Millisecond, "IPC server never answered")
 }

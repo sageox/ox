@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	toml "github.com/pelletier/go-toml/v2"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -337,7 +338,7 @@ func fakeCodexOnPath(t *testing.T) {
 		t.Skip("shell-script fake binaries require unix")
 	}
 	binDir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(binDir, "codex"), []byte("#!/bin/sh\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(binDir, "codex"), []byte("#!/bin/sh\n"), 0o755))
 	t.Setenv("PATH", binDir)
 	home := t.TempDir()
 	t.Setenv("HOME", home)

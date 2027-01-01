@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -82,7 +83,7 @@ func fakeGh(t *testing.T, jsonOutput string) {
 	require.NoError(t, os.WriteFile(jsonPath, []byte(jsonOutput), 0o644))
 	scriptPath := filepath.Join(dir, "gh")
 	script := "#!/bin/sh\ncat " + jsonPath + "\n"
-	require.NoError(t, os.WriteFile(scriptPath, []byte(script), 0o755))
+	require.NoError(t, fakecli.WriteFile(scriptPath, []byte(script), 0o755))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 

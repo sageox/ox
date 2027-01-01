@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/sageox/ox/internal/version"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -85,7 +86,7 @@ func TestConfirmUpgradeOnPath(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			binDir := t.TempDir()
 			if tt.script != "" {
-				require.NoError(t, os.WriteFile(filepath.Join(binDir, "ox"), []byte("#!/bin/sh\n"+tt.script+"\n"), 0o755))
+				require.NoError(t, fakecli.WriteFile(filepath.Join(binDir, "ox"), []byte("#!/bin/sh\n"+tt.script+"\n"), 0o755))
 			}
 			t.Setenv("PATH", binDir)
 			got, err := confirmUpgradeOnPath(tt.method, "0.17.0", "0.17.1")
@@ -104,7 +105,7 @@ func TestConfirmUpgradeOnPath(t *testing.T) {
 	t.Run("ox found through a relative PATH entry", func(t *testing.T) {
 		dir := t.TempDir()
 		require.NoError(t, os.MkdirAll(filepath.Join(dir, "bin"), 0o755))
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "bin", "ox"), []byte("#!/bin/sh\nprintf '{\"version\": \"0.17.0\"}\\n'\n"), 0o755))
+		require.NoError(t, fakecli.WriteFile(filepath.Join(dir, "bin", "ox"), []byte("#!/bin/sh\nprintf '{\"version\": \"0.17.0\"}\\n'\n"), 0o755))
 		t.Chdir(dir)
 		t.Setenv("PATH", "bin")
 		_, err := confirmUpgradeOnPath(installHomebrew, "0.17.0", "0.17.1")
@@ -147,7 +148,7 @@ func TestRunUpgrade_HomebrewReportsWhatIsOnPath(t *testing.T) {
 				"brew": "#!/bin/sh\nexit 0\n",
 				"ox":   fmt.Sprintf("#!/bin/sh\nprintf '{\"version\": \"%s\"}\\n'\n", tt.onPath),
 			} {
-				require.NoError(t, os.WriteFile(filepath.Join(binDir, name), []byte(script), 0o755))
+				require.NoError(t, fakecli.WriteFile(filepath.Join(binDir, name), []byte(script), 0o755))
 			}
 			t.Setenv("PATH", binDir)
 
@@ -231,7 +232,7 @@ func TestUpgradeInstallerOutputStreams(t *testing.T) {
 					binDir := t.TempDir()
 					fakePath := filepath.Join(binDir, installer.name)
 					script := fmt.Sprintf("#!/bin/sh\nprintf 'installer stdout\\n'\nprintf 'installer stderr\\n' >&2\nexit %d\n", exitCode)
-					require.NoError(t, os.WriteFile(fakePath, []byte(script), 0o755))
+					require.NoError(t, fakecli.WriteFile(fakePath, []byte(script), 0o755))
 					t.Setenv("PATH", binDir)
 					resolved, err := exec.LookPath(installer.name)
 					require.NoError(t, err)
@@ -287,7 +288,7 @@ func TestIsHomebrewInstall(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		// A brew that reports the formula as installed must not matter.
 		binDir := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(binDir, "brew"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
+		require.NoError(t, fakecli.WriteFile(filepath.Join(binDir, "brew"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
 		t.Setenv("PATH", binDir)
 	}
 	for _, tt := range tests {

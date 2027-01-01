@@ -275,6 +275,7 @@ func TestLegacyRedactionReconstructionToleratesWhatALegacyCrashLeaves(t *testing
 func TestUnmatchedCredentialCallsAreBounded(t *testing.T) {
 	t.Parallel()
 	t.Run("live capture", func(t *testing.T) {
+		t.Parallel()
 		w, err := NewRawStreamWriter(discard{}, "")
 		require.NoError(t, err)
 		var writeErr error
@@ -284,6 +285,7 @@ func TestUnmatchedCredentialCallsAreBounded(t *testing.T) {
 		require.ErrorContains(t, writeErr, "too many unmatched credential-output calls")
 	})
 	t.Run("legacy reconstruction", func(t *testing.T) {
+		t.Parallel()
 		var transcript strings.Builder
 		for i := 0; i <= 4096; i++ {
 			line, err := json.Marshal(SessionEntry{Type: EntryTypeTool, CallID: fmt.Sprintf("call-%d", i), ToolInput: credentialCommand})

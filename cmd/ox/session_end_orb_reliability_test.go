@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -92,7 +93,7 @@ func TestRunSessionStopWith_FailedUploadKeepsTheReason(t *testing.T) {
 	script := "#!/bin/sh\ncat '" + printed + "'\n" +
 		"echo 'warning: LFS upload failed (session saved locally): commit and push: git push rejected (fetch first)' >&2\n" +
 		"exit 0\n"
-	require.NoError(t, os.WriteFile(exe, []byte(script), 0o755))
+	require.NoError(t, fakecli.WriteFile(exe, []byte(script), 0o755))
 
 	err := runSessionStopWith(exe, t.TempDir(), "OxAb12", time.Minute)
 

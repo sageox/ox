@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -400,7 +401,7 @@ func TestDiagnose_NotInstalledFollowsDetection(t *testing.T) {
 				if runtime.GOOS == "windows" {
 					name = "amp.exe"
 				}
-				require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"), 0o755))
+				require.NoError(t, fakecli.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"), 0o755))
 			},
 			wantInstalled: true,
 		},

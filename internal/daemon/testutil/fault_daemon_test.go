@@ -231,12 +231,14 @@ func TestFaultDaemon_Slow_SlowResponse_OverTimeout(t *testing.T) {
 	}
 	setupFaultTest(t)
 
-	d := NewSlowDaemon(t, 200*time.Millisecond)
+	// far past the 100ms limit: on a loaded machine a client can wake late enough
+	// to find an answer that came at 200ms
+	d := NewSlowDaemon(t, 2*time.Second)
 	d.Start()
 	defer d.Stop()
 
 	err := daemon.IsHealthy()
-	assert.Error(t, err)
+	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not responsive")
 }
 

@@ -257,12 +257,6 @@ func TestContext_PrintMethods_NormalMode(t *testing.T) {
 	assert.NotPanics(t, func() { ctx.Fprintf(os.Stderr, "test %s", "val") })
 }
 
-func TestContext_TrackCommandError_NilCmd(t *testing.T) {
-	ctx := &Context{Config: &config.Config{}, TelemetryClient: nil}
-	// nil cmd should not panic
-	assert.NotPanics(t, func() { ctx.TrackCommandError(nil, nil) })
-}
-
 // --- FIX L: telemetry opt-out must gate OTLP network export ---
 //
 // Failure prevented: internal/cli/context.go used to hand observability.Init

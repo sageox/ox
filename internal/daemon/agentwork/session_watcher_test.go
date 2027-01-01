@@ -216,7 +216,7 @@ func TestSessionWatcherManager_QueuedStartRechecksRecording(t *testing.T) {
 				}
 				return nil
 			}))
-			require.Eventually(t, func() bool { return len(mgr.ActiveSessions()) == 0 }, time.Second, time.Millisecond)
+			require.Eventually(t, func() bool { return len(mgr.ActiveSessions()) == 0 }, 10*time.Second, time.Millisecond)
 			mgr.StopAll()
 			if change == "raw-directory" {
 				assert.DirExists(t, rawPath, "an unwritable capture must be preserved for repair")
@@ -277,13 +277,13 @@ func TestSessionWatcherManager_CaptureReleasesLock(t *testing.T) {
 			rawPath := filepath.Join(cachePath, "raw.jsonl")
 			require.NoError(t, mgr.StartWatch("stream", source, "codex", "/ledger", cachePath))
 			if end == "incremental-stop" {
-				require.Eventually(t, func() bool { _, err := os.Stat(rawPath); return err == nil }, time.Second, time.Millisecond)
+				require.Eventually(t, func() bool { _, err := os.Stat(rawPath); return err == nil }, 10*time.Second, time.Millisecond)
 			} else if end != "watch-error" {
 				entries <- adapters.RawEntry{Role: "assistant", Content: "captured before stop", Timestamp: time.Now()}
 				require.Eventually(t, func() bool {
 					data, err := os.ReadFile(rawPath)
 					return err == nil && strings.Contains(string(data), "captured before stop")
-				}, time.Second, time.Millisecond)
+				}, 10*time.Second, time.Millisecond)
 			}
 			switch end {
 			case "stream-close":
@@ -802,7 +802,7 @@ func TestSessionWatcherManager_DetectAndRestart_SkipsAlreadyWatched(t *testing.T
 	mgr.StopAll()
 	require.Eventually(t, func() bool {
 		return len(mgr.ActiveSessions()) == 0
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 }
 
 // TestSessionWatcherManager_DetectAndRestart_NoSessionsDir verifies missing
@@ -863,7 +863,7 @@ func TestSessionWatcherManager_DetectAndRestart_CatchUpFromPersistedOffset(t *te
 	require.Eventually(t, func() bool {
 		info, err := os.Stat(rawPath)
 		return err == nil && info.Size() > 0
-	}, 2*time.Second, 50*time.Millisecond, "raw.jsonl should be written by catch-up read")
+	}, 10*time.Second, 50*time.Millisecond, "raw.jsonl should be written by catch-up read")
 
 	// verify raw.jsonl contains the recovered entry (entry2, not entry1)
 	rawData, err := os.ReadFile(rawPath)
@@ -887,7 +887,7 @@ func TestSessionWatcherManager_DetectAndRestart_CatchUpFromPersistedOffset(t *te
 			return false
 		}
 		return updatedState.SourceOffset > state.SourceOffset
-	}, 2*time.Second, 50*time.Millisecond, "persisted offset should advance past entry2")
+	}, 10*time.Second, 50*time.Millisecond, "persisted offset should advance past entry2")
 }
 
 // --- D'. Write-path redaction (ox-hhc3) ---
@@ -1019,7 +1019,7 @@ func TestSessionWatcherManager_WritePath_WholeOutputRedactsAwsSso(t *testing.T) 
 	require.Eventually(t, func() bool {
 		info, err := os.Stat(rawPath)
 		return err == nil && info.Size() > 0
-	}, 2*time.Second, 50*time.Millisecond)
+	}, 10*time.Second, 50*time.Millisecond)
 
 	rawData, err := os.ReadFile(rawPath)
 	require.NoError(t, err)
@@ -1056,7 +1056,7 @@ func TestSessionWatcherManager_LiveTail_RedactsCredentials(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		return len(mgr.ActiveSessions()) > 0
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 	time.Sleep(200 * time.Millisecond) // fsnotify OS registration
 
 	// append a single line carrying an AWS key
@@ -1137,7 +1137,7 @@ func TestSessionWatcherManager_LiveTail_EntryCountLinear(t *testing.T) {
 	// additional time to register the OS-level file watch
 	require.Eventually(t, func() bool {
 		return len(mgr.ActiveSessions()) > 0
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 	time.Sleep(200 * time.Millisecond) // fsnotify OS registration
 
 	// write 3 entries sequentially, waiting for each to be processed
@@ -1308,7 +1308,7 @@ func TestSessionWatcherManager_Cleanup_StopsStopped(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		return len(mgr.ActiveSessions()) == 0
-	}, 2*time.Second, 10*time.Millisecond, "watcher should be removed after cleanup")
+	}, 10*time.Second, 10*time.Millisecond, "watcher should be removed after cleanup")
 }
 
 // TestSessionWatcherManager_Cleanup_StopsOrphaned verifies cleanup stops
@@ -1338,7 +1338,7 @@ func TestSessionWatcherManager_Cleanup_StopsOrphaned(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		return len(mgr.ActiveSessions()) == 0
-	}, 2*time.Second, 10*time.Millisecond, "orphaned watcher should be removed after cleanup")
+	}, 10*time.Second, 10*time.Millisecond, "orphaned watcher should be removed after cleanup")
 }
 
 // TestSessionWatcherManager_Cleanup_SkipsCorruptRecording verifies that Cleanup
@@ -1363,7 +1363,7 @@ func TestSessionWatcherManager_Cleanup_SkipsCorruptRecording(t *testing.T) {
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(filepath.Join(dir, "raw.jsonl"))
 		return err == nil
-	}, time.Second, 10*time.Millisecond, "wait for capture to open before corrupting the marker")
+	}, 10*time.Second, 10*time.Millisecond, "wait for capture to open before corrupting the marker")
 
 	// overwrite .recording.json with garbage
 	require.NoError(t, os.WriteFile(filepath.Join(dir, ".recording.json"), []byte("{{not json"), 0644))
@@ -1444,7 +1444,7 @@ func TestSessionWatcherManager_DetectAndRestart_OffsetBeyondEOF(t *testing.T) {
 	// watcher should be in the active set despite the offset mismatch
 	require.Eventually(t, func() bool {
 		return len(mgr.ActiveSessions()) == 1
-	}, 2*time.Second, 10*time.Millisecond, "watcher should start despite offset beyond EOF")
+	}, 10*time.Second, 10*time.Millisecond, "watcher should start despite offset beyond EOF")
 
 	mgr.StopAll()
 }
@@ -1490,7 +1490,7 @@ func TestSessionWatcherManager_CatchUpReadFailure_LiveTailStillStarts(t *testing
 	// the watcher should be active (live tail started despite catch-up failure)
 	require.Eventually(t, func() bool {
 		return len(mgr.ActiveSessions()) == 1
-	}, 2*time.Second, 10*time.Millisecond, "watcher should be active after catch-up failure")
+	}, 10*time.Second, 10*time.Millisecond, "watcher should be active after catch-up failure")
 
 	mgr.StopAll()
 }
@@ -1520,7 +1520,7 @@ func TestSessionWatcherManager_PersistOffset_MissingRecordingJSON(t *testing.T) 
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(filepath.Join(dir, "raw.jsonl"))
 		return err == nil
-	}, time.Second, 10*time.Millisecond, "wait for capture to open before removing the marker")
+	}, 10*time.Second, 10*time.Millisecond, "wait for capture to open before removing the marker")
 
 	// delete .recording.json while watcher is active
 	require.NoError(t, os.Remove(filepath.Join(dir, ".recording.json")))
@@ -1567,7 +1567,7 @@ func TestSessionWatcherManager_PersistOffset_CorruptRecordingJSON(t *testing.T) 
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(filepath.Join(dir, "raw.jsonl"))
 		return err == nil
-	}, time.Second, 10*time.Millisecond, "wait for capture to open before corrupting the marker")
+	}, 10*time.Second, 10*time.Millisecond, "wait for capture to open before corrupting the marker")
 
 	// corrupt .recording.json while watcher is active
 	require.NoError(t, os.WriteFile(filepath.Join(dir, ".recording.json"), []byte("%%%CORRUPT%%%"), 0644))

@@ -13,6 +13,7 @@ import (
 	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/nativeimport"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -181,7 +182,7 @@ func TestImportE2E_FailedRemovalLeavesNoRemovalEntry(t *testing.T) {
 
 	hook := filepath.Join(f.ledgerPath, ".git", "hooks", "reference-transaction")
 	require.NoError(t, os.MkdirAll(filepath.Dir(hook), 0o755))
-	require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\n[ \"$1\" = prepared ] && exit 1\nexit 0\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(hook, []byte("#!/bin/sh\n[ \"$1\" = prepared ] && exit 1\nexit 0\n"), 0o755))
 
 	removed, err := batchDeleteSessionsFromLedger(f.ledgerPath, []string{uploaded.SessionName})
 	require.Error(t, err)

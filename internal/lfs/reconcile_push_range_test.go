@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -43,7 +44,7 @@ exit 0
 `
 	hookPath := filepath.Join(bare, "hooks", "pre-receive")
 	require.NoError(t, os.MkdirAll(filepath.Dir(hookPath), 0o755))
-	require.NoError(t, os.WriteFile(hookPath, []byte(hook), 0o755))
+	require.NoError(t, fakecli.WriteFile(hookPath, []byte(hook), 0o755))
 }
 
 // tryPush runs a plain `git push` and reports whether the remote took it.

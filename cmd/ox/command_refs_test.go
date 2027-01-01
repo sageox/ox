@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"go/ast"
@@ -551,8 +552,17 @@ func collectCommandRefSources(t *testing.T, repoRoot string) []commandRefSource 
 				return nil
 			}
 			rel, _ := filepath.Rel(repoRoot, path)
+			src, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			// Parsing is most of this scan. A reference is "ox" and a blank, which
+			// source spells as the blank or as an escape.
+			if !bytes.Contains(src, []byte("ox ")) && !bytes.Contains(src, []byte("ox\t")) && !bytes.Contains(src, []byte(`ox\`)) {
+				return nil
+			}
 			fset := token.NewFileSet()
-			file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+			file, err := parser.ParseFile(fset, path, src, parser.SkipObjectResolution)
 			if err != nil {
 				return fmt.Errorf("parse %s: %w", rel, err)
 			}
@@ -654,8 +664,9 @@ func unresolvedRefs(refs []commandRef, checker *refChecker, allow []commandRefAl
 // a flag that does not exist, so the very next step of its guidance fails.
 func TestCommandRefs_ShippedTextNamesRealCommands(t *testing.T) {
 	checker := newRealRefChecker(t)
-	repoRoot := filepath.Join(packageDir, "..", "..")
-	refs := refsInSources(collectCommandRefSources(t, repoRoot))
+	refs := refsInSources(collectCommandRefSources(t, filepath.Join(packageDir, "..", "..")))
+	// One scan for both: it parses most of the repository.
+	t.Run("scan reaches real strings", func(t *testing.T) { requireScanReachesRealStrings(t, refs) })
 	require.Greater(t, len(refs), 300, "scan found suspiciously few references; the extractor is broken")
 
 	failures, unused := unresolvedRefs(refs, checker, commandRefAllowlist)
@@ -799,12 +810,10 @@ func TestCommandRefs_ReportsPositionsAndHonorsAllowlist(t *testing.T) {
 	assert.Contains(t, unused[0], "cmd/ox/never.go")
 }
 
-// TestCommandRefs_ScanReachesRealStrings guards against the scan silently
-// matching nothing: known shipped strings must be found at their positions.
-func TestCommandRefs_ScanReachesRealStrings(t *testing.T) {
-	repoRoot := filepath.Join(packageDir, "..", "..")
-	refs := refsInSources(collectCommandRefSources(t, repoRoot))
-
+// requireScanReachesRealStrings guards against the scan silently matching
+// nothing: known shipped strings must be found at their positions.
+func requireScanReachesRealStrings(t *testing.T, refs []commandRef) {
+	t.Helper()
 	found := map[string]bool{}
 	for _, ref := range refs {
 		found[ref.file+"|"+ref.text()] = true

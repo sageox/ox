@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
-"""Run the full test tier with long serial packages fanned out across processes.
+"""Run a build-tagged test tier as contiguous slices, one process or runner each.
 
-cmd/ox runs about 3,600 top-level tests, most of them one at a time (they use
-t.Setenv or os.Chdir, which forbid t.Parallel), so one 7.5-minute chain set the
-floor for the whole PR job. This runner cuts the tier into slots: each split
-package becomes N `go test` processes with explicit -run lists, groups of
-packages get one process each, and everything else is the `rest` slot.
-Locally all slots run at once; CI runs each slot on its own runner. Every test
-still runs exactly once, with the same flags:
+The slow tier uses this (`make test-slow`, SLOW_SPLIT_LAYOUT); the unit tiers run
+through scripts/test_pool.py, which shares the helpers below. Each split package
+becomes N `go test` processes with explicit -run lists, groups of packages get
+one process each, and everything else is the `rest` slot. Every test still runs
+exactly once, with the same flags:
 
   * the shard lists come from `go test -list` on the package itself, so a new
     test is always assigned to a shard, and plan() refuses a partition that
@@ -16,10 +14,9 @@ still runs exactly once, with the same flags:
     `go test -coverprofile` run would have recorded.
 
 Each shard is a contiguous slice of the package's own run order, cut where the
-per-test seconds in the weights file (tests of 0.5s or more on CI) add up to an
-equal share; every other test counts as the package's recorded average for
-tests under that floor (DEFAULT_SECONDS if none is recorded). MAX_RUN_BYTES keeps
-each -run argument well below Linux's 128 KiB per-argument limit.
+per-test seconds in an optional weights file add up to an equal share.
+MAX_RUN_BYTES keeps each -run argument well below Linux's 128 KiB per-argument
+limit.
 """
 
 from __future__ import annotations
@@ -600,62 +597,6 @@ def run(args: argparse.Namespace) -> int:
     return 0
 
 
-def merge_slots(args: argparse.Namespace) -> int:
-    """Merge one coverage part per slot, refusing to merge if a slot is missing."""
-    layout = Layout(args.split, args.group)
-    directory = Path(args.parts)
-    expected = {slot: directory / f"coverage-{slot}.out" for slot in layout.slots()}
-    missing = [slot for slot, path in expected.items() if not path.is_file()]
-    extra = sorted(path.name for path in directory.glob("coverage-*.out") if path not in expected.values())
-    if missing or extra:
-        print(f"test-split: coverage parts missing {missing}, unexpected {extra}", file=sys.stderr)
-        return 1
-    # A part is the `mode:` header plus at least one block; a header-only or
-    # zero-byte file is a slot that recorded nothing.
-    empty = [slot for slot, path in expected.items()
-             if not any(line and not line.startswith("mode:") for line in path.read_text(encoding="utf-8").splitlines())]
-    if empty:
-        print(f"test-split: coverage parts with no coverage blocks: {empty}", file=sys.stderr)
-        return 1
-    merge_cover(list(expected.values()), Path(args.out))
-    return 0
-
-
-def update_weights(args: argparse.Namespace) -> int:
-    """Rebuild the weights file from a CI timing artifact (gotestsum events)."""
-    seconds: dict[str, dict[str, float]] = {package: {} for package in args.package}
-    light: dict[str, list[float]] = {package: [] for package in args.package}
-    lines = [line for path in args.timings for line in Path(path).read_text(encoding="utf-8").splitlines()]
-    for line in lines:
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        package, test = event.get("Package"), event.get("Test")
-        if package in seconds and test and "/" not in test and event.get("Action") in ("pass", "fail"):
-            elapsed = float(event.get("Elapsed", 0))
-            if elapsed >= WEIGHT_FLOOR_SECONDS:
-                seconds[package][test] = max(seconds[package].get(test, 0.0), round(elapsed, 1))
-            else:
-                light[package].append(elapsed)
-    payload = {
-        "version": 1,
-        "source": args.source,
-        "packages": {
-            package: {
-                # Most tests are too quick to list one by one, but there are
-                # thousands of them: costing them at their real average keeps
-                # the slices even.
-                "default_seconds": round(sum(light[package]) / len(light[package]), 4) if light[package] else DEFAULT_SECONDS,
-                "tests": dict(sorted(tests.items(), key=lambda item: (-item[1], item[0]))),
-            }
-            for package, tests in sorted(seconds.items())
-        },
-    }
-    Path(args.output).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    return 0
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -685,29 +626,14 @@ def main() -> int:
     layout_arguments(slots_parser)
     slots_parser.add_argument("--words", action="store_true", help="print space-separated names instead (for make)")
 
-    merge_parser = sub.add_parser("merge-slots", help="merge coverage-<slot>.out parts, one per slot")
-    layout_arguments(merge_parser)
-    merge_parser.add_argument("--parts", required=True, help="directory holding coverage-<slot>.out")
-    merge_parser.add_argument("--out", required=True)
-
-    weights_parser = sub.add_parser("update-weights", help="rebuild the weights file from a timing artifact")
-    weights_parser.add_argument("--timings", action="append", required=True)
-    weights_parser.add_argument("--package", action="append", required=True, metavar="IMPORT_PATH")
-    weights_parser.add_argument("--source", required=True, help="where the timings came from, e.g. a CI run id")
-    weights_parser.add_argument("--output", required=True)
-
     args = parser.parse_args()
     if args.command == "run":
         if args.go_flags and args.go_flags[0] == "--":
             args.go_flags = args.go_flags[1:]
         return run(args)
-    if args.command == "slots":
-        slots = Layout(args.split, args.group).slots()
-        print(" ".join(slots) if args.words else json.dumps(slots))
-        return 0
-    if args.command == "merge-slots":
-        return merge_slots(args)
-    return update_weights(args)
+    slots = Layout(args.split, args.group).slots()
+    print(" ".join(slots) if args.words else json.dumps(slots))
+    return 0
 
 
 if __name__ == "__main__":

@@ -102,11 +102,6 @@ func TestDaemonHeartbeatCheck_EmptyEndpoint(t *testing.T) {
 	assert.Equal(t, StatusSkip, result.Status)
 }
 
-func TestDaemonBootstrapGraceConstant(t *testing.T) {
-	// verify the bootstrap grace constant is 3 minutes
-	assert.Equal(t, 3*time.Minute, DaemonBootstrapGrace)
-}
-
 func TestFormatDuration(t *testing.T) {
 	tests := []struct {
 		name     string

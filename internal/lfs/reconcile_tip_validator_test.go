@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/require"
 )
 
@@ -23,7 +24,7 @@ func countingGitOnPath(t *testing.T) (logPath string) {
 	shimDir := t.TempDir()
 	logPath = filepath.Join(shimDir, "calls.log")
 	shim := fmt.Sprintf("#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in cat-file) echo cat-file >> %q;; esac; done\nexec %q \"$@\"\n", logPath, realGit)
-	require.NoError(t, os.WriteFile(filepath.Join(shimDir, "git"), []byte(shim), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(shimDir, "git"), []byte(shim), 0o755))
 	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return logPath
 }

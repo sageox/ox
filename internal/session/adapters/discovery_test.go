@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/sageox/ox/internal/testutil/fakecli"
 )
 
 func TestDiscoverExternalAdapters_FindsBinaries(t *testing.T) {
@@ -13,7 +15,12 @@ func TestDiscoverExternalAdapters_FindsBinaries(t *testing.T) {
 	script := `#!/bin/sh
 echo '{"protocol_version":1,"name":"test-discover","display_name":"Test","version":"0.1.0","type":"session","capabilities":["session_reader"]}'`
 	binary := filepath.Join(dir, "ox-adapter-test-discover")
-	if err := os.WriteFile(binary, []byte(script), 0755); err != nil {
+	if err := fakecli.WriteFile(binary, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// a directory named like an adapter is not one
+	if err := os.Mkdir(filepath.Join(dir, "ox-adapter-directory"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -56,7 +63,7 @@ func TestDiscoverExternalAdapters_SkipsOldProtocol(t *testing.T) {
 	script := `#!/bin/sh
 echo '{"protocol_version":0,"name":"old-proto","version":"0.1.0","type":"session"}'`
 	binary := filepath.Join(dir, "ox-adapter-old-proto")
-	if err := os.WriteFile(binary, []byte(script), 0755); err != nil {
+	if err := fakecli.WriteFile(binary, []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -77,13 +84,13 @@ func TestDiscoverExternalAdapters_PriorityOrder(t *testing.T) {
 
 	scriptHigh := `#!/bin/sh
 echo '{"protocol_version":1,"name":"priority-test","version":"1.0.0","type":"session"}'`
-	if err := os.WriteFile(filepath.Join(highDir, "ox-adapter-priority-test"), []byte(scriptHigh), 0755); err != nil {
+	if err := fakecli.WriteFile(filepath.Join(highDir, "ox-adapter-priority-test"), []byte(scriptHigh), 0755); err != nil {
 		t.Fatal(err)
 	}
 
 	scriptLow := `#!/bin/sh
 echo '{"protocol_version":1,"name":"priority-test","version":"2.0.0","type":"session"}'`
-	if err := os.WriteFile(filepath.Join(lowDir, "ox-adapter-priority-test"), []byte(scriptLow), 0755); err != nil {
+	if err := fakecli.WriteFile(filepath.Join(lowDir, "ox-adapter-priority-test"), []byte(scriptLow), 0755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -148,7 +155,7 @@ func TestRegisterExternalAdapters_SupersedesBuiltIn(t *testing.T) {
 	dir := t.TempDir()
 	script := `#!/bin/sh
 echo '{"protocol_version":1,"name":"test-replace","display_name":"External","version":"2.0.0","type":"session","capabilities":["session_reader"]}'`
-	if err := os.WriteFile(filepath.Join(dir, "ox-adapter-test-replace"), []byte(script), 0755); err != nil {
+	if err := fakecli.WriteFile(filepath.Join(dir, "ox-adapter-test-replace"), []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("OX_ADAPTER_PATH", dir)
@@ -259,7 +266,7 @@ case "$1" in
   info) echo '{"protocol_version":1,"name":"ext-detect","display_name":"Ext","version":"0.1.0","type":"session","capabilities":["session_reader"]}' ;;
   detect) echo '{"detected":true,"reason":"test"}' ;;
 esac`
-	if err := os.WriteFile(filepath.Join(dir, "ox-adapter-ext-detect"), []byte(script), 0755); err != nil {
+	if err := fakecli.WriteFile(filepath.Join(dir, "ox-adapter-ext-detect"), []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("OX_ADAPTER_PATH", dir)
@@ -284,7 +291,7 @@ func TestGetAdapter_FallsThrough(t *testing.T) {
 	dir := t.TempDir()
 	script := `#!/bin/sh
 echo '{"protocol_version":1,"name":"ext-get","display_name":"Ext","version":"0.1.0","type":"session","capabilities":["session_reader"]}'`
-	if err := os.WriteFile(filepath.Join(dir, "ox-adapter-ext-get"), []byte(script), 0755); err != nil {
+	if err := fakecli.WriteFile(filepath.Join(dir, "ox-adapter-ext-get"), []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("OX_ADAPTER_PATH", dir)

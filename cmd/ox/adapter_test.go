@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sageox/ox/internal/session/adapters"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 )
 
 // --- A. List behavior ---
@@ -90,7 +91,7 @@ func TestAdapterRemove_RefusesBundled(t *testing.T) {
 
 	script := fakeAdapterScript("bundled-test", "1.0.0", "session")
 	binaryPath := filepath.Join(exeDir, "ox-adapter-bundled-test")
-	if err := os.WriteFile(binaryPath, []byte(script), 0755); err != nil {
+	if err := fakecli.WriteFile(binaryPath, []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Remove(binaryPath) })
@@ -236,7 +237,7 @@ func TestAdapterLink_ValidatesBinaryBeforeLinking(t *testing.T) {
 	dir := t.TempDir()
 
 	badBinary := filepath.Join(dir, "ox-adapter-bad")
-	if err := os.WriteFile(badBinary, []byte("#!/bin/sh\necho 'not json'"), 0755); err != nil {
+	if err := fakecli.WriteFile(badBinary, []byte("#!/bin/sh\necho 'not json'"), 0755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -378,12 +379,12 @@ func TestAdapterVerify_UsesBundledSuite(t *testing.T) {
 printf '%%s\n' "$1" >> %q
 if [ -n "$SAGEOX_TOKEN" ]; then printf leaked > %q; fi
 %s`, calls, leak, strings.TrimPrefix(fakeAdapterScript("verify-test", "1.0.0", "session"), "#!/bin/sh\n"))
-	if err := os.WriteFile(binary, []byte(script), 0755); err != nil {
+	if err := fakecli.WriteFile(binary, []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}
 	// A project-controlled go command pretends that its suite passed. The
 	// bundled runner must not invoke it, even when it is first on PATH.
-	if err := os.WriteFile(filepath.Join(dir, "go"), []byte(fmt.Sprintf("#!/bin/sh\nprintf ran > %q\nexit 0\n", projectRan)), 0755); err != nil {
+	if err := fakecli.WriteFile(filepath.Join(dir, "go"), []byte(fmt.Sprintf("#!/bin/sh\nprintf ran > %q\nexit 0\n", projectRan)), 0755); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(dir)
@@ -415,7 +416,7 @@ if [ -n "$SAGEOX_TOKEN" ]; then printf leaked > %q; fi
 func TestVerifyAdapterBinary_InvalidBinary(t *testing.T) {
 	dir := t.TempDir()
 	badBinary := filepath.Join(dir, "ox-adapter-bad")
-	if err := os.WriteFile(badBinary, []byte("#!/bin/sh\necho 'not json'"), 0755); err != nil {
+	if err := fakecli.WriteFile(badBinary, []byte("#!/bin/sh\necho 'not json'"), 0755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -444,7 +445,7 @@ func TestVerifyAdapterBinary_OldProtocol(t *testing.T) {
 	script := `#!/bin/sh
 echo '{"protocol_version":0,"name":"old","display_name":"Old","version":"1.0.0","type":"session","capabilities":["session_reader"]}'`
 	binaryPath := filepath.Join(dir, "ox-adapter-old")
-	if err := os.WriteFile(binaryPath, []byte(script), 0755); err != nil {
+	if err := fakecli.WriteFile(binaryPath, []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -475,7 +476,7 @@ func createFakeAdapter(t *testing.T, dir, name, version, adapterType string) str
 	}
 	script := fakeAdapterScript(name, version, adapterType)
 	binaryPath := filepath.Join(dir, "ox-adapter-"+name)
-	if err := os.WriteFile(binaryPath, []byte(script), 0755); err != nil {
+	if err := fakecli.WriteFile(binaryPath, []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}
 	return binaryPath
@@ -556,7 +557,7 @@ func createFakeAdapterWithHooks(t *testing.T, dir, name, version, adapterType, c
 	}
 	script := fakeAdapterWithHooksScript(name, version, adapterType, configDir)
 	binaryPath := filepath.Join(dir, "ox-adapter-"+name)
-	if err := os.WriteFile(binaryPath, []byte(script), 0755); err != nil {
+	if err := fakecli.WriteFile(binaryPath, []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}
 	return binaryPath

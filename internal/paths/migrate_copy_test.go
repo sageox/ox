@@ -280,3 +280,12 @@ func TestCopyDir_SymlinksSkipped(t *testing.T) {
 	// regular file should be copied
 	assert.FileExists(t, filepath.Join(dstDir, "regular.txt"))
 }
+
+func TestCopyDir_DestinationBlockedByAFile(t *testing.T) {
+	src, dst := t.TempDir(), filepath.Join(t.TempDir(), "dst")
+	require.NoError(t, os.WriteFile(dst, []byte("keep"), 0o600))
+	require.Error(t, copyDir(src, dst))
+	got, err := os.ReadFile(dst)
+	require.NoError(t, err)
+	assert.Equal(t, "keep", string(got))
+}

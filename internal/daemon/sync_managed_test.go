@@ -15,6 +15,7 @@ import (
 	"github.com/sageox/ox/internal/ledger"
 	"github.com/sageox/ox/internal/lfs"
 	"github.com/sageox/ox/internal/manifest"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -569,7 +570,7 @@ func TestPullManagedRepo_AutostashConflicts(t *testing.T) {
 				require.NoError(t, err)
 				t.Setenv("OX_TEST_REAL_GIT", realGit)
 				bin := t.TempDir()
-				require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(`#!/bin/sh
+				require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "git"), []byte(`#!/bin/sh
 for arg in "$@"; do
   if [ "$arg" = pull ]; then
     "$OX_TEST_REAL_GIT" "$@" || exit $?

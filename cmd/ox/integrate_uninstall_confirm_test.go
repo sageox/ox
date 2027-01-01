@@ -10,6 +10,7 @@ import (
 
 	"github.com/sageox/ox/internal/cli"
 	"github.com/sageox/ox/internal/session/adapters"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -154,7 +155,7 @@ case "$1" in
 esac
 `, callLog)
 	binPath := filepath.Join(adapterDir, "ox-adapter-antigravity")
-	require.NoError(t, os.WriteFile(binPath, []byte(script), 0o755))
+	require.NoError(t, fakecli.WriteFile(binPath, []byte(script), 0o755))
 	adapters.Unregister("antigravity")
 	t.Cleanup(func() { adapters.Unregister("antigravity") })
 	return callLog

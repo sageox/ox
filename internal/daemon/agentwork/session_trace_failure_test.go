@@ -189,8 +189,10 @@ func TestUnpublishedTracesRetainedInCacheAfterMainPush(t *testing.T) {
 			spans: gzipBytes(strings.Repeat(`{"resourceSpans":[]}`+"\n", 8) + `{"attributes":[{"key":"auth.api_key","value":{"stringValue":"supersecret"}}]}` + "\n"),
 		},
 		{
+			// gzip members concatenate, so this decodes to one byte over the
+			// 64 MiB scan limit without compressing 64 MiB
 			name:  "oversized spans",
-			spans: gzipBytes(strings.Repeat(" ", (64<<20)+1)),
+			spans: append(bytes.Repeat(gzipBytes(strings.Repeat(" ", 1<<20)), 64), gzipBytes(" ")...),
 		},
 	}
 	for _, tc := range cases {

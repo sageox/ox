@@ -2,12 +2,12 @@ package agentwork
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -18,6 +18,7 @@ import (
 	"github.com/sageox/ox/internal/lfs"
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
+	"github.com/sageox/ox/internal/testutil/gobuild"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -31,31 +32,19 @@ func TestSessionCapture_UploadsNativeEntries(t *testing.T) {
 		t.Skip("short: builds adapters, polls recordings, and pushes to a local git remote")
 	}
 
-	repoRoot, err := filepath.Abs("../../..")
-	require.NoError(t, err)
 	binDir := t.TempDir()
 	adapterNames := []string{"codex", "claude-code"}
-	type buildResult struct {
-		name string
-		out  []byte
-		err  error
-	}
-	results := make([]buildResult, len(adapterNames))
+	results := make([]error, len(adapterNames))
 	var buildWG sync.WaitGroup
 	for i, name := range adapterNames {
 		buildWG.Add(1)
 		go func(idx int, adapterName string) {
 			defer buildWG.Done()
-			cmd := exec.Command("go", "build", "-o", filepath.Join(binDir, "ox-adapter-"+adapterName), "./cmd/ox-adapter-"+adapterName)
-			cmd.Dir = repoRoot
-			out, buildErr := cmd.CombinedOutput()
-			results[idx] = buildResult{name: adapterName, out: out, err: buildErr}
+			results[idx] = gobuild.Build(filepath.Join(binDir, "ox-adapter-"+adapterName), "cmd/ox-adapter-"+adapterName)
 		}(i, name)
 	}
 	buildWG.Wait()
-	for _, res := range results {
-		require.NoError(t, res.err, "build %s: %s", res.name, res.out)
-	}
+	require.NoError(t, errors.Join(results...))
 
 	// Keep every credential and cache write inside the fixture. The production
 	// LFS client still loads credentials normally, using a loopback endpoint.

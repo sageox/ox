@@ -4,12 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/gobuild"
 	"github.com/stretchr/testify/require"
 )
 
@@ -22,8 +22,7 @@ func buildCodexAdapterForTest(t *testing.T) string {
 	if runtime.GOOS == "windows" {
 		bin += ".exe"
 	}
-	out, err := exec.Command("go", "build", "-o", bin, "github.com/sageox/ox/cmd/ox-adapter-codex").CombinedOutput()
-	require.NoError(t, err, "build ox-adapter-codex: %s", out)
+	require.NoError(t, gobuild.Build(bin, "cmd/ox-adapter-codex"))
 	return bin
 }
 

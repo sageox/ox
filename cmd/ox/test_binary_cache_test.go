@@ -1,16 +1,17 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sync"
 	"testing"
 
 	"github.com/sageox/ox/internal/testguard"
+	"github.com/sageox/ox/internal/testutil/gobuild"
 	"github.com/stretchr/testify/require"
 )
 
@@ -45,11 +46,7 @@ func cachedOxBinary(t *testing.T) string {
 			name = "ox.exe"
 		}
 		binPath := filepath.Join(binDir, name)
-		cmd := exec.Command("go", "build", "-o", binPath, "./cmd/ox")
-		cmd.Dir = repoPath("..", "..")
-		cmd.Env = append(os.Environ(), "CGO_ENABLED=0") // safe: go-build only, no credentials
-		if out, err := cmd.CombinedOutput(); err != nil {
-			oxBinCacheErr = fmt.Errorf("build ox binary: %w\n%s", err, out)
+		if oxBinCacheErr = gobuild.Build(binPath, "cmd/ox"); oxBinCacheErr != nil {
 			return
 		}
 		oxBinCachePath = binPath
@@ -112,20 +109,19 @@ func ensureCachedAdapters(t *testing.T, names ...string) {
 	cacheDir := filepath.Join(testSandboxDir, "adapter-cache")
 	require.NoError(t, os.MkdirAll(cacheDir, 0o755))
 
-	args := make([]string, 0, len(missing)+3)
-	args = append(args, "build", "-o", cacheDir+string(filepath.Separator))
-	for _, name := range missing {
-		args = append(args, "./cmd/ox-adapter-"+name)
-	}
-	cmd := exec.Command("go", args...)
-	cmd.Dir = repoPath("..", "..")
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "build adapter binaries %v: %s", missing, out)
-
 	ext := ""
 	if runtime.GOOS == "windows" {
 		ext = ".exe"
 	}
+	errs := make([]error, len(missing))
+	var wg sync.WaitGroup
+	for i, name := range missing {
+		wg.Go(func() {
+			errs[i] = gobuild.Build(filepath.Join(cacheDir, "ox-adapter-"+name+ext), "cmd/ox-adapter-"+name)
+		})
+	}
+	wg.Wait()
+	require.NoError(t, errors.Join(errs...))
 	for _, name := range missing {
 		adapterBinCachePaths[name] = filepath.Join(cacheDir, "ox-adapter-"+name+ext)
 	}

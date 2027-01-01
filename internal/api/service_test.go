@@ -183,11 +183,3 @@ func TestMockRepoService_MergeWorkflow(t *testing.T) {
 	_, err = svc.NotifyImport("team-1", map[string]string{"source": "merge"})
 	require.NoError(t, err)
 }
-
-// TestRepoClient_SatisfiesRepoService documents the compile-time assertion
-// that RepoClient implements the RepoService interface.
-func TestRepoClient_SatisfiesRepoService(t *testing.T) {
-	// mirrors the compile-time assertion in service.go:
-	//   var _ RepoService = (*RepoClient)(nil)
-	var _ RepoService = (*RepoClient)(nil)
-}

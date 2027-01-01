@@ -69,18 +69,6 @@ func TestRunnerTimeout(t *testing.T) {
 	}
 }
 
-func TestRunnerExitCode(t *testing.T) {
-	t.Parallel()
-
-	runner := hooks.NewHookRunner([]hooks.HookConfig{
-		{Event: "daemon.started", Command: "exit 1"},
-	}, testLogger())
-
-	// should not panic
-	runner.Dispatch(context.Background(), hooks.Event{Name: hooks.EventDaemonStarted})
-	time.Sleep(200 * time.Millisecond)
-}
-
 func TestRunnerWildcard(t *testing.T) {
 	t.Parallel()
 

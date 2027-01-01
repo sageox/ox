@@ -3,7 +3,6 @@ package session
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -395,18 +394,13 @@ func TestConvertRawEntriesKeepsWhereEachRecordBegins(t *testing.T) {
 func TestSkippedCredentialCommandsStayBounded(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC)
-	calls := make([]Entry, maxPendingCommandRedactions+1)
-	for i := range calls {
-		calls[i] = Entry{
-			Type: EntryTypeTool, Timestamp: at, ToolName: "Bash", CallID: fmt.Sprintf("toolu_%d", i),
-			ToolInput:   `{"command":"op item get vault-login --fields password --reveal"}`,
-			SourceStart: 240, SourceEnd: 250, // written while paused
-		}
-	}
+	skipped := unansweredCredentialCall(at)
+	skipped.SourceStart, skipped.SourceEnd = 240, 250 // written while paused
 	raw, statePath := writeAppendFixture(t, RecordingState{CommandRedactionVersion: 1, StartOffset: 100, StartOffsetKnown: true, SourceOffset: 100, Lifecycle: twoPauses(0)})
 	w, err := NewRawWriter(raw, "")
 	require.NoError(t, err)
-	_, err = w.AppendRecordingBatch(statePath, calls, 600, TranscriptCheck{})
+	fillPendingCommandCalls(t, statePath)
+	_, err = w.AppendRecordingBatch(statePath, []Entry{skipped}, 600, TranscriptCheck{})
 	require.ErrorContains(t, err, "too many unmatched credential-output calls")
 	require.NoError(t, w.Close())
 }

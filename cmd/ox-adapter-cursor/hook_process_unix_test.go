@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -24,7 +25,7 @@ func TestCursorBridgeCleansDescendantsWhenHookReturns(t *testing.T) {
 	child := filepath.Join(dir, "ox")
 	release, late := filepath.Join(dir, "release"), filepath.Join(dir, "late-write")
 	script := "#!/bin/sh\n(while [ ! -f " + shellQuoteCursorHookArg(release) + " ]; do sleep 0.01; done; printf late > " + shellQuoteCursorHookArg(late) + ") </dev/null >/dev/null 2>&1 &\nprintf '%s' \"$$\"\n"
-	require.NoError(t, os.WriteFile(child, []byte(script), 0o700))
+	require.NoError(t, fakecli.WriteFile(child, []byte(script), 0o700))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	output, err := runCursorOx(ctx, child, dir, "sessionStart", nil)

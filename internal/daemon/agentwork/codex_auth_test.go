@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/require"
 )
 
@@ -34,7 +35,7 @@ func TestCodexAuthenticationStreamsAndExitStatus(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "codex"), []byte("#!/bin/sh\n"+tc.script+"\n"), 0700))
+			require.NoError(t, fakecli.WriteFile(filepath.Join(dir, "codex"), []byte("#!/bin/sh\n"+tc.script+"\n"), 0700))
 			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("OPENAI_API_KEY", "")
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -52,7 +53,7 @@ func TestCodexAuthenticationTimeoutIsNotAuthenticated(t *testing.T) {
 		t.Skip("short: waits for subprocess probe timeout")
 	}
 	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "codex"), []byte("#!/bin/sh\nprintf 'Logged in using ChatGPT\\n'\nexec sleep 30\n"), 0700))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(dir, "codex"), []byte("#!/bin/sh\nprintf 'Logged in using ChatGPT\\n'\nexec sleep 30\n"), 0700))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("OPENAI_API_KEY", "")
 	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)

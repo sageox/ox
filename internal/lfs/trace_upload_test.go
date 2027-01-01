@@ -432,7 +432,8 @@ func TestReconcile_RestoresMaterializedTraceFromRecoveryCache(t *testing.T) {
 			}
 			meta := NewSessionMeta(sessionName, "tester", "agent", "claude", time.Now().UTC()).WithFiles(metaFiles).Build()
 			require.NoError(t, WriteSessionMeta(sessionDir, meta))
-			git(t, ledger, "add", "sessions/"+sessionName)
+			// -f: a developer's own ~/.config/git/ignore may list *.jsonl
+			git(t, ledger, "add", "-f", "sessions/"+sessionName)
 			git(t, ledger, "commit", "-m", "session with trace pointers")
 
 			client, uploaded := recoveryLFSServer(t, missing, 0)

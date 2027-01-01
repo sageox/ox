@@ -12,7 +12,7 @@ paths:
 
 | Tier | Command | When |
 |------|---------|------|
-| Fast (<500ms) | `make test` | Every commit. Target: <30s |
+| Fast (<500ms) | `make test` | Every commit. Target: under 60s on an idle 18-core machine, less when Go's cache holds the unchanged packages |
 | Full (expensive) | `make test-all` | Before PRs. Includes git clone, SQLite concurrent, LFS pointer verification |
 | Slow (real binary) | `make test-slow` | Build tag: `slow`. No agent needed |
 | Acceptance (compiled binary) | `make test-acceptance` | Deterministic PR/release gate |
@@ -33,6 +33,21 @@ if testing.Short() {
     t.Skip("short: <reason — git clone, polling timeout, etc.>")
 }
 ```
+
+## Keeping the Suite Fast
+
+`make test` and `make test-all` run through `scripts/test_pool.py`. It cuts the packages with long serial tests (`cmd/ox`, `internal/daemon`, ...) into short slices, runs each slice as its own process on any free core, and gives the rest to `go test`. Every test still runs once, and a slice that exits before all its tests report fails.
+
+| Do | Instead of | Why |
+|---|---|---|
+| `t.Parallel()` when the test sets no env var, working directory or global | leaving it serial | A slice waits on its slowest serial chain |
+| `testutil/fakecli.WriteFile` for a fake binary | `os.WriteFile(..., 0o755)` | macOS malware-scans each new executable, 200 ms at a time for the whole machine |
+| `testguard.ShortTempDir(t)` for a socket or runtime directory | `/tmp` | Processes running side by side share `/tmp`, and its daemon socket |
+| A hook, channel or poll on the condition | `time.Sleep` | Sleeps are slow when idle and flaky when busy |
+| Seeding state just under a limit | Looping thousands of calls up to it | Same boundary, a fraction of the work |
+| The best of several timings | The worst | A real slowdown is slow every time; a busy machine only sometimes |
+
+`OX_TEST_POOL_STATS=1` prints the plan. `OX_TEST_WORKERS=N` limits the load on a shared machine (`make test-calm` does too).
 
 ## Core Principles
 

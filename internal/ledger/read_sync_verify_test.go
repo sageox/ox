@@ -15,6 +15,7 @@ import (
 
 	"github.com/sageox/ox/internal/gitserver"
 	"github.com/sageox/ox/internal/lfs"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -135,7 +136,7 @@ func TestReadSyncGitProcessesDoNotGrowWithHydratedFiles(t *testing.T) {
 	fixtureGit, err := exec.LookPath("git")
 	require.NoError(t, err)
 	bin, log := t.TempDir(), filepath.Join(t.TempDir(), "spawns")
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\necho >> '"+log+"'\nexec '"+fixtureGit+"' \"$@\"\n"), 0700))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\necho >> '"+log+"'\nexec '"+fixtureGit+"' \"$@\"\n"), 0700))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	// warmSpawns hydrates objects [from, to), then counts the Git processes a
@@ -238,7 +239,7 @@ func TestReadBlobsFailWhenGitDoesNotAnswerInFull(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bin := t.TempDir()
-			require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\n"+tc.answer+"\n"), 0700))
+			require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\n"+tc.answer+"\n"), 0700))
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			// Without a .git directory the transport inspects no config, so the
 			// script stands in for cat-file alone.
