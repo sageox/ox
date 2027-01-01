@@ -74,3 +74,15 @@ func IsValidSessionID(id string) bool {
 func Prefix() string {
 	return sessionIDPrefix
 }
+
+// UniqueFolderName adds sessionID to a minute-granular session folder name,
+// <minute>-<user>-<agent>, giving <minute>-<user>--<session ID>-<agent>. The
+// result depends only on its inputs, so every retry and every clone picks the
+// same one. It returns "" when the ID is invalid or the name already has one.
+func UniqueFolderName(name, sessionID string) string {
+	dash := strings.LastIndex(name, "-")
+	if dash <= 0 || !IsValidSessionID(sessionID) || strings.ContainsAny(name, `/\`) || strings.Contains(name, "--"+sessionIDPrefix) {
+		return ""
+	}
+	return name[:dash] + "--" + sessionID + name[dash:]
+}
