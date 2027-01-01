@@ -2,6 +2,7 @@ package gitutil
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -1035,9 +1036,12 @@ func setAsideCopy(t *testing.T, repo, rel string) string {
 	dirs, err := ListSetAside(repo)
 	require.NoError(t, err)
 	for _, dir := range dirs {
-		if data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel))); err == nil {
-			return string(data)
+		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
 		}
+		require.NoError(t, err)
+		return string(data)
 	}
 	return ""
 }

@@ -36,13 +36,15 @@ func mergeSessionMeta(base, upstream, local []byte) (merged []byte, clean bool, 
 		}
 	}
 	out, conflicts := mergeObjects(fields[0], fields[1], fields[2], func(key string) bool { return key == "files" })
-	if left, ok := counterValue(fields[1]["summary_attempts"]); ok && conflicts["summary_attempts"] {
-		if right, ok := counterValue(fields[2]["summary_attempts"]); ok {
-			if right > left {
-				out["summary_attempts"] = fields[2]["summary_attempts"]
-			}
-			delete(conflicts, "summary_attempts")
+	left, leftOK := counterValue(fields[1]["summary_attempts"])
+	right, rightOK := counterValue(fields[2]["summary_attempts"])
+	countersClash := conflicts["summary_attempts"] && leftOK && rightOK
+	// a finished attempt brings its own counter, so the larger one loses to it
+	if countersClash && !summaryFinished(fields[0], fields[1]) && !summaryFinished(fields[0], fields[2]) {
+		if right > left {
+			out["summary_attempts"] = fields[2]["summary_attempts"]
 		}
+		delete(conflicts, "summary_attempts")
 	}
 	for _, key := range sessionSummaryState {
 		if !conflicts[key] {
@@ -60,6 +62,9 @@ func mergeSessionMeta(base, upstream, local []byte) (merged []byte, clean bool, 
 			}
 		}
 		break
+	}
+	if countersClash {
+		delete(conflicts, "summary_attempts") // a retry count alone is not worth keeping aside
 	}
 	merged, err = json.MarshalIndent(out, "", "  ")
 	if err != nil {

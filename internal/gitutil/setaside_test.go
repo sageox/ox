@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -38,6 +39,16 @@ func TestSetAside(t *testing.T) {
 	assert.Empty(t, dirs)
 }
 
+// symlinkOrSkip skips where creating a symlink needs privileges (Windows).
+func symlinkOrSkip(t *testing.T, target, link string) {
+	t.Helper()
+	err := os.Symlink(target, link)
+	if err != nil && runtime.GOOS == "windows" {
+		t.Skipf("windows: cannot create a symlink here: %v", err)
+	}
+	require.NoError(t, err)
+}
+
 // A teammate can commit symlinks, so a repair must not write through one.
 func TestSetAside_RefusesSymlinkedFolder(t *testing.T) {
 	t.Parallel()
@@ -54,7 +65,7 @@ func TestSetAside_RefusesSymlinkedFolder(t *testing.T) {
 			at := filepath.Join(repo, filepath.FromSlash(link))
 			require.NoError(t, os.RemoveAll(at))
 			require.NoError(t, os.MkdirAll(filepath.Dir(at), 0o755))
-			require.NoError(t, os.Symlink(target, at))
+			symlinkOrSkip(t, target, at)
 
 			_, err := setAside(repo, "conflict", []setAsideFile{{path: "a.txt", data: []byte("1")}})
 			require.Error(t, err)

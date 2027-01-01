@@ -464,9 +464,11 @@ func rewriteUploadedSession(sessionDir, cacheDir string, meta *lfs.SessionMeta) 
 	if err := os.MkdirAll(sessionDir, 0o755); err != nil {
 		return err
 	}
+	files := meta.Files
 	if err := lfs.MutateSessionMeta(context.Background(), sessionDir, func(current *lfs.SessionMeta) (*lfs.SessionMeta, error) {
 		if current != nil && !current.IsDraft() {
-			return nil, nil // still the finished metadata; keep later additions
+			files = current.Files // the pointers must match the metadata that stays
+			return nil, nil       // still the finished metadata; keep later additions
 		}
 		return meta, nil
 	}); err != nil {
@@ -480,7 +482,7 @@ func rewriteUploadedSession(sessionDir, cacheDir string, meta *lfs.SessionMeta) 
 			return err
 		}
 	}
-	_, err := lfs.WritePointerFiles(sessionDir, lfs.AssertUploadedManifest(meta.Files))
+	_, err := lfs.WritePointerFiles(sessionDir, lfs.AssertUploadedManifest(files))
 	return err
 }
 

@@ -224,6 +224,8 @@ func (r *Resolver) continueRebase(ctx context.Context, repoPath string) (bool, e
 		"-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "rebase", "--continue")
 	cmd.Dir = repoPath
 	cmd.Env = append(cmd.Environ(), "GIT_EDITOR=true", "LC_ALL=C", "LANG=C")
+	// a rebase that ends here applies its autostash now, or parks it
+	defer gitutil.WatchAutostash(ctx, repoPath, r.logger)()
 	out, err := cmd.CombinedOutput()
 
 	if !gitutil.IsRebaseInProgress(repoPath) {

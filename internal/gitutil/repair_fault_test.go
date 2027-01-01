@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -47,6 +48,9 @@ exec %[3]q "$@"
 // For each broken state, each git command of the repair is made to fail once.
 // The local bytes must survive that, and a second, undisturbed run must recover.
 func TestRepairs_SurviveAFailureAtEveryGitCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("windows: the injected git is a POSIX shell script")
+	}
 	if testing.Short() {
 		t.Skip("short: one real clone per injected failure")
 	}
@@ -153,6 +157,8 @@ func TestRepairs_SurviveAFailureAtEveryGitCommand(t *testing.T) {
 			gitInRepo(t, repo, "checkout", "-q", lost)
 		}, want: onMain},
 		{name: "parked changes, newer copy in the way", run: repair, keep: "LOCAL", setup: func(t *testing.T, repo string) {
+			addCommit(t, repo, "edited.txt", "base\n", "base")
+			writeGitutilFixture(t, repo, "edited.txt", "my edit\n")
 			writeGitutilFixture(t, repo, "one.txt", "old\n")
 			writeGitutilFixture(t, repo, "two.txt", "LOCAL\n")
 			gitInRepo(t, repo, "add", ".")
@@ -162,6 +168,8 @@ func TestRepairs_SurviveAFailureAtEveryGitCommand(t *testing.T) {
 		}, want: func(t *testing.T, repo string) {
 			assert.Equal(t, "LOCAL\n", string(mustRead(t, filepath.Join(repo, "two.txt"))))
 			assert.Equal(t, "newer\n", string(mustRead(t, filepath.Join(repo, "one.txt"))))
+			assert.Equal(t, "my edit\n", string(mustRead(t, filepath.Join(repo, "edited.txt"))), "one blocked file must not hold back the others")
+			assert.NotEmpty(t, gitInRepo(t, repo, "stash", "list"), "the old one.txt is only there")
 		}},
 		{name: "parked changes", run: repair, keep: "LOCAL", setup: func(t *testing.T, repo string) {
 			writeGitutilFixture(t, repo, "two.txt", "LOCAL\n")
@@ -464,7 +472,7 @@ func TestResolveAutostashConflicts_SymlinkedClone(t *testing.T) {
 	t.Parallel()
 	real := newManagedClone(t)
 	repo := filepath.Join(t.TempDir(), "linked")
-	require.NoError(t, os.Symlink(real, repo))
+	symlinkOrSkip(t, real, repo)
 	addCommit(t, repo, "n.txt", "base\n", "base")
 	writeGitutilFixture(t, repo, "n.txt", "LOCAL\n")
 	gitInRepo(t, repo, "stash", "push", "-q", "-m", "autostash")
@@ -477,4 +485,90 @@ func TestResolveAutostashConflicts_SymlinkedClone(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "upstream\n", string(mustRead(t, filepath.Join(repo, "n.txt"))))
 	assert.Equal(t, "LOCAL\n", setAsideCopy(t, repo, "n.txt"))
+}
+
+// stoppedRebase returns a clone stopped on a conflict in n.txt, with a dirty
+// tracked file the rebase autostashed.
+func stoppedRebase(t *testing.T) string {
+	t.Helper()
+	repo := newManagedClone(t)
+	addCommit(t, repo, "n.txt", "base\n", "base")
+	addCommit(t, repo, "dirty.txt", "base\n", "base")
+	gitInRepo(t, repo, "checkout", "-q", "-b", "up")
+	addCommit(t, repo, "n.txt", "upstream\n", "upstream")
+	gitInRepo(t, repo, "checkout", "-q", "main")
+	addCommit(t, repo, "n.txt", "LOCAL\n", "local")
+	writeGitutilFixture(t, repo, "dirty.txt", "UNCOMMITTED\n")
+	_, err := RunGit(context.Background(), repo, "rebase", "-q", "--autostash", "up")
+	require.Error(t, err)
+	require.True(t, IsRebaseInProgress(repo))
+	return repo
+}
+
+// Git applies a rebase's autostash when the rebase ends, which for a conflict is
+// long after the pull returned. Failure prevented: changes parked at that point
+// stay in the stash list and nothing ever puts them back.
+func TestRebaseEnd_PutsBackAnAutostashGitParked(t *testing.T) {
+	t.Parallel()
+	for name, end := range map[string]func(repo string) error{
+		"settled": func(repo string) error {
+			return ResolveRebaseSettingAside(context.Background(), repo, nil, nil, 0)
+		},
+		"aborted": func(repo string) error {
+			return AuditAndAbort(context.Background(), repo, AuditOpRebase, "test", slog.New(slog.DiscardHandler))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			repo := stoppedRebase(t)
+			// git refuses the autostash over an untracked file it also holds
+			stash := strings.TrimSpace(string(mustRead(t, filepath.Join(repo, ".git", "rebase-merge", "autostash"))))
+			tree := gitInRepo(t, repo, "rev-parse", stash+"^{tree}")
+			blob := gitInRepo(t, repo, "rev-parse", stash+":dirty.txt")
+			index := filepath.Join(t.TempDir(), "index")
+			plumb := func(args ...string) string {
+				cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+				cmd.Env = append(os.Environ(), "GIT_INDEX_FILE="+index) // safe: git subprocess in temp dir, not ox CLI
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, string(out))
+				return strings.TrimSpace(string(out))
+			}
+			plumb("read-tree", tree)
+			plumb("update-index", "--add", "--cacheinfo", "100644,"+blob+",added.txt")
+			blocked := plumb("commit-tree", plumb("write-tree"), "-p", stash+"^1", "-p", stash+"^2", "-m", "autostash")
+			writeGitutilFixture(t, repo, ".git/rebase-merge/autostash", blocked+"\n")
+			writeGitutilFixture(t, repo, "added.txt", "newer\n")
+
+			require.NoError(t, end(repo))
+
+			require.False(t, IsRebaseInProgress(repo))
+			require.NotEmpty(t, gitInRepo(t, repo, "stash", "list"), "fixture: git must have parked the autostash")
+			assert.Equal(t, "UNCOMMITTED\n", string(mustRead(t, filepath.Join(repo, "dirty.txt"))))
+			assert.Equal(t, "newer\n", string(mustRead(t, filepath.Join(repo, "added.txt"))))
+		})
+	}
+}
+
+// Failure prevented: an edit made while the rebase was stopped is overwritten
+// along with git's conflict markers.
+func TestResolveRebaseSettingAside_KeepsAnEditMadeMeanwhile(t *testing.T) {
+	t.Parallel()
+	for _, edited := range []bool{false, true} {
+		t.Run(fmt.Sprintf("edited=%v", edited), func(t *testing.T) {
+			t.Parallel()
+			repo := stoppedRebase(t)
+			if edited {
+				writeGitutilFixture(t, repo, "n.txt", "HAND EDIT\n")
+				later := time.Now().Add(time.Minute)
+				require.NoError(t, os.Chtimes(filepath.Join(repo, "n.txt"), later, later))
+			}
+			require.NoError(t, ResolveRebaseSettingAside(context.Background(), repo, nil, nil, 0))
+			assert.Equal(t, "LOCAL\n", setAsideCopy(t, repo, "n.txt"))
+			want := ""
+			if edited {
+				want = "HAND EDIT\n"
+			}
+			assert.Equal(t, want, setAsideCopy(t, repo, "n.txt.edited"))
+		})
+	}
 }

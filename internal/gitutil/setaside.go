@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/sageox/ox/internal/fileutil"
 )
 
 // SetAsideDir, relative to a managed clone's root, holds local file versions ox
@@ -185,26 +187,33 @@ func SetAsideUntrackedInTheWay(ctx context.Context, repoPath, upstream string, l
 	return func() {
 		for path, local := range metas {
 			full := filepath.Join(repoPath, filepath.FromSlash(path))
-			incoming, readErr := os.ReadFile(full)
-			if readErr != nil {
-				// the pull did not land; put the live file back where its writer expects it
-				if os.IsNotExist(readErr) {
-					_ = os.MkdirAll(filepath.Dir(full), 0o755)
-					if writeErr := os.WriteFile(full, local, 0o644); writeErr != nil {
-						logger.Warn("could not put session metadata back", "path", path, "kept_in", dir, "error", writeErr)
-					}
-				}
-				continue
-			}
-			merged, _, mergeErr := mergeSessionMeta([]byte("{}"), incoming, local)
-			if mergeErr != nil || bytes.Equal(merged, incoming) {
-				continue
-			}
-			if writeErr := os.WriteFile(full, merged, 0o644); writeErr != nil {
-				logger.Warn("could not merge session metadata back", "path", path, "kept_in", dir, "error", writeErr)
+			// the lock every other writer of meta.json takes; the repo lock does
+			// not keep a title update out
+			if err := fileutil.WithFileLock(context.WithoutCancel(ctx), full, func() error { return restoreSessionMeta(full, local) }); err != nil {
+				logger.Warn("could not put session metadata back", "path", path, "kept_in", dir, "error", err)
 			}
 		}
 	}, nil
+}
+
+// restoreSessionMeta merges local, set aside before a pull, into what the pull
+// wrote at full. If the pull wrote nothing, local goes back as it was.
+func restoreSessionMeta(full string, local []byte) error {
+	incoming, err := os.ReadFile(full)
+	if errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(full, local, 0o644)
+	}
+	if err != nil {
+		return err
+	}
+	merged, _, err := mergeSessionMeta([]byte("{}"), incoming, local)
+	if err != nil || bytes.Equal(merged, incoming) {
+		return err
+	}
+	return os.WriteFile(full, merged, 0o644)
 }
 
 // occupiedPath returns the repo-relative path of whatever already stands where

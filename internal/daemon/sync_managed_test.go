@@ -612,7 +612,11 @@ exec "$OX_TEST_REAL_GIT" "$@"
 			assert.Empty(t, conflicts)
 			kept, err := gitutil.ListSetAside(local)
 			require.NoError(t, err)
-			assert.Equal(t, tc.differs, len(kept) == 1, "kept aside: %v", kept)
+			wantKept := 0
+			if tc.differs {
+				wantKept = 1
+			}
+			assert.Len(t, kept, wantKept)
 			meta, err := os.ReadFile(filepath.Join(local, rel))
 			require.NoError(t, err)
 			assert.JSONEq(t, strings.Replace(localMeta, tc.localTitle, "Recovered", 1), string(meta))

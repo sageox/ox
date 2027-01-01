@@ -52,6 +52,7 @@ func AuditAndAbort(ctx context.Context, repoPath string, op AuditableOp, reason 
 	// stash list, and git says nothing the daemon would log
 	stashes := WatchStashes(ctx, repoPath)
 	defer stashes.Report(ctx, string(op)+"_abort", logger)
+	defer WatchAutostash(ctx, repoPath, logger)()
 
 	logger.Info("git_abort_pre",
 		"op", string(op)+"_abort_pre",

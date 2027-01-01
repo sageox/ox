@@ -683,7 +683,14 @@ func TestFixLedgerBranchBehind_AutostashConflicts(t *testing.T) {
 			assert.JSONEq(t, mergedMeta, string(data))
 			kept, err := gitutil.ListSetAside(repo)
 			require.NoError(t, err)
-			assert.Equal(t, tc.differs, len(kept) == 1, "kept aside: %v", kept)
+			if !tc.differs {
+				assert.Empty(t, kept)
+				return
+			}
+			require.Len(t, kept, 1)
+			data, err = os.ReadFile(filepath.Join(kept[0], rel))
+			require.NoError(t, err)
+			assert.JSONEq(t, localMeta, string(data), "the local version is what must be kept")
 		})
 	}
 }

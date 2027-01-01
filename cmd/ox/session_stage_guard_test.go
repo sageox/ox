@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sageox/ox/internal/lfs"
+	"github.com/sageox/ox/internal/session"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -119,6 +120,9 @@ func TestFixSessionUncommitted_GuardsHydratedArtifacts(t *testing.T) {
 	writeSessionFixture(t, filepath.Join(ledger, "sessions"), "2026-10-06T11-00-ryan-OxRRRR", ownContent, &own)
 	writeSessionFixture(t, filepath.Join(ledger, "sessions"), "2026-10-06T12-00-cy-OxUUUU", unknownContent2, nil)
 	proveAllLedgerPointers(t) // this test is about the stage guard, not the upload proof
+	stale := "sessions/2026-10-06T11-00-ryan-OxRRRR/" + session.StaleRawName("raw.jsonl", own.OID)
+	require.NoError(t, os.WriteFile(filepath.Join(ledger, filepath.FromSlash(stale)), []byte("before redaction"), 0o600))
+	mustRunGit(t, ledger, "add", "-f", stale)
 
 	result := fixSessionUncommitted(ledger, 4)
 
@@ -127,4 +131,5 @@ func TestFixSessionUncommitted_GuardsHydratedArtifacts(t *testing.T) {
 	tracked, _ := runIsolatedGit(t, ledger, "ls-tree", "-r", "--name-only", "HEAD")
 	assert.NotContains(t, tracked, "OxUUUU/raw.jsonl")
 	assert.Contains(t, tracked, "OxUUUU/meta.json")
+	assert.NotContains(t, tracked, stale, "a set-aside transcript must stay on this machine even when staged")
 }

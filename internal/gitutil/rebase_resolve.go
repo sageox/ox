@@ -115,6 +115,9 @@ func RebaseOrigHead(repoPath string) string {
 // resolveRebase loops over the steps. A non-nil settle sets aside what nothing
 // else resolves, if the commit is at least that old; nil refuses it.
 func resolveRebase(ctx context.Context, repoPath string, safePrefixes, denyPrefixes []string, settle *time.Duration) error {
+	// the pull's own watch ended when it stopped on the conflict, and git applies
+	// the autostash only when the rebase finishes
+	defer WatchAutostash(ctx, repoPath, slog.Default())()
 	// Resolve every conflicting commit in the replay range, not just the first.
 	//
 	// `git rebase --continue` exits NON-ZERO when it commits the current step and
@@ -365,8 +368,9 @@ func resolveOneRebaseStep(ctx context.Context, repoPath string, safePrefixes, de
 }
 
 // settleRebaseConflicts takes upstream's version of paths and keeps the replayed
-// commit's version in SetAsideDir. The worktree files are git's own conflict
-// output, written moments ago by this rebase, so they hold nothing else.
+// commit's version in SetAsideDir. The worktree files are normally git's own
+// conflict output, which holds nothing else; one edited since is kept as well,
+// as <path>.edited.
 func settleRebaseConflicts(ctx context.Context, repoPath string, paths []string, stages map[string]map[int]bool) error {
 	var keep []setAsideFile
 	var repairs []conflictRepair
@@ -398,6 +402,9 @@ func settleRebaseConflicts(ctx context.Context, repoPath string, paths []string,
 			if r.found, err = os.ReadFile(full); err != nil {
 				return err
 			}
+			if editedSinceRebaseStopped(repoPath, info.ModTime()) {
+				keep = append(keep, setAsideFile{path: path + ".edited", data: r.found})
+			}
 		}
 		repairs = append(repairs, r)
 	}
@@ -414,6 +421,15 @@ func settleRebaseConflicts(ctx context.Context, repoPath string, paths []string,
 		}
 	}
 	return nil
+}
+
+// editedSinceRebaseStopped reports whether modified is later than the moment git
+// stopped: it writes the conflicted files first and stopped-sha after them.
+// Without that file it cannot tell, and says yes: a spare copy costs nothing.
+func editedSinceRebaseStopped(repoPath string, modified time.Time) bool {
+	dir, _ := rebaseStateDir(repoPath)
+	info, err := os.Stat(filepath.Join(dir, "stopped-sha"))
+	return err != nil || modified.After(info.ModTime())
 }
 
 // advanceNonConflictRebaseStep moves a rebase past a step that halted with

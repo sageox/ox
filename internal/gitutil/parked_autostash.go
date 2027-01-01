@@ -122,47 +122,71 @@ func restoreParkedAutostash(ctx context.Context, repoPath, sha string, logger *s
 	if err != nil {
 		return false, err
 	}
+	var left []string
 	if !conflicted {
-		// A newer copy of one file blocks the whole entry. Put back the new
-		// files that are missing; the entry itself stays in the stash list.
-		if err := restoreMissingAdditions(ctx, repoPath, sha); err != nil {
+		// A newer copy of one file blocks the whole entry. Put back every file
+		// that can be; the entry itself stays in the stash list.
+		if left, err = restoreUnblocked(ctx, repoPath, sha); err != nil {
 			return false, errors.Join(applyErr, err)
 		}
 	}
-	logger.Warn("put back parked local changes; the original stays in the stash list", "repo", repoPath, "stash", sha, "conflicted", conflicted)
+	// No retry for what is left: it would bring back files deleted since. The
+	// doctor check for stranded stashes keeps pointing at the entry.
+	if len(left) > 0 {
+		logger.Warn("some parked local changes could not be put back and remain only in the stash list", "repo", repoPath, "stash", sha, "files", strings.Join(left, ","))
+	} else {
+		logger.Warn("put back parked local changes; the original stays in the stash list", "repo", repoPath, "stash", sha, "conflicted", conflicted)
+	}
 	return true, os.Remove(pending)
 }
 
-// restoreMissingAdditions writes the files sha added that the worktree lacks.
-func restoreMissingAdditions(ctx context.Context, repoPath, sha string) error {
-	out, err := cleanGitOutput(ctx, repoPath, "diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", sha+"^1", sha)
+// restoreUnblocked writes the files sha added that the worktree lacks, and the
+// edits of tracked files that nothing has touched since. It returns the paths it
+// had to leave.
+func restoreUnblocked(ctx context.Context, repoPath, sha string) (left []string, err error) {
+	out, err := cleanGitOutput(ctx, repoPath, "diff", "--name-status", "--no-renames", "-z", sha+"^1", sha)
 	if err != nil {
-		return fmt.Errorf("list parked files: %w", err)
+		return nil, fmt.Errorf("list parked files: %w", err)
 	}
-	for _, path := range strings.Split(strings.TrimRight(string(out), "\x00"), "\x00") {
-		if path == "" {
-			continue
-		}
+	fields := splitNUL(out)
+	for i := 0; i+1 < len(fields); i += 2 {
+		status, path := fields[i], fields[i+1]
 		full := filepath.Join(repoPath, filepath.FromSlash(path))
-		if _, err := os.Lstat(full); !errors.Is(err, os.ErrNotExist) {
+		var free bool
+		switch status {
+		case "A":
+			_, statErr := os.Lstat(full)
+			free = errors.Is(statErr, os.ErrNotExist)
+		case "M":
+			// worktree and HEAD both still hold what the edit was made to
+			_, diffErr := RunGit(ctx, repoPath, "--literal-pathspecs", "diff", "--quiet", sha+"^1", "--", path)
+			if diffErr != nil && !gitSaysNo(diffErr) {
+				return nil, diffErr
+			}
+			free = diffErr == nil
+		}
+		if !free {
+			left = append(left, path)
 			continue
 		}
 		if err := refuseSymlinks(repoPath, full); err != nil {
-			return err
+			return nil, err
 		}
 		data, err := cleanGitOutput(ctx, repoPath, "cat-file", "blob", sha+":"+path)
 		if err != nil {
-			return fmt.Errorf("read parked %s: %w", path, err)
+			return nil, fmt.Errorf("read parked %s: %w", path, err)
 		}
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			return err
+			return nil, err
 		}
 		if err := fileutil.AtomicWriteBytes(full, data, 0o644); err != nil {
-			return err
+			return nil, err
 		}
-		if _, err := RunGit(ctx, repoPath, "--literal-pathspecs", "add", "--sparse", "--force", "--", path); err != nil {
-			return err
+		if status == "A" {
+			if _, err := RunGit(ctx, repoPath, "--literal-pathspecs", "add", "--sparse", "--force", "--", path); err != nil {
+				return nil, err
+			}
 		}
 	}
-	return nil
+	return left, nil
 }

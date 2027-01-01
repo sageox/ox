@@ -94,7 +94,7 @@ func fixSessionUncommitted(ledgerPath string, count int) checkResult {
 			return nil
 		}
 		var commitErr error
-		report, commitErr = commitDoctorLedger(ctx, ledgerPath, "recover uncommitted sessions", "sessions/")
+		report, commitErr = commitDoctorLedger(ctx, ledgerPath, "recover uncommitted sessions", "sessions/", excludeStaleRawPathspec)
 		return commitErr
 	})
 	if gitutil.IsRepoLockBusy(err) {

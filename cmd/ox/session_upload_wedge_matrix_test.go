@@ -592,3 +592,24 @@ func TestSessionWriters_LeaveNothingStaged(t *testing.T) {
 		})
 	}
 }
+
+// Failure prevented: a retried commit pairing newer metadata, kept from a
+// concurrent writer, with pointers to the older files.
+func TestRewriteUploadedSession_PointersMatchTheKeptMetadata(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "sessions", "s1")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	older, newer := lfs.NewFileRef([]byte("older")), lfs.NewFileRef([]byte("newer"))
+	build := func(ref lfs.FileRef) *lfs.SessionMeta {
+		meta := lfs.NewSessionMeta("s1", "testuser", "OxTest", "claude-code", time.Now()).Build()
+		meta.Files = map[string]lfs.FileRef{"raw.jsonl": ref}
+		return meta
+	}
+	require.NoError(t, lfs.WriteSessionMetaOnly(dir, build(newer)))
+
+	require.NoError(t, rewriteUploadedSession(dir, "", build(older)))
+
+	pointer, err := os.ReadFile(filepath.Join(dir, "raw.jsonl"))
+	require.NoError(t, err)
+	assert.Equal(t, lfs.FormatPointer(newer.OID, newer.Size), string(pointer))
+}

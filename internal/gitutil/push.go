@@ -484,10 +484,12 @@ func PushWithRetry(ctx context.Context, repoPath string, opts PushOpts) error {
 				if setAsideErr != nil {
 					log.Warn("could not check for untracked files in the way", "repo", repoPath, "error", setAsideErr)
 				}
+				// once the rebase is over: it cannot continue past a conflict
+				// while a tracked file has unstaged changes
+				defer restoreUntracked()
 				putBackAutostash := WatchAutostash(pullCtx, repoPath, log)
 				pullOut, pullErr := RunGit(pullCtx, repoPath, append(RenameDetectionFlags(pullCtx), "rebase", "--autostash", "--fork-point", "--quiet", target)...)
 				putBackAutostash()
-				restoreUntracked()
 				timedOut := PullTimedOut(pullCtx, pullErr)
 				pullCancel()
 				if timedOut {

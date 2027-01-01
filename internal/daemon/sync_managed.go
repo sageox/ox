@@ -1018,6 +1018,9 @@ func (s *SyncScheduler) fetchAndPullLocked(ctx context.Context, opts ManagedRepo
 			// the pull itself reports whether anything is really in the way
 			logger.Warn("could not check for untracked files in the way", "repo", repoName, "error", setAsideErr)
 		}
+		// on return, not right after the pull: git refuses to continue a rebase
+		// stopped on a conflict while a tracked file has unstaged changes
+		defer restoreUntracked()
 
 		// --- Pull ---
 		_, pullSpan := perf.Start(ctx, "git_pull_rebase")
@@ -1042,7 +1045,6 @@ func (s *SyncScheduler) fetchAndPullLocked(ctx context.Context, opts ManagedRepo
 		}
 		pullSpan.End()
 		putBackAutostash()
-		restoreUntracked()
 
 		if pullErr == nil {
 			break

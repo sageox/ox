@@ -403,3 +403,30 @@ func errText(what string, err error) string {
 	}
 	return what + "=" + strings.ReplaceAll(err.Error(), "\n", " | ")
 }
+
+// Failure prevented: a conflict ox can resolve is aborted instead, because
+// putting set-aside session metadata back left the tree dirty mid-rebase.
+func TestPull_ResolvesAConflictWhileMetadataIsSetAside(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: several real clones")
+	}
+	f := newWedgeClone(t)
+	f.write(f.writer, wedgeMineMeta, "{\n  \"session_id\": \"mine\"\n}\n")
+	f.write(f.writer, wedgeOldMeta, "{\n  \"session_id\": \"old\",\n  \"title\": \"theirs\"\n}\n")
+	f.push("teammate")
+	f.commit(wedgeOldMeta, "{\n  \"session_id\": \"old\",\n  \"title\": \"mine\"\n}\n", "local title")
+	f.write(f.local, wedgeMineMeta, "{\n  \"session_id\": \"mine\",\n  \"title\": \"LOCAL-TITLE\"\n}\n")
+
+	s := newTestScheduler(t.TempDir())
+	res := s.pullManagedRepo(context.Background(), ManagedRepoPullOpts{
+		RepoPath: f.local, RepoName: "ledger", ResolveRules: ledger.DefaultResolveRules, Logger: discardLogger(),
+	})
+
+	require.NoError(t, res.Err)
+	assert.Nil(t, res.Issue)
+	assert.True(t, res.AutoResolved, "the conflict must resolve in this pull")
+	assert.False(t, gitutil.IsRebaseInProgress(f.local))
+	data, err := os.ReadFile(filepath.Join(f.local, filepath.FromSlash(wedgeMineMeta)))
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"session_id":"mine","title":"LOCAL-TITLE"}`, string(data), "the local field is merged once the rebase ends")
+}

@@ -101,7 +101,14 @@ func TestTitleRepairConvergesThroughPull(t *testing.T) {
 				require.NoError(t, err)
 				kept, listErr := gitutil.ListSetAside(local)
 				require.NoError(t, listErr)
-				assert.Equal(t, tc.different, len(kept) == 1, "a title the merge left out must be kept: %v", kept)
+				if tc.different {
+					require.Len(t, kept, 1, "a title the merge left out must be kept")
+					saved, err := os.ReadFile(filepath.Join(kept[0], rel))
+					require.NoError(t, err)
+					assert.Contains(t, string(saved), `"Recovered title"`)
+				} else {
+					assert.Empty(t, kept)
+				}
 			} else {
 				require.Empty(t, conflicts, "agreeing repairs must merge without recovery")
 				remote, err := os.ReadFile(filepath.Join(writer, rel))
