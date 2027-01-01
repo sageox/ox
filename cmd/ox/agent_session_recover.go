@@ -761,6 +761,14 @@ func publishCachedRecording(inst *agentinstance.Instance, projectRoot string, st
 					// final ID.
 					sessionID := session.ResolveOrMintSessionID(preservedID, startMinted)
 
+					// before anything is published, as at stop: a push can move
+					// the session to another folder, and only this marker then
+					// gets the local copy retried. The recording stays as it is.
+					if err := session.WriteUploadRetryPending(filepath.Dir(rawPath), sessionID); err != nil {
+						_ = doctor.SetNeedsDoctorAgent(projectRoot)
+						return nil, fmt.Errorf("record pending session upload: %w", err)
+					}
+
 					displayName := identity.AttributionDisplayName(endpoint.GetForProject(projectRoot), config.GetDisplayName())
 					metaBuilder := sessionMetaBase(sessionName, displayName, state.AgentID, state.AdapterName, state.StartedAt, projectRoot, sessionID).
 						EntryCount(entryCount).
@@ -784,12 +792,10 @@ func publishCachedRecording(inst *agentinstance.Instance, projectRoot string, st
 						} else if err := nameTakenDuringPush(ledgerSessionDir, sessionID); err != nil {
 							nameTaken = true
 							slog.Warn("recovered session needs one more retry", "error", err)
-							if err := session.WriteUploadRetryPending(filepath.Dir(rawPath), sessionID); err != nil {
-								slog.Warn("record pending session upload", "session", sessionName, "error", err)
-							}
 							_ = doctor.SetNeedsDoctorAgent(projectRoot)
 						} else {
 							uploaded = true
+							_ = os.Remove(filepath.Join(filepath.Dir(rawPath), session.UploadRetryPendingFile))
 							// same uploaded-notify as the stop path: without it a
 							// registered session recovers into a /c/ page stuck
 							// "in progress" forever. Misses are logged, not

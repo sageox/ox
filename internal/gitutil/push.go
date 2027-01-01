@@ -324,6 +324,9 @@ func PushWithRetry(ctx context.Context, repoPath string, opts PushOpts) error {
 		return err
 	}); err != nil {
 		log.Warn("clone repair before push failed", "repo", repoPath, "error", err)
+		if separationUnfinished(repoPath) {
+			return fmt.Errorf("separate sessions that had one folder name: %w", err)
+		}
 	}
 
 	// pre-flight: check for lock files and broken rebase state

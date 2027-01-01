@@ -2,8 +2,10 @@ package gitutil
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/sageox/ox/internal/sessionid"
@@ -19,6 +21,31 @@ func TestResolveRebase_KeepsBothSessionsOfOneName(t *testing.T) {
 		t.Skip("short: real rebase")
 	}
 	t.Parallel()
+	t.Run("in one go", func(t *testing.T) {
+		t.Parallel()
+		keepsBothSessionsOfOneName(t, func(t *testing.T, repo string) {
+			require.NoError(t, ResolveRebaseAcceptTheirs(context.Background(), repo, []string{"sessions/"}))
+		})
+	})
+	// Failure prevented: a daemon killed right after the last rebase step left a
+	// mixed folder, and the next push published it.
+	t.Run("killed after the last step", func(t *testing.T) {
+		t.Parallel()
+		keepsBothSessionsOfOneName(t, func(t *testing.T, repo string) {
+			for done := false; !done; {
+				var err error
+				done, err = resolveOneRebaseStep(context.Background(), repo, []string{"sessions/"}, nil, nil)
+				require.NoError(t, err)
+			}
+			repaired, err := RepairClone(context.Background(), repo, slog.Default())
+			require.NoError(t, err)
+			assert.Contains(t, repaired, "mixed_sessions")
+		})
+	})
+}
+
+func keepsBothSessionsOfOneName(t *testing.T, resolve func(t *testing.T, repo string)) {
+	t.Helper()
 	const name = "2026-09-01T03-00-testuser-OxAgain"
 	const mine, theirs = "ses_019d0000-0000-7000-8000-000000000007", "ses_019d0000-0000-7000-8000-0000000000ff"
 	const theirMeta = `{"session_name":"` + name + `","session_id":"` + theirs + `","title":"first"}` + "\n"
@@ -36,22 +63,24 @@ func TestResolveRebase_KeepsBothSessionsOfOneName(t *testing.T) {
 	gitInRepo(t, repo, "init", "-q", "-b", "main")
 	gitInRepo(t, repo, "commit", "-q", "--allow-empty", "-m", "base")
 	gitInRepo(t, repo, "checkout", "-q", "-b", "up")
-	commit("theirs", map[string]string{"meta.json": theirMeta, "raw.jsonl": "their transcript\n"})
+	commit("theirs", map[string]string{"meta.json": theirMeta, "raw.jsonl": "their transcript\n", "notes.md": "their notes\n", "same.md": "same in both\n"})
 	gitInRepo(t, repo, "checkout", "-q", "main")
-	commit("mine", map[string]string{"meta.json": myMeta("second"), "raw.jsonl": "my transcript\n", "summary.json": "{}\n", "stub.md": "deleted later\n"})
+	commit("mine", map[string]string{"meta.json": myMeta("second"), "raw.jsonl": "my transcript\n", "summary.json": "{}\n", "stub.md": "deleted later\n", "same.md": "same in both\n"})
 	require.NoError(t, os.Remove(filepath.Join(repo, "sessions", name, "stub.md")))
 	commit("my summary", map[string]string{"meta.json": myMeta("second, summarized")})
 	commit("my page", map[string]string{"session.md": "my page\n"}) // no conflict: theirs has none
 	// an edit git puts back when the rebase ends, just before the last correction
 	writeGitutilFixture(t, repo, "sessions/"+name+"/session.md", "my unsaved page\n")
+	writeGitutilFixture(t, repo, "sessions/"+name+"/same.md", "my unsaved edit\n")
 	writeGitutilFixture(t, repo, "sessions/"+name+"/staged.md", "staged\n")
 	gitInRepo(t, repo, "add", "sessions/"+name+"/staged.md")
 	_, err := RunGit(context.Background(), repo, "rebase", "--autostash", "up")
 	require.Error(t, err)
 	unique := sessionid.UniqueFolderName(name, mine)
 	writeGitutilFixture(t, repo, "sessions/"+unique+"/raw.jsonl", "never committed\n")
+	writeGitutilFixture(t, repo, "sessions/"+name+"/notes.md", "edited while the rebase was stopped\n")
 
-	require.NoError(t, ResolveRebaseAcceptTheirs(context.Background(), repo, []string{"sessions/"}))
+	resolve(t, repo)
 
 	read := func(dir, file string) string {
 		data, err := os.ReadFile(filepath.Join(repo, "sessions", dir, file))
@@ -60,10 +89,13 @@ func TestResolveRebase_KeepsBothSessionsOfOneName(t *testing.T) {
 	}
 	assert.Equal(t, theirMeta, read(name, "meta.json"))
 	assert.Equal(t, "their transcript\n", read(name, "raw.jsonl"))
+	assert.Equal(t, "their notes\n", read(name, "notes.md"))
+	assert.Equal(t, "same in both\n", read(name, "same.md"), "setting an edit aside must not read as a deletion")
+	assert.False(t, separationUnfinished(repo))
 	assert.NoFileExists(t, filepath.Join(repo, "sessions", name, "summary.json"), "my file must not join their session")
 	assert.NoFileExists(t, filepath.Join(repo, "sessions", name, "session.md"), "a later commit must not land in their session")
 	assert.Equal(t, "my page\n", read(unique, "session.md"))
-	for file, want := range map[string]string{"session.md": "my unsaved page\n", "staged.md": "staged\n"} {
+	for file, want := range map[string]string{"session.md": "my unsaved page\n", "staged.md": "staged\n", "same.md": "my unsaved edit\n", "notes.md": "edited while the rebase was stopped\n"} {
 		kept, err := filepath.Glob(filepath.Join(repo, SetAsideDir, "*", "sessions", name, file))
 		require.NoError(t, err)
 		require.Len(t, kept, 1, "the edit is kept")
@@ -134,4 +166,43 @@ func TestResolveRebase_DeletedSessionStaysDeletedWhenItsNameIsTaken(t *testing.T
 	require.NoError(t, err)
 	assert.Equal(t, theirs, string(got))
 	assert.Empty(t, gitInRepo(t, repo, "status", "--porcelain"))
+}
+
+// Failure prevented: the repair failed, was only logged, and the push published
+// a folder with files of two sessions.
+func TestPushWithRetry_WaitsForAnUnfinishedSeparation(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+	gitInRepo(t, repo, "init", "-q", "-b", "main")
+	gitInRepo(t, repo, "commit", "-q", "--allow-empty", "-m", "base")
+	require.NoError(t, os.Mkdir(filepath.Join(repo, ".git", unfinishedSeparationFile), 0o755)) // unreadable
+
+	err := PushWithRetry(context.Background(), repo, PushOpts{Logger: slog.Default()})
+
+	require.ErrorContains(t, err, "separate sessions that had one folder name")
+}
+
+// Failure prevented: a record of a rebase that was aborted, or whose commits git
+// has since dropped, blocked every later push.
+func TestFinishPendingSeparation_DropsARecordThatNoLongerApplies(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+	gitInRepo(t, repo, "init", "-q", "-b", "main")
+	gitInRepo(t, repo, "commit", "-q", "--allow-empty", "-m", "base")
+	head := gitInRepo(t, repo, "rev-parse", "HEAD")
+	gitInRepo(t, repo, "checkout", "-q", "-b", "up")
+	gitInRepo(t, repo, "commit", "-q", "--allow-empty", "-m", "upstream")
+	upstream := gitInRepo(t, repo, "rev-parse", "HEAD")
+	gitInRepo(t, repo, "checkout", "-q", "main")
+	gone := strings.Repeat("ab", 20)
+	for _, record := range []string{head + "\n" + upstream + "\n", gone + "\n" + head + "\n", "\n"} {
+		require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", unfinishedSeparationFile), []byte(record), 0o600))
+
+		changed, err := finishPendingSeparation(context.Background(), repo, filepath.Join(repo, ".git"), slog.Default())
+
+		require.NoError(t, err, "%q", record)
+		assert.False(t, changed)
+		assert.False(t, separationUnfinished(repo))
+		assert.Equal(t, head, gitInRepo(t, repo, "rev-parse", "HEAD"))
+	}
 }

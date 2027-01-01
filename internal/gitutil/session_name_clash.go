@@ -8,8 +8,10 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
+	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/sessionid"
 )
 
@@ -48,6 +50,9 @@ func separateSameNamedSessions(ctx context.Context, repoPath string, conflicted 
 		if unique == "" {
 			continue
 		}
+		if err := recordUnfinishedSeparation(repoPath); err != nil {
+			return nil, err
+		}
 		if err := moveReplayedSession(ctx, repoPath, dir, "sessions/"+unique); err != nil {
 			return nil, fmt.Errorf("separate sessions named %s: %w", dir, err)
 		}
@@ -70,8 +75,10 @@ func moveReplayedSession(ctx context.Context, repoPath, from, to string) error {
 		return err
 	}
 
-	if err := setAsideUncommitted(ctx, repoPath, to); err != nil {
-		return err
+	for _, dir := range []string{from, to} {
+		if err := setAsideUncommitted(ctx, repoPath, dir); err != nil {
+			return err
+		}
 	}
 
 	var index, added, gone strings.Builder
@@ -133,18 +140,28 @@ func treeFiles(ctx context.Context, repoPath, commit, dir string) (map[string]tr
 }
 
 // setAsideUncommitted keeps a copy of anything in dir that git has no copy of,
-// before the move writes over it.
+// before the move writes over it. A file with conflict markers counts only if
+// somebody edited it after git wrote them.
 func setAsideUncommitted(ctx context.Context, repoPath, dir string) error {
 	out, err := cleanGitOutput(ctx, repoPath, "ls-files", "-z", "--others", "--modified", "--", dir+"/")
 	if err != nil {
 		return err
 	}
+	unmerged, err := cleanGitOutput(ctx, repoPath, "diff", "--name-only", "--diff-filter=U", "-z", "--", dir+"/")
+	if err != nil {
+		return err
+	}
+	conflicted := splitNUL(unmerged)
+	paths := splitNUL(out)
+	slices.Sort(paths) // an unmerged path is listed once per side
 	var files []setAsideFile
-	for _, path := range splitNUL(out) {
+	for _, path := range slices.Compact(paths) {
 		full := filepath.Join(repoPath, filepath.FromSlash(path))
-		if _, err := os.Lstat(full); err == nil {
-			files = append(files, setAsideFile{path: path, moveFrom: full})
+		info, err := os.Lstat(full)
+		if err != nil || slices.Contains(conflicted, path) && !editedSinceRebaseStopped(repoPath, info.ModTime()) {
+			continue
 		}
+		files = append(files, setAsideFile{path: path, moveFrom: full})
 	}
 	if len(files) == 0 {
 		return nil
@@ -153,8 +170,84 @@ func setAsideUncommitted(ctx context.Context, repoPath, dir string) error {
 	if err != nil {
 		return err
 	}
+	// Put the committed version of each back: the move may not touch the file, and
+	// a missing one reads as a deletion that the next commit would publish.
+	if out, err = cleanGitOutput(ctx, repoPath, "ls-files", "-z", "--deleted", "--", dir+"/"); err != nil {
+		return err
+	}
+	var missing strings.Builder
+	for _, path := range splitNUL(out) {
+		if !slices.Contains(conflicted, path) {
+			missing.WriteString(path + "\x00")
+		}
+	}
+	if _, err := runPlumbing(ctx, repoPath, []byte(missing.String()), nil, "checkout-index", "-z", "--stdin"); err != nil {
+		return err
+	}
 	slog.WarnContext(ctx, "set aside uncommitted files in the way of a moved session", "repo", repoPath, "session", dir, "files", len(files), "kept_in", kept)
 	return nil
+}
+
+// unfinishedSeparationFile, under .git, holds the local and upstream tips of a
+// rebase that separated sessions, until finishSeparatedSessions is done. It is
+// on disk because git forgets the rebase before that runs: a daemon killed in
+// between would leave a mixed folder for the next push to publish.
+const unfinishedSeparationFile = "ox-unfinished-session-separation"
+
+func recordUnfinishedSeparation(repoPath string) error {
+	local, onto := RebaseOrigHead(repoPath), rebaseStateFile(repoPath, "onto")
+	if !objectID.MatchString(local) || !objectID.MatchString(onto) {
+		return fmt.Errorf("the rebase does not say where it started")
+	}
+	return fileutil.AtomicWriteBytes(filepath.Join(repoPath, ".git", unfinishedSeparationFile), []byte(local+"\n"+onto+"\n"), 0o600)
+}
+
+// separationUnfinished reports whether HEAD may hold a folder with files of two
+// sessions, which must not be published.
+func separationUnfinished(repoPath string) bool {
+	_, err := os.Lstat(filepath.Join(repoPath, ".git", unfinishedSeparationFile))
+	return err == nil
+}
+
+// finishPendingSeparation finishes a separation once its rebase has ended. An
+// aborted rebase left nothing to correct.
+func finishPendingSeparation(ctx context.Context, repoPath, gitDir string, _ *slog.Logger) (bool, error) {
+	pending := filepath.Join(gitDir, unfinishedSeparationFile)
+	data, err := os.ReadFile(pending)
+	if os.IsNotExist(err) || err == nil && IsRebaseInProgress(repoPath) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	local, onto, _ := strings.Cut(strings.TrimSpace(string(data)), "\n")
+	rebased := objectID.MatchString(local) && objectID.MatchString(onto)
+	for _, tip := range []string{local, onto} {
+		if !rebased {
+			break
+		}
+		// git drops an unreferenced tip after weeks; waiting for it would block
+		// every later push
+		if _, err := RunGit(ctx, repoPath, "rev-parse", "-q", "--verify", tip+"^{commit}"); gitSaysNo(err) {
+			rebased = false
+		} else if err != nil {
+			return false, err
+		}
+	}
+	if rebased {
+		// counts what upstream had and HEAD lacks: 0 once the rebase went through
+		missing, err := cleanGitOutput(ctx, repoPath, "rev-list", "--count", "HEAD.."+onto)
+		if err != nil {
+			return false, err
+		}
+		rebased = strings.TrimSpace(string(missing)) == "0"
+	}
+	if rebased {
+		if err := finishSeparatedSessions(ctx, repoPath, local, onto); err != nil {
+			return false, err
+		}
+	}
+	return rebased, os.Remove(pending)
 }
 
 // finishSeparatedSessions corrects what separateSameNamedSessions cannot see. It
@@ -164,12 +257,9 @@ func setAsideUncommitted(ctx context.Context, repoPath, dir string) error {
 // upstream has and the moved one gets what the local branch had. local and onto
 // are the tips the rebase started from.
 func finishSeparatedSessions(ctx context.Context, repoPath, local, onto string) error {
-	if local == "" || onto == "" {
-		return nil
-	}
 	base, err := cleanGitOutput(ctx, repoPath, "merge-base", local, onto)
 	if err != nil {
-		return nil //nolint:nilerr // unrelated histories: nothing to compare with
+		return err
 	}
 	changed := func(tip string) ([]string, error) {
 		out, err := cleanGitOutput(ctx, repoPath, "diff", "--name-only", "--no-renames", "-z", strings.TrimSpace(string(base)), tip, "--", "sessions/")
@@ -193,10 +283,14 @@ func finishSeparatedSessions(ctx context.Context, repoPath, local, onto string) 
 		if !both[path] {
 			continue
 		}
-		// no blob means that side deleted the session
-		localMeta, _ := cleanGitOutput(ctx, repoPath, "cat-file", "blob", local+":"+path)
-		upstreamMeta, _ := cleanGitOutput(ctx, repoPath, "cat-file", "blob", onto+":"+path)
-		localID, upstreamID := sessionIDOf(localMeta), sessionIDOf(upstreamMeta)
+		localID, err := committedSessionID(ctx, repoPath, local, path)
+		if err != nil {
+			return err
+		}
+		upstreamID, err := committedSessionID(ctx, repoPath, onto, path)
+		if err != nil {
+			return err
+		}
 		if localID == "" || upstreamID == "" || localID == upstreamID {
 			continue
 		}
@@ -214,6 +308,21 @@ func finishSeparatedSessions(ctx context.Context, repoPath, local, onto string) 
 		return nil
 	}
 	return commitIndexEdits(ctx, repoPath, index.String(), dirs, "separate sessions that had one folder name")
+}
+
+// committedSessionID returns the ID in the meta.json commit holds at path, or ""
+// if it holds none. A failed read is an error, never an absent session.
+func committedSessionID(ctx context.Context, repoPath, commit, path string) (string, error) {
+	files, err := treeFiles(ctx, repoPath, commit, strings.TrimSuffix(path, "/meta.json"))
+	if err != nil {
+		return "", err
+	}
+	f, ok := files[path]
+	if !ok {
+		return "", nil
+	}
+	meta, err := cleanGitOutput(ctx, repoPath, "cat-file", "blob", f.oid)
+	return sessionIDOf(meta), err
 }
 
 // indexSeparated writes the update-index records that give from upstream's files

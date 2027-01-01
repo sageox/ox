@@ -61,6 +61,7 @@ func TestLeaveTakenName(t *testing.T) {
 		owed      bool
 		arrange   func(t *testing.T, cache string)
 		moves     bool
+		marker    bool // a .needs-summary marker must name the new folder
 		fails     bool
 	}{
 		{name: "owed, and another session has the name", published: theirs, owed: true, moves: true},
@@ -72,7 +73,7 @@ func TestLeaveTakenName(t *testing.T) {
 			require.NoError(t, os.MkdirAll(dir, 0o755))
 			require.NoError(t, lfs.WriteSessionMetaOnly(dir, lfs.NewSessionMeta(unique, "testuser", "OxAgain", "claude-code", time.Unix(0, 0)).SessionID(mine).Build()))
 		}},
-		{name: "its summary marker follows", published: theirs, owed: true, moves: true, arrange: func(t *testing.T, cache string) {
+		{name: "its summary marker follows", published: theirs, owed: true, moves: true, marker: true, arrange: func(t *testing.T, cache string) {
 			require.NoError(t, WriteNeedsSummaryMarker(cache, filepath.Join(cache, rawFilename), "old"))
 		}},
 		{name: "held by the user", published: theirs, owed: true, arrange: func(t *testing.T, cache string) {
@@ -111,7 +112,9 @@ func TestLeaveTakenName(t *testing.T) {
 				if tc.owed {
 					assert.Equal(t, mine, PendingUploadID(got), "the upload stays owed under the new name")
 				}
-				if data, err := os.ReadFile(filepath.Join(got, needsSummaryMarker)); err == nil {
+				if tc.marker {
+					data, err := os.ReadFile(filepath.Join(got, needsSummaryMarker))
+					require.NoError(t, err)
 					assert.NotContains(t, string(data), `"old"`)
 					assert.Contains(t, string(data), filepath.Base(got))
 				}
