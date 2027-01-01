@@ -245,15 +245,14 @@ func gitUnrestorable(path string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("git status: %w", err)
 	}
-	// --branches, not HEAD: an empty repo has no HEAD commit, and a branch ref
-	// is what a rebase or reset leaves the unpushed work on. --tags too: a
-	// commit a reset left reachable only from a local tag is just as unpushed.
-	unpushed, err := backupGit(path, "rev-list", "--branches", "--tags", "--not", "--remotes")
+	// --all: every ref, and a detached HEAD, where an unfinished rebase keeps
+	// its commits. Stashes are counted below.
+	unpushed, err := backupGit(path, "rev-list", "--exclude=refs/stash", "--all", "--not", "--remotes")
 	if err != nil {
 		return reasons, fmt.Errorf("list commits no remote holds: %w", err)
 	}
 	if len(unpushed) > 0 {
-		reasons = append(reasons, fmt.Sprintf("%d commit(s) on local branches or tags that no remote holds", len(unpushed)))
+		reasons = append(reasons, fmt.Sprintf("%d commit(s) that no remote holds", len(unpushed)))
 	}
 	stashes, err := backupGit(path, "stash", "list")
 	if err != nil {
@@ -261,6 +260,19 @@ func gitUnrestorable(path string) ([]string, error) {
 	}
 	if len(stashes) > 0 {
 		reasons = append(reasons, fmt.Sprintf("%d stash(es)", len(stashes)))
+	}
+	// where a stopped pull parks uncommitted edits: no ref and no stash entry
+	parked, err := backupGit(path, "rev-parse", "--git-path", "MERGE_AUTOSTASH", "--git-path", "rebase-merge", "--git-path", "rebase-apply")
+	if err != nil {
+		return reasons, fmt.Errorf("look for an unfinished git operation: %w", err)
+	}
+	for _, p := range parked {
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(path, p)
+		}
+		if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
+			reasons = append(reasons, "an unfinished git operation: "+filepath.Base(p))
+		}
 	}
 	return reasons, nil
 }

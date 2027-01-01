@@ -383,6 +383,18 @@ func TestCheckBackupDirectories_FixKeepsDataOutsideGit(t *testing.T) {
 			wantKept: true,
 		},
 		{
+			// an unfinished rebase leaves its commits on no branch
+			name: "clean git tree with a commit only a detached HEAD reaches",
+			setup: func(t *testing.T, bakPath string) {
+				backupTestCommitted(t, bakPath)
+				backupTestGit(t, bakPath, "update-ref", "refs/remotes/origin/main", "HEAD")
+				backupTestGit(t, bakPath, "checkout", "-q", "--detach")
+				backupTestWrite(t, filepath.Join(bakPath, "notes.md"), "detached edit")
+				backupTestGit(t, bakPath, "commit", "-q", "-am", "detached")
+			},
+			wantKept: true,
+		},
+		{
 			name: "clean git tree with a stash",
 			setup: func(t *testing.T, bakPath string) {
 				backupTestCommitted(t, bakPath)

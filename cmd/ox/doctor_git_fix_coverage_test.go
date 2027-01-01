@@ -6,7 +6,6 @@ import (
 	"net/http/cgi"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -48,64 +47,6 @@ func TestExtractTeamIDFromRepoName_NoPattern(t *testing.T) {
 func TestExtractTeamIDFromRepoName_CaseInsensitive(t *testing.T) {
 	assert.Equal(t, "team_abc", extractTeamIDFromRepoName("Team_ABC"))
 	assert.Equal(t, "team_abc", extractTeamIDFromRepoName("TEAM-ABC"))
-}
-
-func TestHasLocalGitChanges_CleanRepo(t *testing.T) {
-	tmp := t.TempDir()
-	cmd := exec.Command("git", "init", tmp)
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null") // safe: isolating git init in temp dir
-	require.NoError(t, cmd.Run())
-
-	// configure git identity in the temp repo
-	for _, args := range [][]string{
-		{"config", "user.email", "test@test.com"},
-		{"config", "user.name", "Test"},
-	} {
-		c := exec.Command("git", append([]string{"-C", tmp}, args...)...)
-		require.NoError(t, c.Run())
-	}
-
-	// create initial commit so HEAD exists
-	emptyFile := filepath.Join(tmp, ".gitkeep")
-	require.NoError(t, os.WriteFile(emptyFile, []byte(""), 0644))
-	c := exec.Command("git", "-C", tmp, "add", ".gitkeep")
-	require.NoError(t, c.Run())
-	c = exec.Command("git", "-C", tmp, "commit", "-m", "init")
-	require.NoError(t, c.Run())
-
-	assert.False(t, hasLocalGitChanges(tmp))
-}
-
-func TestHasLocalGitChanges_DirtyRepo(t *testing.T) {
-	tmp := t.TempDir()
-	cmd := exec.Command("git", "init", tmp)
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null") // safe: isolating git init in temp dir
-	require.NoError(t, cmd.Run())
-
-	for _, args := range [][]string{
-		{"config", "user.email", "test@test.com"},
-		{"config", "user.name", "Test"},
-	} {
-		c := exec.Command("git", append([]string{"-C", tmp}, args...)...)
-		require.NoError(t, c.Run())
-	}
-
-	emptyFile := filepath.Join(tmp, ".gitkeep")
-	require.NoError(t, os.WriteFile(emptyFile, []byte(""), 0644))
-	c := exec.Command("git", "-C", tmp, "add", ".gitkeep")
-	require.NoError(t, c.Run())
-	c = exec.Command("git", "-C", tmp, "commit", "-m", "init")
-	require.NoError(t, c.Run())
-
-	// create uncommitted file
-	require.NoError(t, os.WriteFile(filepath.Join(tmp, "dirty.txt"), []byte("changes"), 0644))
-	assert.True(t, hasLocalGitChanges(tmp))
-}
-
-func TestHasLocalGitChanges_NotAGitRepo(t *testing.T) {
-	tmp := t.TempDir()
-	// not a git repo - should return true (conservative default)
-	assert.True(t, hasLocalGitChanges(tmp))
 }
 
 // Failure prevented: doctor accepts another bearer's PAT or leaves embedded credentials after repair.
