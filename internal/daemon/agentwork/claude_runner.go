@@ -101,6 +101,7 @@ func (b *cappedBuffer) String() string { return b.buf.String() }
 type tailBuffer struct {
 	buf   []byte
 	limit int
+	cut   bool // older bytes were dropped, so the first line may be partial
 }
 
 func (b *tailBuffer) Write(p []byte) (int, error) {
@@ -109,11 +110,13 @@ func (b *tailBuffer) Write(p []byte) (int, error) {
 		return written, nil
 	}
 	if len(p) >= b.limit {
+		b.cut = b.cut || len(b.buf) > 0 || len(p) > b.limit
 		b.buf = append(b.buf[:0], p[len(p)-b.limit:]...)
 		return written, nil
 	}
 	overflow := len(b.buf) + len(p) - b.limit
 	if overflow > 0 {
+		b.cut = true
 		copy(b.buf, b.buf[overflow:])
 		b.buf = b.buf[:len(b.buf)-overflow]
 	}
@@ -122,6 +125,16 @@ func (b *tailBuffer) Write(p []byte) (int, error) {
 }
 
 func (b *tailBuffer) Bytes() []byte { return b.buf }
+
+// WholeLines returns the kept bytes without a first line that lost its start:
+// the tail of a JSON line no longer looks like JSON.
+func (b *tailBuffer) WholeLines() string {
+	if !b.cut {
+		return string(b.buf)
+	}
+	_, rest, _ := bytes.Cut(b.buf, []byte("\n"))
+	return string(rest)
+}
 
 // Run executes a claude invocation with the given request.
 func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
@@ -224,7 +237,7 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (*RunResult, err
 		var exitErr *exec.ExitError
 		if errors.As(waitErr, &exitErr) {
 			exitCode = exitErr.ExitCode()
-			failure = failureDetail(stderrBuf.String(), string(stdoutBuf.Bytes()))
+			failure = failureDetail(stderrBuf.String(), stdoutBuf.WholeLines())
 			r.logger.Warn("claude exited with non-zero status", "exit_code", exitCode, "output", failure)
 		} else {
 			return nil, fmt.Errorf("wait claude: %w", waitErr)
