@@ -320,15 +320,23 @@ test-tiers: check-test-tiers ## Print the executable test-tier contract
 # the changed-line gate as "no coverage data".
 PUBLIC_MODULES := pkg/sessionprovenance pkg/planreview
 PUBLIC_MODULES_COVER := tmp/public-modules-coverage.out
-PUBLIC_MODULES_FLAGS = -race -covermode=atomic
-.PHONY: test-public-modules
+# Two targets, not a per-target variable: make runs a shared prerequisite once,
+# so `make test-all-quick test-all` would leave race detection out of both.
+.PHONY: test-public-modules test-public-modules-quick
 test-public-modules: ## Validate the public contract modules under pkg/
-	@mkdir -p tmp
-	@echo "mode: atomic" > $(PUBLIC_MODULES_COVER)
-	@for m in $(PUBLIC_MODULES); do \
-	  $(GO) -C $$m test $(PUBLIC_MODULES_FLAGS) -coverprofile=$(CURDIR)/tmp/public-module-coverage.out ./... || exit 1; \
-	  tail -n +2 tmp/public-module-coverage.out >> $(PUBLIC_MODULES_COVER); \
-	done
+	$(call run_public_modules,-race -covermode=atomic)
+
+test-public-modules-quick:
+	$(call run_public_modules,-covermode=set)
+
+define run_public_modules
+@mkdir -p tmp
+@echo "mode: atomic" > $(PUBLIC_MODULES_COVER)
+@for m in $(PUBLIC_MODULES); do \
+  $(GO) -C $$m test $(1) -coverprofile=$(CURDIR)/tmp/public-module-coverage.out ./... || exit 1; \
+  tail -n +2 tmp/public-module-coverage.out >> $(PUBLIC_MODULES_COVER); \
+done
+endef
 
 # The recipe picks the file when TEST_TIMINGS is unset, so name its shell variable.
 test: GOTESTSUM_TIMINGS = --jsonfile-timing-events "$$timings"
@@ -370,8 +378,7 @@ TEST_SLOT ?=
 TEST_SLOT_PARTS := tmp/unit-parts
 require_test_slot = @case " $$(seq -s ' ' $(TEST_SLOTS)) " in *" $(TEST_SLOT) "*) ;; *) echo "Set TEST_SLOT to 1..$(TEST_SLOTS)"; exit 1;; esac
 
-test-all-quick: PUBLIC_MODULES_FLAGS = -covermode=set
-test-all-quick: check-test-tiers test-public-modules ## Run all unit tests with coverage but no race detection: the full suite in about a minute on one big machine
+test-all-quick: check-test-tiers test-public-modules-quick ## Run all unit tests with coverage but no race detection: the full suite in about a minute on one big machine
 	$(call say,"Running all tests without race detection (CI runs them with it)...")
 	@# The race detector costs more CPU than the tests do. Without it, heaps are
 	@# small and short-lived, so collecting garbage a quarter as often is cheap.
