@@ -110,7 +110,7 @@ func TestViewWrapsProseToItsWidth(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			out := New().View(&state.Store{Selected: &target}, 40, 60, 0)
-			assert.Contains(t, text(out), "final-word", "prose must not be truncated")
+			assert.Contains(t, flat(out), prose, "no part of the prose may be lost")
 			for _, line := range strings.Split(out, "\n") {
 				assert.LessOrEqual(t, ansi.StringWidth(line), 40, "line %q", ansi.Strip(line))
 			}

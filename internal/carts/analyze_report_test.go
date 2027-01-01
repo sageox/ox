@@ -4,21 +4,19 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func writeLedgerFile(t *testing.T, root, rel, content string) {
 	t.Helper()
 	path := filepath.Join(root, filepath.FromSlash(rel))
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatalf("write %s: %v", rel, err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 }
 
 var (
@@ -81,60 +79,42 @@ func TestAnalyzeJoinsCartsWithLedgerEvidence(t *testing.T) {
 		Since:      windowStart.Add(15 * time.Minute),
 		Until:      windowEnd,
 	})
-	if err != nil {
-		t.Fatalf("Analyze: %v", err)
-	}
+	require.NoError(t, err)
 
 	p := out.Progress
-	if p.TotalCarts != 3 || p.SessionCount != 2 || p.MurmurCount != 2 || p.CompletionRate != 1.0/3.0 {
-		t.Errorf("progress = %+v", p)
-	}
-	if want := map[string]int{"task": 2, "feature": 1}; !reflect.DeepEqual(p.ByType, want) {
-		t.Errorf("by_type = %v, want %v", p.ByType, want)
-	}
-	if want := "1/3 carts completed, 1 in progress, 1 open, 2 coworkers, 1 blocked."; out.Headline != want {
-		t.Errorf("headline = %q, want %q", out.Headline, want)
-	}
+	assert.Equal(t, 3, p.TotalCarts)
+	assert.Equal(t, 2, p.SessionCount)
+	assert.Equal(t, 2, p.MurmurCount)
+	assert.InDelta(t, 1.0/3.0, p.CompletionRate, 1e-9)
+	assert.Equal(t, map[string]int{"task": 2, "feature": 1}, p.ByType)
+	assert.Equal(t, "1/3 carts completed, 1 in progress, 1 open, 2 coworkers, 1 blocked.", out.Headline)
 
 	first := out.WorkItems[0]
-	if first.Session == nil || first.Session.Summary != "Built the limiter" ||
-		len(first.Session.Decisions) != 1 || first.Session.Decisions[0].What != "token bucket" {
-		t.Errorf("session evidence for cart-Ox1001 = %+v", first.Session)
-	}
+	require.NotNil(t, first.Session)
+	assert.Equal(t, "Built the limiter", first.Session.Summary)
+	require.Len(t, first.Session.Decisions, 1)
+	assert.Equal(t, "token bucket", first.Session.Decisions[0].What)
 	var murmurIDs []string
 	for _, m := range first.Murmurs {
 		murmurIDs = append(murmurIDs, m.ID)
 	}
-	if want := []string{"first", "last-hour"}; !reflect.DeepEqual(murmurIDs, want) {
-		t.Errorf("murmurs = %v, want %v", murmurIDs, want)
-	}
-	if out.WorkItems[2].Session != nil || out.WorkItems[2].Murmurs != nil {
-		t.Errorf("cart without evidence got some: %+v", out.WorkItems[2])
-	}
+	assert.Equal(t, []string{"first", "last-hour"}, murmurIDs)
+	assert.Nil(t, out.WorkItems[2].Session, "this cart has no evidence")
+	assert.Nil(t, out.WorkItems[2].Murmurs, "this cart has no evidence")
 
 	wantBlockers := []BlockerInfo{{CartID: "cart-Ox3003", CartTitle: "Load test", BlockedBy: []string{"cart-Ox1001"}}}
-	if !reflect.DeepEqual(out.Blockers, wantBlockers) {
-		t.Errorf("blockers = %+v, want %+v", out.Blockers, wantBlockers)
-	}
+	assert.Equal(t, wantBlockers, out.Blockers)
 	wantSteps := []NextStep{{Task: "tune limits", Assignee: "Person B", Priority: "high", FromCart: "cart-Ox1001"}}
-	if !reflect.DeepEqual(out.NextSteps, wantSteps) {
-		t.Errorf("next steps = %+v, want only those of unfinished carts", out.NextSteps)
-	}
+	assert.Equal(t, wantSteps, out.NextSteps, "only unfinished carts have next steps")
 	wantLearnings := []Learning{{Highlight: "limit per token", Why: "shared IPs", Source: "cart-Ox1001", Who: "Person A"}}
-	if !reflect.DeepEqual(out.Learnings, wantLearnings) {
-		t.Errorf("learnings = %+v", out.Learnings)
-	}
+	assert.Equal(t, wantLearnings, out.Learnings)
 	inProgress := out.CartsByStatus["in_progress"]
-	if len(inProgress) != 1 || inProgress[0].ID != "cart-Ox1001" ||
-		inProgress[0].Pyramid.L8 != "Rate limit auth, in_progress, Person A, P1, partial" {
-		t.Errorf("in_progress group = %+v", inProgress)
-	}
-	if want := "1 blocked, 1 done"; out.Pyramid.Overall.L4 != want {
-		t.Errorf("overall l4 = %q, want %q", out.Pyramid.Overall.L4, want)
-	}
-	if !strings.Contains(out.Guidance, "33% complete") || !strings.Contains(out.Guidance, "1 carts are blocked") {
-		t.Errorf("guidance = %q", out.Guidance)
-	}
+	require.Len(t, inProgress, 1)
+	assert.Equal(t, "cart-Ox1001", inProgress[0].ID)
+	assert.Equal(t, "Rate limit auth, in_progress, Person A, P1, partial", inProgress[0].Pyramid.L8)
+	assert.Equal(t, "1 blocked, 1 done", out.Pyramid.Overall.L4)
+	assert.Contains(t, out.Guidance, "33% complete")
+	assert.Contains(t, out.Guidance, "1 carts are blocked")
 }
 
 // Failure prevented: the one-line status telling the reader the wrong state of
@@ -164,13 +144,11 @@ func TestAnalyzeOverallStatus(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			out, err := Analyze(AnalyzeInput{Carts: tt.carts, LedgerPath: t.TempDir(), Since: windowStart, Until: windowStart})
-			if err != nil {
-				t.Fatalf("Analyze: %v", err)
-			}
+			require.NoError(t, err)
 			got := out.Pyramid.Overall
-			if got.L2 != tt.l2 || got.L4 != tt.l4 || out.Headline != tt.head {
-				t.Fatalf("l2=%q l4=%q headline=%q", got.L2, got.L4, out.Headline)
-			}
+			assert.Equal(t, tt.l2, got.L2)
+			assert.Equal(t, tt.l4, got.L4)
+			assert.Equal(t, tt.head, out.Headline)
 		})
 	}
 }
@@ -185,27 +163,21 @@ func TestLoadCartsFromDir(t *testing.T) {
 	writeLedgerFile(t, dir, "notes.txt", "not a cart")
 
 	got, err := LoadCartsFromDir(dir)
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
-	if len(got) != 1 {
-		t.Fatalf("loaded %d carts, want 1", len(got))
-	}
-	c := got[0]
-	if c.ID != "cart-a" || c.Status != StatusClosed || c.Priority != 1 || c.IssueType != TypeBug ||
-		c.Assignee != "Person A" || !c.CreatedAt.Equal(windowStart) ||
-		c.ClosedAt == nil || !c.ClosedAt.Equal(windowStart.Add(time.Hour)) {
-		t.Fatalf("cart = %+v", c)
-	}
+	require.NoError(t, err)
+	closed := windowStart.Add(time.Hour)
+	assert.Equal(t, []*Issue{{
+		ID: "cart-a", Title: "A", Status: StatusClosed, Priority: 1, IssueType: TypeBug,
+		Assignee: "Person A", CreatedAt: windowStart, ClosedAt: &closed,
+		UpdatedAt: windowStart, // not in the file: falls back to the creation time
+	}}, got)
 
-	if none, err := LoadCartsFromDir(filepath.Join(dir, "absent")); err != nil || none != nil {
-		t.Fatalf("absent dir = %v, %v; want no carts and no error", none, err)
-	}
+	none, err := LoadCartsFromDir(filepath.Join(dir, "absent"))
+	require.NoError(t, err)
+	assert.Nil(t, none)
 
 	writeLedgerFile(t, dir, "z.json", `{broken`)
-	if _, err := LoadCartsFromDir(dir); err == nil || !strings.Contains(err.Error(), "z.json") {
-		t.Fatalf("corrupt cart error = %v, want one naming z.json", err)
-	}
+	_, err = LoadCartsFromDir(dir)
+	assert.ErrorContains(t, err, "z.json")
 }
 
 // Failure prevented: `ox cart show` and `--json` output dropping what the cart
@@ -219,30 +191,22 @@ func TestIssueFormatting(t *testing.T) {
 		CreatedAt: windowStart, UpdatedAt: closed, ClosedAt: &closed,
 	}
 
-	if got, want := strings.Fields(FormatIssueRow(issue)), strings.Fields("cart-abc P1 closed bug Fix login @Person A"); !reflect.DeepEqual(got, want) {
-		t.Errorf("row = %v", got)
-	}
+	assert.Equal(t, "cart-abc P1 closed bug Fix login @Person A", strings.Join(strings.Fields(FormatIssueRow(issue)), " "))
 	detail := FormatIssueDetail(issue)
 	for _, line := range []string{
 		"ID:       cart-abc", "Priority: P1", "Assignee: Person A", "Creator:  Person B",
 		"Closed:   2027-01-01T10:00:00Z", "Description:\nSteps to repro",
 	} {
-		if !strings.Contains(detail, line) {
-			t.Errorf("detail lacks %q:\n%s", line, detail)
-		}
+		assert.Contains(t, detail, line)
 	}
 
 	data, err := FormatIssueJSON(issue)
-	if err != nil {
-		t.Fatalf("json: %v", err)
-	}
+	require.NoError(t, err)
 	var back Issue
-	if err := json.Unmarshal(data, &back); err != nil || !reflect.DeepEqual(&back, issue) {
-		t.Errorf("round trip = %+v, %v", back, err)
-	}
+	require.NoError(t, json.Unmarshal(data, &back))
+	assert.Equal(t, *issue, back)
 
 	list, err := FormatIssueListJSON(nil)
-	if err != nil || string(list) != "[]" {
-		t.Errorf("empty list = %q, %v; want []", list, err)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, "[]", string(list))
 }

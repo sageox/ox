@@ -43,7 +43,7 @@ func TestBuildStatusJSON(t *testing.T) {
 	require.NoError(t, err)
 	var got StatusJSON
 	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
+	dec.DisallowUnknownFields() // strict-reader-ok: test asserting ox-generated output
 	require.NoError(t, dec.Decode(&got))
 
 	assert.Equal(t, "warning", got.Health)
@@ -115,9 +115,12 @@ func TestBuildCodeIndexJSON(t *testing.T) {
 		{"never timestamped", CodeDBStats{IndexExists: true}, statusCodeIndexJSON{Status: "ready"}},
 	}
 	for _, tt := range tests {
-		got := BuildStatusJSON(&StatusData{CodeDB: &tt.stats}, "")
-		require.NotNil(t, got.Project.CodeIndex, tt.name)
-		assert.Equal(t, tt.want, *got.Project.CodeIndex, tt.name)
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := BuildStatusJSON(&StatusData{CodeDB: &tt.stats}, "")
+			require.NotNil(t, got.Project.CodeIndex)
+			assert.Equal(t, tt.want, *got.Project.CodeIndex)
+		})
 	}
 }
 

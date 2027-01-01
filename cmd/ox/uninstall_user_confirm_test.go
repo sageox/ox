@@ -28,6 +28,7 @@ func TestUninstallUser_RemovesOnlyOxFilesAfterConsent(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home) // the home directory on Windows
 			t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 			plugins := filepath.Join(home, ".config", "opencode", "plugin")
 			hooks := filepath.Join(home, ".config", "git", "hooks")
@@ -71,6 +72,7 @@ func TestUninstallUser_RemovesOnlyOxFilesAfterConsent(t *testing.T) {
 func TestUninstallUser_NothingInstalled(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // the home directory on Windows
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 
 	var err error

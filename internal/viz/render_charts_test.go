@@ -545,8 +545,11 @@ func TestRenderRefusesUndrawableData(t *testing.T) {
 		{"donut", `{"slices":[]}`, "expected shape:"},
 	}
 	for _, tt := range tests {
-		out, err := Render(tt.pattern, []byte(tt.data))
-		assert.ErrorContains(t, err, tt.want, "%s %.80s", tt.pattern, tt.data)
-		assert.Empty(t, out, "%s %.80s", tt.pattern, tt.data)
+		t.Run(tt.pattern+" "+tt.want, func(t *testing.T) {
+			t.Parallel()
+			out, err := Render(tt.pattern, []byte(tt.data))
+			assert.ErrorContains(t, err, tt.want)
+			assert.Empty(t, out)
+		})
 	}
 }

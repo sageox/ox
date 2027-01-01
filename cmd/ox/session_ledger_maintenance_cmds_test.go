@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,11 +44,12 @@ func TestRegenerateAllRedact_DryRunReportsWithoutWriting(t *testing.T) {
 	})
 
 	require.NoError(t, err)
-	assert.Contains(t, out, "3 sessions scanned, 1 would be affected, 1 failed")
-	assert.NotContains(t, out, secret)
+	// fixed messages: a failure must not print the key
+	assert.True(t, strings.Contains(out, "3 sessions scanned, 1 would be affected, 1 failed"), "wrong summary line")
+	assert.False(t, strings.Contains(out, secret), "the key was printed")
 	after, err := os.ReadFile(dirty)
 	require.NoError(t, err)
-	assert.Equal(t, string(before), string(after))
+	assert.True(t, bytes.Equal(before, after), "a dry run rewrote the recording")
 }
 
 // Failure prevented: the leaked-diagnostic repair destroys a good title, loses

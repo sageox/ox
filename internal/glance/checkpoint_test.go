@@ -69,8 +69,8 @@ func TestCheckpointsRememberEachLedger(t *testing.T) {
 		require.NoError(t, os.WriteFile(file, []byte(corrupt), 0o600))
 		before = time.Now()
 		assertAgo(t, before, GetSince("/ledger/a"), DefaultWindow)
+		before = time.Now()
 		require.NoError(t, MarkRead("/ledger/a"), "a damaged checkpoint file heals on the next read")
-		before = time.Now().Add(-time.Second)
 		assertAgo(t, before, GetSince("/ledger/a"), 0)
 	}
 }

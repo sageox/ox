@@ -13,6 +13,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/sageox/ox/internal/signing"
 )
 
@@ -38,9 +41,7 @@ func TestSignManifestChild(t *testing.T) {
 func runTool(t *testing.T, dir, key string, args ...string) (string, int) {
 	t.Helper()
 	exe, err := os.Executable()
-	if err != nil {
-		t.Fatalf("executable: %v", err)
-	}
+	require.NoError(t, err)
 	cmd := exec.Command(exe, "-test.run=^TestSignManifestChild$")
 	cmd.Dir = dir
 	cmd.Env = []string{
@@ -54,43 +55,31 @@ func runTool(t *testing.T, dir, key string, args ...string) (string, int) {
 	if errors.As(err, &exitErr) {
 		return string(out), exitErr.ExitCode()
 	}
-	if err != nil {
-		t.Fatalf("run tool: %v", err)
-	}
+	require.NoError(t, err)
 	return string(out), 0
 }
 
 func newKey(t *testing.T) (ed25519.PublicKey, string) {
 	t.Helper()
 	pub, priv, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
+	require.NoError(t, err)
 	return pub, base64.StdEncoding.EncodeToString(priv)
 }
 
 func readSignatures(t *testing.T, dir string) SignaturesFile {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(dir, signaturesFile))
-	if err != nil {
-		t.Fatalf("read signatures: %v", err)
-	}
+	require.NoError(t, err)
 	var f SignaturesFile
-	if err := json.Unmarshal(data, &f); err != nil {
-		t.Fatalf("decode signatures: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(data, &f))
 	return f
 }
 
 func writeSignatures(t *testing.T, dir string, data []byte) {
 	t.Helper()
 	path := filepath.Join(dir, signaturesFile)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		t.Fatalf("write signatures: %v", err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, data, 0o644))
 }
 
 // Failure prevented: a release signed with a signature that does not match the
@@ -104,32 +93,22 @@ func TestSignThenVerifyRoundTrip(t *testing.T) {
 	signAndUpdate()
 
 	f := readSignatures(t, dir)
-	if want := base64.StdEncoding.EncodeToString(pub); f.PublicKey != want {
-		t.Fatalf("public_key = %q, want the key derived from the signing key %q", f.PublicKey, want)
-	}
+	require.Equal(t, base64.StdEncoding.EncodeToString(pub), f.PublicKey, "the key derived from the signing key")
 	sig, err := base64.StdEncoding.DecodeString(f.Signatures[artifactName])
-	if err != nil {
-		t.Fatalf("signature is not base64: %v", err)
-	}
+	require.NoError(t, err)
 	manifest, err := signing.GetManifestBytes(artifactName)
-	if err != nil {
-		t.Fatalf("manifest: %v", err)
-	}
+	require.NoError(t, err)
 	digest := sha256.Sum256(manifest)
-	if !ed25519.Verify(pub, digest[:], sig) {
-		t.Fatal("written signature does not verify against the artifact manifest")
-	}
+	require.True(t, ed25519.Verify(pub, digest[:], sig), "the written signature must match the artifact manifest")
 
 	// returns only if every artifact verified; otherwise it exits the process
 	verifySignatures()
-	if signing.EmbeddedPublicKey != "" || signing.EmbeddedSignatures != "" {
-		t.Fatal("verify left the file's key embedded in the signing package")
-	}
+	assert.Empty(t, signing.EmbeddedPublicKey, "verify must not leave the file's key in the signing package")
+	assert.Empty(t, signing.EmbeddedSignatures)
 
 	out, code := runTool(t, dir, "", "--verify")
-	if code != 0 || !strings.Contains(out, artifactName+": valid") {
-		t.Fatalf("verify of a freshly signed file: exit %d: %s", code, out)
-	}
+	assert.Zero(t, code, out)
+	assert.Contains(t, out, artifactName+": valid")
 }
 
 // Failure prevented: the release gate passing a tampered, foreign-key, unsigned
@@ -138,19 +117,14 @@ func TestVerifyRefusesBadSignatureFiles(t *testing.T) {
 	t.Parallel()
 	good := t.TempDir()
 	_, key := newKey(t)
-	if out, code := runTool(t, good, key); code != 0 {
-		t.Fatalf("sign exited %d: %s", code, out)
-	}
+	out, code := runTool(t, good, key)
+	require.Zero(t, code, out)
 	signed := readSignatures(t, good)
 	otherPub, otherPriv, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
+	require.NoError(t, err)
 	foreignDigest := sha256.Sum256([]byte("a different artifact"))
 	signedByKey, err := base64.StdEncoding.DecodeString(key)
-	if err != nil {
-		t.Fatalf("decode key: %v", err)
-	}
+	require.NoError(t, err)
 	b64 := base64.StdEncoding.EncodeToString
 
 	tests := []struct {
@@ -211,28 +185,23 @@ func TestVerifyRefusesBadSignatureFiles(t *testing.T) {
 				f.Signatures = map[string]string{artifactName: signed.Signatures[artifactName]}
 				tt.mutate(&f)
 				var err error
-				if data, err = json.Marshal(f); err != nil {
-					t.Fatalf("marshal: %v", err)
-				}
+				data, err = json.Marshal(f)
+				require.NoError(t, err)
 			}
 			writeSignatures(t, dir, data)
 
 			out, code := runTool(t, dir, "", "--verify")
-			if code != 1 || !strings.Contains(out, tt.want) {
-				t.Fatalf("exit %d, want 1 with %q: %s", code, tt.want, out)
-			}
-			if strings.Contains(out, "All signatures valid") {
-				t.Fatalf("refused file was reported valid: %s", out)
-			}
+			assert.Equal(t, 1, code, out)
+			assert.Contains(t, out, tt.want)
+			assert.NotContains(t, out, "All signatures valid")
 		})
 	}
 
 	t.Run("no signatures file", func(t *testing.T) {
 		t.Parallel()
 		out, code := runTool(t, t.TempDir(), "", "--verify")
-		if code != 1 || !strings.Contains(out, "cannot read") {
-			t.Fatalf("exit %d, want 1: %s", code, out)
-		}
+		assert.Equal(t, 1, code, out)
+		assert.Contains(t, out, "cannot read")
 	})
 }
 
@@ -253,16 +222,11 @@ func TestSignRefusesBadKeyAndKeepsPublishedFile(t *testing.T) {
 			writeSignatures(t, dir, published)
 
 			out, code := runTool(t, dir, tt.key)
-			if code != 1 || !strings.Contains(out, tt.want) {
-				t.Fatalf("exit %d, want 1 with %q: %s", code, tt.want, out)
-			}
+			assert.Equal(t, 1, code, out)
+			assert.Contains(t, out, tt.want)
 			got, err := os.ReadFile(filepath.Join(dir, signaturesFile))
-			if err != nil {
-				t.Fatalf("read: %v", err)
-			}
-			if string(got) != string(published) {
-				t.Fatalf("published file was rewritten: %s", got)
-			}
+			require.NoError(t, err)
+			assert.Equal(t, string(published), string(got), "the published file must not change")
 		})
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -99,7 +100,7 @@ func TestSiblingLedgerMigration_KeepsLocalData(t *testing.T) {
 
 			assert.Equal(t, tt.want, got)
 			if tt.oldKept {
-				assert.FileExists(t, filepath.Join(oldPath, "sessions", "s1", "raw.jsonl"))
+				assert.Equal(t, "precious", readFixtureFile(t, filepath.Join(oldPath, "sessions", "s1", "raw.jsonl")))
 				assert.Nil(t, localCfg.Ledger, "config must not switch while both copies need review")
 				return
 			}
@@ -107,8 +108,15 @@ func TestSiblingLedgerMigration_KeepsLocalData(t *testing.T) {
 			require.NotNil(t, localCfg.Ledger)
 			assert.Equal(t, newPath, localCfg.Ledger.Path)
 			if tt.dirtyOld {
-				assert.FileExists(t, filepath.Join(newPath, "sessions", "s1", "raw.jsonl"))
+				assert.Equal(t, "precious", readFixtureFile(t, filepath.Join(newPath, "sessions", "s1", "raw.jsonl")))
 			}
 		})
 	}
+}
+
+func readFixtureFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return string(data)
 }

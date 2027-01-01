@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/sageox/ox/internal/config"
@@ -88,14 +89,15 @@ func TestAuditDoctor_LedgerSecretScanVerdicts(t *testing.T) {
 
 			got := checkLedgerSecrets(true)
 
-			assert.Equal(t, tt.wantPassed, got.passed, "%+v", got)
+			assert.Equal(t, tt.wantPassed, got.passed)
 			for _, want := range tt.wantMsg {
-				assert.Contains(t, got.message, want)
+				assert.True(t, strings.Contains(got.message, want), "message lacks %q", want)
 			}
-			assert.NotContains(t, got.message+got.detail, secret, "matched bytes must never be printed")
+			// fixed messages from here on: a failure must not print the key either
+			assert.False(t, strings.Contains(got.message+got.detail, secret), "matched bytes must never be printed")
 			after, err := os.ReadFile(raw)
 			require.NoError(t, err)
-			assert.Equal(t, tt.raw, string(after), "audit must not rewrite the ledger")
+			assert.True(t, tt.raw == string(after), "audit must not rewrite the ledger")
 		})
 	}
 }
