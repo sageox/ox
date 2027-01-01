@@ -516,6 +516,40 @@ func supersedeDraftForFinalize(ledgerPath, sessionName string) (preservedID stri
 	return preservedID, true, nil
 }
 
+// prepareDraftForFinalize reads the draft placeholder's preserved ses_ id and
+// removes provisional worktree files without committing a standalone
+// `session-draft: supersede` commit.
+//
+// Why worktree-only here instead of purgeDraftSessionDir's standalone commit:
+// committing a deletion of sessions/<name>/meta.json before LFS upload leaves
+// HEAD ahead of origin with a deletion commit while the stop is still running
+// unlocked I/O. When the server publishes its stream pointer concurrently, the
+// daemon's `pull --rebase --autostash` checks out upstream (restoring the draft
+// meta.json) and replays the supersede commit, deleting the freshly written
+// finalized meta.json before commitAndPushLedger stages it (sageox/ox#2400).
+// Leaving the git removal to commitAndPushLedgerWithMeta commits the draft
+// cleanup atomically alongside the finalized files under WithRepoLock, while
+// clearing the worktree here keeps server-authored draft artifacts (e.g.
+// summary.md / summary.html) out of CopySessionToLedger and uploadLFS.
+func prepareDraftForFinalize(ledgerPath, sessionName string) (preservedID string, wasDraft bool, err error) {
+	sessionDir := draftLedgerSessionDir(ledgerPath, sessionName)
+
+	preservedID, wasDraft, err = lfs.PreservedSessionIDAndDraft(sessionDir)
+	if err != nil {
+		return "", false, err
+	}
+	if !wasDraft {
+		return preservedID, false, nil
+	}
+	if err := validateDraftSessionName(sessionName); err != nil {
+		return "", false, err
+	}
+	if rmErr := os.RemoveAll(sessionDir); rmErr != nil {
+		slog.Warn("draft worktree cleanup failed; finalizing over the draft", "session", sessionName, "error", rmErr)
+	}
+	return preservedID, true, nil
+}
+
 // commitDraftRetraction commits and pushes the deletion of a draft for a
 // session that will never be finalized — a stop that produced zero entries,
 // where CopySessionToLedger short-circuits before writing anything.

@@ -507,7 +507,7 @@ func retrySessionUploadWithEffects(projectRoot, ledgerPath string, orphan orphan
 	if err := session.WriteUploadRetryPending(orphan.CachePath, sessionID); err != nil {
 		return fmt.Errorf("record pending session upload retry: %w", err)
 	}
-	if _, _, err := supersedeDraftForFinalize(ledgerPath, orphan.SessionName); err != nil {
+	if _, _, err := prepareDraftForFinalize(ledgerPath, orphan.SessionName); err != nil {
 		return fmt.Errorf("supersede draft for %s: %w", orphan.SessionName, err)
 	}
 
@@ -580,7 +580,12 @@ func retrySessionUploadWithEffects(projectRoot, ledgerPath string, orphan orphan
 
 	if traceMeta != nil {
 		if err := lfs.MutateSessionMeta(context.Background(), sessionDir, func(current *lfs.SessionMeta) (*lfs.SessionMeta, error) {
+			if current == nil || current.IsDraft() {
+				restored := *meta
+				current = &restored
+			}
 			current.Trace = traceMeta
+			meta = current
 			return current, nil
 		}); err != nil {
 			return fmt.Errorf("write trace retry metadata: %w", err)
@@ -616,8 +621,8 @@ func retrySessionUploadWithEffects(projectRoot, ledgerPath string, orphan orphan
 	}
 
 	// commit and push (pointers, meta.json, and optional summary.json)
-	if err := effects.commitRetry(ledgerPath, orphan.SessionName, hasSummary); err != nil {
-		return fmt.Errorf("commit and push: %w", err)
+	if err := effects.runCommitRetry(ledgerPath, orphan.SessionName, hasSummary, meta); err != nil {
+		return &ledgerCommitError{err: err}
 	}
 	// Register the original URL after publication. Keep retry state in the cache:
 	// editing metadata after push makes session wait report an unpushed recording.
@@ -681,11 +686,16 @@ func writeRetryUploadMeta(
 		return nil, fmt.Errorf("session %s has no header metadata; cannot rebuild meta.json", orphan.SessionName)
 	}
 
+	if err := os.MkdirAll(sessionDir, 0o755); err != nil {
+		return nil, fmt.Errorf("ensure session dir for meta.json: %w", err)
+	}
 	var meta *lfs.SessionMeta
 	if err := lfs.MutateSessionMeta(context.Background(), sessionDir, func(current *lfs.SessionMeta) (*lfs.SessionMeta, error) {
 		next := current
-		if next == nil {
-			// first write for this session — nothing on disk to preserve.
+		if next == nil || next.IsDraft() {
+			// first write for this session (or a concurrent pull reverted
+			// meta.json to the draft placeholder) — start from a clean
+			// finalized base so Draft=true never carries into finalized meta.
 			next = sessionMetaBase(orphan.SessionName, orphan.Meta.Username,
 				orphan.Meta.AgentID, orphan.Meta.AgentType, orphan.Meta.CreatedAt,
 				projectRoot, sessionID).Build()

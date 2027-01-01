@@ -482,6 +482,7 @@ func TestSkipProvesIndexReadable(t *testing.T) {
 		{skipReasonRebaseInProgress, false},
 		{skipReasonLockFilesPresent, false},
 		{skipReasonRepoLockBusy, false},
+		{skipReasonSessionFinalizeInFlight, false},
 		{"", false},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
@@ -509,6 +510,7 @@ func TestClearDisprovedBySkip(t *testing.T) {
 		{skipReasonRebaseInProgress, false, false},
 		{skipReasonLockFilesPresent, false, false},
 		{skipReasonRepoLockBusy, false, false},
+		{skipReasonSessionFinalizeInFlight, false, false},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
 			t.Parallel()

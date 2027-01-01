@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/sageox/ox/internal/api"
 	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/doctor"
 	"github.com/sageox/ox/internal/endpoint"
@@ -482,14 +481,11 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 			return holdRefusedAsDeleted(result, state.SessionPath, sessionCacheDir)
 		}
 		if uploadErr != nil {
-			if errors.Is(uploadErr, api.ErrReadOnly) {
-				fmt.Fprintln(os.Stderr, "\nUpload skipped — you have read-only access to this public repo.")
-				fmt.Fprintln(os.Stderr, "To upload sessions, request team membership from an admin.")
-			} else {
+			uploadWarning, markDoctor := reportSessionUploadFailure(os.Stderr, projectRoot, uploadErr, daemonOutlivesSession())
+			if markDoctor {
 				_ = doctor.SetNeedsDoctorAgent(projectRoot)
-				fmt.Fprintf(os.Stderr, "warning: LFS upload failed (session saved locally): %v\n", uploadErr)
-				result.UploadWarning = "Session saved locally but ledger upload failed. Run 'ox doctor' to retry."
 			}
+			result.UploadWarning = uploadWarning
 			result.LedgerSessionDir = ""
 		} else {
 			// keep cache alive — raw.jsonl in ledger becomes an LFS stub after push,

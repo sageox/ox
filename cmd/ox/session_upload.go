@@ -13,10 +13,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -339,23 +341,39 @@ func firstUnstageableFileInIndexExcluding(ledgerPath string, skip func(rel strin
 	return "", nil
 }
 
+// ledgerCommitError marks failures in the Ledger git staging, commit, or push
+// phase (after LFS upload already succeeded). Wrapping with it preserves the
+// "commit and push: ..." message while letting callers distinguish a Ledger
+// commit failure from an LFS upload failure.
+type ledgerCommitError struct {
+	err error
+}
+
+func (e *ledgerCommitError) Error() string {
+	return fmt.Sprintf("commit and push: %v", e.err)
+}
+
+func (e *ledgerCommitError) Unwrap() error {
+	return e.err
+}
+
 func commitAndPushLedger(ledgerPath, sessionName string) error {
+	return commitAndPushLedgerWithMeta(ledgerPath, sessionName, nil)
+}
+
+func commitAndPushLedgerWithMeta(ledgerPath, sessionName string, fallbackMeta *lfs.SessionMeta) error {
 	waitForGCSwap(ledgerPath)
 
-	// stage meta.json and .gitignore
 	sessionsDir := filepath.Join(ledgerPath, "sessions")
 	sessionDir := filepath.Join(sessionsDir, sessionName)
-
 	metaPath := filepath.Join(sessionDir, "meta.json")
 	gitignorePath := filepath.Join(sessionsDir, ".gitignore")
 
-	filesToAdd := append([]string{metaPath, gitignorePath}, sessionArtifactsToStage(sessionDir)...)
-
-	// Hold the repo lock from the first index write through commit, as
-	// commitLedgerSnapshot requires: a daemon sync rebase then cannot run under
-	// this commit, and this commit cannot move main under the rebase
-	// (sageox/ox#1541). pushLedger takes the same non-reentrant lock itself, so
-	// it stays outside.
+	// Hold the repo lock from meta verification/restoration and draft cleanup
+	// through commit, as commitLedgerSnapshot requires: a daemon sync rebase
+	// then cannot run under this commit, and this commit cannot move main under
+	// the rebase (sageox/ox#1541, #2400). pushLedger takes the same
+	// non-reentrant lock itself, so it stays outside.
 	err := gitutil.WithRepoLock(context.Background(), ledgerPath, func() error {
 		// under the lock a rebase in progress is a wedge, and staging into it
 		// would mark its conflicts resolved
@@ -366,16 +384,56 @@ func commitAndPushLedger(ledgerPath, sessionName string) error {
 		// ensure .gitignore is in place before any commit to prevent cache file leakage
 		gitserver.EnsureGitignoreBeforeCommit(ledgerPath)
 
+		// If a concurrent rebase removed meta.json or reverted it to a draft
+		// placeholder before we acquired the lock, restore it (and any missing
+		// LFS pointer stubs) from the in-memory metadata before staging.
+		if err := restoreMissingSessionMeta(sessionDir, sessionsDir, sessionName, fallbackMeta); err != nil {
+			return err
+		}
+
+		// Derive the files to stage under the lock so a concurrent rebase cannot
+		// invalidate the file list between manifest read and `git add`.
+		filesToAdd := append([]string{metaPath, gitignorePath}, sessionArtifactsToStage(sessionDir)...)
+
+		// When HEAD still tracks a draft placeholder for this session, remove any
+		// stale draft-era tracked files (e.g. server-authored summary.html) in
+		// the same atomic commit as the finalized session rather than committing
+		// a standalone `session-draft: supersede` commit ahead of uploadLFS.
+		var staleRelPaths []string
+		if headTracksDraftSession(context.Background(), ledgerPath, sessionName) {
+			staleRelPaths = staleTrackedSessionPaths(ledgerPath, sessionName, filesToAdd)
+		}
+
+		rollbackPaths := filesToAdd
+		if len(staleRelPaths) > 0 {
+			rollbackPaths = make([]string, 0, len(filesToAdd)+len(staleRelPaths))
+			rollbackPaths = append(rollbackPaths, filesToAdd...)
+			for _, rel := range staleRelPaths {
+				rollbackPaths = append(rollbackPaths, filepath.Join(ledgerPath, filepath.FromSlash(rel)))
+			}
+		}
+
 		// --sparse: ledger repos use sparse-checkout (cone mode); this flag
 		// prevents git from blocking adds if sparse rules change or edge cases arise
-		priorIndex, err := ledgerIndexEntries(ledgerPath, filesToAdd)
+		priorIndex, err := ledgerIndexEntries(ledgerPath, rollbackPaths)
 		if err != nil {
 			return err
 		}
-		addArgs := append([]string{"-C", ledgerPath, "add", "--sparse"}, filesToAdd...)
+		if len(staleRelPaths) > 0 {
+			rmArgs := []string{"-C", ledgerPath, "rm", "--cached", "--ignore-unmatch", "--"}
+			for _, rel := range staleRelPaths {
+				rmArgs = append(rmArgs, ":(top,literal)"+rel)
+			}
+			if output, rmErr := exec.Command("git", rmArgs...).CombinedOutput(); rmErr != nil {
+				restoreLedgerIndex(ledgerPath, rollbackPaths, priorIndex)
+				return fmt.Errorf("git rm stale draft artifacts failed: %s: %w", strings.TrimSpace(string(output)), rmErr)
+			}
+		}
+
+		addArgs := append([]string{"-C", ledgerPath, "add", "--sparse", "--"}, filesToAdd...)
 		addCmd := exec.Command("git", addArgs...)
 		if output, err := addCmd.CombinedOutput(); err != nil {
-			restoreLedgerIndex(ledgerPath, filesToAdd, priorIndex)
+			restoreLedgerIndex(ledgerPath, rollbackPaths, priorIndex)
 			return fmt.Errorf("git add failed: %s: %w", string(output), err)
 		}
 
@@ -388,8 +446,14 @@ func commitAndPushLedger(ledgerPath, sessionName string) error {
 		// staged after the snapshot is neither vetted-away nor swept in. See #749 and
 		// the PR #811 review (validation↔commit TOCTOU).
 		if _, err := commitLedgerSnapshot(context.Background(), ledgerPath, fmt.Sprintf("session: %s", sessionName)); err != nil {
-			restoreLedgerIndex(ledgerPath, filesToAdd, priorIndex)
+			restoreLedgerIndex(ledgerPath, rollbackPaths, priorIndex)
 			return fmt.Errorf("committing ledger: %w", err)
+		}
+
+		// Clean up any stale draft-era files from the worktree now that their
+		// deletion is committed, so pushLedger does not see leftover untracked files.
+		for _, rel := range staleRelPaths {
+			_ = os.Remove(filepath.Join(ledgerPath, filepath.FromSlash(rel)))
 		}
 		return nil
 	})
@@ -399,6 +463,84 @@ func commitAndPushLedger(ledgerPath, sessionName string) error {
 	// An identical retry may have no new commit but still owe the remote the
 	// pointer commit from a failed push. Always retry publication.
 	return pushLedger(context.Background(), ledgerPath)
+}
+
+// restoreMissingSessionMeta rewrites meta.json (and any missing LFS pointer
+// files named in fallbackMeta.Files) when a concurrent rebase removed meta.json
+// or reverted it to a draft placeholder before the commit lock was acquired.
+func restoreMissingSessionMeta(sessionDir, sessionsDir, sessionName string, fallbackMeta *lfs.SessionMeta) error {
+	if fallbackMeta == nil {
+		return nil
+	}
+	existing, readErr := lfs.ReadSessionMeta(sessionDir)
+	needsRestore := errors.Is(readErr, fs.ErrNotExist) || (readErr == nil && existing.IsDraft())
+	if !needsRestore {
+		return nil
+	}
+	if err := os.MkdirAll(sessionDir, 0o755); err != nil {
+		return fmt.Errorf("restore session dir: %w", err)
+	}
+	if err := lfs.WriteSessionMetaOnly(sessionDir, fallbackMeta); err != nil {
+		return fmt.Errorf("restore meta.json: %w", err)
+	}
+	if err := ensureSessionsGitignore(sessionsDir); err != nil {
+		slog.Debug("restore sessions .gitignore failed", "session", sessionName, "error", err)
+	}
+	missingPointers := make(map[string]lfs.FileRef)
+	for name, ref := range fallbackMeta.Files {
+		if ref.IsGit() {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(sessionDir, name)); errors.Is(err, fs.ErrNotExist) {
+			missingPointers[name] = ref
+		}
+	}
+	if len(missingPointers) > 0 {
+		if _, err := lfs.WritePointerFiles(sessionDir, lfs.AssertUploadedManifest(missingPointers)); err != nil {
+			return fmt.Errorf("restore LFS pointer files: %w", err)
+		}
+	}
+	slog.Info("restored session meta.json before ledger commit", "session", sessionName)
+	return nil
+}
+
+// headTracksDraftSession reports whether HEAD currently tracks a draft
+// placeholder at sessions/<sessionName>/meta.json.
+func headTracksDraftSession(ctx context.Context, ledgerPath, sessionName string) bool {
+	if err := validateDraftSessionName(sessionName); err != nil {
+		return false
+	}
+	blob, err := gitutil.ReadBlob(ctx, ledgerPath, "HEAD", filepath.ToSlash(filepath.Join("sessions", sessionName, "meta.json")))
+	if err != nil {
+		return false
+	}
+	meta, err := lfs.ParseSessionMeta(blob)
+	return err == nil && meta != nil && meta.IsDraft()
+}
+
+// staleTrackedSessionPaths returns ledger-relative slash paths currently
+// tracked under sessions/<sessionName>/ that are not part of filesToAdd.
+func staleTrackedSessionPaths(ledgerPath, sessionName string, filesToAdd []string) []string {
+	prefix := filepath.ToSlash(filepath.Join("sessions", sessionName)) + "/"
+	out, err := exec.Command("git", "-C", ledgerPath, "ls-files", "-z", "--", ":(top,literal)"+prefix).Output()
+	if err != nil || len(out) == 0 {
+		return nil
+	}
+	keep := make(map[string]bool, len(filesToAdd))
+	for _, abs := range filesToAdd {
+		if rel, relErr := filepath.Rel(ledgerPath, abs); relErr == nil {
+			keep[filepath.ToSlash(rel)] = true
+		}
+	}
+	var stale []string
+	for _, rel := range strings.Split(strings.TrimRight(string(out), "\x00"), "\x00") {
+		if rel == "" || keep[rel] {
+			continue
+		}
+		stale = append(stale, rel)
+	}
+	slices.Sort(stale)
+	return stale
 }
 
 // ledgerIndexEntries records the index entries at paths, in the -z form
@@ -442,6 +584,10 @@ func restoreLedgerIndex(ledgerPath string, paths []string, prior []byte) {
 // sessions; it remains accepted for old call sites and to belt-and-
 // suspender any session whose meta.json hasn't been updated yet.
 func commitAndPushLedgerWithExtras(ledgerPath, sessionName string, includeSummary bool) error {
+	return commitAndPushLedgerWithExtrasAndMeta(ledgerPath, sessionName, includeSummary, nil)
+}
+
+func commitAndPushLedgerWithExtrasAndMeta(ledgerPath, sessionName string, includeSummary bool, fallbackMeta *lfs.SessionMeta) error {
 	if includeSummary {
 		// best-effort: ensure summary.json is registered in the manifest
 		// so commitAndPushLedger picks it up even on legacy meta.json.
@@ -449,9 +595,17 @@ func commitAndPushLedgerWithExtras(ledgerPath, sessionName string, includeSummar
 		summaryPath := filepath.Join(sessionDir, "summary.json")
 		if info, err := os.Stat(summaryPath); err == nil {
 			_ = backfillGitArtifactInMeta(sessionDir, "summary.json", info.Size())
+			if fallbackMeta != nil {
+				if fallbackMeta.Files == nil {
+					fallbackMeta.Files = make(map[string]lfs.FileRef)
+				}
+				if existing, ok := fallbackMeta.Files["summary.json"]; !ok || !existing.IsGit() || existing.Size != info.Size() {
+					fallbackMeta.Files["summary.json"] = lfs.NewGitFileRef(info.Size())
+				}
+			}
 		}
 	}
-	return commitAndPushLedger(ledgerPath, sessionName)
+	return commitAndPushLedgerWithMeta(ledgerPath, sessionName, fallbackMeta)
 }
 
 // sessionArtifactsToStage returns the set of session-artifact files (LFS

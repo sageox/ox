@@ -12,13 +12,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/endpoint"
+	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/gitserver"
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/kb"
 	"github.com/sageox/ox/internal/ledger"
 	"github.com/sageox/ox/internal/manifest"
+	"github.com/sageox/ox/internal/paths"
 	"github.com/sageox/ox/internal/perf"
+	"github.com/sageox/ox/internal/session"
 )
 
 // pullBackoff scales each clone's pull budget up while its pulls keep timing
@@ -119,6 +123,14 @@ type ManagedRepoPullOpts struct {
 	// full list and rationale.
 	EnsureKBMergeAttrs bool
 
+	// SkipDuringSessionFinalize skips this pull cycle when an ox session stop
+	// is actively uploading to this Ledger (indicated by a cached session
+	// holding both a .upload-retry-pending marker and its raw.jsonl capture
+	// lock). Prevents a daemon pull-rebase/autostash from mutating the
+	// session's working tree mid-finalize (sageox/ox#2400). Set for Ledger
+	// pulls only; Team Context repos do not host session finalizes.
+	SkipDuringSessionFinalize bool
+
 	// Logger for structured logging. Required.
 	Logger *slog.Logger
 }
@@ -140,6 +152,11 @@ const (
 	// holds gitutil's per-clone lock past our wait budget. The clone is
 	// healthy — just in use — so this resolves itself next cycle. ADR-030.
 	skipReasonRepoLockBusy = "repo lock busy"
+	// skipReasonSessionFinalizeInFlight: a CLI session stop is actively
+	// finalizing an upload into this Ledger (holding the session's capture
+	// lock with a pending upload marker). Skip this pull cycle so a rebase or
+	// autostash does not race the stop's worktree writes (sageox/ox#2400).
+	skipReasonSessionFinalizeInFlight = "session finalize in flight"
 	// skipReasonUnconfirmedConflict: autostash recovery reported an error
 	// before the pull ran, but a fresh re-read of the index found NO unmerged
 	// entries — so the error described the probe, not the repo. The clone is
@@ -324,6 +341,15 @@ func (s *SyncScheduler) pullManagedRepo(ctx context.Context, opts ManagedRepoPul
 		// finally acquired.
 		if stop, recoveryResult := s.recoverPreexistingRebaseLocked(ctx, path, repoName, logger); stop {
 			result = recoveryResult
+			return nil
+		}
+
+		// Yield while a CLI session stop is actively uploading into this
+		// Ledger so pull --rebase --autostash does not rewrite sessions/<name>/
+		// between writeInitialSessionMeta and commitAndPushLedger (#2400).
+		if opts.SkipDuringSessionFinalize && sessionFinalizeInFlight(opts.ProjectRoot, path) {
+			logger.Debug("session finalize in flight, skipping ledger pull this cycle", "path", path, "repo", repoName)
+			result = ManagedRepoPullResult{Skipped: true, SkipReason: skipReasonSessionFinalizeInFlight}
 			return nil
 		}
 
@@ -864,6 +890,50 @@ func abandonedProbe(lastErr error, draining bool) error {
 		why = "sync context canceled"
 	}
 	return fmt.Errorf("%w (%s): %w", errProbeAbandoned, why, lastErr)
+}
+
+// sessionFinalizeInFlight reports whether an ox session stop is currently
+// uploading to ledgerPath: a cached session directory has both a pending upload
+// marker (.upload-retry-pending, written right before Ledger writes begin and
+// removed as soon as the commit+push lands) and a held raw.jsonl capture lock
+// (held by the stop process until its upload returns, and dropped by the kernel
+// on exit/crash). Normal turn hooks never write .upload-retry-pending, and an
+// orphaned/crashed stop releases the flock, so only an active finalize skips.
+func sessionFinalizeInFlight(projectRoot, ledgerPath string) bool {
+	dirs := []string{filepath.Join(ledgerPath, ".sageox", "cache", "sessions")}
+	repoID := ""
+	if projectRoot != "" {
+		repoID = config.GetRepoID(projectRoot)
+	}
+	if repoID == "" {
+		repoID = filepath.Base(ledgerPath)
+	}
+	if repoID != "" && repoID != "." && repoID != string(filepath.Separator) {
+		dirs = append(dirs, filepath.Join(paths.SessionCacheDir(repoID), "sessions"))
+		for _, d := range paths.AlternateSessionCacheDirs(repoID) {
+			dirs = append(dirs, filepath.Join(d, "sessions"))
+		}
+	}
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			sessionDir := filepath.Join(dir, entry.Name())
+			if _, err := os.Stat(filepath.Join(sessionDir, session.UploadRetryPendingFile)); err != nil {
+				continue
+			}
+			free, err := fileutil.TryWithFileLock(filepath.Join(sessionDir, "raw.jsonl"), func() error { return nil })
+			if err == nil && !free {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // skipProvesIndexReadable reports whether a skip reason was only reachable
