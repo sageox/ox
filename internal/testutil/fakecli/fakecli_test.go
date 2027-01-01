@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sageox/ox/internal/testutil/sharedtmp"
 )
 
 func skipWindows(t *testing.T) {
@@ -103,4 +105,31 @@ func TestWriteFile_RefusesALauncherChangedThroughALink(t *testing.T) {
 	require.NoError(t, WriteFile(path, []byte("#!/bin/sh\n"), 0o755))
 	require.NoError(t, os.Chmod(path, 0o600))
 	require.ErrorContains(t, WriteFile(path, []byte("#!/bin/sh\n"), 0o755), "os.Chmod on a fake")
+}
+
+// Failure prevented: a fake that was never written looks written, and the test
+// runs the real program instead.
+func TestWriteFile_ReportsWhatItCannotWrite(t *testing.T) {
+	skipWindows(t)
+	if os.Getuid() == 0 {
+		t.Skip("root can write anywhere")
+	}
+	body := []byte("#!/bin/sh\n")
+	require.ErrorIs(t, WriteFile(filepath.Join(t.TempDir(), "gone", "git"), body, 0o755), os.ErrNotExist)
+
+	occupied := filepath.Join(t.TempDir(), "git")
+	require.NoError(t, os.MkdirAll(filepath.Join(occupied, "full"), 0o755))
+	require.Error(t, WriteFile(occupied, body, 0o755), "a directory with files in it is in the way")
+
+	path, temp := filepath.Join(t.TempDir(), "git"), t.TempDir()
+	t.Setenv("TMPDIR", filepath.Join(temp, "gone"))
+	require.ErrorIs(t, WriteFile(path, body, 0o755), os.ErrNotExist, "no temp directory for the launcher")
+
+	t.Setenv("TMPDIR", temp)
+	shared, err := sharedtmp.Dir()
+	require.NoError(t, err)
+	require.NoError(t, os.Chmod(shared, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(shared, 0o700) }) //nolint:gosec // a directory of the test's own
+	require.ErrorIs(t, WriteFile(path, body, 0o755), os.ErrPermission, "a launcher directory it cannot write")
+	require.NoFileExists(t, path)
 }

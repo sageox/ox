@@ -3,6 +3,7 @@ package gobuild
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 
@@ -57,4 +58,46 @@ func TestBuild_FlagsMakeACommandOfTheirOwn(t *testing.T) {
 	b, err := os.Stat(stripped)
 	require.NoError(t, err)
 	assert.Less(t, b.Size(), a.Size())
+}
+
+// Failure prevented: where the shared directory and the test's own are on
+// different file systems, no link is possible and the test gets no binary, or
+// one it cannot run.
+func TestCopyFile_MakesAnExecutableCopy(t *testing.T) {
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "src"), filepath.Join(dir, "dst")
+	require.NoError(t, os.WriteFile(src, []byte("binary"), 0o555))
+	require.NoError(t, copyFile(src, dst))
+	got, err := os.ReadFile(dst)
+	require.NoError(t, err)
+	assert.Equal(t, "binary", string(got))
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(dst)
+		require.NoError(t, err)
+		assert.NotZero(t, info.Mode().Perm()&0o100, "the copy must be executable")
+	}
+
+	require.ErrorIs(t, copyFile(filepath.Join(dir, "missing"), dst), os.ErrNotExist)
+	require.ErrorIs(t, copyFile(src, filepath.Join(dir, "missing", "dst")), os.ErrNotExist)
+	require.Error(t, copyFile(dir, dst), "a directory has no bytes to copy")
+}
+
+// Failure prevented: a build that could not deliver its binary reports success,
+// and the test fails later for a reason that names something else.
+func TestBuild_ReportsEveryFailure(t *testing.T) {
+	out := t.TempDir()
+	t.Run("without a shared directory", func(t *testing.T) {
+		t.Setenv(SharedDirEnv, "")
+		require.ErrorContains(t, Build(filepath.Join(out, "x"), "cmd/no-such-command"), "no-such-command")
+	})
+	t.Run("the shared directory is gone", func(t *testing.T) {
+		t.Setenv(SharedDirEnv, filepath.Join(out, "gone"))
+		require.ErrorContains(t, Build(filepath.Join(out, "x"), "cmd/ox"), "lock shared cmd/ox")
+	})
+	t.Run("nowhere to put the binary", func(t *testing.T) {
+		shared := t.TempDir()
+		t.Setenv(SharedDirEnv, shared)
+		require.NoError(t, os.WriteFile(filepath.Join(shared, "ox"), []byte("built earlier"), 0o555))
+		require.ErrorIs(t, Build(filepath.Join(out, "gone", "ox"), "cmd/ox"), os.ErrNotExist)
+	})
 }

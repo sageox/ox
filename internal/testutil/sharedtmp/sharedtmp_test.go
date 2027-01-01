@@ -5,6 +5,7 @@ package sharedtmp
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -55,4 +56,19 @@ func makeDir(path string, mode os.FileMode) error {
 		return err
 	}
 	return os.Chmod(path, mode) // Mkdir's mode is cut by the umask
+}
+
+// Failure prevented: two users of one machine name the same directory, and the
+// second can never run the tests.
+func TestDir_IsNamedForTheUserInsideTheTempDirectory(t *testing.T) {
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
+	got, err := Dir()
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(temp, "ox-test-shared-"+strconv.Itoa(os.Getuid())), got)
+	assert.DirExists(t, got)
+
+	t.Setenv("TMPDIR", filepath.Join(temp, "gone"))
+	_, err = Dir()
+	require.ErrorIs(t, err, os.ErrNotExist)
 }

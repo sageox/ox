@@ -17,6 +17,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sageox/ox/internal/testguard"
 )
 
 // recordingHandler keeps every slog record, at every level, for assertions.
@@ -215,4 +217,48 @@ func TestWorkspaceMismatch_WarnsOncePerCaller(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Failure prevented: a daemon whose listener keeps failing waits out its retry
+// delay, up to 10 seconds, before it stops.
+func TestServer_StopsWhileItsListenerFails(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", testguard.ShortTempDir(t))
+	failures := make(chan struct{}, 100)
+	server := NewServer(slog.New(acceptErrors{slog.DiscardHandler, failures}))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stopped := make(chan error, 1)
+	go func() { stopped <- server.Start(ctx) }()
+	require.Eventually(t, func() bool {
+		server.mu.Lock()
+		defer server.mu.Unlock()
+		return server.listener != nil
+	}, 10*time.Second, time.Millisecond)
+	require.NoError(t, server.listener.Close())
+	for range 4 { // the next retry is 800ms away
+		<-failures
+	}
+	began := time.Now()
+	cancel()
+	select {
+	case <-stopped:
+		assert.Less(t, time.Since(began), 600*time.Millisecond)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the server did not stop")
+	}
+}
+
+// acceptErrors signals each failed accept the server logs.
+type acceptErrors struct {
+	slog.Handler
+	seen chan struct{}
+}
+
+func (acceptErrors) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h acceptErrors) Handle(_ context.Context, r slog.Record) error {
+	if r.Message == "accept error" {
+		h.seen <- struct{}{}
+	}
+	return nil
 }
