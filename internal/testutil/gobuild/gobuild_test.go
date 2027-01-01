@@ -1,6 +1,8 @@
 package gobuild
 
 import (
+	"debug/elf"
+	"debug/macho"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -58,6 +60,39 @@ func TestBuild_FlagsMakeACommandOfTheirOwn(t *testing.T) {
 	b, err := os.Stat(stripped)
 	require.NoError(t, err)
 	assert.Less(t, b.Size(), a.Size())
+}
+
+// Failure prevented: every run goes back to writing debug information nobody
+// reads, which doubles the time to link ox.
+func TestBuild_LeavesOutDebugInformation(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: links an adapter")
+	}
+	out := filepath.Join(t.TempDir(), "adapter")
+	require.NoError(t, Build(out, "cmd/ox-adapter-test"))
+	var sections []string
+	switch runtime.GOOS {
+	case "linux":
+		f, err := elf.Open(out)
+		require.NoError(t, err)
+		defer func() { _ = f.Close() }()
+		for _, s := range f.Sections {
+			sections = append(sections, s.Name)
+		}
+	case "darwin":
+		f, err := macho.Open(out)
+		require.NoError(t, err)
+		defer func() { _ = f.Close() }()
+		for _, s := range f.Sections {
+			sections = append(sections, s.Name)
+		}
+	default:
+		t.Skip("reads ELF and Mach-O only")
+	}
+	require.NotEmpty(t, sections)
+	for _, name := range sections {
+		assert.NotRegexp(t, `^(\.|__)z?debug_(info|line)`, name)
+	}
 }
 
 // Failure prevented: where the shared directory and the test's own are on
