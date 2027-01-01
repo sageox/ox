@@ -1,6 +1,8 @@
 import copy
 import json
 import os
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -36,6 +38,14 @@ class TestTierContractTest(unittest.TestCase):
         self.assertFalse(any(flag.startswith("-tags=short") for flag in flags))
         self.assertIn("-timeout=25m", flags)
         self.assertIn("-count=1", flags)
+
+    def test_no_race_drops_only_race_detection(self):
+        def flags(*options):
+            return subprocess.run([sys.executable, test_tiers.__file__, "flags", "full", *options],
+                                  check=True, capture_output=True, text=True).stdout.split()
+
+        self.assertIn("-race", flags())
+        self.assertEqual([f for f in flags() if f != "-race"], flags("--no-race"))
 
     def test_rejects_split_short_semantics(self):
         config = copy.deepcopy(self.config)

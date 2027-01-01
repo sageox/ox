@@ -204,6 +204,8 @@ def main() -> int:
     subparsers.add_parser("validate")
     flags_parser = subparsers.add_parser("flags")
     flags_parser.add_argument("tier")
+    flags_parser.add_argument("--no-race", action="store_true",
+                              help="leave race detection out, for a quick local run; the tier itself keeps it")
     describe_parser = subparsers.add_parser("describe")
     describe_parser.add_argument("tier")
     args = parser.parse_args()
@@ -218,7 +220,8 @@ def main() -> int:
         if args.command == "validate":
             print(f"OK: {len(config['tiers'])} test tiers")
         elif args.command == "flags":
-            print(" ".join(go_test_flags(config, args.tier)))
+            flags = go_test_flags(config, args.tier)
+            print(" ".join(f for f in flags if not (args.no_race and f == "-race")))
         elif args.command == "describe":
             print(describe(config, args.tier))
     except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as error:

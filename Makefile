@@ -2,7 +2,7 @@
 
 .PHONY: check-no-git-lfs-shell check-raw-writer-chokepoint check-session-meta-rmw check-codedb-guarded-open check-test-tiers test-tiers
 .PHONY: test-slots test-slot test-fast-slot coverage-merge-unit warm-test-cache coverage-integration-profile coverage-merge
-.PHONY: help build build-ox build-adapters build-acceptance install install-adapters uninstall uninstall-ox uninstall-adapters clean dev run test test-cover test-timings test-all test-slow test-fuzz test-browser test-integration test-acceptance test-acceptance-cover test-acceptance-run test-release test-release-coverage test-release-unit test-release-acceptance test-release-twins test-release-slow test-slow-slot check-release-stages release-stages release-final-stage test-agents test-agents-scoping test-preflight test-digital-twin test-digital-twin-cover test-cloud-api-twin test-ledger-twin eval eval-smoke eval-no-bash eval-scaffold-check bench bench-compare test-sequential test-profile test-watch coverage coverage-report coverage-func coverage-baseline coverage-diff coverage-check coverage-ratchet coverage-ratchet-diff coverage-ratchet-test build-cover coverage-integration smoke-test lint lint-test-env format release release-snapshot dist install-hooks docs docs-check docs-publish plan-review plan-review-check presence-check presence-dist refresh-friction-catalog bump-version verify-version check-release-drift beads-setup
+.PHONY: help build build-ox build-adapters build-acceptance install install-adapters uninstall uninstall-ox uninstall-adapters clean dev run test test-cover test-timings test-all test-all-quick test-slow test-fuzz test-browser test-integration test-acceptance test-acceptance-cover test-acceptance-run test-release test-release-coverage test-release-unit test-release-acceptance test-release-twins test-release-slow test-slow-slot check-release-stages release-stages release-final-stage test-agents test-agents-scoping test-preflight test-digital-twin test-digital-twin-cover test-cloud-api-twin test-ledger-twin eval eval-smoke eval-no-bash eval-scaffold-check bench bench-compare test-sequential test-profile test-watch coverage coverage-report coverage-func coverage-baseline coverage-diff coverage-check coverage-ratchet coverage-ratchet-diff coverage-ratchet-test build-cover coverage-integration smoke-test lint lint-test-env format release release-snapshot dist install-hooks docs docs-check docs-publish plan-review plan-review-check presence-check presence-dist refresh-friction-catalog bump-version verify-version check-release-drift beads-setup
 
 # Variables
 GO := go
@@ -196,6 +196,8 @@ run: build ## Build and run ox
 #   fast+cov (make test-cover)    — Same as fast but with coverage (~15-20% slower). Local use.
 #   full  (make test-all)         — All unit tests including expensive ones (git clone, SQLite, LFS).
 #                                   Coverage collection lives here. Target: <5min wall.
+#   full, quick (make test-all-quick) — Same tests and coverage without race detection, for a
+#                                   local check. Never a gate: CI runs the full tier with it.
 #   slow  (make test-slow)        — Tests requiring real ox binary (build tag: slow). No Claude needed.
 #   integration — E2E with real Claude sessions. Lives in sageox/ox-test-harness (private).
 #
@@ -318,14 +320,23 @@ test-tiers: check-test-tiers ## Print the executable test-tier contract
 # the changed-line gate as "no coverage data".
 PUBLIC_MODULES := pkg/sessionprovenance pkg/planreview
 PUBLIC_MODULES_COVER := tmp/public-modules-coverage.out
-.PHONY: test-public-modules
+# Two targets, not a per-target variable: make runs a shared prerequisite once,
+# so `make test-all-quick test-all` would leave race detection out of both.
+.PHONY: test-public-modules test-public-modules-quick
 test-public-modules: ## Validate the public contract modules under pkg/
-	@mkdir -p tmp
-	@echo "mode: atomic" > $(PUBLIC_MODULES_COVER)
-	@for m in $(PUBLIC_MODULES); do \
-	  $(GO) -C $$m test -race -coverprofile=$(CURDIR)/tmp/public-module-coverage.out -covermode=atomic ./... || exit 1; \
-	  tail -n +2 tmp/public-module-coverage.out >> $(PUBLIC_MODULES_COVER); \
-	done
+	$(call run_public_modules,-race -covermode=atomic)
+
+test-public-modules-quick:
+	$(call run_public_modules,-covermode=set)
+
+define run_public_modules
+@mkdir -p tmp
+@echo "mode: atomic" > $(PUBLIC_MODULES_COVER)
+@for m in $(PUBLIC_MODULES); do \
+  $(GO) -C $$m test $(1) -coverprofile=$(CURDIR)/tmp/public-module-coverage.out ./... || exit 1; \
+  tail -n +2 tmp/public-module-coverage.out >> $(PUBLIC_MODULES_COVER); \
+done
+endef
 
 # The recipe picks the file when TEST_TIMINGS is unset, so name its shell variable.
 test: GOTESTSUM_TIMINGS = --jsonfile-timing-events "$$timings"
@@ -366,6 +377,17 @@ TEST_SLOTS := 8
 TEST_SLOT ?=
 TEST_SLOT_PARTS := tmp/unit-parts
 require_test_slot = @case " $$(seq -s ' ' $(TEST_SLOTS)) " in *" $(TEST_SLOT) "*) ;; *) echo "Set TEST_SLOT to 1..$(TEST_SLOTS)"; exit 1;; esac
+
+test-all-quick: check-test-tiers test-public-modules-quick ## Run all unit tests with coverage but no race detection: the full suite in about a minute on one big machine
+	$(call say,"Running all tests without race detection (CI runs them with it)...")
+	@# The race detector costs more CPU than the tests do. Without it, heaps are
+	@# small and short-lived, so collecting garbage a quarter as often is cheap.
+	@# `set` is enough to count covered statements; `atomic` exists for -race.
+	@flags="$$($(TEST_TIER_TOOL) flags full --no-race)" || exit $$?; \
+		export GOGC=$${GOGC:-400}; \
+		$(TEST_GIT_ISOLATION) $(TIME_CMD) $(call test_pool,full,--coverprofile coverage.out) $$flags -covermode=set
+	@tail -n +2 $(PUBLIC_MODULES_COVER) >> coverage.out
+	@python3 scripts/coverage_ratchet.py coverage.out --write-provenance coverage.out.provenance.json
 
 test-slots: ## Print the unit tiers' slots as a JSON array (the CI unit matrix)
 	@python3 -c 'import json; print(json.dumps([str(i + 1) for i in range($(TEST_SLOTS))]))'

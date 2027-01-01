@@ -160,7 +160,7 @@ func sharedPostHogE2E(t *testing.T) string {
 		// A host no resolver knows, reached by way of the collector as the HTTP
 		// proxy: the binary is then the same for every test process.
 		if err := gobuild.Build(binPath, "cmd/ox", "-ldflags",
-			"-X github.com/sageox/ox/internal/telemetry.postHogKey=phc_e2e "+
+			"-w -X github.com/sageox/ox/internal/telemetry.postHogKey=phc_e2e "+
 				"-X github.com/sageox/ox/internal/telemetry.postHogHost="+postHogE2EHost); err != nil {
 			postHogE2EErr = err
 			return

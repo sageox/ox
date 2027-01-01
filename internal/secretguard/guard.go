@@ -238,7 +238,11 @@ func (a ruleAllowlist) allows(secret, match, line string) bool {
 	return regex || stopword
 }
 
-var bundled = mustBundled()
+// bundled compiles the catalog on first use. That takes about 13 ms, which every
+// ox command, hook and adapter paid at startup when this was a plain variable,
+// and most of them scan nothing. A catalog that does not compile panics on
+// every call, so no caller can go on without the rules.
+var bundled = sync.OnceValue(mustBundled)
 
 func mustBundled() *RuleSet {
 	s, err := NewRules(bundledCatalog)
@@ -249,7 +253,7 @@ func mustBundled() *RuleSet {
 }
 
 // CatalogHash identifies every upstream catalog byte, including future additions.
-func CatalogHash() string { return bundled.hash }
+func CatalogHash() string { return bundled().hash }
 
 // CatalogHash returns the immutable catalog fingerprint.
 func (s *RuleSet) CatalogHash() string { return s.hash }
@@ -258,7 +262,7 @@ func (s *RuleSet) CatalogHash() string { return s.hash }
 func (s *RuleSet) RuleCount() int { return len(s.rules) }
 
 // RedactText applies the complete bundled guard.
-func RedactText(text string) (string, []string) { return bundled.RedactText(text) }
+func RedactText(text string) (string, []string) { return bundled().RedactText(text) }
 
 // PublicationScanLimit is the largest plain-Git blob the immutable publication
 // scan accepts. Artifact writers must refuse larger blobs before committing them.
@@ -266,7 +270,7 @@ const PublicationScanLimit = 8 << 20
 
 // ValidateContent rejects detected secrets without returning their values.
 // Gzip content is checked both as stored and after bounded decompression.
-func ValidateContent(name string, data []byte) error { return bundled.ValidateContent(name, data) }
+func ValidateContent(name string, data []byte) error { return bundled().ValidateContent(name, data) }
 func (s *RuleSet) ValidateContent(name string, data []byte) error {
 	return s.validateContent(name, data, false)
 }
@@ -275,7 +279,7 @@ func (s *RuleSet) ValidateContent(name string, data []byte) error {
 // this entry point interprets KeyValue labels as schema rather than credentials.
 // A filename or gzip header alone must never select this interpretation.
 func ValidateTraceContent(name string, data []byte) error {
-	return bundled.ValidateTraceContent(name, data)
+	return bundled().ValidateTraceContent(name, data)
 }
 func (s *RuleSet) ValidateTraceContent(name string, data []byte) error {
 	return s.validateContent(name, data, true)
@@ -1680,9 +1684,9 @@ func RedactTextWithReplacements(text string, edits []TextReplacement) (string, [
 	found := map[string]bool{}
 	values := map[string]bool{}
 	mandatory := text
-	key := bundled.cleanKey(text)
+	key := bundled().cleanKey(text)
 	if !cleanScans.has(key) {
-		mandatory = bundled.redact(text, found, 0, values)
+		mandatory = bundled().redact(text, found, 0, values)
 		if len(found) == 0 && mandatory == text {
 			cleanScans.add(key)
 		}
@@ -1826,4 +1830,4 @@ func (s *RuleSet) Delta(base *RuleSet) *RuleSet {
 }
 
 // Bundled is the rule set compiled into this binary.
-func Bundled() *RuleSet { return bundled }
+func Bundled() *RuleSet { return bundled() }

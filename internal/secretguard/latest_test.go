@@ -57,3 +57,31 @@ func TestLatestRulesCancellation(t *testing.T) {
 		t.Fatal("canceled refresh must fail closed")
 	}
 }
+
+// Failure prevented: a catalog that changed upstream is scanned with the rules
+// compiled from the previous one, or a refused catalog is served from memory.
+func TestCompileReusesOnlyTheSameCatalog(t *testing.T) {
+	catalog := func(id string) []byte { return []byte("[[rules]]\nid = '" + id + "'\nregex = '" + id + "_[a-z]{8}'\n") }
+	first, err := compile(catalog("first"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := compile(catalog("first")); err != nil || again != first {
+		t.Fatalf("the same bytes were compiled again: %v", err)
+	}
+	second, err := compile(catalog("second"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := second.RedactText("second_qzxwvjkp"); out == "second_qzxwvjkp" {
+		t.Fatal("a new catalog was scanned with the old rules")
+	}
+	if same, err := compile(bundledCatalog); err != nil || same != bundled() {
+		t.Fatalf("the bundled catalog was compiled again: %v", err)
+	}
+	for range 2 {
+		if _, err := compile([]byte("[[rules]]\nid = 'broken'\nregex = '('\n")); err == nil {
+			t.Fatal("a broken catalog was accepted")
+		}
+	}
+}
