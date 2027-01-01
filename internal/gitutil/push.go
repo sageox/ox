@@ -358,6 +358,10 @@ func PushWithRetry(ctx context.Context, repoPath string, opts PushOpts) error {
 			if err := IsSafeForGitOps(repoPath); err != nil {
 				return fmt.Errorf("repo blocked: %w", err)
 			}
+			// on every attempt: the rebase of the one before can leave this behind
+			if separationUnfinished(repoPath) {
+				return errSeparationUnfinished
+			}
 			if opts.ValidatePush != nil {
 				alreadyPublished, err := opts.ValidatePush(attemptCtx, repoPath)
 				if err != nil {

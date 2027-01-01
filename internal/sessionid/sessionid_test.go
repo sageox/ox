@@ -175,3 +175,20 @@ func BenchmarkIsValidSessionID(b *testing.B) {
 		IsValidSessionID(id)
 	}
 }
+
+// Failure prevented: a session ID comes from a file a teammate wrote, and the
+// result becomes a path.
+func TestUniqueFolderName(t *testing.T) {
+	const id = "ses_019d0000-0000-7000-8000-000000000007"
+	for _, tc := range []struct{ name, id, want string }{
+		{"2026-09-01T03-00-a-user-OxAb12", id, "2026-09-01T03-00-a-user--" + id + "-OxAb12"},
+		{"2026-09-01T03-00-a-user--" + id + "-OxAb12", id, ""},
+		{"2026-09-01T03-00-a-user-OxAb12", "ses_../../etc", ""},
+		{"../x-OxAb12", id, ""},
+		{"nodash", id, ""},
+	} {
+		if got := UniqueFolderName(tc.name, tc.id); got != tc.want {
+			t.Errorf("UniqueFolderName(%q, %q) = %q, want %q", tc.name, tc.id, got, tc.want)
+		}
+	}
+}

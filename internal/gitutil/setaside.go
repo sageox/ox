@@ -209,6 +209,9 @@ func restoreSessionMeta(full string, local []byte) error {
 	if err != nil {
 		return err
 	}
+	if mine, theirs := sessionIDOf(local), sessionIDOf(incoming); mine != "" && theirs != "" && mine != theirs {
+		return nil // another session under the same name; this one uploads under its own
+	}
 	merged, _, err := mergeSessionMeta([]byte("{}"), incoming, local)
 	if err != nil || bytes.Equal(merged, incoming) {
 		return err
