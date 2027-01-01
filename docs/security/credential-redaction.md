@@ -50,7 +50,7 @@ or recovery — passes through the canonical writer before bytes touch disk in
    The `[REDACTED_*]` slugs are a stable contract — downstream consumers can
    `grep` for them without worrying about version drift.
 
-The complete upstream Gitleaks catalog and contextual env/Helm detection live in
+The complete upstream Gitleaks catalog and contextual env/Helm/URL detection live in
 `internal/secretguard/`; legacy detectors in `internal/session/secrets.go` and
 project rules are additive. Structured name/value pairs and nested tool data are
 scanned together so an opaque value does not need a provider-specific prefix.

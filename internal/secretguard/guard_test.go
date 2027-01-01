@@ -893,6 +893,7 @@ func TestBuiltinScreensStayProvable(t *testing.T) {
 		{"key", "token", "secret", "passw", "credential"},
 		{"ox"},
 		{"mk_"},
+		{"mongodb", "postgres", "mysql", "redis", "amqp", "mssql"},
 	}
 	if len(builtins) != len(want) {
 		t.Fatalf("%d built-ins, want %d", len(builtins), len(want))
@@ -930,6 +931,7 @@ func TestBuiltinsFireInsideLargeUnrelatedText(t *testing.T) {
 		{"MAILLAB_SECRET=opaqueSentinel96xR", "opaqueSentinel96xR", "sensitive-env-value"},
 		{"oxp_Ab3zAb3zAb3zAb3z", "Ab3zAb3zAb3zAb3z", "sageox-bearer-token"},
 		{"mk_" + strings.Repeat("Ab3z", 6), strings.Repeat("Ab3z", 6), "sageox-api-key"},
+		{"postgres://app:opaqueSentinel97xS@db.internal/x", "opaqueSentinel97xS", "database-url-password"},
 	} {
 		for where, input := range map[string]string{"start": tc.credential + " " + filler, "middle": filler + tc.credential + " " + filler, "end": filler + tc.credential} {
 			out, found := RedactText(input)
