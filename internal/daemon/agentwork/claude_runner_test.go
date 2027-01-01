@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -319,6 +320,39 @@ func TestClaudeRunner_Run_NonZeroExitKeepsCLIErrorText(t *testing.T) {
 			assert.Equal(t, 1, result.ExitCode)
 		})
 	}
+}
+
+// Failure prevented: a harmless stderr warning hid the login error on stdout, so
+// a logged-out claude never paused summarization.
+func TestFailureDetail_StdoutCauseBeatsUnrelatedStderr(t *testing.T) {
+	t.Parallel()
+	const warning = "warning: config file is deprecated"
+	const login = "Not logged in · Please run /login"
+	assert.Equal(t, login, failureDetail(warning, "starting\n"+login+"\n"))
+	assert.Equal(t, warning, failureDetail(warning, "starting\n"), "no known cause on stdout")
+	assert.Equal(t, warning, failureDetail(warning, `{"type":"assistant","text":"we hit the rate limit"}`), "session text is not a CLI failure")
+	assert.Equal(t, "usage limit reached", failureDetail("usage limit reached", login), "stderr that names a cause stays preferred")
+}
+
+// Failure prevented: session text that mentions a rate limit paused every
+// session when claude failed for another reason.
+func TestFailureDetail_IgnoresSessionText(t *testing.T) {
+	t.Parallel()
+	const session = `{"type":"assistant","text":"padding, then usage limit reached"}` + "\n"
+	assert.Empty(t, failureDetail("", session))
+	assert.Equal(t, "crashed", failureDetail("", session+"crashed\n"))
+
+	for name, chunk := range map[string]int{"one write": len(session), "small writes": 7} {
+		buffer := tailBuffer{limit: 40}
+		for part := range slices.Chunk([]byte(session), chunk) {
+			_, _ = buffer.Write(part)
+		}
+		require.Contains(t, string(buffer.Bytes()), "usage limit", name)
+		assert.Equal(t, "warning", failureDetail("warning", buffer.WholeLines()), name)
+	}
+	whole := tailBuffer{limit: 40}
+	_, _ = whole.Write([]byte("Not logged in\n"))
+	assert.Equal(t, "Not logged in", failureDetail("warning", whole.WholeLines()), "an uncut first line is kept")
 }
 
 func TestFailureDetail_CapsLength(t *testing.T) {
