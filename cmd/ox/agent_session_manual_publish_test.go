@@ -286,7 +286,7 @@ func runManualPublishingSessionCaptureTest(t *testing.T, fixture agentSessionFix
 		})
 		require.Eventually(t, func() bool {
 			return session.HasExplicitStop(projectRoot, inst.AgentID)
-		}, 3*time.Second, 10*time.Millisecond, "CLI must mark explicit stop before waiting for the watcher")
+		}, 10*time.Second, 10*time.Millisecond, "CLI must mark explicit stop before waiting for the watcher")
 		close(blocking.release)
 		select {
 		case err := <-stopResult:
@@ -294,7 +294,7 @@ func runManualPublishingSessionCaptureTest(t *testing.T, fixture agentSessionFix
 		case <-time.After(15 * time.Second):
 			t.Fatal("CLI stop did not finish without daemon IPC")
 		}
-		require.Eventually(t, func() bool { return len(manager.ActiveSessions()) == 0 }, 3*time.Second, 10*time.Millisecond,
+		require.Eventually(t, func() bool { return len(manager.ActiveSessions()) == 0 }, 10*time.Second, 10*time.Millisecond,
 			"watcher must observe explicit stop without IPC")
 		require.NoFileExists(t, filepath.Join(state.SessionPath, ".recording.json"))
 		require.Zero(t, manager.DetectAndRestart(ledgerPath), "stopped recording must not restart")

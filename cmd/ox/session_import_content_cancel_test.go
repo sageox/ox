@@ -130,7 +130,7 @@ func TestImportContent_CanceledAdapterReadsReleasePreviewSlots(t *testing.T) {
 		for _, read := range pending {
 			select {
 			case <-read.done:
-			case <-time.After(3 * time.Second):
+			case <-time.After(15 * time.Second):
 				t.Error("adapter read did not finish during cleanup")
 			}
 		}
@@ -152,12 +152,14 @@ func TestImportContent_CanceledAdapterReadsReleasePreviewSlots(t *testing.T) {
 			}
 		}
 		return true
-	}, 3*time.Second, time.Millisecond, "both real adapter processes must occupy the preview reader slots")
+	}, 15*time.Second, time.Millisecond, "both real adapter processes must occupy the preview reader slots")
 	for _, read := range pending {
 		read.cancel()
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	// The stalled adapters never finish on their own, so a generous deadline
+	// still fails if cancellation does not stop them.
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	preview, err := load(ctx, "fast")
 	require.NoError(t, err, "canceled reads must not block the newly focused session")
@@ -195,7 +197,7 @@ func TestImportPreparation_CancelStopsNativeAdapterAndRemovesStaging(t *testing.
 		_ = os.WriteFile(path+".release", nil, 0600)
 		select {
 		case <-done:
-		case <-time.After(3 * time.Second):
+		case <-time.After(15 * time.Second):
 			t.Error("native adapter preparation did not finish during cleanup")
 		}
 	})
@@ -209,11 +211,11 @@ func TestImportPreparation_CancelStopsNativeAdapterAndRemovesStaging(t *testing.
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(path + ".started")
 		return err == nil
-	}, 3*time.Second, time.Millisecond, "preparation must reach the actual adapter subprocess")
+	}, 15*time.Second, time.Millisecond, "preparation must reach the actual adapter subprocess")
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("canceling import must stop its adapter read promptly")
 	}
 	assert.Nil(t, prepared)

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sageox/ox/internal/testutil/gobuild"
 )
 
 // TestSessionEndToEnd runs a real Claude session and verifies session quality.
@@ -77,47 +79,13 @@ func TestSessionQualityOffline(t *testing.T) {
 func buildOxCLI(t *testing.T) string {
 	t.Helper()
 
-	// find project root
-	projectRoot := findProjectRoot(t)
 	oxBinary := filepath.Join(t.TempDir(), "ox")
 
-	cmd := exec.Command("go", "build", "-o", oxBinary, "./cmd/ox")
-	cmd.Dir = projectRoot
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0") // safe: go build only
-
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("failed to build ox CLI: %v\n%s", err, output)
+	if err := gobuild.Build(oxBinary, "cmd/ox"); err != nil {
+		t.Fatal(err)
 	}
 
 	return oxBinary
-}
-
-// findProjectRoot locates the ox project root
-func findProjectRoot(t *testing.T) string {
-	t.Helper()
-
-	// start from current directory and walk up
-	dir, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("failed to get working directory: %v", err)
-	}
-
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			// verify it's the ox project
-			content, _ := os.ReadFile(filepath.Join(dir, "go.mod"))
-			if strings.Contains(string(content), "github.com/sageox/ox") {
-				return dir
-			}
-		}
-
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Fatal("could not find ox project root")
-		}
-		dir = parent
-	}
 }
 
 // setupTestWorkspace initializes a test git repo with ox

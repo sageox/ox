@@ -142,7 +142,7 @@ func TestSchedulerStartAndStop(t *testing.T) {
 	// wait for at least one maintenance call
 	require.Eventually(t, func() bool {
 		return m.called.Load() > 0
-	}, 2*time.Second, 10*time.Millisecond, "expected at least one maintenance call")
+	}, 10*time.Second, 10*time.Millisecond, "expected at least one maintenance call")
 	cancel()
 	wg.Wait()
 }

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sageox/ox/internal/paths"
 )
 
 func TestMain(m *testing.M) {
@@ -29,5 +31,13 @@ func TestRunWithDataSandbox_SandboxesXDGAndClearsLegacyMode(t *testing.T) {
 	}
 	if !strings.HasPrefix(resolved, tempDir+string(filepath.Separator)) {
 		t.Fatalf("XDG_DATA_HOME=%q is not inside the temp dir %q", resolved, tempDir)
+	}
+}
+
+// Failure prevented: daemon tests read the developer's login, called production
+// with it, and synced that account's real teams into the test.
+func TestRunWithDataSandbox_HidesTheDevelopersLogin(t *testing.T) {
+	if auth, sandbox := paths.AuthFile(), os.Getenv("XDG_DATA_HOME"); !strings.HasPrefix(auth, sandbox+string(filepath.Separator)) {
+		t.Fatalf("auth file %q is outside the sandbox %q", auth, sandbox)
 	}
 }

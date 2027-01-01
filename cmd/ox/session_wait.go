@@ -233,11 +233,15 @@ func sessionsOutsideLedger(ctx context.Context, projectRoot, ledgerPath string, 
 	// A session being written, committed or pushed already reads as published in
 	// the clone above, so compare the clone with where it last matched its remote;
 	// a fetched teammate's session is not this machine's.
-	changed, err := gitutil.RunGit(ctx, ledgerPath, "diff", "--name-only", "--merge-base", "@{upstream}", "--", "sessions/")
+	//
+	// Untracked files come first. An upload moves its files from untracked to
+	// added, so one that does between the two looks is still in the second; the
+	// other way round it is in neither, and wait reports it done.
+	untracked, err := gitutil.RunGit(ctx, ledgerPath, "ls-files", "--others", "--exclude-standard", "--", "sessions/")
 	if err != nil {
 		return nil, fmt.Errorf("check the Ledger for unpushed changes: %w", err)
 	}
-	untracked, err := gitutil.RunGit(ctx, ledgerPath, "ls-files", "--others", "--exclude-standard", "--", "sessions/")
+	changed, err := gitutil.RunGit(ctx, ledgerPath, "diff", "--name-only", "--merge-base", "@{upstream}", "--", "sessions/")
 	if err != nil {
 		return nil, fmt.Errorf("check the Ledger for unpushed changes: %w", err)
 	}

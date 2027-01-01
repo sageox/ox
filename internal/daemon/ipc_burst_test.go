@@ -13,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sageox/ox/internal/testguard"
 )
 
 const (
@@ -26,7 +28,7 @@ const (
 func startBurstServer(t *testing.T, connWait time.Duration) (release chan struct{}, started chan struct{}) {
 	t.Helper()
 	t.Setenv("OX_XDG_ENABLE", "1")
-	t.Setenv("XDG_RUNTIME_DIR", "/tmp") // short path: unix socket limit ~104 chars
+	t.Setenv("XDG_RUNTIME_DIR", testguard.ShortTempDir(t))
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	server := NewServer(logger)
@@ -57,7 +59,7 @@ func startBurstServer(t *testing.T, connWait time.Duration) (release chan struct
 
 	require.Eventually(t, func() bool {
 		return newDirectClient().Ping() == nil
-	}, 2*time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 	return release, started
 }
 

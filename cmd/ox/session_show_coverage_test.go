@@ -236,10 +236,9 @@ func TestPrintSessionEntry_UnknownType(t *testing.T) {
 
 func TestPrintSessionEntry_EmptyType(t *testing.T) {
 	t.Parallel()
-	entry := map[string]any{
-		"timestamp": "2026-01-01T00:00:00Z",
-	}
-	printSessionEntry(io.Discard, 1, entry)
+	entry := map[string]any{"timestamp": "2026-01-01T00:00:00Z"}
+	output := captureStdout(func(w io.Writer) { printSessionEntry(w, 1, entry) })
+	assert.Contains(t, output, "[1] unknown")
 }
 
 func TestPrintMessageEntry_LongContent(t *testing.T) {
@@ -267,27 +266,26 @@ func TestPrintMessageEntry_MultilineContent(t *testing.T) {
 	assert.Contains(t, output, "user")
 }
 
-func TestPrintMessageEntry_NoData(t *testing.T) {
+// An entry without data prints nothing: no stray label, no "null".
+func TestPrintEntry_NoDataPrintsNothing(t *testing.T) {
 	t.Parallel()
-	// no "data" key — should return silently
-	entry := map[string]any{}
-	printMessageEntry(io.Discard, entry)
+	for name, print := range map[string]func(io.Writer, map[string]any){
+		"message":     printMessageEntry,
+		"tool_call":   printToolCallEntry,
+		"tool_result": printToolResultEntry,
+		"generic":     printGenericEntry,
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Empty(t, captureStdout(func(w io.Writer) { print(w, map[string]any{}) }))
+		})
+	}
 }
 
 func TestPrintMessageEntry_NoRole(t *testing.T) {
 	t.Parallel()
-	entry := map[string]any{
-		"data": map[string]any{
-			"content": "anonymous message",
-		},
-	}
-	printMessageEntry(io.Discard, entry)
-}
-
-func TestPrintToolCallEntry_NoData(t *testing.T) {
-	t.Parallel()
-	entry := map[string]any{}
-	printToolCallEntry(io.Discard, entry)
+	entry := map[string]any{"data": map[string]any{"content": "anonymous message"}}
+	output := captureStdout(func(w io.Writer) { printMessageEntry(w, entry) })
+	assert.Contains(t, output, "anonymous message")
 }
 
 func TestPrintToolCallEntry_LongInput(t *testing.T) {
@@ -303,12 +301,6 @@ func TestPrintToolCallEntry_LongInput(t *testing.T) {
 	assert.Contains(t, output, "bash")
 }
 
-func TestPrintToolResultEntry_NoData(t *testing.T) {
-	t.Parallel()
-	entry := map[string]any{}
-	printToolResultEntry(io.Discard, entry)
-}
-
 func TestPrintToolResultEntry_LongOutput(t *testing.T) {
 	t.Parallel()
 	longOutput := strings.Repeat("z", 150)
@@ -321,12 +313,6 @@ func TestPrintToolResultEntry_LongOutput(t *testing.T) {
 	}
 	output := captureStdout(func(w io.Writer) { printToolResultEntry(w, entry) })
 	assert.NotEmpty(t, output)
-}
-
-func TestPrintGenericEntry_NoData(t *testing.T) {
-	t.Parallel()
-	entry := map[string]any{}
-	printGenericEntry(io.Discard, entry)
 }
 
 func TestPrintGenericEntry_LongJSON(t *testing.T) {

@@ -748,8 +748,8 @@ func TestValidateTraceAttributes(t *testing.T) {
 
 func TestDecodeGzipScanLimit(t *testing.T) {
 	// Concatenated members must share a single decoded-size budget.
-	member := gzipForScanTest(t, strings.Repeat(" ", maxDecodedScanBytes/2), "")
-	data := append(bytes.Clone(member), member...)
+	member := gzipForScanTest(t, strings.Repeat(" ", 1<<20), "")
+	data := bytes.Repeat(member, maxDecodedScanBytes>>20)
 	decoded, err := decodeGzipForScan(data)
 	if err != nil || len(decoded) != maxDecodedScanBytes {
 		t.Fatalf("content at the scan limit refused: %v", err)

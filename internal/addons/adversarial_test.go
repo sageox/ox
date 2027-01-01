@@ -44,6 +44,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -1166,7 +1167,7 @@ func installBlockingPreCommitHook(t *testing.T, dir, sentinel string) {
 	hooksDir := filepath.Join(dir, ".git", "hooks")
 	require.NoError(t, os.MkdirAll(hooksDir, 0o755))
 	script := fmt.Sprintf("#!/bin/sh\n: > %q\nexec 1>/dev/null 2>&1\nsleep 60\n", sentinel)
-	require.NoError(t, os.WriteFile(filepath.Join(hooksDir, "pre-commit"), []byte(script), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(hooksDir, "pre-commit"), []byte(script), 0o755))
 }
 
 // TestInstall_ReportsABusyTeamContextDistinctlyFromAFailure covers the

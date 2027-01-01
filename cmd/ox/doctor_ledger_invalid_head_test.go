@@ -15,6 +15,7 @@ import (
 	"github.com/sageox/ox/internal/endpoint"
 	"github.com/sageox/ox/internal/gitserver"
 	"github.com/sageox/ox/internal/gitutil"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -312,7 +313,7 @@ func TestInvalidHeadRepair_InterruptAfterRecloneCommits(t *testing.T) {
 	script := "#!/bin/sh\ncase \" $* \" in *\" status --porcelain \"*)\n" +
 		"  if [ ! -e '" + paused + "' ]; then : > '" + paused + "'; while [ ! -e '" + resume + "' ]; do sleep 0.05; done; fi ;;\n" +
 		"esac\nexec '" + realGit + "' \"$@\"\n"
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Cleanup(func() { _ = os.WriteFile(resume, nil, 0o600) })
 

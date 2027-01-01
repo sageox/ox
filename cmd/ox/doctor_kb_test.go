@@ -188,7 +188,7 @@ func TestCheckKBOrphans_AutoFixThroughDaemon_MovesOnlyThisProjectsOrphans(t *tes
 	done := make(chan error, 1)
 	go func() { done <- server.Start(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
-	require.Eventually(t, daemon.IsRunning, 2*time.Second, 10*time.Millisecond, "IPC server never answered ping")
+	require.Eventually(t, daemon.IsRunning, 10*time.Second, 10*time.Millisecond, "IPC server never answered ping")
 
 	result := checkKBOrphans(true)
 

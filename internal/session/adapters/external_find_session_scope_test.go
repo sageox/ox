@@ -3,7 +3,6 @@ package adapters
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -11,6 +10,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/sageox/ox/internal/testutil/gobuild"
 	"github.com/stretchr/testify/require"
 )
 
@@ -20,8 +20,7 @@ func buildDroidAdapterForTest(t *testing.T) string {
 	if runtime.GOOS == "windows" {
 		bin += ".exe"
 	}
-	out, err := exec.Command("go", "build", "-o", bin, "github.com/sageox/ox/cmd/ox-adapter-droid").CombinedOutput()
-	require.NoError(t, err, "build ox-adapter-droid: %s", out)
+	require.NoError(t, gobuild.Build(bin, "cmd/ox-adapter-droid"))
 	return bin
 }
 

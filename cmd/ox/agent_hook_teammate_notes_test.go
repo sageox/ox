@@ -21,6 +21,7 @@ import (
 	"github.com/sageox/ox/internal/daemon"
 	"github.com/sageox/ox/internal/livesession"
 	"github.com/sageox/ox/internal/session"
+	"github.com/sageox/ox/internal/testguard"
 	whisperstore "github.com/sageox/ox/internal/whisper/store"
 )
 
@@ -171,7 +172,7 @@ func newTeammateHook(t *testing.T, streaming bool) *teammateHook {
 	t.Helper()
 	h := &teammateHook{}
 	h.root, h.agentID, h.source = setupHandleAfterToolTest(t)
-	t.Setenv("XDG_RUNTIME_DIR", "/tmp")
+	t.Setenv("XDG_RUNTIME_DIR", testguard.ShortTempDir(t))
 	t.Chdir(h.root)
 	startFakeWhisperDaemon(t, []whisperstore.WhisperEntry{teammateMurmur()})
 

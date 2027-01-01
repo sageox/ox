@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -15,6 +14,8 @@ import (
 
 	"github.com/sageox/ox/internal/session/cursorpaths"
 	"github.com/sageox/ox/internal/testguard"
+	"github.com/sageox/ox/internal/testutil/fakecli"
+	"github.com/sageox/ox/internal/testutil/gobuild"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 )
 
@@ -46,12 +47,9 @@ func cursorRepositoryRoot(t *testing.T) string {
 
 func buildCursorConformanceBinary(t *testing.T) string {
 	t.Helper()
-	repoRoot := cursorRepositoryRoot(t)
 	bin := filepath.Join(t.TempDir(), "ox-adapter-cursor")
-	command := exec.Command("go", "build", "-o", bin, "./cmd/ox-adapter-cursor")
-	command.Dir = repoRoot
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("build Cursor adapter: %v\n%s", err, output)
+	if err := gobuild.Build(bin, "cmd/ox-adapter-cursor"); err != nil {
+		t.Fatal(err)
 	}
 	return bin
 }
@@ -164,7 +162,7 @@ func TestCursorCompiledConformance(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "ox-argv.log")
 	fakeOx := filepath.Join(filepath.Dir(bin), "ox")
 	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CURSOR_OX_ARGV_LOG\"\ncat >/dev/null\nprintf 'COMPILED_CONTEXT'\n"
-	if err := os.WriteFile(fakeOx, []byte(script), 0o700); err != nil {
+	if err := fakecli.WriteFile(fakeOx, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	env := []string{"HOME=" + home, "CURSOR_OX_ARGV_LOG=" + logPath}

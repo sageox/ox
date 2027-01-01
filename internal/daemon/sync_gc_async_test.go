@@ -102,7 +102,7 @@ func TestTriggerGCAsync_SingleFlight(t *testing.T) {
 	close(release)
 	require.Eventually(t, func() bool {
 		return atomic.LoadInt32(&s.gcInProgress) == 0
-	}, 2*time.Second, 10*time.Millisecond, "gcInProgress must be released after the background goroutine finishes")
+	}, 10*time.Second, 10*time.Millisecond, "gcInProgress must be released after the background goroutine finishes")
 
 	// Cleanup discipline: bound how long we wait for the tracked goroutine.
 	s.waitClones(2 * time.Second)

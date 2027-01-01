@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/session/adapters"
+	"github.com/sageox/ox/internal/testutil/gobuild"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 )
 
@@ -150,19 +151,16 @@ func TestCatchUpBacklogPagesUnderTheOutputLimit(t *testing.T) {
 	// pages that each stay under the adapter's budget. Run once: the backlog is
 	// costly under -race.
 	t.Setenv("XDG_DATA_HOME", t.TempDir()) // the daemon side stages image bytes here
-	t.Setenv(runAsAdapterEnv, "1")
-	exe, err := os.Executable()
-	if err != nil {
+	// the adapter as shipped: this binary's race detector makes the read minutes long
+	exe := filepath.Join(t.TempDir(), "ox-adapter-claude-code")
+	if err := gobuild.Build(exe, "cmd/ox-adapter-claude-code"); err != nil {
 		t.Fatal(err)
 	}
-	ea := adapters.NewExternalAdapterWithInfo(exe, &adapterprotocol.InfoResponse{
-		Name: adapterName, RequiredEnv: []string{runAsAdapterEnv},
-	})
+	ea := adapters.NewExternalAdapterWithInfo(exe, &adapterprotocol.InfoResponse{Name: adapterName})
 	var logs bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(prev) })
-	// generous per page: -race slows the adapter subprocess several times
 	entries, next, err := ea.ReadFromOffsetWithContext(t.Context(), path, 0, 2*time.Minute)
 	if err != nil {
 		t.Fatalf("read: %v", err)

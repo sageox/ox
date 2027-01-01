@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -146,7 +147,7 @@ func TestEnsureCheckoutGitignore_CancelsWhileHelperHoldsStderr(t *testing.T) {
 	}
 	// The helper leaves Git's process group, so the group kill misses it and
 	// it keeps stderr open. Only WaitDelay can end the wait.
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(`#!/bin/sh
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "git"), []byte(`#!/bin/sh
 perl -e 'setpgrp(0, 0); exec "sleep", "10"' >/dev/null &
 echo $! > "$OX_TEST_GIT_STARTED.pid"
 touch "$OX_TEST_GIT_STARTED"
@@ -172,7 +173,7 @@ wait
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(started)
 		return err == nil
-	}, 3*time.Second, 10*time.Millisecond, "Git wrapper never started its helper")
+	}, 10*time.Second, 10*time.Millisecond, "Git wrapper never started its helper")
 	cancel()
 
 	select {

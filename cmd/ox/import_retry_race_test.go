@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -25,7 +26,7 @@ func pendingRaceImport(t *testing.T) (*importRetryFixture, string, string) {
 	runGit(t, f.bare, "symbolic-ref", "HEAD", "refs/heads/main")
 	initial := runGit(t, f.bare, "rev-parse", "HEAD")
 	hook := filepath.Join(f.bare, "hooks", "pre-receive")
-	require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\necho 'Permission denied' >&2\nexit 1\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(hook, []byte("#!/bin/sh\necho 'Permission denied' >&2\nexit 1\n"), 0o755))
 	_, err := f.importDoc(false)
 	require.ErrorContains(t, err, "Permission denied")
 	require.NotEqual(t, initial, runGit(t, tcPath, "rev-parse", "HEAD"))
@@ -55,7 +56,7 @@ if [ "$#" -eq 5 ] && [ "$1" = '-C' ] && [ "$2" = "$TEST_IMPORT_REPO" ] && [ "$3"
 fi
 exec "$TEST_IMPORT_REAL_GIT" "$@"
 `
-	require.NoError(t, os.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o755))
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return marker
 }
@@ -127,7 +128,7 @@ if [ ! -e "$TEST_IMPORT_DELETE_MARKER" ]; then
     git -C "$TEST_IMPORT_OTHER_REPO" push origin main
 fi
 `
-	require.NoError(t, os.WriteFile(filepath.Join(tcPath, ".git", "hooks", "pre-push"), []byte(hook), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(tcPath, ".git", "hooks", "pre-push"), []byte(hook), 0o755))
 	out, err := f.importDoc(false)
 	require.FileExists(t, marker, "upstream must advance during the first push")
 	require.Error(t, err, "retry must refuse the removed document")
@@ -202,7 +203,7 @@ if [ "$#" -ge 7 ] && [ "$1" = '-C' ] && [ "$2" = "$TEST_IMPORT_REPO" ]; then
     fi
 fi
 `
-	require.NoError(t, os.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o755))
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	out, err := f.importDoc(false)
 	require.FileExists(t, marker, "the actual retry rebase must complete before the writer runs")

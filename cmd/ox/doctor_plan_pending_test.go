@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 )
 
 // refusedRound posts a review round to a remote whose pre-receive hook refuses
@@ -21,7 +22,7 @@ import (
 func refusedRound(t *testing.T, f *durableReviewFixture) string {
 	t.Helper()
 	hook := filepath.Join(f.origin, "hooks", "pre-receive")
-	if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+	if err := fakecli.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if code, body := reviewPOSTBody(t, f.srv.URL+"/feedback", "secret", roundBody("round-0001", "h1")); code != http.StatusOK {

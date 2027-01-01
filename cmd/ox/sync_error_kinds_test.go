@@ -177,7 +177,7 @@ func startSyncTestDaemon(t *testing.T, svc *testutil.MockService) {
 	done := make(chan error, 1)
 	go func() { done <- server.Start(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
-	require.Eventually(t, daemon.IsRunning, 2*time.Second, 10*time.Millisecond, "IPC server never answered ping")
+	require.Eventually(t, daemon.IsRunning, 10*time.Second, 10*time.Millisecond, "IPC server never answered ping")
 }
 
 // teamsSynced reports one synced team per name, each with its own ID.

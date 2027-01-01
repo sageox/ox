@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -25,6 +26,13 @@ var (
 	agentEnvNames    = []string{"AGENT_ENV", "AI_AGENT", "ORCHESTRATOR_ENV", "GASCITY", "CODEIUM_AGENT", "_"}
 )
 
+// isAgentSignal reports whether an environment variable can make agentx detect a
+// coding agent.
+func isAgentSignal(name string) bool {
+	return slices.Contains(agentEnvNames, name) ||
+		slices.ContainsFunc(agentEnvPrefixes, func(prefix string) bool { return strings.HasPrefix(name, prefix) })
+}
+
 // withoutAgentContext removes every variable that makes agentx report a coding
 // agent, so output assertions describe a person at a terminal. t.Setenv records
 // the original value; unsetting afterwards makes the variable truly absent.
@@ -32,19 +40,16 @@ func withoutAgentContext(t *testing.T) {
 	t.Helper()
 	for _, pair := range os.Environ() { // safe: reads names only, to unset agent-detection vars
 		name, _, _ := strings.Cut(pair, "=")
-		drop := false
-		for _, prefix := range agentEnvPrefixes {
-			drop = drop || strings.HasPrefix(name, prefix)
-		}
-		for _, exact := range agentEnvNames {
-			drop = drop || name == exact
-		}
-		if drop {
+		if isAgentSignal(name) {
 			t.Setenv(name, "")
 			require.NoError(t, os.Unsetenv(name))
 		}
 	}
-	require.False(t, agentx.IsAgentContext(), "an agent signal is still set; the output assertions below assume a person")
+	agent, err := agentx.NewDetector().Detect(context.Background())
+	require.NoError(t, err)
+	if agent != nil {
+		t.Fatalf("still detected as %s; the output assertions below assume a person", agent.Type())
+	}
 }
 
 // recoveryRun is what one invocation printed and returned.

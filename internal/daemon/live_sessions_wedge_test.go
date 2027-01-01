@@ -20,6 +20,7 @@ import (
 	"github.com/sageox/ox/internal/livesession/livesessiontest"
 	"github.com/sageox/ox/internal/paths"
 	"github.com/sageox/ox/internal/sessionid"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/require"
 )
 
@@ -113,7 +114,7 @@ network)
 esac
 exec '%[5]s' "$@"
 `, g.log, g.release, mode, wedgeLedgerName, realGit)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Cleanup(g.Release) // never leave a shim spinning after the test
 	return g

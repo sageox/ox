@@ -324,6 +324,9 @@ func TestReadAntigravityPage_BoundsAndByteOffsets(t *testing.T) {
 }
 
 func TestSeedPendingToolsBeforeOffset_SurvivesOversizedRecord(t *testing.T) {
+	t.Parallel()
+	opaqueResult := `{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T10:00:02Z","content":"opaque-secret-value"}` + "\n"
+	benignResult := `{"step_index":4,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T10:00:04Z","content":"package ok"}` + "\n"
 	path := filepath.Join(t.TempDir(), "transcript.jsonl")
 	planner := `{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:01Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"cat huge\""}},{"name":"read_file","args":{"Path":"\"a.go\""}}]}` + "\n"
 	// >10 MiB GENERIC result for tool 0.
@@ -331,204 +334,235 @@ func TestSeedPendingToolsBeforeOffset_SurvivesOversizedRecord(t *testing.T) {
 	secondGeneric := `{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T10:00:03Z","content":"package main"}` + "\n"
 	require.NoError(t, os.WriteFile(path, []byte(planner+hugeGeneric+secondGeneric), 0o600))
 
-	resumeOffset := int64(len(planner) + len(hugeGeneric))
-	entries, _, err := readAntigravityFromOffset(path, resumeOffset)
-	require.NoError(t, err)
-	require.Len(t, entries, 1)
-	assert.Equal(t, "step-1-tool-1", entries[0].CallID)
-	assert.Equal(t, "read_file", entries[0].ToolName)
-	assert.Equal(t, "package main", entries[0].ToolOutput)
+	t.Run("resume after an oversized tool result", func(t *testing.T) {
+		t.Parallel()
+		resumeOffset := int64(len(planner) + len(hugeGeneric))
+		entries, _, err := readAntigravityFromOffset(path, resumeOffset)
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		assert.Equal(t, "step-1-tool-1", entries[0].CallID)
+		assert.Equal(t, "read_file", entries[0].ToolName)
+		assert.Equal(t, "package main", entries[0].ToolOutput)
 
-	// Forward full read past the same >10 MiB GENERIC record must also keep
-	// step 3 paired to step-1-tool-1 (not shifted onto step-1-tool-0).
-	fullEntries, _, err := readAntigravityFile(path)
-	require.NoError(t, err)
-	require.Len(t, fullEntries, 3)
-	assert.Equal(t, "step-1-tool-1", fullEntries[2].CallID)
-	assert.Equal(t, "read_file", fullEntries[2].ToolName)
-	assert.Equal(t, "package main", fullEntries[2].ToolOutput)
+		// Forward full read past the same >10 MiB GENERIC record must also keep
+		// step 3 paired to step-1-tool-1 (not shifted onto step-1-tool-0).
+		fullEntries, _, err := readAntigravityFile(path)
+		require.NoError(t, err)
+		require.Len(t, fullEntries, 3)
+		assert.Equal(t, "step-1-tool-1", fullEntries[2].CallID)
+		assert.Equal(t, "read_file", fullEntries[2].ToolName)
+		assert.Equal(t, "package main", fullEntries[2].ToolOutput)
 
-	// Incremental read starting right at the oversized GENERIC record must also
-	// skip it and still pair step 3 with step-1-tool-1.
-	incEntries, _, err := readAntigravityFromOffset(path, int64(len(planner)))
-	require.NoError(t, err)
-	require.Len(t, incEntries, 1)
-	assert.Equal(t, "step-1-tool-1", incEntries[0].CallID)
-	assert.Equal(t, "read_file", incEntries[0].ToolName)
+		// Incremental read starting right at the oversized GENERIC record must also
+		// skip it and still pair step 3 with step-1-tool-1.
+		incEntries, _, err := readAntigravityFromOffset(path, int64(len(planner)))
+		require.NoError(t, err)
+		require.Len(t, incEntries, 1)
+		assert.Equal(t, "step-1-tool-1", incEntries[0].CallID)
+		assert.Equal(t, "read_file", incEntries[0].ToolName)
+	})
+	t.Run("system message between", func(t *testing.T) {
+		t.Parallel()
+		// An intervening SYSTEM_MESSAGE between an oversized GENERIC and the next
+		// GENERIC must not clear the pending resync flag.
+		sysMsg := `{"step_index":3,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-08T10:00:02Z","content":"checkpoint"}` + "\n"
+		thirdGeneric := `{"step_index":4,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T10:00:03Z","content":"package main"}` + "\n"
+		pathWithIntervening := filepath.Join(t.TempDir(), "transcript_intervening.jsonl")
+		require.NoError(t, os.WriteFile(pathWithIntervening, []byte(planner+hugeGeneric+sysMsg+thirdGeneric), 0o600))
+		interveningEntries, _, err := readAntigravityFile(pathWithIntervening)
+		require.NoError(t, err)
+		require.Len(t, interveningEntries, 4)
+		assert.Equal(t, "step-1-tool-1", interveningEntries[3].CallID)
+		assert.Equal(t, "read_file", interveningEntries[3].ToolName)
+	})
+	t.Run("type in the middle of the record", func(t *testing.T) {
+		t.Parallel()
+		// Oversized SYSTEM_MESSAGE whose "type" field sits in the middle of an
+		// >10 MiB record (far from both start and end) must still be recognized as
+		// non-tool and preserve pending tool calls.
+		half := strings.Repeat("y", maxPrefixLineBytes/2+2048)
+		hugeSysMiddle := `{"pad1":"` + half + `","type" : "SYSTEM_MESSAGE","pad2":"` + half + `"}` + "\n"
+		pathSysMiddle := filepath.Join(t.TempDir(), "transcript_sys_middle.jsonl")
+		require.NoError(t, os.WriteFile(pathSysMiddle, []byte(planner+hugeSysMiddle+secondGeneric), 0o600))
+		sysMiddleEntries, _, err := readAntigravityFile(pathSysMiddle)
+		require.NoError(t, err)
+		require.Len(t, sysMiddleEntries, 3)
+		assert.Equal(t, "step-1-tool-0", sysMiddleEntries[2].CallID)
+		assert.Equal(t, "run_command", sysMiddleEntries[2].ToolName)
+	})
+	t.Run("unrecognized oversized record", func(t *testing.T) {
+		t.Parallel()
+		// Oversized record with an unfamiliar/unrecognized type must suppress
+		// unverified tool output fail-closed until the next verified
+		// PLANNER_RESPONSE while preserving readable turns on both sides.
+		userBefore := `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-08T10:00:00Z","content":"before oversized"}` + "\n"
+		hugeUnknown := `{"blob":"` + strings.Repeat("z", maxPrefixLineBytes+2048) + `"}` + "\n"
+		opaqueAfterUnknown := `{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T10:00:02Z","content":"secret-after-unknown"}` + "\n"
+		replyAfter := `{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:03Z","content":"after oversized"}` + "\n"
+		pathUnknown := filepath.Join(t.TempDir(), "transcript_unknown_oversized.jsonl")
+		require.NoError(t, os.WriteFile(pathUnknown, []byte(userBefore+planner+hugeUnknown+opaqueAfterUnknown+replyAfter), 0o600))
+		unkEntries, _, err := readAntigravityPage(pathUnknown, 0, defaultReadPageLimit)
+		require.NoError(t, err)
+		require.Len(t, unkEntries, 5) // userBefore + 2 tool_uses + redacted GENERIC + replyAfter
+		assert.Equal(t, "before oversized", unkEntries[0].Content)
+		assert.Equal(t, unverifiedToolOutputRedaction, unkEntries[3].ToolOutput)
+		assert.NotContains(t, unkEntries[3].ToolOutput, "secret-after-unknown")
+		assert.Equal(t, "after oversized", unkEntries[4].Content)
+	})
+	t.Run("oversized planner", func(t *testing.T) {
+		t.Parallel()
+		// Oversized PLANNER_RESPONSE skipped by TailJSONL must suppress subsequent
+		// GENERIC output fail-closed until the next normal PLANNER_RESPONSE arrives.
+		hugePlanner := `{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:01Z","content":"` + strings.Repeat("p", maxPrefixLineBytes+2048) + `"}` + "\n"
+		normalPlanner := `{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:03Z","tool_calls":[{"name":"read_file","args":{"Path":"\"ok.go\""}}]}` + "\n"
+		pathHugePlanner := filepath.Join(t.TempDir(), "transcript_huge_planner.jsonl")
+		require.NoError(t, os.WriteFile(pathHugePlanner, []byte(hugePlanner+opaqueResult+normalPlanner+benignResult), 0o600))
+		hpEntries, _, err := readAntigravityFile(pathHugePlanner)
+		require.NoError(t, err)
+		require.Len(t, hpEntries, 3)
+		assert.Equal(t, unverifiedToolOutputRedaction, hpEntries[0].ToolOutput)
+		assert.NotContains(t, hpEntries[0].ToolOutput, "opaque-secret-value")
+		assert.Equal(t, "package ok", hpEntries[2].ToolOutput, "benign output must resume after next normal planner")
+	})
+	t.Run("exact limit", func(t *testing.T) {
+		t.Parallel()
+		// Exact 10 MiB boundary parity (including terminating newline):
+		// bodyLen == maxPrefixLineBytes-1 (+'\n' == maxPrefixLineBytes) is accepted
+		// by BOTH forward and backward readers; bodyLen == maxPrefixLineBytes
+		// (+'\n' == maxPrefixLineBytes+1) is rejected as oversized by BOTH.
+		makePlannerOfBodyLen := func(bodyLen int) string {
+			prefix := `{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:01Z","tool_calls":[{"name":"read_file","args":{"Path":"\"b.go\""}}],"content":"`
+			suffix := `"}`
+			padLen := bodyLen - len(prefix) - len(suffix)
+			require.Greater(t, padLen, 0)
+			return prefix + strings.Repeat("m", padLen) + suffix + "\n"
+		}
+		acceptedPlanner := makePlannerOfBodyLen(maxPrefixLineBytes - 1)
+		pathAccepted := filepath.Join(t.TempDir(), "transcript_exact_accepted.jsonl")
+		require.NoError(t, os.WriteFile(pathAccepted, []byte(acceptedPlanner+benignResult), 0o600))
+		pendingAcc, unverifiedAcc, err := seedPendingToolsBeforeOffset(pathAccepted, int64(len(acceptedPlanner)))
+		require.NoError(t, err)
+		assert.False(t, unverifiedAcc)
+		require.Len(t, pendingAcc, 1)
+		assert.Equal(t, "step-1-tool-0", pendingAcc[0].callID)
+		accEntries, _, err := readAntigravityFile(pathAccepted)
+		require.NoError(t, err)
+		require.Len(t, accEntries, 3) // assistant + tool_use + tool_result
 
-	// An intervening SYSTEM_MESSAGE between an oversized GENERIC and the next
-	// GENERIC must not clear the pending resync flag.
-	sysMsg := `{"step_index":3,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-08T10:00:02Z","content":"checkpoint"}` + "\n"
-	thirdGeneric := `{"step_index":4,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T10:00:03Z","content":"package main"}` + "\n"
-	pathWithIntervening := filepath.Join(t.TempDir(), "transcript_intervening.jsonl")
-	require.NoError(t, os.WriteFile(pathWithIntervening, []byte(planner+hugeGeneric+sysMsg+thirdGeneric), 0o600))
-	interveningEntries, _, err := readAntigravityFile(pathWithIntervening)
-	require.NoError(t, err)
-	require.Len(t, interveningEntries, 4)
-	assert.Equal(t, "step-1-tool-1", interveningEntries[3].CallID)
-	assert.Equal(t, "read_file", interveningEntries[3].ToolName)
-
-	// Oversized SYSTEM_MESSAGE whose "type" field sits in the middle of an
-	// >10 MiB record (far from both start and end) must still be recognized as
-	// non-tool and preserve pending tool calls.
-	half := strings.Repeat("y", maxPrefixLineBytes/2+2048)
-	hugeSysMiddle := `{"pad1":"` + half + `","type" : "SYSTEM_MESSAGE","pad2":"` + half + `"}` + "\n"
-	pathSysMiddle := filepath.Join(t.TempDir(), "transcript_sys_middle.jsonl")
-	require.NoError(t, os.WriteFile(pathSysMiddle, []byte(planner+hugeSysMiddle+secondGeneric), 0o600))
-	sysMiddleEntries, _, err := readAntigravityFile(pathSysMiddle)
-	require.NoError(t, err)
-	require.Len(t, sysMiddleEntries, 3)
-	assert.Equal(t, "step-1-tool-0", sysMiddleEntries[2].CallID)
-	assert.Equal(t, "run_command", sysMiddleEntries[2].ToolName)
-
-	// Oversized record with an unfamiliar/unrecognized type must suppress
-	// unverified tool output fail-closed until the next verified
-	// PLANNER_RESPONSE while preserving readable turns on both sides.
-	userBefore := `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-08T10:00:00Z","content":"before oversized"}` + "\n"
-	hugeUnknown := `{"blob":"` + strings.Repeat("z", maxPrefixLineBytes+2048) + `"}` + "\n"
-	opaqueAfterUnknown := `{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T10:00:02Z","content":"secret-after-unknown"}` + "\n"
-	replyAfter := `{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:03Z","content":"after oversized"}` + "\n"
-	pathUnknown := filepath.Join(t.TempDir(), "transcript_unknown_oversized.jsonl")
-	require.NoError(t, os.WriteFile(pathUnknown, []byte(userBefore+planner+hugeUnknown+opaqueAfterUnknown+replyAfter), 0o600))
-	unkEntries, _, err := readAntigravityPage(pathUnknown, 0, defaultReadPageLimit)
-	require.NoError(t, err)
-	require.Len(t, unkEntries, 5) // userBefore + 2 tool_uses + redacted GENERIC + replyAfter
-	assert.Equal(t, "before oversized", unkEntries[0].Content)
-	assert.Equal(t, unverifiedToolOutputRedaction, unkEntries[3].ToolOutput)
-	assert.NotContains(t, unkEntries[3].ToolOutput, "secret-after-unknown")
-	assert.Equal(t, "after oversized", unkEntries[4].Content)
-
-	// Oversized PLANNER_RESPONSE skipped by TailJSONL must suppress subsequent
-	// GENERIC output fail-closed until the next normal PLANNER_RESPONSE arrives.
-	hugePlanner := `{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:01Z","content":"` + strings.Repeat("p", maxPrefixLineBytes+2048) + `"}` + "\n"
-	opaqueResult := `{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T10:00:02Z","content":"opaque-secret-value"}` + "\n"
-	normalPlanner := `{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:03Z","tool_calls":[{"name":"read_file","args":{"Path":"\"ok.go\""}}]}` + "\n"
-	benignResult := `{"step_index":4,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T10:00:04Z","content":"package ok"}` + "\n"
-	pathHugePlanner := filepath.Join(t.TempDir(), "transcript_huge_planner.jsonl")
-	require.NoError(t, os.WriteFile(pathHugePlanner, []byte(hugePlanner+opaqueResult+normalPlanner+benignResult), 0o600))
-	hpEntries, _, err := readAntigravityFile(pathHugePlanner)
-	require.NoError(t, err)
-	require.Len(t, hpEntries, 3)
-	assert.Equal(t, unverifiedToolOutputRedaction, hpEntries[0].ToolOutput)
-	assert.NotContains(t, hpEntries[0].ToolOutput, "opaque-secret-value")
-	assert.Equal(t, "package ok", hpEntries[2].ToolOutput, "benign output must resume after next normal planner")
-
-	// Exact 10 MiB boundary parity (including terminating newline):
-	// bodyLen == maxPrefixLineBytes-1 (+'\n' == maxPrefixLineBytes) is accepted
-	// by BOTH forward and backward readers; bodyLen == maxPrefixLineBytes
-	// (+'\n' == maxPrefixLineBytes+1) is rejected as oversized by BOTH.
-	makePlannerOfBodyLen := func(bodyLen int) string {
-		prefix := `{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:01Z","tool_calls":[{"name":"read_file","args":{"Path":"\"b.go\""}}],"content":"`
-		suffix := `"}`
-		padLen := bodyLen - len(prefix) - len(suffix)
-		require.Greater(t, padLen, 0)
-		return prefix + strings.Repeat("m", padLen) + suffix + "\n"
-	}
-	acceptedPlanner := makePlannerOfBodyLen(maxPrefixLineBytes - 1)
-	pathAccepted := filepath.Join(t.TempDir(), "transcript_exact_accepted.jsonl")
-	require.NoError(t, os.WriteFile(pathAccepted, []byte(acceptedPlanner+benignResult), 0o600))
-	pendingAcc, unverifiedAcc, err := seedPendingToolsBeforeOffset(pathAccepted, int64(len(acceptedPlanner)))
-	require.NoError(t, err)
-	assert.False(t, unverifiedAcc)
-	require.Len(t, pendingAcc, 1)
-	assert.Equal(t, "step-1-tool-0", pendingAcc[0].callID)
-	accEntries, _, err := readAntigravityFile(pathAccepted)
-	require.NoError(t, err)
-	require.Len(t, accEntries, 3) // assistant + tool_use + tool_result
-
-	rejectedPlanner := makePlannerOfBodyLen(maxPrefixLineBytes)
-	pathRejected := filepath.Join(t.TempDir(), "transcript_exact_rejected.jsonl")
-	require.NoError(t, os.WriteFile(pathRejected, []byte(rejectedPlanner+opaqueResult), 0o600))
-	pendingRej, unverifiedRej, err := seedPendingToolsBeforeOffset(pathRejected, int64(len(rejectedPlanner)))
-	require.NoError(t, err)
-	assert.True(t, unverifiedRej, "planner with bodyLen == maxPrefixLineBytes (+newline > 10 MiB) must be treated as oversized by backward scan too")
-	assert.Empty(t, pendingRej)
-	rejEntries, _, err := readAntigravityFile(pathRejected)
-	require.NoError(t, err)
-	require.Len(t, rejEntries, 1)
-	assert.Equal(t, unverifiedToolOutputRedaction, rejEntries[0].ToolOutput)
-
-	// Nested "type":"SYSTEM_MESSAGE" inside an oversized PLANNER_RESPONSE must
-	// NOT spoof top-level type; the oversized planner must still suppress the
-	// following GENERIC output fail-closed.
-	nestedSpoofPlanner := `{"step_index":1,"nested":{"type":"SYSTEM_MESSAGE"},"pad":"` + strings.Repeat("n", maxPrefixLineBytes+2048) + `","type":"PLANNER_RESPONSE"}` + "\n"
-	pathNestedSpoof := filepath.Join(t.TempDir(), "transcript_nested_spoof.jsonl")
-	require.NoError(t, os.WriteFile(pathNestedSpoof, []byte(planner+nestedSpoofPlanner+opaqueResult), 0o600))
-	spoofEntries, _, err := readAntigravityFile(pathNestedSpoof)
-	require.NoError(t, err)
-	require.Len(t, spoofEntries, 3) // 2 tool_uses from earlier planner + suppressed GENERIC
-	assert.Equal(t, unverifiedToolOutputRedaction, spoofEntries[2].ToolOutput)
-
-	// A malformed GENERIC record (numeric content) is rejected by the forward
-	// parser and must also NOT consume a pending tool call on backward seed.
-	badGeneric := `{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T10:00:02Z","content":12345}` + "\n"
-	validGeneric := `{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T10:00:03Z","content":"ok"}` + "\n"
-	pathBadGen := filepath.Join(t.TempDir(), "transcript_bad_generic.jsonl")
-	require.NoError(t, os.WriteFile(pathBadGen, []byte(planner+badGeneric+validGeneric), 0o600))
-	fullBadEntries, _, err := readAntigravityFile(pathBadGen)
-	require.NoError(t, err)
-	require.Len(t, fullBadEntries, 3)
-	resumedBadEntries, _, err := readAntigravityFromOffset(pathBadGen, int64(len(planner)+len(badGeneric)))
-	require.NoError(t, err)
-	require.Len(t, resumedBadEntries, 1)
-	assert.Equal(t, fullBadEntries[2].CallID, resumedBadEntries[0].CallID, "forward and backward passes must ignore malformed GENERIC consistently")
+		rejectedPlanner := makePlannerOfBodyLen(maxPrefixLineBytes)
+		pathRejected := filepath.Join(t.TempDir(), "transcript_exact_rejected.jsonl")
+		require.NoError(t, os.WriteFile(pathRejected, []byte(rejectedPlanner+opaqueResult), 0o600))
+		pendingRej, unverifiedRej, err := seedPendingToolsBeforeOffset(pathRejected, int64(len(rejectedPlanner)))
+		require.NoError(t, err)
+		assert.True(t, unverifiedRej, "planner with bodyLen == maxPrefixLineBytes (+newline > 10 MiB) must be treated as oversized by backward scan too")
+		assert.Empty(t, pendingRej)
+		rejEntries, _, err := readAntigravityFile(pathRejected)
+		require.NoError(t, err)
+		require.Len(t, rejEntries, 1)
+		assert.Equal(t, unverifiedToolOutputRedaction, rejEntries[0].ToolOutput)
+	})
+	t.Run("nested type is not the record type", func(t *testing.T) {
+		t.Parallel()
+		// Nested "type":"SYSTEM_MESSAGE" inside an oversized PLANNER_RESPONSE must
+		// NOT spoof top-level type; the oversized planner must still suppress the
+		// following GENERIC output fail-closed.
+		nestedSpoofPlanner := `{"step_index":1,"nested":{"type":"SYSTEM_MESSAGE"},"pad":"` + strings.Repeat("n", maxPrefixLineBytes+2048) + `","type":"PLANNER_RESPONSE"}` + "\n"
+		pathNestedSpoof := filepath.Join(t.TempDir(), "transcript_nested_spoof.jsonl")
+		require.NoError(t, os.WriteFile(pathNestedSpoof, []byte(planner+nestedSpoofPlanner+opaqueResult), 0o600))
+		spoofEntries, _, err := readAntigravityFile(pathNestedSpoof)
+		require.NoError(t, err)
+		require.Len(t, spoofEntries, 3) // 2 tool_uses from earlier planner + suppressed GENERIC
+		assert.Equal(t, unverifiedToolOutputRedaction, spoofEntries[2].ToolOutput)
+	})
+	t.Run("malformed tool result", func(t *testing.T) {
+		t.Parallel()
+		// A malformed GENERIC record (numeric content) is rejected by the forward
+		// parser and must also NOT consume a pending tool call on backward seed.
+		badGeneric := `{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T10:00:02Z","content":12345}` + "\n"
+		validGeneric := `{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T10:00:03Z","content":"ok"}` + "\n"
+		pathBadGen := filepath.Join(t.TempDir(), "transcript_bad_generic.jsonl")
+		require.NoError(t, os.WriteFile(pathBadGen, []byte(planner+badGeneric+validGeneric), 0o600))
+		fullBadEntries, _, err := readAntigravityFile(pathBadGen)
+		require.NoError(t, err)
+		require.Len(t, fullBadEntries, 3)
+		resumedBadEntries, _, err := readAntigravityFromOffset(pathBadGen, int64(len(planner)+len(badGeneric)))
+		require.NoError(t, err)
+		require.Len(t, resumedBadEntries, 1)
+		assert.Equal(t, fullBadEntries[2].CallID, resumedBadEntries[0].CallID, "forward and backward passes must ignore malformed GENERIC consistently")
+	})
 }
 
 func TestReadAntigravityPage_ReportsUnrecognizedFormat(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "unknown.jsonl")
-	require.NoError(t, os.WriteFile(path, []byte(`{"step_index":0,"type":"FUTURE_UNKNOWN_EVENT","content":"hello"}`+"\n"), 0o600))
-	_, _, err := readAntigravityPage(path, 0, defaultReadPageLimit)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "parser may not match")
-
-	// Oversized-only page of unfamiliar record types must also return a format
-	// error rather than empty success.
-	hugeUnfamiliarPath := filepath.Join(t.TempDir(), "huge_unknown.jsonl")
-	require.NoError(t, os.WriteFile(hugeUnfamiliarPath, []byte(`{"step_index":0,"type":"FUTURE_UNKNOWN_EVENT","content":"`+strings.Repeat("q", maxPrefixLineBytes+2048)+`"}`+"\n"), 0o600))
-	_, _, err = readAntigravityPage(hugeUnfamiliarPath, 0, defaultReadPageLimit)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "parser may not match")
-
-	// Oversized-only page of a recognized Antigravity record type remains valid empty.
-	hugeRecognizedPath := filepath.Join(t.TempDir(), "huge_generic.jsonl")
-	require.NoError(t, os.WriteFile(hugeRecognizedPath, []byte(`{"step_index":0,"type":"GENERIC","content":"`+strings.Repeat("q", maxPrefixLineBytes+2048)+`"}`+"\n"), 0o600))
-	recEntries, recOffset, err := readAntigravityPage(hugeRecognizedPath, 0, defaultReadPageLimit)
-	require.NoError(t, err)
-	assert.Empty(t, recEntries)
-	assert.Greater(t, recOffset, int64(0))
-
-	// Unicode-escaped top-level key ("t\u0079pe") on an oversized recognized
-	// record must decode identically to literal "type".
-	hugeEscapedPath := filepath.Join(t.TempDir(), "huge_escaped.jsonl")
-	require.NoError(t, os.WriteFile(hugeEscapedPath, []byte(`{"step_index":0,"t\u0079pe":"SYSTEM_MESSAGE","content":"`+strings.Repeat("q", maxPrefixLineBytes+2048)+`"}`+"\n"), 0o600))
-	escEntries, escOffset, err := readAntigravityPage(hugeEscapedPath, 0, defaultReadPageLimit)
-	require.NoError(t, err)
-	assert.Empty(t, escEntries)
-	assert.Greater(t, escOffset, int64(0))
-
-	// Truncated/malformed oversized record missing its closing brace must NOT
-	// be treated as recognized even if "type" appeared early.
-	hugeTruncatedPath := filepath.Join(t.TempDir(), "huge_truncated.jsonl")
-	require.NoError(t, os.WriteFile(hugeTruncatedPath, []byte(`{"step_index":0,"type":"GENERIC","content":"`+strings.Repeat("q", maxPrefixLineBytes+2048)+`"`+"\n"), 0o600))
-	_, _, err = readAntigravityPage(hugeTruncatedPath, 0, defaultReadPageLimit)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "parser may not match")
-
-	// Duplicate top-level "type" keys on an oversized record must be treated as
-	// ambiguous/unrecognized.
-	hugeDupPath := filepath.Join(t.TempDir(), "huge_dup.jsonl")
-	require.NoError(t, os.WriteFile(hugeDupPath, []byte(`{"type":"SYSTEM_MESSAGE","content":"`+strings.Repeat("q", maxPrefixLineBytes+2048)+`","type":"PLANNER_RESPONSE"}`+"\n"), 0o600))
-	_, _, err = readAntigravityPage(hugeDupPath, 0, defaultReadPageLimit)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "parser may not match")
-
-	// Recognized thinking-only PLANNER_RESPONSE remains valid empty on paged reads too.
-	thinkPath := filepath.Join(t.TempDir(), "thinking.jsonl")
-	require.NoError(t, os.WriteFile(thinkPath, []byte(`{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:00Z","thinking":"internal"}`+"\n"), 0o600))
-	entries, newOffset, err := readAntigravityPage(thinkPath, 0, defaultReadPageLimit)
-	require.NoError(t, err)
-	assert.Empty(t, entries)
-	assert.Greater(t, newOffset, int64(0))
+	t.Parallel()
+	t.Run("unfamiliar record", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "unknown.jsonl")
+		require.NoError(t, os.WriteFile(path, []byte(`{"step_index":0,"type":"FUTURE_UNKNOWN_EVENT","content":"hello"}`+"\n"), 0o600))
+		_, _, err := readAntigravityPage(path, 0, defaultReadPageLimit)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "parser may not match")
+	})
+	t.Run("oversized unfamiliar record", func(t *testing.T) {
+		t.Parallel()
+		// Oversized-only page of unfamiliar record types must also return a format
+		// error rather than empty success.
+		hugeUnfamiliarPath := filepath.Join(t.TempDir(), "huge_unknown.jsonl")
+		require.NoError(t, os.WriteFile(hugeUnfamiliarPath, []byte(`{"step_index":0,"type":"FUTURE_UNKNOWN_EVENT","content":"`+strings.Repeat("q", maxPrefixLineBytes+2048)+`"}`+"\n"), 0o600))
+		_, _, err := readAntigravityPage(hugeUnfamiliarPath, 0, defaultReadPageLimit)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "parser may not match")
+	})
+	t.Run("oversized recognized record", func(t *testing.T) {
+		t.Parallel()
+		// Oversized-only page of a recognized Antigravity record type remains valid empty.
+		hugeRecognizedPath := filepath.Join(t.TempDir(), "huge_generic.jsonl")
+		require.NoError(t, os.WriteFile(hugeRecognizedPath, []byte(`{"step_index":0,"type":"GENERIC","content":"`+strings.Repeat("q", maxPrefixLineBytes+2048)+`"}`+"\n"), 0o600))
+		recEntries, recOffset, err := readAntigravityPage(hugeRecognizedPath, 0, defaultReadPageLimit)
+		require.NoError(t, err)
+		assert.Empty(t, recEntries)
+		assert.Greater(t, recOffset, int64(0))
+	})
+	t.Run("escaped type key", func(t *testing.T) {
+		t.Parallel()
+		// Unicode-escaped top-level key ("t\u0079pe") on an oversized recognized
+		// record must decode identically to literal "type".
+		hugeEscapedPath := filepath.Join(t.TempDir(), "huge_escaped.jsonl")
+		require.NoError(t, os.WriteFile(hugeEscapedPath, []byte(`{"step_index":0,"t\u0079pe":"SYSTEM_MESSAGE","content":"`+strings.Repeat("q", maxPrefixLineBytes+2048)+`"}`+"\n"), 0o600))
+		escEntries, escOffset, err := readAntigravityPage(hugeEscapedPath, 0, defaultReadPageLimit)
+		require.NoError(t, err)
+		assert.Empty(t, escEntries)
+		assert.Greater(t, escOffset, int64(0))
+	})
+	t.Run("truncated oversized record", func(t *testing.T) {
+		t.Parallel()
+		// Truncated/malformed oversized record missing its closing brace must NOT
+		// be treated as recognized even if "type" appeared early.
+		hugeTruncatedPath := filepath.Join(t.TempDir(), "huge_truncated.jsonl")
+		require.NoError(t, os.WriteFile(hugeTruncatedPath, []byte(`{"step_index":0,"type":"GENERIC","content":"`+strings.Repeat("q", maxPrefixLineBytes+2048)+`"`+"\n"), 0o600))
+		_, _, err := readAntigravityPage(hugeTruncatedPath, 0, defaultReadPageLimit)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "parser may not match")
+	})
+	t.Run("duplicate type keys", func(t *testing.T) {
+		t.Parallel()
+		// Duplicate top-level "type" keys on an oversized record must be treated as
+		// ambiguous/unrecognized.
+		hugeDupPath := filepath.Join(t.TempDir(), "huge_dup.jsonl")
+		require.NoError(t, os.WriteFile(hugeDupPath, []byte(`{"type":"SYSTEM_MESSAGE","content":"`+strings.Repeat("q", maxPrefixLineBytes+2048)+`","type":"PLANNER_RESPONSE"}`+"\n"), 0o600))
+		_, _, err := readAntigravityPage(hugeDupPath, 0, defaultReadPageLimit)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "parser may not match")
+	})
+	t.Run("thinking only", func(t *testing.T) {
+		t.Parallel()
+		// Recognized thinking-only PLANNER_RESPONSE remains valid empty on paged reads too.
+		thinkPath := filepath.Join(t.TempDir(), "thinking.jsonl")
+		require.NoError(t, os.WriteFile(thinkPath, []byte(`{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:00Z","thinking":"internal"}`+"\n"), 0o600))
+		entries, newOffset, err := readAntigravityPage(thinkPath, 0, defaultReadPageLimit)
+		require.NoError(t, err)
+		assert.Empty(t, entries)
+		assert.Greater(t, newOffset, int64(0))
+	})
 }
 
 func TestAntigravityRunCommand_WholeOutputRedactedByRawWriter(t *testing.T) {
@@ -630,5 +664,34 @@ func seedSummaryDB(t *testing.T, appDir string, rows []summarySeed) {
 			VALUES (?, ?, ?, ?, ?)
 		`, r.id, string(wsJSON), r.parentID, r.depth, r.modified)
 		require.NoError(t, err)
+	}
+}
+
+// Failure prevented: a quote or backslash next to a read-buffer boundary ends a
+// long string early or late, and the record's real type is missed or spoofed.
+func TestScanTopLevelRecordType_LongStringsAcrossBufferBoundaries(t *testing.T) {
+	t.Parallel()
+	const buffer = 64 * 1024
+	const start = `{"content":"`
+	for name, tail := range map[string]string{
+		"plain":             `z`,
+		"escaped quote":     `\",\"type\":\"GENERIC`,
+		"escaped backslash": `z\\`,
+		"both":              `\\\"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "record.json")
+			for pad := buffer - len(start) - len(tail) - 2; pad <= buffer-len(start)+2; pad++ {
+				record := start + strings.Repeat("x", pad) + tail + `","type":"SYSTEM_MESSAGE"}`
+				require.True(t, json.Valid([]byte(record)))
+				require.NoError(t, os.WriteFile(path, []byte(record), 0o600))
+				f, err := os.Open(path)
+				require.NoError(t, err)
+				got := scanTopLevelRecordType(f, 0, int64(len(record)))
+				require.NoError(t, f.Close())
+				require.Equal(t, "SYSTEM_MESSAGE", got, "pad %d", pad)
+			}
+		})
 	}
 }

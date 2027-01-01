@@ -27,16 +27,21 @@ func TestTraceWhisperDelivery_SafeWithoutRecording(t *testing.T) {
 		{ID: "1", Source: "murmur", Topic: "wip", Content: "test", AgentID: "OxTest"},
 	}
 
+	project := t.TempDir()
 	// none of these should panic, log errors, or create files
 	traceWhisperDelivery("", "OxTest", entries)
 	traceWhisperDelivery("/nonexistent", "", entries)
 	traceWhisperDelivery("", "", entries)
 	traceWhisperDelivery("", "", nil)
-	traceWhisperDelivery(t.TempDir(), "OxTest", entries)
-	traceWhisperDelivery(t.TempDir(), "OxTest", nil)
-	traceWhisperDelivery(t.TempDir(), "OxTest", []whisperstore.WhisperEntry{
+	traceWhisperDelivery(project, "OxTest", entries)
+	traceWhisperDelivery(project, "OxTest", nil)
+	traceWhisperDelivery(project, "OxTest", []whisperstore.WhisperEntry{
 		{ID: "1", Source: "auto-murmur", Topic: "nudge", Content: "nudge"},
 	})
+
+	written, err := os.ReadDir(project)
+	require.NoError(t, err)
+	assert.Empty(t, written, "no recording, so nothing may be written")
 }
 
 // TestTraceWhisperDelivery_OnlyMurmurEntries verifies that only murmur-sourced

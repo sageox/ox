@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/sageox/ox/internal/usagepane"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -222,7 +223,7 @@ func TestEnsureUsagePane_NeverFailsInit(t *testing.T) {
 	env := setupUsagePaneEnv(t, true)
 	t.Setenv(config.EnvUserConfig, filepath.Join(t.TempDir(), "config.yaml"))
 	bin := filepath.Dir(firstOnPath(t, "claude"))
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\necho broken; exit 2\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\necho broken; exit 2\n"), 0o755))
 	ensureUsagePane(true)
 	assert.NoFileExists(t, filepath.Join(env.state, "installed"))
 }

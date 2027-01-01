@@ -18,6 +18,7 @@ import (
 	"github.com/sageox/agentx"
 	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/daemon"
+	"github.com/sageox/ox/internal/testguard"
 	whisperstore "github.com/sageox/ox/internal/whisper/store"
 )
 
@@ -62,7 +63,7 @@ func decodeCodexHookDoc(t *testing.T, out string) codexHookWire {
 func codexActivityEnv(t *testing.T, whispers []whisperstore.WhisperEntry) string {
 	t.Helper()
 	t.Setenv("OX_XDG_ENABLE", "1")
-	t.Setenv("XDG_RUNTIME_DIR", "/tmp") // short path: unix socket limit ~104 chars
+	t.Setenv("XDG_RUNTIME_DIR", testguard.ShortTempDir(t))
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv(config.EnvUserConfig, filepath.Join(t.TempDir(), "config.yaml"))
 	// As in the real binary: main.go's init forces NO_COLOR=1 inside a harness.

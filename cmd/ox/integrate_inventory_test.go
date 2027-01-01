@@ -2,13 +2,13 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
 
 	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/sageox/ox/internal/skillmanager"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/stretchr/testify/require"
 )
@@ -35,7 +35,7 @@ case "$1" in
     ;;
 esac
 `, name, name, capabilities, targets)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "ox-adapter-"+name), []byte(script), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(dir, "ox-adapter-"+name), []byte(script), 0o755))
 }
 
 func TestInstallAdapterInventory_ValidatesAndReconcilesNativeTargets(t *testing.T) {

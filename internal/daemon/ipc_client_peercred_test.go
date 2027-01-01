@@ -132,3 +132,8 @@ func TestClientRejectsCrossUIDServer(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0755), info.Mode().Perm(), "foreign directory must not be chmod'd")
 }
+
+func TestSendOneWay_ReportsThatNoDaemonIsListening(t *testing.T) {
+	client := NewClientWithSocket(filepath.Join(t.TempDir(), "absent.sock"))
+	require.Error(t, client.SendOneWay(Message{Type: MsgTypeHeartbeat}))
+}

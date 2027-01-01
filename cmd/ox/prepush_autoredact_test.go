@@ -14,6 +14,7 @@ import (
 
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/lfs"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -353,7 +354,7 @@ func TestQuarantineBeforeUpload_PartialFailureRemainsDiscoverable(t *testing.T) 
 					"    GIT_INDEX_FILE=\"$OX_TEST_QUARANTINE_BAD_INDEX\" exec \"$OX_TEST_QUARANTINE_REAL_GIT\" \"$@\"\n  fi\n" +
 					"  : > \"$OX_TEST_QUARANTINE_LOCK\"\nfi\n" +
 					"exec \"$OX_TEST_QUARANTINE_REAL_GIT\" \"$@\"\n"
-				require.NoError(t, os.WriteFile(filepath.Join(binDir, "git"), []byte(wrapper), 0o755))
+				require.NoError(t, fakecli.WriteFile(filepath.Join(binDir, "git"), []byte(wrapper), 0o755))
 				badIndex := filepath.Join(binDir, "bad-index")
 				require.NoError(t, os.WriteFile(badIndex, []byte("invalid index"), 0o600))
 				t.Setenv("OX_TEST_QUARANTINE_BAD_INDEX", badIndex)
@@ -445,7 +446,7 @@ func TestQuarantineCancellationReleasesLedger(t *testing.T) {
 				"if [ \"$matched\" = 1 ] && [ \"$last\" = \"$OX_TEST_QUARANTINE_PATH\" ]; then\n" +
 				"  echo $$ > \"$OX_TEST_QUARANTINE_STARTED\"\n  exec sleep 30\nfi\n" +
 				"exec \"$OX_TEST_QUARANTINE_REAL_GIT\" \"$@\"\n"
-			require.NoError(t, os.WriteFile(filepath.Join(binDir, "git"), []byte(wrapper), 0o755))
+			require.NoError(t, fakecli.WriteFile(filepath.Join(binDir, "git"), []byte(wrapper), 0o755))
 			t.Setenv("OX_TEST_QUARANTINE_REAL_GIT", realGit)
 			t.Setenv("OX_TEST_QUARANTINE_STARTED", started)
 			t.Setenv("OX_TEST_QUARANTINE_STALL", op)

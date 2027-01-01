@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/require"
 )
 
@@ -41,7 +41,7 @@ func TestPeriodicGC_HeartbeatContinuesDuringRejectedLedgerPush(t *testing.T) {
 	require.NoError(t, err, localTip)
 	remoteTip, err := runGitOut(t, bare, "rev-parse", "HEAD")
 	require.NoError(t, err, remoteTip)
-	require.NoError(t, os.WriteFile(filepath.Join(bare, "hooks", "pre-receive"), []byte("#!/bin/sh\nexit 1\n"), 0o700))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bare, "hooks", "pre-receive"), []byte("#!/bin/sh\nexit 1\n"), 0o700))
 	s := gcTestScheduler(t)
 	s.config.LedgerPath = local
 	s.config.SyncIntervalRead = time.Minute

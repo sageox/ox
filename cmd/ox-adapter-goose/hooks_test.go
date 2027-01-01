@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sageox/ox/internal/testguard"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 )
 
@@ -102,7 +103,7 @@ func TestInstalledGooseHookRunsInRelocatedCheckout(t *testing.T) {
 	pluginRoot := filepath.Join(relocated, ".agents", "plugins", "sageox")
 	hf := readHooks(t, filepath.Join(pluginRoot, "hooks", "hooks.json"))
 	command := hf.Hooks["SessionStart"][0].Hooks[0].Command
-	if err := os.WriteFile(filepath.Join(base, "ox"), []byte("#!/bin/sh\nprintf '%s\\n' \"$OX_PROJECT_ROOT\" \"$AGENT_ENV\" \"$*\"\n"), 0o700); err != nil {
+	if err := fakecli.WriteFile(filepath.Join(base, "ox"), []byte("#!/bin/sh\nprintf '%s\\n' \"$OX_PROJECT_ROOT\" \"$AGENT_ENV\" \"$*\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	sh, err := exec.LookPath("sh")

@@ -1,7 +1,7 @@
 # Makefile for ox CLI tool
 
 .PHONY: check-no-git-lfs-shell check-raw-writer-chokepoint check-session-meta-rmw check-codedb-guarded-open check-test-tiers test-tiers
-.PHONY: test-all-split test-split-slots test-split-slot test-fast-split-slots test-fast-split-slot coverage-merge-unit warm-test-cache coverage-integration-profile coverage-merge
+.PHONY: test-slots test-slot test-fast-slot coverage-merge-unit warm-test-cache coverage-integration-profile coverage-merge
 .PHONY: help build build-ox build-adapters build-acceptance install install-adapters uninstall uninstall-ox uninstall-adapters clean dev run test test-cover test-timings test-all test-slow test-fuzz test-browser test-integration test-acceptance test-acceptance-cover test-acceptance-run test-release test-release-coverage test-release-unit test-release-acceptance test-release-twins test-release-slow test-slow-slot check-release-stages release-stages release-final-stage test-agents test-agents-scoping test-preflight test-digital-twin test-digital-twin-cover test-cloud-api-twin test-ledger-twin eval eval-smoke eval-no-bash eval-scaffold-check bench bench-compare test-sequential test-profile test-watch coverage coverage-report coverage-func coverage-baseline coverage-diff coverage-check coverage-ratchet coverage-ratchet-diff coverage-ratchet-test build-cover coverage-integration smoke-test lint lint-test-env format release release-snapshot dist install-hooks docs docs-check docs-publish plan-review plan-review-check presence-check presence-dist refresh-friction-catalog bump-version verify-version check-release-drift beads-setup
 
 # Variables
@@ -226,6 +226,10 @@ TEST_TIER_TOOL := python3 scripts/test_tiers.py
 FAST_TEST_FLAGS = $(shell $(TEST_TIER_TOOL) flags fast)
 FULL_TEST_FLAGS = $(shell $(TEST_TIER_TOOL) flags full)
 SLOW_TEST_FLAGS = $(shell $(TEST_TIER_TOOL) flags slow)
+# Every unit tier runs through one pool of test processes (scripts/test_pool.py):
+# $(call test_pool,<tier>,<extra pool options>) <go test flags>
+test_pool = $(GOTESTSUM) --format $(GOTESTSUM_FMT) $(GOTESTSUM_LEAN) $(GOTESTSUM_JUNIT) $(GOTESTSUM_TIMINGS) --raw-command -- \
+	python3 scripts/test_pool.py run --go "$(GO)" --tier $(1) $(2) --
 # Same full tier, dialed down for a machine that is NOT dedicated to this run.
 # Overridable per-invocation: make test-calm CALM_P=1 CALM_PARALLEL=4
 # Deliberately NOT a $(shell ...) variable: these two values come from the
@@ -323,12 +327,14 @@ test-public-modules: ## Validate the public contract modules under pkg/
 	  tail -n +2 tmp/public-module-coverage.out >> $(PUBLIC_MODULES_COVER); \
 	done
 
+# The recipe picks the file when TEST_TIMINGS is unset, so name its shell variable.
+test: GOTESTSUM_TIMINGS = --jsonfile-timing-events "$$timings"
 test: check-test-tiers test-public-modules ## Run fast tests — unit tests <500ms, race detection, no coverage (every commit)
 	$(call say,"Running fast tests (skipping >500ms, no coverage)...")
 	@timings='$(TEST_TIMINGS)'; \
 	if [ -z "$$timings" ]; then mkdir -p tmp; timings=$$(mktemp -p tmp test-timings.XXXXXX); else mkdir -p "$$(dirname "$$timings")"; fi; \
 	test_status=0; \
-	$(TEST_GIT_ISOLATION) $(TIME_CMD) $(GOTESTSUM) --format $(GOTESTSUM_FMT) $(GOTESTSUM_LEAN) $(GOTESTSUM_JUNIT) --jsonfile-timing-events "$$timings" -- $(FAST_TEST_FLAGS) ./... || test_status=$$?; \
+	$(TEST_GIT_ISOLATION) $(TIME_CMD) $(call test_pool,fast) $(FAST_TEST_FLAGS) || test_status=$$?; \
 	echo "TEST_TIMING_ARTIFACT path=$$timings"; \
 	metrics_status=0; \
 	python3 $(TEST_METRICS) "$$timings" || metrics_status=$$?; \
@@ -337,7 +343,7 @@ test: check-test-tiers test-public-modules ## Run fast tests — unit tests <500
 
 test-cover: check-test-tiers test-public-modules ## Run fast tests with coverage collection (~15-20% slower than `make test`)
 	$(call say,"Running fast tests with coverage...")
-	@$(TEST_GIT_ISOLATION) $(TIME_CMD) $(GOTESTSUM) --format $(GOTESTSUM_FMT) $(GOTESTSUM_LEAN) $(GOTESTSUM_JUNIT) $(GOTESTSUM_TIMINGS) -- $(FAST_TEST_FLAGS) -coverprofile=coverage.out -covermode=atomic ./...
+	@$(TEST_GIT_ISOLATION) $(TIME_CMD) $(call test_pool,fast,--coverprofile coverage.out) $(FAST_TEST_FLAGS) -covermode=atomic
 	@tail -n +2 $(PUBLIC_MODULES_COVER) >> coverage.out
 	@python3 scripts/coverage_ratchet.py coverage.out --write-provenance coverage.out.provenance.json
 
@@ -348,75 +354,41 @@ test-timings: ## Reprint metrics from the latest fast-test timing artifact
 
 test-all: check-test-tiers test-public-modules ## Run all unit tests including expensive ones (git clone, SQLite, LFS) with coverage
 	$(call say,"Running all tests including expensive tests...")
-	@$(TEST_GIT_ISOLATION) $(TIME_CMD) $(GOTESTSUM) --format $(GOTESTSUM_FMT) $(GOTESTSUM_LEAN) $(GOTESTSUM_JUNIT) $(GOTESTSUM_TIMINGS) -- $(FULL_TEST_FLAGS) -coverprofile=coverage.out -covermode=atomic ./...
+	@$(TEST_GIT_ISOLATION) $(TIME_CMD) $(call test_pool,full,--coverprofile coverage.out) $(FULL_TEST_FLAGS) -covermode=atomic
 	@tail -n +2 $(PUBLIC_MODULES_COVER) >> coverage.out
 	@python3 scripts/coverage_ratchet.py coverage.out --write-provenance coverage.out.provenance.json
 
-# Same tests, flags, and coverage as test-all, cut into slots
-# (scripts/test_split.py): cmd/ox and internal/daemon — long chains of tests
-# that mostly run one at a time — become contiguous slices of their own test
-# order, the next-heaviest packages share a group, and everything else is the
-# `rest` slot. Locally `test-all-split` runs every slot at once; CI runs each
-# slot on its own runner (`test-split-slot`), because on a 4-vCPU runner the
-# tests are CPU-bound and processes sharing it only slow each other down.
-# Refresh .config/test-split-weights.json from CI test-timing-events artifacts
-# with `scripts/test_split.py update-weights`; the fast tier (the PR gate) has
-# its own layout and weights file, refreshed from a fast run's artifacts.
-TEST_SPLIT_LAYOUT := --split ./cmd/ox=4 --split ./internal/daemon=2 \
-	--group heavy=./internal/daemon/agentwork,./internal/ledger
-TEST_SPLIT_WEIGHTS := .config/test-split-weights.json
-# internal/plan and internal/session are the fast tier's longest packages and
-# run last in `rest`'s alphabetical order, so they ride with `heavy`.
-FAST_SPLIT_LAYOUT := --split ./cmd/ox=5 --split ./internal/daemon=2 \
-	--group heavy=./internal/daemon/agentwork,./internal/ledger,./internal/plan,./internal/session
-test-fast-split-slots test-fast-split-slot: TEST_SPLIT_LAYOUT := $(FAST_SPLIT_LAYOUT)
-test-fast-split-slot: TEST_SPLIT_WEIGHTS := .config/test-split-weights-fast.json
-TEST_SPLIT_ONLY ?=
-TEST_SPLIT_EXTRA ?=
-TEST_SPLIT_PARTS := tmp/unit-parts
-TEST_SPLIT_RUN = python3 scripts/test_split.py run $(TEST_SPLIT_LAYOUT) \
-		--go "$(GO)" \
-		--gotestsum "$(GOTESTSUM) --format $(GOTESTSUM_FMT) $(GOTESTSUM_LEAN)" \
-		--weights $(TEST_SPLIT_WEIGHTS) \
-		$(if $(strip $(TEST_JUNIT)),--junit "$(TEST_JUNIT)",) \
-		$(if $(strip $(TEST_TIMINGS)),--timings "$(TEST_TIMINGS)",) \
-		$(TEST_SPLIT_EXTRA)
+# CI runs a tier as TEST_SLOTS equal parts, one runner each. Slot I of N is a
+# fixed N-th of the same work `make test` or `make test-all` does, planned from
+# .config/test-pool-weights.json. Refresh that file from CI's test-timing-events
+# artifacts: scripts/test_pool.py update-weights --tier <fast|full> --timings <file>...
+TEST_SLOTS := 8
+TEST_SLOT ?=
+TEST_SLOT_PARTS := tmp/unit-parts
+require_test_slot = @case " $$(seq -s ' ' $(TEST_SLOTS)) " in *" $(TEST_SLOT) "*) ;; *) echo "Set TEST_SLOT to 1..$(TEST_SLOTS)"; exit 1;; esac
 
-test-all-split: check-test-tiers test-public-modules ## Full tier (same as test-all) with every split slot running at once
-	$(call say,"Running all tests split into slots...")
-	@$(TEST_GIT_ISOLATION) $(TIME_CMD) $(TEST_SPLIT_RUN) --work-dir tmp/test-split --coverprofile coverage.out \
-		-- $(FULL_TEST_FLAGS) -covermode=atomic
-	@tail -n +2 $(PUBLIC_MODULES_COVER) >> coverage.out
-	@python3 scripts/coverage_ratchet.py coverage.out --write-provenance coverage.out.provenance.json
+test-slots: ## Print the unit tiers' slots as a JSON array (the CI unit matrix)
+	@python3 -c 'import json; print(json.dumps([str(i + 1) for i in range($(TEST_SLOTS))]))'
 
-test-split-slots: ## Print the full tier's slots as a JSON array (the CI unit matrix)
-	@python3 scripts/test_split.py slots $(TEST_SPLIT_LAYOUT)
-
-test-split-slot: check-test-tiers ## Run one slot of the full tier: make test-split-slot TEST_SPLIT_ONLY=<slot>
-	@test -n "$(TEST_SPLIT_ONLY)" || { echo "Set TEST_SPLIT_ONLY to one of: $$($(MAKE) -s test-split-slots)"; exit 1; }
-	@$(TEST_GIT_ISOLATION) $(TIME_CMD) $(TEST_SPLIT_RUN) --only "$(TEST_SPLIT_ONLY)" --work-dir tmp/test-split \
-		--coverprofile $(TEST_SPLIT_PARTS)/coverage-$(TEST_SPLIT_ONLY).out \
-		-- $(FULL_TEST_FLAGS) -covermode=atomic
-	@# The nested public modules ride with `rest`, as they do in test-all.
-	@if [ "$(TEST_SPLIT_ONLY)" = rest ]; then \
+test-slot: check-test-tiers ## Run one slot of the full tier with coverage: make test-slot TEST_SLOT=<1..8>
+	$(require_test_slot)
+	@$(TEST_GIT_ISOLATION) $(TIME_CMD) $(call test_pool,full,--slot $(TEST_SLOT)/$(TEST_SLOTS) --coverprofile $(TEST_SLOT_PARTS)/coverage-$(TEST_SLOT).out) $(FULL_TEST_FLAGS) -covermode=atomic
+	@# The nested public modules ride with slot 1, as they do in test-all.
+	@if [ "$(TEST_SLOT)" = 1 ]; then \
 	  $(MAKE) --no-print-directory test-public-modules && \
-	  tail -n +2 $(PUBLIC_MODULES_COVER) >> $(TEST_SPLIT_PARTS)/coverage-rest.out; \
+	  tail -n +2 $(PUBLIC_MODULES_COVER) >> $(TEST_SLOT_PARTS)/coverage-1.out; \
 	 fi
 
-test-fast-split-slots: ## Print the fast tier's slots as a JSON array (the PR unit matrix)
-	@python3 scripts/test_split.py slots $(TEST_SPLIT_LAYOUT)
-
-test-fast-split-slot: check-test-tiers ## Run one slot of the fast tier, the PR gate: make test-fast-split-slot TEST_SPLIT_ONLY=<slot>
-	@test -n "$(TEST_SPLIT_ONLY)" || { echo "Set TEST_SPLIT_ONLY to one of: $$($(MAKE) -s test-fast-split-slots)"; exit 1; }
+test-fast-slot: check-test-tiers ## Run one slot of the fast tier, the PR gate: make test-fast-slot TEST_SLOT=<1..8>
+	$(require_test_slot)
 	@# Exactly `make test`'s flags, so the build cache the main push saves after
 	@# running `make test` serves these slots too. No coverage: the ratchets
 	@# run on the full tier, in the merge queue.
-	@$(TEST_GIT_ISOLATION) $(TIME_CMD) $(TEST_SPLIT_RUN) --only "$(TEST_SPLIT_ONLY)" --work-dir tmp/test-split \
-		-- $(FAST_TEST_FLAGS)
-	@if [ "$(TEST_SPLIT_ONLY)" = rest ]; then $(MAKE) --no-print-directory test-public-modules; fi
+	@$(TEST_GIT_ISOLATION) $(TIME_CMD) $(call test_pool,fast,--slot $(TEST_SLOT)/$(TEST_SLOTS)) $(FAST_TEST_FLAGS)
+	@if [ "$(TEST_SLOT)" = 1 ]; then $(MAKE) --no-print-directory test-public-modules; fi
 
-coverage-merge-unit: ## Merge one coverage part per slot ($(TEST_SPLIT_PARTS)) into coverage.out; fails if a slot is missing
-	@python3 scripts/test_split.py merge-slots $(TEST_SPLIT_LAYOUT) --parts $(TEST_SPLIT_PARTS) --out coverage.out
+coverage-merge-unit: ## Merge one coverage part per slot ($(TEST_SLOT_PARTS)) into coverage.out; fails if a slot is missing
+	@python3 scripts/test_pool.py merge-slots --slots $(TEST_SLOTS) --parts $(TEST_SLOT_PARTS) --out coverage.out
 
 # Compile, without running, what the PR jobs compile, so a push to main can
 # save a build cache that PRs restore. A stale cache costs a PR run minutes of
@@ -424,7 +396,7 @@ coverage-merge-unit: ## Merge one coverage part per slot ($(TEST_SPLIT_PARTS)) i
 warm-test-cache: build-cover ## Compile the full, acceptance, and twin test binaries into the Go build cache
 	@# testguard.BuildOxBinary: about 18 cmd/ox tests build a plain ox this way.
 	@CGO_ENABLED=0 $(GO) build -o /dev/null ./cmd/ox
-	@$(GO) test $(FULL_TEST_FLAGS) -covermode=atomic -run '^$$' ./... >/dev/null
+	@python3 scripts/test_pool.py go -- test $(FULL_TEST_FLAGS) -covermode=atomic -run '^$$' ./... >/dev/null
 	@$(GO) test -tags=integration -race -covermode=atomic -run '^$$' ./cmd/ox >/dev/null
 	@$(GO) test -tags=slow -race -covermode=atomic -run '^$$' ./cmd/ox >/dev/null
 	@$(GO) test -tags=ledger_twin -run '^$$' ./tests/ledger_twin/... >/dev/null
@@ -438,7 +410,7 @@ test-calm: check-test-tiers test-public-modules ## Run the full test tier at red
 	@# gets slower. Same coverage, same race detector, a quarter of the fan-out.
 	$(call say,"Running full tests at reduced concurrency (-p $(CALM_P) -parallel $(CALM_PARALLEL))...")
 	@calm_flags="$$(OX_TEST_P=$(CALM_P) OX_TEST_PARALLEL=$(CALM_PARALLEL) $(TEST_TIER_TOOL) flags full)" || exit $$?; \
-		$(TEST_GIT_ISOLATION) $(TIME_CMD) $(GOTESTSUM) --format $(GOTESTSUM_FMT) $(GOTESTSUM_LEAN) $(GOTESTSUM_JUNIT) $(GOTESTSUM_TIMINGS) -- $$calm_flags -coverprofile=coverage.out -covermode=atomic ./...
+		$(TEST_GIT_ISOLATION) $(TIME_CMD) $(call test_pool,full,--workers $(CALM_P) --coverprofile coverage.out) $$calm_flags -covermode=atomic
 	@tail -n +2 $(PUBLIC_MODULES_COVER) >> coverage.out
 	@python3 scripts/coverage_ratchet.py coverage.out --write-provenance coverage.out.provenance.json
 
@@ -449,6 +421,7 @@ test-calm: check-test-tiers test-public-modules ## Run the full test tier at red
 # these tests spawn the real ox binary and daemons, and nothing shows they are
 # isolation-safe side by side. A package with no slow tests, or a slot that
 # runs none of what it owes, fails instead of passing on "no tests to run".
+TEST_SPLIT_ONLY ?=
 SLOW_SPLIT_LAYOUT := --split ./cmd/ox=3 --split ./internal/daemon=2
 SLOW_SLOTS = $(shell python3 scripts/test_split.py slots --words $(SLOW_SPLIT_LAYOUT))
 SLOW_SPLIT_RUN = python3 scripts/test_split.py run $(SLOW_SPLIT_LAYOUT) \
@@ -528,7 +501,7 @@ test-acceptance-run:
 # output except the final one:
 #
 #   unit:<slot>   the full tier, one slot per runner (the layout PR CI uses),
-#                 each writing a coverage part under $(TEST_SPLIT_PARTS)
+#                 each writing a coverage part under $(TEST_SLOT_PARTS)
 #   acceptance    compiled-binary journeys through an instrumented ox
 #   twins         the digital twins, with coverage
 #   slow:<slot>   only what the slow tag adds, cut into slots (SLOW_SPLIT_LAYOUT)
@@ -537,7 +510,7 @@ test-acceptance-run:
 # RELEASE_FINAL_STAGE then merges the parts and applies the ratchets. Slot lists are
 # recursive (=) so plain make invocations do not pay for two python calls. Each
 # split stage fails when its slot runs nothing (--require-tests).
-RELEASE_UNIT_SLOTS = $(shell python3 scripts/test_split.py slots --words $(TEST_SPLIT_LAYOUT))
+RELEASE_UNIT_SLOTS = $(shell seq -s " " $(TEST_SLOTS))
 RELEASE_STAGES = $(addprefix test-release-unit:,$(RELEASE_UNIT_SLOTS)) \
 	test-release-acceptance test-release-twins \
 	$(addprefix test-release-slow:,$(SLOW_SLOTS)) \
@@ -552,7 +525,7 @@ check-release-stages:
 
 test-release: check-test-tiers check-release-stages ## Run every enforceable in-repo release tier sequentially
 	@# Stale parts from an earlier run would satisfy the merge.
-	@rm -rf $(TEST_SPLIT_PARTS) $(COVERDIR)/twins coverage.out coverage-all.out coverage-all.out.provenance.json
+	@rm -rf $(TEST_SLOT_PARTS) $(COVERDIR)/twins coverage.out coverage-all.out coverage-all.out.provenance.json
 	@rm -f $(COVERDIR)/*.out
 	@for stage in $(RELEASE_STAGES); do \
 	   target=$${stage%%:*}; slot=$${stage#*:}; [ "$$slot" = "$$stage" ] && slot=; \
@@ -561,7 +534,7 @@ test-release: check-test-tiers check-release-stages ## Run every enforceable in-
 	@$(MAKE) $(RELEASE_FINAL_STAGE)
 
 test-release-unit: check-test-tiers ## Release stage: one slot of the full tier with coverage: make test-release-unit TEST_SPLIT_ONLY=<slot>
-	@$(MAKE) --no-print-directory test-split-slot TEST_SPLIT_ONLY="$(TEST_SPLIT_ONLY)" TEST_SPLIT_EXTRA=--require-tests
+	@$(MAKE) --no-print-directory test-slot TEST_SLOT="$(TEST_SPLIT_ONLY)"
 
 test-release-acceptance: check-test-tiers ## Release stage: acceptance journeys through an instrumented ox, with coverage
 	@# Two recipe lines, not two goals: under `make -j` goals of one sub-make run
@@ -890,7 +863,7 @@ coverage-ratchet-diff: test-all ## Enforce package + changed-line coverage vs CO
 	@python3 scripts/coverage_ratchet.py coverage.out --require-provenance coverage.out.provenance.json --diff-base $(COVERAGE_BASE)
 
 coverage-ratchet-test: ## Test the coverage ratchet parser and failure semantics
-	@cd scripts && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest $(if $(or $(filter 1,$(V)),$(filter 1,$(RUNNER_DEBUG))),-v,) coverage_ratchet_test.py test_tiers_test.py test_metrics_test.py test_split_test.py session_import_testbed_test.py session_import_fixture_test.py make_install_test.py install_sh_test.py bench_compare_test.py smoke_test_sh_test.py
+	@cd scripts && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest $(if $(or $(filter 1,$(V)),$(filter 1,$(RUNNER_DEBUG))),-v,) coverage_ratchet_test.py test_tiers_test.py test_metrics_test.py test_split_test.py test_pool_test.py session_import_testbed_test.py session_import_fixture_test.py make_install_test.py install_sh_test.py bench_compare_test.py smoke_test_sh_test.py
 
 # The instrumented binary lands in its OWN directory, not shared bin/, because
 # ox discovers adapters as siblings of the running binary. In bin/ it saw every
@@ -910,7 +883,7 @@ build-cover: ## Build ox binary with coverage instrumentation
 
 coverage-integration: ## Run acceptance through instrumented ox and merge full + binary coverage
 	@rm -f coverage-all.out coverage-all.out.provenance.json
-	@$(MAKE) --no-print-directory test-all-split
+	@$(MAKE) --no-print-directory test-all
 	@$(MAKE) --no-print-directory test-acceptance-cover
 	@$(MAKE) --no-print-directory coverage-integration-profile
 	@$(MAKE) --no-print-directory test-digital-twin-cover

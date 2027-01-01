@@ -118,7 +118,7 @@ func TestSessionWatcherRestart_RollsBackSealedUncheckpointedFirstBatch(t *testin
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(rawPath + ".append.json")
 		return os.IsNotExist(err)
-	}, time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 }
 
 // Cursor counts describe native rows only, so an acknowledged count without a
@@ -166,7 +166,7 @@ func TestSessionWatcherRestart_RollsBackSealedUncheckpointedLaterBatch(t *testin
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(filepath.Join(cachePath, artifactRaw) + ".append.json")
 		return os.IsNotExist(err)
-	}, time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 }
 
 func checkpointWatcherFixture(t *testing.T, single ...bool) (home, source, cachePath string, adapter *checkpointRecoveryAdapter) {

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -387,7 +388,7 @@ func TestResolveRebaseAcceptTheirs_CancellationReachesActiveStep(t *testing.T) {
 	releasePath := filepath.Join(signals, "release")
 	wrapper := "#!/bin/sh\ncase \"$*\" in *'rebase --continue'*) touch '" + enteredPath + "'; while [ ! -f '" + releasePath + "' ]; do sleep 0.01; done;; esac\nexec '" + realGit + "' \"$@\"\n"
 	binDir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(binDir, "git"), []byte(wrapper), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(binDir, "git"), []byte(wrapper), 0o755))
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Cleanup(func() { _ = os.WriteFile(releasePath, nil, 0o644) })
 
@@ -429,7 +430,7 @@ func TestRunRebaseStep_DisablesRenameDetection(t *testing.T) {
 	argsLog := filepath.Join(t.TempDir(), "args")
 	wrapper := "#!/bin/sh\necho \"$*\" >> '" + argsLog + "'\nexec '" + realGit + "' \"$@\"\n"
 	binDir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(binDir, "git"), []byte(wrapper), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(binDir, "git"), []byte(wrapper), 0o755))
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	require.NoError(t, ResolveRebaseAcceptTheirs(WithImmutablePaths(context.Background()), repo, []string{"sessions/"}))
@@ -468,7 +469,7 @@ func TestAdvanceNonConflictRebaseStep_ReportsStepTimeout(t *testing.T) {
 	// block only `rebase --continue` for longer than the (shortened) step budget
 	wrapper := "#!/bin/sh\ncase \"$*\" in *'rebase --continue'*) sleep 5;; esac\nexec '" + realGit + "' \"$@\"\n"
 	binDir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(binDir, "git"), []byte(wrapper), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(binDir, "git"), []byte(wrapper), 0o755))
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	saved := resolveStepTimeout
 	resolveStepTimeout = 500 * time.Millisecond

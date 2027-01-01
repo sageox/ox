@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/require"
 )
 
@@ -72,7 +73,7 @@ func TestGitCommandsKillWholeProcessGroupOnTimeout(t *testing.T) {
 			// the fake git forks a long-lived child (stdio detached so it cannot
 			// pin the output pipe) and waits, like pull waiting on rebase
 			script := "#!/bin/sh\nsleep 30 >/dev/null 2>&1 &\necho $! > '" + pidFile + "'\nwait\n"
-			require.NoError(t, os.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o755))
+			require.NoError(t, fakecli.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o755))
 			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 			// cancel only once the child exists, so a loaded machine cannot

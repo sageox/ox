@@ -14,6 +14,7 @@ import (
 	"github.com/sageox/ox/internal/gitserver"
 	"github.com/sageox/ox/internal/lfs"
 	"github.com/sageox/ox/internal/session"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -67,7 +68,7 @@ func TestSessionUpload_ExternalCacheSurvivesMissingLFSAndRetry(t *testing.T) {
 				"while read oldrev newrev refname; do\n" +
 				"  if git grep -q -F 'version https://git-lfs' \"$newrev\" -- sessions/; then\n" +
 				"    echo 'GitLab: LFS objects are missing' >&2\n    exit 1\n  fi\ndone\n"
-			require.NoError(t, os.WriteFile(filepath.Join(bare, "hooks", "pre-receive"), []byte(hook), 0o755))
+			require.NoError(t, fakecli.WriteFile(filepath.Join(bare, "hooks", "pre-receive"), []byte(hook), 0o755))
 			var calls []string
 			effects := scriptedSessionUploadEffects(&calls, fixture.refs, "")
 			effects.commitInitial = commitAndPushLedger

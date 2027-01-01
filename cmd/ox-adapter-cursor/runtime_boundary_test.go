@@ -47,7 +47,8 @@ func TestCursorRuntimeDiagnoseUsesIsolatedNativeRoot(t *testing.T) {
 func TestCursorRuntimeOxLookupRequiresExecutable(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)
-	path := makeCursorTestExecutable(t, bin, "ox")
+	path := filepath.Join(bin, "ox")
+	require.NoError(t, os.WriteFile(path, []byte("never run"), 0o700))
 	found, err := findCursorOx()
 	require.NoError(t, err)
 	canonical, err := filepath.EvalSymlinks(path)

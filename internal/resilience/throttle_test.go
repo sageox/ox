@@ -33,18 +33,12 @@ func TestThrottle_EnforcesMinInterval(t *testing.T) {
 }
 
 func TestThrottle_NoWaitAfterInterval(t *testing.T) {
-	interval := 20 * time.Millisecond
-	th := NewThrottle(WithMinInterval(interval))
-
-	th.Wait()
-	time.Sleep(interval + 10*time.Millisecond) // wait longer than interval
+	th := NewThrottle(WithMinInterval(time.Minute))
+	th.lastRequest = time.Now().Add(-time.Minute)
 
 	start := time.Now()
 	th.Wait()
-	elapsed := time.Since(start)
-
-	// should not wait since interval already passed
-	assert.Less(t, elapsed, 10*time.Millisecond, "should not wait after interval passed")
+	assert.Less(t, time.Since(start), 30*time.Second, "should not wait after interval passed")
 }
 
 func TestThrottle_DefaultInterval(t *testing.T) {

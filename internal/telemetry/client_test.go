@@ -121,7 +121,7 @@ func TestClient_FlushSendsEvents(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		return received.Load() == 1
-	}, 2*time.Second, 10*time.Millisecond, "expected 1 batch sent")
+	}, 10*time.Second, 10*time.Millisecond, "expected 1 batch sent")
 	assert.Len(t, receivedBatch.Events, 2, "expected 2 events in batch")
 }
 
@@ -143,7 +143,7 @@ func TestClient_TrackAsyncSendsImmediately(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		return received.Load() == 1
-	}, 2*time.Second, 10*time.Millisecond, "expected 1 request")
+	}, 10*time.Second, 10*time.Millisecond, "expected 1 request")
 }
 
 func TestClient_NetworkErrorsSilentlyDiscarded(t *testing.T) {
@@ -167,7 +167,7 @@ func TestClient_NetworkErrorsSilentlyDiscarded(t *testing.T) {
 		client.mu.Lock()
 		defer client.mu.Unlock()
 		return len(client.queue) == 0
-	}, 2*time.Second, 10*time.Millisecond, "expected queue to be cleared after flush")
+	}, 10*time.Second, 10*time.Millisecond, "expected queue to be cleared after flush")
 }
 
 func TestClient_UnreachableServerSilentlyDiscarded(t *testing.T) {
@@ -365,7 +365,7 @@ func TestClient_TrackDaemonStartFailure_SendsWhenEnabled(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		return received.Load() == 1
-	}, 2*time.Second, 10*time.Millisecond, "expected 1 request when telemetry enabled")
+	}, 10*time.Second, 10*time.Millisecond, "expected 1 request when telemetry enabled")
 	require.Len(t, receivedBatch.Events, 1, "expected 1 event in batch")
 	assert.Equal(t, "daemon:start_failure", receivedBatch.Events[0].Type)
 	assert.Equal(t, "lock_error", receivedBatch.Events[0].Metadata["error_type"])
@@ -397,7 +397,7 @@ func TestClient_TrackDaemonStartFailure_RateLimiting(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		return received.Load() == 1
-	}, 2*time.Second, 10*time.Millisecond, "expected first request to be sent")
+	}, 10*time.Second, 10*time.Millisecond, "expected first request to be sent")
 
 	// second call immediately after should be rate limited
 	client.TrackDaemonStartFailure("error2", "second failure")

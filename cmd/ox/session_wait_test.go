@@ -25,6 +25,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sageox/ox/internal/testutil/fakecli"
 )
 
 // waitFixture is a project whose Ledger is cloned where ox keeps it, from a
@@ -255,6 +257,36 @@ func TestSessionWait_WaitsForTheDaemonToUploadEachSession(t *testing.T) {
 	assert.Contains(t, tree, "sessions/"+older+"/meta.json")
 	assert.Equal(t, sessionWaitOutput{Since: 1, InLedger: 1, OlderPending: []string{older}, Failed: []sessionWaitFailure{}}, out)
 	assert.NoError(t, err)
+}
+
+// Failure prevented: an upload stages its files between wait's two looks at the
+// Ledger clone, neither look sees the session, and wait says it is uploaded.
+func TestSessionWait_SeesASessionStagedWhileItLooks(t *testing.T) {
+	f := newWaitFixture(t)
+	const name = "2026-10-20T10-00-coworker-OxStg1"
+	dir := filepath.Join(f.ledgerPath, "sessions", name)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "raw.jsonl"), []byte("{}\n"), 0o644))
+
+	// a git that stages the session as soon as wait's first look is over
+	git, err := exec.LookPath("git")
+	require.NoError(t, err)
+	bin := t.TempDir()
+	staged := filepath.Join(bin, "staged")
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "git"), []byte(`#!/bin/sh
+"`+git+`" "$@"; code=$?
+case " $* " in *" diff "*|*" ls-files "*)
+  [ -e "`+staged+`" ] || { : > "`+staged+`"; "`+git+`" -C "`+f.ledgerPath+`" add -- sessions; } ;;
+esac
+exit $code
+`), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	outside, err := sessionsOutsideLedger(context.Background(), f.projectRoot, f.ledgerPath, true)
+	require.NoError(t, err)
+	require.FileExists(t, staged, "precondition: the session was staged mid-look")
+	require.Len(t, outside, 1)
+	assert.Equal(t, name, outside[0].name)
 }
 
 // After the timeout, every session the daemon did not upload is reported with

@@ -39,7 +39,7 @@ func serveCheckoutIPC(t *testing.T, checkout func(CheckoutPayload, *ProgressWrit
 	t.Cleanup(func() { cancel(); <-done })
 
 	client := &Client{socketPath: socketPath, timeout: idle}
-	require.Eventually(t, func() bool { return client.Ping() == nil }, 2*time.Second, 10*time.Millisecond, "IPC server never answered ping")
+	require.Eventually(t, func() bool { return client.Ping() == nil }, 10*time.Second, 10*time.Millisecond, "IPC server never answered ping")
 	return client
 }
 

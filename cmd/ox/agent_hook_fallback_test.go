@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sageox/ox/internal/constants"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -110,7 +111,7 @@ func TestOffPathFallback_DoesNotRecommendMutableInstaller(t *testing.T) {
 func TestOffPathFallback_FishRecoveryLineSurvivesSpaces(t *testing.T) {
 	binDir := filepath.Join(t.TempDir(), "Go Tools", "bin")
 	require.NoError(t, os.MkdirAll(binDir, 0755))
-	require.NoError(t, os.WriteFile(filepath.Join(binDir, "ox"), []byte("#!/bin/sh\n"), 0755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(binDir, "ox"), []byte("#!/bin/sh\n"), 0755))
 
 	cases := []struct {
 		name   string
@@ -155,7 +156,7 @@ func offPathFallbacks() []struct{ name, script string } {
 func runOffPathFallback(t *testing.T, script, binDir, shell, home string) string {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(binDir, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(binDir, "ox"), []byte("#!/bin/sh\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(binDir, "ox"), []byte("#!/bin/sh\n"), 0o755))
 	cmd := exec.Command("sh", "-c", script)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + home, "GOBIN=" + binDir, "SHELL=" + shell}
 	out, err := cmd.CombinedOutput()
@@ -267,7 +268,7 @@ func TestOffPathFallback_WithoutSedPrintsNoEmptyPathLine(t *testing.T) {
 		t.Run(fb.name, func(t *testing.T) {
 			binDir := filepath.Join(t.TempDir(), "bin")
 			require.NoError(t, os.MkdirAll(binDir, 0o755))
-			require.NoError(t, os.WriteFile(filepath.Join(binDir, "ox"), []byte("#!/bin/sh\n"), 0o755))
+			require.NoError(t, fakecli.WriteFile(filepath.Join(binDir, "ox"), []byte("#!/bin/sh\n"), 0o755))
 			cmd := exec.Command("/bin/sh", "-c", "set -e\n"+fb.script)
 			// an empty PATH dir: no sed, no uname, no ox
 			cmd.Env = []string{"PATH=" + t.TempDir(), "HOME=" + t.TempDir(), "GOBIN=" + binDir, "SHELL=/bin/zsh"}

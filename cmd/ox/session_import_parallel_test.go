@@ -25,6 +25,7 @@ import (
 	"github.com/sageox/ox/internal/lfs"
 	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/sageox/ox/internal/session/nativeimport"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -152,7 +153,7 @@ test "$OX_SESSION_RECORDING" = disabled || exit 2
 test "$SAGEOX_DAEMON" = false || exit 2
 exec /usr/bin/curl --silent --show-error --fail --data-binary @- '%s/%s'
 `, server.URL, agent)
-		require.NoError(t, os.WriteFile(filepath.Join(bin, string(agent)), []byte(body), 0o755))
+		require.NoError(t, fakecli.WriteFile(filepath.Join(bin, string(agent)), []byte(body), 0o755))
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))

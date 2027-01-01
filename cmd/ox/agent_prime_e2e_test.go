@@ -24,6 +24,7 @@ import (
 	"github.com/sageox/ox/internal/teamdocs"
 	"github.com/sageox/ox/internal/teamrules"
 	"github.com/sageox/ox/internal/teamskills"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 
 	"github.com/stretchr/testify/assert"
@@ -589,9 +590,9 @@ func TestConductorCodexPrimeWithInheritedClaudeSession(t *testing.T) {
 	// Simulate the nearest AI coworker process in either nesting order.
 	ps := filepath.Join(adapterDir, "ps")
 	t.Setenv("PATH", adapterDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	require.NoError(t, os.WriteFile(ps, []byte("#!/bin/sh\necho codex-x86_64-unknown-linux-musl\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(ps, []byte("#!/bin/sh\necho codex-x86_64-unknown-linux-musl\n"), 0o755))
 	require.Equal(t, "codex", string(currentSessionAgent().Type()))
-	require.NoError(t, os.WriteFile(ps, []byte("#!/bin/sh\necho codex\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(ps, []byte("#!/bin/sh\necho codex\n"), 0o755))
 	t.Setenv("SAGEOX_AGENT_ID", "OxOld1")
 	require.Empty(t, resolveImplicitAgentID(), "must not control the inherited recording before prime")
 	withStdin(t, "", func() { primeWithHookAs(t, "", "", "") })
@@ -651,7 +652,7 @@ func TestConductorCodexPrimeWithInheritedClaudeSession(t *testing.T) {
 	assert.True(t, ended.FinalDrainPending)
 
 	t.Setenv("SAGEOX_AGENT_ID", "")
-	require.NoError(t, os.WriteFile(ps, []byte("#!/bin/sh\necho claude\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(ps, []byte("#!/bin/sh\necho claude\n"), 0o755))
 	for range 5 {
 		assert.Equal(t, "OxOld1", resolveImplicitAgentID())
 	}

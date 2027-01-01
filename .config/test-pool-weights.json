@@ -1,0 +1,2682 @@
+{
+ "version": 1,
+ "tiers": {
+  "fast": {
+   "github.com/sageox/ox/cmd/ox": {
+    "seconds": 319.9,
+    "default_seconds": 0.0282,
+    "tests": {
+     "TestMainView_FitsEveryHeightAndCursor": 8.2,
+     "TestCommandRefs_ShippedTextNamesRealCommands": 6.4,
+     "TestPlanSaveFile_RevisionNeverOverwritesAnUnsnapshottedPrior": 4.6,
+     "TestPlanSaveFile_RetryAfterFailedUploadNeverCommitsPlainHTML": 4.3,
+     "TestPlanSaveFile_StampIsDeterministicAcrossSaves": 4.1,
+     "TestUninstallAllIntegrations_AntigravityInspectionError": 4.1,
+     "TestPlanStatus_AfterAbandonAndResaveNamesTheLivePlan": 3.8,
+     "TestReviewLoop_ConcurrentFeedbackDedupes": 3.6,
+     "TestCommands_ExplainedFailuresSayWhy": 3.4,
+     "TestSavePlanArtifacts_NotifiesCreatedThenRevised": 3.4,
+     "TestPlanSaveFile_RetitledResaveRevisesTheSamePlan": 3.3,
+     "TestPlanSave_RoutesReportTheirOutcome": 3.2,
+     "TestPauseChainMatrix": 2.9,
+     "TestIntent_RecordingSurvivesFullConversation": 2.6,
+     "TestPlanFileRenderAndReviewConfineCompanions": 2.5,
+     "TestUsage_HumanAndAgentOutput": 2.3,
+     "TestAddonsWritesReachTeamRemote": 2.2,
+     "TestRunRedactHistoryWorkflow_RedactsLFSCachedContent": 2.2,
+     "TestRenderFresh_SavedRenderOmitsOversizedCompanionCard": 2.1,
+     "TestBrowserRoundTrip_AcceptClearsAndReopenReturnsToAgent": 2.0,
+     "TestBrowserRoundTrip_AgentResolveShowsAddressedAndBroadcasts": 1.9,
+     "TestBrowserRoundTrip_TwoReviewersAttributedAndContested": 1.9,
+     "TestPlanSaveFile_FailedHTMLUploadCommitsNothingAndKeepsPlainFile": 1.9,
+     "TestRenderFresh_FailedExportFallsBackToSavedPlan": 1.9,
+     "TestTracePrimeInheritsPauseBeforeDurableHeader": 1.9,
+     "TestCursorStartupAssociationSaveFailureBlocksAutomaticRestart": 1.8,
+     "TestRunPrePushSecretGate_AutoRedactsJSONLAndAllowsPush": 1.7,
+     "TestImportContent_CanceledAdapterReadsReleasePreviewSlots": 1.6,
+     "TestImportNativeAdapter_ReadsAResumedSessionFromWhereItBegins": 1.6,
+     "TestCursorCompletedRecordingRefreshesConsumedBoundary": 1.5,
+     "TestFinalDrainDefersWhenAReplacementShiftsTheCapturedPrefix": 1.5,
+     "TestNoHandRolledTerminalJSONEncoders": 1.5,
+     "TestResumePendingRedactionAmend_RecordsThatCannotReplay": 1.5,
+     "TestUsage_LedgerSessionView": 1.5,
+     "TestPlanEnrichCmd_TopicDoesNotSaveDraft": 1.4,
+     "TestReconcileSkillInventoryIfStale_ApprovalOnlyCommit": 1.4,
+     "TestSkillsPublish_RefusesAnythingItCannotSafelyOwnOrCopy": 1.4,
+     "TestUninstallAllIntegrations_PipedYesProceeds": 1.4,
+     "TestCodeStatusHuman_LabelsReadOnlyAndUnreadable": 1.3,
+     "TestUninstallAllIntegrationsRemovesOMP": 1.3,
+     "TestCursorStopAndRecoverPreservePublishingChoiceWhileDrainPending": 1.2,
+     "TestFinalDrainReconcilesATranscriptCompactedBelowTheCursor": 1.2,
+     "TestPushSummary_MirrorsContextUseIntoSummaryJSON": 1.2,
+     "TestReviewLoop_AcceptIsStoredOnce": 1.2,
+     "TestRunSessionStopWith_StopSurvivesTheHooksTreeBeingKilled": 1.2,
+     "TestUnboundSourceCannotCaptureOrPublish": 1.2,
+     "TestBrowserRoundTrip_MultiMarkRoundArrivesIntact": 1.1,
+     "TestCursorStartupUnpublishedErrorPreservesPendingBoundary": 1.1,
+     "TestIntent_MultiAgentRecordingsAreIndependent": 1.1,
+     "TestRenderSavedReviewPage_NamesTheRevisionItWasRenderedFrom": 1.1,
+     "TestSessionScope_SessionFilter_RepeatedIsUnion": 1.1,
+     "TestUninstallAllIntegrations_GlobalYesProceeds": 1.1,
+     "TestBrowserRoundTrip_FeedbackReachesAuthoringAgent": 1.0,
+     "TestCheckCodeIndexAtDir_EmptyIndex_Fix": 1.0,
+     "TestDecideApprovals_ScriptsGrantTransitions": 1.0,
+     "TestReconcileSkillInventoryIfStale_UnreadableApprovalsBlockCurrentInventory": 1.0,
+     "TestRenderFresh_LocalExportAllowsOversizedCompanion": 1.0,
+     "TestReviewLoop_FeedbackEndpointTokenGated": 1.0,
+     "TestRunRedactHistoryWorkflow_InteractiveYesRedacts": 1.0,
+     "TestRunSyncConvergence_RepositoryAndTransportBoundaries": 1.0,
+     "TestUninstallAllIntegrationsSkipsMissingOMPAdapter": 1.0,
+     "TestUninstallAll_RemovesOxyFromCodex": 1.0,
+     "TestCursorPrimeInheritedPauseIsDurableBeforeCapture": 0.9,
+     "TestFinalDrainRetryAfterAFailedPinCommitsOnce": 0.9,
+     "TestGenerateHints": 0.9,
+     "TestMurmur_PostHogCaptureAfterDelivery": 0.9,
+     "TestPrimeChildWithoutReport": 0.9,
+     "TestReconcileSkillInventoryForPrime_TimeoutRefusesRevokedUntrackedScriptBesideATrackedManifest": 0.9,
+     "TestRunPrePushSecretGate_OverrideCannotSkipRecovery": 0.9,
+     "TestSessionStop_SurfacesTeamAndURL": 0.9,
+     "TestStageAndAmendRedactedFiles_RecordsExactRepair": 0.9,
+     "TestUninstallAll_RemovesOxy": 0.9,
+     "TestUninstallAll_RemovesUsagePane": 0.9,
+     "TestUninstallAll_SaysWhatIsLeftOfThePaneWithoutClaude": 0.9,
+     "TestUninstallAll_SaysWhatIsLeftWithoutClaude": 0.9,
+     "TestBrief_LiveUses_IncrementalCache": 0.8,
+     "TestBuildStatusJSON_DaemonThatDoesNotAnswerIsStillRunning": 0.8,
+     "TestCursorPrimeRejectsUnsafeOrChangedStartupBoundary": 0.8,
+     "TestCursorQueuedPromptsBeforeStartupKeepEveryGenerationAndFirstBoundary": 0.8,
+     "TestManualPublishingSessionCapture_Matrix": 0.8,
+     "TestOffPathFallback_PathLineEscapesDirectory": 0.8,
+     "TestPostCommitHook_RecordsCitedRefs": 0.8,
+     "TestReviewLoop_FeedbackPersistsWhenNotifyIsNoop": 0.8,
+     "TestSessionLog_ConcurrentWrites": 0.8,
+     "TestSessionScope_DateRange_LexicographicWindow": 0.8,
+     "TestTracePrimeAliasMaterializesCapturedSpans": 0.8,
+     "TestUninstallAllIntegrationsRemovesCursor": 0.8,
+     "TestUninstallAllIntegrations_DeclineRemovesNothing": 0.8,
+     "TestUsage_PausedRecordingSaysPaused": 0.8,
+     "TestAgentContextUsed_Dispatch": 0.7,
+     "TestBrief_AllowJudgedEvidenceFromConfig": 0.7,
+     "TestCatchUpNeverTouchesAStoppedOrHeldRecording": 0.7,
+     "TestCheckCodeIndexAtDir_EmptyIndex": 0.7,
+     "TestCursorSessionStartGenerationKeepsQueuedPromptBoundary": 0.7,
+     "TestDaemonCleanupFailsWhenProcessDiscoveryFails": 0.7,
+     "TestEnsureClaudeHooks_SyncsStatusLineWhenHooksPresent": 0.7,
+     "TestFrictionCorpus": 0.7,
+     "TestOutputAgentPrimeXML_TeamRuleWarnings": 0.7,
+     "TestPlanSurfaces_MarkAnIncompleteReview": 0.7,
+     "TestPushTeamPublish_DecidesFromWhatIsAheadOfTheRemote": 0.7,
+     "TestReadPlanHistoryEntries_LineOverOneMiB": 0.7,
+     "TestReconcileSkillInventoryForPrime_RefusesRevokedContentWhenTheLockStaysHeld": 0.7,
+     "TestReconcileSkillInventoryForPrime_TimeoutRefusesAHolderApplyingAPolicyFromBeforeARevocation": 0.7,
+     "TestReconcileSkillInventoryForPrime_TimeoutRefusesDeletedApprovalStore": 0.7,
+     "TestReconcileSkillInventoryForPrime_TimeoutRefusesRevocationRetainedByABlindTeamContext": 0.7,
+     "TestRedactLFSContent_FailuresLeaveSessionUnchanged": 0.7,
+     "TestReleaseQuarantine_RechecksBeforeAnythingPublishes": 0.7,
+     "TestReviewLoop_FeedbackReportsNotifiedFalseOnEnqueueFailure": 0.7,
+     "TestReviewLoop_FeedbackReportsNotifiedTrueOnSuccess": 0.7,
+     "TestSelfExecCallSites_RefuseToReexecTestBinary": 0.7,
+     "TestSessionScope_SessionFilter_ScopesToMatching": 0.7,
+     "TestSessionStop_ManualPublishing_OmitsViewAtURL": 0.7,
+     "TestSessionUpload_ScansLongLines": 0.7,
+     "TestSkillsPublish_FailedPushWithDaemonDisabledGivesTheManualPush": 0.7,
+     "TestTurnCount_MonotonicAcrossTurns": 0.7,
+     "TestUsage_SelfReportRoundTrip": 0.7,
+     "TestAddonsInstallReportsLocalCommitWhenRemoteUnavailable": 0.6,
+     "TestAgentPrime_BulletinPostingDiscovery": 0.6,
+     "TestAgentSessionLog_RootCommandAcceptsEveryDocumentedForm": 0.6,
+     "TestCoworkerAddCommand": 0.6,
+     "TestCursorPrimeDegradedAuthenticationKeepsReservedIdentityUnprimed": 0.6,
+     "TestCursorStartupCompletedPublicationKeepsKnownIdentity": 0.6,
+     "TestHandleStop_RecordingSurvivesMultipleTurns": 0.6,
+     "TestLiveRestartInTheSameFolderStartsItsOwnStream": 0.6,
+     "TestPrePushPlanFindingsHoldPublicationWithoutSessionRepair": 0.6,
+     "TestReconcileSkillInventoryForPrime_TimeoutRefusesTamperedInstalledManifest": 0.6,
+     "TestReconcileSkillInventoryForPrime_TimeoutRefusesWithdrawnScripts": 0.6,
+     "TestRestoreRootCmdState_NextCommandStartsWithALiveContext": 0.6,
+     "TestReviewLoop_FeedbackEnqueuesAuthorTask": 0.6,
+     "TestRunAgentTasks_ClaimAndComplete": 0.6,
+     "TestRunPrePushSecretGate_QuarantinesNonJSONLAndAllowsPush": 0.6,
+     "TestSkillsPublish_PushesThePublishCommit": 0.6,
+     "TestSkillsPublish_ReportsAFailedPushTruthfully": 0.6,
+     "TestSkillsPublish_WaitsForTheTeamContextLock": 0.6,
+     "TestStop_CountsTurnUsesOnStatusline": 0.6,
+     "TestTraceAttachmentAndFailureIsolation": 0.6,
+     "TestUninstallAllIntegrations_UnansweredPromptRemovesNothing": 0.6,
+     "TestUninstallAll_RemovesLegacyUsagePane": 0.6,
+     "TestUsage_RecentFlagListsEveryCall": 0.6,
+     "TestCloneInsideASubmoduleIsHeldWithANoticeAndStopEnds": 0.5,
+     "TestDoctorRepairsRetiredSkillSelections": 0.5,
+     "TestPlanEnrichSave_KeepsAuthoredHTMLPage": 0.5,
+     "TestPlanReviewDurability_OversizeBodyRejected413": 0.5,
+     "TestPrimeReportsTheLocalRecordingNotAWriterControlledClaim": 0.5,
+     "TestReadPlanHistoryEntries_LineOverSessionLimit": 0.5,
+     "TestReconcileSkillInventoryIfStale_RetainedRevocationCannotBecomeCurrent": 0.5,
+     "TestReconcileSkillInventoryIfStale_WithheldOnlyRevisionIsReportedOnce": 0.5,
+     "TestRenderFresh_BundlesCompanionNextToOutput": 0.5,
+     "TestSessionRecordStillSupportsOtherAdapters": 0.5,
+     "TestSkillsPublish_WarnsButPublishes": 0.5,
+     "TestStartSessionRecording_OrbRecordsBeforeTheLedgerIsCloned": 0.5,
+     "TestStopDaemonAndWait": 0.5
+    }
+   },
+   "github.com/sageox/ox/cmd/ox-adapter-aider": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/cmd/ox-adapter-amp": {
+    "seconds": 0.5
+   },
+   "github.com/sageox/ox/cmd/ox-adapter-antigravity": {
+    "seconds": 2.1
+   },
+   "github.com/sageox/ox/cmd/ox-adapter-claude-code": {
+    "seconds": 9.9
+   },
+   "github.com/sageox/ox/cmd/ox-adapter-codex": {
+    "seconds": 2.2
+   },
+   "github.com/sageox/ox/cmd/ox-adapter-cursor": {
+    "seconds": 1.3
+   },
+   "github.com/sageox/ox/cmd/ox-adapter-droid": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/cmd/ox-adapter-gemini": {
+    "seconds": 0.3
+   },
+   "github.com/sageox/ox/cmd/ox-adapter-goose": {
+    "seconds": 0.9
+   },
+   "github.com/sageox/ox/cmd/ox-adapter-omp": {
+    "seconds": 0.3
+   },
+   "github.com/sageox/ox/cmd/ox-adapter-opencode": {
+    "seconds": 1.1
+   },
+   "github.com/sageox/ox/cmd/ox-adapter-pi": {
+    "seconds": 0.7
+   },
+   "github.com/sageox/ox/extensions/rulecatalog": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/extensions/skills": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/adapter": {
+    "seconds": 0.3
+   },
+   "github.com/sageox/ox/internal/adapterprotocol/compliance": {
+    "seconds": 3.8
+   },
+   "github.com/sageox/ox/internal/adapterstamp": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/addons": {
+    "seconds": 13.8
+   },
+   "github.com/sageox/ox/internal/agentinstance": {
+    "seconds": 0.5
+   },
+   "github.com/sageox/ox/internal/agenttask": {
+    "seconds": 3.7
+   },
+   "github.com/sageox/ox/internal/api": {
+    "seconds": 12.4
+   },
+   "github.com/sageox/ox/internal/attestpublication": {
+    "seconds": 23.6,
+    "default_seconds": 0.1009,
+    "tests": {
+     "TestCredentialsAnywhereElseInAPNGAreRefused": 3.0,
+     "TestUnreadablePNGTextFailsClosed": 2.4,
+     "TestPublisherBoundaryRejectsArchiveSecrets": 1.9,
+     "TestPublisherBoundaryExpiredCredentialRecovery": 1.7,
+     "TestVendoredContractConformance": 1.7,
+     "TestScansAReportQuotingAnEmptyURLParameter": 1.6,
+     "TestPublishesTheExportAttestWrites": 1.0,
+     "TestPublisherBoundaryJournalWriteFailureStopsProgress": 0.9,
+     "TestControlRejectsIncompleteSuccessfulResponses": 0.8,
+     "TestPublisherBoundaryPublishesCleanArchive": 0.7,
+     "TestControlCreateValidatesRunIdentityAndGrant": 0.6,
+     "TestRunSecretScanContent": 0.6
+    }
+   },
+   "github.com/sageox/ox/internal/auth": {
+    "seconds": 7.6
+   },
+   "github.com/sageox/ox/internal/badge": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/carts": {
+    "seconds": 0.6
+   },
+   "github.com/sageox/ox/internal/claude": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/claudemod": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/cli": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/codedb": {
+    "seconds": 3.3
+   },
+   "github.com/sageox/ox/internal/codedb/comments": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/codedb/diffformat": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/codedb/index": {
+    "seconds": 8.2
+   },
+   "github.com/sageox/ox/internal/codedb/language": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/codedb/query": {
+    "seconds": 14.2
+   },
+   "github.com/sageox/ox/internal/codedb/search": {
+    "seconds": 6.1
+   },
+   "github.com/sageox/ox/internal/codedb/store": {
+    "seconds": 16.8
+   },
+   "github.com/sageox/ox/internal/codedb/symbols": {
+    "seconds": 16.4
+   },
+   "github.com/sageox/ox/internal/config": {
+    "seconds": 0.9
+   },
+   "github.com/sageox/ox/internal/conversation/format": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/conversation/read": {
+    "seconds": 5.0
+   },
+   "github.com/sageox/ox/internal/conversation/uri": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/daemon": {
+    "seconds": 60.2,
+    "default_seconds": 0.0198,
+    "tests": {
+     "TestTeammateNotesLifecycleModel": 5.8,
+     "TestRunProbeCommand": 1.7,
+     "TestConcurrentLastSyncReads": 1.5,
+     "TestRetractOrphanedDrafts_RejectsWildcardNames": 1.5,
+     "TestBuildLedgerIndex_ConcurrentWithCheckFreshness": 1.0,
+     "TestCheckFreshness_NoDoubleGoroutine": 0.8,
+     "TestSyncDuringActiveClone": 0.8,
+     "TestSyncScheduler_SyncWithProgress_PropagatesPullError": 0.8,
+     "TestCheckFreshness_CacheWiped_EmitsIssue": 0.7,
+     "TestCheckFreshness_NonENOENT_NoIssue": 0.7,
+     "TestConcurrentSyncWithProgress": 0.7,
+     "TestEnsureDaemonImpl_SeparateProcessesSpawnOnce": 0.7,
+     "TestGlobalLeaseSubprocessFailover": 0.7,
+     "TestRefreshDirtyOverlay_ContextCanceled": 0.7,
+     "TestSparseSetForIsTheOnlyWayToComputeASparseSet": 0.7,
+     "TestTeammateCommentConfirmAfterExpiry": 0.7,
+     "TestTickDrainsOwedReceiptsOfAClosedSessionBeyondTheFirstPage": 0.7,
+     "TestDoTeamSync_ParallelismBoundedAcrossOverlappingCalls": 0.6,
+     "TestIndexGitHubBoardStage_NoTeamContext": 0.6,
+     "TestReconcileTeamSkills_BusySnapshotWarnsAndPersistsARetry": 0.6,
+     "TestTeamConvergence_RetriesPendingLockContentionWithoutNewCommit": 0.6,
+     "TestDirtyDebouncer_RapidSettles_OnlyOneRefresh": 0.5,
+     "TestDoPull_SkipsWhenRemoteUnchanged": 0.5,
+     "TestDoTeamSync_ParallelismIsBounded": 0.5,
+     "TestRefreshDirtyOverlay_BuildFailureIsReported": 0.5
+    }
+   },
+   "github.com/sageox/ox/internal/daemon/agentwork": {
+    "seconds": 19.1
+   },
+   "github.com/sageox/ox/internal/daemon/hooks": {
+    "seconds": 5.7
+   },
+   "github.com/sageox/ox/internal/daemon/ipcfault": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/daemon/testutil": {
+    "seconds": 0.3
+   },
+   "github.com/sageox/ox/internal/dashboard": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/dashboard/app": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/dashboard/effects": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/dashboard/overlays": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/dashboard/overlays/help": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/dashboard/overlays/palette": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/dashboard/panes/nav": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/dashboard/state": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/decision": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/docs": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/doctor": {
+    "seconds": 1.1
+   },
+   "github.com/sageox/ox/internal/doctor/autofix": {
+    "seconds": 5.3
+   },
+   "github.com/sageox/ox/internal/doctor/checks": {
+    "seconds": 0.3
+   },
+   "github.com/sageox/ox/internal/doctorapi": {
+    "seconds": 0.3
+   },
+   "github.com/sageox/ox/internal/endpoint": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/envutil": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/ephemeral": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/errkind": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/filesmount": {
+    "seconds": 0.2
+   },
+   "github.com/sageox/ox/internal/fileutil": {
+    "seconds": 0.5
+   },
+   "github.com/sageox/ox/internal/flags": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/flowlane": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/github": {
+    "seconds": 1.0
+   },
+   "github.com/sageox/ox/internal/githubmirror": {
+    "seconds": 5.6
+   },
+   "github.com/sageox/ox/internal/githubmirror/mirrortest": {
+    "seconds": 2.5
+   },
+   "github.com/sageox/ox/internal/gitserver": {
+    "seconds": 25.9,
+    "default_seconds": 0.0617,
+    "tests": {
+     "TestMigrateLedgerCredentials_StampsTheLedgerAuthor": 2.0,
+     "TestMigrateLedgerCredentials_HelperScopeByRemote": 1.5,
+     "TestInstallCredentialHelper_LoopbackHTTPPushNeedsNoPrompt": 1.0,
+     "TestStampProjectAuthor_Overrides": 0.9,
+     "TestStampProjectAuthor_NeverTouchesAPersonsIdentity": 0.8,
+     "TestRefreshRemoteCredentials_EmptyEndpoint_WithCredentials": 0.7,
+     "TestRefreshRemoteCredentials_NoCredentials": 0.7,
+     "TestEnsureGitignoreBeforeCommit_IgnoresAndUntracksRej": 0.6,
+     "TestRefreshRemoteCredentials_BareHTTPS": 0.6,
+     "TestRefreshRemoteCredentials_CurrentPAT": 0.6,
+     "TestRefreshRemoteCredentials_ExpiredCredentials": 0.6,
+     "TestRefreshRemoteCredentials_StalePAT": 0.6,
+     "TestStripThenRefresh_RoundTrip": 0.6
+    }
+   },
+   "github.com/sageox/ox/internal/gitutil": {
+    "seconds": 30.8,
+    "default_seconds": 0.0404,
+    "tests": {
+     "TestCommittedPlanScanCannotTrustWorktreeOrFinalDiff": 4.2,
+     "TestCommitLedgerSnapshot_ContentStorage": 3.1,
+     "TestCommitLedgerSnapshotHolding_VerifierFailureAndNilHoldPointerUnitsOnly": 1.6,
+     "TestCommitLedgerSnapshotHolding_GuardRefusedSessionIsHeldAlone": 1.5,
+     "TestCommitLedgerSnapshotHolding_UnuploadedPointerSessionIsHeld": 1.5,
+     "TestCommittedSessionScanRefusesWhatOnlyCurrentRulesCatch": 0.9,
+     "TestPlanSnapshotRejectsSecretInIndexDespiteCleanWorktree": 0.8,
+     "TestResolveAutostashConflicts_RestoresALeftoverAutostash": 0.8,
+     "TestSquashUnpushed_ReportsGitFailuresAndKeepsHead": 0.8,
+     "TestCommitLedgerSnapshot_StorageRegistrationUsesScopedTree": 0.7,
+     "TestCommittedSessionScanSharedBlobKeepsFullScan": 0.7,
+     "TestPlanSnapshotRejectsOversizedCompanionBeforeCommit": 0.7,
+     "TestRestoreLeftoverAutostash_ReportsGitFailures": 0.7,
+     "TestCommittedSessionScanFailsClosedOnUnreadableGitOutput": 0.6,
+     "TestCommittedSessionScanCannotTrustWorktreeOrFinalDiff": 0.5,
+     "TestSquashUnpushed_FinishesWhenCallerContextDiesMidSquash": 0.5,
+     "TestWithRepoLock_DifferentTMPDIRContends": 0.5
+    }
+   },
+   "github.com/sageox/ox/internal/glance": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/hooks": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/hooks/antigravity": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/hooks/claude": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/identity": {
+    "seconds": 2.0
+   },
+   "github.com/sageox/ox/internal/kb": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/knowledgeflow": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/ledger": {
+    "seconds": 16.0
+   },
+   "github.com/sageox/ox/internal/ledger/automerge": {
+    "seconds": 6.7
+   },
+   "github.com/sageox/ox/internal/ledgersearch": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/lfs": {
+    "seconds": 8.8
+   },
+   "github.com/sageox/ox/internal/lfs/pointer": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/livesession": {
+    "seconds": 25.8,
+    "default_seconds": 0.0733,
+    "tests": {
+     "TestAckLogCompactionKeepsEveryReceiptStillOwed": 2.0,
+     "TestDrainTeammateCommentsDedupedAcrossAppendsInOrder": 1.5,
+     "TestCloseSendsWholeStreamHashOnlyAfterFullAck": 1.3,
+     "TestDrainConcurrentCallsAreSerializedByLock": 1.3,
+     "TestAWithholdRewritesOnlyTheUnsentTail": 1.0,
+     "TestARefusedBatchIsWithheldWhole": 0.8,
+     "TestDrainSpoolEqualsServerStoredBytes": 0.8,
+     "TestAbortRecordsTheDeleteBeforeWaitingForTheSession": 0.6
+    }
+   },
+   "github.com/sageox/ox/internal/livesession/livesessiontest": {
+    "seconds": 1.1
+   },
+   "github.com/sageox/ox/internal/livesummary": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/llmprompt": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/logger": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/manifest": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/mediapool": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/observability": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/oxactivity": {
+    "seconds": 2.9
+   },
+   "github.com/sageox/ox/internal/paths": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/perf": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/pet": {
+    "seconds": 8.7
+   },
+   "github.com/sageox/ox/internal/pet/importsheet": {
+    "seconds": 0.2
+   },
+   "github.com/sageox/ox/internal/pet/pettest": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/plan": {
+    "seconds": 11.8
+   },
+   "github.com/sageox/ox/internal/planhero": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/planid": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/prheader": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/prime": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/proc": {
+    "seconds": 0.3
+   },
+   "github.com/sageox/ox/internal/promptintent": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/recap": {
+    "seconds": 1.0
+   },
+   "github.com/sageox/ox/internal/redaction": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/repotools": {
+    "seconds": 0.6
+   },
+   "github.com/sageox/ox/internal/resilience": {
+    "seconds": 0.2
+   },
+   "github.com/sageox/ox/internal/runtime": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/sacred": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/sageoxignore": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/secretguard": {
+    "seconds": 10.3
+   },
+   "github.com/sageox/ox/internal/secretguard/secretguardtest": {
+    "seconds": 0.2
+   },
+   "github.com/sageox/ox/internal/selfexec": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/session": {
+    "seconds": 49.6,
+    "default_seconds": 0.0232,
+    "tests": {
+     "TestCaptureConservesEveryTurnOverRandomSessions": 4.2,
+     "TestSessionRedactionArchitectureRawFileSinks": 3.1,
+     "TestStore_ListSessions_LargeCount": 2.6,
+     "TestConnectionString_LongLineStaysFast": 2.2,
+     "TestStore_ReadSession_LargeEntries": 2.1,
+     "TestRawCheckpointRollbackPreservesConcurrentAppenders": 1.4,
+     "TestSessionRedactionArchitecture": 1.4,
+     "TestConnectionString_KeepsTextAfterURL": 1.2,
+     "TestSessionWriter_MultipleEntries": 1.2,
+     "TestAFailedReconcileBatchRetriesATieTurnOnce": 1.1,
+     "TestARebaseJournalIsRecoveredByEpochAndOffset": 0.8,
+     "TestConnectionString_AtSignThenSpaceInPassword": 0.8,
+     "TestConnectionString_EscapedSchemeSlashes": 0.8,
+     "TestProtocolSessionRedactionAcrossPersistenceBoundaries": 0.7,
+     "TestAReconcileMatchesTurnsAtTheCutoffTimeByContent": 0.6,
+     "TestAReconcileMatchesTurnsAcrossTimePrecision": 0.5,
+     "TestSkippedCredentialCommandsStayBounded": 0.5,
+     "TestSyntheticHelmSecretsMustNotPersist": 0.5
+    }
+   },
+   "github.com/sageox/ox/internal/session/adapters": {
+    "seconds": 0.3
+   },
+   "github.com/sageox/ox/internal/session/antigravitypaths": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/session/claudesource": {
+    "seconds": 1.5
+   },
+   "github.com/sageox/ox/internal/session/claudesource/claudesourcetest": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/session/codexpaths": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/session/consultscan": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/session/contexttrace": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/session/contextuse": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/session/cursorpaths": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/session/nativeimport": {
+    "seconds": 0.6
+   },
+   "github.com/sageox/ox/internal/session/pipeline": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/sessionid": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/sessionstream": {
+    "seconds": 2.8
+   },
+   "github.com/sageox/ox/internal/sessionupload": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/signing": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/skillmanager": {
+    "seconds": 9.6
+   },
+   "github.com/sageox/ox/internal/sqliteerr": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/status": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/teamaccess": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/teamconverge": {
+    "seconds": 1.0
+   },
+   "github.com/sageox/ox/internal/teamdocs": {
+    "seconds": 2.7
+   },
+   "github.com/sageox/ox/internal/teamrules": {
+    "seconds": 0.7
+   },
+   "github.com/sageox/ox/internal/teamskills": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/telemetry": {
+    "seconds": 3.2
+   },
+   "github.com/sageox/ox/internal/testguard": {
+    "seconds": 1.2
+   },
+   "github.com/sageox/ox/internal/testutil/fakecli": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/testutil/gobuild": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/testutil/httpisolate": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/theme": {
+    "seconds": 3.1
+   },
+   "github.com/sageox/ox/internal/tips": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/tokens": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/trace": {
+    "seconds": 0.5
+   },
+   "github.com/sageox/ox/internal/trace/materialize": {
+    "seconds": 3.6
+   },
+   "github.com/sageox/ox/internal/trace/receiver": {
+    "seconds": 1.8
+   },
+   "github.com/sageox/ox/internal/tui": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/twinapi": {
+    "seconds": 11.0
+   },
+   "github.com/sageox/ox/internal/ui": {
+    "seconds": 0.2
+   },
+   "github.com/sageox/ox/internal/uicatalog": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/uicatalog/entries": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/uninstall": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/updatenotice": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/upgrade": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/usage": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/usagepane": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/useragent": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/version": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/viz": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/vtt": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/weblink": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/whisper/store": {
+    "seconds": 7.0
+   },
+   "github.com/sageox/ox/pkg/adapterprotocol": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/pkg/adapterruntime": {
+    "seconds": 1.0
+   },
+   "github.com/sageox/ox/pkg/adaptertest": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/pkg/discussion": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/pkg/faultdaemon": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/pkg/ndjson": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/pkg/sessionpipeline": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/pkg/sessionsummary": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/pkg/summaryeval": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/pkg/tokenopt": {
+    "seconds": 0.8
+   },
+   "github.com/sageox/ox/pkg/tokenstrip": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/scripts/sign-manifest": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/tests/agents": {
+    "seconds": 0.0
+   }
+  },
+  "full": {
+   "github.com/sageox/ox/cmd/ox": {
+    "seconds": 1505.5,
+    "default_seconds": 0.0452,
+    "tests": {
+     "TestImportE2E_ParallelCapturedMathBlitzFixture": 62.0,
+     "TestRunInit_RefusedRegistrationRestoresAgentFiles": 43.5,
+     "TestSpinnerCLIInterrupt": 23.0,
+     "TestPostHog_ReleaseBuildReportsCommandsUnderOneInstallID": 19.8,
+     "TestPostHog_ReleaseBuildCapturesCommandEnd": 18.4,
+     "TestPostHog_ReleaseBuildSignedInPerson": 18.4,
+     "TestLedgerMaintenance_LeavesPlansStagedAndIncludesOtherSessions": 17.3,
+     "TestImportE2E_ParallelCLISummariesHonorGlobalLimit": 14.4,
+     "TestImportE2E_AbortedRecordingIsNeverImported": 14.1,
+     "TestCursorUninstallAllCleansPartialHooks": 13.6,
+     "TestCheckPlanPendingWrites_ReportsAReviewThatNeverLands": 11.4,
+     "TestSessionUpload_ScansContentBeforeLFS": 10.4,
+     "TestPrime_NeverShowsRetiredTeamMemory": 10.2,
+     "TestSessionStop_PublishesCapturedHistoryWhenTheTranscriptIsMissing": 9.4,
+     "TestDoctorFix_PublishesAReviewTheRemoteRefusedEarlier": 9.3,
+     "TestImport_RetryRefusesUncertainRepositoryState": 8.6,
+     "TestSessionDeletion_PreservesUnfinishedGitOperation": 8.0,
+     "TestClaudeConversationResumedHereFromAnotherFolder_IsRecordedFromWhereItsRecordingBegan": 7.7,
+     "TestNoInputCLI": 7.6,
+     "TestRunAgentPrime_ReadsTheSelectedRepoAttribution": 7.1,
+     "TestPlainDoctor_CleanupCommitsLeavePlanFilesAlone": 6.9,
+     "TestSessionUpload_RetriesUnpushedPointerCommit": 6.6,
+     "TestTurnCount_HookLevelProperty": 6.4,
+     "TestMainView_FitsEveryHeightAndCursor": 6.3,
+     "TestPlanReviewDurability_MixedToolsRecoverAcrossClones": 6.2,
+     "TestImport_RetryValidatesSavedManifest": 6.1,
+     "TestBackgroundDaemonSurvivesCommandCleanup": 5.9,
+     "TestPlainDoctor_RecoversARealSaveThatNeverCommitted": 5.8,
+     "TestEmptyLedgerSession_SettledAfterFailedPush": 5.7,
+     "TestPlanReviewDurability_ConcurrentRoundsAllCommitted": 5.4,
+     "TestPostHog_EverydayFailuresSayWhatWentWrong": 5.4,
+     "TestImport_RetryRejectsUnsafeUnpublishedPushConfiguration": 5.3,
+     "TestDoctorFix_PublishesUnsavedPlanEditsOnlyWithConsent": 5.2,
+     "TestResumedClaudeSession_IsRecordedAndPublishedOnStop": 5.2,
+     "TestDoctorFix_RepairsLeaveAStagedPlanEditStaged": 5.0,
+     "TestImport_FailedForceReimportKeepsExistingDocument": 5.0,
+     "TestLedgerMaintenance_PreservesIndexAndWorksAfterRecovery": 5.0,
+     "TestLedgerWriters_QueueBehindRepoLock": 5.0,
+     "TestCommandRefs_ShippedTextNamesRealCommands": 4.9,
+     "TestEphemeralPrime_RepoScopedRuleReachesTheSession": 4.8,
+     "TestSessionUpload_ExternalCacheSurvivesMissingLFSAndRetry": 4.8,
+     "TestImportE2E_EachFailureHoldsOnlyItsSession": 4.7,
+     "TestRunInit_PlainDoctorLeavesReadmeAndIndexAlone": 4.7,
+     "TestSessionEnd_AmpReplyDuringIdleStop": 4.7,
+     "TestCompactedClaudeSession_IsRecordedAndPublishedOnStop": 4.6,
+     "TestSessionsPhase_EveryRegisteredCheckIsInvoked": 4.5,
+     "TestDoctorRun_InvokesRegisteredDraftOrphanAndUncommittedChecks": 4.4,
+     "TestImportE2E_EachSessionGoesToTheChosenSummarizer": 4.4,
+     "TestPlanSaveFile_RevisionNeverOverwritesAnUnsnapshottedPrior": 4.4,
+     "TestImport_RetryRejectsConflictingDocumentContent": 4.3,
+     "TestDoctorFix_RepairsConflictMarkersBeforeBranchStatusPush": 4.2,
+     "TestClaudeConversationResumedHereFromAnotherFolder_StopPublishesItWhenNoHookReadIt": 4.1,
+     "TestImport_RetryRejectsOtherChangesInImportCommit": 4.1,
+     "TestJSONOutputModesCLI": 4.1,
+     "TestPlanReviewDurability_RacingClonesAndLostResponses": 4.1,
+     "TestPlainDoctor_LeavesARealFailedSaveToItsRetry": 4.0,
+     "TestPlainDoctor_UntracksIgnoredArtifactsUnderSessions": 4.0,
+     "TestPlanSaveFile_ResaveFromAnotherFileIsNotPriorArtForItself": 4.0,
+     "TestReconcileProducedPlansAtStop_LeavesAnUnsharedSaveToItsRetry": 4.0,
+     "TestPrePushGate_ResumesFailedRedactionAmend": 3.9,
+     "TestDoctorFix_RepairsConflictMarkersBeforePlanPointersRepair": 3.8,
+     "TestSavePlanArtifacts_UploadsOutsideTheLedgerLock": 3.8,
+     "TestSessionEnd_AmpReplyAfterIdleEndIsAContinuedSession": 3.8,
+     "TestLedgerSessionDelete_RefusedUnderTeamToken": 3.7,
+     "TestRegenerateSummary_IsolatedInlineRun": 3.7,
+     "TestPlanSaveFile_EditedRetryAfterAFailedUploadKeepsBothRevisions": 3.6,
+     "TestRestoreUnpushedSessionPointers_OwnUploadFailuresStayReported": 3.6,
+     "TestRunInit_SecondMachineLeavesCommittedFilesAlone": 3.6,
+     "TestClaudeConversationResumedHereFromAnotherFolder_StillRefusesTurnsOutsideTheRepo": 3.5,
+     "TestConfigFileCLI": 3.5,
+     "TestRegenerateSessionRedact_RetriesAfterArtifactFailure": 3.5,
+     "TestBatchDeleteSessionsFromLedger_UsesCanonicalPushLedger": 3.4,
+     "TestCLIInvalidSubcommands": 3.4,
+     "TestIntegrateCodex_WorktreeAndUserHooks": 3.4,
+     "TestUsage_HumanAndAgentOutput": 3.4,
+     "TestImport_FailedImportDoesNotBlockRetry": 3.3,
+     "TestImport_RetryRejectsPrivateChangesAfterPreparation": 3.3,
+     "TestDoctorFix_DirectLedgerCloneStallIsAborted": 3.2,
+     "TestImportE2E_FailureReportsExactRetryAndLeavesNothingHalfDone": 3.2,
+     "TestPushSummary_RetryAfterFailedPush": 3.2,
+     "TestDoctorExitCLI": 3.1,
+     "TestDoctorRetryAfterDaemonReclaimsInterruptedStop": 3.1,
+     "TestImport_RetryRejectsConflictingRemoteDocument": 3.1,
+     "TestManualPublishing_DaemonHoldsWhatNoStopHeld": 3.1,
+     "TestPlanSaveFile_FailedUploadIsRetriedByPrime": 3.1,
+     "TestPostHog_InvocationMistakesAndWhoMadeThem": 3.1,
+     "TestClaudeSessionCapture_E2E_TwinSessionStartHooksMakeOneRecording": 3.0,
+     "TestImportE2E_RemovedSessionIsNotOfferedAgain": 3.0,
+     "TestImport_RetryRejectsDeletedPrivateHistoryAndMerges": 3.0,
+     "TestPlanSaveFile_AcceptsAnEmptyAnnotationsList": 3.0,
+     "TestRunInit_RegistrationConfirmationGatesSessionImport": 3.0,
+     "TestSessionEnd_AmpThreadKeepsThePromptThatStartedIt": 3.0,
+     "TestDoctorFreshInstall_NoWarnings": 2.9,
+     "TestHeldSession_StaysLocalUntilExplicitUpload": 2.9,
+     "TestRedactionRepairs_RefuseConflictsAndRetry": 2.9,
+     "TestSavePlanArtifacts_RefusesOversizedCompanionBeforeCommit": 2.9,
+     "TestClaudeConversationResumedHereFromAnotherFolder_RecoveryFindsTheTranscriptNoHookFound": 2.8,
+     "TestConfigCLIOutputModes": 2.8,
+     "TestPauseChainMatrix": 2.8,
+     "TestPlanSaveFile_RetitledResaveRevisesTheSamePlan": 2.8,
+     "TestRegenerateSessionRedact_RedactsNestedAgentSummaryAndUnknownFields": 2.8,
+     "TestClaudeSessionCapture_E2E_EveryTurnPublishedOnceAndNoOtherProjectTurnAnywhere": 2.7,
+     "TestCursorCompletedRecordingRefreshesConsumedBoundary": 2.7,
+     "TestFinalizersClearTheRecordingBeforeReleasingTheCaptureLock": 2.7,
+     "TestImportE2E_PrunedWorktree": 2.7,
+     "TestAgentPrime_AmpQuietRePrimeContinuesTheThread": 2.6,
+     "TestBatchDeleteSessionsFromLedger_MultipleSessions": 2.6,
+     "TestClaudeConversationResumedHereFromAnotherFolder_KeepsCapturingAfterACdOutOfTheRepo": 2.6,
+     "TestImportE2E_FailedPushIsCarriedByTheNextOne": 2.6,
+     "TestPlanSaveFile_RetryAfterFailedUploadNeverCommitsPlainHTML": 2.6,
+     "TestRunInit_SessionImportDiscovery": 2.6,
+     "TestCheckAntigravityHooks_DoctorInstallsHooksAndStatusLine": 2.5,
+     "TestImport_RetryDoesNotRestoreRemovedHistory": 2.5,
+     "TestPlanSave_RoutesReportTheirOutcome": 2.5,
+     "TestReexecutedTestBinaryLeavesItsHomeEmpty": 2.5,
+     "TestRegenerateAll_PublishesAndRetriesFailedPush": 2.5,
+     "TestRestoreUnpushedSessionPointers_WorkingCopyStates": 2.5,
+     "TestClaudePromptCapture_QueuedPromptsAreSeenAndCaptured": 2.4,
+     "TestFlushPendingPlanPushes_PingsOnlyAfterSuccessfulRetry": 2.4,
+     "TestFlushPending_LandsRetriesCarriedByADaemonReclone": 2.4,
+     "TestHookStart_UsesCurrentNativeSessionIdentity": 2.4,
+     "TestImportE2E_SummaryThatRepeatsASecretIsHeld": 2.4,
+     "TestImport_RetryKeepsSavedManifestAndSidecars": 2.4,
+     "TestPlanReviewDurability_RetryPublishesOnlyTheOriginalRecord": 2.4,
+     "TestPlanSaveFile_StampIsDeterministicAcrossSaves": 2.4,
+     "TestReconcileProducedPlansAtStop_CommitsOnlyTheFilesItWrites": 2.4,
+     "TestRegenerateSessionRedact_PreservesSummarySchemaKeysMatchingRule": 2.4,
+     "TestRegenerateSession_RehydratesStaleCachedTranscript": 2.4,
+     "TestRegenerateSummary_RehydratesStaleCachedTranscript": 2.4,
+     "TestUninstallAllIntegrations_AntigravityInspectionError": 2.4,
+     "TestDevinHookStopHandsDevinTheSummaryPrompt": 2.3,
+     "TestDoctorFix_HeldUnitStaysOutOfEveryLaterRepair": 2.3,
+     "TestImportE2E_FinalizedKillWithUnreadableMeta": 2.3,
+     "TestImportE2E_ParallelPublicationWaitsForPriorCommit": 2.3,
+     "TestPlanStatus_AfterAbandonAndResaveNamesTheLivePlan": 2.3,
+     "TestReadSyncProcessPreservesOtherCommandErrors": 2.3,
+     "TestRegenerateAll_FailedPublicationFails": 2.3,
+     "TestReviewLoop_ConcurrentFeedbackDedupes": 2.3,
+     "TestSessionWait_WaitsForTheDaemonToUploadEachSession": 2.3,
+     "TestCursorStartupPublishedErrorDoesNotReplayCompletedTurns": 2.2,
+     "TestDoctor_SetsUpAntigravityInSageoxProject": 2.2,
+     "TestFinalDrainReconcilesATranscriptCompactedBelowTheCursor": 2.2,
+     "TestHandleAfterTool_CodexDiscoveryUsesRecordingIdentity": 2.2,
+     "TestPlanSaveFile_NoStoreLeavesTheLargePageToARetry": 2.2,
+     "TestRegenerateSession_ReplacesCommittedPlainArtifact": 2.2,
+     "TestRemoveSessionByPattern_LedgerConfirmation": 2.2,
+     "TestRunAgentPrime_AICoworkerCommitsItsWorkAsItself": 2.2,
+     "TestCommands_ExplainedFailuresSayWhy": 2.1,
+     "TestCursorPrimeReservesIdentityBeforeContextFetch": 2.1,
+     "TestFlushPending_StillFailingKeepsEntriesAndCounts": 2.1,
+     "TestImport_RetryHoldsRepoLockThroughPush": 2.1,
+     "TestImport_RetryRejectsPrivateHistoryAddedAfterRebase": 2.1,
+     "TestPlanBackfillFailureKeepsPublishedReferencesValid": 2.1,
+     "TestPlanEnrichCmd_TopicDoesNotSaveDraft": 2.1,
+     "TestPrimeStartsAFreshRecordingBesideAQuarantinedOne": 2.1,
+     "TestRegenerateSessionRedact_SuppressesCommandOutputInMarkdown": 2.1,
+     "TestRegenerateSummary_KeepsTheOldSummaryWhenTheWorkerFails": 2.1,
+     "TestSessionUpload_QuarantineFailureRemainsRetryable": 2.1,
+     "TestAbort_AfterRemovalStopsPrime": 2.0,
+     "TestConcurrentSessionUploads_Parallel": 2.0,
+     "TestConductorCodexPrimeWithInheritedClaudeSession": 2.0,
+     "TestCursorStartupAssociationSaveFailureBlocksAutomaticRestart": 2.0,
+     "TestDoctorRun_SessionConflictMarkersIsInvoked": 2.0,
+     "TestDraftPublish_CrashRecovery": 2.0,
+     "TestFixLedgerBranchBehind_AutostashConflicts": 2.0,
+     "TestImportE2E_IncludeAbortedUploadsOnlyTheNamedSession": 2.0,
+     "TestImportTranscript_UnsupportedServerFallsBackToDocumentPath": 2.0,
+     "TestImport_PushFailureCanBeRetriedWithoutAnotherCommit": 2.0,
+     "TestImport_RemovedPublishedDocumentIsNotRetried": 2.0,
+     "TestPrimeCodexRecording_ReprimeDiscoversDelayedSource": 2.0,
+     "TestPromptAfterAnIntendedEndSaysNothing": 2.0,
+     "TestSavePlanArtifacts_NotifiesCreatedThenRevised": 2.0,
+     "TestSessionWait_ReportsEverySessionTheDaemonDidNotUpload": 2.0,
+     "TestBrowserRoundTrip_AgentResolveShowsAddressedAndBroadcasts": 1.9,
+     "TestConcurrentSessionUploads": 1.9,
+     "TestDoctorFix_DirectLedgerCloneIsNoLedgerUntilComplete": 1.9,
+     "TestImportE2E_JSONRunReportsProgress": 1.9,
+     "TestImportE2E_ShareOrSkip": 1.9,
+     "TestImportMedia_UnsupportedServerFallsBackToDocumentPath": 1.9,
+     "TestImport_LiteralFilenameCanBeRetried": 1.9,
+     "TestImport_PublishedDuplicateIgnoresPushConfiguration": 1.9,
+     "TestLifecycleVerb_CommitsAndPushes": 1.9,
+     "TestPrepareRegeneratedArtifacts_FailsOnUnusableInputs": 1.9,
+     "TestRestoreUnpushedSessionPointers_WedgedLedger": 1.9,
+     "TestRunAgentPrime_AgentLaunchedFromARecordedSessionRecordsItsParent": 1.9,
+     "TestSessionStop_NativeSessionsAndCallIDsReachBareRemote": 1.9,
+     "TestUpgradeCLI": 1.9,
+     "TestClaudeDesktopIdleSession_IsFinalizedAndItsNextPromptContinuesIt": 1.8,
+     "TestClaudePromptCapture_ImportedHistoryDoesNotHideAGap": 1.8,
+     "TestCursorStopAndRecoverPreservePublishingChoiceWhileDrainPending": 1.8,
+     "TestMultiMachine_ConcurrentPushRace": 1.8,
+     "TestPlanPointersMissing_Outcomes": 1.8,
+     "TestPlanReviewDurability_FeedbackCommittedAndPushed": 1.8,
+     "TestRunSessionPointerRestore_Results": 1.8,
+     "TestSavePlanArtifacts_RevisionKeepsUncommittedPriorInHistory": 1.8,
+     "TestSessionEnd_AmpOrbUploadsATurnWithoutItsPrompt": 1.8,
+     "TestSessionRecoverFromCacheGuardsExistingLedgerSession": 1.8,
+     "TestUsage_LedgerSessionView": 1.8,
+     "TestBatchDeleteSessionsFromLedger_PushConflict": 1.7,
+     "TestDoctorRun_PlanPointersMissingIsInvoked": 1.7,
+     "TestEmptyLedgerSession_SettledOnceWithoutLLM": 1.7,
+     "TestImportE2E_RerunUploadsNothingTwice": 1.7,
+     "TestIndexInProcess_AfterSelfHeal_RepopulatesCode": 1.7,
+     "TestPlanFlushPendingCmd_PushesAndReports": 1.7,
+     "TestPlanLifecycle_ReRunReportsWhetherItSharedTheEvent": 1.7,
+     "TestReadSyncCredentialHelperDoesNotLoadDotenv": 1.7,
+     "TestRegenerateSession_PublishesArtifactsAsPointers": 1.7,
+     "TestRunAgentPrime_TellsTheCoworkerAboutAHeldBackTeamSkillOnce": 1.7,
+     "TestRunRedactHistoryWorkflow_RedactsLFSCachedContent": 1.7,
+     "TestSavePlanArtifacts_WaitsForASyncInProgress": 1.7,
+     "TestBulletinGate_ServerDecidesRegistration": 1.6,
+     "TestDaemonUpgradeRetainsProject": 1.6,
+     "TestDraftRemoval_WaitsForRepoLock": 1.6,
+     "TestImportE2E_InteractiveRunAsksFirst": 1.6,
+     "TestImportE2E_ParallelReportsKeepPreviewOrder": 1.6,
+     "TestImport_WriteFailureAfterUploadDoesNotBlockRetry": 1.6,
+     "TestMultiMachine_ThreeMachinesSequentialPush": 1.6,
+     "TestPlanReview_AcceptsThePlanIDFromAWebLink": 1.6,
+     "TestPrime_DoesNotAutoRecordAnAbortedConversation": 1.6,
+     "TestPushSummary_RemoteAdvanceWithStagedPlan": 1.6,
+     "TestRegenerateSessionRedact_PreservesMarkdownOnlySummary": 1.6,
+     "TestRunAgentPrime_MurmurOptOut": 1.6,
+     "TestRunInit_RegistrationSkippedFinalizesReadme": 1.6,
+     "TestAbort_KillsCommittedThenFinalizedSessionAndAllSummarizedData": 1.5,
+     "TestAddonsWritesReachTeamRemote": 1.5,
+     "TestBatchDeleteSessionsFromLedger_SingleSession": 1.5,
+     "TestCatchUpNeverTouchesAStoppedOrHeldRecording": 1.5,
+     "TestFinalDrainDefersWhenAReplacementShiftsTheCapturedPrefix": 1.5,
+     "TestFlushPending_NeverRestoresARecordARebaseIsReplaying": 1.5,
+     "TestImportE2E_AntigravitySession": 1.5,
+     "TestImportE2E_EachChosenSessionLandsOnceWithSummary": 1.5,
+     "TestImportReview_SelectionConfirmationAndSourceChanges": 1.5,
+     "TestImport_RetrySynchronizesWithUpstream": 1.5,
+     "TestLedgerCommitAuthor_SignedInAccountThenGitIdentity": 1.5,
+     "TestOffPathFallback_PathLineEscapesDirectory": 1.5,
+     "TestPlanLifecycle_AFailedCommitIsUnstagedAndRetried": 1.5,
+     "TestPlanSaveFile_FailedHTMLUploadCommitsNothingAndKeepsPlainFile": 1.5,
+     "TestReadSyncProcessIgnoresDotenvAndSanitizesParserErrors": 1.5,
+     "TestRunDoctorChecks_WithFixFlag": 1.5,
+     "TestSavePlanArtifacts_ShareReport": 1.5,
+     "TestSessionEnd_AmpOrbUploadsBeforeTheOrbPauses": 1.5,
+     "TestSessionEnd_AmpTurnsFromAnotherProjectStayOut": 1.5,
+     "TestUploadSessionTraces_ConfirmsPublicationThroughLocalLFS": 1.5,
+     "TestAbort_HoldNeverShieldsAPublishedSessionFromTheKill": 1.4,
+     "TestAgentDoctor_AcknowledgesCompletedWork": 1.4,
+     "TestAttestPublishExitCodes": 1.4,
+     "TestBatchDeleteSessionsFromLedger_LocalCommitPreservedOnPushFailure": 1.4,
+     "TestCommitPlanBackfillToLedger_PushOnlyFailureIsNotErrBackfillCommitFailed": 1.4,
+     "TestCursorPrimeSharesOuterHookLifetime": 1.4,
+     "TestDoctorFix_DirectLedgerCloneOutlivesFixedBudget": 1.4,
+     "TestDoctorFreshCheckout_NoSideEffectDirectories": 1.4,
+     "TestDoctorFreshInstall_EmptyRepo_NoWarnings": 1.4,
+     "TestHostedSessionListKeepsTheJSONChoiceThroughAutoCorrection": 1.4,
+     "TestImportE2E_InterruptPublishesWhatIsDone": 1.4,
+     "TestImportE2E_LedgerDraftDiscardIsHonored": 1.4,
+     "TestImportE2E_RemovedSessionWithoutMetaIsNotOfferedAgain": 1.4,
+     "TestImportE2E_UnfinishedAndEmptySessionsAreLeftAlone": 1.4,
+     "TestImportE2E_UploadCommandPinsWhatWasPreviewed": 1.4,
+     "TestImport_CommitFailureCanBeRetried": 1.4,
+     "TestPlanLifecycle_RetryCommitsOnlyTheEventFiles": 1.4,
+     "TestPlanSaveFile_KeepsTheAnnotationsObjectItIsGiven": 1.4,
+     "TestPromptWithAStaleNoteBesideANewerRecordingSaysNothing": 1.4,
+     "TestSessionStop_CoworkerStopStillSuppressesTheNextAutoStart": 1.4,
+     "TestTracePrimeInheritsPauseBeforeDurableHeader": 1.4,
+     "TestCursorPromptDuringPublicationWaitsThenJoinsRecording": 1.3,
+     "TestCursorQueuedPromptsBeforeStartupKeepEveryGenerationAndFirstBoundary": 1.3,
+     "TestDoctorSessionContentFix_RetriesFailedSummary": 1.3,
+     "TestImportE2E_CredentialOutputIsRedactedBeforeLeaving": 1.3,
+     "TestImportE2E_RemovedLegacyRecordingIsNotOfferedAgain": 1.3,
+     "TestImportPrepareFailuresLeaveNothingPublished": 1.3,
+     "TestPlanSaveFile_LeavesOutTheAuthorsOwnMurmurs": 1.3,
+     "TestPrepareRegeneratedArtifacts_FailedPointerWriteRevertsRefs": 1.3,
+     "TestPromptAnnouncesASilentStopBesideARecoveryOnlyPredecessor": 1.3,
+     "TestPushSummary_RetryAfterCommitSucceeds": 1.3,
+     "TestRegenerateSession_DoesNotRepublishStaleCachedSummary": 1.3,
+     "TestRestoreUnpushedSessionPointers_UploadsOwnNeverUploadedArtifacts": 1.3,
+     "TestRunAgentPrime_NewNativeSessionNeverGetsCompactPrime": 1.3,
+     "TestRunPrePushSecretGate_AutoRedactsJSONLAndAllowsPush": 1.3,
+     "TestRunSessionStopWith": 1.3,
+     "TestSavePlanArtifacts_HoldsTheLedgerFromWriteToCommit": 1.3,
+     "TestAntigravityPrimeWithInheritedClaudeSession": 1.2,
+     "TestCursorPrimeDirectInvocationCancelsItsOwnGroup": 1.2,
+     "TestDoctorFixSlug_LeavesUnrelatedProjectFilesUntouched": 1.2,
+     "TestDoctorFix_FirstLedgerCloneWaitsOnProgress": 1.2,
+     "TestDoctorFix_MissingLedgerCloneWaitsOnProgress": 1.2,
+     "TestDraftLifecycle_EndToEnd_ManifestMatchesTree": 1.2,
+     "TestFixSessionUncommitted_GuardsHydratedArtifacts": 1.2,
+     "TestHostedReadersServeTheMaterializedLedger": 1.2,
+     "TestImportContent_CanceledAdapterReadsReleasePreviewSlots": 1.2,
+     "TestImportE2E_FromTestDataSurvivesThePrintedCommand": 1.2,
+     "TestImportE2E_ResumedSessionImportsOnlyItsOwnTurns": 1.2,
+     "TestImportE2E_SessionThatChangesBeforeItsTurnIsLeft": 1.2,
+     "TestImportNativeAdapter_ReadsAResumedSessionFromWhereItBegins": 1.2,
+     "TestImport_DocumentPathUnchanged": 1.2,
+     "TestImport_NoOpCommitStillPushesPendingDocument": 1.2,
+     "TestImport_RetryDoesNotResurrectDeletionDuringPush": 1.2,
+     "TestImport_RetryRejectsPartiallyCommittedSavedDocument": 1.2,
+     "TestPlanLifecycle_CommitsOnlyTheEventFiles": 1.2,
+     "TestRegenerateSummary_DiscardsAZeroScoreSummary": 1.2,
+     "TestRunAgentPrime_RemindsOfHeldSessions": 1.2,
+     "TestRunPlanBackfillTitlesOnLedger_FailedApplyExcludesSlugFromSessionRewrite": 1.2,
+     "TestSessionScope_QuarantineIntegration_JSONL": 1.2,
+     "TestUpload_SummarizerOffLeavesNothingForTheDaemon": 1.2,
+     "TestVerbLog_ListsTheCommitsThatChangedThePath": 1.2,
+     "TestWaitForSessionStop": 1.2,
+     "TestAbort_KillsCommittedDraftAndAllLocalData": 1.1,
+     "TestBrief_AllowJudgedEvidenceFromConfig": 1.1,
+     "TestBrief_LiveUses_IncrementalCache": 1.1,
+     "TestCodeStatusHuman_LabelsReadOnlyAndUnreadable": 1.1,
+     "TestCommitDraftLocally_AmendsUnpushedTipDraft": 1.1,
+     "TestCursorStartupUnpublishedErrorPreservesPendingBoundary": 1.1,
+     "TestDoctor_FixSlugWithJSONKeepsStdoutParseable": 1.1,
+     "TestFixLedgerDirtyWorkdir_HoldsBadSessionAndCommitsTheRest": 1.1,
+     "TestFixSessionUncommitted_ReportsWithheldOnPushFailure": 1.1,
+     "TestFrictionCorpus": 1.1,
+     "TestGenerateHints": 1.1,
+     "TestImportContent_LargeSessionCacheEvictsAndReloads": 1.1,
+     "TestImportE2E_DamagedAbortRecordFailsClosedAndDoctorRepairsIt": 1.1,
+     "TestImportE2E_FailedRemovalLeavesNoRemovalEntry": 1.1,
+     "TestImportE2E_OneImportAtATime": 1.1,
+     "TestImportInterrupt_SecondSignalKillsFinalPush": 1.1,
+     "TestImportReview_FailureBoundariesLeaveLedgerUntouched": 1.1,
+     "TestImport_ConcurrentImportIsNotOverwritten": 1.1,
+     "TestImport_RetryRefusesSynchronizationWithStagedPrivateChanges": 1.1,
+     "TestImport_UncommittedRetryRejectsPrivateHistoryBeforeWriting": 1.1,
+     "TestInit_FailedRunKeepsCodexRulesThatExistedBefore": 1.1,
+     "TestMultiMachine_SamePRSameContent": 1.1,
+     "TestMurmurFromPreInitWorktreeRoutesToOwnerDaemon": 1.1,
+     "TestPushLedger_LockHeldByAnotherProcessIsNamed": 1.1,
+     "TestPushLedger_RetryExhaustion": 1.1,
+     "TestQuarantineBeforeUpload_PartialFailureRemainsDiscoverable": 1.1,
+     "TestRecoverFromCache_WritesNativeFieldsToBareRemote": 1.1,
+     "TestRedactE2E_SecretInJSONLNeverReachesRemote": 1.1,
+     "TestResumePendingRedactionAmend_RecordsThatCannotReplay": 1.1,
+     "TestRunAgentPrime_KeepsWarningsOffStderr": 1.1,
+     "TestRunInit_TeamFlag_RefetchesOnceBeforePassingThrough": 1.1,
+     "TestRunInit_TeamFlag_ResolvesToTheTeamIDTheServerIsAsked": 1.1,
+     "TestSessionUpload_ScansLongLines": 1.1,
+     "TestUpload_SummarizerOffKeepsACopyItDidNotFullyPublish": 1.1,
+     "TestAbort_FailedAbortTakesItsRecordBack": 1.0,
+     "TestAttestPublishResultOutput": 1.0,
+     "TestCheckGitCommitHooks_NamesMissingHooks": 1.0,
+     "TestConcurrentDraftPublish_DistinctSessions": 1.0,
+     "TestDevinHookDropsEventsWithoutKnownRepo": 1.0,
+     "TestDevinHookRecordsOnlyTheChatMessage": 1.0,
+     "TestDoctorRun_RefreshesStaleOxy": 1.0,
+     "TestFlushPending_StopsAtTheFirstRejectedPush": 1.0,
+     "TestHostedReaderSerializesAgainstConcurrentRefresh": 1.0,
+     "TestImportE2E_NamedAbortOfLegacyLocalRecording": 1.0,
+     "TestImport_RetryRecognizesPublicationAfterPreparation": 1.0,
+     "TestImport_UnrelatedAttributesArePreserved": 1.0,
+     "TestMultiMachine_CommitAndPushGitHubData_Integration": 1.0,
+     "TestPlanBackfillKeepsReferencesWhenCommitLandsBeforeInterruption": 1.0,
+     "TestPlanLifecycle_ACanceledPushNeverLeavesARebase": 1.0,
+     "TestPlanReviewDurability_PushedMeansOnTheRemoteTip": 1.0,
+     "TestPushSummary_LeavesUnrelatedStagedEntriesStaged": 1.0,
+     "TestPushSummary_MirrorsContextUseIntoSummaryJSON": 1.0,
+     "TestRenderFresh_SavedRenderOmitsOversizedCompanionCard": 1.0,
+     "TestRunAgentPrime_BarePrimeWithoutSessionIDReusesAgentByPID": 1.0,
+     "TestRunAgentPrime_BareRepeatsNeverLicenseCompact": 1.0,
+     "TestRunAgentPrime_MemberWithoutLocalTeamContextKeepsTheFullPrime": 1.0,
+     "TestRunPlanBackfillTitlesOnLedger_RealRunIdempotent": 1.0,
+     "TestSaveGitCredentialsFromRepos_BindsBearer": 1.0,
+     "TestSessionScope_SessionFilter_RepeatedIsUnion": 1.0,
+     "TestSessionStop_ReadsTheSelectedRepoPublishingMode": 1.0,
+     "TestSkillsPublish_RefusesAnythingItCannotSafelyOwnOrCopy": 1.0,
+     "TestUninstallAllIntegrationsRemovesCursor": 1.0,
+     "TestBrowserRoundTrip_TwoReviewersAttributedAndContested": 0.9,
+     "TestCheckBackupDirectories_FixKeepsDataOutsideGit": 0.9,
+     "TestCloneInsideASubmoduleIsHeldWithANoticeAndStopEnds": 0.9,
+     "TestDevinHookRedactsTokenInBufferedEvents": 0.9,
+     "TestDevinHookSaveTokenInUninitializedRepoClearsPendingRepo": 0.9,
+     "TestDoctorFix_StillRepairsHooksAndAgentsFile": 0.9,
+     "TestGuideCLIJSONPrecedence": 0.9,
+     "TestImportE2E_OlderRecordingIsNotUploadedAgain": 0.9,
+     "TestImportE2E_TranscriptAbortResultIsHonored": 0.9,
+     "TestImportTranscript_EarlierDocumentImportStillBecomesDiscussion": 0.9,
+     "TestImportTranscript_FallbackDiscussionIsRecognizedAfterUpgrade": 0.9,
+     "TestImportTranscript_RefusesUnsafePublication": 0.9,
+     "TestImport_PendingRetryRejectsDifferentPushAndUpstreamRefs": 0.9,
+     "TestImport_PublishedDuplicateDoesNotPushOtherCommits": 0.9,
+     "TestImport_RetryDoesNotPublishPrivateCommits": 0.9,
+     "TestImport_RetryPreservesStagedDocumentDeletion": 0.9,
+     "TestManualPublishingSessionCapture_Matrix": 0.9,
+     "TestMultiMachine_DifferentPRFiles": 0.9,
+     "TestPlanReview_ReportsHowTheSessionEnded": 0.9,
+     "TestPublicationMaskFailsClosedAndPreservesCache": 0.9,
+     "TestPushFailure_RetrySucceedsAfterRemoteFix": 0.9,
+     "TestRedactLFSContent_FailuresLeaveSessionUnchanged": 0.9,
+     "TestRestoreUnpushedSessionPointers_BulkUntrackPassesSacredGuard": 0.9,
+     "TestRestoreUnpushedSessionPointers_DraftCacheConflictFailsClosed": 0.9,
+     "TestResumeAfterAFailedStopRefusesAndStartRecordsAgain": 0.9,
+     "TestReviewLoop_AcceptIsStoredOnce": 0.9,
+     "TestRunAgentPrime_WaitsOutAnotherSessionReconcilingSkills": 0.9,
+     "TestRunSessionConflictMarkers": 0.9,
+     "TestSavePlanArtifacts_ServerRejectsNotificationSaveSucceeds": 0.9,
+     "TestSelfExecCallSites_RefuseToReexecTestBinary": 0.9,
+     "TestStartSessionRecording_ConcurrentHooksMakeOneRecording": 0.9,
+     "TestUnexpectedArgumentsCLI": 0.9,
+     "TestUninstallAll_RemovesOxy": 0.9,
+     "TestUpload_PublishesARecoveredHeader": 0.9,
+     "TestAgentPrime_AmpBridgeOffsetKeepsTheFirstTurn": 0.8,
+     "TestAgentSessionLog_RootCommandAcceptsEveryDocumentedForm": 0.8,
+     "TestAttestPublishRejectsMalformedRepoFlag": 0.8,
+     "TestBrowserRoundTrip_AcceptClearsAndReopenReturnsToAgent": 0.8,
+     "TestBrowserRoundTrip_FeedbackReachesAuthoringAgent": 0.8,
+     "TestCheckAntigravityHooks_UnreadableUserHooks": 0.8,
+     "TestCheckCodeIndexAtDir_CorruptMapping_TargetedRebuild": 0.8,
+     "TestCheckPlanPendingWrites_ReportsPlanRetryMarkers": 0.8,
+     "TestCheckSessionDraftOrphan_FixRemovesFromRemote": 0.8,
+     "TestClaudeIdleEnd_ExplicitStopIsNeverContinued": 0.8,
+     "TestClaudeIdleEnd_PromptDuringFinalizeKeepsTheMarker": 0.8,
+     "TestCommitAndPushLedger_IncludesPointerFiles": 0.8,
+     "TestCommitPlanBackfillRestoresReferencesOnPreparationFailure": 0.8,
+     "TestConfigE2E_ResumeLinksNewRecordingToPriorSession": 0.8,
+     "TestCursorSlowMetadataDoesNotBlockPromptAdmission": 0.8,
+     "TestDevinHookStopUploadsAfterOxSpawnsDaemon": 0.8,
+     "TestDoctorFix_FirstLedgerCloneInterrupt": 0.8,
+     "TestFinalDrainRetryAfterAFailedPinCommitsOnce": 0.8,
+     "TestFixGitHubDataMigration_BusyLockLeavesFilesForTheRetry": 0.8,
+     "TestFixLedgerBranchAhead_FallsThroughToDivergedFix": 0.8,
+     "TestFixLedgerDirtyWorkdir_LeavesOutWithheldSessions": 0.8,
+     "TestHostedGuardHoldsTheLockForTheWholeRead": 0.8,
+     "TestImportE2E_CapturedDesktopSessions": 0.8,
+     "TestImportPreparation_CancelStopsNativeAdapterAndRemovesStaging": 0.8,
+     "TestImportTerminalExcerptCacheIsBoundedAndReloadsOnFocus": 0.8,
+     "TestImport_CleanCRLFAttributesAllowNewDocument": 0.8,
+     "TestImport_CleanCRLFDuplicateDoesNotPushOtherCommits": 0.8,
+     "TestImport_RetryRejectsChangedSavedPointer": 0.8,
+     "TestImport_StagedContentIsNotPublished": 0.8,
+     "TestImport_UnknownPublicationIsNotReportedAsSuccess": 0.8,
+     "TestMaybePublishSessionDraft_PersistedManualSuppressesAllMetadata": 0.8,
+     "TestMultiMachine_MixedPRsAndIssues": 0.8,
+     "TestMultiMachine_NonGitHubConflictStillFails": 0.8,
+     "TestMultiMachine_SamePRDifferentContent": 0.8,
+     "TestPlanFileRenderAndReviewConfineCompanions": 0.8,
+     "TestPlanReviewDurability_EntryOutlivesAnAttemptThatNeverWroteItsRecord": 0.8,
+     "TestPrimeStartsARecordingWhenTheEarlierOwnerHasExited": 0.8,
+     "TestPromptAfterRecordingResumedSaysNothing": 0.8,
+     "TestPromptAnnouncesEverySilentStopAfterARestart": 0.8,
+     "TestPublishCachedSessionRetriesLegacyRecording": 0.8,
+     "TestPushFailure_LedgerCommitPreserved": 0.8,
+     "TestQueryHotspots": 0.8,
+     "TestRedactE2E_AllowSecretsOverrideCannotShipRawSecret": 0.8,
+     "TestRegenerateSession_FailedUploadFailsAndLeavesLedgerClean": 0.8,
+     "TestRestoreUnpushedSessionPointers_NoUploaderNeverUploads": 0.8,
+     "TestRunAgentPrime_CappedHookPrimeDoesNotLicenseCompact": 0.8,
+     "TestRunAgentPrime_JSONCarriesTheHeldBackTeamSkill": 0.8,
+     "TestRunAgentPrime_RepeatInsideHookPrimedSessionStaysCompact": 0.8,
+     "TestRunAgentPrime_TwoNativeSessionsUnderOneAgentProcessGetTwoAgents": 0.8,
+     "TestRunAgentTasks_TargetAgentFiltering": 0.8,
+     "TestRunInit_CodexTrustStepRequiresInstalledHooks": 0.8,
+     "TestRunInit_SecondMachineDoesNotUndoAStagedDeletion": 0.8,
+     "TestRunPlanBackfillTitlesOnLedger_RealRunRenamesAndCommits": 0.8,
+     "TestSessionScope_SessionFilter_ScopesToMatching": 0.8,
+     "TestSessionStop_ReadsTheSelectedRepoAttribution": 0.8,
+     "TestStageAndAmendRedactedFiles_RecordsExactRepair": 0.8,
+     "TestStartSessionRecordingCursor_UsesSavedBoundaryAndKeepsNativeIdentity": 0.8,
+     "TestStatus_UnpushedCommitsAreNotReportedAsSynced": 0.8,
+     "TestTraceAttachmentAndFailureIsolation": 0.8,
+     "TestUninstallAllIntegrationsRemovesOMP": 0.8,
+     "TestUninstallAllIntegrationsSkipsMissingOMPAdapter": 0.8,
+     "TestUninstallAll_RemovesUsagePane": 0.8,
+     "TestUninstallAll_SaysWhatIsLeftOfThePaneWithoutClaude": 0.8,
+     "TestUninstallAll_SaysWhatIsLeftWithoutClaude": 0.8,
+     "TestUploadSessionTraces_AllowsOTLPAttributes": 0.8,
+     "TestUsage_PausedRecordingSaysPaused": 0.8,
+     "TestUsage_RecentFlagListsEveryCall": 0.8,
+     "TestVerbCallersCallees_ReturnTheCallGraphTheyName": 0.8,
+     "TestAbort_KillsFinalizedSessionAndAllSummarizedData": 0.7,
+     "TestAppendLargeEntries": 0.7,
+     "TestCLIOutputWriteFailures": 0.7,
+     "TestCheckAntigravityStatusLine_RealHooksCheck": 0.7,
+     "TestCheckCodeIndexAtDir_EmptyIndex_Fix": 0.7,
+     "TestCheckSessionDraftOrphan_FixRejectsWildcardNames": 0.7,
+     "TestCommitDraftRetraction_RemovesDraftForZeroEntrySession": 0.7,
+     "TestConcurrentDraftPublish_SameSession": 0.7,
+     "TestCursorPrimeChildCommitsOnlyDeliveredContext": 0.7,
+     "TestCursorStartupCompletedPublicationKeepsKnownIdentity": 0.7,
+     "TestDaemonCleanupFailsWhenProcessDiscoveryFails": 0.7,
+     "TestDevinHookRequestsTokenOnce": 0.7,
+     "TestFinalDrainCommitsNothingReadWhileTheTranscriptWasRewritten": 0.7,
+     "TestFixSessionUncommitted_LeavesOutWithheldSessions": 0.7,
+     "TestHookStart_ListsEveryNativeSessionIdTheRecordingSpans": 0.7,
+     "TestHostedReadSyncKeepsACodeIndexBuiltBeforeTheFirstSync": 0.7,
+     "TestHostedSessionListRendersATable": 0.7,
+     "TestImportCommandRefusesBeforeReadingSessions": 0.7,
+     "TestImportE2E_PartialCloneUnreachableRemoteRefusesWithFetchGuidance": 0.7,
+     "TestImportTranscript_CreatesDiscussion": 0.7,
+     "TestImportTranscript_RefusalShowsServerMessage": 0.7,
+     "TestIndexGitHub_FailedPushStillIndexesAndFails": 0.7,
+     "TestLFSCLICancellationDuringBearerRotation": 0.7,
+     "TestNoHandRolledTerminalJSONEncoders": 0.7,
+     "TestPlanSlugAppendWaitsForTheStateLock": 0.7,
+     "TestPostHog_SessionStartPrimeFailure": 0.7,
+     "TestPrimeReportsTheLocalRecordingNotAWriterControlledClaim": 0.7,
+     "TestPrimeSaysWhyItIsNotRecordingWhenTheStartFails": 0.7,
+     "TestPushLedger_AuthFailureSurfacesClearError": 0.7,
+     "TestReconcileSkillInventoryIfStale_ApprovalOnlyCommit": 0.7,
+     "TestRegenerateSession_RefusedCommitUnstagesItsFiles": 0.7,
+     "TestRegenerateSummary_RefusesAClaudeThatCannotIsolate": 0.7,
+     "TestResolveCommittedConflictMarkers": 0.7,
+     "TestRestoreUnpushedSessionPointers_UntracksDraftArtifacts": 0.7,
+     "TestRunAgentPrime_HookModeFitsClaudeHookCap": 0.7,
+     "TestRunAgentPrime_ReconcilesWhenTheRecordedRevisionIsStale": 0.7,
+     "TestRunDoctorChecks_StopsOnceInterrupted": 0.7,
+     "TestRunInit_TeamFlag_UnmatchedValueWarnsAndTheServerDecides": 0.7,
+     "TestRunPrePushSecretGate_OverrideCannotSkipRecovery": 0.7,
+     "TestRunSessionStopWith_StopSurvivesTheHooksTreeBeingKilled": 0.7,
+     "TestSavePlanArtifacts_AFailedCommitIsRetried": 0.7,
+     "TestSessionLedgerWriters_RefuseToStageIntoWedgedRebase": 0.7,
+     "TestSessionRemove_SkipsDraftPlaceholders": 0.7,
+     "TestSessionStop_LeavesTheTeamContextAlone": 0.7,
+     "TestStatusRepairsRejectedPATs": 0.7,
+     "TestUninstallAllIntegrations_PipedYesProceeds": 0.7,
+     "TestAbortAndDelete_RefuseADotDotSessionName": 0.6,
+     "TestAbort_ReopenStashDroppedOnlyAfterLedgerRemoval": 0.6,
+     "TestAntigravityHooks_StatusLineFailureIsAWarning": 0.6,
+     "TestBrief_UsedItemsLinkedAvailableFolded": 0.6,
+     "TestBrowserRoundTrip_MultiMarkRoundArrivesIntact": 0.6,
+     "TestCachedPublicationMasksPausedRawAndPrompt": 0.6,
+     "TestClaudeIdleEnd_PromptBeforeFinalizeKeepsTheRecording": 0.6,
+     "TestClaudePromptCapture_NothingCapturedStillWarns": 0.6,
+     "TestCommitAndPushLedgerWithExtras_IncludesPointerFiles": 0.6,
+     "TestCommitAndPushLedgerWithExtras_IncludesSummary": 0.6,
+     "TestCommitDraftLocally_WaitsForRepoLock": 0.6,
+     "TestConfigE2E_CodexReprimePreservesPendingStop": 0.6,
+     "TestCursorDescriptorSkillsReconcileWithoutLegacyCapability": 0.6,
+     "TestCursorManualStartStopUsesNativeIdentityAndExplicitBoundary": 0.6,
+     "TestCursorSessionStartGenerationKeepsQueuedPromptBoundary": 0.6,
+     "TestDeleteDraftFromLedger_DoesNotTouchSiblingDrafts": 0.6,
+     "TestDoctorFix_DirectLedgerCloneBackstopReportsTimeout": 0.6,
+     "TestDoctorFix_RejInsideHeldSessionLeavesHistory": 0.6,
+     "TestEnsureClaudeHooks_SyncsStatusLineWhenHooksPresent": 0.6,
+     "TestFixLedgerBranchDiverged_GitHubConflictAutoResolved": 0.6,
+     "TestFixLedgerBranchDiverged_NonGitHubConflictFails": 0.6,
+     "TestFixLedgerInvalidHead_SerializesWithPreCloneLock": 0.6,
+     "TestGuideOutputErrors": 0.6,
+     "TestGuideTerminalOutput": 0.6,
+     "TestHookAndCatchUpRacingCaptureEveryLineOnce": 0.6,
+     "TestHookHoldsBackEveryNestedClone": 0.6,
+     "TestImportContent_RefusesUnavailableUnsafeOrChangingSources": 0.6,
+     "TestImportE2E_EmptyProtectedRecording": 0.6,
+     "TestIndexGitHub_PushesBeforeTheSearchIndexPass": 0.6,
+     "TestInit_RollbackPreservesEditsToCurrentCodexFiles": 0.6,
+     "TestInsights_SurvivesCorruptBleveMapping": 0.6,
+     "TestIntent_RecordingSurvivesFullConversation": 0.6,
+     "TestInvalidHeadRepair_InterruptAfterRecloneCommits": 0.6,
+     "TestInvalidHeadRepair_InterruptRestoresOriginal": 0.6,
+     "TestPlanReviewDurability_ResendFollowsARenamedPlan": 0.6,
+     "TestPlanReviewDurability_RetriedRoundIsOneSubmission": 0.6,
+     "TestPlanReviewDurability_UnrelatedConflictDefersTheCommit": 0.6,
+     "TestPlanSurfaces_MarkAnIncompleteReview": 0.6,
+     "TestPrepareRegeneratedArtifacts_UploadsOnlyCurrentOutputs": 0.6,
+     "TestPrimeSignedOutWithAFailedStartNeverClaimsLocalRecording": 0.6,
+     "TestPrimeSignedOutWithAWorkingStartSaysRecordingIsLocal": 0.6,
+     "TestPromptAfterASilentStopSaysRecordingStoppedOnce": 0.6,
+     "TestPushLedger_ConflictWithDivergedRemote": 0.6,
+     "TestRawJSONLReadersRejectOverlongHeader": 0.6,
+     "TestReconcileSkillInventoryForPrime_TimeoutRefusesRevokedUntrackedScriptBesideATrackedManifest": 0.6,
+     "TestRecoverViaNormalStopWaitsForTheRawCaptureLock": 0.6,
+     "TestRedactE2E_SecretInSummaryQuarantinedNotPushed": 0.6,
+     "TestReleaseQuarantine_RechecksBeforeAnythingPublishes": 0.6,
+     "TestRenderFresh_FailedExportFallsBackToSavedPlan": 0.6,
+     "TestRepairTeamSparseCheckout_WaitsForTheRepoLock": 0.6,
+     "TestRepoTeammateNotesChangeRefusedWhenYAMLOverridesIt": 0.6,
+     "TestResolveCommittedConflictMarkers_SparseExcludedSessions": 0.6,
+     "TestReviewLoop_FeedbackEndpointTokenGated": 0.6,
+     "TestReviewLoop_PresenceMovesAreCheckedAndScoped": 0.6,
+     "TestRunAgentPrime_IdempotentRePrimeFollowsTheToken": 0.6,
+     "TestRunAgentPrime_IdempotentRePrimeNeverWaitsOnTheServer": 0.6,
+     "TestRunAgentPrime_OmitsAnExistingNativeTeamRule": 0.6,
+     "TestRunAgentPrime_RunsEndToEndAndRecordsSkillTiming": 0.6,
+     "TestRunInit_DoesNotHangOnALinkToAPipe": 0.6,
+     "TestRunInit_SecondMachineRestoresSkillsFromACRLFCheckout": 0.6,
+     "TestRunRedactHistoryWorkflow_InteractiveYesRedacts": 0.6,
+     "TestSavePlanArtifacts_CommitsItsCompanions": 0.6,
+     "TestSessionLog_ConcurrentWrites": 0.6,
+     "TestSessionScope_DateRange_LexicographicWindow": 0.6,
+     "TestSessionStop_ManualPublishing_OmitsViewAtURL": 0.6,
+     "TestSetAsideCommittedArtifacts_KeepsAssumeUnchangedEdit": 0.6,
+     "TestStopsFinalDrainWaitsForTheRecordBeingWritten": 0.6,
+     "TestTracePrimeAliasMaterializesCapturedSpans": 0.6,
+     "TestTurnCount_MonotonicAcrossTurns": 0.6,
+     "TestUnboundSourceCannotCaptureOrPublish": 0.6,
+     "TestUninstallAllIntegrations_GlobalYesProceeds": 0.6,
+     "TestUninstallAll_RemovesOxyFromCodex": 0.6,
+     "TestUnnamedReleaseAndAbortSkipLegacyMarkers": 0.6,
+     "TestUsage_CommandErrors": 0.6,
+     "TestAgentHookInvocationDialBudget": 0.5,
+     "TestAgentPrime_AmpConcurrentPrimesShareOneCoworkerAndRecording": 0.5,
+     "TestAgentPrime_AmpModelPrimeUsesTheBridgeBoundary": 0.5,
+     "TestCacheOnlyRecoveryKeepsARecordingThatOwesItsTail": 0.5,
+     "TestCheckLedgerSparseCheckout_FixWaitsForTheRepoLock": 0.5,
+     "TestCommitAndPushDocImport_Success": 0.5,
+     "TestCreateRepoMarker_Attribution": 0.5,
+     "TestCursorHostCaptureFailuresPreserveCheckpointAndReportStatus": 0.5,
+     "TestDecideApprovals_ScriptsGrantTransitions": 0.5,
+     "TestDeleteDraftFromLedger_SurvivesPushFailureAndMakesProgress": 0.5,
+     "TestHookStart_AgentWithoutNativeIdRecordsEmptyList": 0.5,
+     "TestHostedGlanceReportsAnEmptyWindowHonestly": 0.5,
+     "TestImportCommandPreviews": 0.5,
+     "TestImportE2E_ParallelWaitingPublicationRechecksNativeFile": 0.5,
+     "TestPlanCommits_NeverResolveAConflictTheyDidNotMake": 0.5,
+     "TestPlanLifecycle_ReapproveCommitsAnEarlierApprovalLeftUncommitted": 0.5,
+     "TestPlanLifecycle_RefusesWhileTheLedgerNeedsRepair": 0.5,
+     "TestPlanReviewDurability_OversizeBodyRejected413": 0.5,
+     "TestPrimeChildWithoutReport": 0.5,
+     "TestPrimeDuringAPendingStopSaysNotRecordingAndHowToResume": 0.5,
+     "TestPrimeReportsASandboxBlockedRecordingAndRecoversOutsideIt": 0.5,
+     "TestQuarantineCancellationReleasesLedger": 0.5,
+     "TestReconcileSkillInventoryForPrime_RefusesRevokedContentWhenTheLockStaysHeld": 0.5,
+     "TestReconcileSkillInventoryForPrime_TimeoutRefusesAHolderThatHasNotStartedWriting": 0.5,
+     "TestRenderFresh_LocalExportAllowsOversizedCompanion": 0.5,
+     "TestResolveCommittedConflictMarkers_AlreadyPushed": 0.5,
+     "TestRestoreUnpushedSessionPointers_SecondRunIsStable": 0.5,
+     "TestReviewLoop_FeedbackEnqueuesAuthorTask": 0.5,
+     "TestRunAgentTasks_ClaimAndComplete": 0.5,
+     "TestRunInit_SecondMachineDoesNotRewriteTrackedSkillFiles": 0.5,
+     "TestSessionSummarize_AmpRecordingStartsAtItsPrompt": 0.5,
+     "TestSetAsideCommittedArtifacts_KeepsStagedEdit": 0.5,
+     "TestStopDaemonAndWait": 0.5,
+     "TestSupersedeDraft_PurgesServerAuthoredArtifacts": 0.5,
+     "TestUpgradeReleaseFallbackAfterTimeout": 0.5
+    }
+   },
+   "github.com/sageox/ox/cmd/ox-adapter-aider": {
+    "seconds": 0.2
+   },
+   "github.com/sageox/ox/cmd/ox-adapter-amp": {
+    "seconds": 1.0
+   },
+   "github.com/sageox/ox/cmd/ox-adapter-antigravity": {
+    "seconds": 6.4
+   },
+   "github.com/sageox/ox/cmd/ox-adapter-claude-code": {
+    "seconds": 43.2,
+    "default_seconds": 0.0163,
+    "tests": {
+     "TestCatchUpBacklogPagesUnderTheOutputLimit": 35.6,
+     "TestPagedReadsCarryEveryTitleChange": 2.7,
+     "TestAITitleReachesTheStreamOncePerChange": 2.5,
+     "TestSessionReadersHandleLinesOverOneMiB": 0.7,
+     "TestImageRefOverSizeCapIsSkippedWithoutDecoding": 0.5
+    }
+   },
+   "github.com/sageox/ox/cmd/ox-adapter-codex": {
+    "seconds": 2.9
+   },
+   "github.com/sageox/ox/cmd/ox-adapter-cursor": {
+    "seconds": 5.3
+   },
+   "github.com/sageox/ox/cmd/ox-adapter-droid": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/cmd/ox-adapter-gemini": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/cmd/ox-adapter-goose": {
+    "seconds": 1.2
+   },
+   "github.com/sageox/ox/cmd/ox-adapter-omp": {
+    "seconds": 0.8
+   },
+   "github.com/sageox/ox/cmd/ox-adapter-opencode": {
+    "seconds": 0.7
+   },
+   "github.com/sageox/ox/cmd/ox-adapter-pi": {
+    "seconds": 0.9
+   },
+   "github.com/sageox/ox/extensions/rulecatalog": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/extensions/skills": {
+    "seconds": 0.3
+   },
+   "github.com/sageox/ox/internal/adapter": {
+    "seconds": 0.2
+   },
+   "github.com/sageox/ox/internal/adapterprotocol/compliance": {
+    "seconds": 3.8
+   },
+   "github.com/sageox/ox/internal/adapterstamp": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/addons": {
+    "seconds": 11.5
+   },
+   "github.com/sageox/ox/internal/agentinstance": {
+    "seconds": 1.3
+   },
+   "github.com/sageox/ox/internal/agenttask": {
+    "seconds": 13.5
+   },
+   "github.com/sageox/ox/internal/api": {
+    "seconds": 29.5,
+    "default_seconds": 0.0631,
+    "tests": {
+     "TestCreateTeamInvite_LargeResponseBody": 3.3,
+     "TestRelayGitHubMirrorItems_HostileErrorBodiesNeverPanicNeverSucceed": 1.4,
+     "TestCreateTeamInvite_HostileErrorBodies_NeverPanicNeverSucceed": 1.1,
+     "TestPublishBulletinPost_HostileErrorBodiesNeverPanicNeverSucceed": 1.1,
+     "TestRelayGitHubMirrorItems_ResponseJustUnderTheCapIsAccepted": 1.1,
+     "TestListTeamRoster_OversizedBody": 0.9,
+     "TestSupportSubmission_RefusalsNeverRetryOrEchoReports": 0.9,
+     "TestGetRepos_HTTP401_Unauthorized": 0.5
+    }
+   },
+   "github.com/sageox/ox/internal/attestpublication": {
+    "seconds": 30.7,
+    "default_seconds": 0.1598,
+    "tests": {
+     "TestCredentialsAnywhereElseInAPNGAreRefused": 3.5,
+     "TestVendoredContractConformance": 3.1,
+     "TestPublisherBoundaryRejectsArchiveSecrets": 2.7,
+     "TestUnreadablePNGTextFailsClosed": 2.3,
+     "TestControlRejectsIncompleteSuccessfulResponses": 1.6,
+     "TestPublisherHonorsCrossProcessOwnership": 1.5,
+     "TestPublisherBoundaryExpiredCredentialRecovery": 1.2,
+     "TestPublishesTheExportAttestWrites": 1.0,
+     "TestControlCreateValidatesRunIdentityAndGrant": 0.9,
+     "TestPublisherBoundaryPublishesCleanArchive": 0.8,
+     "TestRejectedResumeDoesNotPinJournalWithRunToWrongRepo": 0.6,
+     "TestScansAReportQuotingAnEmptyURLParameter": 0.6,
+     "TestPublisherBoundaryJournalWriteFailureStopsProgress": 0.5
+    }
+   },
+   "github.com/sageox/ox/internal/auth": {
+    "seconds": 7.7
+   },
+   "github.com/sageox/ox/internal/badge": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/carts": {
+    "seconds": 0.7
+   },
+   "github.com/sageox/ox/internal/claude": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/claudemod": {
+    "seconds": 0.2
+   },
+   "github.com/sageox/ox/internal/cli": {
+    "seconds": 1.7
+   },
+   "github.com/sageox/ox/internal/codedb": {
+    "seconds": 56.1,
+    "default_seconds": 0.2555,
+    "tests": {
+     "TestSearch_JavaRubyPHPSymbols": 14.4,
+     "TestSearch_TypeScriptSymbols": 12.6,
+     "TestSearch_CallGraphDepth": 3.7,
+     "TestTranslateQuery": 2.1,
+     "TestOpenReopen": 2.0,
+     "TestRawSQL": 1.9,
+     "TestRawSQL_NullValues": 1.8,
+     "TestSearch_AttachAllDirtyIndexes_DiscoversMultipleWorktrees": 1.2,
+     "TestSearch_MultipleWorktrees_AllDirtyFilesSearchable": 1.2,
+     "TestRawSQL_EmptyResult": 1.1,
+     "TestSearch_AttachAllDirtyIndexes_SkipsDeletedWorktree": 1.1,
+     "TestSearch_DirtyFileAppearsInResults": 1.1,
+     "TestSearch_InvalidQuery": 1.1,
+     "TestSearch_MultipleWorktrees_DetachOne_OthersStillWork": 1.1,
+     "TestSearch_DetachRemovesDirtyResults": 1.0,
+     "TestSearch_MultipleWorktrees_SameFileModifiedInTwo": 1.0,
+     "TestRawSQL_InvalidQuery": 0.8,
+     "TestSearch_DirtyOnlyResult": 0.8,
+     "TestBuildCodeDBAtomic_ConcurrentBuildsLeaveValidCache": 0.7,
+     "TestSearch_CommittedResultsWithoutOverlay": 0.7,
+     "TestSearch_DirtyResultHasCorrectLanguage": 0.7,
+     "TestOpenIndexWithHeal_DiscardsAndRetriesOnceOnCorruption": 0.6,
+     "TestSearch_MultipleWorktrees_CommittedAndDirtyMerged": 0.6
+    }
+   },
+   "github.com/sageox/ox/internal/codedb/comments": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/codedb/diffformat": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/codedb/index": {
+    "seconds": 110.2,
+    "default_seconds": 0.0745,
+    "tests": {
+     "TestCheckpointFlush_DataAccessibleAfterRun": 6.9,
+     "TestIndexLocalRepo_TwoPassEqualsOnePass": 5.8,
+     "TestIndexLocalRepo_OnHistoryTruncated": 5.7,
+     "TestCheckpointFlush_IdempotentAfterCheckpoints": 4.1,
+     "TestIndexLocalRepo_PaceErrorAbortsIndexing": 3.4,
+     "TestIndexLocalRepo_BackfillAfterTipMoves": 3.1,
+     "TestIndexLocalRepo_ParentLinksMatchGitForUnequalMerges": 2.4,
+     "TestIndexLocalRepo_BackfillIndexesOlderCommitsWhenTipUnchanged": 1.9,
+     "TestIndexLocalRepo_CustomTreeCacheLimit": 1.8,
+     "TestIndexLocalRepo_PartialCloneTipRestoresHistoryOnlyBlob": 1.8,
+     "TestSearchDuringIndexing": 1.8,
+     "TestDiffTree_InitialCommitAllFilesIndexed": 1.7,
+     "TestConcurrentIndexLocalRepo": 1.6,
+     "TestIndexRepo_BackfillIndexesOlderCommitsWhenTipUnchanged": 1.6,
+     "TestIndexLocalRepo_WithMaxHistoryDepth": 1.5,
+     "TestIndexLocalRepo_LinkedWorktree": 1.4,
+     "TestIndexLocalRepo_NoFDLeak": 1.4,
+     "TestIndexLocalRepo_PartialClone": 1.4,
+     "TestBuildDirtyIndex_NewFile": 1.3,
+     "TestDiffTree_ModifyAndDeleteTracked": 1.3,
+     "TestLoadKnownCommits": 1.3,
+     "TestIndexGitHubBoard_PreservesReviewerClassifications": 1.2,
+     "TestIndexLocalRepo_CommitsHaveBlobs": 1.2,
+     "TestParentLinks_IncrementalRun": 1.2,
+     "TestParentLinks_LinearHistory": 1.2,
+     "TestParseComments_Idempotent": 1.2,
+     "TestBuildDirtyIndex_CleanWorktree": 1.1,
+     "TestIncrementalIndexDoesNotDuplicateCommits": 1.1,
+     "TestIndexGitHubBoard_BoardWinsOverLedgerSnapshot": 1.1,
+     "TestIndexLocalRepo_WithProgress": 1.1,
+     "TestGCDirtyIndexesDuringBuild": 1.0,
+     "TestIndexGitHubData_InvalidJSON": 1.0,
+     "TestIndexLocalRepo_BacklogOfDeadSnapshotsIsPrunedInBoundedSteps": 1.0,
+     "TestIndexLocalRepo_BlobDedup": 1.0,
+     "TestIndexLocalRepo_FileRevsPopulated": 1.0,
+     "TestIndexLocalRepo_MovingTipKeepsOneSnapshotPerRef": 1.0,
+     "TestIndexLocalRepo_PreservesWorktreeConfig": 1.0,
+     "TestIndexLocalRepo_RefsRecorded": 1.0,
+     "TestTreeCache_MinimalCacheStillCorrect": 1.0,
+     "TestDiffTree_UnchangedFilesNotDuplicated": 0.9,
+     "TestIndexGitHubData_IssueUpsert": 0.9,
+     "TestIndexGitHubData_IssuesPickLatestSnapshot": 0.9,
+     "TestIndexLocalRepo_ContextCancellation": 0.9,
+     "TestIndexLocalRepo_DoubleIndexPreservesExactCounts": 0.9,
+     "TestIndexLocalRepo_NormalRepo": 0.9,
+     "TestTreeCache_FIFOEvictionPreservesData": 0.9,
+     "TestBuildDirtyIndex_ModifiedFile": 0.8,
+     "TestBuildDirtyIndex_MultipleFiles": 0.8,
+     "TestFlushDiffBatch_NonFatalOnBleveError": 0.8,
+     "TestFlushDiffBatch_SkipsAfterFailure": 0.8,
+     "TestIndexGitHubBoard_CanceledContext": 0.8,
+     "TestIndexGitHubData_ContextCancellation": 0.8,
+     "TestIndexGitHubData_IncrementalSkip": 0.8,
+     "TestIndexGitHubData_LegacyAndHashedInSameGroup": 0.8,
+     "TestIndexGitHubData_MixedPRsAndIssues": 0.8,
+     "TestIndexGitHubData_PRWithoutCommits": 0.8,
+     "TestIndexGitHubData_UpsertReplacesCommits": 0.8,
+     "TestLoadExistingRefs": 0.8,
+     "TestParseComments_WithIndexedRepo": 0.8,
+     "TestParseSymbols_NoSupportedLanguages": 0.8,
+     "TestEnsureBlob_NoContentOnCacheHit": 0.7,
+     "TestIndexGitHubBoard_LedgerOverwriteIsUndoneOnNextRun": 0.7,
+     "TestIndexGitHubData_BackwardCompatOldJSON": 0.7,
+     "TestIndexGitHubData_GroupedSkipReindexAfterNewSibling": 0.7,
+     "TestIndexGitHubData_LexLastIsNotChronologicallyLast": 0.7,
+     "TestIndexGitHubData_PRWithCommits": 0.7,
+     "TestIndexGitHubData_ProgressCallback": 0.7,
+     "TestIndexLocalRepo_AlternatesReturnsSentinel": 0.7,
+     "TestParallelPrefetch_NoConcurrencyRaces": 0.7,
+     "TestEnsureBlob_ContentForNewBlob": 0.6,
+     "TestFileMtimePersistence": 0.6,
+     "TestIndexGitHubBoard_ExpiredPostLeavesItsRow": 0.6,
+     "TestIndexGitHubBoard_IndexesThisReposPosts": 0.6,
+     "TestIndexGitHubBoard_ReplacedPostReplacesTheRow": 0.6,
+     "TestIndexGitHubBoard_UnchangedPostIsSkipped": 0.6,
+     "TestParseComments_NoUnparsedBlobs": 0.6,
+     "TestWalkCommits_BackfillSteppingThroughIndexed": 0.6,
+     "TestWalkCommits_ParentTreeFromWalk": 0.6
+    }
+   },
+   "github.com/sageox/ox/internal/codedb/language": {
+    "seconds": 18.0
+   },
+   "github.com/sageox/ox/internal/codedb/query": {
+    "seconds": 19.0
+   },
+   "github.com/sageox/ox/internal/codedb/search": {
+    "seconds": 13.9
+   },
+   "github.com/sageox/ox/internal/codedb/store": {
+    "seconds": 102.6,
+    "default_seconds": 0.1452,
+    "tests": {
+     "TestCreateSchema_ConcurrentStress": 6.4,
+     "TestCreateSchema_ConvergesFromAnyState": 5.9,
+     "TestConcurrentSearchDuringAttachDetachCycle": 3.4,
+     "TestConcurrentSearchDuringOverlayAttach": 3.3,
+     "TestCreateSchema_LockedOutMigrationChangesNothing": 2.5,
+     "TestCreateSchema_InProcessOpenersTakeTurns": 2.3,
+     "TestConcurrentSearchDuringOverlayDetach": 1.9,
+     "TestMaintain_PrunesDeadSnapshotsAtEveryBacklogSize": 1.9,
+     "TestConcurrentAttachDetach_NoRace": 1.8,
+     "TestCreateSchema_FreshDB": 1.7,
+     "TestLegacyAttachDirtyOverlay_InMemory_StillWorks": 1.7,
+     "TestBeginTx_Rollback": 1.5,
+     "TestDirtyOverlayCount_TracksAttachDetach": 1.5,
+     "TestQueryContext": 1.5,
+     "TestReattachSameID_ReplacesExisting": 1.5,
+     "TestAttachMultipleOverlays_AllSearchable": 1.4,
+     "TestCreateSchema_Idempotent": 1.4,
+     "TestDetachOneOverlay_OthersStillWork": 1.4,
+     "TestAttachDirtyOverlay_ReplacesPrevious": 1.3,
+     "TestCreateSchema_ConcurrentFreshOpen": 1.3,
+     "TestMaintain_VacuumRule": 1.3,
+     "TestOpenCorruptCommentIndex": 1.3,
+     "TestOpenExistingDB_TriggersAllMigrations": 1.3,
+     "TestSchemaCommentTable": 1.3,
+     "TestSchemaGitHubTables": 1.3,
+     "TestCheckIntegrity_WithDirtyOverlay": 1.2,
+     "TestCreateSchema_AllMigrations": 1.2,
+     "TestDetachDirtyOverlay_WithOverlay": 1.2,
+     "TestAttachDirtyOverlay": 1.1,
+     "TestCloseWithDirtyOverlay": 1.1,
+     "TestData_SurvivesConcurrentMigration": 1.1,
+     "TestDetachAll_BaselineOnlyResults": 1.1,
+     "TestSearchResultsExcludeDetachedOverlay": 1.1,
+     "TestSearchResultsIncludeNewOverlay": 1.1,
+     "TestAttachDirtyIndex_NonexistentPath": 1.0,
+     "TestDetachDirtyOverlay_NoOverlay": 1.0,
+     "TestOpen_EmptyMapping_SelfHeals": 1.0,
+     "TestOpen_TruncatedMapping_SelfHeals": 1.0,
+     "TestQueryContext_CancelledContext": 1.0,
+     "TestRebuildBleveSubIndex_Comment": 1.0,
+     "TestAttachDirtyIndex_ValidPath": 0.9,
+     "TestCheckIntegrity_CorruptDB": 0.9,
+     "TestCheckSQLiteIntegrity_DamageIsStillCorruption": 0.9,
+     "TestOpen_DamageStillYieldsErrCorruptAndRemovesTheDatabase": 0.9,
+     "TestSQLConvenienceMethods": 0.9,
+     "TestBeginTx": 0.8,
+     "TestCloseIdempotent": 0.8,
+     "TestConcurrentOpen": 0.8,
+     "TestIsBleveIndexCorrupt_DanglingSegment": 0.8,
+     "TestOpenMissingBleveDir": 0.8,
+     "TestOpenSQLOnly_SkipsBleve_RunsSQL": 0.8,
+     "TestMaintainEmptyDB": 0.7,
+     "TestMaintainNoVacuumOnSmallPrune": 0.7,
+     "TestMaintainPrunesOldDiffs": 0.7,
+     "TestMaintainPrunesOrphanBlobs": 0.7,
+     "TestOpenCorruptBleve": 0.7,
+     "TestReposDir": 0.7,
+     "TestSelfHealBleveSubIndex_RecreateFailure_ReturnsError": 0.7,
+     "TestCheckIntegrity_Healthy": 0.6,
+     "TestCreateSchema_CurrentSchemaNeedsNoWriteLock": 0.6,
+     "TestInsights_NeverEmitsCrypticBleveError": 0.6,
+     "TestLegacyAttachDirtyIndex_StillWorks": 0.6,
+     "TestMaintainCancellation": 0.6,
+     "TestOpenCreatesStructure": 0.6,
+     "TestOpenOrCreateBleveIndex_UnopenableBolt_SelfHeals": 0.6,
+     "TestRebuildBleveSubIndex_Comment_BubblesSQLFailure": 0.6,
+     "TestForeignKeysEnabled": 0.5,
+     "TestOpenCorruptBleveDiffIndex": 0.5
+    }
+   },
+   "github.com/sageox/ox/internal/codedb/symbols": {
+    "seconds": 27.3,
+    "default_seconds": 0.0074,
+    "tests": {
+     "TestExtract_LargeFile": 7.3,
+     "TestExtract_ParseMemoryIsReleased": 5.5,
+     "TestExtract_TypeScript": 3.3,
+     "TestExtract_TypeScript_ReturnType": 2.2,
+     "TestExtract_Rust_ReturnType": 2.1,
+     "TestExtract_C": 1.8,
+     "TestExtract_Rust": 1.4,
+     "TestExtract_C_ReturnType": 1.3,
+     "TestExtract_Go_FunctionWithCallRefs": 0.7,
+     "TestExtract_JavaScript": 0.7,
+     "TestExtract_Python": 0.7
+    }
+   },
+   "github.com/sageox/ox/internal/config": {
+    "seconds": 1.8
+   },
+   "github.com/sageox/ox/internal/conversation/format": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/conversation/read": {
+    "seconds": 17.4
+   },
+   "github.com/sageox/ox/internal/conversation/uri": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/daemon": {
+    "seconds": 503.2,
+    "default_seconds": 0.0571,
+    "tests": {
+     "TestDiscardIfCorrupt": 23.2,
+     "TestConcurrentSearchWhileIndexing": 22.8,
+     "TestTeamPublishRetriesWithoutCollapsingCommitScopes": 11.4,
+     "TestKBSync_NoFDLeak_AtScale": 10.7,
+     "TestCodeDBMaintainer_PrunesAndVacuumsTheLedgerIndex": 10.4,
+     "TestBuildLedgerIndex_DiscardsADamagedIndexAndRecovers": 8.5,
+     "TestCodeDBMaintainer_DefersToAnActiveBuild": 8.4,
+     "TestTeammateNotesLifecycleModel": 7.6,
+     "TestGC_PlanRetriesSurviveInterruptedSwap": 6.4,
+     "TestDaemon_MultiSubsystem_NoFDLeak": 6.3,
+     "TestBackfill_AnotherWorktreesBackfillDoesNotClearMyDebt": 6.2,
+     "TestMultipleManagersCheckFreshness": 6.2,
+     "TestPullManagedRepo_ConcurrentFetchDoesNotCorruptFETCH_HEAD": 5.8,
+     "TestCodeDBMaintainer_DiscardsOnlyTheDamagedIndex": 5.7,
+     "TestBackfill_RecordsHeadFromBeforeTheRun": 5.2,
+     "TestBackfill_HealRetryReportsTruncationAgain": 4.3,
+     "TestPrune_RacesIdleClose": 4.3,
+     "TestSyncScheduler_Checkout_ConcurrentLedgerCloneRace": 4.3,
+     "TestTeamContextClone_StalledCheckoutIsStillAborted": 3.9,
+     "TestDoPull_FixedWedgeStopsReportingItsFailure": 3.8,
+     "TestBackfill_URLIndexLeavesHistoryStateAlone": 3.7,
+     "TestSyncScheduler_Checkout_CloneLandsOverLocalOnlySkeleton": 3.7,
+     "TestConcurrentOpenAndSearch": 3.6,
+     "TestBackfill_HistoryPendingPersistedBeforePass1Commits": 3.4,
+     "TestSyncScheduler_WatcherWaitsForLedgerGC": 3.4,
+     "TestTeamContext_RemoteUpdateBypassesFetchAge": 3.4,
+     "TestSyncScheduler_Checkout_LedgerCloneLandsOverCodeDBCache": 3.3,
+     "TestBackfill_StateFileFailureNeverFailsIndexing": 3.2,
+     "TestDoIndex_HonorsSelfHealMarker_ForcesFullReindex": 3.1,
+     "TestLedgerClone_StalledDownloadIsStillAborted": 3.1,
+     "TestSyncScheduler_WatcherPullContinuesDuringTeamGC": 3.1,
+     "TestBackfill_DiscardAfterPass2CorruptionRebuildsEvenWhenRemovalFails": 3.0,
+     "TestPullTeamContext_StillPushesObservationCommitsFromOlderCLIs": 2.9,
+     "TestBackfill_Pass2CorruptionDiscardsIndex": 2.8,
+     "TestKBSync_SecondPass_IsFastAndIdempotent": 2.8,
+     "TestBackfill_ProgressLogCarriesLastProgress": 2.7,
+     "TestPullTeamContext_PushesALocalPublishCommit": 2.6,
+     "TestPullManagedRepo_AutostashConflicts": 2.5,
+     "TestRapidSequentialSyncs": 2.5,
+     "TestGC_PlanRetriesRetainedWhenCarryIsRefused": 2.3,
+     "TestPullManagedRepo_ProgressAfterSessionDeletion": 2.3,
+     "TestDirtyDebouncer_MinInterval_VerifiesTimingGaps": 2.1,
+     "TestCheckFreshness_AlternatesRepoIsNotRetriedEveryCheck": 2.0,
+     "TestConcurrentStatsWithPerRepoData": 2.0,
+     "TestLedgerClone_IPCCheckoutWaitsWhileDownloadProgresses": 2.0,
+     "TestRefreshDirtyOverlay_LedgerDualWrite": 2.0,
+     "TestCheckAndRunGC_AgedDivergenceOutranksFullCloneUpgrade": 1.9,
+     "TestCheckAndRunGC_AgedDivergenceOutranksOverdueInterval": 1.9,
+     "TestCodeDBMaintainer_CanceledPassDiscardsNothing": 1.9,
+     "TestRetractOrphanedDrafts_RejectsWildcardNames": 1.9,
+     "TestLedgerClone_CallersOfARunningCloneDoNotStarveOtherClones": 1.8,
+     "TestPullTeamContext_PushesMixedTeamWrites": 1.8,
+     "TestPullTeamContext_RefusesCommitOutsideItsPublishScope": 1.8,
+     "TestCheckAndRunGC_TeamInterruptedSwapOutranksRecentGC": 1.7,
+     "TestLedgerClone_ProgressingDownloadOutlivesFixedCloneBudget": 1.7,
+     "TestPullManagedRepo_CommittedTitleRepairNeverWedges": 1.7,
+     "TestSyncBubbles_Clone_AllKinds": 1.7,
+     "TestBlueGreenGC_PreservesBinaryUntrackedFile": 1.6,
+     "TestCheckTeamContextGC_SkipsBusyCheckoutAndReclonesNext": 1.6,
+     "TestCloneLifecycle_AntiEntropyAndWatcherRepairMissingWorkspaces": 1.6,
+     "TestLiveCloseThatLostTheLockStillHappens": 1.6,
+     "TestTeamContextClone_ProgressingCheckoutOutlivesOldFixedBudget": 1.6,
+     "TestTriggerGC_ForcedLedgerRecoveryCapturesDivergence": 1.6,
+     "TestBlueGreenGC_DiffApplyConflictPreservesDiffFile": 1.5,
+     "TestBlueGreenGC_PreservesUntrackedFiles": 1.5,
+     "TestBlueGreenGC_PushesUnpushedCommitsBeforeReclone": 1.5,
+     "TestBlueGreenGC_StagedDeletePreserved": 1.5,
+     "TestBlueGreenGC_ValidationFailsKeepsOld": 1.5,
+     "TestCheckAndRunGC_WedgeTrigger_ClearsSessionConflictIssueOnPlainSuccess": 1.5,
+     "TestBlueGreenGC_Ledger_AllPreservationMechanisms": 1.4,
+     "TestBlueGreenGC_PreservesStagedChanges": 1.4,
+     "TestBlueGreenGC_PreservesUncommittedTrackedChanges": 1.4,
+     "TestBlueGreenGC_PreservesUntrackedInSubdirs": 1.4,
+     "TestCheckAndRunGC_FreshDivergenceRemainsConservative": 1.4,
+     "TestCheckFreshness_RestartRunsWhenBoardMovedWhileDown": 1.4,
+     "TestConcurrentLastSyncReads": 1.4,
+     "TestGC_CaptureUnpushedOnDiverge_Succeeds": 1.4,
+     "TestLedgerClone_IPCCheckoutIsPendingWorkWhileItDownloads": 1.4,
+     "TestTeamContext_LocalAheadSkipsUntilRemoteAdvances": 1.4,
+     "TestBlueGreenGC_CleansUpLeftoverNewDir": 1.3,
+     "TestDoPull_UnresolvedDivergenceOutlivesARecentFetch": 1.3,
+     "TestMultiClone_StressConcurrency": 1.3,
+     "TestPullManagedRepo_RebasesShortBacklogPastCycleDeadline": 1.3,
+     "TestPullTeamContext_ClonedTeamStopsReportingItsCloneFailure": 1.3,
+     "TestSyncScheduler_WatcherPullContinuesDuringPeriodicTeamSync": 1.3,
+     "TestBlueGreenGC_CleanTreeStillWorks": 1.2,
+     "TestBlueGreenGC_PreservesMixedStagedAndUnstaged": 1.2,
+     "TestDoPull_NetworkFailurePreservesStateAndRetryProgresses": 1.2,
+     "TestEnsureDaemonImpl_SeparateProcessesSpawnOnce": 1.2,
+     "TestGC_LedgerWedgeRecovery_ClearsSyncBackoff": 1.2,
+     "TestLedgerClone_IPCCheckoutOfARunningCloneAnswersAtOnce": 1.2,
+     "TestMurmurOutbox_RetriesAfterGCLockReleases": 1.2,
+     "TestPullManagedRepo_BranchMovedDuringEveryResolution_FailsCleanly": 1.2,
+     "TestPullManagedRepo_ResolvedPullClearsTimeoutBackoff": 1.2,
+     "TestPullManagedRepo_TimeoutDuringRebaseLeavesCleanRepo": 1.2,
+     "TestStoreOpen_SelfHealsTransparently_NoDaemonRetryNeeded": 1.2,
+     "TestBlueGreenGC_Ledger_PreservesUntrackedFiles": 1.1,
+     "TestBlueGreenGC_Ledger_PushesUnpushedCommits": 1.1,
+     "TestBlueGreenGC_PreExistingOldDir": 1.1,
+     "TestBlueGreenGC_Success": 1.1,
+     "TestBlueGreenGC_UpdatesManifestConfig": 1.1,
+     "TestDoIndex_SuccessClearsDirtyOverlayFailure": 1.1,
+     "TestDoPull_DivergedLedger_ConflictInSafePath_AutoResolves": 1.1,
+     "TestGC_SwapMarkerWriteFailureRetainsRetriesAndRecovers": 1.1,
+     "TestGitHubMirror_EndToEnd": 1.1,
+     "TestLedgerSparseRefresh_WaitsForTheRepoLock": 1.1,
+     "TestLiveStreamWedge_DaemonSetupDoesNotWaitOnTheLedger": 1.1,
+     "TestPullChanges_PublishesMurmurQueuedBeforeFirstLedgerClone": 1.1,
+     "TestRunProbeCommand": 1.1,
+     "TestServerClient_StatusWithLockedCodeDB": 1.1,
+     "TestTwoPhaseClone_SubsequentPullWorks": 1.1,
+     "TestDirtyPipeline_E2E_FsnotifyToSearchResult": 1.0,
+     "TestDoPull_ConflictInUnsafePath_ReportsIssueAndAborts": 1.0,
+     "TestDoPull_DivergedWithMixedConflicts_AbortsRebase": 1.0,
+     "TestLedgerClone_BackstopKillIsReportedAsTimeout": 1.0,
+     "TestLedgerIndexRebuild_RetriesAreBoundedPerHour": 1.0,
+     "TestOpenLogFile_BusyLockStillOpensTheLog": 1.0,
+     "TestPullManagedRepo_BranchMovedDuringConflictResolution": 1.0,
+     "TestRefreshDirtyOverlay_LedgerFailureDoesNotBlockShared": 1.0,
+     "TestSyncScheduler_SyncWithProgress_PropagatesPullError": 1.0,
+     "TestTriggerGC_IssueTypeGCFailed_SetOnFailureClearedOnSuccess": 1.0,
+     "TestBlueGreenGC_CloneFailsKeepsOld": 0.9,
+     "TestBlueGreenGC_SkipsWhenPushFails": 0.9,
+     "TestCloneInBackground_FirstLedgerCloneCallsBack": 0.9,
+     "TestDoPull_SuccessfulPull": 0.9,
+     "TestDoTeamSync_NetworkOutageDoesNotSuspend": 0.9,
+     "TestDoTeamSync_UnreadableIndexDoesNotSuspend": 0.9,
+     "TestLedgerClone_IPCCallerHangingUpDoesNotStopClone": 0.9,
+     "TestPullManagedRepo_BranchMovedEveryAttempt_FailsCleanly": 0.9,
+     "TestPullTeamContext_ConflictReportsIssue": 0.9,
+     "TestPullTeamContext_LookAlikeDiscussions_NoFalseRenameConflict": 0.9,
+     "TestRefreshDirtyOverlay_BuildFailureIsReported": 0.9,
+     "TestRefreshDirtyOverlay_ContextCanceled": 0.9,
+     "TestSessionWatchStart_CapturesInRecordingCache": 0.9,
+     "TestSupervisor_CrashAndRespawn": 0.9,
+     "TestSyncBubbles_Pull_ManifestResolveRules": 0.9,
+     "TestSyncBubbles_RapidSequentialPasses": 0.9,
+     "TestBlueGreenGC_Ledger_SkipsWhenPushFails": 0.8,
+     "TestBlueGreenGC_OldStyleFullClone": 0.8,
+     "TestCheckFreshness_IssueCleared_AfterRecovery": 0.8,
+     "TestCheckFreshness_NoDoubleGoroutine": 0.8,
+     "TestDoPull_DivergedLedger_RebasesSuccessfully": 0.8,
+     "TestDoPull_LedgerPullWaitsForSymlinkProtection": 0.8,
+     "TestDoTeamSync_ParallelismBoundedAcrossOverlappingCalls": 0.8,
+     "TestDoTeamSync_PostPullFailureStillSuspends": 0.8,
+     "TestGlobalLeaseSubprocessFailover": 0.8,
+     "TestLedgerClone_DaemonShutdownStopsDownload": 0.8,
+     "TestLowerDaemonPriority_RaisesNiceness": 0.8,
+     "TestMurmurOutbox_PreCloneQueueSurvivesDifferentCacheAndDataHomes": 0.8,
+     "TestPullManagedRepo_BranchMovedMidRebase_RestartsAndSyncs": 0.8,
+     "TestPullManagedRepo_PersistentForeignLockSkipsWithoutTouchingRepo": 0.8,
+     "TestPullManagedRepo_WaitsForForeignIndexLock": 0.8,
+     "TestPullTeamContext_DivergedBranches_RebasesSuccessfully": 0.8,
+     "TestRefreshDirtyOverlay_ClearsIssueOnSuccess": 0.8,
+     "TestTeammateCommentConfirmAfterExpiry": 0.8,
+     "TestBackfill_ProgressMessageDoesNotLeakAcrossRuns": 0.7,
+     "TestBlueGreenGC_Ledger_DiffConflictPreservesDiffFile": 0.7,
+     "TestBlueGreenGC_Ledger_MutexReleasedAfterSuccess": 0.7,
+     "TestBlueGreenGC_Ledger_MutexReleasedOnCloneFailure": 0.7,
+     "TestBlueGreenGC_Ledger_PreservesUncommittedChanges": 0.7,
+     "TestBlueGreenGC_LeftoverNewRemovalFails": 0.7,
+     "TestBlueGreenGC_SkipsCloneInFlight": 0.7,
+     "TestCheckAndRunGC_CanceledProbeDoesNotSpendWedgeCooldown": 0.7,
+     "TestCheckFreshness_NonENOENT_NoIssue": 0.7,
+     "TestClassifyAutostashFailure_AbandonedConfirmationProvesNothing": 0.7,
+     "TestDoTeamSync_ParallelismIsBounded": 0.7,
+     "TestGC_CarriesPlanRetriesIntoTheNewClone": 0.7,
+     "TestGC_OrphanedSwapArtifacts_RecoveredNotDiscarded": 0.7,
+     "TestLedgerIndexRebuild_RealFailureStillChargesCooldown": 0.7,
+     "TestLiveStreamWedge_GCRecloneWhenTheLedgerTracksACacheFile": 0.7,
+     "TestMultiClone_RapidAlternatingSync": 0.7,
+     "TestPeriodicGC_HeartbeatContinuesDuringRejectedLedgerPush": 0.7,
+     "TestPullManagedRepo_SessionMetaConflict_ClassifiesAsSessionConflictWedge": 0.7,
+     "TestPullTeamContext_LeavesAForeignUnpushedCommitAlone": 0.7,
+     "TestPurgeDrainsEveryOwedReceiptNotJustTheFirstPage": 0.7,
+     "TestPushers_SkipWedgedLedgerQuietly": 0.7,
+     "TestSyncBubbles_Pull_PreservesUntrackedFiles": 0.7,
+     "TestSyncScheduler_Checkout_LedgerCloneIsAtomic": 0.7,
+     "TestSyncScheduler_TeamContextMultiple": 0.7,
+     "TestTeamConvergence_RetriesPendingLockContentionWithoutNewCommit": 0.7,
+     "TestAcquireKBLock_StaleLockAfterCrash": 0.6,
+     "TestBlueGreenGC_Ledger_CacheWithNestedSubdirs": 0.6,
+     "TestBlueGreenGC_Ledger_Success": 0.6,
+     "TestBlueGreenGC_OldStyleFullClone_PreservesContent": 0.6,
+     "TestBlueGreenGC_RepoInRebaseState": 0.6,
+     "TestBlueGreenGC_TeamCheckoutBusy": 0.6,
+     "TestBuildLedgerIndex_ConcurrentWithCheckFreshness": 0.6,
+     "TestCheckAndRunGC_LockBusyDoesNotSpendWedgeCooldown": 0.6,
+     "TestCheckFreshness_CacheWiped_EmitsIssue": 0.6,
+     "TestDaemon_DeadAgentQuiescesCaptureBeforeFinalizing": 0.6,
+     "TestDoIndex_MarkerRecoverySurvivesManagerRestart": 0.6,
+     "TestDoPull_ClearsRebaseStuckOnSuccess": 0.6,
+     "TestGC_FullCycle_TeamContext": 0.6,
+     "TestGC_UntrackedRestoreFailure_PreservesBackup": 0.6,
+     "TestLiveStreamWedge_SetupRefusesASymlinkedWhisperCache": 0.6,
+     "TestManagedRepo_RecentFetchStillDeduplicates": 0.6,
+     "TestPublishMurmur_FailedCommitIsQueuedAndRetried": 0.6,
+     "TestPullManagedRepo_AutostashInspectionPreservesPullFailure": 0.6,
+     "TestPullManagedRepo_IndexLockMidPullRetriesOnce": 0.6,
+     "TestPullTeamContext_ConvertsSymlinksBeforeRemoteUnchangedSkip": 0.6,
+     "TestRecoverPreexistingRebase_RecoveryRestoresSyncProgress": 0.6,
+     "TestRetractOrphanedDrafts_RemovesStaleCommittedDraft": 0.6,
+     "TestSyncBubblesIntegration_BubbleAddedSecondPass": 0.6,
+     "TestSyncBubbles_MergeAttrs_PreservesUserAuthoredLines": 0.6,
+     "TestSyncBubbles_Pull_DedupSkipsWhenFetchRecent": 0.6,
+     "TestTeamContextDiscovery_MultipleTeamsOneFails": 0.6,
+     "TestTickDrainsOwedReceiptsOfAClosedSessionBeyondTheFirstPage": 0.6,
+     "TestBlueGreenGC_Ledger_CleanTreeStillWorks": 0.5,
+     "TestBlueGreenGC_Ledger_NoCacheDir": 0.5,
+     "TestBlueGreenGC_Ledger_PreservesCacheDir": 0.5,
+     "TestBlueGreenGC_Ledger_PreservesStagedChanges": 0.5,
+     "TestBlueGreenGC_Ledger_StagedDeletePreserved": 0.5,
+     "TestBuildKBLister_AttachesHeartbeatTokenOnlyForItsOrigin": 0.5,
+     "TestCodeDB_RefusesALedgerIndexDirBehindASymlink": 0.5,
+     "TestDirtyDebouncer_RapidSettles_OnlyOneRefresh": 0.5,
+     "TestDrainMurmurOutbox_DeletedAfterFailedCommitStaysDeleted": 0.5,
+     "TestEscalateSessionConflictSeverity_SurvivesDaemonRestart": 0.5,
+     "TestGC_FullCycle_Ledger": 0.5,
+     "TestPullManagedRepo_CorruptIndexNeverLooksLikeSuccess": 0.5,
+     "TestPullManagedRepo_SweepsAbandonedIndexLock": 0.5,
+     "TestSparseSetForIsTheOnlyWayToComputeASparseSet": 0.5,
+     "TestSyncBubbles_MergeAttrs_IdempotentAcrossPasses": 0.5,
+     "TestSyncBubbles_MergeAttrs_RecoversTruncatedManagedBlock": 0.5,
+     "TestSyncBubbles_Pull_PreservesUncommittedTrackedChanges": 0.5,
+     "TestSyncBubbles_Scheduler_NoTickerWhenIntervalZero": 0.5,
+     "TestTriggerGC_RemainsSynchronousAfterRefactor": 0.5,
+     "TestTwoPhaseClone_Success": 0.5
+    }
+   },
+   "github.com/sageox/ox/internal/daemon/agentwork": {
+    "seconds": 82.7,
+    "default_seconds": 0.0432,
+    "tests": {
+     "TestProcessUploadOnly_FailedPushIsReportedAsFailure": 4.1,
+     "TestAntiEntropy_ConvergesAfterTransientPushFailure": 3.8,
+     "TestFinalize_WedgedPushPausesTypeAndNothingElsePushes": 3.6,
+     "TestProcessResult_FailedPushSendsNoUploadedSignal": 3.5,
+     "TestProcessResult_PushFailPreservesArtifacts": 3.3,
+     "TestProcessResult_RegularFinalize_StagesToLedger": 3.3,
+     "TestProcessResult_UploadOnly_CommitsToGit": 3.2,
+     "TestGitCommitAndPush_UnmergedIndexIsErrLedgerUnresolved": 3.1,
+     "TestSessionFinalize_UploadOnlyStagesUnderRepoLock": 3.1,
+     "TestProcessResult_RegularFinalize_CachePreservedOnPushFail": 2.9,
+     "TestProcessResult_WithRealGitRepo": 2.6,
+     "TestProcessUploadOnly_WritesMetaWhenAbsent": 2.6,
+     "TestSessionFinalize_LFSFailurePreservesCacheUntilRetry": 2.4,
+     "TestProcessResult_UploadedSignalUsesPushedMetaNotWorktree": 2.1,
+     "TestProcessResult_RealGit": 1.9,
+     "TestProcessResult_RegularFinalizePreservesDifferentLedgerRecording": 1.8,
+     "TestGitCommitAndPush_CommitExcludesOtherSessionsWhenStaged": 1.7,
+     "TestTracePointerWriteFailureStillPublishesOrdinarySession": 1.6,
+     "TestProcessResult_UploadOnly_CachePreservedOnPushFail": 1.4,
+     "TestGitCommitAndPush_IgnoresOtherSessionsStagedFiles": 1.3,
+     "TestGitCommitAndPush_CommitsStagedBytesNotWorktree": 1.1,
+     "TestGitCommitAndPush_ReturnsPromptlyWhenContextCancelledMidPush": 1.1,
+     "TestNativeRecovery_ReachesFinalization": 1.1,
+     "TestProcessResult_UnmergedLedgerSkipsLFSUpload": 0.9,
+     "TestProduceDoctorTask_PreservesClaimedAndUnrelatedTasks": 0.8,
+     "TestNativeRecovery_BusyCaptureDefersWithoutLosingState": 0.7,
+     "TestProcessUploadOnly_FailureExitsReachTheRetryCap": 0.7,
+     "TestFinalizeIgnoresCoworkerGlobalGitignore": 0.6,
+     "TestProcessResult_UploadOnly_AlreadyCommitted_PrunesCache": 0.6,
+     "TestSessionWatcherManager_LiveTail_EntryCountLinear": 0.6,
+     "TestSessionFinalize_UploadOnlyMetaFailureCommitsNothing": 0.5
+    }
+   },
+   "github.com/sageox/ox/internal/daemon/hooks": {
+    "seconds": 9.0
+   },
+   "github.com/sageox/ox/internal/daemon/ipcfault": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/daemon/testutil": {
+    "seconds": 9.4
+   },
+   "github.com/sageox/ox/internal/dashboard": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/dashboard/app": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/dashboard/effects": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/dashboard/overlays": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/dashboard/overlays/help": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/dashboard/overlays/palette": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/dashboard/panes/nav": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/dashboard/state": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/decision": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/docs": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/doctor": {
+    "seconds": 1.3
+   },
+   "github.com/sageox/ox/internal/doctor/autofix": {
+    "seconds": 6.2
+   },
+   "github.com/sageox/ox/internal/doctor/checks": {
+    "seconds": 0.2
+   },
+   "github.com/sageox/ox/internal/doctorapi": {
+    "seconds": 0.3
+   },
+   "github.com/sageox/ox/internal/endpoint": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/envutil": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/ephemeral": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/errkind": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/filesmount": {
+    "seconds": 0.2
+   },
+   "github.com/sageox/ox/internal/fileutil": {
+    "seconds": 0.6
+   },
+   "github.com/sageox/ox/internal/flags": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/flowlane": {
+    "seconds": 0.6
+   },
+   "github.com/sageox/ox/internal/github": {
+    "seconds": 0.9
+   },
+   "github.com/sageox/ox/internal/githubmirror": {
+    "seconds": 12.4
+   },
+   "github.com/sageox/ox/internal/githubmirror/mirrortest": {
+    "seconds": 3.3
+   },
+   "github.com/sageox/ox/internal/gitserver": {
+    "seconds": 22.1,
+    "default_seconds": 0.0522,
+    "tests": {
+     "TestCloneRepo_CanceledCloneLeavesNothingBehind": 2.2,
+     "TestMigrateLedgerCredentials_StampsTheLedgerAuthor": 2.2,
+     "TestReadTransportNativeGitCloneFetchHistoryAndLazyObjects": 1.0,
+     "TestStampProjectAuthor_NeverTouchesAPersonsIdentity": 1.0,
+     "TestMigrateLedgerCredentials_HelperScopeByRemote": 0.9,
+     "TestStampProjectAuthor_Overrides": 0.8,
+     "TestCommitAndPushAgentsMD_WithRemote_PushFails": 0.7,
+     "TestInstallCredentialHelper_LoopbackHTTPPushNeedsNoPrompt": 0.5
+    }
+   },
+   "github.com/sageox/ox/internal/gitutil": {
+    "seconds": 99.5,
+    "default_seconds": 0.1405,
+    "tests": {
+     "TestPushWithRetry_CollapsesLargeBacklogAfterLosingRace": 6.5,
+     "TestCommittedPlanScanCannotTrustWorktreeOrFinalDiff": 3.0,
+     "TestCommitLedgerSnapshot_ContentStorage": 2.3,
+     "TestAutostashRecoveryMergesBookkeepingCounters": 2.2,
+     "TestPushWithRetry_RetriesFetchOnCannotLockRef": 2.0,
+     "TestCommitLedgerSnapshotPreserving_ExemptsOnlyCacheVerifiedPaths": 1.9,
+     "TestWedge_SequentiallyConflictingCommits": 1.7,
+     "TestPushWithRetry_RebaseTimeoutLeavesRepoClean": 1.4,
+     "TestResolveAutostashConflicts_PlanSaveFilesKeepTheLocalCopy": 1.4,
+     "TestAmendLedgerSnapshot_PreservesHistoryAndOtherStagedWork": 1.3,
+     "TestCommitLedgerSnapshotHolding_VerifierFailureAndNilHoldPointerUnitsOnly": 1.3,
+     "TestPushWithRetry_NonFastForwardTriggersRebase": 1.3,
+     "TestPushWithRetry_AutoResolveConflicts": 1.2,
+     "TestPushWithRetry_SmallBacklogIsNotCollapsed": 1.2,
+     "TestPushWithRetry_SuccessOnSecondAttempt": 1.2,
+     "TestResolveRebase_RefusesBranchMovedDuringContinue": 1.2,
+     "TestWedge_ManyConflictsConvergeInBoundedRounds": 1.2,
+     "TestPushWithRetry_ConflictAbortsAndNeedsPullCycle": 1.1,
+     "TestPushWithRetry_ForcePushedUpstreamDoesNotResurrectDroppedCommits": 1.1,
+     "TestPushWithRetry_NoUpstreamFallsBackToOriginBranch": 1.1,
+     "TestPushWithRetry_RebasesExplicitRefNotFetchHead": 1.1,
+     "TestWedge_PointerNeverLosesToHydratedContent": 1.1,
+     "TestAuditAndAbort_DeletedBranchIsNotRefused": 1.0,
+     "TestCommitLedgerSnapshotHolding_UnuploadedPointerSessionIsHeld": 1.0,
+     "TestFetchUpstream_CancelDuringLockWait": 1.0,
+     "TestPointerWinsStage_Classification": 1.0,
+     "TestPushWithRetry_RebasesOntoRenamedTrackingRef": 1.0,
+     "TestWedge_NonSessionConflictsStillRefuseAutoResolve": 1.0,
+     "TestWithRepoLock_OneDeadlineAcrossBothLocks": 1.0,
+     "TestCommitLedgerSnapshotHolding_GuardRefusedSessionIsHeldAlone": 0.9,
+     "TestPointerWins_HydratedNeverBeatsPointer": 0.9,
+     "TestPushWithRetry_CredentialNoiseWithDivergence": 0.9,
+     "TestAmendLedgerSnapshot_RefusalLeavesRepairsPending": 0.8,
+     "TestAuditAndAbort_RefusesWhenReanchorCannotBeWritten": 0.8,
+     "TestCommitLedgerSessionDeletion_ExemptsOnlyConfirmedSessions": 0.8,
+     "TestPushValidation_HoldsRepoLockThroughPush": 0.8,
+     "TestPushWithRetry_WedgeBreakerStopsRepeatRejectionsAndRepair": 0.8,
+     "TestRunRebaseStep_DisablesRenameDetection": 0.8,
+     "TestWedge_SessionsMetaConflict_SelfHeals": 0.8,
+     "TestAdvanceNonConflictRebaseStep_ReportsStepTimeout": 0.7,
+     "TestAuditAndAbort_UnmovedBranchStillRewinds": 0.7,
+     "TestPushValidation_DivergedRemotePreservesStagedDraft": 0.7,
+     "TestPushWithRetry_FetchFailureIsReportedWithoutRebase": 0.7,
+     "TestResolveRebase_RefusesBranchMovedDuringEmptyStepContinue": 0.7,
+     "TestWedge_StaleLockBlocksPushForever": 0.7,
+     "TestWedge_StaleRebaseDirBlocksEveryPull": 0.7,
+     "TestAmendLedgerSnapshot_PreservesConfirmedDeletion": 0.6,
+     "TestCommitLedgerSnapshot_RefusesInvalidBlob": 0.6,
+     "TestCommitLedgerSnapshot_StorageRegistrationUsesScopedTree": 0.6,
+     "TestPushWithRetry_WedgeBreakerProbesDoublesAndRecovers": 0.6,
+     "TestRecoverPullTimeoutInRebase": 0.6,
+     "TestResolveRebaseAcceptTheirs_SafePathResolves": 0.6,
+     "TestResolveRebaseAcceptTheirs_ThreeLevelNesting": 0.6,
+     "TestResolveRebase_RefusesRebaseWhoseBranchMoved": 0.6,
+     "TestValidateStagedLedgerCommit": 0.6,
+     "TestWedge_RebaseHaltsWithNothingToResolve": 0.6,
+     "TestWedge_ReplayedCommitBecomesEmpty": 0.6,
+     "TestAmendLedgerSnapshot_RequiresExistingScopedWork": 0.5,
+     "TestCommitLedgerSnapshot_UnbornBranch": 0.5,
+     "TestCommittedSessionScanRefusesWhatOnlyCurrentRulesCatch": 0.5,
+     "TestPlanSnapshotRejectsSecretInIndexDespiteCleanWorktree": 0.5,
+     "TestPushWithRetry_PrePushErrorDoesNotPreventPush": 0.5,
+     "TestPushWithRetry_WithoutOptInNeverSuspends": 0.5,
+     "TestResolveRebaseAcceptTheirs_DenyPrefixAllowsSiblingPath": 0.5,
+     "TestResolveRebaseAcceptTheirs_SurvivesCallerDeadline": 0.5,
+     "TestWedge_DivergenceDetectedAndConverges": 0.5
+    }
+   },
+   "github.com/sageox/ox/internal/glance": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/hooks": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/hooks/antigravity": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/hooks/claude": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/identity": {
+    "seconds": 2.0
+   },
+   "github.com/sageox/ox/internal/kb": {
+    "seconds": 3.9
+   },
+   "github.com/sageox/ox/internal/knowledgeflow": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/ledger": {
+    "seconds": 64.0,
+    "default_seconds": 0.0369,
+    "tests": {
+     "TestReadSyncLFSFailuresPreserveContentAndRecoverLocally": 3.8,
+     "TestReadSyncLFSConcurrencyFollowsTheServersBound": 3.0,
+     "TestReadSyncHistoryCheckCutShortIsInterrupted": 2.9,
+     "TestReadSyncLFSDownloadsObjectsConcurrentlyWithinTheBound": 2.4,
+     "TestReadSyncLFSPointerShapedObjectVerifiesByContent": 2.2,
+     "TestReadSyncGitProcessesDoNotGrowWithHydratedFiles": 2.0,
+     "TestReadSyncLFSRetryAfterIsBounded": 1.9,
+     "TestReadSyncColdHydrationFailureResumesTransferredObjects": 1.7,
+     "TestReadSyncRejectsReceiptCoverageMissingRequiredDirectories": 1.6,
+     "TestReadSyncFailedReceiptDropsWhatHydrationWalkedPast": 1.5,
+     "TestReadSyncColdFailureCountsAnObjectWhoseDirectorySyncFailed": 1.4,
+     "TestReadSyncLFSDeniedDownloadStopsTheBatchsOtherTransfers": 1.4,
+     "TestReadSyncLFSHydrationPublishesAfterVerification": 1.4,
+     "TestReadSyncLFSPersistentRefusalEndsWhenItsWindowCloses": 1.4,
+     "TestReadSyncShallowUpgradeAndEmptyContent": 1.4,
+     "TestReadSyncCanceledHydrationCanRetry": 1.2,
+     "TestReadSyncLFSFailedRefreshPreservesEarlierHydration": 1.2,
+     "TestReadSyncLFSSurplusBatchResponseNamesTheSurplusEntry": 1.2,
+     "TestReadSyncLFSUnusableBatchResponseIsNotRetried": 1.2,
+     "TestReadSyncRecoveryAndReaderLock": 1.2,
+     "TestReadSyncAdoptionCopyFailureKeepsThePathAndTheStage": 1.1,
+     "TestReadSyncLFSEmptyObjectMaterializesWithoutBatch": 1.1,
+     "TestRefreshSparseCheckout_GivesUpOnAFetchThatNeverEnds": 1.1,
+     "TestReadSyncAdoptionCanceledMidHydrationResumes": 1.0,
+     "TestReadSyncLFSBatchHydratesUniqueAndSharedObjects": 1.0,
+     "TestReadSyncNativeLifecycle": 1.0,
+     "TestReadSyncRejectsBrokenCommitHistory": 1.0,
+     "TestReadSyncChecksCoverageFromPreviousHourWithoutRenewingFreshness": 0.9,
+     "TestReadSyncColdStageHoldingAPointerShapedObjectResumes": 0.9,
+     "TestReadSyncColdStageSurvivesCanceledInspection": 0.9,
+     "TestReadSyncLocalHydrationEvidence": 0.9,
+     "TestReadSyncReceiptRecoveryRequiresIdentityAndValidTime": 0.9,
+     "TestReadSyncColdFailureAndIdentityIsolation": 0.8,
+     "TestReadSyncLFSColdFailureNeverPublishesCheckout": 0.8,
+     "TestReadSyncLFSRefusalsDoNotSpendTheObjectsAttempts": 0.8,
+     "TestReadSyncReceiptPublicationFailurePreservesEvidence": 0.8,
+     "TestReadSyncColdStageRefusesForeignDirectory": 0.7,
+     "TestReadSyncColdVerificationFailureKeepsTheHydrationCounts": 0.7,
+     "TestReadSyncPreservesIgnoredFiles": 0.7,
+     "TestReadSyncAdoptionRefusesAPathThatGainedContent": 0.6,
+     "TestReadSyncDehydrationStopsWhenItsTargetCannotBeListed": 0.6,
+     "TestReadSyncVerifiesLargePlainFilesAndRootContent": 0.6,
+     "TestReadSyncLFSEmptyObjectRequiresEmptyOID": 0.5
+    }
+   },
+   "github.com/sageox/ox/internal/ledger/automerge": {
+    "seconds": 6.9
+   },
+   "github.com/sageox/ox/internal/ledgersearch": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/lfs": {
+    "seconds": 34.5,
+    "default_seconds": 0.0397,
+    "tests": {
+     "TestReconcile_InRangeMetadataDisagreementIsReportedInSortedOrder": 3.3,
+     "TestLostPlanPage_WedgedLedgerPushesAgain": 2.7,
+     "TestPlanPage_StoreDropsTheBlobBeforeThePush_PushLandsWithThePage": 2.4,
+     "TestReconcile_RecoveryCacheFailuresAreAtomic": 1.6,
+     "TestValidateUnpushedTip_UsesOneCatFileProcess": 1.6,
+     "TestReconcile_UnrecoverableAnyCountStillUploadsRecoverable": 1.3,
+     "TestReconcile_LostPlanPageAndOwnRawArtifactAreBothRepaired": 1.2,
+     "TestReconcile_PreservesRecoverableSessionCache": 1.2,
+     "TestReconcile_PushRangeScope_IgnoresPointersTheRemoteAlreadyHas": 1.1,
+     "TestReconcile_SquashesMissingObjectReferencedOnlyByIntermediateCommit": 1.1,
+     "TestReconcile_LostPlanPageIsTombstonedInUnpushedHistory": 1.0,
+     "TestReconcile_LostPlanPageRepairFailsClosed": 0.9,
+     "TestReconcile_RefusesWhatItCannotRepairSafely": 0.9,
+     "TestReconcile_LostPlanPageRepairIgnoresAStagedArtifactItCannotUpload": 0.7,
+     "TestUploadBlob_SendsContentLengthAndRetriesOnceOnReset": 0.7,
+     "TestReconcile_ManyUnrecoverablePointersDoNotMutate": 0.6,
+     "TestReconcile_UploadsOwnCommittedPlainArtifactInsteadOfRefusing": 0.6,
+     "TestReconcile_CommittedDeletionsDoNotTripSacredGuard": 0.5
+    }
+   },
+   "github.com/sageox/ox/internal/lfs/pointer": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/livesession": {
+    "seconds": 18.3
+   },
+   "github.com/sageox/ox/internal/livesession/livesessiontest": {
+    "seconds": 0.9
+   },
+   "github.com/sageox/ox/internal/livesummary": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/llmprompt": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/logger": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/manifest": {
+    "seconds": 0.4
+   },
+   "github.com/sageox/ox/internal/mediapool": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/observability": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/oxactivity": {
+    "seconds": 5.4
+   },
+   "github.com/sageox/ox/internal/paths": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/perf": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/pet": {
+    "seconds": 88.2
+   },
+   "github.com/sageox/ox/internal/pet/importsheet": {
+    "seconds": 0.2
+   },
+   "github.com/sageox/ox/internal/pet/pettest": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/plan": {
+    "seconds": 35.4,
+    "default_seconds": 0.0342,
+    "tests": {
+     "TestReadReview_ToleratesACRLFCheckoutAtTheRecordLimit": 16.2,
+     "TestSaveGeneratedHTMLSecretGuard": 1.5,
+     "TestSave_RemapsOpenFeedbackOnUpdate": 1.3,
+     "TestExpertDetect_RoutesAroundTheResolvedAuthor": 0.6,
+     "TestRenderHTML_SingleScrollAtThreeOrFewer": 0.6,
+     "TestCopyCompanions_PublicationSizeLimit": 0.5,
+     "TestPointerizeHTML_RevisionReplacesTheOlderCopy": 0.5,
+     "TestRenderHTML_CarriesReviewState": 0.5
+    }
+   },
+   "github.com/sageox/ox/internal/planhero": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/planid": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/prheader": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/prime": {
+    "seconds": 0.3
+   },
+   "github.com/sageox/ox/internal/proc": {
+    "seconds": 0.9
+   },
+   "github.com/sageox/ox/internal/promptintent": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/recap": {
+    "seconds": 2.1
+   },
+   "github.com/sageox/ox/internal/redaction": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/repotools": {
+    "seconds": 1.6
+   },
+   "github.com/sageox/ox/internal/resilience": {
+    "seconds": 0.2
+   },
+   "github.com/sageox/ox/internal/runtime": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/sacred": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/sageoxignore": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/secretguard": {
+    "seconds": 48.9,
+    "default_seconds": 0.0328,
+    "tests": {
+     "TestValidateTraceAttributes": 43.2,
+     "TestDecodeGzipScanLimit": 3.2,
+     "TestDirectEnvBareAndPrefixedNames": 0.7
+    }
+   },
+   "github.com/sageox/ox/internal/secretguard/secretguardtest": {
+    "seconds": 0.2
+   },
+   "github.com/sageox/ox/internal/selfexec": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/session": {
+    "seconds": 100.4,
+    "default_seconds": 0.0308,
+    "tests": {
+     "TestCaptureConservesEveryTurnOverRandomSessions": 12.6,
+     "TestSessionRedactionArchitectureRawFileSinks": 9.3,
+     "TestStore_ListSessions_LargeCount": 8.5,
+     "TestCaptureReplayEveryWriteBoundary": 5.9,
+     "TestStore_ReadSession_LargeEntries": 3.8,
+     "TestConnectionString_LongLineStaysFast": 3.3,
+     "TestSessionWriter_MultipleEntries": 2.9,
+     "TestConnectionString_KeepsTextAfterURL": 2.8,
+     "TestConnectionString_EscapedSchemeSlashes": 2.1,
+     "TestRawCheckpointRollbackPreservesConcurrentAppenders": 2.0,
+     "TestAFailedReconcileBatchRetriesATieTurnOnce": 1.2,
+     "TestAReconcileMatchesTurnsAtTheCutoffTimeByContent": 1.2,
+     "TestSkippedCredentialCommandsStayBounded": 1.2,
+     "TestARebaseJournalIsRecoveredByEpochAndOffset": 1.1,
+     "TestMergeHistoryRespectsLiveWriter": 1.1,
+     "TestSessionRedactionArchitecture": 1.1,
+     "TestAReconcileMatchesToolCallsAndResultsByCallID": 1.0,
+     "TestSyntheticHelmSecretsMustNotPersist": 1.0,
+     "TestConnectionString_AtSignThenSpaceInPassword": 0.9,
+     "TestConnectionString_LaterQuotedSecretStaysRedacted": 0.8,
+     "TestSecretPatternKeywords_AreRequiredByTheirRegex": 0.8,
+     "TestCursorResumeEmptyExportRequiresAcknowledgedBoundary": 0.7,
+     "TestAReconcileMatchesTurnsAcrossTimePrecision": 0.6,
+     "TestFinalizeInactiveCursorCaptureKeepsActiveRecordingOpen": 0.6,
+     "TestLiveRecordingWritersWaitForAnInFlightCaptureCommit": 0.6,
+     "TestJournalRollbackCannotTakeAConcurrentFooter": 0.5,
+     "TestRawCheckpointPreservesPrefixAndRetriesRedactedBatch": 0.5,
+     "TestRedactor_ConcurrentSafe": 0.5,
+     "TestSealAppendRefusesToCommitABrokenBatch": 0.5
+    }
+   },
+   "github.com/sageox/ox/internal/session/adapters": {
+    "seconds": 40.7,
+    "default_seconds": 0.0142,
+    "tests": {
+     "TestCursorLocalArchiveAndDisposableInstall": 36.7,
+     "TestExternalCodexFindSessionTellsAbsenceFromAFailedLookup": 0.8,
+     "TestExternalAdapter_OneShotToleratesSlowPipeDrain": 0.5,
+     "TestExternalAdapter_TimeoutKillsDescendants": 0.5
+    }
+   },
+   "github.com/sageox/ox/internal/session/antigravitypaths": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/session/claudesource": {
+    "seconds": 3.5
+   },
+   "github.com/sageox/ox/internal/session/claudesource/claudesourcetest": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/session/codexpaths": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/session/consultscan": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/session/contexttrace": {
+    "seconds": 0.3
+   },
+   "github.com/sageox/ox/internal/session/contextuse": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/session/cursorpaths": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/session/nativeimport": {
+    "seconds": 1.8
+   },
+   "github.com/sageox/ox/internal/session/pipeline": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/sessionid": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/sessionstream": {
+    "seconds": 12.7
+   },
+   "github.com/sageox/ox/internal/sessionupload": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/signing": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/skillmanager": {
+    "seconds": 16.6
+   },
+   "github.com/sageox/ox/internal/sqliteerr": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/status": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/teamaccess": {
+    "seconds": 0.4
+   },
+   "github.com/sageox/ox/internal/teamconverge": {
+    "seconds": 2.8
+   },
+   "github.com/sageox/ox/internal/teamdocs": {
+    "seconds": 8.0
+   },
+   "github.com/sageox/ox/internal/teamrules": {
+    "seconds": 1.8
+   },
+   "github.com/sageox/ox/internal/teamskills": {
+    "seconds": 0.3
+   },
+   "github.com/sageox/ox/internal/telemetry": {
+    "seconds": 8.8
+   },
+   "github.com/sageox/ox/internal/testguard": {
+    "seconds": 2.8
+   },
+   "github.com/sageox/ox/internal/testutil/fakecli": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/testutil/gobuild": {
+    "seconds": 4.1
+   },
+   "github.com/sageox/ox/internal/testutil/httpisolate": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/theme": {
+    "seconds": 6.2
+   },
+   "github.com/sageox/ox/internal/tips": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/tokens": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/trace": {
+    "seconds": 0.7
+   },
+   "github.com/sageox/ox/internal/trace/materialize": {
+    "seconds": 8.2
+   },
+   "github.com/sageox/ox/internal/trace/receiver": {
+    "seconds": 3.8
+   },
+   "github.com/sageox/ox/internal/tui": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/twinapi": {
+    "seconds": 8.3
+   },
+   "github.com/sageox/ox/internal/ui": {
+    "seconds": 0.7
+   },
+   "github.com/sageox/ox/internal/uicatalog": {
+    "seconds": 0.2
+   },
+   "github.com/sageox/ox/internal/uicatalog/entries": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/uninstall": {
+    "seconds": 0.6
+   },
+   "github.com/sageox/ox/internal/updatenotice": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/upgrade": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/usage": {
+    "seconds": 0.2
+   },
+   "github.com/sageox/ox/internal/usagepane": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/useragent": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/internal/version": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/viz": {
+    "seconds": 0.5
+   },
+   "github.com/sageox/ox/internal/vtt": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/weblink": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/internal/whisper/store": {
+    "seconds": 17.9
+   },
+   "github.com/sageox/ox/pkg/adapterprotocol": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/pkg/adapterruntime": {
+    "seconds": 2.1
+   },
+   "github.com/sageox/ox/pkg/adaptertest": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/pkg/discussion": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/pkg/faultdaemon": {
+    "seconds": 1.5
+   },
+   "github.com/sageox/ox/pkg/ndjson": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/pkg/sessionpipeline": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/pkg/sessionsummary": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/pkg/summaryeval": {
+    "seconds": 0.1
+   },
+   "github.com/sageox/ox/pkg/tokenopt": {
+    "seconds": 1.8
+   },
+   "github.com/sageox/ox/pkg/tokenstrip": {
+    "seconds": 1.8
+   },
+   "github.com/sageox/ox/scripts/sign-manifest": {
+    "seconds": 0.0
+   },
+   "github.com/sageox/ox/tests/agents": {
+    "seconds": 0.1
+   }
+  }
+ }
+}

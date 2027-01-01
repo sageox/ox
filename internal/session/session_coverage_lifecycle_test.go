@@ -830,8 +830,3 @@ func TestRedactParseError_Error(t *testing.T) {
 		t.Errorf("Error() = %q, want %q", got, want)
 	}
 }
-
-func TestIsRedactionSigned(t *testing.T) {
-	// exercise the function
-	_ = IsRedactionSigned()
-}

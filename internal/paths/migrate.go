@@ -5,14 +5,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sync"
 
 	"github.com/sageox/ox/internal/endpoint"
-)
-
-var (
-	migrationOnce sync.Once
-	migrationErr  error
 )
 
 // LegacyPaths contains the old path locations for migration detection.
@@ -154,19 +148,6 @@ func Migrate() MigrationResult {
 	}
 
 	return result
-}
-
-// EnsureMigrated runs migration once if needed.
-// This is intended to be called early in application startup.
-// Returns any error from the migration attempt.
-func EnsureMigrated() error {
-	migrationOnce.Do(func() {
-		result := Migrate()
-		if len(result.Errors) > 0 {
-			migrationErr = result.Errors[0]
-		}
-	})
-	return migrationErr
 }
 
 // migrateDirectory copies contents from src to dst, then removes src.

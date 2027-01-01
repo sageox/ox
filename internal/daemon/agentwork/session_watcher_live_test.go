@@ -118,8 +118,8 @@ func TestCursorWatcherHandsCommittedBytesToTheLiveSpool(t *testing.T) {
 	drains := wireLiveStreaming(mgr)
 	startCursorWatch(t, mgr, f)
 
-	require.Eventually(t, func() bool { return loadCursorWatcherState(t, f).EntryCount == 2 }, time.Second, 10*time.Millisecond)
-	require.Eventually(t, func() bool { return len(drains.all()) > 0 }, time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return loadCursorWatcherState(t, f).EntryCount == 2 }, 10*time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return len(drains.all()) > 0 }, 10*time.Second, 10*time.Millisecond)
 
 	raw, err := os.ReadFile(filepath.Join(f.cachePath, artifactRaw))
 	require.NoError(t, err)

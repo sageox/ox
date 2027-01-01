@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	_ "github.com/sageox/ox/internal/testenv"
@@ -18,6 +19,17 @@ func localConfigGit(t *testing.T, root string, args ...string) {
 		"-c", "commit.gpgsign=false"}, args...)...)
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", output)
+}
+
+// trackLocalConfig puts path into the index under exactly that spelling. On a
+// case-insensitive filesystem `git add .SAGEOX/...` matches nothing once .sageox
+// exists, and the alias would silently stay untracked.
+func trackLocalConfig(t *testing.T, root, path string) {
+	t.Helper()
+	blob, err := exec.Command("git", "-C", root, "hash-object", "-w", "--", path).Output()
+	require.NoError(t, err)
+	localConfigGit(t, root, "update-index", "--add", "--cacheinfo",
+		"100644,"+strings.TrimSpace(string(blob))+","+filepath.ToSlash(path))
 }
 
 func localConfigRepo(t *testing.T) string {
@@ -75,7 +87,7 @@ func TestLoadLocalConfig_RejectsStagedDeletion(t *testing.T) {
 			path := filepath.Join(root, trackedPath)
 			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0755))
 			require.NoError(t, os.WriteFile(path, []byte("[ledger]\npath = '.'\n"), 0644))
-			localConfigGit(t, root, "add", "-f", "--", trackedPath)
+			trackLocalConfig(t, root, trackedPath)
 			localConfigGit(t, root, "commit", "-m", "tracked local config")
 			localConfigGit(t, root, "rm", "--cached", "--", trackedPath)
 			require.FileExists(t, path)
@@ -162,10 +174,10 @@ func TestLoadLocalConfig_RejectsTrackedCaseAlias(t *testing.T) {
 	require.NoError(t, SaveLocalConfig(root, &LocalConfig{}))
 	// On case-insensitive filesystems this is the same file LoadLocalConfig
 	// reads. Conservatively reject the alias on other filesystems as well.
-	alias := filepath.Join(root, ".SAGEOX", "config.LOCAL.toml")
-	require.NoError(t, os.MkdirAll(filepath.Dir(alias), 0755))
-	require.NoError(t, os.WriteFile(alias, []byte("[ledger]\npath = '.'\n"), 0644))
-	localConfigGit(t, root, "add", "-f", "--", alias)
+	alias := filepath.Join(".SAGEOX", "config.LOCAL.toml")
+	require.NoError(t, os.MkdirAll(filepath.Join(root, ".SAGEOX"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, alias), []byte("[ledger]\npath = '.'\n"), 0644))
+	trackLocalConfig(t, root, alias)
 	cfg, err := LoadLocalConfig(root)
 	require.ErrorContains(t, err, "refusing tracked local config")
 	require.Nil(t, cfg)

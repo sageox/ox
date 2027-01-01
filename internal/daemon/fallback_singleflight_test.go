@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/fileutil"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -489,7 +490,7 @@ func TestStartDaemonProcess(t *testing.T) {
 	marker := filepath.Join(dir, "marker")
 	script := filepath.Join(dir, "fake-daemon")
 	body := "#!/bin/sh\nprintf '%s' \"$" + supersedeEnvVar + "\" > " + marker + "\n"
-	require.NoError(t, os.WriteFile(script, []byte(body), 0700))
+	require.NoError(t, fakecli.WriteFile(script, []byte(body), 0700))
 
 	readMarker := func(t *testing.T) string {
 		t.Helper()
