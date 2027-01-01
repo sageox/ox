@@ -1335,7 +1335,7 @@ func (s *SyncScheduler) shouldSyncOrBypass(id string, forceSync bool) bool {
 				Type:     IssueTypeSyncBackoff,
 				Severity: SeverityWarning,
 				Repo:     id,
-				Summary:  "Sync suspended: the same local changes failed twice. Resolve the checkout, then run `ox sync --all-teams` (bare `ox sync` syncs only the ledger)",
+				Summary:  "Sync slowed to once every 6 hours: the same local changes failed twice. To retry now, resolve the checkout, then run `ox sync --all-teams` (bare `ox sync` syncs only the ledger)",
 			})
 		}
 		return false

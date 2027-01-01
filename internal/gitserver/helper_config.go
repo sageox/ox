@@ -113,8 +113,8 @@ func InstallCredentialHelper(repoPath string, cfg HelperConfig) error {
 	}
 	scope := "credential." + scheme + "://" + cfg.Host + ".helper"
 
-	// Read current value so we can skip the write if it already matches.
-	if current, err := readGitConfig(repoPath, scope); err == nil && current == cfg.Command {
+	// Skip the write if the values already match.
+	if out, err := exec.Command("git", "-C", repoPath, "config", "--local", "-z", "--get-all", scope).Output(); err == nil && string(out) == "\x00"+cfg.Command+"\x00" {
 		return nil
 	}
 
@@ -122,10 +122,16 @@ func InstallCredentialHelper(repoPath string, cfg HelperConfig) error {
 	// earlier ox version, or hand-edited by the user) gets reset to a
 	// single canonical value. Without --replace-all, git ERRORS if the key
 	// already has multiple values.
-	cmd := exec.Command("git", "-C", repoPath, "config",
-		"--replace-all", scope, cfg.Command)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("git config %s: %s: %w", scope, strings.TrimSpace(string(output)), err)
+	//
+	// The empty value comes first: it drops the helpers inherited from system and
+	// global config, as CredentialHelperArgs does for the clone. Git asks helpers
+	// in config order, so a stale login in the macOS keychain would otherwise
+	// answer before ox and every pull would fail with "not found" (#1121).
+	for _, args := range [][]string{{"--replace-all", scope, ""}, {"--add", scope, cfg.Command}} {
+		cmd := exec.Command("git", append([]string{"-C", repoPath, "config", "--local"}, args...)...)
+		if output, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("git config %s: %s: %w", scope, strings.TrimSpace(string(output)), err)
+		}
 	}
 	return nil
 }

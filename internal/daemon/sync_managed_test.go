@@ -292,6 +292,12 @@ func TestEscalateSessionConflictSeverity_SurvivesDaemonRestart(t *testing.T) {
 	const backdateAge = 30 * time.Hour
 	backdateCommitTimestamp(t, localDir, -backdateAge)
 
+	// An hours-old conflict is normally settled by setting the local version
+	// aside. Make that impossible, so the wedge lasts.
+	blocked := filepath.Join(localDir, filepath.FromSlash(gitutil.SetAsideDir))
+	require.NoError(t, os.MkdirAll(filepath.Dir(blocked), 0o755))
+	require.NoError(t, os.WriteFile(blocked, nil, 0o644))
+
 	s := newTestScheduler(t.TempDir())
 	result := s.pullManagedRepo(context.Background(), ManagedRepoPullOpts{
 		RepoPath: localDir,
@@ -502,8 +508,8 @@ func TestPullManagedRepo_CommittedTitleRepairNeverWedges(t *testing.T) {
 }
 
 // A successful pull can leave autostash conflicts without a rebase in progress.
-// Both the first pull and later cycles must recover agreeing metadata, while
-// preserving genuinely different values for manual resolution.
+// Both the first pull and later cycles must recover, and a value that differs
+// from the team's must be kept aside rather than stop the clone.
 func TestPullManagedRepo_AutostashConflicts(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short: real git pull and autostash")
@@ -527,7 +533,7 @@ func TestPullManagedRepo_AutostashConflicts(t *testing.T) {
 		name        string
 		preexisting bool
 		localTitle  string
-		wantError   bool
+		differs     bool
 		delayedPull bool
 	}{
 		{"new agreeing conflict", false, "Recovered", false, false},
@@ -574,7 +580,7 @@ func TestPullManagedRepo_AutostashConflicts(t *testing.T) {
 for arg in "$@"; do
   if [ "$arg" = pull ]; then
     "$OX_TEST_REAL_GIT" "$@" || exit $?
-    sleep 0.6
+    sleep 3.2
     exit 0
   fi
 done
@@ -582,7 +588,8 @@ exec "$OX_TEST_REAL_GIT" "$@"
 `), 0o755))
 				t.Setenv("PATH", bin+string(os.PathListSeparator)+path)
 				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, 350*time.Millisecond)
+				// room for the git commands before the pull on a loaded machine
+				ctx, cancel = context.WithTimeout(ctx, 3*time.Second)
 				defer cancel()
 			}
 			result := s.pullManagedRepo(ctx, opts)
@@ -599,30 +606,26 @@ exec "$OX_TEST_REAL_GIT" "$@"
 			assert.False(t, gitutil.IsRebaseInProgress(local))
 			conflicts, err := runGitOut(t, local, "ls-files", "--unmerged")
 			require.NoError(t, err)
-			if tc.wantError {
-				require.Error(t, result.Err)
-				require.NotNil(t, result.Issue)
-				assert.Equal(t, IssueTypeMergeConflict, result.Issue.Type)
-				assert.NotEmpty(t, conflicts)
-			} else {
-				require.NoError(t, result.Err)
-				require.Nil(t, result.Issue)
-				assert.True(t, result.AutoResolved)
-				assert.Empty(t, conflicts)
-				meta, err := os.ReadFile(filepath.Join(local, rel))
-				require.NoError(t, err)
-				assert.JSONEq(t, localMeta, string(meta))
-				// Recovery must allow a later remote update to arrive too.
-				require.NoError(t, os.WriteFile(filepath.Join(writer, "next.txt"), []byte("next pull"), 0o644))
-				gitInDir(t, writer, "add", "next.txt")
-				gitInDir(t, writer, "commit", "-m", "next remote update")
-				gitInDir(t, writer, "push", "origin", "main")
-				old := time.Now().Add(-time.Hour)
-				require.NoError(t, os.Chtimes(filepath.Join(local, ".git/FETCH_HEAD"), old, old))
-				result = newTestScheduler(t.TempDir()).pullManagedRepo(context.Background(), opts)
-				require.NoError(t, result.Err)
-				assert.FileExists(t, filepath.Join(local, "next.txt"))
-			}
+			require.NoError(t, result.Err)
+			require.Nil(t, result.Issue)
+			assert.True(t, result.AutoResolved)
+			assert.Empty(t, conflicts)
+			kept, err := gitutil.ListSetAside(local)
+			require.NoError(t, err)
+			assert.Equal(t, tc.differs, len(kept) == 1, "kept aside: %v", kept)
+			meta, err := os.ReadFile(filepath.Join(local, rel))
+			require.NoError(t, err)
+			assert.JSONEq(t, strings.Replace(localMeta, tc.localTitle, "Recovered", 1), string(meta))
+			// Recovery must allow a later remote update to arrive too.
+			require.NoError(t, os.WriteFile(filepath.Join(writer, "next.txt"), []byte("next pull"), 0o644))
+			gitInDir(t, writer, "add", "next.txt")
+			gitInDir(t, writer, "commit", "-m", "next remote update")
+			gitInDir(t, writer, "push", "origin", "main")
+			old := time.Now().Add(-time.Hour)
+			require.NoError(t, os.Chtimes(filepath.Join(local, ".git/FETCH_HEAD"), old, old))
+			result = newTestScheduler(t.TempDir()).pullManagedRepo(context.Background(), opts)
+			require.NoError(t, result.Err)
+			assert.FileExists(t, filepath.Join(local, "next.txt"))
 			stash, err := runGitOut(t, local, "stash", "list")
 			require.NoError(t, err)
 			assert.Contains(t, stash, "autostash", "retain the original local changes")

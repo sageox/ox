@@ -200,7 +200,7 @@ func readLedgerSessionViaCache(projectRoot, ledgerPath, sessionName string) (*se
 	if staleOID, err := staleCachedRaw(ledgerPath, sessionName, rawPath); err != nil {
 		return nil, err
 	} else if staleOID != "" {
-		aside := rawPath + ".stale-" + staleOID[:12]
+		aside := session.StaleRawName(rawPath, staleOID)
 		if err := os.Rename(rawPath, aside); err != nil {
 			return nil, fmt.Errorf("move stale cached %s aside: %w", ledgerFileRaw, err)
 		}

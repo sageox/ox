@@ -317,6 +317,15 @@ func PushWithRetry(ctx context.Context, repoPath string, opts PushOpts) error {
 		return fmt.Errorf("%w: skipping push until %s", ErrPushWedged, until.Format(time.RFC3339))
 	}
 
+	// pre-flight: a clone left broken by a crash fails every push the same way,
+	// and the CLI may be the only thing running (no daemon)
+	if err := WithRepoLock(ctx, repoPath, func() error {
+		_, err := RepairClone(ctx, repoPath, log)
+		return err
+	}); err != nil {
+		log.Warn("clone repair before push failed", "repo", repoPath, "error", err)
+	}
+
 	// pre-flight: check for lock files and broken rebase state
 	if err := IsSafeForGitOps(repoPath); err != nil {
 		return fmt.Errorf("repo blocked: %w", err)
@@ -471,7 +480,14 @@ func PushWithRetry(ctx context.Context, repoPath string, opts PushOpts) error {
 					pullCancel()
 					return fmt.Errorf("git fetch failed during retry: %s: %w", fetchOut, fetchErr)
 				}
+				restoreUntracked, setAsideErr := SetAsideUntrackedInTheWay(pullCtx, repoPath, target, log)
+				if setAsideErr != nil {
+					log.Warn("could not check for untracked files in the way", "repo", repoPath, "error", setAsideErr)
+				}
+				putBackAutostash := WatchAutostash(pullCtx, repoPath, log)
 				pullOut, pullErr := RunGit(pullCtx, repoPath, append(RenameDetectionFlags(pullCtx), "rebase", "--autostash", "--fork-point", "--quiet", target)...)
+				putBackAutostash()
+				restoreUntracked()
 				timedOut := PullTimedOut(pullCtx, pullErr)
 				pullCancel()
 				if timedOut {

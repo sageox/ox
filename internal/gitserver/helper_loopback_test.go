@@ -50,6 +50,32 @@ func TestInstallCredentialHelper_Scope(t *testing.T) {
 	}
 }
 
+// Failure prevented (#1121): a stale login in an inherited helper, such as the
+// macOS keychain, answers before ox's, and every pull of the clone fails.
+func TestInstallCredentialHelper_OutranksInheritedHelpers(t *testing.T) {
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	require.NoError(t, os.WriteFile(global, []byte("[credential]\n\thelper = \"!f() { echo username=stale; echo password=stale; }; f\"\n"), 0o600))
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	t.Setenv("GIT_TERMINAL_PROMPT", "0")
+	dir := t.TempDir()
+	require.NoError(t, exec.Command("git", "-C", dir, "init", "-q").Run())
+	// an entry from an older ox, without the reset
+	require.NoError(t, exec.Command("git", "-C", dir, "config", "credential.https://git.sageox.ai.helper", "!old").Run())
+
+	cfg := HelperConfig{Host: "git.sageox.ai", Command: "!f() { echo username=ox; echo password=ox; }; f"}
+	for range 2 { // the second call must not stack entries
+		require.NoError(t, InstallCredentialHelper(dir, cfg))
+	}
+	cmd := exec.Command("git", "-C", dir, "credential", "fill")
+	cmd.Stdin = strings.NewReader("protocol=https\nhost=git.sageox.ai\n\n")
+	out, err := cmd.Output()
+	require.NoError(t, err)
+	assert.Contains(t, string(out), "username=ox\n")
+	all, err := exec.Command("git", "-C", dir, "config", "--get-all", "credential.https://git.sageox.ai.helper").Output()
+	require.NoError(t, err)
+	assert.Equal(t, "\n"+cfg.Command+"\n", string(all))
+}
+
 // Failure prevented: ledger sync migration skips loopback http remotes, or
 // starts installing a helper for non-loopback http (credential leak risk).
 func TestMigrateLedgerCredentials_HelperScopeByRemote(t *testing.T) {

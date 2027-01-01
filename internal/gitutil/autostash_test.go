@@ -80,8 +80,11 @@ func TestResolveAutostashConflicts_LeftoverThatConflictsIsKeptInStashList(t *tes
 	addCommit(t, repo, "notes.txt", "v1\n", "notes")
 	sha := strandConflictingAutostash(t, repo, "notes.txt", "mine\n", "theirs\n")
 
-	_, err := ResolveAutostashConflicts(context.Background(), repo, nil, nil)
-	require.ErrorContains(t, err, "requires manual resolution")
+	resolved, err := ResolveAutostashConflicts(context.Background(), repo, nil, nil)
+	require.NoError(t, err)
+	assert.True(t, resolved)
+	assert.Equal(t, "theirs\n", string(mustRead(t, filepath.Join(repo, "notes.txt"))))
+	assert.Equal(t, "mine\n", setAsideCopy(t, repo, "notes.txt"))
 	_, refErr := RunGit(context.Background(), repo, "rev-parse", "-q", "--verify", "MERGE_AUTOSTASH")
 	assert.Error(t, refErr, "the stale ref is gone")
 	assert.Contains(t, gitOut(t, repo, "stash", "list", "--format=%H"), sha, "the change is kept in the stash list")

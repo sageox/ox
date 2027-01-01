@@ -354,12 +354,12 @@ func TestRegenerateSession_FailedUploadFailsAndLeavesLedgerClean(t *testing.T) {
 // the refusal followed every later Ledger commit.
 func TestRegenerateSession_RefusedCommitUnstagesItsFiles(t *testing.T) {
 	f := newRegenerateLedgerFixture(t)
-	name, other := recentSessionName("OxRgnD"), recentSessionName("OxRgnE")
+	name := recentSessionName("OxRgnD")
 	f.publishSession(t, name, "Trace the cache miss")
-	f.publishSession(t, other, "Tune the indexer")
-	// another command left plain content staged over a pointer
-	poisoned := filepath.Join("sessions", other, ledgerFileSessionMD)
-	require.NoError(t, os.WriteFile(filepath.Join(f.ledgerPath, poisoned), []byte("# plain content\n"), 0o644))
+	// another command left a file of this same session staged with a conflict in
+	// it; another session's would be left behind and not refuse this commit
+	poisoned := filepath.Join("sessions", name, "session.html")
+	require.NoError(t, os.WriteFile(filepath.Join(f.ledgerPath, poisoned), []byte("<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n"), 0o644))
 	runGit(t, f.ledgerPath, "add", poisoned)
 	// a pending change at a path this command stages too
 	pending := filepath.Join("sessions", ".gitignore")
@@ -372,7 +372,7 @@ func TestRegenerateSession_RefusedCommitUnstagesItsFiles(t *testing.T) {
 	silenceStdout(t, func() { err = regenerateSingleSessionArtifacts(store, f.projectRoot, name) })
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "must contain an LFS pointer")
+	assert.Contains(t, err.Error(), "unresolved conflict")
 	assert.ElementsMatch(t, []string{filepath.ToSlash(pending), filepath.ToSlash(poisoned)}, f.staged(t),
 		"only what was staged before the command may remain staged")
 	assert.Contains(t, runGit(t, f.ledgerPath, "show", ":"+filepath.ToSlash(pending)), "# pending",

@@ -1421,6 +1421,7 @@ var ledgerGitHealthOrder = []string{
 	// instead of pulling on top of the wedge.
 	CheckSlugLedgerStuckOperation,
 	CheckSlugLedgerStrandedAutostash,
+	CheckSlugSetAsideFiles,
 	CheckSlugLedgerCleanWorkdir,
 	// before branch-status: a plan page pointer the store lost makes that push
 	// fail, so the repair (which rewrites only unpushed commits) runs first

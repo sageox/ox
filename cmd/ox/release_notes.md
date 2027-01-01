@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ox attest publish` accepts a report that quotes a URL ending in an empty parameter** — before, a test step such as `the email should contain "/signup?recovery_token="` was read as a credential and blocked the whole run. A value in the URL is still refused, and so is a URL followed by code or by something that looks like a token.
 - **Amp recording fixes reach you after an upgrade** — `ox upgrade` left the old Amp plugin in place and nothing said so. `ox doctor` now reports it, and `ox doctor --fix` updates it; restart Amp afterward. If you edited the plugin, ox no longer overwrites it.
 - **`ox doctor --fix-slug` repairs AI coworker setup by its short name** — before, `--fix-slug codex:hooks-missing` ran no repair because ox expected `codex:codex:hooks-missing`. `ox doctor --json` now prints the short name, and the old one still works.
+- **Your Ledger, Team Context and Knowledge Bubbles no longer get stuck in git** — after a conflict, a crash or a full disk, ox repairs the clone on its next sync and uploads what was waiting. If your change and a teammate's cannot be merged, the team's version is used and `ox doctor` shows where yours is kept.
+- **Murmurs and session files no longer disappear during a sync** — another git command at the wrong moment could move unsent files into git's stash while the sync reported success. ox now puts them back.
+- **Text you redacted from a session stays out of your Ledger** — ox could publish the original copy from your machine over the redacted one. If you redacted a session before this release, open it on sageox.ai and check.
+- **One broken session no longer stops the others from uploading** — a file ox refuses to publish now holds back only its own session.
+- **An old saved login no longer breaks sync** — on a Mac, git asked the keychain before ox, so an expired login made every sync fail with "not found".
+- **Sync that paused after repeated failures starts again by itself** — it now retries every 6 hours instead of waiting for you to run a sync.
 
 ### Changed
 

@@ -351,8 +351,10 @@ func checkSyncStatus(path string, status *Status) {
 		cancel()
 	}
 
-	// check ahead/behind
-	outputStr, err := gitutil.RunGit(context.Background(), path, "status", "--porcelain", "-b")
+	// check ahead/behind. --no-optional-locks: a plain status takes index.lock to
+	// save its refresh, and a daemon pull that meets that lock loses the local
+	// changes it was about to re-apply to the stash
+	outputStr, err := gitutil.RunGit(context.Background(), path, "--no-optional-locks", "status", "--porcelain", "-b")
 	if err != nil {
 		status.SyncStatus = "unknown"
 		return

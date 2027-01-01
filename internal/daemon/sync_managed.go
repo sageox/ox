@@ -305,6 +305,12 @@ func (s *SyncScheduler) pullManagedRepo(ctx context.Context, opts ManagedRepoPul
 			return nil
 		}
 
+		// First, because every step below needs a readable index and live refs.
+		if _, err := gitutil.RepairClone(ctx, path, logger); err != nil {
+			// not fatal: the steps below report what is still wrong, by type
+			logger.Warn("clone repair failed, retrying next cycle", "repo", repoName, "path", path, "error", err)
+		}
+
 		// Protect existing clones before recovery can check files out, and even
 		// when remote/FETCH_HEAD dedup would otherwise skip this cycle.
 		if opts.NoSymlinks {
@@ -1007,11 +1013,18 @@ func (s *SyncScheduler) fetchAndPullLocked(ctx context.Context, opts ManagedRepo
 			return ManagedRepoPullResult{FetchHeadTime: fetchHeadTime, Diverged: diverged, Skipped: true, SkipReason: skipReasonRebaseInProgress}
 		}
 
+		restoreUntracked, setAsideErr := gitutil.SetAsideUntrackedInTheWay(ctx, path, "@{u}", logger)
+		if setAsideErr != nil {
+			// the pull itself reports whether anything is really in the way
+			logger.Warn("could not check for untracked files in the way", "repo", repoName, "error", setAsideErr)
+		}
+
 		// --- Pull ---
 		_, pullSpan := perf.Start(ctx, "git_pull_rebase")
 		pullArgs := append([]string{"-C", path}, gitHTTPTimeoutFlags()...)
 		pullArgs = append(pullArgs, gitutil.RenameDetectionFlags(ctx)...)
 		pullArgs = append(pullArgs, "pull", "--rebase", "--autostash", "--quiet")
+		putBackAutostash := gitutil.WatchAutostash(ctx, path, logger)
 		ahead = gitutil.CommitsAhead(ctx, path)
 		budget := pullBackoff.Budget(path, ahead)
 		pullCtx, pullCancel := gitutil.PullContextWithBudget(ctx, budget, s.ctx)
@@ -1028,6 +1041,8 @@ func (s *SyncScheduler) fetchAndPullLocked(ctx context.Context, opts ManagedRepo
 			perf.RecordError(pullSpan, pullErr)
 		}
 		pullSpan.End()
+		putBackAutostash()
+		restoreUntracked()
 
 		if pullErr == nil {
 			break
@@ -1146,6 +1161,19 @@ func (s *SyncScheduler) fetchAndPullLocked(ctx context.Context, opts ManagedRepo
 				}
 			}
 
+			// Tier 4: everything above refused, and has for a while. Keep the
+			// local version aside and let the clone sync, rather than abort into
+			// the identical conflict on every later pull.
+			if age, ok := oldestReplayedCommitAge(ctx, path); ok && age >= settleConflictAfter {
+				settleErr := gitutil.ResolveRebaseSettingAside(ctx, path, autoPaths, denyPaths)
+				if settleErr == nil {
+					logger.Warn("settled a conflict that kept blocking sync", "repo", repoName, "strategy", "set-aside", "oldest_commit_age", age.Round(time.Minute))
+					result.AutoResolved = true
+					return result
+				}
+				logger.Warn("settling the conflict failed", "repo", repoName, "error", settleErr)
+			}
+
 			// capture conflicted paths before AuditAndAbort discards rebase
 			// state — a sessions/*/meta.json conflict gets its own issue
 			// type (IssueTypeSessionConflictWedge) instead of the generic
@@ -1229,6 +1257,32 @@ func (s *SyncScheduler) fetchAndPullLocked(ctx context.Context, opts ManagedRepo
 		result.Err = fmt.Errorf("%s: %w", errMsg, err)
 		return result
 	}
+}
+
+// settleConflictAfter is how long a committed local change may keep conflicting
+// before the pull settles it. Long enough for whoever just made the commit to
+// notice and fix it, short enough that a day's sessions do not pile up behind it.
+const settleConflictAfter = time.Hour
+
+// oldestReplayedCommitAge is oldestUnpushedCommitAge while a rebase is stopped:
+// HEAD is then detached on upstream, so the local commits hang off the rebase's
+// starting point.
+func oldestReplayedCommitAge(ctx context.Context, path string) (time.Duration, bool) {
+	orig := gitutil.RebaseOrigHead(path)
+	if orig == "" {
+		return 0, false
+	}
+	out, err := gitutil.RunGit(ctx, path, "log", "HEAD.."+orig, "--format=%ct")
+	stamps := strings.Fields(out)
+	if err != nil || len(stamps) == 0 {
+		return 0, false
+	}
+	// newest first; the last line is the oldest commit
+	oldest, err := strconv.ParseInt(stamps[len(stamps)-1], 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return time.Since(time.Unix(oldest, 0)), true
 }
 
 // abortMovedRebase clears a pull's rebase after another writer moved the

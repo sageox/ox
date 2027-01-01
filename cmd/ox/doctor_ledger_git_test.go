@@ -615,13 +615,13 @@ func TestFixLedgerBranchBehind_AutostashConflicts(t *testing.T) {
 		localTitle       string
 		rebaseConflict   bool
 		existingConflict bool
-		wantPassed       bool
+		differs          bool
 	}{
-		{name: "agreeing metadata", localTitle: "Ready", wantPassed: true},
-		{name: "after resolving rebase", localTitle: "Ready", rebaseConflict: true, wantPassed: true},
-		{name: "differing metadata", localTitle: "Local"},
-		{name: "existing agreeing metadata", localTitle: "Ready", existingConflict: true, wantPassed: true},
-		{name: "existing differing metadata", localTitle: "Local", existingConflict: true},
+		{name: "agreeing metadata", localTitle: "Ready"},
+		{name: "after resolving rebase", localTitle: "Ready", rebaseConflict: true},
+		{name: "differing metadata", localTitle: "Local", differs: true},
+		{name: "existing agreeing metadata", localTitle: "Ready", existingConflict: true},
+		{name: "existing differing metadata", localTitle: "Local", differs: true, existingConflict: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bare, writer := createBareAndClone(t)
@@ -649,22 +649,15 @@ func TestFixLedgerBranchBehind_AutostashConflicts(t *testing.T) {
 			localMeta := `{"keep":"yes","title":"` + tc.localTitle + `","summary_attempts":0,"local_only":true}` + "\n"
 			mergedMeta := `{"keep":"yes","title":"` + tc.localTitle + `","summary_attempts":0,"local_only":true,"remote_only":true}`
 			require.NoError(t, os.WriteFile(filepath.Join(repo, rel), []byte(localMeta), 0o644))
-			var conflictsBefore, headBefore, stashBefore string
-			var worktreeBefore, indexBefore []byte
+			if tc.differs { // the team's title stands, and the local version is kept aside
+				mergedMeta = strings.Replace(mergedMeta, `"Local"`, `"Ready"`, 1)
+			}
 			if tc.existingConflict {
 				// A prior successful pull left an autostash conflict. New
 				// upstream work must not route it through the rebase resolver.
 				runGit(t, repo, "pull", "--rebase", "--autostash")
-				conflictsBefore = runGit(t, repo, "ls-files", "--unmerged")
-				require.NotEmpty(t, conflictsBefore)
+				require.NotEmpty(t, runGit(t, repo, "ls-files", "--unmerged"))
 				require.False(t, gitutil.IsRebaseInProgress(repo))
-				var err error
-				worktreeBefore, err = os.ReadFile(filepath.Join(repo, rel))
-				require.NoError(t, err)
-				indexBefore, err = os.ReadFile(filepath.Join(repo, ".git/index"))
-				require.NoError(t, err)
-				headBefore = runGit(t, repo, "rev-parse", "HEAD")
-				stashBefore = runGit(t, repo, "stash", "list")
 				require.NoError(t, os.WriteFile(filepath.Join(writer, "remote.txt"), []byte("next remote change"), 0o644))
 				runGit(t, writer, "add", "remote.txt")
 				runGit(t, writer, "commit", "--no-verify", "-m", "advance remote")
@@ -672,41 +665,25 @@ func TestFixLedgerBranchBehind_AutostashConflicts(t *testing.T) {
 			}
 			remoteBefore := runGit(t, writer, "rev-parse", "HEAD")
 			result := fixLedgerBranchBehind(repo, 1)
-			assert.Equal(t, tc.wantPassed, result.passed, result.detail)
+			assert.True(t, result.passed, result.detail)
 			assert.False(t, gitutil.IsRebaseInProgress(repo))
 			if tc.rebaseConflict {
 				assert.Equal(t, "1", runGit(t, repo, "rev-list", "--count", "@{upstream}..HEAD"), "only the existing local commit may be rebased")
 			} else {
-				wantHead := remoteBefore
-				if tc.existingConflict && !tc.wantPassed {
-					wantHead = headBefore
-				}
-				assert.Equal(t, wantHead, runGit(t, repo, "rev-parse", "HEAD"), "recovery must not create a commit or pull past a disagreement")
+				assert.Equal(t, remoteBefore, runGit(t, repo, "rev-parse", "HEAD"), "recovery must not create a commit ")
 			}
 			assert.JSONEq(t, remoteMeta, runGit(t, repo, "show", "HEAD:"+rel), "dirty metadata must stay uncommitted")
 			assert.Equal(t, remoteBefore, runGit(t, bare, "rev-parse", "HEAD"), "doctor pull must not push")
 			assert.NotEmpty(t, runGit(t, repo, "stash", "list"), "retain the original dirty metadata")
 			assert.JSONEq(t, localMeta, runGit(t, repo, "show", "stash@{0}:"+rel))
 			conflicts := runGit(t, repo, "ls-files", "--unmerged")
-			if tc.wantPassed {
-				assert.Empty(t, conflicts)
-				data, err := os.ReadFile(filepath.Join(repo, rel))
-				require.NoError(t, err)
-				assert.JSONEq(t, mergedMeta, string(data))
-			} else {
-				assert.NotEmpty(t, conflicts)
-				assert.Contains(t, result.detail, "title differs")
-				if tc.existingConflict {
-					assert.Equal(t, conflictsBefore, conflicts, "preserve all conflict stages")
-					data, err := os.ReadFile(filepath.Join(repo, rel))
-					require.NoError(t, err)
-					assert.Equal(t, worktreeBefore, data, "leave disagreements untouched")
-					index, err := os.ReadFile(filepath.Join(repo, ".git/index"))
-					require.NoError(t, err)
-					assert.Equal(t, indexBefore, index, "leave the index untouched")
-					assert.Equal(t, stashBefore, runGit(t, repo, "stash", "list"))
-				}
-			}
+			assert.Empty(t, conflicts)
+			data, err := os.ReadFile(filepath.Join(repo, rel))
+			require.NoError(t, err)
+			assert.JSONEq(t, mergedMeta, string(data))
+			kept, err := gitutil.ListSetAside(repo)
+			require.NoError(t, err)
+			assert.Equal(t, tc.differs, len(kept) == 1, "kept aside: %v", kept)
 		})
 	}
 }

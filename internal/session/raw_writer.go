@@ -859,6 +859,21 @@ func IsRawAppendJournal(name string) bool {
 	return strings.HasSuffix(name, rawAppendJournalSuffix)
 }
 
+// staleRawInfix marks a raw.jsonl copy set aside because meta.json no longer
+// names its bytes, usually because a redaction replaced them.
+const staleRawInfix = ".stale-"
+
+// StaleRawName is the name a raw.jsonl with the given OID is set aside under.
+func StaleRawName(rawName, oid string) string {
+	return rawName + staleRawInfix + oid[:12]
+}
+
+// IsStaleRaw reports whether a file name is a set-aside raw.jsonl. It can hold
+// what a redaction removed, so it never travels into the Ledger.
+func IsStaleRaw(name string) bool {
+	return strings.HasPrefix(name, rawFilename+staleRawInfix)
+}
+
 type rawAppendCheckpoint struct {
 	RawSize   int64  `json:"raw_size"`
 	FinalSize *int64 `json:"final_size,omitempty"`

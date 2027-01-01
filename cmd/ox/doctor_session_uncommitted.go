@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/sageox/ox/internal/config"
-	"github.com/sageox/ox/internal/gitserver"
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/ledger"
 )
@@ -74,8 +73,9 @@ func checkSessionUncommitted(fix bool) checkResult {
 func fixSessionUncommitted(ledgerPath string, count int) checkResult {
 	const name = "uncommitted session files"
 
-	// ensure .gitignore is in place before any commit to prevent cache file leakage
-	gitserver.EnsureGitignoreBeforeCommit(ledgerPath)
+	// No EnsureGitignoreBeforeCommit: the commit below takes only sessions/, so
+	// the root .gitignore the guard stages would stay staged, and then every
+	// daemon sparse-checkout refresh fails (#1369).
 
 	// stage per file through the pointer guard: hydrated artifacts must not be committed as raw content (#1174)
 	// hold and refusal markers are checked inside the lock during staging and again right before commit (#1864)

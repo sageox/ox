@@ -673,8 +673,7 @@ func TestCommitAndPushLedger_EmptySessionDir(t *testing.T) {
 
 	err := commitAndPushLedger(clonePath, sessionName)
 	require.Error(t, err, "should error when session dir exists but has no files to commit")
-	assert.Contains(t, err.Error(), "git add failed",
-		"error should indicate files were missing for git add")
+	assert.ErrorIs(t, err, errSessionFilesMoved, "the caller must learn the files are gone, so it can write them again")
 }
 
 // A push that never got the Ledger lock says so, instead of reading as a slow

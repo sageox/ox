@@ -536,7 +536,7 @@ func TestDoTeamSync_PostPullFailureStillSuspends(t *testing.T) {
 	var suspended bool
 	for attempt := 1; attempt <= 6 && !suspended; attempt++ {
 		// Each cycle starts from a readable index — the shim's counter is what
-		// makes the FIRST read of a cycle succeed and every later one fail, and
+		// makes the reads BEFORE the pull (clone repair, conflict check) succeed and every later one fail, and
 		// it has to be per-cycle to model that. Left cumulative, cycle 2's
 		// PRE-pull read would fail and the pull would never run.
 		require.NoError(t, os.WriteFile(probeCounter, []byte("0"), 0o600))
@@ -601,7 +601,7 @@ for arg in "$@"; do
       n=$(cat %[1]q 2>/dev/null || echo 0)
       n=$((n + 1))
       printf '%%s' "$n" > %[1]q
-      if [ "$n" -gt 1 ]; then
+      if [ "$n" -gt 2 ]; then
         echo "fatal: unable to read the index: Resource temporarily unavailable" >&2
         exit 128
       fi

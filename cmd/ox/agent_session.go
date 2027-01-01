@@ -1742,7 +1742,7 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 				fmt.Fprintln(os.Stderr, "To upload sessions, request team membership from an admin.")
 				// don't set doctor marker, session saved locally
 			} else {
-				// LFS upload failed - set marker so doctor can retry
+				// upload, commit or push failed - set marker so doctor can retry
 				_ = doctor.SetNeedsDoctorAgent(projectRoot)
 				errMsg := uploadErr.Error()
 				if pipeline.IsAuthRelatedError(errMsg) {
@@ -1750,7 +1750,7 @@ func processAgentSession(projectRoot string, state *session.RecordingState) (*ag
 					result.UploadWarning = "Session saved locally. " + auth.ReauthenticationRemedy(endpoint.GetForProject(projectRoot)) + " Then run 'ox doctor' to retry upload."
 					fmt.Fprintf(os.Stderr, "  %s\n", result.UploadWarning)
 				} else {
-					fmt.Fprintf(os.Stderr, "warning: LFS upload failed (session saved locally): %v\n", uploadErr)
+					fmt.Fprintf(os.Stderr, "warning: session upload failed (session saved locally): %v\n", uploadErr)
 					fmt.Fprintf(os.Stderr, "  troubleshoot: ox status, ox doctor, ox daemon logs\n")
 					result.UploadWarning = "Session saved locally but ledger upload failed. Run 'ox doctor' to retry."
 				}
@@ -1994,7 +1994,9 @@ func uploadSessionToLedgerWithEffects(projectRoot string, result *agentSessionRe
 	}
 
 	// commit the pointers, meta.json, and .gitignore together and push
-	if err := effects.commitInitial(ledgerPath, sessionName); err != nil {
+	if err := commitUploadedSession(sessionDir, "", meta, func() error {
+		return effects.commitInitial(ledgerPath, sessionName)
+	}); err != nil {
 		// set marker - session saved locally but not synced to remote
 		_ = doctor.SetNeedsDoctorAgent(projectRoot)
 		return fmt.Errorf("commit and push: %w", err)

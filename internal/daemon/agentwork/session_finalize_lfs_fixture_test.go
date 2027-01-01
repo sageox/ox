@@ -30,6 +30,7 @@ type localFinalizeLFS struct {
 	refuseRepeatOf atomic.Pointer[string]
 	batchCalls     atomic.Int32
 	blobUploads    sync.Map // OID -> *atomic.Int32
+	blobs          sync.Map // OID -> []byte, the accepted bytes
 }
 
 func newLocalFinalizeLFSServer(t *testing.T, missingOIDs ...string) (*localFinalizeLFS, string) {
@@ -58,6 +59,10 @@ func newLocalFinalizeLFSServer(t *testing.T, missingOIDs ...string) (*localFinal
 					response.Objects = append(response.Objects, lfs.BatchResponseObject{OID: object.OID, Size: object.Size, Error: &lfs.ObjectError{Code: http.StatusNotFound, Message: "missing test blob"}})
 					continue
 				}
+				if _, stored := service.blobs.Load(object.OID); stored && request.Operation == "download" {
+					response.Objects = append(response.Objects, lfs.BatchResponseObject{OID: object.OID, Size: object.Size, Actions: &lfs.Actions{Download: &lfs.Action{Href: serverURL + "/objects/" + object.OID}}})
+					continue
+				}
 				response.Objects = append(response.Objects, lfs.BatchResponseObject{OID: object.OID, Size: object.Size, Actions: &lfs.Actions{Upload: &lfs.Action{Href: serverURL + "/objects/" + object.OID}}})
 			}
 			w.Header().Set("Content-Type", "application/vnd.git-lfs+json")
@@ -77,7 +82,15 @@ func newLocalFinalizeLFSServer(t *testing.T, missingOIDs ...string) (*localFinal
 				http.Error(w, "LFS store refuses this blob again", http.StatusServiceUnavailable)
 				return
 			}
+			service.blobs.Store(filepath.Base(r.URL.Path), data)
 			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/objects/"):
+			data, ok := service.blobs.Load(filepath.Base(r.URL.Path))
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write(data.([]byte))
 		default:
 			http.NotFound(w, r)
 		}

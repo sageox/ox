@@ -1,0 +1,149 @@
+package gitutil
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/sageox/ox/internal/fileutil"
+)
+
+// parkedAutostashFile, under .git, names the one stash entry still to be put
+// back. It is on disk so that a daemon killed in between still finishes the job.
+const parkedAutostashFile = "ox-parked-autostash"
+
+// WatchAutostash must be called right before a pull or rebase with --autostash,
+// and the returned function right after it.
+//
+// When git cannot re-apply the autostash at all (another git process holds
+// index.lock, or a file is in the way), it stores the entry in the stash list
+// and still exits 0. Every local change is then gone from the clone, with no
+// conflict to see: staged session files and murmurs stayed there for weeks. The
+// returned function notices that and puts the changes back; if it cannot yet,
+// RepairClone tries again on the next pull or push.
+func WatchAutostash(ctx context.Context, repoPath string, logger *slog.Logger) (putBack func()) {
+	// the pull may use up ctx, and this has to run most of all then
+	ctx = context.WithoutCancel(ctx)
+	before, err := stashTip(ctx, repoPath)
+	if err != nil {
+		// an old entry would look like this pull's, and must not be applied
+		logger.Warn("cannot watch for parked local changes during this pull", "repo", repoPath, "error", err)
+		return func() {}
+	}
+	return func() {
+		after, err := stashTip(ctx, repoPath)
+		if err != nil {
+			logger.Warn("could not check for parked local changes after the pull", "repo", repoPath, "error", err)
+			return
+		}
+		if after == "" || after == before {
+			return
+		}
+		if conflicted, err := HasUnmergedEntries(ctx, repoPath); err == nil && conflicted {
+			return // applied, with conflicts: ResolveAutostashConflicts owns those
+		}
+		pending := filepath.Join(repoPath, ".git", parkedAutostashFile)
+		if err := fileutil.AtomicWriteBytes(pending, []byte(after+"\n"), 0o600); err != nil {
+			logger.Error("local changes are parked in the stash and could not be recorded for recovery", "repo", repoPath, "stash", after, "error", err)
+		}
+		if _, err := restoreParkedAutostash(ctx, repoPath, after, logger); err != nil {
+			logger.Warn("local changes are parked in the stash; the next sync retries", "repo", repoPath, "stash", after, "error", err)
+		}
+	}
+}
+
+// stashTip returns the newest stash entry, or "" if there is none.
+func stashTip(ctx context.Context, repoPath string) (string, error) {
+	out, err := RunGit(ctx, repoPath, "rev-parse", "-q", "--verify", "refs/stash")
+	if err != nil && !gitSaysNo(err) {
+		return "", err
+	}
+	return strings.TrimSpace(out), nil
+}
+
+// restorePendingAutostash finishes what WatchAutostash could not.
+func restorePendingAutostash(ctx context.Context, repoPath, gitDir string, logger *slog.Logger) (bool, error) {
+	data, err := os.ReadFile(filepath.Join(gitDir, parkedAutostashFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return restoreParkedAutostash(ctx, repoPath, strings.TrimSpace(string(data)), logger)
+}
+
+func restoreParkedAutostash(ctx context.Context, repoPath, sha string, logger *slog.Logger) (bool, error) {
+	pending := filepath.Join(repoPath, ".git", parkedAutostashFile)
+	if _, err := RunGit(ctx, repoPath, "rev-parse", "-q", "--verify", sha+"^{commit}"); err != nil {
+		if !gitSaysNo(err) {
+			return false, err
+		}
+		return false, os.Remove(pending) // dropped by hand: nothing left to restore
+	}
+	if IsRebaseInProgress(repoPath) {
+		return false, nil // the tree is not the one these changes belong on yet
+	}
+	// fail before touching a file, rather than halfway, when the index is busy
+	if _, err := os.Stat(filepath.Join(repoPath, ".git", "index.lock")); err == nil {
+		return false, errors.New("another git process holds index.lock")
+	}
+	_, applyErr := RunGit(ctx, repoPath, "stash", "apply", "--quiet", sha)
+	if applyErr == nil {
+		if tip, err := stashTip(ctx, repoPath); err == nil && tip == sha { // never drop somebody else's entry
+			if _, err := RunGit(ctx, repoPath, "stash", "drop", "--quiet"); err != nil {
+				logger.Debug("could not drop the restored autostash", "repo", repoPath, "error", err)
+			}
+		}
+		logger.Warn("put back local changes that git had parked in the stash", "repo", repoPath, "stash", sha)
+		return true, os.Remove(pending)
+	}
+	conflicted, err := HasUnmergedEntries(ctx, repoPath)
+	if err != nil {
+		return false, err
+	}
+	if !conflicted {
+		// A newer copy of one file blocks the whole entry. Put back the new
+		// files that are missing; the entry itself stays in the stash list.
+		if err := restoreMissingAdditions(ctx, repoPath, sha); err != nil {
+			return false, errors.Join(applyErr, err)
+		}
+	}
+	logger.Warn("put back parked local changes; the original stays in the stash list", "repo", repoPath, "stash", sha, "conflicted", conflicted)
+	return true, os.Remove(pending)
+}
+
+// restoreMissingAdditions writes the files sha added that the worktree lacks.
+func restoreMissingAdditions(ctx context.Context, repoPath, sha string) error {
+	out, err := cleanGitOutput(ctx, repoPath, "diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", sha+"^1", sha)
+	if err != nil {
+		return fmt.Errorf("list parked files: %w", err)
+	}
+	for _, path := range strings.Split(strings.TrimRight(string(out), "\x00"), "\x00") {
+		if path == "" {
+			continue
+		}
+		full := filepath.Join(repoPath, filepath.FromSlash(path))
+		if _, err := os.Lstat(full); !errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		data, err := cleanGitOutput(ctx, repoPath, "cat-file", "blob", sha+":"+path)
+		if err != nil {
+			return fmt.Errorf("read parked %s: %w", path, err)
+		}
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			return err
+		}
+		if err := fileutil.AtomicWriteBytes(full, data, 0o644); err != nil {
+			return err
+		}
+		if _, err := RunGit(ctx, repoPath, "--literal-pathspecs", "add", "--sparse", "--force", "--", path); err != nil {
+			return err
+		}
+	}
+	return nil
+}

@@ -98,12 +98,10 @@ func TestTitleRepairConvergesThroughPull(t *testing.T) {
 					return resolveErr
 				})
 				require.NotEmpty(t, git(t, local, "stash", "list"), "retain recovery backup")
-				if tc.different {
-					require.Error(t, err)
-					assert.NotEmpty(t, git(t, local, "ls-files", "--unmerged"))
-					return
-				}
 				require.NoError(t, err)
+				kept, listErr := gitutil.ListSetAside(local)
+				require.NoError(t, listErr)
+				assert.Equal(t, tc.different, len(kept) == 1, "a title the merge left out must be kept: %v", kept)
 			} else {
 				require.Empty(t, conflicts, "agreeing repairs must merge without recovery")
 				remote, err := os.ReadFile(filepath.Join(writer, rel))

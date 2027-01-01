@@ -1,0 +1,347 @@
+package gitutil
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sageox/ox/internal/testutil/fakecli"
+)
+
+// failNthGit makes the nth git command from now on fail without running, as a
+// kill, a full disk or a lock would. n = 0 fails none. The returned function
+// reports how many commands ran.
+func failNthGit(t *testing.T, realGit, realPath string, n int) (calls func() int) {
+	t.Helper()
+	dir := t.TempDir()
+	counter := filepath.Join(dir, "calls")
+	require.NoError(t, fakecli.WriteFile(filepath.Join(dir, "git"), fmt.Appendf(nil, `#!/bin/sh
+printf x >> %[1]q
+[ "$(wc -c < %[1]q)" -eq %[2]d ] && { echo "fatal: injected failure" >&2; exit 128; }
+exec %[3]q "$@"
+`, counter, n, realGit), 0o755))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+realPath)
+	return func() int {
+		info, err := os.Stat(counter)
+		if err != nil {
+			return 0
+		}
+		return int(info.Size())
+	}
+}
+
+// Every repair runs in the same conditions that broke the clone, so any of its
+// own git commands can fail too. Failure prevented: a repair that dies half way
+// loses the local version, or leaves a state the next run cannot finish.
+//
+// For each broken state, each git command of the repair is made to fail once.
+// The local bytes must survive that, and a second, undisturbed run must recover.
+func TestRepairs_SurviveAFailureAtEveryGitCommand(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: one real clone per injected failure")
+	}
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	realPath := os.Getenv("PATH")
+	quiet := slog.New(slog.DiscardHandler)
+	repair := func(repo string) error {
+		_, err := RepairClone(context.Background(), repo, quiet)
+		return err
+	}
+	// two branches from one base that disagree about n.txt; main is checked out
+	diverge := func(t *testing.T, repo string) {
+		addCommit(t, repo, "n.txt", "base\n", "base")
+		gitInRepo(t, repo, "checkout", "-q", "-b", "up")
+		addCommit(t, repo, "n.txt", "upstream\n", "upstream")
+		writeGitutilFixture(t, repo, "new/incoming.txt", "incoming\n")
+		gitInRepo(t, repo, "add", "new")
+		gitInRepo(t, repo, "commit", "-qm", "upstream adds")
+		gitInRepo(t, repo, "checkout", "-q", "main")
+	}
+	onMain := func(t *testing.T, repo string) {
+		assert.Equal(t, "main", gitInRepo(t, repo, "symbolic-ref", "--short", "HEAD"))
+		assert.Empty(t, gitInRepo(t, repo, "ls-files", "--unmerged"))
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, repo string)
+		run   func(repo string) error
+		keep  string // local bytes that must exist somewhere at all times
+		want  func(t *testing.T, repo string)
+	}{
+		{name: "empty branch ref", run: repair, keep: "LOCAL", setup: func(t *testing.T, repo string) {
+			addCommit(t, repo, "l.txt", "LOCAL\n", "local")
+			require.NoError(t, os.WriteFile(filepath.Join(repo, ".git/refs/heads/main"), nil, 0o644))
+		}, want: func(t *testing.T, repo string) {
+			assert.Equal(t, "LOCAL", gitInRepo(t, repo, "show", "HEAD:l.txt"))
+		}},
+		{name: "damaged index, sparse", run: repair, keep: "LOCAL", setup: func(t *testing.T, repo string) {
+			diverge(t, repo)
+			gitInRepo(t, repo, "sparse-checkout", "set", "--no-cone", "/*", "!/new/")
+			writeGitutilFixture(t, repo, "n.txt", "LOCAL\n")
+			require.NoError(t, os.WriteFile(filepath.Join(repo, ".git/index"), []byte("garbage"), 0o644))
+		}, want: func(t *testing.T, repo string) {
+			assert.Equal(t, "M n.txt", gitInRepo(t, repo, "status", "--porcelain"))
+		}},
+		{name: "emptied index", run: repair, keep: "LOCAL", setup: func(t *testing.T, repo string) {
+			diverge(t, repo)
+			addCommit(t, repo, "gone.txt", "team file\n", "team file")
+			gitInRepo(t, repo, "rm", "-rqf", ".")
+			writeGitutilFixture(t, repo, "n.txt", "LOCAL\n")
+			require.Empty(t, gitInRepo(t, repo, "ls-files"))
+		}, want: func(t *testing.T, repo string) {
+			assert.Equal(t, "M n.txt", gitInRepo(t, repo, "status", "--porcelain"), "only the local edit differs")
+			assert.Equal(t, "team file\n", string(mustRead(t, filepath.Join(repo, "gone.txt"))))
+		}},
+		{name: "no index at all, sparse", run: repair, setup: func(t *testing.T, repo string) {
+			diverge(t, repo)
+			gitInRepo(t, repo, "sparse-checkout", "set", "--no-cone", "/n.txt")
+			require.NoError(t, os.Remove(filepath.Join(repo, "n.txt")))
+			require.NoError(t, os.Remove(filepath.Join(repo, ".git/index")))
+		}, want: func(t *testing.T, repo string) {
+			assert.Empty(t, gitInRepo(t, repo, "status", "--porcelain"))
+			assert.Equal(t, "base\n", string(mustRead(t, filepath.Join(repo, "n.txt"))))
+		}},
+		{name: "abandoned merge", run: repair, keep: "LOCAL", setup: func(t *testing.T, repo string) {
+			diverge(t, repo)
+			addCommit(t, repo, "n.txt", "mine\n", "mine")
+			_, err := RunGit(context.Background(), repo, "merge", "up")
+			require.Error(t, err)
+			writeGitutilFixture(t, repo, "n.txt", "LOCAL\n")
+			makeOld(t, filepath.Join(repo, ".git/MERGE_HEAD"), filepath.Join(repo, ".git/index"))
+		}, want: onMain},
+		{name: "abandoned cherry-pick", run: repair, keep: "LOCAL", setup: func(t *testing.T, repo string) {
+			diverge(t, repo)
+			addCommit(t, repo, "n.txt", "mine\n", "mine")
+			_, err := RunGit(context.Background(), repo, "cherry-pick", "up~1")
+			require.Error(t, err)
+			writeGitutilFixture(t, repo, "n.txt", "LOCAL\n")
+			makeOld(t, filepath.Join(repo, ".git/CHERRY_PICK_HEAD"), filepath.Join(repo, ".git/index"))
+		}, want: onMain},
+		{name: "upstream config gone", run: repair, setup: func(t *testing.T, repo string) {
+			gitInRepo(t, repo, "config", "--remove-section", "branch.main")
+		}, want: func(t *testing.T, repo string) {
+			assert.Equal(t, "origin/main", gitInRepo(t, repo, "rev-parse", "--abbrev-ref", "@{u}"))
+		}},
+		{name: "detached ahead", run: repair, keep: "LOCAL", setup: func(t *testing.T, repo string) {
+			gitInRepo(t, repo, "checkout", "-q", "--detach")
+			addCommit(t, repo, "l.txt", "LOCAL\n", "local")
+		}, want: func(t *testing.T, repo string) {
+			onMain(t, repo)
+			assert.Equal(t, "LOCAL", gitInRepo(t, repo, "show", "main:l.txt"))
+		}},
+		{name: "detached behind", run: repair, keep: "LOCAL", setup: func(t *testing.T, repo string) {
+			addCommit(t, repo, "l.txt", "LOCAL\n", "local")
+			gitInRepo(t, repo, "checkout", "-q", "HEAD~1")
+		}, want: onMain},
+		{name: "detached and diverged", run: repair, keep: "LOCAL", setup: func(t *testing.T, repo string) {
+			gitInRepo(t, repo, "checkout", "-q", "--detach")
+			addCommit(t, repo, "l.txt", "LOCAL\n", "local")
+			lost := gitInRepo(t, repo, "rev-parse", "HEAD")
+			gitInRepo(t, repo, "checkout", "-q", "main")
+			addCommit(t, repo, "m.txt", "main\n", "main")
+			gitInRepo(t, repo, "checkout", "-q", lost)
+		}, want: onMain},
+		{name: "parked changes, newer copy in the way", run: repair, keep: "LOCAL", setup: func(t *testing.T, repo string) {
+			writeGitutilFixture(t, repo, "one.txt", "old\n")
+			writeGitutilFixture(t, repo, "two.txt", "LOCAL\n")
+			gitInRepo(t, repo, "add", ".")
+			gitInRepo(t, repo, "stash", "push", "-q", "-m", "autostash")
+			writeGitutilFixture(t, repo, ".git/"+parkedAutostashFile, gitInRepo(t, repo, "rev-parse", "refs/stash")+"\n")
+			writeGitutilFixture(t, repo, "one.txt", "newer\n")
+		}, want: func(t *testing.T, repo string) {
+			assert.Equal(t, "LOCAL\n", string(mustRead(t, filepath.Join(repo, "two.txt"))))
+			assert.Equal(t, "newer\n", string(mustRead(t, filepath.Join(repo, "one.txt"))))
+		}},
+		{name: "parked changes", run: repair, keep: "LOCAL", setup: func(t *testing.T, repo string) {
+			writeGitutilFixture(t, repo, "two.txt", "LOCAL\n")
+			gitInRepo(t, repo, "add", ".")
+			gitInRepo(t, repo, "stash", "push", "-q", "-m", "autostash")
+			writeGitutilFixture(t, repo, ".git/"+parkedAutostashFile, gitInRepo(t, repo, "rev-parse", "refs/stash")+"\n")
+		}, want: func(t *testing.T, repo string) {
+			assert.Equal(t, "LOCAL\n", string(mustRead(t, filepath.Join(repo, "two.txt"))))
+		}},
+		{name: "abandoned pick sequence, nothing half applied", run: repair, keep: "LOCAL", setup: func(t *testing.T, repo string) {
+			diverge(t, repo)
+			addCommit(t, repo, "n.txt", "mine\n", "mine")
+			_, err := RunGit(context.Background(), repo, "cherry-pick", "up~1", "up")
+			require.Error(t, err)
+			gitInRepo(t, repo, "reset", "-q", "--hard")
+			require.DirExists(t, filepath.Join(repo, ".git/sequencer"))
+			writeGitutilFixture(t, repo, "n.txt", "LOCAL\n")
+			makeOld(t, filepath.Join(repo, ".git/sequencer"), filepath.Join(repo, ".git/index"))
+		}, want: func(t *testing.T, repo string) {
+			onMain(t, repo)
+			assert.NoDirExists(t, filepath.Join(repo, ".git/sequencer"))
+			assert.Equal(t, "LOCAL\n", string(mustRead(t, filepath.Join(repo, "n.txt"))), "an ordinary edit stays where it is")
+		}},
+		{name: "upstream deleted the locally edited file", keep: "LOCAL", setup: func(t *testing.T, repo string) {
+			addCommit(t, repo, "n.txt", "base\n", "base")
+			writeGitutilFixture(t, repo, "n.txt", "LOCAL\n")
+			gitInRepo(t, repo, "stash", "push", "-q", "-m", "autostash")
+			gitInRepo(t, repo, "rm", "-q", "n.txt")
+			gitInRepo(t, repo, "commit", "-qm", "upstream deletes")
+			_, err := RunGit(context.Background(), repo, "stash", "apply")
+			require.Error(t, err)
+		}, run: func(repo string) error {
+			_, err := ResolveAutostashConflicts(context.Background(), repo, nil, nil)
+			return err
+		}, want: func(t *testing.T, repo string) {
+			onMain(t, repo)
+			assert.NoFileExists(t, filepath.Join(repo, "n.txt"), "a file the team deleted must not come back")
+			assert.Equal(t, "LOCAL\n", setAsideCopy(t, repo, "n.txt"))
+		}},
+		{name: "autostash conflict", keep: "LOCAL", setup: func(t *testing.T, repo string) {
+			diverge(t, repo)
+			writeGitutilFixture(t, repo, "n.txt", "LOCAL\n")
+			gitInRepo(t, repo, "stash", "push", "-q", "-m", "autostash")
+			gitInRepo(t, repo, "merge", "-q", "--ff-only", "up")
+			_, err := RunGit(context.Background(), repo, "stash", "apply")
+			require.Error(t, err)
+		}, run: func(repo string) error {
+			_, err := ResolveAutostashConflicts(context.Background(), repo, nil, nil)
+			return err
+		}, want: func(t *testing.T, repo string) {
+			onMain(t, repo)
+			assert.Equal(t, "upstream\n", string(mustRead(t, filepath.Join(repo, "n.txt"))))
+			assert.Equal(t, "LOCAL\n", setAsideCopy(t, repo, "n.txt"))
+		}},
+		{name: "committed conflict settled", keep: "LOCAL", setup: func(t *testing.T, repo string) {
+			diverge(t, repo)
+			addCommit(t, repo, "n.txt", "LOCAL\n", "local")
+			addCommit(t, repo, "other.txt", "other\n", "local too")
+		}, run: func(repo string) error {
+			if !IsRebaseInProgress(repo) {
+				_, _ = RunGit(context.Background(), repo, "rebase", "-q", "up")
+			}
+			if !IsRebaseInProgress(repo) {
+				return nil
+			}
+			return ResolveRebaseSettingAside(context.Background(), repo, nil, nil)
+		}, want: func(t *testing.T, repo string) {
+			onMain(t, repo)
+			assert.Equal(t, "upstream", gitInRepo(t, repo, "show", "HEAD:n.txt"))
+			assert.Equal(t, "other", gitInRepo(t, repo, "show", "HEAD:other.txt"), "commits that do not conflict are kept")
+			assert.Equal(t, "LOCAL\n", setAsideCopy(t, repo, "n.txt"))
+			assert.NotEmpty(t, gitInRepo(t, repo, "for-each-ref", "refs/ox-backup/"))
+		}},
+		{name: "untracked file in the way", keep: "LOCAL", setup: func(t *testing.T, repo string) {
+			diverge(t, repo)
+			writeGitutilFixture(t, repo, "new/incoming.txt", "LOCAL\n")
+		}, run: func(repo string) error {
+			restore, err := SetAsideUntrackedInTheWay(context.Background(), repo, "up", quiet)
+			restore()
+			return err
+		}, want: func(t *testing.T, repo string) {
+			assert.NoFileExists(t, filepath.Join(repo, "new/incoming.txt"))
+			assert.Equal(t, "LOCAL\n", setAsideCopy(t, repo, "new/incoming.txt"))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			template := newManagedClone(t)
+			tc.setup(t, template)
+			for n := 0; ; n++ {
+				repo := filepath.Join(t.TempDir(), "clone")
+				out, err := exec.Command("cp", "-Rp", template, repo).CombinedOutput()
+				require.NoError(t, err, string(out))
+				calls := failNthGit(t, realGit, realPath, n)
+				firstErr := tc.run(repo)
+				ran := calls()
+				t.Setenv("PATH", realPath)
+				if n == 0 {
+					require.NoError(t, firstErr)
+					tc.want(t, repo)
+					continue
+				}
+				if ran < n {
+					require.Greater(t, n, 1, "the fixture ran no git at all")
+					return
+				}
+				at := "failure at git command " + strconv.Itoa(n)
+				assert.True(t, tc.keep == "" || bytesExist(t, repo, tc.keep), "%s lost the local version", at)
+				require.NoError(t, tc.run(repo), at)
+				tc.want(t, repo)
+				if t.Failed() {
+					t.Fatal(at)
+				}
+			}
+		})
+	}
+}
+
+// bytesExist looks for text in the worktree, the set-aside folder, and every
+// commit a ref, the stash, HEAD or a rebase in progress still reaches.
+func bytesExist(t *testing.T, repo, text string) bool {
+	t.Helper()
+	found := false
+	require.NoError(t, filepath.WalkDir(repo, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() && d.Name() == ".git" {
+			if d != nil && d.IsDir() {
+				return filepath.SkipDir
+			}
+			return err
+		}
+		if d.Type().IsRegular() && strings.Contains(string(mustRead(t, path)), text) {
+			found = true
+		}
+		return nil
+	}))
+	if found {
+		return true
+	}
+	revs := append(strings.Fields(gitOut(t, repo, "for-each-ref", "--format=%(objectname)")), RebaseOrigHead(repo))
+	if head, err := RunGit(context.Background(), repo, "rev-parse", "-q", "--verify", "HEAD"); err == nil {
+		revs = append(revs, strings.TrimSpace(head))
+	}
+	for _, rev := range revs {
+		if rev == "" {
+			continue
+		}
+		if _, err := RunGit(context.Background(), repo, "grep", "-q", text, rev); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// Parked changes must wait for the tree they belong on, and for a busy index:
+// applying them then is how git lost them the first time.
+func TestRestorePendingAutostash_WaitsUntilItIsSafe(t *testing.T) {
+	t.Parallel()
+	quiet := slog.New(slog.DiscardHandler)
+	for name, block := range map[string]string{"busy index": ".git/index.lock", "rebase in progress": ".git/rebase-merge/onto"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			repo := newManagedClone(t)
+			writeGitutilFixture(t, repo, "two.txt", "LOCAL\n")
+			gitInRepo(t, repo, "add", ".")
+			gitInRepo(t, repo, "stash", "push", "-q", "-m", "autostash")
+			pending := filepath.Join(repo, ".git", parkedAutostashFile)
+			require.NoError(t, os.WriteFile(pending, []byte(gitInRepo(t, repo, "rev-parse", "refs/stash")), 0o600))
+			writeGitutilFixture(t, repo, block, "")
+
+			restored, _ := restorePendingAutostash(context.Background(), repo, filepath.Join(repo, ".git"), quiet)
+			assert.False(t, restored)
+			assert.FileExists(t, pending, "still owed")
+			assert.NoFileExists(t, filepath.Join(repo, "two.txt"))
+
+			require.NoError(t, os.RemoveAll(filepath.Join(repo, filepath.FromSlash(block))))
+			_ = os.RemoveAll(filepath.Join(repo, ".git/rebase-merge"))
+			restored, err := restorePendingAutostash(context.Background(), repo, filepath.Join(repo, ".git"), quiet)
+			require.NoError(t, err)
+			assert.True(t, restored)
+			assert.Equal(t, "LOCAL\n", string(mustRead(t, filepath.Join(repo, "two.txt"))))
+			assert.NoFileExists(t, pending)
+			assert.Empty(t, gitInRepo(t, repo, "stash", "list"))
+		})
+	}
+}
