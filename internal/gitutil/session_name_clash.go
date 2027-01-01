@@ -10,9 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/sessionid"
@@ -221,11 +219,10 @@ func separationUnfinished(repoPath string) bool {
 func finishPendingSeparation(ctx context.Context, repoPath, gitDir string, _ *slog.Logger) (bool, error) {
 	pending := filepath.Join(gitDir, unfinishedSeparationFile)
 	data, err := os.ReadFile(pending)
-	info, statErr := os.Lstat(pending)
 	if os.IsNotExist(err) || err == nil && IsRebaseInProgress(repoPath) {
 		return false, nil
 	}
-	if err := errors.Join(err, statErr); err != nil {
+	if err != nil {
 		return false, err
 	}
 	local, onto, _ := strings.Cut(strings.TrimSpace(string(data)), "\n")
@@ -251,7 +248,7 @@ func finishPendingSeparation(ctx context.Context, repoPath, gitDir string, _ *sl
 		rebased = strings.TrimSpace(string(missing)) == "0"
 	}
 	if rebased {
-		if err := finishSeparatedSessions(ctx, repoPath, local, onto, info.ModTime()); err != nil {
+		if err := finishSeparatedSessions(ctx, repoPath, local, onto); err != nil {
 			return false, err
 		}
 	}
@@ -263,9 +260,9 @@ func finishPendingSeparation(ctx context.Context, repoPath, gitDir string, _ *sl
 // moved session applies cleanly, into the folder that is now the other
 // session's. So when the rebase is done, upstream's folder goes back to what
 // upstream has and the moved one gets what the local branch had. local and onto
-// are the tips the rebase started from. What a commit made after recorded
-// changed, such as a removed session, stays as that commit left it.
-func finishSeparatedSessions(ctx context.Context, repoPath, local, onto string, recorded time.Time) error {
+// are the tips the rebase started from. What a commit made after the
+// rebase changed, such as a removed session, stays as that commit left it.
+func finishSeparatedSessions(ctx context.Context, repoPath, local, onto string) error {
 	base, err := cleanGitOutput(ctx, repoPath, "merge-base", local, onto)
 	if err != nil {
 		return err
@@ -286,7 +283,7 @@ func finishSeparatedSessions(ctx context.Context, repoPath, local, onto string, 
 	for _, path := range theirs {
 		both[path] = isSessionMetaPath(path)
 	}
-	later, err := changedByLaterCommits(ctx, repoPath, onto, recorded)
+	later, err := changedByLaterCommits(ctx, repoPath, local, onto)
 	if err != nil {
 		return err
 	}
@@ -323,22 +320,25 @@ func finishSeparatedSessions(ctx context.Context, repoPath, local, onto string, 
 	return commitIndexEdits(ctx, repoPath, index.String(), dirs, "separate sessions that had one folder name")
 }
 
-// changedByLaterCommits lists the session files changed by commits since onto
-// that were made after recorded. A replayed commit keeps its author date, which
-// is from before the rebase.
-func changedByLaterCommits(ctx context.Context, repoPath, onto string, recorded time.Time) (map[string]bool, error) {
-	out, err := cleanGitOutput(ctx, repoPath, "log", "--format=%H %at", onto+"..HEAD", "--", "sessions/")
+// changedByLaterCommits lists the session files changed by commits made after
+// the rebase of local onto onto. A replayed commit is told apart by the author,
+// author date and subject it keeps from its original, never by comparing dates:
+// the clock may have been set back.
+func changedByLaterCommits(ctx context.Context, repoPath, local, onto string) (map[string]bool, error) {
+	const identity = "%ae %at %s"
+	originals, err := cleanGitOutput(ctx, repoPath, "log", "--format="+identity, onto+".."+local)
+	if err != nil {
+		return nil, err
+	}
+	replayed := strings.Split(string(originals), "\n")
+	out, err := cleanGitOutput(ctx, repoPath, "log", "--format=%H "+identity, onto+"..HEAD", "--", "sessions/")
 	if err != nil {
 		return nil, err
 	}
 	paths := map[string]bool{}
 	for line := range strings.Lines(string(out)) {
-		commit, at, _ := strings.Cut(strings.TrimSpace(line), " ")
-		made, err := strconv.ParseInt(at, 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("unexpected log entry %q", line)
-		}
-		if made <= recorded.Unix() {
+		commit, made, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+		if slices.Contains(replayed, made) {
 			continue
 		}
 		files, err := cleanGitOutput(ctx, repoPath, "diff-tree", "-r", "-z", "--no-commit-id", "--name-only", "--no-renames", commit, "--", "sessions/")

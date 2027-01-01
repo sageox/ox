@@ -222,7 +222,8 @@ func TestFinishPendingSeparation_KeepsALaterRemoval(t *testing.T) {
 	commit := func(file, content string) {
 		writeGitutilFixture(t, repo, dir+"/"+file, content)
 		gitInRepo(t, repo, "add", "-A")
-		gitInRepo(t, repo, "commit", "-qm", file)
+		// a clock that was ahead and has since been corrected
+		gitInRepo(t, repo, "commit", "-qm", file, "--date", time.Now().Add(time.Hour).Format(time.RFC3339))
 	}
 	gitInRepo(t, repo, "init", "-q", "-b", "main")
 	gitInRepo(t, repo, "commit", "-q", "--allow-empty", "-m", "base")
@@ -238,7 +239,7 @@ func TestFinishPendingSeparation_KeepsALaterRemoval(t *testing.T) {
 		require.NoError(t, err)
 	}
 	gitInRepo(t, repo, "rm", "-rq", "sessions/"+sessionid.UniqueFolderName(name, mine))
-	gitInRepo(t, repo, "commit", "-qm", "remove", "--date", time.Now().Add(time.Hour).Format(time.RFC3339))
+	gitInRepo(t, repo, "commit", "-qm", "remove")
 
 	_, err = RepairClone(context.Background(), repo, slog.Default())
 
