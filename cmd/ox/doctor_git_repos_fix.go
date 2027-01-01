@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -27,7 +26,7 @@ import (
 )
 
 // fixSiblingLedgerStructure migrates a ledger from the sibling directory to the user directory.
-// If the new path doesn't exist: moves the directory. If it does and old has no local changes: removes old.
+// If the new path doesn't exist: moves the directory. If it does: removes old once nothing exists only there.
 func fixSiblingLedgerStructure(gitRoot string, localCfg *config.LocalConfig, issue repoPathIssue) bool {
 	projectCfg, err := config.LoadProjectConfig(gitRoot)
 	if err != nil || projectCfg == nil || projectCfg.RepoID == "" {
@@ -50,20 +49,11 @@ func fixSiblingLedgerStructure(gitRoot string, localCfg *config.LocalConfig, iss
 	fmt.Println()
 
 	if isGitRepo(newPath) {
-		// new path already exists — check if old has local changes
-		if hasLocalGitChanges(issue.path) {
-			fmt.Println("  Old ledger has uncommitted local changes. Keeping both copies.")
-			fmt.Println("  Manually review and remove the old location when ready.")
-			fmt.Println()
+		if keep, err := retireOldLedger(issue.path, newPath); err != nil || len(keep) > 0 {
+			printKeptLedger(issue.path, keep, err)
 			return false
 		}
-
-		// no local changes, safe to remove old
-		fmt.Println("  New location already exists. Removing old copy (no local changes).")
-		if err := os.RemoveAll(issue.path); err != nil {
-			fmt.Printf("  Failed to remove old ledger: %v\n", err)
-			return false
-		}
+		fmt.Println("  New location already exists. Removed the old copy, which held nothing unsent.")
 	} else {
 		// new path doesn't exist — move
 		if err := os.MkdirAll(filepath.Dir(newPath), 0755); err != nil {
@@ -96,16 +86,6 @@ func fixSiblingLedgerStructure(gitRoot string, localCfg *config.LocalConfig, iss
 	fmt.Println("  Migrated successfully.")
 	fmt.Println()
 	return true
-}
-
-// hasLocalGitChanges returns true if the git repo at path has uncommitted changes.
-func hasLocalGitChanges(repoPath string) bool {
-	cmd := exec.Command("git", "-C", repoPath, "status", "--porcelain")
-	output, err := cmd.Output()
-	if err != nil {
-		return true // assume changes on error (be conservative)
-	}
-	return strings.TrimSpace(string(output)) != ""
 }
 
 // fixLegacyStructure offers to migrate a ledger from the old _sageox_ledger suffix to the current structure.
