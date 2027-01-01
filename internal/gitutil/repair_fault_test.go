@@ -383,10 +383,12 @@ func TestResolveRebaseSettingAside_JudgesTheConflictingCommit(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		clean, conflicting, emptied string
+		signed                      bool
 		wantErr                     error
 	}{
 		"fresh conflict behind an old commit": {clean: "2026-01-01T00:00:00Z", wantErr: ErrConflictTooFresh},
 		"old conflict":                        {conflicting: "2026-01-01T00:00:00Z"},
+		"old signed conflict":                 {conflicting: "2026-01-01T00:00:00Z", signed: true},
 		"upstream emptied the file":           {conflicting: "2026-01-01T00:00:00Z", emptied: "yes"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -394,6 +396,14 @@ func TestResolveRebaseSettingAside_JudgesTheConflictingCommit(t *testing.T) {
 			repo := newManagedClone(t)
 			addCommit(t, repo, "n.txt", "base\n", "base")
 			gitInRepo(t, repo, "checkout", "-q", "-b", "up")
+			signer := ""
+			if tc.signed {
+				signer = filepath.Join(t.TempDir(), "key")
+				out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", signer).CombinedOutput()
+				require.NoError(t, err, string(out))
+				gitInRepo(t, repo, "config", "gpg.format", "ssh")
+				gitInRepo(t, repo, "config", "user.signingkey", signer)
+			}
 			theirs := "upstream\n"
 			if tc.emptied != "" {
 				theirs = ""
@@ -404,6 +414,9 @@ func TestResolveRebaseSettingAside_JudgesTheConflictingCommit(t *testing.T) {
 				writeGitutilFixture(t, repo, rel, "LOCAL\n")
 				gitInRepo(t, repo, "add", rel)
 				cmd := exec.Command("git", "-C", repo, "commit", "-qm", rel)
+				if signer != "" {
+					cmd.Args = append(cmd.Args, "-S")
+				}
 				if when == "" {
 					when = time.Now().Format(time.RFC3339)
 				}
@@ -416,6 +429,8 @@ func TestResolveRebaseSettingAside_JudgesTheConflictingCommit(t *testing.T) {
 			_, err := RunGit(context.Background(), repo, "rebase", "-q", "up")
 			require.Error(t, err)
 
+			// a signed commit then prints its check into the output ox parses
+			gitInRepo(t, repo, "config", "log.showSignature", "true")
 			err = ResolveRebaseSettingAside(context.Background(), repo, nil, nil, time.Hour)
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
@@ -441,4 +456,25 @@ func TestWatchAutostash_LeavesAPersonsStashAlone(t *testing.T) {
 	putBack()
 	assert.NoFileExists(t, filepath.Join(repo, "private.txt"))
 	assert.NotEmpty(t, gitInRepo(t, repo, "stash", "list"))
+}
+
+// Failure prevented: a clone its owner moved and linked back to never settling a
+// conflict in a top-level file.
+func TestResolveAutostashConflicts_SymlinkedClone(t *testing.T) {
+	t.Parallel()
+	real := newManagedClone(t)
+	repo := filepath.Join(t.TempDir(), "linked")
+	require.NoError(t, os.Symlink(real, repo))
+	addCommit(t, repo, "n.txt", "base\n", "base")
+	writeGitutilFixture(t, repo, "n.txt", "LOCAL\n")
+	gitInRepo(t, repo, "stash", "push", "-q", "-m", "autostash")
+	addCommit(t, repo, "n.txt", "upstream\n", "upstream")
+	_, err := RunGit(context.Background(), repo, "stash", "apply")
+	require.Error(t, err)
+
+	_, err = ResolveAutostashConflicts(context.Background(), repo, nil, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, "upstream\n", string(mustRead(t, filepath.Join(repo, "n.txt"))))
+	assert.Equal(t, "LOCAL\n", setAsideCopy(t, repo, "n.txt"))
 }

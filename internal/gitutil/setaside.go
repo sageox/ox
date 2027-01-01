@@ -32,6 +32,9 @@ func refuseSymlinks(root, path string) error {
 	if err != nil || !filepath.IsLocal(rel) {
 		return fmt.Errorf("%s is not inside %s", path, root)
 	}
+	if rel == "." {
+		return nil // the clone itself may be a symlink: a person may have moved it
+	}
 	for _, part := range strings.Split(rel, string(filepath.Separator)) {
 		root = filepath.Join(root, part)
 		info, err := os.Lstat(root)

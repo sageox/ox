@@ -509,7 +509,7 @@ func cleanGitOutput(ctx context.Context, repoPath string, args ...string) ([]byt
 // Signing is disabled explicitly: commit-tree honors commit.gpgsign and an
 // unattended daemon can never satisfy a passphrase prompt.
 func runPlumbing(ctx context.Context, repoPath string, stdin []byte, extraEnv []string, args ...string) ([]byte, error) {
-	full := []string{"-C", repoPath, "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"}
+	full := []string{"-C", repoPath, "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "log.showSignature=false"}
 	full = append(full, args...)
 	cmd := commandContext(ctx, "git", full...)
 	cmd.Dir = repoPath
