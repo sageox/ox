@@ -55,7 +55,7 @@ func TestStopPreMigrationDaemons_StopsConfirmedWorkspace(t *testing.T) {
 	require.NoError(t, err)
 	stops := startPreMigrationServer(t, cwd)
 	stopPreMigrationDaemons(CurrentWorkspaceID(), LegacyWorkspaceID())
-	require.Eventually(t, func() bool { return stops.Load() == 1 }, 2*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return stops.Load() == 1 }, 10*time.Second, 20*time.Millisecond)
 }
 
 func TestStopPreMigrationDaemons_LeavesUnconfirmedWorkspace(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/manifest"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -423,7 +424,7 @@ for arg in "$@"; do
 done
 exec %[3]q "$@"
 `, counter, failures, realGit)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
@@ -733,7 +734,7 @@ for arg in "$@"; do
 done
 exec %[3]q "$@"
 `, counter, sleepDuration.Seconds(), realGit)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return counter
 }

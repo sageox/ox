@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/require"
 )
 
@@ -42,7 +43,7 @@ func TestClaudeUsabilityAsksTheCLI(t *testing.T) {
 				t.Cleanup(func() { claudeAuthStatusTimeout = prior })
 			}
 			bin := t.TempDir()
-			require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"+tc.script+"\n"), 0o700))
+			require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"+tc.script+"\n"), 0o700))
 			config := t.TempDir()
 			if tc.config != "" {
 				require.NoError(t, os.WriteFile(filepath.Join(config, ".claude.json"), []byte(tc.config), 0o600))

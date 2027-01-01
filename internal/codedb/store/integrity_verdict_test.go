@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"testing"
 
+	"go.etcd.io/bbolt"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
@@ -134,11 +135,9 @@ func TestCheckSQLiteIntegrity_DamageIsStillCorruption(t *testing.T) {
 				t.Fatalf("Open: %v", err)
 			}
 			// Enough rows that a page deep in the file holds real data.
-			for i := range 3000 {
-				if _, err := s.Exec(`INSERT INTO repos (name, path) VALUES (?, ?)`,
-					fmt.Sprint("n", i), fmt.Sprint("/p", i)); err != nil {
-					t.Fatalf("insert: %v", err)
-				}
+			if _, err := s.Exec(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i < 2999)
+				INSERT INTO repos (name, path) SELECT 'n'||i, '/p'||i FROM n`); err != nil {
+				t.Fatalf("insert: %v", err)
 			}
 			_ = s.Close()
 
@@ -269,5 +268,21 @@ func TestIsSQLiteBusy(t *testing.T) {
 				t.Errorf("IsSQLiteBusy(%v) = %v, want %v", tt.err, got, tt.want)
 			}
 		})
+	}
+}
+
+// Failure prevented: an index created but not yet written to is called corrupt,
+// and deleted.
+func TestIsBleveIndexCorrupt_NoSnapshotYetIsNotCorrupt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "root.bolt")
+	db, err := bbolt.Open(path, 0o600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if isBleveIndexCorrupt(path) {
+		t.Error("an index with no snapshot was reported as corrupt")
 	}
 }

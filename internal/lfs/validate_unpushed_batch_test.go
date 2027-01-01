@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -26,7 +27,7 @@ func countGitSpawns(t *testing.T) func(subcommand string) int {
 	binDir := t.TempDir()
 	logPath := filepath.Join(t.TempDir(), "spawns.log")
 	script := "#!/bin/sh\necho \"$@\" >> '" + logPath + "'\nexec '" + realGit + "' \"$@\"\n"
-	require.NoError(t, os.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o755))
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return func(subcommand string) int {
 		data, _ := os.ReadFile(logPath)

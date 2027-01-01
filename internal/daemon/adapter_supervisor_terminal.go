@@ -72,7 +72,7 @@ func (s *AdapterSupervisor) submitTerminalEvent(adapterType string, evt *adapter
 			adapterType: adapterType,
 		}
 		s.terminalQueues[evt.AgentID] = q
-		go s.drainTerminalQueue(evt.AgentID, q)
+		go s.drainTerminalQueue(evt.AgentID, q, terminalQueueIdleTimeout)
 	}
 	s.terminalMu.Unlock()
 	select {
@@ -86,10 +86,10 @@ func (s *AdapterSupervisor) submitTerminalEvent(adapterType string, evt *adapter
 }
 
 // drainTerminalQueue runs one goroutine per agent. It exits after the
-// queue has been idle for terminalQueueIdleTimeout, releasing the map
+// queue has been idle for idleTimeout, releasing the map
 // slot. New events for the same agent later spawn a fresh drainer.
-func (s *AdapterSupervisor) drainTerminalQueue(agentID string, q *terminalAgentQueue) {
-	idle := time.NewTimer(terminalQueueIdleTimeout)
+func (s *AdapterSupervisor) drainTerminalQueue(agentID string, q *terminalAgentQueue, idleTimeout time.Duration) {
+	idle := time.NewTimer(idleTimeout)
 	defer idle.Stop()
 	for {
 		select {
@@ -111,7 +111,7 @@ func (s *AdapterSupervisor) drainTerminalQueue(agentID string, q *terminalAgentQ
 				default:
 				}
 			}
-			idle.Reset(terminalQueueIdleTimeout)
+			idle.Reset(idleTimeout)
 		case <-idle.C:
 			// idle timeout — drop the queue and exit
 			s.terminalMu.Lock()

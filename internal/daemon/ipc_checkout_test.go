@@ -95,7 +95,7 @@ func TestServerClient_Checkout_Integration(t *testing.T) {
 	defer cancel()
 
 	go server.Start(ctx)
-	time.Sleep(100 * time.Millisecond)
+	waitForIPCServer(t)
 
 	// test checkout with progress callback (use socket path matching server)
 	client := &Client{
@@ -155,7 +155,7 @@ func TestServerClient_Checkout_Error(t *testing.T) {
 	defer cancel()
 
 	go server.Start(ctx)
-	time.Sleep(100 * time.Millisecond)
+	waitForIPCServer(t)
 
 	client := &Client{
 		socketPath: SocketPath(),
@@ -195,7 +195,7 @@ func TestServerClient_Checkout_NoHandler(t *testing.T) {
 	defer cancel()
 
 	go server.Start(ctx)
-	time.Sleep(100 * time.Millisecond)
+	waitForIPCServer(t)
 
 	// create client with socket path matching server (using XDG_RUNTIME_DIR)
 	client := &Client{

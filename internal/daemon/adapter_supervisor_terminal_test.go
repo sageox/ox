@@ -130,3 +130,25 @@ func TestDispatch_NoHandlerSilentlyDrops(t *testing.T) {
 	// no assertion needed — we just must not crash. Settle for goroutine.
 	time.Sleep(50 * time.Millisecond)
 }
+
+// Failure prevented: an idle agent keeps its goroutine and map slot for the
+// daemon's life, or its next error lands in a queue nothing reads.
+func TestDrainTerminalQueue_ReleasesAnIdleAgent(t *testing.T) {
+	s := newSilentSupervisor()
+	h := &recordingTerminalHandler{}
+	s.SetTerminalErrorHandler(h)
+	idle := &terminalAgentQueue{ch: make(chan terminalDispatch, 1), adapterType: "test"}
+	s.terminalQueues = map[string]*terminalAgentQueue{"OxIdle": idle}
+
+	s.drainTerminalQueue("OxIdle", idle, time.Millisecond) // returns once idle
+	if _, held := s.terminalQueues["OxIdle"]; held {
+		t.Fatal("an idle agent still holds its queue")
+	}
+
+	s.submitTerminalEvent("test", &adapterprotocol.Event{Event: adapterprotocol.EventTerminalError, AgentID: "OxIdle"})
+	for deadline := time.Now().Add(10 * time.Second); h.seen() == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the agent's next error was never handled")
+		}
+	}
+}

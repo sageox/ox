@@ -21,6 +21,7 @@ import (
 	"github.com/sageox/ox/internal/daemon"
 	"github.com/sageox/ox/internal/endpoint"
 	"github.com/sageox/ox/internal/skillmanager"
+	"github.com/sageox/ox/internal/testguard"
 )
 
 // These pin the edges of the second-machine join and the machine sync it
@@ -150,7 +151,7 @@ func syncEnv(t *testing.T) (repo string, client *api.RepoClient) {
 	t.Helper()
 	keepInitFlags(t)
 	t.Setenv("OX_XDG_ENABLE", "1")
-	t.Setenv("XDG_RUNTIME_DIR", "/tmp") // short path: unix socket limit ~104 chars
+	t.Setenv("XDG_RUNTIME_DIR", testguard.ShortTempDir(t))
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	t.Setenv(config.EnvUserConfig, filepath.Join(t.TempDir(), "config.yaml"))

@@ -12,6 +12,7 @@ import (
 	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -40,7 +41,7 @@ func TestCursorPrimeChildCommitsOnlyDeliveredContext(t *testing.T) {
 			child := filepath.Join(t.TempDir(), "isolated-ox")
 			if tc.script != "" {
 				script := "#!/bin/sh\n[ \"$*\" = 'agent prime --agent cursor' ] || exit 9\n" + tc.script
-				require.NoError(t, os.WriteFile(child, []byte(script), 0o700))
+				require.NoError(t, fakecli.WriteFile(child, []byte(script), 0o700))
 			}
 			input := f.input(t, "sessionStart", "")
 			hook := &HookContext{ProjectRoot: f.root, Input: input}
@@ -75,7 +76,7 @@ func TestCursorPrimeChildFailedDeliveryLeavesMarkerUnprimed(t *testing.T) {
 	f := newCursorHostFixture(t)
 	require.NoError(t, WriteSessionMarker(&SessionMarker{AgentID: "Oxchild", AgentSessionID: cursorConversationID}))
 	child := filepath.Join(t.TempDir(), "isolated-ox")
-	require.NoError(t, os.WriteFile(child, []byte("#!/bin/sh\nprintf 'UNDELIVERABLE_CONTEXT'\n"), 0o700))
+	require.NoError(t, fakecli.WriteFile(child, []byte("#!/bin/sh\nprintf 'UNDELIVERABLE_CONTEXT'\n"), 0o700))
 	closed, err := os.CreateTemp(t.TempDir(), "closed-output")
 	require.NoError(t, err)
 	require.NoError(t, closed.Close())

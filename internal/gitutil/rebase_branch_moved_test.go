@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -57,7 +58,7 @@ git update-ref refs/heads/main "$commit" "$tip"
 `, limit)
 	path := filepath.Join(repo, ".git", "hooks", hookName)
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	require.NoError(t, os.WriteFile(path, []byte(hook), 0o755))
+	require.NoError(t, fakecli.WriteFile(path, []byte(hook), 0o755))
 }
 
 // racedRebase leaves f.local in the wedge from the issue: the local clone is

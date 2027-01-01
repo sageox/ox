@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/gitutil"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -226,7 +227,7 @@ func TestRefreshSparseCheckout_GivesUpOnAFetchThatNeverEnds(t *testing.T) {
 	bin := t.TempDir()
 	// `sparse-checkout set` stands in for a fetch that never finishes
 	script := "#!/bin/sh\ncase \" $* \" in *\" sparse-checkout set \"*) exec sleep 30;; esac\nexec '" + realGit + "' \"$@\"\n"
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	prev := sparseRefreshTimeout

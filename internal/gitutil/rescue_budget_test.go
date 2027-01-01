@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -27,7 +28,7 @@ func slowGitOnPath(t *testing.T, revListDelay, abortDelay time.Duration) {
 		"  *'rebase --abort'*) sleep " + secs(abortDelay) + " ;;\n" +
 		"esac\n" +
 		"exec " + realGit + " \"$@\"\n"
-	require.NoError(t, os.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o755))
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 

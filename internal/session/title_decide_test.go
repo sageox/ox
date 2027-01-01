@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -245,12 +244,10 @@ func TestFailedBatchKeepsNoTitleAsSeen(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 11, 30, 20, 41, 7, 0, time.UTC)
 	raw, statePath := writeAppendFixture(t, RecordingState{CommandRedactionVersion: 1})
-	entries := []Entry{titleEntry(at, "Rotate keys")}
-	for i := 0; i <= maxPendingCommandRedactions; i++ { // one past the bound fails the batch
-		entries = append(entries, Entry{Type: EntryTypeTool, Timestamp: at, CallID: fmt.Sprintf("call-%d", i), ToolInput: credentialCommand})
-	}
+	entries := []Entry{titleEntry(at, "Rotate keys"), unansweredCredentialCall(at)}
 	w, err := NewRawWriter(raw, "")
 	require.NoError(t, err)
+	fillPendingCommandCalls(t, statePath) // one more fails the batch
 	_, err = w.AppendRecordingBatch(statePath, entries, 10, TranscriptCheck{})
 	require.ErrorContains(t, err, "too many unmatched credential-output calls")
 	require.NoError(t, w.Close())

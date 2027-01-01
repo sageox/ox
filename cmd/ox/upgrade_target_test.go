@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/sageox/ox/internal/version"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -158,7 +159,7 @@ func TestUpgradeTargetSelection(t *testing.T) {
 				"ox":   "#!/bin/sh\nread -r v < \"$HOME/ox-version\"\nprintf '{\"version\": \"%s\"}\\n' \"$v\"\n",
 			} {
 				path := filepath.Join(binDir, name)
-				require.NoError(t, os.WriteFile(path, []byte(script), 0o700))
+				require.NoError(t, fakecli.WriteFile(path, []byte(script), 0o700))
 				resolved, err := exec.LookPath(name)
 				require.NoError(t, err)
 				require.Equal(t, path, resolved, "must never run a real installer or ox")

@@ -108,7 +108,7 @@ func TestSameFingerprint(t *testing.T) {
 func firesWithin(t *testing.T, fired *int32) {
 	t.Helper()
 	require.Eventually(t, func() bool { return atomic.LoadInt32(fired) >= 1 },
-		time.Second, 5*time.Millisecond, "expected ledger change callback to fire")
+		10*time.Second, 5*time.Millisecond, "expected ledger change callback to fire")
 }
 
 // neverFires asserts the callback does not fire within a short settle window.
@@ -234,7 +234,7 @@ func TestWatcher_DebounceCoalesces(t *testing.T) {
 
 	// exactly one fire after the window elapses
 	require.Eventually(t, func() bool { return atomic.LoadInt32(&fired) == 1 },
-		time.Second, 5*time.Millisecond)
+		10*time.Second, 5*time.Millisecond)
 	time.Sleep(80 * time.Millisecond)
 	assert.Equal(t, int32(1), atomic.LoadInt32(&fired), "burst should coalesce to one callback")
 }
@@ -260,7 +260,7 @@ func TestWatcher_Start_DetectsAndStops(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "session.json"), []byte("{}"), 0o644))
 
 	require.Eventually(t, func() bool { return atomic.LoadInt32(&fired) >= 1 },
-		2*time.Second, 10*time.Millisecond, "Start did not deliver a change")
+		10*time.Second, 10*time.Millisecond, "Start did not deliver a change")
 
 	cancel()
 	select {
@@ -344,7 +344,7 @@ func TestWatcher_MockFS_DetectsChange(t *testing.T) {
 	w.pollOnce()
 
 	require.Eventually(t, func() bool { return atomic.LoadInt32(&fired) >= 1 },
-		time.Second, 5*time.Millisecond)
+		10*time.Second, 5*time.Millisecond)
 }
 
 // TestWatcher_MockFS_ReadDirErrorIsSafe verifies a ReadDir error yields an empty

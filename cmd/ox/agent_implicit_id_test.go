@@ -9,6 +9,7 @@ import (
 
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -65,7 +66,7 @@ func TestCurrentSessionAgentNestedClaude(t *testing.T) {
 		t.Run(tc.host+"/"+tc.process, func(t *testing.T) {
 			t.Setenv("AGENT_ENV", tc.host)
 			t.Setenv(tc.marker, "1")
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "ps"), []byte("#!/bin/sh\necho "+tc.process+"\n"), 0o755))
+			require.NoError(t, fakecli.WriteFile(filepath.Join(dir, "ps"), []byte("#!/bin/sh\necho "+tc.process+"\n"), 0o755))
 			agent := currentSessionAgent()
 			require.NotNil(t, agent)
 			assert.Equal(t, tc.want, adapters.CanonicalAdapterName(string(agent.Type())))

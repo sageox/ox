@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sageox/ox/internal/lfs"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -33,7 +34,7 @@ func pendingValidationImport(t *testing.T) (*importRetryFixture, string) {
 	f.text = filepath.Join(filepath.Dir(f.src), "extracted.md")
 	require.NoError(t, os.WriteFile(f.text, []byte("extracted document text\n"), 0o644))
 	hook := filepath.Join(f.bare, "hooks", "pre-receive")
-	require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\necho 'Permission denied' >&2\nexit 1\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(hook, []byte("#!/bin/sh\necho 'Permission denied' >&2\nexit 1\n"), 0o755))
 	_, err := f.importDoc(false)
 	require.ErrorContains(t, err, "git push failed")
 	require.ErrorContains(t, err, "Permission denied")
@@ -242,7 +243,7 @@ if [ ! -e "$TEST_VALIDATION_MARKER" ] && should_fail "$@"; then
 fi
 exec "$TEST_VALIDATION_REAL_GIT" "$@"
 `
-	require.NoError(t, os.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o755))
 	t.Setenv("TEST_VALIDATION_REAL_GIT", realGit)
 	t.Setenv("TEST_VALIDATION_REPO", tcPath)
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))

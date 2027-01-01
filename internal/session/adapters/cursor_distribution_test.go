@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	adapterregistry "github.com/sageox/ox/internal/adapter"
+	"github.com/sageox/ox/internal/testutil/gobuild"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"gopkg.in/yaml.v3"
 )
@@ -308,6 +309,7 @@ func runMake(t *testing.T, root, installDir, buildTime, target string) {
 	}
 	cmd := exec.Command("make", args...)
 	cmd.Dir = root
+	cmd.Env = gobuild.Env()
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("make %s: %v\n%s", target, err, out)
 	}

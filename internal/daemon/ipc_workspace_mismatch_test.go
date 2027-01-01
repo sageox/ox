@@ -17,6 +17,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sageox/ox/internal/testguard"
 )
 
 // recordingHandler keeps every slog record, at every level, for assertions.
@@ -92,7 +94,7 @@ func startRecordingServer(t *testing.T) (*Server, *recordingHandler) {
 		server.mu.Lock()
 		defer server.mu.Unlock()
 		return server.listener != nil
-	}, 2*time.Second, 10*time.Millisecond, "server should bind its socket")
+	}, 10*time.Second, 10*time.Millisecond, "server should bind its socket")
 	return server, handler
 }
 
@@ -215,4 +217,88 @@ func TestWorkspaceMismatch_WarnsOncePerCaller(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Failure prevented: a daemon whose listener keeps failing waits out its retry
+// delay, up to 10 seconds, before it stops.
+func TestServer_StopsWhileItsListenerFails(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: waits for the retry delay to grow")
+	}
+	failed := make(chan struct{}, 100)
+	cancel, stopped := startFailingServer(t, func() { failed <- struct{}{} })
+	for range 4 { // the next retry is 800ms away
+		<-failed
+	}
+	began := time.Now()
+	cancel()
+	select {
+	case <-stopped:
+		assert.Less(t, time.Since(began), 600*time.Millisecond)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the server did not stop")
+	}
+}
+
+// Failure prevented: Start returns while its accept loop still runs, so a
+// connection accepted as the daemon stops is handled after the daemon is gone.
+func TestServer_StopWaitsForTheAcceptLoop(t *testing.T) {
+	failed, release := make(chan struct{}, 100), make(chan struct{})
+	cancel, stopped := startFailingServer(t, func() {
+		failed <- struct{}{}
+		<-release // holds the loop, which logs from its own goroutine
+	})
+	<-failed
+	cancel()
+	select {
+	case <-stopped:
+		t.Error("Start returned with its accept loop still running")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-stopped:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the server did not stop")
+	}
+}
+
+// startFailingServer starts a server, then closes its listener, so that every
+// accept fails. onFailure runs in the accept loop after each one. stopped is
+// closed when Start returns.
+func startFailingServer(t *testing.T, onFailure func()) (cancel func(), stopped <-chan struct{}) {
+	t.Helper()
+	t.Setenv("XDG_RUNTIME_DIR", testguard.ShortTempDir(t))
+	server := NewServer(slog.New(acceptErrors{slog.DiscardHandler, onFailure}))
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = server.Start(ctx)
+	}()
+	var listener net.Listener
+	require.Eventually(t, func() bool {
+		server.mu.Lock()
+		defer server.mu.Unlock()
+		listener = server.listener
+		return listener != nil
+	}, 10*time.Second, time.Millisecond)
+	require.NoError(t, listener.Close())
+	return cancel, done
+}
+
+// acceptErrors calls onFailure for each failed accept the server logs.
+type acceptErrors struct {
+	slog.Handler
+	onFailure func()
+}
+
+func (acceptErrors) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h acceptErrors) Handle(_ context.Context, r slog.Record) error {
+	if r.Message == "accept error" {
+		h.onFailure()
+	}
+	return nil
 }

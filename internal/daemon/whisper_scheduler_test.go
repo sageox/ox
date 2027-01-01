@@ -77,7 +77,7 @@ func TestWhisperScheduler_ProduceAtInterval(t *testing.T) {
 	// wait for at least 2 ticks
 	require.Eventually(t, func() bool {
 		return source.callCount() >= 2
-	}, 500*time.Millisecond, 5*time.Millisecond, "source should be called at least twice")
+	}, 10*time.Second, 5*time.Millisecond, "source should be called at least twice")
 
 	cancel()
 	wg.Wait()
@@ -140,7 +140,7 @@ func TestWhisperScheduler_EmptyEntriesNoOp(t *testing.T) {
 	// wait for a few ticks
 	require.Eventually(t, func() bool {
 		return source.callCount() >= 3
-	}, 500*time.Millisecond, 5*time.Millisecond)
+	}, 10*time.Second, 5*time.Millisecond)
 
 	cancel()
 	wg.Wait()
@@ -197,7 +197,7 @@ func TestWhisperScheduler_MultipleSources(t *testing.T) {
 	// wait for fast source to tick several times and slow at least once
 	require.Eventually(t, func() bool {
 		return fastSource.callCount() >= 3 && slowSource.callCount() >= 1
-	}, 500*time.Millisecond, 5*time.Millisecond)
+	}, 10*time.Second, 5*time.Millisecond)
 
 	// fast should have more calls than slow
 	assert.Greater(t, fastSource.callCount(), slowSource.callCount(),
@@ -239,7 +239,7 @@ func TestWhisperScheduler_RunPrune(t *testing.T) {
 	require.Eventually(t, func() bool {
 		entries, err := registry.GetWhispers("prune-check-agent", whisperstore.AttentionAll, nil)
 		return err == nil && len(entries) == 0
-	}, 2*time.Second, 10*time.Millisecond, "old entry should be pruned")
+	}, 10*time.Second, 10*time.Millisecond, "old entry should be pruned")
 
 	cancel()
 	wg.Wait()

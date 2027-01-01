@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sageox/ox/internal/testutil/gobuild"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 )
@@ -107,7 +108,7 @@ func TestReleaseBuildLinksNoCopyleftGrammar(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "ox")
 	build := exec.Command("go", "build", "-tags="+strings.Join(tags, ","), "-o", bin, "./cmd/ox")
 	build.Dir = root
-	build.Env = append(os.Environ(), "CGO_ENABLED=0") // safe: go build only; the built ox never runs
+	build.Env = append(gobuild.Env(), "CGO_ENABLED=0") // safe: go build only; the built ox never runs
 	out, err := build.CombinedOutput()
 	require.NoError(t, err, "build ox with the goreleaser tags %v:\n%s", tags, out)
 

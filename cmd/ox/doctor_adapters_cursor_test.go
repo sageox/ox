@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,7 +20,7 @@ func TestDoctorRunsCursorHookRepairAsStructuredOxArgv(t *testing.T) {
 	binDir := t.TempDir()
 	logPath := filepath.Join(t.TempDir(), "argv.log")
 	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CURSOR_FIX_ARGV_LOG\"\n"
-	require.NoError(t, os.WriteFile(filepath.Join(binDir, "ox"), []byte(script), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(binDir, "ox"), []byte(script), 0o755))
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("CURSOR_FIX_ARGV_LOG", logPath)
 

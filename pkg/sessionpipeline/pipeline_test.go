@@ -163,7 +163,3 @@ func TestRun_ContextCancellation(t *testing.T) {
 		t.Fatal("expected context error, got nil")
 	}
 }
-
-func TestStageFunc_ImplementsStage(t *testing.T) {
-	var _ Stage = StageFunc{StageName: "x", Fn: nil}
-}

@@ -35,6 +35,9 @@ func setupHandleAfterToolTest(t *testing.T) (projectRoot string, agentID string,
 	t.Setenv("HOME", cacheDir)
 	t.Setenv("XDG_CACHE_HOME", cacheDir)
 	t.Setenv("XDG_DATA_HOME", cacheDir)
+	// HOME alone does not move the user config: the home directory is read once
+	// per process, and an earlier test may have written settings there.
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
 	agentID = "OxHook1"
 	state, err := session.StartRecording(projectRoot, session.StartRecordingOptions{

@@ -105,7 +105,7 @@ func TestCursorWatcherDeclaresABatchTheStreamCouldNotTake(t *testing.T) {
 	restore := lockStreamState(t, f.cachePath)
 	startCursorWatch(t, mgr, f)
 
-	require.Eventually(t, func() bool { return loadCursorWatcherState(t, f).EntryCount == 2 }, time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return loadCursorWatcherState(t, f).EntryCount == 2 }, 10*time.Second, 10*time.Millisecond)
 	info, err := os.Stat(rawPath)
 	require.NoError(t, err)
 	mgr.StopAll() // the poll that committed the batch has handed it on

@@ -159,8 +159,8 @@ func TestConnectionString_TailIsBounded(t *testing.T) {
 }
 
 // Failure prevented: reading on after each URL makes a line of many URLs hang.
+// Not parallel: it times the scan, and siblings would share its processors.
 func TestConnectionString_LongLineStaysFast(t *testing.T) {
-	t.Parallel()
 	r := NewRedactor()
 	var distinct strings.Builder
 	for i := range 1000 {

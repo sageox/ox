@@ -21,6 +21,7 @@ import (
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/lfs"
 	"github.com/sageox/ox/internal/plan"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -162,7 +163,7 @@ func newGitLabLedger(t *testing.T, store *gitLabStore) (ledger, remote string) {
 	remote = t.TempDir()
 	run(t, remote, "init", "--bare", "--quiet", "--initial-branch=main")
 	hook := strings.Replace(gitLabPreReceive, "PRESENT", filepath.ToSlash(store.present), 1)
-	require.NoError(t, os.WriteFile(filepath.Join(remote, "hooks", "pre-receive"), []byte(hook), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(remote, "hooks", "pre-receive"), []byte(hook), 0o755))
 	ledger = t.TempDir()
 	out, err := exec.Command("git", "clone", "--quiet", remote, ledger).CombinedOutput()
 	require.NoError(t, err, "clone: %s", out)

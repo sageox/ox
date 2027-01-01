@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
@@ -163,7 +163,7 @@ func TestCredentialHelperExecutableIsShellQuoted(t *testing.T) {
 		t.Skip("Unix executable path and shell fixture")
 	}
 	exe := filepath.Join(t.TempDir(), "ox;false")
-	require.NoError(t, os.WriteFile(exe, []byte("#!/bin/sh\nprintf '%s' \"$1\"\n"), 0o700))
+	require.NoError(t, fakecli.WriteFile(exe, []byte("#!/bin/sh\nprintf '%s' \"$1\"\n"), 0o700))
 	cmd := exec.Command("sh", "-c", shellQuote(exe)+" git-credential-helper")
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(out))

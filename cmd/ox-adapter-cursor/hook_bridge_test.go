@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/session/cursorpaths"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/require"
 )
 
@@ -215,7 +216,7 @@ func TestCursorBridgeRunsBoundedChild(t *testing.T) {
 	}
 	root := t.TempDir()
 	child := filepath.Join(root, "ox with spaces ' quote")
-	require.NoError(t, os.WriteFile(child, []byte("#!/bin/sh\n[ \"$1 $2 $3\" = 'agent hook sessionStart' ] || exit 3\n[ \"$AGENT_ENV\" = cursor ] || exit 4\nprintf 'private stderr' >&2\ncat\n"), 0700))
+	require.NoError(t, fakecli.WriteFile(child, []byte("#!/bin/sh\n[ \"$1 $2 $3\" = 'agent hook sessionStart' ] || exit 3\n[ \"$AGENT_ENV\" = cursor ] || exit 4\nprintf 'private stderr' >&2\ncat\n"), 0700))
 	// Leave process startup headroom when the race suite runs concurrently.
 	// The short deadline below independently verifies cancellation latency.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -224,11 +225,11 @@ func TestCursorBridgeRunsBoundedChild(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "$(must stay data) `and this`", string(output))
 	for _, redirect := range []string{"", " >&2"} {
-		require.NoError(t, os.WriteFile(child, []byte("#!/bin/sh\nhead -c 1100000 /dev/zero"+redirect+"\n"), 0700))
+		require.NoError(t, fakecli.WriteFile(child, []byte("#!/bin/sh\nhead -c 1100000 /dev/zero"+redirect+"\n"), 0700))
 		_, err = runCursorOx(ctx, child, root, "sessionStart", nil)
 		require.ErrorIs(t, err, errCursorHookOutputLimit)
 	}
-	require.NoError(t, os.WriteFile(child, []byte("#!/bin/sh\nsleep 30 &\nwait\n"), 0700))
+	require.NoError(t, fakecli.WriteFile(child, []byte("#!/bin/sh\nsleep 30 &\nwait\n"), 0700))
 	short, stop := context.WithTimeout(context.Background(), 40*time.Millisecond)
 	defer stop()
 	started := time.Now()

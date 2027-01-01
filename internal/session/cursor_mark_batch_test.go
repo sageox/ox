@@ -346,13 +346,8 @@ func TestARebaseJournalIsRecoveredByEpochAndOffset(t *testing.T) {
 		defer w.Close()
 		w.ReconcileCompactedTail(time.Now())
 		// a batch that fails after it began leaves its journal behind
-		calls := make([]Entry, maxPendingCommandRedactions+1)
-		for i := range calls {
-			calls[i] = Entry{
-				Type: EntryTypeTool, Timestamp: time.Now().Add(time.Hour), ToolName: "Bash", CallID: fmt.Sprintf("toolu_%d", i),
-				ToolInput: `{"command":"op item get vault-login --fields password --reveal"}`,
-			}
-		}
+		fillPendingCommandCalls(t, f.statePath)
+		calls := []Entry{unansweredCredentialCall(time.Now().Add(time.Hour))}
 		_, err = w.AppendRecordingBatch(f.statePath, calls, 100, TranscriptCheck{})
 		require.ErrorContains(t, err, "too many unmatched credential-output calls")
 		journal, err := os.ReadFile(f.raw + rawAppendJournalSuffix)
@@ -504,13 +499,8 @@ func TestAFailedRebaseBatchIsRetriedOnce(t *testing.T) {
 			w, err := NewRawWriter(f.raw, "")
 			require.NoError(t, err)
 			w.ReconcileCompactedTail(time.Now())
-			calls := make([]Entry, maxPendingCommandRedactions+1)
-			for i := range calls {
-				calls[i] = Entry{
-					Type: EntryTypeTool, Timestamp: time.Now().Add(time.Hour), ToolName: "Bash", CallID: fmt.Sprintf("toolu_%d", i),
-					ToolInput: `{"command":"op item get vault-login --fields password --reveal"}`,
-				}
-			}
+			fillPendingCommandCalls(t, f.statePath)
+			calls := []Entry{unansweredCredentialCall(time.Now().Add(time.Hour))}
 			_, err = w.AppendRecordingBatch(f.statePath, calls, rebasedTo, TranscriptCheck{})
 			require.ErrorContains(t, err, "too many unmatched credential-output calls")
 			require.FileExists(t, f.raw+rawAppendJournalSuffix)
@@ -630,13 +620,8 @@ func TestAFailedReconcileBatchRetriesATieTurnOnce(t *testing.T) {
 	w, err := NewRawWriter(f.raw, "")
 	require.NoError(t, err)
 	w.ReconcileCompactedTail(at)
-	failing := []Entry{turn("captured"), turn("B")}
-	for i := 0; i <= maxPendingCommandRedactions; i++ {
-		failing = append(failing, Entry{
-			Type: EntryTypeTool, Timestamp: at.Add(time.Minute), ToolName: "Bash", CallID: fmt.Sprintf("toolu_%d", i),
-			ToolInput: `{"command":"op item get vault-login --fields password --reveal"}`,
-		})
-	}
+	fillPendingCommandCalls(t, f.statePath)
+	failing := []Entry{turn("captured"), turn("B"), unansweredCredentialCall(at.Add(time.Minute))}
 	_, err = w.AppendRecordingBatch(f.statePath, failing, size, TranscriptCheck{})
 	require.ErrorContains(t, err, "too many unmatched credential-output calls")
 	require.Contains(t, f.rawText(t), `"content":"B"`, "written, not committed")
@@ -827,4 +812,31 @@ func TestAReadPastThePinnedEndDefersAndTheNextCaptureCommits(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, strings.Count(f.rawText(t), "past the pin"))
 	require.Equal(t, size, f.state(t).CursorMark.Offset)
+}
+
+// fillPendingCommandCalls leaves the recording one unanswered credential call
+// short of refusing a batch. Writing all 4096 took seconds a test under the race
+// detector; TestUnmatchedCredentialCallsAreBounded covers reaching the bound.
+func fillPendingCommandCalls(t *testing.T, statePath string) {
+	t.Helper()
+	data, err := os.ReadFile(statePath)
+	require.NoError(t, err)
+	var state RecordingState
+	require.NoError(t, json.Unmarshal(data, &state))
+	state.CommandRedactionVersion = 1
+	state.PendingCommandRedactions = make(map[string]string, maxPendingCommandRedactions)
+	for i := range maxPendingCommandRedactions {
+		state.PendingCommandRedactions[fmt.Sprintf("earlier-%d", i)] = DefaultCommandRedactions()[0].Slug
+	}
+	data, err = json.Marshal(state)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(statePath, data, 0o600))
+}
+
+// unansweredCredentialCall is a credential command whose output never arrives.
+func unansweredCredentialCall(at time.Time) Entry {
+	return Entry{
+		Type: EntryTypeTool, Timestamp: at, ToolName: "Bash", CallID: "toolu_0",
+		ToolInput: `{"command":"op item get vault-login --fields password --reveal"}`,
+	}
 }

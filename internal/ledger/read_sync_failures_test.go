@@ -20,6 +20,7 @@ import (
 	"github.com/sageox/ox/internal/gitserver"
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/lfs"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/require"
 )
 
@@ -334,7 +335,7 @@ func hangReadGitCall(t *testing.T, arg string, before int, reached string) {
 		"\t\techo >> " + quote(calls) + "\n" +
 		"\t\tif [ $(wc -l < " + quote(calls) + ") -eq " + strconv.Itoa(before+1) + " ]; then : > " + quote(reached) + "; exec sleep 60; fi\n" +
 		"\tfi\ndone\nexec " + quote(fixtureGit) + " \"$@\"\n"
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0700))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "git"), []byte(script), 0700))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 

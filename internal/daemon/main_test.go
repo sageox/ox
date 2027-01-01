@@ -3,7 +3,6 @@ package daemon
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -12,6 +11,7 @@ import (
 	"github.com/sageox/ox/internal/gitserver"
 	"github.com/sageox/ox/internal/secretguard/secretguardtest"
 	"github.com/sageox/ox/internal/testguard"
+	"github.com/sageox/ox/internal/testutil/gobuild"
 	"github.com/stretchr/testify/require"
 )
 
@@ -38,10 +38,7 @@ func cachedCodexAdapterBinary(t *testing.T) string {
 		}
 		codexAdapterDir = dir
 		bin := filepath.Join(dir, "ox-adapter-codex")
-		build := exec.Command("go", "build", "-o", bin, "./cmd/ox-adapter-codex")
-		build.Dir = supFindRepoRoot(t)
-		if out, err := build.CombinedOutput(); err != nil {
-			codexAdapterErr = fmt.Errorf("build Codex adapter: %w: %s", err, out)
+		if codexAdapterErr = gobuild.Build(bin, "cmd/ox-adapter-codex"); codexAdapterErr != nil {
 			return
 		}
 		codexAdapterBinary = bin
@@ -71,9 +68,13 @@ func TestMain(m *testing.M) {
 	gitserver.TestAllowFileTransport = true
 	prevReprobeDelay := reprobeRetryDelay
 	reprobeRetryDelay = 10 * time.Millisecond
+	// Tests here ask what the daemon answers; testutil/fault_daemon_test.go
+	// covers a daemon too slow to answer, with the real timeout.
+	restoreTimeout := SetQuickTimeoutForTest(10 * time.Second)
 
 	code := testguard.RunWithDataSandbox(m)
 
+	restoreTimeout()
 	reprobeRetryDelay = prevReprobeDelay
 	gitserver.TestSetConfigDirOverride(prevConfigDir)
 	gitserver.TestSetForceFileStorage(prevForceFile)

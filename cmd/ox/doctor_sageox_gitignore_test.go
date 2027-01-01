@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
 )
 
 func TestMergeGitignoreEntries_EmptyContent(t *testing.T) {
@@ -152,25 +154,11 @@ func TestMergeGitignoreEntries_AllEntriesPresent(t *testing.T) {
 }
 
 func TestMergeGitignoreEntries_PreservesBlankLines(t *testing.T) {
-	content := `logs/
-
-cache/
-
-session.jsonl
-`
+	content := "logs/\n\n\ncache/\n\nsession.jsonl\n"
 	merged, changed := mergeGitignoreEntries(content)
 
-	if !changed {
-		t.Error("expected changed=true when some entries are missing")
-	}
-
-	// verify structure is maintained (blank lines between entries)
-	if !strings.Contains(merged, "logs/") {
-		t.Error("merged content missing logs/ entry")
-	}
-	if !strings.Contains(merged, "cache/") {
-		t.Error("merged content missing cache/ entry")
-	}
+	assert.True(t, changed, "required entries are missing, so the file must change")
+	assert.True(t, strings.HasPrefix(merged, content), "the user's own lines and spacing must survive, got: %q", merged)
 }
 
 func TestCheckSageoxGitignore_NotFound(t *testing.T) {
@@ -638,31 +626,6 @@ func TestMergeGitignoreEntries_TabsAndSpaces(t *testing.T) {
 	}
 
 	// verify existing entries with tabs/spaces are preserved
-	if !strings.Contains(merged, "logs/") {
-		t.Error("merged content missing logs/ entry")
-	}
-	if !strings.Contains(merged, "cache/") {
-		t.Error("merged content missing cache/ entry")
-	}
-}
-
-func TestMergeGitignoreEntries_MultipleBlankLines(t *testing.T) {
-	content := `logs/
-
-
-cache/
-
-
-
-session.jsonl
-`
-	merged, changed := mergeGitignoreEntries(content)
-
-	if !changed {
-		t.Error("expected changed=true when some entries are missing")
-	}
-
-	// verify structure is maintained
 	if !strings.Contains(merged, "logs/") {
 		t.Error("merged content missing logs/ entry")
 	}

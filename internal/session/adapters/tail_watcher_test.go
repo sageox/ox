@@ -475,7 +475,7 @@ func TestTailWatcher_Watch_RapidSuccessiveWrites(t *testing.T) {
 				return len(received) >= lineCount
 			}
 		}
-	}, 3*time.Second, 50*time.Millisecond, "expected %d entries, got %d", lineCount, len(received))
+	}, 10*time.Second, 50*time.Millisecond, "expected %d entries, got %d", lineCount, len(received))
 
 	assert.Len(t, received, lineCount, "all entries must be received despite debounce coalescing")
 

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -24,7 +25,7 @@ func replaceFakeClaude(t *testing.T, installed bool, msg string) {
 		"if [ \"$*\" = \"plugin list --json\" ]; then echo '" + list + "'; exit 0; fi\n" +
 		"echo \"" + msg + "\"; exit 1\n"
 	bin := filepath.Dir(firstOnPath(t, "claude"))
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o755))
 }
 
 // brokenUserConfig makes the user config unreadable.

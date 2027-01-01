@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 )
 
@@ -21,7 +22,7 @@ func scriptAdapter(t *testing.T, body string) string {
 		t.Skip("fixture requires a POSIX shell")
 	}
 	path := filepath.Join(t.TempDir(), "adapter")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0755); err != nil {
+	if err := fakecli.WriteFile(path, []byte("#!/bin/sh\n"+body), 0755); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -45,7 +46,7 @@ func runCheckForTest(t *testing.T, test func(TestContext)) (bool, string) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(10 * time.Second):
+	case <-time.After(time.Minute): // only a hang gets here; a busy machine must not
 		t.Fatal("compliance check did not finish, including process cleanup")
 	}
 	return c.failed, output.String()

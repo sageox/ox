@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/testguard"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/sageox/ox/internal/updatenotice"
 	"github.com/sageox/ox/internal/version"
 	"github.com/spf13/cobra"
@@ -471,7 +472,7 @@ func TestUpgradeCLI(t *testing.T) {
 					// this Cellar path; development builds detect source. Both must
 					// reject the target without running an installer, and this
 					// brew fails if one runs.
-					require.NoError(t, os.WriteFile(filepath.Join(binDir, "brew"), []byte("#!/bin/sh\nexit 91\n"), 0o700))
+					require.NoError(t, fakecli.WriteFile(filepath.Join(binDir, "brew"), []byte("#!/bin/sh\nexit 91\n"), 0o700))
 					env = append(env, "PATH="+binDir)
 					args = append(args, "--target="+tt.target)
 					bin = inHomebrewKeg(t, oxBin)

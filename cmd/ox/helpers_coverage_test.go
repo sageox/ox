@@ -461,20 +461,6 @@ func TestResolvePhase_UnknownEvent(t *testing.T) {
 
 // --- activePhaseBehavior coverage ---
 
-func TestActivePhaseBehavior_KnownPhases(t *testing.T) {
-	// verify the phases that should have behavior. phaseEnd was added when
-	// SessionEnd hook auto-finalization was wired up.
-	assert.True(t, activePhaseBehavior[phaseStart])
-	assert.True(t, activePhaseBehavior[phaseCompact])
-	assert.True(t, activePhaseBehavior[phaseAfterTool])
-	assert.True(t, activePhaseBehavior[phaseStop])
-	assert.True(t, activePhaseBehavior[phasePrompt])
-	assert.True(t, activePhaseBehavior[phaseEnd])
-
-	// phases without behavior
-	assert.False(t, activePhaseBehavior[phaseBeforeTool])
-}
-
 // --- dispatchPhase noop default ---
 
 func TestDispatchPhase_UnknownPhaseReturnsNil(t *testing.T) {

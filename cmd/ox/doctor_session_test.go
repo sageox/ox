@@ -6,42 +6,6 @@ import (
 	"testing"
 )
 
-func TestCheckSessionHealth_ReturnsChecks(t *testing.T) {
-	// this test verifies the integration works with the new doctor package
-	// actual checks depend on system state
-	opts := doctorOptions{
-		fix:      false,
-		fixSlugs: nil,
-		forceYes: false,
-		verbose:  false,
-	}
-	results := checkSessionHealth(opts)
-
-	// should return results (count varies based on system state)
-	// some checks may be skipped if conditions aren't met
-	_ = results // results validated by checks below
-
-	// verify we have the expected check names when they appear
-	names := make(map[string]bool)
-	for _, r := range results {
-		names[r.name] = true
-	}
-
-	// check for expected check names if they're present
-	expectedChecks := []string{
-		"session storage writable",
-		"ledger cloned",
-	}
-
-	for _, expected := range expectedChecks {
-		// checks may be skipped, so we just verify structure is correct
-		// if they appear in results
-		if names[expected] {
-			t.Logf("found expected check: %s", expected)
-		}
-	}
-}
-
 func TestCheckSessionCommit_NoLedger(t *testing.T) {
 	// save current working directory
 	originalWd, err := os.Getwd()

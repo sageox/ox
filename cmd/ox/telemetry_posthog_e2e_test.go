@@ -5,7 +5,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/sageox/ox/internal/endpoint"
 	"github.com/sageox/ox/internal/testguard"
+	"github.com/sageox/ox/internal/testutil/gobuild"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -41,7 +41,7 @@ func TestPostHog_ReleaseBuildSignedInPerson(t *testing.T) {
 	}
 	e := newPostHogE2E(t)
 	// Exercise the default production identity policy while every HTTPS request
-	// is rejected locally. No connection or credential reaches production.
+	// is rejected locally; plain HTTP still goes to the collector. No connection or credential reaches production.
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
 	}))
@@ -52,7 +52,7 @@ func TestPostHog_ReleaseBuildSignedInPerson(t *testing.T) {
 			env = append(env, kv)
 		}
 	}
-	env = append(env, "HTTPS_PROXY="+proxy.URL, "HTTP_PROXY="+proxy.URL)
+	env = append(env, "HTTPS_PROXY="+proxy.URL, "https_proxy="+proxy.URL)
 	authDir := filepath.Join(e.home, ".config", "sageox")
 	require.NoError(t, os.MkdirAll(authDir, 0o700))
 	stored := map[string]any{"tokens": map[string]any{endpoint.Default: map[string]any{
@@ -119,12 +119,15 @@ func TestPostHog_ReleaseBuildSignedInPerson(t *testing.T) {
 }
 
 var (
-	postHogE2EOnce    sync.Once
-	postHogE2EBin     string
-	postHogE2EErr     error
-	postHogE2EMu      sync.Mutex
-	postHogE2EBatches chan map[string]any
+	postHogE2EOnce      sync.Once
+	postHogE2EBin       string
+	postHogE2ECollector string
+	postHogE2EErr       error
+	postHogE2EMu        sync.Mutex
+	postHogE2EBatches   chan map[string]any
 )
+
+const postHogE2EHost = "http://posthog.invalid"
 
 func sharedPostHogE2E(t *testing.T) string {
 	t.Helper()
@@ -133,7 +136,7 @@ func sharedPostHogE2E(t *testing.T) string {
 		// Per-test SageOx API traffic goes to a dedicated testguard.SafeMockServer.
 		collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var body map[string]any
-			if r.URL.Path == "/batch/" && json.NewDecoder(r.Body).Decode(&body) == nil {
+			if r.Host == "posthog.invalid" && r.URL.Path == "/batch/" && json.NewDecoder(r.Body).Decode(&body) == nil {
 				postHogE2EMu.Lock()
 				ch := postHogE2EBatches
 				postHogE2EMu.Unlock()
@@ -154,16 +157,15 @@ func sharedPostHogE2E(t *testing.T) string {
 			name = "ox.exe"
 		}
 		binPath := filepath.Join(binDir, name)
-		build := exec.Command("go", "build", "-o", binPath, "-ldflags",
+		// A host no resolver knows, reached by way of the collector as the HTTP
+		// proxy: the binary is then the same for every test process.
+		if err := gobuild.Build(binPath, "cmd/ox", "-ldflags",
 			"-X github.com/sageox/ox/internal/telemetry.postHogKey=phc_e2e "+
-				"-X github.com/sageox/ox/internal/telemetry.postHogHost="+collector.URL,
-			"./cmd/ox")
-		build.Dir = findModuleRoot(t)
-		build.Env = append(os.Environ(), "CGO_ENABLED=0") // safe: go build only, no credentials
-		if out, err := build.CombinedOutput(); err != nil {
-			postHogE2EErr = fmt.Errorf("build posthog ox binary: %w\n%s", err, out)
+				"-X github.com/sageox/ox/internal/telemetry.postHogHost="+postHogE2EHost); err != nil {
+			postHogE2EErr = err
 			return
 		}
+		postHogE2ECollector = collector.URL
 		postHogE2EBin = binPath
 	})
 	require.NoError(t, postHogE2EErr)
@@ -201,6 +203,11 @@ func newPostHogE2E(t *testing.T, api ...http.HandlerFunc) *postHogE2E {
 		"XDG_STATE_HOME=" + filepath.Join(home, ".local", "state"),
 		// Every SageOx API call, v1 telemetry included, stays on this server.
 		"SAGEOX_ENDPOINT=" + apiSrv.URL,
+		// Loopback never goes through a proxy, so only PostHog traffic does.
+		"HTTP_PROXY=" + postHogE2ECollector,
+		"http_proxy=" + postHogE2ECollector,
+		"NO_PROXY=",
+		"no_proxy=",
 		// testguard opts every ox run out of telemetry; this test opts back in.
 		"DO_NOT_TRACK=",
 	}

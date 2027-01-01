@@ -14,6 +14,7 @@ import (
 
 	"github.com/sageox/ox/internal/lfs"
 	"github.com/sageox/ox/internal/plan"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
@@ -498,7 +499,7 @@ func TestPlanBackfillKeepsReferencesWhenCommitLandsBeforeInterruption(t *testing
 	runGitInDir(t, ledger, "push", "origin", "main")
 	hook := filepath.Join(ledger, ".git", "hooks", "post-commit")
 	marker := filepath.Join(ledger, ".git", "interrupted-backfill")
-	require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\ncase \"$(git log -1 --format=%s)\" in\n  'plan: backfill '*) touch .git/interrupted-backfill; kill -TERM \"$PPID\";;\nesac\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(hook, []byte("#!/bin/sh\ncase \"$(git log -1 --format=%s)\" in\n  'plan: backfill '*) touch .git/interrupted-backfill; kill -TERM \"$PPID\";;\nesac\n"), 0o755))
 	_, err := runBackfillForTest(t, ledger, false)
 	require.NoError(t, err)
 	require.FileExists(t, marker, "the interruption must actually fire")

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/gitutil"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/spf13/cobra"
 )
 
@@ -43,7 +44,7 @@ func TestExecuteWithSignalContext_SIGINTCancelsCommandContext(t *testing.T) {
 	// only the probe's invocation stalls; ox's own startup git calls pass through
 	script := "#!/bin/sh\ncase \" $* \" in *\" sigint-probe-stall \"*) ;; *) exec '" + realGit + "' \"$@\" ;; esac\n" +
 		"sleep 30 &\necho $! > '" + pidFile + "'\nwait\n"
-	if err = os.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o755); err != nil {
+	if err = fakecli.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o755); err != nil {
 		t.Fatalf("write fake git: %v", err)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))

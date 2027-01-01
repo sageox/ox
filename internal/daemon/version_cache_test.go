@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/version"
 	whisperstore "github.com/sageox/ox/internal/whisper/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -253,4 +254,33 @@ func TestCheckLatestVersion_TeamTokenSuppressesUpgradeWhispers(t *testing.T) {
 	whispers, err := s.whisperRegistry.GetWhispers("test-coworker", whisperstore.AttentionAll, nil)
 	require.NoError(t, err)
 	require.Empty(t, whispers)
+}
+
+func TestCheckLatestVersion_WhispersOnlyANewerRelease(t *testing.T) {
+	t.Setenv("SAGEOX_TOKEN", "")
+	prior := version.Version
+	t.Cleanup(func() { version.Version = prior })
+	version.Version = "0.30.0"
+	for latest, want := range map[string]string{
+		"v0.31.0": "ox v0.30.0 → v0.31.0 available. Run `ox upgrade` to update.",
+		"v0.30.0": "",
+		"v0.29.9": "",
+	} {
+		t.Run(latest, func(t *testing.T) {
+			s := newDiscoveryTestScheduler(t)
+			s.versionCache = testVersionCacheWithServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]string{"tag_name": latest})
+			})
+			s.whisperRegistry = NewWhisperRegistry(openTestStore(t), nil)
+			s.checkLatestVersion(context.Background())
+			whispers, err := s.whisperRegistry.GetWhispers("test-coworker", whisperstore.AttentionAll, nil)
+			require.NoError(t, err)
+			if want == "" {
+				require.Empty(t, whispers)
+				return
+			}
+			require.Len(t, whispers, 1)
+			assert.Equal(t, want, whispers[0].Content)
+		})
+	}
 }

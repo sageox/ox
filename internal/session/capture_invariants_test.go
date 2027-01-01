@@ -11,7 +11,6 @@ import (
 	"math/rand/v2"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -22,6 +21,7 @@ import (
 
 	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/session/adapters"
+	"github.com/sageox/ox/internal/testutil/gobuild"
 	"github.com/stretchr/testify/require"
 )
 
@@ -177,9 +177,7 @@ var (
 
 // buildRealClaudeAdapter builds the claude-code adapter binary once per test
 // process and registers it, so every read goes through the adapter Claude
-// Code recordings use in production. TestMain has moved HOME into a sandbox
-// by now; the build runs with the developer's real home so it hits the Go
-// build cache instead of compiling the module from scratch.
+// Code recordings use in production.
 func buildRealClaudeAdapter(t *testing.T) {
 	t.Helper()
 	invAdapterOnce.Do(func() {
@@ -188,21 +186,7 @@ func buildRealClaudeAdapter(t *testing.T) {
 			invAdapterErr = err
 			return
 		}
-		cmd := exec.Command("go", "build", "-o", filepath.Join(dir, "ox-adapter-claude-code"), "./cmd/ox-adapter-claude-code")
-		cmd.Dir = filepath.Join("..", "..")
-		inherited := os.Environ() // safe: go build only, never runs ox
-		env := make([]string, 0, len(inherited)+1)
-		for _, kv := range inherited {
-			if !strings.HasPrefix(kv, "HOME=") && !strings.HasPrefix(kv, "XDG_CACHE_HOME=") {
-				env = append(env, kv)
-			}
-		}
-		if u, err := user.Current(); err == nil && u.HomeDir != "" {
-			env = append(env, "HOME="+u.HomeDir)
-		}
-		cmd.Env = env
-		if out, err := cmd.CombinedOutput(); err != nil {
-			invAdapterErr = fmt.Errorf("build ox-adapter-claude-code: %w: %s", err, out)
+		if invAdapterErr = gobuild.Build(filepath.Join(dir, "ox-adapter-claude-code"), "cmd/ox-adapter-claude-code"); invAdapterErr != nil {
 			return
 		}
 		invAdapterDir = dir

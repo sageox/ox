@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sageox/agentx"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 )
 
 func git(t *testing.T, dir string, args ...string) string {
@@ -211,7 +212,7 @@ func TestLegacyMigration_CommitFailureLeavesTheRepositoryUnchanged(t *testing.T)
 	if err := os.MkdirAll(hooks, 0o755); err != nil {
 		t.Fatalf("mkdir hooks: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(hooks, "pre-commit"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+	if err := fakecli.WriteFile(filepath.Join(hooks, "pre-commit"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 		t.Fatalf("write hook: %v", err)
 	}
 	git(t, root, "config", "core.hooksPath", hooks)
@@ -386,7 +387,7 @@ func TestLegacyMigration_RollbackDoesNotDiscardUnrelatedUnstagedWork(t *testing.
 	if err := os.MkdirAll(hooks, 0o755); err != nil {
 		t.Fatalf("mkdir hooks: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(hooks, "pre-commit"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+	if err := fakecli.WriteFile(filepath.Join(hooks, "pre-commit"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 		t.Fatalf("write hook: %v", err)
 	}
 	git(t, root, "config", "core.hooksPath", hooks)
@@ -535,7 +536,7 @@ func TestLegacyMigration_FailedCommitPreservesUnstagedUncachedBytes(t *testing.T
 	if err := os.MkdirAll(hooks, 0o755); err != nil {
 		t.Fatalf("mkdir hooks: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(hooks, "pre-commit"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+	if err := fakecli.WriteFile(filepath.Join(hooks, "pre-commit"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 		t.Fatalf("write hook: %v", err)
 	}
 	git(t, root, "config", "core.hooksPath", hooks)
@@ -722,7 +723,7 @@ func TestLegacyMigration_CommitFailureRestoresIgnoreAndUntrackedCommand(t *testi
 	if err := os.MkdirAll(hooks, 0o755); err != nil {
 		t.Fatalf("mkdir hooks: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(hooks, "pre-commit"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+	if err := fakecli.WriteFile(filepath.Join(hooks, "pre-commit"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 		t.Fatalf("write hook: %v", err)
 	}
 	git(t, root, "config", "core.hooksPath", hooks)

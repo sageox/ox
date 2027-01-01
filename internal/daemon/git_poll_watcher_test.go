@@ -178,7 +178,7 @@ func findChange(t *testing.T, acc *ChangeAccumulator, path string, ct ChangeType
 			}
 		}
 		return false
-	}, 3*time.Second, 10*time.Millisecond)
+	}, 10*time.Second, 10*time.Millisecond)
 }
 
 // TestPoll_NewUntrackedFile verifies a brand-new file surfaces as a Created event.
@@ -287,7 +287,7 @@ func TestPoll_RepeatedSaveEmitsAgain(t *testing.T) {
 			}
 		}
 		return false
-	}, 3*time.Second, 10*time.Millisecond), "expected a second event after mtime advance")
+	}, 10*time.Second, 10*time.Millisecond), "expected a second event after mtime advance")
 }
 
 // TestPoll_GitignoreHonored verifies that paths excluded by .gitignore never

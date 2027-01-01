@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sageox/ox/internal/claudemod"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/sageox/ox/internal/usagepane"
 	"github.com/sageox/ox/internal/version"
 	"github.com/spf13/cobra"
@@ -75,7 +76,7 @@ func setupUsagePaneEnv(t *testing.T, withClaude bool) usagePaneEnv {
 	bin := filepath.Join(root, "bin")
 	require.NoError(t, os.MkdirAll(bin, 0o755))
 	if withClaude {
-		require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte(fakeUsagePaneClaudeScript), 0o755))
+		require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "claude"), []byte(fakeUsagePaneClaudeScript), 0o755))
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+"/usr/bin"+string(os.PathListSeparator)+"/bin")
 	if !withClaude {

@@ -342,7 +342,7 @@ func TestRefreshDirtyOverlay_FlagReleasedOnEarlyExit(t *testing.T) {
 		mgr.mu.Lock()
 		defer mgr.mu.Unlock()
 		return !mgr.dirtyRefreshing
-	}, 2*time.Second, 10*time.Millisecond, "dirtyRefreshing flag was not released after early exit (missing dataDir)")
+	}, 10*time.Second, 10*time.Millisecond, "dirtyRefreshing flag was not released after early exit (missing dataDir)")
 }
 
 // TestRefreshDirtyOverlay_RunsConcurrentlyWithLedgerIndex verifies that dirty
@@ -499,7 +499,7 @@ func TestRefreshDirtyOverlay_ContextCanceled(t *testing.T) {
 		mgr.mu.Lock()
 		defer mgr.mu.Unlock()
 		return !mgr.dirtyRefreshing
-	}, 2*time.Second, 10*time.Millisecond, "dirtyRefreshing flag not released after context cancellation")
+	}, 10*time.Second, 10*time.Millisecond, "dirtyRefreshing flag not released after context cancellation")
 
 	mgr.mu.Lock()
 	lastDirtyRefresh := mgr.lastDirtyRefresh

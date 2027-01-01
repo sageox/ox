@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -28,7 +29,7 @@ for a in "$@"; do printf '%s\n' "$a" >> "` + argsFile + `"; done
 cat > "` + stdinFile + `"
 sleep 0.1
 `
-	require.NoError(t, os.WriteFile(script, []byte(body), 0o755))
+	require.NoError(t, fakecli.WriteFile(script, []byte(body), 0o755))
 
 	r := &GeminiRunner{binaryPath: script, logger: slog.Default()}
 

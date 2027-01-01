@@ -12,13 +12,14 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/fileutil"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 )
 
 func makeCursorTestExecutable(t *testing.T, parent, name string) string {
 	t.Helper()
 	path := filepath.Join(parent, name)
-	if err := os.WriteFile(path, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0o755); err != nil {
+	if err := fakecli.WriteFile(path, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0o755); err != nil {
 		t.Fatalf("write test executable: %v", err)
 	}
 	return path

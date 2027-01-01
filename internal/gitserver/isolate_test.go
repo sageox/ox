@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sageox/ox/internal/paths"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/require"
 )
 
@@ -62,7 +63,7 @@ func TestIsolateManagedClones(t *testing.T) {
 			"commit", "-q", "--allow-empty", "-m", "first").CombinedOutput()
 		require.NoError(t, err, string(out))
 		hook := filepath.Join(dir, ".git", "hooks", "post-checkout")
-		require.NoError(t, os.WriteFile(hook, fmt.Appendf(nil, "#!/bin/sh\ntouch %s/hook\n", calls), 0o755))
+		require.NoError(t, fakecli.WriteFile(hook, fmt.Appendf(nil, "#!/bin/sh\ntouch %s/hook\n", calls), 0o755))
 	}
 	exercise := func(dir string) {
 		_ = exec.Command("git", "-C", dir, "checkout", "-q", "-b", "topic").Run()

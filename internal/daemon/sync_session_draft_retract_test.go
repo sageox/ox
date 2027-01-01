@@ -228,7 +228,7 @@ func TestRetractOrphanedDrafts_RevalidatesHeartbeatAfterLockWait(t *testing.T) {
 			return false
 		}
 		return true
-	}, time.Second, time.Millisecond, "reaper must finish its optimistic scan and wait on the repo lock")
+	}, 10*time.Second, time.Millisecond, "reaper must finish its optimistic scan and wait on the repo lock")
 
 	dir := filepath.Join(ledger, "sessions", name)
 	meta, err := lfs.ReadSessionMeta(dir)

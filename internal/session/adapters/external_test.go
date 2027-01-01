@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/sageox/ox/pkg/adapterruntime"
 )
@@ -25,7 +26,7 @@ func fakeBinary(t *testing.T, responses map[string]string) string {
 	}
 	script += "  *) echo '{\"error\":\"unknown subcommand\"}'; exit 1;;\nesac\n"
 	f := filepath.Join(t.TempDir(), "ox-adapter-fake")
-	if err := os.WriteFile(f, []byte(script), 0755); err != nil {
+	if err := fakecli.WriteFile(f, []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -171,7 +172,7 @@ func TestExternalAdapter_BinaryNotExecutable(t *testing.T) {
 
 func TestExternalAdapter_InvalidJSON(t *testing.T) {
 	script := filepath.Join(t.TempDir(), "ox-adapter-badjson")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'not json'"), 0755); err != nil {
+	if err := fakecli.WriteFile(script, []byte("#!/bin/sh\necho 'not json'"), 0755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -214,7 +215,7 @@ func TestExternalAdapter_OneShotTimeoutCancelsProcess(t *testing.T) {
 		t.Skip("short: drives an external adapter subprocess")
 	}
 	script := filepath.Join(t.TempDir(), "ox-adapter-slow")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 2\nprintf '{\"entries\":[]}'\n"), 0o755); err != nil {
+	if err := fakecli.WriteFile(script, []byte("#!/bin/sh\nsleep 2\nprintf '{\"entries\":[]}'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	ea := NewExternalAdapterWithInfo(script, &adapterprotocol.InfoResponse{Name: "slow"})
@@ -236,7 +237,7 @@ func TestExternalAdapter_OneShotOutputIsBounded(t *testing.T) {
 	}
 	script := filepath.Join(t.TempDir(), "ox-adapter-noisy")
 	output := strings.Repeat("x", 512)
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nwhile :; do printf '%s' '"+output+"'; done\n"), 0o755); err != nil {
+	if err := fakecli.WriteFile(script, []byte("#!/bin/sh\nwhile :; do printf '%s' '"+output+"'; done\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	ea := NewExternalAdapterWithInfo(script, &adapterprotocol.InfoResponse{Name: "noisy"})
@@ -417,7 +418,7 @@ func TestExternalAdapter_ReadWithTimeout(t *testing.T) {
 		t.Skip("short: drives an external adapter subprocess")
 	}
 	script := filepath.Join(t.TempDir(), "ox-adapter-slow")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 0.3\nprintf '{\"entries\":[{\"timestamp\":\"2026-04-02T10:30:00Z\",\"role\":\"user\",\"content\":\"hello\"}]}'\n"), 0o755); err != nil {
+	if err := fakecli.WriteFile(script, []byte("#!/bin/sh\nsleep 0.3\nprintf '{\"entries\":[{\"timestamp\":\"2026-04-02T10:30:00Z\",\"role\":\"user\",\"content\":\"hello\"}]}'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	ea := NewExternalAdapterWithInfo(script, &adapterprotocol.InfoResponse{Name: "slow"})
@@ -438,7 +439,7 @@ func TestExternalAdapter_ReadWithTimeout(t *testing.T) {
 	}
 
 	garbled := filepath.Join(t.TempDir(), "ox-adapter-garbled")
-	if err := os.WriteFile(garbled, []byte("#!/bin/sh\nprintf 'not json'\n"), 0o755); err != nil {
+	if err := fakecli.WriteFile(garbled, []byte("#!/bin/sh\nprintf 'not json'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	bad := NewExternalAdapterWithInfo(garbled, &adapterprotocol.InfoResponse{Name: "garbled"})
@@ -523,7 +524,7 @@ func TestExternalAdapter_FindSessionFilePassesWhenTheRecordingBegan(t *testing.T
 		"  find-session) printf '%s\\n' \"$@\" > '" + argsFile + "'; echo '{\"session_file\":\"/tmp/5e1f2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b.jsonl\"}';;\n" +
 		"esac\n"
 	binary := filepath.Join(dir, "ox-adapter-claude-code")
-	if err := os.WriteFile(binary, []byte(script), 0o755); err != nil {
+	if err := fakecli.WriteFile(binary, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	ea, err := NewExternalAdapter(binary)

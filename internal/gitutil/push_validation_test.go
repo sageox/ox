@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -217,7 +218,7 @@ func TestPushValidation_HoldsRepoLockThroughPush(t *testing.T) {
 	enteredPath := filepath.Join(signals, "entered")
 	releasePath := filepath.Join(signals, "release")
 	hook := "#!/bin/sh\ntouch '" + enteredPath + "'\nwhile [ ! -f '" + releasePath + "' ]; do sleep 0.01; done\n"
-	require.NoError(t, os.WriteFile(filepath.Join(bare, "hooks", "pre-receive"), []byte(hook), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bare, "hooks", "pre-receive"), []byte(hook), 0o755))
 	t.Cleanup(func() { _ = os.WriteFile(releasePath, nil, 0o644) })
 	callbackLockErr := make(chan error, 1)
 	pushDone := make(chan error, 1)
