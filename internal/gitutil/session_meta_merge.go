@@ -14,6 +14,10 @@ import (
 // attempt (summaryFinished) if there is one, else upstream.
 var sessionSummaryState = []string{"summary_status", "validation_error", "summary_attempts"}
 
+// sessionDraftOnly lists the fields a session has only while it is a draft. With
+// them, a finished session reads as a placeholder that doctor may remove.
+var sessionDraftOnly = []string{"draft", "turn_count", "updated_at"}
+
 // mergeSessionMeta merges two edits of a sessions/*/meta.json field by field
 // against their common base. A field only one side changed takes that change,
 // including a removal. A field both sides changed differently takes upstream's
@@ -33,6 +37,14 @@ func mergeSessionMeta(base, upstream, local []byte) (merged []byte, clean bool, 
 		decoder.UseNumber() // preserve large IDs and sizes exactly
 		if !json.Valid(raw) || decoder.Decode(&fields[i]) != nil || fields[i] == nil {
 			return nil, false, errors.New("invalid JSON in session metadata")
+		}
+	}
+	// a finished session never goes back to being a draft
+	for side, other := range map[int]int{1: 2, 2: 1} {
+		if fields[side]["draft"] == true && fields[other]["draft"] != true {
+			for _, key := range sessionDraftOnly {
+				delete(fields[side], key)
+			}
 		}
 	}
 	out, conflicts := mergeObjects(fields[0], fields[1], fields[2], func(key string) bool { return key == "files" })

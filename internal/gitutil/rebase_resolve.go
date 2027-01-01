@@ -370,9 +370,9 @@ func resolveOneRebaseStep(ctx context.Context, repoPath string, safePrefixes, de
 // settleRebaseConflicts takes upstream's version of paths and keeps the replayed
 // commit's version in SetAsideDir. The worktree files are normally git's own
 // conflict output, which holds nothing else; one edited since is kept as well,
-// as <path>.edited.
+// in a folder of its own so the two versions cannot share a name.
 func settleRebaseConflicts(ctx context.Context, repoPath string, paths []string, stages map[string]map[int]bool) error {
-	var keep []setAsideFile
+	var keep, edited []setAsideFile
 	var repairs []conflictRepair
 	for _, path := range paths {
 		r := conflictRepair{path: path, mode: 0o644}
@@ -403,7 +403,7 @@ func settleRebaseConflicts(ctx context.Context, repoPath string, paths []string,
 				return err
 			}
 			if editedSinceRebaseStopped(repoPath, info.ModTime()) {
-				keep = append(keep, setAsideFile{path: path + ".edited", data: r.found})
+				edited = append(edited, setAsideFile{path: path, data: r.found})
 			}
 		}
 		repairs = append(repairs, r)
@@ -414,6 +414,13 @@ func settleRebaseConflicts(ctx context.Context, repoPath string, paths []string,
 			return err
 		}
 		slog.WarnContext(ctx, "a local commit conflicted with the team's changes and was set aside", "repo", repoPath, "files", len(keep), "kept_in", dir)
+	}
+	if len(edited) > 0 {
+		dir, err := setAside(repoPath, "edited", edited)
+		if err != nil {
+			return err
+		}
+		slog.WarnContext(ctx, "a file edited during a sync conflict was set aside", "repo", repoPath, "files", len(edited), "kept_in", dir)
 	}
 	for _, r := range repairs {
 		if err := r.apply(ctx, repoPath); err != nil {

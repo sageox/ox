@@ -563,12 +563,54 @@ func TestResolveRebaseSettingAside_KeepsAnEditMadeMeanwhile(t *testing.T) {
 				require.NoError(t, os.Chtimes(filepath.Join(repo, "n.txt"), later, later))
 			}
 			require.NoError(t, ResolveRebaseSettingAside(context.Background(), repo, nil, nil, 0))
-			assert.Equal(t, "LOCAL\n", setAsideCopy(t, repo, "n.txt"))
+			assert.Equal(t, "LOCAL\n", setAsideCopy(t, repo, "n.txt"), "ListSetAside sorts conflict before edited")
 			want := ""
 			if edited {
 				want = "HAND EDIT\n"
 			}
-			assert.Equal(t, want, setAsideCopy(t, repo, "n.txt.edited"))
+			dirs, err := filepath.Glob(filepath.Join(repo, filepath.FromSlash(SetAsideDir), "*-edited-*"))
+			require.NoError(t, err)
+			got := ""
+			for _, dir := range dirs {
+				got += string(mustRead(t, filepath.Join(dir, "n.txt")))
+			}
+			assert.Equal(t, want, got)
 		})
+	}
+}
+
+// One blocked file sends the rest of a parked entry through restoreUnblocked.
+func TestRestoreUnblocked_TrackedFiles(t *testing.T) {
+	t.Parallel()
+	repo := newManagedClone(t)
+	git := func(args ...string) { gitInRepo(t, repo, args...) }
+	writeGitutilFixture(t, repo, "run.sh", "base\n")
+	require.NoError(t, os.Chmod(filepath.Join(repo, "run.sh"), 0o755))
+	writeGitutilFixture(t, repo, "reverted.txt", "first\n\n\n\n\nlast\n")
+	writeGitutilFixture(t, repo, "staged.txt", "base\n")
+	git("add", ".")
+	git("commit", "-qm", "base")
+	writeGitutilFixture(t, repo, "run.sh", "parked\n")
+	writeGitutilFixture(t, repo, "reverted.txt", "first\n\n\n\n\nparked\n")
+	writeGitutilFixture(t, repo, "staged.txt", "parked\n")
+	git("stash", "push", "-q", "-m", "autostash")
+	sha := gitInRepo(t, repo, "rev-parse", "refs/stash")
+	addCommit(t, repo, "reverted.txt", "team\n\n\n\n\nlast\n", "upstream edit")
+	writeGitutilFixture(t, repo, "reverted.txt", "first\n\n\n\n\nlast\n") // put back by hand
+	writeGitutilFixture(t, repo, "staged.txt", "mine\n")
+	git("add", "staged.txt")
+	writeGitutilFixture(t, repo, "staged.txt", "base\n")
+
+	left, err := restoreUnblocked(context.Background(), repo, sha)
+
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"reverted.txt", "staged.txt"}, left)
+	assert.Equal(t, "first\n\n\n\n\nlast\n", string(mustRead(t, filepath.Join(repo, "reverted.txt"))), "a deliberate revert must stand")
+	assert.Equal(t, "base\n", string(mustRead(t, filepath.Join(repo, "staged.txt"))))
+	assert.Equal(t, "parked\n", string(mustRead(t, filepath.Join(repo, "run.sh"))))
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(filepath.Join(repo, "run.sh"))
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o755), info.Mode().Perm(), "the script must stay executable")
 	}
 }

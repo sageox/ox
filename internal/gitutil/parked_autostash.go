@@ -158,14 +158,18 @@ func restoreUnblocked(ctx context.Context, repoPath, sha string) (left []string,
 			_, statErr := os.Lstat(full)
 			free = errors.Is(statErr, os.ErrNotExist)
 		case "M":
-			// worktree and HEAD both still hold what the edit was made to
-			_, diffErr := RunGit(ctx, repoPath, "--literal-pathspecs", "diff", "--quiet", sha+"^1", "--", path)
-			if diffErr != nil && !gitSaysNo(diffErr) {
-				return nil, diffErr
+			// HEAD still holds what the edit was made to, and neither the index
+			// nor the worktree differs from HEAD: a deliberate revert to the old
+			// content is an edit too
+			if free, err = allUnchanged(ctx, repoPath, path, []string{sha + "^1", "HEAD"}, []string{"--cached", "HEAD"}, []string{"HEAD"}); err != nil {
+				return nil, err
 			}
-			free = diffErr == nil
 		}
-		if !free {
+		mode, err := parkedFileMode(ctx, repoPath, sha, path, status)
+		if err != nil {
+			return nil, err
+		}
+		if !free || mode == 0 {
 			left = append(left, path)
 			continue
 		}
@@ -179,7 +183,7 @@ func restoreUnblocked(ctx context.Context, repoPath, sha string) (left []string,
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			return nil, err
 		}
-		if err := fileutil.AtomicWriteBytes(full, data, 0o644); err != nil {
+		if err := fileutil.AtomicWriteBytes(full, data, mode); err != nil {
 			return nil, err
 		}
 		if status == "A" {
@@ -189,4 +193,38 @@ func restoreUnblocked(ctx context.Context, repoPath, sha string) (left []string,
 		}
 	}
 	return left, nil
+}
+
+// allUnchanged reports whether path is the same in every one of comparisons,
+// each the arguments of one `git diff`.
+func allUnchanged(ctx context.Context, repoPath, path string, comparisons ...[]string) (bool, error) {
+	for _, c := range comparisons {
+		args := append([]string{"--literal-pathspecs", "diff", "--quiet"}, c...)
+		if _, err := RunGit(ctx, repoPath, append(args, "--", path)...); err != nil {
+			if gitSaysNo(err) {
+				return false, nil
+			}
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// parkedFileMode returns the permissions path has in sha, or 0 if it is not a
+// regular file there.
+func parkedFileMode(ctx context.Context, repoPath, sha, path, status string) (os.FileMode, error) {
+	if status == "D" {
+		return 0, nil
+	}
+	out, err := cleanGitOutput(ctx, repoPath, "--literal-pathspecs", "ls-tree", "--format=%(objectmode)", sha, "--", path)
+	if err != nil {
+		return 0, fmt.Errorf("read the mode of parked %s: %w", path, err)
+	}
+	switch strings.TrimSpace(string(out)) {
+	case "100644":
+		return 0o644, nil
+	case "100755":
+		return 0o755, nil
+	}
+	return 0, nil
 }
