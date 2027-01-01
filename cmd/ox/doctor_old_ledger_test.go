@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -154,4 +155,59 @@ func TestRetireOldLedger_FinishesAStoppedMove(t *testing.T) {
 	for _, name := range []string{"a", "b"} {
 		assert.Equal(t, name, readFixtureFile(t, filepath.Join(newPath, sessions, name, "raw.jsonl")))
 	}
+}
+
+// Failure prevented: a folder ox could not read counted as an empty one, and the
+// recording or queued plan in it was deleted with the old Ledger.
+func TestRetireOldLedger_KeepsWhatItCannotRead(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the permissions this relies on")
+	}
+	const cache = ".sageox/cache"
+	for _, tt := range []struct {
+		name, file, locked string
+		mode               os.FileMode
+		inNew              bool
+	}{
+		{name: "queued plans", file: ledger.PlanPushPendingDir + "/p1", locked: ledger.PlanPushPendingDir},
+		{name: "the cache", file: cache + "/quarantine/s1", locked: cache},
+		{name: "the list of the cache", file: cache + "/quarantine/s1", locked: cache, mode: 0o300},
+		{name: "a cache entry", file: cache + "/quarantine/s1", locked: cache + "/quarantine"},
+		{name: "the recordings", file: cache + "/sessions/s1/raw.jsonl", locked: cache + "/sessions"},
+		{name: "where the recordings go", file: cache + "/sessions/s1/raw.jsonl", locked: ".sageox", mode: 0o500, inNew: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			oldPath, newPath := oldAndNewLedger(t)
+			writeFixtureFile(t, filepath.Join(oldPath, tt.file), "precious")
+			locked := filepath.Join(oldPath, tt.locked)
+			if tt.inNew {
+				locked = filepath.Join(newPath, tt.locked)
+				require.NoError(t, os.MkdirAll(locked, 0o755))
+			}
+			require.NoError(t, os.Chmod(locked, tt.mode))
+			t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+
+			_, err := retireOldLedger(oldPath, newPath)
+
+			require.ErrorIs(t, err, os.ErrPermission)
+			require.NoError(t, os.Chmod(locked, 0o700))
+			assert.Equal(t, "precious", readFixtureFile(t, filepath.Join(oldPath, tt.file)))
+		})
+	}
+}
+
+// Failure prevented: a coworker was not told that more was kept than the list
+// shows, or why doctor stopped.
+func TestPrintKeptLedger(t *testing.T) {
+	out := string(captureRealStdout(t, func() {
+		printKeptLedger("old", []string{"r1", "r2", "r3", "r4", "r5", "r6", "r7"}, errors.New("disk full"))
+	}))
+
+	assert.Contains(t, out, "r5")
+	assert.NotContains(t, out, "r6")
+	assert.Contains(t, out, "and 2 more")
+	assert.Contains(t, out, "disk full")
+	assert.Contains(t, out, "Nothing was deleted")
 }
