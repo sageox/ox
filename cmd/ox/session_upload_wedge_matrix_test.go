@@ -482,6 +482,21 @@ func TestDoctorUploadRetry_ConcurrentPullBeforeCommit(t *testing.T) {
 	}
 }
 
+// Failure prevented: a session its owner deleted during the upload coming back.
+// Its missing files look the same as a concurrent pull's.
+func TestSessionUpload_DeletedDuringUploadIsNotWrittenBack(t *testing.T) {
+	e := newWedgeEnv(t)
+	e.atCommit = func() {
+		require.NoError(t, os.RemoveAll(filepath.Dir(e.sessionPath("meta.json"))))
+		require.NoError(t, session.WriteHoldMarkerFor(e.state.SessionPath, session.HoldDeletedOnServer, "test", e.state.SessionID))
+	}
+
+	require.ErrorIs(t, e.stop(), errSessionDeletedOnServer)
+
+	assert.NoFileExists(t, e.sessionPath("meta.json"))
+	assert.NotContains(t, strings.Join(e.remoteFiles(t), "\n"), e.sessionName)
+}
+
 // Failure prevented: a pull that keeps taking the files away turning into an
 // endless stop, or into a success that publishes nothing.
 func TestSessionUpload_FilesLostOnEveryAttemptStayOwed(t *testing.T) {

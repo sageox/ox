@@ -1994,7 +1994,7 @@ func uploadSessionToLedgerWithEffects(projectRoot string, result *agentSessionRe
 	}
 
 	// commit the pointers, meta.json, and .gitignore together and push
-	if err := commitUploadedSession(sessionDir, "", meta, func() error {
+	if err := commitUploadedSession(sessionDir, state.SessionPath, false, meta, func() error {
 		return effects.commitInitial(ledgerPath, sessionName)
 	}); err != nil {
 		// set marker - session saved locally but not synced to remote

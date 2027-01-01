@@ -435,9 +435,9 @@ func finishedSessionFiles(sessionDir, metaPath, gitignorePath string) ([]string,
 // commitUploadedSession runs commit, and when a concurrent pull took the
 // session's Ledger files away first, writes them again and retries. meta is the
 // metadata the files were written from; its content is already uploaded.
-// cacheDir supplies summary.json, which is stored in git and so has no pointer
-// to rewrite; empty when the caller publishes none.
-func commitUploadedSession(sessionDir, cacheDir string, meta *lfs.SessionMeta, commit func() error) error {
+// cacheDir is the recording's own folder. withSummary also rewrites its
+// summary.json, which is stored in git and so has no pointer.
+func commitUploadedSession(sessionDir, cacheDir string, withSummary bool, meta *lfs.SessionMeta, commit func() error) error {
 	const attempts = 3 // each loss needs another pull inside a short window
 	for attempt := 1; ; attempt++ {
 		err := commit()
@@ -446,7 +446,15 @@ func commitUploadedSession(sessionDir, cacheDir string, meta *lfs.SessionMeta, c
 		}
 		slog.Warn("session files changed before the Ledger commit; writing them again",
 			"session", filepath.Base(sessionDir), "attempt", attempt, "error", err)
-		if err := rewriteUploadedSession(sessionDir, cacheDir, meta); err != nil {
+		// Missing files are also what a delete by the owner looks like.
+		if err := refuseDeletedOnServer(cacheDir); err != nil {
+			return err
+		}
+		summaryFrom := ""
+		if withSummary {
+			summaryFrom = cacheDir
+		}
+		if err := rewriteUploadedSession(sessionDir, summaryFrom, meta); err != nil {
 			return fmt.Errorf("restore session files: %w", err)
 		}
 	}

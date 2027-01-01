@@ -621,7 +621,7 @@ func planConflictRepair(ctx context.Context, repoPath, path string, stages map[i
 		if err != nil {
 			return conflictRepair{}, nil, fmt.Errorf("read conflict stage for %s: %w", path, err)
 		}
-		raw[stage] = slices.Concat([]byte{}, data) // non-nil even when empty: nil means "no such version"
+		raw[stage] = append([]byte{}, data...) // non-nil even when empty: nil means "no such version"
 	}
 
 	// Stage 2 is upstream. Stage 3 is the stash: the local, uncommitted copy.
@@ -724,6 +724,9 @@ func isGitConflictOutput(ctx context.Context, repoPath string, raw [4][]byte, fo
 // apply writes and stages the decided content, unless the file changed since.
 func (r conflictRepair) apply(ctx context.Context, repoPath string) error {
 	fullPath := filepath.Join(repoPath, filepath.FromSlash(r.path))
+	if err := refuseSymlinks(repoPath, filepath.Dir(fullPath)); err != nil {
+		return err
+	}
 	return fileutil.WithFileLock(ctx, fullPath, func() error {
 		current, err := os.ReadFile(fullPath)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {

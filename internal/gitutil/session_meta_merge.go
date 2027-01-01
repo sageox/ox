@@ -35,7 +35,7 @@ func mergeSessionMeta(base, upstream, local []byte) (merged []byte, clean bool, 
 			return nil, false, errors.New("invalid JSON in session metadata")
 		}
 	}
-	out, conflicts := mergeObjects(fields[0], fields[1], fields[2])
+	out, conflicts := mergeObjects(fields[0], fields[1], fields[2], func(key string) bool { return key == "files" })
 	if left, ok := counterValue(fields[1]["summary_attempts"]); ok && conflicts["summary_attempts"] {
 		if right, ok := counterValue(fields[2]["summary_attempts"]); ok {
 			if right > left {
@@ -84,7 +84,10 @@ func summaryFinished(base, side map[string]any) bool {
 
 // mergeObjects is a three-way merge of JSON objects. conflicts names the
 // top-level keys both sides changed differently, where upstream's value stands.
-func mergeObjects(base, upstream, local map[string]any) (out map[string]any, conflicts map[string]bool) {
+// Only objects nested says so for are merged key by key. Any other object is one
+// value: an artifact reference holds an object ID and its size, and half of each
+// side's would describe neither file.
+func mergeObjects(base, upstream, local map[string]any, nested func(key string) bool) (out map[string]any, conflicts map[string]bool) {
 	out, conflicts = map[string]any{}, map[string]bool{}
 	keys := map[string]struct{}{}
 	for _, m := range []map[string]any{base, upstream, local} {
@@ -111,9 +114,9 @@ func mergeObjects(base, upstream, local map[string]any) (out map[string]any, con
 		default:
 			uMap, uOK := u.(map[string]any)
 			lMap, lOK := l.(map[string]any)
-			if uOK && lOK {
+			if uOK && lOK && nested(k) {
 				bMap, _ := b.(map[string]any)
-				sub, subConflicts := mergeObjects(bMap, uMap, lMap)
+				sub, subConflicts := mergeObjects(bMap, uMap, lMap, func(string) bool { return false })
 				out[k] = sub
 				if len(subConflicts) > 0 {
 					conflicts[k] = true

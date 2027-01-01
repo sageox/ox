@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -48,7 +47,7 @@ func ResolveRebaseAcceptTheirs(ctx context.Context, repoPath string, safePrefixe
 	if len(denyPrefixes) > 0 {
 		denies = denyPrefixes[0]
 	}
-	return resolveRebase(ctx, repoPath, safePrefixes, denies, false)
+	return resolveRebase(ctx, repoPath, safePrefixes, denies, nil)
 }
 
 // ResolveRebaseSettingAside finishes a rebase whose conflicts nothing else could
@@ -58,12 +57,44 @@ func ResolveRebaseAcceptTheirs(ctx context.Context, repoPath string, safePrefixe
 //
 // It is the last resort, for a conflict that already outlived the ordinary
 // retries. Without it the same commit conflicts on every pull, so the clone
-// neither receives nor sends anything again.
-func ResolveRebaseSettingAside(ctx context.Context, repoPath string, safePrefixes, denyPrefixes []string) error {
-	if _, err := RunGit(ctx, repoPath, "update-ref", fmt.Sprintf("refs/ox-backup/pre-settle-%d", time.Now().UnixNano()), RebaseOrigHead(repoPath)); err != nil {
+// neither receives nor sends anything again. It returns ErrConflictTooFresh, and
+// the caller aborts, when a commit it would have to overrule is younger than
+// minAge: its author may still be working on it.
+func ResolveRebaseSettingAside(ctx context.Context, repoPath string, safePrefixes, denyPrefixes []string, minAge time.Duration) error {
+	if err := stoppedCommitOldEnough(ctx, repoPath, minAge); err != nil {
+		return err
+	}
+	backup := fmt.Sprintf("refs/ox-backup/pre-settle-%d", time.Now().UnixNano())
+	if _, err := RunGit(ctx, repoPath, "update-ref", backup, RebaseOrigHead(repoPath)); err != nil {
 		return fmt.Errorf("keep the local commits: %w", err)
 	}
-	return resolveRebase(ctx, repoPath, safePrefixes, denyPrefixes, true)
+	err := resolveRebase(ctx, repoPath, safePrefixes, denyPrefixes, &minAge)
+	if err != nil && errors.Is(err, ErrConflictTooFresh) {
+		// the abort puts the branch back on these commits; a ref per retry piles up
+		_, _ = RunGit(ctx, repoPath, "update-ref", "-d", backup)
+	}
+	return err
+}
+
+// ErrConflictTooFresh reports a conflict with a commit made too recently to
+// overrule.
+var ErrConflictTooFresh = errors.New("the conflicting local commit is recent")
+
+// stoppedCommitOldEnough checks the commit the rebase is stopped on, not the
+// whole branch: an old commit that replayed cleanly says nothing about this one.
+func stoppedCommitOldEnough(ctx context.Context, repoPath string, minAge time.Duration) error {
+	out, err := RunGit(ctx, repoPath, "log", "-1", "--format=%ct", "REBASE_HEAD")
+	if err != nil {
+		return fmt.Errorf("read the conflicting commit: %w", err)
+	}
+	made, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+	if err != nil {
+		return fmt.Errorf("read the conflicting commit: %w", err)
+	}
+	if time.Since(time.Unix(made, 0)) < minAge {
+		return ErrConflictTooFresh
+	}
+	return nil
 }
 
 // RebaseOrigHead returns the commit the branch was at when the rebase in
@@ -81,7 +112,9 @@ func RebaseOrigHead(repoPath string) string {
 	return strings.TrimSpace(string(data))
 }
 
-func resolveRebase(ctx context.Context, repoPath string, safePrefixes, denyPrefixes []string, settle bool) error {
+// resolveRebase loops over the steps. A non-nil settle sets aside what nothing
+// else resolves, if the commit is at least that old; nil refuses it.
+func resolveRebase(ctx context.Context, repoPath string, safePrefixes, denyPrefixes []string, settle *time.Duration) error {
 	// Resolve every conflicting commit in the replay range, not just the first.
 	//
 	// `git rebase --continue` exits NON-ZERO when it commits the current step and
@@ -151,7 +184,7 @@ const (
 
 // resolveOneRebaseStep resolves the conflicts of the current rebase step and
 // continues. Returns done=true when the whole rebase has finished.
-func resolveOneRebaseStep(ctx context.Context, repoPath string, safePrefixes, denies []string, settle bool) (done bool, err error) {
+func resolveOneRebaseStep(ctx context.Context, repoPath string, safePrefixes, denies []string, settle *time.Duration) (done bool, err error) {
 	// list all unmerged files from the index (handles content, rename, and delete conflicts)
 	entries, err := listUnmergedEntries(ctx, repoPath)
 	if err != nil {
@@ -185,7 +218,7 @@ func resolveOneRebaseStep(ctx context.Context, repoPath string, safePrefixes, de
 	var unsafe []string
 	for path := range allPaths {
 		if !matchesSafePrefix(path, safePrefixes, denies) {
-			if settle {
+			if settle != nil {
 				unsafe = append(unsafe, path)
 				continue
 			}
@@ -195,6 +228,11 @@ func resolveOneRebaseStep(ctx context.Context, repoPath string, safePrefixes, de
 
 	// group entries by path to understand conflict type
 	fileStages := groupByPath(entries)
+	if len(unsafe) > 0 {
+		if err := stoppedCommitOldEnough(ctx, repoPath, *settle); err != nil {
+			return false, err
+		}
+	}
 	if err := settleRebaseConflicts(ctx, repoPath, unsafe, fileStages); err != nil {
 		return false, err
 	}
@@ -342,7 +380,7 @@ func settleRebaseConflicts(ctx context.Context, repoPath string, paths []string,
 			if err != nil {
 				return fmt.Errorf("read conflict stage for %s: %w", path, err)
 			}
-			data = slices.Concat([]byte{}, data) // non-nil even when empty: nil means deleted
+			data = append([]byte{}, data...) // non-nil even when empty: nil means deleted
 			if stage == 2 {
 				r.result = data
 			} else {

@@ -617,7 +617,7 @@ func retrySessionUploadWithEffects(projectRoot, ledgerPath string, orphan orphan
 	}
 
 	// commit and push (pointers, meta.json, and optional summary.json)
-	if err := commitUploadedSession(sessionDir, orphan.CachePath, meta, func() error {
+	if err := commitUploadedSession(sessionDir, orphan.CachePath, true, meta, func() error {
 		return effects.commitRetry(ledgerPath, orphan.SessionName, hasSummary)
 	}); err != nil {
 		return fmt.Errorf("commit and push: %w", err)

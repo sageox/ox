@@ -25,6 +25,29 @@ import (
 // letting the clone carry on loses nothing and costs one review.
 const SetAsideDir = ".sageox/cache/set-aside"
 
+// refuseSymlinks returns an error if any part of path below root is a symlink.
+// Parts that do not exist yet are fine.
+func refuseSymlinks(root, path string) error {
+	rel, err := filepath.Rel(root, path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return fmt.Errorf("%s is not inside %s", path, root)
+	}
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		root = filepath.Join(root, part)
+		info, err := os.Lstat(root)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to write through the symlink %s", root)
+		}
+	}
+	return nil
+}
+
 // setAsideFile is one local version to keep. Exactly one of data and moveFrom
 // is used: moveFrom renames a file or directory out of the worktree.
 type setAsideFile struct {
@@ -51,6 +74,11 @@ func setAside(repoPath, reason string, files []setAsideFile) (string, error) {
 	}
 	root := filepath.Join(repoPath, filepath.FromSlash(SetAsideDir))
 	dir := filepath.Join(root, time.Now().UTC().Format("2006-01-02")+"-"+reason+"-"+hex.EncodeToString(sum.Sum(nil))[:12])
+	// A legacy clone can hold live symlinks a teammate committed, and this runs
+	// before the daemon neutralizes them.
+	if err := refuseSymlinks(repoPath, filepath.Join(root, ".gitignore")); err != nil {
+		return "", fmt.Errorf("set-aside folder: %w", err)
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("create set-aside folder: %w", err)
 	}
@@ -64,6 +92,9 @@ func setAside(repoPath, reason string, files []setAsideFile) (string, error) {
 			return "", fmt.Errorf("refusing to set aside %q: not inside the clone", f.path)
 		}
 		dst := filepath.Join(dir, rel)
+		if err := refuseSymlinks(repoPath, dst); err != nil {
+			return "", fmt.Errorf("set aside %s: %w", f.path, err)
+		}
 		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 			return "", fmt.Errorf("set aside %s: %w", f.path, err)
 		}

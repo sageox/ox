@@ -1164,13 +1164,15 @@ func (s *SyncScheduler) fetchAndPullLocked(ctx context.Context, opts ManagedRepo
 			// Tier 4: everything above refused, and has for a while. Keep the
 			// local version aside and let the clone sync, rather than abort into
 			// the identical conflict on every later pull.
-			if age, ok := oldestReplayedCommitAge(ctx, path); ok && age >= settleConflictAfter {
-				settleErr := gitutil.ResolveRebaseSettingAside(ctx, path, autoPaths, denyPaths)
-				if settleErr == nil {
-					logger.Warn("settled a conflict that kept blocking sync", "repo", repoName, "strategy", "set-aside", "oldest_commit_age", age.Round(time.Minute))
-					result.AutoResolved = true
-					return result
-				}
+			settleErr := gitutil.ResolveRebaseSettingAside(ctx, path, autoPaths, denyPaths, settleConflictAfter)
+			switch {
+			case settleErr == nil:
+				logger.Warn("settled a conflict that kept blocking sync", "repo", repoName, "strategy", "set-aside")
+				result.AutoResolved = true
+				return result
+			case errors.Is(settleErr, gitutil.ErrConflictTooFresh):
+				logger.Info("conflict is recent, leaving it for its author", "repo", repoName, "settles_after", settleConflictAfter)
+			default:
 				logger.Warn("settling the conflict failed", "repo", repoName, "error", settleErr)
 			}
 
@@ -1263,27 +1265,6 @@ func (s *SyncScheduler) fetchAndPullLocked(ctx context.Context, opts ManagedRepo
 // before the pull settles it. Long enough for whoever just made the commit to
 // notice and fix it, short enough that a day's sessions do not pile up behind it.
 const settleConflictAfter = time.Hour
-
-// oldestReplayedCommitAge is oldestUnpushedCommitAge while a rebase is stopped:
-// HEAD is then detached on upstream, so the local commits hang off the rebase's
-// starting point.
-func oldestReplayedCommitAge(ctx context.Context, path string) (time.Duration, bool) {
-	orig := gitutil.RebaseOrigHead(path)
-	if orig == "" {
-		return 0, false
-	}
-	out, err := gitutil.RunGit(ctx, path, "log", "HEAD.."+orig, "--format=%ct")
-	stamps := strings.Fields(out)
-	if err != nil || len(stamps) == 0 {
-		return 0, false
-	}
-	// newest first; the last line is the oldest commit
-	oldest, err := strconv.ParseInt(stamps[len(stamps)-1], 10, 64)
-	if err != nil {
-		return 0, false
-	}
-	return time.Since(time.Unix(oldest, 0)), true
-}
 
 // abortMovedRebase clears a pull's rebase after another writer moved the
 // branch it was replaying onto. AuditAndAbort re-anchors the abort on the

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/sageox/ox/internal/fileutil"
@@ -28,21 +29,29 @@ const parkedAutostashFile = "ox-parked-autostash"
 func WatchAutostash(ctx context.Context, repoPath string, logger *slog.Logger) (putBack func()) {
 	// the pull may use up ctx, and this has to run most of all then
 	ctx = context.WithoutCancel(ctx)
-	before, err := stashTip(ctx, repoPath)
+	before, err := ListStashes(ctx, repoPath)
 	if err != nil {
 		// an old entry would look like this pull's, and must not be applied
 		logger.Warn("cannot watch for parked local changes during this pull", "repo", repoPath, "error", err)
 		return func() {}
 	}
 	return func() {
-		after, err := stashTip(ctx, repoPath)
+		entries, err := ListStashes(ctx, repoPath)
 		if err != nil {
 			logger.Warn("could not check for parked local changes after the pull", "repo", repoPath, "error", err)
 			return
 		}
-		if after == "" || after == before {
+		// Only git's own entry: one a person stashed meanwhile is not the pull's,
+		// and putting it back could publish work they set aside.
+		known := map[string]bool{}
+		for _, e := range before {
+			known[e.SHA] = true
+		}
+		i := slices.IndexFunc(entries, func(e StashEntry) bool { return e.Subject == "autostash" && !known[e.SHA] })
+		if i < 0 {
 			return
 		}
+		after := entries[i].SHA
 		if conflicted, err := HasUnmergedEntries(ctx, repoPath); err == nil && conflicted {
 			return // applied, with conflicts: ResolveAutostashConflicts owns those
 		}
@@ -92,9 +101,16 @@ func restoreParkedAutostash(ctx context.Context, repoPath, sha string, logger *s
 	if _, err := os.Stat(filepath.Join(repoPath, ".git", "index.lock")); err == nil {
 		return false, errors.New("another git process holds index.lock")
 	}
-	_, applyErr := RunGit(ctx, repoPath, "stash", "apply", "--quiet", sha)
+	// --index puts back what was staged as well as the worktree. Where that is
+	// impossible the worktree alone comes back and the entry, now the only copy
+	// of the staged version, stays in the stash list.
+	_, applyErr := RunGit(ctx, repoPath, "stash", "apply", "--index", "--quiet", sha)
+	both := applyErr == nil
+	if !both {
+		_, applyErr = RunGit(ctx, repoPath, "stash", "apply", "--quiet", sha)
+	}
 	if applyErr == nil {
-		if tip, err := stashTip(ctx, repoPath); err == nil && tip == sha { // never drop somebody else's entry
+		if tip, err := stashTip(ctx, repoPath); both && err == nil && tip == sha { // never drop somebody else's entry
 			if _, err := RunGit(ctx, repoPath, "stash", "drop", "--quiet"); err != nil {
 				logger.Debug("could not drop the restored autostash", "repo", repoPath, "error", err)
 			}
@@ -130,6 +146,9 @@ func restoreMissingAdditions(ctx context.Context, repoPath, sha string) error {
 		full := filepath.Join(repoPath, filepath.FromSlash(path))
 		if _, err := os.Lstat(full); !errors.Is(err, os.ErrNotExist) {
 			continue
+		}
+		if err := refuseSymlinks(repoPath, full); err != nil {
+			return err
 		}
 		data, err := cleanGitOutput(ctx, repoPath, "cat-file", "blob", sha+":"+path)
 		if err != nil {

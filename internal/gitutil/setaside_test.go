@@ -38,6 +38,34 @@ func TestSetAside(t *testing.T) {
 	assert.Empty(t, dirs)
 }
 
+// A teammate can commit symlinks, so a repair must not write through one.
+func TestSetAside_RefusesSymlinkedFolder(t *testing.T) {
+	t.Parallel()
+	for name, link := range map[string]string{"gitignore": SetAsideDir + "/.gitignore", "folder": ".sageox/cache"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			repo, outside := newManagedClone(t), t.TempDir()
+			victim := filepath.Join(outside, "victim")
+			require.NoError(t, os.WriteFile(victim, []byte("mine"), 0o600))
+			target := outside
+			if name == "gitignore" {
+				target = victim
+			}
+			at := filepath.Join(repo, filepath.FromSlash(link))
+			require.NoError(t, os.RemoveAll(at))
+			require.NoError(t, os.MkdirAll(filepath.Dir(at), 0o755))
+			require.NoError(t, os.Symlink(target, at))
+
+			_, err := setAside(repo, "conflict", []setAsideFile{{path: "a.txt", data: []byte("1")}})
+			require.Error(t, err)
+			assert.Equal(t, "mine", string(mustRead(t, victim)))
+			entries, err := os.ReadDir(outside)
+			require.NoError(t, err)
+			assert.Len(t, entries, 1, "nothing may be written outside the clone")
+		})
+	}
+}
+
 func TestSetAsideUntrackedInTheWay(t *testing.T) {
 	t.Parallel()
 	const meta = "sessions/s/meta.json"

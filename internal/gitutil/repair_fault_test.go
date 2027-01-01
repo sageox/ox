@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -184,6 +185,33 @@ func TestRepairs_SurviveAFailureAtEveryGitCommand(t *testing.T) {
 			assert.NoDirExists(t, filepath.Join(repo, ".git/sequencer"))
 			assert.Equal(t, "LOCAL\n", string(mustRead(t, filepath.Join(repo, "n.txt"))), "an ordinary edit stays where it is")
 		}},
+		{name: "parked changes, staged and edited again", run: repair, keep: "LOCAL", setup: func(t *testing.T, repo string) {
+			addCommit(t, repo, "n.txt", "base\n", "base")
+			writeGitutilFixture(t, repo, "n.txt", "LOCAL staged\n")
+			gitInRepo(t, repo, "add", ".")
+			writeGitutilFixture(t, repo, "n.txt", "edited\n")
+			gitInRepo(t, repo, "stash", "push", "-q", "-m", "autostash")
+			writeGitutilFixture(t, repo, ".git/"+parkedAutostashFile, gitInRepo(t, repo, "rev-parse", "refs/stash")+"\n")
+		}, want: func(t *testing.T, repo string) {
+			assert.Equal(t, "edited\n", string(mustRead(t, filepath.Join(repo, "n.txt"))))
+			// a failed --index leaves the staged version in the stash entry instead
+			assert.True(t, bytesExist(t, repo, "LOCAL staged") || gitInRepo(t, repo, "show", ":n.txt") == "LOCAL staged", "the staged version is gone")
+		}},
+		{name: "upstream emptied the locally edited file", keep: "LOCAL", setup: func(t *testing.T, repo string) {
+			addCommit(t, repo, "n.txt", "base\n", "base")
+			writeGitutilFixture(t, repo, "n.txt", "LOCAL\n")
+			gitInRepo(t, repo, "stash", "push", "-q", "-m", "autostash")
+			addCommit(t, repo, "n.txt", "", "upstream empties")
+			_, err := RunGit(context.Background(), repo, "stash", "apply")
+			require.Error(t, err)
+		}, run: func(repo string) error {
+			_, err := ResolveAutostashConflicts(context.Background(), repo, nil, nil)
+			return err
+		}, want: func(t *testing.T, repo string) {
+			onMain(t, repo)
+			assert.Empty(t, mustRead(t, filepath.Join(repo, "n.txt")))
+			assert.Empty(t, gitInRepo(t, repo, "diff", "--cached", "--name-only"), "an emptied file is not a deleted one")
+		}},
 		{name: "upstream deleted the locally edited file", keep: "LOCAL", setup: func(t *testing.T, repo string) {
 			addCommit(t, repo, "n.txt", "base\n", "base")
 			writeGitutilFixture(t, repo, "n.txt", "LOCAL\n")
@@ -226,7 +254,7 @@ func TestRepairs_SurviveAFailureAtEveryGitCommand(t *testing.T) {
 			if !IsRebaseInProgress(repo) {
 				return nil
 			}
-			return ResolveRebaseSettingAside(context.Background(), repo, nil, nil)
+			return ResolveRebaseSettingAside(context.Background(), repo, nil, nil, 0)
 		}, want: func(t *testing.T, repo string) {
 			onMain(t, repo)
 			assert.Equal(t, "upstream", gitInRepo(t, repo, "show", "HEAD:n.txt"))
@@ -298,9 +326,12 @@ func bytesExist(t *testing.T, repo, text string) bool {
 	if found {
 		return true
 	}
-	revs := append(strings.Fields(gitOut(t, repo, "for-each-ref", "--format=%(objectname)")), RebaseOrigHead(repo))
+	revs := append(strings.Fields(gitOut(t, repo, "for-each-ref", "--format=%(objectname)")), RebaseOrigHead(repo), "refs/stash^2") // ^2: what was staged
 	if head, err := RunGit(context.Background(), repo, "rev-parse", "-q", "--verify", "HEAD"); err == nil {
 		revs = append(revs, strings.TrimSpace(head))
+	}
+	if index, err := RunGit(context.Background(), repo, "grep", "--cached", "-h", text); err == nil && index != "" {
+		return true
 	}
 	for _, rev := range revs {
 		if rev == "" {
@@ -344,4 +375,70 @@ func TestRestorePendingAutostash_WaitsUntilItIsSafe(t *testing.T) {
 			assert.Empty(t, gitInRepo(t, repo, "stash", "list"))
 		})
 	}
+}
+
+// A commit that conflicts is overruled only once it is old. An older commit that
+// replayed cleanly before it says nothing about it.
+func TestResolveRebaseSettingAside_JudgesTheConflictingCommit(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		clean, conflicting, emptied string
+		wantErr                     error
+	}{
+		"fresh conflict behind an old commit": {clean: "2026-01-01T00:00:00Z", wantErr: ErrConflictTooFresh},
+		"old conflict":                        {conflicting: "2026-01-01T00:00:00Z"},
+		"upstream emptied the file":           {conflicting: "2026-01-01T00:00:00Z", emptied: "yes"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			repo := newManagedClone(t)
+			addCommit(t, repo, "n.txt", "base\n", "base")
+			gitInRepo(t, repo, "checkout", "-q", "-b", "up")
+			theirs := "upstream\n"
+			if tc.emptied != "" {
+				theirs = ""
+			}
+			addCommit(t, repo, "n.txt", theirs, "upstream")
+			gitInRepo(t, repo, "checkout", "-q", "main")
+			commit := func(rel, when string) {
+				writeGitutilFixture(t, repo, rel, "LOCAL\n")
+				gitInRepo(t, repo, "add", rel)
+				cmd := exec.Command("git", "-C", repo, "commit", "-qm", rel)
+				if when == "" {
+					when = time.Now().Format(time.RFC3339)
+				}
+				cmd.Env = append(os.Environ(), "GIT_COMMITTER_DATE="+when) // safe: git subprocess in temp dir, not ox CLI
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, string(out))
+			}
+			commit("other.txt", tc.clean)
+			commit("n.txt", tc.conflicting)
+			_, err := RunGit(context.Background(), repo, "rebase", "-q", "up")
+			require.Error(t, err)
+
+			err = ResolveRebaseSettingAside(context.Background(), repo, nil, nil, time.Hour)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				assert.Empty(t, gitInRepo(t, repo, "for-each-ref", "refs/ox-backup/"), "a ref per retry would pile up")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, strings.TrimSpace(theirs), gitInRepo(t, repo, "show", "HEAD:n.txt"), "upstream's version stands")
+			assert.Equal(t, "LOCAL\n", setAsideCopy(t, repo, "n.txt"))
+		})
+	}
+}
+
+// Failure prevented: a pull puts back, and the next commit publishes, work that
+// a person stashed by hand while the pull ran.
+func TestWatchAutostash_LeavesAPersonsStashAlone(t *testing.T) {
+	t.Parallel()
+	repo := newManagedClone(t)
+	putBack := WatchAutostash(context.Background(), repo, slog.New(slog.DiscardHandler))
+	writeGitutilFixture(t, repo, "private.txt", "not yet\n")
+	gitInRepo(t, repo, "add", ".")
+	gitInRepo(t, repo, "stash", "push", "-q")
+	putBack()
+	assert.NoFileExists(t, filepath.Join(repo, "private.txt"))
+	assert.NotEmpty(t, gitInRepo(t, repo, "stash", "list"))
 }
