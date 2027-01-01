@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/sageox/ox/internal/ledger"
@@ -130,6 +131,9 @@ func oldAndNewLedger(t *testing.T) (oldPath, newPath string) {
 // yet, or could not be finished by the next run.
 func TestRetireOldLedger_FinishesAStoppedMove(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("windows: folder permissions do not stop the owner")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores the permission that stops the move")
 	}
@@ -161,6 +165,9 @@ func TestRetireOldLedger_FinishesAStoppedMove(t *testing.T) {
 // recording or queued plan in it was deleted with the old Ledger.
 func TestRetireOldLedger_KeepsWhatItCannotRead(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("windows: folder permissions do not stop the owner")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores the permissions this relies on")
 	}
