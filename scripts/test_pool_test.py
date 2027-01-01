@@ -228,10 +228,13 @@ class RunTest(unittest.TestCase):
         self.assertIn("TestX", self.passed(events))
         self.assertLess(time.monotonic() - started, 35)
         pid = int((self.root / "pid").read_text(encoding="utf-8"))
-        with self.assertRaises(ProcessLookupError):
-            for _ in range(100):  # a killed orphan stays until init collects it
-                os.kill(pid, 0)
-                time.sleep(0.05)
+        for _ in range(100):  # the kill may take a moment to show
+            state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+            if not state or state.startswith("Z"):  # dead, and maybe not collected yet
+                break
+            time.sleep(0.05)
+        else:
+            self.fail(f"process {pid} outlived its slice: {state}")
 
     def test_a_count_reaches_sliced_and_unsliced_packages(self):
         done, events = self.run_pool(flags=("-count=2",))

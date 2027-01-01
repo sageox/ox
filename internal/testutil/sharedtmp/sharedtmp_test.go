@@ -43,11 +43,10 @@ func TestPrivate_RefusesWhatAnotherUserCouldControl(t *testing.T) {
 		})
 	}
 	t.Run("another user's", func(t *testing.T) {
-		if os.Getuid() == 0 {
-			t.Skip("root owns /")
-		}
-		_, err := private("/")
-		require.ErrorContains(t, err, "only this user can write")
+		info, err := os.Lstat(mine)
+		require.NoError(t, err)
+		require.True(t, ownedOnlyBy(info, os.Getuid()))
+		require.False(t, ownedOnlyBy(info, os.Getuid()+1))
 	})
 }
 

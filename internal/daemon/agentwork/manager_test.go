@@ -342,7 +342,8 @@ func TestManager_RateLimiting(t *testing.T) {
 		m.processQueue(ctx)
 		return m.Status().Stats.TotalInvocations >= 2
 	}, 10*time.Second, 10*time.Millisecond)
-	// with the allowance spent, more calls must start nothing
+	// with the allowance spent and the one slot free, more calls must start nothing
+	m.inFlight.Wait()
 	m.processQueue(ctx)
 	m.inFlight.Wait()
 

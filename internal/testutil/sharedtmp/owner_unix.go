@@ -7,7 +7,9 @@ import (
 	"syscall"
 )
 
-func ownedOnlyByMe(info os.FileInfo) bool {
+func ownedOnlyByMe(info os.FileInfo) bool { return ownedOnlyBy(info, os.Getuid()) }
+
+func ownedOnlyBy(info os.FileInfo, uid int) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
-	return ok && int(stat.Uid) == os.Getuid() && info.Mode().Perm()&0o077 == 0
+	return ok && int(stat.Uid) == uid && info.Mode().Perm()&0o077 == 0
 }
