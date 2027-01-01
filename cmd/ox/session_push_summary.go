@@ -365,6 +365,7 @@ func pushSummaryToLedger(filePath, sessionDir string) *pushSummaryOutput {
 		if gitutil.IsRebaseInProgress(ledgerPath) {
 			return errors.New("repo in broken rebase state (run 'ox doctor --fix')")
 		}
+		clearAbandonedLedgerLocks(ledgerPath)
 		// ensure .gitignore is in place before any commit to prevent cache file leakage
 		gitserver.EnsureGitignoreBeforeCommit(ledgerPath)
 		addOutput, addErr = exec.Command("git", addArgs...).CombinedOutput()
@@ -373,7 +374,7 @@ func pushSummaryToLedger(filePath, sessionDir string) *pushSummaryOutput {
 		}
 		// validated snapshot, not a bare commit: the lock keeps the index still,
 		// but entries staged before it would otherwise ride along unchecked
-		_, commitErr = commitLedgerSnapshot(context.Background(), ledgerPath, commitMsg)
+		_, commitErr = commitSessionSnapshot(context.Background(), ledgerPath, sessionName, commitMsg)
 		return nil
 	})
 	if lockErr != nil {

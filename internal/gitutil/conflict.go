@@ -7,13 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sageox/ox/internal/fileutil"
 	"github.com/sageox/ox/internal/lfs/pointer"
@@ -507,7 +509,7 @@ func cleanGitOutput(ctx context.Context, repoPath string, args ...string) ([]byt
 // Signing is disabled explicitly: commit-tree honors commit.gpgsign and an
 // unattended daemon can never satisfy a passphrase prompt.
 func runPlumbing(ctx context.Context, repoPath string, stdin []byte, extraEnv []string, args ...string) ([]byte, error) {
-	full := []string{"-C", repoPath, "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"}
+	full := []string{"-C", repoPath, "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "log.showSignature=false"}
 	full = append(full, args...)
 	cmd := commandContext(ctx, "git", full...)
 	cmd.Dir = repoPath
@@ -525,15 +527,27 @@ func runPlumbing(ctx context.Context, repoPath string, stdin []byte, extraEnv []
 	return stdout.Bytes(), nil
 }
 
+// unresolvedEditAge is how long a conflicted file that somebody started to edit
+// is left for them. A file still holding exactly what git wrote has nobody
+// working on it and is settled at once.
+const unresolvedEditAge = time.Hour
+
 // ResolveAutostashConflicts clears the conflicts pull --autostash can leave
-// behind while exiting successfully with an unmerged index, on two kinds of
-// path. For sessions/<name>/meta.json it preserves every field from both sides
-// and refuses differing values — except for the small allowlist of ox-owned
-// bookkeeping fields in sessionMetaBookkeepingMerges, whose merge is
-// mechanical rather than a choice between two authors' content. For a file
-// `ox plan save` writes (isPlanSaveFile) it keeps the stash's local copy, as a
-// rebase of data/ keeps the local commit. Deletions, other paths, active git
-// operations, and edits made after the conflict are always refused.
+// behind while exiting successfully with an unmerged index.
+//
+//   - sessions/<name>/meta.json is merged field by field (mergeSessionMeta).
+//   - A file `ox plan save` writes (isPlanSaveFile) keeps the stash's local
+//     copy, as a rebase of data/ keeps the local commit.
+//   - Any other path, and anything above that cannot be merged, takes
+//     upstream's version, and the local one is kept in SetAsideDir.
+//
+// The last rule is why this returns a usable clone for every conflict. Refusing
+// used to be the answer there, and since nothing else ever resolved it, one
+// file stopped every later pull and push of the clone for good.
+//
+// It still refuses, for a later cycle to retry, while another git operation is
+// in flight, while somebody is editing the conflicted file (unresolvedEditAge),
+// and when a version cannot be read and so could not be kept.
 // The caller must hold WithRepoLock. No commits are made or stashes removed.
 func ResolveAutostashConflicts(ctx context.Context, repoPath string, safePrefixes, denyPrefixes []string) (bool, error) {
 	// A pull killed after "Created autostash" strands the change under
@@ -557,130 +571,187 @@ func ResolveAutostashConflicts(ctx context.Context, repoPath string, safePrefixe
 			return false, fmt.Errorf("cannot recover autostash while %s is present or unreadable", marker)
 		}
 	}
-	tmp, err := os.MkdirTemp("", "ox-autostash-")
-	if err != nil {
-		return false, err
-	}
-	defer os.RemoveAll(tmp)
-	type repair struct {
-		path     string
-		original []byte
-		merged   []byte
-		mode     os.FileMode
-	}
-	var repairs []repair
+	var repairs []conflictRepair
+	var keep []setAsideFile
 	for path, stages := range groupByPath(entries) {
-		parts := strings.Split(path, "/")
-		planFile := isPlanSaveFile(path)
-		if !planFile && (len(parts) != 3 || parts[0] != "sessions" || parts[2] != "meta.json") ||
-			!matchesSafePrefix(path, safePrefixes, denyPrefixes) || !stages[1] || !stages[2] || !stages[3] {
-			return false, fmt.Errorf("unresolved conflict in %s requires manual resolution", path)
-		}
-		var raw [4][]byte
-		var files [4]string
-		for stage := 1; stage <= 3; stage++ {
-			// Read raw blobs: RunGit sanitizes output and must not rewrite metadata.
-			data, err := commandContext(ctx, "git", "-C", repoPath, "show", fmt.Sprintf(":%d:%s", stage, path)).Output()
-			if err != nil {
-				return false, fmt.Errorf("read conflict stage for %s: %w", path, err)
-			}
-			raw[stage] = data
-			files[stage] = filepath.Join(tmp, fmt.Sprint(stage))
-			if err := os.WriteFile(files[stage], data, 0o600); err != nil {
-				return false, err
-			}
-		}
-		merged := raw[3] // stage 3 is the stash: the local, uncommitted copy
-		if !planFile {
-			if merged, err = mergeSessionMetaConflict(path, raw); err != nil {
-				return false, err
-			}
-		}
-		fullPath := filepath.Join(repoPath, path)
-		info, err := os.Lstat(fullPath)
-		if err != nil || !info.Mode().IsRegular() {
-			return false, fmt.Errorf("conflicted file is missing or not a regular file: %s", path)
-		}
-		original, err := os.ReadFile(fullPath)
+		r, kept, err := planConflictRepair(ctx, repoPath, path, stages, matchesSafePrefix(path, safePrefixes, denyPrefixes))
 		if err != nil {
 			return false, err
 		}
-		// Reproduce git's stash conflict before replacing it. Otherwise a human's
-		// edits outside the markers could be lost by rebuilding from index stages.
-		cmd := commandContext(ctx, "git", "-C", repoPath, "merge-file", "-p",
-			"-L", "Updated upstream", "-L", "Stash base", "-L", "Stashed changes", files[2], files[1], files[3])
-		expected, mergeErr := cmd.Output()
-		var exitErr *exec.ExitError
-		// An earlier pass may have written the repair but failed to stage it.
-		if !bytes.Equal(original, merged) && (!errors.As(mergeErr, &exitErr) || exitErr.ExitCode() < 1 || exitErr.ExitCode() > 127 || !bytes.Equal(original, expected)) {
-			return false, fmt.Errorf("conflict in %s has additional edits or is not an autostash conflict; manual resolution required", path)
-		}
-		repairs = append(repairs, repair{path, original, merged, info.Mode().Perm()})
+		repairs = append(repairs, r)
+		keep = append(keep, kept...)
 	}
-	// Validate the whole conflict set before touching the index or worktree.
+	// Every version is validated, and the local ones are on disk, before the
+	// index or worktree is touched.
+	if len(keep) > 0 {
+		dir, err := setAside(repoPath, "conflict", keep)
+		if err != nil {
+			return false, err
+		}
+		slog.WarnContext(ctx, "local changes conflicted with the team's and were set aside", "repo", repoPath, "files", len(keep), "kept_in", dir)
+	}
 	for _, r := range repairs {
-		fullPath := filepath.Join(repoPath, r.path)
-		if err := fileutil.WithFileLock(ctx, fullPath, func() error {
-			current, err := os.ReadFile(fullPath)
-			if err != nil {
-				return err
-			}
-			if !bytes.Equal(current, r.original) {
-				return fmt.Errorf("conflicted file changed during recovery: %s", r.path)
-			}
-			if err := fileutil.AtomicWriteBytes(fullPath, r.merged, r.mode); err != nil {
-				return err
-			}
-			_, err = RunGit(ctx, repoPath, "add", "--sparse", "--", r.path)
-			return err
-		}); err != nil {
+		if err := r.apply(ctx, repoPath); err != nil {
 			return false, fmt.Errorf("resolve %s: %w", r.path, err)
 		}
 	}
 	return true, nil
 }
 
-// mergeSessionMetaConflict merges the three stages of a sessions/*/meta.json
-// autostash conflict field by field (see ResolveAutostashConflicts).
-func mergeSessionMetaConflict(path string, raw [4][]byte) ([]byte, error) {
-	var fields [4]map[string]any
+// conflictRepair is the decided outcome for one conflicted path.
+type conflictRepair struct {
+	path string
+	// found is the worktree file when the repair was planned; nil if missing.
+	found []byte
+	// result is the content to write and stage; nil deletes the path.
+	result []byte
+	mode   os.FileMode
+}
+
+// planConflictRepair decides one path's outcome without changing anything, and
+// returns the local versions that outcome leaves out.
+func planConflictRepair(ctx context.Context, repoPath, path string, stages map[int]bool, mergeable bool) (conflictRepair, []setAsideFile, error) {
+	var raw [4][]byte
 	for stage := 1; stage <= 3; stage++ {
-		decoder := json.NewDecoder(bytes.NewReader(raw[stage]))
-		decoder.UseNumber() // preserve large IDs and sizes exactly
-		if !json.Valid(raw[stage]) || decoder.Decode(&fields[stage]) != nil || fields[stage] == nil {
-			return nil, fmt.Errorf("invalid JSON in conflict for %s", path)
-		}
-	}
-	for key := range fields[1] {
-		_, ours := fields[2][key]
-		_, theirs := fields[3][key]
-		if !ours || !theirs {
-			return nil, fmt.Errorf("field %s was deleted in %s; manual resolution required", key, path)
-		}
-	}
-	for key, value := range fields[3] {
-		if ours, exists := fields[2][key]; exists && !reflect.DeepEqual(ours, value) {
-			// Differing values refuse by default. The narrow exception is
-			// ox's own bookkeeping, where the merge is mechanical rather
-			// than a choice between two authors' content — see
-			// sessionMetaBookkeepingMerges. Reached only for a path
-			// ResolveAutostashConflicts already confined to
-			// sessions/<name>/meta.json inside safePrefixes, so the policy
-			// cannot escape that tree.
-			merged, ok := mergeSessionMetaBookkeeping(key, ours, value)
-			if !ok {
-				return nil, fmt.Errorf("field %s differs in %s; manual resolution required", key, path)
-			}
-			fields[2][key] = merged
+		if !stages[stage] {
 			continue
 		}
-		fields[2][key] = value
+		// Read raw blobs: RunGit sanitizes output and must not rewrite metadata.
+		data, err := cleanGitOutput(ctx, repoPath, "cat-file", "blob", fmt.Sprintf(":%d:%s", stage, path))
+		if err != nil {
+			return conflictRepair{}, nil, fmt.Errorf("read conflict stage for %s: %w", path, err)
+		}
+		raw[stage] = append([]byte{}, data...) // non-nil even when empty: nil means "no such version"
 	}
-	merged, err := json.MarshalIndent(fields[2], "", "  ")
+
+	// Stage 2 is upstream. Stage 3 is the stash: the local, uncommitted copy.
+	r := conflictRepair{path: path, result: raw[2], mode: 0o644}
+	keepLocal := stages[3]
+	switch {
+	case !mergeable || !stages[2] || !stages[3]:
+	case isPlanSaveFile(path) && stages[1]:
+		r.result, keepLocal = raw[3], false
+	case isSessionMetaPath(path):
+		base := raw[1]
+		if base == nil {
+			base = []byte("{}")
+		}
+		if merged, clean, err := mergeSessionMeta(base, raw[2], raw[3]); err == nil {
+			r.result, keepLocal = merged, !clean
+		} else if !json.Valid(raw[2]) && json.Valid(raw[3]) {
+			r.result, keepLocal = raw[3], false
+		}
+	}
+	var keep []setAsideFile
+	if keepLocal {
+		keep = append(keep, setAsideFile{path: path, data: raw[3]})
+	}
+
+	fullPath := filepath.Join(repoPath, filepath.FromSlash(path))
+	info, err := os.Lstat(fullPath)
+	touched := time.Time{}
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		// Somebody removed the file; the index records when the conflict arose.
+		if stages[2] && stages[3] {
+			if idx, statErr := os.Stat(filepath.Join(repoPath, ".git", "index")); statErr == nil {
+				touched = idx.ModTime()
+			}
+		}
+	case err != nil || !info.Mode().IsRegular():
+		return conflictRepair{}, nil, fmt.Errorf("conflicted file is missing or not a regular file: %s", path)
+	default:
+		r.mode = info.Mode().Perm()
+		if r.found, err = os.ReadFile(fullPath); err != nil {
+			return conflictRepair{}, nil, err
+		}
+		untouched, err := isGitConflictOutput(ctx, repoPath, raw, r.found)
+		if err != nil {
+			return conflictRepair{}, nil, err
+		}
+		// An earlier pass may have written the repair but failed to stage it.
+		if !untouched && !bytes.Equal(r.found, r.result) {
+			touched = info.ModTime()
+			keep = append(keep, setAsideFile{path: path + ".edited", data: r.found})
+		}
+	}
+	if !touched.IsZero() && time.Since(touched) < unresolvedEditAge {
+		if r.found == nil {
+			return conflictRepair{}, nil, fmt.Errorf("conflicted file is missing or not a regular file: %s", path)
+		}
+		return conflictRepair{}, nil, fmt.Errorf("conflict in %s requires manual resolution: it has additional edits or is not an autostash conflict", path)
+	}
+	return r, keep, nil
+}
+
+// isGitConflictOutput reports whether found is what git itself left in the
+// worktree for this conflict, so replacing it cannot lose somebody's edits.
+func isGitConflictOutput(ctx context.Context, repoPath string, raw [4][]byte, found []byte) (bool, error) {
+	for stage := 2; stage <= 3; stage++ {
+		// delete/modify and binary conflicts leave one side's version as it was
+		if raw[stage] != nil && bytes.Equal(found, raw[stage]) {
+			return true, nil
+		}
+	}
+	if raw[2] == nil || raw[3] == nil {
+		return false, nil
+	}
+	tmp, err := os.MkdirTemp("", "ox-autostash-")
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	return append(merged, '\n'), nil
+	defer os.RemoveAll(tmp)
+	var files [4]string
+	for stage := 1; stage <= 3; stage++ {
+		files[stage] = filepath.Join(tmp, strconv.Itoa(stage))
+		if err := os.WriteFile(files[stage], raw[stage], 0o600); err != nil {
+			return false, err
+		}
+	}
+	// The exit status is the number of conflicts, so only the output matters.
+	expected, err := commandContext(ctx, "git", "-C", repoPath, "merge-file", "-p",
+		"-L", "Updated upstream", "-L", "Stash base", "-L", "Stashed changes", files[2], files[1], files[3]).Output()
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	var exitErr *exec.ExitError
+	if err != nil && !errors.As(err, &exitErr) {
+		return false, err
+	}
+	return bytes.Equal(found, expected), nil
+}
+
+// apply writes and stages the decided content, unless the file changed since.
+func (r conflictRepair) apply(ctx context.Context, repoPath string) error {
+	fullPath := filepath.Join(repoPath, filepath.FromSlash(r.path))
+	if err := refuseSymlinks(repoPath, filepath.Dir(fullPath)); err != nil {
+		return err
+	}
+	return fileutil.WithFileLock(ctx, fullPath, func() error {
+		current, err := os.ReadFile(fullPath)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if (current == nil) != (r.found == nil) || !bytes.Equal(current, r.found) {
+			return fmt.Errorf("conflicted file changed during recovery: %s", r.path)
+		}
+		if r.result == nil {
+			if err := os.Remove(fullPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			_, err := RunGit(ctx, repoPath, "--literal-pathspecs", "rm", "--cached", "--sparse", "--quiet", "--ignore-unmatch", "--", r.path)
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
+			return err
+		}
+		if err := fileutil.AtomicWriteBytes(fullPath, r.result, r.mode); err != nil {
+			return err
+		}
+		// --force: the path is tracked, whatever .gitignore says about it
+		_, err = RunGit(ctx, repoPath, "--literal-pathspecs", "add", "--sparse", "--force", "--", r.path)
+		return err
+	})
 }
 
 // isPlanSaveFile reports whether path is a file `ox plan save` rewrites in a
@@ -699,114 +770,6 @@ func isPlanSaveFile(path string) bool {
 		return len(parts) == 4
 	}
 	return false
-}
-
-// sessionMetaBookkeepingMerges is the complete allowlist of sessions/*/meta.json
-// fields whose two sides ox reconciles itself instead of refusing. It is
-// deliberately tiny and must stay that way: the blanket refusal above is what
-// stops a real content field — a summary body, a validation_error string, a
-// title — from being silently half-discarded, so this is not a general
-// "pick a side" heuristic and must never be widened into one.
-//
-// A field earns a place here only when a merge rule is mechanically correct
-// from the field's own semantics, not merely convenient.
-//
-// Deliberately absent: summary_status. #897 named it daemon-written bookkeeping
-// alongside summary_attempts, but it is a state label with no total order —
-// nothing picks between "failed" and "pending" without inventing policy — so it
-// keeps refusing.
-var sessionMetaBookkeepingMerges = map[string]func(ours, theirs any) (any, bool){
-	// summary_attempts is ox's own retry counter. Both sides of a
-	// pull --autostash have been counting the same session's attempts, which
-	// makes this the one conflict class ox reliably generates against itself
-	// (#956) — and, before this rule, the one class auto-resolve refused,
-	// wedging the index until a human ran git by hand in the ledger clone.
-	//
-	// max is a safe LOWER BOUND on the attempts made, not their true total.
-	// Every ledger clone runs autofix over the whole sessions/ tree
-	// (daemon checkSessionMetaTitles), so two clones retry the SAME session
-	// independently and their bumps are distinct attempts, not two views of
-	// one serialized counter: from a common base of 1, ours=2 with theirs=3
-	// is four attempts recorded as three.
-	//
-	// That undercount is chosen, not overlooked. It is bounded by the number
-	// of clones racing one session, it buys at most a few extra LLM calls
-	// before MaxSummaryAttempts bites, and checkSessionInlineSummaryRetry
-	// re-arms the cap daily regardless. The opposite error is far more
-	// expensive: a rule that can overshoot flips a still-summarizable session
-	// to "unrecoverable", which permanently demotes a teammate-visible title
-	// to the session-name slug. Spend tokens; do not discard summaries.
-	// TestAutostashRecoveryMergesBookkeepingCounters pins the undercount with
-	// "divergent clones undercount: max is a lower bound, not the total", so
-	// changing this rule is a deliberate policy change, not a bug fix.
-	//
-	// An exact rule does exist and is deliberately not used: stage 1 is the
-	// stash base, so ours+theirs-base would count both sides' bumps. It is
-	// exact only while stage 1 really is the common ancestor of both counters,
-	// and wherever that assumption slips the error flips to overcounting — the
-	// expensive direction above.
-	//
-	// Resets are a different hazard, and they are structurally out of reach
-	// twice over. summary_attempts is omitempty, so resetting it to 0 DELETES
-	// the key (meta_repair.go patches it exactly that way), and the deletion
-	// guard above refuses any base key missing from either side. Independently,
-	// all three resetting writers — session_finalize.go on a successful
-	// summarization, meta_repair.go RecoverEmptyTitleMeta on a recovered title,
-	// and ResetInlineSummaryEligible on a re-arm — write the counter atomically
-	// alongside summary_status and/or validation_error and/or title, none of
-	// which have a merge rule, so the loop above refuses on that key first.
-	// Both guards matter, because across a reset max is actively WRONG: the
-	// lower side is the LATER observation, and taking the higher resurrects a
-	// stale count that re-trips MaxSummaryAttempts a try early. The test cases
-	// "deleted counter refuses before any merge rule applies" and "a counter
-	// RESET paired with its status write still refuses" pin one guard each.
-	//
-	// Writers that BUMP the counter alone existed before GH #1107 —
-	// RecoverEmptyTitleMeta below the cap, and `ox session repair-meta-summary`
-	// on a session already marked failed_validation. Teammates on those ox
-	// versions keep producing such edits until they upgrade, which is precisely
-	// why this merge is still reachable. A writer that RESETS it alone would invalidate the analysis
-	// above; give the counter a reset-aware merge (or an episode id) first.
-	"summary_attempts": mergeMonotonicCounter,
-}
-
-// mergeSessionMetaBookkeeping resolves one differing session-metadata field
-// when an ox-owned merge rule covers it. ok is false for every field outside
-// the allowlist and for any value the rule does not recognize, which returns
-// the caller to its refusal.
-func mergeSessionMetaBookkeeping(key string, ours, theirs any) (any, bool) {
-	merge, covered := sessionMetaBookkeepingMerges[key]
-	if !covered {
-		return nil, false
-	}
-	return merge(ours, theirs)
-}
-
-// mergeMonotonicCounter resolves two sides of a counter that never decreases
-// within one failure episode to the larger. The two sides may be independent
-// counts rather than two readings of one count, so the result is a lower bound
-// on the total — see sessionMetaBookkeepingMerges for why that direction is the
-// one worth erring in. The winning side is returned as-is (a json.Number from
-// the stage that produced it) so the merged file re-encodes the original
-// literal rather than a value round-tripped through float64.
-//
-// Anything that is not a non-negative JSON integer — a float, a string, a null
-// from an older writer — is not a counter this rule understands. Refusing there
-// costs only a manual resolution; guessing could overwrite a field that merely
-// shares the name.
-func mergeMonotonicCounter(ours, theirs any) (any, bool) {
-	left, ok := counterValue(ours)
-	if !ok {
-		return nil, false
-	}
-	right, ok := counterValue(theirs)
-	if !ok {
-		return nil, false
-	}
-	if right > left {
-		return theirs, true
-	}
-	return ours, true
 }
 
 // counterValue reads a counter from a conflict stage decoded with

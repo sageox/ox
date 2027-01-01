@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -27,7 +28,8 @@ func gitCmd(t *testing.T, dir string, args ...string) string {
 		"GIT_AUTHOR_EMAIL=test@test.com",
 		"GIT_COMMITTER_NAME=test",
 		"GIT_COMMITTER_EMAIL=test@test.com",
-		"GIT_COMMITTER_DATE=2026-01-01T00:00:00+00:00",
+		// recent on purpose: a conflict older than settleConflictAfter is settled
+		"GIT_COMMITTER_DATE="+time.Now().Format(time.RFC3339),
 	)
 	cmd.Env = append(cmd.Env, "GIT_CONFIG_COUNT=1",
 		"GIT_CONFIG_KEY_0=commit.gpgsign", "GIT_CONFIG_VALUE_0=false")

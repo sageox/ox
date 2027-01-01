@@ -487,7 +487,7 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 				fmt.Fprintln(os.Stderr, "To upload sessions, request team membership from an admin.")
 			} else {
 				_ = doctor.SetNeedsDoctorAgent(projectRoot)
-				fmt.Fprintf(os.Stderr, "warning: LFS upload failed (session saved locally): %v\n", uploadErr)
+				fmt.Fprintf(os.Stderr, "warning: session upload failed (session saved locally): %v\n", uploadErr)
 				result.UploadWarning = "Session saved locally but ledger upload failed. Run 'ox doctor' to retry."
 			}
 			result.LedgerSessionDir = ""

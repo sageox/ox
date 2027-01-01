@@ -1393,6 +1393,10 @@ func (h *SessionFinalizeHandler) BuildPrompt(item *WorkItem) (RunRequest, error)
 		return RunRequest{SkipLLM: true}, nil
 	}
 
+	if err := h.usePublishedTranscript(payload); err != nil {
+		return RunRequest{}, err
+	}
+
 	if payload.UploadOnly {
 		return RunRequest{SkipLLM: true}, nil
 	}
@@ -2612,6 +2616,10 @@ func copySessionArtifacts(source, dest string, keepMeta bool) error {
 		// .upload-retry-pending, .trace-*, .tmp-*); none is session content,
 		// and one committed .held would hold the session on every machine.
 		if strings.HasPrefix(entry.Name(), ".") || session.IsRawAppendJournal(entry.Name()) {
+			continue
+		}
+		// Set aside because a redaction replaced it: publishing it would undo that.
+		if session.IsStaleRaw(entry.Name()) {
 			continue
 		}
 		// Live stream files (ADR-247) are local state too, including the spool,
@@ -4864,7 +4872,7 @@ func pruneSessionCache(logger *slog.Logger, dir string, keepTraces bool) (keptLi
 	}
 	keptLive = liveStreamUnfinished(dir)
 	keptTraces := keepTraces && hasTraceFiles(dir)
-	if !keptLive && !keptTraces {
+	if !keptLive && !keptTraces && !hasStaleRaw(dir) {
 		if err := os.RemoveAll(dir); err != nil {
 			logger.Debug("prune session cache", "dir", dir, "err", err)
 		}
@@ -4883,6 +4891,10 @@ func pruneSessionCache(logger *slog.Logger, dir string, keepTraces bool) (keptLi
 		if keptTraces && pipeline.IsTraceFile(e.Name()) {
 			continue
 		}
+		// the only copy of a transcript as it was before its redaction
+		if session.IsStaleRaw(e.Name()) {
+			continue
+		}
 		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
 			logger.Debug("prune session cache", "dir", dir, "file", e.Name(), "err", err)
 			continue
@@ -4895,6 +4907,11 @@ func pruneSessionCache(logger *slog.Logger, dir string, keepTraces bool) (keptLi
 		logger.Info("session cache pruned, unpublished trace files kept locally", "session", filepath.Base(dir), "removed", removed)
 	}
 	return keptLive
+}
+
+func hasStaleRaw(dir string) bool {
+	entries, _ := os.ReadDir(dir)
+	return slices.ContainsFunc(entries, func(e os.DirEntry) bool { return session.IsStaleRaw(e.Name()) })
 }
 
 func hasTraceFiles(dir string) bool {

@@ -1796,7 +1796,8 @@ func stripURLCredentials(rawURL string) string {
 // autostash entries. git stores an autostash there only when it could not
 // re-apply it after a pull or rebase abort, so each entry is working-tree
 // content (staged murmurs, session metadata) that may exist nowhere else. It
-// never applies or drops one: whether an entry is already committed is a human
+// never applies or drops one (a pull puts back only what it parked itself, see
+// gitutil.WatchAutostash): whether an entry is already committed is a human
 // call, made by diffing it against HEAD.
 func checkLedgerStrandedAutostash() checkResult {
 	ledgerPath := getLedgerPath()
@@ -1839,7 +1840,7 @@ func checkLedgerStrandedAutostashAt(ledgerPath string) checkResult {
 			"Worktree changes: %s stash show --name-only %s   (oldest: %s)\n       "+
 			"Staged changes (the saved index): %s diff --name-only %s^1 %s^2\n       "+
 			"Compare with what is committed: %s diff HEAD %s -- <path>\n       "+
-			"ox never applies or drops these; check both snapshots, and drop one only after you confirm its content is in HEAD.",
+			"Sync puts back what it parked itself. It leaves these alone: check both snapshots, and drop one only after you confirm its content is in HEAD.",
 		len(stranded), gitC, stranded[0].Ref, stranded[len(stranded)-1].Ref,
 		gitC, stranded[0].Ref, stranded[0].Ref, gitC, stranded[0].Ref)
 	return r(WarningCheck(name, fmt.Sprintf("%d autostash entries in the stash list", len(stranded)), detail))

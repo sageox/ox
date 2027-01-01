@@ -664,6 +664,12 @@ func TestWorkspaceRegistry_RepeatedDirtyTreeSuspendsSync(t *testing.T) {
 	assert.True(t, reg.IsSyncSuspended(id))
 	assert.False(t, reg.ShouldSync(id), "a deterministic dirty tree must not keep retrying in the background")
 
+	// but never retrying would leave the clone stale until somebody noticed
+	_, next := reg.GetSyncRetryInfo(id)
+	assert.WithinDuration(t, time.Now().Add(suspendedRetryInterval), next, time.Minute)
+	reg.workspaces[id].NextSyncAttempt = time.Now().Add(-time.Second)
+	assert.True(t, reg.ShouldSync(id))
+
 	reg.ClearSyncFailures(id)
 	assert.False(t, reg.IsSyncSuspended(id))
 	assert.True(t, reg.ShouldSync(id))

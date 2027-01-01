@@ -15,6 +15,7 @@ import (
 
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/lfs"
+	"github.com/sageox/ox/internal/session"
 )
 
 // Session artifacts (raw.jsonl, context-trace.jsonl, ...) are committed to a
@@ -116,6 +117,9 @@ func (g *sessionStageGuard) guardOne(rel string) (restored bool, skipReason stri
 	// a draft directory holds only meta.json (.claude/rules/cache-only-design.md)
 	if meta.IsDraft() && name != "meta.json" {
 		return false, "session is a draft; a draft directory holds only meta.json"
+	}
+	if session.IsStaleRaw(name) {
+		return false, "a transcript set aside as stale can hold redacted content"
 	}
 	isContent := lfs.IsContentArtifact(name)
 	// unreadable metadata hides whether this is a draft directory; fail closed for anything but meta.json

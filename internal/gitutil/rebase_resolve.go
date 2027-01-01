@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -40,6 +43,81 @@ import (
 const maxResolvePasses = 5000
 
 func ResolveRebaseAcceptTheirs(ctx context.Context, repoPath string, safePrefixes []string, denyPrefixes ...[]string) error {
+	var denies []string
+	if len(denyPrefixes) > 0 {
+		denies = denyPrefixes[0]
+	}
+	return resolveRebase(ctx, repoPath, safePrefixes, denies, nil)
+}
+
+// ResolveRebaseSettingAside finishes a rebase whose conflicts nothing else could
+// resolve. Paths under safePrefixes resolve as in ResolveRebaseAcceptTheirs. Any
+// other path takes upstream's version, and the local commit's version is kept in
+// SetAsideDir; the commit itself also stays under refs/ox-backup/.
+//
+// It is the last resort, for a conflict that already outlived the ordinary
+// retries. Without it the same commit conflicts on every pull, so the clone
+// neither receives nor sends anything again. It returns ErrConflictTooFresh, and
+// the caller aborts, when a commit it would have to overrule is younger than
+// minAge: its author may still be working on it.
+func ResolveRebaseSettingAside(ctx context.Context, repoPath string, safePrefixes, denyPrefixes []string, minAge time.Duration) error {
+	if err := stoppedCommitOldEnough(ctx, repoPath, minAge); err != nil {
+		return err
+	}
+	backup := fmt.Sprintf("refs/ox-backup/pre-settle-%d", time.Now().UnixNano())
+	if _, err := RunGit(ctx, repoPath, "update-ref", backup, RebaseOrigHead(repoPath)); err != nil {
+		return fmt.Errorf("keep the local commits: %w", err)
+	}
+	err := resolveRebase(ctx, repoPath, safePrefixes, denyPrefixes, &minAge)
+	if err != nil && errors.Is(err, ErrConflictTooFresh) {
+		// the abort puts the branch back on these commits; a ref per retry piles up
+		_, _ = RunGit(ctx, repoPath, "update-ref", "-d", backup)
+	}
+	return err
+}
+
+// ErrConflictTooFresh reports a conflict with a commit made too recently to
+// overrule.
+var ErrConflictTooFresh = errors.New("the conflicting local commit is recent")
+
+// stoppedCommitOldEnough checks the commit the rebase is stopped on, not the
+// whole branch: an old commit that replayed cleanly says nothing about this one.
+func stoppedCommitOldEnough(ctx context.Context, repoPath string, minAge time.Duration) error {
+	out, err := RunGit(ctx, repoPath, "log", "-1", "--format=%ct", "REBASE_HEAD")
+	if err != nil {
+		return fmt.Errorf("read the conflicting commit: %w", err)
+	}
+	made, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+	if err != nil {
+		return fmt.Errorf("read the conflicting commit: %w", err)
+	}
+	if time.Since(time.Unix(made, 0)) < minAge {
+		return ErrConflictTooFresh
+	}
+	return nil
+}
+
+// RebaseOrigHead returns the commit the branch was at when the rebase in
+// progress started, or "" if none is. Read from the rebase's own state:
+// ORIG_HEAD is rewritten by any reset in between.
+func RebaseOrigHead(repoPath string) string {
+	dir, ok := rebaseStateDir(repoPath)
+	if !ok {
+		return ""
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "orig-head"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+// resolveRebase loops over the steps. A non-nil settle sets aside what nothing
+// else resolves, if the commit is at least that old; nil refuses it.
+func resolveRebase(ctx context.Context, repoPath string, safePrefixes, denyPrefixes []string, settle *time.Duration) error {
+	// the pull's own watch ended when it stopped on the conflict, and git applies
+	// the autostash only when the rebase finishes
+	defer WatchAutostash(ctx, repoPath, slog.Default())()
 	// Resolve every conflicting commit in the replay range, not just the first.
 	//
 	// `git rebase --continue` exits NON-ZERO when it commits the current step and
@@ -78,7 +156,7 @@ func ResolveRebaseAcceptTheirs(ctx context.Context, repoPath string, safePrefixe
 				cancel()
 			}
 		})
-		done, err := resolveOneRebaseStep(stepCtx, repoPath, safePrefixes, denyPrefixes...)
+		done, err := resolveOneRebaseStep(stepCtx, repoPath, safePrefixes, denyPrefixes, settle)
 		stopForward()
 		cancel()
 		if err != nil {
@@ -109,12 +187,7 @@ const (
 
 // resolveOneRebaseStep resolves the conflicts of the current rebase step and
 // continues. Returns done=true when the whole rebase has finished.
-func resolveOneRebaseStep(ctx context.Context, repoPath string, safePrefixes []string, denyPrefixes ...[]string) (done bool, err error) {
-	var denies []string
-	if len(denyPrefixes) > 0 {
-		denies = denyPrefixes[0]
-	}
-
+func resolveOneRebaseStep(ctx context.Context, repoPath string, safePrefixes, denies []string, settle *time.Duration) (done bool, err error) {
 	// list all unmerged files from the index (handles content, rename, and delete conflicts)
 	entries, err := listUnmergedEntries(ctx, repoPath)
 	if err != nil {
@@ -145,14 +218,30 @@ func resolveOneRebaseStep(ctx context.Context, repoPath string, safePrefixes []s
 	}
 
 	// verify all conflicted files are under safe prefixes and not denied
+	var unsafe []string
 	for path := range allPaths {
 		if !matchesSafePrefix(path, safePrefixes, denies) {
+			if settle != nil {
+				unsafe = append(unsafe, path)
+				continue
+			}
 			return false, fmt.Errorf("conflicted file %q is not under safe auto-resolve prefixes %v", path, safePrefixes)
 		}
 	}
 
 	// group entries by path to understand conflict type
 	fileStages := groupByPath(entries)
+	if len(unsafe) > 0 {
+		if err := stoppedCommitOldEnough(ctx, repoPath, *settle); err != nil {
+			return false, err
+		}
+	}
+	if err := settleRebaseConflicts(ctx, repoPath, unsafe, fileStages); err != nil {
+		return false, err
+	}
+	for _, path := range unsafe {
+		delete(fileStages, path)
+	}
 
 	// resolve each conflicted file based on its conflict type
 	var toCheckoutTheirs []string // content conflicts: use checkout --theirs
@@ -276,6 +365,78 @@ func resolveOneRebaseStep(ctx context.Context, repoPath string, safePrefixes []s
 	// non-conflict advancer decide between --continue and --skip rather than
 	// erroring out, which would make the caller abort and re-wedge the ledger.
 	return advanceNonConflictRebaseStep(ctx, repoPath)
+}
+
+// settleRebaseConflicts takes upstream's version of paths and keeps the replayed
+// commit's version in SetAsideDir. The worktree files are normally git's own
+// conflict output, which holds nothing else; one edited since is kept as well,
+// in a folder of its own so the two versions cannot share a name.
+func settleRebaseConflicts(ctx context.Context, repoPath string, paths []string, stages map[string]map[int]bool) error {
+	var keep, edited []setAsideFile
+	var repairs []conflictRepair
+	for _, path := range paths {
+		r := conflictRepair{path: path, mode: 0o644}
+		for _, stage := range []int{2, 3} {
+			if !stages[path][stage] {
+				continue
+			}
+			data, err := cleanGitOutput(ctx, repoPath, "cat-file", "blob", fmt.Sprintf(":%d:%s", stage, path))
+			if err != nil {
+				return fmt.Errorf("read conflict stage for %s: %w", path, err)
+			}
+			data = append([]byte{}, data...) // non-nil even when empty: nil means deleted
+			if stage == 2 {
+				r.result = data
+			} else {
+				keep = append(keep, setAsideFile{path: path, data: data})
+			}
+		}
+		full := filepath.Join(repoPath, filepath.FromSlash(path))
+		info, err := os.Lstat(full)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+		case err != nil || !info.Mode().IsRegular():
+			return fmt.Errorf("conflicted file is not a regular file: %s", path)
+		default:
+			r.mode = info.Mode().Perm()
+			if r.found, err = os.ReadFile(full); err != nil {
+				return err
+			}
+			if editedSinceRebaseStopped(repoPath, info.ModTime()) {
+				edited = append(edited, setAsideFile{path: path, data: r.found})
+			}
+		}
+		repairs = append(repairs, r)
+	}
+	if len(keep) > 0 {
+		dir, err := setAside(repoPath, "conflict", keep)
+		if err != nil {
+			return err
+		}
+		slog.WarnContext(ctx, "a local commit conflicted with the team's changes and was set aside", "repo", repoPath, "files", len(keep), "kept_in", dir)
+	}
+	if len(edited) > 0 {
+		dir, err := setAside(repoPath, "edited", edited)
+		if err != nil {
+			return err
+		}
+		slog.WarnContext(ctx, "a file edited during a sync conflict was set aside", "repo", repoPath, "files", len(edited), "kept_in", dir)
+	}
+	for _, r := range repairs {
+		if err := r.apply(ctx, repoPath); err != nil {
+			return fmt.Errorf("settle %s: %w", r.path, err)
+		}
+	}
+	return nil
+}
+
+// editedSinceRebaseStopped reports whether modified is later than the moment git
+// stopped: it writes the conflicted files first and stopped-sha after them.
+// Without that file it cannot tell, and says yes: a spare copy costs nothing.
+func editedSinceRebaseStopped(repoPath string, modified time.Time) bool {
+	dir, _ := rebaseStateDir(repoPath)
+	info, err := os.Stat(filepath.Join(dir, "stopped-sha"))
+	return err != nil || modified.After(info.ModTime())
 }
 
 // advanceNonConflictRebaseStep moves a rebase past a step that halted with

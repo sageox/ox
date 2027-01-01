@@ -305,6 +305,12 @@ func (s *SyncScheduler) pullManagedRepo(ctx context.Context, opts ManagedRepoPul
 			return nil
 		}
 
+		// First, because every step below needs a readable index and live refs.
+		if _, err := gitutil.RepairClone(ctx, path, logger); err != nil {
+			// not fatal: the steps below report what is still wrong, by type
+			logger.Warn("clone repair failed, retrying next cycle", "repo", repoName, "path", path, "error", err)
+		}
+
 		// Protect existing clones before recovery can check files out, and even
 		// when remote/FETCH_HEAD dedup would otherwise skip this cycle.
 		if opts.NoSymlinks {
@@ -1007,11 +1013,21 @@ func (s *SyncScheduler) fetchAndPullLocked(ctx context.Context, opts ManagedRepo
 			return ManagedRepoPullResult{FetchHeadTime: fetchHeadTime, Diverged: diverged, Skipped: true, SkipReason: skipReasonRebaseInProgress}
 		}
 
+		restoreUntracked, setAsideErr := gitutil.SetAsideUntrackedInTheWay(ctx, path, "@{u}", logger)
+		if setAsideErr != nil {
+			// the pull itself reports whether anything is really in the way
+			logger.Warn("could not check for untracked files in the way", "repo", repoName, "error", setAsideErr)
+		}
+		// on return, not right after the pull: git refuses to continue a rebase
+		// stopped on a conflict while a tracked file has unstaged changes
+		defer restoreUntracked()
+
 		// --- Pull ---
 		_, pullSpan := perf.Start(ctx, "git_pull_rebase")
 		pullArgs := append([]string{"-C", path}, gitHTTPTimeoutFlags()...)
 		pullArgs = append(pullArgs, gitutil.RenameDetectionFlags(ctx)...)
 		pullArgs = append(pullArgs, "pull", "--rebase", "--autostash", "--quiet")
+		putBackAutostash := gitutil.WatchAutostash(ctx, path, logger)
 		ahead = gitutil.CommitsAhead(ctx, path)
 		budget := pullBackoff.Budget(path, ahead)
 		pullCtx, pullCancel := gitutil.PullContextWithBudget(ctx, budget, s.ctx)
@@ -1028,6 +1044,7 @@ func (s *SyncScheduler) fetchAndPullLocked(ctx context.Context, opts ManagedRepo
 			perf.RecordError(pullSpan, pullErr)
 		}
 		pullSpan.End()
+		putBackAutostash()
 
 		if pullErr == nil {
 			break
@@ -1146,6 +1163,21 @@ func (s *SyncScheduler) fetchAndPullLocked(ctx context.Context, opts ManagedRepo
 				}
 			}
 
+			// Tier 4: everything above refused, and has for a while. Keep the
+			// local version aside and let the clone sync, rather than abort into
+			// the identical conflict on every later pull.
+			settleErr := gitutil.ResolveRebaseSettingAside(ctx, path, autoPaths, denyPaths, settleConflictAfter)
+			switch {
+			case settleErr == nil:
+				logger.Warn("settled a conflict that kept blocking sync", "repo", repoName, "strategy", "set-aside")
+				result.AutoResolved = true
+				return result
+			case errors.Is(settleErr, gitutil.ErrConflictTooFresh):
+				logger.Info("conflict is recent, leaving it for its author", "repo", repoName, "settles_after", settleConflictAfter)
+			default:
+				logger.Warn("settling the conflict failed", "repo", repoName, "error", settleErr)
+			}
+
 			// capture conflicted paths before AuditAndAbort discards rebase
 			// state — a sessions/*/meta.json conflict gets its own issue
 			// type (IssueTypeSessionConflictWedge) instead of the generic
@@ -1230,6 +1262,11 @@ func (s *SyncScheduler) fetchAndPullLocked(ctx context.Context, opts ManagedRepo
 		return result
 	}
 }
+
+// settleConflictAfter is how long a committed local change may keep conflicting
+// before the pull settles it. Long enough for whoever just made the commit to
+// notice and fix it, short enough that a day's sessions do not pile up behind it.
+const settleConflictAfter = time.Hour
 
 // abortMovedRebase clears a pull's rebase after another writer moved the
 // branch it was replaying onto. AuditAndAbort re-anchors the abort on the

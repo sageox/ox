@@ -581,6 +581,7 @@ func retrySessionUploadWithEffects(projectRoot, ledgerPath string, orphan orphan
 	if traceMeta != nil {
 		if err := lfs.MutateSessionMeta(context.Background(), sessionDir, func(current *lfs.SessionMeta) (*lfs.SessionMeta, error) {
 			current.Trace = traceMeta
+			meta = current
 			return current, nil
 		}); err != nil {
 			return fmt.Errorf("write trace retry metadata: %w", err)
@@ -616,7 +617,9 @@ func retrySessionUploadWithEffects(projectRoot, ledgerPath string, orphan orphan
 	}
 
 	// commit and push (pointers, meta.json, and optional summary.json)
-	if err := effects.commitRetry(ledgerPath, orphan.SessionName, hasSummary); err != nil {
+	if err := commitUploadedSession(sessionDir, orphan.CachePath, true, meta, func() error {
+		return effects.commitRetry(ledgerPath, orphan.SessionName, hasSummary)
+	}); err != nil {
 		return fmt.Errorf("commit and push: %w", err)
 	}
 	// Register the original URL after publication. Keep retry state in the cache:

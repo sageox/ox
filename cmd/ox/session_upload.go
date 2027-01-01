@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -339,6 +340,13 @@ func firstUnstageableFileInIndexExcluding(ledgerPath string, skip func(rel strin
 	return "", nil
 }
 
+// errSessionFilesMoved: between writing a session into the Ledger and taking
+// the repo lock to commit it, a concurrent pull's rebase removed its files or
+// put its draft back. Nothing was staged; write the files again and retry.
+var errSessionFilesMoved = errors.New("the Ledger copy of this session changed while it was being committed")
+
+// commitAndPushLedger commits and pushes a finished session's Ledger files. It
+// returns errSessionFilesMoved, with nothing staged, if they are not all there.
 func commitAndPushLedger(ledgerPath, sessionName string) error {
 	waitForGCSwap(ledgerPath)
 
@@ -348,8 +356,6 @@ func commitAndPushLedger(ledgerPath, sessionName string) error {
 
 	metaPath := filepath.Join(sessionDir, "meta.json")
 	gitignorePath := filepath.Join(sessionsDir, ".gitignore")
-
-	filesToAdd := append([]string{metaPath, gitignorePath}, sessionArtifactsToStage(sessionDir)...)
 
 	// Hold the repo lock from the first index write through commit, as
 	// commitLedgerSnapshot requires: a daemon sync rebase then cannot run under
@@ -362,6 +368,15 @@ func commitAndPushLedger(ledgerPath, sessionName string) error {
 		if gitutil.IsRebaseInProgress(ledgerPath) {
 			return errors.New("committing ledger: repo in broken rebase state (run 'ox doctor --fix')")
 		}
+
+		// Read what to stage under the lock too: before it, a pull can have the
+		// draft checked out, which would commit the metadata without its pointers.
+		filesToAdd, err := finishedSessionFiles(sessionDir, metaPath, gitignorePath)
+		if err != nil {
+			return err
+		}
+
+		clearAbandonedLedgerLocks(ledgerPath)
 
 		// ensure .gitignore is in place before any commit to prevent cache file leakage
 		gitserver.EnsureGitignoreBeforeCommit(ledgerPath)
@@ -387,7 +402,7 @@ func commitAndPushLedger(ledgerPath, sessionName string) error {
 		// immutable tree, scans that snapshot, and commits exactly it — so a blob
 		// staged after the snapshot is neither vetted-away nor swept in. See #749 and
 		// the PR #811 review (validation↔commit TOCTOU).
-		if _, err := commitLedgerSnapshot(context.Background(), ledgerPath, fmt.Sprintf("session: %s", sessionName)); err != nil {
+		if _, err := commitSessionSnapshot(context.Background(), ledgerPath, sessionName, fmt.Sprintf("session: %s", sessionName)); err != nil {
 			restoreLedgerIndex(ledgerPath, filesToAdd, priorIndex)
 			return fmt.Errorf("committing ledger: %w", err)
 		}
@@ -399,6 +414,76 @@ func commitAndPushLedger(ledgerPath, sessionName string) error {
 	// An identical retry may have no new commit but still owe the remote the
 	// pointer commit from a failed push. Always retry publication.
 	return pushLedger(context.Background(), ledgerPath)
+}
+
+// finishedSessionFiles lists what a finished session stages, or
+// errSessionFilesMoved when its metadata is gone or a draft's, or a listed file
+// is missing. `git add` of a missing tracked file would stage its deletion.
+func finishedSessionFiles(sessionDir, metaPath, gitignorePath string) ([]string, error) {
+	if meta, err := lfs.ReadSessionMeta(sessionDir); errors.Is(err, fs.ErrNotExist) || (err == nil && meta.IsDraft()) {
+		return nil, fmt.Errorf("%w: no finished meta.json", errSessionFilesMoved)
+	}
+	files := append([]string{metaPath, gitignorePath}, sessionArtifactsToStage(sessionDir)...)
+	for _, path := range files {
+		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("%w: no %s", errSessionFilesMoved, filepath.Base(path))
+		}
+	}
+	return files, nil
+}
+
+// commitUploadedSession runs commit, and when a concurrent pull took the
+// session's Ledger files away first, writes them again and retries. meta is the
+// metadata the files were written from; its content is already uploaded.
+// cacheDir is the recording's own folder. withSummary also rewrites its
+// summary.json, which is stored in git and so has no pointer.
+func commitUploadedSession(sessionDir, cacheDir string, withSummary bool, meta *lfs.SessionMeta, commit func() error) error {
+	const attempts = 3 // each loss needs another pull inside a short window
+	for attempt := 1; ; attempt++ {
+		err := commit()
+		if !errors.Is(err, errSessionFilesMoved) || attempt == attempts {
+			return err
+		}
+		slog.Warn("session files changed before the Ledger commit; writing them again",
+			"session", filepath.Base(sessionDir), "attempt", attempt, "error", err)
+		// Missing files are also what a delete by the owner looks like.
+		if err := refuseDeletedOnServer(cacheDir); err != nil {
+			return err
+		}
+		summaryFrom := ""
+		if withSummary {
+			summaryFrom = cacheDir
+		}
+		if err := rewriteUploadedSession(sessionDir, summaryFrom, meta); err != nil {
+			return fmt.Errorf("restore session files: %w", err)
+		}
+	}
+}
+
+func rewriteUploadedSession(sessionDir, cacheDir string, meta *lfs.SessionMeta) error {
+	if err := os.MkdirAll(sessionDir, 0o755); err != nil {
+		return err
+	}
+	files := meta.Files
+	if err := lfs.MutateSessionMeta(context.Background(), sessionDir, func(current *lfs.SessionMeta) (*lfs.SessionMeta, error) {
+		if current != nil && !current.IsDraft() {
+			files = current.Files // the pointers must match the metadata that stays
+			return nil, nil       // still the finished metadata; keep later additions
+		}
+		return meta, nil
+	}); err != nil {
+		return err
+	}
+	if err := ensureSessionsGitignore(filepath.Dir(sessionDir)); err != nil {
+		return err
+	}
+	if summary := filepath.Join(sessionDir, "summary.json"); cacheDir != "" && !fileExists(summary) {
+		if err := copyFile(filepath.Join(cacheDir, "summary.json"), summary); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	_, err := lfs.WritePointerFiles(sessionDir, lfs.AssertUploadedManifest(files))
+	return err
 }
 
 // ledgerIndexEntries records the index entries at paths, in the -z form

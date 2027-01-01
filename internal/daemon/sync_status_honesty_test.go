@@ -100,14 +100,14 @@ func TestLastError_WindowedToMatchRecentErrorCount(t *testing.T) {
 		"LastError and RecentErrorCount must never disagree about what is recent")
 }
 
-// A ledger wedged on a session conflict that auto-resolve refuses, then fixed
-// by hand, must stop reporting the wedge on the next cycle that finds it
+// A ledger wedged on a commit that conflicts with the team's (too recent to be
+// settled automatically), then fixed by hand, must stop reporting the wedge on the next cycle that finds it
 // healthy.
 //
-// Failure prevented: `ox daemon status` showing "Last error: field title
-// differs ...", "has unresolved conflicts" and "Sync suspended after 3
+// Failure prevented: `ox daemon status` showing "Last error: pull
+// failed ...", "has unresolved conflicts" and "Sync suspended after 3
 // consecutive failures" beside a ledger it reported as synced seconds ago. The
-// pull that wedged had already moved HEAD to the remote tip, so until the
+// fix moves HEAD to the remote tip, so until the
 // remote moves again every cycle skips as "remote unchanged", and only a
 // completed pull cleared those issues; the error log was never cleared at all,
 // only aged out after an hour.
@@ -133,26 +133,23 @@ func TestDoPull_FixedWedgeStopsReportingItsFailure(t *testing.T) {
 			s := newPullTestScheduler(t, ledgerDir)
 			ctx := context.Background()
 
-			const rel = "sessions/s1/meta.json"
-			require.NoError(t, os.MkdirAll(filepath.Join(ledgerDir, "sessions", "s1"), 0o755))
-			require.NoError(t, os.WriteFile(filepath.Join(ledgerDir, rel), []byte(`{"session_id":"s1","title":""}`+"\n"), 0o644))
+			const rel = "notes.md" // outside every auto-merge path
+			require.NoError(t, os.WriteFile(filepath.Join(ledgerDir, rel), []byte("base\n"), 0o644))
 			gitCmd(t, ledgerDir, "add", rel)
-			gitCmd(t, ledgerDir, "commit", "-m", "seed session")
+			gitCmd(t, ledgerDir, "commit", "-m", "seed notes")
 			gitCmd(t, ledgerDir, "push", "origin", "HEAD:main")
 
-			// Two writers title the same session differently. Auto-resolve
-			// refuses to choose, so the pull leaves an unmerged autostash.
-			pushFromSeparateClone(t, remote, rel, `{"session_id":"s1","title":"Remote title"}`+"\n")
-			local := []byte(`{"session_id":"s1","title":"Local title"}` + "\n")
-			require.NoError(t, os.WriteFile(filepath.Join(ledgerDir, rel), local, 0o644))
+			pushFromSeparateClone(t, remote, rel, "remote version\n")
+			require.NoError(t, os.WriteFile(filepath.Join(ledgerDir, rel), []byte("local version\n"), 0o644))
+			gitCmd(t, ledgerDir, "commit", "-am", "local notes")
 
 			err := s.doPull(ctx, nil, false, false)
 			require.Error(t, err)
-			require.Contains(t, err.Error(), "field title differs")
-			_, conflicted := s.issues.GetIssue(IssueTypeMergeConflict, "ledger")
+			require.Contains(t, err.Error(), "pull failed")
+			_, conflicted := s.issues.GetIssue(IssueTypeDiverged, "ledger")
 			require.True(t, conflicted, "the wedge must be reported while it lasts")
 			lastErr, _ := s.LastError()
-			require.Contains(t, lastErr, "field title differs")
+			require.Contains(t, lastErr, "pull failed")
 
 			// The next cycle lands inside the failure backoff.
 			require.NoError(t, s.doPull(ctx, nil, false, false))
@@ -162,19 +159,20 @@ func TestDoPull_FixedWedgeStopsReportingItsFailure(t *testing.T) {
 			// The backoff elapses before anyone fixes it: the retry must fail
 			// and keep everything it reported.
 			s.workspaceRegistry.workspaces["ledger"].NextSyncAttempt = time.Now().Add(-time.Minute)
+			// a scheduled retry runs outside the cross-daemon fetch dedup window
+			old := time.Now().Add(-time.Hour)
+			require.NoError(t, os.Chtimes(filepath.Join(ledgerDir, ".git", "FETCH_HEAD"), old, old))
 			require.Error(t, s.doPull(ctx, nil, false, false))
-			_, conflicted = s.issues.GetIssue(IssueTypeMergeConflict, "ledger")
+			_, conflicted = s.issues.GetIssue(IssueTypeDiverged, "ledger")
 			require.True(t, conflicted, "an unresolved wedge must stay reported")
 			require.Equal(t, 2, s.RecentErrorCount(), "each failed cycle must stay recorded")
 
-			// A coworker keeps the local title and drops the autostash.
-			require.NoError(t, os.WriteFile(filepath.Join(ledgerDir, rel), local, 0o644))
-			gitCmd(t, ledgerDir, "add", rel)
-			gitCmd(t, ledgerDir, "stash", "drop")
+			// A coworker keeps the local version and pushes it.
+			gitCmd(t, ledgerDir, "fetch", "origin")
+			gitCmd(t, ledgerDir, "rebase", "-X", "theirs", "origin/main")
+			gitCmd(t, ledgerDir, "push", "origin", "HEAD:main")
 			if tc.remoteAdvances {
 				pushFromSeparateClone(t, remote, "next.txt", "after the fix\n")
-				// A scheduled retry runs outside the cross-daemon fetch dedup window.
-				old := time.Now().Add(-time.Hour)
 				require.NoError(t, os.Chtimes(filepath.Join(ledgerDir, ".git", "FETCH_HEAD"), old, old))
 			}
 
