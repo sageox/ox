@@ -433,12 +433,6 @@ func TestStatusConstants(t *testing.T) {
 	assert.Equal(t, "declined", StatusDeclined)
 }
 
-func TestMarkNotNow(t *testing.T) {
-	// MarkNotNow is intentionally a no-op; verify it doesn't panic
-	MarkNotNow("")
-	MarkNotNow("/some/path")
-}
-
 // setupTestEnv sets XDG_CONFIG_HOME and SAGEOX_ENDPOINT to isolate
 // auth/config from the real user environment. Returns a cleanup function.
 func setupTestEnv(t *testing.T) string {

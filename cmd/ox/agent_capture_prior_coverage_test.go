@@ -17,6 +17,7 @@ import (
 	"github.com/sageox/ox/internal/daemon"
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
+	"github.com/sageox/ox/internal/testguard"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 )
 
@@ -25,7 +26,7 @@ func TestCapturePriorRestartsTailWatcher(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fakeDaemonDials uses a Unix socket")
 	}
-	t.Setenv("XDG_RUNTIME_DIR", "/tmp")
+	t.Setenv("XDG_RUNTIME_DIR", testguard.ShortTempDir(t))
 	root, state := setupLogTest(t)
 	require.NoError(t, session.UpdateRecordingStateAt(state.SessionPath, state.SessionID, func(s *session.RecordingState) {
 		s.WatchMode = "tail"

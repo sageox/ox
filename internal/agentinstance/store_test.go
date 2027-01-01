@@ -1398,13 +1398,18 @@ func TestStore_AddOrReprime_RefusesWhatItCannotRegister(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		inst  func() *Instance
-		setup func(t *testing.T, s *Store) // a directory where a file is expected
+		setup func(t *testing.T, s *Store) // a directory where a file is expected, or the reverse
 	}{
 		{"nil instance", func() *Instance { return nil }, nil},
 		{"no agent_id", func() *Instance { i := valid(); i.AgentID = ""; return i }, nil},
 		{"no server session", func() *Instance { i := valid(); i.ServerSessionID = ""; return i }, nil},
 		{"store lock unavailable", valid, func(t *testing.T, s *Store) {
-			if err := os.MkdirAll(s.instancesPath+".lock", 0o755); err != nil {
+			// a directory at the lock path is not enough: macOS locks it happily
+			dir := filepath.Dir(s.instancesPath)
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(dir, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}},

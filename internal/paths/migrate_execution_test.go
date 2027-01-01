@@ -207,21 +207,6 @@ func TestMigrateTeamContext_InvalidPath(t *testing.T) {
 }
 
 // -----------------------------------------------------------------------------
-// EnsureMigrated Tests
-// -----------------------------------------------------------------------------
-
-func TestEnsureMigrated_RunsWithoutPanic(t *testing.T) {
-	// EnsureMigrated uses sync.Once, so it only runs once per process.
-	// this test verifies it doesn't panic.
-	t.Setenv("OX_XDG_ENABLE", "")
-
-	// should not panic
-	err := EnsureMigrated()
-	// error may or may not be nil depending on system state
-	_ = err
-}
-
-// -----------------------------------------------------------------------------
 // migrateSessionCache Tests
 // -----------------------------------------------------------------------------
 

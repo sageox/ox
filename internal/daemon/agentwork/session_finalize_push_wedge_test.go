@@ -18,6 +18,7 @@ import (
 	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/lfs"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -35,7 +36,7 @@ func rejectingRemote(t *testing.T, bare string) (hits func() int) {
 		"echo 'remote: GitLab: LFS objects are missing. Ensure LFS is properly set up or try a manual \"git lfs push --all\".' >&2\n" +
 		"exit 1\n"
 	require.NoError(t, os.MkdirAll(filepath.Join(bare, "hooks"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(bare, "hooks", "pre-receive"), []byte(hook), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bare, "hooks", "pre-receive"), []byte(hook), 0o755))
 	return func() int {
 		data, err := os.ReadFile(hitLog)
 		if os.IsNotExist(err) {
@@ -229,7 +230,7 @@ func TestGitCommitAndPush_ReturnsPromptlyWhenContextCancelledMidPush(t *testing.
 	started := filepath.Join(helperDir, "started")
 	pidFile := filepath.Join(helperDir, "pid")
 	script := "#!/bin/sh\necho $$ > '" + pidFile + "'\ntouch '" + started + "'\nexec cat > /dev/null\n"
-	require.NoError(t, os.WriteFile(filepath.Join(helperDir, "git-remote-hang"), []byte(script), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(helperDir, "git-remote-hang"), []byte(script), 0o755))
 	t.Setenv("PATH", helperDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Cleanup(func() { // never leak the helper, whatever the test outcome
 		if raw, err := os.ReadFile(pidFile); err == nil {

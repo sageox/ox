@@ -28,6 +28,7 @@ output, exitCode, dur := testguard.RunOx(t, oxBin, dir, envVars, "doctor")
 | `MinimalEnv` | Allowlisted env vars + `OX_NO_DAEMON=1` |
 | `SafeMockServer` | Mock HTTP server that rejects production URLs in responses |
 | `BuildOxBinary` | Compile ox binary (only place `os.Environ()` is acceptable) |
+| `ShortTempDir` | Private directory with a path short enough for unix sockets; use it instead of `/tmp` |
 | `StopDaemonCleanup` | Register t.Cleanup to stop any test daemon |
 
 ## Production URL validation

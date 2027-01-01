@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -65,7 +66,7 @@ func TestPullManagedRepo_RebasesShortBacklogPastCycleDeadline(t *testing.T) {
 	gitDir := filepath.Join(clone, ".git")
 	hook := "#!/bin/sh\ntouch .git/test-rebase-started\n" +
 		"while [ ! -e .git/test-rebase-release ]; do sleep 0.05; done\n"
-	require.NoError(t, os.WriteFile(filepath.Join(gitDir, "hooks", "pre-rebase"), []byte(hook), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(gitDir, "hooks", "pre-rebase"), []byte(hook), 0o755))
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
@@ -163,7 +164,7 @@ func TestPullManagedRepo_IndexLockMidPullPersistsSkipsBusy(t *testing.T) {
 
 	hook := "#!/bin/sh\ntouch \"$PWD/.git/index.lock\"\n" +
 		"echo \"fatal: Unable to create '$PWD/.git/index.lock': File exists.\" >&2\nexit 1\n"
-	require.NoError(t, os.WriteFile(filepath.Join(clone, ".git", "hooks", "pre-rebase"), []byte(hook), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(clone, ".git", "hooks", "pre-rebase"), []byte(hook), 0o755))
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 
@@ -197,7 +198,7 @@ func TestPullManagedRepo_IndexLockMidPullRetriesOnce(t *testing.T) {
 	hook := "#!/bin/sh\necho x >> '" + counter + "'\n" +
 		"if [ \"$(wc -l < '" + counter + "')\" -le 1 ]; then\n" +
 		"  echo \"fatal: Unable to create '$PWD/.git/index.lock': File exists.\" >&2\n  exit 1\nfi\nexit 0\n"
-	require.NoError(t, os.WriteFile(filepath.Join(clone, ".git", "hooks", "pre-rebase"), []byte(hook), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(clone, ".git", "hooks", "pre-rebase"), []byte(hook), 0o755))
 
 	res := pullOnce(context.Background(), clone)
 

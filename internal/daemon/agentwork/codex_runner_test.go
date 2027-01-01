@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -34,7 +35,7 @@ for a in "$@"; do printf '%s\n' "$a" >> "` + argsFile + `"; done
 cat > "` + stdinFile + `"
 sleep 0.1
 `
-	require.NoError(t, os.WriteFile(script, []byte(body), 0o755))
+	require.NoError(t, fakecli.WriteFile(script, []byte(body), 0o755))
 
 	r := &CodexRunner{binaryPath: script, logger: slog.Default()}
 
@@ -57,7 +58,7 @@ sleep 0.1
 
 func TestCodexRunnerExecContract(t *testing.T) {
 	script := filepath.Join(t.TempDir(), "codex")
-	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\nif [ \"$2\" = \"--help\" ]; then echo \"--sandbox --ephemeral --color --config\"; exit; fi\nprintf '%s\\n' \"$@\"\n"), 0700))
+	require.NoError(t, fakecli.WriteFile(script, []byte("#!/bin/sh\nif [ \"$2\" = \"--help\" ]; then echo \"--sandbox --ephemeral --color --config\"; exit; fi\nprintf '%s\\n' \"$@\"\n"), 0700))
 	r := &CodexRunner{binaryPath: script, logger: slog.Default()}
 	result, err := r.Run(context.Background(), RunRequest{Prompt: "hello"})
 	require.NoError(t, err)
@@ -66,7 +67,7 @@ func TestCodexRunnerExecContract(t *testing.T) {
 
 func TestCodexRunnerDrainsLargeStderr(t *testing.T) {
 	script := filepath.Join(t.TempDir(), "codex")
-	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\nif [ \"$2\" = \"--help\" ]; then echo \"--sandbox --ephemeral --color --config\"; exit; fi\ni=0; while [ $i -lt 10000 ]; do printf 'diagnostic progress line\\n' >&2; i=$((i+1)); done\nprintf 'complete'\n"), 0700))
+	require.NoError(t, fakecli.WriteFile(script, []byte("#!/bin/sh\nif [ \"$2\" = \"--help\" ]; then echo \"--sandbox --ephemeral --color --config\"; exit; fi\ni=0; while [ $i -lt 10000 ]; do printf 'diagnostic progress line\\n' >&2; i=$((i+1)); done\nprintf 'complete'\n"), 0700))
 	r := &CodexRunner{binaryPath: script, logger: slog.Default()}
 	result, err := r.Run(context.Background(), RunRequest{TimeoutOverride: 5 * time.Second})
 	require.NoError(t, err)
@@ -81,7 +82,7 @@ func TestCodexRunnerCancellation(t *testing.T) {
 	dir := t.TempDir()
 	script := filepath.Join(dir, "codex")
 	started := filepath.Join(dir, "worker-started")
-	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\nif [ \"$2\" = \"--help\" ]; then echo \"--sandbox --ephemeral --color --config\"; exit; fi\n: > \""+started+"\"\nsleep 30\n"), 0700))
+	require.NoError(t, fakecli.WriteFile(script, []byte("#!/bin/sh\nif [ \"$2\" = \"--help\" ]; then echo \"--sandbox --ephemeral --color --config\"; exit; fi\n: > \""+started+"\"\nsleep 30\n"), 0700))
 	r := &CodexRunner{binaryPath: script, logger: slog.Default()}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -108,7 +109,7 @@ func TestCodexRunnerCancellation(t *testing.T) {
 // own two-second allowance before the bounded child even starts.
 func TestCodexRunnerTimeoutBoundsCapabilityProbe(t *testing.T) {
 	script := filepath.Join(t.TempDir(), "codex")
-	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\nif [ \"$2\" = \"--help\" ]; then sleep 1; echo \"--sandbox --ephemeral --color --config\"; exit; fi\nprintf 'complete'\n"), 0700))
+	require.NoError(t, fakecli.WriteFile(script, []byte("#!/bin/sh\nif [ \"$2\" = \"--help\" ]; then sleep 1; echo \"--sandbox --ephemeral --color --config\"; exit; fi\nprintf 'complete'\n"), 0700))
 	r := &CodexRunner{binaryPath: script, logger: slog.Default()}
 	start := time.Now()
 	_, err := r.Run(context.Background(), RunRequest{TimeoutOverride: 50 * time.Millisecond})
@@ -121,7 +122,7 @@ func TestCodexWorkerOverridesInheritedRecording(t *testing.T) {
 	t.Setenv("OX_SESSION_RECORDING", "enabled")
 	t.Setenv("SAGEOX_DAEMON", "true")
 	script := filepath.Join(t.TempDir(), "codex")
-	require.NoError(t, os.WriteFile(script, []byte(`#!/bin/sh
+	require.NoError(t, fakecli.WriteFile(script, []byte(`#!/bin/sh
 if [ "$2" = "--help" ]; then echo '--sandbox --ephemeral --color --config'; exit; fi
 printf '%s\n%s' "$OX_SESSION_RECORDING" "$SAGEOX_DAEMON"
 `), 0700))
@@ -135,7 +136,7 @@ func TestCodexWorkerRejectsUnsupportedInstallationBeforePrompt(t *testing.T) {
 	dir := t.TempDir()
 	script := filepath.Join(dir, "codex")
 	marker := filepath.Join(dir, "prompt-received")
-	require.NoError(t, os.WriteFile(script, []byte(`#!/bin/sh
+	require.NoError(t, fakecli.WriteFile(script, []byte(`#!/bin/sh
 if [ "$2" = "--help" ]; then echo '--sandbox --color --config'; exit; fi
 cat > "`+marker+`"
 `), 0700))
@@ -166,7 +167,7 @@ func TestCodexRunnerProbeTimeoutIsNotACapabilityFailure(t *testing.T) {
 
 	script := filepath.Join(t.TempDir(), "codex")
 	// --help hangs, so only the probe's own deadline can end this.
-	require.NoError(t, os.WriteFile(script,
+	require.NoError(t, fakecli.WriteFile(script,
 		[]byte("#!/bin/sh\nif [ \"$2\" = \"--help\" ]; then sleep 30; fi\n"), 0700))
 
 	r := &CodexRunner{binaryPath: script, logger: slog.Default()}

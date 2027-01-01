@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sageox/ox/internal/daemon"
+	"github.com/sageox/ox/internal/testguard"
 )
 
 // fakeDaemonDials listens on the daemon socket for the current workspace and
@@ -89,7 +90,7 @@ func TestIsAgentHookInvocation(t *testing.T) {
 // initialized project, spending a daemon connection for nothing.
 func TestMaybeHeartbeatSkipsUninitializedProject(t *testing.T) {
 	t.Setenv("OX_XDG_ENABLE", "1")
-	t.Setenv("XDG_RUNTIME_DIR", "/tmp") // short path: unix socket limit ~104 chars
+	t.Setenv("XDG_RUNTIME_DIR", testguard.ShortTempDir(t))
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Chdir(t.TempDir())
 
@@ -105,7 +106,7 @@ func TestMaybeHeartbeatSkipsUninitializedProject(t *testing.T) {
 
 func TestAgentHookInvocationDialBudget(t *testing.T) {
 	t.Setenv("OX_XDG_ENABLE", "1")
-	t.Setenv("XDG_RUNTIME_DIR", "/tmp") // short path: unix socket limit ~104 chars
+	t.Setenv("XDG_RUNTIME_DIR", testguard.ShortTempDir(t))
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
 	repo := t.TempDir()

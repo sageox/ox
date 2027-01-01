@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/sageox/ox/internal/testguard"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -37,7 +37,7 @@ case "$1" in
 esac
 `
 	adapterDir = t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(adapterDir, "ox-adapter-"+name), []byte(script), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(adapterDir, "ox-adapter-"+name), []byte(script), 0o755))
 	t.Setenv("OX_ADAPTER_PATH", adapterDir)
 	t.Cleanup(func() { adapters.Unregister(name) })
 	return adapterDir

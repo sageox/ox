@@ -19,6 +19,7 @@ import (
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/lfs"
 	"github.com/sageox/ox/internal/paths"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -338,7 +339,7 @@ func TestImport_RetryDoesNotPublishPrivateCommits(t *testing.T) {
 	runGit(t, f.bare, "symbolic-ref", "HEAD", "refs/heads/main")
 	initial := runGit(t, f.bare, "rev-parse", "HEAD")
 	hook := filepath.Join(f.bare, "hooks", "pre-receive")
-	require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\necho 'Permission denied' >&2\nexit 1\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(hook, []byte("#!/bin/sh\necho 'Permission denied' >&2\nexit 1\n"), 0o755))
 	_, err := f.importDoc(false)
 	require.ErrorContains(t, err, "git push failed")
 	require.ErrorContains(t, err, "Permission denied")
@@ -468,7 +469,7 @@ func TestImport_RetryRejectsOtherChangesInImportCommit(t *testing.T) {
 			runGit(t, f.bare, "symbolic-ref", "HEAD", "refs/heads/main")
 			initial := runGit(t, f.bare, "rev-parse", "HEAD")
 			hook := filepath.Join(f.bare, "hooks", "pre-receive")
-			require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\necho 'Permission denied' >&2\nexit 1\n"), 0o755))
+			require.NoError(t, fakecli.WriteFile(hook, []byte("#!/bin/sh\necho 'Permission denied' >&2\nexit 1\n"), 0o755))
 			_, err := f.importDoc(false)
 			require.ErrorContains(t, err, "Permission denied")
 			require.Equal(t, initial, runGit(t, f.bare, "rev-parse", "HEAD"))
@@ -540,7 +541,7 @@ func TestImport_RetryDoesNotRestoreRemovedHistory(t *testing.T) {
 
 			hook := filepath.Join(f.bare, "hooks", "pre-receive")
 			if failure == "push" {
-				require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\necho 'Permission denied' >&2\nexit 1\n"), 0o755))
+				require.NoError(t, fakecli.WriteFile(hook, []byte("#!/bin/sh\necho 'Permission denied' >&2\nexit 1\n"), 0o755))
 			} else {
 				runGit(t, tcPath, "config", "--local", "user.name", "")
 				t.Setenv("GIT_AUTHOR_NAME", "")
@@ -603,7 +604,7 @@ func TestImport_RetryRejectsDeletedPrivateHistoryAndMerges(t *testing.T) {
 			runGit(t, tcPath, "push", "origin", "main")
 			initial := runGit(t, f.bare, "rev-parse", "HEAD")
 			hook := filepath.Join(f.bare, "hooks", "pre-receive")
-			require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\necho 'Permission denied' >&2\nexit 1\n"), 0o755))
+			require.NoError(t, fakecli.WriteFile(hook, []byte("#!/bin/sh\necho 'Permission denied' >&2\nexit 1\n"), 0o755))
 			_, err := f.importDoc(false)
 			require.ErrorContains(t, err, "Permission denied")
 			if name == "deleted private file" {
@@ -653,7 +654,7 @@ func TestImport_LiteralFilenameCanBeRetried(t *testing.T) {
 	f.src = renamed
 	initial := runGit(t, f.bare, "rev-parse", "HEAD")
 	hook := filepath.Join(f.bare, "hooks", "pre-receive")
-	require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\necho 'Permission denied' >&2\nexit 1\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(hook, []byte("#!/bin/sh\necho 'Permission denied' >&2\nexit 1\n"), 0o755))
 	_, err := f.importDoc(false)
 	require.ErrorContains(t, err, "Permission denied")
 	pending := runGit(t, tcPath, "rev-parse", "HEAD")
@@ -680,13 +681,13 @@ func TestImport_RetryHoldsRepoLockThroughPush(t *testing.T) {
 	f := newImportRetryFixture(t)
 	tcPath := f.useFileGitRemote(t)
 	hook := filepath.Join(f.bare, "hooks", "pre-receive")
-	require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\necho 'Permission denied' >&2\nexit 1\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(hook, []byte("#!/bin/sh\necho 'Permission denied' >&2\nexit 1\n"), 0o755))
 	_, err := f.importDoc(false)
 	require.ErrorContains(t, err, "Permission denied")
 	pending := runGit(t, tcPath, "rev-parse", "HEAD")
 	started := filepath.Join(f.bare, "hooks", "push-started")
 	released := filepath.Join(f.bare, "hooks", "push-released")
-	require.NoError(t, os.WriteFile(hook, []byte(`#!/bin/sh
+	require.NoError(t, fakecli.WriteFile(hook, []byte(`#!/bin/sh
 marker="$(dirname "$0")/push-started"
 release="$(dirname "$0")/push-released"
 : > "$marker"
@@ -900,7 +901,7 @@ func TestImport_RetrySynchronizesWithUpstream(t *testing.T) {
 	runGit(t, f.bare, "symbolic-ref", "HEAD", "refs/heads/main")
 	initial := runGit(t, f.bare, "rev-parse", "HEAD")
 	hook := filepath.Join(f.bare, "hooks", "pre-receive")
-	require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\necho 'Permission denied' >&2\nexit 1\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(hook, []byte("#!/bin/sh\necho 'Permission denied' >&2\nexit 1\n"), 0o755))
 	_, err := f.importDoc(false)
 	require.ErrorContains(t, err, "Permission denied")
 	require.NotEqual(t, initial, runGit(t, tcPath, "rev-parse", "HEAD"), "the import must have committed before its push failed")

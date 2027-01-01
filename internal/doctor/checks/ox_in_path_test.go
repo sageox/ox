@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sageox/ox/internal/doctor"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -320,7 +321,7 @@ func TestProbeShellPath_StartupOutputDoesNotMaskTheAnswer(t *testing.T) {
 	}
 	dir := t.TempDir()
 	chattyShell := filepath.Join(dir, "chatty-shell.sh")
-	require.NoError(t, os.WriteFile(chattyShell,
+	require.NoError(t, fakecli.WriteFile(chattyShell,
 		[]byte("#!/bin/sh\nprintf 'welcome to your shell\\n'\nexec /bin/sh \"$@\"\n"), 0o755))
 
 	_, err := probeShellPath(context.Background(), chattyShell, "definitely-not-a-real-binary-xyz")
@@ -343,7 +344,7 @@ func TestProbeShellPath_UnterminatedStartupOutputDoesNotMaskTheAnswer(t *testing
 	}
 	dir := t.TempDir()
 	chattyShell := filepath.Join(dir, "unterminated-shell.sh")
-	require.NoError(t, os.WriteFile(chattyShell,
+	require.NoError(t, fakecli.WriteFile(chattyShell,
 		[]byte("#!/bin/sh\nprintf 'welcome'\nexec /bin/sh \"$@\"\n"), 0o755))
 
 	_, err := probeShellPath(context.Background(), chattyShell, "definitely-not-a-real-binary-xyz")
@@ -367,7 +368,7 @@ func TestProbeShellPath_SucceedsButSwallowsStdout_IsInconclusive(t *testing.T) {
 	}
 	dir := t.TempDir()
 	silentShell := filepath.Join(dir, "silent-shell.sh")
-	require.NoError(t, os.WriteFile(silentShell, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(silentShell, []byte("#!/bin/sh\nexit 0\n"), 0o755))
 
 	_, err := probeShellPath(context.Background(), silentShell, "ox")
 	assert.ErrorIs(t, err, ErrShellProbeInconclusive)
@@ -416,7 +417,7 @@ func TestProbeShellPath_ShellExitsNonOneForUnrelatedReason_IsInconclusive(t *tes
 	// Ignores its "-c <cmd>" args entirely and exits with a code that is
 	// not 1 -- simulating a shell whose startup died for a reason that has
 	// nothing to do with whether ox is on PATH.
-	require.NoError(t, os.WriteFile(fakeShell, []byte("#!/bin/sh\nexit 7\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(fakeShell, []byte("#!/bin/sh\nexit 7\n"), 0o755))
 
 	_, err := probeShellPath(context.Background(), fakeShell, "ox")
 	assert.ErrorIs(t, err, ErrShellProbeInconclusive)

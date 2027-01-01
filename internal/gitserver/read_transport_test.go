@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/require"
 )
 
@@ -253,7 +254,7 @@ func TestReadTransportInspectsConfigOncePerChange(t *testing.T) {
 	require.NoError(t, err)
 	bin, log := t.TempDir(), filepath.Join(t.TempDir(), "inspections")
 	require.NoError(t, os.WriteFile(log, nil, 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\necho >> '"+log+"'\nexec '"+git+"' \"$@\"\n"), 0o700))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\necho >> '"+log+"'\nexec '"+git+"' \"$@\"\n"), 0o700))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	inspections := func() int {
 		data, err := os.ReadFile(log)

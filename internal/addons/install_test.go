@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -73,7 +74,7 @@ func installFailingPreCommitHook(t *testing.T, dir string) {
 	hooksDir := filepath.Join(dir, ".git", "hooks")
 	require.NoError(t, os.MkdirAll(hooksDir, 0o755))
 	hook := filepath.Join(hooksDir, "pre-commit")
-	require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755))
 }
 
 // fakeProvider is a minimal, in-memory Provider. It never touches disk —

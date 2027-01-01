@@ -1754,8 +1754,12 @@ func (s *Server) Start(ctx context.Context) error {
 
 	s.logger.Info("ipc server started", "socket", socketPath)
 
-	// accept connections in goroutine
+	// Accept connections in a goroutine. It holds connWg too: a connection
+	// accepted as the daemon stops would otherwise Add while Start is in Wait,
+	// and Start could return with its handler still running.
+	s.connWg.Add(1)
 	go func() {
+		defer s.connWg.Done()
 		backoff := 100 * time.Millisecond
 		maxBackoff := 10 * time.Second
 
@@ -1768,7 +1772,11 @@ func (s *Server) Start(ctx context.Context) error {
 				default:
 					s.logger.Error("accept error", "error", err, "backoff", backoff)
 					// exponential backoff to prevent spin loop on persistent errors (e.g., fd exhaustion)
-					time.Sleep(backoff)
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(backoff):
+					}
 					backoff = min(backoff*2, maxBackoff)
 					continue
 				}

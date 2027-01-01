@@ -1,11 +1,11 @@
 package gitutil
 
 import (
-	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -98,7 +98,7 @@ func TestHooksDir_IgnoresCommonDirThatIsNotADirectory(t *testing.T) {
 		"  case \"$a\" in config) exit 1 ;; --git-common-dir) echo \"$a\"; exit 0 ;; esac\n" +
 		"done\n" +
 		"exit 1\n"
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(fakeGit), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "git"), []byte(fakeGit), 0o755))
 	t.Setenv("PATH", bin)
 
 	root := t.TempDir()

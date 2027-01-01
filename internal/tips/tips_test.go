@@ -41,14 +41,13 @@ func TestShouldShow_WhenMinimalReturnsTrue(t *testing.T) {
 	assert.True(t, result, "expected true for WhenMinimal mode")
 }
 
-func TestShouldShow_RandomChanceReturnsBoolean(t *testing.T) {
-	// run multiple times to verify it returns boolean values
-	for i := 0; i < 100; i++ {
-		result := ShouldShow(RandomChance, false, false, false)
-		// result should be a boolean (true or false)
-		// this test verifies the function doesn't panic and returns a bool
-		_ = result
+func TestShouldShow_RandomChanceShowsSometimes(t *testing.T) {
+	// 5,000 draws: the chance that a 10% roll never comes up is about 1e-229
+	seen := map[bool]bool{}
+	for range 5000 {
+		seen[ShouldShow(RandomChance, false, false, false)] = true
 	}
+	assert.Equal(t, map[bool]bool{true: true, false: true}, seen)
 }
 
 func TestGetRandomFromPool_EmptyPool(t *testing.T) {

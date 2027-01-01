@@ -793,16 +793,3 @@ func TestCountCheck_SkipCount(t *testing.T) {
 		})
 	}
 }
-
-// TestDoctorState_Detection verifies doctorState detection
-func TestDoctorState_Detection(t *testing.T) {
-	t.Parallel()
-	// this is an integration-style test that verifies the state detection works
-	// the actual values depend on the test environment
-	state := detectDoctorState()
-
-	// state fields should be set (values depend on environment)
-	// just verify the function doesn't panic and returns a valid struct
-	_ = state.isAuthenticated
-	_ = state.isDaemonRunning
-}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/secretguard"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -234,7 +235,7 @@ func rejectPushes(t *testing.T, bare, message string) {
 	t.Helper()
 	hook := filepath.Join(bare, "hooks", "pre-receive")
 	require.NoError(t, os.MkdirAll(filepath.Dir(hook), 0o755))
-	require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\necho \""+message+"\" >&2\nexit 1\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(hook, []byte("#!/bin/sh\necho \""+message+"\" >&2\nexit 1\n"), 0o755))
 }
 
 // A publish push the remote refuses is a WARN naming the clone, and the commit

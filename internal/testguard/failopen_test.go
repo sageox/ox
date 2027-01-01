@@ -139,6 +139,9 @@ var (
 // .claude/rules/testing.md puts the obligation on the test that uses the
 // mechanism, not on its neighbors.
 func chmodZeroFunctions(src string) []string {
+	if !chmodZero.MatchString(src) {
+		return nil
+	}
 	var out []string
 	var current string
 	var body []string
@@ -165,4 +168,18 @@ func chmodZeroFunctions(src string) []string {
 	}
 	flush()
 	return out
+}
+
+// TestRuntimeDirIsTheTestsOwn: several test processes run at once, and a fixed
+// XDG_RUNTIME_DIR makes them serve, and close, one shared daemon socket.
+func TestRuntimeDirIsTheTestsOwn(t *testing.T) {
+	var offenders []string
+	eachTestFile(t, func(path, src string) {
+		if strings.Contains(src, `"XDG_RUNTIME_DIR", "/tmp"`) || strings.Contains(src, `Dir := "/tmp"`+"\n") {
+			offenders = append(offenders, path)
+		}
+	})
+	if len(offenders) > 0 {
+		t.Errorf("/tmp itself used as a test's directory; use testguard.ShortTempDir(t):\n  %s", strings.Join(offenders, "\n  "))
+	}
 }

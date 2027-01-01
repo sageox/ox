@@ -3,13 +3,13 @@ package main
 import (
 	"bytes"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/sageox/ox/internal/session/antigravitypaths"
+	"github.com/sageox/ox/internal/testutil/gobuild"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/sageox/ox/pkg/adapterruntime"
 	"github.com/stretchr/testify/assert"
@@ -111,9 +111,7 @@ func TestExternalAdapter_CustomAppDataDirThroughSanitizedEnv(t *testing.T) {
 		t.Skip("builds adapter binary")
 	}
 	bin := filepath.Join(t.TempDir(), "ox-adapter-antigravity")
-	cmd := exec.Command("go", "build", "-o", bin, ".")
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "build adapter binary: %s", string(out))
+	require.NoError(t, gobuild.Build(bin, "cmd/ox-adapter-antigravity"))
 
 	customDir := t.TempDir()
 	repo := t.TempDir()

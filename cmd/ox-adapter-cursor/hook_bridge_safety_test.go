@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/require"
 )
 
@@ -81,7 +81,7 @@ func TestCursorBridgeDiscardsOutputFromFailedChild(t *testing.T) {
 	}
 	root := t.TempDir()
 	child := filepath.Join(root, "ox")
-	require.NoError(t, os.WriteFile(child, []byte("#!/bin/sh\nprintf private-partial-output\nexit 7\n"), 0o700))
+	require.NoError(t, fakecli.WriteFile(child, []byte("#!/bin/sh\nprintf private-partial-output\nexit 7\n"), 0o700))
 	output, err := runCursorOx(context.Background(), child, root, "sessionStart", []byte("{}"))
 	require.Error(t, err)
 	require.Empty(t, output, "a failed prime must not deliver partial context")

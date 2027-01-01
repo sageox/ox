@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -9,7 +10,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -59,9 +59,10 @@ func isolateHome(sandbox string) error {
 	}
 
 	home := filepath.Join(sandbox, "home")
-	mirrors := filepath.Join(sandbox, "path")
 	runtimeDir := filepath.Join(sandbox, "runtime")
-	for _, dir := range []string{home, mirrors, runtimeDir} {
+	// .config exists in a real home; without it the disk probe reports a machine
+	// that cannot persist, until some other test happens to create it.
+	for _, dir := range []string{home, filepath.Join(home, ".config"), runtimeDir} {
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			return err
 		}
@@ -88,13 +89,21 @@ func isolateHome(sandbox string) error {
 		"CLAUDE_CONFIG_DIR", "CODEX_HOME", "ANTIGRAVITY_APP_DATA_DIR",
 	}
 
+	// Tests describe a person at a terminal unless they set an agent up. Left in,
+	// these make results depend on whether a coding agent started the run.
+	for _, pair := range os.Environ() { // safe: reads names only, to unset agent-detection vars
+		if name, _, _ := strings.Cut(pair, "="); isAgentSignal(name) {
+			unset = append(unset, name)
+		}
+	}
+
 	// Hiding relies on symlinks, which need a privilege on Windows, and
 	// hard-linked executables there would load DLLs from the mirror. No CI job
 	// runs this package on Windows, and a port nobody exercises is how the next
 	// fail-open gets written, so the real CLIs stay reachable there; the home is
 	// still isolated.
 	if runtime.GOOS != "windows" {
-		path, err := hideCLIs(os.Getenv("PATH"), mirrors)
+		path, err := hideCLIs(os.Getenv("PATH"), os.TempDir())
 		if err != nil {
 			return fmt.Errorf("hide %s from PATH: %w", strings.Join(hiddenCLIs, ", "), err)
 		}
@@ -139,39 +148,67 @@ func isolateHome(sandbox string) error {
 }
 
 // hideCLIs returns pathList with each directory that holds one of hiddenCLIs
-// replaced by a mirror under mirrors: a directory of symlinks to everything else
-// in it. git, go, and every other tool in that directory stay reachable.
+// replaced by a mirror: a directory of symlinks to everything else in it. git,
+// go, and every other tool in that directory stay reachable.
+//
+// Every process running this package's tests shares the mirrors. A Homebrew bin
+// directory has over a thousand entries, and macOS creates and deletes directory
+// entries one at a time for the whole machine, so a mirror per process made 16
+// processes take 4 s each to start.
 func hideCLIs(pathList, mirrors string) (string, error) {
 	dirs := filepath.SplitList(pathList)
-	mirrored := map[string]string{} // a directory can appear on PATH more than once
 	for i, dir := range dirs {
-		if mirror, ok := mirrored[dir]; ok {
-			dirs[i] = mirror
-			continue
-		}
 		if dir == "" || !holdsHiddenCLI(dir) {
 			continue
 		}
-		entries, err := os.ReadDir(dir)
+		mirror, err := mirrorWithoutHiddenCLIs(dir, mirrors)
 		if err != nil {
 			return "", err
 		}
-		mirror := filepath.Join(mirrors, strconv.Itoa(len(mirrored)))
-		if err := os.Mkdir(mirror, 0o700); err != nil {
-			return "", err
-		}
-		for _, entry := range entries {
-			if slices.Contains(hiddenCLIs, entry.Name()) {
-				continue
-			}
-			if err := os.Symlink(filepath.Join(dir, entry.Name()), filepath.Join(mirror, entry.Name())); err != nil {
-				return "", err
-			}
-		}
-		mirrored[dir] = mirror
 		dirs[i] = mirror
 	}
 	return strings.Join(dirs, string(os.PathListSeparator)), nil
+}
+
+// mirrorWithoutHiddenCLIs returns the mirror of dir under mirrors, building it
+// if this is the first process to need it.
+func mirrorWithoutHiddenCLIs(dir, mirrors string) (string, error) {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return "", err
+	}
+	// The mtime changes when a tool is installed or removed, so a mirror kept
+	// from an earlier run is never out of date.
+	key := sha256.Sum256(fmt.Appendf(nil, "%s\n%d\n%q", dir, info.ModTime().UnixNano(), hiddenCLIs))
+	mirror := filepath.Join(mirrors, fmt.Sprintf("ox-path-%d-%x", os.Getuid(), key[:8]))
+	if _, err := os.Stat(mirror); err == nil {
+		return mirror, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	staged, err := os.MkdirTemp(mirrors, "ox-path-staged-")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.RemoveAll(staged) }()
+	for _, entry := range entries {
+		if slices.Contains(hiddenCLIs, entry.Name()) {
+			continue
+		}
+		if err := os.Symlink(filepath.Join(dir, entry.Name()), filepath.Join(staged, entry.Name())); err != nil {
+			return "", err
+		}
+	}
+	// Rename into place, so no process ever sees half a mirror. Losing the race
+	// to another process is fine: its mirror is the same.
+	if err := os.Rename(staged, mirror); err != nil {
+		if _, statErr := os.Stat(mirror); statErr != nil {
+			return "", err
+		}
+	}
+	return mirror, nil
 }
 
 func holdsHiddenCLI(dir string) bool {

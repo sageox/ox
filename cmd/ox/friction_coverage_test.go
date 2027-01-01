@@ -38,15 +38,6 @@ func TestOxActorDetector_ReturnsValidActor(t *testing.T) {
 	}
 }
 
-func TestOxActorDetector_ImplementsInterface(t *testing.T) {
-	t.Parallel()
-
-	// verify oxActorDetector satisfies the friction.ActorDetector interface
-	var _ interface {
-		DetectActor() (friction.Actor, string)
-	} = oxActorDetector{}
-}
-
 func TestGetCatalogCachePath_WithFallback(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)

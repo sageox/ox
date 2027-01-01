@@ -162,7 +162,7 @@ func TestServerClient_StatusNonBlocking(t *testing.T) {
 	t.Cleanup(cancel)
 
 	go server.Start(ctx)
-	time.Sleep(100 * time.Millisecond)
+	waitForIPCServer(t)
 
 	// start slow sync in background
 	go func() {
@@ -218,7 +218,7 @@ func TestServerClient_StatusDuringSlowHandler(t *testing.T) {
 	t.Cleanup(cancel)
 
 	go server.Start(ctx)
-	time.Sleep(100 * time.Millisecond)
+	waitForIPCServer(t)
 
 	// start code_index request in background
 	go func() {

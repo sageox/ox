@@ -305,7 +305,7 @@ func TestNormalizeGitURL_CaseSensitiveProtocol(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := normalizeGitURL(tt.input)
 			if got != tt.expected {
-				t.Logf("normalizeGitURL(%q) = %q (this documents current behavior)", tt.input, got)
+				t.Errorf("normalizeGitURL(%q) = %q, want %q", tt.input, got, tt.expected)
 			}
 		})
 	}

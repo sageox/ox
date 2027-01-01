@@ -10,12 +10,14 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sageox/ox/internal/testguard"
 )
 
 // Integration test: Server and Client communication
 func TestServerClient_Integration(t *testing.T) {
 	// use /tmp directly to avoid long socket paths (Unix socket path limit ~104 chars)
-	tmpDir := "/tmp"
+	tmpDir := testguard.ShortTempDir(t)
 	t.Setenv("OX_XDG_ENABLE", "1")
 	t.Setenv("XDG_RUNTIME_DIR", tmpDir)
 
@@ -96,7 +98,7 @@ func TestServerClient_Integration(t *testing.T) {
 // Test multiple concurrent client requests
 func TestServerClient_ConcurrentRequests(t *testing.T) {
 	// use /tmp directly to avoid long socket paths
-	tmpDir := "/tmp"
+	tmpDir := testguard.ShortTempDir(t)
 	t.Setenv("OX_XDG_ENABLE", "1")
 	t.Setenv("XDG_RUNTIME_DIR", tmpDir)
 
@@ -113,7 +115,7 @@ func TestServerClient_ConcurrentRequests(t *testing.T) {
 	defer cancel()
 
 	go server.Start(ctx)
-	time.Sleep(100 * time.Millisecond)
+	waitForIPCServer(t)
 
 	// send concurrent requests
 	const numRequests = 20
@@ -157,7 +159,7 @@ func TestServer_ConcurrentConnections_RaceDetector(t *testing.T) {
 	defer cancel()
 
 	go server.Start(ctx)
-	time.Sleep(100 * time.Millisecond)
+	waitForIPCServer(t)
 
 	// spawn many concurrent clients accessing shared server state
 	const numClients = 50
@@ -212,7 +214,7 @@ func TestServerClient_PingDuringSlowStatus(t *testing.T) {
 	t.Cleanup(cancel)
 
 	go server.Start(ctx)
-	time.Sleep(100 * time.Millisecond)
+	waitForIPCServer(t)
 
 	// start slow status request in background
 	go func() {

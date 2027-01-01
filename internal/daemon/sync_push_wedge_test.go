@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/gitutil"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -42,7 +43,7 @@ func wedgedLedger(t *testing.T) (ledger string, hits func() int) {
 	hook := "#!/bin/sh\necho hit >> '" + hitLog + "'\n" +
 		"echo 'remote: GitLab: LFS objects are missing. Ensure LFS is properly set up or try a manual \"git lfs push --all\".' >&2\nexit 1\n"
 	require.NoError(t, os.MkdirAll(filepath.Join(bare, "hooks"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(bare, "hooks", "pre-receive"), []byte(hook), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bare, "hooks", "pre-receive"), []byte(hook), 0o755))
 	hits = func() int {
 		data, err := os.ReadFile(hitLog)
 		if os.IsNotExist(err) {

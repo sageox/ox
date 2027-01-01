@@ -155,11 +155,11 @@ func TestMockRepoService_MergeWorkflow(t *testing.T) {
 		EndpointFunc: func() string { return "https://test.sageox.ai" },
 		MergeRepoFunc: func(repoID string, markers map[string]json.RawMessage) (*MergeRepoResponse, *RedirectInfo, error) {
 			return &MergeRepoResponse{
-				Canonical: "repo-winner",
-				Merged:    []string{repoID},
-			}, &RedirectInfo{
-				Repo: &RedirectMapping{From: repoID, To: "repo-winner"},
-			}, nil
+					Canonical: "repo-winner",
+					Merged:    []string{repoID},
+				}, &RedirectInfo{
+					Repo: &RedirectMapping{From: repoID, To: "repo-winner"},
+				}, nil
 		},
 		NotifyImportFunc: func(teamID string, metadata any) (string, error) {
 			require.Equal(t, "team-1", teamID)
@@ -182,12 +182,4 @@ func TestMockRepoService_MergeWorkflow(t *testing.T) {
 	// step 2: notify import on the winning repo's team
 	_, err = svc.NotifyImport("team-1", map[string]string{"source": "merge"})
 	require.NoError(t, err)
-}
-
-// TestRepoClient_SatisfiesRepoService documents the compile-time assertion
-// that RepoClient implements the RepoService interface.
-func TestRepoClient_SatisfiesRepoService(t *testing.T) {
-	// mirrors the compile-time assertion in service.go:
-	//   var _ RepoService = (*RepoClient)(nil)
-	var _ RepoService = (*RepoClient)(nil)
 }

@@ -17,6 +17,7 @@ import (
 
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/plan"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/spf13/cobra"
 )
 
@@ -369,7 +370,7 @@ touch %q
 i=0
 while [ ! -e %q ] && [ $i -lt 1000 ]; do sleep 0.01; i=$((i+1)); done
 `, rebasing, release)
-	if err := os.WriteFile(filepath.Join(f.ledger, ".git", "hooks", "post-checkout"), []byte(hook), 0o755); err != nil {
+	if err := fakecli.WriteFile(filepath.Join(f.ledger, ".git", "hooks", "post-checkout"), []byte(hook), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

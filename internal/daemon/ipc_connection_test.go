@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sageox/ox/internal/testguard"
 )
 
 func TestNewServer(t *testing.T) {
@@ -87,7 +89,7 @@ func TestIsHealthy_DaemonNotRunning(t *testing.T) {
 
 func TestIsHealthy_DaemonHung(t *testing.T) {
 	// Use /tmp directly to avoid long socket paths (Unix socket path limit ~104 chars)
-	tmpDir := "/tmp"
+	tmpDir := testguard.ShortTempDir(t)
 	t.Setenv("OX_XDG_ENABLE", "1")
 	t.Setenv("XDG_RUNTIME_DIR", tmpDir)
 
@@ -119,7 +121,7 @@ func TestIsHealthy_DaemonHung(t *testing.T) {
 
 func TestIsHealthy_DaemonHealthy(t *testing.T) {
 	// Use /tmp directly to avoid long socket paths
-	tmpDir := "/tmp"
+	tmpDir := testguard.ShortTempDir(t)
 	t.Setenv("OX_XDG_ENABLE", "1")
 	t.Setenv("XDG_RUNTIME_DIR", tmpDir)
 
@@ -154,7 +156,7 @@ func TestIsHealthy_DaemonHealthy(t *testing.T) {
 // Test that client handles unresponsive server
 func TestClient_Timeout(t *testing.T) {
 	// use /tmp directly to avoid long socket paths (Unix socket path limit ~104 chars)
-	tmpDir := "/tmp"
+	tmpDir := testguard.ShortTempDir(t)
 	t.Setenv("OX_XDG_ENABLE", "1")
 	t.Setenv("XDG_RUNTIME_DIR", tmpDir)
 
@@ -221,7 +223,7 @@ func TestServer_GracefulShutdown_WaitsForInflightConnections(t *testing.T) {
 		server.Start(ctx)
 		close(serverDone)
 	}()
-	time.Sleep(100 * time.Millisecond)
+	waitForIPCServer(t)
 
 	// start a slow sync request
 	go func() {
@@ -276,7 +278,7 @@ func TestServerClient_ConcurrentStatusRequests(t *testing.T) {
 	t.Cleanup(cancel)
 
 	go server.Start(ctx)
-	time.Sleep(100 * time.Millisecond)
+	waitForIPCServer(t)
 
 	// send 10 concurrent status requests
 	const numRequests = 10

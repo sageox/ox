@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/ledger"
 	"github.com/sageox/ox/internal/session"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -699,19 +700,6 @@ func TestSessionLedgerCheck_Name(t *testing.T) {
 	assert.Equal(t, "ledger for sessions", check.Name())
 }
 
-func TestSessionAutoStageCheck_GetLedgerPath_EmptyGitRoot(t *testing.T) {
-	check := &SessionAutoStageCheck{gitRoot: ""}
-	// when gitRoot is empty, getLedgerPath falls back to ledger.DefaultPath()
-	// which depends on CWD. Just verify it doesn't panic.
-	_ = check.getLedgerPath()
-}
-
-func TestSessionIncompleteCheck_GetLedgerPath_EmptyGitRoot(t *testing.T) {
-	check := &SessionIncompleteCheck{gitRoot: ""}
-	// same as above - just verify it doesn't panic
-	_ = check.getLedgerPath()
-}
-
 // --- IncompleteSessionIssue struct ---
 
 func TestIncompleteSessionIssue_Fields(t *testing.T) {
@@ -824,4 +812,14 @@ func TestSessionQuarantineCheck_SaysWhyWhenTheReasonIsKept(t *testing.T) {
 	assert.Equal(t, StatusWarn, result.Status)
 	assert.Contains(t, result.Fix, `why: cwd outside repo: "/repo/.runtime/site/.sites-checkout"`)
 	assert.NotContains(t, result.Fix, "untrusted ownership:", "the internal error prefix is not shown")
+}
+
+// Failure prevented: a session check with no repository looks at a different
+// Ledger than the rest of ox does.
+func TestSessionChecks_WithoutARepositoryUseTheDefaultLedger(t *testing.T) {
+	t.Chdir(t.TempDir())
+	want, err := ledger.DefaultPath()
+	require.NoError(t, err)
+	assert.Equal(t, want, (&SessionAutoStageCheck{}).getLedgerPath())
+	assert.Equal(t, want, (&SessionIncompleteCheck{}).getLedgerPath())
 }

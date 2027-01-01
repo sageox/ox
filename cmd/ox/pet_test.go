@@ -14,6 +14,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 	"github.com/sageox/ox/internal/pet"
 	"github.com/sageox/ox/internal/pet/pettest"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/sageox/ox/internal/version"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -92,7 +93,7 @@ func setupPetEnv(t *testing.T, withClaude bool) petEnv {
 	bin := filepath.Join(root, "bin")
 	require.NoError(t, os.MkdirAll(bin, 0o755))
 	if withClaude {
-		require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte(fakeClaudeScript), 0o755))
+		require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "claude"), []byte(fakeClaudeScript), 0o755))
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+"/usr/bin"+string(os.PathListSeparator)+"/bin")
 	if !withClaude {
@@ -326,7 +327,7 @@ func TestPet_ClaudeFailuresSurface(t *testing.T) {
 	require.NoError(t, err)
 	failing := "#!/bin/sh\necho broken; exit 2\n"
 	bin := filepath.Dir(firstOnPath(t, "claude"))
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte(failing), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "claude"), []byte(failing), 0o755))
 	for _, sub := range []string{"enable", "status", "disable"} {
 		_, _, err := runPet(t, sub)
 		assert.Error(t, err, sub)
@@ -452,7 +453,7 @@ func TestPet_DetectsHosts(t *testing.T) {
 	t.Run("codex on PATH", func(t *testing.T) {
 		setupPetEnv(t, false)
 		bin := filepath.SplitList(os.Getenv("PATH"))[0]
-		require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\n"), 0o755))
+		require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\n"), 0o755))
 		assert.Equal(t, []string{petHostCodex}, detectPetHosts())
 	})
 	t.Run("codex home exists", func(t *testing.T) {

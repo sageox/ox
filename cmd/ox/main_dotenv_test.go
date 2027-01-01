@@ -45,6 +45,7 @@ func TestStartupIgnoresCheckoutDotenv(t *testing.T) {
 			{name: "no inherited token"},
 		} {
 			t.Run(filename+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
 				dir := t.TempDir()
 				configPath := filepath.Join(dir, "checkout-config.yaml")
 				if tc.configContents != "" {

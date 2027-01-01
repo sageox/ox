@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -132,7 +133,7 @@ func TestCloneRepo_CanceledCloneLeavesNothingBehind(t *testing.T) {
 				// exec keeps the real Git PID so it can be paused below,
 				// forcing cancellation's existing SIGKILL fallback.
 				script := "#!/bin/sh\necho $$ > \"$CLONE_TEST_PID\"\nexec \"$CLONE_TEST_GIT\" \"$@\"\n"
-				require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755))
+				require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755))
 				t.Setenv("CLONE_TEST_GIT", realGit)
 				t.Setenv("CLONE_TEST_PID", pidFile)
 				t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -144,7 +145,7 @@ func TestCloneRepo_CanceledCloneLeavesNothingBehind(t *testing.T) {
 				// Keep Git itself as the parent so Run waits for its cleanup;
 				// only its HTTP transport ignores SIGINT.
 				script := "#!/bin/sh\ntrap '' INT\nexec \"$CLONE_TEST_REMOTE_HTTP\" \"$@\"\n"
-				require.NoError(t, os.WriteFile(filepath.Join(bin, "git-remote-http"), []byte(script), 0o755))
+				require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "git-remote-http"), []byte(script), 0o755))
 				t.Setenv("CLONE_TEST_REMOTE_HTTP", filepath.Join(strings.TrimSpace(string(gitExec)), "git-remote-http"))
 				t.Setenv("GIT_EXEC_PATH", bin)
 			}

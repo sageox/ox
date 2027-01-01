@@ -13,6 +13,7 @@ import (
 	"github.com/sageox/ox/internal/cli"
 	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/sageox/ox/internal/skillmanager"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -34,7 +35,7 @@ func TestCursorDescriptorSkillsReconcileWithoutLegacyCapability(t *testing.T) {
 printf '%%s\n' "$1" >> %s
 exec %s "$@"
 `, quoteCursorSkillsShell(callLog), quoteCursorSkillsShell(realAdapter))
-	require.NoError(t, os.WriteFile(wrapper, []byte(script), 0o755))
+	require.NoError(t, fakecli.WriteFile(wrapper, []byte(script), 0o755))
 
 	home := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(home, ".cursor", "projects"), 0o755))
@@ -102,7 +103,7 @@ case "$1" in
     ;;
 esac
 `, quoteCursorSkillsShell(callLog))
-	require.NoError(t, os.WriteFile(binary, []byte(script), 0o755))
+	require.NoError(t, fakecli.WriteFile(binary, []byte(script), 0o755))
 	t.Setenv("OX_ADAPTER_PATH", adapterDir)
 
 	repoRoot := cursorSkillsRepo(t)
@@ -132,7 +133,7 @@ func TestCursorUninstallAllCleansPartialHooks(t *testing.T) {
 				"gemini": ".gemini", "opencode": ".opencode",
 			})
 			wrapper := filepath.Join(os.Getenv("OX_ADAPTER_PATH"), "ox-adapter-cursor")
-			require.NoError(t, os.WriteFile(wrapper, []byte("#!/bin/sh\nexec "+quoteCursorSkillsShell(realAdapter)+" \"$@\"\n"), 0o755))
+			require.NoError(t, fakecli.WriteFile(wrapper, []byte("#!/bin/sh\nexec "+quoteCursorSkillsShell(realAdapter)+" \"$@\"\n"), 0o755))
 			entries := []map[string]any{{"command": "echo keep"}}
 			if kind != "unrelated only" {
 				executable := realAdapter

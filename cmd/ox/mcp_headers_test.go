@@ -16,6 +16,7 @@ import (
 	"github.com/sageox/ox/internal/auth"
 	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/daemon"
+	"github.com/sageox/ox/internal/testguard"
 	"github.com/sageox/ox/internal/theme"
 	"github.com/sageox/ox/internal/useragent"
 	"github.com/stretchr/testify/require"
@@ -149,7 +150,7 @@ func TestMCPHeadersRejectedArgumentsStayLocal(t *testing.T) {
 			t.Setenv("SAGEOX_FRICTION", "true")
 			t.Setenv("CLAUDECODE", "1")
 			t.Setenv("OX_XDG_ENABLE", "1")
-			t.Setenv("XDG_RUNTIME_DIR", "/tmp") // Keep the Unix socket path below the platform limit.
+			t.Setenv("XDG_RUNTIME_DIR", testguard.ShortTempDir(t))
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 			// A friction event from the helper would dial the daemon; nothing may.
 			dials, _ := fakeDaemonDials(t)
@@ -190,7 +191,7 @@ func TestMCPNonHelperInvocationsRecordFriction(t *testing.T) {
 			t.Setenv("DO_NOT_TRACK", "")
 			t.Setenv("SAGEOX_FRICTION", "true")
 			t.Setenv("OX_XDG_ENABLE", "1")
-			t.Setenv("XDG_RUNTIME_DIR", "/tmp") // Keep the Unix socket path below the platform limit.
+			t.Setenv("XDG_RUNTIME_DIR", testguard.ShortTempDir(t))
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 			_, received := fakeDaemonDials(t)
 			previousContext := cliCtx
@@ -214,7 +215,7 @@ func TestMCPHeadersSkipDaemonStartup(t *testing.T) {
 	recoveryEnv(t)
 	t.Setenv("OX_PROJECT_ROOT", "")
 	t.Setenv("OX_XDG_ENABLE", "1")
-	t.Setenv("XDG_RUNTIME_DIR", "/tmp") // Keep the Unix socket path below the platform limit.
+	t.Setenv("XDG_RUNTIME_DIR", testguard.ShortTempDir(t))
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("DO_NOT_TRACK", "")
 	useragent.ResetForTesting()

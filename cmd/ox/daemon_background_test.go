@@ -18,6 +18,7 @@ import (
 	"github.com/sageox/ox/internal/config"
 	"github.com/sageox/ox/internal/daemon"
 	"github.com/sageox/ox/internal/testguard"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/require"
 )
 
@@ -281,7 +282,7 @@ func TestTestDaemonDiscoveryReportsFailure(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			bin := t.TempDir()
-			require.NoError(t, os.WriteFile(filepath.Join(bin, "ps"), []byte(tt.script), 0o755))
+			require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "ps"), []byte(tt.script), 0o755))
 			t.Setenv("PATH", bin)
 			oxBin := tt.oxBin
 			if oxBin == "" {
@@ -307,7 +308,7 @@ func TestDaemonCleanupFailsWhenProcessDiscoveryFails(t *testing.T) {
 		return
 	}
 	bin := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "ps"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "ps"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
 	cmd := exec.Command(os.Args[0], "-test.run=^TestDaemonCleanupFailsWhenProcessDiscoveryFails$")
 	cmd.Env = []string{childEnv + "=1", "PATH=" + bin, "HOME=" + t.TempDir()}
 	out, err := cmd.CombinedOutput()
@@ -323,7 +324,7 @@ func TestTestDaemonDiscoveryBoundsStalledCommand(t *testing.T) {
 		t.Skip("short: exercises a one-second subprocess deadline")
 	}
 	bin := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "ps"), []byte("#!/bin/sh\nexec /bin/sleep 60\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "ps"), []byte("#!/bin/sh\nexec /bin/sleep 60\n"), 0o755))
 	t.Setenv("PATH", bin)
 	prevTimeout := listTestDaemonsTimeout
 	listTestDaemonsTimeout = 150 * time.Millisecond

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -106,7 +107,7 @@ func TestConfigSetUsagePane_ClaudeFailureIsAWarning(t *testing.T) {
 	setupUsagePaneEnv(t, true)
 	t.Setenv(config.EnvUserConfig, filepath.Join(t.TempDir(), "config.yaml"))
 	bin := filepath.Dir(firstOnPath(t, "claude"))
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\necho broken; exit 2\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\necho broken; exit 2\n"), 0o755))
 
 	out, err := runConfigWith(t, runConfigSet, configSetCmd, "session_report_pane", "off")
 	require.NoError(t, err)

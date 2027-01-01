@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -21,7 +22,7 @@ import (
 func fakeCLI(t *testing.T, name, body string) string {
 	t.Helper()
 	script := filepath.Join(t.TempDir(), name)
-	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\n"+body), 0o755))
+	require.NoError(t, fakecli.WriteFile(script, []byte("#!/bin/sh\n"+body), 0o755))
 	return script
 }
 
@@ -172,7 +173,7 @@ printf '%s\n' "$@"
 
 func TestClaudeUsabilityHonorsClaudeConfigDir(t *testing.T) {
 	bin := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o755))
 	config := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(config, ".claude.json"), []byte(`{"oauthAccount":{"emailAddress":"x"}}`), 0o600))
 	t.Setenv("PATH", bin)
@@ -256,7 +257,7 @@ func TestClaudeUsabilityReadsTheHomeLogin(t *testing.T) {
 		t.Skip("windows: the home directory does not come from HOME")
 	}
 	bin := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o755))
 	t.Setenv("PATH", bin)
 	t.Setenv("ANTHROPIC_API_KEY", "")
 	t.Setenv("CLAUDE_CONFIG_DIR", "")

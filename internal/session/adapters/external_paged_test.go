@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 )
 
@@ -22,7 +23,7 @@ func pagingAdapter(t *testing.T, name, cases string) (*ExternalAdapter, string) 
 	calls := filepath.Join(dir, "calls")
 	script := "#!/bin/sh\necho \"$5\" >> '" + calls + "'\ncase \"$5\" in\n" + cases + "\nesac\n"
 	bin := filepath.Join(dir, "ox-adapter-paging")
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+	if err := fakecli.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return NewExternalAdapterWithInfo(bin, &adapterprotocol.InfoResponse{Name: name}), calls

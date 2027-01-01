@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/sageox/ox/pkg/adapterprotocol"
 )
 
@@ -24,7 +25,7 @@ func TestExternalAdapter_TimeoutKillsDescendants(t *testing.T) {
 	dir := t.TempDir()
 	script := filepath.Join(dir, "ox-adapter-descendant")
 	contents := "#!/bin/sh\nsleep 30 &\nchild=$!\nprintf '%s\\n' \"$child\" > \"${0%/*}/child.pid\"\nwait\n"
-	if err := os.WriteFile(script, []byte(contents), 0o755); err != nil {
+	if err := fakecli.WriteFile(script, []byte(contents), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -88,7 +89,7 @@ func TestExternalAdapter_OneShotToleratesSlowPipeDrain(t *testing.T) {
 	dir := t.TempDir()
 	script := filepath.Join(dir, "ox-adapter-slowdrain")
 	contents := "#!/bin/sh\nsleep 0.5 &\nprintf '{\"ok\":true}\\n'\nexit 0\n"
-	if err := os.WriteFile(script, []byte(contents), 0o755); err != nil {
+	if err := fakecli.WriteFile(script, []byte(contents), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -111,7 +112,7 @@ func TestExternalAdapter_ReadHonorsCallerCancellation(t *testing.T) {
 			dir := t.TempDir()
 			script := filepath.Join(dir, "ox-adapter-cancel")
 			contents := "#!/bin/sh\nsleep 30 &\nchild=$!\nprintf '%s %s\\n' \"$$\" \"$child\" > \"${0%/*}/started\"\nprintf '{\"entries\":['\nwait\n"
-			if err := os.WriteFile(script, []byte(contents), 0o755); err != nil {
+			if err := fakecli.WriteFile(script, []byte(contents), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			ea := NewExternalAdapterWithInfo(script, &adapterprotocol.InfoResponse{Name: "cancel"})

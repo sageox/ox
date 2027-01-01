@@ -4,6 +4,10 @@ import (
 	"encoding/json"
 	"testing"
 	"time"
+
+	"github.com/sageox/ox/internal/signing"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // --- artifacts.go ---
@@ -172,9 +176,12 @@ func TestSummaryMarkdownGenerator_FullMetadata(t *testing.T) {
 
 // --- signing.go ---
 
-func TestVerifyRedactionSignature(t *testing.T) {
-	// just exercise the function - it delegates to signing package
+// Failure prevented: a build that carries no signing key reports its redaction
+// rules as verified.
+func TestVerifyRedactionSignature_UnsignedBuild(t *testing.T) {
 	result := VerifyRedactionSignature()
-	// result may vary based on signing state, but should not panic
-	_ = result
+	require.NotNil(t, result)
+	assert.Equal(t, ArtifactName, result.Artifact)
+	assert.Equal(t, signing.StatusNotConfigured, result.Status)
+	assert.False(t, IsRedactionSigned())
 }

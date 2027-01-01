@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sageox/ox/internal/testutil/fakecli"
 )
 
 func TestBuildPrompt_IncludesBothSidesVerbatim(t *testing.T) {
@@ -60,7 +62,7 @@ printf '%s\n' "$@" > "$0.args"
 cat > "$0.stdin"
 printf '%s\n' '{"type":"result","result":"merged\n"}'
 `
-			if err := os.WriteFile(binary, []byte(body), 0o700); err != nil {
+			if err := fakecli.WriteFile(binary, []byte(body), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			prompt := buildPrompt("private-ledger.md", []byte("context: \"private\" $(not-a-command)\n<<<<<<< HEAD\nours-only\n=======\ntheirs-only\n>>>>>>> branch\ntail\n\n"))
@@ -97,7 +99,7 @@ cat > /dev/null
 : > "$0.ready"
 exec sleep 30
 `
-	if err := os.WriteFile(binary, []byte(body), 0o700); err != nil {
+	if err := fakecli.WriteFile(binary, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -466,7 +468,7 @@ cat > /dev/null
 sleep 20 &
 printf '%s\n' '{"type":"result","result":"merged\n"}'
 `
-	if err := os.WriteFile(binary, []byte(body), 0o700); err != nil {
+	if err := fakecli.WriteFile(binary, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -492,7 +494,7 @@ func TestRunClaudeBinary_FailureCarriesStderr(t *testing.T) {
 
 	binary := filepath.Join(t.TempDir(), "llm")
 	body := "#!/bin/sh\ncat > /dev/null\necho 'auth expired' >&2\nexit 3\n"
-	if err := os.WriteFile(binary, []byte(body), 0o700); err != nil {
+	if err := fakecli.WriteFile(binary, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

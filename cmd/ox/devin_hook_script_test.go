@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/require"
 )
 
@@ -76,7 +77,7 @@ esac
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "ox"), []byte(fakeOx), 0o755); err != nil {
+	if err := fakecli.WriteFile(filepath.Join(bin, "ox"), []byte(fakeOx), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return e

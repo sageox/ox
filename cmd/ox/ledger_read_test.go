@@ -26,6 +26,7 @@ import (
 	"github.com/sageox/ox/internal/ledger"
 	"github.com/sageox/ox/internal/lfs"
 	"github.com/sageox/ox/internal/paths"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
@@ -217,7 +218,7 @@ func serveHostedLedger(t *testing.T) *hostedReaderFixture {
 	bin := filepath.Join(root, "bin")
 	require.NoError(t, os.Mkdir(bin, 0700))
 	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"),
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bin, "git"),
 		[]byte("#!/bin/sh\nexec "+quote(gitBin)+" -c "+quote("http.sslCAInfo="+cert)+" \"$@\"\n"), 0700))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 

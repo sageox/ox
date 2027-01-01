@@ -226,6 +226,12 @@ func TestMainView_FitsEveryHeightAndCursor(t *testing.T) {
 
 	for h := 1; h <= 40; h++ {
 		for cursor := range m.displayOrder {
+			// Every row at the cramped heights and a few roomy ones; the list's ends
+			// and middle at the rest. The full grid took 8s under the race detector.
+			last := len(m.displayOrder) - 1
+			if h > 12 && h%10 != 0 && cursor != 0 && cursor != last/2 && cursor != last {
+				continue
+			}
 			m.width, m.height, m.cursor = 80, h, cursor
 			key := m.items[m.displayOrder[cursor]].setting.Key
 

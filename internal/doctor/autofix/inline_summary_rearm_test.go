@@ -14,6 +14,7 @@ import (
 
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/lfs"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -148,7 +149,7 @@ func wedgeLedgerPush(t *testing.T, ledger string) {
 
 	hook := "#!/bin/sh\necho 'remote: GitLab: LFS objects are missing. Ensure LFS is properly set up or try a manual \"git lfs push --all\".' >&2\nexit 1\n"
 	require.NoError(t, os.MkdirAll(filepath.Join(bare, "hooks"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(bare, "hooks", "pre-receive"), []byte(hook), 0o755))
+	require.NoError(t, fakecli.WriteFile(filepath.Join(bare, "hooks", "pre-receive"), []byte(hook), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(ledger, "wedge.txt"), []byte("x"), 0o644))
 	afGit(t, ledger, "add", "wedge.txt")
 	afGit(t, ledger, "commit", "-m", "unpushable")

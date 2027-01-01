@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -412,4 +413,15 @@ func TestPlainOpenPool_Success(t *testing.T) {
 	for _, r := range repos {
 		r.Close()
 	}
+}
+
+// Failure prevented: fewer blobs than workers stalls the pool or loses a blob.
+func TestPrefetch_FewerBlobsThanWorkers(t *testing.T) {
+	prior := runtime.GOMAXPROCS(4)
+	t.Cleanup(func() { runtime.GOMAXPROCS(prior) })
+	dir, expected := initGitRepoWithBlobs(t, 1)
+	repo, err := plainOpenTolerant(dir)
+	require.NoError(t, err)
+	got := prefetchBlobContents(t.Context(), []*git.Repository{repo}, []string{dir}, collectHashes(expected), func(string) {})
+	assert.Len(t, got, len(expected))
 }

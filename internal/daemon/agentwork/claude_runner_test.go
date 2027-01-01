@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -29,7 +30,7 @@ func TestNewClaudeRunner_BinaryNotFound(t *testing.T) {
 func TestClaudeRunner_Available_BinaryExists(t *testing.T) {
 	tmp := t.TempDir()
 	fakeBin := filepath.Join(tmp, "claude")
-	require.NoError(t, os.WriteFile(fakeBin, []byte("#!/bin/sh\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(fakeBin, []byte("#!/bin/sh\n"), 0o755))
 
 	r := &ClaudeRunner{
 		binaryPath: fakeBin,
@@ -41,7 +42,7 @@ func TestClaudeRunner_Available_BinaryExists(t *testing.T) {
 func TestClaudeRunner_Available_BinaryRemoved(t *testing.T) {
 	tmp := t.TempDir()
 	fakeBin := filepath.Join(tmp, "claude")
-	require.NoError(t, os.WriteFile(fakeBin, []byte("#!/bin/sh\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(fakeBin, []byte("#!/bin/sh\n"), 0o755))
 
 	r := &ClaudeRunner{
 		binaryPath: fakeBin,
@@ -138,7 +139,7 @@ func TestClaudeRunner_Run_Timeout(t *testing.T) {
 	script := filepath.Join(tmp, "claude")
 	// use exec to replace shell process with sleep so killing the process
 	// closes pipes immediately (no orphaned children keeping pipes open)
-	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\nexec sleep 60\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(script, []byte("#!/bin/sh\nexec sleep 60\n"), 0o755))
 
 	r := &ClaudeRunner{
 		binaryPath: script,
@@ -164,7 +165,7 @@ func TestClaudeRunner_Run_TimeoutBoundsInheritedOutputPipes(t *testing.T) {
 	// The background child inherits stdout/stderr and outlives the shell when
 	// CommandContext kills it. A runner that waits for EOF before Wait will
 	// block for the full child sleep despite the 100ms timeout.
-	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\nsleep 2 &\nwait\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(script, []byte("#!/bin/sh\nsleep 2 &\nwait\n"), 0o755))
 	r := &ClaudeRunner{binaryPath: script, logger: slog.Default()}
 
 	start := time.Now()
@@ -188,7 +189,7 @@ func TestProcessCancellationKillsDescendants(t *testing.T) {
 	script := filepath.Join(tmp, "tree")
 	childPIDFile := filepath.Join(tmp, "child.pid")
 	body := "#!/bin/sh\nsleep 60 &\necho $! > " + childPIDFile + "\nwait\n"
-	require.NoError(t, os.WriteFile(script, []byte(body), 0o755))
+	require.NoError(t, fakecli.WriteFile(script, []byte(body), 0o755))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, script)
@@ -252,7 +253,7 @@ func TestTailBufferWithZeroLimitStillDrains(t *testing.T) {
 
 func TestClaudeRunner_Run_DrainsStderr(t *testing.T) {
 	script := filepath.Join(t.TempDir(), "claude")
-	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\nprintf '%s\\n' 'diagnostic' >&2\nprintf '%s\\n' '{\"type\":\"result\",\"result\":\"ok\"}'\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(script, []byte("#!/bin/sh\nprintf '%s\\n' 'diagnostic' >&2\nprintf '%s\\n' '{\"type\":\"result\",\"result\":\"ok\"}'\n"), 0o755))
 	r := &ClaudeRunner{binaryPath: script, logger: slog.Default()}
 
 	result, err := r.Run(context.Background(), RunRequest{Prompt: "test", TimeoutOverride: 30 * time.Second})
@@ -264,7 +265,7 @@ func TestClaudeRunner_Run_DrainsStderr(t *testing.T) {
 
 func TestClaudeRunner_Run_MissingResultIsError(t *testing.T) {
 	script := filepath.Join(t.TempDir(), "claude")
-	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\nprintf '%s\\n' '{\"type\":\"assistant\"}'\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(script, []byte("#!/bin/sh\nprintf '%s\\n' '{\"type\":\"assistant\"}'\n"), 0o755))
 	r := &ClaudeRunner{binaryPath: script, logger: slog.Default()}
 
 	// The full race+coverage suite runs eight packages concurrently and can
@@ -304,7 +305,7 @@ func TestClaudeRunner_Run_NonZeroExitKeepsCLIErrorText(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			script := filepath.Join(t.TempDir(), "claude")
-			require.NoError(t, os.WriteFile(script, []byte(tt.script), 0o755))
+			require.NoError(t, fakecli.WriteFile(script, []byte(tt.script), 0o755))
 			r := &ClaudeRunner{binaryPath: script, logger: slog.Default()}
 
 			result, err := r.Run(context.Background(), RunRequest{Prompt: "test", TimeoutOverride: 30 * time.Second})
@@ -352,7 +353,7 @@ func TestRunnerFailureLog_KeepsTheErrorAndBoundsTheEcho(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			binary := filepath.Join(t.TempDir(), tc.name)
-			require.NoError(t, os.WriteFile(binary, []byte(script), 0o755))
+			require.NoError(t, fakecli.WriteFile(binary, []byte(script), 0o755))
 			var log bytes.Buffer
 
 			result, err := tc.runner(binary, slog.New(slog.NewTextHandler(&log, nil))).Run(context.Background(), RunRequest{Prompt: "p", TimeoutOverride: 10 * time.Second})
@@ -367,7 +368,7 @@ func TestRunnerFailureLog_KeepsTheErrorAndBoundsTheEcho(t *testing.T) {
 
 func TestClaudeRunner_Run_ExitCode(t *testing.T) {
 	script := filepath.Join(t.TempDir(), "claude")
-	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\nprintf '%s\\n' '{\"type\":\"result\",\"result\":\"partial\"}'\nexit 7\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(script, []byte("#!/bin/sh\nprintf '%s\\n' '{\"type\":\"result\",\"result\":\"partial\"}'\nexit 7\n"), 0o755))
 	r := &ClaudeRunner{binaryPath: script, logger: slog.Default()}
 
 	result, err := r.Run(context.Background(), RunRequest{
@@ -397,7 +398,7 @@ func TestClaudeRunner_Run_ModelFlag(t *testing.T) {
 for a in "$@"; do printf '%s\n' "$a" >> "` + argsFile + `"; done
 printf '%s\n' '{"type":"result","result":"ok","usage":{"input_tokens":1,"output_tokens":1}}'
 `
-	require.NoError(t, os.WriteFile(script, []byte(body), 0o755))
+	require.NoError(t, fakecli.WriteFile(script, []byte(body), 0o755))
 
 	r := &ClaudeRunner{binaryPath: script, logger: slog.Default()}
 
@@ -463,7 +464,7 @@ for a in "$@"; do printf '%s\n' "$a" >> "` + argsFile + `"; done
 cat > "` + stdinFile + `"
 printf '%s\n' '{"type":"result","result":"ok","usage":{"input_tokens":1,"output_tokens":1}}'
 `
-	require.NoError(t, os.WriteFile(script, []byte(body), 0o755))
+	require.NoError(t, fakecli.WriteFile(script, []byte(body), 0o755))
 
 	r := &ClaudeRunner{binaryPath: script, logger: slog.Default()}
 
@@ -487,7 +488,7 @@ printf '%s\n' '{"type":"result","result":"ok","usage":{"input_tokens":1,"output_
 func TestClaudeRunner_Run_ContextCancellation(t *testing.T) {
 	tmp := t.TempDir()
 	script := filepath.Join(tmp, "claude")
-	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\nexec sleep 60\n"), 0o755))
+	require.NoError(t, fakecli.WriteFile(script, []byte("#!/bin/sh\nexec sleep 60\n"), 0o755))
 
 	r := &ClaudeRunner{
 		binaryPath: script,

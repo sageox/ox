@@ -22,6 +22,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sageox/ox/internal/testutil/gobuild"
 )
 
 // allowedBaseEnv is the allowlist of environment variables inherited from
@@ -253,12 +255,8 @@ func BuildOxBinary(t *testing.T, projectRoot string) string {
 	binDir := t.TempDir()
 	binPath := fmt.Sprintf("%s/ox", binDir)
 
-	cmd := exec.Command("go", "build", "-o", binPath, "./cmd/ox")
-	cmd.Dir = projectRoot
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0") // safe: go-build only, no credentials
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("failed to build ox binary: %s", string(out))
+	if err := gobuild.Build(binPath, "cmd/ox"); err != nil {
+		t.Fatal(err)
 	}
 
 	return binPath

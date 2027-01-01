@@ -27,8 +27,7 @@ env:
   FULL_TIER: ${{ github.event_name == 'push' || startsWith(github.head_ref, 'trunk-merge/') }}
 
 jobs:
-  # Two tiers, each cut into slots (`make test-split-slots`, `make
-  # test-fast-split-slots`):
+  # Two tiers, each cut into the same equal slots (`make test-slots`):
   #
   #   fast  every push to a PR: lint plus the fast unit tier (-short), one
   #         runner per slot, no coverage. The goal is a verdict in under two
@@ -60,14 +59,12 @@ jobs:
           persist-credentials: false
 
       # The unit matrix is written out below so its runners start without
-      # waiting for this job. This keeps it equal to the Makefile layouts
+      # waiting for this job. This keeps it equal to the Makefile's TEST_SLOTS
       # (`coverage-merge-unit` also refuses a missing full-tier slot).
-      - name: Unit matrix matches the Makefile layouts
+      - name: Unit matrix matches the Makefile
         run: |
-          for target in test-split-slots test-fast-split-slots; do
-            slots=$(make -s "$target")
-            grep -qF "'$slots'" .github/workflows/ci.yml || { echo "::error::ci.yml unit matrix is missing $target: $slots"; exit 1; }
-          done
+          slots=$(make -s test-slots)
+          grep -qF "slot: $slots" .github/workflows/ci.yml || { echo "::error::ci.yml unit matrix is not $slots"; exit 1; }
 
       # CI tooling's own tests: off the fast path, before merge.
       - name: Test harness contracts
@@ -75,15 +72,13 @@ jobs:
         run: make coverage-ratchet-test
 
   unit:
-    # 8 vCPU: go test -race -p 8 -parallel 32 per slot; ox-4 is the PR long pole (~1300s on 4 vCPU)
+    # 8 vCPU: scripts/test_pool.py keeps every core of every slot busy to the end
     runs-on: blacksmith-8vcpu-ubuntu-2404
     strategy:
       fail-fast: false
       matrix:
-        # Full tier (merge queue) first, fast tier second: `make -s
-        # test-split-slots` and `make -s test-fast-split-slots`, checked by
-        # the plan job. strategy cannot read env, hence the repeated test.
-        slot: ${{ fromJSON((github.event_name == 'push' || startsWith(github.head_ref, 'trunk-merge/')) && '["rest", "heavy", "ox-1", "ox-2", "ox-3", "ox-4", "daemon-1", "daemon-2"]' || '["rest", "heavy", "ox-1", "ox-2", "ox-3", "ox-4", "ox-5", "daemon-1", "daemon-2"]') }}
+        # `make -s test-slots`, checked by the plan job.
+        slot: ["1", "2", "3", "4", "5", "6", "7", "8"]
     name: unit (${{ matrix.slot }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -132,11 +127,11 @@ jobs:
         env:
           TIER: ${{ env.FULL_TIER == 'true' && 'full' || 'fast' }}
         run: |
-          target=test-fast-split-slot
-          if [ "$TIER" = full ]; then target=test-split-slot; fi
+          target=test-fast-slot
+          if [ "$TIER" = full ]; then target=test-slot; fi
           TEST_JUNIT=test-results.xml \
           TEST_TIMINGS=test-timings.json \
-          make "$target" TEST_SPLIT_ONLY=${{ matrix.slot }}
+          make "$target" TEST_SLOT=${{ matrix.slot }}
 
       - name: Require requested test artifacts
         run: |
