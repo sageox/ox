@@ -88,13 +88,13 @@ func TestCleanScanMemoIsBoundedAndHoldsNoContent(t *testing.T) {
 	}
 	m := &scanMemo{seen: map[[32]byte]struct{}{}}
 	for i := range cleanScanLimit {
-		m.add(bundled.cleanKey(strconv.Itoa(i)))
+		m.add(bundled().cleanKey(strconv.Itoa(i)))
 	}
-	first := bundled.cleanKey("0")
+	first := bundled().cleanKey("0")
 	if len(m.seen) != cleanScanLimit || !m.has(first) {
 		t.Fatalf("memo holds %d of %d entries", len(m.seen), cleanScanLimit)
 	}
-	next := bundled.cleanKey("one more")
+	next := bundled().cleanKey("one more")
 	m.add(next)
 	if len(m.seen) != 1 || !m.has(next) || m.has(first) {
 		t.Fatalf("memo did not start over at its cap: %d entries", len(m.seen))

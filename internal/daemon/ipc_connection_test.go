@@ -143,12 +143,8 @@ func TestIsHealthy_DaemonHealthy(t *testing.T) {
 		errChan <- server.Start(ctx)
 	}()
 
-	// Wait for server to be ready
-	time.Sleep(100 * time.Millisecond)
-
-	// IsHealthy should succeed
-	err := IsHealthy()
-	assert.NoError(t, err)
+	// each check allows the server only 100 ms, which a loaded machine can exceed while it starts
+	require.Eventually(t, func() bool { return IsHealthy() == nil }, 10*time.Second, 10*time.Millisecond, "a running server must be healthy")
 
 	cancel()
 	<-errChan

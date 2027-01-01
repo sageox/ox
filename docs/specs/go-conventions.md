@@ -147,6 +147,7 @@ pkg/
 make test             # Fast tests — coding feedback loop (<30s)
 make test-preflight   # Pre-PR gate: lint + full + slow (~3-5min)
 make test-all         # All unit tests without build tags
+make test-all-quick   # The same tests and coverage without race detection, about a minute on 18 cores
 make test-slow        # Real ox binary tests (build tag: slow)
 make test-acceptance  # Deterministic current-source compiled-binary journeys
 make test-digital-twin # Hermetic auth, ledger, and KB twins

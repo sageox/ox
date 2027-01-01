@@ -2,9 +2,12 @@ package secretguard
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
+	"sync/atomic"
 	"time"
 )
 
@@ -20,7 +23,31 @@ func LatestRules(ctx context.Context) (*RuleSet, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewRules(data)
+	return compile(data)
+}
+
+// lastCompiled is the newest catalog compiled from a download.
+var lastCompiled atomic.Pointer[RuleSet]
+
+// compile is NewRules for a downloaded catalog, without compiling bytes this
+// process already has compiled: upstream changes rarely, and one publication
+// both validates a download and scans with it. Only the same bytes reuse a
+// rule set, and a catalog that is refused is never kept.
+func compile(data []byte) (*RuleSet, error) {
+	sum := sha256.Sum256(data)
+	hash := hex.EncodeToString(sum[:])
+	if b := bundled(); b.hash == hash {
+		return b, nil
+	}
+	if last := lastCompiled.Load(); last != nil && last.hash == hash {
+		return last, nil
+	}
+	s, err := NewRules(data)
+	if err != nil {
+		return nil, err
+	}
+	lastCompiled.Store(s)
+	return s, nil
 }
 
 // LatestCatalog returns the complete validated upstream catalog for reproducible
@@ -40,7 +67,7 @@ func fetchLatestRules(ctx context.Context, client *http.Client, url string) (*Ru
 	if err != nil {
 		return nil, err
 	}
-	return NewRules(data)
+	return compile(data)
 }
 
 func fetchLatestCatalog(ctx context.Context, client *http.Client, url string) ([]byte, error) {
@@ -64,7 +91,7 @@ func fetchLatestCatalog(ctx context.Context, client *http.Client, url string) ([
 	if err != nil || len(data) > maxCatalogBytes {
 		return nil, errors.New("secret guard: current rules unreadable; publication pending")
 	}
-	_, err = NewRules(data)
+	_, err = compile(data)
 	if err != nil {
 		return nil, errors.New("secret guard: current rules unsupported; publication pending")
 	}
