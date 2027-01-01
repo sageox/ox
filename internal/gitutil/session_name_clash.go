@@ -321,11 +321,11 @@ func finishSeparatedSessions(ctx context.Context, repoPath, local, onto string) 
 }
 
 // changedByLaterCommits lists the session files changed by commits made after
-// the rebase of local onto onto. A replayed commit is told apart by the author,
-// author date and subject it keeps from its original, never by comparing dates:
-// the clock may have been set back.
+// the rebase of local onto onto. A replayed commit is told apart by the author
+// and author date it keeps from its original: a hook may rewrite its message,
+// and which date is later says nothing once the clock has been set back.
 func changedByLaterCommits(ctx context.Context, repoPath, local, onto string) (map[string]bool, error) {
-	const identity = "%ae %at %s"
+	const identity = "%ae %at"
 	originals, err := cleanGitOutput(ctx, repoPath, "log", "--format="+identity, onto+".."+local)
 	if err != nil {
 		return nil, err
