@@ -507,9 +507,13 @@ func cleanGitOutput(ctx context.Context, repoPath string, args ...string) ([]byt
 // runPlumbing is cleanGitOutput with optional stdin and extra environment, for
 // commands such as update-index --index-info against an alternate index.
 // Signing is disabled explicitly: commit-tree honors commit.gpgsign and an
-// unattended daemon can never satisfy a passphrase prompt.
+// unattended daemon can never satisfy a passphrase prompt. The filter.lfs.*
+// overrides are RunGit's: checkout-index smudges too, and the .lfsconfig it
+// would obey is written by anyone who can push.
 func runPlumbing(ctx context.Context, repoPath string, stdin []byte, extraEnv []string, args ...string) ([]byte, error) {
-	full := []string{"-C", repoPath, "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "log.showSignature=false"}
+	full := []string{"-C", repoPath, "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "log.showSignature=false",
+		"-c", "filter.lfs.smudge=cat", "-c", "filter.lfs.clean=cat",
+		"-c", "filter.lfs.process=", "-c", "filter.lfs.required=false"}
 	full = append(full, args...)
 	cmd := commandContext(ctx, "git", full...)
 	cmd.Dir = repoPath

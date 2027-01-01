@@ -250,3 +250,23 @@ func TestFinishPendingSeparation_KeepsALaterRemoval(t *testing.T) {
 	assert.NotContains(t, files, dir+"/session.md", "the other session's folder is still corrected")
 	assert.NotContains(t, files, mine, "the removed session stays removed")
 }
+
+// Failure prevented: putting a moved session's files back ran the machine's Git
+// LFS filter, which fetches from whatever server a pushed .lfsconfig names.
+func TestRunPlumbing_NeverRunsTheLFSFilter(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+	gitInRepo(t, repo, "init", "-q")
+	writeGitutilFixture(t, repo, ".gitattributes", "*.bin filter=lfs\n")
+	writeGitutilFixture(t, repo, "a.bin", "pointer")
+	gitInRepo(t, repo, "add", "-A")
+	gitInRepo(t, repo, "config", "filter.lfs.smudge", "echo SMUDGED")
+	require.NoError(t, os.Remove(filepath.Join(repo, "a.bin")))
+
+	_, err := runPlumbing(context.Background(), repo, []byte("a.bin\x00"), nil, "checkout-index", "-z", "--stdin")
+
+	require.NoError(t, err)
+	data, err := os.ReadFile(filepath.Join(repo, "a.bin"))
+	require.NoError(t, err)
+	assert.Equal(t, "pointer", string(data))
+}

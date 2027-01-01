@@ -356,7 +356,10 @@ func TestOwnRecoveredUpload_CarriesTraceBoundariesBeforeTheMarker(t *testing.T) 
 	dir := t.TempDir()
 	rawPath := filepath.Join(dir, ledgerFileRaw)
 	require.NoError(t, os.WriteFile(rawPath, []byte(`{"type":"header","metadata":{"agent_id":"OxRcvr"}}`+"\n"+`{"type":"user","content":"hi"}`+"\n"), 0o600))
-	trace := &model.Capture{}
+	trace := &model.Capture{Boundaries: []model.Boundary{{
+		Action: "start", At: time.Date(2026, 9, 1, 3, 0, 0, 0, time.UTC),
+		Offsets: map[string]model.Offsets{"native-1": {Spans: 42}},
+	}}}
 
 	require.NoError(t, ownRecoveredUpload(rawPath, collisionRecoveredID, &session.RecordingState{Trace: trace}))
 
