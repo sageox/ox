@@ -588,6 +588,15 @@ func (h *SessionFinalizeHandler) detectInDir(sessionsDir, ledgerPath string, rep
 		}
 
 		sessionDir := filepath.Join(sessionsDir, name)
+		if repair && sessionsDir != filepath.Join(ledgerPath, "sessions") {
+			moved, moveErr := session.LeaveTakenName(sessionDir, ledgerPath)
+			if moveErr != nil {
+				h.logger.Warn("could not rename a session whose name is taken", "session", name, "error", moveErr)
+			} else if moved != sessionDir {
+				h.logger.Info("session name was taken by another session", "session", name, "renamed_to", filepath.Base(moved))
+				sessionDir, name = moved, filepath.Base(moved)
+			}
+		}
 		rawPath := filepath.Join(sessionDir, artifactRaw)
 
 		// Liveness probe FIRST, because the draft guard below depends on its

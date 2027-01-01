@@ -1,0 +1,109 @@
+package session
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/sageox/ox/internal/lfs"
+	"github.com/sageox/ox/internal/sessionid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// Failure prevented: an agent that stops and starts again within a minute
+// recorded into the first session's folder, over a transcript that may not be
+// uploaded yet.
+func TestStartRecording_RestartWithinTheMinuteGetsItsOwnFolder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		project := setupRecordingTest(t, t.TempDir())
+		opts := StartRecordingOptions{AgentID: "OxAgain", AdapterName: "claude-code", Username: "testuser"}
+		first, err := StartRecording(project, opts)
+		require.NoError(t, err)
+		raw := filepath.Join(first.SessionPath, rawFilename)
+		require.NoError(t, os.WriteFile(raw, []byte("first\n"), 0o600))
+		require.NoError(t, ClearRecordingStateForAgent(project, opts.AgentID))
+
+		second, err := StartRecording(project, opts)
+		require.NoError(t, err)
+
+		assert.NotEqual(t, first.SessionPath, second.SessionPath)
+		assert.Equal(t, sessionid.UniqueFolderName(GetSessionName(first.SessionPath), second.SessionID), GetSessionName(second.SessionPath),
+			"start and recovery must agree on the name")
+		got, err := os.ReadFile(raw)
+		require.NoError(t, err)
+		assert.Equal(t, "first\n", string(got))
+	})
+}
+
+func TestNameTaken_SeesTheLedgerTheCacheBelongsTo(t *testing.T) {
+	t.Parallel()
+	ledger := t.TempDir()
+	const name = "2026-09-01T03-00-testuser-OxAgain"
+	path := filepath.Join(ledger, ".sageox", "cache", "sessions", name)
+	assert.False(t, nameTaken(path))
+	published := filepath.Join(ledger, "sessions", name)
+	require.NoError(t, os.MkdirAll(published, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(published, "meta.json"), []byte("{}"), 0o644))
+	assert.True(t, nameTaken(path), "uploaded and pruned from the cache, but the page has the name")
+}
+
+func TestLeaveTakenName(t *testing.T) {
+	t.Parallel()
+	const name = "2026-09-01T03-00-testuser-OxAgain"
+	const mine, theirs = "ses_019d0000-0000-7000-8000-000000000007", "ses_019d0000-0000-7000-8000-0000000000ff"
+	for _, tc := range []struct {
+		name      string
+		published string
+		owed      bool
+		arrange   func(t *testing.T, cache string)
+		moves     bool
+		fails     bool
+	}{
+		{name: "owed, and another session has the name", published: theirs, owed: true, moves: true},
+		{name: "its own page", published: mine, owed: true},
+		{name: "already uploaded: its page may carry another ID", published: theirs},
+		{name: "held by the user", published: theirs, owed: true, arrange: func(t *testing.T, cache string) {
+			require.NoError(t, WriteHoldMarker(cache, HoldManualPublishing, "session_stop"))
+		}},
+		{name: "still recording", published: theirs, owed: true, arrange: func(t *testing.T, cache string) {
+			require.NoError(t, os.WriteFile(recordingStatePath(cache), []byte("{}"), 0o600))
+		}},
+		{name: "the new name exists too", published: theirs, owed: true, fails: true, arrange: func(t *testing.T, cache string) {
+			require.NoError(t, os.Mkdir(filepath.Join(filepath.Dir(cache), sessionid.UniqueFolderName(name, mine)), 0o755))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ledger := t.TempDir()
+			cache := filepath.Join(ledger, ".sageox", "cache", "sessions", name)
+			require.NoError(t, os.MkdirAll(cache, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(cache, rawFilename), []byte("mine\n"), 0o600))
+			if tc.owed {
+				require.NoError(t, WriteUploadRetryPending(cache, mine))
+			}
+			meta := lfs.NewSessionMeta(name, "testuser", "OxAgain", "claude-code", time.Unix(0, 0)).SessionID(tc.published).Build()
+			published := filepath.Join(ledger, "sessions", name)
+			require.NoError(t, os.MkdirAll(published, 0o755))
+			require.NoError(t, lfs.WriteSessionMetaOnly(published, meta))
+			if tc.arrange != nil {
+				tc.arrange(t, cache)
+			}
+
+			got, err := LeaveTakenName(cache, ledger)
+
+			assert.Equal(t, tc.fails, err != nil, "%v", err)
+			want := cache
+			if tc.moves {
+				want = filepath.Join(filepath.Dir(cache), sessionid.UniqueFolderName(name, mine))
+				assert.Equal(t, mine, PendingUploadID(got), "the upload stays owed under the new name")
+			}
+			assert.Equal(t, want, got)
+			raw, err := os.ReadFile(filepath.Join(got, rawFilename))
+			require.NoError(t, err)
+			assert.Equal(t, "mine\n", string(raw))
+		})
+	}
+}

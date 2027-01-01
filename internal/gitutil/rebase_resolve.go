@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -231,6 +233,16 @@ func resolveOneRebaseStep(ctx context.Context, repoPath string, safePrefixes, de
 
 	// group entries by path to understand conflict type
 	fileStages := groupByPath(entries)
+	separated, err := separateSameNamedSessions(ctx, repoPath, fileStages)
+	if err != nil {
+		return false, err
+	}
+	inSeparated := func(path string) bool {
+		parts := strings.SplitN(path, "/", 3)
+		return len(parts) == 3 && separated[parts[0]+"/"+parts[1]]
+	}
+	unsafe = slices.DeleteFunc(unsafe, inSeparated)
+	maps.DeleteFunc(fileStages, func(path string, _ map[int]bool) bool { return inSeparated(path) })
 	if len(unsafe) > 0 {
 		if err := stoppedCommitOldEnough(ctx, repoPath, *settle); err != nil {
 			return false, err

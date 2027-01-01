@@ -1829,6 +1829,10 @@ func uploadSessionToLedgerWithEffects(projectRoot string, result *agentSessionRe
 		publicationID = recordingID
 	}
 	if err := session.CheckFinalizedLedgerSessionDestination(sessionDir, sessionName, publicationID); err != nil {
+		if session.PublishedUnderAnotherID(sessionDir, publicationID) {
+			// still owed: the retry gives the recording a name of its own first
+			err = errors.Join(err, session.WriteUploadRetryPending(sourceCacheDir, publicationID))
+		}
 		return err
 	}
 
@@ -2000,6 +2004,9 @@ func uploadSessionToLedgerWithEffects(projectRoot string, result *agentSessionRe
 		// set marker - session saved locally but not synced to remote
 		_ = doctor.SetNeedsDoctorAgent(projectRoot)
 		return fmt.Errorf("commit and push: %w", err)
+	}
+	if err := nameTakenDuringPush(sessionDir, sessionID); err != nil {
+		return err
 	}
 	if recoveryCacheDir != "" {
 		if err := os.RemoveAll(recoveryCacheDir); err != nil {

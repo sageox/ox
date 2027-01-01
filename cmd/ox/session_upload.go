@@ -460,6 +460,17 @@ func commitUploadedSession(sessionDir, cacheDir string, withSummary bool, meta *
 	}
 }
 
+// nameTakenDuringPush reports that a teammate's clone had already published a
+// different session under this name. The push then moved this one to a folder
+// named with its ID. The upload stays owed so the retry renames the recording
+// too; until then a summary written for it would land on the other session.
+func nameTakenDuringPush(sessionDir, sessionID string) error {
+	if !session.PublishedUnderAnotherID(sessionDir, sessionID) {
+		return nil
+	}
+	return fmt.Errorf("session name %s belongs to another session; this one was published under its own ID and the next retry finishes it", filepath.Base(sessionDir))
+}
+
 func rewriteUploadedSession(sessionDir, cacheDir string, meta *lfs.SessionMeta) error {
 	if err := os.MkdirAll(sessionDir, 0o755); err != nil {
 		return err
