@@ -42,7 +42,11 @@ func TestResolveRebase_KeepsBothSessionsOfOneName(t *testing.T) {
 	require.NoError(t, os.Remove(filepath.Join(repo, "sessions", name, "stub.md")))
 	commit("my summary", map[string]string{"meta.json": myMeta("second, summarized")})
 	commit("my page", map[string]string{"session.md": "my page\n"}) // no conflict: theirs has none
-	_, err := RunGit(context.Background(), repo, "rebase", "up")
+	// an edit git puts back when the rebase ends, just before the last correction
+	writeGitutilFixture(t, repo, "sessions/"+name+"/session.md", "my unsaved page\n")
+	writeGitutilFixture(t, repo, "sessions/"+name+"/staged.md", "staged\n")
+	gitInRepo(t, repo, "add", "sessions/"+name+"/staged.md")
+	_, err := RunGit(context.Background(), repo, "rebase", "--autostash", "up")
 	require.Error(t, err)
 	unique := sessionid.UniqueFolderName(name, mine)
 	writeGitutilFixture(t, repo, "sessions/"+unique+"/raw.jsonl", "never committed\n")
@@ -59,6 +63,14 @@ func TestResolveRebase_KeepsBothSessionsOfOneName(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(repo, "sessions", name, "summary.json"), "my file must not join their session")
 	assert.NoFileExists(t, filepath.Join(repo, "sessions", name, "session.md"), "a later commit must not land in their session")
 	assert.Equal(t, "my page\n", read(unique, "session.md"))
+	for file, want := range map[string]string{"session.md": "my unsaved page\n", "staged.md": "staged\n"} {
+		kept, err := filepath.Glob(filepath.Join(repo, SetAsideDir, "*", "sessions", name, file))
+		require.NoError(t, err)
+		require.Len(t, kept, 1, "the edit is kept")
+		got, err := os.ReadFile(kept[0])
+		require.NoError(t, err)
+		assert.Equal(t, want, string(got))
+	}
 	assert.NoFileExists(t, filepath.Join(repo, "sessions", unique, "stub.md"), "a later deletion follows the moved session")
 	kept, err := filepath.Glob(filepath.Join(repo, SetAsideDir, "*", "sessions", unique, "raw.jsonl"))
 	require.NoError(t, err)

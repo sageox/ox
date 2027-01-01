@@ -188,6 +188,7 @@ func finishSeparatedSessions(ctx context.Context, repoPath, local, onto string) 
 		both[path] = isSessionMetaPath(path)
 	}
 	var index strings.Builder
+	var dirs []string
 	for _, path := range mine {
 		if !both[path] {
 			continue
@@ -207,11 +208,12 @@ func finishSeparatedSessions(ctx context.Context, repoPath, local, onto string) 
 		if err := indexSeparated(ctx, repoPath, &index, local, onto, dir, "sessions/"+unique); err != nil {
 			return fmt.Errorf("finish separating sessions named %s: %w", dir, err)
 		}
+		dirs = append(dirs, dir, "sessions/"+unique)
 	}
 	if index.Len() == 0 {
 		return nil
 	}
-	return commitIndexEdits(ctx, repoPath, index.String(), "separate sessions that had one folder name")
+	return commitIndexEdits(ctx, repoPath, index.String(), dirs, "separate sessions that had one folder name")
 }
 
 // indexSeparated writes the update-index records that give from upstream's files
@@ -258,13 +260,15 @@ func indexSeparated(ctx context.Context, repoPath string, index *strings.Builder
 }
 
 // commitIndexEdits commits HEAD plus the given update-index records, if they
-// change anything. The fast-forward refuses to write over uncommitted edits.
-func commitIndexEdits(ctx context.Context, repoPath, records, message string) error {
+// change anything. Uncommitted edits in dirs, such as ones the rebase's
+// autostash just put back, are set aside: they would block the update, and a
+// later push, with nothing left to rebase, would publish HEAD uncorrected.
+func commitIndexEdits(ctx context.Context, repoPath, records string, dirs []string, message string) error {
 	tmp, err := os.MkdirTemp("", "ox-index-")
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
+	defer func() { _ = os.RemoveAll(tmp) }()
 	env := []string{"GIT_INDEX_FILE=" + filepath.Join(tmp, "index")}
 	if _, err := runPlumbing(ctx, repoPath, nil, env, "read-tree", "HEAD"); err != nil {
 		return err
@@ -282,6 +286,15 @@ func commitIndexEdits(ctx context.Context, repoPath, records, message string) er
 	}
 	if out, err = cleanGitOutput(ctx, repoPath, "commit-tree", tree, "-p", "HEAD", "-m", message); err != nil {
 		return err
+	}
+	// unstage first, so that the files show up as modified or untracked
+	if _, err := RunGit(ctx, repoPath, append([]string{"reset", "-q", "HEAD", "--"}, dirs...)...); err != nil {
+		return err
+	}
+	for _, dir := range dirs {
+		if err := setAsideUncommitted(ctx, repoPath, dir); err != nil {
+			return err
+		}
 	}
 	_, err = RunGit(ctx, repoPath, "merge", "--ff-only", "-q", strings.TrimSpace(string(out)))
 	return err
