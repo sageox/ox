@@ -20,11 +20,11 @@ func TestCompleteUpstreamCatalog(t *testing.T) {
 	if err := toml.Unmarshal(bundledCatalog, &c); err != nil {
 		t.Fatal(err)
 	}
-	if bundled.RuleCount() != len(c.Rules) || len(c.Rules) == 0 {
+	if bundled().RuleCount() != len(c.Rules) || len(c.Rules) == 0 {
 		t.Fatal("upstream rule missing")
 	}
 	seen := map[string]bool{}
-	for _, r := range bundled.rules {
+	for _, r := range bundled().rules {
 		seen[r.id] = true
 	}
 	for _, id := range []string{"generic-api-key", "pkcs12-file", "aws-access-token", "gcp-api-key", "openai-api-key", "airtable-personnal-access-token"} {
@@ -597,8 +597,8 @@ func TestValidateGzipContent(t *testing.T) {
 		name, secret string
 		rules        *RuleSet
 	}{
-		{"bundled", "AKIA" + "QWERTYUIOPASDFGH", bundled},
-		{"current-only", "future_qzxwvjkp", current.Delta(bundled)},
+		{"bundled", "AKIA" + "QWERTYUIOPASDFGH", bundled()},
+		{"current-only", "future_qzxwvjkp", current.Delta(bundled())},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Repetition forces compression rather than a stored DEFLATE block

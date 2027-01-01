@@ -136,6 +136,6 @@ func localGitCommand(ctx context.Context, repoPath string, args ...string) *exec
 	// git subprocess this codebase spawns, closes that whole class instead
 	// of patching each match site individually. Does not affect git's
 	// handling of file content or paths, which are UTF-8 regardless.
-	cmd.Env = append(oxIdentityEnv(ctx, repoPath, os.Environ()), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "LANG=C")
+	cmd.Env = append(gitCommandEnv(ctx, repoPath, args), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "LANG=C")
 	return cmd
 }

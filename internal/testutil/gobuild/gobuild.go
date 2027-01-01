@@ -68,7 +68,9 @@ func Build(dst, pkg string, flags ...string) error {
 }
 
 func compile(dst, pkg string, flags []string) error {
-	args := append([]string{"build", "-o", dst}, flags...)
+	// Releases carry no debug info, and writing it doubles the time to link ox.
+	// Before flags, so a caller's own -ldflags wins.
+	args := append([]string{"build", "-ldflags=-w", "-o", dst}, flags...)
 	cmd := exec.Command("go", append(args, module+pkg)...) //nolint:gosec // test helper, packages of this module
 	cmd.Dir = moduleRoot()
 	cmd.Env = append(Env(), "CGO_ENABLED=0")

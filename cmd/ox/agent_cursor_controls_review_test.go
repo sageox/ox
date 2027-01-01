@@ -150,7 +150,8 @@ func TestCursorRecoverHandsOffLiveWatcher(t *testing.T) {
 					t.Fatal("recovery did not hand off the live watcher without IPC")
 				}
 			})
-			require.Empty(t, manager.ActiveSessions())
+			// the watcher lets go of raw.jsonl, which recovery waits for, just before it leaves this list
+			require.Eventually(t, func() bool { return len(manager.ActiveSessions()) == 0 }, 10*time.Second, 5*time.Millisecond)
 			assert.True(t, session.HasExplicitStop(f.root, state.AgentID))
 			if source == "complete" {
 				require.NoError(t, recoveryErr)

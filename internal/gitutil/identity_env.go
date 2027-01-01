@@ -45,6 +45,25 @@ func oxIdentityEnv(ctx context.Context, repoPath string, env []string) []string 
 	return append(out, "GIT_AUTHOR_EMAIL="+email, "GIT_COMMITTER_EMAIL="+email)
 }
 
+// identityFreeCommands never write a commit, tag or reflog entry, so git never
+// reads an identity for them. Most of ox's git calls are these, and looking the
+// stamp up first would double the processes they cost. Leave a command out when
+// unsure: a missing one costs a lookup, a wrong one the wrong author.
+var identityFreeCommands = []string{
+	"cat-file", "config", "diff", "diff-tree", "for-each-ref", "hash-object", "log",
+	"ls-files", "ls-tree", "merge-base", "read-tree", "rev-list", "rev-parse", "show",
+	"status", "update-index", "write-tree",
+}
+
+// gitCommandEnv is oxIdentityEnv over this process's environment for the git
+// command args, whose first element is the subcommand.
+func gitCommandEnv(ctx context.Context, repoPath string, args []string) []string {
+	if len(args) > 0 && slices.Contains(identityFreeCommands, args[0]) {
+		return os.Environ()
+	}
+	return oxIdentityEnv(ctx, repoPath, os.Environ())
+}
+
 func isIdentityEntry(entry string) bool {
 	name, _, _ := strings.Cut(entry, "=")
 	return slices.Contains(identityEnvVars, name)

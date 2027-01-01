@@ -147,6 +147,28 @@ func TestNewNetworkCmdRebaseUsesStampedCommitter(t *testing.T) {
 	}
 }
 
+// Every command that can write a commit or a reflog entry must carry the stamped
+// identity; one that only reads must not pay a second git process to look it up.
+func TestGitCommandEnvLooksUpIdentityOnlyForWriters(t *testing.T) {
+	dir := initIdentityRepo(t, true)
+	setHarnessIdentity(t)
+	const stamped = "GIT_COMMITTER_EMAIL=agt_bunyan@coworkers.sageox.ai"
+	for _, args := range [][]string{
+		{"commit"}, {"commit-tree"}, {"merge"}, {"rebase"}, {"pull"}, {"cherry-pick"}, {"revert"}, {"am"},
+		{"stash"}, {"tag"}, {"notes"}, {"checkout"}, {"reset"}, {"update-ref"}, {"fetch"}, {"var"},
+		{"-c", "core.editor=true", "commit"}, nil,
+	} {
+		if env := gitCommandEnv(context.Background(), dir, args); !slices.Contains(env, stamped) {
+			t.Errorf("git %v would use the inherited identity", args)
+		}
+	}
+	for _, args := range [][]string{{"rev-parse", "HEAD"}, {"ls-files"}, {"cat-file", "-p", "HEAD"}} {
+		if env := gitCommandEnv(context.Background(), dir, args); !slices.Equal(env, os.Environ()) { // safe: compared only, never given to a process
+			t.Errorf("git %v looked up an identity it never uses", args)
+		}
+	}
+}
+
 func TestOxIdentityEnvCanceledContextSkipsRead(t *testing.T) {
 	dir := initIdentityRepo(t, true)
 	ctx, cancel := context.WithCancel(context.Background())
