@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ox attest publish` accepts a report that quotes a URL ending in an empty parameter** — before, a test step such as `the email should contain "/signup?recovery_token="` was read as a credential and blocked the whole run. A value in the URL is still refused, and so is a URL followed by code or by something that looks like a token.
 - **Amp recording fixes reach you after an upgrade** — `ox upgrade` left the old Amp plugin in place and nothing said so. `ox doctor` now reports it, and `ox doctor --fix` updates it; restart Amp afterward. If you edited the plugin, ox no longer overwrites it.
 - **`ox doctor --fix-slug` repairs AI coworker setup by its short name** — before, `--fix-slug codex:hooks-missing` ran no repair because ox expected `codex:codex:hooks-missing`. `ox doctor --json` now prints the short name, and the old one still works.
+- **Claude Code records sessions when ox isn't on its PATH** — before, a hook that couldn't find `ox` printed advice and the session went unrecorded, and its commits lacked their `SageOx-Session` link. Hooks now run the ox installed in `~/.local/bin`. In a repo set up with an older ox, run `ox doctor --fix` once to update its git hooks.
 
 ## [0.30.5] - 2026-12-24
 

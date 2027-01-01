@@ -1,15 +1,25 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/sageox/ox/internal/constants"
 	"github.com/sageox/ox/internal/gitutil"
 )
 
 const (
+	// oxGitHookFindOx and oxGitHookFindOxEnd wrap each section's if/fi. The
+	// subshell keeps the PATH change to ox's own section: the rest of the hook
+	// file may belong to the user or to another tool, and must not start
+	// finding programs it could not find before.
+	oxGitHookFindOx    = "(\n" + constants.OxFindOffPath + "\n"
+	oxGitHookFindOxEnd = "\n)"
+
 	prepareCommitMsgHookName = "prepare-commit-msg"
 	postCommitHookName       = "post-commit"
 	postRewriteHookName      = "post-rewrite"
@@ -23,9 +33,9 @@ const (
 	oxPrepareCommitMsgMarkerStart = "# ox prepare-commit-msg hook"
 	oxPrepareCommitMsgSection     = `# ox prepare-commit-msg hook
 # appends configured trailers (Co-Authored-By, SageOx-Session) to commits
-if command -v ox >/dev/null 2>&1; then
+` + oxGitHookFindOx + `if command -v ox >/dev/null 2>&1; then
   ox hooks commit-msg --msg-file "$1" --source "${2:-}" 2>/dev/null || true
-` + oxGitHookNotOnPathFallback + `
+` + oxGitHookNotOnPathFallback + oxGitHookFindOxEnd + `
 # end ox hook`
 	oxPrepareCommitMsgProbe = "ox hooks commit-msg"
 
@@ -34,9 +44,9 @@ if command -v ox >/dev/null 2>&1; then
 	oxPostCommitMarkerStart = "# ox post-commit hook"
 	oxPostCommitSection     = `# ox post-commit hook
 # appends HEAD SHA to active recording's ProducedCommits index
-if command -v ox >/dev/null 2>&1; then
+` + oxGitHookFindOx + `if command -v ox >/dev/null 2>&1; then
   ox hooks post-commit 2>/dev/null || true
-` + oxGitHookNotOnPathFallback + `
+` + oxGitHookNotOnPathFallback + oxGitHookFindOxEnd + `
 # end ox hook`
 	oxPostCommitProbe = "ox hooks post-commit"
 
@@ -46,9 +56,9 @@ if command -v ox >/dev/null 2>&1; then
 	oxPostRewriteMarkerStart = "# ox post-rewrite hook"
 	oxPostRewriteSection     = `# ox post-rewrite hook
 # rewrites SHAs in active recording's ProducedCommits on amend/rebase
-if command -v ox >/dev/null 2>&1; then
+` + oxGitHookFindOx + `if command -v ox >/dev/null 2>&1; then
   ox hooks post-rewrite --mode "${1:-}" 2>/dev/null || true
-` + oxGitHookNotOnPathFallback + `
+` + oxGitHookNotOnPathFallback + oxGitHookFindOxEnd + `
 # end ox hook`
 	oxPostRewriteProbe = "ox hooks post-rewrite"
 
@@ -60,9 +70,9 @@ if command -v ox >/dev/null 2>&1; then
 	oxPrePushMarkerStart = "# ox pre-push hook"
 	oxPrePushSection     = `# ox pre-push hook
 # records PR + issue linkage for the active recording from the pushed range
-if command -v ox >/dev/null 2>&1; then
+` + oxGitHookFindOx + `if command -v ox >/dev/null 2>&1; then
   ox hooks pre-push --remote "${1:-}" --url "${2:-}" 2>/dev/null || true
-` + oxGitHookNotOnPathFallback + `
+` + oxGitHookNotOnPathFallback + oxGitHookFindOxEnd + `
 # end ox hook`
 	oxPrePushProbe = "ox hooks pre-push"
 
@@ -212,6 +222,53 @@ func allHookSpecs() []hookSpec {
 			probe:       oxPrePushProbe,
 		},
 	}
+}
+
+// outdatedSection is spec.section as ox wrote it before its hooks looked for
+// ox off PATH.
+func (spec hookSpec) outdatedSection() string {
+	section := strings.Replace(spec.section, oxGitHookFindOx, "", 1)
+	return strings.Replace(section, oxGitHookFindOxEnd+"\n"+oxHookMarkerEnd, "\n"+oxHookMarkerEnd, 1)
+}
+
+// outdatedGitHooks returns managed hook names that still hold the section an
+// older ox wrote. Git hooks do not come with `git pull` and a valid section is
+// never appended to again, so these keep the old text until updateGitHooks
+// runs. Only an exact match counts: a section someone edited is theirs.
+func outdatedGitHooks(gitRoot string) []string {
+	hooksDir := resolveHooksDir(gitRoot)
+	var outdated []string
+	for _, spec := range allHookSpecs() {
+		content, err := os.ReadFile(filepath.Join(hooksDir, spec.name))
+		if err == nil && strings.Contains(string(content), spec.outdatedSection()) {
+			outdated = append(outdated, spec.name)
+		}
+	}
+	return outdated
+}
+
+// updateGitHooks replaces each outdated ox section in place and leaves the rest
+// of the hook file as it is.
+func updateGitHooks(gitRoot string) error {
+	hooksDir := resolveHooksDir(gitRoot)
+	for _, spec := range allHookSpecs() {
+		hookPath := filepath.Join(hooksDir, spec.name)
+		content, err := os.ReadFile(hookPath)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("read %s hook: %w", spec.name, err)
+		}
+		updated := strings.Replace(string(content), spec.outdatedSection(), spec.section, 1)
+		if updated == string(content) {
+			continue
+		}
+		if err := os.WriteFile(hookPath, []byte(updated), 0755); err != nil {
+			return fmt.Errorf("update %s hook: %w", spec.name, err)
+		}
+	}
+	return nil
 }
 
 // resolveHooksDir returns the directory git runs hooks from; see
