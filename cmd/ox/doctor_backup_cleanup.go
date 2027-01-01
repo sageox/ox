@@ -261,6 +261,19 @@ func gitUnrestorable(path string) ([]string, error) {
 	if len(stashes) > 0 {
 		reasons = append(reasons, fmt.Sprintf("%d stash(es)", len(stashes)))
 	}
+	// where a stopped pull parks uncommitted edits: no ref and no stash entry
+	parked, err := backupGit(path, "rev-parse", "--git-path", "MERGE_AUTOSTASH", "--git-path", "rebase-merge", "--git-path", "rebase-apply")
+	if err != nil {
+		return reasons, fmt.Errorf("look for an unfinished git operation: %w", err)
+	}
+	for _, p := range parked {
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(path, p)
+		}
+		if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
+			reasons = append(reasons, "an unfinished git operation: "+filepath.Base(p))
+		}
+	}
 	return reasons, nil
 }
 

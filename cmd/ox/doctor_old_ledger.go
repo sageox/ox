@@ -69,6 +69,10 @@ func retireOldLedger(oldPath, newPath string) (keep []string, err error) {
 			keep = append(keep, "a recording the new location also has: "+name)
 		}
 	}
+	if len(recordings) > 0 && !sameLedgerRemote(oldPath, newPath) {
+		// the folder is found by the project's name, which another project may have had
+		keep = append(keep, "recordings of a Ledger with a different remote")
+	}
 	if len(keep) > 0 {
 		return keep, nil
 	}
@@ -89,6 +93,15 @@ func retireOldLedger(oldPath, newPath string) (keep []string, err error) {
 		return nil, err
 	}
 	return nil, os.RemoveAll(oldPath)
+}
+
+// sameLedgerRemote reports whether both clones are of one Ledger. A remote it
+// cannot read is never the same: a recording must not reach another team.
+func sameLedgerRemote(a, b string) bool {
+	remoteA, errA := backupGit(a, "remote", "get-url", "origin")
+	remoteB, errB := backupGit(b, "remote", "get-url", "origin")
+	return errA == nil && errB == nil && len(remoteA) == 1 && len(remoteB) == 1 &&
+		normalizeGitURLForCompare(remoteA[0]) == normalizeGitURLForCompare(remoteB[0])
 }
 
 // holdsFiles reports whether path is, or contains, anything but directories.
