@@ -321,6 +321,18 @@ func TestClaudeRunner_Run_NonZeroExitKeepsCLIErrorText(t *testing.T) {
 	}
 }
 
+// Failure prevented: a harmless stderr warning hid the login error on stdout, so
+// a logged-out claude never paused summarization.
+func TestFailureDetail_StdoutCauseBeatsUnrelatedStderr(t *testing.T) {
+	t.Parallel()
+	const warning = "warning: config file is deprecated"
+	const login = "Not logged in · Please run /login"
+	assert.Equal(t, login, failureDetail(warning, "starting\n"+login+"\n"))
+	assert.Equal(t, warning, failureDetail(warning, "starting\n"), "no known cause on stdout")
+	assert.Equal(t, warning, failureDetail(warning, `{"type":"assistant","text":"we hit the rate limit"}`), "session text is not a CLI failure")
+	assert.Equal(t, "usage limit reached", failureDetail("usage limit reached", login), "stderr that names a cause stays preferred")
+}
+
 func TestFailureDetail_CapsLength(t *testing.T) {
 	t.Parallel()
 	got := failureDetail("", strings.Repeat("x", failureDetailLimit*3))
