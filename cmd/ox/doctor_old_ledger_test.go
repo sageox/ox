@@ -42,6 +42,11 @@ func TestRetireOldLedger(t *testing.T) {
 			writeFixtureFile(t, filepath.Join(oldPath, recording+"raw.jsonl"), "precious")
 			oldLedgerGit(t, newPath, "remote", "set-url", "origin", "https://git.test.sageox.ai/other/ledger.git")
 		}},
+		{name: "a link where the new recordings go", wantKeep: "not a real directory", setup: func(t *testing.T, oldPath, newPath string) {
+			writeFixtureFile(t, filepath.Join(oldPath, recording+"raw.jsonl"), "precious")
+			require.NoError(t, os.MkdirAll(filepath.Join(newPath, ".sageox", "cache"), 0o755))
+			require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(newPath, ".sageox", "cache", "sessions")))
+		}},
 		{name: "a plan waiting to be pushed", wantKeep: "work waiting to be sent", setup: func(t *testing.T, oldPath, _ string) {
 			writeFixtureFile(t, filepath.Join(oldPath, ledger.PlanPushPendingDir, "p1"), "x")
 		}},

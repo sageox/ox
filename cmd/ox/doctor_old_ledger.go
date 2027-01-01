@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/sageox/ox/internal/ledger"
+	"github.com/sageox/ox/internal/paths"
 )
 
 // rebuildableLedgerCache names the .sageox/cache entries ox recreates from the
@@ -38,6 +39,16 @@ func retireOldLedger(oldPath, newPath string) (keep []string, err error) {
 			return keep, err
 		} else if held {
 			keep = append(keep, "work waiting to be sent: "+queue)
+		}
+	}
+	// anyone who can push could have tracked a link here, and the move would
+	// write wherever it points
+	for _, clone := range []string{oldPath, newPath} {
+		err := paths.CheckNoSymlinksBelow(clone, filepath.Join(clone, ".sageox", "cache", "sessions"))
+		if errors.Is(err, paths.ErrSymlinkInCache) {
+			return append(keep, err.Error()), nil
+		} else if err != nil {
+			return keep, err
 		}
 	}
 	cache := filepath.Join(oldPath, ".sageox", "cache")
