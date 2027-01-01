@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -101,11 +103,15 @@ func stoppedCommitOldEnough(ctx context.Context, repoPath string, minAge time.Du
 // progress started, or "" if none is. Read from the rebase's own state:
 // ORIG_HEAD is rewritten by any reset in between.
 func RebaseOrigHead(repoPath string) string {
+	return rebaseStateFile(repoPath, "orig-head")
+}
+
+func rebaseStateFile(repoPath, name string) string {
 	dir, ok := rebaseStateDir(repoPath)
 	if !ok {
 		return ""
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "orig-head"))
+	data, err := os.ReadFile(filepath.Join(dir, name))
 	if err != nil {
 		return ""
 	}
@@ -157,6 +163,9 @@ func resolveRebase(ctx context.Context, repoPath string, safePrefixes, denyPrefi
 			}
 		})
 		done, err := resolveOneRebaseStep(stepCtx, repoPath, safePrefixes, denyPrefixes, settle)
+		if err == nil && done {
+			_, err = finishPendingSeparation(stepCtx, repoPath, filepath.Join(repoPath, ".git"), slog.Default())
+		}
 		stopForward()
 		cancel()
 		if err != nil {
@@ -231,6 +240,16 @@ func resolveOneRebaseStep(ctx context.Context, repoPath string, safePrefixes, de
 
 	// group entries by path to understand conflict type
 	fileStages := groupByPath(entries)
+	separated, err := separateSameNamedSessions(ctx, repoPath, fileStages)
+	if err != nil {
+		return false, err
+	}
+	inSeparated := func(path string) bool {
+		parts := strings.SplitN(path, "/", 3)
+		return len(parts) == 3 && separated[parts[0]+"/"+parts[1]]
+	}
+	unsafe = slices.DeleteFunc(unsafe, inSeparated)
+	maps.DeleteFunc(fileStages, func(path string, _ map[int]bool) bool { return inSeparated(path) })
 	if len(unsafe) > 0 {
 		if err := stoppedCommitOldEnough(ctx, repoPath, *settle); err != nil {
 			return false, err

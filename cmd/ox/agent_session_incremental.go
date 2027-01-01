@@ -482,6 +482,7 @@ func finalizeIncrementalSession(projectRoot string, state *session.RecordingStat
 			return holdRefusedAsDeleted(result, state.SessionPath, sessionCacheDir)
 		}
 		if uploadErr != nil {
+			dropSummaryPromptIfNameTaken(result, uploadErr)
 			if errors.Is(uploadErr, api.ErrReadOnly) {
 				fmt.Fprintln(os.Stderr, "\nUpload skipped — you have read-only access to this public repo.")
 				fmt.Fprintln(os.Stderr, "To upload sessions, request team membership from an admin.")
