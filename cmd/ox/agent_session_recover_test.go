@@ -15,6 +15,7 @@ import (
 	"github.com/sageox/ox/internal/doctor"
 	"github.com/sageox/ox/internal/lfs"
 	"github.com/sageox/ox/internal/session"
+	"github.com/sageox/ox/internal/trace/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -345,4 +346,38 @@ func TestCheckRecoveryDestinationSessionName(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+// Failure prevented: a recovery interrupted after it marked the upload as owed
+// left a transcript without its trace boundaries, and the retry, trusting the
+// marker, published the session without its traces.
+func TestOwnRecoveredUpload_CarriesTraceBoundariesBeforeTheMarker(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	rawPath := filepath.Join(dir, ledgerFileRaw)
+	require.NoError(t, os.WriteFile(rawPath, []byte(`{"type":"header","metadata":{"agent_id":"OxRcvr"}}`+"\n"+`{"type":"user","content":"hi"}`+"\n"), 0o600))
+	trace := &model.Capture{Boundaries: []model.Boundary{{
+		Action: "start", At: time.Date(2026, 9, 1, 3, 0, 0, 0, time.UTC),
+		Offsets: map[string]model.Offsets{"native-1": {Spans: 42}},
+	}}}
+
+	require.NoError(t, ownRecoveredUpload(rawPath, collisionRecoveredID, &session.RecordingState{Trace: trace}))
+
+	assert.Equal(t, collisionRecoveredID, session.PendingUploadID(dir), "the marker matches the stamped transcript")
+	stored, err := session.ReadSessionFromPath(rawPath)
+	require.NoError(t, err)
+	assert.Equal(t, trace, stored.Meta.TraceCapture)
+}
+
+// Failure prevented: a recovery that could not record the owed upload went on,
+// and the local copy was never retried.
+func TestOwnRecoveredUpload_FailsWithoutTheMarker(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	rawPath := filepath.Join(dir, ledgerFileRaw)
+	require.NoError(t, os.WriteFile(rawPath, []byte(`{"type":"header"}`+"\n"), 0o600))
+	require.NoError(t, os.Mkdir(filepath.Join(dir, session.UploadRetryPendingFile), 0o755))
+
+	require.ErrorContains(t, ownRecoveredUpload(rawPath, collisionRecoveredID, &session.RecordingState{}), "record pending session upload")
+	require.ErrorContains(t, ownRecoveredUpload(filepath.Join(dir, "missing.jsonl"), collisionRecoveredID, &session.RecordingState{}), "record recovered session details")
 }
