@@ -153,3 +153,39 @@ func TestLeaveTakenName_HonorsAHoldOnAnotherCopy(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, cache, got)
 }
+
+// Failure prevented: a recording with nothing to move away from, or already in
+// the folder named with its ID, was renamed anyway and lost track of its page.
+func TestLeaveTakenName_StaysWhenThereIsNothingToDo(t *testing.T) {
+	t.Parallel()
+	const mine, theirs = "ses_019d0000-0000-7000-8000-000000000007", "ses_019d0000-0000-7000-8000-0000000000ff"
+	const name = "2026-09-01T03-00-testuser-OxAgain"
+	for _, tc := range []struct {
+		name, folder string
+		published    bool
+	}{
+		{"nobody has the name", name, false},
+		{"already named with its ID", sessionid.UniqueFolderName(name, mine), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ledger := t.TempDir()
+			cache := filepath.Join(ledger, ".sageox", "cache", "sessions", tc.folder)
+			require.NoError(t, os.MkdirAll(cache, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(cache, rawFilename), []byte("mine\n"), 0o600))
+			require.NoError(t, WriteUploadRetryPending(cache, mine))
+			if tc.published {
+				page := filepath.Join(ledger, "sessions", tc.folder)
+				require.NoError(t, os.MkdirAll(page, 0o755))
+				require.NoError(t, lfs.WriteSessionMetaOnly(page,
+					lfs.NewSessionMeta(tc.folder, "testuser", "OxAgain", "claude-code", time.Unix(0, 0)).SessionID(theirs).Build()))
+			}
+
+			got, err := LeaveTakenName(cache, ledger)
+
+			require.NoError(t, err)
+			assert.Equal(t, cache, got)
+			assert.Equal(t, mine, PendingUploadID(cache), "the upload stays owed")
+		})
+	}
+}

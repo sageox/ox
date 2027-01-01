@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sageox/ox/internal/lfs"
+	"github.com/sageox/ox/internal/sessionid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -118,4 +119,30 @@ func TestSessionUpload_SameNameAsAnotherSessionPublishesBoth(t *testing.T) {
 			assert.Empty(t, errs)
 		})
 	}
+}
+
+// Failure prevented: a leftover folder in the way of the new name lost the
+// recording, or stopped its upload for good.
+func TestSessionUpload_TakenNameWaitsForALeftoverFolder(t *testing.T) {
+	e := newWedgeEnv(t)
+	e.publishOther(t, e.ledgerPath, false)
+	require.Error(t, uploadSessionToLedgerWithEffects(e.projectRoot, e.result, e.state, e.ledgerPath, e.sessionName, e.effects()))
+	leftover := filepath.Join(filepath.Dir(e.state.SessionPath), sessionid.UniqueFolderName(e.sessionName, e.state.SessionID))
+	require.NoError(t, os.Mkdir(leftover, 0o755))
+
+	e.doctorCycle(t)
+
+	kept, err := os.ReadFile(e.result.RawPath)
+	require.NoError(t, err)
+	assert.Equal(t, e.rawContent, kept)
+	assert.NotContains(t, publishedIDs(t, e.bare), e.state.SessionID)
+
+	require.NoError(t, os.Remove(leftover))
+	for range 2 {
+		e.doctorCycle(t)
+	}
+
+	ids := publishedIDs(t, e.bare)
+	assert.Equal(t, e.sessionName, ids[otherSessionID])
+	assert.Equal(t, filepath.Base(leftover), ids[e.state.SessionID])
 }

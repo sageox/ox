@@ -100,9 +100,6 @@ func moveReplayedSession(ctx context.Context, repoPath, from, to string) error {
 	if _, err := runPlumbing(ctx, repoPath, []byte(index.String()), nil, "update-index", "-z", "--index-info"); err != nil {
 		return err
 	}
-	if _, err := RunGit(ctx, repoPath, "checkout", "HEAD", "--", from); err != nil {
-		return err
-	}
 	if len(local) == 0 { // deleted: the moved copy goes too
 		if _, err := RunGit(ctx, repoPath, "rm", "-r", "-q", "-f", "--ignore-unmatch", "--sparse", "--", to); err != nil {
 			return err
@@ -117,7 +114,10 @@ func moveReplayedSession(ctx context.Context, repoPath, from, to string) error {
 			return err
 		}
 	}
-	return nil
+	// last, since this settles the conflict: a move that stopped before it is done
+	// again, while one that stopped after it would leave a rebase git cannot continue
+	_, err = RunGit(ctx, repoPath, "checkout", "HEAD", "--", from)
+	return err
 }
 
 type treeFile struct{ mode, oid string }

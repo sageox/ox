@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sageox/ox/internal/sessionid"
 	"github.com/sageox/ox/internal/testutil/fakecli"
 )
 
@@ -72,6 +73,7 @@ func TestRepairs_SurviveAFailureAtEveryGitCommand(t *testing.T) {
 		gitInRepo(t, repo, "commit", "-qm", "upstream adds")
 		gitInRepo(t, repo, "checkout", "-q", "main")
 	}
+	const sharedName, localSessionID = "2026-09-01T03-00-testuser-OxAgain", "ses_019d0000-0000-7000-8000-000000000007"
 	onMain := func(t *testing.T, repo string) {
 		assert.Equal(t, "main", gitInRepo(t, repo, "symbolic-ref", "--short", "HEAD"))
 		assert.Empty(t, gitInRepo(t, repo, "ls-files", "--unmerged"))
@@ -280,6 +282,43 @@ func TestRepairs_SurviveAFailureAtEveryGitCommand(t *testing.T) {
 		}, want: func(t *testing.T, repo string) {
 			assert.NoFileExists(t, filepath.Join(repo, "new/incoming.txt"))
 			assert.Equal(t, "LOCAL\n", setAsideCopy(t, repo, "new/incoming.txt"))
+		}},
+		// Failure prevented: a separation that stopped half way mixed two sessions
+		// in one folder, or left a clone that no later run could push from.
+		{name: "two sessions of one folder name", keep: "LOCAL", setup: func(t *testing.T, repo string) {
+			publish := func(id, transcript string) {
+				writeGitutilFixture(t, repo, "sessions/"+sharedName+"/meta.json", `{"session_id":"`+id+`"}`+"\n")
+				gitInRepo(t, repo, "add", "sessions")
+				addCommit(t, repo, "sessions/"+sharedName+"/raw.jsonl", transcript, "session")
+			}
+			gitInRepo(t, repo, "checkout", "-q", "-b", "up")
+			publish("ses_019d0000-0000-7000-8000-0000000000ff", "theirs\n")
+			gitInRepo(t, repo, "checkout", "-q", "main")
+			publish(localSessionID, "LOCAL\n")
+			addCommit(t, repo, "sessions/"+sharedName+"/session.md", "my page\n", "page") // applies cleanly, into their folder
+			writeGitutilFixture(t, repo, "sessions/"+sharedName+"/session.md", "my edit\n")
+			_, err := RunGit(context.Background(), repo, "rebase", "-q", "--autostash", "up")
+			require.Error(t, err)
+			writeGitutilFixture(t, repo, "sessions/"+sharedName+"/notes.md", "my notes\n")
+		}, run: func(repo string) error {
+			if IsRebaseInProgress(repo) {
+				return ResolveRebaseAcceptTheirs(context.Background(), repo, []string{"sessions/"})
+			}
+			if separationUnfinished(repo) {
+				return repair(repo)
+			}
+			return nil
+		}, want: func(t *testing.T, repo string) {
+			onMain(t, repo)
+			assert.False(t, separationUnfinished(repo), "a push would wait forever")
+			theirs, mine := "sessions/"+sharedName, "sessions/"+sessionid.UniqueFolderName(sharedName, localSessionID)
+			assert.Equal(t, theirs+"/meta.json\n"+theirs+"/raw.jsonl", gitInRepo(t, repo, "ls-tree", "-r", "--name-only", "HEAD", "--", theirs))
+			assert.Equal(t, "theirs", gitInRepo(t, repo, "show", "HEAD:"+theirs+"/raw.jsonl"))
+			assert.Equal(t, "LOCAL", gitInRepo(t, repo, "show", "HEAD:"+mine+"/raw.jsonl"))
+			assert.Equal(t, "my page", gitInRepo(t, repo, "show", "HEAD:"+mine+"/session.md"))
+			for _, edit := range []string{"my edit", "my notes"} {
+				assert.True(t, bytesExist(t, repo, edit), "%q is gone", edit)
+			}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

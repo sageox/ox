@@ -270,3 +270,54 @@ func TestRunPlumbing_NeverRunsTheLFSFilter(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "pointer", string(data))
 }
+
+// Failure prevented: correcting a folder after a rebase rewrote sessions that
+// never shared a name: one both sides updated, one removed here, one without an
+// ID, and one already in the folder named with its ID.
+func TestFinishSeparatedSessions_LeavesOtherSessionsAlone(t *testing.T) {
+	t.Parallel()
+	const mine, theirs = "ses_019d0000-0000-7000-8000-000000000007", "ses_019d0000-0000-7000-8000-0000000000ff"
+	const name = "2026-09-01T03-00-testuser-OxAgain"
+	repo := t.TempDir()
+	commit := func(files map[string]string) string {
+		for dir, meta := range files {
+			writeGitutilFixture(t, repo, "sessions/"+dir+"/meta.json", meta+"\n")
+		}
+		gitInRepo(t, repo, "add", "-A")
+		gitInRepo(t, repo, "commit", "-qm", "sessions")
+		return gitInRepo(t, repo, "rev-parse", "HEAD")
+	}
+	id := func(id, title string) string { return `{"session_id":"` + id + `","title":"` + title + `"}` }
+	unique := sessionid.UniqueFolderName(name, mine)
+	gitInRepo(t, repo, "init", "-q", "-b", "main")
+	commit(map[string]string{"removed-here": id(theirs, "base")})
+	gitInRepo(t, repo, "checkout", "-q", "-b", "up")
+	onto := commit(map[string]string{"updated": id(mine, "up"), "removed-here": id(theirs, "up"), "no-id": id(theirs, "up"), unique: id(theirs, "up")})
+	gitInRepo(t, repo, "checkout", "-q", "main")
+	gitInRepo(t, repo, "rm", "-rq", "sessions/removed-here")
+	local := commit(map[string]string{"updated": id(mine, "local"), "no-id": `{"title":"local"}`, unique: id(mine, "local")})
+
+	require.NoError(t, finishSeparatedSessions(context.Background(), repo, local, onto))
+
+	assert.Equal(t, local, gitInRepo(t, repo, "rev-parse", "HEAD"))
+	assert.Empty(t, gitInRepo(t, repo, "status", "--porcelain"))
+}
+
+// Failure prevented: a move went ahead although nothing could finish it later,
+// or a page ox cannot read was replaced with an empty one.
+func TestSeparation_StopsWhenItCannotBeDoneSafely(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+	gitInRepo(t, repo, "init", "-q")
+	require.ErrorContains(t, recordUnfinishedSeparation(repo), "does not say where it started")
+	assert.False(t, separationUnfinished(repo))
+
+	writeGitutilFixture(t, repo, "meta.json", "[]\n")
+	_, err := renamedSessionMeta(context.Background(), repo, gitInRepo(t, repo, "hash-object", "-w", "meta.json"), "new-name")
+	require.ErrorContains(t, err, "read session metadata")
+
+	require.NoError(t, os.Mkdir(filepath.Join(repo, ".git", unfinishedSeparationFile), 0o755)) // unreadable
+	_, err = finishPendingSeparation(context.Background(), repo, filepath.Join(repo, ".git"), slog.Default())
+	require.Error(t, err)
+	assert.True(t, separationUnfinished(repo), "an unread record must keep holding the push")
+}

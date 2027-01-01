@@ -33,6 +33,14 @@ func TestDetect_RecordingWithATakenNameIsPickedUpUnderItsOwn(t *testing.T) {
 	require.NoError(t, lfs.WriteSessionMetaOnly(published,
 		lfs.NewSessionMeta(name, "testuser", "OxAgain", "claude-code", time.Unix(0, 0)).SessionID(theirs).Build()))
 
+	// a leftover folder in the way of the new name: the recording waits where it is
+	leftover := filepath.Join(filepath.Dir(cache), sessionid.UniqueFolderName(name, mine))
+	require.NoError(t, os.Mkdir(leftover, 0o755))
+	_, err := NewSessionFinalizeHandlerForTest(nil).Detect(ledger)
+	require.NoError(t, err)
+	require.FileExists(t, filepath.Join(cache, artifactRaw))
+	require.NoError(t, os.Remove(leftover))
+
 	items, err := NewSessionFinalizeHandlerForTest(nil).Detect(ledger)
 
 	require.NoError(t, err)
