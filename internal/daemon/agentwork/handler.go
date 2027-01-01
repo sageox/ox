@@ -20,3 +20,11 @@ type WorkHandler interface {
 	// Implementations typically persist derived artifacts back to the ledger.
 	ProcessResult(item *WorkItem, result *RunResult) error
 }
+
+// runErrorHandler is an optional WorkHandler capability for run errors that
+// would hit every item alike (claude logged out, quota exhausted).
+type runErrorHandler interface {
+	// HandleRunError reports whether the handler took over the failure. The item
+	// is then dropped without a retry or a strike; a later scan offers it again.
+	HandleRunError(item *WorkItem, err error) bool
+}
