@@ -2414,6 +2414,16 @@ func startRecordingLocked(projectRoot string, opts StartRecordingOptions) (*Reco
 		return nil, fmt.Errorf("%w: agent_id=%s path=%s", ErrHeldSessionPath, opts.AgentID, sessionPath)
 	}
 
+	// An earlier session of this agent, stopped within the same minute, keeps
+	// its folder and its page: sharing the name would overwrite its transcript
+	// here, or leave this one refused at upload.
+	if nameTaken(sessionPath) {
+		if unique := generateSessionName(opts.AgentID, username, recordingID); unique != sessionName {
+			sessionName = unique
+			sessionPath = filepath.Join(sessionsBasePath, sessionName)
+		}
+	}
+
 	if supersedesStale {
 		if err := retireSupersededRecording(projectRoot, existing, opts.AgentSessionID, opts.OwnerStillRunning); err != nil {
 			return nil, err

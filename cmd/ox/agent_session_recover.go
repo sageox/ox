@@ -661,6 +661,23 @@ func unreadableCachedSessionError(projectRoot string, state *session.RecordingSt
 		readErr, state.AgentID, state.AgentID)
 }
 
+// ownRecoveredUpload marks the cached recording as an owed upload. The marker
+// tells every retry that the transcript already carries what only the recording
+// state knew, so that goes onto it first: a retry would drop the traces.
+func ownRecoveredUpload(rawPath, sessionID string, state *session.RecordingState) error {
+	if err := session.StampRawCarrier(rawPath, session.CarrierStamp{
+		NativeSessions: state.NativeSessions,
+		StoppedAt:      session.ResolveStoppedAt(state.StoppedAt, rawPath, time.Now()),
+		TraceCapture:   state.Trace,
+	}); err != nil {
+		return fmt.Errorf("record recovered session details: %w", err)
+	}
+	if err := session.WriteUploadRetryPending(filepath.Dir(rawPath), sessionID); err != nil {
+		return fmt.Errorf("record pending session upload: %w", err)
+	}
+	return nil
+}
+
 // publishCachedRecording uploads the cached raw.jsonl and clears the recording.
 // The caller holds the capture lock with the journal settled, and keeps holding
 // it until this returns: the bytes read here are the bytes published, and the
@@ -695,6 +712,7 @@ func publishCachedRecording(inst *agentinstance.Instance, projectRoot string, st
 	}
 	var ledgerSessionDir string
 	var uploaded bool
+	nameTaken := false // another session had the name on the remote
 
 	if ledgerErr == nil {
 		ledgerSessionDir = filepath.Join(ledgerPath, "sessions", sessionName)
@@ -760,6 +778,14 @@ func publishCachedRecording(inst *agentinstance.Instance, projectRoot string, st
 					// final ID.
 					sessionID := session.ResolveOrMintSessionID(preservedID, startMinted)
 
+					// before anything is published, as at stop: a push can move
+					// the session to another folder, and only this marker then
+					// gets the local copy retried. The recording stays as it is.
+					if err := ownRecoveredUpload(rawPath, sessionID, state); err != nil {
+						_ = doctor.SetNeedsDoctorAgent(projectRoot)
+						return nil, err
+					}
+
 					displayName := identity.AttributionDisplayName(endpoint.GetForProject(projectRoot), config.GetDisplayName())
 					metaBuilder := sessionMetaBase(sessionName, displayName, state.AgentID, state.AdapterName, state.StartedAt, projectRoot, sessionID).
 						EntryCount(entryCount).
@@ -779,9 +805,16 @@ func publishCachedRecording(inst *agentinstance.Instance, projectRoot string, st
 						_ = ensureSessionsGitignore(sessionsDir)
 						if err := commitAndPushLedger(ledgerPath, sessionName); err != nil {
 							slog.Warn("commit+push failed during recovery", "error", err)
+							// its rebase may have separated the sessions before it failed
+							nameTaken = nameTakenDuringPush(ledgerSessionDir, sessionID) != nil
+							_ = doctor.SetNeedsDoctorAgent(projectRoot)
+						} else if err := nameTakenDuringPush(ledgerSessionDir, sessionID); err != nil {
+							nameTaken = true
+							slog.Warn("recovered session needs one more retry", "error", err)
 							_ = doctor.SetNeedsDoctorAgent(projectRoot)
 						} else {
 							uploaded = true
+							_ = os.Remove(filepath.Join(filepath.Dir(rawPath), session.UploadRetryPendingFile))
 							// same uploaded-notify as the stop path: without it a
 							// registered session recovers into a /c/ page stuck
 							// "in progress" forever. Misses are logged, not
@@ -801,7 +834,7 @@ func publishCachedRecording(inst *agentinstance.Instance, projectRoot string, st
 
 	// build summary prompt for the agent to generate summary.json
 	var summaryPrompt string
-	if len(entries) > 0 {
+	if len(entries) > 0 && !nameTaken { // the folder it would name is another session's
 		summaryPrompt = session.BuildSummaryPrompt(entries, rawPath, ledgerSessionDir)
 
 		// write needs-summary marker
