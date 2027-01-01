@@ -299,6 +299,14 @@ func findOrphanedSessionsInDir(cacheSessionsDir, ledgerPath string) ([]orphanedS
 		// "uploaded" (skip), matching the pre-draft behavior. Retrying an
 		// upload we cannot classify risks clobbering a finalized session;
 		// skipping it only defers recovery to a human running `ox doctor`.
+		if moved, err := session.LeaveTakenName(sessionDir, ledgerPath); err != nil {
+			slog.Warn("session upload retry: could not rename a session whose name is taken", "session", sessionName, "error", err)
+			continue
+		} else if moved != sessionDir {
+			slog.Info("session upload retry: name was taken by another session", "session", sessionName, "renamed_to", filepath.Base(moved))
+			sessionDir, sessionName = moved, filepath.Base(moved)
+			rawPath = filepath.Join(sessionDir, ledgerFileRaw)
+		}
 		ledgerSessionDir := filepath.Join(ledgerPath, "sessions", sessionName)
 		if _, err := os.Stat(filepath.Join(ledgerSessionDir, "meta.json")); err == nil {
 			ledgerMeta, metaErr := lfs.ReadSessionMeta(ledgerSessionDir)
@@ -621,6 +629,9 @@ func retrySessionUploadWithEffects(projectRoot, ledgerPath string, orphan orphan
 		return effects.commitRetry(ledgerPath, orphan.SessionName, hasSummary)
 	}); err != nil {
 		return fmt.Errorf("commit and push: %w", err)
+	}
+	if err := nameTakenDuringPush(sessionDir, sessionID); err != nil {
+		return err
 	}
 	// Register the original URL after publication. Keep retry state in the cache:
 	// editing metadata after push makes session wait report an unpushed recording.

@@ -50,6 +50,7 @@ func RepairClone(ctx context.Context, repoPath string, logger *slog.Logger) (rep
 		{"abandoned_operation", clearAbandonedOperation},
 		{"upstream_config", restoreUpstreamConfig},
 		{"head_off_branch", reattachHead},
+		{"mixed_sessions", finishPendingSeparation},
 		{"parked_changes", restorePendingAutostash},
 	}
 	for _, step := range steps {

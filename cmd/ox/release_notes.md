@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Murmurs and session files no longer disappear during a sync** — another git command at the wrong moment could move unsent files into git's stash while the sync reported success. ox now puts them back.
 - **Text you redacted from a session stays out of your Ledger** — ox could publish the original copy from your machine over the redacted one. If you redacted a session before this release, open it on sageox.ai and check.
 - **One broken session no longer stops the others from uploading** — a file ox refuses to publish now holds back only its own session.
+- **Two sessions started in the same minute both upload** — stopping a session and starting another right away could leave the second one only on your machine, or let it replace the first one's page.
 - **An old saved login no longer breaks sync** — on a Mac, git asked the keychain before ox, so an expired login made every sync fail with "not found".
 - **Sync that paused after repeated failures starts again by itself** — it now retries every 6 hours instead of waiting for you to run a sync.
 
