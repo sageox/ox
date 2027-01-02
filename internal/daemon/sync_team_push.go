@@ -139,6 +139,7 @@ func ValidateTeamPublishPush(ctx context.Context, repoPath string) (alreadyPubli
 	if len(records)%4 != 1 || records[len(records)-1] != "" {
 		return false, fmt.Errorf("%w: could not read the unpushed history", ErrForeignCommitAhead)
 	}
+	sawPublish := false
 	for i := 0; i < len(records)-1; i += 4 {
 		hash, parents, subject := records[i], records[i+1], strings.TrimSpace(records[i+2])
 		scope := teamPublishScopeForSubject(subject)
@@ -157,6 +158,7 @@ func ValidateTeamPublishPush(ctx context.Context, repoPath string) (alreadyPubli
 				return false, err
 			}
 		}
+		sawPublish = sawPublish || scope != gitignoreCommit
 		// Validate each commit against its own scope. --no-renames exposes
 		// both source and destination.
 		paths, err := exec.CommandContext(ctx, "git", "-C", repoPath, "diff-tree", "--name-only", "-r", "-z", "--no-renames",
@@ -174,7 +176,9 @@ func ValidateTeamPublishPush(ctx context.Context, repoPath string) (alreadyPubli
 			}
 		}
 	}
-	return false, nil
+	// A retry's rebase drops a publish the remote already has. What is left does
+	// not go out on its own.
+	return !sawPublish, nil
 }
 
 // validateGitignoreCommit refuses a gitignore commit unless the file holds only

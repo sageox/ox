@@ -146,6 +146,25 @@ func TestPullTeamContext_GitignoreCommitDoesNotBlockAPublish(t *testing.T) {
 	}
 }
 
+// Failure prevented: a coworker lands the same publish first, a retry's rebase
+// drops ours, and ox's gitignore commit goes out with no publish to carry it.
+func TestValidateTeamPublishPush_GitignoreCommitAloneStaysLocal(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		t.Skip("short: git operations")
+	}
+	clone := filepath.Join(t.TempDir(), "team")
+	require.NoError(t, os.MkdirAll(filepath.Join(clone, ".sageox"), 0o755))
+	setupGitRepo(t, clone)
+	require.NoError(t, os.WriteFile(filepath.Join(clone, gitserver.CheckoutGitignorePath), []byte("*\n"), 0o644))
+	gitCmd(t, clone, "add", "-f", gitserver.CheckoutGitignorePath)
+	gitCmd(t, clone, "commit", "-m", gitserver.CheckoutGitignoreCommitSubject)
+
+	nothingToPush, err := ValidateTeamPublishPush(t.Context(), clone)
+	require.NoError(t, err)
+	assert.True(t, nothingToPush)
+}
+
 // A Team Context one commit ahead with a skill publish must reach the remote on
 // the daemon's next team pull — including when the remote did not move.
 // Failure prevented (ox#1477): `ox skills publish` committed locally and printed
