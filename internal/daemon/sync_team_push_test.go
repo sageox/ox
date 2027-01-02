@@ -148,7 +148,7 @@ func TestPullTeamContext_GitignoreCommitDoesNotBlockAPublish(t *testing.T) {
 
 // Failure prevented: a coworker lands the same publish first, a retry's rebase
 // drops ours, and ox's gitignore commit goes out with no publish to carry it.
-func TestValidateTeamPublishPush_GitignoreCommitAloneStaysLocal(t *testing.T) {
+func TestTeamPublishRetry_GitignoreCommitAloneStaysLocal(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
 		t.Skip("short: git operations")
@@ -160,9 +160,28 @@ func TestValidateTeamPublishPush_GitignoreCommitAloneStaysLocal(t *testing.T) {
 	gitCmd(t, clone, "add", "-f", gitserver.CheckoutGitignorePath)
 	gitCmd(t, clone, "commit", "-m", gitserver.CheckoutGitignoreCommitSubject)
 
-	nothingToPush, err := ValidateTeamPublishPush(t.Context(), clone)
-	require.NoError(t, err)
-	assert.True(t, nothingToPush)
+	const skill = "agents/skills/deploy/SKILL.md"
+	commitLocal(t, clone, skill, "add team skill: deploy")
+	bare := bareRepoPath(clone)
+	coworker := filepath.Join(t.TempDir(), "coworker")
+	gitCmd(t, clone, "clone", bare, coworker)
+	gitCmd(t, coworker, "config", "user.name", "coworker")
+	gitCmd(t, coworker, "config", "user.email", "coworker@test.com")
+	commitLocal(t, coworker, skill, "add team skill: deploy")
+	gitCmd(t, coworker, "push", "origin", "HEAD")
+	remoteTip := gitCmd(t, bare, "rev-parse", "HEAD")
+
+	validations := 0
+	require.NoError(t, gitutil.PushWithRetry(t.Context(), clone, gitutil.PushOpts{
+		ValidatePush: func(ctx context.Context, repoPath string) (bool, error) {
+			validations++
+			return ValidateTeamPublishPush(ctx, repoPath)
+		},
+		PreserveCommitHistory: true,
+	}))
+	assert.Equal(t, 2, validations, "the first push must be rejected and retried")
+	assert.Equal(t, remoteTip, gitCmd(t, bare, "rev-parse", "HEAD"))
+	assert.Equal(t, gitserver.CheckoutGitignoreCommitSubject, gitCmd(t, clone, "log", "--format=%s", "@{upstream}..HEAD"))
 }
 
 // A Team Context one commit ahead with a skill publish must reach the remote on
