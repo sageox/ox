@@ -192,6 +192,15 @@ func initLedgerTemplate() {
 			ledgerTemplateErr = err
 			return
 		}
+		// a background repack could still be running while a test copies the template
+		for _, dir := range []string{barePath, clonePath} {
+			for _, setting := range [][2]string{{"maintenance.auto", "false"}, {"gc.auto", "0"}, {"receive.autogc", "false"}} {
+				if err := run(dir, "config", setting[0], setting[1]); err != nil {
+					ledgerTemplateErr = err
+					return
+				}
+			}
+		}
 		if err := run(clonePath, "config", "user.email", "test@test.com"); err != nil {
 			ledgerTemplateErr = err
 			return

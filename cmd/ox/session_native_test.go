@@ -2,12 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +23,8 @@ import (
 	"github.com/sageox/ox/internal/lfs"
 	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
+	"github.com/sageox/ox/internal/sessionid"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -334,13 +339,22 @@ func TestUploadSessionToLedger_ExplicitStopDoorWritesNativeFields(t *testing.T) 
 	}
 }
 
-// TestRecoverFromCache_WritesNativeFieldsToBareRemote covers the recover door
-// end to end: Devon's agent died mid-recording, `ox agent <id> session
-// recover` uploads the orphaned cache to the ledger, and the meta.json that
-// reaches the remote lists the native id and a stop time — the last thing the
-// recording captured, since nobody asked for the stop.
-func TestRecoverFromCache_WritesNativeFieldsToBareRemote(t *testing.T) {
-	f := newDraftLedgerFixture(t)
+const orphanAgentID = "OxRecov"
+
+// orphanedRecording is a recording whose agent died without asking for a stop,
+// with a Ledger that is fetched and uploaded to over HTTP.
+type orphanedRecording struct {
+	*draftLedgerFixture
+	state       *session.RecordingState
+	rawPath     string
+	lastEntryAt time.Time
+	uploading   sync.Once
+	onUpload    func() // runs once, on the server's goroutine, as the first upload starts
+}
+
+func newOrphanedRecording(t *testing.T) *orphanedRecording {
+	t.Helper()
+	f := &orphanedRecording{draftLedgerFixture: newDraftLedgerFixture(t)}
 	t.Chdir(f.projectRoot)
 	for _, key := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"} {
 		t.Setenv(key, t.TempDir())
@@ -361,6 +375,11 @@ func TestRecoverFromCache_WritesNativeFieldsToBareRemote(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/info/lfs/objects/batch"):
+			f.uploading.Do(func() {
+				if f.onUpload != nil {
+					f.onUpload()
+				}
+			})
 			var request struct {
 				Objects []lfs.BatchObject `json:"objects"`
 			}
@@ -380,6 +399,12 @@ func TestRecoverFromCache_WritesNativeFieldsToBareRemote(t *testing.T) {
 			}
 			w.Header().Set("Content-Type", "application/vnd.git-lfs+json")
 			_ = json.NewEncoder(w).Encode(response)
+		case strings.HasPrefix(r.URL.Path, "/ledger.git/"): // fetches, over git's plain-file protocol
+			if out, err := exec.Command("git", "-C", f.barePath, "update-server-info").CombinedOutput(); err != nil {
+				http.Error(w, string(out), http.StatusInternalServerError)
+				return
+			}
+			http.StripPrefix("/ledger.git/", http.FileServer(http.Dir(f.barePath))).ServeHTTP(w, r)
 		case r.Method == http.MethodPut, r.URL.Path == "/verify":
 			w.WriteHeader(http.StatusOK)
 		default:
@@ -396,35 +421,48 @@ func TestRecoverFromCache_WritesNativeFieldsToBareRemote(t *testing.T) {
 	runGit(t, f.ledgerPath, "remote", "set-url", "origin", server.URL+"/ledger.git")
 	runGit(t, f.ledgerPath, "remote", "set-url", "--push", "origin", f.barePath)
 
-	// Given: an orphaned recording whose owner never asked for a stop.
-	const agentID = "OxRecov"
-	state, err := session.StartRecording(f.projectRoot, session.StartRecordingOptions{
-		AgentID: agentID, AdapterName: "claude-code", Username: "testuser",
+	var err error
+	f.state, err = session.StartRecording(f.projectRoot, session.StartRecordingOptions{
+		AgentID: orphanAgentID, AdapterName: "claude-code", Username: "testuser",
 		AgentSessionID: "cc-recover-1", AgentSessionSource: "startup",
 	})
 	require.NoError(t, err)
-	require.NoError(t, writeRawHeader(f.projectRoot, state))
-	rawPath := filepath.Join(state.SessionPath, "raw.jsonl")
-	lastEntryAt := state.StartedAt.Add(2 * time.Minute).UTC().Truncate(time.Second)
-	rawFile, err := os.OpenFile(rawPath, os.O_APPEND|os.O_WRONLY, 0o600)
+	require.NoError(t, writeRawHeader(f.projectRoot, f.state))
+	f.rawPath = filepath.Join(f.state.SessionPath, "raw.jsonl")
+	f.lastEntryAt = f.state.StartedAt.Add(2 * time.Minute).UTC().Truncate(time.Second)
+	rawFile, err := os.OpenFile(f.rawPath, os.O_APPEND|os.O_WRONLY, 0o600)
 	require.NoError(t, err)
 	for _, line := range []string{
-		`{"type":"user","content":"where were we","timestamp":"` + lastEntryAt.Add(-time.Minute).Format(time.RFC3339Nano) + `"}`,
-		`{"type":"assistant","content":"finishing the refactor","timestamp":"` + lastEntryAt.Format(time.RFC3339Nano) + `"}`,
+		`{"type":"user","content":"where were we","timestamp":"` + f.lastEntryAt.Add(-time.Minute).Format(time.RFC3339Nano) + `"}`,
+		`{"type":"assistant","content":"finishing the refactor","timestamp":"` + f.lastEntryAt.Format(time.RFC3339Nano) + `"}`,
 	} {
 		_, err := rawFile.WriteString(line + "\n")
 		require.NoError(t, err)
 	}
 	require.NoError(t, rawFile.Close())
+	return f
+}
+
+func (f *orphanedRecording) recover() error {
+	return recoverFromCache(&agentinstance.Instance{AgentID: orphanAgentID, AgentType: "claude-code"}, f.projectRoot, f.state, f.rawPath)
+}
+
+// TestRecoverFromCache_WritesNativeFieldsToBareRemote covers the recover door
+// end to end: Devon's agent died mid-recording, `ox agent <id> session
+// recover` uploads the orphaned cache to the ledger, and the meta.json that
+// reaches the remote lists the native id and a stop time — the last thing the
+// recording captured, since nobody asked for the stop.
+func TestRecoverFromCache_WritesNativeFieldsToBareRemote(t *testing.T) {
+	// Given: an orphaned recording whose owner never asked for a stop.
+	f := newOrphanedRecording(t)
 
 	// When: the orphan is recovered.
-	inst := &agentinstance.Instance{AgentID: agentID, AgentType: "claude-code"}
-	require.NoError(t, recoverFromCache(inst, f.projectRoot, state, rawPath))
+	require.NoError(t, f.recover())
 
 	// Then: the recovered meta.json on the remote carries both fields.
 	var metaPath string
 	for _, p := range remoteTree(t, f.barePath) {
-		if strings.HasPrefix(p, "sessions/") && strings.HasSuffix(p, "-"+agentID+"/meta.json") {
+		if strings.HasPrefix(p, "sessions/") && strings.HasSuffix(p, "-"+orphanAgentID+"/meta.json") {
 			metaPath = p
 		}
 	}
@@ -437,7 +475,70 @@ func TestRecoverFromCache_WritesNativeFieldsToBareRemote(t *testing.T) {
 	assert.Equal(t, "startup", meta.NativeSessions[0].Source)
 	require.NotNil(t, meta.StoppedAt)
 	assert.True(t, meta.StoppedAt.After(meta.CreatedAt), "stopped_at=%s must be later than created_at=%s", meta.StoppedAt, meta.CreatedAt)
-	assert.True(t, meta.StoppedAt.Equal(lastEntryAt), "with no requested stop, the last captured entry is the stop time: got %s want %s", meta.StoppedAt, lastEntryAt)
+	assert.True(t, meta.StoppedAt.Equal(f.lastEntryAt), "with no requested stop, the last captured entry is the stop time: got %s want %s", meta.StoppedAt, f.lastEntryAt)
+}
+
+// Failure prevented: another session took the name while a recovered one was
+// uploading. Recovery reported it uploaded, or asked for a summary that would
+// have been written into the other session's folder.
+func TestRecoverFromCache_NameTakenWhileUploading(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		rejected bool // the remote then refuses the push, too
+	}{
+		{name: "the push goes through"},
+		{name: "the push fails", rejected: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOrphanedRecording(t)
+			name := filepath.Base(f.state.SessionPath)
+			other := cloneBare(t, f.barePath)
+			runGit(t, other, "config", "user.email", "other@test.sageox.ai")
+			runGit(t, other, "config", "user.name", "other")
+			require.NoError(t, os.MkdirAll(filepath.Join(other, "sessions", name), 0o755))
+			require.NoError(t, lfs.WriteSessionMetaOnly(filepath.Join(other, "sessions", name),
+				lfs.NewSessionMeta(name, "testuser", orphanAgentID, "claude-code", f.state.StartedAt).SessionID(otherSessionID).Build()))
+			runGit(t, other, "add", "sessions")
+			runGit(t, other, "commit", "--no-verify", "-qm", "the other session")
+			hook := filepath.Join(f.barePath, "hooks", "pre-receive")
+			var pushErr error
+			f.onUpload = func() {
+				if out, err := exec.Command("git", "-C", other, "push", "-q", "origin", "HEAD").CombinedOutput(); err != nil {
+					pushErr = fmt.Errorf("%w: %s", err, out)
+				} else if tc.rejected {
+					pushErr = errors.Join(os.MkdirAll(filepath.Dir(hook), 0o755), fakecli.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755))
+				}
+			}
+
+			var err error
+			out := captureRealStdout(t, func() { err = f.recover() })
+
+			require.NoError(t, err)
+			require.NoError(t, pushErr)
+			var got sessionRecoverOutput
+			require.NoError(t, json.Unmarshal(out, &got))
+			assert.False(t, got.Uploaded, "the local copy is not finished until it has its own name")
+			assert.Empty(t, got.SummaryPrompt, "the folder it would name is the other session's")
+			assert.Equal(t, f.state.SessionID, session.PendingUploadID(f.state.SessionPath), "the upload stays owed")
+
+			if tc.rejected {
+				require.NoError(t, os.Remove(hook))
+			}
+			for range 2 {
+				orphans, err := findOrphanedSessionsInDir(filepath.Dir(f.state.SessionPath), f.ledgerPath)
+				require.NoError(t, err)
+				for _, orphan := range orphans {
+					if err := retrySessionUpload(f.projectRoot, f.ledgerPath, orphan); err != nil {
+						t.Logf("retry: %v", err)
+					}
+				}
+			}
+			assert.Equal(t, map[string]string{
+				otherSessionID:    name,
+				f.state.SessionID: sessionid.UniqueFolderName(name, f.state.SessionID),
+			}, publishedIDs(t, f.barePath), "both sessions are published")
+		})
+	}
 }
 
 // TestDoctor_SessionNativeIds: the report-only check fires on a finalized
