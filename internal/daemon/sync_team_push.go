@@ -86,10 +86,10 @@ var TeamPublishLogArgs = []string{"log", "--format=%s%x00", "@{upstream}..HEAD"}
 // back on purpose. The same restriction daemon-git.md requires of every daemon
 // push.
 //
-// The commit that gives a team its first .sageox/.gitignore may go along: ox made
+// The commit that adds or updates .sageox/.gitignore may go along: ox made
 // it, and blocking on it stopped every publish from that checkout for good. On its
-// own it does not start a push, and ValidateTeamPublishPush refuses it when the
-// team already has the file (ox#1286).
+// own it does not start a push, and ValidateTeamPublishPush refuses it when it
+// does more than add ox's rules (ox#1286).
 //
 // Returns (blockingSubject, false) when another commit is ahead, so the caller
 // can name it; ("", false) when no publish is unpushed or the output carries no
@@ -153,12 +153,8 @@ func ValidateTeamPublishPush(ctx context.Context, repoPath string) (alreadyPubli
 			}
 		}
 		if scope == gitignoreCommit {
-			inTeam, err := exec.CommandContext(ctx, "git", "-C", repoPath, "ls-tree", "--name-only", "@{upstream}", "--", gitserver.CheckoutGitignorePath).Output()
-			if err != nil {
-				return false, fmt.Errorf("look for the team's checkout gitignore: %w", err)
-			}
-			if len(inTeam) != 0 {
-				return false, fmt.Errorf("%w: commit %s replaces the team's %s", ErrForeignCommitAhead, hash, gitserver.CheckoutGitignorePath)
+			if err := validateGitignoreCommit(ctx, repoPath, hash); err != nil {
+				return false, err
 			}
 		}
 		// Validate each commit against its own scope. --no-renames exposes
@@ -179,6 +175,32 @@ func ValidateTeamPublishPush(ctx context.Context, repoPath string) (alreadyPubli
 		}
 	}
 	return false, nil
+}
+
+// validateGitignoreCommit refuses a gitignore commit that does more than add ox's
+// own rules, so a publish cannot carry out a change to rules the team wrote.
+func validateGitignoreCommit(ctx context.Context, repoPath, hash string) error {
+	read := func(rev string) (string, error) {
+		// ls-tree first: git show fails the same way for a missing file and a broken repository.
+		entry, err := exec.CommandContext(ctx, "git", "-C", repoPath, "ls-tree", "--name-only", rev, "--", gitserver.CheckoutGitignorePath).Output()
+		if err != nil || len(entry) == 0 {
+			return "", err
+		}
+		content, err := exec.CommandContext(ctx, "git", "-C", repoPath, "show", rev+":"+gitserver.CheckoutGitignorePath).Output()
+		return string(content), err
+	}
+	before, err := read(hash + "^")
+	if err != nil {
+		return fmt.Errorf("read the checkout gitignore before commit %s: %w", hash, err)
+	}
+	after, err := read(hash)
+	if err != nil {
+		return fmt.Errorf("read the checkout gitignore in commit %s: %w", hash, err)
+	}
+	if !gitserver.OnlyAddsCheckoutRules(before, after) {
+		return fmt.Errorf("%w: commit %s changes the team's own rules in %s", ErrForeignCommitAhead, hash, gitserver.CheckoutGitignorePath)
+	}
+	return nil
 }
 
 // pushTeamPublishCommits is the daemon's retry for Team Context writes: it pushes a

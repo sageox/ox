@@ -90,7 +90,7 @@ func commitLocal(t *testing.T, clone, rel, subject string) {
 
 // Failure prevented: a team whose remote never got .sageox/.gitignore. ox commits
 // the file in each checkout, and that commit then blocked every publish from it.
-// A team that has the file must not get a second copy (ox#1286).
+// Updating an older file must not block either; replacing the team's rules must (ox#1286).
 func TestPullTeamContext_GitignoreCommitDoesNotBlockAPublish(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
@@ -98,13 +98,17 @@ func TestPullTeamContext_GitignoreCommitDoesNotBlockAPublish(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name       string
-		teamHasIt  bool
+		teamFile   string
+		localFile  string
 		alsoEdits  string
 		wantPushed bool
 	}{
-		{name: "the team lacks the file", wantPushed: true},
-		{name: "the team has the file", teamHasIt: true},
-		{name: "the commit carries another file", alsoEdits: "notes.md"},
+		{name: "the team lacks the file", localFile: "*\n", wantPushed: true},
+		{name: "the team's file predates a rule", teamFile: "*\n!.gitignore\n", localFile: "*\n!.gitignore\n!add-ons.lock.json\n", wantPushed: true},
+		{name: "the team's own rule is dropped", teamFile: "*\n!ours.md\n", localFile: "*\n!.gitignore\n"},
+		{name: "the team's re-includes are overridden", teamFile: "!ours.md\n", localFile: "!ours.md\n*\n"},
+		{name: "a rule ox does not write is added", teamFile: "*\n", localFile: "*\n!secrets.env\n"},
+		{name: "the commit carries another file", localFile: "*\n", alsoEdits: "notes.md"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -112,14 +116,14 @@ func TestPullTeamContext_GitignoreCommitDoesNotBlockAPublish(t *testing.T) {
 			require.NoError(t, os.MkdirAll(clone, 0o755))
 			setupGitRepo(t, clone)
 			ignore := gitserver.CheckoutGitignorePath
-			if tc.teamHasIt {
-				commitLocal(t, clone, ignore, "team file")
+			require.NoError(t, os.MkdirAll(filepath.Join(clone, ".sageox"), 0o755))
+			if tc.teamFile != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(clone, ignore), []byte(tc.teamFile), 0o644))
+				gitCmd(t, clone, "add", "-f", ignore)
+				gitCmd(t, clone, "commit", "-m", "team file")
 				gitCmd(t, clone, "push")
-				require.NoError(t, os.WriteFile(filepath.Join(clone, ignore), []byte("*\n"), 0o644))
-			} else {
-				require.NoError(t, os.MkdirAll(filepath.Join(clone, ".sageox"), 0o755))
-				require.NoError(t, os.WriteFile(filepath.Join(clone, ignore), []byte("*\n"), 0o644))
 			}
+			require.NoError(t, os.WriteFile(filepath.Join(clone, ignore), []byte(tc.localFile), 0o644))
 			if tc.alsoEdits != "" {
 				require.NoError(t, os.WriteFile(filepath.Join(clone, tc.alsoEdits), []byte("mine\n"), 0o644))
 				gitCmd(t, clone, "add", tc.alsoEdits)

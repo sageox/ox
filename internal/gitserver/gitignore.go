@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/sageox/ox/internal/addons"
@@ -205,6 +206,29 @@ func EnsureCheckoutGitignoreCtx(ctx context.Context, repoPath string) error {
 	// commit the gitignore so it doesn't appear as untracked itself.
 	// follows the same pattern as commitAgentsMD in agents_md.go.
 	return commitCheckoutGitignore(ctx, repoPath)
+}
+
+// OnlyAddsCheckoutRules reports whether after is before plus rules ox requires.
+// An existing file may gain only re-include rules: appending "*" would override
+// whatever the team re-included above it.
+func OnlyAddsCheckoutRules(before, after string) bool {
+	if before != "" && !strings.HasSuffix(before, "\n") {
+		before += "\n"
+	}
+	added, ok := strings.CutPrefix(after, before)
+	if !ok || strings.TrimSpace(added) == "" {
+		return false
+	}
+	for _, line := range strings.Split(added, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if !slices.Contains(checkoutRequiredEntries, line) || (before != "" && !strings.HasPrefix(line, "!")) {
+			return false
+		}
+	}
+	return true
 }
 
 // CheckoutGitignoreNeedsFix returns true if .sageox/.gitignore is missing or
