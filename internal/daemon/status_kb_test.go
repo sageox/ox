@@ -9,9 +9,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/sageox/ox/internal/api"
 	"github.com/sageox/ox/internal/endpoint"
 	"github.com/sageox/ox/internal/paths"
@@ -49,9 +51,12 @@ func TestKBWorkspaceStatus_ReportsClonedBubbles(t *testing.T) {
 		LastSync: synced,
 	})
 	writeBubbleOnDisk(t, "kb_team_2", true, &kbMeta{
-		Type:     api.KBTypeTeam,
-		Slug:     "frontend",
-		LastSync: synced,
+		Type:      api.KBTypeTeam,
+		Slug:      "frontend",
+		Name:      "Frontend Bubble",
+		ScopeType: api.KBScopeTypeTeam,
+		ScopeID:   "team_frontend",
+		LastSync:  synced,
 	})
 
 	rows := s.kbWorkspaceStatus()
@@ -72,6 +77,8 @@ func TestKBWorkspaceStatus_ReportsClonedBubbles(t *testing.T) {
 	team := byID["kb_team_2"]
 	require.Equal(t, "frontend", team.Slug)
 	require.Equal(t, string(api.KBTypeTeam), team.KBType)
+	require.Equal(t, "Frontend Bubble", team.Name)
+	require.Equal(t, "team_frontend", team.TeamID)
 }
 
 // TestKBWorkspaceStatus_MissingMetaStillListed verifies a clone whose meta.json
@@ -123,29 +130,60 @@ func TestKBWorkspaceStatus_EmptyStoreReturnsNil(t *testing.T) {
 	require.Empty(t, s.kbWorkspaceStatus())
 }
 
-// TestFormatKBGroup_OwnerVsFollowerBadge verifies the section header tells the
-// user whether THIS daemon syncs bubbles or a sibling does.
-// Failure prevented: a follower daemon's status implies nothing is syncing the
-// bubbles, when in fact the global-sync owner is keeping them fresh.
-func TestFormatKBGroup_OwnerVsFollowerBadge(t *testing.T) {
-	base := &StatusData{
-		Workspaces: map[string][]WorkspaceSyncStatus{
-			"kb": {{ID: "kb_1", Type: "kb", Slug: "notes", KBType: "personal", Exists: true, LastSync: time.Now()}},
-		},
-		GlobalSyncEndpoint: "staging.sageox.ai",
+// Failure prevented: status called a bubble "synced by another daemon" while
+// nothing synced it, and labeled every team's bubble "team".
+func TestFormatKBGroup_NamesBubblesAndSaysWhenNotSyncing(t *testing.T) {
+	row := func(name, teamID string, age time.Duration) string {
+		return stripANSI(formatKBGroup(&StatusData{
+			ProjectTeamID: "team_here",
+			Workspaces: map[string][]WorkspaceSyncStatus{"kb": {{
+				ID: "kb_1", Type: "kb", Slug: "team", Name: name, KBType: "team",
+				TeamID: teamID, Exists: true, LastSync: time.Now().Add(-age),
+			}}},
+		}, false))
 	}
 
-	owner := *base
-	owner.GlobalSyncOwner = true
-	require.Contains(t, stripANSI(formatKBGroup(&owner, false)), "syncing here")
+	fresh := row("Our Bubble", "team_here", time.Minute)
+	require.Contains(t, fresh, "Our Bubble (team)")
+	require.NotContains(t, fresh, "sync")
+	require.NotContains(t, row("Their Bubble", "team_other", time.Minute), "sync")
+	require.Contains(t, row("Our Bubble", "team_here", 2*time.Hour), "not syncing")
+	require.Contains(t, row("Their Bubble", "team_other", 2*time.Hour), "syncs from its own project")
+	// a daemon from before names were recorded
+	require.Contains(t, row("", "", time.Minute), "team (team)")
 
-	follower := *base
-	follower.GlobalSyncOwner = false
-	out := stripANSI(formatKBGroup(&follower, false))
-	require.Contains(t, out, "synced by another daemon")
-	require.Contains(t, out, "staging.sageox.ai")
-	require.Contains(t, out, "notes")
+	longest := row(strings.Repeat("知識 Bubble ", 10), "team_other", 59*24*time.Hour)
+	for line := range strings.Lines(longest) {
+		require.LessOrEqual(t, ansi.StringWidth(strings.TrimRight(line, "\n")), 80)
+	}
 
-	// no bubbles -> empty section
 	require.Empty(t, formatKBGroup(&StatusData{}, false))
+}
+
+// Failure prevented: anyone who can rename a shared bubble writes to a teammate's
+// clipboard or redraws their terminal through `ox daemon status`.
+func TestFormatKBGroup_DropsTerminalControlsFromNames(t *testing.T) {
+	out := formatKBGroup(&StatusData{Workspaces: map[string][]WorkspaceSyncStatus{"kb": {{
+		ID: "kb_1", Name: "Our\x1b]52;c;cGF5bG9hZA==\x07\x1b[2J\r\nBub\u202eble", KBType: "te\x1b[2Jam",
+		Exists: true, LastSync: time.Now(),
+	}}}}, false)
+	require.Contains(t, stripANSI(out), "OurBubble (team)")
+	for _, unwanted := range []string{"\x1b]", "\x1b[2J", "\x07", "\r", "\u202e", "cGF5"} {
+		require.NotContains(t, out, unwanted)
+	}
+}
+
+// Failure prevented: JSON status says "ok" for a bubble the terminal calls stale.
+func TestKBStatusString(t *testing.T) {
+	bubble := func(teamID string, age time.Duration) WorkspaceSyncStatus {
+		return WorkspaceSyncStatus{TeamID: teamID, Exists: true, LastSync: time.Now().Add(-age)}
+	}
+	status := &StatusData{ProjectTeamID: "team_here", Workspaces: map[string][]WorkspaceSyncStatus{"kb": {
+		bubble("team_here", time.Minute), bubble("team_here", 2*time.Hour), bubble("team_other", 2*time.Hour), {},
+	}}}
+	var got []string
+	for _, b := range BuildStatusJSON(status, "").Bubbles {
+		got = append(got, b.Status)
+	}
+	require.Equal(t, []string{"ok", "stale", "stale", "not_cloned"}, got)
 }

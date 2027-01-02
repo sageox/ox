@@ -59,66 +59,57 @@ only once the replacement is verifiably present.
 
 ---
 
-## Who syncs bubbles — leader-gated, exactly like team context
+## Who syncs bubbles — each project's daemon, for its own team
 
 There is **one daemon per ledger/worktree**, so a user with N projects open runs
-N daemons concurrently. All of them share the *same* on-disk kb store. To avoid N
-daemons each cloning/pulling the same bubbles every tick, kb sync is gated by the
-**per-(user, endpoint) global-sync flock lease** — the identical mechanism that
-already gates team-context pulls (bead ox-6zme).
+N daemons. They share one on-disk kb store. Each daemon lists and syncs the
+bubbles of **its own project's team**. A bubble therefore stays fresh while any
+project on its team has a daemon running.
 
 ```mermaid
 flowchart TD
-    subgraph host["One machine, N per-ledger daemons (same endpoint)"]
-        DA["Daemon A (ledger-1)"]
-        DB["Daemon B (ledger-2)"]
-        DC["Daemon C (ledger-3)"]
+    subgraph host["One machine, N daemons (same endpoint)"]
+        DA["Daemon A (team 1, holds the lease)"]
+        DB["Daemon B (team 1)"]
+        DC["Daemon C (team 2)"]
     end
-    Lease["per-endpoint flock lease<br/>global-sync.lease"]
-    DA -->|"LOCK_EX, owner"| Lease
-    DB -->|"ErrNotOwner, skip"| Lease
-    DC -->|"ErrNotOwner, skip"| Lease
-    DA -->|"pullTeamContexts + syncBubbles"| Disk["shared XDG kb store<br/>KBDir(kb_id)"]
-    DB -.->|"reads on-disk state only"| Disk
-    DC -.->|"reads on-disk state only"| Disk
-    DA -->|"per-kb flock before each reconcile"| KBLock["kb-locks/&lt;kb_id&gt;.lock"]
+    DA -->|"every Team Context"| TC["Team Contexts"]
+    DA -->|"team 1 bubbles"| KBLock["kb-locks/&lt;kb_id&gt;.lock"]
+    DB -->|"team 1 bubbles"| KBLock
+    DC -->|"team 2 bubbles"| KBLock
+    KBLock --> Disk["shared XDG kb store<br/>KBDir(kb_id)"]
 ```
 
-**Two layers, both `flock(2)`, both kernel-released on process death:**
-
-1. **Global-sync lease** (`internal/daemon/global_lease.go`). Acquired once at
-   daemon startup. In the scheduler loop (`internal/daemon/sync.go`, the
-   `teamContextChan` case) only `IsGlobalSyncOwner()` runs `pullTeamContexts`
-   **and** `syncBubbles`. Followers skip both and consume the on-disk state the
-   owner keeps fresh. One API `ListBubbles` call per endpoint, not per daemon.
-
-2. **Per-kb lease** (`internal/daemon/kb_lock.go`). `reconcileBubble` takes a
-   `LOCK_EX|LOCK_NB` on `kb-locks/<kb_id>.lock` before any clone/pull. This is a
-   belt-and-suspenders layer: even if the global lease is bypassed (manual
-   `OX_KB_DISABLE` toggling, lease-file weirdness), two daemons can never clone
-   the same bubble dir simultaneously or have GC rename a clone mid-write.
-
-**Invariant for followers:** a follower daemon never writes a bubble dir. It can
-still *read* and *report* what's on disk — which is exactly what
-`ox daemon status` does (below).
+- **Not gated by the global-sync lease.** That lease still picks one daemon per
+  endpoint for Team Context pulls. Bubbles used to follow it, but the owner lists
+  only its own team, so bubbles of every other team silently stopped syncing.
+- **Per-kb lock** (`internal/daemon/kb_lock.go`). `reconcileBubble` takes a
+  `LOCK_EX|LOCK_NB` on `kb-locks/<kb_id>.lock` before any clone/pull. Two daemons on
+  one team never touch the same bubble at once, and GC cannot rename a clone
+  mid-write. The kernel releases the lock on process death.
+- **Cost.** A daemon lists at most once per `SyncIntervalRead` (the pull cadence),
+  not on every `TeamContextSyncInterval` tick.
 
 Escape hatch: `OX_KB_DISABLE=1` takes the daemon's kb sync loop offline, mirroring
 the client-side merger short-circuit in `internal/kb/merge.go`.
 
 ---
 
-## `ox daemon status` — what's synced + who owns sync
+## `ox daemon status` — what's synced
 
 `StatusData.Workspaces["kb"]` carries one row per locally-cloned bubble, scanned
 from disk (`SyncScheduler.kbWorkspaceStatus` in `internal/daemon/status_kb.go`):
-`kb_id`, slug, type, `.git` existence, and `last_sync` from `meta.json`. Because
-it's a pure disk scan, **any** daemon — owner or follower — reports the same
-picture.
+`kb_id`, name, slug, type, team, `.git` existence, and `last_sync` from
+`meta.json`. Because it's a pure disk scan, **any** daemon reports every team's
+bubbles.
 
-`StatusData.GlobalSyncOwner` / `GlobalSyncEndpoint` tell the user whether *this*
-daemon pulls the bubbles or a sibling does. The human view renders a
-"Knowledge Bubbles (N · syncing here)" or "(N · synced by another daemon
-(<endpoint>))" header so a follower never looks idle when the owner is busy.
+Rows are labeled by name, because every team's own bubble has the slug `team`. A
+row older than `KBStaleSyncThreshold` is `stale` in `--json`, and the row says more:
+
+| Bubble belongs to | Row says |
+|---|---|
+| this project's team | not syncing (a fault) |
+| another team | syncs from its own project (this daemon cannot tell whether that project is open) |
 
 ---
 
@@ -193,9 +184,8 @@ isn't re-litigated; no implementation until Cloud Co-Work needs it.
 
 ## Pointers
 
-- Leader election: `internal/daemon/global_lease.go`
 - Per-kb serialization: `internal/daemon/kb_lock.go`
-- Sync loop gate: `internal/daemon/sync.go` (`teamContextChan` case, `IsGlobalSyncOwner`)
+- Sync tick: `internal/daemon/sync.go` (`syncTeamsAndBubbles`)
 - Reconcile: `internal/daemon/sync_bubbles.go`
 - Status scan: `internal/daemon/status_kb.go`
 - Doctor checks: `cmd/ox/doctor_kb*.go`

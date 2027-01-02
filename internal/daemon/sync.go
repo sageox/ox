@@ -290,7 +290,7 @@ type SyncScheduler struct {
 	eventBus *hooks.EventBus
 
 	// globalSyncLease is the per-(user, endpoint) leader-election handle
-	// for global-sync work (team-context pulls + KB ListBubbles). Owned
+	// for global-sync work (team-context pulls). Owned
 	// by the daemon; injected via SetGlobalSyncLease at startup. nil
 	// means another daemon owns the lease for this endpoint and this
 	// scheduler must skip those global tickers — per-repo work
@@ -309,6 +309,10 @@ type SyncScheduler struct {
 	globalSyncLease    *Lease
 	globalSyncEndpoint string
 	globalSyncLeaseSet bool
+
+	// lastBubbleSync is when this daemon last listed its team's bubbles. The
+	// team-sync goroutine writes it; the event loop reads it only when none runs.
+	lastBubbleSync time.Time
 }
 
 // syncError tracks a sync error with timestamp.
@@ -497,7 +501,7 @@ func (s *SyncScheduler) SetLedgerClonedCallback(fn func(ledgerPath string)) {
 
 // SetGlobalSyncLease wires the per-endpoint global-sync leader-election
 // handle. Pass nil when the daemon failed to acquire the lease — the
-// scheduler will skip team-context pulls and KB ListBubbles ticks, but
+// scheduler will skip team-context pulls, but
 // continue running every per-repo ticker. See bead ox-6zme.
 //
 // Calling this method — even with nil — flips the scheduler out of
@@ -530,7 +534,7 @@ func (s *SyncScheduler) ReleaseGlobalSyncLease() {
 }
 
 // IsGlobalSyncOwner reports whether this scheduler should run
-// global-sync work (team-context pulls + KB ListBubbles).
+// global-sync work (team-context pulls).
 //
 // Three states, only the first is "follower":
 //   - SetGlobalSyncLease(nil) was called — explicit follower, skip global ticks.
@@ -1033,22 +1037,10 @@ func (s *SyncScheduler) Start(ctx context.Context) {
 			readTicker.Reset(jitteredDuration(s.config.SyncIntervalRead, 0.10))
 
 		case <-teamContextChan:
-			// Global-sync gate (ox-6zme): only the daemon holding the
-			// per-endpoint flock lease runs team-context pulls and KB
-			// ListBubbles. Other daemons consume the on-disk state the
-			// owner keeps fresh — every daemon still resolves its own
-			// per-project KB symlinks from whatever is on disk via the
-			// existing reconciler.
 			// Coalesce ticks with the startup pull or a periodic cycle so
 			// slow Team Context remotes never stall Ledger work.
-			if periodicGCDone == nil && teamSyncDone == nil && s.IsGlobalSyncOwner() {
-				teamSyncDone = startDelayedTeamContextSync(ctx, 0, func(ctx context.Context) {
-					s.pullTeamContexts(ctx)
-					// Bubbles share this cadence and deduplicate fetches per repo.
-					if ctx.Err() == nil {
-						s.syncBubbles(ctx)
-					}
-				})
+			if periodicGCDone == nil && teamSyncDone == nil && (s.IsGlobalSyncOwner() || s.bubbleSyncDue()) {
+				teamSyncDone = startDelayedTeamContextSync(ctx, 0, s.syncTeamsAndBubbles)
 			}
 			if teamContextTicker != nil {
 				teamContextTicker.Reset(jitteredDuration(s.config.TeamContextSyncInterval, 0.10))
@@ -1123,6 +1115,26 @@ func (s *SyncScheduler) Start(ctx context.Context) {
 			span.End()
 		}
 	}
+}
+
+// syncTeamsAndBubbles runs one team-context tick. The global-sync owner pulls every
+// Team Context for the endpoint. Each daemon syncs its own project's bubbles: the
+// owner lists only its own team's, so leaving bubbles to it stopped sync for every
+// other team. Daemons that share a team are kept apart by the per-kb lock.
+func (s *SyncScheduler) syncTeamsAndBubbles(ctx context.Context) {
+	if s.IsGlobalSyncOwner() {
+		s.pullTeamContexts(ctx)
+	}
+	if ctx.Err() == nil && s.bubbleSyncDue() {
+		s.lastBubbleSync = time.Now()
+		s.syncBubbles(ctx)
+	}
+}
+
+// bubbleSyncDue reports whether to list bubbles again. No bubble is pulled more
+// often than this, so listing more often is wasted.
+func (s *SyncScheduler) bubbleSyncDue() bool {
+	return time.Since(s.lastBubbleSync) >= intervalForType(s.config, "")
 }
 
 // startDelayedTeamContextSync schedules a background team cycle and reports when

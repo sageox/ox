@@ -319,11 +319,12 @@ type WorkspaceSyncStatus struct {
 	Path           string    `json:"path"`                       // local filesystem path
 	CloneURL       string    `json:"clone_url,omitempty"`        // git remote URL
 	Exists         bool      `json:"exists"`                     // whether path exists locally
-	TeamID         string    `json:"team_id,omitempty"`          // team ID (for team contexts)
+	TeamID         string    `json:"team_id,omitempty"`          // team ID (for team contexts and team-scoped kb)
 	TeamName       string    `json:"team_name,omitempty"`        // team name (for team contexts)
 	TeamSlug       string    `json:"team_slug,omitempty"`        // kebab-case team slug
 	KBType         string    `json:"kb_type,omitempty"`          // bubble type (for kb: personal, team, repo, custom)
 	Slug           string    `json:"slug,omitempty"`             // bubble slug (for kb)
+	Name           string    `json:"name,omitempty"`             // bubble display name (for kb)
 	LastSync       time.Time `json:"last_sync,omitempty"`        // last successful sync
 	LastErr        string    `json:"last_error,omitempty"`       // last error message
 	Syncing        bool      `json:"syncing,omitempty"`          // currently syncing
