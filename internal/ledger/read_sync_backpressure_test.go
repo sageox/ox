@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -199,80 +198,76 @@ func TestReadSyncLFSPersistentRefusalEndsWhenItsWindowCloses(t *testing.T) {
 func TestReadSyncLFSConcurrencyFollowsTheServersBound(t *testing.T) {
 	t.Parallel()
 	const bound = 2
+	// While a refused download waits out its Retry-After the client stays at the
+	// bound, by design, and keeps transferring. The capped phase holds two such
+	// waits of a second each, about 50 objects at this transfer time. The rest
+	// are what the client can widen on, so a shorter transfer or fewer objects
+	// lets a correct client run out of work before it is allowed to widen.
 	const objects = 80
+	const transfer = 100 * time.Millisecond
 	contents := make(map[string][]byte, objects)
 	type arrival struct {
 		at         time.Time
 		concurrent int32
 		capped     bool
 	}
-	var inFlight, served atomic.Int32
-	var mu sync.Mutex
+	var mu sync.Mutex // guards everything down to refused
+	var inFlight int32
 	var arrivals []arrival
+	probed, lifted := false, false
+	refused := make(map[string]bool) // refused downloads that have not retried yet
 	firstWaveReady := make(chan struct{})
-	recoveredOverlap := make(chan struct{})
-	pendingRetries := make(map[string]bool)
-	recoveryArrivals, recoveryHeld := 0, 0
 	f := newReadLFSFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/batch") {
 			grantReadLFSBatch(t, w, r)
 			return
 		}
-		// The cap lifts once the client has been held at it for half the objects.
-		capped := served.Load() < objects/2
-		concurrent := inFlight.Add(1)
-		defer inFlight.Add(-1)
+		oid := filepath.Base(r.URL.Path)
 		mu.Lock()
+		inFlight++
+		concurrent := inFlight
+		delete(refused, oid)
+		// The cap lifts as the refused probe retries. Lifting it on a count of
+		// objects served could leave a refusal outstanding, and the client then
+		// rightly stays narrow for a Retry-After after the server has room.
+		if probed && len(refused) == 0 {
+			lifted = true
+		}
+		capped := !lifted
 		arrivals = append(arrivals, arrival{time.Now(), concurrent, capped})
-		arrivalNumber := len(arrivals)
-		if arrivalNumber == readHydrationConcurrency {
+		firstWave := len(arrivals) <= readHydrationConcurrency
+		if len(arrivals) == readHydrationConcurrency {
 			close(firstWaveReady)
 		}
-		oid := filepath.Base(r.URL.Path)
-		if capped && concurrent > bound {
-			pendingRetries[oid] = true
-		} else {
-			delete(pendingRetries, oid)
-		}
-		// Let all refused objects return and successes raise the bound before
-		// holding a recovery wave. Otherwise the barrier could itself prevent
-		// the successes that are required to widen the limit.
-		if !capped && len(pendingRetries) == 0 {
-			recoveryArrivals++
-		}
-		holdRecovery := recoveryArrivals > 2*readHydrationConcurrency
-		if holdRecovery {
-			recoveryHeld++
-			if recoveryHeld == bound+2 {
-				close(recoveredOverlap)
-			}
+		refuse := capped && concurrent > bound
+		if refuse {
+			refused[oid] = true
+			probed = probed || !firstWave
 		}
 		mu.Unlock()
-		// Require actual overlap instead of assuming a 100ms sleep makes
-		// enough handlers run together on a busy race/coverage runner.
-		var ready <-chan struct{}
-		if arrivalNumber <= readHydrationConcurrency {
-			ready = firstWaveReady
-		} else if holdRecovery {
-			ready = recoveredOverlap
-		}
-		if ready != nil {
+		defer func() {
+			mu.Lock()
+			defer mu.Unlock()
+			inFlight--
+		}()
+		// Hold the first wave until all of it has arrived, so that an early
+		// refusal cannot narrow the client before the wave is complete.
+		if firstWave {
 			select {
-			case <-ready:
+			case <-firstWaveReady:
 			case <-r.Context().Done():
 				return
 			}
 		}
 		// A refusal is answered at once, as the read route answers it; a
 		// transfer takes long enough that concurrent requests overlap observably.
-		if capped && concurrent > bound {
+		if refuse {
 			w.Header().Set("Retry-After", "1")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		time.Sleep(50 * time.Millisecond)
-		_, _ = w.Write(contents[filepath.Base(r.URL.Path)])
-		served.Add(1)
+		time.Sleep(transfer)
+		_, _ = w.Write(contents[oid])
 	})
 	files := make(map[string][]byte, objects)
 	for i := range objects {
@@ -316,9 +311,12 @@ func TestReadSyncLFSConcurrencyFollowsTheServersBound(t *testing.T) {
 	t.Logf("capped: %d arrivals, first wave peak %d, %d probes refused after it; afterwards: %d arrivals, peak %d",
 		len(whileCapped), peak(firstWave), len(probes), len(afterwards), peak(afterwards))
 	require.Greater(t, peak(firstWave), int32(bound), "the first requests go out above the bound; only refusals narrow it")
+	require.NotEmpty(t, probes, "the bound must step up once every refused download has retried")
 	require.LessOrEqual(t, peak(whileCapped[len(firstWave):]), int32(bound+1), "sustained refusals must bring transfers down to what the server serves")
-	for i := 1; i < len(probes); i++ {
-		require.GreaterOrEqual(t, probes[i].Sub(probes[i-1]), time.Second, "a refusal after the first wave must wait for the Retry-After of the one before it")
+	previous := firstWave[len(firstWave)-1].at
+	for _, probe := range probes {
+		require.GreaterOrEqual(t, probe.Sub(previous), time.Second, "a refusal after the first wave must wait for the Retry-After of the one before it")
+		previous = probe
 	}
 	require.GreaterOrEqual(t, peak(afterwards), int32(bound+2), "transfers must widen again once the server stops refusing")
 }
