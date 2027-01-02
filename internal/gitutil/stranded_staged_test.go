@@ -41,6 +41,9 @@ func TestRepairClone_SetsAsideStrandedMurmurs(t *testing.T) {
 	repo := newManagedClone(t)
 	staged := writeMurmur(t, repo, "staged", 48*time.Hour)
 	gitInRepo(t, repo, "add", staged)
+	edited := writeMurmur(t, repo, "edited", 48*time.Hour)
+	gitInRepo(t, repo, "add", edited)
+	writeGitutilFixture(t, repo, edited, string(mustRead(t, filepath.Join(repo, edited)))+"\n")
 	untracked := writeMurmur(t, repo, "untracked", 48*time.Hour)
 	writeGitutilFixture(t, repo, "other.txt", "not a murmur\n")
 	gitInRepo(t, repo, "add", "other.txt")
@@ -51,7 +54,7 @@ func TestRepairClone_SetsAsideStrandedMurmurs(t *testing.T) {
 	dirs, err := ListSetAside(repo)
 	require.NoError(t, err)
 	require.Len(t, dirs, 1)
-	for _, note := range []string{staged, untracked} {
+	for _, note := range []string{staged, edited, untracked} {
 		assert.Contains(t, string(mustRead(t, filepath.Join(dirs[0], note))), "LOCAL")
 		assert.NoFileExists(t, filepath.Join(repo, note))
 	}

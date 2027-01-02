@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -43,44 +42,40 @@ func setAsideStrandedMurmurs(ctx context.Context, repoPath, _ string, logger *sl
 	var notes []string
 	var keep []setAsideFile
 	for _, note := range append(splitNUL(staged), splitNUL(untracked)...) {
-		if data, ok := readStrandedMurmur(repoPath, note); ok {
+		if isStrandedMurmur(repoPath, note) {
 			notes = append(notes, note)
-			keep = append(keep, setAsideFile{path: note, data: data})
+			keep = append(keep, setAsideFile{path: note, moveFrom: filepath.Join(repoPath, filepath.FromSlash(note))})
 		}
 	}
 	if len(notes) == 0 {
 		return false, nil
 	}
-	dir, err := setAside(repoPath, "murmur", keep)
-	if err != nil {
-		return false, err
-	}
-	// The files go last. Until then an interrupted run still finds every note and
-	// finishes; a staged note without its file would be skipped, and the next
-	// session commit could publish it.
-	args := append([]string{"--literal-pathspecs", "rm", "--cached", "--sparse", "--quiet", "--ignore-unmatch", "--"}, notes...)
+	// Unstaged first: a staged note without its file would be skipped here, and the
+	// next session commit could publish it. An untracked one is found again. Force,
+	// because git refuses the whole batch over one note edited after it was staged.
+	args := append([]string{"--literal-pathspecs", "rm", "--cached", "--force", "--sparse", "--quiet", "--ignore-unmatch", "--"}, notes...)
 	if _, err := RunGit(ctx, repoPath, args...); err != nil {
 		return false, fmt.Errorf("unstage stranded murmurs: %w", err)
 	}
-	for _, note := range notes {
-		if err := os.Remove(filepath.Join(repoPath, filepath.FromSlash(note))); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return false, fmt.Errorf("remove stranded murmur: %w", err)
-		}
+	// moved, not copied: the only copy must never depend on a write still in flight
+	dir, err := setAside(repoPath, "murmur", keep)
+	if err != nil {
+		return false, err
 	}
 	logger.Warn("set aside old murmurs an interrupted write had left behind", "repo", repoPath, "notes", len(notes), "kept_in", dir)
 	return true, nil
 }
 
-// readStrandedMurmur returns the file at note if it is a complete murmur past the
+// isStrandedMurmur reports whether the file at note is a complete murmur past the
 // murmur window.
-func readStrandedMurmur(repoPath, note string) ([]byte, bool) {
+func isStrandedMurmur(repoPath, note string) bool {
 	full := filepath.Join(repoPath, filepath.FromSlash(note))
 	if info, err := os.Lstat(full); err != nil || !info.Mode().IsRegular() || refuseSymlinks(repoPath, full) != nil {
-		return nil, false // deleted since it was staged, or not something ox wrote
+		return false // deleted since it was staged, or not something ox wrote
 	}
 	data, err := os.ReadFile(full)
 	if err != nil {
-		return nil, false
+		return false
 	}
 	var murmur struct {
 		ID        string    `json:"id"`
@@ -88,9 +83,9 @@ func readStrandedMurmur(repoPath, note string) ([]byte, bool) {
 		Content   string    `json:"content"`
 	}
 	if json.Unmarshal(data, &murmur) != nil || murmur.Content == "" || murmur.Timestamp.IsZero() {
-		return nil, false
+		return false
 	}
-	return data, path.Base(note) == murmur.ID+".json" && time.Since(murmur.Timestamp) >= strandedMurmurAge
+	return path.Base(note) == murmur.ID+".json" && time.Since(murmur.Timestamp) >= strandedMurmurAge
 }
 
 // restoreMarkedSessionMeta puts back the committed meta.json of a session whose
