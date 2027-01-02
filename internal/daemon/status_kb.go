@@ -3,10 +3,8 @@ package daemon
 // status_kb.go — enumerate locally-synced knowledge bubbles for `ox daemon
 // status`. Purely local: it scans the canonical XDG kb root
 // (paths.KBDir("")) and reads each bubble's .sageox/meta.json. This works in
-// ANY daemon, owner or follower — followers report the on-disk truth the
-// global-sync owner keeps fresh (see global_lease.go / sync.go:920-928), so
-// `ox daemon status` always shows what's on disk regardless of which daemon
-// holds the lease.
+// ANY daemon, including for bubbles of other projects' teams, which those
+// projects' daemons keep fresh (see syncTeamsAndBubbles).
 //
 // The daemon owns git reads (clone/pull); this is a read-only status view, so
 // it never touches git state beyond a .git existence stat.
@@ -15,9 +13,15 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"time"
 
+	"github.com/sageox/ox/internal/api"
 	"github.com/sageox/ox/internal/paths"
 )
+
+// KBStaleSyncThreshold is how old a bubble's last sync may be before `ox daemon
+// status` and `ox doctor` call it stale.
+const KBStaleSyncThreshold = time.Hour
 
 // kbWorkspaceStatus returns one WorkspaceSyncStatus per locally-cloned
 // knowledge bubble, sourced entirely from disk. Returns nil (not an error)
@@ -63,6 +67,10 @@ func (s *SyncScheduler) kbWorkspaceStatus() []WorkspaceSyncStatus {
 		if meta, err := readKBMeta(kbPath); err == nil {
 			row.KBType = string(meta.Type)
 			row.Slug = meta.Slug
+			row.Name = meta.Name
+			if meta.ScopeType == api.KBScopeTypeTeam {
+				row.TeamID = meta.ScopeID
+			}
 			row.LastSync = meta.LastSync
 		}
 

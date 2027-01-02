@@ -6,8 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/sageox/ox/internal/theme"
 	"github.com/sageox/ox/internal/tui"
@@ -36,7 +38,7 @@ type StatusJSON struct {
 	Issues     []statusIssueJSON       `json:"issues,omitempty"`
 	AutoExitIn string                  `json:"auto_exit_in,omitempty"`
 
-	// global-sync ownership: whether THIS daemon pulls team contexts + bubbles
+	// global-sync ownership: whether THIS daemon pulls team contexts
 	// for its endpoint, or a sibling daemon does. Surfaced so tooling can tell
 	// an idle follower apart from a daemon that genuinely syncs nothing.
 	GlobalSyncOwner    bool   `json:"global_sync_owner"`
@@ -75,6 +77,8 @@ type statusTeamContextJSON struct {
 
 type statusBubbleJSON struct {
 	KBID     string     `json:"kb_id"`
+	Name     string     `json:"name,omitempty"`
+	TeamID   string     `json:"team_id,omitempty"`
 	Slug     string     `json:"slug,omitempty"`
 	KBType   string     `json:"kb_type,omitempty"`
 	Status   string     `json:"status"`
@@ -184,9 +188,11 @@ func BuildStatusJSON(status *StatusData, cliVersion string) *StatusJSON {
 	for _, b := range status.Workspaces["kb"] {
 		bj := statusBubbleJSON{
 			KBID:   b.ID,
+			Name:   b.Name,
+			TeamID: b.TeamID,
 			Slug:   b.Slug,
 			KBType: b.KBType,
-			Status: wsStatusString(b),
+			Status: kbStatusString(b),
 			Path:   b.Path,
 		}
 		if !b.LastSync.IsZero() {
@@ -736,9 +742,7 @@ func formatWorkspaceGroups(status *StatusData, verbose bool) string {
 }
 
 // formatKBGroup renders the Knowledge Bubbles section of `ox daemon status`:
-// a header with an owner badge (this daemon syncs them vs another daemon does)
-// and one tree row per locally-synced bubble. Returns "" when no bubbles are
-// on disk. Rendering mirrors the Other Team Contexts block, but bubbles are
+// one tree row per locally-synced bubble. Returns "" when no bubbles are on disk. Rendering mirrors the Other Team Contexts block, but bubbles are
 // a separate primitive — curated syntheses, not team-context successors
 // (ox ADR-028; sync mechanics in docs/specs/kb-daemon-sync.md).
 func formatKBGroup(status *StatusData, verbose bool) string {
@@ -751,34 +755,28 @@ func formatKBGroup(status *StatusData, verbose bool) string {
 	out.WriteString("\n")
 	out.WriteString(styleBold.Render("Knowledge Bubbles"))
 	out.WriteString(styleMuted.Render(fmt.Sprintf(" (%d)", len(bubbles))))
-	// owner badge: only the global-sync owner actually pulls these; followers
-	// read the on-disk state the owner keeps fresh.
-	if status.GlobalSyncOwner {
-		out.WriteString(styleMuted.Render(" · syncing here"))
-	} else {
-		badge := " · synced by another daemon"
-		if status.GlobalSyncEndpoint != "" {
-			badge = " · synced by another daemon (" + status.GlobalSyncEndpoint + ")"
-		}
-		out.WriteString(styleMuted.Render(badge))
-	}
 	out.WriteString("\n")
 
-	// label each bubble by slug (falling back to kb_id), tagged with its type.
+	// Label by name: every team's own bubble has the same slug, "team".
 	label := func(b WorkspaceSyncStatus) string {
-		name := b.Slug
+		name := b.Name
+		if name == "" {
+			name = b.Slug
+		}
 		if name == "" {
 			name = b.ID
 		}
+		name = printableText(name)
+		tag := ""
 		if b.KBType != "" {
-			return name + styleMuted.Render(" ("+b.KBType+")")
+			tag = " (" + printableText(b.KBType) + ")"
 		}
-		return name
+		return ansi.Truncate(name, kbLabelWidth-ansi.StringWidth(tag), "…") + styleMuted.Render(tag)
 	}
 
 	alignWidth := 0
 	for _, b := range bubbles {
-		rawLen := len(stripANSI(label(b)))
+		rawLen := ansi.StringWidth(label(b))
 		if rawLen > alignWidth {
 			alignWidth = rawLen
 		}
@@ -791,8 +789,8 @@ func formatKBGroup(status *StatusData, verbose bool) string {
 			branch = "└── "
 		}
 		lbl := label(b)
-		padding := strings.Repeat(" ", alignWidth-len(stripANSI(lbl)))
-		row := styleMuted.Render("    "+branch) + lbl + padding + formatWSStatus(b)
+		padding := strings.Repeat(" ", alignWidth-ansi.StringWidth(lbl))
+		row := styleMuted.Render("    "+branch) + lbl + padding + formatKBStatus(b, status.ProjectTeamID)
 		if verbose {
 			row += styleMuted.Render("  " + b.Path)
 		}
@@ -800,6 +798,44 @@ func formatKBGroup(status *StatusData, verbose bool) string {
 	}
 
 	return out.String()
+}
+
+// kbStatusString is wsStatusString plus "stale" for a last sync past the threshold.
+func kbStatusString(b WorkspaceSyncStatus) string {
+	status := wsStatusString(b)
+	if status == "ok" && time.Since(b.LastSync) > KBStaleSyncThreshold {
+		return "stale"
+	}
+	return status
+}
+
+// formatKBStatus calls a stale bubble a fault only for this project's team. Another
+// team's is synced by that team's own daemons, and this daemon cannot tell whether
+// one is failing or none is running.
+func formatKBStatus(b WorkspaceSyncStatus, projectTeamID string) string {
+	if kbStatusString(b) != "stale" {
+		return formatWSStatus(b)
+	}
+	age := formatRelativeTime(time.Since(b.LastSync))
+	if b.TeamID != "" && b.TeamID != projectTeamID {
+		return styleMuted.Render("○ " + age + " · syncs from its own project")
+	}
+	return styleWarning.Render("◐ " + age + " · not syncing")
+}
+
+// kbLabelWidth keeps a bubble row, with its longest status, within 80 columns.
+const kbLabelWidth = 30
+
+// printableText drops terminal escape sequences and control characters. Anyone who
+// can rename a shared bubble chooses this text, and it is printed on teammates'
+// terminals.
+func printableText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return -1
+		}
+		return r
+	}, ansi.Strip(s))
 }
 
 // formatCodeIndexInline renders a compact single-line code index status for tree display.

@@ -45,7 +45,7 @@ import (
 // before doctor flags the bubble as stale. Matches the typical daemon read
 // cadence (well under an hour) so we only flag bubbles that are genuinely
 // behind, not ones in the middle of a normal pull cycle.
-const kbStaleSyncThreshold = 1 * time.Hour
+const kbStaleSyncThreshold = daemon.KBStaleSyncThreshold
 
 // kbLifecycleProvisionFailed is the lifecycle_state value the kb API returns
 // when a bubble's server-side provisioning failed. Not exported as a typed

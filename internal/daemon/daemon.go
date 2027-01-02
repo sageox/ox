@@ -1009,7 +1009,7 @@ func (d *Daemon) writePidFile() error {
 
 // acquireGlobalSyncLease attempts to claim the per-endpoint global-sync
 // flock for this daemon's lifetime. On success d.globalSyncLease is set
-// and the scheduler will run team-context + KB ListBubbles ticks; on
+// and the scheduler will run team-context ticks; on
 // ErrNotOwner d.globalSyncLease stays nil and another daemon owns those
 // responsibilities. Any other error is treated like ErrNotOwner — we'd
 // rather have a daemon with degraded global sync than a daemon that
@@ -1424,7 +1424,7 @@ func (d *Daemon) initComponents() time.Duration {
 	// Acquire the flock lease BEFORE the scheduler runs so the first
 	// teamContextChan tick sees the correct ownership state. Failure
 	// to acquire is not a startup error — non-owner daemons keep doing
-	// per-repo work and just skip team-context + KB ListBubbles ticks.
+	// per-repo work and just skip team-context ticks.
 	d.acquireGlobalSyncLease(projectEndpoint)
 	d.scheduler.SetGlobalSyncLease(endpoint.NormalizeEndpoint(projectEndpoint), d.globalSyncLease)
 	if err := UpdateGlobalSyncOwnership(endpoint.NormalizeEndpoint(projectEndpoint), d.globalSyncLease != nil); err != nil {
@@ -1872,8 +1872,8 @@ func (s *daemonServiceImpl) Status() *StatusData {
 	}
 
 	// knowledge bubbles: scanned from disk so any daemon (owner or follower)
-	// reports what's synced. Only the global-sync owner actually writes these
-	// dirs (see sync.go:920-928), but the on-disk state is the shared truth.
+	// reports what's synced. Each daemon writes only its own team's bubbles
+	// (see syncTeamsAndBubbles), but the on-disk state is the shared truth.
 	if kbRows := s.d.scheduler.kbWorkspaceStatus(); len(kbRows) > 0 {
 		workspaces["kb"] = kbRows
 	}

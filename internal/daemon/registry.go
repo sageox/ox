@@ -29,7 +29,7 @@ type DaemonInfo struct {
 
 	// GlobalSyncOwner is true if this daemon holds the per-endpoint
 	// global-sync flock lease — i.e. it is the daemon responsible for
-	// team-context pulls and KB ListBubbles for this user+endpoint.
+	// team-context pulls for this user+endpoint.
 	// Doctor cross-references this against the running-daemons list to
 	// flag "0 owners" or ">1 owner" anomalies. See bead ox-6zme.
 	GlobalSyncOwner bool `json:"global_sync_owner,omitempty"`

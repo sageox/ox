@@ -53,7 +53,7 @@ const globalLeaseFileName = "global-sync.lease"
 
 // Lease is a per-(user, endpoint) advisory lock claiming ownership of
 // global-sync work. Only the daemon that successfully Acquired the lease
-// runs team-context pulls and KB ListBubbles; other daemons set their
+// runs team-context pulls; other daemons set their
 // lease handle to nil and skip those tickers.
 //
 // Lease lifetime is the daemon's lifetime — acquired in initComponents
@@ -143,7 +143,7 @@ func globalLeasePath(ep string) (string, error) {
 //     daemon shutdown.
 //   - (nil, ErrNotOwner) when another daemon already holds the lease for
 //     this endpoint. The daemon is still healthy — it just won't run
-//     team-context or KB ListBubbles ticks.
+//     team-context ticks.
 //   - (nil, err) on filesystem failure or invalid endpoint.
 func AcquireGlobalSyncLease(ep string) (*Lease, error) {
 	path, err := globalLeasePath(ep)
