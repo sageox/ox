@@ -809,6 +809,11 @@ func (m *Manager) executeItem(ctx context.Context, item *WorkItem) {
 		m.mu.Unlock()
 
 		if runErr != nil {
+			if h, ok := handler.(runErrorHandler); ok && h.HandleRunError(item, runErr) {
+				m.queue.Complete(item.DedupKey)
+				return
+			}
+
 			item.Attempts++
 			item.LastErr = runErr.Error()
 

@@ -12,19 +12,42 @@ import (
 // errors and logs; the CLI's own error line is short, anything longer is noise.
 const failureDetailLimit = 2048
 
-// failureDetail returns the first failureDetailLimit bytes of stderr (stdout
-// when stderr is empty), redacted. The claude CLI often reports its failure
-// (rate limit, not logged in) as one short line on stdout with an empty stderr.
+// failureDetail returns the first failureDetailLimit bytes of stderr (plain
+// stdout when stderr is empty), redacted. The claude CLI often reports its
+// failure (rate limit, not logged in) as one short line on stdout, so such a
+// line wins over a stderr that names no known cause, like an unrelated warning.
 func failureDetail(stderr, stdout string) string {
 	detail := strings.TrimSpace(stderr)
+	plain := plainLines(stdout)
 	if detail == "" {
-		detail = strings.TrimSpace(stdout)
+		detail = strings.Join(plain, "\n")
+	} else if classifyAgentFailure(detail) == failureReasonUnknown {
+		for _, line := range plain {
+			if classifyAgentFailure(line) != failureReasonUnknown {
+				detail = line
+				break
+			}
+		}
 	}
 	detail = logger.RedactSecrets(detail)
 	if len(detail) > failureDetailLimit {
 		detail = detail[:failureDetailLimit] + "...(truncated)"
 	}
 	return detail
+}
+
+// plainLines returns stdout's non-empty lines without the stream-json ones:
+// those carry session text, which may mention a rate limit or a login without
+// the CLI having hit one.
+func plainLines(stdout string) []string {
+	var plain []string
+	for line := range strings.Lines(stdout) {
+		line = strings.TrimSpace(line)
+		if line != "" && !strings.HasPrefix(line, "{") {
+			plain = append(plain, line)
+		}
+	}
+	return plain
 }
 
 // failureTail returns the last failureDetailLimit bytes of a failed CLI's
