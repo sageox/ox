@@ -34,9 +34,9 @@ func stageMarkedMeta(t *testing.T, repo string) {
 	gitInRepo(t, repo, "add", markedMeta)
 }
 
-// Failure prevented: a note whose commit was interrupted stays on one machine
-// for good. Every pull carries it along and nothing ever commits it.
-func TestRepairClone_CommitsStrandedMurmurs(t *testing.T) {
+// Failure prevented: a note whose commit was interrupted is carried through
+// every pull for good, and the next session commit publishes months-old work.
+func TestRepairClone_SetsAsideStrandedMurmurs(t *testing.T) {
 	t.Parallel()
 	repo := newManagedClone(t)
 	staged := writeMurmur(t, repo, "staged", 48*time.Hour)
@@ -44,24 +44,29 @@ func TestRepairClone_CommitsStrandedMurmurs(t *testing.T) {
 	untracked := writeMurmur(t, repo, "untracked", 48*time.Hour)
 	writeGitutilFixture(t, repo, "other.txt", "not a murmur\n")
 	gitInRepo(t, repo, "add", "other.txt")
+	head := gitInRepo(t, repo, "rev-parse", "HEAD")
 
 	assert.Equal(t, []string{"stranded_murmurs"}, repairForTest(t, repo))
 
+	dirs, err := ListSetAside(repo)
+	require.NoError(t, err)
+	require.Len(t, dirs, 1)
 	for _, note := range []string{staged, untracked} {
-		assert.Contains(t, gitInRepo(t, repo, "show", "HEAD:"+note), "LOCAL")
+		assert.Contains(t, string(mustRead(t, filepath.Join(dirs[0], note))), "LOCAL")
+		assert.NoFileExists(t, filepath.Join(repo, note))
 	}
-	assert.Equal(t, "murmur: 2 recovered", gitInRepo(t, repo, "log", "-1", "--format=%s"))
-	assert.Equal(t, "A  other.txt", gitInRepo(t, repo, "status", "--porcelain"), "unrelated staged work is not published")
+	assert.Equal(t, head, gitInRepo(t, repo, "rev-parse", "HEAD"), "a commit here could hold back other pushes")
+	assert.Equal(t, "other.txt", gitInRepo(t, repo, "diff", "--cached", "--name-only"), "unrelated staged work stays")
 	assert.Empty(t, repairForTest(t, repo), "a second run has nothing to do")
 }
 
-// Failure prevented: ox publishes a note its writer is still committing, one
-// its writer withdrew, or a file that is not a note.
+// Failure prevented: ox takes away a note its writer is still committing, or a
+// file that is not a note.
 func TestRepairClone_LeavesOtherMurmurFilesAlone(t *testing.T) {
 	t.Parallel()
 	for name, setup := range map[string]func(t *testing.T, repo string){
 		"just written": func(t *testing.T, repo string) {
-			gitInRepo(t, repo, "add", writeMurmur(t, repo, "fresh", time.Minute))
+			gitInRepo(t, repo, "add", writeMurmur(t, repo, "fresh", 23*time.Hour))
 		},
 		"deleted before it was committed": func(t *testing.T, repo string) {
 			note := writeMurmur(t, repo, "gone", 48*time.Hour)
@@ -85,32 +90,6 @@ func TestRepairClone_LeavesOtherMurmurFilesAlone(t *testing.T) {
 			assert.Equal(t, head, gitInRepo(t, repo, "rev-parse", "HEAD"))
 		})
 	}
-}
-
-// Failure prevented: ox publishes a note again after somebody deleted it, or
-// walks the whole history on every sync to decide not to.
-func TestRepairClone_SetsAsideMurmursThatWereDeleted(t *testing.T) {
-	t.Parallel()
-	repo := newManagedClone(t)
-	note := writeMurmur(t, repo, "deleted", 48*time.Hour)
-	gitInRepo(t, repo, "add", note)
-	gitInRepo(t, repo, "commit", "-qm", "murmur: x")
-	data := mustRead(t, filepath.Join(repo, note))
-	gitInRepo(t, repo, "rm", "-q", note)
-	gitInRepo(t, repo, "commit", "-qm", "delete")
-	writeGitutilFixture(t, repo, note, string(data))
-	gitInRepo(t, repo, "add", note)
-	head := gitInRepo(t, repo, "rev-parse", "HEAD")
-
-	assert.Equal(t, []string{"stranded_murmurs"}, repairForTest(t, repo))
-
-	assert.Equal(t, head, gitInRepo(t, repo, "rev-parse", "HEAD"))
-	assert.Empty(t, gitInRepo(t, repo, "diff", "HEAD", "--name-only"))
-	dirs, err := ListSetAside(repo)
-	require.NoError(t, err)
-	require.Len(t, dirs, 1)
-	assert.Equal(t, data, mustRead(t, filepath.Join(dirs[0], note)))
-	assert.Empty(t, repairForTest(t, repo), "a second run has nothing to do")
 }
 
 // Failure prevented: a conflict staged with its markers is no longer a conflict
@@ -141,4 +120,7 @@ func TestRepairClone_LeavesSessionMetaBeingFixedAlone(t *testing.T) {
 	assert.Empty(t, repairForTest(t, repo))
 
 	assert.Equal(t, fixing, string(mustRead(t, filepath.Join(repo, markedMeta))))
+	dirs, err := ListSetAside(repo)
+	require.NoError(t, err)
+	assert.Empty(t, dirs)
 }

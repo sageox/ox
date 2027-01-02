@@ -121,8 +121,8 @@ func TestRepairs_SurviveAFailureAtEveryGitCommand(t *testing.T) {
 		{name: "stranded murmur", run: repair, keep: "LOCAL", setup: func(t *testing.T, repo string) {
 			gitInRepo(t, repo, "add", writeMurmur(t, repo, "stranded", 48*time.Hour))
 		}, want: func(t *testing.T, repo string) {
-			assert.Equal(t, "murmur: 1 recovered", gitInRepo(t, repo, "log", "-1", "--format=%s"))
-			assert.Empty(t, gitInRepo(t, repo, "status", "--porcelain"))
+			assert.Empty(t, gitInRepo(t, repo, "diff", "--cached", "--name-only"), "a later commit would publish it")
+			assert.NoFileExists(t, filepath.Join(repo, "data/murmurs", time.Now().UTC().Add(-48*time.Hour).Format("2006-01-02/15"), "stranded.json"))
 		}},
 		{name: "session metadata staged with markers", run: repair, keep: "LOCAL", setup: stageMarkedMeta, want: func(t *testing.T, repo string) {
 			assert.JSONEq(t, `{"title":"team"}`, string(mustRead(t, filepath.Join(repo, markedMeta))))
