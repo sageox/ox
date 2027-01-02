@@ -148,7 +148,7 @@ func TestFormatKBGroup_NamesBubblesAndSaysWhenNotSyncing(t *testing.T) {
 	require.NotContains(t, fresh, "sync")
 	require.NotContains(t, row("Their Bubble", "team_other", time.Minute), "sync")
 	require.Contains(t, row("Our Bubble", "team_here", 2*time.Hour), "not syncing")
-	require.Contains(t, row("Their Bubble", "team_other", 2*time.Hour), "no open project uses it")
+	require.Contains(t, row("Their Bubble", "team_other", 2*time.Hour), "syncs from its own project")
 	// a daemon from before names were recorded
 	require.Contains(t, row("", "", time.Minute), "team (team)")
 
@@ -185,5 +185,5 @@ func TestKBStatusString(t *testing.T) {
 	for _, b := range BuildStatusJSON(status, "").Bubbles {
 		got = append(got, b.Status)
 	}
-	require.Equal(t, []string{"ok", "stale", "paused", "not_cloned"}, got)
+	require.Equal(t, []string{"ok", "stale", "stale", "not_cloned"}, got)
 }

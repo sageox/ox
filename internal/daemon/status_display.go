@@ -192,7 +192,7 @@ func BuildStatusJSON(status *StatusData, cliVersion string) *StatusJSON {
 			TeamID: b.TeamID,
 			Slug:   b.Slug,
 			KBType: b.KBType,
-			Status: kbStatusString(b, status.ProjectTeamID),
+			Status: kbStatusString(b),
 			Path:   b.Path,
 		}
 		if !b.LastSync.IsZero() {
@@ -800,33 +800,31 @@ func formatKBGroup(status *StatusData, verbose bool) string {
 	return out.String()
 }
 
-// kbStatusString is wsStatusString plus what an old last sync means. A bubble syncs
-// only while a daemon for its team runs, so for this project's team age is a fault
-// ("stale"), and for another team it means no project is open ("paused").
-func kbStatusString(b WorkspaceSyncStatus, projectTeamID string) string {
+// kbStatusString is wsStatusString plus "stale" for a last sync past the threshold.
+func kbStatusString(b WorkspaceSyncStatus) string {
 	status := wsStatusString(b)
-	if status != "ok" || time.Since(b.LastSync) <= KBStaleSyncThreshold {
-		return status
+	if status == "ok" && time.Since(b.LastSync) > KBStaleSyncThreshold {
+		return "stale"
 	}
-	if b.TeamID != "" && b.TeamID != projectTeamID {
-		return "paused"
-	}
-	return "stale"
+	return status
 }
 
+// formatKBStatus calls a stale bubble a fault only for this project's team. Another
+// team's is synced by that team's own daemons, and this daemon cannot tell whether
+// one is failing or none is running.
 func formatKBStatus(b WorkspaceSyncStatus, projectTeamID string) string {
-	switch kbStatusString(b, projectTeamID) {
-	case "paused":
-		return styleMuted.Render("○ " + formatRelativeTime(time.Since(b.LastSync)) + " · no open project uses it")
-	case "stale":
-		return styleWarning.Render("◐ " + formatRelativeTime(time.Since(b.LastSync)) + " · not syncing")
-	default:
+	if kbStatusString(b) != "stale" {
 		return formatWSStatus(b)
 	}
+	age := formatRelativeTime(time.Since(b.LastSync))
+	if b.TeamID != "" && b.TeamID != projectTeamID {
+		return styleMuted.Render("○ " + age + " · syncs from its own project")
+	}
+	return styleWarning.Render("◐ " + age + " · not syncing")
 }
 
 // kbLabelWidth keeps a bubble row, with its longest status, within 80 columns.
-const kbLabelWidth = 34
+const kbLabelWidth = 30
 
 // printableText drops terminal escape sequences and control characters. Anyone who
 // can rename a shared bubble chooses this text, and it is printed on teammates'

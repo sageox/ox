@@ -104,12 +104,12 @@ from disk (`SyncScheduler.kbWorkspaceStatus` in `internal/daemon/status_kb.go`):
 bubbles.
 
 Rows are labeled by name, because every team's own bubble has the slug `team`. A
-row older than `KBStaleSyncThreshold` says why:
+row older than `KBStaleSyncThreshold` is `stale` in `--json`, and the row says more:
 
-| Bubble belongs to | Row says | `--json` status |
-|---|---|---|
-| this project's team | not syncing (a fault) | `stale` |
-| another team | no open project uses it | `paused` |
+| Bubble belongs to | Row says |
+|---|---|
+| this project's team | not syncing (a fault) |
+| another team | syncs from its own project (this daemon cannot tell whether that project is open) |
 
 ---
 
