@@ -52,12 +52,16 @@ func RepairClone(ctx context.Context, repoPath string, logger *slog.Logger) (rep
 		{"head_off_branch", reattachHead},
 		{"mixed_sessions", finishPendingSeparation},
 		{"parked_changes", restorePendingAutostash},
+		// after parked changes, which can bring either of these back
+		{"marked_session_meta", restoreMarkedSessionMeta},
+		{"stranded_murmurs", publishStrandedMurmurs},
 	}
+	// the clone works without these; their files wait for the next cycle
+	optional := map[string]bool{"parked_changes": true, "marked_session_meta": true, "stranded_murmurs": true}
 	for _, step := range steps {
 		changed, stepErr := step.run(ctx, repoPath, gitDir, logger)
-		if stepErr != nil && step.name == "parked_changes" {
-			// the clone itself works; these files wait for the next cycle
-			logger.Warn("could not put parked local changes back yet", "repo", repoPath, "error", stepErr)
+		if stepErr != nil && optional[step.name] {
+			logger.Warn("could not finish a clone repair yet", "repo", repoPath, "repair", step.name, "error", stepErr)
 			continue
 		}
 		if stepErr != nil {

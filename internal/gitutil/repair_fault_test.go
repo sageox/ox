@@ -118,6 +118,16 @@ func TestRepairs_SurviveAFailureAtEveryGitCommand(t *testing.T) {
 			assert.Empty(t, gitInRepo(t, repo, "status", "--porcelain"))
 			assert.Equal(t, "base\n", string(mustRead(t, filepath.Join(repo, "n.txt"))))
 		}},
+		{name: "stranded murmur", run: repair, keep: "LOCAL", setup: func(t *testing.T, repo string) {
+			gitInRepo(t, repo, "add", writeMurmur(t, repo, "stranded", 48*time.Hour))
+		}, want: func(t *testing.T, repo string) {
+			assert.Equal(t, "murmur: 1 recovered", gitInRepo(t, repo, "log", "-1", "--format=%s"))
+			assert.Empty(t, gitInRepo(t, repo, "status", "--porcelain"))
+		}},
+		{name: "session metadata staged with markers", run: repair, keep: "LOCAL", setup: stageMarkedMeta, want: func(t *testing.T, repo string) {
+			assert.JSONEq(t, `{"title":"team"}`, string(mustRead(t, filepath.Join(repo, markedMeta))))
+			assert.Empty(t, gitInRepo(t, repo, "diff", "HEAD", "--name-only"))
+		}},
 		{name: "abandoned merge", run: repair, keep: "LOCAL", setup: func(t *testing.T, repo string) {
 			diverge(t, repo)
 			addCommit(t, repo, "n.txt", "mine\n", "mine")
