@@ -2,6 +2,7 @@ package agentwork
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"log/slog"
 	"os"
@@ -12,6 +13,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/testutil/fakecli"
 )
 
 func TestClassifyAgentFailure(t *testing.T) {
@@ -24,6 +28,12 @@ func TestClassifyAgentFailure(t *testing.T) {
 		{"plain limit", "You've hit your limit", failureReasonQuotaExhausted},
 		{"usage limit", "Claude AI usage limit reached|1760000000", failureReasonQuotaExhausted},
 		{"rate limit mixed case", "API Error: Rate Limit exceeded", failureReasonQuotaExhausted},
+		{"not logged in", "Not logged in · Please run /login", failureReasonAuthRequired},
+		{"run login only", "please run /login to continue", failureReasonAuthRequired},
+		{"authentication error", "API Error: 401 authentication_error", failureReasonAuthRequired},
+		{"unauthorized", "401 Unauthorized", failureReasonAuthRequired},
+		{"invalid api key", "Invalid API key · Fix external API key", failureReasonAuthRequired},
+		{"unrelated mention of authentication", "could not summarize the authentication refactor", failureReasonUnknown},
 		{"unrelated failure", "permission denied reading transcript", failureReasonUnknown},
 		{"empty", "", failureReasonUnknown},
 	}
@@ -179,4 +189,134 @@ func TestQuotaExhaustionPausesSummarizationForAllSessions(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, req.SkipLLM, "a session skipped during the pause must be summarized once it ends")
 	assert.Equal(t, 1, strings.Count(logs.String(), "summarization resumed: quota pause ended"))
+}
+
+// A logged-out claude CLI fails identically for every session, so the first
+// failure must pause spawning for a fixed window and a failure after the window
+// must pause again.
+func TestAuthFailurePausesSummarizationForFixedWindow(t *testing.T) {
+	var logs bytes.Buffer
+	handler := NewSessionFinalizeHandlerForTest(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	clock := time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
+	handler.now = func() time.Time { return clock }
+
+	itemFor := func(name string) *WorkItem {
+		ledgerPath := createTestSession(t, name, nil)
+		sessionDir := filepath.Join(ledgerPath, "sessions", name)
+		return &WorkItem{ID: name, Type: sessionFinalizeType, Payload: &SessionFinalizePayload{
+			SessionDir: sessionDir, RawPath: filepath.Join(sessionDir, "raw.jsonl"),
+			Missing: requiredArtifacts, LedgerPath: ledgerPath,
+		}}
+	}
+
+	// attempt mimics the runner contract: BuildPrompt decides whether the agent
+	// is spawned, ProcessResult records the failure when it was.
+	spawns := 0
+	attempt := func(name string) {
+		item := itemFor(name)
+		req, err := handler.BuildPrompt(item)
+		require.NoError(t, err)
+		if req.SkipLLM {
+			require.NoError(t, handler.ProcessResult(item, &RunResult{}))
+			return
+		}
+		spawns++
+		require.NoError(t, handler.ProcessResult(item, &RunResult{ExitCode: 1, Output: "Not logged in · Please run /login"}))
+	}
+
+	attempt("2026-05-04T15-00-testuser-OxAuthA")
+	require.Equal(t, 1, spawns)
+	attempt("2026-05-04T15-00-testuser-OxAuthB")
+	require.Equal(t, 1, spawns, "paused: the agent must not be spawned again")
+
+	clock = clock.Add(14 * time.Minute)
+	attempt("2026-05-04T15-00-testuser-OxAuthC")
+	require.Equal(t, 1, spawns, "still inside the 15 minute window")
+
+	clock = clock.Add(2 * time.Minute)
+	attempt("2026-05-04T15-00-testuser-OxAuthD")
+	require.Equal(t, 2, spawns, "window over: the next attempt re-probes")
+	attempt("2026-05-04T15-00-testuser-OxAuthE")
+	require.Equal(t, 2, spawns, "re-probe failed again: paused again")
+
+	var pauseWarns, skipDebug, resumed int
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		var rec struct {
+			Level  string `json:"level"`
+			Msg    string `json:"msg"`
+			Reason string `json:"reason"`
+			Until  string `json:"until"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(line), &rec))
+		switch {
+		case rec.Msg == "summarization paused: claude not logged in":
+			pauseWarns++
+			assert.Equal(t, "WARN", rec.Level)
+			if pauseWarns == 1 {
+				assert.Contains(t, rec.Until, "2026-10-08T12:15:00")
+			}
+		case rec.Msg == "summarization agent exited with error, discarding output":
+			assert.Equal(t, failureReasonAuthRequired, rec.Reason)
+		case strings.HasPrefix(rec.Msg, "summarization paused, skipping session"):
+			skipDebug++
+			assert.Equal(t, "DEBUG", rec.Level)
+		case rec.Msg == "summarization resumed: auth pause ended":
+			resumed++
+			assert.Equal(t, "INFO", rec.Level)
+		}
+	}
+	assert.Equal(t, 2, pauseWarns, "one WARN per pause start")
+	assert.Equal(t, 3, skipDebug, "one DEBUG per skipped session")
+	assert.Equal(t, 1, resumed, "the end of the first pause is logged once")
+}
+
+// A quota failure that outlasts an auth pause takes over its name, or the daemon
+// tells people to log in for hours when the quota is what ran out.
+func TestQuotaPauseReasonFollowsTheFailureThatSetsTheEnd(t *testing.T) {
+	now := time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
+	var p quotaPause
+	assert.True(t, p.start(now.Add(authPauseDuration), now, failureReasonAuthRequired), "first pause is announced")
+	assert.True(t, p.start(now.Add(5*time.Hour), now, failureReasonQuotaExhausted), "a new cause is announced")
+	assert.False(t, p.start(now.Add(6*time.Hour), now, failureReasonQuotaExhausted), "the same cause is not")
+	assert.False(t, p.start(now.Add(authPauseDuration), now, failureReasonAuthRequired), "a shorter pause changes nothing")
+
+	reason, paused, _ := p.check(now.Add(time.Hour))
+	assert.True(t, paused)
+	assert.Equal(t, failureReasonQuotaExhausted, reason)
+	reason, _, ended := p.check(now.Add(7 * time.Hour))
+	assert.True(t, ended)
+	assert.Equal(t, failureReasonQuotaExhausted, reason)
+}
+
+// Failure prevented: a logged-out claude prints plain text and exits non-zero,
+// so the real runner returns an error and ProcessResult never runs. The daemon
+// then retried every session while logged out.
+func TestPlainTextAuthExitPausesThroughTheManager(t *testing.T) {
+	dir := t.TempDir()
+	spawnLog := filepath.Join(dir, "spawns")
+	script := filepath.Join(dir, "claude")
+	require.NoError(t, fakecli.WriteFile(script, []byte("#!/bin/sh\n"+
+		"if [ \"$1\" = --help ]; then echo '"+strings.Join(claudeIsolationFlags, " ")+"'; exit 0; fi\n"+
+		"echo run >> '"+spawnLog+"'\necho 'Not logged in · Please run /login'\nexit 1\n"), 0o755))
+	runner := &ClaudeRunner{binaryPath: script, logger: slog.Default()}
+
+	handler := NewSessionFinalizeHandlerForTest(slog.Default())
+	m := NewManager(runner, slog.Default(), func() *config.AgentWorkerConfig { return enabledConfigWith(1, 1000) }, make(chan struct{}, 1), dir, "")
+	m.RegisterHandler(handler)
+
+	for _, name := range []string{"2026-05-04T15-00-testuser-OxPlainA", "2026-05-04T15-00-testuser-OxPlainB"} {
+		ledgerPath := createTestSession(t, name, nil)
+		sessionDir := filepath.Join(ledgerPath, "sessions", name)
+		item := &WorkItem{ID: name, DedupKey: name, Type: sessionFinalizeType, Payload: &SessionFinalizePayload{
+			SessionDir: sessionDir, RawPath: filepath.Join(sessionDir, "raw.jsonl"),
+			Missing: requiredArtifacts, LedgerPath: ledgerPath,
+		}}
+		m.executeItem(context.Background(), item)
+		assert.Zero(t, item.Attempts, "a global failure is not a strike against %s", name)
+	}
+
+	spawns, err := os.ReadFile(spawnLog)
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(string(spawns), "run"), "the second session must not spawn claude")
+	assert.Zero(t, m.Status().Stats.Failures)
 }
