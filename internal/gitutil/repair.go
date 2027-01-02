@@ -54,7 +54,7 @@ func RepairClone(ctx context.Context, repoPath string, logger *slog.Logger) (rep
 		{"parked_changes", restorePendingAutostash},
 		// after parked changes, which can bring either of these back
 		{"marked_session_meta", restoreMarkedSessionMeta},
-		{"stranded_murmurs", publishStrandedMurmurs},
+		{"stranded_murmurs", setAsideStrandedMurmurs},
 	}
 	// the clone works without these; their files wait for the next cycle
 	optional := map[string]bool{"parked_changes": true, "marked_session_meta": true, "stranded_murmurs": true}
