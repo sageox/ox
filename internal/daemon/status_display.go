@@ -36,7 +36,7 @@ type StatusJSON struct {
 	Issues     []statusIssueJSON       `json:"issues,omitempty"`
 	AutoExitIn string                  `json:"auto_exit_in,omitempty"`
 
-	// global-sync ownership: whether THIS daemon pulls team contexts + bubbles
+	// global-sync ownership: whether THIS daemon pulls team contexts
 	// for its endpoint, or a sibling daemon does. Surfaced so tooling can tell
 	// an idle follower apart from a daemon that genuinely syncs nothing.
 	GlobalSyncOwner    bool   `json:"global_sync_owner"`
@@ -75,6 +75,8 @@ type statusTeamContextJSON struct {
 
 type statusBubbleJSON struct {
 	KBID     string     `json:"kb_id"`
+	Name     string     `json:"name,omitempty"`
+	TeamID   string     `json:"team_id,omitempty"`
 	Slug     string     `json:"slug,omitempty"`
 	KBType   string     `json:"kb_type,omitempty"`
 	Status   string     `json:"status"`
@@ -184,6 +186,8 @@ func BuildStatusJSON(status *StatusData, cliVersion string) *StatusJSON {
 	for _, b := range status.Workspaces["kb"] {
 		bj := statusBubbleJSON{
 			KBID:   b.ID,
+			Name:   b.Name,
+			TeamID: b.TeamID,
 			Slug:   b.Slug,
 			KBType: b.KBType,
 			Status: wsStatusString(b),
@@ -736,9 +740,7 @@ func formatWorkspaceGroups(status *StatusData, verbose bool) string {
 }
 
 // formatKBGroup renders the Knowledge Bubbles section of `ox daemon status`:
-// a header with an owner badge (this daemon syncs them vs another daemon does)
-// and one tree row per locally-synced bubble. Returns "" when no bubbles are
-// on disk. Rendering mirrors the Other Team Contexts block, but bubbles are
+// one tree row per locally-synced bubble. Returns "" when no bubbles are on disk. Rendering mirrors the Other Team Contexts block, but bubbles are
 // a separate primitive — curated syntheses, not team-context successors
 // (ox ADR-028; sync mechanics in docs/specs/kb-daemon-sync.md).
 func formatKBGroup(status *StatusData, verbose bool) string {
@@ -751,22 +753,14 @@ func formatKBGroup(status *StatusData, verbose bool) string {
 	out.WriteString("\n")
 	out.WriteString(styleBold.Render("Knowledge Bubbles"))
 	out.WriteString(styleMuted.Render(fmt.Sprintf(" (%d)", len(bubbles))))
-	// owner badge: only the global-sync owner actually pulls these; followers
-	// read the on-disk state the owner keeps fresh.
-	if status.GlobalSyncOwner {
-		out.WriteString(styleMuted.Render(" · syncing here"))
-	} else {
-		badge := " · synced by another daemon"
-		if status.GlobalSyncEndpoint != "" {
-			badge = " · synced by another daemon (" + status.GlobalSyncEndpoint + ")"
-		}
-		out.WriteString(styleMuted.Render(badge))
-	}
 	out.WriteString("\n")
 
-	// label each bubble by slug (falling back to kb_id), tagged with its type.
+	// Label by name: every team's own bubble has the same slug, "team".
 	label := func(b WorkspaceSyncStatus) string {
-		name := b.Slug
+		name := b.Name
+		if name == "" {
+			name = b.Slug
+		}
 		if name == "" {
 			name = b.ID
 		}
@@ -792,7 +786,7 @@ func formatKBGroup(status *StatusData, verbose bool) string {
 		}
 		lbl := label(b)
 		padding := strings.Repeat(" ", alignWidth-len(stripANSI(lbl)))
-		row := styleMuted.Render("    "+branch) + lbl + padding + formatWSStatus(b)
+		row := styleMuted.Render("    "+branch) + lbl + padding + formatKBStatus(b, status.ProjectTeamID)
 		if verbose {
 			row += styleMuted.Render("  " + b.Path)
 		}
@@ -800,6 +794,19 @@ func formatKBGroup(status *StatusData, verbose bool) string {
 	}
 
 	return out.String()
+}
+
+// formatKBStatus is formatWSStatus plus what a stale bubble means. A bubble syncs
+// only while a daemon for its team runs, so age alone is no fault for another team.
+func formatKBStatus(b WorkspaceSyncStatus, projectTeamID string) string {
+	age := time.Since(b.LastSync)
+	if !b.Exists || b.LastErr != "" || b.Syncing || b.LastSync.IsZero() || age <= KBStaleSyncThreshold {
+		return formatWSStatus(b)
+	}
+	if b.TeamID != "" && b.TeamID != projectTeamID {
+		return styleMuted.Render("○ " + formatRelativeTime(age) + " · syncs while a project on its team is open")
+	}
+	return styleWarning.Render("◐ " + formatRelativeTime(age) + " · not syncing")
 }
 
 // formatCodeIndexInline renders a compact single-line code index status for tree display.

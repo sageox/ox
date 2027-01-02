@@ -3,7 +3,7 @@ package main
 // Doctor check for per-(user, endpoint) global-sync leader election
 // (ox-6zme). Exactly one running daemon per endpoint should hold the
 // global-sync flock lease — that daemon is the one running
-// team-context pulls and KB ListBubbles. 0 owners (no daemon claimed
+// team-context pulls. 0 owners (no daemon claimed
 // the lease) or >1 owners (lease accounting drifted, only possible if
 // flock semantics broke or the registry was hand-edited) are both
 // anomalies.
