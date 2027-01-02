@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sageox/ox/internal/gitserver"
 	"github.com/sageox/ox/internal/gitutil"
 	"github.com/sageox/ox/internal/secretguard"
 	"github.com/sageox/ox/internal/testutil/fakecli"
@@ -35,9 +36,8 @@ func TestShouldPushTeamPublishes(t *testing.T) {
 		{name: "several publishes", subjects: "add team skill: a, b\x00\nadd team skill: c\x00\n", wantOK: true},
 		{name: "a coworker's own commit underneath", subjects: "add team skill: deploy\x00\nfix the onboarding doc\x00\n",
 			wantBlocker: "fix the onboarding doc"},
-		// ox#1286: a daemon housekeeping commit must never ride a publish out.
-		{name: "daemon housekeeping commit", subjects: "chore: add .sageox/.gitignore to exclude daemon cache files\x00\nadd team skill: deploy\x00\n",
-			wantBlocker: "chore: add .sageox/.gitignore to exclude daemon cache files"},
+		{name: "ox's gitignore commit goes along", subjects: gitserver.CheckoutGitignoreCommitSubject + "\x00\nadd team skill: deploy\x00\n", wantOK: true},
+		{name: "ox's gitignore commit alone is no reason to push", subjects: gitserver.CheckoutGitignoreCommitSubject + "\x00\n"},
 		{name: "prefix must be the subject start", subjects: "revert add team skill: deploy\x00\n", wantBlocker: "revert add team skill: deploy"},
 		// An empty-message commit is a record with an empty subject, not a
 		// separator: it blocks the push like any other foreign commit.
@@ -86,6 +86,102 @@ func commitLocal(t *testing.T, clone, rel, subject string) {
 	require.NoError(t, os.WriteFile(path, []byte("content of "+rel+"\n"), 0o644))
 	gitCmd(t, clone, "add", rel)
 	gitCmd(t, clone, "commit", "-m", subject)
+}
+
+// Failure prevented: a team whose remote never got .sageox/.gitignore. ox commits
+// the file in each checkout, and that commit then blocked every publish from it.
+// Updating an older file must not block either; replacing the team's rules must (ox#1286).
+func TestPullTeamContext_GitignoreCommitDoesNotBlockAPublish(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		t.Skip("short: git operations")
+	}
+	for _, tc := range []struct {
+		name       string
+		teamFile   string
+		localFile  string
+		symlink    bool
+		alsoEdits  string
+		wantPushed bool
+	}{
+		{name: "the team lacks the file", localFile: "*\n", wantPushed: true},
+		{name: "the team's file predates a rule", teamFile: "*\n!.gitignore\n", localFile: "*\n!.gitignore\n!add-ons.lock.json\n", wantPushed: true},
+		{name: "the team's own rule is dropped", teamFile: "*\n!ours.md\n", localFile: "*\n!.gitignore\n"},
+		{name: "the commit makes it a symlink", symlink: true},
+		{name: "the commit carries another file", localFile: "*\n", alsoEdits: "notes.md"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			clone := filepath.Join(t.TempDir(), "team")
+			require.NoError(t, os.MkdirAll(clone, 0o755))
+			setupGitRepo(t, clone)
+			ignore := gitserver.CheckoutGitignorePath
+			require.NoError(t, os.MkdirAll(filepath.Join(clone, ".sageox"), 0o755))
+			if tc.teamFile != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(clone, ignore), []byte(tc.teamFile), 0o644))
+				gitCmd(t, clone, "add", "-f", ignore)
+				gitCmd(t, clone, "commit", "-m", "team file")
+				gitCmd(t, clone, "push")
+			}
+			if tc.symlink {
+				// The target text alone would pass as an ox rule.
+				require.NoError(t, os.Symlink("*\n", filepath.Join(clone, ignore)))
+			} else {
+				require.NoError(t, os.WriteFile(filepath.Join(clone, ignore), []byte(tc.localFile), 0o644))
+			}
+			if tc.alsoEdits != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(clone, tc.alsoEdits), []byte("mine\n"), 0o644))
+				gitCmd(t, clone, "add", tc.alsoEdits)
+			}
+			gitCmd(t, clone, "add", "-f", ignore)
+			gitCmd(t, clone, "commit", "-m", gitserver.CheckoutGitignoreCommitSubject)
+			commitLocal(t, clone, "agents/skills/deploy/SKILL.md", "add team skill: deploy")
+
+			_, err := newPullTestScheduler(t, clone).pullTeamContext(context.Background(), clone)
+			require.NoError(t, err)
+
+			pushed := gitCmd(t, clone, "rev-parse", "HEAD") == gitCmd(t, bareRepoPath(clone), "rev-parse", "HEAD")
+			assert.Equal(t, tc.wantPushed, pushed)
+		})
+	}
+}
+
+// Failure prevented: a coworker lands the same publish first, a retry's rebase
+// drops ours, and ox's gitignore commit goes out with no publish to carry it.
+func TestTeamPublishRetry_GitignoreCommitAloneStaysLocal(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		t.Skip("short: git operations")
+	}
+	clone := filepath.Join(t.TempDir(), "team")
+	require.NoError(t, os.MkdirAll(filepath.Join(clone, ".sageox"), 0o755))
+	setupGitRepo(t, clone)
+	require.NoError(t, os.WriteFile(filepath.Join(clone, gitserver.CheckoutGitignorePath), []byte("*\n"), 0o644))
+	gitCmd(t, clone, "add", "-f", gitserver.CheckoutGitignorePath)
+	gitCmd(t, clone, "commit", "-m", gitserver.CheckoutGitignoreCommitSubject)
+
+	const skill = "agents/skills/deploy/SKILL.md"
+	commitLocal(t, clone, skill, "add team skill: deploy")
+	bare := bareRepoPath(clone)
+	coworker := filepath.Join(t.TempDir(), "coworker")
+	gitCmd(t, clone, "clone", bare, coworker)
+	gitCmd(t, coworker, "config", "user.name", "coworker")
+	gitCmd(t, coworker, "config", "user.email", "coworker@test.com")
+	commitLocal(t, coworker, skill, "add team skill: deploy")
+	gitCmd(t, coworker, "push", "origin", "HEAD")
+	remoteTip := gitCmd(t, bare, "rev-parse", "HEAD")
+
+	validations := 0
+	require.NoError(t, gitutil.PushWithRetry(t.Context(), clone, gitutil.PushOpts{
+		ValidatePush: func(ctx context.Context, repoPath string) (bool, error) {
+			validations++
+			return ValidateTeamPublishPush(ctx, repoPath)
+		},
+		PreserveCommitHistory: true,
+	}))
+	assert.Equal(t, 2, validations, "the first push must be rejected and retried")
+	assert.Equal(t, remoteTip, gitCmd(t, bare, "rev-parse", "HEAD"))
+	assert.Equal(t, gitserver.CheckoutGitignoreCommitSubject, gitCmd(t, clone, "log", "--format=%s", "@{upstream}..HEAD"))
 }
 
 // A Team Context one commit ahead with a skill publish must reach the remote on
