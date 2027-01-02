@@ -11,7 +11,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/sageox/ox/internal/agentinstance"
 	"github.com/sageox/ox/internal/cli"
 	"github.com/sageox/ox/internal/errkind"
 	"github.com/sageox/ox/internal/session"
@@ -98,12 +97,12 @@ type contextUsedArgs struct {
 }
 
 // runAgentContext dispatches `ox agent <id> context <used|list>`.
-func runAgentContext(w io.Writer, inst *agentinstance.Instance, args []string) error {
+func runAgentContext(w io.Writer, agentID string, args []string) error {
 	projectRoot, err := findProjectRoot()
 	if err != nil {
 		return fmt.Errorf("could not find project root: %w", err)
 	}
-	return runAgentContextAt(w, projectRoot, inst.AgentID, args)
+	return runAgentContextAt(w, projectRoot, agentID, args)
 }
 
 func runAgentContextAt(w io.Writer, projectRoot, agentID string, args []string) error {

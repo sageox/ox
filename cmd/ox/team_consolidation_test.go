@@ -206,3 +206,16 @@ func TestInviteAlias_ResolvesSoFrictionNeverFires(t *testing.T) {
 	require.Equal(t, "invite", cmd.Name())
 	require.True(t, cmd.Hidden, "the alias is hidden; the visible surface is `ox team invite`")
 }
+
+func TestTeamMembersResolvesCommittedTeamWithoutClone(t *testing.T) {
+	repo := t.TempDir()
+	t.Setenv("OX_XDG_ENABLE", "1")
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	writeJoinConfig(t, repo, `{"repo_id":"repo_01jfk3mab0000000000000000","team_id":"team_x", "team_name":"Example team"}`)
+	cmd := &cobra.Command{}
+	cmd.Flags().String("team", "", "")
+	ref, label, err := resolveTeamRef(cmd, repo)
+	require.NoError(t, err)
+	require.Equal(t, "team_x", ref)
+	require.Equal(t, "Example team", label)
+}

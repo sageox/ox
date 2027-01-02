@@ -5,12 +5,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/sageox/ox/internal/agentinstance"
 	"github.com/sageox/ox/internal/auth"
 	"github.com/sageox/ox/internal/config"
+	"github.com/sageox/ox/internal/session"
 	"github.com/sageox/ox/internal/session/adapters"
 	"github.com/sageox/ox/internal/session/pipeline"
 	"github.com/stretchr/testify/assert"
@@ -174,4 +176,31 @@ func TestSessionStop_ManualPublishing_OmitsViewAtURL(t *testing.T) {
 	assert.Contains(t, text, "Recorded to", "team binding is known locally and must still be shown")
 	assert.Contains(t, text, "Acme Corp", "team name must appear on the Recorded to line")
 	assert.NotContains(t, text, "View at", "manual mode never registers with the server, so no URL — dead or otherwise — may be printed")
+}
+
+func TestSessionStartReportsExistingLiveRecording(t *testing.T) {
+	t.Setenv("OX_PARENT_PID", strconv.Itoa(os.Getpid()))
+	fx := setupStopLocationTest(t, config.SessionPublishingManual)
+	before, err := session.LoadRecordingStateForAgent(fx.projectRoot, fx.inst.AgentID)
+	require.NoError(t, err)
+	require.NotNil(t, before)
+
+	var startErr error
+	stdout := captureStdoutForPlanCLI(t, func() {
+		startErr = runAgentSessionStart(fx.inst, []string{"--title", "discard this title"})
+	})
+	require.NoError(t, startErr)
+	var output struct {
+		Success          bool   `json:"success"`
+		AlreadyRecording bool   `json:"already_recording"`
+		SessionID        string `json:"session_id"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &output), stdout)
+	require.True(t, output.Success)
+	require.True(t, output.AlreadyRecording)
+	require.Equal(t, before.SessionID, output.SessionID)
+
+	after, err := session.LoadRecordingStateForAgent(fx.projectRoot, fx.inst.AgentID)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
 }
