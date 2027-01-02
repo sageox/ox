@@ -34,6 +34,9 @@ const (
 	skillCommit
 	addonCommit
 	observationCommit
+	// gitignoreCommit is ox's own commit of the checkout's ignore file. It may go
+	// out with a publish but is no reason to push.
+	gitignoreCommit
 )
 
 func teamPublishScopeForSubject(subject string) teamPublishScope {
@@ -46,6 +49,8 @@ func teamPublishScopeForSubject(subject string) teamPublishScope {
 		strings.HasPrefix(subject, addons.CommitSubjectPrefix+"update "),
 		strings.HasPrefix(subject, addons.CommitSubjectPrefix+"remove "):
 		return addonCommit
+	case subject == gitserver.CheckoutGitignoreCommitSubject:
+		return gitignoreCommit
 	default:
 		return foreignCommit
 	}
@@ -59,6 +64,8 @@ func (s teamPublishScope) allowsPath(path string) bool {
 		return addons.IsTeamWritePath(path)
 	case observationCommit:
 		return strings.HasPrefix(path, TeamObservationDir+"/") && strings.HasSuffix(path, ".jsonl")
+	case gitignoreCommit:
+		return path == gitserver.CheckoutGitignorePath
 	default:
 		return false
 	}
@@ -76,11 +83,16 @@ var TeamPublishLogArgs = []string{"log", "--format=%s%x00", "@{upstream}..HEAD"}
 // `git push` moves the whole branch, so ox pushes only when EVERY unpushed
 // commit is a publish commit. Anything else ahead of the remote is not ox's to
 // publish: a coworker's own commit in their checkout, which they may be holding
-// back on purpose, or a daemon housekeeping commit that must not reach the team
-// (ox#1286). The same restriction daemon-git.md requires of every daemon push.
+// back on purpose. The same restriction daemon-git.md requires of every daemon
+// push.
+//
+// The commit that adds or updates .sageox/.gitignore may go along: ox made
+// it, and blocking on it stopped every publish from that checkout for good. On its
+// own it does not start a push, and ValidateTeamPublishPush refuses it when it
+// does more than add ox's rules (ox#1286).
 //
 // Returns (blockingSubject, false) when another commit is ahead, so the caller
-// can name it; ("", false) when nothing is unpushed or the output carries no
+// can name it; ("", false) when no publish is unpushed or the output carries no
 // records at all.
 func ShouldPushTeamPublishes(logOutput string) (blockingSubject string, ok bool) {
 	records := strings.Split(logOutput, "\x00")
@@ -89,9 +101,11 @@ func ShouldPushTeamPublishes(logOutput string) (blockingSubject string, ok bool)
 	if len(records) == 0 {
 		return "", false
 	}
+	sawPublish := false
 	for _, record := range records {
 		subject := strings.TrimSpace(record) // drops the newline git writes between records
-		if teamPublishScopeForSubject(subject) != foreignCommit {
+		if scope := teamPublishScopeForSubject(subject); scope != foreignCommit {
+			sawPublish = sawPublish || scope != gitignoreCommit
 			continue
 		}
 		if subject == "" {
@@ -99,7 +113,7 @@ func ShouldPushTeamPublishes(logOutput string) (blockingSubject string, ok bool)
 		}
 		return subject, false
 	}
-	return "", true
+	return "", sawPublish
 }
 
 // ErrForeignCommitAhead means a commit outside the team publish scope is ahead of
@@ -125,6 +139,7 @@ func ValidateTeamPublishPush(ctx context.Context, repoPath string) (alreadyPubli
 	if len(records)%4 != 1 || records[len(records)-1] != "" {
 		return false, fmt.Errorf("%w: could not read the unpushed history", ErrForeignCommitAhead)
 	}
+	sawPublish := false
 	for i := 0; i < len(records)-1; i += 4 {
 		hash, parents, subject := records[i], records[i+1], strings.TrimSpace(records[i+2])
 		scope := teamPublishScopeForSubject(subject)
@@ -138,6 +153,12 @@ func ValidateTeamPublishPush(ctx context.Context, repoPath string) (alreadyPubli
 				return false, fmt.Errorf("observation commit message refused: %w", err)
 			}
 		}
+		if scope == gitignoreCommit {
+			if err := validateGitignoreCommit(ctx, repoPath, hash); err != nil {
+				return false, err
+			}
+		}
+		sawPublish = sawPublish || scope != gitignoreCommit
 		// Validate each commit against its own scope. --no-renames exposes
 		// both source and destination.
 		paths, err := exec.CommandContext(ctx, "git", "-C", repoPath, "diff-tree", "--name-only", "-r", "-z", "--no-renames",
@@ -155,7 +176,38 @@ func ValidateTeamPublishPush(ctx context.Context, repoPath string) (alreadyPubli
 			}
 		}
 	}
-	return false, nil
+	// A retry's rebase drops a publish the remote already has. What is left does
+	// not go out on its own.
+	return !sawPublish, nil
+}
+
+// validateGitignoreCommit refuses a gitignore commit unless the file holds only
+// what ox writes, so a publish cannot carry out a change to rules the team wrote.
+func validateGitignoreCommit(ctx context.Context, repoPath, hash string) error {
+	read := func(rev string) (string, error) {
+		// ls-tree first: git show fails the same way for a missing file and a broken repository.
+		entry, err := exec.CommandContext(ctx, "git", "-C", repoPath, "ls-tree", rev, "--", gitserver.CheckoutGitignorePath).Output()
+		if err != nil || len(entry) == 0 {
+			return "", err
+		}
+		if !strings.HasPrefix(string(entry), "100") { // a symlink's content is only its target
+			return "", fmt.Errorf("%w: %s is not a regular file", ErrForeignCommitAhead, gitserver.CheckoutGitignorePath)
+		}
+		content, err := exec.CommandContext(ctx, "git", "-C", repoPath, "show", rev+":"+gitserver.CheckoutGitignorePath).Output()
+		return string(content), err
+	}
+	before, err := read(hash + "^")
+	if err != nil {
+		return fmt.Errorf("read the checkout gitignore before commit %s: %w", hash, err)
+	}
+	after, err := read(hash)
+	if err != nil {
+		return fmt.Errorf("read the checkout gitignore in commit %s: %w", hash, err)
+	}
+	if !gitserver.OnlyAddsCheckoutRules(before, after) {
+		return fmt.Errorf("%w: commit %s changes the team's own rules in %s", ErrForeignCommitAhead, hash, gitserver.CheckoutGitignorePath)
+	}
+	return nil
 }
 
 // pushTeamPublishCommits is the daemon's retry for Team Context writes: it pushes a

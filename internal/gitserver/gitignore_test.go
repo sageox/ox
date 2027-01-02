@@ -131,7 +131,7 @@ func TestEnsureCheckoutGitignore_ReportsCorruptIndex(t *testing.T) {
 	err := EnsureCheckoutGitignore(dir)
 	require.ErrorContains(t, err, "check tracked checkout gitignore")
 	require.ErrorContains(t, err, "index file")
-	require.NoFileExists(t, filepath.Join(dir, checkoutGitignorePath))
+	require.NoFileExists(t, filepath.Join(dir, CheckoutGitignorePath))
 }
 
 func TestEnsureCheckoutGitignore_CancelsWhileHelperHoldsStderr(t *testing.T) {
@@ -215,7 +215,7 @@ func TestEnsureCheckoutGitignore_RejectsInvalidCheckoutShapes(t *testing.T) {
 	})
 	t.Run("policy is a directory", func(t *testing.T) {
 		dir := t.TempDir()
-		require.NoError(t, os.MkdirAll(filepath.Join(dir, checkoutGitignorePath), 0o755))
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, CheckoutGitignorePath), 0o755))
 		require.ErrorContains(t, EnsureCheckoutGitignore(dir), "must be a regular file")
 	})
 }
@@ -227,7 +227,7 @@ func TestEnsureCheckoutGitignore_ReportsUnreadablePolicy(t *testing.T) {
 	}
 	t.Run("policy unreadable", func(t *testing.T) {
 		dir := t.TempDir()
-		policy := filepath.Join(dir, checkoutGitignorePath)
+		policy := filepath.Join(dir, CheckoutGitignorePath)
 		require.NoError(t, os.MkdirAll(filepath.Dir(policy), 0o755))
 		require.NoError(t, os.WriteFile(policy, []byte("*\n"), 0o000))
 		require.ErrorContains(t, EnsureCheckoutGitignore(dir), "read checkout gitignore")
@@ -689,4 +689,32 @@ func TestEnsureGitignoreBeforeCommit_StagesRootGitignore(t *testing.T) {
 	ls, err := exec.Command("git", "-C", dir, "ls-files", ".gitignore").Output()
 	require.NoError(t, err)
 	assert.NotEmpty(t, strings.TrimSpace(string(ls)), "root .gitignore must be tracked after the commit")
+}
+
+// Failure prevented: a publish carrying out an ignore file that changes what a
+// team chose, or that holds text someone typed locally.
+func TestOnlyAddsCheckoutRules(t *testing.T) {
+	t.Parallel()
+	const older = "# Ignore all daemon-written files; re-include committed files\n*\n!.gitignore\n!sync.manifest\n"
+	for _, tc := range []struct {
+		name, before, after string
+		want                bool
+	}{
+		{"first file", "", older + "!add-ons.lock.json\n", true},
+		{"first file from an older ox", "", older, true},
+		{"missing rule added", older, older + "!add-ons.lock.json\n", true},
+		{"nothing added", older, older, false},
+		{"file deleted", older, "", false},
+		{"team excludes the lock", older + "/add-ons.lock.json\n", older + "/add-ons.lock.json\n!add-ons.lock.json\n", false},
+		{"repeated rule beats a team exclusion", "*\n!sync.manifest\nsync.manifest\n", "*\n!sync.manifest\nsync.manifest\n!sync.manifest\n", false},
+		{"deny-all after a re-include", "!sync.manifest\n", "!sync.manifest\n*\n", false},
+		{"local comment", older, older + "# my note\n!add-ons.lock.json\n", false},
+		{"leading space is another pattern", older, older + " !add-ons.lock.json\n", false},
+		{"unknown rule", older, older + "!secrets.env\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, OnlyAddsCheckoutRules(tc.before, tc.after))
+		})
+	}
 }
