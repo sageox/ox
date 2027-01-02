@@ -177,14 +177,17 @@ func ValidateTeamPublishPush(ctx context.Context, repoPath string) (alreadyPubli
 	return false, nil
 }
 
-// validateGitignoreCommit refuses a gitignore commit that does more than add ox's
-// own rules, so a publish cannot carry out a change to rules the team wrote.
+// validateGitignoreCommit refuses a gitignore commit unless the file holds only
+// what ox writes, so a publish cannot carry out a change to rules the team wrote.
 func validateGitignoreCommit(ctx context.Context, repoPath, hash string) error {
 	read := func(rev string) (string, error) {
 		// ls-tree first: git show fails the same way for a missing file and a broken repository.
-		entry, err := exec.CommandContext(ctx, "git", "-C", repoPath, "ls-tree", "--name-only", rev, "--", gitserver.CheckoutGitignorePath).Output()
+		entry, err := exec.CommandContext(ctx, "git", "-C", repoPath, "ls-tree", rev, "--", gitserver.CheckoutGitignorePath).Output()
 		if err != nil || len(entry) == 0 {
 			return "", err
+		}
+		if !strings.HasPrefix(string(entry), "100") { // a symlink's content is only its target
+			return "", fmt.Errorf("%w: %s is not a regular file", ErrForeignCommitAhead, gitserver.CheckoutGitignorePath)
 		}
 		content, err := exec.CommandContext(ctx, "git", "-C", repoPath, "show", rev+":"+gitserver.CheckoutGitignorePath).Output()
 		return string(content), err

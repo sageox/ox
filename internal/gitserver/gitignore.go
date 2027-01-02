@@ -46,6 +46,8 @@ var checkoutRequiredEntries = []string{
 	"!" + path.Base(addons.LockRelativePath),
 }
 
+const checkoutGitignoreHeader = "# Ignore all daemon-written files; re-include committed files"
+
 // rejGitignoreEntry is the root-.gitignore pattern that keeps `git apply
 // --reject` patch-reject artifacts out of ledger/team history at any depth.
 const rejGitignoreEntry = "*.rej"
@@ -191,7 +193,7 @@ func EnsureCheckoutGitignoreCtx(ctx context.Context, repoPath string) error {
 	// build new content: keep existing + append missing
 	content := existing
 	if content == "" {
-		content = "# Ignore all daemon-written files; re-include committed files\n"
+		content = checkoutGitignoreHeader + "\n"
 	} else if !strings.HasSuffix(content, "\n") {
 		content += "\n"
 	}
@@ -208,25 +210,26 @@ func EnsureCheckoutGitignoreCtx(ctx context.Context, repoPath string) error {
 	return commitCheckoutGitignore(ctx, repoPath)
 }
 
-// OnlyAddsCheckoutRules reports whether after is before plus rules ox requires.
-// An existing file may gain only re-include rules: appending "*" would override
-// whatever the team re-included above it.
+// OnlyAddsCheckoutRules reports whether after extends before and every line in it
+// is one ox writes, in the order ox writes them. A file holding any other line is
+// the team's own: even adding a rule to it can override what the team chose,
+// because Git applies the last match.
 func OnlyAddsCheckoutRules(before, after string) bool {
 	if before != "" && !strings.HasSuffix(before, "\n") {
 		before += "\n"
 	}
-	added, ok := strings.CutPrefix(after, before)
-	if !ok || strings.TrimSpace(added) == "" {
+	body, terminated := strings.CutSuffix(after, "\n")
+	if !terminated || after == before || !strings.HasPrefix(after, before) {
 		return false
 	}
-	for _, line := range strings.Split(added, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if !slices.Contains(checkoutRequiredEntries, line) || (before != "" && !strings.HasPrefix(line, "!")) {
+	// Exact comparison: leading space is part of a Git ignore pattern.
+	remaining := append([]string{checkoutGitignoreHeader}, checkoutRequiredEntries...)
+	for _, line := range strings.Split(body, "\n") {
+		at := slices.Index(remaining, line)
+		if at < 0 {
 			return false
 		}
+		remaining = remaining[at+1:]
 	}
 	return true
 }

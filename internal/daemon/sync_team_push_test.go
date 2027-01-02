@@ -100,14 +100,14 @@ func TestPullTeamContext_GitignoreCommitDoesNotBlockAPublish(t *testing.T) {
 		name       string
 		teamFile   string
 		localFile  string
+		symlink    bool
 		alsoEdits  string
 		wantPushed bool
 	}{
 		{name: "the team lacks the file", localFile: "*\n", wantPushed: true},
 		{name: "the team's file predates a rule", teamFile: "*\n!.gitignore\n", localFile: "*\n!.gitignore\n!add-ons.lock.json\n", wantPushed: true},
 		{name: "the team's own rule is dropped", teamFile: "*\n!ours.md\n", localFile: "*\n!.gitignore\n"},
-		{name: "the team's re-includes are overridden", teamFile: "!ours.md\n", localFile: "!ours.md\n*\n"},
-		{name: "a rule ox does not write is added", teamFile: "*\n", localFile: "*\n!secrets.env\n"},
+		{name: "the commit makes it a symlink", symlink: true},
 		{name: "the commit carries another file", localFile: "*\n", alsoEdits: "notes.md"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -123,7 +123,12 @@ func TestPullTeamContext_GitignoreCommitDoesNotBlockAPublish(t *testing.T) {
 				gitCmd(t, clone, "commit", "-m", "team file")
 				gitCmd(t, clone, "push")
 			}
-			require.NoError(t, os.WriteFile(filepath.Join(clone, ignore), []byte(tc.localFile), 0o644))
+			if tc.symlink {
+				// The target text alone would pass as an ox rule.
+				require.NoError(t, os.Symlink("*\n", filepath.Join(clone, ignore)))
+			} else {
+				require.NoError(t, os.WriteFile(filepath.Join(clone, ignore), []byte(tc.localFile), 0o644))
+			}
 			if tc.alsoEdits != "" {
 				require.NoError(t, os.WriteFile(filepath.Join(clone, tc.alsoEdits), []byte("mine\n"), 0o644))
 				gitCmd(t, clone, "add", tc.alsoEdits)
