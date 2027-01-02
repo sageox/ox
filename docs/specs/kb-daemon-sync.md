@@ -106,10 +106,10 @@ bubbles.
 Rows are labeled by name, because every team's own bubble has the slug `team`. A
 row older than `KBStaleSyncThreshold` says why:
 
-| Bubble belongs to | Row says |
-|---|---|
-| this project's team | not syncing (a fault) |
-| another team | syncs while a project on its team is open |
+| Bubble belongs to | Row says | `--json` status |
+|---|---|---|
+| this project's team | not syncing (a fault) | `stale` |
+| another team | no open project uses it | `paused` |
 
 ---
 

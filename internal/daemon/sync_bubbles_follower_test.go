@@ -1,12 +1,15 @@
 package daemon
 
 import (
+	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sageox/ox/internal/api"
@@ -40,8 +43,21 @@ func TestSyncTeamsAndBubbles_FollowerSyncsItsOwnTeam(t *testing.T) {
 	lister := &fakeKBLister{bubbles: []api.KB{{KBID: "kb_ours", KBType: api.KBTypeTeam, Slug: "team", RepoURL: "file://" + bare}}}
 	s.SetKBBubbleListerFactory(func(_, _ string) KBBubbleLister { return lister })
 
-	s.syncTeamsAndBubbles(t.Context())
-	require.FileExists(t, filepath.Join(paths.KBDir(s.kbEndpoint(), "kb_ours"), "AGENTS.md"))
+	// Run the real event loop: its tick decides whether a follower syncs at all.
+	s.config.TeamContextSyncInterval = 10 * time.Millisecond
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		s.Start(ctx)
+	}()
+	synced := filepath.Join(paths.KBDir(s.kbEndpoint(), "kb_ours"), ".sageox", "meta.json") // written last
+	assert.Eventually(t, func() bool {
+		_, err := os.Stat(synced)
+		return err == nil
+	}, time.Minute, 10*time.Millisecond, "a follower must clone its team's bubble")
+	cancel()
+	<-stopped
 	require.Equal(t, []api.KBScope{{Type: api.KBScopeTypeTeam, ID: kbTestTeamID}}, lister.scopes)
 
 	// The next tick is far sooner than a pull is due, so it must not ask again.

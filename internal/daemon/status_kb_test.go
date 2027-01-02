@@ -9,9 +9,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/sageox/ox/internal/api"
 	"github.com/sageox/ox/internal/endpoint"
 	"github.com/sageox/ox/internal/paths"
@@ -146,9 +148,42 @@ func TestFormatKBGroup_NamesBubblesAndSaysWhenNotSyncing(t *testing.T) {
 	require.NotContains(t, fresh, "sync")
 	require.NotContains(t, row("Their Bubble", "team_other", time.Minute), "sync")
 	require.Contains(t, row("Our Bubble", "team_here", 2*time.Hour), "not syncing")
-	require.Contains(t, row("Their Bubble", "team_other", 2*time.Hour), "syncs while a project on its team is open")
+	require.Contains(t, row("Their Bubble", "team_other", 2*time.Hour), "no open project uses it")
 	// a daemon from before names were recorded
 	require.Contains(t, row("", "", time.Minute), "team (team)")
 
+	longest := row(strings.Repeat("知識 Bubble ", 10), "team_other", 59*24*time.Hour)
+	for line := range strings.Lines(longest) {
+		require.LessOrEqual(t, ansi.StringWidth(strings.TrimRight(line, "\n")), 80)
+	}
+
 	require.Empty(t, formatKBGroup(&StatusData{}, false))
+}
+
+// Failure prevented: anyone who can rename a shared bubble writes to a teammate's
+// clipboard or redraws their terminal through `ox daemon status`.
+func TestFormatKBGroup_DropsTerminalControlsFromNames(t *testing.T) {
+	out := formatKBGroup(&StatusData{Workspaces: map[string][]WorkspaceSyncStatus{"kb": {{
+		ID: "kb_1", Name: "Our\x1b]52;c;cGF5bG9hZA==\x07\x1b[2J\r\nBub\u202eble", KBType: "te\x1b[2Jam",
+		Exists: true, LastSync: time.Now(),
+	}}}}, false)
+	require.Contains(t, stripANSI(out), "OurBubble (team)")
+	for _, unwanted := range []string{"\x1b]", "\x1b[2J", "\x07", "\r", "\u202e", "cGF5"} {
+		require.NotContains(t, out, unwanted)
+	}
+}
+
+// Failure prevented: JSON status says "ok" for a bubble the terminal calls stale.
+func TestKBStatusString(t *testing.T) {
+	bubble := func(teamID string, age time.Duration) WorkspaceSyncStatus {
+		return WorkspaceSyncStatus{TeamID: teamID, Exists: true, LastSync: time.Now().Add(-age)}
+	}
+	status := &StatusData{ProjectTeamID: "team_here", Workspaces: map[string][]WorkspaceSyncStatus{"kb": {
+		bubble("team_here", time.Minute), bubble("team_here", 2*time.Hour), bubble("team_other", 2*time.Hour), {},
+	}}}
+	var got []string
+	for _, b := range BuildStatusJSON(status, "").Bubbles {
+		got = append(got, b.Status)
+	}
+	require.Equal(t, []string{"ok", "stale", "paused", "not_cloned"}, got)
 }
