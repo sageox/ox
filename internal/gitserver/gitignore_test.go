@@ -131,7 +131,7 @@ func TestEnsureCheckoutGitignore_ReportsCorruptIndex(t *testing.T) {
 	err := EnsureCheckoutGitignore(dir)
 	require.ErrorContains(t, err, "check tracked checkout gitignore")
 	require.ErrorContains(t, err, "index file")
-	require.NoFileExists(t, filepath.Join(dir, checkoutGitignorePath))
+	require.NoFileExists(t, filepath.Join(dir, CheckoutGitignorePath))
 }
 
 func TestEnsureCheckoutGitignore_CancelsWhileHelperHoldsStderr(t *testing.T) {
@@ -215,7 +215,7 @@ func TestEnsureCheckoutGitignore_RejectsInvalidCheckoutShapes(t *testing.T) {
 	})
 	t.Run("policy is a directory", func(t *testing.T) {
 		dir := t.TempDir()
-		require.NoError(t, os.MkdirAll(filepath.Join(dir, checkoutGitignorePath), 0o755))
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, CheckoutGitignorePath), 0o755))
 		require.ErrorContains(t, EnsureCheckoutGitignore(dir), "must be a regular file")
 	})
 }
@@ -227,7 +227,7 @@ func TestEnsureCheckoutGitignore_ReportsUnreadablePolicy(t *testing.T) {
 	}
 	t.Run("policy unreadable", func(t *testing.T) {
 		dir := t.TempDir()
-		policy := filepath.Join(dir, checkoutGitignorePath)
+		policy := filepath.Join(dir, CheckoutGitignorePath)
 		require.NoError(t, os.MkdirAll(filepath.Dir(policy), 0o755))
 		require.NoError(t, os.WriteFile(policy, []byte("*\n"), 0o000))
 		require.ErrorContains(t, EnsureCheckoutGitignore(dir), "read checkout gitignore")

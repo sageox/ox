@@ -15,7 +15,12 @@ import (
 	"github.com/sageox/ox/internal/gitutil"
 )
 
-const checkoutGitignorePath = ".sageox/.gitignore"
+// CheckoutGitignorePath is the ignore file ox keeps in each checkout it manages,
+// and CheckoutGitignoreCommitSubject the subject of the commit that adds it.
+const (
+	CheckoutGitignorePath          = ".sageox/.gitignore"
+	CheckoutGitignoreCommitSubject = "chore: add .sageox/.gitignore to exclude daemon cache files"
+)
 
 // checkoutRequiredEntries are the entries that must be present in .sageox/.gitignore
 // inside ledger and team context checkout directories. These prevent daemon-written
@@ -125,10 +130,10 @@ func EnsureCheckoutGitignoreCtx(ctx context.Context, repoPath string) error {
 	}
 
 	var data []byte
-	policy, err := root.Lstat(checkoutGitignorePath)
+	policy, err := root.Lstat(CheckoutGitignorePath)
 	if errors.Is(err, os.ErrNotExist) {
 		// Parse stdout only. GIT_TRACE and other diagnostics go to stderr.
-		indexEntry, listErr := gitutil.RunGitStdout(ctx, repoPath, "ls-files", "--stage", "--", checkoutGitignorePath)
+		indexEntry, listErr := gitutil.RunGitStdout(ctx, repoPath, "ls-files", "--stage", "--", CheckoutGitignorePath)
 		if listErr != nil {
 			return fmt.Errorf("check tracked checkout gitignore: %w", listErr)
 		}
@@ -140,10 +145,10 @@ func EnsureCheckoutGitignoreCtx(ctx context.Context, repoPath string) error {
 			// Sparse checkout can omit a tracked policy. Restore it from the
 			// index so team exclusions survive and no replacement commit lands.
 			if _, restoreErr := gitutil.RunGit(ctx, repoPath, "restore",
-				"--worktree", "--ignore-skip-worktree-bits", "--", checkoutGitignorePath); restoreErr != nil {
+				"--worktree", "--ignore-skip-worktree-bits", "--", CheckoutGitignorePath); restoreErr != nil {
 				return fmt.Errorf("restore tracked checkout gitignore: %w", restoreErr)
 			}
-			policy, err = root.Lstat(checkoutGitignorePath)
+			policy, err = root.Lstat(CheckoutGitignorePath)
 			if err != nil {
 				return fmt.Errorf("inspect restored checkout gitignore: %w", err)
 			}
@@ -155,7 +160,7 @@ func EnsureCheckoutGitignoreCtx(ctx context.Context, repoPath string) error {
 		if !policy.Mode().IsRegular() {
 			return fmt.Errorf("checkout gitignore must be a regular file")
 		}
-		data, err = root.ReadFile(checkoutGitignorePath)
+		data, err = root.ReadFile(CheckoutGitignorePath)
 		if err != nil {
 			return fmt.Errorf("read checkout gitignore: %w", err)
 		}
@@ -193,7 +198,7 @@ func EnsureCheckoutGitignoreCtx(ctx context.Context, repoPath string) error {
 		content += entry + "\n"
 	}
 
-	if err := root.WriteFile(checkoutGitignorePath, []byte(content), 0644); err != nil {
+	if err := root.WriteFile(CheckoutGitignorePath, []byte(content), 0644); err != nil {
 		return err
 	}
 
@@ -211,7 +216,7 @@ func CheckoutGitignoreNeedsFix(repoPath string) bool {
 		return false // no .sageox dir, nothing to fix
 	}
 
-	gitignorePath := filepath.Join(repoPath, checkoutGitignorePath)
+	gitignorePath := filepath.Join(repoPath, CheckoutGitignorePath)
 	data, err := os.ReadFile(gitignorePath)
 	if err != nil {
 		return true // missing or unreadable
@@ -350,7 +355,7 @@ func commitCheckoutGitignore(ctx context.Context, repoPath string) error {
 	// without this flag git blocks staging new files even inside included paths.
 	// -f: the root .gitignore may exclude .sageox/ to hide daemon-created local state;
 	// force-add overrides this so the committed .gitignore inside .sageox/ is tracked.
-	addCmd := exec.CommandContext(ctx, "git", "-C", repoPath, "add", "--sparse", "-f", checkoutGitignorePath)
+	addCmd := exec.CommandContext(ctx, "git", "-C", repoPath, "add", "--sparse", "-f", CheckoutGitignorePath)
 	if output, err := addCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("git add .sageox/.gitignore: %s: %w", strings.TrimSpace(string(output)), err)
 	}
@@ -365,8 +370,8 @@ func commitCheckoutGitignore(ctx context.Context, repoPath string) error {
 	// NoAutoMaintenance: doctor runs this on a Ledger the daemon may not have
 	// pulled yet, before the clone's own config turns maintenance off (#2057).
 	commitCmd := exec.CommandContext(ctx, "git", "-C", repoPath, "-c", gitutil.NoAutoMaintenance,
-		"commit", "-m", "chore: add .sageox/.gitignore to exclude daemon cache files",
-		"--", checkoutGitignorePath)
+		"commit", "-m", CheckoutGitignoreCommitSubject,
+		"--", CheckoutGitignorePath)
 	if output, err := commitCmd.CombinedOutput(); err != nil {
 		// exit code 1 = nothing to commit (file already committed)
 		var exitErr *exec.ExitError
